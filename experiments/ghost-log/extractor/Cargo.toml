@@ -1,0 +1,9 @@
+[package]
+name = "ghost-log-extractor"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+syn = { version = "2", features = ["full", "extra-traits", "visit"] }
+proc-macro2 = "1"
+quote = "1"
