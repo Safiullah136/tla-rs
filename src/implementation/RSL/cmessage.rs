@@ -81,7 +81,8 @@ verus! {
                 #[o=o1] logTruncationPoint_2:COperationNumber,
             },
         }
-        [rlimit attr = verifier::rlimit(200)]
+        [split mod = cmessage_marshal_arms]
+        [rlimit attr = verifier::rlimit(100)]
     }
 
     // Verus cannot specify a derived Clone here, so `#[derive(Clone)]` left
