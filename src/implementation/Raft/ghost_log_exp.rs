@@ -128,12 +128,12 @@ pub open spec fn votes_view(v: Seq<u64>) -> Set<int>
 pub proof fn lemma_votes_view(v: Seq<u64>)
     ensures
         votes_view(v).finite(),
-        forall|x: u64| votes_view(v).contains(x as int) == v.contains(x),
+        forall|x: u64| #![auto] votes_view(v).contains(x as int) == v.contains(x),
     decreases v.len(),
 {
     if v.len() > 0 {
         lemma_votes_view(v.drop_last());
-        assert forall|x: u64| votes_view(v).contains(x as int) == v.contains(x) by {
+        assert forall|x: u64| #![auto] votes_view(v).contains(x as int) == v.contains(x) by {
             if v.drop_last().contains(x) {
                 let i = choose|i: int| 0 <= i < v.drop_last().len() && v.drop_last()[i] == x;
                 assert(v[i] == x);
@@ -250,13 +250,13 @@ pub open spec fn repl_seq_count(v: Seq<u64>, my: u64, mi: Map<u64, u64>, idx: in
 pub proof fn lemma_repl_set(v: Seq<u64>, my: u64, mi: Map<u64, u64>, idx: int)
     ensures
         repl_set(v, my, mi, idx).finite(),
-        forall|x: u64| repl_set(v, my, mi, idx).contains(x as int)
+        forall|x: u64| #![auto] repl_set(v, my, mi, idx).contains(x as int)
             == (v.contains(x) && repl_match(my, mi, idx, x)),
     decreases v.len(),
 {
     if v.len() > 0 {
         lemma_repl_set(v.drop_last(), my, mi, idx);
-        assert forall|x: u64| repl_set(v, my, mi, idx).contains(x as int)
+        assert forall|x: u64| #![auto] repl_set(v, my, mi, idx).contains(x as int)
             == (v.contains(x) && repl_match(my, mi, idx, x))
         by {
             if v.drop_last().contains(x) {
@@ -284,22 +284,22 @@ pub proof fn lemma_repl_set(v: Seq<u64>, my: u64, mi: Map<u64, u64>, idx: int)
 pub proof fn lemma_repl_set_full(v: Seq<u64>, my: u64, mi: Map<u64, u64>, idx: int)
     ensures
         forall|y: int| #[trigger] repl_set(v, my, mi, idx).contains(y)
-            ==> exists|x: u64| y == x as int && v.contains(x) && repl_match(my, mi, idx, x),
+            ==> exists|x: u64| #![auto] y == x as int && v.contains(x) && repl_match(my, mi, idx, x),
     decreases v.len(),
 {
     if v.len() > 0 {
         lemma_repl_set_full(v.drop_last(), my, mi, idx);
         assert forall|y: int| #[trigger] repl_set(v, my, mi, idx).contains(y)
-            implies exists|x: u64| y == x as int && v.contains(x) && repl_match(my, mi, idx, x)
+            implies exists|x: u64| #![auto] y == x as int && v.contains(x) && repl_match(my, mi, idx, x)
         by {
             if repl_match(my, mi, idx, v.last()) && y == v.last() as int {
                 assert(v[v.len() - 1] == v.last());
                 assert(v.contains(v.last()));
             } else {
                 assert(repl_set(v.drop_last(), my, mi, idx).contains(y));
-                assert(exists|x: u64| y == x as int && v.drop_last().contains(x)
+                assert(exists|x: u64| #![auto] y == x as int && v.drop_last().contains(x)
                     && repl_match(my, mi, idx, x));
-                let x = choose|x: u64| y == x as int && v.drop_last().contains(x)
+                let x = choose|x: u64| #![auto] y == x as int && v.drop_last().contains(x)
                     && repl_match(my, mi, idx, x);
                 let i = choose|i: int|
                     0 <= i < v.drop_last().len() && v.drop_last()[i] == x;
@@ -362,7 +362,7 @@ pub proof fn lemma_replicator_set_concrete(
     lemma_votes_view_full(v);
     lemma_repl_set(v, my, s.match_index, idx);
     lemma_repl_set_full(v, my, s.match_index, idx);
-    assert forall|y: int|
+    assert forall|y: int| #![auto]
         replicator_set(s, c, idx).contains(y) == repl_set(v, my, s.match_index, idx).contains(y)
     by {
         if replicator_set(s, c, idx).contains(y) {
@@ -374,7 +374,7 @@ pub proof fn lemma_replicator_set_concrete(
             assert(repl_set(v, my, s.match_index, idx).contains(x as int));
         }
         if repl_set(v, my, s.match_index, idx).contains(y) {
-            let x = choose|x: u64| y == x as int && v.contains(x)
+            let x = choose|x: u64| #![auto] y == x as int && v.contains(x)
                 && repl_match(my, s.match_index, idx, x);
             assert(votes_view(v).contains(x as int));
             assert(c.servers.contains(y));

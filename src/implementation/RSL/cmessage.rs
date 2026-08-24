@@ -81,7 +81,7 @@ verus! {
                 #[o=o1] logTruncationPoint_2:COperationNumber,
             },
         }
-        [rlimit attr = verifier::rlimit(100)]
+        [rlimit attr = verifier::rlimit(200)]
     }
 
     // Verus cannot specify a derived Clone here, so `#[derive(Clone)]` left

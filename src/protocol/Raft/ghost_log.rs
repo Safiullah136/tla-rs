@@ -300,7 +300,7 @@ pub open spec fn segment_refines(log: Seq<Entry>, i: int, j: int, c: LConstants)
 /// Every closed segment of the log is one atomic step. The base state is
 /// `init_state()` by construction, so no separate LInit conjunct is needed.
 pub open spec fn refines(log: Seq<Entry>, c: LConstants) -> bool {
-    forall|i: int, j: int| adjacent_boundaries(log, i, j) ==> segment_refines(log, i, j, c)
+    forall|i: int, j: int| #![auto] adjacent_boundaries(log, i, j) ==> segment_refines(log, i, j, c)
 }
 
 /// The log-side half of the implementation invariant: only the closed
@@ -567,7 +567,7 @@ pub proof fn lemma_empty_log_refines(c: LConstants)
         refines(Seq::<Entry>::empty(), c),
         log_inv(Seq::<Entry>::empty(), c),
 {
-    assert forall|i: int, j: int|
+    assert forall|i: int, j: int| #![auto]
         adjacent_boundaries(Seq::<Entry>::empty(), i, j) implies
         segment_refines(Seq::<Entry>::empty(), i, j, c)
     by {
@@ -681,7 +681,7 @@ pub proof fn lemma_log_inv_push_close(log: Seq<Entry>, label: ActionLabel, c: LC
     assert(replay(pushed) == replay(log));
     lemma_take_push(log, e, b);
 
-    assert forall|i: int, j: int|
+    assert forall|i: int, j: int| #![auto]
         adjacent_boundaries(pushed, i, j) implies segment_refines(pushed, i, j, c)
     by {
         if j == n + 1 {
@@ -1084,7 +1084,7 @@ pub proof fn lemma_refines_restrict(log: Seq<Entry>, b: int, c: LConstants)
         refines(log.take(b), c),
 {
     let lp = log.take(b);
-    assert forall|i: int, j: int|
+    assert forall|i: int, j: int| #![auto]
         adjacent_boundaries(lp, i, j) implies segment_refines(lp, i, j, c)
     by {
         // Adjacency transfers from the prefix to the full log.
@@ -1237,7 +1237,7 @@ pub proof fn theorem_log_refines(log: Seq<Entry>, c: LConstants)
 /// and `log_inv` holds at every intermediate (mid-segment) state.
 pub proof fn lemma_witness_stepdown_then_grantvote(c: LConstants)
     ensures
-        exists|log: Seq<Entry>|
+        exists|log: Seq<Entry>| #![auto]
             log_inv(log, c) && last_boundary(log) == log.len()
             && replay(log).current_term == 5int
             && replay(log).voted_for == 9int,

@@ -2284,8 +2284,9 @@ pub fn vm_eval_with_locals(
                 let pairs: Vec<_> = stack.drain(stack.len() - 2 * n..).collect();
                 #[allow(clippy::mutable_key_type)]
                 let mut entries = std::collections::BTreeMap::new();
-                for pair in pairs.chunks_exact(2) {
-                    entries.insert(pair[0].clone(), pair[1].clone());
+                let (key_value_pairs, _) = pairs.as_chunks::<2>();
+                for [key, value] in key_value_pairs {
+                    entries.insert(key.clone(), value.clone());
                 }
                 stack.push(RuntimeValue::map_bounded(entries, &ctx.bounds)?);
             }
