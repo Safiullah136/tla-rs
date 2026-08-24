@@ -33,355 +33,9 @@ use std::collections::HashMap;
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
 use crate::protocol::Raft::ghost_log::*;
+use crate::implementation::Raft::ghost_log_support::*;
 
 verus! {
-
-pub enum ExpRole {
-    Follower,
-    Candidate,
-    Leader,
-}
-
-fn vec_contains(v: &Vec<u64>, x: u64) -> (b: bool)
-    ensures
-        b == v@.contains(x),
-{
-    let mut i: usize = 0;
-    while i < v.len()
-        invariant
-            0 <= i <= v@.len(),
-            forall|k: int| 0 <= k < i ==> v@[k] != x,
-        decreases v@.len() - i,
-    {
-        if v[i] == x {
-            proof {
-                assert(v@[i as int] == x);
-            }
-            return true;
-        }
-        i += 1;
-    }
-    proof {
-        if v@.contains(x) {
-            let k = choose|k: int| 0 <= k < v@.len() && v@[k] == x;
-            assert(false);
-        }
-    }
-    false
-}
-
-impl ExpRole {
-    pub open spec fn view(self) -> LServerRole {
-        match self {
-            ExpRole::Follower => LServerRole::Follower,
-            ExpRole::Candidate => LServerRole::Candidate,
-            ExpRole::Leader => LServerRole::Leader,
-        }
-    }
-}
-
-/// A concrete raft-log entry (term, command value).
-pub struct ExpLogEntry {
-    pub term: u64,
-    pub value: u64,
-}
-
-/// Abstraction of the concrete raft log.
-pub open spec fn log_view(v: Seq<ExpLogEntry>) -> Seq<LLogEntry> {
-    v.map_values(|e: ExpLogEntry| LLogEntry { term: e.term as int, value: e.value as int })
-}
-
-/// Wire messages the experiment's event loop can receive.
-pub enum ExpMsg {
-    RequestVote { term: u64, candidate_id: u64, last_log_index: u64, last_log_term: u64 },
-    VoteResponse {
-        term: u64,
-        granted: bool,
-        voter: u64,
-        voter_last_log_index: u64,
-        voter_last_log_term: u64,
-    },
-    AppendEntries {
-        term: u64,
-        leader: u64,
-        prev_index: u64,
-        prev_term: u64,
-        value: u64,
-        has_entry: bool,
-        leader_commit: u64,
-    },
-    AppendResponse { term: u64, success: bool, match_index: u64, follower: u64 },
-}
-
-/// Abstraction of the concrete vote-tracking vector: the set of voters.
-pub open spec fn votes_view(v: Seq<u64>) -> Set<int>
-    decreases v.len(),
-{
-    if v.len() == 0 {
-        Set::<int>::empty()
-    } else {
-        votes_view(v.drop_last()).insert(v.last() as int)
-    }
-}
-
-/// votes_view is finite and contains exactly the vector's elements.
-pub proof fn lemma_votes_view(v: Seq<u64>)
-    ensures
-        votes_view(v).finite(),
-        forall|x: u64| #![auto] votes_view(v).contains(x as int) == v.contains(x),
-    decreases v.len(),
-{
-    if v.len() > 0 {
-        lemma_votes_view(v.drop_last());
-        assert forall|x: u64| #![auto] votes_view(v).contains(x as int) == v.contains(x) by {
-            if v.drop_last().contains(x) {
-                let i = choose|i: int| 0 <= i < v.drop_last().len() && v.drop_last()[i] == x;
-                assert(v[i] == x);
-            }
-            if votes_view(v).contains(x as int) {
-                if x == v.last() {
-                    assert(v[v.len() - 1] == x);
-                }
-            }
-            if v.contains(x) {
-                let i = choose|i: int| 0 <= i < v.len() && v[i] == x;
-                if i < v.len() - 1 {
-                    assert(v.drop_last()[i] == x);
-                } else {
-                    assert(x == v.last());
-                }
-            }
-        }
-    }
-}
-
-/// The cardinality discharge for quorum guards: a duplicate-free vote
-/// vector abstracts to a set of exactly its length.
-pub proof fn lemma_votes_view_len(v: Seq<u64>)
-    requires
-        v.no_duplicates(),
-    ensures
-        votes_view(v).finite(),
-        votes_view(v).len() == v.len(),
-    decreases v.len(),
-{
-    lemma_votes_view(v);
-    if v.len() > 0 {
-        let dl = v.drop_last();
-        assert(dl.no_duplicates());
-        lemma_votes_view_len(dl);
-        lemma_votes_view(dl);
-        // The last element is fresh, so the insert grows the set by one.
-        assert(!dl.contains(v.last()));
-        assert(!votes_view(dl).contains(v.last() as int));
-    }
-}
-
-/// votes_view holds u64 images only: every member comes from an element.
-pub proof fn lemma_votes_view_full(v: Seq<u64>)
-    ensures
-        forall|y: int| #[trigger] votes_view(v).contains(y)
-            ==> exists|x: u64| y == x as int && v.contains(x),
-    decreases v.len(),
-{
-    if v.len() > 0 {
-        lemma_votes_view_full(v.drop_last());
-        assert forall|y: int| #[trigger] votes_view(v).contains(y)
-            implies exists|x: u64| y == x as int && v.contains(x)
-        by {
-            if y == v.last() as int {
-                assert(v[v.len() - 1] == v.last());
-                assert(v.contains(v.last()));
-            } else {
-                assert(votes_view(v)
-                    == votes_view(v.drop_last()).insert(v.last() as int));
-                assert(votes_view(v.drop_last()).contains(y));
-                assert(exists|x: u64| y == x as int && v.drop_last().contains(x));
-                let x = choose|x: u64| y == x as int && v.drop_last().contains(x);
-                let i = choose|i: int|
-                    0 <= i < v.drop_last().len() && v.drop_last()[i] == x;
-                assert(v.drop_last()[i] == v[i]);
-                assert(v[i] == x);
-                assert(v.contains(x));
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------
-// The AdvanceCommitIndex quorum guard: closure-free counting
-// machinery bridged to the spec's replicator_count filter.
-// ---------------------------------------------------------------
-
-/// Does peer `x` count as having replicated up to `idx`?
-pub open spec fn repl_match(my: u64, mi: Map<u64, u64>, idx: int, x: u64) -> bool {
-    x == my || (mi.contains_key(x) && mi[x] as int >= idx)
-}
-
-/// The set of replicated peers, built recursively (no closures).
-pub open spec fn repl_set(v: Seq<u64>, my: u64, mi: Map<u64, u64>, idx: int) -> Set<int>
-    decreases v.len(),
-{
-    if v.len() == 0 {
-        Set::<int>::empty()
-    } else {
-        let rest = repl_set(v.drop_last(), my, mi, idx);
-        if repl_match(my, mi, idx, v.last()) {
-            rest.insert(v.last() as int)
-        } else {
-            rest
-        }
-    }
-}
-
-/// What the counting loop computes.
-pub open spec fn repl_seq_count(v: Seq<u64>, my: u64, mi: Map<u64, u64>, idx: int) -> int
-    decreases v.len(),
-{
-    if v.len() == 0 {
-        0int
-    } else {
-        repl_seq_count(v.drop_last(), my, mi, idx)
-            + if repl_match(my, mi, idx, v.last()) { 1int } else { 0int }
-    }
-}
-
-/// u64-level two-way characterization of repl_set, plus finiteness.
-pub proof fn lemma_repl_set(v: Seq<u64>, my: u64, mi: Map<u64, u64>, idx: int)
-    ensures
-        repl_set(v, my, mi, idx).finite(),
-        forall|x: u64| #![auto] repl_set(v, my, mi, idx).contains(x as int)
-            == (v.contains(x) && repl_match(my, mi, idx, x)),
-    decreases v.len(),
-{
-    if v.len() > 0 {
-        lemma_repl_set(v.drop_last(), my, mi, idx);
-        assert forall|x: u64| #![auto] repl_set(v, my, mi, idx).contains(x as int)
-            == (v.contains(x) && repl_match(my, mi, idx, x))
-        by {
-            if v.drop_last().contains(x) {
-                let i = choose|i: int| 0 <= i < v.drop_last().len() && v.drop_last()[i] == x;
-                assert(v[i] == x);
-            }
-            if repl_set(v, my, mi, idx).contains(x as int) {
-                if repl_match(my, mi, idx, v.last()) && x == v.last() {
-                    assert(v[v.len() - 1] == x);
-                }
-            }
-            if v.contains(x) {
-                let i = choose|i: int| 0 <= i < v.len() && v[i] == x;
-                if i < v.len() - 1 {
-                    assert(v.drop_last()[i] == x);
-                } else {
-                    assert(x == v.last());
-                }
-            }
-        }
-    }
-}
-
-/// repl_set holds u64 images only.
-pub proof fn lemma_repl_set_full(v: Seq<u64>, my: u64, mi: Map<u64, u64>, idx: int)
-    ensures
-        forall|y: int| #[trigger] repl_set(v, my, mi, idx).contains(y)
-            ==> exists|x: u64| #![auto] y == x as int && v.contains(x) && repl_match(my, mi, idx, x),
-    decreases v.len(),
-{
-    if v.len() > 0 {
-        lemma_repl_set_full(v.drop_last(), my, mi, idx);
-        assert forall|y: int| #[trigger] repl_set(v, my, mi, idx).contains(y)
-            implies exists|x: u64| #![auto] y == x as int && v.contains(x) && repl_match(my, mi, idx, x)
-        by {
-            if repl_match(my, mi, idx, v.last()) && y == v.last() as int {
-                assert(v[v.len() - 1] == v.last());
-                assert(v.contains(v.last()));
-            } else {
-                assert(repl_set(v.drop_last(), my, mi, idx).contains(y));
-                assert(exists|x: u64| #![auto] y == x as int && v.drop_last().contains(x)
-                    && repl_match(my, mi, idx, x));
-                let x = choose|x: u64| #![auto] y == x as int && v.drop_last().contains(x)
-                    && repl_match(my, mi, idx, x);
-                let i = choose|i: int|
-                    0 <= i < v.drop_last().len() && v.drop_last()[i] == x;
-                assert(v.drop_last()[i] == v[i]);
-                assert(v[i] == x);
-                assert(v.contains(x));
-            }
-        }
-    }
-}
-
-/// Duplicate-free counting: the set's cardinality is the loop's count.
-pub proof fn lemma_repl_set_count(v: Seq<u64>, my: u64, mi: Map<u64, u64>, idx: int)
-    requires
-        v.no_duplicates(),
-    ensures
-        repl_set(v, my, mi, idx).len() == repl_seq_count(v, my, mi, idx),
-    decreases v.len(),
-{
-    lemma_repl_set(v, my, mi, idx);
-    if v.len() > 0 {
-        let dl = v.drop_last();
-        assert(dl.no_duplicates());
-        lemma_repl_set_count(dl, my, mi, idx);
-        lemma_repl_set(dl, my, mi, idx);
-        if repl_match(my, mi, idx, v.last()) {
-            // Freshness: the last element's image is not in the rest.
-            assert(!dl.contains(v.last()));
-            assert(!repl_set(dl, my, mi, idx).contains(v.last() as int));
-        }
-    }
-}
-
-/// The spec's filter set, named so it can be reasoned about. The closure
-/// literal is identical to the one inside replicator_count, so Verus's
-/// encoding identifies the two terms.
-pub open spec fn replicator_set(s: LState, c: LConstants, idx: int) -> Set<int> {
-    c.servers.filter(|v: int| v == c.my_id
-        || (s.match_index.contains_key(v as u64) && s.match_index[v as u64] as int >= idx))
-}
-
-pub proof fn lemma_replicator_count_is_set(s: LState, c: LConstants, idx: int)
-    ensures
-        replicator_count(s, c, idx) == replicator_set(s, c, idx).len() as int,
-{
-}
-
-/// The bridge: under the c_bound bindings, the spec's filter set IS the
-/// closure-free concrete set.
-pub proof fn lemma_replicator_set_concrete(
-    s: LState, c: LConstants, idx: int, v: Seq<u64>, my: u64,
-)
-    requires
-        c.servers == votes_view(v),
-        c.my_id == my as int,
-    ensures
-        replicator_set(s, c, idx) == repl_set(v, my, s.match_index, idx),
-{
-    lemma_votes_view(v);
-    lemma_votes_view_full(v);
-    lemma_repl_set(v, my, s.match_index, idx);
-    lemma_repl_set_full(v, my, s.match_index, idx);
-    assert forall|y: int| #![auto]
-        replicator_set(s, c, idx).contains(y) == repl_set(v, my, s.match_index, idx).contains(y)
-    by {
-        if replicator_set(s, c, idx).contains(y) {
-            assert(c.servers.contains(y));
-            assert(votes_view(v).contains(y));
-            let x = choose|x: u64| y == x as int && v.contains(x);
-            // The filter closure at the u64 image is exactly repl_match.
-            assert(repl_match(my, s.match_index, idx, x));
-            assert(repl_set(v, my, s.match_index, idx).contains(x as int));
-        }
-        if repl_set(v, my, s.match_index, idx).contains(y) {
-            let x = choose|x: u64| #![auto] y == x as int && v.contains(x)
-                && repl_match(my, s.match_index, idx, x);
-            assert(votes_view(v).contains(x as int));
-            assert(c.servers.contains(y));
-        }
-    }
-    assert(replicator_set(s, c, idx) =~= repl_set(v, my, s.match_index, idx));
-}
 
 /// Experimental node: the marked fields of the vote + replication +
 /// vote-counting paths, plus the ghost log. Still unmarked: timers,
@@ -626,12 +280,7 @@ impl ExpNode {
         let ghost s_entry = replay(l_entry);
 
         // -- open the message group --
-        let ghost m = LRaftMessage::RequestVote {
-            term: term as int,
-            candidate: candidate_id as int,
-            last_log_index: last_log_index as int,
-            last_log_term: last_log_term as int,
-        };
+        let ghost m = rv_msg(term, candidate_id, last_log_index, last_log_term);
         self.log = Ghost(self.log@.push(Entry::Recv(m)));
         proof { lemma_seg_open(l_entry, Entry::Recv(m), c); }
 
@@ -688,24 +337,11 @@ impl ExpNode {
         // The response the spec demands: its last-log summary comes from
         // the replayed segment-start state.
         let ghost g7 = self.log@;
-        let ghost resp = LRaftMessage::VoteResponse {
-            term: term as int,
-            granted: true,
-            voter: c.my_id,
-            voter_last_log_index: s_mid.log.len() as int,
-            voter_last_log_term: if s_mid.log.len() == 0 { 0int } else {
-                s_mid.log[s_mid.log.len() - 1].term
-            },
-        };
+        let ghost resp = grant_resp(s_mid, c, term);
         self.log = Ghost(self.log@.push(Entry::Send(resp)));
         proof { lemma_seg_send(g7, resp, c); }
 
-        let ghost gv = ActionLabel::GrantVote {
-            candidate_term: term as int,
-            candidate_last_log_term: last_log_term as int,
-            candidate_last_log_index: last_log_index as int,
-            candidate_id: candidate_id as int,
-        };
+        let ghost gv = gv_label(term, last_log_term, last_log_index, candidate_id);
         proof {
             assert(seg_sends(self.log@) =~= seq![resp]);
             // Guard: term >= s_mid.current_term from the path condition
@@ -753,13 +389,7 @@ impl ExpNode {
         let ghost s_entry = replay(l_entry);
 
         // -- open the message group --
-        let ghost m = LRaftMessage::VoteResponse {
-            term: term as int,
-            granted: granted,
-            voter: voter as int,
-            voter_last_log_index: voter_last_log_index as int,
-            voter_last_log_term: voter_last_log_term as int,
-        };
+        let ghost m = vr_msg(term, granted, voter, voter_last_log_index, voter_last_log_term);
         self.log = Ghost(self.log@.push(Entry::Recv(m)));
         proof { lemma_seg_open(l_entry, Entry::Recv(m), c); }
 
@@ -801,36 +431,15 @@ impl ExpNode {
         let already = vec_contains(&self.votes, voter);
         if !already {
             self.votes.push(voter);
-            proof {
-                assert(self.votes@ == prev_votes.push(voter));
-                assert forall|i: int, j: int|
-                    0 <= i < self.votes@.len() && 0 <= j < self.votes@.len() && i != j
-                    implies self.votes@[i] != self.votes@[j]
-                by {
-                    let n = prev_votes.len() as int;
-                    if i < n && j < n {
-                    } else if i < n && j == n {
-                        if prev_votes[i] == voter {
-                            assert(prev_votes.contains(voter));
-                        }
-                    } else if j < n && i == n {
-                        if prev_votes[j] == voter {
-                            assert(prev_votes.contains(voter));
-                        }
-                    }
-                }
-                assert(self.votes@.no_duplicates());
-            }
+            proof { lemma_no_dup_push(prev_votes, voter); }
         }
         let ghost new_votes = votes_view(self.votes@);
         proof {
             // In both cases the new abstract set is exactly insert(voter).
-            lemma_votes_view(prev_votes);
             if already {
-                assert(votes_view(prev_votes).insert(voter as int) =~= votes_view(prev_votes));
+                lemma_votes_view_insert_existing(prev_votes, voter);
             } else {
-                assert(self.votes@.drop_last() =~= prev_votes);
-                assert(new_votes == votes_view(prev_votes).insert(voter as int));
+                lemma_votes_view_push(prev_votes, voter);
             }
             assert(new_votes == s_entry.votes_granted.insert(voter as int));
         }
@@ -908,12 +517,7 @@ impl ExpNode {
         let ghost l_entry = self.log@;
         let ghost s_entry = replay(l_entry);
 
-        let ghost m = LRaftMessage::AppendResponse {
-            term: term as int,
-            success: success,
-            match_index: match_index_arg as int,
-            follower: follower as int,
-        };
+        let ghost m = ar_msg(term, success, match_index_arg, follower);
         self.log = Ghost(self.log@.push(Entry::Recv(m)));
         proof { lemma_seg_open(l_entry, Entry::Recv(m), c); }
 
@@ -962,14 +566,7 @@ impl ExpNode {
             self.log = Ghost(self.log@.push(Entry::Set(LogField::NextIndex, LogValue::VU64Map(self.next_index@))));
             proof { lemma_seg_set(g2, LogField::NextIndex, LogValue::VU64Map(self.next_index@), c); }
 
-            let ghost lab = ActionLabel::HandleAppendResponse {
-                resp_term: term as int,
-                resp_success: success,
-                resp_match_index: match_index_arg as int,
-                resp_follower: follower as int,
-                follower: follower,
-                new_match_index: match_index_arg,
-            };
+            let ghost lab = har_label(term, success, match_index_arg, follower);
             proof {
                 assert(c.servers.contains(follower as int));
                 assert(s_entry.log.len() == self.raft_log@.len());
@@ -996,13 +593,7 @@ impl ExpNode {
                 }
             }
 
-            let ghost lab = ActionLabel::HandleAppendReject {
-                resp_term: term as int,
-                resp_success: success,
-                resp_match_index: match_index_arg as int,
-                resp_follower: follower as int,
-                follower: follower,
-            };
+            let ghost lab = haj_label(term, success, match_index_arg, follower);
             proof {
                 assert(c.servers.contains(follower as int));
                 assert(LHandleAppendReject(
@@ -1279,24 +870,14 @@ impl ExpNode {
         proof {
             lemma_seg_set(t4, LogField::VotesGranted,
                           LogValue::VIntSet(Set::<int>::empty().insert(c.my_id)), c);
-            let ghost vs = self.votes@;
-            assert(vs.drop_last() =~= Seq::<u64>::empty());
-            assert(votes_view(vs.drop_last()) == Set::<int>::empty());
-            assert(votes_view(vs) == votes_view(vs.drop_last()).insert(vs.last() as int));
-            assert(votes_view(self.votes@) == Set::<int>::empty().insert(c.my_id));
-            assert(self.votes@.no_duplicates());
+            assert(self.votes@ =~= Seq::<u64>::empty().push(self.my_id));
+            lemma_votes_view_push(Seq::<u64>::empty(), self.my_id);
+            lemma_no_dup_push(Seq::<u64>::empty(), self.my_id);
         }
 
         // The RequestVote broadcast payload the spec demands.
         let ghost t5 = self.log@;
-        let ghost rv = LRaftMessage::RequestVote {
-            term: s0.current_term + 1,
-            candidate: c.my_id,
-            last_log_index: s0.log.len() as int,
-            last_log_term: if s0.log.len() == 0 { 0int } else {
-                s0.log[s0.log.len() - 1].term
-            },
-        };
+        let ghost rv = timeout_rv(s0, c);
         self.log = Ghost(self.log@.push(Entry::Send(rv)));
         proof { lemma_seg_send(t5, rv, c); }
 
@@ -1435,15 +1016,7 @@ impl ExpNode {
         let ghost s0 = replay(l_entry);
 
         // -- open the message group --
-        let ghost m = LRaftMessage::AppendEntries {
-            term: ae_term as int,
-            leader: ae_leader as int,
-            prev_index: ae_prev_index as int,
-            prev_term: ae_prev_term as int,
-            value: ae_value as int,
-            has_entry: ae_has_entry,
-            leader_commit: ae_leader_commit as int,
-        };
+        let ghost m = ae_msg(ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry, ae_leader_commit);
         self.log = Ghost(self.log@.push(Entry::Recv(m)));
         proof { lemma_seg_open(l_entry, Entry::Recv(m), c); }
 
@@ -1516,24 +1089,11 @@ impl ExpNode {
 
         // -- respond --
         let ghost g3 = self.log@;
-        let ghost resp = LRaftMessage::AppendResponse {
-            term: ae_term as int,
-            success: true,
-            match_index: if ae_has_entry { s0.log.len() as int + 1 } else { ae_prev_index as int },
-            follower: c.my_id,
-        };
+        let ghost resp = append_resp(s0, c, ae_term, ae_prev_index, ae_has_entry);
         self.log = Ghost(self.log@.push(Entry::Send(resp)));
         proof { lemma_seg_send(g3, resp, c); }
 
-        let ghost lab = ActionLabel::FollowerAppendEntries {
-            ae_term: ae_term as int,
-            ae_leader: ae_leader as int,
-            ae_prev_index: ae_prev_index as int,
-            ae_prev_term: ae_prev_term as int,
-            ae_value: ae_value as int,
-            ae_has_entry: ae_has_entry,
-            ae_leader_commit: ae_leader_commit as int,
-        };
+        let ghost lab = fae_label(ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry, ae_leader_commit);
         proof {
             assert(seg_sends(self.log@) =~= seq![resp]);
             assert(ae_term as int >= s0.current_term);
