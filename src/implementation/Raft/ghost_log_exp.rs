@@ -53,6 +53,7 @@ pub struct ExpNode {
     pub peers: Vec<u64>,
     pub match_index: HashMap<u64, u64>,
     pub next_index: HashMap<u64, u64>,
+    pub c: Ghost<LConstants>,
     pub log: Ghost<Seq<Entry>>,
 }
 
@@ -73,12 +74,13 @@ impl ExpNode {
         &&& r.next_index == self.next_index@
     }
 
-    /// The constants the node was configured with agree with the ghost
-    /// constants: id, quorum threshold, and cluster membership.
-    pub open spec fn c_bound(self, c: LConstants) -> bool {
-        &&& c.my_id == self.my_id as int
-        &&& c.quorum_size == self.quorum as int
-        &&& forall|x: u64| self.peers@.contains(x) == c.servers.contains(x as int)
+    /// The constants the node was configured with agree with its ghost
+    /// constants: id, quorum threshold, and cluster membership. Fixed at
+    /// construction; part of inv, so contracts never mention it.
+    pub open spec fn c_bound(self) -> bool {
+        &&& self.c@.my_id == self.my_id as int
+        &&& self.c@.quorum_size == self.quorum as int
+        &&& forall|x: u64| #![auto] self.peers@.contains(x) == self.c@.servers.contains(x as int)
     }
 
     /// The handler-boundary invariant: coupling + refinement of the
@@ -86,20 +88,26 @@ impl ExpNode {
     /// well-formed + duplicate-free vote tracking (so cardinality
     /// equals count). Deliberately broken mid-action; re-established
     /// at every Close and every handler exit.
-    pub open spec fn inv(self, c: LConstants) -> bool {
+    pub open spec fn inv(self) -> bool {
+        &&& self.c_bound()
         &&& self.coupled()
-        &&& log_inv(self.log@, c)
+        &&& log_inv(self.log@, self.c@)
         &&& fully_closed(self.log@)
         &&& wf(self.log@)
         &&& self.votes@.no_duplicates()
     }
 
-    /// The verified base case of the induction: a fresh node satisfies
-    /// inv for every choice of constants (the bindings in c_bound are a
-    /// separate per-call hypothesis).
-    pub fn new(my_id: u64, quorum: u64, peers: Vec<u64>) -> (node: Self)
+    /// The verified base case of the induction: a fresh node, bound at
+    /// construction to constants that agree with its configuration,
+    /// satisfies inv.
+    pub fn new(my_id: u64, quorum: u64, peers: Vec<u64>, Ghost(c): Ghost<LConstants>) -> (node: Self)
+        requires
+            c.my_id == my_id as int,
+            c.quorum_size == quorum as int,
+            forall|x: u64| #![auto] peers@.contains(x) == c.servers.contains(x as int),
         ensures
-            forall|c: LConstants| #[trigger] node.inv(c),
+            node.inv(),
+            node.c@ == c,
             node.my_id == my_id,
             node.quorum == quorum,
             node.peers == peers,
@@ -117,6 +125,7 @@ impl ExpNode {
             peers,
             match_index: HashMap::new(),
             next_index: HashMap::new(),
+            c: Ghost(c),
             log: Ghost(Seq::<Entry>::empty()),
         };
         proof {
@@ -126,9 +135,7 @@ impl ExpNode {
             assert(node.votes@ =~= Seq::<u64>::empty());
             assert(votes_view(node.votes@) =~= Set::<int>::empty());
             assert(node.coupled());
-            assert forall|c: LConstants| #[trigger] node.inv(c) by {
-                lemma_empty_log_refines(c);
-            }
+            lemma_empty_log_refines(c);
         }
         node
     }
@@ -158,14 +165,14 @@ impl ExpNode {
     // appends Set entries; knows nothing about action boundaries.
     // -----------------------------------------------------------
 
-    fn reset(&mut self, term: u64, Ghost(c): Ghost<LConstants>)
+    fn reset(&mut self, term: u64)
         requires
             old(self).coupled(),
-            log_inv(old(self).log@, c),
+            log_inv(old(self).log@, old(self).c@),
             wf(old(self).log@),
         ensures
             self.coupled(),
-            log_inv(self.log@, c),
+            log_inv(self.log@, self.c@),
             wf(self.log@),
             seg_state(self.log@) == seg_state(old(self).log@),
             seg_sends(self.log@) == seg_sends(old(self).log@),
@@ -182,6 +189,7 @@ impl ExpNode {
             self.peers == old(self).peers,
             self.match_index == old(self).match_index,
             self.next_index == old(self).next_index,
+            self.c == old(self).c,
             replay(self.log@) == (LState {
                 current_term: term as int,
                 has_voted: false,
@@ -190,6 +198,7 @@ impl ExpNode {
                 ..replay(old(self).log@)
             }),
     {
+        let ghost c = self.c@;
         let ghost l0 = self.log@;
         self.current_term = term;
         self.log = Ghost(self.log@.push(Entry::Set(LogField::CurrentTerm, LogValue::VInt(term as int))));
@@ -216,14 +225,14 @@ impl ExpNode {
     // not close anything.
     // -----------------------------------------------------------
 
-    fn become_follower(&mut self, term: u64, Ghost(c): Ghost<LConstants>)
+    fn become_follower(&mut self, term: u64)
         requires
             old(self).coupled(),
-            log_inv(old(self).log@, c),
+            log_inv(old(self).log@, old(self).c@),
             wf(old(self).log@),
         ensures
             self.coupled(),
-            log_inv(self.log@, c),
+            log_inv(self.log@, self.c@),
             wf(self.log@),
             seg_state(self.log@) == seg_state(old(self).log@),
             seg_sends(self.log@) == seg_sends(old(self).log@),
@@ -240,6 +249,7 @@ impl ExpNode {
             self.peers == old(self).peers,
             self.match_index == old(self).match_index,
             self.next_index == old(self).next_index,
+            self.c == old(self).c,
             replay(self.log@) == (LState {
                 current_term: term as int,
                 role: LServerRole::Follower,
@@ -249,7 +259,8 @@ impl ExpNode {
                 ..replay(old(self).log@)
             }),
     {
-        self.reset(term, Ghost(c));
+        let ghost c = self.c@;
+        self.reset(term);
         let ghost l4 = self.log@;
         self.role = ExpRole::Follower;
         self.log = Ghost(self.log@.push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower))));
@@ -267,15 +278,13 @@ impl ExpNode {
         candidate_id: u64,
         last_log_index: u64,
         last_log_term: u64,
-        Ghost(c): Ghost<LConstants>,
     ) -> (granted: bool)
         requires
-            old(self).inv(c),
-            old(self).c_bound(c),
+            old(self).inv(),
         ensures
-            self.inv(c),
-            self.c_bound(c),
+            self.inv(),
     {
+        let ghost c = self.c@;
         let ghost l_entry = self.log@;
         let ghost s_entry = replay(l_entry);
 
@@ -286,7 +295,7 @@ impl ExpNode {
 
         // -- step down if the candidate's term is newer: closes action #1 --
         if term > self.current_term {
-            self.become_follower(term, Ghost(c));
+            self.become_follower(term);
             let ghost sd = ActionLabel::StepDown { new_term: term as int };
             proof {
                 // Guard from the path condition through the coupling at entry.
@@ -376,15 +385,13 @@ impl ExpNode {
         voter: u64,
         voter_last_log_index: u64,
         voter_last_log_term: u64,
-        Ghost(c): Ghost<LConstants>,
     )
         requires
-            old(self).inv(c),
-            old(self).c_bound(c),
+            old(self).inv(),
         ensures
-            self.inv(c),
-            self.c_bound(c),
+            self.inv(),
     {
+        let ghost c = self.c@;
         let ghost l_entry = self.log@;
         let ghost s_entry = replay(l_entry);
 
@@ -396,7 +403,7 @@ impl ExpNode {
         // -- higher term: step down; a follower counts no votes, so this
         //    is the only action this call closes --
         if term > self.current_term {
-            self.become_follower(term, Ghost(c));
+            self.become_follower(term);
             let ghost sd = ActionLabel::StepDown { new_term: term as int };
             proof {
                 assert(term as int > s_entry.current_term);
@@ -505,15 +512,13 @@ impl ExpNode {
         success: bool,
         match_index_arg: u64,
         follower: u64,
-        Ghost(c): Ghost<LConstants>,
     )
         requires
-            old(self).inv(c),
-            old(self).c_bound(c),
+            old(self).inv(),
         ensures
-            self.inv(c),
-            self.c_bound(c),
+            self.inv(),
     {
+        let ghost c = self.c@;
         let ghost l_entry = self.log@;
         let ghost s_entry = replay(l_entry);
 
@@ -523,7 +528,7 @@ impl ExpNode {
 
         // -- higher term: step down; the only action of this call --
         if term > self.current_term {
-            self.become_follower(term, Ghost(c));
+            self.become_follower(term);
             let ghost sd = ActionLabel::StepDown { new_term: term as int };
             proof {
                 assert(term as int > s_entry.current_term);
@@ -610,14 +615,13 @@ impl ExpNode {
     /// spontaneous action whose guards are all data-dependent -- computed
     /// from the concrete log and discharged through log_view indexing.
     /// Pure output: the segment writes nothing.
-    pub fn on_send_append_entries(&mut self, follower: u64, Ghost(c): Ghost<LConstants>)
+    pub fn on_send_append_entries(&mut self, follower: u64)
         requires
-            old(self).inv(c),
-            old(self).c_bound(c),
+            old(self).inv(),
         ensures
-            self.inv(c),
-            self.c_bound(c),
+            self.inv(),
     {
+        let ghost c = self.c@;
         if !self.role_is_leader() {
             return;
         }
@@ -714,20 +718,19 @@ impl ExpNode {
     /// generated CAdvanceCommitIndex takes it as a requires pushed to the
     /// unverified host). Here the concrete counting loop is proved against
     /// the spec's set-cardinality filter.
-    pub fn on_advance_commit(&mut self, nci: u64, Ghost(c): Ghost<LConstants>)
+    pub fn on_advance_commit(&mut self, nci: u64)
         requires
-            old(self).inv(c),
-            old(self).c_bound(c),
+            old(self).inv(),
             // The quorum-cardinality argument additionally needs the exact
             // membership set and duplicate-free peer bookkeeping.
-            c.servers == votes_view(old(self).peers@),
+            old(self).c@.servers == votes_view(old(self).peers@),
             old(self).peers@.no_duplicates(),
         ensures
-            self.inv(c),
-            self.c_bound(c),
-            c.servers == votes_view(self.peers@),
+            self.inv(),
+            self.c@.servers == votes_view(self.peers@),
             self.peers@.no_duplicates(),
     {
+        let ghost c = self.c@;
         if !self.role_is_leader() {
             return;
         }
@@ -812,14 +815,13 @@ impl ExpNode {
     }
 
     /// Timer-driven election: a spontaneous (Tick-triggered) action.
-    pub fn on_timeout(&mut self, Ghost(c): Ghost<LConstants>)
+    pub fn on_timeout(&mut self)
         requires
-            old(self).inv(c),
-            old(self).c_bound(c),
+            old(self).inv(),
         ensures
-            self.inv(c),
-            self.c_bound(c),
+            self.inv(),
     {
+        let ghost c = self.c@;
         if self.role_is_leader() {
             return;
         }
@@ -895,48 +897,40 @@ impl ExpNode {
     // action fires, and when, is decided under inv().
     // -----------------------------------------------------------
 
-    pub fn next(
-        &mut self,
-        packet: Option<ExpMsg>,
-        timeout_fired: bool,
-        Ghost(c): Ghost<LConstants>,
-    )
+    pub fn next(&mut self, packet: Option<ExpMsg>, timeout_fired: bool)
         requires
-            old(self).inv(c),
-            old(self).c_bound(c),
+            old(self).inv(),
         ensures
-            self.inv(c),
-            self.c_bound(c),
+            self.inv(),
     {
         match packet {
             Option::Some(msg) => {
                 match msg {
                     ExpMsg::RequestVote { term, candidate_id, last_log_index, last_log_term } => {
                         let _ = self.handle_request_vote(
-                            term, candidate_id, last_log_index, last_log_term, Ghost(c));
+                            term, candidate_id, last_log_index, last_log_term);
                     },
                     ExpMsg::VoteResponse {
                         term, granted, voter, voter_last_log_index, voter_last_log_term,
                     } => {
                         self.handle_vote_response(
-                            term, granted, voter, voter_last_log_index, voter_last_log_term,
-                            Ghost(c));
+                            term, granted, voter, voter_last_log_index, voter_last_log_term);
                     },
                     ExpMsg::AppendEntries {
                         term, leader, prev_index, prev_term, value, has_entry, leader_commit,
                     } => {
                         let _ = self.handle_append_entries(
                             term, leader, prev_index, prev_term, value, has_entry,
-                            leader_commit, Ghost(c));
+                            leader_commit);
                     },
                     ExpMsg::AppendResponse { term, success, match_index, follower } => {
-                        self.handle_append_response(term, success, match_index, follower, Ghost(c));
+                        self.handle_append_response(term, success, match_index, follower);
                     },
                 }
             },
             Option::None => {
                 if timeout_fired {
-                    self.on_timeout(Ghost(c));
+                    self.on_timeout();
                 }
             },
         }
@@ -944,14 +938,13 @@ impl ExpNode {
 
     /// Client request: a spontaneous action, leader-only. First use of a
     /// marked non-scalar field (the raft log itself).
-    pub fn on_client_request(&mut self, value: u64, Ghost(c): Ghost<LConstants>)
+    pub fn on_client_request(&mut self, value: u64)
         requires
-            old(self).inv(c),
-            old(self).c_bound(c),
+            old(self).inv(),
         ensures
-            self.inv(c),
-            self.c_bound(c),
+            self.inv(),
     {
+        let ghost c = self.c@;
         if !self.role_is_leader() {
             return;
         }
@@ -1003,15 +996,13 @@ impl ExpNode {
         ae_value: u64,
         ae_has_entry: bool,
         ae_leader_commit: u64,
-        Ghost(c): Ghost<LConstants>,
     ) -> (accepted: bool)
         requires
-            old(self).inv(c),
-            old(self).c_bound(c),
+            old(self).inv(),
         ensures
-            self.inv(c),
-            self.c_bound(c),
+            self.inv(),
     {
+        let ghost c = self.c@;
         let ghost l_entry = self.log@;
         let ghost s0 = replay(l_entry);
 
@@ -1052,7 +1043,7 @@ impl ExpNode {
 
         // -- accept path: one segment, one atomic action --
         if ae_term > self.current_term {
-            self.become_follower(ae_term, Ghost(c));
+            self.become_follower(ae_term);
         } else {
             // Equal term: an AppendEntries at our term means there is a
             // leader; adopt Follower without touching the vote state
