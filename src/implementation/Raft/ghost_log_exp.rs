@@ -504,11 +504,18 @@ impl ExpNode {
     // appends Set entries; knows nothing about action boundaries.
     // -----------------------------------------------------------
 
-    fn reset(&mut self, term: u64)
+    fn reset(&mut self, term: u64, Ghost(c): Ghost<LConstants>)
         requires
             old(self).coupled(),
+            log_inv(old(self).log@, c),
+            wf(old(self).log@),
         ensures
             self.coupled(),
+            log_inv(self.log@, c),
+            wf(self.log@),
+            seg_state(self.log@) == seg_state(old(self).log@),
+            seg_sends(self.log@) == seg_sends(old(self).log@),
+            seg_trigger(self.log@) == seg_trigger(old(self).log@),
             self.current_term == term,
             self.has_voted == false,
             self.voted_for == 0u64,
@@ -519,11 +526,8 @@ impl ExpNode {
             self.votes@ == Seq::<u64>::empty(),
             self.quorum == old(self).quorum,
             self.peers == old(self).peers,
-            self.log@ == old(self).log@
-                .push(Entry::Set(LogField::CurrentTerm, LogValue::VInt(term as int)))
-                .push(Entry::Set(LogField::HasVoted, LogValue::VBool(false)))
-                .push(Entry::Set(LogField::VotedFor, LogValue::VInt(0int)))
-                .push(Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()))),
+            self.match_index == old(self).match_index,
+            self.next_index == old(self).next_index,
             replay(self.log@) == (LState {
                 current_term: term as int,
                 has_voted: false,
@@ -533,29 +537,24 @@ impl ExpNode {
             }),
     {
         let ghost l0 = self.log@;
-
         self.current_term = term;
-        let ghost e1 = Entry::Set(LogField::CurrentTerm, LogValue::VInt(term as int));
-        self.log = Ghost(self.log@.push(e1));
-        proof { lemma_replay_push_set(l0, LogField::CurrentTerm, LogValue::VInt(term as int)); }
+        self.log = Ghost(self.log@.push(Entry::Set(LogField::CurrentTerm, LogValue::VInt(term as int))));
+        proof { lemma_seg_set(l0, LogField::CurrentTerm, LogValue::VInt(term as int), c); }
+
         let ghost l1 = self.log@;
-
         self.has_voted = false;
-        let ghost e2 = Entry::Set(LogField::HasVoted, LogValue::VBool(false));
-        self.log = Ghost(self.log@.push(e2));
-        proof { lemma_replay_push_set(l1, LogField::HasVoted, LogValue::VBool(false)); }
+        self.log = Ghost(self.log@.push(Entry::Set(LogField::HasVoted, LogValue::VBool(false))));
+        proof { lemma_seg_set(l1, LogField::HasVoted, LogValue::VBool(false), c); }
+
         let ghost l2 = self.log@;
-
         self.voted_for = 0;
-        let ghost e3 = Entry::Set(LogField::VotedFor, LogValue::VInt(0int));
-        self.log = Ghost(self.log@.push(e3));
-        proof { lemma_replay_push_set(l2, LogField::VotedFor, LogValue::VInt(0int)); }
-        let ghost l3 = self.log@;
+        self.log = Ghost(self.log@.push(Entry::Set(LogField::VotedFor, LogValue::VInt(0int))));
+        proof { lemma_seg_set(l2, LogField::VotedFor, LogValue::VInt(0int), c); }
 
+        let ghost l3 = self.log@;
         self.votes = Vec::new();
-        let ghost e4 = Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()));
-        self.log = Ghost(self.log@.push(e4));
-        proof { lemma_replay_push_set(l3, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())); }
+        self.log = Ghost(self.log@.push(Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()))));
+        proof { lemma_seg_set(l3, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), c); }
     }
 
     // -----------------------------------------------------------
@@ -563,11 +562,18 @@ impl ExpNode {
     // not close anything.
     // -----------------------------------------------------------
 
-    fn become_follower(&mut self, term: u64)
+    fn become_follower(&mut self, term: u64, Ghost(c): Ghost<LConstants>)
         requires
             old(self).coupled(),
+            log_inv(old(self).log@, c),
+            wf(old(self).log@),
         ensures
             self.coupled(),
+            log_inv(self.log@, c),
+            wf(self.log@),
+            seg_state(self.log@) == seg_state(old(self).log@),
+            seg_sends(self.log@) == seg_sends(old(self).log@),
+            seg_trigger(self.log@) == seg_trigger(old(self).log@),
             self.current_term == term,
             self.role == ExpRole::Follower,
             self.has_voted == false,
@@ -578,12 +584,8 @@ impl ExpNode {
             self.votes@ == Seq::<u64>::empty(),
             self.quorum == old(self).quorum,
             self.peers == old(self).peers,
-            self.log@ == old(self).log@
-                .push(Entry::Set(LogField::CurrentTerm, LogValue::VInt(term as int)))
-                .push(Entry::Set(LogField::HasVoted, LogValue::VBool(false)))
-                .push(Entry::Set(LogField::VotedFor, LogValue::VInt(0int)))
-                .push(Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())))
-                .push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower))),
+            self.match_index == old(self).match_index,
+            self.next_index == old(self).next_index,
             replay(self.log@) == (LState {
                 current_term: term as int,
                 role: LServerRole::Follower,
@@ -593,13 +595,11 @@ impl ExpNode {
                 ..replay(old(self).log@)
             }),
     {
-        self.reset(term);
+        self.reset(term, Ghost(c));
         let ghost l4 = self.log@;
-
         self.role = ExpRole::Follower;
-        let ghost e5 = Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower));
-        self.log = Ghost(self.log@.push(e5));
-        proof { lemma_replay_push_set(l4, LogField::Role, LogValue::VRole(LServerRole::Follower)); }
+        self.log = Ghost(self.log@.push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower))));
+        proof { lemma_seg_set(l4, LogField::Role, LogValue::VRole(LServerRole::Follower), c); }
     }
 
     // -----------------------------------------------------------
@@ -623,12 +623,7 @@ impl ExpNode {
             self.c_bound(c),
     {
         let ghost l_entry = self.log@;
-        let ghost b0 = l_entry.len() as int;
         let ghost s_entry = replay(l_entry);
-        proof {
-            lemma_fully_closed_props(l_entry);
-            assert(l_entry.take(b0) =~= l_entry);
-        }
 
         // -- open the message group --
         let ghost m = LRaftMessage::RequestVote {
@@ -638,59 +633,29 @@ impl ExpNode {
             last_log_term: last_log_term as int,
         };
         self.log = Ghost(self.log@.push(Entry::Recv(m)));
-        proof {
-            lemma_push_opener(l_entry, Entry::Recv(m), c);
-            lemma_replay_push_passive(l_entry, Entry::Recv(m));
-            lemma_sends_between_push_non_send(l_entry, Entry::Recv(m), b0);
-        }
-        let ghost l_recv = self.log@;
+        proof { lemma_seg_open(l_entry, Entry::Recv(m), c); }
 
         // -- step down if the candidate's term is newer: closes action #1 --
         if term > self.current_term {
-            self.become_follower(term);
-            let ghost l_sd = self.log@;
+            self.become_follower(term, Ghost(c));
             let ghost sd = ActionLabel::StepDown { new_term: term as int };
             proof {
-                let ghost g1 = l_recv.push(Entry::Set(LogField::CurrentTerm, LogValue::VInt(term as int)));
-                let ghost g2 = g1.push(Entry::Set(LogField::HasVoted, LogValue::VBool(false)));
-                let ghost g3 = g2.push(Entry::Set(LogField::VotedFor, LogValue::VInt(0int)));
-                let ghost g4 = g3.push(Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())));
-                lemma_push_plain(l_recv, Entry::Set(LogField::CurrentTerm, LogValue::VInt(term as int)), c);
-                lemma_push_plain(g1, Entry::Set(LogField::HasVoted, LogValue::VBool(false)), c);
-                lemma_push_plain(g2, Entry::Set(LogField::VotedFor, LogValue::VInt(0int)), c);
-                lemma_push_plain(g3, Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())), c);
-                lemma_push_plain(g4, Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower)), c);
-                lemma_sends_between_push_non_send(l_recv, Entry::Set(LogField::CurrentTerm, LogValue::VInt(term as int)), b0);
-                lemma_sends_between_push_non_send(g1, Entry::Set(LogField::HasVoted, LogValue::VBool(false)), b0);
-                lemma_sends_between_push_non_send(g2, Entry::Set(LogField::VotedFor, LogValue::VInt(0int)), b0);
-                lemma_sends_between_push_non_send(g3, Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())), b0);
-                lemma_sends_between_push_non_send(g4, Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower)), b0);
-
-                assert(replay(l_sd.take(b0)) == s_entry);
-                assert(sends_between(l_sd, b0, l_sd.len() as int)
-                    == Seq::<LRaftMessage>::empty());
                 // Guard from the path condition through the coupling at entry.
                 assert(term as int > s_entry.current_term);
-                assert(LStepDown(s_entry, replay(l_sd), c, term as int,
-                                 sends_between(l_sd, b0, l_sd.len() as int)));
-                assert(label_compatible(sd, group_trigger(l_sd, l_sd.len() as int)));
-                lemma_push_close(l_sd, sd, c);
+                assert(LStepDown(s_entry, replay(self.log@), c, term as int,
+                                 seg_sends(self.log@)));
+                lemma_seg_close(self.log@, sd, c);
             }
             self.log = Ghost(self.log@.push(Entry::Close(sd)));
-            proof {
-                assert(self.log@.take(last_boundary(self.log@)) =~= self.log@);
-            }
+            proof { lemma_fully_closed_props(self.log@); }
         }
 
         let ghost l_mid = self.log@;
-        let ghost b1 = last_boundary(l_mid);
         let ghost s_mid = replay(l_mid);
         proof {
-            assert(replay(l_mid.take(b1)) == s_mid);
-            assert(group_trigger(l_mid, l_mid.len() as int) == Option::Some(Entry::Recv(m)));
-            assert(sends_between(l_mid, b1, l_mid.len() as int)
-                == Seq::<LRaftMessage>::empty());
-            lemma_last_boundary_is_boundary(l_mid);
+            assert(seg_state(l_mid) == s_mid);
+            assert(seg_sends(l_mid) == Seq::<LRaftMessage>::empty());
+            assert(seg_trigger(l_mid) == Option::Some(Entry::Recv(m)));
         }
 
         // -- no-op exits: nothing closed; roll the group opener back --
@@ -705,39 +670,24 @@ impl ExpNode {
 
         // -- grant the vote: closes action #2 (or #1 if no step-down) --
         self.has_voted = true;
-        let ghost e_hv = Entry::Set(LogField::HasVoted, LogValue::VBool(true));
-        self.log = Ghost(self.log@.push(e_hv));
-        proof {
-            lemma_push_plain(l_mid, e_hv, c);
-            lemma_replay_push_set(l_mid, LogField::HasVoted, LogValue::VBool(true));
-            lemma_sends_between_push_non_send(l_mid, e_hv, b1);
-        }
-        let ghost g5 = self.log@;
+        self.log = Ghost(self.log@.push(Entry::Set(LogField::HasVoted, LogValue::VBool(true))));
+        proof { lemma_seg_set(l_mid, LogField::HasVoted, LogValue::VBool(true), c); }
 
+        let ghost g5 = self.log@;
         self.voted_for = candidate_id;
-        let ghost e_vf = Entry::Set(LogField::VotedFor, LogValue::VInt(candidate_id as int));
-        self.log = Ghost(self.log@.push(e_vf));
-        proof {
-            lemma_push_plain(g5, e_vf, c);
-            lemma_replay_push_set(g5, LogField::VotedFor, LogValue::VInt(candidate_id as int));
-            lemma_sends_between_push_non_send(g5, e_vf, b1);
-        }
-        let ghost g6 = self.log@;
+        self.log = Ghost(self.log@.push(Entry::Set(LogField::VotedFor, LogValue::VInt(candidate_id as int))));
+        proof { lemma_seg_set(g5, LogField::VotedFor, LogValue::VInt(candidate_id as int), c); }
 
         // LGrantVote pins the post-state role to Follower; writing it here
         // is idempotent on the paths that can actually reach a grant.
+        let ghost g6 = self.log@;
         self.role = ExpRole::Follower;
-        let ghost e_rl = Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower));
-        self.log = Ghost(self.log@.push(e_rl));
-        proof {
-            lemma_push_plain(g6, e_rl, c);
-            lemma_replay_push_set(g6, LogField::Role, LogValue::VRole(LServerRole::Follower));
-            lemma_sends_between_push_non_send(g6, e_rl, b1);
-        }
-        let ghost g7 = self.log@;
+        self.log = Ghost(self.log@.push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower))));
+        proof { lemma_seg_set(g6, LogField::Role, LogValue::VRole(LServerRole::Follower), c); }
 
         // The response the spec demands: its last-log summary comes from
         // the replayed segment-start state.
+        let ghost g7 = self.log@;
         let ghost resp = LRaftMessage::VoteResponse {
             term: term as int,
             granted: true,
@@ -748,12 +698,7 @@ impl ExpNode {
             },
         };
         self.log = Ghost(self.log@.push(Entry::Send(resp)));
-        proof {
-            lemma_push_plain(g7, Entry::Send(resp), c);
-            lemma_replay_push_passive(g7, Entry::Send(resp));
-            lemma_sends_between_push_send(g7, resp, b1);
-        }
-        let ghost l_gv = self.log@;
+        proof { lemma_seg_send(g7, resp, c); }
 
         let ghost gv = ActionLabel::GrantVote {
             candidate_term: term as int,
@@ -762,20 +707,17 @@ impl ExpNode {
             candidate_id: candidate_id as int,
         };
         proof {
-            assert(sends_between(l_gv, b1, l_gv.len() as int) =~= seq![resp]);
-            assert(replay(l_gv.take(b1)) == s_mid);
+            assert(seg_sends(self.log@) =~= seq![resp]);
             // Guard: term >= s_mid.current_term from the path condition
             // (either the step-down just set them equal, or the stale-term
             // exit ruled out term < current_term); vote freedom from the
             // has_voted check -- both transported through the coupling.
             assert(term as int >= s_mid.current_term);
             assert(!s_mid.has_voted || s_mid.voted_for == candidate_id as int);
-            assert(LGrantVote(s_mid, replay(l_gv), c, term as int,
+            assert(LGrantVote(s_mid, replay(self.log@), c, term as int,
                               last_log_term as int, last_log_index as int,
-                              candidate_id as int,
-                              sends_between(l_gv, b1, l_gv.len() as int)));
-            assert(label_compatible(gv, group_trigger(l_gv, l_gv.len() as int)));
-            lemma_push_close(l_gv, gv, c);
+                              candidate_id as int, seg_sends(self.log@)));
+            lemma_seg_close(self.log@, gv, c);
         }
         self.log = Ghost(self.log@.push(Entry::Close(gv)));
 
@@ -808,12 +750,7 @@ impl ExpNode {
             self.c_bound(c),
     {
         let ghost l_entry = self.log@;
-        let ghost b0 = l_entry.len() as int;
         let ghost s_entry = replay(l_entry);
-        proof {
-            lemma_fully_closed_props(l_entry);
-            assert(l_entry.take(b0) =~= l_entry);
-        }
 
         // -- open the message group --
         let ghost m = LRaftMessage::VoteResponse {
@@ -824,43 +761,18 @@ impl ExpNode {
             voter_last_log_term: voter_last_log_term as int,
         };
         self.log = Ghost(self.log@.push(Entry::Recv(m)));
-        proof {
-            lemma_push_opener(l_entry, Entry::Recv(m), c);
-            lemma_replay_push_passive(l_entry, Entry::Recv(m));
-            lemma_sends_between_push_non_send(l_entry, Entry::Recv(m), b0);
-        }
-        let ghost l_recv = self.log@;
+        proof { lemma_seg_open(l_entry, Entry::Recv(m), c); }
 
         // -- higher term: step down; a follower counts no votes, so this
         //    is the only action this call closes --
         if term > self.current_term {
-            self.become_follower(term);
-            let ghost l_sd = self.log@;
+            self.become_follower(term, Ghost(c));
             let ghost sd = ActionLabel::StepDown { new_term: term as int };
             proof {
-                let ghost g1 = l_recv.push(Entry::Set(LogField::CurrentTerm, LogValue::VInt(term as int)));
-                let ghost g2 = g1.push(Entry::Set(LogField::HasVoted, LogValue::VBool(false)));
-                let ghost g3 = g2.push(Entry::Set(LogField::VotedFor, LogValue::VInt(0int)));
-                let ghost g4 = g3.push(Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())));
-                lemma_push_plain(l_recv, Entry::Set(LogField::CurrentTerm, LogValue::VInt(term as int)), c);
-                lemma_push_plain(g1, Entry::Set(LogField::HasVoted, LogValue::VBool(false)), c);
-                lemma_push_plain(g2, Entry::Set(LogField::VotedFor, LogValue::VInt(0int)), c);
-                lemma_push_plain(g3, Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())), c);
-                lemma_push_plain(g4, Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower)), c);
-                lemma_sends_between_push_non_send(l_recv, Entry::Set(LogField::CurrentTerm, LogValue::VInt(term as int)), b0);
-                lemma_sends_between_push_non_send(g1, Entry::Set(LogField::HasVoted, LogValue::VBool(false)), b0);
-                lemma_sends_between_push_non_send(g2, Entry::Set(LogField::VotedFor, LogValue::VInt(0int)), b0);
-                lemma_sends_between_push_non_send(g3, Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())), b0);
-                lemma_sends_between_push_non_send(g4, Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower)), b0);
-
-                assert(replay(l_sd.take(b0)) == s_entry);
-                assert(sends_between(l_sd, b0, l_sd.len() as int)
-                    == Seq::<LRaftMessage>::empty());
                 assert(term as int > s_entry.current_term);
-                assert(LStepDown(s_entry, replay(l_sd), c, term as int,
-                                 sends_between(l_sd, b0, l_sd.len() as int)));
-                assert(label_compatible(sd, group_trigger(l_sd, l_sd.len() as int)));
-                lemma_push_close(l_sd, sd, c);
+                assert(LStepDown(s_entry, replay(self.log@), c, term as int,
+                                 seg_sends(self.log@)));
+                lemma_seg_close(self.log@, sd, c);
             }
             self.log = Ghost(self.log@.push(Entry::Close(sd)));
             return;
@@ -922,14 +834,9 @@ impl ExpNode {
             }
             assert(new_votes == s_entry.votes_granted.insert(voter as int));
         }
-        let ghost e_v = Entry::Set(LogField::VotesGranted, LogValue::VIntSet(new_votes));
-        self.log = Ghost(self.log@.push(e_v));
-        proof {
-            lemma_push_plain(l_recv, e_v, c);
-            lemma_replay_push_set(l_recv, LogField::VotesGranted, LogValue::VIntSet(new_votes));
-            lemma_sends_between_push_non_send(l_recv, e_v, b0);
-        }
-        let ghost l_rv = self.log@;
+        let ghost l_rv0 = self.log@;
+        self.log = Ghost(self.log@.push(Entry::Set(LogField::VotesGranted, LogValue::VIntSet(new_votes))));
+        proof { lemma_seg_set(l_rv0, LogField::VotesGranted, LogValue::VIntSet(new_votes), c); }
 
         let ghost rvg = ActionLabel::ReceiveVoteGranted {
             vote_term: term as int,
@@ -937,73 +844,43 @@ impl ExpNode {
             voter: voter as int,
         };
         proof {
-            assert(sends_between(l_rv, b0, l_rv.len() as int)
-                == Seq::<LRaftMessage>::empty());
-            assert(replay(l_rv.take(b0)) == s_entry);
             // Guards: Candidate from the role check, granted from the path,
             // membership from the peers binding -- through the coupling.
             assert(c.servers.contains(voter as int));
-            assert(LReceiveVoteGranted(s_entry, replay(l_rv), c, term as int, granted,
-                                       voter as int,
-                                       sends_between(l_rv, b0, l_rv.len() as int)));
-            assert(label_compatible(rvg, group_trigger(l_rv, l_rv.len() as int)));
-            lemma_push_close(l_rv, rvg, c);
+            assert(LReceiveVoteGranted(s_entry, replay(self.log@), c, term as int, granted,
+                                       voter as int, seg_sends(self.log@)));
+            lemma_seg_close(self.log@, rvg, c);
         }
         self.log = Ghost(self.log@.push(Entry::Close(rvg)));
-        proof {
-            assert(self.log@.take(last_boundary(self.log@)) =~= self.log@);
-        }
+        proof { lemma_fully_closed_props(self.log@); }
         let ghost l_v = self.log@;
-        let ghost b1 = l_v.len() as int;
         let ghost s_v = replay(l_v);
 
         // -- quorum reached: closes BecomeLeader --
         if self.votes.len() as u64 >= self.quorum {
             self.role = ExpRole::Leader;
-            let ghost e_r = Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Leader));
-            self.log = Ghost(self.log@.push(e_r));
-            proof {
-                lemma_push_plain(l_v, e_r, c);
-                lemma_replay_push_set(l_v, LogField::Role, LogValue::VRole(LServerRole::Leader));
-                lemma_sends_between_push_non_send(l_v, e_r, b1);
-            }
+            self.log = Ghost(self.log@.push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Leader))));
+            proof { lemma_seg_set(l_v, LogField::Role, LogValue::VRole(LServerRole::Leader), c); }
+
             let ghost q1 = self.log@;
-
             self.match_index = HashMap::new();
-            let ghost e_m = Entry::Set(LogField::MatchIndex, LogValue::VU64Map(Map::<u64, u64>::empty()));
-            self.log = Ghost(self.log@.push(e_m));
-            proof {
-                lemma_push_plain(q1, e_m, c);
-                lemma_replay_push_set(q1, LogField::MatchIndex, LogValue::VU64Map(Map::<u64, u64>::empty()));
-                lemma_sends_between_push_non_send(q1, e_m, b1);
-            }
-            let ghost q2 = self.log@;
+            self.log = Ghost(self.log@.push(Entry::Set(LogField::MatchIndex, LogValue::VU64Map(Map::<u64, u64>::empty()))));
+            proof { lemma_seg_set(q1, LogField::MatchIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), c); }
 
+            let ghost q2 = self.log@;
             self.next_index = HashMap::new();
-            let ghost e_n = Entry::Set(LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty()));
-            self.log = Ghost(self.log@.push(e_n));
-            proof {
-                lemma_push_plain(q2, e_n, c);
-                lemma_replay_push_set(q2, LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty()));
-                lemma_sends_between_push_non_send(q2, e_n, b1);
-            }
-            let ghost l_bl = self.log@;
+            self.log = Ghost(self.log@.push(Entry::Set(LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty()))));
+            proof { lemma_seg_set(q2, LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), c); }
 
             let ghost bl = ActionLabel::BecomeLeader;
             proof {
-                assert(l_v.take(b1) =~= l_v);
-                assert(replay(l_bl.take(b1)) == s_v);
-                assert(sends_between(l_bl, b1, l_bl.len() as int)
-                    == Seq::<LRaftMessage>::empty());
                 // The cardinality discharge: concrete count -> abstract set size.
                 lemma_votes_view_len(self.votes@);
                 assert(s_v.votes_granted == votes_view(self.votes@));
                 assert(s_v.votes_granted.len() >= c.quorum_size);
                 assert(s_v.role is Candidate);
-                assert(LBecomeLeader(s_v, replay(l_bl), c,
-                                     sends_between(l_bl, b1, l_bl.len() as int)));
-                assert(label_compatible(bl, group_trigger(l_bl, l_bl.len() as int)));
-                lemma_push_close(l_bl, bl, c);
+                assert(LBecomeLeader(s_v, replay(self.log@), c, seg_sends(self.log@)));
+                lemma_seg_close(self.log@, bl, c);
             }
             self.log = Ghost(self.log@.push(Entry::Close(bl)));
         }
@@ -1029,12 +906,7 @@ impl ExpNode {
             self.c_bound(c),
     {
         let ghost l_entry = self.log@;
-        let ghost b0 = l_entry.len() as int;
         let ghost s_entry = replay(l_entry);
-        proof {
-            lemma_fully_closed_props(l_entry);
-            assert(l_entry.take(b0) =~= l_entry);
-        }
 
         let ghost m = LRaftMessage::AppendResponse {
             term: term as int,
@@ -1043,41 +915,17 @@ impl ExpNode {
             follower: follower as int,
         };
         self.log = Ghost(self.log@.push(Entry::Recv(m)));
-        proof {
-            lemma_push_opener(l_entry, Entry::Recv(m), c);
-            lemma_replay_push_passive(l_entry, Entry::Recv(m));
-            lemma_sends_between_push_non_send(l_entry, Entry::Recv(m), b0);
-        }
-        let ghost l_recv = self.log@;
+        proof { lemma_seg_open(l_entry, Entry::Recv(m), c); }
 
         // -- higher term: step down; the only action of this call --
         if term > self.current_term {
-            self.become_follower(term);
-            let ghost l_sd = self.log@;
+            self.become_follower(term, Ghost(c));
             let ghost sd = ActionLabel::StepDown { new_term: term as int };
             proof {
-                let ghost g1 = l_recv.push(Entry::Set(LogField::CurrentTerm, LogValue::VInt(term as int)));
-                let ghost g2 = g1.push(Entry::Set(LogField::HasVoted, LogValue::VBool(false)));
-                let ghost g3 = g2.push(Entry::Set(LogField::VotedFor, LogValue::VInt(0int)));
-                let ghost g4 = g3.push(Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())));
-                lemma_push_plain(l_recv, Entry::Set(LogField::CurrentTerm, LogValue::VInt(term as int)), c);
-                lemma_push_plain(g1, Entry::Set(LogField::HasVoted, LogValue::VBool(false)), c);
-                lemma_push_plain(g2, Entry::Set(LogField::VotedFor, LogValue::VInt(0int)), c);
-                lemma_push_plain(g3, Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())), c);
-                lemma_push_plain(g4, Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower)), c);
-                lemma_sends_between_push_non_send(l_recv, Entry::Set(LogField::CurrentTerm, LogValue::VInt(term as int)), b0);
-                lemma_sends_between_push_non_send(g1, Entry::Set(LogField::HasVoted, LogValue::VBool(false)), b0);
-                lemma_sends_between_push_non_send(g2, Entry::Set(LogField::VotedFor, LogValue::VInt(0int)), b0);
-                lemma_sends_between_push_non_send(g3, Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())), b0);
-                lemma_sends_between_push_non_send(g4, Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower)), b0);
-                assert(replay(l_sd.take(b0)) == s_entry);
-                assert(sends_between(l_sd, b0, l_sd.len() as int)
-                    == Seq::<LRaftMessage>::empty());
                 assert(term as int > s_entry.current_term);
-                assert(LStepDown(s_entry, replay(l_sd), c, term as int,
-                                 sends_between(l_sd, b0, l_sd.len() as int)));
-                assert(label_compatible(sd, group_trigger(l_sd, l_sd.len() as int)));
-                lemma_push_close(l_sd, sd, c);
+                assert(LStepDown(s_entry, replay(self.log@), c, term as int,
+                                 seg_sends(self.log@)));
+                lemma_seg_close(self.log@, sd, c);
             }
             self.log = Ghost(self.log@.push(Entry::Close(sd)));
             return;
@@ -1104,25 +952,15 @@ impl ExpNode {
                 return;
             }
 
-            self.match_index.insert(follower, match_index_arg);
-            let ghost e_m = Entry::Set(LogField::MatchIndex, LogValue::VU64Map(self.match_index@));
-            self.log = Ghost(self.log@.push(e_m));
-            proof {
-                lemma_push_plain(l_recv, e_m, c);
-                lemma_replay_push_set(l_recv, LogField::MatchIndex, LogValue::VU64Map(self.match_index@));
-                lemma_sends_between_push_non_send(l_recv, e_m, b0);
-            }
             let ghost g1 = self.log@;
+            self.match_index.insert(follower, match_index_arg);
+            self.log = Ghost(self.log@.push(Entry::Set(LogField::MatchIndex, LogValue::VU64Map(self.match_index@))));
+            proof { lemma_seg_set(g1, LogField::MatchIndex, LogValue::VU64Map(self.match_index@), c); }
 
+            let ghost g2 = self.log@;
             self.next_index.insert(follower, match_index_arg + 1);
-            let ghost e_n = Entry::Set(LogField::NextIndex, LogValue::VU64Map(self.next_index@));
-            self.log = Ghost(self.log@.push(e_n));
-            proof {
-                lemma_push_plain(g1, e_n, c);
-                lemma_replay_push_set(g1, LogField::NextIndex, LogValue::VU64Map(self.next_index@));
-                lemma_sends_between_push_non_send(g1, e_n, b0);
-            }
-            let ghost l_h = self.log@;
+            self.log = Ghost(self.log@.push(Entry::Set(LogField::NextIndex, LogValue::VU64Map(self.next_index@))));
+            proof { lemma_seg_set(g2, LogField::NextIndex, LogValue::VU64Map(self.next_index@), c); }
 
             let ghost lab = ActionLabel::HandleAppendResponse {
                 resp_term: term as int,
@@ -1133,39 +971,30 @@ impl ExpNode {
                 new_match_index: match_index_arg,
             };
             proof {
-                assert(sends_between(l_h, b0, l_h.len() as int)
-                    == Seq::<LRaftMessage>::empty());
-                assert(replay(l_h.take(b0)) == s_entry);
                 assert(c.servers.contains(follower as int));
                 assert(s_entry.log.len() == self.raft_log@.len());
                 assert(u64_inc(match_index_arg) == match_index_arg + 1);
                 assert(LHandleAppendResponse(
-                    s_entry, replay(l_h), c,
+                    s_entry, replay(self.log@), c,
                     term as int, success, match_index_arg as int, follower as int,
-                    follower, match_index_arg,
-                    sends_between(l_h, b0, l_h.len() as int)));
-                assert(label_compatible(lab, group_trigger(l_h, l_h.len() as int)));
-                lemma_push_close(l_h, lab, c);
+                    follower, match_index_arg, seg_sends(self.log@)));
+                lemma_seg_close(self.log@, lab, c);
             }
             self.log = Ghost(self.log@.push(Entry::Close(lab)));
         } else {
             // -- reject: backtrack next_index if we track this follower --
-            let ghost l_before = self.log@;
             if self.next_index.contains_key(&follower) {
                 let ni: u64 = *self.next_index.get(&follower).unwrap();
                 if ni > 0 {
+                    let ghost g1 = self.log@;
                     self.next_index.insert(follower, ni - 1);
-                    let ghost e_n = Entry::Set(LogField::NextIndex, LogValue::VU64Map(self.next_index@));
-                    self.log = Ghost(self.log@.push(e_n));
+                    self.log = Ghost(self.log@.push(Entry::Set(LogField::NextIndex, LogValue::VU64Map(self.next_index@))));
                     proof {
-                        lemma_push_plain(l_before, e_n, c);
-                        lemma_replay_push_set(l_before, LogField::NextIndex, LogValue::VU64Map(self.next_index@));
-                        lemma_sends_between_push_non_send(l_before, e_n, b0);
+                        lemma_seg_set(g1, LogField::NextIndex, LogValue::VU64Map(self.next_index@), c);
                         assert(u64_dec(s_entry.next_index[follower]) == ni - 1);
                     }
                 }
             }
-            let ghost l_h = self.log@;
 
             let ghost lab = ActionLabel::HandleAppendReject {
                 resp_term: term as int,
@@ -1175,17 +1004,12 @@ impl ExpNode {
                 follower: follower,
             };
             proof {
-                assert(sends_between(l_h, b0, l_h.len() as int)
-                    == Seq::<LRaftMessage>::empty());
-                assert(replay(l_h.take(b0)) == s_entry);
                 assert(c.servers.contains(follower as int));
                 assert(LHandleAppendReject(
-                    s_entry, replay(l_h), c,
+                    s_entry, replay(self.log@), c,
                     term as int, success, match_index_arg as int, follower as int,
-                    follower,
-                    sends_between(l_h, b0, l_h.len() as int)));
-                assert(label_compatible(lab, group_trigger(l_h, l_h.len() as int)));
-                lemma_push_close(l_h, lab, c);
+                    follower, seg_sends(self.log@)));
+                lemma_seg_close(self.log@, lab, c);
             }
             self.log = Ghost(self.log@.push(Entry::Close(lab)));
         }
@@ -1245,22 +1069,15 @@ impl ExpNode {
         };
 
         let ghost l_entry = self.log@;
-        let ghost b0 = l_entry.len() as int;
         let ghost s0 = replay(l_entry);
         proof {
-            lemma_fully_closed_props(l_entry);
-            assert(l_entry.take(b0) =~= l_entry);
             assert(s0.log.len() == self.raft_log@.len());
         }
 
         self.log = Ghost(self.log@.push(Entry::Tick));
-        proof {
-            lemma_push_opener(l_entry, Entry::Tick, c);
-            lemma_replay_push_passive(l_entry, Entry::Tick);
-            lemma_sends_between_push_non_send(l_entry, Entry::Tick, b0);
-        }
-        let ghost t0 = self.log@;
+        proof { lemma_seg_open(l_entry, Entry::Tick, c); }
 
+        let ghost t0 = self.log@;
         let ghost msg = LRaftMessage::AppendEntries {
             term: s0.current_term,
             leader: c.my_id,
@@ -1271,12 +1088,7 @@ impl ExpNode {
             leader_commit: s0.commit_index,
         };
         self.log = Ghost(self.log@.push(Entry::Send(msg)));
-        proof {
-            lemma_push_plain(t0, Entry::Send(msg), c);
-            lemma_replay_push_passive(t0, Entry::Send(msg));
-            lemma_sends_between_push_send(t0, msg, b0);
-        }
-        let ghost l_fin = self.log@;
+        proof { lemma_seg_send(t0, msg, c); }
 
         let ghost lab = ActionLabel::SendAppendEntries {
             follower: follower as int,
@@ -1286,9 +1098,7 @@ impl ExpNode {
             has_entry: has_entry,
         };
         proof {
-            assert(sends_between(l_fin, b0, l_fin.len() as int) =~= seq![msg]);
-            assert(replay(l_fin.take(b0)) == s0);
-            assert(replay(l_fin) == s0);
+            assert(seg_sends(self.log@) =~= seq![msg]);
             assert(c.servers.contains(follower as int));
             // Data-dependent guards, through log_view indexing.
             if prev > 0 {
@@ -1299,12 +1109,10 @@ impl ExpNode {
                 assert(s0.log[prev as int].term == s0.current_term);
             }
             assert(LSendAppendEntries(
-                s0, replay(l_fin), c,
+                s0, replay(self.log@), c,
                 follower as int, entry_value as int, prev as int, prev_term as int,
-                has_entry,
-                sends_between(l_fin, b0, l_fin.len() as int)));
-            assert(label_compatible(lab, group_trigger(l_fin, l_fin.len() as int)));
-            lemma_push_close(l_fin, lab, c);
+                has_entry, seg_sends(self.log@)));
+            lemma_seg_close(self.log@, lab, c);
         }
         self.log = Ghost(self.log@.push(Entry::Close(lab)));
     }
@@ -1382,36 +1190,21 @@ impl ExpNode {
 
         // -- guards all hold: fire the action --
         let ghost l_entry = self.log@;
-        let ghost b0 = l_entry.len() as int;
         let ghost s0 = replay(l_entry);
         proof {
-            lemma_fully_closed_props(l_entry);
-            assert(l_entry.take(b0) =~= l_entry);
             assert(s0.log.len() == self.raft_log@.len());
         }
 
         self.log = Ghost(self.log@.push(Entry::Tick));
-        proof {
-            lemma_push_opener(l_entry, Entry::Tick, c);
-            lemma_replay_push_passive(l_entry, Entry::Tick);
-            lemma_sends_between_push_non_send(l_entry, Entry::Tick, b0);
-        }
-        let ghost t0 = self.log@;
+        proof { lemma_seg_open(l_entry, Entry::Tick, c); }
 
+        let ghost t0 = self.log@;
         self.commit_index = nci;
-        let ghost e_ci = Entry::Set(LogField::CommitIndex, LogValue::VInt(nci as int));
-        self.log = Ghost(self.log@.push(e_ci));
-        proof {
-            lemma_push_plain(t0, e_ci, c);
-            lemma_replay_push_set(t0, LogField::CommitIndex, LogValue::VInt(nci as int));
-            lemma_sends_between_push_non_send(t0, e_ci, b0);
-        }
-        let ghost t1 = self.log@;
+        self.log = Ghost(self.log@.push(Entry::Set(LogField::CommitIndex, LogValue::VInt(nci as int))));
+        proof { lemma_seg_set(t0, LogField::CommitIndex, LogValue::VInt(nci as int), c); }
 
         let ghost lab = ActionLabel::AdvanceCommitIndex { new_commit_index: nci as int };
         proof {
-            assert(sends_between(t1, b0, t1.len() as int) == Seq::<LRaftMessage>::empty());
-            assert(replay(t1.take(b0)) == s0);
             // The quorum guard: loop count -> closure-free set cardinality
             // -> the spec's filter cardinality.
             lemma_replicator_count_is_set(s0, c, nci as int);
@@ -1420,10 +1213,9 @@ impl ExpNode {
             assert(replicator_count(s0, c, nci as int) >= c.quorum_size);
             // The remaining guards, from path conditions through coupling.
             assert(s0.log[nci as int - 1].term == s0.current_term);
-            assert(LAdvanceCommitIndex(s0, replay(t1), c, nci as int,
-                                       sends_between(t1, b0, t1.len() as int)));
-            assert(label_compatible(lab, group_trigger(t1, t1.len() as int)));
-            lemma_push_close(t1, lab, c);
+            assert(LAdvanceCommitIndex(s0, replay(self.log@), c, nci as int,
+                                       seg_sends(self.log@)));
+            lemma_seg_close(self.log@, lab, c);
         }
         self.log = Ghost(self.log@.push(Entry::Close(lab)));
     }
@@ -1447,76 +1239,46 @@ impl ExpNode {
         }
 
         let ghost l_entry = self.log@;
-        let ghost b0 = l_entry.len() as int;
         let ghost s0 = replay(l_entry);
         proof {
-            lemma_fully_closed_props(l_entry);
-            assert(l_entry.take(b0) =~= l_entry);
             // Guard fact, captured before any mutation.
             assert(s0.role is Follower || s0.role is Candidate);
         }
 
         // -- open the spontaneous group --
         self.log = Ghost(self.log@.push(Entry::Tick));
-        proof {
-            lemma_push_opener(l_entry, Entry::Tick, c);
-            lemma_replay_push_passive(l_entry, Entry::Tick);
-            lemma_sends_between_push_non_send(l_entry, Entry::Tick, b0);
-        }
-        let ghost t0 = self.log@;
+        proof { lemma_seg_open(l_entry, Entry::Tick, c); }
 
+        let ghost t0 = self.log@;
         let new_term = self.current_term + 1;
         self.current_term = new_term;
-        let ghost e1 = Entry::Set(LogField::CurrentTerm, LogValue::VInt(new_term as int));
-        self.log = Ghost(self.log@.push(e1));
-        proof {
-            lemma_push_plain(t0, e1, c);
-            lemma_replay_push_set(t0, LogField::CurrentTerm, LogValue::VInt(new_term as int));
-            lemma_sends_between_push_non_send(t0, e1, b0);
-        }
+        self.log = Ghost(self.log@.push(Entry::Set(LogField::CurrentTerm, LogValue::VInt(new_term as int))));
+        proof { lemma_seg_set(t0, LogField::CurrentTerm, LogValue::VInt(new_term as int), c); }
+
         let ghost t1 = self.log@;
-
         self.role = ExpRole::Candidate;
-        let ghost e2 = Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Candidate));
-        self.log = Ghost(self.log@.push(e2));
-        proof {
-            lemma_push_plain(t1, e2, c);
-            lemma_replay_push_set(t1, LogField::Role, LogValue::VRole(LServerRole::Candidate));
-            lemma_sends_between_push_non_send(t1, e2, b0);
-        }
+        self.log = Ghost(self.log@.push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Candidate))));
+        proof { lemma_seg_set(t1, LogField::Role, LogValue::VRole(LServerRole::Candidate), c); }
+
         let ghost t2 = self.log@;
-
         self.has_voted = true;
-        let ghost e3 = Entry::Set(LogField::HasVoted, LogValue::VBool(true));
-        self.log = Ghost(self.log@.push(e3));
-        proof {
-            lemma_push_plain(t2, e3, c);
-            lemma_replay_push_set(t2, LogField::HasVoted, LogValue::VBool(true));
-            lemma_sends_between_push_non_send(t2, e3, b0);
-        }
-        let ghost t3 = self.log@;
+        self.log = Ghost(self.log@.push(Entry::Set(LogField::HasVoted, LogValue::VBool(true))));
+        proof { lemma_seg_set(t2, LogField::HasVoted, LogValue::VBool(true), c); }
 
+        let ghost t3 = self.log@;
         self.voted_for = self.my_id;
-        let ghost e4 = Entry::Set(LogField::VotedFor, LogValue::VInt(c.my_id));
-        self.log = Ghost(self.log@.push(e4));
-        proof {
-            lemma_push_plain(t3, e4, c);
-            lemma_replay_push_set(t3, LogField::VotedFor, LogValue::VInt(c.my_id));
-            lemma_sends_between_push_non_send(t3, e4, b0);
-        }
-        let ghost t4 = self.log@;
+        self.log = Ghost(self.log@.push(Entry::Set(LogField::VotedFor, LogValue::VInt(c.my_id))));
+        proof { lemma_seg_set(t3, LogField::VotedFor, LogValue::VInt(c.my_id), c); }
 
         // Vote for self: the concrete vote set becomes {my_id}.
+        let ghost t4 = self.log@;
         self.votes = Vec::new();
         self.votes.push(self.my_id);
-        let ghost e5 = Entry::Set(LogField::VotesGranted,
-                                  LogValue::VIntSet(Set::<int>::empty().insert(c.my_id)));
-        self.log = Ghost(self.log@.push(e5));
+        self.log = Ghost(self.log@.push(Entry::Set(LogField::VotesGranted,
+            LogValue::VIntSet(Set::<int>::empty().insert(c.my_id)))));
         proof {
-            lemma_push_plain(t4, e5, c);
-            lemma_replay_push_set(t4, LogField::VotesGranted,
-                                  LogValue::VIntSet(Set::<int>::empty().insert(c.my_id)));
-            lemma_sends_between_push_non_send(t4, e5, b0);
+            lemma_seg_set(t4, LogField::VotesGranted,
+                          LogValue::VIntSet(Set::<int>::empty().insert(c.my_id)), c);
             let ghost vs = self.votes@;
             assert(vs.drop_last() =~= Seq::<u64>::empty());
             assert(votes_view(vs.drop_last()) == Set::<int>::empty());
@@ -1524,9 +1286,9 @@ impl ExpNode {
             assert(votes_view(self.votes@) == Set::<int>::empty().insert(c.my_id));
             assert(self.votes@.no_duplicates());
         }
-        let ghost t5 = self.log@;
 
         // The RequestVote broadcast payload the spec demands.
+        let ghost t5 = self.log@;
         let ghost rv = LRaftMessage::RequestVote {
             term: s0.current_term + 1,
             candidate: c.my_id,
@@ -1536,20 +1298,13 @@ impl ExpNode {
             },
         };
         self.log = Ghost(self.log@.push(Entry::Send(rv)));
-        proof {
-            lemma_push_plain(t5, Entry::Send(rv), c);
-            lemma_replay_push_passive(t5, Entry::Send(rv));
-            lemma_sends_between_push_send(t5, rv, b0);
-        }
-        let ghost t6 = self.log@;
+        proof { lemma_seg_send(t5, rv, c); }
 
         let ghost lab = ActionLabel::Timeout;
         proof {
-            assert(sends_between(t6, b0, t6.len() as int) =~= seq![rv]);
-            assert(replay(t6.take(b0)) == s0);
-            assert(LTimeout(s0, replay(t6), c, sends_between(t6, b0, t6.len() as int)));
-            assert(label_compatible(lab, group_trigger(t6, t6.len() as int)));
-            lemma_push_close(t6, lab, c);
+            assert(seg_sends(self.log@) =~= seq![rv]);
+            assert(LTimeout(s0, replay(self.log@), c, seg_sends(self.log@)));
+            lemma_seg_close(self.log@, lab, c);
         }
         self.log = Ghost(self.log@.push(Entry::Close(lab)));
     }
@@ -1621,44 +1376,30 @@ impl ExpNode {
         }
 
         let ghost l_entry = self.log@;
-        let ghost b0 = l_entry.len() as int;
         let ghost s0 = replay(l_entry);
         proof {
-            lemma_fully_closed_props(l_entry);
-            assert(l_entry.take(b0) =~= l_entry);
             assert(s0.role is Leader);
         }
 
         self.log = Ghost(self.log@.push(Entry::Tick));
-        proof {
-            lemma_push_opener(l_entry, Entry::Tick, c);
-            lemma_replay_push_passive(l_entry, Entry::Tick);
-            lemma_sends_between_push_non_send(l_entry, Entry::Tick, b0);
-        }
-        let ghost t0 = self.log@;
+        proof { lemma_seg_open(l_entry, Entry::Tick, c); }
 
+        let ghost t0 = self.log@;
         let new_entry = ExpLogEntry { term: self.current_term, value };
         self.raft_log.push(new_entry);
         let ghost new_log_v = log_view(self.raft_log@);
-        let ghost e1 = Entry::Set(LogField::RaftLog, LogValue::VLog(new_log_v));
-        self.log = Ghost(self.log@.push(e1));
+        self.log = Ghost(self.log@.push(Entry::Set(LogField::RaftLog, LogValue::VLog(new_log_v))));
         proof {
             assert(new_log_v =~= s0.log.push(
                 LLogEntry { term: s0.current_term, value: value as int }));
-            lemma_push_plain(t0, e1, c);
-            lemma_replay_push_set(t0, LogField::RaftLog, LogValue::VLog(new_log_v));
-            lemma_sends_between_push_non_send(t0, e1, b0);
+            lemma_seg_set(t0, LogField::RaftLog, LogValue::VLog(new_log_v), c);
         }
-        let ghost t1 = self.log@;
 
         let ghost lab = ActionLabel::ClientRequest { value: value as int };
         proof {
-            assert(sends_between(t1, b0, t1.len() as int) == Seq::<LRaftMessage>::empty());
-            assert(replay(t1.take(b0)) == s0);
-            assert(LClientRequest(s0, replay(t1), c, value as int,
-                                  sends_between(t1, b0, t1.len() as int)));
-            assert(label_compatible(lab, group_trigger(t1, t1.len() as int)));
-            lemma_push_close(t1, lab, c);
+            assert(LClientRequest(s0, replay(self.log@), c, value as int,
+                                  seg_sends(self.log@)));
+            lemma_seg_close(self.log@, lab, c);
         }
         self.log = Ghost(self.log@.push(Entry::Close(lab)));
     }
@@ -1691,12 +1432,7 @@ impl ExpNode {
             self.c_bound(c),
     {
         let ghost l_entry = self.log@;
-        let ghost b0 = l_entry.len() as int;
         let ghost s0 = replay(l_entry);
-        proof {
-            lemma_fully_closed_props(l_entry);
-            assert(l_entry.take(b0) =~= l_entry);
-        }
 
         // -- open the message group --
         let ghost m = LRaftMessage::AppendEntries {
@@ -1709,12 +1445,7 @@ impl ExpNode {
             leader_commit: ae_leader_commit as int,
         };
         self.log = Ghost(self.log@.push(Entry::Recv(m)));
-        proof {
-            lemma_push_opener(l_entry, Entry::Recv(m), c);
-            lemma_replay_push_passive(l_entry, Entry::Recv(m));
-            lemma_sends_between_push_non_send(l_entry, Entry::Recv(m), b0);
-        }
-        let ghost l_recv = self.log@;
+        proof { lemma_seg_open(l_entry, Entry::Recv(m), c); }
 
         let old_len: usize = self.raft_log.len();
 
@@ -1747,74 +1478,44 @@ impl ExpNode {
         }
 
         // -- accept path: one segment, one atomic action --
-        let ghost l_before_sd = self.log@;
         if ae_term > self.current_term {
-            self.become_follower(ae_term);
-            proof {
-                let ghost g1 = l_recv.push(Entry::Set(LogField::CurrentTerm, LogValue::VInt(ae_term as int)));
-                let ghost g2 = g1.push(Entry::Set(LogField::HasVoted, LogValue::VBool(false)));
-                let ghost g3 = g2.push(Entry::Set(LogField::VotedFor, LogValue::VInt(0int)));
-                let ghost g4 = g3.push(Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())));
-                lemma_push_plain(l_recv, Entry::Set(LogField::CurrentTerm, LogValue::VInt(ae_term as int)), c);
-                lemma_push_plain(g1, Entry::Set(LogField::HasVoted, LogValue::VBool(false)), c);
-                lemma_push_plain(g2, Entry::Set(LogField::VotedFor, LogValue::VInt(0int)), c);
-                lemma_push_plain(g3, Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())), c);
-                lemma_push_plain(g4, Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower)), c);
-                lemma_sends_between_push_non_send(l_recv, Entry::Set(LogField::CurrentTerm, LogValue::VInt(ae_term as int)), b0);
-                lemma_sends_between_push_non_send(g1, Entry::Set(LogField::HasVoted, LogValue::VBool(false)), b0);
-                lemma_sends_between_push_non_send(g2, Entry::Set(LogField::VotedFor, LogValue::VInt(0int)), b0);
-                lemma_sends_between_push_non_send(g3, Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())), b0);
-                lemma_sends_between_push_non_send(g4, Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower)), b0);
-            }
+            self.become_follower(ae_term, Ghost(c));
         } else {
             // Equal term: an AppendEntries at our term means there is a
             // leader; adopt Follower without touching the vote state
             // (the spec's step_down_if_needed leaves it unchanged here).
+            let ghost g0 = self.log@;
             self.role = ExpRole::Follower;
-            let ghost e_rl = Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower));
-            self.log = Ghost(self.log@.push(e_rl));
-            proof {
-                lemma_push_plain(l_before_sd, e_rl, c);
-                lemma_replay_push_set(l_before_sd, LogField::Role, LogValue::VRole(LServerRole::Follower));
-                lemma_sends_between_push_non_send(l_before_sd, e_rl, b0);
-            }
+            self.log = Ghost(self.log@.push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower))));
+            proof { lemma_seg_set(g0, LogField::Role, LogValue::VRole(LServerRole::Follower), c); }
         }
-        let ghost l_sd = self.log@;
 
         // -- append the entry --
         if ae_has_entry {
+            let ghost g1 = self.log@;
             let new_entry = ExpLogEntry { term: ae_term, value: ae_value };
             self.raft_log.push(new_entry);
             let ghost new_log_v = log_view(self.raft_log@);
-            let ghost e_lg = Entry::Set(LogField::RaftLog, LogValue::VLog(new_log_v));
-            self.log = Ghost(self.log@.push(e_lg));
+            self.log = Ghost(self.log@.push(Entry::Set(LogField::RaftLog, LogValue::VLog(new_log_v))));
             proof {
                 assert(new_log_v =~= s0.log.push(
                     LLogEntry { term: ae_term as int, value: ae_value as int }));
-                lemma_push_plain(l_sd, e_lg, c);
-                lemma_replay_push_set(l_sd, LogField::RaftLog, LogValue::VLog(new_log_v));
-                lemma_sends_between_push_non_send(l_sd, e_lg, b0);
+                lemma_seg_set(g1, LogField::RaftLog, LogValue::VLog(new_log_v), c);
             }
         }
-        let ghost l_ap = self.log@;
 
         // -- advance commit index per the leader's word --
-        let ghost l_before_ci = self.log@;
         if ae_leader_commit > self.commit_index {
             let cap: u64 = if ae_has_entry { old_len as u64 + 1 } else { old_len as u64 };
             let new_ci: u64 = if ae_leader_commit <= cap { ae_leader_commit } else { cap };
+            let ghost g2 = self.log@;
             self.commit_index = new_ci;
-            let ghost e_ci = Entry::Set(LogField::CommitIndex, LogValue::VInt(new_ci as int));
-            self.log = Ghost(self.log@.push(e_ci));
-            proof {
-                lemma_push_plain(l_before_ci, e_ci, c);
-                lemma_replay_push_set(l_before_ci, LogField::CommitIndex, LogValue::VInt(new_ci as int));
-                lemma_sends_between_push_non_send(l_before_ci, e_ci, b0);
-            }
+            self.log = Ghost(self.log@.push(Entry::Set(LogField::CommitIndex, LogValue::VInt(new_ci as int))));
+            proof { lemma_seg_set(g2, LogField::CommitIndex, LogValue::VInt(new_ci as int), c); }
         }
-        let ghost l_ci = self.log@;
 
         // -- respond --
+        let ghost g3 = self.log@;
         let ghost resp = LRaftMessage::AppendResponse {
             term: ae_term as int,
             success: true,
@@ -1822,12 +1523,7 @@ impl ExpNode {
             follower: c.my_id,
         };
         self.log = Ghost(self.log@.push(Entry::Send(resp)));
-        proof {
-            lemma_push_plain(l_ci, Entry::Send(resp), c);
-            lemma_replay_push_passive(l_ci, Entry::Send(resp));
-            lemma_sends_between_push_send(l_ci, resp, b0);
-        }
-        let ghost l_fin = self.log@;
+        proof { lemma_seg_send(g3, resp, c); }
 
         let ghost lab = ActionLabel::FollowerAppendEntries {
             ae_term: ae_term as int,
@@ -1839,17 +1535,15 @@ impl ExpNode {
             ae_leader_commit: ae_leader_commit as int,
         };
         proof {
-            assert(sends_between(l_fin, b0, l_fin.len() as int) =~= seq![resp]);
-            assert(replay(l_fin.take(b0)) == s0);
+            assert(seg_sends(self.log@) =~= seq![resp]);
             assert(ae_term as int >= s0.current_term);
             assert(s0.log.len() == old_len as int);
             assert(LFollowerAppendEntries(
-                s0, replay(l_fin), c,
+                s0, replay(self.log@), c,
                 ae_term as int, ae_leader as int, ae_prev_index as int, ae_prev_term as int,
                 ae_value as int, ae_has_entry, ae_leader_commit as int,
-                sends_between(l_fin, b0, l_fin.len() as int)));
-            assert(label_compatible(lab, group_trigger(l_fin, l_fin.len() as int)));
-            lemma_push_close(l_fin, lab, c);
+                seg_sends(self.log@)));
+            lemma_seg_close(self.log@, lab, c);
         }
         self.log = Ghost(self.log@.push(Entry::Close(lab)));
 

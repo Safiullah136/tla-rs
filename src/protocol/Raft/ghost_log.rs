@@ -1005,6 +1005,114 @@ pub proof fn lemma_push_close(log: Seq<Entry>, label: ActionLabel, c: LConstants
 }
 
 // ---------------------------------------------------------------
+// The segment-view API: derived quantities of the open segment, and
+// one bundled lemma per push kind stated purely in those terms. This
+// is the surface a handler (or the future instrumentation macro)
+// touches; the evolution of every derived quantity is the library's
+// problem, not the caller's.
+// ---------------------------------------------------------------
+
+/// The frozen state at the open segment's start.
+pub open spec fn seg_state(log: Seq<Entry>) -> LState {
+    replay(log.take(last_boundary(log)))
+}
+
+/// What the open segment has sent so far.
+pub open spec fn seg_sends(log: Seq<Entry>) -> Seq<LRaftMessage> {
+    sends_between(log, last_boundary(log), log.len() as int)
+}
+
+/// The current group's trigger.
+pub open spec fn seg_trigger(log: Seq<Entry>) -> Option<Entry> {
+    group_trigger(log, log.len() as int)
+}
+
+/// Open a group: fresh segment whose start state is the current replay.
+pub proof fn lemma_seg_open(log: Seq<Entry>, e: Entry, c: LConstants)
+    requires
+        log_inv(log, c),
+        wf(log),
+        fully_closed(log),
+        is_opener(e),
+    ensures
+        log_inv(log.push(e), c),
+        wf(log.push(e)),
+        replay(log.push(e)) == replay(log),
+        seg_state(log.push(e)) == replay(log),
+        seg_sends(log.push(e)) == Seq::<LRaftMessage>::empty(),
+        seg_trigger(log.push(e)) == Option::Some(e),
+        log.push(e).len() == log.len() + 1,
+{
+    let pushed = log.push(e);
+    lemma_push_opener(log, e, c);
+    lemma_replay_push_passive(log, e);
+    lemma_fully_closed_props(log);
+    lemma_sends_between_push_non_send(log, e, last_boundary(log));
+    assert(log.take(last_boundary(log)) =~= log);
+}
+
+/// Append a state write: replay advances by exactly that write; the
+/// segment's start state, sends and trigger are untouched.
+pub proof fn lemma_seg_set(log: Seq<Entry>, f: LogField, v: LogValue, c: LConstants)
+    requires
+        log_inv(log, c),
+        wf(log),
+    ensures
+        log_inv(log.push(Entry::Set(f, v)), c),
+        wf(log.push(Entry::Set(f, v))),
+        replay(log.push(Entry::Set(f, v))) == apply_set(replay(log), f, v),
+        seg_state(log.push(Entry::Set(f, v))) == seg_state(log),
+        seg_sends(log.push(Entry::Set(f, v))) == seg_sends(log),
+        seg_trigger(log.push(Entry::Set(f, v))) == seg_trigger(log),
+{
+    let e = Entry::Set(f, v);
+    lemma_push_plain(log, e, c);
+    lemma_replay_push_set(log, f, v);
+    lemma_last_boundary_is_boundary(log);
+    lemma_sends_between_push_non_send(log, e, last_boundary(log));
+}
+
+/// Append a send: it lands at the end of the segment's output; the
+/// replayed state and the segment's start state are untouched.
+pub proof fn lemma_seg_send(log: Seq<Entry>, m: LRaftMessage, c: LConstants)
+    requires
+        log_inv(log, c),
+        wf(log),
+    ensures
+        log_inv(log.push(Entry::Send(m)), c),
+        wf(log.push(Entry::Send(m))),
+        replay(log.push(Entry::Send(m))) == replay(log),
+        seg_state(log.push(Entry::Send(m))) == seg_state(log),
+        seg_sends(log.push(Entry::Send(m))) == seg_sends(log).push(m),
+        seg_trigger(log.push(Entry::Send(m))) == seg_trigger(log),
+{
+    let e = Entry::Send(m);
+    lemma_push_plain(log, e, c);
+    lemma_replay_push_passive(log, e);
+    lemma_last_boundary_is_boundary(log);
+    lemma_sends_between_push_send(log, m, last_boundary(log));
+}
+
+/// Close the segment. The caller owes exactly the two tickets, both
+/// stated in segment-view terms: the segment is the claimed atomic
+/// action, and the label matches the group's trigger.
+pub proof fn lemma_seg_close(log: Seq<Entry>, label: ActionLabel, c: LConstants)
+    requires
+        log_inv(log, c),
+        wf(log),
+        action_holds(label, seg_state(log), replay(log), c, seg_sends(log)),
+        label_compatible(label, seg_trigger(log)),
+    ensures
+        log_inv(log.push(Entry::Close(label)), c),
+        wf(log.push(Entry::Close(label))),
+        fully_closed(log.push(Entry::Close(label))),
+        replay(log.push(Entry::Close(label))) == replay(log),
+        seg_trigger(log.push(Entry::Close(label))) == seg_trigger(log),
+{
+    lemma_push_close(log, label, c);
+}
+
+// ---------------------------------------------------------------
 // The log-layer entry theorem (design doc §3.3, machine form):
 // a closed, refining log IS a behavior of the atomic spec.
 // ---------------------------------------------------------------
