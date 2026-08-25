@@ -12,6 +12,16 @@
 //! living outside the verification boundary (where tla-rs keeps it today:
 //! LNext is in skip_functions for all ten protocols).
 //!
+//! INSTRUMENTATION PRINCIPLE (non-negotiable): instrumentation only ADDS
+//! ghost lines next to the implementation's own statements; it never
+//! replaces or restructures them. A state write stays literally
+//! `self.field = v;`, followed by the appended ghost push and one lemma
+//! call. The ghost-only operations (open_recv / open_tick / send /
+//! close_seg) are methods because they displace no implementation code:
+//! their pushes are instrumentation's own additions. Wrapping real
+//! writes in setters was tried and rejected -- it edits the
+//! implementation, which the method promises never to require.
+//!
 //! Contract-① discipline used here (see ghost_log.rs `wf`):
 //! - handlers receive and return a fully closed log; no-op paths roll
 //!   their group opener back instead of leaving it dangling;
@@ -55,6 +65,22 @@ pub struct ExpNode {
     pub next_index: HashMap<u64, u64>,
     pub c: Ghost<LConstants>,
     pub log: Ghost<Seq<Entry>>,
+}
+
+    // -----------------------------------------------------------
+// Contract bundles for the operation layer.
+// -----------------------------------------------------------
+
+/// The exec fields no bookkept log operation ever touches.
+pub open spec fn unchanged_fields(pre: ExpNode, post: ExpNode) -> bool {
+    &&& post.c == pre.c
+    &&& post.my_id == pre.my_id
+    &&& post.quorum == pre.quorum
+    &&& post.peers == pre.peers
+    &&& post.votes@ == pre.votes@
+    &&& post.raft_log == pre.raft_log
+    &&& post.match_index == pre.match_index
+    &&& post.next_index == pre.next_index
 }
 
 impl ExpNode {
@@ -140,6 +166,97 @@ impl ExpNode {
         node
     }
 
+    // -----------------------------------------------------------
+    // Ghost-only operations: group opening, ghost sends, closing.
+    // These are methods because they displace no implementation
+    // statement -- each is purely an instrumentation addition.
+    // State writes deliberately have NO wrapper methods (see the
+    // instrumentation principle in the module header): the write
+    // stays the implementation's own line, with ghost lines added
+    // after it.
+    // -----------------------------------------------------------
+
+    fn open_recv(&mut self, Ghost(m): Ghost<LRaftMessage>)
+        requires
+            old(self).inv(),
+        ensures
+            self.log@ == old(self).log@.push(Entry::Recv(m)),
+            log_inv(self.log@, self.c@),
+            wf(self.log@),
+            replay(self.log@) == replay(old(self).log@),
+            seg_state(self.log@) == replay(old(self).log@),
+            seg_sends(self.log@) == Seq::<LRaftMessage>::empty(),
+            seg_trigger(self.log@) == Option::Some(Entry::Recv(m)),
+            self.coupled(),
+            unchanged_fields(*old(self), *self),
+    {
+        let ghost l = self.log@;
+        self.log = Ghost(self.log@.push(Entry::Recv(m)));
+        proof { lemma_seg_open(l, Entry::Recv(m), self.c@); }
+    }
+
+    fn open_tick(&mut self)
+        requires
+            old(self).inv(),
+        ensures
+            self.log@ == old(self).log@.push(Entry::Tick),
+            log_inv(self.log@, self.c@),
+            wf(self.log@),
+            replay(self.log@) == replay(old(self).log@),
+            seg_state(self.log@) == replay(old(self).log@),
+            seg_sends(self.log@) == Seq::<LRaftMessage>::empty(),
+            seg_trigger(self.log@) == Option::Some(Entry::Tick),
+            self.coupled(),
+            unchanged_fields(*old(self), *self),
+    {
+        let ghost l = self.log@;
+        self.log = Ghost(self.log@.push(Entry::Tick));
+        proof { lemma_seg_open(l, Entry::Tick, self.c@); }
+    }
+
+    fn send(&mut self, Ghost(m): Ghost<LRaftMessage>)
+        requires
+            old(self).coupled(),
+            log_inv(old(self).log@, old(self).c@),
+            wf(old(self).log@),
+        ensures
+            self.log@ == old(self).log@.push(Entry::Send(m)),
+            log_inv(self.log@, self.c@),
+            wf(self.log@),
+            replay(self.log@) == replay(old(self).log@),
+            seg_state(self.log@) == seg_state(old(self).log@),
+            seg_sends(self.log@) == seg_sends(old(self).log@).push(m),
+            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.coupled(),
+            unchanged_fields(*old(self), *self),
+    {
+        let ghost l = self.log@;
+        self.log = Ghost(self.log@.push(Entry::Send(m)));
+        proof { lemma_seg_send(l, m, self.c@); }
+    }
+
+    fn close_seg(&mut self, Ghost(label): Ghost<ActionLabel>)
+        requires
+            old(self).coupled(),
+            log_inv(old(self).log@, old(self).c@),
+            wf(old(self).log@),
+            action_holds(label, seg_state(old(self).log@), replay(old(self).log@),
+                         old(self).c@, seg_sends(old(self).log@)),
+            label_compatible(label, seg_trigger(old(self).log@)),
+        ensures
+            log_inv(self.log@, self.c@),
+            wf(self.log@),
+            fully_closed(self.log@),
+            replay(self.log@) == replay(old(self).log@),
+            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            self.coupled(),
+            unchanged_fields(*old(self), *self),
+    {
+        let ghost l = self.log@;
+        proof { lemma_seg_close(l, label, self.c@); }
+        self.log = Ghost(self.log@.push(Entry::Close(label)));
+    }
+
     fn role_is_leader(&self) -> (b: bool)
         ensures
             b == (self.role is Leader),
@@ -198,26 +315,25 @@ impl ExpNode {
                 ..replay(old(self).log@)
             }),
     {
-        let ghost c = self.c@;
         let ghost l0 = self.log@;
         self.current_term = term;
         self.log = Ghost(self.log@.push(Entry::Set(LogField::CurrentTerm, LogValue::VInt(term as int))));
-        proof { lemma_seg_set(l0, LogField::CurrentTerm, LogValue::VInt(term as int), c); }
+        proof { lemma_seg_set(l0, LogField::CurrentTerm, LogValue::VInt(term as int), self.c@); }
 
         let ghost l1 = self.log@;
         self.has_voted = false;
         self.log = Ghost(self.log@.push(Entry::Set(LogField::HasVoted, LogValue::VBool(false))));
-        proof { lemma_seg_set(l1, LogField::HasVoted, LogValue::VBool(false), c); }
+        proof { lemma_seg_set(l1, LogField::HasVoted, LogValue::VBool(false), self.c@); }
 
         let ghost l2 = self.log@;
         self.voted_for = 0;
         self.log = Ghost(self.log@.push(Entry::Set(LogField::VotedFor, LogValue::VInt(0int))));
-        proof { lemma_seg_set(l2, LogField::VotedFor, LogValue::VInt(0int), c); }
+        proof { lemma_seg_set(l2, LogField::VotedFor, LogValue::VInt(0int), self.c@); }
 
         let ghost l3 = self.log@;
         self.votes = Vec::new();
         self.log = Ghost(self.log@.push(Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()))));
-        proof { lemma_seg_set(l3, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), c); }
+        proof { lemma_seg_set(l3, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), self.c@); }
     }
 
     // -----------------------------------------------------------
@@ -259,12 +375,11 @@ impl ExpNode {
                 ..replay(old(self).log@)
             }),
     {
-        let ghost c = self.c@;
         self.reset(term);
         let ghost l4 = self.log@;
         self.role = ExpRole::Follower;
         self.log = Ghost(self.log@.push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower))));
-        proof { lemma_seg_set(l4, LogField::Role, LogValue::VRole(LServerRole::Follower), c); }
+        proof { lemma_seg_set(l4, LogField::Role, LogValue::VRole(LServerRole::Follower), self.c@); }
     }
 
     // -----------------------------------------------------------
@@ -290,8 +405,7 @@ impl ExpNode {
 
         // -- open the message group --
         let ghost m = rv_msg(term, candidate_id, last_log_index, last_log_term);
-        self.log = Ghost(self.log@.push(Entry::Recv(m)));
-        proof { lemma_seg_open(l_entry, Entry::Recv(m), c); }
+        self.open_recv(Ghost(m));
 
         // -- step down if the candidate's term is newer: closes action #1 --
         if term > self.current_term {
@@ -302,9 +416,8 @@ impl ExpNode {
                 assert(term as int > s_entry.current_term);
                 assert(LStepDown(s_entry, replay(self.log@), c, term as int,
                                  seg_sends(self.log@)));
-                lemma_seg_close(self.log@, sd, c);
             }
-            self.log = Ghost(self.log@.push(Entry::Close(sd)));
+            self.close_seg(Ghost(sd));
             proof { lemma_fully_closed_props(self.log@); }
         }
 
@@ -327,28 +440,26 @@ impl ExpNode {
         }
 
         // -- grant the vote: closes action #2 (or #1 if no step-down) --
+        let ghost l = self.log@;
         self.has_voted = true;
         self.log = Ghost(self.log@.push(Entry::Set(LogField::HasVoted, LogValue::VBool(true))));
-        proof { lemma_seg_set(l_mid, LogField::HasVoted, LogValue::VBool(true), c); }
+        proof { lemma_seg_set(l, LogField::HasVoted, LogValue::VBool(true), self.c@); }
 
-        let ghost g5 = self.log@;
+        let ghost l5 = self.log@;
         self.voted_for = candidate_id;
         self.log = Ghost(self.log@.push(Entry::Set(LogField::VotedFor, LogValue::VInt(candidate_id as int))));
-        proof { lemma_seg_set(g5, LogField::VotedFor, LogValue::VInt(candidate_id as int), c); }
+        proof { lemma_seg_set(l5, LogField::VotedFor, LogValue::VInt(candidate_id as int), self.c@); }
 
         // LGrantVote pins the post-state role to Follower; writing it here
         // is idempotent on the paths that can actually reach a grant.
-        let ghost g6 = self.log@;
+        let ghost l6 = self.log@;
         self.role = ExpRole::Follower;
         self.log = Ghost(self.log@.push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower))));
-        proof { lemma_seg_set(g6, LogField::Role, LogValue::VRole(LServerRole::Follower), c); }
-
+        proof { lemma_seg_set(l6, LogField::Role, LogValue::VRole(LServerRole::Follower), self.c@); }
         // The response the spec demands: its last-log summary comes from
         // the replayed segment-start state.
-        let ghost g7 = self.log@;
         let ghost resp = grant_resp(s_mid, c, term);
-        self.log = Ghost(self.log@.push(Entry::Send(resp)));
-        proof { lemma_seg_send(g7, resp, c); }
+        self.send(Ghost(resp));
 
         let ghost gv = gv_label(term, last_log_term, last_log_index, candidate_id);
         proof {
@@ -362,9 +473,8 @@ impl ExpNode {
             assert(LGrantVote(s_mid, replay(self.log@), c, term as int,
                               last_log_term as int, last_log_index as int,
                               candidate_id as int, seg_sends(self.log@)));
-            lemma_seg_close(self.log@, gv, c);
         }
-        self.log = Ghost(self.log@.push(Entry::Close(gv)));
+        self.close_seg(Ghost(gv));
 
         true
     }
@@ -397,8 +507,7 @@ impl ExpNode {
 
         // -- open the message group --
         let ghost m = vr_msg(term, granted, voter, voter_last_log_index, voter_last_log_term);
-        self.log = Ghost(self.log@.push(Entry::Recv(m)));
-        proof { lemma_seg_open(l_entry, Entry::Recv(m), c); }
+        self.open_recv(Ghost(m));
 
         // -- higher term: step down; a follower counts no votes, so this
         //    is the only action this call closes --
@@ -409,9 +518,8 @@ impl ExpNode {
                 assert(term as int > s_entry.current_term);
                 assert(LStepDown(s_entry, replay(self.log@), c, term as int,
                                  seg_sends(self.log@)));
-                lemma_seg_close(self.log@, sd, c);
             }
-            self.log = Ghost(self.log@.push(Entry::Close(sd)));
+            self.close_seg(Ghost(sd));
             return;
         }
 
@@ -452,7 +560,7 @@ impl ExpNode {
         }
         let ghost l_rv0 = self.log@;
         self.log = Ghost(self.log@.push(Entry::Set(LogField::VotesGranted, LogValue::VIntSet(new_votes))));
-        proof { lemma_seg_set(l_rv0, LogField::VotesGranted, LogValue::VIntSet(new_votes), c); }
+        proof { lemma_seg_set(l_rv0, LogField::VotesGranted, LogValue::VIntSet(new_votes), self.c@); }
 
         let ghost rvg = ActionLabel::ReceiveVoteGranted {
             vote_term: term as int,
@@ -465,28 +573,28 @@ impl ExpNode {
             assert(c.servers.contains(voter as int));
             assert(LReceiveVoteGranted(s_entry, replay(self.log@), c, term as int, granted,
                                        voter as int, seg_sends(self.log@)));
-            lemma_seg_close(self.log@, rvg, c);
         }
-        self.log = Ghost(self.log@.push(Entry::Close(rvg)));
+        self.close_seg(Ghost(rvg));
         proof { lemma_fully_closed_props(self.log@); }
         let ghost l_v = self.log@;
         let ghost s_v = replay(l_v);
 
         // -- quorum reached: closes BecomeLeader --
         if self.votes.len() as u64 >= self.quorum {
+            let ghost l = self.log@;
             self.role = ExpRole::Leader;
             self.log = Ghost(self.log@.push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Leader))));
-            proof { lemma_seg_set(l_v, LogField::Role, LogValue::VRole(LServerRole::Leader), c); }
+            proof { lemma_seg_set(l, LogField::Role, LogValue::VRole(LServerRole::Leader), self.c@); }
 
             let ghost q1 = self.log@;
             self.match_index = HashMap::new();
             self.log = Ghost(self.log@.push(Entry::Set(LogField::MatchIndex, LogValue::VU64Map(Map::<u64, u64>::empty()))));
-            proof { lemma_seg_set(q1, LogField::MatchIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), c); }
+            proof { lemma_seg_set(q1, LogField::MatchIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), self.c@); }
 
             let ghost q2 = self.log@;
             self.next_index = HashMap::new();
             self.log = Ghost(self.log@.push(Entry::Set(LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty()))));
-            proof { lemma_seg_set(q2, LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), c); }
+            proof { lemma_seg_set(q2, LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty()), self.c@); }
 
             let ghost bl = ActionLabel::BecomeLeader;
             proof {
@@ -496,9 +604,8 @@ impl ExpNode {
                 assert(s_v.votes_granted.len() >= c.quorum_size);
                 assert(s_v.role is Candidate);
                 assert(LBecomeLeader(s_v, replay(self.log@), c, seg_sends(self.log@)));
-                lemma_seg_close(self.log@, bl, c);
             }
-            self.log = Ghost(self.log@.push(Entry::Close(bl)));
+            self.close_seg(Ghost(bl));
         }
     }
 
@@ -523,8 +630,7 @@ impl ExpNode {
         let ghost s_entry = replay(l_entry);
 
         let ghost m = ar_msg(term, success, match_index_arg, follower);
-        self.log = Ghost(self.log@.push(Entry::Recv(m)));
-        proof { lemma_seg_open(l_entry, Entry::Recv(m), c); }
+        self.open_recv(Ghost(m));
 
         // -- higher term: step down; the only action of this call --
         if term > self.current_term {
@@ -534,9 +640,8 @@ impl ExpNode {
                 assert(term as int > s_entry.current_term);
                 assert(LStepDown(s_entry, replay(self.log@), c, term as int,
                                  seg_sends(self.log@)));
-                lemma_seg_close(self.log@, sd, c);
             }
-            self.log = Ghost(self.log@.push(Entry::Close(sd)));
+            self.close_seg(Ghost(sd));
             return;
         }
 
@@ -564,12 +669,12 @@ impl ExpNode {
             let ghost g1 = self.log@;
             self.match_index.insert(follower, match_index_arg);
             self.log = Ghost(self.log@.push(Entry::Set(LogField::MatchIndex, LogValue::VU64Map(self.match_index@))));
-            proof { lemma_seg_set(g1, LogField::MatchIndex, LogValue::VU64Map(self.match_index@), c); }
+            proof { lemma_seg_set(g1, LogField::MatchIndex, LogValue::VU64Map(self.match_index@), self.c@); }
 
             let ghost g2 = self.log@;
             self.next_index.insert(follower, match_index_arg + 1);
             self.log = Ghost(self.log@.push(Entry::Set(LogField::NextIndex, LogValue::VU64Map(self.next_index@))));
-            proof { lemma_seg_set(g2, LogField::NextIndex, LogValue::VU64Map(self.next_index@), c); }
+            proof { lemma_seg_set(g2, LogField::NextIndex, LogValue::VU64Map(self.next_index@), self.c@); }
 
             let ghost lab = har_label(term, success, match_index_arg, follower);
             proof {
@@ -580,9 +685,8 @@ impl ExpNode {
                     s_entry, replay(self.log@), c,
                     term as int, success, match_index_arg as int, follower as int,
                     follower, match_index_arg, seg_sends(self.log@)));
-                lemma_seg_close(self.log@, lab, c);
             }
-            self.log = Ghost(self.log@.push(Entry::Close(lab)));
+            self.close_seg(Ghost(lab));
         } else {
             // -- reject: backtrack next_index if we track this follower --
             if self.next_index.contains_key(&follower) {
@@ -592,7 +696,7 @@ impl ExpNode {
                     self.next_index.insert(follower, ni - 1);
                     self.log = Ghost(self.log@.push(Entry::Set(LogField::NextIndex, LogValue::VU64Map(self.next_index@))));
                     proof {
-                        lemma_seg_set(g1, LogField::NextIndex, LogValue::VU64Map(self.next_index@), c);
+                        lemma_seg_set(g1, LogField::NextIndex, LogValue::VU64Map(self.next_index@), self.c@);
                         assert(u64_dec(s_entry.next_index[follower]) == ni - 1);
                     }
                 }
@@ -605,9 +709,8 @@ impl ExpNode {
                     s_entry, replay(self.log@), c,
                     term as int, success, match_index_arg as int, follower as int,
                     follower, seg_sends(self.log@)));
-                lemma_seg_close(self.log@, lab, c);
             }
-            self.log = Ghost(self.log@.push(Entry::Close(lab)));
+            self.close_seg(Ghost(lab));
         }
     }
 
@@ -669,10 +772,8 @@ impl ExpNode {
             assert(s0.log.len() == self.raft_log@.len());
         }
 
-        self.log = Ghost(self.log@.push(Entry::Tick));
-        proof { lemma_seg_open(l_entry, Entry::Tick, c); }
+        self.open_tick();
 
-        let ghost t0 = self.log@;
         let ghost msg = LRaftMessage::AppendEntries {
             term: s0.current_term,
             leader: c.my_id,
@@ -682,8 +783,7 @@ impl ExpNode {
             has_entry: has_entry,
             leader_commit: s0.commit_index,
         };
-        self.log = Ghost(self.log@.push(Entry::Send(msg)));
-        proof { lemma_seg_send(t0, msg, c); }
+        self.send(Ghost(msg));
 
         let ghost lab = ActionLabel::SendAppendEntries {
             follower: follower as int,
@@ -707,9 +807,8 @@ impl ExpNode {
                 s0, replay(self.log@), c,
                 follower as int, entry_value as int, prev as int, prev_term as int,
                 has_entry, seg_sends(self.log@)));
-            lemma_seg_close(self.log@, lab, c);
         }
-        self.log = Ghost(self.log@.push(Entry::Close(lab)));
+        self.close_seg(Ghost(lab));
     }
 
     /// Leader advances the commit index: a spontaneous action whose guard
@@ -789,13 +888,12 @@ impl ExpNode {
             assert(s0.log.len() == self.raft_log@.len());
         }
 
-        self.log = Ghost(self.log@.push(Entry::Tick));
-        proof { lemma_seg_open(l_entry, Entry::Tick, c); }
+        self.open_tick();
 
-        let ghost t0 = self.log@;
+        let ghost l = self.log@;
         self.commit_index = nci;
         self.log = Ghost(self.log@.push(Entry::Set(LogField::CommitIndex, LogValue::VInt(nci as int))));
-        proof { lemma_seg_set(t0, LogField::CommitIndex, LogValue::VInt(nci as int), c); }
+        proof { lemma_seg_set(l, LogField::CommitIndex, LogValue::VInt(nci as int), self.c@); }
 
         let ghost lab = ActionLabel::AdvanceCommitIndex { new_commit_index: nci as int };
         proof {
@@ -809,9 +907,8 @@ impl ExpNode {
             assert(s0.log[nci as int - 1].term == s0.current_term);
             assert(LAdvanceCommitIndex(s0, replay(self.log@), c, nci as int,
                                        seg_sends(self.log@)));
-            lemma_seg_close(self.log@, lab, c);
         }
-        self.log = Ghost(self.log@.push(Entry::Close(lab)));
+        self.close_seg(Ghost(lab));
     }
 
     /// Timer-driven election: a spontaneous (Tick-triggered) action.
@@ -839,29 +936,28 @@ impl ExpNode {
         }
 
         // -- open the spontaneous group --
-        self.log = Ghost(self.log@.push(Entry::Tick));
-        proof { lemma_seg_open(l_entry, Entry::Tick, c); }
+        self.open_tick();
 
-        let ghost t0 = self.log@;
         let new_term = self.current_term + 1;
+        let ghost t0 = self.log@;
         self.current_term = new_term;
         self.log = Ghost(self.log@.push(Entry::Set(LogField::CurrentTerm, LogValue::VInt(new_term as int))));
-        proof { lemma_seg_set(t0, LogField::CurrentTerm, LogValue::VInt(new_term as int), c); }
+        proof { lemma_seg_set(t0, LogField::CurrentTerm, LogValue::VInt(new_term as int), self.c@); }
 
         let ghost t1 = self.log@;
         self.role = ExpRole::Candidate;
         self.log = Ghost(self.log@.push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Candidate))));
-        proof { lemma_seg_set(t1, LogField::Role, LogValue::VRole(LServerRole::Candidate), c); }
+        proof { lemma_seg_set(t1, LogField::Role, LogValue::VRole(LServerRole::Candidate), self.c@); }
 
         let ghost t2 = self.log@;
         self.has_voted = true;
         self.log = Ghost(self.log@.push(Entry::Set(LogField::HasVoted, LogValue::VBool(true))));
-        proof { lemma_seg_set(t2, LogField::HasVoted, LogValue::VBool(true), c); }
+        proof { lemma_seg_set(t2, LogField::HasVoted, LogValue::VBool(true), self.c@); }
 
         let ghost t3 = self.log@;
         self.voted_for = self.my_id;
         self.log = Ghost(self.log@.push(Entry::Set(LogField::VotedFor, LogValue::VInt(c.my_id))));
-        proof { lemma_seg_set(t3, LogField::VotedFor, LogValue::VInt(c.my_id), c); }
+        proof { lemma_seg_set(t3, LogField::VotedFor, LogValue::VInt(c.my_id), self.c@); }
 
         // Vote for self: the concrete vote set becomes {my_id}.
         let ghost t4 = self.log@;
@@ -871,25 +967,22 @@ impl ExpNode {
             LogValue::VIntSet(Set::<int>::empty().insert(c.my_id)))));
         proof {
             lemma_seg_set(t4, LogField::VotesGranted,
-                          LogValue::VIntSet(Set::<int>::empty().insert(c.my_id)), c);
+                          LogValue::VIntSet(Set::<int>::empty().insert(c.my_id)), self.c@);
             assert(self.votes@ =~= Seq::<u64>::empty().push(self.my_id));
             lemma_votes_view_push(Seq::<u64>::empty(), self.my_id);
             lemma_no_dup_push(Seq::<u64>::empty(), self.my_id);
         }
 
         // The RequestVote broadcast payload the spec demands.
-        let ghost t5 = self.log@;
         let ghost rv = timeout_rv(s0, c);
-        self.log = Ghost(self.log@.push(Entry::Send(rv)));
-        proof { lemma_seg_send(t5, rv, c); }
+        self.send(Ghost(rv));
 
         let ghost lab = ActionLabel::Timeout;
         proof {
             assert(seg_sends(self.log@) =~= seq![rv]);
             assert(LTimeout(s0, replay(self.log@), c, seg_sends(self.log@)));
-            lemma_seg_close(self.log@, lab, c);
         }
-        self.log = Ghost(self.log@.push(Entry::Close(lab)));
+        self.close_seg(Ghost(lab));
     }
 
     // -----------------------------------------------------------
@@ -955,8 +1048,7 @@ impl ExpNode {
             assert(s0.role is Leader);
         }
 
-        self.log = Ghost(self.log@.push(Entry::Tick));
-        proof { lemma_seg_open(l_entry, Entry::Tick, c); }
+        self.open_tick();
 
         let ghost t0 = self.log@;
         let new_entry = ExpLogEntry { term: self.current_term, value };
@@ -966,16 +1058,15 @@ impl ExpNode {
         proof {
             assert(new_log_v =~= s0.log.push(
                 LLogEntry { term: s0.current_term, value: value as int }));
-            lemma_seg_set(t0, LogField::RaftLog, LogValue::VLog(new_log_v), c);
+            lemma_seg_set(t0, LogField::RaftLog, LogValue::VLog(new_log_v), self.c@);
         }
 
         let ghost lab = ActionLabel::ClientRequest { value: value as int };
         proof {
             assert(LClientRequest(s0, replay(self.log@), c, value as int,
                                   seg_sends(self.log@)));
-            lemma_seg_close(self.log@, lab, c);
         }
-        self.log = Ghost(self.log@.push(Entry::Close(lab)));
+        self.close_seg(Ghost(lab));
     }
 
     /// Follower handles AppendEntries. The accept path closes ONE atomic
@@ -1008,8 +1099,7 @@ impl ExpNode {
 
         // -- open the message group --
         let ghost m = ae_msg(ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry, ae_leader_commit);
-        self.log = Ghost(self.log@.push(Entry::Recv(m)));
-        proof { lemma_seg_open(l_entry, Entry::Recv(m), c); }
+        self.open_recv(Ghost(m));
 
         let old_len: usize = self.raft_log.len();
 
@@ -1048,10 +1138,10 @@ impl ExpNode {
             // Equal term: an AppendEntries at our term means there is a
             // leader; adopt Follower without touching the vote state
             // (the spec's step_down_if_needed leaves it unchanged here).
-            let ghost g0 = self.log@;
+            let ghost l = self.log@;
             self.role = ExpRole::Follower;
             self.log = Ghost(self.log@.push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower))));
-            proof { lemma_seg_set(g0, LogField::Role, LogValue::VRole(LServerRole::Follower), c); }
+            proof { lemma_seg_set(l, LogField::Role, LogValue::VRole(LServerRole::Follower), self.c@); }
         }
 
         // -- append the entry --
@@ -1064,7 +1154,7 @@ impl ExpNode {
             proof {
                 assert(new_log_v =~= s0.log.push(
                     LLogEntry { term: ae_term as int, value: ae_value as int }));
-                lemma_seg_set(g1, LogField::RaftLog, LogValue::VLog(new_log_v), c);
+                lemma_seg_set(g1, LogField::RaftLog, LogValue::VLog(new_log_v), self.c@);
             }
         }
 
@@ -1075,14 +1165,12 @@ impl ExpNode {
             let ghost g2 = self.log@;
             self.commit_index = new_ci;
             self.log = Ghost(self.log@.push(Entry::Set(LogField::CommitIndex, LogValue::VInt(new_ci as int))));
-            proof { lemma_seg_set(g2, LogField::CommitIndex, LogValue::VInt(new_ci as int), c); }
+            proof { lemma_seg_set(g2, LogField::CommitIndex, LogValue::VInt(new_ci as int), self.c@); }
         }
 
         // -- respond --
-        let ghost g3 = self.log@;
         let ghost resp = append_resp(s0, c, ae_term, ae_prev_index, ae_has_entry);
-        self.log = Ghost(self.log@.push(Entry::Send(resp)));
-        proof { lemma_seg_send(g3, resp, c); }
+        self.send(Ghost(resp));
 
         let ghost lab = fae_label(ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry, ae_leader_commit);
         proof {
@@ -1094,9 +1182,8 @@ impl ExpNode {
                 ae_term as int, ae_leader as int, ae_prev_index as int, ae_prev_term as int,
                 ae_value as int, ae_has_entry, ae_leader_commit as int,
                 seg_sends(self.log@)));
-            lemma_seg_close(self.log@, lab, c);
         }
-        self.log = Ghost(self.log@.push(Entry::Close(lab)));
+        self.close_seg(Ghost(lab));
 
         true
     }
