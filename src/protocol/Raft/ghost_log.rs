@@ -1,6 +1,6 @@
 //! Ghost-log machinery for log-based refinement.
 //!
-//! See docs/ghost-log-refinement-design.md. This module is the log layer:
+//! See docs/ghost-log/ghost-log-refinement-design.md. This module is the log layer:
 //!
 //!   Entry / replay     recover the abstract state from the log
 //!   segmentation       Close entries partition the log into action segments
@@ -1223,8 +1223,7 @@ pub proof fn lemma_refines_restrict(log: Seq<Entry>, b: int, c: LConstants)
 ///
 /// The implementation-side induction (coupling + inv maintenance)
 /// delivers the premises for every reachable log; this theorem converts
-/// them into the spec-level conclusion that downstream users (invariant
-/// proofs, model checking) consume.
+/// them into the spec-level conclusion.
 pub proof fn theorem_log_refines(log: Seq<Entry>, c: LConstants)
     requires
         log_inv(log, c),
