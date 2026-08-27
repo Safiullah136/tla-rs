@@ -3,3 +3,5 @@
 //! methodological point with as little machinery as possible.
 
 pub mod deposit;
+pub mod deposit_batch;
+pub mod deposit_settle;
