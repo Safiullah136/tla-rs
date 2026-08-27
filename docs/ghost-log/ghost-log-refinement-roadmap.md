@@ -1,6 +1,6 @@
 # Ghost Log 路线图：先 Rust，再泛化
 
-> 配套文档：`docs/ghost-log-refinement-design.md`（在 `origin/ghost-log-refinement` 分支）
+> 配套文档：`docs/ghost-log/ghost-log-refinement-design.md`（在 `origin/ghost-log-refinement` 分支）
 > 本文记录分阶段计划与每阶段的判据。设计原理见配套文档，此处不重复。
 
 ---
