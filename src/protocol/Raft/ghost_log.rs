@@ -102,6 +102,14 @@ pub enum ActionLabel {
         follower: u64,
     },
     AdvanceCommitIndex { new_commit_index: int },
+    /// Stage-2 Phase 0 hardening: rejecting an AppendEntries is an atomic
+    /// action that sends the failure response.
+    RejectAppendEntries {
+        ae_term: int,
+        ae_prev_index: int,
+        ae_prev_term: int,
+        ae_has_entry: bool,
+    },
 }
 
 /// One ghost-log entry. Control logic never enters the log: guards are
@@ -251,7 +259,7 @@ pub open spec fn action_holds(
             s, s_, c,
             candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
             sent,
-        ),
+        ) && log_up_to_date(s, candidate_last_log_term, candidate_last_log_index),
         ActionLabel::ReceiveVoteGranted { vote_term, vote_granted, voter } =>
             LReceiveVoteGranted(s, s_, c, vote_term, vote_granted, voter, sent),
         ActionLabel::BecomeLeader => LBecomeLeader(s, s_, c, sent),
@@ -268,7 +276,8 @@ pub open spec fn action_holds(
             s, s_, c,
             ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry,
             ae_leader_commit, sent,
-        ),
+        ) && prev_log_ok(s, ae_prev_index, ae_prev_term)
+          && append_pos_ok(s, ae_prev_index, ae_has_entry),
         ActionLabel::HandleAppendResponse {
             resp_term, resp_success, resp_match_index, resp_follower, follower, new_match_index,
         } => LHandleAppendResponse(
@@ -283,6 +292,8 @@ pub open spec fn action_holds(
         ),
         ActionLabel::AdvanceCommitIndex { new_commit_index } =>
             LAdvanceCommitIndex(s, s_, c, new_commit_index, sent),
+        ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry } =>
+            LRejectAppendEntries(s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, sent),
     }
 }
 
@@ -457,6 +468,19 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 },
                 _ => false,
             },
+            ActionLabel::RejectAppendEntries {
+                ae_term, ae_prev_index, ae_prev_term, ae_has_entry,
+            } => match t {
+                Entry::Recv(LRaftMessage::AppendEntries {
+                    term, prev_index, prev_term, has_entry, ..
+                }) => {
+                    &&& ae_term == term
+                    &&& ae_prev_index == prev_index
+                    &&& ae_prev_term == prev_term
+                    &&& ae_has_entry == has_entry
+                },
+                _ => false,
+            },
         },
     }
 }
@@ -510,7 +534,7 @@ pub proof fn lemma_action_refines_atomic(
                 s, s_, c,
                 candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
                 sent,
-            ));
+            ) && log_up_to_date(s, candidate_last_log_term, candidate_last_log_index));
         },
         ActionLabel::ReceiveVoteGranted { vote_term, vote_granted, voter } => {
             assert(LReceiveVoteGranted(s, s_, c, vote_term, vote_granted, voter, sent));
@@ -536,7 +560,8 @@ pub proof fn lemma_action_refines_atomic(
                 s, s_, c,
                 ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry,
                 ae_leader_commit, sent,
-            ));
+            ) && prev_log_ok(s, ae_prev_index, ae_prev_term)
+              && append_pos_ok(s, ae_prev_index, ae_has_entry));
         },
         ActionLabel::HandleAppendResponse {
             resp_term, resp_success, resp_match_index, resp_follower, follower, new_match_index,
@@ -557,6 +582,11 @@ pub proof fn lemma_action_refines_atomic(
         },
         ActionLabel::AdvanceCommitIndex { new_commit_index } => {
             assert(LAdvanceCommitIndex(s, s_, c, new_commit_index, sent));
+        },
+        ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry } => {
+            assert(LRejectAppendEntries(
+                s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, sent,
+            ));
         },
     }
 }

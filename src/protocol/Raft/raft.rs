@@ -213,6 +213,49 @@ verus! {
         }]
     }
 
+    /// Hardening (stage-2 Phase 0, per raft.tla 5.3): prev-log consistency --
+    /// the follower has a matching entry at ae_prev_index. Mirrors the
+    /// composite handler's reject condition exactly (its negation).
+    pub open spec fn prev_log_ok(s: LState, ae_prev_index: int, ae_prev_term: int) -> bool {
+        ae_prev_index > 0 ==> (
+            ae_prev_index <= s.log.len()
+            && s.log[ae_prev_index - 1].term == ae_prev_term
+        )
+    }
+
+    /// Hardening: without log truncation, an entry may only extend the log at
+    /// its end (guards LogMatching). Mirrors the composite handler's third
+    /// reject condition (its negation).
+    pub open spec fn append_pos_ok(s: LState, ae_prev_index: int, ae_has_entry: bool) -> bool {
+        ae_has_entry ==> ae_prev_index == s.log.len()
+    }
+
+    /// Reject an AppendEntries: stale term, prev-log mismatch, or wrong append
+    /// position. State unchanged; sends AppendResponse{success: false},
+    /// mirroring raft.tla's AppendEntriesResponse with success=FALSE and the
+    /// composite handler's three reject branches. New atomic action
+    /// (stage-2 Phase 0 hardening): previously these sends existed only in the
+    /// composite layer.
+    // @automan predicate(s: in, s_: out, c: in, ae_term: in, ae_prev_index: in, ae_prev_term: in, ae_has_entry: in, sent_packets: out)
+    pub open spec fn LRejectAppendEntries(
+        s: LState, s_: LState, c: LConstants,
+        ae_term: int, ae_prev_index: int, ae_prev_term: int, ae_has_entry: bool,
+        sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& ({
+            ||| ae_term < s.current_term
+            ||| !prev_log_ok(s, ae_prev_index, ae_prev_term)
+            ||| !append_pos_ok(s, ae_prev_index, ae_has_entry)
+        })
+        &&& s_ == s
+        &&& sent_packets == seq![LRaftMessage::AppendResponse {
+            term: s.current_term,
+            success: false,
+            match_index: 0int,
+            follower: c.my_id,
+        }]
+    }
+
     /// Handle a successful AppendEntries response from a follower
     /// Updates match_index and next_index for the responding server
     // @automan predicate(s: in, s_: out, c: in, resp_term: in, resp_success: in, resp_match_index: in, resp_follower: in, follower: in, new_match_index: in, sent_packets: out)

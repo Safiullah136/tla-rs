@@ -31,12 +31,15 @@
 //!
 //! Known experiment simplifications (documented gaps, not silent ones):
 //! - the "wire send" is the return value; the ghost `Send` entry carries
-//!   the spec-level message (contract ② instrumentation is out of scope);
-//! - rejected AppendEntries are silently dropped: the 11-branch atomic
-//!   spec has NO reject-response action (the composite spec added those
-//!   sends) -- a spec-review finding: restoring the atomic spec will
-//!   require adding a reject action, mirroring raft.tla's
-//!   AppendEntriesResponse with success=FALSE.
+//!   the spec-level message (contract ② instrumentation is out of scope).
+//!
+//! Stage-2 Phase 0 hardening (2026-09-06): the spec-review gaps are closed.
+//! The atomic spec (LNextAtomic, 12 branches) now carries the log-up-to-date
+//! guard on GrantVote, prev-log/append-position guards on
+//! FollowerAppendEntries, and a LRejectAppendEntries action; this file's
+//! handlers check log-up-to-date before granting and close the reject
+//! action (sending the failure response) instead of silently dropping.
+//! `demo_certificate` below is the specimen's certificate issuing point.
 
 use vstd::prelude::*;
 use std::collections::HashMap;
@@ -408,7 +411,8 @@ impl ExpNode {
         self.open_recv(Ghost(m));
 
         // -- step down if the candidate's term is newer: closes action #1 --
-        if term > self.current_term {
+        let stepped_down: bool = term > self.current_term;
+        if stepped_down {
             self.become_follower(term);
             let ghost sd = ActionLabel::StepDown { new_term: term as int };
             proof {
@@ -437,6 +441,36 @@ impl ExpNode {
         if self.has_voted && self.voted_for != candidate_id {
             self.log = Ghost(l_entry);
             return false;
+        }
+        // -- hardened guard (stage-2 Phase 0, raft.tla 5.4.1): only grant to
+        //    a candidate whose log is at least as up-to-date as ours --
+        let my_last_term: u64 = if self.raft_log.len() == 0 {
+            0
+        } else {
+            self.raft_log[self.raft_log.len() - 1].term
+        };
+        let up_to_date: bool = last_log_term > my_last_term
+            || (last_log_term == my_last_term
+                && last_log_index >= self.raft_log.len() as u64);
+        if !up_to_date {
+            // No vote. If a step-down already closed, the log is fully
+            // closed as it stands (rolling back would discard a CLOSED
+            // action while the exec fields keep its writes); only the
+            // dangling opener of the no-step-down path is rolled back.
+            if !stepped_down {
+                self.log = Ghost(l_entry);
+            }
+            return false;
+        }
+        proof {
+            // Transport the concrete comparison into the spec guard.
+            assert(s_mid.log == log_view(self.raft_log@));
+            assert(s_mid.log.len() == self.raft_log@.len());
+            if self.raft_log@.len() > 0 {
+                assert(s_mid.log[s_mid.log.len() - 1].term
+                    == self.raft_log@[self.raft_log@.len() - 1].term as int);
+            }
+            assert(log_up_to_date(s_mid, last_log_term as int, last_log_index as int));
         }
 
         // -- grant the vote: closes action #2 (or #1 if no step-down) --
@@ -1075,8 +1109,8 @@ impl ExpNode {
     /// step_down_if_needed(s, ae_term) internally, so the impl's
     /// become_follower call is absorbed into the same segment -- another
     /// shape the log tolerates that direct refinement cannot.
-    /// Rejections are silently dropped (see module header: the atomic
-    /// spec has no reject action -- a documented spec gap).
+    /// Rejections each close one LRejectAppendEntries action, sending the
+    /// failure response the spec demands (stage-2 Phase 0 hardening).
     #[verifier::rlimit(300)]
     pub fn handle_append_entries(
         &mut self,
@@ -1102,6 +1136,10 @@ impl ExpNode {
         self.open_recv(Ghost(m));
 
         let old_len: usize = self.raft_log.len();
+        proof {
+            assert(s0.log == log_view(self.raft_log@));
+            assert(s0.log.len() == old_len as int);
+        }
 
         // Impl-side overflow guard for the commit-index arithmetic below;
         // dropping is a subset of the spec's behaviors.
@@ -1110,25 +1148,80 @@ impl ExpNode {
             return false;
         }
 
-        // -- rejection paths: silent drop, roll the opener back --
+        // -- rejection paths (stage-2 Phase 0 hardening): each closes one
+        //    LRejectAppendEntries action, sending the failure response the
+        //    spec demands (previously: silent drop, a documented spec gap) --
         if ae_term < self.current_term {
-            self.log = Ghost(l_entry);
+            let ghost resp = reject_resp(s0, c);
+            self.send(Ghost(resp));
+            let ghost lab = raj_label(ae_term, ae_prev_index, ae_prev_term, ae_has_entry);
+            proof {
+                assert(seg_sends(self.log@) =~= seq![resp]);
+                assert((ae_term as int) < s0.current_term);
+                assert(LRejectAppendEntries(s0, replay(self.log@), c,
+                    ae_term as int, ae_prev_index as int, ae_prev_term as int,
+                    ae_has_entry, seg_sends(self.log@)));
+            }
+            self.close_seg(Ghost(lab));
             return false;
         }
         if ae_prev_index > 0 {
             if ae_prev_index > old_len as u64 {
-                self.log = Ghost(l_entry);
+                let ghost resp = reject_resp(s0, c);
+                self.send(Ghost(resp));
+                let ghost lab = raj_label(ae_term, ae_prev_index, ae_prev_term, ae_has_entry);
+                proof {
+                    assert(seg_sends(self.log@) =~= seq![resp]);
+                    assert(!prev_log_ok(s0, ae_prev_index as int, ae_prev_term as int));
+                    assert(LRejectAppendEntries(s0, replay(self.log@), c,
+                        ae_term as int, ae_prev_index as int, ae_prev_term as int,
+                        ae_has_entry, seg_sends(self.log@)));
+                }
+                self.close_seg(Ghost(lab));
                 return false;
             }
             let idx: usize = (ae_prev_index - 1) as usize;
             if self.raft_log[idx].term != ae_prev_term {
-                self.log = Ghost(l_entry);
+                let ghost resp = reject_resp(s0, c);
+                self.send(Ghost(resp));
+                let ghost lab = raj_label(ae_term, ae_prev_index, ae_prev_term, ae_has_entry);
+                proof {
+                    assert(seg_sends(self.log@) =~= seq![resp]);
+                    assert(s0.log[ae_prev_index as int - 1].term
+                        == self.raft_log@[idx as int].term as int);
+                    assert(!prev_log_ok(s0, ae_prev_index as int, ae_prev_term as int));
+                    assert(LRejectAppendEntries(s0, replay(self.log@), c,
+                        ae_term as int, ae_prev_index as int, ae_prev_term as int,
+                        ae_has_entry, seg_sends(self.log@)));
+                }
+                self.close_seg(Ghost(lab));
                 return false;
             }
         }
         if ae_has_entry && ae_prev_index != old_len as u64 {
-            self.log = Ghost(l_entry);
+            let ghost resp = reject_resp(s0, c);
+            self.send(Ghost(resp));
+            let ghost lab = raj_label(ae_term, ae_prev_index, ae_prev_term, ae_has_entry);
+            proof {
+                assert(seg_sends(self.log@) =~= seq![resp]);
+                assert(!append_pos_ok(s0, ae_prev_index as int, ae_has_entry));
+                assert(LRejectAppendEntries(s0, replay(self.log@), c,
+                    ae_term as int, ae_prev_index as int, ae_prev_term as int,
+                    ae_has_entry, seg_sends(self.log@)));
+            }
+            self.close_seg(Ghost(lab));
             return false;
+        }
+
+        // -- hardened guards hold on the accept path; capture them on s0
+        //    before any mutation (indices refer to the pre-append log) --
+        proof {
+            if ae_prev_index > 0 {
+                assert(s0.log[ae_prev_index as int - 1].term
+                    == self.raft_log@[ae_prev_index as int - 1].term as int);
+            }
+            assert(prev_log_ok(s0, ae_prev_index as int, ae_prev_term as int));
+            assert(append_pos_ok(s0, ae_prev_index as int, ae_has_entry));
         }
 
         // -- accept path: one segment, one atomic action --
@@ -1187,6 +1280,48 @@ impl ExpNode {
 
         true
     }
+}
+
+/// The certificate issuing point (stage-2 Phase 0): the entry theorem
+/// instantiated on a concrete node run. The certificate is THIS line --
+/// not "the crate verifies": a refinement claim exists only where the
+/// theorem's premises (log_inv, fully_closed, from inv) are exhibited and
+/// its conclusion consumed. The run closes four atomic actions
+/// (Timeout, then StepDown ; GrantVote for an up-to-date candidate).
+pub fn demo_certificate() {
+    let ghost c = LConstants {
+        servers: Set::<int>::empty().insert(1int).insert(2int).insert(3int),
+        quorum_size: 2int,
+        my_id: 1int,
+    };
+    let mut peers: Vec<u64> = Vec::new();
+    peers.push(1u64);
+    peers.push(2u64);
+    peers.push(3u64);
+    proof {
+        assert(peers@ =~= seq![1u64, 2u64, 3u64]);
+        assert forall|x: u64| #![auto]
+            peers@.contains(x) == c.servers.contains(x as int) by {
+            if x == 1u64 || x == 2u64 || x == 3u64 {
+                assert(peers@[0] == 1u64 && peers@[1] == 2u64 && peers@[2] == 3u64);
+                assert(peers@.contains(x));
+            } else {
+                if peers@.contains(x) {
+                    let i = choose|i: int| 0 <= i < peers@.len() && peers@[i] == x;
+                    assert(false);
+                }
+            }
+        }
+    }
+    let mut node = ExpNode::new(1u64, 2u64, peers, Ghost(c));
+    node.on_timeout();
+    let _granted = node.handle_request_vote(5u64, 2u64, 0u64, 0u64);
+    proof {
+        assert(log_inv(node.log@, node.c@));
+        assert(fully_closed(node.log@));
+        theorem_log_refines(node.log@, node.c@);
+    }
+    assert(is_behavior(trace_of(node.log@), node.c@));
 }
 
 } // verus!

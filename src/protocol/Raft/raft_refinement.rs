@@ -21,8 +21,13 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
             LTimeout(s, s_, c, sent_packets)
     ||| exists |new_term: int, sent_packets: Seq<LRaftMessage>|
             LStepDown(s, s_, c, new_term, sent_packets)
+    // Hardened (stage-2 Phase 0): the vote is only granted to a candidate
+    // whose log is at least as up-to-date (raft.tla 5.4.1). The guard is
+    // attached here -- at the refinement target -- so the effect predicate
+    // and the transpiler-generated code that ensures it stay untouched.
     ||| exists |ct: int, cllt: int, clli: int, cid: int, sent_packets: Seq<LRaftMessage>|
             LGrantVote(s, s_, c, ct, cllt, clli, cid, sent_packets)
+            && log_up_to_date(s, cllt, clli)
     ||| exists |vt: int, vg: bool, v: int, sent_packets: Seq<LRaftMessage>|
             LReceiveVoteGranted(s, s_, c, vt, vg, v, sent_packets)
     ||| exists |sent_packets: Seq<LRaftMessage>|
@@ -31,9 +36,13 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
             LClientRequest(s, s_, c, value, sent_packets)
     ||| exists |f: int, ev: int, pli: int, plt: int, he: bool, sent_packets: Seq<LRaftMessage>|
             LSendAppendEntries(s, s_, c, f, ev, pli, plt, he, sent_packets)
+    // Hardened (stage-2 Phase 0): entries are accepted only under prev-log
+    // consistency (raft.tla 5.3) and at the correct append position.
     ||| exists |at: int, al: int, api: int, apt: int, av: int, ahe: bool, alc: int,
                sent_packets: Seq<LRaftMessage>|
             LFollowerAppendEntries(s, s_, c, at, al, api, apt, av, ahe, alc, sent_packets)
+            && prev_log_ok(s, api, apt)
+            && append_pos_ok(s, api, ahe)
     ||| exists |rt: int, rs: bool, rmi: int, rf: int, f: u64, nmi: u64,
                sent_packets: Seq<LRaftMessage>|
             LHandleAppendResponse(s, s_, c, rt, rs, rmi, rf, f, nmi, sent_packets)
@@ -42,6 +51,11 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
             LHandleAppendReject(s, s_, c, rt, rs, rmi, rf, f, sent_packets)
     ||| exists |nci: int, sent_packets: Seq<LRaftMessage>|
             LAdvanceCommitIndex(s, s_, c, nci, sent_packets)
+    // 12th branch (stage-2 Phase 0 hardening): rejecting an AppendEntries is
+    // itself an atomic action that SENDS the failure response -- previously
+    // those sends existed only in the composite layer.
+    ||| exists |at: int, api: int, apt: int, ahe: bool, sent_packets: Seq<LRaftMessage>|
+            LRejectAppendEntries(s, s_, c, at, api, apt, ahe, sent_packets)
 }
 
 /// Refinement relation: every composite step maps to stutter, one atomic step,

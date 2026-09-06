@@ -146,6 +146,29 @@ pub open spec fn append_resp(s: LState, c: LConstants, ae_term: u64, ae_prev_ind
     }
 }
 
+/// The failure AppendResponse a rejected AppendEntries must send, per the
+/// spec (LRejectAppendEntries): the responder's own current term, success
+/// false, match_index 0.
+pub open spec fn reject_resp(s: LState, c: LConstants) -> LRaftMessage {
+    LRaftMessage::AppendResponse {
+        term: s.current_term,
+        success: false,
+        match_index: 0int,
+        follower: c.my_id,
+    }
+}
+
+pub open spec fn raj_label(
+    ae_term: u64, ae_prev_index: u64, ae_prev_term: u64, ae_has_entry: bool,
+) -> ActionLabel {
+    ActionLabel::RejectAppendEntries {
+        ae_term: ae_term as int,
+        ae_prev_index: ae_prev_index as int,
+        ae_prev_term: ae_prev_term as int,
+        ae_has_entry: ae_has_entry,
+    }
+}
+
 pub open spec fn gv_label(term: u64, llt: u64, lli: u64, candidate_id: u64) -> ActionLabel {
     ActionLabel::GrantVote {
         candidate_term: term as int,
