@@ -1,0 +1,168 @@
+# 阶段 2 Roadmap：raft-rs 的 ghost-log 精化
+
+> 规划文档，2026-09-06
+> 前情：阶段 1 已交付 log 层 + 入口定理（`ghost_log.rs`）、11/11 动作全覆盖标本
+> （`ghost_log_exp.rs`）、三级形状标本（`examples/deposit{,_batch,_settle}/`）、
+> 失效模式调研与 related work（本目录）。机制风险已全部预先清空；
+> 本阶段是把机制推上真实实现（tikv/raft-rs），无未验证机制依赖。
+> 范围决定（已定）：仅 Rust/Verus；自动化与多语言为 follow-up。
+
+---
+
+## 0. 主张与工件结构
+
+**项目成功判据（用户裁定，2026-09-06）**：Verus 版 raft-rs **完整证明** + 与
+raft-rs **性能同档** + **可 plugin 进 tikv**。运行时校验器（③b）不做（见 §6）。
+
+近期（首投）主张，两件套：
+
+```
+③c: 【移植版】被证明精化社区 Raft spec 的核心片段     ← 全强度证明
+桥:  移植保真审计(静态 diff 记账 + 动态差分测试)      ← 论证移植版与原版是同一个实现
+```
+
+终局主张（成功判据的兑现,依赖扩展第 1–3 期,见 §5）：功能覆盖达 tikv 所需后,
+经适配壳替换 tikv 内的 raft-rs 并通过 tikv 级压测。
+
+**移植 ≠ 重写**：结构、分解、调用图、语句顺序原样保留，仅在 Verus 子集拒收处做
+语义等价的机械变换。两笔 diff 分开记账：
+
+- **diff 1（移植差）**：原码 → 可编译版。零 ghost，逐类变换记录理由（允许变换清单）。
+- **diff 2（插桩差）**：可编译版 → 插桩版。**纯加行**（加行不改行原则在此严格成立，
+  lint 可查：每行都是 ghost/proof 行）。
+
+**两刀减压（已定，写入 scope 声明）**：
+
+1. **发送 = 入队**：观察边界定在 `r.msgs` 入队处；队列到网线归 spec 的异步网络模型。
+   Ready 的发送推迟由此坍缩，闭合点回到库内。
+2. **无崩溃范围**：11 动作 spec 无 crash 模型 ⟹ 持久化时机不可观察 ⟹ HardState
+   落盘推迟不构成跨调用债。`step()` 预期恢复调用内闭合（0/1/N 动作），连续段机制
+   为主；确需 deferred 的角落用 settle 模板（双分支 inv + 欠账申报）。
+   crash-cut/持久化时序 = 明确的 future work（Perennial 方向）。
+
+---
+
+## 1. Phase 0：spec hardening（先行，阻塞插桩轨道）
+
+**内容**：照 raft.tla 把原子 spec 的三个已知洞补齐——
+
+- [ ] 新增 reject-AppendEntries 动作（对齐 raft.tla 的 AppendEntriesResponse
+      success=FALSE）；
+- [ ] `LFollowerAppendEntries` 补 prev-log 一致性 guard；
+- [ ] `LGrantVote` 补 log-up-to-date guard。
+
+**牵连升级**（同一工作单元内完成）：
+
+- [ ] `ghost_log.rs`：ActionLabel/action_holds/label_compatible 扩一节（协议词汇表
+      的机械扩展）；
+- [ ] `ghost_log_exp.rs`：现在被静默丢弃的拒绝路径改为正经闭合 reject 动作；
+      grant/append 路径补新 guard 的放电（新 guard 均为路径条件经耦合搬运，预期
+      便宜；log-up-to-date 需要 last-log 比较的耦合事实）；
+- [ ] `ghost_log_exp` 补顶层**签发点**（几行的定理实例化 demo——"证书 = 那一行"
+      的标准落实到自身）；
+- [ ] raft_refinement.rs oracle 与新 spec 的关系检视（不在关键路径，允许滞后）。
+
+**验收**：全 crate 验证绿、0 注记；spec 与 raft.tla 的对表差异清单归档
+（哪些 raft.tla 条目被建模、哪些明确 gate）。
+
+**已裁决（用户，2026-09-06）**：
+
+- [x] upstream 成员变更：**首投不合并**——合并推迟到扩展第 1 期（tikv plugin 的
+      前置依赖之一，届时正好接上现成模型）；hardening 在当前 spec 基座上做；
+- [x] 首投 feature gate：**采用默认方案**——核心 = 选主+复制+提交；confchange/
+      snapshot/readindex/prevote/learner/group-commit 全 gate（差分测试时原版
+      关 prevote 对齐配置）；
+- [x] ③b 运行时校验器：**不做**——项目主张以 ③c 完整证明 + 性能同档 + tikv
+      plugin 为准（③b 相关机制保留在方法论文档中，不在本项目执行范围）。
+
+## 2. Phase 1：移植轨道（A1–A2，不依赖 spec，可与 Phase 0 并行开工）
+
+**第 0 天决定**：
+
+- [ ] 钉住 tikv/raft-rs 的 tag（记录 commit hash，vendor 参考副本或脚本化 diff）；
+- [ ] 裁剪清单初稿：confchange/snapshot/readindex/prevote 路径裁除；缠绕处钉退化
+      常量（成员集固定 = 退化 conf；不压缩 ⟹ first_index ≡ 1）；
+- [ ] `src/ports/raftrs/` 目录骨架 + `docs/ghost-log/raftrs-port-audit.md`
+      变换日志骨架 + `scripts/port_diff.sh`；
+- [ ] 移植纪律写入 audit 文档头：保结构、允许变换清单（组合子→显式循环、slog
+      外提、protobuf 类型→自有结构、payload 按不透明字节透传）、模块布局与公开
+      类型形状贴着 raft-rs 排（为将来 drop-in 的 API 兼容，见 §5）。
+
+**A1 —— 编译通过**（最大未知库存的前置暴露）：
+
+- [ ] 全模块先标 external，`verus --compile` 出 rlib——纯机械，专门趟子集地雷
+      （泛型/Storage trait/组合子/类型问题全在此级现形）；
+- [ ] 验收：移植版作为普通 crate 编译通过，变换日志覆盖全部 diff-1 改动。
+
+**A2 —— exec 检查干净**：
+
+- [ ] 逐模块摘 external，清溢出/边界等纯 exec 义务（数百个小证明，机械有量）；
+- [ ] 验收："raft-rs 核心是合法 Verus 程序"；CI 纳入该目标。
+
+## 3. Phase 2：插桩与耦合（A3，依赖 Phase 0 完成）
+
+- [ ] **Storage 虚拟视图 α 设计**（本阶段唯一的真设计题，G1 本尊）：spec 的 log
+      耦合到 unstable + Storage trait 的 ghost 内容模型；**α 从第一天就按
+      `base_index + entries` 偏移形状设计**（不压缩时 base ≡ 0 退化）——为
+      Phase 4 的 snapshot 扩展免除改老账（见 §4 热点 2）；
+- [ ] Storage trait 的规约级内容模型（MemStorage 先行）；
+- [ ] coupled/c_bound/卫生条款誊写（Progress/ProgressTracker ↔ match/next_index）；
+- [ ] 写入三件套铺满标记路径（标本模板照抄）；发射耦合挂 `r.msgs` 入队处；
+- [ ] 组合点合同（步进/Ready 循环）：预期连续段纪律为主（两刀减压后）；deferred
+      角落用双分支 inv + 欠账申报（settle 模板）；
+- [ ] 验收：coupled/log_inv/wf 全程携带，全 crate 绿。
+
+## 4. Phase 3：闭合、定理与保真证据（A4 + 交付面）
+
+- [ ] close 落点标注 + 每动作 guard 内核（quorum 计数等直接搬 ghost_log_exp 的
+      已证模式）；
+- [ ] 签发点：顶层定理实例化（"任意调用序列后，全闭合时刻的状态在 spec 行为上"）；
+- [ ] **可运行性交付**：five-node example 改造为宿主（事件循环+serde 序列化+
+      MemStorage）跑通；
+- [ ] **基准对拍**：移植版 vs 原版 raft-rs（零开销主张的实测数）。测量边界对齐
+      主张边界：**主基准进程内、不序列化**（两侧直传内存 struct，量纯协议逻辑——
+      serde/protobuf 是 harness 变量，排除在被测路径外）；E2E 带网络的数字仅作
+      次要参考，注明两侧线格式不同、不构成对比主张；
+- [ ] **差分测试**：移植版与原版并排喂同一输入序列逐步对拍（保真的动态证据链）；
+- [ ] diff 审计报告定稿（diff-1 分类账 + diff-2 纯加行 lint 结果 + 差分测试结果）；
+- [ ] 负担实测账：人时/行数/机械-内核比例（回应"负担守恒"攻击的数据）。
+
+**验收 = 首投证据线齐备**：③c 定理 + 审计桥 + 可运行 + 基准 + （可选 ③b）。
+
+## 5. Phase 4+：分期扩展与终局（首投后）
+
+按现成度排序的 spec/移植扩展（每期 = spec 模块 + 协议词汇表扩节 + 被 gate 路径
+补插桩；log 层万能表不动，旧动作证明零重审）：
+
+1. **成员变更**：upstream tla-rs 模型现成（合并裁决通过即得）；已知非增量点：
+   `servers` 从常量入状态，波及 quorum guard 与 c_bound（玩具规模实测 ~0.5–1 天）；
+2. **snapshot/压缩**：模式四（信息销毁），log 天然免疫；spec 侧加 truncation
+   动作；α 已按偏移形状预防（§3），老账不动；
+3. **ReadIndex**：读动作 + "applied 追上"单调 guard；lease 涉时钟，永久出界声明；
+4. **prevote/learner/priority**：按投稿价值排。
+
+**终局：tikv drop-in（= 项目成功判据）。** 三环结构（tikv 不动 / 薄适配壳：
+raft-rs 同名 API + protobuf 互转 / 验证核心）。门槛是功能覆盖（≥ 1+2+3 期——
+成员变更合并即第 1 期的入场券），不是架构。中间里程碑：对 `raft` crate 其他
+消费者的 drop-in 存在性证明（Phase 3 的 example 即雏形）。验收：tikv 集群以
+验证核心跑通功能测试 + tikv 级压测与原版同档。
+
+## 6. 显式的非目标与推迟项
+
+- 自动化（生成器/宏/完整性 lint 工具化）：follow-up；本阶段全手工，但插桩形状
+  即未来生成器的输出模板；
+- 多语言（Go/C++）：follow-up；
+- crash/持久化时序（crash-cut 语义）、多线程（§10）、liveness：明确出界声明；
+- ③b 运行时校验器：**裁定不做**（2026-09-06）——项目成功判据为 ③c 完整证明 +
+  性能同档 + tikv plugin；③b 作为方法论层面的降档通道保留在设计文档中，
+  不进入本项目执行。
+
+## 7. 风险清单（按杀伤力）
+
+| 风险 | 现状 | 对策 |
+|---|---|---|
+| Verus 子集意外拒收（trait/泛型深水区） | 未知量最大 | A1 前置暴露；Storage 单态化兜底 |
+| Storage 虚拟视图 α 复杂度 | 真设计题 | MemStorage 先行；偏移形状预设计 |
+| SMT 规模（真实 handler 体量） | rlimit(300) 有先例 | seg-view 压义务；按 handler 拆分；rlimit 预算 |
+| spec 对表争议（粒度裁决） | 判据已立 | 每次动 spec 援引 raft.tla，裁决入 audit 文档 |
+| 工程 grind（数百写入点手工插桩） | 纯量 | 模板照抄；进度按 handler 计数可视化 |
