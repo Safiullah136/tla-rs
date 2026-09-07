@@ -1958,8 +1958,9 @@ impl<T: Storage> Raft<T> {
         }
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    fn has_unapplied_conf_changes(&self, lo: u64, hi: u64, context: GetEntriesContext) -> bool {
+    fn has_unapplied_conf_changes(&self, lo: u64, hi: u64, context: GetEntriesContext) -> bool
+        requires self.wf(),
+    {
         if self.raft_log.applied >= self.raft_log.committed {
             // in fact applied == committed
             return false;
@@ -1971,24 +1972,38 @@ impl<T: Storage> Raft<T> {
         // TODO(pavelkalinnikov): find a way to budget memory/bandwidth for this scan
         // outside the raft package.
         let page_size = self.max_committed_size_per_ready;
-        if let Err(err) = self.raft_log.scan(lo, hi, page_size, context, |ents| {
-            for e in ents {
+        // [port, T3] `raft_log.scan(lo, hi, page_size, context, |ents| ..)` with the
+        // page loop spelled out (an `FnMut` callback is outside the subset); the
+        // callback's `return false` (stop scanning) is the early `return found`,
+        // and scan's two error exits are the two `fatal!`s.
+        let mut lo = lo;
+        while lo < hi
+            invariant self.wf(),
+            decreases hi - lo,
+        {
+            let ents = match self.raft_log.slice(lo, hi, page_size, context) {
+                Ok(ents) => ents,
+                Err(err) => fatal!(
+                    self.logger,
+                    "error scanning unapplied entries [{}, {}): {:?}",
+                    lo,
+                    hi,
+                    err
+                ),
+            };
+            if ents.is_empty() {
+                fatal!(self.logger, "got 0 entries in [{}, {})", lo, hi);
+            }
+            lo += ents.len() as u64;
+            for i in 0..ents.len() {
+                let e = &ents[i];
                 if e.get_entry_type() == EntryType::EntryConfChange
                     || e.get_entry_type() == EntryType::EntryConfChangeV2
                 {
                     found = true;
-                    return false;
+                    return found;
                 }
             }
-            true
-        }) {
-            fatal!(
-                self.logger,
-                "error scanning unapplied entries [{}, {}): {:?}",
-                lo,
-                hi,
-                err
-            );
         }
         found
     }

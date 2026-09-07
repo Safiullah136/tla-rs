@@ -120,8 +120,17 @@ log 能否逐段闭合到 spec"——效果无动作可记或效果值不等即�
 
 **A2 —— exec 检查干净**：
 
-- [ ] 逐模块摘 external，清溢出/边界等纯 exec 义务（数百个小证明，机械有量）；
-- [ ] 验收："raft-rs 核心是合法 Verus 程序"；CI 纳入该目标。
+- [x] 逐模块摘 external，清溢出/边界等纯 exec 义务（2026-09-07，R1–R2c，
+      `raftrs-port-audit.md` §4.3）：20 模块全部进 verus!；raft.rs 余 24 个
+      external_body，全为 gate 路径（快照/ReadIndex/confchange/group-commit/
+      transfer/batch/inflight 调优）、受信构造 `new`、`&mut` 字段返回的 final 式
+      模型（`mut_prs`/`mut_store`）与 `campaign(&[u8])` 测试包装；raw_node.rs 只余 `new`；
+- [x] 验收："raft-rs 核心是合法 Verus 程序"——全 crate 1742 项 0 错误 0 注记；
+      CI 早已通过 scons 以 `--compile` 验证 lib.rs，端口随之纳入。**A2 遗留给 A3 的
+      接口契约**：`headroom`/`index_headroom`（2^64 边缘的 term/index 溢出以前置条件
+      暴露）、`step_pre(m)`（网络边界的消息有效性）、`advance*` 的 `records` 非空与
+      `!auto_leave`、`Raft::new` 的受信假设（hard_state.term < MAX、confchange::restore
+      保 wf）。
 
 ## 3. Phase 2：插桩与耦合（A3，依赖 Phase 0 完成）
 
