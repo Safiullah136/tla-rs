@@ -30,3 +30,6 @@ docs/osdi26_poster_briefing.md
 # Python bytecode (scripts/)
 __pycache__/
 *.pyc
+
+# raft-rs reference checkout (pinned by third_party/raft-rs.lock; fetch with scripts/fetch_raftrs.sh)
+third_party/raft-rs/

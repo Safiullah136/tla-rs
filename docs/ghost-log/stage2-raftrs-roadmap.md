@@ -100,14 +100,13 @@ log 能否逐段闭合到 spec"——效果无动作可记或效果值不等即�
 
 **第 0 天决定**：
 
-- [ ] 钉住 tikv/raft-rs 的 tag（记录 commit hash，vendor 参考副本或脚本化 diff）；
-- [ ] 裁剪清单初稿：confchange/snapshot/readindex/prevote 路径裁除；缠绕处钉退化
-      常量（成员集固定 = 退化 conf；不压缩 ⟹ first_index ≡ 1）；
-- [ ] `src/ports/raftrs/` 目录骨架 + `docs/ghost-log/raftrs-port-audit.md`
-      变换日志骨架 + `scripts/port_diff.sh`；
-- [ ] 移植纪律写入 audit 文档头：保结构、允许变换清单（组合子→显式循环、slog
-      外提、protobuf 类型→自有结构、payload 按不透明字节透传）、模块布局与公开
-      类型形状贴着 raft-rs 排（为将来 drop-in 的 API 兼容，见 §5）。
+- [x] 钉住 tikv/raft-rs：`third_party/raft-rs.lock`（ad13f3d9 = v0.7.0-29），
+      `scripts/fetch_raftrs.sh` 取回，副本 gitignored（2026-09-07）；
+- [x] 裁剪清单初稿：`raftrs-port-audit.md` §3（文件级 3 项、路径级 11 项、
+      配置门 9 项）；
+- [x] `src/ports/raftrs/` 骨架（18 文件，镜像 raft-rs 布局，已接入 lib.rs）+
+      `raftrs-port-audit.md`（纪律/T1–T9 允许清单/账本表）+ `scripts/port_diff.sh`；
+- [x] 移植纪律写入 audit 文档 §1。
 
 **A1 —— 编译通过**（最大未知库存的前置暴露）：
 

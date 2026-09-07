@@ -22,6 +22,7 @@ mod common;
 mod examples;
 mod generated;
 mod implementation;
+mod ports;
 mod protocol;
 mod services;
 mod verus_extra;

@@ -98,7 +98,7 @@ becomeLeader 的 no-op entry ↦ `BecomeLeader ; ClientRequest(noop)` 两段分�
 | `pre_vote` | false | 首投不建模 prevote；差分测试时原版同配置 |
 | `check_quorum` | false | lease/时钟类行为出界（§6 非目标） |
 
-本表在 `raftrs-port-audit.md`（A1 建立）落成后移入该文档，此处保留指针。
+本表已迁入 `raftrs-port-audit.md` §3.3（2026-09-07），以该处为准；此处保留摘要。
 
 ## 4.5 安全证明改挂 LNextAtomic（atomic-safety 分支，2026-09-07）
 
