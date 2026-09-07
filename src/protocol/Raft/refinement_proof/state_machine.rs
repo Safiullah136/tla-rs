@@ -1,5 +1,6 @@
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::invariants::CommitIndexBounded;
 use vstd::prelude::*;
 use vstd::{map::*, seq::*, set::*};
@@ -45,9 +46,56 @@ verus! {
         &&& ds.vote_log_len == Map::<(int, int), int>::empty()
     }
 
-    /// Helper: which action branch was taken, producing the given sent_packets.
-    /// `received_from` is None for local/sending actions, Some(pkt.src) for
-    /// message-handling actions, enabling response routing constraints.
+    /// The atomic action a received message triggers, with the action's
+    /// parameters bound to the message payload. This is the distributed-model
+    /// twin of ghost_log::label_compatible: a GrantVote can only be claimed
+    /// for the RequestVote that actually arrived, with exactly its fields.
+    /// The guards attached at the LNextAtomic disjunct level (log_up_to_date,
+    /// prev_log_ok/append_pos_ok, vote-term equality) are repeated here so
+    /// that RaftMessageAction implies the corresponding LNextAtomic branch.
+    pub open spec fn RaftMessageAction(
+        s: LState, s_: LState, c: LConstants,
+        msg: LRaftMessage, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        match msg {
+            LRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } => {
+                ||| LStepDown(s, s_, c, term, sent_packets)
+                ||| (LGrantVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent_packets)
+                     && log_up_to_date(s, last_log_term, last_log_index))
+                ||| LRejectVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent_packets)
+            },
+            LRaftMessage::VoteResponse { term, granted, voter, .. } => {
+                ||| LStepDown(s, s_, c, term, sent_packets)
+                ||| (LReceiveVoteGranted(s, s_, c, term, granted, voter, sent_packets)
+                     && term == s.current_term)
+            },
+            LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, value, has_entry, leader_commit } => {
+                ||| LStepDown(s, s_, c, term, sent_packets)
+                ||| (LFollowerAppendEntries(s, s_, c, term, leader, prev_index, prev_term, value, has_entry, leader_commit, sent_packets)
+                     && prev_log_ok(s, prev_index, prev_term)
+                     && append_pos_ok(s, prev_index, has_entry))
+                ||| LRejectAppendEntries(s, s_, c, term, prev_index, prev_term, has_entry, sent_packets)
+            },
+            LRaftMessage::AppendResponse { term, success, match_index, follower } => {
+                ||| LStepDown(s, s_, c, term, sent_packets)
+                ||| (exists |f: u64, nmi: u64|
+                        LHandleAppendResponse(s, s_, c, term, success, match_index, follower, f, nmi, sent_packets)
+                        && f as int == follower && nmi as int == match_index)
+                ||| (exists |f: u64|
+                        LHandleAppendReject(s, s_, c, term, success, match_index, follower, f, sent_packets)
+                        && f as int == follower)
+                ||| (exists |f: u64, nni: u64|
+                        LHandleAppendRejectTo(s, s_, c, term, success, match_index, follower, f, nni, sent_packets)
+                        && f as int == follower)
+            },
+        }
+    }
+
+    /// Helper: which ATOMIC action was taken, producing the given sent_packets.
+    /// `received_from` is None for spontaneous actions, Some(pkt.src) for
+    /// message-triggered actions, enabling response routing constraints.
+    /// The server step is one LNextAtomic branch (the ghost-log refinement
+    /// target), not a composite LNext branch.
     pub open spec fn RaftActionProduces(
         ds: RaftDistributedState, server_id: int,
         s: LState, s_: LState, c: LConstants,
@@ -55,18 +103,22 @@ verus! {
         received_from: Option<int>,
     ) -> bool {
         {
-            // (A) Local/sending actions — no message received from network
+            // (A) Spontaneous actions -- no message received from network
             ||| (received_from is None && LTimeout(s, s_, c, sent_packets))
             ||| (received_from is None && (exists |value: int| LClientRequest(s, s_, c, value, sent_packets)))
             ||| (received_from is None && (exists |follower: int, ev: int, pli: int, plt: int, he: bool|
                     LSendAppendEntries(s, s_, c, follower, ev, pli, plt, he, sent_packets)))
-            ||| (received_from is None && (exists |nci: int| LTryAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
-            // (B) Message handling — received packet must be in network
+            ||| (received_from is None && (exists |follower: int, ev: int, pli: int, plt: int, fu: u64|
+                    LSendAppendEntriesAdvance(s, s_, c, follower, ev, pli, plt, fu, sent_packets)))
+            ||| (received_from is None && (exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
+            ||| (received_from is None && LBecomeLeader(s, s_, c, sent_packets))
+            ||| (received_from is None && LLoseElection(s, s_, c, sent_packets))
+            // (B) Message-triggered actions -- received packet must be in network
             ||| (exists |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
                     &&& received_from == Some(pkt.src)
                     &&& ds.network.contains(pkt)
                     &&& pkt.dst == server_id
-                    &&& LHandleMessage(s, s_, c, pkt.msg, sent_packets)
+                    &&& RaftMessageAction(s, s_, c, pkt.msg, sent_packets)
                 })
         }
     }
@@ -139,10 +191,10 @@ verus! {
 
     /// Distributed system step: one server takes a step, with network routing.
     ///
-    /// The server either:
-    /// (A) performs a local/sending action (LTimeout, LClientRequest,
-    ///     LSendAppendEntries, LTryAdvanceCommitIndex), or
-    /// (B) handles a message received from the network (LHandleMessage),
+    /// The server takes ONE atomic action (an LNextAtomic branch), either:
+    /// (A) spontaneous (LTimeout, LClientRequest, LSendAppendEntries[Advance],
+    ///     LAdvanceCommitIndex, LBecomeLeader, LLoseElection), or
+    /// (B) triggered by a message received from the network (RaftMessageAction),
     ///     where the received packet must exist in ds.network with dst == server_id.
     ///
     /// In both cases, the network is monotonic (messages are never removed),
@@ -165,7 +217,8 @@ verus! {
     }
 
     /// RaftDistributedNext without network routing.
-    /// Omits sent_packets and recv_from, keeping only the server step and frame.
+    /// Omits sent_packets and recv_from, keeping only the server step
+    /// (LNextAtomic) and frame.
     /// Every step of RaftDistributedNext implies a step of RaftDistributedNextLegacy.
     pub open spec fn RaftDistributedNextLegacy(ds: RaftDistributedState, ds_: RaftDistributedState) -> bool {
         &&& WellFormedRaftDistributed(ds)
@@ -174,8 +227,8 @@ verus! {
         &&& ds_.server_constants == ds.server_constants
         &&& exists |server_id: int| #![trigger ds.server_states[server_id]] #![trigger ds_.server_states[server_id]] #![trigger ds.server_constants[server_id]] {
             &&& 0 <= server_id < ds.num_servers
-            // The chosen server transitions
-            &&& LNext(ds.server_states[server_id], ds_.server_states[server_id], ds.server_constants[server_id])
+            // The chosen server transitions (one atomic action)
+            &&& LNextAtomic(ds.server_states[server_id], ds_.server_states[server_id], ds.server_constants[server_id])
             // All other servers remain unchanged
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != server_id ==>
@@ -184,10 +237,10 @@ verus! {
     }
 
     /// RaftDistributedNext implies the legacy version (without network routing).
-    /// Each action category in RaftDistributedNext (LTimeout, LClientRequest,
-    /// LSendAppendEntries, LTryAdvanceCommitIndex, LHandleMessage) directly
-    /// corresponds to a branch of LNext. The same server_id witness works
-    /// for both. Network update constraints and sent_packets are dropped.
+    /// Each RaftActionProduces branch (and each RaftMessageAction arm, whose
+    /// guards repeat the LNextAtomic disjunct-level guards) directly
+    /// corresponds to a branch of LNextAtomic. The same server_id witness
+    /// works for both. Network update constraints and sent_packets are dropped.
     pub proof fn lemma_distributed_next_implies_legacy(
         ds: RaftDistributedState, ds_: RaftDistributedState,
     )

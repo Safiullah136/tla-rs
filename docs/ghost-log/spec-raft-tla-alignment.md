@@ -100,6 +100,39 @@ becomeLeader 的 no-op entry ↦ `BecomeLeader ; ClientRequest(noop)` 两段分�
 
 本表在 `raftrs-port-audit.md`（A1 建立）落成后移入该文档，此处保留指针。
 
+## 4.5 安全证明改挂 LNextAtomic（atomic-safety 分支，2026-09-07）
+
+**问题**：refinement_proof/ 的安全定理（分布式行为精化单点 committed-log 状态机）
+原来对 composite LNext 证；ghost-log 精化目标是 LNextAtomic；raft_refinement.rs 的
+oracle 方向是 composite ⟹ atomic，无法把安全性传给实现。原子层比 composite 多出的
+5 个分支（RejectAppendEntries、RejectVote、LoseElection、SendAppendEntriesAdvance、
+HandleAppendRejectTo）从未被任何安全证明覆盖。
+
+**做法**：`state_machine.rs::RaftActionProduces` 的服务器步改为 16 个原子分支；
+消息触发的动作经新谓词 `RaftMessageAction` 把参数绑到收到的消息载荷（与
+`ghost_log::label_compatible` 同构）；证明套件里 `LNext` 全部换成 `LNextAtomic`。
+10.6k 行不变量证明只有 5 个引理需要改，全是"陈述里直接写了 LHandleMessage"的模式。
+
+**过程中暴露的两个原子 spec 洞**（composite 靠控制流/构造封住，原子谓词裸露）：
+
+| # | 洞 | raft.tla | 修法（LNextAtomic 分支级 guard，三处同步） |
+|---|---|---|---|
+| A | LReceiveVoteGranted 不检查 vote_term == current_term，可计旧 term 的票 | HandleRequestVoteResponse 要求 m.mterm = currentTerm | `&& vt == s.current_term` |
+| B | LHandleAppendResponse/Reject/RejectTo 的 u64 参数 (follower, new_match_index) 与响应字段 (resp_follower, resp_match_index) 无绑定，leader 可记任意 match_index | 参数直接取自消息 | `&& f as int == rf && nmi as int == rmi` |
+
+两个洞都是安全相关：A 直击 ElectionSafety，B 直击 MatchIndexImpliesLogAgreement
+进而 StateMachineSafety。它们在 A0.5 之前就存在，此前被 oracle 方向掩盖。
+
+**未挂 guard 的偏差**：composite 的 LHandleAppendResponseMsg 不拒绝旧 term 的
+AppendResponse（raft.tla 拒绝）；本 spec 无截断，旧 term 的 match 仍有效，安全证明
+本就覆盖该情形，故原子层不加 term guard 以保持 oracle 成立。
+
+**验证**：refinement_proof 全套 + oracle + ghost_log + 标本 243 项 0 错误。
+
+**链条现状**：实现 ⟹(ghost_log) LNextAtomic 单机轨迹；LNextAtomic 集群 ⟹(refinement.rs)
+单点状态机。**尚缺的一环**：把各节点的 ghost log 轨迹加网络组合成 RaftDistributedNext
+行为（Recv(m) ↦ 网络中存在该包），这是一个独立的组合定理，未做。
+
 ## 5. 验证状态
 
 硬化后全 crate 门：**1,256 项验证，0 错误，0 auto-trigger 注记**（钉住版

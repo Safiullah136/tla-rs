@@ -1,12 +1,22 @@
-// Refinement proof: composite LNext refines atomic LNext
+// The atomic Raft spec (LNextAtomic) and the composite-to-atomic oracle.
 //
-// Shows that every state transition (s, s') in the new 5-branch composite
-// LNext corresponds to either:
-//   (a) a stutter step (s' == s),
-//   (b) a single step of the old 11-branch atomic LNext, or
-//   (c) two consecutive steps of the old atomic LNext.
+// LNextAtomic is the per-server transition relation that BOTH proof chains
+// target:
+//   - the ghost-log refinement (ghost_log.rs): every closed segment of an
+//     instrumented implementation is one LNextAtomic step;
+//   - the distributed safety proof (refinement_proof/): a cluster whose
+//     servers take LNextAtomic steps refines the single-node committed-log
+//     state machine (refinement.rs::lemma_refinement_correct).
+// Guards that the effect predicates in raft.rs do not carry (they are
+// transpiler inputs and must stay untouched) are attached here, at the
+// disjunct level; refinement_proof::state_machine::RaftMessageAction and
+// ghost_log::action_holds repeat them verbatim.
 //
-// Cases (a) and (c) are standard in TLA+ refinement (stuttering simulation).
+// The remainder of this file is the oracle: every step of the 5-branch
+// composite LNext (the transpiler's spec) is a stutter, one LNextAtomic
+// step, or two consecutive LNextAtomic steps. It no longer sits on the
+// safety chain; it documents how the composite handlers decompose, which
+// the ghost-log specimen (ghost_log_exp.rs) mirrors.
 
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
@@ -29,8 +39,13 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
     ||| exists |ct: int, cllt: int, clli: int, cid: int, sent_packets: Seq<LRaftMessage>|
             LGrantVote(s, s_, c, ct, cllt, clli, cid, sent_packets)
             && log_up_to_date(s, cllt, clli)
+    // Hardened (atomic-safety): a vote is counted only at the candidate's
+    // current term (raft.tla HandleRequestVoteResponse: m.mterm = currentTerm).
+    // The composite handler enforces this by control flow; the atomic
+    // predicate does not, and ElectionSafety needs it.
     ||| exists |vt: int, vg: bool, v: int, sent_packets: Seq<LRaftMessage>|
             LReceiveVoteGranted(s, s_, c, vt, vg, v, sent_packets)
+            && vt == s.current_term
     ||| exists |sent_packets: Seq<LRaftMessage>|
             LBecomeLeader(s, s_, c, sent_packets)
     ||| exists |value: int, sent_packets: Seq<LRaftMessage>|
@@ -44,12 +59,19 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
             LFollowerAppendEntries(s, s_, c, at, al, api, apt, av, ahe, alc, sent_packets)
             && prev_log_ok(s, api, apt)
             && append_pos_ok(s, api, ahe)
+    // Hardened (atomic-safety): the bookkeeping parameters (u64) are bound
+    // to the response's fields. The composite handler binds them by
+    // construction (a cast after bounds checks); the atomic predicates take
+    // them as free parameters, which would let a leader record an arbitrary
+    // match_index -- fatal for MatchIndexImpliesLogAgreement.
     ||| exists |rt: int, rs: bool, rmi: int, rf: int, f: u64, nmi: u64,
                sent_packets: Seq<LRaftMessage>|
             LHandleAppendResponse(s, s_, c, rt, rs, rmi, rf, f, nmi, sent_packets)
+            && f as int == rf && nmi as int == rmi
     ||| exists |rt: int, rs: bool, rmi: int, rf: int, f: u64,
                sent_packets: Seq<LRaftMessage>|
             LHandleAppendReject(s, s_, c, rt, rs, rmi, rf, f, sent_packets)
+            && f as int == rf
     ||| exists |nci: int, sent_packets: Seq<LRaftMessage>|
             LAdvanceCommitIndex(s, s_, c, nci, sent_packets)
     // 12th branch (stage-2 Phase 0 hardening): rejecting an AppendEntries is
@@ -69,6 +91,7 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
     ||| exists |rt: int, rs: bool, rmi: int, rf: int, f: u64, nni: u64,
                sent_packets: Seq<LRaftMessage>|
             LHandleAppendRejectTo(s, s_, c, rt, rs, rmi, rf, f, nni, sent_packets)
+            && f as int == rf
 }
 
 /// Refinement relation: every composite step maps to stutter, one atomic step,

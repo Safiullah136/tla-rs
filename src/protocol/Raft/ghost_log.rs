@@ -287,7 +287,8 @@ pub open spec fn action_holds(
             sent,
         ) && log_up_to_date(s, candidate_last_log_term, candidate_last_log_index),
         ActionLabel::ReceiveVoteGranted { vote_term, vote_granted, voter } =>
-            LReceiveVoteGranted(s, s_, c, vote_term, vote_granted, voter, sent),
+            LReceiveVoteGranted(s, s_, c, vote_term, vote_granted, voter, sent)
+            && vote_term == s.current_term,
         ActionLabel::BecomeLeader => LBecomeLeader(s, s_, c, sent),
         ActionLabel::ClientRequest { value } => LClientRequest(s, s_, c, value, sent),
         ActionLabel::SendAppendEntries {
@@ -310,12 +311,12 @@ pub open spec fn action_holds(
             s, s_, c,
             resp_term, resp_success, resp_match_index, resp_follower, follower, new_match_index,
             sent,
-        ),
+        ) && follower as int == resp_follower && new_match_index as int == resp_match_index,
         ActionLabel::HandleAppendReject {
             resp_term, resp_success, resp_match_index, resp_follower, follower,
         } => LHandleAppendReject(
             s, s_, c, resp_term, resp_success, resp_match_index, resp_follower, follower, sent,
-        ),
+        ) && follower as int == resp_follower,
         ActionLabel::AdvanceCommitIndex { new_commit_index } =>
             LAdvanceCommitIndex(s, s_, c, new_commit_index, sent),
         ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry } =>
@@ -338,7 +339,7 @@ pub open spec fn action_holds(
         } => LHandleAppendRejectTo(
             s, s_, c, resp_term, resp_success, resp_match_index, resp_follower,
             follower, new_next_index, sent,
-        ),
+        ) && follower as int == resp_follower,
     }
 }
 

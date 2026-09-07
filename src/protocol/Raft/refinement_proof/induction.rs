@@ -1,5 +1,6 @@
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
 use crate::protocol::Raft::refinement_proof::invariants::*;
 use vstd::prelude::*;
@@ -15,7 +16,7 @@ verus! {
         ds: RaftDistributedState, ds_: RaftDistributedState, server_id: int
     ) -> bool {
         &&& 0 <= server_id < ds.num_servers
-        &&& LNext(ds.server_states[server_id], ds_.server_states[server_id],
+        &&& LNextAtomic(ds.server_states[server_id], ds_.server_states[server_id],
                    ds.server_constants[server_id])
         &&& (forall |j: int| #![trigger ds_.server_states[j]]
             0 <= j < ds.num_servers && j != server_id ==>

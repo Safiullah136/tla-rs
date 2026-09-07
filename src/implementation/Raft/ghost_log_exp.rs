@@ -661,6 +661,8 @@ impl ExpNode {
             // Guards: Candidate from the role check, granted from the path,
             // membership from the peers binding -- through the coupling.
             assert(c.servers.contains(voter as int));
+            // Vote-term guard: the two term exits above leave term == current.
+            assert(term as int == s_entry.current_term);
             assert(LReceiveVoteGranted(s_entry, replay(self.log@), c, term as int, granted,
                                        voter as int, seg_sends(self.log@)));
         }

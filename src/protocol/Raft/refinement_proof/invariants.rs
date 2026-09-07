@@ -1,5 +1,6 @@
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
 use crate::protocol::Raft::refinement_proof::message_invariants::*;
 use crate::common::collections::sets::*;
@@ -3397,7 +3398,7 @@ verus! {
             0 <= stepping < ds.num_servers,
             0 <= other < ds.num_servers,
             stepping != other,
-            LNext(ds.server_states[stepping], ds_.server_states[stepping],
+            LNextAtomic(ds.server_states[stepping], ds_.server_states[stepping],
                   ds.server_constants[stepping]),
             forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != stepping ==>
@@ -3494,12 +3495,12 @@ verus! {
     {
         broadcast use vstd::set_lib::group_set_properties;
 
-        // Bridge to legacy to get exists |server_id| LNext(...) && frame
+        // Bridge to legacy to get exists |server_id| LNextAtomic(...) && frame
         lemma_distributed_next_implies_legacy(ds, ds_);
         // Unpack RaftDistributedNext to get the stepping server
         let server_id = choose |server_id: int| #![trigger ds.server_states[server_id]] #![trigger ds_.server_states[server_id]] #![trigger ds.server_constants[server_id]] {
             &&& 0 <= server_id < ds.num_servers
-            &&& LNext(ds.server_states[server_id], ds_.server_states[server_id], ds.server_constants[server_id])
+            &&& LNextAtomic(ds.server_states[server_id], ds_.server_states[server_id], ds.server_constants[server_id])
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != server_id ==>
                 ds_.server_states[j] == ds.server_states[j])
@@ -3620,7 +3621,7 @@ verus! {
     /// Prove that LNext preserves the property that votes_granted elements
     /// come from {old votes} ∪ {my_id} ∪ c.servers.
     proof fn lemma_lnext_votes_bounded(s: LState, s_: LState, c: LConstants)
-        requires LNext(s, s_, c)
+        requires LNextAtomic(s, s_, c)
         ensures votes_granted_change_bounded(s, s_, c)
     {
         // LNext is a disjunction. Verus will case-split on which branch is taken.
@@ -3653,7 +3654,7 @@ verus! {
         lemma_distributed_next_implies_legacy(ds, ds_);
         let server_id = choose |server_id: int| #![trigger ds.server_states[server_id]] #![trigger ds_.server_states[server_id]] #![trigger ds.server_constants[server_id]] {
             &&& 0 <= server_id < ds.num_servers
-            &&& LNext(ds.server_states[server_id], ds_.server_states[server_id], ds.server_constants[server_id])
+            &&& LNextAtomic(ds.server_states[server_id], ds_.server_states[server_id], ds.server_constants[server_id])
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != server_id ==>
                 ds_.server_states[j] == ds.server_states[j])
@@ -3699,7 +3700,7 @@ verus! {
     /// for s if s was Candidate or Leader.
     proof fn lemma_lnext_self_vote_preserved(s: LState, s_: LState, c: LConstants)
         requires
-            LNext(s, s_, c),
+            LNextAtomic(s, s_, c),
             (s.role is Candidate || s.role is Leader) ==>
                 s.votes_granted.contains(c.my_id),
         ensures
@@ -3730,7 +3731,7 @@ verus! {
         lemma_distributed_next_implies_legacy(ds, ds_);
         let server_id = choose |server_id: int| #![trigger ds.server_states[server_id]] #![trigger ds_.server_states[server_id]] #![trigger ds.server_constants[server_id]] {
             &&& 0 <= server_id < ds.num_servers
-            &&& LNext(ds.server_states[server_id], ds_.server_states[server_id], ds.server_constants[server_id])
+            &&& LNextAtomic(ds.server_states[server_id], ds_.server_states[server_id], ds.server_constants[server_id])
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != server_id ==>
                 ds_.server_states[j] == ds.server_states[j])
@@ -3764,7 +3765,7 @@ verus! {
     /// for s if s was Candidate or Leader.
     proof fn lemma_lnext_voted_for_id_preserved(s: LState, s_: LState, c: LConstants)
         requires
-            LNext(s, s_, c),
+            LNextAtomic(s, s_, c),
             (s.role is Candidate || s.role is Leader) ==>
                 (s.has_voted && s.voted_for == c.my_id),
         ensures
@@ -3793,7 +3794,7 @@ verus! {
         lemma_distributed_next_implies_legacy(ds, ds_);
         let server_id = choose |server_id: int| #![trigger ds.server_states[server_id]] #![trigger ds_.server_states[server_id]] #![trigger ds.server_constants[server_id]] {
             &&& 0 <= server_id < ds.num_servers
-            &&& LNext(ds.server_states[server_id], ds_.server_states[server_id], ds.server_constants[server_id])
+            &&& LNextAtomic(ds.server_states[server_id], ds_.server_states[server_id], ds.server_constants[server_id])
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != server_id ==>
                 ds_.server_states[j] == ds.server_states[j])
@@ -3888,7 +3889,7 @@ verus! {
     /// then s_ still has quorum. Also handles Candidate → Leader via LReceiveVoteAndBecomeLeader.
     proof fn lemma_lnext_leader_quorum_preserved(s: LState, s_: LState, c: LConstants)
         requires
-            LNext(s, s_, c),
+            LNextAtomic(s, s_, c),
             (s.role is Leader) ==> s.votes_granted.len() >= c.quorum_size,
         ensures
             (s_.role is Leader) ==> s_.votes_granted.len() >= c.quorum_size,
@@ -3915,7 +3916,7 @@ verus! {
         lemma_distributed_next_implies_legacy(ds, ds_);
         let server_id = choose |server_id: int| #![trigger ds.server_states[server_id]] #![trigger ds_.server_states[server_id]] #![trigger ds.server_constants[server_id]] {
             &&& 0 <= server_id < ds.num_servers
-            &&& LNext(ds.server_states[server_id], ds_.server_states[server_id], ds.server_constants[server_id])
+            &&& LNextAtomic(ds.server_states[server_id], ds_.server_states[server_id], ds.server_constants[server_id])
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != server_id ==>
                 ds_.server_states[j] == ds.server_states[j])
@@ -3954,7 +3955,7 @@ verus! {
     ///   which is bounded by s_.log.len() by construction.
     proof fn lemma_lnext_commit_bounded(s: LState, s_: LState, c: LConstants)
         requires
-            LNext(s, s_, c),
+            LNextAtomic(s, s_, c),
             s.commit_index <= s.log.len(),
         ensures
             s_.commit_index <= s_.log.len(),
@@ -3967,7 +3968,7 @@ verus! {
         s: LState, s_: LState, c: LConstants,
     )
         requires
-            LNext(s, s_, c),
+            LNextAtomic(s, s_, c),
             s.commit_index <= s.log.len(),
         ensures
             s_.commit_index >= s.commit_index,
@@ -3990,7 +3991,7 @@ verus! {
         lemma_distributed_next_implies_legacy(ds, ds_);
         let server_id = choose |server_id: int| #![trigger ds.server_states[server_id]] #![trigger ds_.server_states[server_id]] #![trigger ds.server_constants[server_id]] {
             &&& 0 <= server_id < ds.num_servers
-            &&& LNext(ds.server_states[server_id], ds_.server_states[server_id], ds.server_constants[server_id])
+            &&& LNextAtomic(ds.server_states[server_id], ds_.server_states[server_id], ds.server_constants[server_id])
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != server_id ==>
                 ds_.server_states[j] == ds.server_states[j])
@@ -4447,7 +4448,7 @@ verus! {
             s == ds.server_states[server_id],
             s_ == ds_.server_states[server_id],
             c == ds.server_constants[server_id],
-            LNext(s, s_, c),
+            LNextAtomic(s, s_, c),
             forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != server_id ==>
                 ds_.server_states[j] == ds.server_states[j],
@@ -4566,7 +4567,7 @@ verus! {
             &&& s == ds.server_states[server_id]
             &&& s_ == ds_.server_states[server_id]
             &&& c == ds.server_constants[server_id]
-            &&& LNext(s, s_, c)
+            &&& LNextAtomic(s, s_, c)
             &&& RaftServerStepWithNetwork(ds, ds_, server_id)
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != server_id ==>
@@ -4589,7 +4590,7 @@ verus! {
         };
 
         lemma_distributed_next_implies_legacy(ds, ds_);
-        assert(LNext(ds.server_states[server_id], ds_.server_states[server_id],
+        assert(LNextAtomic(ds.server_states[server_id], ds_.server_states[server_id],
                       ds.server_constants[server_id]));
 
         let s = ds.server_states[server_id];
@@ -4618,7 +4619,7 @@ verus! {
             s == ds.server_states[server_id],
             s_ == ds_.server_states[server_id],
             c == ds.server_constants[server_id],
-            LNext(s, s_, c),
+            LNextAtomic(s, s_, c),
             forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != server_id ==>
                 ds_.server_states[j] == ds.server_states[j],
@@ -4886,7 +4887,7 @@ verus! {
             s == ds.server_states[server_id],
             s_ == ds_.server_states[server_id],
             c == ds.server_constants[server_id],
-            LNext(s, s_, c),
+            LNextAtomic(s, s_, c),
             RaftServerStepWithNetwork(ds, ds_, server_id),
             LogAppendOnly(ds, ds_),
             forall |j: int| #![trigger ds_.server_states[j]]
@@ -4933,7 +4934,7 @@ verus! {
         &&& s == ds.server_states[server_id]
         &&& s_ == ds_.server_states[server_id]
         &&& c == ds.server_constants[server_id]
-        &&& LNext(s, s_, c)
+        &&& LNextAtomic(s, s_, c)
         &&& RaftServerStepWithNetwork(ds, ds_, server_id)
         &&& LogAppendOnly(ds, ds_)
         &&& (forall |j: int| #![trigger ds_.server_states[j]]
@@ -4971,7 +4972,7 @@ verus! {
         let s = ds.server_states[server_id];
         let s_ = ds_.server_states[server_id];
         let c = ds.server_constants[server_id];
-        assert(LNext(s, s_, c));
+        assert(LNextAtomic(s, s_, c));
         lemma_log_append_only(ds, ds_);
 
         (server_id, s, s_, c)
@@ -5381,7 +5382,7 @@ verus! {
     }
 
     /// Inductive step for EntryTermHasVoteQuorum.
-    #[verifier::rlimit(200)]
+    #[verifier::rlimit(400)]
     proof fn lemma_entry_term_has_vote_quorum_inductive(
         ds: RaftDistributedState, ds_: RaftDistributedState
     )
@@ -5409,7 +5410,7 @@ verus! {
         let n = ds.num_servers;
         let quorum_size = n / 2 + 1;
 
-        assert(LNext(s, s_, c));
+        assert(LNextAtomic(s, s_, c));
         let (_sp, _rf) = choose |sp: Seq<LRaftMessage>, rf: Option<int>| {
             &&& RaftActionProduces(ds, server_id, s, s_, c, sp, rf)
             &&& (forall |pkt: LRaftPacket| ds.network.contains(pkt)
@@ -5520,7 +5521,7 @@ verus! {
     /// Helper: LNext preserves log for most branches (only LClientRequest
     /// and LFollowerAppendEntries modify the log).
     proof fn lemma_lnext_log_preserved_or_extended(s: LState, s_: LState, c: LConstants)
-        requires LNext(s, s_, c)
+        requires LNextAtomic(s, s_, c)
         ensures
             // The log is either unchanged or extended by exactly one entry
             s_.log.len() >= s.log.len()
@@ -5540,7 +5541,7 @@ verus! {
         k: int, entry: LLogEntry,
     )
         requires
-            LNext(s, s_, c),
+            LNextAtomic(s, s_, c),
             k == s.log.len(),
             s_.log.len() == s.log.len() + 1,
             s_.log[k] == entry,
@@ -5635,7 +5636,7 @@ verus! {
             s == ds.server_states[server_id],
             s_ == ds_.server_states[server_id],
             c == ds.server_constants[server_id],
-            LNext(s, s_, c),
+            LNextAtomic(s, s_, c),
             forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != server_id ==>
                 ds_.server_states[j] == ds.server_states[j],
@@ -5772,7 +5773,7 @@ verus! {
             s == ds.server_states[server_id],
             s_ == ds_.server_states[server_id],
             c == ds.server_constants[server_id],
-            LNext(s, s_, c),
+            LNextAtomic(s, s_, c),
             forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != server_id ==>
                 ds_.server_states[j] == ds.server_states[j],
@@ -5904,7 +5905,7 @@ verus! {
         lemma_distributed_next_implies_legacy(ds, ds_);
         let server_id = choose |sid: int| #![trigger ds.server_states[sid]] #![trigger ds_.server_states[sid]] #![trigger ds.server_constants[sid]] {
             &&& 0 <= sid < ds.num_servers
-            &&& LNext(ds.server_states[sid], ds_.server_states[sid], ds.server_constants[sid])
+            &&& LNextAtomic(ds.server_states[sid], ds_.server_states[sid], ds.server_constants[sid])
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != sid ==>
                 ds_.server_states[j] == ds.server_states[j])
@@ -6083,7 +6084,7 @@ verus! {
                 &&& received_from == Some(pkt.src)
                 &&& ds.network.contains(pkt)
                 &&& pkt.dst == leader_id
-                &&& LHandleMessage(
+                &&& RaftMessageAction(
                     s, s_, c, pkt.msg, sent_packets)
             }) by {
                 // Candidate -> Leader is possible only in the message branch.
@@ -6092,7 +6093,7 @@ verus! {
                 &&& received_from == Some(pkt.src)
                 &&& ds.network.contains(pkt)
                 &&& pkt.dst == leader_id
-                &&& LHandleMessage(
+                &&& RaftMessageAction(
                     s, s_, c, pkt.msg, sent_packets)
             };
             assert(step_pkt.msg is VoteResponse);
@@ -6340,7 +6341,7 @@ verus! {
         let s = ds.server_states[leader_id];
         let s_ = ds_.server_states[leader_id];
         let c = ds.server_constants[leader_id];
-        assert(LNext(s, s_, c));
+        assert(LNextAtomic(s, s_, c));
         lemma_lnext_log_preserved_or_extended(s, s_, c);
 
         if s.role is Leader {
@@ -6651,7 +6652,7 @@ verus! {
 
         let server_id = choose |sid: int| #![trigger ds.server_states[sid]] #![trigger ds_.server_states[sid]] #![trigger ds.server_constants[sid]] {
             &&& 0 <= sid < ds.num_servers
-            &&& LNext(ds.server_states[sid], ds_.server_states[sid],
+            &&& LNextAtomic(ds.server_states[sid], ds_.server_states[sid],
                        ds.server_constants[sid])
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != sid ==>
@@ -6726,7 +6727,7 @@ verus! {
         ensures ({
             let (server_id, sent_pkts, recv_from) = res;
             &&& 0 <= server_id < ds.num_servers
-            &&& LNext(ds.server_states[server_id], ds_.server_states[server_id],
+            &&& LNextAtomic(ds.server_states[server_id], ds_.server_states[server_id],
                        ds.server_constants[server_id])
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != server_id ==>
@@ -6833,7 +6834,7 @@ verus! {
         lemma_distributed_next_implies_legacy(ds, ds_);
         let server_id = choose |sid: int| #![trigger ds.server_states[sid]] #![trigger ds_.server_states[sid]] #![trigger ds.server_constants[sid]] {
             &&& 0 <= sid < ds.num_servers
-            &&& LNext(ds.server_states[sid], ds_.server_states[sid],
+            &&& LNextAtomic(ds.server_states[sid], ds_.server_states[sid],
                        ds.server_constants[sid])
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != sid ==>
@@ -6890,7 +6891,7 @@ verus! {
         msg: LRaftMessage, sent_packets: Seq<LRaftMessage>, i: int,
     )
         requires
-            LHandleMessage(s, s_, c, msg, sent_packets),
+            RaftMessageAction(s, s_, c, msg, sent_packets),
             0 <= i < sent_packets.len(),
             sent_packets[i] is VoteResponse,
             sent_packets[i]->VoteResponse_granted,
@@ -6924,7 +6925,7 @@ verus! {
                 &&& ds.network.contains(pkt)
                 &&& pkt.dst == server_id
                 &&& recv_from == Some(pkt.src)
-                &&& LHandleMessage(s, s_, c, pkt.msg, sent_pkts)
+                &&& RaftMessageAction(s, s_, c, pkt.msg, sent_pkts)
                 &&& pkt.msg is RequestVote
             },
     {
@@ -6943,7 +6944,7 @@ verus! {
         msg: LRaftMessage, sent_packets: Seq<LRaftMessage>,
     )
         requires
-            LHandleMessage(s, s_, c, msg, sent_packets),
+            RaftMessageAction(s, s_, c, msg, sent_packets),
             sent_packets.len() > 0,
             sent_packets[0] is VoteResponse,
             sent_packets[0]->VoteResponse_granted,
@@ -7077,7 +7078,7 @@ verus! {
                     &&& ds.network.contains(pkt)
                     &&& pkt.dst == server_id
                     &&& recv_from == Some(pkt.src)
-                    &&& LHandleMessage(s, s_, c, pkt.msg, sent_pkts)
+                    &&& RaftMessageAction(s, s_, c, pkt.msg, sent_pkts)
                     &&& pkt.msg is RequestVote
                 };
 
@@ -7250,20 +7251,23 @@ verus! {
             &&& received_from == Some(pkt.src)
             &&& ds.network.contains(pkt)
             &&& pkt.dst == server_id
-            &&& LHandleMessage(s, s_, c, pkt.msg, sent_packets)
+            &&& RaftMessageAction(s, s_, c, pkt.msg, sent_packets)
         };
         assert(ds.network.contains(req_pkt));
         assert(req_pkt.dst == server_id);
         assert(received_from == Some(req_pkt.src));
-        assert(LHandleMessage(s, s_, c, req_pkt.msg, sent_packets));
+        assert(RaftMessageAction(s, s_, c, req_pkt.msg, sent_packets));
         assert(req_pkt.msg is RequestVote);
 
         let req_term = req_pkt.msg->RequestVote_term;
         let req_candidate = req_pkt.msg->RequestVote_candidate;
         let req_last_log_index = req_pkt.msg->RequestVote_last_log_index;
         let req_last_log_term = req_pkt.msg->RequestVote_last_log_term;
-        assert(LHandleRequestVoteMsg(
-            s, s_, c, req_term, req_candidate, req_last_log_index, req_last_log_term,
+        // Of the RequestVote-triggered atomic actions, only LGrantVote sends
+        // a granted VoteResponse (StepDown sends nothing, RejectVote sends
+        // granted == false).
+        assert(LGrantVote(
+            s, s_, c, req_term, req_last_log_term, req_last_log_index, req_candidate,
             sent_packets));
         assert(sent_packets == seq![LRaftMessage::VoteResponse {
             term: req_term,
@@ -7466,20 +7470,20 @@ verus! {
                             &&& received_from == Some(pkt.src)
                             &&& ds.network.contains(pkt)
                             &&& pkt.dst == server_id
-                            &&& LHandleMessage(s, s_, c, pkt.msg, sent_packets)
+                            &&& RaftMessageAction(s, s_, c, pkt.msg, sent_packets)
                         };
                         assert(ds.network.contains(req_pkt));
                         assert(req_pkt.dst == server_id);
                         assert(received_from == Some(req_pkt.src));
-                        assert(LHandleMessage(s, s_, c, req_pkt.msg, sent_packets));
+                        assert(RaftMessageAction(s, s_, c, req_pkt.msg, sent_packets));
                         assert(req_pkt.msg is RequestVote);
 
                         let req_term = req_pkt.msg->RequestVote_term;
                         let req_candidate = req_pkt.msg->RequestVote_candidate;
                         let req_last_log_index = req_pkt.msg->RequestVote_last_log_index;
                         let req_last_log_term = req_pkt.msg->RequestVote_last_log_term;
-                        assert(LHandleRequestVoteMsg(
-                            s, s_, c, req_term, req_candidate, req_last_log_index, req_last_log_term,
+                        assert(LGrantVote(
+                            s, s_, c, req_term, req_last_log_term, req_last_log_index, req_candidate,
                             sent_packets));
                         assert(sent_packets == seq![LRaftMessage::VoteResponse {
                             term: req_term,
@@ -7561,7 +7565,7 @@ verus! {
         lemma_distributed_next_implies_legacy(ds, ds_);
         let server_id = choose |sid: int| #![trigger ds.server_states[sid]] #![trigger ds_.server_states[sid]] #![trigger ds.server_constants[sid]] {
             &&& 0 <= sid < ds.num_servers
-            &&& LNext(ds.server_states[sid], ds_.server_states[sid],
+            &&& LNextAtomic(ds.server_states[sid], ds_.server_states[sid],
                        ds.server_constants[sid])
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != sid ==>
@@ -7787,7 +7791,7 @@ verus! {
             &&& ds.network.contains(pkt)
             &&& pkt.dst == server_id
             &&& recv_from == Some(pkt.src)
-            &&& LHandleMessage(s, s_, c, pkt.msg, sent_pkts)
+            &&& RaftMessageAction(s, s_, c, pkt.msg, sent_pkts)
             &&& pkt.msg is RequestVote
         };
 
@@ -8216,7 +8220,7 @@ verus! {
             #![trigger ds.server_states[sid]]
         {
             &&& 0 <= sid < ds.num_servers
-            &&& LNext(ds.server_states[sid], ds_.server_states[sid],
+            &&& LNextAtomic(ds.server_states[sid], ds_.server_states[sid],
                        ds.server_constants[sid])
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != sid ==>
@@ -8338,7 +8342,7 @@ verus! {
             #![trigger ds.server_states[sid]]
         {
             &&& 0 <= sid < ds.num_servers
-            &&& LNext(ds.server_states[sid], ds_.server_states[sid],
+            &&& LNextAtomic(ds.server_states[sid], ds_.server_states[sid],
                        ds.server_constants[sid])
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != sid ==>
@@ -8697,7 +8701,7 @@ verus! {
 
     /// LNext never decreases current_term.
     proof fn lemma_lnext_term_monotone(s: LState, s_: LState, c: LConstants)
-        requires LNext(s, s_, c)
+        requires LNextAtomic(s, s_, c)
         ensures s_.current_term >= s.current_term
     {
         // All LNext branches either keep current_term unchanged or increase it
@@ -8717,7 +8721,7 @@ verus! {
     ///   with voted_for == candidate_id, preserving voted_for.
     proof fn lemma_lnext_voted_for_stable(s: LState, s_: LState, c: LConstants)
         requires
-            LNext(s, s_, c),
+            LNextAtomic(s, s_, c),
             s.has_voted,
             s_.current_term == s.current_term,
         ensures
@@ -8740,7 +8744,7 @@ verus! {
         s: LState, s_: LState, c: LConstants
     )
         requires
-            LNext(s, s_, c),
+            LNextAtomic(s, s_, c),
             !(s.role is Leader),
             s_.role is Leader,
         ensures
@@ -9252,7 +9256,7 @@ verus! {
 
         let server_id = choose |sid: int| #![trigger ds.server_states[sid]] #![trigger ds_.server_states[sid]] #![trigger ds.server_constants[sid]] {
             &&& 0 <= sid < ds.num_servers
-            &&& LNext(ds.server_states[sid], ds_.server_states[sid],
+            &&& LNextAtomic(ds.server_states[sid], ds_.server_states[sid],
                        ds.server_constants[sid])
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != sid ==>
@@ -9370,7 +9374,7 @@ verus! {
             &&& ds.network.contains(pkt)
             &&& pkt.dst == server_id
             &&& recv_from == Some(pkt.src)
-            &&& LHandleMessage(s, s_, c, pkt.msg, sent_pkts)
+            &&& RaftMessageAction(s, s_, c, pkt.msg, sent_pkts)
             &&& pkt.msg is RequestVote
         };
 
@@ -10202,7 +10206,7 @@ verus! {
             &&& received_from == Some(p.src)
             &&& ds.network.contains(p)
             &&& p.dst == server_id
-            &&& LHandleMessage(s, s_, c, p.msg, sent_packets)
+            &&& RaftMessageAction(s, s_, c, p.msg, sent_packets)
         }) by {
             // Local actions either preserve match_index or clear it while
             // changing role, so a changed nonempty leader map comes from the
@@ -10212,7 +10216,7 @@ verus! {
             &&& received_from == Some(p.src)
             &&& ds.network.contains(p)
             &&& p.dst == server_id
-            &&& LHandleMessage(s, s_, c, p.msg, sent_packets)
+            &&& RaftMessageAction(s, s_, c, p.msg, sent_packets)
         };
         assert(p.msg is AppendResponse);
         assert(p.msg->AppendResponse_success);
@@ -10488,7 +10492,7 @@ verus! {
         let s = ds.server_states[server_id];
         let s_ = ds_.server_states[server_id];
         let c = ds.server_constants[server_id];
-        assert(LNext(s, s_, c));
+        assert(LNextAtomic(s, s_, c));
         assert(s.commit_index <= s.log.len());
         lemma_lnext_commit_index_monotone(s, s_, c);
         let (sent_packets, received_from) =

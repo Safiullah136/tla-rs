@@ -1,5 +1,6 @@
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
 use vstd::prelude::*;
 use vstd::{map::*, seq::*, set::*};
@@ -589,7 +590,7 @@ verus! {
         lemma_distributed_next_implies_legacy(ds, ds_);
         let server_id = choose |sid: int| #![trigger ds.server_states[sid]] #![trigger ds_.server_states[sid]] #![trigger ds.server_constants[sid]] {
             &&& 0 <= sid < ds.num_servers
-            &&& LNext(ds.server_states[sid], ds_.server_states[sid],
+            &&& LNextAtomic(ds.server_states[sid], ds_.server_states[sid],
                        ds.server_constants[sid])
             &&& (forall |j: int| #![trigger ds_.server_states[j]]
                 0 <= j < ds.num_servers && j != sid ==>
