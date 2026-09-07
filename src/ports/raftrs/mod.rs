@@ -30,6 +30,16 @@
 #![allow(unexpected_cfgs)]
 #![allow(unused_macros)]
 
+use vstd::prelude::*;
+
+// The port targets 64-bit hosts: `u64 as usize` is lossless (raft-rs
+// converts log indices this way throughout). Declared before the
+// panic-family shadow macros below, whose textual scope would otherwise
+// capture the `panic!` this declaration expands to.
+verus! {
+global size_of usize == 8;
+} // verus!
+
 /// raft-rs `lib.rs`: `fatal!` logged at crit level and panicked. Under
 /// Verus a panic is not supported, so it routes through the trusted
 /// `shims::abort` (A2); the format string survives as the abort message,

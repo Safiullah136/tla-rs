@@ -39,6 +39,10 @@ use vstd::prelude::*;
 // ---------------------------------------------------------------------
 verus! {
 
+/// `Vec::shrink_to` has no vstd spec; it never changes the contents.
+pub assume_specification<T, A: core::alloc::Allocator>[Vec::<T, A>::shrink_to](v: &mut Vec<T, A>, min_capacity: usize)
+    ensures v@ == old(v)@;
+
 /// `Vec::capacity` has no vstd spec; raft-rs reads it only as "is the
 /// buffer allocated" (Inflights' lazy allocation). Unspecified result.
 pub assume_specification<T, A: core::alloc::Allocator>[Vec::<T, A>::capacity](v: &Vec<T, A>) -> (r: usize)
@@ -98,6 +102,15 @@ pub fn set_to_vec(s: &std::collections::HashSet<u64>) -> (out: Vec<u64>)
     out
 }
 
+/// `v[lo..hi].to_vec()` (T3: `to_vec` has no vstd spec). Trusted one-liner.
+#[verifier::external_body]
+pub fn vec_subrange_clone<T: Clone>(v: &Vec<T>, lo: usize, hi: usize) -> (out: Vec<T>)
+    requires lo <= hi <= v.len(),
+    ensures out@ == v@.subrange(lo as int, hi as int),
+{
+    v[lo..hi].to_vec()
+}
+
 /// T6: the sorts raft-rs does through `sort_unstable[_by]`. Trusted
 /// bodies (std's sort); the contracts state what the callers rely on.
 /// Route A of the probe (a verified insertion sort) is A3 work if the
@@ -142,14 +155,23 @@ pub mod cmp {
 } // verus!
 
 pub mod slog {
+    use vstd::prelude::*;
+
+    verus! {
     /// Unit logger: keeps `logger: Logger` fields and `&Logger` parameters.
-    #[derive(Clone, Debug, Default)]
+    /// (inside verus!: it is a field of verified structs)
+    #[derive(Clone, Debug)]
     pub struct Logger;
 
     impl Logger {
         pub fn new(&self, _kv: ()) -> Logger { Logger }
         pub fn root(_drain: (), _kv: ()) -> Logger { Logger }
     }
+
+    impl Default for Logger {
+        fn default() -> Logger { Logger }
+    }
+    } // verus!
 
     // Each expands to `()` so call sites work in statement and expression
     // position alike (raft-rs uses `_ => info!(...)` match arms).

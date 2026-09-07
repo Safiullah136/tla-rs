@@ -27,11 +27,17 @@ use crate::ports::raftrs::eraftpb::Message;
 use crate::ports::raftrs::{HashMap, HashSet};
 
 /// Determines the relative safety of and consistency of read only requests.
-#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
+use vstd::prelude::*;
+
+verus! {
+
+// [port, A2] Only this enum is verified (config.rs needs it); the rest of the
+// module is gated (ReadIndex) and stays external. Derived `Default` is
+// external to Verus, so it is written out below.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum ReadOnlyOption {
     /// Safe guarantees the linearizability of the read only request by
     /// communicating with the quorum. It is the default and suggested option.
-    #[default]
     Safe,
     /// LeaseBased ensures linearizability of the read only request by
     /// relying on the leader lease. It can be affected by clock drift.
@@ -41,13 +47,28 @@ pub enum ReadOnlyOption {
     LeaseBased,
 }
 
+impl Default for ReadOnlyOption {
+    fn default() -> (out: ReadOnlyOption)
+        ensures out == ReadOnlyOption::Safe,
+    {
+        ReadOnlyOption::Safe
+    }
+}
+
+} // verus!
+
 /// ReadState provides state for read only query.
 ///
 /// It's caller's responsibility to send MsgReadIndex first before getting
 /// this state from ready. It's also caller's duty to differentiate if this
 /// state is what it requests through request_ctx, e.g. given a unique id as
 /// request_ctx.
-#[derive(Default, Debug, PartialEq, Eq, Clone)]
+verus! {
+
+// [port, A2] The three types below are fields of RaftCore, so they must be
+// Verus types; every ReadIndex method stays external (gated), except `new`,
+// which `reset` (verified) calls -- trusted body.
+#[derive(Debug, PartialEq, Eq, Clone)]
 pub struct ReadState {
     /// The index of the read state.
     pub index: u64,
@@ -55,14 +76,14 @@ pub struct ReadState {
     pub request_ctx: Vec<u8>,
 }
 
-#[derive(Default, Debug, Clone)]
+#[derive(Debug, Clone)]
 pub struct ReadIndexStatus {
     pub req: Message,
     pub index: u64,
     pub acks: HashSet<u64>,
 }
 
-#[derive(Default, Debug, Clone)]
+#[derive(Debug, Clone)]
 pub struct ReadOnly {
     pub option: ReadOnlyOption,
     pub pending_read_index: HashMap<Vec<u8>, ReadIndexStatus>,
@@ -70,13 +91,21 @@ pub struct ReadOnly {
 }
 
 impl ReadOnly {
-    pub fn new(option: ReadOnlyOption) -> ReadOnly {
+    #[verifier::external_body] // gated (ReadIndex); trusted constructor
+    pub fn new(option: ReadOnlyOption) -> (out: ReadOnly)
+        ensures out.option == option,
+    {
         ReadOnly {
             option,
             pending_read_index: HashMap::default(),
             read_index_queue: VecDeque::new(),
         }
     }
+}
+
+} // verus!
+
+impl ReadOnly {
 
     /// Adds a read only request into readonly struct.
     ///

@@ -24,6 +24,9 @@
 use crate::ports::raftrs::eraftpb::{Entry, Snapshot};
 use crate::ports::raftrs::util::entry_approximate_size;
 use crate::ports::raftrs::shims::slog::Logger;
+use vstd::prelude::*;
+
+verus! {
 
 const SHRINK_KEEP_CAPACITY: usize = 64;
 const SHRINK_EMPTY_CAPACITY_THRESHOLD: usize = 256;
@@ -56,8 +59,26 @@ pub struct Unstable {
 }
 
 impl Unstable {
+    /// [port, A2] The unstable entries are the contiguous run starting at
+    /// `offset`, with room for the `+ 1` steps raft-rs takes on the last
+    /// index and on the snapshot index.
+    pub open spec fn wf(&self) -> bool {
+        &&& forall|i: int| 0 <= i < self.entries.len() ==> #[trigger] self.entries[i].index == self.offset + i
+        &&& self.offset + self.entries.len() <= u64::MAX
+        &&& self.snapshot is Some ==> self.snapshot.unwrap().spec_metadata().index < u64::MAX
+        // raft-rs keeps the unstable log right after its pending snapshot
+        &&& self.snapshot is Some ==> self.offset == self.snapshot.unwrap().spec_metadata().index + 1
+        // log indices start at 1; the dummy position 0 carries term 0
+        &&& self.offset >= 1
+        &&& self.snapshot is Some && self.snapshot.unwrap().spec_metadata().index == 0
+                ==> self.snapshot.unwrap().spec_metadata().term == 0
+    }
+
     /// Creates a new log of unstable entries.
-    pub fn new(offset: u64, logger: Logger) -> Unstable {
+    pub fn new(offset: u64, logger: Logger) -> (out: Unstable)
+        requires offset >= 1,
+        ensures out.wf(), out.offset == offset, out.entries.len() == 0, out.snapshot is None,
+    {
         Unstable {
             offset,
             snapshot: None,
@@ -69,22 +90,36 @@ impl Unstable {
 
     /// Returns the index of the first possible entry in entries
     /// if it has a snapshot.
-    pub fn maybe_first_index(&self) -> Option<u64> {
-        self.snapshot
-            .as_ref()
-            .map(|snap| snap.get_metadata().index + 1)
+    pub fn maybe_first_index(&self) -> (r: Option<u64>)
+        requires self.wf(),
+        ensures r == (if self.snapshot is Some { Some((self.snapshot.unwrap().spec_metadata().index + 1) as u64) } else { None::<u64> }),
+    {
+        // [port, T3] `Option::map(closure)` as a match
+        match self.snapshot.as_ref() {
+            Some(snap) => Some(snap.get_metadata().index + 1),
+            None => None,
+        }
     }
 
     /// Returns the last index if it has at least one unstable entry or snapshot.
-    pub fn maybe_last_index(&self) -> Option<u64> {
+    pub fn maybe_last_index(&self) -> (r: Option<u64>)
+        requires self.wf(),
+        ensures r == (if self.entries.len() > 0 { Some((self.offset + self.entries.len() - 1) as u64) }
+                      else if self.snapshot is Some { Some(self.snapshot.unwrap().spec_metadata().index) }
+                      else { None::<u64> }),
+    {
         match self.entries.len() {
-            0 => self.snapshot.as_ref().map(|snap| snap.get_metadata().index),
+            // [port, T3] `Option::map(closure)` as a match
+            0 => match self.snapshot.as_ref() { Some(snap) => Some(snap.get_metadata().index), None => None },
             len => Some(self.offset + len as u64 - 1),
         }
     }
 
     /// Returns the term of the entry at index idx, if there is any.
-    pub fn maybe_term(&self, idx: u64) -> Option<u64> {
+    pub fn maybe_term(&self, idx: u64) -> (r: Option<u64>)
+        requires self.wf(),
+        ensures idx == 0 && r is Some ==> r.unwrap() == 0,
+    {
         if idx < self.offset {
             let snapshot = self.snapshot.as_ref()?;
             let meta = snapshot.get_metadata();
@@ -94,12 +129,16 @@ impl Unstable {
                 None
             }
         } else {
-            self.maybe_last_index().and_then(|last| {
-                if idx > last {
-                    return None;
+            // [port, T3] `Option::and_then(closure)` as a match
+            match self.maybe_last_index() {
+                Some(last) => {
+                    if idx > last {
+                        return None;
+                    }
+                    Some(self.entries[(idx - self.offset) as usize].term)
                 }
-                Some(self.entries[(idx - self.offset) as usize].term)
-            })
+                None => None,
+            }
         }
     }
 
@@ -108,7 +147,10 @@ impl Unstable {
     /// This is only suitable when the raft group is idle and unlikely to
     /// propose new entries soon. Frequent release and reallocation of the
     /// buffer can hurt performance.
-    pub fn release_entry_buffer(&mut self) {
+    pub fn release_entry_buffer(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if self.entries.is_empty() && self.entries.capacity() > 0 {
             self.entries = vec![];
         }
@@ -116,22 +158,33 @@ impl Unstable {
 
     /// Try to shrink the capacity of `entries` when the entry count drops
     /// to reduce memory usage.
-    fn maybe_shrink_entries(&mut self) {
+    fn maybe_shrink_entries(&mut self)
+        ensures
+            self.entries@ == old(self).entries@, self.offset == old(self).offset,
+            self.snapshot == old(self).snapshot, self.entries_size == old(self).entries_size,
+    {
         let len = self.entries.len();
         let cap = self.entries.capacity();
         if cap <= SHRINK_EMPTY_CAPACITY_THRESHOLD {
             return;
         }
 
-        let target = (len * SHRINK_RESERVED_SIZE_RATIO).max(SHRINK_KEEP_CAPACITY);
-        if cap >= target * SHRINK_RATIO {
+        // [port, T9] allocation heuristics: the products saturate (Verus demands
+        // overflow freedom; unreachable in practice), `max` spelled out
+        let t = if len > usize::MAX / SHRINK_RESERVED_SIZE_RATIO { usize::MAX } else { len * SHRINK_RESERVED_SIZE_RATIO };
+        let target = if t > SHRINK_KEEP_CAPACITY { t } else { SHRINK_KEEP_CAPACITY };
+        let target2 = if target > usize::MAX / SHRINK_RATIO { usize::MAX } else { target * SHRINK_RATIO };
+        if cap >= target2 {
             self.entries.shrink_to(target);
         }
     }
 
     /// Clears the unstable entries and moves the stable offset up to the
     /// last index, if there is any.
-    pub fn stable_entries(&mut self, index: u64, term: u64) {
+    pub fn stable_entries(&mut self, index: u64, term: u64)
+        requires old(self).wf(),
+        ensures self.wf(), self.offset >= old(self).offset, self.snapshot == old(self).snapshot,
+    {
         // The snapshot must be stabled before entries
         assert!(self.snapshot.is_none());
         if let Some(entry) = self.entries.last() {
@@ -160,7 +213,10 @@ impl Unstable {
     }
 
     /// Clears the unstable snapshot.
-    pub fn stable_snap(&mut self, index: u64) {
+    pub fn stable_snap(&mut self, index: u64)
+        requires old(self).wf(),
+        ensures self.wf(), self.offset == old(self).offset, self.snapshot is None,
+    {
         if let Some(snap) = &self.snapshot {
             if snap.get_metadata().index != index {
                 fatal!(
@@ -181,7 +237,13 @@ impl Unstable {
     }
 
     /// From a given snapshot, restores the snapshot to self, but doesn't unpack.
-    pub fn restore(&mut self, snap: Snapshot) {
+    pub fn restore(&mut self, snap: Snapshot)
+        requires
+            old(self).wf(),
+            snap.spec_metadata().index < u64::MAX,
+            snap.spec_metadata().index == 0 ==> snap.spec_metadata().term == 0,
+        ensures self.wf(), self.offset == snap.spec_metadata().index + 1, self.snapshot == Some(snap),
+    {
         self.entries.clear();
         self.entries_size = 0;
         self.maybe_shrink_entries();
@@ -194,7 +256,21 @@ impl Unstable {
     /// # Panics
     ///
     /// Panics if truncate logs to the entry before snapshot
-    pub fn truncate_and_append(&mut self, ents: &[Entry]) {
+    pub fn truncate_and_append(&mut self, ents: &[Entry])
+        requires
+            old(self).wf(),
+            ents@.len() > 0,
+            forall|i: int| 0 <= i < ents@.len() ==> #[trigger] ents@[i].index == ents@[0].index + i,
+            ents@[0].index + ents@.len() <= u64::MAX,
+            ents@[0].index >= 1,
+            // with a pending snapshot nothing lands below it (RaftLog checks `after < committed`)
+            old(self).snapshot is Some ==> ents@[0].index >= old(self).offset,
+        ensures
+            self.wf(),
+            self.snapshot == old(self).snapshot,
+            self.offset == (if ents@[0].index <= old(self).offset { ents@[0].index } else { old(self).offset }),
+            self.entries.len() > 0,
+    {
         let after = ents[0].index;
         if after == self.offset + self.entries.len() as u64 {
             // after is the next index in the self.entries, append directly
@@ -209,14 +285,47 @@ impl Unstable {
             // truncate to after and copy to self.entries then append
             let off = self.offset;
             self.must_check_outofbounds(off, after);
-            for e in &self.entries[(after - off) as usize..] {
-                self.entries_size -= entry_approximate_size(e);
+            // [port, T3] `for e in &self.entries[k..]` (RangeFrom) as an index loop;
+            // [port, T9] `entries_size` bookkeeping saturates (see entry_approximate_size)
+            let mut k = (after - off) as usize;
+            while k < self.entries.len()
+                invariant k <= self.entries.len(), self.entries == old(self).entries, self.offset == old(self).offset, self.snapshot == old(self).snapshot,
+                decreases self.entries.len() - k,
+            {
+                self.entries_size = self.entries_size.saturating_sub(entry_approximate_size(&self.entries[k]));
+                k += 1;
             }
             self.entries.truncate((after - off) as usize);
             self.maybe_shrink_entries();
         }
+        let ghost pre = self.entries@;
         self.entries.extend_from_slice(ents);
-        self.entries_size += ents.iter().map(entry_approximate_size).sum::<usize>();
+        proof {
+            // kept prefix (contiguous from offset) followed by clones of `ents`
+            // (contiguous from `after == offset + prefix.len()`)
+            assert(self.entries@.len() == pre.len() + ents@.len());
+            assert(ents@[0].index == self.offset + pre.len());
+            assert forall|i: int| 0 <= i < self.entries@.len()
+                implies #[trigger] self.entries@[i].index == self.offset + i by {
+                if i < pre.len() {
+                    assert(self.entries@[i] == pre[i]);
+                } else {
+                    assert(vstd::pervasive::cloned::<Entry>(ents@[i - pre.len()], self.entries@[i]));
+                    assert(self.entries@[i].index == ents@[i - pre.len()].index);
+                }
+            }
+        }
+        // [port, T3] `ents.iter().map(entry_approximate_size).sum()` as a loop
+        let mut total: usize = 0;
+        let mut j: usize = 0;
+        while j < ents.len()
+            invariant j <= ents.len(),
+            decreases ents.len() - j,
+        {
+            total = total.saturating_add(entry_approximate_size(&ents[j]));
+            j += 1;
+        }
+        self.entries_size = self.entries_size.saturating_add(total);
     }
 
     /// Returns a slice of entries between the high and low.
@@ -225,7 +334,10 @@ impl Unstable {
     ///
     /// Panics if the `lo` or `hi` are out of bounds.
     /// Panics if `lo > hi`.
-    pub fn slice(&self, lo: u64, hi: u64) -> &[Entry] {
+    pub fn slice(&self, lo: u64, hi: u64) -> (out: &[Entry])
+        requires self.wf(),
+        ensures out@ == self.entries@.subrange(lo - self.offset, hi - self.offset),
+    {
         self.must_check_outofbounds(lo, hi);
         let l = lo as usize;
         let h = hi as usize;
@@ -235,7 +347,10 @@ impl Unstable {
 
     /// Asserts the `hi` and `lo` values against each other and against the
     /// entries themselves.
-    pub fn must_check_outofbounds(&self, lo: u64, hi: u64) {
+    pub fn must_check_outofbounds(&self, lo: u64, hi: u64)
+        requires self.wf(),
+        ensures lo <= hi, self.offset <= lo, hi <= self.offset + self.entries.len(),
+    {
         if lo > hi {
             fatal!(self.logger, "invalid unstable.slice {} > {}", lo, hi)
         }
@@ -252,6 +367,8 @@ impl Unstable {
         }
     }
 }
+
+} // verus!
 
 #[cfg(test)]
 mod test {

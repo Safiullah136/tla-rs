@@ -6,10 +6,17 @@
 // Copyright 2019 TiKV Project Authors. Licensed under Apache-2.0.
 
 /// The base error type for raft
+use vstd::prelude::*;
+
+verus! {
+
+// [port, T9] `Io` carries the error's message instead of `std::io::Error`, and
+// `StorageError::Other` a message instead of `Box<dyn Error + Send + Sync>`:
+// neither type is in the Verus subset. The `From` impls below convert.
 #[derive(Debug)]
 pub enum Error {
     /// An IO error occurred
-    Io(std::io::Error),
+    Io(String),
     /// A storage error occurred.
     Store(StorageError),
     /// Raft cannot step the local message.
@@ -43,6 +50,8 @@ pub enum Error {
 }
 
 
+} // verus!
+
 // thiserror replaced by hand-written impls (audit §4, T8): same messages,
 // same `From` conversions, no proc-macro dependency.
 impl std::fmt::Display for Error {
@@ -66,7 +75,7 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl From<std::io::Error> for Error {
-    fn from(e: std::io::Error) -> Error { Error::Io(e) }
+    fn from(e: std::io::Error) -> Error { Error::Io(e.to_string()) }
 }
 
 impl From<StorageError> for Error {
@@ -83,7 +92,7 @@ impl PartialEq for Error {
             (Error::StepPeerNotFound, Error::StepPeerNotFound) => true,
             (Error::ProposalDropped, Error::ProposalDropped) => true,
             (Error::Store(ref e1), Error::Store(ref e2)) => e1 == e2,
-            (Error::Io(ref e1), Error::Io(ref e2)) => e1.kind() == e2.kind(),
+            (Error::Io(ref e1), Error::Io(ref e2)) => e1 == e2,
             (Error::StepLocalMsg, Error::StepLocalMsg) => true,
             (Error::ConfigInvalid(ref e1), Error::ConfigInvalid(ref e2)) => e1 == e2,
             (Error::RequestSnapshotDropped, Error::RequestSnapshotDropped) => true,
@@ -92,6 +101,8 @@ impl PartialEq for Error {
         }
     }
 }
+
+verus! {
 
 /// An error with the storage.
 #[derive(Debug)]
@@ -107,8 +118,10 @@ pub enum StorageError {
     /// The snapshot is being created.
     SnapshotTemporarilyUnavailable,
     /// Some other error occurred.
-    Other(Box<dyn std::error::Error + Sync + Send>),
+    Other(String),
 }
+
+} // verus!
 
 
 impl std::fmt::Display for StorageError {
@@ -127,7 +140,7 @@ impl std::fmt::Display for StorageError {
 impl std::error::Error for StorageError {}
 
 impl From<Box<dyn std::error::Error + Sync + Send>> for StorageError {
-    fn from(e: Box<dyn std::error::Error + Sync + Send>) -> StorageError { StorageError::Other(e) }
+    fn from(e: Box<dyn std::error::Error + Sync + Send>) -> StorageError { StorageError::Other(e.to_string()) }
 }
 
 impl PartialEq for StorageError {

@@ -52,9 +52,7 @@ pub const NO_LIMIT: u64 = u64::MAX;
 /// limit_size(&mut entries, Some(0));
 /// assert_eq!(entries.len(), 1);
 /// ```
-pub fn limit_size<T: PbMessage + Clone>(entries: &mut Vec<T>, max: Option<u64>)
-    requires entries.len() <= u32::MAX as usize,
-{
+pub fn limit_size<T: PbMessage + Clone>(entries: &mut Vec<T>, max: Option<u64>) {
     if entries.len() <= 1 {
         return;
     }
@@ -66,23 +64,21 @@ pub fn limit_size<T: PbMessage + Clone>(entries: &mut Vec<T>, max: Option<u64>)
     // [port, T3] `iter().take_while(closure with captured mutable state).count()`
     // written as a loop with the same decisions: the first entry is always
     // kept, every later one only while the running size stays within `max`.
+    // The running total saturates (T9): u64 overflow would take 2^32 entries
+    // of 4 GiB each; the original's `+=` would wrap or panic there.
     let mut size: u64 = 0;
     let mut limit: usize = 0;
     while limit < entries.len()
-        invariant_except_break
-            size <= (limit as u64) * (u32::MAX as u64),
-        invariant
-            limit <= entries.len(),
-            entries.len() <= u32::MAX as usize,
+        invariant limit <= entries.len(),
         decreases entries.len() - limit,
     {
         let e_size = entries[limit].compute_size() as u64;
         if size == 0 {
-            size += e_size;
+            size = size.saturating_add(e_size);
             limit += 1;
             continue;
         }
-        size += e_size;
+        size = size.saturating_add(e_size);
         if size <= max {
             limit += 1;
         } else {

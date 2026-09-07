@@ -144,7 +144,7 @@ impl Default for ConfChangeType {
 // Messages
 // ---------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Entry {
     pub entry_type: EntryType,
     pub term: u64,
@@ -170,28 +170,75 @@ impl Default for Entry {
     }
 }
 
+/// Hand-written (a derived `Clone` has no Verus specification, which leaves
+/// every `Vec<Entry>` copy -- `extend_from_slice`, `to_vec` -- opaque).
+impl Clone for Entry {
+    fn clone(&self) -> (out: Entry)
+        ensures
+            out.entry_type == self.entry_type,
+            out.term == self.term,
+            out.index == self.index,
+            out.data@ == self.data@,
+            out.context@ == self.context@,
+            out.sync_log == self.sync_log,
+    {
+        Entry {
+            entry_type: self.entry_type,
+            term: self.term,
+            index: self.index,
+            data: self.data.clone(),
+            context: self.context.clone(),
+            sync_log: self.sync_log,
+        }
+    }
+}
+
 impl Entry {
     pub fn new_() -> Entry { Entry::default() }
-    pub fn get_entry_type(&self) -> EntryType { self.entry_type }
-    pub fn set_entry_type(&mut self, v: EntryType) { self.entry_type = v; }
-    pub fn get_term(&self) -> u64 { self.term }
-    pub fn set_term(&mut self, v: u64) { self.term = v; }
-    pub fn get_index(&self) -> u64 { self.index }
-    pub fn set_index(&mut self, v: u64) { self.index = v; }
-    pub fn get_data(&self) -> &[u8] { &self.data }
-    pub fn set_data(&mut self, v: Vec<u8>) { self.data = v; }
+    pub fn get_entry_type(&self) -> (r: EntryType)
+        ensures r == self.entry_type,
+    { self.entry_type }
+    pub fn set_entry_type(&mut self, v: EntryType)
+        ensures *self == (Self { entry_type: v, ..*old(self) }),
+    { self.entry_type = v; }
+    pub fn get_term(&self) -> (r: u64)
+        ensures r == self.term,
+    { self.term }
+    pub fn set_term(&mut self, v: u64)
+        ensures *self == (Self { term: v, ..*old(self) }),
+    { self.term = v; }
+    pub fn get_index(&self) -> (r: u64)
+        ensures r == self.index,
+    { self.index }
+    pub fn set_index(&mut self, v: u64)
+        ensures *self == (Self { index: v, ..*old(self) }),
+    { self.index = v; }
+    pub fn get_data(&self) -> (r: &[u8])
+        ensures r@ == self.data@,
+    { &self.data }
+    pub fn set_data(&mut self, v: Vec<u8>)
+        ensures *self == (Self { data: v, ..*old(self) }),
+    { self.data = v; }
     #[verifier::external_body] // core::mem::take is outside the Verus subset
     pub fn take_data(&mut self) -> (out: Vec<u8>)
         ensures out == old(self).data, self.data@ == Seq::<u8>::empty(), *self == (Entry { data: self.data, ..*old(self) }),
     { std::mem::take(&mut self.data) }
-    pub fn get_context(&self) -> &[u8] { &self.context }
-    pub fn set_context(&mut self, v: Vec<u8>) { self.context = v; }
+    pub fn get_context(&self) -> (r: &[u8])
+        ensures r@ == self.context@,
+    { &self.context }
+    pub fn set_context(&mut self, v: Vec<u8>)
+        ensures *self == (Self { context: v, ..*old(self) }),
+    { self.context = v; }
     #[verifier::external_body] // core::mem::take is outside the Verus subset
     pub fn take_context(&mut self) -> (out: Vec<u8>)
         ensures out == old(self).context, self.context@ == Seq::<u8>::empty(), *self == (Entry { context: self.context, ..*old(self) }),
     { std::mem::take(&mut self.context) }
-    pub fn get_sync_log(&self) -> bool { self.sync_log }
-    pub fn set_sync_log(&mut self, v: bool) { self.sync_log = v; }
+    pub fn get_sync_log(&self) -> (r: bool)
+        ensures r == self.sync_log,
+    { self.sync_log }
+    pub fn set_sync_log(&mut self, v: bool)
+        ensures *self == (Self { sync_log: v, ..*old(self) }),
+    { self.sync_log = v; }
     /// Exact protobuf3 wire size.
     #[verifier::external_body] // trusted arithmetic, see module doc
     pub fn compute_size(&self) -> u32 {
@@ -229,36 +276,72 @@ impl Default for ConfState {
 }
 
 impl ConfState {
-    pub fn get_voters(&self) -> &[u64] { &self.voters }
-    pub fn set_voters(&mut self, v: Vec<u64>) { self.voters = v; }
-    pub fn mut_voters(&mut self) -> &mut Vec<u64> { &mut self.voters }
+    pub fn get_voters(&self) -> (r: &[u64])
+        ensures r@ == self.voters@,
+    { &self.voters }
+    pub fn set_voters(&mut self, v: Vec<u64>)
+        ensures *self == (Self { voters: v, ..*old(self) }),
+    { self.voters = v; }
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    #[verifier::external_body] // returned &mut, modelled like vstd's vec_index_mut
+    pub fn mut_voters(&mut self) -> (r: &mut Vec<u64>)
+        ensures *r == old(self).voters, *final(self) == (Self { voters: *final(r), ..*old(self) }),
+    { &mut self.voters }
     #[verifier::external_body] // core::mem::take is outside the Verus subset
     pub fn take_voters(&mut self) -> (out: Vec<u64>)
         ensures out == old(self).voters, self.voters@ == Seq::<u64>::empty(), *self == (ConfState { voters: self.voters, ..*old(self) }),
     { std::mem::take(&mut self.voters) }
-    pub fn get_learners(&self) -> &[u64] { &self.learners }
-    pub fn set_learners(&mut self, v: Vec<u64>) { self.learners = v; }
-    pub fn mut_learners(&mut self) -> &mut Vec<u64> { &mut self.learners }
+    pub fn get_learners(&self) -> (r: &[u64])
+        ensures r@ == self.learners@,
+    { &self.learners }
+    pub fn set_learners(&mut self, v: Vec<u64>)
+        ensures *self == (Self { learners: v, ..*old(self) }),
+    { self.learners = v; }
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    #[verifier::external_body] // returned &mut, modelled like vstd's vec_index_mut
+    pub fn mut_learners(&mut self) -> (r: &mut Vec<u64>)
+        ensures *r == old(self).learners, *final(self) == (Self { learners: *final(r), ..*old(self) }),
+    { &mut self.learners }
     #[verifier::external_body] // core::mem::take is outside the Verus subset
     pub fn take_learners(&mut self) -> (out: Vec<u64>)
         ensures out == old(self).learners, self.learners@ == Seq::<u64>::empty(), *self == (ConfState { learners: self.learners, ..*old(self) }),
     { std::mem::take(&mut self.learners) }
-    pub fn get_voters_outgoing(&self) -> &[u64] { &self.voters_outgoing }
-    pub fn set_voters_outgoing(&mut self, v: Vec<u64>) { self.voters_outgoing = v; }
-    pub fn mut_voters_outgoing(&mut self) -> &mut Vec<u64> { &mut self.voters_outgoing }
+    pub fn get_voters_outgoing(&self) -> (r: &[u64])
+        ensures r@ == self.voters_outgoing@,
+    { &self.voters_outgoing }
+    pub fn set_voters_outgoing(&mut self, v: Vec<u64>)
+        ensures *self == (Self { voters_outgoing: v, ..*old(self) }),
+    { self.voters_outgoing = v; }
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    #[verifier::external_body] // returned &mut, modelled like vstd's vec_index_mut
+    pub fn mut_voters_outgoing(&mut self) -> (r: &mut Vec<u64>)
+        ensures *r == old(self).voters_outgoing, *final(self) == (Self { voters_outgoing: *final(r), ..*old(self) }),
+    { &mut self.voters_outgoing }
     #[verifier::external_body] // core::mem::take is outside the Verus subset
     pub fn take_voters_outgoing(&mut self) -> (out: Vec<u64>)
         ensures out == old(self).voters_outgoing, self.voters_outgoing@ == Seq::<u64>::empty(), *self == (ConfState { voters_outgoing: self.voters_outgoing, ..*old(self) }),
     { std::mem::take(&mut self.voters_outgoing) }
-    pub fn get_learners_next(&self) -> &[u64] { &self.learners_next }
-    pub fn set_learners_next(&mut self, v: Vec<u64>) { self.learners_next = v; }
-    pub fn mut_learners_next(&mut self) -> &mut Vec<u64> { &mut self.learners_next }
+    pub fn get_learners_next(&self) -> (r: &[u64])
+        ensures r@ == self.learners_next@,
+    { &self.learners_next }
+    pub fn set_learners_next(&mut self, v: Vec<u64>)
+        ensures *self == (Self { learners_next: v, ..*old(self) }),
+    { self.learners_next = v; }
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    #[verifier::external_body] // returned &mut, modelled like vstd's vec_index_mut
+    pub fn mut_learners_next(&mut self) -> (r: &mut Vec<u64>)
+        ensures *r == old(self).learners_next, *final(self) == (Self { learners_next: *final(r), ..*old(self) }),
+    { &mut self.learners_next }
     #[verifier::external_body] // core::mem::take is outside the Verus subset
     pub fn take_learners_next(&mut self) -> (out: Vec<u64>)
         ensures out == old(self).learners_next, self.learners_next@ == Seq::<u64>::empty(), *self == (ConfState { learners_next: self.learners_next, ..*old(self) }),
     { std::mem::take(&mut self.learners_next) }
-    pub fn get_auto_leave(&self) -> bool { self.auto_leave }
-    pub fn set_auto_leave(&mut self, v: bool) { self.auto_leave = v; }
+    pub fn get_auto_leave(&self) -> (r: bool)
+        ensures r == self.auto_leave,
+    { self.auto_leave }
+    pub fn set_auto_leave(&mut self, v: bool)
+        ensures *self == (Self { auto_leave: v, ..*old(self) }),
+    { self.auto_leave = v; }
     #[verifier::external_body] // trusted arithmetic, see module doc
     pub fn compute_size(&self) -> u32 {
         packed_u64s(&self.voters)
@@ -272,13 +355,11 @@ impl ConfState {
 } // verus!
 
 /// raft-proto `util`: build a ConfState from (voters, learners).
-/// (outside verus!: generic IntoIterator extension is not in the subset)
-impl<Iter1, Iter2> From<(Iter1, Iter2)> for ConfState
-where
-    Iter1: IntoIterator<Item = u64>,
-    Iter2: IntoIterator<Item = u64>,
-{
-    fn from((voters, learners): (Iter1, Iter2)) -> Self {
+/// [port, T3] raft-proto's impl is generic over `IntoIterator<Item = u64>`;
+/// Verus's type checker rejects the associated-type bound even on external
+/// impls, and every caller passes `Vec`s, so the impl is concrete.
+impl From<(Vec<u64>, Vec<u64>)> for ConfState {
+    fn from((voters, learners): (Vec<u64>, Vec<u64>)) -> Self {
         let mut conf_state = ConfState::default();
         conf_state.mut_voters().extend(voters);
         conf_state.mut_learners().extend(learners);
@@ -326,8 +407,12 @@ impl SnapshotMetadata {
     {
         self.conf_state.as_ref().unwrap_or(&CONF_STATE_DEFAULT)
     }
-    pub fn has_conf_state(&self) -> bool { self.conf_state.is_some() }
-    pub fn set_conf_state(&mut self, v: ConfState) { self.conf_state = Some(v); }
+    pub fn has_conf_state(&self) -> (r: bool)
+        ensures r == (self.conf_state is Some),
+    { self.conf_state.is_some() }
+    pub fn set_conf_state(&mut self, v: ConfState)
+        ensures *self == (Self { conf_state: Some(v), ..*old(self) }),
+    { self.conf_state = Some(v); }
     #[verifier::external_body] // Option::get_or_insert_with; the returned &mut is not modelled (gated paths only)
     pub fn mut_conf_state(&mut self) -> &mut ConfState {
         self.conf_state.get_or_insert_with(ConfState::default)
@@ -336,10 +421,18 @@ impl SnapshotMetadata {
     pub fn take_conf_state(&mut self) -> (out: ConfState)
         ensures old(self).conf_state.is_some() ==> out == old(self).conf_state.unwrap(), self.conf_state.is_none(), *self == (SnapshotMetadata { conf_state: None, ..*old(self) }),
     { self.conf_state.take().unwrap_or_default() }
-    pub fn get_index(&self) -> u64 { self.index }
-    pub fn set_index(&mut self, v: u64) { self.index = v; }
-    pub fn get_term(&self) -> u64 { self.term }
-    pub fn set_term(&mut self, v: u64) { self.term = v; }
+    pub fn get_index(&self) -> (r: u64)
+        ensures r == self.index,
+    { self.index }
+    pub fn set_index(&mut self, v: u64)
+        ensures *self == (Self { index: v, ..*old(self) }),
+    { self.index = v; }
+    pub fn get_term(&self) -> (r: u64)
+        ensures r == self.term,
+    { self.term }
+    pub fn set_term(&mut self, v: u64)
+        ensures *self == (Self { term: v, ..*old(self) }),
+    { self.term = v; }
     #[verifier::external_body] // trusted arithmetic, see module doc
     pub fn compute_size(&self) -> u32 {
         self.conf_state.as_ref().map_or(0, |c| msg_field(c.compute_size()))
@@ -374,8 +467,12 @@ impl Snapshot {
             None => SnapshotMetadata { conf_state: None, index: 0, term: 0 },
         }
     }
-    pub fn get_data(&self) -> &[u8] { &self.data }
-    pub fn set_data(&mut self, v: Vec<u8>) { self.data = v; }
+    pub fn get_data(&self) -> (r: &[u8])
+        ensures r@ == self.data@,
+    { &self.data }
+    pub fn set_data(&mut self, v: Vec<u8>)
+        ensures *self == (Self { data: v, ..*old(self) }),
+    { self.data = v; }
     #[verifier::external_body] // core::mem::take is outside the Verus subset
     pub fn take_data(&mut self) -> (out: Vec<u8>)
         ensures out == old(self).data, self.data@ == Seq::<u8>::empty(), *self == (Snapshot { data: self.data, ..*old(self) }),
@@ -386,8 +483,12 @@ impl Snapshot {
     {
         self.metadata.as_ref().unwrap_or(&SNAPSHOT_METADATA_DEFAULT)
     }
-    pub fn has_metadata(&self) -> bool { self.metadata.is_some() }
-    pub fn set_metadata(&mut self, v: SnapshotMetadata) { self.metadata = Some(v); }
+    pub fn has_metadata(&self) -> (r: bool)
+        ensures r == (self.metadata is Some),
+    { self.metadata.is_some() }
+    pub fn set_metadata(&mut self, v: SnapshotMetadata)
+        ensures *self == (Self { metadata: Some(v), ..*old(self) }),
+    { self.metadata = Some(v); }
     #[verifier::external_body] // Option::get_or_insert_with; the returned &mut is not modelled (gated paths only)
     pub fn mut_metadata(&mut self) -> &mut SnapshotMetadata {
         self.metadata.get_or_insert_with(SnapshotMetadata::default)
@@ -454,29 +555,69 @@ impl Default for Message {
 impl Message {
 
     pub fn new_() -> Message { Message::default() }
-    pub fn get_msg_type(&self) -> MessageType { self.msg_type }
-    pub fn set_msg_type(&mut self, v: MessageType) { self.msg_type = v; }
-    pub fn get_to(&self) -> u64 { self.to }
-    pub fn set_to(&mut self, v: u64) { self.to = v; }
-    pub fn get_from(&self) -> u64 { self.from }
-    pub fn set_from(&mut self, v: u64) { self.from = v; }
-    pub fn get_term(&self) -> u64 { self.term }
-    pub fn set_term(&mut self, v: u64) { self.term = v; }
-    pub fn get_log_term(&self) -> u64 { self.log_term }
-    pub fn set_log_term(&mut self, v: u64) { self.log_term = v; }
-    pub fn get_index(&self) -> u64 { self.index }
-    pub fn set_index(&mut self, v: u64) { self.index = v; }
-    pub fn get_entries(&self) -> &[Entry] { &self.entries }
-    pub fn set_entries(&mut self, v: Vec<Entry>) { self.entries = v; }
-    pub fn mut_entries(&mut self) -> &mut Vec<Entry> { &mut self.entries }
+    pub fn get_msg_type(&self) -> (r: MessageType)
+        ensures r == self.msg_type,
+    { self.msg_type }
+    pub fn set_msg_type(&mut self, v: MessageType)
+        ensures *self == (Self { msg_type: v, ..*old(self) }),
+    { self.msg_type = v; }
+    pub fn get_to(&self) -> (r: u64)
+        ensures r == self.to,
+    { self.to }
+    pub fn set_to(&mut self, v: u64)
+        ensures *self == (Self { to: v, ..*old(self) }),
+    { self.to = v; }
+    pub fn get_from(&self) -> (r: u64)
+        ensures r == self.from,
+    { self.from }
+    pub fn set_from(&mut self, v: u64)
+        ensures *self == (Self { from: v, ..*old(self) }),
+    { self.from = v; }
+    pub fn get_term(&self) -> (r: u64)
+        ensures r == self.term,
+    { self.term }
+    pub fn set_term(&mut self, v: u64)
+        ensures *self == (Self { term: v, ..*old(self) }),
+    { self.term = v; }
+    pub fn get_log_term(&self) -> (r: u64)
+        ensures r == self.log_term,
+    { self.log_term }
+    pub fn set_log_term(&mut self, v: u64)
+        ensures *self == (Self { log_term: v, ..*old(self) }),
+    { self.log_term = v; }
+    pub fn get_index(&self) -> (r: u64)
+        ensures r == self.index,
+    { self.index }
+    pub fn set_index(&mut self, v: u64)
+        ensures *self == (Self { index: v, ..*old(self) }),
+    { self.index = v; }
+    pub fn get_entries(&self) -> (r: &[Entry])
+        ensures r@ == self.entries@,
+    { &self.entries }
+    pub fn set_entries(&mut self, v: Vec<Entry>)
+        ensures *self == (Self { entries: v, ..*old(self) }),
+    { self.entries = v; }
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    #[verifier::external_body] // returned &mut, modelled like vstd's vec_index_mut
+    pub fn mut_entries(&mut self) -> (r: &mut Vec<Entry>)
+        ensures *r == old(self).entries, *final(self) == (Self { entries: *final(r), ..*old(self) }),
+    { &mut self.entries }
     #[verifier::external_body] // core::mem::take is outside the Verus subset
     pub fn take_entries(&mut self) -> (out: Vec<Entry>)
         ensures out == old(self).entries, self.entries@ == Seq::<Entry>::empty(), *self == (Message { entries: self.entries, ..*old(self) }),
     { std::mem::take(&mut self.entries) }
-    pub fn get_commit(&self) -> u64 { self.commit }
-    pub fn set_commit(&mut self, v: u64) { self.commit = v; }
-    pub fn get_commit_term(&self) -> u64 { self.commit_term }
-    pub fn set_commit_term(&mut self, v: u64) { self.commit_term = v; }
+    pub fn get_commit(&self) -> (r: u64)
+        ensures r == self.commit,
+    { self.commit }
+    pub fn set_commit(&mut self, v: u64)
+        ensures *self == (Self { commit: v, ..*old(self) }),
+    { self.commit = v; }
+    pub fn get_commit_term(&self) -> (r: u64)
+        ensures r == self.commit_term,
+    { self.commit_term }
+    pub fn set_commit_term(&mut self, v: u64)
+        ensures *self == (Self { commit_term: v, ..*old(self) }),
+    { self.commit_term = v; }
     #[verifier::external_body]
     pub fn get_snapshot(&self) -> (out: &Snapshot)
         ensures
@@ -485,8 +626,12 @@ impl Message {
     {
         self.snapshot.as_ref().unwrap_or(&SNAPSHOT_DEFAULT)
     }
-    pub fn has_snapshot(&self) -> bool { self.snapshot.is_some() }
-    pub fn set_snapshot(&mut self, v: Snapshot) { self.snapshot = Some(v); }
+    pub fn has_snapshot(&self) -> (r: bool)
+        ensures r == (self.snapshot is Some),
+    { self.snapshot.is_some() }
+    pub fn set_snapshot(&mut self, v: Snapshot)
+        ensures *self == (Self { snapshot: Some(v), ..*old(self) }),
+    { self.snapshot = Some(v); }
     #[verifier::external_body] // Option::get_or_insert_with; the returned &mut is not modelled (gated paths only)
     pub fn mut_snapshot(&mut self) -> &mut Snapshot {
         self.snapshot.get_or_insert_with(Snapshot::default)
@@ -495,20 +640,40 @@ impl Message {
     pub fn take_snapshot(&mut self) -> (out: Snapshot)
         ensures old(self).snapshot.is_some() ==> out == old(self).snapshot.unwrap(), self.snapshot.is_none(), *self == (Message { snapshot: None, ..*old(self) }),
     { self.snapshot.take().unwrap_or_default() }
-    pub fn get_request_snapshot(&self) -> u64 { self.request_snapshot }
-    pub fn set_request_snapshot(&mut self, v: u64) { self.request_snapshot = v; }
-    pub fn get_reject(&self) -> bool { self.reject }
-    pub fn set_reject(&mut self, v: bool) { self.reject = v; }
-    pub fn get_reject_hint(&self) -> u64 { self.reject_hint }
-    pub fn set_reject_hint(&mut self, v: u64) { self.reject_hint = v; }
-    pub fn get_context(&self) -> &[u8] { &self.context }
-    pub fn set_context(&mut self, v: Vec<u8>) { self.context = v; }
+    pub fn get_request_snapshot(&self) -> (r: u64)
+        ensures r == self.request_snapshot,
+    { self.request_snapshot }
+    pub fn set_request_snapshot(&mut self, v: u64)
+        ensures *self == (Self { request_snapshot: v, ..*old(self) }),
+    { self.request_snapshot = v; }
+    pub fn get_reject(&self) -> (r: bool)
+        ensures r == self.reject,
+    { self.reject }
+    pub fn set_reject(&mut self, v: bool)
+        ensures *self == (Self { reject: v, ..*old(self) }),
+    { self.reject = v; }
+    pub fn get_reject_hint(&self) -> (r: u64)
+        ensures r == self.reject_hint,
+    { self.reject_hint }
+    pub fn set_reject_hint(&mut self, v: u64)
+        ensures *self == (Self { reject_hint: v, ..*old(self) }),
+    { self.reject_hint = v; }
+    pub fn get_context(&self) -> (r: &[u8])
+        ensures r@ == self.context@,
+    { &self.context }
+    pub fn set_context(&mut self, v: Vec<u8>)
+        ensures *self == (Self { context: v, ..*old(self) }),
+    { self.context = v; }
     #[verifier::external_body] // core::mem::take is outside the Verus subset
     pub fn take_context(&mut self) -> (out: Vec<u8>)
         ensures out == old(self).context, self.context@ == Seq::<u8>::empty(), *self == (Message { context: self.context, ..*old(self) }),
     { std::mem::take(&mut self.context) }
-    pub fn get_priority(&self) -> i64 { self.priority }
-    pub fn set_priority(&mut self, v: i64) { self.priority = v; }
+    pub fn get_priority(&self) -> (r: i64)
+        ensures r == self.priority,
+    { self.priority }
+    pub fn set_priority(&mut self, v: i64)
+        ensures *self == (Self { priority: v, ..*old(self) }),
+    { self.priority = v; }
     /// Exact protobuf3 wire size (field 16 `priority` carries a 2-byte tag).
     #[verifier::external_body] // trusted arithmetic, see module doc
     pub fn compute_size(&self) -> u32 {
@@ -559,12 +724,24 @@ impl Default for HardState {
 }
 
 impl HardState {
-    pub fn get_term(&self) -> u64 { self.term }
-    pub fn set_term(&mut self, v: u64) { self.term = v; }
-    pub fn get_vote(&self) -> u64 { self.vote }
-    pub fn set_vote(&mut self, v: u64) { self.vote = v; }
-    pub fn get_commit(&self) -> u64 { self.commit }
-    pub fn set_commit(&mut self, v: u64) { self.commit = v; }
+    pub fn get_term(&self) -> (r: u64)
+        ensures r == self.term,
+    { self.term }
+    pub fn set_term(&mut self, v: u64)
+        ensures *self == (Self { term: v, ..*old(self) }),
+    { self.term = v; }
+    pub fn get_vote(&self) -> (r: u64)
+        ensures r == self.vote,
+    { self.vote }
+    pub fn set_vote(&mut self, v: u64)
+        ensures *self == (Self { vote: v, ..*old(self) }),
+    { self.vote = v; }
+    pub fn get_commit(&self) -> (r: u64)
+        ensures r == self.commit,
+    { self.commit }
+    pub fn set_commit(&mut self, v: u64)
+        ensures *self == (Self { commit: v, ..*old(self) }),
+    { self.commit = v; }
 }
 
 // ---------------------------------------------------------------------
@@ -594,18 +771,34 @@ impl Default for ConfChange {
 }
 
 impl ConfChange {
-    pub fn get_change_type(&self) -> ConfChangeType { self.change_type }
-    pub fn set_change_type(&mut self, v: ConfChangeType) { self.change_type = v; }
-    pub fn get_node_id(&self) -> u64 { self.node_id }
-    pub fn set_node_id(&mut self, v: u64) { self.node_id = v; }
-    pub fn get_context(&self) -> &[u8] { &self.context }
-    pub fn set_context(&mut self, v: Vec<u8>) { self.context = v; }
+    pub fn get_change_type(&self) -> (r: ConfChangeType)
+        ensures r == self.change_type,
+    { self.change_type }
+    pub fn set_change_type(&mut self, v: ConfChangeType)
+        ensures *self == (Self { change_type: v, ..*old(self) }),
+    { self.change_type = v; }
+    pub fn get_node_id(&self) -> (r: u64)
+        ensures r == self.node_id,
+    { self.node_id }
+    pub fn set_node_id(&mut self, v: u64)
+        ensures *self == (Self { node_id: v, ..*old(self) }),
+    { self.node_id = v; }
+    pub fn get_context(&self) -> (r: &[u8])
+        ensures r@ == self.context@,
+    { &self.context }
+    pub fn set_context(&mut self, v: Vec<u8>)
+        ensures *self == (Self { context: v, ..*old(self) }),
+    { self.context = v; }
     #[verifier::external_body] // core::mem::take is outside the Verus subset
     pub fn take_context(&mut self) -> (out: Vec<u8>)
         ensures out == old(self).context, self.context@ == Seq::<u8>::empty(), *self == (ConfChange { context: self.context, ..*old(self) }),
     { std::mem::take(&mut self.context) }
-    pub fn get_id(&self) -> u64 { self.id }
-    pub fn set_id(&mut self, v: u64) { self.id = v; }
+    pub fn get_id(&self) -> (r: u64)
+        ensures r == self.id,
+    { self.id }
+    pub fn set_id(&mut self, v: u64)
+        ensures *self == (Self { id: v, ..*old(self) }),
+    { self.id = v; }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -627,10 +820,18 @@ impl Default for ConfChangeSingle {
 }
 
 impl ConfChangeSingle {
-    pub fn get_change_type(&self) -> ConfChangeType { self.change_type }
-    pub fn set_change_type(&mut self, v: ConfChangeType) { self.change_type = v; }
-    pub fn get_node_id(&self) -> u64 { self.node_id }
-    pub fn set_node_id(&mut self, v: u64) { self.node_id = v; }
+    pub fn get_change_type(&self) -> (r: ConfChangeType)
+        ensures r == self.change_type,
+    { self.change_type }
+    pub fn set_change_type(&mut self, v: ConfChangeType)
+        ensures *self == (Self { change_type: v, ..*old(self) }),
+    { self.change_type = v; }
+    pub fn get_node_id(&self) -> (r: u64)
+        ensures r == self.node_id,
+    { self.node_id }
+    pub fn set_node_id(&mut self, v: u64)
+        ensures *self == (Self { node_id: v, ..*old(self) }),
+    { self.node_id = v; }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -654,17 +855,33 @@ impl Default for ConfChangeV2 {
 }
 
 impl ConfChangeV2 {
-    pub fn get_transition(&self) -> ConfChangeTransition { self.transition }
-    pub fn set_transition(&mut self, v: ConfChangeTransition) { self.transition = v; }
-    pub fn get_changes(&self) -> &[ConfChangeSingle] { &self.changes }
-    pub fn set_changes(&mut self, v: Vec<ConfChangeSingle>) { self.changes = v; }
-    pub fn mut_changes(&mut self) -> &mut Vec<ConfChangeSingle> { &mut self.changes }
+    pub fn get_transition(&self) -> (r: ConfChangeTransition)
+        ensures r == self.transition,
+    { self.transition }
+    pub fn set_transition(&mut self, v: ConfChangeTransition)
+        ensures *self == (Self { transition: v, ..*old(self) }),
+    { self.transition = v; }
+    pub fn get_changes(&self) -> (r: &[ConfChangeSingle])
+        ensures r@ == self.changes@,
+    { &self.changes }
+    pub fn set_changes(&mut self, v: Vec<ConfChangeSingle>)
+        ensures *self == (Self { changes: v, ..*old(self) }),
+    { self.changes = v; }
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    #[verifier::external_body] // returned &mut, modelled like vstd's vec_index_mut
+    pub fn mut_changes(&mut self) -> (r: &mut Vec<ConfChangeSingle>)
+        ensures *r == old(self).changes, *final(self) == (Self { changes: *final(r), ..*old(self) }),
+    { &mut self.changes }
     #[verifier::external_body] // core::mem::take is outside the Verus subset
     pub fn take_changes(&mut self) -> (out: Vec<ConfChangeSingle>)
         ensures out == old(self).changes, self.changes@ == Seq::<ConfChangeSingle>::empty(), *self == (ConfChangeV2 { changes: self.changes, ..*old(self) }),
     { std::mem::take(&mut self.changes) }
-    pub fn get_context(&self) -> &[u8] { &self.context }
-    pub fn set_context(&mut self, v: Vec<u8>) { self.context = v; }
+    pub fn get_context(&self) -> (r: &[u8])
+        ensures r@ == self.context@,
+    { &self.context }
+    pub fn set_context(&mut self, v: Vec<u8>)
+        ensures *self == (Self { context: v, ..*old(self) }),
+    { self.context = v; }
     #[verifier::external_body] // core::mem::take is outside the Verus subset
     pub fn take_context(&mut self) -> (out: Vec<u8>)
         ensures out == old(self).context, self.context@ == Seq::<u8>::empty(), *self == (ConfChangeV2 { context: self.context, ..*old(self) }),
@@ -764,8 +981,11 @@ pub fn conf_state_eq(lhs: &ConfState, rhs: &ConfState) -> bool {
 // protocompat: the codec surface raft-rs touches (gated path only).
 // ---------------------------------------------------------------------
 
+verus! {
+/// Codec error (String payload; only the gated membership-change codec raises it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PbError(pub String);
+} // verus!
 
 impl std::fmt::Display for PbError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "{}", self.0) }

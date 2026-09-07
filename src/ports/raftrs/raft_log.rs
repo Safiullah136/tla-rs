@@ -32,6 +32,9 @@ use crate::ports::raftrs::log_unstable::Unstable;
 use crate::ports::raftrs::storage::{GetEntriesContext, GetEntriesFor, Storage};
 use crate::ports::raftrs::util;
 pub use crate::ports::raftrs::util::NO_LIMIT;
+use vstd::prelude::*;
+
+verus! {
 
 /// Raft log implementation
 pub struct RaftLog<T: Storage> {
@@ -76,6 +79,8 @@ pub struct RaftLog<T: Storage> {
     pub max_apply_unpersisted_log_limit: u64,
 }
 
+} // verus!
+
 impl<T: Storage> Display for RaftLog<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -90,9 +95,42 @@ impl<T: Storage> Display for RaftLog<T> {
     }
 }
 
+verus! {
+
 impl<T: Storage> RaftLog<T> {
+    /// [port, A2] Well-formedness: the storage and the unstable buffer are
+    /// well-formed, the unstable buffer sits at or after the storage's first
+    /// index, the three watermarks leave room for `+ 1`, and a pending
+    /// snapshot is never ahead of `committed`.
+    pub open spec fn wf(&self) -> bool {
+        &&& self.store.wf()
+        &&& self.unstable.wf()
+        &&& self.unstable.offset >= self.store.spec_first_index()
+        &&& self.committed + 1 >= self.store.spec_first_index()
+        &&& self.committed < u64::MAX
+        &&& self.persisted < u64::MAX
+        &&& self.applied < u64::MAX
+        &&& self.unstable.snapshot is Some ==>
+                self.committed >= self.unstable.snapshot.unwrap().spec_metadata().index
+    }
+
+    /// The indices `first_index()` / `last_index()` return.
+    pub open spec fn spec_first_index(&self) -> int {
+        if self.unstable.snapshot is Some { self.unstable.snapshot.unwrap().spec_metadata().index + 1 }
+        else { self.store.spec_first_index() }
+    }
+
+    pub open spec fn spec_last_index(&self) -> int {
+        if self.unstable.entries.len() > 0 { self.unstable.offset + self.unstable.entries.len() - 1 }
+        else if self.unstable.snapshot is Some { self.unstable.snapshot.unwrap().spec_metadata().index as int }
+        else { self.store.spec_last_index() }
+    }
+
     /// Creates a new raft log with a given storage and tag.
-    pub fn new(store: T, logger: Logger, cfg: &Config) -> RaftLog<T> {
+    pub fn new(store: T, logger: Logger, cfg: &Config) -> (out: RaftLog<T>)
+        requires store.wf(),
+        ensures out.wf(),
+    {
         let first_index = store.first_index().unwrap();
         let last_index = store.last_index().unwrap();
 
@@ -112,7 +150,9 @@ impl<T: Storage> RaftLog<T> {
     /// # Panics
     ///
     /// Panics if there are entries but the last term has been discarded.
-    pub fn last_term(&self) -> u64 {
+    pub fn last_term(&self) -> u64
+        requires self.wf(),
+    {
         match self.term(self.last_index()) {
             Ok(t) => t,
             Err(e) => fatal!(
@@ -125,18 +165,33 @@ impl<T: Storage> RaftLog<T> {
 
     /// Grab a read-only reference to the underlying storage.
     #[inline]
-    pub fn store(&self) -> &T {
+    pub fn store(&self) -> (out: &T)
+        ensures *out == self.store,
+    {
         &self.store
     }
+}
 
+} // verus!
+
+impl<T: Storage> RaftLog<T> {
     /// Grab a mutable reference to the underlying storage.
+    /// [port, A2] returns `&mut` into a field: outside the verified region
+    /// (the host persists through it; raft-rs's core never calls it).
     #[inline]
     pub fn mut_store(&mut self) -> &mut T {
         &mut self.store
     }
+}
 
+verus! {
+
+impl<T: Storage> RaftLog<T> {
     /// For a given index, finds the term associated with it.
-    pub fn term(&self, idx: u64) -> Result<u64> {
+    pub fn term(&self, idx: u64) -> (r: Result<u64>)
+        requires self.wf(),
+        ensures idx == 0 && r is Ok ==> r.unwrap() == 0,
+    {
         // the valid term range is [index of dummy entry, last index]
         let dummy_idx = self.first_index() - 1;
         if idx < dummy_idx || idx > self.last_index() {
@@ -145,14 +200,18 @@ impl<T: Storage> RaftLog<T> {
 
         match self.unstable.maybe_term(idx) {
             Some(term) => Ok(term),
-            _ => self.store.term(idx).map_err(|e| {
-                match e {
-                    Error::Store(StorageError::Compacted)
-                    | Error::Store(StorageError::Unavailable) => {}
-                    _ => fatal!(self.unstable.logger, "unexpected error: {:?}", e),
+            // [port, T3] `Result::map_err(closure)` as a match
+            _ => match self.store.term(idx) {
+                Ok(t) => Ok(t),
+                Err(e) => {
+                    match e {
+                        Error::Store(StorageError::Compacted)
+                        | Error::Store(StorageError::Unavailable) => {}
+                        _ => fatal!(self.unstable.logger, "unexpected error: {:?}", e),
+                    }
+                    Err(e)
                 }
-                e
-            }),
+            },
         }
     }
 
@@ -161,7 +220,10 @@ impl<T: Storage> RaftLog<T> {
     /// # Panics
     ///
     /// Panics if the store doesn't have a first index.
-    pub fn first_index(&self) -> u64 {
+    pub fn first_index(&self) -> (r: u64)
+        requires self.wf(),
+        ensures r == self.spec_first_index(), 1 <= r, r <= self.spec_last_index() + 1,
+    {
         match self.unstable.maybe_first_index() {
             Some(idx) => idx,
             None => self.store.first_index().unwrap(),
@@ -173,7 +235,10 @@ impl<T: Storage> RaftLog<T> {
     /// # Panics
     ///
     /// Panics if the store doesn't have a last index.
-    pub fn last_index(&self) -> u64 {
+    pub fn last_index(&self) -> (r: u64)
+        requires self.wf(),
+        ensures r == self.spec_last_index(), r < u64::MAX,
+    {
         match self.unstable.maybe_last_index() {
             Some(idx) => idx,
             None => self.store.last_index().unwrap(),
@@ -196,8 +261,18 @@ impl<T: Storage> RaftLog<T> {
     ///
     /// The first entry MUST have an index equal to the argument 'from'.
     /// The index of the given entries MUST be continuously increasing.
-    pub fn find_conflict(&self, ents: &[Entry]) -> u64 {
-        for e in ents {
+    pub fn find_conflict(&self, ents: &[Entry]) -> (r: u64)
+        requires self.wf(),
+        ensures r != 0 ==> exists|k: int| 0 <= k < ents@.len() && #[trigger] ents@[k].index == r,
+    {
+        // [port, T3] `for e in ents` as an index loop (the returned index must be
+        // traceable to a position in `ents` for `maybe_append`'s arithmetic)
+        let mut k: usize = 0;
+        while k < ents.len()
+            invariant k <= ents.len(), self.wf(),
+            decreases ents.len() - k,
+        {
+            let e = &ents[k];
             if !self.match_term(e.index, e.term) {
                 if e.index <= self.last_index() {
                     info!(
@@ -210,6 +285,7 @@ impl<T: Storage> RaftLog<T> {
                 }
                 return e.index;
             }
+            k += 1;
         }
         0
     }
@@ -223,7 +299,9 @@ impl<T: Storage> RaftLog<T> {
     /// inputs log a warning and the input index is returned.
     ///
     /// Return (index, term)
-    pub fn find_conflict_by_term(&self, index: u64, term: u64) -> (u64, Option<u64>) {
+    pub fn find_conflict_by_term(&self, index: u64, term: u64) -> (u64, Option<u64>)
+        requires self.wf(),
+    {
         let mut conflict_index = index;
 
         let last_index = self.last_index();
@@ -237,10 +315,14 @@ impl<T: Storage> RaftLog<T> {
             return (index, None);
         }
 
-        loop {
+        loop
+            invariant self.wf(),
+            decreases conflict_index,
+        {
             match self.term(conflict_index) {
                 Ok(t) => {
                     if t > term {
+                        // t > term >= 0 rules out position 0, whose term is 0
                         conflict_index -= 1
                     } else {
                         return (conflict_index, Some(t));
@@ -252,8 +334,11 @@ impl<T: Storage> RaftLog<T> {
     }
 
     /// Answers the question: Does this index belong to this term?
-    pub fn match_term(&self, idx: u64, term: u64) -> bool {
-        self.term(idx).map(|t| t == term).unwrap_or(false)
+    pub fn match_term(&self, idx: u64, term: u64) -> bool
+        requires self.wf(),
+    {
+        // [port, T3] `Result::map(closure).unwrap_or(false)` as a match
+        match self.term(idx) { Ok(t) => t == term, Err(_) => false }
     }
 
     // TODO: revoke pub when there is a better way to append without proposals.
@@ -269,7 +354,16 @@ impl<T: Storage> RaftLog<T> {
         term: u64,
         committed: u64,
         ents: &[Entry],
-    ) -> Option<(u64, u64)> {
+    ) -> Option<(u64, u64)>
+        requires
+            old(self).wf(),
+            // "The first entry MUST have an index equal to the argument 'from'"
+            // (+1, the documented contract of find_conflict/append), contiguous,
+            // and within the index space.
+            forall|i: int| 0 <= i < ents@.len() ==> #[trigger] ents@[i].index == idx + 1 + i,
+            idx + 1 + ents@.len() <= u64::MAX,
+        ensures self.wf(),
+    {
         if self.match_term(idx, term) {
             let conflict_idx = self.find_conflict(ents);
             if conflict_idx == 0 {
@@ -282,7 +376,7 @@ impl<T: Storage> RaftLog<T> {
                 )
             } else {
                 let start = (conflict_idx - (idx + 1)) as usize;
-                self.append(&ents[start..]);
+                self.append(&ents[start..ents.len()]); // [port, T3] `[start..]`
                 // persisted should be decreased because entries are changed
                 if self.persisted > conflict_idx - 1 {
                     self.persisted = conflict_idx - 1;
@@ -300,7 +394,10 @@ impl<T: Storage> RaftLog<T> {
     /// # Panics
     ///
     /// Panics if the index goes past the last index.
-    pub fn commit_to(&mut self, to_commit: u64) {
+    pub fn commit_to(&mut self, to_commit: u64)
+        requires old(self).wf(),
+        ensures self.wf(), self.committed >= old(self).committed,
+    {
         // never decrease commit
         if self.committed >= to_commit {
             return;
@@ -323,7 +420,10 @@ impl<T: Storage> RaftLog<T> {
     /// Panics if the value passed in is not new or known.
     #[deprecated = "Call raft::commit_apply(idx) instead. Joint Consensus requires an on-apply hook to
     finalize a configuration change. This will become internal API in future versions."]
-    pub fn applied_to(&mut self, idx: u64) {
+    pub fn applied_to(&mut self, idx: u64)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if idx == 0 {
             return;
         }
@@ -342,7 +442,10 @@ impl<T: Storage> RaftLog<T> {
     }
 
     #[inline]
-    pub(crate) fn applied_to_unchecked(&mut self, idx: u64) {
+    pub(crate) fn applied_to_unchecked(&mut self, idx: u64)
+        requires old(self).wf(), idx < u64::MAX,
+        ensures self.wf(), *self == (RaftLog { applied: idx, ..*old(self) }),
+    {
         self.applied = idx;
     }
 
@@ -353,12 +456,18 @@ impl<T: Storage> RaftLog<T> {
 
     /// Clears the unstable entries and moves the stable offset up to the
     /// last index, if there is any.
-    pub fn stable_entries(&mut self, index: u64, term: u64) {
+    pub fn stable_entries(&mut self, index: u64, term: u64)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.unstable.stable_entries(index, term);
     }
 
     /// Clears the unstable snapshot.
-    pub fn stable_snap(&mut self, index: u64) {
+    pub fn stable_snap(&mut self, index: u64)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.unstable.stable_snap(index);
     }
 
@@ -378,7 +487,13 @@ impl<T: Storage> RaftLog<T> {
     }
 
     /// Appends a set of entries to the unstable list.
-    pub fn append(&mut self, ents: &[Entry]) -> u64 {
+    pub fn append(&mut self, ents: &[Entry]) -> u64
+        requires
+            old(self).wf(),
+            forall|i: int| 0 <= i < ents@.len() ==> #[trigger] ents@[i].index == ents@[0].index + i,
+            ents@.len() > 0 ==> ents@[0].index >= 1 && ents@[0].index + ents@.len() <= u64::MAX,
+        ensures self.wf(),
+    {
         trace!(
             self.unstable.logger,
             "Entries being appended to unstable list";
@@ -407,7 +522,9 @@ impl<T: Storage> RaftLog<T> {
         idx: u64,
         max_size: impl Into<Option<u64>>,
         context: GetEntriesContext,
-    ) -> Result<Vec<Entry>> {
+    ) -> Result<Vec<Entry>>
+        requires self.wf(),
+    {
         let max_size = max_size.into();
         let last = self.last_index();
         if idx > last {
@@ -416,6 +533,13 @@ impl<T: Storage> RaftLog<T> {
         self.slice(idx, last + 1, max_size, context)
     }
 
+}
+
+} // verus!
+
+// [port, A2] test-only helper: recursive without a measure and compares
+// errors with `==`; outside the verified region.
+impl<T: Storage> RaftLog<T> {
     /// Returns all the entries. Only used by tests.
     #[doc(hidden)]
     pub fn all_entries(&self) -> Vec<Entry> {
@@ -432,18 +556,27 @@ impl<T: Storage> RaftLog<T> {
         }
     }
 
+}
+
+verus! {
+
+impl<T: Storage> RaftLog<T> {
     /// Determines if the given (lastIndex,term) log is more up-to-date
     /// by comparing the index and term of the last entry in the existing logs.
     /// If the logs have last entry with different terms, then the log with the
     /// later term is more up-to-date. If the logs end with the same term, then
     /// whichever log has the larger last_index is more up-to-date. If the logs are
     /// the same, the given log is up-to-date.
-    pub fn is_up_to_date(&self, last_index: u64, term: u64) -> bool {
+    pub fn is_up_to_date(&self, last_index: u64, term: u64) -> bool
+        requires self.wf(),
+    {
         term > self.last_term() || (term == self.last_term() && last_index >= self.last_index())
     }
 
     /// Returns committed and persisted entries since max(`since_idx` + 1, first_index).
-    pub fn next_entries_since(&self, since_idx: u64, max_size: Option<u64>) -> Option<Vec<Entry>> {
+    pub fn next_entries_since(&self, since_idx: u64, max_size: Option<u64>) -> Option<Vec<Entry>>
+        requires self.wf(), since_idx < u64::MAX,
+    {
         let offset = cmp::max(since_idx + 1, self.first_index());
         let high = self.applied_index_upper_bound() + 1;
         if high > offset {
@@ -461,35 +594,47 @@ impl<T: Storage> RaftLog<T> {
     }
 
     #[inline]
-    fn applied_index_upper_bound(&self) -> u64 {
+    fn applied_index_upper_bound(&self) -> (r: u64)
+        requires self.wf(),
+        ensures r <= self.committed,
+    {
+        // [port, T9] saturating: `persisted + limit` overflows for an absurd limit
         crate::ports::raftrs::shims::cmp::min(
             self.committed,
-            self.persisted + self.max_apply_unpersisted_log_limit,
+            self.persisted.saturating_add(self.max_apply_unpersisted_log_limit),
         )
     }
 
     /// Returns all the available entries for execution.
     /// If applied is smaller than the index of snapshot, it returns all committed
     /// entries after the index of snapshot.
-    pub fn next_entries(&self, max_size: Option<u64>) -> Option<Vec<Entry>> {
+    pub fn next_entries(&self, max_size: Option<u64>) -> Option<Vec<Entry>>
+        requires self.wf(),
+    {
         self.next_entries_since(self.applied, max_size)
     }
 
     /// Returns whether there are committed and persisted entries since
     /// max(`since_idx` + 1, first_index).
-    pub fn has_next_entries_since(&self, since_idx: u64) -> bool {
+    pub fn has_next_entries_since(&self, since_idx: u64) -> bool
+        requires self.wf(), since_idx < u64::MAX,
+    {
         let offset = cmp::max(since_idx + 1, self.first_index());
         let high = self.applied_index_upper_bound() + 1;
         high > offset
     }
 
     /// Returns whether there are new entries.
-    pub fn has_next_entries(&self) -> bool {
+    pub fn has_next_entries(&self) -> bool
+        requires self.wf(),
+    {
         self.has_next_entries_since(self.applied)
     }
 
     /// Returns the current snapshot
-    pub fn snapshot(&self, request_index: u64, to: u64) -> Result<Snapshot> {
+    pub fn snapshot(&self, request_index: u64, to: u64) -> Result<Snapshot>
+        requires self.wf(),
+    {
         if let Some(snap) = self.unstable.snapshot.as_ref() {
             if snap.get_metadata().index >= request_index {
                 return Ok(snap.clone());
@@ -502,7 +647,10 @@ impl<T: Storage> RaftLog<T> {
         self.unstable.snapshot.as_ref()
     }
 
-    fn must_check_outofbounds(&self, low: u64, high: u64) -> Option<Error> {
+    fn must_check_outofbounds(&self, low: u64, high: u64) -> (r: Option<Error>)
+        requires self.wf(),
+        ensures r is None ==> low <= high && self.spec_first_index() <= low && high <= self.spec_last_index() + 1,
+    {
         if low > high {
             fatal!(self.unstable.logger, "invalid slice {} > {}", low, high)
         }
@@ -526,8 +674,13 @@ impl<T: Storage> RaftLog<T> {
     }
 
     /// Attempts to commit the index and term and returns whether it did.
-    pub fn maybe_commit(&mut self, max_index: u64, term: u64) -> bool {
-        if max_index > self.committed && self.term(max_index).is_ok_and(|t| t == term) {
+    pub fn maybe_commit(&mut self, max_index: u64, term: u64) -> bool
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
+        // [port, T3] `is_ok_and(closure)` as a match
+        let term_matches = match self.term(max_index) { Ok(t) => t == term, Err(_) => false };
+        if max_index > self.committed && term_matches {
             debug!(
                 self.unstable.logger,
                 "committing index {index}",
@@ -541,7 +694,10 @@ impl<T: Storage> RaftLog<T> {
     }
 
     /// Attempts to persist the index and term and returns whether it did.
-    pub fn maybe_persist(&mut self, index: u64, term: u64) -> bool {
+    pub fn maybe_persist(&mut self, index: u64, term: u64) -> bool
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         // It's possible that the term check can be passed but index is greater
         // than or equal to the first_update_index in some corner cases.
         // For example, there are 5 nodes, A B C D E.
@@ -560,9 +716,11 @@ impl<T: Storage> RaftLog<T> {
             Some(s) => s.get_metadata().index,
             None => self.unstable.offset,
         };
+        // [port, T3] `is_ok_and(closure)` as a match
+        let stored_term_matches = match self.store.term(index) { Ok(t) => t == term, Err(_) => false };
         if index > self.persisted
             && index < first_update_index
-            && self.store.term(index).is_ok_and(|t| t == term)
+            && stored_term_matches
         {
             debug!(self.unstable.logger, "persisted index {}", index);
             self.persisted = index;
@@ -573,7 +731,10 @@ impl<T: Storage> RaftLog<T> {
     }
 
     /// Attempts to persist the snapshot and returns whether it did.
-    pub fn maybe_persist_snap(&mut self, index: u64) -> bool {
+    pub fn maybe_persist_snap(&mut self, index: u64) -> bool
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if index > self.persisted {
             // commit index should not be less than snapshot's index
             if index > self.committed {
@@ -611,6 +772,13 @@ impl<T: Storage> RaftLog<T> {
     // error.
     //
     // If the callback returns false, scan terminates.
+}
+
+} // verus!
+
+// [port, A2] `scan` takes an `FnMut` callback; the one verified caller
+// (raft.rs) will spell the page loop out (T3). Outside the verified region.
+impl<T: Storage> RaftLog<T> {
     pub(crate) fn scan<F>(
         &self,
         mut lo: u64,
@@ -637,6 +805,11 @@ impl<T: Storage> RaftLog<T> {
         Ok(())
     }
 
+}
+
+verus! {
+
+impl<T: Storage> RaftLog<T> {
     /// Grabs a slice of entries from the raft. Unlike a rust slice pointer, these are
     /// returned by value. The result is truncated to the max_size in bytes.
     pub fn slice(
@@ -645,7 +818,9 @@ impl<T: Storage> RaftLog<T> {
         high: u64,
         max_size: impl Into<Option<u64>>,
         context: GetEntriesContext,
-    ) -> Result<Vec<Entry>> {
+    ) -> Result<Vec<Entry>>
+        requires self.wf(),
+    {
         let max_size = max_size.into();
         if let Some(err) = self.must_check_outofbounds(low, high) {
             return Err(err);
@@ -689,7 +864,13 @@ impl<T: Storage> RaftLog<T> {
     }
 
     /// Restores the current log from a snapshot.
-    pub fn restore(&mut self, snapshot: Snapshot) {
+    pub fn restore(&mut self, snapshot: Snapshot)
+        requires
+            old(self).wf(),
+            snapshot.spec_metadata().index < u64::MAX,
+            snapshot.spec_metadata().index == 0 ==> snapshot.spec_metadata().term == 0,
+        ensures self.wf(),
+    {
         info!(
             self.unstable.logger,
             "log [{log}] starts to restore snapshot [index: {snapshot_index}, term: {snapshot_term}]",
@@ -713,7 +894,9 @@ impl<T: Storage> RaftLog<T> {
     }
 
     /// Returns the committed index and its term.
-    pub fn commit_info(&self) -> (u64, u64) {
+    pub fn commit_info(&self) -> (u64, u64)
+        requires self.wf(),
+    {
         match self.term(self.committed) {
             Ok(t) => (self.committed, t),
             Err(e) => fatal!(
@@ -725,6 +908,8 @@ impl<T: Storage> RaftLog<T> {
         }
     }
 }
+
+} // verus!
 
 #[cfg(test)]
 mod test {

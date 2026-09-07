@@ -26,17 +26,21 @@
 // limitations under the License.
 
 use crate::ports::raftrs::shims::cmp;
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+// [port, T7] `std::sync::{Arc, RwLock, ..}` dropped: single-threaded port, no lock.
+use crate::ports::raftrs::shims::vec_subrange_clone;
+use vstd::prelude::*;
 
 use crate::ports::raftrs::eraftpb::*;
 
 use crate::ports::raftrs::errors::{Error, Result, StorageError};
 use crate::ports::raftrs::util::limit_size;
 
+verus! {
+
 
 /// Holds both the hard state (commit index, vote leader, term) and the configuration state
 /// (Current node IDs)
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct RaftState {
     /// Contains the last meta information including commit index, the vote leader, and the vote term.
     pub hard_state: HardState,
@@ -44,6 +48,15 @@ pub struct RaftState {
     /// Records the current node IDs like `[1, 2, 3]` in the cluster. Every Raft node must have a
     /// unique ID in the cluster;
     pub conf_state: ConfState,
+}
+
+/// (hand-written: derived `Default` is external to Verus)
+impl Default for RaftState {
+    fn default() -> (out: RaftState)
+        ensures out.hard_state == (HardState { term: 0, vote: 0, commit: 0 }),
+    {
+        RaftState { hard_state: HardState::default(), conf_state: ConfState::default() }
+    }
 }
 
 impl RaftState {
@@ -108,12 +121,23 @@ pub(crate) enum GetEntriesFor {
 /// become inoperable and refuse to participate in elections; the
 /// application is responsible for cleanup and recovery in this case.
 pub trait Storage {
+    /// [port, A2] Storage well-formedness: the precondition of every accessor.
+    /// The contracts below are what `RaftLog` relies on to be free of
+    /// exec obligations (`unwrap`s, `first_index - 1`, `last_index + 1`).
+    spec fn wf(&self) -> bool;
+
+    /// The index the next `first_index()` / `last_index()` calls return.
+    spec fn spec_first_index(&self) -> int;
+    spec fn spec_last_index(&self) -> int;
+
     /// `initial_state` is called when Raft is initialized. This interface will return a `RaftState`
     /// which contains `HardState` and `ConfState`.
     ///
     /// `RaftState` could be initialized or not. If it's initialized it means the `Storage` is
     /// created with a configuration, and its last index and term should be greater than 0.
-    fn initial_state(&self) -> Result<RaftState>;
+    fn initial_state(&self) -> (r: Result<RaftState>)
+        requires self.wf(),
+        ensures r is Ok;
 
     /// Returns a slice of log entries in the range `[low, high)`.
     /// max_size limits the total size of the log entries returned if not `None`, however
@@ -135,23 +159,31 @@ pub trait Storage {
         high: u64,
         max_size: impl Into<Option<u64>>,
         context: GetEntriesContext,
-    ) -> Result<Vec<Entry>>;
+    ) -> Result<Vec<Entry>>
+        requires self.wf(), low < high;
 
     /// Returns the term of entry idx, which must be in the range
     /// [first_index()-1, last_index()]. The term of the entry before
     /// first_index is retained for matching purpose even though the
     /// rest of that entry may not be available.
-    fn term(&self, idx: u64) -> Result<u64>;
+    fn term(&self, idx: u64) -> (r: Result<u64>)
+        requires self.wf(),
+        ensures idx == 0 && r is Ok ==> r.unwrap() == 0;
 
     /// Returns the index of the first log entry that is possible available via entries, which will
     /// always equal to `truncated index` plus 1.
     ///
     /// New created (but not initialized) `Storage` can be considered as truncated at 0 so that 1
     /// will be returned in this case.
-    fn first_index(&self) -> Result<u64>;
+    fn first_index(&self) -> (r: Result<u64>)
+        requires self.wf(),
+        ensures r is Ok, r.unwrap() == self.spec_first_index(), 1 <= r.unwrap(),
+            r.unwrap() <= self.spec_last_index() + 1;
 
     /// The index of the last entry replicated in the `Storage`.
-    fn last_index(&self) -> Result<u64>;
+    fn last_index(&self) -> (r: Result<u64>)
+        requires self.wf(),
+        ensures r is Ok, r.unwrap() == self.spec_last_index(), r.unwrap() < u64::MAX;
 
     /// Returns the most recent snapshot.
     ///
@@ -160,12 +192,13 @@ pub trait Storage {
     /// snapshot and call snapshot later.
     /// A snapshot's index must not be less than the `request_index`.
     /// `to` indicates which peer is requesting the snapshot.
-    fn snapshot(&self, request_index: u64, to: u64) -> Result<Snapshot>;
+    fn snapshot(&self, request_index: u64, to: u64) -> Result<Snapshot>
+        requires self.wf();
 }
 
 /// The Memory Storage Core instance holds the actual state of the storage struct. To access this
 /// value, use the `rl` and `wl` functions on the main MemStorage implementation.
-#[derive(Default)]
+#[derive(Clone)] // [port, T7] `MemStorage: Clone` used to go through `Arc`
 pub struct MemStorageCore {
     raft_state: RaftState,
     // entries[i] has raft log position i+snapshot.get_metadata().index
@@ -181,9 +214,48 @@ pub struct MemStorageCore {
     get_entries_context: Option<GetEntriesContext>,
 }
 
+/// (hand-written: derived `Default` is external to Verus)
+impl Default for MemStorageCore {
+    fn default() -> (out: MemStorageCore)
+        ensures out.wf(),
+    {
+        MemStorageCore {
+            raft_state: RaftState::default(),
+            entries: Vec::new(),
+            snapshot_metadata: SnapshotMetadata::default(),
+            trigger_snap_unavailable: false,
+            trigger_log_unavailable: false,
+            get_entries_context: None,
+        }
+    }
+}
+
 impl MemStorageCore {
+    /// [port, A2] The log is a contiguous run of indices sitting after the
+    /// snapshot, small enough for the `+ 1` / `- 1` index arithmetic raft-rs
+    /// does on `first_index` / `last_index`.
+    pub closed spec fn wf(&self) -> bool {
+        &&& forall|i: int| 0 <= i < self.entries.len() ==>
+                #[trigger] self.entries[i].index == self.entries[0].index + i
+        &&& self.entries.len() > 0 ==> self.entries[0].index > self.snapshot_metadata.index
+        &&& self.entries.len() > 0 ==> self.entries[0].index + self.entries.len() <= u64::MAX
+        &&& self.snapshot_metadata.index < u64::MAX
+        // the dummy position 0 carries term 0
+        &&& self.snapshot_metadata.index == 0 ==> self.snapshot_metadata.term == 0
+    }
+
+    pub closed spec fn spec_first_index(&self) -> int {
+        if self.entries.len() > 0 { self.entries[0].index as int } else { self.snapshot_metadata.index + 1 }
+    }
+
+    pub closed spec fn spec_last_index(&self) -> int {
+        if self.entries.len() > 0 { self.entries[self.entries.len() - 1].index as int } else { self.snapshot_metadata.index as int }
+    }
+
     /// Saves the current HardState.
-    pub fn set_hardstate(&mut self, hs: HardState) {
+    pub fn set_hardstate(&mut self, hs: HardState)
+        ensures self.wf() == old(self).wf(),
+    {
         self.raft_state.hard_state = hs;
     }
 
@@ -191,18 +263,32 @@ impl MemStorageCore {
     pub fn hard_state(&self) -> &HardState {
         &self.raft_state.hard_state
     }
+}
 
+} // verus!
+
+impl MemStorageCore {
     /// Get the mut hard state.
+    /// [port, A2] returns `&mut` into a field: outside the verified region
+    /// (host/test convenience; raft-rs's core never calls it).
     pub fn mut_hard_state(&mut self) -> &mut HardState {
         &mut self.raft_state.hard_state
     }
+}
+
+verus! {
+
+impl MemStorageCore {
 
     /// Commit to an index.
     ///
     /// # Panics
     ///
     /// Panics if there is no such entry in raft logs.
-    pub fn commit_to(&mut self, index: u64) -> Result<()> {
+    pub fn commit_to(&mut self, index: u64) -> Result<()>
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         assert!(
             self.has_entry_at(index),
             "commit_to {index} but the entry does not exist"
@@ -220,18 +306,27 @@ impl MemStorageCore {
     }
 
     #[inline]
-    fn has_entry_at(&self, index: u64) -> bool {
+    fn has_entry_at(&self, index: u64) -> (r: bool)
+        requires self.wf(),
+        ensures r == (self.entries.len() > 0 && self.spec_first_index() <= index <= self.spec_last_index()),
+    {
         !self.entries.is_empty() && index >= self.first_index() && index <= self.last_index()
     }
 
-    fn first_index(&self) -> u64 {
+    fn first_index(&self) -> (r: u64)
+        requires self.wf(),
+        ensures r == self.spec_first_index(), 1 <= r, r <= self.spec_last_index() + 1,
+    {
         match self.entries.first() {
             Some(e) => e.index,
             None => self.snapshot_metadata.index + 1,
         }
     }
 
-    fn last_index(&self) -> u64 {
+    fn last_index(&self) -> (r: u64)
+        requires self.wf(),
+        ensures r == self.spec_last_index(), r < u64::MAX,
+    {
         match self.entries.last() {
             Some(e) => e.index,
             None => self.snapshot_metadata.index,
@@ -243,7 +338,12 @@ impl MemStorageCore {
     /// # Panics
     ///
     /// Panics if the snapshot index is less than the storage's first index.
-    pub fn apply_snapshot(&mut self, mut snapshot: Snapshot) -> Result<()> {
+    /// [port, A2] gated (no snapshots in the first submission): trusted body.
+    #[verifier::external_body]
+    pub fn apply_snapshot(&mut self, mut snapshot: Snapshot) -> Result<()>
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let mut meta = snapshot.take_metadata();
         let index = meta.index;
 
@@ -262,6 +362,8 @@ impl MemStorageCore {
         Ok(())
     }
 
+    /// [port, A2] gated (no snapshots in the first submission): trusted body.
+    #[verifier::external_body]
     fn snapshot(&self) -> Snapshot {
         let mut snapshot = Snapshot::default();
 
@@ -295,7 +397,12 @@ impl MemStorageCore {
     /// # Panics
     ///
     /// Panics if `compact_index` is higher than `Storage::last_index(&self) + 1`.
-    pub fn compact(&mut self, compact_index: u64) -> Result<()> {
+    /// [port, A2] gated (no compaction in the first submission): trusted body.
+    #[verifier::external_body]
+    pub fn compact(&mut self, compact_index: u64) -> Result<()>
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if compact_index <= self.first_index() {
             // Don't need to treat this case as an error.
             return Ok(());
@@ -322,7 +429,14 @@ impl MemStorageCore {
     ///
     /// Panics if `ents` contains compacted entries, or there's a gap between `ents` and the last
     /// received entry in the storage.
-    pub fn append(&mut self, ents: &[Entry]) -> Result<()> {
+    pub fn append(&mut self, ents: &[Entry]) -> Result<()>
+        requires
+            old(self).wf(),
+            // the caller hands over a contiguous run that fits the index space
+            forall|i: int| 0 <= i < ents@.len() ==> #[trigger] ents@[i].index == ents@[0].index + i,
+            ents@.len() > 0 ==> ents@[0].index + ents@.len() <= u64::MAX,
+        ensures self.wf(),
+    {
         if ents.is_empty() {
             return Ok(());
         }
@@ -343,13 +457,37 @@ impl MemStorageCore {
 
         // Remove all entries overwritten by `ents`.
         let diff = ents[0].index - self.first_index();
-        self.entries.drain(diff as usize..);
+        let ghost e0 = self.entries@;
+        let ghost first0 = self.spec_first_index();
+        self.entries.truncate(diff as usize); // [port, T3] `drain(diff..)` == `truncate(diff)`
         self.entries.extend_from_slice(ents);
+        proof {
+            // The new log is the kept prefix followed by copies of `ents` (the
+            // `cloned` relation of `extend_from_slice` preserves `index`), and
+            // both halves are contiguous runs meeting at index `first0 + diff`.
+            let d = diff as int;
+            assert(d <= e0.len());
+            assert(self.entries@.len() == d + ents@.len());
+            assert(ents@[0].index == first0 + d);
+            assert forall|i: int| 0 <= i < self.entries@.len()
+                implies #[trigger] self.entries@[i].index == first0 + i by {
+                if i < d {
+                    assert(self.entries@[i] == e0[i]);
+                } else {
+                    assert(vstd::pervasive::cloned::<Entry>(ents@[i - d], self.entries@[i]));
+                    assert(self.entries@[i].index == ents@[i - d].index);
+                }
+            }
+            assert(self.entries@[0].index == first0);
+        }
         Ok(())
     }
 
     /// Commit to `idx` and set configuration to the given states. Only used for tests.
-    pub fn commit_to_and_set_conf_states(&mut self, idx: u64, cs: Option<ConfState>) -> Result<()> {
+    pub fn commit_to_and_set_conf_states(&mut self, idx: u64, cs: Option<ConfState>) -> Result<()>
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.commit_to(idx)?;
         if let Some(cs) = cs {
             self.raft_state.conf_state = cs;
@@ -380,17 +518,54 @@ impl MemStorageCore {
 /// logs and then access them with `Storage` APIs. The only exception is `Storage::snapshot`. There
 /// is no data in `Snapshot` returned by `MemStorage::snapshot` because applied data is not stored
 /// in `MemStorage`.
-#[derive(Clone, Default)]
+// [port, T7] The port is single-threaded: the core is owned directly
+// (no `Arc<RwLock<_>>`); `rl`/`wl` hand out plain references.
+#[derive(Clone)]
 pub struct MemStorage {
-    core: Arc<RwLock<MemStorageCore>>,
+    core: MemStorageCore,
+}
+
+impl Default for MemStorage {
+    fn default() -> (out: MemStorage)
+        ensures out.wf(),
+    {
+        MemStorage { core: MemStorageCore::default() }
+    }
 }
 
 impl MemStorage {
     /// Returns a new memory storage value.
-    pub fn new() -> MemStorage {
+    pub fn new() -> (out: MemStorage)
+        ensures out.wf(),
+    {
         MemStorage {
             ..Default::default()
         }
+    }
+
+    /// Opens up a read lock on the storage and returns a guard handle. Use this
+    /// with functions that don't require mutation.
+    pub fn rl(&self) -> (out: &MemStorageCore)
+        ensures *out == self.spec_core(),
+    {
+        &self.core
+    }
+
+    /// [port, A2] The core as seen by specifications (the field is private).
+    pub closed spec fn spec_core(&self) -> MemStorageCore {
+        self.core
+    }
+}
+
+} // verus!
+
+impl MemStorage {
+    /// Opens up a write lock on the storage and returns guard handle. Use this
+    /// with functions that take a mutable reference to self.
+    /// [port, A2] returns `&mut` into a field: outside the verified region
+    /// (host/test use only; raft-rs's core never calls it).
+    pub fn wl(&mut self) -> &mut MemStorageCore {
+        &mut self.core
     }
 
     /// Create a new `MemStorage` with a given `Config`. The given `Config` will be used to
@@ -401,7 +576,7 @@ impl MemStorage {
     where
         ConfState: From<T>,
     {
-        let store = MemStorage::new();
+        let mut store = MemStorage::new(); // [port, T7] `initialize_with_conf_state` now takes `&mut self`
         store.initialize_with_conf_state(conf_state);
         store
     }
@@ -409,7 +584,7 @@ impl MemStorage {
     /// Initialize a `MemStorage` with a given `Config`.
     ///
     /// You should use the same input to initialize all nodes.
-    pub fn initialize_with_conf_state<T>(&self, conf_state: T)
+    pub fn initialize_with_conf_state<T>(&mut self, conf_state: T)
     where
         ConfState: From<T>,
     {
@@ -424,22 +599,19 @@ impl MemStorage {
         core.raft_state.conf_state = ConfState::from(conf_state);
     }
 
-    /// Opens up a read lock on the storage and returns a guard handle. Use this
-    /// with functions that don't require mutation.
-    pub fn rl(&self) -> RwLockReadGuard<'_, MemStorageCore> {
-        self.core.read().unwrap()
-    }
-
-    /// Opens up a write lock on the storage and returns guard handle. Use this
-    /// with functions that take a mutable reference to self.
-    pub fn wl(&self) -> RwLockWriteGuard<'_, MemStorageCore> {
-        self.core.write().unwrap()
-    }
 }
 
+verus! {
+
 impl Storage for MemStorage {
+    closed spec fn wf(&self) -> bool { self.core.wf() }
+    closed spec fn spec_first_index(&self) -> int { self.core.spec_first_index() }
+    closed spec fn spec_last_index(&self) -> int { self.core.spec_last_index() }
+
     /// Implements the Storage trait.
-    fn initial_state(&self) -> Result<RaftState> {
+    fn initial_state(&self) -> (r: Result<RaftState>)
+        ensures r is Ok,
+    {
         Ok(self.rl().raft_state.clone())
     }
 
@@ -452,7 +624,7 @@ impl Storage for MemStorage {
         context: GetEntriesContext,
     ) -> Result<Vec<Entry>> {
         let max_size = max_size.into();
-        let mut core = self.wl();
+        let core = self.rl(); // [port, T7] was `self.wl()` (needed only for the gated hook below)
         if low < core.first_index() {
             return Err(Error::Store(StorageError::Compacted));
         }
@@ -466,20 +638,23 @@ impl Storage for MemStorage {
         }
 
         if core.trigger_log_unavailable && context.can_async() {
-            core.get_entries_context = Some(context);
+            // [port, T9] gated test hook: the context is no longer recorded
+            // (that needs interior mutability through `&self`).
             return Err(Error::Store(StorageError::LogTemporarilyUnavailable));
         }
 
         let offset = core.entries[0].index;
         let lo = (low - offset) as usize;
         let hi = (high - offset) as usize;
-        let mut ents = core.entries[lo..hi].to_vec();
+        let mut ents = vec_subrange_clone(&core.entries, lo, hi); // [port, T3] `[lo..hi].to_vec()`
         limit_size(&mut ents, max_size);
         Ok(ents)
     }
 
     /// Implements the Storage trait.
-    fn term(&self, idx: u64) -> Result<u64> {
+    fn term(&self, idx: u64) -> (r: Result<u64>)
+        ensures idx == 0 && r is Ok ==> r.unwrap() == 0,
+    {
         let core = self.rl();
         if idx == core.snapshot_metadata.index {
             return Ok(core.snapshot_metadata.term);
@@ -497,20 +672,27 @@ impl Storage for MemStorage {
     }
 
     /// Implements the Storage trait.
-    fn first_index(&self) -> Result<u64> {
+    fn first_index(&self) -> (r: Result<u64>)
+        ensures r is Ok, r.unwrap() == self.spec_first_index(), 1 <= r.unwrap(),
+            r.unwrap() <= self.spec_last_index() + 1,
+    {
         Ok(self.rl().first_index())
     }
 
     /// Implements the Storage trait.
-    fn last_index(&self) -> Result<u64> {
+    fn last_index(&self) -> (r: Result<u64>)
+        ensures r is Ok, r.unwrap() == self.spec_last_index(), r.unwrap() < u64::MAX,
+    {
         Ok(self.rl().last_index())
     }
 
     /// Implements the Storage trait.
+    /// [port, A2] gated (no snapshots in the first submission): trusted body.
+    #[verifier::external_body]
     fn snapshot(&self, request_index: u64, _to: u64) -> Result<Snapshot> {
-        let mut core = self.wl();
+        let core = self.rl();
         if core.trigger_snap_unavailable {
-            core.trigger_snap_unavailable = false;
+            // [port, T9] gated test hook: the one-shot flag cannot be cleared through `&self`
             Err(Error::Store(StorageError::SnapshotTemporarilyUnavailable))
         } else {
             let mut snap = core.snapshot();
@@ -521,6 +703,8 @@ impl Storage for MemStorage {
         }
     }
 }
+
+} // verus!
 
 #[cfg(test)]
 mod test {

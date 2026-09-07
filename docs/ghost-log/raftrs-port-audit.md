@@ -199,10 +199,23 @@ A2 = 逐模块进入 `verus!`，清 exec 义务（溢出/越界/unwrap/panic）�
 | quorum.rs / joint.rs / majority.rs | ✅ | T5 去 unsafe 栈数组（改 Vec，n≤7 多一次小分配，基准记账）；T6 排序 shim；闭包参数 `requires forall id. check.requires((id,))`；DerefMut 留块外 |
 | util.rs | ✅ | limit_size 的 take_while 闭包改循环（`entries.len() ≤ u32::MAX` 前置）；Union::iter 物化为 Vec；entry_approximate_size 饱和加 |
 | tracker.rs | ✅ | 字段放 pub（T9）；`iter_mut` 循环改键快照 + get_mut；`apply_conf`/`Configuration::new` 留块外（confchange 类型 / IntoIterator） |
-| config / errors / status / storage / log_unstable / raft_log / raft / raw_node | 待做 | |
-| read_only / confchange | 永久 external（gate） | |
+| config.rs | ✅ | `validate` external_body + 校验结果作 ensures（消息用 format!）；`2 * election_tick` 前置条件 |
+| errors.rs | ✅（枚举） | `Io`/`Other` 载荷改 String（io::Error / Box<dyn> 不在子集）；Display/From/PartialEq 留块外 |
+| storage.rs | ✅ | **Storage trait 带 `spec fn wf/spec_first_index/spec_last_index` 和方法契约**；MemStorage 去 Arc/RwLock（T7，单线程）；`wl`/`mut_hard_state` 留块外；快照/压缩（gate）external_body；`append` 连续性证明 |
+| log_unstable.rs | ✅ | `wf`：offset 连续、offset ≥ 1、有快照时 offset = 快照索引 + 1；entries_size 饱和运算（T9）；`&[k..]` 改索引循环 |
+| raft_log.rs | ✅ | `wf` 组合 store/unstable 的 wf 与水位上界；`term(0)` 必为 0 的链条（find_conflict_by_term 的 `-= 1`）；`scan`（FnMut 回调）与 `all_entries`（无 measure 递归）留块外 |
+| raft.rs | R1 ✅ | 整体进 verus!，102 个方法暂 external_body（原文不动）；私有字段放 pub（T9）；`mut_prs`/`mut_store` 留块外；R2 逐个摘 |
+| raw_node.rs | R1 ✅ | 52 个方法暂 external_body；`propose_conf_change`/`apply_conf_change`（impl ConfChangeI）、`status`、`mut_store` 留块外；`Bytes` 别名移入块内 |
+| status.rs | 块外 | 宿主只读视图（生命周期参数结构体），暂不进验证区 |
+| read_only.rs | 类型进块 | ReadState/ReadIndexStatus/ReadOnly 三个类型（RaftCore 字段）+ 受信 `new`；方法永久 external（gate） |
+| confchange | 永久 external（gate） | |
 
-检查点 2026-09-07：全 crate 1489 项 0 错误 0 注记（A1 收口为 1256）。
+检查点：batch 1（2026-09-07）1489 项；batch 2 1545 项；raft_log 1583 项；**R1 全模块进块 1589 项**，0 错误 0 注记（A1 收口为 1256）。逐字保留 94%（新增行几乎全是规约/证明）。
+
+**A2 中发现的 raft-rs 潜在溢出**（均以前置条件或饱和运算处理并记账）：Progress 上的
+`n + 1`（match/next 索引）、Inflights 的 `start + count`、Config 的
+`2 * election_tick`、`persisted + max_apply_unpersisted_log_limit`、
+`entries_size`/`uncommitted_size` 的累加、tick 计数器 `+= 1`。
 
 ## 5. diff-2 规则（Phase 2 起生效）
 

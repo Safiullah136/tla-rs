@@ -25,6 +25,9 @@ use super::{
     errors::{Error, Result},
     INVALID_ID,
 };
+use vstd::prelude::*;
+
+verus! {
 
 /// Config contains the parameters to start a raft.
 #[derive(Clone)]
@@ -112,9 +115,11 @@ pub struct Config {
     pub disable_proposal_forwarding: bool,
 }
 
+// [port, T9] hoisted out of `Default::default` (Verus does not take local consts)
+const HEARTBEAT_TICK: usize = 2;
+
 impl Default for Config {
     fn default() -> Self {
-        const HEARTBEAT_TICK: usize = 2;
         Self {
             id: 0,
             election_tick: HEARTBEAT_TICK * 10,
@@ -149,7 +154,9 @@ impl Config {
 
     /// The minimum number of ticks before an election.
     #[inline]
-    pub fn min_election_tick(&self) -> usize {
+    pub fn min_election_tick(&self) -> (out: usize)
+        ensures out == self.spec_min_election_tick(),
+    {
         if self.min_election_tick == 0 {
             self.election_tick
         } else {
@@ -157,9 +164,21 @@ impl Config {
         }
     }
 
+    /// [port, A2] spec twins of the two tick accessors.
+    pub open spec fn spec_min_election_tick(&self) -> int {
+        if self.min_election_tick == 0 { self.election_tick as int } else { self.min_election_tick as int }
+    }
+
+    pub open spec fn spec_max_election_tick(&self) -> int {
+        if self.max_election_tick == 0 { 2 * (self.election_tick as int) } else { self.max_election_tick as int }
+    }
+
     /// The maximum number of ticks before an election.
     #[inline]
-    pub fn max_election_tick(&self) -> usize {
+    pub fn max_election_tick(&self) -> (out: usize)
+        requires self.election_tick <= usize::MAX / 2, // `2 * election_tick` (latent overflow in raft-rs)
+        ensures out == self.spec_max_election_tick(),
+    {
         if self.max_election_tick == 0 {
             2 * self.election_tick
         } else {
@@ -168,7 +187,22 @@ impl Config {
     }
 
     /// Runs validations against the config.
-    pub fn validate(&self) -> Result<()> {
+    /// [port, A2] external_body: the error messages are built with `format!`
+    /// (outside the subset); the checks themselves are stated as the
+    /// postcondition, which is what `Raft::new` relies on.
+    #[verifier::external_body]
+    pub fn validate(&self) -> (r: Result<()>)
+        ensures r is Ok ==> {
+            &&& self.id != INVALID_ID
+            &&& self.heartbeat_tick > 0
+            &&& self.election_tick > self.heartbeat_tick
+            &&& self.spec_min_election_tick() >= self.election_tick
+            &&& self.spec_min_election_tick() < self.spec_max_election_tick()
+            &&& self.max_inflight_msgs > 0
+            &&& (self.read_only_option == ReadOnlyOption::LeaseBased ==> self.check_quorum)
+            &&& self.max_uncommitted_size >= self.max_size_per_msg
+        },
+    {
         if self.id == INVALID_ID {
             return Err(Error::ConfigInvalid("invalid node id".to_owned()));
         }
@@ -221,3 +255,5 @@ impl Config {
         Ok(())
     }
 }
+
+} // verus!
