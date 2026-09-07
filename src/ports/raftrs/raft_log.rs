@@ -19,7 +19,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cmp;
+use crate::ports::raftrs::shims::cmp;
 use std::fmt::{Display, Formatter};
 
 use crate::ports::raftrs::shims::slog::Logger;
@@ -462,7 +462,7 @@ impl<T: Storage> RaftLog<T> {
 
     #[inline]
     fn applied_index_upper_bound(&self) -> u64 {
-        std::cmp::min(
+        crate::ports::raftrs::shims::cmp::min(
             self.committed,
             self.persisted + self.max_apply_unpersisted_log_limit,
         )

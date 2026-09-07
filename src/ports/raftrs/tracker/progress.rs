@@ -6,7 +6,10 @@
 // Copyright 2019 TiKV Project Authors. Licensed under Apache-2.0.
 
 use crate::ports::raftrs::{Inflights, ProgressState, INVALID_INDEX};
-use std::cmp;
+use crate::ports::raftrs::shims::cmp;
+use vstd::prelude::*;
+
+verus! {
 
 /// The progress of catching up from a restart.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,8 +64,21 @@ pub struct Progress {
 }
 
 impl Progress {
+    /// [port, A2] Well-formedness: the inflight window is well-formed and
+    /// the log positions leave room for the `+ 1` steps raft-rs takes on
+    /// them (raft-rs never checks; indices are far below 2^64 in practice,
+    /// so the bound surfaces as an input contract at the API).
+    pub open spec fn wf(&self) -> bool {
+        &&& self.ins.wf()
+        &&& self.matched < u64::MAX
+        &&& self.pending_snapshot < u64::MAX
+    }
+
     /// Creates a new progress with the given settings.
-    pub fn new(next_idx: u64, ins_size: usize) -> Self {
+    pub fn new(next_idx: u64, ins_size: usize) -> (out: Self)
+        requires ins_size <= usize::MAX / 2,
+        ensures out.wf(),
+    {
         Progress {
             matched: 0,
             next_idx,
@@ -77,14 +93,20 @@ impl Progress {
         }
     }
 
-    fn reset_state(&mut self, state: ProgressState) {
+    fn reset_state(&mut self, state: ProgressState)
+        requires old(self).wf(),
+        ensures self.wf(), self.matched == old(self).matched,
+    {
         self.paused = false;
         self.pending_snapshot = 0;
         self.state = state;
         self.ins.reset();
     }
 
-    pub(crate) fn reset(&mut self, next_idx: u64) {
+    pub(crate) fn reset(&mut self, next_idx: u64)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.matched = 0;
         self.next_idx = next_idx;
         self.state = ProgressState::default();
@@ -96,7 +118,10 @@ impl Progress {
     }
 
     /// Changes the progress to a probe.
-    pub fn become_probe(&mut self) {
+    pub fn become_probe(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         // If the original state is ProgressStateSnapshot, progress knows that
         // the pending snapshot has been sent to this peer successfully, then
         // probes from pendingSnapshot + 1.
@@ -112,21 +137,29 @@ impl Progress {
 
     /// Changes the progress to a Replicate.
     #[inline]
-    pub fn become_replicate(&mut self) {
+    pub fn become_replicate(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.reset_state(ProgressState::Replicate);
         self.next_idx = self.matched + 1;
     }
 
     /// Changes the progress to a snapshot.
     #[inline]
-    pub fn become_snapshot(&mut self, snapshot_idx: u64) {
+    pub fn become_snapshot(&mut self, snapshot_idx: u64)
+        requires old(self).wf(), snapshot_idx < u64::MAX,
+        ensures self.wf(),
+    {
         self.reset_state(ProgressState::Snapshot);
         self.pending_snapshot = snapshot_idx;
     }
 
     /// Sets the snapshot to failure.
     #[inline]
-    pub fn snapshot_failure(&mut self) {
+    pub fn snapshot_failure(&mut self)
+        ensures *self == (Progress { pending_snapshot: 0, ..*old(self) }),
+    {
         self.pending_snapshot = 0;
     }
 
@@ -138,7 +171,10 @@ impl Progress {
 
     /// Returns false if the given n index comes from an outdated message.
     /// Otherwise it updates the progress and returns true.
-    pub fn maybe_update(&mut self, n: u64) -> bool {
+    pub fn maybe_update(&mut self, n: u64) -> bool
+        requires old(self).wf(), n < u64::MAX,
+        ensures self.wf(),
+    {
         let need_update = self.matched < n;
         if need_update {
             self.matched = n;
@@ -153,7 +189,9 @@ impl Progress {
     }
 
     /// update committed_index.
-    pub fn update_committed(&mut self, committed_index: u64) {
+    pub fn update_committed(&mut self, committed_index: u64)
+        ensures *self == (Progress { committed_index: if committed_index > old(self).committed_index { committed_index } else { old(self).committed_index }, ..*old(self) }),
+    {
         if committed_index > self.committed_index {
             self.committed_index = committed_index
         }
@@ -161,14 +199,20 @@ impl Progress {
 
     /// Optimistically advance the index
     #[inline]
-    pub fn optimistic_update(&mut self, n: u64) {
+    pub fn optimistic_update(&mut self, n: u64)
+        requires n < u64::MAX,
+        ensures *self == (Progress { next_idx: (n + 1) as u64, ..*old(self) }),
+    {
         self.next_idx = n + 1;
     }
 
     /// Returns false if the given index comes from an out of order message.
     /// Otherwise it decreases the progress next index to min(rejected, last)
     /// and returns true.
-    pub fn maybe_decr_to(&mut self, rejected: u64, match_hint: u64, request_snapshot: u64) -> bool {
+    pub fn maybe_decr_to(&mut self, rejected: u64, match_hint: u64, request_snapshot: u64) -> bool
+        requires old(self).wf(), match_hint < u64::MAX,
+        ensures self.wf(),
+    {
         if self.state == ProgressState::Replicate {
             // the rejection must be stale if the progress has matched and "rejected"
             // is smaller than "match".
@@ -220,18 +264,25 @@ impl Progress {
 
     /// Resume progress
     #[inline]
-    pub fn resume(&mut self) {
+    pub fn resume(&mut self)
+        ensures *self == (Progress { paused: false, ..*old(self) }),
+    {
         self.paused = false;
     }
 
     /// Pause progress.
     #[inline]
-    pub fn pause(&mut self) {
+    pub fn pause(&mut self)
+        ensures *self == (Progress { paused: true, ..*old(self) }),
+    {
         self.paused = true;
     }
 
     /// Update inflight msgs and next_idx
-    pub fn update_state(&mut self, last: u64) {
+    pub fn update_state(&mut self, last: u64)
+        requires old(self).wf(), last < u64::MAX,
+        ensures self.wf(),
+    {
         match self.state {
             ProgressState::Replicate => {
                 self.optimistic_update(last);
@@ -245,6 +296,8 @@ impl Progress {
         }
     }
 }
+
+} // verus!
 
 #[cfg(test)]
 mod tests {

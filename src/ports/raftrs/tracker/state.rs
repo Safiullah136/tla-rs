@@ -21,18 +21,32 @@
 
 use std::fmt;
 use std::fmt::{Display, Formatter};
+use vstd::prelude::*;
+
+verus! {
 
 /// The state of the progress.
-#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum ProgressState {
     /// Whether it's probing.
-    #[default]
     Probe,
     /// Whether it's replicating.
     Replicate,
     /// Whether it's a snapshot.
     Snapshot,
 }
+
+// [port, A2] `#[derive(Default)]` + `#[default]` written out: a derived
+// Default is external to Verus and unusable from verified code.
+impl Default for ProgressState {
+    fn default() -> (out: ProgressState)
+        ensures out == ProgressState::Probe,
+    {
+        ProgressState::Probe
+    }
+}
+
+} // verus!
 
 impl Display for ProgressState {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {

@@ -163,6 +163,47 @@ added 183、逐字保留 **98%**；`verus --crate-type=dylib --compile src/lib.r
 
 A1 验收 = 全部模块在 `verus --compile` 下编译通过 + 本表覆盖全部 removed 行。**已达成（2026-09-07）。**
 
+## 4.3 A2 进度（模块进入 verus! 验证区）
+
+A2 = 逐模块进入 `verus!`，清 exec 义务（溢出/越界/unwrap/panic），零协议 ghost。
+关键机制决定（2026-09-07，均有探针依据）：
+
+- **Verus 接受 trait 泛型和 Deref 读**：`T: Storage` 泛型保留；`Raft<T>` 经 Deref
+  读 RaftCore 字段的 388 处原样保留；只有 DerefMut 写不可建模，去掉
+  `impl DerefMut`（T4-a）后由 rustc 精确报出 73 个写入点，改为 `self.r.x`
+  （T4-b，`scripts/port_deref_writes.py`）。探针原计划的整体单态化和 Deref 摊平
+  **不做**。
+- **panic 家族**：`shims::abort(msg) -> !`（external_body，无 requires）；
+  `fatal!/assert!/assert_eq!/debug_assert*/unreachable!/panic!` 在 mod.rs 文本作用域
+  影子定义为调用它。运行时语义不变（进程终止），证明"不可达"是 A3 的事。
+- **vstd 缺口用 shim 补规约**（`shims.rs` verus! 块）：`Vec::capacity`（assume_spec，
+  `len <= r`）、`HashMap::get_mut`（按 vstd `vec_index_mut` 的 `final()` 形式建模，
+  就地修改可精确推理）、`keys_of/set_to_vec`（external_body，键快照）、
+  `sort_u64_asc/sort_index_desc`（T6，external_body + 排序/多重集合同契约）、
+  `cmp::min/max`（带契约的 exec 函数）。
+- **Verus 子集实测不支持**（T3 改写点）：`iter().map/collect/enumerate`、
+  `mem::take`、`cmp::min/max`、`is_ok_and/is_some_and`、`Option::map(闭包)`、
+  `sort_*`、`to_vec/drain/retain`、`[a..]`/`[..b]` 切片（只有 `Range<usize>`）、
+  for 循环里的 `continue`、for 头的元组模式、返回类型里的 `'_`、`Box<dyn A+B>`、
+  `std::io::Error`、`String::len`、派生的 `Default`/`Clone`（external，须手写）、
+  含私有字段的结构体在 open spec 里不可访问字段。
+- **不变量风格**：type_invariant 走不通（vstd 的 Vec 变异方法未标 no_unwind），
+  用显式 `wf()` requires/ensures 传递（ghost_log_exp 同款）。
+
+| 模块 | 状态 | 义务处理要点 |
+|---|---|---|
+| eraftpb.rs | ✅ 验证区 | 手写 Default；take_*/mut_* external_body + ensures；compute_size external_body（原版同样不查溢出） |
+| tracker/state.rs | ✅ | 手写 Default |
+| tracker/inflights.rs | ✅ | 环形缓冲 `wf`（窗口在 buffer 内、cap ≤ usize::MAX/2）；`free_to` 循环不变量；`is_some_and`→match |
+| tracker/progress.rs | ✅ | `wf` = ins.wf ∧ matched/pending_snapshot < u64::MAX；`+1` 站点前置条件 n < u64::MAX（**原版潜在溢出**） |
+| quorum.rs / joint.rs / majority.rs | ✅ | T5 去 unsafe 栈数组（改 Vec，n≤7 多一次小分配，基准记账）；T6 排序 shim；闭包参数 `requires forall id. check.requires((id,))`；DerefMut 留块外 |
+| util.rs | ✅ | limit_size 的 take_while 闭包改循环（`entries.len() ≤ u32::MAX` 前置）；Union::iter 物化为 Vec；entry_approximate_size 饱和加 |
+| tracker.rs | ✅ | 字段放 pub（T9）；`iter_mut` 循环改键快照 + get_mut；`apply_conf`/`Configuration::new` 留块外（confchange 类型 / IntoIterator） |
+| config / errors / status / storage / log_unstable / raft_log / raft / raw_node | 待做 | |
+| read_only / confchange | 永久 external（gate） | |
+
+检查点 2026-09-07：全 crate 1489 项 0 错误 0 注记（A1 收口为 1256）。
+
 ## 5. diff-2 规则（Phase 2 起生效）
 
 - 插桩只加行：`git diff <A2 基线> -- src/ports/raftrs` 的每一个 `+` 行必须是

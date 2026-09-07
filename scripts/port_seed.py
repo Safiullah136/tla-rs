@@ -33,6 +33,10 @@ RULES = [
     (re.compile(r"(?<!shims::)\braft_proto::"), ANCHOR + "::shims::raft_proto::", "raft_proto -> shim"),
     (re.compile(r"(?<!shims::)\brand::"), ANCHOR + "::shims::rand::", "rand -> shim"),
     (re.compile(r"(?<!shims::)\bfail::"), ANCHOR + "::shims::fail::", "fail -> shim"),
+    # std::cmp::{min,max} have no vstd spec; shims::cmp supplies contracted
+    # replacements and re-exports Ordering, so `cmp::` bodies stay verbatim.
+    (re.compile(r"^(\s*)use std::cmp;"), r"\1use " + ANCHOR + "::shims::cmp;", "std::cmp -> shim"),
+    (re.compile(r"\bstd::cmp::(min|max)\("), ANCHOR + r"::shims::cmp::\1(", "std::cmp::min/max -> shim"),
     # `warn` cannot be imported by `use` (built-in attribute name clash); mod.rs
     # defines it textually, so drop it from slog import lists.
     (re.compile(r"(use .*shims::slog::\{[^}]*), warn\}"), r"\1}", "warn dropped from import"),

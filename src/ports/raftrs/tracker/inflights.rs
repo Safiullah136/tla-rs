@@ -20,6 +20,9 @@
 // limitations under the License.
 
 use std::cmp::Ordering;
+use vstd::prelude::*;
+
+verus! {
 
 /// A buffer of inflight messages.
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -40,8 +43,32 @@ pub struct Inflights {
 }
 
 impl Inflights {
+    /// [port, A2] Ring-buffer well-formedness, threaded through every
+    /// method as `requires`/`ensures` (a Verus type invariant would need
+    /// vstd's Vec mutators to be `no_unwind`, which they are not): the
+    /// occupied window `[start, start + count) mod cap` lies inside
+    /// `buffer`, and the capacities are small enough for the index
+    /// arithmetic not to overflow (raft-rs never checks this;
+    /// `max_inflight_msgs` is a small config knob, so the bound surfaces as
+    /// a precondition of `new`).
+    pub closed spec fn wf(&self) -> bool {
+        &&& self.cap <= usize::MAX / 2
+        &&& self.count <= self.cap
+        &&& self.buffer.len() <= self.cap
+        &&& (self.cap > 0 ==> self.start < self.cap)
+        &&& (self.cap == 0 ==> self.start == 0)
+        &&& (self.start + self.count <= self.cap ==> self.start + self.count <= self.buffer.len())
+        &&& (self.start + self.count > self.cap ==> self.buffer.len() == self.cap)
+        &&& (self.incoming_cap is Some ==> self.incoming_cap.unwrap() <= usize::MAX / 2)
+    }
+}
+
+impl Inflights {
     /// Creates a new buffer for inflight messages.
-    pub fn new(cap: usize) -> Inflights {
+    pub fn new(cap: usize) -> (out: Inflights)
+        requires cap <= usize::MAX / 2,
+        ensures out.wf(),
+    {
         Inflights {
             buffer: Vec::with_capacity(cap),
             start: 0,
@@ -53,7 +80,10 @@ impl Inflights {
 
     /// Adjust inflight buffer capacity. Set it to `0` will disable the progress.
     // Calling it between `self.full()` and `self.add()` can cause a panic.
-    pub fn set_cap(&mut self, incoming_cap: usize) {
+    pub fn set_cap(&mut self, incoming_cap: usize)
+        requires old(self).wf(), incoming_cap <= usize::MAX / 2,
+        ensures self.wf(),
+    {
         match self.cap.cmp(&incoming_cap) {
             Ordering::Equal => self.incoming_cap = None,
             Ordering::Less => {
@@ -64,7 +94,8 @@ impl Inflights {
                 } else {
                     debug_assert_eq!(self.cap, self.buffer.len());
                     let mut buffer = Vec::with_capacity(incoming_cap);
-                    buffer.extend_from_slice(&self.buffer[self.start..]);
+                    // [port, T3] `[start..]`: vstd specifies Range<usize> slicing only
+                    buffer.extend_from_slice(&self.buffer[self.start..self.buffer.len()]);
                     buffer.extend_from_slice(&self.buffer[0..self.count - (self.cap - self.start)]);
                     self.buffer = buffer;
                     self.start = 0;
@@ -89,12 +120,24 @@ impl Inflights {
 
     /// Returns true if the inflights is full.
     #[inline]
-    pub fn full(&self) -> bool {
-        self.count == self.cap || self.incoming_cap.is_some_and(|cap| self.count >= cap)
+    /// [port, A2] What `full` computes, as a spec (private fields cannot
+    /// appear in a public postcondition directly).
+    pub closed spec fn spec_full(&self) -> bool {
+        self.count == self.cap || (self.incoming_cap is Some && self.count >= self.incoming_cap.unwrap())
+    }
+
+    pub fn full(&self) -> (r: bool)
+        ensures r == self.spec_full(),
+    {
+        // [port, T3] `is_some_and(|cap| ...)` (closure combinator) written as a match
+        self.count == self.cap || match self.incoming_cap { Some(cap) => self.count >= cap, None => false }
     }
 
     /// Adds an inflight into inflights
-    pub fn add(&mut self, inflight: u64) {
+    pub fn add(&mut self, inflight: u64)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if self.full() {
             panic!("cannot add into a full inflights")
         }
@@ -120,7 +163,10 @@ impl Inflights {
     }
 
     /// Frees the inflights smaller or equal to the given `to` flight.
-    pub fn free_to(&mut self, to: u64) {
+    pub fn free_to(&mut self, to: u64)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if self.count == 0 || to < self.buffer[self.start] {
             // out of the left side of the window
             return;
@@ -128,7 +174,18 @@ impl Inflights {
 
         let mut i = 0usize;
         let mut idx = self.start;
-        while i < self.count {
+        while i < self.count
+            invariant
+                i <= self.count,
+                self.count <= self.cap,
+                self.cap <= usize::MAX / 2,
+                self.start < self.cap,
+                idx == if self.start + i < self.cap { self.start + i } else { self.start + i - self.cap },
+                self.start + self.count <= self.cap ==> self.start + self.count <= self.buffer.len(),
+                self.start + self.count > self.cap ==> self.buffer.len() == self.cap,
+                self.buffer.len() <= self.cap,
+            decreases self.count - i,
+        {
             if to < self.buffer[idx] {
                 // found the first large inflight
                 break;
@@ -158,7 +215,10 @@ impl Inflights {
 
     /// Frees the first buffer entry.
     #[inline]
-    pub fn free_first_one(&mut self) {
+    pub fn free_first_one(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if self.count > 0 {
             let start = self.buffer[self.start];
             self.free_to(start);
@@ -167,7 +227,10 @@ impl Inflights {
 
     /// Frees all inflights.
     #[inline]
-    pub fn reset(&mut self) {
+    pub fn reset(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.count = 0;
         self.start = 0;
         self.buffer = vec![];
@@ -197,7 +260,10 @@ impl Inflights {
 
     /// Free unused memory
     #[inline]
-    pub fn maybe_free_buffer(&mut self) {
+    pub fn maybe_free_buffer(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if self.count == 0 {
             self.start = 0;
             self.buffer = vec![];
@@ -205,6 +271,8 @@ impl Inflights {
         }
     }
 }
+
+} // verus!
 
 #[cfg(test)]
 mod tests {

@@ -14,6 +14,133 @@
 //! - `fail`: `fail_point!` expands to nothing.
 //! - `raft_proto`: re-exports `eraftpb` and its helpers.
 
+/// The panic escape hatch for code inside `verus!` (A2). raft-rs's panics
+/// (`fatal!`, `assert!`, `unreachable!`, ...) keep their runtime meaning --
+/// the process aborts -- but Verus does not support `panic!`, so every one
+/// of them routes through this trusted, never-returning function. It has
+/// no `requires`: reaching it is not a proof failure, it is the original
+/// crash. Proving these paths unreachable is A3 work (protocol invariants).
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+pub fn abort(msg: &str) -> ! {
+    // `std::` explicitly: mod.rs shadows `panic!` for the whole port.
+    std::panic!("raft-rs fatal: {}", msg)
+}
+
+use vstd::prelude::*;
+
+// ---------------------------------------------------------------------
+// Verified-region shims (A2). raft-rs calls a few std items that vstd does
+// not model. Where the result is irrelevant to correctness the spec is
+// assumed with no postcondition (`capacity`: an allocation hint that only
+// steers reserve/free branches); where it matters, a small exec function
+// with the obvious contract replaces the std generic (`cmp::min/max`,
+// which vstd has no spec for). Import lines are re-anchored by
+// scripts/port_seed.py; bodies stay verbatim.
+// ---------------------------------------------------------------------
+verus! {
+
+/// `Vec::capacity` has no vstd spec; raft-rs reads it only as "is the
+/// buffer allocated" (Inflights' lazy allocation). Unspecified result.
+pub assume_specification<T, A: core::alloc::Allocator>[Vec::<T, A>::capacity](v: &Vec<T, A>) -> (r: usize)
+    ensures v.len() <= r;
+
+/// `HashMap::get_mut`, which vstd does not specify. Modelled the way vstd
+/// models `Vec`'s `index_mut`: the returned reference starts at the stored
+/// value and the map ends up holding whatever the caller left in it.
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub assume_specification<
+    'a,
+    Key: core::borrow::Borrow<Q> + core::hash::Hash + Eq,
+    Value,
+    S: core::hash::BuildHasher,
+    A: core::alloc::Allocator,
+    Q: core::hash::Hash + Eq + ?Sized,
+>[ std::collections::HashMap::<Key, Value, S, A>::get_mut::<Q> ](
+    m: &'a mut std::collections::HashMap<Key, Value, S, A>, k: &Q,
+) -> (result: Option<&'a mut Value>)
+    ensures
+        vstd::std_specs::hash::obeys_key_model::<Key>() && vstd::std_specs::hash::builds_valid_hashers::<S>() ==> match result {
+            Some(v) => vstd::std_specs::hash::maps_borrowed_key_to_value(old(m)@, k, *v)
+                && vstd::std_specs::hash::contains_borrowed_key(old(m)@, k)
+                && final(m)@ == old(m)@.insert(key_of::<Key, Q>(k), *final(v)),
+            None => !vstd::std_specs::hash::contains_borrowed_key(old(m)@, k) && final(m)@ == old(m)@,
+        },
+;
+
+/// The key a borrowed `&Q` denotes; pinned to identity when `Key == Q`
+/// (the only case the port uses: `u64` keys).
+pub uninterp spec fn key_of<Key, Q: ?Sized>(k: &Q) -> Key;
+
+pub broadcast proof fn axiom_key_of<Q>(k: &Q)
+    ensures #[trigger] key_of::<Q, Q>(k) == *k,
+{
+    admit();
+}
+
+/// Snapshot of a map's keys (for `iter_mut` loops rewritten as key snapshot
+/// + `get_mut`, T3) and of a set's elements (`iter().cloned().collect()`).
+/// Trusted three-line loops; A3 may replace the bodies with proofs.
+#[verifier::external_body]
+pub fn keys_of<V>(m: &std::collections::HashMap<u64, V>) -> (out: Vec<u64>)
+    ensures out@.to_set() == m@.dom(), out@.no_duplicates(), out.len() == m@.dom().len(),
+{
+    let mut out = Vec::with_capacity(m.len());
+    for k in m.keys() { out.push(*k); }
+    out
+}
+
+#[verifier::external_body]
+pub fn set_to_vec(s: &std::collections::HashSet<u64>) -> (out: Vec<u64>)
+    ensures out@.to_set() == s@, out@.no_duplicates(), out.len() == s@.len(),
+{
+    let mut out = Vec::with_capacity(s.len());
+    for k in s.iter() { out.push(*k); }
+    out
+}
+
+/// T6: the sorts raft-rs does through `sort_unstable[_by]`. Trusted
+/// bodies (std's sort); the contracts state what the callers rely on.
+/// Route A of the probe (a verified insertion sort) is A3 work if the
+/// quorum proof needs the multiset fact discharged rather than assumed.
+#[verifier::external_body]
+pub fn sort_u64_asc(v: &mut Vec<u64>)
+    ensures
+        v@.to_multiset() == old(v)@.to_multiset(),
+        forall|i: int, j: int| #![trigger v@[i], v@[j]] 0 <= i < j < v@.len() ==> v@[i] <= v@[j],
+{
+    v.sort_unstable();
+}
+
+#[verifier::external_body]
+pub fn sort_index_desc(v: &mut Vec<crate::ports::raftrs::quorum::Index>)
+    ensures
+        v@.len() == old(v)@.len(),
+        v@.map_values(|x: crate::ports::raftrs::quorum::Index| x.index).to_multiset()
+            == old(v)@.map_values(|x: crate::ports::raftrs::quorum::Index| x.index).to_multiset(),
+        forall|i: int, j: int| #![trigger v@[i], v@[j]] 0 <= i < j < v@.len() ==> v@[i].index >= v@[j].index,
+{
+    v.sort_by(|a, b| b.index.cmp(&a.index));
+}
+
+pub mod cmp {
+    use vstd::prelude::*;
+    pub use core::cmp::Ordering;
+
+    pub fn min(a: u64, b: u64) -> (r: u64)
+        ensures r == if a < b { a } else { b },
+    {
+        if a < b { a } else { b }
+    }
+
+    pub fn max(a: u64, b: u64) -> (r: u64)
+        ensures r == if a > b { a } else { b },
+    {
+        if a > b { a } else { b }
+    }
+}
+
+} // verus!
+
 pub mod slog {
     /// Unit logger: keeps `logger: Logger` fields and `&Logger` parameters.
     #[derive(Clone, Debug, Default)]
@@ -41,6 +168,7 @@ pub mod slog {
 pub mod rand {
     use std::ops::Range;
     use std::sync::atomic::{AtomicU64, Ordering};
+
 
     static STATE: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
 

@@ -9,7 +9,10 @@ use super::{AckedIndexer, VoteResult};
 use crate::ports::raftrs::util::Union;
 use crate::ports::raftrs::HashSet;
 use crate::ports::raftrs::MajorityConfig;
-use std::cmp;
+use crate::ports::raftrs::shims::cmp;
+use vstd::prelude::*;
+
+verus! {
 
 /// A configuration of two groups of (possibly overlapping) majority configurations.
 /// Decisions require the support of both majorities.
@@ -58,7 +61,9 @@ impl Configuration {
     /// Takes a mapping of voters to yes/no (true/false) votes and returns a result
     /// indicating whether the vote is pending, lost, or won. A joint quorum requires
     /// both majority quorums to vote in favor.
-    pub fn vote_result(&self, check: impl Fn(u64) -> Option<bool>) -> VoteResult {
+    pub fn vote_result(&self, check: impl Fn(u64) -> Option<bool>) -> VoteResult
+        requires forall|id: u64| #[trigger] check.requires((id,)),
+    {
         let i = self.incoming.vote_result(&check);
         let o = self.outgoing.vote_result(check);
         match (i, o) {
@@ -85,7 +90,7 @@ impl Configuration {
 
     /// Returns an iterator over two hash set without cloning.
     pub fn ids(&self) -> Union<'_> {
-        Union::new(&self.incoming, &self.outgoing)
+        Union::new(&*self.incoming, &*self.outgoing) // [port, T3] explicit deref (no deref coercion in Verus)
     }
 
     /// Check if an id is a voter.
@@ -101,3 +106,5 @@ impl Configuration {
         MajorityConfig::new(self.ids().iter().collect()).describe(l)
     }
 }
+
+} // verus!

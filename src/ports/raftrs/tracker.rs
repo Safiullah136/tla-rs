@@ -32,6 +32,10 @@ use crate::ports::raftrs::eraftpb::ConfState;
 use crate::ports::raftrs::quorum::{AckedIndexer, Index, VoteResult};
 use crate::ports::raftrs::{DefaultHashBuilder, HashMap, HashSet, JointConfig};
 use std::fmt::Debug;
+use crate::ports::raftrs::shims::{keys_of, set_to_vec};
+use vstd::prelude::*;
+
+verus! {
 
 /// Config reflects the configuration tracked in a ProgressTracker.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -96,6 +100,8 @@ impl Configuration {
     pub fn auto_leave(&self) -> &bool { &self.auto_leave }
 }
 
+} // verus!
+
 // Display and crate::ports::raftrs::itertools used only for test
 #[cfg(test)]
 impl std::fmt::Display for Configuration {
@@ -140,6 +146,8 @@ impl std::fmt::Display for Configuration {
     }
 }
 
+// [port, A2] `Configuration::new` takes `impl IntoIterator` (outside the Verus
+// subset) and has no non-test caller; it stays outside the verified region.
 impl Configuration {
     /// Create a new configuration with the given configuration.
     pub fn new(
@@ -154,11 +162,17 @@ impl Configuration {
         }
     }
 
+}
+
+verus! {
+
+impl Configuration {
     fn with_capacity(voters: usize, learners: usize) -> Self {
         Self {
             voters: JointConfig::with_capacity(voters),
-            learners: HashSet::with_capacity_and_hasher(learners, DefaultHashBuilder::default()),
-            learners_next: HashSet::default(),
+            // [port, T7] `with_capacity_and_hasher(.., DefaultHashBuilder::default())` / `HashSet::default()`: std hasher
+            learners: HashSet::with_capacity(learners),
+            learners_next: HashSet::new(),
             auto_leave: false,
         }
     }
@@ -169,8 +183,8 @@ impl Configuration {
         let mut state = ConfState::default();
         state.set_voters(self.voters.incoming.raw_slice());
         state.set_voters_outgoing(self.voters.outgoing.raw_slice());
-        state.set_learners(self.learners.iter().cloned().collect());
-        state.set_learners_next(self.learners_next.iter().cloned().collect());
+        state.set_learners(set_to_vec(&self.learners)); // [port, T3] `iter().cloned().collect()`
+        state.set_learners_next(set_to_vec(&self.learners_next));
         state.auto_leave = self.auto_leave;
         state
     }
@@ -187,26 +201,42 @@ pub type ProgressMap = HashMap<u64, Progress>;
 
 impl AckedIndexer for ProgressMap {
     fn acked_index(&self, voter_id: u64) -> Option<Index> {
-        self.get(&voter_id).map(|p| Index {
-            index: p.matched,
-            group_id: p.commit_group_id,
-        })
+        // [port, T3] `Option::map(closure)` as a match
+        match self.get(&voter_id) {
+            Some(p) => Some(Index {
+                index: p.matched,
+                group_id: p.commit_group_id,
+            }),
+            None => None,
+        }
     }
 }
 
 /// `ProgressTracker` contains several `Progress`es,
 /// which could be `Leader`, `Follower` and `Learner`.
+// [port, T9] Fields made `pub`: Verus treats a struct with any private field
+// as opaque to open specifications, and the specifications in raft.rs need
+// to talk about the progress map. Widening visibility breaks no caller.
 #[derive(Clone)]
 pub struct ProgressTracker {
-    progress: ProgressMap,
+    pub progress: ProgressMap,
 
     /// The current configuration state of the cluster.
-    conf: Configuration,
+    pub conf: Configuration,
     #[doc(hidden)]
-    votes: HashMap<u64, bool>,
-    max_inflight: usize,
+    pub votes: HashMap<u64, bool>,
+    pub max_inflight: usize,
 
-    group_commit: bool,
+    pub group_commit: bool,
+}
+
+impl ProgressTracker {
+    /// [port, A2] Every tracked progress is well-formed and the inflight
+    /// window size fits `Inflights::new`'s bound.
+    pub open spec fn wf(&self) -> bool {
+        &&& self.max_inflight <= usize::MAX / 2
+        &&& forall|id: u64| #[trigger] self.progress@.contains_key(id) ==> self.progress@[id].wf()
+    }
 }
 
 // getset getters, written out (audit §4, T9).
@@ -219,19 +249,23 @@ impl ProgressTracker {
 
 impl ProgressTracker {
     /// Creates a new ProgressTracker.
-    pub fn new(max_inflight: usize) -> Self {
+    pub fn new(max_inflight: usize) -> (out: Self)
+        requires max_inflight <= usize::MAX / 2,
+        ensures out.wf(),
+    {
         Self::with_capacity(0, 0, max_inflight)
     }
 
     /// Create a progress set with the specified sizes already reserved.
-    pub fn with_capacity(voters: usize, learners: usize, max_inflight: usize) -> Self {
+    pub fn with_capacity(voters: usize, learners: usize, max_inflight: usize) -> (out: Self)
+        requires voters + learners <= usize::MAX, max_inflight <= usize::MAX / 2,
+        ensures out.wf(),
+    {
         ProgressTracker {
-            progress: HashMap::with_capacity_and_hasher(
-                voters + learners,
-                DefaultHashBuilder::default(),
-            ),
+            // [port, T7] `with_capacity_and_hasher(.., DefaultHashBuilder::default())`: std hasher
+            progress: HashMap::with_capacity(voters + learners),
             conf: Configuration::with_capacity(voters, learners),
-            votes: HashMap::with_capacity_and_hasher(voters, DefaultHashBuilder::default()),
+            votes: HashMap::with_capacity(voters),
             max_inflight,
             group_commit: false,
         }
@@ -276,10 +310,20 @@ impl ProgressTracker {
     /// **Note:** Do not use this for majority/quorum calculation. The Raft node may be
     /// transitioning to a new configuration and have two quorums. Use `has_quorum` instead.
     #[inline]
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&u64, &Progress)> {
+    // [port, T3] concrete iterator type instead of `impl ExactSizeIterator`
+    // (named lifetime: the verus! parser rejects `'_` here)
+    pub fn iter<'a>(&'a self) -> std::collections::hash_map::Iter<'a, u64, Progress> {
         self.progress.iter()
     }
 
+}
+
+} // verus!
+
+// [port, A2] `iter_mut` (an iterator of `&mut Progress`) cannot be modelled;
+// the verified callers in raft.rs iterate a key snapshot + `get_mut` instead
+// (T3). Kept outside the verified region for API compatibility.
+impl ProgressTracker {
     /// Returns a mutable iterator across all the nodes and their progress.
     ///
     /// **Note:** Do not use this for majority/quorum calculation. The Raft node may be
@@ -288,6 +332,11 @@ impl ProgressTracker {
     pub fn iter_mut(&mut self) -> impl ExactSizeIterator<Item = (&u64, &mut Progress)> {
         self.progress.iter_mut()
     }
+}
+
+verus! {
+
+impl ProgressTracker {
 
     /// Returns the maximal committed index for the cluster. The bool flag indicates whether
     /// the index is computed by group commit algorithm successfully.
@@ -318,15 +367,21 @@ impl ProgressTracker {
         // contains members no longer part of the configuration. This doesn't really
         // matter in the way the numbers are used (they're informational), but might
         // as well get it right.
-        let (mut granted, mut rejected) = (0, 0);
-        for (id, vote) in &self.votes {
-            if !self.conf.voters.contains(*id) {
-                continue;
-            }
-            if *vote {
-                granted += 1;
-            } else {
-                rejected += 1;
+        let (mut granted, mut rejected) = (0usize, 0usize); // [port, T9] literal types (loop invariant)
+        // [port, T3] `for .. in &self.votes` as `.iter()` (the &HashMap IntoIterator has no vstd spec)
+        for kv in it: self.votes.iter()
+            invariant
+                granted + rejected <= it.index(),
+                it.seq().len() == self.votes.len(),
+        {
+            let (id, vote) = kv; // (tuple patterns are not accepted in Verus for-loop heads)
+            // [port, T3] `continue` (unsupported in Verus for-loops) as an if-guard
+            if self.conf.voters.contains(*id) {
+                if *vote {
+                    granted += 1;
+                } else {
+                    rejected += 1;
+                }
             }
         }
         let result = self.vote_result(&self.votes);
@@ -339,25 +394,53 @@ impl ProgressTracker {
     /// Eventually, the election will result in this returning either `Elected`
     /// or `Ineligible`, meaning the election can be concluded.
     pub fn vote_result(&self, votes: &HashMap<u64, bool>) -> VoteResult {
-        self.conf.voters.vote_result(|id| votes.get(&id).cloned())
+        self.conf.voters.vote_result(|id: u64| votes.get(&id).cloned())
     }
 
     /// Determines if the current quorum is active according to the this raft node.
     /// Doing this will set the `recent_active` of each peer to false.
     ///
     /// This should only be called by the leader.
-    pub fn quorum_recently_active(&mut self, perspective_of: u64) -> bool {
-        let mut active =
-            HashSet::with_capacity_and_hasher(self.progress.len(), DefaultHashBuilder::default());
-        for (id, pr) in &mut self.progress {
-            if *id == perspective_of {
+    pub fn quorum_recently_active(&mut self, perspective_of: u64) -> bool
+        requires old(self).wf(),
+        ensures self.wf(), self.progress@.dom() == old(self).progress@.dom(),
+    {
+        broadcast use crate::ports::raftrs::shims::axiom_key_of;
+        // [port, T7] `with_capacity_and_hasher(.., DefaultHashBuilder::default())`: std hasher
+        let mut active = HashSet::with_capacity(self.progress.len());
+        // [port, T3] `for (id, pr) in &mut self.progress` (a `&mut` iterator) as a
+        // key snapshot walked by index, each entry reached through `get_mut`.
+        let ids = keys_of(&self.progress);
+        let mut k: usize = 0;
+        while k < ids.len()
+            invariant
+                k <= ids.len(),
+                ids@.to_set() == self.progress@.dom(),
+                self.wf(),
+                self.conf == old(self).conf,
+                self.group_commit == old(self).group_commit,
+            decreases ids.len() - k,
+        {
+            let id = ids[k];
+            k += 1;
+            proof { assert(ids@.to_set().contains(id)); }
+            let ghost before = self.progress@;
+            let pr = self.progress.get_mut(&id).unwrap();
+            if id == perspective_of {
                 pr.recent_active = true;
-                active.insert(*id);
+                active.insert(id);
             } else if pr.recent_active {
                 // It doesn't matter whether it's learner. As we calculate quorum
                 // by actual ids instead of count.
-                active.insert(*id);
+                active.insert(id);
                 pr.recent_active = false;
+            }
+            proof {
+                // only `recent_active` changed on an existing key: same domain, still wf
+                crate::ports::raftrs::shims::axiom_key_of::<u64>(&id);
+                assert(self.progress@ == before.insert(id, self.progress@[id]));
+                assert(self.progress@.dom() =~= before.dom());
+                assert(self.progress@[id].wf());
             }
         }
         self.has_quorum(&active)
@@ -370,7 +453,8 @@ impl ProgressTracker {
     pub fn has_quorum(&self, potential_quorum: &HashSet<u64>) -> bool {
         self.conf
             .voters
-            .vote_result(|id| potential_quorum.get(&id).map(|_| true))
+            // [port, T3] `.get(&id).map(|_| true)` (Option::map closure) as a conditional
+            .vote_result(|id: u64| if potential_quorum.contains(&id) { Some(true) } else { None })
             == VoteResult::Won
     }
 
@@ -379,6 +463,13 @@ impl ProgressTracker {
         &self.progress
     }
 
+}
+
+} // verus!
+
+// [port, A2] `apply_conf` consumes `MapChange` from the gated (external)
+// membership-change module; it stays outside the verified region.
+impl ProgressTracker {
     /// Applies configuration and updates progress map to match the configuration.
     pub fn apply_conf(&mut self, conf: Configuration, changes: MapChange, next_idx: u64) {
         self.conf = conf;

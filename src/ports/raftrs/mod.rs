@@ -30,15 +30,47 @@
 #![allow(unexpected_cfgs)]
 #![allow(unused_macros)]
 
-/// raft-rs `lib.rs`: `fatal!` logged at crit level and panicked. Without a
-/// logger the message is still the panic payload (T1).
+/// raft-rs `lib.rs`: `fatal!` logged at crit level and panicked. Under
+/// Verus a panic is not supported, so it routes through the trusted
+/// `shims::abort` (A2); the format string survives as the abort message,
+/// the arguments are dropped (T1).
 macro_rules! fatal {
-    ($logger:expr, $msg:expr) => {{
-        panic!("{}", $msg)
+    ($logger:expr, $msg:expr $(, $($arg:tt)*)?) => {{
+        crate::ports::raftrs::shims::abort($msg)
     }};
-    ($logger:expr, $fmt:expr, $($arg:tt)+) => {{
-        panic!($fmt, $($arg)+)
-    }};
+}
+
+// The panic family, shadowed textually for every module below (A2): same
+// runtime behaviour (abort), but expressed in Verus-supported terms. The
+// condition is still evaluated; the message is kept only for `assert!`.
+macro_rules! assert {
+    ($c:expr $(,)?) => { if !($c) { crate::ports::raftrs::shims::abort("assertion failed") } };
+    ($c:expr, $msg:expr $(, $($arg:tt)*)?) => { if !($c) { crate::ports::raftrs::shims::abort($msg) } };
+}
+macro_rules! assert_eq {
+    ($a:expr, $b:expr $(, $($arg:tt)*)?) => { if !($a == $b) { crate::ports::raftrs::shims::abort("assertion failed: left == right") } };
+}
+macro_rules! assert_ne {
+    ($a:expr, $b:expr $(, $($arg:tt)*)?) => { if !($a != $b) { crate::ports::raftrs::shims::abort("assertion failed: left != right") } };
+}
+macro_rules! debug_assert {
+    ($($t:tt)*) => { assert!($($t)*) };
+}
+macro_rules! debug_assert_eq {
+    ($($t:tt)*) => { assert_eq!($($t)*) };
+}
+macro_rules! debug_assert_ne {
+    ($($t:tt)*) => { assert_ne!($($t)*) };
+}
+macro_rules! unreachable {
+    ($($t:tt)*) => { crate::ports::raftrs::shims::abort("internal error: entered unreachable code") };
+}
+macro_rules! unimplemented {
+    ($($t:tt)*) => { crate::ports::raftrs::shims::abort("not implemented") };
+}
+macro_rules! panic {
+    ($msg:expr $(, $($arg:tt)*)?) => { crate::ports::raftrs::shims::abort($msg) };
+    () => { crate::ports::raftrs::shims::abort("explicit panic") };
 }
 
 /// slog's `warn!` as a no-op (T1). Textually scoped so every module below

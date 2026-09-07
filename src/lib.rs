@@ -1,5 +1,8 @@
 #![allow(unused_imports)]
 #![allow(unused_attributes)]
+// The raft-rs port (src/ports/raftrs/shims.rs) states a vstd-style spec for
+// `Vec::capacity`, whose signature names the allocator type parameter.
+#![feature(allocator_api)]
 // Phase 54.10: the `L*` / `C*` identifiers deliberately mirror the IronFleet
 // Dafny names (LAcceptorProcess1a, CMessage, LReplicaConstants). That
 // correspondence is what makes this port auditable against the original, so

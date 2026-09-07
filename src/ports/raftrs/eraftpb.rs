@@ -17,10 +17,24 @@
 //! (audit §3.2); it uses a fixed little-endian layout, not protobuf.
 
 use std::borrow::Cow;
+use vstd::prelude::*;
 
 // ---------------------------------------------------------------------
-// Wire-size helpers (protobuf3 encoding rules).
+// Static proto defaults (read only from external_body getter bodies) and
+// wire-size helpers (protobuf3 encoding rules). Plain Rust: called only
+// from the trusted `compute_size` bodies.
 // ---------------------------------------------------------------------
+
+static CONF_STATE_DEFAULT: ConfState = ConfState {
+    voters: Vec::new(),
+    learners: Vec::new(),
+    voters_outgoing: Vec::new(),
+    learners_next: Vec::new(),
+    auto_leave: false,
+};
+static SNAPSHOT_METADATA_DEFAULT: SnapshotMetadata =
+    SnapshotMetadata { conf_state: None, index: 0, term: 0 };
+static SNAPSHOT_DEFAULT: Snapshot = Snapshot { data: Vec::new(), metadata: None };
 
 #[inline]
 fn varint_size(v: u64) -> u32 {
@@ -65,8 +79,10 @@ fn packed_u64s(v: &[u64]) -> u32 {
 }
 
 // ---------------------------------------------------------------------
-// Enums
+// Enums (verified region: these are the types every verified module sees)
 // ---------------------------------------------------------------------
+verus! {
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EntryType {
@@ -128,7 +144,7 @@ impl Default for ConfChangeType {
 // Messages
 // ---------------------------------------------------------------------
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub entry_type: EntryType,
     pub term: u64,
@@ -136,6 +152,22 @@ pub struct Entry {
     pub data: Vec<u8>,
     pub context: Vec<u8>,
     pub sync_log: bool,
+}
+
+/// proto3 default (hand-written: derived `Default` is external to Verus).
+impl Default for Entry {
+    fn default() -> (out: Entry)
+        ensures ({
+            &&& out.entry_type == EntryType::EntryNormal
+            &&& out.term == 0
+            &&& out.index == 0
+            &&& out.data@ == Seq::<u8>::empty()
+            &&& out.context@ == Seq::<u8>::empty()
+            &&& out.sync_log == false
+        })
+    {
+        Entry { entry_type: EntryType::EntryNormal, term: 0, index: 0, data: Vec::new(), context: Vec::new(), sync_log: false }
+    }
 }
 
 impl Entry {
@@ -148,13 +180,20 @@ impl Entry {
     pub fn set_index(&mut self, v: u64) { self.index = v; }
     pub fn get_data(&self) -> &[u8] { &self.data }
     pub fn set_data(&mut self, v: Vec<u8>) { self.data = v; }
-    pub fn take_data(&mut self) -> Vec<u8> { std::mem::take(&mut self.data) }
+    #[verifier::external_body] // core::mem::take is outside the Verus subset
+    pub fn take_data(&mut self) -> (out: Vec<u8>)
+        ensures out == old(self).data, self.data@ == Seq::<u8>::empty(), *self == (Entry { data: self.data, ..*old(self) }),
+    { std::mem::take(&mut self.data) }
     pub fn get_context(&self) -> &[u8] { &self.context }
     pub fn set_context(&mut self, v: Vec<u8>) { self.context = v; }
-    pub fn take_context(&mut self) -> Vec<u8> { std::mem::take(&mut self.context) }
+    #[verifier::external_body] // core::mem::take is outside the Verus subset
+    pub fn take_context(&mut self) -> (out: Vec<u8>)
+        ensures out == old(self).context, self.context@ == Seq::<u8>::empty(), *self == (Entry { context: self.context, ..*old(self) }),
+    { std::mem::take(&mut self.context) }
     pub fn get_sync_log(&self) -> bool { self.sync_log }
     pub fn set_sync_log(&mut self, v: bool) { self.sync_log = v; }
     /// Exact protobuf3 wire size.
+    #[verifier::external_body] // trusted arithmetic, see module doc
     pub fn compute_size(&self) -> u32 {
         u64_field(self.entry_type as u64)
             + u64_field(self.term)
@@ -165,7 +204,7 @@ impl Entry {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConfState {
     pub voters: Vec<u64>,
     pub learners: Vec<u64>,
@@ -174,25 +213,53 @@ pub struct ConfState {
     pub auto_leave: bool,
 }
 
+/// proto3 default (hand-written: derived `Default` is external to Verus).
+impl Default for ConfState {
+    fn default() -> (out: ConfState)
+        ensures ({
+            &&& out.voters@ == Seq::<u64>::empty()
+            &&& out.learners@ == Seq::<u64>::empty()
+            &&& out.voters_outgoing@ == Seq::<u64>::empty()
+            &&& out.learners_next@ == Seq::<u64>::empty()
+            &&& out.auto_leave == false
+        })
+    {
+        ConfState { voters: Vec::new(), learners: Vec::new(), voters_outgoing: Vec::new(), learners_next: Vec::new(), auto_leave: false }
+    }
+}
+
 impl ConfState {
     pub fn get_voters(&self) -> &[u64] { &self.voters }
     pub fn set_voters(&mut self, v: Vec<u64>) { self.voters = v; }
     pub fn mut_voters(&mut self) -> &mut Vec<u64> { &mut self.voters }
-    pub fn take_voters(&mut self) -> Vec<u64> { std::mem::take(&mut self.voters) }
+    #[verifier::external_body] // core::mem::take is outside the Verus subset
+    pub fn take_voters(&mut self) -> (out: Vec<u64>)
+        ensures out == old(self).voters, self.voters@ == Seq::<u64>::empty(), *self == (ConfState { voters: self.voters, ..*old(self) }),
+    { std::mem::take(&mut self.voters) }
     pub fn get_learners(&self) -> &[u64] { &self.learners }
     pub fn set_learners(&mut self, v: Vec<u64>) { self.learners = v; }
     pub fn mut_learners(&mut self) -> &mut Vec<u64> { &mut self.learners }
-    pub fn take_learners(&mut self) -> Vec<u64> { std::mem::take(&mut self.learners) }
+    #[verifier::external_body] // core::mem::take is outside the Verus subset
+    pub fn take_learners(&mut self) -> (out: Vec<u64>)
+        ensures out == old(self).learners, self.learners@ == Seq::<u64>::empty(), *self == (ConfState { learners: self.learners, ..*old(self) }),
+    { std::mem::take(&mut self.learners) }
     pub fn get_voters_outgoing(&self) -> &[u64] { &self.voters_outgoing }
     pub fn set_voters_outgoing(&mut self, v: Vec<u64>) { self.voters_outgoing = v; }
     pub fn mut_voters_outgoing(&mut self) -> &mut Vec<u64> { &mut self.voters_outgoing }
-    pub fn take_voters_outgoing(&mut self) -> Vec<u64> { std::mem::take(&mut self.voters_outgoing) }
+    #[verifier::external_body] // core::mem::take is outside the Verus subset
+    pub fn take_voters_outgoing(&mut self) -> (out: Vec<u64>)
+        ensures out == old(self).voters_outgoing, self.voters_outgoing@ == Seq::<u64>::empty(), *self == (ConfState { voters_outgoing: self.voters_outgoing, ..*old(self) }),
+    { std::mem::take(&mut self.voters_outgoing) }
     pub fn get_learners_next(&self) -> &[u64] { &self.learners_next }
     pub fn set_learners_next(&mut self, v: Vec<u64>) { self.learners_next = v; }
     pub fn mut_learners_next(&mut self) -> &mut Vec<u64> { &mut self.learners_next }
-    pub fn take_learners_next(&mut self) -> Vec<u64> { std::mem::take(&mut self.learners_next) }
+    #[verifier::external_body] // core::mem::take is outside the Verus subset
+    pub fn take_learners_next(&mut self) -> (out: Vec<u64>)
+        ensures out == old(self).learners_next, self.learners_next@ == Seq::<u64>::empty(), *self == (ConfState { learners_next: self.learners_next, ..*old(self) }),
+    { std::mem::take(&mut self.learners_next) }
     pub fn get_auto_leave(&self) -> bool { self.auto_leave }
     pub fn set_auto_leave(&mut self, v: bool) { self.auto_leave = v; }
+    #[verifier::external_body] // trusted arithmetic, see module doc
     pub fn compute_size(&self) -> u32 {
         packed_u64s(&self.voters)
             + packed_u64s(&self.learners)
@@ -202,7 +269,10 @@ impl ConfState {
     }
 }
 
+} // verus!
+
 /// raft-proto `util`: build a ConfState from (voters, learners).
+/// (outside verus!: generic IntoIterator extension is not in the subset)
 impl<Iter1, Iter2> From<(Iter1, Iter2)> for ConfState
 where
     Iter1: IntoIterator<Item = u64>,
@@ -216,35 +286,61 @@ where
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+verus! {
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SnapshotMetadata {
     pub conf_state: Option<ConfState>,
     pub index: u64,
     pub term: u64,
 }
 
-static CONF_STATE_DEFAULT: ConfState = ConfState {
-    voters: Vec::new(),
-    learners: Vec::new(),
-    voters_outgoing: Vec::new(),
-    learners_next: Vec::new(),
-    auto_leave: false,
-};
+/// proto3 default (hand-written: derived `Default` is external to Verus).
+impl Default for SnapshotMetadata {
+    fn default() -> (out: SnapshotMetadata)
+        ensures ({
+            &&& out.conf_state == None
+            &&& out.index == 0
+            &&& out.term == 0
+        })
+    {
+        SnapshotMetadata { conf_state: None, index: 0, term: 0 }
+    }
+}
 
 impl SnapshotMetadata {
-    pub fn get_conf_state(&self) -> &ConfState {
+    /// Generated-code semantics: an absent field reads as the proto default
+    /// (a Vec value cannot be written in spec, so the default is stated
+    /// through views).
+    #[verifier::external_body]
+    pub fn get_conf_state(&self) -> (out: &ConfState)
+        ensures
+            self.conf_state.is_some() ==> *out == self.conf_state.unwrap(),
+            self.conf_state.is_none() ==> {
+                &&& out.voters@ == Seq::<u64>::empty()
+                &&& out.learners@ == Seq::<u64>::empty()
+                &&& out.voters_outgoing@ == Seq::<u64>::empty()
+                &&& out.learners_next@ == Seq::<u64>::empty()
+                &&& out.auto_leave == false
+            },
+    {
         self.conf_state.as_ref().unwrap_or(&CONF_STATE_DEFAULT)
     }
     pub fn has_conf_state(&self) -> bool { self.conf_state.is_some() }
     pub fn set_conf_state(&mut self, v: ConfState) { self.conf_state = Some(v); }
+    #[verifier::external_body] // Option::get_or_insert_with; the returned &mut is not modelled (gated paths only)
     pub fn mut_conf_state(&mut self) -> &mut ConfState {
         self.conf_state.get_or_insert_with(ConfState::default)
     }
-    pub fn take_conf_state(&mut self) -> ConfState { self.conf_state.take().unwrap_or_default() }
+    #[verifier::external_body] // Option::take + unwrap_or_default
+    pub fn take_conf_state(&mut self) -> (out: ConfState)
+        ensures old(self).conf_state.is_some() ==> out == old(self).conf_state.unwrap(), self.conf_state.is_none(), *self == (SnapshotMetadata { conf_state: None, ..*old(self) }),
+    { self.conf_state.take().unwrap_or_default() }
     pub fn get_index(&self) -> u64 { self.index }
     pub fn set_index(&mut self, v: u64) { self.index = v; }
     pub fn get_term(&self) -> u64 { self.term }
     pub fn set_term(&mut self, v: u64) { self.term = v; }
+    #[verifier::external_body] // trusted arithmetic, see module doc
     pub fn compute_size(&self) -> u32 {
         self.conf_state.as_ref().map_or(0, |c| msg_field(c.compute_size()))
             + u64_field(self.index)
@@ -252,37 +348,64 @@ impl SnapshotMetadata {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     pub data: Vec<u8>,
     pub metadata: Option<SnapshotMetadata>,
 }
 
-static SNAPSHOT_METADATA_DEFAULT: SnapshotMetadata =
-    SnapshotMetadata { conf_state: None, index: 0, term: 0 };
+/// proto3 default (hand-written: derived `Default` is external to Verus).
+impl Default for Snapshot {
+    fn default() -> (out: Snapshot)
+        ensures ({
+            &&& out.data@ == Seq::<u8>::empty()
+            &&& out.metadata == None
+        })
+    {
+        Snapshot { data: Vec::new(), metadata: None }
+    }
+}
 
 impl Snapshot {
+    /// The value `get_metadata` observes: the field, or the proto default.
+    pub open spec fn spec_metadata(&self) -> SnapshotMetadata {
+        match self.metadata {
+            Some(m) => m,
+            None => SnapshotMetadata { conf_state: None, index: 0, term: 0 },
+        }
+    }
     pub fn get_data(&self) -> &[u8] { &self.data }
     pub fn set_data(&mut self, v: Vec<u8>) { self.data = v; }
-    pub fn take_data(&mut self) -> Vec<u8> { std::mem::take(&mut self.data) }
-    pub fn get_metadata(&self) -> &SnapshotMetadata {
+    #[verifier::external_body] // core::mem::take is outside the Verus subset
+    pub fn take_data(&mut self) -> (out: Vec<u8>)
+        ensures out == old(self).data, self.data@ == Seq::<u8>::empty(), *self == (Snapshot { data: self.data, ..*old(self) }),
+    { std::mem::take(&mut self.data) }
+    #[verifier::external_body]
+    pub fn get_metadata(&self) -> (out: &SnapshotMetadata)
+        ensures *out == self.spec_metadata(),
+    {
         self.metadata.as_ref().unwrap_or(&SNAPSHOT_METADATA_DEFAULT)
     }
     pub fn has_metadata(&self) -> bool { self.metadata.is_some() }
     pub fn set_metadata(&mut self, v: SnapshotMetadata) { self.metadata = Some(v); }
+    #[verifier::external_body] // Option::get_or_insert_with; the returned &mut is not modelled (gated paths only)
     pub fn mut_metadata(&mut self) -> &mut SnapshotMetadata {
         self.metadata.get_or_insert_with(SnapshotMetadata::default)
     }
-    pub fn take_metadata(&mut self) -> SnapshotMetadata { self.metadata.take().unwrap_or_default() }
+    #[verifier::external_body] // Option::take + unwrap_or_default
+    pub fn take_metadata(&mut self) -> (out: SnapshotMetadata)
+        ensures old(self).metadata.is_some() ==> out == old(self).metadata.unwrap(), self.metadata.is_none(), *self == (Snapshot { metadata: None, ..*old(self) }),
+    { self.metadata.take().unwrap_or_default() }
     /// raft-proto: a snapshot is empty iff its metadata index is 0.
     pub fn is_empty(&self) -> bool { self.get_metadata().index == 0 }
+    #[verifier::external_body] // trusted arithmetic, see module doc
     pub fn compute_size(&self) -> u32 {
         bytes_field(&self.data)
             + self.metadata.as_ref().map_or(0, |m| msg_field(m.compute_size()))
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Message {
     pub msg_type: MessageType,
     pub to: u64,
@@ -302,9 +425,34 @@ pub struct Message {
     pub priority: i64,
 }
 
-static SNAPSHOT_DEFAULT: Snapshot = Snapshot { data: Vec::new(), metadata: None };
+/// proto3 default (hand-written: derived `Default` is external to Verus).
+impl Default for Message {
+    fn default() -> (out: Message)
+        ensures ({
+            &&& out.msg_type == MessageType::MsgHup
+            &&& out.to == 0
+            &&& out.from == 0
+            &&& out.term == 0
+            &&& out.log_term == 0
+            &&& out.index == 0
+            &&& out.entries@ == Seq::<Entry>::empty()
+            &&& out.commit == 0
+            &&& out.commit_term == 0
+            &&& out.snapshot == None
+            &&& out.request_snapshot == 0
+            &&& out.reject == false
+            &&& out.reject_hint == 0
+            &&& out.context@ == Seq::<u8>::empty()
+            &&& out.deprecated_priority == 0
+            &&& out.priority == 0
+        })
+    {
+        Message { msg_type: MessageType::MsgHup, to: 0, from: 0, term: 0, log_term: 0, index: 0, entries: Vec::new(), commit: 0, commit_term: 0, snapshot: None, request_snapshot: 0, reject: false, reject_hint: 0, context: Vec::new(), deprecated_priority: 0, priority: 0 }
+    }
+}
 
 impl Message {
+
     pub fn new_() -> Message { Message::default() }
     pub fn get_msg_type(&self) -> MessageType { self.msg_type }
     pub fn set_msg_type(&mut self, v: MessageType) { self.msg_type = v; }
@@ -321,16 +469,32 @@ impl Message {
     pub fn get_entries(&self) -> &[Entry] { &self.entries }
     pub fn set_entries(&mut self, v: Vec<Entry>) { self.entries = v; }
     pub fn mut_entries(&mut self) -> &mut Vec<Entry> { &mut self.entries }
-    pub fn take_entries(&mut self) -> Vec<Entry> { std::mem::take(&mut self.entries) }
+    #[verifier::external_body] // core::mem::take is outside the Verus subset
+    pub fn take_entries(&mut self) -> (out: Vec<Entry>)
+        ensures out == old(self).entries, self.entries@ == Seq::<Entry>::empty(), *self == (Message { entries: self.entries, ..*old(self) }),
+    { std::mem::take(&mut self.entries) }
     pub fn get_commit(&self) -> u64 { self.commit }
     pub fn set_commit(&mut self, v: u64) { self.commit = v; }
     pub fn get_commit_term(&self) -> u64 { self.commit_term }
     pub fn set_commit_term(&mut self, v: u64) { self.commit_term = v; }
-    pub fn get_snapshot(&self) -> &Snapshot { self.snapshot.as_ref().unwrap_or(&SNAPSHOT_DEFAULT) }
+    #[verifier::external_body]
+    pub fn get_snapshot(&self) -> (out: &Snapshot)
+        ensures
+            self.snapshot.is_some() ==> *out == self.snapshot.unwrap(),
+            self.snapshot.is_none() ==> out.data@ == Seq::<u8>::empty() && out.metadata.is_none(),
+    {
+        self.snapshot.as_ref().unwrap_or(&SNAPSHOT_DEFAULT)
+    }
     pub fn has_snapshot(&self) -> bool { self.snapshot.is_some() }
     pub fn set_snapshot(&mut self, v: Snapshot) { self.snapshot = Some(v); }
-    pub fn mut_snapshot(&mut self) -> &mut Snapshot { self.snapshot.get_or_insert_with(Snapshot::default) }
-    pub fn take_snapshot(&mut self) -> Snapshot { self.snapshot.take().unwrap_or_default() }
+    #[verifier::external_body] // Option::get_or_insert_with; the returned &mut is not modelled (gated paths only)
+    pub fn mut_snapshot(&mut self) -> &mut Snapshot {
+        self.snapshot.get_or_insert_with(Snapshot::default)
+    }
+    #[verifier::external_body] // Option::take + unwrap_or_default
+    pub fn take_snapshot(&mut self) -> (out: Snapshot)
+        ensures old(self).snapshot.is_some() ==> out == old(self).snapshot.unwrap(), self.snapshot.is_none(), *self == (Message { snapshot: None, ..*old(self) }),
+    { self.snapshot.take().unwrap_or_default() }
     pub fn get_request_snapshot(&self) -> u64 { self.request_snapshot }
     pub fn set_request_snapshot(&mut self, v: u64) { self.request_snapshot = v; }
     pub fn get_reject(&self) -> bool { self.reject }
@@ -339,10 +503,14 @@ impl Message {
     pub fn set_reject_hint(&mut self, v: u64) { self.reject_hint = v; }
     pub fn get_context(&self) -> &[u8] { &self.context }
     pub fn set_context(&mut self, v: Vec<u8>) { self.context = v; }
-    pub fn take_context(&mut self) -> Vec<u8> { std::mem::take(&mut self.context) }
+    #[verifier::external_body] // core::mem::take is outside the Verus subset
+    pub fn take_context(&mut self) -> (out: Vec<u8>)
+        ensures out == old(self).context, self.context@ == Seq::<u8>::empty(), *self == (Message { context: self.context, ..*old(self) }),
+    { std::mem::take(&mut self.context) }
     pub fn get_priority(&self) -> i64 { self.priority }
     pub fn set_priority(&mut self, v: i64) { self.priority = v; }
     /// Exact protobuf3 wire size (field 16 `priority` carries a 2-byte tag).
+    #[verifier::external_body] // trusted arithmetic, see module doc
     pub fn compute_size(&self) -> u32 {
         let mut s = u64_field(self.msg_type as u64)
             + u64_field(self.to)
@@ -370,11 +538,24 @@ impl Message {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HardState {
     pub term: u64,
     pub vote: u64,
     pub commit: u64,
+}
+
+/// proto3 default (hand-written: derived `Default` is external to Verus).
+impl Default for HardState {
+    fn default() -> (out: HardState)
+        ensures ({
+            &&& out.term == 0
+            &&& out.vote == 0
+            &&& out.commit == 0
+        })
+    {
+        HardState { term: 0, vote: 0, commit: 0 }
+    }
 }
 
 impl HardState {
@@ -390,12 +571,26 @@ impl HardState {
 // Membership change payloads (gated path, audit §3.2)
 // ---------------------------------------------------------------------
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConfChange {
     pub change_type: ConfChangeType,
     pub node_id: u64,
     pub context: Vec<u8>,
     pub id: u64,
+}
+
+/// proto3 default (hand-written: derived `Default` is external to Verus).
+impl Default for ConfChange {
+    fn default() -> (out: ConfChange)
+        ensures ({
+            &&& out.change_type == ConfChangeType::AddNode
+            &&& out.node_id == 0
+            &&& out.context@ == Seq::<u8>::empty()
+            &&& out.id == 0
+        })
+    {
+        ConfChange { change_type: ConfChangeType::AddNode, node_id: 0, context: Vec::new(), id: 0 }
+    }
 }
 
 impl ConfChange {
@@ -405,15 +600,30 @@ impl ConfChange {
     pub fn set_node_id(&mut self, v: u64) { self.node_id = v; }
     pub fn get_context(&self) -> &[u8] { &self.context }
     pub fn set_context(&mut self, v: Vec<u8>) { self.context = v; }
-    pub fn take_context(&mut self) -> Vec<u8> { std::mem::take(&mut self.context) }
+    #[verifier::external_body] // core::mem::take is outside the Verus subset
+    pub fn take_context(&mut self) -> (out: Vec<u8>)
+        ensures out == old(self).context, self.context@ == Seq::<u8>::empty(), *self == (ConfChange { context: self.context, ..*old(self) }),
+    { std::mem::take(&mut self.context) }
     pub fn get_id(&self) -> u64 { self.id }
     pub fn set_id(&mut self, v: u64) { self.id = v; }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConfChangeSingle {
     pub change_type: ConfChangeType,
     pub node_id: u64,
+}
+
+/// proto3 default (hand-written: derived `Default` is external to Verus).
+impl Default for ConfChangeSingle {
+    fn default() -> (out: ConfChangeSingle)
+        ensures ({
+            &&& out.change_type == ConfChangeType::AddNode
+            &&& out.node_id == 0
+        })
+    {
+        ConfChangeSingle { change_type: ConfChangeType::AddNode, node_id: 0 }
+    }
 }
 
 impl ConfChangeSingle {
@@ -423,11 +633,24 @@ impl ConfChangeSingle {
     pub fn set_node_id(&mut self, v: u64) { self.node_id = v; }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConfChangeV2 {
     pub transition: ConfChangeTransition,
     pub changes: Vec<ConfChangeSingle>,
     pub context: Vec<u8>,
+}
+
+/// proto3 default (hand-written: derived `Default` is external to Verus).
+impl Default for ConfChangeV2 {
+    fn default() -> (out: ConfChangeV2)
+        ensures ({
+            &&& out.transition == ConfChangeTransition::Auto
+            &&& out.changes@ == Seq::<ConfChangeSingle>::empty()
+            &&& out.context@ == Seq::<u8>::empty()
+        })
+    {
+        ConfChangeV2 { transition: ConfChangeTransition::Auto, changes: Vec::new(), context: Vec::new() }
+    }
 }
 
 impl ConfChangeV2 {
@@ -436,10 +659,16 @@ impl ConfChangeV2 {
     pub fn get_changes(&self) -> &[ConfChangeSingle] { &self.changes }
     pub fn set_changes(&mut self, v: Vec<ConfChangeSingle>) { self.changes = v; }
     pub fn mut_changes(&mut self) -> &mut Vec<ConfChangeSingle> { &mut self.changes }
-    pub fn take_changes(&mut self) -> Vec<ConfChangeSingle> { std::mem::take(&mut self.changes) }
+    #[verifier::external_body] // core::mem::take is outside the Verus subset
+    pub fn take_changes(&mut self) -> (out: Vec<ConfChangeSingle>)
+        ensures out == old(self).changes, self.changes@ == Seq::<ConfChangeSingle>::empty(), *self == (ConfChangeV2 { changes: self.changes, ..*old(self) }),
+    { std::mem::take(&mut self.changes) }
     pub fn get_context(&self) -> &[u8] { &self.context }
     pub fn set_context(&mut self, v: Vec<u8>) { self.context = v; }
-    pub fn take_context(&mut self) -> Vec<u8> { std::mem::take(&mut self.context) }
+    #[verifier::external_body] // core::mem::take is outside the Verus subset
+    pub fn take_context(&mut self) -> (out: Vec<u8>)
+        ensures out == old(self).context, self.context@ == Seq::<u8>::empty(), *self == (ConfChangeV2 { context: self.context, ..*old(self) }),
+    { std::mem::take(&mut self.context) }
 
     // raft-proto `confchange.rs`
     pub fn enter_joint(&self) -> Option<bool> {
@@ -456,6 +685,8 @@ impl ConfChangeV2 {
         self.get_transition() == ConfChangeTransition::Auto && self.changes.is_empty()
     }
 }
+
+} // verus!
 
 /// raft-proto `confchange.rs`
 pub fn new_conf_change_single(node_id: u64, ty: ConfChangeType) -> ConfChangeSingle {
@@ -551,18 +782,31 @@ fn get_u64(b: &[u8], at: &mut usize) -> Result<u64, PbError> {
     Ok(u64::from_le_bytes(a))
 }
 
+verus! {
+
 /// The one method of the protobuf `Message` trait that raft-rs's
 /// non-gated code relies on (`util::limit_size`).
 pub trait PbMessage {
     fn compute_size(&self) -> u32;
 }
 
-macro_rules! impl_pb_message {
-    ($($t:ty),*) => { $(impl PbMessage for $t {
-        fn compute_size(&self) -> u32 { <$t>::compute_size(self) }
-    })* };
+impl PbMessage for Entry {
+    fn compute_size(&self) -> u32 { Entry::compute_size(self) }
 }
-impl_pb_message!(Entry, Message, Snapshot, SnapshotMetadata, ConfState);
+impl PbMessage for Message {
+    fn compute_size(&self) -> u32 { Message::compute_size(self) }
+}
+impl PbMessage for Snapshot {
+    fn compute_size(&self) -> u32 { Snapshot::compute_size(self) }
+}
+impl PbMessage for SnapshotMetadata {
+    fn compute_size(&self) -> u32 { SnapshotMetadata::compute_size(self) }
+}
+impl PbMessage for ConfState {
+    fn compute_size(&self) -> u32 { ConfState::compute_size(self) }
+}
+
+} // verus!
 
 /// Fixed-layout codec for the gated membership-change payloads.
 pub trait PbMessageExt: Sized {

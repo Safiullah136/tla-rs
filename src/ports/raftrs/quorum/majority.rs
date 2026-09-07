@@ -10,15 +10,21 @@ use crate::ports::raftrs::{DefaultHashBuilder, HashSet};
 
 use std::collections::hash_set::Iter;
 use std::fmt::Formatter;
-use std::mem::MaybeUninit;
 use std::ops::{Deref, DerefMut};
-use std::{cmp, slice};
+// [port, T5] `std::mem::MaybeUninit` / `std::slice` imports dropped with the unsafe stack array
+use crate::ports::raftrs::shims::cmp;
+use crate::ports::raftrs::shims::{set_to_vec, sort_index_desc, sort_u64_asc};
+use vstd::prelude::*;
+
+verus! {
 
 /// A set of IDs that uses majority quorums to make decisions.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Configuration {
     voters: HashSet<u64>,
 }
+
+} // verus!
 
 impl std::fmt::Display for Configuration {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
@@ -34,6 +40,8 @@ impl std::fmt::Display for Configuration {
     }
 }
 
+verus! {
+
 impl Configuration {
     /// Creates a new configuration using the given IDs.
     pub fn new(voters: HashSet<u64>) -> Configuration {
@@ -43,7 +51,8 @@ impl Configuration {
     /// Creates an empty configuration with given capacity.
     pub fn with_capacity(cap: usize) -> Configuration {
         Configuration {
-            voters: HashSet::with_capacity_and_hasher(cap, DefaultHashBuilder::default()),
+            // [port, T7] `with_capacity_and_hasher(cap, DefaultHashBuilder::default())`: std hasher
+            voters: HashSet::with_capacity(cap),
         }
     }
 
@@ -55,13 +64,13 @@ impl Configuration {
     /// Returns the MajorityConfig as a sorted slice.
     pub fn slice(&self) -> Vec<u64> {
         let mut voters = self.raw_slice();
-        voters.sort_unstable();
+        sort_u64_asc(&mut voters); // [port, T6] `voters.sort_unstable()`
         voters
     }
 
     /// Returns the MajorityConfig as a slice.
     pub fn raw_slice(&self) -> Vec<u64> {
-        self.voters.iter().cloned().collect()
+        set_to_vec(&self.voters) // [port, T3] `self.voters.iter().cloned().collect()`
     }
 
     /// Computes the committed index from those supplied via the
@@ -79,25 +88,23 @@ impl Configuration {
             return (u64::MAX, true);
         }
 
-        let mut stack_arr: [MaybeUninit<Index>; 7] = unsafe { MaybeUninit::uninit().assume_init() };
-        let mut heap_arr;
-        let matched = if self.voters.len() <= 7 {
-            for (i, v) in self.voters.iter().enumerate() {
-                stack_arr[i] = MaybeUninit::new(l.acked_index(*v).unwrap_or_default());
-            }
-            unsafe {
-                slice::from_raw_parts_mut(stack_arr.as_mut_ptr() as *mut _, self.voters.len())
-            }
-        } else {
-            let mut buf = Vec::with_capacity(self.voters.len());
-            for v in &self.voters {
-                buf.push(l.acked_index(*v).unwrap_or_default());
-            }
-            heap_arr = Some(buf);
-            heap_arr.as_mut().unwrap().as_mut_slice()
-        };
-        // Reverse sort.
-        matched.sort_by(|a, b| b.index.cmp(&a.index));
+        // [port, T5+T6+T3] The original fills a MaybeUninit<[Index; 7]> stack array
+        // (unsafe) for n <= 7 and a Vec otherwise, then `sort_by`. The port uses a
+        // Vec for every n (one small allocation per call for n <= 7 -- noted in the
+        // benchmark plan), an explicit loop instead of `iter().enumerate()`, a
+        // match instead of `unwrap_or_default`, and the contracted sort shim.
+        let mut matched: Vec<Index> = Vec::with_capacity(self.voters.len());
+        for v in it: self.voters.iter()
+            invariant matched.len() == it.index(),
+        {
+            matched.push(match l.acked_index(*v) { Some(i) => i, None => Index::default() });
+        }
+        sort_index_desc(&mut matched);
+        proof {
+            // one entry per voter, and the voter set is non-empty (checked above)
+            assert(matched.len() == self.voters@.len());
+            assert(matched.len() >= 1);
+        }
 
         let quorum = crate::ports::raftrs::majority(matched.len());
         let quorum_index = matched[quorum - 1];
@@ -107,7 +114,15 @@ impl Configuration {
         let (quorum_commit_index, mut checked_group_id) =
             (quorum_index.index, quorum_index.group_id);
         let mut single_group = true;
-        for m in matched.iter() {
+        // [port, T3] `for m in matched.iter()` with `continue` (Verus for-loops do
+        // not support continue yet) as an index loop; body unchanged.
+        let mut mi: usize = 0;
+        while mi < matched.len()
+            invariant mi <= matched.len(),
+            decreases matched.len() - mi,
+        {
+            let m = &matched[mi];
+            mi += 1;
             if m.group_id == 0 {
                 single_group = false;
                 continue;
@@ -132,7 +147,9 @@ impl Configuration {
     /// a result indicating whether the vote is pending (i.e. neither a quorum of
     /// yes/no has been reached), won (a quorum of yes has been reached), or lost (a
     /// quorum of no has been reached).
-    pub fn vote_result(&self, check: impl Fn(u64) -> Option<bool>) -> VoteResult {
+    pub fn vote_result(&self, check: impl Fn(u64) -> Option<bool>) -> VoteResult
+        requires forall|id: u64| #[trigger] check.requires((id,)),
+    {
         if self.voters.is_empty() {
             // By convention, the elections on an empty config win. This comes in
             // handy with joint quorums because it'll make a half-populated joint
@@ -140,8 +157,13 @@ impl Configuration {
             return VoteResult::Won;
         }
 
-        let (mut yes, mut missing) = (0, 0);
-        for v in &self.voters {
+        let (mut yes, mut missing) = (0usize, 0usize); // [port, T9] literal types (needed by the loop invariant)
+        for v in it: self.voters.iter()
+            invariant
+                yes + missing <= it.index(),
+                it.seq().len() == self.voters.len(),
+                forall|id: u64| #[trigger] check.requires((id,)),
+        {
             match check(*v) {
                 Some(true) => yes += 1,
                 None => missing += 1,
@@ -243,15 +265,36 @@ impl Configuration {
     }
 }
 
+impl Configuration {
+    /// [port, A2] The voter set as seen by specifications (the field is private).
+    pub closed spec fn voters_view(&self) -> Set<u64> {
+        self.voters@
+    }
+
+    /// [port, A2] `clear` as an inherent method: verified callers (joint.rs)
+    /// reach `HashSet::clear` through `DerefMut`, which Verus does not model.
+    pub fn clear(&mut self)
+        ensures self.voters_view() == Set::<u64>::empty(),
+    {
+        self.voters.clear();
+    }
+}
+
 impl Deref for Configuration {
     type Target = HashSet<u64>;
 
     #[inline]
-    fn deref(&self) -> &HashSet<u64> {
+    fn deref(&self) -> (out: &HashSet<u64>)
+        ensures out@ == self.voters_view(),
+    {
         &self.voters
     }
 }
 
+} // verus!
+
+// [port, T4-a] DerefMut stays outside the verified region: only the gated
+// membership-change code (confchange/, external) mutates through it.
 impl DerefMut for Configuration {
     #[inline]
     fn deref_mut(&mut self) -> &mut HashSet<u64> {

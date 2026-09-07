@@ -525,7 +525,7 @@ impl<T: Storage> RawNode<T> {
         }
 
         if !raft.read_states.is_empty() {
-            rd.read_states = mem::take(&mut raft.read_states);
+            rd.read_states = mem::take(&mut raft.r.read_states);
         }
 
         if let Some(snapshot) = &raft.raft_log.unstable_snapshot() {
@@ -610,10 +610,10 @@ impl<T: Storage> RawNode<T> {
         assert!(rd_record.number == rd.number);
         let raft = &mut self.raft;
         if let Some((index, _)) = rd_record.snapshot {
-            raft.raft_log.stable_snap(index);
+            raft.r.raft_log.stable_snap(index);
         }
         if let Some((index, term)) = rd_record.last_entry {
-            raft.raft_log.stable_entries(index, term);
+            raft.r.raft_log.stable_entries(index, term);
         }
     }
 

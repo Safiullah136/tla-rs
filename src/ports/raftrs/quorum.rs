@@ -11,6 +11,9 @@ pub mod majority;
 
 use std::collections::HashMap;
 use std::fmt::{self, Debug, Display, Formatter};
+use vstd::prelude::*;
+
+verus! {
 
 /// VoteResult indicates the outcome of a vote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +27,8 @@ pub enum VoteResult {
     Won,
 }
 
+} // verus!
+
 impl Display for VoteResult {
     #[inline]
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -35,12 +40,25 @@ impl Display for VoteResult {
     }
 }
 
+verus! {
+
 /// Index is a Raft log position.
-#[derive(Default, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Index {
     pub index: u64,
     pub group_id: u64,
 }
+
+/// proto-style default (hand-written: derived `Default` is external to Verus).
+impl Default for Index {
+    fn default() -> (out: Index)
+        ensures out.index == 0, out.group_id == 0,
+    {
+        Index { index: 0, group_id: 0 }
+    }
+}
+
+} // verus!
 
 impl Display for Index {
     #[inline]
@@ -65,6 +83,8 @@ impl Debug for Index {
     }
 }
 
+verus! {
+
 pub trait AckedIndexer {
     fn acked_index(&self, voter_id: u64) -> Option<Index>;
 }
@@ -77,3 +97,5 @@ impl AckedIndexer for AckIndexer {
         self.get(&voter).cloned()
     }
 }
+
+} // verus!

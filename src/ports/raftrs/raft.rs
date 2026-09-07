@@ -19,7 +19,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cmp;
+use crate::ports::raftrs::shims::cmp;
 use std::ops::{Deref, DerefMut};
 
 use crate::ports::raftrs::eraftpb::{
@@ -75,9 +75,13 @@ pub enum StateRole {
 }
 
 /// A constant represents invalid id of raft.
+// [port, A2] verus! block: constants read from verified modules (progress.rs).
+use vstd::prelude::*;
+verus! {
 pub const INVALID_ID: u64 = 0;
 /// A constant represents invalid index of raft log.
 pub const INVALID_INDEX: u64 = 0;
+} // verus!
 
 /// SoftState provides state that is useful for logging and debugging.
 /// The state is volatile and does not need to be persisted to the WAL.
@@ -281,12 +285,10 @@ impl<T: Storage> Deref for Raft<T> {
     }
 }
 
-impl<T: Storage> DerefMut for Raft<T> {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.r
-    }
-}
+// [port, T4-a] `impl DerefMut for Raft<T>` removed: Verus models reads through
+// `Deref` precisely but not writes through `DerefMut`; the write sites are
+// spelled `self.r.<field>` instead (T4-b), as raft-rs itself already does
+// in 45 places.
 
 #[allow(dead_code)] // ensure Raft<T> is always Send
 trait AssertSend: Send {}
@@ -406,7 +408,7 @@ impl<T: Storage> Raft<T> {
 
     /// Sets priority of node.
     pub fn set_priority(&mut self, priority: i64) {
-        self.priority = priority;
+        self.r.priority = priority;
     }
 
     /// Creates a new raft for use on the node with the default logger.
@@ -427,7 +429,7 @@ impl<T: Storage> Raft<T> {
     /// Grabs a mutable reference to the store.
     #[inline]
     pub fn mut_store(&mut self) -> &mut T {
-        &mut self.raft_log.store
+        &mut self.r.raft_log.store
     }
 
     /// Grabs a reference to the snapshot
@@ -474,7 +476,7 @@ impl<T: Storage> Raft<T> {
     #[doc(hidden)]
     pub fn set_randomized_election_timeout(&mut self, t: usize) {
         assert!(self.min_election_timeout <= t && t < self.max_election_timeout);
-        self.randomized_election_timeout = t;
+        self.r.randomized_election_timeout = t;
     }
 
     /// Fetch the length of the election timeout.
@@ -500,13 +502,13 @@ impl<T: Storage> Raft<T> {
     /// Set whether skip broadcast empty commit messages at runtime.
     #[inline]
     pub fn skip_bcast_commit(&mut self, skip: bool) {
-        self.skip_bcast_commit = skip;
+        self.r.skip_bcast_commit = skip;
     }
 
     /// Set whether batch append msg at runtime.
     #[inline]
     pub fn set_batch_append(&mut self, batch_append: bool) {
-        self.batch_append = batch_append;
+        self.r.batch_append = batch_append;
     }
 
     /// Configures group commit.
@@ -598,17 +600,17 @@ impl<T: Storage> Raft<T> {
 
     /// Set `max_committed_size_per_ready` to `size`.
     pub fn set_max_committed_size_per_ready(&mut self, size: u64) {
-        self.max_committed_size_per_ready = size;
+        self.r.max_committed_size_per_ready = size;
     }
 
     /// Set whether or not `check_quorum`.
     pub fn set_check_quorum(&mut self, check_quorum: bool) {
-        self.check_quorum = check_quorum;
+        self.r.check_quorum = check_quorum;
     }
 
     /// Set the maximum limit that applied index can be ahead of persisted index.
     pub fn set_max_apply_unpersisted_log_limit(&mut self, limit: u64) {
-        self.raft_log.max_apply_unpersisted_log_limit = limit;
+        self.r.raft_log.max_apply_unpersisted_log_limit = limit;
     }
 }
 
@@ -977,11 +979,11 @@ impl<T: Storage> Raft<T> {
         let old_applied = self.raft_log.applied;
         if !skip_check {
             #[allow(deprecated)]
-            self.raft_log.applied_to(applied);
+            self.r.raft_log.applied_to(applied);
         } else {
             // skip applied_index check at initialization.
             assert!(applied > 0);
-            self.raft_log.applied_to_unchecked(applied);
+            self.r.raft_log.applied_to_unchecked(applied);
         }
 
         // TODO: it may never auto_leave if leader steps down before enter joint is applied.
@@ -1002,7 +1004,7 @@ impl<T: Storage> Raft<T> {
             if !self.append_entry(&mut [entry]) {
                 panic!("appending an empty EntryConfChangeV2 should never be dropped")
             }
-            self.pending_conf_index = self.raft_log.last_index();
+            self.r.pending_conf_index = self.raft_log.last_index();
             info!(self.logger, "initiating automatic transition out of joint configuration"; "config" => ?self.prs.conf());
         }
     }
@@ -1010,21 +1012,21 @@ impl<T: Storage> Raft<T> {
     /// Resets the current node to a given term.
     pub fn reset(&mut self, term: u64) {
         if self.term != term {
-            self.term = term;
-            self.vote = INVALID_ID;
+            self.r.term = term;
+            self.r.vote = INVALID_ID;
         }
-        self.leader_id = INVALID_ID;
+        self.r.leader_id = INVALID_ID;
         self.reset_randomized_election_timeout();
-        self.election_elapsed = 0;
-        self.heartbeat_elapsed = 0;
+        self.r.election_elapsed = 0;
+        self.r.heartbeat_elapsed = 0;
 
         self.abort_leader_transfer();
 
         self.prs.reset_votes();
 
-        self.pending_conf_index = 0;
-        self.read_only = ReadOnly::new(self.read_only.option);
-        self.pending_request_snapshot = INVALID_INDEX;
+        self.r.pending_conf_index = 0;
+        self.r.read_only = ReadOnly::new(self.read_only.option);
+        self.r.pending_request_snapshot = INVALID_INDEX;
 
         let last_index = self.raft_log.last_index();
         let committed = self.raft_log.committed;
@@ -1053,7 +1055,7 @@ impl<T: Storage> Raft<T> {
             e.term = self.term;
             e.index = li + 1 + i as u64;
         }
-        self.raft_log.append(es);
+        self.r.raft_log.append(es);
 
         // Not update self's pr.matched until on_persist_entries
         true
@@ -1061,7 +1063,7 @@ impl<T: Storage> Raft<T> {
 
     /// Notifies that these raft logs have been persisted.
     pub fn on_persist_entries(&mut self, index: u64, term: u64) {
-        let update = self.raft_log.maybe_persist(index, term);
+        let update = self.r.raft_log.maybe_persist(index, term);
         if update && self.state == StateRole::Leader {
             // Actually, if it is a leader and persisted index is updated, this term
             // must be equal to self.term because the persisted index must be equal to
@@ -1086,7 +1088,7 @@ impl<T: Storage> Raft<T> {
 
     /// Notifies that the snapshot have been persisted.
     pub fn on_persist_snap(&mut self, index: u64) {
-        self.raft_log.maybe_persist_snap(index);
+        self.r.raft_log.maybe_persist_snap(index);
     }
 
     /// Returns true to indicate that there will probably be some readiness need to be handled.
@@ -1104,12 +1106,12 @@ impl<T: Storage> Raft<T> {
     ///
     /// Returns true to indicate that there will probably be some readiness need to be handled.
     pub fn tick_election(&mut self) -> bool {
-        self.election_elapsed += 1;
+        self.r.election_elapsed += 1;
         if !self.pass_election_timeout() || !self.promotable {
             return false;
         }
 
-        self.election_elapsed = 0;
+        self.r.election_elapsed = 0;
         let m = new_message(INVALID_ID, MessageType::MsgHup, Some(self.id));
         let _ = self.step(m);
         true
@@ -1118,12 +1120,12 @@ impl<T: Storage> Raft<T> {
     // tick_heartbeat is run by leaders to send a MsgBeat after self.heartbeat_timeout.
     // Returns true to indicate that there will probably be some readiness need to be handled.
     fn tick_heartbeat(&mut self) -> bool {
-        self.heartbeat_elapsed += 1;
-        self.election_elapsed += 1;
+        self.r.heartbeat_elapsed += 1;
+        self.r.election_elapsed += 1;
 
         let mut has_ready = false;
         if self.election_elapsed >= self.election_timeout {
-            self.election_elapsed = 0;
+            self.r.election_elapsed = 0;
             if self.check_quorum {
                 let m = new_message(INVALID_ID, MessageType::MsgCheckQuorum, Some(self.id));
                 has_ready = true;
@@ -1139,7 +1141,7 @@ impl<T: Storage> Raft<T> {
         }
 
         if self.heartbeat_elapsed >= self.heartbeat_timeout {
-            self.heartbeat_elapsed = 0;
+            self.r.heartbeat_elapsed = 0;
             has_ready = true;
             let m = new_message(INVALID_ID, MessageType::MsgBeat, Some(self.id));
             let _ = self.step(m);
@@ -1151,17 +1153,17 @@ impl<T: Storage> Raft<T> {
     pub fn become_follower(&mut self, term: u64, leader_id: u64) {
         let pending_request_snapshot = self.pending_request_snapshot;
         self.reset(term);
-        self.leader_id = leader_id;
+        self.r.leader_id = leader_id;
         let from_role = self.state;
-        self.state = StateRole::Follower;
-        self.pending_request_snapshot = pending_request_snapshot;
+        self.r.state = StateRole::Follower;
+        self.r.pending_request_snapshot = pending_request_snapshot;
         // TODO: In theory, it's better to let the user control this after
         // leadership changes, but because the user only know this info after
         // calling `ready()` but the committed entries is fetched within `ready()`,
         // so we hard code this logic here currently. We may need to remove
         // this hard code when we want to also support apply unpersisted log
         // on follower.
-        self.raft_log.max_apply_unpersisted_log_limit = 0;
+        self.r.raft_log.max_apply_unpersisted_log_limit = 0;
         info!(
             self.logger,
             "became follower at term {term}",
@@ -1185,8 +1187,8 @@ impl<T: Storage> Raft<T> {
         let term = self.term + 1;
         self.reset(term);
         let id = self.id;
-        self.vote = id;
-        self.state = StateRole::Candidate;
+        self.r.vote = id;
+        self.r.state = StateRole::Candidate;
         info!(
             self.logger,
             "became candidate at term {term}",
@@ -1208,11 +1210,11 @@ impl<T: Storage> Raft<T> {
         // Becoming a pre-candidate changes our state.
         // but doesn't change anything else. In particular it does not increase
         // self.term or change self.vote.
-        self.state = StateRole::PreCandidate;
+        self.r.state = StateRole::PreCandidate;
         self.prs.reset_votes();
         // If a network partition happens, and leader is in minority partition,
         // it will step down, and become follower without notifying others.
-        self.leader_id = INVALID_ID;
+        self.r.leader_id = INVALID_ID;
         info!(
             self.logger,
             "became pre-candidate at term {term}",
@@ -1235,8 +1237,8 @@ impl<T: Storage> Raft<T> {
         );
         let term = self.term;
         self.reset(term);
-        self.leader_id = self.id;
-        self.state = StateRole::Leader;
+        self.r.leader_id = self.id;
+        self.r.state = StateRole::Leader;
 
         let last_index = self.raft_log.last_index();
         // If there is only one peer, it becomes leader after campaigning
@@ -1248,8 +1250,8 @@ impl<T: Storage> Raft<T> {
         assert_eq!(last_index, self.raft_log.persisted);
 
         // Update uncommitted state
-        self.uncommitted_state.uncommitted_size = 0;
-        self.uncommitted_state.last_log_tail_index = last_index;
+        self.r.uncommitted_state.uncommitted_size = 0;
+        self.r.uncommitted_state.last_log_tail_index = last_index;
 
         // Followers enter replicate mode when they've been successfully probed
         // (perhaps after having received a snapshot as a result). The leader is
@@ -1263,7 +1265,7 @@ impl<T: Storage> Raft<T> {
         // safe to delay any future proposals until we commit all our
         // pending log entries, and scanning the entire tail of the log
         // could be expensive.
-        self.pending_conf_index = last_index;
+        self.r.pending_conf_index = last_index;
 
         // No need to check result because append_entry never refuse entries
         // which size is zero
@@ -1514,8 +1516,8 @@ impl<T: Storage> Raft<T> {
                     self.r.send(to_send, &mut self.msgs);
                     if m.get_msg_type() == MessageType::MsgRequestVote {
                         // Only record real votes.
-                        self.election_elapsed = 0;
-                        self.vote = m.from;
+                        self.r.election_elapsed = 0;
+                        self.r.vote = m.from;
                     }
                 } else {
                     self.log_vote_reject(&m);
@@ -1965,8 +1967,8 @@ impl<T: Storage> Raft<T> {
         );
         // Transfer leadership should be finished in one electionTimeout
         // so reset r.electionElapsed.
-        self.election_elapsed = 0;
-        self.lead_transferee = Some(lead_transferee);
+        self.r.election_elapsed = 0;
+        self.r.lead_transferee = Some(lead_transferee);
         let pr = self.prs.get_mut(from).unwrap();
         if pr.matched == self.r.raft_log.last_index() {
             self.send_timeout_now(lead_transferee);
@@ -2118,7 +2120,7 @@ impl<T: Storage> Raft<T> {
                     };
 
                     if reason.is_empty() {
-                        self.pending_conf_index = self.raft_log.last_index() + i as u64 + 1;
+                        self.r.pending_conf_index = self.raft_log.last_index() + i as u64 + 1;
                     } else {
                         info!(
                             self.logger,
@@ -2227,7 +2229,7 @@ impl<T: Storage> Raft<T> {
         if m.commit <= last_commit || self.state == StateRole::Leader {
             return;
         }
-        if !self.raft_log.maybe_commit(m.commit, m.commit_term) {
+        if !self.r.raft_log.maybe_commit(m.commit, m.commit_term) {
             return;
         }
 
@@ -2372,18 +2374,18 @@ impl<T: Storage> Raft<T> {
                 self.r.send(m, &mut self.msgs);
             }
             MessageType::MsgAppend => {
-                self.election_elapsed = 0;
-                self.leader_id = m.from;
+                self.r.election_elapsed = 0;
+                self.r.leader_id = m.from;
                 self.handle_append_entries(&m);
             }
             MessageType::MsgHeartbeat => {
-                self.election_elapsed = 0;
-                self.leader_id = m.from;
+                self.r.election_elapsed = 0;
+                self.r.leader_id = m.from;
                 self.handle_heartbeat(m);
             }
             MessageType::MsgSnapshot => {
-                self.election_elapsed = 0;
-                self.leader_id = m.from;
+                self.r.election_elapsed = 0;
+                self.r.leader_id = m.from;
                 self.handle_snapshot(m);
             }
             MessageType::MsgTransferLeader => {
@@ -2445,11 +2447,11 @@ impl<T: Storage> Raft<T> {
                     index: m.index,
                     request_ctx: m.take_entries()[0].take_data().to_vec(),
                 };
-                self.read_states.push(rs);
+                self.r.read_states.push(rs);
                 // `index` and `term` in MsgReadIndexResp is the leader's commit index and its current term,
                 // the log entry in the leader's commit index will always have the leader's current term,
                 // because the leader only handle MsgReadIndex after it has committed log entry in its term.
-                self.raft_log.maybe_commit(m.index, m.term);
+                self.r.raft_log.maybe_commit(m.index, m.term);
             }
             _ => {}
         }
@@ -2483,7 +2485,7 @@ impl<T: Storage> Raft<T> {
             let request_index = self.raft_log.last_index();
             let request_index_term = self.raft_log.term(request_index).unwrap();
             if self.term == request_index_term {
-                self.pending_request_snapshot = request_index;
+                self.r.pending_request_snapshot = request_index;
                 self.send_request_snapshot();
                 return Ok(());
             }
@@ -2523,7 +2525,7 @@ impl<T: Storage> Raft<T> {
         to_send.set_msg_type(MessageType::MsgAppendResponse);
 
         if let Some((_, last_idx)) = self
-            .raft_log
+            .r.raft_log
             .maybe_append(m.index, m.log_term, m.commit, &m.entries)
         {
             to_send.set_index(last_idx);
@@ -2563,7 +2565,7 @@ impl<T: Storage> Raft<T> {
     // TODO: revoke pub when there is a better way to test.
     /// For a message, commit and send out heartbeat.
     pub fn handle_heartbeat(&mut self, mut m: Message) {
-        self.raft_log.commit_to(m.commit);
+        self.r.raft_log.commit_to(m.commit);
         if self.pending_request_snapshot != INVALID_INDEX {
             self.send_request_snapshot();
             return;
@@ -2661,11 +2663,11 @@ impl<T: Storage> Raft<T> {
                 "snapshot_index" => snap_index,
                 "snapshot_term" => snap_term
             );
-            self.raft_log.commit_to(meta.index);
+            self.r.raft_log.commit_to(meta.index);
             return false;
         }
 
-        self.raft_log.restore(snap);
+        self.r.raft_log.restore(snap);
         let cs = self
             .r
             .raft_log
@@ -2697,7 +2699,7 @@ impl<T: Storage> Raft<T> {
         let pr = self.prs.get_mut(self.id).unwrap();
         pr.maybe_update(pr.next_idx - 1);
 
-        self.pending_request_snapshot = INVALID_INDEX;
+        self.r.pending_request_snapshot = INVALID_INDEX;
 
         info!(
             self.logger,
@@ -2720,7 +2722,7 @@ impl<T: Storage> Raft<T> {
         // progress tracker is better.
         let cs = self.prs.conf().to_conf_state();
         let is_voter = self.prs.conf().voters.contains(self.id);
-        self.promotable = is_voter;
+        self.r.promotable = is_voter;
         if !is_voter && self.state == StateRole::Leader {
             // This node is leader and was removed or demoted. We prevent demotions
             // at the time writing but hypothetically we handle them the same way as
@@ -2841,9 +2843,9 @@ impl<T: Storage> Raft<T> {
                 self.raft_log.last_index()
             )
         }
-        self.raft_log.committed = hs.commit;
-        self.term = hs.term;
-        self.vote = hs.vote;
+        self.r.raft_log.committed = hs.commit;
+        self.r.term = hs.term;
+        self.r.vote = hs.vote;
     }
 
     /// `pass_election_timeout` returns true iff `election_elapsed` is greater
@@ -2865,7 +2867,7 @@ impl<T: Storage> Raft<T> {
             timeout = timeout,
             election_elapsed = self.election_elapsed;
         );
-        self.randomized_election_timeout = timeout;
+        self.r.randomized_election_timeout = timeout;
     }
 
     // check_quorum_active returns true if the quorum is active from
@@ -2886,7 +2888,7 @@ impl<T: Storage> Raft<T> {
 
     /// Stops the transfer of a leader.
     pub fn abort_leader_transfer(&mut self) {
-        self.lead_transferee = None;
+        self.r.lead_transferee = None;
     }
 
     fn send_request_snapshot(&mut self) {
@@ -2907,7 +2909,7 @@ impl<T: Storage> Raft<T> {
                 index,
                 request_ctx: req.take_entries()[0].take_data().to_vec(),
             };
-            self.read_states.push(rs);
+            self.r.read_states.push(rs);
             return None;
         }
         let mut to_send = Message::default();
@@ -2925,7 +2927,7 @@ impl<T: Storage> Raft<T> {
             return;
         }
 
-        if !self.uncommitted_state.maybe_reduce_uncommitted_size(ents) {
+        if !self.r.uncommitted_state.maybe_reduce_uncommitted_size(ents) {
             // this will make self.uncommitted size not accurate.
             // but in most situation, this behaviour will not cause big problem
             warn!(
@@ -2941,7 +2943,7 @@ impl<T: Storage> Raft<T> {
     /// For raft with no limit(or non-leader raft), it always return true.
     #[inline]
     pub fn maybe_increase_uncommitted_size(&mut self, ents: &[Entry]) -> bool {
-        self.uncommitted_state.maybe_increase_uncommitted_size(ents)
+        self.r.uncommitted_state.maybe_increase_uncommitted_size(ents)
     }
 
     /// Return current uncommitted size recorded by uncommitted_state.

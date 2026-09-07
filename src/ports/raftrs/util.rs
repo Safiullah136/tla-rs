@@ -14,6 +14,9 @@ use std::fmt::Write;
 use crate::ports::raftrs::eraftpb::{Entry, Message};
 use crate::ports::raftrs::HashSet;
 use crate::ports::raftrs::shims::raft_proto::protocompat::*;
+use vstd::prelude::*;
+
+verus! {
 
 /// A number to represent that there is no limit.
 pub const NO_LIMIT: u64 = u64::MAX;
@@ -49,7 +52,9 @@ pub const NO_LIMIT: u64 = u64::MAX;
 /// limit_size(&mut entries, Some(0));
 /// assert_eq!(entries.len(), 1);
 /// ```
-pub fn limit_size<T: PbMessage + Clone>(entries: &mut Vec<T>, max: Option<u64>) {
+pub fn limit_size<T: PbMessage + Clone>(entries: &mut Vec<T>, max: Option<u64>)
+    requires entries.len() <= u32::MAX as usize,
+{
     if entries.len() <= 1 {
         return;
     }
@@ -58,25 +63,41 @@ pub fn limit_size<T: PbMessage + Clone>(entries: &mut Vec<T>, max: Option<u64>) 
         Some(max) => max,
     };
 
-    let mut size = 0;
-    let limit = entries
-        .iter()
-        .take_while(|&e| {
-            if size == 0 {
-                size += u64::from(e.compute_size());
-                return true;
-            }
-            size += u64::from(e.compute_size());
-            size <= max
-        })
-        .count();
+    // [port, T3] `iter().take_while(closure with captured mutable state).count()`
+    // written as a loop with the same decisions: the first entry is always
+    // kept, every later one only while the running size stays within `max`.
+    let mut size: u64 = 0;
+    let mut limit: usize = 0;
+    while limit < entries.len()
+        invariant_except_break
+            size <= (limit as u64) * (u32::MAX as u64),
+        invariant
+            limit <= entries.len(),
+            entries.len() <= u32::MAX as usize,
+        decreases entries.len() - limit,
+    {
+        let e_size = entries[limit].compute_size() as u64;
+        if size == 0 {
+            size += e_size;
+            limit += 1;
+            continue;
+        }
+        size += e_size;
+        if size <= max {
+            limit += 1;
+        } else {
+            break;
+        }
+    }
 
     entries.truncate(limit);
 }
 
 /// Check whether the entry is continuous to the message.
 /// i.e msg's next entry index should be equal to the index of the first entry in `ents`
-pub fn is_continuous_ents(msg: &Message, ents: &[Entry]) -> bool {
+pub fn is_continuous_ents(msg: &Message, ents: &[Entry]) -> bool
+    requires msg.entries.len() > 0 ==> msg.entries@.last().index < u64::MAX,
+{
     if !msg.entries.is_empty() && !ents.is_empty() {
         let expected_next_idx = msg.entries.last().unwrap().index + 1;
         return expected_next_idx == ents.first().unwrap().index;
@@ -89,7 +110,9 @@ pub fn is_continuous_ents(msg: &Message, ents: &[Entry]) -> bool {
 
 /// Get the majority number of given nodes count.
 #[inline]
-pub fn majority(total: usize) -> usize {
+pub fn majority(total: usize) -> (out: usize)
+    ensures out == total / 2 + 1,
+{
     (total / 2) + 1
 }
 
@@ -100,6 +123,11 @@ pub struct Union<'a> {
 }
 
 impl<'a> Union<'a> {
+    /// [port, A2] The union as a spec set (the fields are private).
+    pub closed spec fn ids_view(&self) -> Set<u64> {
+        self.first@ + self.second@
+    }
+
     /// Creates a union.
     pub fn new(first: &'a HashSet<u64>, second: &'a HashSet<u64>) -> Union<'a> {
         Union { first, second }
@@ -112,8 +140,16 @@ impl<'a> Union<'a> {
     }
 
     /// Returns an iterator iterates the distinct values in two sets.
-    pub fn iter(&self) -> impl Iterator<Item = u64> + '_ {
-        self.first.union(self.second).cloned()
+    /// [port, T3] `first.union(second).cloned()` (iterator adapters) as a
+    /// materialised Vec: every id of either set, each once.
+    #[verifier::external_body]
+    pub fn iter(&self) -> (out: Vec<u64>)
+        ensures out@.to_set() == self.ids_view(), out@.no_duplicates(),
+    {
+        let mut out = Vec::with_capacity(self.first.len() + self.second.len());
+        for id in self.first.iter() { out.push(*id); }
+        for id in self.second.iter() { if !self.first.contains(id) { out.push(*id); } }
+        out
     }
 
     /// Checks if union is empty.
@@ -124,9 +160,13 @@ impl<'a> Union<'a> {
     /// Gets the count of the union.
     ///
     /// The time complexity is O(n).
-    pub fn len(&self) -> usize {
-        // Usually, second is empty.
-        self.first.len() + self.second.len() - self.second.intersection(self.first).count()
+    pub fn len(&self) -> (n: usize)
+        ensures n == self.ids_view().len(),
+    {
+        // [port, T3] `first.len() + second.len() - intersection().count()` == |first ∪ second|
+        let ids = self.iter();
+        proof { ids@.unique_seq_to_set(); }
+        ids.len()
     }
 }
 
@@ -149,5 +189,9 @@ pub fn entry_approximate_size(e: &Entry) -> usize {
     // If entry_type is conf change, in general, the size should be
     // tag(5) + entry_type(1) + term(1) + index(2) + data(1) + context(1) = 11.
     // We choose 12 in case of large index or large data for normal entry.
-    e.data.len() + e.context.len() + 12
+    // [port, T9] saturating: Verus demands overflow freedom; the sum only
+    // saturates at physically impossible entry sizes.
+    e.data.len().saturating_add(e.context.len()).saturating_add(12)
 }
+
+} // verus!
