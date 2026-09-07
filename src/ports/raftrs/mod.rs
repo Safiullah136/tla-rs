@@ -1,31 +1,104 @@
-//! Stage-2 A1: the raft-rs port. Module layout mirrors tikv/raft-rs `src/`
-//! one-to-one (pinned at third_party/raft-rs.lock) so the port stays
+//! Stage-2 A1: the raft-rs port. This file mirrors raft-rs `src/lib.rs`
+//! (pinned at third_party/raft-rs.lock): the `fatal!` macro, the hash-map
+//! aliases, the module tree and the public re-exports, so the port stays
 //! drop-in shaped for the eventual tikv adapter shell (roadmap §5).
 //!
-//! Gated out at the file level (first-submission scope, roadmap §1 decisions):
-//!   confchange/*   -- membership change (extension phase 1)
-//!   read_only.rs   -- ReadIndex / lease reads (extension phase 3)
-//!   */datadriven_test.rs -- test harnesses
-//! Gated out at the path level inside retained files: see
-//! docs/ghost-log/raftrs-port-audit.md §3.
+//! Module bodies are seeded verbatim from the original by
+//! scripts/port_seed.py (import re-anchoring only); every further edit is
+//! logged in docs/ghost-log/raftrs-port-audit.md §4 and measured by
+//! scripts/port_diff.sh. Two files are the port's own: `eraftpb.rs`
+//! (protobuf types as plain structs, T2) and `shims.rs` (the external
+//! crates raft-rs depends on, T1/T9).
 //!
-//! Discipline (audit doc §1): structure, decomposition, call graph and
-//! statement order are preserved; only the transformations in the allowed
-//! list are applied, each logged. Every ledger entry is measured by
-//! scripts/port_diff.sh against the pinned original.
+//! Gating (first-submission scope, roadmap §1 decisions) is by
+//! configuration and host contract, not by deletion: confchange/*,
+//! read_only.rs, prevote, snapshot, ... are ported so the sources stay
+//! whole, and are pinned unreachable per audit doc §3. Only the
+//! `*/datadriven_test.rs` harnesses are dropped (they are `cfg(test)`).
 //!
-//! A1 plan: all modules start `#[verifier::external]` until the crate
-//! compiles (`verus --compile`); A2 removes the attribute module by module.
+//! Verus treats everything outside `verus!` as external, so at A1 the
+//! port is compiled by rustc only; A2 brings modules into the verified
+//! region one at a time.
+
+#![allow(dead_code)]
+#![allow(unused_imports)]
+#![allow(unused_variables)]
+#![allow(unused_mut)]
+#![allow(clippy::all)]
+// raft-rs feature flags (`default-logger`, `failpoints`, `protobuf-codec`) are
+// not features of this crate; the `cfg`s stay verbatim and evaluate to false.
+#![allow(unexpected_cfgs)]
+#![allow(unused_macros)]
+
+/// raft-rs `lib.rs`: `fatal!` logged at crit level and panicked. Without a
+/// logger the message is still the panic payload (T1).
+macro_rules! fatal {
+    ($logger:expr, $msg:expr) => {{
+        panic!("{}", $msg)
+    }};
+    ($logger:expr, $fmt:expr, $($arg:tt)+) => {{
+        panic!($fmt, $($arg)+)
+    }};
+}
+
+/// slog's `warn!` as a no-op (T1). Textually scoped so every module below
+/// sees it; see shims.rs for why it is not routed through `use`.
+macro_rules! warn {
+    ($($t:tt)*) => { () };
+}
 
 pub mod eraftpb;
-pub mod errors;
-pub mod config;
-pub mod util;
-pub mod status;
-pub mod storage;
-pub mod log_unstable;
-pub mod raft_log;
-pub mod quorum;
-pub mod tracker;
-pub mod raft;
+pub mod shims;
+
+mod confchange;
+mod config;
+mod errors;
+mod log_unstable;
+mod quorum;
+mod raft;
+mod raft_log;
 pub mod raw_node;
+mod read_only;
+mod status;
+pub mod storage;
+mod tracker;
+pub mod util;
+
+pub use self::raft::{
+    vote_resp_msg_type, Raft, SoftState, StateRole, CAMPAIGN_ELECTION, CAMPAIGN_PRE_ELECTION,
+    CAMPAIGN_TRANSFER, INVALID_ID, INVALID_INDEX,
+};
+pub use confchange::{Changer, MapChange};
+pub use config::Config;
+pub use errors::{Error, Result, StorageError};
+pub use log_unstable::Unstable;
+pub use quorum::joint::Configuration as JointConfig;
+pub use quorum::majority::Configuration as MajorityConfig;
+pub use raft_log::{RaftLog, NO_LIMIT};
+pub use shims::raft_proto::protocompat;
+#[allow(deprecated)]
+pub use raw_node::is_empty_snap;
+pub use raw_node::{LightReady, Peer, RawNode, Ready, SnapshotStatus};
+pub use read_only::{ReadOnlyOption, ReadState};
+pub use status::Status;
+pub use storage::{GetEntriesContext, RaftState, Storage};
+pub use tracker::{Inflights, Progress, ProgressState, ProgressTracker};
+pub use util::majority;
+
+pub mod prelude {
+    pub use crate::ports::raftrs::shims::raft_proto::prelude::*;
+
+    pub use crate::ports::raftrs::config::Config;
+    pub use crate::ports::raftrs::raft::Raft;
+    pub use crate::ports::raftrs::storage::{RaftState, Storage};
+    pub use crate::ports::raftrs::raw_node::{Peer, RawNode, Ready, SnapshotStatus};
+    pub use crate::ports::raftrs::Progress;
+    pub use crate::ports::raftrs::status::Status;
+    pub use crate::ports::raftrs::read_only::{ReadOnlyOption, ReadState};
+}
+
+/// raft-rs `lib.rs` used `fxhash`; the port uses std's default hasher (T7).
+/// The maps involved are keyed by peer id and hold a handful of entries.
+pub type DefaultHashBuilder = std::collections::hash_map::RandomState;
+pub type HashMap<K, V> = std::collections::HashMap<K, V, DefaultHashBuilder>;
+pub type HashSet<K> = std::collections::HashSet<K, DefaultHashBuilder>;

@@ -6,8 +6,8 @@
 #
 # The mapping below IS the module layout of src/ports/raftrs (kept 1:1 with
 # raft-rs so that the port stays drop-in shaped, see the audit doc §2).
-# Gated-out originals (confchange/*, read_only.rs, datadriven tests) are not
-# listed: their absence is the diff.
+# Only the `*/datadriven_test.rs` harnesses are absent (cfg(test)); the
+# gated modules (confchange/*, read_only.rs) are ported and listed.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ORIG="$ROOT/third_party/raft-rs/src"
@@ -32,6 +32,10 @@ config.rs:config.rs
 errors.rs:errors.rs
 status.rs:status.rs
 util.rs:util.rs
+read_only.rs:read_only.rs
+confchange.rs:confchange.rs
+confchange/changer.rs:confchange/changer.rs
+confchange/restore.rs:confchange/restore.rs
 "
 
 # Strip the port's own header block (lines up to and including the first

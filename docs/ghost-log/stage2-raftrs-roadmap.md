@@ -110,9 +110,13 @@ log 能否逐段闭合到 spec"——效果无动作可记或效果值不等即�
 
 **A1 —— 编译通过**（最大未知库存的前置暴露）：
 
-- [ ] 全模块先标 external，`verus --compile` 出 rlib——纯机械，专门趟子集地雷
-      （泛型/Storage trait/组合子/类型问题全在此级现形）；
-- [ ] 验收：移植版作为普通 crate 编译通过，变换日志覆盖全部 diff-1 改动。
+- [x] `verus --compile` 出 rlib（2026-09-07）。实测无需标 external：Verus 默认把
+      verus! 之外的代码视为 external。A1 只触发了依赖消除（slog/rand/fail/
+      protobuf/getset/thiserror/fxhash → `shims.rs` + `eraftpb.rs`），泛型/组合子/
+      unsafe/排序 rustc 照单全收——T3–T6 推迟到 A2 第 0 步；
+- [x] 验收：20 模块 10,001 行、逐字保留 98%，账本 `raftrs-port-audit.md` §4 覆盖
+      全部 171 个 removed 行。裁决修订：confchange/read_only 也移植（缠绕太深，
+      文件级删除损害结构保真），A2 保持 external。
 
 **A2 —— exec 检查干净**：
 

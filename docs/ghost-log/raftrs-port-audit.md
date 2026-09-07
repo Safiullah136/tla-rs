@@ -45,17 +45,35 @@
 | 字符串/格式化 | T8 | `format!`/`String`/Display 外提到 external 模块 | 19 处（errors/Display） | 非热路径 |
 | 其他 | T9 | `mem::take` 系、`Option` 组合子等零星子集问题的局部改写 | ~6 处 | 逐条记 |
 
-每条 §4 记录必须引用一个 T 编号。
+每条 §4 记录必须引用一个 T 编号。另设两个记账类：**T9-import**（import 路径
+重锚定：端口住在更大的 crate 里，`crate::` 与外部 crate 名需改指
+`crate::ports::raftrs::{,shims::}`，由 `scripts/port_seed.py` 机械执行并逐文件计数）
+与 **T9-lib**（raft-rs `lib.rs` 的镜像 `mod.rs`）。
+
+**A1 实测（2026-09-07）**：编译通过只用到了 T1、T2、T7、T8、T9。**T3（组合子）、
+T4（单态化）、T5（unsafe）、T6（排序）在 A1 一行未动**——它们是 Verus 验证区的
+子集限制，rustc 本身照单全收；按"每类变换单独可量"的原则推迟到 A2 第 0 步执行。
+T1 的实际做法也比清单更保守：slog 宏不删除，而是由 shim 定义为展开成 `()` 的
+空宏（`shims.rs`），87 处调用 / 501 行原样留在源码里（死代码），仅 util.rs 的
+KV 格式化函数（29 行）真正删除。
 
 ## 3. 裁剪清单与配置门（首投范围：选主 + 复制 + 提交）
 
-### 3.1 文件级 gate（不移植）
+### 3.1 文件级处置
 
-| raft-rs 文件 | 行数 | 理由 |
+**裁决修订（A1 第 1 天，2026-09-07）**：confchange/* 与 read_only.rs **也移植**，
+不做文件级删除。理由：raft.rs / raw_node.rs / tracker.rs 与它们缠绕（`read_only`
+字段、`Changer`、`ConfChangeI`、joint quorum），文件级删除要在保留文件里做数十处
+手术，直接损害"结构 100% 保真"的主张；而 gate 的语义本就是"不可达"而非"不存在"
+（§3.2）。这两块在 A2 保持 external（不进验证区），A3 不插桩。
+
+| raft-rs 文件 | 行数 | 处置 |
 |---|---|---|
-| `confchange/{changer,restore}.rs`, `confchange.rs` | 472 | 成员变更 → 扩展第 1 期（upstream tla-rs 模型现成） |
-| `read_only.rs` | 136 | ReadIndex / lease 读 → 扩展第 3 期 |
-| `*/datadriven_test.rs` | 406 | 测试 harness |
+| `confchange/{changer,restore}.rs`, `confchange.rs` | 472 | 移植；成员变更路径按 §3.2 钉死；A2 保持 external |
+| `read_only.rs` | 136 | 移植；ReadIndex 路径按 §3.2 钉死；A2 保持 external |
+| `*/datadriven_test.rs` | 406 | 不移植（`cfg(test)` harness） |
+| `lib.rs` | 599 | 由 `mod.rs` 镜像其非文档部分（宏、别名、模块树、re-export）；文档示例不搬 |
+| （raft-proto crate）`eraftpb.proto` + helpers | — | `eraftpb.rs` 自有结构 + 访问器 + 精确 `compute_size`（T2） |
 
 ### 3.2 路径级 gate（文件保留，路径钉死）
 
@@ -89,33 +107,61 @@
 
 （本表由 `spec-raft-tla-alignment.md` §4.4 迁入，该处保留指针。）
 
-## 4. diff-1 分类账（每处变换一行；A1 填写）
+## 4. diff-1 分类账（每处变换一行）
 
-格式：`模块 | 原行号 | T 类 | 变换 | 备注`。`scripts/port_diff.sh` 的
-added/removed 数须能被本表逐条解释。
+`scripts/port_diff.sh` 的 added/removed 数由本表逐条解释（端口文件头 4 行
+`//!` 不计）。**A1 收口（2026-09-07）**：20 个模块、原版 10,001 行 → removed 171、
+added 183、逐字保留 **98%**；`verus --crate-type=dylib --compile src/lib.rs` 出
+`liblib.so`，全 crate 门 1256 项 0 错误 0 trigger 注记不变（端口全部在 verus!
+之外，Verus 默认视为 external，A1 无需任何标记）。
+
+### 4.0 端口自有文件（无原文对应）
+
+| 文件 | 类 | 内容 |
+|---|---|---|
+| `mod.rs` | T9-lib, T1, T7 | raft-rs `lib.rs` 镜像：模块树、`pub use`、`prelude`；`fatal!` 改为直接 `panic!`（原版先经 slog 打 crit 再 panic，消息保留）；`HashMap`/`HashSet` 别名由 fxhash 改 std `RandomState`（T7；键为 peer id，条目个位数） |
+| `shims.rs` | T1, T9 | `slog`：`Logger` 单元类型 + 六个展开为 `()` 的空宏（`warn` 经 crate 根 `#[macro_export]` 别名绕开内建属性名冲突）；`rand`：`rng().random_range(a..b)` 为进程级 xorshift64*（选举超时抖动，区间内任意值合法）；`fail`：`fail_point!` 空宏；`raft_proto`：re-export eraftpb 及 helpers、`protocompat`、`prelude` |
+| `eraftpb.rs` | T2 | proto 消息 → `pub` 字段 struct；singular message 字段用 `Option<_>`（prost/rust-protobuf "present" 语义，getter 缺省返回静态默认值）；提供源码调用到的全部 `get_/set_/mut_/take_/has_` 访问器；`compute_size` 按 protobuf3 线格式精确计算（varint tag/len、缺省省略、字段 16 双字节 tag），保证 `limit_size` 分批与原版逐字节一致；`PbMessage`/`PbMessageExt`/`PbError`；ConfChange 编解码用定长小端布局（仅 gate 路径可达） |
+
+### 4.1 逐模块条目
 
 | 模块 | 原行 | T | 变换 | 备注 |
 |---|---|---|---|---|
-| （空） | | | | |
+| 全部 20 个模块 | use 行及内联路径 | T9-import | `crate::` → `crate::ports::raftrs::`；`slog::`/`raft_proto::`/`rand::`/`fail::` → `crate::ports::raftrs::shims::…` | `port_seed.py` 输出：raft 17、raft_log 18、log_unstable 13、raw_node 11、storage 6、tracker 5、progress 1、majority 3、joint 3、errors 1、status 4、util 8、read_only 3、confchange 1、changer 3、restore 8 行 |
+| raft.rs | 31, 157 | T9 | 删 `use getset::Getters;`、`#[derive(Getters)]` | RaftCore 上无 `#[get]` 字段，derive 本就无效 |
+| raft.rs | 32 | T1 | slog 导入列表去掉 `warn`（宏改由 mod.rs 文本作用域提供：`warn` 与内建属性同名，不能经 `use` 再导出；Verus 的 rustc 又拒绝 `#[macro_export]` 别名） | `port_seed.py` 规则化 |
+| raft_log.rs | 22 | T1 | 删 `use …slog::warn;`（同上，`warn` 由 mod.rs 文本作用域提供） | |
+| log_unstable.rs | — | — | 仅 T9-import | |
+| raw_node.rs | 38–40 | — | 仅 T9-import；`#[cfg(feature = "bytes")]` 为假，`Bytes = Vec<u8>` 分支生效（探针决定 3，零改动） | |
+| storage.rs | 31, 35 | T9 | 删 `use getset::{Getters, Setters};`、derive 中的 `Getters, Setters` | RaftState 上无字段属性 |
+| tracker.rs | 29, 33–94, 191–210 | T9 | 删 `use getset::Getters;`、两个 derive 中的 `Getters`、7 行 `#[get = …]`；补两个 `impl` 块手写同名 getter（`voters/learners/learners_next/auto_leave`，`conf/votes/max_inflight`，返回 `&T` 与 getset 一致） | +16 行 |
+| tracker/{progress,inflights,state}.rs | — | — | 仅 T9-import（inflights/state 零改动） | |
+| quorum.rs, quorum/{majority,joint}.rs | — | — | 仅 T9-import（quorum.rs 零改动） | T5/T6 留待 A2 |
+| config.rs | — | — | 零改动 | |
+| errors.rs | 7, 5–50, 69–85 | T8 | 删 `use thiserror::Error;`、两个 derive 中的 `Error`、17 行 `#[error(…)]`、4 处内联 `#[from]`；手写 `Display`（消息逐字同原 `#[error]` 串）、`std::error::Error`、4 个 `From` impl | +55 行 |
+| status.rs | — | — | 仅 T9-import | |
+| util.rs | 9, 16, 91–119 | T1 | 删 slog KV 导入 2 行与 `FormatKeyValueList`/`format_kv_list`（29 行，仅供 `fatal!` 渲染 KV） | 留 2 行注释标记 |
+| read_only.rs, confchange.rs, confchange/{changer,restore}.rs | — | — | 仅 T9-import | gate 模块，A2 保持 external |
 
-### 4.1 模块进度
+### 4.2 模块进度
 
 | 模块 | 原行数 | 状态 | 逐字保留 | 备注 |
 |---|---|---|---|---|
-| eraftpb.rs | (raft-proto) | 骨架 | n/a | 自有结构，无原文对应 |
-| errors.rs | 174 | 骨架 | | |
-| config.rs | 218 | 骨架 | | |
-| util.rs | 178 | 骨架 | | |
-| status.rs | 53 | 骨架 | | |
-| storage.rs | 812 | 骨架 | | PortStorage |
-| log_unstable.rs | 556 | 骨架 | | |
-| raft_log.rs | 1904 | 骨架 | | A2 义务大户（116 unwrap） |
-| quorum.rs + joint.rs + majority.rs | 74+98+255 | 骨架 | | T5/T6 落点 |
-| tracker.rs + progress/inflights/state | 388+411+426+40 | 骨架 | | |
-| raft.rs | 2966 | 骨架 | | 协议主体 |
-| raw_node.rs | 840 | 骨架 | | Ready 组装 |
+| eraftpb.rs / shims.rs / mod.rs | (自有) | 编译通过 | n/a | |
+| errors.rs | 174 | 编译通过 | 86% | thiserror 手写 |
+| config.rs | 218 | 编译通过 | 100% | |
+| util.rs | 178 | 编译通过 | 80% | KV 格式化删除 |
+| status.rs | 53 | 编译通过 | 92% | |
+| storage.rs | 812 | 编译通过 | 99% | PortStorage 单态化留 A2 |
+| log_unstable.rs | 556 | 编译通过 | 97% | |
+| raft_log.rs | 1904 | 编译通过 | 99% | A2 义务大户 |
+| quorum.rs + joint + majority | 74+98+255 | 编译通过 | 100/96/98% | T5/T6 留 A2 |
+| tracker.rs + progress/inflights/state | 388+411+426+40 | 编译通过 | 96/99/100/100% | |
+| raft.rs | 2966 | 编译通过 | 99% | |
+| raw_node.rs | 840 | 编译通过 | 98% | |
+| read_only.rs, confchange/* | 136+472 | 编译通过 | 见 port_diff | gate |
 
-A1 验收：全部模块"编译通过"，本表逐字保留列有数，§4 账目覆盖全部 removed 行。
+A1 验收 = 全部模块在 `verus --compile` 下编译通过 + 本表覆盖全部 removed 行。**已达成（2026-09-07）。**
 
 ## 5. diff-2 规则（Phase 2 起生效）
 
