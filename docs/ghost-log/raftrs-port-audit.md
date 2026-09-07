@@ -245,9 +245,38 @@ R2a 新增（raft.rs）：
   （ghost_log_exp.rs 模板）。
 - lint 脚本（follow-up）：按上述白名单检查 `+` 行。
 
-## 6. 原版 CI 对拍（差分测试，Phase 3）
+## 6. 原版 CI 对拍（差分测试）
 
-移植版与原版并排喂同一输入序列逐步对拍；两侧配置 = §3.3。记录在此。
+移植版与原版并排喂同一输入序列逐步对拍；两侧配置 = §3.3。
+
+**做法**（2026-09-07，`scripts/bench/raftrs/diff.sh`，驾驭程序 `diff_common.rs` 与基准共用
+两个编译根）：自带确定性 PRNG 按种子生成事件流——全局时钟 tick、随机批量投递、对全体节点跑
+ready/持久化/advance、变长载荷提案、丢包、重复投递、限时分区（30–130 步）、随机 campaign。
+每条发出与投递的消息按字段展开（类型、from/to、term、index、log_term、commit、commit_term、
+reject、reject_hint、request_snapshot、快照索引、context 哈希、每条 entry 的
+(index, term, 类型, 长度, 内容哈希)），每次 ready 打印 ss/hs/entries/committed/light 部分，
+每 200 步打印全体节点 term/lead/role/vote/commit/applied/first/last。两侧痕迹文本必须**逐字节
+相同**（`cmp`）。
+
+**消除原版的非确定性**：raft-rs 唯一随机源是选举超时（`rand::random_range`），配置里把
+`min_election_tick = max_election_tick − 1` 钉死，并按节点 id 错开（同一常数会让全体同时超时、
+永远分票）；哈希遍历顺序由 §7.2 的 fxhash 回退对齐（此前 std SipHash 随机种子让广播顺序每次
+不同，差分不可能逐字节相等）。
+
+**结果**：n ∈ {3, 5} × 配置 {默认；pre_vote + check_quorum + max_size_per_msg=1024 +
+max_inflight_msgs=4} × 20 种子 × 6000 步，**80/80 痕迹逐字节相同**（每份 1–2 万行）。
+覆盖（n=5 配置 1 种子 1 的 4000 步样本）：14 次当选、pre-vote 请求 1361、vote 请求 186、
+AppendEntries 1771、其中拒绝 697（带非零 hint 265，即真实日志冲突回退）、心跳 1827、
+提交批 232 + light 58（末态 216 条已提交）、分区 30 次、丢包 75、重复 55、
+ProposalDropped 279。
+
+**未覆盖**（gate 路径，两侧配置关闭）：快照/压缩、ReadIndex、成员变更、leader transfer、
+batch append、learner。它们在 §3 裁剪清单内、在端口里为 external_body，本节不构成对它们的
+保真证据。
+
+**这证明了什么**：T1–T9 变换（含 §7.2 的三处性能改动）没有改变可观测行为——同一输入下发出的
+每条消息、每次持久化的 hard state、每条提交条目与原版完全一致；也为 A3 插桩后的回归检查提供
+了基线（插桩只加 ghost 行，痕迹必须继续相同）。
 
 ## 7. 性能对比（端口 vs 原版，2026-09-07）
 

@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 mod prelude {
     pub use raft::eraftpb::{ConfState, Entry, HardState, Message, MessageType};
+    pub use raft::SoftState;
     pub use raft::storage::MemStorage;
     pub use raft::{Config, RawNode, StateRole};
     pub type Logger = slog::Logger;
@@ -11,4 +12,8 @@ mod prelude {
 }
 #[path = "../../bench_common.rs"]
 mod bench_common;
-fn main() { bench_common::main() }
+#[path = "../../diff_common.rs"]
+mod diff_common;
+fn main() {
+    if std::env::var("BENCH_MODE").map(|m| m == "diff").unwrap_or(false) { diff_common::main() } else { bench_common::main() }
+}

@@ -1,0 +1,243 @@
+// Differential test (audit §6): the same deterministic scenario is driven
+// against the original raft-rs and against the port; every message, Ready and
+// periodic node state is printed field by field, and the two traces must be
+// byte-identical. Compiled twice like bench_common.rs; only `super::prelude`
+// differs.
+use super::prelude::*;
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    fn below(&mut self, n: u64) -> u64 { self.next() % n }
+}
+
+fn fnv(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn ent_desc(e: &Entry) -> String {
+    format!("({},{},{:?},{},{:x})", e.index, e.term, e.get_entry_type(), e.data.len(), fnv(&e.data[..]))
+}
+
+fn msg_desc(m: &Message) -> String {
+    let ents: Vec<String> = m.entries.iter().map(ent_desc).collect();
+    format!(
+        "{:?} {}->{} t={} i={} lt={} c={} ct={} rej={} hint={} rs={} snap={} ctx={:x} ents=[{}]",
+        m.get_msg_type(), m.from, m.to, m.term, m.index, m.log_term, m.commit, m.commit_term,
+        m.reject, m.reject_hint, m.request_snapshot, m.get_snapshot().get_metadata().index,
+        fnv(&m.context[..]), ents.join(",")
+    )
+}
+
+struct Scenario {
+    nodes: Vec<RawNode<MemStorage>>,
+    isolated: Vec<bool>,
+    iso_until: Vec<usize>,
+    queue: Vec<Message>,
+    out: Vec<String>,
+}
+
+impl Scenario {
+    fn new(n: u64, cfg_kind: u32) -> Scenario {
+        let voters: Vec<u64> = (1..=n).collect();
+        let nodes = (1..=n)
+            .map(|id| {
+                let cs = ConfState::from((voters.clone(), vec![]));
+                let storage = MemStorage::new_with_conf_state(cs);
+                let mut cfg = Config::new(id);
+                cfg.election_tick = 10;
+                cfg.heartbeat_tick = 3;
+                // raft-rs's only randomness: the election timeout. Pin it, but
+                // stagger it per node (a fixed common value splits every vote).
+                cfg.min_election_tick = 10 + 2 * id as usize;
+                cfg.max_election_tick = cfg.min_election_tick + 1;
+                if cfg_kind == 1 {
+                    cfg.pre_vote = true;
+                    cfg.check_quorum = true;
+                    cfg.max_size_per_msg = 1024;
+                    cfg.max_inflight_msgs = 4;
+                }
+                RawNode::new(&cfg, storage, &logger()).unwrap()
+            })
+            .collect();
+        Scenario { nodes, isolated: vec![false; n as usize], iso_until: vec![0; n as usize], queue: Vec::new(), out: Vec::new() }
+    }
+
+    fn emit(&mut self, s: String) { self.out.push(s); }
+
+    fn ready(&mut self, i: usize) {
+        if !self.nodes[i].has_ready() {
+            self.emit(format!("ready n{} none", i + 1));
+            return;
+        }
+        let mut rd = self.nodes[i].ready();
+        let mut line = format!("ready n{}", i + 1);
+        if let Some(ss) = rd.ss() {
+            line += &format!(" ss=({},{:?})", ss.leader_id, ss.raft_state);
+        }
+        if let Some(hs) = rd.hs() {
+            line += &format!(" hs=({},{},{})", hs.term, hs.vote, hs.commit);
+            let hs = hs.clone();
+            log_mut(&mut self.nodes[i].raft).store.wl().set_hardstate(hs);
+        }
+        if !rd.snapshot().is_empty() {
+            line += &format!(" snap={}", rd.snapshot().get_metadata().index);
+            let snap = rd.snapshot().clone();
+            log_mut(&mut self.nodes[i].raft).store.wl().apply_snapshot(snap).unwrap();
+        }
+        let ents = rd.take_entries();
+        if !ents.is_empty() {
+            let d: Vec<String> = ents.iter().map(ent_desc).collect();
+            line += &format!(" ents=[{}]", d.join(","));
+            log_mut(&mut self.nodes[i].raft).store.wl().append(&ents).unwrap();
+        }
+        let committed = rd.take_committed_entries();
+        if !committed.is_empty() {
+            let d: Vec<String> = committed.iter().map(ent_desc).collect();
+            line += &format!(" committed=[{}]", d.join(","));
+        }
+        let mut msgs = rd.take_messages();
+        msgs.extend(rd.take_persisted_messages());
+        let mut light = self.nodes[i].advance(rd);
+        if let Some(ci) = light.commit_index() {
+            line += &format!(" light_commit={}", ci);
+        }
+        let lc = light.take_committed_entries();
+        if !lc.is_empty() {
+            let d: Vec<String> = lc.iter().map(ent_desc).collect();
+            line += &format!(" light_committed=[{}]", d.join(","));
+        }
+        msgs.extend(light.take_messages());
+        self.nodes[i].advance_apply();
+        for m in &msgs {
+            line += &format!("\n  send {}", msg_desc(m));
+        }
+        self.emit(line);
+        self.queue.extend(msgs);
+    }
+
+    fn deliver(&mut self, m: Message, tag: &str) {
+        let to = m.to as usize;
+        let from = m.from as usize;
+        let desc = msg_desc(&m);
+        if to < 1 || to > self.nodes.len() || self.isolated[to - 1] || (from >= 1 && from <= self.nodes.len() && self.isolated[from - 1]) {
+            self.emit(format!("{} dropped(isolated) {}", tag, desc));
+            return;
+        }
+        let r = self.nodes[to - 1].step(m);
+        self.emit(format!("{} {} => {:?}", tag, desc, r.map_err(|e| format!("{:?}", e)).err().unwrap_or_default()));
+    }
+
+    fn state_dump(&mut self, step: usize) {
+        let mut line = format!("state@{}", step);
+        for (i, n) in self.nodes.iter().enumerate() {
+            line += &format!(
+                " n{}[term={} lead={} role={:?} vote={} commit={} applied={} first={} last={} iso={}]",
+                i + 1, n.raft.term, n.raft.leader_id, n.raft.state, n.raft.vote,
+                n.raft.raft_log.committed, n.raft.raft_log.applied,
+                n.raft.raft_log.first_index(), n.raft.raft_log.last_index(), self.isolated[i] as u8
+            );
+        }
+        self.emit(line);
+    }
+}
+
+pub fn run(n: u64, cfg_kind: u32, seed: u64, steps: usize) -> Vec<String> {
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03);
+    let mut sc = Scenario::new(n, cfg_kind);
+    sc.emit(format!("scenario n={} cfg={} seed={} steps={}", n, cfg_kind, seed, steps));
+    for step in 0..steps {
+        // partitions are timed: heal when their window ends
+        for i in 0..sc.isolated.len() {
+            if sc.isolated[i] && sc.iso_until[i] <= step {
+                sc.isolated[i] = false;
+                sc.emit(format!("heal n{}", i + 1));
+            }
+        }
+        let op = rng.below(100);
+        let node = rng.below(n) as usize;
+        if op < 30 {
+            // the clock ticks for everyone
+            let mut line = String::from("tick");
+            for i in 0..sc.nodes.len() {
+                let r = sc.nodes[i].tick();
+                line += &format!(" n{}={}", i + 1, r as u8);
+            }
+            sc.emit(line);
+        } else if op < 60 {
+            // the network drains in bursts (one message per op starves the cluster)
+            let k = 1 + rng.below(8) as usize;
+            if sc.queue.is_empty() {
+                sc.emit("deliver none".to_string());
+            }
+            for _ in 0..k {
+                if sc.queue.is_empty() { break; }
+                let m = sc.queue.remove(0);
+                sc.deliver(m, "deliver");
+            }
+        } else if op < 80 {
+            for i in 0..sc.nodes.len() {
+                sc.ready(i);
+            }
+        } else if op < 94 {
+            let len = rng.below(600) as usize;
+            let byte = (rng.next() & 0xff) as u8;
+            let r = sc.nodes[node].propose(vec![byte], vec![byte; len]);
+            sc.emit(format!("propose n{} len={} => {:?}", node + 1, len, r.map_err(|e| format!("{:?}", e)).err().unwrap_or_default()));
+        } else if op < 96 {
+            if !sc.queue.is_empty() {
+                let m = sc.queue.remove(0);
+                sc.emit(format!("drop {}", msg_desc(&m)));
+            }
+        } else if op < 98 {
+            if !sc.queue.is_empty() {
+                let m = sc.queue[0].clone();
+                sc.deliver(m, "duplicate");
+            }
+        } else if op < 99 {
+            // a partition of 30..130 steps, only after the cluster had time to elect
+            if step > 300 && !sc.isolated[node] {
+                sc.isolated[node] = true;
+                sc.iso_until[node] = step + 30 + rng.below(100) as usize;
+                sc.emit(format!("isolate n{} until {}", node + 1, sc.iso_until[node]));
+            }
+        } else {
+            let r = sc.nodes[node].campaign();
+            sc.emit(format!("campaign n{} => {:?}", node + 1, r.map_err(|e| format!("{:?}", e)).err().unwrap_or_default()));
+        }
+        if step % 200 == 199 {
+            sc.state_dump(step);
+        }
+    }
+    // settle: heal, drain
+    for i in 0..sc.isolated.len() { sc.isolated[i] = false; }
+    for _ in 0..2000 {
+        if sc.queue.is_empty() && !sc.nodes.iter().any(|nd| nd.has_ready()) { break; }
+        for i in 0..sc.nodes.len() { sc.ready(i); }
+        while !sc.queue.is_empty() { let m = sc.queue.remove(0); sc.deliver(m, "settle"); }
+    }
+    sc.state_dump(steps);
+    sc.out
+}
+
+pub fn main() {
+    let n: u64 = std::env::var("DIFF_N").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+    let cfg: u32 = std::env::var("DIFF_CFG").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let seed: u64 = std::env::var("DIFF_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let steps: usize = std::env::var("DIFF_STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(3000);
+    for line in run(n, cfg, seed, steps) {
+        println!("{}", line);
+    }
+}

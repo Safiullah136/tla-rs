@@ -6,6 +6,7 @@ use vstd::prelude::*;
 mod ports; // -> ports/mod.rs -> src/ports/raftrs
 mod prelude {
     pub use crate::ports::raftrs::eraftpb::{ConfState, Entry, HardState, Message, MessageType};
+    pub use crate::ports::raftrs::SoftState;
     pub use crate::ports::raftrs::storage::MemStorage;
     pub use crate::ports::raftrs::{Config, RawNode, StateRole};
     pub use crate::ports::raftrs::shims::slog::Logger;
@@ -16,4 +17,8 @@ mod prelude {
 }
 #[path = "bench_common.rs"]
 mod bench_common;
-fn main() { bench_common::main() }
+#[path = "diff_common.rs"]
+mod diff_common;
+fn main() {
+    if std::env::var("BENCH_MODE").map(|m| m == "diff").unwrap_or(false) { diff_common::main() } else { bench_common::main() }
+}
