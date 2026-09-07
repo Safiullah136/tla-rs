@@ -75,6 +75,27 @@ raft-rs **性能同档** + **可 plugin 进 tikv**。运行时校验器（③b�
 - [x] ③b 运行时校验器：**不做**——项目主张以 ③c 完整证明 + 性能同档 + tikv
       plugin 为准（③b 相关机制保留在方法论文档中，不在本项目执行范围）。
 
+## 1.5 Phase A0.5：闭合性对表（第二轮 hardening，A3 的前置）
+
+Phase 0 补的是"raft.tla 有而我们没有"的洞；A0.5 按**闭合性透镜**（"raft-rs 的
+log 能否逐段闭合到 spec"——效果无动作可记或效果值不等即闭不上）补"raft-rs 有
+而 spec 记不了账"的洞。预审结果见 `spec-raft-tla-alignment.md` §4，任务：
+
+- [x] 新动作 `LRejectVote`（拒票发送）+ `LLoseElection`（败选转身）——ghost_log
+      词汇表/label_compatible/桥接同步；标本闭合两者（2026-09-07）；
+- [x] 放宽 `LSendAppendEntries` 与 `LHandleAppendReject`：以**新动作**
+      `LSendAppendEntriesAdvance` / `LHandleAppendRejectTo` 落地（严格版保留，
+      生成码 ensures 引用它们不可动）；LNextAtomic 至 16 分支；oracle/
+      refinement_proof 零修改（只增析取）；标本不练这两个，留给移植版；
+- [x] 配置门条款：先录入 `spec-raft-tla-alignment.md` §4.4（audit 文档 A1 才建，
+      届时移入）；
+- [ ] 契约②视图设计定稿：心跳↦空AE、广播 N↦1 展开式发射耦合、载荷 u64 限定；
+- [ ] **正式重跑闭合性预审**：对 gate 后的 raft-rs 核心路径逐效果清点（每个标记
+      状态写入、每次发送 ↦ 归属动作），确认无第六条漏网——预审清单即 A3 的
+      close 落点标注初稿。
+
+验收：全 crate 绿 + 预审清单显示每个效果均有归属动作或视图汇率。
+
 ## 2. Phase 1：移植轨道（A1–A2，不依赖 spec，可与 Phase 0 并行开工）
 
 **第 0 天决定**：

@@ -77,6 +77,48 @@ verus! {
         }]
     }
 
+    /// Reject a vote request (A0.5 hardening, raft.tla's RequestVoteResponse
+    /// with voteGranted=FALSE): stale term, already voted for another
+    /// candidate, or candidate's log not up-to-date. State unchanged; sends
+    /// the refusal (raft-rs always responds; previously unmodeled).
+    // @automan predicate(s: in, s_: out, c: in, candidate_term: in, candidate_last_log_term: in, candidate_last_log_index: in, candidate_id: in, sent_packets: out)
+    pub open spec fn LRejectVote(
+        s: LState, s_: LState, c: LConstants,
+        candidate_term: int, candidate_last_log_term: int, candidate_last_log_index: int,
+        candidate_id: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& ({
+            ||| candidate_term < s.current_term
+            ||| s.has_voted && s.voted_for != candidate_id
+            ||| !log_up_to_date(s, candidate_last_log_term, candidate_last_log_index)
+        })
+        &&& s_ == s
+        &&& sent_packets == seq![LRaftMessage::VoteResponse {
+            term: s.current_term,
+            granted: false,
+            voter: c.my_id,
+            voter_last_log_index: s.log.len() as int,
+            voter_last_log_term: if s.log.len() == 0 { 0int } else { s.log[s.log.len() - 1].term },
+        }]
+    }
+
+    /// Abdicate a candidacy (A0.5 hardening): a candidate returns to Follower
+    /// at the SAME term (raft-rs does this on a majority of vote rejections).
+    /// has_voted / voted_for are deliberately RETAINED -- resetting them at an
+    /// unchanged term would permit double voting; only the vote tally clears.
+    // @automan predicate(s: in, s_: out, c: in, sent_packets: out)
+    pub open spec fn LLoseElection(
+        s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s.role is Candidate
+        &&& s_ == (LState {
+            role: LServerRole::Follower,
+            votes_granted: Set::<int>::empty(),
+            ..s
+        })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
     /// Receive a vote granted response
     // @automan predicate(s: in, s_: out, c: in, vote_term: in, vote_granted: in, voter: in, sent_packets: out)
     pub open spec fn LReceiveVoteGranted(
@@ -173,6 +215,65 @@ verus! {
             has_entry: has_entry,
             leader_commit: s.commit_index,
         }]
+    }
+
+    /// Leader sends AppendEntries with OPTIMISTIC next_index advance (A0.5
+    /// hardening): raft-rs in replicate state moves next_idx forward at send
+    /// time rather than waiting for the response. Same guards and message as
+    /// LSendAppendEntries (entry required), plus the bookkeeping advance to
+    /// prev_log_index + 2 (one entry sent). A separate atomic action so the
+    /// strict variant -- which the generated code ensures -- stays untouched.
+    // @automan predicate(s: in, s_: out, c: in, follower: in, entry_value: in, prev_log_index: in, prev_log_term: in, follower_u64: in, sent_packets: out)
+    pub open spec fn LSendAppendEntriesAdvance(
+        s: LState, s_: LState, c: LConstants,
+        follower: int, entry_value: int, prev_log_index: int, prev_log_term: int,
+        follower_u64: u64, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s.role is Leader
+        &&& c.servers.contains(follower)
+        &&& follower_u64 as int == follower
+        &&& prev_log_index >= 0
+        &&& s.log.len() >= prev_log_index + 1
+        &&& (prev_log_index > 0 ==> s.log[prev_log_index - 1].term == prev_log_term)
+        &&& s.log[prev_log_index].value == entry_value
+        &&& s.log[prev_log_index].term == s.current_term
+        &&& prev_log_index + 2 <= u64::MAX as int
+        &&& s_ == (LState {
+            next_index: s.next_index.insert(follower_u64, (prev_log_index + 2) as u64),
+            ..s
+        })
+        &&& sent_packets == seq![LRaftMessage::AppendEntries {
+            term: s.current_term,
+            leader: c.my_id,
+            prev_index: prev_log_index,
+            prev_term: prev_log_term,
+            value: entry_value,
+            has_entry: true,
+            leader_commit: s.commit_index,
+        }]
+    }
+
+    /// Handle a failed AppendEntries response with a FLEXIBLE backtrack (A0.5
+    /// hardening): raft-rs jumps next_index using the response's reject hint
+    /// rather than decrementing by one. Backtrack policy is bookkeeping, not
+    /// safety; any in-range target is allowed. A separate atomic action so the
+    /// strict decrement-by-one variant stays untouched.
+    // @automan predicate(s: in, s_: out, c: in, resp_term: in, resp_success: in, resp_match_index: in, resp_follower: in, follower: in, new_next_index: in, sent_packets: out)
+    pub open spec fn LHandleAppendRejectTo(
+        s: LState, s_: LState, c: LConstants,
+        resp_term: int, resp_success: bool, resp_match_index: int, resp_follower: int,
+        follower: u64, new_next_index: u64, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s.role is Leader
+        &&& resp_success == false
+        &&& c.servers.contains(follower as int)
+        &&& new_next_index >= 1
+        &&& new_next_index as int <= s.log.len() + 1
+        &&& s_ == (LState {
+            next_index: s.next_index.insert(follower, new_next_index),
+            ..s
+        })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
     /// Follower handles AppendEntries: accepts entries if term >= current_term

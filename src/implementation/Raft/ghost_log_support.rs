@@ -169,6 +169,27 @@ pub open spec fn raj_label(
     }
 }
 
+/// The refusal a rejected RequestVote must send, per LRejectVote: the
+/// responder's own current term, granted false, own last-log summary.
+pub open spec fn vote_reject_resp(s: LState, c: LConstants) -> LRaftMessage {
+    LRaftMessage::VoteResponse {
+        term: s.current_term,
+        granted: false,
+        voter: c.my_id,
+        voter_last_log_index: s.log.len() as int,
+        voter_last_log_term: if s.log.len() == 0 { 0int } else { s.log[s.log.len() - 1].term },
+    }
+}
+
+pub open spec fn rvj_label(term: u64, llt: u64, lli: u64, candidate_id: u64) -> ActionLabel {
+    ActionLabel::RejectVote {
+        candidate_term: term as int,
+        candidate_last_log_term: llt as int,
+        candidate_last_log_index: lli as int,
+        candidate_id: candidate_id as int,
+    }
+}
+
 pub open spec fn gv_label(term: u64, llt: u64, lli: u64, candidate_id: u64) -> ActionLabel {
     ActionLabel::GrantVote {
         candidate_term: term as int,

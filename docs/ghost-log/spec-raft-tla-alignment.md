@@ -1,8 +1,9 @@
 # 原子 Raft spec 与 raft.tla 的对表清单
 
-> Phase 0 验收文档，2026-09-06
+> Phase 0 验收文档，2026-09-06；A0.5 第二轮补记，2026-09-07
 > 对象：`src/protocol/Raft/raft.rs`（动作谓词）+ `raft_refinement.rs::LNextAtomic`
-> （12 分支精化目标）。锚点：Ongaro 的 raft.tla 与 Raft 论文 §5。
+> （16 分支精化目标：11 原始 + 1 Phase 0 + 4 A0.5）。锚点：Ongaro 的 raft.tla 与
+> Raft 论文 §5；A0.5 的锚点是 raft-rs 的实际行为（闭合性透镜）。
 
 ## 1. Phase 0 硬化（本次补齐的三个洞）
 
@@ -43,7 +44,63 @@ HandleAppendResponse/HandleAppendReject）、提交推进（AdvanceCommitIndex�
 | 网络模型 | 消息集合（可丢/可重） | sent_packets 序列按段计 | log 层的 sends_between 语义；raft-rs 阶段发射耦合于 msgs 入队处 |
 | 成员变更/快照/ReadIndex/PreVote | raft.tla 扩展版本有 | 未建模（feature gate） | 分期扩展第 1–3 期；成员变更模型在 upstream tla-rs 现成 |
 
-## 4. 验证状态
+## 4. raft-rs 闭合性预审（A0.5 的工作输入，2026-09-06）
+
+判据："从 raft-rs 得到的 log 能否闭合到本 spec"。log 吸收**形状**（拆分/交错/
+次序），绝不吸收**账面不等**——效果无动作可记或效果值不等，段闭不上。按此透镜
+对 raft-rs 核心路径逐效果清点：
+
+### 4.1 硬阻塞（第二轮 hardening 任务，Phase 0 同款手术）
+
+| # | raft-rs 行为 | 闭不上的原因 | 修法 |
+|---|---|---|---|
+| 1 | 拒票发送（投票响应 reject=true） | 无动作认领该 Send | 新动作 `LRejectVote`（raft.tla voteGranted=FALSE） |
+| 2 | 败选转身（多数拒票→同 term 退回 follower） | role 写入无动作（StepDown 需更高 term） | 新动作 `LLoseElection` |
+| 3 | 批量 entries：N 条 entry 一条响应,拆 N 个单条动作则响应数差 N-1 | 响应账不等 | **配置门**：`max_size_per_msg = 0` 强制单条/消息（配置非改码,首投合法 gate;spec 批量化留扩展期） |
+| 4 | next_index 乐观推进（replicate 状态发送即前移） | LSendAppendEntries 框定 next 不变,效果值不等 | 放宽 LSendAppendEntries 允许 next 推进（raft.tla 外的实现优化） |
+| 5 | reject 回退用 reject_hint 跳跃 | LHandleAppendReject 只许减一,回退量不等 | 放宽为任意合法回退（backtrack 策略非安全内容） |
+
+（4、5 为第二轮按"逐效果对账"透镜新挖出——功能覆盖透镜看不见它们，
+故 A0.5 必须以本透镜正式重跑一遍全部核心路径。）
+
+**落地（2026-09-07）**：
+
+| # | 落点 | 状态 |
+|---|---|---|
+| 1 | `LRejectVote`（第 13 分支）：guard = 三种拒绝理由之一（term 过时 / 已投他人 / log 不够新），状态不变，发 granted=false 响应 | spec + 词汇表 + 标本三条拒票路径闭合 |
+| 2 | `LLoseElection`（第 14 分支）：guard 仅 `role is Candidate`；效果 = role→Follower、votes_granted 清空；**has_voted/voted_for 保留**（同 term 退位若重置投票即允许双投） | spec + 词汇表 + 标本 handle_vote_response 拒票计数达 quorum 时闭合；计数器 `rejections` 为**未标记字段**（何时退位是实现策略，非 spec 内容） |
+| 3 | 配置门：见 §4.4 | 条款已录，待移入 port audit 文档 |
+| 4 | `LSendAppendEntriesAdvance`（第 15 分支）：guard/消息与严格版相同，效果多一项 next_index[f] := prev+2 | 另起新动作而非改旧动作——生成码 raft_gen.rs 的 ensures 引用严格版，改旧动作即触碰生成码；标本 leader 仍用严格版，新动作由 raft-rs 移植版首次闭合 |
+| 5 | `LHandleAppendRejectTo`（第 16 分支）：new_next_index 任意，只要 1 ≤ nni ≤ log.len()+1 | 同上 |
+
+oracle（composite→atomic）与 refinement_proof 零修改：LNextAtomic 只增析取分支，
+旧证明的见证仍然成立。
+
+### 4.2 汇率题（契约②视图设计后可闭）
+
+- 心跳 ↦ 空 AppendEntries 视图（prev=0 平凡过 prev_log_ok,commit 公式兼容;
+  HeartbeatResponse ↦ AppendResponse;leader 收响应无标记效果=stutter）；
+- 广播 N↦1：ghost Send 记语义广播一条,发射耦合改"wire 队列 = expand(语义发送)"；
+- 载荷 bytes ↦ int：首投 harness 限定 u64 载荷 + 解码视图（根治=value 类型加宽,
+  与 upstream LLogValue 枚举化同向,扩展期合并时一并）；
+- 多余 wire 字段（reject_hint 等）：视图合法遗忘。
+
+### 4.3 已可闭合（零修改）
+
+becomeLeader 的 no-op entry ↦ `BecomeLeader ; ClientRequest(noop)` 两段分解
+（编码约定,log 吸收分解是本行）。
+
+### 4.4 配置门条款（首投 raft-rs 的合法 gate，配置非改码）
+
+| 配置 | 值 | 理由 |
+|---|---|---|
+| `max_size_per_msg` | 0 | 单 entry/消息，使 AppendEntries 与 spec 的单条载荷一一对应（§4.1 #3）；spec 批量化留扩展期 |
+| `pre_vote` | false | 首投不建模 prevote；差分测试时原版同配置 |
+| `check_quorum` | false | lease/时钟类行为出界（§6 非目标） |
+
+本表在 `raftrs-port-audit.md`（A1 建立）落成后移入该文档，此处保留指针。
+
+## 5. 验证状态
 
 硬化后全 crate 门：**1,256 项验证，0 错误，0 auto-trigger 注记**（钉住版
 0.2026.08.02）。oracle 引理（composite→atomic）零修改通过——guard 事实

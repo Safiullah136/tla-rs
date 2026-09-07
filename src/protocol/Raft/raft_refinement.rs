@@ -14,8 +14,9 @@ use vstd::prelude::*;
 
 verus! {
 
-/// The old 11-branch atomic LNext (before Phase 27.4 composite rewrite).
-/// Each branch is an individual atomic spec action.
+/// The atomic LNext: the 11 original branches (before the Phase 27.4
+/// composite rewrite), plus branch 12 (stage-2 Phase 0) and branches 13-16
+/// (stage-2 A0.5). Each branch is an individual atomic spec action.
 pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
     ||| exists |sent_packets: Seq<LRaftMessage>|
             LTimeout(s, s_, c, sent_packets)
@@ -56,6 +57,18 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
     // those sends existed only in the composite layer.
     ||| exists |at: int, api: int, apt: int, ahe: bool, sent_packets: Seq<LRaftMessage>|
             LRejectAppendEntries(s, s_, c, at, api, apt, ahe, sent_packets)
+    // Branches 13-16 (A0.5 closability hardening, per the raft-rs pre-audit
+    // in docs/ghost-log/spec-raft-tla-alignment.md §4): behaviors raft-rs
+    // exhibits that the spec previously could not account.
+    ||| exists |ct: int, cllt: int, clli: int, cid: int, sent_packets: Seq<LRaftMessage>|
+            LRejectVote(s, s_, c, ct, cllt, clli, cid, sent_packets)
+    ||| exists |sent_packets: Seq<LRaftMessage>|
+            LLoseElection(s, s_, c, sent_packets)
+    ||| exists |f: int, ev: int, pli: int, plt: int, fu: u64, sent_packets: Seq<LRaftMessage>|
+            LSendAppendEntriesAdvance(s, s_, c, f, ev, pli, plt, fu, sent_packets)
+    ||| exists |rt: int, rs: bool, rmi: int, rf: int, f: u64, nni: u64,
+               sent_packets: Seq<LRaftMessage>|
+            LHandleAppendRejectTo(s, s_, c, rt, rs, rmi, rf, f, nni, sent_packets)
 }
 
 /// Refinement relation: every composite step maps to stutter, one atomic step,

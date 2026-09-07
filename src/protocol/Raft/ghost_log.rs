@@ -110,6 +110,32 @@ pub enum ActionLabel {
         ae_prev_term: int,
         ae_has_entry: bool,
     },
+    /// A0.5 closability hardening: refusing a vote sends the refusal.
+    RejectVote {
+        candidate_term: int,
+        candidate_last_log_term: int,
+        candidate_last_log_index: int,
+        candidate_id: int,
+    },
+    /// A0.5: a candidate abdicates at the same term.
+    LoseElection,
+    /// A0.5: send with raft-rs's optimistic next_index advance.
+    SendAppendEntriesAdvance {
+        follower: int,
+        entry_value: int,
+        prev_log_index: int,
+        prev_log_term: int,
+        follower_u64: u64,
+    },
+    /// A0.5: reject handling with a hint-directed backtrack target.
+    HandleAppendRejectTo {
+        resp_term: int,
+        resp_success: bool,
+        resp_match_index: int,
+        resp_follower: int,
+        follower: u64,
+        new_next_index: u64,
+    },
 }
 
 /// One ghost-log entry. Control logic never enters the log: guards are
@@ -294,6 +320,25 @@ pub open spec fn action_holds(
             LAdvanceCommitIndex(s, s_, c, new_commit_index, sent),
         ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry } =>
             LRejectAppendEntries(s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, sent),
+        ActionLabel::RejectVote {
+            candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
+        } => LRejectVote(
+            s, s_, c,
+            candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
+            sent,
+        ),
+        ActionLabel::LoseElection => LLoseElection(s, s_, c, sent),
+        ActionLabel::SendAppendEntriesAdvance {
+            follower, entry_value, prev_log_index, prev_log_term, follower_u64,
+        } => LSendAppendEntriesAdvance(
+            s, s_, c, follower, entry_value, prev_log_index, prev_log_term, follower_u64, sent,
+        ),
+        ActionLabel::HandleAppendRejectTo {
+            resp_term, resp_success, resp_match_index, resp_follower, follower, new_next_index,
+        } => LHandleAppendRejectTo(
+            s, s_, c, resp_term, resp_success, resp_match_index, resp_follower,
+            follower, new_next_index, sent,
+        ),
     }
 }
 
@@ -481,6 +526,37 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 },
                 _ => false,
             },
+            ActionLabel::RejectVote {
+                candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
+            } => match t {
+                Entry::Recv(LRaftMessage::RequestVote {
+                    term, candidate, last_log_index, last_log_term,
+                }) => {
+                    &&& candidate_term == term
+                    &&& candidate_id == candidate
+                    &&& candidate_last_log_index == last_log_index
+                    &&& candidate_last_log_term == last_log_term
+                },
+                _ => false,
+            },
+            // Abdication is triggered by a vote response (a rejection tally).
+            ActionLabel::LoseElection => match t {
+                Entry::Recv(LRaftMessage::VoteResponse { .. }) => true,
+                _ => false,
+            },
+            // Leader-driven push, like SendAppendEntries.
+            ActionLabel::SendAppendEntriesAdvance { .. } => t is Tick,
+            ActionLabel::HandleAppendRejectTo {
+                resp_term, resp_success, resp_match_index, resp_follower, ..
+            } => match t {
+                Entry::Recv(LRaftMessage::AppendResponse { term, success, match_index, follower }) => {
+                    &&& resp_term == term
+                    &&& resp_success == success
+                    &&& resp_match_index == match_index
+                    &&& resp_follower == follower
+                },
+                _ => false,
+            },
         },
     }
 }
@@ -511,7 +587,7 @@ pub proof fn lemma_init_state_satisfies_linit(c: LConstants)
 
 /// Every labelled action is one LNextAtomic step: the label is a sound
 /// witness for the disjunction. This is the bridge to the oracle
-/// (raft_refinement.rs) and to the 11-branch atomic spec.
+/// (raft_refinement.rs) and to the 16-branch atomic spec.
 pub proof fn lemma_action_refines_atomic(
     label: ActionLabel, s: LState, s_: LState, c: LConstants, sent: Seq<LRaftMessage>,
 )
@@ -586,6 +662,34 @@ pub proof fn lemma_action_refines_atomic(
         ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry } => {
             assert(LRejectAppendEntries(
                 s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, sent,
+            ));
+        },
+        ActionLabel::RejectVote {
+            candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
+        } => {
+            assert(LRejectVote(
+                s, s_, c,
+                candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
+                sent,
+            ));
+        },
+        ActionLabel::LoseElection => {
+            assert(LLoseElection(s, s_, c, sent));
+        },
+        ActionLabel::SendAppendEntriesAdvance {
+            follower, entry_value, prev_log_index, prev_log_term, follower_u64,
+        } => {
+            assert(LSendAppendEntriesAdvance(
+                s, s_, c, follower, entry_value, prev_log_index, prev_log_term, follower_u64,
+                sent,
+            ));
+        },
+        ActionLabel::HandleAppendRejectTo {
+            resp_term, resp_success, resp_match_index, resp_follower, follower, new_next_index,
+        } => {
+            assert(LHandleAppendRejectTo(
+                s, s_, c, resp_term, resp_success, resp_match_index, resp_follower,
+                follower, new_next_index, sent,
             ));
         },
     }

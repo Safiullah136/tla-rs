@@ -40,6 +40,18 @@
 //! handlers check log-up-to-date before granting and close the reject
 //! action (sending the failure response) instead of silently dropping.
 //! `demo_certificate` below is the specimen's certificate issuing point.
+//!
+//! Stage-2 A0.5 closability hardening (2026-09-07): four more branches
+//! (16 total) for behaviours raft-rs exhibits that the spec could not
+//! account -- LRejectVote (refusals are sent, not dropped), LLoseElection
+//! (abdication at the same term on a majority of refusals), and two
+//! leader-side relaxations (LSendAppendEntriesAdvance, LHandleAppendRejectTo)
+//! for raft-rs's optimistic next_index advance and hint-directed backtrack.
+//! This specimen closes the first two (handle_request_vote refusal paths;
+//! handle_vote_response's rejection tally -- an UNMARKED field, since the
+//! abdication policy is not spec content). The leader-side pair is
+//! exercised only by the raft-rs port: the specimen's leader keeps the
+//! strict variants, whose guards it already discharges.
 
 use vstd::prelude::*;
 use std::collections::HashMap;
@@ -62,6 +74,11 @@ pub struct ExpNode {
     pub raft_log: Vec<ExpLogEntry>,
     pub commit_index: u64,
     pub votes: Vec<u64>,
+    /// Vote rejections tallied this campaign (A0.5). UNMARKED: the spec's
+    /// LLoseElection is guarded only by `role is Candidate` -- when to
+    /// abdicate is implementation policy, not safety content -- so the
+    /// tally has no abstract counterpart and never enters the coupling.
+    pub rejections: Vec<u64>,
     pub quorum: u64,
     pub peers: Vec<u64>,
     pub match_index: HashMap<u64, u64>,
@@ -81,6 +98,7 @@ pub open spec fn unchanged_fields(pre: ExpNode, post: ExpNode) -> bool {
     &&& post.quorum == pre.quorum
     &&& post.peers == pre.peers
     &&& post.votes@ == pre.votes@
+    &&& post.rejections@ == pre.rejections@
     &&& post.raft_log == pre.raft_log
     &&& post.match_index == pre.match_index
     &&& post.next_index == pre.next_index
@@ -150,6 +168,7 @@ impl ExpNode {
             raft_log: Vec::new(),
             commit_index: 0,
             votes: Vec::new(),
+            rejections: Vec::new(),
             quorum,
             peers,
             match_index: HashMap::new(),
@@ -305,6 +324,7 @@ impl ExpNode {
             self.raft_log == old(self).raft_log,
             self.commit_index == old(self).commit_index,
             self.votes@ == Seq::<u64>::empty(),
+            self.rejections@ == Seq::<u64>::empty(),
             self.quorum == old(self).quorum,
             self.peers == old(self).peers,
             self.match_index == old(self).match_index,
@@ -337,6 +357,10 @@ impl ExpNode {
         self.votes = Vec::new();
         self.log = Ghost(self.log@.push(Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()))));
         proof { lemma_seg_set(l3, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), self.c@); }
+
+        // Unmarked write: no log entry, no lemma -- the tally is invisible
+        // to the spec.
+        self.rejections = Vec::new();
     }
 
     // -----------------------------------------------------------
@@ -364,6 +388,7 @@ impl ExpNode {
             self.raft_log == old(self).raft_log,
             self.commit_index == old(self).commit_index,
             self.votes@ == Seq::<u64>::empty(),
+            self.rejections@ == Seq::<u64>::empty(),
             self.quorum == old(self).quorum,
             self.peers == old(self).peers,
             self.match_index == old(self).match_index,
@@ -411,8 +436,7 @@ impl ExpNode {
         self.open_recv(Ghost(m));
 
         // -- step down if the candidate's term is newer: closes action #1 --
-        let stepped_down: bool = term > self.current_term;
-        if stepped_down {
+        if term > self.current_term {
             self.become_follower(term);
             let ghost sd = ActionLabel::StepDown { new_term: term as int };
             proof {
@@ -433,17 +457,8 @@ impl ExpNode {
             assert(seg_trigger(l_mid) == Option::Some(Entry::Recv(m)));
         }
 
-        // -- no-op exits: nothing closed; roll the group opener back --
-        if term < self.current_term {
-            self.log = Ghost(l_entry);
-            return false;
-        }
-        if self.has_voted && self.voted_for != candidate_id {
-            self.log = Ghost(l_entry);
-            return false;
-        }
-        // -- hardened guard (stage-2 Phase 0, raft.tla 5.4.1): only grant to
-        //    a candidate whose log is at least as up-to-date as ours --
+        // Transport the concrete up-to-date comparison into the spec guard
+        // (both directions -- the refusal paths need the negation).
         let my_last_term: u64 = if self.raft_log.len() == 0 {
             0
         } else {
@@ -452,25 +467,37 @@ impl ExpNode {
         let up_to_date: bool = last_log_term > my_last_term
             || (last_log_term == my_last_term
                 && last_log_index >= self.raft_log.len() as u64);
-        if !up_to_date {
-            // No vote. If a step-down already closed, the log is fully
-            // closed as it stands (rolling back would discard a CLOSED
-            // action while the exec fields keep its writes); only the
-            // dangling opener of the no-step-down path is rolled back.
-            if !stepped_down {
-                self.log = Ghost(l_entry);
-            }
-            return false;
-        }
         proof {
-            // Transport the concrete comparison into the spec guard.
             assert(s_mid.log == log_view(self.raft_log@));
             assert(s_mid.log.len() == self.raft_log@.len());
             if self.raft_log@.len() > 0 {
                 assert(s_mid.log[s_mid.log.len() - 1].term
                     == self.raft_log@[self.raft_log@.len() - 1].term as int);
             }
-            assert(log_up_to_date(s_mid, last_log_term as int, last_log_index as int));
+            assert(up_to_date
+                == log_up_to_date(s_mid, last_log_term as int, last_log_index as int));
+        }
+
+        // -- refusal paths (A0.5): each closes one LRejectVote, sending the
+        //    refusal the spec demands (raft-rs always responds; previously
+        //    these paths rolled the opener back and stayed silent). The
+        //    up-to-date refusal can follow a CLOSED StepDown -- the RejectVote
+        //    then binds to the same Recv trigger as a second action. --
+        if (term < self.current_term)
+            || (self.has_voted && self.voted_for != candidate_id)
+            || !up_to_date
+        {
+            let ghost resp = vote_reject_resp(s_mid, c);
+            self.send(Ghost(resp));
+            let ghost rvj = rvj_label(term, last_log_term, last_log_index, candidate_id);
+            proof {
+                assert(seg_sends(self.log@) =~= seq![resp]);
+                assert(LRejectVote(s_mid, replay(self.log@), c, term as int,
+                                   last_log_term as int, last_log_index as int,
+                                   candidate_id as int, seg_sends(self.log@)));
+            }
+            self.close_seg(Ghost(rvj));
+            return false;
         }
 
         // -- grant the vote: closes action #2 (or #1 if no step-down) --
@@ -515,9 +542,10 @@ impl ExpNode {
 
     /// Candidate counts a vote; on quorum, becomes leader. The second
     /// dual-action composition: one incoming VoteResponse closes 0, 1
-    /// (StepDown alone, or ReceiveVoteGranted alone) or 2
-    /// (ReceiveVoteGranted ; BecomeLeader) atomic actions, mirroring the
-    /// oracle's lemma_handle_vote_response_refines. The quorum guard is
+    /// (StepDown alone, ReceiveVoteGranted alone, or -- A0.5 -- LoseElection
+    /// alone on a majority of refusals) or 2 (ReceiveVoteGranted ;
+    /// BecomeLeader) atomic actions, mirroring the oracle's
+    /// lemma_handle_vote_response_refines plus the abdication branch. The quorum guard is
     /// the first cardinality discharge: a concrete duplicate-free vote
     /// vector's length, transported through votes_view to the spec set's
     /// cardinality.
@@ -567,6 +595,34 @@ impl ExpNode {
             return;
         }
         if !granted {
+            // -- A0.5: tally the rejection (unmarked write); a majority of
+            //    refusals abdicates at the SAME term, closing LLoseElection.
+            //    Below the threshold nothing closes: roll the opener back. --
+            if vec_contains(&self.peers, voter) && !vec_contains(&self.rejections, voter) {
+                self.rejections.push(voter);
+            }
+            if self.rejections.len() as u64 >= self.quorum {
+                let ghost le0 = self.log@;
+                self.role = ExpRole::Follower;
+                self.log = Ghost(self.log@.push(Entry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower))));
+                proof { lemma_seg_set(le0, LogField::Role, LogValue::VRole(LServerRole::Follower), self.c@); }
+
+                let ghost le1 = self.log@;
+                self.votes = Vec::new();
+                self.log = Ghost(self.log@.push(Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()))));
+                proof { lemma_seg_set(le1, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), self.c@); }
+
+                let ghost le = ActionLabel::LoseElection;
+                proof {
+                    // Guard: Candidate from the role check, through the coupling.
+                    // has_voted / voted_for are untouched -- retained on purpose
+                    // (abdicating at an unchanged term must not re-enable voting).
+                    assert(s_entry.role is Candidate);
+                    assert(LLoseElection(s_entry, replay(self.log@), c, seg_sends(self.log@)));
+                }
+                self.close_seg(Ghost(le));
+                return;
+            }
             self.log = Ghost(l_entry);
             return;
         }
@@ -993,7 +1049,9 @@ impl ExpNode {
         self.log = Ghost(self.log@.push(Entry::Set(LogField::VotedFor, LogValue::VInt(c.my_id))));
         proof { lemma_seg_set(t3, LogField::VotedFor, LogValue::VInt(c.my_id), self.c@); }
 
-        // Vote for self: the concrete vote set becomes {my_id}.
+        // Vote for self: the concrete vote set becomes {my_id}. The
+        // rejection tally (unmarked) restarts with the campaign.
+        self.rejections = Vec::new();
         let ghost t4 = self.log@;
         self.votes = Vec::new();
         self.votes.push(self.my_id);
@@ -1286,8 +1344,11 @@ impl ExpNode {
 /// instantiated on a concrete node run. The certificate is THIS line --
 /// not "the crate verifies": a refinement claim exists only where the
 /// theorem's premises (log_inv, fully_closed, from inv) are exhibited and
-/// its conclusion consumed. The run closes four atomic actions
-/// (Timeout, then StepDown ; GrantVote for an up-to-date candidate).
+/// its conclusion consumed. The run closes seven atomic actions:
+/// Timeout; StepDown ; GrantVote (an up-to-date candidate at a higher
+/// term); RejectVote (a second candidate at that term -- already voted);
+/// Timeout (a fresh campaign); LoseElection (two refusals reach the
+/// quorum threshold, abdicating at the same term).
 pub fn demo_certificate() {
     let ghost c = LConstants {
         servers: Set::<int>::empty().insert(1int).insert(2int).insert(3int),
@@ -1316,6 +1377,10 @@ pub fn demo_certificate() {
     let mut node = ExpNode::new(1u64, 2u64, peers, Ghost(c));
     node.on_timeout();
     let _granted = node.handle_request_vote(5u64, 2u64, 0u64, 0u64);
+    let _refused = node.handle_request_vote(5u64, 3u64, 0u64, 0u64);
+    node.on_timeout();
+    node.handle_vote_response(6u64, false, 2u64, 0u64, 0u64);
+    node.handle_vote_response(6u64, false, 3u64, 0u64, 0u64);
     proof {
         assert(log_inv(node.log@, node.c@));
         assert(fully_closed(node.log@));
