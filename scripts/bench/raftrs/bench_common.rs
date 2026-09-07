@@ -165,8 +165,67 @@ fn bench_cluster(n: u64, batch: usize, size: usize, proposals: usize) {
     );
 }
 
+/// Throughput: `proposals` entries of `size` bytes, `batch` per round; reports
+/// committed entries per second on the leader.
+fn bench_throughput(n: u64, batch: usize, size: usize, proposals: usize) {
+    let mut c = Cluster::new(n);
+    c.nodes[0].campaign().unwrap();
+    c.process(0);
+    assert!(c.nodes[0].raft.state == StateRole::Leader, "node 1 should lead");
+    c.leader_committed = 0;
+    let rounds = proposals / batch;
+    let t = Instant::now();
+    for _ in 0..rounds {
+        for _ in 0..batch {
+            c.nodes[0].propose(vec![], vec![0u8; size]).unwrap();
+        }
+        c.process(0);
+    }
+    let el = t.elapsed();
+    let done = c.leader_committed;
+    println!(
+        "throughput,n{},batch{},size{},{} props/s,{} committed in {:.3} s",
+        n, batch, size, (done as f64 / el.as_secs_f64()) as u64, done, el.as_secs_f64()
+    );
+}
+
+/// Latency: one proposal at a time, propose → leader commit (the full
+/// append / persist / response / commit round trip, in-process, no network).
+fn bench_latency(n: u64, size: usize, samples: usize) {
+    let mut c = Cluster::new(n);
+    c.nodes[0].campaign().unwrap();
+    c.process(0);
+    assert!(c.nodes[0].raft.state == StateRole::Leader, "node 1 should lead");
+    let mut lat: Vec<u64> = Vec::with_capacity(samples);
+    for _ in 0..samples {
+        let before = c.leader_committed;
+        let t = Instant::now();
+        c.nodes[0].propose(vec![], vec![0u8; size]).unwrap();
+        c.process(0);
+        let el = t.elapsed().as_nanos() as u64;
+        assert!(c.leader_committed == before + 1, "exactly one commit per proposal");
+        lat.push(el);
+    }
+    lat.sort_unstable();
+    let pct = |q: f64| lat[((lat.len() as f64 - 1.0) * q) as usize];
+    let mean = lat.iter().sum::<u64>() as f64 / lat.len() as f64;
+    println!(
+        "latency,n{},size{},p50={} ns,p90={} ns,p99={} ns,mean={:.0} ns",
+        n, size, pct(0.5), pct(0.9), pct(0.99), mean
+    );
+}
+
 pub fn main() {
     let only = std::env::var("BENCH_ONLY").unwrap_or_default();
+    if only == "tput" {
+        for &(n, batch, size) in &[(3u64, 1usize, 64usize), (3, 16, 64), (3, 64, 64), (3, 256, 64), (3, 16, 1024), (5, 16, 64), (5, 64, 64)] {
+            bench_throughput(n, batch, size, 200_000);
+        }
+        for &(n, size) in &[(3u64, 64usize), (3, 1024), (5, 64)] {
+            bench_latency(n, size, 100_000);
+        }
+        return;
+    }
     if only == "propose" {
         bench_leader_propose();
         return;
