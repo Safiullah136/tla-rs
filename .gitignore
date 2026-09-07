@@ -33,3 +33,6 @@ __pycache__/
 
 # raft-rs reference checkout (pinned by third_party/raft-rs.lock; fetch with scripts/fetch_raftrs.sh)
 third_party/raft-rs/
+scripts/bench/raftrs/out/
+scripts/bench/raftrs/origbench/target/
+scripts/bench/raftrs/origbench/Cargo.lock

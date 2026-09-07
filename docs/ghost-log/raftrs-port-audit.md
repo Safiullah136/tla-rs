@@ -248,3 +248,47 @@ R2a 新增（raft.rs）：
 ## 6. 原版 CI 对拍（差分测试，Phase 3）
 
 移植版与原版并排喂同一输入序列逐步对拍；两侧配置 = §3.3。记录在此。
+
+## 7. 性能对比（端口 vs 原版，2026-09-07）
+
+**方法**：一份基准程序 `scripts/bench/raftrs/bench_common.rs` 编两次——原版走 cargo
+（钉住的 raft-rs ad13f3d9，默认特性 = protobuf-codec，`Bytes` 载荷）、端口走
+`verus --compile --no-verify -C opt-level=3`（ghost 全部擦除，只剩 exec 代码）。两边只有
+prelude 模块的 `use` 不同（端口无 `DerefMut`，写 `raft_log` 经 `log_mut` 适配）。同一核心
+（`taskset -c 8`），EPYC 7702P，各跑两轮取第二轮。四项：`RawNode::new`、单节点 leader
+`propose`（原版 criterion 套件同款载荷梯度）、`RawNode::ready`（原版套件同款构造）、
+**3/5 节点进程内集群**（ready/持久化/advance 循环 + 内存网络投递，计 leader 提交条目）。
+`scripts/bench/raftrs/run.sh` 复现。
+
+**结果**（ns/次；括号为端口相对原版）：
+
+| 基准 | 原版 protobuf-codec | 原版 prost-codec（`Vec<u8>` 载荷） | 端口 |
+|---|---|---|---|
+| RawNode::new | 1795 | 1692 | 1488（−17%） |
+| propose 0 B / 512 B | 287 / 1050 | 210 / 296 | 258 / 360（−10% / −66%，对 protobuf） |
+| propose 4 KiB / 16 KiB（trim 关） | 1302 / 1659 | 1486 / 2097 | 1670 / 2251（+28% / +36%） |
+| RawNode::ready | 396 | 458 | 341 |
+| 集群 n=3, batch 1, 64 B | 6228 | 7189 | 6642（+7% / −8%） |
+| 集群 n=3, batch 16, 64 B | 3635 | 4073 | 4254（**+17%** / +4%） |
+| 集群 n=3, batch 16, 1 KiB | 4457 | 4803 | 4966（+11% / +3%） |
+| 集群 n=5, batch 16, 64 B | 6981 | 7572 | 8086（**+16%** / +7%） |
+
+**读法**：
+- 有意义的数字是集群一行：端口比默认特性的原版慢 **10–17%**，比同为 `Vec<u8>` 载荷的
+  prost 原版慢 3–7%（批量 1 时反而快 8%）。绝对量级同为每提交条目 4–8 µs、
+  每秒 12–27 万条，在同一档。
+- 单节点 `propose` 的载荷梯度里，默认 glibc 下原版 16 KiB 要 14.5 µs（端口 2.25 µs），
+  **不是** raft 逻辑差异：原版的分配模式触发 glibc 堆顶 trim 抖动（strace：brk 6353 次
+  vs 端口 1441 次；缺页 265k vs 72k，RSS 相同）。关掉 trim 后原版降到 1.66 µs，端口
+  反而慢 36%——这才是真实差距，来源是载荷类型：原版 `Bytes` 引用计数克隆 O(1)，
+  端口 `Vec<u8>` 进 unstable 时 memcpy 一次（eraftpb.rs 自有结构，T2）。`run.sh` 因此
+  对两边都关闭 trim。
+- 可归因的端口开销（都在账本里）：`HashMap<u64, Progress>` 用 std SipHash（原版 fxhash，
+  T7）；`iter_mut` 循环改键快照 `keys_of` 每次广播多一次小 Vec 分配（T3）；
+  `debug_assert*` 影子宏在 release 里仍是运行时检查（原版被编掉）；majority 用 Vec 代替
+  栈数组（T5）；`Union::iter` 物化为 Vec。反向的省：slog 宏是纯 no-op（原版 `Discard`
+  仍构造 record），MemStorage 无 RwLock（T7），`RawNode::new`/`ready` 因此更快。
+- 若 A3 之后要收窄集群路径的 10–17%：fxhash 换回（一处 alias）、`keys_of` 改为
+  受信的 `iter_mut` 规约、`debug_assert` 影子加 `cfg(debug_assertions)` 门，三项都是
+  局部改动，预计能吃掉大半差距。
+
