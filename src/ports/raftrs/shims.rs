@@ -85,7 +85,7 @@ pub broadcast proof fn axiom_key_of<Q>(k: &Q)
 /// + `get_mut`, T3) and of a set's elements (`iter().cloned().collect()`).
 /// Trusted three-line loops; A3 may replace the bodies with proofs.
 #[verifier::external_body]
-pub fn keys_of<V>(m: &std::collections::HashMap<u64, V>) -> (out: Vec<u64>)
+pub fn keys_of<V, S: core::hash::BuildHasher>(m: &std::collections::HashMap<u64, V, S>) -> (out: Vec<u64>)
     ensures out@.to_set() == m@.dom(), out@.no_duplicates(), out.len() == m@.dom().len(),
 {
     let mut out = Vec::with_capacity(m.len());
@@ -94,7 +94,7 @@ pub fn keys_of<V>(m: &std::collections::HashMap<u64, V>) -> (out: Vec<u64>)
 }
 
 #[verifier::external_body]
-pub fn set_to_vec(s: &std::collections::HashSet<u64>) -> (out: Vec<u64>)
+pub fn set_to_vec<S: core::hash::BuildHasher>(s: &std::collections::HashSet<u64, S>) -> (out: Vec<u64>)
     ensures out@.to_set() == s@, out@.no_duplicates(), out.len() == s@.len(),
 {
     let mut out = Vec::with_capacity(s.len());
@@ -250,6 +250,88 @@ pub mod rand {
         }
     }
     } // verus!
+}
+
+/// fxhash's algorithm (rustc's `FxHasher`), so the maps keyed by peer id hash
+/// the way raft-rs's do. The hasher itself is plain Rust outside the verified
+/// region; Verus only needs the `BuildHasher` type and the axiom below, the
+/// counterpart of vstd's `axiom_random_state_builds_valid_hashers` (a
+/// deterministic hasher builds valid hashers).
+pub mod fx {
+    use vstd::prelude::*;
+    const SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+
+    verus! {
+    pub struct FxHasher { pub hash: u64 }
+
+    #[derive(Clone, Copy)]
+    pub struct FxBuildHasher;
+
+    impl Default for FxBuildHasher {
+        fn default() -> FxBuildHasher { FxBuildHasher }
+    }
+
+    /// Trusted, like vstd's axiom for `RandomState`: `FxHasher` is deterministic
+    /// and hashes equal keys equally, which is all `builds_valid_hashers` asks.
+    pub broadcast proof fn axiom_fx_builds_valid_hashers()
+        ensures #[trigger] vstd::std_specs::hash::builds_valid_hashers::<FxBuildHasher>(),
+    {
+        admit();
+    }
+
+    /// `HashMap::with_capacity_and_hasher` / `HashSet::with_capacity_and_hasher`
+    /// (vstd only specifies the `RandomState` constructors).
+    pub assume_specification<K, V, S>[ std::collections::HashMap::<K, V, S>::with_capacity_and_hasher ](
+        capacity: usize, hasher: S,
+    ) -> (m: std::collections::HashMap<K, V, S>)
+        ensures m@ == Map::<K, V>::empty();
+
+    pub assume_specification<K, S>[ std::collections::HashSet::<K, S>::with_capacity_and_hasher ](
+        capacity: usize, hasher: S,
+    ) -> (m: std::collections::HashSet<K, S>)
+        ensures m@ == Set::<K>::empty();
+    } // verus!
+
+    impl FxHasher {
+        #[inline]
+        fn add_to_hash(&mut self, i: u64) {
+            self.hash = (self.hash.rotate_left(5) ^ i).wrapping_mul(SEED);
+        }
+    }
+
+    impl core::hash::Hasher for FxHasher {
+        #[inline]
+        fn write(&mut self, bytes: &[u8]) {
+            let mut b = bytes;
+            while b.len() >= 8 {
+                self.add_to_hash(u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]));
+                b = &b[8..];
+            }
+            if b.len() >= 4 {
+                self.add_to_hash(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u64);
+                b = &b[4..];
+            }
+            if b.len() >= 2 {
+                self.add_to_hash(u16::from_le_bytes([b[0], b[1]]) as u64);
+                b = &b[2..];
+            }
+            if let Some(&x) = b.first() {
+                self.add_to_hash(x as u64);
+            }
+        }
+        #[inline] fn write_u8(&mut self, i: u8) { self.add_to_hash(i as u64); }
+        #[inline] fn write_u16(&mut self, i: u16) { self.add_to_hash(i as u64); }
+        #[inline] fn write_u32(&mut self, i: u32) { self.add_to_hash(i as u64); }
+        #[inline] fn write_u64(&mut self, i: u64) { self.add_to_hash(i); }
+        #[inline] fn write_usize(&mut self, i: usize) { self.add_to_hash(i as u64); }
+        #[inline] fn finish(&self) -> u64 { self.hash }
+    }
+
+    impl core::hash::BuildHasher for FxBuildHasher {
+        type Hasher = FxHasher;
+        #[inline]
+        fn build_hasher(&self) -> FxHasher { FxHasher { hash: 0 } }
+    }
 }
 
 pub mod fail {

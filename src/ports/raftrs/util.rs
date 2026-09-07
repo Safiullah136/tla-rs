@@ -18,6 +18,8 @@ use vstd::prelude::*;
 
 verus! {
 
+broadcast use crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers; // [port, T7] the hasher's validity axiom
+
 /// A number to represent that there is no limit.
 pub const NO_LIMIT: u64 = u64::MAX;
 

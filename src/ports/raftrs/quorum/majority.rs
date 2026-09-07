@@ -18,6 +18,8 @@ use vstd::prelude::*;
 
 verus! {
 
+broadcast use crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers; // [port, T7] the hasher's validity axiom
+
 /// A set of IDs that uses majority quorums to make decisions.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Configuration {
@@ -52,7 +54,7 @@ impl Configuration {
     pub fn with_capacity(cap: usize) -> Configuration {
         Configuration {
             // [port, T7] `with_capacity_and_hasher(cap, DefaultHashBuilder::default())`: std hasher
-            voters: HashSet::with_capacity(cap),
+            voters: HashSet::with_capacity_and_hasher(cap, DefaultHashBuilder::default()),
         }
     }
 

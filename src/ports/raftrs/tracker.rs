@@ -37,6 +37,8 @@ use vstd::prelude::*;
 
 verus! {
 
+broadcast use crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers; // [port, T7] the hasher's validity axiom
+
 /// Config reflects the configuration tracked in a ProgressTracker.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 // [port, T9] fields `pub` (`auto_leave` appears in `commit_apply`'s contract)
@@ -171,9 +173,8 @@ impl Configuration {
     fn with_capacity(voters: usize, learners: usize) -> Self {
         Self {
             voters: JointConfig::with_capacity(voters),
-            // [port, T7] `with_capacity_and_hasher(.., DefaultHashBuilder::default())` / `HashSet::default()`: std hasher
-            learners: HashSet::with_capacity(learners),
-            learners_next: HashSet::new(),
+            learners: HashSet::with_capacity_and_hasher(learners, DefaultHashBuilder::default()),
+            learners_next: HashSet::default(),
             auto_leave: false,
         }
     }
@@ -264,9 +265,9 @@ impl ProgressTracker {
     {
         ProgressTracker {
             // [port, T7] `with_capacity_and_hasher(.., DefaultHashBuilder::default())`: std hasher
-            progress: HashMap::with_capacity(voters + learners),
+            progress: HashMap::with_capacity_and_hasher(voters + learners, DefaultHashBuilder::default()),
             conf: Configuration::with_capacity(voters, learners),
-            votes: HashMap::with_capacity(voters),
+            votes: HashMap::with_capacity_and_hasher(voters, DefaultHashBuilder::default()),
             max_inflight,
             group_commit: false,
         }
@@ -451,7 +452,7 @@ impl ProgressTracker {
     {
         broadcast use crate::ports::raftrs::shims::axiom_key_of;
         // [port, T7] `with_capacity_and_hasher(.., DefaultHashBuilder::default())`: std hasher
-        let mut active = HashSet::with_capacity(self.progress.len());
+        let mut active = HashSet::with_capacity_and_hasher(self.progress.len(), DefaultHashBuilder::default());
         // [port, T3] `for (id, pr) in &mut self.progress` (a `&mut` iterator) as a
         // key snapshot walked by index, each entry reached through `get_mut`.
         let ids = keys_of(&self.progress);

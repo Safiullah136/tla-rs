@@ -66,6 +66,8 @@ use vstd::prelude::*;
 
 verus! {
 
+broadcast use crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers; // [port, T7] the hasher's validity axiom
+
 /// A constant represents invalid id of raft.
 pub const INVALID_ID: u64 = 0;
 /// A constant represents invalid index of raft log.
@@ -354,8 +356,8 @@ pub enum CampaignType {
 
 /// `CAMPAIGN_TRANSFER` as an owned context (see `CampaignType`).
 #[verifier::external_body]
-pub fn campaign_transfer_context() -> Vec<u8> {
-    CAMPAIGN_TRANSFER.to_vec()
+pub fn campaign_transfer_context() -> crate::ports::raftrs::eraftpb::Bytes {
+    std::sync::Arc::new(CAMPAIGN_TRANSFER.to_vec())
 }
 
 fn new_message(to: u64, field_type: MessageType, from: Option<u64>) -> (m: Message)
@@ -1071,7 +1073,7 @@ impl<T: Storage> RaftCore<T> {
         let commit = cmp::min(pr.matched, self.raft_log.committed);
         m.commit = commit;
         if let Some(context) = ctx {
-            m.context = context; // [port, T2] `context.into()`: already a Vec<u8>
+            m.context = context.into();
         }
         self.send(m, msgs);
     }
@@ -1726,7 +1728,7 @@ impl<T: Storage> Raft<T> {
             if m.get_msg_type() == MessageType::MsgRequestVote
                 || m.get_msg_type() == MessageType::MsgRequestPreVote
             {
-                let force = crate::ports::raftrs::shims::bytes_eq(&m.context, &campaign_transfer_context()); // [port, T3] byte-slice `==`
+                let force = crate::ports::raftrs::shims::bytes_eq(m.context.as_slice(), campaign_transfer_context().as_slice()); // [port, T3] byte-slice `==`
                 let in_lease = self.check_quorum
                     && self.leader_id != INVALID_ID
                     && self.election_elapsed < self.election_timeout;
@@ -2296,7 +2298,7 @@ impl<T: Storage> Raft<T> {
         }
 
         // [port, T3] the guard's borrow bound to a local (the match-guard form loses `wf` in Verus)
-        let quorum_acked = match self.r.read_only.recv_ack(m.from, &m.context) {
+        let quorum_acked = match self.r.read_only.recv_ack(m.from, m.context.as_slice()) {
             Some(acks) => self.prs.has_quorum(acks),
             None => false,
         };
@@ -2305,7 +2307,7 @@ impl<T: Storage> Raft<T> {
         }
 
         // [port, T3] `for rs in <Vec>` as an index loop (the request is cloned out instead of moved)
-        let rss = self.r.read_only.advance(&m.context, &self.r.logger);
+        let rss = self.r.read_only.advance(m.context.as_slice(), &self.r.logger);
         for k in 0..rss.len()
             invariant self.wf(),
         {
@@ -2544,7 +2546,7 @@ impl<T: Storage> Raft<T> {
                 // This would allow multiple reads to piggyback on the same message.
                 match self.read_only.option {
                     ReadOnlyOption::Safe => {
-                        let ctx = m.entries[0].data.clone(); // [port, T2] `.to_vec()` on a Vec
+                        let ctx = (*m.entries[0].data).clone(); // [port, T3] `.to_vec()` (unspecified) as the Vec clone it is
                         self.r
                             .read_only
                             .add_request(self.r.raft_log.committed, m, self.r.id);
@@ -2899,7 +2901,7 @@ impl<T: Storage> Raft<T> {
                 let mut ents = m.take_entries(); // [port, T3] the temporary is bound to a local (no `&mut` into an rvalue in Verus)
                 let rs = ReadState {
                     index: m.index,
-                    request_ctx: ents[0].take_data(), // [port, T2] `.to_vec()`: already a Vec<u8>
+                    request_ctx: (*ents[0].take_data()).clone(), // [port, T3] `.to_vec()` (unspecified) as the Vec clone it is
                 };
                 self.r.read_states.push(rs);
                 // `index` and `term` in MsgReadIndexResp is the leader's commit index and its current term,

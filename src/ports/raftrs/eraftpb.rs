@@ -17,6 +17,7 @@
 //! (audit §3.2); it uses a fixed little-endian layout, not protobuf.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 use vstd::prelude::*;
 
 // ---------------------------------------------------------------------
@@ -34,7 +35,9 @@ static CONF_STATE_DEFAULT: ConfState = ConfState {
 };
 static SNAPSHOT_METADATA_DEFAULT: SnapshotMetadata =
     SnapshotMetadata { conf_state: None, index: 0, term: 0 };
-static SNAPSHOT_DEFAULT: Snapshot = Snapshot { data: Vec::new(), metadata: None };
+static EMPTY_BYTES: std::sync::LazyLock<Bytes> = std::sync::LazyLock::new(|| Arc::new(Vec::new()));
+static SNAPSHOT_DEFAULT: std::sync::LazyLock<Snapshot> =
+    std::sync::LazyLock::new(|| Snapshot { data: EMPTY_BYTES.clone(), metadata: None });
 
 #[inline]
 fn varint_size(v: u64) -> u32 {
@@ -144,13 +147,30 @@ impl Default for ConfChangeType {
 // Messages
 // ---------------------------------------------------------------------
 
+/// [port, T2] Payload bytes are reference-counted, as in raft-rs's default
+/// (protobuf-codec) build where they are `bytes::Bytes`: an entry is cloned
+/// five or six times on its way from proposal to commit, and each clone is an
+/// atomic increment instead of an allocation plus a copy. Verus reads the
+/// bytes through the `Arc` transparently (`data@` is the `Seq<u8>`).
+pub type Bytes = Arc<Vec<u8>>;
+
+/// The empty payload every default message/entry starts with: one shared
+/// allocation (as `bytes::Bytes::new()` is static), so building a `Message`
+/// costs no allocation.
+#[verifier::external_body]
+pub fn empty_bytes() -> (b: Bytes)
+    ensures b@ == Seq::<u8>::empty(),
+{
+    EMPTY_BYTES.clone()
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Entry {
     pub entry_type: EntryType,
     pub term: u64,
     pub index: u64,
-    pub data: Vec<u8>,
-    pub context: Vec<u8>,
+    pub data: Bytes,
+    pub context: Bytes,
     pub sync_log: bool,
 }
 
@@ -166,7 +186,7 @@ impl Default for Entry {
             &&& out.sync_log == false
         })
     {
-        Entry { entry_type: EntryType::EntryNormal, term: 0, index: 0, data: Vec::new(), context: Vec::new(), sync_log: false }
+        Entry { entry_type: EntryType::EntryNormal, term: 0, index: 0, data: empty_bytes(), context: empty_bytes(), sync_log: false }
     }
 }
 
@@ -215,24 +235,24 @@ impl Entry {
     { self.index = v; }
     pub fn get_data(&self) -> (r: &[u8])
         ensures r@ == self.data@,
-    { &self.data }
+    { self.data.as_slice() }
     pub fn set_data(&mut self, v: Vec<u8>)
-        ensures *self == (Self { data: v, ..*old(self) }),
-    { self.data = v; }
+        ensures self.data@ == v@, *self == (Self { data: self.data, ..*old(self) }),
+    { self.data = Arc::new(v); }
     #[verifier::external_body] // core::mem::take is outside the Verus subset
-    pub fn take_data(&mut self) -> (out: Vec<u8>)
+    pub fn take_data(&mut self) -> (out: Bytes)
         ensures out == old(self).data, self.data@ == Seq::<u8>::empty(), *self == (Entry { data: self.data, ..*old(self) }),
-    { std::mem::take(&mut self.data) }
+    { std::mem::replace(&mut self.data, empty_bytes()) }
     pub fn get_context(&self) -> (r: &[u8])
         ensures r@ == self.context@,
-    { &self.context }
+    { self.context.as_slice() }
     pub fn set_context(&mut self, v: Vec<u8>)
-        ensures *self == (Self { context: v, ..*old(self) }),
-    { self.context = v; }
+        ensures self.context@ == v@, *self == (Self { context: self.context, ..*old(self) }),
+    { self.context = Arc::new(v); }
     #[verifier::external_body] // core::mem::take is outside the Verus subset
-    pub fn take_context(&mut self) -> (out: Vec<u8>)
+    pub fn take_context(&mut self) -> (out: Bytes)
         ensures out == old(self).context, self.context@ == Seq::<u8>::empty(), *self == (Entry { context: self.context, ..*old(self) }),
-    { std::mem::take(&mut self.context) }
+    { std::mem::replace(&mut self.context, empty_bytes()) }
     pub fn get_sync_log(&self) -> (r: bool)
         ensures r == self.sync_log,
     { self.sync_log }
@@ -443,7 +463,7 @@ impl SnapshotMetadata {
 
 #[derive(Debug, PartialEq)] // [port, T9] `Clone` hand-written below
 pub struct Snapshot {
-    pub data: Vec<u8>,
+    pub data: Bytes,
     pub metadata: Option<SnapshotMetadata>,
 }
 
@@ -455,7 +475,7 @@ impl Default for Snapshot {
             &&& out.metadata == None
         })
     {
-        Snapshot { data: Vec::new(), metadata: None }
+        Snapshot { data: empty_bytes(), metadata: None }
     }
 }
 
@@ -469,14 +489,14 @@ impl Snapshot {
     }
     pub fn get_data(&self) -> (r: &[u8])
         ensures r@ == self.data@,
-    { &self.data }
+    { self.data.as_slice() }
     pub fn set_data(&mut self, v: Vec<u8>)
-        ensures *self == (Self { data: v, ..*old(self) }),
-    { self.data = v; }
+        ensures self.data@ == v@, *self == (Self { data: self.data, ..*old(self) }),
+    { self.data = Arc::new(v); }
     #[verifier::external_body] // core::mem::take is outside the Verus subset
-    pub fn take_data(&mut self) -> (out: Vec<u8>)
+    pub fn take_data(&mut self) -> (out: Bytes)
         ensures out == old(self).data, self.data@ == Seq::<u8>::empty(), *self == (Snapshot { data: self.data, ..*old(self) }),
-    { std::mem::take(&mut self.data) }
+    { std::mem::replace(&mut self.data, empty_bytes()) }
     #[verifier::external_body]
     pub fn get_metadata(&self) -> (out: &SnapshotMetadata)
         ensures *out == self.spec_metadata(),
@@ -521,7 +541,7 @@ pub struct Message {
     pub request_snapshot: u64,
     pub reject: bool,
     pub reject_hint: u64,
-    pub context: Vec<u8>,
+    pub context: Bytes,
     pub deprecated_priority: u64,
     pub priority: i64,
 }
@@ -548,7 +568,7 @@ impl Default for Message {
             &&& out.priority == 0
         })
     {
-        Message { msg_type: MessageType::MsgHup, to: 0, from: 0, term: 0, log_term: 0, index: 0, entries: Vec::new(), commit: 0, commit_term: 0, snapshot: None, request_snapshot: 0, reject: false, reject_hint: 0, context: Vec::new(), deprecated_priority: 0, priority: 0 }
+        Message { msg_type: MessageType::MsgHup, to: 0, from: 0, term: 0, log_term: 0, index: 0, entries: Vec::new(), commit: 0, commit_term: 0, snapshot: None, request_snapshot: 0, reject: false, reject_hint: 0, context: empty_bytes(), deprecated_priority: 0, priority: 0 }
     }
 }
 
@@ -624,7 +644,7 @@ impl Message {
             self.snapshot.is_some() ==> *out == self.snapshot.unwrap(),
             self.snapshot.is_none() ==> out.data@ == Seq::<u8>::empty() && out.metadata.is_none(),
     {
-        self.snapshot.as_ref().unwrap_or(&SNAPSHOT_DEFAULT)
+        self.snapshot.as_ref().unwrap_or(&*SNAPSHOT_DEFAULT)
     }
     pub fn has_snapshot(&self) -> (r: bool)
         ensures r == (self.snapshot is Some),
@@ -660,14 +680,14 @@ impl Message {
     { self.reject_hint = v; }
     pub fn get_context(&self) -> (r: &[u8])
         ensures r@ == self.context@,
-    { &self.context }
+    { self.context.as_slice() }
     pub fn set_context(&mut self, v: Vec<u8>)
-        ensures *self == (Self { context: v, ..*old(self) }),
-    { self.context = v; }
+        ensures self.context@ == v@, *self == (Self { context: self.context, ..*old(self) }),
+    { self.context = Arc::new(v); }
     #[verifier::external_body] // core::mem::take is outside the Verus subset
-    pub fn take_context(&mut self) -> (out: Vec<u8>)
+    pub fn take_context(&mut self) -> (out: Bytes)
         ensures out == old(self).context, self.context@ == Seq::<u8>::empty(), *self == (Message { context: self.context, ..*old(self) }),
-    { std::mem::take(&mut self.context) }
+    { std::mem::replace(&mut self.context, empty_bytes()) }
     pub fn get_priority(&self) -> (r: i64)
         ensures r == self.priority,
     { self.priority }

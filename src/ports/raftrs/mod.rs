@@ -63,14 +63,18 @@ macro_rules! assert_eq {
 macro_rules! assert_ne {
     ($a:expr, $b:expr $(, $($arg:tt)*)?) => { if !($a != $b) { crate::ports::raftrs::shims::abort("assertion failed: left != right") } };
 }
+// `debug_assert*` keep std's semantics: checked only when debug assertions are
+// compiled in (verification runs at opt-level 0, so the verifier sees the
+// checks; an optimized build drops them, as raft-rs's release build does).
+// No proof relies on them: the crate also verifies with `-C debug-assertions=off`.
 macro_rules! debug_assert {
-    ($($t:tt)*) => { assert!($($t)*) };
+    ($($t:tt)*) => { if cfg!(debug_assertions) { assert!($($t)*) } };
 }
 macro_rules! debug_assert_eq {
-    ($($t:tt)*) => { assert_eq!($($t)*) };
+    ($($t:tt)*) => { if cfg!(debug_assertions) { assert_eq!($($t)*) } };
 }
 macro_rules! debug_assert_ne {
-    ($($t:tt)*) => { assert_ne!($($t)*) };
+    ($($t:tt)*) => { if cfg!(debug_assertions) { assert_ne!($($t)*) } };
 }
 macro_rules! unreachable {
     ($($t:tt)*) => { crate::ports::raftrs::shims::abort("internal error: entered unreachable code") };
@@ -139,8 +143,9 @@ pub mod prelude {
     pub use crate::ports::raftrs::read_only::{ReadOnlyOption, ReadState};
 }
 
-/// raft-rs `lib.rs` used `fxhash`; the port uses std's default hasher (T7).
-/// The maps involved are keyed by peer id and hold a handful of entries.
-pub type DefaultHashBuilder = std::collections::hash_map::RandomState;
+/// raft-rs `lib.rs` used `fxhash`; the port carries the same hash function in
+/// `shims::fx` (T7: the crate is replaced by its 20-line algorithm). SipHash
+/// was 18% of the port's instructions on the cluster benchmark (audit §7).
+pub type DefaultHashBuilder = crate::ports::raftrs::shims::fx::FxBuildHasher;
 pub type HashMap<K, V> = std::collections::HashMap<K, V, DefaultHashBuilder>;
 pub type HashSet<K> = std::collections::HashSet<K, DefaultHashBuilder>;

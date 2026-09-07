@@ -43,11 +43,13 @@ use vstd::prelude::*;
 
 verus! {
 
+broadcast use crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers; // [port, T7] the hasher's validity axiom
+
 // [port, A2] the alias lives inside verus! (signatures below use it)
 #[cfg(feature = "protobuf-codec")]
 type Bytes = bytes::Bytes;
 #[cfg(not(feature = "protobuf-codec"))]
-type Bytes = Vec<u8>;
+type Bytes = crate::ports::raftrs::eraftpb::Bytes; // [port, T2] reference-counted payload (see eraftpb.rs)
 
 /// Represents a Peer node in the cluster.
 

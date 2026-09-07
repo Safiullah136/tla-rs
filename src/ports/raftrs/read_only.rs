@@ -31,6 +31,8 @@ use vstd::prelude::*;
 
 verus! {
 
+broadcast use crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers; // [port, T7] the hasher's validity axiom
+
 // [port, A2] Only this enum is verified (config.rs needs it); the rest of the
 // module is gated (ReadIndex) and stays external. Derived `Default` is
 // external to Verus, so it is written out below.
@@ -117,7 +119,7 @@ impl ReadOnly {
     #[verifier::external_body] // gated (ReadIndex)
     pub fn add_request(&mut self, index: u64, req: Message, self_id: u64) {
         let ctx = {
-            let key: &[u8] = req.entries[0].data.as_ref();
+            let key: &[u8] = &req.entries[0].data;
             if self.pending_read_index.contains_key(key) {
                 return;
             }

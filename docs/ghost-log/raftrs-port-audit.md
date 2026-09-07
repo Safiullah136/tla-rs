@@ -121,7 +121,7 @@ added 183、逐字保留 **98%**；`verus --crate-type=dylib --compile src/lib.r
 |---|---|---|
 | `mod.rs` | T9-lib, T1, T7 | raft-rs `lib.rs` 镜像：模块树、`pub use`、`prelude`；`fatal!` 改为直接 `panic!`（原版先经 slog 打 crit 再 panic，消息保留）；`HashMap`/`HashSet` 别名由 fxhash 改 std `RandomState`（T7；键为 peer id，条目个位数） |
 | `shims.rs` | T1, T9 | `slog`：`Logger` 单元类型 + 六个展开为 `()` 的空宏（`warn` 经 crate 根 `#[macro_export]` 别名绕开内建属性名冲突）；`rand`：`rng().random_range(a..b)` 为进程级 xorshift64*（选举超时抖动，区间内任意值合法）；`fail`：`fail_point!` 空宏；`raft_proto`：re-export eraftpb 及 helpers、`protocompat`、`prelude` |
-| `eraftpb.rs` | T2 | proto 消息 → `pub` 字段 struct；singular message 字段用 `Option<_>`（prost/rust-protobuf "present" 语义，getter 缺省返回静态默认值）；提供源码调用到的全部 `get_/set_/mut_/take_/has_` 访问器；`compute_size` 按 protobuf3 线格式精确计算（varint tag/len、缺省省略、字段 16 双字节 tag），保证 `limit_size` 分批与原版逐字节一致；`PbMessage`/`PbMessageExt`/`PbError`；ConfChange 编解码用定长小端布局（仅 gate 路径可达） |
+| `eraftpb.rs` | T2 | proto 消息 → `pub` 字段 struct；载荷字段 `Bytes = Arc<Vec<u8>>`（原版默认构建为 `bytes::Bytes`，§7.2）；singular message 字段用 `Option<_>`（prost/rust-protobuf "present" 语义，getter 缺省返回静态默认值）；提供源码调用到的全部 `get_/set_/mut_/take_/has_` 访问器；`compute_size` 按 protobuf3 线格式精确计算（varint tag/len、缺省省略、字段 16 双字节 tag），保证 `limit_size` 分批与原版逐字节一致；`PbMessage`/`PbMessageExt`/`PbError`；ConfChange 编解码用定长小端布局（仅 gate 路径可达） |
 
 ### 4.1 逐模块条目
 
@@ -255,40 +255,60 @@ R2a 新增（raft.rs）：
 （钉住的 raft-rs ad13f3d9，默认特性 = protobuf-codec，`Bytes` 载荷）、端口走
 `verus --compile --no-verify -C opt-level=3`（ghost 全部擦除，只剩 exec 代码）。两边只有
 prelude 模块的 `use` 不同（端口无 `DerefMut`，写 `raft_log` 经 `log_mut` 适配）。同一核心
-（`taskset -c 8`），EPYC 7702P，各跑两轮取第二轮。四项：`RawNode::new`、单节点 leader
-`propose`（原版 criterion 套件同款载荷梯度）、`RawNode::ready`（原版套件同款构造）、
-**3/5 节点进程内集群**（ready/持久化/advance 循环 + 内存网络投递，计 leader 提交条目）。
-`scripts/bench/raftrs/run.sh` 复现。
+（`taskset -c 8`），EPYC 7702P，各跑两轮取第二轮，两边都关闭 glibc 堆顶 trim（见下）。
+四项：`RawNode::new`、单节点 leader `propose`（原版 criterion 套件同款载荷梯度）、
+`RawNode::ready`（原版套件同款构造）、**3/5 节点进程内集群**（ready/持久化/advance 循环 +
+内存网络投递，计 leader 提交条目）。`scripts/bench/raftrs/run.sh` 复现。
 
-**结果**（ns/次；括号为端口相对原版）：
+### 7.1 第一轮（A2 收口时的端口）与归因
 
-| 基准 | 原版 protobuf-codec | 原版 prost-codec（`Vec<u8>` 载荷） | 端口 |
-|---|---|---|---|
-| RawNode::new | 1795 | 1692 | 1488（−17%） |
-| propose 0 B / 512 B | 287 / 1050 | 210 / 296 | 258 / 360（−10% / −66%，对 protobuf） |
-| propose 4 KiB / 16 KiB（trim 关） | 1302 / 1659 | 1486 / 2097 | 1670 / 2251（+28% / +36%） |
-| RawNode::ready | 396 | 458 | 341 |
-| 集群 n=3, batch 1, 64 B | 6228 | 7189 | 6642（+7% / −8%） |
-| 集群 n=3, batch 16, 64 B | 3635 | 4073 | 4254（**+17%** / +4%） |
-| 集群 n=3, batch 16, 1 KiB | 4457 | 4803 | 4966（+11% / +3%） |
-| 集群 n=5, batch 16, 64 B | 6981 | 7572 | 8086（**+16%** / +7%） |
+| 基准（ns/次） | 原版 | 端口（A2 收口） |
+|---|---|---|
+| 集群 n=3, batch 1, 64 B | 5880 | 5850 |
+| 集群 n=3, batch 16, 64 B | 3463 | 4045（**+17%**） |
+| 集群 n=3, batch 16, 1 KiB | 3594 | 4286（+19%） |
+| 集群 n=5, batch 16, 64 B | 6374 | 7876（+24%） |
 
-**读法**：
-- 有意义的数字是集群一行：端口比默认特性的原版慢 **10–17%**，比同为 `Vec<u8>` 载荷的
-  prost 原版慢 3–7%（批量 1 时反而快 8%）。绝对量级同为每提交条目 4–8 µs、
-  每秒 12–27 万条，在同一档。
-- 单节点 `propose` 的载荷梯度里，默认 glibc 下原版 16 KiB 要 14.5 µs（端口 2.25 µs），
-  **不是** raft 逻辑差异：原版的分配模式触发 glibc 堆顶 trim 抖动（strace：brk 6353 次
-  vs 端口 1441 次；缺页 265k vs 72k，RSS 相同）。关掉 trim 后原版降到 1.66 µs，端口
-  反而慢 36%——这才是真实差距，来源是载荷类型：原版 `Bytes` 引用计数克隆 O(1)，
-  端口 `Vec<u8>` 进 unstable 时 memcpy 一次（eraftpb.rs 自有结构，T2）。`run.sh` 因此
-  对两边都关闭 trim。
-- 可归因的端口开销（都在账本里）：`HashMap<u64, Progress>` 用 std SipHash（原版 fxhash，
-  T7）；`iter_mut` 循环改键快照 `keys_of` 每次广播多一次小 Vec 分配（T3）；
-  `debug_assert*` 影子宏在 release 里仍是运行时检查（原版被编掉）；majority 用 Vec 代替
-  栈数组（T5）；`Union::iter` 物化为 Vec。反向的省：slog 宏是纯 no-op（原版 `Discard`
-  仍构造 record），MemStorage 无 RwLock（T7），`RawNode::new`/`ready` 因此更快。
-- 若 A3 之后要收窄集群路径的 10–17%：fxhash 换回（一处 alias）、`keys_of` 改为
-  受信的 `iter_mut` 规约、`debug_assert` 影子加 `cfg(debug_assertions)` 门，三项都是
-  局部改动，预计能吃掉大半差距。
+callgrind（perf 被 `perf_event_paranoid` 禁用）给出指令数 31.2 亿 vs 40.5 亿，多出的部分：
+- **SipHash 18%**：`RandomState::hash_one` 7.45 亿条指令。原版用 fxhash，T7 曾换成 std 哈希器。
+- **`Message::default` 8.4%**：手写 Default 里 `Arc::new(Vec::new())`（改 `Bytes` 之前是
+  `Vec::new()`，不分配，但每次克隆都 memcpy）每条消息分配再释放；`Arc::drop_slow` 3.5 亿。
+  原版 `Bytes::new()` 是静态空值。整体 alloc/free 端口是原版 2.7 倍。
+- majority `committed_index` 8.8%，大半是其中的哈希查找。
 
+一个排除掉的假象：默认 glibc 下原版 16 KiB propose 要 14.5 µs（端口 2.25 µs），不是 raft 逻辑
+差异——原版的分配模式触发 glibc 堆顶 trim 抖动（strace：brk 6353 次 vs 1441 次；缺页 265k
+vs 72k，RSS 相同）。关掉 trim 后原版降到 1.66 µs。`run.sh` 因此对两边都关闭 trim。
+
+### 7.2 三处局部改动（结构不动，均入账本）
+
+1. **载荷引用计数**（eraftpb.rs，T2）：`Entry.data/context`、`Message.context`、`Snapshot.data`
+   从 `Vec<u8>` 改为 `Bytes = Arc<Vec<u8>>`，与原版默认构建的 `bytes::Bytes` 同语义；空载荷共享
+   一个静态 `Arc`（`empty_bytes()`，external_body，`ensures b@ == Seq::empty()`）。Verus 视图穿透
+   `Arc`（`data@` 仍是 `Seq<u8>`），eraftpb 契约原样保留。
+2. **哈希器回到 fxhash**（mod.rs/shims.rs，T7 回退）：`shims::fx` 里 20 行 FxHasher；
+   `DefaultHashBuilder = FxBuildHasher`，构造点恢复原文 `with_capacity_and_hasher(..,
+   DefaultHashBuilder::default())`。**新增受信项**：`axiom_fx_builds_valid_hashers`（vstd 对
+   `RandomState` 同款公理：确定性哈希器满足 `builds_valid_hashers`），各模块 `broadcast use`；
+   `with_capacity_and_hasher` 的 assume_specification（vstd 只给了 RandomState 版）。
+3. **`debug_assert*` 影子宏按 std 语义加门** `cfg!(debug_assertions)`：验证在 opt-level 0 进行，
+   验证器仍看到检查；优化构建里去掉，与原版 release 一致。可靠性检查：整个端口在
+   `-C debug-assertions=off` 下同样验证通过，说明没有证明依赖这些检查。
+
+### 7.3 第二轮结果（ns/次；括号为端口相对原版）
+
+| 基准 | 原版 | 端口 |
+|---|---|---|
+| RawNode::new | 1826 | 1316（−28%） |
+| RawNode::ready | 374 | 299（−20%） |
+| propose 0 B / 512 B | 291 / 395 | 285 / 388 |
+| propose 4 KiB / 16 KiB | 800 / 2009 | 818 / 1848 |
+| 集群 n=3, batch 1, 64 B | 5913 | 4691（**−21%**） |
+| 集群 n=3, batch 16, 64 B | 3483 | 2920（**−16%**） |
+| 集群 n=3, batch 16, 1 KiB | 3628 | 3110（−14%） |
+| 集群 n=5, batch 16, 64 B | 6386 | 5351（−16%） |
+
+端口在集群路径上快 14–21%，其余持平。快出的部分来自端口本来就省的地方：slog 宏是纯 no-op
+（原版 `Discard` 仍构造 record）、MemStorage 无 RwLock（T7）、`Message::default` 不再分配。
+残余的记账开销（`iter_mut` 改键快照多一次小 Vec、majority 用 Vec 代替栈数组）量级几十纳秒，
+不再值得动。A3 的插桩会引入自己的开销，届时以本节为基线重量。
