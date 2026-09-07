@@ -84,7 +84,7 @@ fn packed_u64s(v: &[u64]) -> u32 {
 verus! {
 
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Structural)] // [port, T9] Structural: exec `==` visible to specs
 pub enum EntryType {
     EntryNormal = 0,
     EntryConfChange = 1,
@@ -94,7 +94,7 @@ impl Default for EntryType {
     fn default() -> Self { EntryType::EntryNormal }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Structural)] // [port, T9]
 pub enum MessageType {
     MsgHup = 0,
     MsgBeat = 1,
@@ -120,7 +120,7 @@ impl Default for MessageType {
     fn default() -> Self { MessageType::MsgHup }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Structural)] // [port, T9]
 pub enum ConfChangeTransition {
     Auto = 0,
     Implicit = 1,
@@ -130,7 +130,7 @@ impl Default for ConfChangeTransition {
     fn default() -> Self { ConfChangeTransition::Auto }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Structural)] // [port, T9]
 pub enum ConfChangeType {
     AddNode = 0,
     RemoveNode = 1,

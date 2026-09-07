@@ -16,7 +16,7 @@ use vstd::prelude::*;
 verus! {
 
 /// VoteResult indicates the outcome of a vote.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Structural)] // [port, T9] Structural: exec `==` visible to specs
 pub enum VoteResult {
     /// Pending indicates that the decision of the vote depends on future
     /// votes, i.e. neither "yes" or "no" has reached quorum yet.

@@ -71,7 +71,7 @@ pub const INVALID_ID: u64 = 0;
 /// A constant represents invalid index of raft log.
 pub const INVALID_INDEX: u64 = 0;
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Default, Structural)] // [port, T9] Structural: exec `==` visible to specs
 pub enum StateRole {
     /// The node is a follower of the leader.
     #[default]
@@ -115,26 +115,32 @@ pub struct UncommittedState {
 
 impl UncommittedState {
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn is_no_limit(&self) -> bool {
+    pub fn is_no_limit(&self) -> (r: bool)
+        ensures r == (self.max_uncommitted_size == usize::MAX),
+    {
         self.max_uncommitted_size == NO_LIMIT as usize
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn maybe_increase_uncommitted_size(&mut self, ents: &[Entry]) -> bool {
         // fast path
         if self.is_no_limit() {
             return true;
         }
 
-        let size: usize = ents.iter().map(|ent| ent.get_data().len()).sum();
+        // [port, T3] `iter().map(..).sum()` as an index loop; the sum saturates (LO)
+        let mut size: usize = 0;
+        for i in 0..ents.len() {
+            size = size.saturating_add(ents[i].get_data().len());
+        }
 
         // 1. we should never drop an entry without any data(eg. leader election)
         // 2. we should allow at least one uncommitted entry
         // 3. add these entries will not cause size overlimit
+        // [port, T3-LO] `size + self.uncommitted_size` saturates: with the limit
+        // below usize::MAX (checked above) a saturated sum is never accepted.
         if size == 0
             || self.uncommitted_size == 0
-            || size + self.uncommitted_size <= self.max_uncommitted_size
+            || size.saturating_add(self.uncommitted_size) <= self.max_uncommitted_size
         {
             self.uncommitted_size += size;
             true
@@ -143,7 +149,6 @@ impl UncommittedState {
         }
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn maybe_reduce_uncommitted_size(&mut self, ents: &[Entry]) -> bool {
         // fast path
         if self.is_no_limit() || ents.is_empty() {
@@ -151,11 +156,17 @@ impl UncommittedState {
         }
 
         // user may advance a 'Ready' which is generated before this node becomes leader
-        let size: usize = ents
-            .iter()
-            .skip_while(|ent| ent.index <= self.last_log_tail_index)
-            .map(|ent| ent.get_data().len())
-            .sum();
+        // [port, T3] `iter().skip_while(..).map(..).sum()` as an index loop with a
+        // skipping flag; the sum saturates (LO)
+        let mut size: usize = 0;
+        let mut skipping = true;
+        for i in 0..ents.len() {
+            if skipping && ents[i].index <= self.last_log_tail_index {
+            } else {
+                skipping = false;
+                size = size.saturating_add(ents[i].get_data().len());
+            }
+        }
 
         if size > self.uncommitted_size {
             self.uncommitted_size = 0;
@@ -310,8 +321,46 @@ impl<T: Storage + Send> AssertSend for Raft<T> {}
 
 verus! {
 
-#[verifier::external_body] // [A2 R1] body not yet verified
-fn new_message(to: u64, field_type: MessageType, from: Option<u64>) -> Message {
+impl<T: Storage> RaftCore<T> {
+    /// [port, A2] Well-formedness of the core: the log is well-formed, the
+    /// term and the inflight window leave room for the increments raft-rs
+    /// performs, and the election timer range is non-empty.
+    pub open spec fn wf(&self) -> bool {
+        &&& self.raft_log.wf()
+        &&& self.term < u64::MAX
+        &&& self.max_inflight <= usize::MAX / 2
+        &&& self.min_election_timeout < self.max_election_timeout
+    }
+}
+
+/// [port, A2] Validity of an incoming append (`MsgAppend`): entries are
+/// contiguous from `index + 1` and stay inside the index space. This is the
+/// documented contract of `RaftLog::maybe_append`; a host must check it on
+/// messages coming off the wire.
+pub open spec fn append_msg_wf(m: Message) -> bool {
+    &&& forall|i: int| 0 <= i < m.entries@.len() ==> #[trigger] m.entries@[i].index == m.index + 1 + i
+    &&& m.index + 1 + m.entries@.len() <= u64::MAX
+}
+
+/// [port, T3] `campaign`'s byte-string tag as an enum (byte-string constants
+/// are outside the Verus subset; the `&'static [u8]` entry point is kept as
+/// an external wrapper for the tests).
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)]
+pub enum CampaignType {
+    PreElection,
+    Election,
+    Transfer,
+}
+
+/// `CAMPAIGN_TRANSFER` as an owned context (see `CampaignType`).
+#[verifier::external_body]
+pub fn campaign_transfer_context() -> Vec<u8> {
+    CAMPAIGN_TRANSFER.to_vec()
+}
+
+fn new_message(to: u64, field_type: MessageType, from: Option<u64>) -> (m: Message)
+    ensures m.msg_type == field_type, m.to == to, m.term == 0, m.entries@.len() == 0,
+{
     let mut m = Message::default();
     m.to = to;
     if let Some(id) = from {
@@ -321,17 +370,16 @@ fn new_message(to: u64, field_type: MessageType, from: Option<u64>) -> Message {
     m
 }
 
-#[verifier::external_body] // [A2 R1] body not yet verified
 fn get_priority(m: &Message) -> i64 {
     if m.priority != 0 {
         m.priority
     } else {
-        i64::try_from(m.deprecated_priority).unwrap_or(i64::MAX)
+        // [port, T3] `i64::try_from(x).unwrap_or(i64::MAX)` spelled out
+        if m.deprecated_priority <= i64::MAX as u64 { m.deprecated_priority as i64 } else { i64::MAX }
     }
 }
 
 /// Maps vote and pre_vote message types to their correspond responses.
-#[verifier::external_body] // [A2 R1] body not yet verified
 pub fn vote_resp_msg_type(t: MessageType) -> MessageType {
     match t {
         MessageType::MsgRequestVote => MessageType::MsgRequestVoteResponse,
@@ -341,6 +389,47 @@ pub fn vote_resp_msg_type(t: MessageType) -> MessageType {
 }
 
 impl<T: Storage> Raft<T> {
+    /// [port, A2] Well-formedness of a raft node: the log and the progress
+    /// tracker are well-formed, the term and the tick bounds leave room for
+    /// the increments raft-rs performs, and a non-follower is promotable
+    /// (its own id is tracked), which is what `become_leader` relies on.
+    pub open spec fn wf(&self) -> bool {
+        &&& self.r.wf()
+        &&& self.prs.wf()
+        &&& self.r.promotable ==> self.prs.progress@.contains_key(self.r.id)
+        &&& self.r.state != StateRole::Follower ==> self.r.promotable
+    }
+
+    /// [port, A2] Room for one more appended entry (`become_leader` appends
+    /// an empty entry; a proposal appends `entries.len()`).
+    pub open spec fn index_headroom(&self) -> bool {
+        self.r.raft_log.spec_last_index() + 2 <= u64::MAX
+    }
+
+    /// [port, A2] Room for one more election: `become_candidate` bumps the
+    /// term, `become_leader` appends one entry. raft-rs would wrap here
+    /// (latent overflow, audit §4.3); the port surfaces it as a precondition
+    /// on the election entry points (`step`, `tick`, `campaign`).
+    pub open spec fn headroom(&self) -> bool {
+        &&& self.r.term < u64::MAX - 1
+        &&& self.index_headroom()
+    }
+
+    /// [port, A2] Precondition of `step`: what a message may ask of the node.
+    /// The term must fit (a higher term is adopted verbatim), an election
+    /// request needs `headroom` and a promotable node, a vote response may
+    /// finish an election, a proposal appends its entries, an append must be
+    /// well-formed (`append_msg_wf`). Everything else is unconditional.
+    pub open spec fn step_pre(&self, m: Message) -> bool {
+        &&& m.term < u64::MAX
+        &&& m.msg_type == MessageType::MsgHup ==> self.headroom() && self.r.promotable
+        &&& m.msg_type == MessageType::MsgTimeoutNow ==> self.r.promotable ==> self.headroom()
+        &&& (m.msg_type == MessageType::MsgRequestVoteResponse || m.msg_type == MessageType::MsgRequestPreVoteResponse)
+            ==> self.index_headroom() && (self.r.state == StateRole::PreCandidate ==> self.r.term < u64::MAX - 1)
+        &&& m.msg_type == MessageType::MsgPropose ==> self.r.raft_log.spec_last_index() + 1 + m.entries@.len() <= u64::MAX
+        &&& m.msg_type == MessageType::MsgAppend ==> append_msg_wf(m)
+    }
+
     /// Creates a new raft for use on the node.
     #[allow(clippy::new_ret_no_self)]
     #[verifier::external_body] // [A2 R1] body not yet verified
@@ -427,8 +516,10 @@ impl<T: Storage> Raft<T> {
     }
 
     /// Sets priority of node.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn set_priority(&mut self, priority: i64) {
+    pub fn set_priority(&mut self, priority: i64)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.r.priority = priority;
     }
 
@@ -444,21 +535,24 @@ impl<T: Storage> Raft<T> {
 
     /// Grabs an immutable reference to the store.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn store(&self) -> &T {
+    pub fn store(&self) -> (out: &T)
+        ensures *out == self.r.raft_log.store,
+    {
         &self.raft_log.store
     }
 
     /// Grabs a mutable reference to the store.
     #[inline]
     #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn mut_store(&mut self) -> &mut T {
+    pub fn mut_store(&mut self) -> &mut T
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         &mut self.r.raft_log.store
     }
 
     /// Grabs a reference to the snapshot
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn snap(&self) -> Option<&Snapshot> {
         self.raft_log.unstable.snapshot.as_ref()
     }
@@ -472,13 +566,11 @@ impl<T: Storage> Raft<T> {
 
     /// Returns how many read states exist.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn ready_read_count(&self) -> usize {
         self.read_states.len()
     }
 
     /// Returns a value representing the softstate at the time of calling.
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn soft_state(&self) -> SoftState {
         SoftState {
             leader_id: self.leader_id,
@@ -487,7 +579,6 @@ impl<T: Storage> Raft<T> {
     }
 
     /// Returns a value representing the hardstate at the time of calling.
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn hard_state(&self) -> HardState {
         let mut hs = HardState::default();
         hs.term = self.term;
@@ -497,54 +588,55 @@ impl<T: Storage> Raft<T> {
     }
 
     /// Returns whether the current raft is in lease.
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn in_lease(&self) -> bool {
         self.state == StateRole::Leader && self.check_quorum
     }
 
     /// For testing leader lease
     #[doc(hidden)]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn set_randomized_election_timeout(&mut self, t: usize) {
+    pub fn set_randomized_election_timeout(&mut self, t: usize)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         assert!(self.min_election_timeout <= t && t < self.max_election_timeout);
         self.r.randomized_election_timeout = t;
     }
 
     /// Fetch the length of the election timeout.
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn election_timeout(&self) -> usize {
         self.election_timeout
     }
 
     /// Fetch the length of the heartbeat timeout
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn heartbeat_timeout(&self) -> usize {
         self.heartbeat_timeout
     }
 
     /// Fetch the number of ticks elapsed since last heartbeat.
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn heartbeat_elapsed(&self) -> usize {
         self.heartbeat_elapsed
     }
 
     /// Return the length of the current randomized election timeout.
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn randomized_election_timeout(&self) -> usize {
         self.randomized_election_timeout
     }
 
     /// Set whether skip broadcast empty commit messages at runtime.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn skip_bcast_commit(&mut self, skip: bool) {
+    pub fn skip_bcast_commit(&mut self, skip: bool)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.r.skip_bcast_commit = skip;
     }
 
     /// Set whether batch append msg at runtime.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn set_batch_append(&mut self, batch_append: bool) {
+    pub fn set_batch_append(&mut self, batch_append: bool)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.r.batch_append = batch_append;
     }
 
@@ -554,8 +646,10 @@ impl<T: Storage> Raft<T> {
     /// different groups are committed.
     ///
     /// You should use `assign_commit_groups` to configure peer groups.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn enable_group_commit(&mut self, enable: bool) {
+    pub fn enable_group_commit(&mut self, enable: bool)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.mut_prs().enable_group_commit(enable);
         if StateRole::Leader == self.state && !enable && self.maybe_commit() {
             self.bcast_append();
@@ -563,7 +657,6 @@ impl<T: Storage> Raft<T> {
     }
 
     /// Whether enable group commit.
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn group_commit(&self) -> bool {
         self.prs().group_commit()
     }
@@ -575,7 +668,10 @@ impl<T: Storage> Raft<T> {
     /// The group information is only stored in memory. So you need to configure
     /// it every time a raft state machine is initialized or a snapshot is applied.
     #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn assign_commit_groups(&mut self, ids: &[(u64, u64)]) {
+    pub fn assign_commit_groups(&mut self, ids: &[(u64, u64)])
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let prs = self.mut_prs();
         for (peer_id, group_id) in ids {
             assert!(*group_id > 0);
@@ -592,7 +688,10 @@ impl<T: Storage> Raft<T> {
 
     /// Removes all commit group configurations.
     #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn clear_commit_group(&mut self) {
+    pub fn clear_commit_group(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         for (_, pr) in self.mut_prs().iter_mut() {
             pr.commit_group_id = 0;
         }
@@ -603,7 +702,10 @@ impl<T: Storage> Raft<T> {
     ///
     /// If it can't get a correct answer, `None` is returned.
     #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn check_group_commit_consistent(&mut self) -> Option<bool> {
+    pub fn check_group_commit_consistent(&mut self) -> Option<bool>
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if self.state != StateRole::Leader {
             return None;
         }
@@ -627,44 +729,51 @@ impl<T: Storage> Raft<T> {
     /// Checks if logs are committed to its term.
     ///
     /// The check is useful usually when raft is leader.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn commit_to_current_term(&self) -> bool {
-        self.raft_log
-            .term(self.raft_log.committed)
-            .is_ok_and(|t| t == self.term)
+    pub fn commit_to_current_term(&self) -> bool
+        requires self.wf(),
+    {
+        // [port, T3] `is_ok_and(closure)` as a match
+        match self.raft_log.term(self.raft_log.committed) { Ok(t) => t == self.term, Err(_) => false }
     }
 
     /// Checks if logs are applied to current term.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn apply_to_current_term(&self) -> bool {
-        self.raft_log
-            .term(self.raft_log.applied)
-            .is_ok_and(|t| t == self.term)
+    pub fn apply_to_current_term(&self) -> bool
+        requires self.wf(),
+    {
+        // [port, T3] `is_ok_and(closure)` as a match
+        match self.raft_log.term(self.raft_log.applied) { Ok(t) => t == self.term, Err(_) => false }
     }
 
     /// Set `max_committed_size_per_ready` to `size`.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn set_max_committed_size_per_ready(&mut self, size: u64) {
+    pub fn set_max_committed_size_per_ready(&mut self, size: u64)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.r.max_committed_size_per_ready = size;
     }
 
     /// Set whether or not `check_quorum`.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn set_check_quorum(&mut self, check_quorum: bool) {
+    pub fn set_check_quorum(&mut self, check_quorum: bool)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.r.check_quorum = check_quorum;
     }
 
     /// Set the maximum limit that applied index can be ahead of persisted index.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn set_max_apply_unpersisted_log_limit(&mut self, limit: u64) {
+    pub fn set_max_apply_unpersisted_log_limit(&mut self, limit: u64)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.r.raft_log.max_apply_unpersisted_log_limit = limit;
     }
 }
 
 impl<T: Storage> RaftCore<T> {
     // send persists state to stable storage and then sends to its mailbox.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    fn send(&mut self, mut m: Message, msgs: &mut Vec<Message>) {
+    fn send(&mut self, mut m: Message, msgs: &mut Vec<Message>)
+        ensures *self == *old(self),
+    {
         debug!(
             self.logger,
             "Sending from {from} to {to}",
@@ -730,7 +839,10 @@ impl<T: Storage> RaftCore<T> {
     }
 
     #[verifier::external_body] // [A2 R1] body not yet verified
-    fn prepare_send_snapshot(&mut self, m: &mut Message, pr: &mut Progress, to: u64) -> bool {
+    fn prepare_send_snapshot(&mut self, m: &mut Message, pr: &mut Progress, to: u64) -> bool
+        requires old(self).wf(), old(pr).wf(),
+        ensures *self == *old(self), pr.wf(),
+    {
         if !pr.recent_active {
             debug!(
                 self.logger,
@@ -780,18 +892,20 @@ impl<T: Storage> RaftCore<T> {
         true
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
     fn prepare_send_entries(
         &mut self,
         m: &mut Message,
         pr: &mut Progress,
         term: u64,
         ents: Vec<Entry>,
-    ) {
+    )
+        requires old(pr).wf(), ents.len() > 0 ==> ents@[ents.len() - 1].index < u64::MAX,
+        ensures *self == *old(self), pr.wf(),
+    {
         m.set_msg_type(MessageType::MsgAppend);
         m.index = pr.next_idx - 1;
         m.log_term = term;
-        m.set_entries(ents.into());
+        m.set_entries(ents); // [port, T2] `ents.into()`: already a Vec<Entry>
         m.commit = self.raft_log.committed;
         if !m.entries.is_empty() {
             let last = m.entries.last().unwrap().index;
@@ -806,7 +920,10 @@ impl<T: Storage> RaftCore<T> {
         msgs: &mut [Message],
         pr: &mut Progress,
         ents: &mut Vec<Entry>,
-    ) -> bool {
+    ) -> bool
+        requires old(self).wf(), old(pr).wf(),
+        ensures *self == *old(self), pr.wf(),
+    {
         // if MsgAppend for the receiver already exists, try_batching
         // will append the entries to the existing MsgAppend
         let mut is_batched = false;
@@ -832,16 +949,25 @@ impl<T: Storage> RaftCore<T> {
 
     /// Sends an append RPC with new entries (if any) and the current commit index to the given
     /// peer.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    fn send_append(&mut self, to: u64, pr: &mut Progress, msgs: &mut Vec<Message>) {
+    fn send_append(&mut self, to: u64, pr: &mut Progress, msgs: &mut Vec<Message>)
+        requires old(self).wf(), old(pr).wf(),
+        ensures *self == *old(self), pr.wf(),
+    {
         self.maybe_send_append(to, pr, true, msgs);
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    fn send_append_aggressively(&mut self, to: u64, pr: &mut Progress, msgs: &mut Vec<Message>) {
+    // [port, A2] termination of the send loop is not proved (it stops when the
+    // follower's window is full or the log is exhausted; raft-rs relies on the same)
+    #[verifier::exec_allows_no_decreases_clause]
+    fn send_append_aggressively(&mut self, to: u64, pr: &mut Progress, msgs: &mut Vec<Message>)
+        requires old(self).wf(), old(pr).wf(),
+        ensures *self == *old(self), pr.wf(),
+    {
         // If we have more entries to send, send as many messages as we
         // can (without sending empty messages for the commit index)
-        while self.maybe_send_append(to, pr, false, msgs) {}
+        while self.maybe_send_append(to, pr, false, msgs)
+            invariant self.wf(), pr.wf(), *self == *old(self),
+        {}
     }
 
     /// Sends an append RPC with new entries to the given peer,
@@ -856,7 +982,10 @@ impl<T: Storage> RaftCore<T> {
         pr: &mut Progress,
         allow_empty: bool,
         msgs: &mut Vec<Message>,
-    ) -> bool {
+    ) -> bool
+        requires old(self).wf(), old(pr).wf(),
+        ensures *self == *old(self), pr.wf(),
+    {
         if pr.is_paused() {
             trace!(
                 self.logger,
@@ -911,14 +1040,15 @@ impl<T: Storage> RaftCore<T> {
     }
 
     // send_heartbeat sends an empty MsgAppend
-    #[verifier::external_body] // [A2 R1] body not yet verified
     fn send_heartbeat(
         &mut self,
         to: u64,
         pr: &Progress,
         ctx: Option<Vec<u8>>,
         msgs: &mut Vec<Message>,
-    ) {
+    )
+        ensures *self == *old(self),
+    {
         // Attach the commit as min(to.matched, self.raft_log.committed).
         // When the leader sends out heartbeat message,
         // the receiver(follower) might not be matched with the leader
@@ -931,7 +1061,7 @@ impl<T: Storage> RaftCore<T> {
         let commit = cmp::min(pr.matched, self.raft_log.committed);
         m.commit = commit;
         if let Some(context) = ctx {
-            m.context = context.into();
+            m.context = context; // [port, T2] `context.into()`: already a Vec<u8>
         }
         self.send(m, msgs);
     }
@@ -950,34 +1080,57 @@ impl<T: Storage> Raft<T> {
 
     /// Sends an append RPC with new entries (if any) and the current commit index to the given
     /// peer.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn send_append(&mut self, to: u64) {
+    pub fn send_append(&mut self, to: u64)
+        requires old(self).wf(), old(self).prs.progress@.contains_key(to),
+        ensures self.wf(), self.r == old(self).r, self.prs.progress@.dom() == old(self).prs.progress@.dom(),
+    {
         let pr = self.prs.get_mut(to).unwrap();
-        self.r.send_append(to, pr, &mut self.msgs)
+        self.r.send_append(to, pr, &mut self.msgs);
+        proof { ProgressTracker::lemma_wf_insert(old(self).prs, self.prs, to, self.prs.progress@[to]); }
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub(super) fn send_append_aggressively(&mut self, to: u64) {
+    pub(super) fn send_append_aggressively(&mut self, to: u64)
+        requires old(self).wf(), old(self).prs.progress@.contains_key(to),
+        ensures self.wf(), self.r == old(self).r, self.prs.progress@.dom() == old(self).prs.progress@.dom(),
+    {
         let pr = self.prs.get_mut(to).unwrap();
-        self.r.send_append_aggressively(to, pr, &mut self.msgs)
+        self.r.send_append_aggressively(to, pr, &mut self.msgs);
+        proof { ProgressTracker::lemma_wf_insert(old(self).prs, self.prs, to, self.prs.progress@[to]); }
     }
 
     /// Sends RPC, with entries to all peers that are not up-to-date
     /// according to the progress recorded in r.prs().
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn bcast_append(&mut self) {
+    pub fn bcast_append(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(), self.r == old(self).r, self.prs.progress@.dom() == old(self).prs.progress@.dom(),
+    {
         let self_id = self.id;
-        let core = &mut self.r;
-        let msgs = &mut self.msgs;
-        self.prs
-            .iter_mut()
-            .filter(|&(id, _)| *id != self_id)
-            .for_each(|(id, pr)| core.send_append(*id, pr, msgs));
+        // [port, T3] `iter_mut().filter(..).for_each(..)` as a key-snapshot loop
+        // with `get_mut` (mutable iteration has no vstd model)
+        let ids = crate::ports::raftrs::shims::keys_of(&self.prs.progress);
+        for k in 0..ids.len()
+            invariant
+                self.wf(),
+                self.r == old(self).r,
+                self.prs.progress@.dom() == old(self).prs.progress@.dom(),
+                ids@.to_set() == old(self).prs.progress@.dom(),
+        {
+            let id = ids[k];
+            if id != self_id {
+                proof { assert(ids@.contains(id)); }
+                let ghost prs0 = self.prs;
+                let pr = self.prs.get_mut(id).unwrap();
+                self.r.send_append(id, pr, &mut self.msgs);
+                proof { ProgressTracker::lemma_wf_insert(prs0, self.prs, id, self.prs.progress@[id]); }
+            }
+        }
     }
 
     /// Broadcasts heartbeats to all the followers if it's leader.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn ping(&mut self) {
+    pub fn ping(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if self.state == StateRole::Leader {
             self.bcast_heartbeat();
         }
@@ -985,33 +1138,55 @@ impl<T: Storage> Raft<T> {
 
     /// Sends RPC, without entries to all the peers.
     #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn bcast_heartbeat(&mut self) {
+    pub fn bcast_heartbeat(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let ctx = self.read_only.last_pending_request_ctx();
         self.bcast_heartbeat_with_ctx(ctx)
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    fn bcast_heartbeat_with_ctx(&mut self, ctx: Option<Vec<u8>>) {
+    fn bcast_heartbeat_with_ctx(&mut self, ctx: Option<Vec<u8>>)
+        requires old(self).wf(),
+        ensures self.wf(), self.r == old(self).r, self.prs == old(self).prs,
+    {
         let self_id = self.id;
-        let core = &mut self.r;
-        let msgs = &mut self.msgs;
-        self.prs
-            .iter_mut()
-            .filter(|&(id, _)| *id != self_id)
-            .for_each(|(id, pr)| core.send_heartbeat(*id, pr, ctx.clone(), msgs));
+        // [port, T3] `iter_mut().filter(..).for_each(..)` as a key-snapshot loop
+        // (read-only here: `send_heartbeat` takes `&Progress`)
+        let ids = crate::ports::raftrs::shims::keys_of(&self.prs.progress);
+        for k in 0..ids.len()
+            invariant
+                self.r == old(self).r,
+                self.prs == old(self).prs,
+                ids@.to_set() == old(self).prs.progress@.dom(),
+        {
+            let id = ids[k];
+            if id != self_id {
+                proof { assert(ids@.contains(id)); }
+                let pr = self.prs.get(id).unwrap();
+                self.r.send_heartbeat(id, pr, ctx.clone(), &mut self.msgs);
+            }
+        }
     }
 
     /// Attempts to advance the commit index. Returns true if the commit index
     /// changed (in which case the caller should call `r.bcast_append`).
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn maybe_commit(&mut self) -> bool {
+    pub fn maybe_commit(&mut self) -> bool
+        requires old(self).wf(), old(self).r.state == StateRole::Leader,
+        ensures
+            self.wf(),
+            self.r == (RaftCore { raft_log: self.r.raft_log, ..old(self).r }),
+            self.prs.progress@.dom() == old(self).prs.progress@.dom(),
+    {
         let mci = self.mut_prs().maximal_committed_index().0;
         if self.r.raft_log.maybe_commit(mci, self.r.term) {
             let (self_id, committed) = (self.id, self.raft_log.committed);
+            let ghost prs0 = self.prs;
             self.mut_prs()
                 .get_mut(self_id)
                 .unwrap()
                 .update_committed(committed);
+            proof { ProgressTracker::lemma_wf_insert(prs0, self.prs, self_id, self.prs.progress@[self_id]); }
             return true;
         }
         false
@@ -1025,8 +1200,10 @@ impl<T: Storage> Raft<T> {
     ///
     /// * Post: Checks to see if it's time to finalize a Joint Consensus state.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn commit_apply(&mut self, applied: u64) {
+    pub fn commit_apply(&mut self, applied: u64)
+        requires old(self).wf(), old(self).index_headroom(),
+        ensures self.wf(),
+    {
         self.commit_apply_internal(applied, false)
     }
 
@@ -1039,8 +1216,10 @@ impl<T: Storage> Raft<T> {
     /// # Hooks
     ///
     /// * Post: Checks to see if it's time to finalize a Joint Consensus state.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    fn commit_apply_internal(&mut self, applied: u64, skip_check: bool) {
+    fn commit_apply_internal(&mut self, applied: u64, skip_check: bool)
+        requires old(self).wf(), old(self).index_headroom(), skip_check ==> applied < u64::MAX,
+        ensures self.wf(),
+    {
         let old_applied = self.raft_log.applied;
         if !skip_check {
             #[allow(deprecated)]
@@ -1066,7 +1245,7 @@ impl<T: Storage> Raft<T> {
             entry.set_entry_type(EntryType::EntryConfChangeV2);
 
             // append_entry will never refuse an empty
-            if !self.append_entry(&mut [entry]) {
+            if !self.append_entry(&mut vec![entry]) { // [port, T5] `&mut [entry]` as a Vec
                 panic!("appending an empty EntryConfChangeV2 should never be dropped")
             }
             self.r.pending_conf_index = self.raft_log.last_index();
@@ -1075,8 +1254,20 @@ impl<T: Storage> Raft<T> {
     }
 
     /// Resets the current node to a given term.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn reset(&mut self, term: u64) {
+    pub fn reset(&mut self, term: u64)
+        requires old(self).wf(), term < u64::MAX,
+        ensures
+            self.wf(),
+            self.r.term == term,
+            self.r == (RaftCore {
+                term: self.r.term, vote: self.r.vote, leader_id: self.r.leader_id,
+                randomized_election_timeout: self.r.randomized_election_timeout,
+                election_elapsed: 0, heartbeat_elapsed: 0, lead_transferee: None,
+                pending_conf_index: 0, read_only: self.r.read_only, pending_request_snapshot: INVALID_INDEX,
+                ..old(self).r
+            }),
+            self.prs.progress@.dom() == old(self).prs.progress@.dom(),
+    {
         if self.term != term {
             self.r.term = term;
             self.r.vote = INVALID_ID;
@@ -1098,12 +1289,29 @@ impl<T: Storage> Raft<T> {
         let committed = self.raft_log.committed;
         let persisted = self.raft_log.persisted;
         let self_id = self.id;
-        for (&id, pr) in self.mut_prs().iter_mut() {
+        // [port, T3] `for (&id, pr) in self.mut_prs().iter_mut()` as a
+        // key-snapshot loop with `get_mut` (mutable iteration has no vstd model)
+        let ghost r0 = self.r;
+        let ids = crate::ports::raftrs::shims::keys_of(&self.prs.progress);
+        for k in 0..ids.len()
+            invariant
+                self.wf(),
+                self.r == r0,
+                self.prs.progress@.dom() == old(self).prs.progress@.dom(),
+                ids@.to_set() == old(self).prs.progress@.dom(),
+                last_index < u64::MAX,
+                persisted < u64::MAX,
+        {
+            let id = ids[k];
+            proof { assert(ids@.contains(id)); }
+            let ghost prs0 = self.prs;
+            let pr = self.mut_prs().get_mut(id).unwrap();
             pr.reset(last_index + 1);
             if id == self_id {
                 pr.matched = persisted;
                 pr.committed_index = committed;
             }
+            proof { ProgressTracker::lemma_wf_insert(prs0, self.prs, id, self.prs.progress@[id]); }
         }
     }
 
@@ -1111,16 +1319,25 @@ impl<T: Storage> Raft<T> {
     /// The entries are updated to match the current index and term.
     /// Only called by leader currently
     #[must_use]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn append_entry(&mut self, es: &mut [Entry]) -> bool {
+    // [port, T5] `es: &mut [Entry]` as `&mut Vec<Entry>` (element writes need a Vec)
+    pub fn append_entry(&mut self, es: &mut Vec<Entry>) -> bool
+        requires old(self).wf(), old(self).r.raft_log.spec_last_index() + 1 + es.len() <= u64::MAX,
+        ensures self.wf(), self.r == (RaftCore { raft_log: self.r.raft_log, uncommitted_state: self.r.uncommitted_state, ..old(self).r }), self.prs == old(self).prs,
+    {
         if !self.maybe_increase_uncommitted_size(es) {
             return false;
         }
 
         let li = self.raft_log.last_index();
-        for (i, e) in es.iter_mut().enumerate() {
-            e.term = self.term;
-            e.index = li + 1 + i as u64;
+        // [port, T3] `iter_mut().enumerate()` as an index loop
+        for i in 0..es.len()
+            invariant
+                es.len() == old(es).len(),
+                li + 1 + es.len() <= u64::MAX,
+                forall|j: int| 0 <= j < i ==> (#[trigger] es@[j]).index == li + 1 + j && es@[j].term == self.r.term,
+        {
+            es[i].term = self.term;
+            es[i].index = li + 1 + i as u64;
         }
         self.r.raft_log.append(es);
 
@@ -1129,8 +1346,10 @@ impl<T: Storage> Raft<T> {
     }
 
     /// Notifies that these raft logs have been persisted.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn on_persist_entries(&mut self, index: u64, term: u64) {
+    pub fn on_persist_entries(&mut self, index: u64, term: u64)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let update = self.r.raft_log.maybe_persist(index, term);
         if update && self.state == StateRole::Leader {
             // Actually, if it is a leader and persisted index is updated, this term
@@ -1147,22 +1366,29 @@ impl<T: Storage> Raft<T> {
                 );
             }
             let self_id = self.id;
+            let ghost prs0 = self.prs;
             let pr = self.mut_prs().get_mut(self_id).unwrap();
-            if pr.maybe_update(index) && self.maybe_commit() && self.should_bcast_commit() {
+            let updated = pr.maybe_update(index); // [port, T3] hoisted out of the `&&` chain (the `&mut` borrow must end before `maybe_commit`)
+            proof { ProgressTracker::lemma_wf_insert(prs0, self.prs, self_id, self.prs.progress@[self_id]); }
+            if updated && self.maybe_commit() && self.should_bcast_commit() {
                 self.bcast_append();
             }
         }
     }
 
     /// Notifies that the snapshot have been persisted.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn on_persist_snap(&mut self, index: u64) {
+    pub fn on_persist_snap(&mut self, index: u64)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.r.raft_log.maybe_persist_snap(index);
     }
 
     /// Returns true to indicate that there will probably be some readiness need to be handled.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn tick(&mut self) -> bool {
+    pub fn tick(&mut self) -> bool
+        requires old(self).wf(), old(self).headroom(),
+        ensures self.wf(),
+    {
         match self.state {
             StateRole::Follower | StateRole::PreCandidate | StateRole::Candidate => {
                 self.tick_election()
@@ -1175,9 +1401,11 @@ impl<T: Storage> Raft<T> {
     /// Run by followers and candidates after self.election_timeout.
     ///
     /// Returns true to indicate that there will probably be some readiness need to be handled.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn tick_election(&mut self) -> bool {
-        self.r.election_elapsed += 1;
+    pub fn tick_election(&mut self) -> bool
+        requires old(self).wf(), old(self).headroom(),
+        ensures self.wf(),
+    {
+        self.r.election_elapsed = self.r.election_elapsed.saturating_add(1); // [port, T3-LO] `+= 1` saturates
         if !self.pass_election_timeout() || !self.promotable {
             return false;
         }
@@ -1190,10 +1418,12 @@ impl<T: Storage> Raft<T> {
 
     // tick_heartbeat is run by leaders to send a MsgBeat after self.heartbeat_timeout.
     // Returns true to indicate that there will probably be some readiness need to be handled.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    fn tick_heartbeat(&mut self) -> bool {
-        self.r.heartbeat_elapsed += 1;
-        self.r.election_elapsed += 1;
+    fn tick_heartbeat(&mut self) -> bool
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
+        self.r.heartbeat_elapsed = self.r.heartbeat_elapsed.saturating_add(1); // [port, T3-LO] `+= 1` saturates
+        self.r.election_elapsed = self.r.election_elapsed.saturating_add(1); // [port, T3-LO]
 
         let mut has_ready = false;
         if self.election_elapsed >= self.election_timeout {
@@ -1222,8 +1452,10 @@ impl<T: Storage> Raft<T> {
     }
 
     /// Converts this node to a follower.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn become_follower(&mut self, term: u64, leader_id: u64) {
+    pub fn become_follower(&mut self, term: u64, leader_id: u64)
+        requires old(self).wf(), term < u64::MAX,
+        ensures self.wf(), self.r.state == StateRole::Follower, self.r.term == term,
+    {
         let pending_request_snapshot = self.pending_request_snapshot;
         self.reset(term);
         self.r.leader_id = leader_id;
@@ -1251,8 +1483,10 @@ impl<T: Storage> Raft<T> {
     /// # Panics
     ///
     /// Panics if a leader already exists.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn become_candidate(&mut self) {
+    pub fn become_candidate(&mut self)
+        requires old(self).wf(), old(self).r.term < u64::MAX - 1, old(self).r.promotable,
+        ensures self.wf(), self.r.state == StateRole::Candidate, self.r.term == old(self).r.term + 1, self.r.raft_log == old(self).r.raft_log, self.r.promotable, self.r.id == old(self).r.id,
+    {
         assert_ne!(
             self.state,
             StateRole::Leader,
@@ -1275,8 +1509,10 @@ impl<T: Storage> Raft<T> {
     /// # Panics
     ///
     /// Panics if a leader already exists.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn become_pre_candidate(&mut self) {
+    pub fn become_pre_candidate(&mut self)
+        requires old(self).wf(), old(self).r.promotable,
+        ensures self.wf(), self.r.state == StateRole::PreCandidate, self.r.term == old(self).r.term, self.r.raft_log == old(self).r.raft_log, self.r.promotable, self.r.id == old(self).r.id,
+    {
         assert_ne!(
             self.state,
             StateRole::Leader,
@@ -1303,8 +1539,10 @@ impl<T: Storage> Raft<T> {
     /// # Panics
     ///
     /// Panics if this is a follower node.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn become_leader(&mut self) {
+    pub fn become_leader(&mut self)
+        requires old(self).wf(), old(self).index_headroom(),
+        ensures self.wf(), self.r.state == StateRole::Leader,
+    {
         trace!(self.logger, "ENTER become_leader");
         assert_ne!(
             self.state,
@@ -1345,7 +1583,7 @@ impl<T: Storage> Raft<T> {
 
         // No need to check result because append_entry never refuse entries
         // which size is zero
-        if !self.append_entry(&mut [Entry::default()]) {
+        if !self.append_entry(&mut vec![Entry::default()]) { // [port, T5] `&mut [..]` as a Vec
             panic!("appending an empty entry should never be dropped")
         }
 
@@ -1361,9 +1599,32 @@ impl<T: Storage> Raft<T> {
     //
     // If prevote is enabled, this is handled as well.
     #[doc(hidden)]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn campaign(&mut self, campaign_type: &'static [u8]) {
-        let (vote_msg, term) = if campaign_type == CAMPAIGN_PRE_ELECTION {
+    // [port, T3] byte-string tags are outside the Verus subset: the verified
+    // body takes `CampaignType`; this entry point keeps raft-rs's signature.
+    #[verifier::external_body]
+    pub fn campaign(&mut self, campaign_type: &'static [u8])
+        requires old(self).wf(), old(self).headroom(), old(self).r.promotable,
+        ensures self.wf(),
+    {
+        let kind = if campaign_type == CAMPAIGN_PRE_ELECTION {
+            CampaignType::PreElection
+        } else if campaign_type == CAMPAIGN_TRANSFER {
+            CampaignType::Transfer
+        } else {
+            CampaignType::Election
+        };
+        self.campaign_kind(kind)
+    }
+
+    // [port, A2] `campaign` and `poll` recurse into each other (pre-vote won →
+    // real election); the recursion is bounded by the PreCandidate → Candidate
+    // transition, which is not expressed as a measure.
+    #[verifier::exec_allows_no_decreases_clause]
+    pub fn campaign_kind(&mut self, campaign_type: CampaignType)
+        requires old(self).wf(), old(self).headroom(), old(self).r.promotable,
+        ensures self.wf(),
+    {
+        let (vote_msg, term) = if campaign_type == CampaignType::PreElection {
             self.become_pre_candidate();
             // Pre-vote RPCs are sent for next term before we've incremented self.term.
             (MessageType::MsgRequestPreVote, self.term + 1)
@@ -1383,35 +1644,40 @@ impl<T: Storage> Raft<T> {
         let mut voter_cnt = 0;
 
         // Only send vote request to voters.
-        for id in self.prs.conf().voters().ids().iter() {
-            if id == self_id {
-                continue;
+        // [port, T3] `for id in ..ids().iter()` (a Vec in the port) as an index
+        // loop; `continue` (unsupported in Verus for-loops) as an if-guard
+        let ghost r0 = self.r;
+        let ghost prs0 = self.prs;
+        let ids = self.prs.conf().voters().ids().iter();
+        for k in 0..ids.len()
+            invariant self.wf(), self.r == r0, self.prs == prs0, voter_cnt <= 7,
+        {
+            let id = ids[k];
+            if id != self_id {
+                if voter_cnt == voters.len() {
+                    self.log_broadcast_vote(vote_msg, &voters);
+                    voter_cnt = 0;
+                }
+                voters[voter_cnt] = id;
+                voter_cnt += 1;
+                let mut m = new_message(id, vote_msg, None);
+                m.term = term;
+                m.index = self.raft_log.last_index();
+                m.log_term = self.raft_log.last_term();
+                m.commit = commit;
+                m.commit_term = commit_term;
+                if campaign_type == CampaignType::Transfer {
+                    m.context = campaign_transfer_context();
+                }
+                self.r.send(m, &mut self.msgs);
             }
-
-            if voter_cnt == voters.len() {
-                self.log_broadcast_vote(vote_msg, &voters);
-                voter_cnt = 0;
-            }
-            voters[voter_cnt] = id;
-            voter_cnt += 1;
-            let mut m = new_message(id, vote_msg, None);
-            m.term = term;
-            m.index = self.raft_log.last_index();
-            m.log_term = self.raft_log.last_term();
-            m.commit = commit;
-            m.commit_term = commit_term;
-            if campaign_type == CAMPAIGN_TRANSFER {
-                m.context = campaign_type.into();
-            }
-            self.r.send(m, &mut self.msgs);
         }
         if voter_cnt > 0 {
-            self.log_broadcast_vote(vote_msg, &voters[..voter_cnt]);
+            self.log_broadcast_vote(vote_msg, &voters[0..voter_cnt]); // [port, T3] `[..n]` as `[0..n]`
         }
     }
 
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     fn log_broadcast_vote(&self, t: MessageType, ids: &[u64]) {
         info!(
             self.logger,
@@ -1427,7 +1693,10 @@ impl<T: Storage> Raft<T> {
     /// Steps the raft along via a message. This should be called everytime your raft receives a
     /// message from a peer.
     #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn step(&mut self, m: Message) -> Result<()> {
+    pub fn step(&mut self, m: Message) -> Result<()>
+        requires old(self).wf(), old(self).step_pre(m),
+        ensures self.wf(),
+    {
         // Handle the message term, which may result in our stepping down to a follower.
         if m.term == 0 {
             // local message
@@ -1620,8 +1889,10 @@ impl<T: Storage> Raft<T> {
         Ok(())
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    fn hup(&mut self, transfer_leader: bool) {
+    fn hup(&mut self, transfer_leader: bool)
+        requires old(self).wf(), old(self).headroom(), old(self).r.promotable,
+        ensures self.wf(),
+    {
         if self.state == StateRole::Leader {
             debug!(
                 self.logger,
@@ -1657,11 +1928,11 @@ impl<T: Storage> Raft<T> {
             "term" => self.term,
         );
         if transfer_leader {
-            self.campaign(CAMPAIGN_TRANSFER);
+            self.campaign_kind(CampaignType::Transfer); // [port, T3] enum tag (see `CampaignType`)
         } else if self.pre_vote {
-            self.campaign(CAMPAIGN_PRE_ELECTION);
+            self.campaign_kind(CampaignType::PreElection);
         } else {
-            self.campaign(CAMPAIGN_ELECTION);
+            self.campaign_kind(CampaignType::Election);
         }
     }
 
@@ -1700,7 +1971,6 @@ impl<T: Storage> Raft<T> {
         found
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
     fn log_vote_approve(&self, m: &Message) {
         info!(
             self.logger,
@@ -1717,7 +1987,6 @@ impl<T: Storage> Raft<T> {
         );
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
     fn log_vote_reject(&self, m: &Message) {
         info!(
             self.logger,
@@ -1735,7 +2004,10 @@ impl<T: Storage> Raft<T> {
     }
 
     #[verifier::external_body] // [A2 R1] body not yet verified
-    fn handle_append_response(&mut self, m: &Message) {
+    fn handle_append_response(&mut self, m: &Message)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let mut next_probe_index: u64 = m.reject_hint;
         // pull out find_conflict_by_term for immutable borrow
         if m.reject && m.log_term > 0 {
@@ -1953,7 +2225,10 @@ impl<T: Storage> Raft<T> {
     }
 
     #[verifier::external_body] // [A2 R1] body not yet verified
-    fn handle_heartbeat_response(&mut self, m: &Message) {
+    fn handle_heartbeat_response(&mut self, m: &Message)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         // Update the node. Drop the value explicitly since we'll check the qourum after.
         let pr = match self.prs.get_mut(m.from) {
             Some(pr) => pr,
@@ -1998,7 +2273,10 @@ impl<T: Storage> Raft<T> {
     }
 
     #[verifier::external_body] // [A2 R1] body not yet verified
-    fn handle_transfer_leader(&mut self, m: &Message) {
+    fn handle_transfer_leader(&mut self, m: &Message)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if self.prs().get(m.from).is_none() {
             debug!(
                 self.logger,
@@ -2069,7 +2347,10 @@ impl<T: Storage> Raft<T> {
     }
 
     #[verifier::external_body] // [A2 R1] body not yet verified
-    fn handle_snapshot_status(&mut self, m: &Message) {
+    fn handle_snapshot_status(&mut self, m: &Message)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let pr = match self.prs.get_mut(m.from) {
             Some(pr) => pr,
             None => {
@@ -2110,7 +2391,10 @@ impl<T: Storage> Raft<T> {
     }
 
     #[verifier::external_body] // [A2 R1] body not yet verified
-    fn handle_unreachable(&mut self, m: &Message) {
+    fn handle_unreachable(&mut self, m: &Message)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let pr = match self.prs.get_mut(m.from) {
             Some(pr) => pr,
             None => {
@@ -2136,7 +2420,10 @@ impl<T: Storage> Raft<T> {
     }
 
     #[verifier::external_body] // [A2 R1] body not yet verified
-    fn step_leader(&mut self, mut m: Message) -> Result<()> {
+    fn step_leader(&mut self, mut m: Message) -> Result<()>
+        requires old(self).wf(), old(self).step_pre(m), old(self).r.state == StateRole::Leader,
+        ensures self.wf(),
+    {
         // These message types do not require any progress for m.From.
         match m.get_msg_type() {
             MessageType::MsgBeat => {
@@ -2310,8 +2597,10 @@ impl<T: Storage> Raft<T> {
     }
 
     /// Commits the logs using commit info in vote message.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    fn maybe_commit_by_vote(&mut self, m: &Message) {
+    fn maybe_commit_by_vote(&mut self, m: &Message)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if m.commit == 0 || m.commit_term == 0 {
             return;
         }
@@ -2323,7 +2612,7 @@ impl<T: Storage> Raft<T> {
             return;
         }
 
-        let log = &mut self.r.raft_log;
+        let log = &self.r.raft_log; // [port, T3] `&mut` → `&`: the borrow only feeds the (no-op) log line
         info!(self.r.logger, "[commit: {}, lastindex: {}, lastterm: {}] fast-forwarded commit to vote request [index: {}, term: {}]",
                 log.committed, log.last_index(), log.last_term(), m.commit, m.commit_term);
 
@@ -2344,8 +2633,15 @@ impl<T: Storage> Raft<T> {
         }
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    fn poll(&mut self, from: u64, t: MessageType, vote: bool) -> VoteResult {
+    #[verifier::exec_allows_no_decreases_clause] // see `campaign_kind`
+    fn poll(&mut self, from: u64, t: MessageType, vote: bool) -> VoteResult
+        requires
+            old(self).wf(),
+            old(self).index_headroom(),
+            old(self).r.state != StateRole::Follower,
+            old(self).r.state == StateRole::PreCandidate ==> old(self).r.term < u64::MAX - 1,
+        ensures self.wf(),
+    {
         self.prs.record_vote(from, vote);
         let (gr, rj, res) = self.prs.tally_votes();
         // Unlike etcd, we log when necessary.
@@ -2365,7 +2661,7 @@ impl<T: Storage> Raft<T> {
         match res {
             VoteResult::Won => {
                 if self.state == StateRole::PreCandidate {
-                    self.campaign(CAMPAIGN_ELECTION);
+                    self.campaign_kind(CampaignType::Election); // [port, T3] enum tag
                 } else {
                     self.become_leader();
                     self.bcast_append();
@@ -2385,7 +2681,10 @@ impl<T: Storage> Raft<T> {
     // step_candidate is shared by state Candidate and PreCandidate; the difference is
     // whether they respond to MsgRequestVote or MsgRequestPreVote.
     #[verifier::external_body] // [A2 R1] body not yet verified
-    fn step_candidate(&mut self, m: Message) -> Result<()> {
+    fn step_candidate(&mut self, m: Message) -> Result<()>
+        requires old(self).wf(), old(self).step_pre(m), old(self).r.state == StateRole::Candidate || old(self).r.state == StateRole::PreCandidate,
+        ensures self.wf(),
+    {
         match m.get_msg_type() {
             MessageType::MsgPropose => {
                 info!(
@@ -2443,7 +2742,10 @@ impl<T: Storage> Raft<T> {
     }
 
     #[verifier::external_body] // [A2 R1] body not yet verified
-    fn step_follower(&mut self, mut m: Message) -> Result<()> {
+    fn step_follower(&mut self, mut m: Message) -> Result<()>
+        requires old(self).wf(), old(self).step_pre(m), old(self).r.state == StateRole::Follower,
+        ensures self.wf(),
+    {
         match m.get_msg_type() {
             MessageType::MsgPropose => {
                 if self.leader_id == INVALID_ID {
@@ -2553,7 +2855,10 @@ impl<T: Storage> Raft<T> {
 
     /// Request a snapshot from a leader.
     #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn request_snapshot(&mut self) -> Result<()> {
+    pub fn request_snapshot(&mut self) -> Result<()>
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if self.state == StateRole::Leader {
             info!(
                 self.logger,
@@ -2595,8 +2900,10 @@ impl<T: Storage> Raft<T> {
 
     // TODO: revoke pub when there is a better way to test.
     /// For a given message, append the entries to the log.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn handle_append_entries(&mut self, m: &Message) {
+    pub fn handle_append_entries(&mut self, m: &Message)
+        requires old(self).wf(), append_msg_wf(*m),
+        ensures self.wf(),
+    {
         if self.pending_request_snapshot != INVALID_INDEX {
             self.send_request_snapshot();
             return;
@@ -2659,8 +2966,10 @@ impl<T: Storage> Raft<T> {
 
     // TODO: revoke pub when there is a better way to test.
     /// For a message, commit and send out heartbeat.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn handle_heartbeat(&mut self, mut m: Message) {
+    pub fn handle_heartbeat(&mut self, mut m: Message)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.r.raft_log.commit_to(m.commit);
         if self.pending_request_snapshot != INVALID_INDEX {
             self.send_request_snapshot();
@@ -2675,7 +2984,10 @@ impl<T: Storage> Raft<T> {
     }
 
     #[verifier::external_body] // [A2 R1] body not yet verified
-    fn handle_snapshot(&mut self, mut m: Message) {
+    fn handle_snapshot(&mut self, mut m: Message)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let metadata = m.get_snapshot().get_metadata();
         let (sindex, sterm) = (metadata.index, metadata.term);
         if self.restore(m.take_snapshot()) {
@@ -2711,7 +3023,10 @@ impl<T: Storage> Raft<T> {
     /// Recovers the state machine from a snapshot. It restores the log and the
     /// configuration of state machine.
     #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn restore(&mut self, snap: Snapshot) -> bool {
+    pub fn restore(&mut self, snap: Snapshot) -> bool
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if snap.get_metadata().index < self.raft_log.committed {
             return false;
         }
@@ -2815,7 +3130,10 @@ impl<T: Storage> Raft<T> {
     /// Updates the in-memory state and, when necessary, carries out additional actions
     /// such as reacting to the removal of nodes or changed quorum requirements.
     #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn post_conf_change(&mut self) -> ConfState {
+    pub fn post_conf_change(&mut self) -> ConfState
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         info!(self.logger, "switched to configuration"; "config" => ?self.prs.conf());
         // TODO: instead of creating a conf state, validating conf state inside
         // progress tracker is better.
@@ -2890,27 +3208,27 @@ impl<T: Storage> Raft<T> {
     ///
     /// This method can be false positive.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn has_pending_conf(&self) -> bool {
         self.pending_conf_index > self.raft_log.applied
     }
 
     /// Specifies if the commit should be broadcast.
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn should_bcast_commit(&self) -> bool {
         !self.skip_bcast_commit || self.has_pending_conf()
     }
 
     /// Indicates whether state machine can be promoted to leader,
     /// which is true when it's a voter and its own id is in progress list.
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn promotable(&self) -> bool {
         self.promotable
     }
 
     #[doc(hidden)]
     #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn apply_conf_change(&mut self, cc: &ConfChangeV2) -> Result<ConfState> {
+    pub fn apply_conf_change(&mut self, cc: &ConfChangeV2) -> Result<ConfState>
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let mut changer = Changer::new(&self.prs);
         let (cfg, changes) = if cc.leave_joint() {
             changer.leave_joint()?
@@ -2925,32 +3243,29 @@ impl<T: Storage> Raft<T> {
     }
 
     /// Returns a read-only reference to the progress set.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn prs(&self) -> &ProgressTracker {
+    pub fn prs(&self) -> (out: &ProgressTracker)
+        ensures *out == self.prs,
+    {
         &self.prs
     }
 
-}
-
-} // verus!
-
-impl<T: Storage> Raft<T> {
     /// Returns a mutable reference to the progress set.
-    /// [port, A2] returns `&mut` into a field: outside the verified region.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn mut_prs(&mut self) -> &mut ProgressTracker {
+    /// [port, A2] modelled like vstd's `vec_index_mut`: the reference starts
+    /// at the tracker and the node ends up holding whatever the caller left.
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    #[verifier::external_body]
+    pub fn mut_prs(&mut self) -> (r: &mut ProgressTracker)
+        ensures *r == old(self).prs, *final(self) == (Raft { prs: *final(r), ..*old(self) }),
+    {
         &mut self.prs
     }
-}
-
-verus! {
-
-impl<T: Storage> Raft<T> {
 
     // TODO: revoke pub when there is a better way to test.
     /// For a given hardstate, load the state into self.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn load_state(&mut self, hs: &HardState) {
+    pub fn load_state(&mut self, hs: &HardState)
+        requires old(self).wf(), hs.term < u64::MAX,
+        ensures self.wf(),
+    {
         if hs.commit < self.raft_log.committed || hs.commit > self.raft_log.last_index() {
             fatal!(
                 self.logger,
@@ -2968,14 +3283,15 @@ impl<T: Storage> Raft<T> {
     /// `pass_election_timeout` returns true iff `election_elapsed` is greater
     /// than or equal to the randomized election timeout in
     /// [`election_timeout`, 2 * `election_timeout` - 1].
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn pass_election_timeout(&self) -> bool {
         self.election_elapsed >= self.randomized_election_timeout
     }
 
     /// Regenerates and stores the election timeout.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn reset_randomized_election_timeout(&mut self) {
+    pub fn reset_randomized_election_timeout(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(), *self == (Raft { r: RaftCore { randomized_election_timeout: self.r.randomized_election_timeout, ..old(self).r }, ..*old(self) }),
+    {
         let prev_timeout = self.randomized_election_timeout;
         let timeout =
             crate::ports::raftrs::shims::rand::rng().random_range(self.min_election_timeout..self.max_election_timeout);
@@ -2994,27 +3310,36 @@ impl<T: Storage> Raft<T> {
     // false.
     // check_quorum_active also resets all recent_active to false.
     // check_quorum_active can only called by leader.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    fn check_quorum_active(&mut self) -> bool {
+    fn check_quorum_active(&mut self) -> bool
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let self_id = self.id;
         self.mut_prs().quorum_recently_active(self_id)
     }
 
     /// Issues a message to timeout immediately.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn send_timeout_now(&mut self, to: u64) {
+    pub fn send_timeout_now(&mut self, to: u64)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let msg = new_message(to, MessageType::MsgTimeoutNow, None);
         self.r.send(msg, &mut self.msgs);
     }
 
     /// Stops the transfer of a leader.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn abort_leader_transfer(&mut self) {
+    pub fn abort_leader_transfer(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(), *self == (Raft { r: RaftCore { lead_transferee: None, ..old(self).r }, ..*old(self) }),
+    {
         self.r.lead_transferee = None;
     }
 
     #[verifier::external_body] // [A2 R1] body not yet verified
-    fn send_request_snapshot(&mut self) {
+    fn send_request_snapshot(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgAppendResponse);
         m.index = self.raft_log.committed;
@@ -3027,7 +3352,10 @@ impl<T: Storage> Raft<T> {
     }
 
     #[verifier::external_body] // [A2 R1] body not yet verified
-    fn handle_ready_read_index(&mut self, mut req: Message, index: u64) -> Option<Message> {
+    fn handle_ready_read_index(&mut self, mut req: Message, index: u64) -> Option<Message>
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if req.from == INVALID_ID || req.from == self.id {
             let rs = ReadState {
                 index,
@@ -3045,8 +3373,10 @@ impl<T: Storage> Raft<T> {
     }
 
     /// Reduce size of 'ents' from uncommitted size.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn reduce_uncommitted_size(&mut self, ents: &[Entry]) {
+    pub fn reduce_uncommitted_size(&mut self, ents: &[Entry])
+        requires old(self).wf(),
+        ensures self.wf(), *self == (Raft { r: RaftCore { uncommitted_state: self.r.uncommitted_state, ..old(self).r }, ..*old(self) }),
+    {
         // fast path for non-leader endpoint
         if self.state != StateRole::Leader {
             return;
@@ -3067,14 +3397,15 @@ impl<T: Storage> Raft<T> {
     /// is satisfied. Otherwise return false and uncommitted size remains unchanged.
     /// For raft with no limit(or non-leader raft), it always return true.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn maybe_increase_uncommitted_size(&mut self, ents: &[Entry]) -> bool {
+    pub fn maybe_increase_uncommitted_size(&mut self, ents: &[Entry]) -> bool
+        requires old(self).wf(),
+        ensures self.wf(), *self == (Raft { r: RaftCore { uncommitted_state: self.r.uncommitted_state, ..old(self).r }, ..*old(self) }),
+    {
         self.r.uncommitted_state.maybe_increase_uncommitted_size(ents)
     }
 
     /// Return current uncommitted size recorded by uncommitted_state.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn uncommitted_size(&self) -> usize {
         self.uncommitted_state.uncommitted_size
     }
@@ -3083,7 +3414,10 @@ impl<T: Storage> Raft<T> {
     /// It takes a lot of memory if there are too many Raft groups. `maybe_free_inflight_buffers`
     /// is used to free memory if necessary.
     #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn maybe_free_inflight_buffers(&mut self) {
+    pub fn maybe_free_inflight_buffers(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         for (_, pr) in self.mut_prs().iter_mut() {
             pr.ins.maybe_free_buffer();
         }
@@ -3092,7 +3426,10 @@ impl<T: Storage> Raft<T> {
     /// To adjust `max_inflight_msgs` for the specified peer.
     /// Set to `0` will disable the progress.
     #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn adjust_max_inflight_msgs(&mut self, target: u64, cap: usize) {
+    pub fn adjust_max_inflight_msgs(&mut self, target: u64, cap: usize)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         if let Some(pr) = self.mut_prs().get_mut(target) {
             pr.ins.set_cap(cap);
         }

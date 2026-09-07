@@ -422,7 +422,7 @@ impl<T: Storage> RaftLog<T> {
     finalize a configuration change. This will become internal API in future versions."]
     pub fn applied_to(&mut self, idx: u64)
         requires old(self).wf(),
-        ensures self.wf(),
+        ensures self.wf(), *self == (RaftLog { applied: self.applied, ..*old(self) }),
     {
         if idx == 0 {
             return;
@@ -694,9 +694,9 @@ impl<T: Storage> RaftLog<T> {
     }
 
     /// Attempts to persist the index and term and returns whether it did.
-    pub fn maybe_persist(&mut self, index: u64, term: u64) -> bool
+    pub fn maybe_persist(&mut self, index: u64, term: u64) -> (r: bool)
         requires old(self).wf(),
-        ensures self.wf(),
+        ensures self.wf(), r ==> index < u64::MAX && self.persisted == index,
     {
         // It's possible that the term check can be passed but index is greater
         // than or equal to the first_update_index in some corner cases.

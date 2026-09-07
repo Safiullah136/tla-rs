@@ -204,18 +204,32 @@ A2 = 逐模块进入 `verus!`，清 exec 义务（溢出/越界/unwrap/panic）�
 | storage.rs | ✅ | **Storage trait 带 `spec fn wf/spec_first_index/spec_last_index` 和方法契约**；MemStorage 去 Arc/RwLock（T7，单线程）；`wl`/`mut_hard_state` 留块外；快照/压缩（gate）external_body；`append` 连续性证明 |
 | log_unstable.rs | ✅ | `wf`：offset 连续、offset ≥ 1、有快照时 offset = 快照索引 + 1；entries_size 饱和运算（T9）；`&[k..]` 改索引循环 |
 | raft_log.rs | ✅ | `wf` 组合 store/unstable 的 wf 与水位上界；`term(0)` 必为 0 的链条（find_conflict_by_term 的 `-= 1`）；`scan`（FnMut 回调）与 `all_entries`（无 measure 递归）留块外 |
-| raft.rs | R1 ✅ | 整体进 verus!，102 个方法暂 external_body（原文不动）；私有字段放 pub（T9）；`mut_prs`/`mut_store` 留块外；R2 逐个摘 |
+| raft.rs | R2a 🔶 | R1：整体进 verus!，102 个方法暂 external_body。R2a：`RaftCore::wf`/`Raft::wf`（日志与 tracker 的 wf、term < MAX、非 Follower ⟹ promotable）、`headroom`/`index_headroom`（选举/追加余量）、`step_pre(m)`（按消息类型的入参有效性，含 `append_msg_wf` 连续性）；摘掉 71 个 external_body（访问器、RaftCore 发送族、reset/become_*/campaign/hup/poll/tick*/maybe_commit/append_entry/commit_apply/on_persist_*/handle_append_entries/handle_heartbeat）。T3：`iter_mut` 循环→键快照 + `get_mut`（`lemma_wf_insert` 步进引理）、`campaign` 字节串标签→`CampaignType` 枚举（外部 `campaign(&[u8])` 包装保留签名）、`is_ok_and`/`try_from`/`skip_while` 改写、`poll↔campaign` 互递归标 `exec_allows_no_decreases_clause`；T5：`append_entry(&mut [Entry])`→`&mut Vec<Entry>`（元素写需 Vec）；T9：`Structural` derive（exec `==` 对规约可见）；`mut_prs` 回块内（`final()` 式规约）。仍 external_body 31 个：`step`/`step_*`/`handle_*_response`/`handle_transfer_leader`/`handle_snapshot*`/`handle_unreachable`/`new`（R2b）及 gate 路径（快照/ReadIndex/confchange/group-commit/`inflight_buffers_size`） |
 | raw_node.rs | R1 ✅ | 52 个方法暂 external_body；`propose_conf_change`/`apply_conf_change`（impl ConfChangeI）、`status`、`mut_store` 留块外；`Bytes` 别名移入块内 |
 | status.rs | 块外 | 宿主只读视图（生命周期参数结构体），暂不进验证区 |
 | read_only.rs | 类型进块 | ReadState/ReadIndexStatus/ReadOnly 三个类型（RaftCore 字段）+ 受信 `new`；方法永久 external（gate） |
 | confchange | 永久 external（gate） | |
 
-检查点：batch 1（2026-09-07）1489 项；batch 2 1545 项；raft_log 1583 项；**R1 全模块进块 1589 项**，0 错误 0 注记（A1 收口为 1256）。逐字保留 94%（新增行几乎全是规约/证明）。
+检查点：batch 1（2026-09-07）1489 项；batch 2 1545 项；raft_log 1583 项；R1 全模块进块 1589 项；**R2a 1673 项**，0 错误 0 注记（A1 收口为 1256）。逐字保留 94%（新增行几乎全是规约/证明）。
 
 **A2 中发现的 raft-rs 潜在溢出**（均以前置条件或饱和运算处理并记账）：Progress 上的
 `n + 1`（match/next 索引）、Inflights 的 `start + count`、Config 的
 `2 * election_tick`、`persisted + max_apply_unpersisted_log_limit`、
 `entries_size`/`uncommitted_size` 的累加、tick 计数器 `+= 1`。
+
+R2a 新增（raft.rs）：
+- `become_candidate` 的 `term + 1`、`become_leader`/`commit_apply` 追加空条目的
+  `last_index + 1`、提案追加的 `last_index + 1 + n`：**前置条件** `headroom()` /
+  `index_headroom()`，经 `campaign`/`hup`/`poll`/`tick`/`step_pre` 一路暴露到 API（2^64 次
+  选举/条目后 raft-rs 会回绕；宿主 A3 在调用前检查，或接受"永不发生"的假设）。
+- `step` 的入参有效性 `step_pre(m)`：`m.term < MAX`（高任期原样采纳）、MsgHup 需 promotable
+  （raft-rs 对 learner 收 MsgHup 会一路走到 `get_mut(id).unwrap()` panic，**原版潜在 panic**）、
+  MsgAppend 需 `append_msg_wf`（条目自 index+1 连续且不越界——`maybe_append` 的文档契约）。
+- `load_state` 的 `hs.term < MAX`；`send_append(to)` 要求 `to` 在 progress 内（原版 unwrap panic）；
+  `maybe_commit` 要求 Leader（同上，`get_mut(self_id).unwrap()`）。
+- 饱和：`election_elapsed/heartbeat_elapsed += 1`、`UncommittedState` 的字节求和。
+- `send_append_aggressively` 的 `while maybe_send_append {}` 与 `poll↔campaign` 互递归：
+  不证终止（`exec_allows_no_decreases_clause`，记账）。
 
 ## 5. diff-2 规则（Phase 2 起生效）
 

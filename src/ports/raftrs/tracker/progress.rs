@@ -72,11 +72,12 @@ impl Progress {
         &&& self.ins.wf()
         &&& self.matched < u64::MAX
         &&& self.pending_snapshot < u64::MAX
+        &&& self.next_idx >= 1
     }
 
     /// Creates a new progress with the given settings.
     pub fn new(next_idx: u64, ins_size: usize) -> (out: Self)
-        requires ins_size <= usize::MAX / 2,
+        requires ins_size <= usize::MAX / 2, next_idx >= 1,
         ensures out.wf(),
     {
         Progress {
@@ -104,7 +105,7 @@ impl Progress {
     }
 
     pub(crate) fn reset(&mut self, next_idx: u64)
-        requires old(self).wf(),
+        requires old(self).wf(), next_idx >= 1,
         ensures self.wf(),
     {
         self.matched = 0;

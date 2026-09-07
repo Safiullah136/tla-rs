@@ -272,7 +272,9 @@ impl ProgressTracker {
     }
 
     /// Configures group commit.
-    pub fn enable_group_commit(&mut self, enable: bool) {
+    pub fn enable_group_commit(&mut self, enable: bool)
+        ensures *self == (ProgressTracker { group_commit: enable, ..*old(self) }),
+    {
         self.group_commit = enable;
     }
 
@@ -295,14 +297,46 @@ impl ProgressTracker {
 
     /// Grabs a reference to the progress of a node.
     #[inline]
-    pub fn get(&self, id: u64) -> Option<&Progress> {
+    pub fn get(&self, id: u64) -> (r: Option<&Progress>)
+        ensures
+            r.is_some() == self.progress@.contains_key(id),
+            r.is_some() ==> *r.unwrap() == self.progress@[id],
+    {
         self.progress.get(&id)
     }
 
     /// Grabs a mutable reference to the progress of a node.
+    /// [port, A2] final-style contract (see `shims::get_mut`): the reference
+    /// starts at the stored progress and the map keeps whatever the caller left.
     #[inline]
-    pub fn get_mut(&mut self, id: u64) -> Option<&mut Progress> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub fn get_mut(&mut self, id: u64) -> (r: Option<&mut Progress>)
+        ensures
+            r.is_some() == old(self).progress@.contains_key(id),
+            r.is_some() ==> *r.unwrap() == old(self).progress@[id]
+                && final(self).progress@ == old(self).progress@.insert(id, *final(r.unwrap())),
+            r.is_none() ==> final(self).progress@ == old(self).progress@,
+            *final(self) == (ProgressTracker { progress: final(self).progress, ..*old(self) }),
+    {
+        proof { crate::ports::raftrs::shims::axiom_key_of::<u64>(&id); }
         self.progress.get_mut(&id)
+    }
+
+    /// [port, A2] Well-formedness survives writing back one well-formed
+    /// progress under an existing key (the `get_mut` loops' step lemma).
+    pub proof fn lemma_wf_insert(t0: ProgressTracker, t1: ProgressTracker, id: u64, pr: Progress)
+        requires
+            t0.wf(),
+            t0.progress@.contains_key(id),
+            t1.progress@ == t0.progress@.insert(id, pr),
+            t1.max_inflight == t0.max_inflight,
+            pr.wf(),
+        ensures t1.wf(), t1.progress@.dom() == t0.progress@.dom(),
+    {
+        assert forall|k: u64| #[trigger] t1.progress@.contains_key(k) implies t1.progress@[k].wf() by {
+            if k != id { assert(t0.progress@.contains_key(k)); }
+        }
+        assert(t1.progress@.dom() =~= t0.progress@.dom());
     }
 
     /// Returns an iterator across all the nodes and their progress.
@@ -343,20 +377,26 @@ impl ProgressTracker {
     ///
     /// Eg. If the matched indexes are `[2,2,2,4,5]`, it will return `2`.
     /// If the matched indexes and groups are `[(1, 1), (2, 2), (3, 2)]`, it will return `1`.
-    pub fn maximal_committed_index(&mut self) -> (u64, bool) {
+    pub fn maximal_committed_index(&mut self) -> (u64, bool)
+        ensures *self == *old(self),
+    {
         self.conf
             .voters
             .committed_index(self.group_commit, &self.progress)
     }
 
     /// Prepares for a new round of vote counting via recordVote.
-    pub fn reset_votes(&mut self) {
+    pub fn reset_votes(&mut self)
+        ensures *self == (ProgressTracker { votes: self.votes, ..*old(self) }),
+    {
         self.votes.clear();
     }
 
     /// Records that the node with the given id voted for this Raft
     /// instance if v == true (and declined it otherwise).
-    pub fn record_vote(&mut self, id: u64, vote: bool) {
+    pub fn record_vote(&mut self, id: u64, vote: bool)
+        ensures *self == (ProgressTracker { votes: self.votes, ..*old(self) }),
+    {
         self.votes.entry(id).or_insert(vote);
     }
 

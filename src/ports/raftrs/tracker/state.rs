@@ -26,7 +26,7 @@ use vstd::prelude::*;
 verus! {
 
 /// The state of the progress.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, T9] Structural: exec `==` visible to specs
 pub enum ProgressState {
     /// Whether it's probing.
     Probe,

@@ -102,6 +102,15 @@ pub fn set_to_vec(s: &std::collections::HashSet<u64>) -> (out: Vec<u64>)
     out
 }
 
+/// Byte-slice comparison (T3: `Vec<u8> == &[u8]` and `&[u8] == &[u8]` have no
+/// vstd spec). Trusted one-liner.
+#[verifier::external_body]
+pub fn bytes_eq(a: &[u8], b: &[u8]) -> (r: bool)
+    ensures r == (a@ == b@),
+{
+    a == b
+}
+
 /// `v[lo..hi].to_vec()` (T3: `to_vec` has no vstd spec). Trusted one-liner.
 #[verifier::external_body]
 pub fn vec_subrange_clone<T: Clone>(v: &Vec<T>, lo: usize, hi: usize) -> (out: Vec<T>)
@@ -190,21 +199,29 @@ pub mod slog {
 pub mod rand {
     use std::ops::Range;
     use std::sync::atomic::{AtomicU64, Ordering};
-
+    use vstd::prelude::*;
 
     static STATE: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
 
+    verus! {
     pub struct ThreadRng;
 
     pub fn rng() -> ThreadRng { ThreadRng }
 
     pub trait Rng {
-        fn random_range(&mut self, r: Range<usize>) -> usize;
+        fn random_range(&mut self, r: Range<usize>) -> (out: usize)
+            requires r.start < r.end,
+            ensures r.start <= out < r.end;
     }
 
     impl Rng for ThreadRng {
         /// xorshift64*; uniform enough for timeout jitter, no dependency.
-        fn random_range(&mut self, r: Range<usize>) -> usize {
+        /// (trusted body: atomics are outside the subset; the contract is
+        /// all the election timer needs)
+        #[verifier::external_body]
+        fn random_range(&mut self, r: Range<usize>) -> (out: usize)
+            ensures r.start <= out < r.end,
+        {
             let mut x = STATE.load(Ordering::Relaxed);
             x ^= x >> 12;
             x ^= x << 25;
@@ -215,6 +232,7 @@ pub mod rand {
             r.start + (v % span) as usize
         }
     }
+    } // verus!
 }
 
 pub mod fail {
