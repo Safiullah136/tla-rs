@@ -34,7 +34,7 @@ verus! {
 // [port, A2] Only this enum is verified (config.rs needs it); the rest of the
 // module is gated (ReadIndex) and stays external. Derived `Default` is
 // external to Verus, so it is written out below.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Structural)] // [port, T9] Structural: exec `==` visible to specs
 pub enum ReadOnlyOption {
     /// Safe guarantees the linearizability of the read only request by
     /// communicating with the quorum. It is the default and suggested option.

@@ -52,7 +52,9 @@ pub const NO_LIMIT: u64 = u64::MAX;
 /// limit_size(&mut entries, Some(0));
 /// assert_eq!(entries.len(), 1);
 /// ```
-pub fn limit_size<T: PbMessage + Clone>(entries: &mut Vec<T>, max: Option<u64>) {
+pub fn limit_size<T: PbMessage + Clone>(entries: &mut Vec<T>, max: Option<u64>)
+    ensures entries.len() <= old(entries).len(), entries@ == old(entries)@.subrange(0, entries.len() as int),
+{
     if entries.len() <= 1 {
         return;
     }

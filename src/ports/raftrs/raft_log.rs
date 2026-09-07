@@ -299,8 +299,9 @@ impl<T: Storage> RaftLog<T> {
     /// inputs log a warning and the input index is returned.
     ///
     /// Return (index, term)
-    pub fn find_conflict_by_term(&self, index: u64, term: u64) -> (u64, Option<u64>)
+    pub fn find_conflict_by_term(&self, index: u64, term: u64) -> (r: (u64, Option<u64>))
         requires self.wf(),
+        ensures r.0 <= index,
     {
         let mut conflict_index = index;
 
@@ -316,7 +317,7 @@ impl<T: Storage> RaftLog<T> {
         }
 
         loop
-            invariant self.wf(),
+            invariant self.wf(), conflict_index <= index,
             decreases conflict_index,
         {
             match self.term(conflict_index) {
@@ -522,8 +523,12 @@ impl<T: Storage> RaftLog<T> {
         idx: u64,
         max_size: impl Into<Option<u64>>,
         context: GetEntriesContext,
-    ) -> Result<Vec<Entry>>
+    ) -> (r: Result<Vec<Entry>>)
         requires self.wf(),
+        // [port, A2] entries [idx, last]: contiguous from `idx`, so every index is below u64::MAX
+        ensures r is Ok ==> (r.unwrap().len() > 0 ==> idx + r.unwrap().len() <= self.spec_last_index() + 1)
+            && self.spec_last_index() < u64::MAX
+            && forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index == idx + i,
     {
         let max_size = max_size.into();
         let last = self.last_index();
@@ -818,8 +823,11 @@ impl<T: Storage> RaftLog<T> {
         high: u64,
         max_size: impl Into<Option<u64>>,
         context: GetEntriesContext,
-    ) -> Result<Vec<Entry>>
+    ) -> (r: Result<Vec<Entry>>)
         requires self.wf(),
+        // [port, A2] a prefix of [low, high), contiguous from `low` (feeds `prepare_send_entries`)
+        ensures r is Ok ==> r.unwrap().len() <= high - low
+            && forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index == low + i,
     {
         let max_size = max_size.into();
         if let Some(err) = self.must_check_outofbounds(low, high) {
@@ -857,7 +865,19 @@ impl<T: Storage> RaftLog<T> {
         if high > self.unstable.offset {
             let offset = self.unstable.offset;
             let unstable = self.unstable.slice(cmp::max(low, offset), high);
+            let ghost n0 = ents@.len();
+            let ghost lo2 = if low > offset { low } else { offset };
             ents.extend_from_slice(unstable);
+            proof {
+                // the stored prefix ends exactly where the unstable slice starts
+                assert(lo2 == low + n0);
+                assert forall|i: int| 0 <= i < ents@.len() implies #[trigger] ents@[i].index == low + i by {
+                    if i >= n0 {
+                        assert(vstd::pervasive::cloned::<Entry>(unstable@[i - n0], ents@[i]));
+                        assert(unstable@[i - n0] == self.unstable.entries@[lo2 - offset + (i - n0)]);
+                    }
+                }
+            }
         }
         util::limit_size(&mut ents, max_size);
         Ok(ents)

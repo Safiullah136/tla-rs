@@ -159,8 +159,11 @@ pub trait Storage {
         high: u64,
         max_size: impl Into<Option<u64>>,
         context: GetEntriesContext,
-    ) -> Result<Vec<Entry>>
-        requires self.wf(), low < high;
+    ) -> (r: Result<Vec<Entry>>)
+        requires self.wf(), low < high,
+        // [port, A2] what a storage must deliver: a prefix of [low, high), contiguous from `low`
+        ensures r is Ok ==> r.unwrap().len() <= high - low
+            && forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index == low + i;
 
     /// Returns the term of entry idx, which must be in the range
     /// [first_index()-1, last_index()]. The term of the entry before
@@ -647,6 +650,11 @@ impl Storage for MemStorage {
         let lo = (low - offset) as usize;
         let hi = (high - offset) as usize;
         let mut ents = vec_subrange_clone(&core.entries, lo, hi); // [port, T3] `[lo..hi].to_vec()`
+        proof {
+            assert forall|i: int| 0 <= i < ents.len() implies #[trigger] ents@[i].index == low + i by {
+                assert(ents@[i] == core.entries@[lo + i]);
+            }
+        }
         limit_size(&mut ents, max_size);
         Ok(ents)
     }

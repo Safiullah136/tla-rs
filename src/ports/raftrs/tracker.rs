@@ -317,6 +317,9 @@ impl ProgressTracker {
                 && final(self).progress@ == old(self).progress@.insert(id, *final(r.unwrap())),
             r.is_none() ==> final(self).progress@ == old(self).progress@,
             *final(self) == (ProgressTracker { progress: final(self).progress, ..*old(self) }),
+            // well-formedness survives the borrow when the caller leaves a well-formed progress
+            r.is_some() ==> final(self).progress@.dom() == old(self).progress@.dom(),
+            r.is_some() && old(self).wf() && (*final(r.unwrap())).wf() ==> final(self).wf(),
     {
         proof { crate::ports::raftrs::shims::axiom_key_of::<u64>(&id); }
         self.progress.get_mut(&id)

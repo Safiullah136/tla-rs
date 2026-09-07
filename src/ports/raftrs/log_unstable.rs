@@ -336,7 +336,9 @@ impl Unstable {
     /// Panics if `lo > hi`.
     pub fn slice(&self, lo: u64, hi: u64) -> (out: &[Entry])
         requires self.wf(),
-        ensures out@ == self.entries@.subrange(lo - self.offset, hi - self.offset),
+        ensures
+            out@ == self.entries@.subrange(lo - self.offset, hi - self.offset),
+            self.offset <= lo, lo <= hi, hi <= self.offset + self.entries.len(),
     {
         self.must_check_outofbounds(lo, hi);
         let l = lo as usize;

@@ -422,8 +422,9 @@ impl<T: Storage> Raft<T> {
     /// well-formed (`append_msg_wf`). Everything else is unconditional.
     pub open spec fn step_pre(&self, m: Message) -> bool {
         &&& m.term < u64::MAX
-        &&& m.msg_type == MessageType::MsgHup ==> self.headroom() && self.r.promotable
-        &&& m.msg_type == MessageType::MsgTimeoutNow ==> self.r.promotable ==> self.headroom()
+        &&& m.msg_type == MessageType::MsgHup ==> self.headroom() && self.r.promotable && m.term < u64::MAX - 1
+        &&& m.msg_type == MessageType::MsgTimeoutNow ==> self.r.promotable ==> self.headroom() && m.term < u64::MAX - 1
+        &&& m.msg_type == MessageType::MsgAppendResponse ==> m.index < u64::MAX && m.reject_hint < u64::MAX
         &&& (m.msg_type == MessageType::MsgRequestVoteResponse || m.msg_type == MessageType::MsgRequestPreVoteResponse)
             ==> self.index_headroom() && (self.r.state == StateRole::PreCandidate ==> self.r.term < u64::MAX - 1)
         &&& m.msg_type == MessageType::MsgPropose ==> self.r.raft_log.spec_last_index() + 1 + m.entries@.len() <= u64::MAX
@@ -914,15 +915,16 @@ impl<T: Storage> RaftCore<T> {
     }
 
     #[verifier::external_body] // [A2 R1] body not yet verified
+    // [port, T5] `msgs: &mut [Message]` as `&mut Vec<Message>` (the caller's type; no `&mut` slice coercion in Verus)
     fn try_batching(
         &mut self,
         to: u64,
-        msgs: &mut [Message],
+        msgs: &mut Vec<Message>,
         pr: &mut Progress,
         ents: &mut Vec<Entry>,
-    ) -> bool
+    ) -> (r: bool)
         requires old(self).wf(), old(pr).wf(),
-        ensures *self == *old(self), pr.wf(),
+        ensures *self == *old(self), pr.wf(), !r ==> *ents == *old(ents),
     {
         // if MsgAppend for the receiver already exists, try_batching
         // will append the entries to the existing MsgAppend
@@ -975,7 +977,6 @@ impl<T: Storage> RaftCore<T> {
     /// argument controls whether messages with no entries will be sent
     /// ("empty" messages are useful to convey updated Commit indexes, but
     /// are undesirable when we're sending multiple messages in a batch).
-    #[verifier::external_body] // [A2 R1] body not yet verified
     fn maybe_send_append(
         &mut self,
         to: u64,
@@ -1012,7 +1013,8 @@ impl<T: Storage> RaftCore<T> {
                     aggressively: !allow_empty,
                 }),
             );
-            if !allow_empty && ents.as_ref().map_or(true, |e| e.is_empty()) {
+            // [port, T3] `ents.as_ref().map_or(true, |e| e.is_empty())` as a match
+            if !allow_empty && (match &ents { Ok(e) => e.is_empty(), Err(_) => true }) {
                 return false;
             }
             let term = self.raft_log.term(pr.next_idx - 1);
@@ -1454,7 +1456,13 @@ impl<T: Storage> Raft<T> {
     /// Converts this node to a follower.
     pub fn become_follower(&mut self, term: u64, leader_id: u64)
         requires old(self).wf(), term < u64::MAX,
-        ensures self.wf(), self.r.state == StateRole::Follower, self.r.term == term,
+        ensures
+            self.wf(),
+            self.r.state == StateRole::Follower,
+            self.r.term == term,
+            self.r.id == old(self).r.id,
+            self.r.promotable == old(self).r.promotable,
+            self.r.raft_log.spec_last_index() == old(self).r.raft_log.spec_last_index(),
     {
         let pending_request_snapshot = self.pending_request_snapshot;
         self.reset(term);
@@ -1692,7 +1700,6 @@ impl<T: Storage> Raft<T> {
 
     /// Steps the raft along via a message. This should be called everytime your raft receives a
     /// message from a peer.
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn step(&mut self, m: Message) -> Result<()>
         requires old(self).wf(), old(self).step_pre(m),
         ensures self.wf(),
@@ -1704,7 +1711,7 @@ impl<T: Storage> Raft<T> {
             if m.get_msg_type() == MessageType::MsgRequestVote
                 || m.get_msg_type() == MessageType::MsgRequestPreVote
             {
-                let force = m.context == CAMPAIGN_TRANSFER;
+                let force = crate::ports::raftrs::shims::bytes_eq(&m.context, &campaign_transfer_context()); // [port, T3] byte-slice `==`
                 let in_lease = self.check_quorum
                     && self.leader_id != INVALID_ID
                     && self.election_elapsed < self.election_timeout;
@@ -2003,9 +2010,8 @@ impl<T: Storage> Raft<T> {
         );
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
     fn handle_append_response(&mut self, m: &Message)
-        requires old(self).wf(),
+        requires old(self).wf(), old(self).r.state == StateRole::Leader, m.index < u64::MAX, m.reject_hint < u64::MAX,
         ensures self.wf(),
     {
         let mut next_probe_index: u64 = m.reject_hint;
@@ -2390,7 +2396,6 @@ impl<T: Storage> Raft<T> {
         pr.pending_request_snapshot = INVALID_INDEX;
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
     fn handle_unreachable(&mut self, m: &Message)
         requires old(self).wf(),
         ensures self.wf(),
@@ -2680,7 +2685,6 @@ impl<T: Storage> Raft<T> {
 
     // step_candidate is shared by state Candidate and PreCandidate; the difference is
     // whether they respond to MsgRequestVote or MsgRequestPreVote.
-    #[verifier::external_body] // [A2 R1] body not yet verified
     fn step_candidate(&mut self, m: Message) -> Result<()>
         requires old(self).wf(), old(self).step_pre(m), old(self).r.state == StateRole::Candidate || old(self).r.state == StateRole::PreCandidate,
         ensures self.wf(),
@@ -2741,7 +2745,6 @@ impl<T: Storage> Raft<T> {
         Ok(())
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
     fn step_follower(&mut self, mut m: Message) -> Result<()>
         requires old(self).wf(), old(self).step_pre(m), old(self).r.state == StateRole::Follower,
         ensures self.wf(),
@@ -2838,9 +2841,10 @@ impl<T: Storage> Raft<T> {
                     );
                     return Ok(());
                 }
+                let mut ents = m.take_entries(); // [port, T3] the temporary is bound to a local (no `&mut` into an rvalue in Verus)
                 let rs = ReadState {
                     index: m.index,
-                    request_ctx: m.take_entries()[0].take_data().to_vec(),
+                    request_ctx: ents[0].take_data(), // [port, T2] `.to_vec()`: already a Vec<u8>
                 };
                 self.r.read_states.push(rs);
                 // `index` and `term` in MsgReadIndexResp is the leader's commit index and its current term,
