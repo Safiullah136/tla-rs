@@ -274,13 +274,13 @@ impl Ready {
 }
 
 /// ReadyRecord encapsulates some needed data from the corresponding Ready.
-#[derive(Debug, PartialEq)] // [port, T9] `Default` hand-written below
-struct ReadyRecord {
-    number: u64,
+#[derive(Debug, PartialEq)] // [port, T9] `Default` hand-written below; fields `pub` (they appear in `persist_contract`)
+pub struct ReadyRecord {
+    pub number: u64,
     // (index, term) of the last entry from the entries in Ready
-    last_entry: Option<(u64, u64)>,
+    pub last_entry: Option<(u64, u64)>,
     // (index, term) of the snapshot in Ready
-    snapshot: Option<(u64, u64)>,
+    pub snapshot: Option<(u64, u64)>,
 }
 
 /// LightReady encapsulates the commit index, committed entries and
@@ -349,6 +349,28 @@ impl<T: Storage> RawNode<T> {
     pub open spec fn wf(&self) -> bool {
         &&& self.raft.wf()
         &&& self.commit_since_index < u64::MAX
+    }
+
+    /// [port, A3] The host contract of `advance`: what the last `Ready` asked to
+    /// persist is now in the store. A snapshot record means the store was
+    /// reset to the snapshot's index; an entries record means the store ends
+    /// at the record's last index and holds the unstable window verbatim
+    /// (`persisted_window_matches`). Without a snapshot record no snapshot is
+    /// pending.
+    pub open spec fn persist_contract(&self) -> bool {
+        &&& self.records@.len() > 0
+        &&& {
+            let rec = self.records@.last();
+            let rl = self.raft.r.raft_log;
+            &&& rec.snapshot is Some ==> rl.store.spec_last_index() + 1 == rl.unstable.offset
+            &&& rec.snapshot is None ==> rl.unstable.snapshot is None
+            &&& rec.last_entry is Some ==> {
+                &&& rl.unstable.entries.len() > 0
+                &&& rl.unstable.offset + rl.unstable.entries.len() - 1 == rec.last_entry.unwrap().0
+                &&& rl.store.spec_last_index() == rec.last_entry.unwrap().0
+                &&& rl.persisted_window_matches()
+            }
+        }
     }
 
     #[allow(clippy::new_ret_no_self)]
@@ -713,7 +735,7 @@ impl<T: Storage> RawNode<T> {
     }
 
     fn commit_ready(&mut self, rd: Ready)
-        requires old(self).wf(), old(self).records@.len() > 0,
+        requires old(self).wf(), old(self).persist_contract(),
         ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf, self.records == old(self).records,
     {
         if let Some(ss) = rd.ss {
@@ -795,7 +817,7 @@ impl<T: Storage> RawNode<T> {
     /// Then [`Self::advance_apply`] or [`Self::advance_apply_to`] should be used later to update applying
     /// progress.
     pub fn advance(&mut self, rd: Ready) -> LightReady
-        requires old(self).wf(), old(self).records@.len() > 0, !old(self).raft.prs.conf.auto_leave,
+        requires old(self).wf(), old(self).persist_contract(), !old(self).raft.prs.conf.auto_leave,
         ensures self.wf(),
     {
         let applied = self.commit_since_index;
@@ -813,7 +835,7 @@ impl<T: Storage> RawNode<T> {
     /// all ready collected before have been persisted.
     #[inline]
     pub fn advance_append(&mut self, rd: Ready) -> LightReady
-        requires old(self).wf(), old(self).records@.len() > 0,
+        requires old(self).wf(), old(self).persist_contract(),
         ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf,
     {
         self.commit_ready(rd);
@@ -844,7 +866,7 @@ impl<T: Storage> RawNode<T> {
     /// `Storage` trait before calling `advance_append_async`.
     #[inline]
     pub fn advance_append_async(&mut self, rd: Ready)
-        requires old(self).wf(), old(self).records@.len() > 0,
+        requires old(self).wf(), old(self).persist_contract(),
         ensures self.wf(),
     {
         self.commit_ready(rd);

@@ -133,6 +133,40 @@ AppendResponse（raft.tla 拒绝）；本 spec 无截断，旧 term 的 match �
 单点状态机。**尚缺的一环**：把各节点的 ghost log 轨迹加网络组合成 RaftDistributedNext
 行为（Recv(m) ↦ 网络中存在该包），这是一个独立的组合定理，未做。
 
+### 4.6 第三轮硬化清单（A3 起手，2026-09-07）
+
+A3 逐效果对账 raft-rs 的核心路径（选主 + 复制 + 提交，§3.3 配置门下）后，log 层
+闭不上的效果如下。判据同 §4.1："log 吸收形状，不吸收账面不等"。**H1/H2 是主项**：
+spec 现行的"无截断、只尾部追加"简化（§3）与 raft-rs 的 follower 不相容，且在门控配置
+下**可达**（每次换主都会产生冲突尾部；每次重传都会产生重复条目）。
+
+| # | raft-rs 行为 | 闭不上的原因 | 可达性 | 修法 |
+|---|---|---|---|---|
+| H1 | `maybe_append`：条目已存在且 term 相同（`find_conflict == 0`），不改日志，回 success，match = idx + len | spec 要求 `append_pos_ok`（prev == log.len），否则走 `LRejectAppendEntries`（success=false）；账面不等 | 重复投递、乱序即触发 | 新原子动作 `LFollowerAppendEntriesDup`：guard `prev_log_ok ∧ log[prev].term == ae_term`，日志不变，commit 按 FollowerAppendEntries 公式，响应 success/match=prev+1。安全性平凡（日志不变） |
+| H2 | `maybe_append`：prev 匹配但 `log[prev+1].term ≠ ae_term` → `truncate_and_append`（截断未提交尾部后追加；`conflict ≤ committed` 则 fatal） | spec 无截断动作 | 每次 leader 更换后的第一条追加 | 新原子动作 `LFollowerAppendEntriesTruncate`：guard `prev_log_ok ∧ prev < log.len ∧ log[prev].term ≠ ae_term ∧ prev ≥ commit_index`；`s_.log = log.take(prev).push(entry)`。**安全证明需扩展**：LogMatching / StateMachineSafety 在截断下的保持（经典论证：被截断的条目均未提交，由 guard `prev ≥ commit_index` 保证）。这是第三轮的主要工作量 |
+| H3 | `maybe_commit_by_vote`：拒票时若本地 `term(m.commit) == m.commit_term` 则 commit 推到 `m.commit` | commit 写入无动作认领 | 任何配置下可达（candidate 拉票总带 commit 信息） | 新动作 `LCommitByVote`；需 RequestVote 消息增加 `commit, commit_term` 字段（`LTimeout` 被 transpile → raft_gen 重生成）；安全证明需消息不变量"RequestVote 的 commit 信息指向已提交前缀" |
+| H4 | `handle_append_entries` 捷径：`m.index < committed` 时不查日志匹配，直接回 success，match = committed | 响应值与 `LFollowerAppendEntries`（match = prev+len）不等 | 同 term 的过期/重复 AppendEntries | 新动作 `LFollowerStaleAppend`：guard `ae_term == current_term ∧ prev < commit_index`，状态不变，响应 match = commit_index。安全证明需"已提交前缀与 leader 日志一致"（Leader Completeness 推论） |
+| H5 | RequestVoteResponse 不携带 `voter_last_log_index/term` | spec 消息多两个字段（raft.tla 中亦为 debug 用 `mlog`） | — | 端口侧：发射耦合用投影（去掉两字段）比较；组合定理需按投影等价陈述。根治：从 spec 消息删去两字段（`LGrantVote`/`LRejectVote` 被 transpile → 重生成） |
+| H6 | 自发动作在消息组内发生：`bcast_append`/`send_append_aggressively`/当选后追加空条目都由收到消息触发 | `label_compatible` 把 SendAppendEntries*/AdvanceCommitIndex/ClientRequest 绑死在 Tick | 每次 AppendResponse 处理 | `ghost_log.rs`：自发动作对任意触发者兼容（它们没有消息派生参数；值由 coupling 钉住）。只改 log 层，不改 spec |
+
+**A3 的处理顺序**：H6 立即改（log 层）；H1/H2 作为 spec 硬化第三轮的主体，在 follower
+追加路径插桩前完成；H3/H4 先按"欠账申报"处理（对应分支标注 deferred，不闭合），
+待 H1/H2 的安全证明框架就位后一并做；H5 先投影，根治随 upstream 合并时一起。
+
+**A3 已落地的 α 层**（2026-09-07，`src/ports/raftrs/alpha.rs`、raft_log.rs、storage.rs、
+log_unstable.rs）：
+- Storage trait 增加内容模型 `spec_entry_term/spec_entry_data(idx)`，`entries`/`term`
+  的契约与之挂钩；MemStorage 实现并证明（`append` 的功能后置：前缀保留 + 新条目）。
+- `RaftLog::log_view()`：按 raft-rs 的查找规则（unstable 窗口优先、其余在 store）把
+  1..=last_index 折叠成 `Seq<LLogEntry>`；`spec_match_term`、`uncompacted()`（门：first == 1、
+  无快照）、`persisted_window_matches()`（宿主契约：store 持有 unstable 窗口）。
+- RaftLog wf 新增：`snapshot is None ⟹ offset ≤ store.last + 1`；空窗口 ⟹ `offset == store.last + 1`；
+  `committed ≤ last_index`。`stable_entries` 因此要求宿主已持久化窗口——这就是
+  `RawNode::persist_contract()`（`advance*` 的前置条件，组合点合同的第一条）。
+- 功能后置：`term`/`match_term`/`find_conflict`/`append`/`maybe_append`（三种结果：
+  拒绝 / 重复 / 冲突截断，即 H1/H2 在实现侧的精确形状）/`commit_to`/`maybe_commit`/
+  `stable_entries`/`slice`/`entries`/`commit_info`。
+
 ## 5. 验证状态
 
 硬化后全 crate 门：**1,256 项验证，0 错误，0 auto-trigger 注记**（钉住版

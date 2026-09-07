@@ -130,6 +130,14 @@ pub trait Storage {
     spec fn spec_first_index(&self) -> int;
     spec fn spec_last_index(&self) -> int;
 
+    /// [port, A3] Content model (the α of the stored log): the term and the
+    /// payload of the entry at `idx`, meaningful for
+    /// `spec_first_index() <= idx <= spec_last_index()`. `entries` and
+    /// `term` are the two ways raft-rs reads it; their contracts below tie
+    /// the returned values to these views.
+    spec fn spec_entry_term(&self, idx: int) -> int;
+    spec fn spec_entry_data(&self, idx: int) -> Seq<u8>;
+
     /// `initial_state` is called when Raft is initialized. This interface will return a `RaftState`
     /// which contains `HardState` and `ConfState`.
     ///
@@ -161,9 +169,13 @@ pub trait Storage {
         context: GetEntriesContext,
     ) -> (r: Result<Vec<Entry>>)
         requires self.wf(), low < high,
-        // [port, A2] what a storage must deliver: a prefix of [low, high), contiguous from `low`
+        // [port, A2] what a storage must deliver: a prefix of [low, high), contiguous from `low`;
+        // [port, A3] whose contents are the stored entries
         ensures r is Ok ==> r.unwrap().len() <= high - low
-            && forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index == low + i;
+            && forall|i: int| #![trigger r.unwrap()@[i]] 0 <= i < r.unwrap().len() ==>
+                r.unwrap()@[i].index == low + i
+                && r.unwrap()@[i].term as int == self.spec_entry_term(low + i)
+                && r.unwrap()@[i].data@ == self.spec_entry_data(low + i);
 
     /// Returns the term of entry idx, which must be in the range
     /// [first_index()-1, last_index()]. The term of the entry before
@@ -171,7 +183,13 @@ pub trait Storage {
     /// rest of that entry may not be available.
     fn term(&self, idx: u64) -> (r: Result<u64>)
         requires self.wf(),
-        ensures idx == 0 && r is Ok ==> r.unwrap() == 0;
+        ensures
+            idx == 0 && r is Ok ==> r.unwrap() == 0,
+            // [port, A3] inside the stored range the term is the stored entry's;
+            // an uncompacted store answers for the dummy index 0 as well
+            self.spec_first_index() <= idx <= self.spec_last_index() ==>
+                r is Ok && r.unwrap() as int == self.spec_entry_term(idx as int),
+            idx == 0 && self.spec_first_index() == 1 ==> r is Ok;
 
     /// Returns the index of the first log entry that is possible available via entries, which will
     /// always equal to `truncated index` plus 1.
@@ -253,6 +271,15 @@ impl MemStorageCore {
 
     pub closed spec fn spec_last_index(&self) -> int {
         if self.entries.len() > 0 { self.entries[self.entries.len() - 1].index as int } else { self.snapshot_metadata.index as int }
+    }
+
+    /// [port, A3] the stored entry at `idx` (recommends a non-empty log and
+    /// `spec_first_index() <= idx <= spec_last_index()`)
+    pub closed spec fn spec_entry_term(&self, idx: int) -> int {
+        self.entries[idx - self.entries[0].index].term as int
+    }
+    pub closed spec fn spec_entry_data(&self, idx: int) -> Seq<u8> {
+        self.entries[idx - self.entries[0].index].data@
     }
 
     /// Saves the current HardState.
@@ -438,7 +465,20 @@ impl MemStorageCore {
             // the caller hands over a contiguous run that fits the index space
             forall|i: int| 0 <= i < ents@.len() ==> #[trigger] ents@[i].index == ents@[0].index + i,
             ents@.len() > 0 ==> ents@[0].index + ents@.len() <= u64::MAX,
-        ensures self.wf(),
+        ensures
+            self.wf(),
+            // [port, A3] functional: the prefix below `ents[0].index` is kept, the rest is `ents`
+            ents@.len() == 0 ==> *self == *old(self),
+            ents@.len() > 0 ==> {
+                &&& self.spec_first_index() == old(self).spec_first_index()
+                &&& self.spec_last_index() == ents@[0].index + ents@.len() - 1
+                &&& forall|idx: int| old(self).spec_first_index() <= idx < ents@[0].index ==>
+                    #[trigger] self.spec_entry_term(idx) == old(self).spec_entry_term(idx)
+                    && self.spec_entry_data(idx) == old(self).spec_entry_data(idx)
+                &&& forall|i: int| 0 <= i < ents@.len() ==>
+                    #[trigger] self.spec_entry_term(ents@[0].index + i) == ents@[i].term as int
+                    && self.spec_entry_data(ents@[0].index + i) == ents@[i].data@
+            },
     {
         if ents.is_empty() {
             return Ok(());
@@ -482,6 +522,17 @@ impl MemStorageCore {
                 }
             }
             assert(self.entries@[0].index == first0);
+            // content: kept prefix, then the copies of `ents`
+            assert forall|idx: int| first0 <= idx < ents@[0].index
+                implies #[trigger] self.spec_entry_term(idx) == old(self).spec_entry_term(idx)
+                    && self.spec_entry_data(idx) == old(self).spec_entry_data(idx) by {
+                assert(self.entries@[idx - first0] == e0[idx - first0]);
+            }
+            assert forall|i: int| 0 <= i < ents@.len()
+                implies #[trigger] self.spec_entry_term(ents@[0].index + i) == ents@[i].term as int
+                    && self.spec_entry_data(ents@[0].index + i) == ents@[i].data@ by {
+                assert(vstd::pervasive::cloned::<Entry>(ents@[i], self.entries@[d + i]));
+            }
         }
         Ok(())
     }
@@ -610,6 +661,8 @@ impl Storage for MemStorage {
     closed spec fn wf(&self) -> bool { self.core.wf() }
     closed spec fn spec_first_index(&self) -> int { self.core.spec_first_index() }
     closed spec fn spec_last_index(&self) -> int { self.core.spec_last_index() }
+    closed spec fn spec_entry_term(&self, idx: int) -> int { self.core.spec_entry_term(idx) }
+    closed spec fn spec_entry_data(&self, idx: int) -> Seq<u8> { self.core.spec_entry_data(idx) }
 
     /// Implements the Storage trait.
     fn initial_state(&self) -> (r: Result<RaftState>)
@@ -651,7 +704,10 @@ impl Storage for MemStorage {
         let hi = (high - offset) as usize;
         let mut ents = vec_subrange_clone(&core.entries, lo, hi); // [port, T3] `[lo..hi].to_vec()`
         proof {
-            assert forall|i: int| 0 <= i < ents.len() implies #[trigger] ents@[i].index == low + i by {
+            assert forall|i: int| #![trigger ents@[i]] 0 <= i < ents.len() implies
+                ents@[i].index == low + i
+                && ents@[i].term as int == self.spec_entry_term(low + i)
+                && ents@[i].data@ == self.spec_entry_data(low + i) by {
                 assert(ents@[i] == core.entries@[lo + i]);
             }
         }
@@ -661,7 +717,11 @@ impl Storage for MemStorage {
 
     /// Implements the Storage trait.
     fn term(&self, idx: u64) -> (r: Result<u64>)
-        ensures idx == 0 && r is Ok ==> r.unwrap() == 0,
+        ensures
+            idx == 0 && r is Ok ==> r.unwrap() == 0,
+            self.spec_first_index() <= idx <= self.spec_last_index() ==>
+                r is Ok && r.unwrap() as int == self.spec_entry_term(idx as int),
+            idx == 0 && self.spec_first_index() == 1 ==> r is Ok,
     {
         let core = self.rl();
         if idx == core.snapshot_metadata.index {

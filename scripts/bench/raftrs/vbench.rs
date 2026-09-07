@@ -4,6 +4,7 @@
 #![verifier::deprecated_postcondition_mut_ref_style(true)]
 use vstd::prelude::*;
 mod ports; // -> ports/mod.rs -> src/ports/raftrs
+mod protocol; // -> protocol/Raft/mod.rs -> src/protocol/Raft/types.rs (alpha.rs)
 mod prelude {
     pub use crate::ports::raftrs::eraftpb::{ConfState, Entry, HardState, Message, MessageType};
     pub use crate::ports::raftrs::SoftState;

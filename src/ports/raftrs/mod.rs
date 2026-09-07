@@ -93,6 +93,7 @@ macro_rules! warn {
     ($($t:tt)*) => { () };
 }
 
+pub mod alpha; // [port, A3] abstraction vocabulary (port-owned)
 pub mod eraftpb;
 pub mod shims;
 

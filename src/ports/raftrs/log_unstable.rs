@@ -118,7 +118,12 @@ impl Unstable {
     /// Returns the term of the entry at index idx, if there is any.
     pub fn maybe_term(&self, idx: u64) -> (r: Option<u64>)
         requires self.wf(),
-        ensures idx == 0 && r is Some ==> r.unwrap() == 0,
+        ensures
+            idx == 0 && r is Some ==> r.unwrap() == 0,
+            // [port, A3] the unstable window answers for its own entries and nothing beyond it
+            self.offset <= idx < self.offset + self.entries.len() ==> r == Some(self.entries@[idx - self.offset].term),
+            idx >= self.offset + self.entries.len() ==> r is None,
+            self.snapshot is None && idx < self.offset ==> r is None,
     {
         if idx < self.offset {
             let snapshot = self.snapshot.as_ref()?;
@@ -183,7 +188,11 @@ impl Unstable {
     /// last index, if there is any.
     pub fn stable_entries(&mut self, index: u64, term: u64)
         requires old(self).wf(),
-        ensures self.wf(), self.offset >= old(self).offset, self.snapshot == old(self).snapshot,
+        ensures
+            self.wf(), self.offset >= old(self).offset, self.snapshot == old(self).snapshot,
+            // [port, A3] the window is emptied and moves past the entries it held
+            self.entries@.len() == 0,
+            self.offset == old(self).offset + old(self).entries.len(),
     {
         // The snapshot must be stabled before entries
         assert!(self.snapshot.is_none());
@@ -215,7 +224,7 @@ impl Unstable {
     /// Clears the unstable snapshot.
     pub fn stable_snap(&mut self, index: u64)
         requires old(self).wf(),
-        ensures self.wf(), self.offset == old(self).offset, self.snapshot is None,
+        ensures self.wf(), self.offset == old(self).offset, self.snapshot is None, self.entries == old(self).entries,
     {
         if let Some(snap) = &self.snapshot {
             if snap.get_metadata().index != index {
@@ -270,6 +279,15 @@ impl Unstable {
             self.snapshot == old(self).snapshot,
             self.offset == (if ents@[0].index <= old(self).offset { ents@[0].index } else { old(self).offset }),
             self.entries.len() > 0,
+            // [port, A3] functional: the kept prefix (entries below `ents[0].index`), then `ents`;
+            // ents start inside or right after the old window (the bounds check aborts otherwise)
+            ents@[0].index <= old(self).offset + old(self).entries.len(),
+            self.entries@.len() == (ents@[0].index - self.offset) + ents@.len(),
+            forall|j: int| 0 <= j < ents@[0].index - self.offset ==> #[trigger] self.entries@[j] == old(self).entries@[j],
+            forall|j: int| ents@[0].index - self.offset <= j < self.entries@.len() ==>
+                #[trigger] self.entries@[j].term == ents@[j - (ents@[0].index - self.offset)].term
+                && self.entries@[j].data@ == ents@[j - (ents@[0].index - self.offset)].data@
+                && self.entries@[j].index == ents@[j - (ents@[0].index - self.offset)].index,
     {
         let after = ents[0].index;
         if after == self.offset + self.entries.len() as u64 {
@@ -299,8 +317,19 @@ impl Unstable {
             self.maybe_shrink_entries();
         }
         let ghost pre = self.entries@;
+        proof {
+            // in every branch the kept prefix is a prefix of the old entries
+            assert(pre.len() == after - self.offset);
+            assert forall|j: int| 0 <= j < pre.len() implies #[trigger] pre[j] == old(self).entries@[j] by {}
+        }
         self.entries.extend_from_slice(ents);
         proof {
+            assert forall|j: int| pre.len() <= j < self.entries@.len() implies
+                #[trigger] self.entries@[j].term == ents@[j - pre.len()].term
+                && self.entries@[j].data@ == ents@[j - pre.len()].data@
+                && self.entries@[j].index == ents@[j - pre.len()].index by {
+                assert(vstd::pervasive::cloned::<Entry>(ents@[j - pre.len()], self.entries@[j]));
+            }
             // kept prefix (contiguous from offset) followed by clones of `ents`
             // (contiguous from `after == offset + prefix.len()`)
             assert(self.entries@.len() == pre.len() + ents@.len());
