@@ -3,10 +3,7 @@
 #![allow(unused_imports, dead_code, unused_variables, unused_mut, non_snake_case)]
 #![verifier::deprecated_postcondition_mut_ref_style(true)]
 use vstd::prelude::*;
-mod ports {
-    #[path = "../../../../src/ports/raftrs/mod.rs"] // relative to scripts/bench/raftrs/ports/ (inline-module rule)
-    pub mod raftrs;
-}
+mod ports; // -> ports/mod.rs -> src/ports/raftrs
 mod prelude {
     pub use crate::ports::raftrs::eraftpb::{ConfState, Entry, HardState, Message, MessageType};
     pub use crate::ports::raftrs::storage::MemStorage;
