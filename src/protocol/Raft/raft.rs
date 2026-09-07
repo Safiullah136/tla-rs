@@ -81,7 +81,9 @@ verus! {
     /// with voteGranted=FALSE): stale term, already voted for another
     /// candidate, or candidate's log not up-to-date. State unchanged; sends
     /// the refusal (raft-rs always responds; previously unmodeled).
-    // @automan predicate(s: in, s_: out, c: in, candidate_term: in, candidate_last_log_term: in, candidate_last_log_index: in, candidate_id: in, sent_packets: out)
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
     pub open spec fn LRejectVote(
         s: LState, s_: LState, c: LConstants,
         candidate_term: int, candidate_last_log_term: int, candidate_last_log_index: int,
@@ -106,7 +108,9 @@ verus! {
     /// at the SAME term (raft-rs does this on a majority of vote rejections).
     /// has_voted / voted_for are deliberately RETAINED -- resetting them at an
     /// unchanged term would permit double voting; only the vote tally clears.
-    // @automan predicate(s: in, s_: out, c: in, sent_packets: out)
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
     pub open spec fn LLoseElection(
         s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
@@ -223,7 +227,9 @@ verus! {
     /// LSendAppendEntries (entry required), plus the bookkeeping advance to
     /// prev_log_index + 2 (one entry sent). A separate atomic action so the
     /// strict variant -- which the generated code ensures -- stays untouched.
-    // @automan predicate(s: in, s_: out, c: in, follower: in, entry_value: in, prev_log_index: in, prev_log_term: in, follower_u64: in, sent_packets: out)
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
     pub open spec fn LSendAppendEntriesAdvance(
         s: LState, s_: LState, c: LConstants,
         follower: int, entry_value: int, prev_log_index: int, prev_log_term: int,
@@ -258,7 +264,9 @@ verus! {
     /// rather than decrementing by one. Backtrack policy is bookkeeping, not
     /// safety; any in-range target is allowed. A separate atomic action so the
     /// strict decrement-by-one variant stays untouched.
-    // @automan predicate(s: in, s_: out, c: in, resp_term: in, resp_success: in, resp_match_index: in, resp_follower: in, follower: in, new_next_index: in, sent_packets: out)
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
     pub open spec fn LHandleAppendRejectTo(
         s: LState, s_: LState, c: LConstants,
         resp_term: int, resp_success: bool, resp_match_index: int, resp_follower: int,
@@ -337,7 +345,9 @@ verus! {
     /// composite handler's three reject branches. New atomic action
     /// (stage-2 Phase 0 hardening): previously these sends existed only in the
     /// composite layer.
-    // @automan predicate(s: in, s_: out, c: in, ae_term: in, ae_prev_index: in, ae_prev_term: in, ae_has_entry: in, sent_packets: out)
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
     pub open spec fn LRejectAppendEntries(
         s: LState, s_: LState, c: LConstants,
         ae_term: int, ae_prev_index: int, ae_prev_term: int, ae_has_entry: bool,
