@@ -102,6 +102,23 @@ pub fn set_to_vec(s: &std::collections::HashSet<u64>) -> (out: Vec<u64>)
     out
 }
 
+/// `core::mem::take(v)` for a Vec (T3: `mem::take` is outside the subset). Trusted one-liner.
+#[verifier::external_body]
+pub fn take_vec<T>(v: &mut Vec<T>) -> (out: Vec<T>)
+    ensures out == *old(v), v.len() == 0,
+{
+    core::mem::take(v)
+}
+
+/// `s.to_vec()` (T3). The copies are the elements themselves: every `Clone` the
+/// port hands in here (`Entry`) is written with that contract. Trusted one-liner.
+#[verifier::external_body]
+pub fn slice_to_vec<T: Clone>(s: &[T]) -> (out: Vec<T>)
+    ensures out@ == s@,
+{
+    s.to_vec()
+}
+
 /// Byte-slice comparison (T3: `Vec<u8> == &[u8]` and `&[u8] == &[u8]` have no
 /// vstd spec). Trusted one-liner.
 #[verifier::external_body]

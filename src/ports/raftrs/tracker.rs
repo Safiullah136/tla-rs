@@ -39,8 +39,9 @@ verus! {
 
 /// Config reflects the configuration tracked in a ProgressTracker.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+// [port, T9] fields `pub` (`auto_leave` appears in `commit_apply`'s contract)
 pub struct Configuration {
-    pub(crate) voters: JointConfig,
+    pub voters: JointConfig,
     /// Learners is a set of IDs corresponding to the learners active in the
     /// current configuration.
     ///
@@ -49,7 +50,7 @@ pub struct Configuration {
     /// learner it can't be in either half of the joint config. This invariant
     /// simplifies the implementation since it allows peers to have clarity about
     /// its current role without taking into account joint consensus.
-    pub(crate) learners: HashSet<u64>,
+    pub learners: HashSet<u64>,
     /// When we turn a voter into a learner during a joint consensus transition,
     /// we cannot add the learner directly when entering the joint state. This is
     /// because this would violate the invariant that the intersection of
@@ -84,12 +85,12 @@ pub struct Configuration {
     /// also a voter in the joint config. In this case, the learner is added
     /// right away when entering the joint configuration, so that it is caught up
     /// as soon as possible.
-    pub(crate) learners_next: HashSet<u64>,
+    pub learners_next: HashSet<u64>,
     /// True if the configuration is joint and a transition to the incoming
     /// configuration should be carried out automatically by Raft when this is
     /// possible. If false, the configuration will be joint until the application
     /// initiates the transition manually.
-    pub(crate) auto_leave: bool,
+    pub auto_leave: bool,
 }
 
 // getset `#[get = "pub"]` getters, written out (audit §4, T9).
@@ -241,7 +242,7 @@ impl ProgressTracker {
 
 // getset getters, written out (audit §4, T9).
 impl ProgressTracker {
-    pub fn conf(&self) -> &Configuration { &self.conf }
+    pub fn conf(&self) -> (out: &Configuration) ensures *out == self.conf { &self.conf }
     #[doc(hidden)]
     pub fn votes(&self) -> &HashMap<u64, bool> { &self.votes }
     pub(crate) fn max_inflight(&self) -> &usize { &self.max_inflight }

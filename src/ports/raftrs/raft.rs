@@ -89,7 +89,7 @@ pub enum StateRole {
 
 /// SoftState provides state that is useful for logging and debugging.
 /// The state is volatile and does not need to be persisted to the WAL.
-#[derive(Default, PartialEq, Eq, Debug)]
+#[derive(Default, PartialEq, Eq, Debug, Structural)] // [port, T9] Structural: exec `==` visible to specs
 pub struct SoftState {
     /// The potential leader of the cluster.
     pub leader_id: u64,
@@ -429,12 +429,21 @@ impl<T: Storage> Raft<T> {
             ==> self.index_headroom() && (self.r.state == StateRole::PreCandidate ==> self.r.term < u64::MAX - 1)
         &&& m.msg_type == MessageType::MsgPropose ==> self.r.raft_log.spec_last_index() + 1 + m.entries@.len() <= u64::MAX
         &&& m.msg_type == MessageType::MsgAppend ==> append_msg_wf(m)
+        // a read-index request carries its context as the single entry (raft-rs indexes it)
+        &&& m.msg_type == MessageType::MsgReadIndex ==> m.entries@.len() > 0
     }
 
     /// Creates a new raft for use on the node.
+    // [port, A2 trusted] `new` stays external (`confchange::restore`, `?` on a
+    // storage error). The contract records what the verified region relies on;
+    // its assumptions: the stored hard state carries a term below u64::MAX and
+    // `confchange::restore` leaves every progress well-formed.
     #[allow(clippy::new_ret_no_self)]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn new(c: &Config, store: T, logger: &Logger) -> Result<Self> {
+    #[verifier::external_body]
+    pub fn new(c: &Config, store: T, logger: &Logger) -> (r: Result<Self>)
+        requires store.wf(), c.max_inflight_msgs <= usize::MAX / 2, c.applied < u64::MAX,
+        ensures r is Ok ==> r.unwrap().wf(),
+    {
         c.validate()?;
         let logger = logger.new(o!("raft_id" => c.id));
         let raft_state = store.initial_state()?;
@@ -560,7 +569,6 @@ impl<T: Storage> Raft<T> {
 
     /// Returns the number of pending read-only messages.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn pending_read_count(&self) -> usize {
         self.read_only.pending_read_count()
     }
@@ -1084,7 +1092,7 @@ impl<T: Storage> Raft<T> {
     /// peer.
     pub fn send_append(&mut self, to: u64)
         requires old(self).wf(), old(self).prs.progress@.contains_key(to),
-        ensures self.wf(), self.r == old(self).r, self.prs.progress@.dom() == old(self).prs.progress@.dom(),
+        ensures self.wf(), self.r == old(self).r, self.prs.progress@.dom() == old(self).prs.progress@.dom(), self.prs.conf == old(self).prs.conf,
     {
         let pr = self.prs.get_mut(to).unwrap();
         self.r.send_append(to, pr, &mut self.msgs);
@@ -1093,7 +1101,7 @@ impl<T: Storage> Raft<T> {
 
     pub(super) fn send_append_aggressively(&mut self, to: u64)
         requires old(self).wf(), old(self).prs.progress@.contains_key(to),
-        ensures self.wf(), self.r == old(self).r, self.prs.progress@.dom() == old(self).prs.progress@.dom(),
+        ensures self.wf(), self.r == old(self).r, self.prs.progress@.dom() == old(self).prs.progress@.dom(), self.prs.conf == old(self).prs.conf,
     {
         let pr = self.prs.get_mut(to).unwrap();
         self.r.send_append_aggressively(to, pr, &mut self.msgs);
@@ -1104,7 +1112,7 @@ impl<T: Storage> Raft<T> {
     /// according to the progress recorded in r.prs().
     pub fn bcast_append(&mut self)
         requires old(self).wf(),
-        ensures self.wf(), self.r == old(self).r, self.prs.progress@.dom() == old(self).prs.progress@.dom(),
+        ensures self.wf(), self.r == old(self).r, self.prs.progress@.dom() == old(self).prs.progress@.dom(), self.prs.conf == old(self).prs.conf,
     {
         let self_id = self.id;
         // [port, T3] `iter_mut().filter(..).for_each(..)` as a key-snapshot loop
@@ -1115,6 +1123,7 @@ impl<T: Storage> Raft<T> {
                 self.wf(),
                 self.r == old(self).r,
                 self.prs.progress@.dom() == old(self).prs.progress@.dom(),
+                self.prs.conf == old(self).prs.conf,
                 ids@.to_set() == old(self).prs.progress@.dom(),
         {
             let id = ids[k];
@@ -1139,7 +1148,6 @@ impl<T: Storage> Raft<T> {
     }
 
     /// Sends RPC, without entries to all the peers.
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn bcast_heartbeat(&mut self)
         requires old(self).wf(),
         ensures self.wf(),
@@ -1179,6 +1187,7 @@ impl<T: Storage> Raft<T> {
             self.wf(),
             self.r == (RaftCore { raft_log: self.r.raft_log, ..old(self).r }),
             self.prs.progress@.dom() == old(self).prs.progress@.dom(),
+            self.prs.conf == old(self).prs.conf,
     {
         let mci = self.mut_prs().maximal_committed_index().0;
         if self.r.raft_log.maybe_commit(mci, self.r.term) {
@@ -1203,8 +1212,11 @@ impl<T: Storage> Raft<T> {
     /// * Post: Checks to see if it's time to finalize a Joint Consensus state.
     #[inline]
     pub fn commit_apply(&mut self, applied: u64)
-        requires old(self).wf(), old(self).index_headroom(),
-        ensures self.wf(),
+        requires
+            old(self).wf(),
+            // the automatic joint-config leave appends an entry (confchange gate)
+            old(self).prs.conf.auto_leave && old(self).r.state == StateRole::Leader ==> old(self).index_headroom(),
+        ensures self.wf(), self.prs.conf == old(self).prs.conf,
     {
         self.commit_apply_internal(applied, false)
     }
@@ -1219,8 +1231,11 @@ impl<T: Storage> Raft<T> {
     ///
     /// * Post: Checks to see if it's time to finalize a Joint Consensus state.
     fn commit_apply_internal(&mut self, applied: u64, skip_check: bool)
-        requires old(self).wf(), old(self).index_headroom(), skip_check ==> applied < u64::MAX,
-        ensures self.wf(),
+        requires
+            old(self).wf(),
+            old(self).prs.conf.auto_leave && old(self).r.state == StateRole::Leader ==> old(self).index_headroom(),
+            skip_check ==> applied < u64::MAX,
+        ensures self.wf(), self.prs.conf == old(self).prs.conf,
     {
         let old_applied = self.raft_log.applied;
         if !skip_check {
@@ -1350,7 +1365,7 @@ impl<T: Storage> Raft<T> {
     /// Notifies that these raft logs have been persisted.
     pub fn on_persist_entries(&mut self, index: u64, term: u64)
         requires old(self).wf(),
-        ensures self.wf(),
+        ensures self.wf(), self.prs.conf == old(self).prs.conf,
     {
         let update = self.r.raft_log.maybe_persist(index, term);
         if update && self.state == StateRole::Leader {
@@ -1381,7 +1396,7 @@ impl<T: Storage> Raft<T> {
     /// Notifies that the snapshot have been persisted.
     pub fn on_persist_snap(&mut self, index: u64)
         requires old(self).wf(),
-        ensures self.wf(),
+        ensures self.wf(), *self == (Raft { r: RaftCore { raft_log: self.r.raft_log, ..old(self).r }, ..*old(self) }),
     {
         self.r.raft_log.maybe_persist_snap(index);
     }
@@ -2230,7 +2245,6 @@ impl<T: Storage> Raft<T> {
         }
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
     fn handle_heartbeat_response(&mut self, m: &Message)
         requires old(self).wf(),
         ensures self.wf(),
@@ -2266,13 +2280,22 @@ impl<T: Storage> Raft<T> {
             return;
         }
 
-        match self.r.read_only.recv_ack(m.from, &m.context) {
-            Some(acks) if self.prs.has_quorum(acks) => {}
-            _ => return,
+        // [port, T3] the guard's borrow bound to a local (the match-guard form loses `wf` in Verus)
+        let quorum_acked = match self.r.read_only.recv_ack(m.from, &m.context) {
+            Some(acks) => self.prs.has_quorum(acks),
+            None => false,
+        };
+        if !quorum_acked {
+            return;
         }
 
-        for rs in self.r.read_only.advance(&m.context, &self.r.logger) {
-            if let Some(m) = self.handle_ready_read_index(rs.req, rs.index) {
+        // [port, T3] `for rs in <Vec>` as an index loop (the request is cloned out instead of moved)
+        let rss = self.r.read_only.advance(&m.context, &self.r.logger);
+        for k in 0..rss.len()
+            invariant self.wf(),
+        {
+            let rs = &rss[k];
+            if let Some(m) = self.handle_ready_read_index(rs.req.clone(), rs.index) {
                 self.r.send(m, &mut self.msgs);
             }
         }
@@ -2424,7 +2447,6 @@ impl<T: Storage> Raft<T> {
         );
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
     fn step_leader(&mut self, mut m: Message) -> Result<()>
         requires old(self).wf(), old(self).step_pre(m), old(self).r.state == StateRole::Leader,
         ensures self.wf(),
@@ -2467,6 +2489,106 @@ impl<T: Storage> Raft<T> {
                     return Err(Error::ProposalDropped);
                 }
 
+                // [port, A2 gate] the loop moved verbatim into `check_conf_change_proposals`
+                // (confchange is a permanent gate: parsing and `confchange::joint` are external)
+                self.check_conf_change_proposals(&mut m)?;
+                if !self.append_entry(m.mut_entries()) {
+                    // return ProposalDropped when uncommitted size limit is reached
+                    debug!(
+                        self.logger,
+                        "entries are dropped due to overlimit of max uncommitted size, uncommitted_size: {}",
+                        self.uncommitted_size()
+                    );
+                    return Err(Error::ProposalDropped);
+                }
+                self.bcast_append();
+                return Ok(());
+            }
+            MessageType::MsgReadIndex => {
+                if !self.commit_to_current_term() {
+                    // Reject read only request when this leader has not committed any log entry
+                    // in its term.
+                    info!(
+                        self.logger,
+                        "leader has not yet committed in its term; dropping read index msg",
+                    );
+                    return Ok(());
+                }
+
+                if self.prs().is_singleton() {
+                    let read_index = self.raft_log.committed;
+                    if let Some(m) = self.handle_ready_read_index(m, read_index) {
+                        self.r.send(m, &mut self.msgs);
+                    }
+                    return Ok(());
+                }
+
+                // thinking: use an internally defined context instead of the user given context.
+                // We can express this in terms of the term and index instead of
+                // a user-supplied value.
+                // This would allow multiple reads to piggyback on the same message.
+                match self.read_only.option {
+                    ReadOnlyOption::Safe => {
+                        let ctx = m.entries[0].data.clone(); // [port, T2] `.to_vec()` on a Vec
+                        self.r
+                            .read_only
+                            .add_request(self.r.raft_log.committed, m, self.r.id);
+                        self.bcast_heartbeat_with_ctx(Some(ctx));
+                    }
+                    ReadOnlyOption::LeaseBased => {
+                        let read_index = self.raft_log.committed;
+                        if let Some(m) = self.handle_ready_read_index(m, read_index) {
+                            self.r.send(m, &mut self.msgs);
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+
+        match m.get_msg_type() {
+            MessageType::MsgAppendResponse => {
+                self.handle_append_response(&m);
+            }
+            MessageType::MsgHeartbeatResponse => {
+                self.handle_heartbeat_response(&m);
+            }
+            MessageType::MsgSnapStatus => {
+                self.handle_snapshot_status(&m);
+            }
+            MessageType::MsgUnreachable => {
+                self.handle_unreachable(&m);
+            }
+            MessageType::MsgTransferLeader => {
+                self.handle_transfer_leader(&m);
+            }
+            _ => {
+                if self.prs().get(m.from).is_none() {
+                    debug!(
+                        self.logger,
+                        "no progress available for {}",
+                        m.from;
+                    );
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// [port, A2 gate] The conf-change inspection of a proposal, verbatim from
+    /// `step_leader`'s MsgPropose arm (confchange is a permanent gate: the
+    /// parsing and `confchange::joint` live outside the verified region).
+    /// Trusted contract: only `pending_conf_index` and the entries' payload
+    /// change, and the entry count is kept.
+    #[verifier::external_body]
+    fn check_conf_change_proposals(&mut self, m: &mut Message) -> Result<()>
+        requires old(self).wf(),
+        ensures
+            *self == (Raft { r: RaftCore { pending_conf_index: self.r.pending_conf_index, ..old(self).r }, ..*old(self) }),
+            m.entries.len() == old(m).entries.len(),
+    {
                 for (i, e) in m.mut_entries().iter_mut().enumerate() {
                     let mut cc;
                     if e.get_entry_type() == EntryType::EntryConfChange {
@@ -2516,88 +2638,6 @@ impl<T: Storage> Raft<T> {
                         e.set_entry_type(EntryType::EntryNormal);
                     }
                 }
-                if !self.append_entry(m.mut_entries()) {
-                    // return ProposalDropped when uncommitted size limit is reached
-                    debug!(
-                        self.logger,
-                        "entries are dropped due to overlimit of max uncommitted size, uncommitted_size: {}",
-                        self.uncommitted_size()
-                    );
-                    return Err(Error::ProposalDropped);
-                }
-                self.bcast_append();
-                return Ok(());
-            }
-            MessageType::MsgReadIndex => {
-                if !self.commit_to_current_term() {
-                    // Reject read only request when this leader has not committed any log entry
-                    // in its term.
-                    info!(
-                        self.logger,
-                        "leader has not yet committed in its term; dropping read index msg",
-                    );
-                    return Ok(());
-                }
-
-                if self.prs().is_singleton() {
-                    let read_index = self.raft_log.committed;
-                    if let Some(m) = self.handle_ready_read_index(m, read_index) {
-                        self.r.send(m, &mut self.msgs);
-                    }
-                    return Ok(());
-                }
-
-                // thinking: use an internally defined context instead of the user given context.
-                // We can express this in terms of the term and index instead of
-                // a user-supplied value.
-                // This would allow multiple reads to piggyback on the same message.
-                match self.read_only.option {
-                    ReadOnlyOption::Safe => {
-                        let ctx = m.entries[0].data.to_vec();
-                        self.r
-                            .read_only
-                            .add_request(self.r.raft_log.committed, m, self.r.id);
-                        self.bcast_heartbeat_with_ctx(Some(ctx));
-                    }
-                    ReadOnlyOption::LeaseBased => {
-                        let read_index = self.raft_log.committed;
-                        if let Some(m) = self.handle_ready_read_index(m, read_index) {
-                            self.r.send(m, &mut self.msgs);
-                        }
-                    }
-                }
-                return Ok(());
-            }
-            _ => {}
-        }
-
-        match m.get_msg_type() {
-            MessageType::MsgAppendResponse => {
-                self.handle_append_response(&m);
-            }
-            MessageType::MsgHeartbeatResponse => {
-                self.handle_heartbeat_response(&m);
-            }
-            MessageType::MsgSnapStatus => {
-                self.handle_snapshot_status(&m);
-            }
-            MessageType::MsgUnreachable => {
-                self.handle_unreachable(&m);
-            }
-            MessageType::MsgTransferLeader => {
-                self.handle_transfer_leader(&m);
-            }
-            _ => {
-                if self.prs().get(m.from).is_none() {
-                    debug!(
-                        self.logger,
-                        "no progress available for {}",
-                        m.from;
-                    );
-                }
-            }
-        }
-
         Ok(())
     }
 

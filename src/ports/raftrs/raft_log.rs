@@ -478,12 +478,16 @@ impl<T: Storage> RaftLog<T> {
     }
 
     /// Returns slice of entries that are not persisted.
-    pub fn unstable_entries(&self) -> &[Entry] {
+    pub fn unstable_entries(&self) -> (out: &[Entry])
+        ensures out@ == self.unstable.entries@,
+    {
         &self.unstable.entries
     }
 
     /// Returns the snapshot that are not persisted.
-    pub fn unstable_snapshot(&self) -> &Option<Snapshot> {
+    pub fn unstable_snapshot(&self) -> (out: &Option<Snapshot>)
+        ensures *out == self.unstable.snapshot,
+    {
         &self.unstable.snapshot
     }
 
@@ -579,8 +583,10 @@ impl<T: Storage> RaftLog<T> {
     }
 
     /// Returns committed and persisted entries since max(`since_idx` + 1, first_index).
-    pub fn next_entries_since(&self, since_idx: u64, max_size: Option<u64>) -> Option<Vec<Entry>>
+    pub fn next_entries_since(&self, since_idx: u64, max_size: Option<u64>) -> (r: Option<Vec<Entry>>)
         requires self.wf(), since_idx < u64::MAX,
+        // [port, A2] committed entries only (so every index is below u64::MAX)
+        ensures r is Some ==> forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index <= self.committed,
     {
         let offset = cmp::max(since_idx + 1, self.first_index());
         let high = self.applied_index_upper_bound() + 1;

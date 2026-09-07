@@ -25,7 +25,7 @@
 //! nodes but not the raft consensus itself. Generally, you'll interact with the
 //! RawNode first and use it to access the inner workings of the consensus protocol.
 
-use std::{collections::VecDeque, mem};
+use std::collections::VecDeque; // [port, T3] `mem::take` → `shims::take_vec`
 
 use crate::ports::raftrs::shims::raft_proto::protocompat::*;
 use crate::ports::raftrs::shims::raft_proto::ConfChangeI;
@@ -70,7 +70,6 @@ pub enum SnapshotStatus {
 }
 
 /// Checks if certain message type should be used internally.
-#[verifier::external_body] // [A2 R1] body not yet verified
 pub fn is_local_msg(t: MessageType) -> bool {
     matches!(
         t,
@@ -82,7 +81,6 @@ pub fn is_local_msg(t: MessageType) -> bool {
     )
 }
 
-#[verifier::external_body] // [A2 R1] body not yet verified
 fn is_response_msg(t: MessageType) -> bool {
     matches!(
         t,
@@ -96,14 +94,13 @@ fn is_response_msg(t: MessageType) -> bool {
 
 /// For a given snapshot, determine if it's empty or not.
 #[deprecated(since = "0.6.0", note = "Please use `Snapshot::is_empty` instead")]
-#[verifier::external_body] // [A2 R1] body not yet verified
 pub fn is_empty_snap(s: &Snapshot) -> bool {
     s.is_empty()
 }
 
 /// Ready encapsulates the entries and messages that are ready to read,
 /// be saved to stable storage, committed or sent to other peers.
-#[derive(Default, Debug, PartialEq)]
+#[derive(Debug, PartialEq)] // [port, T9] `Default` hand-written below (derived `Default` is external to Verus)
 pub struct Ready {
     number: u64,
 
@@ -124,11 +121,38 @@ pub struct Ready {
     must_sync: bool,
 }
 
+impl Default for Ready {
+    fn default() -> Ready {
+        Ready {
+            number: 0,
+            ss: None,
+            hs: None,
+            read_states: Vec::new(),
+            entries: Vec::new(),
+            snapshot: Snapshot::default(),
+            is_persisted_msg: false,
+            light: LightReady::default(),
+            must_sync: false,
+        }
+    }
+}
+
+impl Default for ReadyRecord {
+    fn default() -> ReadyRecord {
+        ReadyRecord { number: 0, last_entry: None, snapshot: None }
+    }
+}
+
+impl Default for LightReady {
+    fn default() -> LightReady {
+        LightReady { commit_index: None, committed_entries: Vec::new(), messages: Vec::new() }
+    }
+}
+
 impl Ready {
     /// The number of current Ready.
     /// It is used for identifying the different Ready and ReadyRecord.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn number(&self) -> u64 {
         self.number
     }
@@ -137,7 +161,6 @@ impl Ready {
     /// SoftState will be None if there is no update.
     /// It is not required to consume or store SoftState.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn ss(&self) -> Option<&SoftState> {
         self.ss.as_ref()
     }
@@ -145,42 +168,36 @@ impl Ready {
     /// The current state of a Node to be saved to stable storage.
     /// HardState will be None state if there is no update.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn hs(&self) -> Option<&HardState> {
         self.hs.as_ref()
     }
 
     /// ReadStates specifies the state for read only query.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn read_states(&self) -> &Vec<ReadState> {
         &self.read_states
     }
 
     /// Take the ReadStates.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn take_read_states(&mut self) -> Vec<ReadState> {
-        mem::take(&mut self.read_states)
+        crate::ports::raftrs::shims::take_vec(&mut self.read_states)
     }
 
     /// Entries specifies entries to be saved to stable storage.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn entries(&self) -> &Vec<Entry> {
         &self.entries
     }
 
     /// Take the Entries.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn take_entries(&mut self) -> Vec<Entry> {
-        mem::take(&mut self.entries)
+        crate::ports::raftrs::shims::take_vec(&mut self.entries)
     }
 
     /// Snapshot specifies the snapshot to be saved to stable storage.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
     }
@@ -189,14 +206,12 @@ impl Ready {
     /// store/state-machine. These have previously been committed to stable
     /// store.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn committed_entries(&self) -> &Vec<Entry> {
         self.light.committed_entries()
     }
 
     /// Take the CommitEntries.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn take_committed_entries(&mut self) -> Vec<Entry> {
         self.light.take_committed_entries()
     }
@@ -205,7 +220,6 @@ impl Ready {
     /// If it contains a MsgSnap message, the application MUST report back to raft
     /// when the snapshot has been received or has failed by calling ReportSnapshot.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn messages(&self) -> &[Message] {
         if !self.is_persisted_msg {
             self.light.messages()
@@ -216,7 +230,6 @@ impl Ready {
 
     /// Take the Messages.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn take_messages(&mut self) -> Vec<Message> {
         if !self.is_persisted_msg {
             self.light.take_messages()
@@ -228,7 +241,6 @@ impl Ready {
     /// Persisted Messages specifies outbound messages to be sent AFTER the HardState,
     /// Entries and Snapshot are persisted to stable storage.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn persisted_messages(&self) -> &[Message] {
         if self.is_persisted_msg {
             self.light.messages()
@@ -239,7 +251,6 @@ impl Ready {
 
     /// Take the Persisted Messages.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn take_persisted_messages(&mut self) -> Vec<Message> {
         if self.is_persisted_msg {
             self.light.take_messages()
@@ -255,14 +266,13 @@ impl Ready {
     /// If it's false, an asynchronous write of HardState is permissible before calling
     /// [`RawNode::on_persist_ready`] or [`RawNode::advance`] or its families.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn must_sync(&self) -> bool {
         self.must_sync
     }
 }
 
 /// ReadyRecord encapsulates some needed data from the corresponding Ready.
-#[derive(Default, Debug, PartialEq)]
+#[derive(Debug, PartialEq)] // [port, T9] `Default` hand-written below
 struct ReadyRecord {
     number: u64,
     // (index, term) of the last entry from the entries in Ready
@@ -273,7 +283,7 @@ struct ReadyRecord {
 
 /// LightReady encapsulates the commit index, committed entries and
 /// messages that are ready to be applied or be sent to other peers.
-#[derive(Default, Debug, PartialEq)]
+#[derive(Debug, PartialEq)] // [port, T9] `Default` hand-written below
 pub struct LightReady {
     commit_index: Option<u64>,
     committed_entries: Vec<Entry>,
@@ -285,7 +295,6 @@ impl LightReady {
     /// It will be None state if there is no update.
     /// It is not required to save it to stable storage.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn commit_index(&self) -> Option<u64> {
         self.commit_index
     }
@@ -294,30 +303,26 @@ impl LightReady {
     /// store/state-machine. These have previously been committed to stable
     /// store.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn committed_entries(&self) -> &Vec<Entry> {
         &self.committed_entries
     }
 
     /// Take the CommittedEntries.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn take_committed_entries(&mut self) -> Vec<Entry> {
-        mem::take(&mut self.committed_entries)
+        crate::ports::raftrs::shims::take_vec(&mut self.committed_entries)
     }
 
     /// Messages specifies outbound messages to be sent.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn messages(&self) -> &[Message] {
         &self.messages
     }
 
     /// Take the Messages.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn take_messages(&mut self) -> Vec<Message> {
-        mem::take(&mut self.messages)
+        crate::ports::raftrs::shims::take_vec(&mut self.messages)
     }
 }
 
@@ -327,20 +332,31 @@ impl LightReady {
 pub struct RawNode<T: Storage> {
     /// The internal raft state.
     pub raft: Raft<T>,
-    prev_ss: SoftState,
-    prev_hs: HardState,
+    pub prev_ss: SoftState,
+    pub prev_hs: HardState,
     // Current max number of Record and ReadyRecord.
-    max_number: u64,
-    records: VecDeque<ReadyRecord>,
+    pub max_number: u64,
+    pub records: VecDeque<ReadyRecord>,
     // Index which the given committed entries should start from.
-    commit_since_index: u64,
+    pub commit_since_index: u64, // [port, T9] fields `pub` (they appear in the contracts below)
 }
 
 impl<T: Storage> RawNode<T> {
+    /// [port, A2] Well-formedness: the node is well-formed and the applied
+    /// cursor stays inside the index space.
+    pub open spec fn wf(&self) -> bool {
+        &&& self.raft.wf()
+        &&& self.commit_since_index < u64::MAX
+    }
+
     #[allow(clippy::new_ret_no_self)]
     /// Create a new RawNode given some [`Config`].
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn new(config: &Config, store: T, logger: &Logger) -> Result<Self> {
+    // [port, A2 trusted] see `Raft::new`
+    #[verifier::external_body]
+    pub fn new(config: &Config, store: T, logger: &Logger) -> (r: Result<Self>)
+        requires store.wf(), config.max_inflight_msgs <= usize::MAX / 2, config.applied < u64::MAX,
+        ensures r is Ok ==> r.unwrap().wf(),
+    {
         assert_ne!(config.id, 0, "config.id must not be zero");
         let r = Raft::new(config, store, logger)?;
         let mut rn = RawNode {
@@ -366,15 +382,17 @@ impl<T: Storage> RawNode<T> {
     /// The default logger is an `slog` to `log` adapter.
     #[cfg(feature = "default-logger")]
     #[allow(clippy::new_ret_no_self)]
-    #[verifier::external_body] // [A2 R1] body not yet verified
+    #[verifier::external_body]
     pub fn with_default_logger(c: &Config, store: T) -> Result<Self> {
         Self::new(c, store, &crate::ports::raftrs::default_logger())
     }
 
     /// Sets priority of node.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn set_priority(&mut self, priority: i64) {
+    pub fn set_priority(&mut self, priority: i64)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.raft.set_priority(priority);
     }
 
@@ -382,37 +400,45 @@ impl<T: Storage> RawNode<T> {
     ///
     /// Returns true to indicate that there will probably be some readiness which
     /// needs to be handled.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn tick(&mut self) -> bool {
+    pub fn tick(&mut self) -> bool
+        requires old(self).wf(), old(self).raft.headroom(),
+        ensures self.wf(),
+    {
         self.raft.tick()
     }
 
     /// Campaign causes this RawNode to transition to candidate state.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn campaign(&mut self) -> Result<()> {
+    pub fn campaign(&mut self) -> Result<()>
+        requires old(self).wf(), old(self).raft.headroom(), old(self).raft.r.promotable,
+        ensures self.wf(),
+    {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgHup);
         self.raft.step(m)
     }
 
     /// Propose proposes data to be appended to the raft log.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn propose(&mut self, context: impl Into<Bytes>, data: impl Into<Bytes>) -> Result<()> {
+    pub fn propose(&mut self, context: impl Into<Bytes>, data: impl Into<Bytes>) -> Result<()>
+        requires old(self).wf(), old(self).raft.index_headroom(),
+        ensures self.wf(),
+    {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgPropose);
         m.from = self.raft.id;
         let mut e = Entry::default();
         e.data = data.into();
         e.context = context.into();
-        m.set_entries(vec![e].into());
+        m.set_entries(vec![e]); // [port, T2] `.into()`: already a Vec<Entry>
         self.raft.step(m)
     }
 
     /// Broadcast heartbeats to all the followers.
     ///
     /// If it's not leader, nothing will happen.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn ping(&mut self) {
+    pub fn ping(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.raft.ping()
     }
 
@@ -442,7 +468,7 @@ impl<T: Storage> RawNode<T> {
         e.set_entry_type(ty);
         e.data = data.into();
         e.context = context.into();
-        m.set_entries(vec![e].into());
+        m.set_entries(vec![e]); // [port, T2] `.into()`: already a Vec<Entry>
         self.raft.step(m)
     }
 }
@@ -471,8 +497,10 @@ impl<T: Storage> RawNode<T> {
 
 
     /// Step advances the state machine using the given message.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn step(&mut self, m: Message) -> Result<()> {
+    pub fn step(&mut self, m: Message) -> Result<()>
+        requires old(self).wf(), old(self).raft.step_pre(m),
+        ensures self.wf(),
+    {
         // Ignore unexpected local messages receiving over network
         if is_local_msg(m.get_msg_type()) {
             return Err(Error::StepLocalMsg);
@@ -490,8 +518,10 @@ impl<T: Storage> RawNode<T> {
     /// # Panics
     ///
     /// Panics if passed with the context of context.can_async() == false
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn on_entries_fetched(&mut self, context: GetEntriesContext) {
+    pub fn on_entries_fetched(&mut self, context: GetEntriesContext)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         match context.0 {
             GetEntriesFor::SendAppend {
                 to,
@@ -519,24 +549,32 @@ impl<T: Storage> RawNode<T> {
     }
 
     /// Generates a LightReady that has the committed entries and messages but no commit index.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    fn gen_light_ready(&mut self) -> LightReady {
+    fn gen_light_ready(&mut self) -> LightReady
+        requires old(self).wf(),
+        ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf, self.records == old(self).records,
+    {
         let mut rd = LightReady::default();
         let max_size = Some(self.raft.max_committed_size_per_ready);
-        let raft = &mut self.raft;
-        rd.committed_entries = raft
+        // [port, T4-b] `let raft = &mut self.raft` spelled as `self.raft` (a `&mut`
+        // local across the writes below is outside what Verus models); T3:
+        // `unwrap_or_default()` as a match
+        rd.committed_entries = match self
+            .raft
             .raft_log
             .next_entries_since(self.commit_since_index, max_size)
-            .unwrap_or_default();
+        {
+            Some(ents) => ents,
+            None => Vec::new(),
+        };
         // Update raft uncommitted entries size
-        raft.reduce_uncommitted_size(&rd.committed_entries);
+        self.raft.reduce_uncommitted_size(&rd.committed_entries);
         if let Some(e) = rd.committed_entries.last() {
             assert!(self.commit_since_index < e.get_index());
             self.commit_since_index = e.get_index();
         }
 
-        if !raft.msgs.is_empty() {
-            rd.messages = mem::take(&mut raft.msgs);
+        if !self.raft.msgs.is_empty() {
+            rd.messages = crate::ports::raftrs::shims::take_vec(&mut self.raft.msgs);
         }
 
         rd
@@ -550,11 +588,13 @@ impl<T: Storage> RawNode<T> {
     /// `step`, `propose`, `campaign` to change internal state.
     ///
     /// [`Self::has_ready`] should be called first to check if it's necessary to handle the ready.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn ready(&mut self) -> Ready {
-        let raft = &mut self.raft;
-
-        self.max_number += 1;
+    pub fn ready(&mut self) -> Ready
+        requires old(self).wf(),
+        ensures self.wf(), self.records@.len() > 0,
+    {
+        // [port, T4-b] `let raft = &mut self.raft` spelled as `self.raft` below;
+        // T3-LO: the Ready counter saturates
+        self.max_number = self.max_number.saturating_add(1);
         let mut rd = Ready {
             number: self.max_number,
             ..Default::default()
@@ -564,21 +604,26 @@ impl<T: Storage> RawNode<T> {
             ..Default::default()
         };
 
-        if self.prev_ss.raft_state != StateRole::Leader && raft.state == StateRole::Leader {
+        if self.prev_ss.raft_state != StateRole::Leader && self.raft.state == StateRole::Leader {
             // The vote msg which makes this peer become leader has been sent after persisting.
             // So the remaining records must be generated during being candidate which can not
             // have last_entry and snapshot(if so, it should become follower).
-            for record in self.records.drain(..) {
-                assert_eq!(record.last_entry, None);
-                assert_eq!(record.snapshot, None);
+            // [port, T3] `drain(..)` as a pop-front loop; `assert_eq!(x, None)` as `is_none()`
+            loop
+                invariant true,
+                decreases self.records@.len(),
+            {
+                let record = match self.records.pop_front() { Some(r) => r, None => break };
+                assert!(record.last_entry.is_none());
+                assert!(record.snapshot.is_none());
             }
         }
 
-        let ss = raft.soft_state();
+        let ss = self.raft.soft_state();
         if ss != self.prev_ss {
             rd.ss = Some(ss);
         }
-        let hs = raft.hard_state();
+        let hs = self.raft.hard_state();
         if hs != self.prev_hs {
             if hs.vote != self.prev_hs.vote || hs.term != self.prev_hs.term {
                 rd.must_sync = true;
@@ -586,18 +631,18 @@ impl<T: Storage> RawNode<T> {
             rd.hs = Some(hs);
         }
 
-        if !raft.read_states.is_empty() {
-            rd.read_states = mem::take(&mut raft.r.read_states);
+        if !self.raft.read_states.is_empty() {
+            rd.read_states = crate::ports::raftrs::shims::take_vec(&mut self.raft.r.read_states);
         }
 
-        if let Some(snapshot) = &raft.raft_log.unstable_snapshot() {
+        if let Some(snapshot) = self.raft.raft_log.unstable_snapshot() { // [port, T3] `&<&Option>` pattern flattened
             rd.snapshot = snapshot.clone();
             assert!(self.commit_since_index <= rd.snapshot.get_metadata().index);
             self.commit_since_index = rd.snapshot.get_metadata().index;
             // If there is a snapshot, the latter entries can not be persisted
             // so there is no committed entries.
             assert!(
-                !raft
+                !self.raft
                     .raft_log
                     .has_next_entries_since(self.commit_since_index),
                 "has snapshot but also has committed entries since {}",
@@ -610,7 +655,7 @@ impl<T: Storage> RawNode<T> {
             rd.must_sync = true;
         }
 
-        rd.entries = raft.raft_log.unstable_entries().to_vec();
+        rd.entries = crate::ports::raftrs::shims::slice_to_vec(self.raft.raft_log.unstable_entries()); // [port, T3] `to_vec()`
         if let Some(e) = rd.entries.last() {
             // If the last entry exists, the entries must not empty, vice versa.
             rd.must_sync = true;
@@ -619,15 +664,17 @@ impl<T: Storage> RawNode<T> {
 
         // Leader can send messages immediately to make replication concurrently.
         // For more details, check raft thesis 10.2.1.
-        rd.is_persisted_msg = raft.state != StateRole::Leader;
+        rd.is_persisted_msg = self.raft.state != StateRole::Leader;
         rd.light = self.gen_light_ready();
         self.records.push_back(rd_record);
         rd
     }
 
     /// HasReady called when RawNode user need to check if any Ready pending.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn has_ready(&self) -> bool {
+    pub fn has_ready(&self) -> bool
+        requires self.wf(),
+        ensures true,
+    {
         let raft = &self.raft;
         if !raft.msgs.is_empty() {
             return true;
@@ -648,7 +695,8 @@ impl<T: Storage> RawNode<T> {
             return true;
         }
 
-        if self.snap().is_some_and(|s| !s.is_empty()) {
+        // [port, T3] `is_some_and(closure)` as a match
+        if match self.snap() { Some(s) => !s.is_empty(), None => false } {
             return true;
         }
 
@@ -662,15 +710,17 @@ impl<T: Storage> RawNode<T> {
         false
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    fn commit_ready(&mut self, rd: Ready) {
+    fn commit_ready(&mut self, rd: Ready)
+        requires old(self).wf(), old(self).records@.len() > 0,
+        ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf, self.records == old(self).records,
+    {
         if let Some(ss) = rd.ss {
             self.prev_ss = ss;
         }
         if let Some(hs) = rd.hs {
             self.prev_hs = hs;
         }
-        let rd_record = self.records.back().unwrap();
+        let rd_record = &self.records[self.records.len() - 1]; // [port, T3] `back().unwrap()` (no `back` spec)
         assert!(rd_record.number == rd.number);
         let raft = &mut self.raft;
         if let Some((index, _)) = rd_record.snapshot {
@@ -681,8 +731,10 @@ impl<T: Storage> RawNode<T> {
         }
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    fn commit_apply(&mut self, applied: u64) {
+    fn commit_apply(&mut self, applied: u64)
+        requires old(self).wf(), old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
+        ensures self.wf(),
+    {
         self.raft.commit_apply(applied);
     }
 
@@ -693,12 +745,21 @@ impl<T: Storage> RawNode<T> {
     ///
     /// [`Self::has_ready`] and [`Self::ready`] should be called later to handle further
     /// updates that become valid after ready being persisted.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn on_persist_ready(&mut self, number: u64) {
+    pub fn on_persist_ready(&mut self, number: u64)
+        requires old(self).wf(),
+        ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf,
+    {
         let (mut index, mut term) = (0, 0);
         let mut snap_index = 0;
-        while let Some(record) = self.records.front() {
-            if record.number > number {
+        // [port, T3] `while let Some(record) = self.records.front()` (no `front` spec) as an indexed loop
+        loop
+            invariant self.wf(), self.raft == old(self).raft,
+            decreases self.records@.len(),
+        {
+            if self.records.len() == 0 {
+                break;
+            }
+            if self.records[0].number > number {
                 break;
             }
             let record = self.records.pop_front().unwrap();
@@ -731,8 +792,10 @@ impl<T: Storage> RawNode<T> {
     /// contains updates that are only valid after persisting last ready. It should also be fully processed.
     /// Then [`Self::advance_apply`] or [`Self::advance_apply_to`] should be used later to update applying
     /// progress.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn advance(&mut self, rd: Ready) -> LightReady {
+    pub fn advance(&mut self, rd: Ready) -> LightReady
+        requires old(self).wf(), old(self).records@.len() > 0, !old(self).raft.prs.conf.auto_leave,
+        ensures self.wf(),
+    {
         let applied = self.commit_since_index;
         let light_rd = self.advance_append(rd);
         self.advance_apply_to(applied);
@@ -747,8 +810,10 @@ impl<T: Storage> RawNode<T> {
     /// Since Ready must be persisted in order, calling this function implicitly means
     /// all ready collected before have been persisted.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn advance_append(&mut self, rd: Ready) -> LightReady {
+    pub fn advance_append(&mut self, rd: Ready) -> LightReady
+        requires old(self).wf(), old(self).records@.len() > 0,
+        ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf,
+    {
         self.commit_ready(rd);
         self.on_persist_ready(self.max_number);
         let mut light_rd = self.gen_light_ready();
@@ -776,28 +841,33 @@ impl<T: Storage> RawNode<T> {
     /// get a reasonable batch size. However, it's still required that the updates can be read by raft from the
     /// `Storage` trait before calling `advance_append_async`.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn advance_append_async(&mut self, rd: Ready) {
+    pub fn advance_append_async(&mut self, rd: Ready)
+        requires old(self).wf(), old(self).records@.len() > 0,
+        ensures self.wf(),
+    {
         self.commit_ready(rd);
     }
 
     /// Advance apply to the index of the last committed entries given before.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn advance_apply(&mut self) {
+    pub fn advance_apply(&mut self)
+        requires old(self).wf(), old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
+        ensures self.wf(),
+    {
         self.commit_apply(self.commit_since_index);
     }
 
     /// Advance apply to the passed index.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn advance_apply_to(&mut self, applied: u64) {
+    pub fn advance_apply_to(&mut self, applied: u64)
+        requires old(self).wf(), old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
+        ensures self.wf(),
+    {
         self.commit_apply(applied);
     }
 
     /// Grabs the snapshot from the raft if available.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn snap(&self) -> Option<&Snapshot> {
         self.raft.snap()
     }
@@ -820,8 +890,10 @@ impl<T: Storage> RawNode<T> {
 
 
     /// ReportUnreachable reports the given node is not reachable for the last send.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn report_unreachable(&mut self, id: u64) {
+    pub fn report_unreachable(&mut self, id: u64)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgUnreachable);
         m.from = id;
@@ -830,8 +902,10 @@ impl<T: Storage> RawNode<T> {
     }
 
     /// ReportSnapshot reports the status of the sent snapshot.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn report_snapshot(&mut self, id: u64, status: SnapshotStatus) {
+    pub fn report_snapshot(&mut self, id: u64, status: SnapshotStatus)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let rej = status == SnapshotStatus::Failure;
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgSnapStatus);
@@ -844,14 +918,18 @@ impl<T: Storage> RawNode<T> {
     /// Request a snapshot from a leader.
     /// The snapshot's index must be greater or equal to the request_index (last_index) or
     /// the leader's term must be greater than the request term (last_index's term).
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn request_snapshot(&mut self) -> Result<()> {
+    pub fn request_snapshot(&mut self) -> Result<()>
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.raft.request_snapshot()
     }
 
     /// TransferLeader tries to transfer leadership to the given transferee.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn transfer_leader(&mut self, transferee: u64) {
+    pub fn transfer_leader(&mut self, transferee: u64)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgTransferLeader);
         m.from = transferee;
@@ -862,19 +940,20 @@ impl<T: Storage> RawNode<T> {
     /// Read State has a read index. Once the application advances further than the read
     /// index, any linearizable read requests issued before the read request can be
     /// processed safely. The read state will have the same rctx attached.
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn read_index(&mut self, rctx: impl Into<Bytes>) {
+    pub fn read_index(&mut self, rctx: impl Into<Bytes>)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgReadIndex);
         let mut e = Entry::default();
         e.data = rctx.into();
-        m.set_entries(vec![e].into());
+        m.set_entries(vec![e]); // [port, T2] `.into()`: already a Vec<Entry>
         let _ = self.raft.step(m);
     }
 
     /// Returns the store as an immutable reference.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
     pub fn store(&self) -> &T {
         self.raft.store()
     }
@@ -898,15 +977,19 @@ impl<T: Storage> RawNode<T> {
 
     /// Set whether skip broadcast empty commit messages at runtime.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn skip_bcast_commit(&mut self, skip: bool) {
+    pub fn skip_bcast_commit(&mut self, skip: bool)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.raft.skip_bcast_commit(skip)
     }
 
     /// Set whether to batch append msg at runtime.
     #[inline]
-    #[verifier::external_body] // [A2 R1] body not yet verified
-    pub fn set_batch_append(&mut self, batch_append: bool) {
+    pub fn set_batch_append(&mut self, batch_append: bool)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         self.raft.set_batch_append(batch_append)
     }
 }

@@ -251,7 +251,7 @@ impl Entry {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)] // [port, T9] `Clone` hand-written below (derived `Clone` carries no spec)
 pub struct ConfState {
     pub voters: Vec<u64>,
     pub learners: Vec<u64>,
@@ -369,7 +369,7 @@ impl From<(Vec<u64>, Vec<u64>)> for ConfState {
 
 verus! {
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)] // [port, T9] `Clone` hand-written below
 pub struct SnapshotMetadata {
     pub conf_state: Option<ConfState>,
     pub index: u64,
@@ -441,7 +441,7 @@ impl SnapshotMetadata {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)] // [port, T9] `Clone` hand-written below
 pub struct Snapshot {
     pub data: Vec<u8>,
     pub metadata: Option<SnapshotMetadata>,
@@ -703,7 +703,58 @@ impl Message {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// [port, T9] hand-written `Clone`s: the copy is the same value (field-wise, by
+// view for the Vecs), which `RawNode::ready` relies on for the snapshot it hands out.
+impl Clone for ConfState {
+    fn clone(&self) -> (out: ConfState)
+        ensures
+            out.voters@ == self.voters@,
+            out.learners@ == self.learners@,
+            out.voters_outgoing@ == self.voters_outgoing@,
+            out.learners_next@ == self.learners_next@,
+            out.auto_leave == self.auto_leave,
+    {
+        ConfState {
+            voters: self.voters.clone(),
+            learners: self.learners.clone(),
+            voters_outgoing: self.voters_outgoing.clone(),
+            learners_next: self.learners_next.clone(),
+            auto_leave: self.auto_leave,
+        }
+    }
+}
+
+impl Clone for SnapshotMetadata {
+    fn clone(&self) -> (out: SnapshotMetadata)
+        ensures
+            out.index == self.index,
+            out.term == self.term,
+            out.conf_state.is_some() == self.conf_state.is_some(),
+    {
+        SnapshotMetadata {
+            conf_state: match &self.conf_state { Some(cs) => Some(cs.clone()), None => None },
+            index: self.index,
+            term: self.term,
+        }
+    }
+}
+
+impl Clone for Snapshot {
+    fn clone(&self) -> (out: Snapshot)
+        ensures
+            out.data@ == self.data@,
+            out.metadata.is_some() == self.metadata.is_some(),
+            out.spec_metadata().index == self.spec_metadata().index,
+            out.spec_metadata().term == self.spec_metadata().term,
+    {
+        Snapshot {
+            data: self.data.clone(),
+            metadata: match &self.metadata { Some(m) => Some(m.clone()), None => None },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Structural)] // [port, T9] Structural: exec `==` visible to specs
 pub struct HardState {
     pub term: u64,
     pub vote: u64,

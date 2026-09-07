@@ -103,8 +103,9 @@ impl ReadOnly {
     }
 }
 
-} // verus!
-
+// [port, A2] gated (ReadIndex) methods: trusted bodies behind Verus-visible
+// signatures, so their callers (`bcast_heartbeat`, `step_leader`,
+// `handle_heartbeat_response`) verify around them.
 impl ReadOnly {
 
     /// Adds a read only request into readonly struct.
@@ -113,6 +114,7 @@ impl ReadOnly {
     /// the read only request.
     ///
     /// `m` is the original read only request message from the local or remote node.
+    #[verifier::external_body] // gated (ReadIndex)
     pub fn add_request(&mut self, index: u64, req: Message, self_id: u64) {
         let ctx = {
             let key: &[u8] = req.entries[0].data.as_ref();
@@ -131,6 +133,7 @@ impl ReadOnly {
     /// Notifies the ReadOnly struct that the raft state machine received
     /// an acknowledgment of the heartbeat that attached with the read only request
     /// context.
+    #[verifier::external_body] // gated (ReadIndex)
     pub fn recv_ack(&mut self, id: u64, ctx: &[u8]) -> Option<&HashSet<u64>> {
         self.pending_read_index.get_mut(ctx).map(|rs| {
             rs.acks.insert(id);
@@ -141,6 +144,7 @@ impl ReadOnly {
     /// Advances the read only request queue kept by the ReadOnly struct.
     /// It dequeues the requests until it finds the read only request that has
     /// the same context as the given `ctx`.
+    #[verifier::external_body] // gated (ReadIndex)
     pub fn advance(&mut self, ctx: &[u8], logger: &Logger) -> Vec<ReadIndexStatus> {
         let mut rss = vec![];
         if let Some(i) = self.read_index_queue.iter().position(|x| {
@@ -159,12 +163,16 @@ impl ReadOnly {
     }
 
     /// Returns the context of the last pending read only request in ReadOnly struct.
+    #[verifier::external_body] // gated (ReadIndex)
     pub fn last_pending_request_ctx(&self) -> Option<Vec<u8>> {
         self.read_index_queue.back().cloned()
     }
 
     #[inline]
+    #[verifier::external_body] // gated (ReadIndex)
     pub fn pending_read_count(&self) -> usize {
         self.read_index_queue.len()
     }
 }
+
+} // verus!
