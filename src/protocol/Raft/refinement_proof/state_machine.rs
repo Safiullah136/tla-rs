@@ -142,9 +142,6 @@ verus! {
             // (A) Spontaneous actions -- no message received from network
             ||| (received_from is None && target is None && LTimeout(s, s_, c, sent_packets))
             ||| (received_from is None && target is None && (exists |value: int| LClientRequest(s, s_, c, value, sent_packets)))
-            ||| (received_from is None && (exists |follower: int, et: int, ev: int, pli: int, plt: int, lc: int, fu: u64|
-                    LSendAppendEntriesAdvance(s, s_, c, follower, et, ev, pli, plt, lc, fu, sent_packets)
-                    && target == Some(follower)))
             ||| (received_from is None && (exists |follower: int, et: int, ev: int, pli: int, plt: int, he: bool, lc: int|
                     LSendAppendEntries(s, s_, c, follower, et, ev, pli, plt, he, lc, sent_packets)
                     && target == Some(follower)))
@@ -173,8 +170,6 @@ verus! {
         {
             ||| (received_from is None && LTimeout(s, s_, c, sent_packets))
             ||| (received_from is None && (exists |value: int| LClientRequest(s, s_, c, value, sent_packets)))
-            ||| (received_from is None && (exists |follower: int, et: int, ev: int, pli: int, plt: int, lc: int, fu: u64|
-                    LSendAppendEntriesAdvance(s, s_, c, follower, et, ev, pli, plt, lc, fu, sent_packets)))
             ||| (received_from is None && (exists |follower: int, et: int, ev: int, pli: int, plt: int, he: bool, lc: int|
                     LSendAppendEntries(s, s_, c, follower, et, ev, pli, plt, he, lc, sent_packets)))
             ||| (received_from is None && (exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
@@ -371,7 +366,7 @@ verus! {
     /// Distributed system step: one server takes a step, with network routing.
     ///
     /// The server takes ONE atomic action (an LNextAtomic branch), either:
-    /// (A) spontaneous (LTimeout, LClientRequest, LSendAppendEntries[Advance],
+    /// (A) spontaneous (LTimeout, LClientRequest, LSendAppendEntries,
     ///     LAdvanceCommitIndex, LBecomeLeader, LLoseElection), or
     /// (B) triggered by a message received from the network (RaftMessageAction),
     ///     where the received packet must exist in ds.network with dst == server_id.

@@ -103,7 +103,7 @@ KV 格式化函数（29 行）真正删除。
 | `skip_bcast_commit` | false | |
 | `priority` | 0 | |
 | `disable_proposal_forwarding` | true | |
-| `max_inflight_msgs` | 保留默认 | 流控是 bookkeeping，spec 允许（LSendAppendEntriesAdvance） |
+| `max_inflight_msgs` | 保留默认 | 流控是 bookkeeping；next_index 是 ghost 影子，spec 不约束发送时的推进 |
 
 （本表由 `spec-raft-tla-alignment.md` §4.4 迁入，该处保留指针。）
 

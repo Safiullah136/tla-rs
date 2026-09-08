@@ -95,7 +95,8 @@ log 能否逐段闭合到 spec"——效果无动作可记或效果值不等即�
 - [x] **正式重跑闭合性预审**（2026-09-08，`raftrs-closability-preaudit.md` §3–§5）：
       核心路径逐效果清点完成，18 个动作 17 个有落点；新挖出 B1（raft-rs 已知 leader
       时拒票无 spec 理由 → `LRejectVote` guard 放宽为 true）、三条 `step_pre` 边界条件
-      （B4/B6/B10）、`LSendAppendEntriesAdvance` 可退役（B5）。
+      （B4/B6/B10）；`LSendAppendEntriesAdvance` 在 next_index 影子方案下无人闭合，
+      同日退役（`LNextAtomic` 17 分支）。
 
 验收：全 crate 绿 + 预审清单显示每个效果均有归属动作或视图汇率。
 

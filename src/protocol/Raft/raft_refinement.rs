@@ -25,7 +25,7 @@ use vstd::prelude::*;
 
 verus! {
 
-/// The atomic LNext: the 18 refinement-target actions of raft.rs, one
+/// The atomic LNext: the 17 refinement-target actions of raft.rs, one
 /// disjunct each. Guards that the effect predicates do not carry (the
 /// transpiled ones must stay as the generated code ensures them) are
 /// attached here, at the disjunct level; refinement_proof::state_machine::
@@ -55,9 +55,6 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
     ||| exists |f: int, et: int, ev: int, pli: int, plt: int, he: bool, lc: int,
                sent_packets: Seq<LRaftMessage>|
             LSendAppendEntries(s, s_, c, f, et, ev, pli, plt, he, lc, sent_packets)
-    ||| exists |f: int, et: int, ev: int, pli: int, plt: int, lc: int, fu: u64,
-               sent_packets: Seq<LRaftMessage>|
-            LSendAppendEntriesAdvance(s, s_, c, f, et, ev, pli, plt, lc, fu, sent_packets)
     // The follower side: accept (duplicates kept, conflicting tail truncated
     // at or beyond the commit index), heartbeat, stale-prefix shortcut, reject.
     ||| exists |at: int, al: int, api: int, apt: int, aet: int, av: int, ahe: bool, alc: int,

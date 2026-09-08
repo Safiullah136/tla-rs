@@ -18,8 +18,8 @@ verus! {
     pub enum StepKind {
         Timeout,
         ClientRequest { value: int },
-        /// Either leader send (general / advance): the state is unchanged
-        /// except possibly next_index, and one AppendEntries is sent.
+        /// The leader send: the state is unchanged (next_index is kept free
+        /// in the summary), and one AppendEntries is sent.
         SendAppend { follower: int, entry_term: int, value: int, prev: int, prev_term: int, has_entry: bool, leader_commit: int },
         AdvanceCommit { nci: int },
         BecomeLeader,
@@ -293,16 +293,6 @@ verus! {
             } else if exists |value: int| LClientRequest(s, s_, c, value, sent) {
                 let value = choose |value: int| LClientRequest(s, s_, c, value, sent);
                 let k = StepKind::ClientRequest { value };
-                assert(kind_holds(k, ds, server_id, s, s_, c, sent));
-                k
-            } else if exists |follower: int, et: int, ev: int, pli: int, plt: int, lc: int, fu: u64|
-                    LSendAppendEntriesAdvance(s, s_, c, follower, et, ev, pli, plt, lc, fu, sent)
-                    && target == Some(follower) {
-                let (follower, et, ev, pli, plt, lc, fu) = choose |follower: int, et: int, ev: int, pli: int, plt: int, lc: int, fu: u64|
-                    LSendAppendEntriesAdvance(s, s_, c, follower, et, ev, pli, plt, lc, fu, sent)
-                    && target == Some(follower);
-                assert(s_ == (LState { next_index: s_.next_index, ..s }));
-                let k = StepKind::SendAppend { follower, entry_term: et, value: ev, prev: pli, prev_term: plt, has_entry: true, leader_commit: lc };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             } else if exists |follower: int, et: int, ev: int, pli: int, plt: int, he: bool, lc: int|

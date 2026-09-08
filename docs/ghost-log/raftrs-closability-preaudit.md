@@ -1,8 +1,8 @@
 # raft-rs 闭合性预审（A3 施工图）
 
 > 2026-09-08。对象：`src/ports/raftrs/` 在首投配置门（`raftrs-port-audit.md` §3.3）
-> 下可达的核心路径；目标：`src/protocol/Raft/raft.rs` 的 18 个动作，
-> `raft_refinement.rs::LNextAtomic`。判据沿用 `spec-raft-tla-alignment.md` §4 的
+> 下可达的核心路径；目标：`src/protocol/Raft/raft.rs` 的 17 个动作，
+> `raft_refinement.rs::LNextAtomic`（17 分支）。判据沿用 `spec-raft-tla-alignment.md` §4 的
 > 闭合性透镜：**每一次标记字段写入、每一次 `msgs` 入队，都要有一个归属动作**；
 > 没有归属的写入是硬阻塞，没有归属的发送是硬阻塞，只有未标记字段写入的段是 stutter
 > （回滚开组）。本清单是 A3 插桩的施工图：§3 的每一行就是一个 `Set`/`Close` 落点。
@@ -11,8 +11,8 @@
 
 - 核心路径 **全部可闭合**，条件是下面 §1 的三条视图约定、§2 的一条发射规则、
   §5 的一处 spec 放宽（B1）和三条网络边界有效性条件（B4/B9/B10）。
-- 18 个动作里 17 个有 raft-rs 落点；`LSendAppendEntriesAdvance` 在 next_index
-  影子方案下无人闭合（§5 B5），可以退役。
+- 17 个动作全部有 raft-rs 落点。原第 18 个 `LSendAppendEntriesAdvance` 在 next_index
+  影子方案下无人闭合（§5 B5），已于同日退役。
 - 没有发现"效果值不等"的账面阻塞；A0.5 那五条已经落地，第三轮硬化把 follower
   侧的三种接受都对上了。
 
@@ -210,7 +210,7 @@ Follower 时无标记写入，stutter。
   progress 由 `confchange::restore` 建立（`next = last+1`，未标记）→ `LInit`。非空 Storage
   （重启）不是 `LInit`：Restart 不建模（roadmap §6），证书只覆盖新起节点。
 
-## 4. 18 个动作的落点总表
+## 4. 17 个动作的落点总表
 
 | 动作 | raft-rs 落点 | 触发 |
 |---|---|---|
@@ -220,7 +220,6 @@ Follower 时无标记写入，stutter。
 | `LReceiveVoteGranted` / `LBecomeLeader` / `LLoseElection` | `poll` 的三种结果；`step_candidate` 收同任期 Append/Heartbeat 也是 `LLoseElection` | Recv(VoteResponse / AppendEntries) |
 | `LClientRequest` | `append_entry`：`become_leader` 的空条目、`MsgPropose` | Recv(VoteResponse) 组内 / Tick |
 | `LSendAppendEntries` | `maybe_send_append`、`send_heartbeat` | Tick / Recv 组内均可（H6） |
-| `LSendAppendEntriesAdvance` | **无**（V3 影子方案下不需要） | — |
 | `LHandleAppendResponse` / `LHandleAppendReject` | `handle_append_response` | Recv(AppendResponse) |
 | `LAdvanceCommitIndex` | `maybe_commit`（响应路径、`on_persist_entries`） | Recv / Tick |
 | `LFollowerAppendEntries` / `LFollowerStaleAppend` / `LRejectAppendEntries` | `handle_append_entries` 三条路径 | Recv(AppendEntries) |
@@ -235,7 +234,7 @@ Follower 时无标记写入，stutter。
 | B2 | 视图 | `LBecomeLeader` 保留 `votes_granted`，raft-rs `reset` 清空 | V1 角色冻结视图，不改 spec |
 | B3 | 视图 | `LStepDown` 保留 `match_index`，raft-rs `reset` 清零 | V2 leader 冻结视图，不改 spec |
 | **B4** | 边界条件 | `LHandleAppendResponse` 要求 `new_match <= log.len()`，raft-rs 不检查（错值会在之后 `commit_to` fatal） | 加进 `step_pre(m)`：`MsgAppendResponse ∧ !reject ⟹ m.index <= raft_log.last_index()`，宿主在网络边界丢弃违例消息（与现有 `m.index < u64::MAX` 同类） |
-| B5 | 退役候选 | `LSendAppendEntriesAdvance` 在 V3 下无人闭合；标本也不用 | 可退役（19 → 17 分支），或保留待批量扩展期再议 |
+| B5 | 已退役 | `LSendAppendEntriesAdvance` 在 V3 下无人闭合；标本也不用 | 同日删除（18 → 17 分支） |
 | B6 | 边界条件 | spec 单条载荷；raft-rs 收到多条 entries 的 `MsgAppend` 无对应动作 | `step_pre`：`MsgAppend ⟹ m.entries.len() <= 1`（门内 leader 只发单条，宿主边界拒收多条） |
 | B7 | 受信 abort | `handle_heartbeat` 的 `commit_to(m.commit > last)`、`handle_append_entries` 的 `hint_term.is_none()`、`maybe_append` 的 `conflict <= committed` 三处 fatal | 不是闭合义务；A3 只闭合非 fatal 路径 |
 | B8 | 不变量 | `LHandleAppendReject` 要 `new_next ∈ [1, len+1]` | V3 影子取 `clamp(next_idx, 1, len+1)`，不需要 `matched <= last` 的 port 不变量 |

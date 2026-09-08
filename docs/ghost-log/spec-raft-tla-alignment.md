@@ -4,8 +4,8 @@
 > 2026-09-08 的拆分/清理后重写 §2–§3、§6（§1、§4 保留为历史记录，其中的动作名
 > 是当时的名字：`LFollowerAppendEntriesAny` 等 `Any`/`To` 后缀已去掉，严格版
 > 现带 `Strict` 后缀住在 raft_composite.rs）。
-> 对象：`src/protocol/Raft/raft.rs`（18 个动作谓词）+ `raft_refinement.rs::LNextAtomic`
-> （18 分支精化目标）。锚点：Ongaro 的 raft.tla（corpus 钉住的 `original.tla`）与
+> 对象：`src/protocol/Raft/raft.rs`（17 个动作谓词）+ `raft_refinement.rs::LNextAtomic`
+> （17 分支精化目标）。锚点：Ongaro 的 raft.tla（corpus 钉住的 `original.tla`）与
 > Raft 论文 §5；A0.5 起的锚点是 raft-rs 的实际行为（闭合性透镜）。
 
 ## 1. Phase 0 硬化（本次补齐的三个洞）
@@ -38,7 +38,7 @@ refinement_proof 零触碰。将来 transpiler 管线重生成时可将 guard �
 | HandleRequestVoteResponse | `LReceiveVoteGranted` | raft.tla 还记 `votesResponded`，我们不记 |
 | BecomeLeader | `LBecomeLeader` | raft.tla 初始化 nextIndex = Len+1、matchIndex = 0；我们置空 map（next_index 在 A3 是未标记的影子字段） |
 | ClientRequest | `LClientRequest` | 一致；raft-rs 当选时追加的空条目也经此闭合（value_view 读空载荷） |
-| AppendEntries（发送） | `LSendAppendEntries` / `LSendAppendEntriesAdvance` | raft.tla 也是每条消息至多一个 entry；commit 上界 raft.tla 是 min(commit, lastEntry)，我们是 leader commit 加心跳的 acked 界（`heartbeat_commit_ok`），follower 侧再按载荷终点封顶，效果相同 |
+| AppendEntries（发送） | `LSendAppendEntries` | raft.tla 也是每条消息至多一个 entry；commit 上界 raft.tla 是 min(commit, lastEntry)，我们是 leader commit 加心跳的 acked 界（`heartbeat_commit_ok`），follower 侧再按载荷终点封顶，效果相同 |
 | HandleAppendEntriesRequest | `LRejectAppendEntries` / `LFollowerAppendEntries` / `LFollowerHeartbeat` | raft.tla 冲突时每步截一条，我们一步截到 prev 再追加（`ae_log_after`，raft-rs 做法，截断只在 commit 之上：`truncate_ok`）；raft.tla 候选者收同任期 AE 先单独一步退 follower，我们折进动作 |
 | HandleAppendEntriesResponse | `LHandleAppendResponse` / `LHandleAppendReject` | 成功路径一致（且只在 leader 当前任期计数，H8）；失败 raft.tla 是 max(next−1, 1)，我们允许 [1, len+1] 内任意目标（raft-rs 的 hint），是超集 |
 | AdvanceCommitIndex | `LAdvanceCommitIndex` | 一致，含 quorum 复制 guard 与只提交本任期条目 |
@@ -48,8 +48,9 @@ refinement_proof 零触碰。将来 transpiler 管线重生成时可将 guard �
 
 我们多出、raft.tla 没有的动作（都是 raft-rs 行为，安全证明已覆盖）：`LCommitByVote`
 （maybe_commit_by_vote）、`LFollowerStaleAppend`（`m.index < committed` 捷径）、
-`LLoseElection`（多数拒票后同任期退位）、`LSendAppendEntriesAdvance`（replicate 态
-乐观推进 next）、`LHandleAppendReject` 的 hint 回退。
+`LLoseElection`（多数拒票后同任期退位）、`LHandleAppendReject` 的 hint 回退。
+（`LSendAppendEntriesAdvance`，replicate 态乐观推进 next，2026-09-08 退役：next_index
+在 A3 是 ghost 影子，发送不动它。）
 
 ## 3. 有意的建模选择（与 raft.tla 的受控偏差，各有理由）
 

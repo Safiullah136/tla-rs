@@ -97,18 +97,6 @@ pub enum ActionLabel {
     },
     /// A0.5: a candidate abdicates at the same term.
     LoseElection,
-    /// A0.5: send with raft-rs's optimistic next_index advance (round 3:
-    /// the entry carries its own term, the commit any position up to the
-    /// leader's).
-    SendAppendEntriesAdvance {
-        follower: int,
-        entry_term: int,
-        entry_value: int,
-        prev_log_index: int,
-        prev_log_term: int,
-        leader_commit: int,
-        follower_u64: u64,
-    },
     /// Round 3 (H7): the leader send -- entry of any term, carried commit up
     /// to the leader's, no bookkeeping change (probe state, heartbeats).
     SendAppendEntries {
@@ -326,13 +314,6 @@ pub open spec fn action_holds(
             sent,
         ),
         ActionLabel::LoseElection => LLoseElection(s, s_, c, sent),
-        ActionLabel::SendAppendEntriesAdvance {
-            follower, entry_term, entry_value, prev_log_index, prev_log_term, leader_commit,
-            follower_u64,
-        } => LSendAppendEntriesAdvance(
-            s, s_, c, follower, entry_term, entry_value, prev_log_index, prev_log_term,
-            leader_commit, follower_u64, sent,
-        ),
         ActionLabel::HandleAppendReject {
             resp_term, resp_success, resp_match_index, resp_follower, follower, new_next_index,
         } => LHandleAppendReject(
@@ -469,7 +450,6 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             ActionLabel::ClientRequest { .. } => true,
             ActionLabel::SendAppendEntries { .. } => true,
             ActionLabel::AdvanceCommitIndex { .. } => true,
-            ActionLabel::SendAppendEntriesAdvance { .. } => true,
             // Message-triggered actions: parameters bound to the payload.
             ActionLabel::StepDown { new_term } => match t {
                 Entry::Recv(m) => msg_term(m) == new_term,
@@ -632,7 +612,7 @@ pub proof fn lemma_init_state_satisfies_linit(c: LConstants)
 
 /// Every labelled action is one LNextAtomic step: the label is a sound
 /// witness for the disjunction. This is the bridge to the oracle
-/// (raft_refinement.rs) and to the 18-branch atomic spec.
+/// (raft_refinement.rs) and to the 17-branch atomic spec.
 pub proof fn lemma_action_refines_atomic(
     label: ActionLabel, s: LState, s_: LState, c: LConstants, sent: Seq<LRaftMessage>,
 )
@@ -694,15 +674,6 @@ pub proof fn lemma_action_refines_atomic(
         },
         ActionLabel::LoseElection => {
             assert(LLoseElection(s, s_, c, sent));
-        },
-        ActionLabel::SendAppendEntriesAdvance {
-            follower, entry_term, entry_value, prev_log_index, prev_log_term, leader_commit,
-            follower_u64,
-        } => {
-            assert(LSendAppendEntriesAdvance(
-                s, s_, c, follower, entry_term, entry_value, prev_log_index, prev_log_term,
-                leader_commit, follower_u64, sent,
-            ));
         },
         ActionLabel::SendAppendEntries {
             follower, entry_term, entry_value, prev_log_index, prev_log_term, has_entry,

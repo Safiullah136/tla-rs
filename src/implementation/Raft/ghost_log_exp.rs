@@ -44,10 +44,11 @@
 //! Stage-2 A0.5 closability hardening (2026-09-07): four more branches
 //! (16 total) for behaviours raft-rs exhibits that the spec could not
 //! account -- LRejectVote (refusals are sent, not dropped), LLoseElection
-//! (abdication at the same term on a majority of refusals), and two
-//! leader-side relaxations (LSendAppendEntriesAdvance, LHandleAppendReject
-//! with a free backtrack target) for raft-rs's optimistic next_index advance
-//! and hint-directed backtrack. This specimen closes the first two
+//! (abdication at the same term on a majority of refusals), and a
+//! leader-side relaxation (LHandleAppendReject with a free backtrack target)
+//! for raft-rs's hint-directed backtrack. (An optimistic-advance send
+//! variant existed until 2026-09-08; next_index is a ghost shadow now, so
+//! the plain send covers raft-rs's replicate state too.) This specimen closes the first two
 //! (handle_request_vote refusal paths; handle_vote_response's rejection
 //! tally -- an UNMARKED field, since the abdication policy is not spec
 //! content). Since the 2026-09-08 split the specimen closes the same

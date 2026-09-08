@@ -3,7 +3,7 @@
 //! Every action here is one that the gated raft-rs core (election +
 //! replication + commit, see docs/ghost-log/raftrs-port-audit.md section 3) closes a
 //! ghost-log segment to; `LNextAtomic` in raft_refinement.rs is their
-//! disjunction (18 branches). Actions carrying an `// @automan` directive are additionally
+//! disjunction (17 branches). Actions carrying an `// @automan` directive are additionally
 //! transpiled for the stage-1 host (src/generated/Raft/raft_gen.rs); the ones
 //! marked "Refinement-target only" are not.
 //!
@@ -306,43 +306,6 @@ verus! {
             leader_commit: leader_commit,
         }]
     }
-
-    /// Leader sends AppendEntries with OPTIMISTIC next_index advance (A0.5
-    /// hardening; generalized in round 3 like LSendAppendEntries):
-    /// raft-rs in replicate state moves next_idx forward at send time rather
-    /// than waiting for the response. Entry required; the bookkeeping advance
-    /// is to prev_log_index + 2 (one entry sent).
-    // Refinement-target only (not transpiled): this action exists for the
-    // ghost-log refinement and the atomic safety proof; no host code is
-    // generated from it, so it carries no @automan directive.
-    pub open spec fn LSendAppendEntriesAdvance(
-        s: LState, s_: LState, c: LConstants,
-        follower: int, entry_term: int, entry_value: int,
-        prev_log_index: int, prev_log_term: int, leader_commit: int,
-        follower_u64: u64, sent_packets: Seq<LRaftMessage>,
-    ) -> bool {
-        &&& s.role is Leader
-        &&& c.servers.contains(follower)
-        &&& follower_u64 as int == follower
-        &&& ae_payload_ok(s, entry_term, entry_value, prev_log_index, prev_log_term, true)
-        &&& 0 <= leader_commit <= s.commit_index
-        &&& prev_log_index + 2 <= u64::MAX as int
-        &&& s_ == (LState {
-            next_index: s.next_index.insert(follower_u64, (prev_log_index + 2) as u64),
-            ..s
-        })
-        &&& sent_packets == seq![LRaftMessage::AppendEntries {
-            term: s.current_term,
-            leader: c.my_id,
-            prev_index: prev_log_index,
-            prev_term: prev_log_term,
-            entry_term: entry_term,
-            value: entry_value,
-            has_entry: true,
-            leader_commit: leader_commit,
-        }]
-    }
-
     /// Handle a successful AppendEntries response from a follower
     /// Updates match_index and next_index for the responding server
     // @automan predicate(s: in, s_: out, c: in, resp_term: in, resp_success: in, resp_match_index: in, resp_follower: in, follower: in, new_match_index: in, sent_packets: out)
