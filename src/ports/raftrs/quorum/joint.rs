@@ -25,6 +25,33 @@ pub struct Configuration {
 }
 
 impl Configuration {
+    /// [port, A3] The two halves as seen by specifications (the fields are
+    /// crate-private, which Verus reads as opaque outside this module).
+    pub closed spec fn incoming_view(&self) -> Set<u64> {
+        self.incoming.voters_view()
+    }
+
+    pub closed spec fn outgoing_view(&self) -> Set<u64> {
+        self.outgoing.voters_view()
+    }
+
+    /// [port, A3] Whether the outgoing half is empty, i.e. the configuration
+    /// is not joint (what `RawNode::new_gated` checks).
+    pub fn outgoing_is_empty(&self) -> (b: bool)
+        ensures b == (self.outgoing_view() == Set::<u64>::empty()),
+    {
+        let b = (*self.outgoing).is_empty();
+        proof {
+            if b {
+                self.outgoing.voters_view().lemma_len0_is_empty();
+                assert(self.outgoing.voters_view() =~= Set::<u64>::empty());
+            } else {
+                assert(Set::<u64>::empty().len() == 0);
+            }
+        }
+        b
+    }
+
     /// Creates a new configuration using the given IDs.
     pub fn new(voters: HashSet<u64>) -> Configuration {
         Configuration {

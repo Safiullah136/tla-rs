@@ -253,6 +253,29 @@ Follower 时无标记写入，stutter。
    → `on_persist_entries`。
 4. 宿主组：`RawNode::ready`/`advance` 的 `fully_closed` 出口合同；`msgs` 的发射耦合消费端。
 
+### 6.1 进度
+
+- **第 1 步（耦合层）完成，2026-09-08**：port 自有文件 `src/ports/raftrs/coupling.rs`。
+  - `Raft` 新增 ghost 字段 `log` / `c` / `votes_g` / `match_g` / `next_g`（编译期擦除，零运行时状态）；
+    `Raft::new`（受信）的 ensures 记录它们的初值、字面量的固定字段（`msgs` 空、
+    `pending_request_snapshot`、配置拷贝项）和 `confchange::restore` 的
+    "每个配置 id 都有 progress"。
+  - 视图：`msg_view`（§2.1 的表）、`state_view`（§1 的 α：`has_voted = vote != 0`）、
+    `votes_view`（V1）/ `match_view`（V2，去掉自己和 0）；`coupled() = replay(log) == state_view`。
+  - 不变量 `inv = wf ∧ gate ∧ c_bound ∧ coupled ∧ role_inv ∧ wire_ok ∧ log_inv ∧ fully_closed ∧ log wf`。
+    `gate` 是配置门的状态化（uncompacted、无快照请求、无 transfer、无 joint/learner、
+    `progress.dom() == voters`、`votes.dom() ⊆ voters`）；`role_inv` 是 V1/V2 的角色冻结；
+    `wire_ok` 是 E1（`msgs` 里每条都是 log 里某个 `Send` 的拷贝）。
+  - ghost 操作 `open_recv` / `open_tick` / `ghost_set` / `ghost_send` / `close_seg`：
+    只加不改（样本 ghost_log_exp.rs 的原则）。
+  - 起点：`RawNode::new_gated` 在 exec 里检查配置形状（非 joint、无 learner、无 auto_leave），
+    绑定 `c`，证 `inv` 且 `log == []`（`lemma_init_coupled`：空 log 回放 == 初始视图，即 LInit）。
+  - `step_pre` 补三条：`!gated_msg_type_spec`（门内类型）、线上响应来自已配置 peer
+    （原 `RawNode::step` 的检查，收进验证区入口）、心跳响应无 read-index 上下文。
+    `valid_incoming` 同步判定。三个门外 API（`report_snapshot` / `transfer_leader` /
+    `read_index`）标 `requires outside_gate()`（= false）：无验证调用方，宿主合同保持不可达。
+  - `tick` / `tick_heartbeat` 加 `!check_quorum`（门内恒假，MsgCheckQuorum 自步不可达）。
+
 ## 7. 信任基最小化（2026-09-08 裁决：能挪进验证区的都挪）
 
 §5 的边界条件如果只写在 `step_pre` 里，就是宿主（tikv 的普通 Rust）替我们保证的信任

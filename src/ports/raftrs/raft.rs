@@ -63,6 +63,8 @@ pub const CAMPAIGN_TRANSFER: &[u8] = b"CampaignTransfer";
 /// The role of the node.
 
 use vstd::prelude::*;
+use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
+use crate::protocol::Raft::types::LConstants;
 
 verus! {
 
@@ -297,6 +299,19 @@ pub struct Raft<T: Storage> {
     pub msgs: Vec<Message>,
     /// Internal raftCore.
     pub r: RaftCore<T>,
+
+    // [port, A3] The ghost log and its coupling (coupling.rs). Ghost fields
+    // are erased at compile time; they add no runtime state.
+    /// The ghost log: what this node did, in the spec's vocabulary.
+    pub log: Ghost<Seq<GhostEntry>>,
+    /// The spec constants this node is bound to (`c_bound`).
+    pub c: Ghost<LConstants>,
+    /// V1: the spec's `votes_granted`, frozen outside Candidate.
+    pub votes_g: Ghost<Set<int>>,
+    /// V2: the spec's `match_index`, frozen outside Leader.
+    pub match_g: Ghost<Map<u64, u64>>,
+    /// V3: the spec's `next_index`, a pure ghost shadow.
+    pub next_g: Ghost<Map<u64, u64>>,
 }
 
 impl<T: Storage> Deref for Raft<T> {
@@ -333,6 +348,36 @@ impl<T: Storage> RaftCore<T> {
         &&& self.max_inflight <= usize::MAX / 2
         &&& self.min_election_timeout < self.max_election_timeout
     }
+}
+
+/// [port, A3] The message types the first-submission gate keeps off the
+/// wire (`RawNode::gated_msg_type` decides it in exec).
+pub open spec fn gated_msg_type_spec(t: MessageType) -> bool {
+    ||| t == MessageType::MsgSnapshot
+    ||| t == MessageType::MsgSnapStatus
+    ||| t == MessageType::MsgTransferLeader
+    ||| t == MessageType::MsgTimeoutNow
+    ||| t == MessageType::MsgReadIndex
+    ||| t == MessageType::MsgReadIndexResp
+    ||| t == MessageType::MsgRequestPreVote
+    ||| t == MessageType::MsgRequestPreVoteResponse
+    ||| t == MessageType::MsgCheckQuorum
+}
+
+/// [port, A3] raw_node.rs `is_response_msg`, as a spec.
+pub open spec fn is_response_msg_spec(t: MessageType) -> bool {
+    ||| t == MessageType::MsgAppendResponse
+    ||| t == MessageType::MsgRequestVoteResponse
+    ||| t == MessageType::MsgHeartbeatResponse
+    ||| t == MessageType::MsgUnreachable
+    ||| t == MessageType::MsgRequestPreVoteResponse
+}
+
+/// [port, A3] The responses that travel on the wire inside the gate.
+pub open spec fn wire_response_msg_spec(t: MessageType) -> bool {
+    ||| t == MessageType::MsgAppendResponse
+    ||| t == MessageType::MsgRequestVoteResponse
+    ||| t == MessageType::MsgHeartbeatResponse
 }
 
 /// [port, A2] Validity of an incoming append (`MsgAppend`): entries are
@@ -450,6 +495,14 @@ impl<T: Storage> Raft<T> {
     /// well-formed (`append_msg_wf`). Everything else is unconditional.
     pub open spec fn step_pre(&self, m: Message) -> bool {
         &&& m.term < u64::MAX
+        // [A3] the first-submission gate: types the host never delivers
+        &&& !gated_msg_type_spec(m.msg_type)
+        // [A3] a wire response is from a configured peer (RawNode::step's
+        // own check, made a condition of the verified region's entry)
+        &&& wire_response_msg_spec(m.msg_type) ==> self.prs.progress@.contains_key(m.from)
+        // [A3] a heartbeat response carries no read-index context (read
+        // states are outside the gate)
+        &&& m.msg_type == MessageType::MsgHeartbeatResponse ==> m.context@.len() == 0
         &&& m.msg_type == MessageType::MsgHup ==> self.headroom() && self.r.promotable && m.term < u64::MAX - 1
         &&& m.msg_type == MessageType::MsgTimeoutNow ==> self.r.promotable ==> self.headroom() && m.term < u64::MAX - 1
         &&& m.msg_type == MessageType::MsgAppendResponse ==> m.index < u64::MAX && m.reject_hint < u64::MAX
@@ -492,6 +545,24 @@ impl<T: Storage> Raft<T> {
             &&& n.r.raft_log.unstable.entries.len() == 0
             &&& n.r.raft_log.unstable.snapshot is None
             &&& n.r.raft_log.spec_last_index() == store.spec_last_index()
+            // [A3] the literal's fixed fields and the config it copies
+            &&& n.msgs@.len() == 0
+            &&& n.r.pending_request_snapshot == INVALID_INDEX
+            &&& n.r.lead_transferee is None
+            &&& n.r.pre_vote == c.pre_vote
+            &&& n.r.check_quorum == c.check_quorum
+            &&& n.r.max_msg_size == c.max_size_per_msg
+            &&& n.r.skip_bcast_commit == c.skip_bcast_commit
+            &&& n.r.batch_append == c.batch_append
+            &&& n.r.disable_proposal_forwarding == c.disable_proposal_forwarding
+            // [A3] `confchange::restore` gives every configured id a progress
+            &&& n.prs.progress@.dom() == n.prs.conf.voters.incoming_view()
+                + n.prs.conf.voters.outgoing_view() + n.prs.conf.learners@
+            // [A3] the ghost fields start empty (coupling.rs)
+            &&& n.log@ == Seq::<GhostEntry>::empty()
+            &&& n.votes_g@ == Set::<int>::empty()
+            &&& n.match_g@ == Map::<u64, u64>::empty()
+            &&& n.next_g@ == Map::<u64, u64>::empty()
             &&& (store.spec_hard_state() == (HardState { term: 0, vote: 0, commit: 0 }) && c.applied == 0 ==> {
                 &&& n.r.term == 0
                 &&& n.r.vote == INVALID_ID
@@ -510,6 +581,11 @@ impl<T: Storage> Raft<T> {
         let mut r = Raft {
             prs: ProgressTracker::with_capacity(voters.len(), learners.len(), c.max_inflight_msgs),
             msgs: Default::default(),
+            log: Ghost(Seq::empty()),
+            c: Ghost(LConstants { servers: Set::empty(), quorum_size: 0, my_id: 0 }),
+            votes_g: Ghost(Set::empty()),
+            match_g: Ghost(Map::empty()),
+            next_g: Ghost(Map::empty()),
             r: RaftCore {
                 id: c.id,
                 read_states: Default::default(),
@@ -1459,7 +1535,7 @@ impl<T: Storage> Raft<T> {
 
     /// Returns true to indicate that there will probably be some readiness need to be handled.
     pub fn tick(&mut self) -> bool
-        requires old(self).wf(), old(self).headroom(),
+        requires old(self).wf(), old(self).headroom(), !old(self).r.check_quorum,
         ensures self.wf(),
     {
         match self.state {
@@ -1491,8 +1567,10 @@ impl<T: Storage> Raft<T> {
 
     // tick_heartbeat is run by leaders to send a MsgBeat after self.heartbeat_timeout.
     // Returns true to indicate that there will probably be some readiness need to be handled.
+    // [A3] `check_quorum` is off inside the gate (`config_in_gate_spec`):
+    // the MsgCheckQuorum self-step, a gated type, is unreachable.
     fn tick_heartbeat(&mut self) -> bool
-        requires old(self).wf(),
+        requires old(self).wf(), !old(self).r.check_quorum,
         ensures self.wf(),
     {
         self.r.heartbeat_elapsed = self.r.heartbeat_elapsed.saturating_add(1); // [port, T3-LO] `+= 1` saturates
@@ -1534,6 +1612,7 @@ impl<T: Storage> Raft<T> {
             self.r.id == old(self).r.id,
             self.r.promotable == old(self).r.promotable,
             self.r.raft_log.spec_last_index() == old(self).r.raft_log.spec_last_index(),
+            self.prs.progress@.dom() == old(self).prs.progress@.dom(),
     {
         let pending_request_snapshot = self.pending_request_snapshot;
         self.reset(term);
@@ -1779,6 +1858,16 @@ impl<T: Storage> Raft<T> {
         if m.term == u64::MAX {
             return false;
         }
+        let t = m.get_msg_type();
+        if crate::ports::raftrs::raw_node::RawNode::<T>::gated_msg_type(t) {
+            return false;
+        }
+        if matches!(t, MessageType::MsgAppendResponse | MessageType::MsgRequestVoteResponse
+            | MessageType::MsgHeartbeatResponse)
+            && self.prs.get(m.from).is_none()
+        {
+            return false;
+        }
         let last = self.raft_log.last_index();
         match m.get_msg_type() {
             MessageType::MsgHup =>
@@ -1794,6 +1883,7 @@ impl<T: Storage> Raft<T> {
             MessageType::MsgAppend =>
                 append_msg_ok(m) && m.entries.len() <= 1 && (m.index == 0 || m.log_term > 0),
             MessageType::MsgReadIndex => m.entries.len() > 0,
+            MessageType::MsgHeartbeatResponse => m.context.len() == 0,
             _ => true,
         }
     }

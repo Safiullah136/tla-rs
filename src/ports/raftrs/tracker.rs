@@ -392,7 +392,9 @@ impl ProgressTracker {
 
     /// Prepares for a new round of vote counting via recordVote.
     pub fn reset_votes(&mut self)
-        ensures *self == (ProgressTracker { votes: self.votes, ..*old(self) }),
+        ensures
+            *self == (ProgressTracker { votes: self.votes, ..*old(self) }),
+            self.votes@ == Map::<u64, bool>::empty(),
     {
         self.votes.clear();
     }

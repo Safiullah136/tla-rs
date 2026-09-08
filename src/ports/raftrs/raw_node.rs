@@ -40,6 +40,9 @@ use crate::ports::raftrs::{storage::GetEntriesFor, GetEntriesContext, Raft, Soft
 use crate::ports::raftrs::shims::slog::info;
 
 use vstd::prelude::*;
+use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
+use crate::protocol::Raft::types::LConstants;
+use crate::ports::raftrs::coupling::ids_view;
 
 verus! {
 
@@ -83,7 +86,18 @@ pub fn is_local_msg(t: MessageType) -> bool {
     )
 }
 
-fn is_response_msg(t: MessageType) -> bool {
+/// [A3] The first-submission gate for API entry points: `report_snapshot`,
+/// `transfer_leader` and `read_index` step messages of gated types
+/// (`gated_msg_type_spec`, refused at the network boundary by
+/// `step_checked`). They have no verified caller; the host contract keeps
+/// them unreachable (audit section 3).
+pub open spec fn outside_gate() -> bool {
+    false
+}
+
+fn is_response_msg(t: MessageType) -> (r: bool)
+    ensures r == crate::ports::raftrs::raft::is_response_msg_spec(t),
+{
     matches!(
         t,
         MessageType::MsgAppendResponse
@@ -499,6 +513,9 @@ impl<T: Storage> RawNode<T> {
             &&& n.raft.prs.votes@ == Map::<u64, bool>::empty()
             &&& n.commit_since_index == 0
             &&& n.records@.len() == 0
+            // [A3] the base case of the ghost-log induction: LInit
+            &&& n.raft.inv()
+            &&& n.raft.log@ == Seq::<GhostEntry>::empty()
         },
     {
         if !Self::config_in_gate(config) {
@@ -513,7 +530,34 @@ impl<T: Storage> RawNode<T> {
         if rs.hard_state.term != 0 || rs.hard_state.vote != 0 || rs.hard_state.commit != 0 {
             return Err(Error::StoreNotEmpty);
         }
-        let r = match Raft::new(config, store, logger) { Ok(r) => r, Err(e) => { return Err(e); } };
+        let mut r = match Raft::new(config, store, logger) { Ok(r) => r, Err(e) => { return Err(e); } };
+        // [A3] the configuration shape the coupling relies on (`gate`): a
+        // simple (non-joint) voter set, no learners, no pending auto-leave
+        if !r.prs.conf.voters.outgoing_is_empty()
+            || !r.prs.conf.learners.is_empty()
+            || !r.prs.conf.learners_next.is_empty()
+            || r.prs.conf.auto_leave
+        {
+            return Err(Error::ConfigOutsideGate);
+        }
+        // [A3] bind the ghost constants to the configuration (`c_bound`)
+        let ghost voters = r.prs.conf.voters.incoming_view();
+        r.c = Ghost(LConstants {
+            servers: ids_view(voters),
+            quorum_size: (voters.len() / 2 + 1) as int,
+            my_id: r.r.id as int,
+        });
+        proof {
+            r.prs.conf.learners@.lemma_len0_is_empty();
+            r.prs.conf.learners_next@.lemma_len0_is_empty();
+            assert(r.prs.conf.learners@ =~= Set::<u64>::empty());
+            assert(r.prs.conf.learners_next@ =~= Set::<u64>::empty());
+            assert(r.prs.progress@.dom() =~= voters);
+            assert(r.prs.votes@.dom() =~= Set::<u64>::empty());
+            assert(r.gate());
+            r.lemma_init_coupled();
+            assert(r.inv());
+        }
         let mut rn = RawNode {
             raft: r,
             prev_hs: Default::default(),
@@ -528,7 +572,9 @@ impl<T: Storage> RawNode<T> {
     }
 
     /// [A3] The message types the first-submission gate keeps off the wire.
-    pub fn gated_msg_type(t: MessageType) -> bool {
+    pub fn gated_msg_type(t: MessageType) -> (r: bool)
+        ensures r == crate::ports::raftrs::raft::gated_msg_type_spec(t),
+    {
         matches!(
             t,
             MessageType::MsgSnapshot
@@ -603,7 +649,7 @@ impl<T: Storage> RawNode<T> {
     /// Returns true to indicate that there will probably be some readiness which
     /// needs to be handled.
     pub fn tick(&mut self) -> bool
-        requires old(self).wf(), old(self).raft.headroom(),
+        requires old(self).wf(), old(self).raft.headroom(), !old(self).raft.r.check_quorum,
         ensures self.wf(),
     {
         self.raft.tick()
@@ -1105,7 +1151,7 @@ impl<T: Storage> RawNode<T> {
 
     /// ReportSnapshot reports the status of the sent snapshot.
     pub fn report_snapshot(&mut self, id: u64, status: SnapshotStatus)
-        requires old(self).wf(),
+        requires old(self).wf(), outside_gate(),
         ensures self.wf(),
     {
         let rej = status == SnapshotStatus::Failure;
@@ -1129,7 +1175,7 @@ impl<T: Storage> RawNode<T> {
 
     /// TransferLeader tries to transfer leadership to the given transferee.
     pub fn transfer_leader(&mut self, transferee: u64)
-        requires old(self).wf(),
+        requires old(self).wf(), outside_gate(),
         ensures self.wf(),
     {
         let mut m = Message::default();
@@ -1143,7 +1189,7 @@ impl<T: Storage> RawNode<T> {
     /// index, any linearizable read requests issued before the read request can be
     /// processed safely. The read state will have the same rctx attached.
     pub fn read_index(&mut self, rctx: impl Into<Bytes>)
-        requires old(self).wf(),
+        requires old(self).wf(), outside_gate(),
         ensures self.wf(),
     {
         let mut m = Message::default();

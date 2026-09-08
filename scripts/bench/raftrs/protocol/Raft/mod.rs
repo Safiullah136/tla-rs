@@ -1,2 +1,12 @@
 #[path = "../../../../../src/protocol/Raft/types.rs"]
 pub mod types;
+// [A3] the port's ghost-log coupling (coupling.rs) names the spec and the
+// ghost log; all of it is erased at compile time.
+#[path = "../../../../../src/protocol/Raft/raft.rs"]
+pub mod raft;
+#[path = "../../../../../src/protocol/Raft/raft_composite.rs"]
+pub mod raft_composite;
+#[path = "../../../../../src/protocol/Raft/raft_refinement.rs"]
+pub mod raft_refinement;
+#[path = "../../../../../src/protocol/Raft/ghost_log.rs"]
+pub mod ghost_log;
