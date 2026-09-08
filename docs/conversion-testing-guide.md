@@ -163,7 +163,9 @@ cargo test --lib
 ```bash
 cd transpiler
 
-# Single file
+# Single file (note: the Raft spec is split since 2026-09 -- raft.rs holds the
+# atomic actions, raft_composite.rs the composite handlers and LNext -- so the
+# batch mode below is the one that sees the whole protocol)
 cargo run -- verus2-tla \
     --input ../src/protocol/Raft/raft.rs \
     --output /tmp/Raft.tla

@@ -4,6 +4,7 @@ use crate::common::framework::protocol_trait::*;
 use crate::common::native::io_s::*;
 use crate::generated::Raft::raft_gen;
 use crate::generated::Raft::types_gen::*;
+use crate::protocol::Raft::raft_composite::*;
 use crate::implementation::Raft::message::*;
 use std::collections::HashSet;
 
@@ -85,7 +86,7 @@ impl RaftHost {
             let val = if has { self.state.log[ni as usize].value } else { 0 };
             let pi = if ni > 0 { ni } else { 0 };
             let pt = if ni > 0 && ni - 1 < ll { self.state.log[(ni - 1) as usize].term } else { 0 };
-            let (ns, sent) = raft_gen::CSendAppendEntries(
+            let (ns, sent) = raft_gen::CSendAppendEntriesStrict(
                 &self.state, &config.constants, &fid, &val, &pi, &pt, has);
             self.state = ns;
             if !sent.is_empty() {

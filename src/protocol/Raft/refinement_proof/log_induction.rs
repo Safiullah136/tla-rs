@@ -10,6 +10,7 @@
 
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
 use crate::protocol::Raft::refinement_proof::message_invariants::*;
@@ -414,7 +415,7 @@ verus! {
     /// What an accept guarantees about the new state, stated on the values.
     pub open spec fn accept_post(
         ds: RaftDistributedState, s: LState, s_: LState, c: LConstants, m: LRaftMessage, sent: Seq<LRaftMessage>,
-        strict: bool,
+        heartbeat: bool,
     ) -> bool {
         let t = m->AppendEntries_term;
         let prev = m->AppendEntries_prev_index;
@@ -439,8 +440,8 @@ verus! {
                 && prev >= s.commit_index)
         &&& s.commit_index <= s_.commit_index <= s_.log.len()
         &&& (s_.commit_index != s.commit_index ==> s_.commit_index <= m->AppendEntries_leader_commit)
-        &&& (s_.commit_index != s.commit_index && !(strict && !m->AppendEntries_has_entry) ==> s_.commit_index <= last_new)
-        &&& (strict && !m->AppendEntries_has_entry ==> prev == 0 && s_.log == s.log
+        &&& (s_.commit_index != s.commit_index && !heartbeat ==> s_.commit_index <= last_new)
+        &&& (heartbeat ==> prev == 0 && s_.log == s.log
                 && (s_.commit_index == s.commit_index
                     || s_.commit_index == (if m->AppendEntries_leader_commit <= s.log.len() { m->AppendEntries_leader_commit } else { s.log.len() as int })))
         &&& s_.match_index == s.match_index && s_.next_index == s.next_index
@@ -449,8 +450,8 @@ verus! {
         &&& sent == seq![LRaftMessage::AppendResponse { term: t, success: true, match_index: last_new, follower: c.my_id }]
     }
 
-    /// The strict accept.
-    pub proof fn lemma_accept_strict(
+    /// The heartbeat accept: log untouched, commit moved to heartbeat_commit_after.
+    pub proof fn lemma_accept_heartbeat(
         ds: RaftDistributedState, s: LState, s_: LState, c: LConstants, pkt: LRaftPacket, sent: Seq<LRaftMessage>,
     )
         requires
@@ -462,13 +463,9 @@ verus! {
             pkt.msg is AppendEntries,
             ({
                 let m = pkt.msg;
-                &&& LFollowerAppendEntries(s, s_, c, m->AppendEntries_term, m->AppendEntries_leader,
-                        m->AppendEntries_prev_index, m->AppendEntries_prev_term, m->AppendEntries_value,
-                        m->AppendEntries_has_entry, m->AppendEntries_leader_commit, sent)
-                &&& prev_log_ok(s, m->AppendEntries_prev_index, m->AppendEntries_prev_term)
-                &&& append_pos_ok(s, m->AppendEntries_prev_index, m->AppendEntries_has_entry)
-                &&& (m->AppendEntries_has_entry ==> m->AppendEntries_entry_term == m->AppendEntries_term)
-                &&& (!m->AppendEntries_has_entry ==> m->AppendEntries_prev_index == 0)
+                &&& !m->AppendEntries_has_entry
+                &&& m->AppendEntries_prev_index == 0
+                &&& LFollowerHeartbeat(s, s_, c, m->AppendEntries_term, m->AppendEntries_leader_commit, sent)
             }),
         ensures
             accept_post(ds, s, s_, c, pkt.msg, sent, true),
@@ -477,25 +474,8 @@ verus! {
         let m = pkt.msg;
         let t = m->AppendEntries_term;
         let tl = ds.term_log[t];
-        let prev = m->AppendEntries_prev_index;
-        let has_e = m->AppendEntries_has_entry;
-        let val = m->AppendEntries_value;
-        let last_new = prev + ae_entry_count(has_e);
-        lemma_prev_agrees(ds, s.log, t, prev, m->AppendEntries_prev_term);
-        if has_e {
-            let e = LLogEntry { term: t, value: val };
-            assert(s_.log == s.log.push(e));
-            assert(tl[prev] == e);
-            assert(prefix_eq(s_.log, tl, prev + 1));
-            lemma_lfl_extend(ds, s_.log, t, prev, e);
-            assert(s_.log.len() == s.log.len() + 1);
-            assert forall |k: int| #![trigger s_.log[k]] #![trigger s.log[k]] 0 <= k < s.log.len() && k < s_.log.len() && k != prev
-                implies s_.log[k] == s.log[k] by {}
-        } else {
-            assert(s_.log == s.log);
-            assert(prev == 0);
-            assert(prefix_eq(s_.log, tl, 0));
-        }
+        assert(s_.log == s.log);
+        assert(prefix_eq(s_.log, tl, 0));
         if t > s.current_term {
             assert(step_down_if_needed(s, t).has_voted == false);
             assert(step_down_if_needed(s, t).voted_for == 0);
@@ -518,7 +498,7 @@ verus! {
             pkt.msg is AppendEntries,
             ({
                 let m = pkt.msg;
-                LFollowerAppendEntriesAny(s, s_, c, m->AppendEntries_term, m->AppendEntries_leader,
+                LFollowerAppendEntries(s, s_, c, m->AppendEntries_term, m->AppendEntries_leader,
                     m->AppendEntries_prev_index, m->AppendEntries_prev_term, m->AppendEntries_entry_term,
                     m->AppendEntries_value, m->AppendEntries_has_entry, m->AppendEntries_leader_commit, sent)
             }),
@@ -535,7 +515,7 @@ verus! {
         let val = m->AppendEntries_value;
         assert(prev_log_ok(s, prev, m->AppendEntries_prev_term));
         lemma_prev_agrees(ds, s.log, t, prev, m->AppendEntries_prev_term);
-        assert(s_.log == ae_new_log(s, prev, et, val, has_e));
+        assert(s_.log == ae_log_after(s, prev, et, val, has_e));
         let e = LLogEntry { term: et, value: val };
         if !has_e {
             assert(s_.log == s.log);
@@ -581,20 +561,21 @@ verus! {
         let c = st_c(ds, st);
         &&& s_.current_term >= s.current_term
         &&& ({
-            ||| (s_.log == s.log && !(st.kind is ClientRequest) && !(st.kind is FollowerAppendStrict) && !(st.kind is FollowerAppendAny))
+            ||| (s_.log == s.log && !(st.kind is ClientRequest) && !(st.kind is FollowerHeartbeat) && !(st.kind is FollowerAppend))
             ||| (st.kind is ClientRequest && s.role is Leader && s_.role is Leader && s_.current_term == s.current_term
                  && s_.log == s.log.push(LLogEntry { term: s.current_term, value: st.kind->ClientRequest_value })
                  && s_.commit_index == s.commit_index
                  && ds_.term_log.dom().contains(s.current_term) && ds_.term_log[s.current_term] == s_.log)
-            ||| ((st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny)
+            ||| ((st.kind is FollowerHeartbeat || st.kind is FollowerAppend)
                  && kind_pkt(st.kind) is Some
                  && ds.network.contains(kind_pkt(st.kind).unwrap())
                  && kind_pkt(st.kind).unwrap().dst == st.server_id
                  && kind_pkt(st.kind).unwrap().msg is AppendEntries
-                 && accept_post(ds, s, s_, c, kind_pkt(st.kind).unwrap().msg, st.sent, st.kind is FollowerAppendStrict))
+                 && accept_post(ds, s, s_, c, kind_pkt(st.kind).unwrap().msg, st.sent, st.kind is FollowerHeartbeat))
         })
     }
 
+    #[verifier::rlimit(40)]
     pub proof fn lemma_log_change(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_ok(ds, ds_, st),
@@ -619,11 +600,11 @@ verus! {
                 lemma_leader_frame(ds, ds_, st);
                 assert(ds_.term_log == ds.term_log.insert(s_.current_term, s_.log));
             },
-            StepKind::FollowerAppendStrict { .. } => {
+            StepKind::FollowerHeartbeat { .. } => {
                 let pkt = kind_pkt(st.kind).unwrap();
-                lemma_accept_strict(ds, s, s_, c, pkt, st.sent);
+                lemma_accept_heartbeat(ds, s, s_, c, pkt, st.sent);
             },
-            StepKind::FollowerAppendAny { .. } => {
+            StepKind::FollowerAppend { .. } => {
                 let pkt = kind_pkt(st.kind).unwrap();
                 lemma_accept_any(ds, s, s_, c, pkt, st.sent);
             },

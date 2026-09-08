@@ -142,6 +142,26 @@ log 能否逐段闭合到 spec"——效果无动作可记或效果值不等即�
 - [x] Storage trait 的规约级内容模型（MemStorage 先行；2026-09-07）；
 - [x] **spec 硬化第三轮**（alignment §4.6 H1–H6 + H7/H8；2026-09-08）：消息类型与 raft-rs
       双射，LNextAtomic 20 分支；安全证明按历史变量重建，无 assume（`spec-hardening-r3.md`）；
+- [x] **spec 文件拆分**（2026-09-08）：`raft.rs` 只留精化目标（`LInit` + raft-rs 在 gate
+      配置下会闭合到的 17 个动作 + helper），阶段 1 的复合层（`LHandle*Msg`、三个严格
+      单任期变体、`LReceiveVoteAndBecomeLeader`、`LTryAdvanceCommitIndex`、`LHandleMessage`、
+      `LNext`）搬到 `raft_composite.rs`。转译器新增 `--extra-input`（源码拼接），
+      model-check/ingestion 自动读 `<module>_composite.rs` 兄弟文件；`raft_gen.rs` 重生成
+      （函数集合不变，仅顺序与 import）。
+- [x] **spec 清理**（2026-09-08，同日第二轮）：`LNextAtomic` 收到 18 分支——三个严格分支
+      摘掉，严格 follower-append 的无条目/prev 0 一半立成 `LFollowerHeartbeat`
+      （commit = `ae_commit_after(s, lc, log.len())`）；通用动作去掉 `Any`/`To` 后缀
+      （`LSendAppendEntries`、`LFollowerAppendEntries`、`LHandleAppendReject`），
+      复合层的严格版加 `Strict` 后缀；oracle（raft_refinement.rs）改证严格步 ⇒ 通用步，
+      `oracle_domain` 新增两条域限制（entry_term == term；减一回退落在 [1, len+1]），
+      主定理加前提 `0 <= commit_index <= log.len()`。证明侧：`StepKind::FollowerHeartbeat`
+      替代 `FollowerAppendStrict`，严格 `HandleAppendReject` kind 删除，`accept_post` 的
+      `strict` 旗改 `heartbeat`；两处 rlimit 提到 40。ghost_log 标签表同步；阶段 1 标本
+      改闭合通用动作（回退钳到 [1, len+1]、条目按自身任期入日志、心跳单独闭合）。
+      frame：8 个转译动作改为整结构字面量（转译器新增脱糖：`s_ == LState{全字段}` 读成
+      逐字段赋值，生成码仅字段顺序变化），`LHandleAppendResponse` 因 map 的 `=~=` 保留
+      逐字段。**未做**：消息参数（`resp_*`）不是死参数——它们是 LNextAtomic 守卫和
+      label_compatible 的绑定面，保留；int/u64 口径（第 4 项）另立。
 - [ ] coupled/c_bound/卫生条款誊写（Progress/ProgressTracker ↔ match/next_index）；
 - [ ] 写入三件套铺满标记路径（标本模板照抄）；发射耦合挂 `r.msgs` 入队处；
 - [ ] 组合点合同（步进/Ready 循环）：预期连续段纪律为主（两刀减压后）；deferred

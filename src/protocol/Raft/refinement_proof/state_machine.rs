@@ -1,5 +1,6 @@
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::invariants::CommitIndexBounded;
 use vstd::prelude::*;
@@ -78,12 +79,11 @@ verus! {
     /// parameters bound to the message payload. This is the distributed-model
     /// twin of ghost_log::label_compatible: a GrantVote can only be claimed
     /// for the RequestVote that actually arrived, with exactly its fields.
-    /// The guards attached at the LNextAtomic disjunct level (log_up_to_date,
-    /// prev_log_ok/append_pos_ok, vote-term equality, response-term equality)
+    /// The guards attached at the LNextAtomic disjunct level (candidate_log_ok,
+    /// vote-term equality, response-term equality)
     /// are repeated here so that RaftMessageAction implies the corresponding
-    /// LNextAtomic branch. The strict FollowerAppendEntries records the entry
-    /// with the LEADER's term, so it is only available for a message whose
-    /// entry has that term (has_entry ==> entry_term == term).
+    /// LNextAtomic branch. A heartbeat (entry-less, prev 0) is
+    /// LFollowerHeartbeat.
     pub open spec fn RaftMessageAction(
         s: LState, s_: LState, c: LConstants,
         msg: LRaftMessage, sent_packets: Seq<LRaftMessage>,
@@ -92,7 +92,7 @@ verus! {
             LRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term, commit, commit_term } => {
                 ||| LStepDown(s, s_, c, term, sent_packets)
                 ||| (LGrantVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent_packets)
-                     && log_up_to_date(s, last_log_term, last_log_index))
+                     && candidate_log_ok(s, last_log_term, last_log_index))
                 ||| LRejectVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent_packets)
                 ||| LCommitByVote(s, s_, c, term, commit, commit_term, sent_packets)
             },
@@ -104,13 +104,10 @@ verus! {
             },
             LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit } => {
                 ||| LStepDown(s, s_, c, term, sent_packets)
-                ||| (LFollowerAppendEntries(s, s_, c, term, leader, prev_index, prev_term, value, has_entry, leader_commit, sent_packets)
-                     && prev_log_ok(s, prev_index, prev_term)
-                     && append_pos_ok(s, prev_index, has_entry)
-                     && (has_entry ==> entry_term == term)
-                     && (!has_entry ==> prev_index == 0))
+                ||| (LFollowerHeartbeat(s, s_, c, term, leader_commit, sent_packets)
+                     && !has_entry && prev_index == 0)
                 ||| LRejectAppendEntries(s, s_, c, term, prev_index, prev_term, has_entry, sent_packets)
-                ||| LFollowerAppendEntriesAny(s, s_, c, term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit, sent_packets)
+                ||| LFollowerAppendEntries(s, s_, c, term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit, sent_packets)
                 ||| LFollowerStaleAppend(s, s_, c, term, prev_index, sent_packets)
             },
             LRaftMessage::AppendResponse { term, success, match_index, follower } => {
@@ -119,11 +116,8 @@ verus! {
                         LHandleAppendResponse(s, s_, c, term, success, match_index, follower, f, nmi, sent_packets)
                         && f as int == follower && nmi as int == match_index
                         && term == s.current_term)
-                ||| (exists |f: u64|
-                        LHandleAppendReject(s, s_, c, term, success, match_index, follower, f, sent_packets)
-                        && f as int == follower)
                 ||| (exists |f: u64, nni: u64|
-                        LHandleAppendRejectTo(s, s_, c, term, success, match_index, follower, f, nni, sent_packets)
+                        LHandleAppendReject(s, s_, c, term, success, match_index, follower, f, nni, sent_packets)
                         && f as int == follower)
             },
         }
@@ -148,15 +142,11 @@ verus! {
             // (A) Spontaneous actions -- no message received from network
             ||| (received_from is None && target is None && LTimeout(s, s_, c, sent_packets))
             ||| (received_from is None && target is None && (exists |value: int| LClientRequest(s, s_, c, value, sent_packets)))
-            ||| (received_from is None && (exists |follower: int, ev: int, pli: int, plt: int, he: bool|
-                    LSendAppendEntries(s, s_, c, follower, ev, pli, plt, he, sent_packets)
-                    && (he || pli > 0 || heartbeat_commit_ok(s, follower, s.commit_index))
-                    && target == Some(follower)))
             ||| (received_from is None && (exists |follower: int, et: int, ev: int, pli: int, plt: int, lc: int, fu: u64|
                     LSendAppendEntriesAdvance(s, s_, c, follower, et, ev, pli, plt, lc, fu, sent_packets)
                     && target == Some(follower)))
             ||| (received_from is None && (exists |follower: int, et: int, ev: int, pli: int, plt: int, he: bool, lc: int|
-                    LSendAppendEntriesAny(s, s_, c, follower, et, ev, pli, plt, he, lc, sent_packets)
+                    LSendAppendEntries(s, s_, c, follower, et, ev, pli, plt, he, lc, sent_packets)
                     && target == Some(follower)))
             ||| (received_from is None && target is None && (exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
             ||| (received_from is None && target is None && LBecomeLeader(s, s_, c, sent_packets))
@@ -183,13 +173,10 @@ verus! {
         {
             ||| (received_from is None && LTimeout(s, s_, c, sent_packets))
             ||| (received_from is None && (exists |value: int| LClientRequest(s, s_, c, value, sent_packets)))
-            ||| (received_from is None && (exists |follower: int, ev: int, pli: int, plt: int, he: bool|
-                    LSendAppendEntries(s, s_, c, follower, ev, pli, plt, he, sent_packets)
-                    && (he || pli > 0 || heartbeat_commit_ok(s, follower, s.commit_index))))
             ||| (received_from is None && (exists |follower: int, et: int, ev: int, pli: int, plt: int, lc: int, fu: u64|
                     LSendAppendEntriesAdvance(s, s_, c, follower, et, ev, pli, plt, lc, fu, sent_packets)))
             ||| (received_from is None && (exists |follower: int, et: int, ev: int, pli: int, plt: int, he: bool, lc: int|
-                    LSendAppendEntriesAny(s, s_, c, follower, et, ev, pli, plt, he, lc, sent_packets)))
+                    LSendAppendEntries(s, s_, c, follower, et, ev, pli, plt, he, lc, sent_packets)))
             ||| (received_from is None && (exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
             ||| (received_from is None && LBecomeLeader(s, s_, c, sent_packets))
             ||| (received_from is None && LLoseElection(s, s_, c, sent_packets))
@@ -384,7 +371,7 @@ verus! {
     /// Distributed system step: one server takes a step, with network routing.
     ///
     /// The server takes ONE atomic action (an LNextAtomic branch), either:
-    /// (A) spontaneous (LTimeout, LClientRequest, LSendAppendEntries[Advance|Any],
+    /// (A) spontaneous (LTimeout, LClientRequest, LSendAppendEntries[Advance],
     ///     LAdvanceCommitIndex, LBecomeLeader, LLoseElection), or
     /// (B) triggered by a message received from the network (RaftMessageAction),
     ///     where the received packet must exist in ds.network with dst == server_id.

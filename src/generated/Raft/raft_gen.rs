@@ -5,6 +5,7 @@ use crate::common::collections::hashsets::clone_hashset_u64;
 use crate::generated::Raft::types_gen::*;
 use crate::implementation::Raft::helpers::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::types::*;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -132,6 +133,7 @@ ensures
         __votes_granted.insert(c.my_id.clone());
         (CState {
     current_term: (s.current_term + 1),
+    role: CServerRole::Candidate,
     has_voted: true,
     voted_for: c.my_id.clone(),
     log: clone_log(&s.log),
@@ -139,7 +141,6 @@ ensures
     votes_granted: Arc::new(__votes_granted),
     match_index: s.match_index.clone(),
     next_index: s.next_index.clone(),
-    role: CServerRole::Candidate,
 }, vec![CRaftMessage::RequestVote {
     term: (s.current_term + 1),
     candidate: c.my_id.clone(),
@@ -186,6 +187,7 @@ ensures
 {
     let result = (CState {
     current_term: (*candidate_term),
+    role: CServerRole::Follower,
     has_voted: true,
     voted_for: (*candidate_id),
     log: clone_log(&s.log),
@@ -193,7 +195,6 @@ ensures
     votes_granted: s.votes_granted.clone(),
     match_index: s.match_index.clone(),
     next_index: s.next_index.clone(),
-    role: CServerRole::Follower,
 }, vec![CRaftMessage::VoteResponse {
     term: (*candidate_term),
     granted: true,
@@ -261,6 +262,7 @@ ensures
         }
         (CState {
     current_term: s.current_term.clone(),
+    role: CServerRole::Leader,
     has_voted: s.has_voted.clone(),
     voted_for: s.voted_for.clone(),
     log: clone_log(&s.log),
@@ -268,10 +270,43 @@ ensures
     votes_granted: s.votes_granted.clone(),
     match_index: Arc::new(HashMap::new()),
     next_index: Arc::new(HashMap::new()),
-    role: CServerRole::Leader,
 }, vec![])
     };
     proof {
+        lemma_empty_log_map();
+        assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
+    }
+    result
+
+}
+
+pub exec fn CStepDown(s: &CState, c: &CConstants, new_term: &u64) -> (result: (CState, Vec<CRaftMessage>))
+requires
+    s.valid(),
+    c.valid(),
+    (*new_term > s.current_term),
+ensures
+    result.0.valid(),
+    LStepDown(s@, result.0@, c@, *new_term as int, result.1@.map(|i, p: CRaftMessage| p@)),
+{
+    let result = {
+        proof {
+            lemma_empty_msg_map();
+        }
+        (CState {
+    current_term: (*new_term),
+    role: CServerRole::Follower,
+    has_voted: false,
+    voted_for: 0u64,
+    log: clone_log(&s.log),
+    commit_index: s.commit_index.clone(),
+    votes_granted: Arc::new(HashSet::new()),
+    match_index: s.match_index.clone(),
+    next_index: s.next_index.clone(),
+}, vec![])
+    };
+    proof {
+        lemma_empty_set_map();
         lemma_empty_log_map();
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
     }
@@ -317,7 +352,122 @@ ensures
 
 }
 
-pub exec fn CSendAppendEntries(s: &CState, c: &CConstants, follower: &u64, entry_value: &u64, prev_log_index: &u64, prev_log_term: &u64, has_entry: bool) -> (result: (CState, Vec<CRaftMessage>))
+pub exec fn CHandleAppendResponse(s: &CState, c: &CConstants, resp_term: &u64, resp_success: bool, resp_match_index: &u64, resp_follower: &u64, follower: &u64, new_match_index: &u64) -> (result: (CState, Vec<CRaftMessage>))
+requires
+    s.valid(),
+    c.valid(),
+    s.role is Leader,
+    resp_success == true,
+    c@.servers.contains(*follower as int),
+    (*new_match_index as int >= 0),
+    (*new_match_index as int <= s@.log.len()),
+    *new_match_index < u64::MAX,
+ensures
+    result.0.valid(),
+    LHandleAppendResponse(s@, result.0@, c@, *resp_term as int, resp_success, *resp_match_index as int, *resp_follower as int, follower@, new_match_index@, result.1@.map(|i, p: CRaftMessage| p@)),
+{
+    let result = {
+        let mut __match_index = (*s.match_index).clone();
+        __match_index.insert(follower.clone(), new_match_index.clone());
+        let mut __next_index = (*s.next_index).clone();
+        __next_index.insert(follower.clone(), Cu64_inc(&new_match_index));
+        { proof {
+            lemma_empty_msg_map();
+        }; (CState {
+    current_term: s.current_term.clone(),
+    role: s.role.clone(),
+    has_voted: s.has_voted.clone(),
+    voted_for: s.voted_for.clone(),
+    log: clone_log(&s.log),
+    commit_index: s.commit_index.clone(),
+    votes_granted: s.votes_granted.clone(),
+    match_index: Arc::new(__match_index),
+    next_index: Arc::new(__next_index),
+}, vec![]) }
+    };
+    proof {
+        broadcast use Set::lemma_set_map_insert_commute;
+        lemma_empty_log_map();
+        assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
+    }
+    result
+
+}
+
+pub exec fn CAdvanceCommitIndex(s: &CState, c: &CConstants, new_commit_index: &u64) -> (result: (CState, Vec<CRaftMessage>))
+requires
+    s.valid(),
+    c.valid(),
+    s.role is Leader,
+    (*new_commit_index > s.commit_index),
+    (*new_commit_index <= s@.log.len()),
+    s@.log[(*new_commit_index - 1)].term == s.current_term,
+    (replicator_count(s@, c@, *new_commit_index as int) >= c.quorum_size),
+    (*new_commit_index as int <= s@.log.len()),
+    s.log@[*new_commit_index as int - 1].term == s.current_term,
+ensures
+    result.0.valid(),
+    LAdvanceCommitIndex(s@, result.0@, c@, *new_commit_index as int, result.1@.map(|i, p: CRaftMessage| p@)),
+{
+    let result = {
+        proof {
+            lemma_empty_msg_map();
+        }
+        (CState {
+    current_term: s.current_term.clone(),
+    role: s.role.clone(),
+    has_voted: s.has_voted.clone(),
+    voted_for: s.voted_for.clone(),
+    log: clone_log(&s.log),
+    commit_index: (*new_commit_index),
+    votes_granted: s.votes_granted.clone(),
+    match_index: s.match_index.clone(),
+    next_index: s.next_index.clone(),
+}, vec![])
+    };
+    proof {
+        lemma_empty_log_map();
+        assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
+    }
+    result
+
+}
+
+pub exec fn Ccandidate_log_ok(s: &CState, candidate_last_log_term: &u64, candidate_last_log_index: &u64) -> (result: bool)
+requires
+    s.valid(),
+ensures
+    result@ == candidate_log_ok(s@, *candidate_last_log_term as int, *candidate_last_log_index as int),
+{
+    let my_last_log_term = if ((s.log.len() as u64) == 0) {
+        0
+    } else {
+        index_log(&s.log, (s.log.len() - 1)).term
+    };
+    (((*candidate_last_log_term) > my_last_log_term) || (((*candidate_last_log_term) == my_last_log_term) && ((*candidate_last_log_index) >= (s.log.len() as u64))))
+
+}
+
+pub exec fn Cstep_down_if_needed(s: &CState, new_term: &u64) -> (result: CState)
+requires
+    s.valid(),
+ensures
+    result.valid(),
+    result@ == step_down_if_needed(s@, *new_term as int),
+{
+    let result = if ((*new_term) > s.current_term) {
+        CState { current_term: (*new_term), role: CServerRole::Follower, has_voted: false, voted_for: 0u64, votes_granted: Arc::new(HashSet::new()), ..s.clone() }
+    } else {
+        s.clone()
+    };
+    proof {
+        lemma_empty_set_map();
+    }
+    result
+
+}
+
+pub exec fn CSendAppendEntriesStrict(s: &CState, c: &CConstants, follower: &u64, entry_value: &u64, prev_log_index: &u64, prev_log_term: &u64, has_entry: bool) -> (result: (CState, Vec<CRaftMessage>))
 requires
     s.valid(),
     c.valid(),
@@ -330,7 +480,7 @@ requires
     (has_entry ==> s@.log[*prev_log_index as int].term == s.current_term),
 ensures
     result.0.valid(),
-    LSendAppendEntries(s@, result.0@, c@, *follower as int, *entry_value as int, *prev_log_index as int, *prev_log_term as int, has_entry, result.1@.map(|i, p: CRaftMessage| p@)),
+    LSendAppendEntriesStrict(s@, result.0@, c@, *follower as int, *entry_value as int, *prev_log_index as int, *prev_log_term as int, has_entry, result.1@.map(|i, p: CRaftMessage| p@)),
 {
     let result = (CState {
     current_term: s.current_term.clone(),
@@ -359,7 +509,7 @@ ensures
 
 }
 
-pub exec fn CFollowerAppendEntries(s: &CState, c: &CConstants, ae_term: &u64, ae_leader: &u64, ae_prev_index: &u64, ae_prev_term: &u64, ae_value: &u64, ae_has_entry: bool, ae_leader_commit: &u64) -> (result: (CState, Vec<CRaftMessage>))
+pub exec fn CFollowerAppendEntriesStrict(s: &CState, c: &CConstants, ae_term: &u64, ae_leader: &u64, ae_prev_index: &u64, ae_prev_term: &u64, ae_value: &u64, ae_has_entry: bool, ae_leader_commit: &u64) -> (result: (CState, Vec<CRaftMessage>))
 requires
     s.valid(),
     c.valid(),
@@ -369,7 +519,7 @@ requires
     s.log@.len() < u64::MAX as int,
 ensures
     result.0.valid(),
-    LFollowerAppendEntries(s@, result.0@, c@, *ae_term as int, *ae_leader as int, *ae_prev_index as int, *ae_prev_term as int, *ae_value as int, ae_has_entry, *ae_leader_commit as int, result.1@.map(|i, p: CRaftMessage| p@)),
+    LFollowerAppendEntriesStrict(s@, result.0@, c@, *ae_term as int, *ae_leader as int, *ae_prev_index as int, *ae_prev_term as int, *ae_value as int, ae_has_entry, *ae_leader_commit as int, result.1@.map(|i, p: CRaftMessage| p@)),
 {
     let result = {
         let mut __log = clone_log_inner(&s.log);
@@ -426,49 +576,7 @@ ensures
 
 }
 
-pub exec fn CHandleAppendResponse(s: &CState, c: &CConstants, resp_term: &u64, resp_success: bool, resp_match_index: &u64, resp_follower: &u64, follower: &u64, new_match_index: &u64) -> (result: (CState, Vec<CRaftMessage>))
-requires
-    s.valid(),
-    c.valid(),
-    s.role is Leader,
-    resp_success == true,
-    c@.servers.contains(*follower as int),
-    (*new_match_index as int >= 0),
-    (*new_match_index as int <= s@.log.len()),
-    *new_match_index < u64::MAX,
-ensures
-    result.0.valid(),
-    LHandleAppendResponse(s@, result.0@, c@, *resp_term as int, resp_success, *resp_match_index as int, *resp_follower as int, follower@, new_match_index@, result.1@.map(|i, p: CRaftMessage| p@)),
-{
-    let result = {
-        let mut __match_index = (*s.match_index).clone();
-        __match_index.insert(follower.clone(), new_match_index.clone());
-        let mut __next_index = (*s.next_index).clone();
-        __next_index.insert(follower.clone(), Cu64_inc(&new_match_index));
-        { proof {
-            lemma_empty_msg_map();
-        }; (CState {
-    current_term: s.current_term.clone(),
-    role: s.role.clone(),
-    has_voted: s.has_voted.clone(),
-    voted_for: s.voted_for.clone(),
-    log: clone_log(&s.log),
-    commit_index: s.commit_index.clone(),
-    votes_granted: s.votes_granted.clone(),
-    match_index: Arc::new(__match_index),
-    next_index: Arc::new(__next_index),
-}, vec![]) }
-    };
-    proof {
-        broadcast use Set::lemma_set_map_insert_commute;
-        lemma_empty_log_map();
-        assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
-    }
-    result
-
-}
-
-pub exec fn CHandleAppendReject(s: &CState, c: &CConstants, resp_term: &u64, resp_success: bool, resp_match_index: &u64, resp_follower: &u64, follower: &u64) -> (result: (CState, Vec<CRaftMessage>))
+pub exec fn CHandleAppendRejectStrict(s: &CState, c: &CConstants, resp_term: &u64, resp_success: bool, resp_match_index: &u64, resp_follower: &u64, follower: &u64) -> (result: (CState, Vec<CRaftMessage>))
 requires
     s.valid(),
     c.valid(),
@@ -477,7 +585,7 @@ requires
     c@.servers.contains(*follower as int),
 ensures
     result.0.valid(),
-    LHandleAppendReject(s@, result.0@, c@, *resp_term as int, resp_success, *resp_match_index as int, *resp_follower as int, follower@, result.1@.map(|i, p: CRaftMessage| p@)),
+    LHandleAppendRejectStrict(s@, result.0@, c@, *resp_term as int, resp_success, *resp_match_index as int, *resp_follower as int, follower@, result.1@.map(|i, p: CRaftMessage| p@)),
 {
     let result = {
         let mut __next_index = (*s.next_index).clone();
@@ -509,113 +617,6 @@ ensures
 
 }
 
-pub exec fn CAdvanceCommitIndex(s: &CState, c: &CConstants, new_commit_index: &u64) -> (result: (CState, Vec<CRaftMessage>))
-requires
-    s.valid(),
-    c.valid(),
-    s.role is Leader,
-    (*new_commit_index > s.commit_index),
-    (*new_commit_index <= s@.log.len()),
-    s@.log[(*new_commit_index - 1)].term == s.current_term,
-    (replicator_count(s@, c@, *new_commit_index as int) >= c.quorum_size),
-    (*new_commit_index as int <= s@.log.len()),
-    s.log@[*new_commit_index as int - 1].term == s.current_term,
-ensures
-    result.0.valid(),
-    LAdvanceCommitIndex(s@, result.0@, c@, *new_commit_index as int, result.1@.map(|i, p: CRaftMessage| p@)),
-{
-    let result = {
-        proof {
-            lemma_empty_msg_map();
-        }
-        (CState {
-    current_term: s.current_term.clone(),
-    role: s.role.clone(),
-    has_voted: s.has_voted.clone(),
-    voted_for: s.voted_for.clone(),
-    log: clone_log(&s.log),
-    commit_index: (*new_commit_index),
-    votes_granted: s.votes_granted.clone(),
-    match_index: s.match_index.clone(),
-    next_index: s.next_index.clone(),
-}, vec![])
-    };
-    proof {
-        lemma_empty_log_map();
-        assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
-    }
-    result
-
-}
-
-pub exec fn CStepDown(s: &CState, c: &CConstants, new_term: &u64) -> (result: (CState, Vec<CRaftMessage>))
-requires
-    s.valid(),
-    c.valid(),
-    (*new_term > s.current_term),
-ensures
-    result.0.valid(),
-    LStepDown(s@, result.0@, c@, *new_term as int, result.1@.map(|i, p: CRaftMessage| p@)),
-{
-    let result = {
-        proof {
-            lemma_empty_msg_map();
-        }
-        (CState {
-    current_term: (*new_term),
-    has_voted: false,
-    voted_for: 0u64,
-    log: clone_log(&s.log),
-    commit_index: s.commit_index.clone(),
-    votes_granted: Arc::new(HashSet::new()),
-    match_index: s.match_index.clone(),
-    next_index: s.next_index.clone(),
-    role: CServerRole::Follower,
-}, vec![])
-    };
-    proof {
-        lemma_empty_set_map();
-        lemma_empty_log_map();
-        assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
-    }
-    result
-
-}
-
-pub exec fn Cstep_down_if_needed(s: &CState, new_term: &u64) -> (result: CState)
-requires
-    s.valid(),
-ensures
-    result.valid(),
-    result@ == step_down_if_needed(s@, *new_term as int),
-{
-    let result = if ((*new_term) > s.current_term) {
-        CState { current_term: (*new_term), role: CServerRole::Follower, has_voted: false, voted_for: 0u64, votes_granted: Arc::new(HashSet::new()), ..s.clone() }
-    } else {
-        s.clone()
-    };
-    proof {
-        lemma_empty_set_map();
-    }
-    result
-
-}
-
-pub exec fn Clog_up_to_date(s: &CState, candidate_last_log_term: &u64, candidate_last_log_index: &u64) -> (result: bool)
-requires
-    s.valid(),
-ensures
-    result@ == log_up_to_date(s@, *candidate_last_log_term as int, *candidate_last_log_index as int),
-{
-    let my_last_log_term = if ((s.log.len() as u64) == 0) {
-        0
-    } else {
-        index_log(&s.log, (s.log.len() - 1)).term
-    };
-    (((*candidate_last_log_term) > my_last_log_term) || (((*candidate_last_log_term) == my_last_log_term) && ((*candidate_last_log_index) >= (s.log.len() as u64))))
-
-}
-
 pub exec fn CHandleRequestVoteMsg(s: &CState, c: &CConstants, term: &u64, candidate_id: &u64, last_log_index: &u64, last_log_term: &u64) -> (result: (CState, Vec<CRaftMessage>))
 requires
     s.valid(),
@@ -639,7 +640,7 @@ ensures
             (s_mid, vec![])
 
         } else {
-            if !Clog_up_to_date(&s_mid, last_log_term, last_log_index) {
+            if !Ccandidate_log_ok(&s_mid, last_log_term, last_log_index) {
                                 proof {
                     lemma_empty_msg_map();
                 }
@@ -711,7 +712,7 @@ ensures
                     assert(s_mid@.log =~= s@.log);
                     assert(s_mid@.log.len() == s@.log.len());
                 }
-                CFollowerAppendEntries(&s_mid, c, ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry, ae_leader_commit)
+                CFollowerAppendEntriesStrict(&s_mid, c, ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry, ae_leader_commit)
 
             }
         }
@@ -886,7 +887,7 @@ ensures
                     }
                 } else {
                                         let follower = ((*follower_id) as u64);
-                    CHandleAppendReject(&s_mid, c, term, success, match_index, follower_id, &follower)
+                    CHandleAppendRejectStrict(&s_mid, c, term, success, match_index, follower_id, &follower)
 
                 }
             }
@@ -939,3 +940,4 @@ match msg {
 }
 
 } // verus!
+

@@ -89,6 +89,12 @@ struct Cli {
     #[arg(short, long)]
     input: Option<PathBuf>,
 
+    /// Additional spec files transpiled together with `--input` (repeatable).
+    /// The sources are concatenated in order: sibling modules of one protocol
+    /// whose spec is split across files (Raft: raft.rs + raft_composite.rs).
+    #[arg(long, action = clap::ArgAction::Append)]
+    extra_input: Vec<PathBuf>,
+
     /// Annotation file (.automan) with mode specifications
     #[arg(short, long)]
     annotations: Option<PathBuf>,
@@ -1931,21 +1937,31 @@ fn infer_type_view_exprs_from_spec_paths(
 /// pipeline will, or an inline-only run would infer a different config than
 /// the equivalent sidecar run and produce different output.
 fn load_annotation_modules(
-    input: &Path,
+    inputs: &[&Path],
     annotations: Option<&Path>,
 ) -> Option<Vec<verus_transpiler::ModuleAnnotations>> {
     let sidecar = annotations
         .and_then(|path| parse_annotation_file(path).ok())
         .unwrap_or_default();
-    let inline: Vec<verus_transpiler::FunctionAnnotation> = std::fs::read_to_string(input)
-        .ok()
-        .and_then(|source| {
-            verus_transpiler::VerusParser::new(source)
-                .parse_spec_functions_annotated()
+    let inline: Vec<verus_transpiler::FunctionAnnotation> = inputs
+        .iter()
+        .flat_map(|input| {
+            std::fs::read_to_string(input)
                 .ok()
+                .and_then(|source| {
+                    verus_transpiler::VerusParser::new(source)
+                        .parse_spec_functions_annotated()
+                        .ok()
+                })
+                .map(|pairs| {
+                    pairs
+                        .into_iter()
+                        .filter_map(|(_, ann)| ann)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
         })
-        .map(|pairs| pairs.into_iter().filter_map(|(_, ann)| ann).collect())
-        .unwrap_or_default();
+        .collect();
     if sidecar.is_empty() && inline.is_empty() {
         return None;
     }
@@ -2058,6 +2074,9 @@ fn main() -> Result<()> {
             }
         }
         spec_paths.push(input);
+        for extra in &cli.extra_input {
+            spec_paths.push(extra.as_path());
+        }
 
         let analysis_result = if spec_paths.len() > 1 {
             analyze_spec_files(&spec_paths)
@@ -2067,7 +2086,9 @@ fn main() -> Result<()> {
 
         match analysis_result {
             Ok(schema) => {
-                let annotation_modules = load_annotation_modules(input, annotations);
+                let mut annotation_inputs: Vec<&Path> = vec![input.as_path()];
+                annotation_inputs.extend(cli.extra_input.iter().map(|p| p.as_path()));
+                let annotation_modules = load_annotation_modules(&annotation_inputs, annotations);
                 let function_path_hints =
                     infer_function_paths_from_spec_paths(&spec_paths, &schema, &file_config.naming);
                 let method_call_hints =
@@ -2135,8 +2156,10 @@ fn main() -> Result<()> {
     let transpiler = Transpiler::new(config);
 
     // Run transpilation
+    let mut transpile_inputs: Vec<&Path> = vec![input.as_path()];
+    transpile_inputs.extend(cli.extra_input.iter().map(|p| p.as_path()));
     let (result, skipped) = transpiler
-        .transpile_file_auto_with_report(input, annotations)
+        .transpile_files_auto_with_report(&transpile_inputs, annotations)
         .map_err(|e| miette::miette!("{}", e))?;
 
     // Report auto-skipped / proof-fallback functions
@@ -12647,7 +12670,7 @@ validity_predicate_name = "valid"
         };
 
         if let Ok(schema) = analysis_result {
-            let annotation_modules = load_annotation_modules(input, annotations);
+            let annotation_modules = load_annotation_modules(&[input], annotations);
             let function_path_hints =
                 infer_function_paths_from_spec_paths(&spec_paths, &schema, &fc.naming);
             let method_call_hints =

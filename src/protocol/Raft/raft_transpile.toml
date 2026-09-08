@@ -46,7 +46,7 @@ CState = ["log", "votes_granted", "match_index", "next_index"]
                 && *candidate_last_log_index as int >= s.log@.len())
     })""",
 ]
-"CFollowerAppendEntries" = [
+"CFollowerAppendEntriesStrict" = [
     "*ae_term >= s.current_term",
     "s.log@.len() < u64::MAX as int",
 ]
@@ -105,6 +105,7 @@ custom_imports = [
     "use std::collections::HashMap;",
     "use crate::protocol::Raft::types::*;",
     "use crate::protocol::Raft::raft::*;",
+    "use crate::protocol::Raft::raft_composite::*;",
     "use crate::generated::Raft::types_gen::*;",
     "use crate::implementation::Raft::helpers::*;",
 ]
@@ -161,8 +162,8 @@ kind = "timer_driven"
 existential_params = [["value", "int"], ["sent_packets", "Seq<LRaftMessage>"]]
 
 [[scheduler.actions]]
-spec_name = "LSendAppendEntries"
-exec_name = "CSendAppendEntries"
+spec_name = "LSendAppendEntriesStrict"
+exec_name = "CSendAppendEntriesStrict"
 kind = "timer_driven"
 existential_params = [["follower", "int"], ["entry_value", "int"], ["prev_log_index", "int"], ["prev_log_term", "int"], ["has_entry", "bool"], ["sent_packets", "Seq<LRaftMessage>"]]
 

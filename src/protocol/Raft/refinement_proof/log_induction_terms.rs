@@ -328,7 +328,7 @@ verus! {
                 lemma_lfl_transfer(ds, ds_, ds.server_states[i].log);
             } else if st.kind is ClientRequest {
                 lemma_lfl_after_push(ds, ds_, s.log, s.current_term, st.kind->ClientRequest_value);
-            } else if st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny {
+            } else if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {
                 lemma_lfl_transfer(ds, ds_, s_.log);
             } else {
                 assert(s_.log == s.log);
@@ -356,7 +356,7 @@ verus! {
                 assert(ds_.server_states[i] == ds.server_states[i]);
             } else if st.kind is ClientRequest {
                 if k < s.log.len() { assert(s_.log[k] == s.log[k]); }
-            } else if st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny {
+            } else if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {
                 let m = kind_pkt(st.kind).unwrap().msg;
                 let t = m->AppendEntries_term;
                 let prev = m->AppendEntries_prev_index;
@@ -405,7 +405,7 @@ verus! {
             } else if st.kind is ClientRequest {
                 if k < s.log.len() { assert(s_.log[k] == s.log[k]); assert(ds.server_states[sid].log[k].term >= 0); }
                 else { assert(s_.log[k].term == s.current_term); assert(ds.server_states[sid].current_term >= 0); }
-            } else if st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny {
+            } else if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {
                 let m = kind_pkt(st.kind).unwrap().msg;
                 let t = m->AppendEntries_term;
                 let prev = m->AppendEntries_prev_index;

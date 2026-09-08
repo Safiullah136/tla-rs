@@ -208,15 +208,23 @@ pub open spec fn gv_label(term: u64, llt: u64, lli: u64, candidate_id: u64) -> A
 
 pub open spec fn fae_label(
     ae_term: u64, ae_leader: u64, ae_prev_index: u64, ae_prev_term: u64,
-    ae_value: u64, ae_has_entry: bool, ae_leader_commit: u64,
+    ae_entry_term: u64, ae_value: u64, ae_has_entry: bool, ae_leader_commit: u64,
 ) -> ActionLabel {
     ActionLabel::FollowerAppendEntries {
         ae_term: ae_term as int,
         ae_leader: ae_leader as int,
         ae_prev_index: ae_prev_index as int,
         ae_prev_term: ae_prev_term as int,
+        ae_entry_term: ae_entry_term as int,
         ae_value: ae_value as int,
         ae_has_entry: ae_has_entry,
+        ae_leader_commit: ae_leader_commit as int,
+    }
+}
+
+pub open spec fn fhb_label(ae_term: u64, ae_leader_commit: u64) -> ActionLabel {
+    ActionLabel::FollowerHeartbeat {
+        ae_term: ae_term as int,
         ae_leader_commit: ae_leader_commit as int,
     }
 }
@@ -232,13 +240,14 @@ pub open spec fn har_label(term: u64, success: bool, match_index: u64, follower:
     }
 }
 
-pub open spec fn haj_label(term: u64, success: bool, match_index: u64, follower: u64) -> ActionLabel {
+pub open spec fn haj_label(term: u64, success: bool, match_index: u64, follower: u64, new_next_index: u64) -> ActionLabel {
     ActionLabel::HandleAppendReject {
         resp_term: term as int,
         resp_success: success,
         resp_match_index: match_index as int,
         resp_follower: follower as int,
         follower: follower,
+        new_next_index: new_next_index,
     }
 }
 

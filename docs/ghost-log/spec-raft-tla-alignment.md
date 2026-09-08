@@ -1,15 +1,18 @@
 # 原子 Raft spec 与 raft.tla 的对表清单
 
-> Phase 0 验收文档，2026-09-06；A0.5 第二轮补记，2026-09-07
-> 对象：`src/protocol/Raft/raft.rs`（动作谓词）+ `raft_refinement.rs::LNextAtomic`
-> （16 分支精化目标：11 原始 + 1 Phase 0 + 4 A0.5）。锚点：Ongaro 的 raft.tla 与
-> Raft 论文 §5；A0.5 的锚点是 raft-rs 的实际行为（闭合性透镜）。
+> Phase 0 验收文档，2026-09-06；A0.5 第二轮补记，2026-09-07；第三轮硬化与
+> 2026-09-08 的拆分/清理后重写 §2–§3、§6（§1、§4 保留为历史记录，其中的动作名
+> 是当时的名字：`LFollowerAppendEntriesAny` 等 `Any`/`To` 后缀已去掉，严格版
+> 现带 `Strict` 后缀住在 raft_composite.rs）。
+> 对象：`src/protocol/Raft/raft.rs`（18 个动作谓词）+ `raft_refinement.rs::LNextAtomic`
+> （18 分支精化目标）。锚点：Ongaro 的 raft.tla（corpus 钉住的 `original.tla`）与
+> Raft 论文 §5；A0.5 起的锚点是 raft-rs 的实际行为（闭合性透镜）。
 
 ## 1. Phase 0 硬化（本次补齐的三个洞）
 
 | # | raft.tla 条目 | 我们的落点 | 说明 |
 |---|---|---|---|
-| 1 | RequestVote 的 UpToDate 检查（5.4.1） | `log_up_to_date` guard，挂在 LNextAtomic 的 GrantVote 分支 | 此前仅 composite 层有 |
+| 1 | RequestVote 的 UpToDate 检查（5.4.1） | `candidate_log_ok` guard，挂在 LNextAtomic 的 GrantVote 分支 | 此前仅 composite 层有 |
 | 2 | AppendEntries 的 prev-log 一致性（5.3） | `prev_log_ok` + `append_pos_ok`，挂在 FollowerAppendEntries 分支 | 同上 |
 | 3 | AppendEntriesResponse success=FALSE | 新原子动作 `LRejectAppendEntries`（第 12 分支）：状态不变，发失败响应 | 此前拒绝发送只存在于 composite 层，impl 静默丢弃 |
 
@@ -26,23 +29,41 @@ refinement_proof 零触碰。将来 transpiler 管线重生成时可将 guard �
 各闭合一个 LRejectAppendEntries（发失败响应，替代静默丢弃）；接受路径在变异前
 捕获 prev-log/位置 guard。新增 `demo_certificate` 签发点（定理实例化）。
 
-## 2. 已建模且与 raft.tla 一致的部分
+## 2. 逐动作对表（2026-09-08 现状）
 
-选主（Timeout/GrantVote/ReceiveVoteGranted/BecomeLeader/StepDown）、
-日志复制（ClientRequest/SendAppendEntries/FollowerAppendEntries/Reject/
-HandleAppendResponse/HandleAppendReject）、提交推进（AdvanceCommitIndex，
-含 quorum 复制 guard 与 leader-only-commits-own-term guard）。
+| raft.tla | 我们 | 差别 |
+|---|---|---|
+| Timeout | `LTimeout` | raft.tla 自投票走消息，我们直接把自己放进 `votes_granted`（raft-rs 做法） |
+| RequestVote / HandleRequestVoteRequest | `LTimeout` 发送、`LGrantVote` / `LRejectVote` | 一致；我们的 RequestVote 多带 commit/commit_term（H3，供 `LCommitByVote`） |
+| HandleRequestVoteResponse | `LReceiveVoteGranted` | raft.tla 还记 `votesResponded`，我们不记 |
+| BecomeLeader | `LBecomeLeader` | raft.tla 初始化 nextIndex = Len+1、matchIndex = 0；我们置空 map（next_index 在 A3 是未标记的影子字段） |
+| ClientRequest | `LClientRequest` | 一致；raft-rs 当选时追加的空条目也经此闭合（value_view 读空载荷） |
+| AppendEntries（发送） | `LSendAppendEntries` / `LSendAppendEntriesAdvance` | raft.tla 也是每条消息至多一个 entry；commit 上界 raft.tla 是 min(commit, lastEntry)，我们是 leader commit 加心跳的 acked 界（`heartbeat_commit_ok`），follower 侧再按载荷终点封顶，效果相同 |
+| HandleAppendEntriesRequest | `LRejectAppendEntries` / `LFollowerAppendEntries` / `LFollowerHeartbeat` | raft.tla 冲突时每步截一条，我们一步截到 prev 再追加（`ae_log_after`，raft-rs 做法，截断只在 commit 之上：`truncate_ok`）；raft.tla 候选者收同任期 AE 先单独一步退 follower，我们折进动作 |
+| HandleAppendEntriesResponse | `LHandleAppendResponse` / `LHandleAppendReject` | 成功路径一致（且只在 leader 当前任期计数，H8）；失败 raft.tla 是 max(next−1, 1)，我们允许 [1, len+1] 内任意目标（raft-rs 的 hint），是超集 |
+| AdvanceCommitIndex | `LAdvanceCommitIndex` | 一致，含 quorum 复制 guard 与只提交本任期条目 |
+| UpdateTerm | `LStepDown` | 一致；每个 handler 内部另折一份 `step_down_if_needed` |
+| DropStaleResponse / DuplicateMessage / DropMessage | 无对应动作 | 网络是只增不减的集合，重复投递和丢包隐含在模型里，效果等价 |
+| **Restart** | **无** | 未建模崩溃重启与持久化边界；对 tikv 是真实缺口，见 §6 |
+
+我们多出、raft.tla 没有的动作（都是 raft-rs 行为，安全证明已覆盖）：`LCommitByVote`
+（maybe_commit_by_vote）、`LFollowerStaleAppend`（`m.index < committed` 捷径）、
+`LLoseElection`（多数拒票后同任期退位）、`LSendAppendEntriesAdvance`（replicate 态
+乐观推进 next）、`LHandleAppendReject` 的 hint 回退。
 
 ## 3. 有意的建模选择（与 raft.tla 的受控偏差，各有理由）
 
 | 选择 | raft.tla | 我们 | 理由 |
 |---|---|---|---|
-| AppendEntries 载荷 | 一批 entries | 单条（has_entry: bool） | 简化标本；raft-rs 阶段经 1-to-N 视图或 spec 微调解决（探针决定待 Phase 3 现场裁） |
-| 日志冲突处理 | 截断+覆盖 | 无截断，仅尾部追加（append_pos_ok 强制） | 无截断简化下的 LogMatching 保障；截断属 snapshot 期（扩展第 2 期）一并考虑 |
+| AppendEntries 载荷 | 至多一条 entry（SubSeq 到 min(Len, next)） | 单条（has_entry: bool） | 与 raft.tla 同粒度；raft-rs 的批量经配置门 `max_size_per_msg = 0` 对齐 |
+| 日志冲突处理 | 每步截一条 | 一步截到 prev 再追加，且只在 commit_index 之上（H2） | raft-rs `maybe_append` 的粒度；安全证明按历史变量重建后不依赖只追加 |
+| 重复投递的 AE | "already done" 分支 | `ae_log_after` 幂等（H1） | 等价 |
+| follower 的 commit 更新 | `commitIndex' = m.mcommitIndex`（可能变小） | `ae_commit_after` / `heartbeat_commit_after`，永不回退 | raft-rs `commit_to` 语义；更保守 |
+| 心跳 | 空 entries 的 AppendEntries | `LFollowerHeartbeat`：prev 0 的空 AE，发送侧 commit 受 acked 界 | raft-rs 的 MsgHeartbeat 视图；acked 界是安全所需（否则 follower 可提交未验证尾部） |
 | 拒绝响应的 match_index | m_matchIndex = 0 | 0 | 一致 |
-| 拒绝时的 term 更新 | UpdateTerm 独立动作先行 | StepDown 独立动作；impl 在拒绝路径不先 step down（响应带旧 term） | 两者皆为合法原子分解；与 raft-rs 行为的差异（raft-rs 先升 term 再拒）记录在案，raft-rs 阶段对齐 |
-| 网络模型 | 消息集合（可丢/可重） | sent_packets 序列按段计 | log 层的 sends_between 语义；raft-rs 阶段发射耦合于 msgs 入队处 |
-| 成员变更/快照/ReadIndex/PreVote | raft.tla 扩展版本有 | 未建模（feature gate） | 分期扩展第 1–3 期；成员变更模型在 upstream tla-rs 现成 |
+| 拒绝时的 term 更新 | UpdateTerm 独立动作先行 | `LStepDown` 独立动作 + handler 内折叠 | 两者皆为合法原子分解 |
+| 网络模型 | 消息 bag（可丢/可重） | 分布式模型是只增集合；ghost-log 层按段计 sent_packets | 等价；raft-rs 阶段发射耦合于 msgs 入队处 |
+| 成员变更/快照/ReadIndex/PreVote/Restart | raft.tla 扩展版本有前四者，主干有 Restart | 未建模（feature gate；Restart 见 §6） | 分期扩展；成员变更模型在 upstream tla-rs 现成 |
 
 ## 4. raft-rs 闭合性预审（A0.5 的工作输入，2026-09-06）
 
@@ -175,6 +196,20 @@ log_unstable.rs）：
 
 ## 5. 验证状态
 
-硬化后全 crate 门：**1,256 项验证，0 错误，0 auto-trigger 注记**（钉住版
+Phase 0 硬化后全 crate 门：**1,256 项验证，0 错误，0 auto-trigger 注记**（钉住版
 0.2026.08.02）。oracle 引理（composite→atomic）零修改通过——guard 事实
 本就在 composite 的分支条件里。
+
+2026-09-08 拆分与清理后：**1,743 项验证，0 错误，0 注记**；oracle 改证严格步 ⇒
+通用步（`oracle_domain` 加 entry_term == term 与回退目标在 [1, len+1] 两条域限制，
+主定理前提 `0 <= commit_index <= log.len()`）。
+
+## 6. 剩余缺口
+
+- **Restart（崩溃重启）**：raft.tla 主干有（保留 currentTerm/votedFor/log，清空
+  volatile 状态），我们没有。对 tikv 是真实差距：raft-rs 的 `RaftLog::persisted`、
+  `Storage` 的 hard_state 正是为此存在。补法是一个新动作加一条持久化边界不变量；
+  安全证明的 term/vote 历史变量已具备，主要工作是 commit_index 回退到 applied 的处理。
+  尚未排期。
+- 类型口径：id/index 在 spec 里是 `int`，`match_index`/`next_index` 是 `Map<u64,u64>`；
+  等 A3 的 α 视图定型后再决定往哪边统一（roadmap Phase 2 第 4 项）。

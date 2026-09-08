@@ -9010,6 +9010,20 @@ impl Translator {
                         }
                     }
                 }
+                // `s_ == LState { f: expr, .. }`: the same, field by field.
+                if let Expr::Ident(name) = lhs.as_ref() {
+                    if ctx.is_output(name) {
+                        if let Expr::Struct { fields, .. } = rhs.as_ref() {
+                            for (_, fexpr) in fields {
+                                if let Some(guard) = self.detect_overflow_guard(fexpr, ctx) {
+                                    if !guards.contains(&guard) {
+                                        guards.push(guard);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -13101,9 +13115,30 @@ impl Translator {
                         }
                     }
                 }
-                // Check for s_ == s (full copy)
                 if let Expr::Ident(name) = lhs.as_ref() {
                     if ctx.is_output(name) {
+                        // `s_ == LState { f1: e1, ..., fk: ek }`: the whole post-state
+                        // as one literal (the atomic Raft actions since the 2026-09
+                        // spec cleanup). Read as per-field assignments, so that Arc
+                        // wrapping, set-mutation hoisting and the overflow guards apply
+                        // exactly as for `s_.f == e` conjuncts. A literal with a
+                        // self-referential field (`f: s_.f`) keeps the old path.
+                        if let Expr::Struct { fields, .. } = rhs.as_ref() {
+                            let self_ref = fields.iter().any(|(f, e)| {
+                                matches!(e, Expr::Field(b, fname)
+                                    if fname == f && matches!(b.as_ref(), Expr::Ident(n) if n == name))
+                            });
+                            if !self_ref {
+                                for (f, e) in fields {
+                                    field_assignments
+                                        .entry(name.clone())
+                                        .or_default()
+                                        .push((f.clone(), e.clone()));
+                                }
+                                continue;
+                            }
+                        }
+                        // s_ == s (full copy) or a struct literal with self-references
                         other_exprs.push(expr.clone());
                         continue;
                     }

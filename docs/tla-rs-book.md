@@ -1271,7 +1271,7 @@ For a single-module protocol such as Raft:
 | Artifact | Example | Ownership |
 |---|---|---|
 | Logical types | `src/protocol/Raft/types.rs` | Hand-written |
-| Logical actions | `src/protocol/Raft/raft.rs` | Hand-written |
+| Logical actions | `src/protocol/Raft/raft.rs` (atomic actions) + `src/protocol/Raft/raft_composite.rs` (composite handlers, `LNext`; passed as `--extra-input`) | Hand-written |
 | Mode annotations | inline `// @automan` directives in `raft.rs` | Hand-written |
 | Configuration | `src/protocol/Raft/raft_transpile.toml` | Hand-written |
 | Concrete types | `src/generated/Raft/types_gen.rs` | Generated only |
@@ -1306,6 +1306,7 @@ mkdir -p /tmp/tla-rs-raft-generated
 
 "$TLA_RS_TRANSPILER" \
   -i src/protocol/Raft/raft.rs \
+  --extra-input src/protocol/Raft/raft_composite.rs \
   -c src/protocol/Raft/raft_transpile.toml \
   -o /tmp/tla-rs-raft-generated/raft_gen.rs
 
@@ -3451,6 +3452,7 @@ Before debugging translation, inspect the resolved configuration:
 ```bash
 cargo run --manifest-path transpiler/Cargo.toml -- \
   --input src/protocol/Raft/raft.rs \
+  --extra-input src/protocol/Raft/raft_composite.rs \
   --config src/protocol/Raft/raft_transpile.toml \
   --dump-config
 ```
@@ -3591,6 +3593,7 @@ cargo run --manifest-path transpiler/Cargo.toml -- generate-types \
   -o "$scratch_dir/types_gen.rs"
 cargo run --manifest-path transpiler/Cargo.toml -- \
   -i src/protocol/Raft/raft.rs \
+  --extra-input src/protocol/Raft/raft_composite.rs \
   -c src/protocol/Raft/raft_transpile.toml \
   -o "$scratch_dir/raft_gen.rs"
 diff -u src/generated/Raft/raft_gen.rs "$scratch_dir/raft_gen.rs"

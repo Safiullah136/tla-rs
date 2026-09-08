@@ -4,6 +4,7 @@
 use crate::common::collections::hashsets::clone_hashset_u64;
 use crate::implementation::Raft::helpers::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::types::*;
 use std::collections::HashMap;
 use std::collections::HashSet;

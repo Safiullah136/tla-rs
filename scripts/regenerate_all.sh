@@ -45,8 +45,13 @@ regenerate_simple() {
     echo "  Generating ${module}_gen.rs..."
     annot_args=()
     [ -f "$spec_dir/${module}.automan" ] && annot_args=(--annotations "$spec_dir/${module}.automan")
+    # A spec split across sibling files (Raft: raft.rs + raft_composite.rs,
+    # 2026-09) lists the rest as extra inputs.
+    extra_args=()
+    [ -f "$spec_dir/${module}_composite.rs" ] && extra_args=(--extra-input "$spec_dir/${module}_composite.rs")
     $TRANSPILER \
         --input "$spec_dir/${module}.rs" \
+        "${extra_args[@]}" \
         "${annot_args[@]}" \
         --config "$spec_dir/${module}_transpile.toml" \
         --output "$out_dir/${module}_gen.rs"

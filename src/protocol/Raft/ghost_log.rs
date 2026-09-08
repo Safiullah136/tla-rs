@@ -16,6 +16,7 @@
 use vstd::prelude::*;
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 
 verus! {
@@ -70,22 +71,6 @@ pub enum ActionLabel {
     ReceiveVoteGranted { vote_term: int, vote_granted: bool, voter: int },
     BecomeLeader,
     ClientRequest { value: int },
-    SendAppendEntries {
-        follower: int,
-        entry_value: int,
-        prev_log_index: int,
-        prev_log_term: int,
-        has_entry: bool,
-    },
-    FollowerAppendEntries {
-        ae_term: int,
-        ae_leader: int,
-        ae_prev_index: int,
-        ae_prev_term: int,
-        ae_value: int,
-        ae_has_entry: bool,
-        ae_leader_commit: int,
-    },
     HandleAppendResponse {
         resp_term: int,
         resp_success: bool,
@@ -93,13 +78,6 @@ pub enum ActionLabel {
         resp_follower: int,
         follower: u64,
         new_match_index: u64,
-    },
-    HandleAppendReject {
-        resp_term: int,
-        resp_success: bool,
-        resp_match_index: int,
-        resp_follower: int,
-        follower: u64,
     },
     AdvanceCommitIndex { new_commit_index: int },
     /// Stage-2 Phase 0 hardening: rejecting an AppendEntries is an atomic
@@ -131,9 +109,9 @@ pub enum ActionLabel {
         leader_commit: int,
         follower_u64: u64,
     },
-    /// Round 3 (H7): general send -- entry of any term, carried commit up
+    /// Round 3 (H7): the leader send -- entry of any term, carried commit up
     /// to the leader's, no bookkeeping change (probe state, heartbeats).
-    SendAppendEntriesAny {
+    SendAppendEntries {
         follower: int,
         entry_term: int,
         entry_value: int,
@@ -142,9 +120,9 @@ pub enum ActionLabel {
         has_entry: bool,
         leader_commit: int,
     },
-    /// Round 3 (H1/H2/H7): general follower accept -- duplicate kept,
+    /// Round 3 (H1/H2/H7): the follower accept -- duplicate kept,
     /// conflicting tail truncated, entry recorded with its own term.
-    FollowerAppendEntriesAny {
+    FollowerAppendEntries {
         ae_term: int,
         ae_leader: int,
         ae_prev_index: int,
@@ -154,12 +132,15 @@ pub enum ActionLabel {
         ae_has_entry: bool,
         ae_leader_commit: int,
     },
+    /// A heartbeat: entry-less AppendEntries at prev 0, commit moved to
+    /// heartbeat_commit_after.
+    FollowerHeartbeat { ae_term: int, ae_leader_commit: int },
     /// Round 3 (H4): success answer for a prev position already committed.
     FollowerStaleAppend { ae_term: int, ae_prev_index: int },
     /// Round 3 (H3): commit from the position carried by a vote message.
     CommitByVote { vote_term: int, vote_commit: int, vote_commit_term: int },
     /// A0.5: reject handling with a hint-directed backtrack target.
-    HandleAppendRejectTo {
+    HandleAppendReject {
         resp_term: int,
         resp_success: bool,
         resp_match_index: int,
@@ -316,30 +297,12 @@ pub open spec fn action_holds(
             s, s_, c,
             candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
             sent,
-        ) && log_up_to_date(s, candidate_last_log_term, candidate_last_log_index),
+        ) && candidate_log_ok(s, candidate_last_log_term, candidate_last_log_index),
         ActionLabel::ReceiveVoteGranted { vote_term, vote_granted, voter } =>
             LReceiveVoteGranted(s, s_, c, vote_term, vote_granted, voter, sent)
             && vote_term == s.current_term,
         ActionLabel::BecomeLeader => LBecomeLeader(s, s_, c, sent),
         ActionLabel::ClientRequest { value } => LClientRequest(s, s_, c, value, sent),
-        // Round 3: a strict entry-less send at prev 0 is a heartbeat and must
-        // carry an acknowledged commit; a strict entry-less accept is only a
-        // heartbeat (prev 0) -- see raft_refinement.rs.
-        ActionLabel::SendAppendEntries {
-            follower, entry_value, prev_log_index, prev_log_term, has_entry,
-        } => LSendAppendEntries(
-            s, s_, c, follower, entry_value, prev_log_index, prev_log_term, has_entry, sent,
-        ) && (has_entry || prev_log_index > 0 || heartbeat_commit_ok(s, follower, s.commit_index)),
-        ActionLabel::FollowerAppendEntries {
-            ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry,
-            ae_leader_commit,
-        } => LFollowerAppendEntries(
-            s, s_, c,
-            ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry,
-            ae_leader_commit, sent,
-        ) && prev_log_ok(s, ae_prev_index, ae_prev_term)
-          && append_pos_ok(s, ae_prev_index, ae_has_entry)
-          && (!ae_has_entry ==> ae_prev_index == 0),
         // Round 3 (H8): a success response is only counted at the leader's
         // current term (raft-rs drops lower-term messages; with truncation a
         // stale match is unsafe).
@@ -351,11 +314,6 @@ pub open spec fn action_holds(
             sent,
         ) && follower as int == resp_follower && new_match_index as int == resp_match_index
           && resp_term == s.current_term,
-        ActionLabel::HandleAppendReject {
-            resp_term, resp_success, resp_match_index, resp_follower, follower,
-        } => LHandleAppendReject(
-            s, s_, c, resp_term, resp_success, resp_match_index, resp_follower, follower, sent,
-        ) && follower as int == resp_follower,
         ActionLabel::AdvanceCommitIndex { new_commit_index } =>
             LAdvanceCommitIndex(s, s_, c, new_commit_index, sent),
         ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry } =>
@@ -375,26 +333,28 @@ pub open spec fn action_holds(
             s, s_, c, follower, entry_term, entry_value, prev_log_index, prev_log_term,
             leader_commit, follower_u64, sent,
         ),
-        ActionLabel::HandleAppendRejectTo {
+        ActionLabel::HandleAppendReject {
             resp_term, resp_success, resp_match_index, resp_follower, follower, new_next_index,
-        } => LHandleAppendRejectTo(
+        } => LHandleAppendReject(
             s, s_, c, resp_term, resp_success, resp_match_index, resp_follower,
             follower, new_next_index, sent,
         ) && follower as int == resp_follower,
-        ActionLabel::SendAppendEntriesAny {
+        ActionLabel::SendAppendEntries {
             follower, entry_term, entry_value, prev_log_index, prev_log_term, has_entry,
             leader_commit,
-        } => LSendAppendEntriesAny(
+        } => LSendAppendEntries(
             s, s_, c, follower, entry_term, entry_value, prev_log_index, prev_log_term,
             has_entry, leader_commit, sent,
         ),
-        ActionLabel::FollowerAppendEntriesAny {
+        ActionLabel::FollowerAppendEntries {
             ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value,
             ae_has_entry, ae_leader_commit,
-        } => LFollowerAppendEntriesAny(
+        } => LFollowerAppendEntries(
             s, s_, c, ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value,
             ae_has_entry, ae_leader_commit, sent,
         ),
+        ActionLabel::FollowerHeartbeat { ae_term, ae_leader_commit } =>
+            LFollowerHeartbeat(s, s_, c, ae_term, ae_leader_commit, sent),
         ActionLabel::FollowerStaleAppend { ae_term, ae_prev_index } =>
             LFollowerStaleAppend(s, s_, c, ae_term, ae_prev_index, sent),
         ActionLabel::CommitByVote { vote_term, vote_commit, vote_commit_term } =>
@@ -510,7 +470,6 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             ActionLabel::SendAppendEntries { .. } => true,
             ActionLabel::AdvanceCommitIndex { .. } => true,
             ActionLabel::SendAppendEntriesAdvance { .. } => true,
-            ActionLabel::SendAppendEntriesAny { .. } => true,
             // Message-triggered actions: parameters bound to the payload.
             ActionLabel::StepDown { new_term } => match t {
                 Entry::Recv(m) => msg_term(m) == new_term,
@@ -541,28 +500,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 Entry::Recv(LRaftMessage::VoteResponse { .. }) => true,
                 _ => false,
             },
-            // The strict accept records the entry with the LEADER's term, so
-            // it may only be claimed for a message whose entry has that term.
             ActionLabel::FollowerAppendEntries {
-                ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry,
-                ae_leader_commit,
-            } => match t {
-                Entry::Recv(LRaftMessage::AppendEntries {
-                    term, leader, prev_index, prev_term, entry_term, value, has_entry,
-                    leader_commit,
-                }) => {
-                    &&& ae_term == term
-                    &&& ae_leader == leader
-                    &&& ae_prev_index == prev_index
-                    &&& ae_prev_term == prev_term
-                    &&& ae_value == value
-                    &&& ae_has_entry == has_entry
-                    &&& ae_leader_commit == leader_commit
-                    &&& (has_entry ==> entry_term == term)
-                },
-                _ => false,
-            },
-            ActionLabel::FollowerAppendEntriesAny {
                 ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value,
                 ae_has_entry, ae_leader_commit,
             } => match t {
@@ -577,6 +515,15 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                     &&& ae_entry_term == entry_term
                     &&& ae_value == value
                     &&& ae_has_entry == has_entry
+                    &&& ae_leader_commit == leader_commit
+                },
+                _ => false,
+            },
+            ActionLabel::FollowerHeartbeat { ae_term, ae_leader_commit } => match t {
+                Entry::Recv(LRaftMessage::AppendEntries { term, prev_index, has_entry, leader_commit, .. }) => {
+                    &&& ae_term == term
+                    &&& !has_entry
+                    &&& prev_index == 0
                     &&& ae_leader_commit == leader_commit
                 },
                 _ => false,
@@ -603,17 +550,6 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 _ => false,
             },
             ActionLabel::HandleAppendResponse {
-                resp_term, resp_success, resp_match_index, resp_follower, ..
-            } => match t {
-                Entry::Recv(LRaftMessage::AppendResponse { term, success, match_index, follower }) => {
-                    &&& resp_term == term
-                    &&& resp_success == success
-                    &&& resp_match_index == match_index
-                    &&& resp_follower == follower
-                },
-                _ => false,
-            },
-            ActionLabel::HandleAppendReject {
                 resp_term, resp_success, resp_match_index, resp_follower, ..
             } => match t {
                 Entry::Recv(LRaftMessage::AppendResponse { term, success, match_index, follower }) => {
@@ -655,7 +591,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 Entry::Recv(LRaftMessage::VoteResponse { .. }) => true,
                 _ => false,
             },
-            ActionLabel::HandleAppendRejectTo {
+            ActionLabel::HandleAppendReject {
                 resp_term, resp_success, resp_match_index, resp_follower, ..
             } => match t {
                 Entry::Recv(LRaftMessage::AppendResponse { term, success, match_index, follower }) => {
@@ -696,7 +632,7 @@ pub proof fn lemma_init_state_satisfies_linit(c: LConstants)
 
 /// Every labelled action is one LNextAtomic step: the label is a sound
 /// witness for the disjunction. This is the bridge to the oracle
-/// (raft_refinement.rs) and to the 16-branch atomic spec.
+/// (raft_refinement.rs) and to the 18-branch atomic spec.
 pub proof fn lemma_action_refines_atomic(
     label: ActionLabel, s: LState, s_: LState, c: LConstants, sent: Seq<LRaftMessage>,
 )
@@ -719,7 +655,7 @@ pub proof fn lemma_action_refines_atomic(
                 s, s_, c,
                 candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
                 sent,
-            ) && log_up_to_date(s, candidate_last_log_term, candidate_last_log_index));
+            ) && candidate_log_ok(s, candidate_last_log_term, candidate_last_log_index));
         },
         ActionLabel::ReceiveVoteGranted { vote_term, vote_granted, voter } => {
             assert(LReceiveVoteGranted(s, s_, c, vote_term, vote_granted, voter, sent));
@@ -730,25 +666,6 @@ pub proof fn lemma_action_refines_atomic(
         ActionLabel::ClientRequest { value } => {
             assert(LClientRequest(s, s_, c, value, sent));
         },
-        ActionLabel::SendAppendEntries {
-            follower, entry_value, prev_log_index, prev_log_term, has_entry,
-        } => {
-            assert(LSendAppendEntries(
-                s, s_, c, follower, entry_value, prev_log_index, prev_log_term, has_entry, sent,
-            ) && (has_entry || prev_log_index > 0 || heartbeat_commit_ok(s, follower, s.commit_index)));
-        },
-        ActionLabel::FollowerAppendEntries {
-            ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry,
-            ae_leader_commit,
-        } => {
-            assert(LFollowerAppendEntries(
-                s, s_, c,
-                ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry,
-                ae_leader_commit, sent,
-            ) && prev_log_ok(s, ae_prev_index, ae_prev_term)
-              && append_pos_ok(s, ae_prev_index, ae_has_entry)
-              && (!ae_has_entry ==> ae_prev_index == 0));
-        },
         ActionLabel::HandleAppendResponse {
             resp_term, resp_success, resp_match_index, resp_follower, follower, new_match_index,
         } => {
@@ -756,14 +673,6 @@ pub proof fn lemma_action_refines_atomic(
                 s, s_, c,
                 resp_term, resp_success, resp_match_index, resp_follower, follower,
                 new_match_index, sent,
-            ));
-        },
-        ActionLabel::HandleAppendReject {
-            resp_term, resp_success, resp_match_index, resp_follower, follower,
-        } => {
-            assert(LHandleAppendReject(
-                s, s_, c, resp_term, resp_success, resp_match_index, resp_follower, follower,
-                sent,
             ));
         },
         ActionLabel::AdvanceCommitIndex { new_commit_index } => {
@@ -795,23 +704,26 @@ pub proof fn lemma_action_refines_atomic(
                 leader_commit, follower_u64, sent,
             ));
         },
-        ActionLabel::SendAppendEntriesAny {
+        ActionLabel::SendAppendEntries {
             follower, entry_term, entry_value, prev_log_index, prev_log_term, has_entry,
             leader_commit,
         } => {
-            assert(LSendAppendEntriesAny(
+            assert(LSendAppendEntries(
                 s, s_, c, follower, entry_term, entry_value, prev_log_index, prev_log_term,
                 has_entry, leader_commit, sent,
             ));
         },
-        ActionLabel::FollowerAppendEntriesAny {
+        ActionLabel::FollowerAppendEntries {
             ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value,
             ae_has_entry, ae_leader_commit,
         } => {
-            assert(LFollowerAppendEntriesAny(
+            assert(LFollowerAppendEntries(
                 s, s_, c, ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term,
                 ae_value, ae_has_entry, ae_leader_commit, sent,
             ));
+        },
+        ActionLabel::FollowerHeartbeat { ae_term, ae_leader_commit } => {
+            assert(LFollowerHeartbeat(s, s_, c, ae_term, ae_leader_commit, sent));
         },
         ActionLabel::FollowerStaleAppend { ae_term, ae_prev_index } => {
             assert(LFollowerStaleAppend(s, s_, c, ae_term, ae_prev_index, sent));
@@ -819,10 +731,10 @@ pub proof fn lemma_action_refines_atomic(
         ActionLabel::CommitByVote { vote_term, vote_commit, vote_commit_term } => {
             assert(LCommitByVote(s, s_, c, vote_term, vote_commit, vote_commit_term, sent));
         },
-        ActionLabel::HandleAppendRejectTo {
+        ActionLabel::HandleAppendReject {
             resp_term, resp_success, resp_match_index, resp_follower, follower, new_next_index,
         } => {
-            assert(LHandleAppendRejectTo(
+            assert(LHandleAppendReject(
                 s, s_, c, resp_term, resp_success, resp_match_index, resp_follower,
                 follower, new_next_index, sent,
             ));

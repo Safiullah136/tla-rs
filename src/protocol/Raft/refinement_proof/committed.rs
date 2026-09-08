@@ -29,7 +29,7 @@ verus! {
     // - LGrantVote, LReceiveVoteGranted, LBecomeLeader: commit_index unchanged
     // - LHandleAppendResponse, LHandleAppendReject: commit_index unchanged
     // - LStepDown (step_down_if_needed): commit_index unchanged (..s preserves it)
-    // - LFollowerAppendEntries: commit_index = min(max(old, ae_leader_commit), new_log_len)
+    // - LFollowerAppendEntries / LFollowerHeartbeat: ae_commit_after / heartbeat_commit_after, never below old
     // - LAdvanceCommitIndex: commit_index increases
 
     pub proof fn lemma_commit_index_nondecreasing_for_server(
@@ -64,8 +64,7 @@ verus! {
             s_.commit_index >= s.commit_index,
     {
         // Every branch keeps the commit index, raises it, or takes
-        // ae_new_commit / the strict min formula, both of which are at least
-        // the old value.
+        // ae_commit_after / heartbeat_commit_after, both at least the old value.
     }
 
     /// A step preserves the committed prefix of the log: truncation (round 3)
@@ -79,11 +78,10 @@ verus! {
             forall |k: int| #![trigger s_.log[k]] #![trigger s.log[k]]
                 0 <= k < s.commit_index ==> s_.log[k] == s.log[k],
     {
-        // Branches that touch the log: LClientRequest (push), the strict
-        // LFollowerAppendEntries (push or unchanged), LFollowerAppendEntriesAny
-        // (ae_new_log: unchanged / push / take(prev).push with prev >=
-        // commit_index by truncate_ok). In each case the first commit_index
-        // entries are kept.
+        // Branches that touch the log: LClientRequest (push) and
+        // LFollowerAppendEntries (ae_log_after: unchanged / push / take(prev).push
+        // with prev >= commit_index by truncate_ok). In each case the first
+        // commit_index entries are kept.
     }
 
     // =========================================================================

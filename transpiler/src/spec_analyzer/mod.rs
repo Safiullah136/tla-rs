@@ -557,12 +557,20 @@ pub fn ingest_protocol_sources_with_types_and_entrypoints(
         }
     };
 
-    let (schema, spec_functions) = if let Some(ref types_path) = types_file {
-        analyze_spec_files_with_ast(&[types_path.as_path(), protocol_file])?
-    } else {
-        // Analyze protocol file alone — types are defined inline
-        analyze_spec_files_with_ast(&[protocol_file])?
-    };
+    // A split spec (Raft since 2026-09: raft.rs holds the atomic actions,
+    // raft_composite.rs the transpiled handlers and LNext) is one protocol:
+    // the `<module>_composite.rs` sibling is read together with the module,
+    // the same files the transpiler takes as `--input` + `--extra-input`.
+    let composite_sibling = split_spec_sibling(protocol_file);
+    let mut sources: Vec<&Path> = Vec::new();
+    if let Some(ref types_path) = types_file {
+        sources.push(types_path.as_path());
+    }
+    sources.push(protocol_file);
+    if let Some(ref sibling) = composite_sibling {
+        sources.push(sibling.as_path());
+    }
+    let (schema, spec_functions) = analyze_spec_files_with_ast(&sources)?;
     let entrypoints = resolve_required_entrypoints_named(&spec_functions, init_name, next_name)?;
 
     Ok(ProtocolSourceBundle {
@@ -572,6 +580,18 @@ pub fn ingest_protocol_sources_with_types_and_entrypoints(
         spec_functions,
         entrypoints,
     })
+}
+
+/// The `<module>_composite.rs` sibling of a protocol spec file, when it exists:
+/// the second half of a split spec (the transpiler's `--extra-input`).
+pub fn split_spec_sibling(protocol_file: &Path) -> Option<PathBuf> {
+    let stem = protocol_file.file_stem()?.to_str()?;
+    let sibling = protocol_file.with_file_name(format!("{}_composite.rs", stem));
+    if sibling.exists() {
+        Some(sibling)
+    } else {
+        None
+    }
 }
 
 /// Infers `TranspilerConfig` fields from a `SpecSchema`.
@@ -2038,10 +2058,11 @@ verus! {
     fn test_analyze_raft_protocol() {
         let types_path = std::path::Path::new("../src/protocol/Raft/types.rs");
         let proto_path = std::path::Path::new("../src/protocol/Raft/raft.rs");
+        let composite_path = std::path::Path::new("../src/protocol/Raft/raft_composite.rs");
         if !types_path.exists() || !proto_path.exists() {
             return;
         }
-        let schema = analyze_spec_files(&[types_path, proto_path]).unwrap();
+        let schema = analyze_spec_files(&[types_path, proto_path, composite_path]).unwrap();
         assert!(schema.structs.contains_key("LState"));
         assert!(schema.structs.contains_key("LConstants"));
         assert!(schema.functions.contains_key("LInit"));
@@ -2785,10 +2806,11 @@ verus! {
     fn test_infer_raft_matches_toml() {
         let types_path = std::path::Path::new("../src/protocol/Raft/types.rs");
         let proto_path = std::path::Path::new("../src/protocol/Raft/raft.rs");
+        let composite_path = std::path::Path::new("../src/protocol/Raft/raft_composite.rs");
         if !types_path.exists() || !proto_path.exists() {
             return;
         }
-        let schema = analyze_spec_files(&[types_path, proto_path]).unwrap();
+        let schema = analyze_spec_files(&[types_path, proto_path, composite_path]).unwrap();
         let naming = default_naming();
         let inferer = ConfigInferer::new(&schema, &naming);
         let config = inferer.infer();
@@ -3133,10 +3155,11 @@ verus! {
     fn test_infer_struct_vec_fields_raft() {
         let types_path = std::path::Path::new("../src/protocol/Raft/types.rs");
         let proto_path = std::path::Path::new("../src/protocol/Raft/raft.rs");
+        let composite_path = std::path::Path::new("../src/protocol/Raft/raft_composite.rs");
         if !types_path.exists() || !proto_path.exists() {
             return;
         }
-        let schema = analyze_spec_files(&[types_path, proto_path]).unwrap();
+        let schema = analyze_spec_files(&[types_path, proto_path, composite_path]).unwrap();
         let naming = default_naming();
         let inferer = ConfigInferer::new(&schema, &naming);
         let config = inferer.infer();

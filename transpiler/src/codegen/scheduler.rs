@@ -1504,12 +1504,17 @@ mod tests {
 
     #[test]
     fn test_raft_lnext() {
+        // The Raft spec is split (2026-09): LNext and the composite handlers
+        // live in raft_composite.rs, the atomic actions in raft.rs.
         let source = std::fs::read_to_string("../src/protocol/Raft/raft.rs")
-            .expect("Failed to read Raft spec");
+            .expect("Failed to read Raft spec")
+            + "\n"
+            + &std::fs::read_to_string("../src/protocol/Raft/raft_composite.rs")
+                .expect("Failed to read Raft composite spec");
         let fns = parse_spec_fns(&source);
         let config = find_and_analyze_lnext(&fns, "LNext", "L", "C").unwrap();
         // Phase 27.4: LNext now uses composite actions (5 branches)
-        // - LTimeout, LClientRequest, LSendAppendEntries (timer-driven)
+        // - LTimeout, LClientRequest, LSendAppendEntriesStrict (timer-driven)
         // - LHandleMessage (composite message dispatch)
         // - LTryAdvanceCommitIndex (composite commit advancement)
         assert_eq!(
@@ -1525,7 +1530,7 @@ mod tests {
             .collect();
         assert!(names.contains(&"LTimeout"));
         assert!(names.contains(&"LClientRequest"));
-        assert!(names.contains(&"LSendAppendEntries"));
+        assert!(names.contains(&"LSendAppendEntriesStrict"));
         assert!(names.contains(&"LHandleMessage"));
         assert!(names.contains(&"LTryAdvanceCommitIndex"));
     }
@@ -1855,8 +1860,13 @@ mod tests {
 
     #[test]
     fn test_classify_raft_full() {
+        // The Raft spec is split (2026-09): LNext and the composite handlers
+        // live in raft_composite.rs, the atomic actions in raft.rs.
         let source = std::fs::read_to_string("../src/protocol/Raft/raft.rs")
-            .expect("Failed to read Raft spec");
+            .expect("Failed to read Raft spec")
+            + "\n"
+            + &std::fs::read_to_string("../src/protocol/Raft/raft_composite.rs")
+                .expect("Failed to read Raft composite spec");
         let fns = parse_spec_fns(&source);
         let mut config = find_and_analyze_lnext(&fns, "LNext", "L", "C").unwrap();
         // Phase 27.4: LNext now uses composite actions (5 branches)
@@ -1873,7 +1883,7 @@ mod tests {
 
         // Timer-driven actions
         assert_eq!(find("LTimeout").kind, ActionKind::TimerDriven);
-        assert_eq!(find("LSendAppendEntries").kind, ActionKind::TimerDriven);
+        assert_eq!(find("LSendAppendEntriesStrict").kind, ActionKind::TimerDriven);
         assert_eq!(find("LClientRequest").kind, ActionKind::TimerDriven);
         assert_eq!(find("LTryAdvanceCommitIndex").kind, ActionKind::TimerDriven);
 

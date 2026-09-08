@@ -45,18 +45,23 @@
 //! (16 total) for behaviours raft-rs exhibits that the spec could not
 //! account -- LRejectVote (refusals are sent, not dropped), LLoseElection
 //! (abdication at the same term on a majority of refusals), and two
-//! leader-side relaxations (LSendAppendEntriesAdvance, LHandleAppendRejectTo)
-//! for raft-rs's optimistic next_index advance and hint-directed backtrack.
-//! This specimen closes the first two (handle_request_vote refusal paths;
-//! handle_vote_response's rejection tally -- an UNMARKED field, since the
-//! abdication policy is not spec content). The leader-side pair is
-//! exercised only by the raft-rs port: the specimen's leader keeps the
-//! strict variants, whose guards it already discharges.
+//! leader-side relaxations (LSendAppendEntriesAdvance, LHandleAppendReject
+//! with a free backtrack target) for raft-rs's optimistic next_index advance
+//! and hint-directed backtrack. This specimen closes the first two
+//! (handle_request_vote refusal paths; handle_vote_response's rejection
+//! tally -- an UNMARKED field, since the abdication policy is not spec
+//! content). Since the 2026-09-08 split the specimen closes the same
+//! general actions as the raft-rs port (the strict single-term variants
+//! live in raft_composite.rs and are no LNextAtomic branches): its send
+//! is an LSendAppendEntries with the leader's own term and commit, its
+//! reject backtrack a decrement kept in [1, log.len() + 1], its accept an
+//! LFollowerAppendEntries at the end of the log or an LFollowerHeartbeat.
 
 use vstd::prelude::*;
 use std::collections::HashMap;
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::ghost_log::*;
 use crate::implementation::Raft::ghost_log_support::*;
 
@@ -478,7 +483,7 @@ impl ExpNode {
                     == self.raft_log@[self.raft_log@.len() - 1].term as int);
             }
             assert(up_to_date
-                == log_up_to_date(s_mid, last_log_term as int, last_log_index as int));
+                == candidate_log_ok(s_mid, last_log_term as int, last_log_index as int));
         }
 
         // -- refusal paths (A0.5): each closes one LRejectVote, sending the
@@ -790,27 +795,39 @@ impl ExpNode {
             }
             self.close_seg(Ghost(lab));
         } else {
-            // -- reject: backtrack next_index if we track this follower --
-            if self.next_index.contains_key(&follower) {
-                let ni: u64 = *self.next_index.get(&follower).unwrap();
-                if ni > 0 {
-                    let ghost g1 = self.log@;
-                    self.next_index.insert(follower, ni - 1);
-                    self.log = Ghost(self.log@.push(Entry::Set(LogField::NextIndex, LogValue::VU64Map(self.next_index@))));
-                    proof {
-                        lemma_seg_set(g1, LogField::NextIndex, LogValue::VU64Map(self.next_index@), self.c@);
-                        assert(u64_dec(s_entry.next_index[follower]) == ni - 1);
-                    }
-                }
+            // -- reject: backtrack next_index by one, kept inside the atomic
+            //    action's range [1, log.len() + 1] (raft-rs jumps by the
+            //    reject hint instead; the same action covers both) --
+            if self.raft_log.len() == usize::MAX {
+                self.log = Ghost(l_entry);
+                return;
+            }
+            let ni: u64 = if self.next_index.contains_key(&follower) {
+                *self.next_index.get(&follower).unwrap()
+            } else {
+                1
+            };
+            let mut nn: u64 = if ni > 1 { ni - 1 } else { 1 };
+            let len1: u64 = self.raft_log.len() as u64 + 1;
+            if nn > len1 {
+                nn = len1;
+            }
+            let ghost g1 = self.log@;
+            self.next_index.insert(follower, nn);
+            self.log = Ghost(self.log@.push(Entry::Set(LogField::NextIndex, LogValue::VU64Map(self.next_index@))));
+            proof {
+                lemma_seg_set(g1, LogField::NextIndex, LogValue::VU64Map(self.next_index@), self.c@);
             }
 
-            let ghost lab = haj_label(term, success, match_index_arg, follower);
+            let ghost lab = haj_label(term, success, match_index_arg, follower, nn);
             proof {
                 assert(c.servers.contains(follower as int));
+                assert(s_entry.log.len() == self.raft_log@.len());
+                assert(replay(self.log@).next_index == s_entry.next_index.insert(follower, nn));
                 assert(LHandleAppendReject(
                     s_entry, replay(self.log@), c,
                     term as int, success, match_index_arg as int, follower as int,
-                    follower, seg_sends(self.log@)));
+                    follower, nn, seg_sends(self.log@)));
             }
             self.close_seg(Ghost(lab));
         }
@@ -902,10 +919,12 @@ impl ExpNode {
 
         let ghost lab = ActionLabel::SendAppendEntries {
             follower: follower as int,
+            entry_term: s0.current_term,
             entry_value: entry_value as int,
             prev_log_index: prev as int,
             prev_log_term: prev_term as int,
             has_entry: has_entry,
+            leader_commit: s0.commit_index,
         };
         proof {
             assert(seg_sends(self.log@) =~= seq![msg]);
@@ -918,10 +937,7 @@ impl ExpNode {
                 assert(s0.log[prev as int].value == entry_value as int);
                 assert(s0.log[prev as int].term == s0.current_term);
             }
-            assert(LSendAppendEntries(
-                s0, replay(self.log@), c,
-                follower as int, entry_value as int, prev as int, prev_term as int,
-                has_entry, seg_sends(self.log@)));
+            assert(ae_payload_ok(s0, s0.current_term, entry_value as int, prev as int, prev_term as int, has_entry));
             // Round 3: the heartbeat commit bound (the pre-mutation check above).
             if !has_entry && prev == 0 && self.commit_index != 0 {
                 assert(s0.match_index == self.match_index@);
@@ -930,7 +946,12 @@ impl ExpNode {
                 assert((follower as int) as u64 == follower);
                 assert(heartbeat_commit_ok(s0, follower as int, s0.commit_index));
             }
-            assert(has_entry || prev as int > 0 || heartbeat_commit_ok(s0, follower as int, s0.commit_index));
+            assert(!has_entry && prev as int == 0 ==> heartbeat_commit_ok(s0, follower as int, s0.commit_index));
+            assert(replay(self.log@) == s0);
+            assert(LSendAppendEntries(
+                s0, replay(self.log@), c,
+                follower as int, s0.current_term, entry_value as int, prev as int, prev_term as int,
+                has_entry, s0.commit_index, seg_sends(self.log@)));
         }
         self.close_seg(Ghost(lab));
     }
@@ -1306,16 +1327,10 @@ impl ExpNode {
             return false;
         }
 
-        // -- this specimen is the single-term fragment: it only closes the
-        //    strict LFollowerAppendEntries, whose label is bound to messages
-        //    carrying an entry of the leader's own term. An entry from an
-        //    earlier term (round-3 H7) is dropped here: a stutter, so the
-        //    group opener is rolled back. Likewise an entry-less message at
-        //    prev > 0 (the strict accept is a heartbeat, prev 0, only). --
-        if ae_has_entry && ae_entry_term != ae_term {
-            self.log = Ghost(l_entry);
-            return false;
-        }
+        // -- an entry-less message at prev > 0 (a probe, not a heartbeat) is
+        //    dropped here: a stutter, so the group opener is rolled back. The
+        //    accept below closes LFollowerAppendEntries (entry at the end of
+        //    the log, recorded with its own term) or LFollowerHeartbeat. --
         if !ae_has_entry && ae_prev_index != 0 {
             self.log = Ghost(l_entry);
             return false;
@@ -1348,43 +1363,70 @@ impl ExpNode {
         // -- append the entry --
         if ae_has_entry {
             let ghost g1 = self.log@;
-            let new_entry = ExpLogEntry { term: ae_term, value: ae_value };
+            let new_entry = ExpLogEntry { term: ae_entry_term, value: ae_value };
             self.raft_log.push(new_entry);
             let ghost new_log_v = log_view(self.raft_log@);
             self.log = Ghost(self.log@.push(Entry::Set(LogField::RaftLog, LogValue::VLog(new_log_v))));
             proof {
                 assert(new_log_v =~= s0.log.push(
-                    LLogEntry { term: ae_term as int, value: ae_value as int }));
+                    LLogEntry { term: ae_entry_term as int, value: ae_value as int }));
                 lemma_seg_set(g1, LogField::RaftLog, LogValue::VLog(new_log_v), self.c@);
             }
         }
 
-        // -- advance commit index per the leader's word --
-        if ae_leader_commit > self.commit_index {
-            let cap: u64 = if ae_has_entry { old_len as u64 + 1 } else { old_len as u64 };
-            let new_ci: u64 = if ae_leader_commit <= cap { ae_leader_commit } else { cap };
+        // -- advance commit index per the leader's word, capped at the end of
+        //    the payload (ae_commit_after / heartbeat_commit_after), never backwards --
+        let cap: u64 = if ae_has_entry { old_len as u64 + 1 } else { old_len as u64 };
+        let target: u64 = if ae_leader_commit <= cap { ae_leader_commit } else { cap };
+        if target > self.commit_index {
             let ghost g2 = self.log@;
-            self.commit_index = new_ci;
-            self.log = Ghost(self.log@.push(Entry::Set(LogField::CommitIndex, LogValue::VInt(new_ci as int))));
-            proof { lemma_seg_set(g2, LogField::CommitIndex, LogValue::VInt(new_ci as int), self.c@); }
+            self.commit_index = target;
+            self.log = Ghost(self.log@.push(Entry::Set(LogField::CommitIndex, LogValue::VInt(target as int))));
+            proof { lemma_seg_set(g2, LogField::CommitIndex, LogValue::VInt(target as int), self.c@); }
         }
 
         // -- respond --
         let ghost resp = append_resp(s0, c, ae_term, ae_prev_index, ae_has_entry);
         self.send(Ghost(resp));
 
-        let ghost lab = fae_label(ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry, ae_leader_commit);
-        proof {
-            assert(seg_sends(self.log@) =~= seq![resp]);
-            assert(ae_term as int >= s0.current_term);
-            assert(s0.log.len() == old_len as int);
-            assert(LFollowerAppendEntries(
-                s0, replay(self.log@), c,
-                ae_term as int, ae_leader as int, ae_prev_index as int, ae_prev_term as int,
-                ae_value as int, ae_has_entry, ae_leader_commit as int,
-                seg_sends(self.log@)));
+        if ae_has_entry {
+            let ghost lab = fae_label(ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_has_entry, ae_leader_commit);
+            proof {
+                assert(seg_sends(self.log@) =~= seq![resp]);
+                assert(ae_term as int >= s0.current_term);
+                assert(s0.log.len() == old_len as int);
+                assert(ae_prev_index as int == s0.log.len());
+                assert(truncate_ok(s0, ae_prev_index as int, ae_entry_term as int, ae_has_entry));
+                assert(ae_log_after(s0, ae_prev_index as int, ae_entry_term as int, ae_value as int, ae_has_entry)
+                    == s0.log.push(LLogEntry { term: ae_entry_term as int, value: ae_value as int }));
+                assert(replay(self.log@).log == ae_log_after(s0, ae_prev_index as int, ae_entry_term as int, ae_value as int, ae_has_entry));
+                assert(replay(self.log@).commit_index == ae_commit_after(s0, ae_leader_commit as int, ae_prev_index as int + 1));
+                assert(replay(self.log@).current_term == ae_term as int);
+                assert(replay(self.log@).role is Follower);
+                assert(replay(self.log@).has_voted == step_down_if_needed(s0, ae_term as int).has_voted);
+                assert(replay(self.log@).voted_for == step_down_if_needed(s0, ae_term as int).voted_for);
+                assert(replay(self.log@).votes_granted == step_down_if_needed(s0, ae_term as int).votes_granted);
+                assert(replay(self.log@).match_index == s0.match_index);
+                assert(replay(self.log@).next_index == s0.next_index);
+                assert(LFollowerAppendEntries(
+                    s0, replay(self.log@), c,
+                    ae_term as int, ae_leader as int, ae_prev_index as int, ae_prev_term as int,
+                    ae_entry_term as int, ae_value as int, ae_has_entry, ae_leader_commit as int,
+                    seg_sends(self.log@)));
+            }
+            self.close_seg(Ghost(lab));
+        } else {
+            let ghost lab = fhb_label(ae_term, ae_leader_commit);
+            proof {
+                assert(seg_sends(self.log@) =~= seq![resp]);
+                assert(ae_term as int >= s0.current_term);
+                assert(s0.log.len() == old_len as int);
+                assert(LFollowerHeartbeat(
+                    s0, replay(self.log@), c,
+                    ae_term as int, ae_leader_commit as int, seg_sends(self.log@)));
+            }
+            self.close_seg(Ghost(lab));
         }
-        self.close_seg(Ghost(lab));
 
         true
     }

@@ -117,7 +117,7 @@ verus! {
                             has_entry: st.kind->SendAppend_has_entry, leader_commit: st.kind->SendAppend_leader_commit,
                         })
                 &&& (forall |i: int| 0 <= i < st.sent.len() && #[trigger] st.sent[i] is AppendResponse && st.sent[i]->AppendResponse_success ==>
-                        (st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny || st.kind is StaleAppend)
+                        (st.kind is FollowerHeartbeat || st.kind is FollowerAppend || st.kind is StaleAppend)
                         && st.sent[i]->AppendResponse_follower == st.server_id
                         && st.sent[i]->AppendResponse_term == s_.current_term)
                 &&& (st.kind is StaleAppend ==> {
@@ -136,8 +136,8 @@ verus! {
         assert(c.my_id == st.server_id);
         match st.kind {
             StepKind::SendAppend { .. } => { assert(st.sent.len() == 1); },
-            StepKind::FollowerAppendStrict { .. } => { assert(st.sent.len() == 1); },
-            StepKind::FollowerAppendAny { .. } => { assert(st.sent.len() == 1); },
+            StepKind::FollowerHeartbeat { .. } => { assert(st.sent.len() == 1); },
+            StepKind::FollowerAppend { .. } => { assert(st.sent.len() == 1); },
             StepKind::StaleAppend { pkt, term, prev } => {
                 assert(st.sent.len() == 1);
                 assert(LFollowerStaleAppend(s, s_, c, term, prev, st.sent));
@@ -674,8 +674,8 @@ verus! {
     {
         match st.kind {
             StepKind::AdvanceCommit { .. } => { lemma_scp_advance(ds, ds_, st); },
-            StepKind::FollowerAppendStrict { .. } => { lemma_follower_commit_prefix(ds, ds_, st); },
-            StepKind::FollowerAppendAny { .. } => { lemma_follower_commit_prefix(ds, ds_, st); },
+            StepKind::FollowerHeartbeat { .. } => { lemma_follower_commit_prefix(ds, ds_, st); },
+            StepKind::FollowerAppend { .. } => { lemma_follower_commit_prefix(ds, ds_, st); },
             StepKind::CommitByVote { .. } => { lemma_scp_commit_by_vote(ds, ds_, st); },
             _ => { lemma_scp_other(ds, ds_, st); },
         }
@@ -774,8 +774,8 @@ verus! {
             step_facts(ds, ds_, st),
             ServerCommitPrefix(ds),
             !(st.kind is AdvanceCommit),
-            !(st.kind is FollowerAppendStrict),
-            !(st.kind is FollowerAppendAny),
+            !(st.kind is FollowerHeartbeat),
+            !(st.kind is FollowerAppend),
             !(st.kind is CommitByVote),
         ensures scp_goal(ds_, st.server_id),
     {
@@ -800,7 +800,6 @@ verus! {
                 StepKind::StaleAppend { .. } => {},
                 StepKind::HandleAppendResponse { .. } => {},
                 StepKind::HandleAppendReject { .. } => {},
-                StepKind::HandleAppendRejectTo { .. } => {},
                 _ => { assert(false); },
             }
         }
@@ -824,7 +823,7 @@ verus! {
             ResponsesAgree(ds),
             CommitLogOk(ds),
             LeaderCompletenessGhost(ds),
-            st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny,
+            st.kind is FollowerHeartbeat || st.kind is FollowerAppend,
         ensures
             ({
                 let x = ds_.server_states[st.server_id];
@@ -850,7 +849,7 @@ verus! {
         requires
             step_facts(ds, ds_, st),
             ServerCommitPrefix(ds),
-            st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny,
+            st.kind is FollowerHeartbeat || st.kind is FollowerAppend,
             ds_.server_states[st.server_id].commit_index == st_s(ds, st).commit_index,
         ensures
             ({
@@ -869,8 +868,8 @@ verus! {
         let cl = ds.commit_log;
         let pkt = kind_pkt(st.kind).unwrap();
         let m = pkt.msg;
-        let strict = st.kind is FollowerAppendStrict;
-        assert(accept_post(ds, s, s_, c, m, st.sent, strict));
+        let heartbeat = st.kind is FollowerHeartbeat;
+        assert(accept_post(ds, s, s_, c, m, st.sent, heartbeat));
         let prev = m->AppendEntries_prev_index;
         let et = m->AppendEntries_entry_term;
         assert(ds_.commit_log == cl);
@@ -905,6 +904,7 @@ verus! {
     }
 
     /// Commit index advanced: only within the leader's committed, verified prefix.
+    #[verifier::rlimit(40)]
     proof fn lemma_follower_commit_prefix_advanced(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_facts(ds, ds_, st),
@@ -914,7 +914,7 @@ verus! {
             ResponsesAgree(ds),
             CommitLogOk(ds),
             LeaderCompletenessGhost(ds),
-            st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny,
+            st.kind is FollowerHeartbeat || st.kind is FollowerAppend,
             ds_.server_states[st.server_id].commit_index != st_s(ds, st).commit_index,
         ensures
             ({
@@ -934,8 +934,8 @@ verus! {
         let cl = ds.commit_log;
         let pkt = kind_pkt(st.kind).unwrap();
         let m = pkt.msg;
-        let strict = st.kind is FollowerAppendStrict;
-        assert(accept_post(ds, s, s_, c, m, st.sent, strict));
+        let heartbeat = st.kind is FollowerHeartbeat;
+        assert(accept_post(ds, s, s_, c, m, st.sent, heartbeat));
         lemma_ae_packet_facts(ds, pkt);
         let t = m->AppendEntries_term;
         let tl = ds.term_log[t];
@@ -953,8 +953,9 @@ verus! {
         let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
             ds.term_log.dom().contains(t2) && t2 <= t && lc <= ds.term_commit[t2];
         assert(ds_.term_log.dom().contains(t2) && ci_ <= ds_.term_commit[t2] && t2 <= s_.current_term);
-        if strict && !m->AppendEntries_has_entry {
+        if heartbeat {
             // Heartbeat: the carried commit is one this follower acknowledged at t.
+            assert(!m->AppendEntries_has_entry);
             assert(prev == 0 && s_.log == s.log);
             let mm = choose |mm: int| #![trigger success_response(ds, t, mm, pkt.dst)]
                 mm >= lc && success_response(ds, t, mm, pkt.dst);

@@ -74,7 +74,7 @@ RequestVote/VoteResponse 的 commit 信息指向已提交前缀；leader 的 `ma
 
 **commit-transfer 引理**（`decreases U`）：`T < U`，`N ≤ term_commit`-候选且 `term_log[T][N-1].term == T`，
 复制多数派 Q 与 `term_voters[U]` 相交于 w；ARVote 的冲突项落在 (T, U) 内，由归纳假设排除；
-于是 w 投票时持有 `term_log[T].take(N)`；`log_up_to_date` + LFL/TLC 推出 `term_log[U].take(N) == term_log[T].take(N)`
+于是 w 投票时持有 `term_log[T].take(N)`；`candidate_log_ok` + LFL/TLC 推出 `term_log[U].take(N) == term_log[T].take(N)`
 （`log[N-1].term == T` 这一 guard 恰在此处保证 `L_U` 的末 term ≥ T——即 Figure 8 的排除点）。
 LCG 的两个归纳情形（新 leader 当选、leader 推进 commit）都调用它。
 

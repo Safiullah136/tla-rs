@@ -120,7 +120,7 @@ verus! {
             TermLogsWellFormed(ds),
             AppendEntriesFromTermLog(ds),
             log_change(ds, ds_, st),
-            st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny,
+            st.kind is FollowerHeartbeat || st.kind is FollowerAppend,
             ds_.term_log == ds.term_log,
             ds.term_log.dom().contains(t),
             t <= st_s(ds, st).current_term,
@@ -133,8 +133,8 @@ verus! {
         let c = st_c(ds, st);
         let pkt = kind_pkt(st.kind).unwrap();
         let mm = pkt.msg;
-        let strict = st.kind is FollowerAppendStrict;
-        assert(accept_post(ds, s, s_, c, mm, st.sent, strict));
+        let heartbeat = st.kind is FollowerHeartbeat;
+        assert(accept_post(ds, s, s_, c, mm, st.sent, heartbeat));
         lemma_ae_packet_facts(ds, pkt);
         let tp = mm->AppendEntries_term;
         let tlp = ds.term_log[tp];
@@ -254,7 +254,7 @@ verus! {
                             ds.server_states[f].current_term, ds.server_states[f].current_term, false);
                     } else {
                         assert(term <= s.current_term);
-                        if st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny {
+                        if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {
                             assert(!(s_.role is Leader));
                             assert(ds_.term_log == ds.term_log);
                             lemma_agree_after_accept(ds, ds_, st, term, mi);
@@ -305,8 +305,8 @@ verus! {
                         }
                         lemma_agree_from_prefix(ds_, s_.log, tp, mi, s_.current_term, false);
                     } else {
-                        let strict = st.kind is FollowerAppendStrict;
-                        assert(accept_post(ds, s, s_, c, pkt.msg, st.sent, strict));
+                        let heartbeat = st.kind is FollowerHeartbeat;
+                        assert(accept_post(ds, s, s_, c, pkt.msg, st.sent, heartbeat));
                         let last_new = pkt.msg->AppendEntries_prev_index + ae_entry_count(pkt.msg->AppendEntries_has_entry);
                         assert(mi == last_new);
                         assert(prefix_eq(s_.log, ds.term_log[tp], last_new));
@@ -360,7 +360,7 @@ verus! {
                     assert(ds_.term_log[t] == s_.log);
                     assert(prefix_eq(s_.log, ds_.term_log[t], ds_.term_log[t].len() as int));
                     lemma_agree_from_prefix(ds_, s_.log, t, ds_.term_log[t].len() as int, s_.current_term, false);
-                } else if st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny {
+                } else if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {
                     assert(!(s_.role is Leader));
                     assert(ds_.term_log == ds.term_log);
                     lemma_agree_after_accept(ds, ds_, st, t, m);
@@ -481,7 +481,7 @@ verus! {
                         assert(ds.network.contains(p)) by {
                             if !ds.network.contains(p) {
                                 // GrantVote / BecomeLeader send no AppendResponse.
-                                assert(st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny || st.kind is StaleAppend);
+                                assert(st.kind is FollowerHeartbeat || st.kind is FollowerAppend || st.kind is StaleAppend);
                                 assert(false);
                             }
                         }

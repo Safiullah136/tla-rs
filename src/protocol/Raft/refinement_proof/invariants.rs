@@ -1,5 +1,6 @@
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
 use crate::protocol::Raft::refinement_proof::message_invariants::*;
@@ -1503,7 +1504,7 @@ verus! {
     }
 
     /// When LHandleMessage processes a RequestVote and grants a vote,
-    /// the RequestVote's log parameters pass log_up_to_date against the
+    /// the RequestVote's log parameters pass candidate_log_ok against the
     /// voter's pre-state log.
     proof fn lemma_granted_vote_log_up_to_date(
         s: LState, s_: LState, c: LConstants,
@@ -1516,7 +1517,7 @@ verus! {
             sent_packets[0]->VoteResponse_granted,
         ensures
             msg is RequestVote,
-            // The log_up_to_date check: candidate's log params vs voter's pre-state log
+            // The candidate_log_ok check: candidate's log params vs voter's pre-state log
             ({
                 let lt = msg->RequestVote_last_log_term;
                 let li = msg->RequestVote_last_log_index;
@@ -1531,8 +1532,8 @@ verus! {
         // produces a granted VoteResponse (via LGrantVote).
         // LHandleRequestVoteMsg: s_mid = step_down_if_needed(s, term).
         // step_down_if_needed preserves s.log (s_mid.log == s.log).
-        // The log_up_to_date check is log_up_to_date(s_mid, last_log_term, last_log_index).
-        // Since s_mid.log == s.log, this gives us log_up_to_date against s.log.
+        // The candidate_log_ok check is candidate_log_ok(s_mid, last_log_term, last_log_index).
+        // Since s_mid.log == s.log, this gives us candidate_log_ok against s.log.
         // LGrantVote: s_.log == s_mid.log == s.log.
     }
 

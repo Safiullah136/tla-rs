@@ -6,6 +6,7 @@
 
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
 use vstd::prelude::*;
@@ -17,8 +18,8 @@ verus! {
     pub enum StepKind {
         Timeout,
         ClientRequest { value: int },
-        /// Any of the three leader sends (strict / advance / any): the state is
-        /// unchanged except possibly next_index, and one AppendEntries is sent.
+        /// Either leader send (general / advance): the state is unchanged
+        /// except possibly next_index, and one AppendEntries is sent.
         SendAppend { follower: int, entry_term: int, value: int, prev: int, prev_term: int, has_entry: bool, leader_commit: int },
         AdvanceCommit { nci: int },
         BecomeLeader,
@@ -28,13 +29,13 @@ verus! {
         RejectVote { pkt: LRaftPacket, term: int, cand: int, lli: int, llt: int },
         CommitByVote { pkt: LRaftPacket, term: int, commit: int, commit_term: int },
         ReceiveVoteGranted { pkt: LRaftPacket, term: int, voter: int },
-        FollowerAppendStrict { pkt: LRaftPacket, term: int, leader: int, prev: int, prev_term: int, value: int, has_entry: bool, leader_commit: int },
-        FollowerAppendAny { pkt: LRaftPacket, term: int, leader: int, prev: int, prev_term: int, entry_term: int, value: int, has_entry: bool, leader_commit: int },
+        /// An entry-less AppendEntries at prev 0 (LFollowerHeartbeat).
+        FollowerHeartbeat { pkt: LRaftPacket, term: int, leader_commit: int },
+        FollowerAppend { pkt: LRaftPacket, term: int, leader: int, prev: int, prev_term: int, entry_term: int, value: int, has_entry: bool, leader_commit: int },
         RejectAppend { pkt: LRaftPacket, term: int, prev: int, prev_term: int, has_entry: bool },
         StaleAppend { pkt: LRaftPacket, term: int, prev: int },
         HandleAppendResponse { pkt: LRaftPacket, term: int, match_index: int, follower: int },
-        HandleAppendReject { pkt: LRaftPacket, term: int, match_index: int, follower: int },
-        HandleAppendRejectTo { pkt: LRaftPacket, term: int, match_index: int, follower: int, new_next: int },
+        HandleAppendReject { pkt: LRaftPacket, term: int, match_index: int, follower: int, new_next: int },
     }
 
     /// The packet a message-triggered kind carries.
@@ -45,13 +46,12 @@ verus! {
             StepKind::RejectVote { pkt, .. } => Some(pkt),
             StepKind::CommitByVote { pkt, .. } => Some(pkt),
             StepKind::ReceiveVoteGranted { pkt, .. } => Some(pkt),
-            StepKind::FollowerAppendStrict { pkt, .. } => Some(pkt),
-            StepKind::FollowerAppendAny { pkt, .. } => Some(pkt),
+            StepKind::FollowerHeartbeat { pkt, .. } => Some(pkt),
+            StepKind::FollowerAppend { pkt, .. } => Some(pkt),
             StepKind::RejectAppend { pkt, .. } => Some(pkt),
             StepKind::StaleAppend { pkt, .. } => Some(pkt),
             StepKind::HandleAppendResponse { pkt, .. } => Some(pkt),
             StepKind::HandleAppendReject { pkt, .. } => Some(pkt),
-            StepKind::HandleAppendRejectTo { pkt, .. } => Some(pkt),
             _ => None,
         }
     }
@@ -96,7 +96,7 @@ verus! {
                     commit: pkt.msg->RequestVote_commit, commit_term: pkt.msg->RequestVote_commit_term,
                 }
                 &&& LGrantVote(s, s_, c, term, llt, lli, cand, sent)
-                &&& log_up_to_date(s, llt, lli)
+                &&& candidate_log_ok(s, llt, lli)
             },
             StepKind::RejectVote { pkt, term, cand, lli, llt } => {
                 &&& pkt.msg == LRaftMessage::RequestVote {
@@ -120,23 +120,19 @@ verus! {
                 &&& LReceiveVoteGranted(s, s_, c, term, true, voter, sent)
                 &&& term == s.current_term
             },
-            StepKind::FollowerAppendStrict { pkt, term, leader, prev, prev_term, value, has_entry, leader_commit } => {
-                &&& pkt.msg == LRaftMessage::AppendEntries {
-                    term, leader, prev_index: prev, prev_term,
-                    entry_term: pkt.msg->AppendEntries_entry_term,
-                    value, has_entry, leader_commit,
-                }
-                &&& (has_entry ==> pkt.msg->AppendEntries_entry_term == term)
-                &&& (!has_entry ==> prev == 0)
-                &&& LFollowerAppendEntries(s, s_, c, term, leader, prev, prev_term, value, has_entry, leader_commit, sent)
-                &&& prev_log_ok(s, prev, prev_term)
-                &&& append_pos_ok(s, prev, has_entry)
+            StepKind::FollowerHeartbeat { pkt, term, leader_commit } => {
+                &&& pkt.msg is AppendEntries
+                &&& pkt.msg->AppendEntries_term == term
+                &&& pkt.msg->AppendEntries_prev_index == 0
+                &&& !pkt.msg->AppendEntries_has_entry
+                &&& pkt.msg->AppendEntries_leader_commit == leader_commit
+                &&& LFollowerHeartbeat(s, s_, c, term, leader_commit, sent)
             },
-            StepKind::FollowerAppendAny { pkt, term, leader, prev, prev_term, entry_term, value, has_entry, leader_commit } => {
+            StepKind::FollowerAppend { pkt, term, leader, prev, prev_term, entry_term, value, has_entry, leader_commit } => {
                 &&& pkt.msg == LRaftMessage::AppendEntries {
                     term, leader, prev_index: prev, prev_term, entry_term, value, has_entry, leader_commit,
                 }
-                &&& LFollowerAppendEntriesAny(s, s_, c, term, leader, prev, prev_term, entry_term, value, has_entry, leader_commit, sent)
+                &&& LFollowerAppendEntries(s, s_, c, term, leader, prev, prev_term, entry_term, value, has_entry, leader_commit, sent)
             },
             StepKind::RejectAppend { pkt, term, prev, prev_term, has_entry } => {
                 &&& pkt.msg is AppendEntries
@@ -160,16 +156,11 @@ verus! {
                         follower as u64, match_index as u64, sent)
                 &&& term == s.current_term
             },
-            StepKind::HandleAppendReject { pkt, term, match_index, follower } => {
-                &&& pkt.msg == LRaftMessage::AppendResponse { term, success: false, match_index, follower }
-                &&& 0 <= follower <= u64::MAX as int
-                &&& LHandleAppendReject(s, s_, c, term, false, match_index, follower, follower as u64, sent)
-            },
-            StepKind::HandleAppendRejectTo { pkt, term, match_index, follower, new_next } => {
+            StepKind::HandleAppendReject { pkt, term, match_index, follower, new_next } => {
                 &&& pkt.msg == LRaftMessage::AppendResponse { term, success: false, match_index, follower }
                 &&& 0 <= follower <= u64::MAX as int
                 &&& 0 <= new_next <= u64::MAX as int
-                &&& LHandleAppendRejectTo(s, s_, c, term, false, match_index, follower,
+                &&& LHandleAppendReject(s, s_, c, term, false, match_index, follower,
                         follower as u64, new_next as u64, sent)
             },
         }
@@ -218,7 +209,7 @@ verus! {
                 if LStepDown(s, s_, c, term, sent) {
                     StepKind::StepDown { pkt, new_term: term }
                 } else if LGrantVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent)
-                          && log_up_to_date(s, last_log_term, last_log_index) {
+                          && candidate_log_ok(s, last_log_term, last_log_index) {
                     StepKind::GrantVote { pkt, term, cand: candidate, lli: last_log_index, llt: last_log_term }
                 } else if LRejectVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent) {
                     StepKind::RejectVote { pkt, term, cand: candidate, lli: last_log_index, llt: last_log_term }
@@ -240,16 +231,13 @@ verus! {
             LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit } => {
                 if LStepDown(s, s_, c, term, sent) {
                     StepKind::StepDown { pkt, new_term: term }
-                } else if LFollowerAppendEntries(s, s_, c, term, leader, prev_index, prev_term, value, has_entry, leader_commit, sent)
-                          && prev_log_ok(s, prev_index, prev_term)
-                          && append_pos_ok(s, prev_index, has_entry)
-                          && (has_entry ==> entry_term == term)
-                          && (!has_entry ==> prev_index == 0) {
-                    StepKind::FollowerAppendStrict { pkt, term, leader, prev: prev_index, prev_term, value, has_entry, leader_commit }
+                } else if LFollowerHeartbeat(s, s_, c, term, leader_commit, sent)
+                          && !has_entry && prev_index == 0 {
+                    StepKind::FollowerHeartbeat { pkt, term, leader_commit }
                 } else if LRejectAppendEntries(s, s_, c, term, prev_index, prev_term, has_entry, sent) {
                     StepKind::RejectAppend { pkt, term, prev: prev_index, prev_term, has_entry }
-                } else if LFollowerAppendEntriesAny(s, s_, c, term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit, sent) {
-                    StepKind::FollowerAppendAny { pkt, term, leader, prev: prev_index, prev_term, entry_term, value, has_entry, leader_commit }
+                } else if LFollowerAppendEntries(s, s_, c, term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit, sent) {
+                    StepKind::FollowerAppend { pkt, term, leader, prev: prev_index, prev_term, entry_term, value, has_entry, leader_commit }
                 } else {
                     assert(LFollowerStaleAppend(s, s_, c, term, prev_index, sent));
                     StepKind::StaleAppend { pkt, term, prev: prev_index }
@@ -270,23 +258,14 @@ verus! {
                     assert(f == follower as u64);
                     assert(nmi == match_index as u64);
                     StepKind::HandleAppendResponse { pkt, term, match_index, follower }
-                } else if exists |f: u64|
-                        LHandleAppendReject(s, s_, c, term, success, match_index, follower, f, sent)
-                        && f as int == follower {
-                    let f = choose |f: u64|
-                        LHandleAppendReject(s, s_, c, term, success, match_index, follower, f, sent)
-                        && f as int == follower;
-                    assert(!success);
-                    assert(f == follower as u64);
-                    StepKind::HandleAppendReject { pkt, term, match_index, follower }
                 } else {
                     let (f, nni) = choose |f: u64, nni: u64|
-                        LHandleAppendRejectTo(s, s_, c, term, success, match_index, follower, f, nni, sent)
+                        LHandleAppendReject(s, s_, c, term, success, match_index, follower, f, nni, sent)
                         && f as int == follower;
                     assert(!success);
                     assert(f == follower as u64);
                     assert(nni == (nni as int) as u64);
-                    StepKind::HandleAppendRejectTo { pkt, term, match_index, follower, new_next: nni as int }
+                    StepKind::HandleAppendReject { pkt, term, match_index, follower, new_next: nni as int }
                 }
             },
         }
@@ -316,19 +295,6 @@ verus! {
                 let k = StepKind::ClientRequest { value };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
-            } else if exists |follower: int, ev: int, pli: int, plt: int, he: bool|
-                    LSendAppendEntries(s, s_, c, follower, ev, pli, plt, he, sent)
-                    && (he || pli > 0 || heartbeat_commit_ok(s, follower, s.commit_index))
-                    && target == Some(follower) {
-                let (follower, ev, pli, plt, he) = choose |follower: int, ev: int, pli: int, plt: int, he: bool|
-                    LSendAppendEntries(s, s_, c, follower, ev, pli, plt, he, sent)
-                    && (he || pli > 0 || heartbeat_commit_ok(s, follower, s.commit_index))
-                    && target == Some(follower);
-                assert(s_ == (LState { next_index: s_.next_index, ..s }));
-                assert(ae_payload_ok(s, s.current_term, ev, pli, plt, he));
-                let k = StepKind::SendAppend { follower, entry_term: s.current_term, value: ev, prev: pli, prev_term: plt, has_entry: he, leader_commit: s.commit_index };
-                assert(kind_holds(k, ds, server_id, s, s_, c, sent));
-                k
             } else if exists |follower: int, et: int, ev: int, pli: int, plt: int, lc: int, fu: u64|
                     LSendAppendEntriesAdvance(s, s_, c, follower, et, ev, pli, plt, lc, fu, sent)
                     && target == Some(follower) {
@@ -340,10 +306,10 @@ verus! {
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             } else if exists |follower: int, et: int, ev: int, pli: int, plt: int, he: bool, lc: int|
-                    LSendAppendEntriesAny(s, s_, c, follower, et, ev, pli, plt, he, lc, sent)
+                    LSendAppendEntries(s, s_, c, follower, et, ev, pli, plt, he, lc, sent)
                     && target == Some(follower) {
                 let (follower, et, ev, pli, plt, he, lc) = choose |follower: int, et: int, ev: int, pli: int, plt: int, he: bool, lc: int|
-                    LSendAppendEntriesAny(s, s_, c, follower, et, ev, pli, plt, he, lc, sent)
+                    LSendAppendEntries(s, s_, c, follower, et, ev, pli, plt, he, lc, sent)
                     && target == Some(follower);
                 assert(s_ == (LState { next_index: s_.next_index, ..s }));
                 let k = StepKind::SendAppend { follower, entry_term: et, value: ev, prev: pli, prev_term: plt, has_entry: he, leader_commit: lc };

@@ -179,7 +179,7 @@ verus! {
     /// VoteResponse to the leader in the network; the leader's own RequestVote
     /// is in the network, its election log (vote_log[(leader, t)]) is a prefix
     /// of term_log[t], and every voter's vote log is not more up to date than
-    /// the election log (the vote was granted under log_up_to_date).
+    /// the election log (the vote was granted under candidate_log_ok).
     pub open spec fn TermVotersOk(ds: RaftDistributedState) -> bool {
         forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==> {
             let l = ds.term_leader[t];
@@ -319,7 +319,7 @@ verus! {
             }
     }
 
-    /// A granted vote was granted under log_up_to_date against the
+    /// A granted vote was granted under candidate_log_ok against the
     /// candidate's RequestVote summary: the recorded vote log is not more up
     /// to date than that summary.
     pub open spec fn VotesUpToDate(ds: RaftDistributedState) -> bool {

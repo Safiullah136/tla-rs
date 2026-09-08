@@ -59,13 +59,13 @@ verus! {
             },
             StepKind::GrantVote { pkt, term, cand, lli, llt } => {
                 assert(st.sent.len() == 1);
-                assert(log_up_to_date(s, llt, lli));
+                assert(candidate_log_ok(s, llt, lli));
                 assert(log_up_to_date_seq(s.log, llt, lli));
             },
             StepKind::RejectVote { .. } => { assert(st.sent.len() == 1); assert(!st.sent[0]->VoteResponse_granted); },
             StepKind::SendAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendEntries); },
-            StepKind::FollowerAppendStrict { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
-            StepKind::FollowerAppendAny { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
+            StepKind::FollowerHeartbeat { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
+            StepKind::FollowerAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             StepKind::RejectAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             StepKind::StaleAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             _ => { assert(st.sent.len() == 0); },
@@ -97,10 +97,10 @@ verus! {
             StepKind::GrantVote { .. } => {},
             StepKind::Timeout => {},
             StepKind::StepDown { .. } => { assert(!s_.has_voted); },
-            StepKind::FollowerAppendStrict { .. } => {
+            StepKind::FollowerHeartbeat { .. } => {
                 if s_.current_term > s.current_term { assert(!s_.has_voted); }
             },
-            StepKind::FollowerAppendAny { .. } => {
+            StepKind::FollowerAppend { .. } => {
                 if s_.current_term > s.current_term { assert(!s_.has_voted); }
             },
             StepKind::StaleAppend { .. } => {

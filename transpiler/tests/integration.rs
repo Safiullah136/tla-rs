@@ -635,8 +635,13 @@ fn test_raft_type_generation() {
 
 #[test]
 fn test_raft_function_transpilation() {
+    // The Raft spec is split (2026-09): atomic actions in raft.rs, the
+    // composite handlers and LNext in raft_composite.rs.
     let spec_source = std::fs::read_to_string("../src/protocol/Raft/raft.rs")
-        .expect("Failed to read Raft raft.rs");
+        .expect("Failed to read Raft raft.rs")
+        + "\n"
+        + &std::fs::read_to_string("../src/protocol/Raft/raft_composite.rs")
+            .expect("Failed to read Raft raft_composite.rs");
     // After the Phase 55 migration the modes live inline in raft.rs; the
     // sidecar read is kept for the pre-migration state.
     let annotation_source =
@@ -651,9 +656,9 @@ fn test_raft_function_transpilation() {
         skip_functions: vec![
             "LNext".to_string(),
             "LBecomeLeader".to_string(),
-            "LFollowerAppendEntries".to_string(),
+            "LFollowerAppendEntriesStrict".to_string(),
             "LHandleAppendResponse".to_string(),
-            "LHandleAppendReject".to_string(),
+            "LHandleAppendRejectStrict".to_string(),
             "LHandleVoteResponseMsg".to_string(),
             "LHandleAppendResponseMsg".to_string(),
             "LHandleMessage".to_string(),
@@ -695,8 +700,8 @@ fn test_raft_function_transpilation() {
         "Should generate CClientRequest"
     );
     assert!(
-        output.contains("pub exec fn CSendAppendEntries"),
-        "Should generate CSendAppendEntries"
+        output.contains("pub exec fn CSendAppendEntriesStrict"),
+        "Should generate CSendAppendEntriesStrict"
     );
     // CAdvanceCommitIndex/CTryAdvanceCommitIndex skipped (complex exists quantifier)
     assert!(
@@ -718,8 +723,8 @@ fn test_raft_function_transpilation() {
         "Should NOT generate CHandleAppendResponse"
     );
     assert!(
-        !output.contains("pub exec fn CHandleAppendReject"),
-        "Should NOT generate CHandleAppendReject"
+        !output.contains("pub exec fn CHandleAppendRejectStrict"),
+        "Should NOT generate CHandleAppendRejectStrict"
     );
 
     // Check that ensures clauses reference spec functions
@@ -744,7 +749,10 @@ fn test_raft_annotation_parsing() {
     // Phase 55 moved the modes inline; this asserts the migrated directives
     // carry the same annotations the sidecar used to.
     let spec_source = std::fs::read_to_string("../src/protocol/Raft/raft.rs")
-        .expect("Failed to read Raft raft.rs");
+        .expect("Failed to read Raft raft.rs")
+        + "\n"
+        + &std::fs::read_to_string("../src/protocol/Raft/raft_composite.rs")
+            .expect("Failed to read Raft raft_composite.rs");
     let parsed = verus_transpiler::VerusParser::new(spec_source)
         .parse_spec_functions_annotated()
         .unwrap();
@@ -789,12 +797,12 @@ fn test_raft_annotation_parsing() {
     );
 
     let send_ae = funcs
-        .get("LSendAppendEntries")
-        .expect("Should have LSendAppendEntries");
+        .get("LSendAppendEntriesStrict")
+        .expect("Should have LSendAppendEntriesStrict");
     assert_eq!(
         send_ae.param_modes.len(),
         9,
-        "LSendAppendEntries should have 9 params (s, s_, c, follower, entry_value, prev_log_index, prev_log_term, has_entry, sent_packets)"
+        "LSendAppendEntriesStrict should have 9 params (s, s_, c, follower, entry_value, prev_log_index, prev_log_term, has_entry, sent_packets)"
     );
 }
 
@@ -1271,18 +1279,19 @@ fn assert_regen_matches_checked_in(
 
     // Annotations live inline in the spec after the Phase 55 migration; pass
     // the sidecar only while one still exists.
-    let mut args: Vec<String> = vec![
-        "--input".into(),
-        repo_root
-            .join(format!("src/protocol/{}/{}", protocol_dir, spec_file))
-            .display()
-            .to_string(),
+    let spec_path = repo_root.join(format!("src/protocol/{}/{}", protocol_dir, spec_file));
+    let mut args: Vec<String> = vec!["--input".into(), spec_path.display().to_string()];
+    for sibling in split_spec_siblings(spec_path.to_str().unwrap()) {
+        args.push("--extra-input".into());
+        args.push(sibling);
+    }
+    args.extend([
         "--config".into(),
         repo_root
             .join(format!("src/protocol/{}/{}", protocol_dir, toml_file))
             .display()
             .to_string(),
-    ];
+    ]);
     let automan_path = repo_root.join(format!("src/protocol/{}/{}", protocol_dir, automan_file));
     if automan_path.exists() {
         args.push("--annotations".into());
@@ -5514,10 +5523,33 @@ fn test_roundtrip_epaxos() {
 
 /// Helper: parse spec file and analyze LNext
 fn analyze_lnext(spec_path: &str) -> verus_transpiler::SchedulerConfig {
-    let spec_fns = verus_transpiler::parse_file(std::path::Path::new(spec_path))
+    let mut spec_fns = verus_transpiler::parse_file(std::path::Path::new(spec_path))
         .unwrap_or_else(|e| panic!("Failed to parse {}: {}", spec_path, e));
+    // A split spec (Raft since 2026-09: raft.rs + raft_composite.rs) keeps
+    // LNext in the sibling file the transpiler takes as --extra-input.
+    for sibling in split_spec_siblings(spec_path) {
+        spec_fns.extend(
+            verus_transpiler::parse_file(std::path::Path::new(&sibling))
+                .unwrap_or_else(|e| panic!("Failed to parse {}: {}", sibling, e)),
+        );
+    }
     verus_transpiler::find_and_analyze_lnext(&spec_fns, "LNext", "L", "C")
         .unwrap_or_else(|| panic!("LNext not found or not a disjunction in {}", spec_path))
+}
+
+/// The extra spec files a split protocol spec is transpiled with
+/// (`--extra-input`): `<module>_composite.rs` next to `<module>.rs` when it exists.
+fn split_spec_siblings(spec_path: &str) -> Vec<String> {
+    let path = std::path::Path::new(spec_path);
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return Vec::new();
+    };
+    let sibling = path.with_file_name(format!("{}_composite.rs", stem));
+    if sibling.exists() {
+        vec![sibling.display().to_string()]
+    } else {
+        Vec::new()
+    }
 }
 
 #[test]
@@ -5583,7 +5615,7 @@ fn test_analyze_lnext_raft() {
         .collect();
     assert!(names.contains(&"LTimeout"));
     assert!(names.contains(&"LClientRequest"));
-    assert!(names.contains(&"LSendAppendEntries"));
+    assert!(names.contains(&"LSendAppendEntriesStrict"));
     assert!(names.contains(&"LHandleMessage"));
     assert!(names.contains(&"LTryAdvanceCommitIndex"));
 }
@@ -6352,7 +6384,7 @@ fn test_exact_action_counts_per_protocol() {
             protocol: "Raft",
             total: 5,        // Phase 27.4: composite LNext
             msg_driven: 1,   // LHandleMessage
-            timer_driven: 4, // LTimeout, LClientRequest, LSendAppendEntries, LTryAdvanceCommitIndex
+            timer_driven: 4, // LTimeout, LClientRequest, LSendAppendEntriesStrict, LTryAdvanceCommitIndex
         },
         Expected {
             toml_path: "../src/protocol/ChainReplication/chain_transpile.toml",
