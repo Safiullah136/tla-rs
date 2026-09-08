@@ -116,9 +116,14 @@ verus! {
     }
 
     /// Reject a vote request (A0.5 hardening, raft.tla's RequestVoteResponse
-    /// with voteGranted=FALSE): stale term, already voted for another
-    /// candidate, or candidate's log not up-to-date. State unchanged; sends
-    /// the refusal (raft-rs always responds; previously unmodeled).
+    /// with voteGranted=FALSE). State unchanged; sends the refusal.
+    /// Unguarded (A3 pre-audit B1): refusing a vote is always safe -- it only
+    /// withholds a grant and the refusal is counted by nobody -- and raft-rs
+    /// refuses for a reason raft.tla does not have (a leader is already known
+    /// at this term), which this state cannot see. raft.tla's three reasons
+    /// (stale term, already voted for another, log not up-to-date) are what
+    /// the composite layer and the specimen exercise; they are the negation
+    /// of LGrantVote's guard.
     // Refinement-target only (not transpiled): this action exists for the
     // ghost-log refinement and the atomic safety proof; no host code is
     // generated from it, so it carries no @automan directive.
@@ -127,11 +132,6 @@ verus! {
         candidate_term: int, candidate_last_log_term: int, candidate_last_log_index: int,
         candidate_id: int, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
-        &&& ({
-            ||| candidate_term < s.current_term
-            ||| s.has_voted && s.voted_for != candidate_id
-            ||| !candidate_log_ok(s, candidate_last_log_term, candidate_last_log_index)
-        })
         &&& s_ == s
         // raft-rs attaches the voter's commit position to a refusal (H3).
         &&& sent_packets == seq![LRaftMessage::VoteResponse {

@@ -138,6 +138,10 @@ pub trait Storage {
     spec fn spec_entry_term(&self, idx: int) -> int;
     spec fn spec_entry_data(&self, idx: int) -> Seq<u8>;
 
+    /// [port, A3] The hard state `initial_state` reports (the gated
+    /// constructor checks it is the zero state: restart is not modeled).
+    spec fn spec_hard_state(&self) -> HardState;
+
     /// `initial_state` is called when Raft is initialized. This interface will return a `RaftState`
     /// which contains `HardState` and `ConfState`.
     ///
@@ -145,7 +149,7 @@ pub trait Storage {
     /// created with a configuration, and its last index and term should be greater than 0.
     fn initial_state(&self) -> (r: Result<RaftState>)
         requires self.wf(),
-        ensures r is Ok;
+        ensures r is Ok, r.unwrap().hard_state == self.spec_hard_state();
 
     /// Returns a slice of log entries in the range `[low, high)`.
     /// max_size limits the total size of the log entries returned if not `None`, however
@@ -268,6 +272,8 @@ impl MemStorageCore {
     pub closed spec fn spec_first_index(&self) -> int {
         if self.entries.len() > 0 { self.entries[0].index as int } else { self.snapshot_metadata.index + 1 }
     }
+
+    pub closed spec fn spec_hard_state(&self) -> HardState { self.raft_state.hard_state }
 
     pub closed spec fn spec_last_index(&self) -> int {
         if self.entries.len() > 0 { self.entries[self.entries.len() - 1].index as int } else { self.snapshot_metadata.index as int }
@@ -663,12 +669,16 @@ impl Storage for MemStorage {
     closed spec fn spec_last_index(&self) -> int { self.core.spec_last_index() }
     closed spec fn spec_entry_term(&self, idx: int) -> int { self.core.spec_entry_term(idx) }
     closed spec fn spec_entry_data(&self, idx: int) -> Seq<u8> { self.core.spec_entry_data(idx) }
+    closed spec fn spec_hard_state(&self) -> HardState { self.core.spec_hard_state() }
 
     /// Implements the Storage trait.
+    /// [port, T3] `raft_state.clone()` spelled field-wise: the derived Clone
+    /// of RaftState carries no specification, the hand-written ConfState one does.
     fn initial_state(&self) -> (r: Result<RaftState>)
-        ensures r is Ok,
+        ensures r is Ok, r.unwrap().hard_state == self.spec_hard_state(),
     {
-        Ok(self.rl().raft_state.clone())
+        let core = self.rl();
+        Ok(RaftState { hard_state: core.raft_state.hard_state, conf_state: core.raft_state.conf_state.clone() })
     }
 
     /// Implements the Storage trait.

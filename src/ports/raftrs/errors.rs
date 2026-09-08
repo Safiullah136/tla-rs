@@ -47,6 +47,16 @@ pub enum Error {
     ConfChangeError(String),
     /// The request snapshot is dropped.
     RequestSnapshotDropped,
+    // [port, A3] The verified entry points (audit §4.0): a message the
+    // network-boundary validator refused (`step_pre` does not hold), a
+    // message type outside the first-submission gate, a configuration
+    // outside the gate, a storage that is not empty at start, and a Ready
+    // advanced out of order (the records do not match the log).
+    StepInvalid,
+    StepOutsideGate,
+    ConfigOutsideGate,
+    StoreNotEmpty,
+    PersistContractViolated,
 }
 
 
@@ -68,6 +78,11 @@ impl std::fmt::Display for Error {
             Error::NotExists { id, set } => write!(f, "The node {} is not in the {} set.", id, set),
             Error::ConfChangeError(s) => write!(f, "{}", s),
             Error::RequestSnapshotDropped => write!(f, "raft: request snapshot dropped"),
+            Error::StepInvalid => write!(f, "raft: message rejected at the network boundary (step_pre)"),
+            Error::StepOutsideGate => write!(f, "raft: message type outside the first-submission gate"),
+            Error::ConfigOutsideGate => write!(f, "raft: config outside the first-submission gate"),
+            Error::StoreNotEmpty => write!(f, "raft: storage not empty at start (restart is not modeled)"),
+            Error::PersistContractViolated => write!(f, "raft: advance without the Ready being persisted"),
         }
     }
 }
@@ -97,6 +112,11 @@ impl PartialEq for Error {
             (Error::ConfigInvalid(ref e1), Error::ConfigInvalid(ref e2)) => e1 == e2,
             (Error::RequestSnapshotDropped, Error::RequestSnapshotDropped) => true,
             (Error::ConfChangeError(e1), Error::ConfChangeError(e2)) => e1 == e2,
+            (Error::StepInvalid, Error::StepInvalid) => true,
+            (Error::StepOutsideGate, Error::StepOutsideGate) => true,
+            (Error::ConfigOutsideGate, Error::ConfigOutsideGate) => true,
+            (Error::StoreNotEmpty, Error::StoreNotEmpty) => true,
+            (Error::PersistContractViolated, Error::PersistContractViolated) => true,
             _ => false,
         }
     }

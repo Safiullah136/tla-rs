@@ -34,7 +34,7 @@ refinement_proof 零触碰。将来 transpiler 管线重生成时可将 guard �
 | raft.tla | 我们 | 差别 |
 |---|---|---|
 | Timeout | `LTimeout` | raft.tla 自投票走消息，我们直接把自己放进 `votes_granted`（raft-rs 做法） |
-| RequestVote / HandleRequestVoteRequest | `LTimeout` 发送、`LGrantVote` / `LRejectVote` | 一致；我们的 RequestVote 多带 commit/commit_term（H3，供 `LCommitByVote`） |
+| RequestVote / HandleRequestVoteRequest | `LTimeout` 发送、`LGrantVote` / `LRejectVote` | 授票一致；拒票我们无 guard（任何请求都可拒，B1：raft-rs 在本任期已知 leader 时拒票，raft.tla 无此理由；拒票永远安全）；我们的 RequestVote 多带 commit/commit_term（H3，供 `LCommitByVote`） |
 | HandleRequestVoteResponse | `LReceiveVoteGranted` | raft.tla 还记 `votesResponded`，我们不记 |
 | BecomeLeader | `LBecomeLeader` | raft.tla 初始化 nextIndex = Len+1、matchIndex = 0；我们置空 map（next_index 在 A3 是未标记的影子字段） |
 | ClientRequest | `LClientRequest` | 一致；raft-rs 当选时追加的空条目也经此闭合（value_view 读空载荷） |

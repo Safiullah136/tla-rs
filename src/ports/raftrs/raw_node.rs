@@ -34,7 +34,7 @@ use crate::ports::raftrs::shims::slog::Logger;
 use crate::ports::raftrs::eraftpb::{ConfState, Entry, EntryType, HardState, Message, MessageType, Snapshot};
 use crate::ports::raftrs::errors::{Error, Result};
 use crate::ports::raftrs::read_only::ReadState;
-use crate::ports::raftrs::{config::Config, StateRole};
+use crate::ports::raftrs::{config::Config, StateRole, INVALID_ID};
 use crate::ports::raftrs::{storage::GetEntriesFor, GetEntriesContext, Raft, SoftState, Status, Storage};
 
 use crate::ports::raftrs::shims::slog::info;
@@ -357,7 +357,9 @@ impl<T: Storage> RawNode<T> {
     /// at the record's last index and holds the unstable window verbatim
     /// (`persisted_window_matches`). Without a snapshot record no snapshot is
     /// pending.
-    pub open spec fn persist_contract(&self) -> bool {
+    /// [A3] The checkable half of `persist_contract`: the last Ready record
+    /// and the log's indices agree (what `advance_checked` decides in exec).
+    pub open spec fn persist_records_ok(&self) -> bool {
         &&& self.records@.len() > 0
         &&& {
             let rec = self.records@.last();
@@ -368,9 +370,54 @@ impl<T: Storage> RawNode<T> {
                 &&& rl.unstable.entries.len() > 0
                 &&& rl.unstable.offset + rl.unstable.entries.len() - 1 == rec.last_entry.unwrap().0
                 &&& rl.store.spec_last_index() == rec.last_entry.unwrap().0
-                &&& rl.persisted_window_matches()
             }
         }
+    }
+
+    /// The storage half: what the host persisted reads back as the entries
+    /// it was given. Not decidable here (it is a property of the storage
+    /// implementation); the one clause of the contract that stays trusted.
+    pub open spec fn persist_storage_ok(&self) -> bool {
+        self.records@.len() > 0 && self.records@.last().last_entry is Some ==>
+            self.raft.r.raft_log.persisted_window_matches()
+    }
+
+    pub open spec fn persist_contract(&self) -> bool {
+        &&& self.persist_records_ok()
+        &&& self.persist_storage_ok()
+    }
+
+    /// [A3] `persist_records_ok` decided in exec, plus the Ready being the last one taken.
+    pub fn persist_records_check(&self, rd_number: u64) -> (r: bool)
+        requires self.wf(),
+        ensures r ==> self.persist_records_ok() && self.records@.last().number == rd_number,
+    {
+        if self.records.len() == 0 {
+            return false;
+        }
+        let rec = &self.records[self.records.len() - 1];
+        if rec.number != rd_number {
+            return false;
+        }
+        let store_last = match self.raft.store().last_index() { Ok(i) => i, Err(_) => { return false; } };
+        let offset = self.raft.raft_log.unstable.offset;
+        let win = self.raft.raft_log.unstable.entries.len();
+        if let Some((sidx, _)) = rec.snapshot {
+            if store_last == u64::MAX || store_last + 1 != offset {
+                return false;
+            }
+        } else if self.raft.raft_log.unstable.snapshot.is_some() {
+            return false;
+        }
+        if let Some((idx, _)) = rec.last_entry {
+            if win == 0 {
+                return false;
+            }
+            if offset + (win as u64) - 1 != idx || store_last != idx {
+                return false;
+            }
+        }
+        true
     }
 
     #[allow(clippy::new_ret_no_self)]
@@ -399,6 +446,137 @@ impl<T: Storage> RawNode<T> {
             id = rn.raft.id
         );
         Ok(rn)
+    }
+
+    /// [A3] The first-submission configuration gate (audit §3.3), decided
+    /// in exec so that the certificate's assumptions are checked, not trusted.
+    pub open spec fn config_in_gate_spec(c: Config) -> bool {
+        &&& c.id != INVALID_ID
+        &&& c.max_size_per_msg == 0
+        &&& !c.pre_vote
+        &&& !c.check_quorum
+        &&& c.read_only_option == crate::ports::raftrs::read_only::ReadOnlyOption::Safe
+        &&& !c.skip_bcast_commit
+        &&& !c.batch_append
+        &&& c.priority == 0
+        &&& c.disable_proposal_forwarding
+        &&& c.applied == 0
+        &&& c.max_inflight_msgs <= usize::MAX / 2
+    }
+
+    pub fn config_in_gate(c: &Config) -> (r: bool)
+        ensures r == Self::config_in_gate_spec(*c),
+    {
+        c.id != INVALID_ID
+            && c.max_size_per_msg == 0
+            && !c.pre_vote
+            && !c.check_quorum
+            && c.read_only_option == crate::ports::raftrs::read_only::ReadOnlyOption::Safe
+            && !c.skip_bcast_commit
+            && !c.batch_append
+            && c.priority == 0
+            && c.disable_proposal_forwarding
+            && c.applied == 0
+            && c.max_inflight_msgs <= usize::MAX / 2
+    }
+
+    /// [A3] The constructor the certificate covers: the configuration is
+    /// inside the gate, the storage is empty (first index 1, last index 0,
+    /// zero hard state -- restart is not modeled), and the node starts in the
+    /// spec's initial state.
+    pub fn new_gated(config: &Config, store: T, logger: &Logger) -> (r: Result<Self>)
+        requires store.wf(),
+        ensures r is Ok ==> {
+            let n = r.unwrap();
+            &&& n.wf()
+            &&& Self::config_in_gate_spec(*config)
+            &&& n.raft.r.id == config.id
+            &&& n.raft.r.state == StateRole::Follower
+            &&& n.raft.r.term == 0
+            &&& n.raft.r.vote == INVALID_ID
+            &&& n.raft.r.raft_log.committed == 0
+            &&& n.raft.r.raft_log.spec_last_index() == 0
+            &&& n.raft.prs.votes@ == Map::<u64, bool>::empty()
+            &&& n.commit_since_index == 0
+            &&& n.records@.len() == 0
+        },
+    {
+        if !Self::config_in_gate(config) {
+            return Err(Error::ConfigOutsideGate);
+        }
+        let first = match store.first_index() { Ok(i) => i, Err(_) => { return Err(Error::StoreNotEmpty); } };
+        let last = match store.last_index() { Ok(i) => i, Err(_) => { return Err(Error::StoreNotEmpty); } };
+        if first != 1 || last != 0 {
+            return Err(Error::StoreNotEmpty);
+        }
+        let rs = match store.initial_state() { Ok(rs) => rs, Err(_) => { return Err(Error::StoreNotEmpty); } };
+        if rs.hard_state.term != 0 || rs.hard_state.vote != 0 || rs.hard_state.commit != 0 {
+            return Err(Error::StoreNotEmpty);
+        }
+        let r = match Raft::new(config, store, logger) { Ok(r) => r, Err(e) => { return Err(e); } };
+        let mut rn = RawNode {
+            raft: r,
+            prev_hs: Default::default(),
+            prev_ss: Default::default(),
+            max_number: 0,
+            records: VecDeque::new(),
+            commit_since_index: config.applied,
+        };
+        rn.prev_hs = rn.raft.hard_state();
+        rn.prev_ss = rn.raft.soft_state();
+        Ok(rn)
+    }
+
+    /// [A3] The message types the first-submission gate keeps off the wire.
+    pub fn gated_msg_type(t: MessageType) -> bool {
+        matches!(
+            t,
+            MessageType::MsgSnapshot
+                | MessageType::MsgSnapStatus
+                | MessageType::MsgTransferLeader
+                | MessageType::MsgTimeoutNow
+                | MessageType::MsgReadIndex
+                | MessageType::MsgReadIndexResp
+                | MessageType::MsgRequestPreVote
+                | MessageType::MsgRequestPreVoteResponse
+                | MessageType::MsgCheckQuorum
+        )
+    }
+
+    /// [A3] `step` behind the network-boundary validator: gated message
+    /// types and messages that fail `step_pre` are refused (the spec treats a
+    /// refused message as lost), everything else is stepped. The certificate
+    /// covers hosts that deliver through this entry point.
+    pub fn step_checked(&mut self, m: Message) -> Result<()>
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
+        if Self::gated_msg_type(m.get_msg_type()) {
+            return Err(Error::StepOutsideGate);
+        }
+        if !self.raft.valid_incoming(&m) {
+            return Err(Error::StepInvalid);
+        }
+        self.step(m)
+    }
+
+    /// [A3] `advance` behind the persistence check: the Ready being advanced
+    /// must be the last one taken and the log's indices must agree with its
+    /// record (`persist_records_ok`). The storage half of the contract --
+    /// what was persisted reads back as given -- stays a precondition: it is
+    /// a property of the storage implementation, the certificate's one
+    /// trusted component.
+    pub fn advance_checked(&mut self, rd: Ready) -> (r: Result<LightReady>)
+        requires
+            old(self).wf(),
+            !old(self).raft.prs.conf.auto_leave,
+            old(self).persist_storage_ok(),
+        ensures self.wf(),
+    {
+        if !self.persist_records_check(rd.number()) {
+            return Err(Error::PersistContractViolated);
+        }
+        Ok(self.advance(rd))
     }
 
     /// Create a new RawNode given some [`Config`] and the default logger.

@@ -123,6 +123,17 @@ added 183、逐字保留 **98%**；`verus --crate-type=dylib --compile src/lib.r
 | `shims.rs` | T1, T9 | `slog`：`Logger` 单元类型 + 六个展开为 `()` 的空宏（`warn` 经 crate 根 `#[macro_export]` 别名绕开内建属性名冲突）；`rand`：`rng().random_range(a..b)` 为进程级 xorshift64*（选举超时抖动，区间内任意值合法）；`fail`：`fail_point!` 空宏；`raft_proto`：re-export eraftpb 及 helpers、`protocompat`、`prelude` |
 | `eraftpb.rs` | T2 | proto 消息 → `pub` 字段 struct；载荷字段 `Bytes = Arc<Vec<u8>>`（原版默认构建为 `bytes::Bytes`，§7.2）；singular message 字段用 `Option<_>`（prost/rust-protobuf "present" 语义，getter 缺省返回静态默认值）；提供源码调用到的全部 `get_/set_/mut_/take_/has_` 访问器；`compute_size` 按 protobuf3 线格式精确计算（varint tag/len、缺省省略、字段 16 双字节 tag），保证 `limit_size` 分批与原版逐字节一致；`PbMessage`/`PbMessageExt`/`PbError`；ConfChange 编解码用定长小端布局（仅 gate 路径可达） |
 
+**A3 入口（2026-09-08，信任基最小化，`raftrs-closability-preaudit.md` §7）**：port 自有的
+验证过的入口，原函数原样保留。`raft.rs`：`valid_incoming`（`ensures r ==> step_pre(m)`）、
+`step_checked`、自由函数 `append_msg_ok`；`step_pre` 增三条网络边界条件（B4 成功响应
+`index <= last_index`、B6 `entries.len() <= 1`、B10 `index > 0 ==> log_term > 0`）；`Raft::new`
+的受信契约补记空存储起始状态。`raw_node.rs`：`config_in_gate`/`new_gated`、`gated_msg_type`/
+`step_checked`、`persist_records_check`/`advance_checked`，`persist_contract` 拆为
+`persist_records_ok` + `persist_storage_ok`。`storage.rs`：trait 增 `spec fn spec_hard_state`，
+`initial_state` ensures 绑定它；`MemStorage::initial_state` 的 `clone()` 改逐字段（T3）。
+`errors.rs`：新增 `StepInvalid`/`StepOutsideGate`/`ConfigOutsideGate`/`StoreNotEmpty`/
+`PersistContractViolated`（T9，Display/PartialEq 同步）。
+
 ### 4.1 逐模块条目
 
 | 模块 | 原行 | T | 变换 | 备注 |

@@ -344,6 +344,32 @@ pub open spec fn append_msg_wf(m: Message) -> bool {
     &&& m.index + 1 + m.entries@.len() <= u64::MAX
 }
 
+/// [port, A3] `append_msg_wf` decided in exec: the entries are contiguous
+/// from `index + 1` and stay inside the index space.
+pub fn append_msg_ok(m: &Message) -> (r: bool)
+    ensures r ==> append_msg_wf(*m),
+{
+    let n = m.entries.len();
+    if m.index == u64::MAX || (n as u64) > u64::MAX - 1 - m.index {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        invariant
+            i <= n,
+            n == m.entries@.len(),
+            m.index + 1 + n <= u64::MAX,
+            forall|j: int| 0 <= j < i ==> #[trigger] m.entries@[j].index == m.index + 1 + j,
+        decreases n - i,
+    {
+        if m.entries[i].index != m.index + 1 + (i as u64) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// [port, T3] `campaign`'s byte-string tag as an enum (byte-string constants
 /// are outside the Verus subset; the `&'static [u8]` entry point is kept as
 /// an external wrapper for the tests).
@@ -427,10 +453,18 @@ impl<T: Storage> Raft<T> {
         &&& m.msg_type == MessageType::MsgHup ==> self.headroom() && self.r.promotable && m.term < u64::MAX - 1
         &&& m.msg_type == MessageType::MsgTimeoutNow ==> self.r.promotable ==> self.headroom() && m.term < u64::MAX - 1
         &&& m.msg_type == MessageType::MsgAppendResponse ==> m.index < u64::MAX && m.reject_hint < u64::MAX
+            // [A3 pre-audit B4] a success response reports a position of this log
+            // (raft-rs trusts the sender; the spec's LHandleAppendResponse needs it)
+            && (!m.reject ==> m.index <= self.r.raft_log.spec_last_index())
         &&& (m.msg_type == MessageType::MsgRequestVoteResponse || m.msg_type == MessageType::MsgRequestPreVoteResponse)
             ==> self.index_headroom() && (self.r.state == StateRole::PreCandidate ==> self.r.term < u64::MAX - 1)
         &&& m.msg_type == MessageType::MsgPropose ==> self.r.raft_log.spec_last_index() + 1 + m.entries@.len() <= u64::MAX
         &&& m.msg_type == MessageType::MsgAppend ==> append_msg_wf(m)
+            // [A3 pre-audit B6/B10] one entry per message (the spec's payload), and a
+            // real term behind a non-zero prev (raft-rs's `term()` answers 0 past the
+            // end, which would make a bogus prev "match" and then abort in the append)
+            && m.entries@.len() <= 1
+            && (m.index > 0 ==> m.log_term > 0)
         // a read-index request carries its context as the single entry (raft-rs indexes it)
         &&& m.msg_type == MessageType::MsgReadIndex ==> m.entries@.len() > 0
     }
@@ -440,11 +474,31 @@ impl<T: Storage> Raft<T> {
     // storage error). The contract records what the verified region relies on;
     // its assumptions: the stored hard state carries a term below u64::MAX and
     // `confchange::restore` leaves every progress well-formed.
+    // [A3] The contract also records the start state the body establishes:
+    // the log is the store's (empty unstable window), the node is a Follower,
+    // and on a zero hard state with `applied == 0` the term, vote and commit
+    // index are their initial values (`load_state` / `commit_apply` are
+    // skipped). What `new_gated` in raw_node.rs turns into LInit.
     #[allow(clippy::new_ret_no_self)]
     #[verifier::external_body]
     pub fn new(c: &Config, store: T, logger: &Logger) -> (r: Result<Self>)
         requires store.wf(), c.max_inflight_msgs <= usize::MAX / 2, c.applied < u64::MAX,
-        ensures r is Ok ==> r.unwrap().wf(),
+        ensures r is Ok ==> {
+            let n = r.unwrap();
+            &&& n.wf()
+            &&& n.r.id == c.id
+            &&& n.r.state == StateRole::Follower
+            &&& n.r.raft_log.store == store
+            &&& n.r.raft_log.unstable.entries.len() == 0
+            &&& n.r.raft_log.unstable.snapshot is None
+            &&& n.r.raft_log.spec_last_index() == store.spec_last_index()
+            &&& (store.spec_hard_state() == (HardState { term: 0, vote: 0, commit: 0 }) && c.applied == 0 ==> {
+                &&& n.r.term == 0
+                &&& n.r.vote == INVALID_ID
+                &&& n.r.raft_log.committed == store.spec_first_index() - 1
+                &&& n.prs.votes@ == Map::<u64, bool>::empty()
+            })
+        },
     {
         c.validate()?;
         let logger = logger.new(o!("raft_id" => c.id));
@@ -1713,6 +1767,48 @@ impl<T: Storage> Raft<T> {
             "log_index" => self.raft_log.last_index(),
             "to" => ?ids,
         );
+    }
+
+    /// [port, A3] The network-boundary validator: decides `step_pre(m)` from
+    /// the message and the node's own state, so that the host never has to
+    /// establish it by trust. Every conjunct of `step_pre` is one check here.
+    pub fn valid_incoming(&self, m: &Message) -> (r: bool)
+        requires self.wf(),
+        ensures r ==> self.step_pre(*m),
+    {
+        if m.term == u64::MAX {
+            return false;
+        }
+        let last = self.raft_log.last_index();
+        match m.get_msg_type() {
+            MessageType::MsgHup =>
+                self.term < u64::MAX - 1 && last <= u64::MAX - 2 && self.promotable && m.term < u64::MAX - 1,
+            MessageType::MsgTimeoutNow =>
+                !self.promotable || (self.term < u64::MAX - 1 && last <= u64::MAX - 2 && m.term < u64::MAX - 1),
+            MessageType::MsgAppendResponse =>
+                m.index < u64::MAX && m.reject_hint < u64::MAX && (m.reject || m.index <= last),
+            MessageType::MsgRequestVoteResponse | MessageType::MsgRequestPreVoteResponse =>
+                last <= u64::MAX - 2 && (self.state != StateRole::PreCandidate || self.term < u64::MAX - 1),
+            MessageType::MsgPropose =>
+                (m.entries.len() as u64) <= u64::MAX - 1 - last,
+            MessageType::MsgAppend =>
+                append_msg_ok(m) && m.entries.len() <= 1 && (m.index == 0 || m.log_term > 0),
+            MessageType::MsgReadIndex => m.entries.len() > 0,
+            _ => true,
+        }
+    }
+
+    /// [port, A3] `step` behind the validator: a message that does not
+    /// satisfy `step_pre` is refused with `Error::StepInvalid` instead of
+    /// being a precondition the caller has to discharge.
+    pub fn step_checked(&mut self, m: Message) -> Result<()>
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
+        if !self.valid_incoming(&m) {
+            return Err(Error::StepInvalid);
+        }
+        self.step(m)
     }
 
     /// Steps the raft along via a message. This should be called everytime your raft receives a

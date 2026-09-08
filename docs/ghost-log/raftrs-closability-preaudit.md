@@ -272,5 +272,11 @@ Follower 时无标记写入，stutter。
 最终证书的信任基：Storage 实现、宿主调用验证过的入口、abort 即安全。其余全部是
 Verus 检查过的。
 
-施工上这些和 B4/B6/B10 是同一批：`valid_incoming` 写一次，`step_pre` 的每条都对应它的
-一个分支。
+**落地（2026-09-08，同日）**：`Raft::valid_incoming`（`ensures r ==> step_pre(m)`，含 B4/B6/B10）
+与 `Raft::step_checked` / `RawNode::step_checked`（门外消息类型 `StepOutsideGate`，验证不过
+`StepInvalid`）；`RawNode::new_gated`（`config_in_gate` + 空存储 + 零 hard state，
+`ensures` term/vote/commit/last_index 全为 0、Follower、无票、无记录，即 `LInit` 的 port
+侧读数；`Raft::new` 的受信契约补记了空存储下的起始状态）；`RawNode::advance_checked`
+（`persist_records_check` 核对记录编号与日志索引；`persist_contract` 拆为可查的
+`persist_records_ok` 与受信的 `persist_storage_ok`）；`Storage::spec_hard_state` 进 trait。
+B1 同日落地：`LRejectVote` 去掉 guard。
