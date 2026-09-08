@@ -134,6 +134,12 @@ added 183、逐字保留 **98%**；`verus --crate-type=dylib --compile src/lib.r
 `errors.rs`：新增 `StepInvalid`/`StepOutsideGate`/`ConfigOutsideGate`/`StoreNotEmpty`/
 `PersistContractViolated`（T9，Display/PartialEq 同步）。
 
+**A4 入口（2026-09-08，`raftrs-closability-preaudit.md` §6.1 / `raftrs-composition.md`）**：
+`raw_node.rs` `new_gated` 增"本节点是 voter"检查（否则 `ConfigOutsideGate`），`c` 绑定为
+`{servers: range(0, |voters|), my_id: rank(voters, id)}`；`raft.rs` `step_pre` / `valid_incoming`
+增 B20（建模类型 ⟹ `from` 已配置）。port 自有新文件 `compose_bridge.rs`（`Raft::lemma_node_cert`，
+从 `ports/mod.rs` 声明，bench 的模块映射不含它）。
+
 ### 4.1 逐模块条目
 
 | 模块 | 原行 | T | 变换 | 备注 |

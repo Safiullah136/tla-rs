@@ -249,6 +249,7 @@ Follower 时无标记写入，stutter。
 | B17 | 视图 | 拒绝响应的 `index` 是被拒的 prev 位置（回退提示），spec 的 reject 响应 `match_index = 0` | `msg_view`：`reject ⟹ match_index = 0`（视图选择，不改 spec） |
 | B18 | 标签放宽 | 单节点集群在 Tick 组里直接当选（`campaign` → `poll` → Won），`BecomeLeader` 原来只绑 VoteResponse 触发 | `label_compatible`：`BecomeLeader` / `LoseElection` 对任意触发成立（无参数动作，放宽只削弱 wf，不动 refinement） |
 | B19 | 组合点 | 候选人在本任期收到 leader 的 Append/Heartbeat：raft-rs `become_follower` 清空计票，spec 的 follower accept 保留 `votes_granted` | 先闭 `LLoseElection`（同任期、清票、无守卫），再作为 Follower 闭 accept；两段同一 Recv 触发 |
+| B20 | 边界条件（A4） | 组合定理按发送方的 rank 索引网络包，非 voter 的 `from` 无 rank | `step_pre`：六种建模类型 ⟹ `progress ∋ m.from`（原先只对三种响应要求）；`valid_incoming` 同步 |
 
 ## 6. A3 施工顺序（按 §3 的组）
 
@@ -303,6 +304,10 @@ Follower 时无标记写入，stutter。
     `outside_gate()`。
   - 新增边界条件 B12–B19（§5）。`step` 加 `#[verifier::rlimit(120)]`（分发器一个函数体
     承载全部分支；投票分支的证明已抽成 `lemma_grant_vote` / `lemma_reject_vote`）。
+- **A4（组合定理）完成，2026-09-08**：见 `raftrs-composition.md`。索引空间改为 rank（视图、
+  标签、`c_bound` 全部换算），Entry 带路由端点（`Recv(src, m)` / `Send(dst, m)`），`routed`
+  进 `inv_core`，close 加第三张票 `seg_dsts_ok`，B20，`theorem_compose` / `theorem_compose_safety`
+  与桥 `lemma_node_cert`。
 
 ## 7. 信任基最小化（2026-09-08 裁决：能挪进验证区的都挪）
 

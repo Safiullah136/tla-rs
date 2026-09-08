@@ -42,7 +42,7 @@ use crate::ports::raftrs::shims::slog::info;
 use vstd::prelude::*;
 use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
 use crate::protocol::Raft::types::LConstants;
-use crate::ports::raftrs::coupling::ids_view;
+use crate::ports::raftrs::coupling::rank;
 
 verus! {
 
@@ -545,12 +545,17 @@ impl<T: Storage> RawNode<T> {
         {
             return Err(Error::ConfigOutsideGate);
         }
-        // [A3] bind the ghost constants to the configuration (`c_bound`)
+        // [A4] this node is one of the voters (its rank is its server index)
+        if r.prs.get(r.r.id).is_none() {
+            return Err(Error::ConfigOutsideGate);
+        }
+        // [A3] bind the ghost constants to the configuration (`c_bound`);
+        // [A4] servers are the voters' ranks 0..N-1
         let ghost voters = r.prs.conf.voters.incoming_view();
         r.c = Ghost(LConstants {
-            servers: ids_view(voters),
+            servers: Set::<int>::range(0, voters.len() as int),
             quorum_size: (voters.len() / 2 + 1) as int,
-            my_id: r.r.id as int,
+            my_id: rank(voters, r.r.id),
         });
         proof {
             r.prs.conf.learners@.lemma_len0_is_empty();

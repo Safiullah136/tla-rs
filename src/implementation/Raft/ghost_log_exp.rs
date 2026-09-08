@@ -208,19 +208,19 @@ impl ExpNode {
         requires
             old(self).inv(),
         ensures
-            self.log@ == old(self).log@.push(Entry::Recv(m)),
+            self.log@ == old(self).log@.push(Entry::Recv(0int, m)),
             log_inv(self.log@, self.c@),
             wf(self.log@),
             replay(self.log@) == replay(old(self).log@),
             seg_state(self.log@) == replay(old(self).log@),
             seg_sends(self.log@) == Seq::<LRaftMessage>::empty(),
-            seg_trigger(self.log@) == Option::Some(Entry::Recv(m)),
+            seg_trigger(self.log@) == Option::Some(Entry::Recv(0int, m)),
             self.coupled(),
             unchanged_fields(*old(self), *self),
     {
         let ghost l = self.log@;
-        self.log = Ghost(self.log@.push(Entry::Recv(m)));
-        proof { lemma_seg_open(l, Entry::Recv(m), self.c@); }
+        self.log = Ghost(self.log@.push(Entry::Recv(0int, m)));
+        proof { lemma_seg_open(l, Entry::Recv(0int, m), self.c@); }
     }
 
     fn open_tick(&mut self)
@@ -248,7 +248,7 @@ impl ExpNode {
             log_inv(old(self).log@, old(self).c@),
             wf(old(self).log@),
         ensures
-            self.log@ == old(self).log@.push(Entry::Send(m)),
+            self.log@ == old(self).log@.push(Entry::Send(0int, m)),
             log_inv(self.log@, self.c@),
             wf(self.log@),
             replay(self.log@) == replay(old(self).log@),
@@ -259,8 +259,8 @@ impl ExpNode {
             unchanged_fields(*old(self), *self),
     {
         let ghost l = self.log@;
-        self.log = Ghost(self.log@.push(Entry::Send(m)));
-        proof { lemma_seg_send(l, m, self.c@); }
+        self.log = Ghost(self.log@.push(Entry::Send(0int, m)));
+        proof { lemma_seg_send(l, 0int, m, self.c@); }
     }
 
     fn close_seg(&mut self, Ghost(label): Ghost<ActionLabel>)
@@ -463,7 +463,7 @@ impl ExpNode {
         proof {
             assert(seg_state(l_mid) == s_mid);
             assert(seg_sends(l_mid) == Seq::<LRaftMessage>::empty());
-            assert(seg_trigger(l_mid) == Option::Some(Entry::Recv(m)));
+            assert(seg_trigger(l_mid) == Option::Some(Entry::Recv(0int, m)));
         }
 
         // Transport the concrete up-to-date comparison into the spec guard

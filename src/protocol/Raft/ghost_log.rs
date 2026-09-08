@@ -143,14 +143,19 @@ pub enum ActionLabel {
 pub enum Entry {
     /// A message was received; opens a message-triggered group and
     /// provides the action parameters (binding checked by contract ①).
-    Recv(LRaftMessage),
+    /// The first field is the sender's server index (A4: what the
+    /// distributed model's packet `src` is; the responses of the group are
+    /// routed back to it, see `routed`).
+    Recv(int, LRaftMessage),
     /// A spontaneous trigger (timer, client input, leader-driven push);
     /// opens a group with no message payload.
     Tick,
     /// One write to protocol state, recording the complete new value.
     Set(LogField, LogValue),
-    /// A message was sent.
-    Send(LRaftMessage),
+    /// A message was sent. The first field is the destination server index
+    /// (A4: the packet `dst`); a broadcast (LTimeout's RequestVote) records
+    /// one `Send`, copies may go to every server (`dst_ok` lets it be any).
+    Send(int, LRaftMessage),
     /// Closes the current segment, claiming it is one atomic action.
     Close(ActionLabel),
 }
@@ -260,7 +265,7 @@ pub open spec fn sends_between(log: Seq<Entry>, lo: int, hi: int) -> Seq<LRaftMe
     } else {
         let rest = sends_between(log, lo, hi - 1);
         match log[hi - 1] {
-            Entry::Send(m) => rest.push(m),
+            Entry::Send(_, m) => rest.push(m),
             _ => rest,
         }
     }
@@ -452,13 +457,13 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             ActionLabel::AdvanceCommitIndex { .. } => true,
             // Message-triggered actions: parameters bound to the payload.
             ActionLabel::StepDown { new_term } => match t {
-                Entry::Recv(m) => msg_term(m) == new_term,
+                Entry::Recv(_, m) => msg_term(m) == new_term,
                 _ => false,
             },
             ActionLabel::GrantVote {
                 candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
             } => match t {
-                Entry::Recv(LRaftMessage::RequestVote {
+                Entry::Recv(_, LRaftMessage::RequestVote {
                     term, candidate, last_log_index, last_log_term, ..
                 }) => {
                     &&& candidate_term == term
@@ -469,7 +474,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 _ => false,
             },
             ActionLabel::ReceiveVoteGranted { vote_term, vote_granted, voter } => match t {
-                Entry::Recv(LRaftMessage::VoteResponse { term, granted, voter: v, .. }) => {
+                Entry::Recv(_, LRaftMessage::VoteResponse { term, granted, voter: v, .. }) => {
                     &&& vote_term == term
                     &&& vote_granted == granted
                     &&& voter == v
@@ -485,7 +490,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value,
                 ae_has_entry, ae_leader_commit,
             } => match t {
-                Entry::Recv(LRaftMessage::AppendEntries {
+                Entry::Recv(_, LRaftMessage::AppendEntries {
                     term, leader, prev_index, prev_term, entry_term, value, has_entry,
                     leader_commit,
                 }) => {
@@ -501,7 +506,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 _ => false,
             },
             ActionLabel::FollowerHeartbeat { ae_term, ae_leader_commit } => match t {
-                Entry::Recv(LRaftMessage::AppendEntries { term, prev_index, has_entry, leader_commit, .. }) => {
+                Entry::Recv(_, LRaftMessage::AppendEntries { term, prev_index, has_entry, leader_commit, .. }) => {
                     &&& ae_term == term
                     &&& !has_entry
                     &&& prev_index == 0
@@ -510,7 +515,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 _ => false,
             },
             ActionLabel::FollowerStaleAppend { ae_term, ae_prev_index } => match t {
-                Entry::Recv(LRaftMessage::AppendEntries { term, prev_index, .. }) => {
+                Entry::Recv(_, LRaftMessage::AppendEntries { term, prev_index, .. }) => {
                     &&& ae_term == term
                     &&& ae_prev_index == prev_index
                 },
@@ -518,12 +523,12 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             },
             // The commit position comes from either vote message.
             ActionLabel::CommitByVote { vote_term, vote_commit, vote_commit_term } => match t {
-                Entry::Recv(LRaftMessage::RequestVote { term, commit, commit_term, .. }) => {
+                Entry::Recv(_, LRaftMessage::RequestVote { term, commit, commit_term, .. }) => {
                     &&& vote_term == term
                     &&& vote_commit == commit
                     &&& vote_commit_term == commit_term
                 },
-                Entry::Recv(LRaftMessage::VoteResponse { term, commit, commit_term, .. }) => {
+                Entry::Recv(_, LRaftMessage::VoteResponse { term, commit, commit_term, .. }) => {
                     &&& vote_term == term
                     &&& vote_commit == commit
                     &&& vote_commit_term == commit_term
@@ -533,7 +538,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             ActionLabel::HandleAppendResponse {
                 resp_term, resp_success, resp_match_index, resp_follower, ..
             } => match t {
-                Entry::Recv(LRaftMessage::AppendResponse { term, success, match_index, follower }) => {
+                Entry::Recv(_, LRaftMessage::AppendResponse { term, success, match_index, follower }) => {
                     &&& resp_term == term
                     &&& resp_success == success
                     &&& resp_match_index == match_index
@@ -544,7 +549,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             ActionLabel::RejectAppendEntries {
                 ae_term, ae_prev_index, ae_prev_term, ae_has_entry,
             } => match t {
-                Entry::Recv(LRaftMessage::AppendEntries {
+                Entry::Recv(_, LRaftMessage::AppendEntries {
                     term, prev_index, prev_term, has_entry, ..
                 }) => {
                     &&& ae_term == term
@@ -557,7 +562,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             ActionLabel::RejectVote {
                 candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
             } => match t {
-                Entry::Recv(LRaftMessage::RequestVote {
+                Entry::Recv(_, LRaftMessage::RequestVote {
                     term, candidate, last_log_index, last_log_term, ..
                 }) => {
                     &&& candidate_term == term
@@ -571,7 +576,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             ActionLabel::HandleAppendReject {
                 resp_term, resp_success, resp_match_index, resp_follower, ..
             } => match t {
-                Entry::Recv(LRaftMessage::AppendResponse { term, success, match_index, follower }) => {
+                Entry::Recv(_, LRaftMessage::AppendResponse { term, success, match_index, follower }) => {
                     &&& resp_term == term
                     &&& resp_success == success
                     &&& resp_match_index == match_index
@@ -946,15 +951,15 @@ pub proof fn lemma_replay_push_passive(log: Seq<Entry>, e: Entry)
 }
 
 /// Appending a `Send` appends its payload to the open segment's output.
-pub proof fn lemma_sends_between_push_send(log: Seq<Entry>, m: LRaftMessage, lo: int)
+pub proof fn lemma_sends_between_push_send(log: Seq<Entry>, dst: int, m: LRaftMessage, lo: int)
     requires
         0 <= lo <= log.len(),
     ensures
-        sends_between(log.push(Entry::Send(m)), lo, log.len() as int + 1)
+        sends_between(log.push(Entry::Send(dst, m)), lo, log.len() as int + 1)
             == sends_between(log, lo, log.len() as int).push(m),
 {
-    let pushed = log.push(Entry::Send(m));
-    lemma_sends_between_push(log, Entry::Send(m), lo, log.len() as int);
+    let pushed = log.push(Entry::Send(dst, m));
+    lemma_sends_between_push(log, Entry::Send(dst, m), lo, log.len() as int);
 }
 
 /// Appending a non-`Send` leaves the open segment's output unchanged.
@@ -1223,23 +1228,23 @@ pub proof fn lemma_seg_set(log: Seq<Entry>, f: LogField, v: LogValue, c: LConsta
 
 /// Append a send: it lands at the end of the segment's output; the
 /// replayed state and the segment's start state are untouched.
-pub proof fn lemma_seg_send(log: Seq<Entry>, m: LRaftMessage, c: LConstants)
+pub proof fn lemma_seg_send(log: Seq<Entry>, dst: int, m: LRaftMessage, c: LConstants)
     requires
         log_inv(log, c),
         wf(log),
     ensures
-        log_inv(log.push(Entry::Send(m)), c),
-        wf(log.push(Entry::Send(m))),
-        replay(log.push(Entry::Send(m))) == replay(log),
-        seg_state(log.push(Entry::Send(m))) == seg_state(log),
-        seg_sends(log.push(Entry::Send(m))) == seg_sends(log).push(m),
-        seg_trigger(log.push(Entry::Send(m))) == seg_trigger(log),
+        log_inv(log.push(Entry::Send(dst, m)), c),
+        wf(log.push(Entry::Send(dst, m))),
+        replay(log.push(Entry::Send(dst, m))) == replay(log),
+        seg_state(log.push(Entry::Send(dst, m))) == seg_state(log),
+        seg_sends(log.push(Entry::Send(dst, m))) == seg_sends(log).push(m),
+        seg_trigger(log.push(Entry::Send(dst, m))) == seg_trigger(log),
 {
-    let e = Entry::Send(m);
+    let e = Entry::Send(dst, m);
     lemma_push_plain(log, e, c);
     lemma_replay_push_passive(log, e);
     lemma_last_boundary_is_boundary(log);
-    lemma_sends_between_push_send(log, m, last_boundary(log));
+    lemma_sends_between_push_send(log, dst, m, last_boundary(log));
 }
 
 /// Close the segment. The caller owes exactly the two tickets, both
@@ -1511,7 +1516,7 @@ pub proof fn lemma_witness_stepdown_then_grantvote(c: LConstants)
     assert(replay(l0) == init_state());
 
     // -- receive the message; step_down writes term and clears vote state --
-    let e1 = Entry::Recv(m);
+    let e1 = Entry::Recv(0int, m);
     let l1 = l0.push(e1);
     lemma_log_inv_push_non_close(l0, e1, c);
     lemma_replay_push_passive(l0, e1);
@@ -1572,7 +1577,7 @@ pub proof fn lemma_witness_stepdown_then_grantvote(c: LConstants)
     lemma_log_inv_push_non_close(l8, e9, c);
     lemma_replay_push_set(l8, LogField::VotedFor, LogValue::VInt(9int));
 
-    let e10 = Entry::Send(resp);
+    let e10 = Entry::Send(0int, resp);
     let l10 = l9.push(e10);
     lemma_log_inv_push_non_close(l9, e10, c);
     lemma_replay_push_passive(l9, e10);
@@ -1583,7 +1588,7 @@ pub proof fn lemma_witness_stepdown_then_grantvote(c: LConstants)
     assert(l10.take(7) =~= l7);
     assert(replay(l10.take(7)) == s_mid);
     assert(sends_between(l10, 7, 10) == seq![resp]) by {
-        lemma_sends_between_push_send(l9, resp, 7);
+        lemma_sends_between_push_send(l9, 0int, resp, 7);
         lemma_sends_between_push_non_send(l8, e9, 7);
         lemma_sends_between_push_non_send(l7, e8, 7);
         assert(sends_between(l7, 7, 7) == Seq::<LRaftMessage>::empty());
@@ -1602,6 +1607,169 @@ pub proof fn lemma_witness_stepdown_then_grantvote(c: LConstants)
 
     assert(log_inv(l11, c) && last_boundary(l11) == l11.len()
         && replay(l11).current_term == 5int && replay(l11).voted_for == 9int);
+}
+
+
+// ---------------------------------------------------------------
+// Contract ③ (A4): routing. Where a segment's sends may go, so that the
+// per-node log determines the distributed model's packets. A response
+// goes back to the group's sender; a leader-driven push goes to its
+// follower; the broadcast actions (Timeout) and the spontaneous ones
+// place no constraint.
+// ---------------------------------------------------------------
+
+/// The destinations the action `label`, triggered by `trigger`, admits.
+pub open spec fn dst_ok(label: ActionLabel, trigger: Option<Entry>, dst: int) -> bool {
+    match label {
+        ActionLabel::SendAppendEntries { follower, .. } => dst == follower,
+        ActionLabel::Timeout => true,
+        ActionLabel::ClientRequest { .. } => true,
+        ActionLabel::AdvanceCommitIndex { .. } => true,
+        ActionLabel::BecomeLeader => true,
+        ActionLabel::LoseElection => true,
+        _ => match trigger {
+            Option::Some(Entry::Recv(src, _)) => dst == src,
+            _ => false,
+        },
+    }
+}
+
+/// The sends of one closed segment `(i, j)` are routed by its label.
+pub open spec fn segment_routed(log: Seq<Entry>, i: int, j: int) -> bool {
+    forall|t: int| i <= t < j - 1 && (#[trigger] log[t]) is Send ==>
+        dst_ok(close_label(log[j - 1]), group_trigger(log, j - 1), log[t]->Send_0)
+}
+
+/// Every closed segment is routed.
+pub open spec fn routed(log: Seq<Entry>) -> bool {
+    forall|i: int, j: int| #![auto] adjacent_boundaries(log, i, j) ==> segment_routed(log, i, j)
+}
+
+/// What a close owes for routing: the open segment's sends go where the
+/// label says.
+pub open spec fn seg_dsts_ok(log: Seq<Entry>, label: ActionLabel) -> bool {
+    forall|t: int| last_boundary(log) <= t < log.len() && (#[trigger] log[t]) is Send ==>
+        dst_ok(label, group_trigger(log, log.len() as int), log[t]->Send_0)
+}
+
+/// A range with no sends has no `Send` entries.
+pub proof fn lemma_no_send_entries(log: Seq<Entry>, lo: int, hi: int)
+    requires sends_between(log, lo, hi).len() == 0,
+    ensures forall|t: int| lo <= t < hi ==> !((#[trigger] log[t]) is Send),
+    decreases hi - lo,
+{
+    if lo < hi {
+        lemma_no_send_entries(log, lo, hi - 1);
+    }
+}
+
+/// A non-Close push leaves the frontier of the closed prefix where it was.
+pub proof fn lemma_last_boundary_push_non_close(log: Seq<Entry>, e: Entry)
+    requires !is_close(e),
+    ensures last_boundary(log.push(e)) == last_boundary(log),
+{
+    assert(log.push(e).drop_last() =~= log);
+}
+
+pub proof fn lemma_routed_empty()
+    ensures routed(Seq::<Entry>::empty()),
+{
+    assert forall|i: int, j: int| #![auto]
+        adjacent_boundaries(Seq::<Entry>::empty(), i, j) implies segment_routed(Seq::<Entry>::empty(), i, j)
+    by {
+        assert(j <= 0);
+    }
+}
+
+/// A non-Close push touches no closed segment.
+pub proof fn lemma_routed_push_non_close(log: Seq<Entry>, e: Entry)
+    requires
+        routed(log),
+        !is_close(e),
+    ensures
+        routed(log.push(e)),
+{
+    let pushed = log.push(e);
+    let n = log.len() as int;
+    assert forall|i: int, j: int| #![auto]
+        adjacent_boundaries(pushed, i, j) implies segment_routed(pushed, i, j)
+    by {
+        assert(j <= n) by {
+            if j == n + 1 { assert(pushed[n] == e); }
+        }
+        assert(adjacent_boundaries(log, i, j)) by {
+            if i > 0 { assert(pushed[i - 1] == log[i - 1]); }
+            assert(pushed[j - 1] == log[j - 1]);
+            assert forall|k: int| i <= k < j - 1 implies !is_close(#[trigger] log[k]) by {
+                assert(pushed[k] == log[k]);
+            }
+        }
+        lemma_group_trigger_push(log, e, j - 1);
+        assert forall|t: int| i <= t < j - 1 && (#[trigger] pushed[t]) is Send implies
+            dst_ok(close_label(pushed[j - 1]), group_trigger(pushed, j - 1), pushed[t]->Send_0)
+        by {
+            assert(pushed[t] == log[t]);
+            assert(pushed[j - 1] == log[j - 1]);
+        }
+    }
+}
+
+/// A Close routes its own segment; older segments are untouched.
+pub proof fn lemma_routed_push_close(log: Seq<Entry>, label: ActionLabel)
+    requires
+        routed(log),
+        seg_dsts_ok(log, label),
+    ensures
+        routed(log.push(Entry::Close(label))),
+{
+    let b = last_boundary(log);
+    let e = Entry::Close(label);
+    let pushed = log.push(e);
+    let n = log.len() as int;
+    lemma_no_close_after_last_boundary(log);
+    lemma_last_boundary_is_boundary(log);
+    assert forall|i: int, j: int| #![auto]
+        adjacent_boundaries(pushed, i, j) implies segment_routed(pushed, i, j)
+    by {
+        if j == n + 1 {
+            if i < b {
+                assert(b > 0);
+                assert(is_close(log[b - 1]));
+                assert(pushed[b - 1] == log[b - 1]);
+                assert(i <= b - 1 < j - 1);
+                assert(false);
+            }
+            if i > b {
+                assert(is_close(pushed[i - 1]));
+                assert(pushed[i - 1] == log[i - 1]);
+                assert(b <= i - 1 < n);
+                assert(false);
+            }
+            assert(i == b);
+            lemma_group_trigger_push(log, e, n);
+            assert(close_label(pushed[n]) == label);
+            assert forall|t: int| i <= t < j - 1 && (#[trigger] pushed[t]) is Send implies
+                dst_ok(close_label(pushed[j - 1]), group_trigger(pushed, j - 1), pushed[t]->Send_0)
+            by {
+                assert(pushed[t] == log[t]);
+            }
+        } else {
+            assert(j - 1 < n);
+            assert(pushed[j - 1] == log[j - 1]);
+            assert(adjacent_boundaries(log, i, j)) by {
+                if i > 0 { assert(pushed[i - 1] == log[i - 1]); }
+                assert forall|k: int| i <= k < j - 1 implies !is_close(#[trigger] log[k]) by {
+                    assert(pushed[k] == log[k]);
+                }
+            }
+            lemma_group_trigger_push(log, e, j - 1);
+            assert forall|t: int| i <= t < j - 1 && (#[trigger] pushed[t]) is Send implies
+                dst_ok(close_label(pushed[j - 1]), group_trigger(pushed, j - 1), pushed[t]->Send_0)
+            by {
+                assert(pushed[t] == log[t]);
+            }
+        }
+    }
 }
 
 } // verus!

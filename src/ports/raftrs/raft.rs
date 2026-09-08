@@ -65,9 +65,9 @@ pub const CAMPAIGN_TRANSFER: &[u8] = b"CampaignTransfer";
 use vstd::prelude::*;
 use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
 use crate::protocol::Raft::types::LConstants;
-use crate::ports::raftrs::coupling::{modeled_msg_type, msg_view, lemma_ids_view_contains, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger};
+use crate::ports::raftrs::coupling::{modeled_msg_type, msg_view, rank, lemma_rank_bounds, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger};
 use crate::ports::raftrs::alpha::value_view;
-use crate::protocol::Raft::ghost_log::{replay, seg_trigger, seg_sends, seg_state, ActionLabel, LogField, LogValue, Entry as GEntry, fully_closed, log_inv, wf as log_wf};
+use crate::protocol::Raft::ghost_log::{replay, seg_trigger, seg_sends, seg_state, ActionLabel, LogField, LogValue, Entry as GEntry, fully_closed, log_inv, wf as log_wf, routed};
 use crate::protocol::Raft::types::{LState, LServerRole, LLogEntry, LRaftMessage};
 use crate::protocol::Raft::raft::*;
 
@@ -515,6 +515,9 @@ impl<T: Storage> Raft<T> {
         // [A3] a wire response is from a configured peer (RawNode::step's
         // own check, made a condition of the verified region's entry)
         &&& wire_response_msg_spec(m.msg_type) ==> self.prs.progress@.contains_key(m.from)
+        // [A4 pre-audit B20] every modeled wire message is from a configured
+        // voter: the composition theorem indexes packets by the sender's rank
+        &&& modeled_msg_type(m.msg_type) ==> self.prs.progress@.contains_key(m.from)
         // [A3] a heartbeat response carries no read-index context (read
         // states are outside the gate)
         &&& m.msg_type == MessageType::MsgHeartbeatResponse ==> m.context@.len() == 0
@@ -2165,7 +2168,7 @@ impl<T: Storage> Raft<T> {
                 current_term: old(self).r.term + 1,
                 role: LServerRole::Candidate,
                 has_voted: true,
-                voted_for: old(self).r.id as int,
+                voted_for: rank(old(self).voters(), old(self).r.id),
                 votes_granted: Set::<int>::empty(),
                 ..replay(old(self).log@)
             }),
@@ -2180,7 +2183,7 @@ impl<T: Storage> Raft<T> {
         let id = self.id;
         self.r.vote = id;
         self.ghost_set(Ghost(LogField::HasVoted), Ghost(LogValue::VBool(true)));
-        self.ghost_set(Ghost(LogField::VotedFor), Ghost(LogValue::VInt(id as int)));
+        self.ghost_set(Ghost(LogField::VotedFor), Ghost(LogValue::VInt(rank(self.voters(), id))));
         self.r.state = StateRole::Candidate;
         self.ghost_set(Ghost(LogField::Role), Ghost(LogValue::VRole(LServerRole::Candidate)));
         proof { self.lemma_votes_view_empty(); }
@@ -2230,6 +2233,7 @@ impl<T: Storage> Raft<T> {
     // through `append_entry`, LClientRequest for the empty entry. Enters
     // with the candidate's vote tally in the open segment (the caller,
     // `poll`, has just recorded the winning vote) and leaves fully closed.
+    #[verifier::rlimit(60)]
     pub fn become_leader(&mut self)
         requires
             old(self).inv_mid(), old(self).index_headroom(),
@@ -2387,7 +2391,7 @@ impl<T: Storage> Raft<T> {
             return;
         }
         let ghost rv = pre_poll.rv_view();
-        proof { assert(exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(rv)); }
+        proof { assert(exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, rv)); }
 
         let (commit, commit_term) = self.raft_log.commit_info();
         let mut voters = [0; 7];
@@ -2407,7 +2411,7 @@ impl<T: Storage> Raft<T> {
                 self_id == self.r.id,
                 commit == self.r.raft_log.committed,
                 commit_term as int == (if self.r.raft_log.committed == 0 { 0int } else { self.r.raft_log.spec_term_at(self.r.raft_log.committed as int) }),
-                exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(rv),
+                exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, rv),
                 rv == self.rv_view(),
         {
             let id = ids[k];
@@ -2432,7 +2436,8 @@ impl<T: Storage> Raft<T> {
                 proof {
                     let x = self.msgs@.last();
                     assert(x == self.r.spec_sent(m));
-                    assert(msg_view(x) == rv);
+                    assert(msg_view(self.voters(), x) == rv);
+                    assert(self.wire_recorded(x));
                     self.lemma_wire_ok_copy(pre_send, x);
                 }
             }
@@ -2469,8 +2474,9 @@ impl<T: Storage> Raft<T> {
         if crate::ports::raftrs::raw_node::RawNode::<T>::gated_msg_type(t) {
             return false;
         }
-        if matches!(t, MessageType::MsgAppendResponse | MessageType::MsgRequestVoteResponse
-            | MessageType::MsgHeartbeatResponse)
+        if matches!(t, MessageType::MsgRequestVote | MessageType::MsgRequestVoteResponse
+            | MessageType::MsgAppend | MessageType::MsgAppendResponse
+            | MessageType::MsgHeartbeat | MessageType::MsgHeartbeatResponse)
             && self.prs.get(m.from).is_none()
         {
             return false;
@@ -2533,7 +2539,7 @@ impl<T: Storage> Raft<T> {
     {
         let ghost l_entry = self.log@;
         let ghost wire = m.term != 0;
-        self.open_recv_if(Ghost(wire), Ghost(msg_view(m)));
+        self.open_recv_if(Ghost(wire), Ghost(rank(self.voters(), m.from)), Ghost(msg_view(self.voters(), m)));
         // Handle the message term, which may result in our stepping down to a follower.
         if m.term == 0 {
             // local message
@@ -2605,6 +2611,7 @@ impl<T: Storage> Raft<T> {
                 }
                 proof {
                     assert(LStepDown(s_entry, replay(self.log@), self.c@, m.term as int, seg_sends(self.log@)));
+                    self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepDown { new_term: m.term as int });
                 }
                 self.close_seg(Ghost(ActionLabel::StepDown { new_term: m.term as int }));
             }
@@ -2708,14 +2715,14 @@ impl<T: Storage> Raft<T> {
                     to_send.term = m.term;
                     let ghost pre_send = *self;
                     self.r.send(to_send, &mut self.msgs);
-                    self.ghost_send(Ghost(msg_view(self.msgs@.last())));
+                    self.ghost_send(Ghost(rank(self.voters(), self.msgs@.last().to)), Ghost(msg_view(self.voters(), self.msgs@.last())));
                     proof { self.lemma_wire_ok_send(pre_send, self.msgs@.last()); }
                     if m.get_msg_type() == MessageType::MsgRequestVote {
                         // Only record real votes.
                         self.r.election_elapsed = 0;
                         self.r.vote = m.from;
                         self.ghost_set(Ghost(LogField::HasVoted), Ghost(LogValue::VBool(true)));
-                        self.ghost_set(Ghost(LogField::VotedFor), Ghost(LogValue::VInt(m.from as int)));
+                        self.ghost_set(Ghost(LogField::VotedFor), Ghost(LogValue::VInt(rank(self.voters(), m.from))));
                     }
                     proof {
                         // the grant: the vote was free (raft-rs is stricter than the
@@ -2723,15 +2730,21 @@ impl<T: Storage> Raft<T> {
                         assert(self.r.state == StateRole::Follower);
                         assert(self.state_view() == replay(self.log@));
                         assert(seg_sends(self.log@) =~= seq![LRaftMessage::VoteResponse {
-                            term: m.term as int, granted: true, voter: self.r.id as int, commit: 0int, commit_term: 0int,
+                            term: m.term as int, granted: true, voter: self.c@.my_id, commit: 0int, commit_term: 0int,
                         }]);
                         self.lemma_grant_vote(s_mid, m, pre_send.r.vote, seg_sends(self.log@));
+                        self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), ActionLabel::GrantVote {
+                            candidate_term: m.term as int,
+                            candidate_last_log_term: m.log_term as int,
+                            candidate_last_log_index: m.index as int,
+                            candidate_id: rank(self.voters(), m.from),
+                        });
                     }
                     self.close_seg(Ghost(ActionLabel::GrantVote {
                         candidate_term: m.term as int,
                         candidate_last_log_term: m.log_term as int,
                         candidate_last_log_index: m.index as int,
-                        candidate_id: m.from as int,
+                        candidate_id: rank(self.voters(), m.from),
                     }));
                 } else {
                     self.log_vote_reject(&m);
@@ -2744,20 +2757,26 @@ impl<T: Storage> Raft<T> {
                     to_send.commit_term = commit_term;
                     let ghost pre_send = *self;
                     self.r.send(to_send, &mut self.msgs);
-                    self.ghost_send(Ghost(msg_view(self.msgs@.last())));
+                    self.ghost_send(Ghost(rank(self.voters(), self.msgs@.last().to)), Ghost(msg_view(self.voters(), self.msgs@.last())));
                     proof {
                         self.lemma_wire_ok_send(pre_send, self.msgs@.last());
                         assert(seg_sends(self.log@) =~= seq![LRaftMessage::VoteResponse {
-                            term: self.r.term as int, granted: false, voter: self.r.id as int,
+                            term: self.r.term as int, granted: false, voter: self.c@.my_id,
                             commit: commit as int, commit_term: commit_term as int,
                         }]);
                         self.lemma_reject_vote(s_mid, m, commit, commit_term, seg_sends(self.log@));
+                        self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), ActionLabel::RejectVote {
+                            candidate_term: m.term as int,
+                            candidate_last_log_term: m.log_term as int,
+                            candidate_last_log_index: m.index as int,
+                            candidate_id: rank(self.voters(), m.from),
+                        });
                     }
                     self.close_seg(Ghost(ActionLabel::RejectVote {
                         candidate_term: m.term as int,
                         candidate_last_log_term: m.log_term as int,
                         candidate_last_log_index: m.index as int,
-                        candidate_id: m.from as int,
+                        candidate_id: rank(self.voters(), m.from),
                     }));
                     self.maybe_commit_by_vote(&m);
                 }
@@ -2913,7 +2932,7 @@ impl<T: Storage> Raft<T> {
     fn handle_append_response(&mut self, m: &Message)
         requires
             old(self).inv_mid(), old(self).at_boundary(),
-            seg_trigger(old(self).log@) == Some(GEntry::Recv(msg_view(*m))),
+            seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), *m))),
             old(self).r.state == StateRole::Leader,
             m.msg_type == MessageType::MsgAppendResponse,
             m.term == old(self).r.term,
@@ -3095,16 +3114,24 @@ impl<T: Storage> Raft<T> {
                     Self::lemma_after_send(&pre, self, m.from);
                     assert(self.wire_ok());
                 }
-                self.next_g = Ghost(pre.next_g@.insert(m.from, nn));
+                let ghost fr = rank(self.voters(), m.from);
+                proof { crate::ports::raftrs::coupling::lemma_rank_le_id(self.voters(), m.from); lemma_rank_bounds(self.voters(), m.from); }
+                self.next_g = Ghost(pre.next_g@.insert(fr as u64, nn));
                 self.ghost_set(Ghost(LogField::NextIndex), Ghost(LogValue::VU64Map(self.next_g@)));
                 proof {
-                    lemma_ids_view_contains(self.voters(), m.from);
-                    assert(LHandleAppendReject(s0, replay(self.log@), self.c@, m.term as int, false, 0int, m.from as int,
-                        m.from, nn, seg_sends(self.log@)));
+                    lemma_rank_bounds(self.voters(), m.from);
+                    crate::ports::raftrs::coupling::lemma_rank_le_id(self.voters(), m.from);
+                    vstd::set_lib::lemma_int_range(0, self.voters().len() as int);
+                    assert(LHandleAppendReject(s0, replay(self.log@), self.c@, m.term as int, false, 0int, fr,
+                        fr as u64, nn, seg_sends(self.log@)));
+                    self.lemma_seg_dsts_ok_no_sends(ActionLabel::HandleAppendReject {
+                        resp_term: m.term as int, resp_success: false, resp_match_index: 0int,
+                        resp_follower: fr, follower: fr as u64, new_next_index: nn,
+                    });
                 }
                 self.close_seg(Ghost(ActionLabel::HandleAppendReject {
                     resp_term: m.term as int, resp_success: false, resp_match_index: 0int,
-                    resp_follower: m.from as int, follower: m.from, new_next_index: nn,
+                    resp_follower: fr, follower: fr as u64, new_next_index: nn,
                 }));
                 proof { assert(self.inv()); }
                 self.send_append(m.from);
@@ -3149,18 +3176,26 @@ impl<T: Storage> Raft<T> {
             ProgressTracker::lemma_wf_insert(pre.prs, self.prs, m.from, self.prs.progress@[m.from]);
             Self::lemma_match_view_update(&pre, self, m.from, m.index);
         }
-        self.match_g = Ghost(pre.match_g@.insert(m.from, m.index));
+        let ghost fr = rank(self.voters(), m.from);
+        proof { crate::ports::raftrs::coupling::lemma_rank_le_id(self.voters(), m.from); lemma_rank_bounds(self.voters(), m.from); }
+        self.match_g = Ghost(pre.match_g@.insert(fr as u64, m.index));
         self.ghost_set(Ghost(LogField::MatchIndex), Ghost(LogValue::VU64Map(self.match_g@)));
-        self.next_g = Ghost(pre.next_g@.insert(m.from, u64_inc(m.index)));
+        self.next_g = Ghost(pre.next_g@.insert(fr as u64, u64_inc(m.index)));
         self.ghost_set(Ghost(LogField::NextIndex), Ghost(LogValue::VU64Map(self.next_g@)));
         proof {
-            lemma_ids_view_contains(self.voters(), m.from);
+            lemma_rank_bounds(self.voters(), m.from);
+            crate::ports::raftrs::coupling::lemma_rank_le_id(self.voters(), m.from);
+            vstd::set_lib::lemma_int_range(0, self.voters().len() as int);
             assert(LHandleAppendResponse(s0, replay(self.log@), self.c@, m.term as int, true, m.index as int,
-                m.from as int, m.from, m.index, seg_sends(self.log@)));
+                fr, fr as u64, m.index, seg_sends(self.log@)));
+            self.lemma_seg_dsts_ok_no_sends(ActionLabel::HandleAppendResponse {
+                resp_term: m.term as int, resp_success: true, resp_match_index: m.index as int,
+                resp_follower: fr, follower: fr as u64, new_match_index: m.index,
+            });
         }
         self.close_seg(Ghost(ActionLabel::HandleAppendResponse {
             resp_term: m.term as int, resp_success: true, resp_match_index: m.index as int,
-            resp_follower: m.from as int, follower: m.from, new_match_index: m.index,
+            resp_follower: fr, follower: fr as u64, new_match_index: m.index,
         }));
         proof {
             assert forall|idx: u64| #[trigger] self.prs.progress@.contains_key(idx) implies
@@ -3443,10 +3478,10 @@ impl<T: Storage> Raft<T> {
         requires
             old(self).inv_mid(), old(self).step_pre(m), old(self).r.state == StateRole::Leader,
             old(self).at_boundary(),
-            m.term != 0 ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(msg_view(m))),
+            m.term != 0 ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), m))),
             m.term == 0 ==> fully_closed(old(self).log@),
             modeled_msg_type(m.msg_type) ==> m.term == old(self).r.term,
-            log_inv(l_entry, old(self).c@), log_wf(l_entry), fully_closed(l_entry),
+            log_inv(l_entry, old(self).c@), log_wf(l_entry), fully_closed(l_entry), routed(l_entry),
             dangling_opener(old(self).log@, l_entry) || fully_closed(old(self).log@),
         ensures
             self.inv_mid(),
@@ -3654,7 +3689,7 @@ impl<T: Storage> Raft<T> {
             old(self).inv_mid(),
             old(self).at_boundary(),
             old(self).r.state != StateRole::Leader ==>
-                seg_trigger(old(self).log@) == Some(GEntry::Recv(msg_view(*m))),
+                seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), *m))),
             m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestVoteResponse,
             m.term <= old(self).r.term,
         ensures
@@ -3679,6 +3714,7 @@ impl<T: Storage> Raft<T> {
         proof {
             assert(s0.log[m.commit - 1].term == m.commit_term as int);
             assert(LCommitByVote(s0, replay(self.log@), self.c@, m.term as int, m.commit as int, m.commit_term as int, seg_sends(self.log@)));
+            self.lemma_seg_dsts_ok_no_sends(ActionLabel::CommitByVote { vote_term: m.term as int, vote_commit: m.commit as int, vote_commit_term: m.commit_term as int });
         }
         self.close_seg(Ghost(ActionLabel::CommitByVote { vote_term: m.term as int, vote_commit: m.commit as int, vote_commit_term: m.commit_term as int }));
 
@@ -3728,14 +3764,14 @@ impl<T: Storage> Raft<T> {
                     current_term: seg_state(old(self).log@).current_term + 1,
                     role: LServerRole::Candidate,
                     has_voted: true,
-                    voted_for: old(self).r.id as int,
+                    voted_for: rank(old(self).voters(), old(self).r.id),
                     votes_granted: Set::<int>::empty(),
                     ..seg_state(old(self).log@)
                 })
             },
             !campaign ==> {
                 &&& old(self).at_boundary()
-                &&& vote_resp_trigger(old(self).log@, old(self).r.term as int, vote, from as int)
+                &&& vote_resp_trigger(old(self).log@, old(self).r.term as int, vote, rank(old(self).voters(), from))
                 &&& old(self).prs.progress@.contains_key(from)
                 &&& from != old(self).r.id
             },
@@ -3747,9 +3783,9 @@ impl<T: Storage> Raft<T> {
             self.r.id == old(self).r.id,
             res == VoteResult::Won ==> self.r.state == StateRole::Leader && fully_closed(self.log@),
             res != VoteResult::Won ==> self.rv_view() == old(self).rv_view() && self.r.state != StateRole::Leader
-                && seg_trigger(self.log@) == seg_trigger(old(self).log@),
+                && seg_trigger(self.log@) == seg_trigger(old(self).log@) && self.prs.conf == old(self).prs.conf,
             campaign ==> fully_closed(self.log@),
-            (campaign && res != VoteResult::Won) ==> exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(old(self).rv_view()),
+            (campaign && res != VoteResult::Won) ==> exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, old(self).rv_view()),
             self.c == old(self).c,
     {
         let ghost pre = *self;
@@ -3757,7 +3793,7 @@ impl<T: Storage> Raft<T> {
         self.prs.record_vote(from, vote);
         let ghost new_grant = vote && !pre.prs.votes@.contains_key(from);
         proof { Self::lemma_votes_view_record(&pre, self, from, vote); }
-        self.votes_g = Ghost(if new_grant { pre.votes_g@.insert(from as int) } else { pre.votes_g@ });
+        self.votes_g = Ghost(if new_grant { pre.votes_g@.insert(rank(pre.voters(), from)) } else { pre.votes_g@ });
         self.ghost_set_if(Ghost(new_grant), Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(self.votes_g@)));
         proof {
             assert(self.state_view() == replay(self.log@));
@@ -3769,11 +3805,11 @@ impl<T: Storage> Raft<T> {
         proof {
             if campaign {
                 assert(new_grant);
-                assert(replay(self.log@).votes_granted =~= Set::<int>::empty().insert(pre.r.id as int));
+                assert(replay(self.log@).votes_granted =~= Set::<int>::empty().insert(rank(pre.voters(), pre.r.id)));
             }
         }
         // (ghost) the campaign's RequestVote and the LTimeout close
-        self.ghost_send_if(Ghost(campaign), Ghost(rv));
+        self.ghost_send_if(Ghost(campaign), Ghost(0int), Ghost(rv));
         proof {
             if campaign {
                 assert(seg_sends(self.log@) =~= seq![rv]);
@@ -3788,22 +3824,23 @@ impl<T: Storage> Raft<T> {
             }
         }
         let ghost k_send = self.log@.len() - 1;
-        proof { if campaign { assert(self.log@[k_send] == GEntry::Send(rv)); } }
+        proof { if campaign { assert(self.log@[k_send] == GEntry::Send(0int, rv)); } }
         self.close_seg_if(Ghost(campaign), Ghost(ActionLabel::Timeout));
-        proof { if campaign { assert(self.log@[k_send] == GEntry::Send(rv)); } }
+        proof { if campaign { assert(self.log@[k_send] == GEntry::Send(0int, rv)); } }
         // (ghost) a peer's grant: LReceiveVoteGranted
-        let ghost rvg = ActionLabel::ReceiveVoteGranted { vote_term: pre.r.term as int, vote_granted: vote, voter: from as int };
+        let ghost rvg = ActionLabel::ReceiveVoteGranted { vote_term: pre.r.term as int, vote_granted: vote, voter: rank(pre.voters(), from) };
         proof {
             if !campaign && new_grant {
-                lemma_ids_view_contains(self.voters(), from);
-                assert(self.c@.servers.contains(from as int));
-                assert(LReceiveVoteGranted(seg_state(self.log@), replay(self.log@), self.c@, pre.r.term as int, vote, from as int, seg_sends(self.log@)));
+                lemma_rank_bounds(self.voters(), from);
+                assert(self.c@.servers.contains(rank(self.voters(), from)));
+                assert(LReceiveVoteGranted(seg_state(self.log@), replay(self.log@), self.c@, pre.r.term as int, vote, rank(self.voters(), from), seg_sends(self.log@)));
             }
         }
         let ghost grant_close = !campaign && new_grant;
+        proof { if grant_close { self.lemma_seg_dsts_ok_no_sends(rvg); } }
         self.close_seg_if(Ghost(grant_close), Ghost(rvg));
         proof {
-            if campaign { assert(self.log@[k_send] == GEntry::Send(rv)); }
+            if campaign { assert(self.log@[k_send] == GEntry::Send(0int, rv)); }
             assert(self.at_boundary());
         }
         let ghost l_after = self.log@;
@@ -3850,7 +3887,7 @@ impl<T: Storage> Raft<T> {
                     }
                 }
                 self.close_seg(Ghost(ActionLabel::LoseElection));
-                proof { if campaign { assert(self.log@[k_send] == GEntry::Send(rv)); } }
+                proof { if campaign { assert(self.log@[k_send] == GEntry::Send(0int, rv)); } }
             }
             VoteResult::Pending => (),
         }
@@ -3869,7 +3906,7 @@ impl<T: Storage> Raft<T> {
         requires
             old(self).inv_mid(), old(self).step_pre(m), old(self).r.state == StateRole::Candidate,
             old(self).at_boundary(),
-            m.term != 0 ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(msg_view(m))),
+            m.term != 0 ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), m))),
             m.term == 0 ==> fully_closed(old(self).log@),
             modeled_msg_type(m.msg_type) ==> m.term == old(self).r.term,
         ensures
@@ -3944,7 +3981,7 @@ impl<T: Storage> Raft<T> {
         requires
             old(self).inv_mid(), old(self).step_pre(m), old(self).r.state == StateRole::Follower,
             old(self).at_boundary(),
-            m.term != 0 ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(msg_view(m))),
+            m.term != 0 ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), m))),
             m.term == 0 ==> fully_closed(old(self).log@),
             modeled_msg_type(m.msg_type) ==> m.term == old(self).r.term,
         ensures
@@ -4118,7 +4155,7 @@ impl<T: Storage> Raft<T> {
     pub fn handle_append_entries(&mut self, m: &Message)
         requires
             old(self).inv_mid(), old(self).at_boundary(),
-            seg_trigger(old(self).log@) == Some(GEntry::Recv(msg_view(*m))),
+            seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), *m))),
             old(self).r.state == StateRole::Follower,
             m.msg_type == MessageType::MsgAppend,
             append_msg_wf(*m), m.entries@.len() <= 1,
@@ -4145,11 +4182,12 @@ impl<T: Storage> Raft<T> {
             to_send.commit = self.raft_log.committed;
             let ghost pre_send = *self;
             self.r.send(to_send, &mut self.msgs);
-            self.ghost_send(Ghost(msg_view(self.msgs@.last())));
+            self.ghost_send(Ghost(rank(self.voters(), self.msgs@.last().to)), Ghost(msg_view(self.voters(), self.msgs@.last())));
             proof {
                 self.lemma_wire_ok_send(pre_send, self.msgs@.last());
-                assert(seg_sends(self.log@) =~= seq![msg_view(pre_send.r.spec_sent(to_send))]);
+                assert(seg_sends(self.log@) =~= seq![msg_view(self.voters(), pre_send.r.spec_sent(to_send))]);
                 assert(LFollowerStaleAppend(s0, replay(self.log@), self.c@, m.term as int, m.index as int, seg_sends(self.log@)));
+                self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), ActionLabel::FollowerStaleAppend { ae_term: m.term as int, ae_prev_index: m.index as int });
             }
             self.close_seg(Ghost(ActionLabel::FollowerStaleAppend { ae_term: m.term as int, ae_prev_index: m.index as int }));
             return;
@@ -4205,11 +4243,11 @@ impl<T: Storage> Raft<T> {
         to_send.set_commit(self.raft_log.committed);
         let ghost pre_send = *self;
         self.r.send(to_send, &mut self.msgs);
-        self.ghost_send(Ghost(msg_view(self.msgs@.last())));
-        let ghost mv = msg_view(*m);
+        self.ghost_send(Ghost(rank(self.voters(), self.msgs@.last().to)), Ghost(msg_view(self.voters(), self.msgs@.last())));
+        let ghost mv = msg_view(self.voters(), *m);
         let ghost label = if accepted {
             ActionLabel::FollowerAppendEntries {
-                ae_term: m.term as int, ae_leader: m.from as int, ae_prev_index: m.index as int,
+                ae_term: m.term as int, ae_leader: rank(self.voters(), m.from), ae_prev_index: m.index as int,
                 ae_prev_term: m.log_term as int, ae_entry_term: mv->AppendEntries_entry_term,
                 ae_value: mv->AppendEntries_value, ae_has_entry: m.entries@.len() > 0,
                 ae_leader_commit: m.commit as int,
@@ -4222,13 +4260,14 @@ impl<T: Storage> Raft<T> {
         };
         proof {
             self.lemma_wire_ok_send(pre_send, self.msgs@.last());
-            assert(seg_sends(self.log@) =~= seq![msg_view(pre_send.r.spec_sent(to_send))]);
+            assert(seg_sends(self.log@) =~= seq![msg_view(self.voters(), pre_send.r.spec_sent(to_send))]);
             assert(seg_sends(self.log@) =~= seq![LRaftMessage::AppendResponse {
                 term: m.term as int, success: accepted,
                 match_index: if accepted { m.index + m.entries@.len() } else { 0int },
-                follower: self.r.id as int,
+                follower: self.c@.my_id,
             }]);
             self.lemma_follower_append_action(s0, rl0, *m, accepted, label, seg_sends(self.log@));
+            self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), label);
         }
         self.close_seg(Ghost(label));
     }
@@ -4240,7 +4279,7 @@ impl<T: Storage> Raft<T> {
     pub fn handle_heartbeat(&mut self, mut m: Message)
         requires
             old(self).inv_mid(), old(self).at_boundary(),
-            seg_trigger(old(self).log@) == Some(GEntry::Recv(msg_view(m))),
+            seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), m))),
             old(self).r.state == StateRole::Follower,
             m.msg_type == MessageType::MsgHeartbeat,
             m.term == old(self).r.term,
@@ -4262,11 +4301,12 @@ impl<T: Storage> Raft<T> {
         to_send.commit = self.raft_log.committed;
         let ghost pre_send = *self;
         self.r.send(to_send, &mut self.msgs);
-        self.ghost_send(Ghost(msg_view(self.msgs@.last())));
+        self.ghost_send(Ghost(rank(self.voters(), self.msgs@.last().to)), Ghost(msg_view(self.voters(), self.msgs@.last())));
         proof {
             self.lemma_wire_ok_send(pre_send, self.msgs@.last());
-            assert(seg_sends(self.log@) =~= seq![msg_view(pre_send.r.spec_sent(to_send))]);
+            assert(seg_sends(self.log@) =~= seq![msg_view(self.voters(), pre_send.r.spec_sent(to_send))]);
             assert(LFollowerHeartbeat(s0, replay(self.log@), self.c@, m.term as int, m.commit as int, seg_sends(self.log@)));
+            self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), ActionLabel::FollowerHeartbeat { ae_term: m.term as int, ae_leader_commit: m.commit as int });
         }
         self.close_seg(Ghost(ActionLabel::FollowerHeartbeat { ae_term: m.term as int, ae_leader_commit: m.commit as int }));
     }

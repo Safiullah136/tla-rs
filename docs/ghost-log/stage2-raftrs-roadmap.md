@@ -182,7 +182,10 @@ log 能否逐段闭合到 spec"——效果无动作可记或效果值不等即�
 
 - [ ] close 落点标注 + 每动作 guard 内核（quorum 计数等直接搬 ghost_log_exp 的
       已证模式）；
-- [ ] 签发点：顶层定理实例化（"任意调用序列后，全闭合时刻的状态在 spec 行为上"）；
+- [x] 签发点：顶层定理实例化（2026-09-08，`raftrs-composition.md`）：单节点
+      `theorem_log_refines` + 组合定理 `theorem_compose`（N 份证书 × 因果调度 ⟹
+      `IsValidRaftBehavior`）+ `theorem_compose_safety`（⟹ `RaftSafetyInvariant`）+ 桥
+      `Raft::lemma_node_cert`（`inv ⟹ node_cert`）。环境假设一条：传输只投递真包（`causal`）；
 - [ ] **可运行性交付**：five-node example 改造为宿主（事件循环+serde 序列化+
       MemStorage）跑通；
 - [x] **基准对拍**（2026-09-07，audit §7；A3 后重量）：移植版 vs 原版 raft-rs（零开销主张的实测数）。测量边界对齐
