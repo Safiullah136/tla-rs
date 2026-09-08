@@ -575,7 +575,86 @@ verus! {
         })
     }
 
-    #[verifier::rlimit(40)]
+    /// The three kinds that touch the log, one lemma each (split so that no
+    /// single query carries the whole kind match: a cliff on rolling Verus).
+    proof fn lemma_log_change_client_request(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_ok(ds, ds_, st),
+            WellFormedRaftDistributed(ds),
+            st.kind is ClientRequest,
+        ensures
+            log_change(ds, ds_, st),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        lemma_lnext_term_monotone(s, s_, c);
+        lemma_leader_frame(ds, ds_, st);
+        assert(ds_.term_log == ds.term_log.insert(s_.current_term, s_.log));
+    }
+
+    proof fn lemma_log_change_accept(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_ok(ds, ds_, st),
+            WellFormedRaftDistributed(ds),
+            TermLogsWellFormed(ds),
+            AppendEntriesFromTermLog(ds),
+            ServerLogsFromLeaders(ds),
+            ServerCommitPrefix(ds),
+            CommitIndexBounded(ds),
+            st.kind is FollowerHeartbeat || st.kind is FollowerAppend,
+        ensures
+            log_change(ds, ds_, st),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        lemma_lnext_term_monotone(s, s_, c);
+        assert(log_from_leaders(ds, s.log));
+        assert(0 <= s.commit_index <= s.log.len());
+        let pkt = kind_pkt(st.kind).unwrap();
+        if st.kind is FollowerHeartbeat {
+            lemma_accept_heartbeat(ds, s, s_, c, pkt, st.sent);
+        } else {
+            lemma_accept_any(ds, s, s_, c, pkt, st.sent);
+        }
+    }
+
+    proof fn lemma_log_change_other(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_ok(ds, ds_, st),
+            WellFormedRaftDistributed(ds),
+            !(st.kind is ClientRequest),
+            !(st.kind is FollowerHeartbeat),
+            !(st.kind is FollowerAppend),
+        ensures
+            log_change(ds, ds_, st),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        lemma_lnext_term_monotone(s, s_, c);
+        assert(s_.log == s.log) by {
+            match st.kind {
+                StepKind::Timeout => {},
+                StepKind::SendAppend { .. } => {},
+                StepKind::AdvanceCommit { .. } => {},
+                StepKind::BecomeLeader => {},
+                StepKind::LoseElection => {},
+                StepKind::StepDown { .. } => {},
+                StepKind::GrantVote { .. } => {},
+                StepKind::RejectVote { .. } => {},
+                StepKind::CommitByVote { .. } => {},
+                StepKind::ReceiveVoteGranted { .. } => {},
+                StepKind::RejectAppend { .. } => {},
+                StepKind::StaleAppend { .. } => {},
+                StepKind::HandleAppendResponse { .. } => {},
+                StepKind::HandleAppendReject { .. } => {},
+                _ => { assert(false); },
+            }
+        }
+    }
+
     pub proof fn lemma_log_change(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_ok(ds, ds_, st),
@@ -589,28 +668,12 @@ verus! {
         ensures
             log_change(ds, ds_, st),
     {
-        let s = st_s(ds, st);
-        let s_ = ds_.server_states[st.server_id];
-        let c = st_c(ds, st);
-        lemma_lnext_term_monotone(s, s_, c);
-        assert(log_from_leaders(ds, s.log));
-        assert(0 <= s.commit_index <= s.log.len());
-        match st.kind {
-            StepKind::ClientRequest { value } => {
-                lemma_leader_frame(ds, ds_, st);
-                assert(ds_.term_log == ds.term_log.insert(s_.current_term, s_.log));
-            },
-            StepKind::FollowerHeartbeat { .. } => {
-                let pkt = kind_pkt(st.kind).unwrap();
-                lemma_accept_heartbeat(ds, s, s_, c, pkt, st.sent);
-            },
-            StepKind::FollowerAppend { .. } => {
-                let pkt = kind_pkt(st.kind).unwrap();
-                lemma_accept_any(ds, s, s_, c, pkt, st.sent);
-            },
-            _ => {
-                assert(s_.log == s.log);
-            },
+        if st.kind is ClientRequest {
+            lemma_log_change_client_request(ds, ds_, st);
+        } else if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {
+            lemma_log_change_accept(ds, ds_, st);
+        } else {
+            lemma_log_change_other(ds, ds_, st);
         }
     }
 

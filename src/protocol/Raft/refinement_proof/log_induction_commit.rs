@@ -903,8 +903,167 @@ verus! {
         }
     }
 
+    /// The facts the two "commit advanced" halves share: the carried commit
+    /// is a committed, verified position of the sending term.
+    proof fn lemma_follower_commit_prefix_advanced_common(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            TermLogsWellFormed(ds),
+            ServerCommitPrefix(ds),
+            AppendEntriesFromTermLog(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            st.kind is FollowerHeartbeat || st.kind is FollowerAppend,
+            ds_.server_states[st.server_id].commit_index != st_s(ds, st).commit_index,
+        ensures
+            ({
+                let s = st_s(ds, st);
+                let s_ = ds_.server_states[st.server_id];
+                let m = kind_pkt(st.kind).unwrap().msg;
+                let t = m->AppendEntries_term;
+                let lc = m->AppendEntries_leader_commit;
+                &&& ds.network.contains(kind_pkt(st.kind).unwrap())
+                &&& m is AppendEntries
+                &&& ds.term_log.dom().contains(t)
+                &&& ds_.commit_log == ds.commit_log
+                &&& 0 <= s.commit_index <= ds.commit_log.len()
+                &&& s_.commit_index <= lc
+                &&& s_.commit_index > s.commit_index >= 0
+                &&& 0 < lc <= ds.commit_log.len()
+                &&& prefix_eq(ds.term_log[t], ds.commit_log, lc)
+                &&& exists |t2: int| #![trigger ds_.term_log.dom().contains(t2)]
+                        ds_.term_log.dom().contains(t2) && t2 <= s_.current_term && s_.commit_index <= ds_.term_commit[t2]
+            }),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let cl = ds.commit_log;
+        let pkt = kind_pkt(st.kind).unwrap();
+        let m = pkt.msg;
+        let heartbeat = st.kind is FollowerHeartbeat;
+        assert(accept_post(ds, s, s_, c, m, st.sent, heartbeat));
+        lemma_ae_packet_facts(ds, pkt);
+        let t = m->AppendEntries_term;
+        let tl = ds.term_log[t];
+        let lc = m->AppendEntries_leader_commit;
+        assert(ds_.commit_log == cl);
+        assert(0 <= s.commit_index <= cl.len());
+        let ci_ = s_.commit_index;
+        assert(ci_ <= lc);
+        assert(ci_ > s.commit_index >= 0);
+        assert(lc > 0);
+        assert(lc <= cl.len());
+        assert(prefix_eq(tl, cl, lc));
+        let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+            ds.term_log.dom().contains(t2) && t2 <= t && lc <= ds.term_commit[t2];
+        assert(ds_.term_log.dom().contains(t2) && ci_ <= ds_.term_commit[t2] && t2 <= s_.current_term);
+    }
+
+    /// Heartbeat half: the carried commit is one this follower acknowledged at t,
+    /// so its own log already agrees with the leader's up to it.
+    proof fn lemma_follower_commit_prefix_advanced_heartbeat(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            TermLogsWellFormed(ds),
+            ServerCommitPrefix(ds),
+            AppendEntriesFromTermLog(ds),
+            ResponsesAgree(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            st.kind is FollowerHeartbeat,
+            ds_.server_states[st.server_id].commit_index != st_s(ds, st).commit_index,
+        ensures
+            ({
+                let x = ds_.server_states[st.server_id];
+                &&& 0 <= x.commit_index <= ds_.commit_log.len()
+                &&& prefix_eq(x.log, ds_.commit_log, x.commit_index)
+                &&& (x.commit_index > 0 ==> exists |t: int| #![trigger ds_.term_log.dom().contains(t)]
+                        ds_.term_log.dom().contains(t)
+                        && t <= x.current_term
+                        && x.commit_index <= ds_.term_commit[t])
+            }),
+    {
+        lemma_follower_commit_prefix_advanced_common(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        let cl = ds.commit_log;
+        let pkt = kind_pkt(st.kind).unwrap();
+        let m = pkt.msg;
+        assert(accept_post(ds, s, s_, c, m, st.sent, true));
+        let t = m->AppendEntries_term;
+        let tl = ds.term_log[t];
+        let lc = m->AppendEntries_leader_commit;
+        let ci_ = s_.commit_index;
+        assert(!m->AppendEntries_has_entry);
+        assert(m->AppendEntries_prev_index == 0 && s_.log == s.log);
+        let mm = choose |mm: int| #![trigger success_response(ds, t, mm, pkt.dst)]
+            mm >= lc && success_response(ds, t, mm, pkt.dst);
+        assert(pkt.dst == sid);
+        let rp = choose |rp: LRaftPacket| #![trigger ds.network.contains(rp)] {
+            &&& ds.network.contains(rp)
+            &&& rp.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower }
+            &&& success && term == t && follower == sid && match_index == mm
+        };
+        assert(agrees_or_conflicted(ds, s.log, t, mm, s.current_term, false));
+        assert(s.current_term <= t);
+        assert forall |tx: int| #![trigger ds.term_log.dom().contains(tx)]
+            ds.term_log.dom().contains(tx) && t < tx && tx <= s.current_term
+            implies !conflict_below(ds, t, tx, lc) by {}
+        lemma_agree_at(ds, s.log, t, mm, s.current_term, false, lc);
+        assert(prefix_eq(s.log, tl, lc));
+        lemma_prefix_eq_trans(s.log, tl, cl, lc);
+        assert(s.log.len() >= lc);
+        assert(ci_ == lc);
+        assert(prefix_eq(s_.log, cl, ci_));
+    }
+
+    /// Append half: the new commit lies within the accepted, verified payload.
+    proof fn lemma_follower_commit_prefix_advanced_append(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            TermLogsWellFormed(ds),
+            ServerCommitPrefix(ds),
+            AppendEntriesFromTermLog(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            st.kind is FollowerAppend,
+            ds_.server_states[st.server_id].commit_index != st_s(ds, st).commit_index,
+        ensures
+            ({
+                let x = ds_.server_states[st.server_id];
+                &&& 0 <= x.commit_index <= ds_.commit_log.len()
+                &&& prefix_eq(x.log, ds_.commit_log, x.commit_index)
+                &&& (x.commit_index > 0 ==> exists |t: int| #![trigger ds_.term_log.dom().contains(t)]
+                        ds_.term_log.dom().contains(t)
+                        && t <= x.current_term
+                        && x.commit_index <= ds_.term_commit[t])
+            }),
+    {
+        lemma_follower_commit_prefix_advanced_common(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let cl = ds.commit_log;
+        let pkt = kind_pkt(st.kind).unwrap();
+        let m = pkt.msg;
+        assert(accept_post(ds, s, s_, c, m, st.sent, false));
+        let t = m->AppendEntries_term;
+        let tl = ds.term_log[t];
+        let prev = m->AppendEntries_prev_index;
+        let lc = m->AppendEntries_leader_commit;
+        let last_new = prev + ae_entry_count(m->AppendEntries_has_entry);
+        let ci_ = s_.commit_index;
+        assert(ci_ <= last_new);
+        assert(prefix_eq(s_.log, tl, last_new));
+        lemma_prefix_eq_shrink(s_.log, tl, last_new, ci_);
+        lemma_prefix_eq_shrink(tl, cl, lc, ci_);
+        lemma_prefix_eq_trans(s_.log, tl, cl, ci_);
+    }
+
     /// Commit index advanced: only within the leader's committed, verified prefix.
-    #[verifier::rlimit(40)]
     proof fn lemma_follower_commit_prefix_advanced(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_facts(ds, ds_, st),
@@ -927,61 +1086,10 @@ verus! {
                         && x.commit_index <= ds_.term_commit[t])
             }),
     {
-        let s = st_s(ds, st);
-        let s_ = ds_.server_states[st.server_id];
-        let c = st_c(ds, st);
-        let sid = st.server_id;
-        let cl = ds.commit_log;
-        let pkt = kind_pkt(st.kind).unwrap();
-        let m = pkt.msg;
-        let heartbeat = st.kind is FollowerHeartbeat;
-        assert(accept_post(ds, s, s_, c, m, st.sent, heartbeat));
-        lemma_ae_packet_facts(ds, pkt);
-        let t = m->AppendEntries_term;
-        let tl = ds.term_log[t];
-        let prev = m->AppendEntries_prev_index;
-        let lc = m->AppendEntries_leader_commit;
-        let last_new = prev + ae_entry_count(m->AppendEntries_has_entry);
-        assert(ds_.commit_log == cl);
-        assert(0 <= s.commit_index <= cl.len());
-        let ci_ = s_.commit_index;
-        assert(ci_ <= lc);
-        assert(ci_ > s.commit_index >= 0);
-        assert(lc > 0);
-        assert(lc <= cl.len());
-        assert(prefix_eq(tl, cl, lc));
-        let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
-            ds.term_log.dom().contains(t2) && t2 <= t && lc <= ds.term_commit[t2];
-        assert(ds_.term_log.dom().contains(t2) && ci_ <= ds_.term_commit[t2] && t2 <= s_.current_term);
-        if heartbeat {
-            // Heartbeat: the carried commit is one this follower acknowledged at t.
-            assert(!m->AppendEntries_has_entry);
-            assert(prev == 0 && s_.log == s.log);
-            let mm = choose |mm: int| #![trigger success_response(ds, t, mm, pkt.dst)]
-                mm >= lc && success_response(ds, t, mm, pkt.dst);
-            assert(pkt.dst == sid);
-            let rp = choose |rp: LRaftPacket| #![trigger ds.network.contains(rp)] {
-                &&& ds.network.contains(rp)
-                &&& rp.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower }
-                &&& success && term == t && follower == sid && match_index == mm
-            };
-            assert(agrees_or_conflicted(ds, s.log, t, mm, s.current_term, false));
-            assert(s.current_term <= t);
-            assert forall |tx: int| #![trigger ds.term_log.dom().contains(tx)]
-                ds.term_log.dom().contains(tx) && t < tx && tx <= s.current_term
-                implies !conflict_below(ds, t, tx, lc) by {}
-            lemma_agree_at(ds, s.log, t, mm, s.current_term, false, lc);
-            assert(prefix_eq(s.log, tl, lc));
-            lemma_prefix_eq_trans(s.log, tl, cl, lc);
-            assert(s.log.len() >= lc);
-            assert(ci_ == lc);
-            assert(prefix_eq(s_.log, cl, ci_));
+        if st.kind is FollowerHeartbeat {
+            lemma_follower_commit_prefix_advanced_heartbeat(ds, ds_, st);
         } else {
-            assert(ci_ <= last_new);
-            assert(prefix_eq(s_.log, tl, last_new));
-            lemma_prefix_eq_shrink(s_.log, tl, last_new, ci_);
-            lemma_prefix_eq_shrink(tl, cl, lc, ci_);
-            lemma_prefix_eq_trans(s_.log, tl, cl, ci_);
+            lemma_follower_commit_prefix_advanced_append(ds, ds_, st);
         }
     }
 }
