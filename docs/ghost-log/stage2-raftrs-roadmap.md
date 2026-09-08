@@ -213,6 +213,16 @@ raft-rs 同名 API + protobuf 互转 / 验证核心）。门槛是功能覆盖�
 - ③b 运行时校验器：**裁定不做**（2026-09-06）——项目成功判据为 ③c 完整证明 +
   性能同档 + tikv plugin；③b 作为方法论层面的降档通道保留在设计文档中，
   不进入本项目执行。
+- Restart（崩溃重启）：**裁定不建模**（2026-09-08）。raft.tla 主干有此动作；对 tikv
+  是真实差距（`RaftLog::persisted`、hard_state 为此存在），但持久化时序已随
+  crash-cut 语义出界。`spec-raft-tla-alignment.md` §6 记录缺口。
+- upstream 成员变更 spec 的合并：**首投不合并**（2026-09-08）。理由：首投配置门本就
+  排除成员变更，port 的 confchange 永久 external，合并后 spec 多出实现闭合不到的动作；
+  upstream 改的是类型层（`LLogValue` 枚举载荷、`LMembershipConfig`），会连动 18 个动作、
+  ghost_log 的 `LogValue`/`replay` 与 12k 行安全证明；raft-rs 的 joint consensus
+  （ConfChangeV2/learner/auto_leave）与 upstream 模型未必对得上，最终可能按 raft-rs
+  重写。留门：α 的 `value_view` 保持不解释（载荷换枚举不动 log 耦合）；只 cherry-pick
+  upstream 的 CI/工具修复。时机：首投证据线跑通后作为扩展第一期单独立项。
 
 ## 7. 风险清单（按杀伤力）
 
