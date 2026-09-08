@@ -999,25 +999,44 @@ verus! {
         let ci_ = s_.commit_index;
         assert(!m->AppendEntries_has_entry);
         assert(m->AppendEntries_prev_index == 0 && s_.log == s.log);
-        let mm = choose |mm: int| #![trigger success_response(ds, t, mm, pkt.dst)]
-            mm >= lc && success_response(ds, t, mm, pkt.dst);
         assert(pkt.dst == sid);
+        assert(s.current_term <= t);
+        lemma_heartbeat_ack_prefix(ds, sid, t, lc);
+        assert(prefix_eq(s.log, tl, lc));
+        lemma_prefix_eq_trans(s.log, tl, cl, lc);
+        assert(s.log.len() >= lc);
+        assert(ci_ == lc);
+        assert(prefix_eq(s_.log, cl, ci_));
+    }
+
+    /// The acknowledgement behind a heartbeat's commit: the follower answered
+    /// success at t reaching at least `lc`, and (being at a term no later
+    /// than t) has not been truncated since, so its log agrees with
+    /// term_log[t] up to `lc`. Split out of the heartbeat half (rolling
+    /// Verus rlimit cliff, 2026-09-08).
+    proof fn lemma_heartbeat_ack_prefix(ds: RaftDistributedState, sid: int, t: int, lc: int)
+        requires
+            ResponsesAgree(ds),
+            ds.server_states[sid].current_term <= t,
+            0 <= lc,
+            exists |mm: int| #![trigger success_response(ds, t, mm, sid)]
+                mm >= lc && success_response(ds, t, mm, sid),
+        ensures
+            prefix_eq(ds.server_states[sid].log, ds.term_log[t], lc),
+    {
+        let s = ds.server_states[sid];
+        let mm = choose |mm: int| #![trigger success_response(ds, t, mm, sid)]
+            mm >= lc && success_response(ds, t, mm, sid);
         let rp = choose |rp: LRaftPacket| #![trigger ds.network.contains(rp)] {
             &&& ds.network.contains(rp)
             &&& rp.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower }
             &&& success && term == t && follower == sid && match_index == mm
         };
         assert(agrees_or_conflicted(ds, s.log, t, mm, s.current_term, false));
-        assert(s.current_term <= t);
         assert forall |tx: int| #![trigger ds.term_log.dom().contains(tx)]
             ds.term_log.dom().contains(tx) && t < tx && tx <= s.current_term
             implies !conflict_below(ds, t, tx, lc) by {}
         lemma_agree_at(ds, s.log, t, mm, s.current_term, false, lc);
-        assert(prefix_eq(s.log, tl, lc));
-        lemma_prefix_eq_trans(s.log, tl, cl, lc);
-        assert(s.log.len() >= lc);
-        assert(ci_ == lc);
-        assert(prefix_eq(s_.log, cl, ci_));
     }
 
     /// Append half: the new commit lies within the accepted, verified payload.
