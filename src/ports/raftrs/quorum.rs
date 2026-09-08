@@ -86,15 +86,33 @@ impl Debug for Index {
 verus! {
 
 pub trait AckedIndexer {
-    fn acked_index(&self, voter_id: u64) -> Option<Index>;
+    /// [port, A3] The answer `acked_index` gives, as a spec.
+    spec fn spec_acked_index(&self, voter_id: u64) -> Option<Index>;
+    fn acked_index(&self, voter_id: u64) -> (r: Option<Index>)
+        ensures r == self.spec_acked_index(voter_id);
+}
+
+/// [port, A3] The acknowledged position of a voter, 0 when unknown (what
+/// `committed_index` counts).
+pub open spec fn acked_idx<L: AckedIndexer>(l: &L, voter_id: u64) -> u64 {
+    match l.spec_acked_index(voter_id) {
+        Some(i) => i.index,
+        None => 0,
+    }
 }
 
 pub type AckIndexer = HashMap<u64, Index>;
 
 impl AckedIndexer for AckIndexer {
+    open spec fn spec_acked_index(&self, voter: u64) -> Option<Index> {
+        if self@.contains_key(voter) { Some(self@[voter]) } else { None }
+    }
     #[inline]
-    fn acked_index(&self, voter: u64) -> Option<Index> {
-        self.get(&voter).cloned()
+    fn acked_index(&self, voter: u64) -> (r: Option<Index>)
+        ensures r == self.spec_acked_index(voter),
+    {
+        // [port, T3] `.cloned()` as a match (Index is Copy)
+        match self.get(&voter) { Some(i) => Some(*i), None => None }
     }
 }
 

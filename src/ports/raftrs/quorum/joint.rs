@@ -81,7 +81,14 @@ impl Configuration {
     ///
     /// The bool flag indicates whether the index is computed by group commit algorithm
     /// successfully. It's true only when both majorities use group commit.
-    pub fn committed_index(&self, use_group_commit: bool, l: &impl AckedIndexer) -> (u64, bool) {
+    pub fn committed_index(&self, use_group_commit: bool, l: &impl AckedIndexer) -> (r: (u64, bool))
+        ensures
+            // [port, A3] with no outgoing half the answer is the incoming majority's
+            (!use_group_commit && self.incoming_view().len() > 0 && self.outgoing_view().len() == 0) ==>
+                exists|w: Set<u64>| #[trigger] w.subset_of(self.incoming_view())
+                    && w.len() >= self.incoming_view().len() / 2 + 1
+                    && forall|v: u64| #[trigger] w.contains(v) ==> super::acked_idx(l, v) >= r.0,
+    {
         let (i_idx, i_use_gc) = self.incoming.committed_index(use_group_commit, l);
         let (o_idx, o_use_gc) = self.outgoing.committed_index(use_group_commit, l);
         (cmp::min(i_idx, o_idx), i_use_gc && o_use_gc)
@@ -90,11 +97,17 @@ impl Configuration {
     /// Takes a mapping of voters to yes/no (true/false) votes and returns a result
     /// indicating whether the vote is pending, lost, or won. A joint quorum requires
     /// both majority quorums to vote in favor.
-    pub fn vote_result(&self, check: impl Fn(u64) -> Option<bool>) -> VoteResult
-        requires forall|id: u64| #[trigger] check.requires((id,)),
+    pub fn vote_result(&self, check: impl Fn(u64) -> Option<bool>, Ghost(f): Ghost<spec_fn(u64) -> Option<bool>>) -> (r: VoteResult)
+        requires
+            forall|id: u64| #[trigger] check.requires((id,)),
+            forall|id: u64, o: Option<bool>| #[trigger] check.ensures((id,), o) ==> o == f(id),
+        ensures
+            // [port, A3] a joint win is a win of the incoming half
+            r == VoteResult::Won ==> (self.incoming_view().len() == 0
+                || super::majority::granted_set(self.incoming_view(), f).len() >= self.incoming_view().len() / 2 + 1),
     {
-        let i = self.incoming.vote_result(&check);
-        let o = self.outgoing.vote_result(check);
+        let i = self.incoming.vote_result(&check, Ghost(f));
+        let o = self.outgoing.vote_result(check, Ghost(f));
         match (i, o) {
             // It won if won in both.
             (VoteResult::Won, VoteResult::Won) => VoteResult::Won,

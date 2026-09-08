@@ -241,6 +241,14 @@ Follower 时无标记写入，stutter。
 | **B9** | 边界条件 | 同 B6 的另一面：`LFollowerAppendEntries` 的 `ae_prev_index >= 0` 等由 u64 自动满足；`append_msg_wf` 已在 `step_pre` | 已有 |
 | B10 | 边角 | raft-rs `term(idx > last) == Ok(0)`：`prev > last ∧ log_term == 0` 时 `match_term` 为真，随后 `truncate_and_append` 越界 fatal。spec `prev_log_ok` 要求 `prev <= len`。门内 leader 的 `log_term = term(prev)`，`prev > 0` 时条目任期 ≥ 1，不会发 0 | `step_pre`：`MsgAppend ∧ m.index > 0 ⟹ m.log_term > 0`；同时 port 不变量"日志条目任期 ≥ 1" |
 | B11 | 组合点 | `tick_election` 里 `step(MsgHup)`、`tick_heartbeat` 里 `step(MsgBeat)`、`poll` 里 `become_leader` + `bcast_append`、`handle_append_response` 里 `send_append*`：一组多段、嵌套调用 | 按"预期连续段"纪律：组在 `step` / `tick` / `propose` / `on_persist_entries` / `advance` 入口开，出口 `fully_closed`；内部调用只闭段不开组 |
+| B12 | 边界条件（A3 施工中发现） | raft-rs 把 `term == 0` 当本地消息，跳过任期检查；spec 对 term 0 的 AppendEntries 走 stale/reject | `step_pre`：六种建模类型 ⟹ `m.term > 0`；反向：MsgHup / MsgBeat / MsgUnreachable / MsgPropose ⟹ `m.term == 0`（raft-rs 自己的约定：`send` 不给 Propose 附任期） |
+| B13 | 边界条件 | 自己发给自己的消息：候选人收到 `from == id` 的 RequestVote 会因 `vote == from` 授票，spec 的 grant 要求 Follower；`from == 0` 会让 `vote = 0` 与 `has_voted = true` 冲突 | `step_pre`：建模类型 ⟹ `m.from != id ∧ m.from != 0` |
+| B14 | 边界条件 | `MsgAppendResponse.request_snapshot != 0` 会把 progress 推进快照请求态（门外） | `step_pre`：`MsgAppendResponse ⟹ request_snapshot == INVALID_INDEX`；`gate` 不变量：每个 progress 无快照请求、`pending_snapshot == 0`、状态非 Snapshot |
+| B15 | 边界条件 | spec 的 LClientRequest 一次一条；`RawNode::propose` 只造一条 EntryNormal | `step_pre`：`MsgPropose ⟹ entries.len() == 1 ∧ EntryNormal ∧ term == 0` |
+| B16 | 边角 | raft-rs `find_conflict` 把"末尾之外、term 0"的条目当已存在（`term(idx > last) == 0` 匹配），spec 会追加它 | `append_msg_wf`：每条 entry `term > 0`（leader 的条目任期恒 ≥ 1）；与 B10 对偶：`index == 0 ⟹ log_term == 0` |
+| B17 | 视图 | 拒绝响应的 `index` 是被拒的 prev 位置（回退提示），spec 的 reject 响应 `match_index = 0` | `msg_view`：`reject ⟹ match_index = 0`（视图选择，不改 spec） |
+| B18 | 标签放宽 | 单节点集群在 Tick 组里直接当选（`campaign` → `poll` → Won），`BecomeLeader` 原来只绑 VoteResponse 触发 | `label_compatible`：`BecomeLeader` / `LoseElection` 对任意触发成立（无参数动作，放宽只削弱 wf，不动 refinement） |
+| B19 | 组合点 | 候选人在本任期收到 leader 的 Append/Heartbeat：raft-rs `become_follower` 清空计票，spec 的 follower accept 保留 `votes_granted` | 先闭 `LLoseElection`（同任期、清票、无守卫），再作为 Follower 闭 accept；两段同一 Recv 触发 |
 
 ## 6. A3 施工顺序（按 §3 的组）
 
@@ -275,6 +283,26 @@ Follower 时无标记写入，stutter。
     `valid_incoming` 同步判定。三个门外 API（`report_snapshot` / `transfer_leader` /
     `read_index`）标 `requires outside_gate()`（= false）：无验证调用方，宿主合同保持不可达。
   - `tick` / `tick_heartbeat` 加 `!check_quorum`（门内恒假，MsgCheckQuorum 自步不可达）。
+- **第 2、3、4 步（选举组、复制组、宿主出口）完成，2026-09-08**：17 个原子动作全部在 port 里闭合。
+  - 段纪律：`step` 对 wire 消息开 Recv 组（`open_recv_if`），本地消息（term 0）不开组；
+    高任期先闭 LStepDown；处理器在同一 Recv 触发下闭自己的动作；什么都没做的组由 `settle`
+    回滚开组项。自发动作（LTimeout、LClientRequest、LAdvanceCommitIndex、LSendAppendEntries）
+    各自开 Tick 组。
+  - 发送：`RaftCore` 的发送函数给出函数式 ensures（`append_send_ok` / `heartbeat_send_ok`：
+    消息的 prev/entry/commit 与 α 一致，至多一条 entry），`Raft` 层包装在调用后用 `ghost_emit`
+    把新入队的每条消息记成一段 (Tick, Send, Close LSendAppendEntries)——规则 E1 的实现。
+    RequestVote 广播是同一语义 Send 的 N−1 份拷贝（`lemma_wire_ok_copy`）。
+  - `poll` 带 ghost 参数 `campaign`：自投票段闭 LTimeout（Send 在 `poll` 里、拷贝在 `campaign_kind`
+    的循环里），peer 的授票闭 LReceiveVoteGranted；Won 走 `become_leader`（闭 LBecomeLeader，
+    再经 `append_entry` 闭 LClientRequest）后 `bcast_append`；Lost 闭 LLoseElection。
+  - LAdvanceCommitIndex 的多数派守卫：`committed_index` 的 ensures 给出见证集 `w`（排序 shim 的
+    置换见证 + 无重复枚举），`lemma_replicator_count` 把它映射到 spec 的 `replicator_count`。
+  - `RawNode::wf` 含 `raft.inv()`：`ready` / `advance` / `on_persist_ready` / `propose` / `tick` /
+    `campaign` / `step_checked` 都保持它，即宿主循环每个出口 log 全闭合。门外 API
+    （`request_snapshot`、`on_entries_fetched`、`skip_bcast_commit`、`set_batch_append`）标
+    `outside_gate()`。
+  - 新增边界条件 B12–B19（§5）。`step` 加 `#[verifier::rlimit(120)]`（分发器一个函数体
+    承载全部分支；投票分支的证明已抽成 `lemma_grant_vote` / `lemma_reject_vote`）。
 
 ## 7. 信任基最小化（2026-09-08 裁决：能挪进验证区的都挪）
 

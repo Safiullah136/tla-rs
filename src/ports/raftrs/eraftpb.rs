@@ -260,8 +260,12 @@ impl Entry {
         ensures *self == (Self { sync_log: v, ..*old(self) }),
     { self.sync_log = v; }
     /// Exact protobuf3 wire size.
+    /// [port, A3] A non-zero `index` is encoded (tag + at least one varint
+    /// byte), so the size is positive; `limit_size` relies on it.
     #[verifier::external_body] // trusted arithmetic, see module doc
-    pub fn compute_size(&self) -> u32 {
+    pub fn compute_size(&self) -> (r: u32)
+        ensures self.index > 0 ==> r > 0,
+    {
         u64_field(self.entry_type as u64)
             + u64_field(self.term)
             + u64_field(self.index)
@@ -1078,23 +1082,43 @@ verus! {
 /// The one method of the protobuf `Message` trait that raft-rs's
 /// non-gated code relies on (`util::limit_size`).
 pub trait PbMessage {
-    fn compute_size(&self) -> u32;
+    /// [port, A3] When the encoded size is known to be positive (an entry
+    /// with a real index: its `index` field alone takes two bytes). Feeds
+    /// `util::limit_size`'s one-entry bound under `max_size_per_msg == 0`.
+    spec fn size_positive(&self) -> bool;
+    fn compute_size(&self) -> (r: u32)
+        ensures self.size_positive() ==> r > 0;
 }
 
 impl PbMessage for Entry {
-    fn compute_size(&self) -> u32 { Entry::compute_size(self) }
+    open spec fn size_positive(&self) -> bool { self.index > 0 }
+    fn compute_size(&self) -> (r: u32)
+        ensures self.size_positive() ==> r > 0,
+    { Entry::compute_size(self) }
 }
 impl PbMessage for Message {
-    fn compute_size(&self) -> u32 { Message::compute_size(self) }
+    open spec fn size_positive(&self) -> bool { false }
+    fn compute_size(&self) -> (r: u32)
+        ensures self.size_positive() ==> r > 0,
+    { Message::compute_size(self) }
 }
 impl PbMessage for Snapshot {
-    fn compute_size(&self) -> u32 { Snapshot::compute_size(self) }
+    open spec fn size_positive(&self) -> bool { false }
+    fn compute_size(&self) -> (r: u32)
+        ensures self.size_positive() ==> r > 0,
+    { Snapshot::compute_size(self) }
 }
 impl PbMessage for SnapshotMetadata {
-    fn compute_size(&self) -> u32 { SnapshotMetadata::compute_size(self) }
+    open spec fn size_positive(&self) -> bool { false }
+    fn compute_size(&self) -> (r: u32)
+        ensures self.size_positive() ==> r > 0,
+    { SnapshotMetadata::compute_size(self) }
 }
 impl PbMessage for ConfState {
-    fn compute_size(&self) -> u32 { ConfState::compute_size(self) }
+    open spec fn size_positive(&self) -> bool { false }
+    fn compute_size(&self) -> (r: u32)
+        ensures self.size_positive() ==> r > 0,
+    { ConfState::compute_size(self) }
 }
 
 } // verus!

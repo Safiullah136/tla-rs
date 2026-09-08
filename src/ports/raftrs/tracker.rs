@@ -202,7 +202,16 @@ impl Configuration {
 pub type ProgressMap = HashMap<u64, Progress>;
 
 impl AckedIndexer for ProgressMap {
-    fn acked_index(&self, voter_id: u64) -> Option<Index> {
+    open spec fn spec_acked_index(&self, voter_id: u64) -> Option<Index> {
+        if self@.contains_key(voter_id) {
+            Some(Index { index: self@[voter_id].matched, group_id: self@[voter_id].commit_group_id })
+        } else {
+            None
+        }
+    }
+    fn acked_index(&self, voter_id: u64) -> (r: Option<Index>)
+        ensures r == self.spec_acked_index(voter_id),
+    {
         // [port, T3] `Option::map(closure)` as a match
         match self.get(&voter_id) {
             Some(p) => Some(Index {
@@ -261,7 +270,7 @@ impl ProgressTracker {
     /// Create a progress set with the specified sizes already reserved.
     pub fn with_capacity(voters: usize, learners: usize, max_inflight: usize) -> (out: Self)
         requires voters + learners <= usize::MAX, max_inflight <= usize::MAX / 2,
-        ensures out.wf(),
+        ensures out.wf(), out.group_commit == false,
     {
         ProgressTracker {
             // [port, T7] `with_capacity_and_hasher(.., DefaultHashBuilder::default())`: std hasher
@@ -382,12 +391,34 @@ impl ProgressTracker {
     ///
     /// Eg. If the matched indexes are `[2,2,2,4,5]`, it will return `2`.
     /// If the matched indexes and groups are `[(1, 1), (2, 2), (3, 2)]`, it will return `1`.
-    pub fn maximal_committed_index(&mut self) -> (u64, bool)
-        ensures *self == *old(self),
+    // [port, A3] Inside the gate (no group commit, simple configuration) the
+    // result is acknowledged by a majority of the voters: the quorum witness
+    // of the spec's LAdvanceCommitIndex.
+    pub fn maximal_committed_index(&mut self) -> (r: (u64, bool))
+        ensures
+            *self == *old(self),
+            (!self.group_commit && self.conf.voters.incoming_view().len() > 0
+                && self.conf.voters.outgoing_view().len() == 0) ==>
+                exists|w: Set<u64>| #[trigger] w.subset_of(self.conf.voters.incoming_view())
+                    && w.len() >= self.conf.voters.incoming_view().len() / 2 + 1
+                    && forall|v: u64| #[trigger] w.contains(v) ==> (r.0 > 0 ==> self.progress@.contains_key(v) && self.progress@[v].matched >= r.0),
     {
-        self.conf
+        let r = self.conf
             .voters
-            .committed_index(self.group_commit, &self.progress)
+            .committed_index(self.group_commit, &self.progress);
+        proof {
+            if !self.group_commit && self.conf.voters.incoming_view().len() > 0
+                && self.conf.voters.outgoing_view().len() == 0 {
+                let voters = self.conf.voters.incoming_view();
+                let w = choose|w: Set<u64>| #[trigger] w.subset_of(voters)
+                    && w.len() >= voters.len() / 2 + 1
+                    && forall|v: u64| #[trigger] w.contains(v) ==> crate::ports::raftrs::quorum::acked_idx(&self.progress, v) >= r.0;
+                assert forall|v: u64| #[trigger] w.contains(v) implies (r.0 > 0 ==> self.progress@.contains_key(v) && self.progress@[v].matched >= r.0) by {
+                    assert(crate::ports::raftrs::quorum::acked_idx(&self.progress, v) >= r.0);
+                }
+            }
+        }
+        r
     }
 
     /// Prepares for a new round of vote counting via recordVote.
@@ -401,15 +432,24 @@ impl ProgressTracker {
 
     /// Records that the node with the given id voted for this Raft
     /// instance if v == true (and declined it otherwise).
+    // [port, T3/A3] `entry(id).or_insert(vote)` as the check-then-insert it
+    // is (the Entry API has no vstd specification); the first vote recorded
+    // for an id is the one that counts.
     pub fn record_vote(&mut self, id: u64, vote: bool)
-        ensures *self == (ProgressTracker { votes: self.votes, ..*old(self) }),
+        ensures
+            *self == (ProgressTracker { votes: self.votes, ..*old(self) }),
+            self.votes@ == (if old(self).votes@.contains_key(id) { old(self).votes@ } else { old(self).votes@.insert(id, vote) }),
     {
-        self.votes.entry(id).or_insert(vote);
+        if !self.votes.contains_key(&id) {
+            self.votes.insert(id, vote);
+        }
     }
 
     /// TallyVotes returns the number of granted and rejected Votes, and whether the
     /// election outcome is known.
-    pub fn tally_votes(&self) -> (usize, usize, VoteResult) {
+    pub fn tally_votes(&self) -> (r: (usize, usize, VoteResult))
+        ensures r.2 == VoteResult::Won ==> Self::won_spec(self.conf.voters.incoming_view(), self.votes@),
+    {
         // Make sure to populate granted/rejected correctly even if the Votes slice
         // contains members no longer part of the configuration. This doesn't really
         // matter in the way the numbers are used (they're informational), but might
@@ -440,8 +480,31 @@ impl ProgressTracker {
     /// If it is still eligible, it should continue polling nodes and checking.
     /// Eventually, the election will result in this returning either `Elected`
     /// or `Ineligible`, meaning the election can be concluded.
-    pub fn vote_result(&self, votes: &HashMap<u64, bool>) -> VoteResult {
-        self.conf.voters.vote_result(|id: u64| votes.get(&id).cloned())
+    /// [port, A3] What a Won tally says about the vote map: the voters that
+    /// granted are a majority of the voter set (or the set is empty).
+    pub open spec fn won_spec(voters: Set<u64>, votes: Map<u64, bool>) -> bool {
+        voters.len() == 0 || voters.filter(|id: u64| votes.contains_key(id) && votes[id]).len() >= voters.len() / 2 + 1
+    }
+
+    pub fn vote_result(&self, votes: &HashMap<u64, bool>) -> (r: VoteResult)
+        ensures r == VoteResult::Won ==> Self::won_spec(self.conf.voters.incoming_view(), votes@),
+    {
+        let ghost f = |id: u64| if votes@.contains_key(id) { Some(votes@[id]) } else { None::<bool> };
+        // [port, T3] `votes.get(&id).cloned()` as a match (`Option::cloned` on a
+        // borrowed bool has no exact vstd specification)
+        let r = self.conf.voters.vote_result(
+            |id: u64| -> (o: Option<bool>)
+                ensures o == (if votes@.contains_key(id) { Some(votes@[id]) } else { None::<bool> })
+            { match votes.get(&id) { Some(v) => Some(*v), None => None } },
+            Ghost(f),
+        );
+        proof {
+            if r == VoteResult::Won {
+                let voters = self.conf.voters.incoming_view();
+                assert(crate::ports::raftrs::quorum::majority::granted_set(voters, f) =~= voters.filter(|id: u64| votes@.contains_key(id) && votes@[id]));
+            }
+        }
+        r
     }
 
     /// Determines if the current quorum is active according to the this raft node.
@@ -501,7 +564,12 @@ impl ProgressTracker {
         self.conf
             .voters
             // [port, T3] `.get(&id).map(|_| true)` (Option::map closure) as a conditional
-            .vote_result(|id: u64| if potential_quorum.contains(&id) { Some(true) } else { None })
+            .vote_result(
+                |id: u64| -> (o: Option<bool>)
+                    ensures o == (if potential_quorum@.contains(id) { Some(true) } else { None::<bool> })
+                { if potential_quorum.contains(&id) { Some(true) } else { None } },
+                Ghost(|id: u64| if potential_quorum@.contains(id) { Some(true) } else { None::<bool> }),
+            )
             == VoteResult::Won
     }
 

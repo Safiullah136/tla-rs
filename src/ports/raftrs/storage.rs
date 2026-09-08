@@ -179,7 +179,14 @@ pub trait Storage {
             && forall|i: int| #![trigger r.unwrap()@[i]] 0 <= i < r.unwrap().len() ==>
                 r.unwrap()@[i].index == low + i
                 && r.unwrap()@[i].term as int == self.spec_entry_term(low + i)
-                && r.unwrap()@[i].data@ == self.spec_entry_data(low + i);
+                && r.unwrap()@[i].data@ == self.spec_entry_data(low + i),
+            // [port, A3] a range the store holds is served (or deferred by an
+            // asynchronous store); it is never reported compacted or missing
+            (self.spec_first_index() <= low && high <= self.spec_last_index() + 1) ==>
+                (r is Ok || r == Err::<Vec<Entry>, Error>(Error::Store(StorageError::LogTemporarilyUnavailable))),
+            // [port, A3] "entries returns at least one entry if any" (raft-rs's
+            // documented contract: the size limit never empties the result)
+            r is Ok ==> r.unwrap().len() >= 1;
 
     /// Returns the term of entry idx, which must be in the range
     /// [first_index()-1, last_index()]. The term of the entry before

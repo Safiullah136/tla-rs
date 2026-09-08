@@ -606,6 +606,7 @@ impl<T: Storage> RaftLog<T> {
         ensures
             self.wf(),
             *self == (RaftLog { unstable: self.unstable, ..*old(self) }),
+            self.unstable.snapshot == old(self).unstable.snapshot,
             self.spec_last_index() == old(self).spec_last_index(),
             old(self).uncompacted() ==> self.log_view() == old(self).log_view(),
     {
@@ -735,12 +736,49 @@ impl<T: Storage> RaftLog<T> {
                 r.unwrap()@[i].term as int == self.spec_term_at(idx + i)
                 && r.unwrap()@[i].data@ == self.spec_data_at(idx + i)),
     {
-        let max_size = max_size.into();
+        self.entries_opt(idx, max_size.into(), context)
+    }
+
+    /// [port, A3] `entries` with the size limit already resolved, so that the
+    /// contract can speak about it: under the gate (`max_size_per_msg == 0`)
+    /// at most one entry is returned, and an in-range read is served unless
+    /// the store defers it.
+    pub fn entries_opt(
+        &self,
+        idx: u64,
+        max_size: Option<u64>,
+        context: GetEntriesContext,
+    ) -> (r: Result<Vec<Entry>>)
+        requires self.wf(),
+        ensures
+            r is Ok ==> (r.unwrap().len() > 0 ==> idx + r.unwrap().len() <= self.spec_last_index() + 1),
+            r is Ok ==> self.spec_last_index() < u64::MAX,
+            r is Ok ==> forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index == idx + i,
+            (r is Ok && self.uncompacted()) ==> forall|i: int| #![trigger r.unwrap()@[i]] 0 <= i < r.unwrap().len() ==>
+                r.unwrap()@[i].term as int == self.spec_term_at(idx + i)
+                && r.unwrap()@[i].data@ == self.spec_data_at(idx + i),
+            (r is Ok && max_size == Some(0u64) && idx >= 1) ==> r.unwrap().len() <= 1,
+            (self.uncompacted() && 1 <= idx) ==>
+                (r is Ok || r == Err::<Vec<Entry>, Error>(Error::Store(StorageError::LogTemporarilyUnavailable))),
+            (r is Ok && idx <= self.spec_last_index()) ==> r.unwrap().len() >= 1,
+    {
         let last = self.last_index();
         if idx > last {
-            return Ok(Vec::new());
+            let empty: Vec<Entry> = Vec::new();
+            proof { assert(empty@.len() == 0); }
+            return Ok(empty);
         }
-        self.slice(idx, last + 1, max_size, context)
+        let r = self.slice_opt(idx, last + 1, max_size, context);
+        proof {
+            if r is Ok && self.uncompacted() {
+                assert forall|i: int| #![trigger r.unwrap()@[i]] 0 <= i < r.unwrap().len() implies
+                    r.unwrap()@[i].term as int == self.spec_term_at(idx + i)
+                    && r.unwrap()@[i].data@ == self.spec_data_at(idx + i) by {
+                    assert(r.unwrap()@[i].index == idx + i);
+                }
+            }
+        }
+        r
     }
 
 }
@@ -777,8 +815,13 @@ impl<T: Storage> RaftLog<T> {
     /// later term is more up-to-date. If the logs end with the same term, then
     /// whichever log has the larger last_index is more up-to-date. If the logs are
     /// the same, the given log is up-to-date.
-    pub fn is_up_to_date(&self, last_index: u64, term: u64) -> bool
+    pub fn is_up_to_date(&self, last_index: u64, term: u64) -> (r: bool)
         requires self.wf(),
+        // [port, A3] under the gate this is the spec's `candidate_log_ok` read on α
+        ensures self.uncompacted() ==> r == ({
+            let my_last_term: int = if self.spec_last_index() == 0 { 0int } else { self.spec_term_at(self.spec_last_index()) };
+            term as int > my_last_term || (term as int == my_last_term && last_index as int >= self.spec_last_index())
+        }),
     {
         term > self.last_term() || (term == self.last_term() && last_index >= self.last_index())
     }
@@ -861,7 +904,9 @@ impl<T: Storage> RaftLog<T> {
 
     fn must_check_outofbounds(&self, low: u64, high: u64) -> (r: Option<Error>)
         requires self.wf(),
-        ensures r is None ==> low <= high && self.spec_first_index() <= low && high <= self.spec_last_index() + 1,
+        ensures
+            r is None ==> low <= high && self.spec_first_index() <= low && high <= self.spec_last_index() + 1,
+            (low <= high && self.spec_first_index() <= low && high <= self.spec_last_index() + 1) ==> r is None,
     {
         if low > high {
             fatal!(self.unstable.logger, "invalid slice {} > {}", low, high)
@@ -916,6 +961,9 @@ impl<T: Storage> RaftLog<T> {
     pub fn maybe_persist(&mut self, index: u64, term: u64) -> (r: bool)
         requires old(self).wf(),
         ensures self.wf(), r ==> index < u64::MAX && self.persisted == index,
+            *self == (RaftLog { persisted: self.persisted, ..*old(self) }),
+            // [port, A3] only positions below the unstable window persist, so inside the log
+            r ==> index <= self.spec_last_index(),
     {
         // It's possible that the term check can be passed but index is greater
         // than or equal to the first_update_index in some corner cases.
@@ -1047,7 +1095,28 @@ impl<T: Storage> RaftLog<T> {
                 r.unwrap()@[i].term as int == self.spec_term_at(low + i)
                 && r.unwrap()@[i].data@ == self.spec_data_at(low + i)),
     {
-        let max_size = max_size.into();
+        self.slice_opt(low, high, max_size.into(), context)
+    }
+
+    /// [port, A3] `slice` with the size limit resolved (see `entries_opt`).
+    pub fn slice_opt(
+        &self,
+        low: u64,
+        high: u64,
+        max_size: Option<u64>,
+        context: GetEntriesContext,
+    ) -> (r: Result<Vec<Entry>>)
+        requires self.wf(),
+        ensures r is Ok ==> r.unwrap().len() <= high - low
+            && forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index == low + i
+            && (self.uncompacted() ==> forall|i: int| #![trigger r.unwrap()@[i]] 0 <= i < r.unwrap().len() ==>
+                r.unwrap()@[i].term as int == self.spec_term_at(low + i)
+                && r.unwrap()@[i].data@ == self.spec_data_at(low + i)),
+            (r is Ok && max_size == Some(0u64) && low >= 1) ==> r.unwrap().len() <= 1,
+            (self.uncompacted() && 1 <= low <= high <= self.spec_last_index() + 1) ==>
+                (r is Ok || r == Err::<Vec<Entry>, Error>(Error::Store(StorageError::LogTemporarilyUnavailable))),
+            (r is Ok && low < high) ==> r.unwrap().len() >= 1,
+    {
         if let Some(err) = self.must_check_outofbounds(low, high) {
             return Err(err);
         }
@@ -1074,6 +1143,10 @@ impl<T: Storage> RaftLog<T> {
                 Ok(entries) => {
                     ents = entries;
                     if (ents.len() as u64) < unstable_high - low {
+                        // [port, A3] the store applied the size limit; re-applying it
+                        // is the identity for a store that follows `limit_size`'s rule
+                        // and makes the one-entry bound checkable for any store
+                        util::limit_size(&mut ents, max_size);
                         return Ok(ents);
                     }
                 }

@@ -476,10 +476,11 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 },
                 _ => false,
             },
-            ActionLabel::BecomeLeader => match t {
-                Entry::Recv(LRaftMessage::VoteResponse { .. }) => true,
-                _ => false,
-            },
+            // A3: a single-node cluster wins its election inside the Tick
+            // group of its own timeout (raft-rs `campaign` -> `poll` -> Won),
+            // and abdication follows the same tally. Neither carries a
+            // parameter, so any trigger justifies them.
+            ActionLabel::BecomeLeader => true,
             ActionLabel::FollowerAppendEntries {
                 ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value,
                 ae_has_entry, ae_leader_commit,
@@ -566,11 +567,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 },
                 _ => false,
             },
-            // Abdication is triggered by a vote response (a rejection tally).
-            ActionLabel::LoseElection => match t {
-                Entry::Recv(LRaftMessage::VoteResponse { .. }) => true,
-                _ => false,
-            },
+            ActionLabel::LoseElection => true,
             ActionLabel::HandleAppendReject {
                 resp_term, resp_success, resp_match_index, resp_follower, ..
             } => match t {

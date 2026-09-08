@@ -96,7 +96,9 @@ impl Progress {
 
     fn reset_state(&mut self, state: ProgressState)
         requires old(self).wf(),
-        ensures self.wf(), self.matched == old(self).matched,
+        ensures self.wf(), self.matched == old(self).matched, self.next_idx == old(self).next_idx,
+            self.pending_request_snapshot == old(self).pending_request_snapshot,
+            self.state == state, self.pending_snapshot == 0, self.paused == false,
     {
         self.paused = false;
         self.pending_snapshot = 0;
@@ -106,7 +108,8 @@ impl Progress {
 
     pub(crate) fn reset(&mut self, next_idx: u64)
         requires old(self).wf(), next_idx >= 1,
-        ensures self.wf(),
+        ensures self.wf(), self.matched == 0, self.next_idx == next_idx, self.pending_request_snapshot == INVALID_INDEX,
+            self.pending_snapshot == 0, self.state == ProgressState::Probe,
     {
         self.matched = 0;
         self.next_idx = next_idx;
@@ -121,7 +124,10 @@ impl Progress {
     /// Changes the progress to a probe.
     pub fn become_probe(&mut self)
         requires old(self).wf(),
-        ensures self.wf(),
+        ensures self.wf(), self.matched == old(self).matched,
+            self.pending_request_snapshot == old(self).pending_request_snapshot,
+            self.state == ProgressState::Probe, self.pending_snapshot == 0,
+            old(self).state != ProgressState::Snapshot ==> self.next_idx == old(self).matched + 1,
     {
         // If the original state is ProgressStateSnapshot, progress knows that
         // the pending snapshot has been sent to this peer successfully, then
@@ -140,7 +146,9 @@ impl Progress {
     #[inline]
     pub fn become_replicate(&mut self)
         requires old(self).wf(),
-        ensures self.wf(),
+        ensures self.wf(), self.matched == old(self).matched, self.next_idx == old(self).matched + 1,
+            self.pending_request_snapshot == old(self).pending_request_snapshot,
+            self.state == ProgressState::Replicate, self.pending_snapshot == 0,
     {
         self.reset_state(ProgressState::Replicate);
         self.next_idx = self.matched + 1;
@@ -172,9 +180,15 @@ impl Progress {
 
     /// Returns false if the given n index comes from an outdated message.
     /// Otherwise it updates the progress and returns true.
-    pub fn maybe_update(&mut self, n: u64) -> bool
+    pub fn maybe_update(&mut self, n: u64) -> (r: bool)
         requires old(self).wf(), n < u64::MAX,
         ensures self.wf(),
+            r == (old(self).matched < n),
+            self.matched == (if r { n } else { old(self).matched }),
+            self.next_idx == (if old(self).next_idx < n + 1 { (n + 1) as u64 } else { old(self).next_idx }),
+            self.pending_request_snapshot == old(self).pending_request_snapshot,
+            self.pending_snapshot == old(self).pending_snapshot,
+            self.state == old(self).state,
     {
         let need_update = self.matched < n;
         if need_update {
@@ -210,9 +224,20 @@ impl Progress {
     /// Returns false if the given index comes from an out of order message.
     /// Otherwise it decreases the progress next index to min(rejected, last)
     /// and returns true.
-    pub fn maybe_decr_to(&mut self, rejected: u64, match_hint: u64, request_snapshot: u64) -> bool
+    pub fn maybe_decr_to(&mut self, rejected: u64, match_hint: u64, request_snapshot: u64) -> (r: bool)
         requires old(self).wf(), match_hint < u64::MAX,
         ensures self.wf(),
+            self.matched == old(self).matched,
+            self.state == old(self).state,
+            self.pending_snapshot == old(self).pending_snapshot,
+            request_snapshot == INVALID_INDEX ==> self.pending_request_snapshot == old(self).pending_request_snapshot,
+            !r ==> self.next_idx == old(self).next_idx,
+            // [port, A3] the backtrack never leaves [matched + 1, old next]: a
+            // replicating follower restarts right after its match, a probing
+            // one steps below the rejected position
+            (r && request_snapshot == INVALID_INDEX) ==>
+                self.next_idx >= old(self).matched + 1
+                && (self.next_idx == old(self).matched + 1 || self.next_idx < old(self).next_idx),
     {
         if self.state == ProgressState::Replicate {
             // the rejection must be stale if the progress has matched and "rejected"
@@ -282,7 +307,10 @@ impl Progress {
     /// Update inflight msgs and next_idx
     pub fn update_state(&mut self, last: u64)
         requires old(self).wf(), last < u64::MAX,
-        ensures self.wf(),
+        ensures self.wf(), self.matched == old(self).matched,
+            self.pending_request_snapshot == old(self).pending_request_snapshot,
+            self.pending_snapshot == old(self).pending_snapshot, self.state == old(self).state,
+            self.next_idx == old(self).next_idx || self.next_idx == last + 1,
     {
         match self.state {
             ProgressState::Replicate => {

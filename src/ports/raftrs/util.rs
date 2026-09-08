@@ -55,7 +55,12 @@ pub const NO_LIMIT: u64 = u64::MAX;
 /// assert_eq!(entries.len(), 1);
 /// ```
 pub fn limit_size<T: PbMessage + Clone>(entries: &mut Vec<T>, max: Option<u64>)
-    ensures entries.len() <= old(entries).len(), entries@ == old(entries)@.subrange(0, entries.len() as int),
+    ensures
+        entries.len() <= old(entries).len(), entries@ == old(entries)@.subrange(0, entries.len() as int),
+        // [port, A3] `max_size_per_msg == 0` (the gate) keeps exactly the first
+        // entry once the second one has any size at all
+        (max == Some(0u64) && old(entries).len() > 1 && old(entries)@[0].size_positive()) ==> entries.len() <= 1,
+        old(entries).len() >= 1 ==> entries.len() >= 1,
 {
     if entries.len() <= 1 {
         return;
@@ -73,7 +78,15 @@ pub fn limit_size<T: PbMessage + Clone>(entries: &mut Vec<T>, max: Option<u64>)
     let mut size: u64 = 0;
     let mut limit: usize = 0;
     while limit < entries.len()
-        invariant limit <= entries.len(),
+        invariant
+            limit <= entries.len(),
+            entries@ == old(entries)@,
+            (limit >= 1 && entries@[0].size_positive()) ==> size > 0,
+            (max == 0 && entries@[0].size_positive()) ==> limit <= 1,
+            limit == 0 ==> size == 0,
+            entries@.len() > 1,
+        ensures
+            limit >= 1,
         decreases entries.len() - limit,
     {
         let e_size = entries[limit].compute_size() as u64;

@@ -150,6 +150,15 @@ pub fn sort_u64_asc(v: &mut Vec<u64>)
     v.sort_unstable();
 }
 
+/// [port, A3] `p` is a permutation of `0..n`.
+pub open spec fn is_perm(p: Seq<int>, n: int) -> bool {
+    &&& p.len() == n
+    &&& p.no_duplicates()
+    &&& forall|i: int| 0 <= i < n ==> 0 <= #[trigger] p[i] < n
+}
+
+// [port, A3] The sort is a permutation: stated as a witness (what the
+// commit-index quorum proof uses), besides the multiset form.
 #[verifier::external_body]
 pub fn sort_index_desc(v: &mut Vec<crate::ports::raftrs::quorum::Index>)
     ensures
@@ -157,6 +166,8 @@ pub fn sort_index_desc(v: &mut Vec<crate::ports::raftrs::quorum::Index>)
         v@.map_values(|x: crate::ports::raftrs::quorum::Index| x.index).to_multiset()
             == old(v)@.map_values(|x: crate::ports::raftrs::quorum::Index| x.index).to_multiset(),
         forall|i: int, j: int| #![trigger v@[i], v@[j]] 0 <= i < j < v@.len() ==> v@[i].index >= v@[j].index,
+        exists|p: Seq<int>| #[trigger] is_perm(p, old(v)@.len() as int)
+            && forall|i: int| 0 <= i < v@.len() ==> v@[i] == old(v)@[#[trigger] p[i]],
 {
     v.sort_by(|a, b| b.index.cmp(&a.index));
 }

@@ -154,7 +154,9 @@ impl Default for Ready {
 }
 
 impl Default for ReadyRecord {
-    fn default() -> ReadyRecord {
+    fn default() -> (out: ReadyRecord)
+        ensures out.number == 0, out.last_entry is None, out.snapshot is None,
+    {
         ReadyRecord { number: 0, last_entry: None, snapshot: None }
     }
 }
@@ -360,9 +362,12 @@ pub struct RawNode<T: Storage> {
 impl<T: Storage> RawNode<T> {
     /// [port, A2] Well-formedness: the node is well-formed and the applied
     /// cursor stays inside the index space.
+    // [A3] The node's invariant carries the ghost-log coupling (`Raft::inv`);
+    // inside the gate no Ready ever carries a snapshot.
     pub open spec fn wf(&self) -> bool {
-        &&& self.raft.wf()
+        &&& self.raft.inv()
         &&& self.commit_since_index < u64::MAX
+        &&& forall|i: int| 0 <= i < self.records@.len() ==> (#[trigger] self.records@[i]).snapshot is None
     }
 
     /// [port, A3] The host contract of `advance`: what the last `Ready` asked to
@@ -554,6 +559,8 @@ impl<T: Storage> RawNode<T> {
             assert(r.prs.conf.learners_next@ =~= Set::<u64>::empty());
             assert(r.prs.progress@.dom() =~= voters);
             assert(r.prs.votes@.dom() =~= Set::<u64>::empty());
+            assert(r.gate_base());
+            assert(r.gate_role());
             assert(r.gate());
             r.lemma_init_coupled();
             assert(r.inv());
@@ -641,7 +648,14 @@ impl<T: Storage> RawNode<T> {
         requires old(self).wf(),
         ensures self.wf(),
     {
+        let ghost pre = self.raft;
         self.raft.set_priority(priority);
+        proof {
+            assert(self.raft.state_view() == pre.state_view());
+            assert(self.raft.match_view() =~= pre.match_view());
+            assert(self.raft.votes_view() =~= pre.votes_view());
+            assert(self.raft.inv());
+        }
     }
 
     /// Tick advances the internal logical clock by a single tick.
@@ -649,7 +663,7 @@ impl<T: Storage> RawNode<T> {
     /// Returns true to indicate that there will probably be some readiness which
     /// needs to be handled.
     pub fn tick(&mut self) -> bool
-        requires old(self).wf(), old(self).raft.headroom(), !old(self).raft.r.check_quorum,
+        requires old(self).wf(), old(self).raft.headroom(),
         ensures self.wf(),
     {
         self.raft.tick()
@@ -766,8 +780,10 @@ impl<T: Storage> RawNode<T> {
     /// # Panics
     ///
     /// Panics if passed with the context of context.can_async() == false
+    // [A3] asynchronous entry fetching is outside the gate (the store never
+    // defers a read inside it)
     pub fn on_entries_fetched(&mut self, context: GetEntriesContext)
-        requires old(self).wf(),
+        requires old(self).wf(), outside_gate(),
         ensures self.wf(),
     {
         match context.0 {
@@ -815,14 +831,23 @@ impl<T: Storage> RawNode<T> {
             None => Vec::new(),
         };
         // Update raft uncommitted entries size
+        let ghost pre = self.raft;
         self.raft.reduce_uncommitted_size(&rd.committed_entries);
+        proof {
+            assert(self.raft.state_view() == pre.state_view());
+            assert(self.raft.match_view() =~= pre.match_view());
+            assert(self.raft.votes_view() =~= pre.votes_view());
+            assert(self.raft.inv());
+        }
         if let Some(e) = rd.committed_entries.last() {
             assert!(self.commit_since_index < e.get_index());
             self.commit_since_index = e.get_index();
         }
 
         if !self.raft.msgs.is_empty() {
+            // [A3] emission: the wire copies leave the node (`wire_ok` is trivial on an empty queue)
             rd.messages = crate::ports::raftrs::shims::take_vec(&mut self.raft.msgs);
+            proof { assert(self.raft.inv()); }
         }
 
         rd
@@ -858,7 +883,7 @@ impl<T: Storage> RawNode<T> {
             // have last_entry and snapshot(if so, it should become follower).
             // [port, T3] `drain(..)` as a pop-front loop; `assert_eq!(x, None)` as `is_none()`
             loop
-                invariant true,
+                invariant self.wf(), self.raft == old(self).raft,
                 decreases self.records@.len(),
             {
                 let record = match self.records.pop_front() { Some(r) => r, None => break };
@@ -880,7 +905,14 @@ impl<T: Storage> RawNode<T> {
         }
 
         if !self.raft.read_states.is_empty() {
+            let ghost pre = self.raft;
             rd.read_states = crate::ports::raftrs::shims::take_vec(&mut self.raft.r.read_states);
+            proof {
+                assert(self.raft.state_view() == pre.state_view());
+                assert(self.raft.match_view() =~= pre.match_view());
+                assert(self.raft.votes_view() =~= pre.votes_view());
+                assert(self.raft.inv());
+            }
         }
 
         if let Some(snapshot) = self.raft.raft_log.unstable_snapshot() { // [port, T3] `&<&Option>` pattern flattened
@@ -970,12 +1002,20 @@ impl<T: Storage> RawNode<T> {
         }
         let rd_record = &self.records[self.records.len() - 1]; // [port, T3] `back().unwrap()` (no `back` spec)
         assert!(rd_record.number == rd.number);
+        proof { assert(self.records@[self.records@.len() - 1].snapshot is None); }
+        let ghost pre = self.raft;
         let raft = &mut self.raft;
         if let Some((index, _)) = rd_record.snapshot {
             raft.r.raft_log.stable_snap(index);
         }
         if let Some((index, term)) = rd_record.last_entry {
             raft.r.raft_log.stable_entries(index, term);
+        }
+        proof {
+            assert(self.raft.state_view() == pre.state_view());
+            assert(self.raft.match_view() =~= pre.match_view());
+            assert(self.raft.votes_view() =~= pre.votes_view());
+            assert(self.raft.inv());
         }
     }
 
@@ -1001,7 +1041,7 @@ impl<T: Storage> RawNode<T> {
         let mut snap_index = 0;
         // [port, T3] `while let Some(record) = self.records.front()` (no `front` spec) as an indexed loop
         loop
-            invariant self.wf(), self.raft == old(self).raft,
+            invariant self.wf(), self.raft == old(self).raft, snap_index == 0,
             decreases self.records@.len(),
         {
             if self.records.len() == 0 {
@@ -1167,7 +1207,7 @@ impl<T: Storage> RawNode<T> {
     /// The snapshot's index must be greater or equal to the request_index (last_index) or
     /// the leader's term must be greater than the request term (last_index's term).
     pub fn request_snapshot(&mut self) -> Result<()>
-        requires old(self).wf(),
+        requires old(self).wf(), outside_gate(),
         ensures self.wf(),
     {
         self.raft.request_snapshot()
@@ -1225,8 +1265,9 @@ impl<T: Storage> RawNode<T> {
 
     /// Set whether skip broadcast empty commit messages at runtime.
     #[inline]
+    // [A3] `skip_bcast_commit` / `batch_append` are gate flags: outside the gate
     pub fn skip_bcast_commit(&mut self, skip: bool)
-        requires old(self).wf(),
+        requires old(self).wf(), outside_gate(),
         ensures self.wf(),
     {
         self.raft.skip_bcast_commit(skip)
@@ -1235,7 +1276,7 @@ impl<T: Storage> RawNode<T> {
     /// Set whether to batch append msg at runtime.
     #[inline]
     pub fn set_batch_append(&mut self, batch_append: bool)
-        requires old(self).wf(),
+        requires old(self).wf(), outside_gate(),
         ensures self.wf(),
     {
         self.raft.set_batch_append(batch_append)

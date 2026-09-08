@@ -153,6 +153,16 @@ added 183、逐字保留 **98%**；`verus --crate-type=dylib --compile src/lib.r
 | status.rs | — | — | 仅 T9-import | |
 | util.rs | 9, 16, 91–119 | T1 | 删 slog KV 导入 2 行与 `FormatKeyValueList`/`format_kv_list`（29 行，仅供 `fatal!` 渲染 KV） | 留 2 行注释标记 |
 | read_only.rs, confchange.rs, confchange/{changer,restore}.rs | — | — | 仅 T9-import | gate 模块，A2 保持 external |
+| raft.rs（A3） | `Raft` 结构 | ghost | 加 5 个 ghost 字段 `log`/`c`/`votes_g`/`match_g`/`next_g`（编译期擦除） | coupling.rs 的 α 视图与 ghost log |
+| raft.rs（A3） | `poll`、`step_leader`；quorum/{majority,joint}.rs `vote_result` | ghost | 各加一个 `Ghost(..)` 参数（campaign 标志 / 组开启前的日志 / 计票函数的规约镜像），运行时擦除 | 见预审 §6.1 |
+| raft.rs（A3） | `maybe_send_append` | T3 | `raft_log.entries(next, self.max_msg_size, ..)` → `entries_opt(next, Some(self.max_msg_size), ..)`：`Option` 参数的孪生函数，合同里才能说"`max_size_per_msg == 0` 时至多一条" | `entries` 本身改为调用 `entries_opt` |
+| raft.rs（A3） | `send_append_aggressively` | T3 | `while cond {}` → `loop { …; if !cond { break } }`（调用与判定之间放 ghost 记账） | 同语义 |
+| raft_log.rs（A3） | `slice` 的 store 早返回分支 | T3 | 返回前再调一次 `limit_size`：对遵守 `limit_size` 规则的 store 是恒等，使"至多一条"对任意 store 可查 | |
+| tracker.rs（A3） | `record_vote` | T3 | `votes.entry(id).or_insert(v)` → `if !contains_key { insert }`（Entry API 无 vstd 规约） | 同语义 |
+| tracker.rs、quorum.rs（A3） | `vote_result` 闭包、`AckIndexer::acked_index` | T3 | `get(&id).cloned()` → `match get(&id) { Some(v) => Some(*v), None => None }` | `Option::cloned` 对借用值无精确规约 |
+| shims.rs（A3） | `sort_index_desc` | 受信 ensures | 多一条置换见证（`is_perm`）：commit-index 的多数派证明用 | external_body |
+| eraftpb.rs（A3） | `PbMessage` | spec | 加 `size_positive` 规约方法；`Entry::compute_size` ensures `index > 0 ⟹ r > 0` | `limit_size` 的一条界 |
+| storage.rs（A3） | `Storage::entries` | 受信 ensures | 范围内读取不报 Compacted/Unavailable（可报 LogTemporarilyUnavailable）；结果非空 | raft-rs 文档合同 |
 
 ### 4.2 模块进度
 

@@ -83,7 +83,16 @@ impl Configuration {
     ///
     /// Eg. If the matched indexes are `[2,2,2,4,5]`, it will return `2`.
     /// If the matched indexes and groups are `[(1, 1), (2, 2), (3, 2)]`, it will return `1`.
-    pub fn committed_index(&self, use_group_commit: bool, l: &impl AckedIndexer) -> (u64, bool) {
+    // [port, A3] The quorum witness: a majority of the voters acknowledge at
+    // least the returned index (the spec's replication guard, LAdvanceCommitIndex).
+    pub fn committed_index(&self, use_group_commit: bool, l: &impl AckedIndexer) -> (r: (u64, bool))
+        ensures
+            self.voters_view().len() == 0 ==> r.0 == u64::MAX,
+            (!use_group_commit && self.voters_view().len() > 0) ==>
+                exists|w: Set<u64>| #[trigger] w.subset_of(self.voters_view())
+                    && w.len() >= self.voters_view().len() / 2 + 1
+                    && forall|v: u64| #[trigger] w.contains(v) ==> super::acked_idx(l, v) >= r.0,
+    {
         if self.voters.is_empty() {
             // This plays well with joint quorums which, when one half is the zero
             // MajorityConfig, should behave like the other half.
@@ -96,16 +105,104 @@ impl Configuration {
         // benchmark plan), an explicit loop instead of `iter().enumerate()`, a
         // match instead of `unwrap_or_default`, and the contracted sort shim.
         let mut matched: Vec<Index> = Vec::with_capacity(self.voters.len());
+        let ghost mut visited: Seq<u64> = Seq::empty();
         for v in it: self.voters.iter()
-            invariant matched.len() == it.index(),
+            invariant
+                matched.len() == it.index(),
+                it.seq().len() == self.voters.len(),
+                it.seq().no_duplicates(),
+                it.seq().unref().to_set() == self.voters_view(),
+                visited == it.seq().unref().take(it.index()),
+                visited.len() == matched.len(),
+                visited.no_duplicates(),
+                visited.to_set().subset_of(self.voters_view()),
+                forall|k: int| 0 <= k < matched@.len() ==> (#[trigger] matched@[k]).index == super::acked_idx(l, visited[k]),
         {
+            let ghost i = it.index();
+            proof {
+                assert(it.seq().unref().take(i + 1) =~= visited.push(*v));
+                assert(!visited.contains(*v)) by {
+                    if visited.contains(*v) {
+                        let k = choose|k: int| 0 <= k < visited.len() && visited[k] == *v;
+                        assert(it.seq()[k] == it.seq()[i]);
+                    }
+                }
+                assert(self.voters_view().contains(*v)) by {
+                    assert(it.seq().unref()[i] == *v);
+                }
+            }
             matched.push(match l.acked_index(*v) { Some(i) => i, None => Index::default() });
+            proof {
+                let v0 = visited;
+                visited = v0.push(*v);
+                assert(v0.push(*v) =~= v0 + seq![*v]);
+                Seq::<u64>::lemma_to_set_insert_commutes(v0, *v);
+                assert(visited.no_duplicates()) by {
+                    assert forall|a: int, b: int| 0 <= a < visited.len() && 0 <= b < visited.len() && a != b
+                        implies visited[a] != visited[b] by {
+                        if a < v0.len() && b < v0.len() {
+                            assert(v0[a] != v0[b]);
+                        } else if a < v0.len() {
+                            assert(visited[b] == *v);
+                            assert(visited[a] == v0[a]);
+                            assert(v0.contains(v0[a]));
+                        } else {
+                            assert(visited[a] == *v);
+                            assert(visited[b] == v0[b]);
+                            assert(v0.contains(v0[b]));
+                        }
+                    }
+                }
+            }
         }
+        let ghost m0 = matched@;
         sort_index_desc(&mut matched);
         proof {
             // one entry per voter, and the voter set is non-empty (checked above)
             assert(matched.len() == self.voters@.len());
             assert(matched.len() >= 1);
+            // every voter was visited exactly once: `visited` is a no-duplicate
+            // enumeration of the voter set
+            let voters = self.voters_view();
+            visited.unique_seq_to_set();
+            assert(visited.to_set().len() == voters.len());
+            assert(visited.to_set() =~= voters) by {
+                if exists|x: u64| #[trigger] voters.contains(x) && !visited.to_set().contains(x) {
+                    let x = choose|x: u64| #[trigger] voters.contains(x) && !visited.to_set().contains(x);
+                    vstd::set::lemma_set_insert_len(visited.to_set(), x);
+                    vstd::set_lib::lemma_len_subset(visited.to_set().insert(x), voters);
+                }
+            }
+            // the permutation behind the sort, and the majority prefix
+            let n = m0.len() as int;
+            let p = choose|p: Seq<int>| #[trigger] crate::ports::raftrs::shims::is_perm(p, n)
+                && forall|i: int| 0 <= i < matched@.len() ==> matched@[i] == m0[#[trigger] p[i]];
+            let q = (matched@.len() / 2 + 1) as int;
+            let qi = matched@[q - 1].index;
+            let ws = Seq::new(q as nat, |i: int| visited[p[i]]);
+            assert(ws.no_duplicates()) by {
+                assert forall|a: int, b: int| 0 <= a < q && 0 <= b < q && a != b implies ws[a] != ws[b] by {
+                    assert(p[a] != p[b]);
+                    assert(visited[p[a]] != visited[p[b]]);
+                }
+            }
+            ws.unique_seq_to_set();
+            let w = ws.to_set();
+            assert(w.subset_of(voters)) by {
+                assert forall|x: u64| w.contains(x) implies voters.contains(x) by {
+                    let k = choose|k: int| 0 <= k < ws.len() && ws[k] == x;
+                    assert(visited.to_set().contains(visited[p[k]]));
+                }
+            }
+            assert forall|x: u64| #[trigger] w.contains(x) implies super::acked_idx(l, x) >= qi by {
+                let k = choose|k: int| 0 <= k < ws.len() && ws[k] == x;
+                assert(matched@[k] == m0[p[k]]);
+                assert(m0[p[k]].index == super::acked_idx(l, visited[p[k]]));
+                if k < q - 1 {
+                    assert(matched@[k].index >= matched@[q - 1].index);
+                }
+            }
+            assert(w.len() == q);
         }
 
         let quorum = crate::ports::raftrs::majority(matched.len());
@@ -120,7 +217,7 @@ impl Configuration {
         // not support continue yet) as an index loop; body unchanged.
         let mut mi: usize = 0;
         while mi < matched.len()
-            invariant mi <= matched.len(),
+            invariant mi <= matched.len(), use_group_commit, self.voters_view().len() > 0,
             decreases matched.len() - mi,
         {
             let m = &matched[mi];
@@ -149,8 +246,17 @@ impl Configuration {
     /// a result indicating whether the vote is pending (i.e. neither a quorum of
     /// yes/no has been reached), won (a quorum of yes has been reached), or lost (a
     /// quorum of no has been reached).
-    pub fn vote_result(&self, check: impl Fn(u64) -> Option<bool>) -> VoteResult
-        requires forall|id: u64| #[trigger] check.requires((id,)),
+    // [port, A3] `check`'s answers are pinned by the ghost function `f` (an
+    // erased parameter); the result is then a statement about the voter set:
+    // Won means the voters answering `Some(true)` are a majority (or the
+    // configuration is empty, which wins by convention).
+    pub fn vote_result(&self, check: impl Fn(u64) -> Option<bool>, Ghost(f): Ghost<spec_fn(u64) -> Option<bool>>) -> (r: VoteResult)
+        requires
+            forall|id: u64| #[trigger] check.requires((id,)),
+            forall|id: u64, o: Option<bool>| #[trigger] check.ensures((id,), o) ==> o == f(id),
+        ensures
+            r == VoteResult::Won ==> (self.voters_view().len() == 0
+                || granted_set(self.voters_view(), f).len() >= self.voters_view().len() / 2 + 1),
     {
         if self.voters.is_empty() {
             // By convention, the elections on an empty config win. This comes in
@@ -159,18 +265,61 @@ impl Configuration {
             return VoteResult::Won;
         }
 
+        let ghost mut visited: Seq<u64> = Seq::empty();
+        let ghost mut yes_set: Set<u64> = Set::empty();
         let (mut yes, mut missing) = (0usize, 0usize); // [port, T9] literal types (needed by the loop invariant)
         for v in it: self.voters.iter()
             invariant
                 yes + missing <= it.index(),
                 it.seq().len() == self.voters.len(),
+                it.seq().no_duplicates(),
+                it.seq().unref().to_set() == self.voters_view(),
                 forall|id: u64| #[trigger] check.requires((id,)),
+                forall|id: u64, o: Option<bool>| #[trigger] check.ensures((id,), o) ==> o == f(id),
+                visited == it.seq().unref().take(it.index()),
+                yes_set.subset_of(visited.to_set()),
+                yes_set.subset_of(granted_set(self.voters_view(), f)),
+                yes as int == yes_set.len(),
         {
-            match check(*v) {
-                Some(true) => yes += 1,
+            let ghost i = it.index();
+            proof {
+                assert(it.seq().unref().take(i + 1) =~= visited.push(*v));
+                assert(!visited.contains(*v)) by {
+                    if visited.contains(*v) {
+                        let k = choose|k: int| 0 <= k < visited.len() && visited[k] == *v;
+                        assert(it.seq()[k] == it.seq()[i]);
+                    }
+                }
+                assert(!visited.to_set().contains(*v));
+                assert(self.voters_view().contains(*v)) by {
+                    assert(it.seq().unref()[i] == *v);
+                }
+            }
+            let o = check(*v);
+            proof { assert(o == f(*v)); }
+            match o {
+                Some(true) => {
+                    yes += 1;
+                    proof {
+                        assert(f(*v) == Some(true));
+                        assert(granted_set(self.voters_view(), f).contains(*v));
+                        vstd::set::lemma_set_insert_len(yes_set, *v);
+                        yes_set = yes_set.insert(*v);
+                    }
+                }
                 None => missing += 1,
                 _ => (),
             }
+            proof {
+                let v0 = visited;
+                visited = v0.push(*v);
+                assert(v0.push(*v) =~= v0 + seq![*v]);
+                Seq::<u64>::lemma_to_set_insert_commutes(v0, *v);
+                assert(visited.to_set() =~= v0.to_set().insert(*v));
+            }
+        }
+        proof {
+            vstd::set_lib::lemma_len_subset(yes_set, granted_set(self.voters_view(), f));
         }
         let q = crate::ports::raftrs::majority(self.voters.len());
         if yes >= q {
@@ -265,6 +414,11 @@ impl Configuration {
         }
         buf
     }
+}
+
+/// [port, A3] The voters a check function answers `Some(true)` for.
+pub open spec fn granted_set(voters: Set<u64>, f: spec_fn(u64) -> Option<bool>) -> Set<u64> {
+    voters.filter(|id: u64| f(id) == Some(true))
 }
 
 impl Configuration {
