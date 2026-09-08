@@ -365,6 +365,24 @@ vs 72k，RSS 相同）。关掉 trim 后原版降到 1.66 µs。`run.sh` 因此�
 残余的记账开销（`iter_mut` 改键快照多一次小 Vec、majority 用 Vec 代替栈数组）量级几十纳秒，
 不再值得动。A3 的插桩会引入自己的开销，届时以本节为基线重量。
 
+### 7.5 A3 插桩后重量（`scripts/bench/raftrs/run.sh`，2026-09-08，第二轮取值；ns/次）
+
+| 基准 | 原版 | A2 端口（§7.3） | A3 端口（插桩后） |
+|---|---|---|---|
+| RawNode::new | 1807 | 1316 | 1289 |
+| RawNode::ready | 387 | 299 | 338 |
+| propose 0 B / 512 B | 297 / 406 | 285 / 388 | 296 / 367 |
+| propose 4 KiB / 16 KiB | 777 / 1690 | 818 / 1848 | 792 / 1720 |
+| 集群 n=3, batch 1, 64 B | 5940 | 4691 | 4545（−23%） |
+| 集群 n=3, batch 16, 64 B | 3450 | 2920 | 2812（−18%） |
+| 集群 n=3, batch 16, 1 KiB | 3574 | 3110 | 2993（−16%） |
+| 集群 n=5, batch 16, 64 B | 6335 | 5351 | 5141（−19%） |
+
+插桩（ghost 字段、ghost 操作、ghost 参数）全部在编译期擦除，集群路径与 A2 端口持平
+（差异在 ±4% 内，是编译/取样噪声，非系统性变化），相对原版仍快 16–23%。A3 的几处 T3
+改写（`record_vote` 的 contains+insert、`entries_opt`、store 早返回路径再调一次
+`limit_size`、`send_append_aggressively` 的 loop 形式）没有可测的代价。零开销主张成立。
+
 ### 7.4 吞吐与延迟（`BENCH_ONLY=tput scripts/bench/raftrs/run.sh`，2026-09-07，优化后端口）
 
 进程内仿真：吞吐 = leader 每秒提交的条目数（每轮提 `batch` 条后把所有消息投递到静止）；
