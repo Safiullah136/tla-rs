@@ -218,7 +218,24 @@ pub mod rand {
     use std::sync::atomic::{AtomicU64, Ordering};
     use vstd::prelude::*;
 
-    static STATE: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
+    /// Generator state; 0 means "not seeded yet". The seed is drawn from the
+    /// OS on first use (`std::collections::hash_map::RandomState` is seeded
+    /// from OS entropy per process, and is the only std-only entropy source),
+    /// so every process, and every restart, walks a different sequence --
+    /// raft's randomized election timeout only breaks split votes if the
+    /// replicas differ (a fixed seed made every fresh process draw the same
+    /// timeouts; the differential harness pins the range, so it cannot see
+    /// this). Never affects the refinement: the spec's LTimeout is
+    /// unconditionally enabled, the drawn value only decides *when*.
+    static STATE: AtomicU64 = AtomicU64::new(0);
+
+    fn os_seed() -> u64 {
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(std::process::id() as u64);
+        let s = h.finish();
+        if s == 0 { 0x9E37_79B9_7F4A_7C15 } else { s }
+    }
 
     verus! {
     pub struct ThreadRng;
@@ -240,6 +257,9 @@ pub mod rand {
             ensures r.start <= out < r.end,
         {
             let mut x = STATE.load(Ordering::Relaxed);
+            if x == 0 {
+                x = os_seed();
+            }
             x ^= x >> 12;
             x ^= x << 25;
             x ^= x >> 27;

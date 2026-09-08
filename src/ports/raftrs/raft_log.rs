@@ -893,19 +893,23 @@ impl<T: Storage> RaftLog<T> {
             old(self).uncompacted() ==> r == (max_index > old(self).committed && old(self).spec_match_term(max_index as int, term as int)),
             *self == (RaftLog { committed: if r { max_index } else { old(self).committed }, ..*old(self) }),
     {
-        // [port, T3] `is_ok_and(closure)` as a match
-        let term_matches = match self.term(max_index) { Ok(t) => t == term, Err(_) => false };
-        if max_index > self.committed && term_matches {
-            debug!(
-                self.unstable.logger,
-                "committing index {index}",
-                index = max_index
-            );
-            self.commit_to(max_index);
-            true
-        } else {
-            false
+        // [port, T3] `a && b.is_ok_and(closure)` as nested ifs: the closure
+        // becomes a match, and `term()` is only consulted when the first
+        // conjunct holds, as the original's `&&` short-circuit does (it may
+        // read the storage, and aborts on an unexpected storage error).
+        if max_index > self.committed {
+            let term_matches = match self.term(max_index) { Ok(t) => t == term, Err(_) => false };
+            if term_matches {
+                debug!(
+                    self.unstable.logger,
+                    "committing index {index}",
+                    index = max_index
+                );
+                self.commit_to(max_index);
+                return true;
+            }
         }
+        false
     }
 
     /// Attempts to persist the index and term and returns whether it did.
@@ -931,18 +935,18 @@ impl<T: Storage> RaftLog<T> {
             Some(s) => s.get_metadata().index,
             None => self.unstable.offset,
         };
-        // [port, T3] `is_ok_and(closure)` as a match
-        let stored_term_matches = match self.store.term(index) { Ok(t) => t == term, Err(_) => false };
-        if index > self.persisted
-            && index < first_update_index
-            && stored_term_matches
-        {
-            debug!(self.unstable.logger, "persisted index {}", index);
-            self.persisted = index;
-            true
-        } else {
-            false
+        // [port, T3] `a && b && c.is_ok_and(closure)` as nested ifs, keeping
+        // the original's short-circuit: `store.term()` is only read when the
+        // index is new and below the unstable window.
+        if index > self.persisted && index < first_update_index {
+            let stored_term_matches = match self.store.term(index) { Ok(t) => t == term, Err(_) => false };
+            if stored_term_matches {
+                debug!(self.unstable.logger, "persisted index {}", index);
+                self.persisted = index;
+                return true;
+            }
         }
+        false
     }
 
     /// Attempts to persist the snapshot and returns whether it did.
