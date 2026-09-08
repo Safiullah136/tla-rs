@@ -208,6 +208,32 @@ log 能否逐段闭合到 spec"——效果无动作可记或效果值不等即�
 3. **ReadIndex**：读动作 + "applied 追上"单调 guard；lease 涉时钟，永久出界声明；
 4. **prevote/learner/priority**：按投稿价值排。
 
+**0（插队，首投证据线跑通后第一件）：放开 batching（B6 / `batch_append`）。**
+裁决 2026-09-08。raft-rs 默认 `max_size_per_msg = 0`（一条消息一条 entry，B6 即默认值），
+但 tikv 生产配置是 1MB，多条 entry 一起复制是它的正常路径，所以这是 gate 与真实部署之间
+最大的一条差距，且不需要扩 spec 的动作集合（spec 保持单条目，与 raft.tla 一致）。
+方法层要新增三条规则并写进方法章节（用多条目 append 作例子，各附一句健全性论证）：
+
+- **R1 捆包视图**：一条 wire 消息 ↔ k 条语义消息（`msg_view` 从函数变成关系；k = 0 也
+  允许——心跳响应目前硬塞成 `AppendResponse{match_index: 0}`，可改为零条语义消息）。
+  E1 相应推广为"一条 wire 消息对应一捆语义 Send"。发送侧 `append_send_ok` 从"至多一条"
+  改成"自 prev+1 起连续一段"，`ghost_emit` 一条消息记 k 段。
+- **R2 ghost 分解**：一次 exec 写 ↔ k 个 spec 动作。follower 的 `maybe_append` 只写一次
+  （一次 `truncate_and_append` + 一次 `commit_to`），ghost log 推 k 组
+  `(Recv_i, Set(RaftLog, 前 i 条的视图), Set(CommitIndex, min(lc, prev+i)), Send(resp_i), Close_i)`；
+  中间视图纯 ghost 计算，只在出口要求 `coupled`；前 k−1 个响应 0 份 wire 拷贝（E1 允许）；
+  prev 不匹配时第一条 Recv 关 `LRejectAppendEntries`，其余回滚。健全性：trace 由逐个验证的
+  `Close` 构成，故是 spec 执行；exec 状态只在出口被要求等于 replay。
+  `lemma_follower_append_action` 变成对 k 条目的归纳。
+- **R3 修改即重发**：`try_batching` 会改写队列里已记过 `Send` 的 `MsgAppend`（追加 entry、
+  更新 commit），破坏现有 `wire_ok`。规则：合并时刻按当前状态重新记一捆 `Send`（此时每条
+  都是合法 `LSendAppendEntries`），旧 `Send` 留在 log、0 份拷贝；`wire_ok` 改为"队列里每条
+  wire 消息的每个组件在 log 里有 `Send`"，合并时重新建立。
+
+三条都不触发 mover/swap（写序列不呈 `a1 b1 a2` 形状）；它们补的是方法在"代码比 spec 粗"
+这个方向上的粒度错配（swap 处理的是"代码比 spec 细"）。预期成本：耦合层 + 两条引理的
+归纳化，raft-rs 代码零改动；`step_pre` 的 B6/B15 相应放宽为"连续一段"。
+
 **终局：tikv drop-in（= 项目成功判据）。** 三环结构（tikv 不动 / 薄适配壳：
 raft-rs 同名 API + protobuf 互转 / 验证核心）。门槛是功能覆盖（≥ 1+2+3 期——
 成员变更合并即第 1 期的入场券），不是架构。中间里程碑：对 `raft` crate 其他
