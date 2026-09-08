@@ -234,6 +234,27 @@ log 能否逐段闭合到 spec"——效果无动作可记或效果值不等即�
 这个方向上的粒度错配（swap 处理的是"代码比 spec 细"）。预期成本：耦合层 + 两条引理的
 归纳化，raft-rs 代码零改动；`step_pre` 的 B6/B15 相应放宽为"连续一段"。
 
+**0b（与 0 并列，首投证据线跑通后）：在 raft-rs 特有逻辑里找 bug（prove-or-find）。**
+裁决 2026-09-08。门内主干是 etcd/raft 的翻译，A3 未发现 safety bug（预期内）；找到 bug 会显著
+加强 story，而概率最高的地方是 raft-rs 自己加的、etcd 没有的逻辑。方法：把目标纳入 gate，
+试着闭合；证不出来的地方就是 bug 候选（或 spec 未建模），证出来则是"raft-rs 扩展被证安全"的
+正面结果（已有一例：`maybe_commit_by_vote` → `LCommitByVote`，在安全证明里证过）。按
+"raft-rs 特有 × 小 × 与 safety 相关"排序：
+
+1. **group commit**（`maximal_committed_index` 的 `use_group_commit` 分支：按 `group_id`
+   分组、`single_group`、`min(m.index, quorum_index)`）：决定提交位置，直接关 safety；tikv 特有；
+   一两天。`committed_index` 的多数派见证证明（A3）就在旁边，把 group 分支纳入即可。**先做这个。**
+2. **request snapshot**（follower 主动请求快照：`request_snapshot`、`pending_request_snapshot`、
+   leader 侧 `maybe_decr_to(request_snapshot)`）：raft-rs 特有，与 progress 状态机纠缠；
+   需要快照进 spec（第 2 期）。
+3. **priority 选举**（`priority` / `get_priority` / 拒票条件）：raft-rs 特有，放开 gate 即可；
+   偏活性。
+4. **joint consensus**（etcd/raft-rs 历史 bug 最多的区域）：随第 1 期成员变更。
+5. **apply-unpersisted**（`max_apply_unpersisted_log_limit`）：只有建模重启才能暴露；出界。
+
+预期放平：这些逻辑都可能是对的；那样 story 的可写点是"门内主干零 safety bug + 若干 raft-rs
+特有扩展被证安全 + 19 条信任边界清单（B 列表）"。
+
 **终局：tikv drop-in（= 项目成功判据）。** 三环结构（tikv 不动 / 薄适配壳：
 raft-rs 同名 API + protobuf 互转 / 验证核心）。门槛是功能覆盖（≥ 1+2+3 期——
 成员变更合并即第 1 期的入场券），不是架构。中间里程碑：对 `raft` crate 其他
