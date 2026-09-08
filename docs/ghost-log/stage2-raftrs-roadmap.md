@@ -89,10 +89,13 @@ log 能否逐段闭合到 spec"——效果无动作可记或效果值不等即�
       refinement_proof 零修改（只增析取）；标本不练这两个，留给移植版；
 - [x] 配置门条款：先录入 `spec-raft-tla-alignment.md` §4.4（audit 文档 A1 才建，
       届时移入）；
-- [ ] 契约②视图设计定稿：心跳↦空AE、广播 N↦1 展开式发射耦合、载荷 u64 限定；
-- [ ] **正式重跑闭合性预审**：对 gate 后的 raft-rs 核心路径逐效果清点（每个标记
-      状态写入、每次发送 ↦ 归属动作），确认无第六条漏网——预审清单即 A3 的
-      close 落点标注初稿。
+- [x] 契约②视图设计定稿（2026-09-08，`raftrs-closability-preaudit.md` §1–§2）：
+      三条角色冻结/影子视图（votes_granted、match_index、next_index）、消息字段汇率表、
+      发射规则 E1（wire 消息是段内某语义 Send 的副本，副本数 0..N）；
+- [x] **正式重跑闭合性预审**（2026-09-08，`raftrs-closability-preaudit.md` §3–§5）：
+      核心路径逐效果清点完成，18 个动作 17 个有落点；新挖出 B1（raft-rs 已知 leader
+      时拒票无 spec 理由 → `LRejectVote` guard 放宽为 true）、三条 `step_pre` 边界条件
+      （B4/B6/B10）、`LSendAppendEntriesAdvance` 可退役（B5）。
 
 验收：全 crate 绿 + 预审清单显示每个效果均有归属动作或视图汇率。
 

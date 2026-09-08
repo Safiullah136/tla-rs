@@ -67,6 +67,9 @@ refinement_proof 零触碰。将来 transpiler 管线重生成时可将 guard �
 
 ## 4. raft-rs 闭合性预审（A0.5 的工作输入，2026-09-06）
 
+> 正式重跑版见 `raftrs-closability-preaudit.md`（2026-09-08，A3 施工图）；本节保留为
+> 第一轮的记录。
+
 判据："从 raft-rs 得到的 log 能否闭合到本 spec"。log 吸收**形状**（拆分/交错/
 次序），绝不吸收**账面不等**——效果无动作可记或效果值不等，段闭不上。按此透镜
 对 raft-rs 核心路径逐效果清点：
