@@ -16,9 +16,16 @@ verus! {
 
     /// Raft protocol messages
     pub enum LRaftMessage {
-        RequestVote { term: int, candidate: int, last_log_index: int, last_log_term: int },
-        VoteResponse { term: int, granted: bool, voter: int, voter_last_log_index: int, voter_last_log_term: int },
-        AppendEntries { term: int, leader: int, prev_index: int, prev_term: int, value: int, has_entry: bool, leader_commit: int },
+        /// `commit`/`commit_term`: the candidate's commit position (raft-rs
+        /// MsgRequestVote.commit/commit_term; consumed by LCommitByVote).
+        RequestVote { term: int, candidate: int, last_log_index: int, last_log_term: int, commit: int, commit_term: int },
+        /// A refusal carries the voter's commit position (raft-rs
+        /// MsgRequestVoteResponse.commit/commit_term); a grant carries 0/0.
+        VoteResponse { term: int, granted: bool, voter: int, commit: int, commit_term: int },
+        /// `entry_term` is the carried entry's own term (raft-rs Entry.term);
+        /// `term` is the leader's. They differ when a new leader replicates
+        /// an entry created in an earlier term (round-3 hardening, H7).
+        AppendEntries { term: int, leader: int, prev_index: int, prev_term: int, entry_term: int, value: int, has_entry: bool, leader_commit: int },
         AppendResponse { term: int, success: bool, match_index: int, follower: int },
     }
 

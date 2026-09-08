@@ -71,27 +71,31 @@ pub open spec fn log_view(v: Seq<ExpLogEntry>) -> Seq<LLogEntry> {
 // Spec-side constructors: the wire->spec casts, written once.
 // ---------------------------------------------------------------
 
-pub open spec fn rv_msg(term: u64, candidate_id: u64, lli: u64, llt: u64) -> LRaftMessage {
+pub open spec fn rv_msg(
+    term: u64, candidate_id: u64, lli: u64, llt: u64, commit: u64, commit_term: u64,
+) -> LRaftMessage {
     LRaftMessage::RequestVote {
         term: term as int,
         candidate: candidate_id as int,
         last_log_index: lli as int,
         last_log_term: llt as int,
+        commit: commit as int,
+        commit_term: commit_term as int,
     }
 }
 
-pub open spec fn vr_msg(term: u64, granted: bool, voter: u64, vlli: u64, vllt: u64) -> LRaftMessage {
+pub open spec fn vr_msg(term: u64, granted: bool, voter: u64, commit: u64, commit_term: u64) -> LRaftMessage {
     LRaftMessage::VoteResponse {
         term: term as int,
         granted: granted,
         voter: voter as int,
-        voter_last_log_index: vlli as int,
-        voter_last_log_term: vllt as int,
+        commit: commit as int,
+        commit_term: commit_term as int,
     }
 }
 
 pub open spec fn ae_msg(
-    term: u64, leader: u64, prev_index: u64, prev_term: u64,
+    term: u64, leader: u64, prev_index: u64, prev_term: u64, entry_term: u64,
     value: u64, has_entry: bool, leader_commit: u64,
 ) -> LRaftMessage {
     LRaftMessage::AppendEntries {
@@ -99,6 +103,7 @@ pub open spec fn ae_msg(
         leader: leader as int,
         prev_index: prev_index as int,
         prev_term: prev_term as int,
+        entry_term: entry_term as int,
         value: value as int,
         has_entry: has_entry,
         leader_commit: leader_commit as int,
@@ -121,8 +126,8 @@ pub open spec fn grant_resp(s: LState, c: LConstants, term: u64) -> LRaftMessage
         term: term as int,
         granted: true,
         voter: c.my_id,
-        voter_last_log_index: s.log.len() as int,
-        voter_last_log_term: if s.log.len() == 0 { 0int } else { s.log[s.log.len() - 1].term },
+        commit: 0int,
+        commit_term: 0int,
     }
 }
 
@@ -133,6 +138,8 @@ pub open spec fn timeout_rv(s: LState, c: LConstants) -> LRaftMessage {
         candidate: c.my_id,
         last_log_index: s.log.len() as int,
         last_log_term: if s.log.len() == 0 { 0int } else { s.log[s.log.len() - 1].term },
+        commit: s.commit_index,
+        commit_term: commit_term_of(s),
     }
 }
 
@@ -176,8 +183,8 @@ pub open spec fn vote_reject_resp(s: LState, c: LConstants) -> LRaftMessage {
         term: s.current_term,
         granted: false,
         voter: c.my_id,
-        voter_last_log_index: s.log.len() as int,
-        voter_last_log_term: if s.log.len() == 0 { 0int } else { s.log[s.log.len() - 1].term },
+        commit: s.commit_index,
+        commit_term: commit_term_of(s),
     }
 }
 
@@ -237,19 +244,27 @@ pub open spec fn haj_label(term: u64, success: bool, match_index: u64, follower:
 
 /// Wire messages the experiment's event loop can receive.
 pub enum ExpMsg {
-    RequestVote { term: u64, candidate_id: u64, last_log_index: u64, last_log_term: u64 },
+    RequestVote {
+        term: u64,
+        candidate_id: u64,
+        last_log_index: u64,
+        last_log_term: u64,
+        commit: u64,
+        commit_term: u64,
+    },
     VoteResponse {
         term: u64,
         granted: bool,
         voter: u64,
-        voter_last_log_index: u64,
-        voter_last_log_term: u64,
+        commit: u64,
+        commit_term: u64,
     },
     AppendEntries {
         term: u64,
         leader: u64,
         prev_index: u64,
         prev_term: u64,
+        entry_term: u64,
         value: u64,
         has_entry: bool,
         leader_commit: u64,

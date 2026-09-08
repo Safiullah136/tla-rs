@@ -49,12 +49,41 @@ verus! {
         if j != server_id {
             // Non-stepping server: state unchanged
             assert(ds_.server_states[j] == ds.server_states[j]);
+        } else {
+            lemma_lnext_commit_index_monotone(
+                ds.server_states[j], ds_.server_states[j], ds.server_constants[j]);
         }
-        // For j == server_id: all actions have s_.commit_index >= s.commit_index.
-        // LFollowerAppendEntries: min(ae_leader_commit, new_log_len) >= s.commit_index
-        //   because ae_leader_commit > s.commit_index and new_log_len >= s.log.len()
-        //   >= s.commit_index (from CommitIndexBounded).
-        // All other branches: commit_index unchanged or increased.
+    }
+
+    /// A step never decreases a well-bounded commit index.
+    pub proof fn lemma_lnext_commit_index_monotone(s: LState, s_: LState, c: LConstants)
+        requires
+            LNextAtomic(s, s_, c),
+            s.commit_index <= s.log.len(),
+        ensures
+            s_.commit_index >= s.commit_index,
+    {
+        // Every branch keeps the commit index, raises it, or takes
+        // ae_new_commit / the strict min formula, both of which are at least
+        // the old value.
+    }
+
+    /// A step preserves the committed prefix of the log: truncation (round 3)
+    /// only happens at or beyond the commit index.
+    pub proof fn lemma_lnext_committed_prefix_preserved(s: LState, s_: LState, c: LConstants)
+        requires
+            LNextAtomic(s, s_, c),
+            s.commit_index <= s.log.len(),
+        ensures
+            s_.log.len() >= s.commit_index,
+            forall |k: int| #![trigger s_.log[k]] #![trigger s.log[k]]
+                0 <= k < s.commit_index ==> s_.log[k] == s.log[k],
+    {
+        // Branches that touch the log: LClientRequest (push), the strict
+        // LFollowerAppendEntries (push or unchanged), LFollowerAppendEntriesAny
+        // (ae_new_log: unchanged / push / take(prev).push with prev >=
+        // commit_index by truncate_ok). In each case the first commit_index
+        // entries are kept.
     }
 
     // =========================================================================
@@ -136,9 +165,9 @@ verus! {
             ds.server_states[s].commit_index >= MaxCommitIndex(ds),
             ds.server_states[s].log.len() >= MaxCommitIndex(ds),
             ds_.server_states[s].commit_index >= ds.server_states[s].commit_index,
-            ds_.server_states[s].log.len() >= ds.server_states[s].log.len(),
+            ds_.server_states[s].log.len() >= ds.server_states[s].commit_index,
             forall |k: int| #![trigger ds.server_states[s].log[k]]
-                0 <= k < ds.server_states[s].log.len() ==>
+                0 <= k < ds.server_states[s].commit_index ==>
                 ds_.server_states[s].log[k] == ds.server_states[s].log[k],
         ensures
             forall |k: int| #![trigger GetCommittedLog(ds_)[k]]
@@ -251,6 +280,8 @@ verus! {
                 lemma_committed_log_prefix_via_server(ds, ds_, s0);
             } else {
                 lemma_commit_index_nondecreasing_for_server(ds, ds_, server_id, s0);
+                lemma_lnext_committed_prefix_preserved(
+                    ds.server_states[s0], ds_.server_states[s0], ds.server_constants[s0]);
                 lemma_committed_log_prefix_via_server(ds, ds_, s0);
             }
         }

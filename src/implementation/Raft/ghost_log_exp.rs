@@ -421,6 +421,8 @@ impl ExpNode {
         candidate_id: u64,
         last_log_index: u64,
         last_log_term: u64,
+        commit: u64,
+        commit_term: u64,
     ) -> (granted: bool)
         requires
             old(self).inv(),
@@ -431,8 +433,9 @@ impl ExpNode {
         let ghost l_entry = self.log@;
         let ghost s_entry = replay(l_entry);
 
-        // -- open the message group --
-        let ghost m = rv_msg(term, candidate_id, last_log_index, last_log_term);
+        // -- open the message group -- (the candidate's commit position is
+        //    carried but this specimen does not implement LCommitByVote)
+        let ghost m = rv_msg(term, candidate_id, last_log_index, last_log_term, commit, commit_term);
         self.open_recv(Ghost(m));
 
         // -- step down if the candidate's term is newer: closes action #1 --
@@ -555,8 +558,8 @@ impl ExpNode {
         term: u64,
         granted: bool,
         voter: u64,
-        voter_last_log_index: u64,
-        voter_last_log_term: u64,
+        commit: u64,
+        commit_term: u64,
     )
         requires
             old(self).inv(),
@@ -568,7 +571,7 @@ impl ExpNode {
         let ghost s_entry = replay(l_entry);
 
         // -- open the message group --
-        let ghost m = vr_msg(term, granted, voter, voter_last_log_index, voter_last_log_term);
+        let ghost m = vr_msg(term, granted, voter, commit, commit_term);
         self.open_recv(Ghost(m));
 
         // -- higher term: step down; a follower counts no votes, so this
@@ -746,6 +749,13 @@ impl ExpNode {
             self.log = Ghost(l_entry);
             return;
         }
+        // -- round 3 (H8): a response from an earlier term is stale -- with
+        //    truncation the follower may no longer hold what it claimed --
+        //    and is dropped (raft-rs ignores lower-term messages). --
+        if term < self.current_term {
+            self.log = Ghost(l_entry);
+            return;
+        }
 
         if success {
             // Bounds guards demanded by the spec (and by u64_inc).
@@ -857,6 +867,18 @@ impl ExpNode {
         } else {
             0
         };
+        // Round 3: an entry-less send at prev 0 is a heartbeat and may only
+        // carry a commit the follower has acknowledged (heartbeat_commit_ok);
+        // the strict send pins commit to our commit_index, so skip otherwise.
+        if !has_entry && prev == 0 && self.commit_index != 0 {
+            let acked: bool = match self.match_index.get(&follower) {
+                Some(m) => self.commit_index <= *m,
+                None => false,
+            };
+            if !acked {
+                return;
+            }
+        }
 
         let ghost l_entry = self.log@;
         let ghost s0 = replay(l_entry);
@@ -871,6 +893,7 @@ impl ExpNode {
             leader: c.my_id,
             prev_index: prev as int,
             prev_term: prev_term as int,
+            entry_term: s0.current_term,
             value: entry_value as int,
             has_entry: has_entry,
             leader_commit: s0.commit_index,
@@ -899,6 +922,15 @@ impl ExpNode {
                 s0, replay(self.log@), c,
                 follower as int, entry_value as int, prev as int, prev_term as int,
                 has_entry, seg_sends(self.log@)));
+            // Round 3: the heartbeat commit bound (the pre-mutation check above).
+            if !has_entry && prev == 0 && self.commit_index != 0 {
+                assert(s0.match_index == self.match_index@);
+                assert(s0.match_index.contains_key(follower));
+                assert(s0.commit_index <= s0.match_index[follower] as int);
+                assert((follower as int) as u64 == follower);
+                assert(heartbeat_commit_ok(s0, follower as int, s0.commit_index));
+            }
+            assert(has_entry || prev as int > 0 || heartbeat_commit_ok(s0, follower as int, s0.commit_index));
         }
         self.close_seg(Ghost(lab));
     }
@@ -1093,21 +1125,21 @@ impl ExpNode {
         match packet {
             Option::Some(msg) => {
                 match msg {
-                    ExpMsg::RequestVote { term, candidate_id, last_log_index, last_log_term } => {
-                        let _ = self.handle_request_vote(
-                            term, candidate_id, last_log_index, last_log_term);
-                    },
-                    ExpMsg::VoteResponse {
-                        term, granted, voter, voter_last_log_index, voter_last_log_term,
+                    ExpMsg::RequestVote {
+                        term, candidate_id, last_log_index, last_log_term, commit, commit_term,
                     } => {
-                        self.handle_vote_response(
-                            term, granted, voter, voter_last_log_index, voter_last_log_term);
+                        let _ = self.handle_request_vote(
+                            term, candidate_id, last_log_index, last_log_term, commit, commit_term);
+                    },
+                    ExpMsg::VoteResponse { term, granted, voter, commit, commit_term } => {
+                        self.handle_vote_response(term, granted, voter, commit, commit_term);
                     },
                     ExpMsg::AppendEntries {
-                        term, leader, prev_index, prev_term, value, has_entry, leader_commit,
+                        term, leader, prev_index, prev_term, entry_term, value, has_entry,
+                        leader_commit,
                     } => {
                         let _ = self.handle_append_entries(
-                            term, leader, prev_index, prev_term, value, has_entry,
+                            term, leader, prev_index, prev_term, entry_term, value, has_entry,
                             leader_commit);
                     },
                     ExpMsg::AppendResponse { term, success, match_index, follower } => {
@@ -1178,6 +1210,7 @@ impl ExpNode {
         ae_leader: u64,
         ae_prev_index: u64,
         ae_prev_term: u64,
+        ae_entry_term: u64,
         ae_value: u64,
         ae_has_entry: bool,
         ae_leader_commit: u64,
@@ -1192,7 +1225,7 @@ impl ExpNode {
         let ghost s0 = replay(l_entry);
 
         // -- open the message group --
-        let ghost m = ae_msg(ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry, ae_leader_commit);
+        let ghost m = ae_msg(ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_has_entry, ae_leader_commit);
         self.open_recv(Ghost(m));
 
         let old_len: usize = self.raft_log.len();
@@ -1270,6 +1303,21 @@ impl ExpNode {
                     ae_has_entry, seg_sends(self.log@)));
             }
             self.close_seg(Ghost(lab));
+            return false;
+        }
+
+        // -- this specimen is the single-term fragment: it only closes the
+        //    strict LFollowerAppendEntries, whose label is bound to messages
+        //    carrying an entry of the leader's own term. An entry from an
+        //    earlier term (round-3 H7) is dropped here: a stutter, so the
+        //    group opener is rolled back. Likewise an entry-less message at
+        //    prev > 0 (the strict accept is a heartbeat, prev 0, only). --
+        if ae_has_entry && ae_entry_term != ae_term {
+            self.log = Ghost(l_entry);
+            return false;
+        }
+        if !ae_has_entry && ae_prev_index != 0 {
+            self.log = Ghost(l_entry);
             return false;
         }
 
@@ -1378,8 +1426,8 @@ pub fn demo_certificate() {
     }
     let mut node = ExpNode::new(1u64, 2u64, peers, Ghost(c));
     node.on_timeout();
-    let _granted = node.handle_request_vote(5u64, 2u64, 0u64, 0u64);
-    let _refused = node.handle_request_vote(5u64, 3u64, 0u64, 0u64);
+    let _granted = node.handle_request_vote(5u64, 2u64, 0u64, 0u64, 0u64, 0u64);
+    let _refused = node.handle_request_vote(5u64, 3u64, 0u64, 0u64, 0u64, 0u64);
     node.on_timeout();
     node.handle_vote_response(6u64, false, 2u64, 0u64, 0u64);
     node.handle_vote_response(6u64, false, 3u64, 0u64, 0u64);

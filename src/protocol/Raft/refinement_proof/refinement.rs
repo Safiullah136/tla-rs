@@ -39,13 +39,7 @@ verus! {
         decreases ds.num_servers
     {
         if ds.num_servers > 0 {
-            let sub_ds = RaftDistributedState {
-                server_states: ds.server_states.subrange(0, ds.num_servers - 1),
-                server_constants: ds.server_constants.subrange(0, ds.num_servers - 1),
-                network: ds.network,
-                num_servers: ds.num_servers - 1,
-                vote_log_len: ds.vote_log_len,
-            };
+            let sub_ds = drop_last_server(ds);
 
             assert forall |i: int| #![trigger sub_ds.server_states[i]] 0 <= i < sub_ds.num_servers
             implies sub_ds.server_states[i].commit_index == 0

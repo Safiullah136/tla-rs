@@ -33,6 +33,9 @@ CState = ["log", "votes_granted", "match_index", "next_index"]
 # Extra requires clauses per exec function (transpiler can't derive these from spec)
 [extra_requires]
 "CClientRequest" = ["s.role is Leader"]
+# Round-3 hardening (H3): the RequestVote carries the commit position, so the
+# candidate indexes its log at commit_index - 1.
+"CTimeout" = ["s.commit_index as int <= s.log@.len()"]
 "CGrantVote" = [
     "*candidate_term >= s.current_term",
     "!s.has_voted || s.voted_for == *candidate_id",
@@ -113,17 +116,17 @@ doc_comment = "Raft Consensus protocol network messages."
 [[messages.variants]]
 name = "RequestVote"
 doc = "Candidate requests votes from peers during an election."
-fields = [["term", "u64"], ["candidate_id", "u64"], ["last_log_index", "u64"], ["last_log_term", "u64"]]
+fields = [["term", "u64"], ["candidate_id", "u64"], ["last_log_index", "u64"], ["last_log_term", "u64"], ["commit", "u64"], ["commit_term", "u64"]]
 
 [[messages.variants]]
 name = "VoteResponse"
 doc = "Follower responds to a vote request."
-fields = [["term", "u64"], ["granted", "bool"], ["voter", "u64"], ["voter_last_log_index", "u64"], ["voter_last_log_term", "u64"]]
+fields = [["term", "u64"], ["granted", "bool"], ["voter", "u64"], ["commit", "u64"], ["commit_term", "u64"]]
 
 [[messages.variants]]
 name = "AppendEntries"
 doc = "Leader sends log entries (or heartbeats) to followers."
-fields = [["term", "u64"], ["leader_id", "u64"], ["prev_log_index", "u64"], ["prev_log_term", "u64"], ["value", "u64"], ["has_entry", "bool"], ["leader_commit", "u64"]]
+fields = [["term", "u64"], ["leader_id", "u64"], ["prev_log_index", "u64"], ["prev_log_term", "u64"], ["entry_term", "u64"], ["value", "u64"], ["has_entry", "bool"], ["leader_commit", "u64"]]
 
 [[messages.variants]]
 name = "AppendResponse"

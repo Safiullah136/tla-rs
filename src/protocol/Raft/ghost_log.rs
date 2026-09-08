@@ -119,14 +119,45 @@ pub enum ActionLabel {
     },
     /// A0.5: a candidate abdicates at the same term.
     LoseElection,
-    /// A0.5: send with raft-rs's optimistic next_index advance.
+    /// A0.5: send with raft-rs's optimistic next_index advance (round 3:
+    /// the entry carries its own term, the commit any position up to the
+    /// leader's).
     SendAppendEntriesAdvance {
         follower: int,
+        entry_term: int,
         entry_value: int,
         prev_log_index: int,
         prev_log_term: int,
+        leader_commit: int,
         follower_u64: u64,
     },
+    /// Round 3 (H7): general send -- entry of any term, carried commit up
+    /// to the leader's, no bookkeeping change (probe state, heartbeats).
+    SendAppendEntriesAny {
+        follower: int,
+        entry_term: int,
+        entry_value: int,
+        prev_log_index: int,
+        prev_log_term: int,
+        has_entry: bool,
+        leader_commit: int,
+    },
+    /// Round 3 (H1/H2/H7): general follower accept -- duplicate kept,
+    /// conflicting tail truncated, entry recorded with its own term.
+    FollowerAppendEntriesAny {
+        ae_term: int,
+        ae_leader: int,
+        ae_prev_index: int,
+        ae_prev_term: int,
+        ae_entry_term: int,
+        ae_value: int,
+        ae_has_entry: bool,
+        ae_leader_commit: int,
+    },
+    /// Round 3 (H4): success answer for a prev position already committed.
+    FollowerStaleAppend { ae_term: int, ae_prev_index: int },
+    /// Round 3 (H3): commit from the position carried by a vote message.
+    CommitByVote { vote_term: int, vote_commit: int, vote_commit_term: int },
     /// A0.5: reject handling with a hint-directed backtrack target.
     HandleAppendRejectTo {
         resp_term: int,
@@ -291,11 +322,14 @@ pub open spec fn action_holds(
             && vote_term == s.current_term,
         ActionLabel::BecomeLeader => LBecomeLeader(s, s_, c, sent),
         ActionLabel::ClientRequest { value } => LClientRequest(s, s_, c, value, sent),
+        // Round 3: a strict entry-less send at prev 0 is a heartbeat and must
+        // carry an acknowledged commit; a strict entry-less accept is only a
+        // heartbeat (prev 0) -- see raft_refinement.rs.
         ActionLabel::SendAppendEntries {
             follower, entry_value, prev_log_index, prev_log_term, has_entry,
         } => LSendAppendEntries(
             s, s_, c, follower, entry_value, prev_log_index, prev_log_term, has_entry, sent,
-        ),
+        ) && (has_entry || prev_log_index > 0 || heartbeat_commit_ok(s, follower, s.commit_index)),
         ActionLabel::FollowerAppendEntries {
             ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry,
             ae_leader_commit,
@@ -304,14 +338,19 @@ pub open spec fn action_holds(
             ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry,
             ae_leader_commit, sent,
         ) && prev_log_ok(s, ae_prev_index, ae_prev_term)
-          && append_pos_ok(s, ae_prev_index, ae_has_entry),
+          && append_pos_ok(s, ae_prev_index, ae_has_entry)
+          && (!ae_has_entry ==> ae_prev_index == 0),
+        // Round 3 (H8): a success response is only counted at the leader's
+        // current term (raft-rs drops lower-term messages; with truncation a
+        // stale match is unsafe).
         ActionLabel::HandleAppendResponse {
             resp_term, resp_success, resp_match_index, resp_follower, follower, new_match_index,
         } => LHandleAppendResponse(
             s, s_, c,
             resp_term, resp_success, resp_match_index, resp_follower, follower, new_match_index,
             sent,
-        ) && follower as int == resp_follower && new_match_index as int == resp_match_index,
+        ) && follower as int == resp_follower && new_match_index as int == resp_match_index
+          && resp_term == s.current_term,
         ActionLabel::HandleAppendReject {
             resp_term, resp_success, resp_match_index, resp_follower, follower,
         } => LHandleAppendReject(
@@ -330,9 +369,11 @@ pub open spec fn action_holds(
         ),
         ActionLabel::LoseElection => LLoseElection(s, s_, c, sent),
         ActionLabel::SendAppendEntriesAdvance {
-            follower, entry_value, prev_log_index, prev_log_term, follower_u64,
+            follower, entry_term, entry_value, prev_log_index, prev_log_term, leader_commit,
+            follower_u64,
         } => LSendAppendEntriesAdvance(
-            s, s_, c, follower, entry_value, prev_log_index, prev_log_term, follower_u64, sent,
+            s, s_, c, follower, entry_term, entry_value, prev_log_index, prev_log_term,
+            leader_commit, follower_u64, sent,
         ),
         ActionLabel::HandleAppendRejectTo {
             resp_term, resp_success, resp_match_index, resp_follower, follower, new_next_index,
@@ -340,6 +381,24 @@ pub open spec fn action_holds(
             s, s_, c, resp_term, resp_success, resp_match_index, resp_follower,
             follower, new_next_index, sent,
         ) && follower as int == resp_follower,
+        ActionLabel::SendAppendEntriesAny {
+            follower, entry_term, entry_value, prev_log_index, prev_log_term, has_entry,
+            leader_commit,
+        } => LSendAppendEntriesAny(
+            s, s_, c, follower, entry_term, entry_value, prev_log_index, prev_log_term,
+            has_entry, leader_commit, sent,
+        ),
+        ActionLabel::FollowerAppendEntriesAny {
+            ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value,
+            ae_has_entry, ae_leader_commit,
+        } => LFollowerAppendEntriesAny(
+            s, s_, c, ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value,
+            ae_has_entry, ae_leader_commit, sent,
+        ),
+        ActionLabel::FollowerStaleAppend { ae_term, ae_prev_index } =>
+            LFollowerStaleAppend(s, s_, c, ae_term, ae_prev_index, sent),
+        ActionLabel::CommitByVote { vote_term, vote_commit, vote_commit_term } =>
+            LCommitByVote(s, s_, c, vote_term, vote_commit, vote_commit_term, sent),
     }
 }
 
@@ -440,11 +499,18 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
     match trigger {
         Option::None => false,
         Option::Some(t) => match label {
-            // Spontaneous actions: timer / client input / leader-driven.
+            // Spontaneous actions. A timeout is timer-driven. The other
+            // spontaneous actions have no message-derived parameters (their
+            // values are pinned by the coupling), and raft-rs performs them
+            // inside message groups too -- a leader appends its no-op entry
+            // and broadcasts on election, pushes and commits on an
+            // AppendResponse (round 3, H6) -- so any trigger justifies them.
             ActionLabel::Timeout => t is Tick,
-            ActionLabel::ClientRequest { .. } => t is Tick,
-            ActionLabel::SendAppendEntries { .. } => t is Tick,
-            ActionLabel::AdvanceCommitIndex { .. } => t is Tick,
+            ActionLabel::ClientRequest { .. } => true,
+            ActionLabel::SendAppendEntries { .. } => true,
+            ActionLabel::AdvanceCommitIndex { .. } => true,
+            ActionLabel::SendAppendEntriesAdvance { .. } => true,
+            ActionLabel::SendAppendEntriesAny { .. } => true,
             // Message-triggered actions: parameters bound to the payload.
             ActionLabel::StepDown { new_term } => match t {
                 Entry::Recv(m) => msg_term(m) == new_term,
@@ -454,7 +520,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
             } => match t {
                 Entry::Recv(LRaftMessage::RequestVote {
-                    term, candidate, last_log_index, last_log_term,
+                    term, candidate, last_log_index, last_log_term, ..
                 }) => {
                     &&& candidate_term == term
                     &&& candidate_id == candidate
@@ -475,12 +541,15 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 Entry::Recv(LRaftMessage::VoteResponse { .. }) => true,
                 _ => false,
             },
+            // The strict accept records the entry with the LEADER's term, so
+            // it may only be claimed for a message whose entry has that term.
             ActionLabel::FollowerAppendEntries {
                 ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry,
                 ae_leader_commit,
             } => match t {
                 Entry::Recv(LRaftMessage::AppendEntries {
-                    term, leader, prev_index, prev_term, value, has_entry, leader_commit,
+                    term, leader, prev_index, prev_term, entry_term, value, has_entry,
+                    leader_commit,
                 }) => {
                     &&& ae_term == term
                     &&& ae_leader == leader
@@ -489,6 +558,47 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                     &&& ae_value == value
                     &&& ae_has_entry == has_entry
                     &&& ae_leader_commit == leader_commit
+                    &&& (has_entry ==> entry_term == term)
+                },
+                _ => false,
+            },
+            ActionLabel::FollowerAppendEntriesAny {
+                ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value,
+                ae_has_entry, ae_leader_commit,
+            } => match t {
+                Entry::Recv(LRaftMessage::AppendEntries {
+                    term, leader, prev_index, prev_term, entry_term, value, has_entry,
+                    leader_commit,
+                }) => {
+                    &&& ae_term == term
+                    &&& ae_leader == leader
+                    &&& ae_prev_index == prev_index
+                    &&& ae_prev_term == prev_term
+                    &&& ae_entry_term == entry_term
+                    &&& ae_value == value
+                    &&& ae_has_entry == has_entry
+                    &&& ae_leader_commit == leader_commit
+                },
+                _ => false,
+            },
+            ActionLabel::FollowerStaleAppend { ae_term, ae_prev_index } => match t {
+                Entry::Recv(LRaftMessage::AppendEntries { term, prev_index, .. }) => {
+                    &&& ae_term == term
+                    &&& ae_prev_index == prev_index
+                },
+                _ => false,
+            },
+            // The commit position comes from either vote message.
+            ActionLabel::CommitByVote { vote_term, vote_commit, vote_commit_term } => match t {
+                Entry::Recv(LRaftMessage::RequestVote { term, commit, commit_term, .. }) => {
+                    &&& vote_term == term
+                    &&& vote_commit == commit
+                    &&& vote_commit_term == commit_term
+                },
+                Entry::Recv(LRaftMessage::VoteResponse { term, commit, commit_term, .. }) => {
+                    &&& vote_term == term
+                    &&& vote_commit == commit
+                    &&& vote_commit_term == commit_term
                 },
                 _ => false,
             },
@@ -531,7 +641,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
             } => match t {
                 Entry::Recv(LRaftMessage::RequestVote {
-                    term, candidate, last_log_index, last_log_term,
+                    term, candidate, last_log_index, last_log_term, ..
                 }) => {
                     &&& candidate_term == term
                     &&& candidate_id == candidate
@@ -545,8 +655,6 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 Entry::Recv(LRaftMessage::VoteResponse { .. }) => true,
                 _ => false,
             },
-            // Leader-driven push, like SendAppendEntries.
-            ActionLabel::SendAppendEntriesAdvance { .. } => t is Tick,
             ActionLabel::HandleAppendRejectTo {
                 resp_term, resp_success, resp_match_index, resp_follower, ..
             } => match t {
@@ -627,7 +735,7 @@ pub proof fn lemma_action_refines_atomic(
         } => {
             assert(LSendAppendEntries(
                 s, s_, c, follower, entry_value, prev_log_index, prev_log_term, has_entry, sent,
-            ));
+            ) && (has_entry || prev_log_index > 0 || heartbeat_commit_ok(s, follower, s.commit_index)));
         },
         ActionLabel::FollowerAppendEntries {
             ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry,
@@ -638,7 +746,8 @@ pub proof fn lemma_action_refines_atomic(
                 ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_value, ae_has_entry,
                 ae_leader_commit, sent,
             ) && prev_log_ok(s, ae_prev_index, ae_prev_term)
-              && append_pos_ok(s, ae_prev_index, ae_has_entry));
+              && append_pos_ok(s, ae_prev_index, ae_has_entry)
+              && (!ae_has_entry ==> ae_prev_index == 0));
         },
         ActionLabel::HandleAppendResponse {
             resp_term, resp_success, resp_match_index, resp_follower, follower, new_match_index,
@@ -678,12 +787,37 @@ pub proof fn lemma_action_refines_atomic(
             assert(LLoseElection(s, s_, c, sent));
         },
         ActionLabel::SendAppendEntriesAdvance {
-            follower, entry_value, prev_log_index, prev_log_term, follower_u64,
+            follower, entry_term, entry_value, prev_log_index, prev_log_term, leader_commit,
+            follower_u64,
         } => {
             assert(LSendAppendEntriesAdvance(
-                s, s_, c, follower, entry_value, prev_log_index, prev_log_term, follower_u64,
-                sent,
+                s, s_, c, follower, entry_term, entry_value, prev_log_index, prev_log_term,
+                leader_commit, follower_u64, sent,
             ));
+        },
+        ActionLabel::SendAppendEntriesAny {
+            follower, entry_term, entry_value, prev_log_index, prev_log_term, has_entry,
+            leader_commit,
+        } => {
+            assert(LSendAppendEntriesAny(
+                s, s_, c, follower, entry_term, entry_value, prev_log_index, prev_log_term,
+                has_entry, leader_commit, sent,
+            ));
+        },
+        ActionLabel::FollowerAppendEntriesAny {
+            ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value,
+            ae_has_entry, ae_leader_commit,
+        } => {
+            assert(LFollowerAppendEntriesAny(
+                s, s_, c, ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term,
+                ae_value, ae_has_entry, ae_leader_commit, sent,
+            ));
+        },
+        ActionLabel::FollowerStaleAppend { ae_term, ae_prev_index } => {
+            assert(LFollowerStaleAppend(s, s_, c, ae_term, ae_prev_index, sent));
+        },
+        ActionLabel::CommitByVote { vote_term, vote_commit, vote_commit_term } => {
+            assert(LCommitByVote(s, s_, c, vote_term, vote_commit, vote_commit_term, sent));
         },
         ActionLabel::HandleAppendRejectTo {
             resp_term, resp_success, resp_match_index, resp_follower, follower, new_next_index,
@@ -1486,10 +1620,10 @@ pub proof fn lemma_witness_stepdown_then_grantvote(c: LConstants)
 {
     let m = LRaftMessage::RequestVote {
         term: 5int, candidate: 9int, last_log_index: 0int, last_log_term: 0int,
+        commit: 0int, commit_term: 0int,
     };
     let resp = LRaftMessage::VoteResponse {
-        term: 5int, granted: true, voter: c.my_id,
-        voter_last_log_index: 0int, voter_last_log_term: 0int,
+        term: 5int, granted: true, voter: c.my_id, commit: 0int, commit_term: 0int,
     };
 
     let l0 = Seq::<Entry>::empty();

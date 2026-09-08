@@ -14348,7 +14348,7 @@ fn test_model_check_unsupported_protocol_rows_record_exact_smallest_blockers() {
             protocol: "Raft",
             model_path:
                 "transpiler/tests/model_check_fixtures/raft_existential_expansion_limit.model.toml",
-            blocker_fragment: "existential domain expansion exceeded limit (200 assignments)",
+            blocker_fragment: "Tuple/domain Cartesian expansion exceeded limit 200",
         },
         ExpectedUnsupportedRow {
             protocol: "VerticalPaxos",
@@ -16862,17 +16862,15 @@ fn test_model_check_raft_blocker_existential_expansion_limit_is_reproducible() {
 
     assert!(
         !output.status.success(),
-        "Raft model-check should fail until existential-domain expansion is further pruned/bounded."
+        "Raft model-check should fail until message-domain and existential-domain expansion are further pruned/bounded."
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
+    // Round-3 spec hardening: the 8-field AppendEntries variant makes the
+    // LRaftMessage domain product the first blocker (256 > 200 tuples); the
+    // branch existential-domain expansion blocker lies behind it.
     assert!(
-        stderr.contains("Existential domain expansion exceeded limit (200"),
-        "expected existential expansion blocker in stderr, got: {}",
-        stderr
-    );
-    assert!(
-        stderr.contains("Reduce quantifier domains/collection bounds or increase"),
-        "expected expansion-limit guidance in stderr, got: {}",
+        stderr.contains("Tuple/domain Cartesian expansion exceeded limit 200"),
+        "expected message-domain expansion blocker in stderr, got: {}",
         stderr
     );
 }

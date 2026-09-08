@@ -11,17 +11,38 @@ verus! {
     // Distributed Raft System State
     // =========================================================================
 
-    /// The global state of a distributed Raft cluster.
-    /// Models N servers each running the Raft protocol, plus a network of messages.
+    /// The global state of a distributed Raft cluster: N servers each running
+    /// the Raft protocol, a network of messages, and ghost HISTORY variables.
+    ///
+    /// The history variables (round-3 hardening, docs/ghost-log/
+    /// spec-hardening-r3.md §2) record facts a truncating log can no longer
+    /// witness from the current state: what the leader of each term had, what
+    /// each voter had when it voted, and what has been committed. They are
+    /// deterministic functions of the step (`ghost_step`), so a behavior of
+    /// the servers + network extends uniquely to a behavior of this state.
     pub struct RaftDistributedState {
         pub server_states: Seq<LState>,     // Per-server Raft state (indexed by server ID)
         pub server_constants: Seq<LConstants>, // Per-server constants
         pub network: Set<LRaftPacket>,      // Routed messages in transit
         pub num_servers: int,               // Number of servers in the cluster
-        // Ghost state: maps (voter_id, vote_term) → voter's log length at vote time.
-        // Used for stale-vote provenance in LeaderCompleteness proof (Phase 34.7).
-        // Only meaningful for granted votes; populated by LGrantVote.
-        pub vote_log_len: Map<(int, int), int>,
+        /// The log of the leader of term T, kept current while it leads.
+        pub term_log: Map<int, Seq<LLogEntry>>,
+        /// Which server leads term T.
+        pub term_leader: Map<int, int>,
+        /// The votes the leader of term T was elected with.
+        pub term_voters: Map<int, Set<int>>,
+        /// How far the leader of term T committed AS LEADER (0 on election;
+        /// an inherited commit index is accounted to the term that made it).
+        pub term_commit: Map<int, int>,
+        /// The replication quorum that justified term_commit[T].
+        pub term_commit_quorum: Map<int, Set<int>>,
+        /// (voter, term) -> the voter's log when it FIRST granted its vote at
+        /// that term (a leader also records its own log on election).
+        pub vote_log: Map<(int, int), Seq<LLogEntry>>,
+        /// The votes cast before the term had a leader.
+        pub pre_election_votes: Set<(int, int)>,
+        /// The global committed prefix, extended by AdvanceCommitIndex.
+        pub commit_log: Seq<LLogEntry>,
     }
 
     /// Well-formedness of the distributed state
@@ -43,7 +64,14 @@ verus! {
         &&& (forall |i: int| #![trigger ds.server_states[i]] #![trigger ds.server_constants[i]] 0 <= i < ds.num_servers ==>
             LInit(ds.server_states[i], ds.server_constants[i]))
         &&& ds.network == Set::<LRaftPacket>::empty()
-        &&& ds.vote_log_len == Map::<(int, int), int>::empty()
+        &&& ds.term_log == Map::<int, Seq<LLogEntry>>::empty()
+        &&& ds.term_leader == Map::<int, int>::empty()
+        &&& ds.term_voters == Map::<int, Set<int>>::empty()
+        &&& ds.term_commit == Map::<int, int>::empty()
+        &&& ds.term_commit_quorum == Map::<int, Set<int>>::empty()
+        &&& ds.vote_log == Map::<(int, int), Seq<LLogEntry>>::empty()
+        &&& ds.pre_election_votes == Set::<(int, int)>::empty()
+        &&& ds.commit_log == Seq::<LLogEntry>::empty()
     }
 
     /// The atomic action a received message triggers, with the action's
@@ -51,36 +79,46 @@ verus! {
     /// twin of ghost_log::label_compatible: a GrantVote can only be claimed
     /// for the RequestVote that actually arrived, with exactly its fields.
     /// The guards attached at the LNextAtomic disjunct level (log_up_to_date,
-    /// prev_log_ok/append_pos_ok, vote-term equality) are repeated here so
-    /// that RaftMessageAction implies the corresponding LNextAtomic branch.
+    /// prev_log_ok/append_pos_ok, vote-term equality, response-term equality)
+    /// are repeated here so that RaftMessageAction implies the corresponding
+    /// LNextAtomic branch. The strict FollowerAppendEntries records the entry
+    /// with the LEADER's term, so it is only available for a message whose
+    /// entry has that term (has_entry ==> entry_term == term).
     pub open spec fn RaftMessageAction(
         s: LState, s_: LState, c: LConstants,
         msg: LRaftMessage, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         match msg {
-            LRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } => {
+            LRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term, commit, commit_term } => {
                 ||| LStepDown(s, s_, c, term, sent_packets)
                 ||| (LGrantVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent_packets)
                      && log_up_to_date(s, last_log_term, last_log_index))
                 ||| LRejectVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent_packets)
+                ||| LCommitByVote(s, s_, c, term, commit, commit_term, sent_packets)
             },
-            LRaftMessage::VoteResponse { term, granted, voter, .. } => {
+            LRaftMessage::VoteResponse { term, granted, voter, commit, commit_term } => {
                 ||| LStepDown(s, s_, c, term, sent_packets)
                 ||| (LReceiveVoteGranted(s, s_, c, term, granted, voter, sent_packets)
                      && term == s.current_term)
+                ||| LCommitByVote(s, s_, c, term, commit, commit_term, sent_packets)
             },
-            LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, value, has_entry, leader_commit } => {
+            LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit } => {
                 ||| LStepDown(s, s_, c, term, sent_packets)
                 ||| (LFollowerAppendEntries(s, s_, c, term, leader, prev_index, prev_term, value, has_entry, leader_commit, sent_packets)
                      && prev_log_ok(s, prev_index, prev_term)
-                     && append_pos_ok(s, prev_index, has_entry))
+                     && append_pos_ok(s, prev_index, has_entry)
+                     && (has_entry ==> entry_term == term)
+                     && (!has_entry ==> prev_index == 0))
                 ||| LRejectAppendEntries(s, s_, c, term, prev_index, prev_term, has_entry, sent_packets)
+                ||| LFollowerAppendEntriesAny(s, s_, c, term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit, sent_packets)
+                ||| LFollowerStaleAppend(s, s_, c, term, prev_index, sent_packets)
             },
             LRaftMessage::AppendResponse { term, success, match_index, follower } => {
                 ||| LStepDown(s, s_, c, term, sent_packets)
                 ||| (exists |f: u64, nmi: u64|
                         LHandleAppendResponse(s, s_, c, term, success, match_index, follower, f, nmi, sent_packets)
-                        && f as int == follower && nmi as int == match_index)
+                        && f as int == follower && nmi as int == match_index
+                        && term == s.current_term)
                 ||| (exists |f: u64|
                         LHandleAppendReject(s, s_, c, term, success, match_index, follower, f, sent_packets)
                         && f as int == follower)
@@ -94,8 +132,48 @@ verus! {
     /// Helper: which ATOMIC action was taken, producing the given sent_packets.
     /// `received_from` is None for spontaneous actions, Some(pkt.src) for
     /// message-triggered actions, enabling response routing constraints.
+    /// `target` is the intended destination of a leader-driven send (raft-rs
+    /// Message.to): a heartbeat's commit bound is only meaningful for the
+    /// follower it was computed for, so the network must deliver it there.
     /// The server step is one LNextAtomic branch (the ghost-log refinement
     /// target), not a composite LNext branch.
+    pub open spec fn RaftActionProducesT(
+        ds: RaftDistributedState, server_id: int,
+        s: LState, s_: LState, c: LConstants,
+        sent_packets: Seq<LRaftMessage>,
+        received_from: Option<int>,
+        target: Option<int>,
+    ) -> bool {
+        {
+            // (A) Spontaneous actions -- no message received from network
+            ||| (received_from is None && target is None && LTimeout(s, s_, c, sent_packets))
+            ||| (received_from is None && target is None && (exists |value: int| LClientRequest(s, s_, c, value, sent_packets)))
+            ||| (received_from is None && (exists |follower: int, ev: int, pli: int, plt: int, he: bool|
+                    LSendAppendEntries(s, s_, c, follower, ev, pli, plt, he, sent_packets)
+                    && (he || pli > 0 || heartbeat_commit_ok(s, follower, s.commit_index))
+                    && target == Some(follower)))
+            ||| (received_from is None && (exists |follower: int, et: int, ev: int, pli: int, plt: int, lc: int, fu: u64|
+                    LSendAppendEntriesAdvance(s, s_, c, follower, et, ev, pli, plt, lc, fu, sent_packets)
+                    && target == Some(follower)))
+            ||| (received_from is None && (exists |follower: int, et: int, ev: int, pli: int, plt: int, he: bool, lc: int|
+                    LSendAppendEntriesAny(s, s_, c, follower, et, ev, pli, plt, he, lc, sent_packets)
+                    && target == Some(follower)))
+            ||| (received_from is None && target is None && (exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
+            ||| (received_from is None && target is None && LBecomeLeader(s, s_, c, sent_packets))
+            ||| (received_from is None && target is None && LLoseElection(s, s_, c, sent_packets))
+            // (B) Message-triggered actions -- received packet must be in network
+            ||| (target is None && exists |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
+                    &&& received_from == Some(pkt.src)
+                    &&& ds.network.contains(pkt)
+                    &&& pkt.dst == server_id
+                    &&& RaftMessageAction(s, s_, c, pkt.msg, sent_packets)
+                })
+        }
+    }
+
+    /// RaftActionProducesT with the send target abstracted away (what the
+    /// election-side proofs use): the same disjunction without the target
+    /// conjuncts, so no existential stands between a proof and the branches.
     pub open spec fn RaftActionProduces(
         ds: RaftDistributedState, server_id: int,
         s: LState, s_: LState, c: LConstants,
@@ -103,17 +181,18 @@ verus! {
         received_from: Option<int>,
     ) -> bool {
         {
-            // (A) Spontaneous actions -- no message received from network
             ||| (received_from is None && LTimeout(s, s_, c, sent_packets))
             ||| (received_from is None && (exists |value: int| LClientRequest(s, s_, c, value, sent_packets)))
             ||| (received_from is None && (exists |follower: int, ev: int, pli: int, plt: int, he: bool|
-                    LSendAppendEntries(s, s_, c, follower, ev, pli, plt, he, sent_packets)))
-            ||| (received_from is None && (exists |follower: int, ev: int, pli: int, plt: int, fu: u64|
-                    LSendAppendEntriesAdvance(s, s_, c, follower, ev, pli, plt, fu, sent_packets)))
+                    LSendAppendEntries(s, s_, c, follower, ev, pli, plt, he, sent_packets)
+                    && (he || pli > 0 || heartbeat_commit_ok(s, follower, s.commit_index))))
+            ||| (received_from is None && (exists |follower: int, et: int, ev: int, pli: int, plt: int, lc: int, fu: u64|
+                    LSendAppendEntriesAdvance(s, s_, c, follower, et, ev, pli, plt, lc, fu, sent_packets)))
+            ||| (received_from is None && (exists |follower: int, et: int, ev: int, pli: int, plt: int, he: bool, lc: int|
+                    LSendAppendEntriesAny(s, s_, c, follower, et, ev, pli, plt, he, lc, sent_packets)))
             ||| (received_from is None && (exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
             ||| (received_from is None && LBecomeLeader(s, s_, c, sent_packets))
             ||| (received_from is None && LLoseElection(s, s_, c, sent_packets))
-            // (B) Message-triggered actions -- received packet must be in network
             ||| (exists |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
                     &&& received_from == Some(pkt.src)
                     &&& ds.network.contains(pkt)
@@ -123,22 +202,169 @@ verus! {
         }
     }
 
+    /// Dropping the target weakens the action record.
+    pub proof fn lemma_action_t_implies_action(
+        ds: RaftDistributedState, server_id: int,
+        s: LState, s_: LState, c: LConstants,
+        sent_packets: Seq<LRaftMessage>, received_from: Option<int>, target: Option<int>,
+    )
+        requires RaftActionProducesT(ds, server_id, s, s_, c, sent_packets, received_from, target)
+        ensures RaftActionProduces(ds, server_id, s, s_, c, sent_packets, received_from)
+    {
+    }
+
+    /// The new packets of a step, in the target-free form (responses routed
+    /// back to the sender; sends unconstrained). A named predicate so that a
+    /// lemma returning the step's witnesses can state it without a quantifier
+    /// over its return tuple.
+    pub open spec fn new_packets_ok(
+        ds: RaftDistributedState, ds_: RaftDistributedState, server_id: int,
+        sent_packets: Seq<LRaftMessage>, received_from: Option<int>,
+    ) -> bool {
+        forall |pkt: LRaftPacket| #![trigger ds_.network.contains(pkt)] #![trigger ds.network.contains(pkt)]
+            ds_.network.contains(pkt) && !ds.network.contains(pkt) ==> {
+                &&& pkt.src == server_id
+                &&& 0 <= pkt.dst < ds.num_servers
+                &&& (exists |i: int| 0 <= i < sent_packets.len() && pkt.msg == sent_packets[i])
+                &&& (match received_from {
+                    Some(src) => pkt.dst == src,
+                    None => true,
+                })
+            }
+    }
+
+    /// Where a new packet may go: a response returns to the sender of the
+    /// received packet; a leader-driven send goes to its target; a broadcast
+    /// (RequestVote) anywhere.
+    pub open spec fn routed(received_from: Option<int>, target: Option<int>, dst: int) -> bool {
+        match received_from {
+            Some(src) => dst == src,
+            None => match target {
+                Some(f) => dst == f,
+                None => true,
+            },
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Ghost history update (deterministic in the step)
+    // -------------------------------------------------------------------------
+
+    /// The term of the granted VoteResponse this step sent, if any. Every
+    /// atomic action sends at most one message.
+    pub open spec fn granted_vote_term(sent_packets: Seq<LRaftMessage>) -> Option<int> {
+        if sent_packets.len() == 1 && sent_packets[0] is VoteResponse
+            && sent_packets[0]->VoteResponse_granted
+        {
+            Option::Some(sent_packets[0]->VoteResponse_term)
+        } else {
+            Option::<int>::None
+        }
+    }
+
+    /// The step is an election: a non-leader became Leader.
+    pub open spec fn became_leader(s: LState, s_: LState) -> bool {
+        !(s.role is Leader) && s_.role is Leader
+    }
+
+    /// The step is a leader advancing its commit index (LAdvanceCommitIndex).
+    pub open spec fn leader_committed(s: LState, s_: LState) -> bool {
+        s.role is Leader && s_.role is Leader && s_.commit_index > s.commit_index
+    }
+
+    /// The servers the leader counts as having replicated up to `idx`: itself
+    /// and every follower whose match_index reaches `idx`. This is exactly the
+    /// set `replicator_count` measures.
+    pub open spec fn replicators(s: LState, c: LConstants, idx: int) -> Set<int> {
+        c.servers.filter(|v: int|
+            v == c.my_id
+            || (s.match_index.contains_key(v as u64)
+                && s.match_index[v as u64] as int >= idx))
+    }
+
+    /// How the history variables advance across one step of `server_id`
+    /// from `s` to `s_` sending `sent_packets`.
+    ///
+    /// - term_log/term_leader: while `s_` leads term T they mirror its log.
+    /// - term_voters / term_commit / term_commit_quorum: set on election
+    ///   (votes, 0, all servers); commit and quorum refreshed on every
+    ///   AdvanceCommitIndex with the replicator set that justified it.
+    /// - commit_log: extended to the leader's new commit index when that
+    ///   exceeds the current length.
+    /// - vote_log / pre_election_votes: a granted VoteResponse records the
+    ///   voter's log at its FIRST grant for the term, and marks the vote as
+    ///   pre-election when the term has no leader yet; an election records
+    ///   the new leader's own log the same way.
+    pub open spec fn ghost_step(
+        ds: RaftDistributedState, ds_: RaftDistributedState, server_id: int,
+        s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        let t = s_.current_term;
+        &&& ds_.term_log == (if s_.role is Leader { ds.term_log.insert(t, s_.log) } else { ds.term_log })
+        &&& ds_.term_leader == (if s_.role is Leader { ds.term_leader.insert(t, server_id) } else { ds.term_leader })
+        &&& ds_.term_voters == (if became_leader(s, s_) { ds.term_voters.insert(t, s_.votes_granted) } else { ds.term_voters })
+        &&& ds_.term_commit == (if became_leader(s, s_) {
+                ds.term_commit.insert(t, 0int)
+            } else if leader_committed(s, s_) {
+                ds.term_commit.insert(t, s_.commit_index)
+            } else {
+                ds.term_commit
+            })
+        &&& ds_.term_commit_quorum == (if became_leader(s, s_) {
+                ds.term_commit_quorum.insert(t, c.servers)
+            } else if leader_committed(s, s_) {
+                ds.term_commit_quorum.insert(t, replicators(s, c, s_.commit_index))
+            } else {
+                ds.term_commit_quorum
+            })
+        &&& ds_.commit_log == (if leader_committed(s, s_) && s_.commit_index > ds.commit_log.len() {
+                s_.log.take(s_.commit_index)
+            } else {
+                ds.commit_log
+            })
+        &&& ds_.vote_log == (match granted_vote_term(sent_packets) {
+                Option::Some(vt) => if ds.vote_log.dom().contains((server_id, vt)) {
+                    ds.vote_log
+                } else {
+                    ds.vote_log.insert((server_id, vt), s.log)
+                },
+                Option::None => if became_leader(s, s_) && !ds.vote_log.dom().contains((server_id, t)) {
+                    ds.vote_log.insert((server_id, t), s.log)
+                } else {
+                    ds.vote_log
+                },
+            })
+        &&& ds_.pre_election_votes == (match granted_vote_term(sent_packets) {
+                Option::Some(vt) => if ds.term_log.dom().contains(vt) {
+                    ds.pre_election_votes
+                } else {
+                    ds.pre_election_votes.insert((server_id, vt))
+                },
+                Option::None => if became_leader(s, s_) {
+                    ds.pre_election_votes.insert((server_id, t))
+                } else {
+                    ds.pre_election_votes
+                },
+            })
+    }
+
     /// Server step with full network semantics: the stepping server produces
     /// sent_packets via an action, and new packets in the network correspond
     /// to those sent_packets wrapped with src == server_id.
     /// For message-handling actions, response packets are routed back to the
-    /// sender of the received packet (received_from).
+    /// sender of the received packet (received_from). The ghost history
+    /// advances per `ghost_step`.
     pub open spec fn RaftServerStepWithNetwork(
         ds: RaftDistributedState, ds_: RaftDistributedState, server_id: int,
     ) -> bool {
         let s = ds.server_states[server_id];
         let s_ = ds_.server_states[server_id];
         let c = ds.server_constants[server_id];
-        exists |sent_packets: Seq<LRaftMessage>, received_from: Option<int>|
-            #![trigger RaftActionProduces(ds, server_id, s, s_, c, sent_packets, received_from)]
+        exists |sent_packets: Seq<LRaftMessage>, received_from: Option<int>, target: Option<int>|
+            #![trigger RaftActionProducesT(ds, server_id, s, s_, c, sent_packets, received_from, target)]
         {
             // Action: which branch was taken
-            &&& RaftActionProduces(ds, server_id, s, s_, c, sent_packets, received_from)
+            &&& RaftActionProducesT(ds, server_id, s, s_, c, sent_packets, received_from, target)
             // Network monotonicity: old packets preserved
             &&& (forall |pkt: LRaftPacket| ds.network.contains(pkt) ==> ds_.network.contains(pkt))
             // New packets come from sent_packets with routing constraints
@@ -147,52 +373,18 @@ verus! {
                     &&& pkt.src == server_id
                     &&& 0 <= pkt.dst < ds.num_servers
                     &&& (exists |i: int| 0 <= i < sent_packets.len() && pkt.msg == sent_packets[i])
-                    // Routing: message-handling responses go back to sender
-                    &&& (match received_from {
-                        Some(src) => pkt.dst == src,
-                        None => true,
-                    })
+                    // Routing: responses go back to the sender, sends to their target
+                    &&& routed(received_from, target, pkt.dst)
                 })
-            // Ghost state: vote_log_len tracks voter log length at vote time.
-            // Old entries preserved (monotonic). New entry added when a granted
-            // VoteResponse is sent: record (server_id, vote_term) → s.log.len().
-            &&& (forall |v: int, t: int| #![trigger ds_.vote_log_len[(v, t)]] #![trigger ds.vote_log_len[(v, t)]] ds.vote_log_len.dom().contains((v, t))
-                ==> ds_.vote_log_len.dom().contains((v, t))
-                    && ds_.vote_log_len[(v, t)] == ds.vote_log_len[(v, t)])
-            // Ghost state new-entry clause: either a granted VoteResponse was
-            // sent and its provenance was recorded, or no granted VoteResponse was sent.
-            &&& ({
-                ||| (exists |vt: int| #![trigger ds_.vote_log_len.dom().contains((server_id, vt))] {
-                    // A granted VoteResponse was sent at term vt
-                    &&& (exists |i: int| #![trigger sent_packets[i]]
-                        0 <= i < sent_packets.len()
-                        && sent_packets[i] is VoteResponse
-                        && sent_packets[i]->VoteResponse_term == vt
-                        && sent_packets[i]->VoteResponse_granted
-                        && sent_packets[i]->VoteResponse_voter == server_id)
-                    // Record voter log length at vote time
-                    &&& ds_.vote_log_len.dom().contains((server_id, vt))
-                    &&& ds_.vote_log_len[(server_id, vt)] == s.log.len()
-                    &&& ds_.vote_log_len
-                        == ds.vote_log_len.insert(
-                            (server_id, vt), s.log.len() as int)
-                })
-                ||| (
-                    // No granted VoteResponse sent
-                    !(exists |i: int| #![trigger sent_packets[i]]
-                        0 <= i < sent_packets.len()
-                        && (sent_packets[i] is VoteResponse)
-                        && sent_packets[i]->VoteResponse_granted)
-                    && ds_.vote_log_len == ds.vote_log_len
-                )
-            })
+            // Ghost history
+            &&& ghost_step(ds, ds_, server_id, s, s_, c, sent_packets)
         }
     }
 
     /// Distributed system step: one server takes a step, with network routing.
     ///
     /// The server takes ONE atomic action (an LNextAtomic branch), either:
-    /// (A) spontaneous (LTimeout, LClientRequest, LSendAppendEntries[Advance],
+    /// (A) spontaneous (LTimeout, LClientRequest, LSendAppendEntries[Advance|Any],
     ///     LAdvanceCommitIndex, LBecomeLeader, LLoseElection), or
     /// (B) triggered by a message received from the network (RaftMessageAction),
     ///     where the received packet must exist in ds.network with dst == server_id.
@@ -236,20 +428,159 @@ verus! {
         }
     }
 
+    /// Each RaftMessageAction arm (whose guards repeat the LNextAtomic
+    /// disjunct-level guards) is a branch of LNextAtomic.
+    pub proof fn lemma_message_action_implies_atomic(
+        s: LState, s_: LState, c: LConstants,
+        msg: LRaftMessage, sent_packets: Seq<LRaftMessage>,
+    )
+        requires RaftMessageAction(s, s_, c, msg, sent_packets)
+        ensures LNextAtomic(s, s_, c)
+    {
+        match msg {
+            LRaftMessage::RequestVote { .. } => {},
+            LRaftMessage::VoteResponse { .. } => {},
+            LRaftMessage::AppendEntries { .. } => {},
+            LRaftMessage::AppendResponse { .. } => {},
+        }
+    }
+
+    /// Each RaftActionProducesT branch is a branch of LNextAtomic.
+    pub proof fn lemma_action_produces_t_implies_atomic(
+        ds: RaftDistributedState, server_id: int,
+        s: LState, s_: LState, c: LConstants,
+        sent_packets: Seq<LRaftMessage>, received_from: Option<int>, target: Option<int>,
+    )
+        requires RaftActionProducesT(ds, server_id, s, s_, c, sent_packets, received_from, target)
+        ensures LNextAtomic(s, s_, c)
+    {
+        if received_from is None {
+        } else {
+            let pkt = choose |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
+                &&& received_from == Some(pkt.src)
+                &&& ds.network.contains(pkt)
+                &&& pkt.dst == server_id
+                &&& RaftMessageAction(s, s_, c, pkt.msg, sent_packets)
+            };
+            lemma_message_action_implies_atomic(s, s_, c, pkt.msg, sent_packets);
+        }
+    }
+
+    /// Each RaftActionProduces branch is a branch of LNextAtomic.
+    pub proof fn lemma_action_produces_implies_atomic(
+        ds: RaftDistributedState, server_id: int,
+        s: LState, s_: LState, c: LConstants,
+        sent_packets: Seq<LRaftMessage>, received_from: Option<int>,
+    )
+        requires RaftActionProduces(ds, server_id, s, s_, c, sent_packets, received_from)
+        ensures LNextAtomic(s, s_, c)
+    {
+        if received_from is None {
+        } else {
+            let pkt = choose |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
+                &&& received_from == Some(pkt.src)
+                &&& ds.network.contains(pkt)
+                &&& pkt.dst == server_id
+                &&& RaftMessageAction(s, s_, c, pkt.msg, sent_packets)
+            };
+            lemma_message_action_implies_atomic(s, s_, c, pkt.msg, sent_packets);
+        }
+    }
+
+    /// The step witnesses in the form the election-side proofs consume: the
+    /// action with the send target abstracted, and the response routing only.
+    pub proof fn lemma_step_witness_legacy(ds: RaftDistributedState, ds_: RaftDistributedState, server_id: int)
+        requires RaftServerStepWithNetwork(ds, ds_, server_id)
+        ensures ({
+            let s = ds.server_states[server_id];
+            let s_ = ds_.server_states[server_id];
+            let c = ds.server_constants[server_id];
+            exists |sp: Seq<LRaftMessage>, rf: Option<int>|
+                #![trigger RaftActionProduces(ds, server_id, s, s_, c, sp, rf)]
+            {
+                &&& RaftActionProduces(ds, server_id, s, s_, c, sp, rf)
+                &&& (forall |pkt: LRaftPacket| ds.network.contains(pkt) ==> ds_.network.contains(pkt))
+                &&& (forall |pkt: LRaftPacket| #![trigger ds_.network.contains(pkt)] #![trigger ds.network.contains(pkt)]
+                    ds_.network.contains(pkt) && !ds.network.contains(pkt) ==> {
+                        &&& pkt.src == server_id
+                        &&& 0 <= pkt.dst < ds.num_servers
+                        &&& (exists |i: int| 0 <= i < sp.len() && pkt.msg == sp[i])
+                        &&& (match rf {
+                            Some(src) => pkt.dst == src,
+                            None => true,
+                        })
+                    })
+            }
+        })
+    {
+        let s = ds.server_states[server_id];
+        let s_ = ds_.server_states[server_id];
+        let c = ds.server_constants[server_id];
+        let (sp, rf, tg) = choose |sp: Seq<LRaftMessage>, rf: Option<int>, tg: Option<int>|
+            #![trigger RaftActionProducesT(ds, server_id, s, s_, c, sp, rf, tg)]
+            {
+                &&& RaftActionProducesT(ds, server_id, s, s_, c, sp, rf, tg)
+                &&& (forall |pkt: LRaftPacket| ds.network.contains(pkt) ==> ds_.network.contains(pkt))
+                &&& (forall |pkt: LRaftPacket| #![trigger ds_.network.contains(pkt)] #![trigger ds.network.contains(pkt)]
+                    ds_.network.contains(pkt) && !ds.network.contains(pkt) ==> {
+                        &&& pkt.src == server_id
+                        &&& 0 <= pkt.dst < ds.num_servers
+                        &&& (exists |i: int| 0 <= i < sp.len() && pkt.msg == sp[i])
+                        &&& routed(rf, tg, pkt.dst)
+                    })
+                &&& ghost_step(ds, ds_, server_id, s, s_, c, sp)
+            };
+        lemma_action_t_implies_action(ds, server_id, s, s_, c, sp, rf, tg);
+        assert(RaftActionProduces(ds, server_id, s, s_, c, sp, rf));
+        assert forall |pkt: LRaftPacket| #![trigger ds_.network.contains(pkt)] #![trigger ds.network.contains(pkt)]
+            ds_.network.contains(pkt) && !ds.network.contains(pkt) implies {
+                &&& pkt.src == server_id
+                &&& 0 <= pkt.dst < ds.num_servers
+                &&& (exists |i: int| 0 <= i < sp.len() && pkt.msg == sp[i])
+                &&& (match rf {
+                    Some(src) => pkt.dst == src,
+                    None => true,
+                })
+            } by {
+            assert(routed(rf, tg, pkt.dst));
+        }
+    }
+
     /// RaftDistributedNext implies the legacy version (without network routing).
-    /// Each RaftActionProduces branch (and each RaftMessageAction arm, whose
-    /// guards repeat the LNextAtomic disjunct-level guards) directly
-    /// corresponds to a branch of LNextAtomic. The same server_id witness
-    /// works for both. Network update constraints and sent_packets are dropped.
+    /// The same server_id witness works for both. Network update constraints,
+    /// ghost history and sent_packets are dropped.
     pub proof fn lemma_distributed_next_implies_legacy(
         ds: RaftDistributedState, ds_: RaftDistributedState,
     )
         requires RaftDistributedNext(ds, ds_)
         ensures RaftDistributedNextLegacy(ds, ds_)
     {
-        // RaftDistributedNext provides exists |server_id, sent_packets| { action_categories && ... }
-        // Each action category implies the corresponding LNext branch by existential weakening.
-        // The frame condition is identical. Network constraints are simply dropped.
+        let server_id = choose |server_id: int| #![trigger ds.server_states[server_id]] {
+            &&& 0 <= server_id < ds.num_servers
+            &&& (forall |j: int| #![trigger ds_.server_states[j]]
+                0 <= j < ds.num_servers && j != server_id ==>
+                ds_.server_states[j] == ds.server_states[j])
+            &&& RaftServerStepWithNetwork(ds, ds_, server_id)
+        };
+        let s = ds.server_states[server_id];
+        let s_ = ds_.server_states[server_id];
+        let c = ds.server_constants[server_id];
+        let (sent_packets, received_from, target) = choose |sp: Seq<LRaftMessage>, rf: Option<int>, tg: Option<int>|
+            #![trigger RaftActionProducesT(ds, server_id, s, s_, c, sp, rf, tg)]
+            RaftActionProducesT(ds, server_id, s, s_, c, sp, rf, tg);
+        lemma_action_produces_t_implies_atomic(ds, server_id, s, s_, c, sent_packets, received_from, target);
+        assert(LNextAtomic(ds.server_states[server_id], ds_.server_states[server_id], ds.server_constants[server_id]));
+    }
+
+    /// The distributed state with its last server removed (keeps everything
+    /// else). Used by the recursive MaxCommitIndex.
+    pub open spec fn drop_last_server(ds: RaftDistributedState) -> RaftDistributedState {
+        RaftDistributedState {
+            server_states: ds.server_states.subrange(0, ds.num_servers - 1),
+            server_constants: ds.server_constants.subrange(0, ds.num_servers - 1),
+            num_servers: ds.num_servers - 1,
+            ..ds
+        }
     }
 
     // =========================================================================
@@ -351,13 +682,7 @@ verus! {
             0
         } else {
             let last_commit = ds.server_states[ds.num_servers - 1].commit_index;
-            let rest_max = MaxCommitIndex(RaftDistributedState {
-                server_states: ds.server_states.subrange(0, ds.num_servers - 1),
-                server_constants: ds.server_constants.subrange(0, ds.num_servers - 1),
-                network: ds.network,
-                num_servers: ds.num_servers - 1,
-                vote_log_len: ds.vote_log_len,
-            });
+            let rest_max = MaxCommitIndex(drop_last_server(ds));
             if last_commit > rest_max { last_commit } else { rest_max }
         }
     }
@@ -434,13 +759,7 @@ verus! {
         decreases ds.num_servers
     {
         if ds.num_servers > 0 {
-            let sub_ds = RaftDistributedState {
-                server_states: ds.server_states.subrange(0, ds.num_servers - 1),
-                server_constants: ds.server_constants.subrange(0, ds.num_servers - 1),
-                network: ds.network,
-                num_servers: ds.num_servers - 1,
-                vote_log_len: ds.vote_log_len,
-            };
+            let sub_ds = drop_last_server(ds);
             assert(sub_ds.server_states.len() == ds.num_servers - 1);
             lemma_max_commit_index_eq_seq(sub_ds);
         }
@@ -532,13 +851,7 @@ verus! {
     {
         let n = ds.num_servers;
         let last_commit = ds.server_states[n - 1].commit_index;
-        let sub_ds = RaftDistributedState {
-            server_states: ds.server_states.subrange(0, n - 1),
-            server_constants: ds.server_constants.subrange(0, n - 1),
-            network: ds.network,
-            num_servers: n - 1,
-            vote_log_len: ds.vote_log_len,
-        };
+        let sub_ds = drop_last_server(ds);
         let rest_max = MaxCommitIndex(sub_ds);
         if last_commit >= MaxCommitIndex(ds) {
             // Last server achieves the max

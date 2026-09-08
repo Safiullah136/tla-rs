@@ -10,14 +10,16 @@ pub enum RaftMessage {
         candidate_id: u64,
         last_log_index: u64,
         last_log_term: u64,
+        commit: u64,
+        commit_term: u64,
     },
     /// Follower responds to a vote request.
     VoteResponse {
         term: u64,
         granted: bool,
         voter: u64,
-        voter_last_log_index: u64,
-        voter_last_log_term: u64,
+        commit: u64,
+        commit_term: u64,
     },
     /// Leader sends log entries (or heartbeats) to followers.
     AppendEntries {
@@ -25,6 +27,7 @@ pub enum RaftMessage {
         leader_id: u64,
         prev_log_index: u64,
         prev_log_term: u64,
+        entry_term: u64,
         value: u64,
         has_entry: bool,
         leader_commit: u64,
@@ -75,28 +78,31 @@ fn read_u64(data: &Vec<u8>, offset: usize) -> u64 {
 impl ProtocolMessage for RaftMessage {
     fn serialize_to_bytes(&self, buf: &mut Vec<u8>) {
         match self {
-            RaftMessage::RequestVote { term, candidate_id, last_log_index, last_log_term } => {
+            RaftMessage::RequestVote { term, candidate_id, last_log_index, last_log_term, commit, commit_term } => {
                 buf.extend_from_slice(&TAG_REQUEST_VOTE.to_le_bytes());
                 buf.extend_from_slice(&term.to_le_bytes());
                 buf.extend_from_slice(&candidate_id.to_le_bytes());
                 buf.extend_from_slice(&last_log_index.to_le_bytes());
                 buf.extend_from_slice(&last_log_term.to_le_bytes());
+                buf.extend_from_slice(&commit.to_le_bytes());
+                buf.extend_from_slice(&commit_term.to_le_bytes());
             },
-            RaftMessage::VoteResponse { term, granted, voter, voter_last_log_index, voter_last_log_term } => {
+            RaftMessage::VoteResponse { term, granted, voter, commit, commit_term } => {
                 buf.extend_from_slice(&TAG_VOTE_RESPONSE.to_le_bytes());
                 buf.extend_from_slice(&term.to_le_bytes());
                 let granted_val: u64 = if *granted { 1 } else { 0 };
                 buf.extend_from_slice(&granted_val.to_le_bytes());
                 buf.extend_from_slice(&voter.to_le_bytes());
-                buf.extend_from_slice(&voter_last_log_index.to_le_bytes());
-                buf.extend_from_slice(&voter_last_log_term.to_le_bytes());
+                buf.extend_from_slice(&commit.to_le_bytes());
+                buf.extend_from_slice(&commit_term.to_le_bytes());
             },
-            RaftMessage::AppendEntries { term, leader_id, prev_log_index, prev_log_term, value, has_entry, leader_commit } => {
+            RaftMessage::AppendEntries { term, leader_id, prev_log_index, prev_log_term, entry_term, value, has_entry, leader_commit } => {
                 buf.extend_from_slice(&TAG_APPEND_ENTRIES.to_le_bytes());
                 buf.extend_from_slice(&term.to_le_bytes());
                 buf.extend_from_slice(&leader_id.to_le_bytes());
                 buf.extend_from_slice(&prev_log_index.to_le_bytes());
                 buf.extend_from_slice(&prev_log_term.to_le_bytes());
+                buf.extend_from_slice(&entry_term.to_le_bytes());
                 buf.extend_from_slice(&value.to_le_bytes());
                 let has_entry_val: u64 = if *has_entry { 1 } else { 0 };
                 buf.extend_from_slice(&has_entry_val.to_le_bytes());
@@ -133,14 +139,16 @@ impl ProtocolMessage for RaftMessage {
         let tag = read_u64(data, 0);
         match tag {
             TAG_REQUEST_VOTE => {
-                if data.len() < 40 {
+                if data.len() < 56 {
                     return None;
                 }
                 let term = read_u64(data, 8);
                 let candidate_id = read_u64(data, 16);
                 let last_log_index = read_u64(data, 24);
                 let last_log_term = read_u64(data, 32);
-                Some(RaftMessage::RequestVote { term, candidate_id, last_log_index, last_log_term })
+                let commit = read_u64(data, 40);
+                let commit_term = read_u64(data, 48);
+                Some(RaftMessage::RequestVote { term, candidate_id, last_log_index, last_log_term, commit, commit_term })
             },
             TAG_VOTE_RESPONSE => {
                 if data.len() < 48 {
@@ -149,22 +157,23 @@ impl ProtocolMessage for RaftMessage {
                 let term = read_u64(data, 8);
                 let granted = read_u64(data, 16) != 0;
                 let voter = read_u64(data, 24);
-                let voter_last_log_index = read_u64(data, 32);
-                let voter_last_log_term = read_u64(data, 40);
-                Some(RaftMessage::VoteResponse { term, granted, voter, voter_last_log_index, voter_last_log_term })
+                let commit = read_u64(data, 32);
+                let commit_term = read_u64(data, 40);
+                Some(RaftMessage::VoteResponse { term, granted, voter, commit, commit_term })
             },
             TAG_APPEND_ENTRIES => {
-                if data.len() < 64 {
+                if data.len() < 72 {
                     return None;
                 }
                 let term = read_u64(data, 8);
                 let leader_id = read_u64(data, 16);
                 let prev_log_index = read_u64(data, 24);
                 let prev_log_term = read_u64(data, 32);
-                let value = read_u64(data, 40);
-                let has_entry = read_u64(data, 48) != 0;
-                let leader_commit = read_u64(data, 56);
-                Some(RaftMessage::AppendEntries { term, leader_id, prev_log_index, prev_log_term, value, has_entry, leader_commit })
+                let entry_term = read_u64(data, 40);
+                let value = read_u64(data, 48);
+                let has_entry = read_u64(data, 56) != 0;
+                let leader_commit = read_u64(data, 64);
+                Some(RaftMessage::AppendEntries { term, leader_id, prev_log_index, prev_log_term, entry_term, value, has_entry, leader_commit })
             },
             TAG_APPEND_RESPONSE => {
                 if data.len() < 40 {

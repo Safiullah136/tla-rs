@@ -1,0 +1,548 @@
+// Induction of the conditional agreement invariants: ResponsesAgree,
+// LeaderSelfAgrees, VotesAgree. These are what replaces LogAppendOnly: a
+// log that agreed with term_log[t] up to m either still does, or was
+// truncated by a conflicting later leader.
+
+use crate::protocol::Raft::types::*;
+use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::raft_refinement::LNextAtomic;
+use crate::protocol::Raft::refinement_proof::state_machine::*;
+use crate::protocol::Raft::refinement_proof::message_invariants::*;
+use crate::protocol::Raft::refinement_proof::invariants::*;
+use crate::protocol::Raft::refinement_proof::log_invariants::*;
+use crate::protocol::Raft::refinement_proof::step_kinds::*;
+use crate::protocol::Raft::refinement_proof::commit_transfer::*;
+use crate::protocol::Raft::refinement_proof::log_induction_frame::*;
+use crate::protocol::Raft::refinement_proof::log_induction::*;
+use crate::protocol::Raft::refinement_proof::log_induction_terms::*;
+use crate::protocol::Raft::refinement_proof::log_induction_votes::*;
+use crate::protocol::Raft::refinement_proof::log_induction_commit::*;
+use vstd::prelude::*;
+use vstd::{map::*, seq::*, set::*};
+
+verus! {
+
+    // =========================================================================
+    // Transfer lemmas
+    // =========================================================================
+
+    /// Agreement transfers to a post state whose term logs only grew, with a
+    /// bound that did not shrink.
+    pub proof fn lemma_agree_transfer(
+        ds: RaftDistributedState, ds_: RaftDistributedState, log: Seq<LLogEntry>,
+        t: int, m: int, bound: int, bound2: int, strict: bool,
+    )
+        requires
+            term_logs_extend(ds, ds_),
+            ds.term_log.dom().contains(t),
+            agrees_or_conflicted(ds, log, t, m, bound, strict),
+            bound2 >= bound,
+        ensures
+            agrees_or_conflicted(ds_, log, t, m, bound2, strict),
+    {
+        assert forall |m2: int| #![trigger prefix_eq(log, ds_.term_log[t], m2)] 0 <= m2 <= m implies {
+            ||| prefix_eq(log, ds_.term_log[t], m2)
+            ||| exists |t2: int| #![trigger ds_.term_log.dom().contains(t2)]
+                    ds_.term_log.dom().contains(t2)
+                    && t < t2
+                    && (if strict { t2 < bound2 } else { t2 <= bound2 })
+                    && conflict_below(ds_, t, t2, m2)
+        } by {
+            if prefix_eq(log, ds.term_log[t], m2) {
+                lemma_prefix_eq_extend_both(log, ds.term_log[t], log, ds_.term_log[t], m2);
+            } else {
+                let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                    ds.term_log.dom().contains(t2)
+                    && t < t2
+                    && (if strict { t2 < bound } else { t2 <= bound })
+                    && conflict_below(ds, t, t2, m2);
+                let j = choose |j: int| #![trigger ds.term_log[t2][j], ds.term_log[t][j]]
+                    0 <= j < m2
+                    && j < ds.term_log[t2].len()
+                    && j < ds.term_log[t].len()
+                    && ds.term_log[t2][j].term != ds.term_log[t][j].term;
+                assert(ds_.term_log[t2][j] == ds.term_log[t2][j]);
+                assert(ds_.term_log[t][j] == ds.term_log[t][j]);
+                assert(conflict_below(ds_, t, t2, m2));
+            }
+        }
+    }
+
+    /// Agreement transfers to a log that extends the old one.
+    pub proof fn lemma_agree_extend_log(
+        ds: RaftDistributedState, log: Seq<LLogEntry>, log2: Seq<LLogEntry>,
+        t: int, m: int, bound: int, strict: bool,
+    )
+        requires
+            prefix_eq(log2, log, log.len() as int),
+            agrees_or_conflicted(ds, log, t, m, bound, strict),
+        ensures
+            agrees_or_conflicted(ds, log2, t, m, bound, strict),
+    {
+        assert forall |m2: int| #![trigger prefix_eq(log2, ds.term_log[t], m2)] 0 <= m2 <= m implies {
+            ||| prefix_eq(log2, ds.term_log[t], m2)
+            ||| exists |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                    ds.term_log.dom().contains(t2)
+                    && t < t2
+                    && (if strict { t2 < bound } else { t2 <= bound })
+                    && conflict_below(ds, t, t2, m2)
+        } by {
+            if prefix_eq(log, ds.term_log[t], m2) {
+                assert(m2 <= log.len());
+                assert forall |k: int| #![trigger log2[k]] #![trigger ds.term_log[t][k]] 0 <= k < m2 implies log2[k] == ds.term_log[t][k] by {
+                    assert(log2[k] == log[k]);
+                }
+            }
+        }
+    }
+
+    /// Full agreement up to m.
+    pub proof fn lemma_agree_from_prefix(ds: RaftDistributedState, log: Seq<LLogEntry>, t: int, m: int, bound: int, strict: bool)
+        requires prefix_eq(log, ds.term_log[t], m)
+        ensures agrees_or_conflicted(ds, log, t, m, bound, strict)
+    {
+        assert forall |m2: int| #![trigger prefix_eq(log, ds.term_log[t], m2)] 0 <= m2 <= m implies
+            prefix_eq(log, ds.term_log[t], m2) by {
+            lemma_prefix_eq_shrink(log, ds.term_log[t], m, m2);
+        }
+    }
+
+    /// The stepping follower's agreement facts survive its accept: the new
+    /// log keeps every agreeing prefix, except where a conflicting entry of
+    /// the accepted term truncated it -- which is then a conflict record.
+    pub proof fn lemma_agree_after_accept(
+        ds: RaftDistributedState, ds_: RaftDistributedState, st: Step,
+        t: int, m: int,
+    )
+        requires
+            step_ok(ds, ds_, st),
+            WellFormedRaftDistributed(ds),
+            TermLogsWellFormed(ds),
+            AppendEntriesFromTermLog(ds),
+            log_change(ds, ds_, st),
+            st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny,
+            ds_.term_log == ds.term_log,
+            ds.term_log.dom().contains(t),
+            t <= st_s(ds, st).current_term,
+            agrees_or_conflicted(ds, st_s(ds, st).log, t, m, st_s(ds, st).current_term, false),
+        ensures
+            agrees_or_conflicted(ds_, ds_.server_states[st.server_id].log, t, m, ds_.server_states[st.server_id].current_term, false),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let pkt = kind_pkt(st.kind).unwrap();
+        let mm = pkt.msg;
+        let strict = st.kind is FollowerAppendStrict;
+        assert(accept_post(ds, s, s_, c, mm, st.sent, strict));
+        lemma_ae_packet_facts(ds, pkt);
+        let tp = mm->AppendEntries_term;
+        let tlp = ds.term_log[tp];
+        let prev = mm->AppendEntries_prev_index;
+        let et = mm->AppendEntries_entry_term;
+        let tl = ds.term_log[t];
+        assert(s_.current_term == tp);
+        assert(tp >= s.current_term >= t);
+        let truncated = mm->AppendEntries_has_entry && prev < s.log.len() && s.log[prev].term != et;
+        if !truncated {
+            // The new log extends the old one.
+            assert(prefix_eq(s_.log, s.log, s.log.len() as int)) by {
+                if !mm->AppendEntries_has_entry {
+                    assert(s_.log == s.log);
+                } else if prev < s.log.len() {
+                    assert(s_.log == s.log);
+                } else {
+                    assert(prev == s.log.len());
+                    assert(s_.log.len() == s.log.len() + 1);
+                    assert forall |k: int| #![trigger s_.log[k]] #![trigger s.log[k]] 0 <= k < s.log.len() implies s_.log[k] == s.log[k] by {}
+                }
+            }
+            lemma_agree_extend_log(ds, s.log, s_.log, t, m, s.current_term, false);
+            lemma_agree_transfer(ds, ds_, s_.log, t, m, s.current_term, s_.current_term, false);
+        } else {
+            let e = LLogEntry { term: et, value: mm->AppendEntries_value };
+            assert(s_.log == s.log.take(prev).push(e));
+            assert(s_.log.len() == prev + 1);
+            assert(tlp[prev] == e);
+            assert forall |m2: int| #![trigger prefix_eq(s_.log, ds_.term_log[t], m2)] 0 <= m2 <= m implies {
+                ||| prefix_eq(s_.log, ds_.term_log[t], m2)
+                ||| exists |t2: int| #![trigger ds_.term_log.dom().contains(t2)]
+                        ds_.term_log.dom().contains(t2)
+                        && t < t2
+                        && t2 <= s_.current_term
+                        && conflict_below(ds_, t, t2, m2)
+            } by {
+                if prefix_eq(s.log, tl, m2) {
+                    if m2 <= prev {
+                        assert forall |k: int| #![trigger s_.log[k]] #![trigger tl[k]] 0 <= k < m2 implies s_.log[k] == tl[k] by {
+                            assert(s_.log[k] == s.log.take(prev)[k]);
+                            assert(s.log.take(prev)[k] == s.log[k]);
+                        }
+                        assert(prefix_eq(s_.log, ds_.term_log[t], m2));
+                    } else {
+                        // The old log agreed with term_log[t] at prev, whose term
+                        // differs from the accepted entry's: term_log[tp] conflicts
+                        // with term_log[t] below m2.
+                        assert(s.log[prev] == tl[prev]);
+                        assert(tl[prev].term != et);
+                        assert(tlp[prev].term == et);
+                        assert(tp != t);
+                        assert(t < tp);
+                        assert(conflict_below(ds_, t, tp, m2)) by {
+                            assert(0 <= prev < m2);
+                            assert(prev < ds_.term_log[tp].len());
+                            assert(prev < ds_.term_log[t].len());
+                            assert(ds_.term_log[tp][prev].term != ds_.term_log[t][prev].term);
+                        }
+                        assert(ds_.term_log.dom().contains(tp) && t < tp && tp <= s_.current_term);
+                    }
+                } else {
+                    let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                        ds.term_log.dom().contains(t2)
+                        && t < t2
+                        && t2 <= s.current_term
+                        && conflict_below(ds, t, t2, m2);
+                    assert(conflict_below(ds_, t, t2, m2));
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // ResponsesAgree
+    // =========================================================================
+
+    pub proof fn lemma_responses_agree_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            ResponsesAgree(ds),
+            AppendEntriesFromTermLog(ds),
+            ServerCommitPrefix(ds),
+            TermLogsWellFormed(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+        ensures ResponsesAgree(ds_)
+    {
+        lemma_append_sends(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        lemma_lnext_term_monotone(s, s_, c);
+        assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) implies
+            match p.msg {
+                LRaftMessage::AppendResponse { term, success, match_index, follower } => success ==> {
+                    &&& 0 <= follower < ds_.num_servers
+                    &&& ds_.term_log.dom().contains(term)
+                    &&& 0 <= match_index <= ds_.term_log[term].len()
+                    &&& ds_.server_states[follower].current_term >= term
+                    &&& agrees_or_conflicted(ds_, ds_.server_states[follower].log, term, match_index,
+                                             ds_.server_states[follower].current_term, false)
+                },
+                _ => true,
+            } by {
+            if p.msg is AppendResponse && p.msg->AppendResponse_success {
+                let term = p.msg->AppendResponse_term;
+                let mi = p.msg->AppendResponse_match_index;
+                let f = p.msg->AppendResponse_follower;
+                if ds.network.contains(p) {
+                    assert(ds.term_log.dom().contains(term));
+                    assert(prefix_eq(ds_.term_log[term], ds.term_log[term], ds.term_log[term].len() as int));
+                    if f != sid {
+                        assert(ds_.server_states[f] == ds.server_states[f]);
+                        lemma_agree_transfer(ds, ds_, ds.server_states[f].log, term, mi,
+                            ds.server_states[f].current_term, ds.server_states[f].current_term, false);
+                    } else {
+                        assert(term <= s.current_term);
+                        if st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny {
+                            assert(!(s_.role is Leader));
+                            assert(ds_.term_log == ds.term_log);
+                            lemma_agree_after_accept(ds, ds_, st, term, mi);
+                        } else if st.kind is ClientRequest {
+                            assert(prefix_eq(s_.log, s.log, s.log.len() as int)) by {
+                                assert forall |k: int| #![trigger s_.log[k]] #![trigger s.log[k]] 0 <= k < s.log.len() implies s_.log[k] == s.log[k] by {}
+                            }
+                            lemma_agree_extend_log(ds, s.log, s_.log, term, mi, s.current_term, false);
+                            lemma_agree_transfer(ds, ds_, s_.log, term, mi, s.current_term, s_.current_term, false);
+                        } else {
+                            assert(s_.log == s.log);
+                            lemma_agree_transfer(ds, ds_, s.log, term, mi, s.current_term, s_.current_term, false);
+                        }
+                    }
+                } else {
+                    // A new success response from the stepping server.
+                    let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
+                    assert(f == sid);
+                    assert(term == s_.current_term);
+                    let pkt = kind_pkt(st.kind).unwrap();
+                    lemma_ae_packet_facts(ds, pkt);
+                    let tp = pkt.msg->AppendEntries_term;
+                    assert(tp == term);
+                    assert(!(s_.role is Leader));
+                    assert(ds_.term_log == ds.term_log);
+                    if st.kind is StaleAppend {
+                        assert(mi == s.commit_index);
+                        assert(s_.log == s.log);
+                        assert(0 <= s.commit_index);
+                        // The committed prefix is in term_log[tp] (LCG through the committing term).
+                        let cl = ds.commit_log;
+                        assert(prefix_eq(s.log, cl, mi));
+                        if mi > 0 {
+                            let ti = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
+                                ds.term_log.dom().contains(ti) && ti <= s.current_term && mi <= ds.term_commit[ti];
+                            assert(ti <= tp);
+                            assert(prefix_eq(cl, ds.term_log[ti], ds.term_commit[ti]));
+                            lemma_prefix_eq_shrink(cl, ds.term_log[ti], ds.term_commit[ti], mi);
+                            if ti < tp {
+                                assert(prefix_eq(ds.term_log[tp], ds.term_log[ti], ds.term_commit[ti]));
+                                lemma_prefix_eq_shrink(ds.term_log[tp], ds.term_log[ti], ds.term_commit[ti], mi);
+                                lemma_prefix_eq_sym(ds.term_log[tp], ds.term_log[ti], mi);
+                                lemma_prefix_eq_trans(cl, ds.term_log[ti], ds.term_log[tp], mi);
+                            }
+                            lemma_prefix_eq_trans(s.log, cl, ds.term_log[tp], mi);
+                        } else {
+                            assert(prefix_eq(s.log, ds.term_log[tp], 0));
+                        }
+                        lemma_agree_from_prefix(ds_, s_.log, tp, mi, s_.current_term, false);
+                    } else {
+                        let strict = st.kind is FollowerAppendStrict;
+                        assert(accept_post(ds, s, s_, c, pkt.msg, st.sent, strict));
+                        let last_new = pkt.msg->AppendEntries_prev_index + ae_entry_count(pkt.msg->AppendEntries_has_entry);
+                        assert(mi == last_new);
+                        assert(prefix_eq(s_.log, ds.term_log[tp], last_new));
+                        lemma_agree_from_prefix(ds_, s_.log, tp, mi, s_.current_term, false);
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // LeaderSelfAgrees
+    // =========================================================================
+
+    pub proof fn lemma_leader_self_agrees_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            LeaderSelfAgrees(ds),
+            AppendEntriesFromTermLog(ds),
+            TermLogsWellFormed(ds),
+            LeadersOwnTermLogs(ds),
+        ensures LeaderSelfAgrees(ds_)
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        lemma_lnext_term_monotone(s, s_, c);
+        assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)] ds_.term_log.dom().contains(t) implies {
+            let l = ds_.server_states[ds_.term_leader[t]];
+            agrees_or_conflicted(ds_, l.log, t, ds_.term_log[t].len() as int, l.current_term, false)
+        } by {
+            let lid = ds_.term_leader[t];
+            if !ds.term_log.dom().contains(t) {
+                assert(lid == sid && ds_.term_log[t] == s.log && s_.log == s.log);
+                assert(prefix_eq(s_.log, ds_.term_log[t], ds_.term_log[t].len() as int));
+                lemma_agree_from_prefix(ds_, s_.log, t, ds_.term_log[t].len() as int, s_.current_term, false);
+            } else {
+                assert(lid == ds.term_leader[t]);
+                let m = ds.term_log[t].len() as int;
+                let l = ds.server_states[lid];
+                assert(agrees_or_conflicted(ds, l.log, t, m, l.current_term, false));
+                assert(l.current_term >= t);
+                if lid != sid {
+                    assert(ds_.server_states[lid] == l);
+                    assert(ds_.term_log[t] == ds.term_log[t]);
+                    lemma_agree_transfer(ds, ds_, l.log, t, m, l.current_term, l.current_term, false);
+                } else if ds_.term_log[t] != ds.term_log[t] {
+                    // sid appended to its own term log: full agreement.
+                    assert(st.kind is ClientRequest && t == s_.current_term);
+                    assert(ds_.term_log[t] == s_.log);
+                    assert(prefix_eq(s_.log, ds_.term_log[t], ds_.term_log[t].len() as int));
+                    lemma_agree_from_prefix(ds_, s_.log, t, ds_.term_log[t].len() as int, s_.current_term, false);
+                } else if st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny {
+                    assert(!(s_.role is Leader));
+                    assert(ds_.term_log == ds.term_log);
+                    lemma_agree_after_accept(ds, ds_, st, t, m);
+                } else if st.kind is ClientRequest {
+                    assert(prefix_eq(s_.log, s.log, s.log.len() as int)) by {
+                        assert forall |k: int| #![trigger s_.log[k]] #![trigger s.log[k]] 0 <= k < s.log.len() implies s_.log[k] == s.log[k] by {}
+                    }
+                    lemma_agree_extend_log(ds, s.log, s_.log, t, m, s.current_term, false);
+                    lemma_agree_transfer(ds, ds_, s_.log, t, m, s.current_term, s_.current_term, false);
+                } else {
+                    assert(s_.log == s.log);
+                    lemma_agree_transfer(ds, ds_, s.log, t, m, s.current_term, s_.current_term, false);
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // VotesAgree
+    // =========================================================================
+
+    pub proof fn lemma_votes_agree_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            VotesAgree(ds),
+            ResponsesAgree(ds),
+            LeaderSelfAgrees(ds),
+            VoteLogsOk(ds),
+            TermLogsWellFormed(ds),
+        ensures VotesAgree(ds_)
+    {
+        lemma_vote_records_frame(ds, ds_, st);
+        lemma_append_sends(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        lemma_lnext_term_monotone(s, s_, c);
+        assert forall |v: int, u: int| #![trigger ds_.pre_election_votes.contains((v, u))]
+            ds_.pre_election_votes.contains((v, u)) implies {
+                &&& (forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) ==>
+                    match p.msg {
+                        LRaftMessage::AppendResponse { term, success, match_index, follower } =>
+                            (success && follower == v && term < u) ==>
+                                agrees_or_conflicted(ds_, ds_.vote_log[(v, u)], term, match_index, u, true),
+                        _ => true,
+                    })
+                &&& (forall |t: int| #![trigger ds_.term_log.dom().contains(t)]
+                    ds_.term_log.dom().contains(t) && ds_.term_leader[t] == v && t < u ==>
+                        agrees_or_conflicted(ds_, ds_.vote_log[(v, u)], t, ds_.term_log[t].len() as int, u, true))
+            } by {
+            let vl = ds_.vote_log[(v, u)];
+            if ds.pre_election_votes.contains((v, u)) {
+                assert(ds.vote_log.dom().contains((v, u)));
+                assert(vl == ds.vote_log[(v, u)]);
+                assert(0 <= v < ds.num_servers);
+                assert(ds.server_states[v].current_term >= u);
+                assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) implies
+                    match p.msg {
+                        LRaftMessage::AppendResponse { term, success, match_index, follower } =>
+                            (success && follower == v && term < u) ==>
+                                agrees_or_conflicted(ds_, vl, term, match_index, u, true),
+                        _ => true,
+                    } by {
+                    if p.msg is AppendResponse && p.msg->AppendResponse_success
+                        && p.msg->AppendResponse_follower == v && p.msg->AppendResponse_term < u {
+                        let term = p.msg->AppendResponse_term;
+                        let mi = p.msg->AppendResponse_match_index;
+                        if ds.network.contains(p) {
+                            assert(ds.term_log.dom().contains(term));
+                            lemma_agree_transfer(ds, ds_, vl, term, mi, u, u, true);
+                        } else {
+                            // A new response by v = sid at its new term, which is at least u.
+                            assert(v == sid);
+                            assert(term == s_.current_term);
+                            assert(s_.current_term >= s.current_term >= u);
+                            assert(false);
+                        }
+                    }
+                }
+                assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)]
+                    ds_.term_log.dom().contains(t) && ds_.term_leader[t] == v && t < u implies
+                        agrees_or_conflicted(ds_, vl, t, ds_.term_log[t].len() as int, u, true) by {
+                    if ds.term_log.dom().contains(t) {
+                        assert(ds.term_leader[t] == v);
+                        if ds_.term_log[t] != ds.term_log[t] {
+                            // v would be leading t now, below its vote term.
+                            assert(v == sid && t == s_.current_term);
+                            assert(false);
+                        }
+                        lemma_agree_transfer(ds, ds_, vl, t, ds.term_log[t].len() as int, u, u, true);
+                    } else {
+                        assert(v == sid && t == s_.current_term);
+                        assert(false);
+                    }
+                }
+            } else {
+                // A new pre-election vote by sid at u, with sid's current log recorded.
+                assert(v == sid && u == s_.current_term);
+                assert(vl == s.log);
+                assert(!ds.term_log.dom().contains(u)) by {
+                    if st.kind is BecomeLeader {
+                        assert(!ds.term_log.dom().contains(s_.current_term));
+                    }
+                }
+                assert(s.current_term <= u);
+                assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) implies
+                    match p.msg {
+                        LRaftMessage::AppendResponse { term, success, match_index, follower } =>
+                            (success && follower == v && term < u) ==>
+                                agrees_or_conflicted(ds_, vl, term, match_index, u, true),
+                        _ => true,
+                    } by {
+                    if p.msg is AppendResponse && p.msg->AppendResponse_success
+                        && p.msg->AppendResponse_follower == v && p.msg->AppendResponse_term < u {
+                        let term = p.msg->AppendResponse_term;
+                        let mi = p.msg->AppendResponse_match_index;
+                        assert(ds.network.contains(p)) by {
+                            if !ds.network.contains(p) {
+                                // GrantVote / BecomeLeader send no AppendResponse.
+                                assert(st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny || st.kind is StaleAppend);
+                                assert(false);
+                            }
+                        }
+                        assert(ds.term_log.dom().contains(term));
+                        assert(agrees_or_conflicted(ds, s.log, term, mi, s.current_term, false));
+                        lemma_strict_at_vote(ds, ds_, s.log, term, mi, s.current_term, u);
+                    }
+                }
+                assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)]
+                    ds_.term_log.dom().contains(t) && ds_.term_leader[t] == v && t < u implies
+                        agrees_or_conflicted(ds_, vl, t, ds_.term_log[t].len() as int, u, true) by {
+                    assert(ds.term_log.dom().contains(t)) by {
+                        if !ds.term_log.dom().contains(t) { assert(t == s_.current_term); assert(false); }
+                    }
+                    assert(ds.term_leader[t] == sid);
+                    assert(ds_.term_log[t] == ds.term_log[t]) by {
+                        if ds_.term_log[t] != ds.term_log[t] { assert(t == s_.current_term); assert(false); }
+                    }
+                    let m = ds.term_log[t].len() as int;
+                    assert(agrees_or_conflicted(ds, s.log, t, m, s.current_term, false));
+                    lemma_strict_at_vote(ds, ds_, s.log, t, m, s.current_term, u);
+                }
+            }
+        }
+    }
+
+    /// A non-strict agreement bounded by the voter's old term becomes a strict
+    /// one at the vote term u when u had no leader yet.
+    proof fn lemma_strict_at_vote(
+        ds: RaftDistributedState, ds_: RaftDistributedState, log: Seq<LLogEntry>,
+        t: int, m: int, bound: int, u: int,
+    )
+        requires
+            term_logs_extend(ds, ds_),
+            ds.term_log.dom().contains(t),
+            agrees_or_conflicted(ds, log, t, m, bound, false),
+            bound <= u,
+            !ds.term_log.dom().contains(u),
+        ensures
+            agrees_or_conflicted(ds_, log, t, m, u, true),
+    {
+        assert(agrees_or_conflicted(ds, log, t, m, u, true)) by {
+            assert forall |m2: int| #![trigger prefix_eq(log, ds.term_log[t], m2)] 0 <= m2 <= m implies {
+                ||| prefix_eq(log, ds.term_log[t], m2)
+                ||| exists |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                        ds.term_log.dom().contains(t2)
+                        && t < t2
+                        && t2 < u
+                        && conflict_below(ds, t, t2, m2)
+            } by {
+                if !prefix_eq(log, ds.term_log[t], m2) {
+                    let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                        ds.term_log.dom().contains(t2)
+                        && t < t2
+                        && t2 <= bound
+                        && conflict_below(ds, t, t2, m2);
+                    assert(t2 != u);
+                    assert(t2 < u);
+                }
+            }
+        }
+        lemma_agree_transfer(ds, ds_, log, t, m, u, u, true);
+    }
+}

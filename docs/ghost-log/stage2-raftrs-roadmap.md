@@ -140,8 +140,8 @@ log 能否逐段闭合到 spec"——效果无动作可记或效果值不等即�
       `base_index + entries` 偏移形状设计**（不压缩时 base ≡ 0 退化）——为
       Phase 4 的 snapshot 扩展免除改老账（见 §4 热点 2）；
 - [x] Storage trait 的规约级内容模型（MemStorage 先行；2026-09-07）；
-- [ ] **spec 硬化第三轮**（alignment §4.6：H1 重复追加、H2 冲突截断为主项，H3/H4 欠账，
-      H5 投影，H6 log 层）——follower 追加路径插桩的前置；
+- [x] **spec 硬化第三轮**（alignment §4.6 H1–H6 + H7/H8；2026-09-08）：消息类型与 raft-rs
+      双射，LNextAtomic 20 分支；安全证明按历史变量重建，无 assume（`spec-hardening-r3.md`）；
 - [ ] coupled/c_bound/卫生条款誊写（Progress/ProgressTracker ↔ match/next_index）；
 - [ ] 写入三件套铺满标记路径（标本模板照抄）；发射耦合挂 `r.msgs` 入队处；
 - [ ] 组合点合同（步进/Ready 循环）：预期连续段纪律为主（两刀减压后）；deferred

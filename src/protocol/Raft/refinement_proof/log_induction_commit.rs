@@ -1,0 +1,986 @@
+// Induction of the message and commit invariants: AppendEntriesFromTermLog,
+// VoteCommitInfoOk, MatchIndexFromResponses, CommitQuorumsOk,
+// LeaderCompletenessGhost, CommitLogOk, ServerCommitPrefix.
+
+use crate::protocol::Raft::types::*;
+use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::raft_refinement::LNextAtomic;
+use crate::protocol::Raft::refinement_proof::state_machine::*;
+use crate::protocol::Raft::refinement_proof::message_invariants::*;
+use crate::protocol::Raft::refinement_proof::invariants::*;
+use crate::protocol::Raft::refinement_proof::log_invariants::*;
+use crate::protocol::Raft::refinement_proof::step_kinds::*;
+use crate::protocol::Raft::refinement_proof::commit_transfer::*;
+use crate::protocol::Raft::refinement_proof::log_induction_frame::*;
+use crate::protocol::Raft::refinement_proof::log_induction::*;
+use crate::protocol::Raft::refinement_proof::log_induction_terms::*;
+use crate::protocol::Raft::refinement_proof::log_induction_votes::*;
+use vstd::prelude::*;
+use vstd::{map::*, seq::*, set::*, set_lib::*};
+
+verus! {
+
+    // =========================================================================
+    // Helpers
+    // =========================================================================
+
+    /// Prefix agreement survives extending both sides.
+    pub proof fn lemma_prefix_eq_extend_both(a: Seq<LLogEntry>, b: Seq<LLogEntry>, a2: Seq<LLogEntry>, b2: Seq<LLogEntry>, n: int)
+        requires
+            prefix_eq(a, b, n),
+            prefix_eq(a2, a, a.len() as int),
+            prefix_eq(b2, b, b.len() as int),
+        ensures
+            prefix_eq(a2, b2, n),
+    {
+        assert forall |k: int| #![trigger a2[k]] #![trigger b2[k]] 0 <= k < n implies a2[k] == b2[k] by {
+            assert(a2[k] == a[k]);
+            assert(b2[k] == b[k]);
+        }
+    }
+
+    /// A prefix of a log from leaders is a log from leaders.
+    pub proof fn lemma_lfl_take(ds: RaftDistributedState, log: Seq<LLogEntry>, n: int)
+        requires
+            log_from_leaders(ds, log),
+            0 <= n <= log.len(),
+        ensures
+            log_from_leaders(ds, log.take(n)),
+    {
+        let tk = log.take(n);
+        assert forall |k: int| #![trigger tk[k]] 0 <= k < tk.len() implies {
+            let t = tk[k].term;
+            &&& ds.term_log.dom().contains(t)
+            &&& ds.term_log[t].len() > k
+            &&& prefix_eq(tk, ds.term_log[t], k + 1)
+        } by {
+            assert(tk[k] == log[k]);
+            let t = log[k].term;
+            assert(prefix_eq(log, ds.term_log[t], k + 1));
+            assert forall |j: int| #![trigger tk[j]] 0 <= j < k + 1 implies tk[j] == ds.term_log[t][j] by {
+                assert(tk[j] == log[j]);
+            }
+        }
+    }
+
+    /// Packets persist, so a success response does.
+    pub proof fn lemma_success_response_persists(ds: RaftDistributedState, ds_: RaftDistributedState, t: int, m: int, w: int)
+        requires
+            success_response(ds, t, m, w),
+            forall |pkt: LRaftPacket| ds.network.contains(pkt) ==> ds_.network.contains(pkt),
+        ensures
+            success_response(ds_, t, m, w),
+    {
+        let p = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
+            &&& ds.network.contains(p)
+            &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower }
+            &&& success && term == t && follower == w && match_index == m
+        };
+        assert(ds_.network.contains(p));
+    }
+
+    /// The preconditions shared by the record-extension lemmas of a step.
+    pub open spec fn records_pre(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step) -> bool {
+        &&& step_ok(ds, ds_, st)
+        &&& WellFormedRaftDistributed(ds)
+        &&& TermLogsWellFormed(ds)
+        &&& LeadersOwnTermLogs(ds)
+        &&& TermVotersOk(ds)
+        &&& CandidatesFrozen(ds)
+        &&& VotesGrantedAreServers(ds)
+        &&& VotersVotedForCandidate(ds)
+        &&& OneVotePerTermInNetwork(ds)
+        &&& VoteResponseIntegrity(ds)
+        &&& CandidateOrLeaderVotedForSelfId(ds)
+        &&& VoteLogsOk(ds)
+        &&& VotesAgree(ds)
+        &&& MatchIndexFromResponses(ds)
+        &&& CommitLogOk(ds)
+        &&& LeaderCompletenessGhost(ds)
+    }
+
+    /// The step's sends of the append kinds (AE / AR), as facts.
+    pub proof fn lemma_append_sends(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires step_ok(ds, ds_, st), WellFormedRaftDistributed(ds)
+        ensures
+            ({
+                let s = st_s(ds, st);
+                let s_ = ds_.server_states[st.server_id];
+                let c = st_c(ds, st);
+                &&& c.my_id == st.server_id
+                &&& (forall |i: int| 0 <= i < st.sent.len() && #[trigger] st.sent[i] is AppendEntries ==>
+                        st.kind is SendAppend
+                        && st.sent[i] == LRaftMessage::AppendEntries {
+                            term: s.current_term, leader: st.server_id,
+                            prev_index: st.kind->SendAppend_prev, prev_term: st.kind->SendAppend_prev_term,
+                            entry_term: st.kind->SendAppend_entry_term, value: st.kind->SendAppend_value,
+                            has_entry: st.kind->SendAppend_has_entry, leader_commit: st.kind->SendAppend_leader_commit,
+                        })
+                &&& (forall |i: int| 0 <= i < st.sent.len() && #[trigger] st.sent[i] is AppendResponse && st.sent[i]->AppendResponse_success ==>
+                        (st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny || st.kind is StaleAppend)
+                        && st.sent[i]->AppendResponse_follower == st.server_id
+                        && st.sent[i]->AppendResponse_term == s_.current_term)
+                &&& (st.kind is StaleAppend ==> {
+                        &&& s_.log == s.log
+                        &&& s_.commit_index == s.commit_index
+                        &&& s_.current_term == st.kind->StaleAppend_term
+                        &&& s_.current_term >= s.current_term
+                        &&& 0 <= st.kind->StaleAppend_prev < s.commit_index
+                        &&& st.sent == seq![LRaftMessage::AppendResponse { term: s_.current_term, success: true, match_index: s.commit_index, follower: st.server_id }]
+                    })
+            }),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        assert(c.my_id == st.server_id);
+        match st.kind {
+            StepKind::SendAppend { .. } => { assert(st.sent.len() == 1); },
+            StepKind::FollowerAppendStrict { .. } => { assert(st.sent.len() == 1); },
+            StepKind::FollowerAppendAny { .. } => { assert(st.sent.len() == 1); },
+            StepKind::StaleAppend { pkt, term, prev } => {
+                assert(st.sent.len() == 1);
+                assert(LFollowerStaleAppend(s, s_, c, term, prev, st.sent));
+            },
+            StepKind::RejectAppend { .. } => { assert(st.sent.len() == 1); assert(!st.sent[0]->AppendResponse_success); },
+            StepKind::Timeout => { assert(st.sent.len() == 1); assert(st.sent[0] is RequestVote); },
+            StepKind::GrantVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is VoteResponse); },
+            StepKind::RejectVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is VoteResponse); },
+            _ => { assert(st.sent.len() == 0); },
+        }
+    }
+
+    // =========================================================================
+    // AppendEntriesFromTermLog
+    // =========================================================================
+
+    pub proof fn lemma_ae_from_term_log_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            AppendEntriesFromTermLog(ds),
+            ServerCommitPrefix(ds),
+            LeadersOwnTermLogs(ds),
+            MatchIndexFromResponses(ds),
+        ensures AppendEntriesFromTermLog(ds_)
+    {
+        lemma_append_sends(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) implies
+            match p.msg {
+                LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit } => {
+                    let tl = ds_.term_log[term];
+                    &&& ds_.term_log.dom().contains(term)
+                    &&& ds_.term_leader[term] == leader
+                    &&& prev_index >= 0
+                    &&& tl.len() >= prev_index + ae_entry_count(has_entry)
+                    &&& (prev_index > 0 ==> tl[prev_index - 1].term == prev_term)
+                    &&& (has_entry ==> tl[prev_index] == LLogEntry { term: entry_term, value: value })
+                    &&& 0 <= leader_commit <= ds_.commit_log.len()
+                    &&& prefix_eq(tl, ds_.commit_log, leader_commit)
+                    &&& (leader_commit > 0 ==> exists |t2: int| #![trigger ds_.term_log.dom().contains(t2)]
+                            ds_.term_log.dom().contains(t2) && t2 <= term && leader_commit <= ds_.term_commit[t2])
+                    &&& (!has_entry && prev_index == 0 && leader_commit > 0 ==>
+                            exists |m: int| #![trigger success_response(ds_, term, m, p.dst)]
+                                m >= leader_commit && success_response(ds_, term, m, p.dst))
+                }
+                _ => true,
+            } by {
+            if p.msg is AppendEntries {
+                let m = p.msg;
+                let term = m->AppendEntries_term;
+                let prev = m->AppendEntries_prev_index;
+                let lc = m->AppendEntries_leader_commit;
+                if ds.network.contains(p) {
+                    lemma_ae_packet_facts(ds, p);
+                    let old_tl = ds.term_log[term];
+                    let tl = ds_.term_log[term];
+                    assert(prefix_eq(tl, old_tl, old_tl.len() as int));
+                    assert(tl.len() >= old_tl.len());
+                    if prev > 0 { assert(tl[prev - 1] == old_tl[prev - 1]); }
+                    if m->AppendEntries_has_entry { assert(tl[prev] == old_tl[prev]); }
+                    lemma_prefix_eq_extend_both(old_tl, ds.commit_log, tl, ds_.commit_log, lc);
+                    if lc > 0 {
+                        let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                            ds.term_log.dom().contains(t2) && t2 <= term && lc <= ds.term_commit[t2];
+                        assert(ds_.term_log.dom().contains(t2) && lc <= ds_.term_commit[t2]);
+                    }
+                    if !m->AppendEntries_has_entry && prev == 0 && lc > 0 {
+                        let mm = choose |mm: int| #![trigger success_response(ds, term, mm, p.dst)]
+                            mm >= lc && success_response(ds, term, mm, p.dst);
+                        lemma_success_response_persists(ds, ds_, term, mm, p.dst);
+                    }
+                } else {
+                    // A new AppendEntries: the leader's send.
+                    let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
+                    assert(st.kind is SendAppend);
+                    let follower = st.kind->SendAppend_follower;
+                    assert(term == s.current_term && m->AppendEntries_leader == sid);
+                    assert(s.role is Leader);
+                    assert(s_.role is Leader);
+                    assert(s_.log == s.log);
+                    assert(ds.term_log.dom().contains(term) && ds.term_log[term] == s.log);
+                    assert(ds_.term_log == ds.term_log.insert(term, s_.log));
+                    assert(ds_.term_log[term] == s.log);
+                    assert(ds_.term_leader[term] == sid);
+                    assert(ae_payload_ok(s, m->AppendEntries_entry_term, m->AppendEntries_value, prev, m->AppendEntries_prev_term, m->AppendEntries_has_entry));
+                    // commit bound
+                    assert(lc <= s.commit_index);
+                    assert(0 <= s.commit_index <= ds.commit_log.len());
+                    assert(prefix_eq(s.log, ds.commit_log, s.commit_index));
+                    assert(0 <= lc);
+                    assert(ds_.commit_log == ds.commit_log);
+                    lemma_prefix_eq_shrink(s.log, ds.commit_log, s.commit_index, lc);
+                    if lc > 0 {
+                        let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                            ds.term_log.dom().contains(t2) && t2 <= s.current_term && s.commit_index <= ds.term_commit[t2];
+                        assert(ds_.term_log.dom().contains(t2) && lc <= ds_.term_commit[t2]);
+                    }
+                    if !m->AppendEntries_has_entry && prev == 0 && lc > 0 {
+                        assert(heartbeat_commit_ok(s, follower, lc));
+                        assert(routed(st.received_from, st.target, p.dst));
+                        assert(st.target == Some(follower));
+                        assert(p.dst == follower);
+                        let f: u64 = follower as u64;
+                        assert(s.match_index.contains_key(f));
+                        assert(success_response(ds, term, s.match_index[f] as int, f as int));
+                        assert(f as int == follower);
+                        let mm = s.match_index[f] as int;
+                        lemma_success_response_persists(ds, ds_, term, mm, follower);
+                        assert(mm >= lc && success_response(ds_, term, mm, p.dst));
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // VoteCommitInfoOk
+    // =========================================================================
+
+    pub proof fn lemma_vote_commit_info_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            VoteCommitInfoOk(ds),
+            ServerCommitPrefix(ds),
+            TermLogsWellFormed(ds),
+        ensures VoteCommitInfoOk(ds_)
+    {
+        lemma_sent_shape(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        // The stepping server's own commit position is valid at any term >= its own.
+        assert forall |term: int| term >= s.current_term implies commit_info_ok(ds_, term, s.commit_index, commit_term_of(s)) by {
+            assert(0 <= s.commit_index <= ds.commit_log.len());
+            assert(ds.commit_log.len() <= ds_.commit_log.len());
+            if s.commit_index > 0 {
+                assert(prefix_eq(s.log, ds.commit_log, s.commit_index));
+                assert(ds.commit_log[s.commit_index - 1] == s.log[s.commit_index - 1]);
+                assert(ds_.commit_log[s.commit_index - 1] == ds.commit_log[s.commit_index - 1]);
+                let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                    ds.term_log.dom().contains(t2) && t2 <= s.current_term && s.commit_index <= ds.term_commit[t2];
+                assert(ds_.term_log.dom().contains(t2) && s.commit_index <= ds_.term_commit[t2]);
+            }
+        }
+        assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) implies
+            match p.msg {
+                LRaftMessage::RequestVote { term, commit, commit_term, .. } =>
+                    commit_info_ok(ds_, term, commit, commit_term),
+                LRaftMessage::VoteResponse { term, commit, commit_term, .. } =>
+                    commit_info_ok(ds_, term, commit, commit_term),
+                _ => true,
+            } by {
+            if ds.network.contains(p) {
+                if p.msg is RequestVote || p.msg is VoteResponse {
+                    let term = msg_term_of(p.msg);
+                    let commit = msg_commit_of(p.msg);
+                    let ct = msg_commit_term_of(p.msg);
+                    assert(commit_info_ok(ds, term, commit, ct));
+                    if commit > 0 {
+                        assert(ds_.commit_log[commit - 1] == ds.commit_log[commit - 1]);
+                        let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                            ds.term_log.dom().contains(t2) && t2 <= term && commit <= ds.term_commit[t2];
+                        assert(ds_.term_log.dom().contains(t2) && commit <= ds_.term_commit[t2]);
+                    }
+                }
+            } else {
+                let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
+                match st.kind {
+                    StepKind::Timeout => {
+                        assert(p.msg is RequestVote);
+                        assert(p.msg->RequestVote_commit == s.commit_index);
+                        assert(p.msg->RequestVote_commit_term == commit_term_of(s));
+                        assert(p.msg->RequestVote_term == s.current_term + 1);
+                    },
+                    StepKind::RejectVote { .. } => {
+                        assert(p.msg is VoteResponse);
+                        assert(p.msg->VoteResponse_commit == s.commit_index);
+                        assert(p.msg->VoteResponse_commit_term == commit_term_of(s));
+                        assert(p.msg->VoteResponse_term == s.current_term);
+                    },
+                    StepKind::GrantVote { .. } => {
+                        assert(p.msg is VoteResponse);
+                        assert(p.msg->VoteResponse_commit == 0);
+                    },
+                    _ => {
+                        assert(!(p.msg is RequestVote) && !(p.msg is VoteResponse));
+                    },
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // MatchIndexFromResponses
+    // =========================================================================
+
+    pub proof fn lemma_match_index_from_responses_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_ok(ds, ds_, st),
+            WellFormedRaftDistributed(ds),
+            others_unchanged(ds, ds_, st.server_id),
+            MatchIndexFromResponses(ds),
+        ensures MatchIndexFromResponses(ds_)
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        assert forall |i: int, f: u64| #![trigger ds_.server_states[i].match_index[f]]
+            0 <= i < ds_.num_servers
+            && ds_.server_states[i].role is Leader
+            && ds_.server_states[i].match_index.dom().contains(f)
+            implies success_response(ds_, ds_.server_states[i].current_term,
+                                     ds_.server_states[i].match_index[f] as int, f as int) by {
+            if i != sid {
+                assert(ds_.server_states[i] == ds.server_states[i]);
+                lemma_success_response_persists(ds, ds_, ds.server_states[i].current_term,
+                    ds.server_states[i].match_index[f] as int, f as int);
+            } else {
+                lemma_leader_frame(ds, ds_, st);
+                match st.kind {
+                    StepKind::BecomeLeader => {
+                        assert(s_.match_index == Map::<u64, u64>::empty());
+                        assert(false);
+                    },
+                    StepKind::HandleAppendResponse { pkt, term, match_index, follower } => {
+                        assert(s_.match_index =~= s.match_index.insert(follower as u64, match_index as u64));
+                        assert(term == s.current_term && s_.current_term == s.current_term);
+                        if f == follower as u64 {
+                            assert(ds.network.contains(pkt));
+                            assert(ds_.network.contains(pkt));
+                            assert(pkt.msg == LRaftMessage::AppendResponse { term, success: true, match_index, follower });
+                            assert((follower as u64) as int == follower);
+                            assert((match_index as u64) as int == match_index);
+                            assert(s_.match_index[f] as int == match_index);
+                            assert(success_response(ds_, term, match_index, follower));
+                        } else {
+                            assert(s.match_index.dom().contains(f));
+                            assert(s_.match_index[f] == s.match_index[f]);
+                            lemma_success_response_persists(ds, ds_, s.current_term, s.match_index[f] as int, f as int);
+                        }
+                    },
+                    _ => {
+                        assert(s_.match_index == s.match_index);
+                        assert(s_.current_term == s.current_term);
+                        assert(s.role is Leader);
+                        lemma_success_response_persists(ds, ds_, s.current_term, s.match_index[f] as int, f as int);
+                    },
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // CommitQuorumsOk
+    // =========================================================================
+
+    pub proof fn lemma_commit_quorums_ok_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            CommitQuorumsOk(ds),
+            LeadersOwnTermLogs(ds),
+        ensures CommitQuorumsOk(ds_)
+    {
+        let s = st_s(ds, st);
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)] ds_.term_log.dom().contains(t) implies {
+            let q = ds_.term_commit_quorum[t];
+            &&& q.len() >= ds_.num_servers / 2 + 1
+            &&& (forall |w: int| #![trigger q.contains(w)] q.contains(w) ==>
+                    0 <= w < ds_.num_servers && replicated(ds_, t, ds_.term_commit[t], w))
+        } by {
+            let q = ds_.term_commit_quorum[t];
+            if ds.term_log.dom().contains(t) {
+                if ds_.term_commit[t] == ds.term_commit[t] {
+                    assert(q == ds.term_commit_quorum[t]);
+                    assert forall |w: int| #![trigger q.contains(w)] q.contains(w) implies
+                        0 <= w < ds_.num_servers && replicated(ds_, t, ds_.term_commit[t], w) by {
+                        assert(replicated(ds, t, ds.term_commit[t], w));
+                        if w == ds.term_leader[t] || ds.term_commit[t] == 0 {
+                        } else {
+                            let m = choose |m: int| #![trigger success_response(ds, t, m, w)] m >= ds.term_commit[t] && success_response(ds, t, m, w);
+                            lemma_success_response_persists(ds, ds_, t, m, w);
+                        }
+                    }
+                } else {
+                    let nci = st.kind->AdvanceCommit_nci;
+                    assert(t == s.current_term);
+                    assert(q == replicators(s, c, nci));
+                    assert forall |w: int| #![trigger q.contains(w)] q.contains(w) implies
+                        0 <= w < ds_.num_servers && replicated(ds_, t, nci, w) by {
+                        assert(replicated(ds, t, nci, w));
+                        if w == ds.term_leader[t] || nci == 0 {
+                        } else {
+                            let m = choose |m: int| #![trigger success_response(ds, t, m, w)] m >= nci && success_response(ds, t, m, w);
+                            lemma_success_response_persists(ds, ds_, t, m, w);
+                        }
+                    }
+                }
+            } else {
+                assert(q == c.servers);
+                assert(ds_.term_commit[t] == 0);
+                assert(c.servers =~= Set::<int>::range(0, ds.num_servers));
+                vstd::set_lib::range_set_properties::<int>(0, ds.num_servers);
+                assert(q.len() == ds.num_servers);
+                assert forall |w: int| #![trigger q.contains(w)] q.contains(w) implies
+                    0 <= w < ds_.num_servers && replicated(ds_, t, 0, w) by {}
+            }
+        }
+    }
+
+    // =========================================================================
+    // LeaderCompletenessGhost
+    // =========================================================================
+
+    pub proof fn lemma_leader_completeness_ghost_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            LeaderCompletenessGhost(ds),
+            TermLogsWellFormed(ds),
+            WellFormedRaftDistributed(ds_),
+            TermLogsWellFormed(ds_),
+            TermVotersOk(ds_),
+            VoteLogsOk(ds_),
+            VotesAgree(ds_),
+            CommitQuorumsOk(ds_),
+        ensures LeaderCompletenessGhost(ds_)
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        assert forall |t: int, u: int| #![trigger ds_.term_log.dom().contains(t), ds_.term_log.dom().contains(u)]
+            ds_.term_log.dom().contains(t) && ds_.term_log.dom().contains(u) && t < u
+            implies prefix_eq(ds_.term_log[u], ds_.term_log[t], ds_.term_commit[t]) by {
+            if !ds.term_log.dom().contains(t) {
+                assert(ds_.term_commit[t] == 0);
+            } else if !ds.term_log.dom().contains(u) {
+                // A new election at u: the term induction in the post state.
+                let n_ = ds_.term_commit[t];
+                let q = ds_.term_commit_quorum[t];
+                assert(q.len() >= ds_.num_servers / 2 + 1);
+                assert(forall |w: int| #[trigger] q.contains(w) ==> 0 <= w < ds_.num_servers && replicated(ds_, t, n_, w));
+                assert(0 <= n_ <= ds_.term_log[t].len());
+                assert(n_ > 0 ==> ds_.term_log[t][n_ - 1].term == t);
+                lemma_commit_transfer(ds_, t, n_, q, u);
+            } else {
+                let tc = ds.term_commit[t];
+                if ds_.term_commit[t] == tc {
+                    assert(prefix_eq(ds.term_log[u], ds.term_log[t], tc));
+                    lemma_prefix_eq_extend_both(ds.term_log[u], ds.term_log[t], ds_.term_log[u], ds_.term_log[t], tc);
+                } else {
+                    let nci = st.kind->AdvanceCommit_nci;
+                    assert(t == s.current_term);
+                    assert(ds_.term_commit[t] == nci);
+                    assert(prefix_eq(ds.term_log[u], s.log, nci));
+                    assert(ds_.term_log[t] == s_.log);
+                    assert(s_.log == s.log);
+                    assert(prefix_eq(ds_.term_log[u], ds.term_log[u], ds.term_log[u].len() as int));
+                    lemma_prefix_eq_extend_both(ds.term_log[u], s.log, ds_.term_log[u], s.log, nci);
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // CommitLogOk
+    // =========================================================================
+
+    pub proof fn lemma_commit_log_ok_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            ServerLogsFromLeaders(ds),
+            CommitLogOk(ds),
+            TermLogsWellFormed(ds),
+            LeadersOwnTermLogs(ds),
+        ensures CommitLogOk(ds_)
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let sid = st.server_id;
+        let cl = ds.commit_log;
+        let cl_ = ds_.commit_log;
+        // (1) log from leaders
+        if cl_ == cl {
+            lemma_lfl_transfer(ds, ds_, cl);
+        } else {
+            let nci = st.kind->AdvanceCommit_nci;
+            assert(cl_ == s.log.take(nci));
+            assert(log_from_leaders(ds, s.log));
+            lemma_lfl_take(ds, s.log, nci);
+            lemma_lfl_transfer(ds, ds_, cl_);
+        }
+        // (2) source
+        assert(cl_.len() > 0 ==> exists |t: int| #![trigger ds_.term_log.dom().contains(t)]
+                ds_.term_log.dom().contains(t)
+                && ds_.term_commit[t] == cl_.len()
+                && prefix_eq(cl_, ds_.term_log[t], cl_.len() as int)) by {
+            if cl_.len() > 0 {
+                if cl_ == cl {
+                    let ts = choose |ts: int| #![trigger ds.term_log.dom().contains(ts)]
+                        ds.term_log.dom().contains(ts)
+                        && ds.term_commit[ts] == cl.len()
+                        && prefix_eq(cl, ds.term_log[ts], cl.len() as int);
+                    assert(ds_.term_commit[ts] == cl.len()) by {
+                        if ds_.term_commit[ts] != ds.term_commit[ts] {
+                                    // ts is the advancing leader's term: its record was below its
+                            // commit index, so commit_log would have grown.
+                            assert(ts == s.current_term);
+                            assert(ds.term_commit[ts] <= s.commit_index);
+                            assert(s.commit_index < st.kind->AdvanceCommit_nci);
+                            assert(st.kind->AdvanceCommit_nci <= cl.len());
+                            assert(false);
+                        }
+                    }
+                    lemma_prefix_eq_extend_both(cl, ds.term_log[ts], cl_, ds_.term_log[ts], cl.len() as int);
+                } else {
+                    let nci = st.kind->AdvanceCommit_nci;
+                    let ts = s.current_term;
+                    assert(ds_.term_commit[ts] == nci);
+                    assert(ds_.term_log[ts] == s_.log && s_.log == s.log);
+                    assert(cl_ == s.log.take(nci));
+                    assert(prefix_eq(cl_, s.log, nci)) by {
+                        assert forall |k: int| #![trigger cl_[k]] #![trigger s.log[k]] 0 <= k < nci implies cl_[k] == s.log[k] by {}
+                    }
+                }
+            }
+        }
+        // (3) every term's record lies within commit_log and agrees with it
+        assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)] ds_.term_log.dom().contains(t) implies
+            ds_.term_commit[t] <= cl_.len()
+            && prefix_eq(cl_, ds_.term_log[t], ds_.term_commit[t]) by {
+            if !ds.term_log.dom().contains(t) {
+                assert(ds_.term_commit[t] == 0);
+            } else if ds_.term_commit[t] == ds.term_commit[t] {
+                assert(prefix_eq(cl, ds.term_log[t], ds.term_commit[t]));
+                lemma_prefix_eq_extend_both(cl, ds.term_log[t], cl_, ds_.term_log[t], ds.term_commit[t]);
+            } else {
+                let nci = st.kind->AdvanceCommit_nci;
+                assert(t == s.current_term);
+                assert(ds_.term_log[t] == s.log);
+                if nci <= cl.len() {
+                    assert(cl_ == cl);
+                    assert(prefix_eq(s.log, cl, nci));
+                    lemma_prefix_eq_sym(s.log, cl, nci);
+                } else {
+                    assert(cl_ == s.log.take(nci));
+                    assert forall |k: int| #![trigger cl_[k]] #![trigger s.log[k]] 0 <= k < nci implies cl_[k] == s.log[k] by {}
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // ServerCommitPrefix
+    // =========================================================================
+
+    pub proof fn lemma_server_commit_prefix_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            ServerCommitPrefix(ds),
+            ServerLogsFromLeaders(ds),
+            AppendEntriesFromTermLog(ds),
+            ResponsesAgree(ds),
+            VoteCommitInfoOk(ds),
+            CommitIndexBounded(ds),
+            TermLogsWellFormed(ds),
+            LeadersOwnTermLogs(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+        ensures ServerCommitPrefix(ds_)
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        let cl = ds.commit_log;
+        let cl_ = ds_.commit_log;
+        assert(cl.len() <= cl_.len());
+        assert forall |i: int| #![trigger ds_.server_states[i]] 0 <= i < ds_.num_servers implies {
+            let x = ds_.server_states[i];
+            &&& 0 <= x.commit_index <= cl_.len()
+            &&& prefix_eq(x.log, cl_, x.commit_index)
+            &&& (x.commit_index > 0 ==> exists |t: int| #![trigger ds_.term_log.dom().contains(t)]
+                    ds_.term_log.dom().contains(t)
+                    && t <= x.current_term
+                    && x.commit_index <= ds_.term_commit[t])
+        } by {
+            if i != sid {
+                let x = ds.server_states[i];
+                assert(ds_.server_states[i] == x);
+                assert(prefix_eq(x.log, cl, x.commit_index));
+                lemma_prefix_eq_extend_both(x.log, cl, x.log, cl_, x.commit_index);
+                if x.commit_index > 0 {
+                    let t = choose |t: int| #![trigger ds.term_log.dom().contains(t)]
+                        ds.term_log.dom().contains(t) && t <= x.current_term && x.commit_index <= ds.term_commit[t];
+                    assert(ds_.term_log.dom().contains(t) && x.commit_index <= ds_.term_commit[t]);
+                }
+            } else {
+                lemma_server_commit_prefix_stepping(ds, ds_, st);
+            }
+        }
+    }
+
+    /// The committed-prefix goal for the stepping server.
+    pub open spec fn scp_goal(ds_: RaftDistributedState, sid: int) -> bool {
+        let x = ds_.server_states[sid];
+        &&& 0 <= x.commit_index <= ds_.commit_log.len()
+        &&& prefix_eq(x.log, ds_.commit_log, x.commit_index)
+        &&& (x.commit_index > 0 ==> exists |t: int| #![trigger ds_.term_log.dom().contains(t)]
+                ds_.term_log.dom().contains(t)
+                && t <= x.current_term
+                && x.commit_index <= ds_.term_commit[t])
+    }
+
+    /// The stepping server's committed prefix.
+    proof fn lemma_server_commit_prefix_stepping(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            ServerCommitPrefix(ds),
+            ServerLogsFromLeaders(ds),
+            AppendEntriesFromTermLog(ds),
+            ResponsesAgree(ds),
+            VoteCommitInfoOk(ds),
+            CommitIndexBounded(ds),
+            TermLogsWellFormed(ds),
+            LeadersOwnTermLogs(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+        ensures scp_goal(ds_, st.server_id),
+    {
+        match st.kind {
+            StepKind::AdvanceCommit { .. } => { lemma_scp_advance(ds, ds_, st); },
+            StepKind::FollowerAppendStrict { .. } => { lemma_follower_commit_prefix(ds, ds_, st); },
+            StepKind::FollowerAppendAny { .. } => { lemma_follower_commit_prefix(ds, ds_, st); },
+            StepKind::CommitByVote { .. } => { lemma_scp_commit_by_vote(ds, ds_, st); },
+            _ => { lemma_scp_other(ds, ds_, st); },
+        }
+    }
+
+    /// The old commit witness carries over.
+    proof fn lemma_scp_old_witness(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            ServerCommitPrefix(ds),
+        ensures
+            ({
+                let s = st_s(ds, st);
+                let s_ = ds_.server_states[st.server_id];
+                &&& 0 <= s.commit_index <= ds.commit_log.len()
+                &&& prefix_eq(s.log, ds.commit_log, s.commit_index)
+                &&& ds.commit_log.len() <= ds_.commit_log.len()
+                &&& s_.current_term >= s.current_term
+                &&& (s.commit_index > 0 ==> exists |t: int| #![trigger ds_.term_log.dom().contains(t)]
+                        ds_.term_log.dom().contains(t) && t <= s_.current_term && s.commit_index <= ds_.term_commit[t])
+            }),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        if s.commit_index > 0 {
+            let t = choose |t: int| #![trigger ds.term_log.dom().contains(t)]
+                ds.term_log.dom().contains(t) && t <= s.current_term && s.commit_index <= ds.term_commit[t];
+            assert(ds_.term_log.dom().contains(t) && s.commit_index <= ds_.term_commit[t]);
+        }
+    }
+
+    proof fn lemma_scp_advance(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            ServerCommitPrefix(ds),
+            st.kind is AdvanceCommit,
+        ensures scp_goal(ds_, st.server_id),
+    {
+        lemma_scp_old_witness(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let cl = ds.commit_log;
+        let cl_ = ds_.commit_log;
+        let nci = st.kind->AdvanceCommit_nci;
+        assert(s_.commit_index == nci);
+        assert(s_.log == s.log);
+        if nci > cl.len() {
+            assert(cl_ == s.log.take(nci));
+            assert forall |k: int| #![trigger s.log[k]] #![trigger cl_[k]] 0 <= k < nci implies s.log[k] == cl_[k] by {}
+        } else {
+            assert(cl_ == cl);
+            assert(prefix_eq(s.log, cl, nci));
+        }
+        assert(ds_.term_commit[s.current_term] == nci);
+        assert(s_.current_term == s.current_term);
+    }
+
+    proof fn lemma_scp_commit_by_vote(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            ServerCommitPrefix(ds),
+            ServerLogsFromLeaders(ds),
+            VoteCommitInfoOk(ds),
+            TermLogsWellFormed(ds),
+            CommitLogOk(ds),
+            st.kind is CommitByVote,
+        ensures scp_goal(ds_, st.server_id),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let sid = st.server_id;
+        let cl = ds.commit_log;
+        let pkt = kind_pkt(st.kind).unwrap();
+        let term = st.kind->CommitByVote_term;
+        let commit = st.kind->CommitByVote_commit;
+        let commit_term = st.kind->CommitByVote_commit_term;
+        assert(ds.network.contains(pkt));
+        assert(s_.log == s.log && s_.commit_index == commit && s_.current_term == s.current_term);
+        assert(commit_info_ok(ds, term, commit, commit_term));
+        assert(term <= s.current_term);
+        assert(commit > 0);
+        assert(cl[commit - 1].term == commit_term);
+        assert(s.log[commit - 1].term == commit_term);
+        assert(log_from_leaders(ds, s.log));
+        assert(log_from_leaders(ds, cl));
+        lemma_lfl_pair_agree(ds, s.log, cl, commit - 1);
+        assert(prefix_eq(s.log, cl, commit));
+        assert(ds_.commit_log == cl);
+        let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+            ds.term_log.dom().contains(t2) && t2 <= term && commit <= ds.term_commit[t2];
+        assert(ds_.term_log.dom().contains(t2) && commit <= ds_.term_commit[t2]);
+    }
+
+    proof fn lemma_scp_other(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            ServerCommitPrefix(ds),
+            !(st.kind is AdvanceCommit),
+            !(st.kind is FollowerAppendStrict),
+            !(st.kind is FollowerAppendAny),
+            !(st.kind is CommitByVote),
+        ensures scp_goal(ds_, st.server_id),
+    {
+        lemma_scp_old_witness(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let cl = ds.commit_log;
+        let cl_ = ds_.commit_log;
+        assert(cl_ == cl);
+        assert(s_.commit_index == s.commit_index) by {
+            match st.kind {
+                StepKind::ClientRequest { .. } => {},
+                StepKind::Timeout => {},
+                StepKind::SendAppend { .. } => {},
+                StepKind::BecomeLeader => {},
+                StepKind::LoseElection => {},
+                StepKind::StepDown { .. } => {},
+                StepKind::GrantVote { .. } => {},
+                StepKind::RejectVote { .. } => {},
+                StepKind::ReceiveVoteGranted { .. } => {},
+                StepKind::RejectAppend { .. } => {},
+                StepKind::StaleAppend { .. } => {},
+                StepKind::HandleAppendResponse { .. } => {},
+                StepKind::HandleAppendReject { .. } => {},
+                StepKind::HandleAppendRejectTo { .. } => {},
+                _ => { assert(false); },
+            }
+        }
+        if st.kind is ClientRequest {
+            assert forall |k: int| #![trigger s_.log[k]] #![trigger cl_[k]] 0 <= k < s.commit_index implies s_.log[k] == cl_[k] by {
+                assert(s_.log[k] == s.log[k]);
+            }
+        } else {
+            assert(s_.log == s.log);
+        }
+    }
+
+    /// The follower accept keeps its committed prefix and commits only within
+    /// the leader's committed, verified prefix.
+    proof fn lemma_follower_commit_prefix(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            TermLogsWellFormed(ds),
+            ServerCommitPrefix(ds),
+            AppendEntriesFromTermLog(ds),
+            ResponsesAgree(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny,
+        ensures
+            ({
+                let x = ds_.server_states[st.server_id];
+                &&& 0 <= x.commit_index <= ds_.commit_log.len()
+                &&& prefix_eq(x.log, ds_.commit_log, x.commit_index)
+                &&& (x.commit_index > 0 ==> exists |t: int| #![trigger ds_.term_log.dom().contains(t)]
+                        ds_.term_log.dom().contains(t)
+                        && t <= x.current_term
+                        && x.commit_index <= ds_.term_commit[t])
+            }),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        if s_.commit_index == s.commit_index {
+            lemma_follower_commit_prefix_kept(ds, ds_, st);
+        } else {
+            lemma_follower_commit_prefix_advanced(ds, ds_, st);
+        }
+    }
+
+    /// Commit index unchanged: the committed prefix of the old log is kept.
+    proof fn lemma_follower_commit_prefix_kept(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            ServerCommitPrefix(ds),
+            st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny,
+            ds_.server_states[st.server_id].commit_index == st_s(ds, st).commit_index,
+        ensures
+            ({
+                let x = ds_.server_states[st.server_id];
+                &&& 0 <= x.commit_index <= ds_.commit_log.len()
+                &&& prefix_eq(x.log, ds_.commit_log, x.commit_index)
+                &&& (x.commit_index > 0 ==> exists |t: int| #![trigger ds_.term_log.dom().contains(t)]
+                        ds_.term_log.dom().contains(t)
+                        && t <= x.current_term
+                        && x.commit_index <= ds_.term_commit[t])
+            }),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let cl = ds.commit_log;
+        let pkt = kind_pkt(st.kind).unwrap();
+        let m = pkt.msg;
+        let strict = st.kind is FollowerAppendStrict;
+        assert(accept_post(ds, s, s_, c, m, st.sent, strict));
+        let prev = m->AppendEntries_prev_index;
+        let et = m->AppendEntries_entry_term;
+        assert(ds_.commit_log == cl);
+        assert(0 <= s.commit_index <= cl.len());
+        assert(prefix_eq(s.log, cl, s.commit_index));
+        assert forall |k: int| #![trigger s_.log[k]] #![trigger cl[k]] 0 <= k < s.commit_index implies s_.log[k] == cl[k] by {
+            assert(s.log[k] == cl[k]);
+            if !m->AppendEntries_has_entry {
+                assert(s_.log == s.log);
+            } else if prev == s.log.len() {
+                assert(s_.log.len() == s.log.len() + 1);
+                assert(k != prev);
+                assert(s_.log[k] == s.log[k]);
+            } else if s.log[prev].term == et {
+                assert(s_.log == s.log);
+            } else {
+                assert(s_.log == s.log.take(prev).push(LLogEntry { term: et, value: m->AppendEntries_value }));
+                assert(s_.log.len() == prev + 1);
+                assert(s_.log.len() < s.log.len() || s_.log.len() == s.log.len());
+                assert(prev >= s.commit_index);
+                assert(k < prev);
+                assert(s_.log[k] == s.log.take(prev)[k]);
+                assert(s.log.take(prev)[k] == s.log[k]);
+            }
+        }
+        if s.commit_index > 0 {
+            let t0 = choose |t0: int| #![trigger ds.term_log.dom().contains(t0)]
+                ds.term_log.dom().contains(t0) && t0 <= s.current_term && s.commit_index <= ds.term_commit[t0];
+            assert(ds_.term_log.dom().contains(t0) && s.commit_index <= ds_.term_commit[t0]);
+            assert(t0 <= s_.current_term);
+        }
+    }
+
+    /// Commit index advanced: only within the leader's committed, verified prefix.
+    proof fn lemma_follower_commit_prefix_advanced(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            TermLogsWellFormed(ds),
+            ServerCommitPrefix(ds),
+            AppendEntriesFromTermLog(ds),
+            ResponsesAgree(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            st.kind is FollowerAppendStrict || st.kind is FollowerAppendAny,
+            ds_.server_states[st.server_id].commit_index != st_s(ds, st).commit_index,
+        ensures
+            ({
+                let x = ds_.server_states[st.server_id];
+                &&& 0 <= x.commit_index <= ds_.commit_log.len()
+                &&& prefix_eq(x.log, ds_.commit_log, x.commit_index)
+                &&& (x.commit_index > 0 ==> exists |t: int| #![trigger ds_.term_log.dom().contains(t)]
+                        ds_.term_log.dom().contains(t)
+                        && t <= x.current_term
+                        && x.commit_index <= ds_.term_commit[t])
+            }),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        let cl = ds.commit_log;
+        let pkt = kind_pkt(st.kind).unwrap();
+        let m = pkt.msg;
+        let strict = st.kind is FollowerAppendStrict;
+        assert(accept_post(ds, s, s_, c, m, st.sent, strict));
+        lemma_ae_packet_facts(ds, pkt);
+        let t = m->AppendEntries_term;
+        let tl = ds.term_log[t];
+        let prev = m->AppendEntries_prev_index;
+        let lc = m->AppendEntries_leader_commit;
+        let last_new = prev + ae_entry_count(m->AppendEntries_has_entry);
+        assert(ds_.commit_log == cl);
+        assert(0 <= s.commit_index <= cl.len());
+        let ci_ = s_.commit_index;
+        assert(ci_ <= lc);
+        assert(ci_ > s.commit_index >= 0);
+        assert(lc > 0);
+        assert(lc <= cl.len());
+        assert(prefix_eq(tl, cl, lc));
+        let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+            ds.term_log.dom().contains(t2) && t2 <= t && lc <= ds.term_commit[t2];
+        assert(ds_.term_log.dom().contains(t2) && ci_ <= ds_.term_commit[t2] && t2 <= s_.current_term);
+        if strict && !m->AppendEntries_has_entry {
+            // Heartbeat: the carried commit is one this follower acknowledged at t.
+            assert(prev == 0 && s_.log == s.log);
+            let mm = choose |mm: int| #![trigger success_response(ds, t, mm, pkt.dst)]
+                mm >= lc && success_response(ds, t, mm, pkt.dst);
+            assert(pkt.dst == sid);
+            let rp = choose |rp: LRaftPacket| #![trigger ds.network.contains(rp)] {
+                &&& ds.network.contains(rp)
+                &&& rp.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower }
+                &&& success && term == t && follower == sid && match_index == mm
+            };
+            assert(agrees_or_conflicted(ds, s.log, t, mm, s.current_term, false));
+            assert(s.current_term <= t);
+            assert forall |tx: int| #![trigger ds.term_log.dom().contains(tx)]
+                ds.term_log.dom().contains(tx) && t < tx && tx <= s.current_term
+                implies !conflict_below(ds, t, tx, lc) by {}
+            lemma_agree_at(ds, s.log, t, mm, s.current_term, false, lc);
+            assert(prefix_eq(s.log, tl, lc));
+            lemma_prefix_eq_trans(s.log, tl, cl, lc);
+            assert(s.log.len() >= lc);
+            assert(ci_ == lc);
+            assert(prefix_eq(s_.log, cl, ci_));
+        } else {
+            assert(ci_ <= last_new);
+            assert(prefix_eq(s_.log, tl, last_new));
+            lemma_prefix_eq_shrink(s_.log, tl, last_new, ci_);
+            lemma_prefix_eq_shrink(tl, cl, lc, ci_);
+            lemma_prefix_eq_trans(s_.log, tl, cl, ci_);
+        }
+    }
+}

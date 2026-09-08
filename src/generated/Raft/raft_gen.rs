@@ -122,6 +122,7 @@ requires
     c.valid(),
     (s.role is Follower || s.role is Candidate),
     s.current_term < u64::MAX,
+    s.commit_index as int <= s.log@.len(),
 ensures
     result.0.valid(),
     LTimeout(s@, result.0@, c@, result.1@.map(|i, p: CRaftMessage| p@)),
@@ -147,6 +148,12 @@ ensures
         0u64
     } else {
         index_log(&s.log, (s.log.len() - 1)).term
+    },
+    commit: s.commit_index.clone(),
+    commit_term: if (s.commit_index == 0) {
+        0u64
+    } else {
+        index_log(&s.log, ((s.commit_index - 1) as usize)).term
     },
 }])
     };
@@ -191,12 +198,8 @@ ensures
     term: (*candidate_term),
     granted: true,
     voter: c.my_id.clone(),
-    voter_last_log_index: (s.log.len() as u64),
-    voter_last_log_term: if ((s.log.len() as u64) == 0) {
-        0u64
-    } else {
-        index_log(&s.log, (s.log.len() - 1)).term
-    },
+    commit: 0u64,
+    commit_term: 0u64,
 }]);
     proof {
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty().push(result.1@[0]@));
@@ -344,6 +347,7 @@ ensures
     leader: c.my_id.clone(),
     prev_index: (*prev_log_index),
     prev_term: (*prev_log_term),
+    entry_term: s.current_term.clone(),
     value: (*entry_value),
     has_entry: has_entry.clone(),
     leader_commit: s.commit_index.clone(),
@@ -927,9 +931,9 @@ ensures
     LHandleMessage(s@, result.0@, c@, msg@, result.1@.map(|i, p: CRaftMessage| p@)),
 {
 match msg {
-        CRaftMessage::RequestVote { term: term, candidate: candidate, last_log_index: last_log_index, last_log_term: last_log_term, .. } => CHandleRequestVoteMsg(&s, &c, &term, &candidate, &last_log_index, &last_log_term),
+        CRaftMessage::RequestVote { term: term, candidate: candidate, last_log_index: last_log_index, last_log_term: last_log_term, commit: commit, commit_term: commit_term, .. } => CHandleRequestVoteMsg(&s, &c, &term, &candidate, &last_log_index, &last_log_term),
         CRaftMessage::VoteResponse { term: term, granted: granted, voter: voter, .. } => CHandleVoteResponseMsg(&s, &c, &term, (*granted), &voter),
-        CRaftMessage::AppendEntries { term: term, leader: leader, prev_index: prev_index, prev_term: prev_term, value: value, has_entry: has_entry, leader_commit: leader_commit, .. } => CHandleAppendEntriesMsg(&s, &c, &term, &leader, &prev_index, &prev_term, &value, (*has_entry), &leader_commit),
+        CRaftMessage::AppendEntries { term: term, leader: leader, prev_index: prev_index, prev_term: prev_term, entry_term: entry_term, value: value, has_entry: has_entry, leader_commit: leader_commit, .. } => CHandleAppendEntriesMsg(&s, &c, &term, &leader, &prev_index, &prev_term, &value, (*has_entry), &leader_commit),
         CRaftMessage::AppendResponse { term: term, success: success, match_index: match_index, follower: follower, .. } => CHandleAppendResponseMsg(&s, &c, &term, (*success), &match_index, &follower),
     }
 }

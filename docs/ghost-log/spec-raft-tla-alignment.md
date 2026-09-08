@@ -153,6 +153,12 @@ spec 现行的"无截断、只尾部追加"简化（§3）与 raft-rs 的 follow
 追加路径插桩前完成；H3/H4 先按"欠账申报"处理（对应分支标注 deferred，不闭合），
 待 H1/H2 的安全证明框架就位后一并做；H5 先投影，根治随 upstream 合并时一起。
 
+**第三轮落地（2026-09-08）**：H1–H6 全部做完，外加过程中挖出的 H7（新 leader 复制旧 term
+条目，消息需携带 entry_term）和 H8（旧 term 的 AppendResponse 必须丢弃，截断下否则不安全），
+以及旧 spec 本就存在的两处不安全点（心跳 commit 无上界；无条目 AppendEntries 在 prev>0 处按
+`min(commit, len)` 提交）。消息类型改为与 raft-rs 双射，LNextAtomic 16→20 分支，安全证明按
+历史变量架构重建（原 13 处 `assume` 全部消除）。细节与不变量清单见 `spec-hardening-r3.md`。
+
 **A3 已落地的 α 层**（2026-09-07，`src/ports/raftrs/alpha.rs`、raft_log.rs、storage.rs、
 log_unstable.rs）：
 - Storage trait 增加内容模型 `spec_entry_term/spec_entry_data(idx)`，`entries`/`term`

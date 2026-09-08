@@ -46,6 +46,14 @@ verus! {
             } else {
                 s.log[s.log.len() - 1].term
             },
+            // raft-rs's campaign attaches the candidate's commit position
+            // (round-3 hardening, H3: consumed by LCommitByVote).
+            commit: s.commit_index,
+            commit_term: if s.commit_index == 0 {
+                0int
+            } else {
+                s.log[s.commit_index - 1].term
+            },
         }]
     }
 
@@ -72,8 +80,8 @@ verus! {
             term: candidate_term,
             granted: true,
             voter: c.my_id,
-            voter_last_log_index: s.log.len() as int,
-            voter_last_log_term: if s.log.len() == 0 { 0int } else { s.log[s.log.len() - 1].term },
+            commit: 0int,
+            commit_term: 0int,
         }]
     }
 
@@ -95,12 +103,13 @@ verus! {
             ||| !log_up_to_date(s, candidate_last_log_term, candidate_last_log_index)
         })
         &&& s_ == s
+        // raft-rs attaches the voter's commit position to a refusal (H3).
         &&& sent_packets == seq![LRaftMessage::VoteResponse {
             term: s.current_term,
             granted: false,
             voter: c.my_id,
-            voter_last_log_index: s.log.len() as int,
-            voter_last_log_term: if s.log.len() == 0 { 0int } else { s.log[s.log.len() - 1].term },
+            commit: s.commit_index,
+            commit_term: commit_term_of(s),
         }]
     }
 
@@ -215,34 +224,93 @@ verus! {
             leader: c.my_id,
             prev_index: prev_log_index,
             prev_term: prev_log_term,
+            entry_term: s.current_term,
             value: entry_value,
             has_entry: has_entry,
             leader_commit: s.commit_index,
         }]
     }
 
+    /// Consistency of one AppendEntries payload with the leader's log: the
+    /// carried entry is `s.log[prev_log_index]` with its OWN term (H7: a new
+    /// leader replicates entries created in earlier terms), and the prev
+    /// summary matches. Shared by the general send actions.
+    pub open spec fn ae_payload_ok(
+        s: LState, entry_term: int, entry_value: int,
+        prev_log_index: int, prev_log_term: int, has_entry: bool,
+    ) -> bool {
+        &&& prev_log_index >= 0
+        &&& s.log.len() >= prev_log_index + ae_entry_count(has_entry)
+        &&& (prev_log_index > 0 ==> s.log[prev_log_index - 1].term == prev_log_term)
+        &&& (has_entry ==> s.log[prev_log_index].term == entry_term)
+        &&& (has_entry ==> s.log[prev_log_index].value == entry_value)
+    }
+
+    /// A heartbeat (no entry, prev 0) may only carry a commit position the
+    /// follower is known to have replicated: raft-rs sends
+    /// `min(pr.matched, committed)`. Without this bound a follower whose log
+    /// diverges from the leader's beyond what it has acknowledged could
+    /// commit its own uncommitted tail (an unsoundness of the previous spec,
+    /// closed only by the composite layer's control flow).
+    pub open spec fn heartbeat_commit_ok(s: LState, follower: int, leader_commit: int) -> bool {
+        ||| leader_commit == 0
+        ||| (0 <= follower <= u64::MAX as int
+            && s.match_index.contains_key(follower as u64)
+            && leader_commit <= s.match_index[follower as u64] as int)
+    }
+
+    /// Leader sends AppendEntries, general form (round-3 hardening, H7):
+    /// the entry may come from an earlier term (raft-rs `send_append` from
+    /// next_idx), and the carried commit may be any position up to the
+    /// leader's own (raft-rs heartbeats carry `min(matched, committed)`).
+    /// No bookkeeping change (raft-rs probe state / heartbeats).
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
+    pub open spec fn LSendAppendEntriesAny(
+        s: LState, s_: LState, c: LConstants,
+        follower: int, entry_term: int, entry_value: int,
+        prev_log_index: int, prev_log_term: int, has_entry: bool,
+        leader_commit: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s.role is Leader
+        &&& c.servers.contains(follower)
+        &&& ae_payload_ok(s, entry_term, entry_value, prev_log_index, prev_log_term, has_entry)
+        &&& 0 <= leader_commit <= s.commit_index
+        &&& (!has_entry && prev_log_index == 0 ==> heartbeat_commit_ok(s, follower, leader_commit))
+        &&& s_ == s
+        &&& sent_packets == seq![LRaftMessage::AppendEntries {
+            term: s.current_term,
+            leader: c.my_id,
+            prev_index: prev_log_index,
+            prev_term: prev_log_term,
+            entry_term: entry_term,
+            value: entry_value,
+            has_entry: has_entry,
+            leader_commit: leader_commit,
+        }]
+    }
+
     /// Leader sends AppendEntries with OPTIMISTIC next_index advance (A0.5
-    /// hardening): raft-rs in replicate state moves next_idx forward at send
-    /// time rather than waiting for the response. Same guards and message as
-    /// LSendAppendEntries (entry required), plus the bookkeeping advance to
-    /// prev_log_index + 2 (one entry sent). A separate atomic action so the
-    /// strict variant -- which the generated code ensures -- stays untouched.
+    /// hardening; generalized in round 3 like LSendAppendEntriesAny):
+    /// raft-rs in replicate state moves next_idx forward at send time rather
+    /// than waiting for the response. Entry required; the bookkeeping advance
+    /// is to prev_log_index + 2 (one entry sent). A separate atomic action so
+    /// the strict variant -- which the generated code ensures -- stays untouched.
     // Refinement-target only (not transpiled): this action exists for the
     // ghost-log refinement and the atomic safety proof; no host code is
     // generated from it, so it carries no @automan directive.
     pub open spec fn LSendAppendEntriesAdvance(
         s: LState, s_: LState, c: LConstants,
-        follower: int, entry_value: int, prev_log_index: int, prev_log_term: int,
+        follower: int, entry_term: int, entry_value: int,
+        prev_log_index: int, prev_log_term: int, leader_commit: int,
         follower_u64: u64, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         &&& s.role is Leader
         &&& c.servers.contains(follower)
         &&& follower_u64 as int == follower
-        &&& prev_log_index >= 0
-        &&& s.log.len() >= prev_log_index + 1
-        &&& (prev_log_index > 0 ==> s.log[prev_log_index - 1].term == prev_log_term)
-        &&& s.log[prev_log_index].value == entry_value
-        &&& s.log[prev_log_index].term == s.current_term
+        &&& ae_payload_ok(s, entry_term, entry_value, prev_log_index, prev_log_term, true)
+        &&& 0 <= leader_commit <= s.commit_index
         &&& prev_log_index + 2 <= u64::MAX as int
         &&& s_ == (LState {
             next_index: s.next_index.insert(follower_u64, (prev_log_index + 2) as u64),
@@ -253,9 +321,10 @@ verus! {
             leader: c.my_id,
             prev_index: prev_log_index,
             prev_term: prev_log_term,
+            entry_term: entry_term,
             value: entry_value,
             has_entry: true,
-            leader_commit: s.commit_index,
+            leader_commit: leader_commit,
         }]
     }
 
@@ -462,6 +531,149 @@ verus! {
         &&& s_.votes_granted == Set::<int>::empty()
         &&& s_.match_index == s.match_index
         &&& s_.next_index == s.next_index
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
+    /// Spec helper: the term of the entry at the commit position (0 when
+    /// nothing is committed) -- raft-rs `RaftLog::commit_info().1`.
+    pub open spec fn commit_term_of(s: LState) -> int {
+        if s.commit_index == 0 { 0int } else { s.log[s.commit_index - 1].term }
+    }
+
+    /// The new commit index after accepting an AppendEntries whose payload
+    /// ends at `last_new_index` (raft-rs `maybe_append`:
+    /// `commit_to(min(m.commit, last_new_index))`, where `commit_to` never
+    /// moves backwards).
+    pub open spec fn ae_new_commit(s: LState, ae_leader_commit: int, last_new_index: int) -> int {
+        let target = if ae_leader_commit <= last_new_index { ae_leader_commit } else { last_new_index };
+        if target > s.commit_index { target } else { s.commit_index }
+    }
+
+    /// The follower's log after accepting one AppendEntries payload at
+    /// `ae_prev_index` (raft-rs `maybe_append` / `find_conflict` /
+    /// `truncate_and_append`): no entry -> unchanged; entry at the end ->
+    /// appended; an existing entry with the same term -> unchanged (H1,
+    /// duplicate delivery); a conflicting entry -> the tail from that index
+    /// is discarded and the entry appended (H2).
+    pub open spec fn ae_new_log(
+        s: LState, ae_prev_index: int, ae_entry_term: int, ae_value: int, ae_has_entry: bool,
+    ) -> Seq<LLogEntry> {
+        let e = LLogEntry { term: ae_entry_term, value: ae_value };
+        if !ae_has_entry {
+            s.log
+        } else if ae_prev_index == s.log.len() {
+            s.log.push(e)
+        } else if s.log[ae_prev_index].term == ae_entry_term {
+            s.log
+        } else {
+            s.log.take(ae_prev_index).push(e)
+        }
+    }
+
+    /// The truncation guard (round-3 hardening, H2): a conflicting entry may
+    /// only be overwritten at or beyond the follower's commit index. raft-rs
+    /// treats a conflict at or below `committed` as fatal, so this is the
+    /// precise dual of that check.
+    pub open spec fn truncate_ok(
+        s: LState, ae_prev_index: int, ae_entry_term: int, ae_has_entry: bool,
+    ) -> bool {
+        (ae_has_entry && ae_prev_index < s.log.len()
+            && s.log[ae_prev_index].term != ae_entry_term)
+        ==> ae_prev_index >= s.commit_index
+    }
+
+    /// Follower accepts AppendEntries, general form (round-3 hardening,
+    /// H1/H2/H7): the entry carries its own term; an existing identical entry
+    /// is kept, a conflicting tail is truncated. Same step-down semantics as
+    /// LFollowerAppendEntries. The prev-log guard is part of the action; the
+    /// stale-term reject and the shortcut for an already-committed prefix are
+    /// LRejectAppendEntries / LFollowerStaleAppend.
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
+    pub open spec fn LFollowerAppendEntriesAny(
+        s: LState, s_: LState, c: LConstants,
+        ae_term: int, ae_leader: int, ae_prev_index: int, ae_prev_term: int,
+        ae_entry_term: int, ae_value: int, ae_has_entry: bool, ae_leader_commit: int,
+        sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        let s_mid = step_down_if_needed(s, ae_term);
+        let last_new_index = ae_prev_index + ae_entry_count(ae_has_entry);
+        &&& ae_term >= s.current_term
+        &&& ae_prev_index >= 0
+        &&& prev_log_ok(s, ae_prev_index, ae_prev_term)
+        &&& truncate_ok(s, ae_prev_index, ae_entry_term, ae_has_entry)
+        &&& s_ == (LState {
+            current_term: ae_term,
+            role: LServerRole::Follower,
+            has_voted: s_mid.has_voted,
+            voted_for: s_mid.voted_for,
+            votes_granted: s_mid.votes_granted,
+            log: ae_new_log(s, ae_prev_index, ae_entry_term, ae_value, ae_has_entry),
+            commit_index: ae_new_commit(s, ae_leader_commit, last_new_index),
+            ..s
+        })
+        &&& sent_packets == seq![LRaftMessage::AppendResponse {
+            term: ae_term,
+            success: true,
+            match_index: last_new_index,
+            follower: c.my_id,
+        }]
+    }
+
+    /// Follower answers an AppendEntries whose prev position lies below its
+    /// commit index without consulting the log (round-3 hardening, H4;
+    /// raft-rs `handle_append_entries`: `m.index < committed`): state
+    /// unchanged apart from the step-down, success with match = commit_index.
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
+    pub open spec fn LFollowerStaleAppend(
+        s: LState, s_: LState, c: LConstants,
+        ae_term: int, ae_prev_index: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        let s_mid = step_down_if_needed(s, ae_term);
+        &&& ae_term >= s.current_term
+        &&& 0 <= ae_prev_index < s.commit_index
+        &&& s_ == (LState {
+            current_term: ae_term,
+            role: LServerRole::Follower,
+            has_voted: s_mid.has_voted,
+            voted_for: s_mid.voted_for,
+            votes_granted: s_mid.votes_granted,
+            ..s
+        })
+        &&& sent_packets == seq![LRaftMessage::AppendResponse {
+            term: ae_term,
+            success: true,
+            match_index: s.commit_index,
+            follower: c.my_id,
+        }]
+    }
+
+    /// Advance the commit index from the commit position carried by a vote
+    /// message (round-3 hardening, H3; raft-rs `maybe_commit_by_vote`): if
+    /// the local entry at that position has the advertised term, everything
+    /// up to it is known committed. Triggered by a RequestVote or a
+    /// VoteResponse; the vote handling itself is a separate action.
+    /// `vote_term` is the message's term: raft-rs runs this after the
+    /// term prelude, so the receiver's term is already at least the message's
+    /// (the safety proof's commit witness relies on that order).
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
+    pub open spec fn LCommitByVote(
+        s: LState, s_: LState, c: LConstants,
+        vote_term: int, vote_commit: int, vote_commit_term: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& vote_term <= s.current_term
+        // raft-rs returns early for a leader; a leader's commit index is only
+        // ever advanced by its own quorum count (the history records rely on it).
+        &&& !(s.role is Leader)
+        &&& vote_commit > s.commit_index
+        &&& vote_commit <= s.log.len()
+        &&& s.log[vote_commit - 1].term == vote_commit_term
+        &&& s_ == (LState { commit_index: vote_commit, ..s })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
@@ -751,12 +963,15 @@ verus! {
         sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         match msg {
-            LRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } =>
+            LRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term, commit, commit_term } =>
                 LHandleRequestVoteMsg(s, s_, c, term, candidate, last_log_index,
                                       last_log_term, sent_packets),
             LRaftMessage::VoteResponse { term, granted, voter, .. } =>
                 LHandleVoteResponseMsg(s, s_, c, term, granted, voter, sent_packets),
-            LRaftMessage::AppendEntries { term, leader, prev_index, prev_term,
+            // The composite (transpiled) layer is the single-term fragment: it
+            // reads the entry's term as the leader's. Messages with
+            // entry_term != term are outside its domain (see the oracle).
+            LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term,
                                           value, has_entry, leader_commit } =>
                 LHandleAppendEntriesMsg(s, s_, c, term, leader, prev_index, prev_term,
                                         value, has_entry, leader_commit, sent_packets),

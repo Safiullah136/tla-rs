@@ -25,8 +25,10 @@ use vstd::prelude::*;
 verus! {
 
 /// The atomic LNext: the 11 original branches (before the Phase 27.4
-/// composite rewrite), plus branch 12 (stage-2 Phase 0) and branches 13-16
-/// (stage-2 A0.5). Each branch is an individual atomic spec action.
+/// composite rewrite), plus branch 12 (stage-2 Phase 0), branches 13-16
+/// (stage-2 A0.5) and branches 17-20 (round-3 hardening: truncation, old-term
+/// replication, stale-append shortcut, commit-by-vote). Each branch is an
+/// individual atomic spec action.
 pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
     ||| exists |sent_packets: Seq<LRaftMessage>|
             LTimeout(s, s_, c, sent_packets)
@@ -50,24 +52,39 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
             LBecomeLeader(s, s_, c, sent_packets)
     ||| exists |value: int, sent_packets: Seq<LRaftMessage>|
             LClientRequest(s, s_, c, value, sent_packets)
+    // Round 3: an entry-less strict send at prev 0 is a heartbeat and must
+    // carry a commit the follower has acknowledged (heartbeat_commit_ok);
+    // at prev > 0 the follower can only accept it through the general
+    // action, whose commit formula respects the verified prefix.
     ||| exists |f: int, ev: int, pli: int, plt: int, he: bool, sent_packets: Seq<LRaftMessage>|
             LSendAppendEntries(s, s_, c, f, ev, pli, plt, he, sent_packets)
+            && (he || pli > 0 || heartbeat_commit_ok(s, f, s.commit_index))
     // Hardened (stage-2 Phase 0): entries are accepted only under prev-log
     // consistency (raft.tla 5.3) and at the correct append position.
+    // Round 3: the strict accept's entry-less commit formula (min(commit,
+    // log.len())) is only sound for a heartbeat (prev 0, commit bounded by
+    // the follower's acknowledged match); an entry-less AppendEntries at
+    // prev > 0 is accepted through LFollowerAppendEntriesAny instead.
     ||| exists |at: int, al: int, api: int, apt: int, av: int, ahe: bool, alc: int,
                sent_packets: Seq<LRaftMessage>|
             LFollowerAppendEntries(s, s_, c, at, al, api, apt, av, ahe, alc, sent_packets)
             && prev_log_ok(s, api, apt)
             && append_pos_ok(s, api, ahe)
+            && (!ahe ==> api == 0)
     // Hardened (atomic-safety): the bookkeeping parameters (u64) are bound
     // to the response's fields. The composite handler binds them by
     // construction (a cast after bounds checks); the atomic predicates take
     // them as free parameters, which would let a leader record an arbitrary
     // match_index -- fatal for MatchIndexImpliesLogAgreement.
+    // Round 3 (H8): a success response is only counted at the leader's
+    // current term (raft.tla drops m.mterm < currentTerm; raft-rs `step`
+    // ignores lower-term messages). Harmless without truncation -- which is
+    // why A0.5 left it off to keep the oracle total -- but with truncation
+    // a follower may no longer hold what a stale response claimed.
     ||| exists |rt: int, rs: bool, rmi: int, rf: int, f: u64, nmi: u64,
                sent_packets: Seq<LRaftMessage>|
             LHandleAppendResponse(s, s_, c, rt, rs, rmi, rf, f, nmi, sent_packets)
-            && f as int == rf && nmi as int == rmi
+            && f as int == rf && nmi as int == rmi && rt == s.current_term
     ||| exists |rt: int, rs: bool, rmi: int, rf: int, f: u64,
                sent_packets: Seq<LRaftMessage>|
             LHandleAppendReject(s, s_, c, rt, rs, rmi, rf, f, sent_packets)
@@ -86,12 +103,52 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
             LRejectVote(s, s_, c, ct, cllt, clli, cid, sent_packets)
     ||| exists |sent_packets: Seq<LRaftMessage>|
             LLoseElection(s, s_, c, sent_packets)
-    ||| exists |f: int, ev: int, pli: int, plt: int, fu: u64, sent_packets: Seq<LRaftMessage>|
-            LSendAppendEntriesAdvance(s, s_, c, f, ev, pli, plt, fu, sent_packets)
+    ||| exists |f: int, et: int, ev: int, pli: int, plt: int, lc: int, fu: u64,
+               sent_packets: Seq<LRaftMessage>|
+            LSendAppendEntriesAdvance(s, s_, c, f, et, ev, pli, plt, lc, fu, sent_packets)
     ||| exists |rt: int, rs: bool, rmi: int, rf: int, f: u64, nni: u64,
                sent_packets: Seq<LRaftMessage>|
             LHandleAppendRejectTo(s, s_, c, rt, rs, rmi, rf, f, nni, sent_packets)
             && f as int == rf
+    // Branches 17-20 (round-3 hardening, docs/ghost-log/spec-hardening-r3.md):
+    // the real raft.tla log model -- entries carry their own term, a
+    // conflicting tail is truncated, duplicates are kept -- plus raft-rs's
+    // stale-append shortcut and commit-by-vote.
+    ||| exists |f: int, et: int, ev: int, pli: int, plt: int, he: bool, lc: int,
+               sent_packets: Seq<LRaftMessage>|
+            LSendAppendEntriesAny(s, s_, c, f, et, ev, pli, plt, he, lc, sent_packets)
+    ||| exists |at: int, al: int, api: int, apt: int, aet: int, av: int, ahe: bool, alc: int,
+               sent_packets: Seq<LRaftMessage>|
+            LFollowerAppendEntriesAny(s, s_, c, at, al, api, apt, aet, av, ahe, alc, sent_packets)
+    ||| exists |at: int, api: int, sent_packets: Seq<LRaftMessage>|
+            LFollowerStaleAppend(s, s_, c, at, api, sent_packets)
+    ||| exists |vt: int, vc: int, vct: int, sent_packets: Seq<LRaftMessage>|
+            LCommitByVote(s, s_, c, vt, vc, vct, sent_packets)
+}
+
+/// The composite (transpiled) spec's domain relative to the atomic one: the
+/// composite counts a success AppendResponse at any term, the atomic only at
+/// the current term (H8). Outside this domain the composite step is a
+/// behavior the atomic spec deliberately excludes.
+pub open spec fn oracle_domain(s: LState, msg: LRaftMessage) -> bool {
+    match msg {
+        LRaftMessage::AppendResponse { term, success, .. } =>
+            success ==> term >= s.current_term,
+        // The composite accepts an entry-less AppendEntries at any prev with
+        // the heartbeat commit formula; the atomic spec only at prev 0.
+        LRaftMessage::AppendEntries { has_entry, prev_index, .. } =>
+            !has_entry ==> prev_index == 0,
+        _ => true,
+    }
+}
+
+/// The composite strict send lies in the atomic domain when it is an entry
+/// send, an entry-less probe at prev > 0, or a heartbeat bounded by the
+/// follower's acknowledged match.
+pub open spec fn oracle_send_domain(s: LState, s_: LState, c: LConstants) -> bool {
+    forall |f: int, ev: int, pli: int, plt: int, he: bool, sp: Seq<LRaftMessage>|
+        #[trigger] LSendAppendEntries(s, s_, c, f, ev, pli, plt, he, sp)
+        ==> (he || pli > 0 || heartbeat_commit_ok(s, f, s.commit_index))
 }
 
 /// Refinement relation: every composite step maps to stutter, one atomic step,
@@ -178,6 +235,7 @@ requires
     LHandleAppendEntriesMsg(s, s_, c, ae_term, ae_leader, ae_prev_index,
                             ae_prev_term, ae_value, ae_has_entry,
                             ae_leader_commit, sent_packets),
+    !ae_has_entry ==> ae_prev_index == 0,
 ensures
     refines_atomic(s, s_, c),
 {
@@ -287,6 +345,7 @@ proof fn lemma_handle_append_response_refines(
 requires
     LHandleAppendResponseMsg(s, s_, c, term, success, match_index,
                               follower_id, sent_packets),
+    success ==> term >= s.current_term,
 ensures
     refines_atomic(s, s_, c),
 {
@@ -361,6 +420,9 @@ ensures
 proof fn lemma_lnext_refines_atomic(s: LState, s_: LState, c: LConstants)
 requires
     LNext(s, s_, c),
+    forall |msg: LRaftMessage, sent_packets: Seq<LRaftMessage>|
+        #[trigger] LHandleMessage(s, s_, c, msg, sent_packets) ==> oracle_domain(s, msg),
+    oracle_send_domain(s, s_, c),
 ensures
     refines_atomic(s, s_, c),
 {
@@ -394,7 +456,7 @@ ensures
         let msg = pair.0;
         let sent_packets = pair.1;
         match msg {
-            LRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } => {
+            LRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term, .. } => {
                 lemma_handle_request_vote_refines(
                     s, s_, c, term, candidate, last_log_index, last_log_term, sent_packets);
             }
@@ -403,7 +465,7 @@ ensures
                     s, s_, c, term, granted, voter, sent_packets);
             }
             LRaftMessage::AppendEntries { term, leader, prev_index, prev_term,
-                                          value, has_entry, leader_commit } => {
+                                          value, has_entry, leader_commit, .. } => {
                 lemma_handle_append_entries_refines(
                     s, s_, c, term, leader, prev_index, prev_term,
                     value, has_entry, leader_commit, sent_packets);
