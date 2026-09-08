@@ -1883,7 +1883,10 @@ mod tests {
 
         // Timer-driven actions
         assert_eq!(find("LTimeout").kind, ActionKind::TimerDriven);
-        assert_eq!(find("LSendAppendEntriesStrict").kind, ActionKind::TimerDriven);
+        assert_eq!(
+            find("LSendAppendEntriesStrict").kind,
+            ActionKind::TimerDriven
+        );
         assert_eq!(find("LClientRequest").kind, ActionKind::TimerDriven);
         assert_eq!(find("LTryAdvanceCommitIndex").kind, ActionKind::TimerDriven);
 

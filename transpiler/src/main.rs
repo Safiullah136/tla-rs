@@ -7473,6 +7473,7 @@ Next(s, s_, c) == s_ = s
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -7536,6 +7537,7 @@ Next(s, s_, c) ==
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -7630,6 +7632,7 @@ Next(s, s_, c) ==
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -8104,6 +8107,7 @@ invariants = ["LInv"]
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -8192,6 +8196,7 @@ fairness = { weak = ["branch_0"] }
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -8280,6 +8285,7 @@ fairness = { weak = ["branch_typo"], strong = ["branch_missing"] }
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -8371,6 +8377,7 @@ max_states = 1
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -8600,6 +8607,7 @@ max = 1
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -8681,6 +8689,7 @@ max = 1
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -11765,6 +11774,7 @@ max = 1
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -11845,6 +11855,7 @@ max = 1
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -11937,6 +11948,7 @@ verus! {
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -11998,6 +12010,7 @@ verus! {
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -12084,6 +12097,7 @@ invariants = ["LMissing"]
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -12172,6 +12186,7 @@ invariants = ["LMissing"]
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -12245,6 +12260,7 @@ verus! {
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -12315,6 +12331,7 @@ verus! {
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,
@@ -12379,6 +12396,7 @@ manual_code = "manual_helpers.rs"
         let cli = Cli {
             command: None,
             input: None,
+            extra_input: Vec::new(),
             annotations: None,
             output: None,
             config: None,

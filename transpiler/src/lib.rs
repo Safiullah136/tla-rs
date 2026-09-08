@@ -197,10 +197,12 @@ impl Transpiler {
         spec_paths: &[&Path],
         annotation_path: Option<&Path>,
     ) -> TranspileResult<(String, Vec<SkippedFunction>)> {
-        let first = spec_paths.first().ok_or_else(|| TranspileError::Annotation {
-            message: "no spec files given".to_string(),
-            span: None,
-        })?;
+        let first = spec_paths
+            .first()
+            .ok_or_else(|| TranspileError::Annotation {
+                message: "no spec files given".to_string(),
+                span: None,
+            })?;
         let mut spec_source = String::new();
         for path in spec_paths {
             spec_source.push_str(&std::fs::read_to_string(path)?);
