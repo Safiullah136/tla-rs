@@ -166,7 +166,12 @@ log 能否逐段闭合到 spec"——效果无动作可记或效果值不等即�
       逐字段赋值，生成码仅字段顺序变化），`LHandleAppendResponse` 因 map 的 `=~=` 保留
       逐字段。**未做**：消息参数（`resp_*`）不是死参数——它们是 LNextAtomic 守卫和
       label_compatible 的绑定面，保留；int/u64 口径（第 4 项）另立。
-- [ ] coupled/c_bound/卫生条款誊写（Progress/ProgressTracker ↔ match/next_index）；
+- [ ] **信任基最小化入口**（2026-09-08 裁决，与 B4/B6/B10 同批）：port 增加验证过的
+      `step_checked`（`valid_incoming` ensures `step_pre`）、`RawNode::new` 检查配置门与空
+      存储、`advance*` 自核 `persist_contract`；宿主只剩"调对函数"。详见
+      `raftrs-closability-preaudit.md` §7；
+- [ ] B1：`LRejectVote` guard 放宽为 `true`，复验安全证明；
+- [ ] coupled/c_bound/卫生条款誊写（Progress/ProgressTracker ↔ match/next_index；视图 V1–V3）；
 - [ ] 写入三件套铺满标记路径（标本模板照抄）；发射耦合挂 `r.msgs` 入队处；
 - [ ] 组合点合同（步进/Ready 循环）：预期连续段纪律为主（两刀减压后）；deferred
       角落用双分支 inv + 欠账申报（settle 模板）；

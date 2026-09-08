@@ -252,3 +252,25 @@ Follower 时无标记写入，stutter。
    → `handle_heartbeat` → `handle_append_response`（`LHandleAppendResponse`/`LHandleAppendReject`/`LAdvanceCommitIndex`）
    → `on_persist_entries`。
 4. 宿主组：`RawNode::ready`/`advance` 的 `fully_closed` 出口合同；`msgs` 的发射耦合消费端。
+
+## 7. 信任基最小化（2026-09-08 裁决：能挪进验证区的都挪）
+
+§5 的边界条件如果只写在 `step_pre` 里，就是宿主（tikv 的普通 Rust）替我们保证的信任
+假设，不是机器检查。裁决：port 自己提供验证过的入口，把检查变成证明，宿主只负责
+"调对函数"这一行控制流。
+
+| 项 | 现在 | 挪进验证区的做法 | 挪完后剩下的信任 |
+|---|---|---|---|
+| 消息合法性（`step_pre`：B4/B6/B10 + 已有条款） | `step` 的 `requires`，宿主保证 | port 新增 `Raft::step_checked(m)` / `RawNode::step_checked(m)`：先调验证过的 `valid_incoming(&self, &m)`（`ensures r ==> step_pre(m)`），不合法返回 `Err`，合法才调原 `step`。原 `step` 原样保留，包装函数记入 audit 账本（T 类） | 宿主调的是 `step_checked` 而不是 `step` |
+| 配置门（`max_size_per_msg = 0`、`pre_vote = false`、…） | 文档条款 | `RawNode::new` 检查 config，不合门拒绝构造，`ensures` 携带门条款；`step_pre` 排除门外消息类型 | 无 |
+| 空存储启动 | 文档条款 | `RawNode::new` 核对 store 为空，`ensures` 初始状态满足 `LInit`；非空 store 明确返回"不在证书内"的错误码或单独入口 | 无（重启不建模是范围声明） |
+| Ready/advance 的持久化契约 | `advance*` 的 `requires persist_contract` | `advance*` 自行核对 `records` 与 store 的 `last_index`/term，不符返回错误 | 无 |
+| Storage 实现（tikv `PeerStorage`） | trait 契约 `requires/ensures` | 挪不进去：RocksDB 上的普通 Rust | **受信组件**，与 IronFleet 信任磁盘同级 |
+| 三处 `fatal!`（`commit_to` 越界、`hint_term` 为 None、冲突低于 commit） | `shims::abort`，受信 | 可选：A3 之后证不可达 | **崩溃即安全**的论证（进程终止不产生任何一步） |
+| `Raft::new` 的受信假设（hard_state.term < MAX、`confchange::restore` 保 wf） | `external_body` 契约 | 空存储启动下前者平凡；后者随成员变更门外 | 与"空存储启动"合并 |
+
+最终证书的信任基：Storage 实现、宿主调用验证过的入口、abort 即安全。其余全部是
+Verus 检查过的。
+
+施工上这些和 B4/B6/B10 是同一批：`valid_incoming` 写一次，`step_pre` 的每条都对应它的
+一个分支。
