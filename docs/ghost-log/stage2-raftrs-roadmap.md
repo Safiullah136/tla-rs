@@ -237,6 +237,20 @@ log 能否逐段闭合到 spec"——效果无动作可记或效果值不等即�
 这个方向上的粒度错配（swap 处理的是"代码比 spec 细"）。预期成本：耦合层 + 两条引理的
 归纳化，raft-rs 代码零改动；`step_pre` 的 B6/B15 相应放宽为"连续一段"。
 
+**0b-1（最便宜的一件，可先做）：给 A2 已记账的两处"潜在 panic"写复现测试。**
+裁决 2026-09-09（分类见 `raftrs-port-audit.md` §4.4）。A2 清 exec 义务时撞出的一批站点里，
+按可达性分类只有两处值得追，且都只差一个复现：
+
+1. **`MsgReadIndex` 不带条目 → `m.entries[0]`**（`raft.rs:3570`）。代码自身注释写明这条消息
+   "is also forwarded to leader"，即来自网络；上游 `step()` 是 public 且**不做任何入参校验**
+   （本端口的 `valid_incoming` 是我们自加的，原版没有）。畸形/截断消息可崩掉 leader。
+2. **`maybe_commit` 的 `get_mut(self_id).unwrap()`**，与 Specula 发现 #3 成链：leader 把自己移出
+   配置后不会 step down（Specula 已复现），而此时 progress 已不含自己，下一条 AppendResponse 即
+   命中 unwrap。若成立，#3 的后果是崩溃而非他们报告的活性问题。
+
+复现对 panic 很便宜（`#[test]` + `catch_unwind`；Specula 那四个发现也全是这样复现的，没有一个
+来自 TLC）。**测试写在原版 raft-rs 上，不动本端口。**
+
 **0b（与 0 并列，首投证据线跑通后）：扩大 gate 到 tikv 自己写的部分（prove-or-find）。**
 裁决 2026-09-08，2026-09-09 升级为既定范围：raft-rs 这条线做完 Phase 3 后，**一定**要把 tikv
 自有逻辑纳入验证范围，不再是"可选探索"。理由（2026-09-09，对照 Specula arXiv 2607.25333）：

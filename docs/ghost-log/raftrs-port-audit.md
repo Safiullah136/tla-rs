@@ -264,6 +264,38 @@ R2a 新增（raft.rs）：
   即"advance 必须跟在 ready 之后"的使用契约）；`RawNode::new` 要求 `config.applied < MAX`
   （`commit_since_index` 的 `+1`）；`max_number += 1` 饱和。
 
+### 4.4 这些"潜在 panic / 溢出"算不算 bug：可达性分类（2026-09-09）
+
+A2 记账时把它们统一处理成前置条件或饱和运算，但**加一条前置条件不等于判定它是 bug**——那只是把
+一条原本隐含的义务显式化。判定要问三个问题：入口是不是 public？违反它的输入能不能由网络或一次
+合法 API 调用产生？项目自己有没有把这条义务写进文档？据此逐条分类（代码位置为本端口，逻辑与
+上游逐字一致）：
+
+| 站点 | 已核实的证据 | 判定 |
+|---|---|---|
+| `MsgReadIndex` 不带条目 → `m.entries[0]`（`raft.rs:3570`） | 代码自身注释写明 "MsgReadIndex is also forwarded to leader"，消息**来自网络**；上游 `step()` 是 public 且不做任何入参校验 | **最像真 bug**：畸形/截断消息可崩掉 leader。非拜占庭模型下，崩溃于网络输入通常仍算健壮性缺陷 |
+| `maybe_commit` 的 `get_mut(self_id).unwrap()` | 站点确认存在；本端口靠 gate 不变量 `progress.dom() == voters ∧ voters ∋ self.id` 消掉 | **候选真 bug，与 Specula 发现 #3 成链**：leader 把自己移出配置后 Specula 证明它**不会 step down**，而此时 progress 已不含自己，下一条 AppendResponse 即命中该 unwrap。若成立，则 #3 的后果比其报告的"活性/心跳压制选举"更严重，是崩溃 |
+| `become_leader` 的 `get_mut(id).unwrap().become_replicate()` | 站点确认存在 | 与上一条同源 |
+| 非 voter 收 `MsgHup` | 确认 `hup()` **不检查** `promotable`，直接进 `campaign_kind`；本端口的 `requires promotable` 是我们自加的 | **待定**：链路形状对，但未验证出端到端复现（learner 在 `progress` 内，未必命中 unwrap） |
+| `send_append(to)`，`to` 不在 progress | public 方法，义务未文档化 | API 契约缺陷，非安全问题 |
+| `advance` 不跟在 `ready` 之后 → `back().unwrap()` | raft-rs 文档明确要求该调用顺序 | **不算 bug**：文档化的使用契约；Rust 库 misuse 触发 panic 属常规 |
+| `n + 1`、`start + count`、`entries_size` / `uncommitted_size` 累加、tick 计数器 | 需 2^64 次选举或条目 | **不算**：理论可达、实际不可达 |
+| `2 * election_tick` 溢出 | 用户配置，`Config::validate` 不查 | 边缘（需 `election_tick > usize::MAX/2`），配置校验缺失，价值低 |
+
+两条必须写明的自我限定：
+
+1. **表中数条是"在 gate 内被假设掉"，不是"被证明不可达"。** `maybe_commit` 最典型——我们的证明
+   依赖 `voters ∋ self.id`，而成员变更被 gate 挡在门外，所以门内确实安全，门外是开放问题。这正是
+   roadmap §5 的 0b（扩 gate 到 tikv 自有逻辑）与 0b-0（把 abort 变成证明义务）的意义：这些站点
+   当前状态是**义务被假设**，不是**义务被证明**。
+2. **上游 `step()` 没有任何入参校验，`valid_incoming` 是本端口自加的**（A3 信任基最小化，§4.0）。
+   即第一条（ReadIndex）在**原版**里是敞开的，在本端口里被挡住了；对外表述时必须区分，不能让读者
+   以为原版也有这层保护。
+
+**待办（记入 roadmap §5 0b-1）**：把前两条写成复现测试。对 panic 而言复现很便宜（一个 `#[test]`
+加 `catch_unwind`，Specula 的四个发现也都是这样复现的，没有一个来自 TLC）。测试写在**原版
+raft-rs** 上，不动本端口。
+
 ## 5. diff-2 规则（Phase 2 起生效）
 
 - 插桩只加行：`git diff <A2 基线> -- src/ports/raftrs` 的每一个 `+` 行必须是
