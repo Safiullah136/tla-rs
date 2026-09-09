@@ -78,6 +78,21 @@ raft-rs 属于第 2.5 类（spec 是我们按 raft.tla 对齐写的）。
 - **neon safekeeper**（23K 星、2,205 行、仓内 TLA+）与 **malachite**（Quint 模型，但 agreement
   不变量尚未机器检查）未做深度调研，作为替补。
 
+## 3.1 每个候选走哪条路线（详见 `spec-sourcing-and-proof-tiers.md`）
+
+refinement + 组合定理只需要 spec，不需要该 spec 的安全证明（A4 的 `theorem_compose` 结论就是
+`IsValidRaftBehavior`）。所以每个候选有两条路线：**A** 我们写 spec 并证归纳安全性（raft-rs 走的），
+**B** 翻译系统作者自己写的、已被模型检查过的模型当 refinement 目标，安全性引用他们的检查结果。
+路线 B 的结论要拆成三句（refinement 无界机器验证 / 组合无界机器验证 / 协议不变量在他们的边界内成立），
+代价是规模边界不闭合、翻译进信任基、**继承他们的抽象盲区**。
+
+| 候选 | 路线 | 走路线 A 时的证明量级 |
+|---|---|---|
+| tikv/raft-rs | A（已完成） | 实测：spec 1,692 行 + 分布式安全证明 9,867 行 |
+| smoltcp | A，只做状态机符合性 | ≈ 0 额外证明（refinement 本身就是结论）；字节流端到端性质需时间模型，列为未来工作 |
+| omicron trust-quorum | **B** | 若走 A 估计 4–6K 行（无日志，但跨 epoch 重构是全部内容） |
+| apache/iggy | A | 估计 6–8K 行（VSR 与 Raft 的多数派交集论证同形，结构可平移） |
+
 ## 4. 两个可写的结论形态
 
 按 RUBRIC2 第 10 轴，每个候选都要求先写出"全闭合"和"关不上"两种结局的句子。四个都通过：
