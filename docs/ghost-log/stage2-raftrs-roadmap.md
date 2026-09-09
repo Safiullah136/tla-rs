@@ -237,8 +237,22 @@ log 能否逐段闭合到 spec"——效果无动作可记或效果值不等即�
 这个方向上的粒度错配（swap 处理的是"代码比 spec 细"）。预期成本：耦合层 + 两条引理的
 归纳化，raft-rs 代码零改动；`step_pre` 的 B6/B15 相应放宽为"连续一段"。
 
-**0b（与 0 并列，首投证据线跑通后）：在 raft-rs 特有逻辑里找 bug（prove-or-find）。**
-裁决 2026-09-08。门内主干是 etcd/raft 的翻译，A3 未发现 safety bug（预期内）；找到 bug 会显著
+**0b（与 0 并列，首投证据线跑通后）：扩大 gate 到 tikv 自己写的部分（prove-or-find）。**
+裁决 2026-09-08，2026-09-09 升级为既定范围：raft-rs 这条线做完 Phase 3 后，**一定**要把 tikv
+自有逻辑纳入验证范围，不再是"可选探索"。理由（2026-09-09，对照 Specula arXiv 2607.25333）：
+用户量与 bug 数在他们的数据里反相关（Sui 7.7K 星 2 个 bug、Aptos 6.4K 星 1 个还被否，
+vs Autobahn 17 星 21 个、spdm-rs 58 星 10 个），成熟系统的 bug 只可能在"该项目自己加的、
+被检验最少的"代码里；而我们当前的 gate 恰好划在 etcd 翻译的主干上，等于主动避开了它们。
+
+**0b-0（先做，与 group commit 并列）：把 abort 变成证明义务（panic-freedom）。**
+现在 `fatal!` / `panic!` 经 shim 的 `abort` 被列为受信（B7），等于放弃了一整类 bug。改成
+`requires false` 后，Verus 的 panic-freedom 是**无界**的（模型检查要到达那个状态才报），
+且**不需要协议 spec**，成本只有 port 侧的局部不变量。外部证据：Specula 在 Sui 共识核心找到的
+2 个 bug 全是 panic 且至今未修，Autobahn 21 个里 5 个是 panic，raft-rs #511 也是。
+配套动作：开 prevote + priority，验证 #511（term 0 拒低优先级 PreVote ⇒ 响应 term 0 ⇒
+`send()` 断言不成立）是否如预期证不出来。
+
+门内主干是 etcd/raft 的翻译，A3 未发现 safety bug（预期内）；找到 bug 会显著
 加强 story，而概率最高的地方是 raft-rs 自己加的、etcd 没有的逻辑。方法：把目标纳入 gate，
 试着闭合；证不出来的地方就是 bug 候选（或 spec 未建模），证出来则是"raft-rs 扩展被证安全"的
 正面结果（已有一例：`maybe_commit_by_vote` → `LCommitByVote`，在安全证明里证过）。按

@@ -71,6 +71,20 @@ ghost-log refinement 方法的 case study。逐系统的证据（clone、cloc、
 "门内零 safety bug"结论的外部佐证；而 Specula 在这 12 个系统里的 65 个 bug，落在我们射程内的约
 35–40 个全部以"有 spec 的前提"为条件——spec 从哪来、代码能不能进 Verus，是两个方法之间真正的差距。
 
+## 3.1 选题口径修订（2026-09-09 裁决）
+
+用户裁决：case study 从 3 个改为 **4 个 = 2 个用户多的 + 2 个用户少、不成熟的**，后者的明确目标
+是**真的找到 bug**。依据是本调研的反相关数据（§1 表 + 上面 Sui/Aptos vs Autobahn/spdm-rs 的对比）：
+在成熟系统的核心里找 safety bug 概率本来就低，把"找 bug"的指标压在一个用户量大的系统上是错配。
+分工：
+
+- **用户多（2 个）**：raft-rs（已完成）+ 1 个。价值是"能验真实生产代码"，bug 不是 KPI；
+  在这类系统上的 bug 产出主要靠 panic-freedom 与"该项目自有逻辑"两条杠杆（roadmap §5 0b/0b-0）。
+- **用户少、不成熟（2 个）**：价值就是 bug。选择标准变为"小（可在数周内验完）× 协议状态机 ×
+  有 safety 性质 × 代码形状合格 × 尚未被形式化方法扫过（或被 Specula 扫过、可对拍）"。
+  本表里天然属于这一类的是 Autobahn（17 星、21 bug、12 个 safety 型）与 spdm-rs（58 星、10 bug、
+  6 个 safety 型、Intel 维护）；此外还需另行调研 Specula 表外的年轻 Rust 系统。
+
 ## 4. 之前停车的候选（tendermint-rs、smoltcp、omnipaxos、LDK）
 
 未在本轮重查。它们与本表的关系：omnipaxos 与 openraft 同类（Rust 共识库，同族）；tendermint-rs
