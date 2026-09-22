@@ -1,9 +1,9 @@
 # Round-2 rubric addendum — "will we actually find a bug?"
 
-Base rubric: `/home/users/zihao/ghost-log-refinement/docs/ghost-log/case-study-survey/RUBRIC.md`
+Base rubric: `RUBRIC.md`
 (sections 1-8; read it first — it defines the method, its hard constraints, and the output format).
 Round-1 results for the 12 Rust systems in Specula's Table 1 are in the sibling files of that
-directory and are summarised in `../case-study-survey-specula-rust.md`.
+directory and are summarised in `../survey-specula-rust.md`.
 
 Decision this round implements (user, 2026-09-09): **4 case studies = 2 with real user bases +
 2 young / not-well-developed ones whose explicit purpose is to FIND BUGS.** raft-rs is one of the

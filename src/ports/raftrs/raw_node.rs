@@ -1,6 +1,6 @@
 //! Port of raft-rs `src/raw_node.rs` (pinned: third_party/raft-rs.lock).
 //! Seeded verbatim by scripts/port_seed.py (import re-anchoring only);
-//! every further edit is logged in docs/ghost-log/raftrs-port-audit.md §4.
+//! every further edit is logged in docs/ghost-log/raftrs/port-audit.md §4.
 //! Measure against the original with scripts/port_diff.sh.
 
 // Copyright 2019 TiKV Project Authors. Licensed under Apache-2.0.
@@ -612,7 +612,7 @@ impl<T: Storage> RawNode<T> {
         rn.prev_hs = rn.raft.hard_state();
         rn.prev_ss = rn.raft.soft_state();
         // [0b-1 probe, 2026-09-22] with `c.applied == 0` dropped from the gate, the verifier rejects
-        // this constructor at exactly `commit_since_index <= committed` (port-audit §4.5): upstream's
+        // this constructor at exactly `commit_since_index <= committed` (port-audit §6): upstream's
         // `Raft::new` sets `applied = c.applied` past `committed` on purpose and the first `advance()`
         // then aborts in `applied_to`. The gate keeps `applied == 0`; the probe is two lines to redo.
         Ok(rn)

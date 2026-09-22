@@ -1,7 +1,7 @@
 # Findings in tikv/raft-rs from the verified port
 
 Status as of 2026-09-22. Upstream reference: tikv/raft-rs `0.7.0`, commit `ad13f3d9` (2026-05-13).
-Ledger with the verification details: `raftrs-port-audit.md` §4.4–4.5. Witness tests:
+Ledger with the verification details: `port-audit.md` §5–§6 (Chinese). Witness tests:
 `scripts/bench/raftrs/origbench/tests/witness_0b1.rs` (run against the upstream checkout with
 `cargo test --release --test witness_0b1`).
 
@@ -144,12 +144,12 @@ that they are examined when the corresponding feature enters the verified gate.
   longer contains the leader after the removal is applied; the next `MsgAppendResponse` would
   then abort rather than merely stall. The port proves this site unreachable only under the gate
   invariant "the leader is a voter"; the verifier will flag it when membership change enters the
-  gate (roadmap M4). We chose not to relax that invariant artificially to force the flag, because
+  gate (roadmap A9). We chose not to relax that invariant artificially to force the flag, because
   reachability still depends on membership-change semantics that are outside the gate today.
 - **Pre-vote at term 0 with a lower-priority candidate (Specula's #511).** Predicted path: a term-0
   node rejects a lower-priority `MsgRequestPreVote`, the response carries term 0, and `send()`'s
   "term should be set" assertion fires. `send()`'s term rules are already obligations in the port;
-  the verifier will flag the path when pre-vote and priority enter the gate (roadmap M2 item 1).
+  the verifier will flag the path when pre-vote and priority enter the gate (roadmap A7 item 2).
 - **Non-voter receiving `MsgHup`.** `hup()` does not check `promotable` (the port's `requires
   promotable` is port-added). No end-to-end path has been found; undecided.
 

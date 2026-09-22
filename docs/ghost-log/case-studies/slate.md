@@ -2,8 +2,8 @@
 
 用户裁决 2026-09-09：case study 定为 **4 个 = 2 个用户多的 + 2 个用户少、不成熟的**，后者的明确目标是
 **真的找到 bug**。本文是三轮调研（Specula Table 1 的 12 个 Rust 系统、用户多槽位候选、年轻槽位候选
-与发现）之后的名单。逐系统证据在 `case-study-survey/`（24 个文件，约 4.6K 行），评分标准见其中的
-`RUBRIC.md` 与 `RUBRIC2.md`（第 9 轴：bug 概率；第 10 轴：两种结局各能写出什么）。
+与发现）之后的名单。逐系统证据在 `survey/`（24 个文件，约 4.6K 行），评分标准见其中的
+`survey/RUBRIC.md` 与 `survey/RUBRIC2.md`（第 9 轴：bug 概率；第 10 轴：两种结局各能写出什么）。
 
 ## 0. 名单
 
@@ -78,7 +78,7 @@ raft-rs 属于第 2.5 类（spec 是我们按 raft.tla 对齐写的）。
 - **neon safekeeper**（23K 星、2,205 行、仓内 TLA+）与 **malachite**（Quint 模型，但 agreement
   不变量尚未机器检查）未做深度调研，作为替补。
 
-## 3.1 每个候选走哪条路线（详见 `spec-sourcing-and-proof-tiers.md`）
+## 3.1 每个候选走哪条路线（详见 `spec-sourcing.md`）
 
 refinement + 组合定理只需要 spec，不需要该 spec 的安全证明（A4 的 `theorem_compose` 结论就是
 `IsValidRaftBehavior`）。所以每个候选有两条路线：**A** 我们写 spec 并证归纳安全性（raft-rs 走的），
@@ -103,7 +103,7 @@ refinement + 组合定理只需要 spec，不需要该 spec 的安全证明（A4
 - trust-quorum：全闭合 = 把作者自己的有界 TLA+（5 节点 / 3 epoch）提升为无界证明；关不上 = 在他们
   的模型边界之外找到问题。
 - iggy：全闭合 = 一个没有任何 spec 的从零实现被证安全；关不上 = 在未发布的集群功能里找到 bug。
-- raft-rs（已完成）：全闭合已达成；bug 由扩大 gate 到 tikv 自有逻辑那条线负责（roadmap §5 0b/0b-0）。
+- raft-rs（已完成）：全闭合已达成；bug 由扩大 gate 到 tikv 自有逻辑那条线负责（roadmap A7–A9）。
 
 **tendermint-rs 即使不做也要引用**：它的两个安全公告（GHSA-6jrf-4jv4-r9mw 高危，验证者地址未检查
 是否由公钥导出，投票可伪造；CVE-2022-23507，缺 chain-ID 检查）都落在其 TLA+ 模型的抽象之外——那个

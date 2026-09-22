@@ -1,7 +1,7 @@
 # spec 从哪来、要证多少：两条路线与四个候选的分级
 
-日期：2026-09-09。适用范围：方法层（不限于 raft-rs）。配套文档：`case-study-slate.md`（名单）、
-`case-study-survey/`（逐系统证据）、`spec-raft-tla-alignment.md`（对齐记录的范例）。
+日期：2026-09-09。适用范围：方法层（不限于 raft-rs）。配套文档：`slate.md`（名单）、
+`survey/`（逐系统证据）、`../spec/raft-spec.md`（对齐记录的范例）。
 
 ## 0. 结论
 
@@ -39,7 +39,7 @@ A4 的 `theorem_compose` 结论是 `IsValidRaftBehavior`（是分布式模型的
 bug 基本与 N 无关（一个 handler 做错事在任何 N 下都做错），但这是经验论证，不是证明，必须写明。
 
 **(b) 翻译进了信任基。** 手工把 TLA+ 翻成 Verus spec 是未验证的一步；翻错了，我们 refine 的就不是
-被检查过的那个模型。缓解办法是现成的纪律：照 `spec-raft-tla-alignment.md` 的做法逐动作写对齐记录，
+被检查过的那个模型。缓解办法是现成的纪律：照 `../spec/raft-spec.md` 的做法逐动作写对齐记录，
 并把他们的 `.cfg` 拿来对翻译后的模型跑一遍回归。
 
 **(c) 继承他们的抽象盲区——最要命的一条。** 反面教材是 tendermint 轻客户端：它的 TLA+ 把 commit

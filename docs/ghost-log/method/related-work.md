@@ -80,7 +80,7 @@ spec 须重写为 token 形式；无运行时形态。与本方法互补而非�
 
 - **Abadi–Lamport（1991）**：history/prophecy 变量的必要性与充分性——log 是系统化的
   history 变量,Close 时刻贴标签是 prophecy 的推迟解决（见
-  `direct-refinement-failure-patterns.md` §2 的三原料表）。
+  `failure-patterns.md` §2 的三原料表）。
 - **Lipton（1975）**：mover/归约的原始出处。
 - **Herlihy–Wing（TOPLAS'90）**：线性化;晚决定的线性化点是 prophecy 需求的经典来源。
 - **TaDA（ECOOP'14）/ Iris 逻辑原子性、prophecy（POPL'20）**：逻辑原子三元组的提交点
@@ -95,6 +95,14 @@ spec 须重写为 token 形式；无运行时形态。与本方法互补而非�
 ---
 
 ## 4. 运行时实践（非形式证明,作为需求证据引用）
+
+- **Specula（arXiv 2607.25333，2026-07）**：LLM agent 生成 spec + trace validation，48 系统 / 7 语言 /
+  249 bug。它自己承认 48 个系统全部需要修模型，且 "a model can remain inconsistent with the
+  implementation in ways we did not catch"——阴性结果是空洞的（model checking 通过可能只因为模型漏了那个
+  action）；进入复现的违反里只有 47.5% 是真 bug。本方法的 guard 是过近似（behaviors(impl) ⊆
+  behaviors(model)），所以模型满足不变量 ⟹ 实现确实满足；**优势在阴性侧，不在阳性侧**，bug 数量不是
+  卖点。在 raft-rs 上，它的四个发现全是活性 / panic 且全在我们 gate 外；我们 A5 的两个发现也是 panic，
+  种类同级、数量少两个，故事的差异在"无界证明 + 隐含假设全部显式化"。
 
 - **MongoDB eXtreme Modelling（VLDB'20）**、**etcd TLA+ trace validation（2023–24）**：
   记录实现事件、TLC 对 TLA+ spec 回放校验——没有定理背书的 ③b。两者自述的最大痛点是

@@ -1,6 +1,6 @@
 //! Port of raft-rs `src/raft.rs` (pinned: third_party/raft-rs.lock).
 //! Seeded verbatim by scripts/port_seed.py (import re-anchoring only);
-//! every further edit is logged in docs/ghost-log/raftrs-port-audit.md §4.
+//! every further edit is logged in docs/ghost-log/raftrs/port-audit.md §4.
 //! Measure against the original with scripts/port_diff.sh.
 
 // Copyright 2019 TiKV Project Authors. Licensed under Apache-2.0.
@@ -503,7 +503,7 @@ impl<T: Storage> Raft<T> {
 
     /// [port, A2] Room for one more election: `become_candidate` bumps the
     /// term, `become_leader` appends one entry. raft-rs would wrap here
-    /// (latent overflow, audit §4.3); the port surfaces it as a precondition
+    /// (latent overflow, audit §5); the port surfaces it as a precondition
     /// on the election entry points (`step`, `tick`, `campaign`).
     pub open spec fn headroom(&self) -> bool {
         &&& self.r.term < u64::MAX - 1

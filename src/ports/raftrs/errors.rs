@@ -1,6 +1,6 @@
 //! Port of raft-rs `src/errors.rs` (pinned: third_party/raft-rs.lock).
 //! Seeded verbatim by scripts/port_seed.py (import re-anchoring only);
-//! every further edit is logged in docs/ghost-log/raftrs-port-audit.md §4.
+//! every further edit is logged in docs/ghost-log/raftrs/port-audit.md §4.
 //! Measure against the original with scripts/port_diff.sh.
 
 // Copyright 2019 TiKV Project Authors. Licensed under Apache-2.0.

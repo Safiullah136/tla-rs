@@ -3,7 +3,7 @@
 > 调研文档，2026-08-25（更新 2026-08-26：窗口原理、deposit_settle 标本）
 > 机器验证的证据基底：`src/examples/deposit/`（27 项）、`src/examples/deposit_batch/`
 > （28 项）、`src/examples/deposit_settle/`（37 项，显式 swap）
-> 相关：`ghost-log-refinement-design.md`（方法设计）、`ghost-log-refinement-roadmap.md`（路线图）
+> 相关：`design.md`（方法设计）、`design.md` §8（路线图）
 
 ---
 
@@ -315,4 +315,4 @@ Apply 自身跨调用（apply 与 respond 的边界过不了接口判据，属�
   仍可交换、但合法串行化次序成为约束满足问题，需 rely-guarantee 式 guard 稳定性论证）——
   候选标本 deposit+withdraw；再其上是"状态依赖的观察"（余额回显：等式约束钉死次序）。
   分界线已钉死：**读可被记录驯服（转移为次序约束），写不能（必须 swap）**。
-- **多线程指令级交错**：设计文档 §10 的大松弛，仍推迟。
+- **多线程指令级交错**：设计文档 §8 的推迟项。

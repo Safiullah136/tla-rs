@@ -1,0 +1,176 @@
+# raft-rs 路线：主张、进度、剩余排期
+
+> 2026-09-06 立项，2026-09-22 重写为"进度 + 剩余排期"。已完成阶段的过程记录已删，结论在各自
+> 的账本里（见 `../README.md` §2 的表）。编号只用 A 线。
+
+## 0. 主张与工件结构
+
+**项目成功判据（用户裁定，2026-09-06）**：Verus 版 raft-rs **完整证明** + 与 raft-rs **性能同档**
++ **可 plugin 进 tikv**。运行时校验器（③b）不做。
+
+首投主张，两件套：
+
+```
+③c: 【移植版】被证明精化社区 Raft spec 的核心片段     ← 全强度证明
+桥:  移植保真审计(静态 diff 记账 + 动态差分测试)      ← 论证移植版与原版是同一个实现
+```
+
+终局主张（依赖 A9–A10）：功能覆盖达 tikv 所需后，经适配壳替换 tikv 内的 raft-rs 并通过
+tikv 级压测。
+
+**移植 ≠ 重写**：结构、分解、调用图、语句顺序原样保留，仅在 Verus 子集拒收处做语义等价的
+机械变换。两笔 diff 分开记账：diff-1（移植差，原码 → 可编译版，零 ghost）、diff-2（插桩差，
+纯加行）。账本在 `port-audit.md`。
+
+**两刀减压**（scope 声明）：
+
+1. **发送 = 入队**：观察边界定在 `r.msgs` 入队处；队列到网线归 spec 的异步网络模型。
+2. **无崩溃范围**：spec 无 crash 模型 ⟹ 持久化时机不可观察 ⟹ HardState 落盘推迟不构成跨调用债。
+   crash-cut / 持久化时序是明确的 future work（Perennial 方向）。
+
+## 1. 进度
+
+| 阶段 | 内容 | 状态 | 关键数字 |
+|---|---|---|---|
+| A0 | spec 硬化三轮 + 安全证明重建（无 assume） | 完成 2026-09-08 | LNextAtomic 20 → 18 分支；证明 9,867 行 |
+| A1 | 移植编译 | 完成 2026-09-07 | 20 模块 10,001 行，逐字保留 98% |
+| A2 | exec 义务清零 | 完成 2026-09-07 | 1742 项 0 错误；逐字保留 91%（新增行几乎全是规约） |
+| A3 | 插桩与耦合，17 动作闭合 | 完成 2026-09-08 | 耦合层 1,805 行；差分测试 80/80；端口比原版快 16–23% |
+| A4 | 组合定理 | 完成 2026-09-08 | `theorem_compose_safety`：因果调度 ⇒ RaftSafetyInvariant |
+| A5 | panic-freedom + 见证 | 完成 2026-09-22 | 1833 项 0 错误；受信残留 2 处；验证器标出 7 处、见证 2 处 |
+| A6 | 宿主 + 账本定稿 | 待做 | |
+| A7 | 便宜的门外扩展 | 待做 | |
+| A8 | ReadIndex | 待做 | |
+| A9 | 成员变更 + learner | 待做 | |
+| A10 | 快照 | 待做 | |
+
+A5 的顺序原则（用户，2026-09-22）记在这里，因为后面每期都用：**发现归验证器，测试只是见证**。
+演绎验证给出"此站点需要前提 X，否则 panic"；¬X 是否可达，要么从周围逻辑证出（不是 bug），要么证不出
+（候选）；候选变确认需要一个见证执行，只能人写测试。所以顺序必须是验证器先标出站点，再写测试。
+放宽我们自加的 gate 不变量去"逼"验证器标站点（自我移除探针）不算：可达性仍要靠门外语义判断，
+等于把后面阶段的结论提前臆造一遍；`maybe_commit` 的 unwrap 因此留到 A9。
+
+## 2. 当前范围与它的含义
+
+门内 = raft-rs 默认配置下的选主、复制、提交，单一静态配置（配置门表在 `port-audit.md` §3.3，
+那张表每开一项少一行，是覆盖率的进度条）。门外的功能不是"没插 log"这么简单，分三种：
+
+1. 代码在验证区内但被 gate 判成死路（pre-vote、priority、转发、transfer、group commit 的分支）：
+   验证器手握矛盾前提，义务平凡成立。开门 = 放开前提，refinement 义务和 panic 义务自动出现。
+2. 函数体整个 `external_body`，只有契约（raft.rs 24 处：快照 6、ReadIndex 1、confchange 3、
+   group commit 3、transfer 1、batch 1、inflight 调优 3、构造与包装若干；read_only.rs 6 处）：
+   要把函数体放进验证区，从零清 exec 义务再插桩。
+3. 整个模块没进 `verus!`（confchange/）：A9 的事。
+
+门内是 etcd 翻译的主干，是 raft-rs 里最不可能有 safety bug 的部分（Specula 在此几亿状态零发现）。
+当前结论是"raft-rs 的 Raft 核心 refine 了 Raft"，是完整性结论，不是找 bug 的结论；找 bug 的机会在门外。
+
+## 3. 剩余排期
+
+排序原则：先做给后面所有事当乘数的；先做便宜且独立的；动地基的单独成一期。
+
+### A6：可运行宿主 + 账本定稿（1–2 周）
+
+| 事项 | 估计 | 说明 |
+|---|---|---|
+| 可运行宿主 | 3–5 天 | five-node example → 事件循环 + serde + 独立进程；`sched` = 事件循环次序，`causal` 由传输层保证（把 A4 的环境假设落到实处） |
+| diff-2 lint 脚本 | 1 天 | 按 `port-audit.md` §7 的白名单检查每个 `+` 行 |
+| 审计报告定稿 + 负担实测账 | 1–2 天 | 人时 / 行数 / 机械-内核比例（回应"负担守恒"的数据）；gate 扩后要更新，但基线先定 |
+| 上游 issue | 半天 | `findings.md` 第 1 条开 issue（附见证测试与修法）；上游确认或修掉的 bug 比自称的 bug 分量高一个量级 |
+
+### A7：便宜的门外扩展（3–4 周）
+
+每项只碰 handler 局部证明，不动 `c_bound` / `rank` 地基。三层分工：原子 spec、耦合层
+（`coupling.rs` + raft.rs 里的 ghost 调用）、方法层（`ghost_log.rs` / 组合定理）、安全证明。
+
+| # | 事项 | 估计 | spec | 耦合层 | 方法层 | 安全证明 | 要点 |
+|---|---|---|---|---|---|---|---|
+| 1 | **门外消息放宽**（前置，三项共用） | 2–3 天 | 不动 | 改 | 改 | 不动 | `wire_ok` / E1 现在要求队列里每条消息都是建模类型；开门后 pre-vote 的两种消息、转发的 MsgPropose、MsgTransferLeader、MsgTimeoutNow 会出现在队列里。把 E1 放宽到允许"零语义消息"的 wire 消息（BR1 的 k = 0），组合定理的网络视图把它们丢掉 |
+| 2 | **pre-vote + priority** | 3–5 天 | 不动 | 改 | — | 不动 | α 把 PreCandidate 映成 Follower，pre-vote 轮不改任期不改投票，是 stutter；priority 只让拒票更多，`LRejectVote` 守卫已是 `true`（B1）。验证器会在真实语义下重新标出 #511 的路径（term 0 拒低优先级 PreVote ⇒ 响应 term 0 ⇒ `send()` 的任期规则），这是第一次在门外跑"验证器先说话" |
+| 3 | **group commit** | 2–3 天 | 不动 | 改：一条引理 | — | 不动 | `maximal_committed_index` 的 `use_group_commit` 分支取 `min(m.index, quorum_index)`，不大于多数派位置，应仍满足 LAdvanceCommitIndex 的守卫；在 A3 的多数派见证引理旁边补一条。tikv 特有、决定提交位置，prove-or-find 最好的靶子：证出来是"tikv 扩展被证安全"，证不出来是候选 bug |
+| 4 | **转发 / leader transfer / check_quorum** | 3–5 天 | **check_quorum 要加一个动作** | 改 | — | **补一支** | 转发 = follower stutter + leader 的 LClientRequest；transfer = leader 发 TimeoutNow 时 stutter、目标节点立刻 LTimeout（`CAMPAIGN_TRANSFER`）。check_quorum 的 step-down 是 leader 在**同任期**转 follower，spec 里没有（`LLoseElection` 要 Candidate，`LStepDown` 要更高任期），需加 `LAbdicate` 并在安全证明里补这一支（同任期不可能再选出 leader，不变量不受影响）。check_quorum 的时钟语义本身不证 |
+| 5 | **batching** | 1–2 周 | 不动 | 改 | 改得多 | 不动 | gate 与真实部署最大的差距（tikv 用 1MB）。规则见下 |
+
+**batching 的三条方法层规则（BR1–BR3，2026-09-08 定）**。spec 保持单条目（与 raft.tla 一致），
+一条 wire 消息带 k 条 entry 就是同一个原子动作连续执行 k 次：
+
+- **BR1 捆包视图**：一条 wire 消息 ↔ k 条语义消息（`msg_view` 从函数变关系；k = 0 也允许，
+  即门外消息）。E1 推广为"一条 wire 消息对应一捆语义 Send"；发送侧 `append_send_ok` 从
+  "至多一条"改成"自 prev+1 起连续一段"，`ghost_emit` 一条消息记 k 段。
+- **BR2 ghost 分解**：一次 exec 写 ↔ k 个 spec 动作。follower 的 `maybe_append` 只写两次（一次
+  `truncate_and_append`、一次 `commit_to`），ghost log 推 k 组
+  `(Recv_i, Set(RaftLog, 前 i 条), Set(CommitIndex, min(lc, prev+i)), Send(resp_i), Close_i)`；
+  中间视图纯 ghost，只在出口要求 `coupled`；前 k−1 个响应 0 份 wire 拷贝；prev 不匹配时第一条
+  Recv 关 `LRejectAppendEntries`，其余回滚。健全性：trace 由逐个验证的 Close 构成，故是 spec
+  执行；exec 状态只在出口被要求等于 replay。`lemma_follower_append_action` 变成对 k 的归纳。
+- **BR3 修改即重发**：`try_batching` 会改写队列里已记过 Send 的 `MsgAppend`。合并时刻按当前状态
+  重记一捆 Send（此时每条都是合法 `LSendAppendEntries`），旧 Send 留在 log、0 份拷贝；`wire_ok`
+  改为"队列里每条 wire 消息的每个组件在 log 里有 Send"。
+
+三条都不触发 swap。判据不是写的顺序，是**中间有没有可观察点**：纯写交错可以全部推到出口对账
+（BR2）；只有写交错的中间夹了发消息，Send 的位置被钉死、ghost 条目必须挪位置时才需要 swap 和
+mover 论证。raft-rs 的响应只在段尾发一条，所以不需要；做 BR2 时要先确认这一点没被 `try_batching`
+破坏（BR3 用重记而不是挪动，正是为此）。预期成本：耦合层 + 两条引理的归纳化，raft-rs 代码零改动；
+`step_pre` 的 B6 / B15 相应放宽为"连续一段"。
+
+### A8：ReadIndex（1–2 周）
+
+spec 加读动作 + "applied 追上 commit" 的单调守卫；插桩 `read_only.rs`（六个 `external_body`
+方法进验证区）。Safe 模式只；lease read 涉时钟，永久出界。
+
+### A9：成员变更 + learner（3–5 周）
+
+最贵也最有风险：`servers` 从常量变状态，quorum 守卫变联合，`c_bound` 重写；**A4 的 `rank`
+索引空间假设静态 voter 集，须重设计为静态全集上的动态子集**（`WellFormedRaftDistributed` 的
+`servers == range(0,N)` 要改）；spec 可从 upstream tla-rs 拿，安全证明要扩到动态配置；confchange/
+两个模块进 `verus!`。learner 捆在这里（它本来就是成员变更的一步），gate 的 `progress.dom() == voters`
+放宽为 `voters ⊆ progress.dom()`。`maybe_commit` 的 `get_mut(self_id).unwrap()`（与 Specula #3 成链）
+在这里由验证器在真实语义下标出，是本期第一个产出。
+
+排在 A8 之后是权衡过的：它改地基，早做能让后面的证明一次到位；但它也是最大的不确定项，先把独立的
+都收进来，即使超期，前面的成果不受影响。
+
+### A10：快照 / 压缩 + request_snapshot（2–3 周）
+
+spec 加 truncation 动作与 InstallSnapshot；α 已按偏移形状预留（`base_index + entries`，不压缩时
+base ≡ 0 退化，老账不动）；PortStorage 要能压缩；安全证明加"快照 = 已提交前缀"。依赖 A9：快照携带
+ConfState，`restore` 要应用配置。
+
+### 明确留在门外（论文写明理由）
+
+- **lease read** 与 **check_quorum 的时钟语义本身**：依赖时间假设，clock-free 的 spec 里不可证。
+- **apply-unpersisted**（`max_apply_unpersisted_log_limit`）：只有建模重启才能暴露。
+- **Restart（崩溃重启）**：raft.tla 主干有此动作；对 tikv 是真实差距，但持久化时序已随 crash-cut
+  语义出界。`../spec/raft-spec.md` §6 记录缺口。
+
+### 三条执行纪律
+
+- A7–A10 共约 10–15 周；做完后 raft-rs 除上面几条外全部在 gate 内。
+- **Case study 是并行轨道**：trust-quorum（路线 B，最快出结果）可在 A7 期间起手；smoltcp 的 RFC
+  spec 是长杆，越早起越好。见 `../case-studies/slate.md`。
+- **每期结束重跑三件套**：pinned + rolling 全量验证（0 auto-trigger 注记）、差分测试（gate 扩后两侧
+  配置同步放开）、基准。
+
+## 4. 终局：tikv drop-in
+
+三环结构：tikv 不动 / 薄适配壳（raft-rs 同名 API + protobuf 互转）/ 验证核心。门槛是功能覆盖
+（A9 是入场券），不是架构。中间里程碑：对 `raft` crate 其他消费者的 drop-in 存在性证明（A6 的宿主
+即雏形）。验收：tikv 集群以验证核心跑通功能测试 + tikv 级压测与原版同档。
+
+## 5. 非目标与推迟项
+
+- 自动化（生成器 / 宏 / 完整性 lint 工具化）：follow-up；本阶段全手工，但插桩形状即未来生成器的输出模板。
+- 多语言（Go / C++）：follow-up；见 `../method/design.md` §8。
+- crash / 持久化时序、多线程、liveness：明确出界。
+- ③b 运行时校验器：不做（2026-09-06）；作为方法论层面的降档通道保留在 `../method/design.md`。
+- upstream tla-rs 的成员变更 spec：首投不合并；A9 时作为输入，最终可能按 raft-rs 的 joint consensus
+  重写。留门：α 的 `value_view` 保持不解释。
+
+## 6. 风险
+
+| 风险 | 现状 | 对策 |
+|---|---|---|
+| SMT 规模（真实 handler 体量） | `step` 已 rlimit(120)，`become_leader` rlimit(60) | 按 handler 拆引理；rolling Verus 每期复验，cliff 靠拆分不靠调 rlimit |
+| A9 的地基改动波及 A4 | 已知非增量点：`rank`、`c_bound`、`servers` | 先做独立项（A7、A8），A9 单独成期 |
+| 门外扩展证不出来时的归因 | prove-or-find 的设计意图 | 证不出即候选：先判是机制 bug 还是 spec 抽象太紧，再写见证 |
+| 竞品时钟 | Specula（arXiv 2607.25333）2026-07 | 差异化在无界证明与阴性结果有意义；bug 数量不是我们的卖点 |

@@ -1,6 +1,6 @@
 //! Ghost-log machinery for log-based refinement.
 //!
-//! See docs/ghost-log/ghost-log-refinement-design.md. This module is the log layer:
+//! See docs/ghost-log/method/design.md. This module is the log layer:
 //!
 //!   Entry / replay     recover the abstract state from the log
 //!   segmentation       Close entries partition the log into action segments

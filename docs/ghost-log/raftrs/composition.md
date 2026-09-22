@@ -22,7 +22,7 @@ theorem_compose_safety(logs, n, sched, k):  同前提 ⟹ RaftSafetyInvariant(ds
 Raft::lemma_node_cert(&self):  self.inv() ⟹ node_cert(self.log@, |voters|, rank(voters, id))
 ```
 
-全 crate 复验：pinned 0.2026.08.02 与 rolling 0.2026.09.08 均 1832 verified / 0 errors，
+全 crate 复验（A4 时）：pinned 0.2026.08.02 与 rolling 0.2026.09.08 均 1832 verified / 0 errors，
 auto-trigger note 0；差分测试与 transpiler 回归不受影响。
 
 ## 1. 三个前置改动
@@ -41,7 +41,7 @@ auto-trigger note 0；差分测试与 transpiler 回归不受影响。
 恰是 `range(0, N)`，用于多数派计数）；`match_view` 用 `Set::map_by(rank_key, unrank_key)`
 （vstd 的 `map` 是 closed 的 exists 接口，`map_by` 给出无 exists 的成员判定）。
 
-同一配置下每个节点算出的 rank 相同，这是"静态配置"假设的一部分（成员变更是第 1 期）。
+同一配置下每个节点算出的 rank 相同，这是"静态配置"假设的一部分（成员变更是 A9）。
 
 ### 1.2 Entry 带路由：`Recv(src, m)` / `Send(dst, m)`
 
@@ -97,14 +97,14 @@ routed`、`ghost_step` 按构造成立；同时保持折叠不变量 `ds_props`�
    此前 `msgs` 里的一条（E1 保证它是该节点 log 里某个 `Send` 的拷贝，且 `to` 与 dst 一致），
    并投给它的 `to`。重复、乱序、丢失都允许（网络集合单调，`causal` 只要求"曾发过"）。
    这是不可在节点内证明的环境假设：节点看不到别的节点。
-2. **静态同配置**：所有节点的 `voters` 相同（rank 一致）。成员变更出界（第 1 期）。
+2. **静态同配置**：所有节点的 `voters` 相同（rank 一致）。成员变更出界（A9）。
 3. **调度 = 段的全局次序**：`sched` 是各节点 close 的某个线性化。单节点内段按 log 顺序，
    跨节点任意；因果假设是对这个次序的唯一约束。
-4. 节点内已有的信任基不变（A3 §7：storage trait、FFI、`Raft::new`）。
+4. 节点内已有的信任基不变（`coupling.md` §7：storage trait、FFI、`Raft::new`）。
 
 ## 4. 未做 / 后续
 
 - 宿主实例化：five-node example 改造为宿主时，把 `sched` 取为事件循环的实际次序、`causal`
-  由传输层保证（Phase 3 可运行性交付）。
+  由传输层保证（A6）。
 - `ds_at` 的网络对 Timeout 段展开 N 个包，比 raft-rs 实际发的 N−1 条多一条自投包；
   模型允许多包（网络是超集），不影响安全性。

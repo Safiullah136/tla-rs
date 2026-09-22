@@ -1,16 +1,16 @@
 //! Stage-2 A1: the raft-rs port. This file mirrors raft-rs `src/lib.rs`
 //! (pinned at third_party/raft-rs.lock): the `fatal!` macro, the hash-map
 //! aliases, the module tree and the public re-exports, so the port stays
-//! drop-in shaped for the eventual tikv adapter shell (roadmap §5).
+//! drop-in shaped for the eventual tikv adapter shell (roadmap §4).
 //!
 //! Module bodies are seeded verbatim from the original by
 //! scripts/port_seed.py (import re-anchoring only); every further edit is
-//! logged in docs/ghost-log/raftrs-port-audit.md §4 and measured by
+//! logged in docs/ghost-log/raftrs/port-audit.md §4 and measured by
 //! scripts/port_diff.sh. Two files are the port's own: `eraftpb.rs`
 //! (protobuf types as plain structs, T2) and `shims.rs` (the external
 //! crates raft-rs depends on, T1/T9).
 //!
-//! Gating (first-submission scope, roadmap §1 decisions) is by
+//! Gating (first-submission scope, roadmap §0 decisions) is by
 //! configuration and host contract, not by deletion: confchange/*,
 //! read_only.rs, prevote, snapshot, ... are ported so the sources stay
 //! whole, and are pinned unreachable per audit doc §3. Only the
@@ -152,7 +152,7 @@ pub mod prelude {
 
 /// raft-rs `lib.rs` used `fxhash`; the port carries the same hash function in
 /// `shims::fx` (T7: the crate is replaced by its 20-line algorithm). SipHash
-/// was 18% of the port's instructions on the cluster benchmark (audit §7).
+/// was 18% of the port's instructions on the cluster benchmark (audit §9).
 pub type DefaultHashBuilder = crate::ports::raftrs::shims::fx::FxBuildHasher;
 pub type HashMap<K, V> = std::collections::HashMap<K, V, DefaultHashBuilder>;
 pub type HashSet<K> = std::collections::HashSet<K, DefaultHashBuilder>;

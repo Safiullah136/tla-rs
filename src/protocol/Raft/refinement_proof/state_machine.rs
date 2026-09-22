@@ -16,7 +16,7 @@ verus! {
     /// the Raft protocol, a network of messages, and ghost HISTORY variables.
     ///
     /// The history variables (round-3 hardening, docs/ghost-log/
-    /// spec-hardening-r3.md §2) record facts a truncating log can no longer
+    /// spec/raft-spec.md §4) record facts a truncating log can no longer
     /// witness from the current state: what the leader of each term had, what
     /// each voter had when it voted, and what has been committed. They are
     /// deterministic functions of the step (`ghost_step`), so a behavior of

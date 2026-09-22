@@ -1,6 +1,6 @@
 # Ghost Log 实验：在 tikv/raft-rs 上验证方案可行性
 
-配套设计文档：[`docs/ghost-log-refinement-design.md`](../../docs/ghost-log/ghost-log-refinement-design.md)
+配套设计文档：[`docs/ghost-log/method/design.md`](../../docs/ghost-log/method/design.md)
 
 本目录是该文档中所有数字的来源。对象是 `github.com/tikv/raft-rs` @ `ad13f3d`
 ——TiKV 使用的**共识核心 crate**，不是 TiKV 数据库本身。

@@ -1,6 +1,6 @@
 // The commit-transfer lemma: the Raft paper's Leader Completeness argument,
 // as a term induction over the history variables (round-3 hardening,
-// docs/ghost-log/spec-hardening-r3.md §2).
+// docs/ghost-log/spec/raft-spec.md §4).
 //
 //   If term t's log is replicated up to n_ on a quorum q, and its entry at
 //   n_ - 1 has term t (the commit guard), then the log of EVERY later term

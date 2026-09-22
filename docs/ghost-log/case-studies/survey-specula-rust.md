@@ -2,7 +2,7 @@
 
 日期：2026-09-09。问题：Specula（arXiv 2607.25333，Table 1）评测的 12 个 Rust 系统里，哪些能做我们
 ghost-log refinement 方法的 case study。逐系统的证据（clone、cloc、grep 计数、Specula 记录的逐 bug
-分类、公开 spec/证明的检索）在 `case-study-survey/` 目录下，每个系统一个文件；本文是汇总与裁决。
+分类、公开 spec/证明的检索）在 `survey/` 目录下，每个系统一个文件；本文是汇总与裁决。
 
 方法的硬约束（决定"能不能"）：核心协议逻辑是顺序 handler（无 async、无 tokio channel 混在逻辑里）；
 无 unsafe、无带内存序的原子操作；密码学/序列化可在干净边界后作为 `external_body`；需要（或要写）

@@ -1,7 +1,7 @@
 //! Raft atomic spec: the refinement target of the ghost-log method.
 //!
 //! Every action here is one that the gated raft-rs core (election +
-//! replication + commit, see docs/ghost-log/raftrs-port-audit.md section 3) closes a
+//! replication + commit, see docs/ghost-log/raftrs/port-audit.md section 3) closes a
 //! ghost-log segment to; `LNextAtomic` in raft_refinement.rs is their
 //! disjunction (17 branches). Actions carrying an `// @automan` directive are additionally
 //! transpiled for the stage-1 host (src/generated/Raft/raft_gen.rs); the ones

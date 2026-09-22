@@ -5,7 +5,7 @@ The ONLY edits applied are import re-anchoring (the port lives inside a
 larger crate, so `crate::` means something else) and redirecting the
 external crates raft-rs depends on to src/ports/raftrs/shims.rs. Every
 rewritten line is counted and printed; the counts go into the audit
-ledger (docs/ghost-log/raftrs-port-audit.md §4) under class T9-import.
+ledger (docs/ghost-log/raftrs/port-audit.md §4) under class T9-import.
 
 Usage: scripts/port_seed.py [module ...]   (default: all mapped modules)
 A module that already has body content is NOT overwritten unless --force.
@@ -46,7 +46,7 @@ RULES = [
 def header(orig):
     return (f"//! Port of raft-rs `src/{orig}` (pinned: third_party/raft-rs.lock).\n"
             f"//! Seeded verbatim by scripts/port_seed.py (import re-anchoring only);\n"
-            f"//! every further edit is logged in docs/ghost-log/raftrs-port-audit.md §4.\n"
+            f"//! every further edit is logged in docs/ghost-log/raftrs/port-audit.md §4.\n"
             f"//! Measure against the original with scripts/port_diff.sh.\n\n")
 
 def seed(mod, force):

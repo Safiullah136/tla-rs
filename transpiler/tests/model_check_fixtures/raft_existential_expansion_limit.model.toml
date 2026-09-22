@@ -1,5 +1,5 @@
 # Minimal checked-in model to reproduce the current first Raft blocker.
-# Since the round-3 spec hardening (docs/ghost-log/spec-hardening-r3.md) the
+# Since the round-3 spec hardening (docs/ghost-log/spec/raft-spec.md §3) the
 # AppendEntries message carries 8 fields, so expanding the LRaftMessage domain
 # itself (a Cartesian product over the variant's fields) exceeds max_states
 # before the bounded branch existential-domain expansion -- the previous first

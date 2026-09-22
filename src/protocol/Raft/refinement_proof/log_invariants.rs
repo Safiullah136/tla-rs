@@ -1,5 +1,5 @@
 // Log-side safety invariants for the truncating spec (round-3 hardening,
-// docs/ghost-log/spec-hardening-r3.md §2).
+// docs/ghost-log/spec/raft-spec.md §4).
 //
 // The pre-round-3 proof rested on LogAppendOnly: a server's log only ever
 // grew, so every fact observed about a log at some point (a vote, an

@@ -1,20 +1,17 @@
-# raft-rs 闭合性预审（A3 施工图）
+# raft-rs 的耦合设计（A3）：视图、发射规则、落点与边界条件
 
-> 2026-09-08。对象：`src/ports/raftrs/` 在首投配置门（`raftrs-port-audit.md` §3.3）
-> 下可达的核心路径；目标：`src/protocol/Raft/raft.rs` 的 17 个动作，
-> `raft_refinement.rs::LNextAtomic`（17 分支）。判据沿用 `spec-raft-tla-alignment.md` §4 的
-> 闭合性透镜：**每一次标记字段写入、每一次 `msgs` 入队，都要有一个归属动作**；
-> 没有归属的写入是硬阻塞，没有归属的发送是硬阻塞，只有未标记字段写入的段是 stutter
-> （回滚开组）。本清单是 A3 插桩的施工图：§3 的每一行就是一个 `Set`/`Close` 落点。
+> 2026-09-08 作为 A3 的施工图写成，A3 完成后即耦合层 `src/ports/raftrs/coupling.rs` 的设计说明。
+> 对象：`src/ports/raftrs/` 在配置门（`port-audit.md` §3.3）下可达的核心路径；目标：
+> `src/protocol/Raft/raft.rs` 的 17 个动作。判据是闭合性透镜：**每一次标记字段写入、每一次 `msgs`
+> 入队，都要有一个归属动作**；没有归属的写入或发送是硬阻塞，只有未标记字段写入的段是 stutter
+> （回滚开组）。§3 的每一行就是代码里一个 `ghost_set` / `close_seg` 的落点。
 
-## 0. 结论摘要
+## 0. 结论
 
-- 核心路径 **全部可闭合**，条件是下面 §1 的三条视图约定、§2 的一条发射规则、
-  §5 的一处 spec 放宽（B1）和三条网络边界有效性条件（B4/B9/B10）。
-- 17 个动作全部有 raft-rs 落点。原第 18 个 `LSendAppendEntriesAdvance` 在 next_index
-  影子方案下无人闭合（§5 B5），已于同日退役。
-- 没有发现"效果值不等"的账面阻塞；A0.5 那五条已经落地，第三轮硬化把 follower
-  侧的三种接受都对上了。
+核心路径全部闭合：17 个动作全部有 raft-rs 落点，条件是 §1 的三条视图约定、§2 的发射规则 E1、
+§5 的一处 spec 放宽（B1）和一组网络边界条件（B4–B23，在 `step_pre` 里声明、`valid_incoming` 里判定）。
+不变量 `inv = wf ∧ gate ∧ c_bound ∧ coupled ∧ role_inv ∧ wire_ok ∧ routed ∧ log_inv ∧ fully_closed ∧ log wf`；
+`RawNode::wf` 含 `raft.inv()`，宿主循环的每个出口 log 全闭合。
 
 ## 1. 状态字段对表
 
@@ -208,7 +205,7 @@ Follower 时无标记写入，stutter。
 - `commit_apply`：`(applied)`；`auto_leave` 门外。
 - `Raft::new` / `RawNode::new`：空 Storage 上 `term = 0, vote = 0, log = ∅, committed = 0`，
   progress 由 `confchange::restore` 建立（`next = last+1`，未标记）→ `LInit`。非空 Storage
-  （重启）不是 `LInit`：Restart 不建模（roadmap §6），证书只覆盖新起节点。
+  （重启）不是 `LInit`：Restart 不建模（roadmap §3），证书只覆盖新起节点。
 
 ## 4. 17 个动作的落点总表
 
@@ -236,7 +233,7 @@ Follower 时无标记写入，stutter。
 | **B4** | 边界条件 | `LHandleAppendResponse` 要求 `new_match <= log.len()`，raft-rs 不检查（错值会在之后 `commit_to` fatal） | 加进 `step_pre(m)`：`MsgAppendResponse ∧ !reject ⟹ m.index <= raft_log.last_index()`，宿主在网络边界丢弃违例消息（与现有 `m.index < u64::MAX` 同类） |
 | B5 | 已退役 | `LSendAppendEntriesAdvance` 在 V3 下无人闭合；标本也不用 | 同日删除（18 → 17 分支） |
 | B6 | 边界条件 | spec 单条载荷；raft-rs 收到多条 entries 的 `MsgAppend` 无对应动作 | `step_pre`：`MsgAppend ⟹ m.entries.len() <= 1`（门内 leader 只发单条，宿主边界拒收多条） |
-| B7 | 受信 abort | `handle_heartbeat` 的 `commit_to(m.commit > last)`、`handle_append_entries` 的 `hint_term.is_none()`、`maybe_append` 的 `conflict <= committed` 三处 fatal | 不是闭合义务；A3 只闭合非 fatal 路径。**0b-0（2026-09-22）已撤销**：`abort` 改 `requires false`，三处分别成为 B22、已证不可达、已证不可达（账见 port-audit §4.5） |
+| B7 | 受信 abort（**A5 已撤销**） | `handle_heartbeat` 的 `commit_to(m.commit > last)`、`handle_append_entries` 的 `hint_term.is_none()`、`maybe_append` 的 `conflict <= committed` 三处 fatal | 不是闭合义务；A3 只闭合非 fatal 路径。`abort` 改 `requires false` 后三处分别成为 B22、已证不可达、已证不可达（账见 `port-audit.md` §6） |
 | B8 | 不变量 | `LHandleAppendReject` 要 `new_next ∈ [1, len+1]` | V3 影子取 `clamp(next_idx, 1, len+1)`，不需要 `matched <= last` 的 port 不变量 |
 | **B9** | 边界条件 | 同 B6 的另一面：`LFollowerAppendEntries` 的 `ae_prev_index >= 0` 等由 u64 自动满足；`append_msg_wf` 已在 `step_pre` | 已有 |
 | B10 | 边角 | raft-rs `term(idx > last) == Ok(0)`：`prev > last ∧ log_term == 0` 时 `match_term` 为真，随后 `truncate_and_append` 越界 fatal。spec `prev_log_ok` 要求 `prev <= len`。门内 leader 的 `log_term = term(prev)`，`prev > 0` 时条目任期 ≥ 1，不会发 0 | `step_pre`：`MsgAppend ∧ m.index > 0 ⟹ m.log_term > 0`；同时 port 不变量"日志条目任期 ≥ 1" |
@@ -250,66 +247,30 @@ Follower 时无标记写入，stutter。
 | B18 | 标签放宽 | 单节点集群在 Tick 组里直接当选（`campaign` → `poll` → Won），`BecomeLeader` 原来只绑 VoteResponse 触发 | `label_compatible`：`BecomeLeader` / `LoseElection` 对任意触发成立（无参数动作，放宽只削弱 wf，不动 refinement） |
 | B19 | 组合点 | 候选人在本任期收到 leader 的 Append/Heartbeat：raft-rs `become_follower` 清空计票，spec 的 follower accept 保留 `votes_granted` | 先闭 `LLoseElection`（同任期、清票、无守卫），再作为 Follower 闭 accept；两段同一 Recv 触发 |
 | B20 | 边界条件（A4） | 组合定理按发送方的 rank 索引网络包，非 voter 的 `from` 无 rank | `step_pre`：六种建模类型 ⟹ `progress ∋ m.from`（原先只对三种响应要求）；`valid_incoming` 同步 |
-| B22 | 边界条件（0b-0） | 心跳 `commit > last_index` 时 `commit_to` abort；正确 leader 发 `min(matched, committed)`，畸形消息才触发 | `step_pre`：`MsgHeartbeat ⟹ m.commit <= last`；`valid_incoming` 同步 |
-| B23 | 宿主契约（0b-0） | `become_leader` 断言 `last_index == persisted`（上游注释：投票消息在持久化之后才发，候选人期间日志不变；单节点直接当选） | `step_pre`：Candidate 收 VoteResponse ⟹ `persisted == last`；单 voter 收 MsgHup/MsgTimeoutNow ⟹ 同上（`singleton_persisted`）；`RawNode::tick`/`campaign` 同；`valid_incoming` 判定 |
+| B22 | 边界条件（A5） | 心跳 `commit > last_index` 时 `commit_to` abort；正确 leader 发 `min(matched, committed)`，畸形消息才触发 | `step_pre`：`MsgHeartbeat ⟹ m.commit <= last`；`valid_incoming` 同步 |
+| B23 | 宿主契约（A5） | `become_leader` 断言 `last_index == persisted`（上游注释：投票消息在持久化之后才发，候选人期间日志不变；单节点直接当选） | `step_pre`：Candidate 收 VoteResponse ⟹ `persisted == last`；单 voter 收 MsgHup/MsgTimeoutNow ⟹ 同上（`singleton_persisted`）；`RawNode::tick`/`campaign` 同；`valid_incoming` 判定 |
 
-## 6. A3 施工顺序（按 §3 的组）
+## 6. 落地形态（A3 完成，2026-09-08）
 
-1. 视图与 ghost 字段：`log_view`（已有）、`votes_g`、`match_g`、`next_g`、`vote ↦ (has_voted, voted_for)`；
-   `coupled()` / `c_bound()`；`step_pre` 补 B4/B6/B10；B1 改 spec。
-2. 选举组：`step` 前奏（`LStepDown`）→ RequestVote 分支（`LGrantVote`/`LRejectVote`/`LCommitByVote`）
-   → `poll`（`LReceiveVoteGranted`/`LBecomeLeader`+`LClientRequest`/`LLoseElection`）→ `tick_election`（`LTimeout` + E1）。
-3. 复制组：`maybe_send_append`/`send_heartbeat`（`LSendAppendEntries`）→ `handle_append_entries`（三段）
-   → `handle_heartbeat` → `handle_append_response`（`LHandleAppendResponse`/`LHandleAppendReject`/`LAdvanceCommitIndex`）
-   → `on_persist_entries`。
-4. 宿主组：`RawNode::ready`/`advance` 的 `fully_closed` 出口合同；`msgs` 的发射耦合消费端。
-
-### 6.1 进度
-
-- **第 1 步（耦合层）完成，2026-09-08**：port 自有文件 `src/ports/raftrs/coupling.rs`。
-  - `Raft` 新增 ghost 字段 `log` / `c` / `votes_g` / `match_g` / `next_g`（编译期擦除，零运行时状态）；
-    `Raft::new`（受信）的 ensures 记录它们的初值、字面量的固定字段（`msgs` 空、
-    `pending_request_snapshot`、配置拷贝项）和 `confchange::restore` 的
-    "每个配置 id 都有 progress"。
-  - 视图：`msg_view`（§2.1 的表）、`state_view`（§1 的 α：`has_voted = vote != 0`）、
-    `votes_view`（V1）/ `match_view`（V2，去掉自己和 0）；`coupled() = replay(log) == state_view`。
-  - 不变量 `inv = wf ∧ gate ∧ c_bound ∧ coupled ∧ role_inv ∧ wire_ok ∧ log_inv ∧ fully_closed ∧ log wf`。
-    `gate` 是配置门的状态化（uncompacted、无快照请求、无 transfer、无 joint/learner、
-    `progress.dom() == voters`、`votes.dom() ⊆ voters`）；`role_inv` 是 V1/V2 的角色冻结；
-    `wire_ok` 是 E1（`msgs` 里每条都是 log 里某个 `Send` 的拷贝）。
-  - ghost 操作 `open_recv` / `open_tick` / `ghost_set` / `ghost_send` / `close_seg`：
-    只加不改（样本 ghost_log_exp.rs 的原则）。
-  - 起点：`RawNode::new_gated` 在 exec 里检查配置形状（非 joint、无 learner、无 auto_leave），
-    绑定 `c`，证 `inv` 且 `log == []`（`lemma_init_coupled`：空 log 回放 == 初始视图，即 LInit）。
-  - `step_pre` 补三条：`!gated_msg_type_spec`（门内类型）、线上响应来自已配置 peer
-    （原 `RawNode::step` 的检查，收进验证区入口）、心跳响应无 read-index 上下文。
-    `valid_incoming` 同步判定。三个门外 API（`report_snapshot` / `transfer_leader` /
-    `read_index`）标 `requires outside_gate()`（= false）：无验证调用方，宿主合同保持不可达。
-  - `tick` / `tick_heartbeat` 加 `!check_quorum`（门内恒假，MsgCheckQuorum 自步不可达）。
-- **第 2、3、4 步（选举组、复制组、宿主出口）完成，2026-09-08**：17 个原子动作全部在 port 里闭合。
-  - 段纪律：`step` 对 wire 消息开 Recv 组（`open_recv_if`），本地消息（term 0）不开组；
-    高任期先闭 LStepDown；处理器在同一 Recv 触发下闭自己的动作；什么都没做的组由 `settle`
-    回滚开组项。自发动作（LTimeout、LClientRequest、LAdvanceCommitIndex、LSendAppendEntries）
-    各自开 Tick 组。
-  - 发送：`RaftCore` 的发送函数给出函数式 ensures（`append_send_ok` / `heartbeat_send_ok`：
-    消息的 prev/entry/commit 与 α 一致，至多一条 entry），`Raft` 层包装在调用后用 `ghost_emit`
-    把新入队的每条消息记成一段 (Tick, Send, Close LSendAppendEntries)——规则 E1 的实现。
-    RequestVote 广播是同一语义 Send 的 N−1 份拷贝（`lemma_wire_ok_copy`）。
-  - `poll` 带 ghost 参数 `campaign`：自投票段闭 LTimeout（Send 在 `poll` 里、拷贝在 `campaign_kind`
-    的循环里），peer 的授票闭 LReceiveVoteGranted；Won 走 `become_leader`（闭 LBecomeLeader，
-    再经 `append_entry` 闭 LClientRequest）后 `bcast_append`；Lost 闭 LLoseElection。
-  - LAdvanceCommitIndex 的多数派守卫：`committed_index` 的 ensures 给出见证集 `w`（排序 shim 的
-    置换见证 + 无重复枚举），`lemma_replicator_count` 把它映射到 spec 的 `replicator_count`。
-  - `RawNode::wf` 含 `raft.inv()`：`ready` / `advance` / `on_persist_ready` / `propose` / `tick` /
-    `campaign` / `step_checked` 都保持它，即宿主循环每个出口 log 全闭合。门外 API
-    （`request_snapshot`、`on_entries_fetched`、`skip_bcast_commit`、`set_batch_append`）标
-    `outside_gate()`。
-  - 新增边界条件 B12–B19（§5）。`step` 加 `#[verifier::rlimit(120)]`（分发器一个函数体
-    承载全部分支；投票分支的证明已抽成 `lemma_grant_vote` / `lemma_reject_vote`）。
-- **A4（组合定理）完成，2026-09-08**：见 `raftrs-composition.md`。索引空间改为 rank（视图、
-  标签、`c_bound` 全部换算），Entry 带路由端点（`Recv(src, m)` / `Send(dst, m)`），`routed`
-  进 `inv_core`，close 加第三张票 `seg_dsts_ok`，B20，`theorem_compose` / `theorem_compose_safety`
-  与桥 `lemma_node_cert`。
+- 端口自有文件 `coupling.rs`：`Raft` 的 ghost 字段 `log / c / votes_g / match_g / next_g`（编译期擦除）；
+  视图 `msg_view`（§2.1）、`state_view`（§1 的 α，`has_voted = vote != 0`）、`votes_view`（V1）/
+  `match_view`（V2）；`coupled() = replay(log) == state_view`；ghost 操作 `open_recv / open_tick /
+  ghost_set / ghost_send / close_seg` 只加不改。`gate` 是配置门的状态化（uncompacted、无快照请求、
+  无 transfer、无 joint / learner、`progress.dom() == voters`、`votes.dom() ⊆ voters`、A5 加 `store.synchronous()`）。
+- 段纪律：`step` 对 wire 消息开 Recv 组（`open_recv_if`），本地消息（term 0）不开组；高任期先闭
+  LStepDown；处理器在同一 Recv 触发下闭自己的动作；什么都没做的组由 `settle` 回滚开组项。自发动作
+  （LTimeout、LClientRequest、LAdvanceCommitIndex、LSendAppendEntries）各自开 Tick 组。
+- 发送：`RaftCore` 的发送函数给出函数式 ensures（`append_send_ok / heartbeat_send_ok`），`Raft` 层
+  包装在调用后用 `ghost_emit` 把新入队的每条消息记成一段——E1 的实现；RequestVote 广播是同一语义
+  Send 的 N−1 份拷贝。
+- `poll` 带 ghost 参数 `campaign`：自投票段闭 LTimeout，peer 的授票闭 LReceiveVoteGranted；Won 走
+  `become_leader`（闭 LBecomeLeader，再经 `append_entry` 闭 LClientRequest）后 `bcast_append`；Lost 闭
+  LLoseElection。LAdvanceCommitIndex 的多数派守卫：`committed_index` 的 ensures 给出见证集 `w`（排序
+  shim 的置换见证 + 无重复枚举），`lemma_replicator_count` 把它映射到 spec 的 `replicator_count`。
+- `step` 带 `#[verifier::rlimit(120)]`（分发器一个函数体承载全部分支；投票分支的证明抽成
+  `lemma_grant_vote / lemma_reject_vote`）。三个门外 API（`report_snapshot / transfer_leader / read_index`）
+  标 `requires outside_gate()`（= false）。
+- A4 在此之上把索引空间换成 rank、Entry 带路由、`routed` 进 `inv_core`，见 `composition.md`。
 
 ## 7. 信任基最小化（2026-09-08 裁决：能挪进验证区的都挪）
 
@@ -324,11 +285,11 @@ Follower 时无标记写入，stutter。
 | 空存储启动 | 文档条款 | `RawNode::new` 核对 store 为空，`ensures` 初始状态满足 `LInit`；非空 store 明确返回"不在证书内"的错误码或单独入口 | 无（重启不建模是范围声明） |
 | Ready/advance 的持久化契约 | `advance*` 的 `requires persist_contract` | `advance*` 自行核对 `records` 与 store 的 `last_index`/term，不符返回错误 | 无 |
 | Storage 实现（tikv `PeerStorage`） | trait 契约 `requires/ensures` | 挪不进去：RocksDB 上的普通 Rust | **受信组件**，与 IronFleet 信任磁盘同级 |
-| 三处 `fatal!`（`commit_to` 越界、`hint_term` 为 None、冲突低于 commit） | `shims::abort`，受信 | 可选：A3 之后证不可达 | **崩溃即安全**的论证（进程终止不产生任何一步） |
+| 三处 `fatal!`（`commit_to` 越界、`hint_term` 为 None、冲突低于 commit） | A5 起 `abort` 带 `requires false`，全部是证明义务 | 已做（`port-audit.md` §6）：一处成 B22，两处证不可达 | 无（受信残留只剩两处容量 `debug_assert`） |
 | `Raft::new` 的受信假设（hard_state.term < MAX、`confchange::restore` 保 wf） | `external_body` 契约 | 空存储启动下前者平凡；后者随成员变更门外 | 与"空存储启动"合并 |
 
-最终证书的信任基：Storage 实现、宿主调用验证过的入口、abort 即安全。其余全部是
-Verus 检查过的。
+最终证书的信任基：Storage 实现、宿主调用验证过的入口、B23 等宿主契约、两处容量 `debug_assert`。
+其余全部是 Verus 检查过的。
 
 **落地（2026-09-08，同日）**：`Raft::valid_incoming`（`ensures r ==> step_pre(m)`，含 B4/B6/B10）
 与 `Raft::step_checked` / `RawNode::step_checked`（门外消息类型 `StepOutsideGate`，验证不过

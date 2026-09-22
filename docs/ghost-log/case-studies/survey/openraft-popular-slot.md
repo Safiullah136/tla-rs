@@ -1,7 +1,7 @@
 # openraft — re-score for the **popular** slot (axes 9 & 10 only)
 
 Sections 1-8 are **not** repeated. Read them in
-`scratchpad/survey/openraft.md` (identity, engine/runtime split, code-shape
+`openraft.md` (identity, engine/runtime split, code-shape
 metrics, Specula bug list, effort table, verdict 可选).
 This file adds only the two RUBRIC2 axes and re-reads the round-1 verdict
 against the *popular-slot* weighting (user base and production use dominate;

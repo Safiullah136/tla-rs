@@ -1,7 +1,7 @@
 # Young-slot candidates — discovery pass (2026-09-09)
 
 Scope: DISCOVERY only, per `RUBRIC2.md` §"Young slot" (base rubric:
-`/home/users/zihao/ghost-log-refinement/docs/ghost-log/case-study-survey/RUBRIC.md`).
+`RUBRIC.md`).
 Target: Rust implementation of a protocol with a crisp SAFETY property, core ≤ ~5K LOC,
 sequential handler code, ~0 unsafe/atomics, active in the last 12 months, real or emerging
 users, 0.x / recently-added major feature, preferably never model-checked at code level.
