@@ -81,10 +81,16 @@ raft-rs 在角色切换时用 `reset()` 清空 `prs.votes` 和所有 `matched`�
 `bcast_heartbeat` / `bcast_append` 给每个 follower 发的消息各不相同（commit、prev 不同），
 一条对应一个 `LSendAppendEntries` 段。统一的发射耦合：
 
-> 一个段内入队 `msgs` 的每条 wire 消息，其视图等于该段某个语义 `Send`；
+> 一个段内入队 `msgs` 的每条**建模类型**的 wire 消息，其视图等于该段某个语义 `Send`；
 > 语义 `Send` 可以有 0 到 N 条 wire 副本（单节点集群的 `LTimeout` 有 0 条）。
+> **A7-1（2026-09-22）**：非建模类型的 wire 消息（pre-vote 两种、转发的 MsgPropose、
+> MsgTransferLeader、MsgTimeoutNow）不承担任何义务——它是"零条语义消息"的 wire 消息
+> （BR1 的 k = 0），在证书之外；接收方也不为它开 Recv 组（`step` 的 `wire` 旗按建模类型判定，
+> 不再按 `term != 0`）。代码：`wire_ok = ∀ m ∈ msgs. wire_msg_ok(m)`，`wire_msg_ok(m) =
+> modeled(m) ⟹ from == id ∧ wire_recorded(m)`；新引理 `lemma_wire_ok_unmodeled`。
 
-安全证明的网络模型只要求网络里的包来自 `sent_packets`（子集 + 路由），少副本合法。
+安全证明的网络模型只要求网络里的包来自 `sent_packets`（子集 + 路由），少副本合法；组合定理
+只按 log 里的 `Send` 构造网络，非建模消息从不出现在 log 里，所以对它的放宽不触及定理。
 
 ## 3. 逐路径清点
 

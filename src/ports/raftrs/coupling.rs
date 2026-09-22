@@ -594,15 +594,19 @@ impl<T: Storage> Raft<T> {
         }
     }
 
-    /// Emission rule E1: every message queued for the wire is this node's,
-    /// of a modeled type, and a copy of a `Send` recorded in the ghost log.
+    /// Emission rule E1: every message of a modeled type queued for the wire
+    /// is this node's and a copy of a `Send` recorded in the ghost log.
+    /// [A7-1] A message of an unmodeled type (pre-vote, forwarded proposal,
+    /// transfer, timeout-now) carries no obligation: it is a wire message
+    /// with zero semantic sends (BR1 with k = 0), outside the certificate;
+    /// the receiving node never opens a `Recv` group for it either.
     pub open spec fn wire_ok(&self) -> bool {
-        forall|i: int| 0 <= i < self.msgs@.len() ==> {
-            let m = #[trigger] self.msgs@[i];
-            &&& modeled_msg_type(m.msg_type)
-            &&& m.from == self.r.id
-            &&& self.wire_recorded(m)
-        }
+        forall|i: int| 0 <= i < self.msgs@.len() ==> self.wire_msg_ok(#[trigger] self.msgs@[i])
+    }
+
+    /// What E1 asks of one queued message.
+    pub open spec fn wire_msg_ok(&self, m: Message) -> bool {
+        modeled_msg_type(m.msg_type) ==> (m.from == self.r.id && self.wire_recorded(m))
     }
 
     /// The `Send` a queued wire message copies: same view, and the same
@@ -749,27 +753,26 @@ impl<T: Storage> Raft<T> {
             && (m.msg_type == MessageType::MsgRequestVote || d == rank(self.voters(), m.to))
     }
 
+    /// `wire_msg_ok` on a log prefix.
+    pub open spec fn wire_msg_ok_in(&self, l: Seq<GEntry>, m: Message) -> bool {
+        modeled_msg_type(m.msg_type) ==> (m.from == self.r.id && self.wire_recorded_in(l, m))
+    }
+
     pub proof fn lemma_wire_ok_push(&self, l: Seq<GEntry>, e: GEntry)
         requires
             self.log@ == l.push(e),
-            forall|i: int| 0 <= i < self.msgs@.len() ==> {
-                let m = #[trigger] self.msgs@[i];
-                &&& modeled_msg_type(m.msg_type)
-                &&& m.from == self.r.id
-                &&& self.wire_recorded_in(l, m)
-            },
+            forall|i: int| 0 <= i < self.msgs@.len() ==> self.wire_msg_ok_in(l, #[trigger] self.msgs@[i]),
         ensures
             self.wire_ok(),
     {
-        assert forall|i: int| 0 <= i < self.msgs@.len() implies {
-            let m = #[trigger] self.msgs@[i];
-            self.wire_recorded(m)
-        } by {
+        assert forall|i: int| 0 <= i < self.msgs@.len() implies self.wire_msg_ok(#[trigger] self.msgs@[i]) by {
             let m = self.msgs@[i];
-            let (k, d) = choose|k: int, d: int| 0 <= k < l.len()
-                && l[k] == GEntry::Send(d, msg_view(self.voters(), m))
-                && (m.msg_type == MessageType::MsgRequestVote || d == rank(self.voters(), m.to));
-            assert(self.log@[k] == l[k]);
+            if modeled_msg_type(m.msg_type) {
+                let (k, d) = choose|k: int, d: int| 0 <= k < l.len()
+                    && l[k] == GEntry::Send(d, msg_view(self.voters(), m))
+                    && (m.msg_type == MessageType::MsgRequestVote || d == rank(self.voters(), m.to));
+                assert(self.log@[k] == l[k]);
+            }
         }
     }
 
@@ -1097,21 +1100,19 @@ impl<T: Storage> Raft<T> {
             self.wire_ok(),
     {
         assert(self.log@.take(pre.log@.len() as int) =~= pre.log@);
-        assert forall|i: int| 0 <= i < self.msgs@.len() implies {
-            let m = #[trigger] self.msgs@[i];
-            &&& modeled_msg_type(m.msg_type)
-            &&& m.from == self.r.id
-            &&& self.wire_recorded(m)
-        } by {
+        assert forall|i: int| 0 <= i < self.msgs@.len() implies self.wire_msg_ok(#[trigger] self.msgs@[i]) by {
             let m = self.msgs@[i];
             if i < pre.msgs@.len() {
                 assert(m == pre.msgs@[i]);
-                assert(pre.wire_recorded(m));
-                let (k, d) = choose|k: int, d: int| 0 <= k < pre.log@.len()
-                    && pre.log@[k] == GEntry::Send(d, msg_view(pre.voters(), m))
-                    && (m.msg_type == MessageType::MsgRequestVote || d == rank(pre.voters(), m.to));
-                assert(self.log@.take(pre.log@.len() as int)[k] == pre.log@[k]);
-                assert(self.log@[k] == GEntry::Send(d, msg_view(self.voters(), m)));
+                assert(pre.wire_msg_ok(m));
+                if modeled_msg_type(m.msg_type) {
+                    assert(pre.wire_recorded(m));
+                    let (k, d) = choose|k: int, d: int| 0 <= k < pre.log@.len()
+                        && pre.log@[k] == GEntry::Send(d, msg_view(pre.voters(), m))
+                        && (m.msg_type == MessageType::MsgRequestVote || d == rank(pre.voters(), m.to));
+                    assert(self.log@.take(pre.log@.len() as int)[k] == pre.log@[k]);
+                    assert(self.log@[k] == GEntry::Send(d, msg_view(self.voters(), m)));
+                }
             } else {
                 assert(m == x);
                 assert(self.log@[self.log@.len() - 1] == GEntry::Send(rank(self.voters(), m.to), msg_view(self.voters(), m)));
@@ -1134,15 +1135,31 @@ impl<T: Storage> Raft<T> {
         ensures
             self.wire_ok(),
     {
-        assert forall|i: int| 0 <= i < self.msgs@.len() implies {
-            let m = #[trigger] self.msgs@[i];
-            &&& modeled_msg_type(m.msg_type)
-            &&& m.from == self.r.id
-            &&& self.wire_recorded(m)
-        } by {
+        assert forall|i: int| 0 <= i < self.msgs@.len() implies self.wire_msg_ok(#[trigger] self.msgs@[i]) by {
             if i < pre.msgs@.len() {
                 assert(self.msgs@[i] == pre.msgs@[i]);
-                assert(pre.wire_recorded(pre.msgs@[i]));
+                assert(pre.wire_msg_ok(pre.msgs@[i]));
+            } else { assert(self.msgs@[i] == x); }
+        }
+    }
+
+    /// [A7-1] `wire_ok` after one wire push of an unmodeled type: E1 asks
+    /// nothing of it (zero semantic sends), the log need not move.
+    pub proof fn lemma_wire_ok_unmodeled(&self, pre: Raft<T>, x: Message)
+        requires
+            pre.wire_ok(),
+            pre.r.id == self.r.id,
+            pre.log@ == self.log@,
+            pre.prs.conf == self.prs.conf,
+            self.msgs@ == pre.msgs@.push(x),
+            !modeled_msg_type(x.msg_type),
+        ensures
+            self.wire_ok(),
+    {
+        assert forall|i: int| 0 <= i < self.msgs@.len() implies self.wire_msg_ok(#[trigger] self.msgs@[i]) by {
+            if i < pre.msgs@.len() {
+                assert(self.msgs@[i] == pre.msgs@[i]);
+                assert(pre.wire_msg_ok(pre.msgs@[i]));
             } else { assert(self.msgs@[i] == x); }
         }
     }
@@ -1393,30 +1410,19 @@ impl<T: Storage> Raft<T> {
             long.take(short.len() as int) == short,
             is_opener(long.last()) || short == long,
             long.len() == short.len() + 1 || short == long,
-            forall|i: int| 0 <= i < msgs.len() ==> {
-                let m = #[trigger] msgs[i];
-                &&& modeled_msg_type(m.msg_type)
-                &&& m.from == id
-                &&& self.wire_recorded_in(long, m)
-            },
+            forall|i: int| 0 <= i < msgs.len() ==> self.wire_msg_ok_in(long, #[trigger] msgs[i]),
         ensures
-            forall|i: int| 0 <= i < msgs.len() ==> {
-                let m = #[trigger] msgs[i];
-                &&& modeled_msg_type(m.msg_type)
-                &&& m.from == id
-                &&& self.wire_recorded_in(short, m)
-            },
+            forall|i: int| 0 <= i < msgs.len() ==> self.wire_msg_ok_in(short, #[trigger] msgs[i]),
     {
-        assert forall|i: int| 0 <= i < msgs.len() implies {
-            let m = #[trigger] msgs[i];
-            self.wire_recorded_in(short, m)
-        } by {
+        assert forall|i: int| 0 <= i < msgs.len() implies self.wire_msg_ok_in(short, #[trigger] msgs[i]) by {
             let m = msgs[i];
-            let (k, d) = choose|k: int, d: int| 0 <= k < long.len()
-                && long[k] == GEntry::Send(d, msg_view(self.voters(), m))
-                && (m.msg_type == MessageType::MsgRequestVote || d == rank(self.voters(), m.to));
-            assert(k < short.len());
-            assert(short[k] == long[k]);
+            if modeled_msg_type(m.msg_type) {
+                let (k, d) = choose|k: int, d: int| 0 <= k < long.len()
+                    && long[k] == GEntry::Send(d, msg_view(self.voters(), m))
+                    && (m.msg_type == MessageType::MsgRequestVote || d == rank(self.voters(), m.to));
+                assert(k < short.len());
+                assert(short[k] == long[k]);
+            }
         }
     }
 
@@ -1447,16 +1453,12 @@ impl<T: Storage> Raft<T> {
         proof {
             self.lemma_emit(l, ms, n0, ms.len() as int);
             let e = self.log@;
-            assert forall|i: int| 0 <= i < ms.len() implies {
-                let m = #[trigger] ms[i];
-                &&& modeled_msg_type(m.msg_type)
-                &&& m.from == self.r.id
-                &&& self.wire_recorded(m)
-            } by {
+            assert forall|i: int| 0 <= i < ms.len() implies self.wire_msg_ok(#[trigger] ms[i]) by {
                 let m = ms[i];
-                if i < n0 {
+                if i < n0 && modeled_msg_type(m.msg_type) {
                     assert(ms.take(n0)[i] == ms[i]);
                     assert(pre.msgs@[i] == m);
+                    assert(pre.wire_msg_ok(m));
                     assert(pre.wire_recorded(m));
                     let (k, d) = choose|k: int, d: int| 0 <= k < l.len()
                         && l[k] == GEntry::Send(d, msg_view(voters, m))

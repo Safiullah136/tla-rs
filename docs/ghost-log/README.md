@@ -59,7 +59,7 @@ raft-rs 这条线的全部工作按时间排成一条 A 线。旧编号（Phase 
 |---|---|---|
 | B1–B23 | 信任边界条件：代码与 spec 不对齐、靠假设或视图选择处理的点。常引：B1 拒票守卫放宽为 `true`；B6 单条 entry；B7 受信 abort（A5 已撤销）；B12 wire 消息带任期；B20 建模消息来自已配置 voter；B22 心跳 commit 不越界；B23 胜选时日志已持久化 | `raftrs/coupling.md` §5 |
 | T1–T9 | 移植允许的变换类别（T3 等价重写、T4 单态化/Deref、T5 去 unsafe、T9 零星改写） | `raftrs/port-audit.md` §2 |
-| E1 | 发射规则：队列里每条 wire 消息在 ghost log 里有对应 Send，内容等于当时状态的视图 | `raftrs/coupling.md` §2 |
+| E1 | 发射规则：队列里每条**建模类型**的 wire 消息在 ghost log 里有对应 Send，内容等于当时状态的视图；非建模类型是零语义消息，在证书外（A7-1） | `raftrs/coupling.md` §2 |
 | V1–V3 | 三条视图约定：votes_granted 角色冻结、match_index leader 冻结、next_index ghost 影子 | `raftrs/coupling.md` §1 |
 | H1–H8 | A0 第三轮硬化挖出的八项 raft-rs 行为 | `spec/raft-spec.md` §3 |
 | BR1–BR3 | batching 的三条方法层规则：捆包视图、ghost 分解、修改即重发（旧名 R1–R3，因与 A2 记录号撞名改为 BR） | `raftrs/roadmap.md` §3 |

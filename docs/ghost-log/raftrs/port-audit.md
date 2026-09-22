@@ -305,6 +305,13 @@ usize::MAX/2`，配置校验缺失，价值低；`advance` 不跟在 `ready` 之
 新加的 apply 游标子句是**信任**的——这恰是 findings #1 的位置。(2) 对拍与基准不受影响：全部改动是契约，
 无一行执行逻辑变化（diff-2 规则）。
 
+### 6.1 A7-1：门外消息放宽（2026-09-22）
+
+E1 从"队列里每条消息都是建模类型且在 log 里有 Send"放宽为"建模类型的消息才需要"（`coupling.rs`
+的 `wire_msg_ok`）；`step` 开 Recv 组的判据从 `m.term != 0` 改为 `modeled_msg_type`（门内二者一致，
+证明里断言了这一点）。新增引理 `lemma_wire_ok_unmodeled`。方法层与组合定理零改动：网络只由 log
+里的 Send 构造，非建模消息从不进 log。这是 pre-vote、提议转发、leader transfer 三项共用的前置。
+
 ## 7. diff-2 规则（A3 起生效）
 
 - 插桩只加行：`git diff <A2 基线> -- src/ports/raftrs` 的每一个 `+` 行必须是

@@ -2624,7 +2624,12 @@ impl<T: Storage> Raft<T> {
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let ghost l_entry = self.log@;
-        let ghost wire = m.term != 0;
+        // [A7-1] a Recv group opens only for a modeled type; an unmodeled wire
+        // message (pre-vote, forwarded proposal, ...) is a zero-send message the
+        // certificate does not see. Inside the current gate this coincides with
+        // `m.term != 0` (step_pre: modeled ⟹ term > 0, local ⟹ term == 0).
+        let ghost wire = modeled_msg_type(m.msg_type);
+        proof { assert(wire == (m.term != 0)); }
         self.open_recv_if(Ghost(wire), Ghost(rank(self.voters(), m.from)), Ghost(msg_view(self.voters(), m)));
         // Handle the message term, which may result in our stepping down to a follower.
         if m.term == 0 {

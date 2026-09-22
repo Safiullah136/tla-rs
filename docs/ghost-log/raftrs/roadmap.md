@@ -85,7 +85,7 @@ A5 的顺序原则（用户，2026-09-22）记在这里，因为后面每期都�
 
 | # | 事项 | 估计 | spec | 耦合层 | 方法层 | 安全证明 | 要点 |
 |---|---|---|---|---|---|---|---|
-| 1 | **门外消息放宽**（前置，三项共用） | 2–3 天 | 不动 | 改 | 改 | 不动 | `wire_ok` / E1 现在要求队列里每条消息都是建模类型；开门后 pre-vote 的两种消息、转发的 MsgPropose、MsgTransferLeader、MsgTimeoutNow 会出现在队列里。把 E1 放宽到允许"零语义消息"的 wire 消息（BR1 的 k = 0），组合定理的网络视图把它们丢掉 |
+| 1 | **门外消息放宽**（前置，三项共用）——**✅ 2026-09-22**：`wire_ok` 改为只约束建模类型（`wire_msg_ok`），`step` 的 Recv 组按建模类型开；组合定理无需改动（网络只由 log 的 Send 构造） | 半天（实耗） | 不动 | 改 | 不动 | 不动 | `wire_ok` / E1 现在要求队列里每条消息都是建模类型；开门后 pre-vote 的两种消息、转发的 MsgPropose、MsgTransferLeader、MsgTimeoutNow 会出现在队列里。把 E1 放宽到允许"零语义消息"的 wire 消息（BR1 的 k = 0），组合定理的网络视图把它们丢掉 |
 | 2 | **pre-vote + priority** | 3–5 天 | 不动 | 改 | — | 不动 | α 把 PreCandidate 映成 Follower，pre-vote 轮不改任期不改投票，是 stutter；priority 只让拒票更多，`LRejectVote` 守卫已是 `true`（B1）。验证器会在真实语义下重新标出 #511 的路径（term 0 拒低优先级 PreVote ⇒ 响应 term 0 ⇒ `send()` 的任期规则），这是第一次在门外跑"验证器先说话" |
 | 3 | **group commit** | 2–3 天 | 不动 | 改：一条引理 | — | 不动 | `maximal_committed_index` 的 `use_group_commit` 分支取 `min(m.index, quorum_index)`，不大于多数派位置，应仍满足 LAdvanceCommitIndex 的守卫；在 A3 的多数派见证引理旁边补一条。tikv 特有、决定提交位置，prove-or-find 最好的靶子：证出来是"tikv 扩展被证安全"，证不出来是候选 bug |
 | 4 | **转发 / leader transfer / check_quorum** | 3–5 天 | **check_quorum 要加一个动作** | 改 | — | **补一支** | 转发 = follower stutter + leader 的 LClientRequest；transfer = leader 发 TimeoutNow 时 stutter、目标节点立刻 LTimeout（`CAMPAIGN_TRANSFER`）。check_quorum 的 step-down 是 leader 在**同任期**转 follower，spec 里没有（`LLoseElection` 要 Candidate，`LStepDown` 要更高任期），需加 `LAbdicate` 并在安全证明里补这一支（同任期不可能再选出 leader，不变量不受影响）。check_quorum 的时钟语义本身不证 |
