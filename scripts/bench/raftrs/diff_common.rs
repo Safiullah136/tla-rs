@@ -69,7 +69,14 @@ impl Scenario {
                     cfg.max_size_per_msg = 1024;
                     cfg.max_inflight_msgs = 4;
                 }
-                RawNode::new(&cfg, storage, &logger()).unwrap()
+                let mut node = RawNode::new(&cfg, storage, &logger()).unwrap();
+                if cfg_kind == 2 {
+                    // group commit (A7-3): voters 1,2 | 3,4 | 5 in three groups
+                    node.raft.enable_group_commit(true);
+                    let groups: Vec<(u64, u64)> = voters.iter().map(|&v| (v, (v + 1) / 2)).collect();
+                    node.raft.assign_commit_groups(&groups);
+                }
+                node
             })
             .collect();
         Scenario { nodes, isolated: vec![false; n as usize], iso_until: vec![0; n as usize], queue: Vec::new(), out: Vec::new() }

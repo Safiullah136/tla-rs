@@ -9,7 +9,7 @@
 ## 0. 结论
 
 核心路径全部闭合：17 个动作全部有 raft-rs 落点，条件是 §1 的三条视图约定、§2 的发射规则 E1、
-§5 的一处 spec 放宽（B1）和一组网络边界条件（B4–B26，在 `step_pre` 里声明、`valid_incoming` 里判定）。
+§5 的一处 spec 放宽（B1）和一组网络边界条件（B4–B27，在 `step_pre` 里声明、`valid_incoming` 里判定；B27 是 API 契约）。
 不变量 `inv = wf ∧ gate ∧ c_bound ∧ coupled ∧ role_inv ∧ wire_ok ∧ routed ∧ log_inv ∧ fully_closed ∧ log wf`；
 `RawNode::wf` 含 `raft.inv()`，宿主循环的每个出口 log 全闭合。
 
@@ -287,6 +287,7 @@ Follower 时无标记写入，stutter。
 | B24 | 边界条件（A7-2） | raft-rs 同意 pre-vote 时用默认消息回应，commit 字段为 0/0；spec 的 `LGrantPreVote` 应答 commit 0/0。PreCandidate 靠这条应答赢时立刻开真选举（要 headroom；单 voter 要 B23 的持久化） | `step_pre`：`MsgRequestPreVoteResponse ∧ !reject ⟹ commit == 0 ∧ commit_term == 0`；`PreCandidate 收 PreVoteResponse ⟹ headroom ∧ singleton_persisted`；`valid_incoming` 判定 |
 | B25 | 宿主契约（A7-2，**验证器标出**） | raft-rs #511：任期 0 的节点拒绝 pre-vote（对方日志不新，或等长而优先级低）时应答带 term 0，`send()` 的"term should be set"断言触发。`abort` 带 `requires false` 后成为 `step` 入口的义务 | `step_pre`：`MsgRequestPreVote ∧ term == 0 ⟹ !prevote_refused_at_term0(m)`（拒绝条件按 `is_up_to_date` 与 `get_priority` 逐字写成 spec）；`valid_incoming` 判定并丢弃；`findings.md` Finding 3 |
 | B26 | 边界条件（A7-2，**验证器标出**，spec 层） | raft-rs 在拒绝 PreVote 的路径上也跑 `maybe_commit_by_vote`，而 PreVote 不改任期：节点可按高任期候选人的 commit 位置提交。spec 的 `LCommitByVote` 有 `vote_term <= current_term`，安全证明的 commit 见证 `ServerCommitPrefix` 依赖它：从更高任期继承的 commit 不必在中间任期 leader 的日志里，H4 的 stale-append 捷径（prev < commit ⟹ 答 match = commit）此时会声称对方日志不满足的 match，`ResponsesAgree` 破 | 不放宽 spec（放宽要重做 commit 见证与 H4 的论证）；`step_pre`：`MsgRequestPreVote ∧ m.term > term ⟹ !would_commit_by_vote(m)`（会被采纳的 commit 位置才挡），`valid_incoming` 判定并丢弃；`findings.md` Finding 4 |
+| B27 | API 契约（A7-3） | `assign_commit_groups` 对每对 `(peer, group)` 断言 `group > 0`（上游文档："`group_id` should be larger than 0"） | requires：`forall i. ids[i].1 > 0`；宿主按文档调用。`commit_group_id` 不进任何视图，赋值保 `inv`（`lemma_inv_after_group_change`） |
 
 ## 6. 落地形态（A3 完成，2026-09-08）
 

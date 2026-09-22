@@ -84,7 +84,8 @@ impl Configuration {
     pub fn committed_index(&self, use_group_commit: bool, l: &impl AckedIndexer) -> (r: (u64, bool))
         ensures
             // [port, A3] with no outgoing half the answer is the incoming majority's
-            (!use_group_commit && self.incoming_view().len() > 0 && self.outgoing_view().len() == 0) ==>
+            // ([A7-3] with or without group commit)
+            (self.incoming_view().len() > 0 && self.outgoing_view().len() == 0) ==>
                 exists|w: Set<u64>| #[trigger] w.subset_of(self.incoming_view())
                     && w.len() >= self.incoming_view().len() / 2 + 1
                     && forall|v: u64| #[trigger] w.contains(v) ==> super::acked_idx(l, v) >= r.0,

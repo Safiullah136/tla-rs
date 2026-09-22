@@ -919,19 +919,30 @@ impl<T: Storage> Raft<T> {
     /// different groups are committed.
     ///
     /// You should use `assign_commit_groups` to configure peer groups.
-    // [A3] group commit is outside the gate: no verified caller
+    // [A7-3] group commit is inside the gate: the switch changes no modeled state;
+    // the commit it may trigger closes LAdvanceCommitIndex as usual (its quorum
+    // witness holds with or without group commit, `committed_index`)
     pub fn enable_group_commit(&mut self, enable: bool)
-        requires old(self).wf(), outside_gate(),
-        ensures self.wf(),
+        requires old(self).inv(),
+        ensures self.inv(), self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
+        let ghost pre = *self;
         self.mut_prs().enable_group_commit(enable);
+        proof {
+            assert(self.prs.progress@ == pre.prs.progress@);
+            assert(self.match_view() =~= pre.match_view());
+            assert(self.inv());
+        }
         if StateRole::Leader == self.state && !enable && self.maybe_commit() {
             self.bcast_append();
         }
     }
 
     /// Whether enable group commit.
-    pub fn group_commit(&self) -> bool {
+    pub fn group_commit(&self) -> (r: bool)
+        ensures r == self.prs.group_commit,
+    {
         self.prs().group_commit()
     }
 
@@ -941,18 +952,37 @@ impl<T: Storage> Raft<T> {
     ///
     /// The group information is only stored in memory. So you need to configure
     /// it every time a raft state machine is initialized or a snapshot is applied.
-    #[verifier::external_body] // [A2 R1] body not yet verified
+    // [A7-3] verified. raft-rs asserts `group_id > 0` on every pair: with `abort`
+    // as `requires false` that is an input contract of the API (B27).
     pub fn assign_commit_groups(&mut self, ids: &[(u64, u64)])
-        requires old(self).wf(),
-        ensures self.wf(),
+        requires old(self).inv(),
+            forall|i: int| 0 <= i < ids@.len() ==> (#[trigger] ids@[i]).1 > 0, // [A7-3 B27]
+        ensures self.inv(), self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
-        let prs = self.mut_prs();
-        for (peer_id, group_id) in ids {
-            assert!(*group_id > 0);
-            if let Some(pr) = prs.get_mut(*peer_id) {
-                pr.commit_group_id = *group_id;
-            } else {
-                continue;
+        let ghost g0 = *self;
+        // [port, T3] `for (peer_id, group_id) in ids` with `if let Some(pr) = get_mut(..)
+        // else continue` as an index loop with a key check (mutable borrows in an
+        // `if let` have no vstd model); one assignment per configured peer, as before
+        let mut k: usize = 0;
+        while k < ids.len()
+            invariant
+                k <= ids.len(), self.inv(),
+                self.r == g0.r, self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c,
+                self.votes_g == g0.votes_g, self.match_g == g0.match_g, self.next_g == g0.next_g,
+                self.prs.progress@.dom() == g0.prs.progress@.dom(),
+                self.prs == (ProgressTracker { progress: self.prs.progress, ..g0.prs }),
+                forall|i: int| 0 <= i < ids@.len() ==> (#[trigger] ids@[i]).1 > 0,
+            decreases ids.len() - k,
+        {
+            let (peer_id, group_id) = ids[k];
+            k += 1;
+            assert!(group_id > 0);
+            if self.prs.progress.contains_key(&peer_id) {
+                let ghost pre = *self;
+                let pr = self.mut_prs().get_mut(peer_id).unwrap();
+                pr.commit_group_id = group_id;
+                proof { Self::lemma_inv_after_group_change(&pre, self, peer_id); }
             }
         }
         if StateRole::Leader == self.state && self.group_commit() && self.maybe_commit() {
@@ -961,13 +991,31 @@ impl<T: Storage> Raft<T> {
     }
 
     /// Removes all commit group configurations.
-    #[verifier::external_body] // [A2 R1] body not yet verified
+    // [A7-3] verified
     pub fn clear_commit_group(&mut self)
-        requires old(self).wf(),
-        ensures self.wf(),
+        requires old(self).inv(),
+        ensures self.inv(), self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
-        for (_, pr) in self.mut_prs().iter_mut() {
+        // [port, T3] `for (_, pr) in self.mut_prs().iter_mut()` as a key-snapshot
+        // loop with `get_mut` (mutable iteration has no vstd model)
+        let ghost g0 = *self;
+        let ids = crate::ports::raftrs::shims::keys_of(&self.prs.progress);
+        for k in 0..ids.len()
+            invariant
+                self.inv(),
+                self.r == g0.r, self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c,
+                self.votes_g == g0.votes_g, self.match_g == g0.match_g, self.next_g == g0.next_g,
+                self.prs.progress@.dom() == g0.prs.progress@.dom(),
+                self.prs == (ProgressTracker { progress: self.prs.progress, ..g0.prs }),
+                ids@.to_set() == g0.prs.progress@.dom(),
+        {
+            let id = ids[k];
+            proof { assert(ids@.contains(id)); assert(ids@.to_set().contains(id)); }
+            let ghost pre = *self;
+            let pr = self.mut_prs().get_mut(id).unwrap();
             pr.commit_group_id = 0;
+            proof { Self::lemma_inv_after_group_change(&pre, self, id); }
         }
     }
 
@@ -975,10 +1023,10 @@ impl<T: Storage> Raft<T> {
     /// over group.
     ///
     /// If it can't get a correct answer, `None` is returned.
-    #[verifier::external_body] // [A2 R1] body not yet verified
+    // [A7-3] verified: a pure read (the tracker's `maximal_committed_index` leaves it as it is)
     pub fn check_group_commit_consistent(&mut self) -> Option<bool>
-        requires old(self).wf(),
-        ensures self.wf(),
+        requires old(self).inv(),
+        ensures self.inv(), *self == *old(self),
     {
         if self.state != StateRole::Leader {
             return None;
@@ -1995,7 +2043,7 @@ impl<T: Storage> Raft<T> {
             assert(!self.r.check_quorum && self.r.max_msg_size == 0 && !self.r.skip_bcast_commit
                 && !self.r.batch_append && self.r.disable_proposal_forwarding);
             assert(self.prs.conf.voters.outgoing_view() == Set::<u64>::empty() && self.prs.conf.learners@ == Set::<u64>::empty()
-                && self.prs.conf.learners_next@ == Set::<u64>::empty() && !self.prs.conf.auto_leave && !self.prs.group_commit);
+                && self.prs.conf.learners_next@ == Set::<u64>::empty() && !self.prs.conf.auto_leave);
             assert(self.prs.progress@.dom() == self.voters());
             assert(self.prs.votes@.dom().subset_of(self.voters()));
             assert(self.gate_base());

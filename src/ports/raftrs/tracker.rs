@@ -290,7 +290,9 @@ impl ProgressTracker {
     }
 
     /// Whether enable group commit.
-    pub fn group_commit(&self) -> bool {
+    pub fn group_commit(&self) -> (r: bool)
+        ensures r == self.group_commit,
+    {
         self.group_commit
     }
 
@@ -391,13 +393,13 @@ impl ProgressTracker {
     ///
     /// Eg. If the matched indexes are `[2,2,2,4,5]`, it will return `2`.
     /// If the matched indexes and groups are `[(1, 1), (2, 2), (3, 2)]`, it will return `1`.
-    // [port, A3] Inside the gate (no group commit, simple configuration) the
-    // result is acknowledged by a majority of the voters: the quorum witness
-    // of the spec's LAdvanceCommitIndex.
+    // [port, A3] Inside the gate (simple configuration) the result is
+    // acknowledged by a majority of the voters: the quorum witness of the
+    // spec's LAdvanceCommitIndex. [A7-3] Group commit only lowers the answer.
     pub fn maximal_committed_index(&mut self) -> (r: (u64, bool))
         ensures
             *self == *old(self),
-            (!self.group_commit && self.conf.voters.incoming_view().len() > 0
+            (self.conf.voters.incoming_view().len() > 0
                 && self.conf.voters.outgoing_view().len() == 0) ==>
                 exists|w: Set<u64>| #[trigger] w.subset_of(self.conf.voters.incoming_view())
                     && w.len() >= self.conf.voters.incoming_view().len() / 2 + 1
@@ -407,7 +409,7 @@ impl ProgressTracker {
             .voters
             .committed_index(self.group_commit, &self.progress);
         proof {
-            if !self.group_commit && self.conf.voters.incoming_view().len() > 0
+            if self.conf.voters.incoming_view().len() > 0
                 && self.conf.voters.outgoing_view().len() == 0 {
                 let voters = self.conf.voters.incoming_view();
                 let w = choose|w: Set<u64>| #[trigger] w.subset_of(voters)

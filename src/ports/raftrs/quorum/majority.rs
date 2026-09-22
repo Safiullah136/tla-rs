@@ -85,10 +85,12 @@ impl Configuration {
     /// If the matched indexes and groups are `[(1, 1), (2, 2), (3, 2)]`, it will return `1`.
     // [port, A3] The quorum witness: a majority of the voters acknowledge at
     // least the returned index (the spec's replication guard, LAdvanceCommitIndex).
+    // [A7-3] With group commit too: every answer of the group branch is at or
+    // below the majority position (a `min` with it, or the smallest match).
     pub fn committed_index(&self, use_group_commit: bool, l: &impl AckedIndexer) -> (r: (u64, bool))
         ensures
             self.voters_view().len() == 0 ==> r.0 == u64::MAX,
-            (!use_group_commit && self.voters_view().len() > 0) ==>
+            self.voters_view().len() > 0 ==>
                 exists|w: Set<u64>| #[trigger] w.subset_of(self.voters_view())
                     && w.len() >= self.voters_view().len() / 2 + 1
                     && forall|v: u64| #[trigger] w.contains(v) ==> super::acked_idx(l, v) >= r.0,
@@ -207,6 +209,17 @@ impl Configuration {
 
         let quorum = crate::ports::raftrs::majority(matched.len());
         let quorum_index = matched[quorum - 1];
+        // [A7-3] the witness is for the majority position; what follows only lowers it
+        let ghost voters = self.voters_view();
+        let ghost qci = quorum_index.index;
+        proof {
+            assert(quorum as int - 1 == matched@.len() as int / 2);
+            assert(exists|w: Set<u64>| #[trigger] w.subset_of(voters) && w.len() >= voters.len() / 2 + 1
+                && forall|v: u64| #[trigger] w.contains(v) ==> super::acked_idx(l, v) >= qci);
+            if matched@.len() as int / 2 < matched@.len() as int - 1 {
+                assert(matched@[matched@.len() as int / 2].index >= matched@[matched@.len() as int - 1].index);
+            }
+        }
         if !use_group_commit {
             return (quorum_index.index, false);
         }
@@ -217,7 +230,11 @@ impl Configuration {
         // not support continue yet) as an index loop; body unchanged.
         let mut mi: usize = 0;
         while mi < matched.len()
-            invariant mi <= matched.len(), use_group_commit, self.voters_view().len() > 0,
+            invariant mi <= matched.len(), use_group_commit, voters.len() > 0, voters == self.voters_view(),
+                quorum_commit_index == qci, matched@.len() >= 1,
+                matched@[matched@.len() as int - 1].index <= qci,
+                exists|w: Set<u64>| #[trigger] w.subset_of(voters) && w.len() >= voters.len() / 2 + 1
+                    && forall|v: u64| #[trigger] w.contains(v) ==> super::acked_idx(l, v) >= qci,
             decreases matched.len() - mi,
         {
             let m = &matched[mi];
@@ -233,12 +250,16 @@ impl Configuration {
             if checked_group_id == m.group_id {
                 continue;
             }
-            return (cmp::min(m.index, quorum_commit_index), true);
+            let r0 = cmp::min(m.index, quorum_commit_index);
+            proof { lemma_witness_weaken(voters, l, qci, r0); }
+            return (r0, true);
         }
         if single_group {
             (quorum_commit_index, false)
         } else {
-            (matched.last().unwrap().index, false)
+            let last = matched.last().unwrap().index;
+            proof { lemma_witness_weaken(voters, l, qci, last); }
+            (last, false)
         }
     }
 
@@ -417,6 +438,21 @@ impl Configuration {
 }
 
 /// [port, A3] The voters a check function answers `Some(true)` for.
+/// [A7-3] A quorum witness for one index is a witness for every lower index.
+pub proof fn lemma_witness_weaken<L: AckedIndexer>(voters: Set<u64>, l: &L, hi: u64, lo: u64)
+    requires
+        lo <= hi,
+        exists|w: Set<u64>| #[trigger] w.subset_of(voters) && w.len() >= voters.len() / 2 + 1
+            && forall|v: u64| #[trigger] w.contains(v) ==> super::acked_idx(l, v) >= hi,
+    ensures
+        exists|w: Set<u64>| #[trigger] w.subset_of(voters) && w.len() >= voters.len() / 2 + 1
+            && forall|v: u64| #[trigger] w.contains(v) ==> super::acked_idx(l, v) >= lo,
+{
+    let w = choose|w: Set<u64>| #[trigger] w.subset_of(voters) && w.len() >= voters.len() / 2 + 1
+        && forall|v: u64| #[trigger] w.contains(v) ==> super::acked_idx(l, v) >= hi;
+    assert forall|v: u64| #[trigger] w.contains(v) implies super::acked_idx(l, v) >= lo by {}
+}
+
 pub open spec fn granted_set(voters: Set<u64>, f: spec_fn(u64) -> Option<bool>) -> Set<u64> {
     voters.filter(|id: u64| f(id) == Some(true))
 }

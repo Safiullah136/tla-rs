@@ -96,7 +96,7 @@ KV 格式化函数（29 行）真正删除。
 | ReadIndex：`step` 中 `MsgReadIndex*`、`handle_ready_read_index` | 依赖 read_only.rs，随文件 gate 出场 | |
 | leader transfer：`handle_transfer_leader`、`MsgTransferLeader`、`MsgTimeoutNow` | 未建模 | 分支保留为不可达（宿主不发） |
 | learner / priority：`Progress.is_learner`、~~`Config.priority`~~ | learners 恒空；**priority A7-2 起任意**（只让拒票更多，B1 覆盖；#511 见 B25） | |
-| group commit：`use_group_commit`、`committed_index` 的 group 分支 | `enable_group_commit(false)` | tikv 扩展，spec 未建模 |
+| ~~group commit：`use_group_commit`、`committed_index` 的 group 分支~~ | **A7-3 起在门内**：group 分支的答案不高于多数派位置，同一见证成立（§6.3） | tikv 扩展被证安全；差分测试 cfg 2 开着 group commit |
 | 批量 entries：`prepare_send_entries` 一次多条 | `Config.max_size_per_msg = 0`（单 entry/消息） | spec 单条载荷一一对应（对齐文档 §4.1 #3） |
 | 提议转发：`disable_proposal_forwarding` | = true | follower 不转发 propose |
 | batch_append / skip_bcast_commit | 默认 false | 保持一条 AE 一条响应 |
@@ -329,6 +329,26 @@ E1 从"队列里每条消息都是建模类型且在 log 里有 Send"放宽为"�
 PreCandidate 赢后对本消息 `reopen_recv_if` 再 `settle`（证书不依赖"拒绝应答不可能赢"的计票事实）；
 `reset` / `become_follower` 新增"无建模变化 ⟹ log 不变"的 ensures；`poll` 加 `rlimit(60)`。
 结果：pinned 1837 项 0 错误、自动 trigger 0；rolling 同；差分测试 32/32（§8，cfg 1 开着 pre_vote）。
+
+### 6.3 A7-3：group commit（2026-09-22）
+
+prove-or-find 的结果是 **prove**：tikv 的 group commit 在证书内被证安全，spec、方法层、安全证明零改动。
+
+- **一条引理，如预期**。`MajorityConfig::committed_index` 的 A3 见证原来只对 `!use_group_commit`
+  给出"多数派 ack ≥ 返回值"；group 分支的三个出口——`min(m.index, quorum_index)`、单 group 时的
+  `quorum_index`、多 group 时的 `matched.last()`（排序后最小的 match）——都不高于多数派位置
+  `quorum_index`，见证按 `lemma_witness_weaken`（同一 w，界降低）搬过去。ensures 去掉
+  `!use_group_commit` 前件，`JointConfig::committed_index`、`ProgressTracker::maximal_committed_index`
+  同步；leader 的 `maybe_commit` 闭 `LAdvanceCommitIndex` 的证明一行没改。
+- **门**：`gate_base` 去掉 `!group_commit`；`enable_group_commit` 从 `outside_gate()` 变为验证过的
+  入口（`inv` 进出），`assign_commit_groups` / `clear_commit_group` / `check_group_commit_consistent`
+  三个 R1 external_body 转为验证（T3：`if let Some(pr) = get_mut(..)` 改键检查 + `get_mut`，`iter_mut`
+  改键快照循环）。`commit_group_id` 只进 `committed_index` 的分组比较，不进任何视图：
+  `lemma_inv_after_group_change` 证一次赋值保 `inv`。
+- **一处 API 契约（B27）**：`assign_commit_groups` 对每对 `(peer, group)` 断言 `group > 0`（上游文档
+  也这么写）；`abort` 带 `requires false` 后成为 requires。不是缺陷，是输入契约。
+- **差分测试**：新增 cfg 2 = 默认配置 + `enable_group_commit(true)` + 三个 group（1,2 | 3,4 | 5），
+  §8 的矩阵变成 n ∈ {3, 5} × 3 配置 × 8 种子。
 
 ## 7. diff-2 规则（A3 起生效）
 

@@ -556,7 +556,6 @@ impl<T: Storage> Raft<T> {
         &&& self.prs.conf.learners@ == Set::<u64>::empty()
         &&& self.prs.conf.learners_next@ == Set::<u64>::empty()
         &&& !self.prs.conf.auto_leave
-        &&& !self.prs.group_commit
         &&& self.prs.progress@.dom() == self.voters()
         &&& self.voters().contains(self.r.id)
         &&& self.prs.votes@.dom().subset_of(self.voters())
@@ -712,6 +711,46 @@ impl<T: Storage> Raft<T> {
     }
 
     /// What a `RaftCore` sender leaves behind for `ghost_emit`: the node is
+    /// [A7-3] A commit-group assignment changes no modeled state: `inv`
+    /// survives one progress's `commit_group_id` moving (everything else equal).
+    pub proof fn lemma_inv_after_group_change(pre: &Raft<T>, post: &Raft<T>, id: u64)
+        requires
+            pre.inv(),
+            pre.prs.progress@.contains_key(id),
+            post.prs.progress@ == pre.prs.progress@.insert(id, crate::ports::raftrs::Progress {
+                commit_group_id: post.prs.progress@[id].commit_group_id, ..pre.prs.progress@[id] }),
+            post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
+            post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log, post.c == pre.c,
+            post.votes_g == pre.votes_g, post.match_g == pre.match_g, post.next_g == pre.next_g,
+        ensures post.inv(),
+    {
+        assert(post.prs.progress@[id].wf());
+        crate::ports::raftrs::ProgressTracker::lemma_wf_insert(pre.prs, post.prs, id, post.prs.progress@[id]);
+        assert(post.prs.progress@.dom() =~= pre.prs.progress@.dom());
+        assert forall|k: u64| #[trigger] post.prs.progress@.contains_key(k) implies
+            pre.prs.progress@.contains_key(k)
+            && post.prs.progress@[k].matched == pre.prs.progress@[k].matched
+            && post.prs.progress@[k].next_idx == pre.prs.progress@[k].next_idx
+            && post.prs.progress@[k].pending_request_snapshot == pre.prs.progress@[k].pending_request_snapshot
+            && post.prs.progress@[k].pending_snapshot == pre.prs.progress@[k].pending_snapshot
+            && post.prs.progress@[k].state == pre.prs.progress@[k].state by {}
+        assert(post.voters() == pre.voters());
+        assert(post.match_ids() =~= pre.match_ids());
+        assert(post.match_view() =~= pre.match_view());
+        assert(post.wf());
+        assert(post.gate_base());
+        assert(post.gate_role());
+        assert(post.c_bound());
+        assert(post.state_view() == pre.state_view());
+        assert(post.coupled());
+        assert(post.role_inv());
+        assert(post.wire_ok()) by {
+            assert forall|i: int| 0 <= i < post.msgs@.len() implies post.wire_msg_ok(#[trigger] post.msgs@[i]) by {
+                assert(pre.wire_msg_ok(pre.msgs@[i]));
+            }
+        }
+    }
+
     /// `inv` except for the wire (the progress of `to` moved inside the
     /// bounds `send_post` keeps), and the queue grew by its sends.
     pub proof fn lemma_after_send(pre: &Raft<T>, post: &Raft<T>, to: u64)
