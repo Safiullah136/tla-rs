@@ -91,11 +91,11 @@ KV 格式化函数（29 行）真正删除。
 |---|---|---|
 | snapshot：`handle_snapshot`、`restore`、`prepare_send_snapshot`、`request_snapshot`、`on_persist_snap`、Unstable 的 snapshot 半边 | PortStorage 不压缩 ⟹ `first_index() ≡ 1`、`snapshot()` 恒 Unavailable；Progress 永不进 Snapshot 状态 | 分支存在但不可达（A2 证 Compacted/Unavailable 不可达） |
 | 成员变更：`apply_conf_change`、ConfChange entry 类型、`JointConfig.outgoing` | 成员集固定 = 退化 conf（outgoing 恒空、learners 恒空） | joint quorum 退化为单 majority |
-| prevote：`become_pre_candidate`、`MsgRequestPreVote*` | `Config.pre_vote = false` | 差分测试时原版同配置 |
+| ~~prevote：`become_pre_candidate`、`MsgRequestPreVote*`~~ | **A7-2 起在门内**（`pre_vote` 任意；B24–B26） | 差分测试 cfg 1 一直开着 pre_vote |
 | check_quorum / lease：`tick_heartbeat` 的 quorum 检查、`MsgCheckQuorum` | `Config.check_quorum = false` | 时钟类行为出界（roadmap §3） |
 | ReadIndex：`step` 中 `MsgReadIndex*`、`handle_ready_read_index` | 依赖 read_only.rs，随文件 gate 出场 | |
 | leader transfer：`handle_transfer_leader`、`MsgTransferLeader`、`MsgTimeoutNow` | 未建模 | 分支保留为不可达（宿主不发） |
-| learner / priority：`Progress.is_learner`、`Config.priority` | learners 恒空；priority = 0 | |
+| learner / priority：`Progress.is_learner`、~~`Config.priority`~~ | learners 恒空；**priority A7-2 起任意**（只让拒票更多，B1 覆盖；#511 见 B25） | |
 | group commit：`use_group_commit`、`committed_index` 的 group 分支 | `enable_group_commit(false)` | tikv 扩展，spec 未建模 |
 | 批量 entries：`prepare_send_entries` 一次多条 | `Config.max_size_per_msg = 0`（单 entry/消息） | spec 单条载荷一一对应（对齐文档 §4.1 #3） |
 | 提议转发：`disable_proposal_forwarding` | = true | follower 不转发 propose |
@@ -106,12 +106,12 @@ KV 格式化函数（29 行）真正删除。
 | 配置 | 值 | 理由 |
 |---|---|---|
 | `max_size_per_msg` | 0 | 单 entry/消息，AE 与 spec 单条载荷一一对应；spec 批量化留扩展期 |
-| `pre_vote` | false | 首投不建模 prevote |
+| `pre_vote` | 任意（A7-2 起） | 建模为 `LPreVote` / `LGrantPreVote` / `LRejectPreVote`；边界 B24–B26 |
 | `check_quorum` | false | lease/时钟类行为出界 |
 | `read_only_option` | Safe（路径不可达） | ReadIndex gate |
 | `batch_append` | false | 一条 AE 一条响应 |
 | `skip_bcast_commit` | false | |
-| `priority` | 0 | |
+| `priority` | 任意（A7-2 起） | 拒票守卫已放宽（B1）；term 0 的 #511 路径按 B25 挡在边界 |
 | `disable_proposal_forwarding` | true | |
 | `max_inflight_msgs` | 保留默认 | 流控是 bookkeeping；next_index 是 ghost 影子，spec 不约束发送时的推进 |
 
@@ -311,6 +311,24 @@ E1 从"队列里每条消息都是建模类型且在 log 里有 Send"放宽为"�
 的 `wire_msg_ok`）；`step` 开 Recv 组的判据从 `m.term != 0` 改为 `modeled_msg_type`（门内二者一致，
 证明里断言了这一点）。新增引理 `lemma_wire_ok_unmodeled`。方法层与组合定理零改动：网络只由 log
 里的 Send 构造，非建模消息从不进 log。这是 pre-vote、提议转发、leader transfer 三项共用的前置。
+
+### 6.2 A7-2：pre-vote + priority（2026-09-22）
+
+配置门开 `pre_vote`、`priority`（§3.3 两行）。spec 侧见 `../spec/raft-spec.md` §1 的更正段；耦合层的
+落点见 `coupling.md` §3.1–§3.2 的 A7-2 表。验证器在端口侧标出三处，全部是排期时预告过的：
+
+| 站点 | 验证器的义务 | 处置 |
+|---|---|---|
+| `step` 拒绝 PreVote 后 `send()` 的 term 断言 | `self.term == 0` 时应答 term 0 | raft-rs #511（Specula 已报）；**B25** 宿主契约，`valid_incoming` 丢弃 term-0 节点会拒绝的 pre-vote；`findings.md` Finding 3 |
+| 拒绝 PreVote 路径上的 `maybe_commit_by_vote` | `LCommitByVote` 的 `vote_term <= current_term`，`m.term` 是候选人任期 + 1 | 试过放宽 spec：commit 见证 `ServerCommitPrefix` 的任期界被 `log_induction_agree` 的 stale-append 分支消费，放宽即 H4 捷径失去论证（`ResponsesAgree` 反例可构造：跨任期继承的 commit 对中间任期 leader 不成立）。保留 spec，**B26** 挡在边界；`findings.md` Finding 4 |
+| `(check_quorum ∨ pre_vote)` 下对低任期 leader 回 `MsgAppendResponse` | 建模类型的发送要有 spec 动作，`LRejectAppendEntries` 的包是 `success:false`，raft-rs 发的是非拒绝、index 0 | 视图：`success = !reject ∧ index > 0`（index 0 不声称 match）；spec `LRejectAppendEntries` 加第四守卫 `prev == 0 ∧ !has_entry`（prev 0 的空 AE 也可答 0 拒绝：`s_ == s`）；同一视图让 `handle_append_entries` 对空 AE 的接受应答也闭到这条。试过的另一条路（心跳应答改 `success:false`）在安全证明里级联到 `accept_post` 与 refinement oracle，放弃 |
+
+其余改动：`term_prelude_msg` 把 PreVote 与同意的 PreVoteResponse 排除在"前奏之后 `m.term == term`"
+之外；`reset` / `become_follower` 只在建模值变化时写 ghost（`vg_changes` / `role_changes`），PreCandidate
+的进出才不留无法闭合的 stutter 段；`role_inv` 加 Follower / PreCandidate ⟹ `votes_g == ∅`；
+PreCandidate 赢后对本消息 `reopen_recv_if` 再 `settle`（证书不依赖"拒绝应答不可能赢"的计票事实）；
+`reset` / `become_follower` 新增"无建模变化 ⟹ log 不变"的 ensures；`poll` 加 `rlimit(60)`。
+结果：pinned 1837 项 0 错误、自动 trigger 0；rolling 同；差分测试 32/32（§8，cfg 1 开着 pre_vote）。
 
 ## 7. diff-2 规则（A3 起生效）
 

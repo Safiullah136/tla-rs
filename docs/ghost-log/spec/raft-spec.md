@@ -46,6 +46,14 @@ LCommitByVote 需要包上的 commit 不变量。把 PreVote 编码成任期 0 �
 PreVoteResponse 包可触发 StepDown / CommitByVote。安全证明：三个动作都不改状态，只多一种包；
 `VoteCommitInfoOk` 覆盖新包。LNextAtomic 18 → 21 分支。
 
+端口侧接上后又逼出一处 spec 改动和一处"不改"（A7-2，同日）：(a) `LRejectAppendEntries` 加第四守卫
+`prev == 0 ∧ !has_entry`——prev 0 的空 AE 什么都不改，follower 可以用 0 拒绝回答它；raft-rs 在
+`pre_vote` / `check_quorum` 下对低任期 leader 的回应和对这种空 AE 的接受应答是同一 wire 形状（非拒绝、
+index 0），视图统一读作 0 拒绝。(b) `LCommitByVote` 的 `vote_term <= current_term` **保留**：raft-rs 对高任期
+PreVote 也做 commit-by-vote，放宽守卫要把安全证明的 commit 见证（`ServerCommitPrefix` 的"由 ≤ 本任期的
+某任期提交"）改掉，而那条见证正是 H4 捷径（prev < commit ⟹ 答 match = commit）的论证：跨任期继承的
+commit 对中间任期 leader 的日志不成立。这条路径按 B26 挡在端口边界外，记为 finding。
+
 ## 2. 有意的建模选择（与 raft.tla 的受控偏差）
 
 | 选择 | raft.tla | 我们 | 理由 |
@@ -59,7 +67,7 @@ PreVoteResponse 包可触发 StepDown / CommitByVote。安全证明：三个动�
 | 拒绝时的 term 更新 | UpdateTerm 独立动作先行 | `LStepDown` 独立动作 + handler 内折叠 | 两者皆为合法原子分解 |
 | 网络模型 | 消息 bag（可丢/可重） | 分布式模型是只增集合；ghost-log 层按段计 sent_packets | 等价；raft-rs 的发射耦合于 msgs 入队处 |
 | guard 挂在哪一层 | — | guard 附着在 **LNextAtomic 的析取分支**上，不在效果谓词体内 | transpiler 生成码（`raft_gen.rs`）的 ensures 直接引用效果谓词，生成码不可手改；挂在精化目标层使生成码与 refinement_proof 零触碰 |
-| 成员变更 / 快照 / ReadIndex / PreVote / Restart | 扩展版本有前四者，主干有 Restart | 未建模（配置门；Restart 见 §6） | 分期扩展（A7–A10） |
+| 成员变更 / 快照 / ReadIndex / Restart | 扩展版本有前三者，主干有 Restart | 未建模（配置门；Restart 见 §6） | 分期扩展（A8–A10）；PreVote 已于 A7-2 建模（§1） |
 
 ## 3. 硬化史（A0，三轮，2026-09-06 → 09-08）
 

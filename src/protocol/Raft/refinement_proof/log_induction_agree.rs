@@ -212,6 +212,185 @@ verus! {
     // ResponsesAgree
     // =========================================================================
 
+    /// `lemma_responses_agree_new_success`, the stale-append half.
+    pub proof fn lemma_responses_agree_new_success_stale(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket)
+        requires
+            step_facts(ds, ds_, st),
+            ResponsesAgree(ds),
+            AppendEntriesFromTermLog(ds),
+            ServerCommitPrefix(ds),
+            TermLogsWellFormed(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            ds_.network.contains(p),
+            !ds.network.contains(p),
+            p.msg is AppendResponse,
+            p.msg->AppendResponse_success,
+            st.kind is StaleAppend,
+        ensures
+            ({
+                let term = p.msg->AppendResponse_term;
+                let match_index = p.msg->AppendResponse_match_index;
+                let follower = p.msg->AppendResponse_follower;
+                &&& 0 <= follower < ds_.num_servers
+                &&& ds_.term_log.dom().contains(term)
+                &&& 0 <= match_index <= ds_.term_log[term].len()
+                &&& ds_.server_states[follower].current_term >= term
+                &&& agrees_or_conflicted(ds_, ds_.server_states[follower].log, term, match_index,
+                                         ds_.server_states[follower].current_term, false)
+            }),
+    {
+        lemma_append_sends(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        lemma_lnext_term_monotone(s, s_, c);
+        let term = p.msg->AppendResponse_term;
+        let mi = p.msg->AppendResponse_match_index;
+        let f = p.msg->AppendResponse_follower;
+        let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
+        assert(f == sid);
+        assert(term == s_.current_term);
+        let pkt = kind_pkt(st.kind).unwrap();
+        lemma_ae_packet_facts(ds, pkt);
+        let tp = pkt.msg->AppendEntries_term;
+        assert(tp == term);
+        assert(!(s_.role is Leader));
+        assert(ds_.term_log == ds.term_log);
+        assert(mi == s.commit_index);
+        assert(s_.log == s.log);
+        assert(0 <= s.commit_index);
+        // The committed prefix is in term_log[tp] (LCG through the committing term).
+        let cl = ds.commit_log;
+        assert(prefix_eq(s.log, cl, mi));
+        if mi > 0 {
+            let ti = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
+                ds.term_log.dom().contains(ti) && ti <= s.current_term && mi <= ds.term_commit[ti];
+            assert(ti <= tp);
+            assert(prefix_eq(cl, ds.term_log[ti], ds.term_commit[ti]));
+            lemma_prefix_eq_shrink(cl, ds.term_log[ti], ds.term_commit[ti], mi);
+            if ti < tp {
+                assert(prefix_eq(ds.term_log[tp], ds.term_log[ti], ds.term_commit[ti]));
+                lemma_prefix_eq_shrink(ds.term_log[tp], ds.term_log[ti], ds.term_commit[ti], mi);
+                lemma_prefix_eq_sym(ds.term_log[tp], ds.term_log[ti], mi);
+                lemma_prefix_eq_trans(cl, ds.term_log[ti], ds.term_log[tp], mi);
+            }
+            lemma_prefix_eq_trans(s.log, cl, ds.term_log[tp], mi);
+        } else {
+            assert(prefix_eq(s.log, ds.term_log[tp], 0));
+        }
+        lemma_agree_from_prefix(ds_, s_.log, tp, mi, s_.current_term, false);
+    }
+
+    /// `lemma_responses_agree_new_success`, the accept half.
+    pub proof fn lemma_responses_agree_new_success_accept(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket)
+        requires
+            step_facts(ds, ds_, st),
+            ResponsesAgree(ds),
+            AppendEntriesFromTermLog(ds),
+            ServerCommitPrefix(ds),
+            TermLogsWellFormed(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            ds_.network.contains(p),
+            !ds.network.contains(p),
+            p.msg is AppendResponse,
+            p.msg->AppendResponse_success,
+            st.kind is FollowerHeartbeat || st.kind is FollowerAppend,
+        ensures
+            ({
+                let term = p.msg->AppendResponse_term;
+                let match_index = p.msg->AppendResponse_match_index;
+                let follower = p.msg->AppendResponse_follower;
+                &&& 0 <= follower < ds_.num_servers
+                &&& ds_.term_log.dom().contains(term)
+                &&& 0 <= match_index <= ds_.term_log[term].len()
+                &&& ds_.server_states[follower].current_term >= term
+                &&& agrees_or_conflicted(ds_, ds_.server_states[follower].log, term, match_index,
+                                         ds_.server_states[follower].current_term, false)
+            }),
+    {
+        lemma_append_sends(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        lemma_lnext_term_monotone(s, s_, c);
+        let term = p.msg->AppendResponse_term;
+        let mi = p.msg->AppendResponse_match_index;
+        let f = p.msg->AppendResponse_follower;
+        let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
+        assert(f == sid);
+        assert(term == s_.current_term);
+        let pkt = kind_pkt(st.kind).unwrap();
+        lemma_ae_packet_facts(ds, pkt);
+        let tp = pkt.msg->AppendEntries_term;
+        assert(tp == term);
+        assert(!(s_.role is Leader));
+        assert(ds_.term_log == ds.term_log);
+        let heartbeat = st.kind is FollowerHeartbeat;
+        assert(accept_post(ds, s, s_, c, pkt.msg, st.sent, heartbeat));
+        let last_new = pkt.msg->AppendEntries_prev_index + ae_entry_count(pkt.msg->AppendEntries_has_entry);
+        assert(mi == last_new);
+        assert(prefix_eq(s_.log, ds.term_log[tp], last_new));
+        lemma_agree_from_prefix(ds_, s_.log, tp, mi, s_.current_term, false);
+    }
+
+    /// The new success response the stepping follower sends (split out of
+    /// `lemma_responses_agree_inductive` for the rolling rlimit, 2026-09-22:
+    /// the refusal's fourth guard added a case).
+    pub proof fn lemma_responses_agree_new_success(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket)
+        requires
+            step_facts(ds, ds_, st),
+            ResponsesAgree(ds),
+            AppendEntriesFromTermLog(ds),
+            ServerCommitPrefix(ds),
+            TermLogsWellFormed(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            ds_.network.contains(p),
+            !ds.network.contains(p),
+            p.msg is AppendResponse,
+            p.msg->AppendResponse_success,
+        ensures
+            ({
+                let term = p.msg->AppendResponse_term;
+                let match_index = p.msg->AppendResponse_match_index;
+                let follower = p.msg->AppendResponse_follower;
+                &&& 0 <= follower < ds_.num_servers
+                &&& ds_.term_log.dom().contains(term)
+                &&& 0 <= match_index <= ds_.term_log[term].len()
+                &&& ds_.server_states[follower].current_term >= term
+                &&& agrees_or_conflicted(ds_, ds_.server_states[follower].log, term, match_index,
+                                         ds_.server_states[follower].current_term, false)
+            }),
+    {
+        lemma_append_sends(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        lemma_lnext_term_monotone(s, s_, c);
+        let term = p.msg->AppendResponse_term;
+        let mi = p.msg->AppendResponse_match_index;
+        let f = p.msg->AppendResponse_follower;
+        let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
+        assert(f == sid);
+        assert(term == s_.current_term);
+        let pkt = kind_pkt(st.kind).unwrap();
+        lemma_ae_packet_facts(ds, pkt);
+        let tp = pkt.msg->AppendEntries_term;
+        assert(tp == term);
+        assert(!(s_.role is Leader));
+        assert(ds_.term_log == ds.term_log);
+        if st.kind is StaleAppend {
+            lemma_responses_agree_new_success_stale(ds, ds_, st, p);
+        } else {
+            lemma_responses_agree_new_success_accept(ds, ds_, st, p);
+        }
+    }
+
     pub proof fn lemma_responses_agree_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_facts(ds, ds_, st),
@@ -270,48 +449,7 @@ verus! {
                         }
                     }
                 } else {
-                    // A new success response from the stepping server.
-                    let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
-                    assert(f == sid);
-                    assert(term == s_.current_term);
-                    let pkt = kind_pkt(st.kind).unwrap();
-                    lemma_ae_packet_facts(ds, pkt);
-                    let tp = pkt.msg->AppendEntries_term;
-                    assert(tp == term);
-                    assert(!(s_.role is Leader));
-                    assert(ds_.term_log == ds.term_log);
-                    if st.kind is StaleAppend {
-                        assert(mi == s.commit_index);
-                        assert(s_.log == s.log);
-                        assert(0 <= s.commit_index);
-                        // The committed prefix is in term_log[tp] (LCG through the committing term).
-                        let cl = ds.commit_log;
-                        assert(prefix_eq(s.log, cl, mi));
-                        if mi > 0 {
-                            let ti = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
-                                ds.term_log.dom().contains(ti) && ti <= s.current_term && mi <= ds.term_commit[ti];
-                            assert(ti <= tp);
-                            assert(prefix_eq(cl, ds.term_log[ti], ds.term_commit[ti]));
-                            lemma_prefix_eq_shrink(cl, ds.term_log[ti], ds.term_commit[ti], mi);
-                            if ti < tp {
-                                assert(prefix_eq(ds.term_log[tp], ds.term_log[ti], ds.term_commit[ti]));
-                                lemma_prefix_eq_shrink(ds.term_log[tp], ds.term_log[ti], ds.term_commit[ti], mi);
-                                lemma_prefix_eq_sym(ds.term_log[tp], ds.term_log[ti], mi);
-                                lemma_prefix_eq_trans(cl, ds.term_log[ti], ds.term_log[tp], mi);
-                            }
-                            lemma_prefix_eq_trans(s.log, cl, ds.term_log[tp], mi);
-                        } else {
-                            assert(prefix_eq(s.log, ds.term_log[tp], 0));
-                        }
-                        lemma_agree_from_prefix(ds_, s_.log, tp, mi, s_.current_term, false);
-                    } else {
-                        let heartbeat = st.kind is FollowerHeartbeat;
-                        assert(accept_post(ds, s, s_, c, pkt.msg, st.sent, heartbeat));
-                        let last_new = pkt.msg->AppendEntries_prev_index + ae_entry_count(pkt.msg->AppendEntries_has_entry);
-                        assert(mi == last_new);
-                        assert(prefix_eq(s_.log, ds.term_log[tp], last_new));
-                        lemma_agree_from_prefix(ds_, s_.log, tp, mi, s_.current_term, false);
-                    }
+                    lemma_responses_agree_new_success(ds, ds_, st, p);
                 }
             }
         }

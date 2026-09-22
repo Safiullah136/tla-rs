@@ -21,8 +21,15 @@ test on unmodified upstream raft-rs that drives the public API into ¬X and obse
 verifier does the discovery; the witness is a reporting artifact that confirms reachability.
 
 Two things this does not claim: the port's own gate (single static voter set, no snapshot, no
-pre-vote, no read index) bounds what has been examined, and none of the findings is a violation of
-Raft's safety invariants. Every safety obligation inside the gate is proven.
+read index; pre-vote and priority are inside the gate since 2026-09-22) bounds what has been
+examined, and none of the findings is a violation of Raft's safety invariants. Every safety
+obligation inside the gate is proven.
+
+Findings 1 and 2 are aborts the verifier flagged and witnesses confirmed. Findings 3 and 4 came
+out of widening the gate to pre-vote: 3 is an abort the verifier flagged whose reachability is
+already established by an upstream issue, 4 is a spec-level obligation (a proof invariant, not a
+panic) that raft-rs's behaviour cannot satisfy; both are excluded from the certificate by a
+recorded boundary assumption rather than hidden.
 
 ## Finding 1: first `advance()` aborts when the applied index is ahead of the stored commit index
 
@@ -119,11 +126,75 @@ messages. It is still a public API that panics on a well-typed input.
 **Suggested fix.** Reject (drop, or return an error for) a `MsgReadIndex` / `MsgReadIndexResp`
 with no entries at the top of `step`, as is already done for other malformed cases.
 
+## Finding 3: a term-0 node that refuses a pre-vote sends a message with term 0 and aborts
+
+**Status:** verifier-flagged 2026-09-22 (when pre-vote and priority entered the gate). Reachability
+is established by upstream issue tikv/raft-rs#511 (reported by the Specula authors); no new witness
+test was written. Recorded in the port as boundary assumption B25.
+
+**The obligation.** `send()` asserts that a non-vote message carries a term ("term should be set");
+with `abort` as `requires false`, the verifier asked for `self.term != 0` at the refusal branch of
+`step`'s `MsgRequestPreVote` arm, where raft-rs builds the answer with `to_send.term = self.term`.
+A node that has not yet seen any term is at term 0, and it refuses a pre-vote when the candidate's
+log is not up to date or, at an equal last index, when the candidate's priority is lower than its
+own. Grants carry the candidate's asked term and are unaffected.
+
+**Impact.** A fresh cluster with priorities set (or with a peer whose log is behind) can panic a
+node on its first incoming pre-vote. The condition is decided entirely by the receiver's own state
+and the message, so it is not a safety issue; it is a crash on a reachable path.
+
+**In the port.** `valid_incoming` refuses, at the boundary, a pre-vote a term-0 node would not
+grant (the refusal condition transcribed as a spec, `prevote_refused_at_term0`); the verified region
+never reaches the abort. The certificate therefore covers term-0 nodes only for pre-votes they
+grant.
+
+**Suggested fix.** Answer a refused pre-vote with `max(self.term, 1)`, or skip the term assertion
+for pre-vote responses, as etcd does (etcd sends `m.Term = r.Term` and its `send` does not assert
+on term 0 for `MsgPreVoteResp`).
+
+## Finding 4: commit-by-vote from a higher-term pre-vote undermines the stale-append shortcut
+
+**Status:** verifier-flagged at the spec level 2026-09-22; not a panic, no witness test. Analysed
+by hand as not a safety violation; excluded from the certificate as boundary assumption B26.
+
+**The obligation.** raft-rs runs `maybe_commit_by_vote` on the refusal branch for both
+`MsgRequestVote` and `MsgRequestPreVote`, and a pre-vote never moves the receiver's term. So a
+follower at term `t` that refuses a pre-vote from a candidate at term `T > t` adopts the candidate's
+commit position `c` whenever its own entry at `c` has the carried term. The spec action that models
+this (`LCommitByVote`) carries the guard `vote_term <= current_term`, and the safety proof's commit
+invariant (`ServerCommitPrefix`: a node's committed prefix was committed by some term at most its
+own) needs that guard. The verifier refused the port's call with `m.term > self.term`.
+
+**Why the guard matters.** `handle_append_entries` answers an append whose `index` is below the
+follower's commit index with a success at `index = committed`, without looking at the log (the
+"stale append" shortcut). That answer is justified only if every leader at a term at or above the
+follower's has the follower's committed prefix in its log. A commit inherited from a candidate at
+term `T` may have been committed at a term `u` with `t < u`; a leader at a term in `[t, u)` need not
+have those entries. Such a leader would then record a match it does not have. Trying to drop the
+guard in the spec confirmed this: the proof of `ResponsesAgree` (success responses agree with the
+answered leader's log up to the reported match) breaks at exactly that branch.
+
+**Impact.** We believe safety is preserved: a leader at a term between `t` and `u` cannot assemble a
+commit quorum that includes the follower's spurious acknowledgement, because the quorum that
+elected the term-`u` leader intersects it in a genuine acknowledger whose log would then have to
+be at least as new as the leader's. This argument is not mechanised. The observable effect is a
+replication stall: the leader believes the follower matches up to `c`, every probe above `c` is
+refused and every probe below `c` is answered with `c` again, until the leader learns of the
+higher term and steps down.
+
+**In the port.** `valid_incoming` drops a pre-vote from a higher term whose commit position the
+node would adopt (`would_commit_by_vote`); pre-votes that would not move the commit index pass.
+The spec keeps its guard.
+
+**Suggested fix.** Restrict `maybe_commit_by_vote` to messages whose term is at most the receiver's
+(real votes and vote responses after the term prelude), or answer the below-commit append with
+the log check instead of the shortcut when the commit index was advanced by a vote.
+
 ## Sites the verifier flagged that are not defects
 
 These are conditions the verifier required and that turned out to be documented host contracts or
-test-only interfaces. Listed so the count is honest: seven sites were flagged, two are the
-findings above.
+test-only interfaces. Listed so the count is honest: seven sites were flagged in A5, two are
+Findings 1 and 2; A7-2 flagged three more, two are Findings 3 and 4 and the third is the last row.
 
 | Site | Required condition | Why it is not a defect |
 |---|---|---|
@@ -132,6 +203,7 @@ findings above.
 | `handle_heartbeat`: `commit_to(m.commit > last_index)` | heartbeat `commit <= last_index` | a correct leader sends `min(matched, committed)`; only a malformed message triggers it. Same class as Finding 2; could be reported together as "unvalidated network input" |
 | `advance_apply_to(idx)` out of range | `applied <= idx <= commit_since_index` | documented usage contract |
 | `set_randomized_election_timeout` | `min <= t < max` | `#[doc(hidden)]` test interface |
+| `step`: answer to a lower-term leader under `pre_vote` / `check_quorum` (A7-2) | the `MsgAppendResponse` it sends (not rejected, index 0, at the node's own term) needs a spec action | a spec coverage gap, not a defect: the answer claims no match; the spec's refusal action was widened so that an entry-less append at prev 0 may be answered with a refusal at 0, and the view reads a non-rejected index-0 answer as that refusal |
 
 ## Candidates not yet flagged by the verifier
 
@@ -146,10 +218,6 @@ that they are examined when the corresponding feature enters the verified gate.
   invariant "the leader is a voter"; the verifier will flag it when membership change enters the
   gate (roadmap A9). We chose not to relax that invariant artificially to force the flag, because
   reachability still depends on membership-change semantics that are outside the gate today.
-- **Pre-vote at term 0 with a lower-priority candidate (Specula's #511).** Predicted path: a term-0
-  node rejects a lower-priority `MsgRequestPreVote`, the response carries term 0, and `send()`'s
-  "term should be set" assertion fires. `send()`'s term rules are already obligations in the port;
-  the verifier will flag the path when pre-vote and priority enter the gate (roadmap A7 item 2).
 - **Non-voter receiving `MsgHup`.** `hup()` does not check `promotable` (the port's `requires
   promotable` is port-added). No end-to-end path has been found; undecided.
 

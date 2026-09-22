@@ -9,7 +9,7 @@
 ## 0. 结论
 
 核心路径全部闭合：17 个动作全部有 raft-rs 落点，条件是 §1 的三条视图约定、§2 的发射规则 E1、
-§5 的一处 spec 放宽（B1）和一组网络边界条件（B4–B23，在 `step_pre` 里声明、`valid_incoming` 里判定）。
+§5 的一处 spec 放宽（B1）和一组网络边界条件（B4–B26，在 `step_pre` 里声明、`valid_incoming` 里判定）。
 不变量 `inv = wf ∧ gate ∧ c_bound ∧ coupled ∧ role_inv ∧ wire_ok ∧ routed ∧ log_inv ∧ fully_closed ∧ log wf`；
 `RawNode::wf` 含 `raft.inv()`，宿主循环的每个出口 log 全闭合。
 
@@ -66,10 +66,12 @@ raft-rs 在角色切换时用 `reset()` 清空 `prs.votes` 和所有 `matched`�
 | `MsgRequestVoteResponse{term, from, reject, commit, commit_term}` | `VoteResponse{term, granted: !reject, voter: from, commit, commit_term}` | 同意路径 commit 字段为默认 0，与 `LGrantVote` 一致 |
 | `MsgAppend{term, from, index, log_term, entries, commit}` | `AppendEntries{term, leader: from, prev_index: index, prev_term: log_term, entry_term: entries[0].term ∣ 0, value: value_view(entries[0].data) ∣ 0, has_entry: len == 1, leader_commit: commit}` | 配置门 `max_size_per_msg = 0` 使 `entries()` 至多返回一条（`limit_size` 首条必留） |
 | `MsgHeartbeat{term, from, commit}` | `AppendEntries{term, leader: from, prev_index: 0, prev_term: 0, entry_term: 0, value: 0, has_entry: false, leader_commit: commit}` | 心跳视图；`context` 门外恒空 |
-| `MsgAppendResponse{term, from, index, reject, reject_hint, log_term, commit}` | `AppendResponse{term, success: !reject, match_index: if reject { 0 } else { index }, follower: from}` | 拒绝时 `index`（= 请求的 prev）、`reject_hint`、`log_term` 合法遗忘；`commit` 合法遗忘 |
+| `MsgAppendResponse{term, from, index, reject, reject_hint, log_term, commit}` | `AppendResponse{term, success: !reject ∧ index > 0, match_index: if reject { 0 } else { index }, follower: from}` | 拒绝时 `index`（= 请求的 prev）、`reject_hint`、`log_term` 合法遗忘；`commit` 合法遗忘。**A7-2**：非拒绝但 `index == 0` 的应答不声称任何 match（raft-rs 对低任期 leader 的回应、对 prev 0 空 AE 的接受应答同此 wire 形状），读作 `LRejectAppendEntries` 的 0 拒绝（spec 第四守卫） |
 | `MsgHeartbeatResponse{term, from, commit}` | `AppendResponse{term, success: true, match_index: 0, follower: from}` | 与 `LFollowerHeartbeat` 的应答一致 |
 | `MsgHup` / `MsgBeat` / `MsgPropose`（本地） | 开组触发 `Tick` | 不是网络消息，不进视图 |
-| `MsgSnapshot`、`MsgSnapStatus`、`MsgUnreachable`、`MsgTransferLeader`、`MsgTimeoutNow`、`MsgReadIndex(Resp)`、`MsgRequestPreVote(Resp)`、`MsgCheckQuorum` | 无 | 门外，宿主不发；`step_pre` 可直接排除 |
+| `MsgRequestPreVote{term, from, index, log_term, commit, commit_term}`（A7-2） | `PreVote{term, candidate: from, last_log_index: index, last_log_term: log_term, commit, commit_term}` | `campaign_kind(PreElection)` 构造，`term = self.term + 1`（`pv_view`） |
+| `MsgRequestPreVoteResponse{term, from, reject, commit, commit_term}`（A7-2） | `PreVoteResponse{term, granted: !reject, voter: from, commit, commit_term}` | 同意路径 commit 为 0/0（B24） |
+| `MsgSnapshot`、`MsgSnapStatus`、`MsgUnreachable`、`MsgTransferLeader`、`MsgTimeoutNow`、`MsgReadIndex(Resp)`、`MsgCheckQuorum` | 无 | 非建模类型：零语义消息，在证书外（A7-1 的 E1） |
 
 `send()` 给非投票类消息补 `m.term = self.term`，所以每条 AppendEntries / 响应的 `term`
 都是发送时的当前任期，与 spec 消息的 `term` 字段一致。
@@ -102,7 +104,10 @@ raft-rs 在角色切换时用 `reset()` 清空 `prs.votes` 和所有 `matched`�
 | 分支 | 效果 | 归属 |
 |---|---|---|
 | `m.term > self.term` | `become_follower(m.term, ·)`：`reset` → `[term := m.term] [vote := 0] (timers, leader_id, ...) [votes := ∅]`（V1：Follower 视图 ∅）`(每个 progress reset)`（V2：离开 Leader 冻结；非 Leader 视图不动）；`[state := Follower]` | ⇒ `LStepDown(new_term = m.term)` |
-| `m.term < self.term` | 门内（`check_quorum = pre_vote = false`）不回应，直接 return | stutter（spec 允许 `LRejectVote`/`LRejectAppendEntries` 的过期任期分支，raft-rs 选择不发） |
+| `m.term < self.term`，`check_quorum = false` 且非 PreVote | 不回应，直接 return | stutter（spec 允许 `LRejectVote`/`LRejectAppendEntries` 的过期任期分支，raft-rs 选择不发） |
+| `m.term < self.term`，`pre_vote` 下收到低任期 leader 的 Append / Heartbeat（A7-2） | `→ MsgAppendResponse{term: self.term}`（index 0，非拒绝） | ⇒ `LRejectAppendEntries`（第一守卫 `ae_term < current_term`；视图把 index 0 的非拒绝应答读作 0 拒绝） |
+| `m.term < self.term`，PreVote（A7-2） | `→ MsgRequestPreVoteResponse{term: self.term, reject, commit, commit_term}` | ⇒ `LRejectPreVote` |
+| `m.term > self.term`，PreVote 或已同意的 PreVoteResponse（A7-2） | 任期不动（raft-rs 注释：pre-vote 不改任期） | 无前奏动作；`term_prelude_msg` 把这两种消息排除在"前奏之后 `m.term == term`"之外 |
 | `m.term == self.term` | 无 | — |
 
 ### 3.2 选举
@@ -127,6 +132,29 @@ raft-rs 在角色切换时用 `reset()` 清空 `prs.votes` 和所有 `matched`�
 | `maybe_commit_by_vote`（拒绝路径尾部） | `m.commit > committed ∧ !Leader ∧ term(m.commit) == m.commit_term` → `[committed := m.commit]` | ⇒ `LCommitByVote(vote_term = m.term)`，同组第二段；`has_unapplied_conf_changes` 门内 false |
 
 Candidate/Leader 在本任期收到 RequestVote：`vote == self` → `can_vote` 假 → 拒绝，spec 理由 2（已投他人）成立。
+PreCandidate 在本任期也可授真票（`vote == 0 ∧ leader_id == 0`）：α 把 PreCandidate 映成 Follower，
+`LGrantVote` 的 Follower 要求对视图成立（A7-2）。
+
+**`step` 的 `MsgRequestPreVote` 分支**（A7-2，任期不经前奏，`m.term = 候选人任期 + 1`）：
+
+| 条件 | 效果 | 归属 |
+|---|---|---|
+| `can_vote`（pre-vote 下 `m.term > self.term` 即可）`∧ up_to_date ∧ priority` | `→ MsgRequestPreVoteResponse{term: m.term, granted}`（不记 vote、不清 elapsed） | ⇒ `LGrantPreVote`（不改状态） |
+| 否则 | `→ MsgRequestPreVoteResponse{term: self.term, reject, commit, commit_term}`；然后 `maybe_commit_by_vote` | ⇒ `LRejectPreVote`；`self.term == 0` 时 raft-rs 会发 term 0（#511，**B25**） |
+| `maybe_commit_by_vote`（拒绝路径尾部） | 同 RequestVote | ⇒ `LCommitByVote(vote_term = m.term)`；`m.term > self.term` 时 spec 的 `vote_term <= current_term` 不成立，**B26** 把这条路径挡在边界外 |
+
+**`campaign_kind(PreElection)`**（Tick 组，A7-2）：`become_pre_candidate`（Candidate 来的先闭 `LLoseElection`；
+Follower 来的无 ghost 写：角色视图不变、计票视图恒 ∅）；`poll(self, true)` 不标记（V1 在 PreCandidate
+下冻结为 ∅）；`open_tick` → `Send(PreVote{term+1, …})` → 闭 `LPreVote`；wire 副本 N 条。单节点直接 Won：
+`settle` 回滚空组，再走 `campaign_kind(Election)`。
+
+**`step_candidate` 的 `MsgRequestPreVoteResponse`**（PreCandidate，A7-2）→ `poll(from, !reject)`：
+
+| 结果 | 效果 | 归属 |
+|---|---|---|
+| Pending / Lost | `(votes[from] := ·)`；Lost 时 `become_follower(term, INVALID)` 无 ghost 写 | stutter（组由 `settle` 回滚） |
+| Won | `settle` 回滚本消息的空组，`campaign_kind(Election)`：与 3.2 首表相同的 Tick 组 | ⇒ `LTimeout`（+ 单节点的 `LBecomeLeader`…） |
+| Won（续）`maybe_commit_by_vote` | 同意应答 commit 为 0/0（B24）直接 return；拒绝应答不可能赢 | ghost 重新记一次 Recv 再 `settle`（`reopen_recv_if`）：证书不依赖"拒绝不可能赢"这一计票事实 |
 
 **`step_candidate` 的 `MsgRequestVoteResponse`** → `poll(from, !reject)`：
 
@@ -193,7 +221,7 @@ Follower 时无标记写入，stutter。
 | 情形 | 效果 | 归属 |
 |---|---|---|
 | `m.index < committed` | `→ MsgAppendResponse{index: committed, commit}` | ⇒ `LFollowerStaleAppend(prev = m.index)` |
-| `maybe_append` 返回 `Some(_, last)` | `[log := 按 maybe_append 的函数式 ensures]`：conflict = 0 → 不变（H1 重复投递）；conflict = prev+1 → `take(prev).push(e)`（H2，`conflict > committed` 否则 fatal）；无条目 → 不变；`[committed := max(old, min(m.commit, last))]`；`→ MsgAppendResponse{index: last}` | ⇒ `LFollowerAppendEntries`：`ae_log_after`、`ae_commit_after` 与 ensures 逐项对应；`prev_log_ok` = `match_term` 成立；`truncate_ok` = conflict 检查 |
+| `maybe_append` 返回 `Some(_, last)` | `[log := 按 maybe_append 的函数式 ensures]`：conflict = 0 → 不变（H1 重复投递）；conflict = prev+1 → `take(prev).push(e)`（H2，`conflict > committed` 否则 fatal）；无条目 → 不变；`[committed := max(old, min(m.commit, last))]`；`→ MsgAppendResponse{index: last}` | ⇒ `LFollowerAppendEntries`：`ae_log_after`、`ae_commit_after` 与 ensures 逐项对应；`prev_log_ok` = `match_term` 成立；`truncate_ok` = conflict 检查 **A7-2**：`last == 0`（prev 0 的空 AE）时应答 index 0 读作 0 拒绝，闭 `LRejectAppendEntries`（第四守卫 `prev == 0 ∧ !has_entry`，`s_ == s`：commit_to(min(commit, 0)) 与空追加都不动状态） |
 | `maybe_append` 返回 `None` | `→ MsgAppendResponse{index: m.index, reject, reject_hint, log_term}` | ⇒ `LRejectAppendEntries`：`!prev_log_ok` = `match_term` 失败（见 **B10** 的 `term(idx > last) == 0` 边角） |
 | `hint_term.is_none()` 的 fatal | abort | 不是闭合义务（受信 abort），A3 可选证不可达 |
 
@@ -227,7 +255,8 @@ Follower 时无标记写入，stutter。
 | `LAdvanceCommitIndex` | `maybe_commit`（响应路径、`on_persist_entries`） | Recv / Tick |
 | `LFollowerAppendEntries` / `LFollowerStaleAppend` / `LRejectAppendEntries` | `handle_append_entries` 三条路径 | Recv(AppendEntries) |
 | `LFollowerHeartbeat` | `handle_heartbeat` | Recv(AppendEntries 心跳视图) |
-| `LCommitByVote` | `maybe_commit_by_vote`（拒票路径、投票响应路径） | Recv(RequestVote / VoteResponse) |
+| `LCommitByVote` | `maybe_commit_by_vote`（拒票路径、投票响应路径） | Recv(RequestVote / VoteResponse / PreVote / PreVoteResponse) |
+| `LPreVote` / `LGrantPreVote` / `LRejectPreVote`（A7-2） | `campaign_kind(PreElection)`；`step` 的 PreVote 分支（含 `<` 前奏的拒绝） | Tick / Recv(PreVote) |
 
 ## 5. 阻塞与待办
 
@@ -255,6 +284,9 @@ Follower 时无标记写入，stutter。
 | B20 | 边界条件（A4） | 组合定理按发送方的 rank 索引网络包，非 voter 的 `from` 无 rank | `step_pre`：六种建模类型 ⟹ `progress ∋ m.from`（原先只对三种响应要求）；`valid_incoming` 同步 |
 | B22 | 边界条件（A5） | 心跳 `commit > last_index` 时 `commit_to` abort；正确 leader 发 `min(matched, committed)`，畸形消息才触发 | `step_pre`：`MsgHeartbeat ⟹ m.commit <= last`；`valid_incoming` 同步 |
 | B23 | 宿主契约（A5） | `become_leader` 断言 `last_index == persisted`（上游注释：投票消息在持久化之后才发，候选人期间日志不变；单节点直接当选） | `step_pre`：Candidate 收 VoteResponse ⟹ `persisted == last`；单 voter 收 MsgHup/MsgTimeoutNow ⟹ 同上（`singleton_persisted`）；`RawNode::tick`/`campaign` 同；`valid_incoming` 判定 |
+| B24 | 边界条件（A7-2） | raft-rs 同意 pre-vote 时用默认消息回应，commit 字段为 0/0；spec 的 `LGrantPreVote` 应答 commit 0/0。PreCandidate 靠这条应答赢时立刻开真选举（要 headroom；单 voter 要 B23 的持久化） | `step_pre`：`MsgRequestPreVoteResponse ∧ !reject ⟹ commit == 0 ∧ commit_term == 0`；`PreCandidate 收 PreVoteResponse ⟹ headroom ∧ singleton_persisted`；`valid_incoming` 判定 |
+| B25 | 宿主契约（A7-2，**验证器标出**） | raft-rs #511：任期 0 的节点拒绝 pre-vote（对方日志不新，或等长而优先级低）时应答带 term 0，`send()` 的"term should be set"断言触发。`abort` 带 `requires false` 后成为 `step` 入口的义务 | `step_pre`：`MsgRequestPreVote ∧ term == 0 ⟹ !prevote_refused_at_term0(m)`（拒绝条件按 `is_up_to_date` 与 `get_priority` 逐字写成 spec）；`valid_incoming` 判定并丢弃；`findings.md` Finding 3 |
+| B26 | 边界条件（A7-2，**验证器标出**，spec 层） | raft-rs 在拒绝 PreVote 的路径上也跑 `maybe_commit_by_vote`，而 PreVote 不改任期：节点可按高任期候选人的 commit 位置提交。spec 的 `LCommitByVote` 有 `vote_term <= current_term`，安全证明的 commit 见证 `ServerCommitPrefix` 依赖它：从更高任期继承的 commit 不必在中间任期 leader 的日志里，H4 的 stale-append 捷径（prev < commit ⟹ 答 match = commit）此时会声称对方日志不满足的 match，`ResponsesAgree` 破 | 不放宽 spec（放宽要重做 commit 见证与 H4 的论证）；`step_pre`：`MsgRequestPreVote ∧ m.term > term ⟹ !would_commit_by_vote(m)`（会被采纳的 commit 位置才挡），`valid_incoming` 判定并丢弃；`findings.md` Finding 4 |
 
 ## 6. 落地形态（A3 完成，2026-09-08）
 

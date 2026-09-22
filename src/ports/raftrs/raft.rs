@@ -65,7 +65,7 @@ pub const CAMPAIGN_TRANSFER: &[u8] = b"CampaignTransfer";
 use vstd::prelude::*;
 use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
 use crate::protocol::Raft::types::LConstants;
-use crate::ports::raftrs::coupling::{modeled_msg_type, msg_view, rank, lemma_rank_bounds, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger};
+use crate::ports::raftrs::coupling::{modeled_msg_type, msg_view, rank, role_view, lemma_rank_bounds, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger};
 use crate::ports::raftrs::alpha::value_view;
 use crate::protocol::Raft::ghost_log::{replay, seg_trigger, seg_sends, seg_state, ActionLabel, LogField, LogValue, Entry as GEntry, fully_closed, log_inv, wf as log_wf, routed};
 use crate::protocol::Raft::types::{LState, LServerRole, LLogEntry, LRaftMessage};
@@ -369,9 +369,15 @@ pub open spec fn gated_msg_type_spec(t: MessageType) -> bool {
     ||| t == MessageType::MsgTimeoutNow
     ||| t == MessageType::MsgReadIndex
     ||| t == MessageType::MsgReadIndexResp
-    ||| t == MessageType::MsgRequestPreVote
-    ||| t == MessageType::MsgRequestPreVoteResponse
     ||| t == MessageType::MsgCheckQuorum
+}
+
+/// [A7] The modeled messages whose term the `step` prelude has aligned with the
+/// node's by the time a handler runs: a PreVote (a request for a future term)
+/// and a granted PreVoteResponse deliberately leave the term alone.
+pub open spec fn term_prelude_msg(m: Message) -> bool {
+    modeled_msg_type(m.msg_type) && m.msg_type != MessageType::MsgRequestPreVote
+        && !(m.msg_type == MessageType::MsgRequestPreVoteResponse && !m.reject)
 }
 
 /// [port, A3] raw_node.rs `is_response_msg`, as a spec.
@@ -461,7 +467,15 @@ fn new_message(to: u64, field_type: MessageType, from: Option<u64>) -> (m: Messa
     m
 }
 
-fn get_priority(m: &Message) -> i64 {
+/// [A7] `get_priority` as a spec.
+pub open spec fn spec_get_priority(m: Message) -> int {
+    if m.priority != 0 { m.priority as int }
+    else if m.deprecated_priority <= i64::MAX as u64 { m.deprecated_priority as int } else { i64::MAX as int }
+}
+
+fn get_priority(m: &Message) -> (r: i64)
+    ensures r as int == spec_get_priority(*m),
+{
     if m.priority != 0 {
         m.priority
     } else {
@@ -508,6 +522,35 @@ impl<T: Storage> Raft<T> {
     pub open spec fn headroom(&self) -> bool {
         &&& self.r.term < u64::MAX - 1
         &&& self.index_headroom()
+    }
+
+    /// [A7 B25] raft-rs #511, recorded as a host assumption: a node still at term 0
+    /// answers a pre-vote it refuses with term 0, which `send` aborts on. The refusal
+    /// happens iff the candidate's log is not up to date or, at an equal last index,
+    /// its priority is lower. The certificate covers term-0 nodes only for pre-votes
+    /// they would grant; `valid_incoming` decides the condition and drops the rest.
+    pub open spec fn prevote_refused_at_term0(&self, m: Message) -> bool {
+        let last = self.r.raft_log.spec_last_index();
+        let my_last_term: int = if last == 0 { 0int } else { self.r.raft_log.spec_term_at(last) };
+        let up_to_date = m.log_term as int > my_last_term || (m.log_term as int == my_last_term && m.index as int >= last);
+        !(up_to_date && (m.index as int > last || self.r.priority as int <= spec_get_priority(m)))
+    }
+
+    /// [A7 B26] raft-rs consumes the commit position a PreVote carries even when the
+    /// request's term is above the node's: `maybe_commit_by_vote` runs in the refusal
+    /// branch, and a PreVote never moves the term. The spec's LCommitByVote is bounded by
+    /// the node's term, and the safety proof needs the bound: a commit inherited from a
+    /// higher term is not necessarily in the log of a leader at a term between the
+    /// node's and the committing one, so the stale-append shortcut (H4: prev below the
+    /// commit index ⇒ answer match = commit index) would then claim a match that leader's
+    /// log does not satisfy (`ResponsesAgree`). The certificate excludes the path: a
+    /// PreVote from a higher term whose commit position this node would adopt is
+    /// dropped at the boundary (`valid_incoming`); recorded in findings.md.
+    pub open spec fn would_commit_by_vote(&self, m: Message) -> bool {
+        &&& m.commit != 0 && m.commit_term != 0
+        &&& m.commit > self.r.raft_log.committed
+        &&& self.r.state != StateRole::Leader
+        &&& self.r.raft_log.spec_match_term(m.commit as int, m.commit_term as int)
     }
 
     /// [0b-0 B23] The log is persisted: nothing sits in the unstable window past
@@ -569,6 +612,16 @@ impl<T: Storage> Raft<T> {
             && (!m.reject ==> m.index <= self.r.raft_log.spec_last_index())
         &&& (m.msg_type == MessageType::MsgRequestVoteResponse || m.msg_type == MessageType::MsgRequestPreVoteResponse)
             ==> self.index_headroom() && (self.r.state == StateRole::PreCandidate ==> self.r.term < u64::MAX - 1)
+        // [A7 B24] a granted pre-vote answer carries no commit position (raft-rs builds it from a
+        // default message); a pre-candidate that may win on this answer starts a real election
+        // (headroom) and, as the sole voter, has its log persisted (B23)
+        &&& (m.msg_type == MessageType::MsgRequestPreVoteResponse && !m.reject) ==> m.commit == 0 && m.commit_term == 0
+        &&& (m.msg_type == MessageType::MsgRequestPreVoteResponse && self.r.state == StateRole::PreCandidate)
+            ==> self.headroom() && self.singleton_persisted()
+        // [A7 B25] raft-rs #511: a term-0 node must not be asked a pre-vote it would refuse
+        &&& (m.msg_type == MessageType::MsgRequestPreVote && self.r.term == 0) ==> !self.prevote_refused_at_term0(m)
+        // [A7 B26] a PreVote from a higher term carries no commit position this node would adopt
+        &&& (m.msg_type == MessageType::MsgRequestPreVote && m.term > self.r.term) ==> !self.would_commit_by_vote(m)
         &&& m.msg_type == MessageType::MsgPropose ==> self.r.raft_log.spec_last_index() + 1 + m.entries@.len() <= u64::MAX
         &&& m.msg_type == MessageType::MsgAppend ==> append_msg_wf(m)
             // [A3 pre-audit B6/B10] one entry per message (the spec's payload), and a
@@ -1780,6 +1833,8 @@ impl<T: Storage> Raft<T> {
             self.match_g == old(self).match_g,
             self.next_g == old(self).next_g,
             log_grows(old(self).log@, self.log@),
+            // [A7] nothing modeled changes, nothing is recorded (a pre-candidate stepping aside)
+            (old(self).r.term == term && old(self).votes_g@ == Set::<int>::empty()) ==> self.log@ == old(self).log@,
             forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) ==>
                 (id != self.r.id ==> self.prs.progress@[id].matched == 0)
                 && (id == self.r.id ==> self.prs.progress@[id].matched == self.r.raft_log.persisted)
@@ -1820,10 +1875,17 @@ impl<T: Storage> Raft<T> {
         self.abort_leader_transfer();
 
         self.prs.reset_votes();
+        // [A7] a Set is recorded only when the modeled value changes (a pre-candidate,
+        // whose tally is unmarked, must not leave an unclosable stutter segment)
+        let ghost vg_changes = self.votes_g@ != Set::<int>::empty();
         self.votes_g = Ghost(Set::<int>::empty());
-        self.ghost_set(Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(Set::<int>::empty())));
+        self.ghost_set_if(Ghost(vg_changes), Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(Set::<int>::empty())));
         proof {
-            lemma_log_grows_push(lg4, GEntry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())));
+            if vg_changes {
+                lemma_log_grows_push(lg4, GEntry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())));
+            } else {
+                assert(lg4.take(lg4.len() as int) =~= lg4);
+            }
             lemma_log_grows_trans(lg0, lg4, self.log@);
         }
 
@@ -1930,7 +1992,7 @@ impl<T: Storage> Raft<T> {
             assert(self.c_bound());
             assert(self.r.id != 0 && self.r.raft_log.uncompacted() && self.r.raft_log.spec_last_index() >= 0);
             assert(self.r.pending_request_snapshot == INVALID_INDEX && self.r.lead_transferee is None);
-            assert(!self.r.pre_vote && !self.r.check_quorum && self.r.max_msg_size == 0 && !self.r.skip_bcast_commit
+            assert(!self.r.check_quorum && self.r.max_msg_size == 0 && !self.r.skip_bcast_commit
                 && !self.r.batch_append && self.r.disable_proposal_forwarding);
             assert(self.prs.conf.voters.outgoing_view() == Set::<u64>::empty() && self.prs.conf.learners@ == Set::<u64>::empty()
                 && self.prs.conf.learners_next@ == Set::<u64>::empty() && !self.prs.conf.auto_leave && !self.prs.group_commit);
@@ -2168,6 +2230,9 @@ impl<T: Storage> Raft<T> {
             self.match_g == old(self).match_g,
             self.next_g == old(self).next_g,
             log_grows(old(self).log@, self.log@),
+            // [A7] nothing modeled changes, nothing is recorded (a pre-candidate stepping aside)
+            (old(self).r.term == term && old(self).votes_g@ == Set::<int>::empty()
+                && role_view(old(self).r.state) == LServerRole::Follower) ==> self.log@ == old(self).log@,
             self.r.vote == (if old(self).r.term != term { INVALID_ID } else { old(self).r.vote }),
             replay(self.log@) == (LState {
                 current_term: term as int,
@@ -2183,11 +2248,17 @@ impl<T: Storage> Raft<T> {
         self.reset(term);
         self.r.leader_id = leader_id;
         let from_role = self.state;
+        // [A7] the role is recorded only when its view changes (a pre-candidate reads as a Follower)
+        let ghost role_changes = role_view(from_role) != LServerRole::Follower;
         self.r.state = StateRole::Follower;
         let ghost lg_r = self.log@;
-        self.ghost_set(Ghost(LogField::Role), Ghost(LogValue::VRole(LServerRole::Follower)));
+        self.ghost_set_if(Ghost(role_changes), Ghost(LogField::Role), Ghost(LogValue::VRole(LServerRole::Follower)));
         proof {
-            lemma_log_grows_push(lg_r, GEntry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower)));
+            if role_changes {
+                lemma_log_grows_push(lg_r, GEntry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower)));
+            } else {
+                assert(lg_r.take(lg_r.len() as int) =~= lg_r);
+            }
             lemma_log_grows_trans(old(self).log@, lg_r, self.log@);
         }
         self.r.pending_request_snapshot = pending_request_snapshot;
@@ -2272,24 +2343,47 @@ impl<T: Storage> Raft<T> {
     /// # Panics
     ///
     /// Panics if a leader already exists.
+    // [A7] A pre-candidate reads as a Follower (role_view): from a Follower this
+    // changes no modeled state; from a Candidate it is LLoseElection (the tally
+    // clears, the vote stays), closed here in a Tick group of its own.
     pub fn become_pre_candidate(&mut self)
-        requires old(self).wf(), old(self).r.promotable,
+        requires old(self).inv(), old(self).r.promotable,
             old(self).r.state != StateRole::Leader, // [0b-0] the assertion below
-        ensures self.wf(), self.r.state == StateRole::PreCandidate, self.r.term == old(self).r.term, self.r.raft_log == old(self).r.raft_log, self.r.promotable, self.r.id == old(self).r.id,
+        ensures self.inv(), self.r.state == StateRole::PreCandidate, self.r.term == old(self).r.term,
+            self.r.raft_log == old(self).r.raft_log, self.r.promotable, self.r.id == old(self).r.id,
+            self.r.vote == old(self).r.vote, self.c == old(self).c, self.prs.conf == old(self).prs.conf,
+            self.msgs == old(self).msgs, self.prs.votes@ == Map::<u64, bool>::empty(),
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed,
     {
         assert_ne!(
             self.state,
             StateRole::Leader,
             "invalid transition [leader -> pre-candidate]"
         );
+        let ghost was_cand = self.r.state == StateRole::Candidate;
+        let ghost s0 = replay(self.log@);
+        if self.state == StateRole::Candidate {
+            self.open_tick();
+        }
         // Becoming a pre-candidate changes our state.
         // but doesn't change anything else. In particular it does not increase
         // self.term or change self.vote.
         self.r.state = StateRole::PreCandidate;
         self.prs.reset_votes();
+        self.votes_g = Ghost(if was_cand { Set::<int>::empty() } else { self.votes_g@ });
+        self.ghost_set_if(Ghost(was_cand), Ghost(LogField::Role), Ghost(LogValue::VRole(LServerRole::Follower)));
+        self.ghost_set_if(Ghost(was_cand), Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(Set::<int>::empty())));
         // If a network partition happens, and leader is in minority partition,
         // it will step down, and become follower without notifying others.
         self.r.leader_id = INVALID_ID;
+        proof {
+            assert(self.state_view() == replay(self.log@));
+            if was_cand {
+                assert(LLoseElection(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
+                self.lemma_seg_dsts_ok_no_sends(ActionLabel::LoseElection);
+            }
+        }
+        self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::LoseElection));
         info!(
             self.logger,
             "became pre-candidate at term {term}",
@@ -2449,9 +2543,11 @@ impl<T: Storage> Raft<T> {
     // segment's one semantic send (rule E1). Pre-vote is outside the gate.
     pub fn campaign_kind(&mut self, campaign_type: CampaignType)
         requires old(self).inv(), old(self).headroom(), old(self).r.promotable,
-            campaign_type != CampaignType::PreElection, old(self).r.state != StateRole::Leader,
+            old(self).r.state != StateRole::Leader,
             old(self).singleton_persisted(), // [0b-0 B23]
-        ensures self.inv(), self.c == old(self).c,
+        ensures self.inv(), self.c == old(self).c, self.r.id == old(self).r.id,
+            self.r.term >= old(self).r.term,
+            campaign_type != CampaignType::PreElection ==> self.r.state != StateRole::PreCandidate,
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let (vote_msg, term) = if campaign_type == CampaignType::PreElection {
@@ -2465,12 +2561,37 @@ impl<T: Storage> Raft<T> {
         };
         let self_id = self.id;
         let ghost pre_poll = *self;
-        if VoteResult::Won == self.poll(self_id, vote_msg, true, Ghost(true)) {
+        let ghost pre_election = campaign_type == CampaignType::PreElection;
+        proof { if pre_election { self.lemma_closed_at_boundary(); } }
+        if VoteResult::Won == self.poll(self_id, vote_msg, true, Ghost(true), Ghost(pre_poll.log@)) {
             // We won the election after voting for ourselves (which must mean that
             // this is a single-node cluster).
             return;
         }
-        let ghost rv = pre_poll.rv_view();
+        // [A7] the one semantic send the copies below carry: the RequestVote of
+        // LTimeout (recorded in `poll`) or the PreVote of LPreVote (recorded here,
+        // in a Tick group of its own: the pre-vote round changes no modeled state)
+        let ghost rv = if pre_election { pre_poll.pv_view() } else { pre_poll.rv_view() };
+        if campaign_type == CampaignType::PreElection {
+            let ghost s0 = replay(self.log@);
+            self.open_tick();
+            self.ghost_send(Ghost(0int), Ghost(rv));
+            let ghost k_pv = self.log@.len() - 1;
+            proof {
+                assert(seg_sends(self.log@) =~= seq![rv]);
+                assert(s0.log.len() == pre_poll.r.raft_log.spec_last_index());
+                if s0.log.len() > 0 {
+                    assert(s0.log[s0.log.len() - 1].term == pre_poll.r.raft_log.spec_term_at(pre_poll.r.raft_log.spec_last_index()));
+                }
+                if s0.commit_index > 0 {
+                    assert(s0.log[s0.commit_index - 1].term == pre_poll.r.raft_log.spec_term_at(pre_poll.r.raft_log.committed as int));
+                }
+                assert(LPreVote(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
+                self.lemma_seg_dsts_ok_to(0int, ActionLabel::PreVote);
+            }
+            self.close_seg(Ghost(ActionLabel::PreVote));
+            proof { assert(self.log@[k_pv] == GEntry::Send(0int, rv)); }
+        }
         proof { assert(exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, rv)); }
 
         let (commit, commit_term) = self.raft_log.commit_info();
@@ -2487,12 +2608,13 @@ impl<T: Storage> Raft<T> {
         for k in 0..ids.len()
             invariant self.inv(), self.r == r0, self.prs == prs0, voter_cnt <= 7,
                 self.log@ == l0,
-                self.r.term == term, term > 0, vote_msg == MessageType::MsgRequestVote,
+                term == (if pre_election { self.r.term + 1 } else { self.r.term as int }), term > 0,
+                vote_msg == (if pre_election { MessageType::MsgRequestPreVote } else { MessageType::MsgRequestVote }),
                 self_id == self.r.id,
                 commit == self.r.raft_log.committed,
                 commit_term as int == (if self.r.raft_log.committed == 0 { 0int } else { self.r.raft_log.spec_term_at(self.r.raft_log.committed as int) }),
                 exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, rv),
-                rv == self.rv_view(),
+                rv == (if pre_election { self.pv_view() } else { self.rv_view() }),
         {
             let id = ids[k];
             if id != self_id {
@@ -2544,7 +2666,7 @@ impl<T: Storage> Raft<T> {
     /// the message and the node's own state, so that the host never has to
     /// establish it by trust. Every conjunct of `step_pre` is one check here.
     pub fn valid_incoming(&self, m: &Message) -> (r: bool)
-        requires self.wf(),
+        requires self.inv(), // [A7] the B25 / B26 checks read the log under the gate
         ensures r ==> self.step_pre(*m),
     {
         if m.term == u64::MAX {
@@ -2556,14 +2678,16 @@ impl<T: Storage> Raft<T> {
         }
         if matches!(t, MessageType::MsgRequestVote | MessageType::MsgRequestVoteResponse
             | MessageType::MsgAppend | MessageType::MsgAppendResponse
-            | MessageType::MsgHeartbeat | MessageType::MsgHeartbeatResponse)
+            | MessageType::MsgHeartbeat | MessageType::MsgHeartbeatResponse
+            | MessageType::MsgRequestPreVote | MessageType::MsgRequestPreVoteResponse)
             && self.prs.get(m.from).is_none()
         {
             return false;
         }
         if matches!(t, MessageType::MsgRequestVote | MessageType::MsgRequestVoteResponse
             | MessageType::MsgAppend | MessageType::MsgAppendResponse
-            | MessageType::MsgHeartbeat | MessageType::MsgHeartbeatResponse)
+            | MessageType::MsgHeartbeat | MessageType::MsgHeartbeatResponse
+            | MessageType::MsgRequestPreVote | MessageType::MsgRequestPreVoteResponse)
             && (m.term == 0 || m.from == self.id || m.from == INVALID_ID)
         {
             return false;
@@ -2584,13 +2708,25 @@ impl<T: Storage> Raft<T> {
                 && m.request_snapshot == INVALID_INDEX,
             MessageType::MsgRequestVoteResponse | MessageType::MsgRequestPreVoteResponse =>
                 last <= u64::MAX - 2 && (self.state != StateRole::PreCandidate || self.term < u64::MAX - 1)
-                && (self.state != StateRole::Candidate || self.raft_log.persisted == last), // [0b-0 B23]
+                && (self.state != StateRole::Candidate || self.raft_log.persisted == last) // [0b-0 B23]
+                && (t != MessageType::MsgRequestPreVoteResponse || m.reject || (m.commit == 0 && m.commit_term == 0)) // [A7 B24]
+                && (t != MessageType::MsgRequestPreVoteResponse || self.state != StateRole::PreCandidate
+                    || self.prs.conf.voters.incoming_len() != 1 || self.raft_log.persisted == last), // [A7 B23]
             MessageType::MsgPropose =>
                 (m.entries.len() as u64) <= u64::MAX - 1 - last
                 && m.entries.len() == 1 && m.entries[0].get_entry_type() == EntryType::EntryNormal && m.term == 0,
             MessageType::MsgAppend =>
                 append_msg_ok(m) && m.entries.len() <= 1 && (m.index == 0 || m.log_term > 0) && (m.index != 0 || m.log_term == 0),
             MessageType::MsgReadIndex => m.entries.len() > 0,
+            // [A7 B25] raft-rs #511: at term 0 only a pre-vote this node would grant;
+            // [A7 B26] from a higher term, only one whose commit position this node would not adopt
+            MessageType::MsgRequestPreVote =>
+                (self.term != 0
+                    || (self.raft_log.is_up_to_date(m.index, m.log_term)
+                        && (m.index > last || self.priority <= get_priority(m))))
+                && (m.term <= self.term
+                    || !(m.commit != 0 && m.commit_term != 0 && m.commit > self.raft_log.committed
+                        && self.state != StateRole::Leader && self.raft_log.match_term(m.commit, m.commit_term))),
             MessageType::MsgHeartbeatResponse => m.context.len() == 0,
             MessageType::MsgHeartbeat => m.commit <= last,
             _ => true,
@@ -2733,7 +2869,28 @@ impl<T: Storage> Raft<T> {
                 // However, this disruption is inevitable to free this stuck node with
                 // fresh election. This can be prevented with Pre-Vote phase.
                 let to_send = new_message(m.from, MessageType::MsgAppendResponse, None);
+                let ghost pre_send = *self;
                 self.r.send(to_send, &mut self.msgs);
+                // [A7] the answer to a stale leader claims nothing (index 0): the spec's
+                // refusal LRejectAppendEntries (its first guard, `ae_term < current_term`)
+                self.ghost_send(Ghost(rank(self.voters(), self.msgs@.last().to)), Ghost(msg_view(self.voters(), self.msgs@.last())));
+                let ghost v = msg_view(self.voters(), m);
+                let ghost lbl = ActionLabel::RejectAppendEntries {
+                    ae_term: v->AppendEntries_term, ae_prev_index: v->AppendEntries_prev_index,
+                    ae_prev_term: v->AppendEntries_prev_term, ae_has_entry: v->AppendEntries_has_entry,
+                };
+                proof {
+                    self.lemma_wire_ok_send(pre_send, self.msgs@.last());
+                    assert(seg_sends(self.log@) =~= seq![LRaftMessage::AppendResponse {
+                        term: self.r.term as int, success: false, match_index: 0int, follower: self.c@.my_id,
+                    }]);
+                    assert(replay(self.log@) == seg_state(self.log@));
+                    assert(LRejectAppendEntries(seg_state(self.log@), replay(self.log@), self.c@,
+                        v->AppendEntries_term, v->AppendEntries_prev_index, v->AppendEntries_prev_term,
+                        v->AppendEntries_has_entry, seg_sends(self.log@)));
+                    self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), lbl);
+                }
+                self.close_seg(Ghost(lbl));
             } else if m.get_msg_type() == MessageType::MsgRequestPreVote {
                 // Before pre_vote enable, there may be a receiving candidate with higher term,
                 // but less log. After update to pre_vote, the cluster may deadlock if
@@ -2755,7 +2912,25 @@ impl<T: Storage> Raft<T> {
                 let mut to_send = new_message(m.from, MessageType::MsgRequestPreVoteResponse, None);
                 to_send.term = self.term;
                 to_send.reject = true;
+                let ghost pre_send = *self;
                 self.r.send(to_send, &mut self.msgs);
+                // [A7] LRejectPreVote (the 0/0 form): a refusal at this term, nothing changes
+                self.ghost_send(Ghost(rank(self.voters(), self.msgs@.last().to)), Ghost(msg_view(self.voters(), self.msgs@.last())));
+                proof {
+                    self.lemma_wire_ok_send(pre_send, self.msgs@.last());
+                    assert(seg_sends(self.log@) =~= seq![LRaftMessage::PreVoteResponse {
+                        term: self.r.term as int, granted: false, voter: self.c@.my_id, commit: 0int, commit_term: 0int,
+                    }]);
+                    assert(replay(self.log@) == seg_state(self.log@));
+                    self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), ActionLabel::RejectPreVote {
+                        pv_term: m.term as int, pv_last_log_term: m.log_term as int,
+                        pv_last_log_index: m.index as int, pv_candidate: rank(self.voters(), m.from),
+                    });
+                }
+                self.close_seg(Ghost(ActionLabel::RejectPreVote {
+                    pv_term: m.term as int, pv_last_log_term: m.log_term as int,
+                    pv_last_log_index: m.index as int, pv_candidate: rank(self.voters(), m.from),
+                }));
             } else {
                 // ignore other cases
                 info!(
@@ -2814,29 +2989,46 @@ impl<T: Storage> Raft<T> {
                         self.r.vote = m.from;
                         self.ghost_set(Ghost(LogField::HasVoted), Ghost(LogValue::VBool(true)));
                         self.ghost_set(Ghost(LogField::VotedFor), Ghost(LogValue::VInt(rank(self.voters(), m.from))));
-                    }
-                    proof {
-                        // the grant: the vote was free (raft-rs is stricter than the
-                        // spec here) and the candidate's log is up to date (α)
-                        assert(self.r.state == StateRole::Follower);
-                        assert(self.state_view() == replay(self.log@));
-                        assert(seg_sends(self.log@) =~= seq![LRaftMessage::VoteResponse {
-                            term: m.term as int, granted: true, voter: self.c@.my_id, commit: 0int, commit_term: 0int,
-                        }]);
-                        self.lemma_grant_vote(s_mid, m, pre_send.r.vote, seg_sends(self.log@));
-                        self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), ActionLabel::GrantVote {
+                        proof {
+                            // the grant: the vote was free (raft-rs is stricter than the
+                            // spec here) and the candidate's log is up to date (α);
+                            // [A7] a pre-candidate may grant too (it reads as a Follower)
+                            assert(role_view(self.r.state) == LServerRole::Follower);
+                            assert(self.state_view() == replay(self.log@));
+                            assert(seg_sends(self.log@) =~= seq![LRaftMessage::VoteResponse {
+                                term: m.term as int, granted: true, voter: self.c@.my_id, commit: 0int, commit_term: 0int,
+                            }]);
+                            self.lemma_grant_vote(s_mid, m, pre_send.r.vote, seg_sends(self.log@));
+                            self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), ActionLabel::GrantVote {
+                                candidate_term: m.term as int,
+                                candidate_last_log_term: m.log_term as int,
+                                candidate_last_log_index: m.index as int,
+                                candidate_id: rank(self.voters(), m.from),
+                            });
+                        }
+                        self.close_seg(Ghost(ActionLabel::GrantVote {
                             candidate_term: m.term as int,
                             candidate_last_log_term: m.log_term as int,
                             candidate_last_log_index: m.index as int,
                             candidate_id: rank(self.voters(), m.from),
-                        });
+                        }));
+                    } else {
+                        // [A7] a pre-vote grant changes nothing: LGrantPreVote
+                        proof {
+                            assert(seg_sends(self.log@) =~= seq![LRaftMessage::PreVoteResponse {
+                                term: m.term as int, granted: true, voter: self.c@.my_id, commit: 0int, commit_term: 0int,
+                            }]);
+                            assert(replay(self.log@) == seg_state(self.log@));
+                            self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), ActionLabel::GrantPreVote {
+                                pv_term: m.term as int, pv_last_log_term: m.log_term as int,
+                                pv_last_log_index: m.index as int, pv_candidate: rank(self.voters(), m.from),
+                            });
+                        }
+                        self.close_seg(Ghost(ActionLabel::GrantPreVote {
+                            pv_term: m.term as int, pv_last_log_term: m.log_term as int,
+                            pv_last_log_index: m.index as int, pv_candidate: rank(self.voters(), m.from),
+                        }));
                     }
-                    self.close_seg(Ghost(ActionLabel::GrantVote {
-                        candidate_term: m.term as int,
-                        candidate_last_log_term: m.log_term as int,
-                        candidate_last_log_index: m.index as int,
-                        candidate_id: rank(self.voters(), m.from),
-                    }));
                 } else {
                     self.log_vote_reject(&m);
                     let mut to_send =
@@ -2849,31 +3041,50 @@ impl<T: Storage> Raft<T> {
                     let ghost pre_send = *self;
                     self.r.send(to_send, &mut self.msgs);
                     self.ghost_send(Ghost(rank(self.voters(), self.msgs@.last().to)), Ghost(msg_view(self.voters(), self.msgs@.last())));
-                    proof {
-                        self.lemma_wire_ok_send(pre_send, self.msgs@.last());
-                        assert(seg_sends(self.log@) =~= seq![LRaftMessage::VoteResponse {
-                            term: self.r.term as int, granted: false, voter: self.c@.my_id,
-                            commit: commit as int, commit_term: commit_term as int,
-                        }]);
-                        self.lemma_reject_vote(s_mid, m, commit, commit_term, seg_sends(self.log@));
-                        self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), ActionLabel::RejectVote {
+                    proof { self.lemma_wire_ok_send(pre_send, self.msgs@.last()); }
+                    if m.get_msg_type() == MessageType::MsgRequestVote {
+                        proof {
+                            assert(seg_sends(self.log@) =~= seq![LRaftMessage::VoteResponse {
+                                term: self.r.term as int, granted: false, voter: self.c@.my_id,
+                                commit: commit as int, commit_term: commit_term as int,
+                            }]);
+                            self.lemma_reject_vote(s_mid, m, commit, commit_term, seg_sends(self.log@));
+                            self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), ActionLabel::RejectVote {
+                                candidate_term: m.term as int,
+                                candidate_last_log_term: m.log_term as int,
+                                candidate_last_log_index: m.index as int,
+                                candidate_id: rank(self.voters(), m.from),
+                            });
+                        }
+                        self.close_seg(Ghost(ActionLabel::RejectVote {
                             candidate_term: m.term as int,
                             candidate_last_log_term: m.log_term as int,
                             candidate_last_log_index: m.index as int,
                             candidate_id: rank(self.voters(), m.from),
-                        });
+                        }));
+                    } else {
+                        // [A7] LRejectPreVote (the commit-carrying form)
+                        proof {
+                            assert(seg_sends(self.log@) =~= seq![LRaftMessage::PreVoteResponse {
+                                term: self.r.term as int, granted: false, voter: self.c@.my_id,
+                                commit: commit as int, commit_term: commit_term as int,
+                            }]);
+                            assert(replay(self.log@) == seg_state(self.log@));
+                            self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), ActionLabel::RejectPreVote {
+                                pv_term: m.term as int, pv_last_log_term: m.log_term as int,
+                                pv_last_log_index: m.index as int, pv_candidate: rank(self.voters(), m.from),
+                            });
+                        }
+                        self.close_seg(Ghost(ActionLabel::RejectPreVote {
+                            pv_term: m.term as int, pv_last_log_term: m.log_term as int,
+                            pv_last_log_index: m.index as int, pv_candidate: rank(self.voters(), m.from),
+                        }));
                     }
-                    self.close_seg(Ghost(ActionLabel::RejectVote {
-                        candidate_term: m.term as int,
-                        candidate_last_log_term: m.log_term as int,
-                        candidate_last_log_index: m.index as int,
-                        candidate_id: rank(self.voters(), m.from),
-                    }));
                     self.maybe_commit_by_vote(&m);
                 }
             }
             _ => match self.state {
-                StateRole::PreCandidate | StateRole::Candidate => self.step_candidate(m)?,
+                StateRole::PreCandidate | StateRole::Candidate => self.step_candidate(m, Ghost(l_entry))?,
                 StateRole::Follower => self.step_follower(m)?,
                 StateRole::Leader => self.step_leader(m, Ghost(l_entry))?,
             },
@@ -3580,7 +3791,7 @@ impl<T: Storage> Raft<T> {
             old(self).at_boundary(),
             m.term != 0 ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), m))),
             m.term == 0 ==> fully_closed(old(self).log@),
-            modeled_msg_type(m.msg_type) ==> m.term == old(self).r.term,
+            term_prelude_msg(m) ==> m.term == old(self).r.term,
             log_inv(l_entry, old(self).c@), log_wf(l_entry), fully_closed(l_entry), routed(l_entry),
             dangling_opener(old(self).log@, l_entry) || fully_closed(old(self).log@),
         ensures
@@ -3789,10 +4000,15 @@ impl<T: Storage> Raft<T> {
         requires
             old(self).inv_mid(),
             old(self).at_boundary(),
-            old(self).r.state != StateRole::Leader ==>
+            // [A7] a message carrying no commit position returns at once (a granted pre-vote
+            // answer, B24); otherwise the message's Recv group is open (a leader returns too)
+            (m.commit == 0 || m.commit_term == 0) || old(self).r.state == StateRole::Leader ||
                 seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), *m))),
-            m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestVoteResponse,
-            m.term <= old(self).r.term,
+            m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestVoteResponse
+                || m.msg_type == MessageType::MsgRequestPreVote || m.msg_type == MessageType::MsgRequestPreVoteResponse,
+            // [A7 B26] a PreVote's commit position is consumed without a term prelude;
+            // one from a higher term is then not adopted (LCommitByVote's term bound)
+            m.term > old(self).r.term ==> !old(self).would_commit_by_vote(*m),
         ensures
             self.inv_mid(),
             self.at_boundary(),
@@ -3811,7 +4027,11 @@ impl<T: Storage> Raft<T> {
         if !self.r.raft_log.maybe_commit(m.commit, m.commit_term) {
             return;
         }
-        proof { assert(self.r.raft_log.log_view() =~= s0.log); }
+        proof {
+            assert(self.r.raft_log.log_view() =~= s0.log);
+            // [A7 B26] the position was adopted, so the message is not from a higher term
+            if m.term > old(self).r.term { assert(old(self).would_commit_by_vote(*m)); assert(false); }
+        }
         self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(m.commit as int)));
         proof {
             assert(s0.log[m.commit - 1].term == m.commit_term as int);
@@ -3838,9 +4058,11 @@ impl<T: Storage> Raft<T> {
             // safety as we assume quorum won't change during election.
             let term = self.term;
             let ghost s_lose = replay(self.log@);
+            let ghost was_cand = self.r.state == StateRole::Candidate;
             self.become_follower(term, INVALID_ID);
-            proof { assert(LLoseElection(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); }
-            self.close_seg(Ghost(ActionLabel::LoseElection));
+            // [A7] a pre-candidate stepping aside changes no modeled state (no segment)
+            proof { if was_cand { assert(LLoseElection(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
+            self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::LoseElection));
         }
     }
 
@@ -3851,13 +4073,24 @@ impl<T: Storage> Raft<T> {
     // `become_leader` and then broadcasts; Lost closes LLoseElection.
     // `campaign` is a ghost parameter (erased): which of the two the caller is.
     #[verifier::exec_allows_no_decreases_clause] // see `campaign_kind`
-    fn poll(&mut self, from: u64, t: MessageType, vote: bool, Ghost(campaign): Ghost<bool>) -> (res: VoteResult)
+    #[verifier::rlimit(60)] // [A7] the pre-candidate branches
+    fn poll(&mut self, from: u64, t: MessageType, vote: bool, Ghost(campaign): Ghost<bool>, Ghost(l0): Ghost<Seq<GEntry>>) -> (res: VoteResult)
         requires
             old(self).inv_mid(),
             old(self).index_headroom(),
-            old(self).r.state == StateRole::Candidate,
+            old(self).r.state == StateRole::Candidate || old(self).r.state == StateRole::PreCandidate,
             seg_sends(old(self).log@) == Seq::<LRaftMessage>::empty(),
-            campaign ==> {
+            // [A7] a pre-candidate's tally records no ghost state; a win drops the (empty)
+            // group of the message or tick that carried it and runs the real election
+            old(self).r.state == StateRole::PreCandidate ==> {
+                &&& old(self).at_boundary()
+                &&& log_inv(l0, old(self).c@) && log_wf(l0) && routed(l0) && fully_closed(l0)
+                &&& dangling_opener(old(self).log@, l0) || old(self).log@ == l0
+                &&& old(self).headroom() && old(self).r.promotable && old(self).singleton_persisted()
+                &&& campaign ==> from == old(self).r.id && vote && old(self).prs.votes@ == Map::<u64, bool>::empty()
+                    && old(self).log@ == l0
+            },
+            (campaign && old(self).r.state == StateRole::Candidate) ==> {
                 &&& from == old(self).r.id && vote
                 &&& seg_trigger(old(self).log@) == Some(GEntry::Tick)
                 &&& old(self).prs.votes@ == Map::<u64, bool>::empty()
@@ -3873,33 +4106,43 @@ impl<T: Storage> Raft<T> {
             },
             !campaign ==> {
                 &&& old(self).at_boundary()
-                &&& vote_resp_trigger(old(self).log@, old(self).r.term as int, vote, rank(old(self).voters(), from))
+                &&& old(self).r.state == StateRole::Candidate ==> vote_resp_trigger(old(self).log@, old(self).r.term as int, vote, rank(old(self).voters(), from))
                 &&& old(self).prs.progress@.contains_key(from)
                 &&& from != old(self).r.id
             },
             // [0b-0 B23] `become_leader`'s persisted-log assumption, for the vote that can win:
             // a peer's response (sent after the host persisted the request's Ready), or this
             // node's own vote when it is the only voter
-            from != old(self).r.id ==> old(self).log_persisted(),
+            (from != old(self).r.id && old(self).r.state == StateRole::Candidate) ==> old(self).log_persisted(),
             from == old(self).r.id ==> old(self).singleton_persisted(),
         ensures
             self.inv_mid(),
             self.at_boundary(),
             fully_closed(self.log@) || self.log@ == old(self).log@,
-            self.r.term == old(self).r.term,
+            (old(self).r.state == StateRole::Candidate || res != VoteResult::Won) ==> self.r.term == old(self).r.term,
             self.r.id == old(self).r.id,
-            res == VoteResult::Won ==> self.r.state == StateRole::Leader && fully_closed(self.log@),
+            res == VoteResult::Won ==> fully_closed(self.log@)
+                && (old(self).r.state == StateRole::Candidate ==> self.r.state == StateRole::Leader),
+            self.r.state != StateRole::PreCandidate || (old(self).r.state == StateRole::PreCandidate && res != VoteResult::Won),
+            self.r.term >= old(self).r.term,
             res != VoteResult::Won ==> self.rv_view() == old(self).rv_view() && self.r.state != StateRole::Leader
                 && seg_trigger(self.log@) == seg_trigger(old(self).log@) && self.prs.conf == old(self).prs.conf,
             campaign ==> fully_closed(self.log@),
-            (campaign && res != VoteResult::Won) ==> exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, old(self).rv_view()),
+            (campaign && res != VoteResult::Won && old(self).r.state == StateRole::Candidate) ==> exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, old(self).rv_view()),
+            // [A7] a pre-candidate's pending tally leaves everything as it was
+            (old(self).r.state == StateRole::PreCandidate && res != VoteResult::Won) ==>
+                self.log@ == old(self).log@ && self.r.state == (if res == VoteResult::Lost { StateRole::Follower } else { StateRole::PreCandidate })
+                && self.pv_view() == old(self).pv_view(),
             self.c == old(self).c,
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let ghost pre = *self;
+        let ghost pre_cand = pre.r.state == StateRole::Candidate;
+        let ghost camp_c = campaign && pre_cand;
         let ghost s_seg = seg_state(self.log@);
         self.prs.record_vote(from, vote);
-        let ghost new_grant = vote && !pre.prs.votes@.contains_key(from);
+        // [A7] a pre-candidate's tally is unmarked (V1 freezes votes_granted outside Candidate)
+        let ghost new_grant = pre_cand && vote && !pre.prs.votes@.contains_key(from);
         proof { Self::lemma_votes_view_record(&pre, self, from, vote); }
         self.votes_g = Ghost(if new_grant { pre.votes_g@.insert(rank(pre.voters(), from)) } else { pre.votes_g@ });
         self.ghost_set_if(Ghost(new_grant), Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(self.votes_g@)));
@@ -3911,15 +4154,15 @@ impl<T: Storage> Raft<T> {
         // semantic send is the RequestVote the caller then copies to every peer
         let ghost rv = pre.rv_view();
         proof {
-            if campaign {
+            if campaign && pre_cand {
                 assert(new_grant);
                 assert(replay(self.log@).votes_granted =~= Set::<int>::empty().insert(rank(pre.voters(), pre.r.id)));
             }
         }
         // (ghost) the campaign's RequestVote and the LTimeout close
-        self.ghost_send_if(Ghost(campaign), Ghost(0int), Ghost(rv));
+        self.ghost_send_if(Ghost(camp_c), Ghost(0int), Ghost(rv));
         proof {
-            if campaign {
+            if campaign && pre_cand {
                 assert(seg_sends(self.log@) =~= seq![rv]);
                 assert(s_seg.log.len() == pre.r.raft_log.spec_last_index());
                 if s_seg.log.len() > 0 {
@@ -3932,9 +4175,9 @@ impl<T: Storage> Raft<T> {
             }
         }
         let ghost k_send = self.log@.len() - 1;
-        proof { if campaign { assert(self.log@[k_send] == GEntry::Send(0int, rv)); } }
-        self.close_seg_if(Ghost(campaign), Ghost(ActionLabel::Timeout));
-        proof { if campaign { assert(self.log@[k_send] == GEntry::Send(0int, rv)); } }
+        proof { if campaign && pre_cand { assert(self.log@[k_send] == GEntry::Send(0int, rv)); } }
+        self.close_seg_if(Ghost(camp_c), Ghost(ActionLabel::Timeout));
+        proof { if campaign && pre_cand { assert(self.log@[k_send] == GEntry::Send(0int, rv)); } }
         // (ghost) a peer's grant: LReceiveVoteGranted
         let ghost rvg = ActionLabel::ReceiveVoteGranted { vote_term: pre.r.term as int, vote_granted: vote, voter: rank(pre.voters(), from) };
         proof {
@@ -3948,7 +4191,7 @@ impl<T: Storage> Raft<T> {
         proof { if grant_close { self.lemma_seg_dsts_ok_no_sends(rvg); } }
         self.close_seg_if(Ghost(grant_close), Ghost(rvg));
         proof {
-            if campaign { assert(self.log@[k_send] == GEntry::Send(0int, rv)); }
+            if campaign && pre_cand { assert(self.log@[k_send] == GEntry::Send(0int, rv)); }
             assert(self.at_boundary());
         }
         let ghost l_after = self.log@;
@@ -3970,6 +4213,8 @@ impl<T: Storage> Raft<T> {
         match res {
             VoteResult::Won => {
                 if self.state == StateRole::PreCandidate {
+                    // [A7] the pre-vote round recorded nothing: drop its opener, run the election
+                    self.settle(Ghost(l0));
                     self.campaign_kind(CampaignType::Election); // [port, T3] enum tag
                 } else {
                     proof {
@@ -4000,13 +4245,14 @@ impl<T: Storage> Raft<T> {
                 let ghost l_lose = self.log@;
                 self.become_follower(term, INVALID_ID);
                 proof {
-                    assert(LLoseElection(s_lose, replay(self.log@), self.c@, seg_sends(self.log@)));
-                    if campaign {
+                    if pre_cand { assert(LLoseElection(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); }
+                    if campaign && pre_cand {
                         lemma_log_grows_keeps(l_lose, self.log@, k_send);
                     }
                 }
-                self.close_seg(Ghost(ActionLabel::LoseElection));
-                proof { if campaign { assert(self.log@[k_send] == GEntry::Send(0int, rv)); } }
+                // [A7] a pre-candidate stepping aside changes no modeled state (no segment)
+                self.close_seg_if(Ghost(pre_cand), Ghost(ActionLabel::LoseElection));
+                proof { if campaign && pre_cand { assert(self.log@[k_send] == GEntry::Send(0int, rv)); } }
             }
             VoteResult::Pending => (),
         }
@@ -4021,13 +4267,18 @@ impl<T: Storage> Raft<T> {
     // [A3] A candidate that hears a leader at its term abdicates first
     // (LLoseElection: raft-rs clears its tally) and then handles the append
     // or heartbeat as a follower; a vote response goes to `poll`.
-    fn step_candidate(&mut self, m: Message) -> (r: Result<()>)
+    fn step_candidate(&mut self, m: Message, Ghost(l0): Ghost<Seq<GEntry>>) -> (r: Result<()>)
         requires
-            old(self).inv_mid(), old(self).step_pre(m), old(self).r.state == StateRole::Candidate,
+            old(self).inv_mid(), old(self).step_pre(m),
+            old(self).r.state == StateRole::Candidate || old(self).r.state == StateRole::PreCandidate,
             old(self).at_boundary(),
+            // [A7] the log before this message's group (the rollback point of a pre-vote win)
+            log_inv(l0, old(self).c@), log_wf(l0), routed(l0), fully_closed(l0),
+            m.term != 0 ==> dangling_opener(old(self).log@, l0),
+            m.term == 0 ==> old(self).log@ == l0,
             m.term != 0 ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), m))),
             m.term == 0 ==> fully_closed(old(self).log@),
-            modeled_msg_type(m.msg_type) ==> m.term == old(self).r.term,
+            term_prelude_msg(m) ==> m.term == old(self).r.term,
         ensures
             self.inv_mid(),
             fully_closed(self.log@) || self.log@ == old(self).log@,
@@ -4047,17 +4298,20 @@ impl<T: Storage> Raft<T> {
             MessageType::MsgAppend => {
                 debug_assert_eq!(self.term, m.term);
                 let ghost s_lose = replay(self.log@);
+                let ghost was_cand = self.r.state == StateRole::Candidate;
                 self.become_follower(m.term, m.from);
-                proof { assert(LLoseElection(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); }
-                self.close_seg(Ghost(ActionLabel::LoseElection));
+                // [A7] a pre-candidate hearing its leader changes no modeled state (no segment)
+                proof { if was_cand { assert(LLoseElection(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
+                self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::LoseElection));
                 self.handle_append_entries(&m);
             }
             MessageType::MsgHeartbeat => {
                 debug_assert_eq!(self.term, m.term);
                 let ghost s_lose = replay(self.log@);
+                let ghost was_cand = self.r.state == StateRole::Candidate;
                 self.become_follower(m.term, m.from);
-                proof { assert(LLoseElection(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); }
-                self.close_seg(Ghost(ActionLabel::LoseElection));
+                proof { if was_cand { assert(LLoseElection(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
+                self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::LoseElection));
                 self.handle_heartbeat(m);
             }
             MessageType::MsgSnapshot => {
@@ -4077,8 +4331,17 @@ impl<T: Storage> Raft<T> {
                     return Ok(());
                 }
 
-                self.poll(m.from, m.get_msg_type(), !m.reject, Ghost(false));
+                let ghost st0 = self.r.state;
+                let res = self.poll(m.from, m.get_msg_type(), !m.reject, Ghost(false), Ghost(l0));
+                // [A7] a pre-candidate's win ran the election, which closed the log (its
+                // receipt of this answer was rolled back). The commit position the answer
+                // may carry (a refusal's; a grant's is empty, B24) is then consumed under a
+                // fresh receipt of it, rolled back again when nothing came of it.
+                let ghost reopen = st0 == StateRole::PreCandidate && res == VoteResult::Won;
+                let ghost l_c = if reopen { self.log@ } else { l0 };
+                self.reopen_recv_if(Ghost(reopen), Ghost(rank(self.voters(), m.from)), Ghost(msg_view(self.voters(), m)));
                 self.maybe_commit_by_vote(&m);
+                self.settle(Ghost(l_c));
             }
             MessageType::MsgTimeoutNow => debug!(
                 self.logger,
@@ -4103,7 +4366,7 @@ impl<T: Storage> Raft<T> {
             old(self).at_boundary(),
             m.term != 0 ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), m))),
             m.term == 0 ==> fully_closed(old(self).log@),
-            modeled_msg_type(m.msg_type) ==> m.term == old(self).r.term,
+            term_prelude_msg(m) ==> m.term == old(self).r.term,
         ensures
             self.inv_mid(),
             fully_closed(self.log@) || self.log@ == old(self).log@,
@@ -4273,6 +4536,7 @@ impl<T: Storage> Raft<T> {
     // commit index (LFollowerStaleAppend), accepted (LFollowerAppendEntries:
     // Set RaftLog / CommitIndex), refused (LRejectAppendEntries). Each sends
     // its AppendResponse and closes under the message's Recv group.
+    #[verifier::rlimit(30)] // [A7] the no-claim answer (accept at last-new 0) on the rolling Verus
     pub fn handle_append_entries(&mut self, m: &Message)
         requires
             old(self).inv_mid(), old(self).at_boundary(),
@@ -4367,7 +4631,10 @@ impl<T: Storage> Raft<T> {
         self.r.send(to_send, &mut self.msgs);
         self.ghost_send(Ghost(rank(self.voters(), self.msgs@.last().to)), Ghost(msg_view(self.voters(), self.msgs@.last())));
         let ghost mv = msg_view(self.voters(), *m);
-        let ghost label = if accepted {
+        // [A7] an accepted entry-less append at prev 0 answers with index 0: no match
+        // claim, so the answer reads (msg_view) and closes as the refusal at 0
+        let ghost claims = accepted && m.index + m.entries@.len() > 0;
+        let ghost label = if claims {
             ActionLabel::FollowerAppendEntries {
                 ae_term: m.term as int, ae_leader: rank(self.voters(), m.from), ae_prev_index: m.index as int,
                 ae_prev_term: m.log_term as int, ae_entry_term: mv->AppendEntries_entry_term,
@@ -4384,7 +4651,7 @@ impl<T: Storage> Raft<T> {
             self.lemma_wire_ok_send(pre_send, self.msgs@.last());
             assert(seg_sends(self.log@) =~= seq![msg_view(self.voters(), pre_send.r.spec_sent(to_send))]);
             assert(seg_sends(self.log@) =~= seq![LRaftMessage::AppendResponse {
-                term: m.term as int, success: accepted,
+                term: m.term as int, success: claims,
                 match_index: if accepted { m.index + m.entries@.len() } else { 0int },
                 follower: self.c@.my_id,
             }]);

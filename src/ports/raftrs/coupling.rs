@@ -57,6 +57,9 @@ pub open spec fn modeled_msg_type(t: MessageType) -> bool {
     ||| t == MessageType::MsgAppendResponse
     ||| t == MessageType::MsgHeartbeat
     ||| t == MessageType::MsgHeartbeatResponse
+    // [A7] pre-vote (spec PreVote / PreVoteResponse)
+    ||| t == MessageType::MsgRequestPreVote
+    ||| t == MessageType::MsgRequestPreVoteResponse
 }
 
 /// A wire message as the spec sees it. A heartbeat is an AppendEntries with
@@ -277,12 +280,32 @@ pub open spec fn msg_view(voters: Set<u64>, m: Message) -> LRaftMessage {
         }
     } else if m.msg_type == MessageType::MsgAppendResponse {
         // a refusal's `index` is the rejected prev position (a hint for the
-        // leader's backtrack), not a match claim: the spec's reject carries 0
+        // leader's backtrack), not a match claim: the spec's reject carries 0.
+        // [A7] A success at index 0 claims nothing either (raft-rs's answer to a
+        // stale leader under pre_vote / check_quorum, and its answer to an entry-less
+        // append at prev 0): it reads as LRejectAppendEntries's refusal at 0.
         LRaftMessage::AppendResponse {
             term: m.term as int,
-            success: !m.reject,
+            success: !m.reject && m.index > 0,
             match_index: if m.reject { 0int } else { m.index as int },
             follower: rank(voters, m.from),
+        }
+    } else if m.msg_type == MessageType::MsgRequestPreVote {
+        LRaftMessage::PreVote {
+            term: m.term as int,
+            candidate: rank(voters, m.from),
+            last_log_index: m.index as int,
+            last_log_term: m.log_term as int,
+            commit: m.commit as int,
+            commit_term: m.commit_term as int,
+        }
+    } else if m.msg_type == MessageType::MsgRequestPreVoteResponse {
+        LRaftMessage::PreVoteResponse {
+            term: m.term as int,
+            granted: !m.reject,
+            voter: rank(voters, m.from),
+            commit: m.commit as int,
+            commit_term: m.commit_term as int,
         }
     } else {
         // MsgHeartbeatResponse (and, vacuously, every unmodeled type)
@@ -306,7 +329,8 @@ pub open spec fn role_view(s: StateRole) -> LServerRole {
         StateRole::Follower => LServerRole::Follower,
         StateRole::Candidate => LServerRole::Candidate,
         StateRole::Leader => LServerRole::Leader,
-        StateRole::PreCandidate => LServerRole::Candidate,
+        // [A7] a pre-candidate has changed no modeled state: it reads as a Follower
+        StateRole::PreCandidate => LServerRole::Follower,
     }
 }
 
@@ -485,9 +509,12 @@ impl<T: Storage> Raft<T> {
     /// In the other roles the shadows are frozen at what the spec's own
     /// transitions left (`reset` sets votes to {} or {self}, match to {}).
     pub open spec fn role_inv(&self) -> bool {
-        &&& self.r.state != StateRole::PreCandidate
         &&& self.r.state == StateRole::Candidate ==> self.votes_g@ == self.votes_view()
         &&& self.r.state == StateRole::Leader ==> self.match_g@ == self.match_view()
+        // [A7] outside a candidacy the tally is empty (the spec only fills it from
+        // Timeout; StepDown / LoseElection clear it): what lets a pre-candidate's
+        // unmarked tally leave no ghost trace
+        &&& (self.r.state == StateRole::Follower || self.r.state == StateRole::PreCandidate) ==> self.votes_g@ == Set::<int>::empty()
     }
 
     /// The role-dependent part of the gate, broken while an inner mutator
@@ -495,10 +522,10 @@ impl<T: Storage> Raft<T> {
     pub open spec fn gate_role(&self) -> bool {
         // a candidate or leader holds its own vote (raft-rs votes for itself
         // when it campaigns; the vote only moves at a term change)
-        &&& self.r.state != StateRole::Follower ==> self.r.vote == self.r.id
+        &&& (self.r.state == StateRole::Candidate || self.r.state == StateRole::Leader) ==> self.r.vote == self.r.id
         // [0b-0] a candidate or leader is past term 0 (it incremented the term to campaign);
         // what keeps the leader's `maybe_commit` term match inside the log
-        &&& self.r.state != StateRole::Follower ==> self.r.term >= 1
+        &&& (self.r.state == StateRole::Candidate || self.r.state == StateRole::Leader) ==> self.r.term >= 1
         // a leader's progress table stays inside its (append-only) log
         &&& self.r.state == StateRole::Leader ==> forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) ==>
                 self.prs.progress@[id].matched <= self.r.raft_log.spec_last_index()
@@ -520,7 +547,6 @@ impl<T: Storage> Raft<T> {
         &&& self.r.raft_log.spec_last_index() >= 0
         &&& self.r.pending_request_snapshot == INVALID_INDEX
         &&& self.r.lead_transferee is None
-        &&& !self.r.pre_vote
         &&& !self.r.check_quorum
         &&& self.r.max_msg_size == 0
         &&& !self.r.skip_bcast_commit
@@ -594,6 +620,21 @@ impl<T: Storage> Raft<T> {
         }
     }
 
+    /// [A7] The PreVote this node broadcasts when it pre-campaigns (LPreVote's
+    /// one sent packet): the RequestVote it would send, asked for the next term.
+    pub open spec fn pv_view(&self) -> LRaftMessage {
+        let last = self.r.raft_log.spec_last_index();
+        let committed = self.r.raft_log.committed as int;
+        LRaftMessage::PreVote {
+            term: self.r.term as int + 1,
+            candidate: rank(self.voters(), self.r.id),
+            last_log_index: last,
+            last_log_term: if last == 0 { 0int } else { self.r.raft_log.spec_term_at(last) },
+            commit: committed,
+            commit_term: if committed == 0 { 0int } else { self.r.raft_log.spec_term_at(committed) },
+        }
+    }
+
     /// Emission rule E1: every message of a modeled type queued for the wire
     /// is this node's and a copy of a `Send` recorded in the ghost log.
     /// [A7-1] A message of an unmodeled type (pre-vote, forwarded proposal,
@@ -615,7 +656,7 @@ impl<T: Storage> Raft<T> {
     pub open spec fn wire_recorded(&self, m: Message) -> bool {
         exists|k: int, d: int| 0 <= k < self.log@.len()
             && self.log@[k] == GEntry::Send(d, msg_view(self.voters(), m))
-            && (m.msg_type == MessageType::MsgRequestVote || d == rank(self.voters(), m.to))
+            && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(self.voters(), m.to))
     }
 
     /// The mid-action invariant: everything `inv` says except that the log
@@ -750,7 +791,7 @@ impl<T: Storage> Raft<T> {
     pub open spec fn wire_recorded_in(&self, l: Seq<GEntry>, m: Message) -> bool {
         exists|k: int, d: int| 0 <= k < l.len()
             && l[k] == GEntry::Send(d, msg_view(self.voters(), m))
-            && (m.msg_type == MessageType::MsgRequestVote || d == rank(self.voters(), m.to))
+            && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(self.voters(), m.to))
     }
 
     /// `wire_msg_ok` on a log prefix.
@@ -770,7 +811,7 @@ impl<T: Storage> Raft<T> {
             if modeled_msg_type(m.msg_type) {
                 let (k, d) = choose|k: int, d: int| 0 <= k < l.len()
                     && l[k] == GEntry::Send(d, msg_view(self.voters(), m))
-                    && (m.msg_type == MessageType::MsgRequestVote || d == rank(self.voters(), m.to));
+                    && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(self.voters(), m.to));
                 assert(self.log@[k] == l[k]);
             }
         }
@@ -825,6 +866,33 @@ impl<T: Storage> Raft<T> {
                 self.lemma_wire_ok_push(l, GEntry::Recv(src, m));
             } else {
                 crate::protocol::Raft::ghost_log::lemma_fully_closed_props(l);
+            }
+        }
+    }
+
+    /// [A7] `open_recv_if` for a log that is closed only when the receipt is
+    /// recorded: a pre-vote answer that won ran the election (which closed the
+    /// log) and is then received again for the commit position it may carry.
+    pub fn reopen_recv_if(&mut self, Ghost(wire): Ghost<bool>, Ghost(src): Ghost<int>, Ghost(m): Ghost<LRaftMessage>)
+        requires
+            old(self).inv_mid(),
+            wire ==> fully_closed(old(self).log@),
+        ensures
+            wire ==> self.log@ == old(self).log@.push(GEntry::Recv(src, m)),
+            !wire ==> self.log@ == old(self).log@,
+            wire ==> seg_trigger(self.log@) == Option::Some(GEntry::Recv(src, m)),
+            wire ==> self.at_boundary(),
+            replay(self.log@) == replay(old(self).log@),
+            self.inv_mid(),
+            ghost_frame(old(self), self),
+    {
+        let ghost l = self.log@;
+        self.log = Ghost(if wire { l.push(GEntry::Recv(src, m)) } else { l });
+        proof {
+            if wire {
+                lemma_seg_open(l, GEntry::Recv(src, m), self.c@);
+                lemma_routed_push_non_close(l, GEntry::Recv(src, m));
+                self.lemma_wire_ok_push(l, GEntry::Recv(src, m));
             }
         }
     }
@@ -1109,7 +1177,7 @@ impl<T: Storage> Raft<T> {
                     assert(pre.wire_recorded(m));
                     let (k, d) = choose|k: int, d: int| 0 <= k < pre.log@.len()
                         && pre.log@[k] == GEntry::Send(d, msg_view(pre.voters(), m))
-                        && (m.msg_type == MessageType::MsgRequestVote || d == rank(pre.voters(), m.to));
+                        && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(pre.voters(), m.to));
                     assert(self.log@.take(pre.log@.len() as int)[k] == pre.log@[k]);
                     assert(self.log@[k] == GEntry::Send(d, msg_view(self.voters(), m)));
                 }
@@ -1274,7 +1342,9 @@ impl<T: Storage> Raft<T> {
             replay(self.log@) == (if accepted {
                 LState { log: self.r.raft_log.log_view(), commit_index: self.r.raft_log.committed as int, ..s0 }
             } else { s0 }),
-            label == (if accepted {
+            // [A7] an accepted entry-less append at prev 0 answers with index 0, which
+            // reads as a refusal at 0 (msg_view): LRejectAppendEntries's fourth guard
+            label == (if accepted && m.index + m.entries@.len() > 0 {
                 ActionLabel::FollowerAppendEntries {
                     ae_term: m.term as int, ae_leader: rank(self.voters(), m.from), ae_prev_index: m.index as int,
                     ae_prev_term: m.log_term as int, ae_entry_term: msg_view(self.voters(), m)->AppendEntries_entry_term,
@@ -1288,7 +1358,7 @@ impl<T: Storage> Raft<T> {
                 }
             }),
             sent == seq![LRaftMessage::AppendResponse {
-                term: m.term as int, success: accepted,
+                term: m.term as int, success: accepted && m.index + m.entries@.len() > 0,
                 match_index: if accepted { m.index + m.entries@.len() } else { 0int },
                 follower: self.c@.my_id,
             }],
@@ -1303,7 +1373,15 @@ impl<T: Storage> Raft<T> {
         let has_entry = ents.len() > 0;
         let et = msg_view(self.voters(), m)->AppendEntries_entry_term;
         let ev = msg_view(self.voters(), m)->AppendEntries_value;
-        if accepted {
+        if accepted && idx + ents.len() == 0 {
+            // prev 0, no entry: the log and the commit index are what they were
+            let conflict = choose|conflict: int| #[trigger] append_conflict(rl0, self.r.raft_log, m, conflict);
+            assert(conflict == 0);
+            assert(self.r.raft_log.log_view() == s0.log);
+            assert(self.r.raft_log.committed == rl0.committed);
+            assert(replay(self.log@) == s0);
+            assert(LRejectAppendEntries(s0, replay(self.log@), self.c@, m.term as int, idx, lt, has_entry, sent));
+        } else if accepted {
             let conflict = choose|conflict: int| #[trigger] append_conflict(rl0, self.r.raft_log, m, conflict);
             let lni = idx + ents.len();
             // prev_log_ok
@@ -1419,7 +1497,7 @@ impl<T: Storage> Raft<T> {
             if modeled_msg_type(m.msg_type) {
                 let (k, d) = choose|k: int, d: int| 0 <= k < long.len()
                     && long[k] == GEntry::Send(d, msg_view(self.voters(), m))
-                    && (m.msg_type == MessageType::MsgRequestVote || d == rank(self.voters(), m.to));
+                    && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(self.voters(), m.to));
                 assert(k < short.len());
                 assert(short[k] == long[k]);
             }
@@ -1462,7 +1540,7 @@ impl<T: Storage> Raft<T> {
                     assert(pre.wire_recorded(m));
                     let (k, d) = choose|k: int, d: int| 0 <= k < l.len()
                         && l[k] == GEntry::Send(d, msg_view(voters, m))
-                        && (m.msg_type == MessageType::MsgRequestVote || d == rank(voters, m.to));
+                        && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(voters, m.to));
                     assert(e.take(l.len() as int)[k] == l[k]);
                     assert(e[k] == GEntry::Send(d, msg_view(voters, m)));
                 } else {

@@ -582,6 +582,11 @@ verus! {
             ||| ae_term < s.current_term
             ||| !prev_log_ok(s, ae_prev_index, ae_prev_term)
             ||| !append_pos_ok(s, ae_prev_index, ae_has_entry)
+            // [A7] an entry-less append at prev 0 changes nothing either way; the
+            // follower may answer it with a refusal at 0 (claiming no match). raft-rs's
+            // success answer to it carries index 0, the same wire shape as its answer
+            // to a stale leader under pre_vote / check_quorum; both read as this.
+            ||| (ae_prev_index == 0 && !ae_has_entry)
         })
         &&& s_ == s
         &&& sent_packets == seq![LRaftMessage::AppendResponse {
