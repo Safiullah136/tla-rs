@@ -217,8 +217,8 @@ batching、提议转发）**都要做**。本节给出执行顺序；各项的�
 | # | 事项 | 估计 | 为什么在这 |
 |---|---|---|---|
 | 1 | **0b-0 panic-freedom**（`shims::abort` → `requires false`；门内路径应基本直接过）——**✅ 2026-09-22 完成**：1833 verified / 0 errors，受信残留 2 处（`abort_alloc`），账与验证器标出的站点清单见 port-audit §4.5；新标出一处公开入口候选（`config.applied > commit` 启动后首次 `advance()`），归 0b-1 见证 | 1–2 天（实耗 1 天） | **乘数**：之后每次开 gate 自动带 panic 义务；也是"验证器先说话"的前提 |
-| 2 | **自我移除探针**：把 gate 的 `voters ∋ self.id` 放宽为允许 leader 不是 voter，重跑验证，**由验证器枚举所有依赖这条假设的站点**（预期 `maybe_commit`、`become_leader`、`bcast_append` 等） | 数小时 | 这份清单本身是结果："验证器列出 N 处假设 leader 是 voter 的代码"；也是 M4 成员变更的前哨 |
-| 3 | **0b-1 复现测试**，只作为验证器已标出站点的见证：`MsgReadIndex` 空条目（标记见 A2 记录 R2c）、`maybe_commit` 的 unwrap 与 Specula #3 成链（标记来自第 2 项）；写在原版 raft-rs 上 | 半天–1 天 | 报告工件，不是发现机制；论文措辞是"验证器标出 N 处、确认其中 M 处可达" |
+| 2 | ~~**自我移除探针**~~ ——**2026-09-22 跳过**（用户裁决）：放宽的是我们自加的 gate 不变量，验证器标出的站点仍要靠成员变更语义判可达，等于把 M4 的结论提前臆造一遍；`maybe_commit` 的 unwrap 留到 M4，作为成员变更进 gate 后由验证器在真实语义下标出的第一个产出 | — | 原理由（清单即结果、给 M4 探路）经复核不成立：清单可预测，M4 难点在 rank 索引空间而非这些站点 |
+| 3 | **0b-1 复现测试**，只作为验证器已标出站点的见证：`MsgReadIndex` 空条目（标记见 A2 记录 R2c）、`config.applied > commit` 启动后首次 `advance()`（0b-0 标出，port-audit §4.5）；`maybe_commit` 的 unwrap 改归 M4；写在原版 raft-rs 上 | 半天 | 报告工件，不是发现机制；论文措辞是"验证器标出 N 处、确认其中 M 处可达" |
 | 4 | **可运行宿主**（five-node example → 事件循环 + serde + 独立进程；`sched` = 事件循环次序，`causal` 由传输层保证） | 3–5 天 | Phase 3 唯一还有技术内容的一项；把 A4 的环境假设落到实处 |
 | 5 | diff-2 lint 脚本 + 审计报告定稿 + 负担实测账 | 2–3 天 | 在这个稳定点结账；gate 扩后报告要更新，但基线先定 |
 
