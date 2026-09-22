@@ -108,6 +108,7 @@ verus! {
             StepKind::CommitByVote { .. } => { assert(false); },
             StepKind::Timeout => { assert(false); },
             StepKind::LoseElection => { assert(false); },
+            StepKind::Abdicate => { assert(false); },
             StepKind::StepDown { .. } => { assert(false); },
             StepKind::GrantVote { .. } => { assert(false); },
             StepKind::ReceiveVoteGranted { .. } => { assert(false); },

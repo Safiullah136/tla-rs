@@ -205,6 +205,29 @@ verus! {
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
+    /// [A7-4] Abdicate: a leader returns to Follower at the SAME term without
+    /// having seen a higher one (raft-rs `check_quorum`: the leader steps down
+    /// when fewer than a quorum of followers were active over an election
+    /// timeout). has_voted / voted_for are retained (as in LLoseElection); the
+    /// vote tally clears; the log, the commit index and the match / next
+    /// tables are what they were. Safe for the same reason a crash would be:
+    /// no second leader can arise at this term (the votes are spent), and
+    /// nothing the leader committed is forgotten.
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
+    pub open spec fn LAbdicate(
+        s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s.role is Leader
+        &&& s_ == (LState {
+            role: LServerRole::Follower,
+            votes_granted: Set::<int>::empty(),
+            ..s
+        })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
     /// Step down: a server discovers a higher term and becomes Follower
     // @automan predicate(s: in, s_: out, c: in, new_term: in, sent_packets: out)
     pub open spec fn LStepDown(

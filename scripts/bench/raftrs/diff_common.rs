@@ -63,7 +63,7 @@ impl Scenario {
                 // stagger it per node (a fixed common value splits every vote).
                 cfg.min_election_tick = 10 + 2 * id as usize;
                 cfg.max_election_tick = cfg.min_election_tick + 1;
-                if cfg_kind == 1 {
+                if cfg_kind == 1 || cfg_kind == 3 {
                     cfg.pre_vote = true;
                     cfg.check_quorum = true;
                     cfg.max_size_per_msg = 1024;
@@ -175,6 +175,12 @@ pub fn run(n: u64, cfg_kind: u32, seed: u64, steps: usize) -> Vec<String> {
         }
         let op = rng.below(100);
         let node = rng.below(n) as usize;
+        // cfg 3 (A7-4): leader transfers, asked of a random node for a random target
+        if cfg_kind == 3 && step > 300 && rng.below(40) == 0 {
+            let target = rng.below(n) + 1;
+            sc.nodes[node].transfer_leader(target);
+            sc.emit(format!("transfer n{} -> n{}", node + 1, target));
+        }
         if op < 30 {
             // the clock ticks for everyone
             let mut line = String::from("tick");

@@ -9,7 +9,7 @@
 ## 0. 结论
 
 核心路径全部闭合：17 个动作全部有 raft-rs 落点，条件是 §1 的三条视图约定、§2 的发射规则 E1、
-§5 的一处 spec 放宽（B1）和一组网络边界条件（B4–B27，在 `step_pre` 里声明、`valid_incoming` 里判定；B27 是 API 契约）。
+§5 的一处 spec 放宽（B1）和一组网络边界条件（B4–B29，在 `step_pre` 里声明、`valid_incoming` 里判定；B27 是 API 契约）。
 不变量 `inv = wf ∧ gate ∧ c_bound ∧ coupled ∧ role_inv ∧ wire_ok ∧ routed ∧ log_inv ∧ fully_closed ∧ log wf`；
 `RawNode::wf` 含 `raft.inv()`，宿主循环的每个出口 log 全闭合。
 
@@ -104,7 +104,8 @@ raft-rs 在角色切换时用 `reset()` 清空 `prs.votes` 和所有 `matched`�
 | 分支 | 效果 | 归属 |
 |---|---|---|
 | `m.term > self.term` | `become_follower(m.term, ·)`：`reset` → `[term := m.term] [vote := 0] (timers, leader_id, ...) [votes := ∅]`（V1：Follower 视图 ∅）`(每个 progress reset)`（V2：离开 Leader 冻结；非 Leader 视图不动）；`[state := Follower]` | ⇒ `LStepDown(new_term = m.term)` |
-| `m.term < self.term`，`check_quorum = false` 且非 PreVote | 不回应，直接 return | stutter（spec 允许 `LRejectVote`/`LRejectAppendEntries` 的过期任期分支，raft-rs 选择不发） |
+| `m.term < self.term`，其余类型 | 不回应，直接 return（组回滚） | stutter（spec 允许 `LRejectVote`/`LRejectAppendEntries` 的过期任期分支，raft-rs 选择不发） |
+| `m.term > self.term`，`check_quorum` 且 lease 未过期的 (Pre)Vote（A7-4） | 忽略，不改任期，`settle` 回滚组 | stutter |
 | `m.term < self.term`，`pre_vote` 下收到低任期 leader 的 Append / Heartbeat（A7-2） | `→ MsgAppendResponse{term: self.term}`（index 0，非拒绝） | ⇒ `LRejectAppendEntries`（第一守卫 `ae_term < current_term`；视图把 index 0 的非拒绝应答读作 0 拒绝） |
 | `m.term < self.term`，PreVote（A7-2） | `→ MsgRequestPreVoteResponse{term: self.term, reject, commit, commit_term}` | ⇒ `LRejectPreVote` |
 | `m.term > self.term`，PreVote 或已同意的 PreVoteResponse（A7-2） | 任期不动（raft-rs 注释：pre-vote 不改任期） | 无前奏动作；`term_prelude_msg` 把这两种消息排除在"前奏之后 `m.term == term`"之外 |
@@ -246,7 +247,8 @@ Follower 时无标记写入，stutter。
 | 动作 | raft-rs 落点 | 触发 |
 |---|---|---|
 | `LTimeout` | `tick_election` → `hup` → `campaign_kind` | Tick |
-| `LStepDown` | `step` 前奏 `become_follower(m.term > term)` | Recv（任意消息） |
+| `LStepDown` | `step` 前奏 `become_follower(m.term > term)` | Recv（任意建模消息） |
+| `LAbdicate`（A7-4） | `step_leader` 的 `MsgCheckQuorum`：`check_quorum_active` 为假时 `become_follower(term, INVALID)` | Tick（MsgCheckQuorum 是本地消息） |
 | `LGrantVote` / `LRejectVote` | `step` 的 RequestVote 分支 | Recv(RequestVote) |
 | `LReceiveVoteGranted` / `LBecomeLeader` / `LLoseElection` | `poll` 的三种结果；`step_candidate` 收同任期 Append/Heartbeat 也是 `LLoseElection` | Recv(VoteResponse / AppendEntries) |
 | `LClientRequest` | `append_entry`：`become_leader` 的空条目、`MsgPropose` | Recv(VoteResponse) 组内 / Tick |
@@ -288,6 +290,8 @@ Follower 时无标记写入，stutter。
 | B25 | 宿主契约（A7-2，**验证器标出**） | raft-rs #511：任期 0 的节点拒绝 pre-vote（对方日志不新，或等长而优先级低）时应答带 term 0，`send()` 的"term should be set"断言触发。`abort` 带 `requires false` 后成为 `step` 入口的义务 | `step_pre`：`MsgRequestPreVote ∧ term == 0 ⟹ !prevote_refused_at_term0(m)`（拒绝条件按 `is_up_to_date` 与 `get_priority` 逐字写成 spec）；`valid_incoming` 判定并丢弃；`findings.md` Finding 3 |
 | B26 | 边界条件（A7-2，**验证器标出**，spec 层） | raft-rs 在拒绝 PreVote 的路径上也跑 `maybe_commit_by_vote`，而 PreVote 不改任期：节点可按高任期候选人的 commit 位置提交。spec 的 `LCommitByVote` 有 `vote_term <= current_term`，安全证明的 commit 见证 `ServerCommitPrefix` 依赖它：从更高任期继承的 commit 不必在中间任期 leader 的日志里，H4 的 stale-append 捷径（prev < commit ⟹ 答 match = commit）此时会声称对方日志不满足的 match，`ResponsesAgree` 破 | 不放宽 spec（放宽要重做 commit 见证与 H4 的论证）；`step_pre`：`MsgRequestPreVote ∧ m.term > term ⟹ !would_commit_by_vote(m)`（会被采纳的 commit 位置才挡），`valid_incoming` 判定并丢弃；`findings.md` Finding 4 |
 | B27 | API 契约（A7-3） | `assign_commit_groups` 对每对 `(peer, group)` 断言 `group > 0`（上游文档："`group_id` should be larger than 0"） | requires：`forall i. ids[i].1 > 0`；宿主按文档调用。`commit_group_id` 不进任何视图，赋值保 `inv`（`lemma_inv_after_group_change`） |
+| B28 | 边界条件（A7-4） | `MsgTimeoutNow` / `MsgTransferLeader` 带任期但不建模；任期高于本节点时前奏会 `become_follower`，而模型的 LStepDown 绑定在收到的建模包上 | `step_pre`：两种类型 ⟹ `m.term <= term`（leader 的 TimeoutNow 到达已 match 其日志的 follower，转发的 TransferLeader 到达它指名的 leader：正确运行下恒成立）；`valid_incoming` 判定并丢弃 |
+| B29 | 边界条件（A7-4，**验证器标出**） | follower 转发 `MsgTransferLeader` 时 `send` 给它附任期；若这条消息到达另一个认得 leader 的 follower，会被再次转发，`send` 的 "term should not be set" 断言触发 | `step_pre`：`MsgTransferLeader ∧ term ≠ 0 ∧ term == 本任期 ∧ Follower ⟹ leader_id == INVALID`（它只到达指名的 leader，或任期已过的节点）；`valid_incoming` 判定并丢弃；`findings.md` 非缺陷表 |
 
 ## 6. 落地形态（A3 完成，2026-09-08）
 

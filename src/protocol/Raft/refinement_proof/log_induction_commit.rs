@@ -796,6 +796,48 @@ verus! {
         assert(s_.current_term == s.current_term);
     }
 
+    /// The facts a commit-by-vote step rests on (split out of
+    /// `lemma_scp_commit_by_vote` for the rlimit, 2026-09-22: LAbdicate's
+    /// branch widened the kind analysis).
+    proof fn lemma_commit_by_vote_facts(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            ServerCommitPrefix(ds),
+            VoteCommitInfoOk(ds),
+            CommitLogOk(ds),
+            st.kind is CommitByVote,
+        ensures
+            ({
+                let s = st_s(ds, st);
+                let s_ = ds_.server_states[st.server_id];
+                let term = st.kind->CommitByVote_term;
+                let commit = st.kind->CommitByVote_commit;
+                let commit_term = st.kind->CommitByVote_commit_term;
+                &&& s_.log == s.log && s_.commit_index == commit && s_.current_term == s.current_term
+                &&& commit_info_ok(ds, term, commit, commit_term)
+                &&& term <= s.current_term
+                &&& commit > 0
+                &&& ds.commit_log[commit - 1].term == commit_term
+                &&& s.log[commit - 1].term == commit_term
+                &&& ds_.commit_log == ds.commit_log
+            }),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let pkt = kind_pkt(st.kind).unwrap();
+        let term = st.kind->CommitByVote_term;
+        let commit = st.kind->CommitByVote_commit;
+        let commit_term = st.kind->CommitByVote_commit_term;
+        assert(ds.network.contains(pkt));
+        assert(s_.log == s.log && s_.commit_index == commit && s_.current_term == s.current_term);
+        assert(commit_info_ok(ds, term, commit, commit_term));
+        assert(term <= s.current_term);
+        assert(commit > 0);
+        assert(ds.commit_log[commit - 1].term == commit_term);
+        assert(s.log[commit - 1].term == commit_term);
+        assert(ds_.commit_log == ds.commit_log);
+    }
+
     proof fn lemma_scp_commit_by_vote(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_facts(ds, ds_, st),
@@ -807,26 +849,18 @@ verus! {
             st.kind is CommitByVote,
         ensures scp_goal(ds_, st.server_id),
     {
+        lemma_commit_by_vote_facts(ds, ds_, st);
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let sid = st.server_id;
         let cl = ds.commit_log;
-        let pkt = kind_pkt(st.kind).unwrap();
         let term = st.kind->CommitByVote_term;
         let commit = st.kind->CommitByVote_commit;
         let commit_term = st.kind->CommitByVote_commit_term;
-        assert(ds.network.contains(pkt));
-        assert(s_.log == s.log && s_.commit_index == commit && s_.current_term == s.current_term);
-        assert(commit_info_ok(ds, term, commit, commit_term));
-        assert(term <= s.current_term);
-        assert(commit > 0);
-        assert(cl[commit - 1].term == commit_term);
-        assert(s.log[commit - 1].term == commit_term);
         assert(log_from_leaders(ds, s.log));
         assert(log_from_leaders(ds, cl));
         lemma_lfl_pair_agree(ds, s.log, cl, commit - 1);
         assert(prefix_eq(s.log, cl, commit));
-        assert(ds_.commit_log == cl);
         let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
             ds.term_log.dom().contains(t2) && t2 <= term && commit <= ds.term_commit[t2];
         assert(ds_.term_log.dom().contains(t2) && commit <= ds_.term_commit[t2]);
@@ -855,6 +889,7 @@ verus! {
                 StepKind::SendAppend { .. } => {},
                 StepKind::BecomeLeader => {},
                 StepKind::LoseElection => {},
+                StepKind::Abdicate => {},
                 StepKind::StepDown { .. } => {},
                 StepKind::GrantVote { .. } => {},
                 StepKind::RejectVote { .. } => {},

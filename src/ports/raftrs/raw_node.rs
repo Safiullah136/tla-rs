@@ -503,11 +503,9 @@ impl<T: Storage> RawNode<T> {
     pub open spec fn config_in_gate_spec(c: Config) -> bool {
         &&& c.id != INVALID_ID
         &&& c.max_size_per_msg == 0
-        &&& !c.check_quorum
         &&& c.read_only_option == crate::ports::raftrs::read_only::ReadOnlyOption::Safe
         &&& !c.skip_bcast_commit
         &&& !c.batch_append
-        &&& c.disable_proposal_forwarding
         &&& c.applied == 0
         &&& c.max_inflight_msgs <= usize::MAX / 2
     }
@@ -517,11 +515,9 @@ impl<T: Storage> RawNode<T> {
     {
         c.id != INVALID_ID
             && c.max_size_per_msg == 0
-            && !c.check_quorum
             && c.read_only_option == crate::ports::raftrs::read_only::ReadOnlyOption::Safe
             && !c.skip_bcast_commit
             && !c.batch_append
-            && c.disable_proposal_forwarding
             && c.applied == 0
             && c.max_inflight_msgs <= usize::MAX / 2
     }
@@ -622,11 +618,8 @@ impl<T: Storage> RawNode<T> {
             t,
             MessageType::MsgSnapshot
                 | MessageType::MsgSnapStatus
-                | MessageType::MsgTransferLeader
-                | MessageType::MsgTimeoutNow
                 | MessageType::MsgReadIndex
                 | MessageType::MsgReadIndexResp
-                | MessageType::MsgCheckQuorum
         )
     }
 
@@ -1283,8 +1276,9 @@ impl<T: Storage> RawNode<T> {
     }
 
     /// TransferLeader tries to transfer leadership to the given transferee.
+    // [A7-4] inside the gate: a local MsgTransferLeader (term 0) naming the transferee
     pub fn transfer_leader(&mut self, transferee: u64)
-        requires old(self).wf(), outside_gate(),
+        requires old(self).wf(),
         ensures self.wf(),
     {
         let mut m = Message::default();

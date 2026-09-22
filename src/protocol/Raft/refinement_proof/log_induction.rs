@@ -641,6 +641,7 @@ verus! {
                 StepKind::AdvanceCommit { .. } => {},
                 StepKind::BecomeLeader => {},
                 StepKind::LoseElection => {},
+                StepKind::Abdicate => {},
                 StepKind::StepDown { .. } => {},
                 StepKind::GrantVote { .. } => {},
                 StepKind::RejectVote { .. } => {},

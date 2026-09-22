@@ -194,7 +194,8 @@ the log check instead of the shortcut when the commit index was advanced by a vo
 
 These are conditions the verifier required and that turned out to be documented host contracts or
 test-only interfaces. Listed so the count is honest: seven sites were flagged in A5, two are
-Findings 1 and 2; A7-2 flagged three more, two are Findings 3 and 4 and the third is the last row.
+Findings 1 and 2; A7-2 flagged three more, two are Findings 3 and 4 and the third is a spec
+coverage gap below; A7-4 flagged one more (the re-forwarding row), an input-validation item.
 
 | Site | Required condition | Why it is not a defect |
 |---|---|---|
@@ -203,6 +204,7 @@ Findings 1 and 2; A7-2 flagged three more, two are Findings 3 and 4 and the thir
 | `handle_heartbeat`: `commit_to(m.commit > last_index)` | heartbeat `commit <= last_index` | a correct leader sends `min(matched, committed)`; only a malformed message triggers it. Same class as Finding 2; could be reported together as "unvalidated network input" |
 | `advance_apply_to(idx)` out of range | `applied <= idx <= commit_since_index` | documented usage contract |
 | `set_randomized_election_timeout` | `min <= t < max` | `#[doc(hidden)]` test interface |
+| `step_follower`: re-forwarding a forwarded `MsgTransferLeader` (A7-4) | the message's term must be unset when a follower forwards it (`send` aborts otherwise) | a forwarded transfer request carries the forwarder's term and is addressed to its leader; only that leader (which handles it) or a node past that term (which ignores it) can receive it, so a follower with a known leader never sees one in a correct run. Recorded as boundary assumption B29 and refused at the boundary; same "unvalidated network input" class as the heartbeat commit bound |
 | `step`: answer to a lower-term leader under `pre_vote` / `check_quorum` (A7-2) | the `MsgAppendResponse` it sends (not rejected, index 0, at the node's own term) needs a spec action | a spec coverage gap, not a defect: the answer claims no match; the spec's refusal action was widened so that an entry-less append at prev 0 may be answered with a refusal at 0, and the view reads a non-rejected index-0 answer as that refusal |
 
 ## Candidates not yet flagged by the verifier

@@ -112,6 +112,7 @@ pub open spec fn spontaneous(label: ActionLabel) -> bool {
     ||| label is AdvanceCommitIndex
     ||| label is BecomeLeader
     ||| label is LoseElection
+    ||| label is Abdicate // [A7-4]
     ||| label is PreVote // [A7]
 }
 
@@ -524,6 +525,9 @@ pub proof fn lemma_seg_action(
         ActionLabel::LoseElection => {
             assert(LLoseElection(s, s_, c, sent));
         },
+        ActionLabel::Abdicate => {
+            assert(LAbdicate(s, s_, c, sent));
+        },
         ActionLabel::PreVote => {
             assert(LPreVote(s, s_, c, sent));
         },
@@ -708,7 +712,7 @@ pub proof fn lemma_ds_step_next(logs: Seq<Seq<Entry>>, n: int, sched: Seq<int>, 
                     assert(pkt.dst == follower);
                 },
                 ActionLabel::ClientRequest { .. } | ActionLabel::AdvanceCommitIndex { .. }
-                | ActionLabel::BecomeLeader | ActionLabel::LoseElection => {
+                | ActionLabel::BecomeLeader | ActionLabel::LoseElection | ActionLabel::Abdicate => {
                     // no sends
                     assert(sent == Seq::<LRaftMessage>::empty());
                     assert(false);

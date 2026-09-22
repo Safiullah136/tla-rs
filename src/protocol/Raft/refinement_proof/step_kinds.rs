@@ -24,6 +24,8 @@ verus! {
         AdvanceCommit { nci: int },
         BecomeLeader,
         LoseElection,
+        /// [A7-4] check_quorum: the leader abdicates at the same term.
+        Abdicate,
         StepDown { pkt: LRaftPacket, new_term: int },
         GrantVote { pkt: LRaftPacket, term: int, cand: int, lli: int, llt: int },
         RejectVote { pkt: LRaftPacket, term: int, cand: int, lli: int, llt: int },
@@ -92,6 +94,7 @@ verus! {
             StepKind::AdvanceCommit { nci } => LAdvanceCommitIndex(s, s_, c, nci, sent),
             StepKind::BecomeLeader => LBecomeLeader(s, s_, c, sent),
             StepKind::LoseElection => LLoseElection(s, s_, c, sent),
+            StepKind::Abdicate => LAbdicate(s, s_, c, sent),
             StepKind::StepDown { pkt, new_term } => {
                 &&& LStepDown(s, s_, c, new_term, sent)
                 &&& msg_term_of(pkt.msg) == new_term
@@ -363,6 +366,10 @@ verus! {
                 k
             } else if LLoseElection(s, s_, c, sent) {
                 let k = StepKind::LoseElection;
+                assert(kind_holds(k, ds, server_id, s, s_, c, sent));
+                k
+            } else if LAbdicate(s, s_, c, sent) {
+                let k = StepKind::Abdicate;
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             } else {

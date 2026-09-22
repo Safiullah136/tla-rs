@@ -516,6 +516,10 @@ impl ProgressTracker {
     pub fn quorum_recently_active(&mut self, perspective_of: u64) -> bool
         requires old(self).wf(),
         ensures self.wf(), self.progress@.dom() == old(self).progress@.dom(),
+            // [A7-4] only `recent_active` moves
+            *self == (ProgressTracker { progress: self.progress, ..*old(self) }),
+            forall|id: u64| #[trigger] self.progress@.contains_key(id) ==>
+                self.progress@[id] == (Progress { recent_active: self.progress@[id].recent_active, ..old(self).progress@[id] }),
     {
         broadcast use crate::ports::raftrs::shims::axiom_key_of;
         // [port, T7] `with_capacity_and_hasher(.., DefaultHashBuilder::default())`: std hasher
@@ -531,6 +535,10 @@ impl ProgressTracker {
                 self.wf(),
                 self.conf == old(self).conf,
                 self.group_commit == old(self).group_commit,
+                *self == (ProgressTracker { progress: self.progress, ..*old(self) }),
+                self.progress@.dom() == old(self).progress@.dom(),
+                forall|id: u64| #[trigger] self.progress@.contains_key(id) ==>
+                    self.progress@[id] == (Progress { recent_active: self.progress@[id].recent_active, ..old(self).progress@[id] }),
             decreases ids.len() - k,
         {
             let id = ids[k];
@@ -553,6 +561,10 @@ impl ProgressTracker {
                 assert(self.progress@ == before.insert(id, self.progress@[id]));
                 assert(self.progress@.dom() =~= before.dom());
                 assert(self.progress@[id].wf());
+                assert forall|x: u64| #[trigger] self.progress@.contains_key(x) implies
+                    self.progress@[x] == (Progress { recent_active: self.progress@[x].recent_active, ..old(self).progress@[x] }) by {
+                    if x != id { assert(self.progress@[x] == before[x]); }
+                }
             }
         }
         self.has_quorum(&active)

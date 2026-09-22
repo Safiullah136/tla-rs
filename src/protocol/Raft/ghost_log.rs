@@ -97,6 +97,8 @@ pub enum ActionLabel {
     },
     /// A0.5: a candidate abdicates at the same term.
     LoseElection,
+    /// [A7-4] check_quorum: a leader abdicates at the same term.
+    Abdicate,
     /// Round 3 (H7): the leader send -- entry of any term, carried commit up
     /// to the leader's, no bookkeeping change (probe state, heartbeats).
     SendAppendEntries {
@@ -324,6 +326,7 @@ pub open spec fn action_holds(
             sent,
         ),
         ActionLabel::LoseElection => LLoseElection(s, s_, c, sent),
+        ActionLabel::Abdicate => LAbdicate(s, s_, c, sent),
         ActionLabel::HandleAppendReject {
             resp_term, resp_success, resp_match_index, resp_follower, follower, new_next_index,
         } => LHandleAppendReject(
@@ -617,6 +620,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 _ => false,
             },
             ActionLabel::LoseElection => true,
+            ActionLabel::Abdicate => true, // [A7-4] timer-driven, like LoseElection: any trigger
             ActionLabel::HandleAppendReject {
                 resp_term, resp_success, resp_match_index, resp_follower, ..
             } => match t {
@@ -720,6 +724,9 @@ pub proof fn lemma_action_refines_atomic(
         },
         ActionLabel::LoseElection => {
             assert(LLoseElection(s, s_, c, sent));
+        },
+        ActionLabel::Abdicate => {
+            assert(LAbdicate(s, s_, c, sent));
         },
         ActionLabel::SendAppendEntries {
             follower, entry_term, entry_value, prev_log_index, prev_log_term, has_entry,
@@ -1679,6 +1686,7 @@ pub open spec fn dst_ok(label: ActionLabel, trigger: Option<Entry>, dst: int) ->
         ActionLabel::AdvanceCommitIndex { .. } => true,
         ActionLabel::BecomeLeader => true,
         ActionLabel::LoseElection => true,
+        ActionLabel::Abdicate => true,
         _ => match trigger {
             Option::Some(Entry::Recv(src, _)) => dst == src,
             _ => false,

@@ -86,6 +86,9 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
             LRejectVote(s, s_, c, ct, cllt, clli, cid, sent_packets)
     ||| exists |sent_packets: Seq<LRaftMessage>|
             LLoseElection(s, s_, c, sent_packets)
+    // [A7-4] check_quorum: a leader abdicates at the same term.
+    ||| exists |sent_packets: Seq<LRaftMessage>|
+            LAbdicate(s, s_, c, sent_packets)
     ||| exists |vt: int, vc: int, vct: int, sent_packets: Seq<LRaftMessage>|
             LCommitByVote(s, s_, c, vt, vc, vct, sent_packets)
     // [A7] pre-vote: three state-preserving actions.

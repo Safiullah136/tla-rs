@@ -365,11 +365,8 @@ impl<T: Storage> RaftCore<T> {
 pub open spec fn gated_msg_type_spec(t: MessageType) -> bool {
     ||| t == MessageType::MsgSnapshot
     ||| t == MessageType::MsgSnapStatus
-    ||| t == MessageType::MsgTransferLeader
-    ||| t == MessageType::MsgTimeoutNow
     ||| t == MessageType::MsgReadIndex
     ||| t == MessageType::MsgReadIndexResp
-    ||| t == MessageType::MsgCheckQuorum
 }
 
 /// [A7] The modeled messages whose term the `step` prelude has aligned with the
@@ -591,7 +588,7 @@ impl<T: Storage> Raft<T> {
         &&& modeled_msg_type(m.msg_type) ==> m.term > 0 && m.from != self.r.id && m.from != INVALID_ID
         // [A3] local messages carry no term (raft-rs's own convention)
         &&& (m.msg_type == MessageType::MsgHup || m.msg_type == MessageType::MsgBeat
-            || m.msg_type == MessageType::MsgUnreachable) ==> m.term == 0
+            || m.msg_type == MessageType::MsgUnreachable || m.msg_type == MessageType::MsgCheckQuorum) ==> m.term == 0
         // [A3] an append response asks for no snapshot (snapshots are gated)
         &&& m.msg_type == MessageType::MsgAppendResponse ==> m.request_snapshot == INVALID_INDEX
         // [A3] a proposal is one normal entry (what `RawNode::propose` builds;
@@ -601,6 +598,16 @@ impl<T: Storage> Raft<T> {
             && m.term == 0
         &&& m.msg_type == MessageType::MsgHup ==> self.headroom() && self.r.promotable && m.term < u64::MAX - 1
         &&& m.msg_type == MessageType::MsgTimeoutNow ==> self.r.promotable ==> self.headroom() && m.term < u64::MAX - 1
+        // [A7-4 B28] a transfer's messages carry a term at most this node's: the leader's
+        // MsgTimeoutNow reaches a follower that matched its log (so at its term or above), a
+        // forwarded MsgTransferLeader reaches the leader it was addressed to. Neither type is
+        // modeled, so a term above the node's would step it down without a received packet
+        &&& (m.msg_type == MessageType::MsgTimeoutNow || m.msg_type == MessageType::MsgTransferLeader) ==> m.term <= self.r.term
+        // [A7-4 B29] a forwarded MsgTransferLeader (its term set) reaching a follower that knows a
+        // leader would be forwarded again with its term set, which `send` aborts on ("term should
+        // not be set"); it only ever reaches the leader it names, or a node past that term
+        &&& (m.msg_type == MessageType::MsgTransferLeader && m.term != 0 && m.term == self.r.term
+                && self.r.state == StateRole::Follower) ==> self.r.leader_id == INVALID_ID
         // [0b-0 B23] raft-rs's `become_leader` asserts `last_index == persisted`: a candidate's
         // log is persisted by the time a vote response arrives (the host sends the request
         // only after persisting its Ready), and a sole voter's log is persisted when it campaigns
@@ -2039,9 +2046,8 @@ impl<T: Storage> Raft<T> {
             }
             assert(self.c_bound());
             assert(self.r.id != 0 && self.r.raft_log.uncompacted() && self.r.raft_log.spec_last_index() >= 0);
-            assert(self.r.pending_request_snapshot == INVALID_INDEX && self.r.lead_transferee is None);
-            assert(!self.r.check_quorum && self.r.max_msg_size == 0 && !self.r.skip_bcast_commit
-                && !self.r.batch_append && self.r.disable_proposal_forwarding);
+            assert(self.r.pending_request_snapshot == INVALID_INDEX);
+            assert(self.r.max_msg_size == 0 && !self.r.skip_bcast_commit && !self.r.batch_append);
             assert(self.prs.conf.voters.outgoing_view() == Set::<u64>::empty() && self.prs.conf.learners@ == Set::<u64>::empty()
                 && self.prs.conf.learners_next@ == Set::<u64>::empty() && !self.prs.conf.auto_leave);
             assert(self.prs.progress@.dom() == self.voters());
@@ -2216,8 +2222,8 @@ impl<T: Storage> Raft<T> {
 
     // tick_heartbeat is run by leaders to send a MsgBeat after self.heartbeat_timeout.
     // Returns true to indicate that there will probably be some readiness need to be handled.
-    // [A3] `check_quorum` is off inside the gate (`config_in_gate_spec`):
-    // the MsgCheckQuorum self-step, a gated type, is unreachable.
+    // [A7-4] `check_quorum` is inside the gate: the MsgCheckQuorum self-step
+    // closes LAbdicate when the leader steps down.
     fn tick_heartbeat(&mut self) -> bool
         requires old(self).inv(),
         ensures self.inv(), self.c == old(self).c,
@@ -2235,10 +2241,13 @@ impl<T: Storage> Raft<T> {
             if self.check_quorum {
                 let m = new_message(INVALID_ID, MessageType::MsgCheckQuorum, Some(self.id));
                 has_ready = true;
+                proof { assert(self.inv()); }
                 let _ = self.step(m);
             }
             if self.state == StateRole::Leader && self.lead_transferee.is_some() {
-                self.abort_leader_transfer()
+                let ghost g1 = *self;
+                self.abort_leader_transfer();
+                proof { assert(self.state_view() == g1.state_view()); assert(self.inv()); }
             }
         }
 
@@ -2247,8 +2256,9 @@ impl<T: Storage> Raft<T> {
         }
 
         if self.heartbeat_elapsed >= self.heartbeat_timeout {
+            let ghost g2 = *self; // [A7-4] the quorum check above may have stepped this node down
             self.r.heartbeat_elapsed = 0;
-            proof { assert(self.state_view() == pre.state_view()); }
+            proof { assert(self.state_view() == g2.state_view()); assert(self.inv()); }
             has_ready = true;
             let m = new_message(INVALID_ID, MessageType::MsgBeat, Some(self.id));
             let _ = self.step(m);
@@ -2740,7 +2750,7 @@ impl<T: Storage> Raft<T> {
         {
             return false;
         }
-        if matches!(t, MessageType::MsgHup | MessageType::MsgBeat | MessageType::MsgUnreachable) && m.term != 0 {
+        if matches!(t, MessageType::MsgHup | MessageType::MsgBeat | MessageType::MsgUnreachable | MessageType::MsgCheckQuorum) && m.term != 0 {
             return false;
         }
         let last = self.raft_log.last_index();
@@ -2750,7 +2760,11 @@ impl<T: Storage> Raft<T> {
                 && (self.prs.conf.voters.incoming_len() != 1 || self.raft_log.persisted == last), // [0b-0 B23]
             MessageType::MsgTimeoutNow =>
                 (!self.promotable || (self.term < u64::MAX - 1 && last <= u64::MAX - 2 && m.term < u64::MAX - 1))
-                && (self.prs.conf.voters.incoming_len() != 1 || self.raft_log.persisted == last), // [0b-0 B23]
+                && (self.prs.conf.voters.incoming_len() != 1 || self.raft_log.persisted == last) // [0b-0 B23]
+                && m.term <= self.term, // [A7-4 B28]
+            // [A7-4 B28 / B29]
+            MessageType::MsgTransferLeader => m.term <= self.term
+                && (m.term == 0 || m.term != self.term || self.state != StateRole::Follower || self.leader_id == INVALID_ID),
             MessageType::MsgAppendResponse =>
                 m.index < u64::MAX && m.reject_hint < u64::MAX && (m.reject || m.index <= last)
                 && m.request_snapshot == INVALID_INDEX,
@@ -2813,7 +2827,6 @@ impl<T: Storage> Raft<T> {
         // certificate does not see. Inside the current gate this coincides with
         // `m.term != 0` (step_pre: modeled ⟹ term > 0, local ⟹ term == 0).
         let ghost wire = modeled_msg_type(m.msg_type);
-        proof { assert(wire == (m.term != 0)); }
         self.open_recv_if(Ghost(wire), Ghost(rank(self.voters(), m.from)), Ghost(msg_view(self.voters(), m)));
         // Handle the message term, which may result in our stepping down to a follower.
         if m.term == 0 {
@@ -2850,6 +2863,9 @@ impl<T: Storage> Raft<T> {
                         "leader_id" => self.leader_id,
                     );
 
+                    // [A7-4] the vote is ignored under the lease: nothing happened, the
+                    // message's group is rolled back
+                    self.settle(Ghost(l_entry));
                     return Ok(());
                 }
             }
@@ -2876,6 +2892,9 @@ impl<T: Storage> Raft<T> {
                     "msg type" => ?m.get_msg_type(),
                 );
                 let ghost s_entry = replay(self.log@);
+                // [A7-4] only a modeled message carries a term above this node's (the local
+                // types carry none, the transfer types at most this node's: B28)
+                proof { assert(modeled_msg_type(m.msg_type)); }
                 if m.get_msg_type() == MessageType::MsgAppend
                     || m.get_msg_type() == MessageType::MsgHeartbeat
                     || m.get_msg_type() == MessageType::MsgSnapshot
@@ -3588,8 +3607,9 @@ impl<T: Storage> Raft<T> {
         // Transfer leadership is in progress.
         if Some(m.from) == self.r.lead_transferee {
             let last_index = self.r.raft_log.last_index();
-            let pr = self.prs.get_mut(m.from).unwrap();
-            if pr.matched == last_index {
+            // [port, T3] `get_mut(..).matched` read through the immutable getter (no write follows)
+            let matched = self.prs().get(m.from).unwrap().matched;
+            if matched == last_index {
                 info!(
                     self.logger,
                     "sent MsgTimeoutNow to {from} after received MsgAppResp",
@@ -3675,10 +3695,13 @@ impl<T: Storage> Raft<T> {
         }
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
+    // [A7-4] verified: the transfer bookkeeping (`lead_transferee`, `election_elapsed`) is
+    // outside every view; the sends are a MsgTimeoutNow (zero semantics, E1) or one
+    // LSendAppendEntries through `send_append`
     fn handle_transfer_leader(&mut self, m: &Message)
-        requires old(self).wf(),
-        ensures self.wf(),
+        requires old(self).inv(), old(self).r.state == StateRole::Leader,
+        ensures self.inv(), self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         if self.prs().get(m.from).is_none() {
             debug!(
@@ -3734,10 +3757,15 @@ impl<T: Storage> Raft<T> {
         );
         // Transfer leadership should be finished in one electionTimeout
         // so reset r.electionElapsed.
+        let ghost pre_t = *self;
         self.r.election_elapsed = 0;
         self.r.lead_transferee = Some(lead_transferee);
-        let pr = self.prs.get_mut(from).unwrap();
-        if pr.matched == self.r.raft_log.last_index() {
+        proof { assert(self.state_view() == pre_t.state_view()); assert(self.inv()); }
+        // [port, T3] `get_mut(from).matched` read through the immutable getter; the
+        // append goes through `send_append(to)` (the same `RaftCore::send_append` on
+        // the same progress)
+        let matched = self.prs().get(from).unwrap().matched;
+        if matched == self.raft_log.last_index() {
             self.send_timeout_now(lead_transferee);
             info!(
                 self.logger,
@@ -3745,7 +3773,7 @@ impl<T: Storage> Raft<T> {
                 lead_transferee = lead_transferee;
             );
         } else {
-            self.r.send_append(lead_transferee, pr, &mut self.msgs);
+            self.send_append(lead_transferee);
         }
     }
 
@@ -3837,8 +3865,8 @@ impl<T: Storage> Raft<T> {
         requires
             old(self).inv_mid(), old(self).step_pre(m), old(self).r.state == StateRole::Leader,
             old(self).at_boundary(),
-            m.term != 0 ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), m))),
-            m.term == 0 ==> fully_closed(old(self).log@),
+            modeled_msg_type(m.msg_type) ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), m))),
+            !modeled_msg_type(m.msg_type) ==> fully_closed(old(self).log@),
             term_prelude_msg(m) ==> m.term == old(self).r.term,
             log_inv(l_entry, old(self).c@), log_wf(l_entry), fully_closed(l_entry), routed(l_entry),
             dangling_opener(old(self).log@, l_entry) || fully_closed(old(self).log@),
@@ -3856,13 +3884,22 @@ impl<T: Storage> Raft<T> {
                 return Ok(());
             }
             MessageType::MsgCheckQuorum => {
+                // [A7-4] LAbdicate: the leader steps down at its own term when fewer than a
+                // quorum were active; a Tick group of its own (MsgCheckQuorum is local)
                 if !self.check_quorum_active() {
                     warn!(
                         self.logger,
                         "stepped down to follower since quorum is not active";
                     );
                     let term = self.term;
+                    self.open_tick();
+                    let ghost s0 = replay(self.log@);
                     self.become_follower(term, INVALID_ID);
+                    proof {
+                        assert(LAbdicate(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
+                        self.lemma_seg_dsts_ok_no_sends(ActionLabel::Abdicate);
+                    }
+                    self.close_seg(Ghost(ActionLabel::Abdicate));
                 }
                 return Ok(());
             }
@@ -4322,10 +4359,10 @@ impl<T: Storage> Raft<T> {
             old(self).at_boundary(),
             // [A7] the log before this message's group (the rollback point of a pre-vote win)
             log_inv(l0, old(self).c@), log_wf(l0), routed(l0), fully_closed(l0),
-            m.term != 0 ==> dangling_opener(old(self).log@, l0),
-            m.term == 0 ==> old(self).log@ == l0,
-            m.term != 0 ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), m))),
-            m.term == 0 ==> fully_closed(old(self).log@),
+            modeled_msg_type(m.msg_type) ==> dangling_opener(old(self).log@, l0),
+            !modeled_msg_type(m.msg_type) ==> old(self).log@ == l0,
+            modeled_msg_type(m.msg_type) ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), m))),
+            !modeled_msg_type(m.msg_type) ==> fully_closed(old(self).log@),
             term_prelude_msg(m) ==> m.term == old(self).r.term,
         ensures
             self.inv_mid(),
@@ -4412,8 +4449,10 @@ impl<T: Storage> Raft<T> {
         requires
             old(self).inv_mid(), old(self).step_pre(m), old(self).r.state == StateRole::Follower,
             old(self).at_boundary(),
-            m.term != 0 ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), m))),
-            m.term == 0 ==> fully_closed(old(self).log@),
+            // [A7-4] past the prelude a transfer request is local or at this term (B28)
+            m.msg_type == MessageType::MsgTransferLeader ==> m.term == 0 || m.term == old(self).r.term,
+            modeled_msg_type(m.msg_type) ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), m))),
+            !modeled_msg_type(m.msg_type) ==> fully_closed(old(self).log@),
             term_prelude_msg(m) ==> m.term == old(self).r.term,
         ensures
             self.inv_mid(),
@@ -4443,7 +4482,10 @@ impl<T: Storage> Raft<T> {
                     return Err(Error::ProposalDropped);
                 }
                 m.to = self.leader_id;
+                // [A7-4] the forwarded proposal is a zero-semantics wire message (E1)
+                let ghost pre_fwd = *self;
                 self.r.send(m, &mut self.msgs);
+                proof { self.lemma_wire_ok_unmodeled(pre_fwd, self.msgs@.last()); }
             }
             MessageType::MsgAppend => {
                 self.r.election_elapsed = 0;
@@ -4472,7 +4514,10 @@ impl<T: Storage> Raft<T> {
                     return Ok(());
                 }
                 m.to = self.leader_id;
+                // [A7-4] forwarded to the leader, term unset (B29): a zero-semantics wire message
+                let ghost pre_fwd = *self;
                 self.r.send(m, &mut self.msgs);
+                proof { self.lemma_wire_ok_unmodeled(pre_fwd, self.msgs@.last()); }
             }
             MessageType::MsgTimeoutNow => {
                 if self.promotable {
@@ -4584,7 +4629,7 @@ impl<T: Storage> Raft<T> {
     // commit index (LFollowerStaleAppend), accepted (LFollowerAppendEntries:
     // Set RaftLog / CommitIndex), refused (LRejectAppendEntries). Each sends
     // its AppendResponse and closes under the message's Recv group.
-    #[verifier::rlimit(30)] // [A7] the no-claim answer (accept at last-new 0) on the rolling Verus
+    #[verifier::rlimit(120)] // [A7] the no-claim answer (accept at last-new 0); raised again for LAbdicate's branch (A7-4, like `step`)
     pub fn handle_append_entries(&mut self, m: &Message)
         requires
             old(self).inv_mid(), old(self).at_boundary(),
@@ -5079,21 +5124,30 @@ impl<T: Storage> Raft<T> {
     // false.
     // check_quorum_active also resets all recent_active to false.
     // check_quorum_active can only called by leader.
-    fn check_quorum_active(&mut self) -> bool
-        requires old(self).wf(),
-        ensures self.wf(),
+    // [A7-4] the activity sweep changes no modeled state (`lemma_inv_after_recent_active`)
+    fn check_quorum_active(&mut self) -> (r: bool)
+        requires old(self).inv(),
+        ensures self.inv(), self.r == old(self).r, self.msgs == old(self).msgs, self.log == old(self).log,
+            self.c == old(self).c, self.prs.conf == old(self).prs.conf, self.prs.progress@.dom() == old(self).prs.progress@.dom(),
     {
+        let ghost pre = *self;
         let self_id = self.id;
-        self.mut_prs().quorum_recently_active(self_id)
+        let r = self.mut_prs().quorum_recently_active(self_id);
+        proof { Self::lemma_inv_after_recent_active(&pre, self); }
+        r
     }
 
     /// Issues a message to timeout immediately.
+    // [A7-4] a zero-semantics wire message (E1): the queue grows, nothing else moves
     pub fn send_timeout_now(&mut self, to: u64)
-        requires old(self).wf(),
-        ensures self.wf(),
+        requires old(self).inv(),
+        ensures self.inv(), self.r == old(self).r, self.log == old(self).log, self.c == old(self).c,
+            self.prs == old(self).prs, Self::same_ghost(old(self), self),
     {
+        let ghost pre = *self;
         let msg = new_message(to, MessageType::MsgTimeoutNow, None);
         self.r.send(msg, &mut self.msgs);
+        proof { self.lemma_wire_ok_unmodeled(pre, self.msgs@.last()); }
     }
 
     /// Stops the transfer of a leader.

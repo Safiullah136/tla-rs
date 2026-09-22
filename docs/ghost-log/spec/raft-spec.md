@@ -54,6 +54,13 @@ PreVote 也做 commit-by-vote，放宽守卫要把安全证明的 commit 见证�
 某任期提交"）改掉，而那条见证正是 H4 捷径（prev < commit ⟹ 答 match = commit）的论证：跨任期继承的
 commit 对中间任期 leader 的日志不成立。这条路径按 B26 挡在端口边界外，记为 finding。
 
+**A7-4 再加一个动作 `LAbdicate`**：raft-rs 的 check_quorum 让 leader 在**同任期**退成 follower（一个选举
+周期内活跃 follower 不过半）。`LStepDown` 要更高任期、`LLoseElection` 要 Candidate，都不匹配，而这一步改
+建模状态（role、计票）不能当 stutter。`LAbdicate`：Leader ⟹ Follower、`votes_granted := ∅`、其余不动、
+不发包（与 LLoseElection 同形，只是前置角色不同）。安全性：该任期的选票已投出，不会再选出第二个 leader，
+关于 leader 的不变量对退位后的节点变成空真；`invariants.rs` 对 LNextAtomic 逐支的论证无需改动即通过。
+LNextAtomic 21 → 22 分支。
+
 ## 2. 有意的建模选择（与 raft.tla 的受控偏差）
 
 | 选择 | raft.tla | 我们 | 理由 |

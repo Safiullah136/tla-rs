@@ -546,12 +546,9 @@ impl<T: Storage> Raft<T> {
         &&& self.r.raft_log.store.synchronous()
         &&& self.r.raft_log.spec_last_index() >= 0
         &&& self.r.pending_request_snapshot == INVALID_INDEX
-        &&& self.r.lead_transferee is None
-        &&& !self.r.check_quorum
         &&& self.r.max_msg_size == 0
         &&& !self.r.skip_bcast_commit
         &&& !self.r.batch_append
-        &&& self.r.disable_proposal_forwarding
         &&& self.prs.conf.voters.outgoing_view() == Set::<u64>::empty()
         &&& self.prs.conf.learners@ == Set::<u64>::empty()
         &&& self.prs.conf.learners_next@ == Set::<u64>::empty()
@@ -734,6 +731,48 @@ impl<T: Storage> Raft<T> {
             && post.prs.progress@[k].pending_request_snapshot == pre.prs.progress@[k].pending_request_snapshot
             && post.prs.progress@[k].pending_snapshot == pre.prs.progress@[k].pending_snapshot
             && post.prs.progress@[k].state == pre.prs.progress@[k].state by {}
+        assert(post.voters() == pre.voters());
+        assert(post.match_ids() =~= pre.match_ids());
+        assert(post.match_view() =~= pre.match_view());
+        assert(post.wf());
+        assert(post.gate_base());
+        assert(post.gate_role());
+        assert(post.c_bound());
+        assert(post.state_view() == pre.state_view());
+        assert(post.coupled());
+        assert(post.role_inv());
+        assert(post.wire_ok()) by {
+            assert forall|i: int| 0 <= i < post.msgs@.len() implies post.wire_msg_ok(#[trigger] post.msgs@[i]) by {
+                assert(pre.wire_msg_ok(pre.msgs@[i]));
+            }
+        }
+    }
+
+    /// [A7-4] The activity sweep of `check_quorum` (`quorum_recently_active`)
+    /// touches only `recent_active`, a field no view reads: `inv` survives it.
+    pub proof fn lemma_inv_after_recent_active(pre: &Raft<T>, post: &Raft<T>)
+        requires
+            pre.inv(),
+            post.prs.progress@.dom() == pre.prs.progress@.dom(),
+            forall|id: u64| #[trigger] post.prs.progress@.contains_key(id) ==>
+                post.prs.progress@[id] == (crate::ports::raftrs::Progress {
+                    recent_active: post.prs.progress@[id].recent_active, ..pre.prs.progress@[id] }),
+            post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
+            post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log, post.c == pre.c,
+            post.votes_g == pre.votes_g, post.match_g == pre.match_g, post.next_g == pre.next_g,
+        ensures post.inv(),
+    {
+        assert forall|k: u64| #[trigger] post.prs.progress@.contains_key(k) implies
+            pre.prs.progress@.contains_key(k)
+            && post.prs.progress@[k].wf()
+            && post.prs.progress@[k].matched == pre.prs.progress@[k].matched
+            && post.prs.progress@[k].next_idx == pre.prs.progress@[k].next_idx
+            && post.prs.progress@[k].pending_request_snapshot == pre.prs.progress@[k].pending_request_snapshot
+            && post.prs.progress@[k].pending_snapshot == pre.prs.progress@[k].pending_snapshot
+            && post.prs.progress@[k].state == pre.prs.progress@[k].state by {
+            assert(pre.prs.progress@[k].wf());
+        }
+        assert(post.prs.wf());
         assert(post.voters() == pre.voters());
         assert(post.match_ids() =~= pre.match_ids());
         assert(post.match_view() =~= pre.match_view());

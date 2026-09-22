@@ -92,13 +92,13 @@ KV 格式化函数（29 行）真正删除。
 | snapshot：`handle_snapshot`、`restore`、`prepare_send_snapshot`、`request_snapshot`、`on_persist_snap`、Unstable 的 snapshot 半边 | PortStorage 不压缩 ⟹ `first_index() ≡ 1`、`snapshot()` 恒 Unavailable；Progress 永不进 Snapshot 状态 | 分支存在但不可达（A2 证 Compacted/Unavailable 不可达） |
 | 成员变更：`apply_conf_change`、ConfChange entry 类型、`JointConfig.outgoing` | 成员集固定 = 退化 conf（outgoing 恒空、learners 恒空） | joint quorum 退化为单 majority |
 | ~~prevote：`become_pre_candidate`、`MsgRequestPreVote*`~~ | **A7-2 起在门内**（`pre_vote` 任意；B24–B26） | 差分测试 cfg 1 一直开着 pre_vote |
-| check_quorum / lease：`tick_heartbeat` 的 quorum 检查、`MsgCheckQuorum` | `Config.check_quorum = false` | 时钟类行为出界（roadmap §3） |
+| ~~check_quorum / lease：`tick_heartbeat` 的 quorum 检查、`MsgCheckQuorum`~~ | **A7-4 起在门内**：退位闭 `LAbdicate`（新 spec 动作），lease 下忽略投票是回滚的组，对过期 leader 的应答见 A7-2 | 时钟语义本身不证（"活跃"的判定是 bookkeeping） |
 | ReadIndex：`step` 中 `MsgReadIndex*`、`handle_ready_read_index` | 依赖 read_only.rs，随文件 gate 出场 | |
-| leader transfer：`handle_transfer_leader`、`MsgTransferLeader`、`MsgTimeoutNow` | 未建模 | 分支保留为不可达（宿主不发） |
+| ~~leader transfer：`handle_transfer_leader`、`MsgTransferLeader`、`MsgTimeoutNow`~~ | **A7-4 起在门内**：两种消息是零语义 wire 消息（E1），leader 侧 stutter + 一次 `LSendAppendEntries`，目标侧 `LTimeout`（`CAMPAIGN_TRANSFER`）；边界 B28 / B29 | 差分测试 cfg 3 随机发起 transfer |
 | learner / priority：`Progress.is_learner`、~~`Config.priority`~~ | learners 恒空；**priority A7-2 起任意**（只让拒票更多，B1 覆盖；#511 见 B25） | |
 | ~~group commit：`use_group_commit`、`committed_index` 的 group 分支~~ | **A7-3 起在门内**：group 分支的答案不高于多数派位置，同一见证成立（§6.3） | tikv 扩展被证安全；差分测试 cfg 2 开着 group commit |
 | 批量 entries：`prepare_send_entries` 一次多条 | `Config.max_size_per_msg = 0`（单 entry/消息） | spec 单条载荷一一对应（对齐文档 §4.1 #3） |
-| 提议转发：`disable_proposal_forwarding` | = true | follower 不转发 propose |
+| ~~提议转发：`disable_proposal_forwarding`~~ | **A7-4 起在门内**：follower 转发是零语义 wire 消息（E1），leader 收到走原有 `LClientRequest` | 差分测试各配置一直开着转发（raft-rs 默认） |
 | batch_append / skip_bcast_commit | 默认 false | 保持一条 AE 一条响应 |
 
 ### 3.3 配置门总表（差分测试两侧同配置）
@@ -107,12 +107,12 @@ KV 格式化函数（29 行）真正删除。
 |---|---|---|
 | `max_size_per_msg` | 0 | 单 entry/消息，AE 与 spec 单条载荷一一对应；spec 批量化留扩展期 |
 | `pre_vote` | 任意（A7-2 起） | 建模为 `LPreVote` / `LGrantPreVote` / `LRejectPreVote`；边界 B24–B26 |
-| `check_quorum` | false | lease/时钟类行为出界 |
+| `check_quorum` | 任意（A7-4 起） | 退位 = `LAbdicate`；lease 忽略投票 = 回滚 |
 | `read_only_option` | Safe（路径不可达） | ReadIndex gate |
 | `batch_append` | false | 一条 AE 一条响应 |
 | `skip_bcast_commit` | false | |
 | `priority` | 任意（A7-2 起） | 拒票守卫已放宽（B1）；term 0 的 #511 路径按 B25 挡在边界 |
-| `disable_proposal_forwarding` | true | |
+| `disable_proposal_forwarding` | 任意（A7-4 起） | 转发是零语义消息 |
 | `max_inflight_msgs` | 保留默认 | 流控是 bookkeeping；next_index 是 ghost 影子，spec 不约束发送时的推进 |
 
 （首版在 spec 对表文档里，2026-09-07 迁入此处。每开一项少一行：这张表是覆盖率的进度条。）
@@ -349,6 +349,32 @@ prove-or-find 的结果是 **prove**：tikv 的 group commit 在证书内被证�
   也这么写）；`abort` 带 `requires false` 后成为 requires。不是缺陷，是输入契约。
 - **差分测试**：新增 cfg 2 = 默认配置 + `enable_group_commit(true)` + 三个 group（1,2 | 3,4 | 5），
   §8 的矩阵变成 n ∈ {3, 5} × 3 配置 × 8 种子。
+
+### 6.4 A7-4：提议转发 / leader transfer / check_quorum（2026-09-22）
+
+配置门开 `check_quorum`、`disable_proposal_forwarding`（§3.3），`MsgTransferLeader` /
+`MsgTimeoutNow` / `MsgCheckQuorum` 出 `gated_msg_type`；`RawNode::transfer_leader` 成为验证过的入口。
+
+- **spec 加一个动作 `LAbdicate`**（`../spec/raft-spec.md` §1）：Leader 同任期退成 Follower，清计票，
+  不发包；LNextAtomic 21 → 22 支。安全证明：`invariants.rs` 对 LNextAtomic 的逐支论证自动通过；
+  kind 层加 `Abdicate` 与 LoseElection 同形的 arm；两处 rlimit 悬崖（`lemma_scp_commit_by_vote`
+  拆出 `lemma_commit_by_vote_facts`；端口 `handle_append_entries` 的 rlimit 提到与 `step` 相同）。
+- **check_quorum**：`tick_heartbeat` 的 `MsgCheckQuorum` 自投是本地消息，`step_leader` 里
+  `check_quorum_active` 为假时开 Tick 组、`become_follower(term)`、闭 `LAbdicate`。活跃度扫描
+  `quorum_recently_active` 只动 `recent_active`（不进任何视图，`lemma_inv_after_recent_active`）。
+  lease 下忽略投票（`in_lease`）的路径原来是死码，现在 `settle` 回滚该消息的组。
+- **分派按建模类型而非任期**：`step_*` 的前置从 `m.term != 0 ⟹ Recv 组已开` 改成
+  `modeled ⟹ Recv 组已开、!modeled ⟹ log 已闭`（A7-1 只放宽了 E1，分派仍靠 term 与 modeled 的巧合）。
+  两种 transfer 消息带任期但不建模，这才把巧合拆开。
+- **leader transfer**：`handle_transfer_leader` 从 R1 external_body 转为验证（T3：`get_mut` 只读改
+  `get`，`RaftCore::send_append(to, pr, ..)` 改同体的 `send_append(to)`）；`send_timeout_now` 是零语义
+  发送；目标节点 `hup(true)` → `campaign_kind(Transfer)`，与 A3 的 `LTimeout` 同段。
+- **验证器标出两处，都是边界条件**：**B28** 两种 transfer 消息的任期不高于本节点（否则前奏会在没有
+  收到建模包的情况下 step down，模型无此步）；**B29** 带任期的转发 `MsgTransferLeader` 到达一个认得
+  leader 的 follower 时会被再次转发而 `send` 断言 "term should not be set"——它只会到达它指名的 leader
+  或任期已过的节点，正确运行不可达；作为输入校验记录（`findings.md` 非缺陷表）。
+- **差分测试**：cfg 3 = cfg 1（pre_vote + check_quorum）+ 每步 1/40 概率对随机节点发起
+  `transfer_leader(随机目标)`；§8 矩阵 n ∈ {3, 5} × 4 配置 × 8 种子。
 
 ## 7. diff-2 规则（A3 起生效）
 
