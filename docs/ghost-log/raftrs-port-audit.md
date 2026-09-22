@@ -338,7 +338,7 @@ raft-rs** 上，不动本端口。
 | `set_randomized_election_timeout` | 区间 | `#[doc(hidden)]` 测试接口，不算 |
 | `send()` 的任期规则 | 门内全部证过 | #511 的路径（pre-vote、term 0）在 pre-vote 门外，M2 开门时验证器会重新标出 |
 
-**0b-1 见证结果（2026-09-22）**：两处验证器标出的站点都在上游 raft-rs（ad13f3d，2026-05-13）上复现，
+**0b-1 见证结果（2026-09-22）**（对外版本：`raftrs-findings.md`，英文，含影响与修法）：两处验证器标出的站点都在上游 raft-rs（ad13f3d，2026-05-13）上复现，
 测试在 `scripts/bench/raftrs/origbench/tests/witness_0b1.rs`，`cargo test --release --test witness_0b1`：
 (1) 上一表第一行，`applied(3) is out of range [prev_applied(3), committed(2)]`；(2) R2c：单节点当选并提交
 本任期条目后，`step(MsgReadIndex)` 不带条目 → `raft.rs:2905` `index out of bounds: the len is 0`。
