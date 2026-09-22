@@ -30,7 +30,7 @@ use crate::protocol::Raft::ghost_log::{
     last_boundary, group_trigger, lemma_no_send_entries, lemma_last_boundary_push_non_close,
 };
 use crate::ports::raftrs::eraftpb::{Message, MessageType};
-use crate::ports::raftrs::alpha::{value_view, ents_view};
+use crate::ports::raftrs::alpha::{value_view, ents_view, entry_view};
 use crate::ports::raftrs::raft::{Raft, StateRole, INVALID_INDEX};
 use crate::ports::raftrs::ProgressState;
 use crate::ports::raftrs::storage::Storage;
@@ -347,18 +347,149 @@ pub open spec fn send_label(voters: Set<u64>, m: Message) -> ActionLabel {
     }
 }
 
-/// The ghost log after emitting `msgs[lo..hi]` as leader sends: one
-/// (Tick, Send, Close) triple per message, in order.
+/// [A7-5 BR1] How many semantic messages a wire message bundles: an append
+/// carrying k > 1 entries is k AppendEntries (one per entry, the spec's single
+/// payload); everything else is one.
+pub open spec fn msg_view_count(m: Message) -> int {
+    if m.msg_type == MessageType::MsgAppend && m.entries@.len() > 1 { m.entries@.len() as int } else { 1int }
+}
+
+/// [A7-5 BR1] The i-th semantic message of a wire message (component 0 is
+/// `msg_view`): component i of an append carries entry i at prev
+/// `index + i`, whose term is entry i-1's; same term, leader and commit.
+pub open spec fn msg_view_at(voters: Set<u64>, m: Message, i: int) -> LRaftMessage {
+    if m.msg_type == MessageType::MsgAppend && 0 < i < m.entries@.len() {
+        LRaftMessage::AppendEntries {
+            term: m.term as int,
+            leader: rank(voters, m.from),
+            prev_index: m.index + i,
+            prev_term: m.entries@[i - 1].term as int,
+            entry_term: m.entries@[i].term as int,
+            value: value_view(m.entries@[i].data@),
+            has_entry: true,
+            leader_commit: m.commit as int,
+        }
+    } else {
+        msg_view(voters, m)
+    }
+}
+
+/// [A7-5 BR1] The spec's `LSendAppendEntries` label for component i.
+pub open spec fn send_label_at(voters: Set<u64>, m: Message, i: int) -> ActionLabel {
+    if m.msg_type == MessageType::MsgAppend && 0 < i < m.entries@.len() {
+        ActionLabel::SendAppendEntries {
+            follower: rank(voters, m.to),
+            entry_term: m.entries@[i].term as int,
+            entry_value: value_view(m.entries@[i].data@),
+            prev_log_index: m.index + i,
+            prev_log_term: m.entries@[i - 1].term as int,
+            has_entry: true,
+            leader_commit: m.commit as int,
+        }
+    } else {
+        send_label(voters, m)
+    }
+}
+
+/// [A7-5 BR1] Component i of `m` has a `Send` in `l` (E1 per component); a
+/// broadcast's recorded destination is free, anything else goes to `m.to`.
+pub open spec fn comp_recorded_in(l: Seq<GEntry>, voters: Set<u64>, m: Message, i: int) -> bool {
+    exists|k: int, d: int| 0 <= k < l.len()
+        && l[k] == GEntry::Send(d, msg_view_at(voters, m, i))
+        && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(voters, m.to))
+}
+
+/// [A7-5 BR1] Components `0..n` of `m` are all recorded in `l` (recursive on
+/// purpose: no quantifier, so it transfers between equal logs by congruence).
+pub open spec fn comps_recorded_in(l: Seq<GEntry>, voters: Set<u64>, m: Message, n: int) -> bool
+    decreases n,
+{
+    n <= 0 || (comp_recorded_in(l, voters, m, n - 1) && comps_recorded_in(l, voters, m, n - 1))
+}
+
+pub proof fn lemma_comps_recorded_at(l: Seq<GEntry>, voters: Set<u64>, m: Message, n: int, j: int)
+    requires comps_recorded_in(l, voters, m, n), 0 <= j < n,
+    ensures comp_recorded_in(l, voters, m, j),
+    decreases n,
+{
+    if j < n - 1 { lemma_comps_recorded_at(l, voters, m, n - 1, j); }
+}
+
+pub proof fn lemma_comps_recorded_of_forall(l: Seq<GEntry>, voters: Set<u64>, m: Message, n: int)
+    requires forall|j: int| 0 <= j < n ==> #[trigger] comp_recorded_in(l, voters, m, j),
+    ensures comps_recorded_in(l, voters, m, n),
+    decreases n,
+{
+    if n > 0 { lemma_comps_recorded_of_forall(l, voters, m, n - 1); }
+}
+
+pub proof fn lemma_comps_recorded_prefix(l: Seq<GEntry>, l2: Seq<GEntry>, voters: Set<u64>, m: Message, n: int)
+    requires l2.len() >= l.len(), l2.take(l.len() as int) == l, comps_recorded_in(l, voters, m, n),
+    ensures comps_recorded_in(l2, voters, m, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_comp_recorded_prefix(l, l2, voters, m, n - 1);
+        lemma_comps_recorded_prefix(l, l2, voters, m, n - 1);
+    }
+}
+
+/// Dropping a trailing opener loses no Send.
+pub proof fn lemma_comps_recorded_drop_opener(short: Seq<GEntry>, long: Seq<GEntry>, voters: Set<u64>, m: Message, n: int)
+    requires
+        long.len() == short.len() + 1, long.take(short.len() as int) == short, is_opener(long.last()),
+        comps_recorded_in(long, voters, m, n),
+    ensures comps_recorded_in(short, voters, m, n),
+    decreases n,
+{
+    if n > 0 {
+        let j = n - 1;
+        let (k, d) = choose|k: int, d: int| 0 <= k < long.len()
+            && long[k] == GEntry::Send(d, msg_view_at(voters, m, j))
+            && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(voters, m.to));
+        assert(k < short.len());
+        assert(short[k] == long[k]);
+        assert(comp_recorded_in(short, voters, m, j));
+        lemma_comps_recorded_drop_opener(short, long, voters, m, n - 1);
+    }
+}
+
+/// A component recorded in a prefix is recorded in the whole.
+pub proof fn lemma_comp_recorded_prefix(l: Seq<GEntry>, l2: Seq<GEntry>, voters: Set<u64>, m: Message, i: int)
+    requires l2.len() >= l.len(), l2.take(l.len() as int) == l, comp_recorded_in(l, voters, m, i),
+    ensures comp_recorded_in(l2, voters, m, i),
+{
+    let (k, d) = choose|k: int, d: int| 0 <= k < l.len()
+        && l[k] == GEntry::Send(d, msg_view_at(voters, m, i))
+        && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(voters, m.to));
+    assert(l2.take(l.len() as int)[k] == l[k]);
+    assert(l2[k] == GEntry::Send(d, msg_view_at(voters, m, i)));
+}
+
+/// [A7-5 BR1] The ghost log after emitting components `0..i` of one leader
+/// send: one (Tick, Send, Close) triple per component, in order.
+pub open spec fn emit_msg(voters: Set<u64>, log: Seq<GEntry>, m: Message, i: int) -> Seq<GEntry>
+    decreases i,
+{
+    if i <= 0 {
+        log
+    } else {
+        emit_msg(voters, log, m, i - 1)
+            .push(GEntry::Tick)
+            .push(GEntry::Send(rank(voters, m.to), msg_view_at(voters, m, i - 1)))
+            .push(GEntry::Close(send_label_at(voters, m, i - 1)))
+    }
+}
+
+/// The ghost log after emitting `msgs[lo..hi]` as leader sends: every
+/// component of every message, in order.
 pub open spec fn emit_log(voters: Set<u64>, log: Seq<GEntry>, msgs: Seq<Message>, lo: int, hi: int) -> Seq<GEntry>
     decreases hi - lo,
 {
     if lo >= hi {
         log
     } else {
-        emit_log(voters, log, msgs, lo, hi - 1)
-            .push(GEntry::Tick)
-            .push(GEntry::Send(rank(voters, msgs[hi - 1].to), msg_view(voters, msgs[hi - 1])))
-            .push(GEntry::Close(send_label(voters, msgs[hi - 1])))
+        emit_msg(voters, emit_log(voters, log, msgs, lo, hi - 1), msgs[hi - 1], msg_view_count(msgs[hi - 1]))
     }
 }
 
@@ -383,6 +514,561 @@ pub open spec fn append_conflict<T: Storage>(rl0: crate::ports::raftrs::raft_log
         &&& rl.spec_last_index() == lni
         &&& rl.log_view() == rl0.log_view().take(conflict - 1) + ents_view(ents.skip(conflict - idx - 1))
     }
+}
+
+// ---------------------------------------------------------------
+// [A7-5 BR2] Ghost decomposition of a multi-entry append: one spec step per
+// entry, all replayed from the single exec write.
+// ---------------------------------------------------------------
+
+/// The follower's state after accepting components `0..i` of an append,
+/// each one LFollowerAppendEntries's effect at the follower's own term.
+pub open spec fn append_state(s0: LState, voters: Set<u64>, m: Message, i: int) -> LState
+    decreases i,
+{
+    if i <= 0 {
+        s0
+    } else {
+        let s = append_state(s0, voters, m, i - 1);
+        let v = msg_view_at(voters, m, i - 1);
+        LState {
+            log: ae_log_after(s, v->AppendEntries_prev_index, v->AppendEntries_entry_term, v->AppendEntries_value, v->AppendEntries_has_entry),
+            commit_index: ae_commit_after(s, v->AppendEntries_leader_commit, v->AppendEntries_prev_index + ae_entry_count(v->AppendEntries_has_entry)),
+            ..s
+        }
+    }
+}
+
+/// The response component `j` of an accepted append sends: success at
+/// match `index + j + 1`. Only the last one has a wire copy.
+pub open spec fn append_resp(my_id: int, m: Message, j: int) -> LRaftMessage {
+    LRaftMessage::AppendResponse { term: m.term as int, success: true, match_index: m.index + j + 1, follower: my_id }
+}
+
+/// The label component `j` closes with (its fields are the component's).
+pub open spec fn append_label(voters: Set<u64>, m: Message, j: int) -> ActionLabel {
+    let v = msg_view_at(voters, m, j);
+    ActionLabel::FollowerAppendEntries {
+        ae_term: v->AppendEntries_term, ae_leader: v->AppendEntries_leader,
+        ae_prev_index: v->AppendEntries_prev_index, ae_prev_term: v->AppendEntries_prev_term,
+        ae_entry_term: v->AppendEntries_entry_term, ae_value: v->AppendEntries_value,
+        ae_has_entry: v->AppendEntries_has_entry, ae_leader_commit: v->AppendEntries_leader_commit,
+    }
+}
+
+/// What one component's step needs of the state it starts from.
+pub open spec fn comp_step_ok(s: LState, v: LRaftMessage) -> bool {
+    &&& v is AppendEntries
+    &&& v->AppendEntries_term == s.current_term
+    &&& s.role is Follower
+    &&& v->AppendEntries_prev_index >= 0
+    &&& prev_log_ok(s, v->AppendEntries_prev_index, v->AppendEntries_prev_term)
+    &&& truncate_ok(s, v->AppendEntries_prev_index, v->AppendEntries_entry_term, v->AppendEntries_has_entry)
+}
+
+/// The log after components `0..i`, read off `maybe_append`'s conflict
+/// position: untouched below the conflict, the matching prefix plus the
+/// entries from the conflict on afterwards.
+pub open spec fn partial_log(lv0: Seq<LLogEntry>, m: Message, conflict: int, i: int) -> Seq<LLogEntry> {
+    if conflict == 0 || m.index + i < conflict {
+        lv0
+    } else {
+        lv0.take(conflict - 1) + ents_view(m.entries@.subrange(conflict - m.index - 1, i))
+    }
+}
+
+/// One component's step closes LFollowerAppendEntries between its states.
+pub proof fn lemma_comp_action(s0: LState, voters: Set<u64>, my_id: int, c: LConstants, m: Message, j: int)
+    requires
+        c.my_id == my_id,
+        j >= 0,
+        m.msg_type == MessageType::MsgAppend, m.entries@.len() >= 1, 0 <= j < m.entries@.len(),
+        comp_step_ok(append_state(s0, voters, m, j), msg_view_at(voters, m, j)),
+    ensures
+        action_holds(append_label(voters, m, j), append_state(s0, voters, m, j), append_state(s0, voters, m, j + 1), c, seq![append_resp(my_id, m, j)]),
+{
+    let s = append_state(s0, voters, m, j);
+    let s_ = append_state(s0, voters, m, j + 1);
+    let v = msg_view_at(voters, m, j);
+    let term = v->AppendEntries_term;
+    assert(step_down_if_needed(s, term) == s);
+    assert(v->AppendEntries_prev_index == m.index + j);
+    assert(v->AppendEntries_has_entry);
+    assert(v->AppendEntries_term == m.term as int);
+    assert(s_ == (LState {
+        current_term: term,
+        role: LServerRole::Follower,
+        has_voted: s.has_voted,
+        voted_for: s.voted_for,
+        votes_granted: s.votes_granted,
+        log: ae_log_after(s, v->AppendEntries_prev_index, v->AppendEntries_entry_term, v->AppendEntries_value, v->AppendEntries_has_entry),
+        commit_index: ae_commit_after(s, v->AppendEntries_leader_commit, v->AppendEntries_prev_index + ae_entry_count(v->AppendEntries_has_entry)),
+        ..s
+    }));
+    assert(seq![append_resp(my_id, m, j)] =~= seq![LRaftMessage::AppendResponse {
+        term: term, success: true,
+        match_index: v->AppendEntries_prev_index + ae_entry_count(v->AppendEntries_has_entry),
+        follower: c.my_id,
+    }]);
+}
+
+/// A map over a pushed sequence pushes the mapped element.
+pub proof fn lemma_ents_view_push(s: Seq<crate::ports::raftrs::eraftpb::Entry>, e: crate::ports::raftrs::eraftpb::Entry)
+    ensures ents_view(s.push(e)) =~= ents_view(s).push(entry_view(e)),
+{
+}
+
+/// [A7-5 BR2] The decomposition's ingredients, packed once: the entries
+/// below the conflict match the follower's log position by position.
+pub proof fn lemma_matched_entries<T: Storage>(rl0: crate::ports::raftrs::raft_log::RaftLog<T>, rl: crate::ports::raftrs::raft_log::RaftLog<T>, m: Message, conflict: int)
+    requires
+        rl0.wf(), rl0.uncompacted(), rl0.spec_last_index() >= 0,
+        m.msg_type == MessageType::MsgAppend,
+        crate::ports::raftrs::raft::append_msg_wf(m),
+        append_conflict(rl0, rl, m, conflict),
+    ensures
+        forall|j: int| 0 <= j < m.entries@.len() && (conflict == 0 || j < conflict - m.index - 1) ==>
+            1 <= m.index + 1 + j <= rl0.spec_last_index()
+            && rl0.log_view()[m.index + j].term == (#[trigger] m.entries@[j]).term as int,
+{
+    let idx = m.index as int;
+    let ents = m.entries@;
+    assert forall|j: int| 0 <= j < ents.len() && (conflict == 0 || j < conflict - idx - 1) implies
+        1 <= idx + 1 + j <= rl0.spec_last_index()
+        && rl0.log_view()[idx + j].term == (#[trigger] ents[j]).term as int by {
+        assert(ents[j].index == idx + 1 + j);
+        assert(ents[j].term > 0);
+        assert(rl0.spec_match_term(ents[j].index as int, ents[j].term as int));
+        assert(1 <= idx + 1 + j <= rl0.spec_last_index());
+        assert(rl0.spec_term_at(idx + 1 + j) == ents[j].term as int);
+    }
+}
+
+/// The state shape the induction carries: component j starts from the
+/// partial log and the running commit.
+pub open spec fn decomp_shape(s0: LState, lv0: Seq<LLogEntry>, m: Message, conflict: int, s: LState, j: int) -> bool {
+    s == (LState {
+        log: partial_log(lv0, m, conflict, j),
+        commit_index: if j == 0 { s0.commit_index } else { ae_commit_after(s0, m.commit as int, m.index + j) },
+        ..s0
+    })
+}
+
+/// Component j's guards hold on its start state.
+pub proof fn lemma_comp_guards<T: Storage>(
+    s0: LState, rl0: crate::ports::raftrs::raft_log::RaftLog<T>, rl: crate::ports::raftrs::raft_log::RaftLog<T>,
+    voters: Set<u64>, m: Message, conflict: int, s: LState, j: int,
+)
+    requires
+        rl0.wf(), rl0.uncompacted(), rl0.spec_last_index() >= 0,
+        s0.log == rl0.log_view(),
+        s0.commit_index == rl0.committed as int,
+        s0.current_term == m.term as int,
+        s0.role is Follower,
+        m.msg_type == MessageType::MsgAppend,
+        crate::ports::raftrs::raft::append_msg_wf(m), m.entries@.len() >= 1,
+        m.index > 0 ==> m.log_term > 0,
+        m.index == 0 ==> m.log_term == 0,
+        m.index >= rl0.committed,
+        rl0.spec_match_term(m.index as int, m.log_term as int),
+        append_conflict(rl0, rl, m, conflict),
+        0 <= j < m.entries@.len(),
+        decomp_shape(s0, rl0.log_view(), m, conflict, s, j),
+    ensures
+        comp_step_ok(s, msg_view_at(voters, m, j)),
+{
+    let idx = m.index as int;
+    let lv0 = rl0.log_view();
+    let n0 = lv0.len() as int;
+    let ents = m.entries@;
+    let mc = m.commit as int;
+    let v = msg_view_at(voters, m, j);
+    let e = ents[j];
+    let prev = idx + j;
+    lemma_matched_entries(rl0, rl, m, conflict);
+    assert(n0 == rl0.spec_last_index());
+    assert(v is AppendEntries);
+    assert(v->AppendEntries_term == m.term as int);
+    assert(v->AppendEntries_prev_index == prev);
+    assert(v->AppendEntries_entry_term == e.term as int);
+    assert(v->AppendEntries_has_entry);
+    assert(e.index == idx + 1 + j);
+    assert(e.term > 0);
+    let matched_before = conflict == 0 || j < conflict - idx - 1;
+    if matched_before {
+        assert(1 <= idx + 1 + j <= n0 && lv0[idx + j].term == e.term as int);
+        assert(s.log == lv0);
+    }
+    // prev_log_ok
+    if j == 0 {
+        assert(v->AppendEntries_prev_term == m.log_term as int);
+        assert(s.log == lv0);
+        if idx > 0 {
+            assert(m.log_term > 0);
+            assert(1 <= idx <= n0);
+            assert(rl0.spec_term_at(idx) == m.log_term as int);
+            assert(lv0[idx - 1].term == m.log_term as int);
+        }
+        assert(prev_log_ok(s, prev, v->AppendEntries_prev_term));
+    } else {
+        assert(v->AppendEntries_prev_term == ents[j - 1].term as int);
+        if conflict == 0 || j - 1 < conflict - idx - 1 {
+            assert(s.log == lv0);
+            assert(1 <= idx + j <= n0 && lv0[idx + j - 1].term == ents[j - 1].term as int);
+        } else {
+            let j0 = conflict - idx - 1;
+            assert(0 <= j0 <= j - 1);
+            assert(conflict - 1 <= n0) by {
+                if j0 == 0 { if idx > 0 { assert(1 <= idx <= n0); } }
+                else { let e0 = ents[j0 - 1]; assert(e0 == ents[j0 - 1]); assert(1 <= idx + 1 + (j0 - 1) <= n0); }
+            }
+            assert(s.log == lv0.take(conflict - 1) + ents_view(ents.subrange(j0, j)));
+            assert(ents_view(ents.subrange(j0, j)).len() == j - j0);
+            assert(s.log.len() == idx + j);
+            assert(s.log[idx + j - 1] == ents_view(ents.subrange(j0, j))[j - 1 - j0]);
+            assert(s.log[idx + j - 1] == entry_view(ents.subrange(j0, j)[j - 1 - j0]));
+            assert(s.log[idx + j - 1] == entry_view(ents[j - 1]));
+        }
+        assert(prev_log_ok(s, prev, v->AppendEntries_prev_term));
+    }
+    // truncate_ok
+    if matched_before {
+        assert(prev < s.log.len() && s.log[prev].term == e.term as int);
+        assert(truncate_ok(s, prev, e.term as int, true));
+    } else if j == conflict - idx - 1 {
+        assert(s.log == lv0);
+        assert(conflict > rl0.committed);
+        assert(s.commit_index <= prev) by {
+            if j == 0 { assert(s.commit_index == rl0.committed as int); }
+            else { assert(s.commit_index == ae_commit_after(s0, mc, idx + j)); }
+        }
+        assert(truncate_ok(s, prev, e.term as int, true));
+    } else {
+        let j0 = conflict - idx - 1;
+        assert(conflict - 1 <= n0) by {
+            if j0 == 0 { if idx > 0 { assert(1 <= idx <= n0); } }
+            else { let e0 = ents[j0 - 1]; assert(e0 == ents[j0 - 1]); assert(1 <= idx + 1 + (j0 - 1) <= n0); }
+        }
+        assert(s.log.len() == idx + j);
+        assert(truncate_ok(s, prev, e.term as int, true));
+    }
+    assert(comp_step_ok(s, v));
+}
+
+/// Component j's step lands on the next partial log and running commit.
+pub proof fn lemma_comp_after<T: Storage>(
+    s0: LState, rl0: crate::ports::raftrs::raft_log::RaftLog<T>, rl: crate::ports::raftrs::raft_log::RaftLog<T>,
+    voters: Set<u64>, m: Message, conflict: int, s: LState, j: int,
+)
+    requires
+        rl0.wf(), rl0.uncompacted(), rl0.spec_last_index() >= 0,
+        s0.log == rl0.log_view(),
+        s0.commit_index == rl0.committed as int,
+        s0.current_term == m.term as int,
+        s0.role is Follower,
+        m.msg_type == MessageType::MsgAppend,
+        crate::ports::raftrs::raft::append_msg_wf(m), m.entries@.len() >= 1,
+        m.index > 0 ==> m.log_term > 0,
+        m.index == 0 ==> m.log_term == 0,
+        m.index >= rl0.committed,
+        rl0.spec_match_term(m.index as int, m.log_term as int),
+        append_conflict(rl0, rl, m, conflict),
+        0 <= j < m.entries@.len(),
+        decomp_shape(s0, rl0.log_view(), m, conflict, s, j),
+    ensures
+        ({
+            let v = msg_view_at(voters, m, j);
+            let s1 = LState {
+                log: ae_log_after(s, v->AppendEntries_prev_index, v->AppendEntries_entry_term, v->AppendEntries_value, v->AppendEntries_has_entry),
+                commit_index: ae_commit_after(s, v->AppendEntries_leader_commit, v->AppendEntries_prev_index + ae_entry_count(v->AppendEntries_has_entry)),
+                ..s
+            };
+            decomp_shape(s0, rl0.log_view(), m, conflict, s1, j + 1)
+        }),
+{
+    let idx = m.index as int;
+    let lv0 = rl0.log_view();
+    let n0 = lv0.len() as int;
+    let ents = m.entries@;
+    let mc = m.commit as int;
+    let v = msg_view_at(voters, m, j);
+    let e = ents[j];
+    let prev = idx + j;
+    let i = j + 1;
+    lemma_matched_entries(rl0, rl, m, conflict);
+    assert(n0 == rl0.spec_last_index());
+    assert(v->AppendEntries_prev_index == prev);
+    assert(v->AppendEntries_entry_term == e.term as int);
+    assert(v->AppendEntries_value == value_view(e.data@));
+    assert(v->AppendEntries_has_entry);
+    assert(v->AppendEntries_leader_commit == mc);
+    assert(e.index == idx + 1 + j);
+    assert(e.term > 0);
+    let e_view = LLogEntry { term: e.term as int, value: value_view(e.data@) };
+    assert(e_view == entry_view(e));
+    let log1 = ae_log_after(s, prev, e.term as int, value_view(e.data@), true);
+    let matched_before = conflict == 0 || j < conflict - idx - 1;
+    if matched_before {
+        assert(1 <= idx + 1 + j <= n0 && lv0[idx + j].term == e.term as int);
+        assert(s.log == lv0);
+        assert(log1 == lv0);
+        assert(partial_log(lv0, m, conflict, i) == lv0);
+    } else if j == conflict - idx - 1 {
+        assert(s.log == lv0);
+        assert(prev <= n0) by {
+            if j == 0 { if idx > 0 { assert(1 <= idx <= n0); } }
+            else { assert(1 <= idx + 1 + (j - 1) <= n0); }
+        }
+        assert(!rl0.spec_match_term(conflict, e.term as int));
+        if prev == n0 {
+            assert(log1 == lv0.push(e_view));
+            assert(lv0.take(conflict - 1) =~= lv0);
+        } else {
+            assert(prev < n0);
+            assert(1 <= conflict <= n0);
+            assert(rl0.spec_term_at(conflict) != e.term as int);
+            assert(lv0[prev].term != e.term as int);
+            assert(log1 == lv0.take(prev).push(e_view));
+        }
+        assert(ents.subrange(j, i) =~= seq![e]);
+        assert(ents_view(ents.subrange(j, i)) =~= seq![e_view]);
+        assert(log1 =~= lv0.take(conflict - 1) + ents_view(ents.subrange(j, i)));
+        assert(partial_log(lv0, m, conflict, i) == lv0.take(conflict - 1) + ents_view(ents.subrange(j, i)));
+    } else {
+        let j0 = conflict - idx - 1;
+        assert(conflict - 1 <= n0) by {
+            if j0 == 0 { if idx > 0 { assert(1 <= idx <= n0); } }
+            else { let e0 = ents[j0 - 1]; assert(e0 == ents[j0 - 1]); assert(1 <= idx + 1 + (j0 - 1) <= n0); }
+        }
+        assert(s.log == lv0.take(conflict - 1) + ents_view(ents.subrange(j0, j)));
+        assert(ents_view(ents.subrange(j0, j)).len() == j - j0);
+        assert(s.log.len() == idx + j);
+        assert(log1 == s.log.push(e_view));
+        assert(ents.subrange(j0, i) =~= ents.subrange(j0, j).push(e));
+        lemma_ents_view_push(ents.subrange(j0, j), e);
+        assert(log1 =~= lv0.take(conflict - 1) + ents_view(ents.subrange(j0, i)));
+        assert(partial_log(lv0, m, conflict, i) == lv0.take(conflict - 1) + ents_view(ents.subrange(j0, i)));
+    }
+    // the commit after
+    let ci1 = ae_commit_after(s, mc, prev + 1);
+    if j == 0 {
+        assert(s.commit_index == s0.commit_index);
+    } else {
+        assert(s.commit_index == ae_commit_after(s0, mc, idx + j));
+    }
+    assert(ci1 == ae_commit_after(s0, mc, idx + i));
+}
+
+/// [A7-5 BR2] The decomposition: the k components accepted one after the
+/// other, each satisfying LFollowerAppendEntries's guards, arrive at the log
+/// and commit `maybe_append` produced in one write.
+pub proof fn lemma_append_decomposition<T: Storage>(
+    s0: LState, rl0: crate::ports::raftrs::raft_log::RaftLog<T>, rl: crate::ports::raftrs::raft_log::RaftLog<T>,
+    voters: Set<u64>, m: Message, conflict: int, i: int,
+)
+    requires
+        rl0.wf(), rl0.uncompacted(), rl0.spec_last_index() >= 0,
+        s0.log == rl0.log_view(),
+        s0.commit_index == rl0.committed as int,
+        s0.current_term == m.term as int,
+        s0.role is Follower,
+        m.msg_type == MessageType::MsgAppend,
+        crate::ports::raftrs::raft::append_msg_wf(m), m.entries@.len() >= 1,
+        m.index > 0 ==> m.log_term > 0,
+        m.index == 0 ==> m.log_term == 0,
+        m.index >= rl0.committed,
+        rl0.spec_match_term(m.index as int, m.log_term as int),
+        append_conflict(rl0, rl, m, conflict),
+        0 <= i <= m.entries@.len(),
+    ensures
+        forall|j: int| 0 <= j < i ==> #[trigger] comp_step_ok(append_state(s0, voters, m, j), msg_view_at(voters, m, j)),
+        decomp_shape(s0, rl0.log_view(), m, conflict, append_state(s0, voters, m, i), i),
+    decreases i,
+{
+    if i > 0 {
+        lemma_append_decomposition(s0, rl0, rl, voters, m, conflict, i - 1);
+        let j = i - 1;
+        let s = append_state(s0, voters, m, j);
+        lemma_comp_guards(s0, rl0, rl, voters, m, conflict, s, j);
+        lemma_comp_after(s0, rl0, rl, voters, m, conflict, s, j);
+        assert forall|jj: int| 0 <= jj < i implies #[trigger] comp_step_ok(append_state(s0, voters, m, jj), msg_view_at(voters, m, jj)) by {}
+    } else {
+        assert(partial_log(rl0.log_view(), m, conflict, 0) == rl0.log_view()) by {
+            if conflict != 0 { assert(m.index + 0 < conflict); }
+        }
+    }
+}
+
+/// The last component's log and commit are `maybe_append`'s.
+pub proof fn lemma_append_decomposition_final<T: Storage>(
+    s0: LState, rl0: crate::ports::raftrs::raft_log::RaftLog<T>, rl: crate::ports::raftrs::raft_log::RaftLog<T>,
+    voters: Set<u64>, m: Message, conflict: int,
+)
+    requires
+        rl0.wf(), rl0.uncompacted(), rl0.spec_last_index() >= 0,
+        s0.log == rl0.log_view(),
+        s0.commit_index == rl0.committed as int,
+        s0.current_term == m.term as int,
+        s0.role is Follower,
+        m.msg_type == MessageType::MsgAppend,
+        crate::ports::raftrs::raft::append_msg_wf(m), m.entries@.len() >= 1,
+        m.index > 0 ==> m.log_term > 0,
+        m.index == 0 ==> m.log_term == 0,
+        m.index >= rl0.committed,
+        rl0.spec_match_term(m.index as int, m.log_term as int),
+        append_conflict(rl0, rl, m, conflict),
+        rl.committed as int == ({
+            let lni = m.index + m.entries@.len();
+            let to_commit = if m.commit < lni { m.commit as int } else { lni };
+            if to_commit > rl0.committed { to_commit } else { rl0.committed as int }
+        }),
+    ensures
+        forall|j: int| 0 <= j < m.entries@.len() ==> #[trigger] comp_step_ok(append_state(s0, voters, m, j), msg_view_at(voters, m, j)),
+        append_state(s0, voters, m, m.entries@.len() as int) == (LState { log: rl.log_view(), commit_index: rl.committed as int, ..s0 }),
+{
+    let k = m.entries@.len() as int;
+    lemma_append_decomposition(s0, rl0, rl, voters, m, conflict, k);
+    let lv0 = rl0.log_view();
+    let idx = m.index as int;
+    let sk = append_state(s0, voters, m, k);
+    assert(sk == (LState {
+        log: partial_log(lv0, m, conflict, k),
+        commit_index: ae_commit_after(s0, m.commit as int, idx + k),
+        ..s0
+    }));
+    if conflict == 0 {
+        assert(partial_log(lv0, m, conflict, k) == lv0);
+        assert(rl.log_view() == lv0);
+    } else {
+        let j0 = conflict - idx - 1;
+        assert(idx + k >= conflict);
+        assert(m.entries@.subrange(j0, k) =~= m.entries@.skip(j0));
+        assert(partial_log(lv0, m, conflict, k) == lv0.take(conflict - 1) + ents_view(m.entries@.subrange(j0, k)));
+        assert(rl.log_view() == lv0.take(conflict - 1) + ents_view(m.entries@.skip(j0)));
+    }
+    assert(ae_commit_after(s0, m.commit as int, idx + k) == rl.committed as int);
+}
+
+/// [A7-5 BR2] The ghost log after the follower's groups for components
+/// `0..i` (`l` ends in the group opener of component 0): each group records
+/// the two writes, the response and the close; components 1.. open their own
+/// Recv of the same wire message.
+pub open spec fn append_groups(voters: Set<u64>, my_id: int, src: int, l: Seq<GEntry>, s0: LState, m: Message, i: int) -> Seq<GEntry>
+    decreases i,
+{
+    if i <= 0 {
+        l
+    } else {
+        let g = append_groups(voters, my_id, src, l, s0, m, i - 1);
+        let j = i - 1;
+        let s = append_state(s0, voters, m, i);
+        let g1 = if j >= 1 { g.push(GEntry::Recv(src, msg_view_at(voters, m, j))) } else { g };
+        g1.push(GEntry::Set(LogField::RaftLog, LogValue::VLog(s.log)))
+          .push(GEntry::Set(LogField::CommitIndex, LogValue::VInt(s.commit_index)))
+          .push(GEntry::Send(src, append_resp(my_id, m, j)))
+          .push(GEntry::Close(append_label(voters, m, j)))
+    }
+}
+
+/// The induction behind `append_groups`.
+pub proof fn lemma_append_groups(voters: Set<u64>, my_id: int, src: int, l: Seq<GEntry>, s0: LState, m: Message, i: int, c: LConstants)
+    requires
+        log_inv(l, c), log_wf(l), routed(l),
+        replay(l) == s0, seg_state(l) == s0,
+        seg_sends(l) == Seq::<LRaftMessage>::empty(),
+        seg_trigger(l) == Option::Some(GEntry::Recv(src, msg_view_at(voters, m, 0))),
+        c.my_id == my_id,
+        m.msg_type == MessageType::MsgAppend, m.entries@.len() >= 1,
+        1 <= i <= m.entries@.len(),
+        forall|j: int| 0 <= j < i ==> #[trigger] comp_step_ok(append_state(s0, voters, m, j), msg_view_at(voters, m, j)),
+    ensures
+        log_inv(append_groups(voters, my_id, src, l, s0, m, i), c),
+        log_wf(append_groups(voters, my_id, src, l, s0, m, i)),
+        routed(append_groups(voters, my_id, src, l, s0, m, i)),
+        fully_closed(append_groups(voters, my_id, src, l, s0, m, i)),
+        replay(append_groups(voters, my_id, src, l, s0, m, i)) == append_state(s0, voters, m, i),
+        append_groups(voters, my_id, src, l, s0, m, i).len() >= l.len(),
+        append_groups(voters, my_id, src, l, s0, m, i).take(l.len() as int) == l,
+        exists|t: int| 0 <= t < append_groups(voters, my_id, src, l, s0, m, i).len()
+            && append_groups(voters, my_id, src, l, s0, m, i)[t] == GEntry::Send(src, append_resp(my_id, m, i - 1)),
+    decreases i,
+{
+    let j = i - 1;
+    let s_prev = append_state(s0, voters, m, j);
+    let s = append_state(s0, voters, m, i);
+    let v = msg_view_at(voters, m, j);
+    let lbl = append_label(voters, m, j);
+    let resp = append_resp(my_id, m, j);
+    // g1: the group of component j is open with trigger Recv(src, v) and start state s_prev
+    let g1: Seq<GEntry> = if j >= 1 {
+        lemma_append_groups(voters, my_id, src, l, s0, m, j, c);
+        let g = append_groups(voters, my_id, src, l, s0, m, j);
+        lemma_seg_open(g, GEntry::Recv(src, v), c);
+        lemma_routed_push_non_close(g, GEntry::Recv(src, v));
+        g.push(GEntry::Recv(src, v))
+    } else {
+        l
+    };
+    assert(log_inv(g1, c) && log_wf(g1) && routed(g1));
+    assert(replay(g1) == s_prev);
+    assert(seg_state(g1) == s_prev);
+    assert(seg_sends(g1) == Seq::<LRaftMessage>::empty());
+    assert(seg_trigger(g1) == Option::Some(GEntry::Recv(src, v)));
+    assert(g1.len() >= l.len() && g1.take(l.len() as int) == l) by {
+        if j >= 1 {
+            let g = append_groups(voters, my_id, src, l, s0, m, j);
+            assert(g1.take(g.len() as int) =~= g);
+            assert(g1.take(l.len() as int) =~= g1.take(g.len() as int).take(l.len() as int));
+        } else {
+            assert(l.take(l.len() as int) =~= l);
+        }
+    }
+    let e_log = GEntry::Set(LogField::RaftLog, LogValue::VLog(s.log));
+    let e_ci = GEntry::Set(LogField::CommitIndex, LogValue::VInt(s.commit_index));
+    let g2 = g1.push(e_log);
+    lemma_seg_set(g1, LogField::RaftLog, LogValue::VLog(s.log), c);
+    lemma_routed_push_non_close(g1, e_log);
+    let g3 = g2.push(e_ci);
+    lemma_seg_set(g2, LogField::CommitIndex, LogValue::VInt(s.commit_index), c);
+    lemma_routed_push_non_close(g2, e_ci);
+    assert(replay(g3) == s) by {
+        assert(replay(g2) == (LState { log: s.log, ..s_prev }));
+        assert(replay(g3) == (LState { commit_index: s.commit_index, log: s.log, ..s_prev }));
+        assert(s == (LState { commit_index: s.commit_index, log: s.log, ..s_prev }));
+    }
+    let g4 = g3.push(GEntry::Send(src, resp));
+    lemma_seg_send(g3, src, resp, c);
+    lemma_routed_push_non_close(g3, GEntry::Send(src, resp));
+    assert(seg_sends(g4) =~= seq![resp]);
+    lemma_comp_action(s0, voters, my_id, c, m, j);
+    assert(action_holds(lbl, seg_state(g4), replay(g4), c, seg_sends(g4)));
+    assert(label_compatible(lbl, seg_trigger(g4)));
+    // the one send of the group goes back to the sender
+    assert(seg_dsts_ok(g4, lbl)) by {
+        assert(g4.drop_last() =~= g3);
+        assert(g3.drop_last() =~= g2);
+        assert(g2.drop_last() =~= g1);
+        assert(last_boundary(g4) == last_boundary(g1));
+        assert forall|t: int| last_boundary(g4) <= t < g4.len() && (#[trigger] g4[t]) is Send implies
+            dst_ok(lbl, group_trigger(g4, g4.len() as int), g4[t]->Send_0) by {
+            if t < g1.len() {
+                assert(g4[t] == g1[t]);
+                lemma_no_send_entries(g1, last_boundary(g1), g1.len() as int);
+                assert(false);
+            } else if t == g1.len() { assert(g4[t] == e_log); }
+            else if t == g1.len() + 1 { assert(g4[t] == e_ci); }
+            else { assert(t == g1.len() + 2); assert(g4[t]->Send_0 == src); }
+        }
+    }
+    lemma_seg_close(g4, lbl, c);
+    lemma_routed_push_close(g4, lbl);
+    let g5 = g4.push(GEntry::Close(lbl));
+    assert(g5 == append_groups(voters, my_id, src, l, s0, m, i));
+    assert(g5.take(l.len() as int) =~= l) by {
+        assert(g5.take(g1.len() as int) =~= g1);
+        assert(g5.take(l.len() as int) =~= g5.take(g1.len() as int).take(l.len() as int));
+    }
+    assert(g5[g4.len() - 1] == GEntry::Send(src, resp));
 }
 
 /// The open group was opened by a VoteResponse with these term / grant /
@@ -546,7 +1232,6 @@ impl<T: Storage> Raft<T> {
         &&& self.r.raft_log.store.synchronous()
         &&& self.r.raft_log.spec_last_index() >= 0
         &&& self.r.pending_request_snapshot == INVALID_INDEX
-        &&& self.r.max_msg_size == 0
         &&& !self.r.skip_bcast_commit
         &&& !self.r.batch_append
         &&& self.prs.conf.voters.outgoing_view() == Set::<u64>::empty()
@@ -649,10 +1334,9 @@ impl<T: Storage> Raft<T> {
     /// The `Send` a queued wire message copies: same view, and the same
     /// destination unless it is a broadcast (RequestVote copies go to every
     /// server from one semantic send).
+    // [A7-5 BR1] every component (an append's entries) has its own Send
     pub open spec fn wire_recorded(&self, m: Message) -> bool {
-        exists|k: int, d: int| 0 <= k < self.log@.len()
-            && self.log@[k] == GEntry::Send(d, msg_view(self.voters(), m))
-            && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(self.voters(), m.to))
+        comps_recorded_in(self.log@, self.voters(), m, msg_view_count(m))
     }
 
     /// The mid-action invariant: everything `inv` says except that the log
@@ -867,9 +1551,7 @@ impl<T: Storage> Raft<T> {
     /// `wire_ok` only needs the log to keep what it has: a push keeps it.
     /// `wire_recorded` on a log prefix.
     pub open spec fn wire_recorded_in(&self, l: Seq<GEntry>, m: Message) -> bool {
-        exists|k: int, d: int| 0 <= k < l.len()
-            && l[k] == GEntry::Send(d, msg_view(self.voters(), m))
-            && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(self.voters(), m.to))
+        comps_recorded_in(l, self.voters(), m, msg_view_count(m))
     }
 
     /// `wire_msg_ok` on a log prefix.
@@ -884,13 +1566,11 @@ impl<T: Storage> Raft<T> {
         ensures
             self.wire_ok(),
     {
+        assert(self.log@.take(l.len() as int) =~= l);
         assert forall|i: int| 0 <= i < self.msgs@.len() implies self.wire_msg_ok(#[trigger] self.msgs@[i]) by {
             let m = self.msgs@[i];
             if modeled_msg_type(m.msg_type) {
-                let (k, d) = choose|k: int, d: int| 0 <= k < l.len()
-                    && l[k] == GEntry::Send(d, msg_view(self.voters(), m))
-                    && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(self.voters(), m.to));
-                assert(self.log@[k] == l[k]);
+                lemma_comps_recorded_prefix(l, self.log@, self.voters(), m, msg_view_count(m));
             }
         }
     }
@@ -1241,6 +1921,7 @@ impl<T: Storage> Raft<T> {
             self.log@ == pre.log@.push(GEntry::Send(rank(self.voters(), x.to), msg_view(self.voters(), x))),
             pre.prs.conf == self.prs.conf,
             modeled_msg_type(x.msg_type),
+            msg_view_count(x) == 1, // [A7-5] one component (a response, a vote)
             x.from == self.r.id,
         ensures
             self.wire_ok(),
@@ -1253,15 +1934,15 @@ impl<T: Storage> Raft<T> {
                 assert(pre.wire_msg_ok(m));
                 if modeled_msg_type(m.msg_type) {
                     assert(pre.wire_recorded(m));
-                    let (k, d) = choose|k: int, d: int| 0 <= k < pre.log@.len()
-                        && pre.log@[k] == GEntry::Send(d, msg_view(pre.voters(), m))
-                        && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(pre.voters(), m.to));
-                    assert(self.log@.take(pre.log@.len() as int)[k] == pre.log@[k]);
-                    assert(self.log@[k] == GEntry::Send(d, msg_view(self.voters(), m)));
+                    lemma_comps_recorded_prefix(pre.log@, self.log@, self.voters(), m, msg_view_count(m));
                 }
             } else {
                 assert(m == x);
                 assert(self.log@[self.log@.len() - 1] == GEntry::Send(rank(self.voters(), m.to), msg_view(self.voters(), m)));
+                assert(msg_view_at(self.voters(), m, 0) == msg_view(self.voters(), m));
+                assert(comp_recorded_in(self.log@, self.voters(), m, 0));
+                assert(comps_recorded_in(self.log@, self.voters(), m, 0));
+                assert(comps_recorded_in(self.log@, self.voters(), m, 1));
             }
         }
     }
@@ -1403,7 +2084,8 @@ impl<T: Storage> Raft<T> {
             s0.role is Follower,
             self.c@.my_id == rank(self.voters(), self.r.id),
             m.msg_type == MessageType::MsgAppend,
-            crate::ports::raftrs::raft::append_msg_wf(m), m.entries@.len() <= 1,
+            crate::ports::raftrs::raft::append_msg_wf(m),
+            accepted ==> m.entries@.len() <= 1, // [A7-5] a longer accept is decomposed (`ghost_accept_append`)
             m.index > 0 ==> m.log_term > 0,
             m.index == 0 ==> m.log_term == 0,
             m.index >= rl0.committed,
@@ -1572,12 +2254,8 @@ impl<T: Storage> Raft<T> {
     {
         assert forall|i: int| 0 <= i < msgs.len() implies self.wire_msg_ok_in(short, #[trigger] msgs[i]) by {
             let m = msgs[i];
-            if modeled_msg_type(m.msg_type) {
-                let (k, d) = choose|k: int, d: int| 0 <= k < long.len()
-                    && long[k] == GEntry::Send(d, msg_view(self.voters(), m))
-                    && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(self.voters(), m.to));
-                assert(k < short.len());
-                assert(short[k] == long[k]);
+            if modeled_msg_type(m.msg_type) && short != long {
+                lemma_comps_recorded_drop_opener(short, long, self.voters(), m, msg_view_count(m));
             }
         }
     }
@@ -1616,13 +2294,105 @@ impl<T: Storage> Raft<T> {
                     assert(pre.msgs@[i] == m);
                     assert(pre.wire_msg_ok(m));
                     assert(pre.wire_recorded(m));
-                    let (k, d) = choose|k: int, d: int| 0 <= k < l.len()
-                        && l[k] == GEntry::Send(d, msg_view(voters, m))
-                        && ((m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote) || d == rank(voters, m.to));
-                    assert(e.take(l.len() as int)[k] == l[k]);
-                    assert(e[k] == GEntry::Send(d, msg_view(voters, m)));
-                } else {
-                    let k = choose|k: int| 0 <= k < e.len() && e[k] == GEntry::Send(rank(voters, m.to), msg_view(voters, m));
+                    lemma_comps_recorded_prefix(l, e, voters, m, msg_view_count(m));
+                } else if i >= n0 {
+                    assert forall|j: int| 0 <= j < msg_view_count(m) implies #[trigger] comp_recorded_in(e, voters, m, j) by {}
+                    lemma_comps_recorded_of_forall(e, voters, m, msg_view_count(m));
+                }
+            }
+        }
+    }
+
+    /// [A7-5 BR2] Record an accepted append. One entry or none: the two writes
+    /// (`ghost_set` twice), the group stays open for the caller's response and
+    /// close. Two or more entries: the open group (its Recv is the log's last
+    /// entry) becomes the k groups of the components, one spec step per entry,
+    /// replayed from `maybe_append`'s one write, all closed; the caller then
+    /// sends the last component's response, whose Send is already recorded
+    /// (`lemma_wire_ok_copy`).
+    pub fn ghost_accept_append(&mut self, Ghost(s0): Ghost<LState>, Ghost(rl0): Ghost<crate::ports::raftrs::raft_log::RaftLog<T>>,
+        Ghost(conflict): Ghost<int>, m: &Message)
+        requires
+            // `inv_mid` less `coupled`: the exec write has happened, the log has not caught up
+            old(self).wf(), old(self).gate(), old(self).c_bound(), old(self).role_inv(), old(self).wire_ok(),
+            log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@), routed(old(self).log@),
+            old(self).at_boundary(),
+            seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), *m))),
+            old(self).r.state == StateRole::Follower,
+            m.msg_type == MessageType::MsgAppend,
+            crate::ports::raftrs::raft::append_msg_wf(*m),
+            m.index > 0 ==> m.log_term > 0,
+            m.index == 0 ==> m.log_term == 0,
+            m.term == old(self).r.term,
+            m.from != old(self).r.id,
+            s0 == replay(old(self).log@),
+            // the view before the write: the log and commit were `rl0`'s, the rest is as now
+            s0 == (LState { log: rl0.log_view(), commit_index: rl0.committed as int, ..old(self).state_view() }),
+            rl0.wf(), rl0.uncompacted(), rl0.spec_last_index() >= 0,
+            s0.log == rl0.log_view(), s0.commit_index == rl0.committed as int,
+            m.index >= rl0.committed,
+            rl0.spec_match_term(m.index as int, m.log_term as int),
+            append_conflict(rl0, old(self).r.raft_log, *m, conflict),
+            old(self).r.raft_log.committed as int == ({
+                let lni = m.index + m.entries@.len();
+                let to_commit = if m.commit < lni { m.commit as int } else { lni };
+                if to_commit > rl0.committed { to_commit } else { rl0.committed as int }
+            }),
+        ensures
+            ghost_frame(old(self), self),
+            self.inv_mid(),
+            self.coupled(),
+            self.log@.len() >= old(self).log@.len(),
+            self.log@.take(old(self).log@.len() as int) == old(self).log@,
+            m.entries@.len() >= 2 ==> self.inv()
+                && exists|t: int| 0 <= t < self.log@.len()
+                    && self.log@[t] == GEntry::Send(rank(self.voters(), m.from), append_resp(self.c@.my_id, *m, m.entries@.len() - 1)),
+            m.entries@.len() <= 1 ==> self.log@ == old(self).log@
+                .push(GEntry::Set(LogField::RaftLog, LogValue::VLog(self.r.raft_log.log_view())))
+                .push(GEntry::Set(LogField::CommitIndex, LogValue::VInt(self.r.raft_log.committed as int)))
+                && replay(self.log@) == (LState { log: self.r.raft_log.log_view(), commit_index: self.r.raft_log.committed as int, ..s0 })
+                && seg_state(self.log@) == seg_state(old(self).log@)
+                && seg_sends(self.log@) == seg_sends(old(self).log@)
+                && seg_trigger(self.log@) == seg_trigger(old(self).log@),
+    {
+        let ghost l = self.log@;
+        let ghost voters = self.voters();
+        let ghost src = rank(voters, m.from);
+        let ghost k = m.entries@.len() as int;
+        let ghost my_id = self.c@.my_id;
+        let ghost e_log = GEntry::Set(LogField::RaftLog, LogValue::VLog(self.r.raft_log.log_view()));
+        let ghost e_ci = GEntry::Set(LogField::CommitIndex, LogValue::VInt(self.r.raft_log.committed as int));
+        proof {
+            assert(s0.current_term == m.term as int);
+            assert(s0.role is Follower);
+            if k >= 2 {
+                lemma_append_decomposition_final(s0, rl0, self.r.raft_log, voters, *m, conflict);
+                assert(msg_view_at(voters, *m, 0) == msg_view(voters, *m));
+                assert(seg_state(l) == s0);
+                lemma_append_groups(voters, my_id, src, l, s0, *m, k, self.c@);
+            } else {
+                lemma_seg_set(l, LogField::RaftLog, LogValue::VLog(self.r.raft_log.log_view()), self.c@);
+                lemma_routed_push_non_close(l, e_log);
+                lemma_seg_set(l.push(e_log), LogField::CommitIndex, LogValue::VInt(self.r.raft_log.committed as int), self.c@);
+                lemma_routed_push_non_close(l.push(e_log), e_ci);
+                assert(l.push(e_log).push(e_ci).take(l.len() as int) =~= l);
+            }
+        }
+        self.log = Ghost(if k >= 2 { append_groups(voters, my_id, src, l, s0, *m, k) } else { l.push(e_log).push(e_ci) });
+        proof {
+            let e = self.log@;
+            if k >= 2 {
+                assert(replay(e) == append_state(s0, voters, *m, k));
+            }
+            assert(self.state_view() == (LState { log: self.r.raft_log.log_view(), commit_index: self.r.raft_log.committed as int, ..s0 }));
+            assert(self.coupled());
+            assert(self.wire_ok()) by {
+                assert forall|i: int| 0 <= i < self.msgs@.len() implies self.wire_msg_ok(#[trigger] self.msgs@[i]) by {
+                    let x = self.msgs@[i];
+                    if modeled_msg_type(x.msg_type) {
+                        assert(old(self).wire_msg_ok(x));
+                        lemma_comps_recorded_prefix(l, e, voters, x, msg_view_count(x));
+                    }
                 }
             }
         }
@@ -1645,9 +2415,8 @@ impl<T: Storage> Raft<T> {
             replay(emit_log(self.voters(), l, ms, lo, hi)) == replay(l),
             emit_log(self.voters(), l, ms, lo, hi).len() >= l.len(),
             emit_log(self.voters(), l, ms, lo, hi).take(l.len() as int) == l,
-            forall|i: int| lo <= i < hi ==> exists|k: int| 0 <= k < emit_log(self.voters(), l, ms, lo, hi).len()
-                && emit_log(self.voters(), l, ms, lo, hi)[k]
-                    == GEntry::Send(rank(self.voters(), (#[trigger] ms[i]).to), msg_view(self.voters(), ms[i])),
+            forall|i: int, j: int| lo <= i < hi && 0 <= j < msg_view_count(ms[i]) ==>
+                #[trigger] comp_recorded_in(emit_log(self.voters(), l, ms, lo, hi), self.voters(), ms[i], j),
         decreases hi - lo,
     {
         let voters = self.voters();
@@ -1655,42 +2424,136 @@ impl<T: Storage> Raft<T> {
             self.lemma_emit(l, ms, lo, hi - 1);
             let e0 = emit_log(voters, l, ms, lo, hi - 1);
             let m = ms[hi - 1];
-            let dst = rank(voters, m.to);
-            let e1 = e0.push(GEntry::Tick);
-            lemma_seg_open(e0, GEntry::Tick, self.c@);
-            lemma_routed_push_non_close(e0, GEntry::Tick);
-            let e2 = e1.push(GEntry::Send(dst, msg_view(voters, m)));
-            lemma_seg_send(e1, dst, msg_view(voters, m), self.c@);
-            lemma_routed_push_non_close(e1, GEntry::Send(dst, msg_view(voters, m)));
-            self.lemma_leader_send_action(m);
-            // the one send of the segment goes to the label's follower
-            assert(seg_dsts_ok(e2, send_label(voters, m))) by {
-                assert(e2.drop_last() =~= e1);
-                assert(e1.drop_last() =~= e0);
-                assert(last_boundary(e2) == e0.len());
-                assert forall|t: int| last_boundary(e2) <= t < e2.len() && (#[trigger] e2[t]) is Send implies
-                    dst_ok(send_label(voters, m), group_trigger(e2, e2.len() as int), e2[t]->Send_0) by {
-                    if t == e0.len() { assert(e2[t] == GEntry::Tick); }
-                    else { assert(t == e0.len() + 1); }
-                }
-            }
-            lemma_seg_close(e2, send_label(voters, m), self.c@);
-            lemma_routed_push_close(e2, send_label(voters, m));
-            let e3 = e2.push(GEntry::Close(send_label(voters, m)));
+            self.lemma_emit_msg(e0, m, msg_view_count(m));
+            let e3 = emit_msg(voters, e0, m, msg_view_count(m));
             assert(e3 == emit_log(voters, l, ms, lo, hi));
-            assert(e3.take(l.len() as int) =~= l);
-            assert(e3[e2.len() - 1] == GEntry::Send(dst, msg_view(voters, m)));
-            assert forall|i: int| lo <= i < hi implies exists|k: int| 0 <= k < e3.len()
-                && e3[k] == GEntry::Send(rank(voters, (#[trigger] ms[i]).to), msg_view(voters, ms[i])) by {
+            assert(e3.take(l.len() as int) =~= l) by {
+                assert(e3.take(e0.len() as int) == e0);
+                assert(e0.take(l.len() as int) == l);
+                assert(e3.take(l.len() as int) =~= e3.take(e0.len() as int).take(l.len() as int));
+            }
+            assert forall|i: int, j: int| lo <= i < hi && 0 <= j < msg_view_count(ms[i]) implies
+                #[trigger] comp_recorded_in(e3, voters, ms[i], j) by {
                 if i < hi - 1 {
-                    let k = choose|k: int| 0 <= k < e0.len() && e0[k] == GEntry::Send(rank(voters, ms[i].to), msg_view(voters, ms[i]));
-                    assert(e3[k] == e0[k]);
-                } else {
-                    assert(e3[e2.len() - 1] == GEntry::Send(rank(voters, ms[i].to), msg_view(voters, ms[i])));
+                    assert(comp_recorded_in(e0, voters, ms[i], j));
+                    lemma_comp_recorded_prefix(e0, e3, voters, ms[i], j);
                 }
             }
         } else {
             assert(l.take(l.len() as int) =~= l);
+        }
+    }
+
+    /// [A7-5 BR1] The induction behind `emit_msg`: components `0..i` of one
+    /// leader send, each its own (Tick, Send, Close) segment.
+    pub proof fn lemma_emit_msg(&self, l: Seq<GEntry>, m: Message, i: int)
+        requires
+            self.wf(), self.gate(), self.c_bound(), self.role_inv(),
+            self.r.state == StateRole::Leader,
+            replay(l) == self.state_view(),
+            log_inv(l, self.c@), log_wf(l), routed(l), fully_closed(l),
+            self.leader_send_ok(m),
+            0 <= i <= msg_view_count(m),
+        ensures
+            log_inv(emit_msg(self.voters(), l, m, i), self.c@),
+            log_wf(emit_msg(self.voters(), l, m, i)),
+            routed(emit_msg(self.voters(), l, m, i)),
+            fully_closed(emit_msg(self.voters(), l, m, i)),
+            replay(emit_msg(self.voters(), l, m, i)) == replay(l),
+            emit_msg(self.voters(), l, m, i).len() >= l.len(),
+            emit_msg(self.voters(), l, m, i).take(l.len() as int) == l,
+            forall|j: int| 0 <= j < i ==> #[trigger] comp_recorded_in(emit_msg(self.voters(), l, m, i), self.voters(), m, j),
+        decreases i,
+    {
+        let voters = self.voters();
+        if i > 0 {
+            self.lemma_emit_msg(l, m, i - 1);
+            let e0 = emit_msg(voters, l, m, i - 1);
+            let j = i - 1;
+            let dst = rank(voters, m.to);
+            let v = msg_view_at(voters, m, j);
+            let lbl = send_label_at(voters, m, j);
+            let e1 = e0.push(GEntry::Tick);
+            lemma_seg_open(e0, GEntry::Tick, self.c@);
+            lemma_routed_push_non_close(e0, GEntry::Tick);
+            let e2 = e1.push(GEntry::Send(dst, v));
+            lemma_seg_send(e1, dst, v, self.c@);
+            lemma_routed_push_non_close(e1, GEntry::Send(dst, v));
+            self.lemma_leader_send_action_at(m, j);
+            // the one send of the segment goes to the label's follower
+            assert(seg_dsts_ok(e2, lbl)) by {
+                assert(e2.drop_last() =~= e1);
+                assert(e1.drop_last() =~= e0);
+                assert(last_boundary(e2) == e0.len());
+                assert forall|t: int| last_boundary(e2) <= t < e2.len() && (#[trigger] e2[t]) is Send implies
+                    dst_ok(lbl, group_trigger(e2, e2.len() as int), e2[t]->Send_0) by {
+                    if t == e0.len() { assert(e2[t] == GEntry::Tick); }
+                    else { assert(t == e0.len() + 1); }
+                }
+            }
+            lemma_seg_close(e2, lbl, self.c@);
+            lemma_routed_push_close(e2, lbl);
+            let e3 = e2.push(GEntry::Close(lbl));
+            assert(e3 == emit_msg(voters, l, m, i));
+            assert(e3.take(l.len() as int) =~= l);
+            assert(e3.take(e0.len() as int) =~= e0);
+            assert(e3[e2.len() - 1] == GEntry::Send(dst, v));
+            assert forall|jj: int| 0 <= jj < i implies #[trigger] comp_recorded_in(e3, voters, m, jj) by {
+                if jj < i - 1 {
+                    assert(comp_recorded_in(e0, voters, m, jj));
+                    lemma_comp_recorded_prefix(e0, e3, voters, m, jj);
+                } else {
+                    assert(e3[e2.len() - 1] == GEntry::Send(dst, msg_view_at(voters, m, jj)));
+                }
+            }
+        } else {
+            assert(l.take(l.len() as int) =~= l);
+        }
+    }
+
+    /// [A7-5 BR1] Component `i` of a message `leader_send_ok` admits closes
+    /// `LSendAppendEntries` on the state view: component 0 is the message's own
+    /// view; a later component carries entry i at prev `index + i`, whose term
+    /// is entry i-1's, all read off the leader's log.
+    pub proof fn lemma_leader_send_action_at(&self, m: Message, i: int)
+        requires
+            self.wf(), self.gate(), self.c_bound(), self.role_inv(),
+            self.r.state == StateRole::Leader,
+            self.leader_send_ok(m),
+            0 <= i < msg_view_count(m),
+        ensures
+            action_holds(send_label_at(self.voters(), m, i), self.state_view(), self.state_view(), self.c@, seq![msg_view_at(self.voters(), m, i)]),
+    {
+        if i == 0 {
+            self.lemma_leader_send_action(m);
+        } else {
+            let s = self.state_view();
+            let c = self.c@;
+            let rl = self.r.raft_log;
+            let voters = self.voters();
+            lemma_rank_bounds(voters, m.to);
+            vstd::set_lib::lemma_int_range(0, voters.len() as int);
+            assert(c.servers.contains(rank(voters, m.to)));
+            assert(self.r.append_send_ok(m, m.to));
+            assert(s.log.len() == rl.spec_last_index());
+            let p = m.index + i;
+            assert(m.entries@[i - 1].term as int == rl.spec_term_at(m.index + 1 + (i - 1)));
+            assert(m.entries@[i].term as int == rl.spec_term_at(m.index + 1 + i));
+            assert(m.entries@[i].data@ == rl.spec_data_at(m.index + 1 + i));
+            assert(s.log[p - 1].term == rl.spec_term_at(p));
+            assert(s.log[p].term == rl.spec_term_at(p + 1));
+            assert(s.log[p].value == value_view(rl.spec_data_at(p + 1)));
+            assert(ae_payload_ok(s, m.entries@[i].term as int, value_view(m.entries@[i].data@), p, m.entries@[i - 1].term as int, true));
+            assert(seq![msg_view_at(voters, m, i)] =~= seq![LRaftMessage::AppendEntries {
+                term: s.current_term,
+                leader: c.my_id,
+                prev_index: p,
+                prev_term: m.entries@[i - 1].term as int,
+                entry_term: m.entries@[i].term as int,
+                value: value_view(m.entries@[i].data@),
+                has_entry: true,
+                leader_commit: m.commit as int,
+            }]);
         }
     }
 
@@ -1714,7 +2577,9 @@ impl<T: Storage> Raft<T> {
         assert(s.log.len() == rl.spec_last_index());
         if self.r.append_send_ok(m, m.to) {
             assert(m.index > 0 ==> s.log[m.index - 1].term == rl.spec_term_at(m.index as int));
-            if m.entries@.len() == 1 {
+            if m.entries@.len() >= 1 {
+                assert(m.entries@[0].term as int == rl.spec_term_at(m.index + 1 + 0));
+                assert(m.entries@[0].data@ == rl.spec_data_at(m.index + 1 + 0));
                 assert(s.log[m.index as int].term == rl.spec_term_at(m.index + 1));
                 assert(s.log[m.index as int].value == value_view(rl.spec_data_at(m.index + 1)));
             }

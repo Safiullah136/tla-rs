@@ -94,6 +94,29 @@ raft-rs 在角色切换时用 `reset()` 清空 `prs.votes` 和所有 `matched`�
 安全证明的网络模型只要求网络里的包来自 `sent_packets`（子集 + 路由），少副本合法；组合定理
 只按 log 里的 `Send` 构造网络，非建模消息从不出现在 log 里，所以对它的放宽不触及定理。
 
+> **A7-5 BR1（2026-09-22）：捆包视图**。带 k ≥ 2 条 entry 的 `MsgAppend` 是 k 条语义消息
+> `msg_view_at(m, i)`（第 i 条：prev = index + i，prev_term = entries[i−1].term，载荷 entries[i]，
+> term / leader / commit 同）；`msg_view(m)` 是第 0 条。E1 按分量：`wire_recorded(m) =
+> comps_recorded_in(log, m, msg_view_count(m))`（递归定义，无量词，等 log 之间按同余传递），每个
+> 分量在 log 里有自己的 `Send`。leader 侧 `ghost_emit` 对每条消息记 k 个 (Tick, Send, Close) 段
+> （`emit_msg` / `lemma_emit_msg`），每段闭 `LSendAppendEntries`（`lemma_leader_send_action_at`）；
+> `append_send_ok` 改为"entries 是日志里自 prev + 1 起的连续一段"，条数不限。
+>
+> **A7-5 BR2：ghost 分解**。follower 的 `maybe_append` 只写两次（日志、commit），k ≥ 2 时
+> `ghost_accept_append` 把这条消息的 Recv 组换成 k 个已闭合的组：第 i 组 `(Recv_i, Set(RaftLog,
+> state_i.log), Set(CommitIndex, state_i.commit), Send(resp_i), Close(FollowerAppendEntries_i))`，
+> 第 0 组沿用 `step` 开的 Recv；中间状态 `append_state(s0, m, i)` 纯 ghost（按 spec 的
+> `ae_log_after` / `ae_commit_after` 逐条迭代），只在出口要求等于 exec 状态。健全性来自两条引理：
+> `lemma_append_decomposition` —— 每个分量的 `prev_log_ok` / `truncate_ok` 成立（冲突前的分量逐位
+> 匹配、冲突分量截断在 commit 之上、之后的分量追加在末尾），且第 k 步的日志 / commit 正是
+> `maybe_append` 的 `take(conflict−1) + entries[conflict..]` 与 `max(commit, min(lc, prev+k))`；
+> `lemma_append_groups` —— k 个组各自满足 close 的义务（标签字段 = 分量字段，回应发回 src）。
+> 前 k−1 个回应 0 份 wire 副本；wire 上那条回应（index = prev + k）就是 resp_{k−1}，已在 log 里
+> （`lemma_wire_ok_copy`）。prev 不匹配时只收第 0 个分量（`LRejectAppendEntries`），其余分量不收
+> （包留在网络里，合法）；`m.index < committed` 的捷径同样只收第 0 个。
+> 一条 entry 或空追加走原路径不变（`lemma_follower_append_action`）。
+> **没有 swap**：中间没有可观察点，所有写都推到出口对账（roadmap §3 的判据）。
+
 ## 3. 逐路径清点
 
 记号：`[X]` = 标记字段写入（`Set`），`(x)` = 未标记写入，`→ M` = 入队，`⇒ A` = 段闭合到动作 A。
@@ -269,7 +292,7 @@ Follower 时无标记写入，stutter。
 | B3 | 视图 | `LStepDown` 保留 `match_index`，raft-rs `reset` 清零 | V2 leader 冻结视图，不改 spec |
 | **B4** | 边界条件 | `LHandleAppendResponse` 要求 `new_match <= log.len()`，raft-rs 不检查（错值会在之后 `commit_to` fatal） | 加进 `step_pre(m)`：`MsgAppendResponse ∧ !reject ⟹ m.index <= raft_log.last_index()`，宿主在网络边界丢弃违例消息（与现有 `m.index < u64::MAX` 同类） |
 | B5 | 已退役 | `LSendAppendEntriesAdvance` 在 V3 下无人闭合；标本也不用 | 同日删除（18 → 17 分支） |
-| B6 | 边界条件 | spec 单条载荷；raft-rs 收到多条 entries 的 `MsgAppend` 无对应动作 | `step_pre`：`MsgAppend ⟹ m.entries.len() <= 1`（门内 leader 只发单条，宿主边界拒收多条） |
+| ~~B6~~ | 已退役（A7-5） | spec 单条载荷；raft-rs 一条 `MsgAppend` 带多条 entries | BR1 捆包视图 + BR2 ghost 分解（§2.2）：`step_pre` 只留 `append_msg_wf`（连续、索引空间内、任期 > 0），条数不限 |
 | B7 | 受信 abort（**A5 已撤销**） | `handle_heartbeat` 的 `commit_to(m.commit > last)`、`handle_append_entries` 的 `hint_term.is_none()`、`maybe_append` 的 `conflict <= committed` 三处 fatal | 不是闭合义务；A3 只闭合非 fatal 路径。`abort` 改 `requires false` 后三处分别成为 B22、已证不可达、已证不可达（账见 `port-audit.md` §6） |
 | B8 | 不变量 | `LHandleAppendReject` 要 `new_next ∈ [1, len+1]` | V3 影子取 `clamp(next_idx, 1, len+1)`，不需要 `matched <= last` 的 port 不变量 |
 | **B9** | 边界条件 | 同 B6 的另一面：`LFollowerAppendEntries` 的 `ae_prev_index >= 0` 等由 u64 自动满足；`append_msg_wf` 已在 `step_pre` | 已有 |

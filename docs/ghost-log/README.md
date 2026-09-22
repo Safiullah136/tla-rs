@@ -44,7 +44,7 @@ raft-rs 这条线的全部工作按时间排成一条 A 线。旧编号（Phase 
 | A4 | 组合定理：N 份节点证书 + 因果调度 ⇒ 分布式安全性 | 完成 2026-09-08 | `raftrs/composition.md` |
 | A5 | panic-freedom（`abort` 带 `requires false`）+ 验证器标出站点的见证测试 | 完成 2026-09-22 | `raftrs/port-audit.md` §6、`raftrs/findings.md` |
 | A6 | 可运行宿主（five-node 事件循环）+ diff-2 lint + 账本定稿 + 负担实测 | 待做 | `raftrs/roadmap.md` §3 |
-| A7 | 便宜的门外扩展：门外消息放宽、pre-vote + priority、group commit、转发 / transfer / check_quorum、batching | 进行中：1–4 完成 2026-09-22 | 同上；账 `raftrs/port-audit.md` §6.1–§6.4 |
+| A7 | 便宜的门外扩展：门外消息放宽、pre-vote + priority、group commit、转发 / transfer / check_quorum、batching | 进行中：1–4 完成，5 的 BR1+BR2 完成 2026-09-22 | 同上；账 `raftrs/port-audit.md` §6.1–§6.5 |
 | A8 | ReadIndex（Safe 模式，扩 spec 不动地基） | 待做 | 同上 |
 | A9 | 成员变更 + learner（动地基：rank 索引空间、c_bound） | 待做 | 同上 |
 | A10 | 快照 / 压缩 + request_snapshot（依赖 A9） | 待做 | 同上 |
@@ -57,9 +57,9 @@ raft-rs 这条线的全部工作按时间排成一条 A 线。旧编号（Phase 
 
 | 体系 | 含义 | 出处 |
 |---|---|---|
-| B1–B29 | 信任边界条件：代码与 spec 不对齐、靠假设或视图选择处理的点。常引：B1 拒票守卫放宽为 `true`；B6 单条 entry；B7 受信 abort（A5 已撤销）；B12 wire 消息带任期；B20 建模消息来自已配置 voter；B22 心跳 commit 不越界；B23 胜选时日志已持久化；B24 同意的 pre-vote 应答 commit 0/0；B25 raft-rs #511（term 0 拒 pre-vote）；B26 高任期 PreVote 的 commit-by-vote；B27 `assign_commit_groups` 的 `group_id > 0`；B28 transfer 消息任期不高于本节点；B29 转发的 TransferLeader 只到达指名的 leader | `raftrs/coupling.md` §5 |
+| B1–B29 | 信任边界条件：代码与 spec 不对齐、靠假设或视图选择处理的点。常引：B1 拒票守卫放宽为 `true`；B6 单条 entry（A7-5 已退役）；B7 受信 abort（A5 已撤销）；B12 wire 消息带任期；B20 建模消息来自已配置 voter；B22 心跳 commit 不越界；B23 胜选时日志已持久化；B24 同意的 pre-vote 应答 commit 0/0；B25 raft-rs #511（term 0 拒 pre-vote）；B26 高任期 PreVote 的 commit-by-vote；B27 `assign_commit_groups` 的 `group_id > 0`；B28 transfer 消息任期不高于本节点；B29 转发的 TransferLeader 只到达指名的 leader | `raftrs/coupling.md` §5 |
 | T1–T9 | 移植允许的变换类别（T3 等价重写、T4 单态化/Deref、T5 去 unsafe、T9 零星改写） | `raftrs/port-audit.md` §2 |
-| E1 | 发射规则：队列里每条**建模类型**的 wire 消息在 ghost log 里有对应 Send，内容等于当时状态的视图；非建模类型是零语义消息，在证书外（A7-1） | `raftrs/coupling.md` §2 |
+| E1 | 发射规则：队列里每条**建模类型**的 wire 消息的每个分量在 ghost log 里有对应 Send，内容等于当时状态的视图；非建模类型是零语义消息，在证书外（A7-1）；k 条 entry 的 append 是 k 个分量（A7-5 BR1） | `raftrs/coupling.md` §2 |
 | V1–V3 | 三条视图约定：votes_granted 角色冻结、match_index leader 冻结、next_index ghost 影子 | `raftrs/coupling.md` §1 |
 | H1–H8 | A0 第三轮硬化挖出的八项 raft-rs 行为 | `spec/raft-spec.md` §3 |
 | BR1–BR3 | batching 的三条方法层规则：捆包视图、ghost 分解、修改即重发（旧名 R1–R3，因与 A2 记录号撞名改为 BR） | `raftrs/roadmap.md` §3 |

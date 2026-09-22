@@ -65,7 +65,7 @@ pub const CAMPAIGN_TRANSFER: &[u8] = b"CampaignTransfer";
 use vstd::prelude::*;
 use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
 use crate::protocol::Raft::types::LConstants;
-use crate::ports::raftrs::coupling::{modeled_msg_type, msg_view, rank, role_view, lemma_rank_bounds, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger};
+use crate::ports::raftrs::coupling::{msg_view_at, comp_recorded_in, comps_recorded_in, modeled_msg_type, msg_view, rank, role_view, lemma_rank_bounds, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger};
 use crate::ports::raftrs::alpha::value_view;
 use crate::protocol::Raft::ghost_log::{replay, seg_trigger, seg_sends, seg_state, ActionLabel, LogField, LogValue, Entry as GEntry, fully_closed, log_inv, wf as log_wf, routed};
 use crate::protocol::Raft::types::{LState, LServerRole, LLogEntry, LRaftMessage};
@@ -631,10 +631,10 @@ impl<T: Storage> Raft<T> {
         &&& (m.msg_type == MessageType::MsgRequestPreVote && m.term > self.r.term) ==> !self.would_commit_by_vote(m)
         &&& m.msg_type == MessageType::MsgPropose ==> self.r.raft_log.spec_last_index() + 1 + m.entries@.len() <= u64::MAX
         &&& m.msg_type == MessageType::MsgAppend ==> append_msg_wf(m)
-            // [A3 pre-audit B6/B10] one entry per message (the spec's payload), and a
-            // real term behind a non-zero prev (raft-rs's `term()` answers 0 past the
-            // end, which would make a bogus prev "match" and then abort in the append)
-            && m.entries@.len() <= 1
+            // [A3 pre-audit B10] a real term behind a non-zero prev (raft-rs's `term()`
+            // answers 0 past the end, which would make a bogus prev "match" and then abort
+            // in the append). [A7-5] B6 (one entry per message) is lifted: a k-entry append
+            // is k spec steps (coupling.rs `ghost_accept_append`)
             && (m.index > 0 ==> m.log_term > 0)
             // [A3] and the dummy position 0 carries term 0 (what a leader sends;
             // raft-rs would reject a non-zero term there, the spec would not)
@@ -1143,14 +1143,15 @@ impl<T: Storage> RaftCore<T> {
         &&& m.commit == self.raft_log.committed
         &&& m.index <= self.raft_log.spec_last_index()
         &&& m.log_term as int == (if m.index == 0 { 0int } else { self.raft_log.spec_term_at(m.index as int) })
-        &&& m.entries@.len() <= 1
+        // [A7-5 BR1] the entries are the log's, contiguous from prev + 1 (any count)
+        &&& m.index + m.entries@.len() <= self.raft_log.spec_last_index()
+        &&& forall|i: int| 0 <= i < m.entries@.len() ==> (#[trigger] m.entries@[i]).index == m.index + 1 + i
+        &&& forall|i: int| 0 <= i < m.entries@.len() ==> {
+            &&& (#[trigger] m.entries@[i]).term as int == self.raft_log.spec_term_at(m.index + 1 + i)
+            &&& m.entries@[i].data@ == self.raft_log.spec_data_at(m.index + 1 + i)
+        }
         // an empty append is only ever sent at the end of the log
         &&& m.entries@.len() == 0 ==> m.index == self.raft_log.spec_last_index()
-        &&& m.entries@.len() == 1 ==> {
-            &&& m.index + 1 <= self.raft_log.spec_last_index()
-            &&& m.entries@[0].term as int == self.raft_log.spec_term_at(m.index + 1)
-            &&& m.entries@[0].data@ == self.raft_log.spec_data_at(m.index + 1)
-        }
     }
 
     /// [port, A3] A heartbeat this leader may put on the wire: no entry, prev
@@ -1390,7 +1391,6 @@ impl<T: Storage> RaftCore<T> {
         &&& pr.pending_request_snapshot == INVALID_INDEX
         &&& pr.next_idx <= self.raft_log.spec_last_index() + 1
         &&& !self.batch_append
-        &&& self.max_msg_size == 0
     }
 
     /// [port, A3] What they leave of it: the matched position is untouched,
@@ -1517,7 +1517,6 @@ impl<T: Storage> RaftCore<T> {
             assert(m.from == INVALID_ID);
             assert(m.term == 0);
             assert(m.index == old(pr).next_idx - 1);
-            assert(m.entries@.len() <= 1);
             assert(m.entries@.len() == 0 ==> old(pr).next_idx > self.raft_log.spec_last_index());
         }
         self.send(m, msgs);
@@ -2047,7 +2046,7 @@ impl<T: Storage> Raft<T> {
             assert(self.c_bound());
             assert(self.r.id != 0 && self.r.raft_log.uncompacted() && self.r.raft_log.spec_last_index() >= 0);
             assert(self.r.pending_request_snapshot == INVALID_INDEX);
-            assert(self.r.max_msg_size == 0 && !self.r.skip_bcast_commit && !self.r.batch_append);
+            assert(!self.r.skip_bcast_commit && !self.r.batch_append);
             assert(self.prs.conf.voters.outgoing_view() == Set::<u64>::empty() && self.prs.conf.learners@ == Set::<u64>::empty()
                 && self.prs.conf.learners_next@ == Set::<u64>::empty() && !self.prs.conf.auto_leave);
             assert(self.prs.progress@.dom() == self.voters());
@@ -2697,6 +2696,10 @@ impl<T: Storage> Raft<T> {
                     let x = self.msgs@.last();
                     assert(x == self.r.spec_sent(m));
                     assert(msg_view(self.voters(), x) == rv);
+                    assert(msg_view_at(self.voters(), x, 0) == rv);
+                    assert(comp_recorded_in(self.log@, self.voters(), x, 0));
+                    assert(comps_recorded_in(self.log@, self.voters(), x, 0));
+                    assert(comps_recorded_in(self.log@, self.voters(), x, 1));
                     assert(self.wire_recorded(x));
                     self.lemma_wire_ok_copy(pre_send, x);
                 }
@@ -2778,7 +2781,7 @@ impl<T: Storage> Raft<T> {
                 (m.entries.len() as u64) <= u64::MAX - 1 - last
                 && m.entries.len() == 1 && m.entries[0].get_entry_type() == EntryType::EntryNormal && m.term == 0,
             MessageType::MsgAppend =>
-                append_msg_ok(m) && m.entries.len() <= 1 && (m.index == 0 || m.log_term > 0) && (m.index != 0 || m.log_term == 0),
+                append_msg_ok(m) && (m.index == 0 || m.log_term > 0) && (m.index != 0 || m.log_term == 0),
             MessageType::MsgReadIndex => m.entries.len() > 0,
             // [A7 B25] raft-rs #511: at term 0 only a pre-vote this node would grant;
             // [A7 B26] from a higher term, only one whose commit position this node would not adopt
@@ -4636,7 +4639,7 @@ impl<T: Storage> Raft<T> {
             seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).voters(), m.from), msg_view(old(self).voters(), *m))),
             old(self).r.state == StateRole::Follower,
             m.msg_type == MessageType::MsgAppend,
-            append_msg_wf(*m), m.entries@.len() <= 1,
+            append_msg_wf(*m),
             m.index > 0 ==> m.log_term > 0,
             m.index == 0 ==> m.log_term == 0,
             m.term == old(self).r.term,
@@ -4681,6 +4684,7 @@ impl<T: Storage> Raft<T> {
         let ma = self
             .r.raft_log
             .maybe_append(m.index, m.log_term, m.commit, &m.entries);
+        let ghost decomposed = m.entries@.len() >= 2;
         if let Some((_, last_idx)) = ma
         {
             to_send.set_index(last_idx);
@@ -4688,8 +4692,10 @@ impl<T: Storage> Raft<T> {
                 accepted = true;
                 assert(crate::ports::raftrs::coupling::append_conflict(rl0, self.r.raft_log, *m, ma.unwrap().0 as int));
             }
-            self.ghost_set(Ghost(LogField::RaftLog), Ghost(LogValue::VLog(self.r.raft_log.log_view())));
-            self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(self.r.raft_log.committed as int)));
+            // [A7-5 BR2] the two writes; with two or more entries the k spec steps
+            // are recorded as k closed groups (the last one's response is sent below)
+            proof { assert(self.wf()); assert(self.gate()); assert(self.c_bound()); assert(self.role_inv()); assert(self.wire_ok()); }
+            self.ghost_accept_append(Ghost(s0), Ghost(rl0), Ghost(ma.unwrap().0 as int), m);
         } else {
             debug!(
                 self.logger,
@@ -4722,7 +4728,8 @@ impl<T: Storage> Raft<T> {
         to_send.set_commit(self.raft_log.committed);
         let ghost pre_send = *self;
         self.r.send(to_send, &mut self.msgs);
-        self.ghost_send(Ghost(rank(self.voters(), self.msgs@.last().to)), Ghost(msg_view(self.voters(), self.msgs@.last())));
+        let ghost dec = accepted && decomposed;
+        self.ghost_send_if(Ghost(!dec), Ghost(rank(self.voters(), self.msgs@.last().to)), Ghost(msg_view(self.voters(), self.msgs@.last())));
         let ghost mv = msg_view(self.voters(), *m);
         // [A7] an accepted entry-less append at prev 0 answers with index 0: no match
         // claim, so the answer reads (msg_view) and closes as the refusal at 0
@@ -4741,17 +4748,32 @@ impl<T: Storage> Raft<T> {
             }
         };
         proof {
-            self.lemma_wire_ok_send(pre_send, self.msgs@.last());
-            assert(seg_sends(self.log@) =~= seq![msg_view(self.voters(), pre_send.r.spec_sent(to_send))]);
-            assert(seg_sends(self.log@) =~= seq![LRaftMessage::AppendResponse {
-                term: m.term as int, success: claims,
-                match_index: if accepted { m.index + m.entries@.len() } else { 0int },
-                follower: self.c@.my_id,
-            }]);
-            self.lemma_follower_append_action(s0, rl0, *m, accepted, label, seg_sends(self.log@));
-            self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), label);
+            if dec {
+                // [A7-5 BR2] the wire response is the last component's, already recorded
+                let x = self.msgs@.last();
+                let k = m.entries@.len() as int;
+                assert(x == pre_send.r.spec_sent(to_send));
+                assert(msg_view(self.voters(), x) == crate::ports::raftrs::coupling::append_resp(self.c@.my_id, *m, k - 1));
+                assert(msg_view_at(self.voters(), x, 0) == msg_view(self.voters(), x));
+                assert(comp_recorded_in(self.log@, self.voters(), x, 0));
+                assert(comps_recorded_in(self.log@, self.voters(), x, 0));
+                assert(comps_recorded_in(self.log@, self.voters(), x, 1));
+                assert(self.wire_recorded(x));
+                self.lemma_wire_ok_copy(pre_send, x);
+                assert(self.inv());
+            } else {
+                self.lemma_wire_ok_send(pre_send, self.msgs@.last());
+                assert(seg_sends(self.log@) =~= seq![msg_view(self.voters(), pre_send.r.spec_sent(to_send))]);
+                assert(seg_sends(self.log@) =~= seq![LRaftMessage::AppendResponse {
+                    term: m.term as int, success: claims,
+                    match_index: if accepted { m.index + m.entries@.len() } else { 0int },
+                    follower: self.c@.my_id,
+                }]);
+                self.lemma_follower_append_action(s0, rl0, *m, accepted, label, seg_sends(self.log@));
+                self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), label);
+            }
         }
-        self.close_seg(Ghost(label));
+        self.close_seg_if(Ghost(!dec), Ghost(label));
     }
 
     // TODO: revoke pub when there is a better way to test.

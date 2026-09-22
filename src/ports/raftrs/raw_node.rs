@@ -502,7 +502,6 @@ impl<T: Storage> RawNode<T> {
     /// in exec so that the certificate's assumptions are checked, not trusted.
     pub open spec fn config_in_gate_spec(c: Config) -> bool {
         &&& c.id != INVALID_ID
-        &&& c.max_size_per_msg == 0
         &&& c.read_only_option == crate::ports::raftrs::read_only::ReadOnlyOption::Safe
         &&& !c.skip_bcast_commit
         &&& !c.batch_append
@@ -514,7 +513,6 @@ impl<T: Storage> RawNode<T> {
         ensures r == Self::config_in_gate_spec(*c),
     {
         c.id != INVALID_ID
-            && c.max_size_per_msg == 0
             && c.read_only_option == crate::ports::raftrs::read_only::ReadOnlyOption::Safe
             && !c.skip_bcast_commit
             && !c.batch_append

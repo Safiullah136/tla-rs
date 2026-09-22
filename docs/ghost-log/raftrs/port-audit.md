@@ -97,15 +97,15 @@ KV 格式化函数（29 行）真正删除。
 | ~~leader transfer：`handle_transfer_leader`、`MsgTransferLeader`、`MsgTimeoutNow`~~ | **A7-4 起在门内**：两种消息是零语义 wire 消息（E1），leader 侧 stutter + 一次 `LSendAppendEntries`，目标侧 `LTimeout`（`CAMPAIGN_TRANSFER`）；边界 B28 / B29 | 差分测试 cfg 3 随机发起 transfer |
 | learner / priority：`Progress.is_learner`、~~`Config.priority`~~ | learners 恒空；**priority A7-2 起任意**（只让拒票更多，B1 覆盖；#511 见 B25） | |
 | ~~group commit：`use_group_commit`、`committed_index` 的 group 分支~~ | **A7-3 起在门内**：group 分支的答案不高于多数派位置，同一见证成立（§6.3） | tikv 扩展被证安全；差分测试 cfg 2 开着 group commit |
-| 批量 entries：`prepare_send_entries` 一次多条 | `Config.max_size_per_msg = 0`（单 entry/消息） | spec 单条载荷一一对应（对齐文档 §4.1 #3） |
+| ~~批量 entries：`prepare_send_entries` 一次多条~~ | **A7-5 起在门内**（`max_size_per_msg` 任意）：BR1 捆包视图 + BR2 ghost 分解，`coupling.md` §2.2 | 差分测试 cfg 1 / 3 用 1024 字节 |
 | ~~提议转发：`disable_proposal_forwarding`~~ | **A7-4 起在门内**：follower 转发是零语义 wire 消息（E1），leader 收到走原有 `LClientRequest` | 差分测试各配置一直开着转发（raft-rs 默认） |
-| batch_append / skip_bcast_commit | 默认 false | 保持一条 AE 一条响应 |
+| batch_append / skip_bcast_commit | 默认 false | batch_append（`try_batching` 改写已入队消息）是 A7-5 的 BR3，待做；skip_bcast_commit 另议 |
 
 ### 3.3 配置门总表（差分测试两侧同配置）
 
 | 配置 | 值 | 理由 |
 |---|---|---|
-| `max_size_per_msg` | 0 | 单 entry/消息，AE 与 spec 单条载荷一一对应；spec 批量化留扩展期 |
+| `max_size_per_msg` | 任意（A7-5 起） | 一条 wire 消息 = k 个 spec 步（BR1 / BR2） |
 | `pre_vote` | 任意（A7-2 起） | 建模为 `LPreVote` / `LGrantPreVote` / `LRejectPreVote`；边界 B24–B26 |
 | `check_quorum` | 任意（A7-4 起） | 退位 = `LAbdicate`；lease 忽略投票 = 回滚 |
 | `read_only_option` | Safe（路径不可达） | ReadIndex gate |
@@ -375,6 +375,25 @@ prove-or-find 的结果是 **prove**：tikv 的 group commit 在证书内被证�
   或任期已过的节点，正确运行不可达；作为输入校验记录（`findings.md` 非缺陷表）。
 - **差分测试**：cfg 3 = cfg 1（pre_vote + check_quorum）+ 每步 1/40 概率对随机节点发起
   `transfer_leader(随机目标)`；§8 矩阵 n ∈ {3, 5} × 4 配置 × 8 种子。
+
+### 6.5 A7-5：batching，BR1 + BR2（2026-09-22）
+
+配置门开 `max_size_per_msg`（§3.3）。spec、方法层（`ghost_log.rs` / 组合定理）、安全证明零改动；
+全部在耦合层：`coupling.md` §2.2 的两段。要点：
+
+- **E1 从函数变关系，但保持无量词**：`wire_recorded` 原来是一个 `exists`，改成对分量数递归的
+  `comps_recorded_in`。第一版用嵌套 `forall` 写，`wire_ok` 在相等的两个 `Raft` 值之间传不过去
+  （嵌套量词实例化），全文件 16 处失败；改递归后按同余自动传递。
+- **分解引理拆成三条**：`lemma_matched_entries`（冲突前的 entries 逐位匹配）、`lemma_comp_guards`
+  （第 j 个分量的守卫）、`lemma_comp_after`（第 j 步后的日志与 commit），归纳只做串联；
+  一整条写法撞 rlimit。
+- **接收侧钩子 `ghost_accept_append`** 的前置是 `inv_mid` 去掉 `coupled`（exec 写已发生、log 未
+  跟上）加"写前视图 = `rl0` 的日志与 commit + 其余同当前"。
+- **B6 退役**；`append_msg_wf` 保留连续性、索引空间与任期 > 0（B10 / B16）。
+- 差分测试 cfg 1 / 3（`max_size_per_msg = 1024`）里的多条 entry 追加从此在证书内。
+
+**BR3（`batch_append` / `try_batching`）待做**：合并时按当前状态重记一捆 Send（旧 Send 留在 log，
+0 份副本）。
 
 ## 7. diff-2 规则（A3 起生效）
 
