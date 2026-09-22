@@ -330,13 +330,21 @@ raft-rs** 上，不动本端口。
 
 | 站点 | 验证器给出的前提 | 判定 |
 |---|---|---|
-| **`RawNode::advance` 在 `config.applied > hard_state.commit` 启动后的第一次调用** | `RawNode::wf` 要 `commit_since_index <= committed`，而 `RawNode::new`（`external_body`，逐字上游）不建立它：上游 `Raft::new` **有意**跳过检查（`commit_apply_internal(c.applied, true)`，注释自陈 "at initialize, it is possible that applied_index > committed_index"），`RawNode::new` 又把 `commit_since_index` 设为 `config.applied`；第一次 `advance()` → `advance_apply_to(commit_since_index)` → `applied_to` → `fatal!("applied({}) is out of range")` | **新候选**（本轮唯一由 0b-0 新标出的公开入口站点）：public API、合法配置（上游自己承认该状态可能出现）；须写见证（`MemStorage` 的 hs.commit = k、`config.applied = k+1`、`new` → `ready` → `advance`）。注意 TiKV 走 `advance_append_async` + 自己的 `advance_apply_to`，未必命中；对外只说"标出 + 待见证" |
+| **`RawNode::advance` 在 `config.applied > hard_state.commit` 启动后的第一次调用** | `RawNode::wf` 要 `commit_since_index <= committed`。**验证器在构造函数上标出（探针，2026-09-22）**：把 gate 的 `c.applied == 0` 放宽为 `< u64::MAX`，并把 `Raft::new` 的信任契约按函数体补精确（`c.applied > 0 ⟹ applied == c.applied`，因为 `commit_apply_internal(c.applied, true)` 跳过区间检查），验证 `raw_node` 模块得到且只得到一条错误：`raw_node.rs:616 assert(rn.commit_since_index <= rn.raft.r.raft_log.committed): assertion failed`（`applied <= commit_since_index` 那半边通过）。上游 `Raft::new` 注释自陈 "at initialize, it is possible that applied_index > committed_index"，`RawNode::new` 把 `commit_since_index` 设为 `config.applied`，第一次 `advance()` → `advance_apply_to(commit_since_index)` → `applied_to` 的 `fatal!` | **已见证**（0b-1，`scripts/bench/raftrs/origbench/tests/witness_0b1.rs`，上游 ad13f3d）：存储 3 条、hs.commit = 2、`config.applied = 3`，`new` → `ready` → `advance` 即 panic `applied(3) is out of range [prev_applied(3), committed(2)]`（raft_log.rs:329）。public API + `Config::validate` 通过的配置。定性：库自己承认的启动状态在下一步被自己的断言否定，属 API 契约自相矛盾；TiKV 走 `advance_append_async` + 自己的 `advance_apply_to`，未必命中，上报时按 raft-rs 库层面写 |
 | `become_leader` 的 `last_index == persisted` | B23 | **不是 bug**：上游注释写明的宿主契约（`is_persisted_msg` 顺序）；违反它会 abort，属文档化 misuse |
 | `ready()` 的 `assert_eq!(record.last_entry, None)` | R' | 同族：用 `advance_append_async` 的宿主若在调用 `on_persist_ready` 之前放进投票响应，abort。文档只写在代码注释里，API 文档未提——可作 API 契约备注 |
 | `handle_heartbeat` 的 `commit_to(m.commit > last)` | B22 | 与 R2c（ReadIndex 空条目）同类：**来自网络的畸形消息可崩掉 follower**，上游 `step()` 不校验；正确 leader 永不触发。可与 R2c 合并成一条"入网消息未校验"报告 |
 | `advance_apply_to(idx)` 越界 | A | 文档化的使用契约，不算 |
 | `set_randomized_election_timeout` | 区间 | `#[doc(hidden)]` 测试接口，不算 |
 | `send()` 的任期规则 | 门内全部证过 | #511 的路径（pre-vote、term 0）在 pre-vote 门外，M2 开门时验证器会重新标出 |
+
+**0b-1 见证结果（2026-09-22）**：两处验证器标出的站点都在上游 raft-rs（ad13f3d，2026-05-13）上复现，
+测试在 `scripts/bench/raftrs/origbench/tests/witness_0b1.rs`，`cargo test --release --test witness_0b1`：
+(1) 上一表第一行，`applied(3) is out of range [prev_applied(3), committed(2)]`；(2) R2c：单节点当选并提交
+本任期条目后，`step(MsgReadIndex)` 不带条目 → `raft.rs:2905` `index out of bounds: the len is 0`。
+两条都是 public API 上、合法状态下的 abort。**措辞**："验证器标出 N 处、见证确认其中 M 处可达"——发现归验证器，
+测试只是报告工件；可达性由人判加测试，不是验证器给的。`maybe_commit` 的 unwrap（与 Specula #3 成链）
+不在此列：它要等成员变更进 gate 后由验证器在真实语义下标出（M4），自我移除探针已跳过（roadmap §4.5）。
 
 **被证明不可达（门内）的 abort**，即不需要任何新对外假设：`maybe_append` 的 `conflict <= committed`、
 `truncate_and_append` 越界、`find_conflict_by_term` 的 `None`、`has_unapplied_conf_changes` 的两处、

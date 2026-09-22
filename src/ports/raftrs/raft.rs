@@ -630,13 +630,16 @@ impl<T: Storage> Raft<T> {
             &&& n.votes_g@ == Set::<int>::empty()
             &&& n.match_g@ == Map::<u64, u64>::empty()
             &&& n.next_g@ == Map::<u64, u64>::empty()
-            &&& (store.spec_hard_state() == (HardState { term: 0, vote: 0, commit: 0 }) && c.applied == 0 ==> {
+            &&& (store.spec_hard_state() == (HardState { term: 0, vote: 0, commit: 0 }) ==> {
                 &&& n.r.term == 0
                 &&& n.r.vote == INVALID_ID
                 &&& n.r.raft_log.committed == store.spec_first_index() - 1
-                &&& n.r.raft_log.applied == store.spec_first_index() - 1 // [0b-0] `commit_apply` skipped
                 &&& n.prs.votes@ == Map::<u64, bool>::empty()
             })
+            // [0b-1] the applied index the body sets: `commit_apply_internal(c.applied, true)` skips
+            // the range check, so `applied` follows the config even past `committed`
+            &&& c.applied == 0 ==> n.r.raft_log.applied == store.spec_first_index() - 1
+            &&& c.applied > 0 ==> n.r.raft_log.applied == c.applied
         },
     {
         c.validate()?;

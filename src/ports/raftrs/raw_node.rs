@@ -611,6 +611,10 @@ impl<T: Storage> RawNode<T> {
         };
         rn.prev_hs = rn.raft.hard_state();
         rn.prev_ss = rn.raft.soft_state();
+        // [0b-1 probe, 2026-09-22] with `c.applied == 0` dropped from the gate, the verifier rejects
+        // this constructor at exactly `commit_since_index <= committed` (port-audit §4.5): upstream's
+        // `Raft::new` sets `applied = c.applied` past `committed` on purpose and the first `advance()`
+        // then aborts in `applied_to`. The gate keeps `applied == 0`; the probe is two lines to redo.
         Ok(rn)
     }
 
