@@ -127,6 +127,11 @@ pub enum ActionLabel {
     FollowerStaleAppend { ae_term: int, ae_prev_index: int },
     /// Round 3 (H3): commit from the position carried by a vote message.
     CommitByVote { vote_term: int, vote_commit: int, vote_commit_term: int },
+    /// [A7] pre-vote: the broadcast (spontaneous), and the two answers
+    /// (bound to the PreVote they answer). None changes state.
+    PreVote,
+    GrantPreVote { pv_term: int, pv_last_log_term: int, pv_last_log_index: int, pv_candidate: int },
+    RejectPreVote { pv_term: int, pv_last_log_term: int, pv_last_log_index: int, pv_candidate: int },
     /// A0.5: reject handling with a hint-directed backtrack target.
     HandleAppendReject {
         resp_term: int,
@@ -345,6 +350,11 @@ pub open spec fn action_holds(
             LFollowerStaleAppend(s, s_, c, ae_term, ae_prev_index, sent),
         ActionLabel::CommitByVote { vote_term, vote_commit, vote_commit_term } =>
             LCommitByVote(s, s_, c, vote_term, vote_commit, vote_commit_term, sent),
+        ActionLabel::PreVote => LPreVote(s, s_, c, sent),
+        ActionLabel::GrantPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } =>
+            LGrantPreVote(s, s_, c, pv_term, pv_last_log_term, pv_last_log_index, pv_candidate, sent),
+        ActionLabel::RejectPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } =>
+            LRejectPreVote(s, s_, c, pv_term, pv_last_log_term, pv_last_log_index, pv_candidate, sent),
     }
 }
 
@@ -418,6 +428,8 @@ pub open spec fn msg_term(m: LRaftMessage) -> int {
         LRaftMessage::VoteResponse { term, .. } => term,
         LRaftMessage::AppendEntries { term, .. } => term,
         LRaftMessage::AppendResponse { term, .. } => term,
+        LRaftMessage::PreVote { term, .. } => term,
+        LRaftMessage::PreVoteResponse { term, .. } => term,
     }
 }
 
@@ -452,6 +464,8 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             // and broadcasts on election, pushes and commits on an
             // AppendResponse (round 3, H6) -- so any trigger justifies them.
             ActionLabel::Timeout => t is Tick,
+            // [A7] the pre-vote broadcast is timer-driven (raft-rs `hup`)
+            ActionLabel::PreVote => t is Tick,
             ActionLabel::ClientRequest { .. } => true,
             ActionLabel::SendAppendEntries { .. } => true,
             ActionLabel::AdvanceCommitIndex { .. } => true,
@@ -532,6 +546,36 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                     &&& vote_term == term
                     &&& vote_commit == commit
                     &&& vote_commit_term == commit_term
+                },
+                // [A7] pre-vote messages carry commit positions too
+                Entry::Recv(_, LRaftMessage::PreVote { term, commit, commit_term, .. }) => {
+                    &&& vote_term == term
+                    &&& vote_commit == commit
+                    &&& vote_commit_term == commit_term
+                },
+                Entry::Recv(_, LRaftMessage::PreVoteResponse { term, commit, commit_term, .. }) => {
+                    &&& vote_term == term
+                    &&& vote_commit == commit
+                    &&& vote_commit_term == commit_term
+                },
+                _ => false,
+            },
+            // [A7] the answers are bound to the PreVote they answer
+            ActionLabel::GrantPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } => match t {
+                Entry::Recv(_, LRaftMessage::PreVote { term, candidate, last_log_index, last_log_term, .. }) => {
+                    &&& pv_term == term
+                    &&& pv_candidate == candidate
+                    &&& pv_last_log_index == last_log_index
+                    &&& pv_last_log_term == last_log_term
+                },
+                _ => false,
+            },
+            ActionLabel::RejectPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } => match t {
+                Entry::Recv(_, LRaftMessage::PreVote { term, candidate, last_log_index, last_log_term, .. }) => {
+                    &&& pv_term == term
+                    &&& pv_candidate == candidate
+                    &&& pv_last_log_index == last_log_index
+                    &&& pv_last_log_term == last_log_term
                 },
                 _ => false,
             },
@@ -703,6 +747,13 @@ pub proof fn lemma_action_refines_atomic(
         },
         ActionLabel::CommitByVote { vote_term, vote_commit, vote_commit_term } => {
             assert(LCommitByVote(s, s_, c, vote_term, vote_commit, vote_commit_term, sent));
+        },
+        ActionLabel::PreVote => { assert(LPreVote(s, s_, c, sent)); },
+        ActionLabel::GrantPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } => {
+            assert(LGrantPreVote(s, s_, c, pv_term, pv_last_log_term, pv_last_log_index, pv_candidate, sent));
+        },
+        ActionLabel::RejectPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } => {
+            assert(LRejectPreVote(s, s_, c, pv_term, pv_last_log_term, pv_last_log_index, pv_candidate, sent));
         },
         ActionLabel::HandleAppendReject {
             resp_term, resp_success, resp_match_index, resp_follower, follower, new_next_index,
@@ -1623,6 +1674,7 @@ pub open spec fn dst_ok(label: ActionLabel, trigger: Option<Entry>, dst: int) ->
     match label {
         ActionLabel::SendAppendEntries { follower, .. } => dst == follower,
         ActionLabel::Timeout => true,
+        ActionLabel::PreVote => true, // [A7] a broadcast, like Timeout
         ActionLabel::ClientRequest { .. } => true,
         ActionLabel::AdvanceCommitIndex { .. } => true,
         ActionLabel::BecomeLeader => true,

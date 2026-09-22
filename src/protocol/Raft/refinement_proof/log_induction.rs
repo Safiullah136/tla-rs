@@ -650,6 +650,9 @@ verus! {
                 StepKind::StaleAppend { .. } => {},
                 StepKind::HandleAppendResponse { .. } => {},
                 StepKind::HandleAppendReject { .. } => {},
+                StepKind::PreVote => {},
+                StepKind::GrantPreVote { .. } => {},
+                StepKind::RejectPreVote { .. } => {},
                 _ => { assert(false); },
             }
         }

@@ -112,6 +112,7 @@ pub open spec fn spontaneous(label: ActionLabel) -> bool {
     ||| label is AdvanceCommitIndex
     ||| label is BecomeLeader
     ||| label is LoseElection
+    ||| label is PreVote // [A7]
 }
 
 /// `received_from` of the segment's distributed step.
@@ -176,7 +177,7 @@ pub open spec fn bcast_pkts(i: int, n: int, sent: Seq<LRaftMessage>) -> Set<LRaf
 }
 
 pub open spec fn seg_pkts(i: int, n: int, log: Seq<Entry>, k: int) -> Set<LRaftPacket> {
-    if seg_label(log, k) is Timeout {
+    if seg_label(log, k) is Timeout || seg_label(log, k) is PreVote {
         bcast_pkts(i, n, seg_sent(log, k))
     } else {
         dir_pkts(i, log, seg_lo(log, k), seg_hi(log, k))
@@ -523,6 +524,9 @@ pub proof fn lemma_seg_action(
         ActionLabel::LoseElection => {
             assert(LLoseElection(s, s_, c, sent));
         },
+        ActionLabel::PreVote => {
+            assert(LPreVote(s, s_, c, sent));
+        },
         _ => {
             // message-triggered: the label's compatibility pins the trigger
             // to a Recv whose payload carries the label's parameters
@@ -568,6 +572,12 @@ pub proof fn lemma_seg_action(
                     },
                     ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry } => {
                         assert(LRejectAppendEntries(s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, sent));
+                    },
+                    ActionLabel::GrantPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } => {
+                        assert(LGrantPreVote(s, s_, c, pv_term, pv_last_log_term, pv_last_log_index, pv_candidate, sent));
+                    },
+                    ActionLabel::RejectPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } => {
+                        assert(LRejectPreVote(s, s_, c, pv_term, pv_last_log_term, pv_last_log_index, pv_candidate, sent));
                     },
                     _ => { assert(false); },
                 }
@@ -682,7 +692,7 @@ pub proof fn lemma_ds_step_next(logs: Seq<Seq<Entry>>, n: int, sched: Seq<int>, 
         } by {
         assert(seg_pkts(i, n, log, seg).contains(pkt));
         let label = seg_label(log, seg);
-        if label is Timeout {
+        if label is Timeout || label is PreVote {
             lemma_bcast_pkts_contains(i, n, sent, pkt);
         } else {
             lemma_dir_pkts_contains(i, log, seg_lo(log, seg), seg_hi(log, seg), pkt);

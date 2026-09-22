@@ -48,6 +48,9 @@ verus! {
             StepKind::FollowerAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             StepKind::RejectAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             StepKind::StaleAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
+            StepKind::PreVote => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVote); },
+            StepKind::GrantPreVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVoteResponse); },
+            StepKind::RejectPreVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVoteResponse); },
             _ => { assert(st.sent.len() == 0); },
         }
     }
@@ -99,6 +102,9 @@ verus! {
             StepKind::HandleAppendReject { .. } => { assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             StepKind::RejectAppend { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             StepKind::RejectVote { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
+            StepKind::GrantPreVote { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
+            StepKind::RejectPreVote { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
+            StepKind::PreVote => { assert(false); },
             StepKind::CommitByVote { .. } => { assert(false); },
             StepKind::Timeout => { assert(false); },
             StepKind::LoseElection => { assert(false); },

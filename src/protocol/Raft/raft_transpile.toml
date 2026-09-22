@@ -61,6 +61,11 @@ CState = ["log", "votes_granted", "match_index", "next_index"]
 ]
 "CHandleAppendResponse" = [
     "*new_match_index < u64::MAX",
+    # [A7] redundant with the caller's bound, but naming `s.log` here makes the
+    # transpiler inject `s_mid@.log == s@.log` at the call site; without it the
+    # `new_match_index < u64::MAX` obligation in CHandleAppendResponseMsg is not
+    # found by Z3 once LRaftMessage carries the pre-vote variants.
+    "s.log@.len() < u64::MAX as int",
 ]
 "CTryAdvanceCommitIndex" = [
     """(!(s.role is Leader) || *new_commit_index <= s.commit_index) || (

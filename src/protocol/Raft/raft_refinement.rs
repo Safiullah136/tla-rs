@@ -88,6 +88,13 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
             LLoseElection(s, s_, c, sent_packets)
     ||| exists |vt: int, vc: int, vct: int, sent_packets: Seq<LRaftMessage>|
             LCommitByVote(s, s_, c, vt, vc, vct, sent_packets)
+    // [A7] pre-vote: three state-preserving actions.
+    ||| exists |sent_packets: Seq<LRaftMessage>|
+            LPreVote(s, s_, c, sent_packets)
+    ||| exists |pt: int, pllt: int, plli: int, pid: int, sent_packets: Seq<LRaftMessage>|
+            LGrantPreVote(s, s_, c, pt, pllt, plli, pid, sent_packets)
+    ||| exists |pt: int, pllt: int, plli: int, pid: int, sent_packets: Seq<LRaftMessage>|
+            LRejectPreVote(s, s_, c, pt, pllt, plli, pid, sent_packets)
 }
 
 /// The composite (transpiled) spec's domain relative to the atomic one; a
@@ -500,6 +507,9 @@ ensures
                 lemma_handle_append_response_refines(
                     s, s_, c, term, success, match_index, follower, sent_packets);
             }
+            // [A7] the composite layer ignores pre-vote messages: a stutter
+            LRaftMessage::PreVote { .. } => { assert(s_ == s); }
+            LRaftMessage::PreVoteResponse { .. } => { assert(s_ == s); }
         }
     } else {
         // LTryAdvanceCommitIndex

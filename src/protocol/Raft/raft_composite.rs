@@ -376,7 +376,23 @@ verus! {
             LRaftMessage::AppendResponse { term, success, match_index, follower } =>
                 LHandleAppendResponseMsg(s, s_, c, term, success, match_index,
                                          follower, sent_packets),
+            // [A7] The composite (stage-1) layer never sends pre-vote messages
+            // and ignores them on receipt.
+            LRaftMessage::PreVote { .. } =>
+                LIgnoreMessage(s, s_, c, sent_packets),
+            LRaftMessage::PreVoteResponse { .. } =>
+                LIgnoreMessage(s, s_, c, sent_packets),
         }
+    }
+
+    /// [A7] Ignore a message: no state change, nothing sent.
+    // @automan predicate(s: in, s_: out, c: in, sent_packets: out)
+    pub open spec fn LIgnoreMessage(
+        s: LState, s_: LState, c: LConstants,
+        sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s_ == s
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
     // ---------------------------------------------------------------

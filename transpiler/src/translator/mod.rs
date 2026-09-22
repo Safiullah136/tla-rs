@@ -14225,12 +14225,17 @@ impl Translator {
                     .collect();
                 // Use translate_path to handle both struct names and enum variant paths
                 // e.g., RslMessage::RslMessage1a -> CMessage::CMessage1a
-                // Always append `..` to allow partial field binding (e.g., VoteResponse { term, granted, voter, .. })
-                format!(
-                    "{} {{ {}, .. }}",
-                    self.translate_path(name),
-                    field_strs.join(", ")
-                )
+                // Always append `..` to allow partial field binding (e.g., VoteResponse { term, granted, voter, .. });
+                // a pattern binding no field (`Variant { .. }`) must not emit a leading comma.
+                if field_strs.is_empty() {
+                    format!("{} {{ .. }}", self.translate_path(name))
+                } else {
+                    format!(
+                        "{} {{ {}, .. }}",
+                        self.translate_path(name),
+                        field_strs.join(", ")
+                    )
+                }
             }
             crate::ast::Pattern::Variant { name, fields } => {
                 // Use translate_path to handle full enum variant paths

@@ -146,6 +146,9 @@ verus! {
             StepKind::Timeout => { assert(st.sent.len() == 1); assert(st.sent[0] is RequestVote); },
             StepKind::GrantVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is VoteResponse); },
             StepKind::RejectVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is VoteResponse); },
+            StepKind::PreVote => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVote); },
+            StepKind::GrantPreVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVoteResponse); },
+            StepKind::RejectPreVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVoteResponse); },
             _ => { assert(st.sent.len() == 0); },
         }
     }
@@ -800,6 +803,9 @@ verus! {
                 StepKind::StaleAppend { .. } => {},
                 StepKind::HandleAppendResponse { .. } => {},
                 StepKind::HandleAppendReject { .. } => {},
+                StepKind::PreVote => {},
+                StepKind::GrantPreVote { .. } => {},
+                StepKind::RejectPreVote { .. } => {},
                 _ => { assert(false); },
             }
         }
@@ -933,6 +939,14 @@ verus! {
                 &&& prefix_eq(ds.term_log[t], ds.commit_log, lc)
                 &&& exists |t2: int| #![trigger ds_.term_log.dom().contains(t2)]
                         ds_.term_log.dom().contains(t2) && t2 <= s_.current_term && s_.commit_index <= ds_.term_commit[t2]
+                // the heartbeat facts the prefix half needs (split 2026-09-22)
+                &&& (st.kind is FollowerHeartbeat ==> {
+                    &&& !m->AppendEntries_has_entry
+                    &&& m->AppendEntries_prev_index == 0
+                    &&& s_.log == s.log
+                    &&& s.current_term <= t
+                    &&& s_.commit_index == (if lc <= s.log.len() { lc } else { s.log.len() as int })
+                })
             }),
     {
         let s = st_s(ds, st);
@@ -987,26 +1001,50 @@ verus! {
         lemma_follower_commit_prefix_advanced_common(ds, ds_, st);
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
-        let c = st_c(ds, st);
-        let sid = st.server_id;
-        let cl = ds.commit_log;
         let pkt = kind_pkt(st.kind).unwrap();
         let m = pkt.msg;
-        assert(accept_post(ds, s, s_, c, m, st.sent, true));
-        let t = m->AppendEntries_term;
+        lemma_heartbeat_commit_prefix(ds, st.server_id, s, s_, pkt, m->AppendEntries_term, m->AppendEntries_leader_commit);
+    }
+
+    /// The prefix half of the heartbeat case, from explicit facts only (split
+    /// out 2026-09-22: with the pre-vote message variants the one-piece lemma
+    /// exceeds the rolling rlimit): the carried commit was acknowledged by
+    /// this follower at t, so its log agrees with term_log[t], hence with the
+    /// commit log, up to it.
+    proof fn lemma_heartbeat_commit_prefix(
+        ds: RaftDistributedState, sid: int, s: LState, s_: LState, pkt: LRaftPacket, t: int, lc: int,
+    )
+        requires
+            ResponsesAgree(ds),
+            AppendEntriesFromTermLog(ds),
+            ds.network.contains(pkt),
+            pkt.dst == sid,
+            ds.server_states[sid] == s,
+            pkt.msg is AppendEntries,
+            !pkt.msg->AppendEntries_has_entry,
+            pkt.msg->AppendEntries_prev_index == 0,
+            pkt.msg->AppendEntries_term == t,
+            pkt.msg->AppendEntries_leader_commit == lc,
+            s.current_term <= t,
+            s_.log == s.log,
+            s_.commit_index == (if lc <= s.log.len() { lc } else { s.log.len() as int }),
+            lc > 0,
+            ds.term_log.dom().contains(t),
+            lc <= ds.commit_log.len(),
+            prefix_eq(ds.term_log[t], ds.commit_log, lc),
+        ensures
+            prefix_eq(s_.log, ds.commit_log, s_.commit_index),
+    {
         let tl = ds.term_log[t];
-        let lc = m->AppendEntries_leader_commit;
-        let ci_ = s_.commit_index;
-        assert(!m->AppendEntries_has_entry);
-        assert(m->AppendEntries_prev_index == 0 && s_.log == s.log);
-        assert(pkt.dst == sid);
-        assert(s.current_term <= t);
+        let cl = ds.commit_log;
+        assert(exists |mm: int| #![trigger success_response(ds, t, mm, sid)]
+            mm >= lc && success_response(ds, t, mm, sid));
         lemma_heartbeat_ack_prefix(ds, sid, t, lc);
         assert(prefix_eq(s.log, tl, lc));
-        lemma_prefix_eq_trans(s.log, tl, cl, lc);
         assert(s.log.len() >= lc);
-        assert(ci_ == lc);
-        assert(prefix_eq(s_.log, cl, ci_));
+        assert(s_.commit_index == lc);
+        lemma_prefix_eq_trans(s.log, tl, cl, lc);
+        assert(prefix_eq(s_.log, cl, lc));
     }
 
     /// The acknowledgement behind a heartbeat's commit: the follower answered

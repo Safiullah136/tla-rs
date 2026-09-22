@@ -28,6 +28,9 @@ fn to_wire(cm: &CRaftMessage) -> RaftMessage {
             RaftMessage::AppendEntries { term: *term, leader_id: *leader, prev_log_index: *prev_index, prev_log_term: *prev_term, entry_term: *entry_term, value: *value, has_entry: *has_entry, leader_commit: *leader_commit },
         CRaftMessage::AppendResponse { term, success, match_index, follower } =>
             RaftMessage::AppendResponse { term: *term, success: *success, match_index: *match_index, follower: *follower },
+        // [A7] the composite (stage-1) spec never sends pre-vote messages
+        CRaftMessage::PreVote { .. } | CRaftMessage::PreVoteResponse { .. } =>
+            unreachable!("the composite Raft spec sends no pre-vote messages"),
     }
 }
 

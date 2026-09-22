@@ -36,6 +36,10 @@ verus! {
         StaleAppend { pkt: LRaftPacket, term: int, prev: int },
         HandleAppendResponse { pkt: LRaftPacket, term: int, match_index: int, follower: int },
         HandleAppendReject { pkt: LRaftPacket, term: int, match_index: int, follower: int, new_next: int },
+        /// [A7] pre-vote: a broadcast, a grant, a refusal; none changes state.
+        PreVote,
+        GrantPreVote { pkt: LRaftPacket, term: int, cand: int, lli: int, llt: int },
+        RejectPreVote { pkt: LRaftPacket, term: int, cand: int, lli: int, llt: int },
     }
 
     /// The packet a message-triggered kind carries.
@@ -52,6 +56,8 @@ verus! {
             StepKind::StaleAppend { pkt, .. } => Some(pkt),
             StepKind::HandleAppendResponse { pkt, .. } => Some(pkt),
             StepKind::HandleAppendReject { pkt, .. } => Some(pkt),
+            StepKind::GrantPreVote { pkt, .. } => Some(pkt),
+            StepKind::RejectPreVote { pkt, .. } => Some(pkt),
             _ => None,
         }
     }
@@ -106,7 +112,7 @@ verus! {
                 &&& LRejectVote(s, s_, c, term, llt, lli, cand, sent)
             },
             StepKind::CommitByVote { pkt, term, commit, commit_term } => {
-                &&& (pkt.msg is RequestVote || pkt.msg is VoteResponse)
+                &&& (pkt.msg is RequestVote || pkt.msg is VoteResponse || pkt.msg is PreVote || pkt.msg is PreVoteResponse)
                 &&& msg_term_of(pkt.msg) == term
                 &&& msg_commit_of(pkt.msg) == commit
                 &&& msg_commit_term_of(pkt.msg) == commit_term
@@ -163,6 +169,21 @@ verus! {
                 &&& LHandleAppendReject(s, s_, c, term, false, match_index, follower,
                         follower as u64, new_next as u64, sent)
             },
+            StepKind::PreVote => LPreVote(s, s_, c, sent),
+            StepKind::GrantPreVote { pkt, term, cand, lli, llt } => {
+                &&& pkt.msg == LRaftMessage::PreVote {
+                    term, candidate: cand, last_log_index: lli, last_log_term: llt,
+                    commit: pkt.msg->PreVote_commit, commit_term: pkt.msg->PreVote_commit_term,
+                }
+                &&& LGrantPreVote(s, s_, c, term, llt, lli, cand, sent)
+            },
+            StepKind::RejectPreVote { pkt, term, cand, lli, llt } => {
+                &&& pkt.msg == LRaftMessage::PreVote {
+                    term, candidate: cand, last_log_index: lli, last_log_term: llt,
+                    commit: pkt.msg->PreVote_commit, commit_term: pkt.msg->PreVote_commit_term,
+                }
+                &&& LRejectPreVote(s, s_, c, term, llt, lli, cand, sent)
+            },
         }
     }
 
@@ -172,6 +193,8 @@ verus! {
             LRaftMessage::VoteResponse { term, .. } => term,
             LRaftMessage::AppendEntries { term, .. } => term,
             LRaftMessage::AppendResponse { term, .. } => term,
+            LRaftMessage::PreVote { term, .. } => term,
+            LRaftMessage::PreVoteResponse { term, .. } => term,
         }
     }
 
@@ -179,6 +202,8 @@ verus! {
         match m {
             LRaftMessage::RequestVote { commit, .. } => commit,
             LRaftMessage::VoteResponse { commit, .. } => commit,
+            LRaftMessage::PreVote { commit, .. } => commit,
+            LRaftMessage::PreVoteResponse { commit, .. } => commit,
             _ => 0int,
         }
     }
@@ -187,6 +212,8 @@ verus! {
         match m {
             LRaftMessage::RequestVote { commit_term, .. } => commit_term,
             LRaftMessage::VoteResponse { commit_term, .. } => commit_term,
+            LRaftMessage::PreVote { commit_term, .. } => commit_term,
+            LRaftMessage::PreVoteResponse { commit_term, .. } => commit_term,
             _ => 0int,
         }
     }
@@ -241,6 +268,26 @@ verus! {
                 } else {
                     assert(LFollowerStaleAppend(s, s_, c, term, prev_index, sent));
                     StepKind::StaleAppend { pkt, term, prev: prev_index }
+                }
+            },
+            LRaftMessage::PreVote { term, candidate, last_log_index, last_log_term, commit, commit_term } => {
+                if LStepDown(s, s_, c, term, sent) {
+                    StepKind::StepDown { pkt, new_term: term }
+                } else if LGrantPreVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent) {
+                    StepKind::GrantPreVote { pkt, term, cand: candidate, lli: last_log_index, llt: last_log_term }
+                } else if LRejectPreVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent) {
+                    StepKind::RejectPreVote { pkt, term, cand: candidate, lli: last_log_index, llt: last_log_term }
+                } else {
+                    assert(LCommitByVote(s, s_, c, term, commit, commit_term, sent));
+                    StepKind::CommitByVote { pkt, term, commit, commit_term }
+                }
+            },
+            LRaftMessage::PreVoteResponse { term, granted, voter, commit, commit_term } => {
+                if LStepDown(s, s_, c, term, sent) {
+                    StepKind::StepDown { pkt, new_term: term }
+                } else {
+                    assert(LCommitByVote(s, s_, c, term, commit, commit_term, sent));
+                    StepKind::CommitByVote { pkt, term, commit, commit_term }
                 }
             },
             LRaftMessage::AppendResponse { term, success, match_index, follower } => {
@@ -314,9 +361,13 @@ verus! {
                 let k = StepKind::BecomeLeader;
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
-            } else {
-                assert(LLoseElection(s, s_, c, sent));
+            } else if LLoseElection(s, s_, c, sent) {
                 let k = StepKind::LoseElection;
+                assert(kind_holds(k, ds, server_id, s, s_, c, sent));
+                k
+            } else {
+                assert(LPreVote(s, s_, c, sent));
+                let k = StepKind::PreVote;
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             }

@@ -252,6 +252,74 @@ verus! {
     }
 
     // ----------------------------------------------------------------------
+    // [A7] Pre-vote (etcd / raft-rs extension, not in raft.tla). A Follower
+    // asks its peers whether it could win the next term WITHOUT changing any
+    // state; the answers change no state either. What the model must see:
+    // the asked term is `current_term + 1` (a refusal from a higher term
+    // makes the asker step down: LStepDown on a PreVoteResponse), and both
+    // messages carry commit positions that LCommitByVote consumes.
+    // Refinement-target only (not transpiled).
+    // ----------------------------------------------------------------------
+
+    /// A Follower (raft-rs's PreCandidate reads as Follower) sends a PreVote
+    /// for the next term. Nothing changes.
+    pub open spec fn LPreVote(s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>) -> bool {
+        &&& s.role is Follower
+        &&& s_ == s
+        &&& sent_packets == seq![LRaftMessage::PreVote {
+            term: s.current_term + 1,
+            candidate: c.my_id,
+            last_log_index: s.log.len() as int,
+            last_log_term: if s.log.len() == 0 { 0int } else { s.log[s.log.len() - 1].term },
+            commit: s.commit_index,
+            commit_term: commit_term_of(s),
+        }]
+    }
+
+    /// Answer a PreVote favourably: no state change, a grant at the asked term
+    /// (never counted as a vote: it is a PreVoteResponse, not a VoteResponse).
+    /// Unguarded like LRejectVote (B1): the answer changes nothing modeled.
+    pub open spec fn LGrantPreVote(
+        s: LState, s_: LState, c: LConstants,
+        pv_term: int, pv_last_log_term: int, pv_last_log_index: int, pv_candidate: int,
+        sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s_ == s
+        &&& sent_packets == seq![LRaftMessage::PreVoteResponse {
+            term: pv_term,
+            granted: true,
+            voter: c.my_id,
+            commit: 0int,
+            commit_term: 0int,
+        }]
+    }
+
+    /// Refuse a PreVote: no state change, the refusal carries this server's
+    /// CURRENT term (raft-rs) and either its commit position or 0/0 (raft-rs
+    /// answers a stale-term PreVote without commit information).
+    pub open spec fn LRejectPreVote(
+        s: LState, s_: LState, c: LConstants,
+        pv_term: int, pv_last_log_term: int, pv_last_log_index: int, pv_candidate: int,
+        sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s_ == s
+        &&& (sent_packets == seq![LRaftMessage::PreVoteResponse {
+                term: s.current_term,
+                granted: false,
+                voter: c.my_id,
+                commit: s.commit_index,
+                commit_term: commit_term_of(s),
+            }]
+            || sent_packets == seq![LRaftMessage::PreVoteResponse {
+                term: s.current_term,
+                granted: false,
+                voter: c.my_id,
+                commit: 0int,
+                commit_term: 0int,
+            }])
+    }
+
+    // ----------------------------------------------------------------------
     // Actions: replication, leader side
     // ----------------------------------------------------------------------
 

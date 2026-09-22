@@ -29,9 +29,22 @@
 
 **门外功能与 spec 的关系**（A7–A10 的依据）：spec 是抽象状态机（任期、角色、投票、日志、提交位置、
 match/next），不是机制清单。refinement 只要求代码每一步引起的抽象状态变化落在某个允许的变迁里。
-pre-vote（一轮不改任期不改投票 = stutter）、priority（只多拒票，守卫已是 true）、group commit（更保守的
-提交位置仍满足守卫）、提议转发（leader 侧就是 ClientRequest）、batching（k 次同一动作）都落在已有变迁里，
-不需要新动作；check_quorum 的同任期退位、ReadIndex、成员变更、快照才真的在 spec 外，要加动作。
+priority（只多拒票，守卫已是 true）、group commit（更保守的提交位置仍满足守卫）、提议转发（leader 侧
+就是 ClientRequest）、batching（k 次同一动作）落在已有变迁里，不需要新动作；check_quorum 的同任期退位、
+ReadIndex、成员变更、快照才真的在 spec 外，要加动作。
+
+**pre-vote 的更正（A7，2026-09-22）**：pre-vote 那一轮本身不改状态，但它**不是**纯 stutter，原因有二，
+都是"消息必须被模型看见"：(1) 高任期节点对 PreVote 的拒绝响应带着它的任期，pre-candidate 收到后真的
+step down，而分布式模型的 LStepDown 绑定在一个收到的包上（`causal`），没有包就没有这一步；(2) raft-rs 的
+`maybe_commit_by_vote` 也消费 PreVote / PreVoteResponse 携带的 commit 位置（H3 的 tikv 扩展作用于 pre-vote），
+LCommitByVote 需要包上的 commit 不变量。把 PreVote 编码成任期 0 或负任期的 RequestVote 都撞上 RequestVote
+的包不变量（`RequestVoteSenderState` 等），所以最后按 etcd 自己的 TLA+ 的做法加了两个消息类型
+`PreVote` / `PreVoteResponse`（与 raft-rs 的 MsgRequestPreVote / Resp 一一对应）和三个不改状态的动作：
+`LPreVote`（Follower 广播 `PreVote{term+1, …, commit}`）、`LGrantPreVote`（回 `{term: 问的任期, granted}`，
+永远不被计票：它不是 VoteResponse）、`LRejectPreVote`（回 `{term: 当前任期, rejected, commit 或 0/0}`）。
+分布式模型里 PreVote 包可触发 StepDown（模型允许、raft-rs 不做）/ Grant / Reject / CommitByVote，
+PreVoteResponse 包可触发 StepDown / CommitByVote。安全证明：三个动作都不改状态，只多一种包；
+`VoteCommitInfoOk` 覆盖新包。LNextAtomic 18 → 21 分支。
 
 ## 2. 有意的建模选择（与 raft.tla 的受控偏差）
 
@@ -152,6 +165,7 @@ B1（`LRejectVote` 去掉 guard）安全证明零修改通过。
 | 第三轮 + 拆分后（2026-09-08） | 1,743 项 | transpiler 集成测试（含 raft 重生成一致性）通过 |
 | A4 后 | 1,832 项 | pinned 与 rolling 一致 |
 | A5 后（2026-09-22） | 1,833 项 | 0 auto-trigger 注记；差分测试 32/32 |
+| A7-2 spec 侧（2026-09-22） | 见 roadmap | LNextAtomic 21 分支；两条 rlimit 处置：`lemma_follower_commit_prefix_advanced_heartbeat` 拆成两半；生成码 `CHandleAppendResponseMsg` 的 `new_match_index < MAX` 义务在消息枚举变大后 Z3 不再自动找到，经 `raft_transpile.toml` 给 `CHandleAppendResponse` 加冗余 `s.log@.len() < MAX` 让转译器在调用点注入 `s_mid@.log == s@.log`（转译器另修一处空字段模式 `{ , .. }` 的输出 bug） |
 
 行数标定（2026-09-09）：原子 spec 1,692 行（`raft.rs` 700 + `raft_refinement.rs` 515 +
 `raft_composite.rs` 407 + `types.rs` 70）；方法层跨系统复用 2,579 行（`ghost_log.rs` 1,775 +

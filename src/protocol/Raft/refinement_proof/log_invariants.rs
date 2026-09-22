@@ -438,6 +438,11 @@ verus! {
                     commit_info_ok(ds, term, commit, commit_term),
                 LRaftMessage::VoteResponse { term, commit, commit_term, .. } =>
                     commit_info_ok(ds, term, commit, commit_term),
+                // [A7] pre-vote messages carry the same kind of commit position
+                LRaftMessage::PreVote { term, commit, commit_term, .. } =>
+                    commit_info_ok(ds, term, commit, commit_term),
+                LRaftMessage::PreVoteResponse { term, commit, commit_term, .. } =>
+                    commit_info_ok(ds, term, commit, commit_term),
                 _ => true,
             }
     }

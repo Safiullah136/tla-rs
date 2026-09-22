@@ -120,6 +120,21 @@ verus! {
                         LHandleAppendReject(s, s_, c, term, success, match_index, follower, f, nni, sent_packets)
                         && f as int == follower)
             },
+            // [A7] a PreVote is answered (granted or refused) without any state
+            // change, or its commit position is consumed; it never moves the term.
+            LRaftMessage::PreVote { term, candidate, last_log_index, last_log_term, commit, commit_term } => {
+                ||| LStepDown(s, s_, c, term, sent_packets) // permitted by the model, never taken by raft-rs
+                ||| LGrantPreVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent_packets)
+                ||| LRejectPreVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent_packets)
+                ||| LCommitByVote(s, s_, c, term, commit, commit_term, sent_packets)
+            },
+            // [A7] a PreVoteResponse from a higher term makes the asker step down
+            // (raft-rs: only a refusal does, the model allows either); its commit
+            // position is consumed. A grant changes no modeled state.
+            LRaftMessage::PreVoteResponse { term, granted, voter, commit, commit_term } => {
+                ||| LStepDown(s, s_, c, term, sent_packets)
+                ||| LCommitByVote(s, s_, c, term, commit, commit_term, sent_packets)
+            },
         }
     }
 
@@ -148,6 +163,7 @@ verus! {
             ||| (received_from is None && target is None && (exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
             ||| (received_from is None && target is None && LBecomeLeader(s, s_, c, sent_packets))
             ||| (received_from is None && target is None && LLoseElection(s, s_, c, sent_packets))
+            ||| (received_from is None && target is None && LPreVote(s, s_, c, sent_packets)) // [A7] broadcast
             // (B) Message-triggered actions -- received packet must be in network
             ||| (target is None && exists |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
                     &&& received_from == Some(pkt.src)
@@ -175,6 +191,7 @@ verus! {
             ||| (received_from is None && (exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
             ||| (received_from is None && LBecomeLeader(s, s_, c, sent_packets))
             ||| (received_from is None && LLoseElection(s, s_, c, sent_packets))
+            ||| (received_from is None && LPreVote(s, s_, c, sent_packets)) // [A7]
             ||| (exists |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
                     &&& received_from == Some(pkt.src)
                     &&& ds.network.contains(pkt)
@@ -424,6 +441,8 @@ verus! {
             LRaftMessage::VoteResponse { .. } => {},
             LRaftMessage::AppendEntries { .. } => {},
             LRaftMessage::AppendResponse { .. } => {},
+            LRaftMessage::PreVote { .. } => {},
+            LRaftMessage::PreVoteResponse { .. } => {},
         }
     }
 

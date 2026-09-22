@@ -24,6 +24,8 @@ verus! {
                 LRaftMessage::VoteResponse { voter, .. } => p.src == voter,
                 LRaftMessage::AppendEntries { leader, .. } => p.src == leader,
                 LRaftMessage::AppendResponse { follower, .. } => p.src == follower,
+                LRaftMessage::PreVote { candidate, .. } => p.src == candidate,
+                LRaftMessage::PreVoteResponse { voter, .. } => p.src == voter,
             }
         }
     }

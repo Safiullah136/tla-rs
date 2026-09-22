@@ -362,6 +362,7 @@ requires
     (*new_match_index as int >= 0),
     (*new_match_index as int <= s@.log.len()),
     *new_match_index < u64::MAX,
+    s.log@.len() < u64::MAX as int,
 ensures
     result.0.valid(),
     LHandleAppendResponse(s@, result.0@, c@, *resp_term as int, resp_success, *resp_match_index as int, *resp_follower as int, follower@, new_match_index@, result.1@.map(|i, p: CRaftMessage| p@)),
@@ -881,7 +882,12 @@ ensures
                             (s_mid, vec![])
 
                         } else {
+                                                        proof {
+                                assert(s_mid@.log =~= s@.log);
+                                assert(s_mid@.log.len() == s@.log.len());
+                            }
                             CHandleAppendResponse(&s_mid, c, term, success, match_index, follower_id, &follower, &new_match_index)
+
                         } }
 
                     }
@@ -936,8 +942,31 @@ match msg {
         CRaftMessage::VoteResponse { term: term, granted: granted, voter: voter, .. } => CHandleVoteResponseMsg(&s, &c, &term, (*granted), &voter),
         CRaftMessage::AppendEntries { term: term, leader: leader, prev_index: prev_index, prev_term: prev_term, entry_term: entry_term, value: value, has_entry: has_entry, leader_commit: leader_commit, .. } => CHandleAppendEntriesMsg(&s, &c, &term, &leader, &prev_index, &prev_term, &value, (*has_entry), &leader_commit),
         CRaftMessage::AppendResponse { term: term, success: success, match_index: match_index, follower: follower, .. } => CHandleAppendResponseMsg(&s, &c, &term, (*success), &match_index, &follower),
+        CRaftMessage::PreVote { .. } => CIgnoreMessage(&s, &c),
+        CRaftMessage::PreVoteResponse { .. } => CIgnoreMessage(&s, &c),
     }
 }
 
-} // verus!
+pub exec fn CIgnoreMessage(s: &CState, c: &CConstants) -> (result: (CState, Vec<CRaftMessage>))
+requires
+    s.valid(),
+    c.valid(),
+ensures
+    result.0.valid(),
+    LIgnoreMessage(s@, result.0@, c@, result.1@.map(|i, p: CRaftMessage| p@)),
+{
+    let result = {
+        proof {
+            lemma_empty_msg_map();
+        }
+        (s.clone(), vec![])
+    };
+    proof {
+        lemma_empty_log_map();
+        assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
+    }
+    result
 
+}
+
+} // verus!
