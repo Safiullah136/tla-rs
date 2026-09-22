@@ -1,6 +1,6 @@
 # 阶段 2 Roadmap：raft-rs 的 ghost-log 精化
 
-> 规划文档，2026-09-06
+> 规划文档，2026-09-06；执行排期见 §4.5（2026-09-22）
 > 前情：阶段 1 已交付 log 层 + 入口定理（`ghost_log.rs`）、11/11 动作全覆盖标本
 > （`ghost_log_exp.rs`）、三级形状标本（`examples/deposit{,_batch,_settle}/`）、
 > 失效模式调研与 related work（本目录）。机制风险已全部预先清空；
@@ -199,7 +199,69 @@ log 能否逐段闭合到 spec"——效果无动作可记或效果值不等即�
 
 **验收 = 首投证据线齐备**：③c 定理 + 审计桥 + 可运行 + 基准 + （可选 ③b）。
 
+## 4.5 全量排期（2026-09-22 裁决，覆盖 §4 剩余项与 §5 全部扩展项的执行顺序）
+
+用户裁决 2026-09-22：§5 里"spec 未建模"的两块（成员变更、快照）和"etcd/raft-rs 优化与扩展"
+的全部（pre-vote、priority、check_quorum、ReadIndex、leader transfer、learner、group commit、
+batching、提议转发）**都要做**。本节给出执行顺序；各项的技术理由仍在 §5 原处，此处只排序。
+排序原则三条：**先做能给后面所有事当乘数的；先做便宜且独立的；动地基的单独成一期。**
+
+### 里程碑 1：首投证据线（约 2 周）
+
+| # | 事项 | 估计 | 为什么在这 |
+|---|---|---|---|
+| 1 | **0b-1 复现测试**（`MsgReadIndex` 空条目、`maybe_commit` 的 unwrap 与 Specula #3 成链；写在原版 raft-rs 上） | 半天–1 天 | 零依赖、结果最硬；第二条若成立，Specula #3 的后果从活性变崩溃 |
+| 2 | **可运行宿主**（five-node example → 事件循环 + serde + 独立进程；`sched` = 事件循环次序，`causal` 由传输层保证） | 3–5 天 | Phase 3 唯一还有技术内容的一项；把 A4 的环境假设落到实处 |
+| 3 | **0b-0 panic-freedom**（`shims::abort` → `requires false`；门内路径应基本直接过） | 1–2 天 | **乘数**：之后每次开 gate 自动带 panic 义务，不用回头补 |
+| 4 | diff-2 lint 脚本 + 审计报告定稿 + 负担实测账 | 2–3 天 | 在这个稳定点结账；gate 扩后报告要更新，但基线先定 |
+
+到此首投证据线齐：完整链 + 宿主 + 差分 + 基准 + 账本 +（若复现）两个可上报的 bug。
+
+### 里程碑 2：便宜且独立的扩展 + 找 bug（约 3–4 周）
+
+每项只碰 handler 局部证明，不动 `c_bound` / `rank` 地基，互不阻塞：
+
+| # | 事项 | 估计 | 备注 |
+|---|---|---|---|
+| 5 | **pre-vote + priority** | 3–5 天 | α 把 `PreCandidate` 映成 Follower，pre-vote 轮在 spec 里是 stutter；priority 只影响拒票而 `LRejectVote` 守卫已是 `true`（B1）。0b-0 的配套：验 #511（term 0 拒低优先级 PreVote ⇒ 响应 term 0 ⇒ `send()` 断言）是否真证不出来 |
+| 6 | **group commit**（`use_group_commit` 分支进 gate，试闭 `LAdvanceCommitIndex`） | 2–3 天 | tikv 特有、决定提交位置，prove-or-find 最好的靶子（§5 0b 第 1 项） |
+| 7 | **小扩展包**：提议转发、leader transfer、check_quorum | 3–5 天 | spec 侧全是现成动作或 stutter：转发 = follower stutter + leader 的 ClientRequest；transfer = 目标节点的 Timeout（`CAMPAIGN_TRANSFER`）；check_quorum 的 step-down = LoseElection 类，触发是 Tick |
+| 8 | **batching**（`max_size_per_msg > 0`、`batch_append`；R1 捆包视图 / R2 ghost 分解 / R3 修改即重发，见 §5 第 0 项） | 1–2 周 | gate 与真实部署最大的差距（tikv 用 1MB）；`msg_view` 从函数变关系，`lemma_follower_append_action` 归纳化 |
+
+### 里程碑 3：扩 spec 但不动地基（约 1–2 周）
+
+| # | 事项 | 估计 |
+|---|---|---|
+| 9 | **ReadIndex（Safe 模式）**：spec 加读动作 + "applied 追上 commit"的单调守卫；插桩 `read_only.rs` | 1–2 周 |
+
+### 里程碑 4：动地基的两期（约 5–8 周）
+
+| # | 事项 | 估计 | 为什么最后 |
+|---|---|---|---|
+| 10 | **成员变更 + learner**（joint consensus） | 3–5 周 | 最贵也最有风险：`servers` 从常量变状态，quorum 守卫变联合，`c_bound` 重写；**A4 的 `rank` 索引空间假设静态 voter 集，须重设计为静态全集上的动态子集**（`WellFormedRaftDistributed` 的 `servers == range(0,N)` 要改）；spec 可从 upstream tla-rs 拿，安全证明要扩到动态配置。learner 捆在这里——它本来就是成员变更的一步（先加 learner 再提升），且要把 gate 的 `progress.dom() == voters` 放宽为 `voters ⊆ progress.dom()` |
+| 11 | **快照 / 压缩 + request_snapshot** | 2–3 周 | spec 加 truncation 动作与 InstallSnapshot；α 已按偏移形状预留（§3）；PortStorage 要能压缩；安全证明加"快照 = 已提交前缀"。**依赖 10**：快照携带 ConfState，`restore` 要应用配置 |
+
+10 排在 9 之后是权衡过的：它改地基，理论上早做能让后面的证明一次到位；但它也是最大的不确定项，
+先把独立的都收进来，即使 10 超期，前面的成果不受影响。
+
+### 明确留在门外（论文写明理由）
+
+- **lease read**（`ReadOnlyOption::LeaseBased`）与 **check_quorum 的时钟语义本身**：依赖时间假设，
+  clock-free 的 spec 里不可证。check_quorum 的 step-down 动作可以进（第 7 项），"为什么此时
+  step down 是对的"不证。
+- **apply-unpersisted**（`max_apply_unpersisted_log_limit`）：只有建模重启才能暴露。
+
+### 三条执行纪律
+
+- **总量**：里程碑 2–4 约 10–15 周；做完后 raft-rs 除上面两条外全部在 gate 内。
+- **Case study 是并行轨道**：trust-quorum（路线 B，最快出结果）可在里程碑 2 期间起手，不占本线
+  关键路径；smoltcp 的 RFC spec 是长杆，越早起越好。见 `case-study-slate.md`。
+- **每期结束重跑三件套**：pinned + rolling 全量验证、差分测试（gate 扩后两侧配置同步放开）、基准。
+  审计 §3.3 的配置门表每开一项少一行——那张表就是覆盖率的进度条。
+
 ## 5. Phase 4+：分期扩展与终局（首投后）
+
+> 执行顺序以 §4.5（2026-09-22）为准；本节保留各项的技术理由与设计要点。
 
 按现成度排序的 spec/移植扩展（每期 = spec 模块 + 协议词汇表扩节 + 被 gate 路径
 补插桩；log 层万能表不动，旧动作证明零重审）：
