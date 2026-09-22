@@ -307,16 +307,16 @@ raft-rs** 上，不动本端口。
 
 **被显式化的假设（原来藏在"受信 abort"里，现在是契约）**，按入口分：
 
-| 编号 | 内容 | 落点 |
+| 假设 | 内容 | 落点 |
 |---|---|---|
-| S | **存储同步**：`Storage::synchronous()`（`MemStorage` = `!trigger_log_unavailable`），`entries()` 对日志内区间必返回 `Ok`；`next_entries*` / `has_unapplied_conf_changes` 的 `fatal!` 依赖它 | `gate_base`、`new_gated` 要求；trait 新增 spec fn |
+| 存储同步 | **存储同步**：`Storage::synchronous()`（`MemStorage` = `!trigger_log_unavailable`），`entries()` 对日志内区间必返回 `Ok`；`next_entries*` / `has_unapplied_conf_changes` 的 `fatal!` 依赖它 | `gate_base`、`new_gated` 要求；trait 新增 spec fn |
 | B22 | 心跳的 `commit <= last_index`（`commit_to` 越界 abort；正确 leader 发 `min(matched, committed)`） | `step_pre` + `valid_incoming` |
 | B23 | **投票胜出时日志已持久化**（`become_leader` 的 `assert_eq!(last_index, persisted)`）：Candidate 收 VoteResponse ⟹ `persisted == last`；单 voter 节点收 MsgHup / MsgTimeoutNow（或 tick 到期）⟹ 同上 | `step_pre` + `valid_incoming`（`incoming_len() != 1 ∨ persisted == last`）；`RawNode::tick` / `campaign` 要求 `singleton_persisted` |
-| R | **`ready_matches(rd)`**：`advance*` 收到的就是上一次 `ready()` 交出的那份且期间没 step——编号等于最后一条 record、`rd.hs` 等于 `ready()` 算出的、非 leader 的 outbox 为空 | `advance` / `advance_append` / `advance_append_async` / `advance_checked`、`commit_ready` |
-| R' | `ready()`：刚当选 leader 时没有仍待持久化的条目 record（raft-rs 注释："投票消息在持久化之后才发"） | `ready()` 前置 |
-| A | **apply 游标**：`raft_log.applied <= commit_since_index <= committed` 进 `RawNode::wf`；`advance_apply_to(idx)` 要求 `applied <= idx <= commit_since_index` | `wf` + 前置；`Raft::step/tick/ping` 等 25 个函数 ensures 增 "applied 不变、committed 单调" |
-| P | `persist_records_ok` 增 term 子句（`stable_entries` 也查 term），`persist_records_check` 同步 | raw_node.rs |
-| T | 非 Follower ⟹ `term >= 1`（`send` 的"投票类消息必带任期"） | `gate_role` |
+| ready/advance 配对 | **`ready_matches(rd)`**：`advance*` 收到的就是上一次 `ready()` 交出的那份且期间没 step——编号等于最后一条 record、`rd.hs` 等于 `ready()` 算出的、非 leader 的 outbox 为空 | `advance` / `advance_append` / `advance_append_async` / `advance_checked`、`commit_ready` |
+| 当选时无待持久化 record | `ready()`：刚当选 leader 时没有仍待持久化的条目 record（raft-rs 注释："投票消息在持久化之后才发"） | `ready()` 前置 |
+| apply 游标 | **apply 游标**：`raft_log.applied <= commit_since_index <= committed` 进 `RawNode::wf`；`advance_apply_to(idx)` 要求 `applied <= idx <= commit_since_index` | `wf` + 前置；`Raft::step/tick/ping` 等 25 个函数 ensures 增 "applied 不变、committed 单调" |
+| persist 记录含 term | `persist_records_ok` 增 term 子句（`stable_entries` 也查 term），`persist_records_check` 同步 | raw_node.rs |
+| 非 Follower 任期 ≥ 1 | 非 Follower ⟹ `term >= 1`（`send` 的"投票类消息必带任期"） | `gate_role` |
 
 其余是内部契约（不出 `RawNode` 边界）：`send` 的任期规则、`vote_resp_msg_type`、`update_state` /
 `is_paused` / `prepare_send_entries`（非 Snapshot 态、窗口未满）、`become_candidate` / `become_pre_candidate`
@@ -332,9 +332,9 @@ raft-rs** 上，不动本端口。
 |---|---|---|
 | **`RawNode::advance` 在 `config.applied > hard_state.commit` 启动后的第一次调用** | `RawNode::wf` 要 `commit_since_index <= committed`。**验证器在构造函数上标出（探针，2026-09-22）**：把 gate 的 `c.applied == 0` 放宽为 `< u64::MAX`，并把 `Raft::new` 的信任契约按函数体补精确（`c.applied > 0 ⟹ applied == c.applied`，因为 `commit_apply_internal(c.applied, true)` 跳过区间检查），验证 `raw_node` 模块得到且只得到一条错误：`raw_node.rs:616 assert(rn.commit_since_index <= rn.raft.r.raft_log.committed): assertion failed`（`applied <= commit_since_index` 那半边通过）。上游 `Raft::new` 注释自陈 "at initialize, it is possible that applied_index > committed_index"，`RawNode::new` 把 `commit_since_index` 设为 `config.applied`，第一次 `advance()` → `advance_apply_to(commit_since_index)` → `applied_to` 的 `fatal!` | **已见证**（0b-1，`scripts/bench/raftrs/origbench/tests/witness_0b1.rs`，上游 ad13f3d）：存储 3 条、hs.commit = 2、`config.applied = 3`，`new` → `ready` → `advance` 即 panic `applied(3) is out of range [prev_applied(3), committed(2)]`（raft_log.rs:329）。public API + `Config::validate` 通过的配置。定性：库自己承认的启动状态在下一步被自己的断言否定，属 API 契约自相矛盾；TiKV 走 `advance_append_async` + 自己的 `advance_apply_to`，未必命中，上报时按 raft-rs 库层面写 |
 | `become_leader` 的 `last_index == persisted` | B23 | **不是 bug**：上游注释写明的宿主契约（`is_persisted_msg` 顺序）；违反它会 abort，属文档化 misuse |
-| `ready()` 的 `assert_eq!(record.last_entry, None)` | R' | 同族：用 `advance_append_async` 的宿主若在调用 `on_persist_ready` 之前放进投票响应，abort。文档只写在代码注释里，API 文档未提——可作 API 契约备注 |
+| `ready()` 的 `assert_eq!(record.last_entry, None)` | 当选时无待持久化 record | 同族：用 `advance_append_async` 的宿主若在调用 `on_persist_ready` 之前放进投票响应，abort。文档只写在代码注释里，API 文档未提——可作 API 契约备注 |
 | `handle_heartbeat` 的 `commit_to(m.commit > last)` | B22 | 与 R2c（ReadIndex 空条目）同类：**来自网络的畸形消息可崩掉 follower**，上游 `step()` 不校验；正确 leader 永不触发。可与 R2c 合并成一条"入网消息未校验"报告 |
-| `advance_apply_to(idx)` 越界 | A | 文档化的使用契约，不算 |
+| `advance_apply_to(idx)` 越界 | apply 游标 | 文档化的使用契约，不算 |
 | `set_randomized_election_timeout` | 区间 | `#[doc(hidden)]` 测试接口，不算 |
 | `send()` 的任期规则 | 门内全部证过 | #511 的路径（pre-vote、term 0）在 pre-vote 门外，M2 开门时验证器会重新标出 |
 
@@ -350,9 +350,9 @@ raft-rs** 上，不动本端口。
 `truncate_and_append` 越界、`find_conflict_by_term` 的 `None`、`has_unapplied_conf_changes` 的两处、
 `become_candidate` 自 Leader、`vote_resp_msg_type`、`prepare_send_entries` 在 Snapshot 态或满窗、
 `MsgTransferLeader` / `MsgReadIndex` 转发（门外类型）、`become_leader` 的空条目被拒、`stable_entries` /
-`stable_snap` 不匹配（`persist_contract` 已含）、`next_entries` 的存储失败（S）。
+`stable_snap` 不匹配（`persist_contract` 已含）、`next_entries` 的存储失败（存储同步）。
 
-**自我限定。** (1) S、B23、R、R' 都是宿主契约：本端口把它们写成 `RawNode` 入口的前置条件并在
+**自我限定。** (1) 存储同步、B23、ready/advance 配对、当选时无待持久化 record 都是宿主契约：本端口把它们写成 `RawNode` 入口的前置条件并在
 `valid_incoming` 里可判定的部分做了判定，但 `RawNode::new` 仍 `external_body`，它的 `wf` 后置里
 新加的 apply 游标子句是**信任**的——这恰是第一行那个候选的位置。(2) 对拍与基准不受影响：全部改动是契约，
 无一行执行逻辑变化（diff-2 规则）。
