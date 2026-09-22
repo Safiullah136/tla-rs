@@ -263,6 +263,83 @@ verus! {
     // VoteCommitInfoOk
     // =========================================================================
 
+    /// The vote packet the stepping server sends carries its own commit position
+    /// (split out of `lemma_vote_commit_info_inductive` for the rolling rlimit,
+    /// 2026-09-22: the refusal's fourth guard added a case to the kind analysis).
+    pub proof fn lemma_vote_commit_info_new_packet(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket)
+        requires
+            step_facts(ds, ds_, st),
+            ds_.network.contains(p),
+            !ds.network.contains(p),
+        ensures
+            ({
+                let s = st_s(ds, st);
+                &&& p.msg is RequestVote ==> st.kind is Timeout
+                    && p.msg->RequestVote_commit == s.commit_index
+                    && p.msg->RequestVote_commit_term == commit_term_of(s)
+                    && p.msg->RequestVote_term == s.current_term + 1
+                &&& p.msg is VoteResponse ==> (st.kind is RejectVote || st.kind is GrantVote)
+                    && (st.kind is RejectVote ==> p.msg->VoteResponse_commit == s.commit_index
+                        && p.msg->VoteResponse_commit_term == commit_term_of(s)
+                        && p.msg->VoteResponse_term == s.current_term)
+                    && (st.kind is GrantVote ==> p.msg->VoteResponse_commit == 0)
+                // [A7] the pre-vote packets: the broadcast and the refusal carry the
+                // sender's commit position, the grant carries none
+                &&& p.msg is PreVote ==> st.kind is PreVote
+                    && p.msg->PreVote_commit == s.commit_index
+                    && p.msg->PreVote_commit_term == commit_term_of(s)
+                    && p.msg->PreVote_term == s.current_term + 1
+                &&& p.msg is PreVoteResponse ==> (st.kind is RejectPreVote || st.kind is GrantPreVote)
+                    && (st.kind is RejectPreVote ==> p.msg->PreVoteResponse_term == s.current_term
+                        && ((p.msg->PreVoteResponse_commit == s.commit_index && p.msg->PreVoteResponse_commit_term == commit_term_of(s))
+                            || (p.msg->PreVoteResponse_commit == 0 && p.msg->PreVoteResponse_commit_term == 0)))
+                    && (st.kind is GrantPreVote ==> p.msg->PreVoteResponse_commit == 0)
+            }),
+    {
+        lemma_sent_shape(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
+        match st.kind {
+            StepKind::Timeout => {
+                assert(p.msg is RequestVote);
+                assert(p.msg->RequestVote_commit == s.commit_index);
+                assert(p.msg->RequestVote_commit_term == commit_term_of(s));
+                assert(p.msg->RequestVote_term == s.current_term + 1);
+            },
+            StepKind::RejectVote { .. } => {
+                assert(p.msg is VoteResponse);
+                assert(p.msg->VoteResponse_commit == s.commit_index);
+                assert(p.msg->VoteResponse_commit_term == commit_term_of(s));
+                assert(p.msg->VoteResponse_term == s.current_term);
+            },
+            StepKind::GrantVote { .. } => {
+                assert(p.msg is VoteResponse);
+                assert(p.msg->VoteResponse_commit == 0);
+            },
+            StepKind::PreVote => {
+                assert(p.msg is PreVote);
+                assert(p.msg->PreVote_commit == s.commit_index);
+                assert(p.msg->PreVote_commit_term == commit_term_of(s));
+                assert(p.msg->PreVote_term == s.current_term + 1);
+            },
+            StepKind::RejectPreVote { .. } => {
+                assert(p.msg is PreVoteResponse);
+                // the refusal carries the sender's commit position or none (LRejectPreVote)
+                assert(p.msg->PreVoteResponse_term == s.current_term);
+            },
+            StepKind::GrantPreVote { .. } => {
+                assert(p.msg is PreVoteResponse);
+                assert(p.msg->PreVoteResponse_commit == 0);
+            },
+            _ => {
+                assert(!(p.msg is RequestVote) && !(p.msg is VoteResponse) && !(p.msg is PreVote) && !(p.msg is PreVoteResponse));
+            },
+        }
+    }
+
     pub proof fn lemma_vote_commit_info_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_facts(ds, ds_, st),
@@ -295,10 +372,14 @@ verus! {
                     commit_info_ok(ds_, term, commit, commit_term),
                 LRaftMessage::VoteResponse { term, commit, commit_term, .. } =>
                     commit_info_ok(ds_, term, commit, commit_term),
+                LRaftMessage::PreVote { term, commit, commit_term, .. } =>
+                    commit_info_ok(ds_, term, commit, commit_term),
+                LRaftMessage::PreVoteResponse { term, commit, commit_term, .. } =>
+                    commit_info_ok(ds_, term, commit, commit_term),
                 _ => true,
             } by {
             if ds.network.contains(p) {
-                if p.msg is RequestVote || p.msg is VoteResponse {
+                if p.msg is RequestVote || p.msg is VoteResponse || p.msg is PreVote || p.msg is PreVoteResponse {
                     let term = msg_term_of(p.msg);
                     let commit = msg_commit_of(p.msg);
                     let ct = msg_commit_term_of(p.msg);
@@ -311,28 +392,7 @@ verus! {
                     }
                 }
             } else {
-                let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
-                match st.kind {
-                    StepKind::Timeout => {
-                        assert(p.msg is RequestVote);
-                        assert(p.msg->RequestVote_commit == s.commit_index);
-                        assert(p.msg->RequestVote_commit_term == commit_term_of(s));
-                        assert(p.msg->RequestVote_term == s.current_term + 1);
-                    },
-                    StepKind::RejectVote { .. } => {
-                        assert(p.msg is VoteResponse);
-                        assert(p.msg->VoteResponse_commit == s.commit_index);
-                        assert(p.msg->VoteResponse_commit_term == commit_term_of(s));
-                        assert(p.msg->VoteResponse_term == s.current_term);
-                    },
-                    StepKind::GrantVote { .. } => {
-                        assert(p.msg is VoteResponse);
-                        assert(p.msg->VoteResponse_commit == 0);
-                    },
-                    _ => {
-                        assert(!(p.msg is RequestVote) && !(p.msg is VoteResponse));
-                    },
-                }
+                lemma_vote_commit_info_new_packet(ds, ds_, st, p);
             }
         }
     }
