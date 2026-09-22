@@ -232,7 +232,7 @@ batching、提议转发）**都要做**。本节给出执行顺序；各项的�
 |---|---|---|---|
 | 5 | **pre-vote + priority** | 3–5 天 | α 把 `PreCandidate` 映成 Follower，pre-vote 轮在 spec 里是 stutter；priority 只影响拒票而 `LRejectVote` 守卫已是 `true`（B1）。0b-0 的配套：验 #511（term 0 拒低优先级 PreVote ⇒ 响应 term 0 ⇒ `send()` 断言）是否真证不出来 |
 | 6 | **group commit**（`use_group_commit` 分支进 gate，试闭 `LAdvanceCommitIndex`） | 2–3 天 | tikv 特有、决定提交位置，prove-or-find 最好的靶子（§5 0b 第 1 项） |
-| 7 | **小扩展包**：提议转发、leader transfer、check_quorum | 3–5 天 | spec 侧全是现成动作或 stutter：转发 = follower stutter + leader 的 ClientRequest；transfer = 目标节点的 Timeout（`CAMPAIGN_TRANSFER`）；check_quorum 的 step-down = LoseElection 类，触发是 Tick |
+| 7 | **小扩展包**：提议转发、leader transfer、check_quorum | 3–5 天 | 转发 = follower stutter + leader 的 ClientRequest；transfer = 目标节点的 Timeout（`CAMPAIGN_TRANSFER`）。**更正 2026-09-22**：check_quorum 的 step-down 是 leader 在**同任期**转 follower，spec 里没有这个动作（`LLoseElection` 要 Candidate，`LStepDown` 要更高任期），需加一个 `LAbdicate` 动作并在安全证明里补这一支（同任期不可能再选出 leader，不变量不受影响，改动小但确实是 spec 改动）。另：M2 四项里凡引入门外消息类型的（pre-vote、转发、transfer）都要先把 `wire_ok` / E1 放宽到允许"零语义消息"的 wire 消息（方法层，一次做好三项共用） |
 | 8 | **batching**（`max_size_per_msg > 0`、`batch_append`；R1 捆包视图 / R2 ghost 分解 / R3 修改即重发，见 §5 第 0 项） | 1–2 周 | gate 与真实部署最大的差距（tikv 用 1MB）；`msg_view` 从函数变关系，`lemma_follower_append_action` 归纳化 |
 
 ### 里程碑 3：扩 spec 但不动地基（约 1–2 周）
