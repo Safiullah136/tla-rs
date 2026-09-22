@@ -14,18 +14,6 @@
 //! - `fail`: `fail_point!` expands to nothing.
 //! - `raft_proto`: re-exports `eraftpb` and its helpers.
 
-/// The panic escape hatch for code inside `verus!` (A2). raft-rs's panics
-/// (`fatal!`, `assert!`, `unreachable!`, ...) keep their runtime meaning --
-/// the process aborts -- but Verus does not support `panic!`, so every one
-/// of them routes through this trusted, never-returning function. It has
-/// no `requires`: reaching it is not a proof failure, it is the original
-/// crash. Proving these paths unreachable is A3 work (protocol invariants).
-#[cfg_attr(verus_keep_ghost, verifier::external_body)]
-pub fn abort(msg: &str) -> ! {
-    // `std::` explicitly: mod.rs shadows `panic!` for the whole port.
-    std::panic!("raft-rs fatal: {}", msg)
-}
-
 use vstd::prelude::*;
 
 // ---------------------------------------------------------------------
@@ -38,6 +26,31 @@ use vstd::prelude::*;
 // scripts/port_seed.py; bodies stay verbatim.
 // ---------------------------------------------------------------------
 verus! {
+
+/// The panic escape hatch for code inside `verus!`. raft-rs's panics
+/// (`fatal!`, `assert!`, `unreachable!`, ...) keep their runtime meaning --
+/// the process aborts -- but Verus does not support `panic!`, so every one
+/// of them routes through this trusted function. [0b-0, 2026-09-22] It now
+/// carries `requires false` (the shape of vstd's `unreached`): reaching an
+/// abort inside the verified region is a proof failure, so every panic path
+/// in the gate must be proven unreachable (`-> !` as vstd's `__call_panic`).
+#[verifier::external_body]
+pub fn abort(msg: &str) -> !
+    requires false,
+{
+    // `std::` explicitly: mod.rs shadows `panic!` for the whole port.
+    std::panic!("raft-rs fatal: {}", msg)
+}
+
+/// [0b-0] The one deliberately trusted abort left: raft-rs's `debug_assert`s
+/// about `Vec` *capacity* (its inflight-buffer memory tuning). vstd models a
+/// Vec's capacity only as `len <= capacity`, so "capacity is 0 after
+/// `vec![]`" is not statable, let alone provable. Debug-only in raft-rs;
+/// two call sites (tracker/inflights.rs), counted in the ledger.
+#[verifier::external_body]
+pub fn abort_alloc(msg: &str) -> ! {
+    std::panic!("raft-rs fatal (allocator bookkeeping): {}", msg)
+}
 
 /// `Vec::shrink_to` has no vstd spec; it never changes the contents.
 pub assume_specification<T, A: core::alloc::Allocator>[Vec::<T, A>::shrink_to](v: &mut Vec<T, A>, min_capacity: usize)

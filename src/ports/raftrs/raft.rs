@@ -130,7 +130,10 @@ impl UncommittedState {
         self.max_uncommitted_size == NO_LIMIT as usize
     }
 
-    pub fn maybe_increase_uncommitted_size(&mut self, ents: &[Entry]) -> bool {
+    pub fn maybe_increase_uncommitted_size(&mut self, ents: &[Entry]) -> (r: bool)
+        // [0b-0] entries without data are never refused (rule 1 below)
+        ensures (forall|i: int| 0 <= i < ents@.len() ==> #[trigger] ents@[i].data@.len() == 0) ==> r,
+    {
         // fast path
         if self.is_no_limit() {
             return true;
@@ -138,7 +141,9 @@ impl UncommittedState {
 
         // [port, T3] `iter().map(..).sum()` as an index loop; the sum saturates (LO)
         let mut size: usize = 0;
-        for i in 0..ents.len() {
+        for i in 0..ents.len()
+            invariant (forall|j: int| 0 <= j < ents@.len() ==> #[trigger] ents@[j].data@.len() == 0) ==> size == 0,
+        {
             size = size.saturating_add(ents[i].get_data().len());
         }
 
@@ -467,7 +472,9 @@ fn get_priority(m: &Message) -> i64 {
 
 /// Maps vote and pre_vote message types to their correspond responses.
 pub fn vote_resp_msg_type(t: MessageType) -> (r: MessageType)
+    requires t == MessageType::MsgRequestVote || t == MessageType::MsgRequestPreVote, // [0b-0] raft-rs aborts otherwise
     ensures t == MessageType::MsgRequestVote ==> r == MessageType::MsgRequestVoteResponse,
+        t == MessageType::MsgRequestPreVote ==> r == MessageType::MsgRequestPreVoteResponse,
 {
     match t {
         MessageType::MsgRequestVote => MessageType::MsgRequestVoteResponse,
@@ -503,6 +510,18 @@ impl<T: Storage> Raft<T> {
         &&& self.index_headroom()
     }
 
+    /// [0b-0 B23] The log is persisted: nothing sits in the unstable window past
+    /// what the host has acknowledged (raft-rs's `become_leader` asserts it).
+    pub open spec fn log_persisted(&self) -> bool {
+        self.r.raft_log.persisted == self.r.raft_log.spec_last_index()
+    }
+
+    /// [0b-0 B23] `log_persisted` where it matters for a campaign: a sole voter
+    /// becomes leader on its own vote, without a persisted Ready in between.
+    pub open spec fn singleton_persisted(&self) -> bool {
+        self.voters().len() == 1 ==> self.log_persisted()
+    }
+
     /// [port, A2] Precondition of `step`: what a message may ask of the node.
     /// The term must fit (a higher term is adopted verbatim), an election
     /// request needs `headroom` and a promotable node, a vote response may
@@ -521,6 +540,9 @@ impl<T: Storage> Raft<T> {
         // [A3] a heartbeat response carries no read-index context (read
         // states are outside the gate)
         &&& m.msg_type == MessageType::MsgHeartbeatResponse ==> m.context@.len() == 0
+        // [0b-0 pre-audit B22] a heartbeat's commit does not run past this log: raft-rs's
+        // `commit_to` aborts otherwise (a correct leader sends min(matched, committed))
+        &&& m.msg_type == MessageType::MsgHeartbeat ==> m.commit <= self.r.raft_log.spec_last_index()
         // [A3] a wire message carries a term (raft-rs reads term 0 as a local
         // message and would skip the term check) and is not this node's own
         &&& modeled_msg_type(m.msg_type) ==> m.term > 0 && m.from != self.r.id && m.from != INVALID_ID
@@ -536,6 +558,11 @@ impl<T: Storage> Raft<T> {
             && m.term == 0
         &&& m.msg_type == MessageType::MsgHup ==> self.headroom() && self.r.promotable && m.term < u64::MAX - 1
         &&& m.msg_type == MessageType::MsgTimeoutNow ==> self.r.promotable ==> self.headroom() && m.term < u64::MAX - 1
+        // [0b-0 B23] raft-rs's `become_leader` asserts `last_index == persisted`: a candidate's
+        // log is persisted by the time a vote response arrives (the host sends the request
+        // only after persisting its Ready), and a sole voter's log is persisted when it campaigns
+        &&& (m.msg_type == MessageType::MsgRequestVoteResponse && self.r.state == StateRole::Candidate) ==> self.log_persisted()
+        &&& (m.msg_type == MessageType::MsgHup || m.msg_type == MessageType::MsgTimeoutNow) ==> self.singleton_persisted()
         &&& m.msg_type == MessageType::MsgAppendResponse ==> m.index < u64::MAX && m.reject_hint < u64::MAX
             // [A3 pre-audit B4] a success response reports a position of this log
             // (raft-rs trusts the sender; the spec's LHandleAppendResponse needs it)
@@ -607,6 +634,7 @@ impl<T: Storage> Raft<T> {
                 &&& n.r.term == 0
                 &&& n.r.vote == INVALID_ID
                 &&& n.r.raft_log.committed == store.spec_first_index() - 1
+                &&& n.r.raft_log.applied == store.spec_first_index() - 1 // [0b-0] `commit_apply` skipped
                 &&& n.prs.votes@ == Map::<u64, bool>::empty()
             })
         },
@@ -760,12 +788,19 @@ impl<T: Storage> Raft<T> {
     }
 
     /// Returns a value representing the hardstate at the time of calling.
-    pub fn hard_state(&self) -> HardState {
+    pub fn hard_state(&self) -> (hs: HardState)
+        ensures hs == self.spec_hard_state(),
+    {
         let mut hs = HardState::default();
         hs.term = self.term;
         hs.vote = self.vote;
         hs.commit = self.raft_log.committed;
         hs
+    }
+
+    /// [0b-0] `hard_state()` as a spec (what `RawNode::advance_append` compares).
+    pub open spec fn spec_hard_state(&self) -> HardState {
+        HardState { term: self.r.term, vote: self.r.vote, commit: self.r.raft_log.committed }
     }
 
     /// Returns whether the current raft is in lease.
@@ -777,6 +812,7 @@ impl<T: Storage> Raft<T> {
     #[doc(hidden)]
     pub fn set_randomized_election_timeout(&mut self, t: usize)
         requires old(self).wf(),
+            old(self).r.min_election_timeout <= t < old(self).r.max_election_timeout, // [0b-0] the assertion below
         ensures self.wf(),
     {
         assert!(self.min_election_timeout <= t && t < self.max_election_timeout);
@@ -1021,6 +1057,11 @@ impl<T: Storage> RaftCore<T> {
 
     // send persists state to stable storage and then sends to its mailbox.
     fn send(&mut self, mut m: Message, msgs: &mut Vec<Message>)
+        requires
+            // [0b-0] raft-rs's two `fatal!`s below: a (pre-)campaign message carries a
+            // term, nothing else does
+            is_vote_msg_type(m.msg_type) ==> m.term != 0,
+            !is_vote_msg_type(m.msg_type) ==> m.term == 0,
         ensures
             *self == *old(self),
             msgs@ == old(msgs)@.push(self.spec_sent(m)),
@@ -1151,6 +1192,9 @@ impl<T: Storage> RaftCore<T> {
         ents: Vec<Entry>,
     )
         requires old(pr).wf(), ents.len() > 0 ==> ents@[ents.len() - 1].index < u64::MAX,
+            // [0b-0] `Progress::update_state`'s contract (the caller has just seen `!is_paused()`)
+            old(pr).state != ProgressState::Snapshot,
+            old(pr).state == ProgressState::Replicate ==> !old(pr).ins.spec_full(),
         ensures
             *self == *old(self), pr.wf(),
             pr.matched == old(pr).matched,
@@ -1509,6 +1553,7 @@ impl<T: Storage> Raft<T> {
     pub fn ping(&mut self)
         requires old(self).inv(),
         ensures self.inv(), self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         if self.state == StateRole::Leader {
             self.bcast_heartbeat();
@@ -1519,6 +1564,7 @@ impl<T: Storage> Raft<T> {
     pub fn bcast_heartbeat(&mut self)
         requires old(self).inv(), old(self).r.state == StateRole::Leader,
         ensures self.inv(), self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let ctx = self.read_only.last_pending_request_ctx();
         self.bcast_heartbeat_with_ctx(ctx)
@@ -1579,6 +1625,7 @@ impl<T: Storage> Raft<T> {
             self.prs.progress@.dom() == old(self).prs.progress@.dom(),
             self.prs.conf == old(self).prs.conf,
             Self::same_ghost(old(self), self),
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let ghost l0 = self.log@;
         let ghost s0 = replay(self.log@);
@@ -1634,7 +1681,9 @@ impl<T: Storage> Raft<T> {
             old(self).inv(),
             // the automatic joint-config leave appends an entry (confchange gate)
             old(self).prs.conf.auto_leave && old(self).r.state == StateRole::Leader ==> old(self).index_headroom(),
+            old(self).r.raft_log.applied <= applied && applied <= old(self).r.raft_log.committed, // [0b-0]
         ensures self.inv(), self.prs.conf == old(self).prs.conf, self.c == old(self).c,
+            self.r.raft_log.committed == old(self).r.raft_log.committed, self.r.raft_log.applied == (if applied == 0 { old(self).r.raft_log.applied } else { applied }), // [0b-0],
     {
         self.commit_apply_internal(applied, false)
     }
@@ -1655,7 +1704,12 @@ impl<T: Storage> Raft<T> {
             old(self).inv(),
             old(self).prs.conf.auto_leave && old(self).r.state == StateRole::Leader ==> old(self).index_headroom(),
             skip_check ==> applied < u64::MAX,
+            // [0b-0] raft-rs's two checks: a non-zero initial applied index, and otherwise a
+            // monotone apply that never runs past commit
+            skip_check ==> applied > 0,
+            !skip_check ==> old(self).r.raft_log.applied <= applied && applied <= old(self).r.raft_log.committed,
         ensures self.inv(), self.prs.conf == old(self).prs.conf, self.c == old(self).c,
+            self.r.raft_log.committed == old(self).r.raft_log.committed, !skip_check ==> self.r.raft_log.applied == (if applied == 0 { old(self).r.raft_log.applied } else { applied }), // [0b-0],
     {
         let ghost pre = *self;
         let old_applied = self.raft_log.applied;
@@ -1904,6 +1958,9 @@ impl<T: Storage> Raft<T> {
             self.r.raft_log.spec_last_index() >= old(self).r.raft_log.spec_last_index(),
             !r ==> self.log@ == old(self).log@,
             self.c == old(self).c,
+            // [0b-0] "append_entry never refuses entries whose size is zero" (become_leader)
+            (forall|i: int| 0 <= i < old(es)@.len() ==> #[trigger] old(es)@[i].data@.len() == 0) ==> r,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed == old(self).r.raft_log.committed, // [0b-0],
     {
         if !self.maybe_increase_uncommitted_size(es) {
             return false;
@@ -1945,6 +2002,12 @@ impl<T: Storage> Raft<T> {
     pub fn on_persist_entries(&mut self, index: u64, term: u64)
         requires old(self).inv(),
         ensures self.inv(), self.prs.conf == old(self).prs.conf, self.c == old(self).c,
+            // [0b-0] what `RawNode::advance_append` needs: role, term and vote are untouched, the
+            // commit index only moves up, nothing is applied, and a non-leader sends nothing
+            self.r.state == old(self).r.state, self.r.term == old(self).r.term, self.r.vote == old(self).r.vote,
+            self.r.raft_log.committed >= old(self).r.raft_log.committed,
+            self.r.raft_log.applied == old(self).r.raft_log.applied,
+            old(self).r.state != StateRole::Leader ==> self.msgs == old(self).msgs,
     {
         let ghost pre0 = *self;
         let update = self.r.raft_log.maybe_persist(index, term);
@@ -1993,6 +2056,7 @@ impl<T: Storage> Raft<T> {
     /// Notifies that the snapshot have been persisted.
     pub fn on_persist_snap(&mut self, index: u64)
         requires old(self).wf(),
+            index <= old(self).r.raft_log.committed, index < old(self).r.raft_log.unstable.offset, // [0b-0]
         ensures self.wf(), *self == (Raft { r: RaftCore { raft_log: self.r.raft_log, ..old(self).r }, ..*old(self) }),
     {
         self.r.raft_log.maybe_persist_snap(index);
@@ -2000,8 +2064,9 @@ impl<T: Storage> Raft<T> {
 
     /// Returns true to indicate that there will probably be some readiness need to be handled.
     pub fn tick(&mut self) -> bool
-        requires old(self).inv(), old(self).headroom(),
+        requires old(self).inv(), old(self).headroom(), old(self).singleton_persisted(), // [0b-0 B23]
         ensures self.inv(), self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         match self.state {
             StateRole::Follower | StateRole::PreCandidate | StateRole::Candidate => {
@@ -2018,8 +2083,9 @@ impl<T: Storage> Raft<T> {
     // [A3] The timer is unmarked; the election it fires is LTimeout, closed
     // in `poll` through the MsgHup self-step.
     pub fn tick_election(&mut self) -> bool
-        requires old(self).inv(), old(self).headroom(),
+        requires old(self).inv(), old(self).headroom(), old(self).singleton_persisted(), // [0b-0 B23]
         ensures self.inv(), self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let ghost pre = *self;
         self.r.election_elapsed = self.r.election_elapsed.saturating_add(1); // [port, T3-LO] `+= 1` saturates
@@ -2042,6 +2108,7 @@ impl<T: Storage> Raft<T> {
     fn tick_heartbeat(&mut self) -> bool
         requires old(self).inv(),
         ensures self.inv(), self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let ghost pre = *self;
         self.r.heartbeat_elapsed = self.r.heartbeat_elapsed.saturating_add(1); // [port, T3-LO] `+= 1` saturates
@@ -2107,6 +2174,7 @@ impl<T: Storage> Raft<T> {
                 votes_granted: Set::<int>::empty(),
                 ..replay(old(self).log@)
             }),
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let pending_request_snapshot = self.pending_request_snapshot;
         self.reset(term);
@@ -2151,6 +2219,7 @@ impl<T: Storage> Raft<T> {
     // the self-vote is tallied.
     pub fn become_candidate(&mut self)
         requires old(self).inv_core(), old(self).r.term < u64::MAX - 1, old(self).r.promotable,
+            old(self).r.state != StateRole::Leader, // [0b-0] the assertion below
         ensures
             self.inv_mid(),
             Self::seg_frame(old(self), self),
@@ -2172,12 +2241,13 @@ impl<T: Storage> Raft<T> {
                 votes_granted: Set::<int>::empty(),
                 ..replay(old(self).log@)
             }),
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         assert_ne!(
             self.state,
             StateRole::Leader,
             "invalid transition [leader -> candidate]"
-        );
+        ); // [0b-0] `requires old(self).r.state != Leader`
         let term = self.term + 1;
         self.reset(term);
         let id = self.id;
@@ -2201,6 +2271,7 @@ impl<T: Storage> Raft<T> {
     /// Panics if a leader already exists.
     pub fn become_pre_candidate(&mut self)
         requires old(self).wf(), old(self).r.promotable,
+            old(self).r.state != StateRole::Leader, // [0b-0] the assertion below
         ensures self.wf(), self.r.state == StateRole::PreCandidate, self.r.term == old(self).r.term, self.r.raft_log == old(self).r.raft_log, self.r.promotable, self.r.id == old(self).r.id,
     {
         assert_ne!(
@@ -2241,9 +2312,13 @@ impl<T: Storage> Raft<T> {
             old(self).at_boundary(),
             seg_trigger(old(self).log@) is Some,
             replay(old(self).log@).votes_granted.len() >= old(self).c@.quorum_size,
+            // [0b-0 B23] raft-rs's `assert_eq!(last_index, persisted)`: the log is persisted
+            // when the winning vote arrives (a host contract, see `log_persisted`)
+            old(self).log_persisted(),
         ensures self.inv(), self.r.state == StateRole::Leader, self.r.id == old(self).r.id,
             self.prs.progress@.dom() == old(self).prs.progress@.dom(),
             self.r.term == old(self).r.term, self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         trace!(self.logger, "ENTER become_leader");
         assert_ne!(
@@ -2372,7 +2447,9 @@ impl<T: Storage> Raft<T> {
     pub fn campaign_kind(&mut self, campaign_type: CampaignType)
         requires old(self).inv(), old(self).headroom(), old(self).r.promotable,
             campaign_type != CampaignType::PreElection, old(self).r.state != StateRole::Leader,
+            old(self).singleton_persisted(), // [0b-0 B23]
         ensures self.inv(), self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let (vote_msg, term) = if campaign_type == CampaignType::PreElection {
             self.become_pre_candidate();
@@ -2407,7 +2484,7 @@ impl<T: Storage> Raft<T> {
         for k in 0..ids.len()
             invariant self.inv(), self.r == r0, self.prs == prs0, voter_cnt <= 7,
                 self.log@ == l0,
-                self.r.term == term, vote_msg == MessageType::MsgRequestVote,
+                self.r.term == term, term > 0, vote_msg == MessageType::MsgRequestVote,
                 self_id == self.r.id,
                 commit == self.r.raft_log.committed,
                 commit_term as int == (if self.r.raft_log.committed == 0 { 0int } else { self.r.raft_log.spec_term_at(self.r.raft_log.committed as int) }),
@@ -2494,14 +2571,17 @@ impl<T: Storage> Raft<T> {
         let last = self.raft_log.last_index();
         match m.get_msg_type() {
             MessageType::MsgHup =>
-                self.term < u64::MAX - 1 && last <= u64::MAX - 2 && self.promotable && m.term < u64::MAX - 1,
+                self.term < u64::MAX - 1 && last <= u64::MAX - 2 && self.promotable && m.term < u64::MAX - 1
+                && (self.prs.conf.voters.incoming_len() != 1 || self.raft_log.persisted == last), // [0b-0 B23]
             MessageType::MsgTimeoutNow =>
-                !self.promotable || (self.term < u64::MAX - 1 && last <= u64::MAX - 2 && m.term < u64::MAX - 1),
+                (!self.promotable || (self.term < u64::MAX - 1 && last <= u64::MAX - 2 && m.term < u64::MAX - 1))
+                && (self.prs.conf.voters.incoming_len() != 1 || self.raft_log.persisted == last), // [0b-0 B23]
             MessageType::MsgAppendResponse =>
                 m.index < u64::MAX && m.reject_hint < u64::MAX && (m.reject || m.index <= last)
                 && m.request_snapshot == INVALID_INDEX,
             MessageType::MsgRequestVoteResponse | MessageType::MsgRequestPreVoteResponse =>
-                last <= u64::MAX - 2 && (self.state != StateRole::PreCandidate || self.term < u64::MAX - 1),
+                last <= u64::MAX - 2 && (self.state != StateRole::PreCandidate || self.term < u64::MAX - 1)
+                && (self.state != StateRole::Candidate || self.raft_log.persisted == last), // [0b-0 B23]
             MessageType::MsgPropose =>
                 (m.entries.len() as u64) <= u64::MAX - 1 - last
                 && m.entries.len() == 1 && m.entries[0].get_entry_type() == EntryType::EntryNormal && m.term == 0,
@@ -2509,6 +2589,7 @@ impl<T: Storage> Raft<T> {
                 append_msg_ok(m) && m.entries.len() <= 1 && (m.index == 0 || m.log_term > 0) && (m.index != 0 || m.log_term == 0),
             MessageType::MsgReadIndex => m.entries.len() > 0,
             MessageType::MsgHeartbeatResponse => m.context.len() == 0,
+            MessageType::MsgHeartbeat => m.commit <= last,
             _ => true,
         }
     }
@@ -2519,6 +2600,7 @@ impl<T: Storage> Raft<T> {
     pub fn step_checked(&mut self, m: Message) -> Result<()>
         requires old(self).inv(),
         ensures self.inv(),
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         if !self.valid_incoming(&m) {
             return Err(Error::StepInvalid);
@@ -2536,6 +2618,7 @@ impl<T: Storage> Raft<T> {
     pub fn step(&mut self, m: Message) -> Result<()>
         requires old(self).inv(), old(self).step_pre(m),
         ensures self.inv(), self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let ghost l_entry = self.log@;
         let ghost wire = m.term != 0;
@@ -2797,7 +2880,9 @@ impl<T: Storage> Raft<T> {
 
     fn hup(&mut self, transfer_leader: bool)
         requires old(self).inv(), old(self).headroom(), old(self).r.promotable,
+            old(self).singleton_persisted(), // [0b-0 B23]
         ensures self.inv(), self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         if self.state == StateRole::Leader {
             debug!(
@@ -2844,6 +2929,10 @@ impl<T: Storage> Raft<T> {
 
     fn has_unapplied_conf_changes(&self, lo: u64, hi: u64, context: GetEntriesContext) -> bool
         requires self.wf(),
+            // [0b-0] the scan's two `fatal!`s: a synchronous, uncompacted store answers every
+            // page of a range inside the log with at least one entry
+            self.r.raft_log.uncompacted(), self.r.raft_log.store.synchronous(),
+            lo >= 1, hi <= self.r.raft_log.spec_last_index() + 1,
     {
         if self.raft_log.applied >= self.raft_log.committed {
             // in fact applied == committed
@@ -2862,7 +2951,8 @@ impl<T: Storage> Raft<T> {
         // and scan's two error exits are the two `fatal!`s.
         let mut lo = lo;
         while lo < hi
-            invariant self.wf(),
+            invariant self.wf(), lo >= 1, hi <= self.r.raft_log.spec_last_index() + 1,
+                self.r.raft_log.uncompacted(), self.r.raft_log.store.synchronous(),
             decreases hi - lo,
         {
             let ents = match self.raft_log.slice(lo, hi, page_size, context) {
@@ -2945,6 +3035,7 @@ impl<T: Storage> Raft<T> {
             self.inv_mid(),
             fully_closed(self.log@) || self.log@ == old(self).log@,
             self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let ghost pre = *self;
         let ghost s0 = replay(self.log@);
@@ -3439,6 +3530,7 @@ impl<T: Storage> Raft<T> {
     fn handle_unreachable(&mut self, m: &Message)
         requires old(self).inv(), old(self).r.state == StateRole::Leader,
         ensures self.inv(), self.log@ == old(self).log@, self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let ghost pre = *self;
         let pr = match self.prs.get_mut(m.from) {
@@ -3488,6 +3580,7 @@ impl<T: Storage> Raft<T> {
             fully_closed(self.log@) || self.log@ == old(self).log@,
             r is Err ==> self.log@ == old(self).log@ && m.msg_type == MessageType::MsgPropose,
             self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         // These message types do not require any progress for m.From.
         match m.get_msg_type() {
@@ -3697,6 +3790,7 @@ impl<T: Storage> Raft<T> {
             self.at_boundary(),
             fully_closed(self.log@) || self.log@ == old(self).log@,
             self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         if m.commit == 0 || m.commit_term == 0 {
             return;
@@ -3775,6 +3869,11 @@ impl<T: Storage> Raft<T> {
                 &&& old(self).prs.progress@.contains_key(from)
                 &&& from != old(self).r.id
             },
+            // [0b-0 B23] `become_leader`'s persisted-log assumption, for the vote that can win:
+            // a peer's response (sent after the host persisted the request's Ready), or this
+            // node's own vote when it is the only voter
+            from != old(self).r.id ==> old(self).log_persisted(),
+            from == old(self).r.id ==> old(self).singleton_persisted(),
         ensures
             self.inv_mid(),
             self.at_boundary(),
@@ -3787,6 +3886,7 @@ impl<T: Storage> Raft<T> {
             campaign ==> fully_closed(self.log@),
             (campaign && res != VoteResult::Won) ==> exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, old(self).rv_view()),
             self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let ghost pre = *self;
         let ghost s_seg = seg_state(self.log@);
@@ -3868,6 +3968,17 @@ impl<T: Storage> Raft<T> {
                         assert(self.voters().contains(self.r.id));
                         self.lemma_votes_view_quorum();
                         assert(replay(self.log@).votes_granted.len() >= self.c@.quorum_size);
+                        // [0b-0 B23] this node's own vote wins only as the sole voter
+                        if from == pre.r.id {
+                            let voters = self.voters();
+                            let votes = self.prs.votes@;
+                            let g = voters.filter(|x: u64| votes.contains_key(x) && votes[x]);
+                            assert(g.subset_of(Set::<u64>::empty().insert(from)));
+                            vstd::set_lib::lemma_len_subset(g, Set::<u64>::empty().insert(from));
+                            assert(voters.len() > 0) by { if voters.len() == 0 { voters.lemma_len0_is_empty(); } }
+                            assert(voters.len() == 1);
+                        }
+                        assert(self.log_persisted());
                     }
                     self.become_leader();
                     self.bcast_append();
@@ -3914,6 +4025,7 @@ impl<T: Storage> Raft<T> {
             fully_closed(self.log@) || self.log@ == old(self).log@,
             r is Err ==> self.log@ == old(self).log@ && m.msg_type == MessageType::MsgPropose,
             self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         match m.get_msg_type() {
             MessageType::MsgPropose => {
@@ -3989,6 +4101,7 @@ impl<T: Storage> Raft<T> {
             fully_closed(self.log@) || self.log@ == old(self).log@,
             r is Err ==> self.log@ == old(self).log@ && m.msg_type == MessageType::MsgPropose,
             self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let ghost pre = *self;
         match m.get_msg_type() {
@@ -4164,6 +4277,7 @@ impl<T: Storage> Raft<T> {
             m.term == old(self).r.term,
             m.from != old(self).r.id,
         ensures self.inv(), self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let ghost s0 = replay(self.log@);
         if self.pending_request_snapshot != INVALID_INDEX {
@@ -4284,7 +4398,9 @@ impl<T: Storage> Raft<T> {
             m.msg_type == MessageType::MsgHeartbeat,
             m.term == old(self).r.term,
             m.from != old(self).r.id,
+            m.commit <= old(self).r.raft_log.spec_last_index(), // [0b-0 B22] `commit_to`'s contract
         ensures self.inv(), self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let ghost s0 = replay(self.log@);
         self.r.raft_log.commit_to(m.commit);
@@ -4592,6 +4708,8 @@ impl<T: Storage> Raft<T> {
     /// For a given hardstate, load the state into self.
     pub fn load_state(&mut self, hs: &HardState)
         requires old(self).wf(), hs.term < u64::MAX,
+            // [0b-0] the `fatal!` below: the stored commit index is inside this log
+            old(self).r.raft_log.committed <= hs.commit <= old(self).r.raft_log.spec_last_index(),
         ensures self.wf(),
     {
         if hs.commit < self.raft_log.committed || hs.commit > self.raft_log.last_index() {
@@ -4680,9 +4798,11 @@ impl<T: Storage> Raft<T> {
     }
 
     #[verifier::external_body] // [A2 R1] body not yet verified
-    fn handle_ready_read_index(&mut self, mut req: Message, index: u64) -> Option<Message>
+    fn handle_ready_read_index(&mut self, mut req: Message, index: u64) -> (r: Option<Message>)
         requires old(self).wf(),
         ensures self.wf(),
+            // [0b-0] the response is a term-less `MsgReadIndexResp` (what `send` accepts)
+            r is Some ==> r.unwrap().msg_type == MessageType::MsgReadIndexResp && r.unwrap().term == 0,
     {
         if req.from == INVALID_ID || req.from == self.id {
             let rs = ReadState {
@@ -4725,9 +4845,10 @@ impl<T: Storage> Raft<T> {
     /// is satisfied. Otherwise return false and uncommitted size remains unchanged.
     /// For raft with no limit(or non-leader raft), it always return true.
     #[inline]
-    pub fn maybe_increase_uncommitted_size(&mut self, ents: &[Entry]) -> bool
+    pub fn maybe_increase_uncommitted_size(&mut self, ents: &[Entry]) -> (r: bool)
         requires old(self).wf(),
         ensures self.wf(), *self == (Raft { r: RaftCore { uncommitted_state: self.r.uncommitted_state, ..old(self).r }, ..*old(self) }),
+            (forall|i: int| 0 <= i < ents@.len() ==> #[trigger] ents@[i].data@.len() == 0) ==> r, // [0b-0]
     {
         self.r.uncommitted_state.maybe_increase_uncommitted_size(ents)
     }

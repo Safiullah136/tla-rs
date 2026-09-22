@@ -135,7 +135,7 @@ impl Inflights {
 
     /// Adds an inflight into inflights
     pub fn add(&mut self, inflight: u64)
-        requires old(self).wf(),
+        requires old(self).wf(), !old(self).spec_full(), // [0b-0] raft-rs: callers check `is_paused()` first
         ensures self.wf(),
     {
         if self.full() {
@@ -145,7 +145,7 @@ impl Inflights {
         if self.buffer.capacity() == 0 {
             debug_assert_eq!(self.count, 0);
             debug_assert_eq!(self.start, 0);
-            debug_assert!(self.incoming_cap.is_none());
+            debug_assert_alloc!(self.incoming_cap.is_none()); // [0b-0] capacity bookkeeping, trusted
             self.buffer = Vec::with_capacity(self.cap);
         }
 
@@ -267,7 +267,7 @@ impl Inflights {
         if self.count == 0 {
             self.start = 0;
             self.buffer = vec![];
-            debug_assert_eq!(self.buffer.capacity(), 0);
+            debug_assert_alloc!(self.buffer.capacity() == 0); // [0b-0] capacity bookkeeping, trusted
         }
     }
 }

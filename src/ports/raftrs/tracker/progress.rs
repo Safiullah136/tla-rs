@@ -280,7 +280,15 @@ impl Progress {
 
     /// Determine whether progress is paused.
     #[inline]
-    pub fn is_paused(&self) -> bool {
+    pub fn is_paused(&self) -> (r: bool)
+        // [0b-0] what the senders rely on: an unpaused progress is never in Snapshot
+        // state and, when replicating, has room in its window (`update_state`'s contract)
+        ensures r == (match self.state {
+            ProgressState::Probe => self.paused,
+            ProgressState::Replicate => self.ins.spec_full(),
+            ProgressState::Snapshot => true,
+        }),
+    {
         match self.state {
             ProgressState::Probe => self.paused,
             ProgressState::Replicate => self.ins.full(),
@@ -307,6 +315,9 @@ impl Progress {
     /// Update inflight msgs and next_idx
     pub fn update_state(&mut self, last: u64)
         requires old(self).wf(), last < u64::MAX,
+            // [0b-0] raft-rs: never called in Snapshot state (gate) nor on a full replicate window
+            old(self).state != ProgressState::Snapshot,
+            old(self).state == ProgressState::Replicate ==> !old(self).ins.spec_full(),
         ensures self.wf(), self.matched == old(self).matched,
             self.pending_request_snapshot == old(self).pending_request_snapshot,
             self.pending_snapshot == old(self).pending_snapshot, self.state == old(self).state,

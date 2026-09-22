@@ -142,6 +142,12 @@ pub trait Storage {
     /// constructor checks it is the zero state: restart is not modeled).
     spec fn spec_hard_state(&self) -> HardState;
 
+    /// [0b-0] The store serves in-range reads synchronously (never
+    /// `LogTemporarilyUnavailable`). raft-rs aborts on that error when it
+    /// gathers committed entries for a Ready, so a store that defers must
+    /// stay outside the gate; `MemStorage` is synchronous.
+    spec fn synchronous(&self) -> bool;
+
     /// `initial_state` is called when Raft is initialized. This interface will return a `RaftState`
     /// which contains `HardState` and `ConfState`.
     ///
@@ -173,6 +179,8 @@ pub trait Storage {
         context: GetEntriesContext,
     ) -> (r: Result<Vec<Entry>>)
         requires self.wf(), low < high,
+            // [0b-0] the range ends inside the log (raft-rs aborts on `high > last_index + 1`)
+            high <= self.spec_last_index() + 1,
         // [port, A2] what a storage must deliver: a prefix of [low, high), contiguous from `low`;
         // [port, A3] whose contents are the stored entries
         ensures r is Ok ==> r.unwrap().len() <= high - low
@@ -184,6 +192,8 @@ pub trait Storage {
             // asynchronous store); it is never reported compacted or missing
             (self.spec_first_index() <= low && high <= self.spec_last_index() + 1) ==>
                 (r is Ok || r == Err::<Vec<Entry>, Error>(Error::Store(StorageError::LogTemporarilyUnavailable))),
+            // [0b-0] and a synchronous store serves it outright
+            (self.synchronous() && self.spec_first_index() <= low && high <= self.spec_last_index() + 1) ==> r is Ok,
             // [port, A3] "entries returns at least one entry if any" (raft-rs's
             // documented contract: the size limit never empties the result)
             r is Ok ==> r.unwrap().len() >= 1;
@@ -200,7 +210,10 @@ pub trait Storage {
             // an uncompacted store answers for the dummy index 0 as well
             self.spec_first_index() <= idx <= self.spec_last_index() ==>
                 r is Ok && r.unwrap() as int == self.spec_entry_term(idx as int),
-            idx == 0 && self.spec_first_index() == 1 ==> r is Ok;
+            idx == 0 && self.spec_first_index() == 1 ==> r is Ok,
+            // [0b-0] the only errors are the two raft-rs tolerates (`RaftLog::term` aborts on any other)
+            r is Err ==> (r.unwrap_err() is Store
+                && (r.unwrap_err()->Store_0 is Compacted || r.unwrap_err()->Store_0 is Unavailable));
 
     /// Returns the index of the first log entry that is possible available via entries, which will
     /// always equal to `truncated index` plus 1.
@@ -329,7 +342,7 @@ impl MemStorageCore {
     ///
     /// Panics if there is no such entry in raft logs.
     pub fn commit_to(&mut self, index: u64) -> Result<()>
-        requires old(self).wf(),
+        requires old(self).wf(), old(self).spec_has_entry_at(index), // [0b-0] raft-rs aborts otherwise
         ensures self.wf(),
     {
         assert!(
@@ -349,9 +362,17 @@ impl MemStorageCore {
     }
 
     #[inline]
+    /// [0b-0] The test hook that makes `entries` defer (`LogTemporarilyUnavailable`).
+    pub closed spec fn spec_trigger_log_unavailable(&self) -> bool { self.trigger_log_unavailable }
+
+    /// [0b-0] `has_entry_at` as a predicate (what `commit_to` requires).
+    pub closed spec fn spec_has_entry_at(&self, index: u64) -> bool {
+        self.entries.len() > 0 && self.spec_first_index() <= index <= self.spec_last_index()
+    }
+
     fn has_entry_at(&self, index: u64) -> (r: bool)
         requires self.wf(),
-        ensures r == (self.entries.len() > 0 && self.spec_first_index() <= index <= self.spec_last_index()),
+        ensures r == self.spec_has_entry_at(index),
     {
         !self.entries.is_empty() && index >= self.first_index() && index <= self.last_index()
     }
@@ -478,6 +499,8 @@ impl MemStorageCore {
             // the caller hands over a contiguous run that fits the index space
             forall|i: int| 0 <= i < ents@.len() ==> #[trigger] ents@[i].index == ents@[0].index + i,
             ents@.len() > 0 ==> ents@[0].index + ents@.len() <= u64::MAX,
+            // [0b-0] raft-rs's documented contract: no overwrite of compacted entries, no gap
+            ents@.len() > 0 ==> old(self).spec_first_index() <= ents@[0].index && ents@[0].index <= old(self).spec_last_index() + 1,
         ensures
             self.wf(),
             // [port, A3] functional: the prefix below `ents[0].index` is kept, the rest is `ents`
@@ -552,7 +575,7 @@ impl MemStorageCore {
 
     /// Commit to `idx` and set configuration to the given states. Only used for tests.
     pub fn commit_to_and_set_conf_states(&mut self, idx: u64, cs: Option<ConfState>) -> Result<()>
-        requires old(self).wf(),
+        requires old(self).wf(), old(self).spec_has_entry_at(idx),
         ensures self.wf(),
     {
         self.commit_to(idx)?;
@@ -733,6 +756,8 @@ impl Storage for MemStorage {
     }
 
     /// Implements the Storage trait.
+    closed spec fn synchronous(&self) -> bool { !self.core.spec_trigger_log_unavailable() }
+
     fn term(&self, idx: u64) -> (r: Result<u64>)
         ensures
             idx == 0 && r is Ok ==> r.unwrap() == 0,

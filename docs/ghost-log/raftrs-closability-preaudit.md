@@ -236,7 +236,7 @@ Follower 时无标记写入，stutter。
 | **B4** | 边界条件 | `LHandleAppendResponse` 要求 `new_match <= log.len()`，raft-rs 不检查（错值会在之后 `commit_to` fatal） | 加进 `step_pre(m)`：`MsgAppendResponse ∧ !reject ⟹ m.index <= raft_log.last_index()`，宿主在网络边界丢弃违例消息（与现有 `m.index < u64::MAX` 同类） |
 | B5 | 已退役 | `LSendAppendEntriesAdvance` 在 V3 下无人闭合；标本也不用 | 同日删除（18 → 17 分支） |
 | B6 | 边界条件 | spec 单条载荷；raft-rs 收到多条 entries 的 `MsgAppend` 无对应动作 | `step_pre`：`MsgAppend ⟹ m.entries.len() <= 1`（门内 leader 只发单条，宿主边界拒收多条） |
-| B7 | 受信 abort | `handle_heartbeat` 的 `commit_to(m.commit > last)`、`handle_append_entries` 的 `hint_term.is_none()`、`maybe_append` 的 `conflict <= committed` 三处 fatal | 不是闭合义务；A3 只闭合非 fatal 路径 |
+| B7 | 受信 abort | `handle_heartbeat` 的 `commit_to(m.commit > last)`、`handle_append_entries` 的 `hint_term.is_none()`、`maybe_append` 的 `conflict <= committed` 三处 fatal | 不是闭合义务；A3 只闭合非 fatal 路径。**0b-0（2026-09-22）已撤销**：`abort` 改 `requires false`，三处分别成为 B22、已证不可达、已证不可达（账见 port-audit §4.5） |
 | B8 | 不变量 | `LHandleAppendReject` 要 `new_next ∈ [1, len+1]` | V3 影子取 `clamp(next_idx, 1, len+1)`，不需要 `matched <= last` 的 port 不变量 |
 | **B9** | 边界条件 | 同 B6 的另一面：`LFollowerAppendEntries` 的 `ae_prev_index >= 0` 等由 u64 自动满足；`append_msg_wf` 已在 `step_pre` | 已有 |
 | B10 | 边角 | raft-rs `term(idx > last) == Ok(0)`：`prev > last ∧ log_term == 0` 时 `match_term` 为真，随后 `truncate_and_append` 越界 fatal。spec `prev_log_ok` 要求 `prev <= len`。门内 leader 的 `log_term = term(prev)`，`prev > 0` 时条目任期 ≥ 1，不会发 0 | `step_pre`：`MsgAppend ∧ m.index > 0 ⟹ m.log_term > 0`；同时 port 不变量"日志条目任期 ≥ 1" |
@@ -250,6 +250,8 @@ Follower 时无标记写入，stutter。
 | B18 | 标签放宽 | 单节点集群在 Tick 组里直接当选（`campaign` → `poll` → Won），`BecomeLeader` 原来只绑 VoteResponse 触发 | `label_compatible`：`BecomeLeader` / `LoseElection` 对任意触发成立（无参数动作，放宽只削弱 wf，不动 refinement） |
 | B19 | 组合点 | 候选人在本任期收到 leader 的 Append/Heartbeat：raft-rs `become_follower` 清空计票，spec 的 follower accept 保留 `votes_granted` | 先闭 `LLoseElection`（同任期、清票、无守卫），再作为 Follower 闭 accept；两段同一 Recv 触发 |
 | B20 | 边界条件（A4） | 组合定理按发送方的 rank 索引网络包，非 voter 的 `from` 无 rank | `step_pre`：六种建模类型 ⟹ `progress ∋ m.from`（原先只对三种响应要求）；`valid_incoming` 同步 |
+| B22 | 边界条件（0b-0） | 心跳 `commit > last_index` 时 `commit_to` abort；正确 leader 发 `min(matched, committed)`，畸形消息才触发 | `step_pre`：`MsgHeartbeat ⟹ m.commit <= last`；`valid_incoming` 同步 |
+| B23 | 宿主契约（0b-0） | `become_leader` 断言 `last_index == persisted`（上游注释：投票消息在持久化之后才发，候选人期间日志不变；单节点直接当选） | `step_pre`：Candidate 收 VoteResponse ⟹ `persisted == last`；单 voter 收 MsgHup/MsgTimeoutNow ⟹ 同上（`singleton_persisted`）；`RawNode::tick`/`campaign` 同；`valid_incoming` 判定 |
 
 ## 6. A3 施工顺序（按 §3 的组）
 

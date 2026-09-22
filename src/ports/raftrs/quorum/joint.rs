@@ -130,6 +130,14 @@ impl Configuration {
         self.outgoing.is_empty() && self.incoming.len() == 1
     }
 
+    /// [0b-0] The incoming voter count (what `Raft::valid_incoming` decides
+    /// `singleton_persisted` from).
+    pub fn incoming_len(&self) -> (n: usize)
+        ensures n == self.incoming_view().len(),
+    {
+        self.incoming.len()
+    }
+
     /// Returns an iterator over two hash set without cloning.
     pub fn ids(&self) -> Union<'_> {
         Union::new(&*self.incoming, &*self.outgoing) // [port, T3] explicit deref (no deref coercion in Verus)

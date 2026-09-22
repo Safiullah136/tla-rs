@@ -43,6 +43,7 @@ use vstd::prelude::*;
 use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
 use crate::protocol::Raft::types::LConstants;
 use crate::ports::raftrs::coupling::rank;
+use crate::ports::raftrs::raft::RaftCore; // [0b-0] named in the advance contracts
 
 verus! {
 
@@ -162,16 +163,24 @@ impl Default for ReadyRecord {
 }
 
 impl Default for LightReady {
-    fn default() -> LightReady {
+    fn default() -> (out: LightReady)
+        ensures out.spec_messages().len() == 0,
+    {
         LightReady { commit_index: None, committed_entries: Vec::new(), messages: Vec::new() }
     }
 }
 
 impl Ready {
+    /// [0b-0] The fields `ready_matches` reads (the struct's fields stay private).
+    pub closed spec fn spec_number(&self) -> u64 { self.number }
+    pub closed spec fn spec_hs(&self) -> Option<HardState> { self.hs }
+
     /// The number of current Ready.
     /// It is used for identifying the different Ready and ReadyRecord.
     #[inline]
-    pub fn number(&self) -> u64 {
+    pub fn number(&self) -> (r: u64)
+        ensures r == self.spec_number(),
+    {
         self.number
     }
 
@@ -333,9 +342,14 @@ impl LightReady {
 
     /// Messages specifies outbound messages to be sent.
     #[inline]
-    pub fn messages(&self) -> &[Message] {
+    pub fn messages(&self) -> (r: &[Message])
+        ensures r@ == self.spec_messages(),
+    {
         &self.messages
     }
+
+    /// [0b-0] The outbox this LightReady carries (`advance_append` checks a non-leader's is empty).
+    pub closed spec fn spec_messages(&self) -> Seq<Message> { self.messages@ }
 
     /// Take the Messages.
     #[inline]
@@ -368,6 +382,19 @@ impl<T: Storage> RawNode<T> {
         &&& self.raft.inv()
         &&& self.commit_since_index < u64::MAX
         &&& forall|i: int| 0 <= i < self.records@.len() ==> (#[trigger] self.records@[i]).snapshot is None
+        // [0b-0] the apply cursor sits between what is applied and what is committed:
+        // `advance_apply` hands it to `commit_apply`, which aborts outside that range
+        &&& self.raft.r.raft_log.applied <= self.commit_since_index <= self.raft.r.raft_log.committed
+    }
+
+    /// [0b-0] `rd` is the `Ready` this node last handed out and nothing was stepped
+    /// since (raft-rs's documented usage of `advance`): its number is the last
+    /// record's, its hard state is the one `ready()` computed, and a non-leader's
+    /// outbox is still empty (raft-rs aborts on "not leader but has new msg").
+    pub open spec fn ready_matches(&self, rd: Ready) -> bool {
+        &&& self.records@.len() > 0 && self.records@.last().number == rd.spec_number()
+        &&& rd.spec_hs() == (if self.raft.spec_hard_state() != self.prev_hs { Some(self.raft.spec_hard_state()) } else { None::<HardState> })
+        &&& self.raft.r.state != StateRole::Leader ==> self.raft.msgs@.len() == 0
     }
 
     /// [port, A3] The host contract of `advance`: what the last `Ready` asked to
@@ -389,6 +416,7 @@ impl<T: Storage> RawNode<T> {
                 &&& rl.unstable.entries.len() > 0
                 &&& rl.unstable.offset + rl.unstable.entries.len() - 1 == rec.last_entry.unwrap().0
                 &&& rl.store.spec_last_index() == rec.last_entry.unwrap().0
+                &&& rl.unstable.entries@.last().term == rec.last_entry.unwrap().1 // [0b-0] `stable_entries` checks the term too
             }
         }
     }
@@ -428,11 +456,14 @@ impl<T: Storage> RawNode<T> {
         } else if self.raft.raft_log.unstable.snapshot.is_some() {
             return false;
         }
-        if let Some((idx, _)) = rec.last_entry {
+        if let Some((idx, t)) = rec.last_entry {
             if win == 0 {
                 return false;
             }
             if offset + (win as u64) - 1 != idx || store_last != idx {
+                return false;
+            }
+            if self.raft.raft_log.unstable.entries[win - 1].term != t { // [0b-0]
                 return false;
             }
         }
@@ -504,7 +535,7 @@ impl<T: Storage> RawNode<T> {
     /// zero hard state -- restart is not modeled), and the node starts in the
     /// spec's initial state.
     pub fn new_gated(config: &Config, store: T, logger: &Logger) -> (r: Result<Self>)
-        requires store.wf(),
+        requires store.wf(), store.synchronous(), // [0b-0] see `Storage::synchronous`
         ensures r is Ok ==> {
             let n = r.unwrap();
             &&& n.wf()
@@ -629,6 +660,7 @@ impl<T: Storage> RawNode<T> {
             old(self).wf(),
             !old(self).raft.prs.conf.auto_leave,
             old(self).persist_storage_ok(),
+            old(self).ready_matches(rd), // [0b-0]
         ensures self.wf(),
     {
         if !self.persist_records_check(rd.number()) {
@@ -668,7 +700,7 @@ impl<T: Storage> RawNode<T> {
     /// Returns true to indicate that there will probably be some readiness which
     /// needs to be handled.
     pub fn tick(&mut self) -> bool
-        requires old(self).wf(), old(self).raft.headroom(),
+        requires old(self).wf(), old(self).raft.headroom(), old(self).raft.singleton_persisted(), // [0b-0 B23]
         ensures self.wf(),
     {
         self.raft.tick()
@@ -677,6 +709,7 @@ impl<T: Storage> RawNode<T> {
     /// Campaign causes this RawNode to transition to candidate state.
     pub fn campaign(&mut self) -> Result<()>
         requires old(self).wf(), old(self).raft.headroom(), old(self).raft.r.promotable,
+            old(self).raft.singleton_persisted(), // [0b-0 B23]
         ensures self.wf(),
     {
         let mut m = Message::default();
@@ -818,9 +851,14 @@ impl<T: Storage> RawNode<T> {
     }
 
     /// Generates a LightReady that has the committed entries and messages but no commit index.
-    fn gen_light_ready(&mut self) -> LightReady
+    fn gen_light_ready(&mut self) -> (rd: LightReady)
         requires old(self).wf(),
         ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf, self.records == old(self).records,
+            // [0b-0] only the uncommitted-size bookkeeping, the outbox and the apply cursor move
+            self.raft.r == (RaftCore { uncommitted_state: self.raft.r.uncommitted_state, ..old(self).raft.r }),
+            self.commit_since_index >= old(self).commit_since_index,
+            self.prev_hs == old(self).prev_hs,
+            rd.spec_messages() == old(self).raft.msgs@, // the outbox moves into the LightReady
     {
         let mut rd = LightReady::default();
         let max_size = Some(self.raft.max_committed_size_per_ready);
@@ -868,6 +906,10 @@ impl<T: Storage> RawNode<T> {
     /// [`Self::has_ready`] should be called first to check if it's necessary to handle the ready.
     pub fn ready(&mut self) -> Ready
         requires old(self).wf(),
+            // [0b-0 B23] raft-rs's assertion on a fresh leader: the vote that won was sent after
+            // the host persisted its Ready, so no record with entries is still pending
+            (old(self).prev_ss.raft_state != StateRole::Leader && old(self).raft.r.state == StateRole::Leader) ==>
+                forall|i: int| 0 <= i < old(self).records@.len() ==> (#[trigger] old(self).records@[i]).last_entry is None,
         ensures self.wf(), self.records@.len() > 0,
     {
         // [port, T4-b] `let raft = &mut self.raft` spelled as `self.raft` below;
@@ -889,6 +931,7 @@ impl<T: Storage> RawNode<T> {
             // [port, T3] `drain(..)` as a pop-front loop; `assert_eq!(x, None)` as `is_none()`
             loop
                 invariant self.wf(), self.raft == old(self).raft,
+                    forall|i: int| 0 <= i < self.records@.len() ==> (#[trigger] self.records@[i]).last_entry is None,
                 decreases self.records@.len(),
             {
                 let record = match self.records.pop_front() { Some(r) => r, None => break };
@@ -996,8 +1039,15 @@ impl<T: Storage> RawNode<T> {
     }
 
     fn commit_ready(&mut self, rd: Ready)
-        requires old(self).wf(), old(self).persist_contract(),
+        requires old(self).wf(), old(self).persist_contract(), old(self).ready_matches(rd), // [0b-0]
         ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf, self.records == old(self).records,
+            // [0b-0] what `advance_append` compares afterwards
+            self.raft.r == (RaftCore { raft_log: self.raft.r.raft_log, ..old(self).raft.r }),
+            self.raft.r.raft_log.committed == old(self).raft.r.raft_log.committed,
+            self.raft.r.raft_log.applied == old(self).raft.r.raft_log.applied,
+            self.raft.msgs == old(self).raft.msgs,
+            self.commit_since_index == old(self).commit_since_index,
+            self.prev_hs == old(self).raft.spec_hard_state(),
     {
         if let Some(ss) = rd.ss {
             self.prev_ss = ss;
@@ -1026,6 +1076,7 @@ impl<T: Storage> RawNode<T> {
 
     fn commit_apply(&mut self, applied: u64)
         requires old(self).wf(), old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
+            old(self).raft.r.raft_log.applied <= applied <= old(self).commit_since_index, // [0b-0]
         ensures self.wf(),
     {
         self.raft.commit_apply(applied);
@@ -1041,6 +1092,14 @@ impl<T: Storage> RawNode<T> {
     pub fn on_persist_ready(&mut self, number: u64)
         requires old(self).wf(),
         ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf,
+            // [0b-0] see `Raft::on_persist_entries`
+            self.raft.r.state == old(self).raft.r.state, self.raft.r.term == old(self).raft.r.term,
+            self.raft.r.vote == old(self).raft.r.vote,
+            self.raft.r.raft_log.committed >= old(self).raft.r.raft_log.committed,
+            self.raft.r.raft_log.applied == old(self).raft.r.raft_log.applied,
+            old(self).raft.r.state != StateRole::Leader ==> self.raft.msgs == old(self).raft.msgs,
+            self.commit_since_index == old(self).commit_since_index,
+            self.prev_hs == old(self).prev_hs,
     {
         let (mut index, mut term) = (0, 0);
         let mut snap_index = 0;
@@ -1087,6 +1146,7 @@ impl<T: Storage> RawNode<T> {
     /// progress.
     pub fn advance(&mut self, rd: Ready) -> LightReady
         requires old(self).wf(), old(self).persist_contract(), !old(self).raft.prs.conf.auto_leave,
+            old(self).ready_matches(rd), // [0b-0]
         ensures self.wf(),
     {
         let applied = self.commit_since_index;
@@ -1104,8 +1164,11 @@ impl<T: Storage> RawNode<T> {
     /// all ready collected before have been persisted.
     #[inline]
     pub fn advance_append(&mut self, rd: Ready) -> LightReady
-        requires old(self).wf(), old(self).persist_contract(),
+        requires old(self).wf(), old(self).persist_contract(), old(self).ready_matches(rd), // [0b-0]
         ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf,
+            // [0b-0] for `advance`: the apply cursor only moves up, nothing is applied here
+            self.raft.r.raft_log.applied == old(self).raft.r.raft_log.applied,
+            self.commit_since_index >= old(self).commit_since_index,
     {
         self.commit_ready(rd);
         self.on_persist_ready(self.max_number);
@@ -1135,7 +1198,7 @@ impl<T: Storage> RawNode<T> {
     /// `Storage` trait before calling `advance_append_async`.
     #[inline]
     pub fn advance_append_async(&mut self, rd: Ready)
-        requires old(self).wf(), old(self).persist_contract(),
+        requires old(self).wf(), old(self).persist_contract(), old(self).ready_matches(rd), // [0b-0]
         ensures self.wf(),
     {
         self.commit_ready(rd);
@@ -1154,6 +1217,9 @@ impl<T: Storage> RawNode<T> {
     #[inline]
     pub fn advance_apply_to(&mut self, applied: u64)
         requires old(self).wf(), old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
+            // [0b-0] raft-rs's `applied_to` contract: a monotone apply, at most up to what
+            // this node has handed out
+            old(self).raft.r.raft_log.applied <= applied <= old(self).commit_since_index,
         ensures self.wf(),
     {
         self.commit_apply(applied);

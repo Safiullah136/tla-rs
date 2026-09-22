@@ -221,7 +221,7 @@ impl<T: Storage> RaftLog<T> {
     ///
     /// Panics if there are entries but the last term has been discarded.
     pub fn last_term(&self) -> (r: u64)
-        requires self.wf(),
+        requires self.wf(), self.uncompacted(), // [0b-0] `term(last_index)` is total under the gate
         ensures self.uncompacted() ==> r as int == (if self.spec_last_index() == 0 { 0int } else { self.spec_term_at(self.spec_last_index()) }),
     {
         match self.term(self.last_index()) {
@@ -402,6 +402,9 @@ impl<T: Storage> RaftLog<T> {
     pub fn find_conflict_by_term(&self, index: u64, term: u64) -> (r: (u64, Option<u64>))
         requires self.wf(),
         ensures r.0 <= index,
+            // [0b-0] inside an uncompacted log every position has a term, so the scan
+            // always answers (raft-rs's `handle_append_entries` aborts on `None`)
+            (self.uncompacted() && index <= self.spec_last_index()) ==> r.1 is Some,
     {
         let mut conflict_index = index;
 
@@ -417,7 +420,8 @@ impl<T: Storage> RaftLog<T> {
         }
 
         loop
-            invariant self.wf(), conflict_index <= index,
+            invariant self.wf(), conflict_index <= index, index <= last_index,
+                last_index == self.spec_last_index(),
             decreases conflict_index,
         {
             match self.term(conflict_index) {
@@ -464,6 +468,15 @@ impl<T: Storage> RaftLog<T> {
             // and within the index space.
             forall|i: int| 0 <= i < ents@.len() ==> #[trigger] ents@[i].index == idx + 1 + i,
             idx + 1 + ents@.len() <= u64::MAX,
+            // [0b-0] raft-rs's contract: `handle_append_entries` answers a stale prev (`idx <
+            // committed`) before ever calling this, so a conflict never lands below commit
+            idx >= old(self).committed,
+            // [0b-0] the gate, and the message shape `step_pre` admits (B10/B16): real terms
+            // everywhere but at the dummy position 0, so a "match" is never past the end
+            old(self).uncompacted(),
+            idx > 0 ==> term > 0,
+            idx == 0 ==> term == 0,
+            forall|i: int| 0 <= i < ents@.len() ==> (#[trigger] ents@[i]).term > 0,
         ensures
             self.wf(),
             self.store == old(self).store,
@@ -500,9 +513,27 @@ impl<T: Storage> RaftLog<T> {
             },
     {
         if self.match_term(idx, term) {
+            proof {
+                // [0b-0] prev sits inside the log: past the end only term 0 matches
+                if idx as int > self.spec_last_index() { assert(term == 0); assert(false); }
+            }
             let conflict_idx = self.find_conflict(ents);
             if conflict_idx == 0 {
+                proof {
+                    // [0b-0] every entry matched, so the last one sits inside the log
+                    if ents@.len() > 0 {
+                        let k = ents@.len() - 1;
+                        assert(self.spec_match_term(ents@[k].index as int, ents@[k].term as int));
+                        if ents@[k].index as int > self.spec_last_index() { assert(false); }
+                    }
+                }
             } else if conflict_idx <= self.committed {
+                proof {
+                    // [0b-0] every entry sits above `idx >= committed`
+                    let k = choose|k: int| 0 <= k < ents@.len() && #[trigger] ents@[k].index == conflict_idx;
+                    assert(ents@[k].index == idx + 1 + k);
+                    assert(false);
+                }
                 fatal!(
                     self.unstable.logger,
                     "entry {} conflict with committed entry {}",
@@ -510,6 +541,18 @@ impl<T: Storage> RaftLog<T> {
                     self.committed
                 )
             } else {
+                proof {
+                    // [0b-0] the conflict is at or right after the end: the entries before it
+                    // matched, and a match past the end would need term 0
+                    let k = choose|k: int| 0 <= k < ents@.len() && (#[trigger] ents@[k]).index == conflict_idx
+                        && !self.spec_match_term(ents@[k].index as int, ents@[k].term as int)
+                        && forall|j: int| 0 <= j < k ==> self.spec_match_term((#[trigger] ents@[j]).index as int, ents@[j].term as int);
+                    if k > 0 {
+                        assert(self.spec_match_term(ents@[k - 1].index as int, ents@[k - 1].term as int));
+                        if ents@[k - 1].index as int > self.spec_last_index() { assert(false); }
+                    }
+                    assert(conflict_idx as int <= self.spec_last_index() + 1);
+                }
                 let start = (conflict_idx - (idx + 1)) as usize;
                 self.append(&ents[start..ents.len()]); // [port, T3] `[start..]`
                 // persisted should be decreased because entries are changed
@@ -518,6 +561,7 @@ impl<T: Storage> RaftLog<T> {
                 }
             }
             let last_new_index = idx + ents.len() as u64;
+            proof { assert(last_new_index as int <= self.spec_last_index()); } // [0b-0] both branches
             self.commit_to(cmp::min(committed, last_new_index));
             return Some((conflict_idx, last_new_index));
         }
@@ -531,6 +575,8 @@ impl<T: Storage> RaftLog<T> {
     /// Panics if the index goes past the last index.
     pub fn commit_to(&mut self, to_commit: u64)
         requires old(self).wf(),
+            // [0b-0] raft-rs aborts on a commit past the log; every in-gate caller has it below
+            to_commit <= old(self).committed || to_commit <= old(self).spec_last_index(),
         ensures
             self.wf(), self.committed >= old(self).committed,
             *self == (RaftLog { committed: if to_commit > old(self).committed { to_commit } else { old(self).committed }, ..*old(self) }),
@@ -559,7 +605,10 @@ impl<T: Storage> RaftLog<T> {
     finalize a configuration change. This will become internal API in future versions."]
     pub fn applied_to(&mut self, idx: u64)
         requires old(self).wf(),
+            // [0b-0] raft-rs's contract: applied advances monotonically and never past commit
+            old(self).applied <= idx, idx <= old(self).committed,
         ensures self.wf(), *self == (RaftLog { applied: self.applied, ..*old(self) }),
+            self.applied == (if idx == 0 { old(self).applied } else { idx }), // [0b-0]
     {
         if idx == 0 {
             return;
@@ -602,6 +651,7 @@ impl<T: Storage> RaftLog<T> {
             old(self).unstable.entries.len() > 0,
             old(self).unstable.offset + old(self).unstable.entries.len() - 1 == index,
             old(self).store.spec_last_index() == index,
+            old(self).unstable.entries@.last().term == term, // [0b-0] the term the host persisted
             old(self).persisted_window_matches(),
         ensures
             self.wf(),
@@ -621,6 +671,7 @@ impl<T: Storage> RaftLog<T> {
     /// Clears the unstable snapshot.
     pub fn stable_snap(&mut self, index: u64)
         requires old(self).wf(), old(self).store.spec_last_index() + 1 == old(self).unstable.offset,
+            old(self).unstable.snapshot is Some, old(self).unstable.snapshot.unwrap().spec_metadata().index == index,
         ensures self.wf(),
     {
         self.unstable.stable_snap(index);
@@ -655,9 +706,14 @@ impl<T: Storage> RaftLog<T> {
             old(self).wf(),
             forall|i: int| 0 <= i < ents@.len() ==> #[trigger] ents@[i].index == ents@[0].index + i,
             ents@.len() > 0 ==> ents@[0].index >= 1 && ents@[0].index + ents@.len() <= u64::MAX,
+            // [0b-0] raft-rs aborts on an append that would truncate committed entries
+            ents@.len() > 0 ==> ents@[0].index > old(self).committed,
+            // [0b-0] and on one that leaves a gap past the end (the unstable bounds check)
+            ents@.len() > 0 ==> ents@[0].index <= old(self).spec_last_index() + 1,
         ensures
             self.wf(),
             r == self.spec_last_index(),
+            ents@.len() > 0 ==> self.spec_last_index() == ents@[0].index + ents@.len() - 1, // [0b-0]
             *self == (RaftLog { unstable: self.unstable, ..*old(self) }),
             self.unstable.snapshot == old(self).unstable.snapshot,
             ents@.len() == 0 ==> *self == *old(self),
@@ -728,6 +784,7 @@ impl<T: Storage> RaftLog<T> {
         context: GetEntriesContext,
     ) -> (r: Result<Vec<Entry>>)
         requires self.wf(),
+            idx <= self.spec_last_index() + 1, // [0b-0] the slice [idx, last] must be a range
         // [port, A2] entries [idx, last]: contiguous from `idx`, so every index is below u64::MAX
         ensures r is Ok ==> (r.unwrap().len() > 0 ==> idx + r.unwrap().len() <= self.spec_last_index() + 1)
             && self.spec_last_index() < u64::MAX
@@ -750,6 +807,7 @@ impl<T: Storage> RaftLog<T> {
         context: GetEntriesContext,
     ) -> (r: Result<Vec<Entry>>)
         requires self.wf(),
+            idx <= self.spec_last_index() + 1, // [0b-0]
         ensures
             r is Ok ==> (r.unwrap().len() > 0 ==> idx + r.unwrap().len() <= self.spec_last_index() + 1),
             r is Ok ==> self.spec_last_index() < u64::MAX,
@@ -816,7 +874,7 @@ impl<T: Storage> RaftLog<T> {
     /// whichever log has the larger last_index is more up-to-date. If the logs are
     /// the same, the given log is up-to-date.
     pub fn is_up_to_date(&self, last_index: u64, term: u64) -> (r: bool)
-        requires self.wf(),
+        requires self.wf(), self.uncompacted(),
         // [port, A3] under the gate this is the spec's `candidate_log_ok` read on α
         ensures self.uncompacted() ==> r == ({
             let my_last_term: int = if self.spec_last_index() == 0 { 0int } else { self.spec_term_at(self.spec_last_index()) };
@@ -829,8 +887,11 @@ impl<T: Storage> RaftLog<T> {
     /// Returns committed and persisted entries since max(`since_idx` + 1, first_index).
     pub fn next_entries_since(&self, since_idx: u64, max_size: Option<u64>) -> (r: Option<Vec<Entry>>)
         requires self.wf(), since_idx < u64::MAX,
+            self.store.synchronous(), // [0b-0] raft-rs aborts if the store defers a committed read
         // [port, A2] committed entries only (so every index is below u64::MAX)
         ensures r is Some ==> forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index <= self.committed,
+            // [0b-0] and strictly after `since_idx` (`RawNode::gen_light_ready` asserts it)
+            r is Some ==> forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index > since_idx,
     {
         let offset = cmp::max(since_idx + 1, self.first_index());
         let high = self.applied_index_upper_bound() + 1;
@@ -864,7 +925,7 @@ impl<T: Storage> RaftLog<T> {
     /// If applied is smaller than the index of snapshot, it returns all committed
     /// entries after the index of snapshot.
     pub fn next_entries(&self, max_size: Option<u64>) -> Option<Vec<Entry>>
-        requires self.wf(),
+        requires self.wf(), self.store.synchronous(), // [0b-0]
     {
         self.next_entries_since(self.applied, max_size)
     }
@@ -904,6 +965,9 @@ impl<T: Storage> RaftLog<T> {
 
     fn must_check_outofbounds(&self, low: u64, high: u64) -> (r: Option<Error>)
         requires self.wf(),
+            // [0b-0] the two aborts (inverted range, past the end) are the caller's obligation;
+            // a `low` below the first index is still answered with `Compacted`
+            low <= high, high <= self.spec_last_index() + 1,
         ensures
             r is None ==> low <= high && self.spec_first_index() <= low && high <= self.spec_last_index() + 1,
             (low <= high && self.spec_first_index() <= low && high <= self.spec_last_index() + 1) ==> r is None,
@@ -933,6 +997,8 @@ impl<T: Storage> RaftLog<T> {
     /// Attempts to commit the index and term and returns whether it did.
     pub fn maybe_commit(&mut self, max_index: u64, term: u64) -> (r: bool)
         requires old(self).wf(),
+            // [0b-0] a real term never matches past the end, so a match keeps `commit_to` in range
+            old(self).uncompacted(), term > 0,
         ensures
             self.wf(),
             old(self).uncompacted() ==> r == (max_index > old(self).committed && old(self).spec_match_term(max_index as int, term as int)),
@@ -950,6 +1016,7 @@ impl<T: Storage> RaftLog<T> {
                     "committing index {index}",
                     index = max_index
                 );
+                proof { if max_index as int > self.spec_last_index() { assert(false); } } // [0b-0]
                 self.commit_to(max_index);
                 return true;
             }
@@ -1000,6 +1067,9 @@ impl<T: Storage> RaftLog<T> {
     /// Attempts to persist the snapshot and returns whether it did.
     pub fn maybe_persist_snap(&mut self, index: u64) -> bool
         requires old(self).wf(),
+            // [0b-0] raft-rs's contract (its two aborts): the persisted snapshot is committed
+            // and sits below the unstable window
+            index <= old(self).committed, index < old(self).unstable.offset,
         ensures self.wf(),
     {
         if index > self.persisted {
@@ -1087,6 +1157,8 @@ impl<T: Storage> RaftLog<T> {
         context: GetEntriesContext,
     ) -> (r: Result<Vec<Entry>>)
         requires self.wf(),
+            // [0b-0] the range is inside the log (raft-rs aborts on an inverted or overlong slice)
+            low <= high, high <= self.spec_last_index() + 1,
         // [port, A2] a prefix of [low, high), contiguous from `low` (feeds `prepare_send_entries`);
         // [port, A3] whose contents are α's
         ensures r is Ok ==> r.unwrap().len() <= high - low
@@ -1094,6 +1166,9 @@ impl<T: Storage> RaftLog<T> {
             && (self.uncompacted() ==> forall|i: int| #![trigger r.unwrap()@[i]] 0 <= i < r.unwrap().len() ==>
                 r.unwrap()@[i].term as int == self.spec_term_at(low + i)
                 && r.unwrap()@[i].data@ == self.spec_data_at(low + i)),
+            // [0b-0] a synchronous store answers any range the log holds
+            (self.store.synchronous() && self.spec_first_index() <= low) ==> r is Ok,
+            (r is Ok && low < high) ==> r.unwrap().len() >= 1, // [0b-0] a non-empty range yields a page
     {
         self.slice_opt(low, high, max_size.into(), context)
     }
@@ -1107,6 +1182,7 @@ impl<T: Storage> RaftLog<T> {
         context: GetEntriesContext,
     ) -> (r: Result<Vec<Entry>>)
         requires self.wf(),
+            low <= high, high <= self.spec_last_index() + 1, // [0b-0]
         ensures r is Ok ==> r.unwrap().len() <= high - low
             && forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index == low + i
             && (self.uncompacted() ==> forall|i: int| #![trigger r.unwrap()@[i]] 0 <= i < r.unwrap().len() ==>
@@ -1116,6 +1192,7 @@ impl<T: Storage> RaftLog<T> {
             (self.uncompacted() && 1 <= low <= high <= self.spec_last_index() + 1) ==>
                 (r is Ok || r == Err::<Vec<Entry>, Error>(Error::Store(StorageError::LogTemporarilyUnavailable))),
             (r is Ok && low < high) ==> r.unwrap().len() >= 1,
+            (self.store.synchronous() && self.spec_first_index() <= low) ==> r is Ok, // [0b-0]
     {
         if let Some(err) = self.must_check_outofbounds(low, high) {
             return Err(err);
@@ -1180,6 +1257,7 @@ impl<T: Storage> RaftLog<T> {
             old(self).wf(),
             snapshot.spec_metadata().index < u64::MAX,
             snapshot.spec_metadata().index == 0 ==> snapshot.spec_metadata().term == 0,
+            snapshot.spec_metadata().index >= old(self).committed, // [0b-0] raft-rs asserts it
         ensures self.wf(),
     {
         info!(
@@ -1206,7 +1284,7 @@ impl<T: Storage> RaftLog<T> {
 
     /// Returns the committed index and its term.
     pub fn commit_info(&self) -> (r: (u64, u64))
-        requires self.wf(),
+        requires self.wf(), self.uncompacted(), // [0b-0] `term(committed)` is total under the gate
         ensures
             r.0 == self.committed,
             self.uncompacted() ==> r.1 as int == (if self.committed == 0 { 0int } else { self.spec_term_at(self.committed as int) }),

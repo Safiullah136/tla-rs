@@ -296,6 +296,59 @@ A2 记账时把它们统一处理成前置条件或饱和运算，但**加一条
 加 `catch_unwind`，Specula 的四个发现也都是这样复现的，没有一个来自 TLC）。测试写在**原版
 raft-rs** 上，不动本端口。
 
+### 4.5 0b-0 panic-freedom 结账（2026-09-22）
+
+**做了什么。** `shims::abort`（`fatal!` / `panic!` / `assert!` 的唯一出口，原 B7 "受信 abort"）改为
+`requires false`：每一处 abort 从此是一条证明义务，验证器必须证明它不可达，或者由我们写出它需要的前提。
+全 crate（pinned 0.2026.08.02）**1833 verified / 0 errors**；端口内新增 `[0b-0]` 标注 136 行，全部是
+契约（requires / ensures / 循环不变量）与证明块，无逻辑改写。**受信残留只剩两处**：`inflights.rs` 的两条
+`debug_assert!` 容量断言（`incoming_cap.is_none()`、`buffer.capacity() == 0`）走 `abort_alloc`
+（`external_body`）——vstd 只把 `Vec` 容量建模为 `len <= cap`，这两条无法陈述，且仅 debug 构建生效。
+
+**被显式化的假设（原来藏在"受信 abort"里，现在是契约）**，按入口分：
+
+| 编号 | 内容 | 落点 |
+|---|---|---|
+| S | **存储同步**：`Storage::synchronous()`（`MemStorage` = `!trigger_log_unavailable`），`entries()` 对日志内区间必返回 `Ok`；`next_entries*` / `has_unapplied_conf_changes` 的 `fatal!` 依赖它 | `gate_base`、`new_gated` 要求；trait 新增 spec fn |
+| B22 | 心跳的 `commit <= last_index`（`commit_to` 越界 abort；正确 leader 发 `min(matched, committed)`） | `step_pre` + `valid_incoming` |
+| B23 | **投票胜出时日志已持久化**（`become_leader` 的 `assert_eq!(last_index, persisted)`）：Candidate 收 VoteResponse ⟹ `persisted == last`；单 voter 节点收 MsgHup / MsgTimeoutNow（或 tick 到期）⟹ 同上 | `step_pre` + `valid_incoming`（`incoming_len() != 1 ∨ persisted == last`）；`RawNode::tick` / `campaign` 要求 `singleton_persisted` |
+| R | **`ready_matches(rd)`**：`advance*` 收到的就是上一次 `ready()` 交出的那份且期间没 step——编号等于最后一条 record、`rd.hs` 等于 `ready()` 算出的、非 leader 的 outbox 为空 | `advance` / `advance_append` / `advance_append_async` / `advance_checked`、`commit_ready` |
+| R' | `ready()`：刚当选 leader 时没有仍待持久化的条目 record（raft-rs 注释："投票消息在持久化之后才发"） | `ready()` 前置 |
+| A | **apply 游标**：`raft_log.applied <= commit_since_index <= committed` 进 `RawNode::wf`；`advance_apply_to(idx)` 要求 `applied <= idx <= commit_since_index` | `wf` + 前置；`Raft::step/tick/ping` 等 25 个函数 ensures 增 "applied 不变、committed 单调" |
+| P | `persist_records_ok` 增 term 子句（`stable_entries` 也查 term），`persist_records_check` 同步 | raw_node.rs |
+| T | 非 Follower ⟹ `term >= 1`（`send` 的"投票类消息必带任期"） | `gate_role` |
+
+其余是内部契约（不出 `RawNode` 边界）：`send` 的任期规则、`vote_resp_msg_type`、`update_state` /
+`is_paused` / `prepare_send_entries`（非 Snapshot 态、窗口未满）、`become_candidate` / `become_pre_candidate`
+非 Leader、`become_leader` 的空条目永不被拒（`maybe_increase_uncommitted_size` 的 ensures）、`load_state`
+的 commit 区间、`commit_to` / `applied_to` / `maybe_append` / `append` / `slice` / `entries` /
+`must_check_outofbounds` 的区间、`stable_entries` / `stable_snap` / `maybe_persist_snap` / `restore`、
+`has_unapplied_conf_changes` 的分页循环、`find_conflict_by_term` 在未压缩日志里必有答案、
+`set_randomized_election_timeout` 的区间。
+
+**验证器标出的站点**（先由验证器说话，再判可达性；见证测试归 0b-1）：
+
+| 站点 | 验证器给出的前提 | 判定 |
+|---|---|---|
+| **`RawNode::advance` 在 `config.applied > hard_state.commit` 启动后的第一次调用** | `RawNode::wf` 要 `commit_since_index <= committed`，而 `RawNode::new`（`external_body`，逐字上游）不建立它：上游 `Raft::new` **有意**跳过检查（`commit_apply_internal(c.applied, true)`，注释自陈 "at initialize, it is possible that applied_index > committed_index"），`RawNode::new` 又把 `commit_since_index` 设为 `config.applied`；第一次 `advance()` → `advance_apply_to(commit_since_index)` → `applied_to` → `fatal!("applied({}) is out of range")` | **新候选**（本轮唯一由 0b-0 新标出的公开入口站点）：public API、合法配置（上游自己承认该状态可能出现）；须写见证（`MemStorage` 的 hs.commit = k、`config.applied = k+1`、`new` → `ready` → `advance`）。注意 TiKV 走 `advance_append_async` + 自己的 `advance_apply_to`，未必命中；对外只说"标出 + 待见证" |
+| `become_leader` 的 `last_index == persisted` | B23 | **不是 bug**：上游注释写明的宿主契约（`is_persisted_msg` 顺序）；违反它会 abort，属文档化 misuse |
+| `ready()` 的 `assert_eq!(record.last_entry, None)` | R' | 同族：用 `advance_append_async` 的宿主若在调用 `on_persist_ready` 之前放进投票响应，abort。文档只写在代码注释里，API 文档未提——可作 API 契约备注 |
+| `handle_heartbeat` 的 `commit_to(m.commit > last)` | B22 | 与 R2c（ReadIndex 空条目）同类：**来自网络的畸形消息可崩掉 follower**，上游 `step()` 不校验；正确 leader 永不触发。可与 R2c 合并成一条"入网消息未校验"报告 |
+| `advance_apply_to(idx)` 越界 | A | 文档化的使用契约，不算 |
+| `set_randomized_election_timeout` | 区间 | `#[doc(hidden)]` 测试接口，不算 |
+| `send()` 的任期规则 | 门内全部证过 | #511 的路径（pre-vote、term 0）在 pre-vote 门外，M2 开门时验证器会重新标出 |
+
+**被证明不可达（门内）的 abort**，即不需要任何新对外假设：`maybe_append` 的 `conflict <= committed`、
+`truncate_and_append` 越界、`find_conflict_by_term` 的 `None`、`has_unapplied_conf_changes` 的两处、
+`become_candidate` 自 Leader、`vote_resp_msg_type`、`prepare_send_entries` 在 Snapshot 态或满窗、
+`MsgTransferLeader` / `MsgReadIndex` 转发（门外类型）、`become_leader` 的空条目被拒、`stable_entries` /
+`stable_snap` 不匹配（`persist_contract` 已含）、`next_entries` 的存储失败（S）。
+
+**自我限定。** (1) S、B23、R、R' 都是宿主契约：本端口把它们写成 `RawNode` 入口的前置条件并在
+`valid_incoming` 里可判定的部分做了判定，但 `RawNode::new` 仍 `external_body`，它的 `wf` 后置里
+新加的 apply 游标子句是**信任**的——这恰是第一行那个候选的位置。(2) 对拍与基准不受影响：全部改动是契约，
+无一行执行逻辑变化（diff-2 规则）。
+
 ## 5. diff-2 规则（Phase 2 起生效）
 
 - 插桩只加行：`git diff <A2 基线> -- src/ports/raftrs` 的每一个 `+` 行必须是

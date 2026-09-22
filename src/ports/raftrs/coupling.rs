@@ -496,6 +496,9 @@ impl<T: Storage> Raft<T> {
         // a candidate or leader holds its own vote (raft-rs votes for itself
         // when it campaigns; the vote only moves at a term change)
         &&& self.r.state != StateRole::Follower ==> self.r.vote == self.r.id
+        // [0b-0] a candidate or leader is past term 0 (it incremented the term to campaign);
+        // what keeps the leader's `maybe_commit` term match inside the log
+        &&& self.r.state != StateRole::Follower ==> self.r.term >= 1
         // a leader's progress table stays inside its (append-only) log
         &&& self.r.state == StateRole::Leader ==> forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) ==>
                 self.prs.progress@[id].matched <= self.r.raft_log.spec_last_index()
@@ -512,6 +515,8 @@ impl<T: Storage> Raft<T> {
     pub open spec fn gate_base(&self) -> bool {
         &&& self.r.id != 0
         &&& self.r.raft_log.uncompacted()
+        // [0b-0] the store serves committed reads synchronously (raft-rs aborts otherwise)
+        &&& self.r.raft_log.store.synchronous()
         &&& self.r.raft_log.spec_last_index() >= 0
         &&& self.r.pending_request_snapshot == INVALID_INDEX
         &&& self.r.lead_transferee is None

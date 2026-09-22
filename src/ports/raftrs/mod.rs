@@ -76,6 +76,11 @@ macro_rules! debug_assert_eq {
 macro_rules! debug_assert_ne {
     ($($t:tt)*) => { if cfg!(debug_assertions) { assert_ne!($($t)*) } };
 }
+// [0b-0] capacity-bookkeeping assertions route to the trusted `abort_alloc`
+// (see shims.rs); every other assertion is a proof obligation.
+macro_rules! debug_assert_alloc {
+    ($c:expr $(,)?) => { if cfg!(debug_assertions) { if !($c) { crate::ports::raftrs::shims::abort_alloc("capacity assertion failed") } } };
+}
 macro_rules! unreachable {
     ($($t:tt)*) => { crate::ports::raftrs::shims::abort("internal error: entered unreachable code") };
 }

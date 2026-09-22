@@ -188,6 +188,12 @@ impl Unstable {
     /// last index, if there is any.
     pub fn stable_entries(&mut self, index: u64, term: u64)
         requires old(self).wf(),
+            // [0b-0] raft-rs's contract (the three aborts below): the snapshot was stabled
+            // first, and (index, term) is the window's last entry
+            old(self).snapshot is None,
+            old(self).entries.len() > 0,
+            old(self).entries@.last().index == index,
+            old(self).entries@.last().term == term,
         ensures
             self.wf(), self.offset >= old(self).offset, self.snapshot == old(self).snapshot,
             // [port, A3] the window is emptied and moves past the entries it held
@@ -224,6 +230,9 @@ impl Unstable {
     /// Clears the unstable snapshot.
     pub fn stable_snap(&mut self, index: u64)
         requires old(self).wf(),
+            // [0b-0] raft-rs's contract: a pending snapshot at exactly this index
+            old(self).snapshot is Some,
+            old(self).snapshot.unwrap().spec_metadata().index == index,
         ensures self.wf(), self.offset == old(self).offset, self.snapshot is None, self.entries == old(self).entries,
     {
         if let Some(snap) = &self.snapshot {
@@ -274,6 +283,8 @@ impl Unstable {
             ents@[0].index >= 1,
             // with a pending snapshot nothing lands below it (RaftLog checks `after < committed`)
             old(self).snapshot is Some ==> ents@[0].index >= old(self).offset,
+            // [0b-0] ents start inside or right after the window (the bounds check aborts otherwise)
+            ents@[0].index <= old(self).offset + old(self).entries.len(),
         ensures
             self.wf(),
             self.snapshot == old(self).snapshot,
@@ -364,7 +375,7 @@ impl Unstable {
     /// Panics if the `lo` or `hi` are out of bounds.
     /// Panics if `lo > hi`.
     pub fn slice(&self, lo: u64, hi: u64) -> (out: &[Entry])
-        requires self.wf(),
+        requires self.wf(), lo <= hi, self.offset <= lo, hi <= self.offset + self.entries.len(),
         ensures
             out@ == self.entries@.subrange(lo - self.offset, hi - self.offset),
             self.offset <= lo, lo <= hi, hi <= self.offset + self.entries.len(),
@@ -380,6 +391,8 @@ impl Unstable {
     /// entries themselves.
     pub fn must_check_outofbounds(&self, lo: u64, hi: u64)
         requires self.wf(),
+            // [0b-0] the check's two aborts are the caller's obligation
+            lo <= hi, self.offset <= lo, hi <= self.offset + self.entries.len(),
         ensures lo <= hi, self.offset <= lo, hi <= self.offset + self.entries.len(),
     {
         if lo > hi {
