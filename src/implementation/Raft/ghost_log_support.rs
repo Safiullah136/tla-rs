@@ -8,6 +8,7 @@
 use vstd::prelude::*;
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::membership::*;
 use crate::protocol::Raft::ghost_log::*;
 
 verus! {
@@ -562,7 +563,7 @@ pub proof fn lemma_repl_set_count(v: Seq<u64>, my: u64, mi: Map<u64, u64>, idx: 
 /// literal is identical to the one inside replicator_count, so Verus's
 /// encoding identifies the two terms.
 pub open spec fn replicator_set(s: LState, c: LConstants, idx: int) -> Set<int> {
-    c.servers.filter(|v: int| v == c.my_id
+    s.config.filter(|v: int| v == c.my_id
         || (s.match_index.contains_key(v as u64) && s.match_index[v as u64] as int >= idx))
 }
 
@@ -578,7 +579,7 @@ pub proof fn lemma_replicator_set_concrete(
     s: LState, c: LConstants, idx: int, v: Seq<u64>, my: u64,
 )
     requires
-        c.servers == votes_view(v),
+        s.config == votes_view(v), // [A9] the replicators are counted over the applied configuration
         c.my_id == my as int,
     ensures
         replicator_set(s, c, idx) == repl_set(v, my, s.match_index, idx),
@@ -591,7 +592,7 @@ pub proof fn lemma_replicator_set_concrete(
         replicator_set(s, c, idx).contains(y) == repl_set(v, my, s.match_index, idx).contains(y)
     by {
         if replicator_set(s, c, idx).contains(y) {
-            assert(c.servers.contains(y));
+            assert(s.config.contains(y));
             assert(votes_view(v).contains(y));
             let x = choose|x: u64| y == x as int && v.contains(x);
             // The filter closure at the u64 image is exactly repl_match.
@@ -602,10 +603,43 @@ pub proof fn lemma_replicator_set_concrete(
             let x = choose|x: u64| #![auto] y == x as int && v.contains(x)
                 && repl_match(my, s.match_index, idx, x);
             assert(votes_view(v).contains(x as int));
-            assert(c.servers.contains(y));
+            assert(s.config.contains(y));
         }
     }
     assert(replicator_set(s, c, idx) =~= repl_set(v, my, s.match_index, idx));
+}
+
+/// [A9] The experiment host replicates commands only: its log carries no
+/// configuration entry, so every "committed configurations applied" guard
+/// is vacuous.
+pub proof fn lemma_log_view_no_conf(s: LState, v: Seq<ExpLogEntry>)
+    requires s.log == log_view(v),
+    ensures
+        forall|i: int| !(#[trigger] conf_entry_at(s, i)),
+        committed_confs_applied(s),
+{
+    assert forall|i: int| !(#[trigger] conf_entry_at(s, i)) by {
+        if 1 <= i <= s.log.len() {
+            assert(s.log[i - 1] == LLogEntry { term: v[i - 1].term as int, value: v[i - 1].value as int, change: LConfChange::NoChange });
+        }
+    }
+}
+
+/// [A9] The vote tally is inside the peers, hence inside the server set.
+pub proof fn lemma_votes_view_subset(v: Seq<u64>, peers: Seq<u64>, servers: Set<int>)
+    requires
+        forall|x: u64| v.contains(x) ==> peers.contains(x),
+        forall|x: u64| #![auto] peers.contains(x) == servers.contains(x as int),
+    ensures
+        votes_view(v).subset_of(servers),
+        votes_view(v).intersect(servers) =~= votes_view(v),
+{
+    lemma_votes_view(v);
+    lemma_votes_view_full(v);
+    assert forall|y: int| #![auto] votes_view(v).contains(y) implies servers.contains(y) by {
+        let x = choose|x: u64| y == x as int && v.contains(x);
+        assert(peers.contains(x));
+    }
 }
 
 } // verus!

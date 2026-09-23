@@ -184,4 +184,21 @@ pub exec fn Celection_quorum_ok(s: &CState) -> (r: bool)
     n >= maj
 }
 
+/// [A9] `LLoadConfig` at run time (the spec action is refinement-target
+/// only, so the transpiler emits no handler for it): the applied
+/// configuration becomes the initial configuration. The transpiled host calls
+/// it once, right after `CInit`.
+pub exec fn CLoadConfig(s: &CState, c: &CConstants) -> (res: CState)
+    requires s.valid(), c.valid(), s@.config == Set::<int>::empty(), s@.conf_index == 0,
+    ensures res.valid(), LLoadConfig(s@, res@, c@, Seq::<LRaftMessage>::empty()),
+{
+    let mut res = s.clone();
+    res.config = std::sync::Arc::new(crate::common::collections::hashsets::clone_hashset_u64(&c.init_config));
+    proof {
+        assert(res@.config == c@.init_config);
+        assert(res@ == (LState { config: c@.init_config, ..s@ }));
+    }
+    res
+}
+
 } // verus!

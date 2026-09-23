@@ -22,6 +22,7 @@
 use vstd::prelude::*;
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::membership::*;
 use crate::protocol::Raft::read_index::*;
 use crate::protocol::Raft::ghost_log::{
     Entry as GEntry, ActionLabel, LogField, LogValue, replay, apply_set, init_state, log_inv,
@@ -87,6 +88,29 @@ pub open spec fn unrank(voters: Set<u64>, i: int) -> u64 {
 /// A set of raft ids as a set of server indices.
 pub open spec fn idx_view(voters: Set<u64>, s: Set<u64>) -> Set<int> {
     s.map(|x: u64| rank(voters, x))
+}
+
+/// [A9] The index view of a subset of the voters lies inside the (static)
+/// configuration: the server indices 0..N-1.
+pub proof fn lemma_idx_view_in_config(voters: Set<u64>, s: Set<u64>)
+    requires s.subset_of(voters),
+    ensures
+        idx_view(voters, s).subset_of(Set::<int>::range(0, voters.len() as int)),
+        idx_view(voters, s).intersect(Set::<int>::range(0, voters.len() as int)) =~= idx_view(voters, s),
+{
+    broadcast use vstd::set::Set::lemma_map_contains;
+    assert forall|y: int| #![auto] idx_view(voters, s).contains(y)
+        implies Set::<int>::range(0, voters.len() as int).contains(y) by {
+        let x = choose|x: u64| #![auto] s.contains(x) && y == rank(voters, x);
+        lemma_rank_bounds(voters, x);
+    }
+}
+
+/// [A9] The static configuration has as many indices as there are voters.
+pub proof fn lemma_config_view_len(voters: Set<u64>)
+    ensures Set::<int>::range(0, voters.len() as int).len() == voters.len(),
+{
+    vstd::set_lib::range_set_properties::<int>(0, voters.len() as int);
 }
 
 /// A voter's rank is a valid server index.
@@ -1442,9 +1466,15 @@ impl<T: Storage> Raft<T> {
         assert(self.reads_view()[k].acks == idx_view(voters, acks));
         assert(self.reads_view()[k].acks.len() == acks.len());
         assert(voters.len() > 0) by { assert(voters.contains(self.r.id)); }
+        // [A9] the acknowledgers are server indices of the (static) configuration
+        lemma_idx_view_in_config(voters, acks);
+        assert(self.reads_view()[k].acks.intersect(self.config_view()) =~= self.reads_view()[k].acks);
+        lemma_config_view_len(voters);
+        assert(majority(self.config_view()) == voters.len() / 2 + 1);
         self.lemma_reads_view_distinct();
         if read_quorum_reached(self.reads_view(), cv, self.config_view()) {
-            let j = choose|j: int| 0 <= j < self.reads_view().len() && (#[trigger] self.reads_view()[j]).ctx == cv && self.reads_view()[j].acks.len() >= majority(self.config_view());
+            let j = choose|j: int| 0 <= j < self.reads_view().len() && (#[trigger] self.reads_view()[j]).ctx == cv
+                && self.reads_view()[j].acks.intersect(self.config_view()).len() as int >= majority(self.config_view());
             assert(j == k);
         }
     }
@@ -1581,7 +1611,12 @@ impl<T: Storage> Raft<T> {
             assert(req.acks =~= Set::<int>::empty().insert(pre.c@.my_id));
             vstd::set::lemma_set_insert_len(Set::<int>::empty(), pre.c@.my_id);
         }
+        lemma_config_view_len(self.voters());
         assert(majority(self.config_view()) == 1);
+        // [A9] the leader's own index is in its configuration
+        pre.lemma_my_id_in_config();
+        assert(self.config_view() == pre.config_view());
+        assert(req.acks.intersect(self.config_view()) =~= req.acks);
         assert(seq![req][0].ctx == req.ctx);
         lemma_read_pos_unique(seq![req], req.ctx, 0);
         assert(seq![req].take(1) =~= seq![req]);
@@ -3281,14 +3316,105 @@ impl<T: Storage> Raft<T> {
         lemma_idx_view_len(voters, granted);
     }
 
+    /// [A9] The vote view lies inside the configuration (the voters' ranks).
+    pub proof fn lemma_votes_view_in_config(&self)
+        requires self.gate_base(), self.c_bound(),
+        ensures
+            self.votes_view().subset_of(self.config_view()),
+            self.votes_view().intersect(self.config_view()) =~= self.votes_view(),
+    {
+        let voters = self.voters();
+        let granted = self.prs.votes@.dom().filter(|i: u64| self.prs.votes@[i]);
+        assert(granted.subset_of(voters));
+        lemma_idx_view_in_config(voters, granted);
+    }
+
+    /// [A9] This node's index is in its configuration.
+    pub proof fn lemma_my_id_in_config(&self)
+        requires self.gate_base(), self.c_bound(),
+        ensures self.config_view().contains(self.c@.my_id),
+    {
+        lemma_rank_bounds(self.voters(), self.r.id);
+    }
+
+    /// [A9] Inside the gate the log carries commands only: no configuration
+    /// entry waits to be applied.
+    pub proof fn lemma_log_view_no_conf(&self, s: LState)
+        requires s.log == self.r.raft_log.log_view(),
+        ensures committed_confs_applied(s),
+    {
+        assert forall|i: int| !(#[trigger] conf_entry_at(s, i)) by {
+            if 1 <= i <= s.log.len() {
+                assert(s.log[i - 1].change == LConfChange::NoChange);
+            }
+        }
+    }
+
+    /// [A9] The election guards of a spontaneous campaign at this node, for
+    /// a segment start state whose configuration and log are this node's.
+    pub proof fn lemma_timeout_ok(&self, s: LState)
+        requires
+            self.gate_base(), self.c_bound(),
+            s.config == self.config_view(),
+            s.log == self.r.raft_log.log_view(),
+        ensures timeout_ok(s, self.c@),
+    {
+        self.lemma_my_id_in_config();
+        self.lemma_log_view_no_conf(s);
+    }
+
     // -----------------------------------------------------------
-    // Base case: LInit
+    // Base case: LInit, then LLoadConfig
     // -----------------------------------------------------------
 
-    /// A fresh node with an empty ghost log is coupled: the empty log
-    /// replays to `init_state`, which is the view of a term-0 follower
-    /// with an empty log, no vote, commit 0 and empty shadows.
-    pub proof fn lemma_init_coupled(&self)
+    /// [A9] The applied configuration is loaded at construction: one
+    /// spontaneous, closed segment `Tick, Set(Config), Close(LoadConfig)`
+    /// on the empty log, after which the node is coupled.
+    pub fn load_config(&mut self)
+        requires
+            old(self).log@ == Seq::<GEntry>::empty(),
+            old(self).r.term == 0,
+            old(self).r.vote == 0,
+            old(self).r.state == StateRole::Follower,
+            old(self).r.raft_log.spec_last_index() == 0,
+            old(self).r.raft_log.committed == 0,
+            old(self).votes_g@ == Set::<int>::empty(),
+            old(self).match_g@ == Map::<u64, u64>::empty(),
+            old(self).next_g@ == Map::<u64, u64>::empty(),
+            old(self).r.read_only.len() == 0,
+            old(self).served_g@ == Set::<int>::empty(),
+            old(self).wf(), old(self).gate(), old(self).c_bound(), old(self).role_inv(), old(self).wire_ok(),
+        ensures
+            self.inv(),
+            ghost_frame(old(self), self),
+    {
+        let ghost c = self.c@;
+        proof { self.lemma_init_replay(); }
+        let ghost l0 = self.log@;
+        self.log = Ghost(l0.push(GEntry::Tick));
+        proof {
+            lemma_seg_open(l0, GEntry::Tick, c);
+            lemma_routed_push_non_close(l0, GEntry::Tick);
+            self.lemma_wire_ok_push(l0, GEntry::Tick);
+        }
+        self.ghost_set(Ghost(LogField::Config), Ghost(LogValue::VIntSet(c.init_config)));
+        proof {
+            assert(replay(self.log@) == (LState { config: c.init_config, ..init_state() }));
+            assert(c.init_config == self.config_view());
+            assert(self.coupled());
+            assert(seg_state(self.log@) == init_state());
+            assert(seg_sends(self.log@) == Seq::<LRaftMessage>::empty());
+            assert(LLoadConfig(init_state(), replay(self.log@), c, seg_sends(self.log@)));
+            assert(seg_dsts_ok(self.log@, ActionLabel::LoadConfig)) by {
+                lemma_no_send_entries(self.log@, last_boundary(self.log@), self.log@.len() as int);
+            }
+        }
+        self.close_seg(Ghost(ActionLabel::LoadConfig));
+    }
+
+    /// The empty ghost log replays to `init_state`, and the fresh node's view
+    /// is `init_state` with its configuration.
+    pub proof fn lemma_init_replay(&self)
         requires
             self.log@ == Seq::<GEntry>::empty(),
             self.r.term == 0,
@@ -3299,10 +3425,11 @@ impl<T: Storage> Raft<T> {
             self.votes_g@ == Set::<int>::empty(),
             self.match_g@ == Map::<u64, u64>::empty(),
             self.next_g@ == Map::<u64, u64>::empty(),
-            self.r.read_only.len() == 0, // [A8]
+            self.r.read_only.len() == 0,
             self.served_g@ == Set::<int>::empty(),
         ensures
-            self.coupled(),
+            replay(self.log@) == init_state(),
+            self.state_view() == (LState { config: self.config_view(), ..init_state() }),
             log_inv(self.log@, self.c@),
             fully_closed(self.log@),
             log_wf(self.log@),
@@ -3311,10 +3438,11 @@ impl<T: Storage> Raft<T> {
         assert(self.r.raft_log.log_view() =~= Seq::<LLogEntry>::empty());
         assert(self.reads_view() =~= Seq::<LReadReq>::empty());
         assert(replay(self.log@) == init_state());
-        assert(self.state_view() == init_state());
         lemma_empty_log_refines(self.c@);
         lemma_routed_empty();
     }
+
+
 }
 
 } // verus!

@@ -41,6 +41,7 @@ use crate::ports::raftrs::shims::slog::info;
 
 use vstd::prelude::*;
 use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
+use crate::protocol::Raft::ghost_log::fully_closed;
 use crate::protocol::Raft::types::LConstants;
 use crate::ports::raftrs::coupling::rank;
 use crate::ports::raftrs::raft::RaftCore; // [0b-0] named in the advance contracts
@@ -541,7 +542,7 @@ impl<T: Storage> RawNode<T> {
             &&& n.records@.len() == 0
             // [A3] the base case of the ghost-log induction: LInit
             &&& n.raft.inv()
-            &&& n.raft.log@ == Seq::<GhostEntry>::empty()
+            &&& fully_closed(n.raft.log@) // [A9] the configuration load is the first closed segment
         },
     {
         if !Self::config_in_gate(config) {
@@ -588,9 +589,10 @@ impl<T: Storage> RawNode<T> {
             assert(r.gate_base());
             assert(r.gate_role());
             assert(r.gate());
-            r.lemma_init_coupled();
-            assert(r.inv());
         }
+        // [A9] load the (static) configuration: the first closed segment
+        r.load_config();
+        proof { assert(r.inv()); }
         let mut rn = RawNode {
             raft: r,
             prev_hs: Default::default(),

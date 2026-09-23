@@ -62,6 +62,7 @@ use vstd::prelude::*;
 use std::collections::HashMap;
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::membership::*;
 use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::ghost_log::*;
 use crate::implementation::Raft::ghost_log_support::*;
@@ -128,6 +129,9 @@ impl ExpNode {
         // [A8] the stage-1 line takes no reads: the read state stays empty
         &&& r.pending_reads == Seq::<LReadReq>::empty()
         &&& r.served_ctxs == Set::<int>::empty()
+        // [A9] the configuration is loaded at construction and never changes
+        &&& r.config == self.c@.init_config
+        &&& r.conf_index == 0
     }
 
     /// The constants the node was configured with agree with its ghost
@@ -135,7 +139,11 @@ impl ExpNode {
     /// construction; part of inv, so contracts never mention it.
     pub open spec fn c_bound(self) -> bool {
         &&& self.c@.my_id == self.my_id as int
-        &&& majority(self.c@.init_config) == self.quorum as int /* [A9 TODO] */
+        // [A9] a static cluster: the initial configuration is the whole server
+        // set, and the quorum threshold is its majority
+        &&& self.c@.init_config == self.c@.servers
+        &&& self.c@.servers.contains(self.c@.my_id)
+        &&& majority(self.c@.init_config) == self.quorum as int
         &&& forall|x: u64| #![auto] self.peers@.contains(x) == self.c@.servers.contains(x as int)
     }
 
@@ -151,6 +159,8 @@ impl ExpNode {
         &&& fully_closed(self.log@)
         &&& wf(self.log@)
         &&& self.votes@.no_duplicates()
+        // [A9] the tally counts peers only (so it lies inside the configuration)
+        &&& forall|x: u64| self.votes@.contains(x) ==> self.peers@.contains(x)
     }
 
     /// The verified base case of the induction: a fresh node, bound at
@@ -159,7 +169,9 @@ impl ExpNode {
     pub fn new(my_id: u64, quorum: u64, peers: Vec<u64>, Ghost(c): Ghost<LConstants>) -> (node: Self)
         requires
             c.my_id == my_id as int,
-            majority(c.init_config) == quorum as int, /* [A9 TODO] */
+            c.init_config == c.servers,
+            c.servers.contains(c.my_id),
+            majority(c.init_config) == quorum as int,
             forall|x: u64| #![auto] peers@.contains(x) == c.servers.contains(x as int),
         ensures
             node.inv(),
@@ -168,7 +180,7 @@ impl ExpNode {
             node.quorum == quorum,
             node.peers == peers,
     {
-        let node = ExpNode {
+        let mut node = ExpNode {
             current_term: 0,
             role: ExpRole::Follower,
             has_voted: false,
@@ -191,8 +203,27 @@ impl ExpNode {
             assert(log_view(node.raft_log@) =~= Seq::<LLogEntry>::empty());
             assert(node.votes@ =~= Seq::<u64>::empty());
             assert(votes_view(node.votes@) =~= Set::<int>::empty());
-            assert(node.coupled());
             lemma_empty_log_refines(c);
+        }
+        // [A9] LLoadConfig at construction: the applied configuration becomes
+        // the initial configuration (one spontaneous, closed segment).
+        let ghost l0 = node.log@;
+        node.log = Ghost(node.log@.push(Entry::Tick));
+        proof { lemma_seg_open(l0, Entry::Tick, c); }
+        let ghost l1 = node.log@;
+        node.log = Ghost(node.log@.push(Entry::Set(LogField::Config, LogValue::VIntSet(c.init_config))));
+        proof {
+            lemma_seg_set(l1, LogField::Config, LogValue::VIntSet(c.init_config), c);
+            assert(seg_state(node.log@) == init_state());
+            assert(replay(node.log@) == LState { config: c.init_config, ..init_state() });
+            assert(seg_sends(node.log@) == Seq::<LRaftMessage>::empty());
+            assert(LLoadConfig(init_state(), replay(node.log@), c, seg_sends(node.log@)));
+        }
+        let ghost l2 = node.log@;
+        node.log = Ghost(node.log@.push(Entry::Close(ActionLabel::LoadConfig)));
+        proof {
+            lemma_seg_close(l2, ActionLabel::LoadConfig, c);
+            assert(node.coupled());
         }
         node
     }
@@ -705,7 +736,12 @@ impl ExpNode {
                 // The cardinality discharge: concrete count -> abstract set size.
                 lemma_votes_view_len(self.votes@);
                 assert(s_v.votes_granted == votes_view(self.votes@));
-                assert(s_v.votes_granted.len() >= majority(c.init_config) /* [A9 TODO] */);
+                assert(s_v.votes_granted.len() >= majority(c.init_config));
+                // [A9] the tally is inside the configuration (the whole server set)
+                lemma_votes_view_subset(self.votes@, self.peers@, c.servers);
+                assert(s_v.config == c.init_config);
+                assert(s_v.votes_granted.intersect(s_v.config) =~= s_v.votes_granted);
+                assert(election_quorum_ok(s_v));
                 assert(s_v.role is Candidate);
                 assert(LBecomeLeader(s_v, replay(self.log@), c, seg_sends(self.log@)));
             }
@@ -1048,9 +1084,12 @@ impl ExpNode {
             // The quorum guard: loop count -> closure-free set cardinality
             // -> the spec's filter cardinality.
             lemma_replicator_count_is_set(s0, c, nci as int);
+            assert(s0.config == c.init_config);
+            assert(s0.config == votes_view(self.peers@));
             lemma_replicator_set_concrete(s0, c, nci as int, self.peers@, self.my_id);
             lemma_repl_set_count(self.peers@, self.my_id, s0.match_index, nci as int);
-            assert(replicator_count(s0, c, nci as int) >= majority(c.init_config) /* [A9 TODO] */);
+            assert(replicator_count(s0, c, nci as int) >= majority(s0.config));
+            assert(commit_quorum_ok(s0, c, nci as int));
             // The remaining guards, from path conditions through coupling.
             assert(s0.log[nci as int - 1].term == s0.current_term);
             assert(LAdvanceCommitIndex(s0, replay(self.log@), c, nci as int,
@@ -1131,6 +1170,12 @@ impl ExpNode {
         proof {
             assert(seg_sends(self.log@) =~= seq![rv]);
             assert(LTimeout(s0, replay(self.log@), c, seg_sends(self.log@)));
+            // [A9] the election guards: this node is in its configuration, and
+            // no configuration entry waits to be applied (there is none)
+            assert(s0.config == c.init_config);
+            assert(s0.config.contains(c.my_id));
+            lemma_log_view_no_conf(s0, self.raft_log@);
+            assert(timeout_ok(s0, c));
         }
         self.close_seg(Ghost(lab));
     }

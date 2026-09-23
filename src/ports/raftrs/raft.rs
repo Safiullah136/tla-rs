@@ -70,6 +70,7 @@ use crate::ports::raftrs::alpha::value_view;
 use crate::protocol::Raft::ghost_log::{replay, seg_trigger, seg_sends, seg_state, ActionLabel, LogField, LogValue, Entry as GEntry, fully_closed, log_inv, wf as log_wf, routed, dst_ok};
 use crate::protocol::Raft::types::{LState, LServerRole, LLogEntry, LRaftMessage, LReadReq, LConfChange};
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::membership::*;
 use crate::protocol::Raft::read_index::*;
 
 verus! {
@@ -2562,6 +2563,15 @@ impl<T: Storage> Raft<T> {
             "invalid transition [follower -> leader]"
         );
         let ghost s0 = replay(self.log@);
+        proof {
+            // [A9] the tally is a majority of the applied configuration: the
+            // vote view lies inside the (static) configuration
+            self.lemma_votes_view_in_config();
+            assert(s0.votes_granted == self.votes_view());
+            assert(s0.config == self.config_view());
+            assert(s0.votes_granted.intersect(s0.config) =~= s0.votes_granted);
+            assert(election_quorum_ok(s0));
+        }
         let term = self.term;
         self.reset(term);
         self.r.leader_id = self.id;
@@ -4667,6 +4677,13 @@ impl<T: Storage> Raft<T> {
                     assert(s_seg.log[s_seg.commit_index - 1].term == pre.r.raft_log.spec_term_at(pre.r.raft_log.committed as int));
                 }
                 assert(LTimeout(s_seg, replay(self.log@), self.c@, seg_sends(self.log@)));
+                // [A9] the election guards (raft-rs `hup`): a voter of its
+                // configuration with no committed configuration entry pending
+                // (the segment's start state carries this node's configuration
+                // and log: the campaign's writes touch neither)
+                assert(s_seg.config == pre.config_view());
+                assert(s_seg.log == pre.r.raft_log.log_view());
+                pre.lemma_timeout_ok(s_seg);
             }
         }
         let ghost k_send = self.log@.len() - 1;

@@ -127,7 +127,7 @@ impl ProtocolHost for RaftHost {
     type Cfg = RaftConfig;
 
     fn init(config: &Self::Cfg) -> Option<Self> {
-        Some(RaftHost { state: raft_gen::CInit(&config.constants), client_request_counter: 0,
+        Some(RaftHost { state: crate::implementation::Raft::membership_helpers::CLoadConfig(&raft_gen::CInit(&config.constants), &config.constants), client_request_counter: 0, // [A9] load the (static) configuration
             last_heartbeat: std::time::Instant::now(), last_heartbeat_sent: std::time::Instant::now(),
             election_timeout_ms: random_election_timeout() })
     }

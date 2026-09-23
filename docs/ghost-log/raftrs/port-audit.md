@@ -453,6 +453,27 @@ follower 已经持有那些 entries（no-op，commit 也不会越过 p，因为�
 - 差分测试 cfg 4（`pre_vote + check_quorum + max_size_per_msg`，随机 `read_index`，Ready 打印
   `read_states`）。
 
+### 6.7 A9-1：单节点成员变更，第一刀——静态配置下的端口（2026-09-24）
+
+spec 与安全证明先落地（`../spec/raft-spec.md` §7）；端口这一刀只把"配置作为状态"接进耦合层，**配置本身仍是
+静态的**（门：`enter_joint()` 为 None，voters 即全集），成员变更的动作、`EntryConfChange` 的解码与
+`apply_conf_change` 留到下一刀。改动：
+
+- **耦合层**（coupling.rs）：`config_view` = `range(0, N)`，`conf_index` 影子恒 0；`c_bound` 加
+  `init_config == range(0, N)`；`RawNode::new` 里 `load_config()`——构造后立即记一个自发的闭合段
+  `Tick, Set(Config), Close(LoadConfig)`（`LLoadConfig` 是 refinement 目标动作，无 transpile），所以
+  `new` 的后置从"ghost log 为空"改为"fully_closed"。四条新引理：`lemma_votes_view_in_config`（投票视图落在
+  配置内）、`lemma_my_id_in_config`、`lemma_log_view_no_conf`（门内日志无配置条目）、`lemma_timeout_ok`
+  （hup 守卫 `timeout_ok`）；`lemma_quorum_on_view` 与单节点读的引理按 `read_quorum_reached` 的新形
+  （按配置交集计数）改写。
+- **raft.rs**：`become_leader` 前证 `election_quorum_ok`（投票 ∩ 配置 = 投票）；`poll` 的 Timeout 段关闭
+  前证 `timeout_ok`（段起点的配置与日志就是本节点的）。diff-2 lint：0 处未登记。
+- **实验宿主**（implementation/Raft/ghost_log_exp.rs）同样在构造里记 LoadConfig 段，`c_bound` 加
+  `init_config == servers ∋ my_id`，inv 加"计票只含 peers"；`replicator_set` 改按 `s.config` 过滤。
+- **transpiled 宿主**（host.rs）：`CInit` 后调手写的 `CLoadConfig`（membership_helpers.rs）；同文件的
+  `config_members` 是**受信残留一处**（`external_body`：HashSet 迭代每键一次，vstd 有此规约但验证
+  for 循环不值得），与 `hashsets::hashset_to_vec` 同级。
+
 ## 7. diff-2 规则（A3 起生效）
 
 - 插桩只加行：`git diff <A2 基线> -- src/ports/raftrs` 的每一个 `+` 行必须是
