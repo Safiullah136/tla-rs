@@ -64,11 +64,17 @@ verus! {
         pub term_conf_index: Map<int, int>,
         pub term_commit_config: Map<int, Set<int>>,
         pub term_commit_conf_index: Map<int, int>,
-        /// [A9] One certificate per committed configuration entry, keyed by its
-        /// index in `commit_log`: the term that committed it, the configuration
-        /// (and its index) the committing leader had applied, and the majority
-        /// of that configuration that had replicated it.
+        /// [A9] Certificates of committed configuration entries. `conf_certs`
+        /// keys an entry's index in `commit_log` to the commit step that first
+        /// extended `commit_log` past it (the read argument needs the step that
+        /// came first). `term_conf_certs` keys (term, index) to the step at
+        /// which THAT term's leader first committed past the entry (the
+        /// commit-transfer and election arguments need a committing term at or
+        /// below a given one). Both record the configuration (and its index)
+        /// the leader had applied, the majority of it that had replicated the
+        /// step's commit index, and that commit index.
         pub conf_certs: Map<int, LConfCert>,
+        pub term_conf_certs: Map<(int, int), LConfCert>,
     }
 
     /// [A9] The commit certificate of a configuration entry (see `conf_certs`).
@@ -77,6 +83,7 @@ verus! {
         pub config: Set<int>,
         pub conf_index: int,
         pub quorum: Set<int>,
+        pub commit: int,
     }
 
     /// [A9] The certificates of the configuration entries at indices in
@@ -90,6 +97,18 @@ verus! {
         } else {
             let m2 = add_conf_certs(m, log, lo, hi - 1, cert);
             if 0 < hi <= log.len() && !(log[hi - 1].change is NoChange) { m2.insert(hi, cert) } else { m2 }
+        }
+    }
+
+    /// [A9] The same, keyed by (cert.term, index).
+    pub open spec fn add_term_conf_certs(m: Map<(int, int), LConfCert>, log: Seq<LLogEntry>, lo: int, hi: int, cert: LConfCert) -> Map<(int, int), LConfCert>
+        decreases hi - lo,
+    {
+        if hi <= lo {
+            m
+        } else {
+            let m2 = add_term_conf_certs(m, log, lo, hi - 1, cert);
+            if 0 < hi <= log.len() && !(log[hi - 1].change is NoChange) { m2.insert((cert.term, hi), cert) } else { m2 }
         }
     }
 
@@ -142,6 +161,7 @@ verus! {
         &&& ds.term_commit_config == Map::<int, Set<int>>::empty()
         &&& ds.term_commit_conf_index == Map::<int, int>::empty()
         &&& ds.conf_certs == Map::<int, LConfCert>::empty()
+        &&& ds.term_conf_certs == Map::<(int, int), LConfCert>::empty()
     }
 
     /// The atomic action a received message triggers, with the action's
@@ -384,7 +404,7 @@ verus! {
     /// and every follower whose match_index reaches `idx`. This is exactly the
     /// set `replicator_count` measures.
     pub open spec fn replicators(s: LState, c: LConstants, idx: int) -> Set<int> {
-        c.servers.filter(|v: int|
+        s.config.filter(|v: int|
             v == c.my_id
             || (s.match_index.contains_key(v as u64)
                 && s.match_index[v as u64] as int >= idx))
@@ -440,9 +460,15 @@ verus! {
             })
         &&& ds_.conf_certs == (if leader_committed(s, s_) && s_.commit_index > ds.commit_log.len() {
                 add_conf_certs(ds.conf_certs, s_.log, ds.commit_log.len() as int, s_.commit_index,
-                    LConfCert { term: t, config: s.config, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index) })
+                    LConfCert { term: t, config: s.config, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index })
             } else {
                 ds.conf_certs
+            })
+        &&& ds_.term_conf_certs == (if leader_committed(s, s_) {
+                add_term_conf_certs(ds.term_conf_certs, s_.log, s.commit_index, s_.commit_index,
+                    LConfCert { term: t, config: s.config, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index })
+            } else {
+                ds.term_conf_certs
             })
         &&& ds_.commit_log == (if leader_committed(s, s_) && s_.commit_index > ds.commit_log.len() {
                 s_.log.take(s_.commit_index)

@@ -36,6 +36,7 @@ use crate::protocol::Raft::refinement_proof::message_invariants::*;
 use crate::protocol::Raft::refinement_proof::invariants::*;
 use crate::protocol::Raft::refinement_proof::step_kinds::*;
 use crate::protocol::Raft::refinement_proof::log_induction::*;
+use crate::protocol::Raft::refinement_proof::log_induction_frame::*;
 use crate::protocol::Raft::refinement_proof::log_induction_terms::*;
 use crate::protocol::Raft::refinement_proof::log_induction_votes::*;
 use crate::protocol::Raft::refinement_proof::log_induction_commit::*;
@@ -190,7 +191,8 @@ verus! {
         forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==> {
             let l = ds.term_leader[t];
             let vs = ds.term_voters[t];
-            &&& vs.len() >= ds.num_servers / 2 + 1
+            // [A9] the voters' size is stated against the election configuration
+            // (membership_invariants::TermConfigOk)
             &&& ds.vote_log.dom().contains((l, t))
             &&& ds.pre_election_votes.contains((l, t))
             &&& prefix_eq(ds.term_log[t], ds.vote_log[(l, t)], ds.vote_log[(l, t)].len() as int)
@@ -236,6 +238,9 @@ verus! {
             0 <= i < ds.num_servers && ds.server_states[i].role is Candidate ==> {
                 let s = ds.server_states[i];
                 &&& s.current_term >= 1
+                // [A9] A candidate holds no entry of its own term (it never accepted
+                // an append at that term: that would have made it a follower).
+                &&& last_term(s.log) < s.current_term
                 // A candidate's own vote record (a self-delivered RequestVote) is its frozen log.
                 &&& (ds.vote_log.dom().contains((i, s.current_term)) ==> ds.vote_log[(i, s.current_term)] == s.log)
                 &&& (forall |p: LRaftPacket| #![trigger ds.network.contains(p)]
@@ -512,6 +517,25 @@ verus! {
             }
     }
 
+    /// [A9] The same for EVERY recorded vote, with the truncating term at most
+    /// the vote's term: a vote cast after the term's election may have been
+    /// truncated by that term's leader.
+    pub open spec fn AllVotesAgree(ds: RaftDistributedState) -> bool {
+        forall |v: int, u: int| #![trigger ds.vote_log.dom().contains((v, u))]
+            ds.vote_log.dom().contains((v, u)) ==> {
+                &&& (forall |p: LRaftPacket| #![trigger ds.network.contains(p)] ds.network.contains(p) ==>
+                    match p.msg {
+                        LRaftMessage::AppendResponse { term, success, match_index, follower } =>
+                            (success && follower == v && term < u) ==>
+                                agrees_or_conflicted(ds, ds.vote_log[(v, u)], term, match_index, u, false),
+                        _ => true,
+                    })
+                &&& (forall |t: int| #![trigger ds.term_log.dom().contains(t)]
+                    ds.term_log.dom().contains(t) && ds.term_leader[t] == v && t < u ==>
+                        agrees_or_conflicted(ds, ds.vote_log[(v, u)], t, ds.term_log[t].len() as int, u, false))
+            }
+    }
+
     /// LFL for every server log.
     pub open spec fn ServerLogsFromLeaders(ds: RaftDistributedState) -> bool {
         forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers ==>
@@ -543,6 +567,7 @@ verus! {
         &&& ResponsesAgree(ds)
         &&& LeaderSelfAgrees(ds)
         &&& VotesAgree(ds)
+        &&& AllVotesAgree(ds)
         &&& ServerLogsFromLeaders(ds)
         // [A8] the read queue, the read messages, and the answered reads
         &&& ReadInvariants(ds)
@@ -667,12 +692,10 @@ verus! {
         requires
             RaftSafetyInvariant(ds),
             RaftDistributedNext(ds, ds_),
-            ElectionSafety(ds_),
             VotesGrantedAreServers(ds_),
             CandidateOrLeaderVotedForSelf(ds_),
             CandidateOrLeaderVotedForSelfId(ds_),
             VotersVotedForCandidate(ds_),
-            LeaderHasQuorum(ds_),
             CommitIndexBounded(ds_),
             SenderIntegrity(ds_),
             VoteResponseIntegrity(ds_),
@@ -687,6 +710,7 @@ verus! {
     {
         let st = extract_step(ds, ds_);
         assert(others_unchanged(ds, ds_, st.server_id));
+        lemma_election_inv_from_safety(ds); // [A9]
         lemma_step_facts(ds, ds_, st);
         // term records and server logs
         lemma_term_logs_well_formed_inductive(ds, ds_, st);
@@ -716,6 +740,7 @@ verus! {
         lemma_responses_agree_inductive(ds, ds_, st);
         lemma_leader_self_agrees_inductive(ds, ds_, st);
         lemma_votes_agree_inductive(ds, ds_, st);
+        lemma_all_votes_agree_inductive(ds, ds_, st);
         // leader completeness (uses the post-state records above)
         lemma_leader_completeness_ghost_inductive(ds, ds_, st);
     }
@@ -729,6 +754,7 @@ verus! {
     {
         let st = extract_step(ds, ds_);
         assert(others_unchanged(ds, ds_, st.server_id));
+        lemma_election_inv_from_safety(ds); // [A9]
         lemma_step_facts(ds, ds_, st);
         lemma_current_term_ge_log_terms_inductive2(ds, ds_, st);
     }
@@ -742,6 +768,7 @@ verus! {
     {
         let st = extract_step(ds, ds_);
         assert(others_unchanged(ds, ds_, st.server_id));
+        lemma_election_inv_from_safety(ds); // [A9]
         lemma_step_facts(ds, ds_, st);
         lemma_terms_non_negative_inductive2(ds, ds_, st);
     }

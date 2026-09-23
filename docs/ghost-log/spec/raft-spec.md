@@ -323,10 +323,28 @@ leader 日志含这前 n 条）现在按 q 的配置位置 b（提交时 leader 
 - **L2（leader）**：当选时同 L1；之后只在上一条应用后才提出新的（`confs_applied`）；所以提交任何一条
   索引时，已应用位置 ≥ 该索引之前的倒数第二条配置条目。
 
-ghost 历史相应改动：`term_config[T]` / `term_conf_index[T]`（当选时的配置和位置）；每条已提交的
-**配置条目**一份证书 `conf_certs: Map<index, {term, config, quorum}>`（提交它的 leader 的任期、当时已
-应用的配置、复制它的多数派）；`term_commit_quorum[T]` 改成按提交步记录配置。LCG / SCP 的陈述不变，
-`lemma_quorums_meet` 换成"相邻配置的多数派相交"加上面的三分情况。估计 4–6k 行。
+ghost 历史相应改动（2026-09-24 定稿，与代码一致）：`term_config[T]` / `term_conf_index[T]`（当选时的配置和
+位置）；`term_commit_config[T]` / `term_commit_conf_index[T]`（最近一次提交步时已应用的配置和位置，
+`term_commit_quorum[T]` 是它的多数派）；**两套配置证书**，都在 leader 的 AdvanceCommit 步写入，内容相同
+（写证书的任期、当时已应用的配置和位置、复制了该步 commit 位置的多数派、该步的 commit 位置）：
+
+- `term_conf_certs[(T, j)]`：任期 T 的 leader **自己的 commit 第一次越过**配置条目 j 的那一步。配套的存在性
+  子句：j 在 T 的提交记录之内 ⟹ 某个 ≤ T 的任期为 j 留了证书（leader 当选时继承的 commit 是更早任期做的）。
+  提交转移的"选举落后两步"情形和"不能二次选举"用它：它给出一个 **≤ t 的任期**，归纳能在 u 上递减。
+- `conf_certs[j]`：**全局 `commit_log` 第一次越过** j 的那一步。ReadIndex 用它：读请求入队时 j 已提交，
+  写证书的多数派成员那时已经到了写证书的任期，不可能再在读请求的任期回声。`read_blocked` 的
+  "不是 blocker 的投票者"相应推广为 `ack_ok`（也不在任何任期 > t、条目在快照之内的证书多数派里）。
+
+为什么要两套：只按索引记"第一个提交者"，转移归纳拿不到"任期 ≤ t"（时间顺序 ≠ 任期顺序，stale leader
+可以后提交）；只按任期记，读安全拿不到"读入队时证书已存在"。
+
+证明结构上的教训（用 `--profile` 量过）：`prefix_eq`、`log_from_leaders`、`TermLogsWellFormed` 三者通过日志
+下标项互相触发，任何把多条量化不变量堆进 requires 的引理即使正文平凡也会超 rlimit。解法是把不变量包折叠成
+`#[verifier::opaque]` 的 `transfer_inv` / `election_inv` / `read_inv`（`cert_ok`、`cert_before` 同样 opaque），只在
+叶子引理里 `reveal`，分派引理从不展开。选举安全 `ElectionSafety` 现在由 `LeadersOwnTermLogs` 直接导出，
+invariants.rs 里按全集计票的旧论证（`LeaderHasQuorum` 与不相交投票集）删除；`TermVotersOk` 不再含
+`|voters| ≥ N/2+1`；新增 `AllVotesAgree`（对选举之后投出的票，截断任期 ≤ 投票任期的非严格版本）和
+`CandidatesFrozen` 的 `last_term(log) < term`。
 
 ### 7.4 端口
 

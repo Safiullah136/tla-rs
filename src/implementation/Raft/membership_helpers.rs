@@ -9,6 +9,7 @@ use crate::protocol::Raft::raft::*;
 use crate::protocol::Raft::types::*;
 use vstd::prelude::*;
 use vstd::set_lib::*;
+use crate::implementation::Raft::helpers::*;
 use std::collections::HashSet;
 
 verus! {
@@ -25,6 +26,10 @@ pub proof fn lemma_voted_members_is_intersect(votes: Set<int>, config: Set<int>)
 }
 
 /// The members of a configuration as a vector (a snapshot to iterate over).
+/// Trusted like `hashsets::hashset_to_vec`: a HashSet iterates each key once
+/// (vstd states this of `HashSet::iter`, but a verified for-loop over the
+/// iterator is not worth its weight here).
+#[verifier(external_body)]
 pub fn config_members<S: core::hash::BuildHasher>(s: &HashSet<u64, S>) -> (out: Vec<u64>)
     ensures out@.to_set() == s@, out@.no_duplicates(), out.len() == s@.len(),
 {
@@ -33,39 +38,114 @@ pub fn config_members<S: core::hash::BuildHasher>(s: &HashSet<u64, S>) -> (out: 
     out
 }
 
+/// The mapped image of a sequence prefix's element set: one more element
+/// when the next element is taken.
+proof fn lemma_take_set_step(members: Seq<u64>, i: int)
+    requires 0 <= i < members.len(), members.no_duplicates(),
+    ensures
+        members.take(i + 1).to_set().map(|x: u64| x as int)
+            =~= members.take(i).to_set().map(|x: u64| x as int).insert(members[i] as int),
+        !members.take(i).to_set().map(|x: u64| x as int).contains(members[i] as int),
+{
+    broadcast use vstd::seq_lib::group_seq_properties;
+    broadcast use vstd::seq::Seq::to_set_ensures;
+    let f = |x: u64| x as int;
+    let m = members[i];
+    members.lemma_take_succ_push(i);
+    members.take(i).lemma_push_to_set_commute(m);
+    members.take(i).to_set().lemma_set_map_insert_commute(m, f);
+    assert(!members.take(i).to_set().contains(m)) by {
+        if members.take(i).to_set().contains(m) {
+            assert(members.take(i).contains(m));
+            let j = choose |j: int| 0 <= j < members.take(i).len() && #[trigger] members.take(i)[j] == m;
+            assert(members[j] == members[i]);
+            assert(j != i);
+            assert(false);
+        }
+    }
+    lemma_set_map_not_contains(members.take(i).to_set(), m);
+}
+
 /// Count the members of `config` that are in `votes` (both as u64 sets).
 /// The count is the cardinality of the spec-level intersection.
 pub exec fn count_voted_members(votes: &HashSet<u64>, config: &HashSet<u64>) -> (n: usize)
     ensures n as int == votes@.map(|x: u64| x as int).intersect(config@.map(|x: u64| x as int)).len(),
 {
-    let ghost vi = votes@.map(|x: u64| x as int);
-    let ghost ci = config@.map(|x: u64| x as int);
+    broadcast use vstd::std_specs::hash::group_hash_axioms;
     // iterate over a snapshot of the configuration's members
     let members: Vec<u64> = config_members(config);
     let mut n: usize = 0;
     let mut i: usize = 0;
     let ghost mut seen: Set<int> = Set::<int>::empty();
+    proof {
+        broadcast use vstd::seq::Seq::to_set_ensures;
+        assert(members@.take(0) =~= Seq::<u64>::empty());
+        assert(members@.take(0).to_set() =~= Set::<u64>::empty());
+        assert(seen =~= members@.take(0).to_set().map(|x: u64| x as int).intersect(votes@.map(|x: u64| x as int)));
+    }
     while i < members.len()
         invariant
             i <= members.len(),
+            n <= i,
             members@.to_set() == config@, members@.no_duplicates(),
-            seen =~= members@.take(i as int).to_set().map(|x: u64| x as int).intersect(vi),
+            seen =~= members@.take(i as int).to_set().map(|x: u64| x as int).intersect(votes@.map(|x: u64| x as int)),
             n as int == seen.len(),
             seen.finite(),
         decreases members.len() - i,
     {
         let m = members[i];
+        proof { lemma_take_set_step(members@, i as int); }
+        let ghost prev = members@.take(i as int).to_set().map(|x: u64| x as int);
+        let ghost next = members@.take(i as int + 1).to_set().map(|x: u64| x as int);
+        proof {
+            assert(next == prev.insert(m as int));
+            assert(!prev.contains(m as int));
+        }
         if votes.contains(&m) {
+            proof {
+                let vi = votes@.map(|x: u64| x as int);
+                assert(votes@.contains(m));
+                assert(votes@.map(|x: u64| x as int).contains(m as int));
+                assert(!seen.contains(m as int));
+                vstd::set::lemma_set_insert_len(seen, m as int);
+                let seen2 = seen.insert(m as int);
+                assert forall |z: int| #![auto] seen2.contains(z) <==> next.intersect(vi).contains(z) by {
+                    if z == m as int {
+                        assert(seen2.contains(z) && next.contains(z) && vi.contains(z));
+                    } else {
+                        assert(seen2.contains(z) <==> seen.contains(z));
+                        assert(next.contains(z) <==> prev.contains(z));
+                    }
+                }
+                assert(seen2 =~= next.intersect(vi));
+                seen = seen2;
+            }
             n = n + 1;
-            proof { seen = seen.insert(m as int); }
+        } else {
+            proof {
+                let vi = votes@.map(|x: u64| x as int);
+                assert(!votes@.contains(m));
+                assert(!votes@.map(|x: u64| x as int).contains(m as int)) by {
+                    if votes@.map(|x: u64| x as int).contains(m as int) {
+                        let a = choose |a: u64| votes@.contains(a) && (a as int) == (m as int);
+                        assert(a == m);
+                    }
+                }
+                assert forall |z: int| #![auto] seen.contains(z) <==> next.intersect(vi).contains(z) by {
+                    if z == m as int {
+                        assert(!seen.contains(z) && !vi.contains(z));
+                    } else {
+                        assert(next.contains(z) <==> prev.contains(z));
+                    }
+                }
+                assert(seen =~= next.intersect(vi));
+            }
         }
         i = i + 1;
-        proof { assume(seen =~= members@.take(i as int).to_set().map(|x: u64| x as int).intersect(vi)); } // TODO(A9): loop step
-        proof { assume(n as int == seen.len()); } // TODO(A9): loop step
     }
     proof {
-        assume(members@.take(i as int).to_set().map(|x: u64| x as int) =~= ci); // TODO(A9)
-        assume(n as int == vi.intersect(ci).len()); // TODO(A9)
+        assert(members@.take(i as int) =~= members@);
+        assert(seen =~= votes@.map(|x: u64| x as int).intersect(config@.map(|x: u64| x as int)));
     }
     n
 }
@@ -75,14 +155,17 @@ pub exec fn Celection_quorum_after(s: &CState, voter: &u64) -> (r: bool)
     requires s.valid(),
     ensures r == election_quorum_after(s@, *voter as int),
 {
-    let mut votes: HashSet<u64> = (*s.votes_granted).clone();
+    broadcast use vstd::std_specs::hash::group_hash_axioms;
+    let mut votes: HashSet<u64> = crate::common::collections::hashsets::clone_hashset_u64(&*s.votes_granted);
     votes.insert(*voter);
-    let n = count_voted_members(&votes, &s.config);
+    let n = count_voted_members(&votes, &*s.config);
     let maj: usize = s.config.len() / 2 + 1;
     proof {
-        assume(votes@.map(|x: u64| x as int) =~= s@.votes_granted.insert(*voter as int)); // TODO(A9): HashSet clone/insert view
-        assume(s.config@.map(|x: u64| x as int) =~= s@.config); // TODO(A9): Arc<HashSet> view
-        assume(maj as int == majority(s@.config)); // TODO(A9)
+        assert(votes@ == s.votes_granted@.insert(*voter));
+        s.votes_granted@.lemma_set_map_insert_commute(*voter, |x: u64| x as int);
+        assert(votes@.map(|x: u64| x as int) =~= s@.votes_granted.insert(*voter as int));
+        crate::common::collections::hashsets::lemma_hashset_u64_len_eq_mapped(&*s.config);
+        assert(maj as int == majority(s@.config));
     }
     n >= maj
 }
@@ -92,12 +175,11 @@ pub exec fn Celection_quorum_ok(s: &CState) -> (r: bool)
     requires s.valid(),
     ensures r == election_quorum_ok(s@),
 {
-    let n = count_voted_members(&s.votes_granted, &s.config);
+    let n = count_voted_members(&*s.votes_granted, &*s.config);
     let maj: usize = s.config.len() / 2 + 1;
     proof {
-        assume(s.votes_granted@.map(|x: u64| x as int) =~= s@.votes_granted); // TODO(A9)
-        assume(s.config@.map(|x: u64| x as int) =~= s@.config); // TODO(A9)
-        assume(maj as int == majority(s@.config)); // TODO(A9)
+        crate::common::collections::hashsets::lemma_hashset_u64_len_eq_mapped(&*s.config);
+        assert(maj as int == majority(s@.config));
     }
     n >= maj
 }

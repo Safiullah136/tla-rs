@@ -98,6 +98,9 @@ verus! {
             &&& (s.conf_index > 0 ==> is_conf_entry(s.log, s.conf_index))
             &&& (loaded(s) ==> s.config == chain(ds, s.conf_index))
             &&& (!loaded(s) ==> s.config == Set::<int>::empty() && s.conf_index == 0)
+            // a leader's applied index never falls below its election point
+            &&& (s.role is Leader && ds.term_log.dom().contains(s.current_term)
+                    ==> ds.term_conf_index[s.current_term] <= s.conf_index)
         }
     }
 
@@ -108,66 +111,131 @@ verus! {
     /// TermConfigOk: the election of term t was decided by a majority of the
     /// candidate's applied configuration, which is a point of the chain that
     /// the election log had committed and applied, with the lag fact.
+    /// The election record of one term (see TermConfigOk).
+    pub open spec fn term_config_rec(ds: RaftDistributedState, t: int) -> bool {
+        let l = ds.term_leader[t];
+        let k = ds.term_conf_index[t];
+        let cfg = ds.term_config[t];
+        let elog = ds.vote_log[(l, t)];
+        &&& ds.term_config.dom().contains(t)
+        &&& ds.term_conf_index.dom().contains(t)
+        &&& 0 <= k <= elog.len()
+        &&& cfg == chain(ds, k)
+        &&& (k > 0 ==> is_conf_entry(elog, k))
+        &&& prefix_eq(elog, ds.commit_log, k)
+        &&& conf_lag_log(elog, k)
+        &&& is_majority_of(ds.term_voters[t].intersect(cfg), cfg)
+        // the leader's own commits run past its election point
+        &&& (ds.term_commit[t] > 0 ==> k <= ds.term_commit[t])
+        // the election point was committed by an earlier term
+        &&& (k > 0 ==> exists |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                ds.term_log.dom().contains(t2) && t2 < t && k <= ds.term_commit[t2])
+        // beyond the election log, the term log holds only the term's own entries
+        &&& (forall |i: int| #![trigger ds.term_log[t][i]]
+                elog.len() <= i < ds.term_log[t].len() ==> ds.term_log[t][i].term == t)
+    }
+
     pub open spec fn TermConfigOk(ds: RaftDistributedState) -> bool {
-        forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==> {
-            let l = ds.term_leader[t];
-            let k = ds.term_conf_index[t];
-            let cfg = ds.term_config[t];
-            let elog = ds.vote_log[(l, t)];
-            &&& ds.term_config.dom().contains(t)
-            &&& ds.term_conf_index.dom().contains(t)
-            &&& 0 <= k <= elog.len()
-            &&& cfg == chain(ds, k)
-            &&& (k > 0 ==> is_conf_entry(elog, k))
-            &&& prefix_eq(elog, ds.commit_log, k)
-            &&& conf_lag_log(elog, k)
-            &&& is_majority_of(ds.term_voters[t].intersect(cfg), cfg)
-        }
+        forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==> term_config_rec(ds, t)
     }
 
     /// TermCommitConfigOk: the commit quorum recorded for a term is a majority
     /// of the configuration the leader had applied at that commit step, a point
     /// of the chain within the lag of the committed prefix.
-    pub open spec fn TermCommitConfigOk(ds: RaftDistributedState) -> bool {
-        forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==> {
-            let k = ds.term_commit_conf_index[t];
-            let cfg = ds.term_commit_config[t];
-            let n = ds.term_commit[t];
-            &&& ds.term_commit_config.dom().contains(t)
-            &&& ds.term_commit_conf_index.dom().contains(t)
-            &&& 0 <= k <= n
-            &&& cfg == chain(ds, k)
-            &&& (k > 0 ==> is_conf_entry(ds.term_log[t], k))
-            &&& is_majority_of(ds.term_commit_quorum[t].intersect(cfg), cfg)
-            // the lag at that step: every configuration entry below another one
-            // at or below the commit record was applied
-            &&& (forall |j1: int, j2: int| #![trigger is_conf_entry(ds.term_log[t], j1), is_conf_entry(ds.term_log[t], j2)]
-                    is_conf_entry(ds.term_log[t], j1) && is_conf_entry(ds.term_log[t], j2) && j1 < j2 <= n ==> k >= j1)
-        }
+    /// The commit record of one term (see TermCommitConfigOk).
+    pub open spec fn term_commit_config_rec(ds: RaftDistributedState, t: int) -> bool {
+        let k = ds.term_commit_conf_index[t];
+        let cfg = ds.term_commit_config[t];
+        let n = ds.term_commit[t];
+        &&& ds.term_commit_config.dom().contains(t)
+        &&& ds.term_commit_conf_index.dom().contains(t)
+        &&& 0 <= k <= ds.commit_log.len()
+        &&& k <= ds.term_log[t].len()
+        &&& (n > 0 ==> k <= n)
+        &&& cfg == chain(ds, k)
+        &&& (k > 0 ==> is_conf_entry(ds.term_log[t], k))
+        &&& is_majority_of(ds.term_commit_quorum[t], cfg)
+        // the lag at that step: every configuration entry below another one
+        // at or below the commit record was applied
+        &&& (forall |j1: int, j2: int| #![trigger is_conf_entry(ds.term_log[t], j1), is_conf_entry(ds.term_log[t], j2)]
+                is_conf_entry(ds.term_log[t], j1) && is_conf_entry(ds.term_log[t], j2) && j1 < j2 <= n ==> k >= j1)
     }
 
-    /// ConfCertsOk: every committed configuration entry carries a certificate:
-    /// the term that committed it, whose commit record covers it; the
-    /// configuration then applied by that leader, which is the chain point just
-    /// before the entry; and a majority of that configuration that replicated
-    /// the term's log up to the entry.
+    pub open spec fn TermCommitConfigOk(ds: RaftDistributedState) -> bool {
+        forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==> term_commit_config_rec(ds, t)
+    }
+
+    /// Lag up to `n`: the applied index is at least every configuration entry
+    /// but the last one among those at or below `n`.
+    pub open spec fn conf_lag_upto(log: Seq<LLogEntry>, conf_index: int, n: int) -> bool {
+        forall |j1: int, j2: int| #![trigger is_conf_entry(log, j1), is_conf_entry(log, j2)]
+            is_conf_entry(log, j1) && is_conf_entry(log, j2) && j1 < j2 <= n ==> conf_index >= j1
+    }
+
+    /// A certificate `cert` of the configuration entry `j` of term_log[t]:
+    /// the leader of `t` committed `cert.commit >= j` (an entry of its own
+    /// term, within its commit record) with `cert.quorum`, a majority of the
+    /// configuration it had applied, a point of the chain below `j` with the
+    /// lag fact up to that commit.
+    /// Opaque: revealed only where a certificate's clauses are read.
+    #[verifier::opaque]
+    pub open spec fn cert_ok(ds: RaftDistributedState, t: int, j: int, cert: LConfCert) -> bool {
+        &&& cert.term == t
+        &&& ds.term_log.dom().contains(t)
+        &&& is_conf_entry(ds.term_log[t], j)
+        &&& j <= cert.commit <= ds.term_commit[t]
+        &&& cert.commit <= ds.term_log[t].len()
+        &&& ds.term_log[t][cert.commit - 1].term == t
+        // the certified commit is part of commit_log
+        &&& prefix_eq(ds.term_log[t], ds.commit_log, cert.commit)
+        &&& 0 <= cert.conf_index < j
+        &&& cert.conf_index <= ds.commit_log.len()
+        &&& cert.config == chain(ds, cert.conf_index)
+        &&& conf_lag_upto(ds.term_log[t], cert.conf_index, cert.commit)
+        &&& is_majority_of(cert.quorum, cert.config)
+        &&& (forall |w: int| #![trigger cert.quorum.contains(w)] cert.quorum.contains(w) ==>
+                0 <= w < ds.num_servers && replicated(ds, t, cert.commit, w))
+    }
+
+    /// ConfCertsOk: every committed configuration entry carries the
+    /// certificate of the commit step that first extended commit_log past it.
+    /// The certificate of one committed configuration entry (see ConfCertsOk).
+    pub open spec fn conf_cert_rec(ds: RaftDistributedState, j: int) -> bool {
+        let cert = ds.conf_certs[j];
+        &&& is_conf_entry(ds.commit_log, j)
+        &&& cert_ok(ds, cert.term, j, cert)
+        // no configuration entry between the applied one and j
+        &&& (forall |j1: int| #![trigger is_conf_entry(ds.commit_log, j1)]
+                is_conf_entry(ds.commit_log, j1) && j1 < j ==> j1 <= cert.conf_index)
+    }
+
     pub open spec fn ConfCertsOk(ds: RaftDistributedState) -> bool {
         &&& (forall |j: int| #![trigger is_conf_entry(ds.commit_log, j)]
                 is_conf_entry(ds.commit_log, j) ==> ds.conf_certs.dom().contains(j))
-        &&& (forall |j: int| #![trigger ds.conf_certs.dom().contains(j)] ds.conf_certs.dom().contains(j) ==> {
-                let cert = ds.conf_certs[j];
-                &&& is_conf_entry(ds.commit_log, j)
-                &&& ds.term_log.dom().contains(cert.term)
-                &&& j <= ds.term_commit[cert.term]
-                &&& 0 <= cert.conf_index < j
-                &&& cert.config == chain(ds, cert.conf_index)
-                // no configuration entry between the applied one and j
-                &&& (forall |j1: int| #![trigger is_conf_entry(ds.commit_log, j1)]
-                        is_conf_entry(ds.commit_log, j1) && j1 < j ==> j1 <= cert.conf_index)
-                &&& is_majority_of(cert.quorum.intersect(cert.config), cert.config)
-                &&& (forall |w: int| #![trigger cert.quorum.contains(w)] cert.quorum.contains(w) ==>
-                        0 <= w < ds.num_servers && replicated(ds, cert.term, j, w))
-            })
+        &&& (forall |j: int| #![trigger ds.conf_certs.dom().contains(j)] ds.conf_certs.dom().contains(j) ==> conf_cert_rec(ds, j))
+    }
+
+    /// TermConfCertsOk: a term's leader that committed past a configuration
+    /// entry of its log certified it at the step that first did so; and every
+    /// configuration entry within a term's commit record is certified by that
+    /// term or an earlier one (the leader's inherited commit was made by an
+    /// earlier term).
+    /// The configuration entry `j` is certified by a term at or below `t`.
+    /// Opaque: the certificate is fetched only where it is used (the
+    /// existential would otherwise be unfolded for every term and entry the
+    /// prover mentions, and each certificate's clauses fan out further).
+    #[verifier::opaque]
+    pub open spec fn cert_before(ds: RaftDistributedState, t: int, j: int) -> bool {
+        exists |t2: int| #![trigger ds.term_conf_certs.dom().contains((t2, j))]
+            t2 <= t && ds.term_conf_certs.dom().contains((t2, j))
+    }
+
+    pub open spec fn TermConfCertsOk(ds: RaftDistributedState) -> bool {
+        &&& (forall |t: int, j: int| #![trigger ds.term_conf_certs.dom().contains((t, j))]
+                ds.term_conf_certs.dom().contains((t, j)) ==> cert_ok(ds, t, j, ds.term_conf_certs[(t, j)]))
+        &&& (forall |t: int, j: int| #![trigger ds.term_log.dom().contains(t), is_conf_entry(ds.commit_log, j)]
+                ds.term_log.dom().contains(t) && is_conf_entry(ds.commit_log, j) && j <= ds.term_commit[t]
+                ==> cert_before(ds, t, j))
     }
 
     /// AppendConfCommitted: an append that carries a configuration entry
@@ -223,6 +291,7 @@ verus! {
         &&& TermConfigOk(ds)
         &&& TermCommitConfigOk(ds)
         &&& ConfCertsOk(ds)
+        &&& TermConfCertsOk(ds)
     }
 
     // =====================================================================
@@ -289,6 +358,197 @@ verus! {
         }
     }
 
+    /// The certificates added by one commit step: exactly the configuration
+    /// entries of `(lo, hi]`, all with `cert`; earlier keys keep their value.
+    pub proof fn lemma_add_conf_certs(m: Map<int, LConfCert>, log: Seq<LLogEntry>, lo: int, hi: int, cert: LConfCert)
+        requires 0 <= lo <= hi <= log.len(),
+        ensures
+            forall |j: int| #![trigger add_conf_certs(m, log, lo, hi, cert).dom().contains(j)]
+                add_conf_certs(m, log, lo, hi, cert).dom().contains(j)
+                <==> (m.dom().contains(j) || (lo < j <= hi && is_conf_entry(log, j))),
+            forall |j: int| #![trigger add_conf_certs(m, log, lo, hi, cert)[j]]
+                lo < j <= hi && is_conf_entry(log, j) ==> add_conf_certs(m, log, lo, hi, cert)[j] == cert,
+            forall |j: int| #![trigger add_conf_certs(m, log, lo, hi, cert)[j]]
+                m.dom().contains(j) && !(lo < j <= hi) ==> add_conf_certs(m, log, lo, hi, cert)[j] == m[j],
+        decreases hi - lo,
+    {
+        if hi > lo {
+            lemma_add_conf_certs(m, log, lo, hi - 1, cert);
+            let m2 = add_conf_certs(m, log, lo, hi - 1, cert);
+            let r = add_conf_certs(m, log, lo, hi, cert);
+            if 0 < hi <= log.len() && !(log[hi - 1].change is NoChange) {
+                assert(r == m2.insert(hi, cert));
+                assert(is_conf_entry(log, hi));
+                assert forall |j: int| #![trigger r.dom().contains(j)]
+                    r.dom().contains(j) <==> (m.dom().contains(j) || (lo < j <= hi && is_conf_entry(log, j))) by {
+                    assert(r.dom().contains(j) <==> (j == hi || m2.dom().contains(j)));
+                    assert(m2.dom().contains(j) <==> (m.dom().contains(j) || (lo < j <= hi - 1 && is_conf_entry(log, j))));
+                }
+                assert forall |j: int| #![trigger r[j]] lo < j <= hi && is_conf_entry(log, j) implies r[j] == cert by {
+                    if j != hi { assert(r[j] == m2[j]); assert(m2[j] == cert); }
+                }
+                assert forall |j: int| #![trigger r[j]] m.dom().contains(j) && !(lo < j <= hi) implies r[j] == m[j] by {
+                    assert(j != hi);
+                    assert(r[j] == m2[j]);
+                }
+            } else {
+                assert(r == m2);
+                assert(!is_conf_entry(log, hi));
+                assert forall |j: int| #![trigger r.dom().contains(j)]
+                    r.dom().contains(j) <==> (m.dom().contains(j) || (lo < j <= hi && is_conf_entry(log, j))) by {
+                    assert(m2.dom().contains(j) <==> (m.dom().contains(j) || (lo < j <= hi - 1 && is_conf_entry(log, j))));
+                }
+            }
+        }
+    }
+
+    /// The same for the (term, index)-keyed map.
+    pub proof fn lemma_add_term_conf_certs(m: Map<(int, int), LConfCert>, log: Seq<LLogEntry>, lo: int, hi: int, cert: LConfCert)
+        requires 0 <= lo <= hi <= log.len(),
+        ensures
+            forall |t: int, j: int| #![trigger add_term_conf_certs(m, log, lo, hi, cert).dom().contains((t, j))]
+                add_term_conf_certs(m, log, lo, hi, cert).dom().contains((t, j))
+                <==> (m.dom().contains((t, j)) || (t == cert.term && lo < j <= hi && is_conf_entry(log, j))),
+            forall |j: int| #![trigger add_term_conf_certs(m, log, lo, hi, cert)[(cert.term, j)]]
+                lo < j <= hi && is_conf_entry(log, j) ==> add_term_conf_certs(m, log, lo, hi, cert)[(cert.term, j)] == cert,
+            forall |t: int, j: int| #![trigger add_term_conf_certs(m, log, lo, hi, cert)[(t, j)]]
+                m.dom().contains((t, j)) && !(t == cert.term && lo < j <= hi) ==> add_term_conf_certs(m, log, lo, hi, cert)[(t, j)] == m[(t, j)],
+        decreases hi - lo,
+    {
+        if hi > lo {
+            lemma_add_term_conf_certs(m, log, lo, hi - 1, cert);
+            let m2 = add_term_conf_certs(m, log, lo, hi - 1, cert);
+            let r = add_term_conf_certs(m, log, lo, hi, cert);
+            if 0 < hi <= log.len() && !(log[hi - 1].change is NoChange) {
+                assert(r == m2.insert((cert.term, hi), cert));
+                assert(is_conf_entry(log, hi));
+                assert forall |t: int, j: int| #![trigger r.dom().contains((t, j))]
+                    r.dom().contains((t, j)) <==> (m.dom().contains((t, j)) || (t == cert.term && lo < j <= hi && is_conf_entry(log, j))) by {
+                    assert(r.dom().contains((t, j)) <==> ((t, j) == (cert.term, hi) || m2.dom().contains((t, j))));
+                    assert(m2.dom().contains((t, j)) <==> (m.dom().contains((t, j)) || (t == cert.term && lo < j <= hi - 1 && is_conf_entry(log, j))));
+                }
+                assert forall |j: int| #![trigger r[(cert.term, j)]] lo < j <= hi && is_conf_entry(log, j) implies r[(cert.term, j)] == cert by {
+                    if j != hi { assert(r[(cert.term, j)] == m2[(cert.term, j)]); assert(m2[(cert.term, j)] == cert); }
+                }
+                assert forall |t: int, j: int| #![trigger r[(t, j)]] m.dom().contains((t, j)) && !(t == cert.term && lo < j <= hi) implies r[(t, j)] == m[(t, j)] by {
+                    assert((t, j) != (cert.term, hi));
+                    assert(r[(t, j)] == m2[(t, j)]);
+                }
+            } else {
+                assert(r == m2);
+                assert(!is_conf_entry(log, hi));
+                assert forall |t: int, j: int| #![trigger r.dom().contains((t, j))]
+                    r.dom().contains((t, j)) <==> (m.dom().contains((t, j)) || (t == cert.term && lo < j <= hi && is_conf_entry(log, j))) by {
+                    assert(m2.dom().contains((t, j)) <==> (m.dom().contains((t, j)) || (t == cert.term && lo < j <= hi - 1 && is_conf_entry(log, j))));
+                }
+            }
+        }
+    }
+
+    /// A configuration entry in (lo, hi] has a least one.
+    pub proof fn lemma_least_conf_entry(log: Seq<LLogEntry>, lo: int, hi: int)
+        requires
+            lo < hi,
+            exists |j: int| lo < j <= hi && #[trigger] is_conf_entry(log, j),
+        ensures
+            exists |j: int| lo < j <= hi && #[trigger] is_conf_entry(log, j)
+                && (forall |j2: int| lo < j2 < j ==> !(#[trigger] is_conf_entry(log, j2))),
+        decreases hi - lo,
+    {
+        if is_conf_entry(log, lo + 1) {
+            let j = lo + 1;
+            assert(lo < j <= hi && is_conf_entry(log, j)
+                && (forall |j2: int| lo < j2 < j ==> !(#[trigger] is_conf_entry(log, j2))));
+        } else {
+            let j0 = choose |j: int| lo < j <= hi && #[trigger] is_conf_entry(log, j);
+            assert(lo + 1 < j0 <= hi);
+            lemma_least_conf_entry(log, lo + 1, hi);
+            let j = choose |j: int| lo + 1 < j <= hi && #[trigger] is_conf_entry(log, j)
+                && (forall |j2: int| lo + 1 < j2 < j ==> !(#[trigger] is_conf_entry(log, j2)));
+            assert forall |j2: int| lo < j2 < j implies !(#[trigger] is_conf_entry(log, j2)) by {
+                if j2 == lo + 1 {} else { assert(lo + 1 < j2 < j); }
+            }
+            assert(lo < j <= hi && is_conf_entry(log, j)
+                && (forall |j2: int| lo < j2 < j ==> !(#[trigger] is_conf_entry(log, j2))));
+        }
+    }
+
+    /// An entry of a term's log from an earlier term lies in its election log.
+    pub proof fn lemma_election_log_has_entry(ds: RaftDistributedState, t: int, i: int)
+        requires
+            TermVotersOk(ds), TermConfigOk(ds),
+            ds.term_log.dom().contains(t),
+            1 <= i <= ds.term_log[t].len(),
+            ds.term_log[t][i - 1].term < t,
+        ensures ({
+            let elog = ds.vote_log[(ds.term_leader[t], t)];
+            &&& i <= elog.len()
+            &&& elog[i - 1] == ds.term_log[t][i - 1]
+        }),
+    {
+        let elog = ds.vote_log[(ds.term_leader[t], t)];
+        assert(term_config_rec(ds, t));
+        if i > elog.len() {
+            assert(ds.term_log[t][i - 1].term == t);
+        }
+        assert(prefix_eq(ds.term_log[t], elog, elog.len() as int));
+    }
+
+    /// A configuration entry of commit_log within a term's commit record is a
+    /// configuration entry of that term's log.
+    pub proof fn lemma_conf_entry_in_term_log(ds: RaftDistributedState, t: int, j: int)
+        requires
+            CommitLogOk(ds),
+            ds.term_log.dom().contains(t),
+            is_conf_entry(ds.commit_log, j),
+            j <= ds.term_commit[t],
+        ensures is_conf_entry(ds.term_log[t], j),
+    {
+        assert(prefix_eq(ds.commit_log, ds.term_log[t], ds.term_commit[t]));
+        assert(ds.commit_log[j - 1] == ds.term_log[t][j - 1]);
+    }
+
+    /// A certified configuration entry of a term is a configuration entry of
+    /// commit_log: the certificate's commit lies within the term's commit
+    /// record, which commit_log covers.
+    pub proof fn lemma_cert_entry_committed(ds: RaftDistributedState, t: int, j: int, cert: LConfCert)
+        requires cert_ok(ds, t, j, cert),
+        ensures is_conf_entry(ds.commit_log, j), j <= ds.commit_log.len(),
+    {
+        reveal(cert_ok);
+        assert(ds.commit_log[j - 1] == ds.term_log[t][j - 1]);
+    }
+
+    /// The clauses of a certificate of `j2` that the chain arguments read,
+    /// for an earlier configuration entry `j1` of commit_log: both entries are
+    /// in the certifying term's log within the certified commit, and the
+    /// certifying leader had applied `j1` (its lag).
+    pub proof fn lemma_cert_entries(ds: RaftDistributedState, t: int, j2: int, cert: LConfCert, j1: int)
+        requires
+            cert_ok(ds, t, j2, cert),
+            is_conf_entry(ds.commit_log, j1),
+            0 < j1 < j2,
+        ensures
+            ds.term_log.dom().contains(t),
+            cert.term == t,
+            is_conf_entry(ds.term_log[t], j1), is_conf_entry(ds.term_log[t], j2),
+            j2 <= cert.commit <= ds.term_log[t].len(),
+            cert.commit <= ds.term_commit[t],
+            0 < cert.commit,
+            ds.term_log[t][cert.commit - 1].term == t,
+            j1 <= cert.conf_index < j2,
+            cert.conf_index <= ds.commit_log.len(),
+            cert.config == chain(ds, cert.conf_index),
+            is_majority_of(cert.quorum, cert.config),
+            forall |w: int| #![trigger cert.quorum.contains(w)] cert.quorum.contains(w) ==>
+                0 <= w < ds.num_servers && replicated(ds, t, cert.commit, w),
+    {
+        reveal(cert_ok);
+        assert(ds.term_log[t][j1 - 1] == ds.commit_log[j1 - 1]);
+        assert(is_conf_entry(ds.term_log[t], j1));
+        assert(cert.conf_index >= j1);
+    }
+
     /// `is_conf_entry` on a log and on a prefix-equal log agree.
     pub proof fn lemma_conf_entry_prefix(a: Seq<LLogEntry>, b: Seq<LLogEntry>, n: int, j: int)
         requires prefix_eq(a, b, n), 1 <= j <= n,
@@ -327,7 +587,7 @@ verus! {
             a.finite(), b.finite(),
             b == a || (exists |x: int| b == a.insert(x)) || (exists |x: int| b == a.remove(x)),
             is_majority_of(qa, a), is_majority_of(qb, b),
-        ensures exists |w: int| qa.contains(w) && qb.contains(w),
+        ensures exists |w: int| #![auto] qa.contains(w) && qb.contains(w),
     {
         if b == a {
             lemma_majorities_of_one_meet(a, qa, qb);
@@ -347,9 +607,9 @@ verus! {
     /// Two majorities of one configuration meet.
     pub proof fn lemma_majorities_of_one_meet(a: Set<int>, qa: Set<int>, qb: Set<int>)
         requires a.finite(), is_majority_of(qa, a), is_majority_of(qb, a),
-        ensures exists |w: int| qa.contains(w) && qb.contains(w),
+        ensures exists |w: int| #![auto] qa.contains(w) && qb.contains(w),
     {
-        if !(exists |w: int| qa.contains(w) && qb.contains(w)) {
+        if !(exists |w: int| #![auto] qa.contains(w) && qb.contains(w)) {
             assert(qa.disjoint(qb));
             vstd::set_lib::lemma_set_disjoint_lens(qa, qb);
             assert((qa + qb).subset_of(a));
@@ -361,10 +621,10 @@ verus! {
     /// A majority of `a` and a majority of `a + {x}` meet.
     pub proof fn lemma_majorities_of_extension_meet(a: Set<int>, x: int, qa: Set<int>, qb: Set<int>)
         requires a.finite(), is_majority_of(qa, a), is_majority_of(qb, a.insert(x)),
-        ensures exists |w: int| qa.contains(w) && qb.contains(w),
+        ensures exists |w: int| #![auto] qa.contains(w) && qb.contains(w),
     {
         let b = a.insert(x);
-        if !(exists |w: int| qa.contains(w) && qb.contains(w)) {
+        if !(exists |w: int| #![auto] qa.contains(w) && qb.contains(w)) {
             assert(qa.disjoint(qb));
             vstd::set_lib::lemma_set_disjoint_lens(qa, qb);
             assert((qa + qb).subset_of(b));

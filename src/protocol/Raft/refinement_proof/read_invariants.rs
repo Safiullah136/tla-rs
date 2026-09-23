@@ -15,6 +15,7 @@ use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
 use crate::protocol::Raft::read_index::*;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
+use crate::protocol::Raft::refinement_proof::membership_invariants::*;
 use vstd::prelude::*;
 use vstd::{map::*, seq::*, set::*};
 
@@ -52,24 +53,41 @@ verus! {
             ==> pending_read_ok(ds, i, ds.server_states[i], j)
     }
 
+    /// [A9] `w` may have echoed a probe of term `t` sent for a read queued
+    /// with snapshot `snap` and blocker `b`: it is no voter of `b`, and it is
+    /// in no quorum that certified (at a term above `t`) a configuration
+    /// entry within the snapshot -- either would have put it past `t` before
+    /// the read was queued.
+    pub open spec fn ack_ok(ds: RaftDistributedState, t: int, snap: int, b: int, w: int) -> bool {
+        &&& !ds.term_voters[b].contains(w)
+        &&& (forall |j: int| #![trigger is_conf_entry(ds.commit_log, j)]
+                is_conf_entry(ds.commit_log, j) && j <= snap && ds.conf_certs[j].term > t
+                ==> !ds.conf_certs[j].quorum.contains(w))
+    }
+
     /// The read at position `j` of leader `i` has a blocker: a later term,
-    /// already led when the read was queued, none of whose voters has
+    /// already led when the read was queued (its election point lies within
+    /// the read's snapshot), none of whose voters -- nor any member of a
+    /// later term's certifying quorum within the snapshot -- has
     /// acknowledged this or any later pending read (in the queue or in
     /// flight).
     pub open spec fn read_blocked(ds: RaftDistributedState, i: int, s: LState, j: int) -> bool {
         let r = s.pending_reads[j];
         let b = ds.read_blocker[(i, r.ctx)];
+        let snap = ds.read_snaps[(i, r.ctx)];
         &&& b > s.current_term
         &&& ds.term_log.dom().contains(b)
+        &&& ds.term_conf_index[b] <= snap
+        &&& snap <= ds.commit_log.len()
         &&& (forall |m: int, w: int| #![trigger s.pending_reads[m].acks.contains(w)]
                 j <= m < s.pending_reads.len() && s.pending_reads[m].acks.contains(w)
-                ==> !ds.term_voters[b].contains(w))
+                ==> ack_ok(ds, s.current_term, snap, b, w))
         &&& (forall |p: LRaftPacket, m: int| #![trigger ds.network.contains(p), s.pending_reads[m]]
                 ds.network.contains(p) && j <= m < s.pending_reads.len()
                 && p.msg is ReadAck
                 && p.msg->ReadAck_term == s.current_term
                 && p.msg->ReadAck_ctx == s.pending_reads[m].ctx
-                ==> !ds.term_voters[b].contains(p.msg->ReadAck_voter))
+                ==> ack_ok(ds, s.current_term, snap, b, p.msg->ReadAck_voter))
     }
 
     /// Every pending read either already covers its snapshot or is blocked.

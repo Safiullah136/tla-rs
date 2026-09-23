@@ -60,6 +60,8 @@ verus! {
                 &&& ds_.term_leader[t] == ds.term_leader[t]
                 &&& ds_.term_voters[t] == ds.term_voters[t]
                 &&& ds_.term_commit[t] >= ds.term_commit[t]
+                &&& ds_.term_leader.dom().contains(t) && ds_.term_voters.dom().contains(t)
+                &&& ds_.term_commit.dom().contains(t) && ds_.term_commit_quorum.dom().contains(t)
                 &&& (ds_.term_log[t] != ds.term_log[t] ==>
                         (st.kind is ClientRequest || st.kind is ProposeConfChange)
                         && t == ds_.server_states[st.server_id].current_term
@@ -86,7 +88,9 @@ verus! {
                     &&& ds_.term_leader[t] == st.server_id
                     &&& ds_.term_voters[t] == ds_.server_states[st.server_id].votes_granted
                     &&& ds_.term_commit[t] == 0
-                    &&& ds_.term_commit_quorum[t] == st_c(ds, st).servers
+                    &&& ds_.term_commit_quorum[t] == ds_.server_states[st.server_id].config
+                    &&& ds_.term_leader.dom().contains(t) && ds_.term_voters.dom().contains(t)
+                    &&& ds_.term_commit.dom().contains(t) && ds_.term_commit_quorum.dom().contains(t)
                 })
         &&& (st.kind is BecomeLeader ==> !ds.term_log.dom().contains(ds_.server_states[st.server_id].current_term))
         &&& (!(ds_.server_states[st.server_id].role is Leader) ==> ds_.term_log == ds.term_log)
@@ -96,6 +100,7 @@ verus! {
 
     pub proof fn lemma_term_records_extend(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            election_inv(ds), // [A9] lemma_no_second_election
             step_ok(ds, ds_, st),
             WellFormedRaftDistributed(ds),
             TermLogsWellFormed(ds),
@@ -203,13 +208,9 @@ verus! {
         requires
             step_ok(ds, ds_, st),
             WellFormedRaftDistributed(ds),
-            MembershipInvariants(ds), // [A9]
-            ServerCommitPrefix(ds), // [A9]
+            election_inv(ds), // [A9] the applied configuration and the certificates, folded
             TermLogsWellFormed(ds),
             LeadersOwnTermLogs(ds),
-            TermVotersOk(ds),
-            VoteLogsOk(ds),
-            VotesAgree(ds),
             MatchIndexFromResponses(ds),
             CommitLogOk(ds),
             LeaderCompletenessGhost(ds),
@@ -234,6 +235,7 @@ verus! {
             }
         }
         assert(is_majority_of(q, s.config));
+        lemma_leader_applied_point(ds, sid);
         assert forall |w: int| #[trigger] q.contains(w) implies 0 <= w < ds.num_servers && replicated(ds, t, nci, w) by {
             assert(s.config.contains(w));
             assert(s.config.subset_of(Set::<int>::range(0, ds.num_servers)));
@@ -249,6 +251,8 @@ verus! {
                 assert(m >= nci && success_response(ds, t, m, w));
             }
         }
+        // [A9] the transfer goes through the leader's applied configuration
+        lemma_advance_commit_transfer(ds, ds_, st);
         // Agreement with commit_log on the overlap.
         let len = ds.commit_log.len() as int;
         let ov = if nci <= len { nci } else { len };
@@ -280,18 +284,100 @@ verus! {
                 lemma_prefix_eq_trans(s.log, ds.term_log[ts], ds.commit_log, ov);
             }
         }
-        // [A9] the transfer goes through the leader's applied configuration
+    }
+
+    /// The record facts and the AdvanceCommit facts of a step, over the folded
+    /// bundle (for callers whose context must stay small).
+    pub proof fn lemma_step_records_inv(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires step_ok(ds, ds_, st), WellFormedRaftDistributed(ds), election_inv(ds),
+        ensures term_records_ext(ds, ds_, st), advance_facts(ds, ds_, st),
+    {
+        reveal(election_inv);
+        reveal(transfer_inv);
+        lemma_term_records_extend(ds, ds_, st);
+        if st.kind is AdvanceCommit { lemma_advance_commit_facts(ds, ds_, st); }
+    }
+
+    /// [A9] The transfer part of advance_facts: every later term's log holds
+    /// the newly committed prefix.
+    proof fn lemma_advance_commit_transfer(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_ok(ds, ds_, st),
+            WellFormedRaftDistributed(ds),
+            election_inv(ds),
+            st.kind is AdvanceCommit,
+            ({
+                let s = st_s(ds, st);
+                let c = st_c(ds, st);
+                let nci = st.kind->AdvanceCommit_nci;
+                let t = s.current_term;
+                let q = replicators(s, c, nci);
+                &&& s.role is Leader
+                &&& ds.term_log.dom().contains(t) && ds.term_log[t] == s.log && ds.term_leader[t] == st.server_id
+                &&& s.commit_index < nci <= s.log.len()
+                &&& s.log[nci - 1].term == t
+                &&& is_majority_of(q, s.config)
+                &&& (forall |w: int| #[trigger] q.contains(w) ==> 0 <= w < ds.num_servers && replicated(ds, t, nci, w))
+            }),
+        ensures ({
+            let s = st_s(ds, st);
+            let nci = st.kind->AdvanceCommit_nci;
+            forall |u: int| #![trigger ds.term_log.dom().contains(u)]
+                ds.term_log.dom().contains(u) && u > s.current_term ==> prefix_eq(ds.term_log[u], s.log, nci)
+        }),
+    {
+        let s = st_s(ds, st);
+        let c = st_c(ds, st);
+        let nci = st.kind->AdvanceCommit_nci;
+        let t = s.current_term;
+        let q = replicators(s, c, nci);
         let kq = s.conf_index;
-        assert(0 <= kq <= s.commit_index <= ds.commit_log.len());
-        assert(loaded(s) && s.config == chain(ds, kq)) by {
-            if !loaded(s) { assert(s.config == Set::<int>::empty()); assert(q.len() == 0); }
-        }
+        lemma_leader_applied_point(ds, st.server_id);
         assert(is_majority_of(q, chain(ds, kq)));
         assert(conf_lag_log(s.log, kq));
+        lemma_transfer_inv_from_election_inv(ds);
         assert forall |u: int| #![trigger ds.term_log.dom().contains(u)]
             ds.term_log.dom().contains(u) && u > t implies prefix_eq(ds.term_log[u], s.log, nci) by
         {
+            assert(transfer_pre(ds, t, nci, q, kq, u));
             lemma_commit_transfer(ds, t, nci, q, kq, u);
+        }
+    }
+
+    /// [A9] A leader's applied configuration is a point of the chain that its
+    /// committed prefix reaches, with its lag fact; and its commit point is
+    /// recorded by itself or by the term that made its inherited commit.
+    proof fn lemma_leader_applied_point(ds: RaftDistributedState, i: int)
+        requires
+            election_inv(ds),
+            0 <= i < ds.num_servers,
+            ds.server_states[i].role is Leader,
+            ds.server_states[i].config.len() > 0,
+        ensures ({
+            let s = ds.server_states[i];
+            &&& loaded(s)
+            &&& s.config == chain(ds, s.conf_index)
+            &&& s.config.subset_of(Set::<int>::range(0, ds.num_servers))
+            &&& 0 <= s.conf_index <= s.commit_index <= ds.commit_log.len()
+            &&& conf_lag_log(s.log, s.conf_index)
+            &&& ds.term_log.dom().contains(s.current_term)
+            &&& commit_point_recorded(ds, s.current_term, s.conf_index)
+        }),
+    {
+        reveal(election_inv);
+        reveal(transfer_inv);
+        let s = ds.server_states[i];
+        let t = s.current_term;
+        assert(loaded(s));
+        assert(commit_point_recorded(ds, t, s.conf_index)) by {
+            if s.commit_index > 0 {
+                let tc = choose |tc: int| #![trigger ds.term_log.dom().contains(tc)]
+                    ds.term_log.dom().contains(tc) && tc <= s.current_term && s.commit_index <= ds.term_commit[tc];
+                assert(ds.term_log.dom().contains(tc) && tc <= t && s.conf_index <= ds.term_commit[tc]);
+            } else {
+                assert(s.conf_index == 0);
+                assert(ds.term_log.dom().contains(t) && t <= t && s.conf_index <= ds.term_commit[t]);
+            }
         }
     }
 
@@ -312,6 +398,7 @@ verus! {
         requires
             step_ok(ds, ds_, st),
             WellFormedRaftDistributed(ds),
+            election_inv(ds), // [A9]
             TermLogsWellFormed(ds),
             LeadersOwnTermLogs(ds),
             TermVotersOk(ds),
@@ -730,6 +817,7 @@ verus! {
 
     pub proof fn lemma_step_facts(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            election_inv(ds), // [A9] lemma_no_second_election
             step_ok(ds, ds_, st),
             WellFormedRaftDistributed(ds),
             MembershipInvariants(ds), // [A9]

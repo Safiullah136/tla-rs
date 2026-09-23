@@ -73,16 +73,17 @@ verus! {
     }
 
     /// The pushed log of a leader append is a log from leaders in the post state.
-    pub proof fn lemma_lfl_after_push(ds: RaftDistributedState, ds_: RaftDistributedState, old: Seq<LLogEntry>, t: int, v: int)
+    pub proof fn lemma_lfl_after_push(ds: RaftDistributedState, ds_: RaftDistributedState, old: Seq<LLogEntry>, t: int, e: LLogEntry)
         requires
             term_logs_extend(ds, ds_),
             log_from_leaders(ds, old),
             ds_.term_log.dom().contains(t),
-            ds_.term_log[t] == old.push(LLogEntry { term: t, value: v, change: LConfChange::NoChange /* [A9 TODO] */ }),
+            e.term == t,
+            ds_.term_log[t] == old.push(e),
         ensures
-            log_from_leaders(ds_, old.push(LLogEntry { term: t, value: v, change: LConfChange::NoChange /* [A9 TODO] */ })),
+            log_from_leaders(ds_, old.push(e)),
     {
-        let nl = old.push(LLogEntry { term: t, value: v, change: LConfChange::NoChange /* [A9 TODO] */ });
+        let nl = old.push(e);
         lemma_lfl_transfer(ds, ds_, old);
         assert forall |k: int| #![trigger nl[k]] 0 <= k < nl.len() - 1 implies {
             let tk = nl[k].term;
@@ -108,81 +109,116 @@ verus! {
             step_ok(ds, ds_, st),
             WellFormedRaftDistributed(ds),
             WellFormedRaftDistributed(ds_),
-            ds_.num_servers == ds.num_servers,
+            others_unchanged(ds, ds_, st.server_id),
+            election_inv(ds), // [A9] the invariants the term induction reads, folded
+        ensures TermLogsWellFormed(ds_)
+    {
+        lemma_step_records_inv(ds, ds_, st);
+        lemma_election_inv_log_facts(ds);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        if st.kind is AdvanceCommit || st.kind is BecomeLeader {
+            lemma_leader_step_term(ds, ds_, st);
+        }
+        assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)] ds_.term_log.dom().contains(t) implies
+            term_log_well_formed_at(ds_, t) by {
+            lemma_term_log_well_formed_at(ds, ds_, st, t);
+        }
+    }
+
+    /// A leader step (an election or a commit) keeps the term.
+    proof fn lemma_leader_step_term(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires step_ok(ds, ds_, st), st.kind is AdvanceCommit || st.kind is BecomeLeader,
+        ensures ds_.server_states[st.server_id].current_term == st_s(ds, st).current_term,
+            ds_.server_states[st.server_id].role is Leader,
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        assert(kind_holds(st.kind, ds, st.server_id, s, s_, c, st.sent));
+        if st.kind is AdvanceCommit {
+            assert(LAdvanceCommitIndex(s, s_, c, st.kind->AdvanceCommit_nci, st.sent));
+        } else {
+            assert(LBecomeLeader(s, s_, c, st.sent));
+        }
+    }
+
+    /// TermLogsWellFormed's body for one term.
+    pub open spec fn term_log_well_formed_at(ds: RaftDistributedState, t: int) -> bool {
+        let tl = ds.term_log[t];
+        &&& log_from_leaders(ds, tl)
+        &&& (forall |k: int| #![trigger tl[k]] 0 <= k < tl.len() ==> 0 <= tl[k].term <= t)
+        &&& terms_monotone(tl)
+        &&& t >= 0
+        &&& ds.term_leader.dom().contains(t)
+        &&& 0 <= ds.term_leader[t] < ds.num_servers
+        &&& ds.term_voters.dom().contains(t)
+        &&& ds.term_commit.dom().contains(t)
+        &&& ds.term_commit_quorum.dom().contains(t)
+        &&& 0 <= ds.term_commit[t] <= tl.len()
+        &&& (ds.term_commit[t] > 0 ==> tl[ds.term_commit[t] - 1].term == t)
+    }
+
+    /// One term of the post state, from the step's record facts.
+    proof fn lemma_term_log_well_formed_at(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, t: int)
+        requires
+            others_unchanged(ds, ds_, st.server_id),
+            term_records_ext(ds, ds_, st),
+            advance_facts(ds, ds_, st),
             TermLogsWellFormed(ds),
-            LeadersOwnTermLogs(ds),
-            TermVotersOk(ds),
-            CandidatesFrozen(ds),
-            VotesGrantedAreServers(ds),
-            VotersVotedForCandidate(ds),
-            OneVotePerTermInNetwork(ds),
-            VoteResponseIntegrity(ds),
-            CandidateOrLeaderVotedForSelfId(ds),
             ServerLogsFromLeaders(ds),
             CurrentTermGeLogTerms(ds),
             TermsNonNegative(ds),
             LogTermsMonotonic(ds),
-            MatchIndexFromResponses(ds),
-            VoteLogsOk(ds),
-            VotesAgree(ds),
-            CommitLogOk(ds),
-            LeaderCompletenessGhost(ds),
-        ensures TermLogsWellFormed(ds_)
+            (st.kind is AdvanceCommit || st.kind is BecomeLeader)
+                ==> ds_.server_states[st.server_id].current_term == st_s(ds, st).current_term,
+            ds_.term_log.dom().contains(t),
+        ensures term_log_well_formed_at(ds_, t),
     {
-        lemma_term_records_extend(ds, ds_, st);
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
-        let c = st_c(ds, st);
-        assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)] ds_.term_log.dom().contains(t) implies {
-            let tl = ds_.term_log[t];
-            &&& log_from_leaders(ds_, tl)
-            &&& (forall |k: int| #![trigger tl[k]] 0 <= k < tl.len() ==> 0 <= tl[k].term <= t)
-            &&& terms_monotone(tl)
-            &&& t >= 0
-            &&& ds_.term_leader.dom().contains(t)
-            &&& 0 <= ds_.term_leader[t] < ds_.num_servers
-            &&& ds_.term_voters.dom().contains(t)
-            &&& ds_.term_commit.dom().contains(t)
-            &&& ds_.term_commit_quorum.dom().contains(t)
-            &&& 0 <= ds_.term_commit[t] <= tl.len()
-            &&& (ds_.term_commit[t] > 0 ==> tl[ds_.term_commit[t] - 1].term == t)
-        } by {
-            let tl = ds_.term_log[t];
-            if ds.term_log.dom().contains(t) {
-                let old = ds.term_log[t];
-                if tl == old {
-                    lemma_lfl_transfer(ds, ds_, tl);
-                } else {
-                    // The leader of t appended one entry of term t.
-                    let v = st.kind->ClientRequest_value;
-                    assert(tl == old.push(LLogEntry { term: t, value: v, change: LConfChange::NoChange /* [A9 TODO] */ }));
-                    lemma_lfl_after_push(ds, ds_, old, t, v);
-                    assert forall |k: int| #![trigger tl[k]] 0 <= k < tl.len() implies 0 <= tl[k].term <= t by {
-                        if k < old.len() { assert(tl[k] == old[k]); }
-                    }
-                    assert forall |j: int, k: int| #![trigger tl[j], tl[k]] 0 <= j <= k < tl.len() implies tl[j].term <= tl[k].term by {
-                        if k < old.len() { assert(tl[j] == old[j] && tl[k] == old[k]); }
-                        else { assert(tl[k].term == t); if j < old.len() { assert(tl[j] == old[j]); } }
-                    }
-                }
-                if ds_.term_commit[t] != ds.term_commit[t] {
-                    lemma_advance_commit_facts(ds, ds_, st);
-                    assert(tl == s.log);
-                }
+        let tl = ds_.term_log[t];
+        if ds.term_log.dom().contains(t) {
+            let old = ds.term_log[t];
+            if tl == old {
+                lemma_lfl_transfer(ds, ds_, tl);
             } else {
-                // New term: the new leader's log.
-                assert(tl == s.log);
-                assert(t == s.current_term);
-                lemma_lfl_transfer(ds, ds_, s.log);
+                // The leader of t appended one entry of term t.
+                let e = if st.kind is ClientRequest {
+                    LLogEntry { term: t, value: st.kind->ClientRequest_value, change: LConfChange::NoChange }
+                } else {
+                    LLogEntry { term: t, value: 0int, change: st.kind->ProposeConfChange_change }
+                };
+                assert(tl == old.push(e));
+                lemma_lfl_after_push(ds, ds_, old, t, e);
                 assert forall |k: int| #![trigger tl[k]] 0 <= k < tl.len() implies 0 <= tl[k].term <= t by {
-                    assert(ds.server_states[st.server_id].log[k].term <= s.current_term);
-                    assert(ds.server_states[st.server_id].log[k].term >= 0);
+                    if k < old.len() { assert(tl[k] == old[k]); }
                 }
                 assert forall |j: int, k: int| #![trigger tl[j], tl[k]] 0 <= j <= k < tl.len() implies tl[j].term <= tl[k].term by {
-                    assert(ds.server_states[st.server_id].log[j].term <= ds.server_states[st.server_id].log[k].term);
+                    if k < old.len() { assert(tl[j] == old[j] && tl[k] == old[k]); }
+                    else { assert(tl[k].term == t); if j < old.len() { assert(tl[j] == old[j]); } }
                 }
-                assert(ds.server_states[st.server_id].current_term >= 0);
             }
+            if ds_.term_commit[t] != ds.term_commit[t] {
+                assert(st.kind is AdvanceCommit);
+                assert(t == ds_.server_states[st.server_id].current_term);
+                assert(t == s.current_term);
+                assert(tl == old);
+                assert(old == s.log);
+            }
+        } else {
+            // New term: the new leader's log.
+            assert(tl == s.log);
+            assert(t == s.current_term);
+            lemma_lfl_transfer(ds, ds_, s.log);
+            assert forall |k: int| #![trigger tl[k]] 0 <= k < tl.len() implies 0 <= tl[k].term <= t by {
+                assert(ds.server_states[st.server_id].log[k].term <= s.current_term);
+                assert(ds.server_states[st.server_id].log[k].term >= 0);
+            }
+            assert forall |j: int, k: int| #![trigger tl[j], tl[k]] 0 <= j <= k < tl.len() implies tl[j].term <= tl[k].term by {
+                assert(ds.server_states[st.server_id].log[j].term <= ds.server_states[st.server_id].log[k].term);
+            }
+            assert(ds.server_states[st.server_id].current_term >= 0);
         }
     }
 
@@ -192,6 +228,7 @@ verus! {
 
     pub proof fn lemma_leaders_own_term_logs_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            election_inv(ds), // [A9] lemma_no_second_election
             step_ok(ds, ds_, st),
             WellFormedRaftDistributed(ds),
             ds_.num_servers == ds.num_servers,
@@ -206,7 +243,6 @@ verus! {
             VoteResponseIntegrity(ds),
             CandidateOrLeaderVotedForSelfId(ds),
             CandidateOrLeaderVotedForSelfId(ds_),
-            ElectionSafety(ds_),
         ensures LeadersOwnTermLogs(ds_)
     {
         lemma_term_records_extend(ds, ds_, st);
@@ -248,7 +284,20 @@ verus! {
                 assert(ds_.server_states[i] == ds.server_states[i]);
                 assert(ds.term_log.dom().contains(t));
                 if s_.role is Leader {
-                    assert(s_.current_term != t);
+                    // [A9] not a second leader of t: an election at t would find
+                    // t unrecorded; a continuing leader of t is term_leader[t] == i
+                    assert(s_.current_term != t) by {
+                        if s_.current_term == t {
+                            if st.kind is BecomeLeader {
+                                assert(!ds.term_log.dom().contains(t));
+                            } else {
+                                assert(s.role is Leader);
+                                lemma_leader_frame(ds, ds_, st);
+                                assert(s.current_term == t);
+                                assert(ds.term_leader[t] == sid && ds.term_leader[t] == i);
+                            }
+                        }
+                    }
                     assert(ds_.term_log == ds.term_log.insert(s_.current_term, s_.log));
                     assert(ds_.term_log[t] == ds.term_log[t]);
                 } else {
@@ -328,8 +377,16 @@ verus! {
             if i != sid {
                 assert(ds_.server_states[i] == ds.server_states[i]);
                 lemma_lfl_transfer(ds, ds_, ds.server_states[i].log);
-            } else if st.kind is ClientRequest {
-                lemma_lfl_after_push(ds, ds_, s.log, s.current_term, st.kind->ClientRequest_value);
+            } else if st.kind is ClientRequest || st.kind is ProposeConfChange {
+                let t = s.current_term;
+                let e = if st.kind is ClientRequest {
+                    LLogEntry { term: t, value: st.kind->ClientRequest_value, change: LConfChange::NoChange }
+                } else {
+                    LLogEntry { term: t, value: 0int, change: st.kind->ProposeConfChange_change }
+                };
+                assert(s_.log == s.log.push(e));
+                assert(ds_.term_log.dom().contains(t) && ds_.term_log[t] == s_.log);
+                lemma_lfl_after_push(ds, ds_, s.log, t, e);
             } else if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {
                 lemma_lfl_transfer(ds, ds_, s_.log);
             } else {
@@ -356,7 +413,7 @@ verus! {
         {
             if i != sid {
                 assert(ds_.server_states[i] == ds.server_states[i]);
-            } else if st.kind is ClientRequest {
+            } else if st.kind is ClientRequest || st.kind is ProposeConfChange {
                 if k < s.log.len() { assert(s_.log[k] == s.log[k]); }
             } else if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {
                 let m = kind_pkt(st.kind).unwrap().msg;
@@ -404,7 +461,7 @@ verus! {
             if i != sid {
                 assert(ds_.server_states[i] == ds.server_states[i]);
                 assert(ds.server_states[i].log[k].term >= 0);
-            } else if st.kind is ClientRequest {
+            } else if st.kind is ClientRequest || st.kind is ProposeConfChange {
                 if k < s.log.len() { assert(s_.log[k] == s.log[k]); assert(ds.server_states[sid].log[k].term >= 0); }
                 else { assert(s_.log[k].term == s.current_term); assert(ds.server_states[sid].current_term >= 0); }
             } else if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {

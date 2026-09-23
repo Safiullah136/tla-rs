@@ -518,6 +518,7 @@ verus! {
             VoteLogsOk(ds),
             RequestVoteSenderState(ds),
             TermsNonNegative(ds),
+            CurrentTermGeLogTerms(ds),
         ensures CandidatesFrozen(ds_)
     {
         lemma_vote_records_frame(ds, ds_, st);
@@ -529,6 +530,7 @@ verus! {
             0 <= i < ds_.num_servers && ds_.server_states[i].role is Candidate implies {
                 let cs = ds_.server_states[i];
                 &&& cs.current_term >= 1
+                &&& last_term(cs.log) < cs.current_term
                 &&& (ds_.vote_log.dom().contains((i, cs.current_term)) ==> ds_.vote_log[(i, cs.current_term)] == cs.log)
                 &&& (forall |p: LRaftPacket| #![trigger ds_.network.contains(p)]
                         ds_.network.contains(p)
@@ -561,6 +563,11 @@ verus! {
                     StepKind::Timeout => {
                         assert(s_.current_term == s.current_term + 1);
                         assert(s.current_term >= 0);
+                        assert(s_.log == s.log);
+                        assert(last_term(s.log) <= s.current_term) by {
+                            if s.log.len() > 0 { assert(ds.server_states[sid].log[s.log.len() - 1].term <= s.current_term); }
+                            else { assert(last_term(s.log) == 0); }
+                        }
                         assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)]
                             ds_.network.contains(p)
                             && p.msg is RequestVote
@@ -679,7 +686,6 @@ verus! {
     pub open spec fn term_voters_ok_at(ds: RaftDistributedState, t: int) -> bool {
         let l = ds.term_leader[t];
         let vs = ds.term_voters[t];
-        &&& vs.len() >= ds.num_servers / 2 + 1
         &&& ds.vote_log.dom().contains((l, t))
         &&& ds.pre_election_votes.contains((l, t))
         &&& prefix_eq(ds.term_log[t], ds.vote_log[(l, t)], ds.vote_log[(l, t)].len() as int)
@@ -861,8 +867,6 @@ verus! {
         assert(s.role is Candidate);
         assert(t == s.current_term);
         assert(vs == s.votes_granted);
-        assert(vs.len() >= majority(c.init_config) /* [A9 TODO] */);
-        assert(majority(c.init_config) /* [A9 TODO] */ == ds.num_servers / 2 + 1);
         // The election log is sid's log.
         let e = ds_.vote_log[(sid, t)];
         assert(e == s.log) by {
@@ -968,6 +972,7 @@ verus! {
 
     pub proof fn lemma_term_voters_ok_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            election_inv(ds), // [A9] lemma_no_second_election
             step_ok(ds, ds_, st),
             WellFormedRaftDistributed(ds),
             others_unchanged(ds, ds_, st.server_id),

@@ -11,8 +11,9 @@ use crate::protocol::Raft::refinement_proof::state_machine::*;
 use crate::protocol::Raft::refinement_proof::message_invariants::*;
 use crate::protocol::Raft::refinement_proof::invariants::*;
 use crate::protocol::Raft::refinement_proof::log_invariants::*;
-use crate::protocol::Raft::refinement_proof::step_kinds::*;
+use crate::protocol::Raft::refinement_proof::membership_invariants::*;
 use crate::protocol::Raft::refinement_proof::commit_transfer::*;
+use crate::protocol::Raft::refinement_proof::step_kinds::*;
 use crate::common::collections::sets::*;
 use vstd::prelude::*;
 use vstd::{map::*, seq::*, set::*, set_lib::*};
@@ -227,20 +228,21 @@ verus! {
     }
 
     /// An election at term t is the only one: when a Candidate reaches a
-    /// quorum at t, no leader of t has been recorded. Otherwise the recorded
-    /// election's voters and the candidate's voters would share a member,
-    /// and that member's single vote at t went to two destinations.
+    /// quorum at t, no leader of t has been recorded. [A9] With changing
+    /// configurations: when the candidate's applied configuration is adjacent
+    /// to the recorded election's, the two majorities share a voter whose
+    /// single vote at t went to two destinations; when the candidate is two
+    /// or more configuration entries behind, the certificate of the second
+    /// entry past its point meets its voters and carries both entries into
+    /// its log, against its lag (lemma_candidate_behind_election); when it is
+    /// ahead, the recorded election log holds both entries, against the
+    /// recorded lag (the entries have terms below t: the candidate's log has,
+    /// and they were committed by an earlier term or by t itself).
     pub proof fn lemma_no_second_election(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_ok(ds, ds_, st),
             WellFormedRaftDistributed(ds),
-            TermVotersOk(ds),
-            LeadersOwnTermLogs(ds),
-            VotesGrantedAreServers(ds),
-            VotersVotedForCandidate(ds),
-            OneVotePerTermInNetwork(ds),
-            VoteResponseIntegrity(ds),
-            CandidateOrLeaderVotedForSelfId(ds),
+            election_inv(ds), // [A9] the invariants the argument reads, folded
             st.kind is BecomeLeader,
         ensures
             !ds.term_log.dom().contains(ds_.server_states[st.server_id].current_term),
@@ -253,79 +255,514 @@ verus! {
         assert(s.role is Candidate);
         assert(s_.current_term == t);
         if ds.term_log.dom().contains(t) {
-            let l = ds.term_leader[t];
-            let vs = ds.term_voters[t];
-            // The leader of t is not campaigning at t.
-            assert(ds.server_states[l].current_term >= t);
-            assert(l != sid) by {
-                if l == sid {
-                    assert(ds.server_states[l].current_term == t);
-                    assert(!(ds.server_states[l].role is Candidate));
-                }
+            assert(LBecomeLeader(s, s_, c, st.sent));
+            assert(election_quorum_ok(s));
+            lemma_no_second_election_cases(ds, st);
+        }
+    }
+
+    pub proof fn lemma_transfer_inv_from_election_inv(ds: RaftDistributedState)
+        requires election_inv(ds),
+        ensures transfer_inv(ds),
+    {
+        reveal(election_inv);
+    }
+
+    /// The folded bundle from the safety invariant.
+    pub proof fn lemma_election_inv_from_safety(ds: RaftDistributedState)
+        requires RaftSafetyInvariant(ds),
+        ensures election_inv(ds),
+    {
+        reveal(election_inv);
+        reveal(transfer_inv);
+    }
+
+    /// The case analysis of lemma_no_second_election, over the folded
+    /// invariant bundle.
+    proof fn lemma_no_second_election_cases(ds: RaftDistributedState, st: Step)
+        requires
+            election_inv(ds),
+            0 <= st.server_id < ds.num_servers,
+            st_s(ds, st).role is Candidate,
+            election_quorum_ok(st_s(ds, st)),
+            ds.term_log.dom().contains(st_s(ds, st).current_term),
+        ensures false,
+    {
+        let s = st_s(ds, st);
+        let sid = st.server_id;
+        let t = s.current_term;
+        lemma_no_second_election_leader(ds, st);
+        let ka = s.conf_index;
+        let ku = ds.term_conf_index[t];
+        if chain_adjacent(ds, ka, ku) {
+            lemma_no_second_election_adjacent(ds, st);
+        } else if ka < ku {
+            lemma_candidate_behind_election(ds, st);
+        } else {
+            lemma_candidate_ahead_of_election(ds, st);
+        }
+    }
+
+    /// The recorded leader of the candidate's term is another server.
+    proof fn lemma_no_second_election_leader(ds: RaftDistributedState, st: Step)
+        requires
+            election_inv(ds),
+            0 <= st.server_id < ds.num_servers,
+            st_s(ds, st).role is Candidate,
+            ds.term_log.dom().contains(st_s(ds, st).current_term),
+        ensures ds.term_leader[st_s(ds, st).current_term] != st.server_id,
+    {
+        reveal(election_inv);
+        reveal(transfer_inv);
+        let s = st_s(ds, st);
+        let sid = st.server_id;
+        let t = s.current_term;
+        let l = ds.term_leader[t];
+        assert(ds.server_states[l].current_term >= t);
+        if l == sid {
+            assert(ds.server_states[l].current_term == t);
+            assert(!(ds.server_states[l].role is Candidate));
+        }
+    }
+
+    /// [A9] The invariants the second-election lemmas read (opaque, as
+    /// commit_transfer::transfer_inv).
+    #[verifier::opaque]
+    pub open spec fn election_inv(ds: RaftDistributedState) -> bool {
+        &&& WellFormedRaftDistributed(ds)
+        &&& transfer_inv(ds)
+        &&& LogTermsMonotonic(ds)
+        &&& AllVotesAgree(ds)
+        &&& ResponsesAgree(ds)
+        &&& LeaderSelfAgrees(ds)
+        &&& ServerLogsFromLeaders(ds)
+        &&& CandidatesFrozen(ds)
+        &&& VotesUpToDate(ds)
+        &&& GrantedVotesRecorded(ds)
+        &&& ServerCommitPrefix(ds)
+        &&& CommitLogOk(ds)
+        &&& ConfIndexOk(ds)
+        &&& ConfLag(ds)
+        &&& ConfigsInUniverse(ds)
+        &&& LeadersOwnTermLogs(ds)
+        &&& VotersVotedForCandidate(ds)
+        &&& VoteResponseHasRequestVote(ds)
+        &&& OneVotePerTermInNetwork(ds)
+        &&& VoteResponseIntegrity(ds)
+        &&& CandidateOrLeaderVotedForSelfId(ds)
+        // what the record and term-log inductions read
+        &&& VotesGrantedAreServers(ds)
+        &&& MatchIndexFromResponses(ds)
+        &&& LeaderCompletenessGhost(ds)
+        &&& CurrentTermGeLogTerms(ds)
+        &&& TermsNonNegative(ds)
+    }
+
+    /// The per-term log facts, unfolded from the bundle.
+    pub proof fn lemma_election_inv_log_facts(ds: RaftDistributedState)
+        requires election_inv(ds),
+        ensures
+            TermLogsWellFormed(ds), LeadersOwnTermLogs(ds), ServerLogsFromLeaders(ds),
+            CurrentTermGeLogTerms(ds), TermsNonNegative(ds), LogTermsMonotonic(ds),
+    {
+        reveal(election_inv);
+        reveal(transfer_inv);
+    }
+
+    /// A candidate's votes are a majority of its applied configuration, a
+    /// point of the chain.
+    pub proof fn lemma_candidate_quorum(ds: RaftDistributedState, i: int)
+        requires
+            election_inv(ds),
+            0 <= i < ds.num_servers,
+            ds.server_states[i].role is Candidate,
+            election_quorum_ok(ds.server_states[i]),
+        ensures ({
+            let s = ds.server_states[i];
+            &&& loaded(s)
+            &&& 0 <= s.conf_index <= s.commit_index <= ds.commit_log.len()
+            &&& s.config == chain(ds, s.conf_index)
+            &&& is_majority_of(s.votes_granted.intersect(s.config), s.config)
+            &&& conf_lag_log(s.log, s.conf_index)
+        }),
+    {
+        reveal(election_inv);
+        reveal(transfer_inv);
+        let s = ds.server_states[i];
+        assert(s.config.len() > 0) by {
+            if s.config.len() == 0 {
+                assert(s.votes_granted.intersect(s.config).subset_of(s.config));
+                vstd::set_lib::lemma_len_subset(s.votes_granted.intersect(s.config), s.config);
             }
-            // The candidate's votes are a quorum of servers.
-            let cv = s.votes_granted;
-            assert(cv.len() >= majority(c.init_config) /* [A9 TODO] */);
-            assert(majority(c.init_config) /* [A9 TODO] */ == ds.num_servers / 2 + 1);
-            assert forall |w: int| #[trigger] cv.contains(w) implies 0 <= w < ds.num_servers by {
-                assert(VotesGrantedAreServers(ds));
-            }
-            assert forall |w: int| #[trigger] vs.contains(w) implies 0 <= w < ds.num_servers by {}
-            let universe = Set::<int>::range(0, ds.num_servers);
-            vstd::set_lib::range_set_properties::<int>(0, ds.num_servers);
-            assert(cv.subset_of(universe)) by {
-                assert forall |w: int| cv.contains(w) implies universe.contains(w) by {}
-            }
-            assert(vs.subset_of(universe)) by {
-                assert forall |w: int| vs.contains(w) implies universe.contains(w) by {}
-            }
-            lemma_quorum_intersection(cv, vs, universe);
-            let w = choose |w: int| cv.contains(w) && vs.contains(w);
-            assert(s.has_voted && s.voted_for == sid);
-            if w == sid {
-                // The candidate itself voted for l (w != l), but a Candidate at
-                // t has voted for itself at t.
-                assert(w != l);
-                let vr = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
+        }
+        assert(loaded(s));
+        assert(s.votes_granted.intersect(s.config).subset_of(s.config));
+    }
+
+    /// The election record of a term, unfolded from the bundle.
+    proof fn lemma_election_quorum_facts(ds: RaftDistributedState, t: int)
+        requires election_inv(ds), ds.term_log.dom().contains(t),
+        ensures
+            0 <= ds.term_conf_index[t] <= ds.commit_log.len(),
+            ds.term_config[t] == chain(ds, ds.term_conf_index[t]),
+            is_majority_of(ds.term_voters[t].intersect(ds.term_config[t]), ds.term_config[t]),
+    {
+        reveal(election_inv);
+        reveal(transfer_inv);
+        assert(term_config_rec(ds, t));
+    }
+
+    /// A voter shared by a candidate at t and the recorded election of t
+    /// cast its one vote at t for two destinations.
+    proof fn lemma_shared_voter_contra(ds: RaftDistributedState, sid: int, w: int)
+        requires
+            election_inv(ds),
+            0 <= sid < ds.num_servers,
+            ds.server_states[sid].role is Candidate,
+            ds.term_log.dom().contains(ds.server_states[sid].current_term),
+            ds.term_leader[ds.server_states[sid].current_term] != sid,
+            ds.server_states[sid].votes_granted.contains(w),
+            ds.term_voters[ds.server_states[sid].current_term].contains(w),
+        ensures false,
+    {
+        reveal(election_inv);
+        reveal(transfer_inv);
+        let s = ds.server_states[sid];
+        let t = s.current_term;
+        let l = ds.term_leader[t];
+        assert(s.has_voted && s.voted_for == sid);
+        assert(0 <= w < ds.num_servers);
+        if w == sid {
+            // The candidate itself voted for l (w != l), but a Candidate at
+            // t has voted for itself at t.
+            assert(w != l);
+            let vr = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
+                &&& ds.network.contains(p)
+                &&& p.dst == l
+                &&& p.msg matches LRaftMessage::VoteResponse { term, granted, voter, .. }
+                &&& term == t && granted && voter == w
+            };
+            assert(ds.server_states[sid].current_term > t
+                || (ds.server_states[sid].current_term == t
+                    && ds.server_states[sid].voted_for == vr.dst));
+        } else {
+            // w voted for the candidate (VotersVotedForCandidate) ...
+            let vr_c = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
+                &&& ds.network.contains(p)
+                &&& p.dst == sid
+                &&& p.msg matches LRaftMessage::VoteResponse { term, granted, voter, .. }
+                &&& term == t
+                &&& granted
+                &&& voter == w
+            };
+            if w == l {
+                // ... but the leader of t only voted for itself at t.
+                assert(vr_c.dst == l);
+            } else {
+                // ... and also for l (TermVotersOk): one vote, two destinations.
+                let vr_l = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
                     &&& ds.network.contains(p)
                     &&& p.dst == l
                     &&& p.msg matches LRaftMessage::VoteResponse { term, granted, voter, .. }
                     &&& term == t && granted && voter == w
                 };
-                assert(VoteResponseIntegrity(ds));
-                assert(ds.server_states[sid].current_term > t
-                    || (ds.server_states[sid].current_term == t
-                        && ds.server_states[sid].voted_for == vr.dst));
-                assert(false);
+                assert(ds.network.contains(vr_c) && ds.network.contains(vr_l));
+                assert(vr_c.dst == vr_l.dst);
+            }
+        }
+    }
+
+    /// Adjacent configurations: a shared voter cast its one vote at t for
+    /// both the candidate and the recorded leader.
+    proof fn lemma_no_second_election_adjacent(ds: RaftDistributedState, st: Step)
+        requires
+            election_inv(ds),
+            0 <= st.server_id < ds.num_servers,
+            st_s(ds, st).role is Candidate,
+            election_quorum_ok(st_s(ds, st)),
+            ds.term_log.dom().contains(st_s(ds, st).current_term),
+            ds.term_leader[st_s(ds, st).current_term] != st.server_id,
+            chain_adjacent(ds, st_s(ds, st).conf_index, ds.term_conf_index[st_s(ds, st).current_term]),
+        ensures false,
+    {
+        let s = st_s(ds, st);
+        let sid = st.server_id;
+        let t = s.current_term;
+        let vs = ds.term_voters[t];
+        let cv = s.votes_granted;
+        let ka = s.conf_index;
+        let ca = s.config;
+        let ku = ds.term_conf_index[t];
+        let cu = ds.term_config[t];
+        lemma_candidate_quorum(ds, sid);
+        lemma_election_quorum_facts(ds, t);
+        assert(exists |w: int| #![auto] cv.intersect(ca).contains(w) && vs.intersect(cu).contains(w)) by {
+            if ka <= ku {
+                lemma_chain_adjacent_configs(ds, ka, ku);
+                lemma_adjacent_majorities_meet(chain(ds, ka), chain(ds, ku), cv.intersect(ca), vs.intersect(cu));
             } else {
-                // w voted for the candidate (VotersVotedForCandidate) ...
-                assert(VotersVotedForCandidate(ds));
-                let vr_c = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
+                lemma_chain_adjacent_configs(ds, ku, ka);
+                lemma_adjacent_majorities_meet(chain(ds, ku), chain(ds, ka), vs.intersect(cu), cv.intersect(ca));
+            }
+        }
+        let w = choose |w: int| #![auto] cv.intersect(ca).contains(w) && vs.intersect(cu).contains(w);
+        assert(cv.contains(w) && vs.contains(w));
+        lemma_shared_voter_contra(ds, sid, w);
+    }
+
+    /// The candidate's committed prefix was committed by a term at or below
+    /// its own (over the folded invariants).
+    proof fn lemma_candidate_commit_term(ds: RaftDistributedState, i: int)
+        requires
+            election_inv(ds),
+            0 <= i < ds.num_servers,
+            ds.server_states[i].commit_index > 0,
+        ensures exists |tc: int| #![trigger ds.term_log.dom().contains(tc)]
+            ds.term_log.dom().contains(tc) && tc <= ds.server_states[i].current_term
+            && ds.server_states[i].commit_index <= ds.term_commit[tc],
+    {
+        reveal(election_inv);
+    }
+
+    /// A candidate whose committed prefix (holding the two configuration
+    /// entries past the recorded election point) was committed by its own
+    /// term: the recorded election log holds both entries (their terms are
+    /// below the candidate's), against the recorded lag.
+    proof fn lemma_candidate_entries_in_election_log(ds: RaftDistributedState, i: int, j1: int, j2: int)
+        requires
+            election_inv(ds),
+            0 <= i < ds.num_servers,
+            ds.server_states[i].role is Candidate,
+            ds.term_log.dom().contains(ds.server_states[i].current_term),
+            ds.term_conf_index[ds.server_states[i].current_term] < j1 < j2 <= ds.server_states[i].commit_index,
+            is_conf_entry(ds.commit_log, j1), is_conf_entry(ds.commit_log, j2),
+            ds.server_states[i].commit_index <= ds.term_commit[ds.server_states[i].current_term],
+        ensures false,
+    {
+        reveal(election_inv);
+        reveal(transfer_inv);
+        let s = ds.server_states[i];
+        let t = s.current_term;
+        let ku = ds.term_conf_index[t];
+        let e_log = ds.vote_log[(ds.term_leader[t], t)];
+        assert(prefix_eq(s.log, ds.commit_log, s.commit_index));
+        assert(prefix_eq(ds.commit_log, ds.term_log[t], ds.term_commit[t]));
+        assert(last_term(s.log) < t);
+        assert forall |j: int| #![trigger ds.term_log[t][j - 1]] 0 < j <= s.commit_index implies
+            ds.term_log[t][j - 1] == s.log[j - 1] && s.log[j - 1].term < t by {
+            assert(ds.commit_log[j - 1] == s.log[j - 1]);
+            assert(ds.term_log[t][j - 1] == ds.commit_log[j - 1]);
+            assert(s.log[j - 1].term <= s.log[s.log.len() - 1].term);
+        }
+        lemma_election_log_has_entry(ds, t, j1);
+        lemma_election_log_has_entry(ds, t, j2);
+        assert(is_conf_entry(e_log, j1) && is_conf_entry(e_log, j2));
+        assert(term_config_rec(ds, t));
+        assert(conf_lag_log(e_log, ku));
+        assert(ku >= j1);
+    }
+
+    /// A candidate two or more configuration entries ahead of the recorded
+    /// election of its term: the recorded election log would hold the two
+    /// entries past the election point, against the recorded lag.
+    proof fn lemma_candidate_ahead_of_election(ds: RaftDistributedState, st: Step)
+        requires
+            election_inv(ds),
+            0 <= st.server_id < ds.num_servers,
+            st_s(ds, st).role is Candidate,
+            election_quorum_ok(st_s(ds, st)),
+            ds.term_log.dom().contains(st_s(ds, st).current_term),
+            !chain_adjacent(ds, st_s(ds, st).conf_index, ds.term_conf_index[st_s(ds, st).current_term]),
+            st_s(ds, st).conf_index > ds.term_conf_index[st_s(ds, st).current_term],
+        ensures false,
+    {
+        let s = st_s(ds, st);
+        let sid = st.server_id;
+        let t = s.current_term;
+        let ka = s.conf_index;
+        let ku = ds.term_conf_index[t];
+        lemma_candidate_quorum(ds, sid);
+        assert(transfer_inv(ds)) by { reveal(election_inv); }
+        lemma_election_point_bounds(ds, t);
+        assert(0 <= ku < ka <= ds.commit_log.len());
+        assert(!chain_adjacent(ds, ku, ka));
+        lemma_not_adjacent_two_entries(ds, ku, ka);
+        lemma_first_two_conf_entries(ds, ku, ka);
+        let j1 = first_conf_entry_after(ds.commit_log, ku, ka);
+        let j2 = first_conf_entry_after(ds.commit_log, j1, ka);
+        // the candidate's committed prefix was committed by a term at or below t
+        assert(s.commit_index > 0);
+        lemma_candidate_commit_term(ds, sid);
+        let tc = choose |tc: int| #![trigger ds.term_log.dom().contains(tc)]
+            ds.term_log.dom().contains(tc) && tc <= s.current_term && s.commit_index <= ds.term_commit[tc];
+        if tc < t {
+            lemma_term_nonneg(ds, t);
+            lemma_election_behind_commit(ds, tc, j1, j2, t);
+        } else {
+            lemma_candidate_entries_in_election_log(ds, sid, j1, j2);
+        }
+    }
+
+    /// A candidate two or more configuration entries behind the recorded
+    /// election of its term: the second entry past its point was certified
+    /// by an earlier term with a majority of the configuration adjacent to
+    /// the candidate's; a shared voter carried both entries into the
+    /// candidate's log, against its lag.
+    proof fn lemma_candidate_behind_election(ds: RaftDistributedState, st: Step)
+        requires
+            election_inv(ds),
+            0 <= st.server_id < ds.num_servers,
+            st_s(ds, st).role is Candidate,
+            election_quorum_ok(st_s(ds, st)),
+            ds.term_log.dom().contains(st_s(ds, st).current_term),
+            !chain_adjacent(ds, st_s(ds, st).conf_index, ds.term_conf_index[st_s(ds, st).current_term]),
+            st_s(ds, st).conf_index < ds.term_conf_index[st_s(ds, st).current_term],
+        ensures false,
+    {
+        let s = st_s(ds, st);
+        let sid = st.server_id;
+        let t = s.current_term;
+        let ka = s.conf_index;
+        let ca = s.config;
+        let cv = s.votes_granted;
+        let ku = ds.term_conf_index[t];
+        lemma_candidate_quorum(ds, sid);
+        assert(transfer_inv(ds)) by { reveal(election_inv); }
+        lemma_election_point_bounds(ds, t);
+        assert(0 <= ka < ku <= ds.commit_log.len());
+        lemma_not_adjacent_two_entries(ds, ka, ku);
+        lemma_first_two_conf_entries(ds, ka, ku);
+        let j1 = first_conf_entry_after(ds.commit_log, ka, ku);
+        let j2 = first_conf_entry_after(ds.commit_log, j1, ku);
+        // the election point of t was committed by an earlier term, which
+        // certified j2 (or an even earlier one did), at a chain point adjacent
+        // to the candidate's
+        lemma_election_commit_term(ds, t);
+        let tp = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+            ds.term_log.dom().contains(t2) && t2 < t && ku <= ds.term_commit[t2];
+        lemma_second_entry_cert_inv(ds, tp, j1, j2, ka);
+        let ts = choose |ts: int| #![trigger ds.term_conf_certs.dom().contains((ts, j2))]
+            ts <= tp && ds.term_conf_certs.dom().contains((ts, j2))
+            && ds.term_conf_certs[(ts, j2)].conf_index >= j1
+            && chain_adjacent(ds, ka, ds.term_conf_certs[(ts, j2)].conf_index);
+        let cert = ds.term_conf_certs[(ts, j2)];
+        assert(ts < t);
+        let kc = cert.conf_index;
+        let nc = cert.commit;
+        lemma_term_cert_entries(ds, ts, j2, j1);
+        assert(0 <= ka <= kc <= ds.commit_log.len());
+        lemma_chain_adjacent_configs(ds, ka, kc);
+        lemma_adjacent_majorities_meet(chain(ds, ka), chain(ds, kc), cv.intersect(ca), cert.quorum);
+        let w = choose |w: int| #![auto] cv.intersect(ca).contains(w) && cert.quorum.contains(w);
+        assert(cv.contains(w) && cert.quorum.contains(w));
+        // every term in (ts, t] carries term_log[ts]'s prefix up to nc
+        assert forall |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+            ds.term_log.dom().contains(t2) && ts < t2 && t2 <= t
+            implies prefix_eq(ds.term_log[t2], ds.term_log[ts], nc) by
+        {
+            lemma_cert_transfer_pre(ds, ts, j2, t2);
+            lemma_term_nonneg(ds, t2);
+            lemma_commit_transfer(ds, ts, nc, cert.quorum, kc, t2);
+        }
+        // the candidate's log holds term_log[ts]'s prefix up to nc
+        lemma_candidate_holds_cert_prefix(ds, sid, ts, nc, w);
+        assert(prefix_eq(s.log, ds.term_log[ts], nc));
+        assert(s.log[j1 - 1] == ds.term_log[ts][j1 - 1]);
+        assert(s.log[j2 - 1] == ds.term_log[ts][j2 - 1]);
+        assert(is_conf_entry(s.log, j1) && is_conf_entry(s.log, j2));
+        assert(conf_lag_log(s.log, ka));
+        assert(ka >= j1);
+    }
+
+    /// A candidate at t one of whose voters replicated term_log[ts] up to
+    /// `nc` (ts < t, every term in (ts, t] agreeing with it there) holds
+    /// that prefix: the voter's log at its vote held it (its agreement was
+    /// not truncated by any term up to t), and the candidate's log is at
+    /// least as up to date.
+    proof fn lemma_candidate_holds_cert_prefix(ds: RaftDistributedState, i: int, ts: int, nc: int, w: int)
+        requires
+            election_inv(ds),
+            0 <= i < ds.num_servers,
+            ds.server_states[i].role is Candidate,
+            ds.term_log.dom().contains(ts),
+            ts < ds.server_states[i].current_term,
+            0 < nc <= ds.term_log[ts].len(),
+            ds.term_log[ts][nc - 1].term == ts,
+            0 <= w < ds.num_servers,
+            ds.server_states[i].votes_granted.contains(w),
+            replicated(ds, ts, nc, w),
+            forall |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                ds.term_log.dom().contains(t2) && ts < t2 && t2 <= ds.server_states[i].current_term
+                ==> prefix_eq(ds.term_log[t2], ds.term_log[ts], nc),
+        ensures prefix_eq(ds.server_states[i].log, ds.term_log[ts], nc),
+    {
+        reveal(election_inv);
+        reveal(transfer_inv);
+        let s = ds.server_states[i];
+        let t = s.current_term;
+        assert forall |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+            ds.term_log.dom().contains(t2) && ts < t2 && t2 <= t implies !conflict_below(ds, ts, t2, nc) by {
+            lemma_prefix_eq_no_conflict(ds, ts, t2, nc);
+        }
+        assert(last_term(s.log) < t);
+        if w == i {
+            // the candidate itself replicated the prefix, and it is a leader
+            // log agreement or a response agreement bounded by its term
+            if w == ds.term_leader[ts] {
+                assert(agrees_or_conflicted(ds, s.log, ts, ds.term_log[ts].len() as int, t, false));
+                lemma_agree_at(ds, s.log, ts, ds.term_log[ts].len() as int, t, false, nc);
+            } else {
+                let m = choose |m: int| #![trigger success_response(ds, ts, m, w)] m >= nc && success_response(ds, ts, m, w);
+                let p = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
                     &&& ds.network.contains(p)
-                    &&& p.dst == sid
-                    &&& p.msg matches LRaftMessage::VoteResponse { term, granted, voter, .. }
-                    &&& term == t
-                    &&& granted
-                    &&& voter == w
+                    &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower }
+                    &&& success && term == ts && follower == w && match_index == m
                 };
-                if w == l {
-                    // ... but the leader of t only voted for itself at t.
-                    assert(vr_c.dst == l);
-                    assert(false);
+                assert(agrees_or_conflicted(ds, s.log, ts, m, t, false));
+                lemma_agree_at(ds, s.log, ts, m, t, false, nc);
+            }
+        } else {
+            // w's granted vote to the candidate, recorded with w's log then
+            let vr = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
+                &&& ds.network.contains(p)
+                &&& p.dst == i
+                &&& p.msg matches LRaftMessage::VoteResponse { term, granted, voter, .. }
+                &&& term == t && granted && voter == w
+            };
+            assert(ds.vote_log.dom().contains((w, t)));
+            let vlog = ds.vote_log[(w, t)];
+            assert(prefix_eq(vlog, ds.term_log[ts], nc)) by {
+                if w == ds.term_leader[ts] {
+                    assert(agrees_or_conflicted(ds, vlog, ts, ds.term_log[ts].len() as int, t, false));
+                    lemma_agree_at(ds, vlog, ts, ds.term_log[ts].len() as int, t, false, nc);
                 } else {
-                    // ... and also for l (TermVotersOk): one vote, two destinations.
-                    let vr_l = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
+                    let m = choose |m: int| #![trigger success_response(ds, ts, m, w)] m >= nc && success_response(ds, ts, m, w);
+                    let p = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
                         &&& ds.network.contains(p)
-                        &&& p.dst == l
-                        &&& p.msg matches LRaftMessage::VoteResponse { term, granted, voter, .. }
-                        &&& term == t && granted && voter == w
+                        &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower }
+                        &&& success && term == ts && follower == w && match_index == m
                     };
-                    assert(OneVotePerTermInNetwork(ds));
-                    assert(ds.network.contains(vr_c) && ds.network.contains(vr_l));
-                    assert(vr_c.dst == vr_l.dst);
-                    assert(false);
+                    assert(agrees_or_conflicted(ds, vlog, ts, m, t, false));
+                    lemma_agree_at(ds, vlog, ts, m, t, false, nc);
                 }
             }
+            // the vote answered the candidate's RequestVote, which carries its
+            // frozen log summary
+            let rq = choose |rq: LRaftPacket| #![trigger ds.network.contains(rq)] {
+                &&& ds.network.contains(rq)
+                &&& rq.src == vr.dst
+                &&& rq.dst == w
+                &&& rq.msg matches LRaftMessage::RequestVote { term, candidate, .. }
+                &&& term == t
+                &&& candidate == vr.dst
+            };
+            assert(rq.msg->RequestVote_last_log_index == s.log.len()
+                && rq.msg->RequestVote_last_log_term == last_term(s.log));
+            assert(log_up_to_date_seq(vlog, last_term(s.log), s.log.len() as int));
+            assert(terms_monotone(vlog));
+            assert(log_from_leaders(ds, s.log));
+            assert(intermediate_prefixes(ds, ts, nc, t));
+            lemma_prefix_via_up_to_date(ds, ts, nc, vlog, s.log, t);
         }
     }
 }

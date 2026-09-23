@@ -14,6 +14,8 @@ use crate::protocol::Raft::refinement_proof::membership_invariants::*;
 use crate::protocol::Raft::refinement_proof::step_kinds::*;
 use crate::protocol::Raft::refinement_proof::commit_transfer::*;
 use crate::protocol::Raft::refinement_proof::log_induction_frame::*;
+use crate::protocol::Raft::refinement_proof::membership_invariants::*;
+use crate::protocol::Raft::refinement_proof::membership_induction::*;
 use crate::protocol::Raft::refinement_proof::log_induction::*;
 use crate::protocol::Raft::refinement_proof::log_induction_terms::*;
 use crate::protocol::Raft::refinement_proof::log_induction_votes::*;
@@ -117,7 +119,7 @@ verus! {
                             term: s.current_term, leader: st.server_id,
                             prev_index: st.kind->SendAppend_prev, prev_term: st.kind->SendAppend_prev_term,
                             entry_term: st.kind->SendAppend_entry_term, value: st.kind->SendAppend_value,
-                            entry_change: LConfChange::NoChange /* [A9 TODO] */,
+                            entry_change: st.kind->SendAppend_entry_change,
                             has_entry: st.kind->SendAppend_has_entry, leader_commit: st.kind->SendAppend_leader_commit,
                         })
                 &&& (forall |i: int| 0 <= i < st.sent.len() && #[trigger] st.sent[i] is AppendResponse && st.sent[i]->AppendResponse_success ==>
@@ -508,6 +510,7 @@ verus! {
             step_facts(ds, ds_, st),
             CommitQuorumsOk(ds),
             LeadersOwnTermLogs(ds),
+            ConfigsInUniverse(ds), // [A9]
         ensures CommitQuorumsOk(ds_)
     {
         let s = st_s(ds, st);
@@ -515,7 +518,6 @@ verus! {
         let sid = st.server_id;
         assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)] ds_.term_log.dom().contains(t) implies {
             let q = ds_.term_commit_quorum[t];
-            &&& q.len() >= ds_.num_servers / 2 + 1
             &&& (forall |w: int| #![trigger q.contains(w)] q.contains(w) ==>
                     0 <= w < ds_.num_servers && replicated(ds_, t, ds_.term_commit[t], w))
         } by {
@@ -547,13 +549,18 @@ verus! {
                     }
                 }
             } else {
-                assert(q == c.servers);
+                // [A9] an election records the new leader's applied configuration
+                let s_ = ds_.server_states[sid];
+                assert(q == s_.config);
                 assert(ds_.term_commit[t] == 0);
-                assert(c.servers =~= Set::<int>::range(0, ds.num_servers));
-                vstd::set_lib::range_set_properties::<int>(0, ds.num_servers);
-                assert(q.len() == ds.num_servers);
+                assert(s_.config.subset_of(Set::<int>::range(0, ds.num_servers))) by {
+                    lemma_leader_frame(ds, ds_, st);
+                    assert(s_.config == s.config) by { lemma_conf_change_facts(ds, ds_, st); }
+                }
                 assert forall |w: int| #![trigger q.contains(w)] q.contains(w) implies
-                    0 <= w < ds_.num_servers && replicated(ds_, t, 0, w) by {}
+                    0 <= w < ds_.num_servers && replicated(ds_, t, 0, w) by {
+                    assert(Set::<int>::range(0, ds.num_servers).contains(w));
+                }
             }
         }
     }
@@ -586,21 +593,9 @@ verus! {
                 assert(ds_.term_commit[t] == 0);
             } else if !ds.term_log.dom().contains(u) {
                 // A new election at u: the term induction in the post state.
-                let n_ = ds_.term_commit[t];
-                let q = ds_.term_commit_quorum[t];
-                let kq = ds_.term_commit_conf_index[t];
-                assert(forall |w: int| #[trigger] q.contains(w) ==> 0 <= w < ds_.num_servers && replicated(ds_, t, n_, w));
-                assert(0 <= n_ <= ds_.term_log[t].len());
-                assert(n_ > 0 ==> ds_.term_log[t][n_ - 1].term == t);
-                assert(is_majority_of(q, chain(ds_, kq))) by {
-                    assert(is_majority_of(q.intersect(ds_.term_commit_config[t]), ds_.term_commit_config[t]));
-                    assert(q.subset_of(ds_.term_commit_config[t])) by { assert(q.subset_of(chain(ds_, kq))); }
-                    assert(q.intersect(ds_.term_commit_config[t]) =~= q);
-                }
-                assert(prefix_eq(ds_.term_log[t], ds_.commit_log, n_)) by {
-                    lemma_prefix_eq_sym(ds_.commit_log, ds_.term_log[t], n_);
-                }
-                lemma_commit_transfer(ds_, t, n_, q, kq, u);
+                assert(TermCommitConfigOk(ds_) && TermConfigOk(ds_) && TermConfCertsOk(ds_));
+                lemma_transfer_inv_of(ds_);
+                lemma_leader_completeness_new_term(ds_, t, u);
             } else {
                 let tc = ds.term_commit[t];
                 if ds_.term_commit[t] == tc {
@@ -618,6 +613,34 @@ verus! {
                 }
             }
         }
+    }
+
+    /// [A9] The commit record of `t` transfers to a later recorded term `u`
+    /// (the term induction over the post state, with the record's
+    /// configuration).
+    proof fn lemma_leader_completeness_new_term(ds: RaftDistributedState, t: int, u: int)
+        requires
+            transfer_inv(ds),
+            CommitQuorumsOk(ds), TermCommitConfigOk(ds), CommitLogOk(ds),
+            ds.term_log.dom().contains(t), ds.term_log.dom().contains(u), t < u,
+        ensures prefix_eq(ds.term_log[u], ds.term_log[t], ds.term_commit[t]),
+    {
+        let n_ = ds.term_commit[t];
+        let q = ds.term_commit_quorum[t];
+        let kq = ds.term_commit_conf_index[t];
+        lemma_term_commit_entry(ds, t);
+        if n_ == 0 {
+            return;
+        }
+        assert(forall |w: int| #[trigger] q.contains(w) ==> 0 <= w < ds.num_servers && replicated(ds, t, n_, w));
+        assert(term_commit_config_rec(ds, t));
+        assert(is_majority_of(q, chain(ds, kq)));
+        assert(commit_point_recorded(ds, t, kq)) by {
+            assert(ds.term_log.dom().contains(t) && t <= t && kq <= ds.term_commit[t]);
+        }
+        assert(transfer_pre(ds, t, n_, q, kq, u));
+        lemma_term_nonneg(ds, u);
+        lemma_commit_transfer(ds, t, n_, q, kq, u);
     }
 
     // =========================================================================
@@ -936,6 +959,9 @@ verus! {
         assert(s_.commit_index == s.commit_index) by {
             match st.kind {
                 StepKind::ClientRequest { .. } => {},
+                StepKind::ProposeConfChange { .. } => {},
+                StepKind::LoadConfig => {},
+                StepKind::ApplyConfChange { .. } => {},
                 StepKind::Timeout => {},
                 StepKind::SendAppend { .. } => {},
                 StepKind::BecomeLeader => {},
@@ -959,7 +985,7 @@ verus! {
                 _ => { assert(false); },
             }
         }
-        if st.kind is ClientRequest {
+        if st.kind is ClientRequest || st.kind is ProposeConfChange {
             assert forall |k: int| #![trigger s_.log[k]] #![trigger cl_[k]] 0 <= k < s.commit_index implies s_.log[k] == cl_[k] by {
                 assert(s_.log[k] == s.log[k]);
             }
@@ -1061,8 +1087,9 @@ verus! {
 
     /// The facts the two "commit advanced" halves share: the carried commit
     /// is a committed, verified position of the sending term.
-    // [A8] the kind analysis behind `step_facts` grew by the four read kinds
-    #[verifier::rlimit(30)]
+    // [A8] the kind analysis behind `step_facts` grew by the four read kinds;
+    // [A9] and by the three membership kinds
+    #[verifier::rlimit(60)]
     proof fn lemma_follower_commit_prefix_advanced_common(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_facts(ds, ds_, st),
