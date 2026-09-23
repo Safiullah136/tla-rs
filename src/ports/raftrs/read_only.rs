@@ -119,6 +119,7 @@ impl ReadOnly {
     #[verifier::external_body] // gated (ReadIndex)
     pub fn add_request(&mut self, index: u64, req: Message, self_id: u64) {
         let ctx = {
+            // [port, T2] `Bytes` (Arc<Vec<u8>>) derefs to the slice
             let key: &[u8] = &req.entries[0].data;
             if self.pending_read_index.contains_key(key) {
                 return;

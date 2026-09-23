@@ -43,7 +43,7 @@ raft-rs 这条线的全部工作按时间排成一条 A 线。旧编号（Phase 
 | A3 | 插桩与耦合：ghost log 埋进代码，17 个动作全部闭合 | 完成 2026-09-08 | `raftrs/coupling.md` |
 | A4 | 组合定理：N 份节点证书 + 因果调度 ⇒ 分布式安全性 | 完成 2026-09-08 | `raftrs/composition.md` |
 | A5 | panic-freedom（`abort` 带 `requires false`）+ 验证器标出站点的见证测试 | 完成 2026-09-22 | `raftrs/port-audit.md` §6、`raftrs/findings.md` |
-| A6 | 可运行宿主（five-node 事件循环）+ diff-2 lint + 账本定稿 + 负担实测 | 待做 | `raftrs/roadmap.md` §3 |
+| A6 | 可运行宿主（五进程 TCP）+ diff-2 lint（CI）+ 账本定稿 + 负担实测 | 完成 2026-09-23 | `raftrs/port-audit.md` §7、§10、§11 |
 | A7 | 便宜的门外扩展：门外消息放宽、pre-vote + priority、group commit、转发 / transfer / check_quorum、batching | 完成 2026-09-22（`batch_append` / `skip_bcast_commit` 留门外） | 同上；账 `raftrs/port-audit.md` §6.1–§6.5 |
 | A8 | ReadIndex（Safe 模式，扩 spec 不动地基） | 待做 | 同上 |
 | A9 | 成员变更 + learner（动地基：rank 索引空间、c_bound） | 待做 | 同上 |

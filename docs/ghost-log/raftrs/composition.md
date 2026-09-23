@@ -104,7 +104,7 @@ routed`、`ghost_step` 按构造成立；同时保持折叠不变量 `ds_props`�
 
 ## 4. 未做 / 后续
 
-- 宿主实例化：five-node example 改造为宿主时，把 `sched` 取为事件循环的实际次序、`causal`
-  由传输层保证（A6）。
+- ~~宿主实例化~~：A6 做了（2026-09-23，`port-audit.md` §11）：每节点一进程、TCP 传输，
+  `sched` 就是各进程事件循环的实际次序，`causal` 由"只投递对端 `Ready` 发出的帧"保证。
 - `ds_at` 的网络对 Timeout 段展开 N 个包，比 raft-rs 实际发的 N−1 条多一条自投包；
   模型允许多包（网络是超集），不影响安全性。

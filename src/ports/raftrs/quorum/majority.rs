@@ -250,6 +250,7 @@ impl Configuration {
             if checked_group_id == m.group_id {
                 continue;
             }
+            // [port, T9] the result named for the proof line between it and the return
             let r0 = cmp::min(m.index, quorum_commit_index);
             proof { lemma_witness_weaken(voters, l, qci, r0); }
             return (r0, true);
@@ -257,6 +258,7 @@ impl Configuration {
         if single_group {
             (quorum_commit_index, false)
         } else {
+            // [port, T9] the result named for the proof line between it and the return
             let last = matched.last().unwrap().index;
             proof { lemma_witness_weaken(voters, l, qci, last); }
             (last, false)
@@ -316,6 +318,7 @@ impl Configuration {
                     assert(it.seq().unref()[i] == *v);
                 }
             }
+            // [port, T3] the closure result bound to a local so its ensures can be asserted
             let o = check(*v);
             proof { assert(o == f(*v)); }
             match o {

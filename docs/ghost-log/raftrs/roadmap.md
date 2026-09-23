@@ -38,7 +38,7 @@ tikv 级压测。
 | A3 | 插桩与耦合，17 动作闭合 | 完成 2026-09-08 | 耦合层 1,805 行；差分测试 80/80；端口比原版快 16–23% |
 | A4 | 组合定理 | 完成 2026-09-08 | `theorem_compose_safety`：因果调度 ⇒ RaftSafetyInvariant |
 | A5 | panic-freedom + 见证 | 完成 2026-09-22 | 1833 项 0 错误；受信残留 2 处；验证器标出 7 处、见证 2 处 |
-| A6 | 宿主 + 账本定稿 | 待做（排在 A7 前两项之后） | |
+| A6 | 宿主 + 账本定稿 | **完成 2026-09-23** | 五进程 TCP 宿主 5 节点 20 s 五份日志相同；diff-2 lint 进 CI（0 处未登记改写）；负担实测 `port-audit.md` §10 |
 | A7 | **完成 2026-09-22**（五项：门外消息放宽、pre-vote + priority、group commit、转发 / transfer / check_quorum、batching；`batch_append` 与 `skip_bcast_commit` 留门外） | 验证器标出 3 处（#511、高任期 PreVote 的 commit-by-vote、对低任期 leader 的应答），账在 `port-audit.md` §6.2 |
 | A8 | ReadIndex | 待做 | |
 | A9 | 成员变更 + learner | 待做 | |
@@ -73,9 +73,9 @@ A5 的顺序原则（用户，2026-09-22）记在这里，因为后面每期都�
 
 | 事项 | 估计 | 说明 |
 |---|---|---|
-| 可运行宿主 | 3–5 天 | five-node example → 事件循环 + serde + 独立进程；`sched` = 事件循环次序，`causal` 由传输层保证（把 A4 的环境假设落到实处） |
-| diff-2 lint 脚本 | 1 天 | 按 `port-audit.md` §7 的白名单检查每个 `+` 行 |
-| 审计报告定稿 + 负担实测账 | 1–2 天 | 人时 / 行数 / 机械-内核比例（回应"负担守恒"的数据）；gate 扩后要更新，但基线先定 |
+| 可运行宿主——**✅ 2026-09-23** | 半天（实耗） | `scripts/bench/raftrs/host{.rs,_common.rs,.sh}`：每节点一进程、TCP 传输、自写编码、持久化后再发送、应用日志比对；`port-audit.md` §11 |
+| diff-2 lint 脚本——**✅ 2026-09-23** | 半天（实耗） | `scripts/port_diff2_lint.py`，CI Lint job；清点出 7 处漏标签的改写并补标签，现为 0；`port-audit.md` §7 |
+| 审计报告定稿 + 负担实测账——**✅ 2026-09-23** | 半天（实耗） | `port-audit.md` §10：各层行数、插入行的三类拆分（记录 219 / 契约 1,061 / 证明 1,298）、机械 ≈4,150 对内核 ≈3,475、验证时间、人时 |
 | ~~上游 issue~~ | — | **不开**（用户裁决 2026-09-22）：发现只在 `findings.md` 自行记录，不向上游报告 |
 
 ### A7：便宜的门外扩展（3–4 周）

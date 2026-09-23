@@ -57,6 +57,15 @@ jobs:
         working-directory: transpiler
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the diff-2 lint diffs against the A2 baseline commit
+
+      # A6: the raft-rs port's instrumentation only adds proof (port-audit.md §7). Every added
+      # line under src/ports/raftrs must be ghost, every executable rewrite must carry a
+      # `[port, T<n>]` tag; the port's own files (coupling layer, shims) are exempt.
+      - name: diff-2 lint (raft-rs port adds only proof)
+        working-directory: .
+        run: python3 scripts/port_diff2_lint.py
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

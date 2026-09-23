@@ -414,7 +414,17 @@ follower 已经持有那些 entries（no-op，commit 也不会越过 p，因为�
   不允许 `-` 行。
 - 状态写入保持 `self.field = v;` 原样，后跟 ghost push + 一次 lemma 调用
   （ghost_log_exp.rs 模板）。
-- lint 脚本（follow-up）：按上述白名单检查 `+` 行。
+- lint 脚本：`scripts/port_diff2_lint.py`（A6，2026-09-23），CI 的 Lint job 每次运行。它对
+  `git diff 36c7b17c -- src/ports/raftrs`（A2 收口 = 插桩前的基线）的每个 `+` / `-` 行分类：
+  ghost（`proof {}` 块、`assert`、`let ghost`、`Ghost(..)` 实参、`requires` / `ensures` / `invariant`
+  子句、`spec fn` / `proof fn` 项、`#[verifier]` 属性、只改 ghost 状态的方法调用——按整个文件扫描
+  区域判定，hunk 之外开的块也算）、结构行（`use`、括号）、命名返回值 `-> (r: T)`、加了 `Ghost(..)`
+  实参的同一行；其余可执行行必须在同一行或上方几行带 `[port, T<n>]` 标签（§2 的变换类别），
+  标签之后同缩进的整块随之登记；`-` 行必须配对到登记过的改写。端口自有文件（`coupling.rs`、
+  `alpha.rs`、`compose_bridge.rs`、`shims.rs`、`mod.rs`）和两个手写替代模块（`eraftpb.rs` = T2、
+  `errors.rs` = T8）不在此规则内。没有归类的行一律报出（退出码 1），不静默放行。
+  `--stats` / `--breakdown` 给出 §10 的行数。建立时清点出 7 处漏标签的改写（结果命名 T9、
+  `Bytes` T2、hasher T7），补了注释标签；现为 0。
 
 ## 8. 原版 CI 对拍（差分测试）
 
@@ -553,3 +563,81 @@ commit），纯 CPU 路径，不含网络与磁盘。
 改写（`record_vote` 的 contains+insert、`entries_opt`、store 早返回路径再调一次
 `limit_size`、`send_append_aggressively` 的 loop 形式）没有可测的代价。零开销主张成立。
 
+## 10. 负担实测（A6，2026-09-23）
+
+回答"负担守恒"：ghost-log 方法把证明负担放在了哪里、各多少行、哪些是机械活。
+
+### 10.1 各层行数（`wc -l`，含注释与空行）
+
+| 层 | 文件 | 行数 | 性质 |
+|---|---|---|---|
+| 原子 spec | `protocol/Raft/{raft,raft_composite,raft_refinement,types}.rs` | 1,827 | 每个协议一份，与实现无关 |
+| 安全证明 | `protocol/Raft/refinement_proof/*.rs` | 10,238 | 每个协议一份；换实现不重做 |
+| 方法层 | `protocol/Raft/{ghost_log,ghost_log_compose}.rs` | 2,653 | ghost log 的定义、段、组合定理；换系统可复用（46 条引理是通用的） |
+| 耦合层（端口自有） | `ports/raftrs/{coupling,alpha,compose_bridge}.rs` | 2,861 | 视图、E1、逐路径引理：**这是方法真正落到 raft-rs 上的部分** |
+| raft-rs 模块（端口） | `ports/raftrs/` 其余 | ≈16,500 | 原版非测试代码 7,265 行（§2 探针）+ 移植与插桩 |
+
+### 10.2 插到 raft-rs 里的行（diff-2，`port_diff2_lint.py --stats --breakdown`）
+
+自 A2 基线（`36c7b17c`）起加进 raft-rs 各模块的行：
+
+| 类别 | 行数 | 说明 |
+|---|---|---|
+| ghost 行 | 2,577 | 其中：**记录** 219（`ghost_set` / `ghost_send` / `open_*` / `close_seg` 调用、`Ghost(..)` 实参、`let ghost`）；**契约** 1,061（`requires` / `ensures` / 循环 `invariant`）；**证明** 1,298（`proof {}` 块、`assert`、引理调用） |
+| 登记过的可执行改写 | 382 | 全带 `[port, T<n>]` 标签：`if let` + `get_mut` 改键检查、`iter_mut` 改键快照循环、结果命名、hasher 等 |
+| 注释 / 空行 | 397 | |
+| `eraftpb.rs` / `errors.rs` | 116 / 22 | 手写替代模块（T2 / T8），diff-1 的账 |
+
+移植层（A1–A2，diff-1）的账在 §4–§5：逐字保留 91%。
+
+### 10.3 机械与内核
+
+把和 raft-rs 具体逻辑无关、换一个系统照样这么写的行算"机械"，需要读懂 raft-rs 才写得出的算"内核"：
+
+| | 行数 | 内容 |
+|---|---|---|
+| 机械 | ≈4,150 | 记录行 219 + 耦合层里的视图定义与 ghost 写入器 1,274（`msg_view`、`state_view`、`ghost_set` 系、E1 的发射机器）+ 方法层 2,653 |
+| 内核 | ≈3,475 | 端口契约 1,061 + 端口证明 1,298 + 耦合层的 52 条逐路径引理 1,116 |
+| spec 侧 | 12,065 | 原子 spec 1,827 + 安全证明 10,238：每协议一次，与 raft-rs 无关 |
+
+内核 3,475 行对应原版 7,265 行非测试代码，比例 0.48；加上机械部分 1.05。spec 侧不摊进来：
+它是"验证 Raft"的成本，不是"验证 raft-rs"的成本，换一个 Raft 实现照用。方法层的 2,653 行
+同理。所以"负担守恒"的回答是：**每份实现要付的是耦合层 + 端口里的契约与证明，约等于原码
+行数；spec 与安全证明是一次性的**。
+
+### 10.4 验证时间与人时
+
+- 全 crate（1,871 项，pinned Verus 0.2026.08.02）单机 wall time 见下表；rolling 0.2026.09.21 相当。
+- 人时：raft-rs 这条线 A0–A7 的全部提交落在 8 个工作日（2026-09-06 至 09-09、09-22 至 09-23，63 次提交），
+  由一名研究者与 AI 助手完成；没有更细的工时记录，不作更强的声称。
+
+| 度量 | 值 |
+|---|---|
+| 全 crate 验证 wall time | 136 s（user 540 s，峰值内存 7.4 GB；AMD EPYC 7702P，Verus 并行验证） |
+| 验证项数 | 1,871 |
+| 自动 trigger 注记 | 0（CI 零门槛） |
+
+## 11. 可运行宿主（A6，2026-09-23）
+
+`scripts/bench/raftrs/host.rs` + `host_common.rs` + `host.sh`：每个节点一个进程，TCP 传输，
+`host.sh [n] [秒] [配置]` 起 n 个进程跑指定秒数，每个节点把自己**已应用**的日志写成文件
+（`index term 载荷`），脚本检查任意两份文件的公共前缀相同、每份从 1 起无缺口。
+
+宿主只调用验证过的入口：`RawNode::new_gated`（空存储、门内配置）、`step_checked`（网络边界，
+`valid_incoming` 在这里丢弃 `step_pre` 排除的消息）、`tick`、`propose`、`ready` /
+`advance_checked` / `advance_apply`。它保证的是组合定理的四条环境假设（`composition.md` §3）：
+
+1. 交给 `step_checked` 的每条消息都是某个对端从自己的 `Ready` 里发出、经 TCP 原样送达的
+   （`causal`：只投递真包）；编码是自写的定长字段序列（`encode` / `decode`），快照不会上线（门外）。
+2. 每个 `Ready` 先持久化——hard state，再 entries——**然后**才发它的消息（B23：投票消息在其
+   `Ready` 稳定之后才发）。`advance_checked` 在 exec 里检查这一点，违反返回 `PersistContractViolated`。
+3. 提交条目按序应用，每个 `Ready` 之后 `advance_apply`，apply 游标留在 `[applied, committed]` 内。
+4. 配置静态且各节点相同。
+
+**结果**（5 节点、20 秒、配置 1 = pre_vote + check_quorum + 1 KiB 消息，每节点每 20 ms 一条提议）：
+5 个节点各应用 4,836 条，五份日志逐字节相同、无缺口；leader 收 43,337 条消息，follower 各约 9,900 条。
+
+**仍是假设的**：TCP 的可靠有序投递是 `causal` 的实现（组合定理不要求有序，只要求"曾发过"）；
+存储是 `MemStorage`（进程内），"持久化"是对存储 trait 的调用，存储实现本身在信任基里
+（`coupling.md` §7）；五个进程在同一台机器上，没有跨机部署。这些不改变证书的内容，
+只是宿主这一层的现状。

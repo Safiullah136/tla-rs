@@ -161,6 +161,7 @@ impl Configuration {
             voters: JointConfig::new(voters.into_iter().collect()),
             auto_leave: false,
             learners: learners.into_iter().collect(),
+            // [port, T7] the port's hasher (fxhash, §9.2)
             learners_next: HashSet::default(),
         }
     }

@@ -444,6 +444,7 @@ pub enum CampaignType {
 
 /// `CAMPAIGN_TRANSFER` as an owned context (see `CampaignType`).
 #[verifier::external_body]
+// [port, T2] `CAMPAIGN_TRANSFER.to_vec()` as the port's `Bytes` (Arc<Vec<u8>>)
 pub fn campaign_transfer_context() -> crate::ports::raftrs::eraftpb::Bytes {
     std::sync::Arc::new(CAMPAIGN_TRANSFER.to_vec())
 }
@@ -3776,6 +3777,7 @@ impl<T: Storage> Raft<T> {
                 lead_transferee = lead_transferee;
             );
         } else {
+            // [port, T3] `RaftCore::send_append(to, pr, msgs)` through the `Raft` wrapper (same call, same progress)
             self.send_append(lead_transferee);
         }
     }
