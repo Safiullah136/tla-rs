@@ -963,7 +963,10 @@ impl ConfChangeV2 {
     { std::mem::take(&mut self.context) }
 
     // raft-proto `confchange.rs`
-    pub fn enter_joint(&self) -> Option<bool> {
+    // [A9] contracts: a single Auto change is neither a joint entry nor a leave
+    pub fn enter_joint(&self) -> (r: Option<bool>)
+        ensures r is None <==> (self.transition == ConfChangeTransition::Auto && self.changes@.len() <= 1),
+    {
         if self.get_transition() != ConfChangeTransition::Auto || self.changes.len() > 1 {
             match self.get_transition() {
                 ConfChangeTransition::Auto | ConfChangeTransition::Implicit => Some(true),
@@ -973,7 +976,9 @@ impl ConfChangeV2 {
             None
         }
     }
-    pub fn leave_joint(&self) -> bool {
+    pub fn leave_joint(&self) -> (r: bool)
+        ensures r == (self.transition == ConfChangeTransition::Auto && self.changes@.len() == 0),
+    {
         self.get_transition() == ConfChangeTransition::Auto && self.changes.is_empty()
     }
 }
@@ -1211,3 +1216,39 @@ impl PbMessageExt for ConfChangeV2 {
         Ok(())
     }
 }
+
+verus! {
+
+// [A9] The codec as the verified region reads it (ledger: codec contract,
+// port-owned fixed layout): a parse is exactly the abstract reading
+// `spec_cc_v1` / `spec_cc_v2` of the bytes.
+#[verifier::external_body]
+pub fn parse_conf_change_v1(b: &[u8]) -> (r: Option<ConfChange>)
+    ensures r == crate::ports::raftrs::alpha::spec_cc_v1(b@),
+{
+    let mut cc = ConfChange::default();
+    match cc.merge_from_bytes(b) { Ok(()) => Some(cc), Err(_) => None }
+}
+
+/// [A9] `ConfChange::into_v2` for the verified region (`into_v2` lives in the
+/// trait impl outside `verus!`): one change, Auto transition, the context.
+pub fn conf_change_into_v2(cc: ConfChange) -> (r: ConfChangeV2)
+    ensures crate::ports::raftrs::alpha::cc_v2_view(r) == crate::ports::raftrs::alpha::cc_v1_view(cc),
+{
+    let mut v = ConfChangeV2::default();
+    let single = ConfChangeSingle { change_type: cc.change_type, node_id: cc.node_id };
+    v.set_changes(vec![single]);
+    v.set_context(cc.context);
+    proof { assert(v.changes@ =~= seq![single]); }
+    v
+}
+
+#[verifier::external_body]
+pub fn parse_conf_change_v2(b: &[u8]) -> (r: Option<ConfChangeV2>)
+    ensures r == crate::ports::raftrs::alpha::spec_cc_v2(b@),
+{
+    let mut cc = ConfChangeV2::default();
+    match cc.merge_from_bytes(b) { Ok(()) => Some(cc), Err(_) => None }
+}
+
+} // verus!

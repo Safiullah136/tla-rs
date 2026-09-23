@@ -5,6 +5,7 @@
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
 use crate::protocol::Raft::read_index::*;
+use crate::protocol::Raft::membership::*;
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
 use crate::protocol::Raft::refinement_proof::message_invariants::*;
@@ -491,9 +492,19 @@ verus! {
                         }
                     },
                     _ => {
-                        assert(s_.match_index == s.match_index);
                         assert(s_.current_term == s.current_term);
                         assert(s.role is Leader);
+                        // [A9] an apply may drop a node's entry; what it keeps is the old entry
+                        assert(s.match_index.dom().contains(f) && s_.match_index[f] == s.match_index[f]) by {
+                            if st.kind is ApplyConfChange {
+                                reveal(match_after_change);
+                                assert(kind_holds(st.kind, ds, sid, s, s_, c, st.sent));
+                                let ci = st.kind->ApplyConfChange_conf_index;
+                                assert(s_.match_index == match_after_change(s.match_index, s.config, s.log[ci - 1].change));
+                            } else {
+                                assert(s_.match_index == s.match_index);
+                            }
+                        }
                         lemma_success_response_persists(ds, ds_, s.current_term, s.match_index[f] as int, f as int);
                     },
                 }

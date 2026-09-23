@@ -152,7 +152,9 @@ impl Configuration {
 
     /// Check if an id is a voter.
     #[inline]
-    pub fn contains(&self, id: u64) -> bool {
+    pub fn contains(&self, id: u64) -> (r: bool)
+        ensures r == (self.incoming_view().contains(id) || self.outgoing_view().contains(id)), // [A9]
+    {
         self.incoming.contains(&id) || self.outgoing.contains(&id)
     }
 

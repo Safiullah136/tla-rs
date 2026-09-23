@@ -79,6 +79,9 @@ impl Progress {
     pub fn new(next_idx: u64, ins_size: usize) -> (out: Self)
         requires ins_size <= usize::MAX / 2, next_idx >= 1,
         ensures out.wf(),
+            // [A9] what a fresh progress holds (a node newly added to the configuration)
+            out.matched == 0, out.next_idx == next_idx, out.state == ProgressState::Probe, !out.paused,
+            out.pending_snapshot == 0, out.pending_request_snapshot == 0, !out.recent_active,
     {
         Progress {
             matched: 0,

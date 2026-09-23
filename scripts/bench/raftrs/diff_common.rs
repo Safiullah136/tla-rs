@@ -27,8 +27,38 @@ fn fnv(bytes: &[u8]) -> u64 {
     h
 }
 
+/// cfg 5 (A9): a configuration entry's payload, decoded (the two builds encode
+/// it differently -- protobuf against the port's fixed layout -- so its bytes
+/// are compared by content, not by hash).
+fn cc_desc(e: &Entry) -> String {
+    match e.get_entry_type() {
+        EntryType::EntryConfChange => {
+            let mut cc = ConfChange::default();
+            match cc.merge_from_bytes(&e.data[..]) {
+                Ok(()) => format!("cc[{:?}({})]", cc.change_type, cc.node_id),
+                Err(_) => "cc[bad]".to_string(),
+            }
+        }
+        EntryType::EntryConfChangeV2 => {
+            let mut cc = ConfChangeV2::default();
+            match cc.merge_from_bytes(&e.data[..]) {
+                Ok(()) => {
+                    let ch: Vec<String> = cc.changes.iter().map(|c| format!("{:?}({})", c.change_type, c.node_id)).collect();
+                    format!("ccv2[{:?}:{}]", cc.transition, ch.join(","))
+                }
+                Err(_) => "ccv2[bad]".to_string(),
+            }
+        }
+        _ => String::new(),
+    }
+}
+
 fn ent_desc(e: &Entry) -> String {
-    format!("({},{},{:?},{},{:x})", e.index, e.term, e.get_entry_type(), e.data.len(), fnv(&e.data[..]))
+    if e.get_entry_type() != EntryType::EntryNormal {
+        format!("({},{},{:?},{})", e.index, e.term, e.get_entry_type(), cc_desc(e))
+    } else {
+        format!("({},{},{:?},{},{:x})", e.index, e.term, e.get_entry_type(), e.data.len(), fnv(&e.data[..]))
+    }
 }
 
 fn msg_desc(m: &Message) -> String {
@@ -115,6 +145,10 @@ impl Scenario {
             let d: Vec<String> = committed.iter().map(ent_desc).collect();
             line += &format!(" committed=[{}]", d.join(","));
         }
+        // cfg 5 (A9): configuration entries are applied in log order, before the advance
+        for e in &committed {
+            if let Some(l) = self.apply_cc(i, e) { line += &format!("\n  {}", l); }
+        }
         // cfg 4 (A8): the read states a Ready hands the host (index, context)
         if !rd.read_states().is_empty() {
             let d: Vec<String> = rd.read_states().iter().map(|rs| format!("({},{:x})", rs.index, fnv(&rs.request_ctx[..]))).collect();
@@ -131,6 +165,9 @@ impl Scenario {
             let d: Vec<String> = lc.iter().map(ent_desc).collect();
             line += &format!(" light_committed=[{}]", d.join(","));
         }
+        for e in &lc {
+            if let Some(l) = self.apply_cc(i, e) { line += &format!("\n  {}", l); }
+        }
         msgs.extend(light.take_messages());
         self.nodes[i].advance_apply();
         for m in &msgs {
@@ -138,6 +175,38 @@ impl Scenario {
         }
         self.emit(line);
         self.queue.extend(msgs);
+    }
+
+    /// cfg 5 (A9): apply a committed configuration entry (the host's duty,
+    /// raft-rs's `apply_conf_change` contract); the resulting voters, sorted.
+    fn apply_cc(&mut self, i: usize, e: &Entry) -> Option<String> {
+        // a leader does not apply its own removal (raft-rs lets the host reject a change by not
+        // applying it; applying this one aborts the leader later, Finding 5 -- the certificate's
+        // host contract `apply_pre` keeps it outside the gate, B35). Both builds skip alike.
+        let allow_self = std::env::var("DIFF_ALLOW_SELF_REMOVAL").is_ok();
+        if !allow_self && self.nodes[i].raft.state == StateRole::Leader {
+            let d = cc_desc(e);
+            if d == format!("cc[RemoveNode({})]", i + 1) || d == format!("ccv2[Auto:RemoveNode({})]", i + 1) {
+                return Some(format!("apply_cc n{} {} skipped(leader self-removal)", i + 1, d));
+            }
+        }
+        let r = match e.get_entry_type() {
+            EntryType::EntryConfChange => {
+                let mut cc = ConfChange::default();
+                cc.merge_from_bytes(&e.data[..]).unwrap();
+                self.nodes[i].apply_conf_change(&cc)
+            }
+            EntryType::EntryConfChangeV2 => {
+                let mut cc = ConfChangeV2::default();
+                cc.merge_from_bytes(&e.data[..]).unwrap();
+                self.nodes[i].apply_conf_change(&cc)
+            }
+            _ => return None,
+        };
+        Some(match r {
+            Ok(cs) => { let mut v = cs.voters.clone(); v.sort(); format!("apply_cc n{} {} => voters={:?}", i + 1, cc_desc(e), v) }
+            Err(err) => format!("apply_cc n{} {} => Err({:?})", i + 1, cc_desc(e), err),
+        })
     }
 
     fn deliver(&mut self, m: Message, tag: &str) {
@@ -155,11 +224,13 @@ impl Scenario {
     fn state_dump(&mut self, step: usize) {
         let mut line = format!("state@{}", step);
         for (i, n) in self.nodes.iter().enumerate() {
+            let mut voters = n.raft.prs().conf().to_conf_state().voters.clone();
+            voters.sort();
             line += &format!(
-                " n{}[term={} lead={} role={:?} vote={} commit={} applied={} first={} last={} iso={}]",
+                " n{}[term={} lead={} role={:?} vote={} commit={} applied={} first={} last={} iso={} voters={:?}]",
                 i + 1, n.raft.term, n.raft.leader_id, n.raft.state, n.raft.vote,
                 n.raft.raft_log.committed, n.raft.raft_log.applied,
-                n.raft.raft_log.first_index(), n.raft.raft_log.last_index(), self.isolated[i] as u8
+                n.raft.raft_log.first_index(), n.raft.raft_log.last_index(), self.isolated[i] as u8, voters
             );
         }
         self.emit(line);
@@ -192,6 +263,37 @@ pub fn run(n: u64, cfg_kind: u32, seed: u64, steps: usize) -> Vec<String> {
             let ctx = format!("read-{}-{}", node + 1, step).into_bytes();
             sc.nodes[node].read_index(ctx);
             sc.emit(format!("read_index n{} step={}", node + 1, step));
+        }
+        // cfg 5 (A9): single-node membership changes -- one of the initial ids added or
+        // removed (v1 or v2 payload), proposed at a random node; the ids stay the universe
+        if cfg_kind == 5 && step > 300 && rng.below(50) == 0 {
+            let target = rng.below(n) + 1;
+            let add = rng.below(2) == 0;
+            let v2 = rng.below(2) == 0;
+            let ty = if add { ConfChangeType::AddNode } else { ConfChangeType::RemoveNode };
+            // a leader's own removal is not proposed: raft-rs (and the port, faithfully) then
+            // aborts in `on_persist_entries` (findings.md Finding 5, witnessed here first; gate
+            // row B35). `DIFF_ALLOW_SELF_REMOVAL=1` lifts the guard to reproduce the abort.
+            let allow_self = std::env::var("DIFF_ALLOW_SELF_REMOVAL").is_ok();
+            if !allow_self && !add && sc.nodes[node].raft.leader_id == target {
+                sc.emit(format!("propose_cc n{} RemoveNode({}) skipped(leader)", node + 1, target));
+            } else {
+            let r = if v2 {
+                let mut single = ConfChangeSingle::default();
+                single.node_id = target;
+                single.change_type = ty;
+                let mut cc = ConfChangeV2::default();
+                cc.changes.push(single);
+                sc.nodes[node].propose_conf_change(vec![], cc)
+            } else {
+                let mut cc = ConfChange::default();
+                cc.node_id = target;
+                cc.change_type = ty;
+                sc.nodes[node].propose_conf_change(vec![], cc)
+            };
+            sc.emit(format!("propose_cc n{} {:?}({}) v{} => {:?}", node + 1, ty, target, if v2 { 2 } else { 1 },
+                r.map_err(|e| format!("{:?}", e)).err().unwrap_or_default()));
+            }
         }
         if op < 30 {
             // the clock ticks for everyone

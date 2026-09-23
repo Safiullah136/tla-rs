@@ -1,7 +1,10 @@
 // Original-side benchmark root: tikv/raft-rs (pinned checkout) + the shared benchmark body.
 #![allow(dead_code)]
 mod prelude {
-    pub use raft::eraftpb::{ConfState, Entry, HardState, Message, MessageType};
+    pub use raft::eraftpb::{ConfState, Entry, EntryType, HardState, Message, MessageType};
+    // cfg 5 (A9): the membership-change payloads and the codec that reads them back
+    pub use raft::eraftpb::{ConfChange, ConfChangeSingle, ConfChangeType, ConfChangeV2};
+    pub use raft::protocompat::PbMessage as PbCodec;
     pub use raft::SoftState;
     pub use raft::storage::MemStorage;
     pub use raft::{Config, RawNode, StateRole};

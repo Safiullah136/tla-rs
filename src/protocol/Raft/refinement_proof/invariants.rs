@@ -1766,6 +1766,7 @@ verus! {
         // sent_pkts.len() == 1, so sent_pkts[i] == sent_pkts[j] == sent_pkts[0]
     }
 
+    #[verifier::rlimit(100)] // [A9] rolling-release cliff (0.2026.09.21) after the apply action's frame grew; the cases are already split
     proof fn lemma_request_vote_log_params_consistent_inductive(
         ds: RaftDistributedState, ds_: RaftDistributedState
     )

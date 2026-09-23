@@ -26,15 +26,14 @@ use crate::ports::raftrs::shims::slog::Logger;
 use crate::ports::raftrs::shims::slog::{debug, info, trace};
 
 use crate::ports::raftrs::config::Config;
-use crate::protocol::Raft::types::LConfChange;
-use crate::ports::raftrs::eraftpb::{Entry, Snapshot};
+use crate::ports::raftrs::eraftpb::{Entry, EntryType, Snapshot};
 use crate::ports::raftrs::errors::{Error, Result, StorageError};
 use crate::ports::raftrs::log_unstable::Unstable;
 use crate::ports::raftrs::storage::{GetEntriesContext, GetEntriesFor, Storage};
 use crate::ports::raftrs::util;
 pub use crate::ports::raftrs::util::NO_LIMIT;
 use vstd::prelude::*;
-use crate::ports::raftrs::alpha::{ents_view, value_view};
+use crate::ports::raftrs::alpha::{ents_view, log_entry_of, is_conf_type};
 use crate::protocol::Raft::types::LLogEntry;
 
 verus! {
@@ -73,6 +72,10 @@ pub struct RaftLog<T: Storage> {
     /// - if `max_apply_unpersisted_log_limit` is 0, applied < persisted is also ensured
     ///   (if it is changed from >0 to 0, it is ensured after persisted catching up with applied).
     pub applied: u64,
+
+    /// [A9] The static universe the log view ranks configuration entries
+    /// in (ghost; bound to the node's universe at construction, `gate_base`).
+    pub universe: Ghost<Set<u64>>,
 
     /// The maximum log gap between persisted and applied.
     ///
@@ -150,12 +153,24 @@ impl<T: Storage> RaftLog<T> {
         }
     }
 
+    /// [A9] the entry's type (a command or a configuration entry)
+    pub open spec fn spec_type_at(&self, idx: int) -> EntryType {
+        if idx >= self.unstable.offset {
+            self.unstable.entries[idx - self.unstable.offset].entry_type
+        } else {
+            self.store.spec_entry_type(idx)
+        }
+    }
+
     pub open spec fn log_view(&self) -> Seq<LLogEntry> {
-        Seq::new(self.spec_last_index() as nat, |k: int| LLogEntry {
-            term: self.spec_term_at(k + 1),
-            value: value_view(self.spec_data_at(k + 1)),
-            change: LConfChange::NoChange, /* [A9 TODO: the entry's change] */
-        })
+        Seq::new(self.spec_last_index() as nat, |k: int|
+            log_entry_of(self.universe@, self.spec_term_at(k + 1), self.spec_type_at(k + 1), self.spec_data_at(k + 1)))
+    }
+
+    /// [A9] No configuration entry (by type) in the index interval (lo, hi].
+    /// What raft-rs's `has_unapplied_conf_changes` scan decides.
+    pub open spec fn no_conf_typed_in(&self, lo: int, hi: int) -> bool {
+        forall|i: int| lo < i <= hi && i <= self.spec_last_index() ==> !is_conf_type(#[trigger] self.spec_type_at(i))
     }
 
     /// Stage-2 gate: the log starts at index 1 and no snapshot is pending.
@@ -176,6 +191,7 @@ impl<T: Storage> RaftLog<T> {
         forall|idx: int| self.unstable.offset <= idx < self.unstable.offset + self.unstable.entries.len() ==>
             #[trigger] self.store.spec_entry_term(idx) == self.unstable.entries[idx - self.unstable.offset].term as int
             && self.store.spec_entry_data(idx) == self.unstable.entries[idx - self.unstable.offset].data@
+            && self.store.spec_entry_type(idx) == self.unstable.entries[idx - self.unstable.offset].entry_type
     }
 
     /// The indices `first_index()` / `last_index()` return.
@@ -214,6 +230,7 @@ impl<T: Storage> RaftLog<T> {
             applied: first_index - 1,
             unstable: Unstable::new(last_index + 1, logger),
             max_apply_unpersisted_log_limit: cfg.max_apply_unpersisted_log_limit,
+            universe: Ghost(Set::empty()),
         }
     }
 
@@ -489,6 +506,7 @@ impl<T: Storage> RaftLog<T> {
             old(self).uncompacted() ==> {
                 &&& (r is None) == !old(self).spec_match_term(idx as int, term as int)
                 &&& r is None ==> *self == *old(self)
+                &&& self.universe == old(self).universe && self.applied == old(self).applied // [A9] the ghost universe, the apply cursor
                 &&& r is Some ==> {
                     let conflict = r.unwrap().0 as int;
                     let lni = idx + ents@.len();
@@ -508,7 +526,7 @@ impl<T: Storage> RaftLog<T> {
                                 old(self).spec_match_term((#[trigger] ents@[k]).index as int, ents@[k].term as int)
                         &&& !old(self).spec_match_term(conflict, ents@[conflict - idx - 1].term as int)
                         &&& self.spec_last_index() == lni
-                        &&& self.log_view() == old(self).log_view().take(conflict - 1) + ents_view(ents@.skip(conflict - idx - 1))
+                        &&& self.log_view() == old(self).log_view().take(conflict - 1) + ents_view(self.universe@, ents@.skip(conflict - idx - 1))
                         &&& self.persisted == (if old(self).persisted > conflict - 1 { conflict - 1 } else { old(self).persisted as int })
                     }
                 }
@@ -722,7 +740,7 @@ impl<T: Storage> RaftLog<T> {
             // [port, A3] functional: the log below `ents[0].index` is kept, then `ents`
             (ents@.len() > 0 && old(self).uncompacted()) ==> {
                 &&& self.spec_last_index() == ents@[0].index + ents@.len() - 1
-                &&& self.log_view() == old(self).log_view().take(ents@[0].index - 1) + ents_view(ents@)
+                &&& self.log_view() == old(self).log_view().take(ents@[0].index - 1) + ents_view(self.universe@, ents@)
             },
     {
         trace!(
@@ -754,7 +772,7 @@ impl<T: Storage> RaftLog<T> {
                 assert(self.spec_last_index() == e0 + n - 1);
                 // ents[0] sits inside the old log (truncate_and_append aborts otherwise)
                 assert(e0 - 1 <= old(self).spec_last_index());
-                let target = old(self).log_view().take(e0 - 1) + ents_view(ents@);
+                let target = old(self).log_view().take(e0 - 1) + ents_view(self.universe@, ents@);
                 assert forall|k: int| #![trigger self.log_view()[k]] 0 <= k < self.spec_last_index() implies self.log_view()[k] == target[k] by {
                     let idx = k + 1;
                     if idx < e0 {
@@ -765,11 +783,13 @@ impl<T: Storage> RaftLog<T> {
                         }
                         assert(self.spec_term_at(idx) == old(self).spec_term_at(idx));
                         assert(self.spec_data_at(idx) == old(self).spec_data_at(idx));
+                        assert(self.spec_type_at(idx) == old(self).spec_type_at(idx));
                     } else {
                         let j = idx - off1;
                         assert(j >= e0 - off1);
                         assert(self.unstable.entries@[j].term == ents@[idx - e0].term);
                         assert(self.unstable.entries@[j].data@ == ents@[idx - e0].data@);
+                        assert(self.unstable.entries@[j].entry_type == ents@[idx - e0].entry_type);
                     }
                 }
                 assert(self.log_view() =~= target);
@@ -793,7 +813,8 @@ impl<T: Storage> RaftLog<T> {
             && forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index == idx + i
             && (self.uncompacted() ==> forall|i: int| #![trigger r.unwrap()@[i]] 0 <= i < r.unwrap().len() ==>
                 r.unwrap()@[i].term as int == self.spec_term_at(idx + i)
-                && r.unwrap()@[i].data@ == self.spec_data_at(idx + i)),
+                && r.unwrap()@[i].data@ == self.spec_data_at(idx + i)
+                && r.unwrap()@[i].entry_type == self.spec_type_at(idx + i)),
     {
         self.entries_opt(idx, max_size.into(), context)
     }
@@ -816,7 +837,8 @@ impl<T: Storage> RaftLog<T> {
             r is Ok ==> forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index == idx + i,
             (r is Ok && self.uncompacted()) ==> forall|i: int| #![trigger r.unwrap()@[i]] 0 <= i < r.unwrap().len() ==>
                 r.unwrap()@[i].term as int == self.spec_term_at(idx + i)
-                && r.unwrap()@[i].data@ == self.spec_data_at(idx + i),
+                && r.unwrap()@[i].data@ == self.spec_data_at(idx + i)
+                && r.unwrap()@[i].entry_type == self.spec_type_at(idx + i),
             (r is Ok && max_size == Some(0u64) && idx >= 1) ==> r.unwrap().len() <= 1,
             (self.uncompacted() && 1 <= idx) ==>
                 (r is Ok || r == Err::<Vec<Entry>, Error>(Error::Store(StorageError::LogTemporarilyUnavailable))),
@@ -833,7 +855,8 @@ impl<T: Storage> RaftLog<T> {
             if r is Ok && self.uncompacted() {
                 assert forall|i: int| #![trigger r.unwrap()@[i]] 0 <= i < r.unwrap().len() implies
                     r.unwrap()@[i].term as int == self.spec_term_at(idx + i)
-                    && r.unwrap()@[i].data@ == self.spec_data_at(idx + i) by {
+                    && r.unwrap()@[i].data@ == self.spec_data_at(idx + i)
+                && r.unwrap()@[i].entry_type == self.spec_type_at(idx + i) by {
                     assert(r.unwrap()@[i].index == idx + i);
                 }
             }
@@ -1163,16 +1186,24 @@ impl<T: Storage> RaftLog<T> {
             low <= high, high <= self.spec_last_index() + 1,
         // [port, A2] a prefix of [low, high), contiguous from `low` (feeds `prepare_send_entries`);
         // [port, A3] whose contents are α's
-        ensures r is Ok ==> r.unwrap().len() <= high - low
-            && forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index == low + i
-            && (self.uncompacted() ==> forall|i: int| #![trigger r.unwrap()@[i]] 0 <= i < r.unwrap().len() ==>
-                r.unwrap()@[i].term as int == self.spec_term_at(low + i)
-                && r.unwrap()@[i].data@ == self.spec_data_at(low + i)),
+        ensures r is Ok ==> r.unwrap().len() <= high - low,
+            r is Ok ==> forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index == low + i,
+            self.slice_contents_ok(low as int, r),
             // [0b-0] a synchronous store answers any range the log holds
             (self.store.synchronous() && self.spec_first_index() <= low) ==> r is Ok,
             (r is Ok && low < high) ==> r.unwrap().len() >= 1, // [0b-0] a non-empty range yields a page
     {
         self.slice_opt(low, high, max_size.into(), context)
+    }
+
+    /// [A9] The contents a slice hands back are the log's, position by position
+    /// (one predicate for `slice` and `slice_opt`: the three-field clause does
+    /// not transfer reliably by itself).
+    pub open spec fn slice_contents_ok(&self, low: int, r: Result<Vec<Entry>>) -> bool {
+        (r is Ok && self.uncompacted()) ==> forall|i: int| #![trigger r.unwrap()@[i]] 0 <= i < r.unwrap().len() ==>
+            r.unwrap()@[i].term as int == self.spec_term_at(low + i)
+            && r.unwrap()@[i].data@ == self.spec_data_at(low + i)
+            && r.unwrap()@[i].entry_type == self.spec_type_at(low + i)
     }
 
     /// [port, A3] `slice` with the size limit resolved (see `entries_opt`).
@@ -1186,10 +1217,8 @@ impl<T: Storage> RaftLog<T> {
         requires self.wf(),
             low <= high, high <= self.spec_last_index() + 1, // [0b-0]
         ensures r is Ok ==> r.unwrap().len() <= high - low
-            && forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index == low + i
-            && (self.uncompacted() ==> forall|i: int| #![trigger r.unwrap()@[i]] 0 <= i < r.unwrap().len() ==>
-                r.unwrap()@[i].term as int == self.spec_term_at(low + i)
-                && r.unwrap()@[i].data@ == self.spec_data_at(low + i)),
+            && forall|i: int| 0 <= i < r.unwrap().len() ==> #[trigger] r.unwrap()@[i].index == low + i,
+            self.slice_contents_ok(low as int, r),
             (r is Ok && max_size == Some(0u64) && low >= 1) ==> r.unwrap().len() <= 1,
             (self.uncompacted() && 1 <= low <= high <= self.spec_last_index() + 1) ==>
                 (r is Ok || r == Err::<Vec<Entry>, Error>(Error::Store(StorageError::LogTemporarilyUnavailable))),
@@ -1245,6 +1274,21 @@ impl<T: Storage> RaftLog<T> {
                     if i >= n0 {
                         assert(vstd::pervasive::cloned::<Entry>(unstable@[i - n0], ents@[i]));
                         assert(unstable@[i - n0] == self.unstable.entries@[lo2 - offset + (i - n0)]);
+                    }
+                }
+                if self.uncompacted() {
+                    // [A9] the contents (term, payload, type) position by position
+                    assert forall|i: int| #![trigger ents@[i]] 0 <= i < ents@.len() implies
+                        ents@[i].term as int == self.spec_term_at(low + i)
+                        && ents@[i].data@ == self.spec_data_at(low + i)
+                        && ents@[i].entry_type == self.spec_type_at(low + i) by {
+                        if i >= n0 {
+                            assert(vstd::pervasive::cloned::<Entry>(unstable@[i - n0], ents@[i]));
+                            assert(unstable@[i - n0] == self.unstable.entries@[lo2 - offset + (i - n0)]);
+                            assert(low + i >= offset);
+                        } else {
+                            assert(low + i < offset);
+                        }
                     }
                 }
             }

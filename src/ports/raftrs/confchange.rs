@@ -9,7 +9,7 @@ mod changer;
 pub mod datadriven_test;
 mod restore;
 
-pub use self::changer::{Changer, MapChange, MapChangeType};
+pub use self::changer::{Changer, MapChange, MapChangeType, simple_gated, enter_joint_gated, leave_joint_gated};
 pub use self::restore::restore;
 
 use crate::ports::raftrs::tracker::Configuration;
@@ -18,3 +18,17 @@ use crate::ports::raftrs::tracker::Configuration;
 pub(crate) fn joint(cfg: &Configuration) -> bool {
     !cfg.voters().outgoing.is_empty()
 }
+
+use vstd::prelude::*;
+
+verus! {
+
+/// [A9] `joint` for the verified region ([port, T3]: `outgoing.is_empty()`
+/// through the `Deref` has no spec; `outgoing_is_empty` does).
+pub fn joint_gated(cfg: &Configuration) -> (r: bool)
+    ensures r == (cfg.voters.outgoing_view() != Set::<u64>::empty()),
+{
+    !cfg.voters.outgoing_is_empty()
+}
+
+} // verus!

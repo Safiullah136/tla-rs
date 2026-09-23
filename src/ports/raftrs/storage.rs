@@ -137,6 +137,8 @@ pub trait Storage {
     /// the returned values to these views.
     spec fn spec_entry_term(&self, idx: int) -> int;
     spec fn spec_entry_data(&self, idx: int) -> Seq<u8>;
+    /// [A9] and its type (a command or a configuration entry)
+    spec fn spec_entry_type(&self, idx: int) -> EntryType;
 
     /// [port, A3] The hard state `initial_state` reports (the gated
     /// constructor checks it is the zero state: restart is not modeled).
@@ -187,7 +189,8 @@ pub trait Storage {
             && forall|i: int| #![trigger r.unwrap()@[i]] 0 <= i < r.unwrap().len() ==>
                 r.unwrap()@[i].index == low + i
                 && r.unwrap()@[i].term as int == self.spec_entry_term(low + i)
-                && r.unwrap()@[i].data@ == self.spec_entry_data(low + i),
+                && r.unwrap()@[i].data@ == self.spec_entry_data(low + i)
+                && r.unwrap()@[i].entry_type == self.spec_entry_type(low + i),
             // [port, A3] a range the store holds is served (or deferred by an
             // asynchronous store); it is never reported compacted or missing
             (self.spec_first_index() <= low && high <= self.spec_last_index() + 1) ==>
@@ -306,6 +309,9 @@ impl MemStorageCore {
     }
     pub closed spec fn spec_entry_data(&self, idx: int) -> Seq<u8> {
         self.entries[idx - self.entries[0].index].data@
+    }
+    pub closed spec fn spec_entry_type(&self, idx: int) -> EntryType {
+        self.entries[idx - self.entries[0].index].entry_type
     }
 
     /// Saves the current HardState.
@@ -511,9 +517,11 @@ impl MemStorageCore {
                 &&& forall|idx: int| old(self).spec_first_index() <= idx < ents@[0].index ==>
                     #[trigger] self.spec_entry_term(idx) == old(self).spec_entry_term(idx)
                     && self.spec_entry_data(idx) == old(self).spec_entry_data(idx)
+                    && self.spec_entry_type(idx) == old(self).spec_entry_type(idx)
                 &&& forall|i: int| 0 <= i < ents@.len() ==>
                     #[trigger] self.spec_entry_term(ents@[0].index + i) == ents@[i].term as int
                     && self.spec_entry_data(ents@[0].index + i) == ents@[i].data@
+                    && self.spec_entry_type(ents@[0].index + i) == ents@[i].entry_type
             },
     {
         if ents.is_empty() {
@@ -561,12 +569,14 @@ impl MemStorageCore {
             // content: kept prefix, then the copies of `ents`
             assert forall|idx: int| first0 <= idx < ents@[0].index
                 implies #[trigger] self.spec_entry_term(idx) == old(self).spec_entry_term(idx)
-                    && self.spec_entry_data(idx) == old(self).spec_entry_data(idx) by {
+                    && self.spec_entry_data(idx) == old(self).spec_entry_data(idx)
+                    && self.spec_entry_type(idx) == old(self).spec_entry_type(idx) by {
                 assert(self.entries@[idx - first0] == e0[idx - first0]);
             }
             assert forall|i: int| 0 <= i < ents@.len()
                 implies #[trigger] self.spec_entry_term(ents@[0].index + i) == ents@[i].term as int
-                    && self.spec_entry_data(ents@[0].index + i) == ents@[i].data@ by {
+                    && self.spec_entry_data(ents@[0].index + i) == ents@[i].data@
+                    && self.spec_entry_type(ents@[0].index + i) == ents@[i].entry_type by {
                 assert(vstd::pervasive::cloned::<Entry>(ents@[i], self.entries@[d + i]));
             }
         }
@@ -699,6 +709,7 @@ impl Storage for MemStorage {
     closed spec fn spec_last_index(&self) -> int { self.core.spec_last_index() }
     closed spec fn spec_entry_term(&self, idx: int) -> int { self.core.spec_entry_term(idx) }
     closed spec fn spec_entry_data(&self, idx: int) -> Seq<u8> { self.core.spec_entry_data(idx) }
+    closed spec fn spec_entry_type(&self, idx: int) -> EntryType { self.core.spec_entry_type(idx) }
     closed spec fn spec_hard_state(&self) -> HardState { self.core.spec_hard_state() }
 
     /// Implements the Storage trait.
@@ -747,7 +758,8 @@ impl Storage for MemStorage {
             assert forall|i: int| #![trigger ents@[i]] 0 <= i < ents.len() implies
                 ents@[i].index == low + i
                 && ents@[i].term as int == self.spec_entry_term(low + i)
-                && ents@[i].data@ == self.spec_entry_data(low + i) by {
+                && ents@[i].data@ == self.spec_entry_data(low + i)
+                && ents@[i].entry_type == self.spec_entry_type(low + i) by {
                 assert(ents@[i] == core.entries@[lo + i]);
             }
         }

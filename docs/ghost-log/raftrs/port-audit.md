@@ -474,7 +474,47 @@ spec 与安全证明先落地（`../spec/raft-spec.md` §7）；端口这一刀�
   `config_members` 是**受信残留一处**（`external_body`：HashSet 迭代每键一次，vstd 有此规约但验证
   for 循环不值得），与 `hashsets::hashset_to_vec` 同级。
 
-## 7. diff-2 规则（A3 起生效）
+### 6.8 A9-1：单节点成员变更，第二刀——动态变更的端口路径（2026-09-24）
+
+第一刀之后配置仍是静态的；这一刀把 raft-rs 的单节点变更代码接进 ghost log 并证 refinement。
+形态与账：
+
+- **α 视图**（alpha.rs、raft_log.rs、storage.rs）：`Storage` 多一条 `spec_entry_type`，`RaftLog::log_view`
+  的每个位置读 (term, type, data)，配置条目按 codec 的抽象读法 `spec_cc_v1/v2`（uninterp，与 `eraftpb.rs` 的
+  `parse_conf_change_v1/v2` 绑定，**受信契约一处：codec**）解码为 `AddVoter/RemoveVoter{rank}`，命令值取 0
+  （`LProposeConfChange` 写 0）；`RaftLog` 多一个 ghost 字段 `universe`（构造时绑到节点的 universe，
+  `gate_base` 保持相等）。门外的 conf 类型条目（joint、learner、universe 外的 id、解不开的字节）在视图里读作
+  NoChange：raft-rs 把它当配置条目、spec 当命令，两者只在 apply / 提案的前置里相遇（那里它们不可满足）。
+- **耦合层**（coupling.rs）：`conf_g` 影子 = spec `conf_index`；`gate_base` 加 `applied <= committed`、
+  `0 <= conf_g <= committed`、`log_conf_free(log, conf_g, applied)`（(conf_g, applied] 无配置条目：宿主
+  按序 apply 后才 advance）、`conf_g == 0 ⟹ voters == universe`、universe 不含 0；`gate_role` 加 leader 的
+  `log_conf_free(log, pending_conf_index, last)`（配置条目都在 pending 之下）与 (pre-)candidate 的
+  `log_conf_free(log, applied, committed)`（hup 的扫描结论）。三条都只读日志（第一版写在 `state_view` 上，
+  每处写入都要重证，改掉）。`votes ⊆ voters` 与读队列的 `acks ⊆ voters` 放宽为 ⊆ universe（投过票 / 应答过的
+  节点可能已离开配置；计票只数 voters：`lemma_votes_view_quorum` 现在给 `votes ∩ config ≥ majority`，
+  `lemma_quorum_on_view` 走 `lemma_idx_view_intersect`）。新引理：`lemma_idx_view_remove/intersect`、
+  `lemma_match_view_remove/add_fresh/same_progress`、`lemma_log_conf_free_*`、`lemma_timeout_ok`（改要扫描
+  结论）、`lemma_confs_applied`。
+- **raft.rs**：`check_conf_change_proposals` 从 external_body 转为验证（T3：一条提案一个条目的循环展开、
+  reason 字符串改标志）；`append_entry` 对配置条目闭 `LProposeConfChange`（守卫 `confs_applied` 来自
+  `pending <= applied` + 两条 gate 子句）；`has_unapplied_conf_changes` 带 ensures（否定答案 ⟹ [lo, hi) 无
+  conf 类型条目），`hup` 由此得 candidate 子句并交给 `campaign_kind` / `become_*`（新 requires）；
+  `maybe_commit_by_vote` 提交后要么重扫得子句、要么 `become_follower`；`commit_apply` 要 `apply_ok(applied)`
+  （宿主契约）；`apply_conf_change` 从 R1 external_body 转为验证：Tick 组闭 `LApplyConfChange`，
+  `simple_gated` 受信、`enter/leave_joint_gated` `requires false`（门外），`ProgressTracker::apply_conf` 进
+  `verus!`（T3 索引循环，契约 `applied_changes`）；`post_conf_change` 转为验证（T3：`iter_mut` 探测循环改键
+  快照、`is_some_and` 改 match），读队列收尾 `settle_reads_after_conf_change` 留 external_body +
+  `requires false`（这一刀门外：apply 时 leader 无待答的读）。
+- **raw_node.rs**：`apply_conf_change_v2`（验证入口，`apply_pre`）；`advance` / `advance_apply(_to)` /
+  `advance_checked` 要 `apply_ok`；`step` / `step_checked` 要 `propose_in_universe`（B34）。
+- **门（新行，coupling.md §5）**：B34 配置提案指名的节点属于初始配置（universe 是 ghost，判定不了，是调用方
+  契约）；B35 这一刀不覆盖：leader 移除自己、移除最后一个 voter（raft-rs 拒绝）、apply 时有待答的读
+  （读 quorum 重判是要加的 spec 动作）。
+- **差分测试**：cfg 5——随机单节点加减（v1 / v2 载荷各半），宿主按序 apply 再 advance；配置条目按解码内容
+  比（两边 codec 不同，字节不可比）；状态行加 voters。
+- diff-2 lint：0 处未登记（T3 / T9 标签）。
+
+
 
 - 插桩只加行：`git diff <A2 基线> -- src/ports/raftrs` 的每一个 `+` 行必须是
   `proof {`/`}`、`assert(`、`let ghost`、`Ghost(`、`#[verifier`、`requires`/`ensures`/

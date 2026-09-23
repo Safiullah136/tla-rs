@@ -28,6 +28,8 @@ raft-rs 字段 ↦ spec `LState` 字段。标记字段是插桩要打 `Set` 的�
 | `votes_granted` | `prs.votes: HashMap<u64,bool>` | **V1 角色冻结视图**（§1.1） | `record_vote` 写，`reset_votes` 清 |
 | `match_index` | `prs.progress[id].matched` | **V2 leader 冻结视图**（§1.1） | `maybe_update` 写，`reset` 清 |
 | `next_index` | `prs.progress[id].next_idx` | **V3 ghost 影子**（§1.1），不耦合 | 只在三个动作闭合时写影子 |
+| `config` | `prs.conf.voters.incoming` | **V5**（A9）`idx_view(universe, voters)`：voters 在静态 universe 里的 rank | `apply_conf_change` 写（`Set Config`）；构造时 `LoadConfig` |
+| `conf_index` | 无（raft-rs 只有 `pending_conf_index`） | **V5** ghost 影子 `conf_g` | `apply_conf_change` 写（`Set ConfIndex`）；gate：`(conf_g, applied]` 无配置条目 |
 
 未标记（实现私有，写入不记账）：`leader_id`、`election_elapsed`、`heartbeat_elapsed`、
 `randomized_election_timeout`、`lead_transferee`、`pending_conf_index`、`read_only`、
@@ -324,6 +326,8 @@ Follower 时无标记写入，stutter。
 | B31 | 调用方前置（A8） | 同一 leader 任期内重复使用 context：raft-rs 用 context 匹配回声，答完后再次请求同一 context 会把滞留的旧回声算进新一轮（读索引可能落后于请求时的提交长度）；上游文档把 context 唯一性写成调用方义务 | spec 守卫 `!pending ∧ !served`；端口 `step_pre` 的 ghost 行 `read_ctx_fresh`，`valid_incoming` 判定不了，作为 `step_checked` / `RawNode::read_index` 的 `requires` 交给调用方；`findings.md` 非缺陷表 |
 | B32 | 边界条件（A8） | 空 context 的读请求：raft-rs 永远不会答复它（心跳把空 context 当"无"，`handle_heartbeat_response` 对空 context 直接返回），且 `msg_view_count` 以 context 非空区分两分量 | `step_pre`：`MsgReadIndex ⟹ entries[0].data 非空 ∧ term == 0 ∧ (from == INVALID ∨ from 是 voter)`；`valid_incoming` 判定并丢弃 |
 | B33 | 配置门（A8，已有） | `ReadOnlyOption::LeaseBased` 靠时钟，永久出界 | `config_in_gate_spec` 的 `read_only_option == Safe`（`reads_ok` 里也带着，`step_leader` 的 LeaseBased 分支证为不可达） |
+| B34 | 调用方契约（A9） | 配置提案指名的节点属于初始配置（universe）：rank 空间是静态全集，universe 外的 id 没有 rank | `Raft::propose_in_universe(m)`，`step` / `step_checked` 的 requires；形状（一个 AddNode / RemoveNode、非 0 节点）由 `valid_incoming` 判定 |
+| B35 | 这一刀门外（A9） | leader 移除自己（`gate_base` 要 `voters ∋ id`）；移除最后一个 voter（raft-rs 拒绝）；apply 时 leader 有待答的读（quorum 重判是要加的 spec 动作，`settle_reads_after_conf_change` external_body + `requires false`） | `Raft::apply_pre(cc)`：`RawNode::apply_conf_change_v2` 的 requires |
 | B30 | 配置门（A7-5） | `batch_append` 的 `try_batching` 可把新 entries 并入队列里一条空追加，得到 `entries` 起点低于 `index + 1` 的 MsgAppend（上游见证 `batch_append_merges_into_empty_append_at_a_different_prev`）；上游无害，但 spec 无此形状的包 | `batch_append = false` 留门外（`gate_base` 的 `!batch_append`、`send_pre`）；纳入需要"载荷不超过 prev 的追加读作空追加"的视图规则与 follower 侧的等价证明，见 `port-audit.md` §6.5 |
 
 ## 6. 落地形态（A3 完成，2026-09-08）

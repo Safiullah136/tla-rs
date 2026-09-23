@@ -1,6 +1,6 @@
 # Findings in tikv/raft-rs from the verified port
 
-Status as of 2026-09-22. Upstream reference: tikv/raft-rs `0.7.0`, commit `ad13f3d9` (2026-05-13).
+Status as of 2026-09-24. Upstream reference: tikv/raft-rs `0.7.0`, commit `ad13f3d9` (2026-05-13).
 Ledger with the verification details: `port-audit.md` §5–§6 (Chinese). Witness tests:
 `scripts/bench/raftrs/origbench/tests/witness_0b1.rs` (run against the upstream checkout with
 `cargo test --release --test witness_0b1`).
@@ -190,6 +190,34 @@ The spec keeps its guard.
 (real votes and vote responses after the term prelude), or answer the below-commit append with
 the log check instead of the shortcut when the commit index was advanced by a vote.
 
+## Finding 5: a leader that applies its own removal aborts on the next persisted entry
+
+**Status:** witnessed on upstream by the differential harness (2026-09-24); the port reproduces
+it byte for byte. Excluded from the certificate by gate row B35 (`Raft::apply_pre`: the change is
+not the leader's own removal), so the verifier has not flagged the site itself yet. Not yet
+reported upstream.
+
+**Site.** `Raft::on_persist_entries` (upstream `raft.rs:1077`): `self.mut_prs().get_mut(self_id).unwrap()`.
+After `apply_conf_change` applied a `RemoveNode(self)` at the leader, `post_conf_change` returns
+early ("This node is leader and was removed or demoted ... TODO(tbg): step down") and the node
+stays leader with no `Progress` of its own. The next entry it appends and persists (any proposal
+it still accepts, or the heartbeat-driven bookkeeping) reaches `on_persist_entries`, whose
+`unwrap()` on the missing progress aborts the process.
+
+**Witness.** `scripts/bench/raftrs/diff.sh`'s cfg 5 with the guard lifted:
+`DIFF_ALLOW_SELF_REMOVAL=1 DIFF_N=3 DIFF_CFG=5 DIFF_SEED=1 origbench` panics with
+`called Option::unwrap() on a None value` at `raft.rs:1077:54` (seeds 1–3 of n=3, seeds 1–3 of
+n=5); the port's binary panics at the same call. The harness therefore never proposes the
+current leader's removal (the guard), and the port's `apply_pre` keeps it outside the gate.
+
+**Suggested fix.** Either step down when the applied configuration no longer contains the leader
+(the `TODO(tbg)` upstream already names it), or make `on_persist_entries` tolerate a missing own
+progress (`if let Some(pr) = ...`), which is what `maybe_commit_by_vote`'s neighbours do.
+
+**Correction to the candidate below.** The candidate entry from 2026-09-22 named `maybe_commit`
+as the aborting site; the abort that is actually reached first is `on_persist_entries`'s unwrap
+(`maybe_commit` is only called after it).
+
 ## Sites the verifier flagged that are not defects
 
 These are conditions the verifier required and that turned out to be documented host contracts or
@@ -217,7 +245,7 @@ input-contract items (context uniqueness, empty context), both documented upstre
 Not counted as findings. They come from reading the code during the port and are recorded so
 that they are examined when the corresponding feature enters the verified gate.
 
-- **Leader removed from the voter set (chains with Specula's finding #3).** Specula reproduced
+- **Leader removed from the voter set (chains with Specula's finding #3) -- now Finding 5.** Specula reproduced
   that a leader that removes itself from the configuration does not step down and reported it as
   a liveness issue. `maybe_commit` does `get_mut(self_id).unwrap()` on the progress map, which no
   longer contains the leader after the removal is applied; the next `MsgAppendResponse` would

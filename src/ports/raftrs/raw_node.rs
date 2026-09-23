@@ -31,7 +31,7 @@ use crate::ports::raftrs::shims::raft_proto::protocompat::*;
 use crate::ports::raftrs::shims::raft_proto::ConfChangeI;
 use crate::ports::raftrs::shims::slog::Logger;
 
-use crate::ports::raftrs::eraftpb::{ConfState, Entry, EntryType, HardState, Message, MessageType, Snapshot};
+use crate::ports::raftrs::eraftpb::{ConfChangeV2, ConfState, Entry, EntryType, HardState, Message, MessageType, Snapshot};
 use crate::ports::raftrs::errors::{Error, Result};
 use crate::ports::raftrs::read_only::ReadState;
 use crate::ports::raftrs::{config::Config, StateRole, INVALID_ID};
@@ -42,6 +42,7 @@ use crate::ports::raftrs::shims::slog::info;
 use vstd::prelude::*;
 use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
 use crate::protocol::Raft::ghost_log::fully_closed;
+use crate::ports::raftrs::coupling::idx_view;
 use crate::protocol::Raft::types::LConstants;
 use crate::ports::raftrs::coupling::rank;
 use crate::ports::raftrs::raft::RaftCore; // [0b-0] named in the advance contracts
@@ -571,12 +572,19 @@ impl<T: Storage> RawNode<T> {
         if r.prs.get(r.r.id).is_none() {
             return Err(Error::ConfigOutsideGate);
         }
+        // [A9] node 0 is no node (raft-rs's "no vote" / "no node" value)
+        if r.prs.get(INVALID_ID).is_some() {
+            return Err(Error::ConfigOutsideGate);
+        }
         // [A3] bind the ghost constants to the configuration (`c_bound`);
         // [A4] servers are the voters' ranks 0..N-1
         let ghost voters = r.prs.conf.voters.incoming_view();
+        // [A9] the static universe is the initial configuration; the log view ranks in it
+        r.universe = Ghost(voters);
+        r.r.raft_log.universe = Ghost(voters);
         r.c = Ghost(LConstants {
             servers: Set::<int>::range(0, voters.len() as int),
-            init_config: Set::<int>::range(0, voters.len() as int), /* [A9 TODO] */
+            init_config: idx_view(voters, voters), // [A9] the universe is the initial configuration
             my_id: rank(voters, r.r.id),
         });
         proof {
@@ -631,6 +639,9 @@ impl<T: Storage> RawNode<T> {
             // caller's contract, raft-rs's own)
             (m.msg_type == MessageType::MsgReadIndex && old(self).raft.r.state == StateRole::Leader && m.entries@.len() > 0)
                 ==> old(self).raft.read_ctx_fresh(m.entries@[0].data@),
+            // [A9 B34] a configuration proposal names a node of the initial
+            // configuration (the universe is ghost: the caller's contract)
+            old(self).raft.propose_in_universe(m),
         ensures self.wf(),
     {
         if Self::gated_msg_type(m.get_msg_type()) {
@@ -654,6 +665,7 @@ impl<T: Storage> RawNode<T> {
             !old(self).raft.prs.conf.auto_leave,
             old(self).persist_storage_ok(),
             old(self).ready_matches(rd), // [0b-0]
+            old(self).raft.apply_ok(old(self).commit_since_index as int), // [A9] `advance` applies up to the last Ready's committed entries
         ensures self.wf(),
     {
         if !self.persist_records_check(rd.number()) {
@@ -707,6 +719,7 @@ impl<T: Storage> RawNode<T> {
     {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgHup);
+        proof { reveal(crate::ports::raftrs::coupling::propose_in_universe_of); } // [A9 B34] a local message
         self.raft.step(m)
     }
 
@@ -722,6 +735,7 @@ impl<T: Storage> RawNode<T> {
         e.data = data.into();
         e.context = context.into();
         m.set_entries(vec![e]); // [port, T2] `.into()`: already a Vec<Entry>
+        proof { reveal(crate::ports::raftrs::coupling::propose_in_universe_of); } // [A9 B34] a local message
         self.raft.step(m)
     }
 
@@ -792,6 +806,7 @@ impl<T: Storage> RawNode<T> {
     /// Step advances the state machine using the given message.
     pub fn step(&mut self, m: Message) -> Result<()>
         requires old(self).wf(), old(self).raft.step_pre(m),
+            old(self).raft.propose_in_universe(m), // [A9 B34]
         ensures self.wf(),
     {
         // Ignore unexpected local messages receiving over network
@@ -849,6 +864,7 @@ impl<T: Storage> RawNode<T> {
         ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf, self.records == old(self).records,
             // [0b-0] only the uncommitted-size bookkeeping, the outbox and the apply cursor move
             self.raft.r == (RaftCore { uncommitted_state: self.raft.r.uncommitted_state, ..old(self).raft.r }),
+            self.raft.conf_g == old(self).raft.conf_g, // [A9]
             self.commit_since_index >= old(self).commit_since_index,
             self.prev_hs == old(self).prev_hs,
             rd.spec_messages() == old(self).raft.msgs@, // the outbox moves into the LightReady
@@ -1041,6 +1057,7 @@ impl<T: Storage> RawNode<T> {
             self.raft.msgs == old(self).raft.msgs,
             self.commit_since_index == old(self).commit_since_index,
             self.prev_hs == old(self).raft.spec_hard_state(),
+            self.raft.r.raft_log.log_view() == old(self).raft.r.raft_log.log_view(), self.raft.conf_g == old(self).raft.conf_g, // [A9]
     {
         if let Some(ss) = rd.ss {
             self.prev_ss = ss;
@@ -1070,6 +1087,7 @@ impl<T: Storage> RawNode<T> {
     fn commit_apply(&mut self, applied: u64)
         requires old(self).wf(), old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
             old(self).raft.r.raft_log.applied <= applied <= old(self).commit_since_index, // [0b-0]
+            old(self).raft.apply_ok(applied as int), // [A9]
         ensures self.wf(),
     {
         self.raft.commit_apply(applied);
@@ -1091,6 +1109,7 @@ impl<T: Storage> RawNode<T> {
             self.raft.r.raft_log.committed >= old(self).raft.r.raft_log.committed,
             self.raft.r.raft_log.applied == old(self).raft.r.raft_log.applied,
             old(self).raft.r.state != StateRole::Leader ==> self.raft.msgs == old(self).raft.msgs,
+            self.raft.r.raft_log.log_view() == old(self).raft.r.raft_log.log_view(), self.raft.conf_g == old(self).raft.conf_g, // [A9]
             self.commit_since_index == old(self).commit_since_index,
             self.prev_hs == old(self).prev_hs,
     {
@@ -1140,6 +1159,9 @@ impl<T: Storage> RawNode<T> {
     pub fn advance(&mut self, rd: Ready) -> LightReady
         requires old(self).wf(), old(self).persist_contract(), !old(self).raft.prs.conf.auto_leave,
             old(self).ready_matches(rd), // [0b-0]
+            // [A9] the host applied every configuration entry the Readies handed it
+            // (`apply_conf_change`, in log order) before advancing
+            old(self).raft.apply_ok(old(self).commit_since_index as int),
         ensures self.wf(),
     {
         let applied = self.commit_since_index;
@@ -1162,6 +1184,7 @@ impl<T: Storage> RawNode<T> {
             // [0b-0] for `advance`: the apply cursor only moves up, nothing is applied here
             self.raft.r.raft_log.applied == old(self).raft.r.raft_log.applied,
             self.commit_since_index >= old(self).commit_since_index,
+            self.raft.r.raft_log.log_view() == old(self).raft.r.raft_log.log_view(), self.raft.conf_g == old(self).raft.conf_g, // [A9]
     {
         self.commit_ready(rd);
         self.on_persist_ready(self.max_number);
@@ -1201,6 +1224,7 @@ impl<T: Storage> RawNode<T> {
     #[inline]
     pub fn advance_apply(&mut self)
         requires old(self).wf(), old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
+            old(self).raft.apply_ok(old(self).commit_since_index as int), // [A9]
         ensures self.wf(),
     {
         self.commit_apply(self.commit_since_index);
@@ -1213,9 +1237,21 @@ impl<T: Storage> RawNode<T> {
             // [0b-0] raft-rs's `applied_to` contract: a monotone apply, at most up to what
             // this node has handed out
             old(self).raft.r.raft_log.applied <= applied <= old(self).commit_since_index,
+            old(self).raft.apply_ok(applied as int), // [A9]
         ensures self.wf(),
     {
         self.commit_apply(applied);
+    }
+
+    /// [A9] `apply_conf_change` for the verified region: the change is a
+    /// `ConfChangeV2` (a v1 change is converted by the generic entry point).
+    /// The certificate covers hosts that apply committed configuration
+    /// entries through it, in log order, before advancing (`apply_pre`).
+    pub fn apply_conf_change_v2(&mut self, cc: &ConfChangeV2) -> (r: Result<ConfState>)
+        requires old(self).wf(), old(self).raft.apply_pre(*cc),
+        ensures self.wf(), r is Ok,
+    {
+        self.raft.apply_conf_change(cc)
     }
 
     /// Grabs the snapshot from the raft if available.
@@ -1250,6 +1286,7 @@ impl<T: Storage> RawNode<T> {
         m.set_msg_type(MessageType::MsgUnreachable);
         m.from = id;
         // we don't care if it is ok actually
+        proof { reveal(crate::ports::raftrs::coupling::propose_in_universe_of); } // [A9 B34] a local message
         let _ = self.raft.step(m);
     }
 
@@ -1264,6 +1301,7 @@ impl<T: Storage> RawNode<T> {
         m.from = id;
         m.reject = rej;
         // we don't care if it is ok actually
+        proof { reveal(crate::ports::raftrs::coupling::propose_in_universe_of); } // [A9 B34] a local message
         let _ = self.raft.step(m);
     }
 
@@ -1286,6 +1324,7 @@ impl<T: Storage> RawNode<T> {
         let mut m = Message::default();
         m.set_msg_type(MessageType::MsgTransferLeader);
         m.from = transferee;
+        proof { reveal(crate::ports::raftrs::coupling::propose_in_universe_of); } // [A9 B34] a local message
         let _ = self.raft.step(m);
     }
 
@@ -1307,6 +1346,7 @@ impl<T: Storage> RawNode<T> {
         let mut e = Entry::default();
         e.set_data(rctx); // [port, T2] `rctx.into()`: the reference-counted payload
         m.set_entries(vec![e]); // [port, T2] `.into()`: already a Vec<Entry>
+        proof { reveal(crate::ports::raftrs::coupling::propose_in_universe_of); } // [A9 B34] a local message
         let _ = self.raft.step(m);
     }
 

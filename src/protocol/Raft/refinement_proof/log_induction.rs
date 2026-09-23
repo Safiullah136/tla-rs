@@ -134,30 +134,53 @@ verus! {
                     assert(t2 != t);
                 }
             } else {
-                assert(s.role is Leader && s.current_term == t);
-                assert(ds.term_log.dom().contains(t));
-                assert(ds.term_log[t] == s.log);
-                assert(ds.term_leader[t] == sid);
-                assert(ds_.term_log == ds.term_log.insert(t, s_.log));
-                assert(ds_.term_leader == ds.term_leader.insert(t, sid));
-                assert(ds.term_leader.dom().contains(t));
-                assert forall |t2: int| #![trigger ds.term_log.dom().contains(t2)] ds.term_log.dom().contains(t2) implies
-                    ds_.term_log.dom().contains(t2)
-                    && prefix_eq(ds_.term_log[t2], ds.term_log[t2], ds.term_log[t2].len() as int)
-                    && ds_.term_commit[t2] >= ds.term_commit[t2]
-                by {
-                    if t2 == t {
-                        assert(ds_.term_log[t2] == s_.log);
-                        assert(prefix_eq(s_.log, s.log, s.log.len() as int));
-                        if leader_committed(s, s_) {
-                            assert(ds_.term_commit[t] == s_.commit_index);
-                            assert(ds.term_commit[t] <= s.commit_index);
-                        }
-                    }
-                }
+                lemma_term_records_extend_same_leader(ds, ds_, st);
             }
         } else {
             lemma_ghost_frame_non_leader(ds, ds_, st);
+        }
+    }
+
+    /// The same-leader case of `lemma_term_records_extend`, on its own with
+    /// only the invariants it reads ([A9] a pinned-release rlimit cliff once
+    /// the apply action's frame grew: the election invariants of the
+    /// BecomeLeader case are not in this context).
+    proof fn lemma_term_records_extend_same_leader(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_ok(ds, ds_, st),
+            WellFormedRaftDistributed(ds),
+            TermLogsWellFormed(ds),
+            LeadersOwnTermLogs(ds),
+            ds_.server_states[st.server_id].role is Leader,
+            !(st.kind is BecomeLeader),
+        ensures
+            term_records_ext(ds, ds_, st),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let sid = st.server_id;
+        lemma_leader_frame(ds, ds_, st);
+        let t = s_.current_term;
+        assert(s.role is Leader && s.current_term == t);
+        assert(ds.term_log.dom().contains(t));
+        assert(ds.term_log[t] == s.log);
+        assert(ds.term_leader[t] == sid);
+        assert(ds_.term_log == ds.term_log.insert(t, s_.log));
+        assert(ds_.term_leader == ds.term_leader.insert(t, sid));
+        assert(ds.term_leader.dom().contains(t));
+        assert forall |t2: int| #![trigger ds.term_log.dom().contains(t2)] ds.term_log.dom().contains(t2) implies
+            ds_.term_log.dom().contains(t2)
+            && prefix_eq(ds_.term_log[t2], ds.term_log[t2], ds.term_log[t2].len() as int)
+            && ds_.term_commit[t2] >= ds.term_commit[t2]
+        by {
+            if t2 == t {
+                assert(ds_.term_log[t2] == s_.log);
+                assert(prefix_eq(s_.log, s.log, s.log.len() as int));
+                if leader_committed(s, s_) {
+                    assert(ds_.term_commit[t] == s_.commit_index);
+                    assert(ds.term_commit[t] <= s.commit_index);
+                }
+            }
         }
     }
 
@@ -347,6 +370,7 @@ verus! {
     /// [A9] A leader's applied configuration is a point of the chain that its
     /// committed prefix reaches, with its lag fact; and its commit point is
     /// recorded by itself or by the term that made its inherited commit.
+    #[verifier::rlimit(100)] // [A9] pinned-release cliff after the apply action's frame grew
     proof fn lemma_leader_applied_point(ds: RaftDistributedState, i: int)
         requires
             election_inv(ds),

@@ -52,12 +52,31 @@ verus! {
         &&& !(change is NoChange)
         &&& (change is AddVoter ==> c.servers.contains(change->AddVoter_node))   // a server of the cluster
         &&& confs_applied(s)
-        &&& committed_at_current_term_of(s)
+        // raft-rs does not wait for an entry of its own term to be committed
+        // (`pending_conf_index` is the last index BEFORE the term's no-op); the
+        // safety proof needs only `confs_applied` (the previous configuration
+        // entry is applied, hence committed), so the spec asks no more.
         &&& s_ == (LState {
             log: s.log.push(LLogEntry { term: s.current_term, value: 0int, change: change }),
             ..s
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
+    /// [A9] The leader's replication table after a change: a node leaving the
+    /// configuration, or joining it afresh, is forgotten (raft-rs `apply_conf`
+    /// drops the removed node's Progress and creates a fresh one, matched 0,
+    /// for a node it did not track); a node already in the configuration
+    /// keeps its entry. Safe: the table only shrinks.
+    // Opaque: the apply action's frame is compared as a term everywhere except where the
+    // table is read (`MatchIndexFromResponses`'s induction, the port's `apply_conf_change`).
+    #[verifier::opaque]
+    pub open spec fn match_after_change(m: Map<u64, u64>, config: Set<int>, change: LConfChange) -> Map<u64, u64> {
+        match change {
+            LConfChange::NoChange => m,
+            LConfChange::AddVoter { node } => if config.contains(node) { m } else { m.remove(node as u64) },
+            LConfChange::RemoveVoter { node } => m.remove(node as u64),
+        }
     }
 
     /// [A9] The host applies the next committed configuration entry
@@ -76,6 +95,7 @@ verus! {
         &&& s_ == (LState {
             config: apply_change(s.config, s.log[i - 1].change),
             conf_index: i,
+            match_index: match_after_change(s.match_index, s.config, s.log[i - 1].change),
             ..s
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()

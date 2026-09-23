@@ -41,7 +41,7 @@ tikv 级压测。
 | A6 | 宿主 + 账本定稿 | **完成 2026-09-23** | 五进程 TCP 宿主 5 节点 20 s 五份日志相同；diff-2 lint 进 CI（0 处未登记改写）；负担实测 `port-audit.md` §10 |
 | A7 | **完成 2026-09-22**（五项：门外消息放宽、pre-vote + priority、group commit、转发 / transfer / check_quorum、batching；`batch_append` 与 `skip_bcast_commit` 留门外） | 验证器标出 3 处（#511、高任期 PreVote 的 commit-by-vote、对低任期 leader 的应答），账在 `port-audit.md` §6.2 |
 | A8 | ReadIndex（Safe 模式，强的一档：证线性一致读） | **完成 2026-09-23** | spec 加 4 动作 3 消息，读安全定理 `ReadsLinearizable`；`read_only.rs` 六个方法进验证区；差分测试 cfg 4；B31–B33 |
-| A9 | 成员变更 + learner | **A9-1 进行中**（2026-09-23 起，分支 `a9-1-membership`）：spec、组合、安全证明（两套证书、无 assume）闭合 2026-09-24；端口第一刀（静态配置接进耦合层、LoadConfig 段）见 `port-audit.md` §6.7；动态变更的端口路径待做 | |
+| A9 | 成员变更 + learner | **A9-1 单节点变更完成两刀**（2026-09-23 起，分支 `a9-1-membership`）：spec、组合、安全证明（两套证书、无 assume）闭合 2026-09-24；端口第一刀（静态配置接进耦合层、LoadConfig 段）`port-audit.md` §6.7，第二刀（提案 / apply / hup 守卫进 ghost log，diff cfg 5）§6.8；余：读 quorum 重判、leader 自移除、A9-2 joint、learner | |
 | A10 | 快照 | 待做 | |
 
 A5 的顺序原则（用户，2026-09-22）记在这里，因为后面每期都用：**发现归验证器，测试只是见证**。

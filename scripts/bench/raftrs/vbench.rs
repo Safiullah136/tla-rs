@@ -6,7 +6,10 @@ use vstd::prelude::*;
 mod ports; // -> ports/mod.rs -> src/ports/raftrs
 mod protocol; // -> protocol/Raft/mod.rs -> src/protocol/Raft/types.rs (alpha.rs)
 mod prelude {
-    pub use crate::ports::raftrs::eraftpb::{ConfState, Entry, HardState, Message, MessageType};
+    pub use crate::ports::raftrs::eraftpb::{ConfState, Entry, EntryType, HardState, Message, MessageType};
+    // cfg 5 (A9): the membership-change payloads and the codec that reads them back
+    pub use crate::ports::raftrs::eraftpb::{ConfChange, ConfChangeSingle, ConfChangeType, ConfChangeV2};
+    pub use crate::ports::raftrs::eraftpb::PbMessageExt as PbCodec;
     pub use crate::ports::raftrs::SoftState;
     pub use crate::ports::raftrs::storage::MemStorage;
     pub use crate::ports::raftrs::{Config, RawNode, StateRole};

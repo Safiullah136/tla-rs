@@ -348,9 +348,18 @@ invariants.rs 里按全集计票的旧论证（`LeaderHasQuorum` 与不相交投
 
 ### 7.4 端口
 
-`confchange/{changer,restore}.rs`、`confchange.rs` 进 `verus!`；`apply_conf_change` 进验证区，
-在 `RawNode::apply_conf_change` 处闭 `LApplyConfChange`（Tick 组）；`step_leader` 的 MsgPropose 对
-配置条目的检查（`check_conf_change_proposals`）进验证区，闭 `LProposeConfChange`；`hup` 的
-`has_unapplied_conf_changes` 已在验证区；gate 的 `progress.dom() == voters` 放宽为 `voters ⊆
-progress.dom()`；差分测试加 cfg 5（随机单节点加减）。视图：`config` = `prs.conf.voters.incoming`，
-`conf_index` 是 ghost 影子（raft-rs 只有 `pending_conf_index`）。
+落地形态见 `../raftrs/port-audit.md` §6.7（静态配置，第一刀）与 §6.8（动态变更，第二刀，2026-09-24）。
+要点：`apply_conf_change` 进验证区，在 `Raft::apply_conf_change` 里闭 `LApplyConfChange`（Tick 组：
+`Set Config`、`Set ConfIndex`、按需 `Set MatchIndex`），随后 raft-rs 的 `post_conf_change`（commit /
+广播 / 逐个探测）走已验证的 `maybe_commit` / `bcast_append` / `maybe_send_append`；`step_leader` 的
+MsgPropose 对配置条目的检查（`check_conf_change_proposals`）进验证区，`append_entry` 对配置条目闭
+`LProposeConfChange`；`hup` 的 `has_unapplied_conf_changes` 扫描给出 `timeout_ok` 的"无待应用的已提交
+配置条目"；`Changer::simple` 保留受信契约（`simple_gated`），joint 两支门外；差分测试 cfg 5（随机单节点
+加减）。视图：`config` = `idx_view(universe, prs.conf.voters.incoming)`，`conf_index` 是 ghost 影子
+`conf_g`（raft-rs 只有 `pending_conf_index`）；日志视图 `log_view` 在 `universe` 上给配置条目取 rank。
+
+spec 侧为端口改了一处（2026-09-24）：`LApplyConfChange` 的 `match_index` 不再原样保留，而是
+`match_after_change`——被移出配置的节点、或**新**加入配置的节点在 leader 的复制表里被遗忘
+（raft-rs `apply_conf` 删掉被移除节点的 Progress、给未跟踪的新节点建 matched = 0 的新 Progress，
+V2 视图不记 0）；已在配置里的节点再"加"一次保持不变。表只会缩，安全证明的 `MatchIndexFromResponses`
+归纳多一个 case（`log_induction_commit.rs`），其余不动。

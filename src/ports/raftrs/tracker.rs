@@ -610,28 +610,109 @@ impl ProgressTracker {
 
 }
 
-} // verus!
+/// [A9] What a node newly added to the configuration starts with
+/// (`Progress::new`, marked recently active): matched 0, so the leader's
+/// match view (V2) does not record it.
+pub open spec fn fresh_progress_ok(pr: Progress, next_idx: u64) -> bool {
+    &&& pr.wf()
+    &&& pr.matched == 0 && pr.next_idx == next_idx && pr.state == ProgressState::Probe && !pr.paused
+    &&& pr.pending_snapshot == 0 && pr.pending_request_snapshot == 0 && pr.recent_active
+}
 
-// [port, A2] `apply_conf` consumes `MapChange` from the gated (external)
-// membership-change module; it stays outside the verified region.
-impl ProgressTracker {
-    /// Applies configuration and updates progress map to match the configuration.
-    pub fn apply_conf(&mut self, conf: Configuration, changes: MapChange, next_idx: u64) {
-        self.conf = conf;
-        for (id, change_type) in changes {
-            match change_type {
-                MapChangeType::Add => {
-                    let mut pr = Progress::new(next_idx, self.max_inflight);
-                    // When a node is first added, we should mark it as recently active.
-                    // Otherwise, CheckQuorum may cause us to step down if it is invoked
-                    // before the added node has had a chance to communicate with us.
-                    pr.recent_active = true;
-                    self.progress.insert(id, pr);
-                }
-                MapChangeType::Remove => {
-                    self.progress.remove(&id);
-                }
-            }
-        }
+/// [A9] One change of the log applied to the progress map.
+pub open spec fn one_change(m0: Map<u64, Progress>, m1: Map<u64, Progress>, c: (u64, MapChangeType), next_idx: u64) -> bool {
+    match c.1 {
+        MapChangeType::Add => exists|pr: Progress| #[trigger] fresh_progress_ok(pr, next_idx) && m1 == m0.insert(c.0, pr),
+        MapChangeType::Remove => m1 == m0.remove(c.0),
     }
 }
+
+/// [A9] The change log applied in order.
+pub open spec fn applied_changes(m0: Map<u64, Progress>, m1: Map<u64, Progress>, changes: Seq<(u64, MapChangeType)>, next_idx: u64) -> bool
+    decreases changes.len(),
+{
+    if changes.len() == 0 {
+        m1 == m0
+    } else {
+        exists|mx: Map<u64, Progress>| #[trigger] one_change(m0, mx, changes[0], next_idx) && applied_changes(mx, m1, changes.skip(1), next_idx)
+    }
+}
+
+pub proof fn lemma_applied_changes_push(m0: Map<u64, Progress>, m1: Map<u64, Progress>, m2: Map<u64, Progress>, cs: Seq<(u64, MapChangeType)>, c: (u64, MapChangeType), next_idx: u64)
+    requires applied_changes(m0, m1, cs, next_idx), one_change(m1, m2, c, next_idx),
+    ensures applied_changes(m0, m2, cs.push(c), next_idx),
+    decreases cs.len(),
+{
+    let cs1 = cs.push(c);
+    if cs.len() == 0 {
+        assert(m1 == m0);
+        assert(cs1[0] == c);
+        assert(cs1.skip(1) =~= Seq::<(u64, MapChangeType)>::empty());
+        assert(applied_changes(m2, m2, cs1.skip(1), next_idx));
+        assert(one_change(m0, m2, cs1[0], next_idx) && applied_changes(m2, m2, cs1.skip(1), next_idx));
+    } else {
+        let mx = choose|mx: Map<u64, Progress>| #[trigger] one_change(m0, mx, cs[0], next_idx) && applied_changes(mx, m1, cs.skip(1), next_idx);
+        lemma_applied_changes_push(mx, m1, m2, cs.skip(1), c, next_idx);
+        assert(cs1.skip(1) =~= cs.skip(1).push(c));
+        assert(cs1[0] == cs[0]);
+        assert(one_change(m0, mx, cs1[0], next_idx) && applied_changes(mx, m2, cs1.skip(1), next_idx));
+    }
+}
+
+impl ProgressTracker {
+    /// Applies configuration and updates progress map to match the configuration.
+    // [A9] verified; [port, T3] `for (id, change_type) in changes` as an index loop
+    pub fn apply_conf(&mut self, conf: Configuration, changes: MapChange, next_idx: u64)
+        requires old(self).wf(), next_idx >= 1,
+        ensures
+            self.wf(),
+            *self == (ProgressTracker { conf: conf, progress: self.progress, ..*old(self) }),
+            applied_changes(old(self).progress@, self.progress@, changes@, next_idx),
+    {
+        self.conf = conf;
+        let ghost m0 = self.progress@;
+        let mut k: usize = 0;
+        proof { assert(changes@.take(0) =~= Seq::<(u64, MapChangeType)>::empty()); }
+        while k < changes.len()
+            invariant
+                self.wf(), k <= changes.len(), next_idx >= 1,
+                *self == (ProgressTracker { conf: conf, progress: self.progress, ..*old(self) }),
+                applied_changes(m0, self.progress@, changes@.take(k as int), next_idx),
+            decreases changes.len() - k,
+        {
+            let ghost before = self.progress@;
+            let (id, is_add) = (changes[k].0, changes[k].1 == MapChangeType::Add); // [port, T3] the pair by index
+            if is_add {
+                let mut pr = Progress::new(next_idx, self.max_inflight);
+                // When a node is first added, we should mark it as recently active.
+                // Otherwise, CheckQuorum may cause us to step down if it is invoked
+                // before the added node has had a chance to communicate with us.
+                pr.recent_active = true;
+                self.progress.insert(id, pr);
+                proof {
+                    assert(fresh_progress_ok(pr, next_idx));
+                    assert(self.progress@ == before.insert(id, pr));
+                    assert forall|x: u64| #[trigger] self.progress@.contains_key(x) implies self.progress@[x].wf() by {
+                        if x != id { assert(before.contains_key(x)); }
+                    }
+                }
+            } else {
+                self.progress.remove(&id);
+                proof {
+                    assert forall|x: u64| #[trigger] self.progress@.contains_key(x) implies self.progress@[x].wf() by {
+                        assert(before.contains_key(x));
+                    }
+                }
+            }
+            proof {
+                assert(one_change(before, self.progress@, changes@[k as int], next_idx));
+                lemma_applied_changes_push(m0, before, self.progress@, changes@.take(k as int), changes@[k as int], next_idx);
+                assert(changes@.take(k as int).push(changes@[k as int]) =~= changes@.take(k as int + 1));
+            }
+            k += 1;
+        }
+        proof { assert(changes@.take(changes@.len() as int) =~= changes@); }
+    }
+}
+
+} // verus!

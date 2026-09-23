@@ -61,7 +61,8 @@ verus! {
                 &&& s.conf_index < i <= s.commit_index
                 &&& conf_entry_at(s, i)
                 &&& no_conf_entry_in(s, s.conf_index, i - 1)
-                &&& s_ == (LState { config: apply_change(s.config, s.log[i - 1].change), conf_index: i, ..s })
+                &&& s_ == (LState { config: apply_change(s.config, s.log[i - 1].change), conf_index: i,
+                        match_index: match_after_change(s.match_index, s.config, s.log[i - 1].change), ..s })
             })
         &&& (!(st.kind is LoadConfig) && !(st.kind is ApplyConfChange) ==> s_.config == s.config && s_.conf_index == s.conf_index)
     }

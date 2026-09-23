@@ -298,6 +298,7 @@ impl Unstable {
             forall|j: int| ents@[0].index - self.offset <= j < self.entries@.len() ==>
                 #[trigger] self.entries@[j].term == ents@[j - (ents@[0].index - self.offset)].term
                 && self.entries@[j].data@ == ents@[j - (ents@[0].index - self.offset)].data@
+                && self.entries@[j].entry_type == ents@[j - (ents@[0].index - self.offset)].entry_type
                 && self.entries@[j].index == ents@[j - (ents@[0].index - self.offset)].index,
     {
         let after = ents[0].index;
@@ -338,6 +339,7 @@ impl Unstable {
             assert forall|j: int| pre.len() <= j < self.entries@.len() implies
                 #[trigger] self.entries@[j].term == ents@[j - pre.len()].term
                 && self.entries@[j].data@ == ents@[j - pre.len()].data@
+                && self.entries@[j].entry_type == ents@[j - pre.len()].entry_type
                 && self.entries@[j].index == ents@[j - pre.len()].index by {
                 assert(vstd::pervasive::cloned::<Entry>(ents@[j - pre.len()], self.entries@[j]));
             }

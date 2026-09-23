@@ -7,6 +7,8 @@ pub mod raft;
 // [A8] the read actions (a sibling of raft.rs: the transpiler parses raft.rs whole)
 #[path = "../../../../../src/protocol/Raft/read_index.rs"]
 pub mod read_index;
+// [A9] the membership actions (a sibling of raft.rs, like read_index.rs)
+#[path = "../../../../../src/protocol/Raft/membership.rs"]
 pub mod membership;
 #[path = "../../../../../src/protocol/Raft/raft_composite.rs"]
 pub mod raft_composite;
