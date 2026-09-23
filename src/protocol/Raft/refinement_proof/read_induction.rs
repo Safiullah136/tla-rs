@@ -306,14 +306,14 @@ verus! {
     }
 
     /// A new ReadAck packet of this step is the stepping server's echo at
-    /// its own term: no voter of a later led term, and no member of a later
-    /// certifying quorum, sent it.
-    pub proof fn lemma_new_ack_ok(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket, snap: int, b: int)
+    /// its own term (the kind analysis, kept apart from the record facts).
+    proof fn lemma_new_ack_shape(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket)
         requires
-            step_facts(ds, ds_, st), TermVotersOk(ds), VoteLogsOk(ds), ConfCertsOk(ds), ResponsesAgree(ds), LeadersOwnTermLogs(ds),
+            step_facts(ds, ds_, st),
             ds_.network.contains(p), !ds.network.contains(p), p.msg is ReadAck,
-            ds.term_log.dom().contains(b), b > p.msg->ReadAck_term,
-        ensures ack_ok(ds, p.msg->ReadAck_term, snap, b, p.msg->ReadAck_voter),
+        ensures
+            p.msg->ReadAck_voter == st.server_id,
+            p.msg->ReadAck_term == st_s(ds, st).current_term,
     {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
@@ -325,7 +325,6 @@ verus! {
                 assert(LReadAck(s, s_, c, term, ctx, st.sent));
                 assert(p.msg == LRaftMessage::ReadAck { term: s.current_term, ctx: ctx, voter: c.my_id });
                 assert(c.my_id == sid);
-                lemma_server_ack_ok(ds, sid, snap, b);
             },
             StepKind::ReadRequest { ctx, has_origin, origin } => {
                 lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, x);
@@ -349,6 +348,20 @@ verus! {
             StepKind::RejectPreVote { .. } => { assert(false); },
             _ => { assert(st.sent.len() == 0); assert(false); },
         }
+    }
+
+    /// A new ReadAck packet of this step is the stepping server's echo at
+    /// its own term: no voter of a later led term, and no member of a later
+    /// certifying quorum, sent it.
+    pub proof fn lemma_new_ack_ok(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket, snap: int, b: int)
+        requires
+            step_facts(ds, ds_, st), TermVotersOk(ds), VoteLogsOk(ds), ConfCertsOk(ds), ResponsesAgree(ds), LeadersOwnTermLogs(ds),
+            ds_.network.contains(p), !ds.network.contains(p), p.msg is ReadAck,
+            ds.term_log.dom().contains(b), b > p.msg->ReadAck_term,
+        ensures ack_ok(ds, p.msg->ReadAck_term, snap, b, p.msg->ReadAck_voter),
+    {
+        lemma_new_ack_shape(ds, ds_, st, p);
+        lemma_server_ack_ok(ds, st.server_id, snap, b);
     }
 
     /// The certificate of a committed configuration entry persists across a

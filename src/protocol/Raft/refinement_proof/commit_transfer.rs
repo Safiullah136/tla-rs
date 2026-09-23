@@ -268,6 +268,22 @@ verus! {
             prefix_eq(ds.term_log[u], ds.term_log[t], n_),
         decreases u, 1int,
     {
+        lemma_adjacent_quorum_meets_election(ds, q, kq, u);
+        lemma_term_nonneg(ds, u);
+        lemma_commit_transfer_via_voter(ds, t, n_, q, kq, u);
+    }
+
+    /// A majority of a chain point adjacent to the election point of `u`
+    /// meets the voters of `u`.
+    proof fn lemma_adjacent_quorum_meets_election(ds: RaftDistributedState, q: Set<int>, kq: int, u: int)
+        requires
+            transfer_inv(ds),
+            ds.term_log.dom().contains(u),
+            0 <= kq <= ds.commit_log.len(),
+            is_majority_of(q, chain(ds, kq)),
+            chain_adjacent(ds, kq, ds.term_conf_index[u]),
+        ensures exists |w: int| #![auto] q.contains(w) && ds.term_voters[u].contains(w),
+    {
         let vs = ds.term_voters[u];
         let ku = ds.term_conf_index[u];
         let cu = ds.term_config[u];
@@ -284,9 +300,8 @@ verus! {
                 lemma_adjacent_majorities_meet(chain(ds, ku), chain(ds, kq), vs.intersect(cu), q);
             }
         }
-        assert(exists |w: int| #![auto] q.contains(w) && vs.contains(w));
-        lemma_term_nonneg(ds, u);
-        lemma_commit_transfer_via_voter(ds, t, n_, q, kq, u);
+        let w = choose |w: int| #![auto] q.contains(w) && vs.intersect(cu).contains(w);
+        assert(q.contains(w) && vs.contains(w));
     }
 
     /// The election point is two or more configuration entries ahead of the

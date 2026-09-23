@@ -1671,6 +1671,14 @@ verus! {
     /// Helper for mixed old+new case: new RequestVote at term t from stepping
     /// server contradicts RequestVoteSenderState on old RequestVote at same
     /// (candidate, term), since the stepping server's pre-state current_term < t.
+    /// [A9] The safety invariant, folded: a dispatcher establishes it once
+    /// and hands it to its helpers without re-matching the whole conjunction
+    /// at every call (the rolling release exceeds its limit otherwise).
+    #[verifier::opaque]
+    pub open spec fn safety_folded(ds: RaftDistributedState) -> bool {
+        RaftSafetyInvariant(ds)
+    }
+
     proof fn lemma_request_vote_log_params_old_new_contradiction(
         ds: RaftDistributedState, ds_: RaftDistributedState,
         server_id: int,
@@ -1679,7 +1687,7 @@ verus! {
         p_old: LRaftPacket, p_new: LRaftPacket,
     )
         requires
-            RaftSafetyInvariant(ds),
+            safety_folded(ds),
             RaftDistributedNext(ds, ds_),
             0 <= server_id < ds.num_servers,
             RaftActionProduces(ds, server_id,
@@ -1698,6 +1706,7 @@ verus! {
         ensures
             false
     {
+        reveal(safety_folded);
         let s = ds.server_states[server_id];
         let c = ds.server_constants[server_id];
         let t = p_new.msg->RequestVote_term;
@@ -1766,6 +1775,7 @@ verus! {
         ensures
             RequestVoteLogParamsConsistent(ds_)
     {
+        assert(safety_folded(ds)) by { reveal(safety_folded); }
         let (server_id, sent_pkts, recv_from) =
             lemma_extract_step_with_network(ds, ds_);
         let s = ds.server_states[server_id];
