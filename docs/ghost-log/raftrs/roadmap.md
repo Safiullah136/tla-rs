@@ -137,6 +137,21 @@ ghost 历史（`read_snaps` / `read_blocker` / `ready_reads`），证 `ReadsLine
 放宽为 `voters ⊆ progress.dom()`。`maybe_commit` 的 `get_mut(self_id).unwrap()`（与 Specula #3 成链）
 在这里由验证器在真实语义下标出，是本期第一个产出。
 
+**上游成员变更 spec 的核查（2026-09-23）**：上游 tla-rs（2b35fd8b，PR #2）有 joint consensus 的 spec
+（`protocol/Raft/membership.rs` 367 行 + `raft.rs` 的 `LAppendConfigurationEntry` / `*WithMembership`）和
+证明（`refinement_proof/reconfiguration.rs` 4,351 行 + `invariants.rs` 增 9k 行）。证明是闭合的：
+`protocol/Raft/` 下无 `assume` / `admit` / `external_body`；从顶层归纳引理可达 103 条引理、4,639 行，
+没有一条把两个显式假设（`CertifiedBoundaryTransfersToVotedLeader`、`LegacyCertificatesAreFixedMajorityCommitted`）
+写进 requires（带它们的 19 条在退役的静态多数派链上，顶层不调用）；pinned 0.2026.08.02 加 `--rlimit 220`
+全部模块通过（343 项，其中 invariants 215、reconfiguration 92）。定理仍是"committed log 前缀单调"，全集
+`0..N` 固定、成员是动态子集——与 A4 的 `rank` 索引空间一致，**组合定理的地基不必推翻**。但不能直接插：
+它是 A0.5 硬化前的谱系（无截断、无心跳 / 拒票 / 按投票提交 / pre-vote / ReadIndex），主链 12 条引理依赖
+`LogAppendOnly`；语义与 raft-rs 有四处差：无单节点直接变更（`Changer::simple`，Stable→Stable'），
+无 learner，无 `auto_leave`，选举 quorum 用日志里最新配置而 raft-rs 用已应用（applied）配置（提交侧一致：
+配置条目本身按旧配置提交，commit 停在配置条目）。A9 的做法：搬它的 phase 框架、quorum 谓词、
+一次一个变更 / commit 停在配置条目的守卫和三个 ghost 证书的思路，进我们的截断日志模型重证，再补上
+raft-rs 的四处语义。
+
 排在 A8 之后是权衡过的：它改地基，早做能让后面的证明一次到位；但它也是最大的不确定项，先把独立的
 都收进来，即使超期，前面的成果不受影响。
 
