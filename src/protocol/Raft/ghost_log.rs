@@ -16,6 +16,7 @@
 use vstd::prelude::*;
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::read_index::*;
 use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 
@@ -36,6 +37,9 @@ pub enum LogField {
     VotesGranted,
     MatchIndex,
     NextIndex,
+    /// [A8] the leader's read queue and retired contexts
+    PendingReads,
+    ServedCtxs,
 }
 
 /// The concrete new value carried by a `Set` entry. A `Set` records the
@@ -48,6 +52,8 @@ pub enum LogValue {
     VLog(Seq<LLogEntry>),
     VIntSet(Set<int>),
     VU64Map(Map<u64, u64>),
+    /// [A8] a read queue
+    VReads(Seq<LReadReq>),
 }
 
 /// Names the atomic action a `Close` entry claims for its segment, carrying
@@ -134,6 +140,15 @@ pub enum ActionLabel {
     PreVote,
     GrantPreVote { pv_term: int, pv_last_log_term: int, pv_last_log_index: int, pv_candidate: int },
     RejectPreVote { pv_term: int, pv_last_log_term: int, pv_last_log_index: int, pv_candidate: int },
+    /// [A8] ReadIndex: the request (raft-rs MsgReadIndex, a local or forwarded
+    /// message the model does not see: its parameters are pinned by the
+    /// coupling), the per-follower probe (component 1 of a heartbeat that
+    /// carries a context), the echo (bound to the ReadProbe it answers) and the
+    /// leader's count of an echo (bound to the ReadAck).
+    ReadRequest { ctx: int, has_origin: bool, origin: int },
+    SendReadProbe { follower: int, ctx: int },
+    ReadAck { probe_term: int, ctx: int },
+    ReadRecvAck { ack_term: int, ctx: int, voter: int },
     /// A0.5: reject handling with a hint-directed backtrack target.
     HandleAppendReject {
         resp_term: int,
@@ -183,6 +198,8 @@ pub open spec fn init_state() -> LState {
         votes_granted: Set::<int>::empty(),
         match_index: Map::<u64, u64>::empty(),
         next_index: Map::<u64, u64>::empty(),
+        pending_reads: Seq::<LReadReq>::empty(),
+        served_ctxs: Set::<int>::empty(),
     }
 }
 
@@ -200,6 +217,8 @@ pub open spec fn apply_set(s: LState, f: LogField, v: LogValue) -> LState {
         (LogField::VotesGranted, LogValue::VIntSet(vs)) => LState { votes_granted: vs, ..s },
         (LogField::MatchIndex, LogValue::VU64Map(m)) => LState { match_index: m, ..s },
         (LogField::NextIndex, LogValue::VU64Map(m)) => LState { next_index: m, ..s },
+        (LogField::PendingReads, LogValue::VReads(r)) => LState { pending_reads: r, ..s },
+        (LogField::ServedCtxs, LogValue::VIntSet(cs)) => LState { served_ctxs: cs, ..s },
         _ => s,
     }
 }
@@ -358,6 +377,11 @@ pub open spec fn action_holds(
             LGrantPreVote(s, s_, c, pv_term, pv_last_log_term, pv_last_log_index, pv_candidate, sent),
         ActionLabel::RejectPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } =>
             LRejectPreVote(s, s_, c, pv_term, pv_last_log_term, pv_last_log_index, pv_candidate, sent),
+        ActionLabel::ReadRequest { ctx, has_origin, origin } =>
+            LReadRequest(s, s_, c, ctx, has_origin, origin, sent),
+        ActionLabel::SendReadProbe { follower, ctx } => LSendReadProbe(s, s_, c, follower, ctx, sent),
+        ActionLabel::ReadAck { probe_term, ctx } => LReadAck(s, s_, c, probe_term, ctx, sent),
+        ActionLabel::ReadRecvAck { ack_term, ctx, voter } => LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent),
     }
 }
 
@@ -433,6 +457,9 @@ pub open spec fn msg_term(m: LRaftMessage) -> int {
         LRaftMessage::AppendResponse { term, .. } => term,
         LRaftMessage::PreVote { term, .. } => term,
         LRaftMessage::PreVoteResponse { term, .. } => term,
+        LRaftMessage::ReadProbe { term, .. } => term,
+        LRaftMessage::ReadAck { term, .. } => term,
+        LRaftMessage::ReadIndexResp { term, .. } => term,
     }
 }
 
@@ -472,6 +499,19 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             ActionLabel::ClientRequest { .. } => true,
             ActionLabel::SendAppendEntries { .. } => true,
             ActionLabel::AdvanceCommitIndex { .. } => true,
+            // [A8] a read request is a local or forwarded message the model does
+            // not see (like a client request); a probe rides a heartbeat.
+            ActionLabel::ReadRequest { .. } => true,
+            ActionLabel::SendReadProbe { .. } => true,
+            ActionLabel::ReadAck { probe_term, ctx } => match t {
+                Entry::Recv(_, LRaftMessage::ReadProbe { term, ctx: c2 }) => probe_term == term && ctx == c2,
+                _ => false,
+            },
+            ActionLabel::ReadRecvAck { ack_term, ctx, voter } => match t {
+                Entry::Recv(_, LRaftMessage::ReadAck { term, ctx: c2, voter: v2 }) =>
+                    ack_term == term && ctx == c2 && voter == v2,
+                _ => false,
+            },
             // Message-triggered actions: parameters bound to the payload.
             ActionLabel::StepDown { new_term } => match t {
                 Entry::Recv(_, m) => msg_term(m) == new_term,
@@ -560,6 +600,13 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                     &&& vote_term == term
                     &&& vote_commit == commit
                     &&& vote_commit_term == commit_term
+                },
+                // [A8] a read answer names a committed entry of the leader's term
+                // (raft-rs step_follower: maybe_commit(m.index, m.term))
+                Entry::Recv(_, LRaftMessage::ReadIndexResp { term, index, .. }) => {
+                    &&& vote_term == term
+                    &&& vote_commit == index
+                    &&& vote_commit_term == term
                 },
                 _ => false,
             },
@@ -761,6 +808,18 @@ pub proof fn lemma_action_refines_atomic(
         },
         ActionLabel::RejectPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } => {
             assert(LRejectPreVote(s, s_, c, pv_term, pv_last_log_term, pv_last_log_index, pv_candidate, sent));
+        },
+        ActionLabel::ReadRequest { ctx, has_origin, origin } => {
+            assert(LReadRequest(s, s_, c, ctx, has_origin, origin, sent));
+        },
+        ActionLabel::SendReadProbe { follower, ctx } => {
+            assert(LSendReadProbe(s, s_, c, follower, ctx, sent));
+        },
+        ActionLabel::ReadAck { probe_term, ctx } => {
+            assert(LReadAck(s, s_, c, probe_term, ctx, sent));
+        },
+        ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
+            assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
         },
         ActionLabel::HandleAppendReject {
             resp_term, resp_success, resp_match_index, resp_follower, follower, new_next_index,
@@ -1687,6 +1746,13 @@ pub open spec fn dst_ok(label: ActionLabel, trigger: Option<Entry>, dst: int) ->
         ActionLabel::BecomeLeader => true,
         ActionLabel::LoseElection => true,
         ActionLabel::Abdicate => true,
+        // [A8] a probe goes to its follower; a read's answers go to the
+        // followers that forwarded the reads (not to the echoing peer): the
+        // composition routes a ReadIndexResp by the origin the message names
+        // (ghost_log_compose `pkt_dst`), so the certificate pins nothing here
+        ActionLabel::SendReadProbe { follower, .. } => dst == follower,
+        ActionLabel::ReadRequest { .. } => true,
+        ActionLabel::ReadRecvAck { .. } => true,
         _ => match trigger {
             Option::Some(Entry::Recv(src, _)) => dst == src,
             _ => false,

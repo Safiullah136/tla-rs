@@ -65,11 +65,12 @@ pub const CAMPAIGN_TRANSFER: &[u8] = b"CampaignTransfer";
 use vstd::prelude::*;
 use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
 use crate::protocol::Raft::types::LConstants;
-use crate::ports::raftrs::coupling::{msg_view_at, comp_recorded_in, comps_recorded_in, modeled_msg_type, msg_view, rank, role_view, lemma_rank_bounds, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger};
+use crate::ports::raftrs::coupling::{msg_view_at, comp_recorded_in, comps_recorded_in, modeled_msg_type, msg_view, rank, role_view, lemma_rank_bounds, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger, ctx_view, msg_view_count};
 use crate::ports::raftrs::alpha::value_view;
-use crate::protocol::Raft::ghost_log::{replay, seg_trigger, seg_sends, seg_state, ActionLabel, LogField, LogValue, Entry as GEntry, fully_closed, log_inv, wf as log_wf, routed};
-use crate::protocol::Raft::types::{LState, LServerRole, LLogEntry, LRaftMessage};
+use crate::protocol::Raft::ghost_log::{replay, seg_trigger, seg_sends, seg_state, ActionLabel, LogField, LogValue, Entry as GEntry, fully_closed, log_inv, wf as log_wf, routed, dst_ok};
+use crate::protocol::Raft::types::{LState, LServerRole, LLogEntry, LRaftMessage, LReadReq};
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::read_index::*;
 
 verus! {
 
@@ -322,6 +323,9 @@ pub struct Raft<T: Storage> {
     pub match_g: Ghost<Map<u64, u64>>,
     /// V3: the spec's `next_index`, a pure ghost shadow.
     pub next_g: Ghost<Map<u64, u64>>,
+    /// [A8] V4: the spec's `served_ctxs` -- the read contexts answered at this
+    /// leader term (a pure ghost shadow; raft-rs forgets them).
+    pub served_g: Ghost<Set<int>>,
 }
 
 impl<T: Storage> Deref for Raft<T> {
@@ -365,8 +369,6 @@ impl<T: Storage> RaftCore<T> {
 pub open spec fn gated_msg_type_spec(t: MessageType) -> bool {
     ||| t == MessageType::MsgSnapshot
     ||| t == MessageType::MsgSnapStatus
-    ||| t == MessageType::MsgReadIndex
-    ||| t == MessageType::MsgReadIndexResp
 }
 
 /// [A7] The modeled messages whose term the `step` prelude has aligned with the
@@ -505,6 +507,8 @@ impl<T: Storage> Raft<T> {
         &&& self.prs.wf()
         &&& self.r.promotable ==> self.prs.progress@.contains_key(self.r.id)
         &&& self.r.state != StateRole::Follower ==> self.r.promotable
+        // [A8] the read bookkeeping's shape (read_only.rs)
+        &&& self.r.read_only.wf()
     }
 
     /// [port, A2] Room for one more appended entry (`become_leader` appends
@@ -578,9 +582,16 @@ impl<T: Storage> Raft<T> {
         // [A4 pre-audit B20] every modeled wire message is from a configured
         // voter: the composition theorem indexes packets by the sender's rank
         &&& modeled_msg_type(m.msg_type) ==> self.prs.progress@.contains_key(m.from)
-        // [A3] a heartbeat response carries no read-index context (read
-        // states are outside the gate)
-        &&& m.msg_type == MessageType::MsgHeartbeatResponse ==> m.context@.len() == 0
+        // [A8 B32] a read request names a non-empty context (raft-rs never answers an
+        // empty one: its heartbeats carry it as "no context") and comes from a voter or
+        // is local (its answer is addressed to the sender)
+        &&& m.msg_type == MessageType::MsgReadIndex ==> m.entries@[0].data@.len() > 0 && m.term == 0
+            && (m.from == INVALID_ID || self.voters().contains(m.from))
+        // [A8 B31] a read context is fresh at a leader: neither pending nor already
+        // answered at this term (raft-rs's documented contract for the caller; the
+        // network-boundary validator cannot decide it, the caller supplies it)
+        &&& (m.msg_type == MessageType::MsgReadIndex && self.r.state == StateRole::Leader)
+            ==> self.read_ctx_fresh(m.entries@[0].data@)
         // [0b-0 pre-audit B22] a heartbeat's commit does not run past this log: raft-rs's
         // `commit_to` aborts otherwise (a correct leader sends min(matched, committed))
         &&& m.msg_type == MessageType::MsgHeartbeat ==> m.commit <= self.r.raft_log.spec_last_index()
@@ -691,6 +702,11 @@ impl<T: Storage> Raft<T> {
             &&& n.votes_g@ == Set::<int>::empty()
             &&& n.match_g@ == Map::<u64, u64>::empty()
             &&& n.next_g@ == Map::<u64, u64>::empty()
+            &&& n.served_g@ == Set::<int>::empty()
+            // [A8] the read bookkeeping starts empty, in the configured mode
+            &&& n.r.read_only.len() == 0
+            &&& n.r.read_only.wf()
+            &&& n.r.read_only.option == c.read_only_option
             &&& (store.spec_hard_state() == (HardState { term: 0, vote: 0, commit: 0 }) ==> {
                 &&& n.r.term == 0
                 &&& n.r.vote == INVALID_ID
@@ -718,6 +734,7 @@ impl<T: Storage> Raft<T> {
             votes_g: Ghost(Set::empty()),
             match_g: Ghost(Map::empty()),
             next_g: Ghost(Map::empty()),
+            served_g: Ghost(Set::empty()),
             r: RaftCore {
                 id: c.id,
                 read_states: Default::default(),
@@ -1059,8 +1076,14 @@ impl<T: Storage> Raft<T> {
     /// Checks if logs are committed to its term.
     ///
     /// The check is useful usually when raft is leader.
-    pub fn commit_to_current_term(&self) -> bool
+    pub fn commit_to_current_term(&self) -> (r: bool)
         requires self.wf(),
+        ensures
+            // [A8] under the gate: the committed entry is one of this term (LReadRequest's
+            // `committed_at_current_term`; at commit 0 the dummy term 0 is compared)
+            self.r.raft_log.uncompacted() && self.r.raft_log.committed <= self.r.raft_log.spec_last_index() ==>
+                r == (if self.r.raft_log.committed == 0 { self.r.term == 0 }
+                      else { self.r.raft_log.spec_term_at(self.r.raft_log.committed as int) == self.r.term as int }),
     {
         // [port, T3] `is_ok_and(closure)` as a match
         match self.raft_log.term(self.raft_log.committed) { Ok(t) => t == self.term, Err(_) => false }
@@ -1544,6 +1567,8 @@ impl<T: Storage> RaftCore<T> {
             msgs@.len() == old(msgs)@.len() + 1,
             msgs@.take(old(msgs)@.len() as int) == old(msgs)@,
             self.heartbeat_send_ok(msgs@.last(), to, pr.matched),
+            // [A8] the read context it carries
+            msgs@.last().context@ == (match ctx { Some(c) => c@, None => Seq::<u8>::empty() }),
     {
         // Attach the commit as min(to.matched, self.raft_log.committed).
         // When the leader sends out heartbeat message,
@@ -1557,7 +1582,7 @@ impl<T: Storage> RaftCore<T> {
         let commit = cmp::min(pr.matched, self.raft_log.committed);
         m.commit = commit;
         if let Some(context) = ctx {
-            m.context = context.into();
+            m.set_context(context); // [port, T3] `context.into()` (Arc::from has no vstd spec)
         }
         self.send(m, msgs);
         proof { assert(msgs@.take(old(msgs)@.len() as int) =~= old(msgs)@); }
@@ -1678,6 +1703,15 @@ impl<T: Storage> Raft<T> {
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let ctx = self.read_only.last_pending_request_ctx();
+        proof {
+            // [A8] the newest pending read's context is pending (LSendReadProbe's guard)
+            if ctx is Some {
+                let n = self.r.read_only.len();
+                assert(self.r.read_only.ctx_at(n - 1) == ctx.unwrap()@);
+                assert(self.r.read_only.has_ctx(ctx.unwrap()@));
+                self.lemma_reads_view_pos(ctx.unwrap()@);
+            }
+        }
         self.bcast_heartbeat_with_ctx(ctx)
     }
 
@@ -1685,7 +1719,10 @@ impl<T: Storage> Raft<T> {
     // (`ghost_emit`, the heartbeat form: prev 0/0, commit clamped to matched).
     fn bcast_heartbeat_with_ctx(&mut self, ctx: Option<Vec<u8>>)
         requires old(self).inv(), old(self).r.state == StateRole::Leader,
+            // [A8] a context the heartbeats carry is a pending read's (LSendReadProbe)
+            ctx is Some ==> read_ctxs(old(self).reads_view()).contains(ctx_view(ctx.unwrap()@)),
         ensures self.inv(), self.r == old(self).r, self.prs == old(self).prs, self.c == old(self).c,
+            self.served_g == old(self).served_g,
     {
         let self_id = self.id;
         // [port, T3] `iter_mut().filter(..).for_each(..)` as a key-snapshot loop
@@ -1698,7 +1735,9 @@ impl<T: Storage> Raft<T> {
                 self.r.state == StateRole::Leader,
                 self_id == self.r.id,
                 self.prs == old(self).prs,
+                self.served_g == old(self).served_g,
                 ids@.to_set() == old(self).prs.progress@.dom(),
+                ctx is Some ==> read_ctxs(self.reads_view()).contains(ctx_view(ctx.unwrap()@)),
         {
             let id = ids[k];
             if id != self_id {
@@ -1865,6 +1904,7 @@ impl<T: Storage> Raft<T> {
     // VotedFor) when the term changes, the vote tally (Set VotesGranted, and
     // the V1 shadow). The progress reset is unmarked bookkeeping; its effect
     // on the V2 view (every follower at 0) is what `become_leader` reads.
+    #[verifier::rlimit(40)] // [A8] the read reset
     pub fn reset(&mut self, term: u64)
         requires old(self).inv_core(), term < u64::MAX,
         ensures
@@ -1887,9 +1927,12 @@ impl<T: Storage> Raft<T> {
             self.votes_g@ == Set::<int>::empty(),
             self.match_g == old(self).match_g,
             self.next_g == old(self).next_g,
+            self.served_g@ == Set::<int>::empty(), // [A8]
+            self.r.read_only.len() == 0,
             log_grows(old(self).log@, self.log@),
             // [A7] nothing modeled changes, nothing is recorded (a pre-candidate stepping aside)
-            (old(self).r.term == term && old(self).votes_g@ == Set::<int>::empty()) ==> self.log@ == old(self).log@,
+            (old(self).r.term == term && old(self).votes_g@ == Set::<int>::empty()
+                && old(self).r.read_only.len() == 0 && old(self).served_g@ == Set::<int>::empty()) ==> self.log@ == old(self).log@,
             forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) ==>
                 (id != self.r.id ==> self.prs.progress@[id].matched == 0)
                 && (id == self.r.id ==> self.prs.progress@[id].matched == self.r.raft_log.persisted)
@@ -1899,6 +1942,8 @@ impl<T: Storage> Raft<T> {
                 has_voted: if old(self).r.term != term { false } else { replay(old(self).log@).has_voted },
                 voted_for: if old(self).r.term != term { 0int } else { replay(old(self).log@).voted_for },
                 votes_granted: Set::<int>::empty(),
+                pending_reads: Seq::<LReadReq>::empty(), // [A8]
+                served_ctxs: Set::<int>::empty(),
                 ..replay(old(self).log@)
             }),
     {
@@ -1945,7 +1990,32 @@ impl<T: Storage> Raft<T> {
         }
 
         self.r.pending_conf_index = 0;
+        // [A8] the read bookkeeping is recreated: a Set is recorded for each modeled
+        // field that changes (the queue, the answered contexts)
+        let ghost lg5 = self.log@;
+        proof { if self.r.read_only.len() == 0 { assert(self.reads_view() =~= Seq::<LReadReq>::empty()); } }
+        let ghost reads_change = self.reads_view() != Seq::<LReadReq>::empty();
+        let ghost served_change = self.served_g@ != Set::<int>::empty();
         self.r.read_only = ReadOnly::new(self.read_only.option);
+        self.served_g = Ghost(Set::empty());
+        self.ghost_set_if(Ghost(reads_change), Ghost(LogField::PendingReads), Ghost(LogValue::VReads(Seq::<LReadReq>::empty())));
+        let ghost lg6 = self.log@;
+        self.ghost_set_if(Ghost(served_change), Ghost(LogField::ServedCtxs), Ghost(LogValue::VIntSet(Set::<int>::empty())));
+        proof {
+            assert(self.reads_view() =~= Seq::<LReadReq>::empty());
+            if reads_change {
+                lemma_log_grows_push(lg5, GEntry::Set(LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty())));
+            } else {
+                assert(lg5.take(lg5.len() as int) =~= lg5);
+            }
+            if served_change {
+                lemma_log_grows_push(lg6, GEntry::Set(LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty())));
+            } else {
+                assert(lg6.take(lg6.len() as int) =~= lg6);
+            }
+            lemma_log_grows_trans(lg5, lg6, self.log@);
+            lemma_log_grows_trans(lg0, lg5, self.log@);
+        }
         self.r.pending_request_snapshot = INVALID_INDEX;
 
         let last_index = self.raft_log.last_index();
@@ -1972,6 +2042,7 @@ impl<T: Storage> Raft<T> {
                 self.prs.group_commit == g0.prs.group_commit,
                 self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c,
                 self.votes_g == g0.votes_g, self.match_g == g0.match_g, self.next_g == g0.next_g,
+                self.served_g == g0.served_g, // [A8]
                 ids@.to_set() == old(self).prs.progress@.dom(),
                 ids@.no_duplicates(),
                 last_index < u64::MAX,
@@ -2290,14 +2361,18 @@ impl<T: Storage> Raft<T> {
             log_grows(old(self).log@, self.log@),
             // [A7] nothing modeled changes, nothing is recorded (a pre-candidate stepping aside)
             (old(self).r.term == term && old(self).votes_g@ == Set::<int>::empty()
-                && role_view(old(self).r.state) == LServerRole::Follower) ==> self.log@ == old(self).log@,
+                && role_view(old(self).r.state) == LServerRole::Follower
+                && old(self).r.read_only.len() == 0 && old(self).served_g@ == Set::<int>::empty()) ==> self.log@ == old(self).log@,
             self.r.vote == (if old(self).r.term != term { INVALID_ID } else { old(self).r.vote }),
+            self.served_g@ == Set::<int>::empty(), self.r.read_only.len() == 0, // [A8]
             replay(self.log@) == (LState {
                 current_term: term as int,
                 role: LServerRole::Follower,
                 has_voted: if old(self).r.term != term { false } else { replay(old(self).log@).has_voted },
                 voted_for: if old(self).r.term != term { 0int } else { replay(old(self).log@).voted_for },
                 votes_granted: Set::<int>::empty(),
+                pending_reads: Seq::<LReadReq>::empty(), // [A8]
+                served_ctxs: Set::<int>::empty(),
                 ..replay(old(self).log@)
             }),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
@@ -2371,6 +2446,8 @@ impl<T: Storage> Raft<T> {
                 has_voted: true,
                 voted_for: rank(old(self).voters(), old(self).r.id),
                 votes_granted: Set::<int>::empty(),
+                pending_reads: Seq::<LReadReq>::empty(), // [A8]
+                served_ctxs: Set::<int>::empty(),
                 ..replay(old(self).log@)
             }),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
@@ -2437,6 +2514,9 @@ impl<T: Storage> Raft<T> {
         proof {
             assert(self.state_view() == replay(self.log@));
             if was_cand {
+                // [A8] a candidate's read state is empty (role_inv)
+                assert(s0.pending_reads =~= Seq::<LReadReq>::empty());
+                assert(s0.served_ctxs == Set::<int>::empty());
                 assert(LLoseElection(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
                 self.lemma_seg_dsts_ok_no_sends(ActionLabel::LoseElection);
             }
@@ -2728,7 +2808,11 @@ impl<T: Storage> Raft<T> {
     /// the message and the node's own state, so that the host never has to
     /// establish it by trust. Every conjunct of `step_pre` is one check here.
     pub fn valid_incoming(&self, m: &Message) -> (r: bool)
-        requires self.inv(), // [A7] the B25 / B26 checks read the log under the gate
+        requires
+            self.inv(), // [A7] the B25 / B26 checks read the log under the gate
+            // [A8 B31] a read context is the caller's to keep fresh
+            (m.msg_type == MessageType::MsgReadIndex && self.r.state == StateRole::Leader && m.entries@.len() > 0)
+                ==> self.read_ctx_fresh(m.entries@[0].data@),
         ensures r ==> self.step_pre(*m),
     {
         if m.term == u64::MAX {
@@ -2738,18 +2822,20 @@ impl<T: Storage> Raft<T> {
         if crate::ports::raftrs::raw_node::RawNode::<T>::gated_msg_type(t) {
             return false;
         }
+        // [port, A8] a read answer (MsgReadIndexResp) is a modeled wire message too
         if matches!(t, MessageType::MsgRequestVote | MessageType::MsgRequestVoteResponse
             | MessageType::MsgAppend | MessageType::MsgAppendResponse
             | MessageType::MsgHeartbeat | MessageType::MsgHeartbeatResponse
-            | MessageType::MsgRequestPreVote | MessageType::MsgRequestPreVoteResponse)
+            | MessageType::MsgRequestPreVote | MessageType::MsgRequestPreVoteResponse | MessageType::MsgReadIndexResp)
             && self.prs.get(m.from).is_none()
         {
             return false;
         }
+        // [port, A8] (as above)
         if matches!(t, MessageType::MsgRequestVote | MessageType::MsgRequestVoteResponse
             | MessageType::MsgAppend | MessageType::MsgAppendResponse
             | MessageType::MsgHeartbeat | MessageType::MsgHeartbeatResponse
-            | MessageType::MsgRequestPreVote | MessageType::MsgRequestPreVoteResponse)
+            | MessageType::MsgRequestPreVote | MessageType::MsgRequestPreVoteResponse | MessageType::MsgReadIndexResp)
             && (m.term == 0 || m.from == self.id || m.from == INVALID_ID)
         {
             return false;
@@ -2783,7 +2869,9 @@ impl<T: Storage> Raft<T> {
                 && m.entries.len() == 1 && m.entries[0].get_entry_type() == EntryType::EntryNormal && m.term == 0,
             MessageType::MsgAppend =>
                 append_msg_ok(m) && (m.index == 0 || m.log_term > 0) && (m.index != 0 || m.log_term == 0),
-            MessageType::MsgReadIndex => m.entries.len() > 0,
+            // [A8 B32] (B31, the context's freshness, is the caller's: `requires`)
+            MessageType::MsgReadIndex => m.entries.len() > 0 && m.entries[0].get_data().len() > 0 && m.term == 0 // [port, T3] `.len()` through the `Arc` has no spec
+                && (m.from == INVALID_ID || self.prs.progress.contains_key(&m.from)),
             // [A7 B25] raft-rs #511: at term 0 only a pre-vote this node would grant;
             // [A7 B26] from a higher term, only one whose commit position this node would not adopt
             MessageType::MsgRequestPreVote =>
@@ -2793,7 +2881,6 @@ impl<T: Storage> Raft<T> {
                 && (m.term <= self.term
                     || !(m.commit != 0 && m.commit_term != 0 && m.commit > self.raft_log.committed
                         && self.state != StateRole::Leader && self.raft_log.match_term(m.commit, m.commit_term))),
-            MessageType::MsgHeartbeatResponse => m.context.len() == 0,
             MessageType::MsgHeartbeat => m.commit <= last,
             _ => true,
         }
@@ -2804,6 +2891,8 @@ impl<T: Storage> Raft<T> {
     /// being a precondition the caller has to discharge.
     pub fn step_checked(&mut self, m: Message) -> Result<()>
         requires old(self).inv(),
+            (m.msg_type == MessageType::MsgReadIndex && old(self).r.state == StateRole::Leader && m.entries@.len() > 0)
+                ==> old(self).read_ctx_fresh(m.entries@[0].data@), // [A8 B31]
         ensures self.inv(),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
@@ -3069,6 +3158,11 @@ impl<T: Storage> Raft<T> {
                             assert(seg_sends(self.log@) =~= seq![LRaftMessage::VoteResponse {
                                 term: m.term as int, granted: true, voter: self.c@.my_id, commit: 0int, commit_term: 0int,
                             }]);
+                            // [A8] a non-leader's read state is empty (role_inv), and the
+                            // grant's ghost sets do not touch it
+                            assert(self.r.state != StateRole::Leader);
+                            assert(s_mid.pending_reads == self.reads_view() && s_mid.served_ctxs == self.served_g@);
+                            assert(s_mid.pending_reads =~= Seq::<LReadReq>::empty());
                             self.lemma_grant_vote(s_mid, m, pre_send.r.vote, seg_sends(self.log@));
                             self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), ActionLabel::GrantVote {
                                 candidate_term: m.term as int,
@@ -3627,13 +3721,17 @@ impl<T: Storage> Raft<T> {
     // [A3] Closable as is: the progress bookkeeping is unmarked, the append it
     // may trigger is an `LSendAppendEntries` segment (`ghost_emit`), and the
     // read-index tail is unreachable inside the gate (empty context).
+    // [A8] A response carrying a read context is also an echo: its Recv group
+    // (component 1 of the response) is counted by LReadRecvAck, which answers the
+    // reads the echo completes, or rolled back when the context is no longer pending.
     fn handle_heartbeat_response(&mut self, m: &Message)
         requires
             old(self).inv(), old(self).r.state == StateRole::Leader,
             old(self).prs.progress@.contains_key(m.from), m.from != old(self).r.id,
-            m.context@.len() == 0,
-        ensures self.inv(), self.r == old(self).r,
-            Self::same_ghost(old(self), self), replay(self.log@) == replay(old(self).log@),
+            m.msg_type == MessageType::MsgHeartbeatResponse,
+            m.term == old(self).r.term,
+        ensures self.inv(), self.c == old(self).c,
+            self.r == (RaftCore { read_only: self.r.read_only, read_states: self.r.read_states, ..old(self).r }),
     {
         let ghost pre = *self;
         proof { self.lemma_closed_at_boundary(); }
@@ -3678,26 +3776,227 @@ impl<T: Storage> Raft<T> {
             return;
         }
 
+        self.handle_read_ack(m);
+    }
+
+    /// [A8] The echo of a read probe (a heartbeat response carrying a context): its
+    /// own Recv group, counted by LReadRecvAck. The context is acknowledged; when that
+    /// completes a quorum the reads up to it are answered (one ReadIndexResp per
+    /// forwarded read, in queue order) and retired; an echo of a context no longer
+    /// pending is rolled back. A function of its own to keep the resource limit.
+    #[verifier::rlimit(40)]
+    fn handle_read_ack(&mut self, m: &Message)
+        requires
+            old(self).inv(), old(self).r.state == StateRole::Leader,
+            old(self).prs.progress@.contains_key(m.from), m.from != old(self).r.id,
+            m.msg_type == MessageType::MsgHeartbeatResponse,
+            m.term == old(self).r.term,
+            old(self).r.read_only.option == ReadOnlyOption::Safe,
+            m.context@.len() > 0,
+        ensures self.inv(), self.c == old(self).c,
+            self.r == (RaftCore { read_only: self.r.read_only, read_states: self.r.read_states, ..old(self).r }),
+    {
+        // [A8] the echo's own Recv group
+        let ghost voters = self.voters();
+        let ghost l_ack = self.log@;
+        let ghost ctx = m.context@;
+        let ghost cv = ctx_view(ctx);
+        let ghost voter = rank(voters, m.from);
+        let ghost term = self.r.term as int;
+        let ghost label = ActionLabel::ReadRecvAck { ack_term: term, ctx: cv, voter };
+        self.open_recv_if(Ghost(true), Ghost(voter), Ghost(msg_view_at(voters, *m, 1)));
+        let ghost s0 = replay(self.log@);
+        let ghost pre_ack = *self;
         // [port, T3] the guard's borrow bound to a local (the match-guard form loses `wf` in Verus)
-        let quorum_acked = match self.r.read_only.recv_ack(m.from, m.context.as_slice()) {
-            Some(acks) => self.prs.has_quorum(acks),
-            None => false,
-        };
-        if !quorum_acked {
+        let acked = self.r.read_only.recv_ack(m.from, m.context.as_slice());
+        if acked.is_none() {
+            // not a pending context (an echo of a read answered already): nothing moves
+            proof {
+                assert(self.reads_view() =~= pre_ack.reads_view());
+                assert(self.state_view() == pre_ack.state_view());
+                assert(self.wf());
+                self.lemma_reads_ok_same_queue(&pre_ack);
+                assert(self.reads_ok());
+                assert(self.gate_base());
+                assert(self.gate());
+                assert(self.coupled());
+                assert(self.role_inv());
+                assert(self.wire_ok());
+                assert(self.inv_mid());
+                assert(dangling_opener(self.log@, l_ack));
+            }
+            self.settle(Ghost(l_ack));
             return;
         }
-
-        // [port, T3] `for rs in <Vec>` as an index loop (the request is cloned out instead of moved)
-        let rss = self.r.read_only.advance(m.context.as_slice(), &self.r.logger);
-        for k in 0..rss.len()
-            invariant self.wf(),
-        {
-            let rs = &rss[k];
-            if let Some(m) = self.handle_ready_read_index(rs.req.clone(), rs.index) {
-                self.r.send(m, &mut self.msgs);
-            }
+        let acks = acked.unwrap();
+        let ghost k = pre_ack.r.read_only.pos_of(ctx);
+        proof {
+            pre_ack.lemma_reads_view_pos(ctx);
+            self.lemma_reads_view_after_ack(&pre_ack, m.from, ctx);
         }
+        self.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(self.reads_view())));
+        let ghost reads_mid = self.reads_view();
+        let quorum_acked = self.prs.has_quorum(&acks);
+        proof {
+            self.lemma_quorum_on_view(&pre_ack, acks@, ctx, quorum_acked);
+        }
+        if !quorum_acked {
+            proof {
+                assert(!read_quorum_reached(reads_mid, cv, self.c@));
+                assert(replay(self.log@) == (LState { pending_reads: reads_mid, ..s0 }));
+                lemma_rank_bounds(voters, m.from);
+                assert(self.c@.servers.contains(voter));
+                assert(s0.pending_reads == pre_ack.reads_view());
+                assert(read_ctxs(s0.pending_reads).contains(cv));
+                assert(reads_mid == read_acked(s0.pending_reads, cv, voter));
+                assert(seg_sends(self.log@) == Seq::<LRaftMessage>::empty());
+                assert(LReadRecvAck(s0, replay(self.log@), self.c@, term, cv, voter, seg_sends(self.log@)));
+                self.lemma_seg_dsts_ok_no_sends(label);
+            }
+            self.close_seg(Ghost(label));
+            return;
+        }
+        let ghost pre_adv = *self;
+        let mut rss = self.r.read_only.advance(m.context.as_slice(), &self.r.logger);
+        let ghost popped = reads_mid.take(k + 1);
+        proof {
+            pre_adv.lemma_reads_view_pos(ctx);
+            self.lemma_reads_view_after_advance(&pre_adv, ctx);
+        }
+        self.served_g = Ghost(self.served_g@.union(read_ctxs(popped)));
+        self.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(self.reads_view())));
+        self.ghost_set(Ghost(LogField::ServedCtxs), Ghost(LogValue::VIntSet(self.served_g@)));
+        let ghost s_settled = replay(self.log@);
+        let ghost pre_loop = *self;
+        proof {
+            assert(pre_adv.wf());
+            assert(pre_adv.gate_base());
+            assert(pre_adv.reads_ok());
+            assert(k < pre_adv.r.read_only.len());
+            assert(pre_adv.state_view() == (LState { pending_reads: reads_mid, ..pre_ack.state_view() }));
+            assert(pre_adv.coupled());
+            assert(pre_adv.served_g@ == s0.served_ctxs);
+        }
+        // [port, T3] `for rs in <Vec>` as a loop that moves each status out in queue order
+        let n = rss.len();
+        let mut j: usize = 0;
+        while j < n
+            invariant
+                self.inv_mid(), self.r.state == StateRole::Leader,
+                self.c == pre_loop.c, self.voters() == voters, self.c@.my_id == rank(voters, self.r.id),
+                self.r == (RaftCore { read_states: self.r.read_states, ..pre_loop.r }),
+                self.r.term as int == term,
+                self.served_g == pre_loop.served_g, self.votes_g == pre_loop.votes_g, self.match_g == pre_loop.match_g, self.next_g == pre_loop.next_g,
+                pre_adv.wf(), pre_adv.reads_ok(), k < pre_adv.r.read_only.len(), self.r.id == pre_adv.r.id, pre_adv.voters() == voters,
+                n as int == k + 1, j <= n,
+                rss@.len() == n - j,
+                forall|t: int| 0 <= t < rss@.len() ==> #[trigger] rss@[t] == pre_adv.r.read_only.status_at(t + (j as int)),
+                popped.len() == n,
+                forall|t: int| 0 <= t < n ==> #[trigger] popped[t] == pre_adv.read_req_view(t),
+                seg_state(self.log@) == s0,
+                seg_trigger(self.log@) == seg_trigger(pre_adv.log@),
+                replay(self.log@) == s_settled,
+                seg_sends(self.log@) == read_responses(term, popped.take(j as int)),
+                log_inv(self.log@, self.c@), log_wf(self.log@), routed(self.log@),
+                forall|d: int| #[trigger] dst_ok(label, seg_trigger(self.log@), d),
+            decreases n - j,
+        {
+            let ghost rss_before = rss@;
+            proof {
+                assert(0 < rss@.len());
+                assert(rss@[0] == pre_adv.r.read_only.status_at(0 + (j as int)));
+                assert(rss_before[0] == pre_adv.r.read_only.status_at(j as int));
+            }
+            let rs = rss.remove(0);
+            let ghost rv = popped[j as int];
+            proof {
+                assert(rs == rss_before[0]);
+                assert(rs == pre_adv.r.read_only.status_at(j as int));
+                assert(j < pre_adv.r.read_only.len());
+                assert(rs.req.entries@.len() > 0);
+                assert(rv == pre_adv.read_req_view(j as int));
+                assert(rv.has_origin == (rs.req.from != INVALID_ID && rs.req.from != pre_adv.r.id));
+                assert(popped.take(j as int + 1) =~= popped.take(j as int).push(rv));
+                assert(popped.take(j as int + 1).drop_last() =~= popped.take(j as int));
+            }
+            if let Some(msg) = self.handle_ready_read_index(rs.req, rs.index) {
+                let ghost pre_send = *self;
+                self.r.send(msg, &mut self.msgs);
+                self.ghost_send(Ghost(rank(voters, self.msgs@.last().to)), Ghost(msg_view(voters, self.msgs@.last())));
+                proof {
+                    self.lemma_wire_ok_send(pre_send, self.msgs@.last());
+                    let sent = self.msgs@.last();
+                    assert(sent == pre_send.r.spec_sent(msg));
+                    assert(sent.msg_type == MessageType::MsgReadIndexResp);
+                    assert(sent.term as int == term);
+                    assert(sent.entries == rs.req.entries);
+                    assert(sent.entries@.len() > 0);
+                    assert(sent.entries@[0].data@ == pre_adv.r.read_only.ctx_at(j as int));
+                    assert(ctx_view(sent.entries@[0].data@) == rv.ctx);
+                    assert(sent.index as int == rv.read_index);
+                    assert(sent.to == rs.req.from);
+                    assert(pre_adv.voters() == voters);
+                    assert(rank(voters, sent.to) == rv.origin);
+                    assert(msg_view(voters, self.msgs@.last()) == (LRaftMessage::ReadIndexResp {
+                        term: term, ctx: rv.ctx, index: rv.read_index, origin: rv.origin }));
+                    assert(rv.has_origin);
+                    let pt = popped.take(j as int + 1);
+                    assert(pt.len() == j + 1);
+                    assert(pt.drop_last() == popped.take(j as int));
+                    assert(pt.last() == rv);
+                    assert(read_responses(term, pt) == read_responses(term, popped.take(j as int)).push(LRaftMessage::ReadIndexResp {
+                        term: term, ctx: rv.ctx, index: rv.read_index, origin: rv.origin }));
+                    assert(seg_sends(self.log@) == seg_sends(pre_send.log@).push(msg_view(voters, self.msgs@.last())));
+                    assert(seg_sends(self.log@) =~= read_responses(term, popped.take(j as int + 1)));
+                }
+            } else {
+                proof {
+                    assert(rs.req.from == INVALID_ID || rs.req.from == pre_adv.r.id);
+                    assert(!rv.has_origin);
+                    let pt = popped.take(j as int + 1);
+                    assert(pt.len() == j + 1);
+                    assert(pt.drop_last() == popped.take(j as int));
+                    assert(pt.last() == rv);
+                    assert(read_responses(term, pt) == read_responses(term, popped.take(j as int)));
+                    assert(seg_sends(self.log@) =~= read_responses(term, popped.take(j as int + 1)));
+                }
+            }
+            j += 1;
+        }
+        proof {
+            assert(popped.take(n as int) =~= popped);
+            assert(seg_sends(self.log@) == read_responses(term, popped));
+            lemma_rank_bounds(voters, m.from);
+            assert(self.c@.servers.contains(voter));
+            assert(s0.role is Leader);
+            assert(term == s0.current_term);
+            assert(s0.pending_reads == pre_ack.reads_view());
+            assert(read_ctxs(s0.pending_reads).contains(cv));
+            assert(reads_mid == read_acked(s0.pending_reads, cv, voter));
+            assert(read_quorum_reached(reads_mid, cv, self.c@));
+            assert(read_pos(reads_mid, cv) == k);
+            assert forall|x: int| 0 <= x <= k && (#[trigger] reads_mid[x]).has_origin implies self.c@.servers.contains(reads_mid[x].origin) by {
+                assert(reads_mid[x] == pre_adv.read_req_view(x));
+                let st = pre_adv.r.read_only.status_at(x);
+                assert(st.req.from != INVALID_ID);
+                assert(voters.contains(st.req.from));
+                lemma_rank_bounds(voters, st.req.from);
+            }
+            assert(replay(self.log@).pending_reads == reads_mid.skip(k + 1));
+            assert(replay(self.log@).served_ctxs == s0.served_ctxs.union(read_ctxs(reads_mid.take(k + 1))));
+            assert(replay(self.log@) == (LState {
+                pending_reads: reads_mid.skip(k + 1),
+                served_ctxs: s0.served_ctxs.union(read_ctxs(reads_mid.take(k + 1))),
+                ..s0
+            }));
+            assert(seg_sends(self.log@) == read_responses(s0.current_term, reads_mid.take(k + 1)));
+            assert(read_settle_ok(s0, replay(self.log@), self.c@, reads_mid, cv, seg_sends(self.log@)));
+            assert(LReadRecvAck(s0, replay(self.log@), self.c@, term, cv, voter, seg_sends(self.log@)));
+            self.lemma_seg_dsts_ok_free(label);
+        }
+        self.close_seg(Ghost(label));
     }
+
 
     // [A7-4] verified: the transfer bookkeeping (`lead_transferee`, `election_elapsed`) is
     // outside every view; the sends are a MsgTimeoutNow (zero semantics, E1) or one
@@ -3864,6 +4163,146 @@ impl<T: Storage> Raft<T> {
         }
     }
 
+    /// [A8] The leader's read request (`step_leader`'s MsgReadIndex arm, in a
+    /// function of its own to keep `step_leader` inside the resource limit).
+    /// LReadRequest in a Tick group; the probes go out through `bcast_heartbeat_with_ctx`.
+    fn step_leader_read_index(&mut self, m: Message)
+        requires old(self).inv(), old(self).r.state == StateRole::Leader,
+            m.msg_type == MessageType::MsgReadIndex, old(self).step_pre(m),
+        ensures self.inv(), self.c == old(self).c,
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed,
+    {
+        if !self.commit_to_current_term() {
+            // Reject read only request when this leader has not committed any log entry
+            // in its term.
+            info!(
+                self.logger,
+                "leader has not yet committed in its term; dropping read index msg",
+            );
+            return;
+        }
+
+        // [A8] LReadRequest, in a Tick group (the request is a local or forwarded
+        // message the model does not see): the read is queued with the leader's
+        // own acknowledgement -- on a single-server cluster that is a quorum and
+        // the read is answered at once
+        let ghost voters = self.voters();
+        let ghost cv = ctx_view(m.entries@[0].data@);
+        let ghost has_origin = m.from != INVALID_ID && m.from != self.r.id;
+        let ghost origin = rank(voters, m.from);
+        let ghost label = ActionLabel::ReadRequest { ctx: cv, has_origin, origin };
+        let ghost s0 = replay(self.log@);
+        let ghost req = LReadReq {
+            ctx: cv, read_index: s0.commit_index, has_origin, origin,
+            acks: Set::<int>::empty().insert(self.c@.my_id),
+        };
+        proof {
+            assert(committed_at_current_term(s0));
+            // [B31] fresh on the view ==> not pending in the queue
+            if self.r.read_only.has_ctx(m.entries@[0].data@) {
+                self.lemma_reads_view_pos(m.entries@[0].data@);
+                assert(false);
+            }
+        }
+        self.open_tick();
+
+        if self.prs().is_singleton() {
+            let read_index = self.raft_log.committed;
+            let ghost pre_ans = *self;
+            self.served_g = Ghost(self.served_g@.insert(cv));
+            self.ghost_set(Ghost(LogField::ServedCtxs), Ghost(LogValue::VIntSet(self.served_g@)));
+            if let Some(msg) = self.handle_ready_read_index(m, read_index) {
+                let ghost pre_send = *self;
+                self.r.send(msg, &mut self.msgs);
+                self.ghost_send(Ghost(rank(voters, self.msgs@.last().to)), Ghost(msg_view(voters, self.msgs@.last())));
+                proof { self.lemma_wire_ok_send(pre_send, self.msgs@.last()); }
+            }
+            proof {
+                self.lemma_read_request_singleton(&pre_ans, req, m.entries@[0].data@);
+                let reads = s0.pending_reads.push(req);
+                assert(s0.pending_reads == pre_ans.reads_view());
+                assert(s0.pending_reads =~= Seq::<LReadReq>::empty());
+                assert(reads =~= seq![req]);
+                assert(read_quorum_reached(reads, cv, self.c@));
+                assert(read_pos(reads, cv) == 0);
+                assert(reads.skip(1) =~= Seq::<LReadReq>::empty());
+                assert(reads.take(1) =~= seq![req]);
+                assert(s0.served_ctxs == pre_ans.served_g@);
+                assert(replay(self.log@).pending_reads == s0.pending_reads);
+                assert(replay(self.log@).served_ctxs == s0.served_ctxs.union(read_ctxs(reads.take(1))));
+                assert(replay(self.log@) == (LState {
+                    pending_reads: reads.skip(1),
+                    served_ctxs: s0.served_ctxs.union(read_ctxs(reads.take(1))),
+                    ..s0
+                }));
+                assert(seq![req].drop_last() =~= Seq::<LReadReq>::empty());
+                assert(seq![req].last() == req);
+                assert(read_responses(s0.current_term, Seq::<LReadReq>::empty()) == Seq::<LRaftMessage>::empty());
+                assert(reads.take(1) == seq![req]);
+                if has_origin {
+                    assert(msg_view(voters, self.msgs@.last()) == (LRaftMessage::ReadIndexResp {
+                        term: s0.current_term, ctx: cv, index: s0.commit_index, origin: origin }));
+                    assert(seg_sends(self.log@) =~= seq![msg_view(voters, self.msgs@.last())]);
+                    assert(read_responses(s0.current_term, seq![req]) == Seq::<LRaftMessage>::empty().push(LRaftMessage::ReadIndexResp {
+                        term: s0.current_term, ctx: cv, index: s0.commit_index, origin: origin }));
+                    assert(seg_sends(self.log@) =~= read_responses(s0.current_term, reads.take(1)));
+                } else {
+                    assert(read_responses(s0.current_term, seq![req]) == Seq::<LRaftMessage>::empty());
+                    assert(seg_sends(self.log@) =~= read_responses(s0.current_term, reads.take(1)));
+                }
+                assert(!read_ctxs(s0.pending_reads).contains(cv));
+                assert(!s0.served_ctxs.contains(cv));
+                if has_origin { lemma_rank_bounds(voters, m.from); assert(self.c@.servers.contains(origin)); }
+                assert(LReadRequest(s0, replay(self.log@), self.c@, cv, has_origin, origin, seg_sends(self.log@)));
+                self.lemma_seg_dsts_ok_free(label);
+            }
+            self.close_seg(Ghost(label));
+            return;
+        }
+
+        // thinking: use an internally defined context instead of the user given context.
+        // We can express this in terms of the term and index instead of
+        // a user-supplied value.
+        // This would allow multiple reads to piggyback on the same message.
+        match self.read_only.option {
+            ReadOnlyOption::Safe => {
+                let ctx = crate::ports::raftrs::shims::slice_to_vec(m.entries[0].data.as_slice()); // [port, T3] `.to_vec()`
+                let ghost pre_q = *self;
+                self.r
+                    .read_only
+                    .add_request(self.r.raft_log.committed, m, self.r.id);
+                proof { self.lemma_reads_view_after_request(&pre_q, req, ctx@); }
+                self.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(self.reads_view())));
+                proof {
+                    assert(s0.pending_reads == pre_q.reads_view());
+                    assert(!read_ctxs(s0.pending_reads).contains(cv));
+                    assert(!s0.served_ctxs.contains(cv));
+                    assert(voters.len() >= 2);
+                    assert(self.c@.quorum_size >= 2);
+                    Self::lemma_read_request_no_quorum(s0.pending_reads, req, self.c@);
+                    assert(!read_quorum_reached(s0.pending_reads.push(req), cv, self.c@));
+                    assert(replay(self.log@) == (LState { pending_reads: s0.pending_reads.push(req), ..s0 }));
+                    assert(seg_sends(self.log@) == Seq::<LRaftMessage>::empty());
+                    if has_origin { lemma_rank_bounds(voters, m.from); assert(self.c@.servers.contains(origin)); }
+                    assert(LReadRequest(s0, replay(self.log@), self.c@, cv, has_origin, origin, seg_sends(self.log@)));
+                    self.lemma_seg_dsts_ok_no_sends(label);
+                }
+                self.close_seg(Ghost(label));
+                proof { self.lemma_reads_view_pos(ctx@); }
+                self.bcast_heartbeat_with_ctx(Some(ctx));
+            }
+            ReadOnlyOption::LeaseBased => {
+                // outside the gate (`reads_ok`: reads are answered by quorum)
+                proof { assert(false); }
+                let read_index = self.raft_log.committed;
+                if let Some(m) = self.handle_ready_read_index(m, read_index) {
+                    self.r.send(m, &mut self.msgs);
+                }
+            }
+        }
+        return;
+    }
+
     // `l_entry` (ghost): the closed log before the message's group was
     // opened, for the handlers that close nothing under the message.
     fn step_leader(&mut self, mut m: Message, Ghost(l_entry): Ghost<Seq<GEntry>>) -> (r: Result<()>)
@@ -3945,43 +4384,7 @@ impl<T: Storage> Raft<T> {
                 return Ok(());
             }
             MessageType::MsgReadIndex => {
-                if !self.commit_to_current_term() {
-                    // Reject read only request when this leader has not committed any log entry
-                    // in its term.
-                    info!(
-                        self.logger,
-                        "leader has not yet committed in its term; dropping read index msg",
-                    );
-                    return Ok(());
-                }
-
-                if self.prs().is_singleton() {
-                    let read_index = self.raft_log.committed;
-                    if let Some(m) = self.handle_ready_read_index(m, read_index) {
-                        self.r.send(m, &mut self.msgs);
-                    }
-                    return Ok(());
-                }
-
-                // thinking: use an internally defined context instead of the user given context.
-                // We can express this in terms of the term and index instead of
-                // a user-supplied value.
-                // This would allow multiple reads to piggyback on the same message.
-                match self.read_only.option {
-                    ReadOnlyOption::Safe => {
-                        let ctx = (*m.entries[0].data).clone(); // [port, T3] `.to_vec()` (unspecified) as the Vec clone it is
-                        self.r
-                            .read_only
-                            .add_request(self.r.raft_log.committed, m, self.r.id);
-                        self.bcast_heartbeat_with_ctx(Some(ctx));
-                    }
-                    ReadOnlyOption::LeaseBased => {
-                        let read_index = self.raft_log.committed;
-                        if let Some(m) = self.handle_ready_read_index(m, read_index) {
-                            self.r.send(m, &mut self.msgs);
-                        }
-                    }
-                }
+                self.step_leader_read_index(m);
                 return Ok(());
             }
             _ => {}
@@ -4191,6 +4594,8 @@ impl<T: Storage> Raft<T> {
                     has_voted: true,
                     voted_for: rank(old(self).voters(), old(self).r.id),
                     votes_granted: Set::<int>::empty(),
+                    pending_reads: Seq::<LReadReq>::empty(), // [A8]
+                    served_ctxs: Set::<int>::empty(),
                     ..seg_state(old(self).log@)
                 })
             },
@@ -4555,7 +4960,10 @@ impl<T: Storage> Raft<T> {
                     return Ok(());
                 }
                 m.to = self.leader_id;
+                // [A8] the forwarded read is a zero-semantics wire message (E1)
+                let ghost pre_fwd = *self;
                 self.r.send(m, &mut self.msgs);
+                proof { self.lemma_wire_ok_unmodeled(pre_fwd, self.msgs@.last()); }
             }
             MessageType::MsgReadIndexResp => {
                 if m.entries.len() != 1 {
@@ -4568,15 +4976,29 @@ impl<T: Storage> Raft<T> {
                     return Ok(());
                 }
                 let mut ents = m.take_entries(); // [port, T3] the temporary is bound to a local (no `&mut` into an rvalue in Verus)
+                let data = ents[0].take_data();
                 let rs = ReadState {
                     index: m.index,
-                    request_ctx: (*ents[0].take_data()).clone(), // [port, T3] `.to_vec()` (unspecified) as the Vec clone it is
+                    request_ctx: crate::ports::raftrs::shims::slice_to_vec(data.as_slice()), // [port, T3] `.to_vec()` (unspecified)
                 };
                 self.r.read_states.push(rs);
                 // `index` and `term` in MsgReadIndexResp is the leader's commit index and its current term,
                 // the log entry in the leader's commit index will always have the leader's current term,
                 // because the leader only handle MsgReadIndex after it has committed log entry in its term.
-                self.r.raft_log.maybe_commit(m.index, m.term);
+                // [port, T3] `maybe_commit`'s answer guards the ghost record; [A8] LCommitByVote
+                // from the answer's position (the Recv group is settled by `step` when the
+                // position is not adopted)
+                let ghost s0 = replay(self.log@);
+                if self.r.raft_log.maybe_commit(m.index, m.term) {
+                    proof { assert(self.r.raft_log.log_view() =~= s0.log); }
+                    self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(m.index as int)));
+                    proof {
+                        assert(s0.log[m.index - 1].term == m.term as int);
+                        assert(LCommitByVote(s0, replay(self.log@), self.c@, m.term as int, m.index as int, m.term as int, seg_sends(self.log@)));
+                        self.lemma_seg_dsts_ok_no_sends(ActionLabel::CommitByVote { vote_term: m.term as int, vote_commit: m.index as int, vote_commit_term: m.term as int });
+                    }
+                    self.close_seg(Ghost(ActionLabel::CommitByVote { vote_term: m.term as int, vote_commit: m.index as int, vote_commit_term: m.term as int }));
+                }
             }
             _ => {}
         }
@@ -4670,6 +5092,8 @@ impl<T: Storage> Raft<T> {
             proof {
                 self.lemma_wire_ok_send(pre_send, self.msgs@.last());
                 assert(seg_sends(self.log@) =~= seq![msg_view(self.voters(), pre_send.r.spec_sent(to_send))]);
+                assert(s0.pending_reads =~= Seq::<LReadReq>::empty()); // [A8] a follower's read state is empty
+                assert(s0.served_ctxs == Set::<int>::empty());
                 assert(LFollowerStaleAppend(s0, replay(self.log@), self.c@, m.term as int, m.index as int, seg_sends(self.log@)));
                 self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), ActionLabel::FollowerStaleAppend { ae_term: m.term as int, ae_prev_index: m.index as int });
             }
@@ -4771,6 +5195,9 @@ impl<T: Storage> Raft<T> {
                     match_index: if accepted { m.index + m.entries@.len() } else { 0int },
                     follower: self.c@.my_id,
                 }]);
+                // [A8] a follower's read state is empty (role_inv)
+                assert(s0.pending_reads =~= Seq::<LReadReq>::empty()) by { assert(old(self).r.read_only.len() == 0); }
+                assert(s0.served_ctxs =~= Set::<int>::empty());
                 self.lemma_follower_append_action(s0, rl0, *m, accepted, label, seg_sends(self.log@));
                 self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), label);
             }
@@ -4802,21 +5229,58 @@ impl<T: Storage> Raft<T> {
             self.send_request_snapshot();
             return;
         }
+        // [A8] the heartbeat's context, if any, is a read probe (component 1 of the
+        // message) and the response echoes it (component 1 of the response)
+        let ghost voters = self.voters();
+        let ghost probe = msg_view_at(voters, m, 1);
+        let ghost has_ctx = m.context@.len() > 0;
         let mut to_send = Message::default();
         to_send.set_msg_type(MessageType::MsgHeartbeatResponse);
         to_send.to = m.from;
         to_send.context = m.take_context();
         to_send.commit = self.raft_log.committed;
-        let ghost pre_send = *self;
-        self.r.send(to_send, &mut self.msgs);
-        self.ghost_send(Ghost(rank(self.voters(), self.msgs@.last().to)), Ghost(msg_view(self.voters(), self.msgs@.last())));
+        // both components are recorded before the wire push: the heartbeat's answer
+        // closes LFollowerHeartbeat, the echo closes LReadAck in a group of its own
+        let ghost sent_msg = self.r.spec_sent(to_send);
+        let ghost src = rank(voters, m.from);
+        self.ghost_send(Ghost(src), Ghost(msg_view(voters, sent_msg)));
         proof {
-            self.lemma_wire_ok_send(pre_send, self.msgs@.last());
-            assert(seg_sends(self.log@) =~= seq![msg_view(self.voters(), pre_send.r.spec_sent(to_send))]);
+            assert(seg_sends(self.log@) =~= seq![msg_view(voters, sent_msg)]);
+            assert(s0.pending_reads =~= Seq::<LReadReq>::empty()); // [A8] a follower's read state is empty
+            assert(s0.served_ctxs == Set::<int>::empty());
             assert(LFollowerHeartbeat(s0, replay(self.log@), self.c@, m.term as int, m.commit as int, seg_sends(self.log@)));
-            self.lemma_seg_dsts_ok_to(rank(self.voters(), m.from), ActionLabel::FollowerHeartbeat { ae_term: m.term as int, ae_leader_commit: m.commit as int });
+            self.lemma_seg_dsts_ok_to(src, ActionLabel::FollowerHeartbeat { ae_term: m.term as int, ae_leader_commit: m.commit as int });
         }
         self.close_seg(Ghost(ActionLabel::FollowerHeartbeat { ae_term: m.term as int, ae_leader_commit: m.commit as int }));
+        let ghost cv = ctx_view(sent_msg.context@);
+        let ghost ack_label = ActionLabel::ReadAck { probe_term: m.term as int, ctx: cv };
+        self.reopen_recv_if(Ghost(has_ctx), Ghost(src), Ghost(probe));
+        let ghost s1 = replay(self.log@);
+        self.ghost_send_if(Ghost(has_ctx), Ghost(src), Ghost(msg_view_at(voters, sent_msg, 1)));
+        proof {
+            if has_ctx {
+                assert(msg_view_count(sent_msg) == 2);
+                assert(probe == (LRaftMessage::ReadProbe { term: m.term as int, ctx: cv }));
+                assert(seg_sends(self.log@) =~= seq![LRaftMessage::ReadAck { term: m.term as int, ctx: cv, voter: self.c@.my_id }]);
+                assert(LReadAck(s1, replay(self.log@), self.c@, m.term as int, cv, seg_sends(self.log@)));
+                self.lemma_seg_dsts_ok_to(src, ack_label);
+            }
+        }
+        self.close_seg_if(Ghost(has_ctx), Ghost(ack_label));
+        let ghost pre_send = *self;
+        self.r.send(to_send, &mut self.msgs);
+        proof {
+            assert(self.msgs@.last() == sent_msg);
+            assert(self.log@.take(self.log@.len() as int) =~= self.log@);
+            if has_ctx {
+                self.lemma_wire_ok_send2(pre_send, sent_msg);
+            } else {
+                assert(msg_view_count(sent_msg) == 1);
+                assert(comp_recorded_in(self.log@, voters, sent_msg, 0));
+                assert(comps_recorded_in(self.log@, voters, sent_msg, 0));
+                self.lemma_wire_ok_copy(pre_send, sent_msg);
+            }
+        }
     }
 
     #[verifier::external_body] // [A2 R1] body not yet verified
@@ -5021,7 +5485,7 @@ impl<T: Storage> Raft<T> {
                 .r
                 .read_only
                 .recv_ack(self.id, &ctx)
-                .is_some_and(|acks| prs.has_quorum(acks))
+                .is_some_and(|acks| prs.has_quorum(&acks)) // [port, T3] `recv_ack` hands back a copy of the acknowledgers
             {
                 for rs in self.r.read_only.advance(&ctx, &self.r.logger) {
                     if let Some(m) = self.handle_ready_read_index(rs.req, rs.index) {
@@ -5198,17 +5662,25 @@ impl<T: Storage> Raft<T> {
         self.r.send(m, &mut self.msgs);
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
+    // [A8] A local read becomes a ReadState (a host output the model does not
+    // see); a forwarded one is answered to the follower that forwarded it.
     fn handle_ready_read_index(&mut self, mut req: Message, index: u64) -> (r: Option<Message>)
-        requires old(self).wf(),
+        requires old(self).wf(), req.entries@.len() > 0,
         ensures self.wf(),
+            *self == (Raft { r: RaftCore { read_states: self.r.read_states, ..old(self).r }, ..*old(self) }),
+            (r is None) == (req.from == INVALID_ID || req.from == old(self).r.id),
             // [0b-0] the response is a term-less `MsgReadIndexResp` (what `send` accepts)
-            r is Some ==> r.unwrap().msg_type == MessageType::MsgReadIndexResp && r.unwrap().term == 0,
+            r is Some ==> r.unwrap() == (Message {
+                msg_type: MessageType::MsgReadIndexResp, to: req.from, index: index, entries: req.entries,
+                ..r.unwrap()
+            }) && r.unwrap().term == 0 && r.unwrap().from == INVALID_ID,
     {
         if req.from == INVALID_ID || req.from == self.id {
+            let mut ents = req.take_entries(); // [port, T3] the temporary is bound to a local
+            let data = ents[0].take_data();
             let rs = ReadState {
                 index,
-                request_ctx: req.take_entries()[0].take_data().to_vec(),
+                request_ctx: crate::ports::raftrs::shims::slice_to_vec(data.as_slice()), // [port, T3] `.to_vec()`
             };
             self.r.read_states.push(rs);
             return None;

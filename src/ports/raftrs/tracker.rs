@@ -305,7 +305,9 @@ impl ProgressTracker {
 
     /// Returns true if (and only if) there is only one voting member
     /// (i.e. the leader) in the current configuration.
-    pub fn is_singleton(&self) -> bool {
+    pub fn is_singleton(&self) -> (r: bool)
+        ensures self.conf.voters.outgoing_view().len() == 0 ==> r == (self.conf.voters.incoming_view().len() == 1), // [A8]
+    {
         self.conf.voters.is_singleton()
     }
 
@@ -575,7 +577,20 @@ impl ProgressTracker {
     ///
     /// This is the only correct way to verify you have reached a quorum for the whole group.
     #[inline]
-    pub fn has_quorum(&self, potential_quorum: &HashSet<u64>) -> bool {
+    // [A8] Under the gate (no outgoing configuration): exactly whether the
+    // acknowledgers among the voters are a majority.
+    pub fn has_quorum(&self, potential_quorum: &HashSet<u64>) -> (r: bool)
+        ensures
+            self.conf.voters.outgoing_view().len() == 0 ==>
+                (r <==> (self.conf.voters.incoming_view().len() == 0
+                    || self.conf.voters.incoming_view().filter(|id: u64| potential_quorum@.contains(id)).len()
+                        >= self.conf.voters.incoming_view().len() / 2 + 1)),
+    {
+        proof {
+            let f = |id: u64| if potential_quorum@.contains(id) { Some(true) } else { None::<bool> };
+            assert(crate::ports::raftrs::quorum::majority::granted_set(self.conf.voters.incoming_view(), f)
+                =~= self.conf.voters.incoming_view().filter(|id: u64| potential_quorum@.contains(id)));
+        }
         self.conf
             .voters
             // [port, T3] `.get(&id).map(|_| true)` (Option::map closure) as a conditional

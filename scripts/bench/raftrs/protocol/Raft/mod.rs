@@ -4,6 +4,9 @@ pub mod types;
 // ghost log; all of it is erased at compile time.
 #[path = "../../../../../src/protocol/Raft/raft.rs"]
 pub mod raft;
+// [A8] the read actions (a sibling of raft.rs: the transpiler parses raft.rs whole)
+#[path = "../../../../../src/protocol/Raft/read_index.rs"]
+pub mod read_index;
 #[path = "../../../../../src/protocol/Raft/raft_composite.rs"]
 pub mod raft_composite;
 #[path = "../../../../../src/protocol/Raft/raft_refinement.rs"]

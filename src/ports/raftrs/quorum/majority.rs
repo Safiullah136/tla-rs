@@ -278,7 +278,8 @@ impl Configuration {
             forall|id: u64| #[trigger] check.requires((id,)),
             forall|id: u64, o: Option<bool>| #[trigger] check.ensures((id,), o) ==> o == f(id),
         ensures
-            r == VoteResult::Won ==> (self.voters_view().len() == 0
+            // [A8] exact: Won iff the yes-voters are a majority (or the configuration is empty)
+            r == VoteResult::Won <==> (self.voters_view().len() == 0
                 || granted_set(self.voters_view(), f).len() >= self.voters_view().len() / 2 + 1),
     {
         if self.voters.is_empty() {
@@ -288,47 +289,51 @@ impl Configuration {
             return VoteResult::Won;
         }
 
+        // [port, T3] `for v in self.voters.iter()` as a snapshot loop: what lets the
+        // count be related to the whole voter set once the loop is done (A8: the
+        // read quorum needs the exact answer)
+        let ids = crate::ports::raftrs::shims::set_to_vec(&self.voters);
         let ghost mut visited: Seq<u64> = Seq::empty();
         let ghost mut yes_set: Set<u64> = Set::empty();
         let (mut yes, mut missing) = (0usize, 0usize); // [port, T9] literal types (needed by the loop invariant)
-        for v in it: self.voters.iter()
+        let mut i: usize = 0;
+        while i < ids.len()
             invariant
-                yes + missing <= it.index(),
-                it.seq().len() == self.voters.len(),
-                it.seq().no_duplicates(),
-                it.seq().unref().to_set() == self.voters_view(),
+                yes + missing <= i, i <= ids.len(),
+                ids@.to_set() == self.voters_view(), ids@.no_duplicates(), ids@.len() == self.voters_view().len(),
                 forall|id: u64| #[trigger] check.requires((id,)),
                 forall|id: u64, o: Option<bool>| #[trigger] check.ensures((id,), o) ==> o == f(id),
-                visited == it.seq().unref().take(it.index()),
+                visited == ids@.take(i as int),
                 yes_set.subset_of(visited.to_set()),
                 yes_set.subset_of(granted_set(self.voters_view(), f)),
+                // every visited yes-voter is counted
+                forall|id: u64| visited.to_set().contains(id) && f(id) == Some(true) ==> #[trigger] yes_set.contains(id),
                 yes as int == yes_set.len(),
+            decreases ids.len() - i,
         {
-            let ghost i = it.index();
+            let v = ids[i];
             proof {
-                assert(it.seq().unref().take(i + 1) =~= visited.push(*v));
-                assert(!visited.contains(*v)) by {
-                    if visited.contains(*v) {
-                        let k = choose|k: int| 0 <= k < visited.len() && visited[k] == *v;
-                        assert(it.seq()[k] == it.seq()[i]);
+                assert(ids@.take(i as int + 1) =~= visited.push(v));
+                assert(!visited.contains(v)) by {
+                    if visited.contains(v) {
+                        let k = choose|k: int| 0 <= k < visited.len() && visited[k] == v;
+                        assert(ids@[k] == ids@[i as int]);
                     }
                 }
-                assert(!visited.to_set().contains(*v));
-                assert(self.voters_view().contains(*v)) by {
-                    assert(it.seq().unref()[i] == *v);
-                }
+                assert(!visited.to_set().contains(v));
+                assert(self.voters_view().contains(v)) by { assert(ids@.contains(v)); }
             }
             // [port, T3] the closure result bound to a local so its ensures can be asserted
-            let o = check(*v);
-            proof { assert(o == f(*v)); }
+            let o = check(v);
+            proof { assert(o == f(v)); }
             match o {
                 Some(true) => {
                     yes += 1;
                     proof {
-                        assert(f(*v) == Some(true));
-                        assert(granted_set(self.voters_view(), f).contains(*v));
-                        vstd::set::lemma_set_insert_len(yes_set, *v);
-                        yes_set = yes_set.insert(*v);
+                        assert(f(v) == Some(true));
+                        assert(granted_set(self.voters_view(), f).contains(v));
+                        vstd::set::lemma_set_insert_len(yes_set, v);
+                        yes_set = yes_set.insert(v);
                     }
                 }
                 None => missing += 1,
@@ -336,14 +341,19 @@ impl Configuration {
             }
             proof {
                 let v0 = visited;
-                visited = v0.push(*v);
-                assert(v0.push(*v) =~= v0 + seq![*v]);
-                Seq::<u64>::lemma_to_set_insert_commutes(v0, *v);
-                assert(visited.to_set() =~= v0.to_set().insert(*v));
+                visited = v0.push(v);
+                assert(v0.push(v) =~= v0 + seq![v]);
+                Seq::<u64>::lemma_to_set_insert_commutes(v0, v);
+                assert(visited.to_set() =~= v0.to_set().insert(v));
             }
+            i += 1;
         }
         proof {
             vstd::set_lib::lemma_len_subset(yes_set, granted_set(self.voters_view(), f));
+            // all voters visited: the yes-set is the granted set
+            assert(visited =~= ids@);
+            assert(visited.to_set() == self.voters_view());
+            assert(yes_set =~= granted_set(self.voters_view(), f));
         }
         let q = crate::ports::raftrs::majority(self.voters.len());
         if yes >= q {

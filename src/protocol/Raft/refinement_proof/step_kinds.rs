@@ -6,6 +6,7 @@
 
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::read_index::*;
 use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
@@ -42,6 +43,12 @@ verus! {
         PreVote,
         GrantPreVote { pkt: LRaftPacket, term: int, cand: int, lli: int, llt: int },
         RejectPreVote { pkt: LRaftPacket, term: int, cand: int, lli: int, llt: int },
+        /// [A8] ReadIndex: the request (spontaneous), the per-follower probe
+        /// (a leader send with a target), the echo, the leader's count.
+        ReadRequest { ctx: int, has_origin: bool, origin: int },
+        SendReadProbe { follower: int, ctx: int },
+        ReadAck { pkt: LRaftPacket, term: int, ctx: int },
+        ReadRecvAck { pkt: LRaftPacket, term: int, ctx: int, voter: int },
     }
 
     /// The packet a message-triggered kind carries.
@@ -60,6 +67,17 @@ verus! {
             StepKind::HandleAppendReject { pkt, .. } => Some(pkt),
             StepKind::GrantPreVote { pkt, .. } => Some(pkt),
             StepKind::RejectPreVote { pkt, .. } => Some(pkt),
+            StepKind::ReadAck { pkt, .. } => Some(pkt),
+            StepKind::ReadRecvAck { pkt, .. } => Some(pkt),
+            _ => None,
+        }
+    }
+
+    /// [A8] The kinds that are a leader send with a target.
+    pub open spec fn kind_target(k: StepKind) -> Option<int> {
+        match k {
+            StepKind::SendAppend { follower, .. } => Some(follower),
+            StepKind::SendReadProbe { follower, .. } => Some(follower),
             _ => None,
         }
     }
@@ -115,7 +133,8 @@ verus! {
                 &&& LRejectVote(s, s_, c, term, llt, lli, cand, sent)
             },
             StepKind::CommitByVote { pkt, term, commit, commit_term } => {
-                &&& (pkt.msg is RequestVote || pkt.msg is VoteResponse || pkt.msg is PreVote || pkt.msg is PreVoteResponse)
+                &&& (pkt.msg is RequestVote || pkt.msg is VoteResponse || pkt.msg is PreVote || pkt.msg is PreVoteResponse
+                     || pkt.msg is ReadIndexResp)
                 &&& msg_term_of(pkt.msg) == term
                 &&& msg_commit_of(pkt.msg) == commit
                 &&& msg_commit_term_of(pkt.msg) == commit_term
@@ -187,6 +206,16 @@ verus! {
                 }
                 &&& LRejectPreVote(s, s_, c, term, llt, lli, cand, sent)
             },
+            StepKind::ReadRequest { ctx, has_origin, origin } => LReadRequest(s, s_, c, ctx, has_origin, origin, sent),
+            StepKind::SendReadProbe { follower, ctx } => LSendReadProbe(s, s_, c, follower, ctx, sent),
+            StepKind::ReadAck { pkt, term, ctx } => {
+                &&& pkt.msg == LRaftMessage::ReadProbe { term, ctx }
+                &&& LReadAck(s, s_, c, term, ctx, sent)
+            },
+            StepKind::ReadRecvAck { pkt, term, ctx, voter } => {
+                &&& pkt.msg == LRaftMessage::ReadAck { term, ctx, voter }
+                &&& LReadRecvAck(s, s_, c, term, ctx, voter, sent)
+            },
         }
     }
 
@@ -198,6 +227,9 @@ verus! {
             LRaftMessage::AppendResponse { term, .. } => term,
             LRaftMessage::PreVote { term, .. } => term,
             LRaftMessage::PreVoteResponse { term, .. } => term,
+            LRaftMessage::ReadProbe { term, .. } => term,
+            LRaftMessage::ReadAck { term, .. } => term,
+            LRaftMessage::ReadIndexResp { term, .. } => term,
         }
     }
 
@@ -207,6 +239,8 @@ verus! {
             LRaftMessage::VoteResponse { commit, .. } => commit,
             LRaftMessage::PreVote { commit, .. } => commit,
             LRaftMessage::PreVoteResponse { commit, .. } => commit,
+            // [A8] a read answer's index is a commit position of its term
+            LRaftMessage::ReadIndexResp { index, .. } => index,
             _ => 0int,
         }
     }
@@ -217,6 +251,7 @@ verus! {
             LRaftMessage::VoteResponse { commit_term, .. } => commit_term,
             LRaftMessage::PreVote { commit_term, .. } => commit_term,
             LRaftMessage::PreVoteResponse { commit_term, .. } => commit_term,
+            LRaftMessage::ReadIndexResp { term, .. } => term,
             _ => 0int,
         }
     }
@@ -293,6 +328,31 @@ verus! {
                     StepKind::CommitByVote { pkt, term, commit, commit_term }
                 }
             },
+            // [A8]
+            LRaftMessage::ReadProbe { term, ctx } => {
+                if LStepDown(s, s_, c, term, sent) {
+                    StepKind::StepDown { pkt, new_term: term }
+                } else {
+                    assert(LReadAck(s, s_, c, term, ctx, sent));
+                    StepKind::ReadAck { pkt, term, ctx }
+                }
+            },
+            LRaftMessage::ReadAck { term, ctx, voter } => {
+                if LStepDown(s, s_, c, term, sent) {
+                    StepKind::StepDown { pkt, new_term: term }
+                } else {
+                    assert(LReadRecvAck(s, s_, c, term, ctx, voter, sent));
+                    StepKind::ReadRecvAck { pkt, term, ctx, voter }
+                }
+            },
+            LRaftMessage::ReadIndexResp { term, ctx, index, .. } => {
+                if LStepDown(s, s_, c, term, sent) {
+                    StepKind::StepDown { pkt, new_term: term }
+                } else {
+                    assert(LCommitByVote(s, s_, c, term, index, term, sent));
+                    StepKind::CommitByVote { pkt, term, commit: index, commit_term: term }
+                }
+            },
             LRaftMessage::AppendResponse { term, success, match_index, follower } => {
                 if LStepDown(s, s_, c, term, sent) {
                     StepKind::StepDown { pkt, new_term: term }
@@ -332,8 +392,8 @@ verus! {
             kind_holds(k, ds, server_id, s, s_, c, sent),
             (kind_pkt(k) is Some) == (received_from is Some),
             kind_pkt(k) is Some ==> received_from == Some(kind_pkt(k).unwrap().src),
-            (k is SendAppend) == (target is Some),
-            k is SendAppend ==> target == Some(k->SendAppend_follower),
+            (kind_target(k) is Some) == (target is Some),
+            kind_target(k) is Some ==> target == kind_target(k),
     {
         if received_from is None {
             if LTimeout(s, s_, c, sent) {
@@ -372,9 +432,19 @@ verus! {
                 let k = StepKind::Abdicate;
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
-            } else {
-                assert(LPreVote(s, s_, c, sent));
+            } else if LPreVote(s, s_, c, sent) {
                 let k = StepKind::PreVote;
+                assert(kind_holds(k, ds, server_id, s, s_, c, sent));
+                k
+            } else if exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent) {
+                let (ctx, ho, o) = choose |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent);
+                let k = StepKind::ReadRequest { ctx, has_origin: ho, origin: o };
+                assert(kind_holds(k, ds, server_id, s, s_, c, sent));
+                k
+            } else {
+                let (follower, ctx) = choose |follower: int, ctx: int|
+                    LSendReadProbe(s, s_, c, follower, ctx, sent) && target == Some(follower);
+                let k = StepKind::SendReadProbe { follower, ctx };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             }
@@ -410,15 +480,15 @@ verus! {
         &&& kind_holds(st.kind, ds, st.server_id, s, s_, c, st.sent)
         &&& (kind_pkt(st.kind) is Some) == (st.received_from is Some)
         &&& (kind_pkt(st.kind) is Some ==> st.received_from == Some(kind_pkt(st.kind).unwrap().src))
-        &&& (st.kind is SendAppend) == (st.target is Some)
-        &&& (st.kind is SendAppend ==> st.target == Some(st.kind->SendAppend_follower))
+        &&& (kind_target(st.kind) is Some) == (st.target is Some)
+        &&& (kind_target(st.kind) is Some ==> st.target == kind_target(st.kind))
         &&& (forall |pkt: LRaftPacket| ds.network.contains(pkt) ==> ds_.network.contains(pkt))
         &&& (forall |pkt: LRaftPacket| #![trigger ds_.network.contains(pkt)] #![trigger ds.network.contains(pkt)]
             ds_.network.contains(pkt) && !ds.network.contains(pkt) ==> {
                 &&& pkt.src == st.server_id
                 &&& 0 <= pkt.dst < ds.num_servers
                 &&& (exists |i: int| 0 <= i < st.sent.len() && pkt.msg == st.sent[i])
-                &&& routed(st.received_from, st.target, pkt.dst)
+                &&& routed_msg(st.received_from, st.target, pkt)
             })
         &&& ghost_step(ds, ds_, st.server_id, s, s_, c, st.sent)
         &&& LNextAtomic(s, s_, c)
@@ -448,7 +518,7 @@ verus! {
                         &&& pkt.src == server_id
                         &&& 0 <= pkt.dst < ds.num_servers
                         &&& (exists |i: int| 0 <= i < sp.len() && pkt.msg == sp[i])
-                        &&& routed(rf, tg, pkt.dst)
+                        &&& routed_msg(rf, tg, pkt)
                     })
                 &&& ghost_step(ds, ds_, server_id, s, s_, c, sp)
             };

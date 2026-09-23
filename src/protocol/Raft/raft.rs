@@ -47,6 +47,8 @@ verus! {
         &&& s.votes_granted == Set::<int>::empty()
         &&& s.match_index == Map::<u64, u64>::empty()
         &&& s.next_index == Map::<u64, u64>::empty()
+        &&& s.pending_reads == Seq::<LReadReq>::empty()
+        &&& s.served_ctxs == Set::<int>::empty()
     }
 
     /// Timeout: a Follower or Candidate starts a new election
@@ -64,6 +66,8 @@ verus! {
             votes_granted: Set::<int>::empty().insert(c.my_id),
             match_index: s.match_index,
             next_index: s.next_index,
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
         })
         &&& sent_packets == seq![LRaftMessage::RequestVote {
             term: s.current_term + 1,
@@ -105,6 +109,8 @@ verus! {
             votes_granted: s.votes_granted,
             match_index: s.match_index,
             next_index: s.next_index,
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
         })
         &&& sent_packets == seq![LRaftMessage::VoteResponse {
             term: candidate_term,
@@ -162,6 +168,8 @@ verus! {
             votes_granted: s.votes_granted.insert(voter),
             match_index: s.match_index,
             next_index: s.next_index,
+            pending_reads: s.pending_reads,
+            served_ctxs: s.served_ctxs,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -182,6 +190,8 @@ verus! {
             votes_granted: s.votes_granted,
             match_index: Map::<u64, u64>::empty(),
             next_index: Map::<u64, u64>::empty(),
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -200,6 +210,8 @@ verus! {
         &&& s_ == (LState {
             role: LServerRole::Follower,
             votes_granted: Set::<int>::empty(),
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
             ..s
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
@@ -223,6 +235,8 @@ verus! {
         &&& s_ == (LState {
             role: LServerRole::Follower,
             votes_granted: Set::<int>::empty(),
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
             ..s
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
@@ -244,6 +258,8 @@ verus! {
             votes_granted: Set::<int>::empty(),
             match_index: s.match_index,
             next_index: s.next_index,
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -362,6 +378,8 @@ verus! {
             votes_granted: s.votes_granted,
             match_index: s.match_index,
             next_index: s.next_index,
+            pending_reads: s.pending_reads,
+            served_ctxs: s.served_ctxs,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -423,6 +441,8 @@ verus! {
         &&& s_.votes_granted == s.votes_granted
         &&& s_.match_index =~= s.match_index.insert(follower, new_match_index)
         &&& s_.next_index =~= s.next_index.insert(follower, u64_inc(new_match_index))
+        &&& s_.pending_reads == s.pending_reads
+        &&& s_.served_ctxs == s.served_ctxs
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
@@ -476,6 +496,8 @@ verus! {
             votes_granted: s.votes_granted,
             match_index: s.match_index,
             next_index: s.next_index,
+            pending_reads: s.pending_reads,
+            served_ctxs: s.served_ctxs,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -514,6 +536,8 @@ verus! {
             votes_granted: s_mid.votes_granted,
             log: ae_log_after(s, ae_prev_index, ae_entry_term, ae_value, ae_has_entry),
             commit_index: ae_commit_after(s, ae_leader_commit, last_new_index),
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
             ..s
         })
         &&& sent_packets == seq![LRaftMessage::AppendResponse {
@@ -547,6 +571,8 @@ verus! {
             voted_for: s_mid.voted_for,
             votes_granted: s_mid.votes_granted,
             commit_index: heartbeat_commit_after(s, ae_leader_commit),
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
             ..s
         })
         &&& sent_packets == seq![LRaftMessage::AppendResponse {
@@ -577,6 +603,8 @@ verus! {
             has_voted: s_mid.has_voted,
             voted_for: s_mid.voted_for,
             votes_granted: s_mid.votes_granted,
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
             ..s
         })
         &&& sent_packets == seq![LRaftMessage::AppendResponse {
@@ -714,6 +742,8 @@ verus! {
                 has_voted: false,
                 voted_for: 0int,
                 votes_granted: Set::<int>::empty(),
+                pending_reads: Seq::<LReadReq>::empty(),
+                served_ctxs: Set::<int>::empty(),
                 ..s
             }
         } else {

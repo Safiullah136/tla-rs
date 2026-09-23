@@ -40,7 +40,7 @@ tikv 级压测。
 | A5 | panic-freedom + 见证 | 完成 2026-09-22 | 1833 项 0 错误；受信残留 2 处；验证器标出 7 处、见证 2 处 |
 | A6 | 宿主 + 账本定稿 | **完成 2026-09-23** | 五进程 TCP 宿主 5 节点 20 s 五份日志相同；diff-2 lint 进 CI（0 处未登记改写）；负担实测 `port-audit.md` §10 |
 | A7 | **完成 2026-09-22**（五项：门外消息放宽、pre-vote + priority、group commit、转发 / transfer / check_quorum、batching；`batch_append` 与 `skip_bcast_commit` 留门外） | 验证器标出 3 处（#511、高任期 PreVote 的 commit-by-vote、对低任期 leader 的应答），账在 `port-audit.md` §6.2 |
-| A8 | ReadIndex | 待做 | |
+| A8 | ReadIndex（Safe 模式，强的一档：证线性一致读） | **完成 2026-09-23** | spec 加 4 动作 3 消息，读安全定理 `ReadsLinearizable`；`read_only.rs` 六个方法进验证区；差分测试 cfg 4；B31–B33 |
 | A9 | 成员变更 + learner | 待做 | |
 | A10 | 快照 | 待做 | |
 
@@ -113,10 +113,20 @@ mover 论证。raft-rs 的响应只在段尾发一条，所以不需要；做 BR
 破坏（BR3 用重记而不是挪动，正是为此）。预期成本：耦合层 + 两条引理的归纳化，raft-rs 代码零改动；
 `step_pre` 的 B6 / B15 相应放宽为"连续一段"。
 
-### A8：ReadIndex（1–2 周）
+### A8：ReadIndex（1–2 周）——✅ 2026-09-23，强的一档
 
-spec 加读动作 + "applied 追上 commit" 的单调守卫；插桩 `read_only.rs`（六个 `external_body`
-方法进验证区）。Safe 模式只；lease read 涉时钟，永久出界。
+做了什么：spec 加 `LReadRequest` / `LSendReadProbe` / `LReadAck` / `LReadRecvAck` 与 `ReadProbe` /
+`ReadAck` / `ReadIndexResp`（`spec/raft-spec.md` §1 末、§4），LNextAtomic 22 → 26；分布式模型加三个
+ghost 历史（`read_snaps` / `read_blocker` / `ready_reads`），证 `ReadsLinearizable`：leader 交出的每个读索引
+不小于请求到达时全集群已提交的长度（"applied 追上 commit 再读"仍是宿主义务，spec 不建模 applied）。
+端口：`read_only.rs` 的六个方法进验证区（`VecDeque` 用 vstd 规约，`HashMap<Vec<u8>, _>` 靠一条 T7 公理
+"`Vec<u8>` 服从 vstd 的 key model"），心跳/应答的 context 按 BR1 的捆包视图读作第 1 分量，`ReadOnly`
+的队列按 V4 视图耦合到 `pending_reads`，已答复的 context 是 ghost 影子 `served_g`；`has_quorum` 的规约
+改成 iff（多数派计数循环改成快照循环）；`MsgReadIndex` / `MsgReadIndexResp` 出门。边界：B31（context
+一任期一次，调用方前置）、B32（context 非空）、B33（LeaseBased 出界）。差分测试加 cfg 4（随机
+`read_index`，Ready 里打印 read_states）。账在 `port-audit.md` §6.6。
+
+不做：lease read（时钟）；`apply_conf_change` 里的读队列收尾随 A9。
 
 ### A9：成员变更 + learner（3–5 周）
 

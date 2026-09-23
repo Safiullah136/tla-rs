@@ -37,6 +37,35 @@ verus! {
         /// an entry created in an earlier term (round-3 hardening, H7).
         AppendEntries { term: int, leader: int, prev_index: int, prev_term: int, entry_term: int, value: int, has_entry: bool, leader_commit: int },
         AppendResponse { term: int, success: bool, match_index: int, follower: int },
+        /// [A8] ReadIndex (raft-rs `read_only.rs`, ReadOnlyOption::Safe). The
+        /// leader confirms it still leads before answering a read: it probes
+        /// its peers with the read's context (raft-rs: the heartbeat's
+        /// `context`), collects their acknowledgements, and answers once a
+        /// quorum has echoed the context. `ctx` is the request's identifier
+        /// (raft-rs: the request's bytes, injectively viewed).
+        ReadProbe { term: int, ctx: int },
+        /// [A8] A peer's echo of a probe (raft-rs: MsgHeartbeatResponse with the
+        /// probe's `context`); `voter` is the echoing server.
+        ReadAck { term: int, ctx: int, voter: int },
+        /// [A8] The leader's answer to a forwarded read (raft-rs
+        /// MsgReadIndexResp): `index` is the read index, an entry of `term`
+        /// that the leader had committed when the read was requested;
+        /// `origin` is the follower that forwarded the read (where the answer
+        /// goes: the network routes it there, ghost_log's `dst_ok`).
+        ReadIndexResp { term: int, ctx: int, index: int, origin: int },
+    }
+
+    /// [A8] A read waiting at the leader for its quorum of acknowledgements:
+    /// its context, the leader's commit index when it was requested (the
+    /// read index it will be answered with), where the answer goes (a
+    /// forwarding follower, or nowhere for a local read: `has_origin`), and
+    /// the servers that have echoed its probe (the leader counts itself).
+    pub struct LReadReq {
+        pub ctx: int,
+        pub read_index: int,
+        pub has_origin: bool,
+        pub origin: int,
+        pub acks: Set<int>,
     }
 
     /// Raft protocol state (single-server perspective)
@@ -60,6 +89,12 @@ verus! {
         // Leader state (u64 keys/values match HashMap<u64, u64> View)
         pub match_index: Map<u64, u64>, // For each server, index of highest known replicated entry
         pub next_index: Map<u64, u64>,  // For each server, index of next log entry to send
+
+        // [A8] Leader read state (raft-rs `ReadOnly`), in request order; the
+        // contexts already answered at this term (a context identifies one
+        // read per leader term: raft-rs's documented contract, port row B31).
+        pub pending_reads: Seq<LReadReq>,
+        pub served_ctxs: Set<int>,
     }
 
     /// A routed Raft message with sender and receiver information.

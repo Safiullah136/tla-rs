@@ -106,6 +106,9 @@ impl Configuration {
             // [port, A3] a joint win is a win of the incoming half
             r == VoteResult::Won ==> (self.incoming_view().len() == 0
                 || super::majority::granted_set(self.incoming_view(), f).len() >= self.incoming_view().len() / 2 + 1),
+            // [A8] and, with no outgoing half (the gate), exactly that
+            self.outgoing_view().len() == 0 ==> (r == VoteResult::Won <==> (self.incoming_view().len() == 0
+                || super::majority::granted_set(self.incoming_view(), f).len() >= self.incoming_view().len() / 2 + 1)),
     {
         let i = self.incoming.vote_result(&check, Ghost(f));
         let o = self.outgoing.vote_result(check, Ghost(f));
@@ -127,7 +130,10 @@ impl Configuration {
 
     /// Returns true if (and only if) there is only one voting member
     /// (i.e. the leader) in the current configuration.
-    pub fn is_singleton(&self) -> bool {
+    // [A8] with no outgoing half (the gate): exactly one voter
+    pub fn is_singleton(&self) -> (r: bool)
+        ensures self.outgoing_view().len() == 0 ==> r == (self.incoming_view().len() == 1),
+    {
         self.outgoing.is_empty() && self.incoming.len() == 1
     }
 

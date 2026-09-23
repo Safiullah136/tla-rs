@@ -4,6 +4,7 @@
 
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::read_index::*;
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
 use crate::protocol::Raft::refinement_proof::message_invariants::*;
@@ -71,6 +72,19 @@ verus! {
             StepKind::PreVote => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVote); },
             StepKind::GrantPreVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVoteResponse); },
             StepKind::RejectPreVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVoteResponse); },
+            // [A8] the read kinds send read messages only
+            StepKind::SendReadProbe { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is ReadProbe); },
+            StepKind::ReadAck { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is ReadAck); },
+            StepKind::ReadRequest { ctx, has_origin, origin } => {
+                assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
+                    lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, i);
+                }
+            },
+            StepKind::ReadRecvAck { term, ctx, voter, .. } => {
+                assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
+                    lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, st.sent, i);
+                }
+            },
             _ => { assert(st.sent.len() == 0); },
         }
     }

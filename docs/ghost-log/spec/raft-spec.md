@@ -127,6 +127,37 @@ AppendResponse { term, success, match_index, follower }
 `Any` / `To` 后缀；oracle（`raft_refinement.rs`）改证严格步 ⇒ 通用步，`oracle_domain` 加两条域限制。
 B1（`LRejectVote` 去掉 guard）安全证明零修改通过。
 
+**A8 加四个动作、三种消息（ReadIndex，Safe 模式，2026-09-23）**。raft-rs 的 ReadIndex（etcd 的做法）：
+leader 收到读请求时记下当前 commit 位置（读索引），把请求的 context 挂在心跳上发给 follower，
+follower 的心跳应答原样带回 context，leader 收齐多数派的回声后才把读索引交给宿主（本地读进
+`read_states`，转发来的读回 `MsgReadIndexResp`）。宿主再等 applied 追上读索引才执行读。**要证的性质
+（强的一档）**：leader 交出的每个读索引，都不小于请求到达时全集群已提交的长度——即"读请求之前在
+任何地方提交的写，读都能看到"（线性一致读的核心；"applied 追上 commit 再读"是宿主义务，spec 不建模
+applied）。
+
+状态加两个字段（`LState.pending_reads: Seq<LReadReq>`：每条 `{ctx, read_index, has_origin, origin, acks}`，
+按请求顺序；`served_ctxs: Set<int>`：本任期已答完的 context）；三种消息：`ReadProbe{term, ctx}`（心跳
+上的 context，`msg_view_at` 把带 context 的心跳读作两个分量）、`ReadAck{term, ctx, voter}`（心跳应答的
+第二分量）、`ReadIndexResp{term, ctx, index, origin}`。四个动作，均只做 refinement target（不 transpile，
+放在 `read_index.rs`，因为 transpiler 的解析器不认量词属性）：
+
+| 动作 | raft-rs | 守卫 / 效果 |
+|---|---|---|
+| `LReadRequest(ctx, has_origin, origin)` | `step_leader` 的 `MsgReadIndex`（本地或转发来的请求，模型看不见的消息，Tick 组） | Leader、`log[commit-1].term == term`（`commit_to_current_term`）、ctx 未挂起也未答过；push `{ctx, commit_index, origin, acks: {me}}`；单节点集群立即达 quorum 并答复 |
+| `LSendReadProbe(follower, ctx)` | `bcast_heartbeat(_with_ctx)`：带 context 的心跳的第 1 分量 | ctx 挂起；发 `ReadProbe{term, ctx}` |
+| `LReadAck(term, ctx)` | `handle_heartbeat` 回声 context（应答的第 1 分量） | `term == current_term`；不改状态 |
+| `LReadRecvAck(term, ctx, voter)` | `handle_heartbeat_response` 的 `recv_ack` + `advance` | Leader、同任期、ctx 挂起；给 ctx 加 voter；达 quorum 则弹出到 ctx 为止的全部读，退役其 context，逐条回 `ReadIndexResp`（只回转发来的） |
+
+follower 收到 `ReadIndexResp` 走已有的 `LCommitByVote(term, index, term)`（raft-rs 的 `maybe_commit(m.index, m.term)`），
+`VoteCommitInfoOk` 覆盖这种包（读索引是 leader 本任期已提交的条目）。LNextAtomic 22 → 26 分支。
+`read_ctxs` 用插入递归定义（vstd 的 `Set::new` 现在返回 `Option`），`read_pos` 用 `choose`（context 在
+守卫下唯一）。
+
+一个建模选择要说清楚：**context 在一个 leader 任期内只能用一次**（`served_ctxs` 守卫）。raft-rs 用
+context 匹配回声，若同一 context 答完后再次请求，网络里滞留的旧回声会被算进新一轮，读索引就可能
+落后于请求时的提交长度——这不是 raft-rs 的缺陷，是它文档写明的调用方契约（`ReadState` 的注释："given
+a unique id as request_ctx"），spec 把它写成守卫，端口把它写成调用方前置（B31）。
+
 ## 4. 安全证明架构（历史变量 + 三条骨干不变量）
 
 旧证明的骨架（LogAppendOnly、状态式 EntryCommittedAt）在截断下不成立，且带 13 处 `assume`
@@ -142,6 +173,9 @@ B1（`LRejectVote` 去掉 guard）安全证明零修改通过。
 | `vote_log: Map<(v,T), Seq>` | 投票时的日志快照（**首次**投票；BecomeLeader 也为自己记一份） | 发出 granted VoteResponse / BecomeLeader |
 | `pre_election_votes: Set<(v,T)>` | 投票时 T 尚无 leader | 同上，条件 `T ∉ term_log` |
 | `commit_log: Seq` | 全局已提交前缀 | AdvanceCommitIndex 到 N > len 时 `:= s_.log.take(N)` |
+| `read_snaps: Map<(l, ctx), int>`（A8） | 读入队时 `commit_log` 的长度：线性一致读必须看到的量 | LReadRequest 入队一条时 `insert((l, ctx), commit_log.len())` |
+| `read_blocker: Map<(l, ctx), int>`（A8） | 入队时若 `commit_log.len() > read_index`，则提交到那个长度的那个任期（`blocker_of`，由 CommitLogOk 存在）；否则 -1 | 同上 |
+| `ready_reads: Set<LReadyRead>`（A8） | 已答复的读 `{leader, term, ctx, index, snap}` | 每步并入 `ready_of`：本步退役的 context 各一条 |
 
 骨干不变量：
 
@@ -169,6 +203,19 @@ B1（`LRejectVote` 去掉 guard）安全证明零修改通过。
 （分支分类）、`log_induction*.rs`（逐不变量归纳，按主题分文件；每个引理只带它用到的不变量，避免 rlimit）、
 `invariants.rs`（选主部分）、`committed.rs`（前缀保持改用 SCP）。
 
+**A8 的读安全定理**（`read_invariants.rs` / `read_induction.rs`，2026-09-23）：`ReadsLinearizable(ds)`：
+`∀ e ∈ ready_reads: e.snap <= e.index`，并入 `LogInvariants`（`ReadInvariants` 六条：队列良构、阻塞、
+探针、回声、答复、已答复读）。论证是 raft-rs 自己的：读被答复前 leader 收齐了本任期的回声多数派；若请求
+时 `commit_log` 已长过读索引，那多出的部分是某个**更高任期** `b` 的 leader 提交的（`b == t` 时
+`term_commit[t] <= commit_index`，`b < t` 时 LCG + `term_log[b]` 的任期 ≤ b < t 与 `log[commit-1].term == t`
+矛盾），`b` 的选举多数派 `term_voters[b]` 里每个节点任期 ≥ b > t（VoteLogsOk），不可能在任期 t 回声——
+所以回声多数派与 `term_voters[b]` 不交，两个多数派必交（`lemma_quorums_meet`），矛盾。不变量
+`ReadsBlocked` 把"阻塞项 b 的选民没有给这条及之后的读回过声（队列里的 acks、网络里的 ReadAck 包都算）"
+带在每条挂起的读上；context 唯一性保证网络里没有属于旧一轮的回声。`ReadyReadsOk` 还给出读索引是
+`commit_log` 里本任期的条目，这就是 follower 侧 `LCommitByVote` 所需的 `commit_info_ok`。分布式模型的
+路由规则为此放宽一处：`ReadIndexResp` 的目的地由消息自带的 `origin` 决定（`routed_msg` / 组合定理的
+`pkt_dst`），因为 leader 是在处理别人的回声时答复第三方的读。
+
 **Verus / SMT 的实际痛点是多数派计数，不是算术**：为让 SMT 接受"这个集合的势 ≥ quorum"，专门做了
 见证式计数引理（`lemma_replicator_count` 一套）；其他协议的门限计数会踩同一个坑。
 
@@ -180,6 +227,8 @@ B1（`LRejectVote` 去掉 guard）安全证明零修改通过。
 | 第三轮 + 拆分后（2026-09-08） | 1,743 项 | transpiler 集成测试（含 raft 重生成一致性）通过 |
 | A4 后 | 1,832 项 | pinned 与 rolling 一致 |
 | A5 后（2026-09-22） | 1,833 项 | 0 auto-trigger 注记；差分测试 32/32 |
+| A8 spec 侧（2026-09-23） | 见 roadmap | LNextAtomic 26 分支；读安全定理 `ReadsLinearizable`；选主侧证明加 `lemma_produces_not_read` 一类的排除引理，两条归纳引理加 `rlimit(30)`（kind 分析多了四种） |
+| A8 后（2026-09-23） | 1,970 项 | pinned 0.2026.08.02 与 rolling 0.2026.09.21 一致；0 auto-trigger 注记；差分测试 20/20（cfg 0–4，2 seeds × 2000 步） |
 | A7-2 spec 侧（2026-09-22） | 见 roadmap | LNextAtomic 21 分支；两条 rlimit 处置：`lemma_follower_commit_prefix_advanced_heartbeat` 拆成两半；生成码 `CHandleAppendResponseMsg` 的 `new_match_index < MAX` 义务在消息枚举变大后 Z3 不再自动找到，经 `raft_transpile.toml` 给 `CHandleAppendResponse` 加冗余 `s.log@.len() < MAX` 让转译器在调用点注入 `s_mid@.log == s@.log`（转译器另修一处空字段模式 `{ , .. }` 的输出 bug） |
 
 行数标定（2026-09-09）：原子 spec 1,692 行（`raft.rs` 700 + `raft_refinement.rs` 515 +

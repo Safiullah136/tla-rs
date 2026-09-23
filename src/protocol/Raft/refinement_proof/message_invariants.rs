@@ -26,6 +26,10 @@ verus! {
                 LRaftMessage::AppendResponse { follower, .. } => p.src == follower,
                 LRaftMessage::PreVote { candidate, .. } => p.src == candidate,
                 LRaftMessage::PreVoteResponse { voter, .. } => p.src == voter,
+                // [A8] an echo names its sender; a probe and a read answer name nobody
+                LRaftMessage::ReadProbe { .. } => true,
+                LRaftMessage::ReadAck { voter, .. } => p.src == voter,
+                LRaftMessage::ReadIndexResp { .. } => true,
             }
         }
     }

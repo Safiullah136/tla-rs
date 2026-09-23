@@ -196,7 +196,8 @@ These are conditions the verifier required and that turned out to be documented 
 test-only interfaces. Listed so the count is honest: seven sites were flagged in A5, two are
 Findings 1 and 2; A7-2 flagged three more, two are Findings 3 and 4 and the third is a spec
 coverage gap below; A7-4 flagged one more (the re-forwarding row), an input-validation item;
-A7-5's reading of `try_batching` found the merge shape below, harmless upstream.
+A7-5's reading of `try_batching` found the merge shape below, harmless upstream; A8 flagged two
+input-contract items (context uniqueness, empty context), both documented upstream behaviour.
 
 | Site | Required condition | Why it is not a defect |
 |---|---|---|
@@ -207,6 +208,8 @@ A7-5's reading of `try_batching` found the merge shape below, harmless upstream.
 | `set_randomized_election_timeout` | `min <= t < max` | `#[doc(hidden)]` test interface |
 | `try_batching` with `batch_append` (A7-5) | the merged `MsgAppend` must carry entries contiguous from `index + 1` (the spec's packet shape) | the continuity check is vacuous for a queued entry-less append, so a rejection that moves `next_idx` below that message's prev yields entries starting below `index + 1` (witness `batch_append_merges_into_empty_append_at_a_different_prev`). Harmless upstream: the follower checks every entry by its own index (a matching follower already holds them, a lagging one rejects at prev), and the leader's log ends at prev at merge time so the commit cannot run past it. `batch_append` stays outside the gate (B30) because no spec packet has that shape |
 | `step_follower`: re-forwarding a forwarded `MsgTransferLeader` (A7-4) | the message's term must be unset when a follower forwards it (`send` aborts otherwise) | a forwarded transfer request carries the forwarder's term and is addressed to its leader; only that leader (which handles it) or a node past that term (which ignores it) can receive it, so a follower with a known leader never sees one in a correct run. Recorded as boundary assumption B29 and refused at the boundary; same "unvalidated network input" class as the heartbeat commit bound |
+| `read_only.rs`: a read context reused within one leader term (A8) | a context names one read per leader term (the spec's `served_ctxs` guard; port row B31) | raft-rs matches echoes to requests by context; a stale echo of an earlier round with the same context would be counted for the new round, so the read index could fall short of what was committed when the read was requested. Upstream documents context uniqueness as the caller's duty (`ReadState`'s doc comment: "given a unique id as request_ctx"); the certificate covers exactly that contract, stated as a `requires` of `step_checked` / `RawNode::read_index` |
+| `step_leader`: a read request with an empty context (A8) | the context is non-empty (port row B32) | raft-rs never answers it: heartbeats treat an empty context as "none" and `handle_heartbeat_response` returns before counting an empty echo. Liveness only; the validator drops it |
 | `step`: answer to a lower-term leader under `pre_vote` / `check_quorum` (A7-2) | the `MsgAppendResponse` it sends (not rejected, index 0, at the node's own term) needs a spec action | a spec coverage gap, not a defect: the answer claims no match; the spec's refusal action was widened so that an entry-less append at prev 0 may be answered with a refusal at 0, and the view reads a non-rejected index-0 answer as that refusal |
 
 ## Candidates not yet flagged by the verifier

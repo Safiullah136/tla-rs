@@ -20,6 +20,7 @@
 
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::read_index::*;
 use crate::protocol::Raft::raft_composite::*;
 use vstd::prelude::*;
 
@@ -98,6 +99,17 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
             LGrantPreVote(s, s_, c, pt, pllt, plli, pid, sent_packets)
     ||| exists |pt: int, pllt: int, plli: int, pid: int, sent_packets: Seq<LRaftMessage>|
             LRejectPreVote(s, s_, c, pt, pllt, plli, pid, sent_packets)
+    // [A8] ReadIndex: a request is queued (or answered at once on a single
+    // server), probes go out per follower, a peer echoes a probe of its term,
+    // the leader counts an echo and answers the reads it completes.
+    ||| exists |ctx: int, ho: bool, o: int, sent_packets: Seq<LRaftMessage>|
+            LReadRequest(s, s_, c, ctx, ho, o, sent_packets)
+    ||| exists |f: int, ctx: int, sent_packets: Seq<LRaftMessage>|
+            LSendReadProbe(s, s_, c, f, ctx, sent_packets)
+    ||| exists |pt: int, ctx: int, sent_packets: Seq<LRaftMessage>|
+            LReadAck(s, s_, c, pt, ctx, sent_packets)
+    ||| exists |at: int, ctx: int, v: int, sent_packets: Seq<LRaftMessage>|
+            LReadRecvAck(s, s_, c, at, ctx, v, sent_packets)
 }
 
 /// The composite (transpiled) spec's domain relative to the atomic one; a
@@ -513,6 +525,10 @@ ensures
             // [A7] the composite layer ignores pre-vote messages: a stutter
             LRaftMessage::PreVote { .. } => { assert(s_ == s); }
             LRaftMessage::PreVoteResponse { .. } => { assert(s_ == s); }
+            // [A8] and the read messages
+            LRaftMessage::ReadProbe { .. } => { assert(s_ == s); }
+            LRaftMessage::ReadAck { .. } => { assert(s_ == s); }
+            LRaftMessage::ReadIndexResp { .. } => { assert(s_ == s); }
         }
     } else {
         // LTryAdvanceCommitIndex

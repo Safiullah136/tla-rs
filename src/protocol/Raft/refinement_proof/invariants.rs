@@ -1,5 +1,6 @@
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::read_index::*;
 use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
@@ -783,6 +784,8 @@ verus! {
         //   with term t, then server_id == j.
         //   Sub-cases on LNext branch for server_id:
 
+        // [A8] the read actions move nothing the election looks at
+        lemma_read_actions_frame(s, s_, c);
         // We prove by examining each pair (i, j):
         assert forall |i: int, j: int| #![trigger ds_.server_states[i], ds_.server_states[j]]
             0 <= i < ds_.num_servers && 0 <= j < ds_.num_servers
@@ -1291,6 +1294,50 @@ verus! {
         // New packets: src == server_id, msg identity field == c.my_id == server_id.
         // All actions explicitly set identity fields to c.my_id (verified by SMT
         // unfolding of RaftActionProduces + action definitions).
+        // [A8] the read actions' sends: an echo names its sender, the rest name nobody
+        assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)]
+            ds_.network.contains(p) && !ds.network.contains(p) implies {
+                &&& 0 <= p.src < ds_.num_servers
+                &&& 0 <= p.dst < ds_.num_servers
+                &&& match p.msg {
+                    LRaftMessage::RequestVote { candidate, .. } => p.src == candidate,
+                    LRaftMessage::VoteResponse { voter, .. } => p.src == voter,
+                    LRaftMessage::AppendEntries { leader, .. } => p.src == leader,
+                    LRaftMessage::AppendResponse { follower, .. } => p.src == follower,
+                    LRaftMessage::PreVote { candidate, .. } => p.src == candidate,
+                    LRaftMessage::PreVoteResponse { voter, .. } => p.src == voter,
+                    LRaftMessage::ReadProbe { .. } => true,
+                    LRaftMessage::ReadAck { voter, .. } => p.src == voter,
+                    LRaftMessage::ReadIndexResp { .. } => true,
+                }
+            } by {
+            let (sid, sp, rf) = lemma_new_packet_witness(ds, ds_, p);
+            let s = ds.server_states[sid];
+            let s_ = ds_.server_states[sid];
+            let c = ds.server_constants[sid];
+            let i = choose |i: int| 0 <= i < sp.len() && p.msg == #[trigger] sp[i];
+            assert(c.my_id == sid);
+            if (exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sp))
+                || (exists |f: int, ctx: int| LSendReadProbe(s, s_, c, f, ctx, sp)) {
+                lemma_read_actions_send_reads(s, s_, c, sp, i);
+            }
+            if rf is Some {
+                let pkt = choose |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
+                    &&& rf == Some(pkt.src)
+                    &&& ds.network.contains(pkt)
+                    &&& pkt.dst == sid
+                    &&& RaftMessageAction(s, s_, c, pkt.msg, sp)
+                };
+                match pkt.msg {
+                    LRaftMessage::ReadProbe { term, ctx } => {
+                        if !LStepDown(s, s_, c, term, sp) { assert(LReadAck(s, s_, c, term, ctx, sp)); }
+                    },
+                    LRaftMessage::ReadAck { .. } => { lemma_message_action_read_msg(s, s_, c, pkt.msg, sp, i); },
+                    LRaftMessage::ReadIndexResp { .. } => { lemma_message_action_read_msg(s, s_, c, pkt.msg, sp, i); },
+                    _ => {},
+                }
+            }
+        }
     }
 
     /// Extract step parameters from RaftDistributedNext.
@@ -1341,7 +1388,7 @@ verus! {
                         &&& pkt.src == server_id
                         &&& 0 <= pkt.dst < ds.num_servers
                         &&& (exists |i: int| 0 <= i < sp.len() && pkt.msg == sp[i])
-                        &&& (match rf {
+                        &&& (pkt.msg is ReadIndexResp || match rf {
                             Some(src) => pkt.dst == src,
                             None => true,
                         })
@@ -1470,6 +1517,10 @@ verus! {
             msg is RequestVote,
             s_.voted_for == msg->RequestVote_candidate,
     {
+        // [A8] a read message triggers a read action, which sends read messages
+        if msg is ReadProbe || msg is ReadAck || msg is ReadIndexResp {
+            lemma_message_action_read_msg(s, s_, c, msg, sent_packets, i);
+        }
     }
 
     /// If RaftActionProduces outputs a granted VoteResponse, the action must be
@@ -1501,6 +1552,17 @@ verus! {
         // LHandleRequestVoteMsg → LGrantVote produces a granted VoteResponse.
         // The other branches (LTimeout, LClientRequest, LSendAppendEntries,
         // LTryAdvanceCommitIndex) never produce VoteResponse messages.
+        // [A8] nor do the read actions
+        lemma_produces_not_read(ds, server_id, s, s_, c, sent_pkts, recv_from, i);
+        if recv_from is Some {
+            let pkt = choose |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
+                &&& recv_from == Some(pkt.src)
+                &&& ds.network.contains(pkt)
+                &&& pkt.dst == server_id
+                &&& RaftMessageAction(s, s_, c, pkt.msg, sent_pkts)
+            };
+            lemma_lhandle_message_granted_vote_response(s, s_, c, pkt.msg, sent_pkts, i);
+        }
     }
 
     /// When LHandleMessage processes a RequestVote and grants a vote,
@@ -1535,6 +1597,10 @@ verus! {
         // The candidate_log_ok check is candidate_log_ok(s_mid, last_log_term, last_log_index).
         // Since s_mid.log == s.log, this gives us candidate_log_ok against s.log.
         // LGrantVote: s_.log == s_mid.log == s.log.
+        // [A8] a read message triggers a read action, which sends read messages
+        if msg is ReadProbe || msg is ReadAck || msg is ReadIndexResp {
+            lemma_message_action_read_msg(s, s_, c, msg, sent_packets, 0);
+        }
     }
 
     /// If RaftActionProduces outputs a RequestVote, the action must be LTimeout,
@@ -1558,6 +1624,8 @@ verus! {
     {
         // RaftActionProduces disjunction: only LTimeout produces RequestVote.
         // LTimeout: sent_packets == seq![RequestVote{term: s.current_term+1, ...}]
+        // [A8] the read actions send read messages
+        lemma_produces_not_read(ds, server_id, s, s_, c, sent_pkts, recv_from, i);
     }
 
     /// New packets satisfy VoteResponseIntegrity: any granted VoteResponse
@@ -1587,7 +1655,7 @@ verus! {
                     &&& pkt.src == server_id
                     &&& 0 <= pkt.dst < ds.num_servers
                     &&& (exists |i: int| 0 <= i < sent_pkts.len() && pkt.msg == sent_pkts[i])
-                    &&& (match recv_from {
+                    &&& (pkt.msg is ReadIndexResp || match recv_from {
                         Some(src) => pkt.dst == src,
                         None => true,
                     })
@@ -1715,7 +1783,7 @@ verus! {
                         &&& pkt.src == server_id
                         &&& 0 <= pkt.dst < ds.num_servers
                         &&& (exists |i: int| 0 <= i < sp.len() && pkt.msg == sp[i])
-                        &&& (match rf {
+                        &&& (pkt.msg is ReadIndexResp || match rf {
                             Some(src) => pkt.dst == src,
                             None => true,
                         })
@@ -1729,7 +1797,7 @@ verus! {
                 &&& pkt.src == server_id
                 &&& 0 <= pkt.dst < ds.num_servers
                 &&& (exists |i: int| 0 <= i < sent_packets.len() && pkt.msg == sent_packets[i])
-                &&& (match received_from {
+                &&& (pkt.msg is ReadIndexResp || match received_from {
                     Some(src) => pkt.dst == src,
                     None => true,
                 })
@@ -1781,6 +1849,8 @@ verus! {
 
                         // If a VoteResponse packet is sent in this model, it comes from
                         // handling RequestVote.
+                        // [A8] and not from a read action
+                        lemma_produces_not_read(ds, server_id, s, s_, c, sent_packets, received_from, i);
                         let req_pkt = choose |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
                             &&& received_from == Some(pkt.src)
                             &&& ds.network.contains(pkt)
@@ -1791,6 +1861,7 @@ verus! {
                         assert(req_pkt.dst == server_id);
                         assert(received_from == Some(req_pkt.src));
                         assert(RaftMessageAction(s, s_, c, req_pkt.msg, sent_packets));
+                        lemma_lhandle_message_granted_vote_response(s, s_, c, req_pkt.msg, sent_packets, i);
                         assert(req_pkt.msg is RequestVote);
 
                         let req_term = req_pkt.msg->RequestVote_term;
@@ -1964,7 +2035,7 @@ verus! {
                     &&& pkt.src == server_id
                     &&& 0 <= pkt.dst < ds.num_servers
                     &&& (exists |i: int| 0 <= i < sent_pkts.len() && pkt.msg == sent_pkts[i])
-                    &&& (match recv_from {
+                    &&& (pkt.msg is ReadIndexResp || match recv_from {
                         Some(src) => pkt.dst == src,
                         None => true,
                     })
@@ -2122,22 +2193,14 @@ verus! {
         ensures
             p.msg->RequestVote_last_log_term < p.msg->RequestVote_term,
     {
-        lemma_distributed_next_implies_legacy(ds, ds_);
-        let server_id = choose |sid: int|
-            #![trigger ds.server_states[sid]]
-        {
-            &&& 0 <= sid < ds.num_servers
-            &&& LNextAtomic(ds.server_states[sid], ds_.server_states[sid],
-                       ds.server_constants[sid])
-            &&& (forall |j: int| #![trigger ds_.server_states[j]]
-                0 <= j < ds.num_servers && j != sid ==>
-                ds_.server_states[j] == ds.server_states[j])
-        };
+        // p is new → comes from LTimeout (only action creating RequestVote)
+        // [A8] via the step's witness, with the read actions excluded
+        let (server_id, sp, rf) = lemma_new_packet_witness(ds, ds_, p);
         let s = ds.server_states[server_id];
         let s_ = ds_.server_states[server_id];
         let c = ds.server_constants[server_id];
-
-        // p is new → comes from LTimeout (only action creating RequestVote)
+        let i = choose |i: int| 0 <= i < sp.len() && p.msg == #[trigger] sp[i];
+        lemma_produces_not_read(ds, server_id, s, s_, c, sp, rf, i);
         assert(LTimeout(s, s_, c, seq![p.msg]));
         let t = p.msg->RequestVote_term;
         let last_term = p.msg->RequestVote_last_log_term;
@@ -2227,7 +2290,16 @@ verus! {
                     // New packet: LTimeout is the only action that creates RequestVote.
                     // LTimeout: s_.current_term == s.current_term + 1 == T,
                     //           has_voted = true, voted_for = c.my_id = server_id = d.
-                    assert(c.my_id == server_id);
+                    // [A8] through the step's witness, with the read actions excluded
+                    let (sid2, sp, rf) = lemma_new_packet_witness(ds, ds_, p);
+                    let s2 = ds.server_states[sid2];
+                    let s2_ = ds_.server_states[sid2];
+                    let c2 = ds.server_constants[sid2];
+                    let i = choose |i: int| 0 <= i < sp.len() && p.msg == #[trigger] sp[i];
+                    lemma_produces_not_read(ds, sid2, s2, s2_, c2, sp, rf, i);
+                    assert(LTimeout(s2, s2_, c2, sp));
+                    assert(c2.my_id == sid2);
+                    assert(d == sid2 && p.src == sid2);
                 }
             }
         };
@@ -2423,7 +2495,7 @@ verus! {
                         &&& pkt.src == server_id
                         &&& 0 <= pkt.dst < ds.num_servers
                         &&& (exists |i: int| 0 <= i < sp.len() && pkt.msg == sp[i])
-                        &&& (match rf {
+                        &&& (pkt.msg is ReadIndexResp || match rf {
                             Some(src) => pkt.dst == src,
                             None => true,
                         })
@@ -2447,6 +2519,15 @@ verus! {
                 let t = p_req.msg->RequestVote_term;
                 let d = p_req.msg->RequestVote_candidate;
                 let v = p_vote.msg->VoteResponse_voter;
+                // [A8] a new vote packet did not come from a read action
+                if !ds.network.contains(p_req) {
+                    let i = choose |i: int| 0 <= i < sent_packets.len() && p_req.msg == #[trigger] sent_packets[i];
+                    lemma_produces_not_read(ds, server_id, s, s_, c, sent_packets, received_from, i);
+                }
+                if !ds.network.contains(p_vote) {
+                    let i = choose |i: int| 0 <= i < sent_packets.len() && p_vote.msg == #[trigger] sent_packets[i];
+                    lemma_produces_not_read(ds, server_id, s, s_, c, sent_packets, received_from, i);
+                }
                 if p_vote.msg->VoteResponse_granted && t == p_vote.msg->VoteResponse_term && v == d {
                     if ds.network.contains(p_req) && ds.network.contains(p_vote) {
                         // Case 1: both old — IH

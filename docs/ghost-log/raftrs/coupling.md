@@ -65,13 +65,14 @@ raft-rs 在角色切换时用 `reset()` 清空 `prs.votes` 和所有 `matched`�
 | `MsgRequestVote{term, from, index, log_term, commit, commit_term}` | `RequestVote{term, candidate: from, last_log_index: index, last_log_term: log_term, commit, commit_term}` | `campaign_kind` 构造 |
 | `MsgRequestVoteResponse{term, from, reject, commit, commit_term}` | `VoteResponse{term, granted: !reject, voter: from, commit, commit_term}` | 同意路径 commit 字段为默认 0，与 `LGrantVote` 一致 |
 | `MsgAppend{term, from, index, log_term, entries, commit}` | `AppendEntries{term, leader: from, prev_index: index, prev_term: log_term, entry_term: entries[0].term ∣ 0, value: value_view(entries[0].data) ∣ 0, has_entry: len == 1, leader_commit: commit}` | 配置门 `max_size_per_msg = 0` 使 `entries()` 至多返回一条（`limit_size` 首条必留） |
-| `MsgHeartbeat{term, from, commit}` | `AppendEntries{term, leader: from, prev_index: 0, prev_term: 0, entry_term: 0, value: 0, has_entry: false, leader_commit: commit}` | 心跳视图；`context` 门外恒空 |
+| `MsgHeartbeat{term, from, commit, context}` | `AppendEntries{term, leader: from, prev_index: 0, prev_term: 0, entry_term: 0, value: 0, has_entry: false, leader_commit: commit}`；**A8**：`context` 非空时是两个分量，第 1 分量 `ReadProbe{term, ctx: ctx_view(context)}`（`msg_view_at`，标签 `SendReadProbe{follower, ctx}`） | 心跳视图；`ctx_view` 是字节串到整数的单射编码（`coupling.rs`） |
 | `MsgAppendResponse{term, from, index, reject, reject_hint, log_term, commit}` | `AppendResponse{term, success: !reject ∧ index > 0, match_index: if reject { 0 } else { index }, follower: from}` | 拒绝时 `index`（= 请求的 prev）、`reject_hint`、`log_term` 合法遗忘；`commit` 合法遗忘。**A7-2**：非拒绝但 `index == 0` 的应答不声称任何 match（raft-rs 对低任期 leader 的回应、对 prev 0 空 AE 的接受应答同此 wire 形状），读作 `LRejectAppendEntries` 的 0 拒绝（spec 第四守卫） |
-| `MsgHeartbeatResponse{term, from, commit}` | `AppendResponse{term, success: true, match_index: 0, follower: from}` | 与 `LFollowerHeartbeat` 的应答一致 |
+| `MsgHeartbeatResponse{term, from, commit, context}` | `AppendResponse{term, success: true, match_index: 0, follower: from}`；**A8**：`context` 非空时第 1 分量 `ReadAck{term, ctx: ctx_view(context), voter: from}` | 与 `LFollowerHeartbeat` 的应答一致；回声闭合到 `LReadAck` |
+| `MsgReadIndexResp{term, from, to, index, entries}`（A8） | `ReadIndexResp{term, ctx: ctx_view(entries[0].data), index, origin: rank(to)}` | 转发读的答复；follower 侧走 `LCommitByVote(term, index, term)`；组合定理按 `origin` 路由（`pkt_dst`） |
 | `MsgHup` / `MsgBeat` / `MsgPropose`（本地） | 开组触发 `Tick` | 不是网络消息，不进视图 |
 | `MsgRequestPreVote{term, from, index, log_term, commit, commit_term}`（A7-2） | `PreVote{term, candidate: from, last_log_index: index, last_log_term: log_term, commit, commit_term}` | `campaign_kind(PreElection)` 构造，`term = self.term + 1`（`pv_view`） |
 | `MsgRequestPreVoteResponse{term, from, reject, commit, commit_term}`（A7-2） | `PreVoteResponse{term, granted: !reject, voter: from, commit, commit_term}` | 同意路径 commit 为 0/0（B24） |
-| `MsgSnapshot`、`MsgSnapStatus`、`MsgUnreachable`、`MsgTransferLeader`、`MsgTimeoutNow`、`MsgReadIndex(Resp)`、`MsgCheckQuorum` | 无 | 非建模类型：零语义消息，在证书外（A7-1 的 E1） |
+| `MsgSnapshot`、`MsgSnapStatus`、`MsgUnreachable`、`MsgTransferLeader`、`MsgTimeoutNow`、`MsgReadIndex`、`MsgCheckQuorum` | 无 | 非建模类型：零语义消息，在证书外（A7-1 的 E1）；`MsgReadIndex`（本地或转发来的读请求）在 leader 侧开 Tick 组闭合到 `LReadRequest` |
 
 `send()` 给非投票类消息补 `m.term = self.term`，所以每条 AppendEntries / 响应的 `term`
 都是发送时的当前任期，与 spec 消息的 `term` 字段一致。
@@ -282,6 +283,11 @@ Follower 时无标记写入，stutter。
 | `LFollowerHeartbeat` | `handle_heartbeat` | Recv(AppendEntries 心跳视图) |
 | `LCommitByVote` | `maybe_commit_by_vote`（拒票路径、投票响应路径） | Recv(RequestVote / VoteResponse / PreVote / PreVoteResponse) |
 | `LPreVote` / `LGrantPreVote` / `LRejectPreVote`（A7-2） | `campaign_kind(PreElection)`；`step` 的 PreVote 分支（含 `<` 前奏的拒绝） | Tick / Recv(PreVote) |
+| `LReadRequest`（A8） | `step_leader` 的 `MsgReadIndex` 臂，拆成 `step_leader_read_index`（`step_leader` 本身已到 rlimit）：`commit_to_current_term` 守卫 → 单节点直接答复（`handle_ready_read_index`），否则 `add_request` + 带 context 的心跳广播 | Tick（`MsgReadIndex` 是本地 / 转发消息） |
+| `LSendReadProbe`（A8） | `send_heartbeat(ctx)`：带 context 的心跳的第 1 分量（`ghost_emit` 每条消息按分量数发段） | Tick / Recv 组内 |
+| `LReadAck`（A8） | `handle_heartbeat` 回声 context：应答的两个分量在 wire push 之前各记一段（`lemma_wire_ok_send2`） | Recv(ReadProbe，心跳的第 1 分量) |
+| `LReadRecvAck`（A8） | `handle_heartbeat_response` 的读尾巴，拆成 `handle_read_ack`（同样为 rlimit）：`recv_ack`（`[pending_reads]`）→ `has_quorum` → `advance`（`[pending_reads] [served_ctxs]`）→ 逐条 `→ MsgReadIndexResp`；ctx 不再挂起则回滚 | Recv(ReadAck，应答的第 1 分量) |
+| `LCommitByVote`（A8 新来源） | `step_follower` 的 `MsgReadIndexResp`：`read_states.push`（宿主输出，不建模）+ `maybe_commit(index, term)` | Recv(ReadIndexResp) |
 
 ## 5. 阻塞与待办
 
@@ -315,6 +321,9 @@ Follower 时无标记写入，stutter。
 | B27 | API 契约（A7-3） | `assign_commit_groups` 对每对 `(peer, group)` 断言 `group > 0`（上游文档："`group_id` should be larger than 0"） | requires：`forall i. ids[i].1 > 0`；宿主按文档调用。`commit_group_id` 不进任何视图，赋值保 `inv`（`lemma_inv_after_group_change`） |
 | B28 | 边界条件（A7-4） | `MsgTimeoutNow` / `MsgTransferLeader` 带任期但不建模；任期高于本节点时前奏会 `become_follower`，而模型的 LStepDown 绑定在收到的建模包上 | `step_pre`：两种类型 ⟹ `m.term <= term`（leader 的 TimeoutNow 到达已 match 其日志的 follower，转发的 TransferLeader 到达它指名的 leader：正确运行下恒成立）；`valid_incoming` 判定并丢弃 |
 | B29 | 边界条件（A7-4，**验证器标出**） | follower 转发 `MsgTransferLeader` 时 `send` 给它附任期；若这条消息到达另一个认得 leader 的 follower，会被再次转发，`send` 的 "term should not be set" 断言触发 | `step_pre`：`MsgTransferLeader ∧ term ≠ 0 ∧ term == 本任期 ∧ Follower ⟹ leader_id == INVALID`（它只到达指名的 leader，或任期已过的节点）；`valid_incoming` 判定并丢弃；`findings.md` 非缺陷表 |
+| B31 | 调用方前置（A8） | 同一 leader 任期内重复使用 context：raft-rs 用 context 匹配回声，答完后再次请求同一 context 会把滞留的旧回声算进新一轮（读索引可能落后于请求时的提交长度）；上游文档把 context 唯一性写成调用方义务 | spec 守卫 `!pending ∧ !served`；端口 `step_pre` 的 ghost 行 `read_ctx_fresh`，`valid_incoming` 判定不了，作为 `step_checked` / `RawNode::read_index` 的 `requires` 交给调用方；`findings.md` 非缺陷表 |
+| B32 | 边界条件（A8） | 空 context 的读请求：raft-rs 永远不会答复它（心跳把空 context 当"无"，`handle_heartbeat_response` 对空 context 直接返回），且 `msg_view_count` 以 context 非空区分两分量 | `step_pre`：`MsgReadIndex ⟹ entries[0].data 非空 ∧ term == 0 ∧ (from == INVALID ∨ from 是 voter)`；`valid_incoming` 判定并丢弃 |
+| B33 | 配置门（A8，已有） | `ReadOnlyOption::LeaseBased` 靠时钟，永久出界 | `config_in_gate_spec` 的 `read_only_option == Safe`（`reads_ok` 里也带着，`step_leader` 的 LeaseBased 分支证为不可达） |
 | B30 | 配置门（A7-5） | `batch_append` 的 `try_batching` 可把新 entries 并入队列里一条空追加，得到 `entries` 起点低于 `index + 1` 的 MsgAppend（上游见证 `batch_append_merges_into_empty_append_at_a_different_prev`）；上游无害，但 spec 无此形状的包 | `batch_append = false` 留门外（`gate_base` 的 `!batch_append`、`send_pre`）；纳入需要"载荷不超过 prev 的追加读作空追加"的视图规则与 follower 侧的等价证明，见 `port-audit.md` §6.5 |
 
 ## 6. 落地形态（A3 完成，2026-09-08）

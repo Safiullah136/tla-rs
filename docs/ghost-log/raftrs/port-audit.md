@@ -406,6 +406,53 @@ follower 已经持有那些 entries（no-op，commit 也不会越过 p，因为�
 默认配置，留门外。此外 BR3 原计划的"修改即重发"本身不难（`ghost_emit` 改为对"变过的"消息重记），
 留待需要时做。
 
+### 6.6 A8：ReadIndex，强的一档（2026-09-23）
+
+`MsgReadIndex` / `MsgReadIndexResp` 出门（§3.2 的 gate 表相应缩短），`read_only.rs` 六个方法进验证区
+（`new` / `add_request` / `recv_ack` / `advance` / `last_pending_request_ctx` / `pending_read_count`），
+`handle_ready_read_index` 进验证区，`RawNode::read_index` 进门。spec 侧见 `spec/raft-spec.md` §1 末与 §4
+（四动作三消息、定理 `ReadsLinearizable`）；耦合见 `coupling.md` §2.1 三行、§4 五行、B31–B33。要点：
+
+- **`read_only.rs` 的数据结构**：`VecDeque<Vec<u8>>` 直接用 vstd 的规约（`push_back` / `pop_front` /
+  index；`back()` 无规约，T3 改为末位索引）；`HashMap<Vec<u8>, ReadIndexStatus>` 靠一条 T7 公理
+  `axiom_vec_u8_obeys_key_model`（vstd 文档要求非原始 key 类型由用户声明；`Vec<u8>` 的 hash / `==` / clone
+  都按字节，正是 key model 的三条）及其推论 `lemma_vec_u8_same_key`（字节相同即同一 key）。切片 key 的查找
+  vstd 只对"拥有型 key"建模，T3 改为先 `to_vec` 再查（每次一次分配）。`advance` 的
+  `iter().position(closure)` 改为索引循环（闭包里的 `fatal!` 保留，`wf` 下证不可达）；`recv_ack` 返回
+  acks 的拷贝而非引用（T3）。结构不变量 `ReadOnly::wf`：队列恰好列出 map 的 key、各一次、每条状态的
+  请求载荷就是它的 key。
+- **视图 V4**：`reads_view = queue.map(i ↦ {ctx_view(ctx_at(i)), status.index, origin ← req.from, acks ↦ rank})`，
+  `served_ctxs` 是 ghost 影子 `served_g`（raft-rs 不记已答复的 context）；`reset` 把两者清空并按需
+  记 `Set`。`ctx_view` 是字节串到 int 的单射（基 256 移一位编码，`lemma_ctx_view_injective`）。
+- **捆包视图再用一次（BR1）**：带 context 的心跳 = `[AppendEntries 心跳, ReadProbe]`，其应答 =
+  `[AppendResponse, ReadAck]`；`msg_view_count` 以 context 非空区分。follower 侧 `handle_heartbeat` 把两个分量
+  各记一段（`LFollowerHeartbeat`、`LReadAck`）**再**做 wire push（`lemma_wire_ok_send2`：E1 只要求"队列里
+  的消息已被记录"，记录先于入队合法）。leader 侧 `handle_heartbeat_response` 的第 0 分量组仍回滚，第 1
+  分量开 Recv 组（拆成 `handle_read_ack`，与 `step_leader` 的读臂 `step_leader_read_index` 一样是为了
+  rlimit）：`recv_ack` 找不到则回滚，找到则 `[pending_reads]`，`has_quorum` 为真再 `advance`
+  → `[pending_reads] [served_ctxs]` → 逐条 `MsgReadIndexResp`（`Send`），闭合到 `LReadRecvAck`。
+- **两个字段带来的证明返工**：`LState` 多了 `pending_reads` / `served_ctxs` 之后，端口里每个写出
+  全字段状态字面量的地方（`become_*` / `reset` / `poll` 的 `replay` 契约、`append_state` 的分解形状
+  `decomp_shape`、`lemma_comp_action`）都要补这两个字段；非 leader 处的动作断言（`LLoseElection` /
+  `LTimeout` / `LFollowerHeartbeat` / `LFollowerStaleAppend` / `LGrantVote`）靠 `role_inv` 的
+  "非 leader 读状态为空"取得 `=~= Seq::empty()`。三处 Verus 现象值得记：递归 spec 的展开只有 1 格
+  fuel（`append_groups(0) == l`、`read_responses(term, [])` 都要单独 `assert` 才展开）；循环体里只有
+  不变量可用，循环前对未修改 ghost 变量的推论（`pre_adv.voters() == voters`）要写进不变量；
+  `send_heartbeat` 的 `context.into()`（`Arc::from`）没有 vstd 规约，改用 `set_context`（T3）。
+- **`has_quorum` 的规约改成 iff**：spec 的"未达多数派则不弹出"需要另一方向。`MajorityConfig::vote_result`
+  的计票循环从 `for v in voters.iter()` 改为快照循环（T3），循环后才能把计数与整个 voter 集关联；
+  `JointConfig::vote_result` / `ProgressTracker::has_quorum` / `is_singleton` 在 outgoing 为空（门内）时给
+  精确规约。
+- **组合定理的路由**：`ReadIndexResp` 由消息自带的 `origin` 路由（`pkt_dst`），leader 是在处理某个
+  follower 的回声时答复第三方的读，`dst_ok` 对 `ReadRecvAck` 不钉目的地；`LReadRequest` 守卫 origin 是
+  server，`read_settle_ok` 的弹出守卫再要一次。
+- **spec 文件拆分**：读动作放 `read_index.rs`（transpiler 解析 `raft.rs` 全文，其解析器不认 `#[trigger]` /
+  `choose`）；`raft.rs` 只加两个 `LState` 字段，所有列全字段的动作补 `pending_reads` / `served_ctxs`
+  （角色变化处清空、其余照抄），transpiler 为 `Seq<LReadReq>` 字段的空字面量逐字段注入
+  `lemma_empty_<field>_map`（原来只注入字典序第一个 struct-vec 字段的）。
+- 差分测试 cfg 4（`pre_vote + check_quorum + max_size_per_msg`，随机 `read_index`，Ready 打印
+  `read_states`）。
+
 ## 7. diff-2 规则（A3 起生效）
 
 - 插桩只加行：`git diff <A2 基线> -- src/ports/raftrs` 的每一个 `+` 行必须是
@@ -571,10 +618,10 @@ commit），纯 CPU 路径，不含网络与磁盘。
 
 | 层 | 文件 | 行数 | 性质 |
 |---|---|---|---|
-| 原子 spec | `protocol/Raft/{raft,raft_composite,raft_refinement,types}.rs` | 1,827 | 每个协议一份，与实现无关 |
-| 安全证明 | `protocol/Raft/refinement_proof/*.rs` | 10,238 | 每个协议一份；换实现不重做 |
-| 方法层 | `protocol/Raft/{ghost_log,ghost_log_compose}.rs` | 2,653 | ghost log 的定义、段、组合定理；换系统可复用（46 条引理是通用的） |
-| 耦合层（端口自有） | `ports/raftrs/{coupling,alpha,compose_bridge}.rs` | 2,861 | 视图、E1、逐路径引理：**这是方法真正落到 raft-rs 上的部分** |
+| 原子 spec | `protocol/Raft/{raft,raft_composite,raft_refinement,types,read_index}.rs` | 2,323 | 每个协议一份，与实现无关（A8 后；A6 时 1,827） |
+| 安全证明 | `protocol/Raft/refinement_proof/*.rs` | 12,582 | 每个协议一份；换实现不重做（A8 加读安全定理 2,344 行） |
+| 方法层 | `protocol/Raft/{ghost_log,ghost_log_compose}.rs` | 2,801 | ghost log 的定义、段、组合定理；换系统可复用（46 条引理是通用的） |
+| 耦合层（端口自有） | `ports/raftrs/{coupling,alpha,compose_bridge}.rs` | 3,357 | 视图、E1、逐路径引理：**这是方法真正落到 raft-rs 上的部分** |
 | raft-rs 模块（端口） | `ports/raftrs/` 其余 | ≈16,500 | 原版非测试代码 7,265 行（§2 探针）+ 移植与插桩 |
 
 ### 10.2 插到 raft-rs 里的行（diff-2，`port_diff2_lint.py --stats --breakdown`）
@@ -583,9 +630,9 @@ commit），纯 CPU 路径，不含网络与磁盘。
 
 | 类别 | 行数 | 说明 |
 |---|---|---|
-| ghost 行 | 2,577 | 其中：**记录** 219（`ghost_set` / `ghost_send` / `open_*` / `close_seg` 调用、`Ghost(..)` 实参、`let ghost`）；**契约** 1,061（`requires` / `ensures` / 循环 `invariant`）；**证明** 1,298（`proof {}` 块、`assert`、引理调用） |
-| 登记过的可执行改写 | 382 | 全带 `[port, T<n>]` 标签：`if let` + `get_mut` 改键检查、`iter_mut` 改键快照循环、结果命名、hasher 等 |
-| 注释 / 空行 | 397 | |
+| ghost 行 | 3,319 | 其中：**记录** 292（`ghost_set` / `ghost_send` / `open_*` / `close_seg` 调用、`Ghost(..)` 实参、`let ghost`）；**契约** 1,211（`requires` / `ensures` / 循环 `invariant`）；**证明** 1,298（`proof {}` 块、`assert`、引理调用） |
+| 登记过的可执行改写 | 500 | 全带 `[port, T<n>]` 标签：`if let` + `get_mut` 改键检查、`iter_mut` 改键快照循环、结果命名、hasher、A8 的 `read_only.rs` 等 |
+| 注释 / 空行 | 487 | |
 | `eraftpb.rs` / `errors.rs` | 116 / 22 | 手写替代模块（T2 / T8），diff-1 的账 |
 
 移植层（A1–A2，diff-1）的账在 §4–§5：逐字保留 91%。
@@ -596,25 +643,25 @@ commit），纯 CPU 路径，不含网络与磁盘。
 
 | | 行数 | 内容 |
 |---|---|---|
-| 机械 | ≈4,150 | 记录行 219 + 耦合层里的视图定义与 ghost 写入器 1,274（`msg_view`、`state_view`、`ghost_set` 系、E1 的发射机器）+ 方法层 2,653 |
-| 内核 | ≈3,475 | 端口契约 1,061 + 端口证明 1,298 + 耦合层的 52 条逐路径引理 1,116 |
-| spec 侧 | 12,065 | 原子 spec 1,827 + 安全证明 10,238：每协议一次，与 raft-rs 无关 |
+| 机械 | ≈4,580 | 记录行 292 + 耦合层里的视图定义与 ghost 写入器 1,487（`msg_view`、`state_view`、`ghost_set` 系、E1 的发射机器）+ 方法层 2,801 |
+| 内核 | ≈4,820 | 端口契约 1,211 + 端口证明 1,797 + 耦合层的 67 条逐路径引理 1,815 |
+| spec 侧 | 14,905 | 原子 spec 2,323 + 安全证明 12,582：每协议一次，与 raft-rs 无关 |
 
-内核 3,475 行对应原版 7,265 行非测试代码，比例 0.48；加上机械部分 1.05。spec 侧不摊进来：
+内核 4,820 行对应原版 7,265 行非测试代码，比例 0.66；加上机械部分 1.29（A6 收口时 0.48 / 1.05；A8 把读路径的证明加了进来）。spec 侧不摊进来：
 它是"验证 Raft"的成本，不是"验证 raft-rs"的成本，换一个 Raft 实现照用。方法层的 2,653 行
 同理。所以"负担守恒"的回答是：**每份实现要付的是耦合层 + 端口里的契约与证明，约等于原码
 行数；spec 与安全证明是一次性的**。
 
 ### 10.4 验证时间与人时
 
-- 全 crate（1,871 项，pinned Verus 0.2026.08.02）单机 wall time 见下表；rolling 0.2026.09.21 相当。
+- 全 crate（A8 后 1,970 项，pinned Verus 0.2026.08.02）单机 wall time 见下表；rolling 0.2026.09.21 相当。A6 收口时 1,871 项 / 136 s（user 540 s，7.4 GB）。
 - 人时：raft-rs 这条线 A0–A7 的全部提交落在 8 个工作日（2026-09-06 至 09-09、09-22 至 09-23，63 次提交），
   由一名研究者与 AI 助手完成；没有更细的工时记录，不作更强的声称。
 
 | 度量 | 值 |
 |---|---|
-| 全 crate 验证 wall time | 136 s（user 540 s，峰值内存 7.4 GB；AMD EPYC 7702P，Verus 并行验证） |
-| 验证项数 | 1,871 |
+| 全 crate 验证 wall time | 291 s（user 748 s，峰值内存 8.0 GB；AMD EPYC 7702P，Verus 并行验证；A8 的读路径引理与 `handle_read_ack` 是增量的大头） |
+| 验证项数 | 1,970 |
 | 自动 trigger 注记 | 0（CI 零门槛） |
 
 ## 11. 可运行宿主（A6，2026-09-23）

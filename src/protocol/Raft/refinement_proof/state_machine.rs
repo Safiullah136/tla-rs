@@ -1,5 +1,6 @@
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::read_index::*;
 use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::invariants::CommitIndexBounded;
@@ -44,6 +45,27 @@ verus! {
         pub pre_election_votes: Set<(int, int)>,
         /// The global committed prefix, extended by AdvanceCommitIndex.
         pub commit_log: Seq<LLogEntry>,
+        /// [A8] (leader, ctx) -> commit_log.len() when the read was queued:
+        /// what a linearizable read must see.
+        pub read_snaps: Map<(int, int), int>,
+        /// [A8] (leader, ctx) -> the term whose commit record reached that
+        /// length, when it exceeds the read index (-1 otherwise): a later
+        /// term that was already led when the read was queued, whose voters
+        /// can never echo the read's probe.
+        pub read_blocker: Map<(int, int), int>,
+        /// [A8] The reads answered so far, with their read index and snapshot.
+        pub ready_reads: Set<LReadyRead>,
+    }
+
+    /// [A8] A read the leader answered: the leader and its term, the read's
+    /// context, the read index it was answered with, and commit_log's length
+    /// when it was requested. ReadsLinearizable: snap <= index.
+    pub struct LReadyRead {
+        pub leader: int,
+        pub term: int,
+        pub ctx: int,
+        pub index: int,
+        pub snap: int,
     }
 
     /// Well-formedness of the distributed state
@@ -73,6 +95,9 @@ verus! {
         &&& ds.vote_log == Map::<(int, int), Seq<LLogEntry>>::empty()
         &&& ds.pre_election_votes == Set::<(int, int)>::empty()
         &&& ds.commit_log == Seq::<LLogEntry>::empty()
+        &&& ds.read_snaps == Map::<(int, int), int>::empty()
+        &&& ds.read_blocker == Map::<(int, int), int>::empty()
+        &&& ds.ready_reads == Set::<LReadyRead>::empty()
     }
 
     /// The atomic action a received message triggers, with the action's
@@ -135,6 +160,21 @@ verus! {
                 ||| LStepDown(s, s_, c, term, sent_packets)
                 ||| LCommitByVote(s, s_, c, term, commit, commit_term, sent_packets)
             },
+            // [A8] a probe is echoed at its term; an echo is counted by the
+            // leader; a read answer is a commit position of the leader's term
+            // (raft-rs: maybe_commit(m.index, m.term)).
+            LRaftMessage::ReadProbe { term, ctx } => {
+                ||| LStepDown(s, s_, c, term, sent_packets)
+                ||| LReadAck(s, s_, c, term, ctx, sent_packets)
+            },
+            LRaftMessage::ReadAck { term, ctx, voter } => {
+                ||| LStepDown(s, s_, c, term, sent_packets)
+                ||| LReadRecvAck(s, s_, c, term, ctx, voter, sent_packets)
+            },
+            LRaftMessage::ReadIndexResp { term, ctx, index, .. } => {
+                ||| LStepDown(s, s_, c, term, sent_packets)
+                ||| LCommitByVote(s, s_, c, term, index, term, sent_packets)
+            },
         }
     }
 
@@ -165,6 +205,12 @@ verus! {
             ||| (received_from is None && target is None && LLoseElection(s, s_, c, sent_packets))
             ||| (received_from is None && target is None && LAbdicate(s, s_, c, sent_packets)) // [A7-4]
             ||| (received_from is None && target is None && LPreVote(s, s_, c, sent_packets)) // [A7] broadcast
+            // [A8] a read request (local or forwarded: not a modeled packet) and
+            // the per-follower probe (a leader-driven send with a target)
+            ||| (received_from is None && target is None && (exists |ctx: int, ho: bool, o: int|
+                    LReadRequest(s, s_, c, ctx, ho, o, sent_packets)))
+            ||| (received_from is None && (exists |follower: int, ctx: int|
+                    LSendReadProbe(s, s_, c, follower, ctx, sent_packets) && target == Some(follower)))
             // (B) Message-triggered actions -- received packet must be in network
             ||| (target is None && exists |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
                     &&& received_from == Some(pkt.src)
@@ -194,6 +240,8 @@ verus! {
             ||| (received_from is None && LLoseElection(s, s_, c, sent_packets))
             ||| (received_from is None && LAbdicate(s, s_, c, sent_packets)) // [A7-4]
             ||| (received_from is None && LPreVote(s, s_, c, sent_packets)) // [A7]
+            ||| (received_from is None && (exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent_packets))) // [A8]
+            ||| (received_from is None && (exists |follower: int, ctx: int| LSendReadProbe(s, s_, c, follower, ctx, sent_packets))) // [A8]
             ||| (exists |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
                     &&& received_from == Some(pkt.src)
                     &&& ds.network.contains(pkt)
@@ -227,7 +275,7 @@ verus! {
                 &&& pkt.src == server_id
                 &&& 0 <= pkt.dst < ds.num_servers
                 &&& (exists |i: int| 0 <= i < sent_packets.len() && pkt.msg == sent_packets[i])
-                &&& (match received_from {
+                &&& (pkt.msg is ReadIndexResp || match received_from {
                     Some(src) => pkt.dst == src,
                     None => true,
                 })
@@ -245,6 +293,14 @@ verus! {
                 None => true,
             },
         }
+    }
+
+    /// [A8] `routed`, except that a read answer (ReadIndexResp) goes to the
+    /// follower that forwarded the read, wherever that is: the leader answers
+    /// reads while counting an echo from someone else. No invariant reads a
+    /// ReadIndexResp's destination.
+    pub open spec fn routed_msg(received_from: Option<int>, target: Option<int>, pkt: LRaftPacket) -> bool {
+        pkt.msg is ReadIndexResp || routed(received_from, target, pkt.dst)
     }
 
     // -------------------------------------------------------------------------
@@ -347,6 +403,64 @@ verus! {
                     ds.pre_election_votes
                 },
             })
+        // [A8] a read queued: its snapshot and blocker recorded; reads answered:
+        // recorded with their snapshot.
+        &&& ds_.read_snaps == (match queued_read(s, s_) {
+                Option::Some(ctx) => ds.read_snaps.insert((server_id, ctx), ds.commit_log.len() as int),
+                Option::None => ds.read_snaps,
+            })
+        &&& ds_.read_blocker == (match queued_read(s, s_) {
+                Option::Some(ctx) => ds.read_blocker.insert((server_id, ctx), blocker_of(ds, s)),
+                Option::None => ds.read_blocker,
+            })
+        &&& ds_.ready_reads == ds.ready_reads.union(ready_of(ds, server_id, s, s_))
+    }
+
+    /// [A8] The context of the read this step queued (LReadRequest on a
+    /// cluster of more than one server): the queue grew by one.
+    pub open spec fn queued_read(s: LState, s_: LState) -> Option<int> {
+        if s_.pending_reads.len() > s.pending_reads.len() {
+            Option::Some(s_.pending_reads.last().ctx)
+        } else {
+            Option::<int>::None
+        }
+    }
+
+    /// [A8] The blocker of a read queued now at leader `s`: when commit_log is
+    /// longer than the read index (s.commit_index), the term whose commit
+    /// record reached that length (CommitLogOk: one exists); -1 otherwise.
+    pub open spec fn blocker_of(ds: RaftDistributedState, s: LState) -> int {
+        if ds.commit_log.len() > s.commit_index {
+            choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                ds.term_log.dom().contains(t2) && ds.term_commit[t2] == ds.commit_log.len()
+        } else {
+            -1
+        }
+    }
+
+    /// [A8] The reads server `i` answered in this step: the contexts that
+    /// moved into served_ctxs. One that was pending carries its queued read
+    /// index and snapshot; one answered as it was requested (a single-server
+    /// cluster) carries the current commit index and commit_log length.
+    pub open spec fn ready_of(ds: RaftDistributedState, i: int, s: LState, s_: LState) -> Set<LReadyRead> {
+        s_.served_ctxs.filter(|ctx: int| !s.served_ctxs.contains(ctx)).map(|ctx: int| ready_read_of(ds, i, s, ctx))
+    }
+
+    /// [A8] The record of the read with context `ctx` that leader `i` (state
+    /// `s` before the step) answers.
+    pub open spec fn ready_read_of(ds: RaftDistributedState, i: int, s: LState, ctx: int) -> LReadyRead {
+        if read_ctxs(s.pending_reads).contains(ctx) {
+            let j = read_pos(s.pending_reads, ctx);
+            LReadyRead {
+                leader: i, term: s.current_term, ctx: ctx,
+                index: s.pending_reads[j].read_index, snap: ds.read_snaps[(i, ctx)],
+            }
+        } else {
+            LReadyRead {
+                leader: i, term: s.current_term, ctx: ctx,
+                index: s.commit_index, snap: ds.commit_log.len() as int,
+            }
+        }
     }
 
     /// Server step with full network semantics: the stepping server produces
@@ -375,7 +489,7 @@ verus! {
                     &&& 0 <= pkt.dst < ds.num_servers
                     &&& (exists |i: int| 0 <= i < sent_packets.len() && pkt.msg == sent_packets[i])
                     // Routing: responses go back to the sender, sends to their target
-                    &&& routed(received_from, target, pkt.dst)
+                    &&& routed_msg(received_from, target, pkt)
                 })
             // Ghost history
             &&& ghost_step(ds, ds_, server_id, s, s_, c, sent_packets)
@@ -429,6 +543,147 @@ verus! {
         }
     }
 
+    /// [A8] The step behind a new packet: the stepping server (its sender),
+    /// with the action witnesses in the target-free form.
+    pub proof fn lemma_new_packet_witness(ds: RaftDistributedState, ds_: RaftDistributedState, p: LRaftPacket)
+        -> (w: (int, Seq<LRaftMessage>, Option<int>))
+        requires RaftDistributedNext(ds, ds_), ds_.network.contains(p), !ds.network.contains(p),
+        ensures ({
+            let sid = w.0;
+            let s = ds.server_states[sid];
+            let s_ = ds_.server_states[sid];
+            let c = ds.server_constants[sid];
+            &&& 0 <= sid < ds.num_servers
+            &&& p.src == sid
+            &&& 0 <= p.dst < ds.num_servers
+            &&& (forall |j: int| #![trigger ds_.server_states[j]]
+                    0 <= j < ds.num_servers && j != sid ==> ds_.server_states[j] == ds.server_states[j])
+            &&& RaftActionProduces(ds, sid, s, s_, c, w.1, w.2)
+            &&& LNextAtomic(s, s_, c)
+            &&& (exists |i: int| 0 <= i < w.1.len() && p.msg == #[trigger] w.1[i])
+        }),
+    {
+        let sid = choose |sid: int| #![trigger ds.server_states[sid]] {
+            &&& 0 <= sid < ds.num_servers
+            &&& (forall |j: int| #![trigger ds_.server_states[j]]
+                0 <= j < ds.num_servers && j != sid ==> ds_.server_states[j] == ds.server_states[j])
+            &&& RaftServerStepWithNetwork(ds, ds_, sid)
+        };
+        let s = ds.server_states[sid];
+        let s_ = ds_.server_states[sid];
+        let c = ds.server_constants[sid];
+        lemma_step_witness_legacy(ds, ds_, sid);
+        let (sp, rf) = choose |sp: Seq<LRaftMessage>, rf: Option<int>|
+            #![trigger RaftActionProduces(ds, sid, s, s_, c, sp, rf)]
+            {
+                &&& RaftActionProduces(ds, sid, s, s_, c, sp, rf)
+                &&& (forall |pkt: LRaftPacket| ds.network.contains(pkt) ==> ds_.network.contains(pkt))
+                &&& (forall |pkt: LRaftPacket| #![trigger ds_.network.contains(pkt)] #![trigger ds.network.contains(pkt)]
+                    ds_.network.contains(pkt) && !ds.network.contains(pkt) ==> {
+                        &&& pkt.src == sid
+                        &&& 0 <= pkt.dst < ds.num_servers
+                        &&& (exists |i: int| 0 <= i < sp.len() && pkt.msg == sp[i])
+                        &&& (pkt.msg is ReadIndexResp || match rf {
+                            Some(src) => pkt.dst == src,
+                            None => true,
+                        })
+                    })
+            };
+        lemma_action_produces_implies_atomic(ds, sid, s, s_, c, sp, rf);
+        let i = choose |i: int| 0 <= i < sp.len() && p.msg == sp[i];
+        assert(0 <= i < sp.len() && p.msg == sp[i]);
+        (sid, sp, rf)
+    }
+
+    /// [A8] The read actions leave the election state alone.
+    pub proof fn lemma_read_actions_frame(s: LState, s_: LState, c: LConstants)
+        ensures
+            ((exists |ctx: int, ho: bool, o: int, sent: Seq<LRaftMessage>| LReadRequest(s, s_, c, ctx, ho, o, sent))
+             || (exists |f: int, ctx: int, sent: Seq<LRaftMessage>| LSendReadProbe(s, s_, c, f, ctx, sent))
+             || (exists |t: int, ctx: int, sent: Seq<LRaftMessage>| LReadAck(s, s_, c, t, ctx, sent))
+             || (exists |t: int, ctx: int, v: int, sent: Seq<LRaftMessage>| LReadRecvAck(s, s_, c, t, ctx, v, sent)))
+            ==> (s_.role == s.role && s_.current_term == s.current_term && s_.votes_granted == s.votes_granted
+                 && s_.has_voted == s.has_voted && s_.voted_for == s.voted_for && s_.log == s.log
+                 && s_.commit_index == s.commit_index && s_.match_index == s.match_index && s_.next_index == s.next_index),
+    {
+    }
+
+    /// [A8] A read message triggers a read action, whose sends are read
+    /// messages: a vote or append packet never comes out of one.
+    pub proof fn lemma_message_action_read_msg(
+        s: LState, s_: LState, c: LConstants, msg: LRaftMessage, sent_packets: Seq<LRaftMessage>, i: int,
+    )
+        requires
+            RaftMessageAction(s, s_, c, msg, sent_packets),
+            0 <= i < sent_packets.len(),
+            msg is ReadProbe || msg is ReadAck || msg is ReadIndexResp,
+        ensures
+            msg is ReadProbe ==> sent_packets[i] == (LRaftMessage::ReadAck { term: s.current_term, ctx: msg->ReadProbe_ctx, voter: c.my_id }),
+            (msg is ReadAck || msg is ReadIndexResp) ==> sent_packets[i] is ReadIndexResp,
+    {
+        match msg {
+            LRaftMessage::ReadProbe { term, ctx } => {
+                if !LStepDown(s, s_, c, term, sent_packets) {
+                    assert(LReadAck(s, s_, c, term, ctx, sent_packets));
+                }
+            },
+            LRaftMessage::ReadAck { term, ctx, voter } => {
+                if !LStepDown(s, s_, c, term, sent_packets) {
+                    assert(LReadRecvAck(s, s_, c, term, ctx, voter, sent_packets));
+                    lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, sent_packets, i);
+                }
+            },
+            LRaftMessage::ReadIndexResp { term, ctx, index, .. } => {},
+            _ => {},
+        }
+    }
+
+    /// [A8] The spontaneous read actions send read messages only.
+    pub proof fn lemma_read_actions_send_reads(s: LState, s_: LState, c: LConstants, sent: Seq<LRaftMessage>, i: int)
+        requires
+            0 <= i < sent.len(),
+            (exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent))
+            || (exists |f: int, ctx: int| LSendReadProbe(s, s_, c, f, ctx, sent)),
+        ensures sent[i] is ReadProbe || sent[i] is ReadIndexResp,
+    {
+        if exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent) {
+            let (ctx, ho, o) = choose |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent);
+            lemma_read_request_sends(s, s_, c, ctx, ho, o, sent, i);
+        }
+    }
+
+    /// [A8] A step whose sends include a vote or append packet took none of
+    /// the read actions: what the election-side proofs need to keep their
+    /// case analyses over RaftActionProduces.
+    pub proof fn lemma_produces_not_read(
+        ds: RaftDistributedState, server_id: int,
+        s: LState, s_: LState, c: LConstants,
+        sent: Seq<LRaftMessage>, received_from: Option<int>, i: int,
+    )
+        requires
+            RaftActionProduces(ds, server_id, s, s_, c, sent, received_from),
+            0 <= i < sent.len(),
+            !(sent[i] is ReadProbe) && !(sent[i] is ReadAck) && !(sent[i] is ReadIndexResp),
+        ensures
+            !(exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent)),
+            !(exists |f: int, ctx: int| LSendReadProbe(s, s_, c, f, ctx, sent)),
+            forall |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)]
+                ds.network.contains(pkt) && RaftMessageAction(s, s_, c, pkt.msg, sent)
+                ==> !(pkt.msg is ReadProbe) && !(pkt.msg is ReadAck) && !(pkt.msg is ReadIndexResp),
+    {
+        if (exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent))
+            || (exists |f: int, ctx: int| LSendReadProbe(s, s_, c, f, ctx, sent)) {
+            lemma_read_actions_send_reads(s, s_, c, sent, i);
+        }
+        assert forall |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)]
+            ds.network.contains(pkt) && RaftMessageAction(s, s_, c, pkt.msg, sent)
+            implies !(pkt.msg is ReadProbe) && !(pkt.msg is ReadAck) && !(pkt.msg is ReadIndexResp) by {
+            if pkt.msg is ReadProbe || pkt.msg is ReadAck || pkt.msg is ReadIndexResp {
+                lemma_message_action_read_msg(s, s_, c, pkt.msg, sent, i);
+            }
+        }
+    }
+
     /// Each RaftMessageAction arm (whose guards repeat the LNextAtomic
     /// disjunct-level guards) is a branch of LNextAtomic.
     pub proof fn lemma_message_action_implies_atomic(
@@ -445,6 +700,9 @@ verus! {
             LRaftMessage::AppendResponse { .. } => {},
             LRaftMessage::PreVote { .. } => {},
             LRaftMessage::PreVoteResponse { .. } => {},
+            LRaftMessage::ReadProbe { .. } => {},
+            LRaftMessage::ReadAck { .. } => {},
+            LRaftMessage::ReadIndexResp { .. } => {},
         }
     }
 
@@ -508,7 +766,7 @@ verus! {
                         &&& pkt.src == server_id
                         &&& 0 <= pkt.dst < ds.num_servers
                         &&& (exists |i: int| 0 <= i < sp.len() && pkt.msg == sp[i])
-                        &&& (match rf {
+                        &&& (pkt.msg is ReadIndexResp || match rf {
                             Some(src) => pkt.dst == src,
                             None => true,
                         })
@@ -529,7 +787,7 @@ verus! {
                         &&& pkt.src == server_id
                         &&& 0 <= pkt.dst < ds.num_servers
                         &&& (exists |i: int| 0 <= i < sp.len() && pkt.msg == sp[i])
-                        &&& routed(rf, tg, pkt.dst)
+                        &&& routed_msg(rf, tg, pkt)
                     })
                 &&& ghost_step(ds, ds_, server_id, s, s_, c, sp)
             };
@@ -540,12 +798,12 @@ verus! {
                 &&& pkt.src == server_id
                 &&& 0 <= pkt.dst < ds.num_servers
                 &&& (exists |i: int| 0 <= i < sp.len() && pkt.msg == sp[i])
-                &&& (match rf {
+                &&& (pkt.msg is ReadIndexResp || match rf {
                     Some(src) => pkt.dst == src,
                     None => true,
                 })
             } by {
-            assert(routed(rf, tg, pkt.dst));
+            assert(routed_msg(rf, tg, pkt));
         }
     }
 

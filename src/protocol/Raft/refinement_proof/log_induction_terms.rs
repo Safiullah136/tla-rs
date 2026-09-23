@@ -101,6 +101,8 @@ verus! {
     // TermLogsWellFormed
     // =========================================================================
 
+    // [A8] the kind analysis behind `step_ok` grew by the four read kinds
+    #[verifier::rlimit(30)]
     pub proof fn lemma_term_logs_well_formed_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_ok(ds, ds_, st),

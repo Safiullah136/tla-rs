@@ -72,6 +72,51 @@ ensures
     (*v)[idx].clone()
 }
 
+/// Helper proof: mapping over an empty Vec<CReadReq> yields an empty seq.
+proof fn lemma_empty_pending_reads_map()
+ensures
+    Seq::<CReadReq>::empty().map(|i: int, e: CReadReq| e@) =~= Seq::<LReadReq>::empty(),
+{
+}
+
+/// Helper proof: push commutes with Seq::map for CReadReq view.
+proof fn lemma_pending_reads_push_map_commute(s: Seq<CReadReq>, x: CReadReq)
+ensures
+    s.push(x).map(|i: int, e: CReadReq| e@) =~= s.map(|i: int, e: CReadReq| e@).push(x@),
+{
+}
+
+/// Helper: clone a Vec<CReadReq> preserving both raw and mapped view.
+#[verifier(external_body)]
+fn clone_pending_reads(v: &Arc<Vec<CReadReq>>) -> (res: Arc<Vec<CReadReq>>) 
+ensures
+    res@ == v@,
+    res@.map(|i: int, e: CReadReq| e@) =~= v@.map(|i: int, e: CReadReq| e@),
+{
+    v.clone()
+}
+
+/// Helper: deep-clone inner Vec from Arc<Vec<CReadReq>> for mutation.
+#[verifier(external_body)]
+fn clone_pending_reads_inner(v: &Arc<Vec<CReadReq>>) -> (res: Vec<CReadReq>) 
+ensures
+    res@ == v@,
+    res@.map(|i: int, e: CReadReq| e@) =~= v@.map(|i: int, e: CReadReq| e@),
+{
+    (**v).clone()
+}
+
+/// Helper: index into Arc<Vec<CReadReq>> with verified postcondition.
+#[verifier(external_body)]
+fn index_pending_reads(v: &Arc<Vec<CReadReq>>, idx: usize) -> (res: CReadReq) 
+requires
+    idx < v@.len(),
+ensures
+    res == v@[idx as int],
+{
+    (*v)[idx].clone()
+}
+
 /// Helper proof: mapping over an empty Vec<CRaftMessage> yields an empty seq.
 proof fn lemma_empty_msg_map()
 ensures
@@ -107,11 +152,14 @@ ensures
         votes_granted: Arc::new(HashSet::new()),
         match_index: Arc::new(HashMap::new()),
         next_index: Arc::new(HashMap::new()),
+        pending_reads: Arc::new(vec![]),
+        served_ctxs: Arc::new(HashSet::new()),
         role: CServerRole::Follower,
     };
     proof {
         lemma_empty_set_map();
         lemma_empty_log_map();
+        lemma_empty_pending_reads_map();
     }
     result
 
@@ -141,6 +189,8 @@ ensures
     votes_granted: Arc::new(__votes_granted),
     match_index: s.match_index.clone(),
     next_index: s.next_index.clone(),
+    pending_reads: Arc::new(vec![]),
+    served_ctxs: Arc::new(HashSet::new()),
 }, vec![CRaftMessage::RequestVote {
     term: (s.current_term + 1),
     candidate: c.my_id.clone(),
@@ -161,6 +211,8 @@ ensures
     proof {
         lemma_empty_set_map();
         broadcast use Set::lemma_set_map_insert_commute;
+        lemma_empty_log_map();
+        lemma_empty_pending_reads_map();
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty().push(result.1@[0]@));
     }
     result
@@ -195,6 +247,8 @@ ensures
     votes_granted: s.votes_granted.clone(),
     match_index: s.match_index.clone(),
     next_index: s.next_index.clone(),
+    pending_reads: Arc::new(vec![]),
+    served_ctxs: Arc::new(HashSet::new()),
 }, vec![CRaftMessage::VoteResponse {
     term: (*candidate_term),
     granted: true,
@@ -203,6 +257,9 @@ ensures
     commit_term: 0u64,
 }]);
     proof {
+        lemma_empty_set_map();
+        lemma_empty_log_map();
+        lemma_empty_pending_reads_map();
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty().push(result.1@[0]@));
     }
     result
@@ -235,11 +292,14 @@ ensures
     votes_granted: Arc::new(__votes_granted),
     match_index: s.match_index.clone(),
     next_index: s.next_index.clone(),
+    pending_reads: clone_pending_reads(&s.pending_reads),
+    served_ctxs: s.served_ctxs.clone(),
 }, vec![]) }
     };
     proof {
         broadcast use Set::lemma_set_map_insert_commute;
         lemma_empty_log_map();
+        lemma_empty_pending_reads_map();
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
     }
     result
@@ -270,10 +330,14 @@ ensures
     votes_granted: s.votes_granted.clone(),
     match_index: Arc::new(HashMap::new()),
     next_index: Arc::new(HashMap::new()),
+    pending_reads: Arc::new(vec![]),
+    served_ctxs: Arc::new(HashSet::new()),
 }, vec![])
     };
     proof {
+        lemma_empty_set_map();
         lemma_empty_log_map();
+        lemma_empty_pending_reads_map();
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
     }
     result
@@ -303,11 +367,14 @@ ensures
     votes_granted: Arc::new(HashSet::new()),
     match_index: s.match_index.clone(),
     next_index: s.next_index.clone(),
+    pending_reads: Arc::new(vec![]),
+    served_ctxs: Arc::new(HashSet::new()),
 }, vec![])
     };
     proof {
         lemma_empty_set_map();
         lemma_empty_log_map();
+        lemma_empty_pending_reads_map();
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
     }
     result
@@ -341,10 +408,13 @@ ensures
     votes_granted: s.votes_granted.clone(),
     match_index: s.match_index.clone(),
     next_index: s.next_index.clone(),
+    pending_reads: clone_pending_reads(&s.pending_reads),
+    served_ctxs: s.served_ctxs.clone(),
 }, vec![]) }
     };
     proof {
         lemma_empty_log_map();
+        lemma_empty_pending_reads_map();
         lemma_log_push_map_commute(s.log@, CLogEntry { term: s.current_term, value: *value });
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
     }
@@ -384,11 +454,14 @@ ensures
     votes_granted: s.votes_granted.clone(),
     match_index: Arc::new(__match_index),
     next_index: Arc::new(__next_index),
+    pending_reads: clone_pending_reads(&s.pending_reads),
+    served_ctxs: s.served_ctxs.clone(),
 }, vec![]) }
     };
     proof {
         broadcast use Set::lemma_set_map_insert_commute;
         lemma_empty_log_map();
+        lemma_empty_pending_reads_map();
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
     }
     result
@@ -424,10 +497,13 @@ ensures
     votes_granted: s.votes_granted.clone(),
     match_index: s.match_index.clone(),
     next_index: s.next_index.clone(),
+    pending_reads: clone_pending_reads(&s.pending_reads),
+    served_ctxs: s.served_ctxs.clone(),
 }, vec![])
     };
     proof {
         lemma_empty_log_map();
+        lemma_empty_pending_reads_map();
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
     }
     result
@@ -457,12 +533,14 @@ ensures
     result@ == step_down_if_needed(s@, *new_term as int),
 {
     let result = if ((*new_term) > s.current_term) {
-        CState { current_term: (*new_term), role: CServerRole::Follower, has_voted: false, voted_for: 0u64, votes_granted: Arc::new(HashSet::new()), ..s.clone() }
+        CState { current_term: (*new_term), role: CServerRole::Follower, has_voted: false, voted_for: 0u64, votes_granted: Arc::new(HashSet::new()), pending_reads: Arc::new(vec![]), served_ctxs: Arc::new(HashSet::new()), ..s.clone() }
     } else {
         s.clone()
     };
     proof {
         lemma_empty_set_map();
+        lemma_empty_log_map();
+        lemma_empty_pending_reads_map();
     }
     result
 
@@ -493,6 +571,8 @@ ensures
     votes_granted: s.votes_granted.clone(),
     match_index: s.match_index.clone(),
     next_index: s.next_index.clone(),
+    pending_reads: clone_pending_reads(&s.pending_reads),
+    served_ctxs: s.served_ctxs.clone(),
 }, vec![CRaftMessage::AppendEntries {
     term: s.current_term.clone(),
     leader: c.my_id.clone(),
@@ -557,6 +637,8 @@ ensures
     votes_granted: Cstep_down_if_needed(&s, &ae_term).votes_granted,
     match_index: s.match_index.clone(),
     next_index: s.next_index.clone(),
+    pending_reads: Arc::new(vec![]),
+    served_ctxs: Arc::new(HashSet::new()),
     role: CServerRole::Follower,
 }, vec![CRaftMessage::AppendResponse {
     term: (*ae_term),
@@ -570,6 +652,9 @@ ensures
 }])
     };
     proof {
+        lemma_empty_set_map();
+        lemma_empty_log_map();
+        lemma_empty_pending_reads_map();
         lemma_log_push_map_commute(s.log@, CLogEntry { term: *ae_term, value: *ae_value });
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty().push(result.1@[0]@));
     }
@@ -607,11 +692,14 @@ ensures
     commit_index: s.commit_index.clone(),
     votes_granted: s.votes_granted.clone(),
     match_index: s.match_index.clone(),
+    pending_reads: clone_pending_reads(&s.pending_reads),
+    served_ctxs: s.served_ctxs.clone(),
 }, vec![]) }
     };
     proof {
         broadcast use Set::lemma_set_map_insert_commute;
         lemma_empty_log_map();
+        lemma_empty_pending_reads_map();
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
     }
     result
@@ -746,12 +834,16 @@ ensures
     votes_granted: Arc::new(__votes_granted),
     match_index: Arc::new(HashMap::new()),
     next_index: Arc::new(HashMap::new()),
+    pending_reads: Arc::new(vec![]),
+    served_ctxs: Arc::new(HashSet::new()),
     role: CServerRole::Leader,
 }, vec![]) }
     };
     proof {
+        lemma_empty_set_map();
         broadcast use Set::lemma_set_map_insert_commute;
         lemma_empty_log_map();
+        lemma_empty_pending_reads_map();
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
     }
     result
@@ -944,6 +1036,9 @@ match msg {
         CRaftMessage::AppendResponse { term: term, success: success, match_index: match_index, follower: follower, .. } => CHandleAppendResponseMsg(&s, &c, &term, (*success), &match_index, &follower),
         CRaftMessage::PreVote { .. } => CIgnoreMessage(&s, &c),
         CRaftMessage::PreVoteResponse { .. } => CIgnoreMessage(&s, &c),
+        CRaftMessage::ReadProbe { .. } => CIgnoreMessage(&s, &c),
+        CRaftMessage::ReadAck { .. } => CIgnoreMessage(&s, &c),
+        CRaftMessage::ReadIndexResp { .. } => CIgnoreMessage(&s, &c),
     }
 }
 
@@ -963,6 +1058,7 @@ ensures
     };
     proof {
         lemma_empty_log_map();
+        lemma_empty_pending_reads_map();
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
     }
     result

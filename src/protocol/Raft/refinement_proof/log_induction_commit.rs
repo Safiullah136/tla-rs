@@ -4,6 +4,7 @@
 
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::read_index::*;
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
 use crate::protocol::Raft::refinement_proof::message_invariants::*;
@@ -15,6 +16,7 @@ use crate::protocol::Raft::refinement_proof::log_induction_frame::*;
 use crate::protocol::Raft::refinement_proof::log_induction::*;
 use crate::protocol::Raft::refinement_proof::log_induction_terms::*;
 use crate::protocol::Raft::refinement_proof::log_induction_votes::*;
+use crate::protocol::Raft::refinement_proof::read_invariants::*;
 use vstd::prelude::*;
 use vstd::{map::*, seq::*, set::*, set_lib::*};
 
@@ -149,6 +151,19 @@ verus! {
             StepKind::PreVote => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVote); },
             StepKind::GrantPreVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVoteResponse); },
             StepKind::RejectPreVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVoteResponse); },
+            // [A8] the read kinds send read messages only
+            StepKind::SendReadProbe { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is ReadProbe); },
+            StepKind::ReadAck { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is ReadAck); },
+            StepKind::ReadRequest { ctx, has_origin, origin } => {
+                assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
+                    lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, i);
+                }
+            },
+            StepKind::ReadRecvAck { term, ctx, voter, .. } => {
+                assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
+                    lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, st.sent, i);
+                }
+            },
             _ => { assert(st.sent.len() == 0); },
         }
     }
@@ -334,6 +349,17 @@ verus! {
                 assert(p.msg is PreVoteResponse);
                 assert(p.msg->PreVoteResponse_commit == 0);
             },
+            // [A8] the read kinds send read messages only
+            StepKind::SendReadProbe { .. } => { assert(p.msg is ReadProbe); },
+            StepKind::ReadAck { .. } => { assert(p.msg is ReadAck); },
+            StepKind::ReadRequest { ctx, has_origin, origin } => {
+                lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, i);
+                assert(p.msg is ReadIndexResp);
+            },
+            StepKind::ReadRecvAck { term, ctx, voter, .. } => {
+                lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, st.sent, i);
+                assert(p.msg is ReadIndexResp);
+            },
             _ => {
                 assert(!(p.msg is RequestVote) && !(p.msg is VoteResponse) && !(p.msg is PreVote) && !(p.msg is PreVoteResponse));
             },
@@ -346,6 +372,9 @@ verus! {
             VoteCommitInfoOk(ds),
             ServerCommitPrefix(ds),
             TermLogsWellFormed(ds),
+            // [A8] a read answer's position comes from the answered read's record
+            ReadRespsOk(ds_),
+            ReadyReadsOk(ds_),
         ensures VoteCommitInfoOk(ds_)
     {
         lemma_sent_shape(ds, ds_, st);
@@ -376,9 +405,19 @@ verus! {
                     commit_info_ok(ds_, term, commit, commit_term),
                 LRaftMessage::PreVoteResponse { term, commit, commit_term, .. } =>
                     commit_info_ok(ds_, term, commit, commit_term),
+                LRaftMessage::ReadIndexResp { term, index, .. } =>
+                    commit_info_ok(ds_, term, index, term),
                 _ => true,
             } by {
-            if ds.network.contains(p) {
+            if p.msg is ReadIndexResp {
+                // [A8] from the answered read's record, in the post-state
+                let e = choose |e: LReadyRead| #![trigger ds_.ready_reads.contains(e)]
+                    ds_.ready_reads.contains(e)
+                    && e.term == p.msg->ReadIndexResp_term
+                    && e.ctx == p.msg->ReadIndexResp_ctx
+                    && e.index == p.msg->ReadIndexResp_index;
+                assert(ds_.term_log.dom().contains(e.term) && e.index <= ds_.term_commit[e.term]);
+            } else if ds.network.contains(p) {
                 if p.msg is RequestVote || p.msg is VoteResponse || p.msg is PreVote || p.msg is PreVoteResponse {
                     let term = msg_term_of(p.msg);
                     let commit = msg_commit_of(p.msg);
@@ -901,6 +940,10 @@ verus! {
                 StepKind::PreVote => {},
                 StepKind::GrantPreVote { .. } => {},
                 StepKind::RejectPreVote { .. } => {},
+                StepKind::ReadRequest { .. } => {},
+                StepKind::SendReadProbe { .. } => {},
+                StepKind::ReadAck { .. } => {},
+                StepKind::ReadRecvAck { .. } => {},
                 _ => { assert(false); },
             }
         }
@@ -1006,6 +1049,8 @@ verus! {
 
     /// The facts the two "commit advanced" halves share: the carried commit
     /// is a committed, verified position of the sending term.
+    // [A8] the kind analysis behind `step_facts` grew by the four read kinds
+    #[verifier::rlimit(30)]
     proof fn lemma_follower_commit_prefix_advanced_common(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_facts(ds, ds_, st),

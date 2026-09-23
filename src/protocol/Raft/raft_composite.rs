@@ -48,6 +48,8 @@ verus! {
         &&& s_.votes_granted == s.votes_granted
         &&& s_.match_index == s.match_index
         &&& s_.next_index == s.next_index
+        &&& s_.pending_reads == s.pending_reads
+        &&& s_.served_ctxs == s.served_ctxs
         &&& sent_packets == seq![LRaftMessage::AppendEntries {
             term: s.current_term,
             leader: c.my_id,
@@ -88,6 +90,8 @@ verus! {
         &&& s_.votes_granted == step_down_if_needed(s, ae_term).votes_granted
         &&& s_.match_index == s.match_index
         &&& s_.next_index == s.next_index
+        &&& s_.pending_reads == Seq::<LReadReq>::empty()
+        &&& s_.served_ctxs == Set::<int>::empty()
         &&& sent_packets == seq![LRaftMessage::AppendResponse {
             term: ae_term,
             success: true,
@@ -123,6 +127,8 @@ verus! {
         &&& s_.commit_index == s.commit_index
         &&& s_.votes_granted == s.votes_granted
         &&& s_.match_index == s.match_index
+        &&& s_.pending_reads == s.pending_reads
+        &&& s_.served_ctxs == s.served_ctxs
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
@@ -233,6 +239,8 @@ verus! {
         &&& s_.votes_granted == s.votes_granted.insert(voter)
         &&& s_.match_index == Map::<u64, u64>::empty()
         &&& s_.next_index == Map::<u64, u64>::empty()
+        &&& s_.pending_reads == Seq::<LReadReq>::empty()
+        &&& s_.served_ctxs == Set::<int>::empty()
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
@@ -381,6 +389,13 @@ verus! {
             LRaftMessage::PreVote { .. } =>
                 LIgnoreMessage(s, s_, c, sent_packets),
             LRaftMessage::PreVoteResponse { .. } =>
+                LIgnoreMessage(s, s_, c, sent_packets),
+            // [A8] The composite layer takes no reads either.
+            LRaftMessage::ReadProbe { .. } =>
+                LIgnoreMessage(s, s_, c, sent_packets),
+            LRaftMessage::ReadAck { .. } =>
+                LIgnoreMessage(s, s_, c, sent_packets),
+            LRaftMessage::ReadIndexResp { .. } =>
                 LIgnoreMessage(s, s_, c, sent_packets),
         }
     }

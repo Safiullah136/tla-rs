@@ -94,6 +94,35 @@ pub broadcast proof fn axiom_key_of<Q>(k: &Q)
     admit();
 }
 
+/// [port, T7] `Vec<u8>` obeys vstd's hash-table key model: its hash is
+/// deterministic, its `==` and `clone` go by the bytes -- what vstd asks a
+/// user of a non-primitive key type to state (`obeys_key_model`'s docs).
+/// `ReadOnly` keys its pending reads by their context bytes (A8).
+pub broadcast proof fn axiom_vec_u8_obeys_key_model()
+    ensures #[trigger] vstd::std_specs::hash::obeys_key_model::<Vec<u8>>(),
+{
+    admit();
+}
+
+/// [port, T7] The key model's second clause, spelled out for `Vec<u8>`: two
+/// byte vectors are the same key iff their bytes agree (`==` on `Vec<u8>` is
+/// by contents, and the key model says identity is `==`).
+pub proof fn lemma_vec_u8_same_key(a: Vec<u8>, b: Vec<u8>)
+    requires a@ == b@,
+    ensures a == b,
+{
+    admit();
+}
+
+/// A fresh copy of a hash set of ids (T3: `HashSet::clone` has no vstd
+/// spec). Trusted one-liner.
+#[verifier::external_body]
+pub fn clone_id_set(s: &std::collections::HashSet<u64, fx::FxBuildHasher>) -> (out: std::collections::HashSet<u64, fx::FxBuildHasher>)
+    ensures out@ == s@,
+{
+    s.clone()
+}
+
 /// Snapshot of a map's keys (for `iter_mut` loops rewritten as key snapshot
 /// + `get_mut`, T3) and of a set's elements (`iter().cloned().collect()`).
 /// Trusted three-line loops; A3 may replace the bodies with proofs.

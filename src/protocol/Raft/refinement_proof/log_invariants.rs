@@ -29,6 +29,7 @@
 
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::read_index::*;
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
 use crate::protocol::Raft::refinement_proof::message_invariants::*;
@@ -38,6 +39,8 @@ use crate::protocol::Raft::refinement_proof::log_induction::*;
 use crate::protocol::Raft::refinement_proof::log_induction_terms::*;
 use crate::protocol::Raft::refinement_proof::log_induction_votes::*;
 use crate::protocol::Raft::refinement_proof::log_induction_commit::*;
+use crate::protocol::Raft::refinement_proof::read_invariants::*;
+use crate::protocol::Raft::refinement_proof::read_induction::*;
 use crate::protocol::Raft::refinement_proof::log_induction_agree::*;
 use vstd::prelude::*;
 use vstd::{map::*, seq::*, set::*};
@@ -443,6 +446,10 @@ verus! {
                     commit_info_ok(ds, term, commit, commit_term),
                 LRaftMessage::PreVoteResponse { term, commit, commit_term, .. } =>
                     commit_info_ok(ds, term, commit, commit_term),
+                // [A8] a read answer names a committed entry of its term
+                // (raft-rs step_follower: maybe_commit(m.index, m.term))
+                LRaftMessage::ReadIndexResp { term, index, .. } =>
+                    commit_info_ok(ds, term, index, term),
                 _ => true,
             }
     }
@@ -534,6 +541,8 @@ verus! {
         &&& LeaderSelfAgrees(ds)
         &&& VotesAgree(ds)
         &&& ServerLogsFromLeaders(ds)
+        // [A8] the read queue, the read messages, and the answered reads
+        &&& ReadInvariants(ds)
     }
 
     // =========================================================================
@@ -639,6 +648,7 @@ verus! {
         by {
             assert(LInit(ds.server_states[i], ds.server_constants[i]));
         }
+        lemma_read_invariants_init(ds);
     }
 
     // =========================================================================
@@ -685,6 +695,9 @@ verus! {
         lemma_candidates_frozen_inductive(ds, ds_, st);
         lemma_candidate_votes_pre_election_inductive(ds, ds_, st);
         lemma_term_voters_ok_inductive(ds, ds_, st);
+        // [A8] the read invariants (the read answers' commit positions below
+        // come from the answered reads' records)
+        lemma_read_invariants_inductive(ds, ds_, st);
         // messages and commits
         lemma_ae_from_term_log_inductive(ds, ds_, st);
         lemma_vote_commit_info_inductive(ds, ds_, st);

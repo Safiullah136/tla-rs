@@ -63,7 +63,7 @@ impl Scenario {
                 // stagger it per node (a fixed common value splits every vote).
                 cfg.min_election_tick = 10 + 2 * id as usize;
                 cfg.max_election_tick = cfg.min_election_tick + 1;
-                if cfg_kind == 1 || cfg_kind == 3 {
+                if cfg_kind == 1 || cfg_kind == 3 || cfg_kind == 4 {
                     cfg.pre_vote = true;
                     cfg.check_quorum = true;
                     cfg.max_size_per_msg = 1024;
@@ -114,6 +114,11 @@ impl Scenario {
         if !committed.is_empty() {
             let d: Vec<String> = committed.iter().map(ent_desc).collect();
             line += &format!(" committed=[{}]", d.join(","));
+        }
+        // cfg 4 (A8): the read states a Ready hands the host (index, context)
+        if !rd.read_states().is_empty() {
+            let d: Vec<String> = rd.read_states().iter().map(|rs| format!("({},{:x})", rs.index, fnv(&rs.request_ctx[..]))).collect();
+            line += &format!(" reads=[{}]", d.join(","));
         }
         let mut msgs = rd.take_messages();
         msgs.extend(rd.take_persisted_messages());
@@ -180,6 +185,13 @@ pub fn run(n: u64, cfg_kind: u32, seed: u64, steps: usize) -> Vec<String> {
             let target = rng.below(n) + 1;
             sc.nodes[node].transfer_leader(target);
             sc.emit(format!("transfer n{} -> n{}", node + 1, target));
+        }
+        // cfg 4 (A8): read requests with unique contexts, asked of a random node
+        // (a follower forwards to its leader; the leader answers by quorum)
+        if cfg_kind == 4 && step > 200 && rng.below(12) == 0 {
+            let ctx = format!("read-{}-{}", node + 1, step).into_bytes();
+            sc.nodes[node].read_index(ctx);
+            sc.emit(format!("read_index n{} step={}", node + 1, step));
         }
         if op < 30 {
             // the clock ticks for everyone

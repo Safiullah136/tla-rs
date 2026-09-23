@@ -38,6 +38,54 @@ impl View for CLogEntry {
     }
 }
 
+pub struct CReadReq {
+    pub ctx: u64,
+    pub read_index: u64,
+    pub has_origin: bool,
+    pub origin: u64,
+    pub acks: HashSet<u64>,
+}
+
+impl Clone for CReadReq {
+    fn clone(&self) -> (res: Self)
+    ensures
+        res@ == self@,
+        res.valid() == self.valid(),
+        res.ctx == self.ctx,
+        res.read_index == self.read_index,
+        res.has_origin == self.has_origin,
+        res.origin == self.origin,
+    {
+        CReadReq {
+            ctx: self.ctx,
+            read_index: self.read_index,
+            has_origin: self.has_origin,
+            origin: self.origin,
+            acks: clone_hashset_u64(&self.acks),
+        }
+    }
+}
+
+impl CReadReq {
+    pub open spec fn valid(&self) -> bool {
+        true
+    }
+}
+
+impl View for CReadReq {
+    type V = LReadReq;
+
+    open spec fn view(&self) -> LReadReq {
+        LReadReq {
+            ctx: self.ctx as int,
+            read_index: self.read_index as int,
+            has_origin: self.has_origin,
+            origin: self.origin as int,
+            acks: self.acks@.map(|x: u64| x as int),
+        }
+    }
+}
+
 pub struct CState {
     pub current_term: u64,
     pub role: CServerRole,
@@ -48,6 +96,8 @@ pub struct CState {
     pub votes_granted: Arc<HashSet<u64>>,
     pub match_index: Arc<HashMap<u64, u64>>,
     pub next_index: Arc<HashMap<u64, u64>>,
+    pub pending_reads: Arc<Vec<CReadReq>>,
+    pub served_ctxs: Arc<HashSet<u64>>,
 }
 
 impl Clone for CState {
@@ -72,6 +122,8 @@ impl Clone for CState {
             votes_granted: self.votes_granted.clone(),
             match_index: self.match_index.clone(),
             next_index: self.next_index.clone(),
+            pending_reads: self.pending_reads.clone(),
+            served_ctxs: self.served_ctxs.clone(),
         }
     }
 }
@@ -96,6 +148,8 @@ impl View for CState {
             votes_granted: self.votes_granted@.map(|x: u64| x as int),
             match_index: self.match_index@,
             next_index: self.next_index@,
+            pending_reads: self.pending_reads@.map(|i: int, x: CReadReq| x@),
+            served_ctxs: self.served_ctxs@.map(|x: u64| x as int),
         }
     }
 }
@@ -242,6 +296,21 @@ pub enum CRaftMessage {
         match_index: u64,
         follower: u64,
     },
+    ReadProbe {
+        term: u64,
+        ctx: u64,
+    },
+    ReadAck {
+        term: u64,
+        ctx: u64,
+        voter: u64,
+    },
+    ReadIndexResp {
+        term: u64,
+        ctx: u64,
+        index: u64,
+        origin: u64,
+    },
 }
 
 impl CRaftMessage {
@@ -253,6 +322,9 @@ impl CRaftMessage {
             CRaftMessage::PreVoteResponse { term, granted, voter, commit, commit_term } => true,
             CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit } => true,
             CRaftMessage::AppendResponse { term, success, match_index, follower } => true,
+            CRaftMessage::ReadProbe { term, ctx } => true,
+            CRaftMessage::ReadAck { term, ctx, voter } => true,
+            CRaftMessage::ReadIndexResp { term, ctx, index, origin } => true,
         }
     }
 }
@@ -268,6 +340,9 @@ impl View for CRaftMessage {
             CRaftMessage::PreVoteResponse { term, granted, voter, commit, commit_term } => LRaftMessage::PreVoteResponse { term: *term as int, granted: *granted, voter: *voter as int, commit: *commit as int, commit_term: *commit_term as int },
             CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit } => LRaftMessage::AppendEntries { term: *term as int, leader: *leader as int, prev_index: *prev_index as int, prev_term: *prev_term as int, entry_term: *entry_term as int, value: *value as int, has_entry: *has_entry, leader_commit: *leader_commit as int },
             CRaftMessage::AppendResponse { term, success, match_index, follower } => LRaftMessage::AppendResponse { term: *term as int, success: *success, match_index: *match_index as int, follower: *follower as int },
+            CRaftMessage::ReadProbe { term, ctx } => LRaftMessage::ReadProbe { term: *term as int, ctx: *ctx as int },
+            CRaftMessage::ReadAck { term, ctx, voter } => LRaftMessage::ReadAck { term: *term as int, ctx: *ctx as int, voter: *voter as int },
+            CRaftMessage::ReadIndexResp { term, ctx, index, origin } => LRaftMessage::ReadIndexResp { term: *term as int, ctx: *ctx as int, index: *index as int, origin: *origin as int },
         }
     }
 }

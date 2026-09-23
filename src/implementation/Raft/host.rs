@@ -31,6 +31,9 @@ fn to_wire(cm: &CRaftMessage) -> RaftMessage {
         // [A7] the composite (stage-1) spec never sends pre-vote messages
         CRaftMessage::PreVote { .. } | CRaftMessage::PreVoteResponse { .. } =>
             unreachable!("the composite Raft spec sends no pre-vote messages"),
+        // [A8] nor read messages
+        CRaftMessage::ReadProbe { .. } | CRaftMessage::ReadAck { .. } | CRaftMessage::ReadIndexResp { .. } =>
+            unreachable!("the composite Raft spec sends no read messages"),
     }
 }
 

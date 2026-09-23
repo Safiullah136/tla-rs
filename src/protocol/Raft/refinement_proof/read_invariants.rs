@@ -1,0 +1,173 @@
+//! [A8] ReadIndex safety: the invariants of the leader's read queue and of
+//! the read messages, and the theorem they carry -- every read the leader
+//! answers is linearizable: its read index covers everything that was
+//! committed anywhere when the read was requested (ReadsLinearizable), and
+//! names a committed entry of the leader's term.
+//!
+//! The argument is raft-rs's own (etcd's ReadIndex): the leader answers a
+//! read only after a quorum has echoed the read's context at its term. If
+//! something beyond the read index was already committed when the read was
+//! queued, a later term was already led then (the blocker); its voters had
+//! reached that term and can never echo at the leader's term, so the quorum
+//! of echoes and the blocker's election quorum would have to be disjoint --
+//! two quorums are not.
+use crate::protocol::Raft::types::*;
+use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::read_index::*;
+use crate::protocol::Raft::refinement_proof::state_machine::*;
+use vstd::prelude::*;
+use vstd::{map::*, seq::*, set::*};
+
+verus! {
+
+    /// The theorem's statement: every answered read saw everything committed
+    /// when it was requested.
+    pub open spec fn ReadsLinearizable(ds: RaftDistributedState) -> bool {
+        forall |e: LReadyRead| #[trigger] ds.ready_reads.contains(e) ==> e.snap <= e.index
+    }
+
+    /// A pending read of leader `i` (state `s`, position `j`) is well formed:
+    /// its context is unique and not yet retired, its read index is a
+    /// committed entry of the leader's term (within term_commit), its
+    /// acknowledgers are servers, and its records exist.
+    pub open spec fn pending_read_ok(ds: RaftDistributedState, i: int, s: LState, j: int) -> bool {
+        let r = s.pending_reads[j];
+        let t = s.current_term;
+        &&& !s.served_ctxs.contains(r.ctx)
+        &&& (forall |j2: int| #![trigger s.pending_reads[j2]]
+                0 <= j2 < s.pending_reads.len() && j2 != j ==> s.pending_reads[j2].ctx != r.ctx)
+        &&& 0 < r.read_index <= ds.term_commit[t]
+        &&& r.read_index <= ds.term_log[t].len()
+        &&& ds.term_log[t][r.read_index - 1].term == t
+        &&& r.acks.finite()
+        &&& (forall |w: int| #[trigger] r.acks.contains(w) ==> 0 <= w < ds.num_servers)
+        &&& ds.read_snaps.dom().contains((i, r.ctx))
+        &&& ds.read_blocker.dom().contains((i, r.ctx))
+    }
+
+    pub open spec fn ReadsWellFormed(ds: RaftDistributedState) -> bool {
+        forall |i: int, j: int| #![trigger ds.server_states[i].pending_reads[j]]
+            0 <= i < ds.num_servers && ds.server_states[i].role is Leader
+            && 0 <= j < ds.server_states[i].pending_reads.len()
+            ==> pending_read_ok(ds, i, ds.server_states[i], j)
+    }
+
+    /// The read at position `j` of leader `i` has a blocker: a later term,
+    /// already led when the read was queued, none of whose voters has
+    /// acknowledged this or any later pending read (in the queue or in
+    /// flight).
+    pub open spec fn read_blocked(ds: RaftDistributedState, i: int, s: LState, j: int) -> bool {
+        let r = s.pending_reads[j];
+        let b = ds.read_blocker[(i, r.ctx)];
+        &&& b > s.current_term
+        &&& ds.term_log.dom().contains(b)
+        &&& (forall |m: int, w: int| #![trigger s.pending_reads[m].acks.contains(w)]
+                j <= m < s.pending_reads.len() && s.pending_reads[m].acks.contains(w)
+                ==> !ds.term_voters[b].contains(w))
+        &&& (forall |p: LRaftPacket, m: int| #![trigger ds.network.contains(p), s.pending_reads[m]]
+                ds.network.contains(p) && j <= m < s.pending_reads.len()
+                && p.msg is ReadAck
+                && p.msg->ReadAck_term == s.current_term
+                && p.msg->ReadAck_ctx == s.pending_reads[m].ctx
+                ==> !ds.term_voters[b].contains(p.msg->ReadAck_voter))
+    }
+
+    /// Every pending read either already covers its snapshot or is blocked.
+    pub open spec fn ReadsBlocked(ds: RaftDistributedState) -> bool {
+        forall |i: int, j: int| #![trigger ds.server_states[i].pending_reads[j]]
+            0 <= i < ds.num_servers && ds.server_states[i].role is Leader
+            && 0 <= j < ds.server_states[i].pending_reads.len()
+            ==> {
+                let s = ds.server_states[i];
+                ||| ds.read_snaps[(i, s.pending_reads[j].ctx)] <= s.pending_reads[j].read_index
+                ||| read_blocked(ds, i, s, j)
+            }
+    }
+
+    /// A probe names a led term; while that term's leader still leads it,
+    /// the probed context is one of its pending or retired reads.
+    pub open spec fn ReadProbesOk(ds: RaftDistributedState) -> bool {
+        forall |p: LRaftPacket| #![trigger ds.network.contains(p)]
+            ds.network.contains(p) && p.msg is ReadProbe ==> {
+                let t = p.msg->ReadProbe_term;
+                let ctx = p.msg->ReadProbe_ctx;
+                &&& ds.term_log.dom().contains(t)
+                &&& ({
+                    let l = ds.server_states[ds.term_leader[t]];
+                    l.role is Leader && l.current_term == t
+                        ==> read_ctxs(l.pending_reads).contains(ctx) || l.served_ctxs.contains(ctx)
+                })
+            }
+    }
+
+    /// An acknowledgement comes from a server and answers a probe.
+    pub open spec fn ReadAcksOk(ds: RaftDistributedState) -> bool {
+        forall |p: LRaftPacket| #![trigger ds.network.contains(p)]
+            ds.network.contains(p) && p.msg is ReadAck ==> {
+                &&& 0 <= p.msg->ReadAck_voter < ds.num_servers
+                &&& exists |q: LRaftPacket| #![trigger ds.network.contains(q)]
+                        ds.network.contains(q)
+                        && q.msg == LRaftMessage::ReadProbe { term: p.msg->ReadAck_term, ctx: p.msg->ReadAck_ctx }
+            }
+    }
+
+    /// A read answer records an answered read.
+    pub open spec fn ReadRespsOk(ds: RaftDistributedState) -> bool {
+        forall |p: LRaftPacket| #![trigger ds.network.contains(p)]
+            ds.network.contains(p) && p.msg is ReadIndexResp ==>
+                exists |e: LReadyRead| #![trigger ds.ready_reads.contains(e)]
+                    ds.ready_reads.contains(e)
+                    && e.term == p.msg->ReadIndexResp_term
+                    && e.ctx == p.msg->ReadIndexResp_ctx
+                    && e.index == p.msg->ReadIndexResp_index
+    }
+
+    /// Every answered read is linearizable and names a committed entry of
+    /// its term (within that term's commit record).
+    pub open spec fn ReadyReadsOk(ds: RaftDistributedState) -> bool {
+        forall |e: LReadyRead| #[trigger] ds.ready_reads.contains(e) ==> {
+            &&& e.snap <= e.index
+            &&& 0 < e.index <= ds.commit_log.len()
+            &&& ds.commit_log[e.index - 1].term == e.term
+            &&& ds.term_log.dom().contains(e.term)
+            &&& e.index <= ds.term_commit[e.term]
+        }
+    }
+
+    pub open spec fn ReadInvariants(ds: RaftDistributedState) -> bool {
+        &&& ReadsWellFormed(ds)
+        &&& ReadsBlocked(ds)
+        &&& ReadProbesOk(ds)
+        &&& ReadAcksOk(ds)
+        &&& ReadRespsOk(ds)
+        &&& ReadyReadsOk(ds)
+    }
+
+    pub proof fn lemma_ready_reads_ok_implies_linearizable(ds: RaftDistributedState)
+        requires ReadyReadsOk(ds),
+        ensures ReadsLinearizable(ds),
+    {
+    }
+
+    pub proof fn lemma_read_invariants_init(ds: RaftDistributedState)
+        requires RaftDistributedInit(ds),
+        ensures ReadInvariants(ds),
+    {
+        assert forall |i: int, j: int| #![trigger ds.server_states[i].pending_reads[j]]
+            0 <= i < ds.num_servers && ds.server_states[i].role is Leader
+            && 0 <= j < ds.server_states[i].pending_reads.len()
+            implies pending_read_ok(ds, i, ds.server_states[i], j) by {
+            assert(LInit(ds.server_states[i], ds.server_constants[i]));
+        }
+        assert forall |i: int, j: int| #![trigger ds.server_states[i].pending_reads[j]]
+            0 <= i < ds.num_servers && ds.server_states[i].role is Leader
+            && 0 <= j < ds.server_states[i].pending_reads.len()
+            implies ({
+                let s = ds.server_states[i];
+                ||| ds.read_snaps[(i, s.pending_reads[j].ctx)] <= s.pending_reads[j].read_index
+                ||| read_blocked(ds, i, s, j)
+            }) by {
+            assert(LInit(ds.server_states[i], ds.server_constants[i]));
+        }
+    }
+}

@@ -22,6 +22,7 @@
 use vstd::prelude::*;
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::read_index::*;
 use crate::protocol::Raft::ghost_log::{
     Entry as GEntry, ActionLabel, LogField, LogValue, replay, apply_set, init_state, log_inv,
     fully_closed, wf as log_wf, seg_state, seg_sends, seg_trigger, action_holds, label_compatible,
@@ -31,7 +32,7 @@ use crate::protocol::Raft::ghost_log::{
 };
 use crate::ports::raftrs::eraftpb::{Message, MessageType};
 use crate::ports::raftrs::alpha::{value_view, ents_view, entry_view};
-use crate::ports::raftrs::raft::{Raft, StateRole, INVALID_INDEX};
+use crate::ports::raftrs::raft::{Raft, StateRole, INVALID_INDEX, INVALID_ID};
 use crate::ports::raftrs::ProgressState;
 use crate::ports::raftrs::storage::Storage;
 
@@ -60,6 +61,9 @@ pub open spec fn modeled_msg_type(t: MessageType) -> bool {
     // [A7] pre-vote (spec PreVote / PreVoteResponse)
     ||| t == MessageType::MsgRequestPreVote
     ||| t == MessageType::MsgRequestPreVoteResponse
+    // [A8] a read answer (spec ReadIndexResp); the probe and the echo ride the
+    // heartbeat and its response as their second component (`msg_view_at`)
+    ||| t == MessageType::MsgReadIndexResp
 }
 
 /// A wire message as the spec sees it. A heartbeat is an AppendEntries with
@@ -307,6 +311,15 @@ pub open spec fn msg_view(voters: Set<u64>, m: Message) -> LRaftMessage {
             commit: m.commit as int,
             commit_term: m.commit_term as int,
         }
+    } else if m.msg_type == MessageType::MsgReadIndexResp {
+        // [A8] a read answer: the read's context (its bytes, viewed injectively),
+        // the read index, and the follower it goes to (the read's origin)
+        LRaftMessage::ReadIndexResp {
+            term: m.term as int,
+            ctx: if m.entries@.len() > 0 { ctx_view(m.entries@[0].data@) } else { 0int },
+            index: m.index as int,
+            origin: rank(voters, m.to),
+        }
     } else {
         // MsgHeartbeatResponse (and, vacuously, every unmodeled type)
         LRaftMessage::AppendResponse {
@@ -315,6 +328,70 @@ pub open spec fn msg_view(voters: Set<u64>, m: Message) -> LRaftMessage {
             match_index: 0int,
             follower: rank(voters, m.from),
         }
+    }
+}
+
+/// [A8] V4: the i-th pending read of a `ReadOnly`, as the spec's record (see
+/// `Raft::read_req_view`).
+pub open spec fn read_req_view_of(ro: crate::ports::raftrs::read_only::ReadOnly, voters: Set<u64>, id: u64, i: int) -> LReadReq {
+    let st = ro.status_at(i);
+    LReadReq {
+        ctx: ctx_view(ro.ctx_at(i)),
+        read_index: st.index as int,
+        has_origin: st.req.from != INVALID_ID && st.req.from != id,
+        origin: rank(voters, st.req.from),
+        acks: idx_view(voters, st.acks@),
+    }
+}
+
+pub open spec fn reads_view_of(ro: crate::ports::raftrs::read_only::ReadOnly, voters: Set<u64>, id: u64) -> Seq<LReadReq> {
+    Seq::new(ro.len() as nat, |i: int| read_req_view_of(ro, voters, id, i))
+}
+
+/// [A8] A read context (its bytes) as the spec's context: an injective
+/// encoding (base 256 with every byte shifted by one, so that no two byte
+/// strings, whatever their lengths, share a code).
+pub open spec fn ctx_view(b: Seq<u8>) -> int
+    decreases b.len(),
+{
+    if b.len() == 0 { 0int } else { ctx_view(b.drop_last()) * 256 + b.last() as int + 1 }
+}
+
+pub proof fn lemma_ctx_view_nonneg(b: Seq<u8>)
+    ensures ctx_view(b) >= 0, b.len() > 0 ==> ctx_view(b) >= 1,
+    decreases b.len(),
+{
+    if b.len() > 0 { lemma_ctx_view_nonneg(b.drop_last()); }
+}
+
+pub proof fn lemma_ctx_view_injective(a: Seq<u8>, b: Seq<u8>)
+    requires ctx_view(a) == ctx_view(b),
+    ensures a == b,
+    decreases a.len() + b.len(),
+{
+    lemma_ctx_view_nonneg(a);
+    lemma_ctx_view_nonneg(b);
+    if a.len() == 0 {
+        assert(b.len() == 0);
+        assert(a =~= b);
+    } else if b.len() == 0 {
+        assert(false);
+    } else {
+        let x = ctx_view(a.drop_last());
+        let y = ctx_view(b.drop_last());
+        let p = a.last() as int;
+        let q = b.last() as int;
+        assert(256 * x + p == 256 * y + q);
+        assert(x == y);
+        assert(p == q);
+        lemma_ctx_view_injective(a.drop_last(), b.drop_last());
+        assert(a.len() == b.len());
+        assert forall|i: int| 0 <= i < a.len() implies a[i] == b[i] by {
+            if i < a.len() - 1 {
+                assert(a.drop_last()[i] == b.drop_last()[i]);
+            }
+        }
+        assert(a =~= b);
     }
 }
 
@@ -351,7 +428,16 @@ pub open spec fn send_label(voters: Set<u64>, m: Message) -> ActionLabel {
 /// carrying k > 1 entries is k AppendEntries (one per entry, the spec's single
 /// payload); everything else is one.
 pub open spec fn msg_view_count(m: Message) -> int {
-    if m.msg_type == MessageType::MsgAppend && m.entries@.len() > 1 { m.entries@.len() as int } else { 1int }
+    if m.msg_type == MessageType::MsgAppend && m.entries@.len() > 1 {
+        m.entries@.len() as int
+    } else if (m.msg_type == MessageType::MsgHeartbeat || m.msg_type == MessageType::MsgHeartbeatResponse)
+        && m.context@.len() > 0 {
+        // [A8] a heartbeat carrying a read context is also a probe of that
+        // read; its response is also the echo
+        2int
+    } else {
+        1int
+    }
 }
 
 /// [A7-5 BR1] The i-th semantic message of a wire message (component 0 is
@@ -369,6 +455,12 @@ pub open spec fn msg_view_at(voters: Set<u64>, m: Message, i: int) -> LRaftMessa
             has_entry: true,
             leader_commit: m.commit as int,
         }
+    } else if m.msg_type == MessageType::MsgHeartbeat && m.context@.len() > 0 && i == 1 {
+        // [A8] the probe the heartbeat carries
+        LRaftMessage::ReadProbe { term: m.term as int, ctx: ctx_view(m.context@) }
+    } else if m.msg_type == MessageType::MsgHeartbeatResponse && m.context@.len() > 0 && i == 1 {
+        // [A8] the echo the response carries
+        LRaftMessage::ReadAck { term: m.term as int, ctx: ctx_view(m.context@), voter: rank(voters, m.from) }
     } else {
         msg_view(voters, m)
     }
@@ -376,7 +468,10 @@ pub open spec fn msg_view_at(voters: Set<u64>, m: Message, i: int) -> LRaftMessa
 
 /// [A7-5 BR1] The spec's `LSendAppendEntries` label for component i.
 pub open spec fn send_label_at(voters: Set<u64>, m: Message, i: int) -> ActionLabel {
-    if m.msg_type == MessageType::MsgAppend && 0 < i < m.entries@.len() {
+    if m.msg_type == MessageType::MsgHeartbeat && m.context@.len() > 0 && i == 1 {
+        // [A8] the probe's own segment
+        ActionLabel::SendReadProbe { follower: rank(voters, m.to), ctx: ctx_view(m.context@) }
+    } else if m.msg_type == MessageType::MsgAppend && 0 < i < m.entries@.len() {
         ActionLabel::SendAppendEntries {
             follower: rank(voters, m.to),
             entry_term: m.entries@[i].term as int,
@@ -534,9 +629,24 @@ pub open spec fn append_state(s0: LState, voters: Set<u64>, m: Message, i: int) 
         LState {
             log: ae_log_after(s, v->AppendEntries_prev_index, v->AppendEntries_entry_term, v->AppendEntries_value, v->AppendEntries_has_entry),
             commit_index: ae_commit_after(s, v->AppendEntries_leader_commit, v->AppendEntries_prev_index + ae_entry_count(v->AppendEntries_has_entry)),
+            pending_reads: Seq::<LReadReq>::empty(), // [A8] a follower's read state is empty (role_inv)
+            served_ctxs: Set::<int>::empty(),
             ..s
         }
     }
+}
+
+/// [A8] The read state stays empty along the decomposition (it starts
+/// empty at a follower, and every component clears it).
+pub proof fn lemma_append_state_reads_empty(s0: LState, voters: Set<u64>, m: Message, i: int)
+    requires
+        s0.pending_reads == Seq::<LReadReq>::empty(), s0.served_ctxs == Set::<int>::empty(),
+    ensures
+        append_state(s0, voters, m, i).pending_reads == Seq::<LReadReq>::empty(),
+        append_state(s0, voters, m, i).served_ctxs == Set::<int>::empty(),
+    decreases i,
+{
+    if i > 0 { lemma_append_state_reads_empty(s0, voters, m, i - 1); }
 }
 
 /// The response component `j` of an accepted append sends: success at
@@ -603,6 +713,8 @@ pub proof fn lemma_comp_action(s0: LState, voters: Set<u64>, my_id: int, c: LCon
         votes_granted: s.votes_granted,
         log: ae_log_after(s, v->AppendEntries_prev_index, v->AppendEntries_entry_term, v->AppendEntries_value, v->AppendEntries_has_entry),
         commit_index: ae_commit_after(s, v->AppendEntries_leader_commit, v->AppendEntries_prev_index + ae_entry_count(v->AppendEntries_has_entry)),
+        pending_reads: Seq::<LReadReq>::empty(),
+        served_ctxs: Set::<int>::empty(),
         ..s
     }));
     assert(seq![append_resp(my_id, m, j)] =~= seq![LRaftMessage::AppendResponse {
@@ -650,6 +762,9 @@ pub open spec fn decomp_shape(s0: LState, lv0: Seq<LLogEntry>, m: Message, confl
     s == (LState {
         log: partial_log(lv0, m, conflict, j),
         commit_index: if j == 0 { s0.commit_index } else { ae_commit_after(s0, m.commit as int, m.index + j) },
+        // [A8] the first component clears the (already empty) read state
+        pending_reads: if j == 0 { s0.pending_reads } else { Seq::<LReadReq>::empty() },
+        served_ctxs: if j == 0 { s0.served_ctxs } else { Set::<int>::empty() },
         ..s0
     })
 }
@@ -781,6 +896,8 @@ pub proof fn lemma_comp_after<T: Storage>(
             let s1 = LState {
                 log: ae_log_after(s, v->AppendEntries_prev_index, v->AppendEntries_entry_term, v->AppendEntries_value, v->AppendEntries_has_entry),
                 commit_index: ae_commit_after(s, v->AppendEntries_leader_commit, v->AppendEntries_prev_index + ae_entry_count(v->AppendEntries_has_entry)),
+                pending_reads: Seq::<LReadReq>::empty(),
+                served_ctxs: Set::<int>::empty(),
                 ..s
             };
             decomp_shape(s0, rl0.log_view(), m, conflict, s1, j + 1)
@@ -917,6 +1034,7 @@ pub proof fn lemma_append_decomposition_final<T: Storage>(
         m.index >= rl0.committed,
         rl0.spec_match_term(m.index as int, m.log_term as int),
         append_conflict(rl0, rl, m, conflict),
+        s0.pending_reads == Seq::<LReadReq>::empty(), s0.served_ctxs == Set::<int>::empty(), // [A8]
         rl.committed as int == ({
             let lni = m.index + m.entries@.len();
             let to_commit = if m.commit < lni { m.commit as int } else { lni };
@@ -934,6 +1052,8 @@ pub proof fn lemma_append_decomposition_final<T: Storage>(
     assert(sk == (LState {
         log: partial_log(lv0, m, conflict, k),
         commit_index: ae_commit_after(s0, m.commit as int, idx + k),
+        pending_reads: Seq::<LReadReq>::empty(),
+        served_ctxs: Set::<int>::empty(),
         ..s0
     }));
     if conflict == 0 {
@@ -971,12 +1091,14 @@ pub open spec fn append_groups(voters: Set<u64>, my_id: int, src: int, l: Seq<GE
 }
 
 /// The induction behind `append_groups`.
+#[verifier::rlimit(30)]
 pub proof fn lemma_append_groups(voters: Set<u64>, my_id: int, src: int, l: Seq<GEntry>, s0: LState, m: Message, i: int, c: LConstants)
     requires
         log_inv(l, c), log_wf(l), routed(l),
         replay(l) == s0, seg_state(l) == s0,
         seg_sends(l) == Seq::<LRaftMessage>::empty(),
         seg_trigger(l) == Option::Some(GEntry::Recv(src, msg_view_at(voters, m, 0))),
+        s0.pending_reads == Seq::<LReadReq>::empty(), s0.served_ctxs == Set::<int>::empty(), // [A8]
         c.my_id == my_id,
         m.msg_type == MessageType::MsgAppend, m.entries@.len() >= 1,
         1 <= i <= m.entries@.len(),
@@ -1007,6 +1129,7 @@ pub proof fn lemma_append_groups(voters: Set<u64>, my_id: int, src: int, l: Seq<
         lemma_routed_push_non_close(g, GEntry::Recv(src, v));
         g.push(GEntry::Recv(src, v))
     } else {
+        assert(append_groups(voters, my_id, src, l, s0, m, 0) == l);
         l
     };
     assert(log_inv(g1, c) && log_wf(g1) && routed(g1));
@@ -1032,6 +1155,7 @@ pub proof fn lemma_append_groups(voters: Set<u64>, my_id: int, src: int, l: Seq<
     lemma_seg_set(g2, LogField::CommitIndex, LogValue::VInt(s.commit_index), c);
     lemma_routed_push_non_close(g2, e_ci);
     assert(replay(g3) == s) by {
+        lemma_append_state_reads_empty(s0, voters, m, j);
         assert(replay(g2) == (LState { log: s.log, ..s_prev }));
         assert(replay(g3) == (LState { commit_index: s.commit_index, log: s.log, ..s_prev }));
         assert(s == (LState { commit_index: s.commit_index, log: s.log, ..s_prev }));
@@ -1129,6 +1253,7 @@ pub open spec fn ghost_frame<T: Storage>(pre: &Raft<T>, post: &Raft<T>) -> bool 
     &&& post.votes_g == pre.votes_g
     &&& post.match_g == pre.match_g
     &&& post.next_g == pre.next_g
+    &&& post.served_g == pre.served_g
 }
 
 impl<T: Storage> Raft<T> {
@@ -1153,7 +1278,308 @@ impl<T: Storage> Raft<T> {
             votes_granted: self.votes_g@,
             match_index: self.match_g@,
             next_index: self.next_g@,
+            pending_reads: self.reads_view(),
+            served_ctxs: self.served_g@,
         }
+    }
+
+    /// [A8] V4: the i-th pending read of the leader's `ReadOnly`, as the
+    /// spec's record: its context (viewed), the commit index it was queued
+    /// with, the follower that forwarded it (none for a local read), and its
+    /// acknowledgers (as server indices).
+    pub open spec fn read_req_view(&self, i: int) -> LReadReq {
+        read_req_view_of(self.r.read_only, self.voters(), self.r.id, i)
+    }
+
+    /// [A8] V4: the leader's read queue, in order. A function of the three
+    /// fields it reads (not a closure over `self`), so that two states that
+    /// agree on them have equal views by congruence.
+    pub open spec fn reads_view(&self) -> Seq<LReadReq> {
+        reads_view_of(self.r.read_only, self.voters(), self.r.id)
+    }
+
+    /// [A8] The read bookkeeping's ties to the configuration: a queued
+    /// request was forwarded by a voter (or is local), its acknowledgers are
+    /// voters, and reads are answered by quorum (`ReadOnlyOption::Safe`, the
+    /// configuration gate).
+    pub open spec fn reads_ok(&self) -> bool {
+        &&& self.r.read_only.option == crate::ports::raftrs::read_only::ReadOnlyOption::Safe
+        &&& forall|i: int| 0 <= i < self.r.read_only.len() ==> {
+            let st = #[trigger] self.r.read_only.status_at(i);
+            &&& (st.req.from == INVALID_ID || self.voters().contains(st.req.from))
+            &&& st.acks@.subset_of(self.voters())
+            // B32: a queued context is non-empty (its heartbeats carry it)
+            &&& self.r.read_only.ctx_at(i).len() > 0
+        }
+        // a single server answers every read at once: nothing is ever queued
+        &&& self.voters().len() == 1 ==> self.r.read_only.len() == 0
+    }
+
+    /// [A8] The view's contexts are distinct: the queue's byte strings are
+    /// (`ReadOnly::wf`) and the view is injective.
+    pub proof fn lemma_reads_view_distinct(&self)
+        requires self.wf(),
+        ensures forall|i: int, j: int| 0 <= i < self.reads_view().len() && 0 <= j < self.reads_view().len() && i != j
+            ==> (#[trigger] self.reads_view()[i]).ctx != (#[trigger] self.reads_view()[j]).ctx,
+    {
+        assert forall|i: int, j: int| 0 <= i < self.reads_view().len() && 0 <= j < self.reads_view().len() && i != j
+            implies (#[trigger] self.reads_view()[i]).ctx != (#[trigger] self.reads_view()[j]).ctx by {
+            if self.reads_view()[i].ctx == self.reads_view()[j].ctx {
+                lemma_ctx_view_injective(self.r.read_only.ctx_at(i), self.r.read_only.ctx_at(j));
+                assert(self.r.read_only.ctx_at(i) != self.r.read_only.ctx_at(j));
+            }
+        }
+    }
+
+    /// [A8] A pending context's place in the view.
+    pub proof fn lemma_reads_view_pos(&self, ctx: Seq<u8>)
+        requires self.wf(), self.r.read_only.has_ctx(ctx),
+        ensures
+            read_ctxs(self.reads_view()).contains(ctx_view(ctx)),
+            read_pos(self.reads_view(), ctx_view(ctx)) == self.r.read_only.pos_of(ctx),
+            0 <= self.r.read_only.pos_of(ctx) < self.reads_view().len(),
+    {
+        self.r.read_only.lemma_pos(ctx);
+        let k = self.r.read_only.pos_of(ctx);
+        self.lemma_reads_view_distinct();
+        assert(self.reads_view()[k].ctx == ctx_view(ctx));
+        lemma_read_pos_unique(self.reads_view(), ctx_view(ctx), k);
+    }
+
+    /// [A8] A context not in the queue is not in the view (the view is injective).
+    pub proof fn lemma_reads_view_absent(&self, ctx: Seq<u8>)
+        requires self.wf(), !self.r.read_only.has_ctx(ctx),
+        ensures !read_ctxs(self.reads_view()).contains(ctx_view(ctx)),
+    {
+        lemma_read_ctxs_contains(self.reads_view(), ctx_view(ctx));
+        if read_ctxs(self.reads_view()).contains(ctx_view(ctx)) {
+            let j = choose|j: int| 0 <= j < self.reads_view().len() && (#[trigger] self.reads_view()[j]).ctx == ctx_view(ctx);
+            lemma_ctx_view_injective(self.r.read_only.ctx_at(j), ctx);
+            assert(self.r.read_only.has_ctx(ctx));
+        }
+    }
+
+    /// [A8] Every send of the open segment is admitted by a label that admits any
+    /// destination (a read's answers).
+    pub proof fn lemma_seg_dsts_ok_free(&self, label: ActionLabel)
+        requires forall|d: int| #[trigger] dst_ok(label, seg_trigger(self.log@), d),
+        ensures seg_dsts_ok(self.log@, label),
+    {
+    }
+
+    // -----------------------------------------------------------
+    // [A8] The read queue's view across the bookkeeping's moves
+    // -----------------------------------------------------------
+
+    /// After `recv_ack` found the context: the view is `read_acked` of the
+    /// view before.
+    pub proof fn lemma_reads_view_after_ack(&self, pre: &Raft<T>, id: u64, ctx: Seq<u8>)
+        requires
+            pre.wf(), self.wf(), pre.gate_base(),
+            self.voters() == pre.voters(), self.r.id == pre.r.id,
+            pre.r.read_only.has_ctx(ctx),
+            self.r.read_only.read_index_queue@ == pre.r.read_only.read_index_queue@,
+            ({
+                let k = pre.r.read_only.pos_of(ctx);
+                &&& forall|i: int| 0 <= i < self.r.read_only.len() && i != k ==> #[trigger] self.r.read_only.status_at(i) == pre.r.read_only.status_at(i)
+                &&& self.r.read_only.status_at(k).req == pre.r.read_only.status_at(k).req
+                &&& self.r.read_only.status_at(k).index == pre.r.read_only.status_at(k).index
+                &&& self.r.read_only.status_at(k).acks@ == pre.r.read_only.status_at(k).acks@.insert(id)
+            }),
+        ensures self.reads_view() =~= read_acked(pre.reads_view(), ctx_view(ctx), rank(self.voters(), id)),
+    {
+        let voters = self.voters();
+        let k = pre.r.read_only.pos_of(ctx);
+        pre.r.read_only.lemma_pos(ctx);
+        pre.lemma_reads_view_distinct();
+        let cv = ctx_view(ctx);
+        let after = read_acked(pre.reads_view(), cv, rank(voters, id));
+        assert(self.reads_view().len() == after.len());
+        assert forall|i: int| #![auto] 0 <= i < self.reads_view().len() implies self.reads_view()[i] == after[i] by {
+            assert(self.r.read_only.ctx_at(i) == pre.r.read_only.ctx_at(i));
+            if i == k {
+                lemma_idx_view_insert(voters, pre.r.read_only.status_at(k).acks@, id);
+                assert(pre.reads_view()[k].ctx == cv);
+            } else {
+                assert(pre.reads_view()[i].ctx != pre.reads_view()[k].ctx);
+                assert(pre.reads_view()[i].ctx != cv);
+            }
+        }
+    }
+
+    /// `has_quorum` on the acknowledgers decides the spec's quorum on the
+    /// view (the acknowledgers are voters, ranks are injective).
+    pub proof fn lemma_quorum_on_view(&self, pre: &Raft<T>, acks: Set<u64>, ctx: Seq<u8>, r: bool)
+        requires
+            self.wf(), self.gate_base(), self.c_bound(),
+            self.r.read_only.has_ctx(ctx),
+            self.r.read_only.status_at(self.r.read_only.pos_of(ctx)).acks@ == acks,
+            r <==> (self.voters().len() == 0
+                || self.voters().filter(|x: u64| acks.contains(x)).len() >= self.voters().len() / 2 + 1),
+        ensures r <==> read_quorum_reached(self.reads_view(), ctx_view(ctx), self.c@),
+    {
+        let voters = self.voters();
+        self.lemma_reads_view_pos(ctx);
+        let k = self.r.read_only.pos_of(ctx);
+        let cv = ctx_view(ctx);
+        assert(acks.subset_of(voters));
+        assert(voters.filter(|x: u64| acks.contains(x)) =~= acks);
+        lemma_idx_view_len(voters, acks);
+        assert(self.reads_view()[k].acks == idx_view(voters, acks));
+        assert(self.reads_view()[k].acks.len() == acks.len());
+        assert(voters.len() > 0) by { assert(voters.contains(self.r.id)); }
+        self.lemma_reads_view_distinct();
+        if read_quorum_reached(self.reads_view(), cv, self.c@) {
+            let j = choose|j: int| 0 <= j < self.reads_view().len() && (#[trigger] self.reads_view()[j]).ctx == cv && self.reads_view()[j].acks.len() >= self.c@.quorum_size;
+            assert(j == k);
+        }
+    }
+
+    /// After `advance` found the context: the view is the rest of the
+    /// acknowledged view past the settled read.
+    pub proof fn lemma_reads_view_after_advance(&self, pre: &Raft<T>, ctx: Seq<u8>)
+        requires
+            pre.wf(), self.wf(),
+            self.voters() == pre.voters(), self.r.id == pre.r.id,
+            pre.r.read_only.has_ctx(ctx),
+            ({
+                let k = pre.r.read_only.pos_of(ctx);
+                &&& self.r.read_only.len() == pre.r.read_only.len() - (k + 1)
+                &&& forall|i: int| 0 <= i < self.r.read_only.len() ==>
+                        #[trigger] self.r.read_only.read_index_queue@[i] == pre.r.read_only.read_index_queue@[i + k + 1]
+                        && self.r.read_only.status_at(i) == pre.r.read_only.status_at(i + k + 1)
+            }),
+        ensures self.reads_view() =~= pre.reads_view().skip(pre.r.read_only.pos_of(ctx) + 1),
+    {
+        let k = pre.r.read_only.pos_of(ctx);
+        pre.r.read_only.lemma_pos(ctx);
+        assert forall|i: int| 0 <= i < self.reads_view().len() implies self.reads_view()[i] == pre.reads_view()[i + k + 1] by {
+            assert(self.r.read_only.ctx_at(i) == pre.r.read_only.ctx_at(i + k + 1));
+        }
+    }
+
+    /// After `add_request` queued a fresh context: the view is the view
+    /// before with the request's record pushed.
+    pub proof fn lemma_reads_view_after_request(&self, pre: &Raft<T>, req: LReadReq, ctx: Seq<u8>)
+        requires
+            pre.wf(), self.wf(), pre.c_bound(),
+            self.voters() == pre.voters(), self.r.id == pre.r.id, self.c == pre.c,
+            !pre.r.read_only.has_ctx(ctx),
+            self.r.read_only.len() == pre.r.read_only.len() + 1,
+            forall|i: int| 0 <= i < pre.r.read_only.len() ==>
+                #[trigger] self.r.read_only.read_index_queue@[i] == pre.r.read_only.read_index_queue@[i]
+                && self.r.read_only.status_at(i) == pre.r.read_only.status_at(i),
+            self.r.read_only.ctx_at(pre.r.read_only.len()) == ctx,
+            ({
+                let st = self.r.read_only.status_at(pre.r.read_only.len());
+                &&& req.ctx == ctx_view(ctx)
+                &&& req.read_index == st.index as int
+                &&& req.has_origin == (st.req.from != INVALID_ID && st.req.from != self.r.id)
+                &&& req.origin == rank(self.voters(), st.req.from)
+                &&& st.acks@ == Set::<u64>::empty().insert(self.r.id)
+                &&& req.acks == Set::<int>::empty().insert(pre.c@.my_id)
+            }),
+        ensures self.reads_view() =~= pre.reads_view().push(req),
+    {
+        let n = pre.r.read_only.len();
+        let voters = self.voters();
+        assert forall|i: int| #![auto] 0 <= i < self.reads_view().len() implies self.reads_view()[i] == pre.reads_view().push(req)[i] by {
+            if i < n {
+                assert(self.r.read_only.ctx_at(i) == pre.r.read_only.ctx_at(i));
+            } else {
+                lemma_idx_view_insert(voters, Set::<u64>::empty(), self.r.id);
+                assert(idx_view(voters, Set::<u64>::empty()) =~= Set::<int>::empty());
+                assert(self.read_req_view(n) == req);
+            }
+        }
+    }
+
+    /// [A8] `reads_ok` survives a `ReadOnly` rewrite that keeps the queue and
+    /// the status map (an acknowledgement of a context no longer pending).
+    pub proof fn lemma_reads_ok_same_queue(&self, pre: &Raft<T>)
+        requires
+            pre.reads_ok(), self.voters() == pre.voters(),
+            self.r.read_only.option == pre.r.read_only.option,
+            self.r.read_only.read_index_queue@ == pre.r.read_only.read_index_queue@,
+            self.r.read_only.pending_read_index@ == pre.r.read_only.pending_read_index@,
+        ensures self.reads_ok(),
+    {
+        assert forall|i: int| 0 <= i < self.r.read_only.len() implies {
+            let st = #[trigger] self.r.read_only.status_at(i);
+            &&& (st.req.from == INVALID_ID || self.voters().contains(st.req.from))
+            &&& st.acks@.subset_of(self.voters())
+            &&& self.r.read_only.ctx_at(i).len() > 0
+        } by {
+            assert(self.r.read_only.status_at(i) == pre.r.read_only.status_at(i));
+            assert(self.r.read_only.ctx_at(i) == pre.r.read_only.ctx_at(i));
+        }
+    }
+
+    /// [A8] A read queued with the leader's own acknowledgement alone has no
+    /// quorum on a cluster of two or more voters.
+    pub proof fn lemma_read_request_no_quorum(reads: Seq<LReadReq>, req: LReadReq, c: LConstants)
+        requires
+            !read_ctxs(reads).contains(req.ctx),
+            req.acks == Set::<int>::empty().insert(c.my_id),
+            c.quorum_size >= 2,
+        ensures !read_quorum_reached(reads.push(req), req.ctx, c),
+    {
+        assert(req.acks.len() == 1) by {
+            vstd::set::lemma_set_insert_len(Set::<int>::empty(), c.my_id);
+        }
+        lemma_read_ctxs_contains(reads, req.ctx);
+        let pushed = reads.push(req);
+        assert forall|j: int| 0 <= j < pushed.len() && (#[trigger] pushed[j]).ctx == req.ctx implies pushed[j].acks.len() < c.quorum_size by {
+            if j < reads.len() {
+                assert(reads[j].ctx == req.ctx);
+                assert(false);
+            } else {
+                assert(pushed[j] == req);
+            }
+        }
+    }
+
+    /// A single-server leader answers the read it was just asked: the queue
+    /// stays empty, the context is retired, and the spec's settlement pops
+    /// the one queued record.
+    pub proof fn lemma_read_request_singleton(&self, pre: &Raft<T>, req: LReadReq, ctx: Seq<u8>)
+        requires
+            pre.wf(), pre.gate_base(), pre.c_bound(), self.wf(), self.c_bound(),
+            self.voters() == pre.voters(), self.r.id == pre.r.id, self.c == pre.c,
+            pre.voters().len() == 1,
+            self.r.read_only == pre.r.read_only,
+            req.ctx == ctx_view(ctx), req.acks == Set::<int>::empty().insert(pre.c@.my_id),
+            self.served_g@ == pre.served_g@.insert(req.ctx),
+        ensures
+            pre.reads_view() =~= Seq::<LReadReq>::empty(),
+            self.reads_view() =~= Seq::<LReadReq>::empty(),
+            read_quorum_reached(seq![req], req.ctx, self.c@),
+            read_pos(seq![req], req.ctx) == 0,
+            seq![req].skip(1) =~= Seq::<LReadReq>::empty(),
+            pre.served_g@.union(read_ctxs(seq![req].take(1))) =~= self.served_g@,
+    {
+        assert(pre.r.read_only.len() == 0);
+        assert(req.acks.len() == 1) by {
+            assert(req.acks =~= Set::<int>::empty().insert(pre.c@.my_id));
+            vstd::set::lemma_set_insert_len(Set::<int>::empty(), pre.c@.my_id);
+        }
+        assert(self.c@.quorum_size == 1);
+        assert(seq![req][0].ctx == req.ctx);
+        lemma_read_pos_unique(seq![req], req.ctx, 0);
+        assert(seq![req].take(1) =~= seq![req]);
+        assert(read_ctxs(seq![req]) =~= Set::<int>::empty().insert(req.ctx)) by {
+            assert(seq![req].drop_last() =~= Seq::<LReadReq>::empty());
+            assert(read_ctxs(Seq::<LReadReq>::empty()) =~= Set::<int>::empty());
+            assert(seq![req].last() == req);
+        }
+    }
+
+    /// [A8 B31] A read context this leader has not seen at its term: neither
+    /// pending nor already answered (raft-rs asks the caller for a unique
+    /// context per request; the certificate covers exactly that).
+    pub open spec fn read_ctx_fresh(&self, ctx: Seq<u8>) -> bool {
+        &&& !read_ctxs(self.reads_view()).contains(ctx_view(ctx))
+        &&& !self.served_g@.contains(ctx_view(ctx))
     }
 
     /// Coupling: the ghost log replays to the state view.
@@ -1201,6 +1627,9 @@ impl<T: Storage> Raft<T> {
         // Timeout; StepDown / LoseElection clear it): what lets a pre-candidate's
         // unmarked tally leave no ghost trace
         &&& (self.r.state == StateRole::Follower || self.r.state == StateRole::PreCandidate) ==> self.votes_g@ == Set::<int>::empty()
+        // [A8] reads are queued at the leader only; every other transition resets
+        // the read bookkeeping (raft-rs `reset`), and the spec clears it there
+        &&& self.r.state != StateRole::Leader ==> self.r.read_only.len() == 0 && self.served_g@ == Set::<int>::empty()
     }
 
     /// The role-dependent part of the gate, broken while an inner mutator
@@ -1246,6 +1675,8 @@ impl<T: Storage> Raft<T> {
                 self.prs.progress@[id].pending_request_snapshot == INVALID_INDEX
                 && self.prs.progress@[id].pending_snapshot == 0
                 && self.prs.progress@[id].state != ProgressState::Snapshot
+        // [A8] the read bookkeeping names voters and answers by quorum
+        &&& self.reads_ok()
     }
 
     /// The role-independent core of `inv_mid`: what every inner mutator
@@ -1375,6 +1806,7 @@ impl<T: Storage> Raft<T> {
         &&& post.votes_g == pre.votes_g
         &&& post.match_g == pre.match_g
         &&& post.next_g == pre.next_g
+        &&& post.served_g == pre.served_g
     }
 
     /// `inv` without `wire_ok`: what holds between a `RaftCore` send and the
@@ -1403,6 +1835,7 @@ impl<T: Storage> Raft<T> {
             post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
             post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log, post.c == pre.c,
             post.votes_g == pre.votes_g, post.match_g == pre.match_g, post.next_g == pre.next_g,
+            post.served_g == pre.served_g,
         ensures post.inv(),
     {
         assert(post.prs.progress@[id].wf());
@@ -1444,6 +1877,7 @@ impl<T: Storage> Raft<T> {
             post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
             post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log, post.c == pre.c,
             post.votes_g == pre.votes_g, post.match_g == pre.match_g, post.next_g == pre.next_g,
+            post.served_g == pre.served_g,
         ensures post.inv(),
     {
         assert forall|k: u64| #[trigger] post.prs.progress@.contains_key(k) implies
@@ -1483,7 +1917,7 @@ impl<T: Storage> Raft<T> {
             pre.prs.progress@.contains_key(to),
             post.r == pre.r,
             post.log == pre.log, post.c == pre.c, post.votes_g == pre.votes_g,
-            post.match_g == pre.match_g, post.next_g == pre.next_g,
+            post.match_g == pre.match_g, post.next_g == pre.next_g, post.served_g == pre.served_g,
             post.prs.progress@ == pre.prs.progress@.insert(to, post.prs.progress@[to]),
             post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
             post.prs.wf(),
@@ -1542,6 +1976,9 @@ impl<T: Storage> Raft<T> {
         &&& m.to != self.r.id
         &&& (self.r.append_send_ok(m, m.to)
             || self.r.heartbeat_send_ok(m, m.to, self.prs.progress@[m.to].matched))
+        // [A8] a heartbeat's context is a pending read's (LSendReadProbe's guard)
+        &&& (m.msg_type == MessageType::MsgHeartbeat && m.context@.len() > 0
+                ==> read_ctxs(self.reads_view()).contains(ctx_view(m.context@)))
     }
 
     // -----------------------------------------------------------
@@ -1912,6 +2349,43 @@ impl<T: Storage> Raft<T> {
         }
     }
 
+    /// [A8] `wire_ok` after one wire push of a two-component message (a
+    /// heartbeat response carrying a read context) whose two `Send`s the
+    /// log already holds.
+    pub proof fn lemma_wire_ok_send2(&self, pre: Raft<T>, x: Message)
+        requires
+            pre.wire_ok(),
+            pre.r.id == self.r.id,
+            self.msgs@ == pre.msgs@.push(x),
+            self.log@.len() >= pre.log@.len(),
+            self.log@.take(pre.log@.len() as int) == pre.log@,
+            pre.prs.conf == self.prs.conf,
+            modeled_msg_type(x.msg_type),
+            msg_view_count(x) == 2,
+            x.from == self.r.id,
+            comp_recorded_in(self.log@, self.voters(), x, 0),
+            comp_recorded_in(self.log@, self.voters(), x, 1),
+        ensures
+            self.wire_ok(),
+    {
+        assert forall|i: int| 0 <= i < self.msgs@.len() implies self.wire_msg_ok(#[trigger] self.msgs@[i]) by {
+            let m = self.msgs@[i];
+            if i < pre.msgs@.len() {
+                assert(m == pre.msgs@[i]);
+                assert(pre.wire_msg_ok(m));
+                if modeled_msg_type(m.msg_type) {
+                    assert(pre.wire_recorded(m));
+                    lemma_comps_recorded_prefix(pre.log@, self.log@, self.voters(), m, msg_view_count(m));
+                }
+            } else {
+                assert(m == x);
+                assert(comps_recorded_in(self.log@, self.voters(), m, 0));
+                assert(comps_recorded_in(self.log@, self.voters(), m, 1));
+                assert(comps_recorded_in(self.log@, self.voters(), m, 2));
+            }
+        }
+    }
+
     /// `wire_ok` after one wire push followed by its `ghost_send`.
     pub proof fn lemma_wire_ok_send(&self, pre: Raft<T>, x: Message)
         requires
@@ -2082,6 +2556,9 @@ impl<T: Storage> Raft<T> {
             s0.commit_index == rl0.committed as int,
             s0.current_term == m.term as int,
             s0.role is Follower,
+            // [A8] a follower's read state is empty (role_inv): the accept keeps it so
+            s0.pending_reads == Seq::<LReadReq>::empty(),
+            s0.served_ctxs == Set::<int>::empty(),
             self.c@.my_id == rank(self.voters(), self.r.id),
             m.msg_type == MessageType::MsgAppend,
             crate::ports::raftrs::raft::append_msg_wf(m),
@@ -2365,6 +2842,9 @@ impl<T: Storage> Raft<T> {
         proof {
             assert(s0.current_term == m.term as int);
             assert(s0.role is Follower);
+            // [A8] a follower's read state is empty (role_inv)
+            assert(s0.pending_reads =~= Seq::<LReadReq>::empty());
+            assert(s0.served_ctxs == Set::<int>::empty());
             if k >= 2 {
                 lemma_append_decomposition_final(s0, rl0, self.r.raft_log, voters, *m, conflict);
                 assert(msg_view_at(voters, *m, 0) == msg_view(voters, *m));
@@ -2526,6 +3006,18 @@ impl<T: Storage> Raft<T> {
     {
         if i == 0 {
             self.lemma_leader_send_action(m);
+        } else if m.msg_type == MessageType::MsgHeartbeat {
+            // [A8] component 1 of a heartbeat with a context: the probe
+            let s = self.state_view();
+            let c = self.c@;
+            let voters = self.voters();
+            lemma_rank_bounds(voters, m.to);
+            vstd::set_lib::lemma_int_range(0, voters.len() as int);
+            assert(c.servers.contains(rank(voters, m.to)));
+            assert(i == 1 && m.context@.len() > 0);
+            assert(read_ctxs(s.pending_reads).contains(ctx_view(m.context@)));
+            assert(LSendReadProbe(s, s, c, rank(voters, m.to), ctx_view(m.context@),
+                seq![LRaftMessage::ReadProbe { term: s.current_term, ctx: ctx_view(m.context@) }]));
         } else {
             let s = self.state_view();
             let c = self.c@;
@@ -2633,6 +3125,7 @@ impl<T: Storage> Raft<T> {
             s_mid.current_term == m.term as int,
             s_mid.has_voted == (pre_vote != 0),
             s_mid.voted_for == (if pre_vote == 0 { 0int } else { rank(self.voters(), pre_vote) }),
+            s_mid.pending_reads == Seq::<LReadReq>::empty(), s_mid.served_ctxs == Set::<int>::empty(), // [A8] a non-leader's
             pre_vote == m.from || pre_vote == 0,
             m.from != 0,
             ({
@@ -2787,6 +3280,8 @@ impl<T: Storage> Raft<T> {
             self.votes_g@ == Set::<int>::empty(),
             self.match_g@ == Map::<u64, u64>::empty(),
             self.next_g@ == Map::<u64, u64>::empty(),
+            self.r.read_only.len() == 0, // [A8]
+            self.served_g@ == Set::<int>::empty(),
         ensures
             self.coupled(),
             log_inv(self.log@, self.c@),
@@ -2795,6 +3290,7 @@ impl<T: Storage> Raft<T> {
             routed(self.log@),
     {
         assert(self.r.raft_log.log_view() =~= Seq::<LLogEntry>::empty());
+        assert(self.reads_view() =~= Seq::<LReadReq>::empty());
         assert(replay(self.log@) == init_state());
         assert(self.state_view() == init_state());
         lemma_empty_log_refines(self.c@);

@@ -125,6 +125,9 @@ impl ExpNode {
         &&& r.votes_granted == votes_view(self.votes@)
         &&& r.match_index == self.match_index@
         &&& r.next_index == self.next_index@
+        // [A8] the stage-1 line takes no reads: the read state stays empty
+        &&& r.pending_reads == Seq::<LReadReq>::empty()
+        &&& r.served_ctxs == Set::<int>::empty()
     }
 
     /// The constants the node was configured with agree with its ghost

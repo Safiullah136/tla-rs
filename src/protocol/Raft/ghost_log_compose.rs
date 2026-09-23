@@ -30,11 +30,13 @@
 use vstd::prelude::*;
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::read_index::*;
 use crate::protocol::Raft::ghost_log::*;
 use crate::protocol::Raft::refinement_proof::state_machine::{
     RaftDistributedState, RaftDistributedInit, RaftDistributedNext, RaftServerStepWithNetwork,
     RaftActionProducesT, RaftMessageAction, ghost_step, WellFormedRaftDistributed,
-    IsValidRaftBehavior, RaftBehavior, routed as pkt_routed, became_leader, leader_committed,
+    IsValidRaftBehavior, RaftBehavior, LReadyRead, routed as pkt_routed, routed_msg as pkt_routed_msg, became_leader, leader_committed,
+    queued_read, blocker_of, ready_of,
     replicators, granted_vote_term,
 };
 use crate::protocol::Raft::refinement_proof::invariants::RaftSafetyInvariant;
@@ -114,6 +116,8 @@ pub open spec fn spontaneous(label: ActionLabel) -> bool {
     ||| label is LoseElection
     ||| label is Abdicate // [A7-4]
     ||| label is PreVote // [A7]
+    ||| label is ReadRequest // [A8] a local/forwarded message the model does not see
+    ||| label is SendReadProbe // [A8] a leader send, like SendAppendEntries
 }
 
 /// `received_from` of the segment's distributed step.
@@ -132,6 +136,7 @@ pub open spec fn seg_recv(log: Seq<Entry>, k: int) -> Option<int> {
 pub open spec fn seg_target(log: Seq<Entry>, k: int) -> Option<int> {
     match seg_label(log, k) {
         ActionLabel::SendAppendEntries { follower, .. } => Option::Some(follower),
+        ActionLabel::SendReadProbe { follower, .. } => Option::Some(follower), // [A8]
         _ => Option::<int>::None,
     }
 }
@@ -158,10 +163,18 @@ pub open spec fn dir_pkts(i: int, log: Seq<Entry>, lo: int, hi: int) -> Set<LRaf
     } else {
         let rest = dir_pkts(i, log, lo, hi - 1);
         match log[hi - 1] {
-            Entry::Send(d, m) => rest.insert(LRaftPacket { src: i, dst: d, msg: m }),
+            Entry::Send(d, m) => rest.insert(LRaftPacket { src: i, dst: pkt_dst(d, m), msg: m }),
             _ => rest,
         }
     }
+}
+
+/// [A8] Where a recorded send goes: to the recorded destination, except that
+/// a read answer goes to the follower the message names as the read's
+/// origin (its destination is otherwise unconstrained by the certificate:
+/// the leader answers reads while counting an echo from someone else).
+pub open spec fn pkt_dst(d: int, m: LRaftMessage) -> int {
+    if m is ReadIndexResp { m->ReadIndexResp_origin } else { d }
 }
 
 /// A broadcast: every message to every server (a Timeout's RequestVote).
@@ -228,6 +241,9 @@ pub open spec fn ds_init(logs: Seq<Seq<Entry>>, n: int) -> RaftDistributedState 
         vote_log: Map::<(int, int), Seq<LLogEntry>>::empty(),
         pre_election_votes: Set::<(int, int)>::empty(),
         commit_log: Seq::<LLogEntry>::empty(),
+        read_snaps: Map::<(int, int), int>::empty(),
+        read_blocker: Map::<(int, int), int>::empty(),
+        ready_reads: Set::<LReadyRead>::empty(),
     }
 }
 
@@ -284,6 +300,16 @@ pub open spec fn hist_step(
                     ds.pre_election_votes
                 },
             },
+        // [A8] the read records
+        read_snaps: match queued_read(s, s_) {
+                Option::Some(ctx) => ds.read_snaps.insert((i, ctx), ds.commit_log.len() as int),
+                Option::None => ds.read_snaps,
+            },
+        read_blocker: match queued_read(s, s_) {
+                Option::Some(ctx) => ds.read_blocker.insert((i, ctx), blocker_of(ds, s)),
+                Option::None => ds.read_blocker,
+            },
+        ready_reads: ds.ready_reads.union(ready_of(ds, i, s, s_)),
         ..ds
     }
 }
@@ -440,15 +466,16 @@ pub proof fn lemma_dir_pkts_contains(i: int, log: Seq<Entry>, lo: int, hi: int, 
     requires dir_pkts(i, log, lo, hi).contains(pkt),
     ensures
         pkt.src == i,
-        exists|t: int| lo <= t < hi && #[trigger] log[t] == Entry::Send(pkt.dst, pkt.msg),
+        exists|t: int| lo <= t < hi && (#[trigger] log[t]) is Send && log[t]->Send_1 == pkt.msg
+            && pkt.dst == pkt_dst(log[t]->Send_0, pkt.msg),
     decreases hi - lo,
 {
     if lo < hi {
         let rest = dir_pkts(i, log, lo, hi - 1);
         match log[hi - 1] {
             Entry::Send(d, m) => {
-                if pkt == (LRaftPacket { src: i, dst: d, msg: m }) {
-                    assert(log[hi - 1] == Entry::Send(pkt.dst, pkt.msg));
+                if pkt == (LRaftPacket { src: i, dst: pkt_dst(d, m), msg: m }) {
+                    assert(log[hi - 1] is Send && log[hi - 1]->Send_1 == pkt.msg);
                 } else {
                     lemma_dir_pkts_contains(i, log, lo, hi - 1, pkt);
                 }
@@ -528,6 +555,13 @@ pub proof fn lemma_seg_action(
         ActionLabel::Abdicate => {
             assert(LAbdicate(s, s_, c, sent));
         },
+        ActionLabel::ReadRequest { ctx, has_origin, origin } => {
+            assert(LReadRequest(s, s_, c, ctx, has_origin, origin, sent));
+        },
+        ActionLabel::SendReadProbe { follower, ctx } => {
+            assert(LSendReadProbe(s, s_, c, follower, ctx, sent));
+            assert(seg_target(log, k) == Option::Some(follower));
+        },
         ActionLabel::PreVote => {
             assert(LPreVote(s, s_, c, sent));
         },
@@ -582,6 +616,12 @@ pub proof fn lemma_seg_action(
                     },
                     ActionLabel::RejectPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } => {
                         assert(LRejectPreVote(s, s_, c, pv_term, pv_last_log_term, pv_last_log_index, pv_candidate, sent));
+                    },
+                    ActionLabel::ReadAck { probe_term, ctx } => {
+                        assert(LReadAck(s, s_, c, probe_term, ctx, sent));
+                    },
+                    ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
+                        assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
                     },
                     _ => { assert(false); },
                 }
@@ -692,7 +732,7 @@ pub proof fn lemma_ds_step_next(logs: Seq<Seq<Entry>>, n: int, sched: Seq<int>, 
             &&& pkt.src == i
             &&& 0 <= pkt.dst < n
             &&& (exists|x: int| 0 <= x < sent.len() && pkt.msg == #[trigger] sent[x])
-            &&& pkt_routed(rf, target, pkt.dst)
+            &&& pkt_routed_msg(rf, target, pkt)
         } by {
         assert(seg_pkts(i, n, log, seg).contains(pkt));
         let label = seg_label(log, seg);
@@ -700,15 +740,19 @@ pub proof fn lemma_ds_step_next(logs: Seq<Seq<Entry>>, n: int, sched: Seq<int>, 
             lemma_bcast_pkts_contains(i, n, sent, pkt);
         } else {
             lemma_dir_pkts_contains(i, log, seg_lo(log, seg), seg_hi(log, seg), pkt);
-            let t = choose|t: int| seg_lo(log, seg) <= t < seg_hi(log, seg) && #[trigger] log[t] == Entry::Send(pkt.dst, pkt.msg);
+            let t = choose|t: int| seg_lo(log, seg) <= t < seg_hi(log, seg) && (#[trigger] log[t]) is Send && log[t]->Send_1 == pkt.msg
+                && pkt.dst == pkt_dst(log[t]->Send_0, pkt.msg);
+            let d = log[t]->Send_0;
+            assert(log[t] == Entry::Send(d, pkt.msg));
             assert(t < seg_hi(log, seg) - 1);
-            lemma_send_in_sends_between(log, seg_lo(log, seg), seg_hi(log, seg), t, pkt.dst, pkt.msg);
-            assert(dst_ok(label, seg_trig(log, seg), pkt.dst));
+            lemma_send_in_sends_between(log, seg_lo(log, seg), seg_hi(log, seg), t, d, pkt.msg);
+            assert(dst_ok(label, seg_trig(log, seg), d));
             match label {
                 ActionLabel::SendAppendEntries { follower, entry_term, entry_value, prev_log_index, prev_log_term, has_entry, leader_commit } => {
                     assert(LSendAppendEntries(s, s_, c, follower, entry_term, entry_value, prev_log_index, prev_log_term, has_entry, leader_commit, sent));
                     vstd::set_lib::lemma_int_range(0, n);
                     assert(c.servers.contains(follower));
+                    assert(!(pkt.msg is ReadIndexResp));
                     assert(pkt.dst == follower);
                 },
                 ActionLabel::ClientRequest { .. } | ActionLabel::AdvanceCommitIndex { .. }
@@ -717,15 +761,53 @@ pub proof fn lemma_ds_step_next(logs: Seq<Seq<Entry>>, n: int, sched: Seq<int>, 
                     assert(sent == Seq::<LRaftMessage>::empty());
                     assert(false);
                 },
+                // [A8] a probe goes to its follower
+                ActionLabel::SendReadProbe { follower, ctx } => {
+                    assert(LSendReadProbe(s, s_, c, follower, ctx, sent));
+                    vstd::set_lib::lemma_int_range(0, n);
+                    assert(c.servers.contains(follower));
+                    assert(!(pkt.msg is ReadIndexResp));
+                    assert(pkt.dst == follower);
+                    assert(rf is None);
+                    assert(target == Option::Some(follower));
+                    assert(pkt_routed(rf, target, pkt.dst));
+                },
+                // [A8] a read's answers are ReadIndexResp packets, routed freely
+                ActionLabel::ReadRequest { ctx, has_origin, origin } => {
+                    assert(LReadRequest(s, s_, c, ctx, has_origin, origin, sent));
+                    assert(rf is None);
+                    assert(target is None);
+                    assert(pkt_routed(rf, target, pkt.dst));
+                    let x = choose|x: int| 0 <= x < sent.len() && pkt.msg == #[trigger] sent[x];
+                    lemma_read_request_origin(s, s_, c, ctx, has_origin, origin, sent, x);
+                    vstd::set_lib::lemma_int_range(0, n);
+                    assert(c.servers.contains(pkt.msg->ReadIndexResp_origin));
+                },
+                ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
+                    assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
+                    let x = choose|x: int| 0 <= x < sent.len() && pkt.msg == #[trigger] sent[x];
+                    lemma_read_recv_ack_sends(s, s_, c, ack_term, ctx, voter, sent, x);
+                    assert(pkt.msg is ReadIndexResp);
+                    assert(pkt_routed_msg(rf, target, pkt));
+                    lemma_read_recv_ack_origin(s, s_, c, ack_term, ctx, voter, sent, x);
+                    vstd::set_lib::lemma_int_range(0, n);
+                    assert(c.servers.contains(pkt.msg->ReadIndexResp_origin));
+                },
                 _ => {
                     let src = rf->0;
                     assert(seg_trig(log, seg) == Option::Some(Entry::Recv(src, seg_pkt(log, seg, i).msg)));
+                    // the message-triggered labels answer with vote / append / echo messages
+                    assert(!(pkt.msg is ReadIndexResp));
                     assert(pkt.dst == src);
                     assert(ds.network.contains(seg_pkt(log, seg, i)));
                     assert(seg_pkt(log, seg, i).src == src);
                 },
             }
         }
+        assert(pkt.src == i);
+        assert(0 <= pkt.dst < n);
+        assert(exists|x: int| 0 <= x < sent.len() && pkt.msg == #[trigger] sent[x]);
+        assert(pkt_routed_msg(rf, target, pkt));
     }
     assert forall|pkt: LRaftPacket| #[trigger] ds_.network.contains(pkt) implies 0 <= pkt.src < n && 0 <= pkt.dst < n by {
         if !ds.network.contains(pkt) {

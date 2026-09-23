@@ -859,15 +859,26 @@ impl ProofNeeds {
         // is for message tuples in branches, not for struct fields. Inline branch proofs
         // handle the empty message vec case separately.
         if self.has_empty_vec && !self.has_delegating_call_in_conditional {
-            let func_name = if let Some(field) = first_field {
-                format!("lemma_empty_{}_map", field)
+            if struct_vec_fields.is_empty() {
+                stmts.push(ExecExpr::Call {
+                    func: "lemma_empty_seq_map".to_string(),
+                    args: vec![],
+                });
             } else {
-                "lemma_empty_seq_map".to_string()
-            };
-            stmts.push(ExecExpr::Call {
-                func: func_name,
-                args: vec![],
-            });
+                // One call per struct-vec field, in name order: with several
+                // such fields of DIFFERENT element types (Raft: `log` of
+                // CLogEntry and `pending_reads` of CReadReq since A8) each
+                // field's empty literal needs its own lemma, and the calls are
+                // free where the field is not set.
+                let mut fields: Vec<&String> = struct_vec_fields.keys().collect();
+                fields.sort();
+                for field in fields {
+                    stmts.push(ExecExpr::Call {
+                        func: format!("lemma_empty_{}_map", field),
+                        args: vec![],
+                    });
+                }
+            }
         }
 
         // Emit per-call push-map-commute invocations with specific arguments.

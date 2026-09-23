@@ -10,6 +10,7 @@
 
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::read_index::*;
 use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
@@ -654,6 +655,10 @@ verus! {
                 StepKind::PreVote => {},
                 StepKind::GrantPreVote { .. } => {},
                 StepKind::RejectPreVote { .. } => {},
+                StepKind::ReadRequest { .. } => {},
+                StepKind::SendReadProbe { .. } => {},
+                StepKind::ReadAck { .. } => {},
+                StepKind::ReadRecvAck { .. } => {},
                 _ => { assert(false); },
             }
         }
