@@ -9,7 +9,7 @@
 ## 0. 结论
 
 核心路径全部闭合：17 个动作全部有 raft-rs 落点，条件是 §1 的三条视图约定、§2 的发射规则 E1、
-§5 的一处 spec 放宽（B1）和一组网络边界条件（B4–B29，在 `step_pre` 里声明、`valid_incoming` 里判定；B27 是 API 契约）。
+§5 的一处 spec 放宽（B1）和一组网络边界条件（B4–B30，在 `step_pre` 里声明、`valid_incoming` 里判定；B27 是 API 契约，B30 是配置门）。
 不变量 `inv = wf ∧ gate ∧ c_bound ∧ coupled ∧ role_inv ∧ wire_ok ∧ routed ∧ log_inv ∧ fully_closed ∧ log wf`；
 `RawNode::wf` 含 `raft.inv()`，宿主循环的每个出口 log 全闭合。
 
@@ -315,6 +315,7 @@ Follower 时无标记写入，stutter。
 | B27 | API 契约（A7-3） | `assign_commit_groups` 对每对 `(peer, group)` 断言 `group > 0`（上游文档："`group_id` should be larger than 0"） | requires：`forall i. ids[i].1 > 0`；宿主按文档调用。`commit_group_id` 不进任何视图，赋值保 `inv`（`lemma_inv_after_group_change`） |
 | B28 | 边界条件（A7-4） | `MsgTimeoutNow` / `MsgTransferLeader` 带任期但不建模；任期高于本节点时前奏会 `become_follower`，而模型的 LStepDown 绑定在收到的建模包上 | `step_pre`：两种类型 ⟹ `m.term <= term`（leader 的 TimeoutNow 到达已 match 其日志的 follower，转发的 TransferLeader 到达它指名的 leader：正确运行下恒成立）；`valid_incoming` 判定并丢弃 |
 | B29 | 边界条件（A7-4，**验证器标出**） | follower 转发 `MsgTransferLeader` 时 `send` 给它附任期；若这条消息到达另一个认得 leader 的 follower，会被再次转发，`send` 的 "term should not be set" 断言触发 | `step_pre`：`MsgTransferLeader ∧ term ≠ 0 ∧ term == 本任期 ∧ Follower ⟹ leader_id == INVALID`（它只到达指名的 leader，或任期已过的节点）；`valid_incoming` 判定并丢弃；`findings.md` 非缺陷表 |
+| B30 | 配置门（A7-5） | `batch_append` 的 `try_batching` 可把新 entries 并入队列里一条空追加，得到 `entries` 起点低于 `index + 1` 的 MsgAppend（上游见证 `batch_append_merges_into_empty_append_at_a_different_prev`）；上游无害，但 spec 无此形状的包 | `batch_append = false` 留门外（`gate_base` 的 `!batch_append`、`send_pre`）；纳入需要"载荷不超过 prev 的追加读作空追加"的视图规则与 follower 侧的等价证明，见 `port-audit.md` §6.5 |
 
 ## 6. 落地形态（A3 完成，2026-09-08）
 

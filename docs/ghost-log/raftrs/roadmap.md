@@ -39,7 +39,7 @@ tikv 级压测。
 | A4 | 组合定理 | 完成 2026-09-08 | `theorem_compose_safety`：因果调度 ⇒ RaftSafetyInvariant |
 | A5 | panic-freedom + 见证 | 完成 2026-09-22 | 1833 项 0 错误；受信残留 2 处；验证器标出 7 处、见证 2 处 |
 | A6 | 宿主 + 账本定稿 | 待做（排在 A7 前两项之后） | |
-| A7 | 便宜的门外扩展 | **进行中 2026-09-22**（第 1–4 项完成，第 5 项 batching 的 BR1 + BR2 完成，BR3 待做） | 验证器标出 3 处（#511、高任期 PreVote 的 commit-by-vote、对低任期 leader 的应答），账在 `port-audit.md` §6.2 |
+| A7 | **完成 2026-09-22**（五项：门外消息放宽、pre-vote + priority、group commit、转发 / transfer / check_quorum、batching；`batch_append` 与 `skip_bcast_commit` 留门外） | 验证器标出 3 处（#511、高任期 PreVote 的 commit-by-vote、对低任期 leader 的应答），账在 `port-audit.md` §6.2 |
 | A8 | ReadIndex | 待做 | |
 | A9 | 成员变更 + learner | 待做 | |
 | A10 | 快照 | 待做 | |
@@ -89,7 +89,7 @@ A5 的顺序原则（用户，2026-09-22）记在这里，因为后面每期都�
 | 2 | **pre-vote + priority**——**✅ 2026-09-22**：三处预告的标出全部出现（账见 `port-audit.md` §6.2）；#511 → B25，高任期 commit-by-vote → B26（spec 不放宽：放宽会拆掉 H4 捷径的论证），低任期 leader 的应答 → 视图 + `LRejectAppendEntries` 第四守卫 | 2 天（实耗；原估 3–5 天） | **改**：两个消息类型 + 三个不改状态的动作（`../spec/raft-spec.md` §1 的更正） | 改 | 改：标签、E1、广播包 | 补三支（只多一种包） | 原判断"纯 stutter"错了：高任期的拒绝响应让 pre-candidate 真的 step down（LStepDown 绑定在收到的包上），且 raft-rs 的 `maybe_commit_by_vote` 也消费 pre-vote 消息的 commit 位置；两者都要求模型看见这些消息。α 把 PreCandidate 映成 Follower；priority 只让拒票更多（B1）。预期验证器标出：#511（term 0 拒低优先级 PreVote ⇒ 响应 term 0 ⇒ `send()` 断言）、`(check_quorum ∨ pre_vote)` 下对低任期 leader 回 AppendResponse 的路径（spec 无此发送）、对高任期 PreVote 的 commit-by-vote（`vote_term ≤ current_term` 守卫）——三处都是"验证器先说话"的样本 |
 | 3 | **group commit**——**✅ 2026-09-22**：prove（tikv 扩展被证安全，账见 `port-audit.md` §6.3）；B27 = `group_id > 0` 的 API 契约 | 半天（实耗；原估 2–3 天） | 不动 | 改：一条引理（如预期） | — | 不动 | `maximal_committed_index` 的 `use_group_commit` 分支取 `min(m.index, quorum_index)`，不大于多数派位置，应仍满足 LAdvanceCommitIndex 的守卫；在 A3 的多数派见证引理旁边补一条。tikv 特有、决定提交位置，prove-or-find 最好的靶子：证出来是"tikv 扩展被证安全"，证不出来是候选 bug |
 | 4 | **转发 / leader transfer / check_quorum**——**✅ 2026-09-22**：`LAbdicate` 加入 spec 与安全证明（invariants.rs 逐支自动过），B28 / B29 两条边界，账见 `port-audit.md` §6.4 | 1 天（实耗；原估 3–5 天） | **check_quorum 要加一个动作** | 改 | — | **补一支** | 转发 = follower stutter + leader 的 LClientRequest；transfer = leader 发 TimeoutNow 时 stutter、目标节点立刻 LTimeout（`CAMPAIGN_TRANSFER`）。check_quorum 的 step-down 是 leader 在**同任期**转 follower，spec 里没有（`LLoseElection` 要 Candidate，`LStepDown` 要更高任期），需加 `LAbdicate` 并在安全证明里补这一支（同任期不可能再选出 leader，不变量不受影响）。check_quorum 的时钟语义本身不证 |
-| 5 | **batching**——**BR1 + BR2 ✅ 2026-09-22**（`max_size_per_msg` 进门；spec / 方法层 / 安全证明零改动，账见 `port-audit.md` §6.5）；**BR3（batch_append）待做** | BR1+BR2 1 天（实耗）；BR3 待估 | 不动 | 改 | 改得多 | 不动 | gate 与真实部署最大的差距（tikv 用 1MB）。规则见下 |
+| 5 | **batching**——**✅ 2026-09-22**：BR1 + BR2 完成（`max_size_per_msg` 进门；spec / 方法层 / 安全证明零改动）；BR3 不做，`batch_append` 留门外（B30：`try_batching` 会产生 spec 没有的包形状，上游无害，见证已记），账见 `port-audit.md` §6.5 | 1 天（实耗；原估 1–2 周） | 不动 | 改 | 改得多 | 不动 | gate 与真实部署最大的差距（tikv 用 1MB）。规则见下 |
 
 **batching 的三条方法层规则（BR1–BR3，2026-09-08 定）**。spec 保持单条目（与 raft.tla 一致），
 一条 wire 消息带 k 条 entry 就是同一个原子动作连续执行 k 次：

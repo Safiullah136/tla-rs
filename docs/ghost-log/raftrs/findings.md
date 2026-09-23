@@ -195,7 +195,8 @@ the log check instead of the shortcut when the commit index was advanced by a vo
 These are conditions the verifier required and that turned out to be documented host contracts or
 test-only interfaces. Listed so the count is honest: seven sites were flagged in A5, two are
 Findings 1 and 2; A7-2 flagged three more, two are Findings 3 and 4 and the third is a spec
-coverage gap below; A7-4 flagged one more (the re-forwarding row), an input-validation item.
+coverage gap below; A7-4 flagged one more (the re-forwarding row), an input-validation item;
+A7-5's reading of `try_batching` found the merge shape below, harmless upstream.
 
 | Site | Required condition | Why it is not a defect |
 |---|---|---|
@@ -204,6 +205,7 @@ coverage gap below; A7-4 flagged one more (the re-forwarding row), an input-vali
 | `handle_heartbeat`: `commit_to(m.commit > last_index)` | heartbeat `commit <= last_index` | a correct leader sends `min(matched, committed)`; only a malformed message triggers it. Same class as Finding 2; could be reported together as "unvalidated network input" |
 | `advance_apply_to(idx)` out of range | `applied <= idx <= commit_since_index` | documented usage contract |
 | `set_randomized_election_timeout` | `min <= t < max` | `#[doc(hidden)]` test interface |
+| `try_batching` with `batch_append` (A7-5) | the merged `MsgAppend` must carry entries contiguous from `index + 1` (the spec's packet shape) | the continuity check is vacuous for a queued entry-less append, so a rejection that moves `next_idx` below that message's prev yields entries starting below `index + 1` (witness `batch_append_merges_into_empty_append_at_a_different_prev`). Harmless upstream: the follower checks every entry by its own index (a matching follower already holds them, a lagging one rejects at prev), and the leader's log ends at prev at merge time so the commit cannot run past it. `batch_append` stays outside the gate (B30) because no spec packet has that shape |
 | `step_follower`: re-forwarding a forwarded `MsgTransferLeader` (A7-4) | the message's term must be unset when a follower forwards it (`send` aborts otherwise) | a forwarded transfer request carries the forwarder's term and is addressed to its leader; only that leader (which handles it) or a node past that term (which ignores it) can receive it, so a follower with a known leader never sees one in a correct run. Recorded as boundary assumption B29 and refused at the boundary; same "unvalidated network input" class as the heartbeat commit bound |
 | `step`: answer to a lower-term leader under `pre_vote` / `check_quorum` (A7-2) | the `MsgAppendResponse` it sends (not rejected, index 0, at the node's own term) needs a spec action | a spec coverage gap, not a defect: the answer claims no match; the spec's refusal action was widened so that an entry-less append at prev 0 may be answered with a refusal at 0, and the view reads a non-rejected index-0 answer as that refusal |
 

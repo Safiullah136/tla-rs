@@ -99,7 +99,7 @@ KV 格式化函数（29 行）真正删除。
 | ~~group commit：`use_group_commit`、`committed_index` 的 group 分支~~ | **A7-3 起在门内**：group 分支的答案不高于多数派位置，同一见证成立（§6.3） | tikv 扩展被证安全；差分测试 cfg 2 开着 group commit |
 | ~~批量 entries：`prepare_send_entries` 一次多条~~ | **A7-5 起在门内**（`max_size_per_msg` 任意）：BR1 捆包视图 + BR2 ghost 分解，`coupling.md` §2.2 | 差分测试 cfg 1 / 3 用 1024 字节 |
 | ~~提议转发：`disable_proposal_forwarding`~~ | **A7-4 起在门内**：follower 转发是零语义 wire 消息（E1），leader 收到走原有 `LClientRequest` | 差分测试各配置一直开着转发（raft-rs 默认） |
-| batch_append / skip_bcast_commit | 默认 false | batch_append（`try_batching` 改写已入队消息）是 A7-5 的 BR3，待做；skip_bcast_commit 另议 |
+| batch_append / skip_bcast_commit | 默认 false | batch_append 留门外（B30，§6.5 的分析）；skip_bcast_commit 另议 |
 
 ### 3.3 配置门总表（差分测试两侧同配置）
 
@@ -392,8 +392,19 @@ prove-or-find 的结果是 **prove**：tikv 的 group commit 在证书内被证�
 - **B6 退役**；`append_msg_wf` 保留连续性、索引空间与任期 > 0（B10 / B16）。
 - 差分测试 cfg 1 / 3（`max_size_per_msg = 1024`）里的多条 entry 追加从此在证书内。
 
-**BR3（`batch_append` / `try_batching`）待做**：合并时按当前状态重记一捆 Send（旧 Send 留在 log，
-0 份副本）。
+**BR3（`batch_append` / `try_batching`）：不做，`batch_append` 留在门外（B30）**。读 `try_batching`
+时发现它按 `msg_type == MsgAppend ∧ to` 找队列里已有的消息合并，只用 `is_continuous_ents` 检查连续性，
+而这个检查对**空**消息恒真：队列里一条尚未被 `ready` 取走的空追加（prev = p，commit 载体）在
+`next_idx` 被拒绝响应退到 p 之下后，会被并入 p 之前的 entries，wire 上出现 `index = p、entries 从
+q < p+1 起` 的 MsgAppend。上游见证 `witness_0b1.rs::batch_append_merges_into_empty_append_at_a_different_prev`
+（leader 侧复现这个形状）。**不是缺陷**：上游 follower 逐条按 entry 自带的 index 校验——在 p 匹配的
+follower 已经持有那些 entries（no-op，commit 也不会越过 p，因为合并时 leader 的日志就止于 p），
+不匹配的在 p 拒绝；见证的后半段两种 follower 都不崩。**但 spec 没有这种形状的包**（AppendEntries 的
+载荷紧接 prev），E1 记不下它，`append_msg_wf` 在边界会丢弃它，差分测试会分叉。要把它纳入证书，
+得给视图加一条"载荷不超过 prev 的追加读作空追加"的规则并证明 follower 的 exec 效果与之一致
+（需要 leader 侧的 `commit <= p` 事实，follower 无从得知）——超出 A7 的成本。`batch_append` 不是
+默认配置，留门外。此外 BR3 原计划的"修改即重发"本身不难（`ghost_emit` 改为对"变过的"消息重记），
+留待需要时做。
 
 ## 7. diff-2 规则（A3 起生效）
 
