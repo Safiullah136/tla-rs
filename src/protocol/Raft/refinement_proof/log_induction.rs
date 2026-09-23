@@ -17,6 +17,7 @@ use crate::protocol::Raft::refinement_proof::state_machine::*;
 use crate::protocol::Raft::refinement_proof::message_invariants::*;
 use crate::protocol::Raft::refinement_proof::invariants::*;
 use crate::protocol::Raft::refinement_proof::log_invariants::*;
+use crate::protocol::Raft::refinement_proof::membership_invariants::*;
 use crate::protocol::Raft::refinement_proof::step_kinds::*;
 use crate::protocol::Raft::refinement_proof::commit_transfer::*;
 use crate::protocol::Raft::refinement_proof::log_induction_frame::*;
@@ -60,11 +61,15 @@ verus! {
                 &&& ds_.term_voters[t] == ds.term_voters[t]
                 &&& ds_.term_commit[t] >= ds.term_commit[t]
                 &&& (ds_.term_log[t] != ds.term_log[t] ==>
-                        st.kind is ClientRequest
+                        (st.kind is ClientRequest || st.kind is ProposeConfChange)
                         && t == ds_.server_states[st.server_id].current_term
                         && ds.term_leader[t] == st.server_id
-                        && ds_.term_log[t] == ds.term_log[t].push(LLogEntry {
-                            term: t, value: st.kind->ClientRequest_value, change: LConfChange::NoChange /* [A9 TODO] */ }))
+                        && ds_.term_log[t] == ds.term_log[t].push(
+                            if st.kind is ClientRequest {
+                                LLogEntry { term: t, value: st.kind->ClientRequest_value, change: LConfChange::NoChange }
+                            } else {
+                                LLogEntry { term: t, value: 0int, change: st.kind->ProposeConfChange_change }
+                            }))
                 &&& (ds_.term_commit[t] != ds.term_commit[t] ==>
                         st.kind is AdvanceCommit
                         && t == ds_.server_states[st.server_id].current_term
@@ -158,12 +163,13 @@ verus! {
     pub proof fn lemma_replicators(s: LState, c: LConstants, n_: int)
         ensures
             replicators(s, c, n_).len() == replicator_count(s, c, n_),
+            replicators(s, c, n_).subset_of(s.config),
             forall |w: int| #[trigger] replicators(s, c, n_).contains(w) ==>
-                c.servers.contains(w)
+                s.config.contains(w)
                 && (w == c.my_id || (s.match_index.contains_key(w as u64) && s.match_index[w as u64] as int >= n_)),
     {
         let r = replicators(s, c, n_);
-        let r2 = c.servers.filter(|v: int|
+        let r2 = s.config.filter(|v: int|
             v == c.my_id
             || (s.match_index.contains_key(v as u64)
                 && s.match_index[v as u64] as int >= n_));
@@ -184,7 +190,8 @@ verus! {
                 &&& ds.term_log.dom().contains(t) && ds.term_log[t] == s.log && ds.term_leader[t] == st.server_id
                 &&& s.commit_index < nci <= s.log.len()
                 &&& s.log[nci - 1].term == t
-                &&& q.len() >= ds.num_servers / 2 + 1
+                // [A9] the replicators are a majority of the leader's applied configuration
+                &&& is_majority_of(q, s.config)
                 &&& (forall |w: int| #[trigger] q.contains(w) ==> 0 <= w < ds.num_servers && replicated(ds, t, nci, w))
                 &&& (forall |u: int| #![trigger ds.term_log.dom().contains(u)]
                         ds.term_log.dom().contains(u) && u > t ==> prefix_eq(ds.term_log[u], s.log, nci))
@@ -196,6 +203,8 @@ verus! {
         requires
             step_ok(ds, ds_, st),
             WellFormedRaftDistributed(ds),
+            MembershipInvariants(ds), // [A9]
+            ServerCommitPrefix(ds), // [A9]
             TermLogsWellFormed(ds),
             LeadersOwnTermLogs(ds),
             TermVotersOk(ds),
@@ -217,11 +226,17 @@ verus! {
         assert(ds.term_log[t] == s.log);
         lemma_replicators(s, c, nci);
         let q = replicators(s, c, nci);
-        assert(q.len() >= majority(c.init_config) /* [A9 TODO] */);
-        assert(majority(c.init_config) /* [A9 TODO] */ == ds.num_servers / 2 + 1);
+        assert(commit_quorum_ok(s, c, nci));
+        assert(q.len() as int >= majority(s.config));
+        assert(s.config.len() > 0) by {
+            if s.config.len() == 0 {
+                vstd::set_lib::lemma_len_subset(q, s.config);
+            }
+        }
+        assert(is_majority_of(q, s.config));
         assert forall |w: int| #[trigger] q.contains(w) implies 0 <= w < ds.num_servers && replicated(ds, t, nci, w) by {
-            assert(c.servers.contains(w));
-            assert(c.servers =~= Set::<int>::range(0, ds.num_servers));
+            assert(s.config.contains(w));
+            assert(s.config.subset_of(Set::<int>::range(0, ds.num_servers)));
             if w == c.my_id {
                 assert(w == sid);
                 assert(ds.term_leader[t] == w);
@@ -233,11 +248,6 @@ verus! {
                 let m = s.match_index[f] as int;
                 assert(m >= nci && success_response(ds, t, m, w));
             }
-        }
-        assert forall |u: int| #![trigger ds.term_log.dom().contains(u)]
-            ds.term_log.dom().contains(u) && u > t implies prefix_eq(ds.term_log[u], s.log, nci) by
-        {
-            lemma_commit_transfer(ds, t, nci, q, u);
         }
         // Agreement with commit_log on the overlap.
         let len = ds.commit_log.len() as int;
@@ -269,6 +279,19 @@ verus! {
                 lemma_prefix_eq_shrink(ds.term_log[ts], ds.commit_log, len, ov);
                 lemma_prefix_eq_trans(s.log, ds.term_log[ts], ds.commit_log, ov);
             }
+        }
+        // [A9] the transfer goes through the leader's applied configuration
+        let kq = s.conf_index;
+        assert(0 <= kq <= s.commit_index <= ds.commit_log.len());
+        assert(loaded(s) && s.config == chain(ds, kq)) by {
+            if !loaded(s) { assert(s.config == Set::<int>::empty()); assert(q.len() == 0); }
+        }
+        assert(is_majority_of(q, chain(ds, kq)));
+        assert(conf_lag_log(s.log, kq));
+        assert forall |u: int| #![trigger ds.term_log.dom().contains(u)]
+            ds.term_log.dom().contains(u) && u > t implies prefix_eq(ds.term_log[u], s.log, nci) by
+        {
+            lemma_commit_transfer(ds, t, nci, q, kq, u);
         }
     }
 
@@ -512,10 +535,11 @@ verus! {
         let has_e = m->AppendEntries_has_entry;
         let et = m->AppendEntries_entry_term;
         let val = m->AppendEntries_value;
+        let ch = m->AppendEntries_entry_change;
         assert(prev_log_ok(s, prev, m->AppendEntries_prev_term));
         lemma_prev_agrees(ds, s.log, t, prev, m->AppendEntries_prev_term);
-        assert(s_.log == ae_log_after(s, prev, et, val, LConfChange::NoChange /* [A9 TODO] */, has_e));
-        let e = LLogEntry { term: et, value: val, change: LConfChange::NoChange /* [A9 TODO] */ };
+        assert(s_.log == ae_log_after(s, prev, et, val, ch, has_e));
+        let e = LLogEntry { term: et, value: val, change: ch };
         if !has_e {
             assert(s_.log == s.log);
         } else if prev == s.log.len() {
@@ -560,9 +584,14 @@ verus! {
         let c = st_c(ds, st);
         &&& s_.current_term >= s.current_term
         &&& ({
-            ||| (s_.log == s.log && !(st.kind is ClientRequest) && !(st.kind is FollowerHeartbeat) && !(st.kind is FollowerAppend))
+            ||| (s_.log == s.log && !(st.kind is ClientRequest) && !(st.kind is ProposeConfChange) && !(st.kind is FollowerHeartbeat) && !(st.kind is FollowerAppend))
             ||| (st.kind is ClientRequest && s.role is Leader && s_.role is Leader && s_.current_term == s.current_term
-                 && s_.log == s.log.push(LLogEntry { term: s.current_term, value: st.kind->ClientRequest_value, change: LConfChange::NoChange /* [A9 TODO] */ })
+                 && s_.log == s.log.push(LLogEntry { term: s.current_term, value: st.kind->ClientRequest_value, change: LConfChange::NoChange })
+                 && s_.commit_index == s.commit_index
+                 && ds_.term_log.dom().contains(s.current_term) && ds_.term_log[s.current_term] == s_.log)
+            // [A9] a proposed membership change: one entry of the leader's term, like a command
+            ||| (st.kind is ProposeConfChange && s.role is Leader && s_.role is Leader && s_.current_term == s.current_term
+                 && s_.log == s.log.push(LLogEntry { term: s.current_term, value: 0int, change: st.kind->ProposeConfChange_change })
                  && s_.commit_index == s.commit_index
                  && ds_.term_log.dom().contains(s.current_term) && ds_.term_log[s.current_term] == s_.log)
             ||| ((st.kind is FollowerHeartbeat || st.kind is FollowerAppend)
@@ -580,7 +609,7 @@ verus! {
         requires
             step_ok(ds, ds_, st),
             WellFormedRaftDistributed(ds),
-            st.kind is ClientRequest,
+            st.kind is ClientRequest || st.kind is ProposeConfChange,
         ensures
             log_change(ds, ds_, st),
     {
@@ -624,6 +653,7 @@ verus! {
             step_ok(ds, ds_, st),
             WellFormedRaftDistributed(ds),
             !(st.kind is ClientRequest),
+            !(st.kind is ProposeConfChange),
             !(st.kind is FollowerHeartbeat),
             !(st.kind is FollowerAppend),
         ensures
@@ -635,6 +665,8 @@ verus! {
         lemma_lnext_term_monotone(s, s_, c);
         assert(s_.log == s.log) by {
             match st.kind {
+                StepKind::LoadConfig => {},
+                StepKind::ApplyConfChange { .. } => {},
                 StepKind::Timeout => {},
                 StepKind::SendAppend { .. } => {},
                 StepKind::AdvanceCommit { .. } => {},
@@ -675,7 +707,7 @@ verus! {
         ensures
             log_change(ds, ds_, st),
     {
-        if st.kind is ClientRequest {
+        if st.kind is ClientRequest || st.kind is ProposeConfChange {
             lemma_log_change_client_request(ds, ds_, st);
         } else if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {
             lemma_log_change_accept(ds, ds_, st);
@@ -700,6 +732,8 @@ verus! {
         requires
             step_ok(ds, ds_, st),
             WellFormedRaftDistributed(ds),
+            MembershipInvariants(ds), // [A9]
+            ServerCommitPrefix(ds), // [A9]
             ds_.num_servers == ds.num_servers,
             ds_.server_constants == ds.server_constants,
             TermLogsWellFormed(ds),

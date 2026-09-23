@@ -111,6 +111,7 @@ verus! {
                 &&& ae_payload_ok(s, entry_term, value, entry_change, prev, prev_term, has_entry)
                 &&& leader_commit <= s.commit_index
                 &&& (leader_commit == s.commit_index || 0 <= leader_commit)
+                &&& (has_entry ==> leader_commit == s.commit_index) // [A9]
                 &&& (!has_entry && prev == 0 ==> heartbeat_commit_ok(s, follower, leader_commit))
                 &&& s_ == (LState { next_index: s_.next_index, ..s })
                 &&& sent == seq![LRaftMessage::AppendEntries {
@@ -405,23 +406,34 @@ verus! {
             kind_target(k) is Some ==> target == kind_target(k),
     {
         if received_from is None {
-            if LTimeout(s, s_, c, sent) && timeout_ok(s, c) {
+            // [A9] split on the target first: the two leader sends carry one, every
+            // other spontaneous kind carries none (so the target postcondition is
+            // immediate and the kinds need not be told apart by their effects).
+            if target is Some {
+                if exists |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int|
+                        LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, sent)
+                        && target == Some(follower) {
+                    let (follower, et, ev, ec, pli, plt, he, lc) = choose |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int|
+                        LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, sent)
+                        && target == Some(follower);
+                    assert(s_ == (LState { next_index: s_.next_index, ..s }));
+                    let k = StepKind::SendAppend { follower, entry_term: et, value: ev, entry_change: ec, prev: pli, prev_term: plt, has_entry: he, leader_commit: lc };
+                    assert(kind_holds(k, ds, server_id, s, s_, c, sent));
+                    k
+                } else {
+                    let (follower, ctx) = choose |follower: int, ctx: int|
+                        LSendReadProbe(s, s_, c, follower, ctx, sent) && target == Some(follower);
+                    let k = StepKind::SendReadProbe { follower, ctx };
+                    assert(kind_holds(k, ds, server_id, s, s_, c, sent));
+                    k
+                }
+            } else if LTimeout(s, s_, c, sent) && timeout_ok(s, c) {
                 let k = StepKind::Timeout;
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             } else if exists |value: int| LClientRequest(s, s_, c, value, sent) {
                 let value = choose |value: int| LClientRequest(s, s_, c, value, sent);
                 let k = StepKind::ClientRequest { value };
-                assert(kind_holds(k, ds, server_id, s, s_, c, sent));
-                k
-            } else if exists |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int|
-                    LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, sent)
-                    && target == Some(follower) {
-                let (follower, et, ev, ec, pli, plt, he, lc) = choose |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int|
-                    LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, sent)
-                    && target == Some(follower);
-                assert(s_ == (LState { next_index: s_.next_index, ..s }));
-                let k = StepKind::SendAppend { follower, entry_term: et, value: ev, entry_change: ec, prev: pli, prev_term: plt, has_entry: he, leader_commit: lc };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             } else if exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent) {
@@ -459,15 +471,9 @@ verus! {
                 let k = StepKind::ProposeConfChange { change: ch };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
-            } else if exists |i: int| LApplyConfChange(s, s_, c, i, sent) {
+            } else {
                 let i = choose |i: int| LApplyConfChange(s, s_, c, i, sent);
                 let k = StepKind::ApplyConfChange { conf_index: i };
-                assert(kind_holds(k, ds, server_id, s, s_, c, sent));
-                k
-            } else {
-                let (follower, ctx) = choose |follower: int, ctx: int|
-                    LSendReadProbe(s, s_, c, follower, ctx, sent) && target == Some(follower);
-                let k = StepKind::SendReadProbe { follower, ctx };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             }

@@ -15,6 +15,7 @@
 
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
+use crate::protocol::Raft::membership::*;
 use vstd::prelude::*;
 
 verus! {
@@ -426,8 +427,9 @@ verus! {
     /// Next-state relation: disjunction of all possible transitions.
     /// Uses composite message dispatch + commit advancement (Phases 27.2-27.4).
     pub open spec fn LNext(s: LState, s_: LState, c: LConstants) -> bool {
-        // Timer-driven actions (unchanged)
-        ||| exists |sent_packets: Seq<LRaftMessage>| LTimeout(s, s_, c, sent_packets)
+        // Timer-driven actions. [A9] a campaign needs the election guards (a voter
+        // of the applied configuration, no committed change waiting to be applied).
+        ||| exists |sent_packets: Seq<LRaftMessage>| LTimeout(s, s_, c, sent_packets) && timeout_ok(s, c)
         ||| exists |value: int, sent_packets: Seq<LRaftMessage>|
                 LClientRequest(s, s_, c, value, sent_packets)
         ||| exists |follower: int, entry_value: int, entry_change: LConfChange, prev_log_index: int, prev_log_term: int,

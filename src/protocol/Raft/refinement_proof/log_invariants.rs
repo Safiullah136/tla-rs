@@ -45,6 +45,9 @@ use crate::protocol::Raft::refinement_proof::log_induction_agree::*;
 use vstd::prelude::*;
 use vstd::{map::*, seq::*, set::*};
 
+use crate::protocol::Raft::refinement_proof::membership_invariants::*;
+use crate::protocol::Raft::refinement_proof::membership_induction::*;
+
 verus! {
 
     // =========================================================================
@@ -350,7 +353,7 @@ verus! {
     pub open spec fn CommitQuorumsOk(ds: RaftDistributedState) -> bool {
         forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==> {
             let q = ds.term_commit_quorum[t];
-            &&& q.len() >= ds.num_servers / 2 + 1
+            // [A9] the quorum's size is stated against its configuration (TermCommitConfigOk)
             &&& (forall |w: int| #![trigger q.contains(w)] q.contains(w) ==>
                     0 <= w < ds.num_servers && replicated(ds, t, ds.term_commit[t], w))
         }
@@ -543,6 +546,8 @@ verus! {
         &&& ServerLogsFromLeaders(ds)
         // [A8] the read queue, the read messages, and the answered reads
         &&& ReadInvariants(ds)
+        // [A9] the configuration chain, the lag facts, the certificates
+        &&& MembershipInvariants(ds)
     }
 
     // =========================================================================
@@ -649,6 +654,7 @@ verus! {
             assert(LInit(ds.server_states[i], ds.server_constants[i]));
         }
         lemma_read_invariants_init(ds);
+        lemma_membership_invariants_init(ds);
     }
 
     // =========================================================================
@@ -705,6 +711,7 @@ verus! {
         lemma_commit_quorums_ok_inductive(ds, ds_, st);
         lemma_commit_log_ok_inductive(ds, ds_, st);
         lemma_server_commit_prefix_inductive(ds, ds_, st);
+        lemma_membership_invariants_inductive(ds, ds_, st); // [A9]
         // conditional agreement
         lemma_responses_agree_inductive(ds, ds_, st);
         lemma_leader_self_agrees_inductive(ds, ds_, st);

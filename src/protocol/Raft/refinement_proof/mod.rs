@@ -15,3 +15,5 @@ pub mod committed;
 pub mod refinement;
 pub mod read_invariants;
 pub mod read_induction;
+pub mod membership_invariants;
+pub mod membership_induction;

@@ -56,6 +56,41 @@ verus! {
         pub read_blocker: Map<(int, int), int>,
         /// [A8] The reads answered so far, with their read index and snapshot.
         pub ready_reads: Set<LReadyRead>,
+        /// [A9] The applied configuration (and the index of its entry) the
+        /// leader of term T was elected under, and the one in force at its
+        /// latest commit step (the configuration `term_commit_quorum[T]` is a
+        /// majority of).
+        pub term_config: Map<int, Set<int>>,
+        pub term_conf_index: Map<int, int>,
+        pub term_commit_config: Map<int, Set<int>>,
+        pub term_commit_conf_index: Map<int, int>,
+        /// [A9] One certificate per committed configuration entry, keyed by its
+        /// index in `commit_log`: the term that committed it, the configuration
+        /// (and its index) the committing leader had applied, and the majority
+        /// of that configuration that had replicated it.
+        pub conf_certs: Map<int, LConfCert>,
+    }
+
+    /// [A9] The commit certificate of a configuration entry (see `conf_certs`).
+    pub struct LConfCert {
+        pub term: int,
+        pub config: Set<int>,
+        pub conf_index: int,
+        pub quorum: Set<int>,
+    }
+
+    /// [A9] The certificates of the configuration entries at indices in
+    /// (lo, hi] of `log`, all with the same certificate `cert` (one commit
+    /// step covers them together), added to `m`.
+    pub open spec fn add_conf_certs(m: Map<int, LConfCert>, log: Seq<LLogEntry>, lo: int, hi: int, cert: LConfCert) -> Map<int, LConfCert>
+        decreases hi - lo,
+    {
+        if hi <= lo {
+            m
+        } else {
+            let m2 = add_conf_certs(m, log, lo, hi - 1, cert);
+            if 0 < hi <= log.len() && !(log[hi - 1].change is NoChange) { m2.insert(hi, cert) } else { m2 }
+        }
     }
 
     /// [A8] A read the leader answered: the leader and its term, the read's
@@ -102,6 +137,11 @@ verus! {
         &&& ds.read_snaps == Map::<(int, int), int>::empty()
         &&& ds.read_blocker == Map::<(int, int), int>::empty()
         &&& ds.ready_reads == Set::<LReadyRead>::empty()
+        &&& ds.term_config == Map::<int, Set<int>>::empty()
+        &&& ds.term_conf_index == Map::<int, int>::empty()
+        &&& ds.term_commit_config == Map::<int, Set<int>>::empty()
+        &&& ds.term_commit_conf_index == Map::<int, int>::empty()
+        &&& ds.conf_certs == Map::<int, LConfCert>::empty()
     }
 
     /// The atomic action a received message triggers, with the action's
@@ -379,11 +419,30 @@ verus! {
                 ds.term_commit
             })
         &&& ds_.term_commit_quorum == (if became_leader(s, s_) {
-                ds.term_commit_quorum.insert(t, c.servers)
+                ds.term_commit_quorum.insert(t, s_.config)
             } else if leader_committed(s, s_) {
                 ds.term_commit_quorum.insert(t, replicators(s, c, s_.commit_index))
             } else {
                 ds.term_commit_quorum
+            })
+        // [A9] the configurations behind the election and the commit records
+        &&& ds_.term_config == (if became_leader(s, s_) { ds.term_config.insert(t, s_.config) } else { ds.term_config })
+        &&& ds_.term_conf_index == (if became_leader(s, s_) { ds.term_conf_index.insert(t, s_.conf_index) } else { ds.term_conf_index })
+        &&& ds_.term_commit_config == (if became_leader(s, s_) || leader_committed(s, s_) {
+                ds.term_commit_config.insert(t, s.config)
+            } else {
+                ds.term_commit_config
+            })
+        &&& ds_.term_commit_conf_index == (if became_leader(s, s_) || leader_committed(s, s_) {
+                ds.term_commit_conf_index.insert(t, s.conf_index)
+            } else {
+                ds.term_commit_conf_index
+            })
+        &&& ds_.conf_certs == (if leader_committed(s, s_) && s_.commit_index > ds.commit_log.len() {
+                add_conf_certs(ds.conf_certs, s_.log, ds.commit_log.len() as int, s_.commit_index,
+                    LConfCert { term: t, config: s.config, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index) })
+            } else {
+                ds.conf_certs
             })
         &&& ds_.commit_log == (if leader_committed(s, s_) && s_.commit_index > ds.commit_log.len() {
                 s_.log.take(s_.commit_index)

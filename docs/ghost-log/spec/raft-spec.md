@@ -296,12 +296,37 @@ leader 把自己移除：raft-rs 不退位（`post_conf_change` 直接返回，`
 
 ### 7.3 安全证明的改法
 
-quorum 相交不再是常量论证。配置沿日志成链 `C_0 = init_config, C_1, C_2, …`，相邻两个只差一个节点，
-所以相邻配置的多数派必相交；不相邻的要靠归纳：`C_{k+1}` 这条条目是在 `C_k` 下提交的（提出它的
-leader 已应用 `C_k`，提交它时还没应用 `C_{k+1}`），于是 `C_k` 的任何多数派里都有人持有 `C_{k+1}`，
-再由 up-to-date 检查往下传。ghost 历史从"每任期一个提交 quorum"改成**每条已提交索引一份证书**
-`commit_certs: Map<index, {term, config, quorum}>`（上游 `log_commit_certificates` 的做法），
-LCG / SCP 按证书重述；`term_voters[T]` 旁边记 `term_config[T]`（当选时的配置）。估计 4–6k 行。
+quorum 相交不再是常量论证。配置沿 `commit_log` 成链：`chain(k) = fold(init_config, commit_log.take(k))`
+（只有配置条目起作用），相邻两个只差一个节点，所以**相邻配置的多数派必相交**；不相邻的不一定相交。
+证明的核心引理 `lemma_commit_transfer(t, n, q, u)`（term t 的前 n 条被 quorum q 复制 ⟹ 任期 u > t 的
+leader 日志含这前 n 条）现在按 q 的配置位置 b（提交时 leader 已应用的配置 `chain(j_b)`）和 u 的选举
+配置位置 a（候选人当选时已应用的配置 `chain(j_a)`）分三种情况：
+
+- |a − b| ≤ 1：直接相交，老论证不变（交点 w 的投票时日志快照含前 n 条）。
+- a ≥ b + 2：候选人已应用 `j_a`，则已提交到 `j_a`；若 n ≤ j_a，它的已提交前缀（SCP）已含这 n 条，
+  不需要 quorum；若 n > j_a，提交 n 的 leader 日志里有 `j_{b+1}, j_{b+2}`，与 leader 的"落后至多一步"
+  （下面 L2）矛盾。
+- a ≤ b − 2：`j_{a+1}` 是在 `chain(j_a)` 下提交的（L2），与 u 的选举 quorum 相交，于是候选人日志有
+  `j_{a+1}`；`j_{a+2}` 在 `chain(j_{a+1})` 下提交，与 `chain(j_a)` 相邻，再相交，候选人日志有 `j_{a+2}`，
+  与候选人的"落后至多一步"（L1）矛盾。
+
+两条"落后至多一步"来自三条 raft-rs 守卫和一条新加的 spec 约束：
+
+- **ConfCommitted**：任何日志里两条配置条目 `j1 < j2`，持有者的 `commit_index ≥ j1`；在途的
+  AppendEntries 同样（它携带的条目若在 `j2` 之后，`leader_commit ≥ j1`）。成立的原因：`j2` 只在
+  `j1` 应用之后才被提出（`pending_conf_index` 守卫），应用意味着提出者已提交 `j1`，而 raft-rs 的
+  append 永远携带发送者的完整 commit（`m.commit = committed`）。**spec 因此把 `LSendAppendEntries` 的
+  `leader_commit` 从"≤ commit_index 的任意值"收紧为"带条目时等于 commit_index"**——原来的宽松版本
+  会让一个节点持有 `j2` 却不知道 `j1` 已提交，进而用两步之前的配置竞选，能构造出双 leader。
+- **L1（候选人）**：当选时 `committed_confs_applied`（hup 守卫）加 ConfCommitted ⟹ 已应用位置 ≥ 日志里
+  倒数第二条配置条目；即日志里至多一条配置条目在已应用配置之后。
+- **L2（leader）**：当选时同 L1；之后只在上一条应用后才提出新的（`confs_applied`）；所以提交任何一条
+  索引时，已应用位置 ≥ 该索引之前的倒数第二条配置条目。
+
+ghost 历史相应改动：`term_config[T]` / `term_conf_index[T]`（当选时的配置和位置）；每条已提交的
+**配置条目**一份证书 `conf_certs: Map<index, {term, config, quorum}>`（提交它的 leader 的任期、当时已
+应用的配置、复制它的多数派）；`term_commit_quorum[T]` 改成按提交步记录配置。LCG / SCP 的陈述不变，
+`lemma_quorums_meet` 换成"相邻配置的多数派相交"加上面的三分情况。估计 4–6k 行。
 
 ### 7.4 端口
 

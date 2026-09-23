@@ -39,6 +39,7 @@ use crate::protocol::Raft::refinement_proof::state_machine::{
     IsValidRaftBehavior, RaftBehavior, LReadyRead, routed as pkt_routed, routed_msg as pkt_routed_msg, became_leader, leader_committed,
     queued_read, blocker_of, ready_of,
     replicators, granted_vote_term,
+    LConfCert, add_conf_certs,
 };
 use crate::protocol::Raft::refinement_proof::invariants::RaftSafetyInvariant;
 use crate::protocol::Raft::refinement_proof::induction::lemma_invariant_holds_throughout_behavior;
@@ -250,6 +251,11 @@ pub open spec fn ds_init(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>) -> RaftD
         term_voters: Map::<int, Set<int>>::empty(),
         term_commit: Map::<int, int>::empty(),
         term_commit_quorum: Map::<int, Set<int>>::empty(),
+        term_config: Map::<int, Set<int>>::empty(),
+        term_conf_index: Map::<int, int>::empty(),
+        term_commit_config: Map::<int, Set<int>>::empty(),
+        term_commit_conf_index: Map::<int, int>::empty(),
+        conf_certs: Map::<int, LConfCert>::empty(),
         vote_log: Map::<(int, int), Seq<LLogEntry>>::empty(),
         pre_election_votes: Set::<(int, int)>::empty(),
         commit_log: Seq::<LLogEntry>::empty(),
@@ -277,11 +283,21 @@ pub open spec fn hist_step(
                 ds.term_commit
             },
         term_commit_quorum: if became_leader(s, s_) {
-                ds.term_commit_quorum.insert(t, c.servers)
+                ds.term_commit_quorum.insert(t, s_.config)
             } else if leader_committed(s, s_) {
                 ds.term_commit_quorum.insert(t, replicators(s, c, s_.commit_index))
             } else {
                 ds.term_commit_quorum
+            },
+        term_config: if became_leader(s, s_) { ds.term_config.insert(t, s_.config) } else { ds.term_config },
+        term_conf_index: if became_leader(s, s_) { ds.term_conf_index.insert(t, s_.conf_index) } else { ds.term_conf_index },
+        term_commit_config: if became_leader(s, s_) || leader_committed(s, s_) { ds.term_commit_config.insert(t, s.config) } else { ds.term_commit_config },
+        term_commit_conf_index: if became_leader(s, s_) || leader_committed(s, s_) { ds.term_commit_conf_index.insert(t, s.conf_index) } else { ds.term_commit_conf_index },
+        conf_certs: if leader_committed(s, s_) && s_.commit_index > ds.commit_log.len() {
+                add_conf_certs(ds.conf_certs, s_.log, ds.commit_log.len() as int, s_.commit_index,
+                    LConfCert { term: t, config: s.config, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index) })
+            } else {
+                ds.conf_certs
             },
         commit_log: if leader_committed(s, s_) && s_.commit_index > ds.commit_log.len() {
                 s_.log.take(s_.commit_index)

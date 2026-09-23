@@ -50,6 +50,7 @@ verus! {
     ) -> bool {
         &&& s.role is Leader
         &&& !(change is NoChange)
+        &&& (change is AddVoter ==> c.servers.contains(change->AddVoter_node))   // a server of the cluster
         &&& confs_applied(s)
         &&& committed_at_current_term_of(s)
         &&& s_ == (LState {
@@ -71,6 +72,7 @@ verus! {
         &&& s.conf_index < i <= s.commit_index
         &&& conf_entry_at(s, i)
         &&& no_conf_entry_in(s, s.conf_index, i - 1)
+        &&& (s.conf_index == 0 ==> s.config == c.init_config)   // the configuration has been loaded (raft-rs: at construction)
         &&& s_ == (LState {
             config: apply_change(s.config, s.log[i - 1].change),
             conf_index: i,

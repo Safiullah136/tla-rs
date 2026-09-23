@@ -428,6 +428,11 @@ verus! {
         &&& c.servers.contains(follower)
         &&& ae_payload_ok(s, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry)
         &&& 0 <= leader_commit <= s.commit_index
+        // [A9] an append carrying an entry carries the leader's commit index itself
+        // (raft-rs `send_append`: `m.commit = self.raft_log.committed`). Membership
+        // safety needs it: whoever holds a configuration entry then knows the
+        // previous one is committed (spec/raft-spec.md section 7.3, ConfCommitted).
+        &&& (has_entry ==> leader_commit == s.commit_index)
         &&& (!has_entry && prev_log_index == 0 ==> heartbeat_commit_ok(s, follower, leader_commit))
         &&& s_ == s
         &&& sent_packets == seq![LRaftMessage::AppendEntries {

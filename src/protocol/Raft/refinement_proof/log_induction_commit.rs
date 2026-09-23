@@ -10,6 +10,7 @@ use crate::protocol::Raft::refinement_proof::state_machine::*;
 use crate::protocol::Raft::refinement_proof::message_invariants::*;
 use crate::protocol::Raft::refinement_proof::invariants::*;
 use crate::protocol::Raft::refinement_proof::log_invariants::*;
+use crate::protocol::Raft::refinement_proof::membership_invariants::*;
 use crate::protocol::Raft::refinement_proof::step_kinds::*;
 use crate::protocol::Raft::refinement_proof::commit_transfer::*;
 use crate::protocol::Raft::refinement_proof::log_induction_frame::*;
@@ -572,6 +573,8 @@ verus! {
             VoteLogsOk(ds_),
             VotesAgree(ds_),
             CommitQuorumsOk(ds_),
+            MembershipInvariants(ds_), // [A9]
+            CommitLogOk(ds_),
         ensures LeaderCompletenessGhost(ds_)
     {
         let s = st_s(ds, st);
@@ -585,11 +588,19 @@ verus! {
                 // A new election at u: the term induction in the post state.
                 let n_ = ds_.term_commit[t];
                 let q = ds_.term_commit_quorum[t];
-                assert(q.len() >= ds_.num_servers / 2 + 1);
+                let kq = ds_.term_commit_conf_index[t];
                 assert(forall |w: int| #[trigger] q.contains(w) ==> 0 <= w < ds_.num_servers && replicated(ds_, t, n_, w));
                 assert(0 <= n_ <= ds_.term_log[t].len());
                 assert(n_ > 0 ==> ds_.term_log[t][n_ - 1].term == t);
-                lemma_commit_transfer(ds_, t, n_, q, u);
+                assert(is_majority_of(q, chain(ds_, kq))) by {
+                    assert(is_majority_of(q.intersect(ds_.term_commit_config[t]), ds_.term_commit_config[t]));
+                    assert(q.subset_of(ds_.term_commit_config[t])) by { assert(q.subset_of(chain(ds_, kq))); }
+                    assert(q.intersect(ds_.term_commit_config[t]) =~= q);
+                }
+                assert(prefix_eq(ds_.term_log[t], ds_.commit_log, n_)) by {
+                    lemma_prefix_eq_sym(ds_.commit_log, ds_.term_log[t], n_);
+                }
+                lemma_commit_transfer(ds_, t, n_, q, kq, u);
             } else {
                 let tc = ds.term_commit[t];
                 if ds_.term_commit[t] == tc {

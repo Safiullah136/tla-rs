@@ -20,6 +20,7 @@ use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
 use crate::protocol::Raft::refinement_proof::log_invariants::*;
+use crate::protocol::Raft::refinement_proof::membership_invariants::*;
 use crate::common::collections::sets::*;
 use vstd::prelude::*;
 use vstd::{map::*, seq::*, set::*, set_lib::*};
@@ -112,9 +113,51 @@ verus! {
         }
     }
 
-    /// The commit-transfer lemma (see the file header).
+    /// [A9] Two chain points are adjacent: equal, or one configuration entry
+    /// apart (at most one configuration entry of `commit_log` lies in the
+    /// interval between them).
+    pub open spec fn chain_adjacent(ds: RaftDistributedState, k1: int, k2: int) -> bool {
+        let lo = if k1 <= k2 { k1 } else { k2 };
+        let hi = if k1 <= k2 { k2 } else { k1 };
+        forall |j1: int, j2: int| #![trigger is_conf_entry(ds.commit_log, j1), is_conf_entry(ds.commit_log, j2)]
+            lo < j1 < j2 <= hi ==> !(is_conf_entry(ds.commit_log, j1) && is_conf_entry(ds.commit_log, j2))
+    }
+
+    /// Adjacent chain points differ by at most one server.
+    pub proof fn lemma_chain_adjacent_configs(ds: RaftDistributedState, k1: int, k2: int)
+        requires
+            0 <= k1 <= k2 <= ds.commit_log.len(),
+            chain_adjacent(ds, k1, k2),
+        ensures
+            chain(ds, k2) == chain(ds, k1)
+                || (exists |x: int| chain(ds, k2) == chain(ds, k1).insert(x))
+                || (exists |x: int| chain(ds, k2) == chain(ds, k1).remove(x)),
+    {
+        if exists |j: int| k1 < j <= k2 && #[trigger] is_conf_entry(ds.commit_log, j) {
+            let j = choose |j: int| k1 < j <= k2 && #[trigger] is_conf_entry(ds.commit_log, j);
+            // j is the only configuration entry in (k1, k2]
+            assert forall |j2: int| #![trigger is_conf_entry(ds.commit_log, j2)] k1 < j2 <= k2 && j2 != j implies !is_conf_entry(ds.commit_log, j2) by {
+                if is_conf_entry(ds.commit_log, j2) {
+                    if j < j2 { assert(!(is_conf_entry(ds.commit_log, j) && is_conf_entry(ds.commit_log, j2))); }
+                    else { assert(!(is_conf_entry(ds.commit_log, j2) && is_conf_entry(ds.commit_log, j))); }
+                }
+            }
+            lemma_chain_step(ds, k1, j);
+            lemma_fold_config_flat(init_config_of(ds), ds.commit_log, j, k2);
+        } else {
+            lemma_fold_config_flat(init_config_of(ds), ds.commit_log, k1, k2);
+        }
+    }
+
+    /// The commit-transfer lemma (see the file header). [A9] `q` is a majority
+    /// of the chain point `kq` the committing leader had applied, and the lag
+    /// facts of that leader hold for the committed prefix; the election of `u`
+    /// was decided under `term_config[u]` (TermConfigOk). When the two chain
+    /// points are adjacent the two majorities meet and the static argument
+    /// applies; otherwise the chain itself yields the prefix or a contradiction
+    /// (docs/ghost-log/spec/raft-spec.md section 7.3).
     pub proof fn lemma_commit_transfer(
-        ds: RaftDistributedState, t: int, n_: int, q: Set<int>, u: int,
+        ds: RaftDistributedState, t: int, n_: int, q: Set<int>, kq: int, u: int,
     )
         requires
             WellFormedRaftDistributed(ds),
@@ -122,16 +165,26 @@ verus! {
             TermVotersOk(ds),
             VoteLogsOk(ds),
             VotesAgree(ds),
+            MembershipInvariants(ds),
+            CommitLogOk(ds),
             ds.term_log.dom().contains(t),
             ds.term_log.dom().contains(u),
             t < u,
             0 <= n_ <= ds.term_log[t].len(),
             n_ > 0 ==> ds.term_log[t][n_ - 1].term == t,
-            q.len() >= ds.num_servers / 2 + 1,
+            0 <= kq <= ds.commit_log.len(),
+            kq <= n_,
+            is_majority_of(q, chain(ds, kq)),
             forall |w: int| #[trigger] q.contains(w) ==> 0 <= w < ds.num_servers && replicated(ds, t, n_, w),
+            // the lag at the commit: a configuration entry below another one at or
+            // below n_ was applied
+            forall |j1: int, j2: int| #![trigger is_conf_entry(ds.term_log[t], j1), is_conf_entry(ds.term_log[t], j2)]
+                is_conf_entry(ds.term_log[t], j1) && is_conf_entry(ds.term_log[t], j2) && j1 < j2 <= n_ ==> kq >= j1,
+            // the committing leader's log agrees with the committed prefix up to n_
+            prefix_eq(ds.term_log[t], ds.commit_log, if n_ <= ds.commit_log.len() { n_ } else { ds.commit_log.len() as int }),
         ensures
             prefix_eq(ds.term_log[u], ds.term_log[t], n_),
-        decreases u,
+        decreases u, n_,
     {
         if n_ == 0 {
             return;
@@ -139,20 +192,192 @@ verus! {
         let tl = ds.term_log[t];
         let l_u = ds.term_leader[u];
         let vs = ds.term_voters[u];
+        let ku = ds.term_conf_index[u];
+        let cu = ds.term_config[u];
+        let e_log = ds.vote_log[(l_u, u)];
+        assert(cu == chain(ds, ku));
+        assert(is_majority_of(vs.intersect(cu), cu));
 
         // Every intermediate term's log carries the prefix (induction).
         assert forall |t2: int| #![trigger ds.term_log.dom().contains(t2)]
             ds.term_log.dom().contains(t2) && t < t2 && t2 < u
             implies !conflict_below(ds, t, t2, n_) by
         {
-            lemma_commit_transfer(ds, t, n_, q, t2);
+            lemma_commit_transfer(ds, t, n_, q, kq, t2);
             lemma_prefix_eq_no_conflict(ds, t, t2, n_);
         }
 
+        if chain_adjacent(ds, kq, ku) {
+            lemma_commit_transfer_adjacent(ds, t, n_, q, kq, u);
+        } else if kq < ku {
+            lemma_commit_transfer_ahead(ds, t, n_, q, kq, u);
+        } else {
+            lemma_commit_transfer_behind(ds, t, n_, q, kq, u);
+        }
+    }
+
+    /// The commit point and the election point are adjacent: the two
+    /// majorities meet, and the static argument applies.
+    proof fn lemma_commit_transfer_adjacent(
+        ds: RaftDistributedState, t: int, n_: int, q: Set<int>, kq: int, u: int,
+    )
+        requires
+            WellFormedRaftDistributed(ds), TermLogsWellFormed(ds), TermVotersOk(ds), VoteLogsOk(ds), VotesAgree(ds),
+            MembershipInvariants(ds), CommitLogOk(ds),
+            ds.term_log.dom().contains(t), ds.term_log.dom().contains(u), t < u,
+            0 < n_ <= ds.term_log[t].len(),
+            ds.term_log[t][n_ - 1].term == t,
+            0 <= kq <= ds.commit_log.len(), kq <= n_,
+            is_majority_of(q, chain(ds, kq)),
+            forall |w: int| #[trigger] q.contains(w) ==> 0 <= w < ds.num_servers && replicated(ds, t, n_, w),
+            forall |j1: int, j2: int| #![trigger is_conf_entry(ds.term_log[t], j1), is_conf_entry(ds.term_log[t], j2)]
+                is_conf_entry(ds.term_log[t], j1) && is_conf_entry(ds.term_log[t], j2) && j1 < j2 <= n_ ==> kq >= j1,
+            prefix_eq(ds.term_log[t], ds.commit_log, if n_ <= ds.commit_log.len() { n_ } else { ds.commit_log.len() as int }),
+            forall |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                ds.term_log.dom().contains(t2) && t < t2 && t2 < u ==> !conflict_below(ds, t, t2, n_),
+            chain_adjacent(ds, kq, ds.term_conf_index[u]),
+        ensures
+            prefix_eq(ds.term_log[u], ds.term_log[t], n_),
+        decreases u, n_,
+    {
+        let vs = ds.term_voters[u];
+        let ku = ds.term_conf_index[u];
+        let cu = ds.term_config[u];
+        assert(cu == chain(ds, ku));
+        assert(is_majority_of(vs.intersect(cu), cu));
+        assert(exists |w: int| q.contains(w) && vs.intersect(cu).contains(w)) by {
+            if kq <= ku {
+                lemma_chain_adjacent_configs(ds, kq, ku);
+                lemma_adjacent_majorities_meet(chain(ds, kq), chain(ds, ku), q, vs.intersect(cu));
+            } else {
+                lemma_chain_adjacent_configs(ds, ku, kq);
+                lemma_adjacent_majorities_meet(chain(ds, ku), chain(ds, kq), vs.intersect(cu), q);
+            }
+        }
+        assert(exists |w: int| q.contains(w) && vs.contains(w));
+        lemma_commit_transfer_via_voter(ds, t, n_, q, kq, u);
+    }
+
+    /// The election point is two or more configuration entries ahead of the
+    /// commit point: the election log already holds the prefix, or the
+    /// committing leader's lag is contradicted.
+    proof fn lemma_commit_transfer_ahead(
+        ds: RaftDistributedState, t: int, n_: int, q: Set<int>, kq: int, u: int,
+    )
+        requires
+            WellFormedRaftDistributed(ds), TermLogsWellFormed(ds), TermVotersOk(ds), VoteLogsOk(ds), VotesAgree(ds),
+            MembershipInvariants(ds), CommitLogOk(ds),
+            ds.term_log.dom().contains(t), ds.term_log.dom().contains(u), t < u,
+            0 < n_ <= ds.term_log[t].len(),
+            0 <= kq <= ds.commit_log.len(), kq <= n_,
+            forall |j1: int, j2: int| #![trigger is_conf_entry(ds.term_log[t], j1), is_conf_entry(ds.term_log[t], j2)]
+                is_conf_entry(ds.term_log[t], j1) && is_conf_entry(ds.term_log[t], j2) && j1 < j2 <= n_ ==> kq >= j1,
+            prefix_eq(ds.term_log[t], ds.commit_log, if n_ <= ds.commit_log.len() { n_ } else { ds.commit_log.len() as int }),
+            !chain_adjacent(ds, kq, ds.term_conf_index[u]),
+            kq < ds.term_conf_index[u],
+        ensures
+            prefix_eq(ds.term_log[u], ds.term_log[t], n_),
+    {
+        let tl = ds.term_log[t];
+        let l_u = ds.term_leader[u];
+        let ku = ds.term_conf_index[u];
+        let e_log = ds.vote_log[(l_u, u)];
+        assert(0 <= ku <= e_log.len());
+        assert(prefix_eq(e_log, ds.commit_log, ku));
+        assert(ku <= ds.commit_log.len());
+        if n_ <= ku {
+            assert(prefix_eq(tl, ds.commit_log, n_)) by {
+                lemma_prefix_eq_shrink(tl, ds.commit_log, if n_ <= ds.commit_log.len() { n_ } else { ds.commit_log.len() as int }, n_);
+            }
+            lemma_prefix_eq_shrink(e_log, ds.commit_log, ku, n_);
+            lemma_prefix_eq_sym(tl, ds.commit_log, n_);
+            lemma_prefix_eq_trans(e_log, ds.commit_log, tl, n_);
+            let li = e_log.len() as int;
+            assert(prefix_eq(ds.term_log[u], e_log, li));
+            lemma_prefix_eq_shrink(ds.term_log[u], e_log, li, n_);
+            lemma_prefix_eq_trans(ds.term_log[u], e_log, tl, n_);
+        } else {
+            let (j1, j2) = choose |j1: int, j2: int| kq < j1 < j2 <= ku
+                && #[trigger] is_conf_entry(ds.commit_log, j1) && #[trigger] is_conf_entry(ds.commit_log, j2);
+            assert(prefix_eq(tl, ds.commit_log, ku)) by {
+                lemma_prefix_eq_shrink(tl, ds.commit_log, if n_ <= ds.commit_log.len() { n_ } else { ds.commit_log.len() as int }, ku);
+            }
+            lemma_conf_entry_prefix(tl, ds.commit_log, ku, j1);
+            lemma_conf_entry_prefix(tl, ds.commit_log, ku, j2);
+            assert(is_conf_entry(tl, j1) && is_conf_entry(tl, j2));
+            assert(kq >= j1);
+            assert(false);
+        }
+    }
+
+    /// The election point is two or more configuration entries behind the
+    /// commit point: the election log would hold the next two configuration
+    /// entries, against the candidate's lag.
+    proof fn lemma_commit_transfer_behind(
+        ds: RaftDistributedState, t: int, n_: int, q: Set<int>, kq: int, u: int,
+    )
+        requires
+            WellFormedRaftDistributed(ds), TermLogsWellFormed(ds), TermVotersOk(ds), VoteLogsOk(ds), VotesAgree(ds),
+            MembershipInvariants(ds), CommitLogOk(ds),
+            ds.term_log.dom().contains(t), ds.term_log.dom().contains(u), t < u,
+            0 <= kq <= ds.commit_log.len(),
+            !chain_adjacent(ds, kq, ds.term_conf_index[u]),
+            kq >= ds.term_conf_index[u],
+        ensures
+            prefix_eq(ds.term_log[u], ds.term_log[t], n_),
+    {
+        let l_u = ds.term_leader[u];
+        let ku = ds.term_conf_index[u];
+        let e_log = ds.vote_log[(l_u, u)];
+        let (j1, j2) = choose |j1: int, j2: int| ku < j1 < j2 <= kq
+            && #[trigger] is_conf_entry(ds.commit_log, j1) && #[trigger] is_conf_entry(ds.commit_log, j2);
+        lemma_election_log_holds_conf_entry(ds, u, j1);
+        lemma_election_log_holds_conf_entry(ds, u, j2);
+        assert(is_conf_entry(e_log, j1) && is_conf_entry(e_log, j2));
+        assert(conf_lag_log(e_log, ku));
+        assert(ku >= j1);
+        assert(false);
+    }
+
+    /// [A9] The static core of the transfer: some voter of `u` replicated the
+    /// prefix; its vote log carries it, the election log is at least as up to
+    /// date, and the leader's log extends the election log.
+    proof fn lemma_commit_transfer_via_voter(
+        ds: RaftDistributedState, t: int, n_: int, q: Set<int>, kq: int, u: int,
+    )
+        requires
+            WellFormedRaftDistributed(ds),
+            TermLogsWellFormed(ds),
+            TermVotersOk(ds),
+            VoteLogsOk(ds),
+            VotesAgree(ds),
+            MembershipInvariants(ds),
+            CommitLogOk(ds),
+            ds.term_log.dom().contains(t),
+            ds.term_log.dom().contains(u),
+            t < u,
+            0 < n_ <= ds.term_log[t].len(),
+            ds.term_log[t][n_ - 1].term == t,
+            0 <= kq <= ds.commit_log.len(),
+            kq <= n_,
+            is_majority_of(q, chain(ds, kq)),
+            forall |w: int| #[trigger] q.contains(w) ==> 0 <= w < ds.num_servers && replicated(ds, t, n_, w),
+            forall |j1: int, j2: int| #![trigger is_conf_entry(ds.term_log[t], j1), is_conf_entry(ds.term_log[t], j2)]
+                is_conf_entry(ds.term_log[t], j1) && is_conf_entry(ds.term_log[t], j2) && j1 < j2 <= n_ ==> kq >= j1,
+            prefix_eq(ds.term_log[t], ds.commit_log, if n_ <= ds.commit_log.len() { n_ } else { ds.commit_log.len() as int }),
+            forall |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                ds.term_log.dom().contains(t2) && t < t2 && t2 < u ==> !conflict_below(ds, t, t2, n_),
+            exists |w: int| q.contains(w) && ds.term_voters[u].contains(w),
+        ensures
+            prefix_eq(ds.term_log[u], ds.term_log[t], n_),
+        decreases u, n_,
+    {
+        let tl = ds.term_log[t];
+        let l_u = ds.term_leader[u];
+        let vs = ds.term_voters[u];
         // A voter of u that also replicated t's prefix.
-        assert(forall |w: int| #[trigger] vs.contains(w) ==> 0 <= w < ds.num_servers);
-        lemma_quorums_meet(ds, q, vs);
         let w = choose |w: int| q.contains(w) && vs.contains(w);
+        assert(q.contains(w) && vs.contains(w));
         let v_log = ds.vote_log[(w, u)];
         assert(ds.pre_election_votes.contains((w, u)));
 
@@ -205,7 +430,7 @@ verus! {
             } else {
                 assert(t < tx);
                 assert(tx < u);
-                lemma_commit_transfer(ds, t, n_, q, tx);
+                lemma_commit_transfer(ds, t, n_, q, kq, tx);
                 assert(prefix_eq(ds.term_log[tx], tl, n_));
                 // li - 1 >= n_: term_log[tx]'s first n_ entries have terms <= t < tx.
                 assert(li - 1 >= n_) by {
@@ -222,4 +447,21 @@ verus! {
         lemma_prefix_eq_shrink(ds.term_log[u], e_log, li, n_);
         lemma_prefix_eq_trans(ds.term_log[u], e_log, tl, n_);
     }
+    /// [A9] A committed configuration entry below the commit point of a term's
+    /// election... (placeholder): the election log of `u` holds the committed
+    /// configuration entry `j` when `j` lies between the election point and a
+    /// commit point of an earlier term whose majority meets the election's.
+    pub proof fn lemma_election_log_holds_conf_entry(ds: RaftDistributedState, u: int, j: int)
+        requires
+            WellFormedRaftDistributed(ds), TermLogsWellFormed(ds), TermVotersOk(ds), VoteLogsOk(ds), VotesAgree(ds),
+            MembershipInvariants(ds), CommitLogOk(ds),
+            ds.term_log.dom().contains(u),
+            is_conf_entry(ds.commit_log, j),
+            ds.term_conf_index[u] < j,
+        ensures
+            is_conf_entry(ds.vote_log[(ds.term_leader[u], u)], j),
+    {
+        assume(false); // TODO(A9-proof): the far case of the chain argument (certificates + term induction)
+    }
+
 }
