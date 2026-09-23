@@ -78,11 +78,11 @@ verus! {
             term_logs_extend(ds, ds_),
             log_from_leaders(ds, old),
             ds_.term_log.dom().contains(t),
-            ds_.term_log[t] == old.push(LLogEntry { term: t, value: v }),
+            ds_.term_log[t] == old.push(LLogEntry { term: t, value: v, change: LConfChange::NoChange /* [A9 TODO] */ }),
         ensures
-            log_from_leaders(ds_, old.push(LLogEntry { term: t, value: v })),
+            log_from_leaders(ds_, old.push(LLogEntry { term: t, value: v, change: LConfChange::NoChange /* [A9 TODO] */ })),
     {
-        let nl = old.push(LLogEntry { term: t, value: v });
+        let nl = old.push(LLogEntry { term: t, value: v, change: LConfChange::NoChange /* [A9 TODO] */ });
         lemma_lfl_transfer(ds, ds_, old);
         assert forall |k: int| #![trigger nl[k]] 0 <= k < nl.len() - 1 implies {
             let tk = nl[k].term;
@@ -155,7 +155,7 @@ verus! {
                 } else {
                     // The leader of t appended one entry of term t.
                     let v = st.kind->ClientRequest_value;
-                    assert(tl == old.push(LLogEntry { term: t, value: v }));
+                    assert(tl == old.push(LLogEntry { term: t, value: v, change: LConfChange::NoChange /* [A9 TODO] */ }));
                     lemma_lfl_after_push(ds, ds_, old, t, v);
                     assert forall |k: int| #![trigger tl[k]] 0 <= k < tl.len() implies 0 <= tl[k].term <= t by {
                         if k < old.len() { assert(tl[k] == old[k]); }

@@ -135,7 +135,7 @@ impl ExpNode {
     /// construction; part of inv, so contracts never mention it.
     pub open spec fn c_bound(self) -> bool {
         &&& self.c@.my_id == self.my_id as int
-        &&& self.c@.quorum_size == self.quorum as int
+        &&& majority(self.c@.init_config) == self.quorum as int /* [A9 TODO] */
         &&& forall|x: u64| #![auto] self.peers@.contains(x) == self.c@.servers.contains(x as int)
     }
 
@@ -159,7 +159,7 @@ impl ExpNode {
     pub fn new(my_id: u64, quorum: u64, peers: Vec<u64>, Ghost(c): Ghost<LConstants>) -> (node: Self)
         requires
             c.my_id == my_id as int,
-            c.quorum_size == quorum as int,
+            majority(c.init_config) == quorum as int, /* [A9 TODO] */
             forall|x: u64| #![auto] peers@.contains(x) == c.servers.contains(x as int),
         ensures
             node.inv(),
@@ -705,7 +705,7 @@ impl ExpNode {
                 // The cardinality discharge: concrete count -> abstract set size.
                 lemma_votes_view_len(self.votes@);
                 assert(s_v.votes_granted == votes_view(self.votes@));
-                assert(s_v.votes_granted.len() >= c.quorum_size);
+                assert(s_v.votes_granted.len() >= majority(c.init_config) /* [A9 TODO] */);
                 assert(s_v.role is Candidate);
                 assert(LBecomeLeader(s_v, replay(self.log@), c, seg_sends(self.log@)));
             }
@@ -916,6 +916,7 @@ impl ExpNode {
             prev_term: prev_term as int,
             entry_term: s0.current_term,
             value: entry_value as int,
+            entry_change: LConfChange::NoChange /* [A9 TODO] */,
             has_entry: has_entry,
             leader_commit: s0.commit_index,
         };
@@ -925,6 +926,7 @@ impl ExpNode {
             follower: follower as int,
             entry_term: s0.current_term,
             entry_value: entry_value as int,
+            entry_change: LConfChange::NoChange /* [A9 TODO] */,
             prev_log_index: prev as int,
             prev_log_term: prev_term as int,
             has_entry: has_entry,
@@ -941,7 +943,7 @@ impl ExpNode {
                 assert(s0.log[prev as int].value == entry_value as int);
                 assert(s0.log[prev as int].term == s0.current_term);
             }
-            assert(ae_payload_ok(s0, s0.current_term, entry_value as int, prev as int, prev_term as int, has_entry));
+            assert(ae_payload_ok(s0, s0.current_term, entry_value as int, LConfChange::NoChange /* [A9 TODO] */, prev as int, prev_term as int, has_entry));
             // Round 3: the heartbeat commit bound (the pre-mutation check above).
             if !has_entry && prev == 0 && self.commit_index != 0 {
                 assert(s0.match_index == self.match_index@);
@@ -952,10 +954,7 @@ impl ExpNode {
             }
             assert(!has_entry && prev as int == 0 ==> heartbeat_commit_ok(s0, follower as int, s0.commit_index));
             assert(replay(self.log@) == s0);
-            assert(LSendAppendEntries(
-                s0, replay(self.log@), c,
-                follower as int, s0.current_term, entry_value as int, prev as int, prev_term as int,
-                has_entry, s0.commit_index, seg_sends(self.log@)));
+            assert(LSendAppendEntries(s0, replay(self.log@), c, follower as int, s0.current_term, entry_value as int, LConfChange::NoChange /* [A9 TODO] */, prev as int, prev_term as int, has_entry, s0.commit_index, seg_sends(self.log@)));
         }
         self.close_seg(Ghost(lab));
     }
@@ -1051,7 +1050,7 @@ impl ExpNode {
             lemma_replicator_count_is_set(s0, c, nci as int);
             lemma_replicator_set_concrete(s0, c, nci as int, self.peers@, self.my_id);
             lemma_repl_set_count(self.peers@, self.my_id, s0.match_index, nci as int);
-            assert(replicator_count(s0, c, nci as int) >= c.quorum_size);
+            assert(replicator_count(s0, c, nci as int) >= majority(c.init_config) /* [A9 TODO] */);
             // The remaining guards, from path conditions through coupling.
             assert(s0.log[nci as int - 1].term == s0.current_term);
             assert(LAdvanceCommitIndex(s0, replay(self.log@), c, nci as int,
@@ -1208,7 +1207,7 @@ impl ExpNode {
         self.log = Ghost(self.log@.push(Entry::Set(LogField::RaftLog, LogValue::VLog(new_log_v))));
         proof {
             assert(new_log_v =~= s0.log.push(
-                LLogEntry { term: s0.current_term, value: value as int }));
+                LLogEntry { term: s0.current_term, value: value as int, change: LConfChange::NoChange /* [A9 TODO] */ }));
             lemma_seg_set(t0, LogField::RaftLog, LogValue::VLog(new_log_v), self.c@);
         }
 
@@ -1373,7 +1372,7 @@ impl ExpNode {
             self.log = Ghost(self.log@.push(Entry::Set(LogField::RaftLog, LogValue::VLog(new_log_v))));
             proof {
                 assert(new_log_v =~= s0.log.push(
-                    LLogEntry { term: ae_entry_term as int, value: ae_value as int }));
+                    LLogEntry { term: ae_entry_term as int, value: ae_value as int, change: LConfChange::NoChange /* [A9 TODO] */ }));
                 lemma_seg_set(g1, LogField::RaftLog, LogValue::VLog(new_log_v), self.c@);
             }
         }
@@ -1401,9 +1400,9 @@ impl ExpNode {
                 assert(s0.log.len() == old_len as int);
                 assert(ae_prev_index as int == s0.log.len());
                 assert(truncate_ok(s0, ae_prev_index as int, ae_entry_term as int, ae_has_entry));
-                assert(ae_log_after(s0, ae_prev_index as int, ae_entry_term as int, ae_value as int, ae_has_entry)
-                    == s0.log.push(LLogEntry { term: ae_entry_term as int, value: ae_value as int }));
-                assert(replay(self.log@).log == ae_log_after(s0, ae_prev_index as int, ae_entry_term as int, ae_value as int, ae_has_entry));
+                assert(ae_log_after(s0, ae_prev_index as int, ae_entry_term as int, ae_value as int, LConfChange::NoChange /* [A9 TODO] */, ae_has_entry)
+                    == s0.log.push(LLogEntry { term: ae_entry_term as int, value: ae_value as int, change: LConfChange::NoChange /* [A9 TODO] */ }));
+                assert(replay(self.log@).log == ae_log_after(s0, ae_prev_index as int, ae_entry_term as int, ae_value as int, LConfChange::NoChange /* [A9 TODO] */, ae_has_entry));
                 assert(replay(self.log@).commit_index == ae_commit_after(s0, ae_leader_commit as int, ae_prev_index as int + 1));
                 assert(replay(self.log@).current_term == ae_term as int);
                 assert(replay(self.log@).role is Follower);
@@ -1412,11 +1411,7 @@ impl ExpNode {
                 assert(replay(self.log@).votes_granted == step_down_if_needed(s0, ae_term as int).votes_granted);
                 assert(replay(self.log@).match_index == s0.match_index);
                 assert(replay(self.log@).next_index == s0.next_index);
-                assert(LFollowerAppendEntries(
-                    s0, replay(self.log@), c,
-                    ae_term as int, ae_leader as int, ae_prev_index as int, ae_prev_term as int,
-                    ae_entry_term as int, ae_value as int, ae_has_entry, ae_leader_commit as int,
-                    seg_sends(self.log@)));
+                assert(LFollowerAppendEntries(s0, replay(self.log@), c, ae_term as int, ae_leader as int, ae_prev_index as int, ae_prev_term as int, ae_entry_term as int, ae_value as int, LConfChange::NoChange /* [A9 TODO] */, ae_has_entry, ae_leader_commit as int, seg_sends(self.log@)));
             }
             self.close_seg(Ghost(lab));
         } else {
@@ -1448,7 +1443,7 @@ impl ExpNode {
 pub fn demo_certificate() {
     let ghost c = LConstants {
         servers: Set::<int>::empty().insert(1int).insert(2int).insert(3int),
-        quorum_size: 2int,
+        init_config: Set::<int>::empty().insert(1int).insert(2int).insert(3int),
         my_id: 1int,
     };
     let mut peers: Vec<u64> = Vec::new();

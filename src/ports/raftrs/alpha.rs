@@ -4,7 +4,7 @@
 
 use vstd::prelude::*;
 use crate::ports::raftrs::eraftpb::Entry;
-use crate::protocol::Raft::types::LLogEntry;
+use crate::protocol::Raft::types::{LLogEntry, LConfChange};
 
 verus! {
 
@@ -15,9 +15,16 @@ verus! {
 /// payloads to 8-byte little-endian u64s; nothing here depends on that.
 pub uninterp spec fn value_view(data: Seq<u8>) -> int;
 
+/// [A9] The membership change a concrete entry carries. Inside the gate an
+/// entry is a command (NoChange): configuration entries enter with A9's port
+/// work, which decodes the ConfChange payload here.
+pub open spec fn entry_change_view(e: Entry) -> LConfChange {
+    LConfChange::NoChange /* [A9 TODO: decode EntryConfChange] */
+}
+
 /// A concrete entry as the spec sees it: its term and the value of its bytes.
 pub open spec fn entry_view(e: Entry) -> LLogEntry {
-    LLogEntry { term: e.term as int, value: value_view(e.data@) }
+    LLogEntry { term: e.term as int, value: value_view(e.data@), change: entry_change_view(e) }
 }
 
 /// A run of concrete entries as a spec log fragment.

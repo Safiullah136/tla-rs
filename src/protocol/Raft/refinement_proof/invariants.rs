@@ -136,7 +136,7 @@ verus! {
         forall |i: int| #![trigger ds.server_states[i]] #![trigger ds.server_constants[i]]
             0 <= i < ds.num_servers
             && ds.server_states[i].role is Leader
-            ==> ds.server_states[i].votes_granted.len() >= ds.server_constants[i].quorum_size
+            ==> ds.server_states[i].votes_granted.len() >= majority(ds.server_constants[i].init_config) /* [A9 TODO] */
     }
 
     /// Commit index is bounded by log length
@@ -678,7 +678,7 @@ verus! {
         let other_votes = ds.server_states[other].votes_granted;
         let stepping_votes = ds_.server_states[stepping].votes_granted;
         let n = ds.num_servers;
-        let quorum_size = ds.server_constants[other].quorum_size;
+        let quorum_size = majority(ds.server_constants[other].init_config) /* [A9 TODO] */;
 
         // Stepping went from non-Leader to Leader via LNext.
         lemma_lnext_non_leader_to_leader_was_candidate(
@@ -1151,9 +1151,9 @@ verus! {
     proof fn lemma_lnext_leader_quorum_preserved(s: LState, s_: LState, c: LConstants)
         requires
             LNextAtomic(s, s_, c),
-            (s.role is Leader) ==> s.votes_granted.len() >= c.quorum_size,
+            (s.role is Leader) ==> s.votes_granted.len() >= majority(c.init_config) /* [A9 TODO] */,
         ensures
-            (s_.role is Leader) ==> s_.votes_granted.len() >= c.quorum_size,
+            (s_.role is Leader) ==> s_.votes_granted.len() >= majority(c.init_config) /* [A9 TODO] */,
     {
         // LNext case analysis:
         // Leader-preserving actions: s_.votes_granted == s.votes_granted, s_.role == s.role
@@ -1194,7 +1194,7 @@ verus! {
         assert forall |i: int| #![trigger ds_.server_states[i]] #![trigger ds_.server_constants[i]]
             0 <= i < ds_.num_servers
             && ds_.server_states[i].role is Leader
-        implies ds_.server_states[i].votes_granted.len() >= ds_.server_constants[i].quorum_size by {
+        implies ds_.server_states[i].votes_granted.len() >= majority(ds_.server_constants[i].init_config) /* [A9 TODO] */ by {
             if i != server_id {
                 assert(ds_.server_states[i] == ds.server_states[i]);
             }

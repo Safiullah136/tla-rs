@@ -412,14 +412,14 @@ verus! {
     pub open spec fn AppendEntriesFromTermLog(ds: RaftDistributedState) -> bool {
         forall |p: LRaftPacket| #![trigger ds.network.contains(p)] ds.network.contains(p) ==>
             match p.msg {
-                LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit } => {
+                LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => {
                     let tl = ds.term_log[term];
                     &&& ds.term_log.dom().contains(term)
                     &&& ds.term_leader[term] == leader
                     &&& prev_index >= 0
                     &&& tl.len() >= prev_index + ae_entry_count(has_entry)
                     &&& (prev_index > 0 ==> tl[prev_index - 1].term == prev_term)
-                    &&& (has_entry ==> tl[prev_index] == LLogEntry { term: entry_term, value: value })
+                    &&& (has_entry ==> tl[prev_index] == LLogEntry { term: entry_term, value: value, change: entry_change })
                     &&& 0 <= leader_commit <= ds.commit_log.len()
                     &&& prefix_eq(tl, ds.commit_log, leader_commit)
                     &&& (leader_commit > 0 ==> exists |t2: int| #![trigger ds.term_log.dom().contains(t2)]

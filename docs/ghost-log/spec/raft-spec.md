@@ -250,3 +250,64 @@ Raft 首个 blocker 变为消息域展开（8 字段 AppendEntries），`docs/mo
 - **同任期退位**：check_quorum 的 step-down 需要 `LAbdicate`（A7 第 4 项）。
 - **类型口径**：id / index 在 spec 里是 `int`，`match_index` / `next_index` 是 `Map<u64,u64>`；
   A3 的 α 视图已定型为 rank 索引，统一口径未做。
+
+## 7. A9-1 设计：单节点成员变更（2026-09-23 起）
+
+先做单节点直接变更（raft-rs 的 `Changer::simple`：一次加或减一个 voter，不经 joint），joint consensus
+排在 A9-2。设计目标只有一条：spec 是 raft-rs 语义的抽象，不是论文的。两处关键差别都按 raft-rs：
+
+- **配置在"应用"时生效，不是在追加时**。raft-rs 的 `ProgressTracker` 只在宿主调用 `apply_conf_change`
+  时切换，此前 quorum 一直按旧配置算，包括配置条目本身的提交。所以 spec 的配置是状态
+  （`config`），由一个自发动作 `LApplyConfChange` 推进，不是日志的函数。
+- **选举与提交都用已应用的配置**（论文用日志里最新的）。raft-rs 靠三条守卫保证这样仍然安全：
+  leader 只在上一条配置应用之后才接受新的变更（`pending_conf_index <= applied`）；当选时把
+  `pending_conf_index` 设为最后一条索引，等于要求本任期的空条目先提交（Ongaro 2015 对单节点变更
+  的修正）；有已提交未应用的配置条目时不发起选举（`hup` 的 `has_unapplied_conf_changes`）。这三条
+  都进 spec 守卫。
+
+### 7.1 类型
+
+| 项 | 改动 |
+|---|---|
+| `LConstants` | `servers` 改义为**全集** `0..N`（组合定理的索引空间，静态）；新增 `init_config ⊆ servers`（所有节点相同，非空）；删 `quorum_size`（多数派改为 `majority(config) = |config|/2 + 1`） |
+| `LState` | 新增 `config: Set<int>`（已应用的 voter 集）、`conf_index: int`（已应用的那条配置条目的索引，0 = 初始配置） |
+| `LLogEntry` | 新增 `change: LConfChange`，`enum LConfChange { NoChange, AddVoter{node}, RemoveVoter{node} }` |
+| `AppendEntries` | 新增 `entry_change`（条目载荷随消息走） |
+
+学习者（learner）先挡在门外：`AddLearnerNode` 不进门（B 行待记）。
+
+### 7.2 动作
+
+| 动作 | 守卫 | 效果 |
+|---|---|---|
+| `LProposeConfChange(change)`（新，自发） | leader；`change != NoChange`；`committed_at_current_term`（当选空条目已提交）；`conf_index` 之后没有配置条目（上一条已应用） | 追加 `{term, value: 0, change}` |
+| `LApplyConfChange`（新，自发，任何角色） | 存在 `i`：`conf_index < i <= commit_index`，`log[i-1]` 是配置条目，且 `(conf_index, i)` 之间没有配置条目 | `config := apply_change(config, log[i-1].change)`，`conf_index := i` |
+| `LTimeout` | 加：`my_id ∈ config`（promotable）；`(conf_index, commit_index]` 内没有配置条目（hup 守卫） | 不变 |
+| `LBecomeLeader` / `LReceiveVoteAndBecomeLeader` | `votes_granted ∩ config` 是 `config` 的多数派（非 voter 的票记下但不计） | 不变 |
+| `LAdvanceCommitIndex` | `replicator_count` 只数 `config` 里的节点（leader 自己不在 `config` 时不算） | 不变 |
+| `LReadRequest` / `LReadRecvAck` | `read_quorum_reached`：`acks ∩ config` 是 `config` 的多数派 | 不变 |
+| `LClientRequest` | 不变 | 条目 `change = NoChange` |
+| 其余 | 不变：投票不看成员（raft-rs 被移除的节点仍然投票）；`match_index` 可记全集任何节点 | — |
+
+leader 把自己移除：raft-rs 不退位（`post_conf_change` 直接返回，`promotable = false`），之后第一次
+`on_persist_entries` 走 `get_mut(self_id).unwrap()` 崩溃（findings.md 里记成 `maybe_commit`，实际
+站点是 `on_persist_entries`）。spec 允许 `RemoveVoter{my_id}`，端口的验证器会在真实语义下标出这一行，
+这是 A9-1 的第一个产出，处置（finding + 门）到时候定。
+
+### 7.3 安全证明的改法
+
+quorum 相交不再是常量论证。配置沿日志成链 `C_0 = init_config, C_1, C_2, …`，相邻两个只差一个节点，
+所以相邻配置的多数派必相交；不相邻的要靠归纳：`C_{k+1}` 这条条目是在 `C_k` 下提交的（提出它的
+leader 已应用 `C_k`，提交它时还没应用 `C_{k+1}`），于是 `C_k` 的任何多数派里都有人持有 `C_{k+1}`，
+再由 up-to-date 检查往下传。ghost 历史从"每任期一个提交 quorum"改成**每条已提交索引一份证书**
+`commit_certs: Map<index, {term, config, quorum}>`（上游 `log_commit_certificates` 的做法），
+LCG / SCP 按证书重述；`term_voters[T]` 旁边记 `term_config[T]`（当选时的配置）。估计 4–6k 行。
+
+### 7.4 端口
+
+`confchange/{changer,restore}.rs`、`confchange.rs` 进 `verus!`；`apply_conf_change` 进验证区，
+在 `RawNode::apply_conf_change` 处闭 `LApplyConfChange`（Tick 组）；`step_leader` 的 MsgPropose 对
+配置条目的检查（`check_conf_change_proposals`）进验证区，闭 `LProposeConfChange`；`hup` 的
+`has_unapplied_conf_changes` 已在验证区；gate 的 `progress.dom() == voters` 放宽为 `voters ⊆
+progress.dom()`；差分测试加 cfg 5（随机单节点加减）。视图：`config` = `prs.conf.voters.incoming`，
+`conf_index` 是 ghost 影子（raft-rs 只有 `pending_conf_index`）。

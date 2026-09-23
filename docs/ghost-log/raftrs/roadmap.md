@@ -152,6 +152,11 @@ ghost 历史（`read_snaps` / `read_blocker` / `ready_reads`），证 `ReadsLine
 一次一个变更 / commit 停在配置条目的守卫和三个 ghost 证书的思路，进我们的截断日志模型重证，再补上
 raft-rs 的四处语义。
 
+**A9 拆两步（2026-09-23 定）**：A9-1 单节点直接变更（`Changer::simple`，raft-rs 默认路径，候选 bug 所在），
+A9-2 joint consensus（进入 / 退出 / `auto_leave`，上游证明作模板）。两步共用地基：配置作为状态在
+应用时生效、全集上的动态子集、`pending_conf_index` 的一次一个变更、每索引一份提交证书。A9-1 期间
+joint 走配置门（`enter_joint()` 为 None 才进门）。设计在 `spec/raft-spec.md` §7。
+
 排在 A8 之后是权衡过的：它改地基，早做能让后面的证明一次到位；但它也是最大的不确定项，先把独立的
 都收进来，即使超期，前面的成果不受影响。
 

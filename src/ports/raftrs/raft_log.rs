@@ -26,6 +26,7 @@ use crate::ports::raftrs::shims::slog::Logger;
 use crate::ports::raftrs::shims::slog::{debug, info, trace};
 
 use crate::ports::raftrs::config::Config;
+use crate::protocol::Raft::types::LConfChange;
 use crate::ports::raftrs::eraftpb::{Entry, Snapshot};
 use crate::ports::raftrs::errors::{Error, Result, StorageError};
 use crate::ports::raftrs::log_unstable::Unstable;
@@ -153,6 +154,7 @@ impl<T: Storage> RaftLog<T> {
         Seq::new(self.spec_last_index() as nat, |k: int| LLogEntry {
             term: self.spec_term_at(k + 1),
             value: value_view(self.spec_data_at(k + 1)),
+            change: LConfChange::NoChange, /* [A9 TODO: the entry's change] */
         })
     }
 

@@ -7,6 +7,7 @@
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
 use crate::protocol::Raft::read_index::*;
+use crate::protocol::Raft::membership::*;
 use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
@@ -21,7 +22,7 @@ verus! {
         ClientRequest { value: int },
         /// The leader send: the state is unchanged (next_index is kept free
         /// in the summary), and one AppendEntries is sent.
-        SendAppend { follower: int, entry_term: int, value: int, prev: int, prev_term: int, has_entry: bool, leader_commit: int },
+        SendAppend { follower: int, entry_term: int, value: int, entry_change: LConfChange, prev: int, prev_term: int, has_entry: bool, leader_commit: int },
         AdvanceCommit { nci: int },
         BecomeLeader,
         LoseElection,
@@ -34,7 +35,7 @@ verus! {
         ReceiveVoteGranted { pkt: LRaftPacket, term: int, voter: int },
         /// An entry-less AppendEntries at prev 0 (LFollowerHeartbeat).
         FollowerHeartbeat { pkt: LRaftPacket, term: int, leader_commit: int },
-        FollowerAppend { pkt: LRaftPacket, term: int, leader: int, prev: int, prev_term: int, entry_term: int, value: int, has_entry: bool, leader_commit: int },
+        FollowerAppend { pkt: LRaftPacket, term: int, leader: int, prev: int, prev_term: int, entry_term: int, value: int, entry_change: LConfChange, has_entry: bool, leader_commit: int },
         RejectAppend { pkt: LRaftPacket, term: int, prev: int, prev_term: int, has_entry: bool },
         StaleAppend { pkt: LRaftPacket, term: int, prev: int },
         HandleAppendResponse { pkt: LRaftPacket, term: int, match_index: int, follower: int },
@@ -49,6 +50,11 @@ verus! {
         SendReadProbe { follower: int, ctx: int },
         ReadAck { pkt: LRaftPacket, term: int, ctx: int },
         ReadRecvAck { pkt: LRaftPacket, term: int, ctx: int, voter: int },
+        /// [A9] membership: the load at construction, a proposed change (one
+        /// entry), an applied change (the configuration switches).
+        LoadConfig,
+        ProposeConfChange { change: LConfChange },
+        ApplyConfChange { conf_index: int },
     }
 
     /// The packet a message-triggered kind carries.
@@ -94,19 +100,22 @@ verus! {
             None => true,
         })
         &&& match k {
-            StepKind::Timeout => LTimeout(s, s_, c, sent),
+            StepKind::Timeout => LTimeout(s, s_, c, sent) && timeout_ok(s, c),
             StepKind::ClientRequest { value } => LClientRequest(s, s_, c, value, sent),
-            StepKind::SendAppend { follower, entry_term, value, prev, prev_term, has_entry, leader_commit } => {
+            StepKind::LoadConfig => LLoadConfig(s, s_, c, sent),
+            StepKind::ProposeConfChange { change } => LProposeConfChange(s, s_, c, change, sent),
+            StepKind::ApplyConfChange { conf_index } => LApplyConfChange(s, s_, c, conf_index, sent),
+            StepKind::SendAppend { follower, entry_term, value, entry_change, prev, prev_term, has_entry, leader_commit } => {
                 &&& s.role is Leader
                 &&& c.servers.contains(follower)
-                &&& ae_payload_ok(s, entry_term, value, prev, prev_term, has_entry)
+                &&& ae_payload_ok(s, entry_term, value, entry_change, prev, prev_term, has_entry)
                 &&& leader_commit <= s.commit_index
                 &&& (leader_commit == s.commit_index || 0 <= leader_commit)
                 &&& (!has_entry && prev == 0 ==> heartbeat_commit_ok(s, follower, leader_commit))
                 &&& s_ == (LState { next_index: s_.next_index, ..s })
                 &&& sent == seq![LRaftMessage::AppendEntries {
                     term: s.current_term, leader: c.my_id, prev_index: prev, prev_term: prev_term,
-                    entry_term: entry_term, value: value, has_entry: has_entry, leader_commit: leader_commit,
+                    entry_term: entry_term, value: value, entry_change: entry_change, has_entry: has_entry, leader_commit: leader_commit,
                 }]
             },
             StepKind::AdvanceCommit { nci } => LAdvanceCommitIndex(s, s_, c, nci, sent),
@@ -156,11 +165,11 @@ verus! {
                 &&& pkt.msg->AppendEntries_leader_commit == leader_commit
                 &&& LFollowerHeartbeat(s, s_, c, term, leader_commit, sent)
             },
-            StepKind::FollowerAppend { pkt, term, leader, prev, prev_term, entry_term, value, has_entry, leader_commit } => {
+            StepKind::FollowerAppend { pkt, term, leader, prev, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => {
                 &&& pkt.msg == LRaftMessage::AppendEntries {
-                    term, leader, prev_index: prev, prev_term, entry_term, value, has_entry, leader_commit,
+                    term, leader, prev_index: prev, prev_term, entry_term, value, entry_change, has_entry, leader_commit,
                 }
-                &&& LFollowerAppendEntries(s, s_, c, term, leader, prev, prev_term, entry_term, value, has_entry, leader_commit, sent)
+                &&& LFollowerAppendEntries(s, s_, c, term, leader, prev, prev_term, entry_term, value, entry_change, has_entry, leader_commit, sent)
             },
             StepKind::RejectAppend { pkt, term, prev, prev_term, has_entry } => {
                 &&& pkt.msg is AppendEntries
@@ -293,7 +302,7 @@ verus! {
                     StepKind::CommitByVote { pkt, term, commit, commit_term }
                 }
             },
-            LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit } => {
+            LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => {
                 if LStepDown(s, s_, c, term, sent) {
                     StepKind::StepDown { pkt, new_term: term }
                 } else if LFollowerHeartbeat(s, s_, c, term, leader_commit, sent)
@@ -301,8 +310,8 @@ verus! {
                     StepKind::FollowerHeartbeat { pkt, term, leader_commit }
                 } else if LRejectAppendEntries(s, s_, c, term, prev_index, prev_term, has_entry, sent) {
                     StepKind::RejectAppend { pkt, term, prev: prev_index, prev_term, has_entry }
-                } else if LFollowerAppendEntries(s, s_, c, term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit, sent) {
-                    StepKind::FollowerAppend { pkt, term, leader, prev: prev_index, prev_term, entry_term, value, has_entry, leader_commit }
+                } else if LFollowerAppendEntries(s, s_, c, term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, sent) {
+                    StepKind::FollowerAppend { pkt, term, leader, prev: prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit }
                 } else {
                     assert(LFollowerStaleAppend(s, s_, c, term, prev_index, sent));
                     StepKind::StaleAppend { pkt, term, prev: prev_index }
@@ -396,7 +405,7 @@ verus! {
             kind_target(k) is Some ==> target == kind_target(k),
     {
         if received_from is None {
-            if LTimeout(s, s_, c, sent) {
+            if LTimeout(s, s_, c, sent) && timeout_ok(s, c) {
                 let k = StepKind::Timeout;
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
@@ -405,14 +414,14 @@ verus! {
                 let k = StepKind::ClientRequest { value };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
-            } else if exists |follower: int, et: int, ev: int, pli: int, plt: int, he: bool, lc: int|
-                    LSendAppendEntries(s, s_, c, follower, et, ev, pli, plt, he, lc, sent)
+            } else if exists |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int|
+                    LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, sent)
                     && target == Some(follower) {
-                let (follower, et, ev, pli, plt, he, lc) = choose |follower: int, et: int, ev: int, pli: int, plt: int, he: bool, lc: int|
-                    LSendAppendEntries(s, s_, c, follower, et, ev, pli, plt, he, lc, sent)
+                let (follower, et, ev, ec, pli, plt, he, lc) = choose |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int|
+                    LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, sent)
                     && target == Some(follower);
                 assert(s_ == (LState { next_index: s_.next_index, ..s }));
-                let k = StepKind::SendAppend { follower, entry_term: et, value: ev, prev: pli, prev_term: plt, has_entry: he, leader_commit: lc };
+                let k = StepKind::SendAppend { follower, entry_term: et, value: ev, entry_change: ec, prev: pli, prev_term: plt, has_entry: he, leader_commit: lc };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             } else if exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent) {
@@ -439,6 +448,20 @@ verus! {
             } else if exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent) {
                 let (ctx, ho, o) = choose |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent);
                 let k = StepKind::ReadRequest { ctx, has_origin: ho, origin: o };
+                assert(kind_holds(k, ds, server_id, s, s_, c, sent));
+                k
+            } else if LLoadConfig(s, s_, c, sent) {
+                let k = StepKind::LoadConfig;
+                assert(kind_holds(k, ds, server_id, s, s_, c, sent));
+                k
+            } else if exists |ch: LConfChange| LProposeConfChange(s, s_, c, ch, sent) {
+                let ch = choose |ch: LConfChange| LProposeConfChange(s, s_, c, ch, sent);
+                let k = StepKind::ProposeConfChange { change: ch };
+                assert(kind_holds(k, ds, server_id, s, s_, c, sent));
+                k
+            } else if exists |i: int| LApplyConfChange(s, s_, c, i, sent) {
+                let i = choose |i: int| LApplyConfChange(s, s_, c, i, sent);
+                let k = StepKind::ApplyConfChange { conf_index: i };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             } else {

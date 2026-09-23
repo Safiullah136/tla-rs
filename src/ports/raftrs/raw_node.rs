@@ -575,7 +575,7 @@ impl<T: Storage> RawNode<T> {
         let ghost voters = r.prs.conf.voters.incoming_view();
         r.c = Ghost(LConstants {
             servers: Set::<int>::range(0, voters.len() as int),
-            quorum_size: (voters.len() / 2 + 1) as int,
+            init_config: Set::<int>::range(0, voters.len() as int), /* [A9 TODO] */
             my_id: rank(voters, r.r.id),
         });
         proof {

@@ -75,6 +75,10 @@ verus! {
             StepKind::GrantPreVote { .. } => { assert(read_kept(s, s_)); },
             StepKind::RejectPreVote { .. } => { assert(read_kept(s, s_)); },
             StepKind::ReadRequest { .. } => {},
+            // [A9] the membership steps touch only the configuration and the log
+            StepKind::LoadConfig => { assert(read_kept(s, s_)); },
+            StepKind::ProposeConfChange { .. } => { assert(read_kept(s, s_)); },
+            StepKind::ApplyConfChange { .. } => { assert(read_kept(s, s_)); },
             StepKind::SendReadProbe { .. } => { assert(read_kept(s, s_)); },
             StepKind::ReadAck { .. } => { assert(read_kept(s, s_)); },
             StepKind::ReadRecvAck { .. } => {},
@@ -89,11 +93,11 @@ verus! {
         &&& s_.role == s.role
         &&& s_.log == s.log
         &&& s_.commit_index == s.commit_index
-        &&& if read_quorum_reached(reads, ctx, c) {
+        &&& if read_quorum_reached(reads, ctx, s.config) {
                 let k = read_pos(reads, ctx);
                 &&& 0 <= k < reads.len()
                 &&& reads[k].ctx == ctx
-                &&& reads[k].acks.len() >= c.quorum_size
+                &&& reads[k].acks.intersect(s.config).len() as int >= majority(s.config)
                 &&& s_.pending_reads == reads.skip(k + 1)
                 &&& s_.served_ctxs == s.served_ctxs.union(read_ctxs(reads.take(k + 1)))
                 &&& sent == read_responses(s.current_term, reads.take(k + 1))
@@ -115,9 +119,9 @@ verus! {
         ensures settle_facts(s, s_, c, reads, ctx, sent),
     {
         lemma_read_pos(reads, ctx);
-        if read_quorum_reached(reads, ctx, c) {
+        if read_quorum_reached(reads, ctx, s.config) {
             let k = read_pos(reads, ctx);
-            let j = choose |j: int| 0 <= j < reads.len() && (#[trigger] reads[j]).ctx == ctx && reads[j].acks.len() >= c.quorum_size;
+            let j = choose |j: int| 0 <= j < reads.len() && (#[trigger] reads[j]).ctx == ctx && reads[j].acks.intersect(s.config).len() as int >= majority(s.config);
             assert(reads[j].ctx == reads[k].ctx);
             assert(j == k);
         }
@@ -521,7 +525,7 @@ verus! {
         lemma_leader_commit_recorded(ds, sid);
         lemma_leader_term_records(ds, ds_, st, t);
         let n = s.pending_reads.len() as int;
-        if read_quorum_reached(reads, ctx, c) {
+        if read_quorum_reached(reads, ctx, s.config) {
             lemma_read_pos_unique(reads, ctx, n);
             assert(s_.pending_reads.len() == 0);
             assert(false);
@@ -573,7 +577,7 @@ verus! {
         assert(ds_.read_snaps == ds.read_snaps);
         assert(ds_.read_blocker == ds.read_blocker);
         // the position of this entry in the pre-state queue
-        let jj: int = if read_quorum_reached(reads, ctx, c) { j + read_pos(reads, ctx) + 1 } else { j };
+        let jj: int = if read_quorum_reached(reads, ctx, s.config) { j + read_pos(reads, ctx) + 1 } else { j };
         assert(0 <= jj < s.pending_reads.len());
         assert(s_.pending_reads[j] == reads[jj]);
         assert(pending_read_ok(ds, sid, s, jj));
@@ -586,11 +590,11 @@ verus! {
         }
         assert forall |j2: int| #![trigger s_.pending_reads[j2]]
             0 <= j2 < s_.pending_reads.len() && j2 != j implies s_.pending_reads[j2].ctx != r.ctx by {
-            let jj2: int = if read_quorum_reached(reads, ctx, c) { j2 + read_pos(reads, ctx) + 1 } else { j2 };
+            let jj2: int = if read_quorum_reached(reads, ctx, s.config) { j2 + read_pos(reads, ctx) + 1 } else { j2 };
             assert(s_.pending_reads[j2] == reads[jj2]);
             assert(s.pending_reads[jj2].ctx != r0.ctx);
         }
-        if read_quorum_reached(reads, ctx, c) {
+        if read_quorum_reached(reads, ctx, s.config) {
             let k = read_pos(reads, ctx);
             assert(s_.served_ctxs == s.served_ctxs.union(read_ctxs(reads.take(k + 1))));
             lemma_read_ctxs_split(reads, k + 1, r.ctx);
@@ -758,7 +762,7 @@ verus! {
         };
         let reads = s.pending_reads.push(req);
         let n = s.pending_reads.len() as int;
-        if read_quorum_reached(reads, ctx, c) {
+        if read_quorum_reached(reads, ctx, s.config) {
             lemma_read_pos_unique(reads, ctx, n);
             assert(s_.pending_reads.len() == 0);
             assert(false);
@@ -928,7 +932,7 @@ verus! {
             let ctx = st.kind->ReadRecvAck_ctx;
             let voter = st.kind->ReadRecvAck_voter;
             let reads = read_acked(s.pending_reads, ctx, voter);
-            let shift: int = if read_quorum_reached(reads, ctx, c) { read_pos(s.pending_reads, ctx) + 1 } else { 0 };
+            let shift: int = if read_quorum_reached(reads, ctx, s.config) { read_pos(s.pending_reads, ctx) + 1 } else { 0 };
             &&& s.role is Leader
             &&& s_.current_term == s.current_term
             &&& 0 <= voter < ds.num_servers
@@ -968,7 +972,7 @@ verus! {
             let x = choose |x: int| 0 <= x < st.sent.len() && p.msg == st.sent[x];
             lemma_read_recv_ack_sends(s, s_, c, t, ctx, voter, st.sent, x);
         }
-        let shift: int = if read_quorum_reached(reads, ctx, c) { read_pos(s.pending_reads, ctx) + 1 } else { 0 };
+        let shift: int = if read_quorum_reached(reads, ctx, s.config) { read_pos(s.pending_reads, ctx) + 1 } else { 0 };
         assert forall |m: int| #![trigger s_.pending_reads[m]] 0 <= m < s_.pending_reads.len() implies {
             let r = s_.pending_reads[m];
             let r0 = s.pending_reads[m + shift];
@@ -1001,7 +1005,7 @@ verus! {
         let pkt = st.kind->ReadRecvAck_pkt;
         lemma_read_recv_ack_shape(ds, ds_, st);
         let reads = read_acked(s.pending_reads, ctx, voter);
-        let shift: int = if read_quorum_reached(reads, ctx, c) { read_pos(s.pending_reads, ctx) + 1 } else { 0 };
+        let shift: int = if read_quorum_reached(reads, ctx, s.config) { read_pos(s.pending_reads, ctx) + 1 } else { 0 };
         let jj = j + shift;
         let r0 = s.pending_reads[jj];
         let r = s_.pending_reads[j];
@@ -1104,7 +1108,7 @@ verus! {
         requires settle_facts(s, s_, c, reads, ctx, sent), read_ctxs(reads).contains(x),
         ensures read_ctxs(s_.pending_reads).contains(x) || s_.served_ctxs.contains(x),
     {
-        if read_quorum_reached(reads, ctx, c) {
+        if read_quorum_reached(reads, ctx, s.config) {
             let k = read_pos(reads, ctx);
             lemma_read_ctxs_contains(reads, x);
             lemma_read_ctxs_split(reads, k + 1, x);
@@ -1331,7 +1335,7 @@ verus! {
         &&& e.leader == st.server_id
         &&& e.term == s.current_term
         &&& settle_facts(s, s_, c, reads, sctx, st.sent)
-        &&& read_quorum_reached(reads, sctx, c)
+        &&& read_quorum_reached(reads, sctx, s.config)
         &&& k == read_pos(reads, sctx)
         &&& 0 <= y <= k < reads.len()
         &&& reads[y].ctx == e.ctx
@@ -1349,7 +1353,7 @@ verus! {
         &&& (forall |m: int, w: int| #![trigger reads[m].acks.contains(w)] 0 <= m < n && reads[m].acks.contains(w) ==>
                 s.pending_reads[m].acks.contains(w)
                 || (st.kind is ReadRecvAck && w == st.kind->ReadRecvAck_voter && s.pending_reads[m].ctx == sctx))
-        &&& reads[k].acks.len() >= c.quorum_size
+        &&& reads[k].acks.intersect(s.config).len() as int >= majority(s.config)
         &&& (forall |w: int| #[trigger] reads[k].acks.contains(w) ==> 0 <= w < ds.num_servers)
         &&& (y < n ==> e.index == s.pending_reads[y].read_index && e.snap == ds.read_snaps[(st.server_id, e.ctx)])
         &&& (y == n ==> st.kind is ReadRequest && e.index == s.commit_index && e.snap == ds.commit_log.len()
@@ -1387,8 +1391,8 @@ verus! {
         };
         let sctx: int = if st.kind is ReadRequest { st.kind->ReadRequest_ctx } else { st.kind->ReadRecvAck_ctx };
         assert(settle_facts(s, s_, c, reads, sctx, st.sent));
-        assert(read_quorum_reached(reads, sctx, c)) by {
-            if !read_quorum_reached(reads, sctx, c) { assert(s_.served_ctxs == s.served_ctxs); assert(false); }
+        assert(read_quorum_reached(reads, sctx, s.config)) by {
+            if !read_quorum_reached(reads, sctx, s.config) { assert(s_.served_ctxs == s.served_ctxs); assert(false); }
         }
         let k = read_pos(reads, sctx);
         lemma_read_ctxs_split(reads, k + 1, ctx);
@@ -1609,7 +1613,7 @@ verus! {
                 };
                 let sctx: int = if st.kind is ReadRequest { st.kind->ReadRequest_ctx } else { st.kind->ReadRecvAck_ctx };
                 assert(settle_facts(s, s_, c, reads, sctx, st.sent));
-                assert(read_quorum_reached(reads, sctx, c));
+                assert(read_quorum_reached(reads, sctx, s.config));
                 let k = read_pos(reads, sctx);
                 let popped = reads.take(k + 1);
                 assert(st.sent == read_responses(t, popped));

@@ -9508,6 +9508,10 @@ impl Translator {
             Expr::Ident(name) => {
                 if scalar_params.contains(name) {
                     format!("*{} as int", name)
+                } else if view_params.contains(name) {
+                    // A struct/enum-typed parameter compared as a whole (e.g. an
+                    // entry's `LConfChange`): its view.
+                    format!("{}@", name)
                 } else {
                     name.clone()
                 }
@@ -9682,6 +9686,11 @@ impl Translator {
             Expr::Ident(name) if scalar_params.contains(name) => {
                 // Scalar input param (int/nat → &u64): dereference
                 format!("*{}", name)
+            }
+            Expr::Ident(name) if view_params.contains(name) => {
+                // A struct/enum-typed input param used as a whole in a
+                // spec-level comparison (e.g. an entry's `LConfChange`): its view.
+                format!("{}@", name)
             }
             // Index expressions: lift base to spec level
             Expr::Index(base, idx) => {

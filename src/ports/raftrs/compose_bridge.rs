@@ -19,8 +19,8 @@ impl<T: Storage> Raft<T> {
     pub proof fn lemma_node_cert(&self)
         requires self.inv(),
         ensures
-            self.c@ == cluster_c(self.voters().len() as int, rank(self.voters(), self.r.id)),
-            node_cert(self.log@, self.voters().len() as int, rank(self.voters(), self.r.id)),
+            self.c@ == cluster_c(self.voters().len() as int, Set::<int>::range(0, self.voters().len() as int), rank(self.voters(), self.r.id)),
+            node_cert(self.log@, self.voters().len() as int, Set::<int>::range(0, self.voters().len() as int), rank(self.voters(), self.r.id)),
     {
     }
 }

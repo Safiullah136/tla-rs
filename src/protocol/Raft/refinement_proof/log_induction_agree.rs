@@ -160,7 +160,7 @@ verus! {
             lemma_agree_extend_log(ds, s.log, s_.log, t, m, s.current_term, false);
             lemma_agree_transfer(ds, ds_, s_.log, t, m, s.current_term, s_.current_term, false);
         } else {
-            let e = LLogEntry { term: et, value: mm->AppendEntries_value };
+            let e = LLogEntry { term: et, value: mm->AppendEntries_value, change: mm->AppendEntries_entry_change };
             assert(s_.log == s.log.take(prev).push(e));
             assert(s_.log.len() == prev + 1);
             assert(tlp[prev] == e);

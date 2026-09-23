@@ -88,7 +88,10 @@ verus! {
                      && prefix_eq(s_.log, s.log, s.log.len() as int)
                      && (s_.log == s.log
                          || (st.kind is ClientRequest
-                             && s_.log == s.log.push(LLogEntry { term: s.current_term, value: st.kind->ClientRequest_value })))
+                             && s_.log == s.log.push(LLogEntry { term: s.current_term, value: st.kind->ClientRequest_value, change: LConfChange::NoChange }))
+                         // [A9] a proposed membership change is one entry of the leader's term too
+                         || (st.kind is ProposeConfChange
+                             && s_.log == s.log.push(LLogEntry { term: s.current_term, value: 0int, change: st.kind->ProposeConfChange_change })))
                      && (s_.commit_index == s.commit_index
                          || (st.kind is AdvanceCommit && s_.commit_index == st.kind->AdvanceCommit_nci
                              && leader_committed(s, s_)))
@@ -134,6 +137,10 @@ verus! {
             StepKind::SendReadProbe { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             StepKind::ReadAck { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             StepKind::ReadRecvAck { .. } => { assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
+            // [A9] a load / an apply moves the configuration only; a proposal appends one entry
+            StepKind::LoadConfig => { assert(s_.log == s.log); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
+            StepKind::ApplyConfChange { .. } => { assert(s_.log == s.log); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
+            StepKind::ProposeConfChange { .. } => { assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
         }
     }
 
@@ -258,8 +265,8 @@ verus! {
             }
             // The candidate's votes are a quorum of servers.
             let cv = s.votes_granted;
-            assert(cv.len() >= c.quorum_size);
-            assert(c.quorum_size == ds.num_servers / 2 + 1);
+            assert(cv.len() >= majority(c.init_config) /* [A9 TODO] */);
+            assert(majority(c.init_config) /* [A9 TODO] */ == ds.num_servers / 2 + 1);
             assert forall |w: int| #[trigger] cv.contains(w) implies 0 <= w < ds.num_servers by {
                 assert(VotesGrantedAreServers(ds));
             }

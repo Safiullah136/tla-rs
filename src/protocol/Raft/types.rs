@@ -8,10 +8,21 @@ verus! {
         Leader,
     }
 
+    /// [A9] The membership change a log entry carries: none (an ordinary
+    /// command), or one voter added / removed (raft-rs `ConfChangeSingle`
+    /// AddNode / RemoveNode applied by `Changer::simple`; learners and joint
+    /// changes are outside the gate).
+    pub enum LConfChange {
+        NoChange,
+        AddVoter { node: int },
+        RemoveVoter { node: int },
+    }
+
     /// A log entry: term in which the entry was created, and the command value
     pub struct LLogEntry {
         pub term: int,
         pub value: int,
+        pub change: LConfChange,        // [A9] the membership change it carries (NoChange for a command)
     }
 
     /// Raft protocol messages
@@ -35,7 +46,7 @@ verus! {
         /// `entry_term` is the carried entry's own term (raft-rs Entry.term);
         /// `term` is the leader's. They differ when a new leader replicates
         /// an entry created in an earlier term (round-3 hardening, H7).
-        AppendEntries { term: int, leader: int, prev_index: int, prev_term: int, entry_term: int, value: int, has_entry: bool, leader_commit: int },
+        AppendEntries { term: int, leader: int, prev_index: int, prev_term: int, entry_term: int, value: int, entry_change: LConfChange, has_entry: bool, leader_commit: int },
         AppendResponse { term: int, success: bool, match_index: int, follower: int },
         /// [A8] ReadIndex (raft-rs `read_only.rs`, ReadOnlyOption::Safe). The
         /// leader confirms it still leads before answering a read: it probes
@@ -90,6 +101,12 @@ verus! {
         pub match_index: Map<u64, u64>, // For each server, index of highest known replicated entry
         pub next_index: Map<u64, u64>,  // For each server, index of next log entry to send
 
+        // [A9] Membership: the APPLIED voter set (raft-rs `ProgressTracker.conf.voters`,
+        // switched when the host applies a configuration entry) and the index of the
+        // configuration entry it came from (0: the initial configuration).
+        pub config: Set<int>,
+        pub conf_index: int,
+
         // [A8] Leader read state (raft-rs `ReadOnly`), in request order; the
         // contexts already answered at this term (a context identifies one
         // read per leader term: raft-rs's documented contract, port row B31).
@@ -108,8 +125,8 @@ verus! {
 
     /// Protocol constants
     pub struct LConstants {
-        pub servers: Set<int>,          // The set of all server IDs
-        pub quorum_size: int,           // Majority threshold: |servers|/2 + 1
+        pub servers: Set<int>,          // [A9] The universe of server IDs (static; the composition's index space)
+        pub init_config: Set<int>,      // [A9] The initial voter set (non-empty, a subset of `servers`; the same at every server)
         pub my_id: int,                 // This server's own ID
     }
 }

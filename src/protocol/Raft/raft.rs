@@ -49,6 +49,20 @@ verus! {
         &&& s.next_index == Map::<u64, u64>::empty()
         &&& s.pending_reads == Seq::<LReadReq>::empty()
         &&& s.served_ctxs == Set::<int>::empty()
+        &&& s.config == Set::<int>::empty()   // [A9] no configuration loaded yet (LLoadConfig)
+        &&& s.conf_index == 0int
+    }
+
+    /// [A9] The node loads its initial configuration from its store (raft-rs
+    /// `Raft::new`: the tracker is restored from the stored ConfState). Until
+    /// then the configuration is empty: the node cannot campaign (it is not a
+    /// voter), win, or commit (no majority of the empty set is ever reached).
+    // Refinement-target only (not transpiled).
+    pub open spec fn LLoadConfig(s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>) -> bool {
+        &&& s.config == Set::<int>::empty()
+        &&& s.conf_index == 0int
+        &&& s_ == (LState { config: c.init_config, ..s })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
     /// Timeout: a Follower or Candidate starts a new election
@@ -68,6 +82,8 @@ verus! {
             next_index: s.next_index,
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
+            config: s.config,
+            conf_index: s.conf_index,
         })
         &&& sent_packets == seq![LRaftMessage::RequestVote {
             term: s.current_term + 1,
@@ -111,6 +127,8 @@ verus! {
             next_index: s.next_index,
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
+            config: s.config,
+            conf_index: s.conf_index,
         })
         &&& sent_packets == seq![LRaftMessage::VoteResponse {
             term: candidate_term,
@@ -170,6 +188,8 @@ verus! {
             next_index: s.next_index,
             pending_reads: s.pending_reads,
             served_ctxs: s.served_ctxs,
+            config: s.config,
+            conf_index: s.conf_index,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -179,7 +199,7 @@ verus! {
     // @automan predicate(s: in, s_: out, c: in, sent_packets: out)
     pub open spec fn LBecomeLeader(s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>) -> bool {
         &&& s.role is Candidate
-        &&& s.votes_granted.len() >= c.quorum_size
+        &&& election_quorum_ok(s)   // [A9] a majority of the applied configuration voted
         &&& s_ == (LState {
             current_term: s.current_term,
             role: LServerRole::Leader,
@@ -192,6 +212,8 @@ verus! {
             next_index: Map::<u64, u64>::empty(),
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
+            config: s.config,
+            conf_index: s.conf_index,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -260,6 +282,8 @@ verus! {
             next_index: s.next_index,
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
+            config: s.config,
+            conf_index: s.conf_index,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -373,13 +397,15 @@ verus! {
             role: s.role,
             has_voted: s.has_voted,
             voted_for: s.voted_for,
-            log: s.log.push(LLogEntry { term: s.current_term, value: value }),
+            log: s.log.push(LLogEntry { term: s.current_term, value: value, change: LConfChange::NoChange }),
             commit_index: s.commit_index,
             votes_granted: s.votes_granted,
             match_index: s.match_index,
             next_index: s.next_index,
             pending_reads: s.pending_reads,
             served_ctxs: s.served_ctxs,
+            config: s.config,
+            conf_index: s.conf_index,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -394,13 +420,13 @@ verus! {
     // generated from it, so it carries no @automan directive.
     pub open spec fn LSendAppendEntries(
         s: LState, s_: LState, c: LConstants,
-        follower: int, entry_term: int, entry_value: int,
+        follower: int, entry_term: int, entry_value: int, entry_change: LConfChange,
         prev_log_index: int, prev_log_term: int, has_entry: bool,
         leader_commit: int, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         &&& s.role is Leader
         &&& c.servers.contains(follower)
-        &&& ae_payload_ok(s, entry_term, entry_value, prev_log_index, prev_log_term, has_entry)
+        &&& ae_payload_ok(s, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry)
         &&& 0 <= leader_commit <= s.commit_index
         &&& (!has_entry && prev_log_index == 0 ==> heartbeat_commit_ok(s, follower, leader_commit))
         &&& s_ == s
@@ -411,6 +437,7 @@ verus! {
             prev_term: prev_log_term,
             entry_term: entry_term,
             value: entry_value,
+            entry_change: entry_change,
             has_entry: has_entry,
             leader_commit: leader_commit,
         }]
@@ -443,6 +470,8 @@ verus! {
         &&& s_.next_index =~= s.next_index.insert(follower, u64_inc(new_match_index))
         &&& s_.pending_reads == s.pending_reads
         &&& s_.served_ctxs == s.served_ctxs
+        &&& s_.config == s.config
+        &&& s_.conf_index == s.conf_index
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
@@ -484,8 +513,8 @@ verus! {
         &&& new_commit_index > s.commit_index
         &&& new_commit_index <= s.log.len()
         &&& s.log[new_commit_index - 1].term == s.current_term
-        // Quorum replication guard: at least quorum_size servers have the entry
-        &&& replicator_count(s, c, new_commit_index) >= c.quorum_size
+        // Quorum replication guard: a majority of the applied configuration has the entry
+        &&& commit_quorum_ok(s, c, new_commit_index)
         &&& s_ == (LState {
             current_term: s.current_term,
             role: s.role,
@@ -498,6 +527,8 @@ verus! {
             next_index: s.next_index,
             pending_reads: s.pending_reads,
             served_ctxs: s.served_ctxs,
+            config: s.config,
+            conf_index: s.conf_index,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -519,7 +550,7 @@ verus! {
     pub open spec fn LFollowerAppendEntries(
         s: LState, s_: LState, c: LConstants,
         ae_term: int, ae_leader: int, ae_prev_index: int, ae_prev_term: int,
-        ae_entry_term: int, ae_value: int, ae_has_entry: bool, ae_leader_commit: int,
+        ae_entry_term: int, ae_value: int, ae_change: LConfChange, ae_has_entry: bool, ae_leader_commit: int,
         sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         let s_mid = step_down_if_needed(s, ae_term);
@@ -534,7 +565,7 @@ verus! {
             has_voted: s_mid.has_voted,
             voted_for: s_mid.voted_for,
             votes_granted: s_mid.votes_granted,
-            log: ae_log_after(s, ae_prev_index, ae_entry_term, ae_value, ae_has_entry),
+            log: ae_log_after(s, ae_prev_index, ae_entry_term, ae_value, ae_change, ae_has_entry),
             commit_index: ae_commit_after(s, ae_leader_commit, last_new_index),
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
@@ -716,7 +747,7 @@ verus! {
     /// leader replicates entries created in earlier terms), and the prev
     /// summary matches. Shared by the general send actions.
     pub open spec fn ae_payload_ok(
-        s: LState, entry_term: int, entry_value: int,
+        s: LState, entry_term: int, entry_value: int, entry_change: LConfChange,
         prev_log_index: int, prev_log_term: int, has_entry: bool,
     ) -> bool {
         &&& prev_log_index >= 0
@@ -724,6 +755,7 @@ verus! {
         &&& (prev_log_index > 0 ==> s.log[prev_log_index - 1].term == prev_log_term)
         &&& (has_entry ==> s.log[prev_log_index].term == entry_term)
         &&& (has_entry ==> s.log[prev_log_index].value == entry_value)
+        &&& (has_entry ==> s.log[prev_log_index].change == entry_change)   // [A9]
     }
 
     // ----------------------------------------------------------------------
@@ -763,9 +795,9 @@ verus! {
     /// duplicate delivery); a conflicting entry -> the tail from that index
     /// is discarded and the entry appended (H2).
     pub open spec fn ae_log_after(
-        s: LState, ae_prev_index: int, ae_entry_term: int, ae_value: int, ae_has_entry: bool,
+        s: LState, ae_prev_index: int, ae_entry_term: int, ae_value: int, ae_change: LConfChange, ae_has_entry: bool,
     ) -> Seq<LLogEntry> {
-        let e = LLogEntry { term: ae_entry_term, value: ae_value };
+        let e = LLogEntry { term: ae_entry_term, value: ae_value, change: ae_change };
         if !ae_has_entry {
             s.log
         } else if ae_prev_index == s.log.len() {
@@ -806,11 +838,61 @@ verus! {
     /// via match_index. Used as a transpiler-friendly replacement for the
     /// existential quorum quantifier in LAdvanceCommitIndex.
     pub open spec fn replicator_count(s: LState, c: LConstants, idx: int) -> int {
-        c.servers.filter(|v: int|
+        s.config.filter(|v: int|
             v == c.my_id
             || (s.match_index.contains_key(v as u64)
                 && s.match_index[v as u64] as int >= idx)
         ).len() as int
+    }
+
+    // ----------------------------------------------------------------------
+    // [A9] Membership: quorums over the applied configuration, the
+    // configuration entries of the log, and the two membership actions
+    // ----------------------------------------------------------------------
+
+    /// The majority threshold of a configuration: |config| / 2 + 1.
+    pub open spec fn majority(config: Set<int>) -> int {
+        config.len() as int / 2 + 1
+    }
+
+    /// The leader may commit `idx`: a majority of its applied configuration
+    /// has replicated it (raft-rs `maximal_committed_index` over
+    /// `conf.voters`; the leader counts only while it is a voter).
+    pub open spec fn commit_quorum_ok(s: LState, c: LConstants, idx: int) -> bool {
+        replicator_count(s, c, idx) >= majority(s.config)
+    }
+
+    /// A candidate has the election: the votes it holds from members of its
+    /// applied configuration are a majority of it (raft-rs `vote_result` over
+    /// `conf.voters`; a vote from a non-voter is recorded but not counted).
+    pub open spec fn election_quorum_ok(s: LState) -> bool {
+        s.votes_granted.intersect(s.config).len() as int >= majority(s.config)
+    }
+
+    /// `election_quorum_ok` after one more vote is counted.
+    pub open spec fn election_quorum_after(s: LState, voter: int) -> bool {
+        s.votes_granted.insert(voter).intersect(s.config).len() as int >= majority(s.config)
+    }
+
+    /// The configuration after one change (raft-rs `Changer::simple` with one
+    /// AddNode / RemoveNode: an add of a member or a remove of a non-member is
+    /// a no-op; the empty configuration is allowed).
+    pub open spec fn apply_change(config: Set<int>, change: LConfChange) -> Set<int> {
+        match change {
+            LConfChange::NoChange => config,
+            LConfChange::AddVoter { node } => config.insert(node),
+            LConfChange::RemoveVoter { node } => config.remove(node),
+        }
+    }
+
+    /// A configuration entry sits at index `i` (1-based) of the log.
+    pub open spec fn conf_entry_at(s: LState, i: int) -> bool {
+        1 <= i <= s.log.len() && !(s.log[i - 1].change is NoChange)
+    }
+
+    /// The leader's log has a committed entry of its current term.
+    pub open spec fn committed_at_current_term_of(s: LState) -> bool {
+        s.commit_index > 0 && s.log[s.commit_index - 1].term == s.current_term
     }
 
     // ----------------------------------------------------------------------

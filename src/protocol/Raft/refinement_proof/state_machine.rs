@@ -1,6 +1,7 @@
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
 use crate::protocol::Raft::read_index::*;
+use crate::protocol::Raft::membership::*;
 use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::invariants::CommitIndexBounded;
@@ -76,8 +77,11 @@ verus! {
         &&& ds.server_constants.len() == ds.num_servers
         &&& (forall |i: int| #![trigger ds.server_constants[i]] 0 <= i < ds.num_servers ==> {
             &&& ds.server_constants[i].my_id == i
-            &&& ds.server_constants[i].quorum_size == ds.num_servers / 2 + 1
             &&& ds.server_constants[i].servers =~= Set::<int>::range(0, ds.num_servers)
+            // [A9] the initial configuration: shared, non-empty, inside the universe
+            &&& ds.server_constants[i].init_config == ds.server_constants[0].init_config
+            &&& ds.server_constants[i].init_config.subset_of(Set::<int>::range(0, ds.num_servers))
+            &&& ds.server_constants[i].init_config.len() > 0
         })
     }
 
@@ -127,12 +131,12 @@ verus! {
                      && term == s.current_term)
                 ||| LCommitByVote(s, s_, c, term, commit, commit_term, sent_packets)
             },
-            LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit } => {
+            LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => {
                 ||| LStepDown(s, s_, c, term, sent_packets)
                 ||| (LFollowerHeartbeat(s, s_, c, term, leader_commit, sent_packets)
                      && !has_entry && prev_index == 0)
                 ||| LRejectAppendEntries(s, s_, c, term, prev_index, prev_term, has_entry, sent_packets)
-                ||| LFollowerAppendEntries(s, s_, c, term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit, sent_packets)
+                ||| LFollowerAppendEntries(s, s_, c, term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, sent_packets)
                 ||| LFollowerStaleAppend(s, s_, c, term, prev_index, sent_packets)
             },
             LRaftMessage::AppendResponse { term, success, match_index, follower } => {
@@ -195,10 +199,10 @@ verus! {
     ) -> bool {
         {
             // (A) Spontaneous actions -- no message received from network
-            ||| (received_from is None && target is None && LTimeout(s, s_, c, sent_packets))
+            ||| (received_from is None && target is None && LTimeout(s, s_, c, sent_packets) && timeout_ok(s, c)) // [A9] guard
             ||| (received_from is None && target is None && (exists |value: int| LClientRequest(s, s_, c, value, sent_packets)))
-            ||| (received_from is None && (exists |follower: int, et: int, ev: int, pli: int, plt: int, he: bool, lc: int|
-                    LSendAppendEntries(s, s_, c, follower, et, ev, pli, plt, he, lc, sent_packets)
+            ||| (received_from is None && (exists |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int|
+                    LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, sent_packets)
                     && target == Some(follower)))
             ||| (received_from is None && target is None && (exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
             ||| (received_from is None && target is None && LBecomeLeader(s, s_, c, sent_packets))
@@ -211,6 +215,10 @@ verus! {
                     LReadRequest(s, s_, c, ctx, ho, o, sent_packets)))
             ||| (received_from is None && (exists |follower: int, ctx: int|
                     LSendReadProbe(s, s_, c, follower, ctx, sent_packets) && target == Some(follower)))
+            // [A9] membership: load at construction, one proposed change, one applied change
+            ||| (received_from is None && target is None && LLoadConfig(s, s_, c, sent_packets))
+            ||| (received_from is None && target is None && (exists |ch: LConfChange| LProposeConfChange(s, s_, c, ch, sent_packets)))
+            ||| (received_from is None && target is None && (exists |i: int| LApplyConfChange(s, s_, c, i, sent_packets)))
             // (B) Message-triggered actions -- received packet must be in network
             ||| (target is None && exists |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
                     &&& received_from == Some(pkt.src)
@@ -231,10 +239,10 @@ verus! {
         received_from: Option<int>,
     ) -> bool {
         {
-            ||| (received_from is None && LTimeout(s, s_, c, sent_packets))
+            ||| (received_from is None && LTimeout(s, s_, c, sent_packets) && timeout_ok(s, c)) // [A9]
             ||| (received_from is None && (exists |value: int| LClientRequest(s, s_, c, value, sent_packets)))
-            ||| (received_from is None && (exists |follower: int, et: int, ev: int, pli: int, plt: int, he: bool, lc: int|
-                    LSendAppendEntries(s, s_, c, follower, et, ev, pli, plt, he, lc, sent_packets)))
+            ||| (received_from is None && (exists |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int|
+                    LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, sent_packets)))
             ||| (received_from is None && (exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
             ||| (received_from is None && LBecomeLeader(s, s_, c, sent_packets))
             ||| (received_from is None && LLoseElection(s, s_, c, sent_packets))
@@ -242,6 +250,9 @@ verus! {
             ||| (received_from is None && LPreVote(s, s_, c, sent_packets)) // [A7]
             ||| (received_from is None && (exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent_packets))) // [A8]
             ||| (received_from is None && (exists |follower: int, ctx: int| LSendReadProbe(s, s_, c, follower, ctx, sent_packets))) // [A8]
+            ||| (received_from is None && LLoadConfig(s, s_, c, sent_packets)) // [A9]
+            ||| (received_from is None && (exists |ch: LConfChange| LProposeConfChange(s, s_, c, ch, sent_packets)))
+            ||| (received_from is None && (exists |i: int| LApplyConfChange(s, s_, c, i, sent_packets)))
             ||| (exists |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
                     &&& received_from == Some(pkt.src)
                     &&& ds.network.contains(pkt)

@@ -116,6 +116,7 @@ verus! {
                             term: s.current_term, leader: st.server_id,
                             prev_index: st.kind->SendAppend_prev, prev_term: st.kind->SendAppend_prev_term,
                             entry_term: st.kind->SendAppend_entry_term, value: st.kind->SendAppend_value,
+                            entry_change: LConfChange::NoChange /* [A9 TODO] */,
                             has_entry: st.kind->SendAppend_has_entry, leader_commit: st.kind->SendAppend_leader_commit,
                         })
                 &&& (forall |i: int| 0 <= i < st.sent.len() && #[trigger] st.sent[i] is AppendResponse && st.sent[i]->AppendResponse_success ==>
@@ -188,14 +189,14 @@ verus! {
         let sid = st.server_id;
         assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) implies
             match p.msg {
-                LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit } => {
+                LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => {
                     let tl = ds_.term_log[term];
                     &&& ds_.term_log.dom().contains(term)
                     &&& ds_.term_leader[term] == leader
                     &&& prev_index >= 0
                     &&& tl.len() >= prev_index + ae_entry_count(has_entry)
                     &&& (prev_index > 0 ==> tl[prev_index - 1].term == prev_term)
-                    &&& (has_entry ==> tl[prev_index] == LLogEntry { term: entry_term, value: value })
+                    &&& (has_entry ==> tl[prev_index] == LLogEntry { term: entry_term, value: value, change: entry_change })
                     &&& 0 <= leader_commit <= ds_.commit_log.len()
                     &&& prefix_eq(tl, ds_.commit_log, leader_commit)
                     &&& (leader_commit > 0 ==> exists |t2: int| #![trigger ds_.term_log.dom().contains(t2)]
@@ -243,7 +244,7 @@ verus! {
                     assert(ds_.term_log == ds.term_log.insert(term, s_.log));
                     assert(ds_.term_log[term] == s.log);
                     assert(ds_.term_leader[term] == sid);
-                    assert(ae_payload_ok(s, m->AppendEntries_entry_term, m->AppendEntries_value, prev, m->AppendEntries_prev_term, m->AppendEntries_has_entry));
+                    assert(ae_payload_ok(s, m->AppendEntries_entry_term, m->AppendEntries_value, m->AppendEntries_entry_change, prev, m->AppendEntries_prev_term, m->AppendEntries_has_entry));
                     // commit bound
                     assert(lc <= s.commit_index);
                     assert(0 <= s.commit_index <= ds.commit_log.len());
@@ -1030,7 +1031,7 @@ verus! {
             } else if s.log[prev].term == et {
                 assert(s_.log == s.log);
             } else {
-                assert(s_.log == s.log.take(prev).push(LLogEntry { term: et, value: m->AppendEntries_value }));
+                assert(s_.log == s.log.take(prev).push(LLogEntry { term: et, value: m->AppendEntries_value, change: m->AppendEntries_entry_change }));
                 assert(s_.log.len() == prev + 1);
                 assert(s_.log.len() < s.log.len() || s_.log.len() == s.log.len());
                 assert(prev >= s.commit_index);

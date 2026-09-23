@@ -8,13 +8,13 @@ skip_functions = [
 ]
 
 # Spec-only functions (no C-prefix in requires clauses)
-spec_only_functions = ["replicator_count", "ae_entry_count"]
+spec_only_functions = ["replicator_count", "ae_entry_count", "commit_quorum_ok", "majority", "election_quorum_ok", "election_quorum_after", "apply_change", "conf_entry_at", "committed_at_current_term_of"]
 
 # Message type for sent_packets Vec proof helpers (generates lemma_empty_msg_map)
 msg_vec_type = ["CRaftMessage", "LRaftMessage"]
 
 # HashSet fields for cardinality bridge proof injection
-set_fields = ["votes_granted", "servers"]
+set_fields = ["votes_granted", "servers", "config", "init_config"]
 
 # Arc-wrap non-scalar fields of CState for O(1) clone.
 # NOTE (Phase 50): Raft does NOT use the &mut self calling convention.
@@ -28,7 +28,7 @@ set_fields = ["votes_granted", "servers"]
 arc_wrap_types = ["CState"]
 
 [arc_wrap_fields]
-CState = ["log", "votes_granted", "match_index", "next_index", "pending_reads", "served_ctxs"]
+CState = ["log", "votes_granted", "match_index", "next_index", "pending_reads", "served_ctxs", "config"]
 
 # Extra requires clauses per exec function (transpiler can't derive these from spec)
 [extra_requires]
@@ -71,7 +71,7 @@ CState = ["log", "votes_granted", "match_index", "next_index", "pending_reads", 
     """(!(s.role is Leader) || *new_commit_index <= s.commit_index) || (
         *new_commit_index as int <= s@.log.len()
         && s.log@[*new_commit_index as int - 1].term == s.current_term
-        && replicator_count(s@, c@, *new_commit_index as int) >= c.quorum_size
+        && commit_quorum_ok(s@, c@, *new_commit_index as int)
     )""",
 ]
 "CAdvanceCommitIndex" = [
@@ -111,8 +111,10 @@ custom_imports = [
     "use crate::protocol::Raft::types::*;",
     "use crate::protocol::Raft::raft::*;",
     "use crate::protocol::Raft::raft_composite::*;",
+    "use crate::protocol::Raft::membership::*;",
     "use crate::generated::Raft::types_gen::*;",
     "use crate::implementation::Raft::helpers::*;",
+    "use crate::implementation::Raft::membership_helpers::*;",
 ]
 
 [messages]

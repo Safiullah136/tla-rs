@@ -3,6 +3,8 @@
 
 use crate::common::collections::hashsets::clone_hashset_u64;
 use crate::implementation::Raft::helpers::*;
+use crate::implementation::Raft::membership_helpers::*;
+use crate::protocol::Raft::membership::*;
 use crate::protocol::Raft::raft::*;
 use crate::protocol::Raft::raft_composite::*;
 use crate::protocol::Raft::types::*;
@@ -19,11 +21,12 @@ verus! {
 pub struct CLogEntry {
     pub term: u64,
     pub value: u64,
+    pub change: CConfChange,
 }
 
 impl CLogEntry {
     pub open spec fn valid(&self) -> bool {
-        true
+        &&& self.change.valid()
     }
 }
 
@@ -34,6 +37,7 @@ impl View for CLogEntry {
         LLogEntry {
             term: self.term as int,
             value: self.value as int,
+            change: self.change@,
         }
     }
 }
@@ -96,6 +100,8 @@ pub struct CState {
     pub votes_granted: Arc<HashSet<u64>>,
     pub match_index: Arc<HashMap<u64, u64>>,
     pub next_index: Arc<HashMap<u64, u64>>,
+    pub config: Arc<HashSet<u64>>,
+    pub conf_index: u64,
     pub pending_reads: Arc<Vec<CReadReq>>,
     pub served_ctxs: Arc<HashSet<u64>>,
 }
@@ -111,6 +117,7 @@ impl Clone for CState {
         res.has_voted == self.has_voted,
         res.voted_for == self.voted_for,
         res.commit_index == self.commit_index,
+        res.conf_index == self.conf_index,
     {
         CState {
             current_term: self.current_term,
@@ -122,6 +129,8 @@ impl Clone for CState {
             votes_granted: self.votes_granted.clone(),
             match_index: self.match_index.clone(),
             next_index: self.next_index.clone(),
+            config: self.config.clone(),
+            conf_index: self.conf_index,
             pending_reads: self.pending_reads.clone(),
             served_ctxs: self.served_ctxs.clone(),
         }
@@ -148,6 +157,8 @@ impl View for CState {
             votes_granted: self.votes_granted@.map(|x: u64| x as int),
             match_index: self.match_index@,
             next_index: self.next_index@,
+            config: self.config@.map(|x: u64| x as int),
+            conf_index: self.conf_index as int,
             pending_reads: self.pending_reads@.map(|i: int, x: CReadReq| x@),
             served_ctxs: self.served_ctxs@.map(|x: u64| x as int),
         }
@@ -181,7 +192,7 @@ impl View for CRaftPacket {
 
 pub struct CConstants {
     pub servers: HashSet<u64>,
-    pub quorum_size: u64,
+    pub init_config: HashSet<u64>,
     pub my_id: u64,
 }
 
@@ -190,12 +201,11 @@ impl Clone for CConstants {
     ensures
         res@ == self@,
         res.valid() == self.valid(),
-        res.quorum_size == self.quorum_size,
         res.my_id == self.my_id,
     {
         CConstants {
             servers: clone_hashset_u64(&self.servers),
-            quorum_size: self.quorum_size,
+            init_config: clone_hashset_u64(&self.init_config),
             my_id: self.my_id,
         }
     }
@@ -213,7 +223,7 @@ impl View for CConstants {
     open spec fn view(&self) -> LConstants {
         LConstants {
             servers: self.servers@.map(|x: u64| x as int),
-            quorum_size: self.quorum_size as int,
+            init_config: self.init_config@.map(|x: u64| x as int),
             my_id: self.my_id as int,
         }
     }
@@ -244,6 +254,39 @@ impl View for CServerRole {
             CServerRole::Follower => LServerRole::Follower,
             CServerRole::Candidate => LServerRole::Candidate,
             CServerRole::Leader => LServerRole::Leader,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum CConfChange {
+    NoChange,
+    AddVoter {
+        node: u64,
+    },
+    RemoveVoter {
+        node: u64,
+    },
+}
+
+impl CConfChange {
+    pub open spec fn valid(&self) -> bool {
+        match self {
+            CConfChange::NoChange => true,
+            CConfChange::AddVoter { node } => true,
+            CConfChange::RemoveVoter { node } => true,
+        }
+    }
+}
+
+impl View for CConfChange {
+    type V = LConfChange;
+
+    open spec fn view(&self) -> LConfChange {
+        match self {
+            CConfChange::NoChange => LConfChange::NoChange,
+            CConfChange::AddVoter { node } => LConfChange::AddVoter { node: *node as int },
+            CConfChange::RemoveVoter { node } => LConfChange::RemoveVoter { node: *node as int },
         }
     }
 }
@@ -287,6 +330,7 @@ pub enum CRaftMessage {
         prev_term: u64,
         entry_term: u64,
         value: u64,
+        entry_change: CConfChange,
         has_entry: bool,
         leader_commit: u64,
     },
@@ -320,7 +364,7 @@ impl CRaftMessage {
             CRaftMessage::VoteResponse { term, granted, voter, commit, commit_term } => true,
             CRaftMessage::PreVote { term, candidate, last_log_index, last_log_term, commit, commit_term } => true,
             CRaftMessage::PreVoteResponse { term, granted, voter, commit, commit_term } => true,
-            CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit } => true,
+            CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => entry_change.valid(),
             CRaftMessage::AppendResponse { term, success, match_index, follower } => true,
             CRaftMessage::ReadProbe { term, ctx } => true,
             CRaftMessage::ReadAck { term, ctx, voter } => true,
@@ -338,7 +382,7 @@ impl View for CRaftMessage {
             CRaftMessage::VoteResponse { term, granted, voter, commit, commit_term } => LRaftMessage::VoteResponse { term: *term as int, granted: *granted, voter: *voter as int, commit: *commit as int, commit_term: *commit_term as int },
             CRaftMessage::PreVote { term, candidate, last_log_index, last_log_term, commit, commit_term } => LRaftMessage::PreVote { term: *term as int, candidate: *candidate as int, last_log_index: *last_log_index as int, last_log_term: *last_log_term as int, commit: *commit as int, commit_term: *commit_term as int },
             CRaftMessage::PreVoteResponse { term, granted, voter, commit, commit_term } => LRaftMessage::PreVoteResponse { term: *term as int, granted: *granted, voter: *voter as int, commit: *commit as int, commit_term: *commit_term as int },
-            CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit } => LRaftMessage::AppendEntries { term: *term as int, leader: *leader as int, prev_index: *prev_index as int, prev_term: *prev_term as int, entry_term: *entry_term as int, value: *value as int, has_entry: *has_entry, leader_commit: *leader_commit as int },
+            CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => LRaftMessage::AppendEntries { term: *term as int, leader: *leader as int, prev_index: *prev_index as int, prev_term: *prev_term as int, entry_term: *entry_term as int, value: *value as int, entry_change: entry_change@, has_entry: *has_entry, leader_commit: *leader_commit as int },
             CRaftMessage::AppendResponse { term, success, match_index, follower } => LRaftMessage::AppendResponse { term: *term as int, success: *success, match_index: *match_index as int, follower: *follower as int },
             CRaftMessage::ReadProbe { term, ctx } => LRaftMessage::ReadProbe { term: *term as int, ctx: *ctx as int },
             CRaftMessage::ReadAck { term, ctx, voter } => LRaftMessage::ReadAck { term: *term as int, ctx: *ctx as int, voter: *voter as int },

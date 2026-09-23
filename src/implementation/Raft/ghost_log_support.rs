@@ -64,7 +64,7 @@ pub struct ExpLogEntry {
 
 /// Abstraction of the concrete raft log.
 pub open spec fn log_view(v: Seq<ExpLogEntry>) -> Seq<LLogEntry> {
-    v.map_values(|e: ExpLogEntry| LLogEntry { term: e.term as int, value: e.value as int })
+    v.map_values(|e: ExpLogEntry| LLogEntry { term: e.term as int, value: e.value as int, change: LConfChange::NoChange /* [A9 TODO] */ })
 }
 
 // ---------------------------------------------------------------
@@ -105,6 +105,7 @@ pub open spec fn ae_msg(
         prev_term: prev_term as int,
         entry_term: entry_term as int,
         value: value as int,
+        entry_change: LConfChange::NoChange /* [A9 TODO] */,
         has_entry: has_entry,
         leader_commit: leader_commit as int,
     }
@@ -217,6 +218,7 @@ pub open spec fn fae_label(
         ae_prev_term: ae_prev_term as int,
         ae_entry_term: ae_entry_term as int,
         ae_value: ae_value as int,
+        ae_change: LConfChange::NoChange /* [A9 TODO] */,
         ae_has_entry: ae_has_entry,
         ae_leader_commit: ae_leader_commit as int,
     }
@@ -425,10 +427,10 @@ pub proof fn lemma_votes_view_insert_existing(v: Seq<u64>, x: u64)
 pub proof fn lemma_log_view_push(v: Seq<ExpLogEntry>, e: ExpLogEntry)
     ensures
         log_view(v.push(e))
-            == log_view(v).push(LLogEntry { term: e.term as int, value: e.value as int }),
+            == log_view(v).push(LLogEntry { term: e.term as int, value: e.value as int, change: LConfChange::NoChange /* [A9 TODO] */ }),
 {
     assert(log_view(v.push(e))
-        =~= log_view(v).push(LLogEntry { term: e.term as int, value: e.value as int }));
+        =~= log_view(v).push(LLogEntry { term: e.term as int, value: e.value as int, change: LConfChange::NoChange /* [A9 TODO] */ }));
 }
 
 // ---------------------------------------------------------------

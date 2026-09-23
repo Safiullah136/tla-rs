@@ -68,7 +68,7 @@ use crate::protocol::Raft::types::LConstants;
 use crate::ports::raftrs::coupling::{msg_view_at, comp_recorded_in, comps_recorded_in, modeled_msg_type, msg_view, rank, role_view, lemma_rank_bounds, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger, ctx_view, msg_view_count};
 use crate::ports::raftrs::alpha::value_view;
 use crate::protocol::Raft::ghost_log::{replay, seg_trigger, seg_sends, seg_state, ActionLabel, LogField, LogValue, Entry as GEntry, fully_closed, log_inv, wf as log_wf, routed, dst_ok};
-use crate::protocol::Raft::types::{LState, LServerRole, LLogEntry, LRaftMessage, LReadReq};
+use crate::protocol::Raft::types::{LState, LServerRole, LLogEntry, LRaftMessage, LReadReq, LConfChange};
 use crate::protocol::Raft::raft::*;
 use crate::protocol::Raft::read_index::*;
 
@@ -730,7 +730,7 @@ impl<T: Storage> Raft<T> {
             prs: ProgressTracker::with_capacity(voters.len(), learners.len(), c.max_inflight_msgs),
             msgs: Default::default(),
             log: Ghost(Seq::empty()),
-            c: Ghost(LConstants { servers: Set::empty(), quorum_size: 0, my_id: 0 }),
+            c: Ghost(LConstants { servers: Set::empty(), init_config: Set::empty(), my_id: 0 }),
             votes_g: Ghost(Set::empty()),
             match_g: Ghost(Map::empty()),
             next_g: Ghost(Map::empty()),
@@ -2173,7 +2173,7 @@ impl<T: Storage> Raft<T> {
         self.r.raft_log.append(es);
         let ghost value = value_view(es@[0].data@);
         proof {
-            assert(self.r.raft_log.log_view() =~= s0.log.push(LLogEntry { term: s0.current_term, value: value }));
+            assert(self.r.raft_log.log_view() =~= s0.log.push(LLogEntry { term: s0.current_term, value: value, change: LConfChange::NoChange }));
         }
         self.ghost_set(Ghost(LogField::RaftLog), Ghost(LogValue::VLog(self.r.raft_log.log_view())));
         proof {
@@ -2546,7 +2546,7 @@ impl<T: Storage> Raft<T> {
             old(self).r.state == StateRole::Candidate,
             old(self).at_boundary(),
             seg_trigger(old(self).log@) is Some,
-            replay(old(self).log@).votes_granted.len() >= old(self).c@.quorum_size,
+            replay(old(self).log@).votes_granted.len() >= majority(old(self).config_view()),
             // [0b-0 B23] raft-rs's `assert_eq!(last_index, persisted)`: the log is persisted
             // when the winning vote arrives (a host contract, see `log_persisted`)
             old(self).log_persisted(),
@@ -3842,7 +3842,7 @@ impl<T: Storage> Raft<T> {
         }
         if !quorum_acked {
             proof {
-                assert(!read_quorum_reached(reads_mid, cv, self.c@));
+                assert(!read_quorum_reached(reads_mid, cv, self.config_view()));
                 assert(replay(self.log@) == (LState { pending_reads: reads_mid, ..s0 }));
                 lemma_rank_bounds(voters, m.from);
                 assert(self.c@.servers.contains(voter));
@@ -3973,7 +3973,7 @@ impl<T: Storage> Raft<T> {
             assert(s0.pending_reads == pre_ack.reads_view());
             assert(read_ctxs(s0.pending_reads).contains(cv));
             assert(reads_mid == read_acked(s0.pending_reads, cv, voter));
-            assert(read_quorum_reached(reads_mid, cv, self.c@));
+            assert(read_quorum_reached(reads_mid, cv, self.config_view()));
             assert(read_pos(reads_mid, cv) == k);
             assert forall|x: int| 0 <= x <= k && (#[trigger] reads_mid[x]).has_origin implies self.c@.servers.contains(reads_mid[x].origin) by {
                 assert(reads_mid[x] == pre_adv.read_req_view(x));
@@ -4223,7 +4223,7 @@ impl<T: Storage> Raft<T> {
                 assert(s0.pending_reads == pre_ans.reads_view());
                 assert(s0.pending_reads =~= Seq::<LReadReq>::empty());
                 assert(reads =~= seq![req]);
-                assert(read_quorum_reached(reads, cv, self.c@));
+                assert(read_quorum_reached(reads, cv, self.config_view()));
                 assert(read_pos(reads, cv) == 0);
                 assert(reads.skip(1) =~= Seq::<LReadReq>::empty());
                 assert(reads.take(1) =~= seq![req]);
@@ -4278,9 +4278,9 @@ impl<T: Storage> Raft<T> {
                     assert(!read_ctxs(s0.pending_reads).contains(cv));
                     assert(!s0.served_ctxs.contains(cv));
                     assert(voters.len() >= 2);
-                    assert(self.c@.quorum_size >= 2);
-                    Self::lemma_read_request_no_quorum(s0.pending_reads, req, self.c@);
-                    assert(!read_quorum_reached(s0.pending_reads.push(req), cv, self.c@));
+                    assert(majority(self.config_view()) >= 2);
+                    Self::lemma_read_request_no_quorum(s0.pending_reads, req, self.config_view(), self.c@.my_id);
+                    assert(!read_quorum_reached(s0.pending_reads.push(req), cv, self.config_view()));
                     assert(replay(self.log@) == (LState { pending_reads: s0.pending_reads.push(req), ..s0 }));
                     assert(seg_sends(self.log@) == Seq::<LRaftMessage>::empty());
                     if has_origin { lemma_rank_bounds(voters, m.from); assert(self.c@.servers.contains(origin)); }
@@ -4715,7 +4715,7 @@ impl<T: Storage> Raft<T> {
                     proof {
                         assert(self.voters().contains(self.r.id));
                         self.lemma_votes_view_quorum();
-                        assert(replay(self.log@).votes_granted.len() >= self.c@.quorum_size);
+                        assert(replay(self.log@).votes_granted.len() >= majority(self.config_view()));
                         // [0b-0 B23] this node's own vote wins only as the sole voter
                         if from == pre.r.id {
                             let voters = self.voters();
@@ -5164,7 +5164,7 @@ impl<T: Storage> Raft<T> {
             ActionLabel::FollowerAppendEntries {
                 ae_term: m.term as int, ae_leader: rank(self.voters(), m.from), ae_prev_index: m.index as int,
                 ae_prev_term: m.log_term as int, ae_entry_term: mv->AppendEntries_entry_term,
-                ae_value: mv->AppendEntries_value, ae_has_entry: m.entries@.len() > 0,
+                ae_value: mv->AppendEntries_value, ae_change: mv->AppendEntries_entry_change, ae_has_entry: m.entries@.len() > 0,
                 ae_leader_commit: m.commit as int,
             }
         } else {

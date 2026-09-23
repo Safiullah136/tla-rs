@@ -4,6 +4,7 @@
 //! attributes; these four actions are refinement-target only (not
 //! transpiled) and join LNextAtomic in raft_refinement.rs.
 use crate::protocol::Raft::types::*;
+use crate::protocol::Raft::raft::*;
 use vstd::prelude::*;
 
 verus! {
@@ -44,8 +45,8 @@ verus! {
     }
 
     /// The pending read with context `ctx` has a quorum of acknowledgements.
-    pub open spec fn read_quorum_reached(reads: Seq<LReadReq>, ctx: int, c: LConstants) -> bool {
-        exists |j: int| 0 <= j < reads.len() && (#[trigger] reads[j]).ctx == ctx && reads[j].acks.len() >= c.quorum_size
+    pub open spec fn read_quorum_reached(reads: Seq<LReadReq>, ctx: int, config: Set<int>) -> bool {
+        exists |j: int| 0 <= j < reads.len() && (#[trigger] reads[j]).ctx == ctx && reads[j].acks.intersect(config).len() as int >= majority(config)
     }
 
     /// The answers to the reads taken off the queue: one ReadIndexResp per
@@ -74,7 +75,7 @@ verus! {
     pub open spec fn read_settle_ok(
         s: LState, s_: LState, c: LConstants, reads: Seq<LReadReq>, ctx: int, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
-        if read_quorum_reached(reads, ctx, c) {
+        if read_quorum_reached(reads, ctx, s.config) {
             let k = read_pos(reads, ctx);
             // the answers go to servers (the reads were forwarded by followers)
             &&& (forall |j: int| 0 <= j <= k && (#[trigger] reads[j]).has_origin ==> c.servers.contains(reads[j].origin))
@@ -330,7 +331,7 @@ verus! {
         requires read_settle_ok(s, s_, c, reads, ctx, sent), 0 <= x < sent.len(),
         ensures sent[x] is ReadIndexResp,
     {
-        if read_quorum_reached(reads, ctx, c) {
+        if read_quorum_reached(reads, ctx, s.config) {
             let k = read_pos(reads, ctx);
             lemma_read_responses_shape(s.current_term, reads.take(k + 1), x);
         }
@@ -344,7 +345,7 @@ verus! {
         requires read_settle_ok(s, s_, c, reads, ctx, sent), 0 <= x < sent.len(),
         ensures sent[x] is ReadIndexResp, c.servers.contains(sent[x]->ReadIndexResp_origin),
     {
-        assert(read_quorum_reached(reads, ctx, c));
+        assert(read_quorum_reached(reads, ctx, s.config));
         let k = read_pos(reads, ctx);
         lemma_read_responses_elem(s.current_term, reads.take(k + 1), x);
         let y = choose |y: int| 0 <= y < reads.take(k + 1).len() && (#[trigger] reads.take(k + 1)[y]).has_origin

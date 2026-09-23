@@ -31,7 +31,7 @@ use crate::protocol::Raft::ghost_log::{
     last_boundary, group_trigger, lemma_no_send_entries, lemma_last_boundary_push_non_close,
 };
 use crate::ports::raftrs::eraftpb::{Message, MessageType};
-use crate::ports::raftrs::alpha::{value_view, ents_view, entry_view};
+use crate::ports::raftrs::alpha::{value_view, ents_view, entry_view, entry_change_view};
 use crate::ports::raftrs::raft::{Raft, StateRole, INVALID_INDEX, INVALID_ID};
 use crate::ports::raftrs::ProgressState;
 use crate::ports::raftrs::storage::Storage;
@@ -268,6 +268,7 @@ pub open spec fn msg_view(voters: Set<u64>, m: Message) -> LRaftMessage {
             prev_term: m.log_term as int,
             entry_term: if m.entries@.len() > 0 { m.entries@[0].term as int } else { 0int },
             value: if m.entries@.len() > 0 { value_view(m.entries@[0].data@) } else { 0int },
+            entry_change: if m.entries@.len() > 0 { entry_change_view(m.entries@[0]) } else { LConfChange::NoChange },
             has_entry: m.entries@.len() > 0,
             leader_commit: m.commit as int,
         }
@@ -279,6 +280,7 @@ pub open spec fn msg_view(voters: Set<u64>, m: Message) -> LRaftMessage {
             prev_term: 0int,
             entry_term: 0int,
             value: 0int,
+            entry_change: LConfChange::NoChange /* [A9 TODO] */,
             has_entry: false,
             leader_commit: m.commit as int,
         }
@@ -417,6 +419,7 @@ pub open spec fn send_label(voters: Set<u64>, m: Message) -> ActionLabel {
         follower: rank(voters, m.to),
         entry_term: if m.entries@.len() > 0 { m.entries@[0].term as int } else { 0int },
         entry_value: if m.entries@.len() > 0 { value_view(m.entries@[0].data@) } else { 0int },
+        entry_change: if m.entries@.len() > 0 { entry_change_view(m.entries@[0]) } else { LConfChange::NoChange },
         prev_log_index: m.index as int,
         prev_log_term: m.log_term as int,
         has_entry: m.entries@.len() > 0,
@@ -452,6 +455,7 @@ pub open spec fn msg_view_at(voters: Set<u64>, m: Message, i: int) -> LRaftMessa
             prev_term: m.entries@[i - 1].term as int,
             entry_term: m.entries@[i].term as int,
             value: value_view(m.entries@[i].data@),
+            entry_change: LConfChange::NoChange /* [A9 TODO] */,
             has_entry: true,
             leader_commit: m.commit as int,
         }
@@ -476,6 +480,7 @@ pub open spec fn send_label_at(voters: Set<u64>, m: Message, i: int) -> ActionLa
             follower: rank(voters, m.to),
             entry_term: m.entries@[i].term as int,
             entry_value: value_view(m.entries@[i].data@),
+            entry_change: LConfChange::NoChange /* [A9 TODO] */,
             prev_log_index: m.index + i,
             prev_log_term: m.entries@[i - 1].term as int,
             has_entry: true,
@@ -627,7 +632,7 @@ pub open spec fn append_state(s0: LState, voters: Set<u64>, m: Message, i: int) 
         let s = append_state(s0, voters, m, i - 1);
         let v = msg_view_at(voters, m, i - 1);
         LState {
-            log: ae_log_after(s, v->AppendEntries_prev_index, v->AppendEntries_entry_term, v->AppendEntries_value, v->AppendEntries_has_entry),
+            log: ae_log_after(s, v->AppendEntries_prev_index, v->AppendEntries_entry_term, v->AppendEntries_value, v->AppendEntries_entry_change, v->AppendEntries_has_entry),
             commit_index: ae_commit_after(s, v->AppendEntries_leader_commit, v->AppendEntries_prev_index + ae_entry_count(v->AppendEntries_has_entry)),
             pending_reads: Seq::<LReadReq>::empty(), // [A8] a follower's read state is empty (role_inv)
             served_ctxs: Set::<int>::empty(),
@@ -662,6 +667,7 @@ pub open spec fn append_label(voters: Set<u64>, m: Message, j: int) -> ActionLab
         ae_term: v->AppendEntries_term, ae_leader: v->AppendEntries_leader,
         ae_prev_index: v->AppendEntries_prev_index, ae_prev_term: v->AppendEntries_prev_term,
         ae_entry_term: v->AppendEntries_entry_term, ae_value: v->AppendEntries_value,
+        ae_change: v->AppendEntries_entry_change,
         ae_has_entry: v->AppendEntries_has_entry, ae_leader_commit: v->AppendEntries_leader_commit,
     }
 }
@@ -711,7 +717,7 @@ pub proof fn lemma_comp_action(s0: LState, voters: Set<u64>, my_id: int, c: LCon
         has_voted: s.has_voted,
         voted_for: s.voted_for,
         votes_granted: s.votes_granted,
-        log: ae_log_after(s, v->AppendEntries_prev_index, v->AppendEntries_entry_term, v->AppendEntries_value, v->AppendEntries_has_entry),
+        log: ae_log_after(s, v->AppendEntries_prev_index, v->AppendEntries_entry_term, v->AppendEntries_value, v->AppendEntries_entry_change, v->AppendEntries_has_entry),
         commit_index: ae_commit_after(s, v->AppendEntries_leader_commit, v->AppendEntries_prev_index + ae_entry_count(v->AppendEntries_has_entry)),
         pending_reads: Seq::<LReadReq>::empty(),
         served_ctxs: Set::<int>::empty(),
@@ -894,7 +900,7 @@ pub proof fn lemma_comp_after<T: Storage>(
         ({
             let v = msg_view_at(voters, m, j);
             let s1 = LState {
-                log: ae_log_after(s, v->AppendEntries_prev_index, v->AppendEntries_entry_term, v->AppendEntries_value, v->AppendEntries_has_entry),
+                log: ae_log_after(s, v->AppendEntries_prev_index, v->AppendEntries_entry_term, v->AppendEntries_value, v->AppendEntries_entry_change, v->AppendEntries_has_entry),
                 commit_index: ae_commit_after(s, v->AppendEntries_leader_commit, v->AppendEntries_prev_index + ae_entry_count(v->AppendEntries_has_entry)),
                 pending_reads: Seq::<LReadReq>::empty(),
                 served_ctxs: Set::<int>::empty(),
@@ -921,9 +927,9 @@ pub proof fn lemma_comp_after<T: Storage>(
     assert(v->AppendEntries_leader_commit == mc);
     assert(e.index == idx + 1 + j);
     assert(e.term > 0);
-    let e_view = LLogEntry { term: e.term as int, value: value_view(e.data@) };
+    let e_view = LLogEntry { term: e.term as int, value: value_view(e.data@), change: LConfChange::NoChange /* [A9 TODO] */ };
     assert(e_view == entry_view(e));
-    let log1 = ae_log_after(s, prev, e.term as int, value_view(e.data@), true);
+    let log1 = ae_log_after(s, prev, e.term as int, value_view(e.data@), LConfChange::NoChange /* [A9 TODO] */, true);
     let matched_before = conflict == 0 || j < conflict - idx - 1;
     if matched_before {
         assert(1 <= idx + 1 + j <= n0 && lv0[idx + j].term == e.term as int);
@@ -1280,7 +1286,15 @@ impl<T: Storage> Raft<T> {
             next_index: self.next_g@,
             pending_reads: self.reads_view(),
             served_ctxs: self.served_g@,
+            config: self.config_view(),
+            conf_index: 0int /* [A9 TODO: conf_index shadow] */,
         }
+    }
+
+    /// [A9] V5 (first cut): the applied configuration as server indices. Until
+    /// the port's membership work lands, the voters are the whole index space.
+    pub open spec fn config_view(&self) -> Set<int> {
+        Set::<int>::range(0, self.voters().len() as int) /* [A9 TODO: idx_view over a static universe] */
     }
 
     /// [A8] V4: the i-th pending read of the leader's `ReadOnly`, as the
@@ -1416,7 +1430,7 @@ impl<T: Storage> Raft<T> {
             self.r.read_only.status_at(self.r.read_only.pos_of(ctx)).acks@ == acks,
             r <==> (self.voters().len() == 0
                 || self.voters().filter(|x: u64| acks.contains(x)).len() >= self.voters().len() / 2 + 1),
-        ensures r <==> read_quorum_reached(self.reads_view(), ctx_view(ctx), self.c@),
+        ensures r <==> read_quorum_reached(self.reads_view(), ctx_view(ctx), self.config_view()),
     {
         let voters = self.voters();
         self.lemma_reads_view_pos(ctx);
@@ -1429,8 +1443,8 @@ impl<T: Storage> Raft<T> {
         assert(self.reads_view()[k].acks.len() == acks.len());
         assert(voters.len() > 0) by { assert(voters.contains(self.r.id)); }
         self.lemma_reads_view_distinct();
-        if read_quorum_reached(self.reads_view(), cv, self.c@) {
-            let j = choose|j: int| 0 <= j < self.reads_view().len() && (#[trigger] self.reads_view()[j]).ctx == cv && self.reads_view()[j].acks.len() >= self.c@.quorum_size;
+        if read_quorum_reached(self.reads_view(), cv, self.config_view()) {
+            let j = choose|j: int| 0 <= j < self.reads_view().len() && (#[trigger] self.reads_view()[j]).ctx == cv && self.reads_view()[j].acks.len() >= majority(self.config_view());
             assert(j == k);
         }
     }
@@ -1517,19 +1531,23 @@ impl<T: Storage> Raft<T> {
 
     /// [A8] A read queued with the leader's own acknowledgement alone has no
     /// quorum on a cluster of two or more voters.
-    pub proof fn lemma_read_request_no_quorum(reads: Seq<LReadReq>, req: LReadReq, c: LConstants)
+    pub proof fn lemma_read_request_no_quorum(reads: Seq<LReadReq>, req: LReadReq, config: Set<int>, my_id: int)
         requires
             !read_ctxs(reads).contains(req.ctx),
-            req.acks == Set::<int>::empty().insert(c.my_id),
-            c.quorum_size >= 2,
-        ensures !read_quorum_reached(reads.push(req), req.ctx, c),
+            req.acks == Set::<int>::empty().insert(my_id),
+            majority(config) >= 2,
+        ensures !read_quorum_reached(reads.push(req), req.ctx, config),
     {
         assert(req.acks.len() == 1) by {
-            vstd::set::lemma_set_insert_len(Set::<int>::empty(), c.my_id);
+            vstd::set::lemma_set_insert_len(Set::<int>::empty(), my_id);
+        }
+        assert(req.acks.intersect(config).len() <= 1) by {
+            assert(req.acks.intersect(config).subset_of(req.acks));
+            vstd::set_lib::lemma_len_subset(req.acks.intersect(config), req.acks);
         }
         lemma_read_ctxs_contains(reads, req.ctx);
         let pushed = reads.push(req);
-        assert forall|j: int| 0 <= j < pushed.len() && (#[trigger] pushed[j]).ctx == req.ctx implies pushed[j].acks.len() < c.quorum_size by {
+        assert forall|j: int| 0 <= j < pushed.len() && (#[trigger] pushed[j]).ctx == req.ctx implies (pushed[j].acks.intersect(config).len() as int) < majority(config) by {
             if j < reads.len() {
                 assert(reads[j].ctx == req.ctx);
                 assert(false);
@@ -1553,7 +1571,7 @@ impl<T: Storage> Raft<T> {
         ensures
             pre.reads_view() =~= Seq::<LReadReq>::empty(),
             self.reads_view() =~= Seq::<LReadReq>::empty(),
-            read_quorum_reached(seq![req], req.ctx, self.c@),
+            read_quorum_reached(seq![req], req.ctx, self.config_view()),
             read_pos(seq![req], req.ctx) == 0,
             seq![req].skip(1) =~= Seq::<LReadReq>::empty(),
             pre.served_g@.union(read_ctxs(seq![req].take(1))) =~= self.served_g@,
@@ -1563,7 +1581,7 @@ impl<T: Storage> Raft<T> {
             assert(req.acks =~= Set::<int>::empty().insert(pre.c@.my_id));
             vstd::set::lemma_set_insert_len(Set::<int>::empty(), pre.c@.my_id);
         }
-        assert(self.c@.quorum_size == 1);
+        assert(majority(self.config_view()) == 1);
         assert(seq![req][0].ctx == req.ctx);
         lemma_read_pos_unique(seq![req], req.ctx, 0);
         assert(seq![req].take(1) =~= seq![req]);
@@ -1592,7 +1610,7 @@ impl<T: Storage> Raft<T> {
     pub open spec fn c_bound(&self) -> bool {
         &&& self.c@.my_id == rank(self.voters(), self.r.id)
         &&& self.c@.servers == Set::<int>::range(0, self.voters().len() as int)
-        &&& self.c@.quorum_size == (self.voters().len() / 2 + 1) as int
+        &&& self.c@.init_config == Set::<int>::range(0, self.voters().len() as int) /* [A9 TODO] */
     }
 
     /// V1: the votes the tracker has recorded as granted (as server indices).
@@ -2512,7 +2530,7 @@ impl<T: Storage> Raft<T> {
             w.len() >= self.voters().len() / 2 + 1,
             forall|v: u64| #[trigger] w.contains(v) ==> self.prs.progress@.contains_key(v) && self.prs.progress@[v].matched >= idx,
         ensures
-            replicator_count(self.state_view(), self.c@, idx) >= self.c@.quorum_size,
+            replicator_count(self.state_view(), self.c@, idx) >= majority(self.config_view()),
     {
         broadcast use vstd::set::Set::lemma_map_contains;
         broadcast use vstd::set::Set::lemma_map_by_contains;
@@ -2585,7 +2603,7 @@ impl<T: Storage> Raft<T> {
                 ActionLabel::FollowerAppendEntries {
                     ae_term: m.term as int, ae_leader: rank(self.voters(), m.from), ae_prev_index: m.index as int,
                     ae_prev_term: m.log_term as int, ae_entry_term: msg_view(self.voters(), m)->AppendEntries_entry_term,
-                    ae_value: msg_view(self.voters(), m)->AppendEntries_value, ae_has_entry: m.entries@.len() > 0,
+                    ae_value: msg_view(self.voters(), m)->AppendEntries_value, ae_change: msg_view(self.voters(), m)->AppendEntries_entry_change, ae_has_entry: m.entries@.len() > 0,
                     ae_leader_commit: m.commit as int,
                 }
             } else {
@@ -2610,6 +2628,7 @@ impl<T: Storage> Raft<T> {
         let has_entry = ents.len() > 0;
         let et = msg_view(self.voters(), m)->AppendEntries_entry_term;
         let ev = msg_view(self.voters(), m)->AppendEntries_value;
+        let ec = msg_view(self.voters(), m)->AppendEntries_entry_change;
         if accepted && idx + ents.len() == 0 {
             // prev 0, no entry: the log and the commit index are what they were
             let conflict = choose|conflict: int| #[trigger] append_conflict(rl0, self.r.raft_log, m, conflict);
@@ -2627,7 +2646,7 @@ impl<T: Storage> Raft<T> {
                 assert(s0.log[idx - 1].term == rl0.spec_term_at(idx));
             }
             // the log after
-            let e = LLogEntry { term: et, value: ev };
+            let e = LLogEntry { term: et, value: ev, change: ec };
             if !has_entry {
                 assert(conflict == 0);
                 assert(self.r.raft_log.log_view() == s0.log);
@@ -2669,11 +2688,11 @@ impl<T: Storage> Raft<T> {
                     }
                 }
             }
-            assert(ae_log_after(s0, idx, et, ev, has_entry) == self.r.raft_log.log_view());
+            assert(ae_log_after(s0, idx, et, ev, ec, has_entry) == self.r.raft_log.log_view());
             assert(ae_commit_after(s0, m.commit as int, lni) == self.r.raft_log.committed as int);
             assert(step_down_if_needed(s0, m.term as int) == s0);
             assert(LFollowerAppendEntries(s0, replay(self.log@), self.c@, m.term as int, rank(self.voters(), m.from), idx, lt,
-                et, ev, has_entry, m.commit as int, sent));
+                et, ev, ec, has_entry, m.commit as int, sent));
         } else {
             assert(!rl0.spec_match_term(idx, lt));
             assert(idx != 0);
@@ -3035,7 +3054,7 @@ impl<T: Storage> Raft<T> {
             assert(s.log[p - 1].term == rl.spec_term_at(p));
             assert(s.log[p].term == rl.spec_term_at(p + 1));
             assert(s.log[p].value == value_view(rl.spec_data_at(p + 1)));
-            assert(ae_payload_ok(s, m.entries@[i].term as int, value_view(m.entries@[i].data@), p, m.entries@[i - 1].term as int, true));
+            assert(ae_payload_ok(s, m.entries@[i].term as int, value_view(m.entries@[i].data@), LConfChange::NoChange /* [A9 TODO] */, p, m.entries@[i - 1].term as int, true));
             assert(seq![msg_view_at(voters, m, i)] =~= seq![LRaftMessage::AppendEntries {
                 term: s.current_term,
                 leader: c.my_id,
@@ -3043,6 +3062,7 @@ impl<T: Storage> Raft<T> {
                 prev_term: m.entries@[i - 1].term as int,
                 entry_term: m.entries@[i].term as int,
                 value: value_view(m.entries@[i].data@),
+                entry_change: LConfChange::NoChange /* [A9 TODO] */,
                 has_entry: true,
                 leader_commit: m.commit as int,
             }]);
@@ -3075,9 +3095,7 @@ impl<T: Storage> Raft<T> {
                 assert(s.log[m.index as int].term == rl.spec_term_at(m.index + 1));
                 assert(s.log[m.index as int].value == value_view(rl.spec_data_at(m.index + 1)));
             }
-            assert(ae_payload_ok(s, send_label(voters, m)->SendAppendEntries_entry_term,
-                send_label(voters, m)->SendAppendEntries_entry_value, m.index as int, m.log_term as int,
-                m.entries@.len() > 0));
+            assert(ae_payload_ok(s, send_label(voters, m)->SendAppendEntries_entry_term, send_label(voters, m)->SendAppendEntries_entry_value, LConfChange::NoChange /* [A9 TODO] */, m.index as int, m.log_term as int, m.entries@.len() > 0));
             if m.entries@.len() == 0 && m.index == 0 {
                 assert(rl.spec_last_index() == 0);
                 assert(m.commit == 0);
@@ -3101,6 +3119,7 @@ impl<T: Storage> Raft<T> {
             prev_term: m.log_term as int,
             entry_term: send_label(voters, m)->SendAppendEntries_entry_term,
             value: send_label(voters, m)->SendAppendEntries_entry_value,
+            entry_change: send_label(voters, m)->SendAppendEntries_entry_change,
             has_entry: m.entries@.len() > 0,
             leader_commit: m.commit as int,
         }]);
@@ -3248,7 +3267,7 @@ impl<T: Storage> Raft<T> {
             crate::ports::raftrs::ProgressTracker::won_spec(self.voters(), self.prs.votes@),
             self.voters().contains(self.r.id),
         ensures
-            self.votes_view().len() >= self.c@.quorum_size,
+            self.votes_view().len() >= majority(self.config_view()),
     {
         broadcast use vstd::set::Set::lemma_map_by_contains;
         broadcast use vstd::set::Set::lemma_map_contains;

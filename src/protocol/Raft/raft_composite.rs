@@ -20,12 +20,8 @@ use vstd::prelude::*;
 verus! {
     /// Leader sends AppendEntries to a follower
     /// Sends entries starting from the next_index for that follower
-    // @automan predicate(s: in, s_: out, c: in, follower: in, entry_value: in, prev_log_index: in, prev_log_term: in, has_entry: in, sent_packets: out)
-    pub open spec fn LSendAppendEntriesStrict(
-        s: LState, s_: LState, c: LConstants,
-        follower: int, entry_value: int, prev_log_index: int, prev_log_term: int,
-        has_entry: bool, sent_packets: Seq<LRaftMessage>,
-    ) -> bool {
+    // @automan predicate(s: in, s_: out, c: in, follower: in, entry_value: in, entry_change: in, prev_log_index: in, prev_log_term: in, has_entry: in, sent_packets: out)
+    pub open spec fn LSendAppendEntriesStrict(s: LState, s_: LState, c: LConstants, follower: int, entry_value: int, entry_change: LConfChange, prev_log_index: int, prev_log_term: int, has_entry: bool, sent_packets: Seq<LRaftMessage>, ) -> bool {
         &&& s.role is Leader
         &&& c.servers.contains(follower)
         // Log-consistency constraints: message parameters match the leader's log
@@ -33,6 +29,7 @@ verus! {
         &&& s.log.len() >= prev_log_index + ae_entry_count(has_entry)
         &&& (prev_log_index > 0 ==> s.log[prev_log_index - 1].term == prev_log_term)
         &&& (has_entry ==> s.log[prev_log_index].value == entry_value)
+        &&& (has_entry ==> s.log[prev_log_index].change == entry_change)
         // Entry term must match leader's current term. This ensures
         // replicated entries have the correct term (ae_term == entry's original term),
         // which is needed for LogMatching. In the simplified spec (no log truncation),
@@ -50,6 +47,8 @@ verus! {
         &&& s_.next_index == s.next_index
         &&& s_.pending_reads == s.pending_reads
         &&& s_.served_ctxs == s.served_ctxs
+        &&& s_.config == s.config
+        &&& s_.conf_index == s.conf_index
         &&& sent_packets == seq![LRaftMessage::AppendEntries {
             term: s.current_term,
             leader: c.my_id,
@@ -57,6 +56,7 @@ verus! {
             prev_term: prev_log_term,
             entry_term: s.current_term,
             value: entry_value,
+            entry_change: entry_change,
             has_entry: has_entry,
             leader_commit: s.commit_index,
         }]
@@ -64,11 +64,11 @@ verus! {
 
     /// Follower handles AppendEntries: accepts entries if term >= current_term
     /// Simplified: appends single entry if has_entry, updates commit_index
-    // @automan predicate(s: in, s_: out, c: in, ae_term: in, ae_leader: in, ae_prev_index: in, ae_prev_term: in, ae_value: in, ae_has_entry: in, ae_leader_commit: in, sent_packets: out)
+    // @automan predicate(s: in, s_: out, c: in, ae_term: in, ae_leader: in, ae_prev_index: in, ae_prev_term: in, ae_value: in, ae_change: in, ae_has_entry: in, ae_leader_commit: in, sent_packets: out)
     pub open spec fn LFollowerAppendEntriesStrict(
         s: LState, s_: LState, c: LConstants,
         ae_term: int, ae_leader: int, ae_prev_index: int, ae_prev_term: int,
-        ae_value: int, ae_has_entry: bool, ae_leader_commit: int,
+        ae_value: int, ae_change: LConfChange, ae_has_entry: bool, ae_leader_commit: int,
         sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         &&& ae_term >= s.current_term
@@ -78,7 +78,7 @@ verus! {
         &&& s_.has_voted == step_down_if_needed(s, ae_term).has_voted
         &&& s_.voted_for == step_down_if_needed(s, ae_term).voted_for
         &&& s_.log == (if ae_has_entry {
-            s.log.push(LLogEntry { term: ae_term, value: ae_value })
+            s.log.push(LLogEntry { term: ae_term, value: ae_value, change: ae_change })
         } else { s.log })
         &&& s_.commit_index == (if ae_leader_commit > s.commit_index {
             if ae_has_entry {
@@ -92,6 +92,8 @@ verus! {
         &&& s_.next_index == s.next_index
         &&& s_.pending_reads == Seq::<LReadReq>::empty()
         &&& s_.served_ctxs == Set::<int>::empty()
+        &&& s_.config == s.config
+        &&& s_.conf_index == s.conf_index
         &&& sent_packets == seq![LRaftMessage::AppendResponse {
             term: ae_term,
             success: true,
@@ -129,6 +131,8 @@ verus! {
         &&& s_.match_index == s.match_index
         &&& s_.pending_reads == s.pending_reads
         &&& s_.served_ctxs == s.served_ctxs
+        &&& s_.config == s.config
+        &&& s_.conf_index == s.conf_index
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
@@ -168,11 +172,11 @@ verus! {
     }
 
     /// Handle AppendEntries: step down if higher term, check guards, append or reject.
-    // @automan predicate(s: in, s_: out, c: in, ae_term: in, ae_leader: in, ae_prev_index: in, ae_prev_term: in, ae_value: in, ae_has_entry: in, ae_leader_commit: in, sent_packets: out)
+    // @automan predicate(s: in, s_: out, c: in, ae_term: in, ae_leader: in, ae_prev_index: in, ae_prev_term: in, ae_value: in, ae_change: in, ae_has_entry: in, ae_leader_commit: in, sent_packets: out)
     pub open spec fn LHandleAppendEntriesMsg(
         s: LState, s_: LState, c: LConstants,
         ae_term: int, ae_leader: int, ae_prev_index: int, ae_prev_term: int,
-        ae_value: int, ae_has_entry: bool, ae_leader_commit: int,
+        ae_value: int, ae_change: LConfChange, ae_has_entry: bool, ae_leader_commit: int,
         sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         let s_mid = step_down_if_needed(s, ae_term);
@@ -214,7 +218,7 @@ verus! {
         } else {
             // Accept: delegate to atomic follower append entries
             LFollowerAppendEntriesStrict(s_mid, s_, c, ae_term, ae_leader, ae_prev_index,
-                                   ae_prev_term, ae_value, ae_has_entry,
+                                   ae_prev_term, ae_value, ae_change, ae_has_entry,
                                    ae_leader_commit, sent_packets)
         }
     }
@@ -241,6 +245,8 @@ verus! {
         &&& s_.next_index == Map::<u64, u64>::empty()
         &&& s_.pending_reads == Seq::<LReadReq>::empty()
         &&& s_.served_ctxs == Set::<int>::empty()
+        &&& s_.config == s.config
+        &&& s_.conf_index == s.conf_index
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
@@ -269,7 +275,7 @@ verus! {
             // Unknown voter: no-op
             &&& s_ == s_mid
             &&& sent_packets == Seq::<LRaftMessage>::empty()
-        } else if s_mid.votes_granted.insert(voter).len() >= c.quorum_size {
+        } else if election_quorum_after(s_mid, voter) {
             // Quorum reached: add vote and become leader
             LReceiveVoteAndBecomeLeader(s_mid, s_, c, term, granted, voter, sent_packets)
         } else {
@@ -378,9 +384,9 @@ verus! {
             // reads the entry's term as the leader's. Messages with
             // entry_term != term are outside its domain (see the oracle).
             LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term,
-                                          value, has_entry, leader_commit } =>
+                                          value, entry_change, has_entry, leader_commit } =>
                 LHandleAppendEntriesMsg(s, s_, c, term, leader, prev_index, prev_term,
-                                        value, has_entry, leader_commit, sent_packets),
+                                        value, entry_change, has_entry, leader_commit, sent_packets),
             LRaftMessage::AppendResponse { term, success, match_index, follower } =>
                 LHandleAppendResponseMsg(s, s_, c, term, success, match_index,
                                          follower, sent_packets),
@@ -424,10 +430,9 @@ verus! {
         ||| exists |sent_packets: Seq<LRaftMessage>| LTimeout(s, s_, c, sent_packets)
         ||| exists |value: int, sent_packets: Seq<LRaftMessage>|
                 LClientRequest(s, s_, c, value, sent_packets)
-        ||| exists |follower: int, entry_value: int, prev_log_index: int, prev_log_term: int,
+        ||| exists |follower: int, entry_value: int, entry_change: LConfChange, prev_log_index: int, prev_log_term: int,
                     has_entry: bool, sent_packets: Seq<LRaftMessage>|
-                LSendAppendEntriesStrict(s, s_, c, follower, entry_value, prev_log_index,
-                                   prev_log_term, has_entry, sent_packets)
+                LSendAppendEntriesStrict(s, s_, c, follower, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, sent_packets)
         // Composite message dispatch (replaces individual message handlers)
         ||| exists |msg: LRaftMessage, sent_packets: Seq<LRaftMessage>|
                 LHandleMessage(s, s_, c, msg, sent_packets)

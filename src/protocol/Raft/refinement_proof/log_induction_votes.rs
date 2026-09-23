@@ -861,8 +861,8 @@ verus! {
         assert(s.role is Candidate);
         assert(t == s.current_term);
         assert(vs == s.votes_granted);
-        assert(vs.len() >= c.quorum_size);
-        assert(c.quorum_size == ds.num_servers / 2 + 1);
+        assert(vs.len() >= majority(c.init_config) /* [A9 TODO] */);
+        assert(majority(c.init_config) /* [A9 TODO] */ == ds.num_servers / 2 + 1);
         // The election log is sid's log.
         let e = ds_.vote_log[(sid, t)];
         assert(e == s.log) by {

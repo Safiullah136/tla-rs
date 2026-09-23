@@ -64,7 +64,7 @@ verus! {
                         && t == ds_.server_states[st.server_id].current_term
                         && ds.term_leader[t] == st.server_id
                         && ds_.term_log[t] == ds.term_log[t].push(LLogEntry {
-                            term: t, value: st.kind->ClientRequest_value }))
+                            term: t, value: st.kind->ClientRequest_value, change: LConfChange::NoChange /* [A9 TODO] */ }))
                 &&& (ds_.term_commit[t] != ds.term_commit[t] ==>
                         st.kind is AdvanceCommit
                         && t == ds_.server_states[st.server_id].current_term
@@ -217,8 +217,8 @@ verus! {
         assert(ds.term_log[t] == s.log);
         lemma_replicators(s, c, nci);
         let q = replicators(s, c, nci);
-        assert(q.len() >= c.quorum_size);
-        assert(c.quorum_size == ds.num_servers / 2 + 1);
+        assert(q.len() >= majority(c.init_config) /* [A9 TODO] */);
+        assert(majority(c.init_config) /* [A9 TODO] */ == ds.num_servers / 2 + 1);
         assert forall |w: int| #[trigger] q.contains(w) implies 0 <= w < ds.num_servers && replicated(ds, t, nci, w) by {
             assert(c.servers.contains(w));
             assert(c.servers =~= Set::<int>::range(0, ds.num_servers));
@@ -349,7 +349,7 @@ verus! {
                 &&& prev >= 0
                 &&& tl.len() >= prev + ae_entry_count(m->AppendEntries_has_entry)
                 &&& (prev > 0 ==> tl[prev - 1].term == m->AppendEntries_prev_term)
-                &&& (m->AppendEntries_has_entry ==> tl[prev] == LLogEntry { term: m->AppendEntries_entry_term, value: m->AppendEntries_value })
+                &&& (m->AppendEntries_has_entry ==> tl[prev] == LLogEntry { term: m->AppendEntries_entry_term, value: m->AppendEntries_value, change: m->AppendEntries_entry_change })
                 &&& 0 <= m->AppendEntries_leader_commit <= ds.commit_log.len()
                 &&& prefix_eq(tl, ds.commit_log, m->AppendEntries_leader_commit)
                 &&& (m->AppendEntries_leader_commit > 0 ==> exists |t2: int| #![trigger ds.term_log.dom().contains(t2)]
@@ -437,7 +437,7 @@ verus! {
         &&& (!m->AppendEntries_has_entry ==> s_.log == s.log)
         &&& (m->AppendEntries_has_entry && prev < s.log.len() && s.log[prev].term == m->AppendEntries_entry_term ==> s_.log == s.log)
         &&& (m->AppendEntries_has_entry && prev < s.log.len() && s.log[prev].term != m->AppendEntries_entry_term ==>
-                s_.log == s.log.take(prev).push(LLogEntry { term: m->AppendEntries_entry_term, value: m->AppendEntries_value })
+                s_.log == s.log.take(prev).push(LLogEntry { term: m->AppendEntries_entry_term, value: m->AppendEntries_value, change: m->AppendEntries_entry_change })
                 && prev >= s.commit_index)
         &&& s.commit_index <= s_.commit_index <= s_.log.len()
         &&& (s_.commit_index != s.commit_index ==> s_.commit_index <= m->AppendEntries_leader_commit)
@@ -499,9 +499,7 @@ verus! {
             pkt.msg is AppendEntries,
             ({
                 let m = pkt.msg;
-                LFollowerAppendEntries(s, s_, c, m->AppendEntries_term, m->AppendEntries_leader,
-                    m->AppendEntries_prev_index, m->AppendEntries_prev_term, m->AppendEntries_entry_term,
-                    m->AppendEntries_value, m->AppendEntries_has_entry, m->AppendEntries_leader_commit, sent)
+                LFollowerAppendEntries(s, s_, c, m->AppendEntries_term, m->AppendEntries_leader, m->AppendEntries_prev_index, m->AppendEntries_prev_term, m->AppendEntries_entry_term, m->AppendEntries_value, m->AppendEntries_entry_change, m->AppendEntries_has_entry, m->AppendEntries_leader_commit, sent)
             }),
         ensures
             accept_post(ds, s, s_, c, pkt.msg, sent, false),
@@ -516,8 +514,8 @@ verus! {
         let val = m->AppendEntries_value;
         assert(prev_log_ok(s, prev, m->AppendEntries_prev_term));
         lemma_prev_agrees(ds, s.log, t, prev, m->AppendEntries_prev_term);
-        assert(s_.log == ae_log_after(s, prev, et, val, has_e));
-        let e = LLogEntry { term: et, value: val };
+        assert(s_.log == ae_log_after(s, prev, et, val, LConfChange::NoChange /* [A9 TODO] */, has_e));
+        let e = LLogEntry { term: et, value: val, change: LConfChange::NoChange /* [A9 TODO] */ };
         if !has_e {
             assert(s_.log == s.log);
         } else if prev == s.log.len() {
@@ -564,7 +562,7 @@ verus! {
         &&& ({
             ||| (s_.log == s.log && !(st.kind is ClientRequest) && !(st.kind is FollowerHeartbeat) && !(st.kind is FollowerAppend))
             ||| (st.kind is ClientRequest && s.role is Leader && s_.role is Leader && s_.current_term == s.current_term
-                 && s_.log == s.log.push(LLogEntry { term: s.current_term, value: st.kind->ClientRequest_value })
+                 && s_.log == s.log.push(LLogEntry { term: s.current_term, value: st.kind->ClientRequest_value, change: LConfChange::NoChange /* [A9 TODO] */ })
                  && s_.commit_index == s.commit_index
                  && ds_.term_log.dom().contains(s.current_term) && ds_.term_log[s.current_term] == s_.log)
             ||| ((st.kind is FollowerHeartbeat || st.kind is FollowerAppend)
