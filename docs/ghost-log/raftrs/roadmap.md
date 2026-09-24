@@ -160,6 +160,31 @@ joint 走配置门（`enter_joint()` 为 None 才进门）。设计在 `spec/raf
 排在 A8 之后是权衡过的：它改地基，早做能让后面的证明一次到位；但它也是最大的不确定项，先把独立的
 都收进来，即使超期，前面的成果不受影响。
 
+**A9-2 之后：去掉 gate 条件 B26（2026-09-24 定，排在 joint consensus 之后做）。**
+
+- 问题：spec 的"靠投票推进 commit"（`LCommitByVote`）要求消息的 term 不高于自己。这一条最初只为正式
+  投票写（处理前 term 已经升上去，条件天然成立）；加入 pre-vote 后（A7）它第一次真正起作用，而 raft-rs
+  拒绝 pre-vote 时会用更高 term 的 commit 位置推进自己的 commit。现在的处理是在入口丢掉这类 pre-vote
+  （B26，`valid_incoming`），让 port 版代码拒绝了原版会正常处理的消息，而且丢得比需要的宽（会同意的
+  pre-vote 也丢）。
+- 判断：推进 commit 本身是对的（位置和 term 都核对过）。冲突在于 follower 的"旧日志捷径"（leader 发来的
+  位置低于自己的 commit 时，不看日志直接回复复制到 commit）默认"我的已提交日志，给我发消息的 leader
+  都有"。pre-vote 让这个默认对过时的 leader 不成立，它会收到一条假的复制回复。手工分析：过时 leader
+  凑不齐多数派（新旧多数派有交集），不影响安全；它对该 follower 的复制会停到它下台为止，不影响集群。
+  结论是 spec 比需要的严，不是 raft-rs 的缺陷。
+- 做法：
+  1. spec 去掉 `LCommitByVote` 的 `vote_term <= current_term`。
+  2. 先做小规模模型检查（3–5 节点、几个 term），确认去掉后找不到安全反例；找到的话，停下来，第 4 条
+     finding 升级为真问题并写 witness test。
+  3. 改安全证明：辅助性质 `ResponsesAgree`（复制回复与 leader 日志一致）换成更弱的一条——回复要么与
+     leader 日志一致，要么只发给了 term 低于那段日志提交 term 的过时 leader；`ServerCommitPrefix` 里
+     "提交这段日志的 term 不超过自己的 term"一并放宽；再证过时 leader 算上假回复也凑不齐冲突提交的
+     多数派（新旧多数派交集论证）。
+  4. port 版代码：删掉 `maybe_commit_by_vote` 的对应 requires 和 `valid_incoming` 里的检查，B26 退役，
+     pre-vote 路径与原版完全一致。
+  5. findings.md：第 4 条移到"验证器标出、但不是缺陷"一表，写明原因是 spec 过严，证明补上后已消除。
+- 估计：两三天，风险在 Verus 资源上限（与 A9 安全证明同一片代码）。
+
 ### A10：快照 / 压缩 + request_snapshot（2–3 周）
 
 spec 加 truncation 动作与 InstallSnapshot；α 已按偏移形状预留（`base_index + entries`，不压缩时
