@@ -160,7 +160,7 @@ joint 走配置门（`enter_joint()` 为 None 才进门）。设计在 `spec/raf
 排在 A8 之后是权衡过的：它改地基，早做能让后面的证明一次到位；但它也是最大的不确定项，先把独立的
 都收进来，即使超期，前面的成果不受影响。
 
-**A9-2 之后：去掉 gate 条件 B26（2026-09-24 定，排在 joint consensus 之后做）。**
+**A9-2 之前：去掉 gate 条件 B26（2026-09-24 定，排在 A9-1 之后、joint consensus 之前做）。**
 
 - 问题：spec 的"靠投票推进 commit"（`LCommitByVote`）要求消息的 term 不高于自己。这一条最初只为正式
   投票写（处理前 term 已经升上去，条件天然成立）；加入 pre-vote 后（A7）它第一次真正起作用，而 raft-rs
