@@ -19,7 +19,7 @@
 | | `raftrs/findings.md` | 验证器标出并在上游见证的 raft-rs 缺陷（英文，可外发） | 对外 |
 | `case-studies/` | `case-studies/slate.md` | 四个 case study 的名单与理由 | |
 | | `case-studies/spec-sourcing.md` | spec 从哪来：路线 A（自证）与路线 B（接作者的模型检查过的 TLA+） | |
-| | `case-studies/survey-specula-rust.md`、`case-studies/survey/` | Specula 表内 12 个 Rust 系统与候选的逐系统调研 | 查证据 |
+| | `case-studies/survey-specula-rust.md`、`case-studies/survey/`（含 `rust-raft-impls.md`：找 bug 用的不成熟 Rust Raft 实现） | Specula 表内 12 个 Rust 系统与候选的逐系统调研 | 查证据 |
 
 代码里的对应物：方法层 `src/protocol/Raft/ghost_log.rs`、`ghost_log_compose.rs`；spec
 `src/protocol/Raft/raft.rs`（+ `raft_composite.rs`、`raft_refinement.rs`）；安全证明

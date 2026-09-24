@@ -78,6 +78,14 @@ raft-rs 属于第 2.5 类（spec 是我们按 raft.tla 对齐写的）。
 - **neon safekeeper**（23K 星、2,205 行、仓内 TLA+）与 **malachite**（Quint 模型，但 agreement
   不变量尚未机器检查）未做深度调研，作为替补。
 
+## 3.0 补充方向：不成熟的 Rust Raft 实现（2026-09-24，目的是找 bug）
+
+不占上面四个名额。目的是**证明 refinement 能在真实代码里找到 bug**：raft-rs 主干照 etcd 翻译，协议层很难
+再找到 refinement 能抓的 bug，所以专找协议逻辑由作者自己写、还不成熟的 Rust Raft 实现；spec 和安全证明
+现成，只需移植、插桩、对接，顺带检验我们的 spec 是否足够抽象。候选：**sile/noraft**（首选，同步、不做 I/O、
+约 6K 行）、**erikgrinaker/toydb**（次选）、**deventlab/d-engine**（后备，async 但有作者自己的 TLA+）。
+排在 raft-rs 的"spec 精简"之后。详见 `survey/rust-raft-impls.md`。
+
 ## 3.1 每个候选走哪条路线（详见 `spec-sourcing.md`）
 
 refinement + 组合定理只需要 spec，不需要该 spec 的安全证明（A4 的 `theorem_compose` 结论就是
