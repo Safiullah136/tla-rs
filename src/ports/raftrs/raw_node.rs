@@ -505,7 +505,6 @@ impl<T: Storage> RawNode<T> {
     pub open spec fn config_in_gate_spec(c: Config) -> bool {
         &&& c.id != INVALID_ID
         &&& c.read_only_option == crate::ports::raftrs::read_only::ReadOnlyOption::Safe
-        &&& !c.skip_bcast_commit
         &&& !c.batch_append
         &&& c.applied == 0
         &&& c.max_inflight_msgs <= usize::MAX / 2
@@ -516,7 +515,6 @@ impl<T: Storage> RawNode<T> {
     {
         c.id != INVALID_ID
             && c.read_only_option == crate::ports::raftrs::read_only::ReadOnlyOption::Safe
-            && !c.skip_bcast_commit
             && !c.batch_append
             && c.applied == 0
             && c.max_inflight_msgs <= usize::MAX / 2
@@ -1375,9 +1373,10 @@ impl<T: Storage> RawNode<T> {
 
     /// Set whether skip broadcast empty commit messages at runtime.
     #[inline]
-    // [A3] `skip_bcast_commit` / `batch_append` are gate flags: outside the gate
+    // [A3] `batch_append` is a gate flag: outside the gate. [A9+] `skip_bcast_commit` is inside
+    // (skipping a broadcast only sends less)
     pub fn skip_bcast_commit(&mut self, skip: bool)
-        requires old(self).wf(), outside_gate(),
+        requires old(self).wf(),
         ensures self.wf(),
     {
         self.raft.skip_bcast_commit(skip)

@@ -384,9 +384,10 @@ Follower 时无标记写入，stutter。
 | `RawNode::apply_conf_change_v2` | `RawNode::apply_conf_change` | 不做检查，只是验证过的版本；条件见 7.4 |
 
 其他入口（`tick`、`campaign`、`propose`、`read_index`、`ready`、`advance_apply(_to)`、`transfer_leader`、
-`report_unreachable`、`set_priority`、`ping`）是验证过的，按 7.4 使用即可。标了 `outside_gate` 的入口
-（`on_entries_fetched`、`request_snapshot`、`report_snapshot`、`skip_bcast_commit`、`set_batch_append`）
-不在证明范围内，不要调用。
+`report_unreachable`、`set_priority`、`ping`、`skip_bcast_commit`，以及 `Raft` 上的流控接口
+`adjust_max_inflight_msgs` / `maybe_free_inflight_buffers`）是验证过的，按 7.4 使用即可。标了 `outside_gate`
+的入口（`on_entries_fetched`、`request_snapshot`、`report_snapshot`、`set_batch_append`）不在证明范围内，
+不要调用。
 
 几个入口的前置条件里有 `headroom` 一类的条件：term 和日志下标离 2^64 还有余量。实际运行中恒成立，
 不需要调用方操心。
@@ -400,15 +401,14 @@ Follower 时无标记写入，stutter。
 | `id` | 非 0 | raft-rs 用 0 表示"没有节点" |
 | `read_only_option` | `Safe` | `LeaseBased` 依赖时钟，永久不在范围内（B33） |
 | `batch_append` | `false` | 合并后的消息形状 spec 里没有（B30） |
-| `skip_bcast_commit` | `false` | 未建模 |
 | `applied` | 0 | 只支持从空存储启动 |
 | `max_inflight_msgs` | ≤ `usize::MAX / 2` | 下标运算不溢出 |
 
 初始成员配置：只有 voter，没有 learner，不是 joint 状态，没有 `auto_leave`；本节点在里面；不含节点 0。
 初始成员集合同时就是"全集"：以后的成员变更只能在这个集合里加减节点（B34）。
 
-其余配置（`pre_vote`、`check_quorum`、`priority`、`max_size_per_msg`、`disable_proposal_forwarding`、
-group commit 等）任意取值都在范围内。
+其余配置（`pre_vote`、`check_quorum`、`priority`、`max_size_per_msg`、`max_inflight_msgs`、
+`disable_proposal_forwarding`、`skip_bcast_commit`、group commit 等）任意取值都在范围内。
 
 ### 7.4 调用方自己要保证的事
 
@@ -443,7 +443,7 @@ group commit 等）任意取值都在范围内。
 | 成员变更时 leader 有没答完的读请求 | spec 还缺"变更后重新判断读请求多数派"这个动作 | A9-1 收尾 |
 | term 更高、带的 commit 位置能推进本节点的 pre-vote | spec 比需要的严，在入口丢掉（B26） | A9-2 之前去掉（roadmap.md） |
 | term 为 0 的节点会拒绝的 pre-vote | raft-rs 在这里会崩溃（#511），在入口丢掉（B25） | 需要改 raft-rs |
-| 基于时钟的读、`batch_append`、`skip_bcast_commit`、异步读取日志 | 未建模 | LeaseBased 永久不做，其余未排期 |
+| 基于时钟的读、`batch_append`、异步读取日志 | 未建模 | LeaseBased 永久不做，异步读取日志随 A10，`batch_append` 未排期 |
 | liveness | 方法本身只证安全性 | 不做 |
 
 ### 7.6 信任的部分（没有经过验证）
@@ -459,8 +459,7 @@ group commit 等）任意取值都在范围内。
 其余代码全部经过 Verus 检查。标了 `external_body` 的其他函数都在 7.5 的范围之外，分两种：一种前置条件是
 `requires false` 或 `outside_gate`，已验证的代码根本调不了（joint 的两条路径、成员变更后的读请求收尾、
 上面列为"不要调用"的 RawNode 入口）；另一种契约只保证 `wf`，不保证证明需要的不变量（快照的收发与应用、
-`request_snapshot`、流控与内存调节 `adjust_max_inflight_msgs` / `maybe_free_inflight_buffers`、直接改内部
-状态的 `mut_prs` / `mut_store`），已验证的代码一旦调用就证不回不变量，所以验证器逼着我们证明这些调用点
+`request_snapshot`、直接改内部状态的 `mut_prs` / `mut_store`），已验证的代码一旦调用就证不回不变量，所以验证器逼着我们证明这些调用点
 在范围内走不到；调用方直接调用它们，就离开了证明范围。
 
 *沿革：2026-09-08 定下"能挪进验证区的都挪"，由此有了 `step_checked` / `new_gated` / `advance_checked`

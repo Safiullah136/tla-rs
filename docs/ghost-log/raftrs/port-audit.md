@@ -99,7 +99,7 @@ KV 格式化函数（29 行）真正删除。
 | ~~group commit：`use_group_commit`、`committed_index` 的 group 分支~~ | **A7-3 起在门内**：group 分支的答案不高于多数派位置，同一见证成立（§6.3） | tikv 扩展被证安全；差分测试 cfg 2 开着 group commit |
 | ~~批量 entries：`prepare_send_entries` 一次多条~~ | **A7-5 起在门内**（`max_size_per_msg` 任意）：BR1 捆包视图 + BR2 ghost 分解，`coupling.md` §2.2 | 差分测试 cfg 1 / 3 用 1024 字节 |
 | ~~提议转发：`disable_proposal_forwarding`~~ | **A7-4 起在门内**：follower 转发是零语义 wire 消息（E1），leader 收到走原有 `LClientRequest` | 差分测试各配置一直开着转发（raft-rs 默认） |
-| batch_append / skip_bcast_commit | 默认 false | batch_append 留门外（B30，§6.5 的分析）；skip_bcast_commit 另议 |
+| batch_append / ~~skip_bcast_commit~~ | 默认 false | batch_append 留门外（B30，§6.5 的分析）；**skip_bcast_commit 2026-09-24 起在门内**（§6.9） |
 
 ### 3.3 配置门总表（差分测试两侧同配置）
 
@@ -110,10 +110,10 @@ KV 格式化函数（29 行）真正删除。
 | `check_quorum` | 任意（A7-4 起） | 退位 = `LAbdicate`；lease 忽略投票 = 回滚 |
 | `read_only_option` | Safe（路径不可达） | ReadIndex gate |
 | `batch_append` | false | 一条 AE 一条响应 |
-| `skip_bcast_commit` | false | |
+| `skip_bcast_commit` | 任意（2026-09-24 起） | 少发一轮广播 = 少走几步 spec（§6.9） |
 | `priority` | 任意（A7-2 起） | 拒票守卫已放宽（B1）；term 0 的 #511 路径按 B25 挡在边界 |
 | `disable_proposal_forwarding` | 任意（A7-4 起） | 转发是零语义消息 |
-| `max_inflight_msgs` | 保留默认 | 流控是 bookkeeping；next_index 是 ghost 影子，spec 不约束发送时的推进 |
+| `max_inflight_msgs` | 任意（运行时的 `adjust_max_inflight_msgs` / `maybe_free_inflight_buffers` 也在门内，2026-09-24） | 流控是 bookkeeping；next_index 是 ghost 影子，spec 不约束发送时的推进 |
 
 （首版在 spec 对表文档里，2026-09-07 迁入此处。每开一项少一行：这张表是覆盖率的进度条。）
 
@@ -514,7 +514,27 @@ spec 与安全证明先落地（`../spec/raft-spec.md` §7）；端口这一刀�
   比（两边 codec 不同，字节不可比）；状态行加 voters。
 - diff-2 lint：0 处未登记（T3 / T9 标签）。
 
+### 6.9 `skip_bcast_commit` 与两个流控接口进门（2026-09-24）
 
+三项都不改变协议状态，spec 不动。
+
+- **`skip_bcast_commit`**：commit 推进后不专门广播，等下一次发日志或心跳顺带。spec 的发送是"允许"不是"必须"，
+  少发一轮就是少走几步。改动：`gate_base` 去掉 `!skip_bcast_commit`，配置门放行，`Raft::skip_bcast_commit` 的
+  契约改为保持 `inv`，`RawNode::skip_bcast_commit` 去掉 `outside_gate`。没有证明依赖"commit 推进后一定广播"。
+  `handle_heartbeat_response` 因此碰到一次固定版 Verus 的资源上限（与这项无逻辑关系），加 `rlimit(20)`。
+- **`adjust_max_inflight_msgs` / `maybe_free_inflight_buffers`**：原来是 `[A2 R1]` external_body，现在验证过。
+  T3：`mut_prs().iter_mut()` 改成取 key 快照再 `self.prs.get_mut`，`mut_prs().get_mut` 改成 `self.prs.get_mut`
+  （同 `bcast_append`）。新谓词 `Raft::ins_only(pre, post)`（两者只差 `Progress::ins`）和引理 `lemma_ins_only`
+  （只换一个 progress 的在途缓冲区，所有不变量保持）；底层 `Inflights::set_cap` / `maybe_free_buffer` 早已验证。
+  `adjust_max_inflight_msgs` 加前置条件 `cap <= usize::MAX / 2`（`set_cap` 本来就要求）。
+- **差分测试 cfg 6**：`skip_bcast_commit = true`、`max_inflight_msgs = 2`，运行中随机调整某个 peer 的在途上限
+  （含 0）或释放缓冲区；n = 3 / 5 各 4 个种子，逐字节一致。
+- 顺带修了 A9 以来的三处转译器测试（PR CI 第一次跑分支时暴露）：`LNext` 分析认出"动作 && 守卫"的写法
+  （`timeout_ok`），`LSendAppendEntriesStrict` 的参数个数随 `entry_change` 改为 10，model checking 夹具的常量
+  从已删除的 `quorum_size` 改为 `init_config`。
+- 同时补回 §7 的标题（§6.8 写入时误删）。
+
+## 7. diff-2 规则（A3 起生效）
 
 - 插桩只加行：`git diff <A2 基线> -- src/ports/raftrs` 的每一个 `+` 行必须是
   `proof {`/`}`、`assert(`、`let ghost`、`Ghost(`、`#[verifier`、`requires`/`ensures`/

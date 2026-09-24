@@ -93,6 +93,13 @@ impl Scenario {
                 // stagger it per node (a fixed common value splits every vote).
                 cfg.min_election_tick = 10 + 2 * id as usize;
                 cfg.max_election_tick = cfg.min_election_tick + 1;
+                // cfg 6 (A9+): skip the commit broadcast, small in-flight windows (flow control
+                // below adjusts and frees them at run time)
+                if cfg_kind == 6 {
+                    cfg.skip_bcast_commit = true;
+                    cfg.max_size_per_msg = 1024;
+                    cfg.max_inflight_msgs = 2;
+                }
                 if cfg_kind == 1 || cfg_kind == 3 || cfg_kind == 4 {
                     cfg.pre_vote = true;
                     cfg.check_quorum = true;
@@ -293,6 +300,19 @@ pub fn run(n: u64, cfg_kind: u32, seed: u64, steps: usize) -> Vec<String> {
             };
             sc.emit(format!("propose_cc n{} {:?}({}) v{} => {:?}", node + 1, ty, target, if v2 { 2 } else { 1 },
                 r.map_err(|e| format!("{:?}", e)).err().unwrap_or_default()));
+            }
+        }
+        // cfg 6 (A9+): flow control at run time -- a peer's in-flight window resized
+        // (0 pauses it), or every idle window's buffer freed
+        if cfg_kind == 6 && step > 200 && rng.below(25) == 0 {
+            if rng.below(2) == 0 {
+                let target = rng.below(n) + 1;
+                let cap = rng.below(4) as usize;
+                sc.nodes[node].raft.adjust_max_inflight_msgs(target, cap);
+                sc.emit(format!("adjust_inflight n{} -> n{} cap={}", node + 1, target, cap));
+            } else {
+                sc.nodes[node].raft.maybe_free_inflight_buffers();
+                sc.emit(format!("free_inflight n{}", node + 1));
             }
         }
         if op < 30 {

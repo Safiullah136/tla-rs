@@ -801,8 +801,8 @@ fn test_raft_annotation_parsing() {
         .expect("Should have LSendAppendEntriesStrict");
     assert_eq!(
         send_ae.param_modes.len(),
-        9,
-        "LSendAppendEntriesStrict should have 9 params (s, s_, c, follower, entry_value, prev_log_index, prev_log_term, has_entry, sent_packets)"
+        10,
+        "LSendAppendEntriesStrict should have 10 params (s, s_, c, follower, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, sent_packets)"
     );
 }
 

@@ -7,7 +7,7 @@
 //! Phase 17.4.2 adds action classification (message_driven vs timer_driven)
 //! using name-based heuristics and optional message variant mapping.
 
-use crate::ast::{Binding, Expr, Path, SpecFunction, Type};
+use crate::ast::{BinOp, Binding, Expr, Path, SpecFunction, Type};
 #[cfg(test)]
 use crate::config::RoleConfig;
 use crate::config::{MessageVariant, RoleDispatchConfig, SchedulerActionConfig};
@@ -109,6 +109,17 @@ pub fn extract_lnext_actions(
     })
 }
 
+/// The action call of a branch body: the body itself, or the first operand of
+/// `call && guard` / `&&& call &&& guard`.
+fn leading_call(expr: &Expr) -> Option<&Expr> {
+    match expr {
+        Expr::Call { .. } => Some(expr),
+        Expr::Binary(lhs, BinOp::And, _) => leading_call(lhs),
+        Expr::Conjunction(parts) => parts.first().and_then(leading_call),
+        _ => None,
+    }
+}
+
 /// Extract a single action from a disjunction branch.
 /// The kind and message_variant are set to defaults here;
 /// classification happens in a separate pass via `classify_actions`.
@@ -133,10 +144,12 @@ fn extract_action_from_branch(
             })
         }
         // Quantified: exists |param: Type| LAction(s, s_, c, param)
+        // (optionally `&& guard(..)` after the call: a disjunct-level guard such
+        // as Raft's `timeout_ok`; the action is the call, the guard is not an action)
         Expr::Exists { vars, body } => {
             let existential_params = extract_bindings(vars);
-            match body.as_ref() {
-                Expr::Call { func, args } => {
+            match leading_call(body.as_ref()) {
+                Some(Expr::Call { func, args }) => {
                     let spec_name = func_name(func);
                     let exec_name = spec_to_exec_name(&spec_name, spec_prefix, exec_prefix);
                     let fixed_args = args.iter().filter_map(expr_to_ident).collect();

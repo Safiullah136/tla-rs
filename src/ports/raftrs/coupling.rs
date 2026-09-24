@@ -1859,7 +1859,6 @@ impl<T: Storage> Raft<T> {
         &&& self.r.raft_log.store.synchronous()
         &&& self.r.raft_log.spec_last_index() >= 0
         &&& self.r.pending_request_snapshot == INVALID_INDEX
-        &&& !self.r.skip_bcast_commit
         &&& !self.r.batch_append
         &&& self.prs.conf.voters.outgoing_view() == Set::<u64>::empty()
         &&& self.prs.conf.learners@ == Set::<u64>::empty()
@@ -2732,6 +2731,66 @@ impl<T: Storage> Raft<T> {
     {
         assert(post.match_ids() =~= pre.match_ids());
         assert(post.match_view() =~= pre.match_view());
+    }
+
+    /// [A9+] Flow control: `post` differs from `pre` at most in the in-flight
+    /// buffers (`Progress::ins`), which no view or invariant reads.
+    pub open spec fn ins_only(pre: &Raft<T>, post: &Raft<T>) -> bool {
+        &&& post.prs.progress@.dom() == pre.prs.progress@.dom()
+        &&& forall|id: u64| #[trigger] pre.prs.progress@.contains_key(id) ==>
+                post.prs.progress@[id] == (crate::ports::raftrs::Progress { ins: post.prs.progress@[id].ins, ..pre.prs.progress@[id] })
+        &&& post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs })
+        &&& post.r == pre.r && post.msgs == pre.msgs && post.log == pre.log
+        &&& post.c == pre.c && post.universe == pre.universe
+        &&& post.votes_g == pre.votes_g && post.match_g == pre.match_g && post.next_g == pre.next_g
+        &&& post.served_g == pre.served_g && post.conf_g == pre.conf_g
+    }
+
+    pub proof fn lemma_ins_only_refl(s: &Raft<T>)
+        ensures Self::ins_only(s, s),
+    {
+    }
+
+    pub proof fn lemma_ins_only_trans(a: &Raft<T>, b: &Raft<T>, c: &Raft<T>)
+        requires Self::ins_only(a, b), Self::ins_only(b, c),
+        ensures Self::ins_only(a, c),
+    {
+        assert forall|id: u64| #[trigger] a.prs.progress@.contains_key(id) implies
+            c.prs.progress@[id] == (crate::ports::raftrs::Progress { ins: c.prs.progress@[id].ins, ..a.prs.progress@[id] }) by {
+            assert(b.prs.progress@.contains_key(id));
+        }
+    }
+
+    /// [A9+] One progress's in-flight buffer replaced (by a well-formed one):
+    /// every invariant is kept.
+    pub proof fn lemma_ins_only(pre: &Raft<T>, post: &Raft<T>, id: u64)
+        requires
+            pre.inv(),
+            pre.prs.progress@.contains_key(id),
+            post.prs.progress@ == pre.prs.progress@.insert(id, post.prs.progress@[id]),
+            post.prs.progress@[id] == (crate::ports::raftrs::Progress { ins: post.prs.progress@[id].ins, ..pre.prs.progress@[id] }),
+            post.prs.progress@[id].ins.wf(),
+            post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
+            post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log,
+            post.c == pre.c, post.universe == pre.universe,
+            post.votes_g == pre.votes_g, post.match_g == pre.match_g, post.next_g == pre.next_g,
+            post.served_g == pre.served_g, post.conf_g == pre.conf_g,
+        ensures post.inv(), Self::ins_only(pre, post),
+    {
+        crate::ports::raftrs::ProgressTracker::lemma_wf_insert(pre.prs, post.prs, id, post.prs.progress@[id]);
+        assert(post.prs.progress@.dom() =~= pre.prs.progress@.dom());
+        assert forall|x: u64| #[trigger] pre.prs.progress@.contains_key(x) implies
+            post.prs.progress@[x] == (crate::ports::raftrs::Progress { ins: post.prs.progress@[x].ins, ..pre.prs.progress@[x] }) by {
+            if x != id { assert(post.prs.progress@[x] == pre.prs.progress@[x]); }
+        }
+        Self::lemma_match_view_same(pre, post);
+        assert(post.votes_view() == pre.votes_view());
+        assert(post.reads_view() == pre.reads_view());
+        assert(post.state_view() == pre.state_view());
+        assert(post.gate_base());
+        assert(post.gate_role());
+        assert(post.role_inv());
+        assert(post.wire_ok());
     }
 
     /// [A9] Dropping a node's progress drops its entry from the match view.

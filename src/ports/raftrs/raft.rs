@@ -945,10 +945,12 @@ impl<T: Storage> Raft<T> {
     /// Set whether skip broadcast empty commit messages at runtime.
     #[inline]
     pub fn skip_bcast_commit(&mut self, skip: bool)
-        requires old(self).wf(),
-        ensures self.wf(),
+        requires old(self).inv(),
+        ensures self.inv(), // [A9+] the flag is not modeled: skipping a broadcast is sending less
+            *self == (Raft { r: RaftCore { skip_bcast_commit: skip, ..old(self).r }, ..*old(self) }),
     {
         self.r.skip_bcast_commit = skip;
+        proof { assert(self.state_view() == old(self).state_view()); }
     }
 
     /// Set whether batch append msg at runtime.
@@ -2158,7 +2160,7 @@ impl<T: Storage> Raft<T> {
             assert(self.c_bound());
             assert(self.r.id != 0 && self.r.raft_log.uncompacted() && self.r.raft_log.spec_last_index() >= 0);
             assert(self.r.pending_request_snapshot == INVALID_INDEX);
-            assert(!self.r.skip_bcast_commit && !self.r.batch_append);
+            assert(!self.r.batch_append);
             assert(self.prs.conf.voters.outgoing_view() == Set::<u64>::empty() && self.prs.conf.learners@ == Set::<u64>::empty()
                 && self.prs.conf.learners_next@ == Set::<u64>::empty() && !self.prs.conf.auto_leave);
             assert(self.prs.progress@.dom() == self.voters());
@@ -3873,6 +3875,7 @@ impl<T: Storage> Raft<T> {
     // [A8] A response carrying a read context is also an echo: its Recv group
     // (component 1 of the response) is counted by LReadRecvAck, which answers the
     // reads the echo completes, or rolled back when the context is no longer pending.
+    #[verifier::rlimit(20)] // [A9+] a pinned-release cliff when the gate lost its `skip_bcast_commit` clause
     fn handle_heartbeat_response(&mut self, m: &Message)
         requires
             old(self).inv(), old(self).r.state == StateRole::Leader,
@@ -6130,25 +6133,43 @@ impl<T: Storage> Raft<T> {
     /// A Raft leader allocates a vector with capacity `max_inflight_msgs` for every peer.
     /// It takes a lot of memory if there are too many Raft groups. `maybe_free_inflight_buffers`
     /// is used to free memory if necessary.
-    #[verifier::external_body] // [A2 R1] body not yet verified
+    // [A9+] verified: only the in-flight buffers change, so every invariant is kept
     pub fn maybe_free_inflight_buffers(&mut self)
-        requires old(self).wf(),
-        ensures self.wf(),
+        requires old(self).inv(),
+        ensures self.inv(), Self::ins_only(old(self), self),
     {
-        for (_, pr) in self.mut_prs().iter_mut() {
-            pr.ins.maybe_free_buffer();
+        // [port, T3] `iter_mut()` as a key-snapshot loop with `get_mut` (mutable iteration has no vstd model)
+        let ids = crate::ports::raftrs::shims::keys_of(&self.prs.progress);
+        for k in 0..ids.len()
+            invariant
+                self.inv(), Self::ins_only(old(self), self),
+        {
+            let id = ids[k];
+            let ghost pre = *self;
+            if let Some(pr) = self.prs.get_mut(id) { // [port, T3] the tracker field, as in `bcast_append`
+                pr.ins.maybe_free_buffer();
+            }
+            proof {
+                if pre.prs.progress@.contains_key(id) { Self::lemma_ins_only(&pre, self, id); }
+                Self::lemma_ins_only_trans(old(self), &pre, self);
+            }
         }
     }
 
     /// To adjust `max_inflight_msgs` for the specified peer.
     /// Set to `0` will disable the progress.
-    #[verifier::external_body] // [A2 R1] body not yet verified
+    // [A9+] verified: only one in-flight buffer changes, so every invariant is kept
     pub fn adjust_max_inflight_msgs(&mut self, target: u64, cap: usize)
-        requires old(self).wf(),
-        ensures self.wf(),
+        requires old(self).inv(), cap <= usize::MAX / 2, // (what `Inflights::set_cap` asks)
+        ensures self.inv(), Self::ins_only(old(self), self),
     {
-        if let Some(pr) = self.mut_prs().get_mut(target) {
+        let ghost pre = *self;
+        if let Some(pr) = self.prs.get_mut(target) { // [port, T3] the tracker field, as in `bcast_append`
             pr.ins.set_cap(cap);
+        }
+        proof {
+            if pre.prs.progress@.contains_key(target) { Self::lemma_ins_only(&pre, self, target); }
+            else { Self::lemma_ins_only_refl(self); }
         }
     }
 }
