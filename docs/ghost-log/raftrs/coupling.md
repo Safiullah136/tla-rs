@@ -453,8 +453,12 @@ group commit 等）任意取值都在范围内。
   一次字段读写或容器操作。
 - **两处容量 `debug_assert`**（`inflights.rs`），只在 debug 构建生效。
 
-其余代码全部经过 Verus 检查。标了 `external_body` 的其他函数都在 7.5 的范围之外（快照等），前置条件是
-`requires false` 或 `outside_gate`，已验证的代码调不到它们。
+其余代码全部经过 Verus 检查。标了 `external_body` 的其他函数都在 7.5 的范围之外，分两种：一种前置条件是
+`requires false` 或 `outside_gate`，已验证的代码根本调不了（joint 的两条路径、成员变更后的读请求收尾、
+上面列为"不要调用"的 RawNode 入口）；另一种契约只保证 `wf`，不保证证明需要的不变量（快照的收发与应用、
+`request_snapshot`、流控与内存调节 `adjust_max_inflight_msgs` / `maybe_free_inflight_buffers`、直接改内部
+状态的 `mut_prs` / `mut_store`），已验证的代码一旦调用就证不回不变量，所以验证器逼着我们证明这些调用点
+在范围内走不到；调用方直接调用它们，就离开了证明范围。
 
 *沿革：2026-09-08 定下"能挪进验证区的都挪"，由此有了 `step_checked` / `new_gated` / `advance_checked`
 三个带检查的入口（A3）；A5 把所有 abort 变成证明义务；A8、A9 各加了调用方契约（7.4 第 3–6 条）。*
