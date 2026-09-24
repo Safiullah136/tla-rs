@@ -172,7 +172,9 @@ joint 走配置门（`enter_joint()` 为 None 才进门）。设计在 `spec/raf
   1. 逐个动作分类：删掉（交给代码一侧）、合并成一般动作、保留。起点是已知不必要的几项：B26 的 term 条件、
      pre-vote 三个动作（只需要它们的后果：看到更高 term 的拒绝回复时下台、靠拒绝回复推进 commit）、读请求的
      细粒度建模（队列、应答者集合、已答 context 集合）、`LoadConfig`（初始配置可直接放进初始状态）、
-     "leader 删掉自己后仍是 leader"（port 版代码已用 B35 挡掉）。合并的例子：推进 commit 的几个专门动作
+     "leader 删掉自己后仍是 leader"（port 版代码已用 B35 挡掉）、`LoseElection` 与 `LAbdicate`（候选人同 term
+     退回 follower、leader 同 term 下台，可合成一个一般的"任何节点随时可以不改 term 变回 follower"——放弃
+     领导权或竞选永远安全）。合并的例子：推进 commit 的几个专门动作
      （心跳、追加日志、投票消息、读请求回复）合成一个"有证据表明某位置已提交、且自己日志对得上，就可以推进"。
   2. 让整份 spec 可以 model check：所有动作纳入 TLA+ 生成（或仓库已有的 model checking 流程），配小规模配置
      （3–5 节点、少量 term），跑通安全性质，接进 CI，每次改 spec 都跑。
