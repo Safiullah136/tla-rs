@@ -185,6 +185,22 @@ joint 走配置门（`enter_joint()` 为 None 才进门）。设计在 `spec/raf
   5. findings.md：第 4 条移到"验证器标出、但不是缺陷"一表，写明原因是 spec 过严，证明补上后已消除。
 - 估计：两三天，风险在 Verus 资源上限（与 A9 安全证明同一片代码）。
 
+**A9-2 之前：纳入 `skip_bcast_commit` 和两个流控接口（2026-09-24 定，和上一项一起排在 joint consensus 之前做）。**
+
+三项都是性能 / 资源管理功能，不改变协议状态，预期都不用改 spec。
+
+- `skip_bcast_commit`（commit 推进后不专门广播，等下一次发日志或心跳顺带）：spec 的发送是"允许"不是
+  "必须"，少发一轮不需要新动作。要做的是去掉 gate 的 `!skip_bcast_commit`、配置门放行，并检查有没有
+  证明用到了"commit 推进后一定广播"；有的话只改证明。
+- `adjust_max_inflight_msgs`（单独调整某个 follower 的在途消息上限，0 表示暂停）和
+  `maybe_free_inflight_buffers`（释放在途消息缓冲区的内存）：现在是 `[A2 R1]` external_body，只是一层
+  包装，底层的 `Inflights::set_cap` / `maybe_free_buffer` 已经验证过。做法：`iter_mut` 改成取 key 再
+  `get_mut`（T3，和其他地方一样）；证明只改了缓冲区、复制进度不变，所以 ghost 状态和不变量保持；
+  `adjust_max_inflight_msgs` 加前置条件 `cap <= usize::MAX / 2`（底层 `set_cap` 本来就要求）。
+- 完成后更新：`coupling.md` §7.3 / §7.5 / §7.6，`port-audit.md` §3.3 配置门表，差分测试加一组打开
+  `skip_bcast_commit` 的配置。
+- 估计：半天以内。
+
 ### A10：快照 / 压缩 + request_snapshot（2–3 周）
 
 spec 加 truncation 动作与 InstallSnapshot；α 已按偏移形状预留（`base_index + entries`，不压缩时
