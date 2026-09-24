@@ -352,30 +352,109 @@ Follower 时无标记写入，stutter。
   标 `requires outside_gate()`（= false）。
 - A4 在此之上把索引空间换成 rank、Entry 带路由、`routed` 进 `inv_core`，见 `composition.md`。
 
-## 7. 信任基最小化（2026-09-08 裁决：能挪进验证区的都挪）
+## 7. 使用约定：证明对谁成立（2026-09-24 重写）
 
-§5 的边界条件如果只写在 `step_pre` 里，就是宿主（tikv 的普通 Rust）替我们保证的信任
-假设，不是机器检查。裁决：port 自己提供验证过的入口，把检查变成证明，宿主只负责
-"调对函数"这一行控制流。
+这一节写给要使用或审查 port 版代码（我们移植并验证的那份 raft-rs）的人。它回答一个问题：
+**调用方满足哪些条件，下面的保证才成立。** 条件分四块：怎么调用、怎么配置、调用方自己要保证的事、
+证明不覆盖的范围。最后列出没有经过验证、只能信任的部分。
 
-| 项 | 现在 | 挪进验证区的做法 | 挪完后剩下的信任 |
-|---|---|---|---|
-| 消息合法性（`step_pre`：B4/B6/B10 + 已有条款） | `step` 的 `requires`，宿主保证 | port 新增 `Raft::step_checked(m)` / `RawNode::step_checked(m)`：先调验证过的 `valid_incoming(&self, &m)`（`ensures r ==> step_pre(m)`），不合法返回 `Err`，合法才调原 `step`。原 `step` 原样保留，包装函数记入 audit 账本（T 类） | 宿主调的是 `step_checked` 而不是 `step` |
-| 配置门（`max_size_per_msg = 0`、`pre_vote = false`、…） | 文档条款 | `RawNode::new` 检查 config，不合门拒绝构造，`ensures` 携带门条款；`step_pre` 排除门外消息类型 | 无 |
-| 空存储启动 | 文档条款 | `RawNode::new` 核对 store 为空，`ensures` 初始状态满足 `LInit`；非空 store 明确返回"不在证书内"的错误码或单独入口 | 无（重启不建模是范围声明） |
-| Ready/advance 的持久化契约 | `advance*` 的 `requires persist_contract` | `advance*` 自行核对 `records` 与 store 的 `last_index`/term，不符返回错误 | 无 |
-| Storage 实现（tikv `PeerStorage`） | trait 契约 `requires/ensures` | 挪不进去：RocksDB 上的普通 Rust | **受信组件**，与 IronFleet 信任磁盘同级 |
-| 三处 `fatal!`（`commit_to` 越界、`hint_term` 为 None、冲突低于 commit） | A5 起 `abort` 带 `requires false`，全部是证明义务 | 已做（`port-audit.md` §6）：一处成 B22，两处证不可达 | 无（受信残留只剩两处容量 `debug_assert`） |
-| `Raft::new` 的受信假设（hard_state.term < MAX、`confchange::restore` 保 wf） | `external_body` 契约 | 空存储启动下前者平凡；后者随成员变更门外 | 与"空存储启动"合并 |
+代码是准绳：消息条件在 `raft.rs` 的 `step_pre`（运行时检查在 `valid_incoming`），配置条件在
+`raw_node.rs` 的 `config_in_gate_spec`，状态条件在 `coupling.rs` 的 `gate_base` / `gate_role`，
+调用方契约是各入口函数的 `requires`。每条限制的来由在 §5 的 B 编号表里。
 
-最终证书的信任基：Storage 实现、宿主调用验证过的入口、B23 等宿主契约、两处容量 `debug_assert`。
-其余全部是 Verus 检查过的。
+### 7.1 保证什么
 
-**落地（2026-09-08，同日）**：`Raft::valid_incoming`（`ensures r ==> step_pre(m)`，含 B4/B6/B10）
-与 `Raft::step_checked` / `RawNode::step_checked`（门外消息类型 `StepOutsideGate`，验证不过
-`StepInvalid`）；`RawNode::new_gated`（`config_in_gate` + 空存储 + 零 hard state，
-`ensures` term/vote/commit/last_index 全为 0、Follower、无票、无记录，即 `LInit` 的 port
-侧读数；`Raft::new` 的受信契约补记了空存储下的起始状态）；`RawNode::advance_checked`
-（`persist_records_check` 核对记录编号与日志索引；`persist_contract` 拆为可查的
-`persist_records_ok` 与受信的 `persist_storage_ok`）；`Storage::spec_hard_state` 进 trait。
-B1 同日落地：`LRejectVote` 去掉 guard。
+每个节点都满足下面四块条件时：
+
+- 每个节点实际执行的每一步，都对应 spec（`src/protocol/Raft/`）里允许的一步（refinement，
+  机器检查）；
+- 多个节点合起来满足 Raft 的安全性：一个 term 最多一个 leader、日志匹配、已提交的日志不会丢或被改、
+  读请求线性一致（组合定理，`composition.md`）；
+- 已验证的代码里每一个 `panic!` / `assert!` / `unwrap()` / `fatal!` 都证明了走不到。
+
+不保证 liveness：证明只说"不会做错的事"，不说"该做的事终究会做"（比如 leader 一定会选出来）。
+
+### 7.2 怎么调用：用做了运行时检查的入口
+
+| 用这个 | 不用这个 | 它替你检查了什么；不满足时 |
+|---|---|---|
+| `RawNode::new_gated` | `RawNode::new` | 配置在 7.3 的范围内，存储是空的（不支持从已有数据重启）；否则返回 `ConfigOutsideGate` / `StoreNotEmpty` |
+| `RawNode::step_checked` | `RawNode::step` | 消息满足 `step_pre`：快照类消息、格式不对的消息、会让 raft-rs 崩溃或走到证明外的消息（B4、B10、B12、B13、B20、B22、B25、B26、B28、B29、B32 等）一律拒收，返回 `StepOutsideGate` / `StepInvalid`。被拒的消息在 spec 里等同于网络丢包 |
+| `RawNode::advance_checked` | `RawNode::advance` | 交回来的 Ready 就是最后拿走的那个，存储的日志末尾和 Ready 记录一致；否则返回 `PersistContractViolated` |
+| `RawNode::apply_conf_change_v2` | `RawNode::apply_conf_change` | 不做检查，只是验证过的版本；条件见 7.4 |
+
+其他入口（`tick`、`campaign`、`propose`、`read_index`、`ready`、`advance_apply(_to)`、`transfer_leader`、
+`report_unreachable`、`set_priority`、`ping`）是验证过的，按 7.4 使用即可。标了 `outside_gate` 的入口
+（`on_entries_fetched`、`request_snapshot`、`report_snapshot`、`skip_bcast_commit`、`set_batch_append`）
+不在证明范围内，不要调用。
+
+几个入口的前置条件里有 `headroom` 一类的条件：term 和日志下标离 2^64 还有余量。实际运行中恒成立，
+不需要调用方操心。
+
+### 7.3 怎么配置
+
+`new_gated` 会检查下面这些，不满足就拒绝构造：
+
+| 配置 | 要求 | 原因 |
+|---|---|---|
+| `id` | 非 0 | raft-rs 用 0 表示"没有节点" |
+| `read_only_option` | `Safe` | `LeaseBased` 依赖时钟，永久不在范围内（B33） |
+| `batch_append` | `false` | 合并后的消息形状 spec 里没有（B30） |
+| `skip_bcast_commit` | `false` | 未建模 |
+| `applied` | 0 | 只支持从空存储启动 |
+| `max_inflight_msgs` | ≤ `usize::MAX / 2` | 下标运算不溢出 |
+
+初始成员配置：只有 voter，没有 learner，不是 joint 状态，没有 `auto_leave`；本节点在里面；不含节点 0。
+初始成员集合同时就是"全集"：以后的成员变更只能在这个集合里加减节点（B34）。
+
+其余配置（`pre_vote`、`check_quorum`、`priority`、`max_size_per_msg`、`disable_proposal_forwarding`、
+group commit 等）任意取值都在范围内。
+
+### 7.4 调用方自己要保证的事
+
+下面这些 port 版代码判断不了，只能由调用方保证；它们都是 raft-rs 自己的使用要求，我们只是写成了
+前置条件。
+
+1. **处理 Ready 的顺序（B23）。** 拿到 Ready 后，先把 hard state 和新日志写进存储，再发消息，再调
+   `advance`。raft-rs 的 leader 当选时断言日志已经持久化，就是靠这个顺序。
+2. **存储要可靠。** 写进去的日志读出来一模一样（`persist_storage_ok`），读取已有范围时同步返回、
+   不报"暂时不可用"（`synchronous`）。这是信任的部分，见 7.6。
+3. **按顺序应用配置变更（A9）。** 已提交的日志里遇到配置条目，要在 `advance` 之前、按日志顺序调用
+   `apply_conf_change_v2` 应用它（`apply_ok`）。
+4. **能应用的配置变更（A9，B35）。** 一次只加或减一个 voter，节点属于初始集合；不能是 leader 删除它
+   自己（raft-rs 会在下一次持久化时崩溃，findings.md 第 5 条；TiKV 的做法是应用后立刻让 leader
+   下台）；不能删掉最后一个 voter；leader 应用时手上不能有没答完的读请求。
+5. **配置变更提案（B34）。** `propose_conf_change` 提议的节点必须属于初始集合。
+6. **读请求的 context（B31、B32）。** 非空，而且同一个 leader 任期内不重复（raft-rs 文档自己的要求）。
+7. **`advance_apply_to(idx)` 的范围。** `applied ≤ idx ≤` 已经交给你的最后一条已提交日志。
+8. **`assign_commit_groups` 的 group id 大于 0（B27）**，上游文档的要求。
+
+### 7.5 证明不覆盖的范围
+
+| 范围外 | 原因 | 计划 |
+|---|---|---|
+| 快照、日志压缩、`request_snapshot` | 还没建模 | A10 |
+| 从已有数据重启 | 还没建模 | 未排期 |
+| joint consensus、learner | 还没建模 | A9-2 |
+| leader 删除自己、删除最后一个 voter | raft-rs 在前一种情况下会崩溃；后一种 raft-rs 自己拒绝 | 需要改 raft-rs，按"不改 raft-rs"的原则暂不做 |
+| 成员变更时 leader 有没答完的读请求 | spec 还缺"变更后重新判断读请求多数派"这个动作 | A9-1 收尾 |
+| term 更高、带的 commit 位置能推进本节点的 pre-vote | spec 比需要的严，在入口丢掉（B26） | A9-2 之前去掉（roadmap.md） |
+| term 为 0 的节点会拒绝的 pre-vote | raft-rs 在这里会崩溃（#511），在入口丢掉（B25） | 需要改 raft-rs |
+| 基于时钟的读、`batch_append`、`skip_bcast_commit`、异步读取日志 | 未建模 | LeaseBased 永久不做，其余未排期 |
+| liveness | 方法本身只证安全性 | 不做 |
+
+### 7.6 信任的部分（没有经过验证）
+
+- **存储的实现**（TiKV 里是 RocksDB 上的 `PeerStorage`）：只按 `Storage` trait 的契约使用。
+- **配置变更的编解码**：port 版代码自己写的定长格式，`parse_conf_change_v1/v2` 按契约使用。
+- **`Changer::simple` 的变更运算**：以受信契约 `simple_gated` 使用，函数体没有验证。
+- **`Raft::new` 的构造**：受信契约，空存储启动时它给出的初始状态已由 `new_gated` 核对。
+- **protobuf 访问器、哈希表键等底层包装**（`eraftpb.rs`、`shims.rs` 里的 `external_body`）：每个只做
+  一次字段读写或容器操作。
+- **两处容量 `debug_assert`**（`inflights.rs`），只在 debug 构建生效。
+
+其余代码全部经过 Verus 检查。标了 `external_body` 的其他函数都在 7.5 的范围之外（快照等），前置条件是
+`requires false` 或 `outside_gate`，已验证的代码调不到它们。
+
+*沿革：2026-09-08 定下"能挪进验证区的都挪"，由此有了 `step_checked` / `new_gated` / `advance_checked`
+三个带检查的入口（A3）；A5 把所有 abort 变成证明义务；A8、A9 各加了调用方契约（7.4 第 3–6 条）。*

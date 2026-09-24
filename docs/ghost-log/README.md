@@ -14,7 +14,7 @@
 | `spec/` | `spec/raft-spec.md` | 原子 Raft spec：与 raft.tla 的逐动作对表、建模选择、三轮硬化史、安全证明架构、缺口 | 读证明前 |
 | `raftrs/` | `raftrs/roadmap.md` | raft-rs 这条线：主张、A0–A10 进度与排期、剩余阶段的技术要点、非目标 | 看"下一步" |
 | | `raftrs/port-audit.md` | 移植账本：纪律、允许变换 T1–T9、配置门、diff-1 逐条账、A2 契约、A5 契约账、差分测试、基准 | 查"改了什么" |
-| | `raftrs/coupling.md` | A3 的耦合设计：字段对表与视图 V1–V3、消息汇率与 E1、逐路径落点、边界条件 B1–B30、信任基 | 读证明时 |
+| | `raftrs/coupling.md` | A3 的耦合设计：字段对表与视图 V1–V3、消息汇率与 E1、逐路径落点、边界条件 B1–B35（§5）、使用约定与信任基（§7：调用方满足什么，证明才成立） | 读证明时；用 port 版代码前读 §7 |
 | | `raftrs/composition.md` | A4 组合定理：rank 索引空间、路由、`theorem_compose`、假设清单 | 读证明时 |
 | | `raftrs/findings.md` | 验证器标出并在上游见证的 raft-rs 缺陷（英文，可外发） | 对外 |
 | `case-studies/` | `case-studies/slate.md` | 四个 case study 的名单与理由 | |
