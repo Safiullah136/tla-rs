@@ -245,9 +245,37 @@ joint 走配置门（`enter_joint()` 为 None 才进门）。设计在 `spec/raf
 
 ### A10：快照 / 压缩 + request_snapshot（2–3 周）
 
-spec 加 truncation 动作与 InstallSnapshot；α 已按偏移形状预留（`base_index + entries`，不压缩时
-base ≡ 0 退化，老账不动）；PortStorage 要能压缩；安全证明加"快照 = 已提交前缀"。依赖 A9：快照携带
+原计划（2026-09-07）：spec 加 truncation 动作与 InstallSnapshot；α 已按偏移形状预留（`base_index + entries`，
+不压缩时 base ≡ 0 退化，老账不动）；PortStorage 要能压缩；安全证明加"快照 = 已提交前缀"。依赖 A9：快照携带
 ConfState，`restore` 要应用配置。
+
+**改为最小 spec 改动的做法（2026-09-24 定，按"spec 保持抽象"的原则）。** spec 里的日志仍是完整的一整条，
+不引入"快照 + 剩余部分"的表示。
+
+- 不改 spec 就能消化的：
+  - host 压缩日志：port 版代码加 ghost 字段存被丢掉的条目，视图 = ghost 前缀 + 剩下的条目，spec 里什么都没发生；
+  - follower 请求快照、leader 收到快照发送结果：只影响复制进度，`next_index` 本来就是 ghost 影子；
+  - 快照没准备好（`SnapshotTemporarilyUnavailable`）：先不发，什么都没发生；
+  - follower 收到快照、自己第 n 条的 term 对得上（raft-rs `restore` 只推进 commit 的那一支）：就是
+    `LLearnCommit`（见 A9-2 之前的 spec 精简项）。
+- 躲不开的只有一件：follower 日志对不上，整条日志换成快照（得到"已提交的前 n 条"，这些条目它从来没有过）。
+  spec 的最小改动：
+  1. 一种消息 `Snapshot { term, index, snap_term, prefix }`，`prefix` 是前 `index` 条的完整内容（spec 消息是
+     抽象的，可以带整段日志）；
+  2. 发送动作：leader 把自己已提交的前 `index` 条装进 `Snapshot` 发出去，状态不变；
+  3. 接收动作：日志对不上时，日志换成 `prefix`，commit 设为 `index`，成员配置按 `prefix` 里的配置条目重算
+     （依赖 A9）；对得上时走 `LLearnCommit`。
+  安全证明新增不变量"网络里每条 `Snapshot` 的 `prefix` 都是已提交日志的前缀"，其余论证基本沿用。
+- 难点在组合定理一层：真实的快照消息里没有 `prefix`，接收方的视图算不出它（发送方可以，它的 ghost 前缀里有）。
+  设想的解法是 prophecy：每个节点的证明带一个 ghost 参数 `cp`（"这次运行最终的已提交日志"），接收方把快照
+  消息的视图定义为 `Snapshot { .., prefix: cp 的前 index 条 }`；节点证明对任意 `cp` 成立，组合时把 `cp` 取成
+  实际的已提交日志，再证它和发送方 ghost 前缀一致（快照是已提交前缀、已提交日志只增不改）。这是对方法框架的
+  扩展（节点证明可带组合时才确定的 ghost 参数），不是 spec 改动；也是 `method/failure-patterns.md` 里 prophecy
+  在本项目的第一次实际使用。细节未推敲完，风险在组合定理要改多少——A10 开工的第一件事是先把这一层设计定下来。
+- 与原计划比：spec 改动从"日志表示改变、所有读日志的动作和证明都改"缩到"一种消息、两个动作"；model checking
+  仍在"完整日志"的抽象上做；α 预留的偏移形状仍然有用（port 版代码的日志视图要处理 ghost 前缀）。
+- 同期做：异步读取日志（`LogTemporarilyUnavailable` / `on_entries_fetched`），和压缩一样要改存储契约，
+  一起改只动一次契约、只过一遍相关证明（2026-09-24 建议）。
 
 ### 明确留在门外（论文写明理由）
 
