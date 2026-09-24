@@ -428,6 +428,9 @@ group commit 等）任意取值都在范围内。
 6. **读请求的 context（B31、B32）。** 非空，而且同一个 leader 任期内不重复（raft-rs 文档自己的要求）。
 7. **`advance_apply_to(idx)` 的范围。** `applied ≤ idx ≤` 已经交给你的最后一条已提交日志。
 8. **`assign_commit_groups` 的 group id 大于 0（B27）**，上游文档的要求。
+9. **不压缩、不替换存储里的日志。** 不调用存储的 `compact`、`apply_snapshot`，也不通过 `mut_store` /
+   `mut_prs` 直接改内部状态。证明要求日志从第 1 条起完整保留（`uncompacted`），这一条 port 版代码在运行时
+   不检查。
 
 ### 7.5 证明不覆盖的范围
 
