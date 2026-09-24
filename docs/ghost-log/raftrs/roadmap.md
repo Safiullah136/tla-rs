@@ -177,11 +177,32 @@ joint 走配置门（`enter_joint()` 为 None 才进门）。设计在 `spec/raf
   2. 让整份 spec 可以 model check：所有动作纳入 TLA+ 生成（或仓库已有的 model checking 流程），配小规模配置
      （3–5 节点、少量 term），跑通安全性质，接进 CI，每次改 spec 都跑。
   3. 保持 refinement 通过：代码一侧的对应关系（coupling）和安全证明跟着调整；主要工作量在这里。
-- 和后面两项的关系：B26 可能在合并 commit 相关动作时顺带解决，下一项就按整理后的 spec 做；joint consensus
-  的新动作从一开始就按这个标准写。
+- 第一个具体设计：pre-vote 的最小支持（2026-09-24 定）。pre-vote 本身不改 spec 关心的状态（变成
+  pre-candidate、发请求、同意、租期内忽略，都是"什么都没发生"；拿到多数同意后发起选举就是现有的 `Timeout`；
+  拒绝回复带更高 term 时下台就是现有的 `StepDown`）。躲不开的只有一件：拒绝时用请求里的 commit 位置推进自己
+  的 commit——原始 Raft 里 commit 信息只来自 leader 的追加日志消息，spec 找不到动作解释它，视图也帮不上（看成
+  正式投票请求会破坏"发送者已升 term 并给自己投票"的不变量）。改法是一个与 pre-vote 无关的一般机制：
+  1. 新消息 `CommitInfo { term, commit, commit_term }`（发送者当前 term、它知道的已提交位置和那一条的 term）；
+  2. 新动作 `LShareCommit`：任何节点、任何时候可以发出自己的 `CommitInfo`，状态不变；
+  3. `LCommitByVote` 换成一般的 `LLearnCommit`：收到 `CommitInfo`，自己日志第 `commit` 条的 term 对得上就可以
+     推进 commit；去掉 term 条件（即 B26）；保留"非 leader"（raft-rs 的 leader 不走这条路）；
+  4. `StepDown` 认 `CommitInfo` 里的 term；
+  5. 删掉 `PreVote` / `GrantPreVote` / `RejectPreVote` 三个动作和两种 pre-vote 消息，正式投票请求 / 回复里的
+     `commit` / `commit_term` 字段也删掉（回到原始 Raft 的形状）。
+  净变化：删 4 个动作、2 种消息、2 组字段，加 1 个动作、1 种消息。
+  代码一侧的视图：pre-vote 请求 ↦ `CommitInfo`（term 取消息 term − 1，raft-rs 总用"自己的 term + 1"发 pre-vote）；
+  pre-vote 拒绝回复 ↦ `CommitInfo`（拒绝者的 term）；pre-vote 同意回复 ↦ 不建模（raft-rs 同意时不带 commit，
+  B24 由此变成视图约定）；正式投票请求 / 回复、读请求回复 ↦ 原消息 + 一条 `CommitInfo`（一对多，和一条消息带
+  多条日志同一个办法）。
+  证明一侧：新不变量"网络里每条 `CommitInfo` 都是真的"（由现有约束投票消息 commit 信息的那条推广）；去掉 term
+  条件后按 B26 的计划放宽 `ServerCommitPrefix` / `ResponsesAgree` 并补过时 leader 的多数派论证（最费力的部分）；
+  删掉 pre-vote 动作对应的证明分支。结果：B24、B26 两条 gate 条件退役。model checking 时要限制
+  `LShareCommit` 的次数，它会增加不确定性。
+- 和后面两项的关系：B26 在上面的 pre-vote 改法里一并解决，下一项只剩确认与收尾；joint consensus 的新动作从
+  一开始就按这个标准写。
 - 估计：一到两周，不确定性在第 3 步。
 
-**A9-2 之前：去掉 gate 条件 B26（2026-09-24 定，排在 A9-1 和 spec 精简之后、joint consensus 之前做；可能已在 spec 精简中顺带解决）。**
+**A9-2 之前：去掉 gate 条件 B26（2026-09-24 定；按上面 pre-vote 的改法在 spec 精简中一并完成，这里保留原分析和收尾清单）。**
 
 - 问题：spec 的"靠投票推进 commit"（`LCommitByVote`）要求消息的 term 不高于自己。这一条最初只为正式
   投票写（处理前 term 已经升上去，条件天然成立）；加入 pre-vote 后（A7）它第一次真正起作用，而 raft-rs
