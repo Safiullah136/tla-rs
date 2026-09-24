@@ -3029,7 +3029,7 @@ impl<T: Storage> Raft<T> {
     // higher term closes LStepDown first; the handlers below close the
     // message's own action(s) under the same trigger; `settle` rolls a
     // group back when nothing happened.
-    #[verifier::rlimit(120)]
+    #[verifier::rlimit(200)] // [A9+] 120 passed with the local (PyPI) z3 but not with the release z3 on CI
     pub fn step(&mut self, m: Message) -> Result<()>
         requires old(self).inv(), old(self).step_pre(m), old(self).propose_in_universe(m), // [A9 B34]
         ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
