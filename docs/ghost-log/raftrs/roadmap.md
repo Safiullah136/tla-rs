@@ -220,10 +220,10 @@ joint 走配置门（`enter_joint()` 为 None 才进门）。设计在 `spec/raf
   选出 leader **之后**，所以假应答者不在那次选举的多数派里；但现有的 commit-transfer 归纳按任期大小递归
   （`lemma_commit_transfer` 的 `decreases u`），中间任期可以比它晚选出来（delayed election），归纳假设对它不成立，
   要改成按选举先后归纳，得给 ds 加"选举顺序"这样的 ghost 历史。另外 A9 的 `TermConfigOk` 依赖"候选人应用的配置由
-  比它早的任期提交"，这也是靠 `ServerCommitPrefix` 的任期界。三处一起改，估计两到三周，风险在 Verus 资源。先记着，
-  等 spec 精简其他几项做完再决定做不做。
+  比它早的任期提交"，这也是靠 `ServerCommitPrefix` 的任期界。三处一起改，估计两到三周，风险在 Verus 资源。**2026-09-25 定：延后，不排期**；B26 作为
+  gate 条件保留（已收窄到"pre-vote 请求的任期比本节点高 2 以上"），spec 精简其余几项照常做。
 
-**A9-2 之前：去掉 gate 条件 B26（2026-09-24 定；按上面 pre-vote 的改法在 spec 精简中一并完成，这里保留原分析和收尾清单）。**
+**去掉 gate 条件 B26（2026-09-24 定；2026-09-25 改为延后、不排期——原因见上面 pre-vote 一项的"去掉 term 条件为什么没一起做"；这里保留原分析和收尾清单）。**
 
 - 问题：spec 的"靠投票推进 commit"（`LCommitByVote`）要求消息的 term 不高于自己。这一条最初只为正式
   投票写（处理前 term 已经升上去，条件天然成立）；加入 pre-vote 后（A7）它第一次真正起作用，而 raft-rs
