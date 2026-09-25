@@ -215,7 +215,13 @@ joint 走配置门（`enter_joint()` 为 None 才进门）。设计在 `spec/raf
 - **后续减动作的计划（2026-09-25 定，按值不值分三档）**：
   1. 已排期的两项，净减 2（27 → 25）：`LoseElection` + `LAbdicate` 合成"任何节点随时可以不改 term 退回 follower"
      （放弃竞选或领导权永远安全）——**✅ 2026-09-25 做完**（`LStepAside`，无守卫，27 → 26；证明侧两个 arm 本就同形）；
-     `LoadConfig` 并进初始状态。
+     `LoadConfig` 并进初始状态——**2026-09-25 决定不做**。原因：ghost log 的回放起点 `init_state()` 不带常量，
+     `replay(log)` 从一个固定的空状态开始，初始配置是节点常量 `c.init_config`，回放起点看不见它，配置只能靠第一段
+     日志装进来，这正是 `LoadConfig` 存在的理由。要并进 `LInit`，要么让 `init_state` / `replay` 带上 `c`（`replay(` 在
+     protocol / port / 原 implementation 里共 286 处，`seg_state` 51 处），要么重写组合定理的 base case（把"每个节点
+     日志第一段是 LoadConfig"写成 schedule 前提，初始分布式状态取这一段之后）。两条路都是动基础设施换账面 −1；
+     而 `LoadConfig` 本身不是迎合 raft-rs 的东西（任何实现都要装入初始配置，raft.tla 只是把配置当常量），也不碍
+     model checking（无守卫、只在最开始跑一次）。
   2. 读探针搭心跳，净减 2 个动作、2 种消息（25 → 23，消息 9 种 → 7 种）：`ReadProbe` / `ReadAck` 改成
      AppendEntries / AppendResponse 上的可选 ctx 字段，`LSendReadProbe` / `LReadAck` 随之消失。这是 raft-rs 在 wire 上
      本来的形状（心跳的 context 字段），port 的视图已经按"一条心跳两个分量"在做。代价中等偏上：读的安全证明里对
