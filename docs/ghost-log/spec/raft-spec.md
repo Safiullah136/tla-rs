@@ -70,7 +70,7 @@ commit_term)`（非 leader、本地那条的任期对得上就把 commit 推过�
 学到的 commit 会让 H4 捷径对过时 leader 发出假的复制应答，反驳要沿选举先后而不是任期大小做归纳，A9 的
 `TermConfigOk`（选举点由更早任期提交）也一并受影响；账在 roadmap.md。净变化：删 4 个动作、2 种消息、
 2 组字段，加 2 个动作、1 种消息；B26 收窄到"pre-vote 请求的任期比本节点高 2 以上"，B24 保留（同意回复
-不带 commit 位置，改为视图约定的前提）。LNextAtomic 26 → 24 分支。
+不带 commit 位置，改为视图约定的前提）。LNextAtomic 28 → 26 分支（A9 的三条成员变更动作在内；此前的计数漏了它们）。
 
 **A7-4 再加一个动作 `LAbdicate`**：raft-rs 的 check_quorum 让 leader 在**同任期**退成 follower（一个选举
 周期内活跃 follower 不过半）。`LStepDown` 要更高任期、`LLoseElection` 要 Candidate，都不匹配，而这一步改
@@ -180,7 +180,7 @@ ack 是 leader**当前**配置的多数派，就把它和排在它前面的读�
 由此进门。队列、每条读的 ack 集合、已答 context 集合三样数据保留：队列给出"前面的读"这个顺序，ack 集合是节点本地
 对回声的记录，已答集合把"context 一任期只用一次"这个 raft-rs 调用方契约（B31）写进守卫——少了它，旧一轮的回声
 会被算进新一轮。安全证明：`ReadsBlocked` 等不变量不动，归纳按动作拆开（`settle_facts` 加一个"是否答复"的标志），
-`lemma_ready_fresh_covered`（单节点当步答复）删掉。LNextAtomic 24 → 25 分支。
+`lemma_ready_fresh_covered`（单节点当步答复）删掉。LNextAtomic 26 → 27 分支。
 `read_ctxs` 用插入递归定义（vstd 的 `Set::new` 现在返回 `Option`），`read_pos` 用 `choose`（context 在
 守卫下唯一）。
 

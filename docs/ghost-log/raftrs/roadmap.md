@@ -209,7 +209,28 @@ joint 走配置门（`enter_joint()` 为 None 才进门）。设计在 `spec/raf
 - **第二项：读请求（2026-09-25 做完）**。入队、计数、答复拆成三个动作，答复是一条一般规则（`LReadAnswer`：待答读的
   ack 是当前配置的多数派就答到它为止）；raft-rs 的三个捷径都是这条规则紧跟在前一步之后。B35 里"apply 时 leader 有
   待答的读"由此进门（`settle_reads` 验证）。队列 / ack 集合 / 已答 context 集合三样数据判断为必要，保留（理由在
-  `../spec/raft-spec.md` A8 段末）。账见 `port-audit.md` §6.11。
+  `../spec/raft-spec.md` A8 段末）。账见 `port-audit.md` §6.11。动作数 +1（26 → 27）：这一项减的是分支不是动作。
+- **账（2026-09-25）**：两项做完后 LNextAtomic 27 支（含 A9 的三条成员变更动作；早先各处写的支数漏了它们，
+  `raft-spec.md` 里已改）。pre-vote 一项净减 2，读一项净加 1。
+- **后续减动作的计划（2026-09-25 定，按值不值分三档）**：
+  1. 已排期的两项，净减 2（27 → 25）：`LoseElection` + `LAbdicate` 合成"任何节点随时可以不改 term 退回 follower"
+     （放弃竞选或领导权永远安全）；`LoadConfig` 并进初始状态。先做这两项。
+  2. 读探针搭心跳，净减 2 个动作、2 种消息（25 → 23，消息 9 种 → 7 种）：`ReadProbe` / `ReadAck` 改成
+     AppendEntries / AppendResponse 上的可选 ctx 字段，`LSendReadProbe` / `LReadAck` 随之消失。这是 raft-rs 在 wire 上
+     本来的形状（心跳的 context 字段），port 的视图已经按"一条心跳两个分量"在做。代价中等偏上：读的安全证明里对
+     回声包的推理（`ReadAcksOk`、`ReadsBlocked`）要挪到带 ctx 的 AppendResponse 上，估一到两周。这是唯一让 spec
+     真变小的一档。
+  3. 把"同一条消息的几种结果"合成一个动作，净减 5（23 → 18）：`LGrantVote` + `LRejectVote`；`LHandleAppendResponse` +
+     `LHandleAppendReject`；`LFollowerAppendEntries` + `LFollowerHeartbeat` + `LRejectAppendEntries` +
+     `LFollowerStaleAppend`。raft.tla 就是这么写的（一条 HandleAppendEntriesRequest 里几种结果）；当初拆开是为了
+     ghost log 一段闭一个动作、参数好绑定。这一档是账面上的：内部还是那几个 case，model checking 的状态空间不变，
+     好处是和 raft.tla 对得上。留到 B26 那条有结论之后再做：合并 AppendEntries 的处理时正好一起看 stale-append
+     那支（B26 的根子）要不要保留。
+  - 再往下：`LClientRequest` + `LProposeConfChange` 合成"leader 追加一条 entry"（−1），等 A9-2 之后（追加 conf entry
+    的守卫还会变）。不动的：`LShareCommit` / `LLearnCommit`、读的三条（刚拆的）、`LTimeout` / `LBecomeLeader` /
+    `LReceiveVoteGranted`（raft.tla 也是三条）、`LAdvanceCommitIndex`。
+  - 走完是 27 → 18；raft.tla 约 10 条，剩下的差距是 raft.tla 没有的东西：ReadIndex、成员变更、`ShareCommit` /
+    `LearnCommit`。
 - 估计：一到两周，不确定性在第 3 步。
 - **进展（2026-09-24）**：第 1、2、4、5 步做完，第 3 步做了一半（`LCommitByVote` 换成 `LLearnCommit`，term 条件
   **保留**）。落地和设计有两处出入：(a) 读请求回复 `ReadIndexResp` 不拆成"原消息 + `CommitInfo`"，仍直接触发
