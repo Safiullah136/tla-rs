@@ -154,6 +154,10 @@ pub enum ActionLabel {
     SendReadProbe { follower: int, ctx: int },
     ReadAck { probe_term: int, ctx: int },
     ReadRecvAck { ack_term: int, ctx: int, voter: int },
+    /// The leader answers the reads up to `ctx` (a quorum of its current
+    /// configuration acknowledged it): spontaneous, right after the count, the
+    /// request (a single server) or the configuration change that made it so.
+    ReadAnswer { ctx: int },
     /// [A9] membership: the initial configuration is loaded (raft-rs
     /// `Raft::new`), the leader proposes one change, the host applies the
     /// next committed change. All spontaneous.
@@ -388,6 +392,7 @@ pub open spec fn action_holds(
         ActionLabel::SendReadProbe { follower, ctx } => LSendReadProbe(s, s_, c, follower, ctx, sent),
         ActionLabel::ReadAck { probe_term, ctx } => LReadAck(s, s_, c, probe_term, ctx, sent),
         ActionLabel::ReadRecvAck { ack_term, ctx, voter } => LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent),
+        ActionLabel::ReadAnswer { ctx } => LReadAnswer(s, s_, c, ctx, sent),
         ActionLabel::LoadConfig => LLoadConfig(s, s_, c, sent),
         ActionLabel::ProposeConfChange { change } => LProposeConfChange(s, s_, c, change, sent),
         ActionLabel::ApplyConfChange { conf_index } => LApplyConfChange(s, s_, c, conf_index, sent),
@@ -512,6 +517,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             // not see (like a client request); a probe rides a heartbeat.
             ActionLabel::ReadRequest { .. } => true,
             ActionLabel::SendReadProbe { .. } => true,
+            ActionLabel::ReadAnswer { .. } => true,
             // [A9] the three membership actions are spontaneous: a load at
             // construction, a proposal (a local message the model does not
             // see), an apply by the host
@@ -791,6 +797,7 @@ pub proof fn lemma_action_refines_atomic(
         ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
             assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
         },
+        ActionLabel::ReadAnswer { ctx } => { assert(LReadAnswer(s, s_, c, ctx, sent)); },
         ActionLabel::LoadConfig => { assert(LLoadConfig(s, s_, c, sent)); },
         ActionLabel::ProposeConfChange { change } => { assert(LProposeConfChange(s, s_, c, change, sent)); },
         ActionLabel::ApplyConfChange { conf_index } => { assert(LApplyConfChange(s, s_, c, conf_index, sent)); },
@@ -1725,6 +1732,7 @@ pub open spec fn dst_ok(label: ActionLabel, trigger: Option<Entry>, dst: int) ->
         ActionLabel::SendReadProbe { follower, .. } => dst == follower,
         ActionLabel::ReadRequest { .. } => true,
         ActionLabel::ReadRecvAck { .. } => true,
+        ActionLabel::ReadAnswer { .. } => true,
         // [A9] no sends
         ActionLabel::LoadConfig => true,
         ActionLabel::ProposeConfChange { .. } => true,

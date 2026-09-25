@@ -128,6 +128,7 @@ pub open spec fn spontaneous(label: ActionLabel) -> bool {
     ||| label is ShareCommit // a broadcast, like Timeout
     ||| label is ReadRequest // [A8] a local/forwarded message the model does not see
     ||| label is SendReadProbe // [A8] a leader send, like SendAppendEntries
+    ||| label is ReadAnswer // the answers, routed by the origin each names
     ||| label is LoadConfig // [A9] construction, proposal (a local message), the host's apply
     ||| label is ProposeConfChange
     ||| label is ApplyConfChange
@@ -603,6 +604,9 @@ pub proof fn lemma_seg_action(
         ActionLabel::ShareCommit { commit, commit_term } => {
             assert(LShareCommit(s, s_, c, commit, commit_term, sent));
         },
+        ActionLabel::ReadAnswer { ctx } => {
+            assert(LReadAnswer(s, s_, c, ctx, sent));
+        },
         _ => {
             // message-triggered: the label's compatibility pins the trigger
             // to a Recv whose payload carries the label's parameters
@@ -807,26 +811,27 @@ pub proof fn lemma_ds_step_next(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, s
                     assert(target == Option::Some(follower));
                     assert(pkt_routed(rf, target, pkt.dst));
                 },
-                // [A8] a read's answers are ReadIndexResp packets, routed freely
-                ActionLabel::ReadRequest { ctx, has_origin, origin } => {
-                    assert(LReadRequest(s, s_, c, ctx, has_origin, origin, sent));
+                // [A8] a read's answers are ReadIndexResp packets, routed freely;
+                // a request and an echo count send nothing
+                ActionLabel::ReadAnswer { ctx } => {
+                    assert(LReadAnswer(s, s_, c, ctx, sent));
                     assert(rf is None);
                     assert(target is None);
                     assert(pkt_routed(rf, target, pkt.dst));
                     let x = choose|x: int| 0 <= x < sent.len() && pkt.msg == #[trigger] sent[x];
-                    lemma_read_request_origin(s, s_, c, ctx, has_origin, origin, sent, x);
+                    lemma_read_answer_origin(s, s_, c, ctx, sent, x);
                     vstd::set_lib::lemma_int_range(0, n);
                     assert(c.servers.contains(pkt.msg->ReadIndexResp_origin));
                 },
+                ActionLabel::ReadRequest { ctx, has_origin, origin } => {
+                    assert(LReadRequest(s, s_, c, ctx, has_origin, origin, sent));
+                    assert(sent == Seq::<LRaftMessage>::empty());
+                    assert(false);
+                },
                 ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
                     assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
-                    let x = choose|x: int| 0 <= x < sent.len() && pkt.msg == #[trigger] sent[x];
-                    lemma_read_recv_ack_sends(s, s_, c, ack_term, ctx, voter, sent, x);
-                    assert(pkt.msg is ReadIndexResp);
-                    assert(pkt_routed_msg(rf, target, pkt));
-                    lemma_read_recv_ack_origin(s, s_, c, ack_term, ctx, voter, sent, x);
-                    vstd::set_lib::lemma_int_range(0, n);
-                    assert(c.servers.contains(pkt.msg->ReadIndexResp_origin));
+                    assert(sent == Seq::<LRaftMessage>::empty());
+                    assert(false);
                 },
                 _ => {
                     let src = rf->0;

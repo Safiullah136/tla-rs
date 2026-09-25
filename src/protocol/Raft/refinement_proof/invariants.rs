@@ -664,7 +664,8 @@ verus! {
             let i = choose |i: int| 0 <= i < sp.len() && p.msg == #[trigger] sp[i];
             assert(c.my_id == sid);
             if (exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sp))
-                || (exists |f: int, ctx: int| LSendReadProbe(s, s_, c, f, ctx, sp)) {
+                || (exists |f: int, ctx: int| LSendReadProbe(s, s_, c, f, ctx, sp))
+                || (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sp)) {
                 lemma_read_actions_send_reads(s, s_, c, sp, i);
             }
             if rf is Some {

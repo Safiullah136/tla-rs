@@ -206,6 +206,10 @@ joint 走配置门（`enter_joint()` 为 None 才进门）。设计在 `spec/raf
   `LShareCommit` 的次数，它会增加不确定性。
 - 和后面两项的关系：B26 在上面的 pre-vote 改法里一并解决，下一项只剩确认与收尾；joint consensus 的新动作从
   一开始就按这个标准写。
+- **第二项：读请求（2026-09-25 做完）**。入队、计数、答复拆成三个动作，答复是一条一般规则（`LReadAnswer`：待答读的
+  ack 是当前配置的多数派就答到它为止）；raft-rs 的三个捷径都是这条规则紧跟在前一步之后。B35 里"apply 时 leader 有
+  待答的读"由此进门（`settle_reads` 验证）。队列 / ack 集合 / 已答 context 集合三样数据判断为必要，保留（理由在
+  `../spec/raft-spec.md` A8 段末）。账见 `port-audit.md` §6.11。
 - 估计：一到两周，不确定性在第 3 步。
 - **进展（2026-09-24）**：第 1、2、4、5 步做完，第 3 步做了一半（`LCommitByVote` 换成 `LLearnCommit`，term 条件
   **保留**）。落地和设计有两处出入：(a) 读请求回复 `ReadIndexResp` 不拆成"原消息 + `CommitInfo`"，仍直接触发

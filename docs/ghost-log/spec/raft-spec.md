@@ -164,13 +164,23 @@ applied）。
 
 | 动作 | raft-rs | 守卫 / 效果 |
 |---|---|---|
-| `LReadRequest(ctx, has_origin, origin)` | `step_leader` 的 `MsgReadIndex`（本地或转发来的请求，模型看不见的消息，Tick 组） | Leader、`log[commit-1].term == term`（`commit_to_current_term`）、ctx 未挂起也未答过；push `{ctx, commit_index, origin, acks: {me}}`；单节点集群立即达 quorum 并答复 |
+| `LReadRequest(ctx, has_origin, origin)` | `step_leader` 的 `MsgReadIndex`（本地或转发来的请求，模型看不见的消息，Tick 组） | Leader、`log[commit-1].term == term`（`commit_to_current_term`）、ctx 未挂起也未答过；push `{ctx, commit_index, origin, acks: {me}}`（2026-09-25 前：单节点集群在这一步里立即答复；现在答复统一走 `LReadAnswer`） |
 | `LSendReadProbe(follower, ctx)` | `bcast_heartbeat(_with_ctx)`：带 context 的心跳的第 1 分量 | ctx 挂起；发 `ReadProbe{term, ctx}` |
 | `LReadAck(term, ctx)` | `handle_heartbeat` 回声 context（应答的第 1 分量） | `term == current_term`；不改状态 |
-| `LReadRecvAck(term, ctx, voter)` | `handle_heartbeat_response` 的 `recv_ack` + `advance` | Leader、同任期、ctx 挂起；给 ctx 加 voter；达 quorum 则弹出到 ctx 为止的全部读，退役其 context，逐条回 `ReadIndexResp`（只回转发来的） |
+| `LReadRecvAck(term, ctx, voter)` | `handle_heartbeat_response` 的 `recv_ack` | Leader、同任期、ctx 挂起；给 ctx 加 voter（2026-09-25 前这一步还顺带答复凑齐 quorum 的读） |
+| `LReadAnswer(ctx)`（2026-09-25） | `advance`（回声凑齐 quorum、单节点刚入队、配置变更后重判，三处同一个循环） | Leader、ctx 挂起、`acks ∩ config` 是**当前** `config` 的多数派；弹出到 ctx 为止的全部读，退役其 context，逐条回 `ReadIndexResp`（只回转发来的） |
 
 follower 收到 `ReadIndexResp` 走已有的 `LLearnCommit(term, index, term)`（2026-09-24 前叫 `LCommitByVote`；raft-rs 的 `maybe_commit(m.index, m.term)`），
 `CommitInfoOk`（原 `VoteCommitInfoOk`）覆盖这种包（读索引是 leader 本任期已提交的条目）。LNextAtomic 22 → 26 分支。
+
+**读请求的精简（spec 精简第二项，2026-09-25）**：入队、计数、答复拆成三个动作，答复只有一条一般规则——某条待答读的
+ack 是 leader**当前**配置的多数派，就把它和排在它前面的读一起答掉（`LReadAnswer`）。raft-rs 的三个捷径（单节点入队即答、
+回声凑齐 quorum 立即答、配置变更后重判最新一条）都只是这条规则紧跟在相应那一步之后，不再各自成为动作里的分支；
+`LReadRequest` / `LReadRecvAck` 因此只剩入队 / 计数。原先 A9 挡在门外的"apply 时 leader 有待答的读"（B35 的一条）
+由此进门。队列、每条读的 ack 集合、已答 context 集合三样数据保留：队列给出"前面的读"这个顺序，ack 集合是节点本地
+对回声的记录，已答集合把"context 一任期只用一次"这个 raft-rs 调用方契约（B31）写进守卫——少了它，旧一轮的回声
+会被算进新一轮。安全证明：`ReadsBlocked` 等不变量不动，归纳按动作拆开（`settle_facts` 加一个"是否答复"的标志），
+`lemma_ready_fresh_covered`（单节点当步答复）删掉。LNextAtomic 24 → 25 分支。
 `read_ctxs` 用插入递归定义（vstd 的 `Set::new` 现在返回 `Option`），`read_pos` 用 `choose`（context 在
 守卫下唯一）。
 
@@ -306,7 +316,7 @@ Raft 首个 blocker 变为消息域展开（8 字段 AppendEntries），`docs/mo
 | `LTimeout` | 加：`my_id ∈ config`（promotable）；`(conf_index, commit_index]` 内没有配置条目（hup 守卫） | 不变 |
 | `LBecomeLeader` / `LReceiveVoteAndBecomeLeader` | `votes_granted ∩ config` 是 `config` 的多数派（非 voter 的票记下但不计） | 不变 |
 | `LAdvanceCommitIndex` | `replicator_count` 只数 `config` 里的节点（leader 自己不在 `config` 时不算） | 不变 |
-| `LReadRequest` / `LReadRecvAck` | `read_quorum_reached`：`acks ∩ config` 是 `config` 的多数派 | 不变 |
+| `LReadAnswer`（2026-09-25 前在 `LReadRequest` / `LReadRecvAck` 里） | `read_quorum_reached`：`acks ∩ config` 是 `config` 的多数派 | 不变 |
 | `LClientRequest` | 不变 | 条目 `change = NoChange` |
 | 其余 | 不变：投票不看成员（raft-rs 被移除的节点仍然投票）；`match_index` 可记全集任何节点 | — |
 

@@ -111,6 +111,8 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
             LReadAck(s, s_, c, pt, ctx, sent_packets)
     ||| exists |at: int, ctx: int, v: int, sent_packets: Seq<LRaftMessage>|
             LReadRecvAck(s, s_, c, at, ctx, v, sent_packets)
+    ||| exists |ctx: int, sent_packets: Seq<LRaftMessage>|
+            LReadAnswer(s, s_, c, ctx, sent_packets)
     // [A9] membership: load at construction, propose one change, apply the
     // next committed change.
     ||| exists |sent_packets: Seq<LRaftMessage>|

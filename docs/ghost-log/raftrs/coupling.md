@@ -285,10 +285,11 @@ Follower 时无标记写入，stutter。
 | `LFollowerHeartbeat` | `handle_heartbeat` | Recv(AppendEntries 心跳视图) |
 | `LLearnCommit`（2026-09-24 前叫 `LCommitByVote`） | `maybe_commit_by_vote`（拒票路径、投票响应路径）：重开一个 Recv 组接收消息的 `CommitInfo` 分量 | Recv(CommitInfo) |
 | `LShareCommit`（2026-09-24 起，取代 A7-2 的 `LPreVote` / `LGrantPreVote` / `LRejectPreVote`） | `campaign_kind`（投票 / pre-vote 请求的 commit 位置，`share_commit_seg`）；`step` 投票分支里回复的第 1 分量（发 wire 消息前先记）；`step` 的 PreVote 拒绝分支（含 `<` 前奏的空分享） | Tick / Recv 组内均可（自发，广播） |
-| `LReadRequest`（A8） | `step_leader` 的 `MsgReadIndex` 臂，拆成 `step_leader_read_index`（`step_leader` 本身已到 rlimit）：`commit_to_current_term` 守卫 → 单节点直接答复（`handle_ready_read_index`），否则 `add_request` + 带 context 的心跳广播 | Tick（`MsgReadIndex` 是本地 / 转发消息） |
+| `LReadRequest`（A8） | `step_leader` 的 `MsgReadIndex` 臂，拆成 `step_leader_read_index`（`step_leader` 本身已到 rlimit）：`commit_to_current_term` 守卫 → `add_request` 入队（2026-09-25 起单节点也先入队，`[port, T3]`），然后单节点走 `settle_reads`（自己的 ack 就是 quorum：`LReadAnswer`），多节点发带 context 的心跳广播 | Tick（`MsgReadIndex` 是本地 / 转发消息） |
 | `LSendReadProbe`（A8） | `send_heartbeat(ctx)`：带 context 的心跳的第 1 分量（`ghost_emit` 每条消息按分量数发段） | Tick / Recv 组内 |
 | `LReadAck`（A8） | `handle_heartbeat` 回声 context：应答的两个分量在 wire push 之前各记一段（`lemma_wire_ok_send2`） | Recv(ReadProbe，心跳的第 1 分量) |
-| `LReadRecvAck`（A8） | `handle_heartbeat_response` 的读尾巴，拆成 `handle_read_ack`（同样为 rlimit）：`recv_ack`（`[pending_reads]`）→ `has_quorum` → `advance`（`[pending_reads] [served_ctxs]`）→ 逐条 `→ MsgReadIndexResp`；ctx 不再挂起则回滚 | Recv(ReadAck，应答的第 1 分量) |
+| `LReadRecvAck`（A8） | `handle_heartbeat_response` 的读尾巴，拆成 `handle_read_ack`（同样为 rlimit）：`recv_ack`（`[pending_reads]`）就闭合；ctx 不再挂起则回滚 | Recv(ReadAck，应答的第 1 分量) |
+| `LReadAnswer`（2026-09-25 起，从 `LReadRequest` / `LReadRecvAck` 里拆出来的一般动作） | `answer_reads`（三处共用的 `advance` 循环，`[port, T3]`）：`has_quorum` 为真后 `advance`（`[pending_reads] [served_ctxs]`）→ 逐条 `→ MsgReadIndexResp`。调用处：`handle_read_ack`（回声凑齐 quorum）、`settle_reads`（单节点刚入队的读；`post_conf_change` 的重判：leader 给自己再 ack 一次是空操作——`reads_ok` 保证自己的 ack 早已在内——再按新配置 `has_quorum`） | 自发；Tick / Recv 组内均可（答复按消息里的 origin 路由） |
 | `LLearnCommit`（A8 来源） | `step_follower` 的 `MsgReadIndexResp`：`read_states.push`（宿主输出，不建模）+ `maybe_commit(index, term)` | Recv(ReadIndexResp) |
 
 ## 5. 阻塞与待办
@@ -327,7 +328,7 @@ Follower 时无标记写入，stutter。
 | B32 | 边界条件（A8） | 空 context 的读请求：raft-rs 永远不会答复它（心跳把空 context 当"无"，`handle_heartbeat_response` 对空 context 直接返回），且 `msg_view_count` 以 context 非空区分两分量 | `step_pre`：`MsgReadIndex ⟹ entries[0].data 非空 ∧ term == 0 ∧ (from == INVALID ∨ from 是 voter)`；`valid_incoming` 判定并丢弃 |
 | B33 | 配置门（A8，已有） | `ReadOnlyOption::LeaseBased` 靠时钟，永久出界 | `config_in_gate_spec` 的 `read_only_option == Safe`（`reads_ok` 里也带着，`step_leader` 的 LeaseBased 分支证为不可达） |
 | B34 | 调用方契约（A9） | 配置提案指名的节点属于初始配置（universe）：rank 空间是静态全集，universe 外的 id 没有 rank | `Raft::propose_in_universe(m)`，`step` / `step_checked` 的 requires；形状（一个 AddNode / RemoveNode、非 0 节点）由 `valid_incoming` 判定 |
-| B35 | 这一刀门外（A9） | leader 移除自己（`gate_base` 要 `voters ∋ id`）；移除最后一个 voter（raft-rs 拒绝）；apply 时 leader 有待答的读（quorum 重判是要加的 spec 动作，`settle_reads_after_conf_change` external_body + `requires false`） | `Raft::apply_pre(cc)`：`RawNode::apply_conf_change_v2` 的 requires |
+| B35 | 这一刀门外（A9） | leader 移除自己（`gate_base` 要 `voters ∋ id`）；移除最后一个 voter（raft-rs 拒绝）。~~apply 时 leader 有待答的读~~——2026-09-25 起进门：`LReadAnswer` 按当前配置判 quorum，`post_conf_change` 的重判就是它（`settle_reads` 已验证） | `Raft::apply_pre(cc)`：`RawNode::apply_conf_change_v2` 的 requires |
 | B30 | 配置门（A7-5） | `batch_append` 的 `try_batching` 可把新 entries 并入队列里一条空追加，得到 `entries` 起点低于 `index + 1` 的 MsgAppend（上游见证 `batch_append_merges_into_empty_append_at_a_different_prev`）；上游无害，但 spec 无此形状的包 | `batch_append = false` 留门外（`gate_base` 的 `!batch_append`、`send_pre`）；纳入需要"载荷不超过 prev 的追加读作空追加"的视图规则与 follower 侧的等价证明，见 `port-audit.md` §6.5 |
 
 ## 6. 落地形态（A3 完成，2026-09-08）

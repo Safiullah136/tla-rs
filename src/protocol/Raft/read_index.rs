@@ -1,7 +1,7 @@
 //! [A8] Raft atomic spec, ReadIndex part (raft-rs read_only.rs,
 //! ReadOnlyOption::Safe). A separate file from raft.rs only because the
 //! transpiler parses raft.rs whole and its parser takes no quantifier
-//! attributes; these four actions are refinement-target only (not
+//! attributes; these five actions are refinement-target only (not
 //! transpiled) and join LNextAtomic in raft_refinement.rs.
 use crate::protocol::Raft::types::*;
 use crate::protocol::Raft::raft::*;
@@ -18,7 +18,15 @@ verus! {
     // the request was pending. The leader only takes reads after it has
     // committed an entry of its own term (raft-rs commit_to_current_term),
     // so the read index names an entry of the current term.
-    // All four are refinement-target only (not transpiled).
+    // Queueing a read, counting an echo and answering are three separate
+    // actions (spec simplification, 2026-09-25): the answer is one general
+    // rule -- a pending read whose acknowledgers are a majority of the
+    // leader's CURRENT configuration is answered, together with every read
+    // queued before it. raft-rs's shortcuts (a single server answers as it
+    // queues; an echo that completes a quorum answers at once; a
+    // configuration change re-checks the newest pending read) are all that
+    // rule, taken right after the step that made it true.
+    // All five are refinement-target only (not transpiled).
     // ----------------------------------------------------------------------
 
     /// The contexts of the pending reads (built by insertion: a finite set).
@@ -68,27 +76,21 @@ verus! {
         }
     }
 
-    /// The read queue after `ctx`'s acknowledgements are counted (`reads` is
-    /// the queue with the new acknowledgement in): when they reach a quorum,
-    /// every read up to and including `ctx` is answered and its context
-    /// retired (raft-rs ReadOnly::advance); otherwise nothing else moves.
-    pub open spec fn read_settle_ok(
-        s: LState, s_: LState, c: LConstants, reads: Seq<LReadReq>, ctx: int, sent_packets: Seq<LRaftMessage>,
+    /// The queue after every read up to and including `ctx` is answered and
+    /// its context retired (raft-rs ReadOnly::advance).
+    pub open spec fn read_answer_ok(
+        s: LState, s_: LState, c: LConstants, ctx: int, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
-        if read_quorum_reached(reads, ctx, s.config) {
-            let k = read_pos(reads, ctx);
-            // the answers go to servers (the reads were forwarded by followers)
-            &&& (forall |j: int| 0 <= j <= k && (#[trigger] reads[j]).has_origin ==> c.servers.contains(reads[j].origin))
-            &&& s_ == (LState {
-                pending_reads: reads.skip(k + 1),
-                served_ctxs: s.served_ctxs.union(read_ctxs(reads.take(k + 1))),
-                ..s
-            })
-            &&& sent_packets == read_responses(s.current_term, reads.take(k + 1))
-        } else {
-            &&& s_ == (LState { pending_reads: reads, ..s })
-            &&& sent_packets == Seq::<LRaftMessage>::empty()
-        }
+        let reads = s.pending_reads;
+        let k = read_pos(reads, ctx);
+        // the answers go to servers (the reads were forwarded by followers)
+        &&& (forall |j: int| 0 <= j <= k && (#[trigger] reads[j]).has_origin ==> c.servers.contains(reads[j].origin))
+        &&& s_ == (LState {
+            pending_reads: reads.skip(k + 1),
+            served_ctxs: s.served_ctxs.union(read_ctxs(reads.take(k + 1))),
+            ..s
+        })
+        &&& sent_packets == read_responses(s.current_term, reads.take(k + 1))
     }
 
     /// raft-rs `commit_to_current_term`: the leader has committed an entry
@@ -99,9 +101,8 @@ verus! {
 
     /// A read request (raft-rs MsgReadIndex at the leader: local, or forwarded
     /// by `origin`) is queued with the current commit index as its read index
-    /// and the leader's own acknowledgement; on a single-server cluster that
-    /// is already a quorum and the read is answered at once. A context names
-    /// one read per leader term (raft-rs: the caller's contract).
+    /// and the leader's own acknowledgement. A context names one read per
+    /// leader term (raft-rs: the caller's contract).
     pub open spec fn LReadRequest(
         s: LState, s_: LState, c: LConstants,
         ctx: int, has_origin: bool, origin: int, sent_packets: Seq<LRaftMessage>,
@@ -115,7 +116,8 @@ verus! {
         &&& !read_ctxs(s.pending_reads).contains(ctx)
         &&& !s.served_ctxs.contains(ctx)
         &&& (has_origin ==> c.servers.contains(origin))
-        &&& read_settle_ok(s, s_, c, s.pending_reads.push(req), ctx, sent_packets)
+        &&& s_ == (LState { pending_reads: s.pending_reads.push(req), ..s })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
     /// The leader probes a peer for a pending read (raft-rs: the heartbeat
@@ -142,7 +144,7 @@ verus! {
     }
 
     /// The leader counts an echo for a pending read at its term (raft-rs
-    /// ReadOnly::recv_ack) and answers the reads it completes.
+    /// ReadOnly::recv_ack).
     pub open spec fn LReadRecvAck(
         s: LState, s_: LState, c: LConstants,
         ack_term: int, ctx: int, voter: int, sent_packets: Seq<LRaftMessage>,
@@ -151,7 +153,22 @@ verus! {
         &&& ack_term == s.current_term
         &&& c.servers.contains(voter)
         &&& read_ctxs(s.pending_reads).contains(ctx)
-        &&& read_settle_ok(s, s_, c, read_acked(s.pending_reads, ctx, voter), ctx, sent_packets)
+        &&& s_ == (LState { pending_reads: read_acked(s.pending_reads, ctx, voter), ..s })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
+    /// The leader answers the reads up to a pending one whose acknowledgers
+    /// are a majority of its current configuration (raft-rs
+    /// ReadOnly::advance, taken when an echo completes the quorum, when a
+    /// single server queues a read, or when a configuration change shrinks
+    /// the quorum).
+    pub open spec fn LReadAnswer(
+        s: LState, s_: LState, c: LConstants, ctx: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s.role is Leader
+        &&& read_ctxs(s.pending_reads).contains(ctx)
+        &&& read_quorum_reached(s.pending_reads, ctx, s.config)
+        &&& read_answer_ok(s, s_, c, ctx, sent_packets)
     }
 
 
@@ -324,28 +341,26 @@ verus! {
         }
     }
 
-    /// [A8] What a read settlement sends: ReadIndexResp packets only.
-    pub proof fn lemma_read_settle_sends(
-        s: LState, s_: LState, c: LConstants, reads: Seq<LReadReq>, ctx: int, sent: Seq<LRaftMessage>, x: int,
+    /// [A8] What a read answer sends: ReadIndexResp packets only.
+    pub proof fn lemma_read_answer_sends(
+        s: LState, s_: LState, c: LConstants, ctx: int, sent: Seq<LRaftMessage>, x: int,
     )
-        requires read_settle_ok(s, s_, c, reads, ctx, sent), 0 <= x < sent.len(),
+        requires LReadAnswer(s, s_, c, ctx, sent), 0 <= x < sent.len(),
         ensures sent[x] is ReadIndexResp,
     {
-        if read_quorum_reached(reads, ctx, s.config) {
-            let k = read_pos(reads, ctx);
-            lemma_read_responses_shape(s.current_term, reads.take(k + 1), x);
-        }
+        let k = read_pos(s.pending_reads, ctx);
+        lemma_read_responses_shape(s.current_term, s.pending_reads.take(k + 1), x);
     }
 
     /// [A8] Every read answer names a server as its origin (LReadRequest's
-    /// guard, kept by the settlement's guard).
-    pub proof fn lemma_read_settle_origin(
-        s: LState, s_: LState, c: LConstants, reads: Seq<LReadReq>, ctx: int, sent: Seq<LRaftMessage>, x: int,
+    /// guard, kept by the answer's guard).
+    pub proof fn lemma_read_answer_origin(
+        s: LState, s_: LState, c: LConstants, ctx: int, sent: Seq<LRaftMessage>, x: int,
     )
-        requires read_settle_ok(s, s_, c, reads, ctx, sent), 0 <= x < sent.len(),
+        requires LReadAnswer(s, s_, c, ctx, sent), 0 <= x < sent.len(),
         ensures sent[x] is ReadIndexResp, c.servers.contains(sent[x]->ReadIndexResp_origin),
     {
-        assert(read_quorum_reached(reads, ctx, s.config));
+        let reads = s.pending_reads;
         let k = read_pos(reads, ctx);
         lemma_read_responses_elem(s.current_term, reads.take(k + 1), x);
         let y = choose |y: int| 0 <= y < reads.take(k + 1).len() && (#[trigger] reads.take(k + 1)[y]).has_origin
@@ -361,11 +376,7 @@ verus! {
         requires LReadRequest(s, s_, c, ctx, has_origin, origin, sent), 0 <= x < sent.len(),
         ensures sent[x] is ReadIndexResp, c.servers.contains(sent[x]->ReadIndexResp_origin),
     {
-        let req = LReadReq {
-            ctx: ctx, read_index: s.commit_index, has_origin: has_origin, origin: origin,
-            acks: Set::<int>::empty().insert(c.my_id),
-        };
-        lemma_read_settle_origin(s, s_, c, s.pending_reads.push(req), ctx, sent, x);
+        // a request sends nothing
     }
 
     pub proof fn lemma_read_recv_ack_origin(
@@ -374,7 +385,7 @@ verus! {
         requires LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent), 0 <= x < sent.len(),
         ensures sent[x] is ReadIndexResp, c.servers.contains(sent[x]->ReadIndexResp_origin),
     {
-        lemma_read_settle_origin(s, s_, c, read_acked(s.pending_reads, ctx, voter), ctx, sent, x);
+        // an echo count sends nothing
     }
 
     pub proof fn lemma_read_request_sends(
@@ -383,11 +394,6 @@ verus! {
         requires LReadRequest(s, s_, c, ctx, has_origin, origin, sent), 0 <= x < sent.len(),
         ensures sent[x] is ReadIndexResp,
     {
-        let req = LReadReq {
-            ctx: ctx, read_index: s.commit_index, has_origin: has_origin, origin: origin,
-            acks: Set::<int>::empty().insert(c.my_id),
-        };
-        lemma_read_settle_sends(s, s_, c, s.pending_reads.push(req), ctx, sent, x);
     }
 
     pub proof fn lemma_read_recv_ack_sends(
@@ -396,6 +402,5 @@ verus! {
         requires LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent), 0 <= x < sent.len(),
         ensures sent[x] is ReadIndexResp,
     {
-        lemma_read_settle_sends(s, s_, c, read_acked(s.pending_reads, ctx, voter), ctx, sent, x);
     }
 }

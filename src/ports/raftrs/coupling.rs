@@ -1486,11 +1486,12 @@ impl<T: Storage> Raft<T> {
             // the configuration since (the quorum counts voters only)
             &&& (st.req.from == INVALID_ID || self.universe().contains(st.req.from))
             &&& st.acks@.subset_of(self.universe())
+            // the leader's own acknowledgement is counted at the request (raft-rs
+            // `add_request`): what the re-check's self-acknowledgement relies on
+            &&& st.acks@.contains(self.r.id)
             // B32: a queued context is non-empty (its heartbeats carry it)
             &&& self.r.read_only.ctx_at(i).len() > 0
         }
-        // a single server answers every read at once: nothing is ever queued
-        &&& self.voters().len() == 1 ==> self.r.read_only.len() == 0
     }
 
     /// [A8] The view's contexts are distinct: the queue's byte strings are
@@ -1688,7 +1689,7 @@ impl<T: Storage> Raft<T> {
     /// the status map (an acknowledgement of a context no longer pending).
     pub proof fn lemma_reads_ok_same_queue(&self, pre: &Raft<T>)
         requires
-            pre.reads_ok(), self.voters() == pre.voters(), self.universe() == pre.universe(),
+            pre.reads_ok(), self.voters() == pre.voters(), self.universe() == pre.universe(), self.r.id == pre.r.id,
             self.r.read_only.option == pre.r.read_only.option,
             self.r.read_only.read_index_queue@ == pre.r.read_only.read_index_queue@,
             self.r.read_only.pending_read_index@ == pre.r.read_only.pending_read_index@,
@@ -1698,6 +1699,7 @@ impl<T: Storage> Raft<T> {
             let st = #[trigger] self.r.read_only.status_at(i);
             &&& (st.req.from == INVALID_ID || self.universe().contains(st.req.from))
             &&& st.acks@.subset_of(self.universe())
+            &&& st.acks@.contains(self.r.id)
             &&& self.r.read_only.ctx_at(i).len() > 0
         } by {
             assert(self.r.read_only.status_at(i) == pre.r.read_only.status_at(i));
@@ -1733,47 +1735,6 @@ impl<T: Storage> Raft<T> {
         }
     }
 
-    /// A single-server leader answers the read it was just asked: the queue
-    /// stays empty, the context is retired, and the spec's settlement pops
-    /// the one queued record.
-    pub proof fn lemma_read_request_singleton(&self, pre: &Raft<T>, req: LReadReq, ctx: Seq<u8>)
-        requires
-            pre.wf(), pre.gate_base(), pre.c_bound(), self.wf(), self.c_bound(),
-            self.voters() == pre.voters(), self.universe() == pre.universe(), self.r.id == pre.r.id, (self.c == pre.c && self.universe == pre.universe),
-            pre.voters().len() == 1,
-            self.r.read_only == pre.r.read_only,
-            req.ctx == ctx_view(ctx), req.acks == Set::<int>::empty().insert(pre.c@.my_id),
-            self.served_g@ == pre.served_g@.insert(req.ctx),
-        ensures
-            pre.reads_view() =~= Seq::<LReadReq>::empty(),
-            self.reads_view() =~= Seq::<LReadReq>::empty(),
-            read_quorum_reached(seq![req], req.ctx, self.config_view()),
-            read_pos(seq![req], req.ctx) == 0,
-            seq![req].skip(1) =~= Seq::<LReadReq>::empty(),
-            pre.served_g@.union(read_ctxs(seq![req].take(1))) =~= self.served_g@,
-    {
-        assert(pre.r.read_only.len() == 0);
-        assert(req.acks.len() == 1) by {
-            assert(req.acks =~= Set::<int>::empty().insert(pre.c@.my_id));
-            vstd::set::lemma_set_insert_len(Set::<int>::empty(), pre.c@.my_id);
-        }
-        assert(self.voters().subset_of(self.universe()));
-        lemma_idx_view_len(self.universe(), self.voters());
-        assert(self.config_view().len() == 1);
-        assert(majority(self.config_view()) == 1);
-        // [A9] the leader's own index is in its configuration
-        pre.lemma_my_id_in_config();
-        assert(self.config_view() == pre.config_view());
-        assert(req.acks.intersect(self.config_view()) =~= req.acks);
-        assert(seq![req][0].ctx == req.ctx);
-        lemma_read_pos_unique(seq![req], req.ctx, 0);
-        assert(seq![req].take(1) =~= seq![req]);
-        assert(read_ctxs(seq![req]) =~= Set::<int>::empty().insert(req.ctx)) by {
-            assert(seq![req].drop_last() =~= Seq::<LReadReq>::empty());
-            assert(read_ctxs(Seq::<LReadReq>::empty()) =~= Set::<int>::empty());
-            assert(seq![req].last() == req);
-        }
-    }
 
     /// [A8 B31] A read context this leader has not seen at its term: neither
     /// pending nor already answered (raft-rs asks the caller for a unique
@@ -3763,7 +3724,6 @@ impl<T: Storage> Raft<T> {
         &&& (v.changes[0].change_type == ConfChangeType::RemoveNode ==>
                 v.changes[0].node_id != self.r.id
                 && self.voters() != Set::<u64>::empty().insert(v.changes[0].node_id))
-        &&& (self.r.state == StateRole::Leader ==> self.r.read_only.len() == 0)
     }
 
     /// [A9] What advancing the applied cursor asks of the host: every

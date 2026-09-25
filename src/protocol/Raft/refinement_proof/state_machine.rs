@@ -264,6 +264,7 @@ verus! {
                     LReadRequest(s, s_, c, ctx, ho, o, sent_packets)))
             ||| (received_from is None && (exists |follower: int, ctx: int|
                     LSendReadProbe(s, s_, c, follower, ctx, sent_packets) && target == Some(follower)))
+            ||| (received_from is None && target is None && (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent_packets)))
             // [A9] membership: load at construction, one proposed change, one applied change
             ||| (received_from is None && target is None && LLoadConfig(s, s_, c, sent_packets))
             ||| (received_from is None && target is None && (exists |ch: LConfChange| LProposeConfChange(s, s_, c, ch, sent_packets)))
@@ -299,6 +300,7 @@ verus! {
             ||| (received_from is None && (exists |cm: int, ct: int| LShareCommit(s, s_, c, cm, ct, sent_packets)))
             ||| (received_from is None && (exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent_packets))) // [A8]
             ||| (received_from is None && (exists |follower: int, ctx: int| LSendReadProbe(s, s_, c, follower, ctx, sent_packets))) // [A8]
+            ||| (received_from is None && (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent_packets)))
             ||| (received_from is None && LLoadConfig(s, s_, c, sent_packets)) // [A9]
             ||| (received_from is None && (exists |ch: LConfChange| LProposeConfChange(s, s_, c, ch, sent_packets)))
             ||| (received_from is None && (exists |i: int| LApplyConfChange(s, s_, c, i, sent_packets)))
@@ -728,12 +730,16 @@ verus! {
         requires
             0 <= i < sent.len(),
             (exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent))
-            || (exists |f: int, ctx: int| LSendReadProbe(s, s_, c, f, ctx, sent)),
+            || (exists |f: int, ctx: int| LSendReadProbe(s, s_, c, f, ctx, sent))
+            || (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent)),
         ensures sent[i] is ReadProbe || sent[i] is ReadIndexResp,
     {
         if exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent) {
             let (ctx, ho, o) = choose |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent);
             lemma_read_request_sends(s, s_, c, ctx, ho, o, sent, i);
+        } else if exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent) {
+            let ctx = choose |ctx: int| LReadAnswer(s, s_, c, ctx, sent);
+            lemma_read_answer_sends(s, s_, c, ctx, sent, i);
         }
     }
 
@@ -752,12 +758,14 @@ verus! {
         ensures
             !(exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent)),
             !(exists |f: int, ctx: int| LSendReadProbe(s, s_, c, f, ctx, sent)),
+            !(exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent)),
             forall |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)]
                 ds.network.contains(pkt) && RaftMessageAction(s, s_, c, pkt.msg, sent)
                 ==> !(pkt.msg is ReadProbe) && !(pkt.msg is ReadAck) && !(pkt.msg is ReadIndexResp),
     {
         if (exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent))
-            || (exists |f: int, ctx: int| LSendReadProbe(s, s_, c, f, ctx, sent)) {
+            || (exists |f: int, ctx: int| LSendReadProbe(s, s_, c, f, ctx, sent))
+            || (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent)) {
             lemma_read_actions_send_reads(s, s_, c, sent, i);
         }
         assert forall |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)]

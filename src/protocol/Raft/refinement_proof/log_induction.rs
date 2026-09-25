@@ -828,6 +828,7 @@ verus! {
                 StepKind::SendReadProbe { .. } => {},
                 StepKind::ReadAck { .. } => {},
                 StepKind::ReadRecvAck { .. } => {},
+                StepKind::ReadAnswer { .. } => {},
                 _ => { assert(false); },
             }
         }

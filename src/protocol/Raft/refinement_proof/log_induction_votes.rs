@@ -83,6 +83,11 @@ verus! {
                     lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, st.sent, i);
                 }
             },
+            StepKind::ReadAnswer { ctx } => {
+                assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
+                    lemma_read_answer_sends(s, s_, c, ctx, st.sent, i);
+                }
+            },
             _ => { assert(st.sent.len() == 0); },
         }
     }

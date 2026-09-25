@@ -504,11 +504,11 @@ spec 与安全证明先落地（`../spec/raft-spec.md` §7）；端口这一刀�
   `simple_gated` 受信、`enter/leave_joint_gated` `requires false`（门外），`ProgressTracker::apply_conf` 进
   `verus!`（T3 索引循环，契约 `applied_changes`）；`post_conf_change` 转为验证（T3：`iter_mut` 探测循环改键
   快照、`is_some_and` 改 match），读队列收尾 `settle_reads_after_conf_change` 留 external_body +
-  `requires false`（这一刀门外：apply 时 leader 无待答的读）。
+  `requires false`（这一刀门外：apply 时 leader 无待答的读；2026-09-25 起已验证，改名 `settle_reads`，见 §6.11）。
 - **raw_node.rs**：`apply_conf_change_v2`（验证入口，`apply_pre`）；`advance` / `advance_apply(_to)` /
   `advance_checked` 要 `apply_ok`；`step` / `step_checked` 要 `propose_in_universe`（B34）。
 - **门（新行，coupling.md §5）**：B34 配置提案指名的节点属于初始配置（universe 是 ghost，判定不了，是调用方
-  契约）；B35 这一刀不覆盖：leader 移除自己、移除最后一个 voter（raft-rs 拒绝）、apply 时有待答的读
+  契约）；B35 这一刀不覆盖：leader 移除自己、移除最后一个 voter（raft-rs 拒绝）、apply 时有待答的读（2026-09-25 起进门，§6.11）
   （读 quorum 重判是要加的 spec 动作）。
 - **差分测试**：cfg 5——随机单节点加减（v1 / v2 载荷各半），宿主按序 apply 再 advance；配置条目按解码内容
   比（两边 codec 不同，字节不可比）；状态行加 voters。
@@ -553,6 +553,20 @@ ghost 记录：
 
 `implementation/Raft`（原 tla-rs 实现）跟着重生成：`host.rs` / `ghost_log_support.rs` / `ghost_log_exp.rs` 里投票消息去掉 commit
 字段，`RaftMessage` 6 个变体（`CommitInfo` 在复合层 `LHandleMessage` 里忽略）。
+
+### 6.11 spec 精简第二项：读请求的入队 / 计数 / 答复分开（2026-09-25）
+
+spec 侧加 `LReadAnswer`，`LReadRequest` / `LReadRecvAck` 只剩入队 / 计数（`../spec/raft-spec.md` A8 段末）。port 版代码：
+
+| 站点 | 改动 |
+|---|---|
+| `answer_reads`（新，`[port, T3]`） | raft-rs 在三处各写了一遍的 `advance` 循环写成一个函数：闭 `LReadAnswer`，在当时开着的组里（Tick 或 Recv 都行） |
+| `handle_read_ack` | `recv_ack` 后就闭 `LReadRecvAck`；`has_quorum` 为真再调 `answer_reads` |
+| `step_leader_read_index` | `[port, T3]`：单节点也先 `add_request` 入队（闭 `LReadRequest`），再走 `settle_reads`（自己的 ack 是 quorum）；原来的"单节点不入队直接答"删掉。对外效果相同：同一条答复，之后队列为空 |
+| `settle_reads`（原 `settle_reads_after_conf_change`，external_body + `requires false` → 验证） | leader 给自己 `recv_ack` 是空操作（`reads_ok` 新增一条：每条待答读的 ack 里都有 leader 自己，`add_request` 放进去的），视图不变、不记 ghost；然后按新配置 `has_quorum`，真则 `answer_reads` |
+| `apply_pre` / `post_conf_change` | 去掉"leader 无待答的读"的前置条件；B35 的这一条退役 |
+
+`reads_ok` 多的那一条在 `add_request`（ack = {self}）、`recv_ack`（只增）、`advance`（取后缀）三处各自成立。
 
 ## 7. diff-2 规则（A3 起生效）
 

@@ -103,6 +103,7 @@ verus! {
             StepKind::SendReadProbe { .. } => {},
             StepKind::ReadAck { .. } => {},
             StepKind::ReadRecvAck { .. } => {},
+            StepKind::ReadAnswer { .. } => {},
         }
     }
 
@@ -560,6 +561,9 @@ verus! {
             StepKind::ReadRecvAck { term, ctx, voter, .. } => {
                 lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, st.sent, i);
             },
+            StepKind::ReadAnswer { ctx } => {
+                lemma_read_answer_sends(s, s_, c, ctx, st.sent, i);
+            },
             StepKind::Timeout => { assert(st.sent[0] is RequestVote); },
             StepKind::GrantVote { .. } => { assert(st.sent[0] is VoteResponse); },
             StepKind::RejectVote { .. } => { assert(st.sent[0] is VoteResponse); },
@@ -639,6 +643,7 @@ verus! {
                         StepKind::SendReadProbe { .. } => {},
                         StepKind::ReadAck { .. } => {},
                         StepKind::ReadRecvAck { .. } => {},
+                        StepKind::ReadAnswer { .. } => {},
                     }
                 }
                 assert(conf_lag_log(s.log, s.conf_index));

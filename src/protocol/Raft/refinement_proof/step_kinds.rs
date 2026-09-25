@@ -49,6 +49,8 @@ verus! {
         SendReadProbe { follower: int, ctx: int },
         ReadAck { pkt: LRaftPacket, term: int, ctx: int },
         ReadRecvAck { pkt: LRaftPacket, term: int, ctx: int, voter: int },
+        /// The leader answers the reads up to `ctx` (spontaneous).
+        ReadAnswer { ctx: int },
         /// [A9] membership: the load at construction, a proposed change (one
         /// entry), an applied change (the configuration switches).
         LoadConfig,
@@ -203,6 +205,7 @@ verus! {
                 &&& pkt.msg == LRaftMessage::ReadAck { term, ctx, voter }
                 &&& LReadRecvAck(s, s_, c, term, ctx, voter, sent)
             },
+            StepKind::ReadAnswer { ctx } => LReadAnswer(s, s_, c, ctx, sent),
         }
     }
 
@@ -415,6 +418,11 @@ verus! {
             } else if exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent) {
                 let (ctx, ho, o) = choose |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent);
                 let k = StepKind::ReadRequest { ctx, has_origin: ho, origin: o };
+                assert(kind_holds(k, ds, server_id, s, s_, c, sent));
+                k
+            } else if exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent) {
+                let ctx = choose |ctx: int| LReadAnswer(s, s_, c, ctx, sent);
+                let k = StepKind::ReadAnswer { ctx };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             } else if LLoadConfig(s, s_, c, sent) {
