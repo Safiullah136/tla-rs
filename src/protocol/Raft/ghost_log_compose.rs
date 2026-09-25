@@ -123,8 +123,7 @@ pub open spec fn spontaneous(label: ActionLabel) -> bool {
     ||| label is SendAppendEntries
     ||| label is AdvanceCommitIndex
     ||| label is BecomeLeader
-    ||| label is LoseElection
-    ||| label is Abdicate // [A7-4]
+    ||| label is StepAside
     ||| label is ShareCommit // a broadcast, like Timeout
     ||| label is ReadRequest // [A8] a local/forwarded message the model does not see
     ||| label is SendReadProbe // [A8] a leader send, like SendAppendEntries
@@ -585,11 +584,8 @@ pub proof fn lemma_seg_action(
         ActionLabel::BecomeLeader => {
             assert(LBecomeLeader(s, s_, c, sent));
         },
-        ActionLabel::LoseElection => {
-            assert(LLoseElection(s, s_, c, sent));
-        },
-        ActionLabel::Abdicate => {
-            assert(LAbdicate(s, s_, c, sent));
+        ActionLabel::StepAside => {
+            assert(LStepAside(s, s_, c, sent));
         },
         ActionLabel::ReadRequest { ctx, has_origin, origin } => {
             assert(LReadRequest(s, s_, c, ctx, has_origin, origin, sent));
@@ -795,7 +791,7 @@ pub proof fn lemma_ds_step_next(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, s
                     assert(pkt.dst == follower);
                 },
                 ActionLabel::ClientRequest { .. } | ActionLabel::AdvanceCommitIndex { .. }
-                | ActionLabel::BecomeLeader | ActionLabel::LoseElection | ActionLabel::Abdicate => {
+                | ActionLabel::BecomeLeader | ActionLabel::StepAside => {
                     // no sends
                     assert(sent == Seq::<LRaftMessage>::empty());
                     assert(false);

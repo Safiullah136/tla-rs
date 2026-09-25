@@ -206,42 +206,22 @@ verus! {
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
-    /// Abdicate a candidacy (A0.5 hardening): a candidate returns to Follower
-    /// at the SAME term (raft-rs does this on a majority of vote rejections).
-    /// has_voted / voted_for are deliberately RETAINED -- resetting them at an
-    /// unchanged term would permit double voting; only the vote tally clears.
+    /// Step aside: a server returns to Follower at its CURRENT term, dropping
+    /// its vote tally and its reads; the vote it cast stays, the log, the
+    /// commit index and the match / next tables are what they were (spec
+    /// simplification, 2026-09-25: one action for a candidate that gives up its
+    /// election on a majority of refusals -- A0.5's LLoseElection -- and a
+    /// leader whose check_quorum found too few active followers -- A7-4's
+    /// LAbdicate). Giving up leadership or a candidacy is always safe: the
+    /// votes of this term are spent, so no second leader can arise at it, and
+    /// nothing committed is forgotten. When to step aside is implementation
+    /// policy, not safety content, so the action has no guard.
     // Refinement-target only (not transpiled): this action exists for the
     // ghost-log refinement and the atomic safety proof; no host code is
     // generated from it, so it carries no @automan directive.
-    pub open spec fn LLoseElection(
+    pub open spec fn LStepAside(
         s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
-        &&& s.role is Candidate
-        &&& s_ == (LState {
-            role: LServerRole::Follower,
-            votes_granted: Set::<int>::empty(),
-            pending_reads: Seq::<LReadReq>::empty(),
-            served_ctxs: Set::<int>::empty(),
-            ..s
-        })
-        &&& sent_packets == Seq::<LRaftMessage>::empty()
-    }
-
-    /// [A7-4] Abdicate: a leader returns to Follower at the SAME term without
-    /// having seen a higher one (raft-rs `check_quorum`: the leader steps down
-    /// when fewer than a quorum of followers were active over an election
-    /// timeout). has_voted / voted_for are retained (as in LLoseElection); the
-    /// vote tally clears; the log, the commit index and the match / next
-    /// tables are what they were. Safe for the same reason a crash would be:
-    /// no second leader can arise at this term (the votes are spent), and
-    /// nothing the leader committed is forgotten.
-    // Refinement-target only (not transpiled): this action exists for the
-    // ghost-log refinement and the atomic safety proof; no host code is
-    // generated from it, so it carries no @automan directive.
-    pub open spec fn LAbdicate(
-        s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>,
-    ) -> bool {
-        &&& s.role is Leader
         &&& s_ == (LState {
             role: LServerRole::Follower,
             votes_granted: Set::<int>::empty(),

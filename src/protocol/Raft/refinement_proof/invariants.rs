@@ -1762,7 +1762,50 @@ verus! {
         // sent_pkts.len() == 1, so sent_pkts[i] == sent_pkts[j] == sent_pkts[0]
     }
 
-    #[verifier::rlimit(100)] // [A9] rolling-release cliff (0.2026.09.21) after the apply action's frame grew; the cases are already split
+    /// One pair of RequestVote packets of the post-state, under the step's
+    /// facts: both old (the invariant), both new (one broadcast), or one of
+    /// each (a contradiction). Split out of the inductive lemma, 2026-09-25:
+    /// the rolling release's rlimit once LoseElection / LAbdicate became one
+    /// branch.
+    proof fn lemma_request_vote_log_params_pair(
+        ds: RaftDistributedState, ds_: RaftDistributedState,
+        server_id: int, sent_pkts: Seq<LRaftMessage>, recv_from: Option<int>,
+        p1: LRaftPacket, p2: LRaftPacket,
+    )
+        requires
+            RaftSafetyInvariant(ds),
+            safety_folded(ds),
+            RaftDistributedNext(ds, ds_),
+            0 <= server_id < ds.num_servers,
+            RaftActionProduces(ds, server_id,
+                ds.server_states[server_id], ds_.server_states[server_id],
+                ds.server_constants[server_id], sent_pkts, recv_from),
+            forall |pkt: LRaftPacket| ds.network.contains(pkt) ==> ds_.network.contains(pkt),
+            new_packets_ok(ds, ds_, server_id, sent_pkts, recv_from),
+            ds_.network.contains(p1), ds_.network.contains(p2),
+            p1.msg is RequestVote, p2.msg is RequestVote,
+            p1.msg->RequestVote_term == p2.msg->RequestVote_term,
+            p1.msg->RequestVote_candidate == p2.msg->RequestVote_candidate,
+        ensures
+            p1.msg->RequestVote_last_log_index == p2.msg->RequestVote_last_log_index,
+            p1.msg->RequestVote_last_log_term == p2.msg->RequestVote_last_log_term,
+    {
+        if ds.network.contains(p1) && ds.network.contains(p2) {
+            // Both old: IH
+            assert(RequestVoteLogParamsConsistent(ds));
+        } else if !ds.network.contains(p1) && !ds.network.contains(p2) {
+            lemma_request_vote_log_params_both_new_match(
+                ds, ds_, server_id, sent_pkts, recv_from, p1, p2);
+        } else if ds.network.contains(p1) && !ds.network.contains(p2) {
+            lemma_request_vote_log_params_old_new_contradiction(
+                ds, ds_, server_id, sent_pkts, recv_from, p1, p2);
+        } else {
+            lemma_request_vote_log_params_old_new_contradiction(
+                ds, ds_, server_id, sent_pkts, recv_from, p2, p1);
+        }
+    }
+
+    #[verifier::rlimit(100)] // [A9] rolling-release cliff (0.2026.09.21) after the apply action's frame grew; the pair case is its own lemma
     proof fn lemma_request_vote_log_params_consistent_inductive(
         ds: RaftDistributedState, ds_: RaftDistributedState
     )
@@ -1775,10 +1818,6 @@ verus! {
         assert(safety_folded(ds)) by { reveal(safety_folded); }
         let (server_id, sent_pkts, recv_from) =
             lemma_extract_step_with_network(ds, ds_);
-        let s = ds.server_states[server_id];
-        let s_ = ds_.server_states[server_id];
-        let c = ds.server_constants[server_id];
-
         assert forall |p1: LRaftPacket, p2: LRaftPacket| #![trigger ds_.network.contains(p1), ds_.network.contains(p2)]
             ds_.network.contains(p1) && ds_.network.contains(p2)
             && (p1.msg is RequestVote) && (p2.msg is RequestVote)
@@ -1788,19 +1827,7 @@ verus! {
             &&& p1.msg->RequestVote_last_log_index == p2.msg->RequestVote_last_log_index
             &&& p1.msg->RequestVote_last_log_term == p2.msg->RequestVote_last_log_term
         } by {
-            if ds.network.contains(p1) && ds.network.contains(p2) {
-                // Both old: IH
-                assert(RequestVoteLogParamsConsistent(ds));
-            } else if !ds.network.contains(p1) && !ds.network.contains(p2) {
-                lemma_request_vote_log_params_both_new_match(
-                    ds, ds_, server_id, sent_pkts, recv_from, p1, p2);
-            } else if ds.network.contains(p1) && !ds.network.contains(p2) {
-                lemma_request_vote_log_params_old_new_contradiction(
-                    ds, ds_, server_id, sent_pkts, recv_from, p1, p2);
-            } else {
-                lemma_request_vote_log_params_old_new_contradiction(
-                    ds, ds_, server_id, sent_pkts, recv_from, p2, p1);
-            }
+            lemma_request_vote_log_params_pair(ds, ds_, server_id, sent_pkts, recv_from, p1, p2);
         };
     }
 

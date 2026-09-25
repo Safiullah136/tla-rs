@@ -274,9 +274,9 @@ Follower 时无标记写入，stutter。
 |---|---|---|
 | `LTimeout` | `tick_election` → `hup` → `campaign_kind` | Tick |
 | `LStepDown` | `step` 前奏 `become_follower(m.term > term)` | Recv（任意建模消息） |
-| `LAbdicate`（A7-4） | `step_leader` 的 `MsgCheckQuorum`：`check_quorum_active` 为假时 `become_follower(term, INVALID)` | Tick（MsgCheckQuorum 是本地消息） |
 | `LGrantVote` / `LRejectVote` | `step` 的 RequestVote 分支 | Recv(RequestVote) |
-| `LReceiveVoteGranted` / `LBecomeLeader` / `LLoseElection` | `poll` 的三种结果；`step_candidate` 收同任期 Append/Heartbeat 也是 `LLoseElection` | Recv(VoteResponse / AppendEntries) |
+| `LReceiveVoteGranted` / `LBecomeLeader` / `LStepAside` | `poll` 的三种结果（Lost 是 `LStepAside`，2026-09-25 前叫 `LLoseElection`）；`step_candidate` 收同任期 Append/Heartbeat 也先闭 `LStepAside`；`become_pre_candidate` 从 Candidate 来时同 | Recv(VoteResponse / AppendEntries) / Tick |
+| `LStepAside`（leader 一侧，2026-09-25 前叫 `LAbdicate`） | `step_leader` 的 `MsgCheckQuorum`：`check_quorum_active` 为假时 `become_follower(term, INVALID)` | Tick（MsgCheckQuorum 是本地消息） |
 | `LClientRequest` | `append_entry`：`become_leader` 的空条目、`MsgPropose` | Recv(VoteResponse) 组内 / Tick |
 | `LSendAppendEntries` | `maybe_send_append`、`send_heartbeat` | Tick / Recv 组内均可（H6） |
 | `LHandleAppendResponse` / `LHandleAppendReject` | `handle_append_response` | Recv(AppendResponse) |

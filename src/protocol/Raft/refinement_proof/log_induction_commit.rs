@@ -841,7 +841,7 @@ verus! {
     }
 
     /// The facts a commit-by-vote step rests on (split out of
-    /// `lemma_scp_commit_by_vote` for the rlimit, 2026-09-22: LAbdicate's
+    /// `lemma_scp_commit_by_vote` for the rlimit, 2026-09-22: LStepAside's
     /// branch widened the kind analysis).
     proof fn lemma_commit_by_vote_facts(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
@@ -935,8 +935,7 @@ verus! {
                 StepKind::Timeout => {},
                 StepKind::SendAppend { .. } => {},
                 StepKind::BecomeLeader => {},
-                StepKind::LoseElection => {},
-                StepKind::Abdicate => {},
+                StepKind::StepAside => {},
                 StepKind::StepDown { .. } => {},
                 StepKind::GrantVote { .. } => {},
                 StepKind::RejectVote { .. } => {},

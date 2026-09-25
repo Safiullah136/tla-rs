@@ -79,6 +79,11 @@ commit_term)`（非 leader、本地那条的任期对得上就把 commit 推过�
 关于 leader 的不变量对退位后的节点变成空真；`invariants.rs` 对 LNextAtomic 逐支的论证无需改动即通过。
 LNextAtomic 21 → 22 分支。
 
+**合并（spec 精简第三项，2026-09-25）**：`LLoseElection` 和 `LAbdicate` 除了前置角色（Candidate / Leader）完全同形，
+合成一个没有守卫的 `LStepAside`——任何节点随时可以在当前任期退回 Follower，清空计票和读队列，投过的票保留。
+什么时候退是实现策略，不是安全内容：该任期的票已经投出，退了也选不出第二个 leader，已提交的东西也不会丢。
+证明侧两条 kind 的 arm 本来就一样，合一即过。LNextAtomic 27 → 26 分支。
+
 ## 2. 有意的建模选择（与 raft.tla 的受控偏差）
 
 | 选择 | raft.tla | 我们 | 理由 |

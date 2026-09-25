@@ -25,9 +25,7 @@ verus! {
         SendAppend { follower: int, entry_term: int, value: int, entry_change: LConfChange, prev: int, prev_term: int, has_entry: bool, leader_commit: int },
         AdvanceCommit { nci: int },
         BecomeLeader,
-        LoseElection,
-        /// [A7-4] check_quorum: the leader abdicates at the same term.
-        Abdicate,
+        StepAside,
         StepDown { pkt: LRaftPacket, new_term: int },
         GrantVote { pkt: LRaftPacket, term: int, cand: int, lli: int, llt: int },
         RejectVote { pkt: LRaftPacket, term: int, cand: int, lli: int, llt: int },
@@ -120,8 +118,7 @@ verus! {
             },
             StepKind::AdvanceCommit { nci } => LAdvanceCommitIndex(s, s_, c, nci, sent),
             StepKind::BecomeLeader => LBecomeLeader(s, s_, c, sent),
-            StepKind::LoseElection => LLoseElection(s, s_, c, sent),
-            StepKind::Abdicate => LAbdicate(s, s_, c, sent),
+            StepKind::StepAside => LStepAside(s, s_, c, sent),
             StepKind::StepDown { pkt, new_term } => {
                 &&& LStepDown(s, s_, c, new_term, sent)
                 &&& msg_term_of(pkt.msg) == new_term
@@ -402,12 +399,8 @@ verus! {
                 let k = StepKind::BecomeLeader;
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
-            } else if LLoseElection(s, s_, c, sent) {
-                let k = StepKind::LoseElection;
-                assert(kind_holds(k, ds, server_id, s, s_, c, sent));
-                k
-            } else if LAbdicate(s, s_, c, sent) {
-                let k = StepKind::Abdicate;
+            } else if LStepAside(s, s_, c, sent) {
+                let k = StepKind::StepAside;
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             } else if exists |cm: int, ct: int| LShareCommit(s, s_, c, cm, ct, sent) {

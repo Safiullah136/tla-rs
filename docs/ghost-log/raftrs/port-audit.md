@@ -107,7 +107,7 @@ KV 格式化函数（29 行）真正删除。
 |---|---|---|
 | `max_size_per_msg` | 任意（A7-5 起） | 一条 wire 消息 = k 个 spec 步（BR1 / BR2） |
 | `pre_vote` | 任意（A7-2 起） | 2026-09-24 起 pre-vote 消息读作 `CommitInfo`（`LShareCommit` / `LLearnCommit`），同意回复不建模；边界 B24–B26 |
-| `check_quorum` | 任意（A7-4 起） | 退位 = `LAbdicate`；lease 忽略投票 = 回滚 |
+| `check_quorum` | 任意（A7-4 起） | 退位 = `LStepAside`（2026-09-25 前叫 `LAbdicate`）；lease 忽略投票 = 回滚 |
 | `read_only_option` | Safe（路径不可达） | ReadIndex gate |
 | `batch_append` | false | 一条 AE 一条响应 |
 | `skip_bcast_commit` | 任意（2026-09-24 起） | 少发一轮广播 = 少走几步 spec（§6.9） |

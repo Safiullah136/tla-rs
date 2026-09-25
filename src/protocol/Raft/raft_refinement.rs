@@ -90,10 +90,7 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
     ||| exists |ct: int, cllt: int, clli: int, cid: int, sent_packets: Seq<LRaftMessage>|
             LRejectVote(s, s_, c, ct, cllt, clli, cid, sent_packets)
     ||| exists |sent_packets: Seq<LRaftMessage>|
-            LLoseElection(s, s_, c, sent_packets)
-    // [A7-4] check_quorum: a leader abdicates at the same term.
-    ||| exists |sent_packets: Seq<LRaftMessage>|
-            LAbdicate(s, s_, c, sent_packets)
+            LStepAside(s, s_, c, sent_packets)
     // Commit positions shared and learned (replaces commit-by-vote and the
     // [A7] pre-vote actions: a pre-vote round is a share, nothing else).
     ||| exists |cm: int, ct: int, sent_packets: Seq<LRaftMessage>|

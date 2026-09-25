@@ -214,7 +214,8 @@ joint 走配置门（`enter_joint()` 为 None 才进门）。设计在 `spec/raf
   `raft-spec.md` 里已改）。pre-vote 一项净减 2，读一项净加 1。
 - **后续减动作的计划（2026-09-25 定，按值不值分三档）**：
   1. 已排期的两项，净减 2（27 → 25）：`LoseElection` + `LAbdicate` 合成"任何节点随时可以不改 term 退回 follower"
-     （放弃竞选或领导权永远安全）；`LoadConfig` 并进初始状态。先做这两项。
+     （放弃竞选或领导权永远安全）——**✅ 2026-09-25 做完**（`LStepAside`，无守卫，27 → 26；证明侧两个 arm 本就同形）；
+     `LoadConfig` 并进初始状态。
   2. 读探针搭心跳，净减 2 个动作、2 种消息（25 → 23，消息 9 种 → 7 种）：`ReadProbe` / `ReadAck` 改成
      AppendEntries / AppendResponse 上的可选 ctx 字段，`LSendReadProbe` / `LReadAck` 随之消失。这是 raft-rs 在 wire 上
      本来的形状（心跳的 context 字段），port 的视图已经按"一条心跳两个分量"在做。代价中等偏上：读的安全证明里对

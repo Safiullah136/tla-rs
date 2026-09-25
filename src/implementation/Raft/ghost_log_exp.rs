@@ -43,7 +43,7 @@
 //!
 //! Stage-2 A0.5 closability hardening (2026-09-07): four more branches
 //! (16 total) for behaviours raft-rs exhibits that the spec could not
-//! account -- LRejectVote (refusals are sent, not dropped), LLoseElection
+//! account -- LRejectVote (refusals are sent, not dropped), LStepAside
 //! (abdication at the same term on a majority of refusals), and a
 //! leader-side relaxation (LHandleAppendReject with a free backtrack target)
 //! for raft-rs's hint-directed backtrack. (An optimistic-advance send
@@ -82,7 +82,7 @@ pub struct ExpNode {
     pub commit_index: u64,
     pub votes: Vec<u64>,
     /// Vote rejections tallied this campaign (A0.5). UNMARKED: the spec's
-    /// LLoseElection is guarded only by `role is Candidate` -- when to
+    /// LStepAside is guarded only by `role is Candidate` -- when to
     /// abdicate is implementation policy, not safety content -- so the
     /// tally has no abstract counterpart and never enters the coupling.
     pub rejections: Vec<u64>,
@@ -634,7 +634,7 @@ impl ExpNode {
         }
         if !granted {
             // -- A0.5: tally the rejection (unmarked write); a majority of
-            //    refusals abdicates at the SAME term, closing LLoseElection.
+            //    refusals abdicates at the SAME term, closing LStepAside.
             //    Below the threshold nothing closes: roll the opener back. --
             if vec_contains(&self.peers, voter) && !vec_contains(&self.rejections, voter) {
                 self.rejections.push(voter);
@@ -650,13 +650,13 @@ impl ExpNode {
                 self.log = Ghost(self.log@.push(Entry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()))));
                 proof { lemma_seg_set(le1, LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty()), self.c@); }
 
-                let ghost le = ActionLabel::LoseElection;
+                let ghost le = ActionLabel::StepAside;
                 proof {
                     // Guard: Candidate from the role check, through the coupling.
                     // has_voted / voted_for are untouched -- retained on purpose
                     // (abdicating at an unchanged term must not re-enable voting).
                     assert(s_entry.role is Candidate);
-                    assert(LLoseElection(s_entry, replay(self.log@), c, seg_sends(self.log@)));
+                    assert(LStepAside(s_entry, replay(self.log@), c, seg_sends(self.log@)));
                 }
                 self.close_seg(Ghost(le));
                 return;

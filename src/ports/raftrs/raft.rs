@@ -2384,7 +2384,7 @@ impl<T: Storage> Raft<T> {
     // tick_heartbeat is run by leaders to send a MsgBeat after self.heartbeat_timeout.
     // Returns true to indicate that there will probably be some readiness need to be handled.
     // [A7-4] `check_quorum` is inside the gate: the MsgCheckQuorum self-step
-    // closes LAbdicate when the leader steps down.
+    // closes LStepAside when the leader steps down.
     fn tick_heartbeat(&mut self) -> bool
         requires old(self).inv(),
         ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
@@ -2431,7 +2431,7 @@ impl<T: Storage> Raft<T> {
 
     /// Converts this node to a follower.
     // [A3] Marked: reset's writes and the role (Set Role). Closes nothing:
-    // the caller names the action (LStepDown at a new term, LLoseElection at
+    // the caller names the action (LStepDown at a new term, LStepAside at
     // the same one, or the follower half of an accept).
     pub fn become_follower(&mut self, term: u64, leader_id: u64)
         requires old(self).inv_core(), term < u64::MAX,
@@ -2572,7 +2572,7 @@ impl<T: Storage> Raft<T> {
     ///
     /// Panics if a leader already exists.
     // [A7] A pre-candidate reads as a Follower (role_view): from a Follower this
-    // changes no modeled state; from a Candidate it is LLoseElection (the tally
+    // changes no modeled state; from a Candidate it is LStepAside (the tally
     // clears, the vote stays), closed here in a Tick group of its own.
     pub fn become_pre_candidate(&mut self)
         requires old(self).inv(), old(self).r.promotable,
@@ -2611,11 +2611,11 @@ impl<T: Storage> Raft<T> {
                 // [A8] a candidate's read state is empty (role_inv)
                 assert(s0.pending_reads =~= Seq::<LReadReq>::empty());
                 assert(s0.served_ctxs == Set::<int>::empty());
-                assert(LLoseElection(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
-                self.lemma_seg_dsts_ok_no_sends(ActionLabel::LoseElection);
+                assert(LStepAside(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
+                self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepAside);
             }
         }
-        self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::LoseElection));
+        self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::StepAside));
         info!(
             self.logger,
             "became pre-candidate at term {term}",
@@ -4555,7 +4555,7 @@ impl<T: Storage> Raft<T> {
                 return Ok(());
             }
             MessageType::MsgCheckQuorum => {
-                // [A7-4] LAbdicate: the leader steps down at its own term when fewer than a
+                // [A7-4] LStepAside: the leader steps down at its own term when fewer than a
                 // quorum were active; a Tick group of its own (MsgCheckQuorum is local)
                 if !self.check_quorum_active() {
                     warn!(
@@ -4567,10 +4567,10 @@ impl<T: Storage> Raft<T> {
                     let ghost s0 = replay(self.log@);
                     self.become_follower(term, INVALID_ID);
                     proof {
-                        assert(LAbdicate(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
-                        self.lemma_seg_dsts_ok_no_sends(ActionLabel::Abdicate);
+                        assert(LStepAside(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
+                        self.lemma_seg_dsts_ok_no_sends(ActionLabel::StepAside);
                     }
-                    self.close_seg(Ghost(ActionLabel::Abdicate));
+                    self.close_seg(Ghost(ActionLabel::StepAside));
                 }
                 return Ok(());
             }
@@ -4741,7 +4741,7 @@ impl<T: Storage> Raft<T> {
     /// Commits the logs using commit info in vote message.
     // [A3] LLearnCommit (Set CommitIndex) when the message's commit position
     // checks out against the local log; a candidate that then finds an
-    // unapplied configuration change abdicates (LLoseElection). The position
+    // unapplied configuration change abdicates (LStepAside). The position
     // is the message's CommitInfo component (`ci_view`), received here as a
     // group of its own: the vote's own group is done by now.
     fn maybe_commit_by_vote(&mut self, m: &Message)
@@ -4837,8 +4837,8 @@ impl<T: Storage> Raft<T> {
             let ghost was_cand = self.r.state == StateRole::Candidate;
             self.become_follower(term, INVALID_ID);
             // [A7] a pre-candidate stepping aside changes no modeled state (no segment)
-            proof { if was_cand { assert(LLoseElection(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
-            self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::LoseElection));
+            proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
+            self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::StepAside));
         } else {
             proof {
                 // [A9] the candidate's guard survives the commit: nothing waited in
@@ -4860,7 +4860,7 @@ impl<T: Storage> Raft<T> {
     // V1 shadow); a campaign's self-vote closes LTimeout (with the RequestVote
     // as the segment's one semantic send), a peer's grant closes
     // LReceiveVoteGranted. Won closes LBecomeLeader (+ LClientRequest) in
-    // `become_leader` and then broadcasts; Lost closes LLoseElection.
+    // `become_leader` and then broadcasts; Lost closes LStepAside.
     // `campaign` is a ghost parameter (erased): which of the two the caller is.
     #[verifier::exec_allows_no_decreases_clause] // see `campaign_kind`
     #[verifier::rlimit(60)] // [A7] the pre-candidate branches
@@ -5047,13 +5047,13 @@ impl<T: Storage> Raft<T> {
                 let ghost l_lose = self.log@;
                 self.become_follower(term, INVALID_ID);
                 proof {
-                    if pre_cand { assert(LLoseElection(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); }
+                    if pre_cand { assert(LStepAside(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); }
                     if campaign && pre_cand {
                         lemma_log_grows_keeps(l_lose, self.log@, k_send);
                     }
                 }
                 // [A7] a pre-candidate stepping aside changes no modeled state (no segment)
-                self.close_seg_if(Ghost(pre_cand), Ghost(ActionLabel::LoseElection));
+                self.close_seg_if(Ghost(pre_cand), Ghost(ActionLabel::StepAside));
                 proof { if campaign && pre_cand { assert(self.log@[k_send] == GEntry::Send(0int, rv)); } }
             }
             VoteResult::Pending => (),
@@ -5067,7 +5067,7 @@ impl<T: Storage> Raft<T> {
     // step_candidate is shared by state Candidate and PreCandidate; the difference is
     // whether they respond to MsgRequestVote or MsgRequestPreVote.
     // [A3] A candidate that hears a leader at its term abdicates first
-    // (LLoseElection: raft-rs clears its tally) and then handles the append
+    // (LStepAside: raft-rs clears its tally) and then handles the append
     // or heartbeat as a follower; a vote response goes to `poll`.
     fn step_candidate(&mut self, m: Message, Ghost(l0): Ghost<Seq<GEntry>>) -> (r: Result<()>)
         requires
@@ -5103,8 +5103,8 @@ impl<T: Storage> Raft<T> {
                 let ghost was_cand = self.r.state == StateRole::Candidate;
                 self.become_follower(m.term, m.from);
                 // [A7] a pre-candidate hearing its leader changes no modeled state (no segment)
-                proof { if was_cand { assert(LLoseElection(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
-                self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::LoseElection));
+                proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
+                self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::StepAside));
                 self.handle_append_entries(&m);
             }
             MessageType::MsgHeartbeat => {
@@ -5112,8 +5112,8 @@ impl<T: Storage> Raft<T> {
                 let ghost s_lose = replay(self.log@);
                 let ghost was_cand = self.r.state == StateRole::Candidate;
                 self.become_follower(m.term, m.from);
-                proof { if was_cand { assert(LLoseElection(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
-                self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::LoseElection));
+                proof { if was_cand { assert(LStepAside(s_lose, replay(self.log@), self.c@, seg_sends(self.log@))); } }
+                self.close_seg_if(Ghost(was_cand), Ghost(ActionLabel::StepAside));
                 self.handle_heartbeat(m);
             }
             MessageType::MsgSnapshot => {
@@ -5361,7 +5361,7 @@ impl<T: Storage> Raft<T> {
     // commit index (LFollowerStaleAppend), accepted (LFollowerAppendEntries:
     // Set RaftLog / CommitIndex), refused (LRejectAppendEntries). Each sends
     // its AppendResponse and closes under the message's Recv group.
-    #[verifier::rlimit(120)] // [A7] the no-claim answer (accept at last-new 0); raised again for LAbdicate's branch (A7-4, like `step`)
+    #[verifier::rlimit(120)] // [A7] the no-claim answer (accept at last-new 0); raised again for LStepAside's branch (A7-4, like `step`)
     pub fn handle_append_entries(&mut self, m: &Message)
         requires
             old(self).inv_mid(), old(self).at_boundary(),

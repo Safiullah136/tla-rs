@@ -255,8 +255,7 @@ verus! {
                     && target == Some(follower)))
             ||| (received_from is None && target is None && (exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
             ||| (received_from is None && target is None && LBecomeLeader(s, s_, c, sent_packets))
-            ||| (received_from is None && target is None && LLoseElection(s, s_, c, sent_packets))
-            ||| (received_from is None && target is None && LAbdicate(s, s_, c, sent_packets)) // [A7-4]
+            ||| (received_from is None && target is None && LStepAside(s, s_, c, sent_packets))
             ||| (received_from is None && target is None && (exists |cm: int, ct: int| LShareCommit(s, s_, c, cm, ct, sent_packets))) // broadcast
             // [A8] a read request (local or forwarded: not a modeled packet) and
             // the per-follower probe (a leader-driven send with a target)
@@ -295,8 +294,7 @@ verus! {
                     LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, sent_packets)))
             ||| (received_from is None && (exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
             ||| (received_from is None && LBecomeLeader(s, s_, c, sent_packets))
-            ||| (received_from is None && LLoseElection(s, s_, c, sent_packets))
-            ||| (received_from is None && LAbdicate(s, s_, c, sent_packets)) // [A7-4]
+            ||| (received_from is None && LStepAside(s, s_, c, sent_packets))
             ||| (received_from is None && (exists |cm: int, ct: int| LShareCommit(s, s_, c, cm, ct, sent_packets)))
             ||| (received_from is None && (exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent_packets))) // [A8]
             ||| (received_from is None && (exists |follower: int, ctx: int| LSendReadProbe(s, s_, c, follower, ctx, sent_packets))) // [A8]
@@ -587,7 +585,7 @@ verus! {
     ///
     /// The server takes ONE atomic action (an LNextAtomic branch), either:
     /// (A) spontaneous (LTimeout, LClientRequest, LSendAppendEntries,
-    ///     LAdvanceCommitIndex, LBecomeLeader, LLoseElection), or
+    ///     LAdvanceCommitIndex, LBecomeLeader, LStepAside), or
     /// (B) triggered by a message received from the network (RaftMessageAction),
     ///     where the received packet must exist in ds.network with dst == server_id.
     ///
