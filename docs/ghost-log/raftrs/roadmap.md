@@ -222,12 +222,14 @@ joint 走配置门（`enter_joint()` 为 None 才进门）。设计在 `spec/raf
      日志第一段是 LoadConfig"写成 schedule 前提，初始分布式状态取这一段之后）。两条路都是动基础设施换账面 −1；
      而 `LoadConfig` 本身不是迎合 raft-rs 的东西（任何实现都要装入初始配置，raft.tla 只是把配置当常量），也不碍
      model checking（无守卫、只在最开始跑一次）。
-  2. 读探针搭心跳，净减 2 个动作、2 种消息（25 → 23，消息 9 种 → 7 种）：`ReadProbe` / `ReadAck` 改成
+  2. 读探针搭心跳，净减 2 个动作、2 种消息：`ReadProbe` / `ReadAck` 改成
      AppendEntries / AppendResponse 上的可选 ctx 字段，`LSendReadProbe` / `LReadAck` 随之消失。这是 raft-rs 在 wire 上
      本来的形状（心跳的 context 字段），port 的视图已经按"一条心跳两个分量"在做。代价中等偏上：读的安全证明里对
      回声包的推理（`ReadAcksOk`、`ReadsBlocked`）要挪到带 ctx 的 AppendResponse 上，估一到两周。这是唯一让 spec
-     真变小的一档。
-  3. 把"同一条消息的几种结果"合成一个动作，净减 5（23 → 18）：`LGrantVote` + `LRejectVote`；`LHandleAppendResponse` +
+     真变小的一档。——**✅ 2026-09-25 做完**：26 → 24 分支，消息 8 种 → 6 种（原来写的 25 → 23 是按 LoadConfig 也并掉
+     算的；"9 → 7"数错了，本来就是 8 种）。port 版代码只改 ghost 部分；证明侧有一处变松：心跳可以升 follower 的任期，
+     回声的任期只知道不低于 follower 原来的任期，`ack_ok` 对任期单调，论证照旧。账见 `port-audit.md` §6.12。
+  3. 把"同一条消息的几种结果"合成一个动作，净减 5（24 → 19）：`LGrantVote` + `LRejectVote`；`LHandleAppendResponse` +
      `LHandleAppendReject`；`LFollowerAppendEntries` + `LFollowerHeartbeat` + `LRejectAppendEntries` +
      `LFollowerStaleAppend`。raft.tla 就是这么写的（一条 HandleAppendEntriesRequest 里几种结果）；当初拆开是为了
      ghost log 一段闭一个动作、参数好绑定。这一档是账面上的：内部还是那几个 case，model checking 的状态空间不变，
@@ -236,8 +238,8 @@ joint 走配置门（`enter_joint()` 为 None 才进门）。设计在 `spec/raf
   - 再往下：`LClientRequest` + `LProposeConfChange` 合成"leader 追加一条 entry"（−1），等 A9-2 之后（追加 conf entry
     的守卫还会变）。不动的：`LShareCommit` / `LLearnCommit`、读的三条（刚拆的）、`LTimeout` / `LBecomeLeader` /
     `LReceiveVoteGranted`（raft.tla 也是三条）、`LAdvanceCommitIndex`。
-  - 走完是 27 → 18；raft.tla 约 10 条，剩下的差距是 raft.tla 没有的东西：ReadIndex、成员变更、`ShareCommit` /
-    `LearnCommit`。
+  - 走完是 27 → 19，再加上面"再往下"那一项是 18（LoadConfig 不做，比原计划多 1 条）；raft.tla 约 10 条，剩下的差距是
+    raft.tla 没有的东西：ReadIndex、成员变更、`ShareCommit` / `LearnCommit`、`LoadConfig`。
 - 估计：一到两周，不确定性在第 3 步。
 - **进展（2026-09-24）**：第 1、2、4、5 步做完，第 3 步做了一半（`LCommitByVote` 换成 `LLearnCommit`，term 条件
   **保留**）。落地和设计有两处出入：(a) 读请求回复 `ReadIndexResp` 不拆成"原消息 + `CommitInfo`"，仍直接触发

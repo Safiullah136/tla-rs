@@ -126,7 +126,6 @@ pub open spec fn spontaneous(label: ActionLabel) -> bool {
     ||| label is StepAside
     ||| label is ShareCommit // a broadcast, like Timeout
     ||| label is ReadRequest // [A8] a local/forwarded message the model does not see
-    ||| label is SendReadProbe // [A8] a leader send, like SendAppendEntries
     ||| label is ReadAnswer // the answers, routed by the origin each names
     ||| label is LoadConfig // [A9] construction, proposal (a local message), the host's apply
     ||| label is ProposeConfChange
@@ -149,7 +148,6 @@ pub open spec fn seg_recv(log: Seq<Entry>, k: int) -> Option<int> {
 pub open spec fn seg_target(log: Seq<Entry>, k: int) -> Option<int> {
     match seg_label(log, k) {
         ActionLabel::SendAppendEntries { follower, .. } => Option::Some(follower),
-        ActionLabel::SendReadProbe { follower, .. } => Option::Some(follower), // [A8]
         _ => Option::<int>::None,
     }
 }
@@ -574,8 +572,8 @@ pub proof fn lemma_seg_action(
         ActionLabel::ClientRequest { value } => {
             assert(LClientRequest(s, s_, c, value, sent));
         },
-        ActionLabel::SendAppendEntries { follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit } => {
-            assert(LSendAppendEntries(s, s_, c, follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, sent));
+        ActionLabel::SendAppendEntries { follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, read_ctx } => {
+            assert(LSendAppendEntries(s, s_, c, follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, read_ctx, sent));
             assert(seg_target(log, k) == Option::Some(follower));
         },
         ActionLabel::AdvanceCommitIndex { new_commit_index } => {
@@ -589,10 +587,6 @@ pub proof fn lemma_seg_action(
         },
         ActionLabel::ReadRequest { ctx, has_origin, origin } => {
             assert(LReadRequest(s, s_, c, ctx, has_origin, origin, sent));
-        },
-        ActionLabel::SendReadProbe { follower, ctx } => {
-            assert(LSendReadProbe(s, s_, c, follower, ctx, sent));
-            assert(seg_target(log, k) == Option::Some(follower));
         },
         ActionLabel::LoadConfig => { assert(LLoadConfig(s, s_, c, sent)); },
         ActionLabel::ProposeConfChange { change } => { assert(LProposeConfChange(s, s_, c, change, sent)); },
@@ -640,17 +634,14 @@ pub proof fn lemma_seg_action(
                     ActionLabel::FollowerAppendEntries { ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_change, ae_has_entry, ae_leader_commit } => {
                         assert(LFollowerAppendEntries(s, s_, c, ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_change, ae_has_entry, ae_leader_commit, sent));
                     },
-                    ActionLabel::FollowerHeartbeat { ae_term, ae_leader_commit } => {
-                        assert(LFollowerHeartbeat(s, s_, c, ae_term, ae_leader_commit, sent));
+                    ActionLabel::FollowerHeartbeat { ae_term, ae_leader_commit, ae_read_ctx } => {
+                        assert(LFollowerHeartbeat(s, s_, c, ae_term, ae_leader_commit, ae_read_ctx, sent));
                     },
                     ActionLabel::FollowerStaleAppend { ae_term, ae_prev_index } => {
                         assert(LFollowerStaleAppend(s, s_, c, ae_term, ae_prev_index, sent));
                     },
                     ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry } => {
                         assert(LRejectAppendEntries(s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, sent));
-                    },
-                    ActionLabel::ReadAck { probe_term, ctx } => {
-                        assert(LReadAck(s, s_, c, probe_term, ctx, sent));
                     },
                     ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
                         assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
@@ -783,8 +774,8 @@ pub proof fn lemma_ds_step_next(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, s
             lemma_send_in_sends_between(log, seg_lo(log, seg), seg_hi(log, seg), t, d, pkt.msg);
             assert(dst_ok(label, seg_trig(log, seg), d));
             match label {
-                ActionLabel::SendAppendEntries { follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit } => {
-                    assert(LSendAppendEntries(s, s_, c, follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, sent));
+                ActionLabel::SendAppendEntries { follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, read_ctx } => {
+                    assert(LSendAppendEntries(s, s_, c, follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, read_ctx, sent));
                     vstd::set_lib::lemma_int_range(0, n);
                     assert(c.servers.contains(follower));
                     assert(!(pkt.msg is ReadIndexResp));
@@ -795,17 +786,6 @@ pub proof fn lemma_ds_step_next(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, s
                     // no sends
                     assert(sent == Seq::<LRaftMessage>::empty());
                     assert(false);
-                },
-                // [A8] a probe goes to its follower
-                ActionLabel::SendReadProbe { follower, ctx } => {
-                    assert(LSendReadProbe(s, s_, c, follower, ctx, sent));
-                    vstd::set_lib::lemma_int_range(0, n);
-                    assert(c.servers.contains(follower));
-                    assert(!(pkt.msg is ReadIndexResp));
-                    assert(pkt.dst == follower);
-                    assert(rf is None);
-                    assert(target == Option::Some(follower));
-                    assert(pkt_routed(rf, target, pkt.dst));
                 },
                 // [A8] a read's answers are ReadIndexResp packets, routed freely;
                 // a request and an echo count send nothing

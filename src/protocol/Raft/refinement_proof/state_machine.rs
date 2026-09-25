@@ -189,15 +189,15 @@ verus! {
                 ||| (LReceiveVoteGranted(s, s_, c, term, granted, voter, sent_packets)
                      && term == s.current_term)
             },
-            LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => {
+            LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, read_ctx } => {
                 ||| LStepDown(s, s_, c, term, sent_packets)
-                ||| (LFollowerHeartbeat(s, s_, c, term, leader_commit, sent_packets)
+                ||| (LFollowerHeartbeat(s, s_, c, term, leader_commit, read_ctx, sent_packets)
                      && !has_entry && prev_index == 0)
                 ||| LRejectAppendEntries(s, s_, c, term, prev_index, prev_term, has_entry, sent_packets)
                 ||| LFollowerAppendEntries(s, s_, c, term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, sent_packets)
                 ||| LFollowerStaleAppend(s, s_, c, term, prev_index, sent_packets)
             },
-            LRaftMessage::AppendResponse { term, success, match_index, follower } => {
+            LRaftMessage::AppendResponse { term, success, match_index, follower, read_ctx } => {
                 ||| LStepDown(s, s_, c, term, sent_packets)
                 ||| (exists |f: u64, nmi: u64|
                         LHandleAppendResponse(s, s_, c, term, success, match_index, follower, f, nmi, sent_packets)
@@ -206,6 +206,9 @@ verus! {
                 ||| (exists |f: u64, nni: u64|
                         LHandleAppendReject(s, s_, c, term, success, match_index, follower, f, nni, sent_packets)
                         && f as int == follower)
+                // [A8] the echo of a read context the answer carries is counted by
+                // the leader (raft-rs handle_heartbeat_response: recv_ack)
+                ||| (LReadRecvAck(s, s_, c, term, read_ctx, follower, sent_packets) && read_ctx != 0)
             },
             // a shared commit position: adopted when the local log agrees, or
             // (from a higher term) a step down
@@ -213,17 +216,8 @@ verus! {
                 ||| LStepDown(s, s_, c, term, sent_packets)
                 ||| LLearnCommit(s, s_, c, term, commit, commit_term, sent_packets)
             },
-            // [A8] a probe is echoed at its term; an echo is counted by the
-            // leader; a read answer is a commit position of the leader's term
+            // [A8] a read answer is a commit position of the leader's term
             // (raft-rs: maybe_commit(m.index, m.term)).
-            LRaftMessage::ReadProbe { term, ctx } => {
-                ||| LStepDown(s, s_, c, term, sent_packets)
-                ||| LReadAck(s, s_, c, term, ctx, sent_packets)
-            },
-            LRaftMessage::ReadAck { term, ctx, voter } => {
-                ||| LStepDown(s, s_, c, term, sent_packets)
-                ||| LReadRecvAck(s, s_, c, term, ctx, voter, sent_packets)
-            },
             LRaftMessage::ReadIndexResp { term, ctx, index, .. } => {
                 ||| LStepDown(s, s_, c, term, sent_packets)
                 ||| LLearnCommit(s, s_, c, term, index, term, sent_packets)
@@ -250,19 +244,16 @@ verus! {
             // (A) Spontaneous actions -- no message received from network
             ||| (received_from is None && target is None && LTimeout(s, s_, c, sent_packets) && timeout_ok(s, c)) // [A9] guard
             ||| (received_from is None && target is None && (exists |value: int| LClientRequest(s, s_, c, value, sent_packets)))
-            ||| (received_from is None && (exists |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int|
-                    LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, sent_packets)
+            ||| (received_from is None && (exists |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int, rc: int|
+                    LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, rc, sent_packets)
                     && target == Some(follower)))
             ||| (received_from is None && target is None && (exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
             ||| (received_from is None && target is None && LBecomeLeader(s, s_, c, sent_packets))
             ||| (received_from is None && target is None && LStepAside(s, s_, c, sent_packets))
             ||| (received_from is None && target is None && (exists |cm: int, ct: int| LShareCommit(s, s_, c, cm, ct, sent_packets))) // broadcast
-            // [A8] a read request (local or forwarded: not a modeled packet) and
-            // the per-follower probe (a leader-driven send with a target)
+            // [A8] a read request (local or forwarded: not a modeled packet)
             ||| (received_from is None && target is None && (exists |ctx: int, ho: bool, o: int|
                     LReadRequest(s, s_, c, ctx, ho, o, sent_packets)))
-            ||| (received_from is None && (exists |follower: int, ctx: int|
-                    LSendReadProbe(s, s_, c, follower, ctx, sent_packets) && target == Some(follower)))
             ||| (received_from is None && target is None && (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent_packets)))
             // [A9] membership: load at construction, one proposed change, one applied change
             ||| (received_from is None && target is None && LLoadConfig(s, s_, c, sent_packets))
@@ -290,14 +281,13 @@ verus! {
         {
             ||| (received_from is None && LTimeout(s, s_, c, sent_packets) && timeout_ok(s, c)) // [A9]
             ||| (received_from is None && (exists |value: int| LClientRequest(s, s_, c, value, sent_packets)))
-            ||| (received_from is None && (exists |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int|
-                    LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, sent_packets)))
+            ||| (received_from is None && (exists |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int, rc: int|
+                    LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, rc, sent_packets)))
             ||| (received_from is None && (exists |nci: int| LAdvanceCommitIndex(s, s_, c, nci, sent_packets)))
             ||| (received_from is None && LBecomeLeader(s, s_, c, sent_packets))
             ||| (received_from is None && LStepAside(s, s_, c, sent_packets))
             ||| (received_from is None && (exists |cm: int, ct: int| LShareCommit(s, s_, c, cm, ct, sent_packets)))
             ||| (received_from is None && (exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent_packets))) // [A8]
-            ||| (received_from is None && (exists |follower: int, ctx: int| LSendReadProbe(s, s_, c, follower, ctx, sent_packets))) // [A8]
             ||| (received_from is None && (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent_packets)))
             ||| (received_from is None && LLoadConfig(s, s_, c, sent_packets)) // [A9]
             ||| (received_from is None && (exists |ch: LConfChange| LProposeConfChange(s, s_, c, ch, sent_packets)))
@@ -684,8 +674,6 @@ verus! {
     pub proof fn lemma_read_actions_frame(s: LState, s_: LState, c: LConstants)
         ensures
             ((exists |ctx: int, ho: bool, o: int, sent: Seq<LRaftMessage>| LReadRequest(s, s_, c, ctx, ho, o, sent))
-             || (exists |f: int, ctx: int, sent: Seq<LRaftMessage>| LSendReadProbe(s, s_, c, f, ctx, sent))
-             || (exists |t: int, ctx: int, sent: Seq<LRaftMessage>| LReadAck(s, s_, c, t, ctx, sent))
              || (exists |t: int, ctx: int, v: int, sent: Seq<LRaftMessage>| LReadRecvAck(s, s_, c, t, ctx, v, sent)))
             ==> (s_.role == s.role && s_.current_term == s.current_term && s_.votes_granted == s.votes_granted
                  && s_.has_voted == s.has_voted && s_.voted_for == s.voted_for && s_.log == s.log
@@ -693,44 +681,25 @@ verus! {
     {
     }
 
-    /// [A8] A read message triggers a read action, whose sends are read
-    /// messages: a vote or append packet never comes out of one.
+    /// [A8] A read answer triggers no send (a step down or a learned commit).
     pub proof fn lemma_message_action_read_msg(
         s: LState, s_: LState, c: LConstants, msg: LRaftMessage, sent_packets: Seq<LRaftMessage>, i: int,
     )
         requires
             RaftMessageAction(s, s_, c, msg, sent_packets),
             0 <= i < sent_packets.len(),
-            msg is ReadProbe || msg is ReadAck || msg is ReadIndexResp,
-        ensures
-            msg is ReadProbe ==> sent_packets[i] == (LRaftMessage::ReadAck { term: s.current_term, ctx: msg->ReadProbe_ctx, voter: c.my_id }),
-            (msg is ReadAck || msg is ReadIndexResp) ==> sent_packets[i] is ReadIndexResp,
+            msg is ReadIndexResp,
+        ensures false,
     {
-        match msg {
-            LRaftMessage::ReadProbe { term, ctx } => {
-                if !LStepDown(s, s_, c, term, sent_packets) {
-                    assert(LReadAck(s, s_, c, term, ctx, sent_packets));
-                }
-            },
-            LRaftMessage::ReadAck { term, ctx, voter } => {
-                if !LStepDown(s, s_, c, term, sent_packets) {
-                    assert(LReadRecvAck(s, s_, c, term, ctx, voter, sent_packets));
-                    lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, sent_packets, i);
-                }
-            },
-            LRaftMessage::ReadIndexResp { term, ctx, index, .. } => {},
-            _ => {},
-        }
     }
 
-    /// [A8] The spontaneous read actions send read messages only.
+    /// [A8] The spontaneous read actions send read answers only.
     pub proof fn lemma_read_actions_send_reads(s: LState, s_: LState, c: LConstants, sent: Seq<LRaftMessage>, i: int)
         requires
             0 <= i < sent.len(),
             (exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent))
-            || (exists |f: int, ctx: int| LSendReadProbe(s, s_, c, f, ctx, sent))
             || (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent)),
-        ensures sent[i] is ReadProbe || sent[i] is ReadIndexResp,
+        ensures sent[i] is ReadIndexResp,
     {
         if exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent) {
             let (ctx, ho, o) = choose |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent);
@@ -742,8 +711,9 @@ verus! {
     }
 
     /// [A8] A step whose sends include a vote or append packet took none of
-    /// the read actions: what the election-side proofs need to keep their
-    /// case analyses over RaftActionProduces.
+    /// the read actions, and was not triggered by a read answer: what the
+    /// election-side proofs need to keep their case analyses over
+    /// RaftActionProduces.
     pub proof fn lemma_produces_not_read(
         ds: RaftDistributedState, server_id: int,
         s: LState, s_: LState, c: LConstants,
@@ -752,24 +722,22 @@ verus! {
         requires
             RaftActionProduces(ds, server_id, s, s_, c, sent, received_from),
             0 <= i < sent.len(),
-            !(sent[i] is ReadProbe) && !(sent[i] is ReadAck) && !(sent[i] is ReadIndexResp),
+            !(sent[i] is ReadIndexResp),
         ensures
             !(exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent)),
-            !(exists |f: int, ctx: int| LSendReadProbe(s, s_, c, f, ctx, sent)),
             !(exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent)),
             forall |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)]
                 ds.network.contains(pkt) && RaftMessageAction(s, s_, c, pkt.msg, sent)
-                ==> !(pkt.msg is ReadProbe) && !(pkt.msg is ReadAck) && !(pkt.msg is ReadIndexResp),
+                ==> !(pkt.msg is ReadIndexResp),
     {
         if (exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent))
-            || (exists |f: int, ctx: int| LSendReadProbe(s, s_, c, f, ctx, sent))
             || (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent)) {
             lemma_read_actions_send_reads(s, s_, c, sent, i);
         }
         assert forall |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)]
             ds.network.contains(pkt) && RaftMessageAction(s, s_, c, pkt.msg, sent)
-            implies !(pkt.msg is ReadProbe) && !(pkt.msg is ReadAck) && !(pkt.msg is ReadIndexResp) by {
-            if pkt.msg is ReadProbe || pkt.msg is ReadAck || pkt.msg is ReadIndexResp {
+            implies !(pkt.msg is ReadIndexResp) by {
+            if pkt.msg is ReadIndexResp {
                 lemma_message_action_read_msg(s, s_, c, pkt.msg, sent, i);
             }
         }
@@ -790,8 +758,6 @@ verus! {
             LRaftMessage::AppendEntries { .. } => {},
             LRaftMessage::AppendResponse { .. } => {},
             LRaftMessage::CommitInfo { .. } => {},
-            LRaftMessage::ReadProbe { .. } => {},
-            LRaftMessage::ReadAck { .. } => {},
             LRaftMessage::ReadIndexResp { .. } => {},
         }
     }

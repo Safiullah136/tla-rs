@@ -641,7 +641,7 @@ verus! {
         // New packets: src == server_id, msg identity field == c.my_id == server_id.
         // All actions explicitly set identity fields to c.my_id (verified by SMT
         // unfolding of RaftActionProduces + action definitions).
-        // [A8] the read actions' sends: an echo names its sender, the rest name nobody
+        // [A8] the read actions' sends name nobody
         assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)]
             ds_.network.contains(p) && !ds.network.contains(p) implies {
                 &&& 0 <= p.src < ds_.num_servers
@@ -652,8 +652,6 @@ verus! {
                     LRaftMessage::AppendEntries { leader, .. } => p.src == leader,
                     LRaftMessage::AppendResponse { follower, .. } => p.src == follower,
                     LRaftMessage::CommitInfo { .. } => true,
-                    LRaftMessage::ReadProbe { .. } => true,
-                    LRaftMessage::ReadAck { voter, .. } => p.src == voter,
                     LRaftMessage::ReadIndexResp { .. } => true,
                 }
             } by {
@@ -664,7 +662,6 @@ verus! {
             let i = choose |i: int| 0 <= i < sp.len() && p.msg == #[trigger] sp[i];
             assert(c.my_id == sid);
             if (exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sp))
-                || (exists |f: int, ctx: int| LSendReadProbe(s, s_, c, f, ctx, sp))
                 || (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sp)) {
                 lemma_read_actions_send_reads(s, s_, c, sp, i);
             }
@@ -676,10 +673,6 @@ verus! {
                     &&& RaftMessageAction(s, s_, c, pkt.msg, sp)
                 };
                 match pkt.msg {
-                    LRaftMessage::ReadProbe { term, ctx } => {
-                        if !LStepDown(s, s_, c, term, sp) { assert(LReadAck(s, s_, c, term, ctx, sp)); }
-                    },
-                    LRaftMessage::ReadAck { .. } => { lemma_message_action_read_msg(s, s_, c, pkt.msg, sp, i); },
                     LRaftMessage::ReadIndexResp { .. } => { lemma_message_action_read_msg(s, s_, c, pkt.msg, sp, i); },
                     _ => {},
                 }
@@ -865,7 +858,7 @@ verus! {
             s_.voted_for == msg->RequestVote_candidate,
     {
         // [A8] a read message triggers a read action, which sends read messages
-        if msg is ReadProbe || msg is ReadAck || msg is ReadIndexResp {
+        if msg is ReadIndexResp {
             lemma_message_action_read_msg(s, s_, c, msg, sent_packets, i);
         }
     }
@@ -945,7 +938,7 @@ verus! {
         // Since s_mid.log == s.log, this gives us candidate_log_ok against s.log.
         // LGrantVote: s_.log == s_mid.log == s.log.
         // [A8] a read message triggers a read action, which sends read messages
-        if msg is ReadProbe || msg is ReadAck || msg is ReadIndexResp {
+        if msg is ReadIndexResp {
             lemma_message_action_read_msg(s, s_, c, msg, sent_packets, 0);
         }
     }

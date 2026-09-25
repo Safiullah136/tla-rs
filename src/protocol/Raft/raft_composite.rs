@@ -60,6 +60,7 @@ verus! {
             entry_change: entry_change,
             has_entry: has_entry,
             leader_commit: s.commit_index,
+            read_ctx: 0int,
         }]
     }
 
@@ -102,6 +103,7 @@ verus! {
                 s.log.len() as int + 1
             } else { ae_prev_index as int }),
             follower: c.my_id,
+            read_ctx: 0int,
         }]
     }
 
@@ -189,6 +191,7 @@ verus! {
                 success: false,
                 match_index: 0int,
                 follower: c.my_id,
+                read_ctx: 0int,
             }]
         } else if ae_prev_index > 0 && (
             ae_prev_index > s_mid.log.len()
@@ -202,6 +205,7 @@ verus! {
                 success: false,
                 match_index: 0int,
                 follower: c.my_id,
+                read_ctx: 0int,
             }]
         } else if ae_has_entry && ae_prev_index != s_mid.log.len() {
             // Log index mismatch: entry would go to the wrong index.
@@ -215,6 +219,7 @@ verus! {
                 success: false,
                 match_index: 0int,
                 follower: c.my_id,
+                read_ctx: 0int,
             }]
         } else {
             // Accept: delegate to atomic follower append entries
@@ -385,10 +390,10 @@ verus! {
             // reads the entry's term as the leader's. Messages with
             // entry_term != term are outside its domain (see the oracle).
             LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term,
-                                          value, entry_change, has_entry, leader_commit } =>
+                                          value, entry_change, has_entry, leader_commit, .. } =>
                 LHandleAppendEntriesMsg(s, s_, c, term, leader, prev_index, prev_term,
                                         value, entry_change, has_entry, leader_commit, sent_packets),
-            LRaftMessage::AppendResponse { term, success, match_index, follower } =>
+            LRaftMessage::AppendResponse { term, success, match_index, follower, .. } =>
                 LHandleAppendResponseMsg(s, s_, c, term, success, match_index,
                                          follower, sent_packets),
             // The composite (stage-1) layer never shares commit positions and
@@ -396,10 +401,6 @@ verus! {
             LRaftMessage::CommitInfo { .. } =>
                 LIgnoreMessage(s, s_, c, sent_packets),
             // [A8] The composite layer takes no reads either.
-            LRaftMessage::ReadProbe { .. } =>
-                LIgnoreMessage(s, s_, c, sent_packets),
-            LRaftMessage::ReadAck { .. } =>
-                LIgnoreMessage(s, s_, c, sent_packets),
             LRaftMessage::ReadIndexResp { .. } =>
                 LIgnoreMessage(s, s_, c, sent_packets),
         }

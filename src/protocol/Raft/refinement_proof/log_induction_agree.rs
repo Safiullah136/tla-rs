@@ -410,7 +410,7 @@ verus! {
         lemma_lnext_term_monotone(s, s_, c);
         assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) implies
             match p.msg {
-                LRaftMessage::AppendResponse { term, success, match_index, follower } => success ==> {
+                LRaftMessage::AppendResponse { term, success, match_index, follower, .. } => success ==> {
                     &&& 0 <= follower < ds_.num_servers
                     &&& ds_.term_log.dom().contains(term)
                     &&& 0 <= match_index <= ds_.term_log[term].len()
@@ -541,7 +541,7 @@ verus! {
             ds_.pre_election_votes.contains((v, u)) implies {
                 &&& (forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) ==>
                     match p.msg {
-                        LRaftMessage::AppendResponse { term, success, match_index, follower } =>
+                        LRaftMessage::AppendResponse { term, success, match_index, follower, .. } =>
                             (success && follower == v && term < u) ==>
                                 agrees_or_conflicted(ds_, ds_.vote_log[(v, u)], term, match_index, u, true),
                         _ => true,
@@ -558,7 +558,7 @@ verus! {
                 assert(ds.server_states[v].current_term >= u);
                 assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) implies
                     match p.msg {
-                        LRaftMessage::AppendResponse { term, success, match_index, follower } =>
+                        LRaftMessage::AppendResponse { term, success, match_index, follower, .. } =>
                             (success && follower == v && term < u) ==>
                                 agrees_or_conflicted(ds_, vl, term, match_index, u, true),
                         _ => true,
@@ -607,7 +607,7 @@ verus! {
                 assert(s.current_term <= u);
                 assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) implies
                     match p.msg {
-                        LRaftMessage::AppendResponse { term, success, match_index, follower } =>
+                        LRaftMessage::AppendResponse { term, success, match_index, follower, .. } =>
                             (success && follower == v && term < u) ==>
                                 agrees_or_conflicted(ds_, vl, term, match_index, u, true),
                         _ => true,
@@ -674,7 +674,7 @@ verus! {
             ds_.vote_log.dom().contains((v, u)) implies {
                 &&& (forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) ==>
                     match p.msg {
-                        LRaftMessage::AppendResponse { term, success, match_index, follower } =>
+                        LRaftMessage::AppendResponse { term, success, match_index, follower, .. } =>
                             (success && follower == v && term < u) ==>
                                 agrees_or_conflicted(ds_, ds_.vote_log[(v, u)], term, match_index, u, false),
                         _ => true,
@@ -690,7 +690,7 @@ verus! {
                 assert(ds.server_states[v].current_term >= u);
                 assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) implies
                     match p.msg {
-                        LRaftMessage::AppendResponse { term, success, match_index, follower } =>
+                        LRaftMessage::AppendResponse { term, success, match_index, follower, .. } =>
                             (success && follower == v && term < u) ==>
                                 agrees_or_conflicted(ds_, vl, term, match_index, u, false),
                         _ => true,
@@ -732,7 +732,7 @@ verus! {
                 assert(s.current_term <= u);
                 assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) implies
                     match p.msg {
-                        LRaftMessage::AppendResponse { term, success, match_index, follower } =>
+                        LRaftMessage::AppendResponse { term, success, match_index, follower, .. } =>
                             (success && follower == v && term < u) ==>
                                 agrees_or_conflicted(ds_, vl, term, match_index, u, false),
                         _ => true,

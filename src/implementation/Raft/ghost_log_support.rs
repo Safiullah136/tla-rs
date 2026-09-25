@@ -105,6 +105,7 @@ pub open spec fn ae_msg(
         entry_change: LConfChange::NoChange /* [A9 TODO] */,
         has_entry: has_entry,
         leader_commit: leader_commit as int,
+        read_ctx: 0int,
     }
 }
 
@@ -114,6 +115,7 @@ pub open spec fn ar_msg(term: u64, success: bool, match_index: u64, follower: u6
         success: success,
         match_index: match_index as int,
         follower: follower as int,
+        read_ctx: 0int,
     }
 }
 
@@ -144,6 +146,7 @@ pub open spec fn append_resp(s: LState, c: LConstants, ae_term: u64, ae_prev_ind
         success: true,
         match_index: if ae_has_entry { s.log.len() as int + 1 } else { ae_prev_index as int },
         follower: c.my_id,
+        read_ctx: 0int,
     }
 }
 
@@ -156,6 +159,7 @@ pub open spec fn reject_resp(s: LState, c: LConstants) -> LRaftMessage {
         success: false,
         match_index: 0int,
         follower: c.my_id,
+        read_ctx: 0int,
     }
 }
 
@@ -219,6 +223,7 @@ pub open spec fn fhb_label(ae_term: u64, ae_leader_commit: u64) -> ActionLabel {
     ActionLabel::FollowerHeartbeat {
         ae_term: ae_term as int,
         ae_leader_commit: ae_leader_commit as int,
+        ae_read_ctx: 0int,
     }
 }
 

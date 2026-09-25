@@ -57,16 +57,16 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
     // Replication (round 3 / H7): the entry carries its own term, the
     // carried commit is bounded by the leader's (and, for a heartbeat, by the
     // follower's acknowledged match: heartbeat_commit_ok inside the action).
-    ||| exists |f: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int,
+    ||| exists |f: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int, rc: int,
                sent_packets: Seq<LRaftMessage>|
-            LSendAppendEntries(s, s_, c, f, et, ev, ec, pli, plt, he, lc, sent_packets)
+            LSendAppendEntries(s, s_, c, f, et, ev, ec, pli, plt, he, lc, rc, sent_packets)
     // The follower side: accept (duplicates kept, conflicting tail truncated
     // at or beyond the commit index), heartbeat, stale-prefix shortcut, reject.
     ||| exists |at: int, al: int, api: int, apt: int, aet: int, av: int, ac: LConfChange, ahe: bool, alc: int,
                sent_packets: Seq<LRaftMessage>|
             LFollowerAppendEntries(s, s_, c, at, al, api, apt, aet, av, ac, ahe, alc, sent_packets)
-    ||| exists |at: int, alc: int, sent_packets: Seq<LRaftMessage>|
-            LFollowerHeartbeat(s, s_, c, at, alc, sent_packets)
+    ||| exists |at: int, alc: int, arc: int, sent_packets: Seq<LRaftMessage>|
+            LFollowerHeartbeat(s, s_, c, at, alc, arc, sent_packets)
     ||| exists |at: int, api: int, sent_packets: Seq<LRaftMessage>|
             LFollowerStaleAppend(s, s_, c, at, api, sent_packets)
     ||| exists |at: int, api: int, apt: int, ahe: bool, sent_packets: Seq<LRaftMessage>|
@@ -97,15 +97,11 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
             LShareCommit(s, s_, c, cm, ct, sent_packets)
     ||| exists |it: int, cm: int, ct: int, sent_packets: Seq<LRaftMessage>|
             LLearnCommit(s, s_, c, it, cm, ct, sent_packets)
-    // [A8] ReadIndex: a request is queued (or answered at once on a single
-    // server), probes go out per follower, a peer echoes a probe of its term,
-    // the leader counts an echo and answers the reads it completes.
+    // [A8] ReadIndex: a request is queued, the leader counts an echo (the
+    // probe rides an append, the echo its answer) and answers the reads a
+    // quorum confirmed.
     ||| exists |ctx: int, ho: bool, o: int, sent_packets: Seq<LRaftMessage>|
             LReadRequest(s, s_, c, ctx, ho, o, sent_packets)
-    ||| exists |f: int, ctx: int, sent_packets: Seq<LRaftMessage>|
-            LSendReadProbe(s, s_, c, f, ctx, sent_packets)
-    ||| exists |pt: int, ctx: int, sent_packets: Seq<LRaftMessage>|
-            LReadAck(s, s_, c, pt, ctx, sent_packets)
     ||| exists |at: int, ctx: int, v: int, sent_packets: Seq<LRaftMessage>|
             LReadRecvAck(s, s_, c, at, ctx, v, sent_packets)
     ||| exists |ctx: int, sent_packets: Seq<LRaftMessage>|
@@ -309,7 +305,7 @@ ensures
             assert(LFollowerAppendEntries(s, s_, c, ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_change, ae_has_entry, ae_leader_commit, sent_packets));
         } else {
             assert(heartbeat_commit_after(s, ae_leader_commit) == s_.commit_index);
-            assert(LFollowerHeartbeat(s, s_, c, ae_term, ae_leader_commit, sent_packets));
+            assert(LFollowerHeartbeat(s, s_, c, ae_term, ae_leader_commit, 0int, sent_packets));
         }
         assert(LNextAtomic(s, s_, c));
     }
@@ -496,7 +492,7 @@ ensures
         assert(has_entry || prev_log_index > 0 || heartbeat_commit_ok(s, follower, s.commit_index));
         assert(ae_payload_ok(s, s.current_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry));
         assert(s_ == s);
-        assert(LSendAppendEntries(s, s_, c, follower, s.current_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, s.commit_index, sent_packets));
+        assert(LSendAppendEntries(s, s_, c, follower, s.current_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, s.commit_index, 0int, sent_packets));
         assert(LNextAtomic(s, s_, c));
     } else if exists |msg: LRaftMessage, sent_packets: Seq<LRaftMessage>|
                   LHandleMessage(s, s_, c, msg, sent_packets) {
@@ -515,20 +511,18 @@ ensures
                     s, s_, c, term, granted, voter, sent_packets);
             }
             LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term,
-                                          value, entry_change, has_entry, leader_commit } => {
+                                          value, entry_change, has_entry, leader_commit, .. } => {
                 lemma_handle_append_entries_refines(
                     s, s_, c, term, leader, prev_index, prev_term, entry_term,
                     value, entry_change, has_entry, leader_commit, sent_packets);
             }
-            LRaftMessage::AppendResponse { term, success, match_index, follower } => {
+            LRaftMessage::AppendResponse { term, success, match_index, follower, .. } => {
                 lemma_handle_append_response_refines(
                     s, s_, c, term, success, match_index, follower, sent_packets);
             }
             // the composite layer ignores shared commit positions: a stutter
             LRaftMessage::CommitInfo { .. } => { assert(s_ == s); }
-            // [A8] and the read messages
-            LRaftMessage::ReadProbe { .. } => { assert(s_ == s); }
-            LRaftMessage::ReadAck { .. } => { assert(s_ == s); }
+            // [A8] and the read answers
             LRaftMessage::ReadIndexResp { .. } => { assert(s_ == s); }
         }
     } else {

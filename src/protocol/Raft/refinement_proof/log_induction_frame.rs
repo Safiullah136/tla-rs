@@ -53,8 +53,6 @@ verus! {
             StepKind::StaleAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             StepKind::ShareCommit { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is CommitInfo); },
             // [A8] the read kinds send read messages only
-            StepKind::SendReadProbe { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is ReadProbe); },
-            StepKind::ReadAck { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is ReadAck); },
             StepKind::ReadRequest { ctx, has_origin, origin } => {
                 assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
                     lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, i);
@@ -136,8 +134,6 @@ verus! {
             StepKind::StaleAppend { .. } => { assert(false); },
             // [A8] the read kinds move only the read queue and the retired contexts
             StepKind::ReadRequest { .. } => { assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
-            StepKind::SendReadProbe { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
-            StepKind::ReadAck { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             StepKind::ReadRecvAck { .. } => { assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             StepKind::ReadAnswer { .. } => { assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             // [A9] a load / an apply moves the configuration only; a proposal appends one entry
@@ -777,7 +773,7 @@ verus! {
                 let m = choose |m: int| #![trigger success_response(ds, ts, m, w)] m >= nc && success_response(ds, ts, m, w);
                 let p = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
                     &&& ds.network.contains(p)
-                    &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower }
+                    &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower, .. }
                     &&& success && term == ts && follower == w && match_index == m
                 };
                 assert(agrees_or_conflicted(ds, s.log, ts, m, t, false));
@@ -801,7 +797,7 @@ verus! {
                     let m = choose |m: int| #![trigger success_response(ds, ts, m, w)] m >= nc && success_response(ds, ts, m, w);
                     let p = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
                         &&& ds.network.contains(p)
-                        &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower }
+                        &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower, .. }
                         &&& success && term == ts && follower == w && match_index == m
                     };
                     assert(agrees_or_conflicted(ds, vlog, ts, m, t, false));

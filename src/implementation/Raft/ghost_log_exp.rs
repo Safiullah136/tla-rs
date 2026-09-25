@@ -950,6 +950,7 @@ impl ExpNode {
             entry_change: LConfChange::NoChange /* [A9 TODO] */,
             has_entry: has_entry,
             leader_commit: s0.commit_index,
+            read_ctx: 0int,
         };
         self.send(Ghost(msg));
 
@@ -962,6 +963,7 @@ impl ExpNode {
             prev_log_term: prev_term as int,
             has_entry: has_entry,
             leader_commit: s0.commit_index,
+            read_ctx: 0int,
         };
         proof {
             assert(seg_sends(self.log@) =~= seq![msg]);
@@ -985,7 +987,7 @@ impl ExpNode {
             }
             assert(!has_entry && prev as int == 0 ==> heartbeat_commit_ok(s0, follower as int, s0.commit_index));
             assert(replay(self.log@) == s0);
-            assert(LSendAppendEntries(s0, replay(self.log@), c, follower as int, s0.current_term, entry_value as int, LConfChange::NoChange /* [A9 TODO] */, prev as int, prev_term as int, has_entry, s0.commit_index, seg_sends(self.log@)));
+            assert(LSendAppendEntries(s0, replay(self.log@), c, follower as int, s0.current_term, entry_value as int, LConfChange::NoChange /* [A9 TODO] */, prev as int, prev_term as int, has_entry, s0.commit_index, 0int, seg_sends(self.log@)));
         }
         self.close_seg(Ghost(lab));
     }
@@ -1462,7 +1464,7 @@ impl ExpNode {
                 assert(s0.log.len() == old_len as int);
                 assert(LFollowerHeartbeat(
                     s0, replay(self.log@), c,
-                    ae_term as int, ae_leader_commit as int, seg_sends(self.log@)));
+                    ae_term as int, ae_leader_commit as int, 0int, seg_sends(self.log@)));
             }
             self.close_seg(Ghost(lab));
         }

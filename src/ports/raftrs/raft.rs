@@ -1731,7 +1731,7 @@ impl<T: Storage> Raft<T> {
     {
         let ctx = self.read_only.last_pending_request_ctx();
         proof {
-            // [A8] the newest pending read's context is pending (LSendReadProbe's guard)
+            // [A8] the newest pending read's context is pending (LSendAppendEntries's read_ctx guard)
             if ctx is Some {
                 let n = self.r.read_only.len();
                 assert(self.r.read_only.ctx_at(n - 1) == ctx.unwrap()@);
@@ -1746,7 +1746,7 @@ impl<T: Storage> Raft<T> {
     // (`ghost_emit`, the heartbeat form: prev 0/0, commit clamped to matched).
     fn bcast_heartbeat_with_ctx(&mut self, ctx: Option<Vec<u8>>)
         requires old(self).inv(), old(self).r.state == StateRole::Leader,
-            // [A8] a context the heartbeats carry is a pending read's (LSendReadProbe)
+            // [A8] a context the heartbeats carry is a pending read's (LSendAppendEntries's read_ctx)
             ctx is Some ==> read_ctxs(old(self).reads_view()).contains(ctx_view(ctx.unwrap()@)),
         ensures self.inv(), self.r == old(self).r, self.prs == old(self).prs, (self.c == old(self).c && self.universe == old(self).universe),
             self.served_g == old(self).served_g, self.conf_g == old(self).conf_g,
@@ -3173,7 +3173,7 @@ impl<T: Storage> Raft<T> {
                 proof {
                     self.lemma_wire_ok_send(pre_send, self.msgs@.last());
                     assert(seg_sends(self.log@) =~= seq![LRaftMessage::AppendResponse {
-                        term: self.r.term as int, success: false, match_index: 0int, follower: self.c@.my_id,
+                        term: self.r.term as int, success: false, match_index: 0int, follower: self.c@.my_id, read_ctx: 0int,
                     }]);
                     assert(replay(self.log@) == seg_state(self.log@));
                     assert(LRejectAppendEntries(seg_state(self.log@), replay(self.log@), self.c@,
@@ -3969,9 +3969,9 @@ impl<T: Storage> Raft<T> {
     // [A3] Closable as is: the progress bookkeeping is unmarked, the append it
     // may trigger is an `LSendAppendEntries` segment (`ghost_emit`), and the
     // read-index tail is unreachable inside the gate (empty context).
-    // [A8] A response carrying a read context is also an echo: its Recv group
-    // (component 1 of the response) is counted by LReadRecvAck, which answers the
-    // reads the echo completes, or rolled back when the context is no longer pending.
+    // [A8] A response carrying a read context is also an echo: received again in a
+    // Recv group of its own, counted by LReadRecvAck, which answers the reads the
+    // echo completes, or rolled back when the context is no longer pending.
     #[verifier::rlimit(20)] // [A9+] a pinned-release cliff when the gate lost its `skip_bcast_commit` clause
     fn handle_heartbeat_response(&mut self, m: &Message)
         requires
@@ -4028,8 +4028,8 @@ impl<T: Storage> Raft<T> {
         self.handle_read_ack(m);
     }
 
-    /// [A8] The echo of a read probe (a heartbeat response carrying a context): its
-    /// own Recv group, counted by LReadRecvAck. The context is acknowledged; when that
+    /// [A8] The echo of a read probe (a heartbeat response carrying a context): the
+    /// response received again, in a Recv group of its own, counted by LReadRecvAck. The context is acknowledged; when that
     /// completes a quorum the reads up to it are answered (one ReadIndexResp per
     /// forwarded read, in queue order) and retired; an echo of a context no longer
     /// pending is rolled back. A function of its own to keep the resource limit.
@@ -4045,7 +4045,7 @@ impl<T: Storage> Raft<T> {
         ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r == (RaftCore { read_only: self.r.read_only, read_states: self.r.read_states, ..old(self).r }),
     {
-        // [A8] the echo's own Recv group
+        // [A8] the echo's own Recv group (the context makes it an echo: a non-zero read_ctx)
         let ghost voters = self.voters();
         let ghost u = self.universe();
         let ghost l_ack = self.log@;
@@ -4054,7 +4054,8 @@ impl<T: Storage> Raft<T> {
         let ghost voter = rank(u, m.from);
         let ghost term = self.r.term as int;
         let ghost label = ActionLabel::ReadRecvAck { ack_term: term, ctx: cv, voter };
-        self.open_recv_if(Ghost(true), Ghost(voter), Ghost(msg_view_at(u, *m, 1)));
+        proof { crate::ports::raftrs::coupling::lemma_ctx_view_nonneg(ctx); }
+        self.open_recv_if(Ghost(true), Ghost(voter), Ghost(msg_view(u, *m)));
         let ghost s0 = replay(self.log@);
         let ghost pre_ack = *self;
         // [port, T3] the guard's borrow bound to a local (the match-guard form loses `wf` in Verus)
@@ -4473,6 +4474,7 @@ impl<T: Storage> Raft<T> {
         };
         proof {
             assert(committed_at_current_term(s0));
+            crate::ports::raftrs::coupling::lemma_ctx_view_nonneg(m.entries@[0].data@); // the gate: a non-empty context
             // [B31] fresh on the view ==> not pending in the queue
             if self.r.read_only.has_ctx(m.entries@[0].data@) {
                 self.lemma_reads_view_pos(m.entries@[0].data@);
@@ -5534,6 +5536,7 @@ impl<T: Storage> Raft<T> {
                     term: m.term as int, success: claims,
                     match_index: if accepted { m.index + m.entries@.len() } else { 0int },
                     follower: self.c@.my_id,
+                    read_ctx: 0int,
                 }]);
                 // [A8] a follower's read state is empty (role_inv)
                 assert(s0.pending_reads =~= Seq::<LReadReq>::empty()) by { assert(old(self).r.read_only.len() == 0); }
@@ -5569,57 +5572,40 @@ impl<T: Storage> Raft<T> {
             self.send_request_snapshot();
             return;
         }
-        // [A8] the heartbeat's context, if any, is a read probe (component 1 of the
-        // message) and the response echoes it (component 1 of the response)
+        // [A8] the heartbeat's context, if any, is a read probe (the message's
+        // read_ctx) and the response echoes it (the response's read_ctx)
         let ghost voters = self.universe();
-        let ghost probe = msg_view_at(voters, m, 1);
         let ghost has_ctx = m.context@.len() > 0;
+        let ghost rc: int = if has_ctx { ctx_view(m.context@) } else { 0int };
+        let ghost ctx0 = m.context@;
         let mut to_send = Message::default();
         to_send.set_msg_type(MessageType::MsgHeartbeatResponse);
         to_send.to = m.from;
         to_send.context = m.take_context();
         to_send.commit = self.raft_log.committed;
-        // both components are recorded before the wire push: the heartbeat's answer
-        // closes LFollowerHeartbeat, the echo closes LReadAck in a group of its own
+        // the response is recorded before the wire push: it closes LFollowerHeartbeat
         let ghost sent_msg = self.r.spec_sent(to_send);
         let ghost src = rank(voters, m.from);
+        let ghost label = ActionLabel::FollowerHeartbeat { ae_term: m.term as int, ae_leader_commit: m.commit as int, ae_read_ctx: rc };
         self.ghost_send(Ghost(src), Ghost(msg_view(voters, sent_msg)));
         proof {
+            assert(sent_msg.context@ == ctx0);
             assert(seg_sends(self.log@) =~= seq![msg_view(voters, sent_msg)]);
             assert(s0.pending_reads =~= Seq::<LReadReq>::empty()); // [A8] a follower's read state is empty
             assert(s0.served_ctxs == Set::<int>::empty());
-            assert(LFollowerHeartbeat(s0, replay(self.log@), self.c@, m.term as int, m.commit as int, seg_sends(self.log@)));
-            self.lemma_seg_dsts_ok_to(src, ActionLabel::FollowerHeartbeat { ae_term: m.term as int, ae_leader_commit: m.commit as int });
+            assert(LFollowerHeartbeat(s0, replay(self.log@), self.c@, m.term as int, m.commit as int, rc, seg_sends(self.log@)));
+            self.lemma_seg_dsts_ok_to(src, label);
         }
-        self.close_seg(Ghost(ActionLabel::FollowerHeartbeat { ae_term: m.term as int, ae_leader_commit: m.commit as int }));
-        let ghost cv = ctx_view(sent_msg.context@);
-        let ghost ack_label = ActionLabel::ReadAck { probe_term: m.term as int, ctx: cv };
-        self.reopen_recv_if(Ghost(has_ctx), Ghost(src), Ghost(probe));
-        let ghost s1 = replay(self.log@);
-        self.ghost_send_if(Ghost(has_ctx), Ghost(src), Ghost(msg_view_at(voters, sent_msg, 1)));
-        proof {
-            if has_ctx {
-                assert(msg_view_count(sent_msg) == 2);
-                assert(probe == (LRaftMessage::ReadProbe { term: m.term as int, ctx: cv }));
-                assert(seg_sends(self.log@) =~= seq![LRaftMessage::ReadAck { term: m.term as int, ctx: cv, voter: self.c@.my_id }]);
-                assert(LReadAck(s1, replay(self.log@), self.c@, m.term as int, cv, seg_sends(self.log@)));
-                self.lemma_seg_dsts_ok_to(src, ack_label);
-            }
-        }
-        self.close_seg_if(Ghost(has_ctx), Ghost(ack_label));
+        self.close_seg(Ghost(label));
         let ghost pre_send = *self;
         self.r.send(to_send, &mut self.msgs);
         proof {
             assert(self.msgs@.last() == sent_msg);
             assert(self.log@.take(self.log@.len() as int) =~= self.log@);
-            if has_ctx {
-                self.lemma_wire_ok_send2(pre_send, sent_msg);
-            } else {
-                assert(msg_view_count(sent_msg) == 1);
-                assert(comp_recorded_in(self.log@, voters, sent_msg, 0));
-                assert(comps_recorded_in(self.log@, voters, sent_msg, 0));
-                self.lemma_wire_ok_copy(pre_send, sent_msg);
-            }
+            assert(msg_view_count(sent_msg) == 1);
+            assert(comp_recorded_in(self.log@, voters, sent_msg, 0));
+            assert(comps_recorded_in(self.log@, voters, sent_msg, 0));
+            self.lemma_wire_ok_copy(pre_send, sent_msg);
         }
     }
 

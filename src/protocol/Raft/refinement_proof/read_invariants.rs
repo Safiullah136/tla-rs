@@ -84,10 +84,11 @@ verus! {
                 ==> ack_ok(ds, s.current_term, snap, b, w))
         &&& (forall |p: LRaftPacket, m: int| #![trigger ds.network.contains(p), s.pending_reads[m]]
                 ds.network.contains(p) && j <= m < s.pending_reads.len()
-                && p.msg is ReadAck
-                && p.msg->ReadAck_term == s.current_term
-                && p.msg->ReadAck_ctx == s.pending_reads[m].ctx
-                ==> ack_ok(ds, s.current_term, snap, b, p.msg->ReadAck_voter))
+                && p.msg is AppendResponse
+                && p.msg->AppendResponse_read_ctx != 0
+                && p.msg->AppendResponse_term == s.current_term
+                && p.msg->AppendResponse_read_ctx == s.pending_reads[m].ctx
+                ==> ack_ok(ds, s.current_term, snap, b, p.msg->AppendResponse_follower))
     }
 
     /// Every pending read either already covers its snapshot or is blocked.
@@ -102,13 +103,14 @@ verus! {
             }
     }
 
-    /// A probe names a led term; while that term's leader still leads it,
-    /// the probed context is one of its pending or retired reads.
+    /// A probe (an AppendEntries carrying a read context) names a led term;
+    /// while that term's leader still leads it, the probed context is one of
+    /// its pending or retired reads.
     pub open spec fn ReadProbesOk(ds: RaftDistributedState) -> bool {
         forall |p: LRaftPacket| #![trigger ds.network.contains(p)]
-            ds.network.contains(p) && p.msg is ReadProbe ==> {
-                let t = p.msg->ReadProbe_term;
-                let ctx = p.msg->ReadProbe_ctx;
+            ds.network.contains(p) && p.msg is AppendEntries && p.msg->AppendEntries_read_ctx != 0 ==> {
+                let t = p.msg->AppendEntries_term;
+                let ctx = p.msg->AppendEntries_read_ctx;
                 &&& ds.term_log.dom().contains(t)
                 &&& ({
                     let l = ds.server_states[ds.term_leader[t]];
@@ -118,14 +120,17 @@ verus! {
             }
     }
 
-    /// An acknowledgement comes from a server and answers a probe.
+    /// An echo (an AppendResponse carrying a read context) comes from a
+    /// server and answers a probe of the same term and context.
     pub open spec fn ReadAcksOk(ds: RaftDistributedState) -> bool {
         forall |p: LRaftPacket| #![trigger ds.network.contains(p)]
-            ds.network.contains(p) && p.msg is ReadAck ==> {
-                &&& 0 <= p.msg->ReadAck_voter < ds.num_servers
+            ds.network.contains(p) && p.msg is AppendResponse && p.msg->AppendResponse_read_ctx != 0 ==> {
+                &&& 0 <= p.msg->AppendResponse_follower < ds.num_servers
                 &&& exists |q: LRaftPacket| #![trigger ds.network.contains(q)]
                         ds.network.contains(q)
-                        && q.msg == LRaftMessage::ReadProbe { term: p.msg->ReadAck_term, ctx: p.msg->ReadAck_ctx }
+                        && q.msg is AppendEntries
+                        && q.msg->AppendEntries_term == p.msg->AppendResponse_term
+                        && q.msg->AppendEntries_read_ctx == p.msg->AppendResponse_read_ctx
             }
     }
 

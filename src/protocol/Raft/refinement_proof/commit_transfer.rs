@@ -826,7 +826,7 @@ verus! {
                 let m = choose |m: int| #![trigger success_response(ds, t, m, w)] m >= n_ && success_response(ds, t, m, w);
                 let p = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
                     &&& ds.network.contains(p)
-                    &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower }
+                    &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower, .. }
                     &&& success && term == t && follower == w && match_index == m
                 };
                 assert(agrees_or_conflicted(ds, v_log, t, m, u, true));

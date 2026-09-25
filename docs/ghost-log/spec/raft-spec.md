@@ -15,7 +15,7 @@
 | HandleRequestVoteResponse | `LReceiveVoteGranted` | raft.tla 还记 `votesResponded`，我们不记 |
 | BecomeLeader | `LBecomeLeader` | raft.tla 初始化 nextIndex = Len+1、matchIndex = 0；我们置空 map（next_index 在 A3 是未标记的影子字段） |
 | ClientRequest | `LClientRequest` | 一致；raft-rs 当选时追加的空条目也经此闭合（value_view 读空载荷） |
-| AppendEntries（发送） | `LSendAppendEntries` | raft.tla 也是每条消息至多一个 entry；commit 上界 raft.tla 是 min(commit, lastEntry)，我们是 leader commit 加心跳的 acked 界（`heartbeat_commit_ok`），follower 侧再按载荷终点封顶，效果相同 |
+| AppendEntries（发送） | `LSendAppendEntries` | raft.tla 也是每条消息至多一个 entry；commit 上界 raft.tla 是 min(commit, lastEntry)，我们是 leader commit 加心跳的 acked 界（`heartbeat_commit_ok`），follower 侧再按载荷终点封顶，效果相同；另可捎带一条待答读的 context（`read_ctx`，A8，raft.tla 没有 ReadIndex） |
 | HandleAppendEntriesRequest | `LRejectAppendEntries` / `LFollowerAppendEntries` / `LFollowerHeartbeat` | raft.tla 冲突时每步截一条，我们一步截到 prev 再追加（`ae_log_after`，raft-rs 做法，截断只在 commit 之上：`truncate_ok`）；raft.tla 候选者收同任期 AE 先单独一步退 follower，我们折进动作 |
 | HandleAppendEntriesResponse | `LHandleAppendResponse` / `LHandleAppendReject` | 成功路径一致（且只在 leader 当前任期计数，H8）；失败 raft.tla 是 max(next−1, 1)，我们允许 [1, len+1] 内任意目标（raft-rs 的 hint），是超集 |
 | AdvanceCommitIndex | `LAdvanceCommitIndex` | 一致，含 quorum 复制 guard 与只提交本任期条目 |
@@ -62,8 +62,8 @@ commit_term)`（非 leader、本地那条的任期对得上就把 commit 推过�
 `PreVote` / `PreVoteResponse` 两种消息、`LPreVote` / `LGrantPreVote` / `LRejectPreVote` 三个动作删掉，
 `RequestVote` / `VoteResponse` 的 `commit` / `commit_term` 字段删掉（回到 raft.tla 的形状）。port 版代码
 一侧：pre-vote 请求 ↦ `CommitInfo{term − 1, …}`，pre-vote 拒绝回复 ↦ `CommitInfo{term, …}`，pre-vote
-同意回复 ↦ 不建模（零分量消息），投票请求 / 回复 ↦ 原消息 + 一条 `CommitInfo`（一对多，同一条心跳带读探针
-的办法）。`ReadIndexResp` 仍直接触发 `LLearnCommit`（它自带 leader 的 commit 位置；leader 一段里连发多条
+同意回复 ↦ 不建模（零分量消息），投票请求 / 回复 ↦ 原消息 + 一条 `CommitInfo`（一对多，和批量 append
+一条消息读作几个分量是同一个办法）。`ReadIndexResp` 仍直接触发 `LLearnCommit`（它自带 leader 的 commit 位置；leader 一段里连发多条
 答复，塞不下第二个分量）。安全证明：`VoteCommitInfoOk` 改成 `CommitInfoOk`（网络里每条 `CommitInfo` 和
 每条读答复都是真的），pre-vote 的证明分支删掉。`LLearnCommit` 的 `info_term <= current_term`（B26）这次
 **没有**去掉：去掉它要放宽 `ServerCommitPrefix` / `ResponsesAgree` / `VotesAgree`，而 follower 从更高任期
@@ -164,15 +164,16 @@ applied）。
 状态加两个字段（`LState.pending_reads: Seq<LReadReq>`：每条 `{ctx, read_index, has_origin, origin, acks}`，
 按请求顺序；`served_ctxs: Set<int>`：本任期已答完的 context）；三种消息：`ReadProbe{term, ctx}`（心跳
 上的 context，`msg_view_at` 把带 context 的心跳读作两个分量）、`ReadAck{term, ctx, voter}`（心跳应答的
-第二分量）、`ReadIndexResp{term, ctx, index, origin}`。四个动作，均只做 refinement target（不 transpile，
+第二分量）、`ReadIndexResp{term, ctx, index, origin}`。前两种 2026-09-25 并回心跳，成了 `AppendEntries` /
+`AppendResponse` 上的 `read_ctx` 字段（见本节后面的"读探针搭心跳"），下表是并入之后的样子。四个动作，均只做 refinement target（不 transpile，
 放在 `read_index.rs`，因为 transpiler 的解析器不认量词属性）：
 
 | 动作 | raft-rs | 守卫 / 效果 |
 |---|---|---|
 | `LReadRequest(ctx, has_origin, origin)` | `step_leader` 的 `MsgReadIndex`（本地或转发来的请求，模型看不见的消息，Tick 组） | Leader、`log[commit-1].term == term`（`commit_to_current_term`）、ctx 未挂起也未答过；push `{ctx, commit_index, origin, acks: {me}}`（2026-09-25 前：单节点集群在这一步里立即答复；现在答复统一走 `LReadAnswer`） |
-| `LSendReadProbe(follower, ctx)` | `bcast_heartbeat(_with_ctx)`：带 context 的心跳的第 1 分量 | ctx 挂起；发 `ReadProbe{term, ctx}` |
-| `LReadAck(term, ctx)` | `handle_heartbeat` 回声 context（应答的第 1 分量） | `term == current_term`；不改状态 |
-| `LReadRecvAck(term, ctx, voter)` | `handle_heartbeat_response` 的 `recv_ack` | Leader、同任期、ctx 挂起；给 ctx 加 voter（2026-09-25 前这一步还顺带答复凑齐 quorum 的读） |
+| `LSendAppendEntries(…, read_ctx)`（原 `LSendReadProbe(follower, ctx)`） | `bcast_heartbeat(_with_ctx)`：心跳带上 context | `read_ctx` 不为 0 时须是挂起的 context；发 `AppendEntries{…, read_ctx}` |
+| `LFollowerHeartbeat(…, read_ctx)`（原 `LReadAck(term, ctx)`） | `handle_heartbeat`：应答原样带回 context | 应答 `AppendResponse{…, read_ctx}` 带回心跳的 `read_ctx` |
+| `LReadRecvAck(term, ctx, voter)` | `handle_heartbeat_response` 的 `recv_ack` | 由 `read_ctx` 不为 0 的 `AppendResponse` 触发；Leader、同任期、ctx 挂起；给 ctx 加 voter（2026-09-25 前这一步还顺带答复凑齐 quorum 的读） |
 | `LReadAnswer(ctx)`（2026-09-25） | `advance`（回声凑齐 quorum、单节点刚入队、配置变更后重判，三处同一个循环） | Leader、ctx 挂起、`acks ∩ config` 是**当前** `config` 的多数派；弹出到 ctx 为止的全部读，退役其 context，逐条回 `ReadIndexResp`（只回转发来的） |
 
 follower 收到 `ReadIndexResp` 走已有的 `LLearnCommit(term, index, term)`（2026-09-24 前叫 `LCommitByVote`；raft-rs 的 `maybe_commit(m.index, m.term)`），
@@ -186,6 +187,18 @@ ack 是 leader**当前**配置的多数派，就把它和排在它前面的读�
 对回声的记录，已答集合把"context 一任期只用一次"这个 raft-rs 调用方契约（B31）写进守卫——少了它，旧一轮的回声
 会被算进新一轮。安全证明：`ReadsBlocked` 等不变量不动，归纳按动作拆开（`settle_facts` 加一个"是否答复"的标志），
 `lemma_ready_fresh_covered`（单节点当步答复）删掉。LNextAtomic 26 → 27 分支。
+
+**读探针搭心跳（spec 精简第四项，2026-09-25）**：`ReadProbe` / `ReadAck` 两种消息、`LSendReadProbe` / `LReadAck`
+两个动作删掉，`AppendEntries` / `AppendResponse` 各加一个 `read_ctx` 字段，0 表示不带读。leader 发 append 时可以捎上
+一条待答读的 context（`LSendAppendEntries` 多一个参数，守卫只有一句：不为 0 就得是挂起的 context）；follower 处理心跳时
+把它原样放进应答（`LFollowerHeartbeat`）；leader 收到 `read_ctx` 不为 0 的应答就给那条读记一票（`LReadRecvAck`）。这就是
+raft-rs 在 wire 上本来的样子：心跳的 `context` 字段。spec 没有规定只有心跳能带 context，带 entry 的 append 也可以带，
+只是 follower 走 `LFollowerAppendEntries` 那条路时不回声；回声只有心跳这一条路，这是 raft-rs 的做法，不影响安全。
+`LReadRequest` 多了一句 `ctx != 0`（0 已经被"不带读"占了；port 版代码一侧由 B32 的"context 非空"给出）。安全证明：
+`ReadProbesOk` / `ReadAcksOk` / `ReadsBlocked` 里的探针、回声换成 `read_ctx` 不为 0 的 append 和应答，论证不变。
+有一处变松：原来回声的任期就是 follower 当时的任期，现在心跳可以顺带把 follower 的任期升上去，只知道回声的任期
+不低于 follower 原来的任期；`ack_ok` 随任期升高只会更容易成立，所以"更高任期的选民不可能回声"照样推得出来。
+LNextAtomic 26 → 24 分支，消息 8 种 → 6 种。
 `read_ctxs` 用插入递归定义（vstd 的 `Set::new` 现在返回 `Option`），`read_pos` 用 `choose`（context 在
 守卫下唯一）。
 
@@ -241,12 +254,12 @@ a unique id as request_ctx"），spec 把它写成守卫，端口把它写成调
 
 **A8 的读安全定理**（`read_invariants.rs` / `read_induction.rs`，2026-09-23）：`ReadsLinearizable(ds)`：
 `∀ e ∈ ready_reads: e.snap <= e.index`，并入 `LogInvariants`（`ReadInvariants` 六条：队列良构、阻塞、
-探针、回声、答复、已答复读）。论证是 raft-rs 自己的：读被答复前 leader 收齐了本任期的回声多数派；若请求
+探针、回声、答复、已答复读；2026-09-25 起探针、回声是 `read_ctx` 不为 0 的 append 和应答）。论证是 raft-rs 自己的：读被答复前 leader 收齐了本任期的回声多数派；若请求
 时 `commit_log` 已长过读索引，那多出的部分是某个**更高任期** `b` 的 leader 提交的（`b == t` 时
 `term_commit[t] <= commit_index`，`b < t` 时 LCG + `term_log[b]` 的任期 ≤ b < t 与 `log[commit-1].term == t`
 矛盾），`b` 的选举多数派 `term_voters[b]` 里每个节点任期 ≥ b > t（VoteLogsOk），不可能在任期 t 回声——
 所以回声多数派与 `term_voters[b]` 不交，两个多数派必交（`lemma_quorums_meet`），矛盾。不变量
-`ReadsBlocked` 把"阻塞项 b 的选民没有给这条及之后的读回过声（队列里的 acks、网络里的 ReadAck 包都算）"
+`ReadsBlocked` 把"阻塞项 b 的选民没有给这条及之后的读回过声（队列里的 acks、网络里 `read_ctx` 不为 0 的 AppendResponse 都算）"
 带在每条挂起的读上；context 唯一性保证网络里没有属于旧一轮的回声。`ReadyReadsOk` 还给出读索引是
 `commit_log` 里本任期的条目，这就是 follower 侧 `LLearnCommit` 所需的 `commit_info_ok`。分布式模型的
 路由规则为此放宽一处：`ReadIndexResp` 的目的地由消息自带的 `origin` 决定（`routed_msg` / 组合定理的
@@ -266,6 +279,7 @@ a unique id as request_ctx"），spec 把它写成守卫，端口把它写成调
 | A8 spec 侧（2026-09-23） | 见 roadmap | LNextAtomic 26 分支；读安全定理 `ReadsLinearizable`；选主侧证明加 `lemma_produces_not_read` 一类的排除引理，两条归纳引理加 `rlimit(30)`（kind 分析多了四种） |
 | A8 后（2026-09-23） | 1,970 项 | pinned 0.2026.08.02 与 rolling 0.2026.09.21 一致；0 auto-trigger 注记；差分测试 20/20（cfg 0–4，2 seeds × 2000 步） |
 | A7-2 spec 侧（2026-09-22） | 见 roadmap | LNextAtomic 21 分支；两条 rlimit 处置：`lemma_follower_commit_prefix_advanced_heartbeat` 拆成两半；生成码 `CHandleAppendResponseMsg` 的 `new_match_index < MAX` 义务在消息枚举变大后 Z3 不再自动找到，经 `raft_transpile.toml` 给 `CHandleAppendResponse` 加冗余 `s.log@.len() < MAX` 让转译器在调用点注入 `s_mid@.log == s@.log`（转译器另修一处空字段模式 `{ , .. }` 的输出 bug） |
+| spec 精简第四项后（2026-09-25） | 2,129 项 | pinned 0.2026.08.02 与 rolling 0.2026.09.21 一致；0 auto-trigger 注记；差分测试 112/112；rolling 上一处 rlimit：`lemma_new_ready_read` 拆出 `lemma_ready_read_committed`，后者只带它用到的五条不变量 |
 
 行数标定（2026-09-09）：原子 spec 1,692 行（`raft.rs` 700 + `raft_refinement.rs` 515 +
 `raft_composite.rs` 407 + `types.rs` 70）；方法层跨系统复用 2,579 行（`ghost_log.rs` 1,775 +

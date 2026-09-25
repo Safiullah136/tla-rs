@@ -78,8 +78,6 @@ verus! {
             StepKind::LoadConfig => { assert(read_kept(s, s_)); },
             StepKind::ProposeConfChange { .. } => { assert(read_kept(s, s_)); },
             StepKind::ApplyConfChange { .. } => { assert(read_kept(s, s_)); },
-            StepKind::SendReadProbe { .. } => { assert(read_kept(s, s_)); },
-            StepKind::ReadAck { .. } => { assert(read_kept(s, s_)); },
             StepKind::ReadRecvAck { .. } => {},
             StepKind::ReadAnswer { .. } => {},
         }
@@ -176,7 +174,11 @@ verus! {
             &&& 0 <= read_pos(s.pending_reads, ctx) < s.pending_reads.len()
             &&& s.pending_reads[read_pos(s.pending_reads, ctx)].ctx == ctx
             &&& ds.network.contains(pkt)
-            &&& pkt.msg == LRaftMessage::ReadAck { term: s.current_term, ctx: ctx, voter: voter }
+            &&& ctx != 0
+            &&& pkt.msg is AppendResponse
+            &&& pkt.msg->AppendResponse_term == s.current_term
+            &&& pkt.msg->AppendResponse_read_ctx == ctx
+            &&& pkt.msg->AppendResponse_follower == voter
             &&& settle_facts(s, s_, c, read_acked(s.pending_reads, ctx, voter), ctx, st.sent, false)
             &&& read_pos(read_acked(s.pending_reads, ctx, voter), ctx) == read_pos(s.pending_reads, ctx)
         }),
@@ -312,22 +314,24 @@ verus! {
             let m = choose |m: int| #![trigger success_response(ds, ct, m, w)] m >= cert.commit && success_response(ds, ct, m, w);
             let p = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
                 &&& ds.network.contains(p)
-                &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower }
+                &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower, .. }
                 &&& success && term == ct && follower == w && match_index == m
             };
             assert(ds.server_states[w].current_term >= ct);
         }
     }
 
-    /// A new ReadAck packet of this step is the stepping server's echo at
-    /// its own term (the kind analysis, kept apart from the record facts).
+    /// A new echo (an AppendResponse carrying a read context) of this step
+    /// is the stepping server's heartbeat response, at a term no lower than
+    /// its own (the kind analysis, kept apart from the record facts).
     proof fn lemma_new_ack_shape(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket)
         requires
             step_facts(ds, ds_, st),
-            ds_.network.contains(p), !ds.network.contains(p), p.msg is ReadAck,
+            ds_.network.contains(p), !ds.network.contains(p),
+            p.msg is AppendResponse, p.msg->AppendResponse_read_ctx != 0,
         ensures
-            p.msg->ReadAck_voter == st.server_id,
-            p.msg->ReadAck_term == st_s(ds, st).current_term,
+            p.msg->AppendResponse_follower == st.server_id,
+            p.msg->AppendResponse_term >= st_s(ds, st).current_term,
     {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
@@ -335,9 +339,9 @@ verus! {
         let sid = st.server_id;
         let x = choose |x: int| 0 <= x < st.sent.len() && p.msg == st.sent[x];
         match st.kind {
-            StepKind::ReadAck { term, ctx, .. } => {
-                assert(LReadAck(s, s_, c, term, ctx, st.sent));
-                assert(p.msg == LRaftMessage::ReadAck { term: s.current_term, ctx: ctx, voter: c.my_id });
+            StepKind::FollowerHeartbeat { pkt, term, leader_commit, read_ctx } => {
+                assert(LFollowerHeartbeat(s, s_, c, term, leader_commit, read_ctx, st.sent));
+                assert(p.msg == LRaftMessage::AppendResponse { term: term, success: true, match_index: 0int, follower: c.my_id, read_ctx: read_ctx });
                 assert(c.my_id == sid);
             },
             StepKind::ReadRequest { ctx, has_origin, origin } => {
@@ -352,12 +356,10 @@ verus! {
                 lemma_read_answer_sends(s, s_, c, ctx, st.sent, x);
                 assert(false);
             },
-            StepKind::SendReadProbe { .. } => { assert(st.sent[0] is ReadProbe); assert(false); },
             StepKind::Timeout => { assert(false); },
             StepKind::GrantVote { .. } => { assert(false); },
             StepKind::RejectVote { .. } => { assert(false); },
             StepKind::SendAppend { .. } => { assert(false); },
-            StepKind::FollowerHeartbeat { .. } => { assert(false); },
             StepKind::FollowerAppend { .. } => { assert(false); },
             StepKind::RejectAppend { .. } => { assert(false); },
             StepKind::StaleAppend { .. } => { assert(false); },
@@ -366,18 +368,26 @@ verus! {
         }
     }
 
-    /// A new ReadAck packet of this step is the stepping server's echo at
-    /// its own term: no voter of a later led term, and no member of a later
-    /// certifying quorum, sent it.
+    /// A new echo of this step is the stepping server's, at a term no lower
+    /// than its own: no voter of a later led term, and no member of a later
+    /// certifying quorum, sent it (`ack_ok` weakens as the term rises).
     pub proof fn lemma_new_ack_ok(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket, snap: int, b: int)
         requires
             step_facts(ds, ds_, st), TermVotersOk(ds), VoteLogsOk(ds), ConfCertsOk(ds), ResponsesAgree(ds), LeadersOwnTermLogs(ds),
-            ds_.network.contains(p), !ds.network.contains(p), p.msg is ReadAck,
-            ds.term_log.dom().contains(b), b > p.msg->ReadAck_term,
-        ensures ack_ok(ds, p.msg->ReadAck_term, snap, b, p.msg->ReadAck_voter),
+            ds_.network.contains(p), !ds.network.contains(p),
+            p.msg is AppendResponse, p.msg->AppendResponse_read_ctx != 0,
+            ds.term_log.dom().contains(b), b > p.msg->AppendResponse_term,
+        ensures ack_ok(ds, p.msg->AppendResponse_term, snap, b, p.msg->AppendResponse_follower),
     {
         lemma_new_ack_shape(ds, ds_, st, p);
         lemma_server_ack_ok(ds, st.server_id, snap, b);
+        let t = p.msg->AppendResponse_term;
+        let t0 = st_s(ds, st).current_term;
+        assert forall |j: int| #![trigger is_conf_entry(ds.commit_log, j)]
+            is_conf_entry(ds.commit_log, j) && j <= snap && ds.conf_certs[j].term > t
+            implies !ds.conf_certs[j].quorum.contains(st.server_id) by {
+            assert(ds.conf_certs[j].term > t0);
+        }
     }
 
     /// The certificate of a committed configuration entry persists across a
@@ -450,8 +460,6 @@ verus! {
             StepKind::ReadAnswer { .. } => {},
             StepKind::ReadRequest { .. } => { assert(st.sent.len() == 0); assert(false); },
             StepKind::ReadRecvAck { .. } => { assert(st.sent.len() == 0); assert(false); },
-            StepKind::ReadAck { .. } => { assert(st.sent[0] is ReadAck); assert(false); },
-            StepKind::SendReadProbe { .. } => { assert(st.sent[0] is ReadProbe); assert(false); },
             StepKind::Timeout => { assert(false); },
             StepKind::GrantVote { .. } => { assert(false); },
             StepKind::RejectVote { .. } => { assert(false); },
@@ -465,19 +473,21 @@ verus! {
         }
     }
 
-    /// A new ReadProbe packet of this step is the stepping leader's probe
-    /// of a pending read.
+    /// A new probe (an AppendEntries carrying a read context) of this step
+    /// is the stepping leader's append for one of its pending reads.
     pub proof fn lemma_new_probe_kind(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket)
         requires
             step_facts(ds, ds_, st),
-            ds_.network.contains(p), !ds.network.contains(p), p.msg is ReadProbe,
+            ds_.network.contains(p), !ds.network.contains(p),
+            p.msg is AppendEntries, p.msg->AppendEntries_read_ctx != 0,
         ensures ({
             let s = st_s(ds, st);
-            &&& st.kind is SendReadProbe
+            &&& st.kind is SendAppend
             &&& s.role is Leader
-            &&& p.msg == LRaftMessage::ReadProbe { term: s.current_term, ctx: st.kind->SendReadProbe_ctx }
-            &&& read_ctxs(s.pending_reads).contains(st.kind->SendReadProbe_ctx)
-            &&& ds_.server_states[st.server_id] == s
+            &&& p.msg->AppendEntries_term == s.current_term
+            &&& read_ctxs(s.pending_reads).contains(p.msg->AppendEntries_read_ctx)
+            // an append step moves at most the leader's next_index
+            &&& ds_.server_states[st.server_id] == (LState { next_index: ds_.server_states[st.server_id].next_index, ..s })
         }),
     {
         let s = st_s(ds, st);
@@ -485,8 +495,9 @@ verus! {
         let c = st_c(ds, st);
         let x = choose |x: int| 0 <= x < st.sent.len() && p.msg == st.sent[x];
         match st.kind {
-            StepKind::SendReadProbe { follower, ctx } => {
-                assert(LSendReadProbe(s, s_, c, follower, ctx, st.sent));
+            StepKind::SendAppend { read_ctx, .. } => {
+                assert(x == 0);
+                assert(p.msg->AppendEntries_read_ctx == read_ctx);
             },
             StepKind::ReadRequest { ctx, has_origin, origin } => {
                 lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, x);
@@ -500,11 +511,9 @@ verus! {
                 lemma_read_answer_sends(s, s_, c, ctx, st.sent, x);
                 assert(false);
             },
-            StepKind::ReadAck { .. } => { assert(st.sent[0] is ReadAck); assert(false); },
             StepKind::Timeout => { assert(false); },
             StepKind::GrantVote { .. } => { assert(false); },
             StepKind::RejectVote { .. } => { assert(false); },
-            StepKind::SendAppend { .. } => { assert(false); },
             StepKind::FollowerHeartbeat { .. } => { assert(false); },
             StepKind::FollowerAppend { .. } => { assert(false); },
             StepKind::RejectAppend { .. } => { assert(false); },
@@ -1084,21 +1093,23 @@ verus! {
         }
         assert forall |p: LRaftPacket, m: int| #![trigger ds_.network.contains(p), s_.pending_reads[m]]
             ds_.network.contains(p) && j <= m < s_.pending_reads.len()
-            && p.msg is ReadAck
-            && p.msg->ReadAck_term == s_.current_term
-            && p.msg->ReadAck_ctx == s_.pending_reads[m].ctx
-            implies ack_ok(ds_, s_.current_term, snap, b, p.msg->ReadAck_voter) by {
+            && p.msg is AppendResponse
+            && p.msg->AppendResponse_read_ctx != 0
+            && p.msg->AppendResponse_term == s_.current_term
+            && p.msg->AppendResponse_read_ctx == s_.pending_reads[m].ctx
+            implies ack_ok(ds_, s_.current_term, snap, b, p.msg->AppendResponse_follower) by {
             if ds.network.contains(p) {
-                lemma_ack_ok_persists(ds, ds_, st, s.current_term, snap, b, p.msg->ReadAck_voter);
+                lemma_ack_ok_persists(ds, ds_, st, s.current_term, snap, b, p.msg->AppendResponse_follower);
             } else {
                 lemma_new_ack_ok(ds, ds_, st, p, snap, b);
-                lemma_ack_ok_persists(ds, ds_, st, s.current_term, snap, b, p.msg->ReadAck_voter);
+                lemma_ack_ok_persists(ds, ds_, st, s.current_term, snap, b, p.msg->AppendResponse_follower);
             }
         }
     }
 
     /// No echo of a fresh context is in flight: an echo answers a probe, a
-    /// probe of a term's leader names a pending or retired context.
+    /// probe of a term's leader names a pending or retired context (both
+    /// ride the append messages, told apart by a non-zero context).
     proof fn lemma_fresh_ctx_no_ack(ds: RaftDistributedState, i: int, ctx: int)
         requires
             WellFormedRaftDistributed(ds), LeadersOwnTermLogs(ds), ReadProbesOk(ds), ReadAcksOk(ds),
@@ -1106,17 +1117,17 @@ verus! {
             !read_ctxs(ds.server_states[i].pending_reads).contains(ctx),
             !ds.server_states[i].served_ctxs.contains(ctx),
         ensures forall |p: LRaftPacket| #![trigger ds.network.contains(p)]
-            ds.network.contains(p) && p.msg is ReadAck && p.msg->ReadAck_term == ds.server_states[i].current_term
-            ==> p.msg->ReadAck_ctx != ctx,
+            ds.network.contains(p) && p.msg is AppendResponse && p.msg->AppendResponse_read_ctx != 0 && p.msg->AppendResponse_term == ds.server_states[i].current_term
+            ==> p.msg->AppendResponse_read_ctx != ctx,
     {
         let s = ds.server_states[i];
         let t = s.current_term;
         assert forall |p: LRaftPacket| #![trigger ds.network.contains(p)]
-            ds.network.contains(p) && p.msg is ReadAck && p.msg->ReadAck_term == t
-            implies p.msg->ReadAck_ctx != ctx by {
-            if p.msg->ReadAck_ctx == ctx {
+            ds.network.contains(p) && p.msg is AppendResponse && p.msg->AppendResponse_read_ctx != 0 && p.msg->AppendResponse_term == t
+            implies p.msg->AppendResponse_read_ctx != ctx by {
+            if p.msg->AppendResponse_read_ctx == ctx {
                 let q = choose |q: LRaftPacket| #![trigger ds.network.contains(q)]
-                    ds.network.contains(q) && q.msg == LRaftMessage::ReadProbe { term: t, ctx: ctx };
+                    ds.network.contains(q) && q.msg is AppendEntries && q.msg->AppendEntries_term == t && q.msg->AppendEntries_read_ctx == ctx;
                 assert(ds.term_log.dom().contains(t));
                 assert(ds.term_leader[t] == i);
                 assert(false);
@@ -1223,16 +1234,17 @@ verus! {
             }
             assert forall |p: LRaftPacket, m: int| #![trigger ds_.network.contains(p), s_.pending_reads[m]]
                 ds_.network.contains(p) && j <= m < s_.pending_reads.len()
-                && p.msg is ReadAck
-                && p.msg->ReadAck_term == s_.current_term
-                && p.msg->ReadAck_ctx == s_.pending_reads[m].ctx
-                implies ack_ok(ds_, s_.current_term, snap, b, p.msg->ReadAck_voter) by {
+                && p.msg is AppendResponse
+                && p.msg->AppendResponse_read_ctx != 0
+                && p.msg->AppendResponse_term == s_.current_term
+                && p.msg->AppendResponse_read_ctx == s_.pending_reads[m].ctx
+                implies ack_ok(ds_, s_.current_term, snap, b, p.msg->AppendResponse_follower) by {
                 assert(ds.network.contains(p));
                 if m < n {
                     assert(s.pending_reads[m] == s_.pending_reads[m]);
-                    lemma_ack_ok_persists(ds, ds_, st, s.current_term, snap, b, p.msg->ReadAck_voter);
+                    lemma_ack_ok_persists(ds, ds_, st, s.current_term, snap, b, p.msg->AppendResponse_follower);
                 } else {
-                    assert(p.msg->ReadAck_ctx == ctx);
+                    assert(p.msg->AppendResponse_read_ctx == ctx);
                     assert(false);
                 }
             }
@@ -1288,13 +1300,14 @@ verus! {
             }
             assert forall |p: LRaftPacket, m: int| #![trigger ds_.network.contains(p), s_.pending_reads[m]]
                 ds_.network.contains(p) && j <= m < s_.pending_reads.len()
-                && p.msg is ReadAck
-                && p.msg->ReadAck_term == s_.current_term
-                && p.msg->ReadAck_ctx == s_.pending_reads[m].ctx
-                implies ack_ok(ds_, s_.current_term, snap, b, p.msg->ReadAck_voter) by {
+                && p.msg is AppendResponse
+                && p.msg->AppendResponse_read_ctx != 0
+                && p.msg->AppendResponse_term == s_.current_term
+                && p.msg->AppendResponse_read_ctx == s_.pending_reads[m].ctx
+                implies ack_ok(ds_, s_.current_term, snap, b, p.msg->AppendResponse_follower) by {
                 assert(ds.network.contains(p));
                 assert(m == n);
-                assert(p.msg->ReadAck_ctx == ctx);
+                assert(p.msg->AppendResponse_read_ctx == ctx);
                 assert(false);
             }
             assert(read_blocked(ds_, sid, s_, j));
@@ -1355,7 +1368,11 @@ verus! {
             &&& 0 <= read_pos(s.pending_reads, ctx) < s.pending_reads.len()
             &&& s.pending_reads[read_pos(s.pending_reads, ctx)].ctx == ctx
             &&& ds.network.contains(st.kind->ReadRecvAck_pkt)
-            &&& st.kind->ReadRecvAck_pkt.msg == LRaftMessage::ReadAck { term: s.current_term, ctx: ctx, voter: voter }
+            &&& ctx != 0
+            &&& st.kind->ReadRecvAck_pkt.msg is AppendResponse
+            &&& st.kind->ReadRecvAck_pkt.msg->AppendResponse_term == s.current_term
+            &&& st.kind->ReadRecvAck_pkt.msg->AppendResponse_read_ctx == ctx
+            &&& st.kind->ReadRecvAck_pkt.msg->AppendResponse_follower == voter
             &&& 0 <= shift
             &&& s_.pending_reads.len() + shift == s.pending_reads.len()
             &&& (forall |m: int| #![trigger s_.pending_reads[m]] 0 <= m < s_.pending_reads.len() ==> {
@@ -1444,22 +1461,23 @@ verus! {
                     assert(w == voter);
                     // the consumed echo is in the network, for a read at or after jj
                     assert(ds.network.contains(pkt));
-                    assert(pkt.msg->ReadAck_ctx == s.pending_reads[mm].ctx);
+                    assert(pkt.msg->AppendResponse_read_ctx == s.pending_reads[mm].ctx);
                     assert(ack_ok(ds, s.current_term, snap, b, voter));
                 }
                 lemma_ack_ok_persists(ds, ds_, st, s.current_term, snap, b, w);
             }
             assert forall |p: LRaftPacket, m: int| #![trigger ds_.network.contains(p), s_.pending_reads[m]]
                 ds_.network.contains(p) && j <= m < s_.pending_reads.len()
-                && p.msg is ReadAck
-                && p.msg->ReadAck_term == s_.current_term
-                && p.msg->ReadAck_ctx == s_.pending_reads[m].ctx
-                implies ack_ok(ds_, s_.current_term, snap, b, p.msg->ReadAck_voter) by {
+                && p.msg is AppendResponse
+                && p.msg->AppendResponse_read_ctx != 0
+                && p.msg->AppendResponse_term == s_.current_term
+                && p.msg->AppendResponse_read_ctx == s_.pending_reads[m].ctx
+                implies ack_ok(ds_, s_.current_term, snap, b, p.msg->AppendResponse_follower) by {
                 assert(ds.network.contains(p));
                 let mm = m + shift;
                 assert(jj <= mm < s.pending_reads.len());
                 assert(s.pending_reads[mm].ctx == s_.pending_reads[m].ctx);
-                lemma_ack_ok_persists(ds, ds_, st, s.current_term, snap, b, p.msg->ReadAck_voter);
+                lemma_ack_ok_persists(ds, ds_, st, s.current_term, snap, b, p.msg->AppendResponse_follower);
             }
             assert(read_blocked(ds_, sid, s_, j));
         }
@@ -1515,15 +1533,16 @@ verus! {
             }
             assert forall |p: LRaftPacket, m: int| #![trigger ds_.network.contains(p), s_.pending_reads[m]]
                 ds_.network.contains(p) && j <= m < s_.pending_reads.len()
-                && p.msg is ReadAck
-                && p.msg->ReadAck_term == s_.current_term
-                && p.msg->ReadAck_ctx == s_.pending_reads[m].ctx
-                implies ack_ok(ds_, s_.current_term, snap, b, p.msg->ReadAck_voter) by {
+                && p.msg is AppendResponse
+                && p.msg->AppendResponse_read_ctx != 0
+                && p.msg->AppendResponse_term == s_.current_term
+                && p.msg->AppendResponse_read_ctx == s_.pending_reads[m].ctx
+                implies ack_ok(ds_, s_.current_term, snap, b, p.msg->AppendResponse_follower) by {
                 let mm = m + shift;
                 assert(s_.pending_reads[m] == s.pending_reads[mm]);
                 if ds.network.contains(p) {
-                    assert(ack_ok(ds, s.current_term, snap, b, p.msg->ReadAck_voter));
-                    lemma_ack_ok_persists(ds, ds_, st, s.current_term, snap, b, p.msg->ReadAck_voter);
+                    assert(ack_ok(ds, s.current_term, snap, b, p.msg->AppendResponse_follower));
+                    lemma_ack_ok_persists(ds, ds_, st, s.current_term, snap, b, p.msg->AppendResponse_follower);
                 } else {
                     let x = choose |x: int| 0 <= x < st.sent.len() && p.msg == st.sent[x];
                     lemma_read_answer_sends(s, s_, c, ctx, st.sent, x);
@@ -1655,9 +1674,9 @@ verus! {
         let sid = st.server_id;
         lemma_read_frame(ds, ds_, st);
         assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)]
-            ds_.network.contains(p) && p.msg is ReadProbe implies {
-                let t = p.msg->ReadProbe_term;
-                let ctx = p.msg->ReadProbe_ctx;
+            ds_.network.contains(p) && p.msg is AppendEntries && p.msg->AppendEntries_read_ctx != 0 implies {
+                let t = p.msg->AppendEntries_term;
+                let ctx = p.msg->AppendEntries_read_ctx;
                 &&& ds_.term_log.dom().contains(t)
                 &&& ({
                     let l = ds_.server_states[ds_.term_leader[t]];
@@ -1665,8 +1684,8 @@ verus! {
                         ==> read_ctxs(l.pending_reads).contains(ctx) || l.served_ctxs.contains(ctx)
                 })
             } by {
-            let t = p.msg->ReadProbe_term;
-            let ctx = p.msg->ReadProbe_ctx;
+            let t = p.msg->AppendEntries_term;
+            let ctx = p.msg->AppendEntries_read_ctx;
             if ds.network.contains(p) {
                 assert(ds.term_log.dom().contains(t));
                 lemma_leader_term_records(ds, ds_, st, t);
@@ -1729,7 +1748,7 @@ verus! {
                 assert(s.role is Leader);
                 assert(ds.term_log.dom().contains(t) && ds.term_leader[t] == sid);
                 lemma_leader_term_records(ds, ds_, st, t);
-                assert(ds_.server_states[sid] == s);
+                assert(ds_.server_states[sid].pending_reads == s.pending_reads);
             }
         }
     }
@@ -1743,26 +1762,30 @@ verus! {
         let c = st_c(ds, st);
         let sid = st.server_id;
         assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)]
-            ds_.network.contains(p) && p.msg is ReadAck implies {
-                &&& 0 <= p.msg->ReadAck_voter < ds_.num_servers
+            ds_.network.contains(p) && p.msg is AppendResponse && p.msg->AppendResponse_read_ctx != 0 implies {
+                &&& 0 <= p.msg->AppendResponse_follower < ds_.num_servers
                 &&& exists |q: LRaftPacket| #![trigger ds_.network.contains(q)]
                         ds_.network.contains(q)
-                        && q.msg == LRaftMessage::ReadProbe { term: p.msg->ReadAck_term, ctx: p.msg->ReadAck_ctx }
+                        && q.msg is AppendEntries
+                        && q.msg->AppendEntries_term == p.msg->AppendResponse_term
+                        && q.msg->AppendEntries_read_ctx == p.msg->AppendResponse_read_ctx
             } by {
             if ds.network.contains(p) {
                 let q = choose |q: LRaftPacket| #![trigger ds.network.contains(q)]
                     ds.network.contains(q)
-                    && q.msg == LRaftMessage::ReadProbe { term: p.msg->ReadAck_term, ctx: p.msg->ReadAck_ctx };
+                    && q.msg is AppendEntries
+                    && q.msg->AppendEntries_term == p.msg->AppendResponse_term
+                    && q.msg->AppendEntries_read_ctx == p.msg->AppendResponse_read_ctx;
                 assert(ds_.network.contains(q));
             } else {
                 let x = choose |x: int| 0 <= x < st.sent.len() && p.msg == st.sent[x];
                 match st.kind {
-                    StepKind::ReadAck { pkt, term, ctx } => {
-                        assert(LReadAck(s, s_, c, term, ctx, st.sent));
-                        assert(p.msg == LRaftMessage::ReadAck { term: term, ctx: ctx, voter: c.my_id });
+                    StepKind::FollowerHeartbeat { pkt, term, leader_commit, read_ctx } => {
+                        assert(LFollowerHeartbeat(s, s_, c, term, leader_commit, read_ctx, st.sent));
+                        assert(p.msg == LRaftMessage::AppendResponse { term: term, success: true, match_index: 0int, follower: c.my_id, read_ctx: read_ctx });
                         assert(c.my_id == sid);
                         assert(ds.network.contains(pkt));
-                        assert(pkt.msg == LRaftMessage::ReadProbe { term, ctx });
+                        assert(pkt.msg is AppendEntries && pkt.msg->AppendEntries_term == term && pkt.msg->AppendEntries_read_ctx == read_ctx);
                         assert(ds_.network.contains(pkt));
                     },
                     StepKind::ReadRequest { ctx, has_origin, origin } => {
@@ -1777,12 +1800,10 @@ verus! {
                         lemma_read_answer_sends(s, s_, c, ctx, st.sent, x);
                         assert(false);
                     },
-                    StepKind::SendReadProbe { .. } => { assert(st.sent[0] is ReadProbe); assert(false); },
                     StepKind::Timeout => { assert(false); },
                     StepKind::GrantVote { .. } => { assert(false); },
                     StepKind::RejectVote { .. } => { assert(false); },
                     StepKind::SendAppend { .. } => { assert(false); },
-                    StepKind::FollowerHeartbeat { .. } => { assert(false); },
                     StepKind::FollowerAppend { .. } => { assert(false); },
                     StepKind::RejectAppend { .. } => { assert(false); },
                     StepKind::StaleAppend { .. } => { assert(false); },
@@ -1793,11 +1814,6 @@ verus! {
         }
     }
 
-    // =====================================================================
-    // ReadyReadsOk, ReadRespsOk
-    // =====================================================================
-
-    /// The answered reads of a step: what `ready_of` holds.
     proof fn lemma_ready_of_elem(ds: RaftDistributedState, i: int, s: LState, s_: LState, e: LReadyRead)
         requires ready_of(ds, i, s, s_).contains(e),
         ensures
@@ -1920,13 +1936,29 @@ verus! {
             ds.term_log.dom().contains(e.term),
             e.index <= ds.term_commit[e.term],
     {
+        lemma_ready_shape(ds, ds_, st, e);
+        let (k, y) = choose |k: int, y: int| #[trigger] ready_shape(ds, ds_, st, e, k, y);
+        lemma_ready_pending_covered(ds, ds_, st, e, k, y);
+        lemma_ready_read_committed(ds, ds_, st, e, k, y);
+    }
+
+    /// The answered read names a committed entry of the leader's term (split
+    /// out of `lemma_new_ready_read` for the rolling release's resource limit).
+    proof fn lemma_ready_read_committed(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, e: LReadyRead, k: int, y: int)
+        requires
+            step_facts(ds, ds_, st), ReadsWellFormed(ds),
+            LeadersOwnTermLogs(ds), TermLogsWellFormed(ds), ServerCommitPrefix(ds), LeaderCompletenessGhost(ds),
+            ready_shape(ds, ds_, st, e, k, y),
+        ensures
+            0 < e.index <= ds.commit_log.len(),
+            ds.commit_log[e.index - 1].term == e.term,
+            ds.term_log.dom().contains(e.term),
+            e.index <= ds.term_commit[e.term],
+    {
         let s = st_s(ds, st);
         let sid = st.server_id;
         let t = s.current_term;
-        lemma_ready_shape(ds, ds_, st, e);
-        let (k, y) = choose |k: int, y: int| #[trigger] ready_shape(ds, ds_, st, e, k, y);
         lemma_leader_commit_recorded(ds, sid);
-        lemma_ready_pending_covered(ds, ds_, st, e, k, y);
         let r = s.pending_reads[y];
         assert(pending_read_ok(ds, sid, s, y));
         assert(0 < r.read_index <= ds.term_commit[t]);

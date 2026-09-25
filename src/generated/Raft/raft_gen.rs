@@ -610,6 +610,7 @@ ensures
     entry_change: entry_change.clone(),
     has_entry: has_entry.clone(),
     leader_commit: s.commit_index.clone(),
+    read_ctx: 0u64,
 }]);
     proof {
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty().push(result.1@[0]@));
@@ -681,6 +682,7 @@ ensures
         ((*ae_prev_index) as u64)
     },
     follower: c.my_id.clone(),
+    read_ctx: 0u64,
 }])
     };
     proof {
@@ -799,6 +801,7 @@ ensures
     success: false,
     match_index: 0u64,
     follower: c.my_id.clone(),
+    read_ctx: 0u64,
 }];
         proof {
             assert(_sent_0@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty().push(_sent_0@[0]@));
@@ -812,6 +815,7 @@ ensures
     success: false,
     match_index: 0u64,
     follower: c.my_id.clone(),
+    read_ctx: 0u64,
 }];
             proof {
                 assert(_sent_0@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty().push(_sent_0@[0]@));
@@ -825,6 +829,7 @@ ensures
     success: false,
     match_index: 0u64,
     follower: c.my_id.clone(),
+    read_ctx: 0u64,
 }];
                 proof {
                     assert(_sent_0@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty().push(_sent_0@[0]@));
@@ -1059,8 +1064,6 @@ match msg {
         CRaftMessage::AppendEntries { term: term, leader: leader, prev_index: prev_index, prev_term: prev_term, entry_term: entry_term, value: value, entry_change: entry_change, has_entry: has_entry, leader_commit: leader_commit, .. } => CHandleAppendEntriesMsg(&s, &c, &term, &leader, &prev_index, &prev_term, &value, &entry_change, (*has_entry), &leader_commit),
         CRaftMessage::AppendResponse { term: term, success: success, match_index: match_index, follower: follower, .. } => CHandleAppendResponseMsg(&s, &c, &term, (*success), &match_index, &follower),
         CRaftMessage::CommitInfo { .. } => CIgnoreMessage(&s, &c),
-        CRaftMessage::ReadProbe { .. } => CIgnoreMessage(&s, &c),
-        CRaftMessage::ReadAck { .. } => CIgnoreMessage(&s, &c),
         CRaftMessage::ReadIndexResp { .. } => CIgnoreMessage(&s, &c),
     }
 }

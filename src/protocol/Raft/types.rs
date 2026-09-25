@@ -39,18 +39,16 @@ verus! {
         /// `entry_term` is the carried entry's own term (raft-rs Entry.term);
         /// `term` is the leader's. They differ when a new leader replicates
         /// an entry created in an earlier term (round-3 hardening, H7).
-        AppendEntries { term: int, leader: int, prev_index: int, prev_term: int, entry_term: int, value: int, entry_change: LConfChange, has_entry: bool, leader_commit: int },
-        AppendResponse { term: int, success: bool, match_index: int, follower: int },
-        /// [A8] ReadIndex (raft-rs `read_only.rs`, ReadOnlyOption::Safe). The
-        /// leader confirms it still leads before answering a read: it probes
-        /// its peers with the read's context (raft-rs: the heartbeat's
-        /// `context`), collects their acknowledgements, and answers once a
-        /// quorum has echoed the context. `ctx` is the request's identifier
-        /// (raft-rs: the request's bytes, injectively viewed).
-        ReadProbe { term: int, ctx: int },
-        /// [A8] A peer's echo of a probe (raft-rs: MsgHeartbeatResponse with the
-        /// probe's `context`); `voter` is the echoing server.
-        ReadAck { term: int, ctx: int, voter: int },
+        /// `read_ctx` (2026-09-25, spec simplification): the context of a
+        /// pending read the leader probes its peers with, riding the append or
+        /// heartbeat (raft-rs: the heartbeat's `context`); 0 when none. The
+        /// leader confirms it still leads before answering a read: once a
+        /// quorum has echoed the context it answers. A context is the read's
+        /// identifier (raft-rs: the request's bytes, injectively viewed; never 0).
+        AppendEntries { term: int, leader: int, prev_index: int, prev_term: int, entry_term: int, value: int, entry_change: LConfChange, has_entry: bool, leader_commit: int, read_ctx: int },
+        /// `read_ctx`: the echo of the append's context (raft-rs: the heartbeat
+        /// response carries the heartbeat's `context`); 0 when none.
+        AppendResponse { term: int, success: bool, match_index: int, follower: int, read_ctx: int },
         /// [A8] The leader's answer to a forwarded read (raft-rs
         /// MsgReadIndexResp): `index` is the read index, an entry of `term`
         /// that the leader had committed when the read was requested;

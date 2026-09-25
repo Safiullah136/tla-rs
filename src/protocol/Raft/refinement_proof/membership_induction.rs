@@ -99,8 +99,6 @@ verus! {
             StepKind::HandleAppendReject { .. } => {},
             StepKind::ShareCommit { .. } => {},
             StepKind::ReadRequest { .. } => {},
-            StepKind::SendReadProbe { .. } => {},
-            StepKind::ReadAck { .. } => {},
             StepKind::ReadRecvAck { .. } => {},
             StepKind::ReadAnswer { .. } => {},
         }
@@ -312,7 +310,7 @@ verus! {
                             assert(s_.log == s.log) by {
                                 if st.kind is FollowerHeartbeat {
                                     let m = kind_pkt(st.kind).unwrap().msg;
-                                    assert(LFollowerHeartbeat(s, s_, c, m->AppendEntries_term, m->AppendEntries_leader_commit, st.sent));
+                                    assert(LFollowerHeartbeat(s, s_, c, m->AppendEntries_term, m->AppendEntries_leader_commit, m->AppendEntries_read_ctx, st.sent));
                                 }
                             }
                         }
@@ -470,7 +468,7 @@ verus! {
                 assert(s_.log == s.log) by {
                     if st.kind is FollowerHeartbeat {
                         let m = kind_pkt(st.kind).unwrap().msg;
-                        assert(LFollowerHeartbeat(s, s_, c, m->AppendEntries_term, m->AppendEntries_leader_commit, st.sent));
+                        assert(LFollowerHeartbeat(s, s_, c, m->AppendEntries_term, m->AppendEntries_leader_commit, m->AppendEntries_read_ctx, st.sent));
                     }
                 }
             }
@@ -517,7 +515,7 @@ verus! {
                 assert(exists |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i]);
                 lemma_append_packet_kind(ds, ds_, st, p);
                 match st.kind {
-                    StepKind::SendAppend { follower, entry_term, value, entry_change, prev: pli, prev_term, has_entry, leader_commit } => {
+                    StepKind::SendAppend { follower, entry_term, value, entry_change, prev: pli, prev_term, has_entry, leader_commit, .. } => {
                         assert(kind_holds(st.kind, ds, st.server_id, s, s_, c, st.sent));
                         assert(st.sent.len() == 1 && p.msg == st.sent[0]);
                         assert(pli == prev && has_entry && leader_commit == s.commit_index);
@@ -571,8 +569,6 @@ verus! {
             StepKind::RejectAppend { .. } => { assert(st.sent[0] is AppendResponse); },
             StepKind::StaleAppend { .. } => { assert(st.sent[0] is AppendResponse); },
             StepKind::ShareCommit { .. } => { assert(st.sent[0] is CommitInfo); },
-            StepKind::SendReadProbe { .. } => { assert(st.sent[0] is ReadProbe); },
-            StepKind::ReadAck { .. } => { assert(st.sent[0] is ReadAck); },
             _ => { assert(st.sent.len() == 0); },
         }
     }
@@ -638,8 +634,6 @@ verus! {
                         StepKind::HandleAppendReject { .. } => {},
                         StepKind::ShareCommit { .. } => {},
                         StepKind::ReadRequest { .. } => {},
-                        StepKind::SendReadProbe { .. } => {},
-                        StepKind::ReadAck { .. } => {},
                         StepKind::ReadRecvAck { .. } => {},
                         StepKind::ReadAnswer { .. } => {},
                     }
@@ -1023,7 +1017,7 @@ verus! {
             let m = choose |m: int| #![trigger success_response(ds, tt, m, w)] m >= j && success_response(ds, tt, m, w);
             let p = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
                 &&& ds.network.contains(p)
-                &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower }
+                &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower, .. }
                 &&& success && term == tt && follower == w && match_index == m
             };
             assert(ds_.network.contains(p));

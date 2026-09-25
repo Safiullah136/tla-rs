@@ -18,6 +18,8 @@ verus! {
     // the request was pending. The leader only takes reads after it has
     // committed an entry of its own term (raft-rs commit_to_current_term),
     // so the read index names an entry of the current term.
+    // The probe rides an AppendEntries (`read_ctx`, LSendAppendEntries) and
+    // the echo its AppendResponse (LFollowerHeartbeat), since 2026-09-25.
     // Queueing a read, counting an echo and answering are three separate
     // actions (spec simplification, 2026-09-25): the answer is one general
     // rule -- a pending read whose acknowledgers are a majority of the
@@ -26,7 +28,7 @@ verus! {
     // queues; an echo that completes a quorum answers at once; a
     // configuration change re-checks the newest pending read) are all that
     // rule, taken right after the step that made it true.
-    // All five are refinement-target only (not transpiled).
+    // All three are refinement-target only (not transpiled).
     // ----------------------------------------------------------------------
 
     /// The contexts of the pending reads (built by insertion: a finite set).
@@ -113,6 +115,7 @@ verus! {
         };
         &&& s.role is Leader
         &&& committed_at_current_term(s)
+        &&& ctx != 0   // 0 is "no context" on an append (raft-rs: an empty context)
         &&& !read_ctxs(s.pending_reads).contains(ctx)
         &&& !s.served_ctxs.contains(ctx)
         &&& (has_origin ==> c.servers.contains(origin))
@@ -120,31 +123,8 @@ verus! {
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
-    /// The leader probes a peer for a pending read (raft-rs: the heartbeat
-    /// carries the context of the newest pending read, or of the read just
-    /// queued).
-    pub open spec fn LSendReadProbe(
-        s: LState, s_: LState, c: LConstants, follower: int, ctx: int, sent_packets: Seq<LRaftMessage>,
-    ) -> bool {
-        &&& s.role is Leader
-        &&& c.servers.contains(follower)
-        &&& read_ctxs(s.pending_reads).contains(ctx)
-        &&& s_ == s
-        &&& sent_packets == seq![LRaftMessage::ReadProbe { term: s.current_term, ctx: ctx }]
-    }
-
-    /// A peer echoes a probe of its current term (raft-rs: the heartbeat
-    /// response carries the heartbeat's context); nothing changes.
-    pub open spec fn LReadAck(
-        s: LState, s_: LState, c: LConstants, probe_term: int, ctx: int, sent_packets: Seq<LRaftMessage>,
-    ) -> bool {
-        &&& probe_term == s.current_term
-        &&& s_ == s
-        &&& sent_packets == seq![LRaftMessage::ReadAck { term: probe_term, ctx: ctx, voter: c.my_id }]
-    }
-
     /// The leader counts an echo for a pending read at its term (raft-rs
-    /// ReadOnly::recv_ack).
+    /// ReadOnly::recv_ack; the echo rides an AppendResponse, `read_ctx`).
     pub open spec fn LReadRecvAck(
         s: LState, s_: LState, c: LConstants,
         ack_term: int, ctx: int, voter: int, sent_packets: Seq<LRaftMessage>,

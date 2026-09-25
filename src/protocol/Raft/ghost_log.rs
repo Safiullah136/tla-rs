@@ -119,6 +119,7 @@ pub enum ActionLabel {
         prev_log_term: int,
         has_entry: bool,
         leader_commit: int,
+        read_ctx: int,
     },
     /// Round 3 (H1/H2/H7): the follower accept -- duplicate kept,
     /// conflicting tail truncated, entry recorded with its own term.
@@ -134,8 +135,8 @@ pub enum ActionLabel {
         ae_leader_commit: int,
     },
     /// A heartbeat: entry-less AppendEntries at prev 0, commit moved to
-    /// heartbeat_commit_after.
-    FollowerHeartbeat { ae_term: int, ae_leader_commit: int },
+    /// heartbeat_commit_after; the answer echoes the heartbeat's read context.
+    FollowerHeartbeat { ae_term: int, ae_leader_commit: int, ae_read_ctx: int },
     /// Round 3 (H4): success answer for a prev position already committed.
     FollowerStaleAppend { ae_term: int, ae_prev_index: int },
     /// A commit position shared (spontaneous, one broadcast packet: what a
@@ -146,12 +147,10 @@ pub enum ActionLabel {
     LearnCommit { info_term: int, commit: int, commit_term: int },
     /// [A8] ReadIndex: the request (raft-rs MsgReadIndex, a local or forwarded
     /// message the model does not see: its parameters are pinned by the
-    /// coupling), the per-follower probe (component 1 of a heartbeat that
-    /// carries a context), the echo (bound to the ReadProbe it answers) and the
-    /// leader's count of an echo (bound to the ReadAck).
+    /// coupling) and the leader's count of an echo (bound to the
+    /// AppendResponse carrying it). The probe rides a SendAppendEntries, the
+    /// echo a FollowerHeartbeat (2026-09-25).
     ReadRequest { ctx: int, has_origin: bool, origin: int },
-    SendReadProbe { follower: int, ctx: int },
-    ReadAck { probe_term: int, ctx: int },
     ReadRecvAck { ack_term: int, ctx: int, voter: int },
     /// The leader answers the reads up to `ctx` (a quorum of its current
     /// configuration acknowledged it): spontaneous, right after the count, the
@@ -372,14 +371,14 @@ pub open spec fn action_holds(
         ) && follower as int == resp_follower,
         ActionLabel::SendAppendEntries {
             follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry,
-            leader_commit,
-        } => LSendAppendEntries(s, s_, c, follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, sent),
+            leader_commit, read_ctx,
+        } => LSendAppendEntries(s, s_, c, follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, read_ctx, sent),
         ActionLabel::FollowerAppendEntries {
             ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_change,
             ae_has_entry, ae_leader_commit,
         } => LFollowerAppendEntries(s, s_, c, ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_change, ae_has_entry, ae_leader_commit, sent),
-        ActionLabel::FollowerHeartbeat { ae_term, ae_leader_commit } =>
-            LFollowerHeartbeat(s, s_, c, ae_term, ae_leader_commit, sent),
+        ActionLabel::FollowerHeartbeat { ae_term, ae_leader_commit, ae_read_ctx } =>
+            LFollowerHeartbeat(s, s_, c, ae_term, ae_leader_commit, ae_read_ctx, sent),
         ActionLabel::FollowerStaleAppend { ae_term, ae_prev_index } =>
             LFollowerStaleAppend(s, s_, c, ae_term, ae_prev_index, sent),
         ActionLabel::ShareCommit { commit, commit_term } => LShareCommit(s, s_, c, commit, commit_term, sent),
@@ -387,8 +386,6 @@ pub open spec fn action_holds(
             LLearnCommit(s, s_, c, info_term, commit, commit_term, sent),
         ActionLabel::ReadRequest { ctx, has_origin, origin } =>
             LReadRequest(s, s_, c, ctx, has_origin, origin, sent),
-        ActionLabel::SendReadProbe { follower, ctx } => LSendReadProbe(s, s_, c, follower, ctx, sent),
-        ActionLabel::ReadAck { probe_term, ctx } => LReadAck(s, s_, c, probe_term, ctx, sent),
         ActionLabel::ReadRecvAck { ack_term, ctx, voter } => LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent),
         ActionLabel::ReadAnswer { ctx } => LReadAnswer(s, s_, c, ctx, sent),
         ActionLabel::LoadConfig => LLoadConfig(s, s_, c, sent),
@@ -468,8 +465,6 @@ pub open spec fn msg_term(m: LRaftMessage) -> int {
         LRaftMessage::AppendEntries { term, .. } => term,
         LRaftMessage::AppendResponse { term, .. } => term,
         LRaftMessage::CommitInfo { term, .. } => term,
-        LRaftMessage::ReadProbe { term, .. } => term,
-        LRaftMessage::ReadAck { term, .. } => term,
         LRaftMessage::ReadIndexResp { term, .. } => term,
     }
 }
@@ -512,9 +507,8 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             ActionLabel::SendAppendEntries { .. } => true,
             ActionLabel::AdvanceCommitIndex { .. } => true,
             // [A8] a read request is a local or forwarded message the model does
-            // not see (like a client request); a probe rides a heartbeat.
+            // not see (like a client request); the probe rides an append
             ActionLabel::ReadRequest { .. } => true,
-            ActionLabel::SendReadProbe { .. } => true,
             ActionLabel::ReadAnswer { .. } => true,
             // [A9] the three membership actions are spontaneous: a load at
             // construction, a proposal (a local message the model does not
@@ -522,13 +516,10 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             ActionLabel::LoadConfig => true,
             ActionLabel::ProposeConfChange { .. } => true,
             ActionLabel::ApplyConfChange { .. } => true,
-            ActionLabel::ReadAck { probe_term, ctx } => match t {
-                Entry::Recv(_, LRaftMessage::ReadProbe { term, ctx: c2 }) => probe_term == term && ctx == c2,
-                _ => false,
-            },
+            // the echo rides the AppendResponse (a heartbeat's answer)
             ActionLabel::ReadRecvAck { ack_term, ctx, voter } => match t {
-                Entry::Recv(_, LRaftMessage::ReadAck { term, ctx: c2, voter: v2 }) =>
-                    ack_term == term && ctx == c2 && voter == v2,
+                Entry::Recv(_, LRaftMessage::AppendResponse { term, follower: v2, read_ctx: c2, .. }) =>
+                    ack_term == term && ctx == c2 && voter == v2 && c2 != 0,
                 _ => false,
             },
             // Message-triggered actions: parameters bound to the payload.
@@ -568,7 +559,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             } => match t {
                 Entry::Recv(_, LRaftMessage::AppendEntries {
                     term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry,
-                    leader_commit,
+                    leader_commit, ..
                 }) => {
                     &&& ae_term == term
                     &&& ae_leader == leader
@@ -582,12 +573,13 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 },
                 _ => false,
             },
-            ActionLabel::FollowerHeartbeat { ae_term, ae_leader_commit } => match t {
-                Entry::Recv(_, LRaftMessage::AppendEntries { term, prev_index, has_entry, leader_commit, .. }) => {
+            ActionLabel::FollowerHeartbeat { ae_term, ae_leader_commit, ae_read_ctx } => match t {
+                Entry::Recv(_, LRaftMessage::AppendEntries { term, prev_index, has_entry, leader_commit, read_ctx, .. }) => {
                     &&& ae_term == term
                     &&& !has_entry
                     &&& prev_index == 0
                     &&& ae_leader_commit == leader_commit
+                    &&& ae_read_ctx == read_ctx
                 },
                 _ => false,
             },
@@ -616,7 +608,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             ActionLabel::HandleAppendResponse {
                 resp_term, resp_success, resp_match_index, resp_follower, ..
             } => match t {
-                Entry::Recv(_, LRaftMessage::AppendResponse { term, success, match_index, follower }) => {
+                Entry::Recv(_, LRaftMessage::AppendResponse { term, success, match_index, follower, .. }) => {
                     &&& resp_term == term
                     &&& resp_success == success
                     &&& resp_match_index == match_index
@@ -654,7 +646,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             ActionLabel::HandleAppendReject {
                 resp_term, resp_success, resp_match_index, resp_follower, ..
             } => match t {
-                Entry::Recv(_, LRaftMessage::AppendResponse { term, success, match_index, follower }) => {
+                Entry::Recv(_, LRaftMessage::AppendResponse { term, success, match_index, follower, .. }) => {
                     &&& resp_term == term
                     &&& resp_success == success
                     &&& resp_match_index == match_index
@@ -757,9 +749,9 @@ pub proof fn lemma_action_refines_atomic(
         },
         ActionLabel::SendAppendEntries {
             follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry,
-            leader_commit,
+            leader_commit, read_ctx,
         } => {
-            assert(LSendAppendEntries(s, s_, c, follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, sent, ));
+            assert(LSendAppendEntries(s, s_, c, follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, read_ctx, sent));
         },
         ActionLabel::FollowerAppendEntries {
             ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_change,
@@ -767,8 +759,8 @@ pub proof fn lemma_action_refines_atomic(
         } => {
             assert(LFollowerAppendEntries(s, s_, c, ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_change, ae_has_entry, ae_leader_commit, sent, ));
         },
-        ActionLabel::FollowerHeartbeat { ae_term, ae_leader_commit } => {
-            assert(LFollowerHeartbeat(s, s_, c, ae_term, ae_leader_commit, sent));
+        ActionLabel::FollowerHeartbeat { ae_term, ae_leader_commit, ae_read_ctx } => {
+            assert(LFollowerHeartbeat(s, s_, c, ae_term, ae_leader_commit, ae_read_ctx, sent));
         },
         ActionLabel::FollowerStaleAppend { ae_term, ae_prev_index } => {
             assert(LFollowerStaleAppend(s, s_, c, ae_term, ae_prev_index, sent));
@@ -781,12 +773,6 @@ pub proof fn lemma_action_refines_atomic(
         },
         ActionLabel::ReadRequest { ctx, has_origin, origin } => {
             assert(LReadRequest(s, s_, c, ctx, has_origin, origin, sent));
-        },
-        ActionLabel::SendReadProbe { follower, ctx } => {
-            assert(LSendReadProbe(s, s_, c, follower, ctx, sent));
-        },
-        ActionLabel::ReadAck { probe_term, ctx } => {
-            assert(LReadAck(s, s_, c, probe_term, ctx, sent));
         },
         ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
             assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
@@ -1722,7 +1708,6 @@ pub open spec fn dst_ok(label: ActionLabel, trigger: Option<Entry>, dst: int) ->
         // followers that forwarded the reads (not to the echoing peer): the
         // composition routes a ReadIndexResp by the origin the message names
         // (ghost_log_compose `pkt_dst`), so the certificate pins nothing here
-        ActionLabel::SendReadProbe { follower, .. } => dst == follower,
         ActionLabel::ReadRequest { .. } => true,
         ActionLabel::ReadRecvAck { .. } => true,
         ActionLabel::ReadAnswer { .. } => true,

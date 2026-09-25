@@ -22,7 +22,7 @@ verus! {
         ClientRequest { value: int },
         /// The leader send: the state is unchanged (next_index is kept free
         /// in the summary), and one AppendEntries is sent.
-        SendAppend { follower: int, entry_term: int, value: int, entry_change: LConfChange, prev: int, prev_term: int, has_entry: bool, leader_commit: int },
+        SendAppend { follower: int, entry_term: int, value: int, entry_change: LConfChange, prev: int, prev_term: int, has_entry: bool, leader_commit: int, read_ctx: int },
         AdvanceCommit { nci: int },
         BecomeLeader,
         StepAside,
@@ -33,19 +33,17 @@ verus! {
         LearnCommit { pkt: LRaftPacket, term: int, commit: int, commit_term: int },
         ReceiveVoteGranted { pkt: LRaftPacket, term: int, voter: int },
         /// An entry-less AppendEntries at prev 0 (LFollowerHeartbeat).
-        FollowerHeartbeat { pkt: LRaftPacket, term: int, leader_commit: int },
-        FollowerAppend { pkt: LRaftPacket, term: int, leader: int, prev: int, prev_term: int, entry_term: int, value: int, entry_change: LConfChange, has_entry: bool, leader_commit: int },
+        FollowerHeartbeat { pkt: LRaftPacket, term: int, leader_commit: int, read_ctx: int },
+        FollowerAppend { pkt: LRaftPacket, term: int, leader: int, prev: int, prev_term: int, entry_term: int, value: int, entry_change: LConfChange, has_entry: bool, leader_commit: int, read_ctx: int },
         RejectAppend { pkt: LRaftPacket, term: int, prev: int, prev_term: int, has_entry: bool },
         StaleAppend { pkt: LRaftPacket, term: int, prev: int },
-        HandleAppendResponse { pkt: LRaftPacket, term: int, match_index: int, follower: int },
-        HandleAppendReject { pkt: LRaftPacket, term: int, match_index: int, follower: int, new_next: int },
+        HandleAppendResponse { pkt: LRaftPacket, term: int, match_index: int, follower: int, read_ctx: int },
+        HandleAppendReject { pkt: LRaftPacket, term: int, match_index: int, follower: int, new_next: int, read_ctx: int },
         /// A commit position shared: a broadcast, no state change.
         ShareCommit { commit: int, commit_term: int },
-        /// [A8] ReadIndex: the request (spontaneous), the per-follower probe
-        /// (a leader send with a target), the echo, the leader's count.
+        /// [A8] ReadIndex: the request (spontaneous) and the leader's count of
+        /// an echo (the AppendResponse carrying a read context).
         ReadRequest { ctx: int, has_origin: bool, origin: int },
-        SendReadProbe { follower: int, ctx: int },
-        ReadAck { pkt: LRaftPacket, term: int, ctx: int },
         ReadRecvAck { pkt: LRaftPacket, term: int, ctx: int, voter: int },
         /// The leader answers the reads up to `ctx` (spontaneous).
         ReadAnswer { ctx: int },
@@ -70,7 +68,6 @@ verus! {
             StepKind::StaleAppend { pkt, .. } => Some(pkt),
             StepKind::HandleAppendResponse { pkt, .. } => Some(pkt),
             StepKind::HandleAppendReject { pkt, .. } => Some(pkt),
-            StepKind::ReadAck { pkt, .. } => Some(pkt),
             StepKind::ReadRecvAck { pkt, .. } => Some(pkt),
             _ => None,
         }
@@ -80,7 +77,6 @@ verus! {
     pub open spec fn kind_target(k: StepKind) -> Option<int> {
         match k {
             StepKind::SendAppend { follower, .. } => Some(follower),
-            StepKind::SendReadProbe { follower, .. } => Some(follower),
             _ => None,
         }
     }
@@ -102,10 +98,11 @@ verus! {
             StepKind::LoadConfig => LLoadConfig(s, s_, c, sent),
             StepKind::ProposeConfChange { change } => LProposeConfChange(s, s_, c, change, sent),
             StepKind::ApplyConfChange { conf_index } => LApplyConfChange(s, s_, c, conf_index, sent),
-            StepKind::SendAppend { follower, entry_term, value, entry_change, prev, prev_term, has_entry, leader_commit } => {
+            StepKind::SendAppend { follower, entry_term, value, entry_change, prev, prev_term, has_entry, leader_commit, read_ctx } => {
                 &&& s.role is Leader
                 &&& c.servers.contains(follower)
                 &&& ae_payload_ok(s, entry_term, value, entry_change, prev, prev_term, has_entry)
+                &&& (read_ctx != 0 ==> read_ctxs(s.pending_reads).contains(read_ctx))
                 &&& leader_commit <= s.commit_index
                 &&& (leader_commit == s.commit_index || 0 <= leader_commit)
                 &&& (has_entry ==> leader_commit == s.commit_index) // [A9]
@@ -114,6 +111,7 @@ verus! {
                 &&& sent == seq![LRaftMessage::AppendEntries {
                     term: s.current_term, leader: c.my_id, prev_index: prev, prev_term: prev_term,
                     entry_term: entry_term, value: value, entry_change: entry_change, has_entry: has_entry, leader_commit: leader_commit,
+                    read_ctx: read_ctx,
                 }]
             },
             StepKind::AdvanceCommit { nci } => LAdvanceCommitIndex(s, s_, c, nci, sent),
@@ -148,17 +146,18 @@ verus! {
                 &&& LReceiveVoteGranted(s, s_, c, term, true, voter, sent)
                 &&& term == s.current_term
             },
-            StepKind::FollowerHeartbeat { pkt, term, leader_commit } => {
+            StepKind::FollowerHeartbeat { pkt, term, leader_commit, read_ctx } => {
                 &&& pkt.msg is AppendEntries
                 &&& pkt.msg->AppendEntries_term == term
                 &&& pkt.msg->AppendEntries_prev_index == 0
                 &&& !pkt.msg->AppendEntries_has_entry
                 &&& pkt.msg->AppendEntries_leader_commit == leader_commit
-                &&& LFollowerHeartbeat(s, s_, c, term, leader_commit, sent)
+                &&& pkt.msg->AppendEntries_read_ctx == read_ctx
+                &&& LFollowerHeartbeat(s, s_, c, term, leader_commit, read_ctx, sent)
             },
-            StepKind::FollowerAppend { pkt, term, leader, prev, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => {
+            StepKind::FollowerAppend { pkt, term, leader, prev, prev_term, entry_term, value, entry_change, has_entry, leader_commit, read_ctx } => {
                 &&& pkt.msg == LRaftMessage::AppendEntries {
-                    term, leader, prev_index: prev, prev_term, entry_term, value, entry_change, has_entry, leader_commit,
+                    term, leader, prev_index: prev, prev_term, entry_term, value, entry_change, has_entry, leader_commit, read_ctx,
                 }
                 &&& LFollowerAppendEntries(s, s_, c, term, leader, prev, prev_term, entry_term, value, entry_change, has_entry, leader_commit, sent)
             },
@@ -176,16 +175,16 @@ verus! {
                 &&& pkt.msg->AppendEntries_prev_index == prev
                 &&& LFollowerStaleAppend(s, s_, c, term, prev, sent)
             },
-            StepKind::HandleAppendResponse { pkt, term, match_index, follower } => {
-                &&& pkt.msg == LRaftMessage::AppendResponse { term, success: true, match_index, follower }
+            StepKind::HandleAppendResponse { pkt, term, match_index, follower, read_ctx } => {
+                &&& pkt.msg == LRaftMessage::AppendResponse { term, success: true, match_index, follower, read_ctx }
                 &&& 0 <= follower <= u64::MAX as int
                 &&& 0 <= match_index <= u64::MAX as int
                 &&& LHandleAppendResponse(s, s_, c, term, true, match_index, follower,
                         follower as u64, match_index as u64, sent)
                 &&& term == s.current_term
             },
-            StepKind::HandleAppendReject { pkt, term, match_index, follower, new_next } => {
-                &&& pkt.msg == LRaftMessage::AppendResponse { term, success: false, match_index, follower }
+            StepKind::HandleAppendReject { pkt, term, match_index, follower, new_next, read_ctx } => {
+                &&& pkt.msg == LRaftMessage::AppendResponse { term, success: false, match_index, follower, read_ctx }
                 &&& 0 <= follower <= u64::MAX as int
                 &&& 0 <= new_next <= u64::MAX as int
                 &&& LHandleAppendReject(s, s_, c, term, false, match_index, follower,
@@ -193,13 +192,12 @@ verus! {
             },
             StepKind::ShareCommit { commit, commit_term } => LShareCommit(s, s_, c, commit, commit_term, sent),
             StepKind::ReadRequest { ctx, has_origin, origin } => LReadRequest(s, s_, c, ctx, has_origin, origin, sent),
-            StepKind::SendReadProbe { follower, ctx } => LSendReadProbe(s, s_, c, follower, ctx, sent),
-            StepKind::ReadAck { pkt, term, ctx } => {
-                &&& pkt.msg == LRaftMessage::ReadProbe { term, ctx }
-                &&& LReadAck(s, s_, c, term, ctx, sent)
-            },
             StepKind::ReadRecvAck { pkt, term, ctx, voter } => {
-                &&& pkt.msg == LRaftMessage::ReadAck { term, ctx, voter }
+                &&& pkt.msg is AppendResponse
+                &&& pkt.msg->AppendResponse_term == term
+                &&& pkt.msg->AppendResponse_follower == voter
+                &&& pkt.msg->AppendResponse_read_ctx == ctx
+                &&& ctx != 0
                 &&& LReadRecvAck(s, s_, c, term, ctx, voter, sent)
             },
             StepKind::ReadAnswer { ctx } => LReadAnswer(s, s_, c, ctx, sent),
@@ -213,8 +211,6 @@ verus! {
             LRaftMessage::AppendEntries { term, .. } => term,
             LRaftMessage::AppendResponse { term, .. } => term,
             LRaftMessage::CommitInfo { term, .. } => term,
-            LRaftMessage::ReadProbe { term, .. } => term,
-            LRaftMessage::ReadAck { term, .. } => term,
             LRaftMessage::ReadIndexResp { term, .. } => term,
         }
     }
@@ -269,16 +265,16 @@ verus! {
                     StepKind::ReceiveVoteGranted { pkt, term, voter }
                 }
             },
-            LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => {
+            LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, read_ctx } => {
                 if LStepDown(s, s_, c, term, sent) {
                     StepKind::StepDown { pkt, new_term: term }
-                } else if LFollowerHeartbeat(s, s_, c, term, leader_commit, sent)
+                } else if LFollowerHeartbeat(s, s_, c, term, leader_commit, read_ctx, sent)
                           && !has_entry && prev_index == 0 {
-                    StepKind::FollowerHeartbeat { pkt, term, leader_commit }
+                    StepKind::FollowerHeartbeat { pkt, term, leader_commit, read_ctx }
                 } else if LRejectAppendEntries(s, s_, c, term, prev_index, prev_term, has_entry, sent) {
                     StepKind::RejectAppend { pkt, term, prev: prev_index, prev_term, has_entry }
                 } else if LFollowerAppendEntries(s, s_, c, term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, sent) {
-                    StepKind::FollowerAppend { pkt, term, leader, prev: prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit }
+                    StepKind::FollowerAppend { pkt, term, leader, prev: prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, read_ctx }
                 } else {
                     assert(LFollowerStaleAppend(s, s_, c, term, prev_index, sent));
                     StepKind::StaleAppend { pkt, term, prev: prev_index }
@@ -292,23 +288,6 @@ verus! {
                     StepKind::LearnCommit { pkt, term, commit, commit_term }
                 }
             },
-            // [A8]
-            LRaftMessage::ReadProbe { term, ctx } => {
-                if LStepDown(s, s_, c, term, sent) {
-                    StepKind::StepDown { pkt, new_term: term }
-                } else {
-                    assert(LReadAck(s, s_, c, term, ctx, sent));
-                    StepKind::ReadAck { pkt, term, ctx }
-                }
-            },
-            LRaftMessage::ReadAck { term, ctx, voter } => {
-                if LStepDown(s, s_, c, term, sent) {
-                    StepKind::StepDown { pkt, new_term: term }
-                } else {
-                    assert(LReadRecvAck(s, s_, c, term, ctx, voter, sent));
-                    StepKind::ReadRecvAck { pkt, term, ctx, voter }
-                }
-            },
             LRaftMessage::ReadIndexResp { term, ctx, index, .. } => {
                 if LStepDown(s, s_, c, term, sent) {
                     StepKind::StepDown { pkt, new_term: term }
@@ -317,9 +296,12 @@ verus! {
                     StepKind::LearnCommit { pkt, term, commit: index, commit_term: term }
                 }
             },
-            LRaftMessage::AppendResponse { term, success, match_index, follower } => {
+            LRaftMessage::AppendResponse { term, success, match_index, follower, read_ctx } => {
                 if LStepDown(s, s_, c, term, sent) {
                     StepKind::StepDown { pkt, new_term: term }
+                } else if LReadRecvAck(s, s_, c, term, read_ctx, follower, sent) && read_ctx != 0 {
+                    // [A8] the echo the answer carries, counted by the leader
+                    StepKind::ReadRecvAck { pkt, term, ctx: read_ctx, voter: follower }
                 } else if exists |f: u64, nmi: u64|
                         LHandleAppendResponse(s, s_, c, term, success, match_index, follower, f, nmi, sent)
                         && f as int == follower && nmi as int == match_index
@@ -331,7 +313,7 @@ verus! {
                     assert(success);
                     assert(f == follower as u64);
                     assert(nmi == match_index as u64);
-                    StepKind::HandleAppendResponse { pkt, term, match_index, follower }
+                    StepKind::HandleAppendResponse { pkt, term, match_index, follower, read_ctx }
                 } else {
                     let (f, nni) = choose |f: u64, nni: u64|
                         LHandleAppendReject(s, s_, c, term, success, match_index, follower, f, nni, sent)
@@ -339,7 +321,7 @@ verus! {
                     assert(!success);
                     assert(f == follower as u64);
                     assert(nni == (nni as int) as u64);
-                    StepKind::HandleAppendReject { pkt, term, match_index, follower, new_next: nni as int }
+                    StepKind::HandleAppendReject { pkt, term, match_index, follower, new_next: nni as int, read_ctx }
                 }
             },
         }
@@ -364,23 +346,14 @@ verus! {
             // other spontaneous kind carries none (so the target postcondition is
             // immediate and the kinds need not be told apart by their effects).
             if target is Some {
-                if exists |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int|
-                        LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, sent)
-                        && target == Some(follower) {
-                    let (follower, et, ev, ec, pli, plt, he, lc) = choose |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int|
-                        LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, sent)
-                        && target == Some(follower);
-                    assert(s_ == (LState { next_index: s_.next_index, ..s }));
-                    let k = StepKind::SendAppend { follower, entry_term: et, value: ev, entry_change: ec, prev: pli, prev_term: plt, has_entry: he, leader_commit: lc };
-                    assert(kind_holds(k, ds, server_id, s, s_, c, sent));
-                    k
-                } else {
-                    let (follower, ctx) = choose |follower: int, ctx: int|
-                        LSendReadProbe(s, s_, c, follower, ctx, sent) && target == Some(follower);
-                    let k = StepKind::SendReadProbe { follower, ctx };
-                    assert(kind_holds(k, ds, server_id, s, s_, c, sent));
-                    k
-                }
+                // the one leader send with a target (the probe rides it)
+                let (follower, et, ev, ec, pli, plt, he, lc, rc) = choose |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int, rc: int|
+                    LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, rc, sent)
+                    && target == Some(follower);
+                assert(s_ == (LState { next_index: s_.next_index, ..s }));
+                let k = StepKind::SendAppend { follower, entry_term: et, value: ev, entry_change: ec, prev: pli, prev_term: plt, has_entry: he, leader_commit: lc, read_ctx: rc };
+                assert(kind_holds(k, ds, server_id, s, s_, c, sent));
+                k
             } else if LTimeout(s, s_, c, sent) && timeout_ok(s, c) {
                 let k = StepKind::Timeout;
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));

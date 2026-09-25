@@ -26,6 +26,7 @@
 //! for the disjunct-level guards (LNextAtomic) and for ghost_log's
 //! label_compatible, which pins a label to the message that triggered it.
 use crate::protocol::Raft::types::*;
+use crate::protocol::Raft::read_index::read_ctxs;
 use vstd::prelude::*;
 
 verus! {
@@ -342,7 +343,10 @@ verus! {
     /// the entry may come from an earlier term (raft-rs `send_append` from
     /// next_idx), and the carried commit may be any position up to the
     /// leader's own (raft-rs heartbeats carry `min(matched, committed)`).
-    /// No bookkeeping change (raft-rs probe state / heartbeats).
+    /// No bookkeeping change (raft-rs probe state / heartbeats). The message
+    /// may carry the context of a pending read as a probe (`read_ctx != 0`;
+    /// raft-rs: the heartbeat's `context`; A8's LSendReadProbe, folded in
+    /// 2026-09-25).
     // Refinement-target only (not transpiled): this action exists for the
     // ghost-log refinement and the atomic safety proof; no host code is
     // generated from it, so it carries no @automan directive.
@@ -350,11 +354,12 @@ verus! {
         s: LState, s_: LState, c: LConstants,
         follower: int, entry_term: int, entry_value: int, entry_change: LConfChange,
         prev_log_index: int, prev_log_term: int, has_entry: bool,
-        leader_commit: int, sent_packets: Seq<LRaftMessage>,
+        leader_commit: int, read_ctx: int, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         &&& s.role is Leader
         &&& c.servers.contains(follower)
         &&& ae_payload_ok(s, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry)
+        &&& (read_ctx != 0 ==> read_ctxs(s.pending_reads).contains(read_ctx))
         &&& 0 <= leader_commit <= s.commit_index
         // [A9] an append carrying an entry carries the leader's commit index itself
         // (raft-rs `send_append`: `m.commit = self.raft_log.committed`). Membership
@@ -373,6 +378,7 @@ verus! {
             entry_change: entry_change,
             has_entry: has_entry,
             leader_commit: leader_commit,
+            read_ctx: read_ctx,
         }]
     }
     /// Handle a successful AppendEntries response from a follower
@@ -509,6 +515,7 @@ verus! {
             success: true,
             match_index: last_new_index,
             follower: c.my_id,
+            read_ctx: 0int,
         }]
     }
 
@@ -518,13 +525,15 @@ verus! {
     /// heartbeat_commit_ok). Same step-down as LFollowerAppendEntries; the
     /// log is untouched, the commit index moves to heartbeat_commit_after, and
     /// the success answer carries match 0 (raft-rs MsgHeartbeatResponse
-    /// carries no match).
+    /// carries no match) and echoes the heartbeat's read context, if any
+    /// (A8's LReadAck, folded in 2026-09-25: the echo is at the answer's term,
+    /// which the step-down made the follower's own).
     // Refinement-target only (not transpiled): this action exists for the
     // ghost-log refinement and the atomic safety proof; no host code is
     // generated from it, so it carries no @automan directive.
     pub open spec fn LFollowerHeartbeat(
         s: LState, s_: LState, c: LConstants,
-        ae_term: int, ae_leader_commit: int, sent_packets: Seq<LRaftMessage>,
+        ae_term: int, ae_leader_commit: int, ae_read_ctx: int, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         let s_mid = step_down_if_needed(s, ae_term);
         &&& ae_term >= s.current_term
@@ -544,6 +553,7 @@ verus! {
             success: true,
             match_index: 0int,
             follower: c.my_id,
+            read_ctx: ae_read_ctx,
         }]
     }
 
@@ -576,6 +586,7 @@ verus! {
             success: true,
             match_index: s.commit_index,
             follower: c.my_id,
+            read_ctx: 0int,
         }]
     }
 
@@ -609,6 +620,7 @@ verus! {
             success: false,
             match_index: 0int,
             follower: c.my_id,
+            read_ctx: 0int,
         }]
     }
 

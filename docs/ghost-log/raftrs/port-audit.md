@@ -424,7 +424,7 @@ follower 已经持有那些 entries（no-op，commit 也不会越过 p，因为�
 - **视图 V4**：`reads_view = queue.map(i ↦ {ctx_view(ctx_at(i)), status.index, origin ← req.from, acks ↦ rank})`，
   `served_ctxs` 是 ghost 影子 `served_g`（raft-rs 不记已答复的 context）；`reset` 把两者清空并按需
   记 `Set`。`ctx_view` 是字节串到 int 的单射（基 256 移一位编码，`lemma_ctx_view_injective`）。
-- **捆包视图再用一次（BR1）**：带 context 的心跳 = `[AppendEntries 心跳, ReadProbe]`，其应答 =
+- **捆包视图再用一次（BR1；2026-09-25 撤掉，见 §6.12）**：带 context 的心跳 = `[AppendEntries 心跳, ReadProbe]`，其应答 =
   `[AppendResponse, ReadAck]`；`msg_view_count` 以 context 非空区分。follower 侧 `handle_heartbeat` 把两个分量
   各记一段（`LFollowerHeartbeat`、`LReadAck`）**再**做 wire push（`lemma_wire_ok_send2`：E1 只要求"队列里
   的消息已被记录"，记录先于入队合法）。leader 侧 `handle_heartbeat_response` 的第 0 分量组仍回滚，第 1
@@ -567,6 +567,23 @@ spec 侧加 `LReadAnswer`，`LReadRequest` / `LReadRecvAck` 只剩入队 / 计�
 | `apply_pre` / `post_conf_change` | 去掉"leader 无待答的读"的前置条件；B35 的这一条退役 |
 
 `reads_ok` 多的那一条在 `add_request`（ack = {self}）、`recv_ack`（只增）、`advance`（取后缀）三处各自成立。
+
+### 6.12 spec 精简第四项：读探针搭心跳（2026-09-25）
+
+spec 侧删掉 `ReadProbe` / `ReadAck` 两种消息和 `LSendReadProbe` / `LReadAck` 两个动作，`AppendEntries` / `AppendResponse`
+加 `read_ctx` 字段（`../spec/raft-spec.md` A8 段末）。port 版代码只动 ghost 部分，可执行代码一行没改：
+
+| 站点 | 改动 |
+|---|---|
+| `msg_view` / `send_label`（`coupling.rs`） | 心跳和心跳应答的视图带上 `read_ctx`：context 非空时是 `ctx_view(context)`，否则 0；其他 append / 应答的 `read_ctx` 都是 0 |
+| `msg_view_count` / `msg_view_at` / `send_label_at` | 心跳和心跳应答的第 1 分量删掉，带不带 context 都只有一个分量 |
+| `lemma_leader_send_action(_at)` | 心跳的 `read_ctx` 守卫由 `leader_send_ok` 原有的一条给出；原来闭 `LSendReadProbe` 的那一支删掉 |
+| `handle_heartbeat` | 只剩一段：`LFollowerHeartbeat` 的应答带回 `read_ctx`，然后 wire push（`lemma_wire_ok_copy`）；原来"两个分量各记一段、再 `lemma_wire_ok_send2`"删掉 |
+| `handle_read_ack` | Recv 组开在应答本身上，不再开在第 1 分量上；多证一句 context 非空 ⟹ `ctx_view` ≥ 1，即 `ReadRecvAck` 标签要的 `read_ctx` 不为 0 |
+| `step_leader_read_index` | 同样多证一句 `ctx_view` ≥ 1，即 `LReadRequest` 新加的 `ctx != 0` |
+
+B32（空 context 的读请求挡在门外）继续需要：空 context 的视图是 0，而 0 在 spec 里表示"不带读"。
+原 `implementation/Raft` 的 ghost-log 样例（`ghost_log_exp.rs` / `ghost_log_support.rs`）里的 append 和应答补 `read_ctx: 0`。
 
 ## 7. diff-2 规则（A3 起生效）
 

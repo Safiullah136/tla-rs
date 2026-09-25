@@ -121,7 +121,7 @@ verus! {
     pub open spec fn success_response(ds: RaftDistributedState, t: int, m: int, w: int) -> bool {
         exists |p: LRaftPacket| #![trigger ds.network.contains(p)] {
             &&& ds.network.contains(p)
-            &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower }
+            &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower, .. }
             &&& success && term == t && follower == w && match_index == m
         }
     }
@@ -420,7 +420,7 @@ verus! {
     pub open spec fn AppendEntriesFromTermLog(ds: RaftDistributedState) -> bool {
         forall |p: LRaftPacket| #![trigger ds.network.contains(p)] ds.network.contains(p) ==>
             match p.msg {
-                LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => {
+                LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, .. } => {
                     let tl = ds.term_log[term];
                     &&& ds.term_log.dom().contains(term)
                     &&& ds.term_leader[term] == leader
@@ -470,7 +470,7 @@ verus! {
     pub open spec fn ResponsesAgree(ds: RaftDistributedState) -> bool {
         forall |p: LRaftPacket| #![trigger ds.network.contains(p)] ds.network.contains(p) ==>
             match p.msg {
-                LRaftMessage::AppendResponse { term, success, match_index, follower } => success ==> {
+                LRaftMessage::AppendResponse { term, success, match_index, follower, .. } => success ==> {
                     &&& 0 <= follower < ds.num_servers
                     &&& ds.term_log.dom().contains(term)
                     &&& 0 <= match_index <= ds.term_log[term].len()
@@ -498,7 +498,7 @@ verus! {
             ds.pre_election_votes.contains((v, u)) ==> {
                 &&& (forall |p: LRaftPacket| #![trigger ds.network.contains(p)] ds.network.contains(p) ==>
                     match p.msg {
-                        LRaftMessage::AppendResponse { term, success, match_index, follower } =>
+                        LRaftMessage::AppendResponse { term, success, match_index, follower, .. } =>
                             (success && follower == v && term < u) ==>
                                 agrees_or_conflicted(ds, ds.vote_log[(v, u)], term, match_index, u, true),
                         _ => true,
@@ -517,7 +517,7 @@ verus! {
             ds.vote_log.dom().contains((v, u)) ==> {
                 &&& (forall |p: LRaftPacket| #![trigger ds.network.contains(p)] ds.network.contains(p) ==>
                     match p.msg {
-                        LRaftMessage::AppendResponse { term, success, match_index, follower } =>
+                        LRaftMessage::AppendResponse { term, success, match_index, follower, .. } =>
                             (success && follower == v && term < u) ==>
                                 agrees_or_conflicted(ds, ds.vote_log[(v, u)], term, match_index, u, false),
                         _ => true,

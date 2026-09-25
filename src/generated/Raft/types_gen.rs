@@ -319,21 +319,14 @@ pub enum CRaftMessage {
         entry_change: CConfChange,
         has_entry: bool,
         leader_commit: u64,
+        read_ctx: u64,
     },
     AppendResponse {
         term: u64,
         success: bool,
         match_index: u64,
         follower: u64,
-    },
-    ReadProbe {
-        term: u64,
-        ctx: u64,
-    },
-    ReadAck {
-        term: u64,
-        ctx: u64,
-        voter: u64,
+        read_ctx: u64,
     },
     ReadIndexResp {
         term: u64,
@@ -349,10 +342,8 @@ impl CRaftMessage {
             CRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } => true,
             CRaftMessage::VoteResponse { term, granted, voter } => true,
             CRaftMessage::CommitInfo { term, commit, commit_term } => true,
-            CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => entry_change.valid(),
-            CRaftMessage::AppendResponse { term, success, match_index, follower } => true,
-            CRaftMessage::ReadProbe { term, ctx } => true,
-            CRaftMessage::ReadAck { term, ctx, voter } => true,
+            CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, read_ctx } => entry_change.valid(),
+            CRaftMessage::AppendResponse { term, success, match_index, follower, read_ctx } => true,
             CRaftMessage::ReadIndexResp { term, ctx, index, origin } => true,
         }
     }
@@ -366,10 +357,8 @@ impl View for CRaftMessage {
             CRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } => LRaftMessage::RequestVote { term: *term as int, candidate: *candidate as int, last_log_index: *last_log_index as int, last_log_term: *last_log_term as int },
             CRaftMessage::VoteResponse { term, granted, voter } => LRaftMessage::VoteResponse { term: *term as int, granted: *granted, voter: *voter as int },
             CRaftMessage::CommitInfo { term, commit, commit_term } => LRaftMessage::CommitInfo { term: *term as int, commit: *commit as int, commit_term: *commit_term as int },
-            CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => LRaftMessage::AppendEntries { term: *term as int, leader: *leader as int, prev_index: *prev_index as int, prev_term: *prev_term as int, entry_term: *entry_term as int, value: *value as int, entry_change: entry_change@, has_entry: *has_entry, leader_commit: *leader_commit as int },
-            CRaftMessage::AppendResponse { term, success, match_index, follower } => LRaftMessage::AppendResponse { term: *term as int, success: *success, match_index: *match_index as int, follower: *follower as int },
-            CRaftMessage::ReadProbe { term, ctx } => LRaftMessage::ReadProbe { term: *term as int, ctx: *ctx as int },
-            CRaftMessage::ReadAck { term, ctx, voter } => LRaftMessage::ReadAck { term: *term as int, ctx: *ctx as int, voter: *voter as int },
+            CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, read_ctx } => LRaftMessage::AppendEntries { term: *term as int, leader: *leader as int, prev_index: *prev_index as int, prev_term: *prev_term as int, entry_term: *entry_term as int, value: *value as int, entry_change: entry_change@, has_entry: *has_entry, leader_commit: *leader_commit as int, read_ctx: *read_ctx as int },
+            CRaftMessage::AppendResponse { term, success, match_index, follower, read_ctx } => LRaftMessage::AppendResponse { term: *term as int, success: *success, match_index: *match_index as int, follower: *follower as int, read_ctx: *read_ctx as int },
             CRaftMessage::ReadIndexResp { term, ctx, index, origin } => LRaftMessage::ReadIndexResp { term: *term as int, ctx: *ctx as int, index: *index as int, origin: *origin as int },
         }
     }

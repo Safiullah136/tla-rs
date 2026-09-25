@@ -427,8 +427,10 @@ pub open spec fn msg_view(voters: Set<u64>, m: Message) -> LRaftMessage {
             entry_change: if m.entries@.len() > 0 { entry_change(voters, m.entries@[0]) } else { LConfChange::NoChange },
             has_entry: m.entries@.len() > 0,
             leader_commit: m.commit as int,
+            read_ctx: 0int,
         }
     } else if m.msg_type == MessageType::MsgHeartbeat {
+        // [A8] a heartbeat carrying a read context is the probe of that read
         LRaftMessage::AppendEntries {
             term: m.term as int,
             leader: rank(voters, m.from),
@@ -439,6 +441,7 @@ pub open spec fn msg_view(voters: Set<u64>, m: Message) -> LRaftMessage {
             entry_change: LConfChange::NoChange,
             has_entry: false,
             leader_commit: m.commit as int,
+            read_ctx: if m.context@.len() > 0 { ctx_view(m.context@) } else { 0int },
         }
     } else if m.msg_type == MessageType::MsgAppendResponse {
         // a refusal's `index` is the rejected prev position (a hint for the
@@ -451,6 +454,7 @@ pub open spec fn msg_view(voters: Set<u64>, m: Message) -> LRaftMessage {
             success: !m.reject && m.index > 0,
             match_index: if m.reject { 0int } else { m.index as int },
             follower: rank(voters, m.from),
+            read_ctx: 0int,
         }
     } else if m.msg_type == MessageType::MsgRequestPreVote || m.msg_type == MessageType::MsgRequestPreVoteResponse {
         // [A7] a pre-vote message is the commit position it carries (a grant
@@ -467,11 +471,13 @@ pub open spec fn msg_view(voters: Set<u64>, m: Message) -> LRaftMessage {
         }
     } else {
         // MsgHeartbeatResponse (and, vacuously, every unmodeled type)
+        // [A8] a response carrying a read context is the echo of that read's probe
         LRaftMessage::AppendResponse {
             term: m.term as int,
             success: true,
             match_index: 0int,
             follower: rank(voters, m.from),
+            read_ctx: if m.context@.len() > 0 { ctx_view(m.context@) } else { 0int },
         }
     }
 }
@@ -567,6 +573,7 @@ pub open spec fn send_label(voters: Set<u64>, m: Message) -> ActionLabel {
         prev_log_term: m.log_term as int,
         has_entry: m.entries@.len() > 0,
         leader_commit: m.commit as int,
+        read_ctx: if m.msg_type == MessageType::MsgHeartbeat && m.context@.len() > 0 { ctx_view(m.context@) } else { 0int },
     }
 }
 
@@ -581,11 +588,6 @@ pub open spec fn msg_view_count(m: Message) -> int {
         2int
     } else if m.msg_type == MessageType::MsgRequestPreVoteResponse && !m.reject {
         0int
-    } else if (m.msg_type == MessageType::MsgHeartbeat || m.msg_type == MessageType::MsgHeartbeatResponse)
-        && m.context@.len() > 0 {
-        // [A8] a heartbeat carrying a read context is also a probe of that
-        // read; its response is also the echo
-        2int
     } else {
         1int
     }
@@ -606,13 +608,8 @@ pub open spec fn msg_view_at(voters: Set<u64>, m: Message, i: int) -> LRaftMessa
             entry_change: entry_change(voters, m.entries@[i]),
             has_entry: true,
             leader_commit: m.commit as int,
+            read_ctx: 0int,
         }
-    } else if m.msg_type == MessageType::MsgHeartbeat && m.context@.len() > 0 && i == 1 {
-        // [A8] the probe the heartbeat carries
-        LRaftMessage::ReadProbe { term: m.term as int, ctx: ctx_view(m.context@) }
-    } else if m.msg_type == MessageType::MsgHeartbeatResponse && m.context@.len() > 0 && i == 1 {
-        // [A8] the echo the response carries
-        LRaftMessage::ReadAck { term: m.term as int, ctx: ctx_view(m.context@), voter: rank(voters, m.from) }
     } else if (m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestVoteResponse) && i == 1 {
         // the commit position a vote request or answer carries
         ci_view(m)
@@ -623,10 +620,7 @@ pub open spec fn msg_view_at(voters: Set<u64>, m: Message, i: int) -> LRaftMessa
 
 /// [A7-5 BR1] The spec's `LSendAppendEntries` label for component i.
 pub open spec fn send_label_at(voters: Set<u64>, m: Message, i: int) -> ActionLabel {
-    if m.msg_type == MessageType::MsgHeartbeat && m.context@.len() > 0 && i == 1 {
-        // [A8] the probe's own segment
-        ActionLabel::SendReadProbe { follower: rank(voters, m.to), ctx: ctx_view(m.context@) }
-    } else if m.msg_type == MessageType::MsgAppend && 0 < i < m.entries@.len() {
+    if m.msg_type == MessageType::MsgAppend && 0 < i < m.entries@.len() {
         ActionLabel::SendAppendEntries {
             follower: rank(voters, m.to),
             entry_term: m.entries@[i].term as int,
@@ -636,6 +630,7 @@ pub open spec fn send_label_at(voters: Set<u64>, m: Message, i: int) -> ActionLa
             prev_log_term: m.entries@[i - 1].term as int,
             has_entry: true,
             leader_commit: m.commit as int,
+            read_ctx: 0int,
         }
     } else {
         send_label(voters, m)
@@ -808,7 +803,7 @@ pub proof fn lemma_append_state_reads_empty(s0: LState, voters: Set<u64>, m: Mes
 /// The response component `j` of an accepted append sends: success at
 /// match `index + j + 1`. Only the last one has a wire copy.
 pub open spec fn append_resp(my_id: int, m: Message, j: int) -> LRaftMessage {
-    LRaftMessage::AppendResponse { term: m.term as int, success: true, match_index: m.index + j + 1, follower: my_id }
+    LRaftMessage::AppendResponse { term: m.term as int, success: true, match_index: m.index + j + 1, follower: my_id, read_ctx: 0int }
 }
 
 /// The label component `j` closes with (its fields are the component's).
@@ -878,6 +873,7 @@ pub proof fn lemma_comp_action(s0: LState, voters: Set<u64>, my_id: int, c: LCon
         term: term, success: true,
         match_index: v->AppendEntries_prev_index + ae_entry_count(v->AppendEntries_has_entry),
         follower: c.my_id,
+        read_ctx: 0int,
     }]);
 }
 
@@ -2169,7 +2165,7 @@ impl<T: Storage> Raft<T> {
         &&& m.to != self.r.id
         &&& (self.r.append_send_ok(m, m.to)
             || self.r.heartbeat_send_ok(m, m.to, self.prs.progress@[m.to].matched))
-        // [A8] a heartbeat's context is a pending read's (LSendReadProbe's guard)
+        // [A8] a heartbeat's context is a pending read's (LSendAppendEntries's read_ctx guard)
         &&& (m.msg_type == MessageType::MsgHeartbeat && m.context@.len() > 0
                 ==> read_ctxs(self.reads_view()).contains(ctx_view(m.context@)))
     }
@@ -2943,6 +2939,7 @@ impl<T: Storage> Raft<T> {
                 term: m.term as int, success: accepted && m.index + m.entries@.len() > 0,
                 match_index: if accepted { m.index + m.entries@.len() } else { 0int },
                 follower: self.c@.my_id,
+                read_ctx: 0int,
             }],
         ensures
             action_holds(label, s0, replay(self.log@), self.c@, sent),
@@ -3355,18 +3352,6 @@ impl<T: Storage> Raft<T> {
     {
         if i == 0 {
             self.lemma_leader_send_action(m);
-        } else if m.msg_type == MessageType::MsgHeartbeat {
-            // [A8] component 1 of a heartbeat with a context: the probe
-            let s = self.state_view();
-            let c = self.c@;
-            let voters = self.universe();
-            lemma_rank_bounds(voters, m.to);
-            vstd::set_lib::lemma_int_range(0, voters.len() as int);
-            assert(c.servers.contains(rank(voters, m.to)));
-            assert(i == 1 && m.context@.len() > 0);
-            assert(read_ctxs(s.pending_reads).contains(ctx_view(m.context@)));
-            assert(LSendReadProbe(s, s, c, rank(voters, m.to), ctx_view(m.context@),
-                seq![LRaftMessage::ReadProbe { term: s.current_term, ctx: ctx_view(m.context@) }]));
         } else {
             let s = self.state_view();
             let c = self.c@;
@@ -3397,6 +3382,7 @@ impl<T: Storage> Raft<T> {
                 entry_change: entry_change(voters, m.entries@[i]),
                 has_entry: true,
                 leader_commit: m.commit as int,
+                read_ctx: 0int,
             }]);
         }
     }
@@ -3435,6 +3421,10 @@ impl<T: Storage> Raft<T> {
                 assert(m.commit == 0);
             }
         } else {
+            // [A8] the probe a heartbeat carries names a pending read (leader_send_ok)
+            if m.context@.len() > 0 {
+                assert(read_ctxs(s.pending_reads).contains(ctx_view(m.context@)));
+            }
             let matched = self.prs.progress@[m.to].matched;
             if m.commit > 0 {
                 broadcast use vstd::set::Set::lemma_map_by_contains;
@@ -3456,6 +3446,7 @@ impl<T: Storage> Raft<T> {
             entry_change: send_label(voters, m)->SendAppendEntries_entry_change,
             has_entry: m.entries@.len() > 0,
             leader_commit: m.commit as int,
+            read_ctx: send_label(voters, m)->SendAppendEntries_read_ctx,
         }]);
     }
 

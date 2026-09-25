@@ -79,7 +79,7 @@ verus! {
     {
         let p = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
             &&& ds.network.contains(p)
-            &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower }
+            &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower, .. }
             &&& success && term == t && follower == w && match_index == m
         };
         assert(ds_.network.contains(p));
@@ -122,6 +122,7 @@ verus! {
                             entry_term: st.kind->SendAppend_entry_term, value: st.kind->SendAppend_value,
                             entry_change: st.kind->SendAppend_entry_change,
                             has_entry: st.kind->SendAppend_has_entry, leader_commit: st.kind->SendAppend_leader_commit,
+                            read_ctx: st.kind->SendAppend_read_ctx,
                         })
                 &&& (forall |i: int| 0 <= i < st.sent.len() && #[trigger] st.sent[i] is AppendResponse && st.sent[i]->AppendResponse_success ==>
                         (st.kind is FollowerHeartbeat || st.kind is FollowerAppend || st.kind is StaleAppend)
@@ -133,7 +134,7 @@ verus! {
                         &&& s_.current_term == st.kind->StaleAppend_term
                         &&& s_.current_term >= s.current_term
                         &&& 0 <= st.kind->StaleAppend_prev < s.commit_index
-                        &&& st.sent == seq![LRaftMessage::AppendResponse { term: s_.current_term, success: true, match_index: s.commit_index, follower: st.server_id }]
+                        &&& st.sent == seq![LRaftMessage::AppendResponse { term: s_.current_term, success: true, match_index: s.commit_index, follower: st.server_id, read_ctx: 0int }]
                     })
             }),
     {
@@ -155,8 +156,6 @@ verus! {
             StepKind::RejectVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is VoteResponse); },
             StepKind::ShareCommit { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is CommitInfo); },
             // [A8] the read kinds send read messages only
-            StepKind::SendReadProbe { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is ReadProbe); },
-            StepKind::ReadAck { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is ReadAck); },
             StepKind::ReadRequest { ctx, has_origin, origin } => {
                 assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
                     lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, i);
@@ -196,7 +195,7 @@ verus! {
         let sid = st.server_id;
         assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) implies
             match p.msg {
-                LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => {
+                LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, .. } => {
                     let tl = ds_.term_log[term];
                     &&& ds_.term_log.dom().contains(term)
                     &&& ds_.term_leader[term] == leader
@@ -313,8 +312,6 @@ verus! {
                 assert(p.msg == LRaftMessage::CommitInfo { term: s.current_term, commit, commit_term });
             },
             // [A8] the read kinds send read messages only
-            StepKind::SendReadProbe { .. } => { assert(p.msg is ReadProbe); },
-            StepKind::ReadAck { .. } => { assert(p.msg is ReadAck); },
             StepKind::ReadRequest { ctx, has_origin, origin } => {
                 lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, i);
                 assert(p.msg is ReadIndexResp);
@@ -433,13 +430,13 @@ verus! {
                         assert(s_.match_index == Map::<u64, u64>::empty());
                         assert(false);
                     },
-                    StepKind::HandleAppendResponse { pkt, term, match_index, follower } => {
+                    StepKind::HandleAppendResponse { pkt, term, match_index, follower, read_ctx } => {
                         assert(s_.match_index =~= s.match_index.insert(follower as u64, match_index as u64));
                         assert(term == s.current_term && s_.current_term == s.current_term);
                         if f == follower as u64 {
                             assert(ds.network.contains(pkt));
                             assert(ds_.network.contains(pkt));
-                            assert(pkt.msg == LRaftMessage::AppendResponse { term, success: true, match_index, follower });
+                            assert(pkt.msg == LRaftMessage::AppendResponse { term, success: true, match_index, follower, read_ctx });
                             assert((follower as u64) as int == follower);
                             assert((match_index as u64) as int == match_index);
                             assert(s_.match_index[f] as int == match_index);
@@ -946,8 +943,6 @@ verus! {
                 StepKind::HandleAppendReject { .. } => {},
                 StepKind::ShareCommit { .. } => {},
                 StepKind::ReadRequest { .. } => {},
-                StepKind::SendReadProbe { .. } => {},
-                StepKind::ReadAck { .. } => {},
                 StepKind::ReadRecvAck { .. } => {},
                 StepKind::ReadAnswer { .. } => {},
                 _ => { assert(false); },
@@ -1215,7 +1210,7 @@ verus! {
             mm >= lc && success_response(ds, t, mm, sid);
         let rp = choose |rp: LRaftPacket| #![trigger ds.network.contains(rp)] {
             &&& ds.network.contains(rp)
-            &&& rp.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower }
+            &&& rp.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower, .. }
             &&& success && term == t && follower == sid && match_index == mm
         };
         assert(agrees_or_conflicted(ds, s.log, t, mm, s.current_term, false));

@@ -612,7 +612,7 @@ verus! {
         &&& s_.match_index == s.match_index && s_.next_index == s.next_index
         &&& (s_.current_term == s.current_term ==> s_.has_voted == s.has_voted && s_.voted_for == s.voted_for && s_.votes_granted == s.votes_granted)
         &&& (s_.current_term > s.current_term ==> !s_.has_voted && s_.voted_for == 0 && s_.votes_granted == Set::<int>::empty())
-        &&& sent == seq![LRaftMessage::AppendResponse { term: t, success: true, match_index: last_new, follower: c.my_id }]
+        &&& sent == seq![LRaftMessage::AppendResponse { term: t, success: true, match_index: last_new, follower: c.my_id, read_ctx: if heartbeat { m->AppendEntries_read_ctx } else { 0int } }]
     }
 
     /// The heartbeat accept: log untouched, commit moved to heartbeat_commit_after.
@@ -630,7 +630,7 @@ verus! {
                 let m = pkt.msg;
                 &&& !m->AppendEntries_has_entry
                 &&& m->AppendEntries_prev_index == 0
-                &&& LFollowerHeartbeat(s, s_, c, m->AppendEntries_term, m->AppendEntries_leader_commit, sent)
+                &&& LFollowerHeartbeat(s, s_, c, m->AppendEntries_term, m->AppendEntries_leader_commit, m->AppendEntries_read_ctx, sent)
             }),
         ensures
             accept_post(ds, s, s_, c, pkt.msg, sent, true),
@@ -824,8 +824,6 @@ verus! {
                 StepKind::HandleAppendReject { .. } => {},
                 StepKind::ShareCommit { .. } => {},
                 StepKind::ReadRequest { .. } => {},
-                StepKind::SendReadProbe { .. } => {},
-                StepKind::ReadAck { .. } => {},
                 StepKind::ReadRecvAck { .. } => {},
                 StepKind::ReadAnswer { .. } => {},
                 _ => { assert(false); },
