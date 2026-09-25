@@ -73,25 +73,21 @@ pub open spec fn log_view(v: Seq<ExpLogEntry>) -> Seq<LLogEntry> {
 // ---------------------------------------------------------------
 
 pub open spec fn rv_msg(
-    term: u64, candidate_id: u64, lli: u64, llt: u64, commit: u64, commit_term: u64,
+    term: u64, candidate_id: u64, lli: u64, llt: u64,
 ) -> LRaftMessage {
     LRaftMessage::RequestVote {
         term: term as int,
         candidate: candidate_id as int,
         last_log_index: lli as int,
         last_log_term: llt as int,
-        commit: commit as int,
-        commit_term: commit_term as int,
     }
 }
 
-pub open spec fn vr_msg(term: u64, granted: bool, voter: u64, commit: u64, commit_term: u64) -> LRaftMessage {
+pub open spec fn vr_msg(term: u64, granted: bool, voter: u64) -> LRaftMessage {
     LRaftMessage::VoteResponse {
         term: term as int,
         granted: granted,
         voter: voter as int,
-        commit: commit as int,
-        commit_term: commit_term as int,
     }
 }
 
@@ -128,8 +124,6 @@ pub open spec fn grant_resp(s: LState, c: LConstants, term: u64) -> LRaftMessage
         term: term as int,
         granted: true,
         voter: c.my_id,
-        commit: 0int,
-        commit_term: 0int,
     }
 }
 
@@ -140,8 +134,6 @@ pub open spec fn timeout_rv(s: LState, c: LConstants) -> LRaftMessage {
         candidate: c.my_id,
         last_log_index: s.log.len() as int,
         last_log_term: if s.log.len() == 0 { 0int } else { s.log[s.log.len() - 1].term },
-        commit: s.commit_index,
-        commit_term: commit_term_of(s),
     }
 }
 
@@ -185,8 +177,6 @@ pub open spec fn vote_reject_resp(s: LState, c: LConstants) -> LRaftMessage {
         term: s.current_term,
         granted: false,
         voter: c.my_id,
-        commit: s.commit_index,
-        commit_term: commit_term_of(s),
     }
 }
 
@@ -261,15 +251,11 @@ pub enum ExpMsg {
         candidate_id: u64,
         last_log_index: u64,
         last_log_term: u64,
-        commit: u64,
-        commit_term: u64,
     },
     VoteResponse {
         term: u64,
         granted: bool,
         voter: u64,
-        commit: u64,
-        commit_term: u64,
     },
     AppendEntries {
         term: u64,

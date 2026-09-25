@@ -94,15 +94,12 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
     // [A7-4] check_quorum: a leader abdicates at the same term.
     ||| exists |sent_packets: Seq<LRaftMessage>|
             LAbdicate(s, s_, c, sent_packets)
-    ||| exists |vt: int, vc: int, vct: int, sent_packets: Seq<LRaftMessage>|
-            LCommitByVote(s, s_, c, vt, vc, vct, sent_packets)
-    // [A7] pre-vote: three state-preserving actions.
-    ||| exists |sent_packets: Seq<LRaftMessage>|
-            LPreVote(s, s_, c, sent_packets)
-    ||| exists |pt: int, pllt: int, plli: int, pid: int, sent_packets: Seq<LRaftMessage>|
-            LGrantPreVote(s, s_, c, pt, pllt, plli, pid, sent_packets)
-    ||| exists |pt: int, pllt: int, plli: int, pid: int, sent_packets: Seq<LRaftMessage>|
-            LRejectPreVote(s, s_, c, pt, pllt, plli, pid, sent_packets)
+    // Commit positions shared and learned (replaces commit-by-vote and the
+    // [A7] pre-vote actions: a pre-vote round is a share, nothing else).
+    ||| exists |cm: int, ct: int, sent_packets: Seq<LRaftMessage>|
+            LShareCommit(s, s_, c, cm, ct, sent_packets)
+    ||| exists |it: int, cm: int, ct: int, sent_packets: Seq<LRaftMessage>|
+            LLearnCommit(s, s_, c, it, cm, ct, sent_packets)
     // [A8] ReadIndex: a request is queued (or answered at once on a single
     // server), probes go out per follower, a peer echoes a probe of its term,
     // the leader counts an echo and answers the reads it completes.
@@ -528,9 +525,8 @@ ensures
                 lemma_handle_append_response_refines(
                     s, s_, c, term, success, match_index, follower, sent_packets);
             }
-            // [A7] the composite layer ignores pre-vote messages: a stutter
-            LRaftMessage::PreVote { .. } => { assert(s_ == s); }
-            LRaftMessage::PreVoteResponse { .. } => { assert(s_ == s); }
+            // the composite layer ignores shared commit positions: a stutter
+            LRaftMessage::CommitInfo { .. } => { assert(s_ == s); }
             // [A8] and the read messages
             LRaftMessage::ReadProbe { .. } => { assert(s_ == s); }
             LRaftMessage::ReadAck { .. } => { assert(s_ == s); }

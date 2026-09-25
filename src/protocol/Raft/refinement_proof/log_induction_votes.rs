@@ -69,9 +69,7 @@ verus! {
             StepKind::FollowerAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             StepKind::RejectAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             StepKind::StaleAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
-            StepKind::PreVote => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVote); },
-            StepKind::GrantPreVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVoteResponse); },
-            StepKind::RejectPreVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVoteResponse); },
+            StepKind::ShareCommit { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is CommitInfo); },
             // [A8] the read kinds send read messages only
             StepKind::SendReadProbe { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is ReadProbe); },
             StepKind::ReadAck { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is ReadAck); },

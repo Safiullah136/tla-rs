@@ -139,13 +139,12 @@ pub enum ActionLabel {
     FollowerHeartbeat { ae_term: int, ae_leader_commit: int },
     /// Round 3 (H4): success answer for a prev position already committed.
     FollowerStaleAppend { ae_term: int, ae_prev_index: int },
-    /// Round 3 (H3): commit from the position carried by a vote message.
-    CommitByVote { vote_term: int, vote_commit: int, vote_commit_term: int },
-    /// [A7] pre-vote: the broadcast (spontaneous), and the two answers
-    /// (bound to the PreVote they answer). None changes state.
-    PreVote,
-    GrantPreVote { pv_term: int, pv_last_log_term: int, pv_last_log_index: int, pv_candidate: int },
-    RejectPreVote { pv_term: int, pv_last_log_term: int, pv_last_log_index: int, pv_candidate: int },
+    /// A commit position shared (spontaneous, one broadcast packet: what a
+    /// vote request or refusal carries beside the vote, and all a pre-vote
+    /// message carries) and one learned (bound to the CommitInfo or read
+    /// answer that named it).
+    ShareCommit { commit: int, commit_term: int },
+    LearnCommit { info_term: int, commit: int, commit_term: int },
     /// [A8] ReadIndex: the request (raft-rs MsgReadIndex, a local or forwarded
     /// message the model does not see: its parameters are pinned by the
     /// coupling), the per-follower probe (component 1 of a heartbeat that
@@ -381,13 +380,9 @@ pub open spec fn action_holds(
             LFollowerHeartbeat(s, s_, c, ae_term, ae_leader_commit, sent),
         ActionLabel::FollowerStaleAppend { ae_term, ae_prev_index } =>
             LFollowerStaleAppend(s, s_, c, ae_term, ae_prev_index, sent),
-        ActionLabel::CommitByVote { vote_term, vote_commit, vote_commit_term } =>
-            LCommitByVote(s, s_, c, vote_term, vote_commit, vote_commit_term, sent),
-        ActionLabel::PreVote => LPreVote(s, s_, c, sent),
-        ActionLabel::GrantPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } =>
-            LGrantPreVote(s, s_, c, pv_term, pv_last_log_term, pv_last_log_index, pv_candidate, sent),
-        ActionLabel::RejectPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } =>
-            LRejectPreVote(s, s_, c, pv_term, pv_last_log_term, pv_last_log_index, pv_candidate, sent),
+        ActionLabel::ShareCommit { commit, commit_term } => LShareCommit(s, s_, c, commit, commit_term, sent),
+        ActionLabel::LearnCommit { info_term, commit, commit_term } =>
+            LLearnCommit(s, s_, c, info_term, commit, commit_term, sent),
         ActionLabel::ReadRequest { ctx, has_origin, origin } =>
             LReadRequest(s, s_, c, ctx, has_origin, origin, sent),
         ActionLabel::SendReadProbe { follower, ctx } => LSendReadProbe(s, s_, c, follower, ctx, sent),
@@ -469,8 +464,7 @@ pub open spec fn msg_term(m: LRaftMessage) -> int {
         LRaftMessage::VoteResponse { term, .. } => term,
         LRaftMessage::AppendEntries { term, .. } => term,
         LRaftMessage::AppendResponse { term, .. } => term,
-        LRaftMessage::PreVote { term, .. } => term,
-        LRaftMessage::PreVoteResponse { term, .. } => term,
+        LRaftMessage::CommitInfo { term, .. } => term,
         LRaftMessage::ReadProbe { term, .. } => term,
         LRaftMessage::ReadAck { term, .. } => term,
         LRaftMessage::ReadIndexResp { term, .. } => term,
@@ -508,8 +502,9 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             // and broadcasts on election, pushes and commits on an
             // AppendResponse (round 3, H6) -- so any trigger justifies them.
             ActionLabel::Timeout => t is Tick,
-            // [A7] the pre-vote broadcast is timer-driven (raft-rs `hup`)
-            ActionLabel::PreVote => t is Tick,
+            // a share is spontaneous: raft-rs attaches the position to a vote
+            // request (a Tick group) or to a refusal (the request's group)
+            ActionLabel::ShareCommit { .. } => true,
             ActionLabel::ClientRequest { .. } => true,
             ActionLabel::SendAppendEntries { .. } => true,
             ActionLabel::AdvanceCommitIndex { .. } => true,
@@ -599,54 +594,18 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 },
                 _ => false,
             },
-            // The commit position comes from either vote message.
-            ActionLabel::CommitByVote { vote_term, vote_commit, vote_commit_term } => match t {
-                Entry::Recv(_, LRaftMessage::RequestVote { term, commit, commit_term, .. }) => {
-                    &&& vote_term == term
-                    &&& vote_commit == commit
-                    &&& vote_commit_term == commit_term
+            // The position comes from a CommitInfo, or from a read answer
+            // (raft-rs step_follower: maybe_commit(m.index, m.term)).
+            ActionLabel::LearnCommit { info_term, commit, commit_term } => match t {
+                Entry::Recv(_, LRaftMessage::CommitInfo { term, commit: cm, commit_term: ct }) => {
+                    &&& info_term == term
+                    &&& commit == cm
+                    &&& commit_term == ct
                 },
-                Entry::Recv(_, LRaftMessage::VoteResponse { term, commit, commit_term, .. }) => {
-                    &&& vote_term == term
-                    &&& vote_commit == commit
-                    &&& vote_commit_term == commit_term
-                },
-                // [A7] pre-vote messages carry commit positions too
-                Entry::Recv(_, LRaftMessage::PreVote { term, commit, commit_term, .. }) => {
-                    &&& vote_term == term
-                    &&& vote_commit == commit
-                    &&& vote_commit_term == commit_term
-                },
-                Entry::Recv(_, LRaftMessage::PreVoteResponse { term, commit, commit_term, .. }) => {
-                    &&& vote_term == term
-                    &&& vote_commit == commit
-                    &&& vote_commit_term == commit_term
-                },
-                // [A8] a read answer names a committed entry of the leader's term
-                // (raft-rs step_follower: maybe_commit(m.index, m.term))
                 Entry::Recv(_, LRaftMessage::ReadIndexResp { term, index, .. }) => {
-                    &&& vote_term == term
-                    &&& vote_commit == index
-                    &&& vote_commit_term == term
-                },
-                _ => false,
-            },
-            // [A7] the answers are bound to the PreVote they answer
-            ActionLabel::GrantPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } => match t {
-                Entry::Recv(_, LRaftMessage::PreVote { term, candidate, last_log_index, last_log_term, .. }) => {
-                    &&& pv_term == term
-                    &&& pv_candidate == candidate
-                    &&& pv_last_log_index == last_log_index
-                    &&& pv_last_log_term == last_log_term
-                },
-                _ => false,
-            },
-            ActionLabel::RejectPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } => match t {
-                Entry::Recv(_, LRaftMessage::PreVote { term, candidate, last_log_index, last_log_term, .. }) => {
-                    &&& pv_term == term
-                    &&& pv_candidate == candidate
-                    &&& pv_last_log_index == last_log_index
-                    &&& pv_last_log_term == last_log_term
+                    &&& info_term == term
+                    &&& commit == index
+                    &&& commit_term == term
                 },
                 _ => false,
             },
@@ -814,15 +773,11 @@ pub proof fn lemma_action_refines_atomic(
         ActionLabel::FollowerStaleAppend { ae_term, ae_prev_index } => {
             assert(LFollowerStaleAppend(s, s_, c, ae_term, ae_prev_index, sent));
         },
-        ActionLabel::CommitByVote { vote_term, vote_commit, vote_commit_term } => {
-            assert(LCommitByVote(s, s_, c, vote_term, vote_commit, vote_commit_term, sent));
+        ActionLabel::ShareCommit { commit, commit_term } => {
+            assert(LShareCommit(s, s_, c, commit, commit_term, sent));
         },
-        ActionLabel::PreVote => { assert(LPreVote(s, s_, c, sent)); },
-        ActionLabel::GrantPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } => {
-            assert(LGrantPreVote(s, s_, c, pv_term, pv_last_log_term, pv_last_log_index, pv_candidate, sent));
-        },
-        ActionLabel::RejectPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } => {
-            assert(LRejectPreVote(s, s_, c, pv_term, pv_last_log_term, pv_last_log_index, pv_candidate, sent));
+        ActionLabel::LearnCommit { info_term, commit, commit_term } => {
+            assert(LLearnCommit(s, s_, c, info_term, commit, commit_term, sent));
         },
         ActionLabel::ReadRequest { ctx, has_origin, origin } => {
             assert(LReadRequest(s, s_, c, ctx, has_origin, origin, sent));
@@ -1640,10 +1595,9 @@ pub proof fn lemma_witness_stepdown_then_grantvote(c: LConstants)
 {
     let m = LRaftMessage::RequestVote {
         term: 5int, candidate: 9int, last_log_index: 0int, last_log_term: 0int,
-        commit: 0int, commit_term: 0int,
     };
     let resp = LRaftMessage::VoteResponse {
-        term: 5int, granted: true, voter: c.my_id, commit: 0int, commit_term: 0int,
+        term: 5int, granted: true, voter: c.my_id,
     };
 
     let l0 = Seq::<Entry>::empty();
@@ -1758,7 +1712,7 @@ pub open spec fn dst_ok(label: ActionLabel, trigger: Option<Entry>, dst: int) ->
     match label {
         ActionLabel::SendAppendEntries { follower, .. } => dst == follower,
         ActionLabel::Timeout => true,
-        ActionLabel::PreVote => true, // [A7] a broadcast, like Timeout
+        ActionLabel::ShareCommit { .. } => true, // a broadcast, like Timeout
         ActionLabel::ClientRequest { .. } => true,
         ActionLabel::AdvanceCommitIndex { .. } => true,
         ActionLabel::BecomeLeader => true,

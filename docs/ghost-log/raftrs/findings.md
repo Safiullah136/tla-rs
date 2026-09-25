@@ -156,6 +156,12 @@ on term 0 for `MsgPreVoteResp`).
 
 **Status:** verifier-flagged at the spec level 2026-09-22; not a panic, no witness test. Analysed
 by hand as not a safety violation; excluded from the certificate as boundary assumption B26.
+2026-09-24: the spec's pre-vote machinery was replaced by a general `CommitInfo` message
+(`LShareCommit` / `LLearnCommit`); the guard now reads `info_term <= current_term` on
+`LLearnCommit`, where a pre-vote request's `info_term` is the asker's own term (`m.term - 1`), so
+B26 narrowed to pre-votes asked from more than one term above the receiver. Dropping the guard is
+a separate proof project (roadmap.md: the false acknowledgement breaks the term-ordered
+commit-transfer induction and `VotesAgree`, and A9's `TermConfigOk`).
 
 **The obligation.** raft-rs runs `maybe_commit_by_vote` on the refusal branch for both
 `MsgRequestVote` and `MsgRequestPreVote`, and a pre-vote never moves the receiver's term. So a

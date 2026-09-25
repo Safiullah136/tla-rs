@@ -31,7 +31,8 @@ verus! {
         StepDown { pkt: LRaftPacket, new_term: int },
         GrantVote { pkt: LRaftPacket, term: int, cand: int, lli: int, llt: int },
         RejectVote { pkt: LRaftPacket, term: int, cand: int, lli: int, llt: int },
-        CommitByVote { pkt: LRaftPacket, term: int, commit: int, commit_term: int },
+        /// A commit position learned from a CommitInfo or a read answer.
+        LearnCommit { pkt: LRaftPacket, term: int, commit: int, commit_term: int },
         ReceiveVoteGranted { pkt: LRaftPacket, term: int, voter: int },
         /// An entry-less AppendEntries at prev 0 (LFollowerHeartbeat).
         FollowerHeartbeat { pkt: LRaftPacket, term: int, leader_commit: int },
@@ -40,10 +41,8 @@ verus! {
         StaleAppend { pkt: LRaftPacket, term: int, prev: int },
         HandleAppendResponse { pkt: LRaftPacket, term: int, match_index: int, follower: int },
         HandleAppendReject { pkt: LRaftPacket, term: int, match_index: int, follower: int, new_next: int },
-        /// [A7] pre-vote: a broadcast, a grant, a refusal; none changes state.
-        PreVote,
-        GrantPreVote { pkt: LRaftPacket, term: int, cand: int, lli: int, llt: int },
-        RejectPreVote { pkt: LRaftPacket, term: int, cand: int, lli: int, llt: int },
+        /// A commit position shared: a broadcast, no state change.
+        ShareCommit { commit: int, commit_term: int },
         /// [A8] ReadIndex: the request (spontaneous), the per-follower probe
         /// (a leader send with a target), the echo, the leader's count.
         ReadRequest { ctx: int, has_origin: bool, origin: int },
@@ -63,7 +62,7 @@ verus! {
             StepKind::StepDown { pkt, .. } => Some(pkt),
             StepKind::GrantVote { pkt, .. } => Some(pkt),
             StepKind::RejectVote { pkt, .. } => Some(pkt),
-            StepKind::CommitByVote { pkt, .. } => Some(pkt),
+            StepKind::LearnCommit { pkt, .. } => Some(pkt),
             StepKind::ReceiveVoteGranted { pkt, .. } => Some(pkt),
             StepKind::FollowerHeartbeat { pkt, .. } => Some(pkt),
             StepKind::FollowerAppend { pkt, .. } => Some(pkt),
@@ -71,8 +70,6 @@ verus! {
             StepKind::StaleAppend { pkt, .. } => Some(pkt),
             StepKind::HandleAppendResponse { pkt, .. } => Some(pkt),
             StepKind::HandleAppendReject { pkt, .. } => Some(pkt),
-            StepKind::GrantPreVote { pkt, .. } => Some(pkt),
-            StepKind::RejectPreVote { pkt, .. } => Some(pkt),
             StepKind::ReadAck { pkt, .. } => Some(pkt),
             StepKind::ReadRecvAck { pkt, .. } => Some(pkt),
             _ => None,
@@ -130,7 +127,6 @@ verus! {
             StepKind::GrantVote { pkt, term, cand, lli, llt } => {
                 &&& pkt.msg == LRaftMessage::RequestVote {
                     term, candidate: cand, last_log_index: lli, last_log_term: llt,
-                    commit: pkt.msg->RequestVote_commit, commit_term: pkt.msg->RequestVote_commit_term,
                 }
                 &&& LGrantVote(s, s_, c, term, llt, lli, cand, sent)
                 &&& candidate_log_ok(s, llt, lli)
@@ -138,23 +134,18 @@ verus! {
             StepKind::RejectVote { pkt, term, cand, lli, llt } => {
                 &&& pkt.msg == LRaftMessage::RequestVote {
                     term, candidate: cand, last_log_index: lli, last_log_term: llt,
-                    commit: pkt.msg->RequestVote_commit, commit_term: pkt.msg->RequestVote_commit_term,
                 }
                 &&& LRejectVote(s, s_, c, term, llt, lli, cand, sent)
             },
-            StepKind::CommitByVote { pkt, term, commit, commit_term } => {
-                &&& (pkt.msg is RequestVote || pkt.msg is VoteResponse || pkt.msg is PreVote || pkt.msg is PreVoteResponse
-                     || pkt.msg is ReadIndexResp)
+            StepKind::LearnCommit { pkt, term, commit, commit_term } => {
+                &&& (pkt.msg is CommitInfo || pkt.msg is ReadIndexResp)
                 &&& msg_term_of(pkt.msg) == term
                 &&& msg_commit_of(pkt.msg) == commit
                 &&& msg_commit_term_of(pkt.msg) == commit_term
-                &&& LCommitByVote(s, s_, c, term, commit, commit_term, sent)
+                &&& LLearnCommit(s, s_, c, term, commit, commit_term, sent)
             },
             StepKind::ReceiveVoteGranted { pkt, term, voter } => {
-                &&& pkt.msg == LRaftMessage::VoteResponse {
-                    term, granted: true, voter,
-                    commit: pkt.msg->VoteResponse_commit, commit_term: pkt.msg->VoteResponse_commit_term,
-                }
+                &&& pkt.msg == LRaftMessage::VoteResponse { term, granted: true, voter }
                 &&& LReceiveVoteGranted(s, s_, c, term, true, voter, sent)
                 &&& term == s.current_term
             },
@@ -201,21 +192,7 @@ verus! {
                 &&& LHandleAppendReject(s, s_, c, term, false, match_index, follower,
                         follower as u64, new_next as u64, sent)
             },
-            StepKind::PreVote => LPreVote(s, s_, c, sent),
-            StepKind::GrantPreVote { pkt, term, cand, lli, llt } => {
-                &&& pkt.msg == LRaftMessage::PreVote {
-                    term, candidate: cand, last_log_index: lli, last_log_term: llt,
-                    commit: pkt.msg->PreVote_commit, commit_term: pkt.msg->PreVote_commit_term,
-                }
-                &&& LGrantPreVote(s, s_, c, term, llt, lli, cand, sent)
-            },
-            StepKind::RejectPreVote { pkt, term, cand, lli, llt } => {
-                &&& pkt.msg == LRaftMessage::PreVote {
-                    term, candidate: cand, last_log_index: lli, last_log_term: llt,
-                    commit: pkt.msg->PreVote_commit, commit_term: pkt.msg->PreVote_commit_term,
-                }
-                &&& LRejectPreVote(s, s_, c, term, llt, lli, cand, sent)
-            },
+            StepKind::ShareCommit { commit, commit_term } => LShareCommit(s, s_, c, commit, commit_term, sent),
             StepKind::ReadRequest { ctx, has_origin, origin } => LReadRequest(s, s_, c, ctx, has_origin, origin, sent),
             StepKind::SendReadProbe { follower, ctx } => LSendReadProbe(s, s_, c, follower, ctx, sent),
             StepKind::ReadAck { pkt, term, ctx } => {
@@ -235,8 +212,7 @@ verus! {
             LRaftMessage::VoteResponse { term, .. } => term,
             LRaftMessage::AppendEntries { term, .. } => term,
             LRaftMessage::AppendResponse { term, .. } => term,
-            LRaftMessage::PreVote { term, .. } => term,
-            LRaftMessage::PreVoteResponse { term, .. } => term,
+            LRaftMessage::CommitInfo { term, .. } => term,
             LRaftMessage::ReadProbe { term, .. } => term,
             LRaftMessage::ReadAck { term, .. } => term,
             LRaftMessage::ReadIndexResp { term, .. } => term,
@@ -245,10 +221,7 @@ verus! {
 
     pub open spec fn msg_commit_of(m: LRaftMessage) -> int {
         match m {
-            LRaftMessage::RequestVote { commit, .. } => commit,
-            LRaftMessage::VoteResponse { commit, .. } => commit,
-            LRaftMessage::PreVote { commit, .. } => commit,
-            LRaftMessage::PreVoteResponse { commit, .. } => commit,
+            LRaftMessage::CommitInfo { commit, .. } => commit,
             // [A8] a read answer's index is a commit position of its term
             LRaftMessage::ReadIndexResp { index, .. } => index,
             _ => 0int,
@@ -257,10 +230,7 @@ verus! {
 
     pub open spec fn msg_commit_term_of(m: LRaftMessage) -> int {
         match m {
-            LRaftMessage::RequestVote { commit_term, .. } => commit_term,
-            LRaftMessage::VoteResponse { commit_term, .. } => commit_term,
-            LRaftMessage::PreVote { commit_term, .. } => commit_term,
-            LRaftMessage::PreVoteResponse { commit_term, .. } => commit_term,
+            LRaftMessage::CommitInfo { commit_term, .. } => commit_term,
             LRaftMessage::ReadIndexResp { term, .. } => term,
             _ => 0int,
         }
@@ -280,27 +250,23 @@ verus! {
             kind_pkt(k) == Some(pkt),
     {
         match pkt.msg {
-            LRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term, commit, commit_term } => {
+            LRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } => {
                 if LStepDown(s, s_, c, term, sent) {
                     StepKind::StepDown { pkt, new_term: term }
                 } else if LGrantVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent)
                           && candidate_log_ok(s, last_log_term, last_log_index) {
                     StepKind::GrantVote { pkt, term, cand: candidate, lli: last_log_index, llt: last_log_term }
-                } else if LRejectVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent) {
-                    StepKind::RejectVote { pkt, term, cand: candidate, lli: last_log_index, llt: last_log_term }
                 } else {
-                    assert(LCommitByVote(s, s_, c, term, commit, commit_term, sent));
-                    StepKind::CommitByVote { pkt, term, commit, commit_term }
+                    assert(LRejectVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent));
+                    StepKind::RejectVote { pkt, term, cand: candidate, lli: last_log_index, llt: last_log_term }
                 }
             },
-            LRaftMessage::VoteResponse { term, granted, voter, commit, commit_term } => {
+            LRaftMessage::VoteResponse { term, granted, voter } => {
                 if LStepDown(s, s_, c, term, sent) {
                     StepKind::StepDown { pkt, new_term: term }
-                } else if LReceiveVoteGranted(s, s_, c, term, granted, voter, sent) && term == s.current_term {
-                    StepKind::ReceiveVoteGranted { pkt, term, voter }
                 } else {
-                    assert(LCommitByVote(s, s_, c, term, commit, commit_term, sent));
-                    StepKind::CommitByVote { pkt, term, commit, commit_term }
+                    assert(LReceiveVoteGranted(s, s_, c, term, granted, voter, sent) && term == s.current_term);
+                    StepKind::ReceiveVoteGranted { pkt, term, voter }
                 }
             },
             LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => {
@@ -318,24 +284,12 @@ verus! {
                     StepKind::StaleAppend { pkt, term, prev: prev_index }
                 }
             },
-            LRaftMessage::PreVote { term, candidate, last_log_index, last_log_term, commit, commit_term } => {
-                if LStepDown(s, s_, c, term, sent) {
-                    StepKind::StepDown { pkt, new_term: term }
-                } else if LGrantPreVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent) {
-                    StepKind::GrantPreVote { pkt, term, cand: candidate, lli: last_log_index, llt: last_log_term }
-                } else if LRejectPreVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent) {
-                    StepKind::RejectPreVote { pkt, term, cand: candidate, lli: last_log_index, llt: last_log_term }
-                } else {
-                    assert(LCommitByVote(s, s_, c, term, commit, commit_term, sent));
-                    StepKind::CommitByVote { pkt, term, commit, commit_term }
-                }
-            },
-            LRaftMessage::PreVoteResponse { term, granted, voter, commit, commit_term } => {
+            LRaftMessage::CommitInfo { term, commit, commit_term } => {
                 if LStepDown(s, s_, c, term, sent) {
                     StepKind::StepDown { pkt, new_term: term }
                 } else {
-                    assert(LCommitByVote(s, s_, c, term, commit, commit_term, sent));
-                    StepKind::CommitByVote { pkt, term, commit, commit_term }
+                    assert(LLearnCommit(s, s_, c, term, commit, commit_term, sent));
+                    StepKind::LearnCommit { pkt, term, commit, commit_term }
                 }
             },
             // [A8]
@@ -359,8 +313,8 @@ verus! {
                 if LStepDown(s, s_, c, term, sent) {
                     StepKind::StepDown { pkt, new_term: term }
                 } else {
-                    assert(LCommitByVote(s, s_, c, term, index, term, sent));
-                    StepKind::CommitByVote { pkt, term, commit: index, commit_term: term }
+                    assert(LLearnCommit(s, s_, c, term, index, term, sent));
+                    StepKind::LearnCommit { pkt, term, commit: index, commit_term: term }
                 }
             },
             LRaftMessage::AppendResponse { term, success, match_index, follower } => {
@@ -453,8 +407,9 @@ verus! {
                 let k = StepKind::Abdicate;
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
-            } else if LPreVote(s, s_, c, sent) {
-                let k = StepKind::PreVote;
+            } else if exists |cm: int, ct: int| LShareCommit(s, s_, c, cm, ct, sent) {
+                let (cm, ct) = choose |cm: int, ct: int| LShareCommit(s, s_, c, cm, ct, sent);
+                let k = StepKind::ShareCommit { commit: cm, commit_term: ct };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             } else if exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent) {

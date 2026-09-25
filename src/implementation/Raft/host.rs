@@ -20,17 +20,17 @@ fn random_election_timeout() -> u128 {
 
 fn to_wire(cm: &CRaftMessage) -> RaftMessage {
     match cm {
-        CRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term, commit, commit_term } =>
-            RaftMessage::RequestVote { term: *term, candidate_id: *candidate, last_log_index: *last_log_index, last_log_term: *last_log_term, commit: *commit, commit_term: *commit_term },
-        CRaftMessage::VoteResponse { term, granted, voter, commit, commit_term } =>
-            RaftMessage::VoteResponse { term: *term, granted: *granted, voter: *voter, commit: *commit, commit_term: *commit_term },
+        CRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } =>
+            RaftMessage::RequestVote { term: *term, candidate_id: *candidate, last_log_index: *last_log_index, last_log_term: *last_log_term },
+        CRaftMessage::VoteResponse { term, granted, voter } =>
+            RaftMessage::VoteResponse { term: *term, granted: *granted, voter: *voter },
         CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change: _, has_entry, leader_commit } =>
             RaftMessage::AppendEntries { term: *term, leader_id: *leader, prev_log_index: *prev_index, prev_log_term: *prev_term, entry_term: *entry_term, value: *value, has_entry: *has_entry, leader_commit: *leader_commit },
         CRaftMessage::AppendResponse { term, success, match_index, follower } =>
             RaftMessage::AppendResponse { term: *term, success: *success, match_index: *match_index, follower: *follower },
-        // [A7] the composite (stage-1) spec never sends pre-vote messages
-        CRaftMessage::PreVote { .. } | CRaftMessage::PreVoteResponse { .. } =>
-            unreachable!("the composite Raft spec sends no pre-vote messages"),
+        // the composite (stage-1) spec never shares commit positions
+        CRaftMessage::CommitInfo { .. } =>
+            unreachable!("the composite Raft spec shares no commit positions"),
         // [A8] nor read messages
         CRaftMessage::ReadProbe { .. } | CRaftMessage::ReadAck { .. } | CRaftMessage::ReadIndexResp { .. } =>
             unreachable!("the composite Raft spec sends no read messages"),
@@ -39,10 +39,10 @@ fn to_wire(cm: &CRaftMessage) -> RaftMessage {
 
 fn from_wire(msg: &RaftMessage) -> Option<CRaftMessage> {
     match msg {
-        RaftMessage::RequestVote { term, candidate_id, last_log_index, last_log_term, commit, commit_term } =>
-            Some(CRaftMessage::RequestVote { term: *term, candidate: *candidate_id, last_log_index: *last_log_index, last_log_term: *last_log_term, commit: *commit, commit_term: *commit_term }),
-        RaftMessage::VoteResponse { term, granted, voter, commit, commit_term } =>
-            Some(CRaftMessage::VoteResponse { term: *term, granted: *granted, voter: *voter, commit: *commit, commit_term: *commit_term }),
+        RaftMessage::RequestVote { term, candidate_id, last_log_index, last_log_term } =>
+            Some(CRaftMessage::RequestVote { term: *term, candidate: *candidate_id, last_log_index: *last_log_index, last_log_term: *last_log_term }),
+        RaftMessage::VoteResponse { term, granted, voter } =>
+            Some(CRaftMessage::VoteResponse { term: *term, granted: *granted, voter: *voter }),
         RaftMessage::AppendEntries { term, leader_id, prev_log_index, prev_log_term, entry_term, value, has_entry, leader_commit } =>
             Some(CRaftMessage::AppendEntries { term: *term, leader: *leader_id, prev_index: *prev_log_index, prev_term: *prev_log_term, entry_term: *entry_term, value: *value, entry_change: CConfChange::NoChange, has_entry: *has_entry, leader_commit: *leader_commit }),
         RaftMessage::AppendResponse { term, success, match_index, follower } =>

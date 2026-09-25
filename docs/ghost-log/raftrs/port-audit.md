@@ -106,7 +106,7 @@ KV 格式化函数（29 行）真正删除。
 | 配置 | 值 | 理由 |
 |---|---|---|
 | `max_size_per_msg` | 任意（A7-5 起） | 一条 wire 消息 = k 个 spec 步（BR1 / BR2） |
-| `pre_vote` | 任意（A7-2 起） | 建模为 `LPreVote` / `LGrantPreVote` / `LRejectPreVote`；边界 B24–B26 |
+| `pre_vote` | 任意（A7-2 起） | 2026-09-24 起 pre-vote 消息读作 `CommitInfo`（`LShareCommit` / `LLearnCommit`），同意回复不建模；边界 B24–B26 |
 | `check_quorum` | 任意（A7-4 起） | 退位 = `LAbdicate`；lease 忽略投票 = 回滚 |
 | `read_only_option` | Safe（路径不可达） | ReadIndex gate |
 | `batch_append` | false | 一条 AE 一条响应 |
@@ -533,6 +533,26 @@ spec 与安全证明先落地（`../spec/raft-spec.md` §7）；端口这一刀�
   （`timeout_ok`），`LSendAppendEntriesStrict` 的参数个数随 `entry_change` 改为 10，model checking 夹具的常量
   从已删除的 `quorum_size` 改为 `init_config`。
 - 同时补回 §7 的标题（§6.8 写入时误删）。
+
+### 6.10 spec 精简第一项：pre-vote 机制换成 `CommitInfo`（2026-09-24）
+
+spec 侧删掉 `PreVote` / `PreVoteResponse` 两种消息、`LPreVote` / `LGrantPreVote` / `LRejectPreVote` 三个动作和
+`RequestVote` / `VoteResponse` 的 commit 字段，加 `CommitInfo` 消息与 `LShareCommit` / `LLearnCommit`
+（设计与取舍见 `../spec/raft-spec.md` §1 末、`roadmap.md` A9 节）。port 版代码这边不改 raft-rs 的一行代码，只动视图和
+ghost 记录：
+
+| 站点 | 改动 |
+|---|---|
+| `coupling.rs` 视图 | `msg_view`：pre-vote 请求 ↦ `CommitInfo{term − 1, …}`，pre-vote 拒绝 ↦ `CommitInfo{term, …}`；`msg_view_count`：投票请求 / 回复 2 个分量（第 1 分量 `ci_view`），pre-vote 同意 0 个；新谓词 `recv_modeled`（零分量消息不开 Recv 组）；`pv_view` → `share_view` / `share_label`；`lemma_reject_vote` 去掉 commit 参数，新 `lemma_share_commit` |
+| `campaign_kind` | `poll` 闭 `LTimeout` 之后再开一个 Tick 组记 `LShareCommit`（`share_commit_seg`）；wire 副本按两个分量核对（pre-vote 副本一个） |
+| `step` 投票分支 | 同意 / 拒绝回复发 wire 消息**之前**先记 `LShareCommit` 段（同意记 0/0），wire 消息用 `lemma_wire_ok_send2` 按两个分量核对；pre-vote 同意回复零分量（`lemma_wire_ok_copy`），pre-vote 拒绝回复本身就是 `LShareCommit`；`<` 前奏的拒绝同样 |
+| `maybe_commit_by_vote` | 统一成"消息的组已闭合 → 重开一个 `Recv(CommitInfo)` 组 → 采纳则闭 `LLearnCommit`，否则 `settle` 回滚"；pre-vote 请求的 `info_term = m.term − 1`；`step_candidate` 的投票回复分支先 `settle` 再调用 |
+| `step_pre` / `valid_incoming` | B26 改为 `MsgRequestPreVote ∧ m.term > term + 1 ⟹ !would_commit_by_vote(m)` |
+| `step` 的投票分支 | 整臂搬成 `handle_vote_request`（`[port, T3]`，rlimit 120）：多出的两段 share 记录让 `step` 在 rolling 版上过不了 rlimit 200 |
+| rlimit | `reset` 30 → 60（两个重复的属性合成一个）；证明侧三处悬崖都是没改过的引理，`StepKind` 变形后 z3 的搜索走了别的路：`lemma_term_records_extend` 拆成选举 / 同 leader / 非 leader 三个引理（非 leader 那支原本在这个模块里怎么都收敛不了，挪到 `log_induction_frame.rs` 逐条证），`lemma_leader_applied_point` 不再 reveal 整个 `election_inv`，改为只解包用到的六条（`lemma_election_inv_conf_facts`），`lemma_follower_commit_prefix_advanced_common` 60 → 150 |
+
+`implementation/Raft`（原 tla-rs 实现）跟着重生成：`host.rs` / `ghost_log_support.rs` / `ghost_log_exp.rs` 里投票消息去掉 commit
+字段，`RaftMessage` 6 个变体（`CommitInfo` 在复合层 `LHandleMessage` 里忽略）。
 
 ## 7. diff-2 规则（A3 起生效）
 

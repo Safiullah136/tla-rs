@@ -95,14 +95,6 @@ verus! {
             } else {
                 s.log[s.log.len() - 1].term
             },
-            // raft-rs's campaign attaches the candidate's commit position
-            // (round-3 hardening, H3: consumed by LCommitByVote).
-            commit: s.commit_index,
-            commit_term: if s.commit_index == 0 {
-                0int
-            } else {
-                s.log[s.commit_index - 1].term
-            },
         }]
     }
 
@@ -134,8 +126,6 @@ verus! {
             term: candidate_term,
             granted: true,
             voter: c.my_id,
-            commit: 0int,
-            commit_term: 0int,
         }]
     }
 
@@ -162,8 +152,6 @@ verus! {
             term: s.current_term,
             granted: false,
             voter: c.my_id,
-            commit: s.commit_index,
-            commit_term: commit_term_of(s),
         }]
     }
 
@@ -288,98 +276,58 @@ verus! {
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
-    /// Advance the commit index from the commit position carried by a vote
-    /// message (round-3 hardening, H3; raft-rs `maybe_commit_by_vote`): if
-    /// the local entry at that position has the advertised term, everything
-    /// up to it is known committed. Triggered by a RequestVote or a
-    /// VoteResponse; the vote handling itself is a separate action.
-    /// `vote_term` is the message's term: raft-rs runs this after the
-    /// term prelude, so the receiver's term is already at least the message's
-    /// (the safety proof's commit witness relies on that order).
-    // Refinement-target only (not transpiled): this action exists for the
-    // ghost-log refinement and the atomic safety proof; no host code is
-    // generated from it, so it carries no @automan directive.
-    pub open spec fn LCommitByVote(
-        s: LState, s_: LState, c: LConstants,
-        vote_term: int, vote_commit: int, vote_commit_term: int, sent_packets: Seq<LRaftMessage>,
-    ) -> bool {
-        &&& vote_term <= s.current_term
-        // raft-rs returns early for a leader; a leader's commit index is only
-        // ever advanced by its own quorum count (the history records rely on it).
-        &&& !(s.role is Leader)
-        &&& vote_commit > s.commit_index
-        &&& vote_commit <= s.log.len()
-        &&& s.log[vote_commit - 1].term == vote_commit_term
-        &&& s_ == (LState { commit_index: vote_commit, ..s })
-        &&& sent_packets == Seq::<LRaftMessage>::empty()
-    }
-
     // ----------------------------------------------------------------------
-    // [A7] Pre-vote (etcd / raft-rs extension, not in raft.tla). A Follower
-    // asks its peers whether it could win the next term WITHOUT changing any
-    // state; the answers change no state either. What the model must see:
-    // the asked term is `current_term + 1` (a refusal from a higher term
-    // makes the asker step down: LStepDown on a PreVoteResponse), and both
-    // messages carry commit positions that LCommitByVote consumes.
+    // Sharing and learning commit positions (spec simplification, 2026-09-24;
+    // replaces the round-3 LCommitByVote and the [A7] pre-vote actions).
+    // raft-rs attaches "what I know is committed" to vote requests, vote
+    // refusals and pre-vote messages, and the receiver adopts the position
+    // when its own log agrees. Original Raft has no such message; the model
+    // gives it one general mechanism instead of a per-message rule.
     // Refinement-target only (not transpiled).
     // ----------------------------------------------------------------------
 
-    /// A Follower (raft-rs's PreCandidate reads as Follower) sends a PreVote
-    /// for the next term. Nothing changes.
-    pub open spec fn LPreVote(s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>) -> bool {
-        &&& s.role is Follower
+    /// A commit position this server may vouch for: at or below its commit
+    /// index, with that entry's term (0/0 for "nothing").
+    pub open spec fn commit_info_of(s: LState, commit: int, commit_term: int) -> bool {
+        &&& 0 <= commit <= s.commit_index
+        &&& commit_term == (if commit == 0 { 0int } else { s.log[commit - 1].term })
+    }
+
+    /// Share a commit position: any server, any time, nothing changes. The
+    /// one packet is broadcast (the composition delivers it anywhere).
+    pub open spec fn LShareCommit(
+        s: LState, s_: LState, c: LConstants, commit: int, commit_term: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& commit_info_of(s, commit, commit_term)
         &&& s_ == s
-        &&& sent_packets == seq![LRaftMessage::PreVote {
-            term: s.current_term + 1,
-            candidate: c.my_id,
-            last_log_index: s.log.len() as int,
-            last_log_term: if s.log.len() == 0 { 0int } else { s.log[s.log.len() - 1].term },
-            commit: s.commit_index,
-            commit_term: commit_term_of(s),
+        &&& sent_packets == seq![LRaftMessage::CommitInfo {
+            term: s.current_term,
+            commit: commit,
+            commit_term: commit_term,
         }]
     }
 
-    /// Answer a PreVote favourably: no state change, a grant at the asked term
-    /// (never counted as a vote: it is a PreVoteResponse, not a VoteResponse).
-    /// Unguarded like LRejectVote (B1): the answer changes nothing modeled.
-    pub open spec fn LGrantPreVote(
+    /// Learn a commit position (raft-rs `maybe_commit_by_vote`, and the
+    /// follower's `maybe_commit(m.index, m.term)` on a read answer): if the
+    /// local entry at that position has the advertised term, everything up to
+    /// it is known committed. `info_term` is the message's term; the safety
+    /// proof's commit witness (ServerCommitPrefix) needs it at most the
+    /// receiver's, which the term prelude guarantees for every message but a
+    /// pre-vote request (gate row B26; dropping the bound is a separate proof
+    /// project, roadmap.md).
+    pub open spec fn LLearnCommit(
         s: LState, s_: LState, c: LConstants,
-        pv_term: int, pv_last_log_term: int, pv_last_log_index: int, pv_candidate: int,
-        sent_packets: Seq<LRaftMessage>,
+        info_term: int, commit: int, commit_term: int, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
-        &&& s_ == s
-        &&& sent_packets == seq![LRaftMessage::PreVoteResponse {
-            term: pv_term,
-            granted: true,
-            voter: c.my_id,
-            commit: 0int,
-            commit_term: 0int,
-        }]
-    }
-
-    /// Refuse a PreVote: no state change, the refusal carries this server's
-    /// CURRENT term (raft-rs) and either its commit position or 0/0 (raft-rs
-    /// answers a stale-term PreVote without commit information).
-    pub open spec fn LRejectPreVote(
-        s: LState, s_: LState, c: LConstants,
-        pv_term: int, pv_last_log_term: int, pv_last_log_index: int, pv_candidate: int,
-        sent_packets: Seq<LRaftMessage>,
-    ) -> bool {
-        &&& s_ == s
-        &&& (sent_packets == seq![LRaftMessage::PreVoteResponse {
-                term: s.current_term,
-                granted: false,
-                voter: c.my_id,
-                commit: s.commit_index,
-                commit_term: commit_term_of(s),
-            }]
-            || sent_packets == seq![LRaftMessage::PreVoteResponse {
-                term: s.current_term,
-                granted: false,
-                voter: c.my_id,
-                commit: 0int,
-                commit_term: 0int,
-            }])
+        &&& info_term <= s.current_term
+        // raft-rs returns early for a leader; a leader's commit index is only
+        // ever advanced by its own quorum count (the history records rely on it).
+        &&& !(s.role is Leader)
+        &&& commit > s.commit_index
+        &&& commit <= s.log.len()
+        &&& s.log[commit - 1].term == commit_term
+        &&& s_ == (LState { commit_index: commit, ..s })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
     // ----------------------------------------------------------------------

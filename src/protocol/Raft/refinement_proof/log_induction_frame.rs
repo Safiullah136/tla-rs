@@ -13,6 +13,7 @@ use crate::protocol::Raft::refinement_proof::invariants::*;
 use crate::protocol::Raft::refinement_proof::log_invariants::*;
 use crate::protocol::Raft::refinement_proof::membership_invariants::*;
 use crate::protocol::Raft::refinement_proof::commit_transfer::*;
+use crate::protocol::Raft::refinement_proof::log_induction::{term_records_ext, term_logs_extend};
 use crate::protocol::Raft::refinement_proof::step_kinds::*;
 use crate::common::collections::sets::*;
 use vstd::prelude::*;
@@ -50,9 +51,7 @@ verus! {
             StepKind::FollowerAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             StepKind::RejectAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             StepKind::StaleAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
-            StepKind::PreVote => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVote); },
-            StepKind::GrantPreVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVoteResponse); },
-            StepKind::RejectPreVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVoteResponse); },
+            StepKind::ShareCommit { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is CommitInfo); },
             // [A8] the read kinds send read messages only
             StepKind::SendReadProbe { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is ReadProbe); },
             StepKind::ReadAck { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is ReadAck); },
@@ -120,10 +119,8 @@ verus! {
             StepKind::HandleAppendReject { .. } => { assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             StepKind::RejectAppend { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             StepKind::RejectVote { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
-            StepKind::GrantPreVote { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
-            StepKind::RejectPreVote { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
-            StepKind::PreVote => { assert(false); },
-            StepKind::CommitByVote { .. } => { assert(false); },
+            StepKind::ShareCommit { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
+            StepKind::LearnCommit { .. } => { assert(false); },
             StepKind::Timeout => { assert(false); },
             StepKind::LoseElection => { assert(false); },
             StepKind::Abdicate => { assert(false); },
@@ -163,6 +160,52 @@ verus! {
         let s_ = ds_.server_states[st.server_id];
         assert(!became_leader(s, s_));
         assert(!leader_committed(s, s_));
+    }
+
+    /// The term records of a step that leaves the server a non-leader, as
+    /// `term_records_ext` states them: nothing moved (2026-09-24: proved here,
+    /// step by step, after the dispatcher in log_induction.rs stopped
+    /// converging on it once the kind analysis changed shape).
+    pub proof fn lemma_term_records_ext_non_leader(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_ok(ds, ds_, st),
+            TermLogsWellFormed(ds),
+            !(ds_.server_states[st.server_id].role is Leader),
+        ensures
+            term_records_ext(ds, ds_, st),
+    {
+        lemma_ghost_frame_non_leader(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        if st.kind is BecomeLeader {
+            assert(LBecomeLeader(s, s_, c, st.sent));
+            assert(false);
+        }
+        assert forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) implies {
+            &&& ds_.term_log.dom().contains(t)
+            &&& prefix_eq(ds_.term_log[t], ds.term_log[t], ds.term_log[t].len() as int)
+            &&& ds_.term_leader[t] == ds.term_leader[t]
+            &&& ds_.term_voters[t] == ds.term_voters[t]
+            &&& ds_.term_commit[t] >= ds.term_commit[t]
+            &&& ds_.term_leader.dom().contains(t) && ds_.term_voters.dom().contains(t)
+            &&& ds_.term_commit.dom().contains(t) && ds_.term_commit_quorum.dom().contains(t)
+            &&& ds_.term_log[t] == ds.term_log[t]
+            &&& ds_.term_commit[t] == ds.term_commit[t]
+        } by {
+            let tl = ds.term_log[t];
+            assert(ds_.term_log[t] == tl);
+            assert(prefix_eq(tl, tl, tl.len() as int));
+            assert(ds.term_leader.dom().contains(t));
+            assert(ds.term_voters.dom().contains(t));
+            assert(ds.term_commit.dom().contains(t));
+            assert(ds.term_commit_quorum.dom().contains(t));
+        }
+        assert(term_logs_extend(ds, ds_));
+        assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)]
+            ds_.term_log.dom().contains(t) && !ds.term_log.dom().contains(t) implies false by {
+            assert(ds_.term_log.dom() == ds.term_log.dom());
+        }
     }
 
     /// The vote records: unchanged except by a GrantVote or an election.
@@ -364,6 +407,20 @@ verus! {
         ensures
             TermLogsWellFormed(ds), LeadersOwnTermLogs(ds), ServerLogsFromLeaders(ds),
             CurrentTermGeLogTerms(ds), TermsNonNegative(ds), LogTermsMonotonic(ds),
+    {
+        reveal(election_inv);
+        reveal(transfer_inv);
+    }
+
+    /// [A9] The configuration facts of the bundle, unfolded (what
+    /// `lemma_leader_applied_point` reads; unpacked here instead of revealing
+    /// the whole bundle there, 2026-09-24: the reveal stopped fitting any
+    /// rlimit once the kind analysis changed shape).
+    pub proof fn lemma_election_inv_conf_facts(ds: RaftDistributedState)
+        requires election_inv(ds),
+        ensures
+            ServerCommitPrefix(ds), ConfIndexOk(ds), ConfLag(ds), ConfigsInUniverse(ds),
+            LeadersOwnTermLogs(ds), TermLogsWellFormed(ds),
     {
         reveal(election_inv);
         reveal(transfer_inv);

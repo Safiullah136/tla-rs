@@ -441,21 +441,13 @@ verus! {
             }
     }
 
-    /// The commit information carried by vote messages is valid.
-    pub open spec fn VoteCommitInfoOk(ds: RaftDistributedState) -> bool {
+    /// Every shared commit position in the network is true, and so is the
+    /// position a read answer names (raft-rs step_follower: maybe_commit(m.index, m.term)).
+    pub open spec fn CommitInfoOk(ds: RaftDistributedState) -> bool {
         forall |p: LRaftPacket| #![trigger ds.network.contains(p)] ds.network.contains(p) ==>
             match p.msg {
-                LRaftMessage::RequestVote { term, commit, commit_term, .. } =>
+                LRaftMessage::CommitInfo { term, commit, commit_term } =>
                     commit_info_ok(ds, term, commit, commit_term),
-                LRaftMessage::VoteResponse { term, commit, commit_term, .. } =>
-                    commit_info_ok(ds, term, commit, commit_term),
-                // [A7] pre-vote messages carry the same kind of commit position
-                LRaftMessage::PreVote { term, commit, commit_term, .. } =>
-                    commit_info_ok(ds, term, commit, commit_term),
-                LRaftMessage::PreVoteResponse { term, commit, commit_term, .. } =>
-                    commit_info_ok(ds, term, commit, commit_term),
-                // [A8] a read answer names a committed entry of its term
-                // (raft-rs step_follower: maybe_commit(m.index, m.term))
                 LRaftMessage::ReadIndexResp { term, index, .. } =>
                     commit_info_ok(ds, term, index, term),
                 _ => true,
@@ -562,7 +554,7 @@ verus! {
         &&& CommitLogOk(ds)
         &&& ServerCommitPrefix(ds)
         &&& AppendEntriesFromTermLog(ds)
-        &&& VoteCommitInfoOk(ds)
+        &&& CommitInfoOk(ds)
         &&& MatchIndexFromResponses(ds)
         &&& ResponsesAgree(ds)
         &&& LeaderSelfAgrees(ds)
@@ -730,7 +722,7 @@ verus! {
         lemma_read_invariants_inductive(ds, ds_, st);
         // messages and commits
         lemma_ae_from_term_log_inductive(ds, ds_, st);
-        lemma_vote_commit_info_inductive(ds, ds_, st);
+        lemma_commit_info_inductive(ds, ds_, st);
         lemma_match_index_from_responses_inductive(ds, ds_, st);
         lemma_commit_quorums_ok_inductive(ds, ds_, st);
         lemma_commit_log_ok_inductive(ds, ds_, st);

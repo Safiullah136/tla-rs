@@ -27,22 +27,15 @@ verus! {
 
     /// Raft protocol messages
     pub enum LRaftMessage {
-        /// `commit`/`commit_term`: the candidate's commit position (raft-rs
-        /// MsgRequestVote.commit/commit_term; consumed by LCommitByVote).
-        RequestVote { term: int, candidate: int, last_log_index: int, last_log_term: int, commit: int, commit_term: int },
-        /// A refusal carries the voter's commit position (raft-rs
-        /// MsgRequestVoteResponse.commit/commit_term); a grant carries 0/0.
-        VoteResponse { term: int, granted: bool, voter: int, commit: int, commit_term: int },
-        /// [A7] Pre-vote (etcd/raft-rs extension): a Follower asks whether it
-        /// could win term `term` (= its current term + 1) WITHOUT changing any
-        /// state. Same payload as RequestVote; consumed by LGrantPreVote /
-        /// LRejectPreVote and (its commit position) by LCommitByVote.
-        PreVote { term: int, candidate: int, last_log_index: int, last_log_term: int, commit: int, commit_term: int },
-        /// [A7] The answer: a grant carries the asked term and 0/0; a refusal
-        /// carries the voter's current term and its commit position (or 0/0).
-        /// A refusal at a higher term makes the asker step down (LStepDown);
-        /// a grant changes no modeled state at the asker.
-        PreVoteResponse { term: int, granted: bool, voter: int, commit: int, commit_term: int },
+        RequestVote { term: int, candidate: int, last_log_index: int, last_log_term: int },
+        VoteResponse { term: int, granted: bool, voter: int },
+        /// A server's word on what is committed: its current term, a position
+        /// at or below its commit index and that entry's term (0/0 for
+        /// "nothing"). Sent by LShareCommit, consumed by LLearnCommit. raft-rs
+        /// attaches such a position to vote requests and refusals and to
+        /// pre-vote messages; the pre-vote round itself changes nothing the
+        /// model sees, so a pre-vote message reads as this alone.
+        CommitInfo { term: int, commit: int, commit_term: int },
         /// `entry_term` is the carried entry's own term (raft-rs Entry.term);
         /// `term` is the leader's. They differ when a new leader replicates
         /// an entry created in an earlier term (round-3 hardening, H7).

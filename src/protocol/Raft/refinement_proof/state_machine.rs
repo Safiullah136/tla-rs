@@ -178,18 +178,16 @@ verus! {
         msg: LRaftMessage, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         match msg {
-            LRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term, commit, commit_term } => {
+            LRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } => {
                 ||| LStepDown(s, s_, c, term, sent_packets)
                 ||| (LGrantVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent_packets)
                      && candidate_log_ok(s, last_log_term, last_log_index))
                 ||| LRejectVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent_packets)
-                ||| LCommitByVote(s, s_, c, term, commit, commit_term, sent_packets)
             },
-            LRaftMessage::VoteResponse { term, granted, voter, commit, commit_term } => {
+            LRaftMessage::VoteResponse { term, granted, voter } => {
                 ||| LStepDown(s, s_, c, term, sent_packets)
                 ||| (LReceiveVoteGranted(s, s_, c, term, granted, voter, sent_packets)
                      && term == s.current_term)
-                ||| LCommitByVote(s, s_, c, term, commit, commit_term, sent_packets)
             },
             LRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => {
                 ||| LStepDown(s, s_, c, term, sent_packets)
@@ -209,20 +207,11 @@ verus! {
                         LHandleAppendReject(s, s_, c, term, success, match_index, follower, f, nni, sent_packets)
                         && f as int == follower)
             },
-            // [A7] a PreVote is answered (granted or refused) without any state
-            // change, or its commit position is consumed; it never moves the term.
-            LRaftMessage::PreVote { term, candidate, last_log_index, last_log_term, commit, commit_term } => {
-                ||| LStepDown(s, s_, c, term, sent_packets) // permitted by the model, never taken by raft-rs
-                ||| LGrantPreVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent_packets)
-                ||| LRejectPreVote(s, s_, c, term, last_log_term, last_log_index, candidate, sent_packets)
-                ||| LCommitByVote(s, s_, c, term, commit, commit_term, sent_packets)
-            },
-            // [A7] a PreVoteResponse from a higher term makes the asker step down
-            // (raft-rs: only a refusal does, the model allows either); its commit
-            // position is consumed. A grant changes no modeled state.
-            LRaftMessage::PreVoteResponse { term, granted, voter, commit, commit_term } => {
+            // a shared commit position: adopted when the local log agrees, or
+            // (from a higher term) a step down
+            LRaftMessage::CommitInfo { term, commit, commit_term } => {
                 ||| LStepDown(s, s_, c, term, sent_packets)
-                ||| LCommitByVote(s, s_, c, term, commit, commit_term, sent_packets)
+                ||| LLearnCommit(s, s_, c, term, commit, commit_term, sent_packets)
             },
             // [A8] a probe is echoed at its term; an echo is counted by the
             // leader; a read answer is a commit position of the leader's term
@@ -237,7 +226,7 @@ verus! {
             },
             LRaftMessage::ReadIndexResp { term, ctx, index, .. } => {
                 ||| LStepDown(s, s_, c, term, sent_packets)
-                ||| LCommitByVote(s, s_, c, term, index, term, sent_packets)
+                ||| LLearnCommit(s, s_, c, term, index, term, sent_packets)
             },
         }
     }
@@ -268,7 +257,7 @@ verus! {
             ||| (received_from is None && target is None && LBecomeLeader(s, s_, c, sent_packets))
             ||| (received_from is None && target is None && LLoseElection(s, s_, c, sent_packets))
             ||| (received_from is None && target is None && LAbdicate(s, s_, c, sent_packets)) // [A7-4]
-            ||| (received_from is None && target is None && LPreVote(s, s_, c, sent_packets)) // [A7] broadcast
+            ||| (received_from is None && target is None && (exists |cm: int, ct: int| LShareCommit(s, s_, c, cm, ct, sent_packets))) // broadcast
             // [A8] a read request (local or forwarded: not a modeled packet) and
             // the per-follower probe (a leader-driven send with a target)
             ||| (received_from is None && target is None && (exists |ctx: int, ho: bool, o: int|
@@ -307,7 +296,7 @@ verus! {
             ||| (received_from is None && LBecomeLeader(s, s_, c, sent_packets))
             ||| (received_from is None && LLoseElection(s, s_, c, sent_packets))
             ||| (received_from is None && LAbdicate(s, s_, c, sent_packets)) // [A7-4]
-            ||| (received_from is None && LPreVote(s, s_, c, sent_packets)) // [A7]
+            ||| (received_from is None && (exists |cm: int, ct: int| LShareCommit(s, s_, c, cm, ct, sent_packets)))
             ||| (received_from is None && (exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent_packets))) // [A8]
             ||| (received_from is None && (exists |follower: int, ctx: int| LSendReadProbe(s, s_, c, follower, ctx, sent_packets))) // [A8]
             ||| (received_from is None && LLoadConfig(s, s_, c, sent_packets)) // [A9]
@@ -794,8 +783,7 @@ verus! {
             LRaftMessage::VoteResponse { .. } => {},
             LRaftMessage::AppendEntries { .. } => {},
             LRaftMessage::AppendResponse { .. } => {},
-            LRaftMessage::PreVote { .. } => {},
-            LRaftMessage::PreVoteResponse { .. } => {},
+            LRaftMessage::CommitInfo { .. } => {},
             LRaftMessage::ReadProbe { .. } => {},
             LRaftMessage::ReadAck { .. } => {},
             LRaftMessage::ReadIndexResp { .. } => {},

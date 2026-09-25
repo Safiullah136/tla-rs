@@ -64,16 +64,16 @@ raft-rs 在角色切换时用 `reset()` 清空 `prs.votes` 和所有 `matched`�
 
 | raft-rs | spec | 备注 |
 |---|---|---|
-| `MsgRequestVote{term, from, index, log_term, commit, commit_term}` | `RequestVote{term, candidate: from, last_log_index: index, last_log_term: log_term, commit, commit_term}` | `campaign_kind` 构造 |
-| `MsgRequestVoteResponse{term, from, reject, commit, commit_term}` | `VoteResponse{term, granted: !reject, voter: from, commit, commit_term}` | 同意路径 commit 字段为默认 0，与 `LGrantVote` 一致 |
+| `MsgRequestVote{term, from, index, log_term, commit, commit_term}` | 两个分量：`RequestVote{term, candidate: from, last_log_index: index, last_log_term: log_term}` + `CommitInfo{term, commit, commit_term}`（`msg_view_at`，`ci_view`） | `campaign_kind` 构造；第 1 分量是同一 Tick 组里 `LShareCommit` 的那条广播包（2026-09-24 起；此前 commit 字段在 `RequestVote` 里） |
+| `MsgRequestVoteResponse{term, from, reject, commit, commit_term}` | 两个分量：`VoteResponse{term, granted: !reject, voter: from}` + `CommitInfo{term, commit, commit_term}` | 同意路径 commit 字段为默认 0/0（一次空的分享）；第 1 分量在发 wire 消息前先记成 `LShareCommit` 段 |
 | `MsgAppend{term, from, index, log_term, entries, commit}` | `AppendEntries{term, leader: from, prev_index: index, prev_term: log_term, entry_term: entries[0].term ∣ 0, value: value_view(entries[0].data) ∣ 0, has_entry: len == 1, leader_commit: commit}` | 配置门 `max_size_per_msg = 0` 使 `entries()` 至多返回一条（`limit_size` 首条必留） |
 | `MsgHeartbeat{term, from, commit, context}` | `AppendEntries{term, leader: from, prev_index: 0, prev_term: 0, entry_term: 0, value: 0, has_entry: false, leader_commit: commit}`；**A8**：`context` 非空时是两个分量，第 1 分量 `ReadProbe{term, ctx: ctx_view(context)}`（`msg_view_at`，标签 `SendReadProbe{follower, ctx}`） | 心跳视图；`ctx_view` 是字节串到整数的单射编码（`coupling.rs`） |
 | `MsgAppendResponse{term, from, index, reject, reject_hint, log_term, commit}` | `AppendResponse{term, success: !reject ∧ index > 0, match_index: if reject { 0 } else { index }, follower: from}` | 拒绝时 `index`（= 请求的 prev）、`reject_hint`、`log_term` 合法遗忘；`commit` 合法遗忘。**A7-2**：非拒绝但 `index == 0` 的应答不声称任何 match（raft-rs 对低任期 leader 的回应、对 prev 0 空 AE 的接受应答同此 wire 形状），读作 `LRejectAppendEntries` 的 0 拒绝（spec 第四守卫） |
 | `MsgHeartbeatResponse{term, from, commit, context}` | `AppendResponse{term, success: true, match_index: 0, follower: from}`；**A8**：`context` 非空时第 1 分量 `ReadAck{term, ctx: ctx_view(context), voter: from}` | 与 `LFollowerHeartbeat` 的应答一致；回声闭合到 `LReadAck` |
-| `MsgReadIndexResp{term, from, to, index, entries}`（A8） | `ReadIndexResp{term, ctx: ctx_view(entries[0].data), index, origin: rank(to)}` | 转发读的答复；follower 侧走 `LCommitByVote(term, index, term)`；组合定理按 `origin` 路由（`pkt_dst`） |
+| `MsgReadIndexResp{term, from, to, index, entries}`（A8） | `ReadIndexResp{term, ctx: ctx_view(entries[0].data), index, origin: rank(to)}` | 转发读的答复；follower 侧走 `LLearnCommit(term, index, term)`（读答复自带 leader 的 commit 位置，不拆分量）；组合定理按 `origin` 路由（`pkt_dst`） |
 | `MsgHup` / `MsgBeat` / `MsgPropose`（本地） | 开组触发 `Tick` | 不是网络消息，不进视图 |
-| `MsgRequestPreVote{term, from, index, log_term, commit, commit_term}`（A7-2） | `PreVote{term, candidate: from, last_log_index: index, last_log_term: log_term, commit, commit_term}` | `campaign_kind(PreElection)` 构造，`term = self.term + 1`（`pv_view`） |
-| `MsgRequestPreVoteResponse{term, from, reject, commit, commit_term}`（A7-2） | `PreVoteResponse{term, granted: !reject, voter: from, commit, commit_term}` | 同意路径 commit 为 0/0（B24） |
+| `MsgRequestPreVote{term, from, index, log_term, commit, commit_term}`（A7-2） | `CommitInfo{term: term − 1, commit, commit_term}`（一个分量：pre-vote 那一轮本身不改任何建模状态，模型只看见它带的 commit 位置） | `campaign_kind(PreElection)` 构造，`term = self.term + 1`；spec 侧是 `LShareCommit`（2026-09-24 起；此前是 `PreVote` 消息） |
+| `MsgRequestPreVoteResponse{term, from, reject, commit, commit_term}`（A7-2） | 拒绝：`CommitInfo{term, commit, commit_term}`；同意：不建模（零分量消息，`msg_view_count` 为 0，收到时不开 Recv 组：`recv_modeled`） | 同意路径 commit 为 0/0（B24；现在是"同意回复当零分量消息处理"这条视图约定的前提） |
 | `MsgSnapshot`、`MsgSnapStatus`、`MsgUnreachable`、`MsgTransferLeader`、`MsgTimeoutNow`、`MsgReadIndex`、`MsgCheckQuorum` | 无 | 非建模类型：零语义消息，在证书外（A7-1 的 E1）；`MsgReadIndex`（本地或转发来的读请求）在 leader 侧开 Tick 组闭合到 `LReadRequest` |
 
 `send()` 给非投票类消息补 `m.term = self.term`，所以每条 AppendEntries / 响应的 `term`
@@ -133,7 +133,7 @@ raft-rs 在角色切换时用 `reset()` 清空 `prs.votes` 和所有 `matched`�
 | `m.term < self.term`，其余类型 | 不回应，直接 return（组回滚） | stutter（spec 允许 `LRejectVote`/`LRejectAppendEntries` 的过期任期分支，raft-rs 选择不发） |
 | `m.term > self.term`，`check_quorum` 且 lease 未过期的 (Pre)Vote（A7-4） | 忽略，不改任期，`settle` 回滚组 | stutter |
 | `m.term < self.term`，`pre_vote` 下收到低任期 leader 的 Append / Heartbeat（A7-2） | `→ MsgAppendResponse{term: self.term}`（index 0，非拒绝） | ⇒ `LRejectAppendEntries`（第一守卫 `ae_term < current_term`；视图把 index 0 的非拒绝应答读作 0 拒绝） |
-| `m.term < self.term`，PreVote（A7-2） | `→ MsgRequestPreVoteResponse{term: self.term, reject, commit, commit_term}` | ⇒ `LRejectPreVote` |
+| `m.term < self.term`，PreVote（A7-2） | `→ MsgRequestPreVoteResponse{term: self.term, reject}`（commit 0/0） | ⇒ `LShareCommit(0, 0)`：一次空的分享，状态不变 |
 | `m.term > self.term`，PreVote 或已同意的 PreVoteResponse（A7-2） | 任期不动（raft-rs 注释：pre-vote 不改任期） | 无前奏动作；`term_prelude_msg` 把这两种消息排除在"前奏之后 `m.term == term`"之外 |
 | `m.term == self.term` | 无 | — |
 
@@ -145,7 +145,7 @@ raft-rs 在角色切换时用 `reset()` 清空 `prs.votes` 和所有 `matched`�
 |---|---|---|
 | `become_candidate` | `reset(term+1)`：`[term += 1] [vote := 0]`（随后）`[vote := self]` `[votes := ∅]` `(progress reset)`；`[state := Candidate]` | 与下一行合为一段 |
 | `poll(self, true)` | `[votes := {self}]`（V1） | ⇒ `LTimeout`（与上一行同段；`sent` 见下行） |
-| 对每个 voter ≠ self | `→ MsgRequestVote{term, last_index, last_term, commit, commit_term}` | 同段的语义 `Send(RequestVote)`，wire 副本 N 条（E1） |
+| 对每个 voter ≠ self | `→ MsgRequestVote{term, last_index, last_term, commit, commit_term}` | 语义 `Send(RequestVote)`（`LTimeout` 段）+ `Send(CommitInfo)`（紧接着的 `LShareCommit` 段，同一 Tick 组），wire 副本 N 条，各两个分量（E1） |
 | `poll` 直接 Won（单节点） | 见 3.2 `become_leader` | 同组内继续闭合 `LBecomeLeader`、`LClientRequest` |
 
 `hup` 里 `has_unapplied_conf_changes` 是纯读（门内恒 false）；Leader 收到 MsgHup 直接 return（stutter）。
@@ -154,25 +154,25 @@ raft-rs 在角色切换时用 `reset()` 清空 `prs.votes` 和所有 `matched`�
 
 | 条件 | 效果 | 归属 |
 |---|---|---|
-| `can_vote ∧ up_to_date ∧ priority`（门内 priority 恒过） | `→ VoteResponse{term: m.term, granted}`；`(election_elapsed := 0)`；`[vote := from]` | ⇒ `LGrantVote`（guard `!has_voted ∨ voted_for == from` 由 `can_vote` 蕴含；`candidate_log_ok` = `is_up_to_date`） |
-| 否则 | `→ VoteResponse{term: self.term, reject, commit, commit_term}`；然后 `maybe_commit_by_vote` | ⇒ `LRejectVote`；见 **B1**（`leader_id != INVALID` 的拒绝无 spec 理由） |
-| `maybe_commit_by_vote`（拒绝路径尾部） | `m.commit > committed ∧ !Leader ∧ term(m.commit) == m.commit_term` → `[committed := m.commit]` | ⇒ `LCommitByVote(vote_term = m.term)`，同组第二段；`has_unapplied_conf_changes` 门内 false |
+| `can_vote ∧ up_to_date ∧ priority`（门内 priority 恒过） | 先记 `LShareCommit(0, 0)` 段（同意回复的第 1 分量：空的 commit 位置），`→ VoteResponse{term: m.term, granted}`；`(election_elapsed := 0)`；`[vote := from]` | ⇒ `LGrantVote`（guard `!has_voted ∨ voted_for == from` 由 `can_vote` 蕴含；`candidate_log_ok` = `is_up_to_date`） |
+| 否则 | 先记 `LShareCommit` 段（自己的 commit 位置，拒绝回复的第 1 分量），`→ VoteResponse{term: self.term, reject, commit, commit_term}`；然后 `maybe_commit_by_vote` | ⇒ `LRejectVote`；见 **B1**（`leader_id != INVALID` 的拒绝无 spec 理由） |
+| `maybe_commit_by_vote`（拒绝路径尾部） | `m.commit > committed ∧ !Leader ∧ term(m.commit) == m.commit_term` → `[committed := m.commit]` | ⇒ `LLearnCommit(info_term = m.term)`：投票消息的组已闭合，这里重开一个 `Recv(CommitInfo)` 组（消息的第 1 分量）再闭合，没采纳就回滚；`has_unapplied_conf_changes` 门内 false |
 
 Candidate/Leader 在本任期收到 RequestVote：`vote == self` → `can_vote` 假 → 拒绝，spec 理由 2（已投他人）成立。
 PreCandidate 在本任期也可授真票（`vote == 0 ∧ leader_id == 0`）：α 把 PreCandidate 映成 Follower，
 `LGrantVote` 的 Follower 要求对视图成立（A7-2）。
 
-**`step` 的 `MsgRequestPreVote` 分支**（A7-2，任期不经前奏，`m.term = 候选人任期 + 1`）：
+**`step` 的 `MsgRequestPreVote` 分支**（A7-2，任期不经前奏，`m.term = 候选人任期 + 1`；视图 `CommitInfo{m.term − 1, commit, commit_term}`）：
 
 | 条件 | 效果 | 归属 |
 |---|---|---|
-| `can_vote`（pre-vote 下 `m.term > self.term` 即可）`∧ up_to_date ∧ priority` | `→ MsgRequestPreVoteResponse{term: m.term, granted}`（不记 vote、不清 elapsed） | ⇒ `LGrantPreVote`（不改状态） |
-| 否则 | `→ MsgRequestPreVoteResponse{term: self.term, reject, commit, commit_term}`；然后 `maybe_commit_by_vote` | ⇒ `LRejectPreVote`；`self.term == 0` 时 raft-rs 会发 term 0（#511，**B25**） |
-| `maybe_commit_by_vote`（拒绝路径尾部） | 同 RequestVote | ⇒ `LCommitByVote(vote_term = m.term)`；`m.term > self.term` 时 spec 的 `vote_term <= current_term` 不成立，**B26** 把这条路径挡在边界外 |
+| `can_vote`（pre-vote 下 `m.term > self.term` 即可）`∧ up_to_date ∧ priority` | `→ MsgRequestPreVoteResponse{term: m.term, granted}`（不记 vote、不清 elapsed） | 回复不建模（零分量消息）；请求的组由 `settle` 回滚 |
+| 否则 | `→ MsgRequestPreVoteResponse{term: self.term, reject, commit, commit_term}`；然后 `maybe_commit_by_vote` | ⇒ `LShareCommit`（回复就是自己的 commit 位置）；`self.term == 0` 时 raft-rs 会发 term 0（#511，**B25**） |
+| `maybe_commit_by_vote`（拒绝路径尾部） | 同 RequestVote | ⇒ `LLearnCommit(info_term = m.term − 1)`（视图里的任期就是候选人自己的）；`m.term − 1 > self.term` 时 spec 的 `info_term <= current_term` 不成立，**B26** 把这条路径挡在边界外（2026-09-24 起比原来窄一格：`m.term == self.term + 1` 放行） |
 
 **`campaign_kind(PreElection)`**（Tick 组，A7-2）：`become_pre_candidate`（Candidate 来的先闭 `LLoseElection`；
 Follower 来的无 ghost 写：角色视图不变、计票视图恒 ∅）；`poll(self, true)` 不标记（V1 在 PreCandidate
-下冻结为 ∅）；`open_tick` → `Send(PreVote{term+1, …})` → 闭 `LPreVote`；wire 副本 N 条。单节点直接 Won：
+下冻结为 ∅）；`open_tick` → `Send(CommitInfo{term, commit, commit_term})` → 闭 `LShareCommit`（pre-vote 请求的全部内容）；wire 副本 N 条。单节点直接 Won：
 `settle` 回滚空组，再走 `campaign_kind(Election)`。
 
 **`step_candidate` 的 `MsgRequestPreVoteResponse`**（PreCandidate，A7-2）→ `poll(from, !reject)`：
@@ -181,7 +181,7 @@ Follower 来的无 ghost 写：角色视图不变、计票视图恒 ∅）；`po
 |---|---|---|
 | Pending / Lost | `(votes[from] := ·)`；Lost 时 `become_follower(term, INVALID)` 无 ghost 写 | stutter（组由 `settle` 回滚） |
 | Won | `settle` 回滚本消息的空组，`campaign_kind(Election)`：与 3.2 首表相同的 Tick 组 | ⇒ `LTimeout`（+ 单节点的 `LBecomeLeader`…） |
-| Won（续）`maybe_commit_by_vote` | 同意应答 commit 为 0/0（B24）直接 return；拒绝应答不可能赢 | ghost 重新记一次 Recv 再 `settle`（`reopen_recv_if`）：证书不依赖"拒绝不可能赢"这一计票事实 |
+| 之后 `maybe_commit_by_vote` | 同意应答 commit 为 0/0（B24）直接 return；拒绝应答不可能赢 | 先 `settle`（空组回滚、已闭合的保留），再按 3.2 重开 `Recv(CommitInfo)` 组：证书不依赖"拒绝不可能赢"这一计票事实 |
 
 **`step_candidate` 的 `MsgRequestVoteResponse`** → `poll(from, !reject)`：
 
@@ -193,7 +193,7 @@ Follower 来的无 ghost 写：角色视图不变、计票视图恒 ∅）；`po
 | Won（续） | `append_entry([Entry::default()])` → `[log.push({term, empty})]` | ⇒ `LClientRequest(value_view(empty))`，同组第二段 |
 | Won（续） | `bcast_append` → 每个 follower 一条 `MsgAppend` | 每条 ⇒ `LSendAppendEntries`（见 3.3） |
 | Lost | `become_follower(term, INVALID)`（同任期）：`[votes := ∅]` `[state := Follower]` `(progress reset)` | ⇒ `LLoseElection` |
-| 之后 `maybe_commit_by_vote(&m)` | 同 3.2 | ⇒ `LCommitByVote`（刚当选的 Leader 直接 return） |
+| 之后 `maybe_commit_by_vote(&m)` | 同 3.2 | ⇒ `LLearnCommit`（组先 `settle`，再重开 `Recv(CommitInfo)`；刚当选的 Leader 直接 return） |
 
 **`step_candidate` 的 `MsgAppend` / `MsgHeartbeat`（同任期）**：`become_follower(m.term, from)`
 同任期 → `[votes := ∅] [state := Follower]` ⇒ `LLoseElection`（raft.tla 的 return-to-follower
@@ -283,13 +283,13 @@ Follower 时无标记写入，stutter。
 | `LAdvanceCommitIndex` | `maybe_commit`（响应路径、`on_persist_entries`） | Recv / Tick |
 | `LFollowerAppendEntries` / `LFollowerStaleAppend` / `LRejectAppendEntries` | `handle_append_entries` 三条路径 | Recv(AppendEntries) |
 | `LFollowerHeartbeat` | `handle_heartbeat` | Recv(AppendEntries 心跳视图) |
-| `LCommitByVote` | `maybe_commit_by_vote`（拒票路径、投票响应路径） | Recv(RequestVote / VoteResponse / PreVote / PreVoteResponse) |
-| `LPreVote` / `LGrantPreVote` / `LRejectPreVote`（A7-2） | `campaign_kind(PreElection)`；`step` 的 PreVote 分支（含 `<` 前奏的拒绝） | Tick / Recv(PreVote) |
+| `LLearnCommit`（2026-09-24 前叫 `LCommitByVote`） | `maybe_commit_by_vote`（拒票路径、投票响应路径）：重开一个 Recv 组接收消息的 `CommitInfo` 分量 | Recv(CommitInfo) |
+| `LShareCommit`（2026-09-24 起，取代 A7-2 的 `LPreVote` / `LGrantPreVote` / `LRejectPreVote`） | `campaign_kind`（投票 / pre-vote 请求的 commit 位置，`share_commit_seg`）；`step` 投票分支里回复的第 1 分量（发 wire 消息前先记）；`step` 的 PreVote 拒绝分支（含 `<` 前奏的空分享） | Tick / Recv 组内均可（自发，广播） |
 | `LReadRequest`（A8） | `step_leader` 的 `MsgReadIndex` 臂，拆成 `step_leader_read_index`（`step_leader` 本身已到 rlimit）：`commit_to_current_term` 守卫 → 单节点直接答复（`handle_ready_read_index`），否则 `add_request` + 带 context 的心跳广播 | Tick（`MsgReadIndex` 是本地 / 转发消息） |
 | `LSendReadProbe`（A8） | `send_heartbeat(ctx)`：带 context 的心跳的第 1 分量（`ghost_emit` 每条消息按分量数发段） | Tick / Recv 组内 |
 | `LReadAck`（A8） | `handle_heartbeat` 回声 context：应答的两个分量在 wire push 之前各记一段（`lemma_wire_ok_send2`） | Recv(ReadProbe，心跳的第 1 分量) |
 | `LReadRecvAck`（A8） | `handle_heartbeat_response` 的读尾巴，拆成 `handle_read_ack`（同样为 rlimit）：`recv_ack`（`[pending_reads]`）→ `has_quorum` → `advance`（`[pending_reads] [served_ctxs]`）→ 逐条 `→ MsgReadIndexResp`；ctx 不再挂起则回滚 | Recv(ReadAck，应答的第 1 分量) |
-| `LCommitByVote`（A8 新来源） | `step_follower` 的 `MsgReadIndexResp`：`read_states.push`（宿主输出，不建模）+ `maybe_commit(index, term)` | Recv(ReadIndexResp) |
+| `LLearnCommit`（A8 来源） | `step_follower` 的 `MsgReadIndexResp`：`read_states.push`（宿主输出，不建模）+ `maybe_commit(index, term)` | Recv(ReadIndexResp) |
 
 ## 5. 阻塞与待办
 
@@ -317,9 +317,9 @@ Follower 时无标记写入，stutter。
 | B20 | 边界条件（A4） | 组合定理按发送方的 rank 索引网络包，非 voter 的 `from` 无 rank | `step_pre`：六种建模类型 ⟹ `progress ∋ m.from`（原先只对三种响应要求）；`valid_incoming` 同步 |
 | B22 | 边界条件（A5） | 心跳 `commit > last_index` 时 `commit_to` abort；正确 leader 发 `min(matched, committed)`，畸形消息才触发 | `step_pre`：`MsgHeartbeat ⟹ m.commit <= last`；`valid_incoming` 同步 |
 | B23 | 宿主契约（A5） | `become_leader` 断言 `last_index == persisted`（上游注释：投票消息在持久化之后才发，候选人期间日志不变；单节点直接当选） | `step_pre`：Candidate 收 VoteResponse ⟹ `persisted == last`；单 voter 收 MsgHup/MsgTimeoutNow ⟹ 同上（`singleton_persisted`）；`RawNode::tick`/`campaign` 同；`valid_incoming` 判定 |
-| B24 | 边界条件（A7-2） | raft-rs 同意 pre-vote 时用默认消息回应，commit 字段为 0/0；spec 的 `LGrantPreVote` 应答 commit 0/0。PreCandidate 靠这条应答赢时立刻开真选举（要 headroom；单 voter 要 B23 的持久化） | `step_pre`：`MsgRequestPreVoteResponse ∧ !reject ⟹ commit == 0 ∧ commit_term == 0`；`PreCandidate 收 PreVoteResponse ⟹ headroom ∧ singleton_persisted`；`valid_incoming` 判定 |
+| B24 | 边界条件（A7-2） | raft-rs 同意 pre-vote 时用默认消息回应，commit 字段为 0/0。2026-09-24 起同意回复不建模（零分量消息），这条保证它确实不带 commit 位置可采纳。PreCandidate 靠这条应答赢时立刻开真选举（要 headroom；单 voter 要 B23 的持久化） | `step_pre`：`MsgRequestPreVoteResponse ∧ !reject ⟹ commit == 0 ∧ commit_term == 0`；`PreCandidate 收 PreVoteResponse ⟹ headroom ∧ singleton_persisted`；`valid_incoming` 判定 |
 | B25 | 宿主契约（A7-2，**验证器标出**） | raft-rs #511：任期 0 的节点拒绝 pre-vote（对方日志不新，或等长而优先级低）时应答带 term 0，`send()` 的"term should be set"断言触发。`abort` 带 `requires false` 后成为 `step` 入口的义务 | `step_pre`：`MsgRequestPreVote ∧ term == 0 ⟹ !prevote_refused_at_term0(m)`（拒绝条件按 `is_up_to_date` 与 `get_priority` 逐字写成 spec）；`valid_incoming` 判定并丢弃；`findings.md` Finding 3 |
-| B26 | 边界条件（A7-2，**验证器标出**，spec 层） | raft-rs 在拒绝 PreVote 的路径上也跑 `maybe_commit_by_vote`，而 PreVote 不改任期：节点可按高任期候选人的 commit 位置提交。spec 的 `LCommitByVote` 有 `vote_term <= current_term`，安全证明的 commit 见证 `ServerCommitPrefix` 依赖它：从更高任期继承的 commit 不必在中间任期 leader 的日志里，H4 的 stale-append 捷径（prev < commit ⟹ 答 match = commit）此时会声称对方日志不满足的 match，`ResponsesAgree` 破 | 不放宽 spec（放宽要重做 commit 见证与 H4 的论证）；`step_pre`：`MsgRequestPreVote ∧ m.term > term ⟹ !would_commit_by_vote(m)`（会被采纳的 commit 位置才挡），`valid_incoming` 判定并丢弃；`findings.md` Finding 4 |
+| B26 | 边界条件（A7-2，**验证器标出**，spec 层） | raft-rs 在拒绝 PreVote 的路径上也跑 `maybe_commit_by_vote`，而 PreVote 不改任期：节点可按高任期候选人的 commit 位置提交。spec 的 `LLearnCommit`（原 `LCommitByVote`）有 `info_term <= current_term`，安全证明的 commit 见证 `ServerCommitPrefix` 依赖它：从更高任期继承的 commit 不必在中间任期 leader 的日志里，H4 的 stale-append 捷径（prev < commit ⟹ 答 match = commit）此时会声称对方日志不满足的 match，`ResponsesAgree` 破 | 不放宽 spec（去掉守卫的证明工作单列在 roadmap.md）；`step_pre`：`MsgRequestPreVote ∧ m.term > term + 1 ⟹ !would_commit_by_vote(m)`（请求视图的任期是 `m.term − 1`，所以 2026-09-24 起只挡"高 2 以上"的；会被采纳的 commit 位置才挡），`valid_incoming` 判定并丢弃；`findings.md` Finding 4 |
 | B27 | API 契约（A7-3） | `assign_commit_groups` 对每对 `(peer, group)` 断言 `group > 0`（上游文档："`group_id` should be larger than 0"） | requires：`forall i. ids[i].1 > 0`；宿主按文档调用。`commit_group_id` 不进任何视图，赋值保 `inv`（`lemma_inv_after_group_change`） |
 | B28 | 边界条件（A7-4） | `MsgTimeoutNow` / `MsgTransferLeader` 带任期但不建模；任期高于本节点时前奏会 `become_follower`，而模型的 LStepDown 绑定在收到的建模包上 | `step_pre`：两种类型 ⟹ `m.term <= term`（leader 的 TimeoutNow 到达已 match 其日志的 follower，转发的 TransferLeader 到达它指名的 leader：正确运行下恒成立）；`valid_incoming` 判定并丢弃 |
 | B29 | 边界条件（A7-4，**验证器标出**） | follower 转发 `MsgTransferLeader` 时 `send` 给它附任期；若这条消息到达另一个认得 leader 的 follower，会被再次转发，`send` 的 "term should not be set" 断言触发 | `step_pre`：`MsgTransferLeader ∧ term ≠ 0 ∧ term == 本任期 ∧ Follower ⟹ leader_id == INVALID`（它只到达指名的 leader，或任期已过的节点）；`valid_incoming` 判定并丢弃；`findings.md` 非缺陷表 |
@@ -441,7 +441,7 @@ Follower 时无标记写入，stutter。
 | joint consensus、learner | 还没建模 | A9-2 |
 | leader 删除自己、删除最后一个 voter | raft-rs 在前一种情况下会崩溃；后一种 raft-rs 自己拒绝 | 需要改 raft-rs，按"不改 raft-rs"的原则暂不做 |
 | 成员变更时 leader 有没答完的读请求 | spec 还缺"变更后重新判断读请求多数派"这个动作 | A9-1 收尾 |
-| term 更高、带的 commit 位置能推进本节点的 pre-vote | spec 比需要的严，在入口丢掉（B26） | A9-2 之前去掉（roadmap.md） |
+| term 比本节点高 2 以上、带的 commit 位置能推进本节点的 pre-vote | spec 比需要的严，在入口丢掉（B26，2026-09-24 收窄一格） | 去掉 `LLearnCommit` 任期守卫的证明工作单列（roadmap.md） |
 | term 为 0 的节点会拒绝的 pre-vote | raft-rs 在这里会崩溃（#511），在入口丢掉（B25） | 需要改 raft-rs |
 | 基于时钟的读、`batch_append`、异步读取日志 | 未建模 | LeaseBased 永久不做，异步读取日志随 A10，`batch_append` 未排期 |
 | liveness | 方法本身只证安全性 | 不做 |

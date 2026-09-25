@@ -124,12 +124,12 @@ doc_comment = "Raft Consensus protocol network messages."
 [[messages.variants]]
 name = "RequestVote"
 doc = "Candidate requests votes from peers during an election."
-fields = [["term", "u64"], ["candidate_id", "u64"], ["last_log_index", "u64"], ["last_log_term", "u64"], ["commit", "u64"], ["commit_term", "u64"]]
+fields = [["term", "u64"], ["candidate_id", "u64"], ["last_log_index", "u64"], ["last_log_term", "u64"]]
 
 [[messages.variants]]
 name = "VoteResponse"
 doc = "Follower responds to a vote request."
-fields = [["term", "u64"], ["granted", "bool"], ["voter", "u64"], ["commit", "u64"], ["commit_term", "u64"]]
+fields = [["term", "u64"], ["granted", "bool"], ["voter", "u64"]]
 
 [[messages.variants]]
 name = "AppendEntries"

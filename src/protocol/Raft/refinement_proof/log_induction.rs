@@ -98,6 +98,7 @@ verus! {
                 ds_.term_log == ds.term_log.insert(ds_.server_states[st.server_id].current_term, ds_.server_states[st.server_id].log))
     }
 
+    #[verifier::rlimit(40)] // a dispatcher, yet past the default on the pinned release with the CommitInfo kinds (2026-09-24)
     pub proof fn lemma_term_records_extend(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             election_inv(ds), // [A9] lemma_no_second_election
@@ -115,29 +116,55 @@ verus! {
         ensures
             term_records_ext(ds, ds_, st),
     {
-        let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
-        let c = st_c(ds, st);
-        let sid = st.server_id;
         if s_.role is Leader {
-            lemma_leader_frame(ds, ds_, st);
-            let t = s_.current_term;
             if st.kind is BecomeLeader {
-                lemma_no_second_election(ds, ds_, st);
-                assert(ds_.term_log == ds.term_log.insert(t, s_.log));
-                assert forall |t2: int| #![trigger ds.term_log.dom().contains(t2)] ds.term_log.dom().contains(t2) implies
-                    ds_.term_log[t2] == ds.term_log[t2] && ds_.term_leader[t2] == ds.term_leader[t2]
-                    && ds_.term_voters[t2] == ds.term_voters[t2] && ds_.term_commit[t2] == ds.term_commit[t2]
-                    && ds_.term_commit_quorum[t2] == ds.term_commit_quorum[t2]
-                    && prefix_eq(ds_.term_log[t2], ds.term_log[t2], ds.term_log[t2].len() as int)
-                by {
-                    assert(t2 != t);
-                }
+                lemma_term_records_extend_become_leader(ds, ds_, st);
             } else {
                 lemma_term_records_extend_same_leader(ds, ds_, st);
             }
         } else {
-            lemma_ghost_frame_non_leader(ds, ds_, st);
+            lemma_term_records_ext_non_leader(ds, ds_, st);
+        }
+    }
+
+    /// The election case of `lemma_term_records_extend`, on its own (a
+    /// pinned-release rlimit cliff once the kind analysis changed shape with
+    /// the CommitInfo actions, 2026-09-24).
+    proof fn lemma_term_records_extend_become_leader(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            election_inv(ds), // [A9] lemma_no_second_election
+            step_ok(ds, ds_, st),
+            WellFormedRaftDistributed(ds),
+            TermLogsWellFormed(ds),
+            LeadersOwnTermLogs(ds),
+            TermVotersOk(ds),
+            CandidatesFrozen(ds),
+            VotesGrantedAreServers(ds),
+            VotersVotedForCandidate(ds),
+            OneVotePerTermInNetwork(ds),
+            VoteResponseIntegrity(ds),
+            CandidateOrLeaderVotedForSelfId(ds),
+            st.kind is BecomeLeader,
+            ds_.server_states[st.server_id].role is Leader,
+        ensures
+            term_records_ext(ds, ds_, st),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        lemma_leader_frame(ds, ds_, st);
+        let t = s_.current_term;
+        lemma_no_second_election(ds, ds_, st);
+        assert(ds_.term_log == ds.term_log.insert(t, s_.log));
+        assert forall |t2: int| #![trigger ds.term_log.dom().contains(t2)] ds.term_log.dom().contains(t2) implies
+            ds_.term_log[t2] == ds.term_log[t2] && ds_.term_leader[t2] == ds.term_leader[t2]
+            && ds_.term_voters[t2] == ds.term_voters[t2] && ds_.term_commit[t2] == ds.term_commit[t2]
+            && ds_.term_commit_quorum[t2] == ds.term_commit_quorum[t2]
+            && prefix_eq(ds_.term_log[t2], ds.term_log[t2], ds.term_log[t2].len() as int)
+        by {
+            assert(t2 != t);
         }
     }
 
@@ -370,7 +397,10 @@ verus! {
     /// [A9] A leader's applied configuration is a point of the chain that its
     /// committed prefix reaches, with its lag fact; and its commit point is
     /// recorded by itself or by the term that made its inherited commit.
-    #[verifier::rlimit(100)] // [A9] pinned-release cliff after the apply action's frame grew
+    // [A9] a pinned-release cliff after the apply action's frame grew, and past any
+    // rlimit once the kind analysis changed shape (2026-09-24): reads the six
+    // invariants it needs instead of revealing the bundle
+    #[verifier::rlimit(50)]
     proof fn lemma_leader_applied_point(ds: RaftDistributedState, i: int)
         requires
             election_inv(ds),
@@ -388,11 +418,11 @@ verus! {
             &&& commit_point_recorded(ds, s.current_term, s.conf_index)
         }),
     {
-        reveal(election_inv);
-        reveal(transfer_inv);
+        lemma_election_inv_conf_facts(ds);
         let s = ds.server_states[i];
         let t = s.current_term;
         assert(loaded(s));
+        assert(ds.term_log.dom().contains(t));
         assert(commit_point_recorded(ds, t, s.conf_index)) by {
             if s.commit_index > 0 {
                 let tc = choose |tc: int| #![trigger ds.term_log.dom().contains(tc)]
@@ -787,15 +817,13 @@ verus! {
                 StepKind::StepDown { .. } => {},
                 StepKind::GrantVote { .. } => {},
                 StepKind::RejectVote { .. } => {},
-                StepKind::CommitByVote { .. } => {},
+                StepKind::LearnCommit { .. } => {},
                 StepKind::ReceiveVoteGranted { .. } => {},
                 StepKind::RejectAppend { .. } => {},
                 StepKind::StaleAppend { .. } => {},
                 StepKind::HandleAppendResponse { .. } => {},
                 StepKind::HandleAppendReject { .. } => {},
-                StepKind::PreVote => {},
-                StepKind::GrantPreVote { .. } => {},
-                StepKind::RejectPreVote { .. } => {},
+                StepKind::ShareCommit { .. } => {},
                 StepKind::ReadRequest { .. } => {},
                 StepKind::SendReadProbe { .. } => {},
                 StepKind::ReadAck { .. } => {},

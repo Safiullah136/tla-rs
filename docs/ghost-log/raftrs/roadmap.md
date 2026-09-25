@@ -207,6 +207,21 @@ joint 走配置门（`enter_joint()` 为 None 才进门）。设计在 `spec/raf
 - 和后面两项的关系：B26 在上面的 pre-vote 改法里一并解决，下一项只剩确认与收尾；joint consensus 的新动作从
   一开始就按这个标准写。
 - 估计：一到两周，不确定性在第 3 步。
+- **进展（2026-09-24）**：第 1、2、4、5 步做完，第 3 步做了一半（`LCommitByVote` 换成 `LLearnCommit`，term 条件
+  **保留**）。落地和设计有两处出入：(a) 读请求回复 `ReadIndexResp` 不拆成"原消息 + `CommitInfo`"，仍直接触发
+  `LLearnCommit`——leader 在一段 `LReadRecvAck` 里连发多条回复，而 `wire_ok` 在动作中途也要成立，第二个分量没地方记；
+  (b) B24 没退役：同意回复不建模（零分量消息）正是以"它不带 commit 位置"为前提，所以这条从"边界条件"变成
+  "视图约定的前提"，仍在 `step_pre` 里。B26 收窄一格（pre-vote 请求读作 `CommitInfo{term − 1}`，只挡任期高 2 以上的）。
+  证明侧 `VoteCommitInfoOk` → `CommitInfoOk`，pre-vote 分支删掉，三处 rlimit 悬崖（都是没改的引理，`StepKind` 变形
+  引起）用拆分或加大限额处理。账见 `port-audit.md` §6.10、`coupling.md` §2.1 / §3 / §4 / §5、`../spec/raft-spec.md` §1 末。
+- **去掉 term 条件为什么没一起做**：着手前把证明重新推了一遍，比原先估计的深。follower 从更高任期学到 commit 后，对过时
+  leader 的 H4 捷径应答是假的（对方日志里不是这条），`ResponsesAgree` 之外 `VotesAgree` / `AllVotesAgree` 也要放宽（这个
+  节点之后投出的票带着这段日志）。反驳"过时 leader 凑不齐多数派"靠的是时间先后：假应答一定发生在提交它的那个任期
+  选出 leader **之后**，所以假应答者不在那次选举的多数派里；但现有的 commit-transfer 归纳按任期大小递归
+  （`lemma_commit_transfer` 的 `decreases u`），中间任期可以比它晚选出来（delayed election），归纳假设对它不成立，
+  要改成按选举先后归纳，得给 ds 加"选举顺序"这样的 ghost 历史。另外 A9 的 `TermConfigOk` 依赖"候选人应用的配置由
+  比它早的任期提交"，这也是靠 `ServerCommitPrefix` 的任期界。三处一起改，估计两到三周，风险在 Verus 资源。先记着，
+  等 spec 精简其他几项做完再决定做不做。
 
 **A9-2 之前：去掉 gate 条件 B26（2026-09-24 定；按上面 pre-vote 的改法在 spec 精简中一并完成，这里保留原分析和收尾清单）。**
 

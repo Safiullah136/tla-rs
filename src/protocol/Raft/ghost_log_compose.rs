@@ -125,7 +125,7 @@ pub open spec fn spontaneous(label: ActionLabel) -> bool {
     ||| label is BecomeLeader
     ||| label is LoseElection
     ||| label is Abdicate // [A7-4]
-    ||| label is PreVote // [A7]
+    ||| label is ShareCommit // a broadcast, like Timeout
     ||| label is ReadRequest // [A8] a local/forwarded message the model does not see
     ||| label is SendReadProbe // [A8] a leader send, like SendAppendEntries
     ||| label is LoadConfig // [A9] construction, proposal (a local message), the host's apply
@@ -204,7 +204,7 @@ pub open spec fn bcast_pkts(i: int, n: int, sent: Seq<LRaftMessage>) -> Set<LRaf
 }
 
 pub open spec fn seg_pkts(i: int, n: int, log: Seq<Entry>, k: int) -> Set<LRaftPacket> {
-    if seg_label(log, k) is Timeout || seg_label(log, k) is PreVote {
+    if seg_label(log, k) is Timeout || seg_label(log, k) is ShareCommit {
         bcast_pkts(i, n, seg_sent(log, k))
     } else {
         dir_pkts(i, log, seg_lo(log, k), seg_hi(log, k))
@@ -600,8 +600,8 @@ pub proof fn lemma_seg_action(
         ActionLabel::LoadConfig => { assert(LLoadConfig(s, s_, c, sent)); },
         ActionLabel::ProposeConfChange { change } => { assert(LProposeConfChange(s, s_, c, change, sent)); },
         ActionLabel::ApplyConfChange { conf_index } => { assert(LApplyConfChange(s, s_, c, conf_index, sent)); },
-        ActionLabel::PreVote => {
-            assert(LPreVote(s, s_, c, sent));
+        ActionLabel::ShareCommit { commit, commit_term } => {
+            assert(LShareCommit(s, s_, c, commit, commit_term, sent));
         },
         _ => {
             // message-triggered: the label's compatibility pins the trigger
@@ -625,8 +625,8 @@ pub proof fn lemma_seg_action(
                     ActionLabel::RejectVote { candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id } => {
                         assert(LRejectVote(s, s_, c, candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id, sent));
                     },
-                    ActionLabel::CommitByVote { vote_term, vote_commit, vote_commit_term } => {
-                        assert(LCommitByVote(s, s_, c, vote_term, vote_commit, vote_commit_term, sent));
+                    ActionLabel::LearnCommit { info_term, commit, commit_term } => {
+                        assert(LLearnCommit(s, s_, c, info_term, commit, commit_term, sent));
                     },
                     ActionLabel::ReceiveVoteGranted { vote_term, vote_granted, voter } => {
                         assert(LReceiveVoteGranted(s, s_, c, vote_term, vote_granted, voter, sent));
@@ -648,12 +648,6 @@ pub proof fn lemma_seg_action(
                     },
                     ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry } => {
                         assert(LRejectAppendEntries(s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, sent));
-                    },
-                    ActionLabel::GrantPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } => {
-                        assert(LGrantPreVote(s, s_, c, pv_term, pv_last_log_term, pv_last_log_index, pv_candidate, sent));
-                    },
-                    ActionLabel::RejectPreVote { pv_term, pv_last_log_term, pv_last_log_index, pv_candidate } => {
-                        assert(LRejectPreVote(s, s_, c, pv_term, pv_last_log_term, pv_last_log_index, pv_candidate, sent));
                     },
                     ActionLabel::ReadAck { probe_term, ctx } => {
                         assert(LReadAck(s, s_, c, probe_term, ctx, sent));
@@ -777,7 +771,7 @@ pub proof fn lemma_ds_step_next(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, s
         } by {
         assert(seg_pkts(i, n, log, seg).contains(pkt));
         let label = seg_label(log, seg);
-        if label is Timeout || label is PreVote {
+        if label is Timeout || label is ShareCommit {
             lemma_bcast_pkts_contains(i, n, sent, pkt);
         } else {
             lemma_dir_pkts_contains(i, log, seg_lo(log, seg), seg_hi(log, seg), pkt);

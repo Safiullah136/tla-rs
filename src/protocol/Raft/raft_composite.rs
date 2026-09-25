@@ -376,10 +376,10 @@ verus! {
         sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         match msg {
-            LRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term, commit, commit_term } =>
+            LRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } =>
                 LHandleRequestVoteMsg(s, s_, c, term, candidate, last_log_index,
                                       last_log_term, sent_packets),
-            LRaftMessage::VoteResponse { term, granted, voter, .. } =>
+            LRaftMessage::VoteResponse { term, granted, voter } =>
                 LHandleVoteResponseMsg(s, s_, c, term, granted, voter, sent_packets),
             // The composite (transpiled) layer is the single-term fragment: it
             // reads the entry's term as the leader's. Messages with
@@ -391,11 +391,9 @@ verus! {
             LRaftMessage::AppendResponse { term, success, match_index, follower } =>
                 LHandleAppendResponseMsg(s, s_, c, term, success, match_index,
                                          follower, sent_packets),
-            // [A7] The composite (stage-1) layer never sends pre-vote messages
-            // and ignores them on receipt.
-            LRaftMessage::PreVote { .. } =>
-                LIgnoreMessage(s, s_, c, sent_packets),
-            LRaftMessage::PreVoteResponse { .. } =>
+            // The composite (stage-1) layer never shares commit positions and
+            // ignores them on receipt.
+            LRaftMessage::CommitInfo { .. } =>
                 LIgnoreMessage(s, s_, c, sent_packets),
             // [A8] The composite layer takes no reads either.
             LRaftMessage::ReadProbe { .. } =>

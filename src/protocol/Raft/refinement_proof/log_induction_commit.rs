@@ -1,5 +1,5 @@
 // Induction of the message and commit invariants: AppendEntriesFromTermLog,
-// VoteCommitInfoOk, MatchIndexFromResponses, CommitQuorumsOk,
+// CommitInfoOk, MatchIndexFromResponses, CommitQuorumsOk,
 // LeaderCompletenessGhost, CommitLogOk, ServerCommitPrefix.
 
 use crate::protocol::Raft::types::*;
@@ -153,9 +153,7 @@ verus! {
             StepKind::Timeout => { assert(st.sent.len() == 1); assert(st.sent[0] is RequestVote); },
             StepKind::GrantVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is VoteResponse); },
             StepKind::RejectVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is VoteResponse); },
-            StepKind::PreVote => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVote); },
-            StepKind::GrantPreVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVoteResponse); },
-            StepKind::RejectPreVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is PreVoteResponse); },
+            StepKind::ShareCommit { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is CommitInfo); },
             // [A8] the read kinds send read messages only
             StepKind::SendReadProbe { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is ReadProbe); },
             StepKind::ReadAck { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is ReadAck); },
@@ -280,13 +278,13 @@ verus! {
     }
 
     // =========================================================================
-    // VoteCommitInfoOk
+    // CommitInfoOk
     // =========================================================================
 
-    /// The vote packet the stepping server sends carries its own commit position
-    /// (split out of `lemma_vote_commit_info_inductive` for the rolling rlimit,
-    /// 2026-09-22: the refusal's fourth guard added a case to the kind analysis).
-    pub proof fn lemma_vote_commit_info_new_packet(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket)
+    /// A CommitInfo the stepping server sends is a share of its own commit
+    /// position (split out of `lemma_commit_info_inductive` for the rolling
+    /// rlimit, 2026-09-22).
+    pub proof fn lemma_commit_info_new_packet(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket)
         requires
             step_facts(ds, ds_, st),
             ds_.network.contains(p),
@@ -294,26 +292,9 @@ verus! {
         ensures
             ({
                 let s = st_s(ds, st);
-                &&& p.msg is RequestVote ==> st.kind is Timeout
-                    && p.msg->RequestVote_commit == s.commit_index
-                    && p.msg->RequestVote_commit_term == commit_term_of(s)
-                    && p.msg->RequestVote_term == s.current_term + 1
-                &&& p.msg is VoteResponse ==> (st.kind is RejectVote || st.kind is GrantVote)
-                    && (st.kind is RejectVote ==> p.msg->VoteResponse_commit == s.commit_index
-                        && p.msg->VoteResponse_commit_term == commit_term_of(s)
-                        && p.msg->VoteResponse_term == s.current_term)
-                    && (st.kind is GrantVote ==> p.msg->VoteResponse_commit == 0)
-                // [A7] the pre-vote packets: the broadcast and the refusal carry the
-                // sender's commit position, the grant carries none
-                &&& p.msg is PreVote ==> st.kind is PreVote
-                    && p.msg->PreVote_commit == s.commit_index
-                    && p.msg->PreVote_commit_term == commit_term_of(s)
-                    && p.msg->PreVote_term == s.current_term + 1
-                &&& p.msg is PreVoteResponse ==> (st.kind is RejectPreVote || st.kind is GrantPreVote)
-                    && (st.kind is RejectPreVote ==> p.msg->PreVoteResponse_term == s.current_term
-                        && ((p.msg->PreVoteResponse_commit == s.commit_index && p.msg->PreVoteResponse_commit_term == commit_term_of(s))
-                            || (p.msg->PreVoteResponse_commit == 0 && p.msg->PreVoteResponse_commit_term == 0)))
-                    && (st.kind is GrantPreVote ==> p.msg->PreVoteResponse_commit == 0)
+                p.msg is CommitInfo ==> st.kind is ShareCommit
+                    && p.msg->CommitInfo_term == s.current_term
+                    && commit_info_of(s, p.msg->CommitInfo_commit, p.msg->CommitInfo_commit_term)
             }),
     {
         lemma_sent_shape(ds, ds_, st);
@@ -323,36 +304,8 @@ verus! {
         let sid = st.server_id;
         let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
         match st.kind {
-            StepKind::Timeout => {
-                assert(p.msg is RequestVote);
-                assert(p.msg->RequestVote_commit == s.commit_index);
-                assert(p.msg->RequestVote_commit_term == commit_term_of(s));
-                assert(p.msg->RequestVote_term == s.current_term + 1);
-            },
-            StepKind::RejectVote { .. } => {
-                assert(p.msg is VoteResponse);
-                assert(p.msg->VoteResponse_commit == s.commit_index);
-                assert(p.msg->VoteResponse_commit_term == commit_term_of(s));
-                assert(p.msg->VoteResponse_term == s.current_term);
-            },
-            StepKind::GrantVote { .. } => {
-                assert(p.msg is VoteResponse);
-                assert(p.msg->VoteResponse_commit == 0);
-            },
-            StepKind::PreVote => {
-                assert(p.msg is PreVote);
-                assert(p.msg->PreVote_commit == s.commit_index);
-                assert(p.msg->PreVote_commit_term == commit_term_of(s));
-                assert(p.msg->PreVote_term == s.current_term + 1);
-            },
-            StepKind::RejectPreVote { .. } => {
-                assert(p.msg is PreVoteResponse);
-                // the refusal carries the sender's commit position or none (LRejectPreVote)
-                assert(p.msg->PreVoteResponse_term == s.current_term);
-            },
-            StepKind::GrantPreVote { .. } => {
-                assert(p.msg is PreVoteResponse);
-                assert(p.msg->PreVoteResponse_commit == 0);
+            StepKind::ShareCommit { commit, commit_term } => {
+                assert(p.msg == LRaftMessage::CommitInfo { term: s.current_term, commit, commit_term });
             },
             // [A8] the read kinds send read messages only
             StepKind::SendReadProbe { .. } => { assert(p.msg is ReadProbe); },
@@ -366,49 +319,43 @@ verus! {
                 assert(p.msg is ReadIndexResp);
             },
             _ => {
-                assert(!(p.msg is RequestVote) && !(p.msg is VoteResponse) && !(p.msg is PreVote) && !(p.msg is PreVoteResponse));
+                assert(!(p.msg is CommitInfo));
             },
         }
     }
 
-    pub proof fn lemma_vote_commit_info_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+    pub proof fn lemma_commit_info_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_facts(ds, ds_, st),
-            VoteCommitInfoOk(ds),
+            CommitInfoOk(ds),
             ServerCommitPrefix(ds),
             TermLogsWellFormed(ds),
             // [A8] a read answer's position comes from the answered read's record
             ReadRespsOk(ds_),
             ReadyReadsOk(ds_),
-        ensures VoteCommitInfoOk(ds_)
+        ensures CommitInfoOk(ds_)
     {
         lemma_sent_shape(ds, ds_, st);
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
         let sid = st.server_id;
-        // The stepping server's own commit position is valid at any term >= its own.
-        assert forall |term: int| term >= s.current_term implies commit_info_ok(ds_, term, s.commit_index, commit_term_of(s)) by {
+        // Any position the stepping server vouches for is valid at its term.
+        assert forall |cm: int, ct: int| #[trigger] commit_info_of(s, cm, ct) implies commit_info_ok(ds_, s.current_term, cm, ct) by {
             assert(0 <= s.commit_index <= ds.commit_log.len());
             assert(ds.commit_log.len() <= ds_.commit_log.len());
-            if s.commit_index > 0 {
+            if cm > 0 {
                 assert(prefix_eq(s.log, ds.commit_log, s.commit_index));
-                assert(ds.commit_log[s.commit_index - 1] == s.log[s.commit_index - 1]);
-                assert(ds_.commit_log[s.commit_index - 1] == ds.commit_log[s.commit_index - 1]);
+                assert(ds.commit_log[cm - 1] == s.log[cm - 1]);
+                assert(ds_.commit_log[cm - 1] == ds.commit_log[cm - 1]);
                 let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
                     ds.term_log.dom().contains(t2) && t2 <= s.current_term && s.commit_index <= ds.term_commit[t2];
-                assert(ds_.term_log.dom().contains(t2) && s.commit_index <= ds_.term_commit[t2]);
+                assert(ds_.term_log.dom().contains(t2) && cm <= ds_.term_commit[t2]);
             }
         }
         assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) implies
             match p.msg {
-                LRaftMessage::RequestVote { term, commit, commit_term, .. } =>
-                    commit_info_ok(ds_, term, commit, commit_term),
-                LRaftMessage::VoteResponse { term, commit, commit_term, .. } =>
-                    commit_info_ok(ds_, term, commit, commit_term),
-                LRaftMessage::PreVote { term, commit, commit_term, .. } =>
-                    commit_info_ok(ds_, term, commit, commit_term),
-                LRaftMessage::PreVoteResponse { term, commit, commit_term, .. } =>
+                LRaftMessage::CommitInfo { term, commit, commit_term } =>
                     commit_info_ok(ds_, term, commit, commit_term),
                 LRaftMessage::ReadIndexResp { term, index, .. } =>
                     commit_info_ok(ds_, term, index, term),
@@ -423,7 +370,7 @@ verus! {
                     && e.index == p.msg->ReadIndexResp_index;
                 assert(ds_.term_log.dom().contains(e.term) && e.index <= ds_.term_commit[e.term]);
             } else if ds.network.contains(p) {
-                if p.msg is RequestVote || p.msg is VoteResponse || p.msg is PreVote || p.msg is PreVoteResponse {
+                if p.msg is CommitInfo {
                     let term = msg_term_of(p.msg);
                     let commit = msg_commit_of(p.msg);
                     let ct = msg_commit_term_of(p.msg);
@@ -436,7 +383,10 @@ verus! {
                     }
                 }
             } else {
-                lemma_vote_commit_info_new_packet(ds, ds_, st, p);
+                lemma_commit_info_new_packet(ds, ds_, st, p);
+                if p.msg is CommitInfo {
+                    assert(commit_info_of(s, p.msg->CommitInfo_commit, p.msg->CommitInfo_commit_term));
+                }
             }
         }
     }
@@ -753,7 +703,7 @@ verus! {
             ServerLogsFromLeaders(ds),
             AppendEntriesFromTermLog(ds),
             ResponsesAgree(ds),
-            VoteCommitInfoOk(ds),
+            CommitInfoOk(ds),
             CommitIndexBounded(ds),
             TermLogsWellFormed(ds),
             LeadersOwnTermLogs(ds),
@@ -812,7 +762,7 @@ verus! {
             ServerLogsFromLeaders(ds),
             AppendEntriesFromTermLog(ds),
             ResponsesAgree(ds),
-            VoteCommitInfoOk(ds),
+            CommitInfoOk(ds),
             CommitIndexBounded(ds),
             TermLogsWellFormed(ds),
             LeadersOwnTermLogs(ds),
@@ -824,7 +774,7 @@ verus! {
             StepKind::AdvanceCommit { .. } => { lemma_scp_advance(ds, ds_, st); },
             StepKind::FollowerHeartbeat { .. } => { lemma_follower_commit_prefix(ds, ds_, st); },
             StepKind::FollowerAppend { .. } => { lemma_follower_commit_prefix(ds, ds_, st); },
-            StepKind::CommitByVote { .. } => { lemma_scp_commit_by_vote(ds, ds_, st); },
+            StepKind::LearnCommit { .. } => { lemma_scp_commit_by_vote(ds, ds_, st); },
             _ => { lemma_scp_other(ds, ds_, st); },
         }
     }
@@ -888,16 +838,16 @@ verus! {
         requires
             step_facts(ds, ds_, st),
             ServerCommitPrefix(ds),
-            VoteCommitInfoOk(ds),
+            CommitInfoOk(ds),
             CommitLogOk(ds),
-            st.kind is CommitByVote,
+            st.kind is LearnCommit,
         ensures
             ({
                 let s = st_s(ds, st);
                 let s_ = ds_.server_states[st.server_id];
-                let term = st.kind->CommitByVote_term;
-                let commit = st.kind->CommitByVote_commit;
-                let commit_term = st.kind->CommitByVote_commit_term;
+                let term = st.kind->LearnCommit_term;
+                let commit = st.kind->LearnCommit_commit;
+                let commit_term = st.kind->LearnCommit_commit_term;
                 &&& s_.log == s.log && s_.commit_index == commit && s_.current_term == s.current_term
                 &&& commit_info_ok(ds, term, commit, commit_term)
                 &&& term <= s.current_term
@@ -910,9 +860,9 @@ verus! {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let pkt = kind_pkt(st.kind).unwrap();
-        let term = st.kind->CommitByVote_term;
-        let commit = st.kind->CommitByVote_commit;
-        let commit_term = st.kind->CommitByVote_commit_term;
+        let term = st.kind->LearnCommit_term;
+        let commit = st.kind->LearnCommit_commit;
+        let commit_term = st.kind->LearnCommit_commit_term;
         assert(ds.network.contains(pkt));
         assert(s_.log == s.log && s_.commit_index == commit && s_.current_term == s.current_term);
         assert(commit_info_ok(ds, term, commit, commit_term));
@@ -928,10 +878,10 @@ verus! {
             step_facts(ds, ds_, st),
             ServerCommitPrefix(ds),
             ServerLogsFromLeaders(ds),
-            VoteCommitInfoOk(ds),
+            CommitInfoOk(ds),
             TermLogsWellFormed(ds),
             CommitLogOk(ds),
-            st.kind is CommitByVote,
+            st.kind is LearnCommit,
         ensures scp_goal(ds_, st.server_id),
     {
         lemma_commit_by_vote_facts(ds, ds_, st);
@@ -939,9 +889,9 @@ verus! {
         let s_ = ds_.server_states[st.server_id];
         let sid = st.server_id;
         let cl = ds.commit_log;
-        let term = st.kind->CommitByVote_term;
-        let commit = st.kind->CommitByVote_commit;
-        let commit_term = st.kind->CommitByVote_commit_term;
+        let term = st.kind->LearnCommit_term;
+        let commit = st.kind->LearnCommit_commit;
+        let commit_term = st.kind->LearnCommit_commit_term;
         assert(log_from_leaders(ds, s.log));
         assert(log_from_leaders(ds, cl));
         lemma_lfl_pair_agree(ds, s.log, cl, commit - 1);
@@ -958,7 +908,7 @@ verus! {
             !(st.kind is AdvanceCommit),
             !(st.kind is FollowerHeartbeat),
             !(st.kind is FollowerAppend),
-            !(st.kind is CommitByVote),
+            !(st.kind is LearnCommit),
         ensures scp_goal(ds_, st.server_id),
     {
         lemma_scp_old_witness(ds, ds_, st);
@@ -986,9 +936,7 @@ verus! {
                 StepKind::StaleAppend { .. } => {},
                 StepKind::HandleAppendResponse { .. } => {},
                 StepKind::HandleAppendReject { .. } => {},
-                StepKind::PreVote => {},
-                StepKind::GrantPreVote { .. } => {},
-                StepKind::RejectPreVote { .. } => {},
+                StepKind::ShareCommit { .. } => {},
                 StepKind::ReadRequest { .. } => {},
                 StepKind::SendReadProbe { .. } => {},
                 StepKind::ReadAck { .. } => {},
@@ -1099,8 +1047,9 @@ verus! {
     /// The facts the two "commit advanced" halves share: the carried commit
     /// is a committed, verified position of the sending term.
     // [A8] the kind analysis behind `step_facts` grew by the four read kinds;
-    // [A9] and by the three membership kinds
-    #[verifier::rlimit(60)]
+    // [A9] and by the three membership kinds; the CommitInfo kinds (2026-09-24)
+    // moved it past 60 on the pinned release
+    #[verifier::rlimit(150)]
     proof fn lemma_follower_commit_prefix_advanced_common(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_facts(ds, ds_, st),

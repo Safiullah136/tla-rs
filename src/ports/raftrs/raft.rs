@@ -65,7 +65,7 @@ pub const CAMPAIGN_TRANSFER: &[u8] = b"CampaignTransfer";
 use vstd::prelude::*;
 use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
 use crate::protocol::Raft::types::LConstants;
-use crate::ports::raftrs::coupling::{msg_view_at, comp_recorded_in, comps_recorded_in, modeled_msg_type, msg_view, rank, role_view, lemma_rank_bounds, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger, ctx_view, msg_view_count};
+use crate::ports::raftrs::coupling::{msg_view_at, comp_recorded_in, comps_recorded_in, modeled_msg_type, recv_modeled, ci_view, ghost_frame, msg_view, rank, role_view, lemma_rank_bounds, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger, ctx_view, msg_view_count};
 use crate::ports::raftrs::alpha::{value_view, is_conf_type, gated_entry, gated_cc, gated_cc_view, cc_v2_view, cc_v1_view, entry_value_view, change_view, simple_conf_payload, simple_shape, payload_cc, lemma_change_view};
 use crate::ports::raftrs::eraftpb::{parse_conf_change_v1, parse_conf_change_v2, conf_change_into_v2, ConfChangeTransition};
 use crate::ports::raftrs::confchange::{simple_gated, enter_joint_gated, leave_joint_gated, joint_gated};
@@ -555,13 +555,14 @@ impl<T: Storage> Raft<T> {
 
     /// [A7 B26] raft-rs consumes the commit position a PreVote carries even when the
     /// request's term is above the node's: `maybe_commit_by_vote` runs in the refusal
-    /// branch, and a PreVote never moves the term. The spec's LCommitByVote is bounded by
-    /// the node's term, and the safety proof needs the bound: a commit inherited from a
-    /// higher term is not necessarily in the log of a leader at a term between the
-    /// node's and the committing one, so the stale-append shortcut (H4: prev below the
-    /// commit index ⇒ answer match = commit index) would then claim a match that leader's
-    /// log does not satisfy (`ResponsesAgree`). The certificate excludes the path: a
-    /// PreVote from a higher term whose commit position this node would adopt is
+    /// branch, and a PreVote never moves the term. The request reads as a CommitInfo
+    /// at the asker's term (`term - 1`), and the spec's LLearnCommit is bounded by the
+    /// node's term; the safety proof needs the bound: a commit inherited from a higher
+    /// term is not necessarily in the log of a leader at a term between the node's and
+    /// the committing one, so the stale-append shortcut (H4: prev below the commit
+    /// index ⇒ answer match = commit index) would then claim a match that leader's log
+    /// does not satisfy (`ResponsesAgree`). The certificate excludes the path: a PreVote
+    /// from more than one term above whose commit position this node would adopt is
     /// dropped at the boundary (`valid_incoming`); recorded in findings.md.
     pub open spec fn would_commit_by_vote(&self, m: Message) -> bool {
         &&& m.commit != 0 && m.commit_term != 0
@@ -658,8 +659,9 @@ impl<T: Storage> Raft<T> {
             ==> self.headroom() && self.singleton_persisted()
         // [A7 B25] raft-rs #511: a term-0 node must not be asked a pre-vote it would refuse
         &&& (m.msg_type == MessageType::MsgRequestPreVote && self.r.term == 0) ==> !self.prevote_refused_at_term0(m)
-        // [A7 B26] a PreVote from a higher term carries no commit position this node would adopt
-        &&& (m.msg_type == MessageType::MsgRequestPreVote && m.term > self.r.term) ==> !self.would_commit_by_vote(m)
+        // [A7 B26] a PreVote asked from above this node's term carries no commit position
+        // this node would adopt (its asker is at `m.term - 1`)
+        &&& (m.msg_type == MessageType::MsgRequestPreVote && m.term > self.r.term + 1) ==> !self.would_commit_by_vote(m)
         &&& m.msg_type == MessageType::MsgPropose ==> self.r.raft_log.spec_last_index() + 1 + m.entries@.len() <= u64::MAX
         &&& m.msg_type == MessageType::MsgAppend ==> append_msg_wf(m)
             // [A3 pre-audit B10] a real term behind a non-zero prev (raft-rs's `term()`
@@ -1945,8 +1947,7 @@ impl<T: Storage> Raft<T> {
     // VotedFor) when the term changes, the vote tally (Set VotesGranted, and
     // the V1 shadow). The progress reset is unmarked bookkeeping; its effect
     // on the V2 view (every follower at 0) is what `become_leader` reads.
-    #[verifier::rlimit(40)] // [A8] the read reset
-    #[verifier::rlimit(30)] // [A9] the configuration view now reads the voters' ranks
+    #[verifier::rlimit(60)] // [A8] the read reset; [A9] the configuration view reads the voters' ranks; the CommitInfo views (2026-09-24)
     pub fn reset(&mut self, term: u64)
         requires old(self).inv_core(), term < u64::MAX,
         ensures
@@ -2771,8 +2772,10 @@ impl<T: Storage> Raft<T> {
     // transition, which is not expressed as a measure.
     #[verifier::exec_allows_no_decreases_clause]
     // [A3] LTimeout: a Tick group opened here, closed in `poll` once the
-    // self-vote is tallied; the RequestVote copies sent below are the
-    // segment's one semantic send (rule E1). Pre-vote is outside the gate.
+    // self-vote is tallied; the RequestVote copies sent below carry its one
+    // semantic send (rule E1) and, as their second component, the CommitInfo
+    // of an LShareCommit recorded here. A pre-vote copy is that CommitInfo
+    // alone (the pre-vote round changes no modeled state).
     pub fn campaign_kind(&mut self, campaign_type: CampaignType)
         requires old(self).inv(), old(self).headroom(), old(self).r.promotable,
             old(self).r.state != StateRole::Leader,
@@ -2802,31 +2805,26 @@ impl<T: Storage> Raft<T> {
             // this is a single-node cluster).
             return;
         }
-        // [A7] the one semantic send the copies below carry: the RequestVote of
-        // LTimeout (recorded in `poll`) or the PreVote of LPreVote (recorded here,
-        // in a Tick group of its own: the pre-vote round changes no modeled state)
-        let ghost rv = if pre_election { pre_poll.pv_view() } else { pre_poll.rv_view() };
-        if campaign_type == CampaignType::PreElection {
-            let ghost s0 = replay(self.log@);
-            self.open_tick();
-            self.ghost_send(Ghost(0int), Ghost(rv));
-            let ghost k_pv = self.log@.len() - 1;
-            proof {
-                assert(seg_sends(self.log@) =~= seq![rv]);
-                assert(s0.log.len() == pre_poll.r.raft_log.spec_last_index());
-                if s0.log.len() > 0 {
-                    assert(s0.log[s0.log.len() - 1].term == pre_poll.r.raft_log.spec_term_at(pre_poll.r.raft_log.spec_last_index()));
-                }
-                if s0.commit_index > 0 {
-                    assert(s0.log[s0.commit_index - 1].term == pre_poll.r.raft_log.spec_term_at(pre_poll.r.raft_log.committed as int));
-                }
-                assert(LPreVote(s0, replay(self.log@), self.c@, seg_sends(self.log@)));
-                self.lemma_seg_dsts_ok_to(0int, ActionLabel::PreVote);
+        // the semantic sends the copies below carry: the RequestVote of LTimeout
+        // (recorded in `poll`; a pre-vote copy has none) and the CommitInfo of an
+        // LShareCommit, recorded here in a Tick group of its own
+        let ghost rv = if pre_election { pre_poll.share_view() } else { pre_poll.rv_view() };
+        let ghost ci = pre_poll.share_view();
+        let ghost l_poll = self.log@;
+        proof { assert(ci == self.share_view()); }
+        self.open_tick();
+        self.share_commit_seg(Ghost(0int), Ghost(true));
+        let ghost k_ci = self.log@.len() - 2;
+        proof {
+            assert(self.log@[k_ci] == GEntry::Send(0int, ci));
+            if !pre_election {
+                // LTimeout's send, recorded in `poll`
+                let k = choose|k: int| 0 <= k < l_poll.len() && l_poll[k] == GEntry::Send(0int, rv);
+                assert(self.log@[k] == GEntry::Send(0int, rv));
             }
-            self.close_seg(Ghost(ActionLabel::PreVote));
-            proof { assert(self.log@[k_pv] == GEntry::Send(0int, rv)); }
         }
         proof { assert(exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, rv)); }
+        proof { assert(exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, ci)); }
 
         let (commit, commit_term) = self.raft_log.commit_info();
         let mut voters = [0; 7];
@@ -2848,7 +2846,9 @@ impl<T: Storage> Raft<T> {
                 commit == self.r.raft_log.committed,
                 commit_term as int == (if self.r.raft_log.committed == 0 { 0int } else { self.r.raft_log.spec_term_at(self.r.raft_log.committed as int) }),
                 exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, rv),
-                rv == (if pre_election { self.pv_view() } else { self.rv_view() }),
+                exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, ci),
+                rv == (if pre_election { self.share_view() } else { self.rv_view() }),
+                ci == self.share_view(),
         {
             let id = ids[k];
             if id != self_id {
@@ -2877,6 +2877,15 @@ impl<T: Storage> Raft<T> {
                     assert(comp_recorded_in(self.log@, self.universe(), x, 0));
                     assert(comps_recorded_in(self.log@, self.universe(), x, 0));
                     assert(comps_recorded_in(self.log@, self.universe(), x, 1));
+                    if pre_election {
+                        assert(msg_view_count(x) == 1);
+                    } else {
+                        // the copy's second component is the CommitInfo shared above
+                        assert(msg_view_at(self.universe(), x, 1) == ci);
+                        assert(comp_recorded_in(self.log@, self.universe(), x, 1));
+                        assert(comps_recorded_in(self.log@, self.universe(), x, 2));
+                        assert(msg_view_count(x) == 2);
+                    }
                     assert(self.wire_recorded(x));
                     self.lemma_wire_ok_copy(pre_send, x);
                 }
@@ -2993,12 +3002,13 @@ impl<T: Storage> Raft<T> {
             MessageType::MsgReadIndex => m.entries.len() > 0 && m.entries[0].get_data().len() > 0 && m.term == 0 // [port, T3] `.len()` through the `Arc` has no spec
                 && (m.from == INVALID_ID || self.prs.progress.contains_key(&m.from)),
             // [A7 B25] raft-rs #511: at term 0 only a pre-vote this node would grant;
-            // [A7 B26] from a higher term, only one whose commit position this node would not adopt
+            // [A7 B26] asked from above this node's term, only one whose commit position this
+            // node would not adopt
             MessageType::MsgRequestPreVote =>
                 (self.term != 0
                     || (self.raft_log.is_up_to_date(m.index, m.log_term)
                         && (m.index > last || self.priority <= get_priority(m))))
-                && (m.term <= self.term
+                && (m.term - 1 <= self.term
                     || !(m.commit != 0 && m.commit_term != 0 && m.commit > self.raft_log.committed
                         && self.state != StateRole::Leader && self.raft_log.match_term(m.commit, m.commit_term))),
             MessageType::MsgHeartbeat => m.commit <= last,
@@ -3036,11 +3046,10 @@ impl<T: Storage> Raft<T> {
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
         let ghost l_entry = self.log@;
-        // [A7-1] a Recv group opens only for a modeled type; an unmodeled wire
-        // message (pre-vote, forwarded proposal, ...) is a zero-send message the
-        // certificate does not see. Inside the current gate this coincides with
-        // `m.term != 0` (step_pre: modeled ⟹ term > 0, local ⟹ term == 0).
-        let ghost wire = modeled_msg_type(m.msg_type);
+        // [A7-1] a Recv group opens only for a message with a component (`recv_modeled`):
+        // an unmodeled wire message (forwarded proposal, transfer, ...) and a granted
+        // pre-vote answer are zero-send messages the certificate does not see.
+        let ghost wire = recv_modeled(m);
         self.open_recv_if(Ghost(wire), Ghost(rank(self.universe(), m.from)), Ghost(msg_view(self.universe(), m)));
         // Handle the message term, which may result in our stepping down to a follower.
         if m.term == 0 {
@@ -3107,8 +3116,9 @@ impl<T: Storage> Raft<T> {
                 );
                 let ghost s_entry = replay(self.log@);
                 // [A7-4] only a modeled message carries a term above this node's (the local
-                // types carry none, the transfer types at most this node's: B28)
-                proof { assert(modeled_msg_type(m.msg_type)); }
+                // types carry none, the transfer types at most this node's: B28), and it
+                // opened a group (a pre-vote request or grant never reaches this branch)
+                proof { assert(recv_modeled(m)); }
                 if m.get_msg_type() == MessageType::MsgAppend
                     || m.get_msg_type() == MessageType::MsgHeartbeat
                     || m.get_msg_type() == MessageType::MsgSnapshot
@@ -3194,24 +3204,21 @@ impl<T: Storage> Raft<T> {
                 to_send.term = self.term;
                 to_send.reject = true;
                 let ghost pre_send = *self;
+                let ghost s0 = seg_state(self.log@);
                 self.r.send(to_send, &mut self.msgs);
-                // [A7] LRejectPreVote (the 0/0 form): a refusal at this term, nothing changes
+                // [A7] the refusal carries no commit position: an empty share (LShareCommit
+                // with 0/0) at this term, nothing changes
                 self.ghost_send(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
                 proof {
                     self.lemma_wire_ok_send(pre_send, self.msgs@.last());
-                    assert(seg_sends(self.log@) =~= seq![LRaftMessage::PreVoteResponse {
-                        term: self.r.term as int, granted: false, voter: self.c@.my_id, commit: 0int, commit_term: 0int,
+                    assert(seg_sends(self.log@) =~= seq![LRaftMessage::CommitInfo {
+                        term: self.r.term as int, commit: 0int, commit_term: 0int,
                     }]);
-                    assert(replay(self.log@) == seg_state(self.log@));
-                    self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::RejectPreVote {
-                        pv_term: m.term as int, pv_last_log_term: m.log_term as int,
-                        pv_last_log_index: m.index as int, pv_candidate: rank(self.universe(), m.from),
-                    });
+                    assert(replay(self.log@) == s0);
+                    self.lemma_share_commit(s0, 0int, 0int, seg_sends(self.log@));
+                    self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::ShareCommit { commit: 0int, commit_term: 0int });
                 }
-                self.close_seg(Ghost(ActionLabel::RejectPreVote {
-                    pv_term: m.term as int, pv_last_log_term: m.log_term as int,
-                    pv_last_log_index: m.index as int, pv_candidate: rank(self.universe(), m.from),
-                }));
+                self.close_seg(Ghost(ActionLabel::ShareCommit { commit: 0int, commit_term: 0int }));
             } else {
                 // ignore other cases
                 info!(
@@ -3235,139 +3242,8 @@ impl<T: Storage> Raft<T> {
         match m.get_msg_type() {
             MessageType::MsgHup => self.hup(false),
             MessageType::MsgRequestVote | MessageType::MsgRequestPreVote => {
-                // We can vote if this is a repeat of a vote we've already cast...
-                let can_vote = (self.vote == m.from) ||
-                    // ...we haven't voted and we don't think there's a leader yet in this term...
-                    (self.vote == INVALID_ID && self.leader_id == INVALID_ID) ||
-                    // ...or this is a PreVote for a future term...
-                    (m.get_msg_type() == MessageType::MsgRequestPreVote && m.term > self.term);
-                // ...and we believe the candidate is up to date.
-                if can_vote
-                    && self.raft_log.is_up_to_date(m.index, m.log_term)
-                    && (m.index > self.raft_log.last_index() || self.priority <= get_priority(&m))
-                {
-                    // When responding to Msg{Pre,}Vote messages we include the term
-                    // from the message, not the local term. To see why consider the
-                    // case where a single node was previously partitioned away and
-                    // it's local term is now of date. If we include the local term
-                    // (recall that for pre-votes we don't update the local term), the
-                    // (pre-)campaigning node on the other end will proceed to ignore
-                    // the message (it ignores all out of date messages).
-                    // The term in the original message and current local term are the
-                    // same in the case of regular votes, but different for pre-votes.
-                    self.log_vote_approve(&m);
-                    let mut to_send =
-                        new_message(m.from, vote_resp_msg_type(m.get_msg_type()), None);
-                    to_send.reject = false;
-                    to_send.term = m.term;
-                    let ghost pre_send = *self;
-                    self.r.send(to_send, &mut self.msgs);
-                    self.ghost_send(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
-                    proof { self.lemma_wire_ok_send(pre_send, self.msgs@.last()); }
-                    if m.get_msg_type() == MessageType::MsgRequestVote {
-                        // Only record real votes.
-                        self.r.election_elapsed = 0;
-                        self.r.vote = m.from;
-                        self.ghost_set(Ghost(LogField::HasVoted), Ghost(LogValue::VBool(true)));
-                        self.ghost_set(Ghost(LogField::VotedFor), Ghost(LogValue::VInt(rank(self.universe(), m.from))));
-                        proof {
-                            // the grant: the vote was free (raft-rs is stricter than the
-                            // spec here) and the candidate's log is up to date (α);
-                            // [A7] a pre-candidate may grant too (it reads as a Follower)
-                            assert(role_view(self.r.state) == LServerRole::Follower);
-                            assert(self.state_view() == replay(self.log@));
-                            assert(seg_sends(self.log@) =~= seq![LRaftMessage::VoteResponse {
-                                term: m.term as int, granted: true, voter: self.c@.my_id, commit: 0int, commit_term: 0int,
-                            }]);
-                            // [A8] a non-leader's read state is empty (role_inv), and the
-                            // grant's ghost sets do not touch it
-                            assert(self.r.state != StateRole::Leader);
-                            assert(s_mid.pending_reads == self.reads_view() && s_mid.served_ctxs == self.served_g@);
-                            assert(s_mid.pending_reads =~= Seq::<LReadReq>::empty());
-                            self.lemma_grant_vote(s_mid, m, pre_send.r.vote, seg_sends(self.log@));
-                            self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::GrantVote {
-                                candidate_term: m.term as int,
-                                candidate_last_log_term: m.log_term as int,
-                                candidate_last_log_index: m.index as int,
-                                candidate_id: rank(self.universe(), m.from),
-                            });
-                        }
-                        self.close_seg(Ghost(ActionLabel::GrantVote {
-                            candidate_term: m.term as int,
-                            candidate_last_log_term: m.log_term as int,
-                            candidate_last_log_index: m.index as int,
-                            candidate_id: rank(self.universe(), m.from),
-                        }));
-                    } else {
-                        // [A7] a pre-vote grant changes nothing: LGrantPreVote
-                        proof {
-                            assert(seg_sends(self.log@) =~= seq![LRaftMessage::PreVoteResponse {
-                                term: m.term as int, granted: true, voter: self.c@.my_id, commit: 0int, commit_term: 0int,
-                            }]);
-                            assert(replay(self.log@) == seg_state(self.log@));
-                            self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::GrantPreVote {
-                                pv_term: m.term as int, pv_last_log_term: m.log_term as int,
-                                pv_last_log_index: m.index as int, pv_candidate: rank(self.universe(), m.from),
-                            });
-                        }
-                        self.close_seg(Ghost(ActionLabel::GrantPreVote {
-                            pv_term: m.term as int, pv_last_log_term: m.log_term as int,
-                            pv_last_log_index: m.index as int, pv_candidate: rank(self.universe(), m.from),
-                        }));
-                    }
-                } else {
-                    self.log_vote_reject(&m);
-                    let mut to_send =
-                        new_message(m.from, vote_resp_msg_type(m.get_msg_type()), None);
-                    to_send.reject = true;
-                    to_send.term = self.term;
-                    let (commit, commit_term) = self.raft_log.commit_info();
-                    to_send.commit = commit;
-                    to_send.commit_term = commit_term;
-                    let ghost pre_send = *self;
-                    self.r.send(to_send, &mut self.msgs);
-                    self.ghost_send(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
-                    proof { self.lemma_wire_ok_send(pre_send, self.msgs@.last()); }
-                    if m.get_msg_type() == MessageType::MsgRequestVote {
-                        proof {
-                            assert(seg_sends(self.log@) =~= seq![LRaftMessage::VoteResponse {
-                                term: self.r.term as int, granted: false, voter: self.c@.my_id,
-                                commit: commit as int, commit_term: commit_term as int,
-                            }]);
-                            self.lemma_reject_vote(s_mid, m, commit, commit_term, seg_sends(self.log@));
-                            self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::RejectVote {
-                                candidate_term: m.term as int,
-                                candidate_last_log_term: m.log_term as int,
-                                candidate_last_log_index: m.index as int,
-                                candidate_id: rank(self.universe(), m.from),
-                            });
-                        }
-                        self.close_seg(Ghost(ActionLabel::RejectVote {
-                            candidate_term: m.term as int,
-                            candidate_last_log_term: m.log_term as int,
-                            candidate_last_log_index: m.index as int,
-                            candidate_id: rank(self.universe(), m.from),
-                        }));
-                    } else {
-                        // [A7] LRejectPreVote (the commit-carrying form)
-                        proof {
-                            assert(seg_sends(self.log@) =~= seq![LRaftMessage::PreVoteResponse {
-                                term: self.r.term as int, granted: false, voter: self.c@.my_id,
-                                commit: commit as int, commit_term: commit_term as int,
-                            }]);
-                            assert(replay(self.log@) == seg_state(self.log@));
-                            self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::RejectPreVote {
-                                pv_term: m.term as int, pv_last_log_term: m.log_term as int,
-                                pv_last_log_index: m.index as int, pv_candidate: rank(self.universe(), m.from),
-                            });
-                        }
-                        self.close_seg(Ghost(ActionLabel::RejectPreVote {
-                            pv_term: m.term as int, pv_last_log_term: m.log_term as int,
-                            pv_last_log_index: m.index as int, pv_candidate: rank(self.universe(), m.from),
-                        }));
-                    }
-                    self.maybe_commit_by_vote(&m);
-                }
+                // [port, T3] the arm as a function of its own (the rolling release's rlimit, 2026-09-25)
+                self.handle_vote_request(m, Ghost(l_mid));
             }
             _ => match self.state {
                 StateRole::PreCandidate | StateRole::Candidate => self.step_candidate(m, Ghost(l_entry))?,
@@ -3381,6 +3257,196 @@ impl<T: Storage> Raft<T> {
         }
         self.settle(Ghost(l_entry));
         Ok(())
+    }
+
+    /// [A3] The `MsgRequestVote` / `MsgRequestPreVote` arm of `step`, after the
+    /// term prelude, in a function of its own to keep `step` inside the
+    /// resource limit (2026-09-25: the arm's share segments took it past the
+    /// rolling release's). A grant is LGrantVote, a refusal LRejectVote; each
+    /// answer carries this node's commit position as an LShareCommit recorded
+    /// first (a pre-vote grant carries nothing, a pre-vote refusal is the share
+    /// alone), and a refusal then learns the request's position
+    /// (`maybe_commit_by_vote`).
+    #[verifier::rlimit(120)]
+    fn handle_vote_request(&mut self, m: Message, Ghost(l_mid): Ghost<Seq<GEntry>>)
+        requires
+            old(self).inv_mid(), old(self).step_pre(m), old(self).at_boundary(),
+            m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestPreVote,
+            l_mid == old(self).log@,
+            seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
+            // the prelude aligned a vote request's term with this node's; a pre-vote
+            // request is at or above it (a lower one was refused in the prelude)
+            m.msg_type == MessageType::MsgRequestVote ==> m.term == old(self).r.term,
+            m.msg_type == MessageType::MsgRequestPreVote ==> m.term >= old(self).r.term,
+        ensures
+            self.inv_mid(),
+            fully_closed(self.log@) || self.log@ == old(self).log@,
+            (self.c == old(self).c && self.universe == old(self).universe),
+            self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
+    {
+        let ghost s_mid = replay(self.log@);
+        // We can vote if this is a repeat of a vote we've already cast...
+        let can_vote = (self.vote == m.from) ||
+            // ...we haven't voted and we don't think there's a leader yet in this term...
+            (self.vote == INVALID_ID && self.leader_id == INVALID_ID) ||
+            // ...or this is a PreVote for a future term...
+            (m.get_msg_type() == MessageType::MsgRequestPreVote && m.term > self.term);
+        // ...and we believe the candidate is up to date.
+        if can_vote
+            && self.raft_log.is_up_to_date(m.index, m.log_term)
+            && (m.index > self.raft_log.last_index() || self.priority <= get_priority(&m))
+        {
+            // When responding to Msg{Pre,}Vote messages we include the term
+            // from the message, not the local term. To see why consider the
+            // case where a single node was previously partitioned away and
+            // it's local term is now of date. If we include the local term
+            // (recall that for pre-votes we don't update the local term), the
+            // (pre-)campaigning node on the other end will proceed to ignore
+            // the message (it ignores all out of date messages).
+            // The term in the original message and current local term are the
+            // same in the case of regular votes, but different for pre-votes.
+            self.log_vote_approve(&m);
+            let mut to_send =
+                new_message(m.from, vote_resp_msg_type(m.get_msg_type()), None);
+            to_send.reject = false;
+            to_send.term = m.term;
+            // the grant carries an empty commit position (raft-rs builds it from a
+            // default message): the answer's second component, an LShareCommit of
+            // 0/0 recorded first; a pre-vote grant has no component at all (B24)
+            if m.get_msg_type() == MessageType::MsgRequestVote {
+                self.share_commit_seg(Ghost(rank(self.universe(), m.from)), Ghost(false));
+            }
+            let ghost pre_send = *self;
+            let ghost k_share = self.log@.len() - 2;
+            self.r.send(to_send, &mut self.msgs);
+            if m.get_msg_type() == MessageType::MsgRequestVote {
+                self.ghost_send(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
+                proof {
+                    let x = self.msgs@.last();
+                    assert(msg_view_at(self.universe(), x, 0) == msg_view(self.universe(), x));
+                    assert(comp_recorded_in(self.log@, self.universe(), x, 0));
+                    let ci0 = LRaftMessage::CommitInfo { term: self.r.term as int, commit: 0int, commit_term: 0int };
+                    assert(msg_view_at(self.universe(), x, 1) == ci0);
+                    assert(pre_send.log@[k_share] == GEntry::Send(rank(self.universe(), m.from), ci0));
+                    assert(self.log@[k_share] == GEntry::Send(rank(self.universe(), m.from), ci0));
+                    assert(rank(self.universe(), m.from) == rank(self.universe(), x.to));
+                    assert(comp_recorded_in(self.log@, self.universe(), x, 1));
+                    assert(pre_send.log@.take(pre_send.log@.len() as int) =~= pre_send.log@);
+                    assert(self.log@.take(pre_send.log@.len() as int) =~= pre_send.log@);
+                    self.lemma_wire_ok_send2(pre_send, x);
+                }
+            } else {
+                proof {
+                    let x = self.msgs@.last();
+                    assert(msg_view_count(x) == 0);
+                    assert(self.wire_recorded(x));
+                    self.lemma_wire_ok_copy(pre_send, x);
+                }
+            }
+            if m.get_msg_type() == MessageType::MsgRequestVote {
+                // Only record real votes.
+                self.r.election_elapsed = 0;
+                self.r.vote = m.from;
+                self.ghost_set(Ghost(LogField::HasVoted), Ghost(LogValue::VBool(true)));
+                self.ghost_set(Ghost(LogField::VotedFor), Ghost(LogValue::VInt(rank(self.universe(), m.from))));
+                proof {
+                    // the grant: the vote was free (raft-rs is stricter than the
+                    // spec here) and the candidate's log is up to date (α);
+                    // [A7] a pre-candidate may grant too (it reads as a Follower)
+                    assert(role_view(self.r.state) == LServerRole::Follower);
+                    assert(self.state_view() == replay(self.log@));
+                    assert(seg_sends(self.log@) =~= seq![LRaftMessage::VoteResponse {
+                        term: m.term as int, granted: true, voter: self.c@.my_id,
+                    }]);
+                    // [A8] a non-leader's read state is empty (role_inv), and the
+                    // grant's ghost sets do not touch it
+                    assert(self.r.state != StateRole::Leader);
+                    assert(s_mid.pending_reads == self.reads_view() && s_mid.served_ctxs == self.served_g@);
+                    assert(s_mid.pending_reads =~= Seq::<LReadReq>::empty());
+                    self.lemma_grant_vote(s_mid, m, pre_send.r.vote, seg_sends(self.log@));
+                    self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::GrantVote {
+                        candidate_term: m.term as int,
+                        candidate_last_log_term: m.log_term as int,
+                        candidate_last_log_index: m.index as int,
+                        candidate_id: rank(self.universe(), m.from),
+                    });
+                }
+                self.close_seg(Ghost(ActionLabel::GrantVote {
+                    candidate_term: m.term as int,
+                    candidate_last_log_term: m.log_term as int,
+                    candidate_last_log_index: m.index as int,
+                    candidate_id: rank(self.universe(), m.from),
+                }));
+            }
+            // [A7] a pre-vote grant changes nothing and records nothing: the
+            // request's group is dropped by `settle` below
+        } else {
+            self.log_vote_reject(&m);
+            let mut to_send =
+                new_message(m.from, vote_resp_msg_type(m.get_msg_type()), None);
+            to_send.reject = true;
+            to_send.term = self.term;
+            let (commit, commit_term) = self.raft_log.commit_info();
+            to_send.commit = commit;
+            to_send.commit_term = commit_term;
+            // the refusal carries this node's commit position: the answer's second
+            // component, an LShareCommit recorded first; a pre-vote refusal is that
+            // share alone
+            if m.get_msg_type() == MessageType::MsgRequestVote {
+                self.share_commit_seg(Ghost(rank(self.universe(), m.from)), Ghost(true));
+            }
+            let ghost pre_send = *self;
+            let ghost k_share = self.log@.len() - 2;
+            self.r.send(to_send, &mut self.msgs);
+            self.ghost_send(Ghost(rank(self.universe(), self.msgs@.last().to)), Ghost(msg_view(self.universe(), self.msgs@.last())));
+            if m.get_msg_type() == MessageType::MsgRequestVote {
+                proof {
+                    let x = self.msgs@.last();
+                    assert(msg_view_at(self.universe(), x, 0) == msg_view(self.universe(), x));
+                    assert(comp_recorded_in(self.log@, self.universe(), x, 0));
+                    let ci1 = pre_send.share_view();
+                    assert(msg_view_at(self.universe(), x, 1) == ci1);
+                    assert(pre_send.log@[k_share] == GEntry::Send(rank(self.universe(), m.from), ci1));
+                    assert(self.log@[k_share] == GEntry::Send(rank(self.universe(), m.from), ci1));
+                    assert(rank(self.universe(), m.from) == rank(self.universe(), x.to));
+                    assert(comp_recorded_in(self.log@, self.universe(), x, 1));
+                    assert(self.log@.take(pre_send.log@.len() as int) =~= pre_send.log@);
+                    self.lemma_wire_ok_send2(pre_send, x);
+                    assert(seg_sends(self.log@) =~= seq![LRaftMessage::VoteResponse {
+                        term: self.r.term as int, granted: false, voter: self.c@.my_id,
+                    }]);
+                    self.lemma_reject_vote(s_mid, m, seg_sends(self.log@));
+                    self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::RejectVote {
+                        candidate_term: m.term as int,
+                        candidate_last_log_term: m.log_term as int,
+                        candidate_last_log_index: m.index as int,
+                        candidate_id: rank(self.universe(), m.from),
+                    });
+                }
+                self.close_seg(Ghost(ActionLabel::RejectVote {
+                    candidate_term: m.term as int,
+                    candidate_last_log_term: m.log_term as int,
+                    candidate_last_log_index: m.index as int,
+                    candidate_id: rank(self.universe(), m.from),
+                }));
+            } else {
+                // [A7] the pre-vote refusal is the share of this node's commit position
+                proof {
+                    self.lemma_wire_ok_send(pre_send, self.msgs@.last());
+                    assert(seg_sends(self.log@) =~= seq![LRaftMessage::CommitInfo {
+                        term: self.r.term as int, commit: commit as int, commit_term: commit_term as int,
+                    }]);
+                    assert(replay(self.log@) == s_mid);
+                    self.lemma_share_commit(s_mid, commit as int, commit_term as int, seg_sends(self.log@));
+                    self.lemma_seg_dsts_ok_to(rank(self.universe(), m.from), ActionLabel::ShareCommit {
+                        commit: commit as int, commit_term: commit_term as int,
+                    });
+                }
+                self.close_seg(Ghost(ActionLabel::ShareCommit { commit: commit as int, commit_term: commit_term as int }));
+            }
+            proof { self.lemma_closed_at_boundary(); }
+            self.maybe_commit_by_vote(&m);
+        }
     }
 
     fn hup(&mut self, transfer_leader: bool)
@@ -3515,6 +3581,37 @@ impl<T: Storage> Raft<T> {
             }
         }
         found
+    }
+
+    /// Records a share of this node's commit position as a segment of its
+    /// own (LShareCommit): the CommitInfo a vote request or answer carries
+    /// beside the vote, and all a pre-vote request carries. `full` selects
+    /// `share_view` (a request, a refusal) over the empty 0/0 (a grant).
+    fn share_commit_seg(&mut self, Ghost(dst): Ghost<int>, Ghost(full): Ghost<bool>)
+        requires old(self).inv_mid(), old(self).at_boundary(), seg_trigger(old(self).log@) is Some,
+        ensures
+            self.inv_mid(), self.at_boundary(), fully_closed(self.log@),
+            replay(self.log@) == replay(old(self).log@),
+            seg_trigger(self.log@) == seg_trigger(old(self).log@),
+            ghost_frame(old(self), self),
+            self.log@ == old(self).log@
+                .push(GEntry::Send(dst, if full { old(self).share_view() } else { LRaftMessage::CommitInfo { term: old(self).r.term as int, commit: 0int, commit_term: 0int } }))
+                .push(GEntry::Close(if full { old(self).share_label() } else { ActionLabel::ShareCommit { commit: 0int, commit_term: 0int } })),
+    {
+        let ghost s0 = replay(self.log@);
+        let ghost committed = self.r.raft_log.committed as int;
+        let ghost commit = if full { committed } else { 0int };
+        let ghost commit_term = if full && committed > 0 { self.r.raft_log.spec_term_at(committed) } else { 0int };
+        let ghost ci = LRaftMessage::CommitInfo { term: self.r.term as int, commit, commit_term };
+        let ghost lbl = ActionLabel::ShareCommit { commit, commit_term };
+        self.ghost_send(Ghost(dst), Ghost(ci));
+        proof {
+            assert(seg_sends(self.log@) =~= seq![ci]);
+            assert(replay(self.log@) == s0);
+            self.lemma_share_commit(s0, commit, commit_term, seg_sends(self.log@));
+            self.lemma_seg_dsts_ok_to(dst, lbl);
+        }
+        self.close_seg(Ghost(lbl));
     }
 
     fn log_vote_approve(&self, m: &Message) {
@@ -4466,8 +4563,8 @@ impl<T: Storage> Raft<T> {
         requires
             old(self).inv_mid(), old(self).step_pre(m), old(self).propose_in_universe(m), old(self).r.state == StateRole::Leader,
             old(self).at_boundary(),
-            modeled_msg_type(m.msg_type) ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
-            !modeled_msg_type(m.msg_type) ==> fully_closed(old(self).log@),
+            recv_modeled(m) ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
+            !recv_modeled(m) ==> fully_closed(old(self).log@),
             term_prelude_msg(m) ==> m.term == old(self).r.term,
             log_inv(l_entry, old(self).c@), log_wf(l_entry), fully_closed(l_entry), routed(l_entry),
             dangling_opener(old(self).log@, l_entry) || fully_closed(old(self).log@),
@@ -4669,22 +4766,27 @@ impl<T: Storage> Raft<T> {
     }
 
     /// Commits the logs using commit info in vote message.
-    // [A3] LCommitByVote (Set CommitIndex) when the vote's commit position
+    // [A3] LLearnCommit (Set CommitIndex) when the message's commit position
     // checks out against the local log; a candidate that then finds an
-    // unapplied configuration change abdicates (LLoseElection).
+    // unapplied configuration change abdicates (LLoseElection). The position
+    // is the message's CommitInfo component (`ci_view`), received here as a
+    // group of its own: the vote's own group is done by now.
     fn maybe_commit_by_vote(&mut self, m: &Message)
         requires
             old(self).inv_mid(),
             old(self).at_boundary(),
             // [A7] a message carrying no commit position returns at once (a granted pre-vote
-            // answer, B24); otherwise the message's Recv group is open (a leader returns too)
-            (m.commit == 0 || m.commit_term == 0) || old(self).r.state == StateRole::Leader ||
-                seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), *m))),
+            // answer, B24), and so does a leader; otherwise the log is closed and the
+            // component is received here
+            (m.commit == 0 || m.commit_term == 0) || old(self).r.state == StateRole::Leader || fully_closed(old(self).log@),
             m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestVoteResponse
                 || m.msg_type == MessageType::MsgRequestPreVote || m.msg_type == MessageType::MsgRequestPreVoteResponse,
-            // [A7 B26] a PreVote's commit position is consumed without a term prelude;
-            // one from a higher term is then not adopted (LCommitByVote's term bound)
-            m.term > old(self).r.term ==> !old(self).would_commit_by_vote(*m),
+            // the term prelude aligned the message's term with this node's (LLearnCommit's
+            // bound); a pre-vote request has no prelude, and [A7 B26] bounds it instead
+            term_prelude_msg(*m) ==> m.term <= old(self).r.term,
+            (m.msg_type == MessageType::MsgRequestPreVote && m.term > old(self).r.term + 1) ==> !old(self).would_commit_by_vote(*m),
+            // [A7 B24] a granted pre-vote answer carries no position
+            (m.msg_type == MessageType::MsgRequestPreVoteResponse && !m.reject) ==> m.commit == 0 && m.commit_term == 0,
         ensures
             self.inv_mid(),
             self.at_boundary(),
@@ -4699,22 +4801,47 @@ impl<T: Storage> Raft<T> {
         if m.commit <= last_commit || self.state == StateRole::Leader {
             return;
         }
+        // receive the message's commit position (its CommitInfo component)
+        let ghost l0 = self.log@;
+        let ghost ci = ci_view(*m);
+        let ghost info_term = ci->CommitInfo_term;
+        self.reopen_recv_if(Ghost(true), Ghost(rank(self.universe(), m.from)), Ghost(ci));
         let ghost s0 = replay(self.log@);
+        proof {
+            assert(self.coupled());
+            assert(s0 == self.state_view());
+            assert(s0.current_term == self.r.term as int);
+        }
         if !self.r.raft_log.maybe_commit(m.commit, m.commit_term) {
+            // nothing adopted: the receipt is rolled back
+            self.settle(Ghost(l0));
             return;
         }
         proof {
             assert(self.r.raft_log.log_view() =~= s0.log);
-            // [A7 B26] the position was adopted, so the message is not from a higher term
-            if m.term > old(self).r.term { assert(old(self).would_commit_by_vote(*m)); assert(false); }
+            // [A7 B26] the position was adopted, so a pre-vote request's asker is at most
+            // at this node's term
+            if m.msg_type == MessageType::MsgRequestPreVote && m.term > old(self).r.term + 1 {
+                assert(old(self).would_commit_by_vote(*m));
+                assert(false);
+            }
+            assert(s0.current_term == self.r.term as int);
+            assert(self.r.term == old(self).r.term);
+            if m.msg_type == MessageType::MsgRequestPreVote {
+                assert(info_term == m.term - 1);
+            } else {
+                assert(term_prelude_msg(*m));
+                assert(info_term == m.term as int);
+            }
+            assert(info_term <= s0.current_term);
         }
         self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(m.commit as int)));
         proof {
             assert(s0.log[m.commit - 1].term == m.commit_term as int);
-            assert(LCommitByVote(s0, replay(self.log@), self.c@, m.term as int, m.commit as int, m.commit_term as int, seg_sends(self.log@)));
-            self.lemma_seg_dsts_ok_no_sends(ActionLabel::CommitByVote { vote_term: m.term as int, vote_commit: m.commit as int, vote_commit_term: m.commit_term as int });
+            assert(LLearnCommit(s0, replay(self.log@), self.c@, info_term, m.commit as int, m.commit_term as int, seg_sends(self.log@)));
+            self.lemma_seg_dsts_ok_no_sends(ActionLabel::LearnCommit { info_term, commit: m.commit as int, commit_term: m.commit_term as int });
         }
-        self.close_seg(Ghost(ActionLabel::CommitByVote { vote_term: m.term as int, vote_commit: m.commit as int, vote_commit_term: m.commit_term as int }));
+        self.close_seg(Ghost(ActionLabel::LearnCommit { info_term, commit: m.commit as int, commit_term: m.commit_term as int }));
 
         let log = &self.r.raft_log; // [port, T3] `&mut` → `&`: the borrow only feeds the (no-op) log line
         info!(self.r.logger, "[commit: {}, lastindex: {}, lastterm: {}] fast-forwarded commit to vote request [index: {}, term: {}]",
@@ -4821,10 +4948,10 @@ impl<T: Storage> Raft<T> {
                 && seg_trigger(self.log@) == seg_trigger(old(self).log@) && self.prs.conf == old(self).prs.conf,
             campaign ==> fully_closed(self.log@),
             (campaign && res != VoteResult::Won && old(self).r.state == StateRole::Candidate) ==> exists|k: int| 0 <= k < self.log@.len() && self.log@[k] == GEntry::Send(0int, old(self).rv_view()),
+            res != VoteResult::Won ==> self.share_view() == old(self).share_view(),
             // [A7] a pre-candidate's pending tally leaves everything as it was
             (old(self).r.state == StateRole::PreCandidate && res != VoteResult::Won) ==>
-                self.log@ == old(self).log@ && self.r.state == (if res == VoteResult::Lost { StateRole::Follower } else { StateRole::PreCandidate })
-                && self.pv_view() == old(self).pv_view(),
+                self.log@ == old(self).log@ && self.r.state == (if res == VoteResult::Lost { StateRole::Follower } else { StateRole::PreCandidate }),
             (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed, // [0b-0] RawNode's apply window,
     {
@@ -4976,10 +5103,10 @@ impl<T: Storage> Raft<T> {
             old(self).at_boundary(),
             // [A7] the log before this message's group (the rollback point of a pre-vote win)
             log_inv(l0, old(self).c@), log_wf(l0), routed(l0), fully_closed(l0),
-            modeled_msg_type(m.msg_type) ==> dangling_opener(old(self).log@, l0),
-            !modeled_msg_type(m.msg_type) ==> old(self).log@ == l0,
-            modeled_msg_type(m.msg_type) ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
-            !modeled_msg_type(m.msg_type) ==> fully_closed(old(self).log@),
+            recv_modeled(m) ==> dangling_opener(old(self).log@, l0),
+            !recv_modeled(m) ==> old(self).log@ == l0,
+            recv_modeled(m) ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
+            !recv_modeled(m) ==> fully_closed(old(self).log@),
             term_prelude_msg(m) ==> m.term == old(self).r.term,
         ensures
             self.inv_mid(),
@@ -5033,17 +5160,15 @@ impl<T: Storage> Raft<T> {
                     return Ok(());
                 }
 
-                let ghost st0 = self.r.state;
-                let res = self.poll(m.from, m.get_msg_type(), !m.reject, Ghost(false), Ghost(l0));
-                // [A7] a pre-candidate's win ran the election, which closed the log (its
-                // receipt of this answer was rolled back). The commit position the answer
-                // may carry (a refusal's; a grant's is empty, B24) is then consumed under a
-                // fresh receipt of it, rolled back again when nothing came of it.
-                let ghost reopen = st0 == StateRole::PreCandidate && res == VoteResult::Won;
-                let ghost l_c = if reopen { self.log@ } else { l0 };
-                self.reopen_recv_if(Ghost(reopen), Ghost(rank(self.universe(), m.from)), Ghost(msg_view(self.universe(), m)));
+                let _ = self.poll(m.from, m.get_msg_type(), !m.reject, Ghost(false), Ghost(l0));
+                // The tally may have recorded nothing (a refusal, a repeat) or run the
+                // election (a pre-candidate's win): drop the answer's group if it is
+                // still open. The commit position the answer carries (a refusal's; a
+                // grant's is empty, B24) is then received on its own as the answer's
+                // CommitInfo component (`maybe_commit_by_vote`).
+                self.settle(Ghost(l0));
+                proof { self.lemma_closed_at_boundary(); }
                 self.maybe_commit_by_vote(&m);
-                self.settle(Ghost(l_c));
             }
             MessageType::MsgTimeoutNow => debug!(
                 self.logger,
@@ -5068,8 +5193,8 @@ impl<T: Storage> Raft<T> {
             old(self).at_boundary(),
             // [A7-4] past the prelude a transfer request is local or at this term (B28)
             m.msg_type == MessageType::MsgTransferLeader ==> m.term == 0 || m.term == old(self).r.term,
-            modeled_msg_type(m.msg_type) ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
-            !modeled_msg_type(m.msg_type) ==> fully_closed(old(self).log@),
+            recv_modeled(m) ==> seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), m))),
+            !recv_modeled(m) ==> fully_closed(old(self).log@),
             term_prelude_msg(m) ==> m.term == old(self).r.term,
         ensures
             self.inv_mid(),
@@ -5192,7 +5317,7 @@ impl<T: Storage> Raft<T> {
                 // `index` and `term` in MsgReadIndexResp is the leader's commit index and its current term,
                 // the log entry in the leader's commit index will always have the leader's current term,
                 // because the leader only handle MsgReadIndex after it has committed log entry in its term.
-                // [port, T3] `maybe_commit`'s answer guards the ghost record; [A8] LCommitByVote
+                // [port, T3] `maybe_commit`'s answer guards the ghost record; [A8] LLearnCommit
                 // from the answer's position (the Recv group is settled by `step` when the
                 // position is not adopted)
                 let ghost s0 = replay(self.log@);
@@ -5201,10 +5326,10 @@ impl<T: Storage> Raft<T> {
                     self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(m.index as int)));
                     proof {
                         assert(s0.log[m.index - 1].term == m.term as int);
-                        assert(LCommitByVote(s0, replay(self.log@), self.c@, m.term as int, m.index as int, m.term as int, seg_sends(self.log@)));
-                        self.lemma_seg_dsts_ok_no_sends(ActionLabel::CommitByVote { vote_term: m.term as int, vote_commit: m.index as int, vote_commit_term: m.term as int });
+                        assert(LLearnCommit(s0, replay(self.log@), self.c@, m.term as int, m.index as int, m.term as int, seg_sends(self.log@)));
+                        self.lemma_seg_dsts_ok_no_sends(ActionLabel::LearnCommit { info_term: m.term as int, commit: m.index as int, commit_term: m.term as int });
                     }
-                    self.close_seg(Ghost(ActionLabel::CommitByVote { vote_term: m.term as int, vote_commit: m.index as int, vote_commit_term: m.term as int }));
+                    self.close_seg(Ghost(ActionLabel::LearnCommit { info_term: m.term as int, commit: m.index as int, commit_term: m.term as int }));
                 }
             }
             _ => {}

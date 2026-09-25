@@ -60,7 +60,8 @@ pub open spec fn modeled_msg_type(t: MessageType) -> bool {
     ||| t == MessageType::MsgAppendResponse
     ||| t == MessageType::MsgHeartbeat
     ||| t == MessageType::MsgHeartbeatResponse
-    // [A7] pre-vote (spec PreVote / PreVoteResponse)
+    // [A7] pre-vote: the request and the refusal read as the CommitInfo they
+    // carry (spec LShareCommit); a grant carries nothing (`msg_view_count` 0)
     ||| t == MessageType::MsgRequestPreVote
     ||| t == MessageType::MsgRequestPreVoteResponse
     // [A8] a read answer (spec ReadIndexResp); the probe and the echo ride the
@@ -380,6 +381,27 @@ pub proof fn lemma_rank_key(voters: Set<u64>, id: u64)
     assert(unrank_key(voters)(rank_key(voters)(id)) == unrank(voters, (rank(voters, id) as u64) as int));
 }
 
+/// The wire messages whose receipt opens a `Recv` group: the modeled types,
+/// except a granted pre-vote answer, which has no component (raft-rs builds
+/// it from a default message: no commit position, B24; the tally it feeds is
+/// ghost-free).
+pub open spec fn recv_modeled(m: Message) -> bool {
+    modeled_msg_type(m.msg_type) && !(m.msg_type == MessageType::MsgRequestPreVoteResponse && !m.reject)
+}
+
+/// The commit position a vote-type message carries, as the spec's CommitInfo
+/// (LShareCommit's packet): the sender's term (a pre-vote request asks for
+/// `term + 1`, so its sender is at `term - 1`), its commit index and that
+/// entry's term. Component 1 of a vote request or answer, component 0 (all
+/// there is) of a pre-vote request or refusal.
+pub open spec fn ci_view(m: Message) -> LRaftMessage {
+    LRaftMessage::CommitInfo {
+        term: if m.msg_type == MessageType::MsgRequestPreVote { m.term - 1 } else { m.term as int },
+        commit: m.commit as int,
+        commit_term: m.commit_term as int,
+    }
+}
+
 pub open spec fn msg_view(voters: Set<u64>, m: Message) -> LRaftMessage {
     if m.msg_type == MessageType::MsgRequestVote {
         LRaftMessage::RequestVote {
@@ -387,16 +409,12 @@ pub open spec fn msg_view(voters: Set<u64>, m: Message) -> LRaftMessage {
             candidate: rank(voters, m.from),
             last_log_index: m.index as int,
             last_log_term: m.log_term as int,
-            commit: m.commit as int,
-            commit_term: m.commit_term as int,
         }
     } else if m.msg_type == MessageType::MsgRequestVoteResponse {
         LRaftMessage::VoteResponse {
             term: m.term as int,
             granted: !m.reject,
             voter: rank(voters, m.from),
-            commit: m.commit as int,
-            commit_term: m.commit_term as int,
         }
     } else if m.msg_type == MessageType::MsgAppend {
         LRaftMessage::AppendEntries {
@@ -434,23 +452,10 @@ pub open spec fn msg_view(voters: Set<u64>, m: Message) -> LRaftMessage {
             match_index: if m.reject { 0int } else { m.index as int },
             follower: rank(voters, m.from),
         }
-    } else if m.msg_type == MessageType::MsgRequestPreVote {
-        LRaftMessage::PreVote {
-            term: m.term as int,
-            candidate: rank(voters, m.from),
-            last_log_index: m.index as int,
-            last_log_term: m.log_term as int,
-            commit: m.commit as int,
-            commit_term: m.commit_term as int,
-        }
-    } else if m.msg_type == MessageType::MsgRequestPreVoteResponse {
-        LRaftMessage::PreVoteResponse {
-            term: m.term as int,
-            granted: !m.reject,
-            voter: rank(voters, m.from),
-            commit: m.commit as int,
-            commit_term: m.commit_term as int,
-        }
+    } else if m.msg_type == MessageType::MsgRequestPreVote || m.msg_type == MessageType::MsgRequestPreVoteResponse {
+        // [A7] a pre-vote message is the commit position it carries (a grant
+        // has no component at all: `msg_view_count`)
+        ci_view(m)
     } else if m.msg_type == MessageType::MsgReadIndexResp {
         // [A8] a read answer: the read's context (its bytes, viewed injectively),
         // the read index, and the follower it goes to (the read's origin)
@@ -567,10 +572,15 @@ pub open spec fn send_label(voters: Set<u64>, m: Message) -> ActionLabel {
 
 /// [A7-5 BR1] How many semantic messages a wire message bundles: an append
 /// carrying k > 1 entries is k AppendEntries (one per entry, the spec's single
-/// payload); everything else is one.
+/// payload); a vote request or answer is the vote plus the CommitInfo it
+/// carries; a granted pre-vote answer is nothing; everything else is one.
 pub open spec fn msg_view_count(m: Message) -> int {
     if m.msg_type == MessageType::MsgAppend && m.entries@.len() > 1 {
         m.entries@.len() as int
+    } else if m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestVoteResponse {
+        2int
+    } else if m.msg_type == MessageType::MsgRequestPreVoteResponse && !m.reject {
+        0int
     } else if (m.msg_type == MessageType::MsgHeartbeat || m.msg_type == MessageType::MsgHeartbeatResponse)
         && m.context@.len() > 0 {
         // [A8] a heartbeat carrying a read context is also a probe of that
@@ -603,6 +613,9 @@ pub open spec fn msg_view_at(voters: Set<u64>, m: Message, i: int) -> LRaftMessa
     } else if m.msg_type == MessageType::MsgHeartbeatResponse && m.context@.len() > 0 && i == 1 {
         // [A8] the echo the response carries
         LRaftMessage::ReadAck { term: m.term as int, ctx: ctx_view(m.context@), voter: rank(voters, m.from) }
+    } else if (m.msg_type == MessageType::MsgRequestVote || m.msg_type == MessageType::MsgRequestVoteResponse) && i == 1 {
+        // the commit position a vote request or answer carries
+        ci_view(m)
     } else {
         msg_view(voters, m)
     }
@@ -1935,27 +1948,30 @@ impl<T: Storage> Raft<T> {
     /// sees it (LTimeout's one sent packet).
     pub open spec fn rv_view(&self) -> LRaftMessage {
         let last = self.r.raft_log.spec_last_index();
-        let committed = self.r.raft_log.committed as int;
         LRaftMessage::RequestVote {
             term: self.r.term as int,
             candidate: rank(self.universe(), self.r.id),
             last_log_index: last,
             last_log_term: if last == 0 { 0int } else { self.r.raft_log.spec_term_at(last) },
+        }
+    }
+
+    /// This node's commit position as the CommitInfo it shares (LShareCommit's
+    /// one packet): what a (pre-)vote request or a refusal carries beside the
+    /// vote (raft-rs `commit_info()`).
+    pub open spec fn share_view(&self) -> LRaftMessage {
+        let committed = self.r.raft_log.committed as int;
+        LRaftMessage::CommitInfo {
+            term: self.r.term as int,
             commit: committed,
             commit_term: if committed == 0 { 0int } else { self.r.raft_log.spec_term_at(committed) },
         }
     }
 
-    /// [A7] The PreVote this node broadcasts when it pre-campaigns (LPreVote's
-    /// one sent packet): the RequestVote it would send, asked for the next term.
-    pub open spec fn pv_view(&self) -> LRaftMessage {
-        let last = self.r.raft_log.spec_last_index();
+    /// The label of the share of `share_view`.
+    pub open spec fn share_label(&self) -> ActionLabel {
         let committed = self.r.raft_log.committed as int;
-        LRaftMessage::PreVote {
-            term: self.r.term as int + 1,
-            candidate: rank(self.universe(), self.r.id),
-            last_log_index: last,
-            last_log_term: if last == 0 { 0int } else { self.r.raft_log.spec_term_at(last) },
+        ActionLabel::ShareCommit {
             commit: committed,
             commit_term: if committed == 0 { 0int } else { self.r.raft_log.spec_term_at(committed) },
         }
@@ -3512,9 +3528,7 @@ impl<T: Storage> Raft<T> {
             replay(self.log@) == (LState {
                 role: LServerRole::Follower, has_voted: true, voted_for: rank(self.universe(), m.from), ..s_mid
             }),
-            sent == seq![LRaftMessage::VoteResponse {
-                term: m.term as int, granted: true, voter: self.c@.my_id, commit: 0int, commit_term: 0int,
-            }],
+            sent == seq![LRaftMessage::VoteResponse { term: m.term as int, granted: true, voter: self.c@.my_id }],
         ensures
             action_holds(ActionLabel::GrantVote {
                 candidate_term: m.term as int, candidate_last_log_term: m.log_term as int,
@@ -3531,33 +3545,47 @@ impl<T: Storage> Raft<T> {
             m.index as int, rank(self.universe(), m.from), sent));
     }
 
-    /// The vote refusal, on α: unguarded, the refusal carries the commit position.
-    pub proof fn lemma_reject_vote(&self, s_mid: LState, m: Message, commit: u64, commit_term: u64, sent: Seq<LRaftMessage>)
+    /// The vote refusal, on α: unguarded (the commit position raft-rs attaches
+    /// to it is a share of its own, `lemma_share_commit`).
+    pub proof fn lemma_reject_vote(&self, s_mid: LState, m: Message, sent: Seq<LRaftMessage>)
         requires
-            self.r.raft_log.uncompacted(), self.r.raft_log.spec_last_index() >= 0,
             self.c@.my_id == rank(self.universe(), self.r.id),
-            s_mid.log == self.r.raft_log.log_view(),
-            s_mid.commit_index == self.r.raft_log.committed as int,
             s_mid.current_term == self.r.term as int,
-            self.r.raft_log.committed <= self.r.raft_log.spec_last_index(),
-            commit == self.r.raft_log.committed,
-            commit_term as int == (if self.r.raft_log.committed == 0 { 0int } else { self.r.raft_log.spec_term_at(self.r.raft_log.committed as int) }),
             replay(self.log@) == s_mid,
-            sent == seq![LRaftMessage::VoteResponse {
-                term: self.r.term as int, granted: false, voter: self.c@.my_id,
-                commit: commit as int, commit_term: commit_term as int,
-            }],
+            sent == seq![LRaftMessage::VoteResponse { term: self.r.term as int, granted: false, voter: self.c@.my_id }],
         ensures
             action_holds(ActionLabel::RejectVote {
                 candidate_term: m.term as int, candidate_last_log_term: m.log_term as int,
                 candidate_last_log_index: m.index as int, candidate_id: rank(self.universe(), m.from),
             }, s_mid, replay(self.log@), self.c@, sent),
     {
-        if s_mid.commit_index > 0 {
-            assert(s_mid.log[s_mid.commit_index - 1].term == self.r.raft_log.spec_term_at(self.r.raft_log.committed as int));
-        }
         assert(LRejectVote(s_mid, replay(self.log@), self.c@, m.term as int, m.log_term as int,
             m.index as int, rank(self.universe(), m.from), sent));
+    }
+
+    /// A share of this node's commit position (LShareCommit), on α: the full
+    /// position (`share_view`, what raft-rs's `commit_info()` yields) or the
+    /// empty one (0/0, what a refusal in the term prelude carries).
+    pub proof fn lemma_share_commit(&self, s: LState, commit: int, commit_term: int, sent: Seq<LRaftMessage>)
+        requires
+            self.r.raft_log.uncompacted(),
+            s.log == self.r.raft_log.log_view(),
+            s.commit_index == self.r.raft_log.committed as int,
+            s.current_term == self.r.term as int,
+            self.r.raft_log.committed <= self.r.raft_log.spec_last_index(),
+            replay(self.log@) == s,
+            (commit == self.r.raft_log.committed as int
+                && commit_term == (if self.r.raft_log.committed == 0 { 0int } else { self.r.raft_log.spec_term_at(self.r.raft_log.committed as int) }))
+            || (commit == 0 && commit_term == 0),
+            sent == seq![LRaftMessage::CommitInfo { term: self.r.term as int, commit: commit, commit_term: commit_term }],
+        ensures
+            action_holds(ActionLabel::ShareCommit { commit, commit_term }, s, replay(self.log@), self.c@, sent),
+    {
+        if commit > 0 {
+            assert(s.log[commit - 1].term == self.r.raft_log.spec_term_at(commit));
+        }
+        assert(commit_info_of(s, commit, commit_term));
+        assert(LShareCommit(s, replay(self.log@), self.c@, commit, commit_term, sent));
     }
 
     // -----------------------------------------------------------

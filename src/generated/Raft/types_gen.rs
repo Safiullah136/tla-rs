@@ -298,28 +298,14 @@ pub enum CRaftMessage {
         candidate: u64,
         last_log_index: u64,
         last_log_term: u64,
-        commit: u64,
-        commit_term: u64,
     },
     VoteResponse {
         term: u64,
         granted: bool,
         voter: u64,
-        commit: u64,
-        commit_term: u64,
     },
-    PreVote {
+    CommitInfo {
         term: u64,
-        candidate: u64,
-        last_log_index: u64,
-        last_log_term: u64,
-        commit: u64,
-        commit_term: u64,
-    },
-    PreVoteResponse {
-        term: u64,
-        granted: bool,
-        voter: u64,
         commit: u64,
         commit_term: u64,
     },
@@ -360,10 +346,9 @@ pub enum CRaftMessage {
 impl CRaftMessage {
     pub open spec fn valid(&self) -> bool {
         match self {
-            CRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term, commit, commit_term } => true,
-            CRaftMessage::VoteResponse { term, granted, voter, commit, commit_term } => true,
-            CRaftMessage::PreVote { term, candidate, last_log_index, last_log_term, commit, commit_term } => true,
-            CRaftMessage::PreVoteResponse { term, granted, voter, commit, commit_term } => true,
+            CRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } => true,
+            CRaftMessage::VoteResponse { term, granted, voter } => true,
+            CRaftMessage::CommitInfo { term, commit, commit_term } => true,
             CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => entry_change.valid(),
             CRaftMessage::AppendResponse { term, success, match_index, follower } => true,
             CRaftMessage::ReadProbe { term, ctx } => true,
@@ -378,10 +363,9 @@ impl View for CRaftMessage {
 
     open spec fn view(&self) -> LRaftMessage {
         match self {
-            CRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term, commit, commit_term } => LRaftMessage::RequestVote { term: *term as int, candidate: *candidate as int, last_log_index: *last_log_index as int, last_log_term: *last_log_term as int, commit: *commit as int, commit_term: *commit_term as int },
-            CRaftMessage::VoteResponse { term, granted, voter, commit, commit_term } => LRaftMessage::VoteResponse { term: *term as int, granted: *granted, voter: *voter as int, commit: *commit as int, commit_term: *commit_term as int },
-            CRaftMessage::PreVote { term, candidate, last_log_index, last_log_term, commit, commit_term } => LRaftMessage::PreVote { term: *term as int, candidate: *candidate as int, last_log_index: *last_log_index as int, last_log_term: *last_log_term as int, commit: *commit as int, commit_term: *commit_term as int },
-            CRaftMessage::PreVoteResponse { term, granted, voter, commit, commit_term } => LRaftMessage::PreVoteResponse { term: *term as int, granted: *granted, voter: *voter as int, commit: *commit as int, commit_term: *commit_term as int },
+            CRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } => LRaftMessage::RequestVote { term: *term as int, candidate: *candidate as int, last_log_index: *last_log_index as int, last_log_term: *last_log_term as int },
+            CRaftMessage::VoteResponse { term, granted, voter } => LRaftMessage::VoteResponse { term: *term as int, granted: *granted, voter: *voter as int },
+            CRaftMessage::CommitInfo { term, commit, commit_term } => LRaftMessage::CommitInfo { term: *term as int, commit: *commit as int, commit_term: *commit_term as int },
             CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit } => LRaftMessage::AppendEntries { term: *term as int, leader: *leader as int, prev_index: *prev_index as int, prev_term: *prev_term as int, entry_term: *entry_term as int, value: *value as int, entry_change: entry_change@, has_entry: *has_entry, leader_commit: *leader_commit as int },
             CRaftMessage::AppendResponse { term, success, match_index, follower } => LRaftMessage::AppendResponse { term: *term as int, success: *success, match_index: *match_index as int, follower: *follower as int },
             CRaftMessage::ReadProbe { term, ctx } => LRaftMessage::ReadProbe { term: *term as int, ctx: *ctx as int },

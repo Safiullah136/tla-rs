@@ -461,8 +461,6 @@ impl ExpNode {
         candidate_id: u64,
         last_log_index: u64,
         last_log_term: u64,
-        commit: u64,
-        commit_term: u64,
     ) -> (granted: bool)
         requires
             old(self).inv(),
@@ -473,9 +471,8 @@ impl ExpNode {
         let ghost l_entry = self.log@;
         let ghost s_entry = replay(l_entry);
 
-        // -- open the message group -- (the candidate's commit position is
-        //    carried but this specimen does not implement LCommitByVote)
-        let ghost m = rv_msg(term, candidate_id, last_log_index, last_log_term, commit, commit_term);
+        // -- open the message group --
+        let ghost m = rv_msg(term, candidate_id, last_log_index, last_log_term);
         self.open_recv(Ghost(m));
 
         // -- step down if the candidate's term is newer: closes action #1 --
@@ -598,8 +595,6 @@ impl ExpNode {
         term: u64,
         granted: bool,
         voter: u64,
-        commit: u64,
-        commit_term: u64,
     )
         requires
             old(self).inv(),
@@ -611,7 +606,7 @@ impl ExpNode {
         let ghost s_entry = replay(l_entry);
 
         // -- open the message group --
-        let ghost m = vr_msg(term, granted, voter, commit, commit_term);
+        let ghost m = vr_msg(term, granted, voter);
         self.open_recv(Ghost(m));
 
         // -- higher term: step down; a follower counts no votes, so this
@@ -1195,13 +1190,13 @@ impl ExpNode {
             Option::Some(msg) => {
                 match msg {
                     ExpMsg::RequestVote {
-                        term, candidate_id, last_log_index, last_log_term, commit, commit_term,
+                        term, candidate_id, last_log_index, last_log_term,
                     } => {
                         let _ = self.handle_request_vote(
-                            term, candidate_id, last_log_index, last_log_term, commit, commit_term);
+                            term, candidate_id, last_log_index, last_log_term);
                     },
-                    ExpMsg::VoteResponse { term, granted, voter, commit, commit_term } => {
-                        self.handle_vote_response(term, granted, voter, commit, commit_term);
+                    ExpMsg::VoteResponse { term, granted, voter } => {
+                        self.handle_vote_response(term, granted, voter);
                     },
                     ExpMsg::AppendEntries {
                         term, leader, prev_index, prev_term, entry_term, value, has_entry,
@@ -1512,11 +1507,11 @@ pub fn demo_certificate() {
     }
     let mut node = ExpNode::new(1u64, 2u64, peers, Ghost(c));
     node.on_timeout();
-    let _granted = node.handle_request_vote(5u64, 2u64, 0u64, 0u64, 0u64, 0u64);
-    let _refused = node.handle_request_vote(5u64, 3u64, 0u64, 0u64, 0u64, 0u64);
+    let _granted = node.handle_request_vote(5u64, 2u64, 0u64, 0u64);
+    let _refused = node.handle_request_vote(5u64, 3u64, 0u64, 0u64);
     node.on_timeout();
-    node.handle_vote_response(6u64, false, 2u64, 0u64, 0u64);
-    node.handle_vote_response(6u64, false, 3u64, 0u64, 0u64);
+    node.handle_vote_response(6u64, false, 2u64);
+    node.handle_vote_response(6u64, false, 3u64);
     proof {
         assert(log_inv(node.log@, node.c@));
         assert(fully_closed(node.log@));

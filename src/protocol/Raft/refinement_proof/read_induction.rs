@@ -64,7 +64,7 @@ verus! {
             StepKind::StepDown { .. } => { assert(read_cleared(s_)); },
             StepKind::GrantVote { .. } => { assert(read_cleared(s_)); },
             StepKind::RejectVote { .. } => { assert(read_kept(s, s_)); },
-            StepKind::CommitByVote { .. } => { assert(read_kept(s, s_)); },
+            StepKind::LearnCommit { .. } => { assert(read_kept(s, s_)); },
             StepKind::ReceiveVoteGranted { .. } => { assert(read_kept(s, s_)); },
             StepKind::FollowerHeartbeat { .. } => { assert(read_cleared(s_)); },
             StepKind::FollowerAppend { .. } => { assert(read_cleared(s_)); },
@@ -72,9 +72,7 @@ verus! {
             StepKind::StaleAppend { .. } => { assert(read_cleared(s_)); },
             StepKind::HandleAppendResponse { .. } => { assert(read_kept(s, s_)); },
             StepKind::HandleAppendReject { .. } => { assert(read_kept(s, s_)); },
-            StepKind::PreVote => { assert(read_kept(s, s_)); },
-            StepKind::GrantPreVote { .. } => { assert(read_kept(s, s_)); },
-            StepKind::RejectPreVote { .. } => { assert(read_kept(s, s_)); },
+            StepKind::ShareCommit { .. } => { assert(read_kept(s, s_)); },
             StepKind::ReadRequest { .. } => {},
             // [A9] the membership steps touch only the configuration and the log
             StepKind::LoadConfig => { assert(read_kept(s, s_)); },
@@ -343,9 +341,7 @@ verus! {
             StepKind::FollowerAppend { .. } => { assert(false); },
             StepKind::RejectAppend { .. } => { assert(false); },
             StepKind::StaleAppend { .. } => { assert(false); },
-            StepKind::PreVote => { assert(false); },
-            StepKind::GrantPreVote { .. } => { assert(false); },
-            StepKind::RejectPreVote { .. } => { assert(false); },
+            StepKind::ShareCommit { .. } => { assert(false); },
             _ => { assert(st.sent.len() == 0); assert(false); },
         }
     }
@@ -443,9 +439,7 @@ verus! {
             StepKind::FollowerAppend { .. } => { assert(false); },
             StepKind::RejectAppend { .. } => { assert(false); },
             StepKind::StaleAppend { .. } => { assert(false); },
-            StepKind::PreVote => { assert(false); },
-            StepKind::GrantPreVote { .. } => { assert(false); },
-            StepKind::RejectPreVote { .. } => { assert(false); },
+            StepKind::ShareCommit { .. } => { assert(false); },
             _ => { assert(st.sent.len() == 0); assert(false); },
         }
     }
@@ -490,9 +484,7 @@ verus! {
             StepKind::FollowerAppend { .. } => { assert(false); },
             StepKind::RejectAppend { .. } => { assert(false); },
             StepKind::StaleAppend { .. } => { assert(false); },
-            StepKind::PreVote => { assert(false); },
-            StepKind::GrantPreVote { .. } => { assert(false); },
-            StepKind::RejectPreVote { .. } => { assert(false); },
+            StepKind::ShareCommit { .. } => { assert(false); },
             _ => { assert(st.sent.len() == 0); assert(false); },
         }
     }
@@ -1666,9 +1658,7 @@ verus! {
                     StepKind::FollowerAppend { .. } => { assert(false); },
                     StepKind::RejectAppend { .. } => { assert(false); },
                     StepKind::StaleAppend { .. } => { assert(false); },
-                    StepKind::PreVote => { assert(false); },
-                    StepKind::GrantPreVote { .. } => { assert(false); },
-                    StepKind::RejectPreVote { .. } => { assert(false); },
+                    StepKind::ShareCommit { .. } => { assert(false); },
                     _ => { assert(st.sent.len() == 0); assert(false); },
                 }
             }

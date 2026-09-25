@@ -651,8 +651,7 @@ verus! {
                     LRaftMessage::VoteResponse { voter, .. } => p.src == voter,
                     LRaftMessage::AppendEntries { leader, .. } => p.src == leader,
                     LRaftMessage::AppendResponse { follower, .. } => p.src == follower,
-                    LRaftMessage::PreVote { candidate, .. } => p.src == candidate,
-                    LRaftMessage::PreVoteResponse { voter, .. } => p.src == voter,
+                    LRaftMessage::CommitInfo { .. } => true,
                     LRaftMessage::ReadProbe { .. } => true,
                     LRaftMessage::ReadAck { voter, .. } => p.src == voter,
                     LRaftMessage::ReadIndexResp { .. } => true,
@@ -1222,8 +1221,6 @@ verus! {
                             term: req_term,
                             granted: true,
                             voter: c.my_id,
-                            commit: 0int,
-                            commit_term: 0int,
                         }]);
 
                         // Packet shape equalities from new-packet rule + action shape.
@@ -1231,8 +1228,6 @@ verus! {
                             term: req_term,
                             granted: true,
                             voter: c.my_id,
-                            commit: 0int,
-                            commit_term: 0int,
                         });
                         assert(p.msg->VoteResponse_term == req_term);
                         assert(p.msg->VoteResponse_voter == c.my_id);

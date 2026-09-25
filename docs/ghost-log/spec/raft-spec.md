@@ -11,7 +11,7 @@
 | raft.tla | 我们 | 差别 |
 |---|---|---|
 | Timeout | `LTimeout` | raft.tla 自投票走消息，我们直接把自己放进 `votes_granted`（raft-rs 做法） |
-| RequestVote / HandleRequestVoteRequest | `LTimeout` 发送、`LGrantVote` / `LRejectVote` | 授票一致；拒票我们无 guard（任何请求都可拒，B1：raft-rs 在本任期已知 leader 时拒票，raft.tla 无此理由；拒票永远安全）；我们的 RequestVote 多带 commit/commit_term（H3，供 `LCommitByVote`） |
+| RequestVote / HandleRequestVoteRequest | `LTimeout` 发送、`LGrantVote` / `LRejectVote` | 授票一致；拒票我们无 guard（任何请求都可拒，B1：raft-rs 在本任期已知 leader 时拒票，raft.tla 无此理由；拒票永远安全）；raft-rs 随投票请求 / 拒票附带的 commit 位置在 spec 里是另一条消息 `CommitInfo`（H3，`LShareCommit` / `LLearnCommit`） |
 | HandleRequestVoteResponse | `LReceiveVoteGranted` | raft.tla 还记 `votesResponded`，我们不记 |
 | BecomeLeader | `LBecomeLeader` | raft.tla 初始化 nextIndex = Len+1、matchIndex = 0；我们置空 map（next_index 在 A3 是未标记的影子字段） |
 | ClientRequest | `LClientRequest` | 一致；raft-rs 当选时追加的空条目也经此闭合（value_view 读空载荷） |
@@ -23,8 +23,8 @@
 | DropStaleResponse / DuplicateMessage / DropMessage | 无对应动作 | 网络是只增不减的集合，重复投递和丢包隐含在模型里，效果等价 |
 | **Restart** | **无** | 未建模崩溃重启与持久化边界；对 tikv 是真实缺口，见 §6 |
 
-我们多出、raft.tla 没有的动作（都是 raft-rs 行为，安全证明已覆盖）：`LCommitByVote`
-（maybe_commit_by_vote）、`LFollowerStaleAppend`（`m.index < committed` 捷径）、`LLoseElection`
+我们多出、raft.tla 没有的动作（都是 raft-rs 行为，安全证明已覆盖）：`LShareCommit` / `LLearnCommit`
+（maybe_commit_by_vote，2026-09-24 前叫 `LCommitByVote`）、`LFollowerStaleAppend`（`m.index < committed` 捷径）、`LLoseElection`
 （多数拒票后同任期退位）、`LHandleAppendReject` 的 hint 回退。
 
 **门外功能与 spec 的关系**（A7–A10 的依据）：spec 是抽象状态机（任期、角色、投票、日志、提交位置、
@@ -53,6 +53,24 @@ index 0），视图统一读作 0 拒绝。(b) `LCommitByVote` 的 `vote_term <=
 PreVote 也做 commit-by-vote，放宽守卫要把安全证明的 commit 见证（`ServerCommitPrefix` 的"由 ≤ 本任期的
 某任期提交"）改掉，而那条见证正是 H4 捷径（prev < commit ⟹ 答 match = commit）的论证：跨任期继承的
 commit 对中间任期 leader 的日志不成立。这条路径按 B26 挡在端口边界外，记为 finding。
+
+**pre-vote 的精简（spec 精简第一项，2026-09-24）**：上面那套 pre-vote 专用机制退役。现在 spec 里只有一个
+与 pre-vote 无关的一般机制：消息 `CommitInfo { term, commit, commit_term }`（发送者当前任期、它担保的
+已提交位置和那条日志的任期，0/0 表示"没有"），动作 `LShareCommit(commit, commit_term)`（任何节点、任何
+时候、状态不变、一条广播包，要求位置不超过自己的 commit 且任期对得上）和 `LLearnCommit(info_term, commit,
+commit_term)`（非 leader、本地那条的任期对得上就把 commit 推过去；取代 `LCommitByVote`，守卫原样保留）。
+`PreVote` / `PreVoteResponse` 两种消息、`LPreVote` / `LGrantPreVote` / `LRejectPreVote` 三个动作删掉，
+`RequestVote` / `VoteResponse` 的 `commit` / `commit_term` 字段删掉（回到 raft.tla 的形状）。port 版代码
+一侧：pre-vote 请求 ↦ `CommitInfo{term − 1, …}`，pre-vote 拒绝回复 ↦ `CommitInfo{term, …}`，pre-vote
+同意回复 ↦ 不建模（零分量消息），投票请求 / 回复 ↦ 原消息 + 一条 `CommitInfo`（一对多，同一条心跳带读探针
+的办法）。`ReadIndexResp` 仍直接触发 `LLearnCommit`（它自带 leader 的 commit 位置；leader 一段里连发多条
+答复，塞不下第二个分量）。安全证明：`VoteCommitInfoOk` 改成 `CommitInfoOk`（网络里每条 `CommitInfo` 和
+每条读答复都是真的），pre-vote 的证明分支删掉。`LLearnCommit` 的 `info_term <= current_term`（B26）这次
+**没有**去掉：去掉它要放宽 `ServerCommitPrefix` / `ResponsesAgree` / `VotesAgree`，而 follower 从更高任期
+学到的 commit 会让 H4 捷径对过时 leader 发出假的复制应答，反驳要沿选举先后而不是任期大小做归纳，A9 的
+`TermConfigOk`（选举点由更早任期提交）也一并受影响；账在 roadmap.md。净变化：删 4 个动作、2 种消息、
+2 组字段，加 2 个动作、1 种消息；B26 收窄到"pre-vote 请求的任期比本节点高 2 以上"，B24 保留（同意回复
+不带 commit 位置，改为视图约定的前提）。LNextAtomic 26 → 24 分支。
 
 **A7-4 再加一个动作 `LAbdicate`**：raft-rs 的 check_quorum 让 leader 在**同任期**退成 follower（一个选举
 周期内活跃 follower 不过半）。`LStepDown` 要更高任期、`LLoseElection` 要 Candidate，都不匹配，而这一步改
@@ -102,7 +120,7 @@ next_index 影子视图（V3）下无人闭合，退役。
 |---|---|---|
 | H1 | `maybe_append`：条目已存在且 term 相同，不改日志回 success | `ae_log_after` 幂等 |
 | H2 | `maybe_append`：prev 匹配但 term 冲突 → 截断未提交尾部后追加（`conflict ≤ committed` 则 fatal） | 截断进 spec：`s_.log = log.take(prev).push(entry)`，guard `prev ≥ commit_index`（`truncate_ok`）；安全证明需在截断下重建 |
-| H3 | `maybe_commit_by_vote`：拒票时若本地 `term(m.commit) == m.commit_term` 则 commit 推到 `m.commit` | 新动作 `LCommitByVote`；RequestVote / VoteResponse 增 `commit, commit_term`；消息不变量"指向已提交前缀" |
+| H3 | `maybe_commit_by_vote`：拒票时若本地 `term(m.commit) == m.commit_term` 则 commit 推到 `m.commit` | 新动作 `LCommitByVote`；RequestVote / VoteResponse 增 `commit, commit_term`；消息不变量"指向已提交前缀"。2026-09-24 起改为独立消息 `CommitInfo` 与 `LShareCommit` / `LLearnCommit`（§1 末） |
 | H4 | `handle_append_entries` 捷径：`m.index < committed` 直接回 success，match = committed | 新动作 `LFollowerStaleAppend` |
 | H5 | RequestVoteResponse 不携带 voter 的 last_log | spec 消息删去两字段 |
 | H6 | 自发动作在消息组内发生（收到响应后 `bcast_append`、当选后追加空条目） | `label_compatible`：自发动作对任意触发者兼容（只改 log 层） |
@@ -121,6 +139,9 @@ VoteResponse   { term, granted, voter, commit, commit_term }
 AppendEntries  { term, leader, prev_index, prev_term, entry_term, value, has_entry, leader_commit }
 AppendResponse { term, success, match_index, follower }
 ```
+
+（2026-09-24 起 `RequestVote` / `VoteResponse` 不再带 `commit` / `commit_term`，那两个字段成了独立消息
+`CommitInfo { term, commit, commit_term }`，见 §1 末的精简记录。）
 
 同日的拆分与清理：`raft.rs` 只留精化目标，复合层搬到 `raft_composite.rs`（转译器 `--extra-input`
 拼接）；`LNextAtomic` 收到 18 分支（严格分支摘掉，`LFollowerHeartbeat` 独立）；通用动作去掉
@@ -148,8 +169,8 @@ applied）。
 | `LReadAck(term, ctx)` | `handle_heartbeat` 回声 context（应答的第 1 分量） | `term == current_term`；不改状态 |
 | `LReadRecvAck(term, ctx, voter)` | `handle_heartbeat_response` 的 `recv_ack` + `advance` | Leader、同任期、ctx 挂起；给 ctx 加 voter；达 quorum 则弹出到 ctx 为止的全部读，退役其 context，逐条回 `ReadIndexResp`（只回转发来的） |
 
-follower 收到 `ReadIndexResp` 走已有的 `LCommitByVote(term, index, term)`（raft-rs 的 `maybe_commit(m.index, m.term)`），
-`VoteCommitInfoOk` 覆盖这种包（读索引是 leader 本任期已提交的条目）。LNextAtomic 22 → 26 分支。
+follower 收到 `ReadIndexResp` 走已有的 `LLearnCommit(term, index, term)`（2026-09-24 前叫 `LCommitByVote`；raft-rs 的 `maybe_commit(m.index, m.term)`），
+`CommitInfoOk`（原 `VoteCommitInfoOk`）覆盖这种包（读索引是 leader 本任期已提交的条目）。LNextAtomic 22 → 26 分支。
 `read_ctxs` 用插入递归定义（vstd 的 `Set::new` 现在返回 `Option`），`read_pos` 用 `choose`（context 在
 守卫下唯一）。
 
@@ -212,7 +233,7 @@ a unique id as request_ctx"），spec 把它写成守卫，端口把它写成调
 所以回声多数派与 `term_voters[b]` 不交，两个多数派必交（`lemma_quorums_meet`），矛盾。不变量
 `ReadsBlocked` 把"阻塞项 b 的选民没有给这条及之后的读回过声（队列里的 acks、网络里的 ReadAck 包都算）"
 带在每条挂起的读上；context 唯一性保证网络里没有属于旧一轮的回声。`ReadyReadsOk` 还给出读索引是
-`commit_log` 里本任期的条目，这就是 follower 侧 `LCommitByVote` 所需的 `commit_info_ok`。分布式模型的
+`commit_log` 里本任期的条目，这就是 follower 侧 `LLearnCommit` 所需的 `commit_info_ok`。分布式模型的
 路由规则为此放宽一处：`ReadIndexResp` 的目的地由消息自带的 `origin` 决定（`routed_msg` / 组合定理的
 `pkt_dst`），因为 leader 是在处理别人的回声时答复第三方的读。
 
