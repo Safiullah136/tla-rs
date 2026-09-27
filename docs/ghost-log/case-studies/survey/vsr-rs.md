@@ -3,7 +3,7 @@
 **Bottom line up front.** The code shape is the best of anything surveyed — 1,045 LOC,
 a literal `on_message`/`on_idle`/`drain_messages` state machine, zero async, zero
 `unsafe`, zero atomics, zero `Arc`/`Mutex`, zero `HashMap`. And it is nevertheless a
-**否**, for two independent and each individually fatal reasons:
+**No**, for two independent and each individually fatal reasons:
 
 1. **Nobody uses it.** The author has never published it to crates.io (the name is held
    by an unrelated 740-byte placeholder crate uploaded by a third party); 0 reverse
@@ -266,7 +266,7 @@ Port cost is the lowest of any candidate. Spec+proof still dominates, as always.
   even start.
 - **Bugs are not safety-typed:** 2 liveness, 1 framing/serialization, 1 host-contract.
 
-## 8. Verdict: **否**
+## 8. Verdict: **No**
 
 The code is a dream port target — 1,045 LOC, a textbook `on_message`/`drain` state
 machine, full view change and recovery, not one `async`, `unsafe`, atomic, lock, or

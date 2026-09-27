@@ -83,6 +83,6 @@ From `systems/aptos/overview.md`, `modeling-brief.md` §6.2/§6.3, and `repro/`.
 - **Overlap with Specula**: direct on the code, but Specula's two bugs are an async-runtime misuse and a bootstrap `assert!`, neither found by model checking.
 - **Bug typing**: not safety; one liveness, one panic-in-host-storage.
 
-## 8. Verdict: **否**
+## 8. Verdict: **No**
 
 Quorum Store fails the method's hard constraints where it matters: the shared `BatchStore` is built on `DashMap` plus an `AtomicU64` with mixed `SeqCst`/`Relaxed` orderings, batches are processed by per-message `tokio::spawn` across shards, and the behaviours Specula considered interesting are precisely cross-task interleavings, GC timing and durability — none of which a sequential-handler ghost log models. There is no agreement-style safety property to prove; the crisp invariants are shallow and the valuable ones are availability/liveness, outside the method. Both Specula bugs (oneshot re-poll busy-spin; bootstrap epoch `assert!`) live in host/runtime/storage code and would not be surfaced by our obligations. **Biggest risk**: spending months to verify a ~2K-LOC sync sliver while the reported bugs and the real risk surface stay in the unverified concurrent host.

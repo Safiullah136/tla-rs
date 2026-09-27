@@ -1,90 +1,90 @@
-# Jetpack 演绎验证(tla-rs)可行性评估 & Gap 报告
+# Feasibility Assessment & Gap Report: Deductive Verification of Jetpack (tla-rs)
 
-- **范围**:评估能否用 tla-rs 的 `tla+2tlars` 前端,把 `jetpack.tla` 直接转成可演绎验证(Verus)的实现。
-- **方法**:并行深读两边,逐条对照 —— (a) Jetpack 的 TLA+ 用了哪些构造;(b) tla-rs 的 TLA+→Verus 前端(`transpiler/src/tla/{tokenizer,parser,translator}.rs`)实际支持哪些。
-- **输入来源**:`stonysystems/jetpack` 仓库 `tla/` 目录:`jetpack.tla`(808 行)、`base_raft.tla`(652)、`jetpack_raft_composition.tla`(437)。**注意:这些文件不在 tla-rs 仓库内。**
-
----
-
-## TL;DR(结论先行)
-
-**直接 `jetpack.tla → jetpack.rs` 不可行。** 根本原因是**建模范式正交**,叠加十余项前端 gap(部分直接解析报错,部分**静默产出语义错误的 Verus**)。
-
-要让 Jetpack 走 tla-rs 演绎验证,**必须先把三个模块压平、并整体重写成 per-replica 单进程规范**——这是**重写协议模型**,不是转译能自动完成的。
-
-唯一的好消息:Jetpack 是**纯 safety、action-level**(只有 `[]` 不变式,无 `WF_`/`SF_`/`<>` 活性),这一面对 transpiler 友好。
+- **Scope**: assess whether the `tla+2tlars` front end of tla-rs can turn `jetpack.tla` directly into an implementation that can be deductively verified (in Verus).
+- **Method**: a close reading of both sides in parallel, compared item by item: (a) which constructs Jetpack's TLA+ uses; (b) what the TLA+→Verus front end of tla-rs (`transpiler/src/tla/{tokenizer,parser,translator}.rs`) actually supports.
+- **Input sources**: the `tla/` directory of the `stonysystems/jetpack` repository: `jetpack.tla` (808 lines), `base_raft.tla` (652), `jetpack_raft_composition.tla` (437). **Note: these files are not in the tla-rs repository.**
 
 ---
 
-## 1. 最根本的 gap:建模范式正交
+## TL;DR (conclusion first)
 
-| | **Jetpack TLA+** | **tla-rs 前端期待的输入** |
+**Going directly from `jetpack.tla → jetpack.rs` is not feasible.** The root cause is that the **modeling paradigms are orthogonal**, compounded by more than ten front-end gaps (some cause outright parse errors, others **silently produce semantically wrong Verus**).
+
+For Jetpack to go through tla-rs deductive verification, **the three modules must first be flattened and rewritten wholesale as a per-replica single-process spec**. That is **rewriting the protocol model**, not something translation can do automatically.
+
+The one piece of good news: Jetpack is **pure safety and action-level** (only `[]` invariants, no `WF_`/`SF_`/`<>` liveness), and that side of it is friendly to the transpiler.
+
+---
+
+## 1. The most fundamental gap: orthogonal modeling paradigms
+
+| | **Jetpack TLA+** | **Input the tla-rs front end expects** |
 |---|---|---|
-| 状态 | 全局多-server 数组:`currentTerm[i]`、`log[i][j][k]`、`msgs` 是全网消息袋 | 单进程单状态记录 `s`,每个变量是本 replica 的一个字段 |
-| 动作 | 显式带 server 下标:`HandlePreacceptRequest(i, m)`、更新 `arr[i]` | `Next(s, s_, c)`,无 server 下标,本地 `s→s_` 转移 |
-| 组合 | 靠 `INSTANCE base + wrapper` 拼装,单文件不可验证 | 单模块自洽 |
-| 变量数 | composition 共 **32 个变量**(多为 Map-of-Map / bag) | fixture 通常 4~10 个标量字段 |
+| State | Global multi-server arrays: `currentTerm[i]`, `log[i][j][k]`; `msgs` is a network-wide message bag | A single state record `s` for a single process; each variable is a field of this replica |
+| Actions | Explicitly take a server index: `HandlePreacceptRequest(i, m)`, updating `arr[i]` | `Next(s, s_, c)`, no server index, a local `s→s_` transition |
+| Composition | Assembled with `INSTANCE base + wrapper`; no single file can be verified on its own | A single self-contained module |
+| Variable count | The composition has **32 variables** in total (mostly Map-of-Map / bags) | Fixtures usually have 4~10 scalar fields |
 
-**证据**:`jetpack.tla:139-171` 变量经 `[i \in Server \|-> ...]` 初始化;动作 `SendBeginRecovery(i)`(:452)写 `arr[i]`。对照 tla-rs 自带 fixture `transpiler/tests/tla_examples/Raft.tla:12` —— `currentTerm/state` 是**标量**,动作**不带下标**。前端 `translator.rs:4977-4986` 把每个 `VARIABLE` 映射成 `LState` 的一个字段,没有 `[Server -> T]` 每-server 数组的概念。
+**Evidence**: in `jetpack.tla:139-171` the variables are initialized via `[i \in Server \|-> ...]`; the action `SendBeginRecovery(i)` (:452) writes `arr[i]`. Compare the fixture that ships with tla-rs, `transpiler/tests/tla_examples/Raft.tla:12`: there `currentTerm/state` are **scalars** and actions **take no index**. The front end (`translator.rs:4977-4986`) maps each `VARIABLE` to a field of `LState` and has no notion of a per-server `[Server -> T]` array.
 
-> 这不是"语法差一点",而是两种不同的协议建模哲学。前端能把 `currentTerm[i]` 塞进去(当成一个 Map 字段),但**语义是"单个全局状态记录里放了一堆 Map",与真实分布式语义不对齐**。
+> This is not a case of "the syntax is slightly off"; these are two different philosophies of protocol modeling. The front end can stuff `currentTerm[i]` in (as a Map field), but **the semantics then become "a single global state record holding a pile of Maps", which does not line up with real distributed semantics**.
 
 ---
 
-## 2. Blocker 清单(直接报错 / 静默错译)
+## 2. Blocker list (outright errors / silent mistranslation)
 
-| # | Gap | Jetpack 证据 | transpiler 证据 | 后果 |
+| # | Gap | Jetpack evidence | transpiler evidence | Consequence |
 |---|---|---|---|---|
-| B1 | **全局多-server 数组 vs 单进程** | `jetpack.tla:139-171`, `base_raft.tla:97-109` | `translator.rs:4959-4986` 无 per-server 概念 | 范式不匹配,需整体重写 |
-| B2 | **`@`(EXCEPT 旧值引用)解析直接报错** | `[currentTerm EXCEPT ![i] = @ + 1]` 遍布 base_raft | `parser.rs` `parse_primary_expr(659-762)` 对 `At` 无分支 → `Err("Unexpected token: At")` | **整份文件解析失败** |
-| B3 | **嵌套 `EXCEPT ![i][j]` 静默错译** | `jetpack.tla:386-388` `[log EXCEPT ![i][j]=..]` | `translator.rs:2078-2119` 生成并列 `f.insert(i,v).insert(j,v)`,而非 `f.insert(i, f[i].insert(j,v))` | **不报错,产出语义错误的 spec** |
-| B4 | **`INSTANCE ... WITH` 多模块组合被丢弃** | `composition:86-91` `INSTANCE base_raft` / `INSTANCE jetpack WITH ...` | `parser.rs:277-307` 解析进 `module.instances`,但 `translator.rs:3162-3186` **从不读取它** | 静默丢掉被实例化模块的全部定义 |
-| B5 | **消息袋 `@@` / `:>` 无 token** | `msgs @@ (m :> 1)`(`jetpack.tla:201-217`) | `tokenizer.rs` 无 `@@`/`:>` 的 `TokenKind` | 词法层就挂 |
-| B6 | **异构 record 合并成单 struct、字段默认 `int`** | 9 种消息 + `View`/`JPool`(含 `SUBSET`/函数值字段) | `generate_record_structs(translator.rs:4913-4946)`,字段类型 `.unwrap_or("int")(:4941)` | 集合/序列/嵌套字段全部错型 |
-| B7 | **无任何真实多-server 规约端到端跑通的证据** | — | fixture 全标注 "simplified/for testing";`tla_examples_test.rs:441-660` 只 `assert contains("pub struct LState")` 之类子串,**不验证可编译/可验证** | 绿色测试**不能**作为可行性背书 |
+| B1 | **Global multi-server arrays vs a single process** | `jetpack.tla:139-171`, `base_raft.tla:97-109` | `translator.rs:4959-4986` has no per-server notion | Paradigm mismatch; needs a wholesale rewrite |
+| B2 | **`@` (the EXCEPT old-value reference) is a hard parse error** | `[currentTerm EXCEPT ![i] = @ + 1]` all over base_raft | `parser.rs` `parse_primary_expr(659-762)` has no branch for `At` → `Err("Unexpected token: At")` | **The whole file fails to parse** |
+| B3 | **Nested `EXCEPT ![i][j]` is silently mistranslated** | `jetpack.tla:386-388` `[log EXCEPT ![i][j]=..]` | `translator.rs:2078-2119` generates flat, side-by-side inserts `f.insert(i,v).insert(j,v)` instead of `f.insert(i, f[i].insert(j,v))` | **No error, but a semantically wrong spec comes out** |
+| B4 | **Multi-module composition via `INSTANCE ... WITH` is dropped** | `composition:86-91` `INSTANCE base_raft` / `INSTANCE jetpack WITH ...` | `parser.rs:277-307` parses it into `module.instances`, but `translator.rs:3162-3186` **never reads it** | Every definition of the instantiated modules is silently lost |
+| B5 | **No tokens for the message bag's `@@` / `:>`** | `msgs @@ (m :> 1)` (`jetpack.tla:201-217`) | `tokenizer.rs` has no `TokenKind` for `@@`/`:>` | Fails already in the lexer |
+| B6 | **Heterogeneous records are merged into one struct, with fields defaulting to `int`** | 9 message kinds + `View`/`JPool` (with `SUBSET`/function-valued fields) | `generate_record_structs(translator.rs:4913-4946)`, field type `.unwrap_or("int")(:4941)` | Set/sequence/nested fields all get the wrong type |
+| B7 | **No evidence that any real multi-server spec runs end to end** | — | The fixtures are all labeled "simplified/for testing"; `tla_examples_test.rs:441-660` only checks substrings such as `assert contains("pub struct LState")` and **does not check that the output compiles or verifies** | Green tests **cannot** be taken as evidence of feasibility |
 
 ---
 
-## 3. Hard 清单(需逐个补实现)
+## 3. Hard list (each needs its own implementation work)
 
-| # | Gap | 证据 | 说明 |
+| # | Gap | Evidence | Notes |
 |---|---|---|---|
-| H1 | 数组更新一律 `Map.insert`,丢 `Seq` 类型 | `translator.rs:2083` | `log`(Seq)/`votes`(Set)被当 Map,`.len/.insert` 类型不匹配 |
-| H2 | `RECURSIVE` 被静默跳过、无 `decreases` | `parser.rs:161-174` | `AddMessages`/`RemoveCmd`/`Dedup` 等递归 helper 过不了终止性检查 |
-| H3 | 集合推导只支持单变量 | `parser.rs:770-828` | `{[a,b] : a \in Q, b \in R}`(`Resubmit`:687)直接解析报错 |
-| H4 | `CHOOSE` 在 exec 路径不可执行 | `jetpack.tla:195-196, 597`;`translator.rs:2421` → ghost `choose` | 需替换成确定性可执行搜索(求最值 / tie-break) |
-| H5 | `Quorum = SUBSET + Cardinality` | `jetpack.tla:184-193` → `.powerset()` | 幂集不可枚举;需重写成"ack 计数 * 2 > N"判据 |
-| H6 | `\o` 序列拼接被当八进制转义 | `tokenizer.rs:741` 报 "Expected octal digits after \\o" | `RemoveCmd`/`Dedup` 依赖它 |
-| H7 | `LAMBDA` / `SelectSeq` 无支持 | `FilterNoOps==SelectSeq(seq, LAMBDA ...)`(:243) | 需补 token + 翻译到 `iter().filter()` |
-| H8 | 32 变量巨型状态 + 跨模块 `UNCHANGED` | `composition:35-80` | 类型推断/EXCEPT 错误风险随嵌套度放大 |
+| H1 | Array updates are always `Map.insert`, losing the `Seq` type | `translator.rs:2083` | `log` (Seq)/`votes` (Set) are treated as Maps, so the types of `.len/.insert` do not match |
+| H2 | `RECURSIVE` is silently skipped, with no `decreases` | `parser.rs:161-174` | Recursive helpers such as `AddMessages`/`RemoveCmd`/`Dedup` cannot pass the termination check |
+| H3 | Set comprehensions support only a single variable | `parser.rs:770-828` | `{[a,b] : a \in Q, b \in R}` (`Resubmit`:687) is a hard parse error |
+| H4 | `CHOOSE` is not executable on the exec path | `jetpack.tla:195-196, 597`; `translator.rs:2421` → ghost `choose` | Must be replaced by a deterministic, executable search (take the extremum / break ties) |
+| H5 | `Quorum = SUBSET + Cardinality` | `jetpack.tla:184-193` → `.powerset()` | The powerset cannot be enumerated; must be rewritten as an "ack count * 2 > N" test |
+| H6 | `\o` sequence concatenation is mistaken for an octal escape | `tokenizer.rs:741` reports "Expected octal digits after \\o" | `RemoveCmd`/`Dedup` depend on it |
+| H7 | No support for `LAMBDA` / `SelectSeq` | `FilterNoOps==SelectSeq(seq, LAMBDA ...)` (:243) | Needs new tokens + translation to `iter().filter()` |
+| H8 | A giant 32-variable state + cross-module `UNCHANGED` | `composition:35-80` | The risk of type-inference/EXCEPT errors grows with the nesting depth |
 
 ---
 
-## 4. 对 transpiler 友好的点(可复用)
+## 4. What is transpiler-friendly (reusable)
 
-- **纯读路径可解析**:`f[i][j]` 多维读、`Cardinality`、`SUBSET`/`UNION`/`DOMAIN`、`CHOOSE` 选主、嵌套 record —— 解析层都可用(`parser.rs:1106/1999/588-597`、`translator.rs:2610`)。**前端是"能读不能可靠写"**。
-- **纯 safety、无活性**:Jetpack 只有 `[]` 不变式,没有 `WF_`/`SF_`/`<>`。省掉了时序/公平性这一大块。
+- **Pure read paths parse**: multi-dimensional reads `f[i][j]`, `Cardinality`, `SUBSET`/`UNION`/`DOMAIN`, `CHOOSE` for picking a leader, and nested records all work at the parsing level (`parser.rs:1106/1999/588-597`, `translator.rs:2610`). **The front end "can read but cannot reliably write".**
+- **Pure safety, no liveness**: Jetpack has only `[]` invariants and no `WF_`/`SF_`/`<>`. That removes the whole temporal/fairness area.
 
 ---
 
-## 5. 结论与路线建议
+## 5. Conclusion and recommended route
 
-**核心结论**:两侧独立分析一致 —— **不能拿真实 `jetpack.tla` 直接走这条链**。瓶颈不在"缺几个算符",而在"范式正交 + 写入路径(`@`/嵌套 `EXCEPT`/类型)/多模块 组合 全都不可靠"。
+**Core conclusion**: the two independent analyses agree that **the real `jetpack.tla` cannot go straight down this pipeline**. The bottleneck is not "a few missing operators" but "orthogonal paradigms + a write path (`@`/nested `EXCEPT`/types) and multi-module composition that are all unreliable".
 
-三条可选路线:
+There are three possible routes:
 
-| 路线 | 做什么 | 工作量 | 评价 |
+| Route | What it involves | Effort | Assessment |
 |---|---|---|---|
-| **R1. 重写 spec 为单进程** | 把 Jetpack 手工降维成 per-replica `s/s_` 规范(去 `[i]` 维、去 `messages` bag、quorum 改计数、CHOOSE 改确定性),再走 tla-rs pipeline | 大 | **推荐的长期路线**,但先做最小切片验证 |
-| **R2. 扩展 transpiler 前端** | 给前端补 `@`/嵌套 `EXCEPT`/`INSTANCE` 内联/per-server 数组/类型推断 | 更大(改工具本身) | 通用但回报周期长,可作为副产物 |
-| **R3. 绕过 TLA+ 前端,直接手写 Verus spec** | 参照 `src/protocol/Paxos/paxos.rs`,手写 Jetpack 恢复层的最小 Verus spec | 中 | **对"恢复层单值 agreement"最小切片最快** |
+| **R1. Rewrite the spec as single-process** | Manually reduce Jetpack to a per-replica `s/s_` spec (drop the `[i]` dimension, drop the `messages` bag, turn quorums into counts, make CHOOSE deterministic), then run it through the tla-rs pipeline | Large | **The recommended long-term route**, but validate a minimal slice first |
+| **R2. Extend the transpiler front end** | Add `@`/nested `EXCEPT`/`INSTANCE` inlining/per-server arrays/type inference to the front end | Larger (changes the tool itself) | General, but slow to pay off; can come as a by-product |
+| **R3. Bypass the TLA+ front end and hand-write the Verus spec** | Following `src/protocol/Paxos/paxos.rs`, hand-write a minimal Verus spec of Jetpack's recovery layer | Medium | **Fastest for the minimal slice, "single-value agreement in the recovery layer"** |
 
-**推荐的第一步**:走 **R3 的一个最小切片** —— 手写"恢复层 3-phase 单值 agreement + assumed base 契约"的 Verus spec(单进程 `s/s_` 风格),复用 repo 里已闭合的 Paxos 证明模式。它绕开了本报告列出的**所有 blocker**(不碰 TLA+ 前端、不碰多-server 数组、不碰 INSTANCE),是把"Jetpack-in-Verus"这条路走通的最小可行单元。R1/R2 作为后续放大。
+**Recommended first step**: take **a minimal slice of R3**, i.e. hand-write a Verus spec of "3-phase single-value agreement in the recovery layer + an assumed base contract" (single-process `s/s_` style), reusing the proof pattern of the Paxos proof already closed in the repo. It sidesteps **every blocker** listed in this report (it touches neither the TLA+ front end, nor multi-server arrays, nor INSTANCE), and it is the smallest viable unit for getting the "Jetpack-in-Verus" route to work. R1/R2 scale it up afterwards.
 
 ---
 
-## 附:证据来源
+## Appendix: evidence sources
 
-- Jetpack TLA+:`stonysystems/jetpack@jetpack` 分支 `tla/{jetpack,base_raft,jetpack_raft_composition}.tla`
-- tla-rs 前端:`transpiler/src/tla/{tokenizer,parser,translator}.rs`、`transpiler/src/main.rs`(pipeline 子命令)、`transpiler/tests/tla_examples/*.tla`、`transpiler/tests/.../tla_examples_test.rs`
-- tla-rs 输入范式参照:`src/tla+/TwoPhase/Twophase.tla`(verus2tla 反向生成的单进程范式)
+- Jetpack TLA+: `stonysystems/jetpack@jetpack` branch, `tla/{jetpack,base_raft,jetpack_raft_composition}.tla`
+- tla-rs front end: `transpiler/src/tla/{tokenizer,parser,translator}.rs`, `transpiler/src/main.rs` (the pipeline subcommands), `transpiler/tests/tla_examples/*.tla`, `transpiler/tests/.../tla_examples_test.rs`
+- Reference for the tla-rs input paradigm: `src/tla+/TwoPhase/Twophase.tla` (the single-process paradigm, generated in reverse by verus2tla)

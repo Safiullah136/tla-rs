@@ -1,822 +1,961 @@
-# raft-rs 移植审计（diff-1 分类账 + diff-2 纯加行账）
+# raft-rs port audit (diff-1 ledger + diff-2 pure-addition ledger)
 
-> 阶段 2 A1 起建，2026-09-07。对象：tikv/raft-rs @
-> `ad13f3d90780f53aea2488c6a4b76c0d334bf136`（v0.7.0-29-gad13f3d，2026-05-13），
-> 钉在 `third_party/raft-rs.lock`；`scripts/fetch_raftrs.sh` 取回参考副本，
-> `scripts/port_diff.sh` 逐模块量化本账本的每一条。
-> 章节：§1 纪律 · §2 允许变换（含移植前探针的实测量） · §3 裁剪与配置门 · §4 diff-1 逐条账 ·
-> §5 A2 契约 · §6 A5 契约账 · §7 diff-2 规则 · §8 差分测试 · §9 性能。代码文件头引用的 "§4" 是 §4。
+> Started in stage 2 at A1, 2026-09-07. Subject: tikv/raft-rs @
+> `ad13f3d90780f53aea2488c6a4b76c0d334bf136` (v0.7.0-29-gad13f3d, 2026-05-13),
+> pinned in `third_party/raft-rs.lock`; `scripts/fetch_raftrs.sh` fetches the reference copy, and
+> `scripts/port_diff.sh` measures every entry of this ledger module by module.
+> Sections: §1 discipline · §2 allowed transformations (with the pre-port probe's measurements) ·
+> §3 trimming and the configuration gate · §4 diff-1 item-by-item ledger · §5 A2 contracts ·
+> §6 A5 contract ledger · §7 diff-2 rules · §8 differential testing · §9 performance. The "§4" cited
+> in code file headers is this §4.
 
-本文档是"移植版 = 原版"这一主张的静态证据链。两笔 diff 分开记账：
+This document is the static chain of evidence for the claim "the port = the original". The two
+diffs are recorded in separate ledgers:
 
-- **diff-1（移植差）**：原码 → 可编译版。零 ghost。每处变换归入 §2 允许清单的
-  某一类，逐条记入 §4。
-- **diff-2（插桩差）**：可编译版 → 插桩版。**纯加行**：每一行都是 ghost/proof 行，
-  lint 可查（§5）。
+- **diff-1 (the port diff)**: original source → compilable version. No ghost code. Every
+  transformation falls into one category of the §2 allowed list and is recorded item by item in §4.
+- **diff-2 (the instrumentation diff)**: compilable version → instrumented version. **Pure
+  additions**: every line is a ghost/proof line, which a lint can check (§5).
 
 ---
 
-## 1. 移植纪律
+## 1. Porting discipline
 
-1. **移植 ≠ 重写**。结构、分解、调用图、语句顺序原样保留。函数不合并、不拆分、
-   不重排；控制流不改写。
-2. **只在 Verus 子集拒收处做变换**，且变换必须属于 §2 清单。清单外的需求 = 先扩
-   清单（记理由），再动代码。
-3. **每类变换须满足"性能等价或可论证优于"**（探针 §4 决定 2 附带条款）。
-4. **模块布局与公开类型形状贴着 raft-rs 排**：文件一一对应（`src/ports/raftrs/`
-   镜像 `raft-rs/src/`），公开 API 同名同形，为 tikv drop-in 保兼容（roadmap §4）。
-5. **gate 用配置或退化常量，不用改码**（§3）。被 gate 的路径若与保留路径缠绕，
-   钉退化常量使其成为死分支，代码保留原样。
-6. **payload 不透明**：entry data 存 `Vec<u8>` 透传，协议层不解释。
-7. **许可与署名**：raft-rs 为 Apache-2.0（etcd 血统）。每个移植文件保留原版
-   版权头，`//!` 移植头放在其后；本仓库 LICENSE 侧的 NOTICE 在 A1 收尾时补。
+1. **Porting ≠ rewriting**. Structure, decomposition, call graph and statement order are kept as
+   they are. Functions are not merged, split or reordered; control flow is not rewritten.
+2. **Transform only where the Verus subset rejects the code**, and only with a transformation from
+   the §2 list. A need the list does not cover means extending the list first (with the reason
+   recorded), and only then touching the code.
+3. **Every category of transformation must be "performance-equivalent or demonstrably better"**
+   (the rider attached to decision 2 in probe §4).
+4. **Module layout and public type shapes follow raft-rs closely**: files correspond one to one
+   (`src/ports/raftrs/` mirrors `raft-rs/src/`), and the public API keeps the same names and
+   shapes, preserving compatibility as a drop-in for tikv (roadmap §4).
+5. **Gate with configuration or degenerate constants, not with code changes** (§3). If a gated path
+   is entangled with a retained path, pin a degenerate constant so that it becomes a dead branch,
+   and leave the code as it is.
+6. **Payloads are opaque**: entry data is stored as `Vec<u8>` and passed through; the protocol layer
+   does not interpret it.
+7. **License and attribution**: raft-rs is Apache-2.0 (of etcd lineage). Every ported file keeps
+   the original copyright header, with the `//!` port header placed after it; the NOTICE next to
+   this repository's LICENSE is to be added when A1 wraps up.
 
-## 2. 允许变换清单（diff-1 类别，含实测量）
+## 2. Allowed transformations (diff-1 categories, with measurements)
 
-| 类别 | 编号 | 变换 | 实测量 | 性能论证 |
+| Category | No. | Transformation | Measured | Performance argument |
 |---|---|---|---|---|
-| slog 日志 | T1 | 宏调用整块删除 | 87 次调用 / 501 行 | 零开销：日志本就在热路径外或被 level 门 |
-| protobuf 访问器 | T2 | `get_x()` / `set_x()` / `mut_x()` → 字段访问；类型换 `eraftpb.rs` 自有结构 | 366 处 | 等价或优（去掉 accessor 间接层） |
-| 组合子 | T3 | iterator 链 → 显式循环；闭包内联 | 148 链 / 103 闭包 | 等价（rustc 对两者生成同等代码） |
-| 泛型单态化 | T4 | `T: Storage` → `PortStorage`；`Raft<T>`/`RaftCore<T>` 去类型参数，Deref 套娃拆为显式 `self.r.x`；实参位 impl-Trait → 具体类型 | 31 签名点 | 等价（单态化即 rustc 本来的产物） |
-| unsafe 消除 | T5 | `MajorityConfig::committed_index` 的 MaybeUninit 栈数组 → 定长数组 + 长度 | 2 处（同一函数） | 等价（n ≤ 7 定长栈数组） |
-| 排序 | T6 | `sort_unstable_by` → 带规约的插入排序 | 4 处 | 等价（n ≤ 7 时 std 内部本就退化为插入排序） |
-| 集合类型 | T7 | `VecDeque` → `Vec`；`HashMap`/`HashSet` 保留（vstd 覆盖） | 3 处（raw_node ReadState 队列） | 队列长度常量级，等价 |
-| 字符串/格式化 | T8 | `format!`/`String`/Display 外提到 external 模块 | 19 处（errors/Display） | 非热路径 |
-| 其他 | T9 | `mem::take` 系、`Option` 组合子等零星子集问题的局部改写 | ~6 处 | 逐条记 |
+| slog logging | T1 | delete macro calls as whole blocks | 87 calls / 501 lines | zero cost: logging is already off the hot path or gated by log level |
+| protobuf accessors | T2 | `get_x()` / `set_x()` / `mut_x()` → field access; types replaced by the port's own structs in `eraftpb.rs` | 366 sites | equivalent or better (removes the accessor indirection) |
+| combinators | T3 | iterator chains → explicit loops; closures inlined | 148 chains / 103 closures | equivalent (rustc generates equivalent code for both) |
+| generic monomorphization | T4 | `T: Storage` → `PortStorage`; drop the type parameter from `Raft<T>`/`RaftCore<T>` and unfold the nested Deref into explicit `self.r.x`; argument-position impl-Trait → concrete type | 31 signature sites | equivalent (monomorphization is what rustc produces anyway) |
+| unsafe removal | T5 | the MaybeUninit stack array in `MajorityConfig::committed_index` → fixed-size array + length | 2 sites (same function) | equivalent (fixed-size stack array, n ≤ 7) |
+| sorting | T6 | `sort_unstable_by` → insertion sort with a specification | 4 sites | equivalent (for n ≤ 7, std already falls back to insertion sort internally) |
+| collection types | T7 | `VecDeque` → `Vec`; `HashMap`/`HashSet` kept (covered by vstd) | 3 sites (raw_node ReadState queue) | queue length is bounded by a constant; equivalent |
+| strings/formatting | T8 | move `format!`/`String`/Display out into an external module | 19 sites (errors/Display) | not on the hot path |
+| other | T9 | local rewrites for scattered subset issues such as the `mem::take` family and `Option` combinators | ~6 sites | recorded item by item |
 
 
-**移植前探针（2026-09-06，`scripts/raftrs_compat_probe.py`，剔除 `#[cfg(test)]`）**：非测试代码 7,265 行，
-不兼容构造以语句为粒度嵌在协议核心函数体内（`step()` 开头 40 行的 term 级联全部在子集内，中间嵌一个
-15 行的 `info!` 宏），所以"整体标 external 以免移植"不可行，只能逐语句变换。实测量：组合子链 148、
-slog 宏 87 次 / 501 行、protobuf 访问器 366、泛型 / trait 签名点 31、unwrap / 断言 259、闭包 103、排序 7、
-unsafe 2（同一函数）、浮点 0；raft_log.rs 独占 116 处 unwrap 是 A2 主战场。探针逼出的三个决定：单态化
-（后在 A2 改为保留泛型、只拆 DerefMut，见 §5）、排序式 quorum 走带规约的插入排序 + 桥引理
-`sorted_desc(m) ∧ v == m[quorum-1] ⟹ |{i: input[i] ≥ v}| ≥ quorum`（决定 2）、entry data 按不透明
-字节透传（决定 3）。
+**Pre-port probe (2026-09-06, `scripts/raftrs_compat_probe.py`, excluding `#[cfg(test)]`)**: the
+non-test code is 7,265 lines. The incompatible constructs sit statement by statement inside the
+bodies of the core protocol functions (the 40-line term cascade at the start of `step()` is
+entirely within the subset, yet a 15-line `info!` macro is embedded in the middle of it), so
+"mark it external wholesale to avoid porting it" is not viable, and the only option is to transform
+statement by statement. Measurements: 148 combinator chains, 87 slog macro calls / 501 lines, 366
+protobuf accessors, 31 generic / trait signature sites, 259 unwraps / assertions, 103 closures, 7
+sorts, 2 unsafe (same function), 0 floating point; raft_log.rs alone accounts for 116 unwraps,
+which makes it A2's main battleground. The probe forced three decisions: monomorphization (later
+changed in A2 to keeping the generics and removing only DerefMut, see §5); sort-based quorum via
+an insertion sort with a specification plus the bridge lemma
+`sorted_desc(m) ∧ v == m[quorum-1] ⟹ |{i: input[i] ≥ v}| ≥ quorum` (decision 2); and entry data
+passed through as opaque bytes (decision 3).
 
-每条 §4 记录必须引用一个 T 编号。另设两个记账类：**T9-import**（import 路径
-重锚定：端口住在更大的 crate 里，`crate::` 与外部 crate 名需改指
-`crate::ports::raftrs::{,shims::}`，由 `scripts/port_seed.py` 机械执行并逐文件计数）
-与 **T9-lib**（raft-rs `lib.rs` 的镜像 `mod.rs`）。
+Every §4 entry must cite a T number. There are two additional ledger classes: **T9-import**
+(re-anchoring import paths: the port lives inside a larger crate, so `crate::` and external crate
+names must be redirected to `crate::ports::raftrs::{,shims::}`; `scripts/port_seed.py` does this
+mechanically and counts it per file) and **T9-lib** (`mod.rs`, the mirror of raft-rs's `lib.rs`).
 
-**A1 实测（2026-09-07）**：编译通过只用到了 T1、T2、T7、T8、T9。**T3（组合子）、
-T4（单态化）、T5（unsafe）、T6（排序）在 A1 一行未动**——它们是 Verus 验证区的
-子集限制，rustc 本身照单全收；按"每类变换单独可量"的原则推迟到 A2 第 0 步执行。
-T1 的实际做法也比清单更保守：slog 宏不删除，而是由 shim 定义为展开成 `()` 的
-空宏（`shims.rs`），87 处调用 / 501 行原样留在源码里（死代码），仅 util.rs 的
-KV 格式化函数（29 行）真正删除。
+**A1 measurements (2026-09-07)**: getting the port to compile needed only T1, T2, T7, T8 and T9.
+**T3 (combinators), T4 (monomorphization), T5 (unsafe) and T6 (sorting) did not touch a single
+line in A1**: they are subset restrictions of the Verus verified region, and rustc itself accepts
+the code as is. Following the principle that "each category of transformation must be measurable
+on its own", they were deferred to step 0 of A2. T1 was also applied more conservatively than the
+list says: the slog macros are not deleted but defined by a shim as empty macros that expand to
+`()` (`shims.rs`), so the 87 calls / 501 lines stay in the source unchanged (as dead code), and
+only the KV formatting functions in util.rs (29 lines) were actually deleted.
 
-## 3. 裁剪清单与配置门（首投范围：选主 + 复制 + 提交）
+## 3. Trimming list and configuration gate (first-submission scope: leader election + replication + commit)
 
-### 3.1 文件级处置
+### 3.1 File-level disposition
 
-**裁决修订（A1 第 1 天，2026-09-07）**：confchange/* 与 read_only.rs **也移植**，
-不做文件级删除。理由：raft.rs / raw_node.rs / tracker.rs 与它们缠绕（`read_only`
-字段、`Changer`、`ConfChangeI`、joint quorum），文件级删除要在保留文件里做数十处
-手术，直接损害"结构 100% 保真"的主张；而 gate 的语义本就是"不可达"而非"不存在"
-（§3.2）。这两块在 A2 保持 external（不进验证区），A3 不插桩。
+**Revised ruling (A1 day 1, 2026-09-07)**: confchange/* and read_only.rs **are ported too**; they
+are not deleted at file level. Reason: raft.rs / raw_node.rs / tracker.rs are entangled with them
+(the `read_only` field, `Changer`, `ConfChangeI`, joint quorum), so a file-level deletion would
+take dozens of surgical edits in the retained files and directly undermine the claim of "100%
+structural fidelity"; besides, a gate means "unreachable", not "absent", in the first place
+(§3.2). In A2 these two parts stay external (outside the verified region), and A3 does not
+instrument them.
 
-| raft-rs 文件 | 行数 | 处置 |
+| raft-rs file | Lines | Disposition |
 |---|---|---|
-| `confchange/{changer,restore}.rs`, `confchange.rs` | 472 | 移植；成员变更路径按 §3.2 钉死；A2 保持 external |
-| `read_only.rs` | 136 | 移植；ReadIndex 路径按 §3.2 钉死；A2 保持 external |
-| `*/datadriven_test.rs` | 406 | 不移植（`cfg(test)` harness） |
-| `lib.rs` | 599 | 由 `mod.rs` 镜像其非文档部分（宏、别名、模块树、re-export）；文档示例不搬 |
-| （raft-proto crate）`eraftpb.proto` + helpers | — | `eraftpb.rs` 自有结构 + 访问器 + 精确 `compute_size`（T2） |
+| `confchange/{changer,restore}.rs`, `confchange.rs` | 472 | ported; membership-change paths pinned per §3.2; stays external in A2 |
+| `read_only.rs` | 136 | ported; ReadIndex paths pinned per §3.2; stays external in A2 |
+| `*/datadriven_test.rs` | 406 | not ported (`cfg(test)` harness) |
+| `lib.rs` | 599 | `mod.rs` mirrors its non-documentation parts (macros, aliases, module tree, re-exports); doc examples are not carried over |
+| (raft-proto crate) `eraftpb.proto` + helpers | — | the port's own structs in `eraftpb.rs` + accessors + an exact `compute_size` (T2) |
 
-### 3.2 路径级 gate（文件保留，路径钉死）
+### 3.2 Path-level gates (file kept, path pinned)
 
-| 路径 | 钉法 | 效果 |
+| Path | How it is pinned | Effect |
 |---|---|---|
-| snapshot：`handle_snapshot`、`restore`、`prepare_send_snapshot`、`request_snapshot`、`on_persist_snap`、Unstable 的 snapshot 半边 | PortStorage 不压缩 ⟹ `first_index() ≡ 1`、`snapshot()` 恒 Unavailable；Progress 永不进 Snapshot 状态 | 分支存在但不可达（A2 证 Compacted/Unavailable 不可达） |
-| 成员变更：`apply_conf_change`、ConfChange entry 类型、`JointConfig.outgoing` | 成员集固定 = 退化 conf（outgoing 恒空、learners 恒空） | joint quorum 退化为单 majority |
-| ~~prevote：`become_pre_candidate`、`MsgRequestPreVote*`~~ | **A7-2 起在门内**（`pre_vote` 任意；B24–B26） | 差分测试 cfg 1 一直开着 pre_vote |
-| ~~check_quorum / lease：`tick_heartbeat` 的 quorum 检查、`MsgCheckQuorum`~~ | **A7-4 起在门内**：退位闭 `LAbdicate`（新 spec 动作），lease 下忽略投票是回滚的组，对过期 leader 的应答见 A7-2 | 时钟语义本身不证（"活跃"的判定是 bookkeeping） |
-| ReadIndex：`step` 中 `MsgReadIndex*`、`handle_ready_read_index` | 依赖 read_only.rs，随文件 gate 出场 | |
-| ~~leader transfer：`handle_transfer_leader`、`MsgTransferLeader`、`MsgTimeoutNow`~~ | **A7-4 起在门内**：两种消息是零语义 wire 消息（E1），leader 侧 stutter + 一次 `LSendAppendEntries`，目标侧 `LTimeout`（`CAMPAIGN_TRANSFER`）；边界 B28 / B29 | 差分测试 cfg 3 随机发起 transfer |
-| learner / priority：`Progress.is_learner`、~~`Config.priority`~~ | learners 恒空；**priority A7-2 起任意**（只让拒票更多，B1 覆盖；#511 见 B25） | |
-| ~~group commit：`use_group_commit`、`committed_index` 的 group 分支~~ | **A7-3 起在门内**：group 分支的答案不高于多数派位置，同一见证成立（§6.3） | tikv 扩展被证安全；差分测试 cfg 2 开着 group commit |
-| ~~批量 entries：`prepare_send_entries` 一次多条~~ | **A7-5 起在门内**（`max_size_per_msg` 任意）：BR1 捆包视图 + BR2 ghost 分解，`coupling.md` §2.2 | 差分测试 cfg 1 / 3 用 1024 字节 |
-| ~~提议转发：`disable_proposal_forwarding`~~ | **A7-4 起在门内**：follower 转发是零语义 wire 消息（E1），leader 收到走原有 `LClientRequest` | 差分测试各配置一直开着转发（raft-rs 默认） |
-| batch_append / ~~skip_bcast_commit~~ | 默认 false | batch_append 留门外（B30，§6.5 的分析）；**skip_bcast_commit 2026-09-24 起在门内**（§6.9） |
+| snapshot: `handle_snapshot`, `restore`, `prepare_send_snapshot`, `request_snapshot`, `on_persist_snap`, the snapshot half of Unstable | PortStorage never compacts ⟹ `first_index() ≡ 1` and `snapshot()` is always Unavailable; Progress never enters the Snapshot state | the branches exist but are unreachable (A2 proves Compacted/Unavailable unreachable) |
+| membership change: `apply_conf_change`, the ConfChange entry type, `JointConfig.outgoing` | fixed membership = degenerate conf (outgoing always empty, learners always empty) | joint quorum degenerates to a single majority |
+| ~~prevote: `become_pre_candidate`, `MsgRequestPreVote*`~~ | **inside the gate since A7-2** (`pre_vote` arbitrary; B24–B26) | differential-test cfg 1 has had pre_vote on all along |
+| ~~check_quorum / lease: the quorum check in `tick_heartbeat`, `MsgCheckQuorum`~~ | **inside the gate since A7-4**: stepping down closes `LAbdicate` (a new spec action), ignoring a vote under a lease is a group that rolls back, and the reply to a stale leader is covered under A7-2 | the clock semantics themselves are not proved (deciding what counts as "active" is bookkeeping) |
+| ReadIndex: `MsgReadIndex*` in `step`, `handle_ready_read_index` | depends on read_only.rs and is gated out along with that file | |
+| ~~leader transfer: `handle_transfer_leader`, `MsgTransferLeader`, `MsgTimeoutNow`~~ | **inside the gate since A7-4**: both messages are zero-semantics wire messages (E1); on the leader side, a stutter plus one `LSendAppendEntries`; on the target side, `LTimeout` (`CAMPAIGN_TRANSFER`); boundary conditions B28 / B29 | differential-test cfg 3 initiates transfers at random |
+| learner / priority: `Progress.is_learner`, ~~`Config.priority`~~ | learners always empty; **priority arbitrary since A7-2** (it can only cause more vote rejections, covered by B1; for #511 see B25) | |
+| ~~group commit: `use_group_commit`, the group branch of `committed_index`~~ | **inside the gate since A7-3**: the group branch's answer is no higher than the quorum position, so the same witness holds (§6.3) | the tikv extension is proved safe; differential-test cfg 2 has group commit on |
+| ~~batched entries: `prepare_send_entries` sending several at once~~ | **inside the gate since A7-5** (`max_size_per_msg` arbitrary): BR1 bundle view + BR2 ghost decomposition, `coupling.md` §2.2 | differential-test cfg 1 / 3 use 1024 bytes |
+| ~~proposal forwarding: `disable_proposal_forwarding`~~ | **inside the gate since A7-4**: follower forwarding is a zero-semantics wire message (E1), and the leader handles it on receipt through the existing `LClientRequest` | every differential-test configuration has had forwarding on all along (the raft-rs default) |
+| batch_append / ~~skip_bcast_commit~~ | default false | batch_append stays outside the gate (B30, analysis in §6.5); **skip_bcast_commit inside the gate since 2026-09-24** (§6.9) |
 
-### 3.3 配置门总表（差分测试两侧同配置）
+### 3.3 Configuration gate summary (both sides of the differential test use the same configuration)
 
-| 配置 | 值 | 理由 |
+| Setting | Value | Reason |
 |---|---|---|
-| `max_size_per_msg` | 任意（A7-5 起） | 一条 wire 消息 = k 个 spec 步（BR1 / BR2） |
-| `pre_vote` | 任意（A7-2 起） | 2026-09-24 起 pre-vote 消息读作 `CommitInfo`（`LShareCommit` / `LLearnCommit`），同意回复不建模；边界 B24–B26 |
-| `check_quorum` | 任意（A7-4 起） | 退位 = `LStepAside`（2026-09-25 前叫 `LAbdicate`）；lease 忽略投票 = 回滚 |
-| `read_only_option` | Safe（路径不可达） | ReadIndex gate |
-| `batch_append` | false | 一条 AE 一条响应 |
-| `skip_bcast_commit` | 任意（2026-09-24 起） | 少发一轮广播 = 少走几步 spec（§6.9） |
-| `priority` | 任意（A7-2 起） | 拒票守卫已放宽（B1）；term 0 的 #511 路径按 B25 挡在边界 |
-| `disable_proposal_forwarding` | 任意（A7-4 起） | 转发是零语义消息 |
-| `max_inflight_msgs` | 任意（运行时的 `adjust_max_inflight_msgs` / `maybe_free_inflight_buffers` 也在门内，2026-09-24） | 流控是 bookkeeping；next_index 是 ghost 影子，spec 不约束发送时的推进 |
+| `max_size_per_msg` | arbitrary (since A7-5) | one wire message = k spec steps (BR1 / BR2) |
+| `pre_vote` | arbitrary (since A7-2) | since 2026-09-24, pre-vote messages are read as `CommitInfo` (`LShareCommit` / `LLearnCommit`), and granting replies are not modeled; boundary conditions B24–B26 |
+| `check_quorum` | arbitrary (since A7-4) | stepping down = `LStepAside` (called `LAbdicate` before 2026-09-25); ignoring a vote under a lease = roll back |
+| `read_only_option` | Safe (path unreachable) | ReadIndex gate |
+| `batch_append` | false | one response per AE |
+| `skip_bcast_commit` | arbitrary (since 2026-09-24) | one fewer broadcast round = a few fewer spec steps (§6.9) |
+| `priority` | arbitrary (since A7-2) | the vote-rejection guard has been relaxed (B1); the #511 path at term 0 is held at the boundary by B25 |
+| `disable_proposal_forwarding` | arbitrary (since A7-4) | forwarding is a zero-semantics message |
+| `max_inflight_msgs` | arbitrary (the runtime `adjust_max_inflight_msgs` / `maybe_free_inflight_buffers` are inside the gate too, 2026-09-24) | flow control is bookkeeping; next_index is a ghost shadow, and the spec does not constrain how it advances on send |
 
-（首版在 spec 对表文档里，2026-09-07 迁入此处。每开一项少一行：这张表是覆盖率的进度条。）
+(The first version lived in the spec mapping-table document and moved here on 2026-09-07. Each item
+opened removes a row: this table is the progress bar for coverage.)
 
-## 4. diff-1 分类账（每处变换一行）
+## 4. diff-1 ledger (one row per transformation)
 
-`scripts/port_diff.sh` 的 added/removed 数由本表逐条解释（端口文件头 4 行
-`//!` 不计）。**A1 收口（2026-09-07）**：20 个模块、原版 10,001 行 → removed 171、
-added 183、逐字保留 **98%**；`verus --crate-type=dylib --compile src/lib.rs` 出
-`liblib.so`，全 crate 门 1256 项 0 错误 0 trigger 注记不变（端口全部在 verus!
-之外，Verus 默认视为 external，A1 无需任何标记）。
+This table accounts, entry by entry, for the added/removed counts reported by `scripts/port_diff.sh`
+(the 4-line `//!` header of each port file is not counted). **A1 wrap-up (2026-09-07)**: 20
+modules, 10,001 lines in the original → removed 171, added 183, **98%** kept verbatim;
+`verus --crate-type=dylib --compile src/lib.rs` produces `liblib.so`, and the whole-crate gate is
+unchanged at 1256 items, 0 errors, 0 trigger notes (the port lies entirely outside verus!, which
+Verus treats as external by default, so A1 needed no annotations at all).
 
-### 4.0 端口自有文件（无原文对应）
+### 4.0 The port's own files (no counterpart in the original)
 
-| 文件 | 类 | 内容 |
+| File | Class | Contents |
 |---|---|---|
-| `mod.rs` | T9-lib, T1, T7 | raft-rs `lib.rs` 镜像：模块树、`pub use`、`prelude`；`fatal!` 改为直接 `panic!`（原版先经 slog 打 crit 再 panic，消息保留）；`HashMap`/`HashSet` 别名由 fxhash 改 std `RandomState`（T7；键为 peer id，条目个位数） |
-| `shims.rs` | T1, T9 | `slog`：`Logger` 单元类型 + 六个展开为 `()` 的空宏（`warn` 经 crate 根 `#[macro_export]` 别名绕开内建属性名冲突）；`rand`：`rng().random_range(a..b)` 为进程级 xorshift64*（选举超时抖动，区间内任意值合法）；`fail`：`fail_point!` 空宏；`raft_proto`：re-export eraftpb 及 helpers、`protocompat`、`prelude` |
-| `eraftpb.rs` | T2 | proto 消息 → `pub` 字段 struct；载荷字段 `Bytes = Arc<Vec<u8>>`（原版默认构建为 `bytes::Bytes`，§7.2）；singular message 字段用 `Option<_>`（prost/rust-protobuf "present" 语义，getter 缺省返回静态默认值）；提供源码调用到的全部 `get_/set_/mut_/take_/has_` 访问器；`compute_size` 按 protobuf3 线格式精确计算（varint tag/len、缺省省略、字段 16 双字节 tag），保证 `limit_size` 分批与原版逐字节一致；`PbMessage`/`PbMessageExt`/`PbError`；ConfChange 编解码用定长小端布局（仅 gate 路径可达） |
+| `mod.rs` | T9-lib, T1, T7 | mirror of raft-rs `lib.rs`: module tree, `pub use`, `prelude`; `fatal!` becomes a direct `panic!` (the original first logs at crit level through slog and then panics; the message is kept); the `HashMap`/`HashSet` aliases switch from fxhash to std `RandomState` (T7; the keys are peer ids, and there are single-digit numbers of entries) |
+| `shims.rs` | T1, T9 | `slog`: a `Logger` unit type + six empty macros that expand to `()` (`warn` goes through a `#[macro_export]` alias at the crate root to sidestep the name clash with the built-in attribute); `rand`: `rng().random_range(a..b)` is a process-wide xorshift64* (used for election-timeout jitter, where any value in the range is valid); `fail`: an empty `fail_point!` macro; `raft_proto`: re-exports eraftpb and its helpers, `protocompat`, `prelude` |
+| `eraftpb.rs` | T2 | proto messages → structs with `pub` fields; payload fields are `Bytes = Arc<Vec<u8>>` (the original's default build uses `bytes::Bytes`, §7.2); singular message fields use `Option<_>` (prost/rust-protobuf "present" semantics, with the getter returning a static default when the field is absent); provides every `get_/set_/mut_/take_/has_` accessor that the source calls; `compute_size` computes the exact protobuf3 wire-format size (varint tag/len, defaults omitted, two-byte tag for field 16), so `limit_size` splits batches byte-for-byte identically to the original; `PbMessage`/`PbMessageExt`/`PbError`; ConfChange encoding and decoding use a fixed-size little-endian layout (reachable only on gated paths) |
 
-**A3 入口（2026-09-08，信任基最小化，`coupling.md` §7）**：port 自有的
-验证过的入口，原函数原样保留。`raft.rs`：`valid_incoming`（`ensures r ==> step_pre(m)`）、
-`step_checked`、自由函数 `append_msg_ok`；`step_pre` 增三条网络边界条件（B4 成功响应
-`index <= last_index`、B6 `entries.len() <= 1`、B10 `index > 0 ==> log_term > 0`）；`Raft::new`
-的受信契约补记空存储起始状态。`raw_node.rs`：`config_in_gate`/`new_gated`、`gated_msg_type`/
-`step_checked`、`persist_records_check`/`advance_checked`，`persist_contract` 拆为
-`persist_records_ok` + `persist_storage_ok`。`storage.rs`：trait 增 `spec fn spec_hard_state`，
-`initial_state` ensures 绑定它；`MemStorage::initial_state` 的 `clone()` 改逐字段（T3）。
-`errors.rs`：新增 `StepInvalid`/`StepOutsideGate`/`ConfigOutsideGate`/`StoreNotEmpty`/
-`PersistContractViolated`（T9，Display/PartialEq 同步）。
+**A3 entry points (2026-09-08, minimizing the trusted base, `coupling.md` §7)**: verified entry
+points owned by the port; the original functions are kept unchanged. `raft.rs`: `valid_incoming`
+(`ensures r ==> step_pre(m)`), `step_checked`, and the free function `append_msg_ok`; `step_pre`
+gains three network boundary conditions (B4: a success response has `index <= last_index`; B6:
+`entries.len() <= 1`; B10: `index > 0 ==> log_term > 0`); the trusted contract of `Raft::new` now
+also records the empty-storage initial state. `raw_node.rs`: `config_in_gate`/`new_gated`,
+`gated_msg_type`/`step_checked`, `persist_records_check`/`advance_checked`, and `persist_contract`
+is split into `persist_records_ok` + `persist_storage_ok`. `storage.rs`: the trait gains
+`spec fn spec_hard_state`, which the ensures of `initial_state` binds; the `clone()` in
+`MemStorage::initial_state` becomes field-by-field (T3). `errors.rs`: adds
+`StepInvalid`/`StepOutsideGate`/`ConfigOutsideGate`/`StoreNotEmpty`/`PersistContractViolated` (T9,
+with Display/PartialEq updated to match).
 
-**A4 入口（2026-09-08，`coupling.md` §6 / `composition.md`）**：
-`raw_node.rs` `new_gated` 增"本节点是 voter"检查（否则 `ConfigOutsideGate`），`c` 绑定为
-`{servers: range(0, |voters|), my_id: rank(voters, id)}`；`raft.rs` `step_pre` / `valid_incoming`
-增 B20（建模类型 ⟹ `from` 已配置）。port 自有新文件 `compose_bridge.rs`（`Raft::lemma_node_cert`，
-从 `ports/mod.rs` 声明，bench 的模块映射不含它）。
+**A4 entry points (2026-09-08, `coupling.md` §6 / `composition.md`)**: `new_gated` in `raw_node.rs`
+gains a "this node is a voter" check (otherwise `ConfigOutsideGate`), and `c` is bound to
+`{servers: range(0, |voters|), my_id: rank(voters, id)}`; `step_pre` / `valid_incoming` in
+`raft.rs` gain B20 (modeled type ⟹ `from` is configured). New port-owned file `compose_bridge.rs`
+(`Raft::lemma_node_cert`, declared from `ports/mod.rs`; the bench's module mapping does not include
+it).
 
-### 4.1 逐模块条目
+### 4.1 Per-module entries
 
-| 模块 | 原行 | T | 变换 | 备注 |
+| Module | Original lines | T | Transformation | Notes |
 |---|---|---|---|---|
-| 全部 20 个模块 | use 行及内联路径 | T9-import | `crate::` → `crate::ports::raftrs::`；`slog::`/`raft_proto::`/`rand::`/`fail::` → `crate::ports::raftrs::shims::…` | `port_seed.py` 输出：raft 17、raft_log 18、log_unstable 13、raw_node 11、storage 6、tracker 5、progress 1、majority 3、joint 3、errors 1、status 4、util 8、read_only 3、confchange 1、changer 3、restore 8 行 |
-| raft.rs | 31, 157 | T9 | 删 `use getset::Getters;`、`#[derive(Getters)]` | RaftCore 上无 `#[get]` 字段，derive 本就无效 |
-| raft.rs | 32 | T1 | slog 导入列表去掉 `warn`（宏改由 mod.rs 文本作用域提供：`warn` 与内建属性同名，不能经 `use` 再导出；Verus 的 rustc 又拒绝 `#[macro_export]` 别名） | `port_seed.py` 规则化 |
-| raft_log.rs | 22 | T1 | 删 `use …slog::warn;`（同上，`warn` 由 mod.rs 文本作用域提供） | |
-| log_unstable.rs | — | — | 仅 T9-import | |
-| raw_node.rs | 38–40 | — | 仅 T9-import；`#[cfg(feature = "bytes")]` 为假，`Bytes = Vec<u8>` 分支生效（探针决定 3，零改动） | |
-| storage.rs | 31, 35 | T9 | 删 `use getset::{Getters, Setters};`、derive 中的 `Getters, Setters` | RaftState 上无字段属性 |
-| tracker.rs | 29, 33–94, 191–210 | T9 | 删 `use getset::Getters;`、两个 derive 中的 `Getters`、7 行 `#[get = …]`；补两个 `impl` 块手写同名 getter（`voters/learners/learners_next/auto_leave`，`conf/votes/max_inflight`，返回 `&T` 与 getset 一致） | +16 行 |
-| tracker/{progress,inflights,state}.rs | — | — | 仅 T9-import（inflights/state 零改动） | |
-| quorum.rs, quorum/{majority,joint}.rs | — | — | 仅 T9-import（quorum.rs 零改动） | T5/T6 留待 A2 |
-| config.rs | — | — | 零改动 | |
-| errors.rs | 7, 5–50, 69–85 | T8 | 删 `use thiserror::Error;`、两个 derive 中的 `Error`、17 行 `#[error(…)]`、4 处内联 `#[from]`；手写 `Display`（消息逐字同原 `#[error]` 串）、`std::error::Error`、4 个 `From` impl | +55 行 |
-| status.rs | — | — | 仅 T9-import | |
-| util.rs | 9, 16, 91–119 | T1 | 删 slog KV 导入 2 行与 `FormatKeyValueList`/`format_kv_list`（29 行，仅供 `fatal!` 渲染 KV） | 留 2 行注释标记 |
-| read_only.rs, confchange.rs, confchange/{changer,restore}.rs | — | — | 仅 T9-import | gate 模块，A2 保持 external |
-| raft.rs（A3） | `Raft` 结构 | ghost | 加 5 个 ghost 字段 `log`/`c`/`votes_g`/`match_g`/`next_g`（编译期擦除） | coupling.rs 的 α 视图与 ghost log |
-| raft.rs（A3） | `poll`、`step_leader`；quorum/{majority,joint}.rs `vote_result` | ghost | 各加一个 `Ghost(..)` 参数（campaign 标志 / 组开启前的日志 / 计票函数的规约镜像），运行时擦除 | 见预审 §6.1 |
-| raft.rs（A3） | `maybe_send_append` | T3 | `raft_log.entries(next, self.max_msg_size, ..)` → `entries_opt(next, Some(self.max_msg_size), ..)`：`Option` 参数的孪生函数，合同里才能说"`max_size_per_msg == 0` 时至多一条" | `entries` 本身改为调用 `entries_opt` |
-| raft.rs（A3） | `send_append_aggressively` | T3 | `while cond {}` → `loop { …; if !cond { break } }`（调用与判定之间放 ghost 记账） | 同语义 |
-| raft_log.rs（A3） | `slice` 的 store 早返回分支 | T3 | 返回前再调一次 `limit_size`：对遵守 `limit_size` 规则的 store 是恒等，使"至多一条"对任意 store 可查 | |
-| tracker.rs（A3） | `record_vote` | T3 | `votes.entry(id).or_insert(v)` → `if !contains_key { insert }`（Entry API 无 vstd 规约） | 同语义 |
-| tracker.rs、quorum.rs（A3） | `vote_result` 闭包、`AckIndexer::acked_index` | T3 | `get(&id).cloned()` → `match get(&id) { Some(v) => Some(*v), None => None }` | `Option::cloned` 对借用值无精确规约 |
-| shims.rs（A3） | `sort_index_desc` | 受信 ensures | 多一条置换见证（`is_perm`）：commit-index 的多数派证明用 | external_body |
-| eraftpb.rs（A3） | `PbMessage` | spec | 加 `size_positive` 规约方法；`Entry::compute_size` ensures `index > 0 ⟹ r > 0` | `limit_size` 的一条界 |
-| storage.rs（A3） | `Storage::entries` | 受信 ensures | 范围内读取不报 Compacted/Unavailable（可报 LogTemporarilyUnavailable）；结果非空 | raft-rs 文档合同 |
+| all 20 modules | use lines and inline paths | T9-import | `crate::` → `crate::ports::raftrs::`; `slog::`/`raft_proto::`/`rand::`/`fail::` → `crate::ports::raftrs::shims::…` | `port_seed.py` output, in lines: raft 17, raft_log 18, log_unstable 13, raw_node 11, storage 6, tracker 5, progress 1, majority 3, joint 3, errors 1, status 4, util 8, read_only 3, confchange 1, changer 3, restore 8 |
+| raft.rs | 31, 157 | T9 | delete `use getset::Getters;` and `#[derive(Getters)]` | RaftCore has no `#[get]` fields, so the derive did nothing anyway |
+| raft.rs | 32 | T1 | drop `warn` from the slog import list (the macro now comes from the textual scope of mod.rs: `warn` shares its name with a built-in attribute and cannot be re-exported through `use`, and Verus's rustc in turn rejects a `#[macro_export]` alias) | a `port_seed.py` rule |
+| raft_log.rs | 22 | T1 | delete `use …slog::warn;` (as above, `warn` comes from the textual scope of mod.rs) | |
+| log_unstable.rs | — | — | T9-import only | |
+| raw_node.rs | 38–40 | — | T9-import only; `#[cfg(feature = "bytes")]` is false, so the `Bytes = Vec<u8>` branch applies (probe decision 3, no changes) | |
+| storage.rs | 31, 35 | T9 | delete `use getset::{Getters, Setters};` and the `Getters, Setters` in the derive | RaftState has no field attributes |
+| tracker.rs | 29, 33–94, 191–210 | T9 | delete `use getset::Getters;`, the `Getters` in two derives and 7 `#[get = …]` lines; add two `impl` blocks of hand-written getters with the same names (`voters/learners/learners_next/auto_leave`, `conf/votes/max_inflight`, returning `&T` as getset does) | +16 lines |
+| tracker/{progress,inflights,state}.rs | — | — | T9-import only (inflights/state unchanged) | |
+| quorum.rs, quorum/{majority,joint}.rs | — | — | T9-import only (quorum.rs unchanged) | T5/T6 left for A2 |
+| config.rs | — | — | unchanged | |
+| errors.rs | 7, 5–50, 69–85 | T8 | delete `use thiserror::Error;`, the `Error` in two derives, 17 `#[error(…)]` lines and 4 inline `#[from]`s; hand-write `Display` (messages verbatim from the original `#[error]` strings), `std::error::Error` and 4 `From` impls | +55 lines |
+| status.rs | — | — | T9-import only | |
+| util.rs | 9, 16, 91–119 | T1 | delete the 2 slog KV import lines and `FormatKeyValueList`/`format_kv_list` (29 lines, used only by `fatal!` to render KVs) | 2 comment lines left as markers |
+| read_only.rs, confchange.rs, confchange/{changer,restore}.rs | — | — | T9-import only | gated modules; stay external in A2 |
+| raft.rs (A3) | `Raft` struct | ghost | add 5 ghost fields `log`/`c`/`votes_g`/`match_g`/`next_g` (erased at compile time) | the α view in coupling.rs and the ghost log |
+| raft.rs (A3) | `poll`, `step_leader`; `vote_result` in quorum/{majority,joint}.rs | ghost | each gains one `Ghost(..)` parameter (the campaign flag / the log before the group opens / a spec mirror of the vote-counting function), erased at run time | see pre-review §6.1 |
+| raft.rs (A3) | `maybe_send_append` | T3 | `raft_log.entries(next, self.max_msg_size, ..)` → `entries_opt(next, Some(self.max_msg_size), ..)`: a twin function taking an `Option` parameter, which is what lets the contract say "at most one entry when `max_size_per_msg == 0`" | `entries` itself now calls `entries_opt` |
+| raft.rs (A3) | `send_append_aggressively` | T3 | `while cond {}` → `loop { …; if !cond { break } }` (so that ghost bookkeeping can sit between the call and the test) | same semantics |
+| raft_log.rs (A3) | the early-return store branch of `slice` | T3 | call `limit_size` once more before returning: for a store that follows the `limit_size` rule this is the identity, and it makes "at most one entry" checkable for any store | |
+| tracker.rs (A3) | `record_vote` | T3 | `votes.entry(id).or_insert(v)` → `if !contains_key { insert }` (the Entry API has no vstd specification) | same semantics |
+| tracker.rs, quorum.rs (A3) | the `vote_result` closure, `AckIndexer::acked_index` | T3 | `get(&id).cloned()` → `match get(&id) { Some(v) => Some(*v), None => None }` | `Option::cloned` has no precise specification for borrowed values |
+| shims.rs (A3) | `sort_index_desc` | trusted ensures | one more permutation witness (`is_perm`), used by the quorum proof for the commit index | external_body |
+| eraftpb.rs (A3) | `PbMessage` | spec | add a `size_positive` spec method; `Entry::compute_size` ensures `index > 0 ⟹ r > 0` | a bound needed by `limit_size` |
+| storage.rs (A3) | `Storage::entries` | trusted ensures | an in-range read does not return Compacted/Unavailable (it may return LogTemporarilyUnavailable); the result is non-empty | contract documented by raft-rs |
 
-### 4.2 模块进度
+### 4.2 Module progress
 
-| 模块 | 原行数 | 状态 | 逐字保留 | 备注 |
+| Module | Original lines | Status | Kept verbatim | Notes |
 |---|---|---|---|---|
-| eraftpb.rs / shims.rs / mod.rs | (自有) | 编译通过 | n/a | |
-| errors.rs | 174 | 编译通过 | 86% | thiserror 手写 |
-| config.rs | 218 | 编译通过 | 100% | |
-| util.rs | 178 | 编译通过 | 80% | KV 格式化删除 |
-| status.rs | 53 | 编译通过 | 92% | |
-| storage.rs | 812 | 编译通过 | 99% | PortStorage 单态化留 A2 |
-| log_unstable.rs | 556 | 编译通过 | 97% | |
-| raft_log.rs | 1904 | 编译通过 | 99% | A2 义务大户 |
-| quorum.rs + joint + majority | 74+98+255 | 编译通过 | 100/96/98% | T5/T6 留 A2 |
-| tracker.rs + progress/inflights/state | 388+411+426+40 | 编译通过 | 96/99/100/100% | |
-| raft.rs | 2966 | 编译通过 | 99% | |
-| raw_node.rs | 840 | 编译通过 | 98% | |
-| read_only.rs, confchange/* | 136+472 | 编译通过 | 见 port_diff | gate |
+| eraftpb.rs / shims.rs / mod.rs | (port-owned) | compiles | n/a | |
+| errors.rs | 174 | compiles | 86% | thiserror replaced by hand-written code |
+| config.rs | 218 | compiles | 100% | |
+| util.rs | 178 | compiles | 80% | KV formatting deleted |
+| status.rs | 53 | compiles | 92% | |
+| storage.rs | 812 | compiles | 99% | PortStorage monomorphization left for A2 |
+| log_unstable.rs | 556 | compiles | 97% | |
+| raft_log.rs | 1904 | compiles | 99% | carries the bulk of A2's obligations |
+| quorum.rs + joint + majority | 74+98+255 | compiles | 100/96/98% | T5/T6 left for A2 |
+| tracker.rs + progress/inflights/state | 388+411+426+40 | compiles | 96/99/100/100% | |
+| raft.rs | 2966 | compiles | 99% | |
+| raw_node.rs | 840 | compiles | 98% | |
+| read_only.rs, confchange/* | 136+472 | compiles | see port_diff | gated |
 
-A1 验收 = 全部模块在 `verus --compile` 下编译通过 + 本表覆盖全部 removed 行。**已达成（2026-09-07）。**
+A1 acceptance = every module compiles under `verus --compile` + this table covers every removed
+line. **Achieved (2026-09-07).**
 
-## 5. A2：exec 层契约（模块进入 `verus!`，2026-09-07）
+## 5. A2: exec-layer contracts (modules move into `verus!`, 2026-09-07)
 
-A2 = 逐模块进入 `verus!`，清 exec 义务（溢出 / 越界 / unwrap / panic），零协议 ghost。收口 **1742 项
-0 错误 0 注记**（A1 收口 1256）；逐字保留 **91%**（`scripts/port_diff.sh`），新增行几乎全是规约与证明。
-仍 `external_body` 的函数全部是门外路径或受信构造：raft.rs 24 个（快照 6、ReadIndex 1、confchange 3、
-group commit 3、transfer 1、batch 1、inflight 内存调优 3、`new` / `with_default_logger`、`mut_prs` /
-`mut_store` 的 final 式模型、`campaign(&[u8])` 包装、`campaign_transfer_context`）、raw_node.rs 只余
-`new`、read_only.rs 的方法 6 个、confchange/ 整个模块（roadmap §2 按开门代价分类）。
+A2 = move the modules into `verus!` one by one and discharge the exec obligations (overflow /
+out-of-bounds / unwrap / panic), with no protocol ghost code. Wrapped up at **1742 items, 0 errors,
+0 notes** (A1 wrapped up at 1256); **91%** kept verbatim (`scripts/port_diff.sh`), and the added
+lines are almost all specifications and proofs. Every function still marked `external_body` is
+either on a path outside the gate or a trusted construct: 24 in raft.rs (6 snapshot, 1 ReadIndex,
+3 confchange, 3 group commit, 1 transfer, 1 batch, 3 inflight memory tuning, `new` /
+`with_default_logger`, the final-style models of `mut_prs` / `mut_store`, the `campaign(&[u8])`
+wrapper, `campaign_transfer_context`); in raw_node.rs only `new` remains; 6 methods in
+read_only.rs; and the whole confchange/ module (roadmap §2 classifies them by the cost of bringing
+them inside the gate).
 
-**机制决定**（均有探针依据）：
+**Mechanism decisions** (each backed by a probe):
 
-- **Verus 接受 trait 泛型和 Deref 读**：`T: Storage` 保留；`Raft<T>` 经 Deref 读 RaftCore 字段的 388 处
-  原样保留；只有 DerefMut 写不可建模，去掉 `impl DerefMut`（T4-a）后由 rustc 精确报出 73 个写入点，
-  改为 `self.r.x`（T4-b，`scripts/port_deref_writes.py`）。探针原计划的整体单态化和 Deref 摊平**不做**。
-- **panic 家族**：`fatal!/assert!/assert_eq!/debug_assert*/unreachable!/panic!` 在 mod.rs 文本作用域影子
-  定义为调用 `shims::abort(msg) -> !`。A2 时 abort 无 requires（受信，B7）；A5 改为 `requires false`（§6）。
-- **vstd 缺口用 shim 补规约**（`shims.rs` verus! 块）：`Vec::capacity`（`len <= r`）、`HashMap::get_mut`
-  （按 vstd `vec_index_mut` 的 `final()` 形式建模）、`keys_of/set_to_vec`（键快照）、`sort_u64_asc /
-  sort_index_desc`（T6，排序 + 置换见证）、`cmp::min/max`（带契约的 exec 函数）。
-- **Verus 子集实测不支持**（T3 改写点）：`iter().map/collect/enumerate`、`mem::take`、`cmp::min/max`、
-  `is_ok_and/is_some_and`、`Option::map(闭包)`、`sort_*`、`to_vec/drain/retain`、`[a..]/[..b]` 切片、for 里的
-  `continue`、for 头的元组模式、返回类型里的 `'_`、`Box<dyn A+B>`、`std::io::Error`、`String::len`、派生的
-  `Default/Clone`（须手写）、含私有字段的结构体在 open spec 里不可访问字段。
-- **不变量风格**：`type_invariant` 走不通（vstd 的 Vec 变异方法未标 no_unwind），用显式 `wf()`
-  requires/ensures 传递。
+- **Verus accepts trait generics and Deref reads**: `T: Storage` is kept, and so are the 388 places
+  where `Raft<T>` reads RaftCore fields through Deref. Only DerefMut writes cannot be modeled: after
+  `impl DerefMut` is removed (T4-a), rustc pinpoints the 73 write sites, which become `self.r.x`
+  (T4-b, `scripts/port_deref_writes.py`). The wholesale monomorphization and Deref flattening that
+  the probe originally planned are **not done**.
+- **The panic family**: `fatal!/assert!/assert_eq!/debug_assert*/unreachable!/panic!` are shadowed
+  in the textual scope of mod.rs by definitions that call `shims::abort(msg) -> !`. In A2, abort had
+  no requires (trusted, B7); A5 changed it to `requires false` (§6).
+- **Gaps in vstd are filled by shims with specifications** (the verus! block in `shims.rs`):
+  `Vec::capacity` (`len <= r`), `HashMap::get_mut` (modeled in the `final()` style of vstd's
+  `vec_index_mut`), `keys_of/set_to_vec` (key snapshots), `sort_u64_asc / sort_index_desc` (T6,
+  sorting + permutation witness), `cmp::min/max` (exec functions with contracts).
+- **Measured as unsupported by the Verus subset** (the T3 rewrite sites): `iter().map/collect/enumerate`,
+  `mem::take`, `cmp::min/max`, `is_ok_and/is_some_and`, `Option::map(closure)`, `sort_*`,
+  `to_vec/drain/retain`, `[a..]/[..b]` slices, `continue` inside a for loop, tuple patterns in a for
+  header, `'_` in return types, `Box<dyn A+B>`, `std::io::Error`, `String::len`, derived
+  `Default/Clone` (must be written by hand), and, for structs with private fields, field access in
+  an open spec.
+- **Invariant style**: `type_invariant` does not work (vstd's mutating Vec methods are not marked
+  no_unwind), so invariants are passed along through explicit `wf()` requires/ensures.
 
-**按模块的义务处理要点**：
+**How obligations were handled, per module**:
 
-| 模块 | 要点 |
+| Module | Key points |
 |---|---|
-| eraftpb.rs | 手写 Default；take_*/mut_* external_body + ensures；compute_size external_body（原版同样不查溢出） |
-| tracker/{state,inflights,progress}.rs | 环形缓冲 `wf`（窗口在 buffer 内、cap ≤ usize::MAX/2）；`+1` 站点前置 n < u64::MAX |
-| quorum.rs / joint.rs / majority.rs | T5 去 unsafe 栈数组（改 Vec，n ≤ 7）；T6 排序 shim；闭包参数 `requires forall id. check.requires((id,))` |
-| util.rs / tracker.rs / config.rs / errors.rs | limit_size 的 take_while 改循环；`iter_mut` 改键快照 + get_mut；`validate` external_body + 校验结果作 ensures（`2 * election_tick` 前置）；`Io/Other` 载荷改 String |
-| storage.rs | Storage trait 带 `spec fn wf / spec_first_index / spec_last_index` 和方法契约；MemStorage 去 Arc/RwLock（T7，单线程）；快照 / 压缩（gate）external_body；`append` 连续性证明 |
-| log_unstable.rs / raft_log.rs | `wf`：offset 连续、有快照时 offset = 快照索引 + 1；`term(0)` 必为 0 的链条；`scan`（FnMut 回调）与 `all_entries` 留块外。复查修正（2026-09-08）：`maybe_commit / maybe_persist` 的 `is_ok_and` 改写曾把 `term()` 提到 `&&` 之前无条件求值（多一次 storage 读，且对非 Compacted/Unavailable 错误会 abort），改回嵌套 if 恢复原版短路顺序；`shims::rand` 改为 OS 熵播种 |
-| raft.rs | `RaftCore::wf / Raft::wf`、`headroom / index_headroom`、`step_pre(m)`；`iter_mut` 循环改键快照 + `lemma_wf_insert`；`campaign` 字节串标签改 `CampaignType` 枚举（外部包装保留签名）；`poll ↔ campaign` 互递归与 `send_append_aggressively` 的循环标 `exec_allows_no_decreases_clause`（不证终止，记账）；`append_entry(&mut [Entry])` 改 `&mut Vec<Entry>`（T5）；`Structural` derive（T9）；`step_leader` 的提案循环（含 confchange 解析）逐字移入 gate 辅助函数 `check_conf_change_proposals`（external_body + 帧契约）；`has_unapplied_conf_changes` 把 `scan` 的分页循环写开（T3） |
-| raw_node.rs | 全部进验证区（`new` 除外）。`RawNode::wf`；API 前置：`tick / campaign` 需 `headroom`、`propose` 需 `index_headroom`、`step(m)` 需 `step_pre(m)`、`advance*` 需 `records` 非空且 `!auto_leave`；`mem::take → take_vec`、`drain / while let front()` 改 pop_front 循环；Ready/ReadyRecord/LightReady 手写 Default |
-| status.rs / read_only.rs / confchange | 块外 / 类型进块方法 external / 永久 external（门外） |
+| eraftpb.rs | hand-written Default; take_*/mut_* are external_body + ensures; compute_size is external_body (the original does not check for overflow either) |
+| tracker/{state,inflights,progress}.rs | ring-buffer `wf` (window inside the buffer, cap ≤ usize::MAX/2); precondition n < u64::MAX at `+1` sites |
+| quorum.rs / joint.rs / majority.rs | T5 removes the unsafe stack array (now a Vec, n ≤ 7); T6 sorting shim; closure parameters get `requires forall id. check.requires((id,))` |
+| util.rs / tracker.rs / config.rs / errors.rs | the take_while in limit_size becomes a loop; `iter_mut` becomes a key snapshot + get_mut; `validate` is external_body with the validation result as its ensures (precondition for `2 * election_tick`); the `Io/Other` payloads become String |
+| storage.rs | the Storage trait carries `spec fn wf / spec_first_index / spec_last_index` and method contracts; MemStorage drops Arc/RwLock (T7, single-threaded); snapshot / compaction (gated) are external_body; contiguity proof for `append` |
+| log_unstable.rs / raft_log.rs | `wf`: offsets are contiguous, and with a snapshot, offset = snapshot index + 1; the chain of facts showing that `term(0)` must be 0; `scan` (FnMut callback) and `all_entries` stay outside the block. Fix from a re-check (2026-09-08): the `is_ok_and` rewrite in `maybe_commit / maybe_persist` had hoisted `term()` in front of the `&&` and evaluated it unconditionally (one extra storage read, and an abort on errors other than Compacted/Unavailable); it was changed back to nested ifs, restoring the original short-circuit order; `shims::rand` is now seeded from OS entropy |
+| raft.rs | `RaftCore::wf / Raft::wf`, `headroom / index_headroom`, `step_pre(m)`; `iter_mut` loops become a key snapshot + `lemma_wf_insert`; the byte-string label of `campaign` becomes the `CampaignType` enum (an external wrapper keeps the signature); the `poll ↔ campaign` mutual recursion and the loop in `send_append_aggressively` are marked `exec_allows_no_decreases_clause` (termination is not proved; recorded in the ledger); `append_entry(&mut [Entry])` becomes `&mut Vec<Entry>` (T5); `Structural` derive (T9); the proposal loop of `step_leader` (including the confchange parsing) moves verbatim into the gated helper `check_conf_change_proposals` (external_body + frame contract); `has_unapplied_conf_changes` writes out the paging loop of `scan` inline (T3) |
+| raw_node.rs | entirely inside the verified region (except `new`). `RawNode::wf`; API preconditions: `tick / campaign` need `headroom`, `propose` needs `index_headroom`, `step(m)` needs `step_pre(m)`, `advance*` need non-empty `records` and `!auto_leave`; `mem::take → take_vec`; `drain / while let front()` become pop_front loops; hand-written Default for Ready/ReadyRecord/LightReady |
+| status.rs / read_only.rs / confchange | outside the block / types inside the block with external methods / permanently external (outside the gate) |
 
-**暴露到 API 的契约**（A3 接过去，A5 再加一批）：`headroom / index_headroom`（2^64 次选举 / 条目后
-raft-rs 会回绕，以前置条件暴露）；`step_pre(m)`（网络边界的消息有效性：`m.term < MAX`、MsgHup 需
-`promotable`、MsgAppend 需 `append_msg_wf`、MsgReadIndex 需带条目、…，全部由 `valid_incoming` 判定）；
-`advance*` 的 `records` 非空（"advance 必须跟在 ready 之后"）；`Raft::new` 的受信假设（`hard_state.term
-< MAX`、`confchange::restore` 保 wf、起始状态）；`RawNode::new` 的 `config.applied < MAX`；饱和运算：
-`election_elapsed / heartbeat_elapsed += 1`、`UncommittedState` 的字节求和、`max_number += 1`。
+**Contracts exposed at the API** (taken over by A3; A5 adds another batch):
+`headroom / index_headroom` (raft-rs wraps around after 2^64 elections / entries, so this is exposed as a
+precondition); `step_pre(m)` (message validity at the network boundary: `m.term < MAX`, MsgHup
+needs `promotable`, MsgAppend needs `append_msg_wf`, MsgReadIndex must carry an entry, ..., all
+decided by `valid_incoming`); non-empty `records` for `advance*` ("advance must follow ready"); the
+trusted assumptions of `Raft::new` (`hard_state.term < MAX`, `confchange::restore` preserves wf,
+the initial state); `config.applied < MAX` for `RawNode::new`; saturating arithmetic for
+`election_elapsed / heartbeat_elapsed += 1`, the byte sum in `UncommittedState`, and
+`max_number += 1`.
 
-**A2 撞出的潜在 panic / 溢出，按可达性**（判定三问：入口是否 public、违反输入能否由网络或一次合法
-API 调用产生、项目是否文档化了该义务；细节与见证在 `findings.md`）：`n + 1`、`start + count`、
-`entries_size` 累加、tick 计数器需 2^64 次事件，不算；`2 * election_tick` 需 `election_tick >
-usize::MAX/2`，配置校验缺失，价值低；`advance` 不跟在 `ready` 之后是文档化契约，不算；`send_append(to)`
-要求 `to` 在 progress 内，API 契约缺陷；`MsgReadIndex` 不带条目崩 leader——**A5 见证**（findings #2）；
-`maybe_commit` 的 `get_mut(self_id).unwrap()` 与 Specula #3（leader 自我移除后不 step down）成链，
-门内靠 `voters ∋ self.id` 假设掉，**留到 A9** 由验证器在真实语义下标出；非 voter 收 `MsgHup`（`hup()`
-不检查 `promotable`）待定。上游 `step()` 没有任何入参校验，`valid_incoming` 是本端口自加的，对外表述
-时必须区分。
+**Potential panics / overflows that A2 ran into, by reachability** (three questions decide it: is
+the entry point public, can the violating input come from the network or from a single legal API
+call, and has the project documented the obligation; details and witnesses are in `findings.md`):
+`n + 1`, `start + count`, the `entries_size` accumulation and the tick counters need 2^64 events,
+so they do not count; `2 * election_tick` needs `election_tick > usize::MAX/2`, a missing
+configuration check of low value; `advance` not following `ready` is covered by a documented contract,
+so it does not count; `send_append(to)` requires `to` to be in the progress tracker, an API contract
+defect; `MsgReadIndex` without an entry crashes the leader, **witnessed in A5** (findings #2); the
+`get_mut(self_id).unwrap()` in `maybe_commit` chains with Specula #3 (a leader that removes itself
+does not step down), is assumed away inside the gate via `voters ∋ self.id`, and is **left for
+A9**, where the verifier will flag it under the real semantics; a non-voter receiving `MsgHup`
+(`hup()` does not check `promotable`) is undecided. Upstream `step()` does no input validation at
+all; `valid_incoming` is this port's own addition, and any external description must keep the two
+apart.
 
-## 6. A5：panic-freedom 结账（2026-09-22）
+## 6. A5: closing out panic-freedom (2026-09-22)
 
-**做了什么。** `shims::abort`（`fatal!` / `panic!` / `assert!` 的唯一出口，原 B7 "受信 abort"）改为
-`requires false`：每一处 abort 从此是一条证明义务，验证器必须证明它不可达，或者由我们写出它需要的前提。
-全 crate（pinned 0.2026.08.02）**1833 verified / 0 errors**；端口内新增 `[0b-0]`（= A5）标注 136 行，全部是
-契约（requires / ensures / 循环不变量）与证明块，无逻辑改写。**受信残留只剩两处**：`inflights.rs` 的两条
-`debug_assert!` 容量断言（`incoming_cap.is_none()`、`buffer.capacity() == 0`）走 `abort_alloc`
-（`external_body`）——vstd 只把 `Vec` 容量建模为 `len <= cap`，这两条无法陈述，且仅 debug 构建生效。
+**What was done.** `shims::abort` (the single exit for `fatal!` / `panic!` / `assert!`, formerly B7 "trusted abort") now
+has `requires false`: every abort is now a proof obligation, and either the verifier proves it unreachable or we write
+the precondition it needs. The whole crate (pinned 0.2026.08.02) is at **1833 verified / 0 errors**; the port gained 136
+lines tagged `[0b-0]` (= A5), all of them contracts (requires / ensures / loop invariants) and proof blocks, with no logic
+rewritten. **Only two trusted residues remain**: the two `debug_assert!` capacity assertions in `inflights.rs`
+(`incoming_cap.is_none()`, `buffer.capacity() == 0`) go through `abort_alloc` (`external_body`). vstd models `Vec`
+capacity only as `len <= cap`, so these two cannot be stated, and they take effect only in debug builds.
 
-**被显式化的假设（原来藏在"受信 abort"里，现在是契约）**，按入口分：
+**Assumptions made explicit (formerly hidden inside the "trusted abort", now contracts)**, grouped by entry point:
 
-| 假设 | 内容 | 落点 |
+| Assumption | Content | Site |
 |---|---|---|
-| 存储同步 | **存储同步**：`Storage::synchronous()`（`MemStorage` = `!trigger_log_unavailable`），`entries()` 对日志内区间必返回 `Ok`；`next_entries*` / `has_unapplied_conf_changes` 的 `fatal!` 依赖它 | `gate_base`、`new_gated` 要求；trait 新增 spec fn |
-| B22 | 心跳的 `commit <= last_index`（`commit_to` 越界 abort；正确 leader 发 `min(matched, committed)`） | `step_pre` + `valid_incoming` |
-| B23 | **投票胜出时日志已持久化**（`become_leader` 的 `assert_eq!(last_index, persisted)`）：Candidate 收 VoteResponse ⟹ `persisted == last`；单 voter 节点收 MsgHup / MsgTimeoutNow（或 tick 到期）⟹ 同上 | `step_pre` + `valid_incoming`（`incoming_len() != 1 ∨ persisted == last`）；`RawNode::tick` / `campaign` 要求 `singleton_persisted` |
-| ready/advance 配对 | **`ready_matches(rd)`**：`advance*` 收到的就是上一次 `ready()` 交出的那份且期间没 step——编号等于最后一条 record、`rd.hs` 等于 `ready()` 算出的、非 leader 的 outbox 为空 | `advance` / `advance_append` / `advance_append_async` / `advance_checked`、`commit_ready` |
-| 当选时无待持久化 record | `ready()`：刚当选 leader 时没有仍待持久化的条目 record（raft-rs 注释："投票消息在持久化之后才发"） | `ready()` 前置 |
-| apply 游标 | **apply 游标**：`raft_log.applied <= commit_since_index <= committed` 进 `RawNode::wf`；`advance_apply_to(idx)` 要求 `applied <= idx <= commit_since_index` | `wf` + 前置；`Raft::step/tick/ping` 等 25 个函数 ensures 增 "applied 不变、committed 单调" |
-| persist 记录含 term | `persist_records_ok` 增 term 子句（`stable_entries` 也查 term），`persist_records_check` 同步 | raw_node.rs |
-| 非 Follower 任期 ≥ 1 | 非 Follower ⟹ `term >= 1`（`send` 的"投票类消息必带任期"） | `gate_role` |
+| Storage synchrony | **Storage synchrony**: `Storage::synchronous()` (`MemStorage` = `!trigger_log_unavailable`), under which `entries()` must return `Ok` for any range inside the log; the `fatal!` in `next_entries*` / `has_unapplied_conf_changes` relies on it | required by `gate_base` and `new_gated`; new spec fn on the trait |
+| B22 | A heartbeat's `commit <= last_index` (`commit_to` aborts when out of range; a correct leader sends `min(matched, committed)`) | `step_pre` + `valid_incoming` |
+| B23 | **The log is persisted when a vote is won** (`become_leader`'s `assert_eq!(last_index, persisted)`): a Candidate receiving a VoteResponse ⟹ `persisted == last`; a single-voter node receiving MsgHup / MsgTimeoutNow (or whose tick expires) ⟹ the same | `step_pre` + `valid_incoming` (`incoming_len() != 1 ∨ persisted == last`); `RawNode::tick` / `campaign` require `singleton_persisted` |
+| ready/advance pairing | **`ready_matches(rd)`**: what `advance*` receives is exactly what the previous `ready()` handed out, with no step in between: its number equals the last record's, `rd.hs` equals what `ready()` computed, and a non-leader's outbox is empty | `advance` / `advance_append` / `advance_append_async` / `advance_checked`, `commit_ready` |
+| No pending-persist record on election | `ready()`: a node that has just become leader has no entry record still waiting to be persisted (raft-rs comment: "vote messages are sent only after persisting") | precondition of `ready()` |
+| apply cursor | **apply cursor**: `raft_log.applied <= commit_since_index <= committed` goes into `RawNode::wf`; `advance_apply_to(idx)` requires `applied <= idx <= commit_since_index` | `wf` + precondition; the ensures of 25 functions such as `Raft::step/tick/ping` gain "applied unchanged, committed monotone" |
+| persist records include the term | `persist_records_ok` gains a term clause (`stable_entries` also checks the term), with `persist_records_check` updated to match | raw_node.rs |
+| Non-Follower term ≥ 1 | non-Follower ⟹ `term >= 1` (`send`'s "vote-type messages must carry a term") | `gate_role` |
 
-其余是内部契约（不出 `RawNode` 边界）：`send` 的任期规则、`vote_resp_msg_type`、`update_state` /
-`is_paused` / `prepare_send_entries`（非 Snapshot 态、窗口未满）、`become_candidate` / `become_pre_candidate`
-非 Leader、`become_leader` 的空条目永不被拒（`maybe_increase_uncommitted_size` 的 ensures）、`load_state`
-的 commit 区间、`commit_to` / `applied_to` / `maybe_append` / `append` / `slice` / `entries` /
-`must_check_outofbounds` 的区间、`stable_entries` / `stable_snap` / `maybe_persist_snap` / `restore`、
-`has_unapplied_conf_changes` 的分页循环、`find_conflict_by_term` 在未压缩日志里必有答案、
-`set_randomized_election_timeout` 的区间。
+The rest are internal contracts that do not cross the `RawNode` boundary: the term rules of `send`, `vote_resp_msg_type`,
+`update_state` / `is_paused` / `prepare_send_entries` (not in Snapshot state, window not full), `become_candidate` /
+`become_pre_candidate` only from a non-Leader, `become_leader`'s empty entry never being rejected (the ensures of
+`maybe_increase_uncommitted_size`), the commit range of `load_state`, the ranges of `commit_to` / `applied_to` /
+`maybe_append` / `append` / `slice` / `entries` / `must_check_outofbounds`, `stable_entries` / `stable_snap` /
+`maybe_persist_snap` / `restore`, the paging loop of `has_unapplied_conf_changes`, `find_conflict_by_term` always having
+an answer in an uncompacted log, and the range of `set_randomized_election_timeout`.
 
-**验证器标出的站点与见证**：7 处标出，2 处在上游 ad13f3d 上见证 panic（首次 `advance()` 在
-`config.applied > hard_state.commit` 启动后；`MsgReadIndex` 空条目），其余 5 处是宿主契约或测试接口。
-第一处的标出方式值得记：把 gate 的 `c.applied == 0` 放宽、把 `Raft::new` 的信任契约按函数体补精确后，
-验证 `raw_node` 得到且只得到一条错误——构造函数证不出 `commit_since_index <= committed`。逐条判定、
-影响与修法在 `findings.md`（英文，可外发）；见证测试在 `scripts/bench/raftrs/origbench/tests/witness_0b1.rs`。
-`maybe_commit` 的 unwrap 不在此列，留到 A9。
+**Sites flagged by the verifier, and witnesses**: the verifier flagged 7 sites. At 2 of them a panic was witnessed on
+upstream ad13f3d (the first `advance()` after starting with `config.applied > hard_state.commit`; a `MsgReadIndex` with
+empty entries); the other 5 are host contracts or test interfaces. How the first one was flagged is worth recording:
+after relaxing the gate's `c.applied == 0` and making `Raft::new`'s trusted contract match its body exactly, verifying
+`raw_node` produced exactly one error, namely that the constructor cannot prove `commit_since_index <= committed`. The
+item-by-item verdicts, impact and fixes are in `findings.md` (in English, shareable externally); the witness tests are in
+`scripts/bench/raftrs/origbench/tests/witness_0b1.rs`. The unwrap in `maybe_commit` is not among these; it is left for A9.
 
-**被证明不可达（门内）的 abort**，即不需要任何新对外假设：`maybe_append` 的 `conflict <= committed`、
-`truncate_and_append` 越界、`find_conflict_by_term` 的 `None`、`has_unapplied_conf_changes` 的两处、
-`become_candidate` 自 Leader、`vote_resp_msg_type`、`prepare_send_entries` 在 Snapshot 态或满窗、
-`MsgTransferLeader` / `MsgReadIndex` 转发（门外类型）、`become_leader` 的空条目被拒、`stable_entries` /
-`stable_snap` 不匹配（`persist_contract` 已含）、`next_entries` 的存储失败（存储同步）。
+**Aborts proved unreachable (inside the gate)**, i.e. those that need no new external assumption: `maybe_append`'s
+`conflict <= committed`, the out-of-range case in `truncate_and_append`, `find_conflict_by_term`'s `None`, the two in
+`has_unapplied_conf_changes`, `become_candidate` from Leader, `vote_resp_msg_type`, `prepare_send_entries` in Snapshot
+state or with a full window, forwarding of `MsgTransferLeader` / `MsgReadIndex` (gated-out types), `become_leader`'s
+empty entry being rejected, a `stable_entries` / `stable_snap` mismatch (already covered by `persist_contract`), and a
+storage failure in `next_entries` (storage synchrony).
 
-**自我限定。** (1) 存储同步、B23、ready/advance 配对、当选时无待持久化 record 都是宿主契约：本端口把它们写成 `RawNode` 入口的前置条件并在
-`valid_incoming` 里可判定的部分做了判定，但 `RawNode::new` 仍 `external_body`，它的 `wf` 后置里
-新加的 apply 游标子句是**信任**的——这恰是 findings #1 的位置。(2) 对拍与基准不受影响：全部改动是契约，
-无一行执行逻辑变化（diff-2 规则）。
+**Limitations.** (1) Storage synchrony, B23, ready/advance pairing and no pending-persist record on election are all
+host contracts. The port writes them as preconditions at the `RawNode` entry points and checks the decidable parts in
+`valid_incoming`, but `RawNode::new` is still `external_body`, so the apply-cursor clause newly added to its `wf`
+postcondition is **trusted**; this is exactly where findings #1 sits. (2) Differential testing and benchmarks are
+unaffected: every change is a contract, and not a single line of executable logic changed (diff-2 rule).
 
-### 6.1 A7-1：门外消息放宽（2026-09-22）
+### 6.1 A7-1: relaxation for gated-out messages (2026-09-22)
 
-E1 从"队列里每条消息都是建模类型且在 log 里有 Send"放宽为"建模类型的消息才需要"（`coupling.rs`
-的 `wire_msg_ok`）；`step` 开 Recv 组的判据从 `m.term != 0` 改为 `modeled_msg_type`（门内二者一致，
-证明里断言了这一点）。新增引理 `lemma_wire_ok_unmodeled`。方法层与组合定理零改动：网络只由 log
-里的 Send 构造，非建模消息从不进 log。这是 pre-vote、提议转发、leader transfer 三项共用的前置。
+E1 is relaxed from "every message in the queue is of a modeled type and has a Send in the log" to "only messages of a
+modeled type need this" (`wire_msg_ok` in `coupling.rs`). The test `step` uses to open a Recv group changes from
+`m.term != 0` to `modeled_msg_type` (inside the gate the two agree, and the proof asserts this). New lemma:
+`lemma_wire_ok_unmodeled`. The method layer and the composition theorem are unchanged: the network is built only from
+the Sends in the log, and unmodeled messages never enter the log. This is the shared prerequisite for three items:
+pre-vote, proposal forwarding and leader transfer.
 
-### 6.2 A7-2：pre-vote + priority（2026-09-22）
+### 6.2 A7-2: pre-vote + priority (2026-09-22)
 
-配置门开 `pre_vote`、`priority`（§3.3 两行）。spec 侧见 `../spec/raft-spec.md` §1 的更正段；耦合层的
-落点见 `coupling.md` §3.1–§3.2 的 A7-2 表。验证器在端口侧标出三处，全部是排期时预告过的：
+The configuration gate opens `pre_vote` and `priority` (the two rows in §3.3). For the spec side, see the correction
+paragraph in §1 of `../spec/raft-spec.md`; for the sites in the coupling layer, see the A7-2 table in §3.1–§3.2 of
+`coupling.md`. The verifier flagged three sites on the port side, all of them predicted when the work was scheduled:
 
-| 站点 | 验证器的义务 | 处置 |
+| Site | The verifier's obligation | Resolution |
 |---|---|---|
-| `step` 拒绝 PreVote 后 `send()` 的 term 断言 | `self.term == 0` 时应答 term 0 | raft-rs #511（Specula 已报）；**B25** 宿主契约，`valid_incoming` 丢弃 term-0 节点会拒绝的 pre-vote；`findings.md` Finding 3 |
-| 拒绝 PreVote 路径上的 `maybe_commit_by_vote` | `LCommitByVote` 的 `vote_term <= current_term`，`m.term` 是候选人任期 + 1 | 试过放宽 spec：commit 见证 `ServerCommitPrefix` 的任期界被 `log_induction_agree` 的 stale-append 分支消费，放宽即 H4 捷径失去论证（`ResponsesAgree` 反例可构造：跨任期继承的 commit 对中间任期 leader 不成立）。保留 spec，**B26** 挡在边界；`findings.md` Finding 4 |
-| `(check_quorum ∨ pre_vote)` 下对低任期 leader 回 `MsgAppendResponse` | 建模类型的发送要有 spec 动作，`LRejectAppendEntries` 的包是 `success:false`，raft-rs 发的是非拒绝、index 0 | 视图：`success = !reject ∧ index > 0`（index 0 不声称 match）；spec `LRejectAppendEntries` 加第四守卫 `prev == 0 ∧ !has_entry`（prev 0 的空 AE 也可答 0 拒绝：`s_ == s`）；同一视图让 `handle_append_entries` 对空 AE 的接受应答也闭到这条。试过的另一条路（心跳应答改 `success:false`）在安全证明里级联到 `accept_post` 与 refinement oracle，放弃 |
+| The term assertion in `send()` after `step` rejects a PreVote | reply with term 0 when `self.term == 0` | raft-rs #511 (already reported by Specula); **B25** host contract: `valid_incoming` drops the pre-votes that a term-0 node would reject; `findings.md` Finding 3 |
+| `maybe_commit_by_vote` on the path that rejects a PreVote | `LCommitByVote` needs `vote_term <= current_term`, but `m.term` is the candidate's term + 1 | We tried relaxing the spec: the term bound of the commit witness `ServerCommitPrefix` is consumed by the stale-append branch of `log_induction_agree`, so relaxing it leaves the H4 shortcut without an argument (a `ResponsesAgree` counterexample can be built: a commit inherited across terms does not hold for the leader of an intermediate term). The spec is kept, and **B26** blocks this at the boundary; `findings.md` Finding 4 |
+| Replying `MsgAppendResponse` to a lower-term leader under `(check_quorum ∨ pre_vote)` | A send of a modeled type needs a spec action; the packet of `LRejectAppendEntries` is `success:false`, but raft-rs sends a non-rejection with index 0 | View: `success = !reject ∧ index > 0` (index 0 claims no match); the spec's `LRejectAppendEntries` gains a fourth guard `prev == 0 ∧ !has_entry` (an empty AE with prev 0 may also be answered with a rejection at 0: `s_ == s`); the same view also lets `handle_append_entries`'s acceptance reply to an empty AE close to this action. The other route we tried (making the heartbeat reply `success:false`) cascaded in the safety proof into `accept_post` and the refinement oracle, and was abandoned |
 
-其余改动：`term_prelude_msg` 把 PreVote 与同意的 PreVoteResponse 排除在"前奏之后 `m.term == term`"
-之外；`reset` / `become_follower` 只在建模值变化时写 ghost（`vg_changes` / `role_changes`），PreCandidate
-的进出才不留无法闭合的 stutter 段；`role_inv` 加 Follower / PreCandidate ⟹ `votes_g == ∅`；
-PreCandidate 赢后对本消息 `reopen_recv_if` 再 `settle`（证书不依赖"拒绝应答不可能赢"的计票事实）；
-`reset` / `become_follower` 新增"无建模变化 ⟹ log 不变"的 ensures；`poll` 加 `rlimit(60)`。
-结果：pinned 1837 项 0 错误、自动 trigger 0；rolling 同；差分测试 32/32（§8，cfg 1 开着 pre_vote）。
+Other changes: `term_prelude_msg` exempts PreVote and granting PreVoteResponses from "after the prelude,
+`m.term == term`"; `reset` / `become_follower` write ghost state only when a modeled value changes (`vg_changes` /
+`role_changes`), so that entering and leaving PreCandidate does not leave a stutter segment that cannot close; `role_inv`
+gains Follower / PreCandidate ⟹ `votes_g == ∅`; after a PreCandidate wins, it runs `reopen_recv_if` on the current message
+and then `settle` (the certificate does not rely on the vote-counting fact that "a rejection reply cannot win");
+`reset` / `become_follower` gain the ensures "no modeled change ⟹ log unchanged"; `poll` gets `rlimit(60)`.
+Result: pinned 1837 items, 0 errors, 0 auto triggers; rolling the same; differential test 32/32 (§8, cfg 1 has pre_vote on).
 
-### 6.3 A7-3：group commit（2026-09-22）
+### 6.3 A7-3: group commit (2026-09-22)
 
-prove-or-find 的结果是 **prove**：tikv 的 group commit 在证书内被证安全，spec、方法层、安全证明零改动。
+The prove-or-find outcome is **prove**: tikv's group commit is proved safe within the certificate, with no changes to
+the spec, the method layer or the safety proof.
 
-- **一条引理，如预期**。`MajorityConfig::committed_index` 的 A3 见证原来只对 `!use_group_commit`
-  给出"多数派 ack ≥ 返回值"；group 分支的三个出口——`min(m.index, quorum_index)`、单 group 时的
-  `quorum_index`、多 group 时的 `matched.last()`（排序后最小的 match）——都不高于多数派位置
-  `quorum_index`，见证按 `lemma_witness_weaken`（同一 w，界降低）搬过去。ensures 去掉
-  `!use_group_commit` 前件，`JointConfig::committed_index`、`ProgressTracker::maximal_committed_index`
-  同步；leader 的 `maybe_commit` 闭 `LAdvanceCommitIndex` 的证明一行没改。
-- **门**：`gate_base` 去掉 `!group_commit`；`enable_group_commit` 从 `outside_gate()` 变为验证过的
-  入口（`inv` 进出），`assign_commit_groups` / `clear_commit_group` / `check_group_commit_consistent`
-  三个 R1 external_body 转为验证（T3：`if let Some(pr) = get_mut(..)` 改键检查 + `get_mut`，`iter_mut`
-  改键快照循环）。`commit_group_id` 只进 `committed_index` 的分组比较，不进任何视图：
-  `lemma_inv_after_group_change` 证一次赋值保 `inv`。
-- **一处 API 契约（B27）**：`assign_commit_groups` 对每对 `(peer, group)` 断言 `group > 0`（上游文档
-  也这么写）；`abort` 带 `requires false` 后成为 requires。不是缺陷，是输入契约。
-- **差分测试**：新增 cfg 2 = 默认配置 + `enable_group_commit(true)` + 三个 group（1,2 | 3,4 | 5），
-  §8 的矩阵变成 n ∈ {3, 5} × 3 配置 × 8 种子。
+- **One lemma, as expected.** The A3 witness of `MajorityConfig::committed_index` used to give "a quorum has acked ≥ the
+  return value" only for `!use_group_commit`. The three exits of the group branch (`min(m.index, quorum_index)`,
+  `quorum_index` when there is a single group, and `matched.last()` when there are several, i.e. the smallest match after
+  sorting) are all no higher than the quorum position `quorum_index`, so the witness carries over by
+  `lemma_witness_weaken` (same w, lower bound). The ensures drop the `!use_group_commit` antecedent, and
+  `JointConfig::committed_index` and `ProgressTracker::maximal_committed_index` follow suit; the proof that the
+  leader's `maybe_commit` closes `LAdvanceCommitIndex` did not change by a single line.
+- **Gate**: `gate_base` drops `!group_commit`; `enable_group_commit` goes from `outside_gate()` to a verified entry
+  point (`inv` in and out), and the three R1 external_body functions `assign_commit_groups` / `clear_commit_group` /
+  `check_group_commit_consistent` become verified (T3: `if let Some(pr) = get_mut(..)` becomes a key check + `get_mut`,
+  and `iter_mut` becomes a loop over a key snapshot). `commit_group_id` feeds only the group comparison in
+  `committed_index` and enters no view: `lemma_inv_after_group_change` proves that a single assignment preserves `inv`.
+- **One API contract (B27)**: `assign_commit_groups` asserts `group > 0` for each `(peer, group)` pair (the upstream
+  docs say the same); once `abort` carries `requires false`, this becomes a requires. It is not a defect but an input contract.
+- **Differential test**: new cfg 2 = the default configuration + `enable_group_commit(true)` + three groups (1,2 | 3,4 | 5);
+  the matrix in §8 becomes n ∈ {3, 5} × 3 configurations × 8 seeds.
 
-### 6.4 A7-4：提议转发 / leader transfer / check_quorum（2026-09-22）
+### 6.4 A7-4: proposal forwarding / leader transfer / check_quorum (2026-09-22)
 
-配置门开 `check_quorum`、`disable_proposal_forwarding`（§3.3），`MsgTransferLeader` /
-`MsgTimeoutNow` / `MsgCheckQuorum` 出 `gated_msg_type`；`RawNode::transfer_leader` 成为验证过的入口。
+The configuration gate opens `check_quorum` and `disable_proposal_forwarding` (§3.3); `MsgTransferLeader` /
+`MsgTimeoutNow` / `MsgCheckQuorum` are removed from `gated_msg_type`; `RawNode::transfer_leader` becomes a verified entry point.
 
-- **spec 加一个动作 `LAbdicate`**（`../spec/raft-spec.md` §1）：Leader 同任期退成 Follower，清计票，
-  不发包；LNextAtomic 21 → 22 支。安全证明：`invariants.rs` 对 LNextAtomic 的逐支论证自动通过；
-  kind 层加 `Abdicate` 与 LoseElection 同形的 arm；两处 rlimit 悬崖（`lemma_scp_commit_by_vote`
-  拆出 `lemma_commit_by_vote_facts`；端口 `handle_append_entries` 的 rlimit 提到与 `step` 相同）。
-- **check_quorum**：`tick_heartbeat` 的 `MsgCheckQuorum` 自投是本地消息，`step_leader` 里
-  `check_quorum_active` 为假时开 Tick 组、`become_follower(term)`、闭 `LAbdicate`。活跃度扫描
-  `quorum_recently_active` 只动 `recent_active`（不进任何视图，`lemma_inv_after_recent_active`）。
-  lease 下忽略投票（`in_lease`）的路径原来是死码，现在 `settle` 回滚该消息的组。
-- **分派按建模类型而非任期**：`step_*` 的前置从 `m.term != 0 ⟹ Recv 组已开` 改成
-  `modeled ⟹ Recv 组已开、!modeled ⟹ log 已闭`（A7-1 只放宽了 E1，分派仍靠 term 与 modeled 的巧合）。
-  两种 transfer 消息带任期但不建模，这才把巧合拆开。
-- **leader transfer**：`handle_transfer_leader` 从 R1 external_body 转为验证（T3：`get_mut` 只读改
-  `get`，`RaftCore::send_append(to, pr, ..)` 改同体的 `send_append(to)`）；`send_timeout_now` 是零语义
-  发送；目标节点 `hup(true)` → `campaign_kind(Transfer)`，与 A3 的 `LTimeout` 同段。
-- **验证器标出两处，都是边界条件**：**B28** 两种 transfer 消息的任期不高于本节点（否则前奏会在没有
-  收到建模包的情况下 step down，模型无此步）；**B29** 带任期的转发 `MsgTransferLeader` 到达一个认得
-  leader 的 follower 时会被再次转发而 `send` 断言 "term should not be set"——它只会到达它指名的 leader
-  或任期已过的节点，正确运行不可达；作为输入校验记录（`findings.md` 非缺陷表）。
-- **差分测试**：cfg 3 = cfg 1（pre_vote + check_quorum）+ 每步 1/40 概率对随机节点发起
-  `transfer_leader(随机目标)`；§8 矩阵 n ∈ {3, 5} × 4 配置 × 8 种子。
+- **The spec gains one action, `LAbdicate`** (`../spec/raft-spec.md` §1): a Leader steps down to Follower in the same
+  term, clears its vote count and sends nothing; LNextAtomic goes from 21 to 22 branches. Safety proof: the
+  branch-by-branch argument over LNextAtomic in `invariants.rs` goes through automatically; the kind layer gains an
+  `Abdicate` arm of the same shape as LoseElection; two rlimit cliffs (`lemma_commit_by_vote_facts` split out of
+  `lemma_scp_commit_by_vote`; the rlimit of the port's `handle_append_entries` raised to match `step`'s).
+- **check_quorum**: the `MsgCheckQuorum` that `tick_heartbeat` sends to itself is a local message; in `step_leader`,
+  when `check_quorum_active` is false, the code opens a Tick group, calls `become_follower(term)` and closes `LAbdicate`.
+  The activity scan `quorum_recently_active` touches only `recent_active` (which enters no view;
+  `lemma_inv_after_recent_active`). The path that ignores votes under a lease (`in_lease`) used to be dead code; now
+  `settle` rolls back that message's group.
+- **Dispatch by modeled type rather than by term**: the precondition of `step_*` changes from
+  `m.term != 0 ⟹ the Recv group is open` to `modeled ⟹ the Recv group is open, !modeled ⟹ the log is closed` (A7-1
+  relaxed only E1; dispatch still relied on term and modeled happening to coincide). The two transfer messages carry a term but are not modeled,
+  and that is what finally separates the two.
+- **leader transfer**: `handle_transfer_leader` goes from R1 external_body to verified (T3: the read-only `get_mut`
+  becomes `get`, and `RaftCore::send_append(to, pr, ..)` becomes `send_append(to)` with the same body);
+  `send_timeout_now` is a semantically empty send; on the target node, `hup(true)` → `campaign_kind(Transfer)`, in the
+  same segment as A3's `LTimeout`.
+- **The verifier flagged two sites, both boundary conditions**: **B28**: the term of either transfer message is no
+  higher than this node's (otherwise the prelude would step down without having received a modeled packet, a step the
+  model does not have); **B29**: a forwarded `MsgTransferLeader` that carries a term and reaches a follower that knows a
+  leader is forwarded again, and `send` asserts "term should not be set". Such a message only ever reaches the leader it
+  names or a node whose term has already moved past it, so this is unreachable in a correct run; it is recorded as input
+  validation (the non-defect table in `findings.md`).
+- **Differential test**: cfg 3 = cfg 1 (pre_vote + check_quorum) + at each step, with probability 1/40,
+  `transfer_leader(random target)` on a random node; the §8 matrix is n ∈ {3, 5} × 4 configurations × 8 seeds.
 
-### 6.5 A7-5：batching，BR1 + BR2（2026-09-22）
+### 6.5 A7-5: batching, BR1 + BR2 (2026-09-22)
 
-配置门开 `max_size_per_msg`（§3.3）。spec、方法层（`ghost_log.rs` / 组合定理）、安全证明零改动；
-全部在耦合层：`coupling.md` §2.2 的两段。要点：
+The configuration gate opens `max_size_per_msg` (§3.3). The spec, the method layer (`ghost_log.rs` / the composition
+theorem) and the safety proof are unchanged; everything is in the coupling layer, in the two paragraphs of §2.2 of
+`coupling.md`. Key points:
 
-- **E1 从函数变关系，但保持无量词**：`wire_recorded` 原来是一个 `exists`，改成对分量数递归的
-  `comps_recorded_in`。第一版用嵌套 `forall` 写，`wire_ok` 在相等的两个 `Raft` 值之间传不过去
-  （嵌套量词实例化），全文件 16 处失败；改递归后按同余自动传递。
-- **分解引理拆成三条**：`lemma_matched_entries`（冲突前的 entries 逐位匹配）、`lemma_comp_guards`
-  （第 j 个分量的守卫）、`lemma_comp_after`（第 j 步后的日志与 commit），归纳只做串联；
-  一整条写法撞 rlimit。
-- **接收侧钩子 `ghost_accept_append`** 的前置是 `inv_mid` 去掉 `coupled`（exec 写已发生、log 未
-  跟上）加"写前视图 = `rl0` 的日志与 commit + 其余同当前"。
-- **B6 退役**；`append_msg_wf` 保留连续性、索引空间与任期 > 0（B10 / B16）。
-- 差分测试 cfg 1 / 3（`max_size_per_msg = 1024`）里的多条 entry 追加从此在证书内。
+- **E1 goes from a function to a relation, but stays quantifier-free**: `wire_recorded` used to be an `exists`; it
+  becomes `comps_recorded_in`, recursive on the number of components. The first version used nested `forall`, and then
+  `wire_ok` would not carry over between two equal `Raft` values (nested quantifier instantiation), which caused 16
+  failures across the file; after the switch to recursion it carries over automatically by congruence.
+- **The decomposition lemma is split into three**: `lemma_matched_entries` (the entries before the conflict match
+  position by position), `lemma_comp_guards` (the guards of the j-th component) and `lemma_comp_after` (the log and
+  commit after step j); the induction only chains them together. Written as one lemma, it hit the rlimit.
+- **The receive-side hook `ghost_accept_append`** takes as precondition `inv_mid` without `coupled` (the exec write has
+  happened, the log has not caught up) plus "the pre-write view = the log and commit of `rl0`, with everything else as now".
+- **B6 is retired**; `append_msg_wf` keeps continuity, the index space and term > 0 (B10 / B16).
+- Multi-entry appends in differential-test cfg 1 / 3 (`max_size_per_msg = 1024`) are now inside the certificate.
 
-**BR3（`batch_append` / `try_batching`）：不做，`batch_append` 留在门外（B30）**。读 `try_batching`
-时发现它按 `msg_type == MsgAppend ∧ to` 找队列里已有的消息合并，只用 `is_continuous_ents` 检查连续性，
-而这个检查对**空**消息恒真：队列里一条尚未被 `ready` 取走的空追加（prev = p，commit 载体）在
-`next_idx` 被拒绝响应退到 p 之下后，会被并入 p 之前的 entries，wire 上出现 `index = p、entries 从
-q < p+1 起` 的 MsgAppend。上游见证 `witness_0b1.rs::batch_append_merges_into_empty_append_at_a_different_prev`
-（leader 侧复现这个形状）。**不是缺陷**：上游 follower 逐条按 entry 自带的 index 校验——在 p 匹配的
-follower 已经持有那些 entries（no-op，commit 也不会越过 p，因为合并时 leader 的日志就止于 p），
-不匹配的在 p 拒绝；见证的后半段两种 follower 都不崩。**但 spec 没有这种形状的包**（AppendEntries 的
-载荷紧接 prev），E1 记不下它，`append_msg_wf` 在边界会丢弃它，差分测试会分叉。要把它纳入证书，
-得给视图加一条"载荷不超过 prev 的追加读作空追加"的规则并证明 follower 的 exec 效果与之一致
-（需要 leader 侧的 `commit <= p` 事实，follower 无从得知）——超出 A7 的成本。`batch_append` 不是
-默认配置，留门外。此外 BR3 原计划的"修改即重发"本身不难（`ghost_emit` 改为对"变过的"消息重记），
-留待需要时做。
+**BR3 (`batch_append` / `try_batching`): not done; `batch_append` stays outside the gate (B30)**. Reading `try_batching`
+showed that it finds an existing message in the queue to merge into by `msg_type == MsgAppend ∧ to`, and checks
+continuity only with `is_continuous_ents`, a check that is always true for an **empty** message. So an empty append
+still in the queue and not yet taken by `ready` (prev = p, a commit carrier) gets entries from before p merged into it
+once a rejection response has pushed `next_idx` back below p, and a MsgAppend with
+`index = p, entries starting from q < p+1` appears on the wire. The upstream witness `witness_0b1.rs::batch_append_merges_into_empty_append_at_a_different_prev`
+reproduces this shape on the leader side. **It is not a defect**: the upstream follower checks each entry against the
+index the entry carries. A follower that matches at p already holds those entries (a no-op; commit does not go past p
+either, because at merge time the leader's log ends at p), and one that does not match rejects at p; in the second half
+of the witness neither kind of follower crashes. **But the spec has no packet of this shape** (the AppendEntries payload
+immediately follows prev): E1 cannot record it, `append_msg_wf` would drop it at the boundary, and the differential test
+would diverge. Bringing it into the certificate would take a view rule "an append whose payload does not go beyond prev
+reads as an empty append" plus a proof that the follower's exec effect agrees with it (which needs the leader-side fact
+`commit <= p`, something the follower has no way of knowing); that costs more than A7 can afford. `batch_append` is not
+the default configuration, so it stays outside the gate. Separately, the "modify-is-resend" originally planned for BR3
+is not hard in itself (`ghost_emit` would re-record messages that have "changed"); it is left until it is needed.
 
-### 6.6 A8：ReadIndex，强的一档（2026-09-23）
+### 6.6 A8: ReadIndex, the strong tier (2026-09-23)
 
-`MsgReadIndex` / `MsgReadIndexResp` 出门（§3.2 的 gate 表相应缩短），`read_only.rs` 六个方法进验证区
-（`new` / `add_request` / `recv_ack` / `advance` / `last_pending_request_ctx` / `pending_read_count`），
-`handle_ready_read_index` 进验证区，`RawNode::read_index` 进门。spec 侧见 `spec/raft-spec.md` §1 末与 §4
-（四动作三消息、定理 `ReadsLinearizable`）；耦合见 `coupling.md` §2.1 三行、§4 五行、B31–B33。要点：
+`MsgReadIndex` / `MsgReadIndexResp` are no longer gated out (the gate table in §3.2 shrinks accordingly); six methods of
+`read_only.rs` enter the verified region (`new` / `add_request` / `recv_ack` / `advance` / `last_pending_request_ctx` /
+`pending_read_count`), `handle_ready_read_index` enters the verified region, and `RawNode::read_index` is brought inside
+the gate. For the spec side, see the end of §1 and §4 of `spec/raft-spec.md` (four actions, three messages, theorem
+`ReadsLinearizable`); for the coupling, see the three rows in §2.1, the five rows in §4, and B31–B33 in `coupling.md`.
+Key points:
 
-- **`read_only.rs` 的数据结构**：`VecDeque<Vec<u8>>` 直接用 vstd 的规约（`push_back` / `pop_front` /
-  index；`back()` 无规约，T3 改为末位索引）；`HashMap<Vec<u8>, ReadIndexStatus>` 靠一条 T7 公理
-  `axiom_vec_u8_obeys_key_model`（vstd 文档要求非原始 key 类型由用户声明；`Vec<u8>` 的 hash / `==` / clone
-  都按字节，正是 key model 的三条）及其推论 `lemma_vec_u8_same_key`（字节相同即同一 key）。切片 key 的查找
-  vstd 只对"拥有型 key"建模，T3 改为先 `to_vec` 再查（每次一次分配）。`advance` 的
-  `iter().position(closure)` 改为索引循环（闭包里的 `fatal!` 保留，`wf` 下证不可达）；`recv_ack` 返回
-  acks 的拷贝而非引用（T3）。结构不变量 `ReadOnly::wf`：队列恰好列出 map 的 key、各一次、每条状态的
-  请求载荷就是它的 key。
-- **视图 V4**：`reads_view = queue.map(i ↦ {ctx_view(ctx_at(i)), status.index, origin ← req.from, acks ↦ rank})`，
-  `served_ctxs` 是 ghost 影子 `served_g`（raft-rs 不记已答复的 context）；`reset` 把两者清空并按需
-  记 `Set`。`ctx_view` 是字节串到 int 的单射（基 256 移一位编码，`lemma_ctx_view_injective`）。
-- **捆包视图再用一次（BR1；2026-09-25 撤掉，见 §6.12）**：带 context 的心跳 = `[AppendEntries 心跳, ReadProbe]`，其应答 =
-  `[AppendResponse, ReadAck]`；`msg_view_count` 以 context 非空区分。follower 侧 `handle_heartbeat` 把两个分量
-  各记一段（`LFollowerHeartbeat`、`LReadAck`）**再**做 wire push（`lemma_wire_ok_send2`：E1 只要求"队列里
-  的消息已被记录"，记录先于入队合法）。leader 侧 `handle_heartbeat_response` 的第 0 分量组仍回滚，第 1
-  分量开 Recv 组（拆成 `handle_read_ack`，与 `step_leader` 的读臂 `step_leader_read_index` 一样是为了
-  rlimit）：`recv_ack` 找不到则回滚，找到则 `[pending_reads]`，`has_quorum` 为真再 `advance`
-  → `[pending_reads] [served_ctxs]` → 逐条 `MsgReadIndexResp`（`Send`），闭合到 `LReadRecvAck`。
-- **两个字段带来的证明返工**：`LState` 多了 `pending_reads` / `served_ctxs` 之后，端口里每个写出
-  全字段状态字面量的地方（`become_*` / `reset` / `poll` 的 `replay` 契约、`append_state` 的分解形状
-  `decomp_shape`、`lemma_comp_action`）都要补这两个字段；非 leader 处的动作断言（`LLoseElection` /
-  `LTimeout` / `LFollowerHeartbeat` / `LFollowerStaleAppend` / `LGrantVote`）靠 `role_inv` 的
-  "非 leader 读状态为空"取得 `=~= Seq::empty()`。三处 Verus 现象值得记：递归 spec 的展开只有 1 格
-  fuel（`append_groups(0) == l`、`read_responses(term, [])` 都要单独 `assert` 才展开）；循环体里只有
-  不变量可用，循环前对未修改 ghost 变量的推论（`pre_adv.voters() == voters`）要写进不变量；
-  `send_heartbeat` 的 `context.into()`（`Arc::from`）没有 vstd 规约，改用 `set_context`（T3）。
-- **`has_quorum` 的规约改成 iff**：spec 的"未达多数派则不弹出"需要另一方向。`MajorityConfig::vote_result`
-  的计票循环从 `for v in voters.iter()` 改为快照循环（T3），循环后才能把计数与整个 voter 集关联；
-  `JointConfig::vote_result` / `ProgressTracker::has_quorum` / `is_singleton` 在 outgoing 为空（门内）时给
-  精确规约。
-- **组合定理的路由**：`ReadIndexResp` 由消息自带的 `origin` 路由（`pkt_dst`），leader 是在处理某个
-  follower 的回声时答复第三方的读，`dst_ok` 对 `ReadRecvAck` 不钉目的地；`LReadRequest` 守卫 origin 是
-  server，`read_settle_ok` 的弹出守卫再要一次。
-- **spec 文件拆分**：读动作放 `read_index.rs`（transpiler 解析 `raft.rs` 全文，其解析器不认 `#[trigger]` /
-  `choose`）；`raft.rs` 只加两个 `LState` 字段，所有列全字段的动作补 `pending_reads` / `served_ctxs`
-  （角色变化处清空、其余照抄），transpiler 为 `Seq<LReadReq>` 字段的空字面量逐字段注入
-  `lemma_empty_<field>_map`（原来只注入字典序第一个 struct-vec 字段的）。
-- 差分测试 cfg 4（`pre_vote + check_quorum + max_size_per_msg`，随机 `read_index`，Ready 打印
-  `read_states`）。
+- **The data structures of `read_only.rs`**: `VecDeque<Vec<u8>>` uses vstd's specifications directly (`push_back` /
+  `pop_front` / index; `back()` has no specification, so T3 replaces it with indexing the last position);
+  `HashMap<Vec<u8>, ReadIndexStatus>` relies on one T7 axiom, `axiom_vec_u8_obeys_key_model` (the vstd documentation
+  requires the user to declare this for non-primitive key types; `Vec<u8>`'s hash / `==` / clone all work bytewise,
+  which are exactly the three conditions of the key model), and on its corollary `lemma_vec_u8_same_key` (identical bytes
+  mean the same key). For lookups by slice key, vstd models only "owned keys", so T3 first does `to_vec` and then looks
+  up (one allocation per lookup). `advance`'s `iter().position(closure)` becomes an index loop (the `fatal!` inside the
+  closure is kept and proved unreachable under `wf`); `recv_ack` returns a copy of the acks rather than a reference (T3).
+  The structural invariant `ReadOnly::wf`: the queue lists exactly the map's keys, each once, and each status's request
+  payload is its key.
+- **View V4**: `reads_view = queue.map(i ↦ {ctx_view(ctx_at(i)), status.index, origin ← req.from, acks ↦ rank})`;
+  `served_ctxs` is the ghost shadow `served_g` (raft-rs does not record which contexts it has already answered); `reset`
+  clears both and records a `Set` as needed. `ctx_view` is an injection from byte strings to int (base-256 encoding
+  shifted by one, `lemma_ctx_view_injective`).
+- **The bundle view used once more (BR1; removed on 2026-09-25, see §6.12)**: a heartbeat carrying a context =
+  `[AppendEntries heartbeat, ReadProbe]`, and its response = `[AppendResponse, ReadAck]`; `msg_view_count` tells them
+  apart by whether the context is non-empty. On the follower side, `handle_heartbeat` records one segment per component
+  (`LFollowerHeartbeat`, `LReadAck`) and **then** does the wire push (`lemma_wire_ok_send2`: E1 only requires that
+  "messages in the queue have been recorded", so recording before enqueuing is legal). On the leader side, in
+  `handle_heartbeat_response`, the group for component 0 is still rolled back, and component 1 opens a Recv group (split
+  out as `handle_read_ack` for rlimit reasons, like `step_leader_read_index`, the read arm of `step_leader`): if
+  `recv_ack` finds nothing, the group is rolled back; if it finds the request, `[pending_reads]`, and if `has_quorum` is
+  true, `advance` → `[pending_reads] [served_ctxs]` → one `MsgReadIndexResp` per read (`Send`), closing to `LReadRecvAck`.
+- **Proof rework caused by the two fields**: once `LState` gained `pending_reads` / `served_ctxs`, every place in the port
+  that writes out a state literal with all fields (the `replay` contracts of `become_*` / `reset` / `poll`, the
+  decomposition shape `decomp_shape` of `append_state`, `lemma_comp_action`) had to add these two fields; action
+  assertions at non-leader sites (`LLoseElection` / `LTimeout` / `LFollowerHeartbeat` / `LFollowerStaleAppend` /
+  `LGrantVote`) get `=~= Seq::empty()` from `role_inv`'s "a non-leader's read state is empty". Three Verus behaviors are
+  worth recording: a recursive spec unfolds with only 1 unit of fuel (`append_groups(0) == l` and
+  `read_responses(term, [])` each need their own `assert` to unfold); inside a loop body only the invariant is available,
+  so facts derived before the loop about ghost variables the loop does not modify (`pre_adv.voters() == voters`) must be
+  written into the invariant; `send_heartbeat`'s `context.into()` (`Arc::from`) has no vstd specification, so it is
+  replaced with `set_context` (T3).
+- **The specification of `has_quorum` becomes an iff**: the spec's "no pop unless a quorum is reached" needs the other
+  direction. The counting loop of `MajorityConfig::vote_result` changes from `for v in voters.iter()` to a snapshot loop
+  (T3), which is what lets the count be related to the whole voter set after the loop; `JointConfig::vote_result` /
+  `ProgressTracker::has_quorum` / `is_singleton` get exact specifications when outgoing is empty (inside the gate).
+- **Routing in the composition theorem**: `ReadIndexResp` is routed by the `origin` the message carries (`pkt_dst`).
+  The leader answers a third party's read while handling some follower's echo, so `dst_ok` does not pin the destination
+  for `ReadRecvAck`; `LReadRequest` guards that origin is a server, and the pop guard of `read_settle_ok` requires it again.
+- **Splitting the spec file**: the read actions go in `read_index.rs` (the transpiler parses the whole of `raft.rs`, and
+  its parser does not recognize `#[trigger]` / `choose`); `raft.rs` only gains the two `LState` fields, and every action
+  that lists all fields adds `pending_reads` / `served_ctxs` (cleared where the role changes, copied unchanged elsewhere).
+  For the empty literals of `Seq<LReadReq>` fields, the transpiler now injects `lemma_empty_<field>_map` for each field
+  (it used to inject one only for the lexicographically first struct-vec field).
+- Differential test cfg 4 (`pre_vote + check_quorum + max_size_per_msg`, random `read_index`, with Ready printing
+  `read_states`).
 
-### 6.7 A9-1：单节点成员变更，第一刀——静态配置下的端口（2026-09-24）
+### 6.7 A9-1: single-node membership change, first cut: the port under a static configuration (2026-09-24)
 
-spec 与安全证明先落地（`../spec/raft-spec.md` §7）；端口这一刀只把"配置作为状态"接进耦合层，**配置本身仍是
-静态的**（门：`enter_joint()` 为 None，voters 即全集），成员变更的动作、`EntryConfChange` 的解码与
-`apply_conf_change` 留到下一刀。改动：
+The spec and the safety proof landed first (`../spec/raft-spec.md` §7). On the port side, this cut only wires
+"configuration as state" into the coupling layer, and **the configuration itself is still static** (gate:
+`enter_joint()` is None, and the voters are the full set); the membership-change actions, decoding of `EntryConfChange`
+and `apply_conf_change` are left for the next cut. Changes:
 
-- **耦合层**（coupling.rs）：`config_view` = `range(0, N)`，`conf_index` 影子恒 0；`c_bound` 加
-  `init_config == range(0, N)`；`RawNode::new` 里 `load_config()`——构造后立即记一个自发的闭合段
-  `Tick, Set(Config), Close(LoadConfig)`（`LLoadConfig` 是 refinement 目标动作，无 transpile），所以
-  `new` 的后置从"ghost log 为空"改为"fully_closed"。四条新引理：`lemma_votes_view_in_config`（投票视图落在
-  配置内）、`lemma_my_id_in_config`、`lemma_log_view_no_conf`（门内日志无配置条目）、`lemma_timeout_ok`
-  （hup 守卫 `timeout_ok`）；`lemma_quorum_on_view` 与单节点读的引理按 `read_quorum_reached` 的新形
-  （按配置交集计数）改写。
-- **raft.rs**：`become_leader` 前证 `election_quorum_ok`（投票 ∩ 配置 = 投票）；`poll` 的 Timeout 段关闭
-  前证 `timeout_ok`（段起点的配置与日志就是本节点的）。diff-2 lint：0 处未登记。
-- **实验宿主**（implementation/Raft/ghost_log_exp.rs）同样在构造里记 LoadConfig 段，`c_bound` 加
-  `init_config == servers ∋ my_id`，inv 加"计票只含 peers"；`replicator_set` 改按 `s.config` 过滤。
-- **transpiled 宿主**（host.rs）：`CInit` 后调手写的 `CLoadConfig`（membership_helpers.rs）；同文件的
-  `config_members` 是**受信残留一处**（`external_body`：HashSet 迭代每键一次，vstd 有此规约但验证
-  for 循环不值得），与 `hashsets::hashset_to_vec` 同级。
+- **Coupling layer** (coupling.rs): `config_view` = `range(0, N)`, and the `conf_index` shadow is always 0; `c_bound`
+  adds `init_config == range(0, N)`; `RawNode::new` calls `load_config()`, which records a spontaneous closed segment
+  `Tick, Set(Config), Close(LoadConfig)` right after construction (`LLoadConfig` is a refinement target action, with no
+  transpile), so the postcondition of `new` changes from "the ghost log is empty" to "fully_closed". Four new lemmas:
+  `lemma_votes_view_in_config` (the votes view lies within the configuration), `lemma_my_id_in_config`,
+  `lemma_log_view_no_conf` (inside the gate the log has no configuration entries) and `lemma_timeout_ok` (the hup guard
+  `timeout_ok`); `lemma_quorum_on_view` and the single-node read lemmas are rewritten for the new form of
+  `read_quorum_reached` (counting over the intersection with the configuration).
+- **raft.rs**: `election_quorum_ok` (votes ∩ configuration = votes) is proved before `become_leader`; `timeout_ok` is
+  proved before the Timeout segment of `poll` closes (the configuration and log at the start of the segment are this
+  node's own). diff-2 lint: 0 unregistered.
+- **Experimental host** (implementation/Raft/ghost_log_exp.rs): likewise records a LoadConfig segment in the
+  constructor; `c_bound` adds `init_config == servers ∋ my_id`, inv adds "the vote count contains only peers", and
+  `replicator_set` now filters by `s.config`.
+- **Transpiled host** (host.rs): after `CInit` it calls the hand-written `CLoadConfig` (membership_helpers.rs);
+  `config_members` in the same file is **one trusted residue** (`external_body`: HashSet iteration visits each key once;
+  vstd has this specification, but verifying the for loop is not worth it), on a par with `hashsets::hashset_to_vec`.
 
-### 6.8 A9-1：单节点成员变更，第二刀——动态变更的端口路径（2026-09-24）
+### 6.8 A9-1: single-node membership change, second cut: the port path for dynamic changes (2026-09-24)
 
-第一刀之后配置仍是静态的；这一刀把 raft-rs 的单节点变更代码接进 ghost log 并证 refinement。
-形态与账：
+After the first cut the configuration was still static; this cut wires raft-rs's single-node change code into the ghost
+log and proves refinement. The shape of the work, and the ledger:
 
-- **α 视图**（alpha.rs、raft_log.rs、storage.rs）：`Storage` 多一条 `spec_entry_type`，`RaftLog::log_view`
-  的每个位置读 (term, type, data)，配置条目按 codec 的抽象读法 `spec_cc_v1/v2`（uninterp，与 `eraftpb.rs` 的
-  `parse_conf_change_v1/v2` 绑定，**受信契约一处：codec**）解码为 `AddVoter/RemoveVoter{rank}`，命令值取 0
-  （`LProposeConfChange` 写 0）；`RaftLog` 多一个 ghost 字段 `universe`（构造时绑到节点的 universe，
-  `gate_base` 保持相等）。门外的 conf 类型条目（joint、learner、universe 外的 id、解不开的字节）在视图里读作
-  NoChange：raft-rs 把它当配置条目、spec 当命令，两者只在 apply / 提案的前置里相遇（那里它们不可满足）。
-- **耦合层**（coupling.rs）：`conf_g` 影子 = spec `conf_index`；`gate_base` 加 `applied <= committed`、
-  `0 <= conf_g <= committed`、`log_conf_free(log, conf_g, applied)`（(conf_g, applied] 无配置条目：宿主
-  按序 apply 后才 advance）、`conf_g == 0 ⟹ voters == universe`、universe 不含 0；`gate_role` 加 leader 的
-  `log_conf_free(log, pending_conf_index, last)`（配置条目都在 pending 之下）与 (pre-)candidate 的
-  `log_conf_free(log, applied, committed)`（hup 的扫描结论）。三条都只读日志（第一版写在 `state_view` 上，
-  每处写入都要重证，改掉）。`votes ⊆ voters` 与读队列的 `acks ⊆ voters` 放宽为 ⊆ universe（投过票 / 应答过的
-  节点可能已离开配置；计票只数 voters：`lemma_votes_view_quorum` 现在给 `votes ∩ config ≥ majority`，
-  `lemma_quorum_on_view` 走 `lemma_idx_view_intersect`）。新引理：`lemma_idx_view_remove/intersect`、
-  `lemma_match_view_remove/add_fresh/same_progress`、`lemma_log_conf_free_*`、`lemma_timeout_ok`（改要扫描
-  结论）、`lemma_confs_applied`。
-- **raft.rs**：`check_conf_change_proposals` 从 external_body 转为验证（T3：一条提案一个条目的循环展开、
-  reason 字符串改标志）；`append_entry` 对配置条目闭 `LProposeConfChange`（守卫 `confs_applied` 来自
-  `pending <= applied` + 两条 gate 子句）；`has_unapplied_conf_changes` 带 ensures（否定答案 ⟹ [lo, hi) 无
-  conf 类型条目），`hup` 由此得 candidate 子句并交给 `campaign_kind` / `become_*`（新 requires）；
-  `maybe_commit_by_vote` 提交后要么重扫得子句、要么 `become_follower`；`commit_apply` 要 `apply_ok(applied)`
-  （宿主契约）；`apply_conf_change` 从 R1 external_body 转为验证：Tick 组闭 `LApplyConfChange`，
-  `simple_gated` 受信、`enter/leave_joint_gated` `requires false`（门外），`ProgressTracker::apply_conf` 进
-  `verus!`（T3 索引循环，契约 `applied_changes`）；`post_conf_change` 转为验证（T3：`iter_mut` 探测循环改键
-  快照、`is_some_and` 改 match），读队列收尾 `settle_reads_after_conf_change` 留 external_body +
-  `requires false`（这一刀门外：apply 时 leader 无待答的读；2026-09-25 起已验证，改名 `settle_reads`，见 §6.11）。
-- **raw_node.rs**：`apply_conf_change_v2`（验证入口，`apply_pre`）；`advance` / `advance_apply(_to)` /
-  `advance_checked` 要 `apply_ok`；`step` / `step_checked` 要 `propose_in_universe`（B34）。
-- **门（新行，coupling.md §5）**：B34 配置提案指名的节点属于初始配置（universe 是 ghost，判定不了，是调用方
-  契约）；B35 这一刀不覆盖：leader 移除自己、移除最后一个 voter（raft-rs 拒绝）、apply 时有待答的读（2026-09-25 起进门，§6.11）
-  （读 quorum 重判是要加的 spec 动作）。
-- **差分测试**：cfg 5——随机单节点加减（v1 / v2 载荷各半），宿主按序 apply 再 advance；配置条目按解码内容
-  比（两边 codec 不同，字节不可比）；状态行加 voters。
-- diff-2 lint：0 处未登记（T3 / T9 标签）。
+- **α view** (alpha.rs, raft_log.rs, storage.rs): `Storage` gains a `spec_entry_type`, and each position of
+  `RaftLog::log_view` reads (term, type, data). Configuration entries are decoded into `AddVoter/RemoveVoter{rank}` by
+  the codec's abstract reading `spec_cc_v1/v2` (uninterp, tied to `parse_conf_change_v1/v2` in `eraftpb.rs`; **one
+  trusted contract: the codec**), with the command value taken as 0 (`LProposeConfChange` writes 0); `RaftLog` gains a
+  ghost field `universe` (bound to the node's universe at construction and kept equal by `gate_base`). Gated-out
+  conf-type entries (joint, learner, ids outside the universe, undecodable bytes) read as NoChange in the view: raft-rs
+  treats them as configuration entries and the spec treats them as commands, and the two only meet in the preconditions
+  of apply / proposal (where they are unsatisfiable).
+- **Coupling layer** (coupling.rs): the `conf_g` shadow = the spec's `conf_index`; `gate_base` adds
+  `applied <= committed`, `0 <= conf_g <= committed`, `log_conf_free(log, conf_g, applied)` (no configuration entries in
+  (conf_g, applied]: the host applies in order before it advances), `conf_g == 0 ⟹ voters == universe`, and 0 not in the
+  universe; `gate_role` adds `log_conf_free(log, pending_conf_index, last)` for a leader (every configuration entry lies
+  below pending) and `log_conf_free(log, applied, committed)` for a (pre-)candidate (the conclusion of hup's scan). All
+  three read only the log (the first version was written over `state_view`, so every write had to re-prove it; that was
+  changed). `votes ⊆ voters` and the read queue's `acks ⊆ voters` are relaxed to ⊆ universe (a node that has voted or
+  responded may since have left the configuration; the count includes only voters: `lemma_votes_view_quorum` now gives
+  `votes ∩ config ≥ majority`, and `lemma_quorum_on_view` goes through `lemma_idx_view_intersect`). New lemmas:
+  `lemma_idx_view_remove/intersect`, `lemma_match_view_remove/add_fresh/same_progress`, `lemma_log_conf_free_*`,
+  `lemma_timeout_ok` (now requires the scan's conclusion) and `lemma_confs_applied`.
+- **raft.rs**: `check_conf_change_proposals` goes from external_body to verified (T3: the loop unrolled to one entry per
+  proposal, and the reason string replaced by a flag); `append_entry` closes `LProposeConfChange` for configuration
+  entries (its guard `confs_applied` comes from `pending <= applied` + two gate clauses); `has_unapplied_conf_changes`
+  carries an ensures (a negative answer ⟹ no conf-type entries in [lo, hi)), from which `hup` gets the candidate clause
+  and hands it to `campaign_kind` / `become_*` (new requires); after committing, `maybe_commit_by_vote` either rescans
+  to get the clause or calls `become_follower`; `commit_apply` requires `apply_ok(applied)` (a host contract);
+  `apply_conf_change` goes from R1 external_body to verified: the Tick group closes `LApplyConfChange`, `simple_gated`
+  is trusted, `enter/leave_joint_gated` have `requires false` (outside the gate), and `ProgressTracker::apply_conf`
+  moves into `verus!` (T3 index loop, contract `applied_changes`); `post_conf_change` becomes verified (T3: the
+  `iter_mut` probe loop becomes a key snapshot, and `is_some_and` becomes a match), while the read-queue wrap-up
+  `settle_reads_after_conf_change` stays external_body + `requires false` (outside the gate in this cut: at apply time
+  the leader has no pending reads; verified since 2026-09-25 and renamed `settle_reads`, see §6.11).
+- **raw_node.rs**: `apply_conf_change_v2` (a verified entry point, `apply_pre`); `advance` / `advance_apply(_to)` /
+  `advance_checked` require `apply_ok`; `step` / `step_checked` require `propose_in_universe` (B34).
+- **Gate (new rows, coupling.md §5)**: B34: the node named by a configuration proposal belongs to the initial
+  configuration (the universe is ghost, so this cannot be checked at run time; it is a caller contract); B35: what this
+  cut does not cover: a leader removing itself, removing the last voter (raft-rs rejects this), and pending reads at
+  apply time (brought inside the gate since 2026-09-25, §6.11) (re-judging the read quorum is a spec action still to be
+  added).
+- **Differential test**: cfg 5: random single-node additions and removals (half with v1 payloads, half with v2); the
+  host applies in order and then advances; configuration entries are compared by decoded content (the two sides use
+  different codecs, so the bytes are not comparable); the state line adds voters.
+- diff-2 lint: 0 unregistered (T3 / T9 labels).
 
-### 6.9 `skip_bcast_commit` 与两个流控接口进门（2026-09-24）
+### 6.9 `skip_bcast_commit` and two flow-control interfaces brought inside the gate (2026-09-24)
 
-三项都不改变协议状态，spec 不动。
+None of the three changes protocol state, so the spec is untouched.
 
-- **`skip_bcast_commit`**：commit 推进后不专门广播，等下一次发日志或心跳顺带。spec 的发送是"允许"不是"必须"，
-  少发一轮就是少走几步。改动：`gate_base` 去掉 `!skip_bcast_commit`，配置门放行，`Raft::skip_bcast_commit` 的
-  契约改为保持 `inv`，`RawNode::skip_bcast_commit` 去掉 `outside_gate`。没有证明依赖"commit 推进后一定广播"。
-  `handle_heartbeat_response` 因此碰到一次固定版 Verus 的资源上限（与这项无逻辑关系），加 `rlimit(20)`。
-- **`adjust_max_inflight_msgs` / `maybe_free_inflight_buffers`**：原来是 `[A2 R1]` external_body，现在验证过。
-  T3：`mut_prs().iter_mut()` 改成取 key 快照再 `self.prs.get_mut`，`mut_prs().get_mut` 改成 `self.prs.get_mut`
-  （同 `bcast_append`）。新谓词 `Raft::ins_only(pre, post)`（两者只差 `Progress::ins`）和引理 `lemma_ins_only`
-  （只换一个 progress 的在途缓冲区，所有不变量保持）；底层 `Inflights::set_cap` / `maybe_free_buffer` 早已验证。
-  `adjust_max_inflight_msgs` 加前置条件 `cap <= usize::MAX / 2`（`set_cap` 本来就要求）。
-- **差分测试 cfg 6**：`skip_bcast_commit = true`、`max_inflight_msgs = 2`，运行中随机调整某个 peer 的在途上限
-  （含 0）或释放缓冲区；n = 3 / 5 各 4 个种子，逐字节一致。
-- 顺带修了 A9 以来的三处转译器测试（PR CI 第一次跑分支时暴露）：`LNext` 分析认出"动作 && 守卫"的写法
-  （`timeout_ok`），`LSendAppendEntriesStrict` 的参数个数随 `entry_change` 改为 10，model checking 夹具的常量
-  从已删除的 `quorum_size` 改为 `init_config`。
-- 同时补回 §7 的标题（§6.8 写入时误删）。
+- **`skip_bcast_commit`**: after commit advances, there is no dedicated broadcast; the new commit rides along with the
+  next log send or heartbeat. Sends in the spec are "allowed", not "required", so skipping one round just means taking a
+  few fewer steps. Changes: `gate_base` drops `!skip_bcast_commit`, the configuration gate lets it through, the contract
+  of `Raft::skip_bcast_commit` becomes "preserves `inv`", and `RawNode::skip_bcast_commit` drops `outside_gate`. No
+  proof depends on "a broadcast always follows a commit advance". As a side effect, `handle_heartbeat_response` hit a
+  resource limit once on the pinned Verus (logically unrelated to this item) and got `rlimit(20)`.
+- **`adjust_max_inflight_msgs` / `maybe_free_inflight_buffers`**: formerly `[A2 R1]` external_body, now verified.
+  T3: `mut_prs().iter_mut()` becomes taking a key snapshot and then calling `self.prs.get_mut`, and
+  `mut_prs().get_mut` becomes `self.prs.get_mut` (as in `bcast_append`). New predicate `Raft::ins_only(pre, post)` (the
+  two differ only in `Progress::ins`) and lemma `lemma_ins_only` (swapping just one progress's in-flight buffer preserves
+  every invariant); the underlying `Inflights::set_cap` / `maybe_free_buffer` were already verified.
+  `adjust_max_inflight_msgs` gains the precondition `cap <= usize::MAX / 2` (which `set_cap` already required).
+- **Differential test cfg 6**: `skip_bcast_commit = true`, `max_inflight_msgs = 2`; during the run, randomly adjust some
+  peer's in-flight limit (including to 0) or free its buffers; n = 3 / 5 with 4 seeds each, byte-for-byte identical.
+- Also fixed along the way: three transpiler tests broken since A9 (exposed the first time PR CI ran on the branch).
+  The `LNext` analysis now recognizes the "action && guard" form (`timeout_ok`), the parameter count of
+  `LSendAppendEntriesStrict` becomes 10 to follow `entry_change`, and the constant in the model-checking fixture changes
+  from the deleted `quorum_size` to `init_config`.
+- Also restored the heading of §7 (accidentally deleted when §6.8 was written).
 
-### 6.10 spec 精简第一项：pre-vote 机制换成 `CommitInfo`（2026-09-24）
+### 6.10 Spec simplification item 1: the pre-vote mechanism replaced by `CommitInfo` (2026-09-24)
 
-spec 侧删掉 `PreVote` / `PreVoteResponse` 两种消息、`LPreVote` / `LGrantPreVote` / `LRejectPreVote` 三个动作和
-`RequestVote` / `VoteResponse` 的 commit 字段，加 `CommitInfo` 消息与 `LShareCommit` / `LLearnCommit`
-（设计与取舍见 `../spec/raft-spec.md` §1 末、`roadmap.md` A9 节）。port 版代码这边不改 raft-rs 的一行代码，只动视图和
-ghost 记录：
+On the spec side, the two messages `PreVote` / `PreVoteResponse`, the three actions `LPreVote` / `LGrantPreVote` /
+`LRejectPreVote` and the commit field of `RequestVote` / `VoteResponse` are deleted, and a `CommitInfo` message is added
+together with `LShareCommit` / `LLearnCommit` (for the design and trade-offs, see the end of §1 in
+`../spec/raft-spec.md` and the A9 section of `roadmap.md`). On the port side, not one line of raft-rs code changes; only
+the views and the ghost records do:
 
-| 站点 | 改动 |
+| Site | Change |
 |---|---|
-| `coupling.rs` 视图 | `msg_view`：pre-vote 请求 ↦ `CommitInfo{term − 1, …}`，pre-vote 拒绝 ↦ `CommitInfo{term, …}`；`msg_view_count`：投票请求 / 回复 2 个分量（第 1 分量 `ci_view`），pre-vote 同意 0 个；新谓词 `recv_modeled`（零分量消息不开 Recv 组）；`pv_view` → `share_view` / `share_label`；`lemma_reject_vote` 去掉 commit 参数，新 `lemma_share_commit` |
-| `campaign_kind` | `poll` 闭 `LTimeout` 之后再开一个 Tick 组记 `LShareCommit`（`share_commit_seg`）；wire 副本按两个分量核对（pre-vote 副本一个） |
-| `step` 投票分支 | 同意 / 拒绝回复发 wire 消息**之前**先记 `LShareCommit` 段（同意记 0/0），wire 消息用 `lemma_wire_ok_send2` 按两个分量核对；pre-vote 同意回复零分量（`lemma_wire_ok_copy`），pre-vote 拒绝回复本身就是 `LShareCommit`；`<` 前奏的拒绝同样 |
-| `maybe_commit_by_vote` | 统一成"消息的组已闭合 → 重开一个 `Recv(CommitInfo)` 组 → 采纳则闭 `LLearnCommit`，否则 `settle` 回滚"；pre-vote 请求的 `info_term = m.term − 1`；`step_candidate` 的投票回复分支先 `settle` 再调用 |
-| `step_pre` / `valid_incoming` | B26 改为 `MsgRequestPreVote ∧ m.term > term + 1 ⟹ !would_commit_by_vote(m)` |
-| `step` 的投票分支 | 整臂搬成 `handle_vote_request`（`[port, T3]`，rlimit 120）：多出的两段 share 记录让 `step` 在 rolling 版上过不了 rlimit 200 |
-| rlimit | `reset` 30 → 60（两个重复的属性合成一个）；证明侧三处悬崖都是没改过的引理，`StepKind` 变形后 z3 的搜索走了别的路：`lemma_term_records_extend` 拆成选举 / 同 leader / 非 leader 三个引理（非 leader 那支原本在这个模块里怎么都收敛不了，挪到 `log_induction_frame.rs` 逐条证），`lemma_leader_applied_point` 不再 reveal 整个 `election_inv`，改为只解包用到的六条（`lemma_election_inv_conf_facts`），`lemma_follower_commit_prefix_advanced_common` 60 → 150 |
+| `coupling.rs` views | `msg_view`: pre-vote request ↦ `CommitInfo{term − 1, …}`, pre-vote rejection ↦ `CommitInfo{term, …}`; `msg_view_count`: vote requests / replies have 2 components (component 1 is `ci_view`), a pre-vote grant has 0; new predicate `recv_modeled` (a zero-component message does not open a Recv group); `pv_view` → `share_view` / `share_label`; `lemma_reject_vote` drops the commit parameter; new `lemma_share_commit` |
+| `campaign_kind` | after `poll` closes `LTimeout`, another Tick group is opened to record `LShareCommit` (`share_commit_seg`); the wire copies are checked against two components (a pre-vote copy against one) |
+| `step` vote branch | grant and reject replies record an `LShareCommit` segment **before** the wire message is sent (a grant records 0/0), and the wire message is checked against two components with `lemma_wire_ok_send2`; a pre-vote grant reply has zero components (`lemma_wire_ok_copy`), and a pre-vote rejection reply is itself `LShareCommit`; the same goes for rejections in the `<` prelude |
+| `maybe_commit_by_vote` | unified as "the message's group has closed → reopen a `Recv(CommitInfo)` group → if adopted, close `LLearnCommit`, otherwise `settle` rolls it back"; for a pre-vote request, `info_term = m.term − 1`; the vote-reply branch of `step_candidate` calls `settle` first and then this function |
+| `step_pre` / `valid_incoming` | B26 becomes `MsgRequestPreVote ∧ m.term > term + 1 ⟹ !would_commit_by_vote(m)` |
+| `step`'s vote branch | the whole arm moves into `handle_vote_request` (`[port, T3]`, rlimit 120): the two extra share records made `step` fail rlimit 200 on the rolling version |
+| rlimit | `reset` 30 → 60 (two duplicate attributes merged into one). On the proof side, all three cliffs are lemmas that were not touched; after `StepKind` changed shape, z3's search took a different path: `lemma_term_records_extend` is split into three lemmas for election / same leader / non-leader (the non-leader branch would not converge in this module no matter what, so it moved to `log_induction_frame.rs` and is proved clause by clause), `lemma_leader_applied_point` no longer reveals the whole `election_inv` and instead unpacks only the six clauses it uses (`lemma_election_inv_conf_facts`), and `lemma_follower_commit_prefix_advanced_common` goes 60 → 150 |
 
-`implementation/Raft`（原 tla-rs 实现）跟着重生成：`host.rs` / `ghost_log_support.rs` / `ghost_log_exp.rs` 里投票消息去掉 commit
-字段，`RaftMessage` 6 个变体（`CommitInfo` 在复合层 `LHandleMessage` 里忽略）。
+`implementation/Raft` (the original tla-rs implementation) is regenerated to match: in `host.rs` / `ghost_log_support.rs` /
+`ghost_log_exp.rs` the vote messages drop the commit field, and `RaftMessage` has 6 variants (`CommitInfo` is ignored in
+the composite layer's `LHandleMessage`).
 
-### 6.11 spec 精简第二项：读请求的入队 / 计数 / 答复分开（2026-09-25）
+### 6.11 Spec simplification item 2: read requests are enqueued, counted and answered separately (2026-09-25)
 
-spec 侧加 `LReadAnswer`，`LReadRequest` / `LReadRecvAck` 只剩入队 / 计数（`../spec/raft-spec.md` A8 段末）。port 版代码：
+The spec side adds `LReadAnswer`, leaving `LReadRequest` / `LReadRecvAck` with only the enqueuing / counting (end of the
+A8 paragraph in `../spec/raft-spec.md`). The port:
 
-| 站点 | 改动 |
+| Site | Change |
 |---|---|
-| `answer_reads`（新，`[port, T3]`） | raft-rs 在三处各写了一遍的 `advance` 循环写成一个函数：闭 `LReadAnswer`，在当时开着的组里（Tick 或 Recv 都行） |
-| `handle_read_ack` | `recv_ack` 后就闭 `LReadRecvAck`；`has_quorum` 为真再调 `answer_reads` |
-| `step_leader_read_index` | `[port, T3]`：单节点也先 `add_request` 入队（闭 `LReadRequest`），再走 `settle_reads`（自己的 ack 是 quorum）；原来的"单节点不入队直接答"删掉。对外效果相同：同一条答复，之后队列为空 |
-| `settle_reads`（原 `settle_reads_after_conf_change`，external_body + `requires false` → 验证） | leader 给自己 `recv_ack` 是空操作（`reads_ok` 新增一条：每条待答读的 ack 里都有 leader 自己，`add_request` 放进去的），视图不变、不记 ghost；然后按新配置 `has_quorum`，真则 `answer_reads` |
-| `apply_pre` / `post_conf_change` | 去掉"leader 无待答的读"的前置条件；B35 的这一条退役 |
+| `answer_reads` (new, `[port, T3]`) | the `advance` loop that raft-rs writes out separately in three places, as one function: it closes `LReadAnswer` inside whichever group is open at the time (Tick or Recv both work) |
+| `handle_read_ack` | closes `LReadRecvAck` right after `recv_ack`; calls `answer_reads` only if `has_quorum` is true |
+| `step_leader_read_index` | `[port, T3]`: a single node also enqueues first with `add_request` (closing `LReadRequest`) and then goes through `settle_reads` (its own ack is a quorum); the old "a single node answers directly without enqueuing" is deleted. The external effect is the same: the same answer, with the queue empty afterwards |
+| `settle_reads` (formerly `settle_reads_after_conf_change`; external_body + `requires false` → verified) | the leader's `recv_ack` for itself is a no-op (`reads_ok` gains a clause: the acks of every pending read include the leader itself, put there by `add_request`), so the view is unchanged and no ghost is recorded; it then checks `has_quorum` under the new configuration and, if true, calls `answer_reads` |
+| `apply_pre` / `post_conf_change` | drop the precondition "the leader has no pending reads"; this clause of B35 is retired |
 
-`reads_ok` 多的那一条在 `add_request`（ack = {self}）、`recv_ack`（只增）、`advance`（取后缀）三处各自成立。
+The new clause of `reads_ok` holds at each of three places: `add_request` (ack = {self}), `recv_ack` (acks only grow)
+and `advance` (takes a suffix).
 
-### 6.12 spec 精简第四项：读探针搭心跳（2026-09-25）
+### 6.12 Spec simplification item 4: read probes ride on heartbeats (2026-09-25)
 
-spec 侧删掉 `ReadProbe` / `ReadAck` 两种消息和 `LSendReadProbe` / `LReadAck` 两个动作，`AppendEntries` / `AppendResponse`
-加 `read_ctx` 字段（`../spec/raft-spec.md` A8 段末）。port 版代码只动 ghost 部分，可执行代码一行没改：
+The spec side deletes the two messages `ReadProbe` / `ReadAck` and the two actions `LSendReadProbe` / `LReadAck`, and
+adds a `read_ctx` field to `AppendEntries` / `AppendResponse` (end of the A8 paragraph in `../spec/raft-spec.md`). The
+port changes only the ghost part; not one line of executable code changed:
 
-| 站点 | 改动 |
+| Site | Change |
 |---|---|
-| `msg_view` / `send_label`（`coupling.rs`） | 心跳和心跳应答的视图带上 `read_ctx`：context 非空时是 `ctx_view(context)`，否则 0；其他 append / 应答的 `read_ctx` 都是 0 |
-| `msg_view_count` / `msg_view_at` / `send_label_at` | 心跳和心跳应答的第 1 分量删掉，带不带 context 都只有一个分量 |
-| `lemma_leader_send_action(_at)` | 心跳的 `read_ctx` 守卫由 `leader_send_ok` 原有的一条给出；原来闭 `LSendReadProbe` 的那一支删掉 |
-| `handle_heartbeat` | 只剩一段：`LFollowerHeartbeat` 的应答带回 `read_ctx`，然后 wire push（`lemma_wire_ok_copy`）；原来"两个分量各记一段、再 `lemma_wire_ok_send2`"删掉 |
-| `handle_read_ack` | Recv 组开在应答本身上，不再开在第 1 分量上；多证一句 context 非空 ⟹ `ctx_view` ≥ 1，即 `ReadRecvAck` 标签要的 `read_ctx` 不为 0 |
-| `step_leader_read_index` | 同样多证一句 `ctx_view` ≥ 1，即 `LReadRequest` 新加的 `ctx != 0` |
+| `msg_view` / `send_label` (`coupling.rs`) | the views of heartbeats and heartbeat responses carry `read_ctx`: `ctx_view(context)` when the context is non-empty, 0 otherwise; the `read_ctx` of every other append / response is 0 |
+| `msg_view_count` / `msg_view_at` / `send_label_at` | component 1 of heartbeats and heartbeat responses is removed; with or without a context, they have only one component |
+| `lemma_leader_send_action(_at)` | the heartbeat's `read_ctx` guard follows from an existing clause of `leader_send_ok`; the branch that used to close `LSendReadProbe` is deleted |
+| `handle_heartbeat` | only one segment remains: the `LFollowerHeartbeat` response carries back `read_ctx`, followed by the wire push (`lemma_wire_ok_copy`); the old "record one segment per component, then `lemma_wire_ok_send2`" is deleted |
+| `handle_read_ack` | the Recv group is opened on the response itself rather than on component 1; one extra fact is proved: context non-empty ⟹ `ctx_view` ≥ 1, i.e. the `read_ctx` that the `ReadRecvAck` label needs is nonzero |
+| `step_leader_read_index` | likewise proves one extra fact, `ctx_view` ≥ 1, i.e. the `ctx != 0` newly added to `LReadRequest` |
 
-B32（空 context 的读请求挡在门外）继续需要：空 context 的视图是 0，而 0 在 spec 里表示"不带读"。
-原 `implementation/Raft` 的 ghost-log 样例（`ghost_log_exp.rs` / `ghost_log_support.rs`）里的 append 和应答补 `read_ctx: 0`。
+B32 (read requests with an empty context are kept outside the gate) is still needed: the view of an empty context is 0,
+and in the spec 0 means "no read attached".
+In the original `implementation/Raft` ghost-log examples (`ghost_log_exp.rs` / `ghost_log_support.rs`), the appends and
+responses gain `read_ctx: 0`.
 
-## 7. diff-2 规则（A3 起生效）
+## 7. diff-2 rules (in force from A3)
 
-- 插桩只加行：`git diff <A2 基线> -- src/ports/raftrs` 的每一个 `+` 行必须是
-  `proof {`/`}`、`assert(`、`let ghost`、`Ghost(`、`#[verifier`、`requires`/`ensures`/
-  `invariant` 块、或对 ghost-only 方法（open_recv/open_tick/send/close_seg）的调用；
-  不允许 `-` 行。
-- 状态写入保持 `self.field = v;` 原样，后跟 ghost push + 一次 lemma 调用
-  （ghost_log_exp.rs 模板）。
-- lint 脚本：`scripts/port_diff2_lint.py`（A6，2026-09-23），CI 的 Lint job 每次运行。它对
-  `git diff 36c7b17c -- src/ports/raftrs`（A2 收口 = 插桩前的基线）的每个 `+` / `-` 行分类：
-  ghost（`proof {}` 块、`assert`、`let ghost`、`Ghost(..)` 实参、`requires` / `ensures` / `invariant`
-  子句、`spec fn` / `proof fn` 项、`#[verifier]` 属性、只改 ghost 状态的方法调用——按整个文件扫描
-  区域判定，hunk 之外开的块也算）、结构行（`use`、括号）、命名返回值 `-> (r: T)`、加了 `Ghost(..)`
-  实参的同一行；其余可执行行必须在同一行或上方几行带 `[port, T<n>]` 标签（§2 的变换类别），
-  标签之后同缩进的整块随之登记；`-` 行必须配对到登记过的改写。端口自有文件（`coupling.rs`、
-  `alpha.rs`、`compose_bridge.rs`、`shims.rs`、`mod.rs`）和两个手写替代模块（`eraftpb.rs` = T2、
-  `errors.rs` = T8）不在此规则内。没有归类的行一律报出（退出码 1），不静默放行。
-  `--stats` / `--breakdown` 给出 §10 的行数。建立时清点出 7 处漏标签的改写（结果命名 T9、
-  `Bytes` T2、hasher T7），补了注释标签；现为 0。
+- Instrumentation only adds lines: every `+` line of `git diff <A2 baseline> -- src/ports/raftrs` must be
+  `proof {`/`}`, `assert(`, `let ghost`, `Ghost(`, `#[verifier`, a `requires`/`ensures`/
+  `invariant` block, or a call to a ghost-only method (open_recv/open_tick/send/close_seg);
+  `-` lines are not allowed.
+- State writes stay exactly as `self.field = v;`, followed by a ghost push and one lemma call
+  (the ghost_log_exp.rs template).
+- Lint script: `scripts/port_diff2_lint.py` (A6, 2026-09-23), run by the CI Lint job every time. It
+  classifies every `+` / `-` line of `git diff 36c7b17c -- src/ports/raftrs` (the A2 close = the
+  pre-instrumentation baseline) as one of: ghost (`proof {}` blocks, `assert`, `let ghost`, `Ghost(..)`
+  arguments, `requires` / `ensures` / `invariant` clauses, `spec fn` / `proof fn` items, `#[verifier]`
+  attributes, and method calls that only change ghost state; region membership is decided by scanning
+  the whole file, so a block opened outside the hunk also counts); structural lines (`use`, braces);
+  named return values `-> (r: T)`; or a line that is unchanged except for an added `Ghost(..)`
+  argument. Every other executable line must carry a `[port, T<n>]` label (a transformation category
+  from §2) on the same line or a few lines above, and the whole block at the same indentation after
+  the label is registered with it. Every `-` line must pair with a registered rewrite. The port's own
+  files (`coupling.rs`, `alpha.rs`, `compose_bridge.rs`, `shims.rs`, `mod.rs`) and the two
+  hand-written replacement modules (`eraftpb.rs` = T2, `errors.rs` = T8) are outside this rule. Any
+  unclassified line is reported (exit code 1); nothing is let through silently. `--stats` /
+  `--breakdown` produce the line counts in §10. When the script was introduced it found 7 rewrites
+  with missing labels (result naming T9, `Bytes` T2, hasher T7); comment labels were added, and the
+  count is now 0.
 
-## 8. 原版 CI 对拍（差分测试）
+## 8. CI differential testing against the original
 
-移植版与原版并排喂同一输入序列逐步对拍；两侧配置 = §3.3。
+The port and the original are fed the same input sequence side by side and compared step by step; both
+sides use the configuration from §3.3.
 
-**做法**（2026-09-07，`scripts/bench/raftrs/diff.sh`，驾驭程序 `diff_common.rs` 与基准共用
-两个编译根）：自带确定性 PRNG 按种子生成事件流——全局时钟 tick、随机批量投递、对全体节点跑
-ready/持久化/advance、变长载荷提案、丢包、重复投递、限时分区（30–130 步）、随机 campaign。
-每条发出与投递的消息按字段展开（类型、from/to、term、index、log_term、commit、commit_term、
-reject、reject_hint、request_snapshot、快照索引、context 哈希、每条 entry 的
-(index, term, 类型, 长度, 内容哈希)），每次 ready 打印 ss/hs/entries/committed/light 部分，
-每 200 步打印全体节点 term/lead/role/vote/commit/applied/first/last。两侧痕迹文本必须**逐字节
-相同**（`cmp`）。
+**Method** (2026-09-07, `scripts/bench/raftrs/diff.sh`; the harness `diff_common.rs` shares the two
+compilation roots with the benchmarks): a built-in deterministic PRNG generates an event stream from a
+seed: global clock ticks, random batched deliveries, ready/persist/advance on every node, proposals with
+variable-length payloads, packet drops, duplicate deliveries, time-limited partitions (30–130 steps) and
+random campaigns. Every message sent and delivered is printed field by field (type, from/to, term,
+index, log_term, commit, commit_term, reject, reject_hint, request_snapshot, snapshot index, context
+hash, and (index, term, type, length, content hash) for each entry); each ready prints its
+ss/hs/entries/committed/light parts; and every 200 steps the term/lead/role/vote/commit/applied/first/last
+of every node is printed. The trace text from the two sides must be **byte-for-byte identical** (`cmp`).
 
-**消除原版的非确定性**：raft-rs 唯一随机源是选举超时（`rand::random_range`），配置里把
-`min_election_tick = max_election_tick − 1` 钉死，并按节点 id 错开（同一常数会让全体同时超时、
-永远分票）；哈希遍历顺序由 §9.2 的 fxhash 回退对齐（此前 std SipHash 随机种子让广播顺序每次
-不同，差分不可能逐字节相等）。
+**Removing the original's nondeterminism**: the only source of randomness in raft-rs is the election
+timeout (`rand::random_range`). The configuration pins it with `min_election_tick = max_election_tick − 1`
+and staggers it by node id (a single shared constant would make every node time out at once and split
+the vote forever). Hash iteration order is aligned by the switch back to fxhash in §9.2 (before that,
+the randomly seeded std SipHash changed the broadcast order on every run, so the traces could never
+match byte for byte).
 
-**结果**（A3 时）：n ∈ {3, 5} × 配置 {默认；pre_vote + check_quorum + max_size_per_msg=1024 +
-max_inflight_msgs=4} × 20 种子 × 6000 步，**80/80 痕迹逐字节相同**（每份 1–2 万行）。
-覆盖（n=5 配置 1 种子 1 的 4000 步样本）：14 次当选、pre-vote 请求 1361、vote 请求 186、
-AppendEntries 1771、其中拒绝 697（带非零 hint 265，即真实日志冲突回退）、心跳 1827、
-提交批 232 + light 58（末态 216 条已提交）、分区 30 次、丢包 75、重复 55、
-ProposalDropped 279。
+**Results** (as of A3): n ∈ {3, 5} × configuration {default; pre_vote + check_quorum +
+max_size_per_msg=1024 + max_inflight_msgs=4} × 20 seeds × 6000 steps: **80/80 traces byte-for-byte
+identical** (10,000–20,000 lines each). Coverage (a 4000-step sample with n=5, configuration 1, seed 1):
+14 elections won, 1361 pre-vote requests, 186 vote requests, 1771 AppendEntries, of which 697 were
+rejected (265 with a nonzero hint, i.e. real log-conflict backoff), 1827 heartbeats, 232
+committed-entry batches + 58 light (216 entries committed in the final state), 30 partitions, 75
+drops, 55 duplicates, 279 ProposalDropped.
 
-**未覆盖**（gate 路径，两侧配置关闭）：快照/压缩、ReadIndex、成员变更、leader transfer、
-batch append、learner。它们在 §3 裁剪清单内、在端口里为 external_body，本节不构成对它们的
-保真证据。A5 后重跑 32/32（8 种子 × 3000 步，两侧配置不变）。
+**Not covered** (gated paths, disabled in the configuration on both sides): snapshots/compaction,
+ReadIndex, membership changes, leader transfer, batch append, learners. They are on the §3 trimming
+list and are external_body in the port, so this section is not evidence of fidelity for them. Rerun
+after A5: 32/32 (8 seeds × 3000 steps, configuration unchanged on both sides).
 
-**这证明了什么**：T1–T9 变换（含 §7.2 的三处性能改动）没有改变可观测行为——同一输入下发出的
-每条消息、每次持久化的 hard state、每条提交条目与原版完全一致；也为 A3 插桩后的回归检查提供
-了基线（插桩只加 ghost 行，痕迹必须继续相同）。
+**What this shows**: the T1–T9 transformations (including the three performance changes in §7.2) do not
+change observable behavior: on the same input, every message sent, every hard state persisted and
+every committed entry is identical to the original's. It also provides a baseline for the regression
+check after the A3 instrumentation (instrumentation adds only ghost lines, so the traces must stay
+identical).
 
-## 9. 性能对比（端口 vs 原版，2026-09-07）
+## 9. Performance comparison (port vs. original, 2026-09-07)
 
-**方法**：一份基准程序 `scripts/bench/raftrs/bench_common.rs` 编两次——原版走 cargo
-（钉住的 raft-rs ad13f3d9，默认特性 = protobuf-codec，`Bytes` 载荷）、端口走
-`verus --compile --no-verify -C opt-level=3`（ghost 全部擦除，只剩 exec 代码）。两边只有
-prelude 模块的 `use` 不同（端口无 `DerefMut`，写 `raft_log` 经 `log_mut` 适配）。同一核心
-（`taskset -c 8`），EPYC 7702P，各跑两轮取第二轮，两边都关闭 glibc 堆顶 trim（见下）。
-四项：`RawNode::new`、单节点 leader `propose`（原版 criterion 套件同款载荷梯度）、
-`RawNode::ready`（原版套件同款构造）、**3/5 节点进程内集群**（ready/持久化/advance 循环 +
-内存网络投递，计 leader 提交条目）。`scripts/bench/raftrs/run.sh` 复现。
+**Method**: a single benchmark program, `scripts/bench/raftrs/bench_common.rs`, is compiled twice: the
+original through cargo (raft-rs pinned at ad13f3d9, default features = protobuf-codec, `Bytes`
+payloads) and the port through `verus --compile --no-verify -C opt-level=3` (all ghost code erased,
+leaving only exec code). The two builds differ only in the `use` lines of the prelude module (the port
+has no `DerefMut`, so writes to `raft_log` go through the `log_mut` adapter). Both run on the same core
+(`taskset -c 8`) of an EPYC 7702P; each is run twice and the second run is kept; glibc top-of-heap trim
+is disabled on both sides (see below). Four benchmarks: `RawNode::new`; single-node leader `propose`
+(the same payload ladder as the original's criterion suite); `RawNode::ready` (the same setup as the
+original's suite); and **an in-process 3/5-node cluster** (a ready/persist/advance loop + in-memory
+network delivery, counting entries committed by the leader). `scripts/bench/raftrs/run.sh` reproduces
+the results.
 
-### 9.1 第一轮（A2 收口时的端口）与归因
+### 9.1 First round (the port at the A2 close) and attribution
 
-| 基准（ns/次） | 原版 | 端口（A2 收口） |
+| Benchmark (ns/op) | Original | Port (A2 close) |
 |---|---|---|
-| 集群 n=3, batch 1, 64 B | 5880 | 5850 |
-| 集群 n=3, batch 16, 64 B | 3463 | 4045（**+17%**） |
-| 集群 n=3, batch 16, 1 KiB | 3594 | 4286（+19%） |
-| 集群 n=5, batch 16, 64 B | 6374 | 7876（+24%） |
+| Cluster n=3, batch 1, 64 B | 5880 | 5850 |
+| Cluster n=3, batch 16, 64 B | 3463 | 4045 (**+17%**) |
+| Cluster n=3, batch 16, 1 KiB | 3594 | 4286 (+19%) |
+| Cluster n=5, batch 16, 64 B | 6374 | 7876 (+24%) |
 
-callgrind（perf 被 `perf_event_paranoid` 禁用）给出指令数 31.2 亿 vs 40.5 亿，多出的部分：
-- **SipHash 18%**：`RandomState::hash_one` 7.45 亿条指令。原版用 fxhash，T7 曾换成 std 哈希器。
-- **`Message::default` 8.4%**：手写 Default 里 `Arc::new(Vec::new())`（改 `Bytes` 之前是
-  `Vec::new()`，不分配，但每次克隆都 memcpy）每条消息分配再释放；`Arc::drop_slow` 3.5 亿。
-  原版 `Bytes::new()` 是静态空值。整体 alloc/free 端口是原版 2.7 倍。
-- majority `committed_index` 8.8%，大半是其中的哈希查找。
+callgrind (perf is disabled by `perf_event_paranoid`) reports 3.12 billion vs. 4.05 billion
+instructions. The extra instructions break down as:
+- **SipHash, 18%**: 745 million instructions in `RandomState::hash_one`. The original uses fxhash;
+  T7 had switched to the std hasher.
+- **`Message::default`, 8.4%**: the hand-written Default does `Arc::new(Vec::new())` (before the switch
+  to `Bytes` it was `Vec::new()`, which does not allocate but is memcpy'd on every clone), so every
+  message allocates and then frees; `Arc::drop_slow` accounts for 350 million. The original's
+  `Bytes::new()` is a static empty value. Overall, the port does 2.7 times as many allocs/frees as the
+  original.
+- majority `committed_index`, 8.8%, mostly the hash lookups inside it.
 
-一个排除掉的假象：默认 glibc 下原版 16 KiB propose 要 14.5 µs（端口 2.25 µs），不是 raft 逻辑
-差异——原版的分配模式触发 glibc 堆顶 trim 抖动（strace：brk 6353 次 vs 1441 次；缺页 265k
-vs 72k，RSS 相同）。关掉 trim 后原版降到 1.66 µs。`run.sh` 因此对两边都关闭 trim。
+One artifact ruled out: under default glibc, the original's 16 KiB propose takes 14.5 µs (the port:
+2.25 µs). This is not a difference in the raft logic: the original's allocation pattern makes glibc
+thrash on top-of-heap trim (strace: 6353 vs. 1441 brk calls; 265k vs. 72k page faults, same RSS).
+With trim off, the original drops to 1.66 µs. `run.sh` therefore disables trim on both sides.
 
-### 9.2 三处局部改动（结构不动，均入账本）
+### 9.2 Three local changes (structure untouched, all recorded in the ledger)
 
-1. **载荷引用计数**（eraftpb.rs，T2）：`Entry.data/context`、`Message.context`、`Snapshot.data`
-   从 `Vec<u8>` 改为 `Bytes = Arc<Vec<u8>>`，与原版默认构建的 `bytes::Bytes` 同语义；空载荷共享
-   一个静态 `Arc`（`empty_bytes()`，external_body，`ensures b@ == Seq::empty()`）。Verus 视图穿透
-   `Arc`（`data@` 仍是 `Seq<u8>`），eraftpb 契约原样保留。
-2. **哈希器回到 fxhash**（mod.rs/shims.rs，T7 回退）：`shims::fx` 里 20 行 FxHasher；
-   `DefaultHashBuilder = FxBuildHasher`，构造点恢复原文 `with_capacity_and_hasher(..,
-   DefaultHashBuilder::default())`。**新增受信项**：`axiom_fx_builds_valid_hashers`（vstd 对
-   `RandomState` 同款公理：确定性哈希器满足 `builds_valid_hashers`），各模块 `broadcast use`；
-   `with_capacity_and_hasher` 的 assume_specification（vstd 只给了 RandomState 版）。
-3. **`debug_assert*` 影子宏按 std 语义加门** `cfg!(debug_assertions)`：验证在 opt-level 0 进行，
-   验证器仍看到检查；优化构建里去掉，与原版 release 一致。可靠性检查：整个端口在
-   `-C debug-assertions=off` 下同样验证通过，说明没有证明依赖这些检查。
+1. **Reference-counted payloads** (eraftpb.rs, T2): `Entry.data/context`, `Message.context` and
+   `Snapshot.data` change from `Vec<u8>` to `Bytes = Arc<Vec<u8>>`, with the same semantics as
+   `bytes::Bytes` in the original's default build; empty payloads share one static `Arc`
+   (`empty_bytes()`, external_body, `ensures b@ == Seq::empty()`). The Verus view sees through `Arc`
+   (`data@` is still a `Seq<u8>`), so the eraftpb contracts are kept unchanged.
+2. **Hasher back to fxhash** (mod.rs/shims.rs, T7 reverted): a 20-line FxHasher in `shims::fx`;
+   `DefaultHashBuilder = FxBuildHasher`, and the construction sites go back to the original `with_capacity_and_hasher(..,
+   DefaultHashBuilder::default())`. **New trusted items**: `axiom_fx_builds_valid_hashers` (the same
+   axiom vstd states for `RandomState`: a deterministic hasher satisfies `builds_valid_hashers`),
+   pulled in by each module with `broadcast use`; and an assume_specification for
+   `with_capacity_and_hasher` (vstd only provides the RandomState version).
+3. **The `debug_assert*` shadow macros are gated, following std semantics, on** `cfg!(debug_assertions)`:
+   verification runs at opt-level 0, so the verifier still sees the checks; optimized builds drop
+   them, matching the original's release build. Sanity check: the whole port also verifies under
+   `-C debug-assertions=off`, so no proof depends on these checks.
 
-### 9.3 第二轮结果（ns/次；括号为端口相对原版）
+### 9.3 Second-round results (ns/op; in parentheses: the port relative to the original)
 
-| 基准 | 原版 | 端口 |
+| Benchmark | Original | Port |
 |---|---|---|
-| RawNode::new | 1826 | 1316（−28%） |
-| RawNode::ready | 374 | 299（−20%） |
+| RawNode::new | 1826 | 1316 (−28%) |
+| RawNode::ready | 374 | 299 (−20%) |
 | propose 0 B / 512 B | 291 / 395 | 285 / 388 |
 | propose 4 KiB / 16 KiB | 800 / 2009 | 818 / 1848 |
-| 集群 n=3, batch 1, 64 B | 5913 | 4691（**−21%**） |
-| 集群 n=3, batch 16, 64 B | 3483 | 2920（**−16%**） |
-| 集群 n=3, batch 16, 1 KiB | 3628 | 3110（−14%） |
-| 集群 n=5, batch 16, 64 B | 6386 | 5351（−16%） |
+| Cluster n=3, batch 1, 64 B | 5913 | 4691 (**−21%**) |
+| Cluster n=3, batch 16, 64 B | 3483 | 2920 (**−16%**) |
+| Cluster n=3, batch 16, 1 KiB | 3628 | 3110 (−14%) |
+| Cluster n=5, batch 16, 64 B | 6386 | 5351 (−16%) |
 
-端口在集群路径上快 14–21%，其余持平。快出的部分来自端口本来就省的地方：slog 宏是纯 no-op
-（原版 `Discard` 仍构造 record）、MemStorage 无 RwLock（T7）、`Message::default` 不再分配。
-残余的记账开销（`iter_mut` 改键快照多一次小 Vec、majority 用 Vec 代替栈数组）量级几十纳秒，
-不再值得动。A3 的插桩会引入自己的开销，届时以本节为基线重量。
+The port is 14–21% faster on the cluster paths and on par elsewhere. The gain comes from places where
+the port was already cheaper: the slog macros are pure no-ops (the original's `Discard` still builds
+the record), MemStorage has no RwLock (T7), and `Message::default` no longer allocates. The remaining
+bookkeeping overhead (one extra small Vec from rewriting `iter_mut` as a key-snapshot loop, a Vec
+instead of a stack array in majority) is on the order of tens of nanoseconds and no longer worth
+touching. The A3 instrumentation will bring its own overhead; it will be remeasured then, with this
+section as the baseline.
 
-### 9.4 吞吐与延迟（`BENCH_ONLY=tput scripts/bench/raftrs/run.sh`，2026-09-07，优化后端口）
+### 9.4 Throughput and latency (`BENCH_ONLY=tput scripts/bench/raftrs/run.sh`, 2026-09-07, optimized port)
 
-进程内仿真：吞吐 = leader 每秒提交的条目数（每轮提 `batch` 条后把所有消息投递到静止）；
-延迟 = 单条提案从 `propose` 到 leader 提交的完整往返（append → follower 持久化 → 响应 →
-commit），纯 CPU 路径，不含网络与磁盘。
+In-process simulation. Throughput = entries committed by the leader per second (each round proposes
+`batch` entries, then delivers all messages until quiescence). Latency = the full round trip of a
+single proposal from `propose` to commit at the leader (append → follower persist → response →
+commit): a pure CPU path, with no network or disk.
 
-| 吞吐（提交/秒） | 原版 | 端口 |
+| Throughput (commits/s) | Original | Port |
 |---|---|---|
-| n=3, batch 1, 64 B | 154 k | 201 k（+30%） |
-| n=3, batch 16, 64 B | 263 k | 340 k（+29%） |
-| n=3, batch 64, 64 B | 296 k | 366 k（+24%） |
-| n=3, batch 256, 64 B | 347 k | 422 k（+22%） |
-| n=3, batch 16, 1 KiB | 212 k | 248 k（+17%） |
-| n=5, batch 16, 64 B | 156 k | 190 k（+22%） |
-| n=5, batch 64, 64 B | 169 k | 202 k（+19%） |
+| n=3, batch 1, 64 B | 154 k | 201 k (+30%) |
+| n=3, batch 16, 64 B | 263 k | 340 k (+29%) |
+| n=3, batch 64, 64 B | 296 k | 366 k (+24%) |
+| n=3, batch 256, 64 B | 347 k | 422 k (+22%) |
+| n=3, batch 16, 1 KiB | 212 k | 248 k (+17%) |
+| n=5, batch 16, 64 B | 156 k | 190 k (+22%) |
+| n=5, batch 64, 64 B | 169 k | 202 k (+19%) |
 
-| 单条提交延迟 | 原版 p50 / p90 / p99 | 端口 p50 / p90 / p99 |
+| Single-entry commit latency | Original p50 / p90 / p99 | Port p50 / p90 / p99 |
 |---|---|---|
 | n=3, 64 B | 5.85 / 5.94 / 7.31 µs | 4.59 / 4.64 / 5.54 µs |
 | n=3, 1 KiB | 5.99 / 6.12 / 7.57 µs | 4.72 / 4.83 / 5.70 µs |
 | n=5, 64 B | 10.40 / 10.55 / 16.02 µs | 8.08 / 8.15 / 11.56 µs |
 
-### 9.5 A3 插桩后重量（`scripts/bench/raftrs/run.sh`，2026-09-08，第二轮取值；ns/次）
+### 9.5 Remeasurement after the A3 instrumentation (`scripts/bench/raftrs/run.sh`, 2026-09-08, second-run values; ns/op)
 
-| 基准 | 原版 | A2 端口（§9.3） | A3 端口（插桩后） |
+| Benchmark | Original | A2 port (§9.3) | A3 port (instrumented) |
 |---|---|---|---|
 | RawNode::new | 1807 | 1316 | 1289 |
 | RawNode::ready | 387 | 299 | 338 |
 | propose 0 B / 512 B | 297 / 406 | 285 / 388 | 296 / 367 |
 | propose 4 KiB / 16 KiB | 777 / 1690 | 818 / 1848 | 792 / 1720 |
-| 集群 n=3, batch 1, 64 B | 5940 | 4691 | 4545（−23%） |
-| 集群 n=3, batch 16, 64 B | 3450 | 2920 | 2812（−18%） |
-| 集群 n=3, batch 16, 1 KiB | 3574 | 3110 | 2993（−16%） |
-| 集群 n=5, batch 16, 64 B | 6335 | 5351 | 5141（−19%） |
+| Cluster n=3, batch 1, 64 B | 5940 | 4691 | 4545 (−23%) |
+| Cluster n=3, batch 16, 64 B | 3450 | 2920 | 2812 (−18%) |
+| Cluster n=3, batch 16, 1 KiB | 3574 | 3110 | 2993 (−16%) |
+| Cluster n=5, batch 16, 64 B | 6335 | 5351 | 5141 (−19%) |
 
-插桩（ghost 字段、ghost 操作、ghost 参数）全部在编译期擦除，集群路径与 A2 端口持平
-（差异在 ±4% 内，是编译/取样噪声，非系统性变化），相对原版仍快 16–23%。A3 的几处 T3
-改写（`record_vote` 的 contains+insert、`entries_opt`、store 早返回路径再调一次
-`limit_size`、`send_append_aggressively` 的 loop 形式）没有可测的代价。零开销主张成立。
+The instrumentation (ghost fields, ghost operations, ghost parameters) is erased entirely at compile
+time. On the cluster paths the instrumented port is on par with the A2 port (differences within ±4%,
+which is compilation/sampling noise rather than a systematic change) and still 16–23% faster than the
+original. The few T3 rewrites made in A3 (contains+insert in `record_vote`, `entries_opt`, an extra
+`limit_size` call on the store's early-return path, the loop form of `send_append_aggressively`) have
+no measurable cost. The zero-overhead claim holds.
 
-## 10. 负担实测（A6，2026-09-23）
+## 10. Measuring the burden (A6, 2026-09-23)
 
-回答"负担守恒"：ghost-log 方法把证明负担放在了哪里、各多少行、哪些是机械活。
+This answers the "conservation of burden" question: where the ghost-log method puts the proof burden,
+how many lines each part takes, and which of it is mechanical work.
 
-### 10.1 各层行数（`wc -l`，含注释与空行）
+### 10.1 Lines per layer (`wc -l`, including comments and blank lines)
 
-| 层 | 文件 | 行数 | 性质 |
+| Layer | Files | Lines | Nature |
 |---|---|---|---|
-| 原子 spec | `protocol/Raft/{raft,raft_composite,raft_refinement,types,read_index}.rs` | 2,323 | 每个协议一份，与实现无关（A8 后；A6 时 1,827） |
-| 安全证明 | `protocol/Raft/refinement_proof/*.rs` | 12,582 | 每个协议一份；换实现不重做（A8 加读安全定理 2,344 行） |
-| 方法层 | `protocol/Raft/{ghost_log,ghost_log_compose}.rs` | 2,801 | ghost log 的定义、段、组合定理；换系统可复用（46 条引理是通用的） |
-| 耦合层（端口自有） | `ports/raftrs/{coupling,alpha,compose_bridge}.rs` | 3,357 | 视图、E1、逐路径引理：**这是方法真正落到 raft-rs 上的部分** |
-| raft-rs 模块（端口） | `ports/raftrs/` 其余 | ≈16,500 | 原版非测试代码 7,265 行（§2 探针）+ 移植与插桩 |
+| Atomic spec | `protocol/Raft/{raft,raft_composite,raft_refinement,types,read_index}.rs` | 2,323 | One per protocol, independent of the implementation (after A8; 1,827 at A6) |
+| Safety proof | `protocol/Raft/refinement_proof/*.rs` | 12,582 | One per protocol; not redone for a different implementation (A8 added the read-safety theorem, 2,344 lines) |
+| Method layer | `protocol/Raft/{ghost_log,ghost_log_compose}.rs` | 2,801 | Definition of the ghost log, segments, the composition theorem; reusable for other systems (its 46 lemmas are generic) |
+| Coupling layer (the port's own) | `ports/raftrs/{coupling,alpha,compose_bridge}.rs` | 3,357 | Views, E1, per-path lemmas: **this is where the method actually meets raft-rs** |
+| raft-rs modules (port) | the rest of `ports/raftrs/` | ≈16,500 | The original's 7,265 lines of non-test code (§2 probe) + porting and instrumentation |
 
-### 10.2 插到 raft-rs 里的行（diff-2，`port_diff2_lint.py --stats --breakdown`）
+### 10.2 Lines inserted into raft-rs (diff-2, `port_diff2_lint.py --stats --breakdown`)
 
-自 A2 基线（`36c7b17c`）起加进 raft-rs 各模块的行：
+Lines added to the raft-rs modules since the A2 baseline (`36c7b17c`):
 
-| 类别 | 行数 | 说明 |
+| Category | Lines | Notes |
 |---|---|---|
-| ghost 行 | 3,319 | 其中：**记录** 292（`ghost_set` / `ghost_send` / `open_*` / `close_seg` 调用、`Ghost(..)` 实参、`let ghost`）；**契约** 1,211（`requires` / `ensures` / 循环 `invariant`）；**证明** 1,298（`proof {}` 块、`assert`、引理调用） |
-| 登记过的可执行改写 | 500 | 全带 `[port, T<n>]` 标签：`if let` + `get_mut` 改键检查、`iter_mut` 改键快照循环、结果命名、hasher、A8 的 `read_only.rs` 等 |
-| 注释 / 空行 | 487 | |
-| `eraftpb.rs` / `errors.rs` | 116 / 22 | 手写替代模块（T2 / T8），diff-1 的账 |
+| Ghost lines | 3,319 | Of which: **recording** 292 (`ghost_set` / `ghost_send` / `open_*` / `close_seg` calls, `Ghost(..)` arguments, `let ghost`); **contracts** 1,211 (`requires` / `ensures` / loop `invariant`); **proofs** 1,298 (`proof {}` blocks, `assert`, lemma calls) |
+| Registered executable rewrites | 500 | All carry a `[port, T<n>]` label: `if let` + `get_mut` rewritten as key checks, `iter_mut` rewritten as key-snapshot loops, result naming, hasher, A8's `read_only.rs`, etc. |
+| Comments / blank lines | 487 | |
+| `eraftpb.rs` / `errors.rs` | 116 / 22 | Hand-written replacement modules (T2 / T8), in the diff-1 ledger |
 
-移植层（A1–A2，diff-1）的账在 §4–§5：逐字保留 91%。
+The ledger for the porting layer (A1–A2, diff-1) is in §4–§5: 91% kept verbatim.
 
-### 10.3 机械与内核
+### 10.3 Mechanical vs. core
 
-把和 raft-rs 具体逻辑无关、换一个系统照样这么写的行算"机械"，需要读懂 raft-rs 才写得出的算"内核"：
+Lines that have nothing to do with raft-rs's specific logic, and would be written the same way for any
+other system, count as "mechanical"; lines that can only be written by understanding raft-rs count as
+"core":
 
-| | 行数 | 内容 |
+| | Lines | Content |
 |---|---|---|
-| 机械 | ≈4,580 | 记录行 292 + 耦合层里的视图定义与 ghost 写入器 1,487（`msg_view`、`state_view`、`ghost_set` 系、E1 的发射机器）+ 方法层 2,801 |
-| 内核 | ≈4,820 | 端口契约 1,211 + 端口证明 1,797 + 耦合层的 67 条逐路径引理 1,815 |
-| spec 侧 | 14,905 | 原子 spec 2,323 + 安全证明 12,582：每协议一次，与 raft-rs 无关 |
+| Mechanical | ≈4,580 | 292 recording lines + 1,487 lines of view definitions and ghost writers in the coupling layer (`msg_view`, `state_view`, the `ghost_set` family, E1's emission machinery) + 2,801 in the method layer |
+| Core | ≈4,820 | 1,211 lines of port contracts + 1,797 lines of port proofs + 1,815 lines for the 67 per-path lemmas in the coupling layer |
+| Spec side | 14,905 | 2,323 atomic spec + 12,582 safety proof: once per protocol, independent of raft-rs |
 
-内核 4,820 行对应原版 7,265 行非测试代码，比例 0.66；加上机械部分 1.29（A6 收口时 0.48 / 1.05；A8 把读路径的证明加了进来）。spec 侧不摊进来：
-它是"验证 Raft"的成本，不是"验证 raft-rs"的成本，换一个 Raft 实现照用。方法层的 2,653 行
-同理。所以"负担守恒"的回答是：**每份实现要付的是耦合层 + 端口里的契约与证明，约等于原码
-行数；spec 与安全证明是一次性的**。
+The 4,820 core lines against the original's 7,265 lines of non-test code give a ratio of 0.66; with the mechanical part included, 1.29 (0.48 / 1.05 at the A6 close; A8 added the read-path proofs). The spec side is not
+amortized into this: it is the cost of "verifying Raft", not of "verifying raft-rs", and carries over
+unchanged to another Raft implementation. The same goes for the 2,653 lines of the method layer. So the
+answer to "conservation of burden" is: **what each implementation pays for is the coupling layer plus
+the contracts and proofs in the port, roughly equal to the original's line count; the spec and the
+safety proof are paid for once**.
 
-### 10.4 验证时间与人时
+### 10.4 Verification time and person-hours
 
-- 全 crate（A8 后 1,970 项，pinned Verus 0.2026.08.02）单机 wall time 见下表；rolling 0.2026.09.21 相当。A6 收口时 1,871 项 / 136 s（user 540 s，7.4 GB）。
-- 人时：raft-rs 这条线 A0–A7 的全部提交落在 8 个工作日（2026-09-06 至 09-09、09-22 至 09-23，63 次提交），
-  由一名研究者与 AI 助手完成；没有更细的工时记录，不作更强的声称。
+- Single-machine wall time for the full crate (1,970 items after A8, pinned Verus 0.2026.08.02) is in the table below; rolling 0.2026.09.21 is comparable. At the A6 close: 1,871 items / 136 s (user 540 s, 7.4 GB).
+- Person-hours: all commits of the raft-rs track for A0–A7 fall within 8 working days (2026-09-06 to
+  09-09 and 09-22 to 09-23, 63 commits), done by one researcher with an AI assistant. There is no
+  finer-grained time record, so no stronger claim is made.
 
-| 度量 | 值 |
+| Metric | Value |
 |---|---|
-| 全 crate 验证 wall time | 291 s（user 748 s，峰值内存 8.0 GB；AMD EPYC 7702P，Verus 并行验证；A8 的读路径引理与 `handle_read_ack` 是增量的大头） |
-| 验证项数 | 1,970 |
-| 自动 trigger 注记 | 0（CI 零门槛） |
+| Full-crate verification wall time | 291 s (user 748 s, peak memory 8.0 GB; AMD EPYC 7702P, Verus parallel verification; A8's read-path lemmas and `handle_read_ack` account for most of the increase) |
+| Verified items | 1,970 |
+| Auto-trigger notes | 0 (CI enforces zero) |
 
-## 11. 可运行宿主（A6，2026-09-23）
+## 11. Runnable host (A6, 2026-09-23)
 
-`scripts/bench/raftrs/host.rs` + `host_common.rs` + `host.sh`：每个节点一个进程，TCP 传输，
-`host.sh [n] [秒] [配置]` 起 n 个进程跑指定秒数，每个节点把自己**已应用**的日志写成文件
-（`index term 载荷`），脚本检查任意两份文件的公共前缀相同、每份从 1 起无缺口。
+`scripts/bench/raftrs/host.rs` + `host_common.rs` + `host.sh`: one process per node, TCP transport.
+`host.sh [n] [seconds] [config]` starts n processes and runs them for the given number of seconds; each
+node writes its **applied** log to a file (`index term payload`), and the script checks that any two
+files agree on their common prefix and that each file is gap-free from index 1.
 
-宿主只调用验证过的入口：`RawNode::new_gated`（空存储、门内配置）、`step_checked`（网络边界，
-`valid_incoming` 在这里丢弃 `step_pre` 排除的消息）、`tick`、`propose`、`ready` /
-`advance_checked` / `advance_apply`。它保证的是组合定理的四条环境假设（`composition.md` §3）：
+The host calls only verified entry points: `RawNode::new_gated` (empty storage, a configuration inside
+the gate), `step_checked` (the network boundary, where `valid_incoming` drops the messages that
+`step_pre` excludes), `tick`, `propose`, and `ready` / `advance_checked` / `advance_apply`. What it
+guarantees are the four environment assumptions of the composition theorem (`composition.md` §3):
 
-1. 交给 `step_checked` 的每条消息都是某个对端从自己的 `Ready` 里发出、经 TCP 原样送达的
-   （`causal`：只投递真包）；编码是自写的定长字段序列（`encode` / `decode`），快照不会上线（门外）。
-2. 每个 `Ready` 先持久化——hard state，再 entries——**然后**才发它的消息（B23：投票消息在其
-   `Ready` 稳定之后才发）。`advance_checked` 在 exec 里检查这一点，违反返回 `PersistContractViolated`。
-3. 提交条目按序应用，每个 `Ready` 之后 `advance_apply`，apply 游标留在 `[applied, committed]` 内。
-4. 配置静态且各节点相同。
+1. Every message handed to `step_checked` was sent by some peer from its own `Ready` and delivered
+   unchanged over TCP (`causal`: only genuine packets are delivered). The encoding is a hand-written
+   sequence of fixed-length fields (`encode` / `decode`); snapshots never go on the wire (gated out).
+2. Each `Ready` is persisted first (hard state, then entries), and **only then** are its messages sent
+   (B23: vote messages are sent only after their `Ready` is stable). `advance_checked` checks this in
+   exec code and returns `PersistContractViolated` on a violation.
+3. Committed entries are applied in order, with `advance_apply` after every `Ready`; the apply cursor
+   stays within `[applied, committed]`.
+4. The configuration is static and identical on every node.
 
-**结果**（5 节点、20 秒、配置 1 = pre_vote + check_quorum + 1 KiB 消息，每节点每 20 ms 一条提议）：
-5 个节点各应用 4,836 条，五份日志逐字节相同、无缺口；leader 收 43,337 条消息，follower 各约 9,900 条。
+**Result** (5 nodes, 20 seconds, configuration 1 = pre_vote + check_quorum + 1 KiB messages, one
+proposal per node every 20 ms): each of the 5 nodes applied 4,836 entries, and the five logs are
+byte-for-byte identical with no gaps; the leader received 43,337 messages, each follower about 9,900.
 
-**仍是假设的**：TCP 的可靠有序投递是 `causal` 的实现（组合定理不要求有序，只要求"曾发过"）；
-存储是 `MemStorage`（进程内），"持久化"是对存储 trait 的调用，存储实现本身在信任基里
-（`coupling.md` §7）；五个进程在同一台机器上，没有跨机部署。这些不改变证书的内容，
-只是宿主这一层的现状。
+**Still assumed**: TCP's reliable in-order delivery is what implements `causal` (the composition theorem
+does not need ordering, only "was sent at some point"); storage is `MemStorage` (in-process),
+"persisting" is a call on the storage trait, and the storage implementation itself is in the trusted
+base (`coupling.md` §7); the five processes run on one machine, with no multi-machine deployment. None
+of this changes what the certificate says; it is only the current state of the host layer.

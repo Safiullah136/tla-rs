@@ -1,120 +1,149 @@
-# Case study 名单：2 个用户多 + 2 个年轻的（2026-09-09 裁决）
+# Case-study slate: 2 popular + 2 young (decided 2026-09-09)
 
-用户裁决 2026-09-09：case study 定为 **4 个 = 2 个用户多的 + 2 个用户少、不成熟的**，后者的明确目标是
-**真的找到 bug**。本文是三轮调研（Specula Table 1 的 12 个 Rust 系统、用户多槽位候选、年轻槽位候选
-与发现）之后的名单。逐系统证据在 `survey/`（24 个文件，约 4.6K 行），评分标准见其中的
-`survey/RUBRIC.md` 与 `survey/RUBRIC2.md`（第 9 轴：bug 概率；第 10 轴：两种结局各能写出什么）。
+User decision, 2026-09-09: there will be **4 case studies = 2 with many users + 2 with few users and immature
+code**, and the explicit goal of the latter two is to **actually find bugs**. This document is the slate that
+came out of three rounds of surveying (the 12 Rust systems in Specula's Table 1, candidates for the popular
+slot, and candidates for the young slot plus the discovery pass). The per-system evidence is in `survey/`
+(24 files, about 4.6K lines); the scoring criteria are in `survey/RUBRIC.md` and `survey/RUBRIC2.md` there
+(axis 9: bug likelihood; axis 10: what each of the two outcomes would let us write).
 
-## 0. 名单
+## 0. The slate
 
-| 槽位 | 系统 | 核心 LOC | 代码形状 | spec 来源 | 用户 | bug 概率 | 预估 |
+| Slot | System | Core LOC | Code shape | Spec source | Users | Bug likelihood | Estimate |
 |---|---|---|---|---|---|---|---|
-| 用户多 1 | **tikv/raft-rs**（已完成） | 6K | 同步，0 async/unsafe/atomic | 我们（对齐 raft.tla） | tikv | — | 已完成 |
-| 用户多 2 | **smoltcp** `socket/tcp.rs` | **2.9K** | `process(&mut self, ip_repr, repr) -> Option<reply>`，0 async/await/unsafe/atomic/Arc/Vec/HashMap，5 个 unwrap | 我们，锚定 **RFC 9293**（规范性文档） | **158 万次近期下载**、4,592 星、105 个反向依赖、Redox/embassy/esp-wifi | 3/5 | 3–5 月（port 仅 2–3 周） |
-| 年轻 1 | **oxidecomputer/omicron** `trust-quorum/protocol` | **3.7K** | `Node::handle(msg)`，**0 async/await/unsafe/atomic/panic!** | **他们自己的**仓内 TLA+（39KB，有界：5 节点 / 3 epoch / 密码学抽象） | Oxide 出货的机架控制平面 | 4/5 | 待估（形状最好，spec 现成） |
-| 年轻 2 | **apache/iggy** `core/consensus` | ~6.5K 非测试 | 26 async fn（不用 tokio）、38 个 `panic!`、0 unsafe | **无**（只有确定性模拟器） | ASF 顶级项目、4,835 星，集群功能未发布 | **5/5** | 待估 |
+| Popular 1 | **tikv/raft-rs** (done) | 6K | Synchronous, 0 async/unsafe/atomic | Ours (aligned with raft.tla) | tikv | — | Done |
+| Popular 2 | **smoltcp** `socket/tcp.rs` | **2.9K** | `process(&mut self, ip_repr, repr) -> Option<reply>`, 0 async/await/unsafe/atomic/Arc/Vec/HashMap, 5 unwraps | Ours, anchored to **RFC 9293** (a normative document) | **1.58M recent downloads**, 4,592 stars, 105 reverse dependencies, Redox/embassy/esp-wifi | 3/5 | 3–5 months (the port itself only 2–3 weeks) |
+| Young 1 | **oxidecomputer/omicron** `trust-quorum/protocol` | **3.7K** | `Node::handle(msg)`, **0 async/await/unsafe/atomic/panic!** | **Their own** in-repo TLA+ (39KB, bounded: 5 nodes / 3 epochs / cryptography abstracted) | The rack control plane Oxide ships | 4/5 | TBD (best shape, spec already exists) |
+| Young 2 | **apache/iggy** `core/consensus` | ~6.5K non-test | 26 async fn (without tokio), 38 `panic!`, 0 unsafe | **None** (only a deterministic simulator) | ASF top-level project, 4,835 stars, clustering not yet released | **5/5** | TBD |
 
-替补：**tendermint-rs light client**（用户多槽位次选，2.4K LOC、成本最低 2.5–4 月、仓内 TLA+ 现成）；
-**slatedb**（年轻槽位次选，3.2K LOC、真实用户、可与 Specula 同 commit 对拍）。
+Alternates: the **tendermint-rs light client** (runner-up for the popular slot: 2.4K LOC, the lowest cost at
+2.5–4 months, in-repo TLA+ already available); **slatedb** (runner-up for the young slot: 3.2K LOC, real
+users, can be compared head-to-head with Specula on the same commit).
 
-## 1. 为什么是这四个
+## 1. Why these four
 
-**协议族四选四不重复**：共识（Raft）、传输（TCP）、密钥托管与重构（门限秘密共享 + epoch 配置）、
-复制（VSR）。评审最容易问的"你的方法只对 Raft 有效吗"因此有直接答案。
+**Four protocol families, no repeats**: consensus (Raft), transport (TCP), key escrow and reconstruction
+(threshold secret sharing + epoch configuration), replication (VSR). The question reviewers are most likely
+to ask, "does your method only work for Raft?", therefore has a direct answer.
 
-**spec 出处的三种形态各有一例**，这条比协议族更要紧，因为"你把 spec 裁剪成代码的样子"是这类工作
-最常见的攻击点：
+**One example of each of the three kinds of spec provenance.** This matters more than the protocol families,
+because "you trimmed the spec to fit the code" is the most common line of attack on this kind of work:
 
-1. **规范性外部文档**：smoltcp 的 spec 锚定 RFC 9293 §3.10.7，我们写 spec 但不能自由裁剪；
-2. **系统作者自己写的形式化模型**：trust-quorum 的 TLA+ 在他们仓库里（PR #8347），我们只是把它的
-   有界模型检查变成无界证明——spec 完全不是我们的；
-3. **完全没有 spec**：iggy 从零手写 VSR，只有确定性模拟器；这一例回答"没有现成 spec 时方法要多少
-   代价"。
+1. **A normative external document**: smoltcp's spec is anchored to RFC 9293 §3.10.7; we write the spec, but
+   we are not free to trim it;
+2. **A formal model written by the system's own authors**: trust-quorum's TLA+ lives in their repository
+   (PR #8347), and all we do is turn its bounded model checking into an unbounded proof; the spec is not ours
+   at all;
+3. **No spec at all**: iggy wrote VSR from scratch and has only a deterministic simulator; this case answers
+   "what does the method cost when no spec exists?".
 
-raft-rs 属于第 2.5 类（spec 是我们按 raft.tla 对齐写的）。
+raft-rs falls into category 2.5 (we wrote the spec, aligned with raft.tla).
 
-**bug 概率的排序依据**（RUBRIC2 第 9 轴）：最强信号是"这段协议逻辑是该项目自己发明的，还是某个
-被反复检验的参考实现的翻译"。raft-rs 的经验正是如此——etcd 翻译过来的主干零 safety bug，Specula
-找到的四个全在 tikv 自己加的代码或 etcd 自己写着 TODO 的地方。按这条：iggy（从零手写 VSR，10 个月）
-> trust-quorum（自研协议，2025-04 起）> smoltcp（RFC 有 50 年，但实现是自己的，且状态机从未被模型
-检查过）> raft-rs（翻译）。
+**How bug likelihood is ranked** (RUBRIC2 axis 9): the strongest signal is "whether this protocol logic is
+the project's own invention, or a translation of some reference implementation that has been tested over and
+over". This is exactly what raft-rs showed: the trunk translated from etcd had zero safety bugs, and all four
+bugs Specula found were in code tikv added itself or in places where etcd itself had left a TODO. By this
+measure: iggy (VSR written from scratch, 10 months) > trust-quorum (in-house protocol, since 2025-04) >
+smoltcp (the RFC is 50 years old, but the implementation is their own, and its state machine has never been
+model-checked) > raft-rs (a translation).
 
-## 2. 调研中已经拿到的 bug 线索（尚未验证）
+## 2. Bug leads already found during the survey (not yet verified)
 
-这些是调研过程中读代码发现的，可以在正式动工前先追：
+These turned up while reading code during the survey, and can be chased before formal work begins:
 
-- **smoltcp #815**（已在 HEAD 确认）：`socket/tcp.rs` 的 `process` 没有 `(Established, Syn)` 分支，
-  落进 `_ => { net_debug!("unexpected packet"); return None; }`；RFC 9293 §3.10.7.4 要求回
-  challenge ACK。另有 #851（`accepts` 接受了发给别的 socket 的 RST）。
-- **omnipaxos** `util.rs:36` 的 `PromiseMetaData::partial_cmp` 不是合法偏序：两个 `(n_accepted,
-  accepted_idx)` 相等的不同节点同时满足 `a < b` 与 `b < a`。（omnipaxos 本身因无用户落选，但这条
-  线索本身可写。）
-- **omicron trust-quorum**：其 issue 跟踪里已有一条说某核心函数 "is probably wrong"。
-- **openraft** `core/raft_core.rs:1662` 直接调 `engine.state.update_committed()`，绕过文档声称
-  "拥有全部状态转移"的 Engine——结构性异味，不一定是 bug。
+- **smoltcp #815** (confirmed at HEAD): `process` in `socket/tcp.rs` has no `(Established, Syn)` arm, so such a
+  packet falls into `_ => { net_debug!("unexpected packet"); return None; }`, whereas RFC 9293 §3.10.7.4
+  requires a challenge ACK in reply. There is also #851 (`accepts` accepts an RST addressed to a different
+  socket).
+- **omnipaxos** `util.rs:36`: `PromiseMetaData::partial_cmp` is not a valid partial order; two distinct nodes
+  with equal `(n_accepted, accepted_idx)` satisfy both `a < b` and `b < a`. (omnipaxos itself was dropped for
+  lack of users, but this lead is worth writing up on its own.)
+- **omicron trust-quorum**: its issue tracker already has an issue saying that a core function "is probably
+  wrong".
+- **openraft** `core/raft_core.rs:1662` calls `engine.state.update_committed()` directly, bypassing the Engine
+  that the docs claim "owns all state transitions": a structural smell, not necessarily a bug.
 
-## 3. 被否掉的（附理由，避免重复调研）
+## 3. Rejected (with reasons, so they are not surveyed again)
 
-- **openraft**：形状是所有 async Raft 里最好的（Engine 3.9K、1 个 async fn），但与 raft-rs 同族、
-  Specula 4.47 亿状态零发现、std 模式仍需 7–9 周，结论会与 raft-rs 重复。
-- **LDK**：`channel.rs` 非测试 14,253 行，加上 channelmanager/chan_utils/channelmonitor 约 43K，
-  7 倍于 raft-rs；且安全性质取决于比特币脚本能花什么，交易布局进不变量、不能 `external_body`；
-  9–15 月。
-- **xline**：CNCF 已于 2025-09 归档，最后人工提交 2024-12；CURP 快速路径判定在异步客户端里。
-  纠正一条记录：Specula 在 xline 上"没找到 bug"不构成证据——那次是 `partial-pipeline`、低置信度、
-  只生成 spec，没有 TLC 日志。
-- **vsr-rs**：1,045 行形状最干净，但零用户、git 历史只有五天，且作者已有 8,391 行 Lean 4 草稿 PR
-  证 `NoPanic ∧ PrefixAgreement ∧ Durability`——与我们要证的完全重合。
-- **omnipaxos**：形状比 raft-rs 还好、有具体线索，但 2026 年零提交、最后发布 2023-11、五个反向
-  依赖中三个属于同一个业余作者；且待验证的代码自 v0.2.2 起改了 1,501+/1,814−，不是任何人在跑的
-  代码。卡在"年轻 ≠ 无人用"。
-- Specula 表内其余：async-raft（2021 起死亡）、HotShot（已归档、全 async + RwLock）、
-  Aptos Quorum Store（原子 + DashMap）、arc-swap/papaya/kanal/left-right（弱内存，方法射程外）、
-  Sui（bug 故事最好但 DAG 证明 8–12 周、共 5–7 月）、Autobahn（17 星、零 issue、密码学是作者的
-  FIXME）、AptosBFT（形状与证明蓝本都合适，但唯一的 bug 是崩溃窗口且上游不认）。
-- 发现轮的其余：restate replicated_loglet（120 await / 15 原子）、commonware simplex（1,204 await）、
-  turso mvcc（137 原子）、epkv（16 星无用户）、PGo 生成的 locksvc/dqueue/raftkvs、
-  foca/chitchat/corrosion（无清晰 safety 性质）、openmls（33K 行且已有大量形式化工作）。
-- **neon safekeeper**（23K 星、2,205 行、仓内 TLA+）与 **malachite**（Quint 模型，但 agreement
-  不变量尚未机器检查）未做深度调研，作为替补。
+- **openraft**: the best shape of any async Raft (Engine 3.9K, 1 async fn), but it is the same family as
+  raft-rs, Specula found nothing across 447 million states, and even std mode would take 7–9 weeks; the
+  result would duplicate raft-rs's.
+- **LDK**: `channel.rs` is 14,253 non-test lines, about 43K together with
+  channelmanager/chan_utils/channelmonitor, 7 times raft-rs; moreover, the safety properties depend on what
+  Bitcoin scripts can spend, so the transaction layout enters the invariants and cannot be left
+  `external_body`; 9–15 months.
+- **xline**: archived by the CNCF in 2025-09, last human commit 2024-12; the CURP fast-path decision lives in
+  the async client. A correction to the record: Specula "finding no bugs" on xline is not evidence, since that
+  run was `partial-pipeline`, low confidence, generated only a spec, and has no TLC log.
+- **vsr-rs**: the cleanest shape, at 1,045 lines, but zero users and only five days of git history, and the
+  author already has an 8,391-line Lean 4 draft PR proving `NoPanic ∧ PrefixAgreement ∧ Durability`, which
+  coincides exactly with what we would prove.
+- **omnipaxos**: an even better shape than raft-rs, with a concrete lead, but zero commits in 2026, last
+  release 2023-11, and three of its five reverse dependencies belong to the same hobbyist author; moreover,
+  the code to be verified has changed by 1,501+/1,814− since v0.2.2, so it is not code anyone is running. It
+  falls foul of "young ≠ unused".
+- The rest of Specula's table: async-raft (dead since 2021), HotShot (archived, all async + RwLock),
+  Aptos Quorum Store (atomics + DashMap), arc-swap/papaya/kanal/left-right (weak memory, beyond the method's
+  reach), Sui (the best bug story, but the DAG proof takes 8–12 weeks, 5–7 months in total), Autobahn
+  (17 stars, zero issues, the cryptography is an author's FIXME), AptosBFT (both the shape and the proof
+  blueprint fit, but its only bug is a crash window that upstream does not acknowledge).
+- The rest of the discovery pass: restate replicated_loglet (120 awaits / 15 atomics), commonware simplex
+  (1,204 awaits), turso mvcc (137 atomics), epkv (16 stars, no users), the PGo-generated
+  locksvc/dqueue/raftkvs, foca/chitchat/corrosion (no crisp safety property), openmls (33K lines and already
+  the subject of extensive formal work).
+- **neon safekeeper** (23K stars, 2,205 lines, in-repo TLA+) and **malachite** (a Quint model, but the
+  agreement invariant has not yet been machine-checked) were not surveyed in depth; they are kept as
+  alternates.
 
-## 3.0 补充方向：不成熟的 Rust Raft 实现（2026-09-24，目的是找 bug）
+## 3.0 Additional track: immature Rust Raft implementations (2026-09-24, aimed at finding bugs)
 
-不占上面四个名额。目的是**证明 refinement 能在真实代码里找到 bug**：raft-rs 主干照 etcd 翻译，协议层很难
-再找到 refinement 能抓的 bug，所以专找协议逻辑由作者自己写、还不成熟的 Rust Raft 实现；spec 和安全证明
-现成，只需移植、插桩、对接，顺带检验我们的 spec 是否足够抽象。候选：**sile/noraft**（首选，同步、不做 I/O、
-约 6K 行）、**erikgrinaker/toydb**（次选）、**deventlab/d-engine**（后备，async 但有作者自己的 TLA+）。
-排在 raft-rs 的"spec 精简"之后。详见 `survey/rust-raft-impls.md`。
+This does not take any of the four slots above. The goal is to **show that refinement can find bugs in real
+code**: the raft-rs trunk is a translation of etcd, so its protocol layer is unlikely to yield further bugs
+that refinement can catch, and we therefore look specifically for immature Rust Raft implementations whose
+protocol logic the authors wrote themselves. The spec and safety proof already exist, so only porting,
+instrumentation and hookup are needed, and as a side effect this tests whether our spec is abstract enough.
+Candidates: **sile/noraft** (first choice: synchronous, no I/O, about 6K lines), **erikgrinaker/toydb**
+(second choice), **deventlab/d-engine** (fallback: async, but with the author's own TLA+). It is scheduled
+after the raft-rs "spec simplification". Details in `survey/rust-raft-impls.md`.
 
-## 3.1 每个候选走哪条路线（详见 `spec-sourcing.md`）
+## 3.1 Which route each candidate takes (details in `spec-sourcing.md`)
 
-refinement + 组合定理只需要 spec，不需要该 spec 的安全证明（A4 的 `theorem_compose` 结论就是
-`IsValidRaftBehavior`）。所以每个候选有两条路线：**A** 我们写 spec 并证归纳安全性（raft-rs 走的），
-**B** 翻译系统作者自己写的、已被模型检查过的模型当 refinement 目标，安全性引用他们的检查结果。
-路线 B 的结论要拆成三句（refinement 无界机器验证 / 组合无界机器验证 / 协议不变量在他们的边界内成立），
-代价是规模边界不闭合、翻译进信任基、**继承他们的抽象盲区**。
+Refinement plus the composition theorem needs only a spec, not a safety proof of that spec (the conclusion of
+A4's `theorem_compose` is just `IsValidRaftBehavior`). Each candidate therefore has two routes: **A**, we write
+the spec and prove inductive safety (the route raft-rs took); **B**, we translate the model-checked model that
+the system's own authors wrote, use it as the refinement target, and cite their checking results for safety.
+The conclusion of route B has to be split into three statements (refinement is machine-verified and
+unbounded / composition is machine-verified and unbounded / the protocol invariants hold within their
+bounds), and the costs are that the size bounds do not close, the translation enters the trusted base, and
+**we inherit their abstraction blind spots**.
 
-| 候选 | 路线 | 走路线 A 时的证明量级 |
+| Candidate | Route | Proof size if route A is taken |
 |---|---|---|
-| tikv/raft-rs | A（已完成） | 实测：spec 1,692 行 + 分布式安全证明 9,867 行 |
-| smoltcp | A，只做状态机符合性 | ≈ 0 额外证明（refinement 本身就是结论）；字节流端到端性质需时间模型，列为未来工作 |
-| omicron trust-quorum | **B** | 若走 A 估计 4–6K 行（无日志，但跨 epoch 重构是全部内容） |
-| apache/iggy | A | 估计 6–8K 行（VSR 与 Raft 的多数派交集论证同形，结构可平移） |
+| tikv/raft-rs | A (done) | Measured: spec 1,692 lines + distributed safety proof 9,867 lines |
+| smoltcp | A, state-machine conformance only | ≈ 0 additional proof (the refinement itself is the result); end-to-end byte-stream properties need a timing model and are listed as future work |
+| omicron trust-quorum | **B** | Estimated 4–6K lines if route A is taken (no log, but reconstruction across epochs is the whole protocol) |
+| apache/iggy | A | Estimated 6–8K lines (VSR's quorum-intersection argument has the same shape as Raft's, so the structure carries over) |
 
-## 4. 两个可写的结论形态
+## 4. Two writable forms of the result
 
-按 RUBRIC2 第 10 轴，每个候选都要求先写出"全闭合"和"关不上"两种结局的句子。四个都通过：
+Per RUBRIC2 axis 10, every candidate must first have sentences written for both outcomes, "everything
+closes" and "something does not close". All four pass:
 
-- smoltcp：全闭合 = **第一个被机器检查的生产 TCP 实现安全性证明**（Bishop 等人的 HOL4 工作明确
-  把实现级证明列为非目标，并指向"语义更简单的语言的全新实现"）；关不上 = 三条具体的 RFC 符合性
-  发现，其中 #815 已确认在 HEAD 存活。
-- trust-quorum：全闭合 = 把作者自己的有界 TLA+（5 节点 / 3 epoch）提升为无界证明；关不上 = 在他们
-  的模型边界之外找到问题。
-- iggy：全闭合 = 一个没有任何 spec 的从零实现被证安全；关不上 = 在未发布的集群功能里找到 bug。
-- raft-rs（已完成）：全闭合已达成；bug 由扩大 gate 到 tikv 自有逻辑那条线负责（roadmap A7–A9）。
+- smoltcp: everything closes = **the first machine-checked safety proof of a production TCP
+  implementation** (the HOL4 work of Bishop et al. explicitly lists implementation-level proofs as a non-goal
+  and points to "a fresh implementation in a language with simpler semantics"); something does not close =
+  three concrete RFC-conformance findings, of which #815 is confirmed to survive at HEAD.
+- trust-quorum: everything closes = lifting the authors' own bounded TLA+ (5 nodes / 3 epochs) to an
+  unbounded proof; something does not close = a problem found outside the bounds of their model.
+- iggy: everything closes = a from-scratch implementation with no spec at all is proved safe; something does
+  not close = a bug found in the unreleased clustering feature.
+- raft-rs (done): everything closes has been achieved; finding bugs is the job of the track that widens the
+  gate to tikv's own logic (roadmap A7–A9).
 
-**tendermint-rs 即使不做也要引用**：它的两个安全公告（GHSA-6jrf-4jv4-r9mw 高危，验证者地址未检查
-是否由公钥导出，投票可伪造；CVE-2022-23507，缺 chain-ID 检查）都落在其 TLA+ 模型的抽象之外——那个
-模型注释里写明忽略哈希，把 commit 建模成一组节点名、无签名无 chain ID。也就是说十年的 Apalache
-运行在原理上都不可能发现它们。这是"spec 层模型检查不等于实现被认证"最锋利的一个例子，值得写进
-motivation，无论是否把它做成 case study。
+**tendermint-rs must be cited even if we do not take it on**: both of its security advisories
+(GHSA-6jrf-4jv4-r9mw, high severity: validator addresses were not checked to be derived from the public key,
+so votes could be forged; CVE-2022-23507, a missing chain-ID check) fall outside the abstraction of its TLA+
+model. That model's comments say it ignores hashes, and it models a commit as a set of node names, with no
+signatures and no chain ID. In other words, ten years of Apalache runs could not, even in principle, have
+found them. This is the sharpest example of "model checking at the spec level does not mean the
+implementation is certified", and it belongs in the motivation whether or not we turn it into a case study.

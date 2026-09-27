@@ -1,7 +1,7 @@
 # Findings in tikv/raft-rs from the verified port
 
 Status as of 2026-09-24. Upstream reference: tikv/raft-rs `0.7.0`, commit `ad13f3d9` (2026-05-13).
-Ledger with the verification details: `port-audit.md` §5–§6 (Chinese). Witness tests:
+Ledger with the verification details: `port-audit.md` §5–§6. Witness tests:
 `scripts/bench/raftrs/origbench/tests/witness_0b1.rs` (run against the upstream checkout with
 `cargo test --release --test witness_0b1`).
 

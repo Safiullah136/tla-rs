@@ -47,5 +47,5 @@ Not estimable as a port: bugs 3–4 are the kind of safety property our spec sty
 ## 7. Story value (one line)
 Different family (shared-memory concurrent data structure), well-known but not a distributed protocol; 2/6 bugs are safety-typed and only 1/6 has an upstream fix merged; a direct Specula comparison would be against loom/GenMC or VerusSync, not against us.
 
-## 8. Verdict: **否**
+## 8. Verdict: **No**
 papaya has the most safety-typed findings of the four (tombstone overwrite, iterator double-yield) and a compact invariant set that would translate to a Verus spec, but the implementation is the antithesis of the method's input: 109 `unsafe` blocks, 77 ordering annotations, external epoch reclamation, and lock-free CAS loops with no sequential step to instrument. 4 of 6 bugs are liveness or leak, outside safety-only. Biggest risk: even a heroic VerusSync-style proof would target a re-implementation, so "we verified papaya" would not be true of the upstream code Specula analysed.

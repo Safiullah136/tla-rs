@@ -109,6 +109,6 @@ Net: Specula's single reported AptosBFT bug is a **crash/durability-ordering bug
 - **Overlap with Specula**: direct — same code, two Specula runs; our result would be "verified safety of the voting rules Specula could not break" plus, with the crash extension, a verdict on the disputed #18298.
 - **Bug typing**: the only Specula bug is crash-recovery/durability, not a safety-rule violation; the rest are hygiene. Weak bug story, strong "prove it correct" story.
 
-## 8. Verdict: **推荐（有条件）**
+## 8. Verdict: **Recommended (conditional)**
 
 AptosBFT is the best fit of the three for our method's shape: the protocol-critical logic (`SafetyRules`, vote/timeout aggregation, block tree) is sequential, lock-free, `unsafe`-free and already isolated behind a trait, and the 2-chain HotStuff safety invariant is well understood with a Coq proof of the very same protocol (LiDO) to crib from, so spec+proof effort is bounded rather than open-ended. The condition is scope: port the sync core plus a sync "round step" extracted from the async `RoundManager` (treating network, pipeline, `Arc<Mutex>` and storage as host), and add a crash/persist model to the spec if we want to adjudicate the disputed Issue #18298 — otherwise the Specula bug is outside what we prove. **Biggest risk**: the refactor of `RoundManager` (2.1K lines of `async` with `Arc<Mutex<SafetyRules>>` and pipeline futures) drifts far enough from upstream that the "near-verbatim port" claim weakens, and the bug story reduces to "no bug found" unless the crash-recovery extension is done.

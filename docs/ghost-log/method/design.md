@@ -1,58 +1,67 @@
-# Ghost Log：连接实现与 TLA spec 的可验证中间层
+# Ghost Log: A Verifiable Intermediate Layer Between Implementations and TLA Specs
 
-> 设计文档，2026-08-06 初稿；2026-09-22 按项目实际收敛重写（去掉已裁决的未定项与已完成的
-> "下一步"，把原路线图里仍有效的边界声明并入 §8）。机器验证的证据：`src/examples/deposit{,_batch,_settle}/`
-> 与 `src/protocol/Raft/ghost_log*.rs`（方法层）、`src/ports/raftrs/`（真实实现上的全强度实例）。
+> Design document. First draft 2026-08-06; rewritten 2026-09-22 to reflect where the project actually
+> converged (open questions since decided and "next steps" since completed were removed, and the boundary
+> statements from the old roadmap that still hold were folded into §8). Machine-verified evidence:
+> `src/examples/deposit{,_batch,_settle}/` and `src/protocol/Raft/ghost_log*.rs` (the method layer), and
+> `src/ports/raftrs/` (a full-strength instance on a real implementation).
 
-## 1. 动机
+## 1. Motivation
 
-**路线 A：spec → impl（tla-rs 原来做的）**。从 Verus TLA spec 生成实现加 refinement 证明。生成代码的
-性能天花板是手工调优的 80–85%；手写代码量反而超过生成代码；`LNext`（事件循环 / 调度）在全部协议里
-都在 `skip_functions` 中，"什么时候执行哪个动作"这一层不在验证范围内；规约被迫写得和实现一样具体，
-抽象的收益消失，成本还在。
+**Route A: spec → impl (what tla-rs originally did).** Generate the implementation, together with a
+refinement proof, from a Verus TLA spec. The generated code tops out at 80–85% of the performance of
+hand-tuned code; the hand-written code ends up larger than the generated code; `LNext` (the event loop /
+scheduler) sits in `skip_functions` for every protocol, so the layer that decides "which action runs when"
+lies outside the verified scope; and the spec is forced to be as concrete as the implementation, so the
+benefits of abstraction vanish while its costs remain.
 
-**路线 B：impl → spec 自动抽取**。原理上不通：log 是一条 behavior，state machine 是一组；guard 是
-反事实的（"什么条件下可以发生"），任何 trace 里都没有这个信息。实测从 trace 反推表达式，少一条
-翻译规则，action 数从 26 爆到 10,591。
+**Route B: automatic extraction, impl → spec.** This fails in principle. A log is one behavior, whereas a
+state machine is a set of them; and guards are counterfactual ("under what conditions may this happen"),
+which is information no trace contains. In an actual experiment that inferred expressions from traces,
+omitting a single translation rule blew the action count up from 26 to 10,591.
 
-**本方案**：spec 单独手写，实现里挂 ghost log，证明 log 精化 spec。关键是把"需要推理代码"的部分和
-"纯 log 层推理"的部分分开：前者做成可逐条 discharge 的接口契约，后者做成一次性证明。
+**This approach.** Write the spec separately by hand, attach a ghost log to the implementation, and prove
+that the log refines the spec. The key is to separate the part that requires reasoning about code from the
+part that is pure log-level reasoning: the former becomes an interface contract whose obligations are
+discharged one by one, the latter a proof done once.
 
-**这条路线买到了什么**：它没有让难的部分变简单，它让难的部分变成唯一剩下的部分。在此之前，
-"refinement 证不出来"混杂着"形状不对"和"行为不对"两种原因；ghost log 消掉前者。
+**What this route buys.** It does not make the hard part easier; it makes the hard part the only part
+left. Before, a failed refinement proof mixed two causes, "the shape is wrong" and "the behavior is wrong";
+the ghost log eliminates the former.
 
-## 2. 核心思路
+## 2. Core idea
 
 ```
-任意可解析、可运行的 Rust 实现  +  ghost log 插桩
+Any parseable, runnable Rust implementation  +  ghost log instrumentation
               │
-              │  P（三条接口契约，逐条 discharge，§4）
+              │  P (three interface contracts, discharged one by one, §4)
               ▼
-        log 层：Recv / Send / Set，每段带 action 名标签
+        log layer: Recv / Send / Set, each segment labeled with an action name
               │
-              │  定理：∀ log 满足 P ⟹ log 精化 spec        ← 证一次，对实现全盲
+              │  Theorem: ∀ log satisfying P ⟹ log refines spec   ← proved once, blind to the implementation
               ▼
-        手写的 Verus TLA spec
+        hand-written Verus TLA spec
 ```
 
-log 记什么：
+What the log records:
 
 ```rust
 enum Entry {
-    Recv(src, Message),     // action 起点，提供 action 参数
-    Set(Field, Value),      // 对协议状态的一次修改，记具体值
-    Send(dst, Message),     // action 的输出
-    Tick,                   // 自发动作的起点
-    Close(label),           // 段闭合，贴 action 名
+    Recv(src, Message),     // start of an action; supplies the action's parameters
+    Set(Field, Value),      // one modification of protocol state, recording the concrete value
+    Send(dst, Message),     // output of the action
+    Tick,                   // start of a spontaneous action
+    Close(label),           // closes the segment, tagged with the action name
 }
 ```
 
-**不记控制逻辑。** action 名作为标签记录（给析取支提供 witness、诊断），guard 的条件不进 log。
-理由见 §5.3。
+**Control logic is not recorded.** The action name is recorded as a label (it supplies the witness for the
+disjunct and aids diagnosis); guard conditions do not enter the log. See §5.3 for the reason.
 
-## 3. 形式对应关系
+## 3. Formal correspondence
 
-**① `replay`**：因为 `Set(f, v)` 记具体值，抽象状态直接折叠出来：
+**① `replay`**: because `Set(f, v)` records concrete values, the abstract state is obtained directly by
+folding over the log:
 
 ```rust
 spec fn replay(log: Seq<Entry>) -> LState
@@ -66,131 +75,167 @@ spec fn replay(log: Seq<Entry>) -> LState
 }
 ```
 
-**② 分段**：平坦的 log 切成 action。边界 = `Recv` 或 `Tick`，段尾 = `Close`。
+**② Segmentation**: the flat log is cut into actions. A boundary is a `Recv` or a `Tick`; a segment ends
+with a `Close`.
 
 ```
 log:  Recv(m1) Set(term,5) Set(vote,2) Send(m2) Close | Recv(m3) Set(...) Close | Tick Set(...) Close
-      └───────────── 一个 action ───────────────────┘
+      └───────────── one action ────────────────────┘
 ```
 
-**③ 耦合不变量**：把 log 钉在现实上，否则 log 可以是纯虚构：
+**③ Coupling invariant**: it pins the log to reality; without it, the log could be pure fiction:
 
 ```rust
 spec fn coupled(self) -> bool { alpha(self) == replay(self.log@) }
 ```
 
-| log 里的东西 | spec 里的对应 |
+| In the log | Counterpart in the spec |
 |---|---|
-| 一段 | 一个 action |
-| `Recv(m)` | action 的参数 |
-| `Set(f, v)` × N | `s → s_` 的更新 |
+| A segment | An action |
+| `Recv(m)` | The action's parameters |
+| `Set(f, v)` × N | The update `s → s_` |
 | `Send(m')` × K | `sent_packets` |
-| `replay(log.take(b))` | 段起止的抽象状态 |
+| `replay(log.take(b))` | The abstract state at a segment's start or end |
 
-**Refinement 定理**：实现运行产生 ghost log L，则 `LInit(replay(L.take(0)), c)` 且对每对相邻边界
-`LNext(replay(L.take(b_i)), replay(L.take(b_{i+1})), c)`。
+**Refinement theorem**: if a run of the implementation produces ghost log L, then
+`LInit(replay(L.take(0)), c)` holds, and for every pair of adjacent boundaries,
+`LNext(replay(L.take(b_i)), replay(L.take(b_{i+1})), c)` holds.
 
-**变成归纳不变量**：Verus 只能逐函数证 `requires/ensures`，所以
+**Turning it into an inductive invariant**: Verus can only prove `requires/ensures` one function at a
+time, so
 
 ```rust
 spec fn inv(self) -> bool {
-    &&& alpha(self) == replay(self.log@)                        // 耦合
-    &&& refines(self.log@.take(last_boundary(self.log@)))       // 只要求【已闭合】的段
+    &&& alpha(self) == replay(self.log@)                        // coupling
+    &&& refines(self.log@.take(last_boundary(self.log@)))       // only CLOSED segments are required to refine
 }
 ```
 
-最后一行是关键：只对已闭合的 action 要求精化，正在进行中的段不作要求，否则中途状态无法满足不变量。
-每个函数挂 `requires old(self).inv() ensures self.inv()`，归纳假设成立 → 逐函数放电 → 全局定理成立。
+The last line is the crux. Refinement is required only of closed actions, and nothing is required of the
+segment in progress; otherwise intermediate states could not satisfy the invariant. Every function carries
+`requires old(self).inv() ensures self.inv()`: the inductive hypothesis holds → obligations are discharged
+function by function → the global theorem holds.
 
-**逐函数义务的形态**：一个函数闭合一个 action 时，要证 `LNext(replay(log.take(b)), replay(log'), c)`，
-做法是选中一支、证 guard、update、sent。`update` 和 `sent` 是纯定义展开（SMT 自动完成），只有 guard
-需要真正的推理，材料是代码点上的路径条件加耦合不变量把 `self.*` 翻译成 `replay(log).*`。
+**Shape of the per-function obligation**: when a function closes an action, it must prove
+`LNext(replay(log.take(b)), replay(log'), c)`. This is done by picking a branch and proving its guard,
+update and sent. `update` and `sent` are pure definition unfolding (the SMT solver does them
+automatically); only the guard needs real reasoning, and the material for it is the path condition at that
+point in the code, together with the coupling invariant, which translates `self.*` into `replay(log).*`.
 
-**组合**（A4）：N 份单节点证书 + 一个因果调度 ⇒ 分布式模型的合法行为 ⇒ 分布式安全不变量。
-`ghost_log_compose.rs` 的 `theorem_compose`，见 `../raftrs/composition.md`。
+**Composition** (A4): N single-node certificates + a causal schedule ⇒ a legal behavior of the distributed
+model ⇒ the distributed safety invariant. This is `theorem_compose` in `ghost_log_compose.rs`; see
+`../raftrs/composition.md`.
 
-## 4. 接口契约 P
+## 4. Interface contract P
 
-| | 内容 | 保证手段 | 盲区 |
+| | Content | Enforced by | Blind spots |
 |---|---|---|---|
-| **①** | **良构**：分段正确、每段带 action 名 | 类型化的 ghost 操作（`open_recv` / `ghost_set` / `ghost_send` / `close_seg`）+ `wf` 不变量 | 嵌套调用、自发动作的边界规则须预先定死（raft-rs 上的纪律见 `../raftrs/coupling.md` §3） |
-| **②** | **耦合**：每次改协议状态紧邻一条 log 追加 | `coupled` 进不变量，验证器强制 | 无（Verus 下 `&mut` 独占，写点可语法枚举） |
-| **③** | **GuardsHold**：每段起点的抽象状态满足该 action 的 guard | ③c：Verus 证明，覆盖所有执行 | 无 |
+| **①** | **Well-formedness**: segmentation is correct and every segment carries an action name | Typed ghost operations (`open_recv` / `ghost_set` / `ghost_send` / `close_seg`) + the `wf` invariant | Boundary rules for nested calls and spontaneous actions must be fixed in advance (for the discipline used on raft-rs, see `../raftrs/coupling.md` §3) |
+| **②** | **Coupling**: every modification of protocol state is immediately accompanied by a log append | `coupled` is part of the invariant, enforced by the verifier | None (under Verus, `&mut` is exclusive, so write sites can be enumerated syntactically) |
+| **③** | **GuardsHold**: the abstract state at the start of each segment satisfies that action's guard | ③c: Verus proof, covering all executions | None |
 
-③ 的两个降档通道（方法论层面保留，**本项目不执行**，2026-09-06 裁决）：③a 轻量静态分析（只跟踪标记
-字段的符号执行，其余 Opaque，要求代码可解析而不要求可验证）、③b 运行时断言（`log_action()` 内求值
-guard，不成立即 panic，覆盖实际跑到的路径，任何语言都能跑）。它们让同一份工件可以在不可 Verus 的
-代码上得到"分析 + 检查"强度的结论；跨语言泛化时是主要载体（§8）。
+③ has two downgrade channels to weaker tiers, retained at the methodological level but **not pursued in
+this project** (decided 2026-09-06). ③a is lightweight static analysis: symbolic execution that tracks only
+the marked fields and treats everything else as Opaque, requiring the code to be parseable but not
+verifiable. ③b is runtime assertions: the guard is evaluated inside `log_action()` and a violation panics;
+this covers the paths actually executed and works in any language. Together they let the same artifact
+yield conclusions of "analysis + checking" strength on code Verus cannot handle, and they are the main
+vehicle for generalizing to other languages (§8).
 
-## 5. log 买到了什么，没买到什么
+## 5. What the log buys, and what it does not
 
-**两个机制，别混淆**：α（抽象函数）剥离实现细节（HashMap → Map，忽略缓存 / 索引 / 计数器）；
-ghost log 解耦粒度（一次函数调用 ≠ 一个 action）。
+**Two mechanisms, not to be confused**: α (the abstraction function) strips away implementation details
+(HashMap → Map; caches / indexes / counters are ignored); the ghost log decouples granularity (one function
+call ≠ one action).
 
-**粒度解耦具体买到**：一个函数可以闭合多个 action；一个函数可以不闭合任何 action（只追加 entry，由
-调用者闭合）。第二条是关键：真实代码是 `step() → become_follower() → reset()` 三层都改状态，只有
-最上层知道边界在哪；直接精化的 `ensures` 只关联 `old(self)` 和 `self` 两点，表达不了；带 log 可以。
+**What decoupling granularity concretely buys**: a function may close several actions, and a function may
+close no action at all (it only appends entries and leaves the closing to its caller). The second is the
+crux. In real code, `step() → become_follower() → reset()` modifies state at all three levels, and only the
+top level knows where the boundary is. The `ensures` of direct refinement relates only two points,
+`old(self)` and `self`, and cannot express this; with a log, it can.
 
-**为什么控制逻辑不进 log**：guard 的可求值性来自 log（抽象状态 = replay(log)）；guard 的真值证明来自
-代码点上的路径条件。实践负担：调用链上每一层 helper 的 `ensures` 必须够强，把事实带到 guard 求值点。
+**Why control logic stays out of the log**: the guard can be evaluated thanks to the log (abstract state =
+replay(log)), while the proof that it is true comes from the path condition at that point in the code. The
+practical burden is that the `ensures` of every helper along the call chain must be strong enough to carry
+the relevant facts to the point where the guard is evaluated.
 
-**没买到什么**：
+**What it does not buy**:
 
-| 优化类型 | log 解放了吗 | 靠谁 |
+| Kind of optimization | Freed by the log? | Handled by |
 |---|---|---|
-| 函数拆分 / 合并 / 内联、控制流重构、helper 调用链 | ✓ | log |
-| 循环里做 N 个逻辑动作 | ✓ | log（BR2） |
-| 辅助状态（缓存、索引、计数器、批处理缓冲） | ✓ | α |
-| 数据结构替换（HashMap ↔ Map） | 部分 | α，需桥引理 |
-| Verus 门槛（unsafe / async / trait object / 第三方 crate） | ✗ | 与 log 无关；raft-rs 上靠移植（`../raftrs/port-audit.md` §2） |
-| 改变抽象行为的优化（批处理改变原子性） | ✗ | spec 必须允许 |
-| 让 α 不再是当前状态函数的优化（`Ready` 模式） | 开放段 | 段跨调用背账，Close 时结算（`failure-patterns.md` 模式一） |
+| Splitting / merging / inlining functions, control-flow restructuring, helper call chains | ✓ | log |
+| N logical actions performed in a loop | ✓ | log (BR2) |
+| Auxiliary state (caches, indexes, counters, batching buffers) | ✓ | α |
+| Data-structure substitution (HashMap ↔ Map) | Partly | α, with bridge lemmas |
+| Verus entry barriers (unsafe / async / trait objects / third-party crates) | ✗ | Unrelated to the log; on raft-rs, handled by porting (`../raftrs/port-audit.md` §2) |
+| Optimizations that change abstract behavior (batching that changes atomicity) | ✗ | The spec must allow them |
+| Optimizations that make α no longer a function of the current state (the `Ready` pattern) | Open segments | The segment carries the debt across calls and settles it at Close (`failure-patterns.md`, Pattern 1) |
 
-真实实现偏离 spec 的八类 pattern 与 log 的接法，见 `failure-patterns.md`。
+For the eight patterns by which real implementations diverge from the spec, and how the log handles each,
+see `failure-patterns.md`.
 
-## 6. 早期探针（2026-08，`experiments/ghost-log/`）
+## 6. Early probe (2026-08, `experiments/ghost-log/`)
 
-在未修改的 raft-rs 上以 90 行记录器加 `step()` 包装取得 62,373 条记录，标记 6 个标量字段。两条
-留下来的结论：(1) 把 raft.rs 的 `can_vote` 一字不改抄下来当 guard，在 action **入口**状态上求值有
-25.1% 不健全，在出口状态上 100% 满足；根因是 `step()` 在判断 `can_vote` 之前已经 `become_follower →
-reset` 清了 `vote` / `leader_id`，guard 读的是 action 内部的中间状态，与入口隔了 75 行、三层调用。
-这就是"一个函数不闭合 action"的最小实例，也是 §3 只对已闭合段要求精化的直接理由。(2) 按"读写标记
-字段 + 收发消息"切片，raft.rs 2,966 行里只有 289 行（9.5%）落在切片内，154 个迭代器链只有 1 个、
-202 个 unwrap 一个都没有；但只标标量时 Raft 三条最有价值的不变量（Log Matching、Leader Completeness、
-State Machine Safety）一条都查不了。项目因此选择走 ③c 全证并把 `raft_log` 标进来，代价是移植。
+On unmodified raft-rs, a 90-line recorder plus a wrapper around `step()` collected 62,373 records, with 6
+scalar fields marked. Two conclusions have held up. (1) Copying raft.rs's `can_vote` verbatim as the guard
+and evaluating it on the action's **entry** state is unsound 25.1% of the time, whereas on the exit state it
+holds 100% of the time. The root cause is that `step()` has already cleared `vote` / `leader_id` via
+`become_follower → reset` before it checks `can_vote`, so the guard reads an intermediate state inside the
+action, 75 lines and three call levels away from the entry. This is the minimal instance of "a function
+that does not close an action", and the direct reason why §3 requires refinement only of closed segments.
+(2) Slicing by "reads/writes of marked fields + message sends/receives", only 289 of the 2,966 lines in
+raft.rs (9.5%) fall inside the slice, including just 1 of the 154 iterator chains and none of the 202
+unwraps. But with only scalars marked, none of Raft's three most valuable invariants (Log Matching, Leader
+Completeness, State Machine Safety) can be checked. The project therefore chose to go for a full ③c proof
+and to mark `raft_log` as well, at the cost of porting.
 
-## 7. 能声称什么 / 不能声称什么
+## 7. What we can claim / what we cannot claim
 
-本项目交付的是 ③c：raft-rs 端口的每一步都是 spec 允许的变迁（无界、机器验证），N 个节点加因果
-调度 ⇒ RaftSafetyInvariant（无界、机器验证）。信任基：Storage 实现、宿主调验证过的入口、A5 之后
-只剩两处容量 `debug_assert`，以及 `../raftrs/coupling.md` §5 列出的边界条件（每条要么在 `valid_incoming`
-里判定，要么是文档化的宿主契约）。
+What this project delivers is ③c: every step of the raft-rs port is a transition the spec allows
+(unbounded, machine-verified), and N nodes plus a causal schedule ⇒ RaftSafetyInvariant (unbounded,
+machine-verified). The trusted base: the Storage implementation; the host calling the verified entry
+points; the two capacity `debug_assert`s that are all that remain after A5; and the boundary conditions
+listed in `../raftrs/coupling.md` §5 (each is either decided in `valid_incoming` or is a documented host
+contract).
 
-不声称：实现完全正确（liveness 不证）；模型覆盖未标记的状态；抽象选对了（`α(self) == replay(log)`
-证的是 log 忠实反映被标记的状态，不证标记对了字段——方法论上的答案是从要查的不变量反推该标什么）；
-spec 允许的每一步代码都会做（fidelity，Specula 找到的活性 bug 属于这一类；可作为第三条杠杆，未排期）。
+We do not claim: that the implementation is fully correct (liveness is not proved); that the model covers
+unmarked state; that the abstraction is the right one (`α(self) == replay(log)` proves that the log
+faithfully reflects the marked state, not that the right fields were marked; the methodological answer is to
+work backward from the invariants to be checked to decide what to mark); or that the code will take every
+step the spec allows (fidelity; the liveness bugs Specula found belong to this category; it could serve as a
+third lever, but is not scheduled).
 
-## 8. 边界与推迟
+## 8. Boundaries and deferrals
 
-**目标与边界**：让已有的、任意结构的 SMR 实现能够被形式化验证，不要求它为验证而写。两段义务性质
-不同：`code ↔ log` 是逐点局部义务，与代码形状无关；`log ↔ spec` 是纯 ghost 层推理，不知道代码是什么
-语言写的，一次证明跨实现复用。搬得过去的是 `log ↔ spec` 那个定理，不是 `code ↔ log` 那半的"免费"。
+**Goal and boundary**: make existing SMR implementations of arbitrary structure amenable to formal
+verification, without requiring them to be written for verification. The two halves of the obligation
+differ in nature. `code ↔ log` is a pointwise local obligation, independent of the shape of the code;
+`log ↔ spec` is pure ghost-level reasoning that does not know what language the code is written in, and one
+proof is reused across implementations. What carries over is the `log ↔ spec` theorem, not some
+"for free" on the `code ↔ log` half.
 
-**声明强度阶梯**（跨语言时必须写在标题里）：Rust + 可 Verus → 证明 / 证明；Rust 不可 Verus →
-③a + ③b / 证明；Go / Java / C++ → ③b / 证明。第三行仍强于 trace validation（分段、replay、组合已被
-定理一次证完，运行时只剩逐点局部断言），但是中等优势。
+**Ladder of claim strength** (must be stated in the title when crossing languages): Rust that Verus can
+handle → proof / proof; Rust that Verus cannot handle → ③a + ③b / proof; Go / Java / C++ → ③b / proof. The
+third rung is still stronger than trace validation (segmentation, replay and composition are proved once
+and for all by the theorem, leaving only pointwise local assertions at runtime), but the advantage is
+moderate.
 
-**泛化到其他语言的铁律**：注释声明 schema（哪些字段是协议状态、action 边界在哪），插桩产生 data。
-注释是天然会悄悄变成谎言的东西；若 log 由注释产生，等于写了第二份实现且没有任何东西能证明两份一致。
-首个非 Rust 目标不要选 etcd（`Ready` 模式 + goroutine 并发同时踩雷）。
+**The iron rule for generalizing to other languages**: annotations declare the schema (which fields are
+protocol state, where the action boundaries are); instrumentation produces the data. Annotations naturally
+tend to become lies without anyone noticing; if the log were produced from annotations, that would amount
+to writing a second implementation with nothing to prove the two consistent. Do not pick etcd as the first
+non-Rust target (it hits two pitfalls at once: the `Ready` pattern and goroutine concurrency).
 
-**重排（swap / mover）**：`deposit_settle` 标本已落地显式 swap（mover 表、逐格挪动、数据锁序，
-`failure-patterns.md` §3.3）。raft-rs 主线不需要它（单线程逐消息，写交错的中间没有可观察点）；
-状态依赖的 guard（rely-guarantee 式稳定性）与多线程指令级交错仍推迟。
+**Reordering (swap / mover)**: the `deposit_settle` specimen has landed explicit swaps (a mover table,
+cell-by-cell moves, data-locked ordering; `failure-patterns.md` §3.3). The raft-rs mainline does not need
+them (it is single-threaded and processes one message at a time, so there is no observable point in the
+middle of interleaved writes); state-dependent guards (rely-guarantee-style stability) and multi-threaded
+instruction-level interleaving remain deferred.
 
-**其他推迟**：可观测副作用的投机执行；lease read 的时钟假设；crash / 持久化时序（Perennial 方向）。
+**Other deferrals**: speculative execution with observable side effects; the clock assumptions of lease
+reads; crash / persistence ordering (the Perennial direction).
 
-## 参考
+## References
 
 - Specula: Scaling formal specifications for autonomous model checking of system code. arXiv:2607.25333, 2026.
 - Ding et al. Runtime Protocol Refinement Checking for Distributed Protocol Implementations. NSDI'25.

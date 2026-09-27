@@ -129,7 +129,7 @@ Caveat for story: DA-1/DA-2/DA-3 are code the authors *knowingly* left disabled 
 - **Specula overlap:** maximal — this is Specula's flagship system (30 recorded runs, 21 bugs / 15 approved). A head-to-head on identical code is possible, and the 12 safety-typed bugs are exactly the kind an unclosable-action obligation exposes.
 - **Bug typing:** 12/21 safety, 5/21 panics → ~80% of the list is in our method's scope (with 4 depending on stating the digest coverage at the crypto boundary).
 
-## 8. Verdict: **可选** (optional; the best BFT option if one is required)
+## 8. Verdict: **Optional** (the best BFT option if one is required)
 
 Justification: it has the smallest, lock-free, monomorphic BFT core we found (2.7K LOC, no `unsafe`/atomics/RwLock), maximal overlap with Specula's headline results, and a bug list dominated by safety violations and panics that map cleanly onto guard/state/panic obligations. Against it: no spec or proof exists for this protocol and none can be ported, so a Byzantine atomic spec plus safety proof (fast path, TC-lock transfer, parallel slots) is 3–4 months of work before any implementation result; the handlers are `async` end to end, so the port is a restructuring rather than a near-verbatim copy; and the headline crypto-binding bugs are code the authors themselves marked `FIXME`, which weakens the "found a bug" narrative. Choose it only if a BFT case study is mandatory and the budget allows ≥ 5 months.
 

@@ -365,7 +365,7 @@ Found-by attribution: #470/#410 by **Jepsen**, #583 by a **unit test the maintai
 
 ---
 
-## 8. Verdict: **否** (reject), with one narrow exception noted
+## 8. Verdict: **No** (reject), with one narrow exception noted
 
 CURP is the most interesting protocol in the round-2 shortlist and `RawCurp` is a genuinely
 synchronous, `unsafe`-free, step-shaped inner layer (2 `async fn` / 2 `.await` across 3,738 LOC of

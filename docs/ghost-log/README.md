@@ -1,67 +1,70 @@
-# ghost-log 精化：文档地图与编号总表
+# Ghost-log refinement: docs map and master numbering table
 
-> 目录重构于 2026-09-22。此前散在 16 个文件里的三套编号（阶段 A1–A4、里程碑 M1–M4、
-> 条目 0/0b/0b-0/0b-1）合并成一条 A 线；记录性内容（已完成的检查清单、逐日进度）删去，
-> 结论保留。历史版本在 git 里。
+> The directory was restructured on 2026-09-22. The three numbering schemes that used to be scattered
+> across 16 files (phases A1–A4, milestones M1–M4, items 0/0b/0b-0/0b-1) were merged into a single
+> A line. Record-keeping material (completed checklists, day-by-day progress) was deleted and the
+> conclusions kept. Earlier versions are in git.
 
-## 1. 文档地图
+## 1. Docs map
 
-| 目录 | 文件 | 内容 | 读者 |
+| Directory | File | Contents | Read it |
 |---|---|---|---|
-| `method/` | `method/design.md` | ghost-log 方法本身：动机、log 与 spec 的形式对应、接口契约、买到什么、能声称什么、边界 | 先读 |
-| | `method/failure-patterns.md` | 直接精化为什么失败：八类 pattern、三种原料（history / prophecy / mover）、三个机器验证标本 | 论文 motivation |
-| | `method/related-work.md` | 先行工作地图与净 novelty 陈述 | 论文 |
-| `spec/` | `spec/raft-spec.md` | 原子 Raft spec：与 raft.tla 的逐动作对表、建模选择、三轮硬化史、安全证明架构、缺口 | 读证明前 |
-| `raftrs/` | `raftrs/roadmap.md` | raft-rs 这条线：主张、A0–A10 进度与排期、剩余阶段的技术要点、非目标 | 看"下一步" |
-| | `raftrs/port-audit.md` | 移植账本：纪律、允许变换 T1–T9、配置门、diff-1 逐条账、A2 契约、A5 契约账、差分测试、基准 | 查"改了什么" |
-| | `raftrs/coupling.md` | A3 的耦合设计：字段对表与视图 V1–V3、消息汇率与 E1、逐路径落点、边界条件 B1–B35（§5）、使用约定与信任基（§7：调用方满足什么，证明才成立） | 读证明时；用 port 版代码前读 §7 |
-| | `raftrs/composition.md` | A4 组合定理：rank 索引空间、路由、`theorem_compose`、假设清单 | 读证明时 |
-| | `raftrs/findings.md` | 验证器标出并在上游见证的 raft-rs 缺陷（英文，可外发） | 对外 |
-| `case-studies/` | `case-studies/slate.md` | 四个 case study 的名单与理由 | |
-| | `case-studies/spec-sourcing.md` | spec 从哪来：路线 A（自证）与路线 B（接作者的模型检查过的 TLA+） | |
-| | `case-studies/survey-specula-rust.md`、`case-studies/survey/`（含 `rust-raft-impls.md`：找 bug 用的不成熟 Rust Raft 实现） | Specula 表内 12 个 Rust 系统与候选的逐系统调研 | 查证据 |
+| `method/` | `method/design.md` | The ghost-log method itself: motivation, the formal correspondence between log and spec, the interface contract, what it buys, what can be claimed, its limits | First |
+| | `method/failure-patterns.md` | Why direct refinement fails: eight classes of pattern, three ingredients (history / prophecy / mover), three machine-verified specimens | For the paper's motivation |
+| | `method/related-work.md` | Map of prior work and the net novelty statement | For the paper |
+| `spec/` | `spec/raft-spec.md` | The atomic Raft spec: action-by-action table against raft.tla, modeling choices, history of the three hardening rounds, architecture of the safety proof, gaps | Before reading the proof |
+| `raftrs/` | `raftrs/roadmap.md` | The raft-rs line: claims, A0–A10 progress and schedule, technical points of the remaining phases, non-goals | To see what comes next |
+| | `raftrs/port-audit.md` | The port ledger: discipline, allowed transformations T1–T9, the configuration gate, the item-by-item ledger of diff-1, A2 contracts, the A5 contract ledger, differential tests, benchmarks | To look up what was changed |
+| | `raftrs/coupling.md` | A3's coupling design: field correspondence table and views V1–V3, message field mapping and E1, per-path sites, boundary conditions B1–B35 (§5), usage conventions and trusted base (§7: what the caller must satisfy for the proof to hold) | When reading the proof; read §7 before using the port |
+| | `raftrs/composition.md` | The A4 composition theorem: the rank index space, routing, `theorem_compose`, the list of assumptions | When reading the proof |
+| | `raftrs/findings.md` | raft-rs defects flagged by the verifier and witnessed upstream (fit to share outside the project) | For outside readers |
+| `case-studies/` | `case-studies/slate.md` | The four case studies: the list and the reasons | |
+| | `case-studies/spec-sourcing.md` | Where the spec comes from: route A (prove it ourselves) vs route B (plug in the authors' model-checked TLA+) | |
+| | `case-studies/survey-specula-rust.md`, `case-studies/survey/` (including `rust-raft-impls.md`: immature Rust Raft implementations, for bug hunting) | A system-by-system survey of the 12 Rust systems in the Specula table and of the candidates | For evidence |
 
-代码里的对应物：方法层 `src/protocol/Raft/ghost_log.rs`、`ghost_log_compose.rs`；spec
-`src/protocol/Raft/raft.rs`（+ `raft_composite.rs`、`raft_refinement.rs`）；安全证明
-`src/protocol/Raft/refinement_proof/`；端口 `src/ports/raftrs/`（耦合层 `coupling.rs`、
-桥 `compose_bridge.rs`、α 视图 `alpha.rs`）；见证测试 `scripts/bench/raftrs/origbench/tests/`。
+Counterparts in the code: the method layer is `src/protocol/Raft/ghost_log.rs` and
+`ghost_log_compose.rs`; the spec is `src/protocol/Raft/raft.rs` (plus `raft_composite.rs` and
+`raft_refinement.rs`); the safety proof is `src/protocol/Raft/refinement_proof/`; the port is
+`src/ports/raftrs/` (coupling layer `coupling.rs`, bridge `compose_bridge.rs`, α view `alpha.rs`);
+the witness tests are in `scripts/bench/raftrs/origbench/tests/`.
 
-**阅读顺序**（想看整个证明的结构）：`method/design.md` §2–§3 → `spec/raft-spec.md` §1 →
-`raftrs/coupling.md` §1–§4 → `raftrs/composition.md` → 代码 `coupling.rs` 的 `inv` 与
-`ghost_log_compose.rs` 的 `theorem_compose`。
+**Reading order** (for the structure of the whole proof): `method/design.md` §2–§3 →
+`spec/raft-spec.md` §1 → `raftrs/coupling.md` §1–§4 → `raftrs/composition.md` → in the code,
+`inv` in `coupling.rs` and `theorem_compose` in `ghost_log_compose.rs`.
 
-## 2. 唯一的阶段编号：A 线
+## 2. The only phase numbering: the A line
 
-raft-rs 这条线的全部工作按时间排成一条 A 线。旧编号（Phase 0、A0.5、M1–M4、0/0b/0b-0/0b-1）
-不再使用；代码注释里的旧标签按下表读。
+All work on the raft-rs line is laid out in time order as a single A line. The old numbers (Phase 0,
+A0.5, M1–M4, 0/0b/0b-0/0b-1) are no longer used; read the old labels in code comments using the key
+below.
 
-| 编号 | 内容 | 状态 | 记录在 |
+| ID | Content | Status | Recorded in |
 |---|---|---|---|
-| A0 | spec 硬化三轮：照 raft.tla 补洞、按 raft-rs 闭合性补动作、截断与旧 term 复制、安全证明重建 | 完成 2026-09-08 | `spec/raft-spec.md` §3–§4 |
-| A1 | 移植：raft-rs 在 crate 内编译，逐字保留 98% | 完成 2026-09-07 | `raftrs/port-audit.md` §1–§4 |
-| A2 | 进 `verus!`，清 exec 层义务（溢出、越界、unwrap），不证 refinement | 完成 2026-09-07 | `raftrs/port-audit.md` §5 |
-| A3 | 插桩与耦合：ghost log 埋进代码，17 个动作全部闭合 | 完成 2026-09-08 | `raftrs/coupling.md` |
-| A4 | 组合定理：N 份节点证书 + 因果调度 ⇒ 分布式安全性 | 完成 2026-09-08 | `raftrs/composition.md` |
-| A5 | panic-freedom（`abort` 带 `requires false`）+ 验证器标出站点的见证测试 | 完成 2026-09-22 | `raftrs/port-audit.md` §6、`raftrs/findings.md` |
-| A6 | 可运行宿主（五进程 TCP）+ diff-2 lint（CI）+ 账本定稿 + 负担实测 | 完成 2026-09-23 | `raftrs/port-audit.md` §7、§10、§11 |
-| A7 | 便宜的门外扩展：门外消息放宽、pre-vote + priority、group commit、转发 / transfer / check_quorum、batching | 完成 2026-09-22（`batch_append` / `skip_bcast_commit` 留门外） | 同上；账 `raftrs/port-audit.md` §6.1–§6.5 |
-| A8 | ReadIndex（Safe 模式，强的一档：spec 加读动作，证线性一致读 `ReadsLinearizable`；`read_only.rs` 进验证区） | 完成 2026-09-23（lease read 永久出界） | 同上；账 `raftrs/port-audit.md` §6.6，定理 `spec/raft-spec.md` §4 |
-| A9 | 成员变更 + learner（动地基：rank 索引空间、c_bound） | 待做 | 同上 |
-| A10 | 快照 / 压缩 + request_snapshot（依赖 A9） | 待做 | 同上 |
+| A0 | Three rounds of spec hardening: filling gaps against raft.tla, adding the actions raft-rs needs to close, truncation and old-term replication; rebuilding the safety proof | Done 2026-09-08 | `spec/raft-spec.md` §3–§4 |
+| A1 | Port: raft-rs compiles inside the crate, with 98% kept verbatim | Done 2026-09-07 | `raftrs/port-audit.md` §1–§4 |
+| A2 | Move into `verus!` and discharge the exec-level obligations (overflow, out-of-bounds, unwrap); refinement not proved | Done 2026-09-07 | `raftrs/port-audit.md` §5 |
+| A3 | Instrumentation and coupling: the ghost log is embedded in the code, and all 17 actions close | Done 2026-09-08 | `raftrs/coupling.md` |
+| A4 | Composition theorem: N per-node certificates + a causal schedule ⇒ distributed safety | Done 2026-09-08 | `raftrs/composition.md` |
+| A5 | Panic-freedom (`abort` carries `requires false`) + witness tests for the sites the verifier flagged | Done 2026-09-22 | `raftrs/port-audit.md` §6, `raftrs/findings.md` |
+| A6 | Runnable host (five processes over TCP) + diff-2 lint (CI) + final ledger + measured burden | Done 2026-09-23 | `raftrs/port-audit.md` §7, §10, §11 |
+| A7 | Cheap extensions outside the gate: relaxing the rule for gated-out messages, pre-vote + priority, group commit, forwarding / transfer / check_quorum, batching | Done 2026-09-22 (`batch_append` / `skip_bcast_commit` stay outside the gate) | Same as above; ledger in `raftrs/port-audit.md` §6.1–§6.5 |
+| A8 | ReadIndex (Safe mode, the strong tier: the spec gains read actions and linearizable reads are proved as `ReadsLinearizable`; `read_only.rs` enters the verified region) | Done 2026-09-23 (lease read permanently out of scope) | Same as above; ledger in `raftrs/port-audit.md` §6.6, theorem in `spec/raft-spec.md` §4 |
+| A9 | Membership change + learners (touches the foundations: the rank index space, c_bound) | To do | Same as above |
+| A10 | Snapshot / compaction + request_snapshot (depends on A9) | To do | Same as above |
 
-代码标签对照：`[A2 R1]` = A2 期间"函数体暂未验证"的标记，`R2c` = A2 的第三批记录（ReadIndex
-条目前置由此得名）；`[A3]`、`[A4 …]` 即 A3、A4；`[0b-0 …]` 与 `[0b-1 …]` 即 A5。这些标签留在代码里，
-不改。
+Key to code labels: `[A2 R1]` is the A2-era marker for "function body not yet verified"; `R2c` is the
+third batch of A2 records (the ReadIndex entry precondition takes its name from it); `[A3]` and
+`[A4 …]` mean A3 and A4; `[0b-0 …]` and `[0b-1 …]` mean A5. These labels stay in the code unchanged.
 
-## 3. 其他编号（各自一个体系，互不重叠）
+## 3. Other numbering schemes (each a separate system, no overlap)
 
-| 体系 | 含义 | 出处 |
+| Scheme | Meaning | Source |
 |---|---|---|
-| B1–B30 | 信任边界条件：代码与 spec 不对齐、靠假设或视图选择处理的点。常引：B1 拒票守卫放宽为 `true`；B6 单条 entry（A7-5 已退役）；B7 受信 abort（A5 已撤销）；B12 wire 消息带任期；B20 建模消息来自已配置 voter；B22 心跳 commit 不越界；B23 胜选时日志已持久化；B24 同意的 pre-vote 应答 commit 0/0；B25 raft-rs #511（term 0 拒 pre-vote）；B26 高任期 PreVote 的 commit-by-vote；B27 `assign_commit_groups` 的 `group_id > 0`；B28 transfer 消息任期不高于本节点；B29 转发的 TransferLeader 只到达指名的 leader；B30 `batch_append` 留门外；B31 读 context 一任期一次（调用方前置）；B32 读 context 非空；B33 LeaseBased 读出界 | `raftrs/coupling.md` §5 |
-| T1–T9 | 移植允许的变换类别（T3 等价重写、T4 单态化/Deref、T5 去 unsafe、T9 零星改写） | `raftrs/port-audit.md` §2 |
-| E1 | 发射规则：队列里每条**建模类型**的 wire 消息的每个分量在 ghost log 里有对应 Send，内容等于当时状态的视图；非建模类型是零语义消息，在证书外（A7-1）；k 条 entry 的 append 是 k 个分量（A7-5 BR1） | `raftrs/coupling.md` §2 |
-| V1–V4 | 视图约定：votes_granted 角色冻结、match_index leader 冻结、next_index ghost 影子、（A8）`ReadOnly` 队列 ↦ `pending_reads`、`served_ctxs` ghost 影子 | `raftrs/coupling.md` §1 |
-| H1–H8 | A0 第三轮硬化挖出的八项 raft-rs 行为 | `spec/raft-spec.md` §3 |
-| BR1–BR3 | batching 的三条方法层规则：捆包视图、ghost 分解、修改即重发（旧名 R1–R3，因与 A2 记录号撞名改为 BR） | `raftrs/roadmap.md` §3 |
-| diff-1 / diff-2 | 移植差（原码 → 可编译版）/ 插桩差（只加行） | `raftrs/port-audit.md` |
-| ③a / ③b / ③c | 接口契约第三条的三档保证：静态分析 / 运行时断言 / Verus 证明。本项目只做 ③c，前两档是方法论上的降档通道 | `method/design.md` §4 |
+| B1–B30 | Trust boundary conditions: points where the code and the spec do not line up and that are handled by an assumption or by the choice of view. Often cited: B1, the vote-rejection guard relaxed to `true`; B6, a single entry (retired in A7-5); B7, trusted abort (withdrawn in A5); B12, wire messages carry the term; B20, modeled messages come from a configured voter; B22, the heartbeat commit stays in bounds; B23, the log is already persisted when an election is won; B24, a granting pre-vote response carries commit 0/0; B25, raft-rs #511 (pre-vote rejected at term 0); B26, commit-by-vote from a higher-term PreVote; B27, `group_id > 0` for `assign_commit_groups`; B28, a transfer message's term is not above this node's; B29, a forwarded TransferLeader reaches only the named leader; B30, `batch_append` stays outside the gate; B31, a read context is used once per term (caller precondition); B32, the read context is non-empty; B33, LeaseBased reads are out of scope | `raftrs/coupling.md` §5 |
+| T1–T9 | Categories of transformation allowed in the port (T3 equivalent rewrite, T4 monomorphization/Deref, T5 removing unsafe, T9 one-off rewrites) | `raftrs/port-audit.md` §2 |
+| E1 | Emission rule: every component of every wire message of a **modeled type** in the queue has a matching Send in the ghost log whose content equals the view of the state at that time; messages of unmodeled types are zero-semantics messages and lie outside the certificate (A7-1); an append carrying k entries is k components (A7-5 BR1) | `raftrs/coupling.md` §2 |
+| V1–V4 | View conventions: role-frozen votes_granted, leader-frozen match_index, next_index as a ghost shadow, (A8) the `ReadOnly` queue ↦ `pending_reads` with `served_ctxs` as a ghost shadow | `raftrs/coupling.md` §1 |
+| H1–H8 | Eight raft-rs behaviors uncovered by the third hardening round of A0 | `spec/raft-spec.md` §3 |
+| BR1–BR3 | The three method-level rules for batching: bundle view, ghost decomposition, modify-is-resend (formerly R1–R3, renamed BR because the names clashed with the A2 record numbers) | `raftrs/roadmap.md` §3 |
+| diff-1 / diff-2 | Port diff (original code → compilable version) / instrumentation diff (added lines only) | `raftrs/port-audit.md` |
+| ③a / ③b / ③c | The three tiers of guarantee for the third clause of the interface contract: static analysis / runtime assertions / Verus proof. This project does only ③c; the first two tiers are the method's fallback paths to a weaker guarantee | `method/design.md` §4 |

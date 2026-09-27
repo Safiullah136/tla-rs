@@ -403,7 +403,7 @@ model checking structurally could not." The retrospective is a genuine
 experimental result, not a fallback. The risk is the opposite one: a reviewer
 saying we only reproved bugs someone else already found.
 
-## 8. Verdict: **推荐 (co-recommended)** — smallest, cheapest, best-specified;
+## 8. Verdict: **Recommended (co-recommended)** — smallest, cheapest, best-specified;
 weakest on project vitality
 
 Everything about the engineering is favourable: **~2.4 K LOC core** (smallest in

@@ -2,7 +2,7 @@
 
 Sections 1-8 are **not** repeated. Read them in
 `openraft.md` (identity, engine/runtime split, code-shape
-metrics, Specula bug list, effort table, verdict 可选).
+metrics, Specula bug list, effort table, verdict Optional).
 This file adds only the two RUBRIC2 axes and re-reads the round-1 verdict
 against the *popular-slot* weighting (user base and production use dominate;
 crisp safety property and portable code shape required; a protocol family
@@ -120,7 +120,7 @@ sections 6-7 price the spec+proof fork at 2-3 weeks *before* the port starts
 (~7-9 wk total in std mode, 12-16 wk in adv mode) rather than the near-zero the
 raft-rs reuse suggested.
 
-## Popular-slot re-verdict: **否 for this slot** (unchanged 可选 overall)
+## Popular-slot re-verdict: **No for this slot** (unchanged Optional overall)
 
 Best-in-class code shape among async Raft crates and a real production user base
 (Databend meta-service, GreptimeDB, CnosDB; 717,869 recent crates.io downloads

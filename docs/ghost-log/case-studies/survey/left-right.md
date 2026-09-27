@@ -43,5 +43,5 @@ Not estimable as a ghost-log port; however this is the only one of the four wher
 ## 7. Story value (one line)
 Different family (RCU-like reader/writer separation), the best-known of the four (jonhoo/evmap lineage), 2/3 bugs are memory-safety not protocol-safety; no direct overlap with our method, but a plausible VerusSync side-study.
 
-## 8. Verdict: **否** (for the ghost-log method) — 可选 only as a future VerusSync side-study
+## 8. Verdict: **No** (for the ghost-log method) — Optional only as a future VerusSync side-study
 left-right is small (945 LOC core) and its unsafe surface (11 blocks) and atomic surface (28 mentions, 26 orderings, 5 fences) are the lightest of the four, and Specula's most important finding (K1, the `take_inner` epoch race) manifests under sequential consistency, so it does not depend on weak memory. But it is still a two-thread shared-memory protocol with `AtomicPtr` swaps and an aliasing wrapper that Verus's ownership discipline cannot express, and there is no sequential handler or message boundary for a ghost log to refine. 2 of 3 bugs are UAFs the method does not target. Biggest risk: mistaking "small and SC-findable" for "portable" — the `Aliased<T, D>` double-ownership at the heart of the crate would have to be redesigned, so the verified artefact would not be upstream left-right.

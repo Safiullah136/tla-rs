@@ -1,372 +1,531 @@
-# raft-rs 路线：主张、进度、剩余排期
+# The raft-rs line: claims, progress, remaining schedule
 
-> 2026-09-06 立项，2026-09-22 重写为"进度 + 剩余排期"。已完成阶段的过程记录已删，结论在各自
-> 的账本里（见 `../README.md` §2 的表）。编号只用 A 线。
+> Started 2026-09-06; rewritten on 2026-09-22 as "progress + remaining schedule". The process records
+> of completed phases have been deleted, and their conclusions live in the respective ledgers (see the
+> table in `../README.md` §2). Numbering uses the A line only.
 
-## 0. 主张与工件结构
+## 0. Claims and the structure of the artifacts
 
-**项目成功判据（用户裁定，2026-09-06）**：Verus 版 raft-rs **完整证明** + 与 raft-rs **性能同档**
-+ **可 plugin 进 tikv**。运行时校验器（③b）不做。
+**Project success criteria (user's ruling, 2026-09-06)**: a **complete proof** of a Verus raft-rs +
+**performance on par** with raft-rs + **pluggable into tikv**. No runtime checker (③b).
 
-首投主张，两件套：
+The claim for the first submission has two parts:
 
 ```
-③c: 【移植版】被证明精化社区 Raft spec 的核心片段     ← 全强度证明
-桥:  移植保真审计(静态 diff 记账 + 动态差分测试)      ← 论证移植版与原版是同一个实现
+③c:     [the port] is proved to refine the core fragment of the community Raft spec  ← full-strength proof
+bridge: port fidelity audit (static diff ledger + dynamic differential testing)     ← argues that the port and the original are the same implementation
 ```
 
-终局主张（依赖 A9–A10）：功能覆盖达 tikv 所需后，经适配壳替换 tikv 内的 raft-rs 并通过
-tikv 级压测。
+End-state claim (depends on A9–A10): once feature coverage reaches what tikv needs, replace the raft-rs
+inside tikv through an adapter shell and pass tikv-grade stress tests.
 
-**移植 ≠ 重写**：结构、分解、调用图、语句顺序原样保留，仅在 Verus 子集拒收处做语义等价的
-机械变换。两笔 diff 分开记账：diff-1（移植差，原码 → 可编译版，零 ghost）、diff-2（插桩差，
-纯加行）。账本在 `port-audit.md`。
+**Port ≠ rewrite**: structure, decomposition, call graph and statement order are kept as they are;
+semantics-preserving mechanical transformations are made only where the Verus subset rejects the code.
+The two diffs are recorded separately: diff-1 (the port diff, original code → compilable version, zero
+ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is in `port-audit.md`.
 
-**两刀减压**（scope 声明）：
+**Two cuts that lighten the load** (scope statement):
 
-1. **发送 = 入队**：观察边界定在 `r.msgs` 入队处；队列到网线归 spec 的异步网络模型。
-2. **无崩溃范围**：spec 无 crash 模型 ⟹ 持久化时机不可观察 ⟹ HardState 落盘推迟不构成跨调用债。
-   crash-cut / 持久化时序是明确的 future work（Perennial 方向）。
+1. **Send = enqueue**: the observation boundary is where a message enters `r.msgs`; the path from the
+   queue to the wire belongs to the spec's asynchronous network model.
+2. **Crash-free scope**: the spec has no crash model ⟹ the timing of persistence is unobservable ⟹
+   deferring the HardState write to disk does not leave a debt across calls. crash-cut / persistence
+   ordering is explicit future work (in the direction of Perennial).
 
-## 1. 进度
+## 1. Progress
 
-| 阶段 | 内容 | 状态 | 关键数字 |
+| Phase | Content | Status | Key numbers |
 |---|---|---|---|
-| A0 | spec 硬化三轮 + 安全证明重建（无 assume） | 完成 2026-09-08 | LNextAtomic 20 → 18 分支；证明 9,867 行 |
-| A1 | 移植编译 | 完成 2026-09-07 | 20 模块 10,001 行，逐字保留 98% |
-| A2 | exec 义务清零 | 完成 2026-09-07 | 1742 项 0 错误；逐字保留 91%（新增行几乎全是规约） |
-| A3 | 插桩与耦合，17 动作闭合 | 完成 2026-09-08 | 耦合层 1,805 行；差分测试 80/80；端口比原版快 16–23% |
-| A4 | 组合定理 | 完成 2026-09-08 | `theorem_compose_safety`：因果调度 ⇒ RaftSafetyInvariant |
-| A5 | panic-freedom + 见证 | 完成 2026-09-22 | 1833 项 0 错误；受信残留 2 处；验证器标出 7 处、见证 2 处 |
-| A6 | 宿主 + 账本定稿 | **完成 2026-09-23** | 五进程 TCP 宿主 5 节点 20 s 五份日志相同；diff-2 lint 进 CI（0 处未登记改写）；负担实测 `port-audit.md` §10 |
-| A7 | **完成 2026-09-22**（五项：门外消息放宽、pre-vote + priority、group commit、转发 / transfer / check_quorum、batching；`batch_append` 与 `skip_bcast_commit` 留门外） | 验证器标出 3 处（#511、高任期 PreVote 的 commit-by-vote、对低任期 leader 的应答），账在 `port-audit.md` §6.2 |
-| A8 | ReadIndex（Safe 模式，强的一档：证线性一致读） | **完成 2026-09-23** | spec 加 4 动作 3 消息，读安全定理 `ReadsLinearizable`；`read_only.rs` 六个方法进验证区；差分测试 cfg 4；B31–B33 |
-| A9 | 成员变更 + learner | **A9-1 单节点变更完成两刀**（2026-09-23 起，分支 `a9-1-membership`）：spec、组合、安全证明（两套证书、无 assume）闭合 2026-09-24；端口第一刀（静态配置接进耦合层、LoadConfig 段）`port-audit.md` §6.7，第二刀（提案 / apply / hup 守卫进 ghost log，diff cfg 5）§6.8；余：读 quorum 重判、leader 自移除、A9-2 joint、learner | |
-| A10 | 快照 | 待做 | |
+| A0 | Three rounds of spec hardening + rebuilt safety proof (no assume) | Done 2026-09-08 | LNextAtomic 20 → 18 branches; proof 9,867 lines |
+| A1 | Port compiles | Done 2026-09-07 | 20 modules, 10,001 lines, 98% kept verbatim |
+| A2 | Exec obligations discharged | Done 2026-09-07 | 1742 items, 0 errors; 91% kept verbatim (the added lines are almost all specifications) |
+| A3 | Instrumentation and coupling, 17 actions close | Done 2026-09-08 | Coupling layer 1,805 lines; differential tests 80/80; the port is 16–23% faster than the original |
+| A4 | Composition theorem | Done 2026-09-08 | `theorem_compose_safety`: causal schedule ⇒ RaftSafetyInvariant |
+| A5 | Panic-freedom + witnesses | Done 2026-09-22 | 1833 items, 0 errors; 2 trusted sites remain; 7 sites flagged by the verifier, 2 witnessed |
+| A6 | Host + final ledger | **Done 2026-09-23** | Five-process TCP host: 5 nodes, 20 s, five identical logs; diff-2 lint in CI (0 unrecorded rewrites); measured burden in `port-audit.md` §10 |
+| A7 | **Done 2026-09-22** (five items: relaxing the rule for gated-out messages, pre-vote + priority, group commit, forwarding / transfer / check_quorum, batching; `batch_append` and `skip_bcast_commit` stay outside the gate) | 3 sites flagged by the verifier (#511, commit-by-vote from a higher-term PreVote, the response to a lower-term leader); ledger in `port-audit.md` §6.2 |
+| A8 | ReadIndex (Safe mode, the strong tier: linearizable reads proved) | **Done 2026-09-23** | The spec gains 4 actions and 3 messages; read-safety theorem `ReadsLinearizable`; six methods of `read_only.rs` enter the verified region; differential-test cfg 4; B31–B33 |
+| A9 | Membership change + learners | **A9-1 single-node change: two cuts done** (since 2026-09-23, branch `a9-1-membership`): the spec, composition and safety proof (two sets of certificates, no assume) closed on 2026-09-24; first cut on the port (static configuration wired into the coupling layer, LoadConfig segment) in `port-audit.md` §6.7, second cut (proposal / apply / hup guards into the ghost log, diff cfg 5) in §6.8; remaining: re-checking the read quorum, leader self-removal, A9-2 joint, learners | |
+| A10 | Snapshot | To do | |
 
-A5 的顺序原则（用户，2026-09-22）记在这里，因为后面每期都用：**发现归验证器，测试只是见证**。
-演绎验证给出"此站点需要前提 X，否则 panic"；¬X 是否可达，要么从周围逻辑证出（不是 bug），要么证不出
-（候选）；候选变确认需要一个见证执行，只能人写测试。所以顺序必须是验证器先标出站点，再写测试。
-放宽我们自加的 gate 不变量去"逼"验证器标站点（自我移除探针）不算：可达性仍要靠门外语义判断，
-等于把后面阶段的结论提前臆造一遍；`maybe_commit` 的 unwrap 因此留到 A9。
+The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
+**findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
+needs precondition X, or it panics". Whether ¬X is reachable is then either proved impossible from the
+surrounding logic (not a bug) or cannot be proved (a candidate); turning a candidate into a confirmed
+bug takes a witnessing execution, and only a hand-written test can supply one. So the order must be:
+the verifier flags the site first, and the test is written afterwards. Relaxing a gate invariant we
+added ourselves in order to "force" the verifier to flag a site (the self-removal probe) does not count:
+reachability would still rest on judging the semantics outside the gate, which amounts to inventing a
+later phase's conclusion ahead of time. That is why the unwrap in `maybe_commit` was left for A9.
 
-## 2. 当前范围与它的含义
+## 2. The current scope and what it means
 
-门内 = raft-rs 默认配置下的选主、复制、提交，单一静态配置（配置门表在 `port-audit.md` §3.3，
-那张表每开一项少一行，是覆盖率的进度条）。门外的功能不是"没插 log"这么简单，分三种：
+Inside the gate = leader election, replication and commit under raft-rs's default configuration, with
+a single static configuration (the configuration-gate table is in `port-audit.md` §3.3; it loses a row
+each time an item is opened, so it doubles as the progress bar for coverage). Features outside the gate
+are not simply "not instrumented yet"; they come in three kinds:
 
-1. 代码在验证区内但被 gate 判成死路（pre-vote、priority、转发、transfer、group commit 的分支）：
-   验证器手握矛盾前提，义务平凡成立。开门 = 放开前提，refinement 义务和 panic 义务自动出现。
-2. 函数体整个 `external_body`，只有契约（raft.rs 24 处：快照 6、ReadIndex 1、confchange 3、
-   group commit 3、transfer 1、batch 1、inflight 调优 3、构造与包装若干；read_only.rs 6 处）：
-   要把函数体放进验证区，从零清 exec 义务再插桩。
-3. 整个模块没进 `verus!`（confchange/）：A9 的事。
+1. The code is in the verified region, but the gate makes it a dead path (the branches for pre-vote,
+   priority, forwarding, transfer, group commit): the verifier holds contradictory preconditions, so the
+   obligations hold trivially. Opening the gate = lifting the precondition, and the refinement and panic
+   obligations then appear automatically.
+2. The whole function body is `external_body`, with only a contract (24 in raft.rs: snapshot 6,
+   ReadIndex 1, confchange 3, group commit 3, transfer 1, batch 1, inflight tuning 3, and a number of
+   constructors and wrappers; 6 in read_only.rs): the body has to be brought into the verified region,
+   its exec obligations discharged from scratch, and then instrumented.
+3. The whole module is not inside `verus!` (confchange/): that is A9's job.
 
-门内是 etcd 翻译的主干，是 raft-rs 里最不可能有 safety bug 的部分（Specula 在此几亿状态零发现）。
-当前结论是"raft-rs 的 Raft 核心 refine 了 Raft"，是完整性结论，不是找 bug 的结论；找 bug 的机会在门外。
+Inside the gate is the trunk translated from etcd, the part of raft-rs least likely to contain a safety
+bug (Specula found nothing here across hundreds of millions of states). The current conclusion, "the
+Raft core of raft-rs refines Raft", is a completeness result, not a bug-finding result; the chances of
+finding bugs lie outside the gate.
 
-## 3. 剩余排期
+## 3. Remaining schedule
 
-排序原则：先做给后面所有事当乘数的；先做便宜且独立的；动地基的单独成一期。
+Ordering principles: first do what multiplies everything after it; first do what is cheap and
+independent; anything that touches the foundations gets a phase of its own.
 
-### A6：可运行宿主 + 账本定稿（1–2 周）
+### A6: runnable host + final ledger (1–2 weeks)
 
-| 事项 | 估计 | 说明 |
+| Item | Estimate | Notes |
 |---|---|---|
-| 可运行宿主——**✅ 2026-09-23** | 半天（实耗） | `scripts/bench/raftrs/host{.rs,_common.rs,.sh}`：每节点一进程、TCP 传输、自写编码、持久化后再发送、应用日志比对；`port-audit.md` §11 |
-| diff-2 lint 脚本——**✅ 2026-09-23** | 半天（实耗） | `scripts/port_diff2_lint.py`，CI Lint job；清点出 7 处漏标签的改写并补标签，现为 0；`port-audit.md` §7 |
-| 审计报告定稿 + 负担实测账——**✅ 2026-09-23** | 半天（实耗） | `port-audit.md` §10：各层行数、插入行的三类拆分（记录 219 / 契约 1,061 / 证明 1,298）、机械 ≈4,150 对内核 ≈3,475、验证时间、人时 |
-| ~~上游 issue~~ | — | **不开**（用户裁决 2026-09-22）：发现只在 `findings.md` 自行记录，不向上游报告 |
+| Runnable host (**✅ 2026-09-23**) | Half a day (actual) | `scripts/bench/raftrs/host{.rs,_common.rs,.sh}`: one process per node, TCP transport, hand-written encoding, persist before sending, comparison of the applied logs; `port-audit.md` §11 |
+| diff-2 lint script (**✅ 2026-09-23**) | Half a day (actual) | `scripts/port_diff2_lint.py`, CI Lint job; the inventory found 7 rewrites missing their labels, which were then labeled, so the count is now 0; `port-audit.md` §7 |
+| Final audit report + measured-burden ledger (**✅ 2026-09-23**) | Half a day (actual) | `port-audit.md` §10: line counts per layer, the inserted lines split three ways (records 219 / contracts 1,061 / proofs 1,298), mechanical ≈4,150 vs core ≈3,475, verification time, person-hours |
+| ~~Upstream issues~~ | — | **Not filed** (user's ruling, 2026-09-22): findings are recorded only in our own `findings.md` and are not reported upstream |
 
-### A7：便宜的门外扩展（3–4 周）
+### A7: cheap extensions outside the gate (3–4 weeks)
 
-每项只碰 handler 局部证明，不动 `c_bound` / `rank` 地基。三层分工：原子 spec、耦合层
-（`coupling.rs` + raft.rs 里的 ghost 调用）、方法层（`ghost_log.rs` / 组合定理）、安全证明。
+Each item touches only handler-local proofs and leaves the `c_bound` / `rank` foundations alone. The
+work splits across three layers: the atomic spec, the coupling layer (`coupling.rs` + the ghost calls in
+raft.rs), the method layer (`ghost_log.rs` / the composition theorem), and the safety proof.
 
-| # | 事项 | 估计 | spec | 耦合层 | 方法层 | 安全证明 | 要点 |
+| # | Item | Estimate | spec | Coupling layer | Method layer | Safety proof | Key points |
 |---|---|---|---|---|---|---|---|
-| 1 | **门外消息放宽**（前置，三项共用）——**✅ 2026-09-22**：`wire_ok` 改为只约束建模类型（`wire_msg_ok`），`step` 的 Recv 组按建模类型开；组合定理无需改动（网络只由 log 的 Send 构造） | 半天（实耗） | 不动 | 改 | 不动 | 不动 | `wire_ok` / E1 现在要求队列里每条消息都是建模类型；开门后 pre-vote 的两种消息、转发的 MsgPropose、MsgTransferLeader、MsgTimeoutNow 会出现在队列里。把 E1 放宽到允许"零语义消息"的 wire 消息（BR1 的 k = 0），组合定理的网络视图把它们丢掉 |
-| 2 | **pre-vote + priority**——**✅ 2026-09-22**：三处预告的标出全部出现（账见 `port-audit.md` §6.2）；#511 → B25，高任期 commit-by-vote → B26（spec 不放宽：放宽会拆掉 H4 捷径的论证），低任期 leader 的应答 → 视图 + `LRejectAppendEntries` 第四守卫 | 2 天（实耗；原估 3–5 天） | **改**：两个消息类型 + 三个不改状态的动作（`../spec/raft-spec.md` §1 的更正） | 改 | 改：标签、E1、广播包 | 补三支（只多一种包） | 原判断"纯 stutter"错了：高任期的拒绝响应让 pre-candidate 真的 step down（LStepDown 绑定在收到的包上），且 raft-rs 的 `maybe_commit_by_vote` 也消费 pre-vote 消息的 commit 位置；两者都要求模型看见这些消息。α 把 PreCandidate 映成 Follower；priority 只让拒票更多（B1）。预期验证器标出：#511（term 0 拒低优先级 PreVote ⇒ 响应 term 0 ⇒ `send()` 断言）、`(check_quorum ∨ pre_vote)` 下对低任期 leader 回 AppendResponse 的路径（spec 无此发送）、对高任期 PreVote 的 commit-by-vote（`vote_term ≤ current_term` 守卫）——三处都是"验证器先说话"的样本 |
-| 3 | **group commit**——**✅ 2026-09-22**：prove（tikv 扩展被证安全，账见 `port-audit.md` §6.3）；B27 = `group_id > 0` 的 API 契约 | 半天（实耗；原估 2–3 天） | 不动 | 改：一条引理（如预期） | — | 不动 | `maximal_committed_index` 的 `use_group_commit` 分支取 `min(m.index, quorum_index)`，不大于多数派位置，应仍满足 LAdvanceCommitIndex 的守卫；在 A3 的多数派见证引理旁边补一条。tikv 特有、决定提交位置，prove-or-find 最好的靶子：证出来是"tikv 扩展被证安全"，证不出来是候选 bug |
-| 4 | **转发 / leader transfer / check_quorum**——**✅ 2026-09-22**：`LAbdicate` 加入 spec 与安全证明（invariants.rs 逐支自动过），B28 / B29 两条边界，账见 `port-audit.md` §6.4 | 1 天（实耗；原估 3–5 天） | **check_quorum 要加一个动作** | 改 | — | **补一支** | 转发 = follower stutter + leader 的 LClientRequest；transfer = leader 发 TimeoutNow 时 stutter、目标节点立刻 LTimeout（`CAMPAIGN_TRANSFER`）。check_quorum 的 step-down 是 leader 在**同任期**转 follower，spec 里没有（`LLoseElection` 要 Candidate，`LStepDown` 要更高任期），需加 `LAbdicate` 并在安全证明里补这一支（同任期不可能再选出 leader，不变量不受影响）。check_quorum 的时钟语义本身不证 |
-| 5 | **batching**——**✅ 2026-09-22**：BR1 + BR2 完成（`max_size_per_msg` 进门；spec / 方法层 / 安全证明零改动）；BR3 不做，`batch_append` 留门外（B30：`try_batching` 会产生 spec 没有的包形状，上游无害，见证已记），账见 `port-audit.md` §6.5 | 1 天（实耗；原估 1–2 周） | 不动 | 改 | 改得多 | 不动 | gate 与真实部署最大的差距（tikv 用 1MB）。规则见下 |
+| 1 | **Relaxing the rule for gated-out messages** (a prerequisite shared by three items), **✅ 2026-09-22**: `wire_ok` now constrains only modeled types (`wire_msg_ok`), and `step` opens its Recv group by modeled type; the composition theorem needs no change (the network is built only from the log's Sends) | Half a day (actual) | Unchanged | Changed | Unchanged | Unchanged | `wire_ok` / E1 currently require every message in the queue to be of a modeled type; once the gate opens, the two pre-vote messages, the forwarded MsgPropose, MsgTransferLeader and MsgTimeoutNow will show up in the queue. Relax E1 to allow wire messages that are "zero-semantics messages" (k = 0 in BR1), and have the composition theorem's network view drop them |
+| 2 | **pre-vote + priority**, **✅ 2026-09-22**: all three predicted flags appeared (ledger in `port-audit.md` §6.2); #511 → B25, higher-term commit-by-vote → B26 (the spec is not relaxed: relaxing it would break the argument for the H4 shortcut), the response to a lower-term leader → a view + a fourth guard on `LRejectAppendEntries` | 2 days (actual; originally estimated at 3–5 days) | **Changed**: two message types + three actions that do not change state (see the correction in `../spec/raft-spec.md` §1) | Changed | Changed: labels, E1, broadcast packets | Three branches added (only one more kind of packet) | The original judgment, "pure stutter", was wrong: a higher-term rejection makes the pre-candidate really step down (LStepDown is bound to the received packet), and raft-rs's `maybe_commit_by_vote` also consumes the commit position in pre-vote messages; both require the model to see these messages. α maps PreCandidate to Follower; priority only causes more vote rejections (B1). Expected verifier flags: #511 (at term 0, rejecting a low-priority PreVote ⇒ a response with term 0 ⇒ the `send()` assertion), the path that replies with AppendResponse to a lower-term leader under `(check_quorum ∨ pre_vote)` (the spec has no such send), and commit-by-vote on a higher-term PreVote (the `vote_term ≤ current_term` guard). All three are samples of "the verifier speaks first" |
+| 3 | **group commit**, **✅ 2026-09-22**: proved (the tikv extension is proved safe; ledger in `port-audit.md` §6.3); B27 = the API contract `group_id > 0` | Half a day (actual; originally estimated at 2–3 days) | Unchanged | Changed: one lemma (as expected) | — | Unchanged | The `use_group_commit` branch of `maximal_committed_index` takes `min(m.index, quorum_index)`, which is no larger than the quorum position, so it should still satisfy the guard of LAdvanceCommitIndex; add one lemma next to A3's quorum-witness lemma. It is tikv-specific and decides the commit position, which makes it the best target for prove-or-find: a proof means "the tikv extension is proved safe", a failed proof means a candidate bug |
+| 4 | **Forwarding / leader transfer / check_quorum**, **✅ 2026-09-22**: `LAbdicate` added to the spec and the safety proof (invariants.rs goes through automatically, branch by branch), two boundary conditions B28 / B29; ledger in `port-audit.md` §6.4 | 1 day (actual; originally estimated at 3–5 days) | **check_quorum needs one more action** | Changed | — | **One branch added** | Forwarding = a follower stutter + the leader's LClientRequest; transfer = a stutter when the leader sends TimeoutNow, after which the target node immediately does LTimeout (`CAMPAIGN_TRANSFER`). The check_quorum step-down is a leader turning follower **in the same term**, which the spec lacks (`LLoseElection` requires a Candidate, `LStepDown` requires a higher term), so `LAbdicate` must be added and this branch covered in the safety proof (no second leader can be elected in the same term, so the invariants are unaffected). The clock semantics of check_quorum itself is not proved |
+| 5 | **batching**, **✅ 2026-09-22**: BR1 + BR2 done (`max_size_per_msg` brought inside the gate; zero changes to the spec / method layer / safety proof); BR3 not done, `batch_append` stays outside the gate (B30: `try_batching` produces packet shapes the spec does not have; harmless upstream, witness recorded); ledger in `port-audit.md` §6.5 | 1 day (actual; originally estimated at 1–2 weeks) | Unchanged | Changed | Changed a lot | Unchanged | The biggest gap between the gate and real deployments (tikv uses 1MB). Rules below |
 
-**batching 的三条方法层规则（BR1–BR3，2026-09-08 定）**。spec 保持单条目（与 raft.tla 一致），
-一条 wire 消息带 k 条 entry 就是同一个原子动作连续执行 k 次：
+**The three method-level rules for batching (BR1–BR3, set 2026-09-08).** The spec keeps single entries
+(as raft.tla does); a wire message carrying k entries is the same atomic action executed k times in a
+row:
 
-- **BR1 捆包视图**：一条 wire 消息 ↔ k 条语义消息（`msg_view` 从函数变关系；k = 0 也允许，
-  即门外消息）。E1 推广为"一条 wire 消息对应一捆语义 Send"；发送侧 `append_send_ok` 从
-  "至多一条"改成"自 prev+1 起连续一段"，`ghost_emit` 一条消息记 k 段。
-- **BR2 ghost 分解**：一次 exec 写 ↔ k 个 spec 动作。follower 的 `maybe_append` 只写两次（一次
-  `truncate_and_append`、一次 `commit_to`），ghost log 推 k 组
-  `(Recv_i, Set(RaftLog, 前 i 条), Set(CommitIndex, min(lc, prev+i)), Send(resp_i), Close_i)`；
-  中间视图纯 ghost，只在出口要求 `coupled`；前 k−1 个响应 0 份 wire 拷贝；prev 不匹配时第一条
-  Recv 关 `LRejectAppendEntries`，其余回滚。健全性：trace 由逐个验证的 Close 构成，故是 spec
-  执行；exec 状态只在出口被要求等于 replay。`lemma_follower_append_action` 变成对 k 的归纳。
-- **BR3 修改即重发**：`try_batching` 会改写队列里已记过 Send 的 `MsgAppend`。合并时刻按当前状态
-  重记一捆 Send（此时每条都是合法 `LSendAppendEntries`），旧 Send 留在 log、0 份拷贝；`wire_ok`
-  改为"队列里每条 wire 消息的每个组件在 log 里有 Send"。
+- **BR1 bundle view**: one wire message ↔ k semantic messages (`msg_view` goes from a function to a
+  relation; k = 0 is also allowed, i.e. gated-out messages). E1 generalizes to "one wire message
+  corresponds to a bundle of semantic Sends"; on the sending side, `append_send_ok` changes from "at
+  most one entry" to "a contiguous run starting at prev+1", and `ghost_emit` records k segments for one
+  message.
+- **BR2 ghost decomposition**: one exec write ↔ k spec actions. The follower's `maybe_append` writes
+  only twice (one `truncate_and_append`, one `commit_to`), while the ghost log pushes k groups
+  `(Recv_i, Set(RaftLog, first i entries), Set(CommitIndex, min(lc, prev+i)), Send(resp_i), Close_i)`;
+  the intermediate views are pure ghost, and `coupled` is required only at the exit; the first k−1
+  responses have 0 wire copies; when prev does not match, the first Recv closes `LRejectAppendEntries`
+  and the rest are rolled back. Soundness: the trace consists of Closes that are each verified, so it
+  is a spec execution; the exec state is required to equal the replay only at the exit.
+  `lemma_follower_append_action` becomes an induction on k.
+- **BR3 modify-is-resend**: `try_batching` rewrites a `MsgAppend` in the queue whose Send has already
+  been recorded. At the moment of merging, a fresh bundle of Sends is recorded from the current state
+  (each of them is then a legal `LSendAppendEntries`); the old Sends stay in the log with 0 copies;
+  `wire_ok` becomes "every component of every wire message in the queue has a Send in the log".
 
-三条都不触发 swap。判据不是写的顺序，是**中间有没有可观察点**：纯写交错可以全部推到出口对账
-（BR2）；只有写交错的中间夹了发消息，Send 的位置被钉死、ghost 条目必须挪位置时才需要 swap 和
-mover 论证。raft-rs 的响应只在段尾发一条，所以不需要；做 BR2 时要先确认这一点没被 `try_batching`
-破坏（BR3 用重记而不是挪动，正是为此）。预期成本：耦合层 + 两条引理的归纳化，raft-rs 代码零改动；
-`step_pre` 的 B6 / B15 相应放宽为"连续一段"。
+None of the three triggers a swap. The criterion is not the order of the writes but **whether there is
+an observable point in between**: interleaved writes on their own can all be pushed to the exit and
+reconciled there (BR2); only when a message send sits in the middle of interleaved writes, pinning the
+position of the Send so that ghost entries would have to move, are a swap and a mover argument needed.
+raft-rs sends its response only once, at the end of the segment, so none is needed; when doing BR2,
+first confirm that `try_batching` does not break this (this is exactly why BR3 re-records rather than
+moves). Expected cost: the coupling layer + turning two lemmas into inductions, with zero changes to
+the raft-rs code; B6 / B15 in `step_pre` are relaxed accordingly to "a contiguous run".
 
-### A8：ReadIndex（1–2 周）——✅ 2026-09-23，强的一档
+### A8: ReadIndex (1–2 weeks), ✅ 2026-09-23, the strong tier
 
-做了什么：spec 加 `LReadRequest` / `LSendReadProbe` / `LReadAck` / `LReadRecvAck` 与 `ReadProbe` /
-`ReadAck` / `ReadIndexResp`（`spec/raft-spec.md` §1 末、§4），LNextAtomic 22 → 26；分布式模型加三个
-ghost 历史（`read_snaps` / `read_blocker` / `ready_reads`），证 `ReadsLinearizable`：leader 交出的每个读索引
-不小于请求到达时全集群已提交的长度（"applied 追上 commit 再读"仍是宿主义务，spec 不建模 applied）。
-端口：`read_only.rs` 的六个方法进验证区（`VecDeque` 用 vstd 规约，`HashMap<Vec<u8>, _>` 靠一条 T7 公理
-"`Vec<u8>` 服从 vstd 的 key model"），心跳/应答的 context 按 BR1 的捆包视图读作第 1 分量，`ReadOnly`
-的队列按 V4 视图耦合到 `pending_reads`，已答复的 context 是 ghost 影子 `served_g`；`has_quorum` 的规约
-改成 iff（多数派计数循环改成快照循环）；`MsgReadIndex` / `MsgReadIndexResp` 出门。边界：B31（context
-一任期一次，调用方前置）、B32（context 非空）、B33（LeaseBased 出界）。差分测试加 cfg 4（随机
-`read_index`，Ready 里打印 read_states）。账在 `port-audit.md` §6.6。
+What was done: the spec gains `LReadRequest` / `LSendReadProbe` / `LReadAck` / `LReadRecvAck` and
+`ReadProbe` / `ReadAck` / `ReadIndexResp` (end of `spec/raft-spec.md` §1, and §4), LNextAtomic 22 → 26;
+the distributed model gains three ghost histories (`read_snaps` / `read_blocker` / `ready_reads`), and
+`ReadsLinearizable` is proved: every read index the leader hands out is no smaller than the length
+committed across the cluster when the request arrived ("wait until applied catches up with commit,
+then read" remains the host's obligation; the spec does not model applied). The port: the six methods
+of `read_only.rs` enter the verified region (`VecDeque` uses the vstd specs, and `HashMap<Vec<u8>, _>`
+relies on a T7 axiom that "`Vec<u8>` obeys vstd's key model"); the context on heartbeats/responses is
+read as component 1 under BR1's bundle view; the `ReadOnly` queue is coupled to `pending_reads` through
+view V4, and the contexts already answered are the ghost shadow `served_g`; the spec of `has_quorum`
+becomes an iff (the quorum-counting loop becomes a snapshot loop); `MsgReadIndex` / `MsgReadIndexResp`
+are no longer gated out. Boundary conditions: B31 (a context is used once per term, caller
+precondition), B32 (the context is non-empty), B33 (LeaseBased is out of scope). The differential test
+gains cfg 4 (random `read_index`, with read_states printed in Ready). Ledger in `port-audit.md` §6.6.
 
-不做：lease read（时钟）；`apply_conf_change` 里的读队列收尾随 A9。
+Not done: lease read (clocks); the read-queue cleanup in `apply_conf_change` goes with A9.
 
-### A9：成员变更 + learner（3–5 周）
+### A9: membership change + learners (3–5 weeks)
 
-最贵也最有风险：`servers` 从常量变状态，quorum 守卫变联合，`c_bound` 重写；**A4 的 `rank`
-索引空间假设静态 voter 集，须重设计为静态全集上的动态子集**（`WellFormedRaftDistributed` 的
-`servers == range(0,N)` 要改）；spec 可从 upstream tla-rs 拿，安全证明要扩到动态配置；confchange/
-两个模块进 `verus!`。learner 捆在这里（它本来就是成员变更的一步），gate 的 `progress.dom() == voters`
-放宽为 `voters ⊆ progress.dom()`。`maybe_commit` 的 `get_mut(self_id).unwrap()`（与 Specula #3 成链）
-在这里由验证器在真实语义下标出，是本期第一个产出。
+The most expensive and the riskiest phase: `servers` goes from a constant to state, the quorum guards
+become joint, and `c_bound` is rewritten; **A4's `rank` index space assumes a static voter set and must
+be redesigned as a dynamic subset of a static universe** (`servers == range(0,N)` in
+`WellFormedRaftDistributed` has to change); the spec can be taken from upstream tla-rs, and the safety
+proof has to be extended to dynamic configurations; the two confchange/ modules enter `verus!`.
+Learners are bundled in here (a learner is a step of membership change anyway), and the gate's
+`progress.dom() == voters` is relaxed to `voters ⊆ progress.dom()`. The `get_mut(self_id).unwrap()` in
+`maybe_commit` (which chains with Specula #3) is flagged here by the verifier under the real semantics,
+and is this phase's first output.
 
-**上游成员变更 spec 的核查（2026-09-23）**：上游 tla-rs（2b35fd8b，PR #2）有 joint consensus 的 spec
-（`protocol/Raft/membership.rs` 367 行 + `raft.rs` 的 `LAppendConfigurationEntry` / `*WithMembership`）和
-证明（`refinement_proof/reconfiguration.rs` 4,351 行 + `invariants.rs` 增 9k 行）。证明是闭合的：
-`protocol/Raft/` 下无 `assume` / `admit` / `external_body`；从顶层归纳引理可达 103 条引理、4,639 行，
-没有一条把两个显式假设（`CertifiedBoundaryTransfersToVotedLeader`、`LegacyCertificatesAreFixedMajorityCommitted`）
-写进 requires（带它们的 19 条在退役的静态多数派链上，顶层不调用）；pinned 0.2026.08.02 加 `--rlimit 220`
-全部模块通过（343 项，其中 invariants 215、reconfiguration 92）。定理仍是"committed log 前缀单调"，全集
-`0..N` 固定、成员是动态子集——与 A4 的 `rank` 索引空间一致，**组合定理的地基不必推翻**。但不能直接插：
-它是 A0.5 硬化前的谱系（无截断、无心跳 / 拒票 / 按投票提交 / pre-vote / ReadIndex），主链 12 条引理依赖
-`LogAppendOnly`；语义与 raft-rs 有四处差：无单节点直接变更（`Changer::simple`，Stable→Stable'），
-无 learner，无 `auto_leave`，选举 quorum 用日志里最新配置而 raft-rs 用已应用（applied）配置（提交侧一致：
-配置条目本身按旧配置提交，commit 停在配置条目）。A9 的做法：搬它的 phase 框架、quorum 谓词、
-一次一个变更 / commit 停在配置条目的守卫和三个 ghost 证书的思路，进我们的截断日志模型重证，再补上
-raft-rs 的四处语义。
+**Review of the upstream membership-change spec (2026-09-23)**: upstream tla-rs (2b35fd8b, PR #2) has a
+joint-consensus spec (`protocol/Raft/membership.rs`, 367 lines, + `LAppendConfigurationEntry` /
+`*WithMembership` in `raft.rs`) and a proof (`refinement_proof/reconfiguration.rs`, 4,351 lines, + 9k
+lines added to `invariants.rs`). The proof is closed: there is no `assume` / `admit` / `external_body`
+under `protocol/Raft/`; of the 103 lemmas (4,639 lines) reachable from the top-level induction lemma,
+none puts the two explicit assumptions (`CertifiedBoundaryTransfersToVotedLeader`,
+`LegacyCertificatesAreFixedMajorityCommitted`) in its requires (the 19 lemmas that carry them sit on
+the retired static-majority chain, which the top level does not call); on pinned 0.2026.08.02 with
+`--rlimit 220`, every module passes (343 items, of which invariants 215 and reconfiguration 92). The
+theorem is still "the committed log prefix is monotone", with a fixed universe `0..N` and members as a
+dynamic subset, which matches A4's `rank` index space: **the foundation of the composition theorem does
+not have to be torn down**. But it cannot be plugged in directly: it belongs to the lineage from before
+the A0.5 hardening (no truncation, no heartbeat / vote rejection / commit by vote / pre-vote /
+ReadIndex), and 12 lemmas on the main chain depend on `LogAppendOnly`. Its semantics differs from
+raft-rs in four places: no single-node direct change (`Changer::simple`, Stable→Stable'), no learners,
+no `auto_leave`, and the election quorum uses the latest configuration in the log whereas raft-rs uses
+the applied configuration (the commit side agrees: a configuration entry is itself committed under the
+old configuration, and commit stops at the configuration entry). A9's approach: carry over its phase
+framework, its quorum predicates, its guards for one change at a time / commit stopping at the
+configuration entry, and the idea of three ghost certificates; re-prove them in our truncating log
+model; then add raft-rs's four semantic differences.
 
-**A9 拆两步（2026-09-23 定）**：A9-1 单节点直接变更（`Changer::simple`，raft-rs 默认路径，候选 bug 所在），
-A9-2 joint consensus（进入 / 退出 / `auto_leave`，上游证明作模板）。两步共用地基：配置作为状态在
-应用时生效、全集上的动态子集、`pending_conf_index` 的一次一个变更、每索引一份提交证书。A9-1 期间
-joint 走配置门（`enter_joint()` 为 None 才进门）。设计在 `spec/raft-spec.md` §7。
+**A9 split into two steps (decided 2026-09-23)**: A9-1, single-node direct change (`Changer::simple`,
+raft-rs's default path, where the candidate bugs are); A9-2, joint consensus (enter / leave /
+`auto_leave`, with the upstream proof as a template). The two steps share a foundation: configuration
+as state that takes effect when applied, a dynamic subset of the universe, one change at a time via
+`pending_conf_index`, and one commit certificate per index. During A9-1, joint goes through the
+configuration gate (it is inside the gate only when `enter_joint()` is None). The design is in
+`spec/raft-spec.md` §7.
 
-排在 A8 之后是权衡过的：它改地基，早做能让后面的证明一次到位；但它也是最大的不确定项，先把独立的
-都收进来，即使超期，前面的成果不受影响。
+Placing it after A8 was a deliberate trade-off: it changes the foundations, so doing it early would let
+the later proofs be done right the first time; but it is also the largest uncertainty, so the
+independent items go in first, and even if it overruns, the earlier results are unaffected.
 
-**A9-2 之前：spec 精简抽象，保持能做 model checking 的形状（2026-09-24 定，排在 A9-1 之后、下面两项之前做）。**
+**Before A9-2: simplify the spec, keeping it abstract and in a shape that can be model checked
+(decided 2026-09-24; scheduled after A9-1 and before the two items below).**
 
-范围更正（2026-09-24，用户）：**不真的跑 model checking**，也不搭 TLA+ 生成 / CI 流程；只精简 spec、保持抽象，
-由人工评审判断每个动作是否写成了 model checker 能处理的形状（有限、局部、不依赖实现细节的守卫和数据）。下面
-做法里的第 2 步按此理解。
+Scope correction (2026-09-24, user): **model checking is not actually run**, and no TLA+ generation /
+CI pipeline is built; the spec is only simplified and kept abstract, and human review judges whether
+each action is written in a shape a model checker can handle (finite, local guards and data that do not
+depend on implementation details). Step 2 of the approach below is to be read in this light.
 
-- 原则（方法论要求）：spec 描述协议，不迎合某个实现。raft-rs 的写法细节放在代码一侧，用视图、ghost 状态、
-  "什么都没发生"、一对多分解这些手段消化；必须被 spec 允许的 raft-rs 行为，用更一般的动作覆盖，而不是给每个
-  实现细节单开一个动作。整份 spec 要能交给 model checker 在小规模上跑安全性质。
-- 现状：spec 有 28 个动作（raft.tla 约十个），不少直接对应 raft-rs 的具体写法（旧日志捷径、靠投票推进 commit、
-  心跳单独成动作、读请求队列照搬 `read_only.rs` 等）。其中 13 个标着"只作为 refinement 目标，不转译"，现有的
-  model checking 流程覆盖不到；`src/tla+/Raft/Raft.tla` 是很早生成的，只有 9 个动作。
-- 做法：
-  1. 逐个动作分类：删掉（交给代码一侧）、合并成一般动作、保留。起点是已知不必要的几项：B26 的 term 条件、
-     pre-vote 三个动作（只需要它们的后果：看到更高 term 的拒绝回复时下台、靠拒绝回复推进 commit）、读请求的
-     细粒度建模（队列、应答者集合、已答 context 集合）、`LoadConfig`（初始配置可直接放进初始状态）、
-     "leader 删掉自己后仍是 leader"（port 版代码已用 B35 挡掉）、`LoseElection` 与 `LAbdicate`（候选人同 term
-     退回 follower、leader 同 term 下台，可合成一个一般的"任何节点随时可以不改 term 变回 follower"——放弃
-     领导权或竞选永远安全）。合并的例子：推进 commit 的几个专门动作
-     （心跳、追加日志、投票消息、读请求回复）合成一个"有证据表明某位置已提交、且自己日志对得上，就可以推进"。
-  2. ~~让整份 spec 可以 model check：所有动作纳入 TLA+ 生成，配小规模配置跑通安全性质，接进 CI~~ ——改为
-     人工评审：每个动作的状态、消息和守卫都能在小规模有限配置下展开，不含只对某个实现有意义的数据结构。
-  3. 保持 refinement 通过：代码一侧的对应关系（coupling）和安全证明跟着调整；主要工作量在这里。
-- 第一个具体设计：pre-vote 的最小支持（2026-09-24 定）。pre-vote 本身不改 spec 关心的状态（变成
-  pre-candidate、发请求、同意、租期内忽略，都是"什么都没发生"；拿到多数同意后发起选举就是现有的 `Timeout`；
-  拒绝回复带更高 term 时下台就是现有的 `StepDown`）。躲不开的只有一件：拒绝时用请求里的 commit 位置推进自己
-  的 commit——原始 Raft 里 commit 信息只来自 leader 的追加日志消息，spec 找不到动作解释它，视图也帮不上（看成
-  正式投票请求会破坏"发送者已升 term 并给自己投票"的不变量）。改法是一个与 pre-vote 无关的一般机制：
-  1. 新消息 `CommitInfo { term, commit, commit_term }`（发送者当前 term、它知道的已提交位置和那一条的 term）；
-  2. 新动作 `LShareCommit`：任何节点、任何时候可以发出自己的 `CommitInfo`，状态不变；
-  3. `LCommitByVote` 换成一般的 `LLearnCommit`：收到 `CommitInfo`，自己日志第 `commit` 条的 term 对得上就可以
-     推进 commit；去掉 term 条件（即 B26）；保留"非 leader"（raft-rs 的 leader 不走这条路）；
-  4. `StepDown` 认 `CommitInfo` 里的 term；
-  5. 删掉 `PreVote` / `GrantPreVote` / `RejectPreVote` 三个动作和两种 pre-vote 消息，正式投票请求 / 回复里的
-     `commit` / `commit_term` 字段也删掉（回到原始 Raft 的形状）。
-  净变化：删 4 个动作、2 种消息、2 组字段，加 1 个动作、1 种消息。
-  代码一侧的视图：pre-vote 请求 ↦ `CommitInfo`（term 取消息 term − 1，raft-rs 总用"自己的 term + 1"发 pre-vote）；
-  pre-vote 拒绝回复 ↦ `CommitInfo`（拒绝者的 term）；pre-vote 同意回复 ↦ 不建模（raft-rs 同意时不带 commit，
-  B24 由此变成视图约定）；正式投票请求 / 回复、读请求回复 ↦ 原消息 + 一条 `CommitInfo`（一对多，和一条消息带
-  多条日志同一个办法）。
-  证明一侧：新不变量"网络里每条 `CommitInfo` 都是真的"（由现有约束投票消息 commit 信息的那条推广）；去掉 term
-  条件后按 B26 的计划放宽 `ServerCommitPrefix` / `ResponsesAgree` 并补过时 leader 的多数派论证（最费力的部分）；
-  删掉 pre-vote 动作对应的证明分支。结果：B24、B26 两条 gate 条件退役。model checking 时要限制
-  `LShareCommit` 的次数，它会增加不确定性。
-- 和后面两项的关系：B26 在上面的 pre-vote 改法里一并解决，下一项只剩确认与收尾；joint consensus 的新动作从
-  一开始就按这个标准写。
-- **第二项：读请求（2026-09-25 做完）**。入队、计数、答复拆成三个动作，答复是一条一般规则（`LReadAnswer`：待答读的
-  ack 是当前配置的多数派就答到它为止）；raft-rs 的三个捷径都是这条规则紧跟在前一步之后。B35 里"apply 时 leader 有
-  待答的读"由此进门（`settle_reads` 验证）。队列 / ack 集合 / 已答 context 集合三样数据判断为必要，保留（理由在
-  `../spec/raft-spec.md` A8 段末）。账见 `port-audit.md` §6.11。动作数 +1（26 → 27）：这一项减的是分支不是动作。
-- **账（2026-09-25）**：两项做完后 LNextAtomic 27 支（含 A9 的三条成员变更动作；早先各处写的支数漏了它们，
-  `raft-spec.md` 里已改）。pre-vote 一项净减 2，读一项净加 1。
-- **后续减动作的计划（2026-09-25 定，按值不值分三档）**：
-  1. 已排期的两项，净减 2（27 → 25）：`LoseElection` + `LAbdicate` 合成"任何节点随时可以不改 term 退回 follower"
-     （放弃竞选或领导权永远安全）——**✅ 2026-09-25 做完**（`LStepAside`，无守卫，27 → 26；证明侧两个 arm 本就同形）；
-     `LoadConfig` 并进初始状态——**2026-09-25 决定不做**。原因：ghost log 的回放起点 `init_state()` 不带常量，
-     `replay(log)` 从一个固定的空状态开始，初始配置是节点常量 `c.init_config`，回放起点看不见它，配置只能靠第一段
-     日志装进来，这正是 `LoadConfig` 存在的理由。要并进 `LInit`，要么让 `init_state` / `replay` 带上 `c`（`replay(` 在
-     protocol / port / 原 implementation 里共 286 处，`seg_state` 51 处），要么重写组合定理的 base case（把"每个节点
-     日志第一段是 LoadConfig"写成 schedule 前提，初始分布式状态取这一段之后）。两条路都是动基础设施换账面 −1；
-     而 `LoadConfig` 本身不是迎合 raft-rs 的东西（任何实现都要装入初始配置，raft.tla 只是把配置当常量），也不碍
-     model checking（无守卫、只在最开始跑一次）。
-  2. 读探针搭心跳，净减 2 个动作、2 种消息：`ReadProbe` / `ReadAck` 改成
-     AppendEntries / AppendResponse 上的可选 ctx 字段，`LSendReadProbe` / `LReadAck` 随之消失。这是 raft-rs 在 wire 上
-     本来的形状（心跳的 context 字段），port 的视图已经按"一条心跳两个分量"在做。代价中等偏上：读的安全证明里对
-     回声包的推理（`ReadAcksOk`、`ReadsBlocked`）要挪到带 ctx 的 AppendResponse 上，估一到两周。这是唯一让 spec
-     真变小的一档。——**✅ 2026-09-25 做完**：26 → 24 分支，消息 8 种 → 6 种（原来写的 25 → 23 是按 LoadConfig 也并掉
-     算的；"9 → 7"数错了，本来就是 8 种）。port 版代码只改 ghost 部分；证明侧有一处变松：心跳可以升 follower 的任期，
-     回声的任期只知道不低于 follower 原来的任期，`ack_ok` 对任期单调，论证照旧。账见 `port-audit.md` §6.12。
-  3. 把"同一条消息的几种结果"合成一个动作，净减 5（24 → 19）：`LGrantVote` + `LRejectVote`；`LHandleAppendResponse` +
-     `LHandleAppendReject`；`LFollowerAppendEntries` + `LFollowerHeartbeat` + `LRejectAppendEntries` +
-     `LFollowerStaleAppend`。raft.tla 就是这么写的（一条 HandleAppendEntriesRequest 里几种结果）；当初拆开是为了
-     ghost log 一段闭一个动作、参数好绑定。这一档是账面上的：内部还是那几个 case，model checking 的状态空间不变，
-     好处是和 raft.tla 对得上。留到 B26 那条有结论之后再做：合并 AppendEntries 的处理时正好一起看 stale-append
-     那支（B26 的根子）要不要保留。
-  - 再往下：`LClientRequest` + `LProposeConfChange` 合成"leader 追加一条 entry"（−1），等 A9-2 之后（追加 conf entry
-    的守卫还会变）。不动的：`LShareCommit` / `LLearnCommit`、读的三条（刚拆的）、`LTimeout` / `LBecomeLeader` /
-    `LReceiveVoteGranted`（raft.tla 也是三条）、`LAdvanceCommitIndex`。
-  - 走完是 27 → 19，再加上面"再往下"那一项是 18（LoadConfig 不做，比原计划多 1 条）；raft.tla 约 10 条，剩下的差距是
-    raft.tla 没有的东西：ReadIndex、成员变更、`ShareCommit` / `LearnCommit`、`LoadConfig`。
-- 估计：一到两周，不确定性在第 3 步。
-- **进展（2026-09-24）**：第 1、2、4、5 步做完，第 3 步做了一半（`LCommitByVote` 换成 `LLearnCommit`，term 条件
-  **保留**）。落地和设计有两处出入：(a) 读请求回复 `ReadIndexResp` 不拆成"原消息 + `CommitInfo`"，仍直接触发
-  `LLearnCommit`——leader 在一段 `LReadRecvAck` 里连发多条回复，而 `wire_ok` 在动作中途也要成立，第二个分量没地方记；
-  (b) B24 没退役：同意回复不建模（零分量消息）正是以"它不带 commit 位置"为前提，所以这条从"边界条件"变成
-  "视图约定的前提"，仍在 `step_pre` 里。B26 收窄一格（pre-vote 请求读作 `CommitInfo{term − 1}`，只挡任期高 2 以上的）。
-  证明侧 `VoteCommitInfoOk` → `CommitInfoOk`，pre-vote 分支删掉，三处 rlimit 悬崖（都是没改的引理，`StepKind` 变形
-  引起）用拆分或加大限额处理。账见 `port-audit.md` §6.10、`coupling.md` §2.1 / §3 / §4 / §5、`../spec/raft-spec.md` §1 末。
-- **去掉 term 条件为什么没一起做**：着手前把证明重新推了一遍，比原先估计的深。follower 从更高任期学到 commit 后，对过时
-  leader 的 H4 捷径应答是假的（对方日志里不是这条），`ResponsesAgree` 之外 `VotesAgree` / `AllVotesAgree` 也要放宽（这个
-  节点之后投出的票带着这段日志）。反驳"过时 leader 凑不齐多数派"靠的是时间先后：假应答一定发生在提交它的那个任期
-  选出 leader **之后**，所以假应答者不在那次选举的多数派里；但现有的 commit-transfer 归纳按任期大小递归
-  （`lemma_commit_transfer` 的 `decreases u`），中间任期可以比它晚选出来（delayed election），归纳假设对它不成立，
-  要改成按选举先后归纳，得给 ds 加"选举顺序"这样的 ghost 历史。另外 A9 的 `TermConfigOk` 依赖"候选人应用的配置由
-  比它早的任期提交"，这也是靠 `ServerCommitPrefix` 的任期界。三处一起改，估计两到三周，风险在 Verus 资源。**2026-09-25 定：延后，不排期**；B26 作为
-  gate 条件保留（已收窄到"pre-vote 请求的任期比本节点高 2 以上"），spec 精简其余几项照常做。
+- Principle (a methodological requirement): the spec describes the protocol and does not cater to any
+  one implementation. The details of how raft-rs is written stay on the code side and are absorbed by
+  means of views, ghost state, "nothing happened" and one-to-many decomposition; raft-rs behavior that
+  the spec must allow is covered by more general actions, not by a separate action for each
+  implementation detail. It must be possible to hand the whole spec to a model checker and check the
+  safety properties at small scale.
+- Current state: the spec has 28 actions (raft.tla has about ten), and many of them correspond directly
+  to how raft-rs happens to be written (the stale-log shortcut, advancing commit by vote, heartbeat as
+  an action of its own, a read-request queue copied from `read_only.rs`, and so on). 13 of them are
+  marked "refinement target only, not transpiled", so the existing model-checking pipeline does not
+  cover them; `src/tla+/Raft/Raft.tla` was generated long ago and has only 9 actions.
+- Approach:
+  1. Classify each action: delete it (hand it to the code side), merge it into a general action, or
+     keep it. The starting point is the items already known to be unnecessary: the term condition of
+     B26; the three pre-vote actions (only their consequences are needed: stepping down on seeing a
+     rejection with a higher term, and advancing commit from a rejection); the fine-grained modeling
+     of read requests (the queue, the set of responders, the set of answered contexts); `LoadConfig`
+     (the initial configuration can go straight into the initial state); "a leader that removes itself
+     is still leader" (the port already blocks this with B35); `LoseElection` and `LAbdicate` (a
+     candidate falling back to follower in the same term and a leader stepping down in the same term
+     can be merged into one general "any node may turn back into a follower at any time without
+     changing its term", since giving up leadership or candidacy is always safe). An example of
+     merging: the several dedicated actions that advance commit (heartbeat, append entries, vote
+     messages, read-request responses) merge into one "if there is evidence that a position is
+     committed and your own log matches there, you may advance".
+  2. ~~Make the whole spec model-checkable: bring every action into TLA+ generation, run the safety
+     properties on a small configuration, wire it into CI~~. Changed to human review: each action's
+     state, messages and guards can be unfolded under a small finite configuration and contain no data
+     structure that makes sense only for one implementation.
+  3. Keep the refinement passing: the correspondence on the code side (the coupling) and the safety
+     proof are adjusted to follow; this is where most of the work lies.
+- The first concrete design: minimal support for pre-vote (decided 2026-09-24). Pre-vote itself does
+  not change any state the spec cares about (becoming a pre-candidate, sending requests, granting, and
+  ignoring requests within the lease are all "nothing happened"; starting an election after a majority
+  of grants is the existing `Timeout`; stepping down when a rejection carries a higher term is the
+  existing `StepDown`). Only one thing cannot be avoided: on rejecting, a node advances its own commit
+  using the commit position in the request. In original Raft, commit information comes only from the
+  leader's append-entries messages, so the spec has no action that explains this, and a view does not
+  help either (reading it as a real vote request would break the invariant "the sender has already
+  bumped its term and voted for itself"). The fix is a general mechanism unrelated to pre-vote:
+  1. a new message `CommitInfo { term, commit, commit_term }` (the sender's current term, the committed
+     position it knows of, and the term of that entry);
+  2. a new action `LShareCommit`: any node may send out its own `CommitInfo` at any time, with no state
+     change;
+  3. `LCommitByVote` is replaced by the general `LLearnCommit`: on receiving a `CommitInfo`, a node may
+     advance its commit if the term of entry `commit` in its own log matches; drop the term condition
+     (i.e. B26); keep "not a leader" (a raft-rs leader never takes this path);
+  4. `StepDown` honors the term in a `CommitInfo`;
+  5. delete the three actions `PreVote` / `GrantPreVote` / `RejectPreVote` and the two pre-vote
+     messages, and also delete the `commit` / `commit_term` fields from real vote requests / responses
+     (back to the shape of original Raft).
+  Net change: 4 actions, 2 message types and 2 sets of fields removed; 1 action and 1 message type
+  added.
+  Views on the code side: pre-vote request ↦ `CommitInfo` (term = message term − 1, since raft-rs
+  always sends a pre-vote with "its own term + 1"); pre-vote rejection ↦ `CommitInfo` (the rejecter's
+  term); pre-vote grant ↦ not modeled (raft-rs carries no commit when granting, which turns B24 into a
+  view convention); real vote requests / responses and read-request responses ↦ the original message +
+  one `CommitInfo` (one-to-many, the same device as a message carrying several log entries).
+  On the proof side: a new invariant "every `CommitInfo` in the network is true" (generalized from the
+  existing one that constrains the commit information in vote messages); with the term condition
+  dropped, relax `ServerCommitPrefix` / `ResponsesAgree` as planned for B26 and add the quorum argument
+  for a stale leader (the most laborious part); delete the proof branches for the pre-vote actions.
+  Result: the two gate conditions B24 and B26 retire. Model checking would have to bound the number of
+  `LShareCommit` steps, since it adds nondeterminism.
+- Relation to the next two items: B26 is resolved together with the pre-vote change above, leaving only
+  confirmation and cleanup for the next item; the new joint-consensus actions are written to this
+  standard from the start.
+- **Second item: read requests (done 2026-09-25).** Enqueueing, counting and answering are split into
+  three actions, and answering is one general rule (`LReadAnswer`: once the acks of a pending read form
+  a quorum of the current configuration, answer up to that read); raft-rs's three shortcuts are all
+  this rule applied right after the preceding step. The part of B35 "the leader has pending reads at
+  apply time" is thereby brought inside the gate (verified in `settle_reads`). The three pieces of data
+  (the queue, the ack sets, the set of answered contexts) were judged necessary and kept (the reasons
+  are at the end of the A8 paragraph in `../spec/raft-spec.md`). Ledger in `port-audit.md` §6.11.
+  Action count +1 (26 → 27): what this item reduces is branches, not actions.
+- **Ledger (2026-09-25)**: with both items done, LNextAtomic has 27 branches (including A9's three
+  membership-change actions; the branch counts written in various places earlier left them out, and
+  `raft-spec.md` has been corrected). The pre-vote item is net −2, the read item net +1.
+- **Plan for further reducing the action count (decided 2026-09-25, in three tiers by how worthwhile
+  each is)**:
+  1. The two items already scheduled, net −2 (27 → 25): merge `LoseElection` + `LAbdicate` into "any
+     node may fall back to follower at any time without changing its term" (giving up candidacy or
+     leadership is always safe), **✅ done 2026-09-25** (`LStepAside`, no guard, 27 → 26; on the proof
+     side the two arms already had the same shape); fold `LoadConfig` into the initial state,
+     **decided against on 2026-09-25**. The reason: the replay base of the ghost log, `init_state()`,
+     takes no constants, and `replay(log)` starts from a fixed empty state; the initial configuration
+     is the node constant `c.init_config`, which the replay base cannot see, so the configuration can
+     only be loaded by the first segment of the log, which is exactly why `LoadConfig` exists. Folding
+     it into `LInit` would mean either making `init_state` / `replay` take `c` (`replay(` occurs 286
+     times across protocol / port / the original implementation, `seg_state` 51 times) or rewriting the
+     base case of the composition theorem (stating "the first segment of every node's log is
+     LoadConfig" as a schedule precondition and taking the initial distributed state to be the state
+     after that segment). Either route changes infrastructure to shave 1 off the count; and `LoadConfig`
+     itself does not cater to raft-rs (every implementation has to load an initial configuration;
+     raft.tla simply treats the configuration as a constant), nor does it get in the way of model
+     checking (no guard, and it runs only once, at the very start).
+  2. Read probes ride on heartbeats, net −2 actions and −2 message types: `ReadProbe` / `ReadAck` become
+     an optional ctx field on AppendEntries / AppendResponse, and `LSendReadProbe` / `LReadAck`
+     disappear with them. This is the shape raft-rs already has on the wire (the context field of a
+     heartbeat), and the port's view already treats a heartbeat as "one heartbeat, two components".
+     Cost is moderately high: the reasoning about echo packets in the read-safety proof (`ReadAcksOk`,
+     `ReadsBlocked`) has to move onto AppendResponse with ctx, estimated at one to two weeks. This is
+     the only tier that really makes the spec smaller. **✅ Done 2026-09-25**: 26 → 24 branches,
+     message types 8 → 6 (the 25 → 23 written earlier assumed LoadConfig would also be folded in;
+     "9 → 7" was a miscount, there were 8 types all along). The port changes only in its ghost parts;
+     on the proof side one fact became weaker: a heartbeat can raise a follower's term, so all that is
+     known about an echo's term is that it is no lower than the follower's original term; `ack_ok` is
+     monotone in the term, so the argument goes through as before. Ledger in `port-audit.md` §6.12.
+  3. Merge "the several outcomes of the same message" into one action, net −5 (24 → 19):
+     `LGrantVote` + `LRejectVote`; `LHandleAppendResponse` + `LHandleAppendReject`;
+     `LFollowerAppendEntries` + `LFollowerHeartbeat` + `LRejectAppendEntries` +
+     `LFollowerStaleAppend`. This is how raft.tla
+     writes it (several outcomes inside one HandleAppendEntriesRequest); they were split originally so
+     that one ghost-log segment closes one action and the parameters are easy to bind. This tier is
+     cosmetic: internally the same cases remain and the model-checking state space is unchanged; the
+     benefit is matching raft.tla. It waits until the B26 question is settled: merging the
+     AppendEntries handling is the natural moment to decide whether the stale-append branch (the root
+     of B26) stays.
+  - Further down the list: merge `LClientRequest` + `LProposeConfChange` into "the leader appends an
+    entry" (−1), after A9-2 (the guard for appending a conf entry will still change). Left alone:
+    `LShareCommit` / `LLearnCommit`, the three read actions (just split), `LTimeout` / `LBecomeLeader`
+    / `LReceiveVoteGranted` (raft.tla has these three too), `LAdvanceCommitIndex`.
+  - Taken all the way this is 27 → 19, or 18 with the "further down" item above (LoadConfig is not
+    done, so 1 more than the original plan); raft.tla has about 10, and the remaining gap consists of
+    things raft.tla does not have: ReadIndex, membership change, `ShareCommit` / `LearnCommit`,
+    `LoadConfig`.
+- Estimate: one to two weeks; the uncertainty is in step 3.
+- **Progress (2026-09-24)**: steps 1, 2, 4 and 5 are done, step 3 half done (`LCommitByVote` replaced
+  by `LLearnCommit`, with the term condition **kept**). The implementation departs from the design in
+  two places: (a) the read-request response `ReadIndexResp` is not split into "the original message +
+  `CommitInfo`" but still triggers `LLearnCommit` directly, because the leader sends several responses
+  in a row within one `LReadRecvAck` segment, and `wire_ok` must hold midway through an action as well,
+  so there is nowhere to record the second component; (b) B24 did not retire: leaving the grant
+  response unmodeled (a zero-component message) rests precisely on the premise that "it carries no
+  commit position", so this condition changes from a "boundary condition" into "the premise of a view
+  convention" and remains in `step_pre`. B26 narrows by one notch (a pre-vote request is read as
+  `CommitInfo{term − 1}`, so only terms higher by 2 or more are blocked). On the proof side,
+  `VoteCommitInfoOk` → `CommitInfoOk`, the pre-vote branches are deleted, and three rlimit cliffs (all
+  in unchanged lemmas, caused by the change in the shape of `StepKind`) are handled by splitting or by
+  raising the limit. Ledger in `port-audit.md` §6.10, `coupling.md` §2.1 / §3 / §4 / §5, and the end of
+  `../spec/raft-spec.md` §1.
+- **Why dropping the term condition was not done at the same time**: before starting, the proof was
+  worked through again, and it runs deeper than first estimated. Once a follower has learned a commit
+  from a higher term, its H4-shortcut response to a stale leader is false (the stale leader's log does
+  not have that entry there), and besides `ResponsesAgree`, `VotesAgree` / `AllVotesAgree` must also be
+  relaxed (the votes this node casts afterwards carry this stretch of log). The argument that "a stale
+  leader cannot gather a quorum" rests on temporal order: the false response necessarily happens
+  **after** a leader was elected in the term that committed the entry, so the false responder is not
+  in that election's quorum. But the existing commit-transfer induction recurses on term size
+  (`decreases u` in `lemma_commit_transfer`), and an intermediate term can have its leader elected
+  later (delayed election), so the induction hypothesis does not hold for it; the induction has to be
+  on election order instead, which means adding a ghost history such as "election order" to ds. In
+  addition, A9's `TermConfigOk` relies on "the configuration a candidate has applied was committed by
+  an earlier term", which also rests on the term bound in `ServerCommitPrefix`. Changing all three
+  together is estimated at two to three weeks, with the risk in Verus resources. **Decided 2026-09-25:
+  deferred, not scheduled**; B26 stays as a gate condition (already narrowed to "the pre-vote request's
+  term is 2 or more above this node's"), and the other spec-simplification items proceed as planned.
 
-**去掉 gate 条件 B26（2026-09-24 定；2026-09-25 改为延后、不排期——原因见上面 pre-vote 一项的"去掉 term 条件为什么没一起做"；这里保留原分析和收尾清单）。**
+**Removing gate condition B26 (decided 2026-09-24; changed on 2026-09-25 to deferred and unscheduled, for the reasons given in "Why dropping the term condition was not done at the same time" under the pre-vote item above; the original analysis and the wrap-up checklist are kept here).**
 
-- 问题：spec 的"靠投票推进 commit"（`LCommitByVote`）要求消息的 term 不高于自己。这一条最初只为正式
-  投票写（处理前 term 已经升上去，条件天然成立）；加入 pre-vote 后（A7）它第一次真正起作用，而 raft-rs
-  拒绝 pre-vote 时会用更高 term 的 commit 位置推进自己的 commit。现在的处理是在入口丢掉这类 pre-vote
-  （B26，`valid_incoming`），让 port 版代码拒绝了原版会正常处理的消息，而且丢得比需要的宽（会同意的
-  pre-vote 也丢）。
-- 判断：推进 commit 本身是对的（位置和 term 都核对过）。冲突在于 follower 的"旧日志捷径"（leader 发来的
-  位置低于自己的 commit 时，不看日志直接回复复制到 commit）默认"我的已提交日志，给我发消息的 leader
-  都有"。pre-vote 让这个默认对过时的 leader 不成立，它会收到一条假的复制回复。手工分析：过时 leader
-  凑不齐多数派（新旧多数派有交集），不影响安全；它对该 follower 的复制会停到它下台为止，不影响集群。
-  结论是 spec 比需要的严，不是 raft-rs 的缺陷。
-- 做法：
-  1. spec 去掉 `LCommitByVote` 的 `vote_term <= current_term`。
-  2. 先做小规模模型检查（3–5 节点、几个 term），确认去掉后找不到安全反例；找到的话，停下来，第 4 条
-     finding 升级为真问题并写 witness test。
-  3. 改安全证明：辅助性质 `ResponsesAgree`（复制回复与 leader 日志一致）换成更弱的一条——回复要么与
-     leader 日志一致，要么只发给了 term 低于那段日志提交 term 的过时 leader；`ServerCommitPrefix` 里
-     "提交这段日志的 term 不超过自己的 term"一并放宽；再证过时 leader 算上假回复也凑不齐冲突提交的
-     多数派（新旧多数派交集论证）。
-  4. port 版代码：删掉 `maybe_commit_by_vote` 的对应 requires 和 `valid_incoming` 里的检查，B26 退役，
-     pre-vote 路径与原版完全一致。
-  5. findings.md：第 4 条移到"验证器标出、但不是缺陷"一表，写明原因是 spec 过严，证明补上后已消除。
-- 估计：两三天，风险在 Verus 资源上限（与 A9 安全证明同一片代码）。
+- Problem: the spec's "advance commit by vote" (`LCommitByVote`) requires the message's term to be no
+  higher than the node's own. This condition was originally written only for real votes (the term has
+  already been raised before the message is handled, so it holds automatically); once pre-vote was
+  added (A7) it took effect for the first time, because when raft-rs rejects a pre-vote it advances its
+  own commit using a commit position from a higher term. The current handling drops such pre-votes at
+  the entrance (B26, `valid_incoming`), which makes the port reject messages the original would handle
+  normally, and it drops more than necessary (pre-votes that would be granted are dropped too).
+- Assessment: advancing commit is correct in itself (both the position and the term are checked). The
+  conflict is that the follower's "stale-log shortcut" (when the position the leader sends is below the
+  follower's commit, reply that it has replicated up to commit without looking at the log) assumes
+  "any leader that sends me a message has my committed log". Pre-vote breaks this assumption for a stale
+  leader, which then receives a false replication response. Hand analysis: the stale leader cannot
+  gather a quorum (old and new quorums intersect), so safety is unaffected; its replication to that
+  follower stalls until it steps down, which does not affect the cluster. Conclusion: the spec is
+  stricter than it needs to be; this is not a defect in raft-rs.
+- Approach:
+  1. Remove `vote_term <= current_term` from `LCommitByVote` in the spec.
+  2. First run a small-scale model check (3–5 nodes, a few terms) to confirm that no safety
+     counterexample can be found after the removal; if one is found, stop, upgrade the 4th finding to a
+     real problem, and write a witness test.
+  3. Change the safety proof: replace the auxiliary property `ResponsesAgree` (replication responses
+     agree with the leader's log) with a weaker one: a response either agrees with the leader's log, or
+     was sent only to a stale leader whose term is below the term that committed that stretch of log;
+     relax "the term that committed this stretch of log is no greater than one's own term" in
+     `ServerCommitPrefix` along with it; then prove that a stale leader, even counting the false
+     responses, cannot gather a quorum for a conflicting commit (the argument that old and new quorums
+     intersect).
+  4. The port: delete the corresponding requires on `maybe_commit_by_vote` and the check in
+     `valid_incoming`; B26 retires, and the pre-vote path becomes identical to the original.
+  5. findings.md: move the 4th finding to the "flagged by the verifier but not a defect" table, stating
+     that the cause was an overly strict spec and that it went away once the proof was completed.
+- Estimate: two or three days; the risk is in Verus resource limits (the same stretch of code as the A9
+  safety proof).
 
-**A9-2 之前：纳入 `skip_bcast_commit` 和两个流控接口（2026-09-24 定）——✅ 2026-09-24 完成，账见 `port-audit.md` §6.9。**
+**Before A9-2: bring in `skip_bcast_commit` and two flow-control interfaces (decided 2026-09-24). ✅ Done 2026-09-24; ledger in `port-audit.md` §6.9.**
 
-三项都是性能 / 资源管理功能，不改变协议状态，预期都不用改 spec。
+All three are performance / resource-management features that do not change protocol state, and none
+is expected to require a spec change.
 
-- `skip_bcast_commit`（commit 推进后不专门广播，等下一次发日志或心跳顺带）：spec 的发送是"允许"不是
-  "必须"，少发一轮不需要新动作。要做的是去掉 gate 的 `!skip_bcast_commit`、配置门放行，并检查有没有
-  证明用到了"commit 推进后一定广播"；有的话只改证明。
-- `adjust_max_inflight_msgs`（单独调整某个 follower 的在途消息上限，0 表示暂停）和
-  `maybe_free_inflight_buffers`（释放在途消息缓冲区的内存）：现在是 `[A2 R1]` external_body，只是一层
-  包装，底层的 `Inflights::set_cap` / `maybe_free_buffer` 已经验证过。做法：`iter_mut` 改成取 key 再
-  `get_mut`（T3，和其他地方一样）；证明只改了缓冲区、复制进度不变，所以 ghost 状态和不变量保持；
-  `adjust_max_inflight_msgs` 加前置条件 `cap <= usize::MAX / 2`（底层 `set_cap` 本来就要求）。
-- 完成后更新：`coupling.md` §7.3 / §7.5 / §7.6，`port-audit.md` §3.3 配置门表，差分测试加一组打开
-  `skip_bcast_commit` 的配置。
-- 估计：半天以内。
+- `skip_bcast_commit` (after commit advances, do not broadcast specially; let the next log send or
+  heartbeat carry it): sends in the spec are "allowed", not "required", so skipping a round needs no new
+  action. The work is to remove `!skip_bcast_commit` from the gate, let it through the configuration
+  gate, and check whether any proof relies on "commit advancing is always followed by a broadcast"; if
+  one does, change only the proof.
+- `adjust_max_inflight_msgs` (adjusts the in-flight message limit of one follower individually; 0 means
+  pause) and `maybe_free_inflight_buffers` (frees the memory of the in-flight message buffers):
+  currently `[A2 R1]` external_body, just a thin wrapper, while the underlying `Inflights::set_cap` /
+  `maybe_free_buffer` are already verified. Approach: change `iter_mut` into fetching the keys and then
+  calling `get_mut` (T3, as elsewhere); prove that only the buffers change and the replication progress
+  does not, so the ghost state and the invariants are preserved; add the precondition
+  `cap <= usize::MAX / 2` to `adjust_max_inflight_msgs` (the underlying `set_cap` already requires it).
+- Updates on completion: `coupling.md` §7.3 / §7.5 / §7.6, the configuration-gate table in
+  `port-audit.md` §3.3, and a differential-test configuration with `skip_bcast_commit` turned on.
+- Estimate: under half a day.
 
-### A10：快照 / 压缩 + request_snapshot（2–3 周）
+### A10: snapshot / compaction + request_snapshot (2–3 weeks)
 
-原计划（2026-09-07）：spec 加 truncation 动作与 InstallSnapshot；α 已按偏移形状预留（`base_index + entries`，
-不压缩时 base ≡ 0 退化，老账不动）；PortStorage 要能压缩；安全证明加"快照 = 已提交前缀"。依赖 A9：快照携带
-ConfState，`restore` 要应用配置。
+Original plan (2026-09-07): the spec gains a truncation action and InstallSnapshot; α already reserves an
+offset shape (`base_index + entries`, which degenerates to base ≡ 0 without compaction, leaving the
+existing accounting untouched); PortStorage must be able to compact; the safety proof adds "snapshot =
+committed prefix". Depends on A9: a snapshot carries a ConfState, and `restore` must apply the
+configuration.
 
-**改为最小 spec 改动的做法（2026-09-24 定，按"spec 保持抽象"的原则）。** spec 里的日志仍是完整的一整条，
-不引入"快照 + 剩余部分"的表示。
+**Switched to an approach with minimal spec changes (decided 2026-09-24, following the principle "keep
+the spec abstract").** The log in the spec stays one complete sequence; no "snapshot + remainder"
+representation is introduced.
 
-- 不改 spec 就能消化的：
-  - host 压缩日志：port 版代码加 ghost 字段存被丢掉的条目，视图 = ghost 前缀 + 剩下的条目，spec 里什么都没发生；
-  - follower 请求快照、leader 收到快照发送结果：只影响复制进度，`next_index` 本来就是 ghost 影子；
-  - 快照没准备好（`SnapshotTemporarilyUnavailable`）：先不发，什么都没发生；
-  - follower 收到快照、自己第 n 条的 term 对得上（raft-rs `restore` 只推进 commit 的那一支）：就是
-    `LLearnCommit`（见 A9-2 之前的 spec 精简项）。
-- 躲不开的只有一件：follower 日志对不上，整条日志换成快照（得到"已提交的前 n 条"，这些条目它从来没有过）。
-  spec 的最小改动：
-  1. 一种消息 `Snapshot { term, index, snap_term, prefix }`，`prefix` 是前 `index` 条的完整内容（spec 消息是
-     抽象的，可以带整段日志）；
-  2. 发送动作：leader 把自己已提交的前 `index` 条装进 `Snapshot` 发出去，状态不变；
-  3. 接收动作：日志对不上时，日志换成 `prefix`，commit 设为 `index`，成员配置按 `prefix` 里的配置条目重算
-     （依赖 A9）；对得上时走 `LLearnCommit`。
-  安全证明新增不变量"网络里每条 `Snapshot` 的 `prefix` 都是已提交日志的前缀"，其余论证基本沿用。
-- 难点在组合定理一层：真实的快照消息里没有 `prefix`，接收方的视图算不出它（发送方可以，它的 ghost 前缀里有）。
-  设想的解法是 prophecy：每个节点的证明带一个 ghost 参数 `cp`（"这次运行最终的已提交日志"），接收方把快照
-  消息的视图定义为 `Snapshot { .., prefix: cp 的前 index 条 }`；节点证明对任意 `cp` 成立，组合时把 `cp` 取成
-  实际的已提交日志，再证它和发送方 ghost 前缀一致（快照是已提交前缀、已提交日志只增不改）。这是对方法框架的
-  扩展（节点证明可带组合时才确定的 ghost 参数），不是 spec 改动；也是 `method/failure-patterns.md` 里 prophecy
-  在本项目的第一次实际使用。细节未推敲完，风险在组合定理要改多少——A10 开工的第一件事是先把这一层设计定下来。
-- 与原计划比：spec 改动从"日志表示改变、所有读日志的动作和证明都改"缩到"一种消息、两个动作"；model checking
-  仍在"完整日志"的抽象上做；α 预留的偏移形状仍然有用（port 版代码的日志视图要处理 ghost 前缀）。
-- 同期做：异步读取日志（`LogTemporarilyUnavailable` / `on_entries_fetched`），和压缩一样要改存储契约，
-  一起改只动一次契约、只过一遍相关证明（2026-09-24 建议）。
+- What can be absorbed without changing the spec:
+  - the host compacts the log: the port adds a ghost field that stores the discarded entries, view =
+    ghost prefix + remaining entries, and nothing happens in the spec;
+  - a follower requests a snapshot, or the leader receives the result of sending a snapshot: these
+    affect only replication progress, and `next_index` is already a ghost shadow;
+  - the snapshot is not ready (`SnapshotTemporarilyUnavailable`): nothing is sent for now, so nothing
+    happens;
+  - a follower receives a snapshot and the term of its own entry n matches (the branch of raft-rs
+    `restore` that only advances commit): this is just `LLearnCommit` (see the spec-simplification item
+    before A9-2).
+- Only one thing cannot be avoided: when the follower's log does not match, the whole log is replaced
+  by the snapshot (the follower gets "the first n committed entries", entries it never had). The
+  minimal spec change:
+  1. one message type `Snapshot { term, index, snap_term, prefix }`, where `prefix` is the full content
+     of the first `index` entries (spec messages are abstract and can carry a whole stretch of log);
+  2. a send action: the leader packs its first `index` committed entries into a `Snapshot` and sends
+     it, with no state change;
+  3. a receive action: when the log does not match, the log becomes `prefix`, commit is set to `index`,
+     and the membership configuration is recomputed from the configuration entries in `prefix`
+     (depends on A9); when it matches, take `LLearnCommit`.
+  The safety proof gains the invariant "the `prefix` of every `Snapshot` in the network is a prefix of
+  the committed log"; the rest of the argument carries over largely unchanged.
+- The hard part is at the level of the composition theorem: a real snapshot message has no `prefix`,
+  and the receiver's view cannot compute it (the sender's can, since its ghost prefix has it). The
+  intended solution is prophecy: each node's proof takes a ghost parameter `cp` ("the final committed
+  log of this run"), and the receiver defines the view of a snapshot message as
+  `Snapshot { .., prefix: the first index entries of cp }`; the node proof holds for every `cp`, and at
+  composition time `cp` is instantiated to the actual committed log, which is then proved to agree with
+  the sender's ghost prefix (a snapshot is a committed prefix, and the committed log only grows and
+  never changes). This is an extension of the method framework (a node proof may take a ghost
+  parameter that is fixed only at composition time), not a spec change; it is also the first real use
+  in this project of the prophecy from `method/failure-patterns.md`. The details have not been fully
+  worked out, and the risk lies in how much the composition theorem has to change; the first thing to
+  do when A10 starts is to settle the design of this layer.
+- Compared with the original plan: the spec change shrinks from "the log representation changes, and
+  every action and proof that reads the log changes" to "one message type, two actions"; model checking
+  still works on the "complete log" abstraction; the offset shape reserved in α remains useful (the
+  port's log view has to handle the ghost prefix).
+- Do in the same phase: asynchronous log fetching (`LogTemporarilyUnavailable` / `on_entries_fetched`),
+  which, like compaction, changes the storage contract; doing them together means changing the contract
+  only once and going through the affected proofs only once (suggested 2026-09-24).
 
-### 明确留在门外（论文写明理由）
+### Explicitly left outside the gate (with the reasons stated in the paper)
 
-- **lease read** 与 **check_quorum 的时钟语义本身**：依赖时间假设，clock-free 的 spec 里不可证。
-- **apply-unpersisted**（`max_apply_unpersisted_log_limit`）：只有建模重启才能暴露。
-- **Restart（崩溃重启）**：raft.tla 主干有此动作；对 tikv 是真实差距，但持久化时序已随 crash-cut
-  语义出界。`../spec/raft-spec.md` §6 记录缺口。
+- **lease read** and **the clock semantics of check_quorum itself**: they depend on timing assumptions
+  and cannot be proved in a clock-free spec.
+- **apply-unpersisted** (`max_apply_unpersisted_log_limit`): only a model with restarts could expose it.
+- **Restart (crash and restart)**: raft.tla's main line has this action; for tikv it is a real gap, but
+  persistence ordering is already out of scope along with crash-cut semantics. `../spec/raft-spec.md` §6
+  records the gap.
 
-### 三条执行纪律
+### Three rules of execution
 
-- A7–A10 共约 10–15 周；做完后 raft-rs 除上面几条外全部在 gate 内。
-- **Case study 是并行轨道**：trust-quorum（路线 B，最快出结果）可在 A7 期间起手；smoltcp 的 RFC
-  spec 是长杆，越早起越好。见 `../case-studies/slate.md`。
-- **每期结束重跑三件套**：pinned + rolling 全量验证（0 auto-trigger 注记）、差分测试（gate 扩后两侧
-  配置同步放开）、基准。
+- A7–A10 take about 10–15 weeks in total; once they are done, all of raft-rs except the items above is
+  inside the gate.
+- **Case studies are a parallel track**: trust-quorum (route B, the fastest to produce results) can
+  start during A7; the RFC spec for smoltcp is the long pole, so the earlier it starts the better. See
+  `../case-studies/slate.md`.
+- **Rerun the three checks at the end of every phase**: full verification on pinned + rolling
+  (0 auto-trigger notes), differential tests (whenever the gate widens, open the configuration on both
+  sides in step), benchmarks.
 
-## 4. 终局：tikv drop-in
+## 4. End state: a tikv drop-in
 
-三环结构：tikv 不动 / 薄适配壳（raft-rs 同名 API + protobuf 互转）/ 验证核心。门槛是功能覆盖
-（A9 是入场券），不是架构。中间里程碑：对 `raft` crate 其他消费者的 drop-in 存在性证明（A6 的宿主
-即雏形）。验收：tikv 集群以验证核心跑通功能测试 + tikv 级压测与原版同档。
+Three rings: tikv unchanged / a thin adapter shell (the raft-rs API under the same names + protobuf
+conversion in both directions) / the verified core. The barrier is feature coverage (A9 is the ticket
+in), not architecture. Intermediate milestone: an existence proof of a drop-in for other consumers of
+the `raft` crate (the A6 host is its prototype). Acceptance: a tikv cluster running on the verified core
+passes the functional tests, and tikv-grade stress tests show performance on par with the original.
 
-## 5. 非目标与推迟项
+## 5. Non-goals and deferred items
 
-- 自动化（生成器 / 宏 / 完整性 lint 工具化）：follow-up；本阶段全手工，但插桩形状即未来生成器的输出模板。
-- 多语言（Go / C++）：follow-up；见 `../method/design.md` §8。
-- crash / 持久化时序、多线程、liveness：明确出界。
-- ③b 运行时校验器：不做（2026-09-06）；作为方法论层面的降档通道保留在 `../method/design.md`。
-- upstream tla-rs 的成员变更 spec：首投不合并；A9 时作为输入，最终可能按 raft-rs 的 joint consensus
-  重写。留门：α 的 `value_view` 保持不解释。
+- Automation (generator / macros / tooling for the completeness lint): follow-up; this stage is
+  entirely manual, but the shape of the instrumentation is the output template for a future generator.
+- Other languages (Go / C++): follow-up; see `../method/design.md` §8.
+- Crashes / persistence ordering, multithreading, liveness: explicitly out of scope.
+- ③b runtime checker: not done (2026-09-06); kept in `../method/design.md` as a fallback path at the
+  level of the method.
+- The membership-change spec from upstream tla-rs: not merged for the first submission; used as input
+  in A9, and may end up rewritten along the lines of raft-rs's joint consensus. A door left open for it:
+  α's `value_view` stays uninterpreted.
 
-## 6. 风险
+## 6. Risks
 
-| 风险 | 现状 | 对策 |
+| Risk | Current state | Mitigation |
 |---|---|---|
-| SMT 规模（真实 handler 体量） | `step` 已 rlimit(120)，`become_leader` rlimit(60) | 按 handler 拆引理；rolling Verus 每期复验，cliff 靠拆分不靠调 rlimit |
-| A9 的地基改动波及 A4 | 已知非增量点：`rank`、`c_bound`、`servers` | 先做独立项（A7、A8），A9 单独成期 |
-| 门外扩展证不出来时的归因 | prove-or-find 的设计意图 | 证不出即候选：先判是机制 bug 还是 spec 抽象太紧，再写见证 |
-| 竞品时钟 | Specula（arXiv 2607.25333）2026-07 | 差异化在无界证明与阴性结果有意义；bug 数量不是我们的卖点 |
+| SMT scale (the size of real handlers) | `step` is already at rlimit(120), `become_leader` at rlimit(60) | Split lemmas by handler; re-verify on rolling Verus every phase; handle cliffs by splitting, not by tuning rlimit |
+| A9's foundation changes ripple into A4 | Known non-incremental points: `rank`, `c_bound`, `servers` | Do the independent items first (A7, A8); A9 gets a phase of its own |
+| Attribution when an extension outside the gate cannot be proved | This is the intended design of prove-or-find | A failed proof means a candidate: first decide whether it is a bug in the mechanism or a spec abstraction that is too tight, then write a witness |
+| The competitor's clock | Specula (arXiv 2607.25333), 2026-07 | We differ in unbounded proofs and in negative results that mean something; bug counts are not our selling point |

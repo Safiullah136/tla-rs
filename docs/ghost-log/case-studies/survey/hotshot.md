@@ -115,7 +115,7 @@ Tally: clearly safety 2 (#2, #4), safety-typed-but-pacemaker 1, upgrade-rule 1, 
 - **Bug typing:** only 1–2 are agreement-safety-typed in a way our method surfaces without extending the model (epochs must be in the spec). No panics.
 - **Timing:** the HS2 core is being replaced by the Fast Finality protocol (`new-protocol`, 20.9K LOC, V0_6); by the time a verified port exists it would target legacy code.
 
-## 8. Verdict: **否**
+## 8. Verdict: **No**
 
 Justification: HotShot violates every hard constraint of the method at once — the protocol logic is `async` end to end (96 async fn / 272 awaits in the 10.5K-LOC core), the safety state lives behind `Arc<RwLock<Consensus>>` (with an `unsafe` `ManuallyDrop` guard hand-off) and is mutated from spawned dependency tasks, and persistence is interleaved with in-memory updates. Extracting a sequential core would be a re-implementation, not a port, so the "verify existing code near-verbatim" story disappears. No machine-checked proof of HotStuff-2 exists to start from, and HotShot's epoch/dual-QC/view-sync extensions — where 5 of the 6 Specula bugs live — have never been specified formally by anyone; two of the six bugs are crash-recovery, one is accountability, and only one is surfaced by our method without extending it. The active codebase is also migrating to a new "Fast Finality" protocol. A HotStuff-2 case study is still attractive as a *family*; a better vehicle would be a small synchronous HotStuff core (e.g. the 328-LOC `hotstuff/src/core.rs` baseline in the Autobahn artifact, or a purpose-built one), not HotShot.
 

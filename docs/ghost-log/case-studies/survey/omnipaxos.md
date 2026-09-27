@@ -321,7 +321,7 @@ proof is the whole bill.**
 
 ---
 
-## 8. Verdict: **可选, leaning 否 for the "young" slot on the user-base criterion**
+## 8. Verdict: **Optional, leaning No for the "young" slot on the user-base criterion**
 
 The code shape is the best of anything surveyed: 3,020 protocol LOC, a literal
 `handle_incoming`/`take_outgoing_messages`/`tick` state machine, and **zero** async, unsafe,

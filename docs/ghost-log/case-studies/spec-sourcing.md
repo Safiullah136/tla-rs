@@ -1,121 +1,149 @@
-# spec 从哪来、要证多少：两条路线与四个候选的分级
+# Where the spec comes from and how much must be proved: two routes, and tiers for the four candidates
 
-日期：2026-09-09。适用范围：方法层（不限于 raft-rs）。配套文档：`slate.md`（名单）、
-`survey/`（逐系统证据）、`../spec/raft-spec.md`（对齐记录的范例）。
+Date: 2026-09-09. Scope: the method level (not limited to raft-rs). Companion documents: `slate.md` (the
+slate), `survey/` (per-system evidence), `../spec/raft-spec.md` (the model for an alignment record).
 
-## 0. 结论
+## 0. Conclusion
 
-流水线本来就是可分层的：**refinement + 组合定理只需要 spec，不需要该 spec 的安全证明**。
-A4 的 `theorem_compose` 结论是 `IsValidRaftBehavior`（是分布式模型的合法行为），
-`theorem_compose_safety` 才多走一步接上 `lemma_invariant_holds_throughout_behavior`。
-把最后这一步换成"这个 spec 已被别人的 TLC/Apalache 检查过"，前面一行都不用改。
+The pipeline was layered all along: **refinement plus the composition theorem needs only a spec, not a safety
+proof of that spec**. The conclusion of A4's `theorem_compose` is `IsValidRaftBehavior` (the behavior is a
+legal behavior of the distributed model); only `theorem_compose_safety` goes one step further and hooks up
+`lemma_invariant_holds_throughout_behavior`. Replace that last step with "this spec has already been checked
+by someone else's TLC/Apalache run", and not a single line before it has to change.
 
-于是每个 case study 有两条路线可选：
+So each case study has two routes to choose from:
 
-- **路线 A（完整链）**：我们写 spec + 证归纳安全性 + refinement + 组合。raft-rs 走的这条，结论是
-  一句话的端到端安全性。
-- **路线 B（接现成模型）**：把系统作者自己写的、已被模型检查过的 TLA+（或 Quint / FizzBee）翻译成
-  Verus spec 当 refinement 目标，安全性那一步引用他们的模型检查结果。
+- **Route A (full chain)**: we write the spec + prove inductive safety + refinement + composition. This is the
+  route raft-rs took, and the result is end-to-end safety stated in a single sentence.
+- **Route B (plug in an existing model)**: translate the TLA+ (or Quint / FizzBee) model that the system's own
+  authors wrote and model-checked into a Verus spec, use it as the refinement target, and for the safety step
+  cite their model-checking results.
 
-**路线 B 不是妥协，是卖点**：方法要的是 spec，不是 proof。有一份被检查过的模型就能接上流水线，
-门槛大幅降低。论文结构因此是"一个完整闭链的深度样本（raft-rs）+ 若干展示接入代价的样本"，
-比四个都做全链更有说服力也更诚实。
+**Route B is not a compromise; it is a selling point**: the method needs a spec, not a proof. A model that has
+been checked is enough to plug into the pipeline, which lowers the barrier considerably. The paper is
+therefore structured as "one in-depth example with a fully closed chain (raft-rs) + several examples showing
+what it costs to plug in", which is both more convincing and more honest than doing the full chain for all
+four.
 
-## 1. 路线 B 的结论必须拆成三句话
+## 1. The conclusion of route B must be split into three statements
 
-不能连成一句，因为三句的量词范围不同：
+They cannot be merged into one sentence, because the three have different quantifier scopes:
 
-1. 代码的每个 handler 段 refine 该 spec 的某个原子动作 —— **无界、覆盖全部执行、机器验证**；
-2. N 份节点证书 + 因果调度 ⇒ 该 spec 的分布式模型的合法行为 —— **无界、机器验证**；
-3. 该 spec 在 `<他们的边界>` 内不违反不变量 —— **他们的模型检查，有界**。
+1. Every handler segment of the code refines some atomic action of the spec: **unbounded, covering all
+   executions, machine-verified**;
+2. N node certificates + a causal schedule ⇒ a legal behavior of the spec's distributed model: **unbounded,
+   machine-verified**;
+3. The spec violates no invariant within `<their bounds>`: **their model checking, bounded**.
 
-分工是合理的：我们做模型检查做不了的那一半（真实代码的所有执行），他们做模型检查最擅长的那一半
-（小规模下的协议推理）。而且可组合——将来谁把第 3 条用 TLAPS 或 Verus 证了，我们的结论自动升级。
+This division of labor is sound: we do the half that model checking cannot do (all executions of the real
+code), and they do the half that model checking is best at (protocol reasoning at small scale). It also
+composes: if someone later proves statement 3 in TLAPS or Verus, our result upgrades automatically.
 
-## 2. 路线 B 的三条代价
+## 2. Three costs of route B
 
-**(a) 规模边界不闭合。** 部署可能是 8 个节点、几百个 epoch；他们检查的是 5 节点 / 3 epoch
-（trust-quorum）或 7 节点 / 7 区块 / 深度 30（tendermint）。缺口留在那里。可辩护的理由是实现层
-bug 基本与 N 无关（一个 handler 做错事在任何 N 下都做错），但这是经验论证，不是证明，必须写明。
+**(a) The size bounds do not close.** A deployment might have 8 nodes and hundreds of epochs, while what they
+checked is 5 nodes / 3 epochs (trust-quorum) or 7 nodes / 7 blocks / depth 30 (tendermint). That gap stays
+open. The defensible argument is that implementation-level bugs are largely independent of N (a handler that
+does the wrong thing does it at any N), but this is an empirical argument, not a proof, and it must be stated
+as such.
 
-**(b) 翻译进了信任基。** 手工把 TLA+ 翻成 Verus spec 是未验证的一步；翻错了，我们 refine 的就不是
-被检查过的那个模型。缓解办法是现成的纪律：照 `../spec/raft-spec.md` 的做法逐动作写对齐记录，
-并把他们的 `.cfg` 拿来对翻译后的模型跑一遍回归。
+**(b) The translation enters the trusted base.** Translating TLA+ into a Verus spec by hand is an unverified
+step; if the translation is wrong, what we refine is not the model that was checked. The mitigation is a
+discipline we already have: write an alignment record action by action, following `../spec/raft-spec.md`,
+and run their `.cfg` files against the translated model as a regression check.
 
-**(c) 继承他们的抽象盲区——最要命的一条。** 反面教材是 tendermint 轻客户端：它的 TLA+ 把 commit
-建模成一组节点名，没有签名、没有 chain ID（模型注释里自陈忽略哈希）。如果直接拿它当 refinement
-目标，一段**跳过签名校验的代码照样 refine 得上**，GHSA-6jrf-4jv4-r9mw 与 CVE-2022-23507 我们同样
-抓不到。抽象边界是谁画的，盲区就跟着谁走。
+**(c) We inherit their abstraction blind spots: the most serious cost.** The cautionary example is the
+tendermint light client: its TLA+ models a commit as a set of node names, with no signatures and no chain ID
+(the model's comments admit that it ignores hashes). If we used it directly as the refinement target, **code
+that skips signature verification would still refine it**, and GHSA-6jrf-4jv4-r9mw and CVE-2022-23507 would
+slip past us just the same. The blind spots follow whoever drew the abstraction boundary.
 
-**中间路线（推荐）**：拿他们的模型当底稿，把被抽象掉的关键字段补进去，再用他们现成的 `.cfg`
-重跑 TLC。模型和配置都在手上，扩一点再查的成本远低于从头证。
+**Middle route (recommended)**: take their model as the starting draft, add back the key fields that were
+abstracted away, and rerun TLC with their existing `.cfg` files. With the model and the configurations already
+in hand, extending it a little and re-checking costs far less than proving from scratch.
 
-## 3. 路线 B 的适用范围
+## 3. Where route B applies
 
-| 候选 | 现成模型 | 边界 | 能否直接翻译 |
+| Candidate | Existing model | Bounds | Can it be translated directly? |
 |---|---|---|---|
-| omicron trust-quorum | 仓内 TLA+（`tla/trust_quorum.tla`，39KB，PR #8347） | TLC，5 节点 / 3 epoch，密码学抽象 | **能**，最适合这条路线 |
-| tendermint LC | 仓内 TLA+（`Lightclient_A_1.tla` 444 行 + `Blockchain_A_1.tla` 176 行）+ 11 个 MC 配置 | Apalache BMC，7 节点 / 7 区块 / 深度 ≤ 30 | 能，但盲区问题最严重（见 §2c） |
-| slatedb | 仓内 FizzBee 模型 | 有界 | 能（形式不同，思路一样） |
-| smoltcp | TLA+ Examples 的 `tcp.tla`（330 行，11 状态） | **没有序号** | **不能**——翻过来表达不了想要的性质，须按 RFC 9293 自写 |
-| apache/iggy | 无 | — | 不适用，走路线 A |
+| omicron trust-quorum | In-repo TLA+ (`tla/trust_quorum.tla`, 39KB, PR #8347) | TLC, 5 nodes / 3 epochs, cryptography abstracted | **Yes**, the best fit for this route |
+| tendermint LC | In-repo TLA+ (`Lightclient_A_1.tla` 444 lines + `Blockchain_A_1.tla` 176 lines) + 11 MC configurations | Apalache BMC, 7 nodes / 7 blocks / depth ≤ 30 | Yes, but the blind-spot problem is the worst here (see §2c) |
+| slatedb | In-repo FizzBee model | Bounded | Yes (a different formalism, the same idea) |
+| smoltcp | `tcp.tla` from the TLA+ Examples (330 lines, 11 states) | **No sequence numbers** | **No**: once translated it cannot express the properties we want, so the spec must be written ourselves from RFC 9293 |
+| apache/iggy | None | — | Not applicable; take route A |
 
-实操细节：别人的 TLA+ 通常写在整系统级（变量是"节点 ↦ 状态"的函数加一个消息集合），而我们的架构
-分两层——`LNextAtomic` 的单节点原子动作，和带网络的分布式模型（`refinement_proof/state_machine.rs`）。
-需要把他们的 spec 拆成这两层。好在协议类 TLA+ 的动作本来就写成"节点 i 做 X"，拆分基本是机械的。
+A practical detail: other people's TLA+ is usually written at the whole-system level (the variables are
+functions "node ↦ state" plus a set of messages), whereas our architecture has two layers: the single-node
+atomic actions of `LNextAtomic`, and the distributed model with the network
+(`refinement_proof/state_machine.rs`). Their spec has to be split into these two layers. Fortunately, the
+actions in protocol TLA+ are already written as "node i does X", so the split is largely mechanical.
 
-## 4. 走路线 A 时要证多少：三层分级
+## 4. How much must be proved on route A: three tiers
 
-标定（raft-rs 实测，2026-09-09）：
+Calibration (raft-rs, measured 2026-09-09):
 
-| 部分 | 行数 |
+| Part | Lines |
 |---|---|
-| 原子 spec（`raft.rs` 700 + `raft_refinement.rs` 515 + `raft_composite.rs` 407 + `types.rs` 70） | **1,692** |
-| 方法层，跨系统复用（`ghost_log.rs` 1,775 + `ghost_log_compose.rs` 804） | 2,579 |
-| **分布式安全证明**（`refinement_proof/`，其中 `invariants.rs` 一个文件 2,607） | **9,867** |
-| 端口耦合层（`coupling.rs` + `compose_bridge.rs`） | 1,805 |
+| Atomic spec (`raft.rs` 700 + `raft_refinement.rs` 515 + `raft_composite.rs` 407 + `types.rs` 70) | **1,692** |
+| Method layer, reused across systems (`ghost_log.rs` 1,775 + `ghost_log_compose.rs` 804) | 2,579 |
+| **Distributed safety proof** (`refinement_proof/`, of which `invariants.rs` alone is 2,607) | **9,867** |
+| Coupling layer for the port (`coupling.rs` + `compose_bridge.rs`) | 1,805 |
 
-那 9,867 行绝大部分在做一件事：Raft 的一致性是从很多节点各自的局部动作里**涌现**出来的全局性质，
-必须构造归纳不变量，还要带 8 个 ghost 历史变量（term_log / term_leader / term_voters / term_commit /
-term_commit_quorum / vote_log / pre_election_votes / commit_log）。决定证明代价的正是这一点：
-**性质是全局涌现的，还是局部的。**
+Nearly all of those 9,867 lines do one thing. Raft's consistency is a global property that **emerges** from
+the local actions of many nodes, so we have to construct an inductive invariant and carry 8 ghost history
+variables (term_log / term_leader / term_voters / term_commit / term_commit_quorum / vote_log /
+pre_election_votes / commit_log). This is precisely what determines the cost of the proof: **whether the
+property emerges globally or is local.**
 
-**第一层：性质是局部的，refinement 本身就是结论，额外证明接近零。**
-- **TCP 的状态机符合性**（"代码走的每一步都是 RFC 9293 允许的转移"）——这就是 refinement 的定义。
-  AdaCore 用 SPARK 对 CycloneTCP 做的正是这一层（覆盖 25% 的函数，找到 2 个 bug）。
-- **tendermint 轻客户端的验证谓词**——性质是一步之内的条件命题（给定信任期内 <1/3 作恶），不跨节点
-  涌现。估计 1–2K 行。
+**Tier 1: the property is local, the refinement itself is the result, and the extra proof is close to zero.**
+- **TCP state-machine conformance** ("every step the code takes is a transition that RFC 9293 allows"): this
+  is the very definition of refinement. It is exactly this tier that AdaCore reached with SPARK on CycloneTCP
+  (covering 25% of the functions and finding 2 bugs).
+- **The tendermint light client's verification predicate**: the property is a conditional statement within a
+  single step (given <1/3 malicious within the trusting period), and it does not emerge across nodes.
+  Estimated 1–2K lines.
 
-**第二层：有现成的不变量结构可抄。**
-- **iggy 的 VSR**——view change 保住已提交前缀的论证与 Raft 的 leader completeness 同形（多数派交集），
-  我们那 9,867 行的结构能大部分平移。估计 6–8K 行。风险不在证明，在他们是手写变体，标准不变量可能
-  不适用——而那正是我们要的（不适用处即 bug 候选）。
-- **omicron trust-quorum**——没有日志，`log_induction_*` 那三四千行直接消失；但跨 epoch 的配置重构
-  正是 Raft 里最难的那部分，在这里是协议的全部。估计 4–6K 行。密码学公理化后性质变成份额计数。
-- **slatedb**——CAS + epoch 围栏，是租约 / fencing 的经典模式（Chubby、Delos 的 sealing）。1–3K 行。
+**Tier 2: an existing invariant structure can be borrowed.**
+- **iggy's VSR**: the argument that a view change preserves the committed prefix has the same shape as Raft's
+  leader completeness (quorum intersection), so most of the structure of our 9,867 lines carries over.
+  Estimated 6–8K lines. The risk lies not in the proof but in the fact that theirs is a hand-written variant,
+  so the standard invariants may not apply; and that is exactly what we want (wherever they fail to apply is
+  a bug candidate).
+- **omicron trust-quorum**: there is no log, so the three to four thousand lines of `log_induction_*` simply
+  disappear; but configuration reconstruction across epochs, the hardest part of Raft, is the entire
+  protocol here. Estimated 4–6K lines. Once the cryptography is axiomatized, the properties reduce to share
+  counting.
+- **slatedb**: CAS + epoch fencing, the classic lease / fencing pattern (Chubby, the sealing in Delos).
+  1–3K lines.
 
-**第三层：真正的研究工作。**
-- **TCP 的端到端字节流完整性**（"接收方交付的是发送方发出的前缀"）——要处理 32 位序号回绕，还要
-  处理旧连接的重复包污染新连接，而防住后者的机制是 TIME_WAIT 的 2MSL 加初始序号选择，**本质上依赖
-  时间假设**。没有时间模型证不出来，加了就是独立一篇。**建议：先做第一层，把第三层显式列为未来工作。**
+**Tier 3: genuine research.**
+- **End-to-end byte-stream integrity for TCP** ("what the receiver delivers is a prefix of what the sender
+  sent"): this must handle 32-bit sequence-number wraparound, and also duplicate packets from an old
+  connection contaminating a new one. The mechanism that prevents the latter is TIME_WAIT's 2MSL plus
+  initial sequence number selection, which **fundamentally relies on timing assumptions**. It cannot be
+  proved without a timing model, and adding one makes it a separate paper. **Recommendation: do tier 1
+  first, and list tier 3 explicitly as future work.**
 
-## 5. 两个通用前提
+## 5. Two general premises
 
-**没有一个候选有现成的归纳不变量。** trust-quorum 的 TLA+ 有不变量但只被 TLC 有界检查过；tendermint
-那两篇论文（arXiv:2010.07031、ISoLA 2020）结尾写着"我们计划构造归纳不变量"然后没有；raft.tla 本身的
-不变量也不是归纳的，我们那 9,867 行里相当一部分就是把它加强成归纳的。所以走路线 A 时每个候选都要
-重做这一步——**而这一步是人力密集的迭代，也是最容易超期的地方，不是 Verus 的能力问题。**
+**None of the candidates has a ready-made inductive invariant.** trust-quorum's TLA+ has invariants, but they
+have only been checked by TLC within bounds; the two tendermint papers (arXiv:2010.07031, ISoLA 2020) end by
+saying "we plan to construct inductive invariants", and then never did; even raft.tla's own invariants are
+not inductive, and a sizable share of our 9,867 lines goes into strengthening them into inductive ones. So on
+route A every candidate has to redo this step, **and this step is labor-intensive iteration and the place
+most likely to overrun; it is not a question of what Verus can do.**
 
-**Verus/SMT 的实际痛点是多数派计数，不是算术。** 我们在 Raft 里为了让 SMT 接受"这个集合的势 ≥
-quorum"，专门做了见证式计数引理（`lemma_replicator_count` 那一套）。trust-quorum 的门限份额计数会
-重复踩同一个坑。反过来，序号的 mod 2^32 比较、窗口算术这类 SMT 处理得比集合基数好得多，TCP 在这点上
-反而占便宜。
+**The real pain point with Verus/SMT is quorum counting, not arithmetic.** In Raft, to get SMT to accept
+"the cardinality of this set ≥ quorum", we built dedicated witness-style counting lemmas (the
+`lemma_replicator_count` family). trust-quorum's threshold share counting will fall into the same trap.
+Conversely, SMT handles things like mod 2^32 sequence-number comparison and window arithmetic much better
+than set cardinality, so TCP actually comes out ahead on this point.
 
-## 6. 四个候选的路线选择（建议）
+## 6. Route choice for the four candidates (recommendation)
 
-| 候选 | 路线 | 理由 |
+| Candidate | Route | Reason |
 |---|---|---|
-| tikv/raft-rs | A（已完成） | spec + 证明都在手上；作为唯一完整闭链的深度样本 |
-| smoltcp | A，但只做第一层性质 | 现成 TLA+ 无序号，必须自写；状态机符合性不需要全局归纳证明 |
-| omicron trust-quorum | **B**（可选择性加强后重跑他们的 TLC） | 他们的 TLA+ 就在仓里，spec 完全不是我们的——这是"你把 spec 裁剪成代码的样子"这条攻击的最强回应 |
-| apache/iggy | A | 没有任何模型；VSR 的不变量结构可抄；同时回答"从零开始要多少代价" |
+| tikv/raft-rs | A (done) | Spec + proof are in hand; serves as the only in-depth example with a fully closed chain |
+| smoltcp | A, but tier-1 properties only | The existing TLA+ has no sequence numbers, so we must write our own; state-machine conformance needs no global inductive proof |
+| omicron trust-quorum | **B** (optionally strengthened, then their TLC rerun) | Their TLA+ is right there in the repo and the spec is not ours at all: the strongest answer to the "you trimmed the spec to fit the code" attack |
+| apache/iggy | A | No model of any kind; VSR's invariant structure can be borrowed; also answers "what does starting from scratch cost?" |

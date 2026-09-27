@@ -96,6 +96,6 @@ Panic surface: 0 `unwrap`/`expect`/`panic!` in the core ⇒ panic-freedom obliga
 - Specula overlap: **direct** — same commit, Specula's headline Rust case (8 bugs, 5 by TLC). Rediscovering bug 4 (and 1/2/5 with spec extensions) as *proof failures* on the same code would be a clean head-to-head. But the code must be restructured first, which Specula did not have to do.
 - Safety-typed bugs: yes, 4 of 8; the best of any Rust system in the Specula set.
 
-## 8. Verdict: **可选 (as a bug-rediscovery appendix), 否 as a headline case**
+## 8. Verdict: **Optional (as a bug-rediscovery appendix), No as a headline case**
 
 The bugs are real and safety-typed, and the strongest one (unconditional commit / optimistic matchIndex) is caught by our existing 17-action spec with no spec work, which makes a compelling "TLC found it in 65 states, we fail to close one segment" comparison. But the code violates the method's hard constraint everywhere (42 async handlers, storage awaited inline, per-follower tasks), so the "port" is a rewrite into an Engine/Runtime shape; the resulting artifact is arguably a verified re-implementation, not a verification of async-raft. Combined with the project being abandoned and the protocol family being Raft again, it does not earn a headline slot. Biggest risk: the de-async rewrite invalidates the near-verbatim story and the reviewer reads the bug rediscovery as "you rewrote it and found the bugs while rewriting".

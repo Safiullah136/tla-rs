@@ -45,5 +45,5 @@ Not estimable as a port: 113 `unsafe` blocks, raw stack-frame pointers in the wa
 ## 7. Story value (one line)
 Different family (in-process channel), popular, 2/3 bugs are genuinely safety-typed (capacity, no-loss) which is the most "our-shaped" bug list of the four — but the code shape is the least portable (highest unsafe count, async cancellation paths).
 
-## 8. Verdict: **否**
+## 8. Verdict: **No**
 kanal is the one crate whose bug list looks like ours (2 of 3 are invariant violations an atomic spec would forbid outright), but its implementation is the least Verus-compatible of the four: 113 `unsafe` blocks, 50 ordering annotations plus 11 fences, a custom spinlock, and signal handoff through raw pointers to other threads' stack frames, with the bugs sitting in `Future::poll`/`Drop` cancellation code rather than in any sequential handler. The remaining bug is an interleaving UAF that needs thread-level reasoning our method does not do. Biggest risk: a port would have to re-implement the channel around an owned queue, at which point K-1/F2-2 disappear by construction and nothing is learned about upstream kanal.

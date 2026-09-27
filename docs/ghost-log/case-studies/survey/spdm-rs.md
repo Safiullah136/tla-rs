@@ -136,7 +136,7 @@ Bonus: two adjacent maintainer fixes are also state-machine-safety shaped and wo
 * **Bugs are safety-typed:** 6/10 (B1, B3, B6, B7, B8, B10) — a higher safety fraction than the Raft-family systems in the survey set.
 * **Caveat for the narrative:** the spec would be *ours*, not a community one, and the Tamarin work proves different (DY-secrecy/authentication) properties; we must phrase the claim as "handlers refine a DSP0274-derived atomic state machine whose invariants are the state-machine shadow of the Cremers et al. properties", not as "we proved SPDM secure".
 
-## 8. Verdict: **可选** (a strong second-tier candidate; not a quick win)
+## 8. Verdict: **Optional** (a strong second-tier candidate; not a quick win)
 
 The code is unusually port-friendly for a real-world security library — `no_std`, `forbid(unsafe_code)`, zero atomics, fixed-size state, a clean `fn`-pointer crypto boundary, a genuinely synchronous core once `is_sync` erases `maybe_async`, and an explicit `handle_*(bytes) -> response` responder with a 7-state connection machine and 3-state session machine that map directly onto an atomic spec. The Specula overlap is direct and 6 of the 10 bugs are safety-typed guard/hygiene/consistency violations of exactly the kind an unclosable ghost segment exposes (3 already fixed upstream, 3 still live at HEAD: B3, B7, B8). Against that, nothing exists to reuse: no atomic spec and no safety proof (the Tamarin models are symbolic and structured as rewrite rules, not an inductive state-machine invariant), the core is 3.3× raft-rs with heavy byte-level codec entanglement, feature-flag combinatorics, and post-send state transitions that must be surgically relocated, so the realistic budget is 3–4.5 months rather than weeks.
 

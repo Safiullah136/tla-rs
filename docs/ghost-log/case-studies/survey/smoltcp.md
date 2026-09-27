@@ -405,7 +405,7 @@ findings, two of which are open upstream issues we can point at *today* and one
 of which I confirmed in the source myself. That is a rare position: the case
 study is a win whether or not the proof closes.
 
-## 8. Verdict: **推荐** — the best fit for the popular slot
+## 8. Verdict: **Recommended** — the best fit for the popular slot
 
 Code shape is the best in the entire survey (0 async, 0 `unsafe` — the crate is
 `#![deny(unsafe_code)]` — 0 atomics, 0 allocation, 0 `HashMap`, 0 `dyn`, 5

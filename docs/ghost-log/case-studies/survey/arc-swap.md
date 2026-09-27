@@ -51,5 +51,5 @@ Not estimable as a port: the core is 100% weak-memory/unsafe code with no sequen
 ## 7. Story value (one line)
 Different family (single-process lock-free memory reclamation, not a distributed protocol) and the bugs are weak-memory/UAF, exactly the class our method excludes by construction; a comparison would be Specula-vs-loom/GenMC/VerusSync, not Specula-vs-us.
 
-## 8. Verdict: **否**
+## 8. Verdict: **No**
 arc-swap fails the hard constraints outright: 37 `unsafe` blocks, 53 `Atomic*` mentions and ~115 memory-ordering annotations in a 2.2K-LOC core, and 7 of Specula's 8 bugs are memory-ordering UAFs that only exist under a weak memory model, which Verus (and our SC-atomic spec style) cannot express. There is no sequential `step` function to instrument; every reader operation is a 7-boundary interleaving (Specula's own `analysis-report.md:103`). The one bug we could in principle state (the generation-wrap panic) is inside unsafe pointer code we could not port. Biggest risk if attempted anyway: an SC-modelled port would "verify" a version in which all 7 ordering bugs are invisible, i.e. a vacuous result.

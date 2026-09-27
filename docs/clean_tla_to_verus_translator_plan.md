@@ -1,147 +1,147 @@
-# Clean-Subset TLA+ → Verus (tla-rs) Translator — 项目计划
+# Clean-Subset TLA+ → Verus (tla-rs) Translator — Project Plan
 
-## 0. 愿景与范围
+## 0. Vision and scope
 
-**愿景**:一个 **AST 级别的确定性 translator**,把"干净子集(clean subset)"的 TLA+ 全局多-server spec 自动翻译成 tla-rs 的**单进程 Verus spec**(`LInit`/`LNext`/动作谓词)。
+**Vision**: a **deterministic, AST-level translator** that automatically translates global multi-server TLA+ specs written in a "clean subset" into tla-rs **single-process Verus specs** (`LInit`/`LNext`/action predicates).
 
-**为什么可行**(前期结论):全局→单进程一般**不可**自动化——因为"消息化决策"是人的设计,信息论上原 spec 里根本缺这个信息。但**若把输入限制成"已经消息化好的干净子集"**(无瞬时跨节点读、无 history vars、messages 约定为网络),剩下的转换(去 `[i]` 投影、messages→框架收发、quorum→计数、frame 生成)**大体是机械可自动的**。本项目就是把"可自动的那一半"做成工具。
+**Why it is feasible** (earlier conclusion): going from a global spec to a single-process one **cannot** be automated in general, because the "message-ification decisions" are human design choices; information-theoretically, the original spec simply does not contain that information. But **if the input is restricted to a "clean subset that has already been message-ified"** (no instantaneous cross-node reads, no history vars, messages treated by convention as the network), the remaining transformations (projecting away `[i]`, messages → framework send/receive, quorum → counting, frame generation) are **largely mechanical and can be automated**. This project turns "the automatable half" into a tool.
 
-**范围边界**:
-- ✅ 覆盖:clean TLA+ → 单进程 Verus **spec**(protocol 层)。
-- ❌ 不覆盖:refinement / safety **证明**生成(仍是人工,RSL 级);也不覆盖"把脏 spec 自动改写成 clean"(改写是人工,见 §3)。
-- 🔶 待定:rule-based(默认)vs learning-based(见 Q1)。
+**Scope boundaries**:
+- ✅ In scope: clean TLA+ → single-process Verus **spec** (protocol layer).
+- ❌ Out of scope: generating refinement / safety **proofs** (still manual, at the RSL level); also "automatically rewriting a dirty spec into a clean one" (the rewriting is manual, see §3).
+- 🔶 Open: rule-based (default) vs learning-based (see Q1).
 
-## Phase 结构:53(数据集)→ 52(translator)→ 51(参考)
+## Phase structure: 53 (dataset) → 52 (translator) → 51 (reference)
 
 ```mermaid
 flowchart LR
-  P53["Phase 53<br/>Corpus &amp; Golden Dataset<br/>(分层 clean.tla + golden)"] -->|喂数据集| P52["Phase 52<br/>Translator<br/>(clean TLA+ → 单进程 Verus spec)"]
-  P51["Phase 51 (PAUSED)<br/>Jetpack R1 手写<br/>51.1–51.8"] -.->|设计参考 P1–P5| P52
-  P51 -.->|半个 Jetpack golden| P53
+  P53["Phase 53<br/>Corpus &amp; Golden Dataset<br/>(tiered clean.tla + golden)"] -->|feeds the dataset| P52["Phase 52<br/>Translator<br/>(clean TLA+ → single-process Verus spec)"]
+  P51["Phase 51 (PAUSED)<br/>Jetpack R1, hand-written<br/>51.1–51.8"] -.->|design reference P1–P5| P52
+  P51 -.->|half a Jetpack golden| P53
 ```
 
-**咬合**(数据集的 tier 必须先于对应的 translator 里程碑):
+**Interlock** (each dataset tier must come before the corresponding translator milestone):
 
-| Phase 53(数据集) | 先于 | Phase 52(里程碑) |
+| Phase 53 (dataset) | precedes | Phase 52 (milestone) |
 |---|:---:|---|
-| 53.2 Tier-0 简单 | → | 52.M1 投影 |
+| 53.2 Tier-0 simple | → | 52.M1 projection |
 | 53.3 Tier-1 Paxos/2PC | → | 52.M2 messages/quorum |
 | 53.4 Tier-2 Raft/EPaxos | → | 52.M4 |
 | 53.5 Tier-3 Jetpack | → | 52.M4b |
 
-- **Phase 53 是地基**:没有数据集,translator 无从 TDD / 回归 / 验证。
-- **Phase 52 是主项目**:消费数据集,产出 translator(**只生成 spec,不含证明**)。
-- **Phase 51 PAUSED**:不再手写补完,但 51.1–51.8 保留为 (a) 设计投影 pass(P1–P5)的**参考**,(b) Jetpack 的**半个 golden**(喂 53.5)。
+- **Phase 53 is the foundation**: without a dataset, the translator has nothing to drive TDD, regression testing or validation.
+- **Phase 52 is the main project**: it consumes the dataset and produces the translator (**which generates specs only, no proofs**).
+- **Phase 51 PAUSED**: the hand-written work will not be completed, but 51.1–51.8 are kept as (a) a **reference** for designing the projection passes (P1–P5) and (b) **half a golden** for Jetpack (feeding 53.5).
 
 ---
 
-## 1. Clean TLA+ Subset(输入契约)+ Linter
+## 1. Clean TLA+ Subset (input contract) + Linter
 
-整个项目的地基:精确定义什么样的 TLA+ 是"可投影的",并做 linter 在入口 gate。
+This is the foundation of the whole project: define precisely which TLA+ is "projectable", and build a linter that gates the input.
 
-**契约(初版)**:
-- **C1 per-node 状态**:每个 `VARIABLE` 是 `[Node -> T]`(每节点一份),或全局常量。
-- **C2 无瞬时跨节点读**:动作 `Action(self, ...)` 只能读 `x[self]`(本节点)、动作参数、收到的消息 `m`;禁止 `x[other]`(other ≠ self)。
-- **C3 无 history variables**:禁止聚合多节点的 ghost 变量(如 `allLogs == UNION {log[i] : i \in Server}`)。
-- **C4 messages 约定为网络**:恰有一个指定变量(`messages`/`sentMsg`/…)是全局消息集合,只通过白名单算子(Send/Reply/Discard/Receive)操作,消息带 `src`/`dst`。
-- **C5 动作以 node 为参数**:`Next == \E self \in Node : Action(self)`(+ 消息投递等环境动作)。
+**Contract (first version)**:
+- **C1 per-node state**: every `VARIABLE` is `[Node -> T]` (one copy per node), or a global constant.
+- **C2 no instantaneous cross-node reads**: an action `Action(self, ...)` may read only `x[self]` (its own node), the action parameters and the received message `m`; reading `x[other]` (other ≠ self) is forbidden.
+- **C3 no history variables**: ghost variables that aggregate several nodes (e.g. `allLogs == UNION {log[i] : i \in Server}`) are forbidden.
+- **C4 messages treated as the network**: exactly one designated variable (`messages`/`sentMsg`/...) is the global message set; it is manipulated only through whitelisted operators (Send/Reply/Discard/Receive), and every message carries `src`/`dst`.
+- **C5 actions are parameterized by node**: `Next == \E self \in Node : Action(self)` (+ environment actions such as message delivery).
 
-**Linter**:静态检查 C1–C5,违反给**精确报错**(如 `line X: action reads state[j] where j != self — not projectable; message-ify it first`)。这把"人工改写"与"自动翻译"之间的边界**可执行地**画出来。
+**Linter**: statically checks C1–C5 and reports a **precise error** on a violation (e.g. `line X: action reads state[j] where j != self — not projectable; message-ify it first`). This draws the boundary between "manual rewriting" and "automatic translation" **in executable form**.
 
-**产出**:subset 规范文档 + linter(复用 tla-rs 的 tla parser + 一个 AST walker)。
-
----
-
-## 2. Translator 架构
-
-**复用**:tla-rs 已有 `transpiler/src/tla/`(tokenizer/parser/ast/translator,AST-based,已能翻译单进程 `s/s_`)。**不新建,扩展它。**
-
-**核心新增 pass — Projection(投影)**(项目的技术核心):
-- **P1 状态投影**:`[Node -> T]` 数组 → 单节点 `s.field`,丢掉 Node 维度。
-- **P2 动作去索引**:body 里 `x[self]` → `s.x`,`x'[self]` → `s_.x`;`\E self : Action(self)` → 单节点 `Next(s, s_)`。
-- **P3 messages → 框架收发**:`Send(m)` → 动作输出一条 out-message(框架发);`Receive(m)`/`\E m \in messages` → 动作把 `m` 作为**参数**(框架收)。消息不再是被验证状态的一部分。
-- **P4 quorum → 计数**:`S \in Quorum` / `Cardinality(S)*2 > N`(S 是本节点累积的响应集)→ `s.responses.len()*2 > N`(本地计数)。
-- **P5 frame condition 自动生成**:一步只改本节点少数字段,其余自动补 `s_.x == s.x`(这正是手写 spec 最易漏的,自动化收益最大)。
-
-**小扩展的 pass**:type inference(clean subset 辅助推断)、既有 TLA+→Verus 表达式映射(`/\`→`&&&` 等)、补 messages bag 需要的 `@@`/`:>` token。
-
-**产出**:`clean-tla` 子命令,输出单进程 Verus spec。
+**Deliverables**: a document specifying the subset + the linter (reusing the tla parser of tla-rs + an AST walker).
 
 ---
 
-## 3. Corpus(数据集)
+## 2. Translator architecture
 
-**定位**(见 Q1):默认是 rule-based translator 的 **dev/test/eval 语料库**(TDD + 回归 + 覆盖),不是训练集。
+**Reuse**: tla-rs already has `transpiler/src/tla/` (tokenizer/parser/ast/translator; AST-based; it can already translate single-process `s/s_`). **Extend it rather than build a new one.**
 
-**每个 entry 四件套**:
-1. `original.tla` — 网上找到的原始 spec。
-2. `clean.tla` — 人工改写成 clean subset 的版本。
-3. `rewrite.md` — 改写说明(删了哪些 history vars、哪些瞬时读被消息化成什么消息、messages 变量是哪个)。
-4. `expected.rs`(golden) — 期望的单进程 Verus spec 输出。
+**Core new pass: Projection** (the technical heart of the project):
+- **P1 state projection**: `[Node -> T]` arrays → the single node's `s.field`, dropping the Node dimension.
+- **P2 action de-indexing**: in action bodies, `x[self]` → `s.x` and `x'[self]` → `s_.x`; `\E self : Action(self)` → a single-node `Next(s, s_)`.
+- **P3 messages → framework send/receive**: `Send(m)` → the action outputs an out-message (which the framework sends); `Receive(m)`/`\E m \in messages` → the action takes `m` as a **parameter** (which the framework receives). Messages are no longer part of the verified state.
+- **P4 quorum → counting**: `S \in Quorum` / `Cardinality(S)*2 > N` (where S is the set of responses this node has accumulated) → `s.responses.len()*2 > N` (a local count).
+- **P5 automatic frame-condition generation**: a step changes only a few fields of the node, and `s_.x == s.x` is filled in automatically for the rest. This is exactly what hand-written specs most often miss, so automating it pays off the most.
 
-**分层 corpus**(来自 corpus 调研 2026-08;主入口 = `tlaplus/Examples` 1550★,约 100+ specs,README 有作者/是否含 TLC/TLAPS 标注):
+**Passes that need small extensions**: type inference (aided by the clean subset), the existing TLA+→Verus expression mapping (`/\`→`&&&` etc.), and the `@@`/`:>` tokens the messages bag needs.
 
-- **Tier 0 — simple/micro**(clean-distance **低**,先跑通 translator + 回归冒烟):
-  互斥类 **Bakery / Peterson / Dijkstra**、**DiningPhilosophers**、**BlockingQueue**(生产者-消费者)、**Readers-Writers**;**TeachingConcurrency**(自带 TLAPS 证明,可顺带验证"spec→Verus 证明"链路)。有限状态、语言子集干净。
-- **Tier 1 — 中等 consensus**(clean-distance **中**,有 tla-rs 手写 spec 可对照):
-  **Paxos**(single-decree,tlaplus/Examples)、**TwoPhase / transaction_commit**(2PC)、**MultiPaxos-SMR**(RSM 主题 + TLAPS 证明)。
-- **Tier 2 — 复杂,已消息化**(clean-distance **中**,改写≈删 history vars + 标 messages):
-  **Raft**(ongardie 517★ / Vanlightly 变体含 KRaft)、**EPaxos**(egalitarian-paxos,Moraru)、**CCF ccfraft**(工程化,870★,可选)。前期范式调研已确认**这些无瞬时跨节点读**,改写量主要在删 history vars(allLogs/elections/voterLog)。
-- **Tier 3 — 硬**(clean-distance **高**,最后):
-  **Jetpack**(瞬时全局读 + 3-D log + INSTANCE 组合;**Phase 51 手写的 R1 spec 即其 golden**)、BFT 系(byzpaxos/BPCon、PBFT 教程,可选扩展)。
-
-> 完整清单(7 家族)见 corpus 调研结果;`gh api repos/tlaplus/Examples/contents/specifications --jq '.[].name'` 可列全部。⚠️ 排除只有 PDF、无机读 `.tla` 的目录(**fastpaxos / naiad / losa_rda**)。
-
-**获取流程**:
-1. **主入口** `tlaplus/Examples`(最系统);补充来源:`ongardie/raft.tla`、`fpaxos/*`、`Vanlightly/{raft,vsr}-tlaplus`、`microsoft/CCF`、`ailidani/paxi`、`tlaplus/awesome-tlaplus`、`tlaplus/DrTLAPlus`。
-2. **每个候选**:下载 `.tla` → **linter 预检 clean 距离** → 人工改写成 clean(按 playbook)→ **TLC 强档保真(vs original,见 §4 V2)** → `golden.rs`。
-3. **优先级**:Tier 0(冒烟/回归)→ Tier 1(有对照,含 MVP 的 Paxos)→ Tier 2(Raft→EPaxos)→ Tier 3(Jetpack)。
-
-**改写 Playbook**:一份"如何把任意 TLA+ 改写成 clean subset"的规范。这是**人工步骤**(前期论证过不可自动),但要可重复、可 review。
+**Deliverable**: a `clean-tla` subcommand that outputs single-process Verus specs.
 
 ---
 
-## 4. 评估与正确性
+## 3. Corpus (dataset)
 
-- **V1 翻译正确性**:translator 输出的 Verus spec 能 `verus` 通过(至少 type-check + LInit/LNext 良构)。
-- **V2 语义保真(最关键)**:`clean.tla` 与 `original.tla` 的 **TLC model-checking 结果一致**(可达状态数/不变式),确保**人工改写没改变语义**。改写是人做的、易错,这层是 QA 命脉。
-- **V3 golden 回归**:translator 输出对照 `expected.rs`,防回归。
-- **V4 端到端抽查**:clean.tla → translator → Verus spec →(人工)加 impl+refinement → 验证(至少 Tier 1 一两个)。
+**Role** (see Q1): by default it is the **dev/test/eval corpus** for a rule-based translator (TDD + regression + coverage), not a training set.
+
+**Each entry has four parts**:
+1. `original.tla` — the original spec as found online.
+2. `clean.tla` — the version manually rewritten into the clean subset.
+3. `rewrite.md` — notes on the rewrite (which history vars were deleted, which instantaneous reads were message-ified and into what messages, which variable is the messages variable).
+4. `expected.rs` (golden) — the expected single-process Verus spec output.
+
+**Tiered corpus** (from the corpus survey, 2026-08; main entry point = `tlaplus/Examples`, 1550★, about 100+ specs, whose README records the author and whether TLC/TLAPS is included):
+
+- **Tier 0 — simple/micro** (clean-distance **low**; for getting the translator working first + regression smoke tests):
+  mutual exclusion (**Bakery / Peterson / Dijkstra**), **DiningPhilosophers**, **BlockingQueue** (producer-consumer), **Readers-Writers**; **TeachingConcurrency** (ships with a TLAPS proof, so it can also exercise the "spec → Verus proof" chain along the way). Finite-state, with a clean language subset.
+- **Tier 1 — medium consensus** (clean-distance **medium**; hand-written tla-rs specs exist for comparison):
+  **Paxos** (single-decree, tlaplus/Examples), **TwoPhase / transaction_commit** (2PC), **MultiPaxos-SMR** (on the RSM theme + a TLAPS proof).
+- **Tier 2 — complex, already message-ified** (clean-distance **medium**; the rewrite ≈ deleting history vars + marking messages):
+  **Raft** (ongardie 517★ / Vanlightly variants, including KRaft), **EPaxos** (egalitarian-paxos, Moraru), **CCF ccfraft** (engineering-grade, 870★, optional). The earlier survey of modeling paradigms confirmed that **these have no instantaneous cross-node reads**; the rewriting is mainly deleting history vars (allLogs/elections/voterLog).
+- **Tier 3 — hard** (clean-distance **high**; last):
+  **Jetpack** (instantaneous global reads + a 3-D log + INSTANCE composition; **the R1 spec hand-written in Phase 51 is its golden**), and the BFT family (byzpaxos/BPCon, the PBFT tutorial; optional extensions).
+
+> The full list (7 families) is in the corpus survey results; `gh api repos/tlaplus/Examples/contents/specifications --jq '.[].name'` lists all of them. ⚠️ Exclude directories that have only a PDF and no machine-readable `.tla` (**fastpaxos / naiad / losa_rda**).
+
+**Acquisition process**:
+1. **Main entry point**: `tlaplus/Examples` (the most systematic); supplementary sources: `ongardie/raft.tla`, `fpaxos/*`, `Vanlightly/{raft,vsr}-tlaplus`, `microsoft/CCF`, `ailidani/paxi`, `tlaplus/awesome-tlaplus`, `tlaplus/DrTLAPlus`.
+2. **For each candidate**: download the `.tla` → **pre-check its clean distance with the linter** → rewrite it manually into the clean subset (following the playbook) → **strong-tier TLC fidelity check (vs the original, see §4 V2)** → `golden.rs`.
+3. **Priority**: Tier 0 (smoke/regression) → Tier 1 (has a reference for comparison; includes the Paxos used by the MVP) → Tier 2 (Raft → EPaxos) → Tier 3 (Jetpack).
+
+**Rewrite playbook**: a specification of "how to rewrite arbitrary TLA+ into the clean subset". This is a **manual step** (earlier analysis argued that it cannot be automated), but it has to be repeatable and reviewable.
 
 ---
 
-## 5. 里程碑
+## 4. Evaluation and correctness
 
-| M | 内容 | 验收 |
+- **V1 translation correctness**: the Verus spec that the translator outputs passes `verus` (at least it type-checks and LInit/LNext are well-formed).
+- **V2 semantic fidelity (the most critical)**: `clean.tla` and `original.tla` give **the same TLC model-checking results** (number of reachable states/invariants), which ensures that **the manual rewrite did not change the semantics**. The rewrite is done by hand and is error-prone, so this layer is the lifeline of QA.
+- **V3 golden regression**: compare the translator's output against `expected.rs` to catch regressions.
+- **V4 end-to-end spot checks**: clean.tla → translator → Verus spec → (by hand) add impl + refinement → verify (at least one or two specs from Tier 1).
+
+---
+
+## 5. Milestones
+
+| M | Content | Acceptance |
 |---|---|---|
-| **M0** | Clean subset 规范 + Linter | linter 正确接受/拒绝 corpus 的 clean/dirty 样本 |
-| **M1** | Projection pass(P1/P2/P5) | Tier 0 micro 端到端翻译,输出 verus 通过 |
-| **M2** | messages→框架(P3)+ quorum→计数(P4) | Tier 1(Paxos/TwoPhase)翻译,对照 tla-rs 手写 spec |
-| **M3** | 语义保真(V2 TLC 对照)+ golden 回归(V3) | Tier 0/1 全绿 |
-| **M4** | Tier 2:Raft → EPaxos → Jetpack | 三个复杂例子翻译 + verus 通过 + TLC 保真 |
-| **M5** | 文档(subset 规范、改写 playbook、evidence)+ 集成进 tla-rs pipeline | — |
+| **M0** | Clean subset specification + Linter | The linter correctly accepts/rejects the clean/dirty samples in the corpus |
+| **M1** | Projection pass (P1/P2/P5) | Tier 0 micro specs translated end to end, output passes verus |
+| **M2** | messages → framework (P3) + quorum → counting (P4) | Tier 1 (Paxos/TwoPhase) translated and compared against the hand-written tla-rs specs |
+| **M3** | Semantic fidelity (V2 TLC comparison) + golden regression (V3) | Tier 0/1 all green |
+| **M4** | Tier 2: Raft → EPaxos → Jetpack | The three complex examples translated + pass verus + TLC fidelity |
+| **M5** | Documentation (subset specification, rewrite playbook, evidence) + integration into the tla-rs pipeline | — |
 
 ---
 
-## 6. 风险与开放问题
+## 6. Risks and open questions
 
-- **R1 改写是人工瓶颈**:clean 化质量取决于人;靠 playbook + V2 TLC 保真做 QA。
-- **R2 subset 边界迭代**:太严→很多 spec 不满足;太松→投影不了。M0–M2 会暴露边界。
-- **R3 scope 蔓延**:坚持"只生成 spec,不生成证明"。
-- **Q1 → 已定:rule-based**(确定性 AST translator;corpus 是 dev/test/eval,非训练集)。
-- **Q2 → 已定:先禁掉 reconfig**(clean subset 不涵盖 membership 变化;Raft/Jetpack 的 view/epoch 部分在改写时剥离)。
-- **Q3 → 已定:强档**(V2 用 exact-state/行为对照,复用 Phase 36 的 exact-state parity 基础设施做 clean.tla vs original.tla 的可观测量对照)。
-
----
-
-## 7. 相关工作定位
-
-- **PGo / MPCal**(最相近):MPCal 是 PlusCal→Go,靠 archetype(局部化)+ mapping macro(人工标网络)。我们是 **TLA+→Verus spec**,且把 clean subset 显式化 + 自动投影。可借鉴其约束思想。
-- **IronFleet / tla-rs**:我们**自动化了 IronFleet 手写 protocol 层的一部分**(当输入已 clean)。
-- **Choreography / endpoint projection**:唯一可证明自动的全局→局部,但只管控制流;我们处理数据/quorum。
+- **R1 the rewrite is a manual bottleneck**: the quality of the clean-up depends on the person doing it; QA comes from the playbook + the V2 TLC fidelity check.
+- **R2 the subset boundary will need iteration**: too strict → many specs do not satisfy it; too loose → specs cannot be projected. M0–M2 will expose where the boundary lies.
+- **R3 scope creep**: stick to "generate specs only, not proofs".
+- **Q1 → decided: rule-based** (a deterministic AST translator; the corpus is dev/test/eval, not a training set).
+- **Q2 → decided: rule out reconfig for now** (the clean subset does not cover membership changes; the view/epoch parts of Raft/Jetpack are stripped out during the rewrite).
+- **Q3 → decided: the strong tier** (V2 uses an exact-state/behavior comparison, reusing the exact-state parity infrastructure from Phase 36 to compare observables between clean.tla and original.tla).
 
 ---
 
-## 8. MVP 建议
+## 7. Positioning against related work
 
-先做 **M0–M2**(subset + linter + 投影 + messages/quorum),跑通 Tier 0 + **Paxos** 作为 killer demo(有 tla-rs 手写 spec 对照)。这就证明了核心命题——"clean 全局 TLA+ 可自动投影成单进程 Verus spec"。然后 Raft(改写量小),Jetpack 放最后(改写最重,R1 已有 golden)。
+- **PGo / MPCal** (the closest): MPCal goes PlusCal → Go, relying on archetypes (localization) + mapping macros (the network is marked by hand). We go **TLA+ → Verus spec**, make the clean subset explicit and project automatically. We can borrow its ideas about constraints.
+- **IronFleet / tla-rs**: we **automate part of IronFleet's hand-written protocol layer** (when the input is already clean).
+- **Choreography / endpoint projection**: the only global → local projection that is provably automatic, but it deals only with control flow; we handle data/quorums.
+
+---
+
+## 8. MVP proposal
+
+Do **M0–M2** first (subset + linter + projection + messages/quorum), and get Tier 0 + **Paxos** working as the killer demo (with the hand-written tla-rs spec for comparison). That proves the core claim: "clean global TLA+ can be automatically projected into single-process Verus specs". Then do Raft (little rewriting), and leave Jetpack for last (the heaviest rewrite; R1 already provides a golden).

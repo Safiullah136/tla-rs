@@ -59,7 +59,7 @@ For each system produce a markdown file `<system>.md` in this directory with:
 7. **Story value**: protocol family (is it a different family from Raft?),
    notability of the project, overlap with Specula's evaluation (direct
    comparison on the same code), whether the bugs are safety-typed.
-8. **Verdict**: one of {推荐 / 可选 / 否} with a 3-5 sentence justification, and
+8. **Verdict**: one of {Recommended / Optional / No} with a 3-5 sentence justification, and
    the single biggest risk.
 
 Method: shallow-clone the upstream repo into

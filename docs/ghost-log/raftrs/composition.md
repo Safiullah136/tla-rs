@@ -1,110 +1,131 @@
-# raft-rs 端口的组合定理（A4）
+# The composition theorem for the raft-rs port (A4)
 
-日期：2026-09-08。落点：`src/protocol/Raft/ghost_log_compose.rs`（方法层，与实现无关）、
-`src/ports/raftrs/compose_bridge.rs`（端口 → 证书的桥）、`src/protocol/Raft/ghost_log.rs`
-（Entry 带路由字段 + `routed` 谓词）、`src/ports/raftrs/coupling.rs`（索引空间 `rank`）。
+Date: 2026-09-08. Sites: `src/protocol/Raft/ghost_log_compose.rs` (method layer, independent of the
+implementation), `src/ports/raftrs/compose_bridge.rs` (the bridge from the port to the certificates),
+`src/protocol/Raft/ghost_log.rs` (routing fields on Entry + the `routed` predicate),
+`src/ports/raftrs/coupling.rs` (the `rank` index space).
 
-## 0. 结论
+## 0. Conclusion
 
-A3 之后每个节点只证明了**自己的** ghost log 满足 `log_inv ∧ fully_closed ∧ wf`，即
-`theorem_log_refines` 给出的单节点行为。A4 补上从 N 份单节点证书到**分布式模型行为**
-（`refinement_proof/state_machine.rs` 的 `IsValidRaftBehavior`）的定理，于是分布式安全证明
-（`lemma_invariant_holds_throughout_behavior` ⇒ `RaftSafetyInvariant`：选举安全、日志匹配、
-状态机安全）对 raft-rs 端口的任意因果调度成立。三条定理：
+After A3, each node had proved only that **its own** ghost log satisfies `log_inv ∧ fully_closed ∧ wf`,
+i.e. the single-node behavior given by `theorem_log_refines`. A4 adds the theorem that takes N
+single-node certificates to a **behavior of the distributed model** (`IsValidRaftBehavior` in
+`refinement_proof/state_machine.rs`). As a result, the distributed safety proof
+(`lemma_invariant_holds_throughout_behavior` ⇒ `RaftSafetyInvariant`: election safety, log matching,
+state machine safety) holds for every causal schedule of the raft-rs port. The three theorems:
 
 ```
 theorem_compose(logs, n, sched):
     certs_ok(logs, n) ∧ sched_ok(logs, n, sched) ∧ causal(logs, n, sched)
     ⟹ IsValidRaftBehavior(behavior_of(logs, n, sched))
 
-theorem_compose_safety(logs, n, sched, k):  同前提 ⟹ RaftSafetyInvariant(ds_at(logs, n, sched, k))
+theorem_compose_safety(logs, n, sched, k):  same premises ⟹ RaftSafetyInvariant(ds_at(logs, n, sched, k))
 
 Raft::lemma_node_cert(&self):  self.inv() ⟹ node_cert(self.log@, |voters|, rank(voters, id))
 ```
 
-全 crate 复验（A4 时）：pinned 0.2026.08.02 与 rolling 0.2026.09.08 均 1832 verified / 0 errors，
-auto-trigger note 0；差分测试与 transpiler 回归不受影响。
+Full-crate re-verification (at A4): pinned 0.2026.08.02 and rolling 0.2026.09.08 both report 1832
+verified / 0 errors, with 0 auto-trigger notes; the differential tests and the transpiler regression
+tests are unaffected.
 
-## 1. 三个前置改动
+## 1. Three prerequisite changes
 
-### 1.1 索引空间：`rank`
+### 1.1 Index space: `rank`
 
-分布式模型要求 `server_constants[i].my_id == i`、`servers == range(0, N)`，raft-rs 的 id 是
-任意非零 u64。端口在 ghost 层取 **rank**：`rank(voters, id) = |{x ∈ voters : x < id}|`，
-`unrank` 为其逆。所有视图从 id 换算成 rank：`state_view.voted_for`、`votes_view`（V1）、
-`match_view`（V2，键 `rank as u64`，值经 `unrank` 读 progress）、`msg_view` 的 from 字段、
-`rv_view.candidate`、动作标签里的 `candidate_id` / `voter` / `follower`；`c_bound` 变为
-`my_id == rank(voters, id) ∧ servers == range(0, |voters|)`；`gate` 增 `voters ∋ id`
-（`new_gated` 在 exec 里检查，否则 `ConfigOutsideGate`）。证明侧新增
+The distributed model requires `server_constants[i].my_id == i` and `servers == range(0, N)`, whereas
+raft-rs ids are arbitrary nonzero u64 values. The port therefore works with the **rank** at the ghost
+level: `rank(voters, id) = |{x ∈ voters : x < id}|`, with `unrank` as its inverse. Every view converts
+ids to ranks: `state_view.voted_for`, `votes_view` (V1), `match_view` (V2, keyed by `rank as u64`, with
+values read from progress via `unrank`), the from field of `msg_view`, `rv_view.candidate`, and
+`candidate_id` / `voter` / `follower` in the action labels. `c_bound` becomes
+`my_id == rank(voters, id) ∧ servers == range(0, |voters|)`, and `gate` gains `voters ∋ id`
+(`new_gated` checks this in exec code and otherwise returns `ConfigOutsideGate`). New on the proof side:
 `lemma_rank_bounds` / `lemma_rank_injective` / `lemma_unrank_rank` / `lemma_rank_le_id`
-（rank ≤ id，故可安全转 u64）、`lemma_idx_view_len` / `lemma_idx_view_range`（voters 的 rank 集
-恰是 `range(0, N)`，用于多数派计数）；`match_view` 用 `Set::map_by(rank_key, unrank_key)`
-（vstd 的 `map` 是 closed 的 exists 接口，`map_by` 给出无 exists 的成员判定）。
+(rank ≤ id, so the cast to u64 is safe), and `lemma_idx_view_len` / `lemma_idx_view_range` (the ranks
+of the voters are exactly `range(0, N)`, used for quorum counting). `match_view` uses
+`Set::map_by(rank_key, unrank_key)` (vstd's `map` is a closed, exists-based interface, while `map_by`
+gives a membership test without exists).
 
-同一配置下每个节点算出的 rank 相同，这是"静态配置"假设的一部分（成员变更是 A9）。
+Under the same configuration every node computes the same ranks; this is part of the "static
+configuration" assumption (membership changes are A9).
 
-### 1.2 Entry 带路由：`Recv(src, m)` / `Send(dst, m)`
+### 1.2 Routed entries: `Recv(src, m)` / `Send(dst, m)`
 
-分布式模型的网络是 `Set<LRaftPacket{src, dst, msg}>`，且新包的 dst 受路由约束
-（响应回到 `received_from`，leader 推送到 `target`，广播任意）。ghost log 的 Entry 因此带上
-端点（spec 消息本身无 to/from）：`Recv(src, m)` 记发送方的 rank，`Send(dst, m)` 记目的 rank。
-`label_compatible` / `sends_between` 对端点不敏感（模式 `Recv(_, ..)`）。新增路由谓词：
+The distributed model's network is a `Set<LRaftPacket{src, dst, msg}>`, and the dst of a new packet is
+constrained by routing (responses go back to `received_from`, leader pushes go to `target`, broadcasts
+may go anywhere). Ghost-log entries therefore carry endpoints (spec messages themselves have no
+to/from): `Recv(src, m)` records the sender's rank, and `Send(dst, m)` the destination's rank.
+`label_compatible` / `sends_between` ignore the endpoints (pattern `Recv(_, ..)`). New routing
+predicates:
 
-- `dst_ok(label, trigger, dst)`：`SendAppendEntries{follower}` ⟹ `dst == follower`；
-  Timeout / ClientRequest / AdvanceCommitIndex / BecomeLeader / LoseElection ⟹ 任意；
-  消息触发的动作 ⟹ `dst == trigger 的 src`；
-- `segment_routed(log, i, j)` / `routed(log)`（每个闭合段的 Send 都满足 `dst_ok`）、
-  `seg_dsts_ok(log, label)`（close 的第三张票：开放段的 Send 去向与标签一致）；
-- `lemma_routed_empty` / `lemma_routed_push_non_close` / `lemma_routed_push_close`。
+- `dst_ok(label, trigger, dst)`: `SendAppendEntries{follower}` ⟹ `dst == follower`;
+  Timeout / ClientRequest / AdvanceCommitIndex / BecomeLeader / LoseElection ⟹ any dst;
+  message-triggered actions ⟹ `dst == trigger's src`;
+- `segment_routed(log, i, j)` / `routed(log)` (every Send in every closed segment satisfies `dst_ok`),
+  and `seg_dsts_ok(log, label)` (close's third precondition: the destinations of the open segment's
+  Sends agree with the label);
+- `lemma_routed_empty` / `lemma_routed_push_non_close` / `lemma_routed_push_close`.
 
-`routed` 进入端口的 `inv_core`；`close_seg(_if)` 新增 `seg_dsts_ok` 前置；ghost 操作维护
-`seg_sends_to(log, d)`（开放段所有 Send 去 d）：`ghost_send(dst)` 从空段建立、`ghost_set`
-保持；close 处用 `lemma_seg_dsts_ok_no_sends`（无 Send 的段）或 `lemma_seg_dsts_ok_to`
-（响应段：`dst == rank(m.from)`）。RequestVote 广播在 log 里是一条 `Send(0, rv)`，Timeout 的
-`dst_ok` 为真，组合时展开成 N 个包。
+`routed` joins the port's `inv_core`, and `close_seg(_if)` gains the precondition `seg_dsts_ok`. The
+ghost operations maintain `seg_sends_to(log, d)` (every Send in the open segment goes to d):
+`ghost_send(dst)` establishes it from an empty segment and `ghost_set` preserves it. At close,
+`lemma_seg_dsts_ok_no_sends` (a segment with no Sends) or `lemma_seg_dsts_ok_to` (a response segment:
+`dst == rank(m.from)`) is used. A RequestVote broadcast is a single `Send(0, rv)` in the log; `dst_ok`
+is true for Timeout, and composition expands it into N packets.
 
-`wire_ok`（E1）相应变为 `wire_recorded(m)`：`∃ k, d: log[k] == Send(d, msg_view(voters, m))
-∧ (m 是 RequestVote ∨ d == rank(voters, m.to))`——wire 消息的 `to` 与 log 里记的 dst 一致。
+Accordingly, `wire_ok` (E1) becomes `wire_recorded(m)`: `∃ k, d: log[k] == Send(d, msg_view(voters, m))
+∧ (m is RequestVote ∨ d == rank(voters, m.to))`, i.e. the `to` of a wire message agrees with the dst
+recorded in the log.
 
-### 1.3 B20：建模消息来自已配置 voter
+### 1.3 B20: modeled messages come from configured voters
 
-`step_pre` 增 `modeled_msg_type(m) ⟹ progress ∋ m.from`（原先只对三种响应要求），
-`valid_incoming` 同步判定。rank 对非 voter 无意义，组合定理按发送方 rank 索引包。
+`step_pre` gains `modeled_msg_type(m) ⟹ progress ∋ m.from` (previously required only for the three
+response types), and `valid_incoming` checks the same condition. Rank is meaningless for a non-voter,
+and the composition theorem indexes packets by the sender's rank.
 
-## 2. 组合定理的构造
+## 2. Construction of the composition theorem
 
-| 概念 | 定义 |
+| Concept | Definition |
 |---|---|
 | `cluster_c(n, i)` | `LConstants{servers: range(0,n), quorum: n/2+1, my_id: i}` |
 | `node_cert(log, n, i)` | `log_inv(log, cluster_c(n,i)) ∧ fully_closed ∧ wf ∧ routed` |
-| 段 k | `boundaries(log)[k] .. boundaries(log)[k+1]`；`seg_label/pre/post/sent/trig` 由此读出；`lemma_boundaries_adjacent` 证相邻边界即 `adjacent_boundaries` |
-| `seg_recv` / `seg_target` | 消息触发的标签 ⟹ `Some(trigger.src)`；`SendAppendEntries{follower}` ⟹ `target = Some(follower)` |
-| `seg_pkts(i, n, log, k)` | Timeout 段：每条 sent × 每个 dst（`bcast_pkts`）；其余：按 `Send(d, m)` 直投（`dir_pkts`） |
-| 调度 `sched: Seq<int>` | 第 k 步由 `sched[k]` 执行其第 `count(sched, sched[k], k)` 段；`sched_ok`：每步的节点还有段可执行 |
-| `ds_at(logs, n, sched, k)` | 折叠：`ds_init`（全 `init_state`、空网络、空历史）→ `ds_step`（更新该节点状态、网络并入 `seg_pkts`、历史变量按 `ghost_step` 方程推进） |
-| `causal(logs, n, sched)` | 环境假设：消息触发的段执行时，其 `seg_pkt = {src, dst: i, msg}` 已在 `ds_at(k).network` 里 |
+| Segment k | `boundaries(log)[k] .. boundaries(log)[k+1]`; `seg_label/pre/post/sent/trig` are read off from it; `lemma_boundaries_adjacent` proves that consecutive boundaries satisfy `adjacent_boundaries` |
+| `seg_recv` / `seg_target` | Message-triggered label ⟹ `Some(trigger.src)`; `SendAppendEntries{follower}` ⟹ `target = Some(follower)` |
+| `seg_pkts(i, n, log, k)` | Timeout segment: every sent message × every dst (`bcast_pkts`); all others: delivered directly as given by `Send(d, m)` (`dir_pkts`) |
+| Schedule `sched: Seq<int>` | At step k, node `sched[k]` executes its segment number `count(sched, sched[k], k)`; `sched_ok`: at every step the node still has a segment left to execute |
+| `ds_at(logs, n, sched, k)` | A fold: `ds_init` (all `init_state`, empty network, empty history) → `ds_step` (update that node's state, merge `seg_pkts` into the network, advance the history variables by the `ghost_step` equations) |
+| `causal(logs, n, sched)` | Environment assumption: when a message-triggered segment executes, its `seg_pkt = {src, dst: i, msg}` is already in `ds_at(k).network` |
 
-证明骨架：`lemma_seg_facts`（证书 ⇒ 段的 `action_holds` / `label_compatible` / `dst_ok`）→
-`lemma_seg_action`（17 个标签逐个映射到 `RaftActionProducesT` 的分支；消息触发的标签经
-`label_compatible` 把参数钉到 Recv 的载荷，得 `RaftMessageAction`）→ `lemma_ds_step_next`
-（一步 = `RaftDistributedNext`：帧、网络单调、新包 `src == i ∧ dst ∈ range ∧ msg ∈ sent ∧
-routed`、`ghost_step` 按构造成立；同时保持折叠不变量 `ds_props`：状态 = 各自 log 在
-`count` 处的回放、网络包端点在范围内）→ `lemma_ds_at_props` 归纳 → `theorem_compose`。
+Proof skeleton: `lemma_seg_facts` (certificate ⇒ the segment's `action_holds` / `label_compatible` /
+`dst_ok`) → `lemma_seg_action` (maps each of the 17 labels to a branch of `RaftActionProducesT`; for
+message-triggered labels, `label_compatible` pins the parameters to the Recv payload, giving
+`RaftMessageAction`) → `lemma_ds_step_next` (one step = `RaftDistributedNext`: the frame, network
+monotonicity, new packets satisfying `src == i ∧ dst ∈ range ∧ msg ∈ sent ∧
+routed`, and `ghost_step` all hold by construction; the step also preserves the fold invariant `ds_props`: each node's state is
+the replay of its own log up to `count`, and all packet endpoints are in range) → induction in
+`lemma_ds_at_props` → `theorem_compose`.
 
-## 3. 假设清单（信任边界）
+## 3. Assumptions (the trust boundary)
 
-1. **传输只投递真包**（`causal`）：宿主交给 `step_checked` 的每条 wire 消息，是某个验证节点
-   此前 `msgs` 里的一条（E1 保证它是该节点 log 里某个 `Send` 的拷贝，且 `to` 与 dst 一致），
-   并投给它的 `to`。重复、乱序、丢失都允许（网络集合单调，`causal` 只要求"曾发过"）。
-   这是不可在节点内证明的环境假设：节点看不到别的节点。
-2. **静态同配置**：所有节点的 `voters` 相同（rank 一致）。成员变更出界（A9）。
-3. **调度 = 段的全局次序**：`sched` 是各节点 close 的某个线性化。单节点内段按 log 顺序，
-   跨节点任意；因果假设是对这个次序的唯一约束。
-4. 节点内已有的信任基不变（`coupling.md` §7：storage trait、FFI、`Raft::new`）。
+1. **The transport delivers only genuine packets** (`causal`): every wire message the host hands to
+   `step_checked` is one that appeared earlier in some verified node's `msgs` (E1 guarantees that it is
+   a copy of some `Send` in that node's log, with its `to` agreeing with the dst), and it is delivered
+   to its `to`. Duplication, reordering and loss are all allowed (the network set is monotone, and
+   `causal` only requires "was sent at some point"). This is an environment assumption that cannot be
+   proved inside a node: a node cannot see the other nodes.
+2. **Static, shared configuration**: every node has the same `voters` (so the ranks agree). Membership
+   changes are out of scope (A9).
+3. **The schedule is a global order of segments**: `sched` is some linearization of all nodes' closes.
+   Within a node, segments follow log order; across nodes the order is arbitrary. The causality
+   assumption is the only constraint on this order.
+4. The trusted base already inside each node is unchanged (`coupling.md` §7: storage trait, FFI,
+   `Raft::new`).
 
-## 4. 未做 / 后续
+## 4. Not done / follow-up
 
-- ~~宿主实例化~~：A6 做了（2026-09-23，`port-audit.md` §11）：每节点一进程、TCP 传输，
-  `sched` 就是各进程事件循环的实际次序，`causal` 由"只投递对端 `Ready` 发出的帧"保证。
-- `ds_at` 的网络对 Timeout 段展开 N 个包，比 raft-rs 实际发的 N−1 条多一条自投包；
-  模型允许多包（网络是超集），不影响安全性。
+- ~~Host instantiation~~: done in A6 (2026-09-23, `port-audit.md` §11): one process per node, TCP
+  transport; `sched` is the actual order of the processes' event loops, and `causal` is guaranteed by
+  "deliver only frames emitted by a peer's `Ready`".
+- For a Timeout segment, the network in `ds_at` expands N packets, one more than the N−1 that raft-rs
+  actually sends (a packet to self); the model allows extra packets (the network is a superset), so
+  safety is unaffected.

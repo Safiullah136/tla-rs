@@ -249,7 +249,7 @@ another **~75,360 raw lines** (`wc -l lightning/src/ln/*tests*.rs`). LDK is
   bugs sit in fees, splicing, persistence and on-chain claim logic — the parts
   furthest from a clean `channel.rs` port.
 
-## 8. Verdict: **否 for a single case-study slot** (推荐 as a multi-year program)
+## 8. Verdict: **No for a single case-study slot** (Recommended as a multi-year program)
 
 `channel.rs` really is synchronous, `no_std`-capable, atomic-free, `HashMap`-free
 and has an explicit `ChannelState` enum plus 4-state per-HTLC machines — the
