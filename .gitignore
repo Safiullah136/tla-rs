@@ -36,3 +36,4 @@ third_party/raft-rs/
 scripts/bench/raftrs/out/
 scripts/bench/raftrs/origbench/target/
 scripts/bench/raftrs/origbench/Cargo.lock
+ci-local/

@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Run the CI workflow (.github/workflows/ci.yml) on this machine: the same six jobs, the
+# same commands, in parallel, with one log per job under ci-local/<timestamp>/.
+#
+# Usage:
+#   scripts/ci_local.sh                 # all six jobs
+#   scripts/ci_local.sh verify lint     # a subset: format test lint verify rolling drift
+#
+# Environment (defaults suit the zoo cluster; override elsewhere):
+#   VERUS_PINNED    launcher of the pinned release (CI: VERUS_VERSION in ci.yml)
+#   VERUS_ROLLING   launcher of the rolling release to check against (CI resolves the
+#                   newest prerelease; the script warns when the local one is older)
+#   RUST_TOOLCHAIN  bin directory of the Rust toolchain used by cargo/clippy/rustfmt
+set -uo pipefail
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$repo"
+
+VERUS_PINNED=${VERUS_PINNED:-$HOME/.local/verus-shim/verus}
+VERUS_ROLLING=${VERUS_ROLLING:-$(ls -1 "$HOME"/.local/verus-shim/verus-[0-9]* 2>/dev/null | sort | tail -1)}
+RUST_TOOLCHAIN=${RUST_TOOLCHAIN:-/tmp/verus-test/rustup/toolchains/1.97.1-x86_64-unknown-linux-gnu/bin}
+export PATH="$RUST_TOOLCHAIN:$HOME/.local/bin:$PATH"
+export CARGO_TERM_COLOR=never
+
+VERUS_VERSION=$(sed -n 's/^ *VERUS_VERSION: "\(.*\)"/\1/p' .github/workflows/ci.yml | head -1)
+out="$repo/ci-local/$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$out"
+jobs_wanted=("$@")
+[ ${#jobs_wanted[@]} -eq 0 ] && jobs_wanted=(format test lint verify rolling drift)
+
+want() { local j; for j in "${jobs_wanted[@]}"; do [ "$j" = "$1" ] && return 0; done; return 1; }
+
+# --- the six jobs, verbatim from ci.yml -------------------------------------------------
+job_format() {
+    (cd transpiler && cargo fmt --check)
+}
+
+job_test() {
+    (cd transpiler && DPOR_based_model_tla_rs_checker/scripts/regenerate_corpus.sh) &&
+    (cd transpiler && ../scripts/check_readme_quickstart.sh) &&
+    (cd transpiler && cargo test --all-features)
+}
+
+job_lint() {
+    python3 scripts/port_diff2_lint.py &&
+    (cd transpiler && cargo clippy --all-targets --all-features -- -D warnings)
+}
+
+job_verify() {
+    # "Verus Verification": the pinned release, the trigger inventory and its guards, the quickstart
+    local log="$out/verus-verify.log"
+    scons --verus-path="$VERUS_PINNED" --skip-dotnet --verus-extra-args="--time-expanded" 2>&1 | tee "$log" || return 1
+    python3 scripts/trigger_inventory.py parse "$log" \
+        --label "${VERUS_VERSION} scons --skip-dotnet (triggers-mode selective)" \
+        --verus-version "${VERUS_VERSION}" --root . --allow-empty -o "$out/trigger-inventory.json" &&
+    python3 scripts/trigger_inventory.py report "$out/trigger-inventory.json" -o "$out/trigger-inventory.md" &&
+    python3 scripts/verus_timing.py parse "$log" \
+        --label "${VERUS_VERSION} scons --skip-dotnet" --verus-version "${VERUS_VERSION}" \
+        --allow-empty -o "$out/verus-timing.json" &&
+    python3 scripts/verus_timing.py report "$out/verus-timing.json" -o "$out/verus-timing.md" || return 1
+    local baseline=""
+    [ -f reports/triggers/baseline.json ] && baseline="--baseline reports/triggers/baseline.json"
+    python3 scripts/trigger_inventory.py guard "$out/trigger-inventory.json" \
+        --ceiling reports/triggers/ceiling.json --capture-mode selective $baseline || return 1
+    if [ -f reports/triggers/exceptions.md ]; then
+        python3 scripts/trigger_exceptions.py "$out/trigger-inventory.json" --check reports/triggers/exceptions.md || return 1
+    fi
+    if [ -f reports/triggers/timing-baseline.json ]; then
+        python3 scripts/verus_timing.py diff reports/triggers/timing-baseline.json "$out/verus-timing.json" \
+            --max-regression-pct 20 || return 1
+    fi
+    VERUS_PATH="$VERUS_PINNED" ./scripts/check_readme_quickstart.sh
+}
+
+job_rolling() {
+    # "Verus Verification (rolling)": notes are reported, not gated
+    local log="$out/verus-rolling.log" v
+    v=$(sed -n 's/^V=//p' "$VERUS_ROLLING" 2>/dev/null); v=${v:-unknown}
+    local newest
+    newest=$(gh api repos/verus-lang/verus/releases --jq '[.[] | select(.prerelease==true)] | .[0].tag_name' 2>/dev/null)
+    newest=${newest#release/rolling/}
+    if [ -n "$newest" ] && [ "$newest" != "$v" ]; then
+        echo "WARNING: local rolling is $v; CI would resolve $newest (see memory: build a shim for it)"
+    fi
+    scons --verus-path="$VERUS_ROLLING" --skip-dotnet 2>&1 | tee "$log" || return 1
+    python3 scripts/trigger_inventory.py parse "$log" --label "$v rolling (triggers-mode selective)" \
+        --verus-version "$v" --root . --allow-empty -o "$out/trigger-inventory-rolling.json" &&
+    python3 scripts/trigger_inventory.py report "$out/trigger-inventory-rolling.json" -o "$out/trigger-inventory-rolling.md" &&
+    { echo "### Rolling: $v (notes reported, not gated)"; cat "$out/trigger-inventory-rolling.md"; }
+}
+
+job_drift() {
+    ./scripts/run_model_check_matrix.sh &&
+    ./scripts/check_model_check_drift.py &&
+    ./scripts/verify_model_check_evidence_paths.sh
+}
+
+# --- run them in parallel, one log each, then summarize -------------------------------
+declare -A pid start
+for j in format test lint verify rolling drift; do
+    want "$j" || continue
+    start[$j]=$(date +%s)
+    ( "job_$j" > "$out/$j.log" 2>&1; echo "exit=$?" >> "$out/$j.log" ) &
+    pid[$j]=$!
+done
+
+status=0
+printf '%-8s %-7s %7s   %s\n' JOB RESULT TIME LOG
+for j in format test lint verify rolling drift; do
+    want "$j" || continue
+    wait "${pid[$j]}"
+    rc=$(sed -n 's/^exit=//p' "$out/$j.log" | tail -1)
+    secs=$(( $(date +%s) - start[$j] ))
+    if [ "$rc" = "0" ]; then res=pass; else res=FAIL; status=1; fi
+    printf '%-8s %-7s %6ss   %s\n' "$j" "$res" "$secs" "$out/$j.log"
+done
+echo "logs: $out"
+[ $status -eq 0 ] && echo "CI (local): all green" || echo "CI (local): FAILED (see the logs above)"
+exit $status

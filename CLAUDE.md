@@ -45,6 +45,14 @@ scons --skip-verus
 scons bin/IronRSLServerUDP.dll
 ```
 
+The GitHub Actions workflow can be run on this machine instead (same six jobs, in parallel, one
+log per job under `ci-local/`):
+
+```bash
+scripts/ci_local.sh            # all jobs
+scripts/ci_local.sh verify     # a subset: format test lint verify rolling drift
+```
+
 **Requirements:**
 - Verus verifier (tested: release/0.2026.08.02.b677dd5; rolling is the same commit)
 - rustc 1.97.1
