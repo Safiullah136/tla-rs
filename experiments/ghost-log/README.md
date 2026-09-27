@@ -17,7 +17,7 @@ instrumentation/
 extractor/
   Cargo.toml
   src/main.rs        syn-based symbolic-execution extractor (280 lines)
-                     runs on UNMODIFIED Rust: needs no Verus, only needs to parse it
+                     runs on UNMODIFIED Rust: no Verus needed, the code only has to parse
 
 analysis/
   analyze_ir.py            determinism check: is the marked state enough to determine behavior?
@@ -86,7 +86,7 @@ Completeness / State Machine Safety all depend on the log, so they cannot be che
 
 | Check | Figure |
 |---|---|
-| Instrumentation cost | ~140 lines, one wrapper, all 200 bundled tests green |
+| Instrumentation cost | ~140 lines, one wrapper, all 200 of raft-rs's own tests green |
 | IR records | 62,373 |
 | Adequacy of the abstraction | 23,780 of 24,290 groups fully deterministic (97.9%); 99.8% for the election-related ones |
 | Where the nondeterminism lies | output only: 468 groups (1.9%); state: 42 groups (0.2%), concentrated in `MsgAppendResponse` |
@@ -94,12 +94,12 @@ Completeness / State Machine Safety all depend on the log, so they cannot be che
 | **guard differential test** | **evaluated on the entry state: 271/362 → 25.1% unsound; after symbolic execution: 301/301 → 0%** |
 | Slack of the over-approximation | the static guard admits 429 cases, of which the implementation actually rejects 65 → 15.2% |
 | Diff vs assignment | granting a vote splits into 11 classes by diff, but only 2 by assignment |
-| Generating from traces | one entry missing from the vocabulary, `term := term+1`, takes the action count from 26 → 10,591 |
+| Generating from traces | with one entry (`term := term+1`) missing from the vocabulary, the action count goes 26 → 10,591 |
 | Annotation approach | 35 lines of annotations → 7 actions + 5 effects; 301/301 reproduced, 0% unsound |
 
 ---
 
-## What the 25% is about
+## Where the 25% comes from
 
 Copy `can_vote` from `raft.rs:1540` verbatim as the guard, evaluate it on the action's **entry state**,
 and it is false for 91 of the 362 grants.
@@ -114,9 +114,9 @@ become_follower(m.term, INVALID_ID)  →  reset(term)  →  self.vote = INVALID_
 
 Both fixes bring it to 0%:
 
-- **Symbolic execution** (`extractor/`): substituting along the call chain, `can_vote` simplifies to `TRUE` automatically
+- **Symbolic execution** (`extractor/`): substitute along the call chain and `can_vote` simplifies to `TRUE` automatically
 - **In-place annotation** (`collect_annotations.py`): the annotation is written at the site, so it naturally reads the state at that point,
-  and it naturally splits the action into two pieces, `StepDown ∘ GrantVote`
+  and by construction it splits the action into two pieces, `StepDown ∘ GrantVote`
 
 This measurement has two implications. Copying a guard by hand, away from where it sits in the code, goes wrong
 **systematically**. And the existing test suite is an effective acceptance set: a single 0.36-second run is enough to pinpoint a specific design flaw.
