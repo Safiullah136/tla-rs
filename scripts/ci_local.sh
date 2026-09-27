@@ -5,6 +5,9 @@
 # Usage:
 #   scripts/ci_local.sh                 # all six jobs
 #   scripts/ci_local.sh verify lint     # a subset: format test lint verify rolling drift
+#   scripts/ci_local.sh --report        # also post each job's result as a commit status of HEAD
+#                                       # (context "ci-local/<job>"), so the PR shows the checks;
+#                                       # refuses when the working tree is dirty
 #
 # Environment (defaults suit the zoo cluster; override elsewhere):
 #   VERUS_PINNED    launcher of the pinned release (CI: VERUS_VERSION in ci.yml)
@@ -24,8 +27,20 @@ export CARGO_TERM_COLOR=never
 VERUS_VERSION=$(sed -n 's/^ *VERUS_VERSION: "\(.*\)"/\1/p' .github/workflows/ci.yml | head -1)
 out="$repo/ci-local/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$out"
-jobs_wanted=("$@")
+report=0; jobs_wanted=()
+for a in "$@"; do case "$a" in --report) report=1;; *) jobs_wanted+=("$a");; esac; done
 [ ${#jobs_wanted[@]} -eq 0 ] && jobs_wanted=(format test lint verify rolling drift)
+sha=$(git rev-parse HEAD)
+repo_slug=$(git remote get-url origin | sed -E 's#.*github.com[:/]##; s#\.git$##')
+if [ $report -eq 1 ] && [ -n "$(git status --porcelain)" ]; then
+    echo "--report refused: the working tree is dirty, so the result would not describe $sha" >&2
+    exit 2
+fi
+post_status() {   # job state description
+    [ $report -eq 1 ] || return 0
+    gh api "repos/$repo_slug/statuses/$sha" -f state="$2" -f context="ci-local/$1" \
+        -f description="$3" >/dev/null 2>&1 || echo "WARNING: could not post status ci-local/$1" >&2
+}
 
 want() { local j; for j in "${jobs_wanted[@]}"; do [ "$j" = "$1" ] && return 0; done; return 1; }
 
@@ -89,15 +104,24 @@ job_rolling() {
 }
 
 job_drift() {
+    # the matrix rebuild rewrites the tracked artifacts (git_rev, timings); CI runs in a
+    # throwaway checkout, so restore here whatever was clean before the run
+    local before; before=$(git status --porcelain -- reports/model_check | awk '{print $2}')
     ./scripts/run_model_check_matrix.sh &&
     ./scripts/check_model_check_drift.py &&
     ./scripts/verify_model_check_evidence_paths.sh
+    local rc=$?
+    git status --porcelain -- reports/model_check | awk '{print $2}' | while read -r p; do
+        grep -qx "$p" <<< "$before" || git checkout -q -- "$p"
+    done
+    return $rc
 }
 
 # --- run them in parallel, one log each, then summarize -------------------------------
 declare -A pid start
 for j in format test lint verify rolling drift; do
     want "$j" || continue
+    post_status "$j" pending "running on $(hostname)"
     start[$j]=$(date +%s)
     ( "job_$j" > "$out/$j.log" 2>&1; echo "exit=$?" >> "$out/$j.log" ) &
     pid[$j]=$!
@@ -111,6 +135,8 @@ for j in format test lint verify rolling drift; do
     rc=$(sed -n 's/^exit=//p' "$out/$j.log" | tail -1)
     secs=$(( $(date +%s) - start[$j] ))
     if [ "$rc" = "0" ]; then res=pass; else res=FAIL; status=1; fi
+    if [ "$rc" = "0" ]; then post_status "$j" success "passed in ${secs}s on $(hostname)"
+    else post_status "$j" failure "failed after ${secs}s on $(hostname); log: ci-local/"; fi
     printf '%-8s %-7s %6ss   %s\n' "$j" "$res" "$secs" "$out/$j.log"
 done
 echo "logs: $out"
