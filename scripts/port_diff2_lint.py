@@ -232,7 +232,8 @@ def classify_hunk(lines3, regions=frozenset(), state=None):
         if kind == "-":
             if s == "" or COMMENT.match(text) or ATTR_REMOVAL_OK.match(text) or CONTRACT_KW.match(text) \
                     or GHOST_LINE.match(text) or GHOST_START.match(text) or STRUCT_OK.match(text) \
-                    or (s.endswith(",") and (SPEC_SYNTAX.search(text) or ".wf()" in text or ".inv()" in text)):
+                    or (s.endswith(",") and (SPEC_SYNTAX.search(text) or ".wf()" in text or ".inv()" in text)) \
+                    or s.startswith(("&&&", "|||")):   # a spec clause: no executable Rust starts this way
                 cat = "removed:ok"
             elif strip_named_return(text) in plus_norm:
                 cat = "removed:named-return"

@@ -167,16 +167,18 @@ ported into `src/ports/raftrs/` with 98% of its lines kept verbatim (A1).
   in the verified code is unreachable.
 - **Coverage.** Inside the gate: elections with pre-vote, priority, check-quorum and leader transfer; log
   replication with batching and flow control; commit, including group commit; proposal forwarding; ReadIndex
-  reads in Safe mode. Single-node membership changes are in progress (A9-1). Still outside: joint consensus
-  (A9-2), learners, snapshots and log compaction (A10), restarting from existing storage, `batch_append`, and
-  lease-based reads (permanently).
+  reads in Safe mode; single-node membership changes (A9-1), including a follower applying its own removal.
+  Still outside: a leader applying its own removal (raft-rs aborts on it; the host must step it down first),
+  joint consensus (A9-2), learners, snapshots and log compaction (A10), restarting from existing storage,
+  `batch_append`, and lease-based reads (permanently).
 - **Fidelity and cost.** Differential testing gives byte-identical traces in all 112 scenarios (3 and 5
   nodes, seven configurations, eight seeds each). With the ghost code erased, the verified port runs 16–23%
   faster than the original on the cluster benchmarks; the gains come from no-op logging, storage without a
   lock and cheaper message construction, not from the verification. A five-node host runs the port over TCP.
-- **Findings.** The work turned up five problems in raft-rs, four of them flagged by the verifier. Three are
-  witnessed by tests on unmodified upstream code: an abort in the first `advance()`, a leader abort on a
-  `MsgReadIndex` without entries, and an abort when a leader applies its own removal (`raftrs/findings.md`).
+- **Findings.** The work turned up seven problems in raft-rs, all flagged by the verifier. Five are witnessed by
+  tests on unmodified upstream code: an abort in the first `advance()`, a leader abort on a `MsgReadIndex`
+  without entries, two aborts of a leader that applied its own removal, and an abort of a removed node that
+  was asked to campaign (`raftrs/findings.md`).
 - **Where to read more.** Status and plan: `raftrs/roadmap.md`. The port and its fidelity evidence:
   `raftrs/port-audit.md`. The coupling and the boundary conditions: `raftrs/coupling.md`. The spec and the
   safety proof: `spec/raft-spec.md`.
@@ -193,7 +195,7 @@ Further case-study candidates, and the reasons for choosing them, are in `case-s
 | `spec/` | `spec/raft-spec.md` | The atomic Raft spec: action-by-action table against raft.tla, modeling choices, history of the three hardening rounds, architecture of the safety proof, gaps | Before reading the proof |
 | `raftrs/` | `raftrs/roadmap.md` | The raft-rs line: claims, A0–A10 progress and schedule, technical points of the remaining phases, non-goals | To see what comes next |
 | | `raftrs/port-audit.md` | The port ledger: discipline, allowed transformations T1–T9, the configuration gate, the item-by-item ledger of diff-1, A2 contracts, the A5 contract ledger, differential tests, benchmarks | To look up what was changed |
-| | `raftrs/coupling.md` | A3's coupling design: field correspondence table and views V1–V5, message field mapping and E1, per-path sites, boundary conditions B1–B35 (§5), usage conventions and trusted base (§7: what the caller must satisfy for the proof to hold) | When reading the proof; read §7 before using the port |
+| | `raftrs/coupling.md` | A3's coupling design: field correspondence table and views V1–V5, message field mapping and E1, per-path sites, boundary conditions B1–B36 (§5), usage conventions and trusted base (§7: what the caller must satisfy for the proof to hold) | When reading the proof; read §7 before using the port |
 | | `raftrs/composition.md` | The A4 composition theorem: the rank index space, routing, `theorem_compose`, the list of assumptions | When reading the proof |
 | | `raftrs/findings.md` | raft-rs defects flagged by the verifier and witnessed upstream (fit to share outside the project) | For outside readers |
 | `case-studies/` | `case-studies/slate.md` | The four case studies and the reasons for choosing them | |
@@ -227,7 +229,7 @@ below.
 | A6 | Runnable host (five processes over TCP) + diff-2 lint (CI) + final ledger + measured burden | Done 2026-09-23 | `raftrs/port-audit.md` §7, §10, §11 |
 | A7 | Cheap extensions outside the gate: relaxing the rule for gated-out messages, pre-vote + priority, group commit, forwarding / transfer / check_quorum, batching | Done 2026-09-22 (`batch_append` stays outside the gate; `skip_bcast_commit` came inside on 2026-09-24, `raftrs/port-audit.md` §6.9) | Same as above; ledger in `raftrs/port-audit.md` §6.1–§6.5 |
 | A8 | ReadIndex (Safe mode, the strong tier: the spec gains read actions and linearizable reads are proved as `ReadsLinearizable`; `read_only.rs` enters the verified region) | Done 2026-09-23 (lease read permanently out of scope) | Same as above; ledger in `raftrs/port-audit.md` §6.6, theorem in `spec/raft-spec.md` §4 |
-| A9 | Membership change + learners (touches the foundations: the rank index space, c_bound) | In progress on branch `a9-1-membership`: A9-1 (single-node changes) has its spec, composition and safety proof done and two cuts into the port (2026-09-24); A9-2 (joint consensus) and learners to do | `spec/raft-spec.md` §7; ledger in `raftrs/port-audit.md` §6.7–§6.8 |
+| A9 | Membership change + learners (touches the foundations: the rank index space, c_bound) | A9-1 (single-node changes) done 2026-09-27: spec, composition and safety proof, three cuts into the port (static configuration, dynamic changes, a node's own removal); A9-2 (joint consensus) and learners to do | `spec/raft-spec.md` §7; ledger in `raftrs/port-audit.md` §6.7–§6.8, §6.13 |
 | A10 | Snapshot / compaction + request_snapshot (depends on A9) | To do | Same as above |
 
 Key to code labels: `[A2 R1]` is the A2-era marker for "function body not yet verified"; `R2c` is the
@@ -238,7 +240,7 @@ third batch of A2 records (the ReadIndex entry precondition takes its name from 
 
 | Scheme | Meaning | Source |
 |---|---|---|
-| B1–B35 | Trust boundary conditions: points where the code and the spec do not line up and that are handled by an assumption or by the choice of view. Often cited: B1, the vote-rejection guard relaxed to `true`; B6, one entry per append (retired in A7-5); B7, trusted abort (withdrawn in A5); B12, wire messages carry the term; B20, modeled messages come from a configured voter; B22, the heartbeat commit stays in bounds; B23, the log is already persisted when an election is won; B24, a granting pre-vote response carries commit 0/0; B25, raft-rs #511 (a term-0 node rejecting a pre-vote); B26, commit-by-vote from a higher-term PreVote; B27, `group_id > 0` for `assign_commit_groups`; B28, a transfer message's term is not above this node's; B29, a forwarded TransferLeader reaches only the named leader; B30, `batch_append` stays outside the gate; B31, a read context is used once per term (caller precondition); B32, the read context is non-empty; B33, LeaseBased reads are out of scope; B34, the nodes a configuration proposal names belong to the initial configuration (caller contract); B35, a leader removing itself and removing the last voter stay outside the gate in A9-1 | `raftrs/coupling.md` §5 |
+| B1–B36 | Trust boundary conditions: points where the code and the spec do not line up and that are handled by an assumption or by the choice of view. Often cited: B1, the vote-rejection guard relaxed to `true`; B6, one entry per append (retired in A7-5); B7, trusted abort (withdrawn in A5); B12, wire messages carry the term; B20, modeled messages come from a configured voter; B22, the heartbeat commit stays in bounds; B23, the log is already persisted when an election is won; B24, a granting pre-vote response carries commit 0/0; B25, raft-rs #511 (a term-0 node rejecting a pre-vote); B26, commit-by-vote from a higher-term PreVote; B27, `group_id > 0` for `assign_commit_groups`; B28, a transfer message's term is not above this node's; B29, a forwarded TransferLeader reaches only the named leader; B30, `batch_append` stays outside the gate; B31, a read context is used once per term (caller precondition); B32, the read context is non-empty; B33, LeaseBased reads are out of scope; B34, the nodes a configuration proposal names belong to the initial configuration (caller contract); B35, a leader does not apply its own removal, and the last voter is not removed (host contract); B36, `MsgHup` at a node that applied its own removal is refused | `raftrs/coupling.md` §5 |
 | T1–T9 | Categories of transformation allowed in the port (T3 equivalent rewrite, T4 monomorphization/Deref, T5 removing unsafe, T9 one-off rewrites) | `raftrs/port-audit.md` §2 |
 | E1 | Emission rule: every component of every wire message of a **modeled type** in the queue has a matching Send in the ghost log whose content equals the view of the state at that time; messages of unmodeled types are zero-semantics messages and lie outside the certificate (A7-1); an append carrying k entries is k components (A7-5 BR1) | `raftrs/coupling.md` §2 |
 | V1–V5 | View conventions: role-frozen votes_granted, leader-frozen match_index, next_index as a ghost shadow, (A8) the `ReadOnly` queue ↦ `pending_reads` with `served_ctxs` as a ghost shadow, (A9) the configuration as the ranks of its voters with `conf_index` as a ghost shadow | `raftrs/coupling.md` §1 |

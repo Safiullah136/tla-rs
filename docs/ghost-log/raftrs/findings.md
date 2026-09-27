@@ -199,9 +199,10 @@ the log check instead of the shortcut when the commit index was advanced by a vo
 ## Finding 5: a leader that applies its own removal aborts on the next persisted entry
 
 **Status:** witnessed on upstream by the differential harness (2026-09-24); the port reproduces
-it byte for byte. Excluded from the certificate by gate row B35 (`Raft::apply_pre`: the change is
-not the leader's own removal), so the verifier has not flagged the site itself yet. Not yet
-reported upstream.
+it byte for byte. Verifier-flagged 2026-09-27: once `apply_pre` admitted a node's own removal, the
+`unwrap()` below failed its precondition, and the precondition that discharges it lands on
+`RawNode::apply_conf_change_v2` (a leader does not apply its own removal: gate row B35, narrowed
+that day from "no node" to "no leader"). Not yet reported upstream.
 
 **Site.** `Raft::on_persist_entries` (upstream `raft.rs:1077`): `self.mut_prs().get_mut(self_id).unwrap()`.
 After `apply_conf_change` applied a `RemoveNode(self)` at the leader, `post_conf_change` returns
@@ -220,9 +221,56 @@ current leader's removal (the guard), and the port's `apply_pre` keeps it outsid
 (the `TODO(tbg)` upstream already names it), or make `on_persist_entries` tolerate a missing own
 progress (`if let Some(pr) = ...`), which is what `maybe_commit_by_vote`'s neighbours do.
 
-**Correction to the candidate below.** The candidate entry from 2026-09-22 named `maybe_commit`
-as the aborting site; the abort that is actually reached first is `on_persist_entries`'s unwrap
-(`maybe_commit` is only called after it).
+**Which abort comes first.** The candidate entry from 2026-09-22 named `maybe_commit` as the
+aborting site; in the harness's runs `on_persist_entries` is reached first (a new entry is
+persisted before any response arrives). Both are reachable: when an entry appended before the
+removal was applied is still uncommitted, the next response reaches `maybe_commit` first
+(Finding 6).
+
+## Finding 6: a leader that applies its own removal aborts on the next commit
+
+**Status:** verifier-flagged 2026-09-27 (the same admission as Finding 5; the site is the
+`unwrap()` the candidate list had named since 2026-09-22), witnessed on upstream. Not yet
+reported upstream.
+
+**Site.** `Raft::maybe_commit` (upstream `raft.rs:945`): `self.mut_prs().get_mut(self_id).unwrap()`
+after the commit index advanced. The leader applied `RemoveNode(self)` and kept its office with no
+`Progress` of its own (as in Finding 5); an entry it appended before the removal was applied is
+still in flight; when the responses for it complete a quorum of the new configuration,
+`maybe_commit` advances the commit index and aborts on the missing progress.
+
+**Witness.** `scripts/bench/raftrs/origbench/tests/witness_a9.rs`,
+`removed_leader_aborts_in_maybe_commit_on_next_quorum`: three voters; the leader commits its
+term's entry, proposes its own removal (index 2) and then a command (index 3); node 2's answer
+commits the removal, the application applies it (the node stays leader, `promotable()` is false);
+the answers of nodes 2 and 3 for index 3 then abort with `called Option::unwrap() on a None value`
+at `raft.rs:945:18`.
+
+**Suggested fix.** The same as Finding 5: step down when the applied configuration no longer
+contains the leader, or tolerate a missing own progress here as `maybe_commit_by_vote`'s
+neighbours do.
+
+## Finding 7: a removed node asked to campaign aborts on winning
+
+**Status:** verifier-flagged at A2 (`hup` carries a port-added `requires promotable`, recorded as
+a candidate "non-voter receiving MsgHup" since 2026-09-22 with no end-to-end path); reachable
+since 2026-09-27, when a follower's own removal came inside the gate; witnessed on upstream. The
+port refuses `MsgHup` at a non-promotable node in `valid_incoming` (gate row B36). Not yet
+reported upstream.
+
+**Site.** `Raft::become_leader` (upstream `raft.rs:1256`): `self.mut_prs().get_mut(id).unwrap()`.
+Upstream `hup` does not check `promotable` (etcd's does: "is unpromotable and can not campaign";
+raft-rs checks it only in `tick_election` and for `MsgTimeoutNow`), so `RawNode::campaign()` on a
+node that applied its own removal starts an election. The remaining voters may grant it (the tally
+counts their votes; the candidate's own vote is not needed), and `become_leader` unwraps the
+winner's own progress, which the removal deleted.
+
+**Witness.** `witness_a9.rs`, `removed_follower_campaign_aborts_on_winning`: the leader proposes
+and commits its own removal, steps down on a higher-term heartbeat before applying it (the host
+contract's way), applies it, is asked to `campaign()`, becomes a candidate, and aborts with
+`called Option::unwrap() on a None value` at `raft.rs:1256:36` when the second vote arrives.
+
+**Suggested fix.** Check `promotable` in `hup`, as etcd does.
 
 ## Sites the verifier flagged that are not defects
 
@@ -231,7 +279,9 @@ test-only interfaces. Listed so the count is honest: seven sites were flagged in
 Findings 1 and 2; A7-2 flagged three more, two are Findings 3 and 4 and the third is a spec
 coverage gap below; A7-4 flagged one more (the re-forwarding row), an input-validation item;
 A7-5's reading of `try_batching` found the merge shape below, harmless upstream; A8 flagged two
-input-contract items (context uniqueness, empty context), both documented upstream behaviour.
+input-contract items (context uniqueness, empty context), both documented upstream behaviour; A9
+flagged two aborts of a leader that applied its own removal (Findings 5 and 6, one host contract,
+B35) and made the `MsgHup` candidate reachable (Finding 7, refused at the boundary, B36).
 
 | Site | Required condition | Why it is not a defect |
 |---|---|---|
@@ -251,16 +301,16 @@ input-contract items (context uniqueness, empty context), both documented upstre
 Not counted as findings. They come from reading the code during the port and are recorded so
 that they are examined when the corresponding feature enters the verified gate.
 
-- **Leader removed from the voter set (chains with Specula's finding #3) -- now Finding 5.** Specula reproduced
-  that a leader that removes itself from the configuration does not step down and reported it as
-  a liveness issue. `maybe_commit` does `get_mut(self_id).unwrap()` on the progress map, which no
-  longer contains the leader after the removal is applied; the next `MsgAppendResponse` would
-  then abort rather than merely stall. The port proves this site unreachable only under the gate
-  invariant "the leader is a voter"; the verifier will flag it when membership change enters the
-  gate (roadmap A9). We chose not to relax that invariant artificially to force the flag, because
-  reachability still depends on membership-change semantics that are outside the gate today.
-- **Non-voter receiving `MsgHup`.** `hup()` does not check `promotable` (the port's `requires
-  promotable` is port-added). No end-to-end path has been found; undecided.
+- **Leader removed from the voter set (chains with Specula's finding #3) -- now Findings 5 and 6.**
+  Specula reproduced that a leader that removes itself from the configuration does not step down and
+  reported it as a liveness issue. `maybe_commit` does `get_mut(self_id).unwrap()` on the progress map,
+  which no longer contains the leader after the removal is applied; the next `MsgAppendResponse`
+  then aborts rather than merely stalls. The port proved this site unreachable under the gate
+  invariant "every node is a voter" until 2026-09-27, when that invariant was dropped and the
+  verifier flagged the site; the invariant that remains is "a leader is a voter" (B35).
+- **Non-voter receiving `MsgHup` -- now Finding 7.** `hup()` does not check `promotable` (the
+  port's `requires promotable` is port-added). The end-to-end path is a follower that applied its
+  own removal and is asked to campaign.
 
 ## Reporting notes
 

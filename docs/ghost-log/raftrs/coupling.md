@@ -350,7 +350,8 @@ the result of `commit_to`.
 | B32 | boundary condition (A8) | read requests with an empty context: raft-rs never answers them (heartbeats treat an empty context as "none", and `handle_heartbeat_response` returns immediately on an empty context), and the view uses a non-empty context to tell whether a read is attached (an empty context has `read_ctx` 0, i.e. "none attached") | `step_pre`: `MsgReadIndex ⟹ entries[0].data non-empty ∧ term == 0 ∧ (from == INVALID ∨ from is a voter)`; checked and dropped by `valid_incoming` |
 | B33 | configuration gate (A8, pre-existing) | `ReadOnlyOption::LeaseBased` relies on the clock and is permanently out of bounds | `read_only_option == Safe` in `config_in_gate_spec` (also carried in `reads_ok`; the LeaseBased branch of `step_leader` is proved unreachable) |
 | B34 | caller contract (A9) | the nodes named by a configuration proposal belong to the initial configuration (universe): the rank space is the static universe, and ids outside the universe have no rank | `Raft::propose_in_universe(m)`, a requires of `step` / `step_checked`; the shape (one AddNode / RemoveNode, a non-zero node) is checked by `valid_incoming` |
-| B35 | outside the gate in this cut (A9) | a leader removing itself (`gate_base` requires `voters ∋ id`); removing the last voter (raft-rs refuses). ~~the leader has unanswered reads at apply time~~; brought inside the gate on 2026-09-25: `LReadAnswer` checks the quorum against the current configuration, and the re-check in `post_conf_change` is exactly that action (`settle_reads` is verified) | `Raft::apply_pre(cc)`: a requires of `RawNode::apply_conf_change_v2` |
+| B35 | host contract (A9) | a **leader** does not apply its own removal (`gate_role`: a leader is promotable, i.e. a voter of its configuration): raft-rs keeps such a leader in office with no progress of its own and aborts on the next persist or commit (findings.md 5 and 6); TiKV has the leader step down instead. Removing the last voter (raft-rs refuses). Until 2026-09-27 the gate asked this of every node (`gate_base` required `voters ∋ id`); a follower's own removal is inside the gate since (`promotable` becomes false, `wf` no longer ties it to the role). ~~the leader has unanswered reads at apply time~~; brought inside the gate on 2026-09-25: `LReadAnswer` checks the quorum against the current configuration, and the re-check in `post_conf_change` is exactly that action (`settle_reads` is verified) | `Raft::apply_pre(cc)`: a requires of `RawNode::apply_conf_change_v2` |
+| B36 | boundary condition (A9, 2026-09-27) | `MsgHup` at a node that is not promotable (it applied its own removal): upstream `hup` does not check `promotable` (etcd's does), so `campaign()` on a removed node runs an election it can win and then aborts in `become_leader` (findings.md 7); the spec's `LTimeout` requires a voter (`timeout_ok`) | `step_pre`: `MsgHup ⟹ promotable`; `valid_incoming` decides and refuses it (`tick_election` never campaigns at a non-promotable node, as upstream) |
 | B30 | configuration gate (A7-5) | `try_batching` in `batch_append` can merge new entries into an empty append already in the queue, producing a MsgAppend whose `entries` start below `index + 1` (upstream witness `batch_append_merges_into_empty_append_at_a_different_prev`); this is harmless upstream, but the spec has no packet of this shape | `batch_append = false`, leaving batching outside the gate (`!batch_append` in `gate_base`, `send_pre`); bringing it in needs a view rule "an append whose payload does not go past prev reads as an empty append" plus an equivalence proof on the follower side; see `port-audit.md` §6.5 |
 
 ## 6. As built (A3 complete, 2026-09-08)
@@ -412,7 +413,7 @@ happens" (for example, that a leader will be elected).
 | Use this | Not this | What it checks for you; what happens otherwise |
 |---|---|---|
 | `RawNode::new_gated` | `RawNode::new` | the configuration is within the range of 7.3 and the storage is empty (restarting from existing data is not supported); otherwise it returns `ConfigOutsideGate` / `StoreNotEmpty` |
-| `RawNode::step_checked` | `RawNode::step` | the message satisfies `step_pre`: snapshot messages, malformed messages, and messages that would crash raft-rs or leave the scope of the proof (B4, B10, B12, B13, B20, B22, B25, B26, B28, B29, B32, etc.) are all refused, and it returns `StepOutsideGate` / `StepInvalid`. In the spec, a refused message is the same as a packet the network dropped |
+| `RawNode::step_checked` | `RawNode::step` | the message satisfies `step_pre`: snapshot messages, malformed messages, and messages that would crash raft-rs or leave the scope of the proof (B4, B10, B12, B13, B20, B22, B25, B26, B28, B29, B32, B36, etc.) are all refused, and it returns `StepOutsideGate` / `StepInvalid`. In the spec, a refused message is the same as a packet the network dropped |
 | `RawNode::advance_checked` | `RawNode::advance` | the Ready handed back is the last one taken, and the end of the log in storage agrees with what the Ready recorded; otherwise it returns `PersistContractViolated` |
 | `RawNode::apply_conf_change_v2` | `RawNode::apply_conf_change` | no checks; it is simply the verified version; see 7.4 for its conditions |
 
@@ -458,10 +459,11 @@ requirements; we have merely written them down as preconditions.
 3. **Apply configuration changes in order (A9).** When the committed log contains a configuration entry, apply
    it by calling `apply_conf_change_v2` before `advance`, in log order (`apply_ok`).
 4. **Configuration changes that can be applied (A9, B35).** Add or remove one voter at a time, and the node
-   must belong to the initial set; a leader must not remove itself (raft-rs would crash at the next persist,
-   Finding 5 in findings.md; TiKV's approach is to have the leader step down right after applying the change);
-   the last voter must not be removed; and the leader must have no unanswered read requests when it applies
-   the change.
+   must belong to the initial set; a leader must not apply its own removal (raft-rs would crash at the next
+   persist or commit, Findings 5 and 6 in findings.md; TiKV's approach is to have the leader step down first,
+   and a leader that has stepped down applies it like any follower); the last voter must not be removed. A
+   node that has applied its own removal may keep running as a follower; do not ask it to `campaign()` (B36:
+   the call is refused).
 5. **Configuration change proposals (B34).** The nodes that `propose_conf_change` names must belong to the
    initial set.
 6. **The context of read requests (B31, B32).** It must be non-empty and must not repeat within one leader
@@ -479,8 +481,7 @@ requirements; we have merely written them down as preconditions.
 | snapshots, log compaction, `request_snapshot` | not yet modeled | A10 |
 | restarting from existing data | not yet modeled | not scheduled |
 | joint consensus, learners | not yet modeled | A9-2 |
-| a leader removing itself, removing the last voter | raft-rs crashes in the first case; in the second, raft-rs itself refuses | needs a change to raft-rs, so set aside for now under the "do not modify raft-rs" principle |
-| a leader with unanswered read requests during a membership change | the spec still lacks an action that "re-checks the quorum of pending read requests after the change" | wrap-up of A9-1 |
+| a leader applying its own removal, removing the last voter | raft-rs crashes in the first case (Findings 5 and 6); in the second, raft-rs itself refuses | needs a change to raft-rs, so set aside under the "do not modify raft-rs" principle; a follower's own removal is covered since 2026-09-27 |
 | pre-votes whose term is 2 or more above this node's and whose commit position could advance this node | the spec is stricter than it needs to be; dropped at the entry point (B26, narrowed by one step on 2026-09-24) | the proof work for removing the term guard of `LLearnCommit` is tracked separately (roadmap.md) |
 | pre-votes that a term-0 node would reject | raft-rs crashes here (#511); dropped at the entry point (B25) | needs a change to raft-rs |
 | clock-based reads, `batch_append`, asynchronous log reads | not modeled | LeaseBased never; asynchronous log reads come with A10; `batch_append` not scheduled |

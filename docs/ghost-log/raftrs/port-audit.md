@@ -681,6 +681,40 @@ and in the spec 0 means "no read attached".
 In the original `implementation/Raft` ghost-log examples (`ghost_log_exp.rs` / `ghost_log_support.rs`), the appends and
 responses gain `read_ctx: 0`.
 
+### 6.13 A9-1: a node's own removal, third cut (2026-09-27)
+
+The gate no longer requires every node to be a voter of its configuration; a follower that applies its own removal is
+inside the gate, a leader that does so stays outside it as a host contract (B35, narrowed). The spec needed no change:
+`LApplyConfChange` already applies at every role, and the election and commit quorums count only members of the
+configuration (a removed node can neither campaign, `timeout_ok`, nor be counted). What changed is the port's
+invariant and two preconditions; the executable code is untouched.
+
+| Site | Change |
+|---|---|
+| `gate_base` (`coupling.rs`) | `voters ∋ id` replaced by `voters ≠ ∅` (raft-rs refuses to remove the last voter) and `universe ∋ id` (the node is in the initial configuration; what the read queue's own-ack clause needs) |
+| `Raft::wf` | "a non-follower is promotable" narrowed to "a (pre-)candidate is promotable"; a leader need not be |
+| `gate_role` | new clause: a leader is promotable, i.e. a voter of its configuration (B35) |
+| `apply_pre` | the clause "the removed node is not this node" narrowed to "... not this node while it is leader" |
+| `post_conf_change` | new requires: a non-follower is still a voter after the change (a leader by `apply_pre`, a (pre-)candidate because it applies nothing: `gate_role`'s scan clause contradicts a committed entry waiting) |
+| `apply_conf_change` | proof of the two facts above at the call; `voters ≠ ∅` after a removal from "not the last voter" |
+| `lemma_my_id_in_config` / `lemma_timeout_ok` | now take "this node is a voter" as a premise (from `promotable` at the campaign) |
+| `maybe_commit`, `on_persist_entries` | the two `unwrap()`s of the leader's own progress: proved from `gate_role`'s new clause |
+| `wf` / `inv_mid` / `inv` | split into `*_sans_promotable` plus `promotable_ok` (a promotable node has a progress of its own): inside `apply_conf_change`, between the table's update and `post_conf_change`, a removed follower is still marked promotable, so `post_conf_change` requires `inv_sans_promotable` and re-establishes `inv` once it sets the flag |
+
+**What the verifier flagged.** With the gate relaxed and before `gate_role`'s new clause, exactly the two `unwrap()`s
+above failed their preconditions (`raft.rs` `maybe_commit` and `on_persist_entries`), plus the two proofs that follow
+from them (`apply_conf_change`'s match-view lemma for a leader's own removal; the read request's own-ack clause, cured
+by `universe ∋ id`). The precondition that discharges them lands on `RawNode::apply_conf_change_v2`: findings.md 5
+(already witnessed by the harness) and 6 (witnessed 2026-09-27, `witness_a9.rs`). The candidate "non-voter receiving
+`MsgHup`" became reachable end to end (a removed follower asked to `campaign()`): Finding 7, witnessed the same day;
+the port already refused such a `MsgHup` in `valid_incoming` (now gate row B36).
+
+The differential harness needed no change: it already skips proposing and applying the current leader's own removal
+(both builds alike) and lets followers apply theirs (cfg 5).
+Verification: 2,129 items on pinned 0.2026.08.02 and rolling 0.2026.09.21, 0 auto-trigger notes; regeneration unchanged;
+differential tests 112/112; diff-2 lint 0 (the lint now reads a removed `&&&` / `|||` clause as ghost: no executable Rust
+starts that way); `witness_a9.rs` 2/2 on upstream.
+
 ## 7. diff-2 rules (in force from A3)
 
 - Instrumentation only adds lines: every `+` line of `git diff <A2 baseline> -- src/ports/raftrs` must be

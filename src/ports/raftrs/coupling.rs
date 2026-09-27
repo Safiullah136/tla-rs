@@ -1606,7 +1606,7 @@ impl<T: Storage> Raft<T> {
         assert(g =~= acks.intersect(voters));
         lemma_idx_view_len(u, g);
         assert(self.reads_view()[k].acks == idx_view(u, acks));
-        assert(voters.len() > 0) by { assert(voters.contains(self.r.id)); }
+        assert(voters.len() > 0);
         lemma_idx_view_intersect(u, acks, voters);
         assert(self.reads_view()[k].acks.intersect(self.config_view()) == idx_view(u, g));
         assert(self.reads_view()[k].acks.intersect(self.config_view()).len() == g.len());
@@ -1813,6 +1813,11 @@ impl<T: Storage> Raft<T> {
         // the election guard `timeout_ok` when the campaign's segment closes
         &&& (self.r.state == StateRole::Candidate || self.r.state == StateRole::PreCandidate) ==>
                 log_conf_free(self.r.raft_log.log_view(), self.r.raft_log.applied as int, self.r.raft_log.committed as int)
+        // [A9 B35] a leader is a voter of its configuration: it has not applied its own
+        // removal (raft-rs keeps such a leader in office without a progress of its own and
+        // aborts on the next commit or persist: `maybe_commit`, `on_persist_entries`;
+        // findings.md 5 and 6). What the host promises through `apply_pre`.
+        &&& self.r.state == StateRole::Leader ==> self.r.promotable
     }
 
     /// The first-submission gate as state: what `RawNode::new_gated` checks
@@ -1835,7 +1840,10 @@ impl<T: Storage> Raft<T> {
         &&& self.prs.conf.learners_next@ == Set::<u64>::empty()
         &&& !self.prs.conf.auto_leave
         &&& self.prs.progress@.dom() == self.voters()
-        &&& self.voters().contains(self.r.id)
+        // [A9] the configuration is never empty (raft-rs refuses to remove the last
+        // voter: `apply_pre`); this node itself may have left it (a removed node
+        // keeps running until its host stops it)
+        &&& self.voters().len() > 0
         // [A9] recorded votes name nodes of the universe (a voter that voted may
         // have left the configuration since; the tally counts voters only)
         &&& self.prs.votes@.dom().subset_of(self.universe())
@@ -1843,6 +1851,7 @@ impl<T: Storage> Raft<T> {
         // id outside it is outside the gate); node 0 is no node (raft-rs's
         // "no vote" / "no node"); the log view ranks in this universe
         &&& self.voters().subset_of(self.universe())
+        &&& self.universe().contains(self.r.id)   // this node is a node of the initial configuration
         &&& !self.universe().contains(INVALID_ID)
         &&& self.r.raft_log.universe@ == self.universe()
         // [A9] the applied configuration index (`conf_g`, the spec's
@@ -1961,7 +1970,14 @@ impl<T: Storage> Raft<T> {
     /// is fully closed. What the port's inner mutators (reset, become_*)
     /// require and preserve while a segment is open.
     pub open spec fn inv_mid(&self) -> bool {
-        &&& self.wf()
+        &&& self.inv_mid_sans_promotable()
+        &&& self.promotable_ok()
+    }
+
+    /// [A9] `inv_mid` without `promotable_ok`: what `apply_conf_change` has after the
+    /// progress table changed and before `post_conf_change` sets `promotable` from it.
+    pub open spec fn inv_mid_sans_promotable(&self) -> bool {
+        &&& self.wf_sans_promotable()
         &&& self.gate()
         &&& self.c_bound()
         &&& self.coupled()
@@ -1970,6 +1986,12 @@ impl<T: Storage> Raft<T> {
         &&& log_inv(self.log@, self.c@)
         &&& log_wf(self.log@)
         &&& routed(self.log@)
+    }
+
+    /// [A9] `inv` without `promotable_ok` (see `inv_mid_sans_promotable`).
+    pub open spec fn inv_sans_promotable(&self) -> bool {
+        &&& self.inv_mid_sans_promotable()
+        &&& fully_closed(self.log@)
     }
 
     /// The handler-boundary invariant. Deliberately broken mid-action
@@ -3603,7 +3625,6 @@ impl<T: Storage> Raft<T> {
             self.gate_base(),
             self.c_bound(),
             crate::ports::raftrs::ProgressTracker::won_spec(self.voters(), self.prs.votes@),
-            self.voters().contains(self.r.id),
         ensures
             // [A9] the votes from members of the configuration are a majority of it
             self.votes_view().intersect(self.config_view()).len() >= majority(self.config_view()),
@@ -3633,13 +3654,12 @@ impl<T: Storage> Raft<T> {
         assert(self.config_view().len() == voters.len());
     }
 
-    /// [A9] This node's index is in its configuration.
+    /// [A9] This node's index is in its configuration when it is a voter.
     pub proof fn lemma_my_id_in_config(&self)
-        requires self.gate_base(), self.c_bound(),
+        requires self.gate_base(), self.c_bound(), self.voters().contains(self.r.id),
         ensures self.config_view().contains(self.c@.my_id),
     {
         broadcast use vstd::set::Set::lemma_map_contains;
-        assert(self.voters().contains(self.r.id));
         assert(idx_view(self.universe(), self.voters()).contains(rank(self.universe(), self.r.id)));
     }
 
@@ -3669,6 +3689,7 @@ impl<T: Storage> Raft<T> {
     pub proof fn lemma_timeout_ok(&self, s: LState)
         requires
             self.gate_base(), self.c_bound(),
+            self.voters().contains(self.r.id),   // [A9] promotable: a voter of its configuration
             s.config == self.config_view(),
             s.log == self.r.raft_log.log_view(),
             s.conf_index == self.conf_g@,
@@ -3713,8 +3734,11 @@ impl<T: Storage> Raft<T> {
         &&& exists|i: int| #[trigger] conf_entry_at(s, i) && self.conf_g@ < i <= self.r.raft_log.committed
                 && no_conf_entry_in(s, self.conf_g@, i - 1) && s.log[i - 1].change == gated_cc_view(u, v)
         &&& (v.changes[0].change_type == ConfChangeType::RemoveNode ==>
-                v.changes[0].node_id != self.r.id
-                && self.voters() != Set::<u64>::empty().insert(v.changes[0].node_id))
+                self.voters() != Set::<u64>::empty().insert(v.changes[0].node_id))
+        // [A9 B35] a leader does not apply its own removal (it steps down or transfers
+        // leadership first); a follower applying its own removal is inside the gate
+        &&& (v.changes[0].change_type == ConfChangeType::RemoveNode && v.changes[0].node_id == self.r.id ==>
+                self.r.state != StateRole::Leader)
     }
 
     /// [A9] What advancing the applied cursor asks of the host: every

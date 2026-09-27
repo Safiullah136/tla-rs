@@ -518,12 +518,27 @@ impl<T: Storage> Raft<T> {
     /// the increments raft-rs performs, and a non-follower is promotable
     /// (its own id is tracked), which is what `become_leader` relies on.
     pub open spec fn wf(&self) -> bool {
+        &&& self.wf_sans_promotable()
+        &&& self.promotable_ok()
+    }
+
+    /// `wf` without `promotable_ok`: what holds inside `apply_conf_change` between the
+    /// progress table's update and `post_conf_change`'s update of `promotable`.
+    pub open spec fn wf_sans_promotable(&self) -> bool {
         &&& self.r.wf()
         &&& self.prs.wf()
-        &&& self.r.promotable ==> self.prs.progress@.contains_key(self.r.id)
-        &&& self.r.state != StateRole::Follower ==> self.r.promotable
+        // [A9] a (pre-)candidate is promotable (`hup` campaigns only when promotable, and
+        // no configuration entry is applied during a campaign: `gate_role`); a leader
+        // need not be: it may have applied its own removal (raft-rs `post_conf_change`)
+        &&& (self.r.state == StateRole::Candidate || self.r.state == StateRole::PreCandidate) ==> self.r.promotable
         // [A8] the read bookkeeping's shape (read_only.rs)
         &&& self.r.read_only.wf()
+    }
+
+    /// A promotable node has a progress of its own (raft-rs sets `promotable` from the
+    /// applied configuration: at construction and in `post_conf_change`).
+    pub open spec fn promotable_ok(&self) -> bool {
+        self.r.promotable ==> self.prs.progress@.contains_key(self.r.id)
     }
 
     /// [port, A2] Room for one more appended entry (`become_leader` appends
@@ -1815,10 +1830,7 @@ impl<T: Storage> Raft<T> {
             }
             self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(mci as int)));
             proof {
-                assert(self.voters().contains(self.r.id));
-                assert(self.voters().len() > 0) by {
-                    if self.voters().len() == 0 { self.voters().lemma_len0_is_empty(); }
-                }
+                assert(self.voters().len() > 0);
                 let w = choose|w: Set<u64>| #[trigger] w.subset_of(self.prs.conf.voters.incoming_view())
                     && w.len() >= self.prs.conf.voters.incoming_view().len() / 2 + 1
                     && forall|v: u64| #[trigger] w.contains(v) ==> (mci > 0 ==> self.prs.progress@.contains_key(v) && self.prs.progress@[v].matched >= mci);
@@ -1829,6 +1841,9 @@ impl<T: Storage> Raft<T> {
             let (self_id, committed) = (self.id, self.raft_log.committed);
             let ghost prs0 = self.prs;
             let ghost pre = *self;
+            // [A9 B35] the leader has a progress of its own: it is a voter (`gate_role`), i.e.
+            // it has not applied its own removal (raft-rs aborts here otherwise, findings.md 6)
+            proof { assert(self.prs.progress@.contains_key(self_id)); }
             self.mut_prs()
                 .get_mut(self_id)
                 .unwrap()
@@ -2311,6 +2326,9 @@ impl<T: Storage> Raft<T> {
             let self_id = self.id;
             let ghost prs0 = self.prs;
             let ghost pre = *self;
+            // [A9 B35] a leader is a voter (`gate_role`): it has a progress of its own
+            // (raft-rs aborts here after applying its own removal, findings.md 5)
+            proof { assert(self.prs.progress@.contains_key(self_id)); }
             let pr = self.mut_prs().get_mut(self_id).unwrap();
             let updated = pr.maybe_update(index); // [port, T3] hoisted out of the `&&` chain (the `&mut` borrow must end before `maybe_commit`)
             proof {
@@ -4972,6 +4990,7 @@ impl<T: Storage> Raft<T> {
                 // and log: the campaign's writes touch neither)
                 assert(s_seg.config == pre.config_view());
                 assert(s_seg.log == pre.r.raft_log.log_view());
+                assert(pre.voters().contains(pre.r.id));   // promotable (`hup`'s requires)
                 pre.lemma_timeout_ok(s_seg);
             }
         }
@@ -5763,7 +5782,10 @@ impl<T: Storage> Raft<T> {
     // `is_some_and(closure)` as a match.
     #[verifier::rlimit(40)]
     pub fn post_conf_change(&mut self) -> (cs: ConfState)
-        requires old(self).inv(),
+        requires old(self).inv_sans_promotable(),   // [A9] `promotable` lags the table until it is set below
+            // [A9] a leader or (pre-)candidate is still a voter after the change (`apply_pre`:
+            // a leader does not apply its own removal; a (pre-)candidate applies nothing)
+            old(self).r.state != StateRole::Follower ==> old(self).voters().contains(old(self).r.id),
         ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed,
     {
@@ -6031,9 +6053,38 @@ impl<T: Storage> Raft<T> {
             // the gate: the configuration shape, the progress table, the applied index
             assert(self.prs.progress@.dom() =~= voters1);
             assert(voters1.subset_of(u));
-            assert(voters1.contains(self.r.id));
+            // [A9] the configuration stays non-empty: a removal is not of the last voter (`apply_pre`)
+            assert(voters1.len() > 0) by {
+                if is_add {
+                    assert(voters1.contains(id));
+                } else if voters0.contains(id) {
+                    assert(voters0 != Set::<u64>::empty().insert(id));
+                    if forall|x: u64| #[trigger] voters0.contains(x) ==> x == id {
+                        assert(voters0 =~= Set::<u64>::empty().insert(id));
+                    }
+                    let x = choose|x: u64| #[trigger] voters0.contains(x) && x != id;
+                    assert(voters1.contains(x));
+                } else {
+                    assert(voters1 =~= voters0);
+                }
+                if voters1.len() == 0 { voters1.lemma_len0_is_empty(); }
+            }
             assert(pre.r.raft_log.applied < i) by {
                 if i <= pre.r.raft_log.applied { assert(s0.log[i - 1].change is NoChange); }
+            }
+            // [A9] a (pre-)candidate applies nothing: no committed configuration entry waits
+            // (`gate_role`); a leader keeps its seat: the change is not its own removal (`apply_pre`)
+            if self.r.state == StateRole::Candidate || self.r.state == StateRole::PreCandidate {
+                assert(log_conf_free(pre.r.raft_log.log_view(), pre.r.raft_log.applied as int, pre.r.raft_log.committed as int));
+                assert(s0.log[i - 1].change is NoChange);
+                assert(false);
+            }
+            if self.r.state == StateRole::Leader {
+                assert(pre.r.promotable);
+                assert(pre.prs.progress@.contains_key(pre.r.id));
+                assert(voters0.contains(pre.r.id));
+                assert(is_add || id != pre.r.id);
+                assert(voters1.contains(self.r.id));
             }
             assert(log_conf_free(self.r.raft_log.log_view(), i, self.r.raft_log.applied as int));
             assert(self.gate_base());
@@ -6059,6 +6110,7 @@ impl<T: Storage> Raft<T> {
                         assert(m_new =~= pre.match_g@);
                     }
                 } else {
+                    assert(id != pre.r.id);   // [A9 B35] not the leader's own removal
                     assert(self.prs.progress@ =~= prs0.progress@.remove(id));
                     Self::lemma_match_view_remove(&pre, self, id);
                 }
@@ -6066,7 +6118,9 @@ impl<T: Storage> Raft<T> {
             }
             assert(self.role_inv());
             assert(self.wire_ok());
-            assert(self.inv_mid());
+            // [A9] `promotable` still reflects the old configuration until `post_conf_change`
+            // sets it (a removed follower is still marked promotable here)
+            assert(self.inv_mid_sans_promotable());
         }
         self.close_seg(Ghost(ActionLabel::ApplyConfChange { conf_index: i }));
         Ok(self.post_conf_change())
