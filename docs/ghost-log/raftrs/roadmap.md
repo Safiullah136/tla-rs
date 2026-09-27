@@ -2,7 +2,7 @@
 
 > Started 2026-09-06; rewritten on 2026-09-22 as "progress + remaining schedule". The process records
 > of completed phases have been deleted, and their conclusions live in the respective ledgers (see the
-> table in `../README.md` §2). Numbering uses the A line only.
+> table in `../README.md` §6). Numbering uses the A line only.
 
 ## 0. Claims and the structure of the artifacts
 
