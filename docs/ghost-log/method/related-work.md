@@ -8,8 +8,8 @@
 > pieces together: full coupling of state + I/O, a theory of Close/segment alignment, a reusable
 > serialization theorem blind to the implementation, the same artifact downgradable to runtime checking, and
 > instrumentation that adds lines without changing any.
-> When writing the paper, each cited paper's original wording must be rechecked; this document was compiled
-> from memory, and some technical details need to be calibrated against the originals.
+> When writing the paper, every characterization here must be rechecked against the cited paper itself; this
+> document was compiled from memory, and some technical details need to be calibrated against the originals.
 
 ---
 
@@ -19,7 +19,7 @@
 |---|---|---|---|
 | Igloo (OOPSLA'20) | Distributed protocols → C/Java | Traces as the spec↔code interface | Events are I/O only; alignment proved by hand for each system; no runtime tier; two-tool seam |
 | CCAL / CertiKOS (PLDI'18) | Concurrent OS kernels | **state = replay(ghost log)** | The log is the spec (not a bridge to an independent atomic spec); no segment-alignment/serialization theorem; code written anew, layer by layer |
-| IronFleet (SOSP'15) | Distributed systems (this repository's lineage) | Event traces + Lipton reduction | The reduction is a paper meta-argument (in the TCB); every impl handler is atomic (no cross-call debt / conflicting interleavings) |
+| IronFleet (SOSP'15) | Distributed systems (this repository's lineage) | Event traces + Lipton reduction | The reduction is a pen-and-paper meta-argument (in the TCB); every impl handler is atomic (no cross-call debt / conflicting interleavings) |
 | CIVL (CAV'15+) / Armada (PLDI'20) | Concurrent programs | Mechanized mover reduction, reusable strategies | No trace artifact; code must be written in their language; proof only |
 | FCSL histories (ESOP'15) / Linked-in-Time (ECOOP'17) | Concurrent data structures | Ghost event histories / **reordering events on the ghost side** | Single-object linearizability; no protocol spec, replay bridge or runtime tier |
 | IronSync/VerusSync (OSDI'23) | Shared-memory concurrency (Verus ecosystem) | Refinement to an atomic state machine | Tokenized ghost state, no trace artifact; the spec must be rewritten in token form; targets thread concurrency |
@@ -49,7 +49,7 @@ Five substantive differences:
    to the implementation.
 3. **No runtime form**: it is a pure proof chain; in this method, the same artifact can be downgraded to ③b
    checking.
-4. **Two-tool seam**: the soundness link between Isabelle↔VeriFast is both its contribution and a seam in
+4. **Two-tool seam**: the soundness link between Isabelle and VeriFast is both its contribution and a seam in
    the trust story; this method closes the loop within a single verifier.
 5. Code is re-annotated against the io-spec; there is no add-lines-without-changing-lines discipline.
 
@@ -78,7 +78,7 @@ construction, which is precisely the discipline that this method's specimens del
 deliberately break). Its Lipton reduction deals with **the interleaving of a single handler's multiple I/O
 events in the real-time trace across hosts**. It relies on the syntactic discipline that "all receives come
 before sends", and the reduction argument lives in the paper's appendix, **not in the verifier** (it is part
-of the TCB). Positioning in one sentence: this method moves IronFleet's paper-level reduction meta-argument
+of the TCB). Positioning in one sentence: this method moves IronFleet's pen-and-paper reduction meta-argument
 into the verifier, and extends its scope from "disciplined I/O granularity" to "arbitrary decomposition
 within calls, including cross-call debt and non-commutative interleavings".
 
@@ -109,17 +109,17 @@ rewritten in token form; there is no runtime form. It complements this method ra
   specifications written over the histories; a close program-logic relative of the ghost-log core (scope: a
   single concurrent object).
 - **Linked-in-Time (ECOOP'17)**: **reorders** events on the ghost side to fix the linearization order after
-  the fact; "swaps happen only in the ghost world, and the real record stays put" is the same spirit as this
+  the fact; "swaps happen only in the ghost world, and the real record stays put" is in the same spirit as this
   method (scope: a single data structure).
 - **Perennial/GoJournal/Grove (SOSP'19/21/23)**: systems verification for concurrency + crash safety
-  (Go/Iris); their crash semantics are what this method's deferred panic/crash-cut item will need to engage
-  with in the future.
+  (Go/Iris); their crash semantics are what this method's deferred panic/crash-cut item will engage with
+  in the future.
 
 ---
 
 ## 4. Runtime practice (not formal proofs; cited as evidence of demand)
 
-- **Specula (arXiv 2607.25333, 2026-07)**: LLM agents generate specs + trace validation; 48 systems / 7
+- **Specula (arXiv 2607.25333, 2026-07)**: spec generation by LLM agents + trace validation; 48 systems / 7
   languages / 249 bugs. By its own admission, all 48 systems needed model fixes, and "a model can remain
   inconsistent with the implementation in ways we did not catch". Its negative results are therefore vacuous
   (model checking may pass only because the model is missing the relevant action), and only 47.5% of the
@@ -155,11 +155,11 @@ executions can be reduced to atomic steps (IronFleet on paper / CIVL mechanized)
 specifications (FCSL); events can be reordered on the ghost side (Linked-in-Time); and practitioners already
 validate traces without any guarantee (MongoDB/etcd). **What nobody has done is combine them into a single
 artifact**: one ghost log, produced by instrumentation that adds lines without changing any, that
-simultaneously (i) is held by the verifier, through coupling, to the implementation's state and I/O;
+simultaneously (i) is tied to the implementation's state and I/O by coupling that the verifier enforces;
 (ii) formalizes event↔action alignment head-on through the theory of Close/projection/open segments;
 (iii) connects to an **independently existing atomic spec** through a serialization theorem that is proved
 once and blind to the implementation (including a mover engine for non-commutative interleavings); and
-(iv) remains a data object outside the verifier, so that it can be downgraded to runtime checking (③b) and
+(iv) remains a data object outside the verifier, one that can be downgraded to runtime checking (③b) and
 upgraded back to a full proof (③c). Machine-verified evidence:
 `src/examples/deposit{,_batch,_settle}/` (27+28+37 items) and
 `src/{protocol,implementation}/Raft/ghost_log*` (full coverage of Raft's 11/11 actions).

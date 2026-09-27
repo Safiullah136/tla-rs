@@ -2,8 +2,8 @@
 
 **Goal: show that refinement can find bugs in real code.** The core of raft-rs is a translation of etcd, so
 its protocol layer is unlikely to yield further bugs that refinement can catch (our only refinement-specific
-finding, finding 4, also sits between two optimizations that TiKV added itself). The odds of finding a bug
-depend on "how much of the code is the authors making their own protocol decisions", so this survey looks
+finding, finding 4, also arises from the interplay of two optimizations that TiKV added itself). The odds of
+finding a bug depend on "how many places in the code are the authors' own protocol decisions", so this survey looks
 specifically for Rust Raft implementations whose **protocol logic the authors wrote themselves and which
 are still immature**.
 
@@ -24,7 +24,7 @@ since it is meant to answer "does the method only work for Raft?").
 - The protocol logic is implemented in-house, not a wrapper around raft-rs / openraft;
 - The core is synchronous (our method is expensive for async code; async is cheap only when "the wait
   happens at the start of an action"; see the discussion in the roadmap);
-- It has some users or attention; not a zero-user paper prototype or course project.
+- It has some users or following, and is not a zero-user paper prototype or course project.
 
 ## Method
 
@@ -56,7 +56,7 @@ raft-lite, one-file-raft (async with no TLA+, or too small); for openraft and as
    maintained by one person, but has real downloads; 6,000 lines, estimated at 1–2 weeks (less if we do
    only elections and replication).
 2. **Second: toydb.** Its structure fits just as well and it has fewer features, so the odds of finding a
-   bug are lower; but it has many readers, so any problem we find would be convincing.
+   bug are low; but it has many readers, so any problem we find would be convincing.
 3. **d-engine as the fallback.** Its draw is the author's own TLA+ spec, which would let us try the "use the
    authors' spec directly" route (route B in `spec-sourcing.md`); its large async codebase makes it
    expensive.

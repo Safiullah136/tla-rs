@@ -18,11 +18,11 @@ liveness, and do not model crash recovery. Reference point: raft-rs, a synchrono
 |---|---|---|---|---|---|---|---|
 | tikv/raft-rs | Raft | Synchronous, 6K, 0 async/unsafe/atomic | Available | 4: 0/1/3/0/0 | 1 (panic) | Done | Baseline |
 | openraft | Raft (vote partial order, lease, prevote, N-way joint) | Engine 3.9K + dependencies 5.5K, 1 async fn, 0 unsafe/atomic/HashMap; ~250 lines of decision logic remain in raft_core | Needs a fork of the spec (std mode 1–2 weeks + 1 week of proof review; adv mode +6–9 weeks) | 0 by TLC (447 million states), 1 audit finding at debug_assert level | — | 7–9 weeks (std) | Optional: best shape, but still Raft and no bug story |
-| async-raft | Raft | 2.5K core, 42 async fn / 115 await, storage awaited inline | Reuse ours | 8: 4/0/3/1/0 (TLC 5 + review 3) | 4 (the commit pre-check and the optimistic initial matchIndex fail to close directly; reads and snapshots need spec extensions) | 5–7 weeks | No (dead since 2021; port = rewrite) |
+| async-raft | Raft | 2.5K core, 42 async fn / 115 await, storage awaited inline | Reuse ours | 8: 4/0/3/1/0 (TLC 5 + review 3) | 4 (the commit pre-check and the optimistic initial matchIndex would show up directly as failures to close; reads and snapshots need spec extensions) | 5–7 weeks | No (dead since 2021; port = rewrite) |
 | AptosBFT / Jolteon | 2-chain HotStuff | SafetyRules etc. ~3.5K synchronous, 0 async/lock/atomic; RoundManager 2.1K all async + `Arc<Mutex<SafetyRules>>` | No TLA+; LiDO (PLDI'24, Coq) proved Jolteon's safety + liveness and can serve as a blueprint | 1: 0/0/0/1/0 (double vote from signing before persisting; upstream #18298 closed, maintainers do not acknowledge it) | 0 (needs a crash model) | 3.5–5 months | Recommended (conditional): best-fitting shape and the proof has a blueprint, but no bug story |
 | Sui / Mysticeti-C | DAG BFT | Core is synchronous and command-driven, 6.5K production LOC, 0 async/unsafe/atomic; but `Arc<RwLock<DagState>>` is shared across tasks, 64 BTreeMap uses, ~160 abort points | No TLA+; S&P'26 Rocq (LiDO-DAG) protocol-level proof, not portable | 2: 0/2/0/0/0 (both found by TLC, neither fixed) | 2 (hit directly by panic-freedom) | 5–7 months | Optional: cleanest bug story, highest cost (8–12 weeks of DAG proof) |
 | Autobahn | Slot-pipelined BFT + DAG dissemination | 2.7K core, 0 unsafe/lock, but 26 async fn / 88 await, 147 unwrap, HashMap iteration order determines commit order | No spec/proof of any kind that can be ported | 21: 12/5/3/1/0 (TLC 3 + review 18; 15 confirmed by the authors by email) | 11 definite + 7 conditional | 4.5–6 months | Optional: largest overlap with Specula, but 17 stars, unmaintained, and the cryptography is a FIXME |
-| spdm-rs | Device authentication / AKE session protocol (DMTF SPDM) | 20K core, `no_std` + `forbid(unsafe)`, 0 atomic/HashMap, `maybe_async` fully synchronous under `is_sync` (confirmed to compile); 21 `handle_*` responders + a 7-state connection machine + a 3-state session machine; post-send state transitions have to be moved into step | None; the Tamarin models (USENIX Sec'23/CCS'25) only provide a list of properties | 10: 6/1/2/0/0 (+1 policy; 8 confirmed by developers; 3 fixed, 3 still at HEAD) | 5–6 | 3–4.5 months | Optional (strong second tier): a different protocol family, 60% of bugs safety-type, maintained by Intel |
+| spdm-rs | Device authentication / AKE session protocol (DMTF SPDM) | 20K core, `no_std` + `forbid(unsafe)`, 0 atomic/HashMap, `maybe_async` fully synchronous under `is_sync` (confirmed to compile); 21 `handle_*` responders + a 7-state connection machine + a 3-state session machine; post-send state transitions have to be moved into step | None; the Tamarin models (USENIX Sec'23/CCS'25) only provide a list of properties | 10: 6/1/2/0/0 (+1 policy; 8 confirmed by developers; 3 fixed, 3 still at HEAD) | 5–6 | 3–4.5 months | Optional (strong runner-up): a different protocol family, 60% of bugs safety-type, maintained by Intel |
 | HotShot | HotStuff-2 | 10.5K, 96 async fn, all state in `Arc<RwLock<Consensus>>`, 3 unsafe ManuallyDrop | No machine-checked proof of HotStuff-2 | 6: 1/0/1/2/0 (+2 conditional) | 1 | 8–11 months | No (archived; port = reimplementation) |
 | Aptos Quorum Store | Narwhal-style dissemination (no consistency property) | DashMap + AtomicU64 with mixed orderings, a spawn per message, 6 select! | — | 2: 0/1/1/0/0 (both from review/tests) | 0 | — | No |
 | arc-swap | Lock-free pointer | 37 unsafe, 53 Atomic, 27+~115 Ordering | — | 8: 0/1/0/0/7 | 0 | — | No (weak memory) |
@@ -41,8 +41,8 @@ Store and async-raft are "No".**
 Three firm conclusions:
 
 1. **The concurrency libraries are out as a family** (arc-swap / papaya / kanal / left-right): their bugs are
-   fundamentally about memory ordering and UAF, and Verus has no weak-memory model; the right tools to
-   compare against for them are loom/GenMC-style stateless model checking or VerusSync, not us. Our search
+   fundamentally about memory ordering and UAF, and Verus has no weak-memory model; the relevant tools
+   for them are loom/GenMC-style stateless model checking or VerusSync, not us. Our search
    found no Rust verifier (Verus/Prusti/Creusot/Kani) that has verified any of these four crates.
 2. **The cost is set by the spec + proof, not by the code.** For all four feasible systems, porting the code
    is on the order of 4–8 weeks; the difference lies in the proof: openraft can fork our Raft proof (a matter
@@ -60,13 +60,13 @@ The three case studies are positioned as raft-rs (done, the most complex, deploy
 repositories that are "well known, need not be this complex, and preferably come from a different protocol
 family". By this standard:
 
-- **Second: spdm-rs (Recommended).** The only system that satisfies all of "a different protocol family + a
+- **Second: spdm-rs (recommended).** The only system that satisfies all of "a different protocol family + a
   direct head-to-head with Specula + bugs mostly safety-type + an acceptable code shape". `no_std`,
   `forbid(unsafe)`, zero atomics, purely synchronous under `is_sync`, a cryptography boundary through `fn`
   pointers: a portable shape that is rare in real security libraries. DMTF SPDM is the underlying standard for
   PCIe/CXL IDE and TDISP, and CVE-2023-31127 shows that state-machine bugs in this protocol are real and
   serious. Budget: 3–4.5 months. The main risk is writing a two-role spec from a prose standard and proving
-  it through to transcript/key agreement; the property list from the Tamarin papers has to serve as an
+  it through to transcript/key consistency; the property list from the Tamarin papers has to serve as an
   external anchor for the spec, so that the spec does not become a restatement of spdm-rs's own reading of
   the standard.
 - **Third: one of two.** If a BFT family is wanted, choose **AptosBFT** (the SafetyRules layer is a

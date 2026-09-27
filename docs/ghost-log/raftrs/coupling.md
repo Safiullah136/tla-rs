@@ -1,7 +1,7 @@
 # Coupling design for raft-rs (A3): views, the emission rule, sites and boundary conditions
 
 > Written on 2026-09-08 as the working blueprint for A3; now that A3 is done, it serves as the design note
-> for the coupling layer `src/ports/raftrs/coupling.rs`. Subject: the core paths of `src/ports/raftrs/`
+> for the coupling layer `src/ports/raftrs/coupling.rs`. Scope: the core paths of `src/ports/raftrs/`
 > reachable under the configuration gate (`port-audit.md` §3.3). Target: the 17 actions of
 > `src/protocol/Raft/raft.rs`. The criterion is the closure lens: **every write to a marked field and every
 > push onto `msgs` must be attributed to an action**. A write or send that no action owns is a hard blocker;
@@ -30,11 +30,11 @@ unmarked fields are private implementation state, and writes to them do not ente
 | `commit_index` | `RaftLog.committed` | direct | written by `commit_to` / `maybe_commit` |
 | `votes_granted` | `prs.votes: HashMap<u64,bool>` | **V1 role-frozen view** (§1.1) | written by `record_vote`, cleared by `reset_votes` |
 | `match_index` | `prs.progress[id].matched` | **V2 leader-frozen view** (§1.1) | written by `maybe_update`, cleared by `reset` |
-| `next_index` | `prs.progress[id].next_idx` | **V3 ghost shadow** (§1.1), not coupled | the shadow is written only when three actions close |
+| `next_index` | `prs.progress[id].next_idx` | **V3 ghost shadow** (§1.1), not coupled | the shadow is written only when one of three actions closes |
 | `config` | `prs.conf.voters.incoming` | **V5** (A9) `idx_view(universe, voters)`: the ranks of the voters in the static universe | written by `apply_conf_change` (`Set Config`); `LoadConfig` at construction |
 | `conf_index` | none (raft-rs only has `pending_conf_index`) | **V5** ghost shadow `conf_g` | written by `apply_conf_change` (`Set ConfIndex`); gate: no configuration entry in `(conf_g, applied]` |
 
-Unmarked (private to the implementation; writes are not recorded in the ledger): `leader_id`, `election_elapsed`,
+Unmarked (private to the implementation; writes to them are not recorded): `leader_id`, `election_elapsed`,
 `heartbeat_elapsed`, `randomized_election_timeout`, `lead_transferee`, `pending_conf_index`, `read_only`,
 `read_states`, `pending_request_snapshot`, `uncommitted_state`, `max_committed_size_per_ready`,
 `RaftLog.applied` / `persisted` / the window structure of unstable, the `state` / `paused` /
@@ -73,13 +73,13 @@ raft.tla). Direct coupling does not close, so we use "role-frozen" views instead
 | `MsgRequestVoteResponse{term, from, reject, commit, commit_term}` | two components: `VoteResponse{term, granted: !reject, voter: from}` + `CommitInfo{term, commit, commit_term}` | on the grant path the commit fields are the default 0/0 (an empty share); component 1 is recorded as an `LShareCommit` segment before the wire message is sent |
 | `MsgAppend{term, from, index, log_term, entries, commit}` | `AppendEntries{term, leader: from, prev_index: index, prev_term: log_term, entry_term: entries[0].term ∣ 0, value: value_view(entries[0].data) ∣ 0, has_entry: len == 1, leader_commit: commit}` | the configuration gate `max_size_per_msg = 0` makes `entries()` return at most one entry (`limit_size` always keeps the first) |
 | `MsgHeartbeat{term, from, commit, context}` | `AppendEntries{term, leader: from, prev_index: 0, prev_term: 0, entry_term: 0, value: 0, has_entry: false, leader_commit: commit, read_ctx}`; **A8**: `read_ctx` is `ctx_view(context)` when `context` is non-empty and 0 otherwise (before 2026-09-25 a heartbeat carrying a context read as two components, component 1 being `ReadProbe`) | heartbeat view; `ctx_view` is an injective encoding of byte strings as integers, and every non-empty string maps to a value ≥ 1 (`coupling.rs`) |
-| `MsgAppendResponse{term, from, index, reject, reject_hint, log_term, commit}` | `AppendResponse{term, success: !reject ∧ index > 0, match_index: if reject { 0 } else { index }, follower: from}` | on a reject, the view legitimately forgets `index` (= the requested prev), `reject_hint` and `log_term`; it legitimately forgets `commit` as well. **A7-2**: a non-reject response with `index == 0` claims no match (raft-rs's reply to a lower-term leader and its accept reply to an empty AE with prev 0 both have this wire shape); it reads as a 0-reject of `LRejectAppendEntries` (the spec's fourth guard) |
+| `MsgAppendResponse{term, from, index, reject, reject_hint, log_term, commit}` | `AppendResponse{term, success: !reject ∧ index > 0, match_index: if reject { 0 } else { index }, follower: from}` | on a reject, the view legitimately forgets `index` (= the requested prev), `reject_hint` and `log_term`; `commit` is legitimately forgotten in both cases. **A7-2**: a non-reject response with `index == 0` claims no match (raft-rs's reply to a lower-term leader and its accept reply to an empty AE with prev 0 both have this wire shape); it reads as `LRejectAppendEntries` refusing at 0 (the spec's fourth guard) |
 | `MsgHeartbeatResponse{term, from, commit, context}` | `AppendResponse{term, success: true, match_index: 0, follower: from, read_ctx}`, with `read_ctx` as above (**A8**; before 2026-09-25 component 1 was `ReadAck`) | matches the response of `LFollowerHeartbeat`; when `read_ctx` is non-zero the leader opens a separate Recv group to close `LReadRecvAck` |
 | `MsgReadIndexResp{term, from, to, index, entries}` (A8) | `ReadIndexResp{term, ctx: ctx_view(entries[0].data), index, origin: rank(to)}` | the answer to a forwarded read; on the follower side it goes through `LLearnCommit(term, index, term)` (the read answer carries the leader's commit position itself, so it is not split into components); the composition theorem routes it by `origin` (`pkt_dst`) |
-| `MsgHup` / `MsgBeat` / `MsgPropose` (local) | open a group with trigger `Tick` | not network messages; they do not enter the view |
+| `MsgHup` / `MsgBeat` / `MsgPropose` (local) | open a group with a `Tick` trigger | not network messages; they do not enter the view |
 | `MsgRequestPreVote{term, from, index, log_term, commit, commit_term}` (A7-2) | `CommitInfo{term: term − 1, commit, commit_term}` (one component: the pre-vote round itself changes no modeled state, and the model sees only the commit position it carries) | built by `campaign_kind(PreElection)`, with `term = self.term + 1`; on the spec side it is `LShareCommit` (since 2026-09-24; before that it was a `PreVote` message) |
-| `MsgRequestPreVoteResponse{term, from, reject, commit, commit_term}` (A7-2) | reject: `CommitInfo{term, commit, commit_term}`; grant: not modeled (a zero-component message: `msg_view_count` is 0, and no Recv group is opened on receipt: `recv_modeled`) | on the grant path commit is 0/0 (B24; this is now the precondition of the view convention that treats grant replies as zero-component messages) |
-| `MsgSnapshot`, `MsgSnapStatus`, `MsgUnreachable`, `MsgTransferLeader`, `MsgTimeoutNow`, `MsgReadIndex`, `MsgCheckQuorum` | none | unmodeled types: zero-semantics messages, outside the certificate (E1 of A7-1); `MsgReadIndex` (a local or forwarded read request) opens a Tick group on the leader side that closes `LReadRequest` |
+| `MsgRequestPreVoteResponse{term, from, reject, commit, commit_term}` (A7-2) | reject: `CommitInfo{term, commit, commit_term}`; grant: not modeled (a zero-component message: `msg_view_count` is 0, and no Recv group is opened on receipt: `recv_modeled`) | on the grant path commit is 0/0 (B24; this is now the premise of the view convention that treats grant replies as zero-component messages) |
+| `MsgSnapshot`, `MsgSnapStatus`, `MsgUnreachable`, `MsgTransferLeader`, `MsgTimeoutNow`, `MsgReadIndex`, `MsgCheckQuorum` | none | unmodeled types: zero-semantics messages, outside the certificate (E1 as amended in A7-1); `MsgReadIndex` (a local or forwarded read request) opens a Tick group on the leader side that closes `LReadRequest` |
 
 `send()` fills in `m.term = self.term` for every non-vote message, so the `term` of each AppendEntries or
 response is the current term at send time, matching the `term` field of the spec message.
@@ -97,7 +97,7 @@ and each of these messages corresponds to one `LSendAppendEntries` segment. The 
 > **A7-1 (2026-09-22)**: wire messages of unmodeled types (the two pre-vote types, forwarded MsgPropose,
 > MsgTransferLeader, MsgTimeoutNow) carry no obligation at all. Each is a wire message standing for "zero
 > semantic messages" (k = 0 in BR1) and lies outside the certificate; the receiver does not open a Recv group
-> for it either (the `wire` flag in `step` is decided by modeled type, no longer by `term != 0`).
+> for it either (the `wire` flag in `step` is decided by whether the type is modeled, no longer by `term != 0`).
 > Code: `wire_ok = ∀ m ∈ msgs. wire_msg_ok(m)`, `wire_msg_ok(m) =
 > modeled(m) ⟹ from == id ∧ wire_recorded(m)`; new lemma `lemma_wire_ok_unmodeled`.
 
@@ -122,17 +122,17 @@ theorem untouched.
 > and group 0 reuses the Recv opened by `step`. The intermediate states `append_state(s0, m, i)` are pure ghost
 > (iterated entry by entry through the spec's `ae_log_after` / `ae_commit_after`), and only at the exit are they
 > required to equal the exec state. Soundness rests on two lemmas:
-> `lemma_append_decomposition`: every component satisfies `prev_log_ok` / `truncate_ok` (components before
+> `lemma_append_decomposition` shows that every component satisfies `prev_log_ok` / `truncate_ok` (components before
 > the conflict match position by position, the conflicting component truncates above commit, and later
 > components append at the end), and the log / commit after step k are exactly `maybe_append`'s
 > `take(conflict−1) + entries[conflict..]` and `max(commit, min(lc, prev+k))`;
-> `lemma_append_groups`: each of the k groups meets its close obligation (label fields = component fields,
+> `lemma_append_groups` shows that each of the k groups meets its close obligation (label fields = component fields,
 > and the response goes back to src).
 > The first k−1 responses have 0 wire copies; the response on the wire (index = prev + k) is resp_{k−1}, which
 > is already in the log (`lemma_wire_ok_copy`). When prev does not match, only component 0 is received
 > (`LRejectAppendEntries`) and the other components are not (the packet stays in the network, which is
 > allowed); the `m.index < committed` shortcut likewise receives only component 0.
-> A single entry or an empty append takes the original path unchanged (`lemma_follower_append_action`).
+> An append with one entry or none takes the original path, unchanged (`lemma_follower_append_action`).
 > **No swap**: there is no observable point in between, and every write is deferred to the exit and reconciled
 > there (the criterion of roadmap §3).
 
@@ -146,7 +146,7 @@ with no `Set` and no `Send` is rolled back (stutter).
 
 | Branch | Effect | Attribution |
 |---|---|---|
-| `m.term > self.term` | `become_follower(m.term, ·)`: `reset` → `[term := m.term] [vote := 0] (timers, leader_id, ...) [votes := ∅]` (V1: the Follower view is ∅) `(reset each progress)` (V2: frozen on leaving Leader; for a non-Leader the view does not move); `[state := Follower]` | ⇒ `LStepDown(new_term = m.term)` |
+| `m.term > self.term` | `become_follower(m.term, ·)`: `reset` → `[term := m.term] [vote := 0] (timers, leader_id, ...) [votes := ∅]` (V1: the Follower view is ∅) `(reset each progress)` (V2: frozen on leaving Leader; for a non-Leader the view does not change); `[state := Follower]` | ⇒ `LStepDown(new_term = m.term)` |
 | `m.term < self.term`, all other types | no reply, returns immediately (group rolled back) | stutter (the spec allows the stale-term branches of `LRejectVote`/`LRejectAppendEntries`, but raft-rs chooses not to send) |
 | `m.term > self.term`, a (Pre)Vote under `check_quorum` with an unexpired lease (A7-4) | ignored, term unchanged, `settle` rolls back the group | stutter |
 | `m.term < self.term`, an Append / Heartbeat from a lower-term leader under `pre_vote` (A7-2) | `→ MsgAppendResponse{term: self.term}` (index 0, non-reject) | ⇒ `LRejectAppendEntries` (first guard `ae_term < current_term`; the view reads a non-reject response with index 0 as a 0-reject) |
@@ -160,10 +160,10 @@ with no `Set` and no `Send` is rolled back (stutter).
 
 | Step | Effect | Attribution |
 |---|---|---|
-| `become_candidate` | `reset(term+1)`: `[term += 1] [vote := 0]` (then) `[vote := self]` `[votes := ∅]` `(progress reset)`; `[state := Candidate]` | one segment together with the next row |
+| `become_candidate` | `reset(term+1)`: `[term += 1] [vote := 0]` (then) `[vote := self]` `[votes := ∅]` `(progress reset)`; `[state := Candidate]` | forms one segment with the next row |
 | `poll(self, true)` | `[votes := {self}]` (V1) | ⇒ `LTimeout` (same segment as the previous row; for `sent` see the next row) |
 | for each voter ≠ self | `→ MsgRequestVote{term, last_index, last_term, commit, commit_term}` | semantic `Send(RequestVote)` (the `LTimeout` segment) + `Send(CommitInfo)` (the `LShareCommit` segment right after it, in the same Tick group); N wire copies, each with two components (E1) |
-| `poll` Wins immediately (single node) | see `become_leader` in 3.2 | the same group goes on to close `LBecomeLeader` and `LClientRequest` |
+| `poll` returns Won immediately (single node) | see `become_leader` in 3.2 | the same group goes on to close `LBecomeLeader` and `LClientRequest` |
 
 In `hup`, `has_unapplied_conf_changes` is a pure read (always false inside the gate); a Leader that receives
 MsgHup returns immediately (stutter).
@@ -187,13 +187,13 @@ to Follower, so the Follower requirement of `LGrantVote` holds for the view (A7-
 |---|---|---|
 | `can_vote` (under pre-vote, `m.term > self.term` suffices) `∧ up_to_date ∧ priority` | `→ MsgRequestPreVoteResponse{term: m.term, granted}` (records no vote, does not reset elapsed) | the reply is not modeled (a zero-component message); the request's group is rolled back by `settle` |
 | otherwise | `→ MsgRequestPreVoteResponse{term: self.term, reject, commit, commit_term}`; then `maybe_commit_by_vote` | ⇒ `LShareCommit` (the reply is the node's own commit position); when `self.term == 0`, raft-rs sends term 0 (#511, **B25**) |
-| `maybe_commit_by_vote` (tail of the reject path) | same as for RequestVote | ⇒ `LLearnCommit(info_term = m.term − 1)` (the term in the view is the candidate's own); when `m.term − 1 > self.term` the spec's `info_term <= current_term` does not hold, and **B26** keeps this path outside the boundary (since 2026-09-24 it is one step narrower than before: `m.term == self.term + 1` is let through) |
+| `maybe_commit_by_vote` (tail of the reject path) | same as for RequestVote | ⇒ `LLearnCommit(info_term = m.term − 1)` (the term in the view is the candidate's own); when `m.term − 1 > self.term` the spec's `info_term <= current_term` does not hold, and **B26** excludes this path at the boundary (since 2026-09-24 the exclusion is one step narrower than before: `m.term == self.term + 1` is let through) |
 
 **`campaign_kind(PreElection)`** (Tick group, A7-2): `become_pre_candidate` (coming from Candidate, it first
 closes `LLoseElection`; coming from Follower, there is no ghost write: the role view is unchanged and the
 vote-count view stays ∅); `poll(self, true)` is unmarked (V1 is frozen at ∅ under PreCandidate);
 `open_tick` → `Send(CommitInfo{term, commit, commit_term})` → close `LShareCommit` (the entire content of the
-pre-vote request); N wire copies. A single node Wins immediately: `settle` rolls back the empty group, and then
+pre-vote request); N wire copies. A single node wins immediately: `settle` rolls back the empty group, and then
 `campaign_kind(Election)` runs.
 
 **`MsgRequestPreVoteResponse` in `step_candidate`** (PreCandidate, A7-2) → `poll(from, !reject)`:
@@ -202,7 +202,7 @@ pre-vote request); N wire copies. A single node Wins immediately: `settle` rolls
 |---|---|---|
 | Pending / Lost | `(votes[from] := ·)`; on Lost, `become_follower(term, INVALID)` with no ghost write | stutter (the group is rolled back by `settle`) |
 | Won | `settle` rolls back this message's empty group, then `campaign_kind(Election)`: the same Tick group as in the first table of 3.2 | ⇒ `LTimeout` (+ `LBecomeLeader`… for a single node) |
-| then `maybe_commit_by_vote` | a grant reply has commit 0/0 (B24) and returns immediately; a reject reply cannot produce a win | first `settle` (empty groups rolled back, closed ones kept), then reopen a `Recv(CommitInfo)` group as in 3.2: the certificate does not depend on the vote-counting fact that "a rejection cannot win" |
+| then `maybe_commit_by_vote` | on a grant reply, whose commit is 0/0 (B24), it returns immediately; a reject reply cannot produce a win | first `settle` (empty groups rolled back, closed ones kept), then reopen a `Recv(CommitInfo)` group as in 3.2: the certificate does not depend on the vote-counting fact that "a rejection cannot win" |
 
 **`MsgRequestVoteResponse` in `step_candidate`** → `poll(from, !reject)`:
 
@@ -210,11 +210,11 @@ pre-vote request); N wire copies. A single node Wins immediately: `settle` rolls
 |---|---|---|
 | Pending, granted | `[votes += from]` (V1) | ⇒ `LReceiveVoteGranted` (`vote_term == current_term` is guaranteed by the prelude) |
 | Pending, rejected | `(votes[from] := false)` | stutter (the rejection count is unmarked) |
-| Won | `become_leader`: `reset(term)` (same term, so term/vote do not change; `reset_votes` clears the concrete values and V1 freezes; all progress is zeroed, so the V2 view is ∅); `(leader_id)`; `[state := Leader]`; `(uncommitted_state, self progress become_replicate, pending_conf_index)` | ⇒ `LBecomeLeader` (`votes_granted.len() >= quorum` follows from the majority in `tally_votes`, which needs `c_bound`: `c.servers` = voters) |
+| Won | `become_leader`: `reset(term)` (same term, so term/vote do not change; `reset_votes` clears the concrete values and V1 freezes; all progress is zeroed, so the V2 view is ∅); `(leader_id)`; `[state := Leader]`; `(uncommitted_state, self progress become_replicate, pending_conf_index)` | ⇒ `LBecomeLeader` (`votes_granted.len() >= quorum` follows from the majority in `tally_votes`; this needs `c_bound`: `c.servers` = voters) |
 | Won (cont.) | `append_entry([Entry::default()])` → `[log.push({term, empty})]` | ⇒ `LClientRequest(value_view(empty))`, the second segment of the same group |
 | Won (cont.) | `bcast_append` → one `MsgAppend` per follower | each ⇒ `LSendAppendEntries` (see 3.3) |
 | Lost | `become_follower(term, INVALID)` (same term): `[votes := ∅]` `[state := Follower]` `(progress reset)` | ⇒ `LLoseElection` |
-| then `maybe_commit_by_vote(&m)` | same as in 3.2 | ⇒ `LLearnCommit` (the group is `settle`d first, then a `Recv(CommitInfo)` is reopened; a newly elected Leader returns immediately) |
+| then `maybe_commit_by_vote(&m)` | same as in 3.2 | ⇒ `LLearnCommit` (the group is `settle`d first, then a `Recv(CommitInfo)` group is reopened; a newly elected Leader returns immediately) |
 
 **`MsgAppend` / `MsgHeartbeat` in `step_candidate` (same term)**: `become_follower(m.term, from)` in the same
 term → `[votes := ∅] [state := Follower]` ⇒ `LLoseElection` (the return-to-follower branch of raft.tla); the
@@ -230,7 +230,7 @@ message is then handled as in 3.3.
 | `entries(next_idx)` yields 1 entry | `prepare_send_entries`: `→ MsgAppend{index: next-1, log_term: term(next-1), entries, commit: committed}`; `(pr.update_state)`: in Replicate `(next_idx := last+1, ins.add)`, in Probe `(pause)` | ⇒ `LSendAppendEntries(has_entry, entry_term = entry.term, lc = committed)`; `ae_payload_ok` comes from the functional ensures of `entries()`/`term()`; the V3 shadow is untouched |
 | yields 0 entries and `allow_empty` (the follower has caught up, `next = last+1`) | `→ MsgAppend{index: last, log_term, [], commit}` | ⇒ `LSendAppendEntries(!has_entry, prev = last)`; with prev > 0 there is no heartbeat constraint; prev = 0 happens only when the leader's log is empty, in which case `committed = 0` and `heartbeat_commit_ok` is trivial |
 | yields 0 entries and `!allow_empty` (end of the aggressive loop) | none | stutter |
-| `entries()` fails | inside the gate Storage neither compacts nor goes async, so this is unreachable | — |
+| `entries()` fails | inside the gate, Storage neither compacts nor goes async, so this is unreachable | — |
 
 **`bcast_heartbeat` → `send_heartbeat`** (one segment per follower): `→ MsgHeartbeat{commit: min(pr.matched, committed)}`
 ⇒ `LSendAppendEntries(!has_entry, prev 0, lc = min(matched, committed))`; `heartbeat_commit_ok`: when
@@ -283,7 +283,7 @@ the result of `commit_to`.
 
 ### 3.5 Host loop and initialization
 
-- `RawNode::ready` / `advance*`: `stable_entries` / `stable_snap` only move unstable entries into store, so
+- `RawNode::ready` / `advance*`: `stable_entries` / `stable_snap` only move unstable entries into the store, so
   `log_view` is unchanged (already proved by the functional ensures of A3 α); `msgs` is taken out (the consumer
   end of the emission coupling); no marked writes.
 - `commit_apply`: `(applied)`; `auto_leave` is outside the gate.
@@ -309,29 +309,29 @@ the result of `commit_to`.
 | `LFollowerHeartbeat` | `handle_heartbeat` (**A8**: the response carries back the heartbeat's `read_ctx`; before 2026-09-25 the echo was recorded as a separate segment closing `LReadAck`, with both segments before the wire push, `lemma_wire_ok_send2`) | Recv(heartbeat view of AppendEntries) |
 | `LLearnCommit` (called `LCommitByVote` before 2026-09-24) | `maybe_commit_by_vote` (the reject-vote path and the vote-response path): reopens a Recv group to receive the message's `CommitInfo` component | Recv(CommitInfo) |
 | `LShareCommit` (since 2026-09-24, replacing A7-2's `LPreVote` / `LGrantPreVote` / `LRejectPreVote`) | `campaign_kind` (the commit position of a vote / pre-vote request, `share_commit_seg`); component 1 of the reply in the vote branch of `step` (recorded before the wire message is sent); the PreVote reject branch of `step` (including the empty share of the `<` prelude) | inside either a Tick or a Recv group (spontaneous, broadcast) |
-| `LReadRequest` (A8) | the `MsgReadIndex` arm of `step_leader`, split out as `step_leader_read_index` (`step_leader` itself has reached its rlimit): the `commit_to_current_term` guard → `add_request` enqueues (since 2026-09-25 a single node also enqueues first, `[port, T3]`); then a single node goes through `settle_reads` (its own ack is a quorum: `LReadAnswer`), while a multi-node cluster broadcasts heartbeats carrying the context | Tick (`MsgReadIndex` is a local / forwarded message) |
-| `LReadRecvAck` (A8) | the read tail of `handle_heartbeat_response`, split out as `handle_read_ack` (also because of the rlimit): it closes as soon as `recv_ack` (`[pending_reads]`) runs; rolled back if the ctx is no longer pending | Recv(AppendResponse with non-zero `read_ctx`): the response itself is first rolled back once as a stutter, then the read tail opens a new Recv group (before 2026-09-25 it opened on the response's component 1, `ReadAck`) |
-| `LReadAnswer` (since 2026-09-25, a general action split out of `LReadRequest` / `LReadRecvAck`) | `answer_reads` (the `advance` loop shared by three call sites, `[port, T3]`): once `has_quorum` is true, `advance` (`[pending_reads] [served_ctxs]`) → `→ MsgReadIndexResp` for each read. Call sites: `handle_read_ack` (the echoes reach a quorum), `settle_reads` (a read a single node has just enqueued; the re-check in `post_conf_change`: the leader acking itself again is a no-op, since `reads_ok` guarantees its own ack is already in, and `has_quorum` is then evaluated under the new configuration) | spontaneous; inside either a Tick or a Recv group (answers are routed by the origin in the message) |
+| `LReadRequest` (A8) | the `MsgReadIndex` arm of `step_leader`, split out as `step_leader_read_index` (`step_leader` itself has reached its rlimit): the `commit_to_current_term` guard → `add_request` enqueues (since 2026-09-25 a single node also enqueues first, `[port, T3]`); then a single node goes through `settle_reads` (its own ack is a quorum: `LReadAnswer`), while with multiple nodes the leader broadcasts heartbeats carrying the context | Tick (`MsgReadIndex` is a local / forwarded message) |
+| `LReadRecvAck` (A8) | the read tail of `handle_heartbeat_response`, split out as `handle_read_ack` (also because of the rlimit): it closes as soon as `recv_ack` (`[pending_reads]`) runs; if the ctx is no longer pending, the group is rolled back | Recv(AppendResponse with non-zero `read_ctx`): the response itself is first rolled back once as a stutter, then the read tail opens a new Recv group (before 2026-09-25 it opened on the response's component 1, `ReadAck`) |
+| `LReadAnswer` (since 2026-09-25, a general action split out of `LReadRequest` / `LReadRecvAck`) | `answer_reads` (the `advance` loop shared by three call sites, `[port, T3]`): once `has_quorum` is true, `advance` (`[pending_reads] [served_ctxs]`) → `→ MsgReadIndexResp` for each read. Call sites: `handle_read_ack` (the echoes reach a quorum), `settle_reads` (a read just enqueued on a single node; the re-check in `post_conf_change`: the leader acking itself again is a no-op, since `reads_ok` guarantees its own ack is already in, and `has_quorum` is then evaluated under the new configuration) | spontaneous; inside either a Tick or a Recv group (answers are routed by the origin in the message) |
 | `LLearnCommit` (A8 source) | `MsgReadIndexResp` in `step_follower`: `read_states.push` (host output, not modeled) + `maybe_commit(index, term)` | Recv(ReadIndexResp) |
 
 ## 5. Blockers and open items
 
-| # | Type | Content | Resolution |
+| # | Type | Issue | Resolution |
 |---|---|---|---|
-| **B1** | spec relaxation | raft-rs's `can_vote` has one extra condition: when `vote == INVALID` it also requires `leader_id == INVALID` (a node that already knows a leader in this term refuses to vote; etcd's anti-disruption rule). Scenario: F first receives leader Y's `MsgAppend(T)` (`vote` cleared, `leader_id = Y`), then candidate X's `RequestVote(T)`, and X's log is up to date → raft-rs rejects, yet none of the three reasons of `LRejectVote` (stale term / already voted for someone else / log not up to date) holds, and `LGrantVote` cannot close either | Relax the guard of `LRejectVote` to `true`: rejecting a vote is always safe (it only reduces the votes granted, its effect changes no state, and nobody counts the response it sends), and the safety proof does not depend on why a vote was rejected. The three reasons from raft.tla are demoted to comments. **Requires a spec change + re-verification** |
+| **B1** | spec relaxation | raft-rs's `can_vote` has one extra condition: when `vote == INVALID` it also requires `leader_id == INVALID` (a node that already knows a leader in this term refuses to vote; etcd's anti-disruption rule). Scenario: F first receives leader Y's `MsgAppend(T)` (`vote` cleared, `leader_id = Y`), then candidate X's `RequestVote(T)`, and X's log is up to date → raft-rs rejects, yet none of the three reasons of `LRejectVote` (stale term / already voted for someone else / log not up to date) holds, and the step cannot close `LGrantVote` either | Relax the guard of `LRejectVote` to `true`: rejecting a vote is always safe (it only reduces the votes granted, its effect changes no state, and nobody counts the response it sends), and the safety proof does not depend on why a vote was rejected. The three reasons from raft.tla are demoted to comments. **Requires a spec change + re-verification** |
 | B2 | view | `LBecomeLeader` keeps `votes_granted`; raft-rs's `reset` clears it | V1 role-frozen view, no spec change |
 | B3 | view | `LStepDown` keeps `match_index`; raft-rs's `reset` zeroes it | V2 leader-frozen view, no spec change |
 | **B4** | boundary condition | `LHandleAppendResponse` requires `new_match <= log.len()`, which raft-rs does not check (a bad value later causes a fatal in `commit_to`) | Added to `step_pre(m)`: `MsgAppendResponse ∧ !reject ⟹ m.index <= raft_log.last_index()`; the host drops violating messages at the network boundary (the same kind of condition as the existing `m.index < u64::MAX`) |
-| B5 | retired | `LSendAppendEntriesAdvance` is closed by nothing under V3, and the specimen does not use it either | deleted the same day (18 → 17 branches) |
+| B5 | retired | under V3 no segment closes `LSendAppendEntriesAdvance`, and the specimen does not use it either | deleted the same day (18 → 17 branches) |
 | ~~B6~~ | retired (A7-5) | the spec carries a single-entry payload, while one raft-rs `MsgAppend` carries several entries | BR1 bundle view + BR2 ghost decomposition (§2.2): `step_pre` keeps only `append_msg_wf` (contiguous, inside the index space, term > 0), with no limit on the number of entries |
 | B7 | trusted abort (**revoked in A5**) | three fatals: `commit_to(m.commit > last)` in `handle_heartbeat`, `hint_term.is_none()` in `handle_append_entries`, and `conflict <= committed` in `maybe_append` | not closure obligations; A3 closes only the non-fatal paths. After `abort` was changed to `requires false`, the three became B22, proved unreachable, and proved unreachable, respectively (ledger in `port-audit.md` §6) |
 | B8 | invariant | `LHandleAppendReject` needs `new_next ∈ [1, len+1]` | the V3 shadow takes `clamp(next_idx, 1, len+1)`, so no port invariant `matched <= last` is needed |
-| **B9** | boundary condition | the other side of B6: `ae_prev_index >= 0` and similar conditions of `LFollowerAppendEntries` hold automatically for u64; `append_msg_wf` is already in `step_pre` | already in place |
+| **B9** | boundary condition | the other side of B6: `ae_prev_index >= 0` and similar conditions of `LFollowerAppendEntries` hold automatically because the fields are u64; `append_msg_wf` is already in `step_pre` | already in place |
 | B10 | corner case | raft-rs has `term(idx > last) == Ok(0)`: when `prev > last ∧ log_term == 0`, `match_term` is true and the subsequent `truncate_and_append` hits an out-of-bounds fatal. The spec's `prev_log_ok` requires `prev <= len`. Inside the gate the leader's `log_term = term(prev)`, and for `prev > 0` entry terms are ≥ 1, so it never sends 0 | `step_pre`: `MsgAppend ∧ m.index > 0 ⟹ m.log_term > 0`; plus the port invariant "log entry terms are ≥ 1" |
 | B11 | composition point | `step(MsgHup)` in `tick_election`, `step(MsgBeat)` in `tick_heartbeat`, `become_leader` + `bcast_append` in `poll`, `send_append*` in `handle_append_response`: several segments per group, nested calls | follow the "expected consecutive segments" discipline: the group opens at the entry of `step` / `tick` / `propose` / `on_persist_entries` / `advance` and is `fully_closed` at the exit; internal calls only close segments and never open groups |
 | B12 | boundary condition (found while building A3) | raft-rs treats `term == 0` as a local message and skips the term check; the spec sends a term-0 AppendEntries down the stale/reject path | `step_pre`: the six modeled types ⟹ `m.term > 0`; conversely, MsgHup / MsgBeat / MsgUnreachable / MsgPropose ⟹ `m.term == 0` (raft-rs's own convention: `send` does not attach a term to Propose) |
 | B13 | boundary condition | messages a node sends to itself: a candidate that receives a RequestVote with `from == id` would grant it because `vote == from`, while the spec's grant requires Follower; `from == 0` would make `vote = 0` conflict with `has_voted = true` | `step_pre`: modeled type ⟹ `m.from != id ∧ m.from != 0` |
-| B14 | boundary condition | `MsgAppendResponse.request_snapshot != 0` would push the progress into the snapshot-request state (outside the gate) | `step_pre`: `MsgAppendResponse ⟹ request_snapshot == INVALID_INDEX`; `gate` invariant: no progress has a snapshot request, `pending_snapshot == 0`, and the state is not Snapshot |
+| B14 | boundary condition | `MsgAppendResponse.request_snapshot != 0` would push the progress into the snapshot-request state (outside the gate) | `step_pre`: `MsgAppendResponse ⟹ request_snapshot == INVALID_INDEX`; `gate` invariant: every progress has no snapshot request, `pending_snapshot == 0`, and a state other than Snapshot |
 | B15 | boundary condition | the spec's LClientRequest appends one entry at a time; `RawNode::propose` builds a single EntryNormal | `step_pre`: `MsgPropose ⟹ entries.len() == 1 ∧ EntryNormal ∧ term == 0` |
 | B16 | corner case | raft-rs's `find_conflict` treats an entry "past the end, with term 0" as already present (it matches `term(idx > last) == 0`), whereas the spec would append it | `append_msg_wf`: every entry has `term > 0` (a leader's entries always have term ≥ 1); dual to B10: `index == 0 ⟹ log_term == 0` |
 | B17 | view | the `index` of a reject response is the rejected prev position (a backoff hint), while the spec's reject response has `match_index = 0` | `msg_view`: `reject ⟹ match_index = 0` (a choice of view, no spec change) |
@@ -341,16 +341,16 @@ the result of `commit_to`.
 | B22 | boundary condition (A5) | a heartbeat with `commit > last_index` makes `commit_to` abort; a correct leader sends `min(matched, committed)`, so only a malformed message triggers it | `step_pre`: `MsgHeartbeat ⟹ m.commit <= last`; `valid_incoming` updated to match |
 | B23 | host contract (A5) | `become_leader` asserts `last_index == persisted` (upstream comment: vote messages are sent only after persisting, the log does not change while the node is a candidate, and a single node wins directly) | `step_pre`: a Candidate receiving a VoteResponse ⟹ `persisted == last`; a single voter receiving MsgHup/MsgTimeoutNow ⟹ the same (`singleton_persisted`); likewise for `RawNode::tick`/`campaign`; checked by `valid_incoming` |
 | B24 | boundary condition (A7-2) | when raft-rs grants a pre-vote it replies with a default message whose commit fields are 0/0. Since 2026-09-24 the grant reply is not modeled (a zero-component message), and this condition guarantees that it really carries no commit position that could be adopted. A PreCandidate that wins on this reply immediately starts a real election (which needs headroom; a single voter needs B23's persistence) | `step_pre`: `MsgRequestPreVoteResponse ∧ !reject ⟹ commit == 0 ∧ commit_term == 0`; `PreCandidate receives PreVoteResponse ⟹ headroom ∧ singleton_persisted`; checked by `valid_incoming` |
-| B25 | host contract (A7-2, **flagged by the verifier**) | raft-rs #511: when a term-0 node rejects a pre-vote (the requester's log is not up to date, or equally long but with lower priority), its reply carries term 0 and the "term should be set" assertion in `send()` fires. Once `abort` carries `requires false`, this becomes an obligation at the entry of `step` | `step_pre`: `MsgRequestPreVote ∧ term == 0 ⟹ !prevote_refused_at_term0(m)` (the rejection condition, following `is_up_to_date` and `get_priority`, written into the spec verbatim); checked and dropped by `valid_incoming`; `findings.md` Finding 3 |
-| B26 | boundary condition (A7-2, **flagged by the verifier**, spec level) | raft-rs also runs `maybe_commit_by_vote` on the path that rejects a PreVote, and PreVote does not change the term, so a node can commit up to the commit position of a higher-term candidate. The spec's `LLearnCommit` (formerly `LCommitByVote`) has `info_term <= current_term`, and the safety proof's commit witness `ServerCommitPrefix` depends on it: a commit inherited from a higher term need not be in the log of a leader of an intermediate term, and H4's stale-append shortcut (prev < commit ⟹ reply match = commit) would then claim a match that the other side's log does not satisfy, breaking `ResponsesAgree` | Do not relax the spec (the proof work for removing the guard is tracked separately in roadmap.md); `step_pre`: `MsgRequestPreVote ∧ m.term > term + 1 ⟹ !would_commit_by_vote(m)` (the term of the request's view is `m.term − 1`, so since 2026-09-24 only requests "2 or more above" are blocked, and only when they carry a commit position that would be adopted); checked and dropped by `valid_incoming`; `findings.md` Finding 4 |
-| B27 | API contract (A7-3) | `assign_commit_groups` asserts `group > 0` for every pair `(peer, group)` (upstream docs: "`group_id` should be larger than 0") | requires: `forall i. ids[i].1 > 0`; the host calls it as documented. `commit_group_id` enters no view, and the assignment preserves `inv` (`lemma_inv_after_group_change`) |
+| B25 | host contract (A7-2, **flagged by the verifier**) | raft-rs #511: when a term-0 node rejects a pre-vote (the requester's log is not up to date, or equally long but with lower priority), its reply carries term 0 and the "term should be set" assertion in `send()` fires. Once `abort` carries `requires false`, this becomes an obligation at the entry of `step` | `step_pre`: `MsgRequestPreVote ∧ term == 0 ⟹ !prevote_refused_at_term0(m)` (the rejection condition, transcribed verbatim from `is_up_to_date` and `get_priority` as a spec function); checked and dropped by `valid_incoming`; `findings.md` Finding 3 |
+| B26 | boundary condition (A7-2, **flagged by the verifier**, spec level) | raft-rs also runs `maybe_commit_by_vote` on the path that rejects a PreVote, and PreVote does not change the term, so a node can commit up to the commit position of a higher-term candidate. The spec's `LLearnCommit` (formerly `LCommitByVote`) has `info_term <= current_term`, and the safety proof's commit witness `ServerCommitPrefix` depends on it: a commit inherited from a higher term need not be in the log of a leader of an intermediate term, and H4's stale-append shortcut (prev < commit ⟹ reply match = commit) would then claim a match that the leader's log does not satisfy, breaking `ResponsesAgree` | Do not relax the spec (the proof work for removing the guard is tracked separately in roadmap.md); `step_pre`: `MsgRequestPreVote ∧ m.term > term + 1 ⟹ !would_commit_by_vote(m)` (the term of the request's view is `m.term − 1`, so since 2026-09-24 only requests "2 or more above" are blocked, and only when they carry a commit position that would be adopted); checked and dropped by `valid_incoming`; `findings.md` Finding 4 |
+| B27 | API contract (A7-3) | `assign_commit_groups` asserts `group > 0` for every pair `(peer, group)` (upstream docs: "`group_id` should be larger than 0") | requires: `forall i. ids[i].1 > 0`; the host calls it as documented. `commit_group_id` appears in no view, and the assignment preserves `inv` (`lemma_inv_after_group_change`) |
 | B28 | boundary condition (A7-4) | `MsgTimeoutNow` / `MsgTransferLeader` carry a term but are not modeled; when that term is higher than the node's, the prelude calls `become_follower`, whereas the model binds LStepDown to receiving a modeled packet | `step_pre`: both types ⟹ `m.term <= term` (a leader's TimeoutNow reaches a follower that already matches its log, and a forwarded TransferLeader reaches the leader it names: always true in correct runs); checked and dropped by `valid_incoming` |
 | B29 | boundary condition (A7-4, **flagged by the verifier**) | when a follower forwards `MsgTransferLeader`, `send` attaches a term to it; if the message then reaches another follower that knows the leader, it is forwarded again and `send`'s "term should not be set" assertion fires | `step_pre`: `MsgTransferLeader ∧ term ≠ 0 ∧ term == current term ∧ Follower ⟹ leader_id == INVALID` (such a message reaches only the leader it names, or nodes whose term has already moved past it); checked and dropped by `valid_incoming`; the non-defect table in `findings.md` |
 | B31 | caller precondition (A8) | reusing a context within one leader term: raft-rs matches echoes by context, so requesting the same context again after it has been answered counts leftover old echoes toward the new round (the read index may then lag behind the commit length at request time); the upstream docs make context uniqueness the caller's obligation | spec guard `!pending ∧ !served`; in the port it is the ghost line `read_ctx_fresh` of `step_pre`, which `valid_incoming` cannot check, so it is handed to the caller as a `requires` of `step_checked` / `RawNode::read_index`; the non-defect table in `findings.md` |
 | B32 | boundary condition (A8) | read requests with an empty context: raft-rs never answers them (heartbeats treat an empty context as "none", and `handle_heartbeat_response` returns immediately on an empty context), and the view uses a non-empty context to tell whether a read is attached (an empty context has `read_ctx` 0, i.e. "none attached") | `step_pre`: `MsgReadIndex ⟹ entries[0].data non-empty ∧ term == 0 ∧ (from == INVALID ∨ from is a voter)`; checked and dropped by `valid_incoming` |
 | B33 | configuration gate (A8, pre-existing) | `ReadOnlyOption::LeaseBased` relies on the clock and is permanently out of bounds | `read_only_option == Safe` in `config_in_gate_spec` (also carried in `reads_ok`; the LeaseBased branch of `step_leader` is proved unreachable) |
 | B34 | caller contract (A9) | the nodes named by a configuration proposal belong to the initial configuration (universe): the rank space is the static universe, and ids outside the universe have no rank | `Raft::propose_in_universe(m)`, a requires of `step` / `step_checked`; the shape (one AddNode / RemoveNode, a non-zero node) is checked by `valid_incoming` |
-| B35 | outside the gate in this cut (A9) | a leader removing itself (`gate_base` requires `voters ∋ id`); removing the last voter (raft-rs refuses). ~~the leader has unanswered reads at apply time~~; brought inside the gate on 2026-09-25: `LReadAnswer` judges the quorum under the current configuration, and the re-check in `post_conf_change` is exactly that action (`settle_reads` is verified) | `Raft::apply_pre(cc)`: a requires of `RawNode::apply_conf_change_v2` |
+| B35 | outside the gate in this cut (A9) | a leader removing itself (`gate_base` requires `voters ∋ id`); removing the last voter (raft-rs refuses). ~~the leader has unanswered reads at apply time~~; brought inside the gate on 2026-09-25: `LReadAnswer` checks the quorum against the current configuration, and the re-check in `post_conf_change` is exactly that action (`settle_reads` is verified) | `Raft::apply_pre(cc)`: a requires of `RawNode::apply_conf_change_v2` |
 | B30 | configuration gate (A7-5) | `try_batching` in `batch_append` can merge new entries into an empty append already in the queue, producing a MsgAppend whose `entries` start below `index + 1` (upstream witness `batch_append_merges_into_empty_append_at_a_different_prev`); this is harmless upstream, but the spec has no packet of this shape | `batch_append = false`, leaving batching outside the gate (`!batch_append` in `gate_base`, `send_pre`); bringing it in needs a view rule "an append whose payload does not go past prev reads as an empty append" plus an equivalence proof on the follower side; see `port-audit.md` §6.5 |
 
 ## 6. As built (A3 complete, 2026-09-08)
@@ -362,7 +362,7 @@ the result of `commit_to`.
   expressed as state (uncompacted, no snapshot requests, no transfer, no joint / learner,
   `progress.dom() == voters`, `votes.dom() ⊆ voters`, and, added in A5, `store.synchronous()`).
 - Segment discipline: `step` opens a Recv group for wire messages (`open_recv_if`) and none for local messages
-  (term 0); a higher term first closes LStepDown; each handler closes its own action under the same Recv
+  (term 0); a message with a higher term first closes LStepDown; each handler closes its own action under the same Recv
   trigger; for a group that did nothing, `settle` rolls back the entry that opened it. Spontaneous actions
   (LTimeout, LClientRequest, LAdvanceCommitIndex, LSendAppendEntries) each open their own Tick group.
 - Sending: the send functions of `RaftCore` provide functional ensures (`append_send_ok / heartbeat_send_ok`),
@@ -384,7 +384,7 @@ the result of `commit_to`.
 
 This section is for anyone who wants to use or review the port (the copy of raft-rs that we ported and
 verified). It answers one question: **which conditions must a caller meet for the guarantees below to hold?**
-The conditions fall into four parts: how to call the code, how to configure it, what the caller must ensure
+The conditions fall into four groups: how to call the code, how to configure it, what the caller must ensure
 itself, and what the proof does not cover. The section closes with the parts that are not verified and have to
 be trusted.
 
@@ -395,7 +395,7 @@ points. The reason for each restriction is given in the B-numbered table of §5.
 
 ### 7.1 What is guaranteed
 
-When every node meets the four parts of conditions below:
+When every node meets the four groups of conditions below:
 
 - every step a node actually takes corresponds to a step allowed by the spec (`src/protocol/Raft/`)
   (refinement, machine-checked);
@@ -459,10 +459,10 @@ requirements; we have merely written them down as preconditions.
    it by calling `apply_conf_change_v2` before `advance`, in log order (`apply_ok`).
 4. **Configuration changes that can be applied (A9, B35).** Add or remove one voter at a time, and the node
    must belong to the initial set; a leader must not remove itself (raft-rs would crash at the next persist,
-   item 5 of findings.md; TiKV's approach is to have the leader step down right after applying the change);
+   Finding 5 in findings.md; TiKV's approach is to have the leader step down right after applying the change);
    the last voter must not be removed; and the leader must have no unanswered read requests when it applies
    the change.
-5. **Configuration change proposals (B34).** The nodes proposed by `propose_conf_change` must belong to the
+5. **Configuration change proposals (B34).** The nodes that `propose_conf_change` names must belong to the
    initial set.
 6. **The context of read requests (B31, B32).** It must be non-empty and must not repeat within one leader
    term (raft-rs's own documented requirement).
@@ -480,7 +480,7 @@ requirements; we have merely written them down as preconditions.
 | restarting from existing data | not yet modeled | not scheduled |
 | joint consensus, learners | not yet modeled | A9-2 |
 | a leader removing itself, removing the last voter | raft-rs crashes in the first case; in the second, raft-rs itself refuses | needs a change to raft-rs, so set aside for now under the "do not modify raft-rs" principle |
-| a leader with unanswered read requests during a membership change | the spec still lacks an action that "re-judges the quorum of pending read requests after the change" | wrap-up of A9-1 |
+| a leader with unanswered read requests during a membership change | the spec still lacks an action that "re-checks the quorum of pending read requests after the change" | wrap-up of A9-1 |
 | pre-votes whose term is 2 or more above this node's and whose commit position could advance this node | the spec is stricter than it needs to be; dropped at the entry point (B26, narrowed by one step on 2026-09-24) | the proof work for removing the term guard of `LLearnCommit` is tracked separately (roadmap.md) |
 | pre-votes that a term-0 node would reject | raft-rs crashes here (#511); dropped at the entry point (B25) | needs a change to raft-rs |
 | clock-based reads, `batch_append`, asynchronous log reads | not modeled | LeaseBased never; asynchronous log reads come with A10; `batch_append` not scheduled |
@@ -506,7 +506,7 @@ All remaining code is checked by Verus. The other functions marked `external_bod
 of read requests after a membership change, and the RawNode entry points listed above under "do not call").
 Functions of the second kind have a contract that guarantees only `wf`, not the invariants the proof needs
 (sending, receiving and applying snapshots, `request_snapshot`, and `mut_prs` / `mut_store`, which modify
-internal state directly); once verified code calls one of them, the invariants can no longer be proved, so the
+internal state directly); once verified code calls one of them, the invariants can no longer be re-established, so the
 verifier forces us to prove that these call sites are unreachable within scope. A caller that invokes them
 directly leaves the scope of the proof.
 

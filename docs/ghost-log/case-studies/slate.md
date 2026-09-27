@@ -4,7 +4,7 @@ User decision, 2026-09-09: there will be **4 case studies = 2 with many users + 
 code**, and the explicit goal of the latter two is to **actually find bugs**. This document is the slate that
 came out of three rounds of surveying (the 12 Rust systems in Specula's Table 1, candidates for the popular
 slot, and candidates for the young slot plus the discovery pass). The per-system evidence is in `survey/`
-(24 files, about 4.6K lines); the scoring criteria are in `survey/RUBRIC.md` and `survey/RUBRIC2.md` there
+(24 files, about 4.6K lines); the scoring criteria are in `survey/RUBRIC.md` and `survey/RUBRIC2.md`
 (axis 9: bug likelihood; axis 10: what each of the two outcomes would let us write).
 
 ## 0. The slate
@@ -69,8 +69,8 @@ These turned up while reading code during the survey, and can be chased before f
   raft-rs, Specula found nothing across 447 million states, and even std mode would take 7–9 weeks; the
   result would duplicate raft-rs's.
 - **LDK**: `channel.rs` is 14,253 non-test lines, about 43K together with
-  channelmanager/chan_utils/channelmonitor, 7 times raft-rs; moreover, the safety properties depend on what
-  Bitcoin scripts can spend, so the transaction layout enters the invariants and cannot be left
+  channelmanager/chan_utils/channelmonitor, 7 times the size of raft-rs; moreover, the safety properties
+  depend on what Bitcoin scripts can spend, so the transaction layout enters the invariants and cannot be left
   `external_body`; 9–15 months.
 - **xline**: archived by the CNCF in 2025-09, last human commit 2024-12; the CURP fast-path decision lives in
   the async client. A correction to the record: Specula "finding no bugs" on xline is not evidence, since that
@@ -124,7 +124,7 @@ bounds), and the costs are that the size bounds do not close, the translation en
 | omicron trust-quorum | **B** | Estimated 4–6K lines if route A is taken (no log, but reconstruction across epochs is the whole protocol) |
 | apache/iggy | A | Estimated 6–8K lines (VSR's quorum-intersection argument has the same shape as Raft's, so the structure carries over) |
 
-## 4. Two writable forms of the result
+## 4. Two outcomes, each with a result to write up
 
 Per RUBRIC2 axis 10, every candidate must first have sentences written for both outcomes, "everything
 closes" and "something does not close". All four pass:

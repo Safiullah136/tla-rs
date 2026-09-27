@@ -15,7 +15,7 @@ diffs are recorded in separate ledgers:
 - **diff-1 (the port diff)**: original source → compilable version. No ghost code. Every
   transformation falls into one category of the §2 allowed list and is recorded item by item in §4.
 - **diff-2 (the instrumentation diff)**: compilable version → instrumented version. **Pure
-  additions**: every line is a ghost/proof line, which a lint can check (§5).
+  additions**: every added line is a ghost/proof line, and a lint can check this (§5).
 
 ---
 
@@ -44,7 +44,7 @@ diffs are recorded in separate ledgers:
 
 | Category | No. | Transformation | Measured | Performance argument |
 |---|---|---|---|---|
-| slog logging | T1 | delete macro calls as whole blocks | 87 calls / 501 lines | zero cost: logging is already off the hot path or gated by log level |
+| slog logging | T1 | delete each macro call in its entirety | 87 calls / 501 lines | zero cost: logging is already off the hot path or gated by log level |
 | protobuf accessors | T2 | `get_x()` / `set_x()` / `mut_x()` → field access; types replaced by the port's own structs in `eraftpb.rs` | 366 sites | equivalent or better (removes the accessor indirection) |
 | combinators | T3 | iterator chains → explicit loops; closures inlined | 148 chains / 103 closures | equivalent (rustc generates equivalent code for both) |
 | generic monomorphization | T4 | `T: Storage` → `PortStorage`; drop the type parameter from `Raft<T>`/`RaftCore<T>` and unfold the nested Deref into explicit `self.r.x`; argument-position impl-Trait → concrete type | 31 signature sites | equivalent (monomorphization is what rustc produces anyway) |
@@ -56,8 +56,8 @@ diffs are recorded in separate ledgers:
 
 
 **Pre-port probe (2026-09-06, `scripts/raftrs_compat_probe.py`, excluding `#[cfg(test)]`)**: the
-non-test code is 7,265 lines. The incompatible constructs sit statement by statement inside the
-bodies of the core protocol functions (the 40-line term cascade at the start of `step()` is
+non-test code is 7,265 lines. The incompatible constructs are embedded at statement granularity in
+the bodies of the core protocol functions (the 40-line term cascade at the start of `step()` is
 entirely within the subset, yet a 15-line `info!` macro is embedded in the middle of it), so
 "mark it external wholesale to avoid porting it" is not viable, and the only option is to transform
 statement by statement. Measurements: 148 combinator chains, 87 slog macro calls / 501 lines, 366
@@ -79,8 +79,8 @@ mechanically and counts it per file) and **T9-lib** (`mod.rs`, the mirror of raf
 line in A1**: they are subset restrictions of the Verus verified region, and rustc itself accepts
 the code as is. Following the principle that "each category of transformation must be measurable
 on its own", they were deferred to step 0 of A2. T1 was also applied more conservatively than the
-list says: the slog macros are not deleted but defined by a shim as empty macros that expand to
-`()` (`shims.rs`), so the 87 calls / 501 lines stay in the source unchanged (as dead code), and
+list says: the slog macro calls are not deleted; instead a shim (`shims.rs`) defines the macros as
+empty macros that expand to `()`, so the 87 calls / 501 lines stay in the source unchanged (as dead code), and
 only the KV formatting functions in util.rs (29 lines) were actually deleted.
 
 ## 3. Trimming list and configuration gate (first-submission scope: leader election + replication + commit)
@@ -129,12 +129,12 @@ instrument them.
 | `read_only_option` | Safe (path unreachable) | ReadIndex gate |
 | `batch_append` | false | one response per AE |
 | `skip_bcast_commit` | arbitrary (since 2026-09-24) | one fewer broadcast round = a few fewer spec steps (§6.9) |
-| `priority` | arbitrary (since A7-2) | the vote-rejection guard has been relaxed (B1); the #511 path at term 0 is held at the boundary by B25 |
+| `priority` | arbitrary (since A7-2) | the vote-rejection guard has been relaxed (B1); the #511 path at term 0 is blocked at the boundary by B25 |
 | `disable_proposal_forwarding` | arbitrary (since A7-4) | forwarding is a zero-semantics message |
 | `max_inflight_msgs` | arbitrary (the runtime `adjust_max_inflight_msgs` / `maybe_free_inflight_buffers` are inside the gate too, 2026-09-24) | flow control is bookkeeping; next_index is a ghost shadow, and the spec does not constrain how it advances on send |
 
-(The first version lived in the spec mapping-table document and moved here on 2026-09-07. Each item
-opened removes a row: this table is the progress bar for coverage.)
+(The first version lived in the spec mapping-table document and moved here on 2026-09-07. Every item
+brought inside the gate removes a row: this table is the progress bar for coverage.)
 
 ## 4. diff-1 ledger (one row per transformation)
 
@@ -149,9 +149,9 @@ Verus treats as external by default, so A1 needed no annotations at all).
 
 | File | Class | Contents |
 |---|---|---|
-| `mod.rs` | T9-lib, T1, T7 | mirror of raft-rs `lib.rs`: module tree, `pub use`, `prelude`; `fatal!` becomes a direct `panic!` (the original first logs at crit level through slog and then panics; the message is kept); the `HashMap`/`HashSet` aliases switch from fxhash to std `RandomState` (T7; the keys are peer ids, and there are single-digit numbers of entries) |
+| `mod.rs` | T9-lib, T1, T7 | mirror of raft-rs `lib.rs`: module tree, `pub use`, `prelude`; `fatal!` becomes a direct `panic!` (the original first logs at crit level through slog and then panics; the message is kept); the `HashMap`/`HashSet` aliases switch from fxhash to std `RandomState` (T7; the keys are peer ids, and there are fewer than ten entries) |
 | `shims.rs` | T1, T9 | `slog`: a `Logger` unit type + six empty macros that expand to `()` (`warn` goes through a `#[macro_export]` alias at the crate root to sidestep the name clash with the built-in attribute); `rand`: `rng().random_range(a..b)` is a process-wide xorshift64* (used for election-timeout jitter, where any value in the range is valid); `fail`: an empty `fail_point!` macro; `raft_proto`: re-exports eraftpb and its helpers, `protocompat`, `prelude` |
-| `eraftpb.rs` | T2 | proto messages → structs with `pub` fields; payload fields are `Bytes = Arc<Vec<u8>>` (the original's default build uses `bytes::Bytes`, §7.2); singular message fields use `Option<_>` (prost/rust-protobuf "present" semantics, with the getter returning a static default when the field is absent); provides every `get_/set_/mut_/take_/has_` accessor that the source calls; `compute_size` computes the exact protobuf3 wire-format size (varint tag/len, defaults omitted, two-byte tag for field 16), so `limit_size` splits batches byte-for-byte identically to the original; `PbMessage`/`PbMessageExt`/`PbError`; ConfChange encoding and decoding use a fixed-size little-endian layout (reachable only on gated paths) |
+| `eraftpb.rs` | T2 | proto messages → structs with `pub` fields; payload fields are `Bytes = Arc<Vec<u8>>` (the original's default build uses `bytes::Bytes`, §7.2); singular message fields use `Option<_>` (prost/rust-protobuf "present" semantics, with the getter returning a static default when the field is absent); provides every `get_/set_/mut_/take_/has_` accessor that the source calls; `compute_size` computes the exact protobuf3 wire-format size (varint tag/len, defaults omitted, two-byte tag for field 16), which guarantees that `limit_size` batches exactly as the original does, byte for byte; `PbMessage`/`PbMessageExt`/`PbError`; ConfChange encoding and decoding use a fixed-size little-endian layout (reachable only on gated paths) |
 
 **A3 entry points (2026-09-08, minimizing the trusted base, `coupling.md` §7)**: verified entry
 points owned by the port; the original functions are kept unchanged. `raft.rs`: `valid_incoming`
@@ -161,7 +161,7 @@ gains three network boundary conditions (B4: a success response has `index <= la
 also records the empty-storage initial state. `raw_node.rs`: `config_in_gate`/`new_gated`,
 `gated_msg_type`/`step_checked`, `persist_records_check`/`advance_checked`, and `persist_contract`
 is split into `persist_records_ok` + `persist_storage_ok`. `storage.rs`: the trait gains
-`spec fn spec_hard_state`, which the ensures of `initial_state` binds; the `clone()` in
+`spec fn spec_hard_state`, and the ensures clause of `initial_state` is tied to it; the `clone()` in
 `MemStorage::initial_state` becomes field-by-field (T3). `errors.rs`: adds
 `StepInvalid`/`StepOutsideGate`/`ConfigOutsideGate`/`StoreNotEmpty`/`PersistContractViolated` (T9,
 with Display/PartialEq updated to match).
@@ -170,7 +170,7 @@ with Display/PartialEq updated to match).
 gains a "this node is a voter" check (otherwise `ConfigOutsideGate`), and `c` is bound to
 `{servers: range(0, |voters|), my_id: rank(voters, id)}`; `step_pre` / `valid_incoming` in
 `raft.rs` gain B20 (modeled type ⟹ `from` is configured). New port-owned file `compose_bridge.rs`
-(`Raft::lemma_node_cert`, declared from `ports/mod.rs`; the bench's module mapping does not include
+(`Raft::lemma_node_cert`, declared in `ports/mod.rs`; the bench's module mapping does not include
 it).
 
 ### 4.1 Per-module entries
@@ -179,7 +179,7 @@ it).
 |---|---|---|---|---|
 | all 20 modules | use lines and inline paths | T9-import | `crate::` → `crate::ports::raftrs::`; `slog::`/`raft_proto::`/`rand::`/`fail::` → `crate::ports::raftrs::shims::…` | `port_seed.py` output, in lines: raft 17, raft_log 18, log_unstable 13, raw_node 11, storage 6, tracker 5, progress 1, majority 3, joint 3, errors 1, status 4, util 8, read_only 3, confchange 1, changer 3, restore 8 |
 | raft.rs | 31, 157 | T9 | delete `use getset::Getters;` and `#[derive(Getters)]` | RaftCore has no `#[get]` fields, so the derive did nothing anyway |
-| raft.rs | 32 | T1 | drop `warn` from the slog import list (the macro now comes from the textual scope of mod.rs: `warn` shares its name with a built-in attribute and cannot be re-exported through `use`, and Verus's rustc in turn rejects a `#[macro_export]` alias) | a `port_seed.py` rule |
+| raft.rs | 32 | T1 | drop `warn` from the slog import list (the macro now comes from the textual scope of mod.rs: `warn` shares its name with a built-in attribute and cannot be re-exported through `use`, while Verus's rustc rejects a `#[macro_export]` alias) | a `port_seed.py` rule |
 | raft_log.rs | 22 | T1 | delete `use …slog::warn;` (as above, `warn` comes from the textual scope of mod.rs) | |
 | log_unstable.rs | — | — | T9-import only | |
 | raw_node.rs | 38–40 | — | T9-import only; `#[cfg(feature = "bytes")]` is false, so the `Bytes = Vec<u8>` branch applies (probe decision 3, no changes) | |
@@ -251,7 +251,7 @@ them inside the gate).
   `Vec::capacity` (`len <= r`), `HashMap::get_mut` (modeled in the `final()` style of vstd's
   `vec_index_mut`), `keys_of/set_to_vec` (key snapshots), `sort_u64_asc / sort_index_desc` (T6,
   sorting + permutation witness), `cmp::min/max` (exec functions with contracts).
-- **Measured as unsupported by the Verus subset** (the T3 rewrite sites): `iter().map/collect/enumerate`,
+- **Unsupported by the Verus subset, as found by testing** (the T3 rewrite sites): `iter().map/collect/enumerate`,
   `mem::take`, `cmp::min/max`, `is_ok_and/is_some_and`, `Option::map(closure)`, `sort_*`,
   `to_vec/drain/retain`, `[a..]/[..b]` slices, `continue` inside a for loop, tuple patterns in a for
   header, `'_` in return types, `Box<dyn A+B>`, `std::io::Error`, `String::len`, derived
@@ -288,8 +288,8 @@ the initial state); `config.applied < MAX` for `RawNode::new`; saturating arithm
 the entry point public, can the violating input come from the network or from a single legal API
 call, and has the project documented the obligation; details and witnesses are in `findings.md`):
 `n + 1`, `start + count`, the `entries_size` accumulation and the tick counters need 2^64 events,
-so they do not count; `2 * election_tick` needs `election_tick > usize::MAX/2`, a missing
-configuration check of low value; `advance` not following `ready` is covered by a documented contract,
+so they do not count; `2 * election_tick` needs `election_tick > usize::MAX/2`: a missing
+configuration check, of low value; `advance` not following `ready` is covered by a documented contract,
 so it does not count; `send_append(to)` requires `to` to be in the progress tracker, an API contract
 defect; `MsgReadIndex` without an entry crashes the leader, **witnessed in A5** (findings #2); the
 `get_mut(self_id).unwrap()` in `maybe_commit` chains with Specula #3 (a leader that removes itself
@@ -302,8 +302,8 @@ apart.
 ## 6. A5: closing out panic-freedom (2026-09-22)
 
 **What was done.** `shims::abort` (the single exit for `fatal!` / `panic!` / `assert!`, formerly B7 "trusted abort") now
-has `requires false`: every abort is now a proof obligation, and either the verifier proves it unreachable or we write
-the precondition it needs. The whole crate (pinned 0.2026.08.02) is at **1833 verified / 0 errors**; the port gained 136
+has `requires false`: every abort becomes a proof obligation, and either the verifier must prove it unreachable or we
+write the precondition it needs. The whole crate (pinned 0.2026.08.02) is at **1833 verified / 0 errors**; the port gained 136
 lines tagged `[0b-0]` (= A5), all of them contracts (requires / ensures / loop invariants) and proof blocks, with no logic
 rewritten. **Only two trusted residues remain**: the two `debug_assert!` capacity assertions in `inflights.rs`
 (`incoming_cap.is_none()`, `buffer.capacity() == 0`) go through `abort_alloc` (`external_body`). vstd models `Vec`
@@ -317,7 +317,7 @@ capacity only as `len <= cap`, so these two cannot be stated, and they take effe
 | B22 | A heartbeat's `commit <= last_index` (`commit_to` aborts when out of range; a correct leader sends `min(matched, committed)`) | `step_pre` + `valid_incoming` |
 | B23 | **The log is persisted when a vote is won** (`become_leader`'s `assert_eq!(last_index, persisted)`): a Candidate receiving a VoteResponse ⟹ `persisted == last`; a single-voter node receiving MsgHup / MsgTimeoutNow (or whose tick expires) ⟹ the same | `step_pre` + `valid_incoming` (`incoming_len() != 1 ∨ persisted == last`); `RawNode::tick` / `campaign` require `singleton_persisted` |
 | ready/advance pairing | **`ready_matches(rd)`**: what `advance*` receives is exactly what the previous `ready()` handed out, with no step in between: its number equals the last record's, `rd.hs` equals what `ready()` computed, and a non-leader's outbox is empty | `advance` / `advance_append` / `advance_append_async` / `advance_checked`, `commit_ready` |
-| No pending-persist record on election | `ready()`: a node that has just become leader has no entry record still waiting to be persisted (raft-rs comment: "vote messages are sent only after persisting") | precondition of `ready()` |
+| No unpersisted record at election | `ready()`: a node that has just become leader has no entry record still waiting to be persisted (raft-rs comment: "vote messages are sent only after persisting") | precondition of `ready()` |
 | apply cursor | **apply cursor**: `raft_log.applied <= commit_since_index <= committed` goes into `RawNode::wf`; `advance_apply_to(idx)` requires `applied <= idx <= commit_since_index` | `wf` + precondition; the ensures of 25 functions such as `Raft::step/tick/ping` gain "applied unchanged, committed monotone" |
 | persist records include the term | `persist_records_ok` gains a term clause (`stable_entries` also checks the term), with `persist_records_check` updated to match | raw_node.rs |
 | Non-Follower term ≥ 1 | non-Follower ⟹ `term >= 1` (`send`'s "vote-type messages must carry a term") | `gate_role` |
@@ -345,7 +345,7 @@ state or with a full window, forwarding of `MsgTransferLeader` / `MsgReadIndex` 
 empty entry being rejected, a `stable_entries` / `stable_snap` mismatch (already covered by `persist_contract`), and a
 storage failure in `next_entries` (storage synchrony).
 
-**Limitations.** (1) Storage synchrony, B23, ready/advance pairing and no pending-persist record on election are all
+**Limitations.** (1) Storage synchrony, B23, ready/advance pairing and no unpersisted record at election are all
 host contracts. The port writes them as preconditions at the `RawNode` entry points and checks the decidable parts in
 `valid_incoming`, but `RawNode::new` is still `external_body`, so the apply-cursor clause newly added to its `wf`
 postcondition is **trusted**; this is exactly where findings #1 sits. (2) Differential testing and benchmarks are
@@ -368,7 +368,7 @@ paragraph in §1 of `../spec/raft-spec.md`; for the sites in the coupling layer,
 
 | Site | The verifier's obligation | Resolution |
 |---|---|---|
-| The term assertion in `send()` after `step` rejects a PreVote | reply with term 0 when `self.term == 0` | raft-rs #511 (already reported by Specula); **B25** host contract: `valid_incoming` drops the pre-votes that a term-0 node would reject; `findings.md` Finding 3 |
+| The term assertion in `send()` after `step` rejects a PreVote | when `self.term == 0`, the reply carries term 0 | raft-rs #511 (already reported by Specula); **B25** host contract: `valid_incoming` drops the pre-votes that a term-0 node would reject; `findings.md` Finding 3 |
 | `maybe_commit_by_vote` on the path that rejects a PreVote | `LCommitByVote` needs `vote_term <= current_term`, but `m.term` is the candidate's term + 1 | We tried relaxing the spec: the term bound of the commit witness `ServerCommitPrefix` is consumed by the stale-append branch of `log_induction_agree`, so relaxing it leaves the H4 shortcut without an argument (a `ResponsesAgree` counterexample can be built: a commit inherited across terms does not hold for the leader of an intermediate term). The spec is kept, and **B26** blocks this at the boundary; `findings.md` Finding 4 |
 | Replying `MsgAppendResponse` to a lower-term leader under `(check_quorum ∨ pre_vote)` | A send of a modeled type needs a spec action; the packet of `LRejectAppendEntries` is `success:false`, but raft-rs sends a non-rejection with index 0 | View: `success = !reject ∧ index > 0` (index 0 claims no match); the spec's `LRejectAppendEntries` gains a fourth guard `prev == 0 ∧ !has_entry` (an empty AE with prev 0 may also be answered with a rejection at 0: `s_ == s`); the same view also lets `handle_append_entries`'s acceptance reply to an empty AE close to this action. The other route we tried (making the heartbeat reply `success:false`) cascaded in the safety proof into `accept_post` and the refinement oracle, and was abandoned |
 
@@ -378,7 +378,7 @@ Other changes: `term_prelude_msg` exempts PreVote and granting PreVoteResponses 
 gains Follower / PreCandidate ⟹ `votes_g == ∅`; after a PreCandidate wins, it runs `reopen_recv_if` on the current message
 and then `settle` (the certificate does not rely on the vote-counting fact that "a rejection reply cannot win");
 `reset` / `become_follower` gain the ensures "no modeled change ⟹ log unchanged"; `poll` gets `rlimit(60)`.
-Result: pinned 1837 items, 0 errors, 0 auto triggers; rolling the same; differential test 32/32 (§8, cfg 1 has pre_vote on).
+Result: pinned 1837 items, 0 errors, 0 auto triggers; the same on rolling; differential test 32/32 (§8, cfg 1 has pre_vote on).
 
 ### 6.3 A7-3: group commit (2026-09-22)
 
@@ -410,8 +410,8 @@ The configuration gate opens `check_quorum` and `disable_proposal_forwarding` (�
 - **The spec gains one action, `LAbdicate`** (`../spec/raft-spec.md` §1): a Leader steps down to Follower in the same
   term, clears its vote count and sends nothing; LNextAtomic goes from 21 to 22 branches. Safety proof: the
   branch-by-branch argument over LNextAtomic in `invariants.rs` goes through automatically; the kind layer gains an
-  `Abdicate` arm of the same shape as LoseElection; two rlimit cliffs (`lemma_commit_by_vote_facts` split out of
-  `lemma_scp_commit_by_vote`; the rlimit of the port's `handle_append_entries` raised to match `step`'s).
+  `Abdicate` arm of the same shape as LoseElection; two rlimit cliffs were handled (`lemma_commit_by_vote_facts` split
+  out of `lemma_scp_commit_by_vote`; the rlimit of the port's `handle_append_entries` raised to match `step`'s).
 - **check_quorum**: the `MsgCheckQuorum` that `tick_heartbeat` sends to itself is a local message; in `step_leader`,
   when `check_quorum_active` is false, the code opens a Tick group, calls `become_follower(term)` and closes `LAbdicate`.
   The activity scan `quorum_recently_active` touches only `recent_active` (which enters no view;
@@ -420,7 +420,7 @@ The configuration gate opens `check_quorum` and `disable_proposal_forwarding` (�
 - **Dispatch by modeled type rather than by term**: the precondition of `step_*` changes from
   `m.term != 0 ⟹ the Recv group is open` to `modeled ⟹ the Recv group is open, !modeled ⟹ the log is closed` (A7-1
   relaxed only E1; dispatch still relied on term and modeled happening to coincide). The two transfer messages carry a term but are not modeled,
-  and that is what finally separates the two.
+  and they are what finally breaks the coincidence.
 - **leader transfer**: `handle_transfer_leader` goes from R1 external_body to verified (T3: the read-only `get_mut`
   becomes `get`, and `RaftCore::send_append(to, pr, ..)` becomes `send_append(to)` with the same body);
   `send_timeout_now` is a semantically empty send; on the target node, `hup(true)` → `campaign_kind(Transfer)`, in the
@@ -437,8 +437,8 @@ The configuration gate opens `check_quorum` and `disable_proposal_forwarding` (�
 ### 6.5 A7-5: batching, BR1 + BR2 (2026-09-22)
 
 The configuration gate opens `max_size_per_msg` (§3.3). The spec, the method layer (`ghost_log.rs` / the composition
-theorem) and the safety proof are unchanged; everything is in the coupling layer, in the two paragraphs of §2.2 of
-`coupling.md`. Key points:
+theorem) and the safety proof are unchanged; all of the work is in the coupling layer (the two paragraphs of §2.2 of
+`coupling.md`). Key points:
 
 - **E1 goes from a function to a relation, but stays quantifier-free**: `wire_recorded` used to be an `exists`; it
   becomes `comps_recorded_in`, recursive on the number of components. The first version used nested `forall`, and then
@@ -499,7 +499,7 @@ Key points:
   "messages in the queue have been recorded", so recording before enqueuing is legal). On the leader side, in
   `handle_heartbeat_response`, the group for component 0 is still rolled back, and component 1 opens a Recv group (split
   out as `handle_read_ack` for rlimit reasons, like `step_leader_read_index`, the read arm of `step_leader`): if
-  `recv_ack` finds nothing, the group is rolled back; if it finds the request, `[pending_reads]`, and if `has_quorum` is
+  `recv_ack` finds nothing, the group is rolled back; if it finds the request, it records `[pending_reads]`, and if `has_quorum` is
   true, `advance` → `[pending_reads] [served_ctxs]` → one `MsgReadIndexResp` per read (`Send`), closing to `LReadRecvAck`.
 - **Proof rework caused by the two fields**: once `LState` gained `pending_reads` / `served_ctxs`, every place in the port
   that writes out a state literal with all fields (the `replay` contracts of `become_*` / `reset` / `poll`, the
@@ -535,20 +535,20 @@ and `apply_conf_change` are left for the next cut. Changes:
 
 - **Coupling layer** (coupling.rs): `config_view` = `range(0, N)`, and the `conf_index` shadow is always 0; `c_bound`
   adds `init_config == range(0, N)`; `RawNode::new` calls `load_config()`, which records a spontaneous closed segment
-  `Tick, Set(Config), Close(LoadConfig)` right after construction (`LLoadConfig` is a refinement target action, with no
-  transpile), so the postcondition of `new` changes from "the ghost log is empty" to "fully_closed". Four new lemmas:
+  `Tick, Set(Config), Close(LoadConfig)` right after construction (`LLoadConfig` is a refinement target action and is
+  not transpiled), so the postcondition of `new` changes from "the ghost log is empty" to "fully_closed". Four new lemmas:
   `lemma_votes_view_in_config` (the votes view lies within the configuration), `lemma_my_id_in_config`,
   `lemma_log_view_no_conf` (inside the gate the log has no configuration entries) and `lemma_timeout_ok` (the hup guard
   `timeout_ok`); `lemma_quorum_on_view` and the single-node read lemmas are rewritten for the new form of
   `read_quorum_reached` (counting over the intersection with the configuration).
 - **raft.rs**: `election_quorum_ok` (votes ∩ configuration = votes) is proved before `become_leader`; `timeout_ok` is
   proved before the Timeout segment of `poll` closes (the configuration and log at the start of the segment are this
-  node's own). diff-2 lint: 0 unregistered.
+  node's own). diff-2 lint: 0 unregistered rewrites.
 - **Experimental host** (implementation/Raft/ghost_log_exp.rs): likewise records a LoadConfig segment in the
   constructor; `c_bound` adds `init_config == servers ∋ my_id`, inv adds "the vote count contains only peers", and
   `replicator_set` now filters by `s.config`.
 - **Transpiled host** (host.rs): after `CInit` it calls the hand-written `CLoadConfig` (membership_helpers.rs);
-  `config_members` in the same file is **one trusted residue** (`external_body`: HashSet iteration visits each key once;
+  `config_members`, in the same file as `CLoadConfig`, is **one trusted residue** (`external_body`: HashSet iteration visits each key once;
   vstd has this specification, but verifying the for loop is not worth it), on a par with `hashsets::hashset_to_vec`.
 
 ### 6.8 A9-1: single-node membership change, second cut: the port path for dynamic changes (2026-09-24)
@@ -575,8 +575,8 @@ log and proves refinement. The shape of the work, and the ledger:
   `votes ∩ config ≥ majority`, and `lemma_quorum_on_view` goes through `lemma_idx_view_intersect`). New lemmas:
   `lemma_idx_view_remove/intersect`, `lemma_match_view_remove/add_fresh/same_progress`, `lemma_log_conf_free_*`,
   `lemma_timeout_ok` (now requires the scan's conclusion) and `lemma_confs_applied`.
-- **raft.rs**: `check_conf_change_proposals` goes from external_body to verified (T3: the loop unrolled to one entry per
-  proposal, and the reason string replaced by a flag); `append_entry` closes `LProposeConfChange` for configuration
+- **raft.rs**: `check_conf_change_proposals` goes from external_body to verified (T3: the loop unrolled, since a proposal
+  carries one entry, and the reason string replaced by a flag); `append_entry` closes `LProposeConfChange` for configuration
   entries (its guard `confs_applied` comes from `pending <= applied` + two gate clauses); `has_unapplied_conf_changes`
   carries an ensures (a negative answer ⟹ no conf-type entries in [lo, hi)), from which `hup` gets the candidate clause
   and hands it to `campaign_kind` / `become_*` (new requires); after committing, `maybe_commit_by_vote` either rescans
@@ -597,7 +597,7 @@ log and proves refinement. The shape of the work, and the ledger:
 - **Differential test**: cfg 5: random single-node additions and removals (half with v1 payloads, half with v2); the
   host applies in order and then advances; configuration entries are compared by decoded content (the two sides use
   different codecs, so the bytes are not comparable); the state line adds voters.
-- diff-2 lint: 0 unregistered (T3 / T9 labels).
+- diff-2 lint: 0 unregistered rewrites (T3 / T9 labels).
 
 ### 6.9 `skip_bcast_commit` and two flow-control interfaces brought inside the gate (2026-09-24)
 
@@ -689,8 +689,8 @@ responses gain `read_ctx: 0`.
   `-` lines are not allowed.
 - State writes stay exactly as `self.field = v;`, followed by a ghost push and one lemma call
   (the ghost_log_exp.rs template).
-- Lint script: `scripts/port_diff2_lint.py` (A6, 2026-09-23), run by the CI Lint job every time. It
-  classifies every `+` / `-` line of `git diff 36c7b17c -- src/ports/raftrs` (the A2 close = the
+- Lint script: `scripts/port_diff2_lint.py` (A6, 2026-09-23), run by the Lint job on every CI run. It
+  classifies every `+` / `-` line of `git diff 36c7b17c -- src/ports/raftrs` (the end of A2 = the
   pre-instrumentation baseline) as one of: ghost (`proof {}` blocks, `assert`, `let ghost`, `Ghost(..)`
   arguments, `requires` / `ensures` / `invariant` clauses, `spec fn` / `proof fn` items, `#[verifier]`
   attributes, and method calls that only change ghost state; region membership is decided by scanning
@@ -733,7 +733,7 @@ max_size_per_msg=1024 + max_inflight_msgs=4} × 20 seeds × 6000 steps: **80/80 
 identical** (10,000–20,000 lines each). Coverage (a 4000-step sample with n=5, configuration 1, seed 1):
 14 elections won, 1361 pre-vote requests, 186 vote requests, 1771 AppendEntries, of which 697 were
 rejected (265 with a nonzero hint, i.e. real log-conflict backoff), 1827 heartbeats, 232
-committed-entry batches + 58 light (216 entries committed in the final state), 30 partitions, 75
+committed-entry batches + 58 from light readies (216 entries committed in the final state), 30 partitions, 75
 drops, 55 duplicates, 279 ProposalDropped.
 
 **Not covered** (gated paths, disabled in the configuration on both sides): snapshots/compaction,
@@ -756,14 +756,14 @@ leaving only exec code). The two builds differ only in the `use` lines of the pr
 has no `DerefMut`, so writes to `raft_log` go through the `log_mut` adapter). Both run on the same core
 (`taskset -c 8`) of an EPYC 7702P; each is run twice and the second run is kept; glibc top-of-heap trim
 is disabled on both sides (see below). Four benchmarks: `RawNode::new`; single-node leader `propose`
-(the same payload ladder as the original's criterion suite); `RawNode::ready` (the same setup as the
+(the same range of payload sizes as the original's criterion suite); `RawNode::ready` (the same setup as the
 original's suite); and **an in-process 3/5-node cluster** (a ready/persist/advance loop + in-memory
 network delivery, counting entries committed by the leader). `scripts/bench/raftrs/run.sh` reproduces
 the results.
 
-### 9.1 First round (the port at the A2 close) and attribution
+### 9.1 First round (the port at the end of A2) and attribution
 
-| Benchmark (ns/op) | Original | Port (A2 close) |
+| Benchmark (ns/op) | Original | Port (end of A2) |
 |---|---|---|
 | Cluster n=3, batch 1, 64 B | 5880 | 5850 |
 | Cluster n=3, batch 16, 64 B | 3463 | 4045 (**+17%**) |
@@ -771,7 +771,7 @@ the results.
 | Cluster n=5, batch 16, 64 B | 6374 | 7876 (+24%) |
 
 callgrind (perf is disabled by `perf_event_paranoid`) reports 3.12 billion vs. 4.05 billion
-instructions. The extra instructions break down as:
+instructions. The extra instructions come from:
 - **SipHash, 18%**: 745 million instructions in `RandomState::hash_one`. The original uses fxhash;
   T7 had switched to the std hasher.
 - **`Message::default`, 8.4%**: the hand-written Default does `Arc::new(Vec::new())` (before the switch
@@ -794,12 +794,13 @@ With trim off, the original drops to 1.66 µs. `run.sh` therefore disables trim 
    (`empty_bytes()`, external_body, `ensures b@ == Seq::empty()`). The Verus view sees through `Arc`
    (`data@` is still a `Seq<u8>`), so the eraftpb contracts are kept unchanged.
 2. **Hasher back to fxhash** (mod.rs/shims.rs, T7 reverted): a 20-line FxHasher in `shims::fx`;
-   `DefaultHashBuilder = FxBuildHasher`, and the construction sites go back to the original `with_capacity_and_hasher(..,
-   DefaultHashBuilder::default())`. **New trusted items**: `axiom_fx_builds_valid_hashers` (the same
-   axiom vstd states for `RandomState`: a deterministic hasher satisfies `builds_valid_hashers`),
+   `DefaultHashBuilder = FxBuildHasher`, and the construction sites go back to the original
+   `with_capacity_and_hasher(.., DefaultHashBuilder::default())`. **New trusted items**:
+   `axiom_fx_builds_valid_hashers` (the counterpart of vstd's axiom for `RandomState`: a deterministic
+   hasher satisfies `builds_valid_hashers`),
    pulled in by each module with `broadcast use`; and an assume_specification for
    `with_capacity_and_hasher` (vstd only provides the RandomState version).
-3. **The `debug_assert*` shadow macros are gated, following std semantics, on** `cfg!(debug_assertions)`:
+3. **The `debug_assert*` shadow macros are gated on** `cfg!(debug_assertions)`, **as in std**:
    verification runs at opt-level 0, so the verifier still sees the checks; optimized builds drop
    them, matching the original's release build. Sanity check: the whole port also verifies under
    `-C debug-assertions=off`, so no proof depends on these checks.
@@ -908,7 +909,7 @@ other system, count as "mechanical"; lines that can only be written by understan
 | Core | ≈4,820 | 1,211 lines of port contracts + 1,797 lines of port proofs + 1,815 lines for the 67 per-path lemmas in the coupling layer |
 | Spec side | 14,905 | 2,323 atomic spec + 12,582 safety proof: once per protocol, independent of raft-rs |
 
-The 4,820 core lines against the original's 7,265 lines of non-test code give a ratio of 0.66; with the mechanical part included, 1.29 (0.48 / 1.05 at the A6 close; A8 added the read-path proofs). The spec side is not
+The 4,820 core lines against the original's 7,265 lines of non-test code give a ratio of 0.66; with the mechanical part included, 1.29 (0.48 / 1.05 at the end of A6; A8 added the read-path proofs). The spec side is not
 amortized into this: it is the cost of "verifying Raft", not of "verifying raft-rs", and carries over
 unchanged to another Raft implementation. The same goes for the 2,653 lines of the method layer. So the
 answer to "conservation of burden" is: **what each implementation pays for is the coupling layer plus
@@ -917,7 +918,7 @@ safety proof are paid for once**.
 
 ### 10.4 Verification time and person-hours
 
-- Single-machine wall time for the full crate (1,970 items after A8, pinned Verus 0.2026.08.02) is in the table below; rolling 0.2026.09.21 is comparable. At the A6 close: 1,871 items / 136 s (user 540 s, 7.4 GB).
+- Single-machine wall time for the full crate (1,970 items after A8, pinned Verus 0.2026.08.02) is in the table below; rolling 0.2026.09.21 is comparable. At the end of A6: 1,871 items / 136 s (user 540 s, 7.4 GB).
 - Person-hours: all commits of the raft-rs track for A0–A7 fall within 8 working days (2026-09-06 to
   09-09 and 09-22 to 09-23, 63 commits), done by one researcher with an AI assistant. There is no
   finer-grained time record, so no stronger claim is made.

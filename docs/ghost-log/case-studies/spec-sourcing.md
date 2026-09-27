@@ -1,7 +1,7 @@
 # Where the spec comes from and how much must be proved: two routes, and tiers for the four candidates
 
 Date: 2026-09-09. Scope: the method level (not limited to raft-rs). Companion documents: `slate.md` (the
-slate), `survey/` (per-system evidence), `../spec/raft-spec.md` (the model for an alignment record).
+slate), `survey/` (per-system evidence), `../spec/raft-spec.md` (an example of an alignment record).
 
 ## 0. Conclusion
 
@@ -89,7 +89,7 @@ Calibration (raft-rs, measured 2026-09-09):
 | **Distributed safety proof** (`refinement_proof/`, of which `invariants.rs` alone is 2,607) | **9,867** |
 | Coupling layer for the port (`coupling.rs` + `compose_bridge.rs`) | 1,805 |
 
-Nearly all of those 9,867 lines do one thing. Raft's consistency is a global property that **emerges** from
+Nearly all of those 9,867 lines do one thing: Raft's consistency is a global property that **emerges** from
 the local actions of many nodes, so we have to construct an inductive invariant and carry 8 ghost history
 variables (term_log / term_leader / term_voters / term_commit / term_commit_quorum / vote_log /
 pre_election_votes / commit_log). This is precisely what determines the cost of the proof: **whether the
@@ -97,7 +97,7 @@ property emerges globally or is local.**
 
 **Tier 1: the property is local, the refinement itself is the result, and the extra proof is close to zero.**
 - **TCP state-machine conformance** ("every step the code takes is a transition that RFC 9293 allows"): this
-  is the very definition of refinement. It is exactly this tier that AdaCore reached with SPARK on CycloneTCP
+  is the very definition of refinement. This is exactly the tier AdaCore tackled with SPARK on CycloneTCP
   (covering 25% of the functions and finding 2 bugs).
 - **The tendermint light client's verification predicate**: the property is a conditional statement within a
   single step (given <1/3 malicious within the trusting period), and it does not emerge across nodes.
@@ -145,5 +145,5 @@ than set cardinality, so TCP actually comes out ahead on this point.
 |---|---|---|
 | tikv/raft-rs | A (done) | Spec + proof are in hand; serves as the only in-depth example with a fully closed chain |
 | smoltcp | A, but tier-1 properties only | The existing TLA+ has no sequence numbers, so we must write our own; state-machine conformance needs no global inductive proof |
-| omicron trust-quorum | **B** (optionally strengthened, then their TLC rerun) | Their TLA+ is right there in the repo and the spec is not ours at all: the strongest answer to the "you trimmed the spec to fit the code" attack |
+| omicron trust-quorum | **B** (optionally strengthen their model and rerun their TLC) | Their TLA+ is right there in the repo and the spec is not ours at all: the strongest answer to the "you trimmed the spec to fit the code" attack |
 | apache/iggy | A | No model of any kind; VSR's invariant structure can be borrowed; also answers "what does starting from scratch cost?" |

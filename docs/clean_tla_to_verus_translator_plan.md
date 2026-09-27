@@ -8,14 +8,14 @@
 
 **Scope boundaries**:
 - ✅ In scope: clean TLA+ → single-process Verus **spec** (protocol layer).
-- ❌ Out of scope: generating refinement / safety **proofs** (still manual, at the RSL level); also "automatically rewriting a dirty spec into a clean one" (the rewriting is manual, see §3).
+- ❌ Out of scope: generating refinement / safety **proofs** (still manual, as in RSL); also "automatically rewriting a dirty spec into a clean one" (the rewriting is manual, see §3).
 - 🔶 Open: rule-based (default) vs learning-based (see Q1).
 
 ## Phase structure: 53 (dataset) → 52 (translator) → 51 (reference)
 
 ```mermaid
 flowchart LR
-  P53["Phase 53<br/>Corpus &amp; Golden Dataset<br/>(tiered clean.tla + golden)"] -->|feeds the dataset| P52["Phase 52<br/>Translator<br/>(clean TLA+ → single-process Verus spec)"]
+  P53["Phase 53<br/>Corpus &amp; Golden Dataset<br/>(tiered clean.tla + golden)"] -->|supplies the dataset| P52["Phase 52<br/>Translator<br/>(clean TLA+ → single-process Verus spec)"]
   P51["Phase 51 (PAUSED)<br/>Jetpack R1, hand-written<br/>51.1–51.8"] -.->|design reference P1–P5| P52
   P51 -.->|half a Jetpack golden| P53
 ```
@@ -31,7 +31,7 @@ flowchart LR
 
 - **Phase 53 is the foundation**: without a dataset, the translator has nothing to drive TDD, regression testing or validation.
 - **Phase 52 is the main project**: it consumes the dataset and produces the translator (**which generates specs only, no proofs**).
-- **Phase 51 PAUSED**: the hand-written work will not be completed, but 51.1–51.8 are kept as (a) a **reference** for designing the projection passes (P1–P5) and (b) **half a golden** for Jetpack (feeding 53.5).
+- **Phase 51 PAUSED**: it will no longer be finished by hand, but 51.1–51.8 are kept as (a) a **reference** for designing the projection passes (P1–P5) and (b) **half a golden** for Jetpack (feeding 53.5).
 
 ---
 
@@ -63,7 +63,7 @@ This is the foundation of the whole project: define precisely which TLA+ is "pro
 - **P4 quorum → counting**: `S \in Quorum` / `Cardinality(S)*2 > N` (where S is the set of responses this node has accumulated) → `s.responses.len()*2 > N` (a local count).
 - **P5 automatic frame-condition generation**: a step changes only a few fields of the node, and `s_.x == s.x` is filled in automatically for the rest. This is exactly what hand-written specs most often miss, so automating it pays off the most.
 
-**Passes that need small extensions**: type inference (aided by the clean subset), the existing TLA+→Verus expression mapping (`/\`→`&&&` etc.), and the `@@`/`:>` tokens the messages bag needs.
+**Passes that need small extensions**: type inference (aided by the clean subset), the existing TLA+→Verus expression mapping (`/\`→`&&&` etc.), and adding the `@@`/`:>` tokens the messages bag needs.
 
 **Deliverable**: a `clean-tla` subcommand that outputs single-process Verus specs.
 
@@ -84,7 +84,7 @@ This is the foundation of the whole project: define precisely which TLA+ is "pro
 - **Tier 0 — simple/micro** (clean-distance **low**; for getting the translator working first + regression smoke tests):
   mutual exclusion (**Bakery / Peterson / Dijkstra**), **DiningPhilosophers**, **BlockingQueue** (producer-consumer), **Readers-Writers**; **TeachingConcurrency** (ships with a TLAPS proof, so it can also exercise the "spec → Verus proof" chain along the way). Finite-state, with a clean language subset.
 - **Tier 1 — medium consensus** (clean-distance **medium**; hand-written tla-rs specs exist for comparison):
-  **Paxos** (single-decree, tlaplus/Examples), **TwoPhase / transaction_commit** (2PC), **MultiPaxos-SMR** (on the RSM theme + a TLAPS proof).
+  **Paxos** (single-decree, tlaplus/Examples), **TwoPhase / transaction_commit** (2PC), **MultiPaxos-SMR** (RSM-oriented, with a TLAPS proof).
 - **Tier 2 — complex, already message-ified** (clean-distance **medium**; the rewrite ≈ deleting history vars + marking messages):
   **Raft** (ongardie 517★ / Vanlightly variants, including KRaft), **EPaxos** (egalitarian-paxos, Moraru), **CCF ccfraft** (engineering-grade, 870★, optional). The earlier survey of modeling paradigms confirmed that **these have no instantaneous cross-node reads**; the rewriting is mainly deleting history vars (allLogs/elections/voterLog).
 - **Tier 3 — hard** (clean-distance **high**; last):
@@ -104,7 +104,7 @@ This is the foundation of the whole project: define precisely which TLA+ is "pro
 ## 4. Evaluation and correctness
 
 - **V1 translation correctness**: the Verus spec that the translator outputs passes `verus` (at least it type-checks and LInit/LNext are well-formed).
-- **V2 semantic fidelity (the most critical)**: `clean.tla` and `original.tla` give **the same TLC model-checking results** (number of reachable states/invariants), which ensures that **the manual rewrite did not change the semantics**. The rewrite is done by hand and is error-prone, so this layer is the lifeline of QA.
+- **V2 semantic fidelity (the most critical)**: `clean.tla` and `original.tla` give **the same TLC model-checking results** (reachable-state counts/invariants), which ensures that **the manual rewrite did not change the semantics**. The rewrite is done by hand and is error-prone, so QA hinges on this layer.
 - **V3 golden regression**: compare the translator's output against `expected.rs` to catch regressions.
 - **V4 end-to-end spot checks**: clean.tla → translator → Verus spec → (by hand) add impl + refinement → verify (at least one or two specs from Tier 1).
 

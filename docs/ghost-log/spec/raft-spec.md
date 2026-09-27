@@ -6,7 +6,7 @@
 > `raft_composite.rs`), `raft_refinement.rs::LNextAtomic` (18 branches), and the safety proof in
 > `refinement_proof/`. Anchors: Ongaro's raft.tla (the `original.tla` pinned in the corpus) and §5 of
 > the Raft paper. From round 2 of A0 onward, the anchor is what raft-rs actually does (the closure
-> lens: "can raft-rs's log close, segment by segment, to the spec?"; the log absorbs differences of
+> lens: "can raft-rs's log close, segment by segment, to the spec?"; the log absorbs differences in
 > shape, not books that fail to balance).
 
 ## 1. Action-by-action comparison (as of 2026-09-08)
@@ -94,8 +94,8 @@ false replication acknowledgments to a stale leader; ruling that out needs an in
 of elections rather than the size of terms, and A9's `TermConfigOk` (the election point was committed
 by an earlier term) would be affected as well. The ledger is in roadmap.md. Net change: 4 actions, 2
 message types and 2 sets of fields deleted; 2 actions and 1 message type added. B26 narrows to "the
-pre-vote request's term is at least 2 above this node's"; B24 stays (the grant reply carries no commit
-position, which now becomes a premise of the view convention). LNextAtomic 28 → 26 branches (counting
+pre-vote request's term is at least 2 above this node's"; B24 stays, recast as the premise of a view
+convention (the grant reply carries no commit position). LNextAtomic 28 → 26 branches (counting
 A9's three membership-change actions, which earlier counts had missed).
 
 **A7-4 adds one more action, `LAbdicate`**: raft-rs's check_quorum makes a leader revert to follower
@@ -103,12 +103,12 @@ A9's three membership-change actions, which earlier counts had missed).
 timeout). `LStepDown` requires a higher term and `LLoseElection` requires a Candidate, so neither fits,
 and because this step changes modeled state (role, vote tally) it cannot be treated as a stutter.
 `LAbdicate`: Leader ⟹ Follower, `votes_granted := ∅`, nothing else changes, no packet is sent (the same
-shape as LLoseElection, differing only in the precondition role). Safety: the term's votes have already
+shape as LLoseElection, differing only in the role it requires). Safety: the term's votes have already
 been cast, so no second leader can be elected, and the invariants about leaders hold vacuously for a
 node that has stepped down; the branch-by-branch argument for LNextAtomic in `invariants.rs` goes
 through without changes. LNextAtomic 21 → 22 branches.
 
-**Merge (spec simplification item 3, 2026-09-25)**: apart from the precondition role (Candidate /
+**Merge (spec simplification item 3, 2026-09-25)**: apart from the role they require (Candidate /
 Leader), `LLoseElection` and `LAbdicate` have exactly the same shape, so they are combined into a
 single guard-free `LStepAside`: any node may revert to Follower in its current term at any time,
 clearing its vote tally and read queue while keeping the vote it has cast. When to step aside is
@@ -156,7 +156,7 @@ holes in the atomic layer, both since fixed: `LReceiveVoteGranted` did not check
 its parameters to the response fields, so a leader could record an arbitrary match_index (a direct hit
 on MatchIndexImpliesLogAgreement). Both holes had been masked by the direction of the oracle. Two
 actions that had been added separately for raft-rs optimizations (`LSendAppendEntriesAdvance`,
-`LHandleAppendRejectTo`) were closed by nothing under A3's next_index shadow view (V3), and were
+`LHandleAppendRejectTo`) had no path closing to them under A3's next_index shadow view (V3), and were
 retired.
 
 **Round 3 (truncation, replicating old-term entries, message bijection)**: reconciling the follower
@@ -197,8 +197,8 @@ The split and cleanup done the same day: `raft.rs` keeps only the refinement tar
 layer moved to `raft_composite.rs` (concatenated in by the transpiler's `--extra-input`); `LNextAtomic`
 was brought down to 18 branches (the strict branches removed, `LFollowerHeartbeat` made its own
 branch); the general actions lost their `Any` / `To` suffixes; the oracle (`raft_refinement.rs`) now
-proves strict step ⇒ general step, and `oracle_domain` gained two domain restrictions. B1 (removing the
-guard from `LRejectVote`) passed the safety proof with zero changes.
+proves strict step ⇒ general step, and `oracle_domain` gained two domain restrictions. With B1 (removing
+the guard from `LRejectVote`), the safety proof passed without a single change.
 
 **A8 adds four actions and three message types (ReadIndex, Safe mode, 2026-09-23).** raft-rs's
 ReadIndex (etcd's approach) works like this. When the leader receives a read request, it records its
@@ -246,8 +246,8 @@ branches inside actions; `LReadRequest` / `LReadRecvAck` are thus reduced to enq
 This brings inside the gate the case "the leader has pending reads at apply time" (one of the B35
 items), which A9 had previously gated out. Three pieces of data remain: the queue, each read's ack set,
 and the set of answered contexts. The queue supplies the order that "reads ahead of it" refers to, the
-ack set is the node's local record of echoes, and the answered set writes into a guard raft-rs's caller
-contract that "a context is used only once per term" (B31); without it, echoes from an earlier round
+ack set is the node's local record of echoes, and the answered set turns raft-rs's caller contract that
+"a context is used only once per term" (B31) into a guard; without it, echoes from an earlier round
 would be counted toward a new one. Safety proof: `ReadsBlocked` and the other invariants are unchanged,
 the induction is split by action (`settle_facts` gains an "answered or not" flag), and
 `lemma_ready_fresh_covered` (single-node answer in the same step) is deleted. LNextAtomic 26 → 27
@@ -326,7 +326,7 @@ with `term_log[T][N-1].term == T`, the replicating quorum Q meets `term_voters[U
 conflicting term falls inside (T, U) and is ruled out by the induction hypothesis; so when w voted it
 held `term_log[T].take(N)`; `candidate_log_ok` + LFL then give
 `term_log[U].take(N) == term_log[T].take(N)` (it is exactly here that the guard `log[N-1].term == T`
-guarantees that the last term of `L_U` is ≥ T, which is the point that rules out Figure 8). Both
+guarantees that the last term of `L_U` is ≥ T; this is where the Figure 8 scenario is ruled out). Both
 inductive cases of LCG (a new leader is elected, a leader advances its commit) call it.
 
 Files: `state_machine.rs` (ghost fields and `ghost_step`, `RaftMessageAction`, `RaftActionProduces`),
@@ -379,7 +379,7 @@ Line counts (2026-09-09): the atomic spec is 1,692 lines (`raft.rs` 700 + `raft_
 (`invariants.rs` alone is 2,607); the port coupling layer is 1,805 lines (`coupling.rs` +
 `compose_bridge.rs`). Nearly all of those 9,867 lines serve a single purpose: Raft's consistency is a
 global property that emerges from the separate local actions of many nodes, so proving it requires
-constructing inductive invariants that carry 8 ghost history variables.
+constructing inductive invariants and carrying 8 ghost history variables.
 
 The composite (transpiled) spec stays a "single-term fragment": `LHandleMessage` ignores `entry_term`,
 and the oracle lemmas restrict AppendEntries to `entry_term == term` and AppendResponse to
@@ -451,10 +451,10 @@ This is A9-1's first result; how to handle it (finding + gate) will be decided w
 
 ### 7.3 How the safety proof changes
 
-Quorum intersection is no longer an argument about a constant. The configurations form a chain along
-`commit_log`: `chain(k) = fold(init_config, commit_log.take(k))` (only configuration entries have any
-effect), and two adjacent configurations differ by one node, so **quorums of adjacent configurations
-must intersect**; non-adjacent ones need not. The proof's core lemma
+Quorum intersection is no longer an argument over a constant configuration. The configurations form
+a chain along `commit_log`: `chain(k) = fold(init_config, commit_log.take(k))` (only configuration
+entries have any effect), and two adjacent configurations differ by one node, so **quorums of
+adjacent configurations must intersect**; non-adjacent ones need not. The proof's core lemma
 `lemma_commit_transfer(t, n, q, u)` (the first n entries of term t are replicated by quorum q ⟹ the
 log of the leader of term u > t contains those first n entries) now splits into three cases, by q's
 configuration position b (the configuration `chain(j_b)` the leader had applied at commit time) and
@@ -469,7 +469,7 @@ it was elected):
   step behind" (L2 below).
 - a ≤ b − 2: `j_{a+1}` was committed under `chain(j_a)` (L2), whose quorums intersect u's election
   quorum, so the candidate's log has `j_{a+1}`; `j_{a+2}` was committed under `chain(j_{a+1})`, which
-  is adjacent to `chain(j_a)`, so they intersect again and the candidate's log has `j_{a+2}`,
+  is adjacent to `chain(j_a)`, so the quorums intersect again and the candidate's log has `j_{a+2}`,
   contradicting the candidate's "at most one step behind" (L1).
 
 The two "at most one step behind" facts come from three raft-rs guards plus one newly added spec
@@ -482,8 +482,8 @@ constraint:
   append always carries the sender's full commit (`m.commit = committed`). **The spec therefore
   tightens `leader_commit` in `LSendAppendEntries` from "any value ≤ commit_index" to "equal to
   commit_index when an entry is carried".** The old, looser version would let a node hold `j2` without
-  knowing that `j1` had committed, and then campaign under a configuration two steps old, from which
-  two leaders can be constructed.
+  knowing that `j1` had committed, and then campaign under a configuration two steps old; from there
+  one can construct a run with two leaders.
 - **L1 (candidate)**: at election, `committed_confs_applied` (the hup guard) plus ConfCommitted ⟹ the
   applied position ≥ the second-to-last configuration entry in the log; that is, at most one
   configuration entry in the log lies beyond the applied configuration.
@@ -511,9 +511,9 @@ replicated that step's commit position, and that step's commit position):
   `ack_ok` (also not in the quorum of any certificate whose term is > t and whose entry is within the
   snapshot).
 
-Why two sets: recording only "the first committer" per index, the transfer induction cannot obtain
-"term ≤ t" (temporal order ≠ term order, since a stale leader can commit later); recording only per
-term, read safety cannot obtain "the certificate already existed when the read was enqueued".
+Why two sets: with only "the first committer" recorded per index, the transfer induction cannot obtain
+"term ≤ t" (temporal order ≠ term order, since a stale leader can commit later); with records kept only
+per term, read safety cannot obtain "the certificate already existed when the read was enqueued".
 
 A lesson about proof structure (measured with `--profile`): `prefix_eq`, `log_from_leaders` and
 `TermLogsWellFormed` trigger one another through log-index terms, so any lemma that piles several

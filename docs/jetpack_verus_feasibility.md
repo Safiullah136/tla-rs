@@ -20,7 +20,7 @@ The one piece of good news: Jetpack is **pure safety and action-level** (only `[
 
 | | **Jetpack TLA+** | **Input the tla-rs front end expects** |
 |---|---|---|
-| State | Global multi-server arrays: `currentTerm[i]`, `log[i][j][k]`; `msgs` is a network-wide message bag | A single state record `s` for a single process; each variable is a field of this replica |
+| State | Global multi-server arrays: `currentTerm[i]`, `log[i][j][k]`; `msgs` is a network-wide message bag | A single state record `s` for a single process; each variable is a field of the local replica's state |
 | Actions | Explicitly take a server index: `HandlePreacceptRequest(i, m)`, updating `arr[i]` | `Next(s, s_, c)`, no server index, a local `s→s_` transition |
 | Composition | Assembled with `INSTANCE base + wrapper`; no single file can be verified on its own | A single self-contained module |
 | Variable count | The composition has **32 variables** in total (mostly Map-of-Map / bags) | Fixtures usually have 4~10 scalar fields |
@@ -63,7 +63,7 @@ The one piece of good news: Jetpack is **pure safety and action-level** (only `[
 ## 4. What is transpiler-friendly (reusable)
 
 - **Pure read paths parse**: multi-dimensional reads `f[i][j]`, `Cardinality`, `SUBSET`/`UNION`/`DOMAIN`, `CHOOSE` for picking a leader, and nested records all work at the parsing level (`parser.rs:1106/1999/588-597`, `translator.rs:2610`). **The front end "can read but cannot reliably write".**
-- **Pure safety, no liveness**: Jetpack has only `[]` invariants and no `WF_`/`SF_`/`<>`. That removes the whole temporal/fairness area.
+- **Pure safety, no liveness**: Jetpack has only `[]` invariants and no `WF_`/`SF_`/`<>`. That spares us the whole temporal-logic/fairness side.
 
 ---
 
@@ -79,7 +79,7 @@ There are three possible routes:
 | **R2. Extend the transpiler front end** | Add `@`/nested `EXCEPT`/`INSTANCE` inlining/per-server arrays/type inference to the front end | Larger (changes the tool itself) | General, but slow to pay off; can come as a by-product |
 | **R3. Bypass the TLA+ front end and hand-write the Verus spec** | Following `src/protocol/Paxos/paxos.rs`, hand-write a minimal Verus spec of Jetpack's recovery layer | Medium | **Fastest for the minimal slice, "single-value agreement in the recovery layer"** |
 
-**Recommended first step**: take **a minimal slice of R3**, i.e. hand-write a Verus spec of "3-phase single-value agreement in the recovery layer + an assumed base contract" (single-process `s/s_` style), reusing the proof pattern of the Paxos proof already closed in the repo. It sidesteps **every blocker** listed in this report (it touches neither the TLA+ front end, nor multi-server arrays, nor INSTANCE), and it is the smallest viable unit for getting the "Jetpack-in-Verus" route to work. R1/R2 scale it up afterwards.
+**Recommended first step**: take **a minimal slice of R3**, i.e. hand-write a Verus spec of "3-phase single-value agreement in the recovery layer + an assumed base contract" (single-process `s/s_` style), reusing the pattern of the Paxos proof already completed in the repo. It sidesteps **every blocker** listed in this report (it touches neither the TLA+ front end, nor multi-server arrays, nor INSTANCE), and it is the smallest viable unit for getting the "Jetpack-in-Verus" route to work. R1/R2 scale it up afterwards.
 
 ---
 

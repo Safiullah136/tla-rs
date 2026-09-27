@@ -13,7 +13,7 @@ refinement proof, from a Verus TLA spec. The generated code tops out at 80–85%
 hand-tuned code; the hand-written code ends up larger than the generated code; `LNext` (the event loop /
 scheduler) sits in `skip_functions` for every protocol, so the layer that decides "which action runs when"
 lies outside the verified scope; and the spec is forced to be as concrete as the implementation, so the
-benefits of abstraction vanish while its costs remain.
+benefits of abstraction vanish while the costs remain.
 
 **Route B: automatic extraction, impl → spec.** This fails in principle. A log is one behavior, whereas a
 state machine is a set of them; and guards are counterfactual ("under what conditions may this happen"),
@@ -22,12 +22,12 @@ omitting a single translation rule blew the action count up from 26 to 10,591.
 
 **This approach.** Write the spec separately by hand, attach a ghost log to the implementation, and prove
 that the log refines the spec. The key is to separate the part that requires reasoning about code from the
-part that is pure log-level reasoning: the former becomes an interface contract whose obligations are
-discharged one by one, the latter a proof done once.
+part that is pure log-level reasoning: the former becomes an interface contract that can be discharged
+clause by clause, the latter a proof done once.
 
 **What this route buys.** It does not make the hard part easier; it makes the hard part the only part
-left. Before, a failed refinement proof mixed two causes, "the shape is wrong" and "the behavior is wrong";
-the ghost log eliminates the former.
+left. Previously, "the refinement does not go through" conflated two causes, "the shape is wrong" and "the
+behavior is wrong"; the ghost log eliminates the former.
 
 ## 2. Core idea
 
@@ -167,7 +167,7 @@ the relevant facts to the point where the guard is evaluated.
 | N logical actions performed in a loop | ✓ | log (BR2) |
 | Auxiliary state (caches, indexes, counters, batching buffers) | ✓ | α |
 | Data-structure substitution (HashMap ↔ Map) | Partly | α, with bridge lemmas |
-| Verus entry barriers (unsafe / async / trait objects / third-party crates) | ✗ | Unrelated to the log; on raft-rs, handled by porting (`../raftrs/port-audit.md` §2) |
+| Verus barriers (unsafe / async / trait objects / third-party crates) | ✗ | Unrelated to the log; on raft-rs, handled by porting (`../raftrs/port-audit.md` §2) |
 | Optimizations that change abstract behavior (batching that changes atomicity) | ✗ | The spec must allow them |
 | Optimizations that make α no longer a function of the current state (the `Ready` pattern) | Open segments | The segment carries the debt across calls and settles it at Close (`failure-patterns.md`, Pattern 1) |
 
@@ -211,8 +211,8 @@ third lever, but is not scheduled).
 verification, without requiring them to be written for verification. The two halves of the obligation
 differ in nature. `code ↔ log` is a pointwise local obligation, independent of the shape of the code;
 `log ↔ spec` is pure ghost-level reasoning that does not know what language the code is written in, and one
-proof is reused across implementations. What carries over is the `log ↔ spec` theorem, not some
-"for free" on the `code ↔ log` half.
+proof is reused across implementations. What carries over is the `log ↔ spec` theorem; the `code ↔ log`
+half does not come "for free".
 
 **Ladder of claim strength** (must be stated in the title when crossing languages): Rust that Verus can
 handle → proof / proof; Rust that Verus cannot handle → ③a + ③b / proof; Go / Java / C++ → ③b / proof. The
@@ -226,7 +226,7 @@ tend to become lies without anyone noticing; if the log were produced from annot
 to writing a second implementation with nothing to prove the two consistent. Do not pick etcd as the first
 non-Rust target (it hits two pitfalls at once: the `Ready` pattern and goroutine concurrency).
 
-**Reordering (swap / mover)**: the `deposit_settle` specimen has landed explicit swaps (a mover table,
+**Reordering (swap / mover)**: the `deposit_settle` specimen already implements explicit swaps (a mover table,
 cell-by-cell moves, data-locked ordering; `failure-patterns.md` §3.3). The raft-rs mainline does not need
 them (it is single-threaded and processes one message at a time, so there is no observable point in the
 middle of interleaved writes); state-dependent guards (rely-guarantee-style stability) and multi-threaded

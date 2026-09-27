@@ -6,8 +6,8 @@
 
 ## 0. Claims and the structure of the artifacts
 
-**Project success criteria (user's ruling, 2026-09-06)**: a **complete proof** of a Verus raft-rs +
-**performance on par** with raft-rs + **pluggable into tikv**. No runtime checker (③b).
+**Project success criteria (user's ruling, 2026-09-06)**: a **complete proof** of raft-rs in Verus +
+**performance on par** with raft-rs + **pluggable into tikv**. The runtime checker (③b) will not be built.
 
 The claim for the first submission has two parts:
 
@@ -50,8 +50,8 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
-needs precondition X, or it panics". Whether ¬X is reachable is then either proved impossible from the
-surrounding logic (not a bug) or cannot be proved (a candidate); turning a candidate into a confirmed
+needs precondition X, or it panics". As for whether ¬X is reachable, either the surrounding logic
+proves X (not a bug) or it cannot (a candidate); turning a candidate into a confirmed
 bug takes a witnessing execution, and only a hand-written test can supply one. So the order must be:
 the verifier flags the site first, and the test is written afterwards. Relaxing a gate invariant we
 added ourselves in order to "force" the verifier to flag a site (the self-removal probe) does not count:
@@ -77,7 +77,7 @@ are not simply "not instrumented yet"; they come in three kinds:
 
 Inside the gate is the trunk translated from etcd, the part of raft-rs least likely to contain a safety
 bug (Specula found nothing here across hundreds of millions of states). The current conclusion, "the
-Raft core of raft-rs refines Raft", is a completeness result, not a bug-finding result; the chances of
+Raft core of raft-rs refines Raft", is a correctness result, not a bug-finding result; the chances of
 finding bugs lie outside the gate.
 
 ## 3. Remaining schedule
@@ -103,12 +103,12 @@ raft.rs), the method layer (`ghost_log.rs` / the composition theorem), and the s
 | # | Item | Estimate | spec | Coupling layer | Method layer | Safety proof | Key points |
 |---|---|---|---|---|---|---|---|
 | 1 | **Relaxing the rule for gated-out messages** (a prerequisite shared by three items), **✅ 2026-09-22**: `wire_ok` now constrains only modeled types (`wire_msg_ok`), and `step` opens its Recv group by modeled type; the composition theorem needs no change (the network is built only from the log's Sends) | Half a day (actual) | Unchanged | Changed | Unchanged | Unchanged | `wire_ok` / E1 currently require every message in the queue to be of a modeled type; once the gate opens, the two pre-vote messages, the forwarded MsgPropose, MsgTransferLeader and MsgTimeoutNow will show up in the queue. Relax E1 to allow wire messages that are "zero-semantics messages" (k = 0 in BR1), and have the composition theorem's network view drop them |
-| 2 | **pre-vote + priority**, **✅ 2026-09-22**: all three predicted flags appeared (ledger in `port-audit.md` §6.2); #511 → B25, higher-term commit-by-vote → B26 (the spec is not relaxed: relaxing it would break the argument for the H4 shortcut), the response to a lower-term leader → a view + a fourth guard on `LRejectAppendEntries` | 2 days (actual; originally estimated at 3–5 days) | **Changed**: two message types + three actions that do not change state (see the correction in `../spec/raft-spec.md` §1) | Changed | Changed: labels, E1, broadcast packets | Three branches added (only one more kind of packet) | The original judgment, "pure stutter", was wrong: a higher-term rejection makes the pre-candidate really step down (LStepDown is bound to the received packet), and raft-rs's `maybe_commit_by_vote` also consumes the commit position in pre-vote messages; both require the model to see these messages. α maps PreCandidate to Follower; priority only causes more vote rejections (B1). Expected verifier flags: #511 (at term 0, rejecting a low-priority PreVote ⇒ a response with term 0 ⇒ the `send()` assertion), the path that replies with AppendResponse to a lower-term leader under `(check_quorum ∨ pre_vote)` (the spec has no such send), and commit-by-vote on a higher-term PreVote (the `vote_term ≤ current_term` guard). All three are samples of "the verifier speaks first" |
+| 2 | **pre-vote + priority**, **✅ 2026-09-22**: all three predicted flags appeared (ledger in `port-audit.md` §6.2); #511 → B25, higher-term commit-by-vote → B26 (the spec is not relaxed: relaxing it would break the argument for the H4 shortcut), the response to a lower-term leader → a view + a fourth guard on `LRejectAppendEntries` | 2 days (actual; originally estimated at 3–5 days) | **Changed**: two message types + three actions that do not change state (see the correction in `../spec/raft-spec.md` §1) | Changed | Changed: labels, E1, broadcast packets | Three branches added (only one more kind of packet) | The original judgment, "pure stutter", was wrong: a higher-term rejection makes the pre-candidate really step down (LStepDown is bound to the received packet), and raft-rs's `maybe_commit_by_vote` also consumes the commit position in pre-vote messages; both require the model to see these messages. α maps PreCandidate to Follower; priority only causes more vote rejections (B1). Expected verifier flags: #511 (at term 0, rejecting a low-priority PreVote ⇒ a response with term 0 ⇒ the `send()` assertion), the path that replies with AppendResponse to a lower-term leader under `(check_quorum ∨ pre_vote)` (the spec has no such send), and commit-by-vote on a higher-term PreVote (the `vote_term ≤ current_term` guard). All three are instances of "the verifier speaks first" |
 | 3 | **group commit**, **✅ 2026-09-22**: proved (the tikv extension is proved safe; ledger in `port-audit.md` §6.3); B27 = the API contract `group_id > 0` | Half a day (actual; originally estimated at 2–3 days) | Unchanged | Changed: one lemma (as expected) | — | Unchanged | The `use_group_commit` branch of `maximal_committed_index` takes `min(m.index, quorum_index)`, which is no larger than the quorum position, so it should still satisfy the guard of LAdvanceCommitIndex; add one lemma next to A3's quorum-witness lemma. It is tikv-specific and decides the commit position, which makes it the best target for prove-or-find: a proof means "the tikv extension is proved safe", a failed proof means a candidate bug |
 | 4 | **Forwarding / leader transfer / check_quorum**, **✅ 2026-09-22**: `LAbdicate` added to the spec and the safety proof (invariants.rs goes through automatically, branch by branch), two boundary conditions B28 / B29; ledger in `port-audit.md` §6.4 | 1 day (actual; originally estimated at 3–5 days) | **check_quorum needs one more action** | Changed | — | **One branch added** | Forwarding = a follower stutter + the leader's LClientRequest; transfer = a stutter when the leader sends TimeoutNow, after which the target node immediately does LTimeout (`CAMPAIGN_TRANSFER`). The check_quorum step-down is a leader turning follower **in the same term**, which the spec lacks (`LLoseElection` requires a Candidate, `LStepDown` requires a higher term), so `LAbdicate` must be added and this branch covered in the safety proof (no second leader can be elected in the same term, so the invariants are unaffected). The clock semantics of check_quorum itself is not proved |
 | 5 | **batching**, **✅ 2026-09-22**: BR1 + BR2 done (`max_size_per_msg` brought inside the gate; zero changes to the spec / method layer / safety proof); BR3 not done, `batch_append` stays outside the gate (B30: `try_batching` produces packet shapes the spec does not have; harmless upstream, witness recorded); ledger in `port-audit.md` §6.5 | 1 day (actual; originally estimated at 1–2 weeks) | Unchanged | Changed | Changed a lot | Unchanged | The biggest gap between the gate and real deployments (tikv uses 1MB). Rules below |
 
-**The three method-level rules for batching (BR1–BR3, set 2026-09-08).** The spec keeps single entries
+**The three method-level rules for batching (BR1–BR3, set 2026-09-08).** The spec stays single-entry
 (as raft.tla does); a wire message carrying k entries is the same atomic action executed k times in a
 row:
 
@@ -167,8 +167,8 @@ be redesigned as a dynamic subset of a static universe** (`servers == range(0,N)
 proof has to be extended to dynamic configurations; the two confchange/ modules enter `verus!`.
 Learners are bundled in here (a learner is a step of membership change anyway), and the gate's
 `progress.dom() == voters` is relaxed to `voters ⊆ progress.dom()`. The `get_mut(self_id).unwrap()` in
-`maybe_commit` (which chains with Specula #3) is flagged here by the verifier under the real semantics,
-and is this phase's first output.
+`maybe_commit` (which forms a chain with Specula #3) is to be flagged here by the verifier under the real
+semantics, as this phase's first output.
 
 **Review of the upstream membership-change spec (2026-09-23)**: upstream tla-rs (2b35fd8b, PR #2) has a
 joint-consensus spec (`protocol/Raft/membership.rs`, 367 lines, + `LAppendConfigurationEntry` /
@@ -177,8 +177,8 @@ lines added to `invariants.rs`). The proof is closed: there is no `assume` / `ad
 under `protocol/Raft/`; of the 103 lemmas (4,639 lines) reachable from the top-level induction lemma,
 none puts the two explicit assumptions (`CertifiedBoundaryTransfersToVotedLeader`,
 `LegacyCertificatesAreFixedMajorityCommitted`) in its requires (the 19 lemmas that carry them sit on
-the retired static-majority chain, which the top level does not call); on pinned 0.2026.08.02 with
-`--rlimit 220`, every module passes (343 items, of which invariants 215 and reconfiguration 92). The
+the retired static-majority chain, which the top level does not call); with the pinned Verus 0.2026.08.02
+and `--rlimit 220`, every module passes (343 items, of which invariants 215 and reconfiguration 92). The
 theorem is still "the committed log prefix is monotone", with a fixed universe `0..N` and members as a
 dynamic subset, which matches A4's `rank` index space: **the foundation of the composition theorem does
 not have to be torn down**. But it cannot be plugged in directly: it belongs to the lineage from before
@@ -196,8 +196,8 @@ model; then add raft-rs's four semantic differences.
 raft-rs's default path, where the candidate bugs are); A9-2, joint consensus (enter / leave /
 `auto_leave`, with the upstream proof as a template). The two steps share a foundation: configuration
 as state that takes effect when applied, a dynamic subset of the universe, one change at a time via
-`pending_conf_index`, and one commit certificate per index. During A9-1, joint goes through the
-configuration gate (it is inside the gate only when `enter_joint()` is None). The design is in
+`pending_conf_index`, and one commit certificate per index. During A9-1, joint changes are handled by
+the configuration gate (a change is inside the gate only when `enter_joint()` is None). The design is in
 `spec/raft-spec.md` §7.
 
 Placing it after A8 was a deliberate trade-off: it changes the foundations, so doing it early would let
@@ -238,9 +238,9 @@ depend on implementation details). Step 2 of the approach below is to be read in
      messages, read-request responses) merge into one "if there is evidence that a position is
      committed and your own log matches there, you may advance".
   2. ~~Make the whole spec model-checkable: bring every action into TLA+ generation, run the safety
-     properties on a small configuration, wire it into CI~~. Changed to human review: each action's
-     state, messages and guards can be unfolded under a small finite configuration and contain no data
-     structure that makes sense only for one implementation.
+     properties on a small configuration, wire it into CI~~. Changed to human review: check that each
+     action's state, messages and guards can be unfolded under a small finite configuration and contain
+     no data structure that makes sense only for one implementation.
   3. Keep the refinement passing: the correspondence on the code side (the coupling) and the safety
      proof are adjusted to follow; this is where most of the work lies.
 - The first concrete design: minimal support for pre-vote (decided 2026-09-24). Pre-vote itself does
@@ -311,8 +311,8 @@ depend on implementation details). Step 2 of the approach below is to be read in
   2. Read probes ride on heartbeats, net −2 actions and −2 message types: `ReadProbe` / `ReadAck` become
      an optional ctx field on AppendEntries / AppendResponse, and `LSendReadProbe` / `LReadAck`
      disappear with them. This is the shape raft-rs already has on the wire (the context field of a
-     heartbeat), and the port's view already treats a heartbeat as "one heartbeat, two components".
-     Cost is moderately high: the reasoning about echo packets in the read-safety proof (`ReadAcksOk`,
+     heartbeat), and the port's view already reads each heartbeat as two components.
+     The cost is moderately high: the reasoning about echo packets in the read-safety proof (`ReadAcksOk`,
      `ReadsBlocked`) has to move onto AppendResponse with ctx, estimated at one to two weeks. This is
      the only tier that really makes the spec smaller. **✅ Done 2026-09-25**: 26 → 24 branches,
      message types 8 → 6 (the 25 → 23 written earlier assumed LoadConfig would also be folded in;
@@ -375,7 +375,7 @@ depend on implementation details). Step 2 of the approach below is to be read in
 - Problem: the spec's "advance commit by vote" (`LCommitByVote`) requires the message's term to be no
   higher than the node's own. This condition was originally written only for real votes (the term has
   already been raised before the message is handled, so it holds automatically); once pre-vote was
-  added (A7) it took effect for the first time, because when raft-rs rejects a pre-vote it advances its
+  added (A7) it came into play for the first time, and when raft-rs rejects a pre-vote it advances its
   own commit using a commit position from a higher term. The current handling drops such pre-votes at
   the entrance (B26, `valid_incoming`), which makes the port reject messages the original would handle
   normally, and it drops more than necessary (pre-votes that would be granted are dropped too).
@@ -470,7 +470,7 @@ representation is introduced.
   the sender's ghost prefix (a snapshot is a committed prefix, and the committed log only grows and
   never changes). This is an extension of the method framework (a node proof may take a ghost
   parameter that is fixed only at composition time), not a spec change; it is also the first real use
-  in this project of the prophecy from `method/failure-patterns.md`. The details have not been fully
+  in this project of prophecy as described in `method/failure-patterns.md`. The details have not been fully
   worked out, and the risk lies in how much the composition theorem has to change; the first thing to
   do when A10 starts is to settle the design of this layer.
 - Compared with the original plan: the spec change shrinks from "the log representation changes, and
@@ -515,8 +515,8 @@ passes the functional tests, and tikv-grade stress tests show performance on par
   entirely manual, but the shape of the instrumentation is the output template for a future generator.
 - Other languages (Go / C++): follow-up; see `../method/design.md` §8.
 - Crashes / persistence ordering, multithreading, liveness: explicitly out of scope.
-- ③b runtime checker: not done (2026-09-06); kept in `../method/design.md` as a fallback path at the
-  level of the method.
+- ③b runtime checker: not to be built (2026-09-06); kept in `../method/design.md` as a lower-tier
+  fallback at the methodology level.
 - The membership-change spec from upstream tla-rs: not merged for the first submission; used as input
   in A9, and may end up rewritten along the lines of raft-rs's joint consensus. A door left open for it:
   α's `value_view` stays uninterpreted.
@@ -528,4 +528,4 @@ passes the functional tests, and tikv-grade stress tests show performance on par
 | SMT scale (the size of real handlers) | `step` is already at rlimit(120), `become_leader` at rlimit(60) | Split lemmas by handler; re-verify on rolling Verus every phase; handle cliffs by splitting, not by tuning rlimit |
 | A9's foundation changes ripple into A4 | Known non-incremental points: `rank`, `c_bound`, `servers` | Do the independent items first (A7, A8); A9 gets a phase of its own |
 | Attribution when an extension outside the gate cannot be proved | This is the intended design of prove-or-find | A failed proof means a candidate: first decide whether it is a bug in the mechanism or a spec abstraction that is too tight, then write a witness |
-| The competitor's clock | Specula (arXiv 2607.25333), 2026-07 | We differ in unbounded proofs and in negative results that mean something; bug counts are not our selling point |
+| Competitor timing | Specula (arXiv 2607.25333), 2026-07 | Our differentiators are unbounded proofs and negative results that mean something; bug counts are not our selling point |

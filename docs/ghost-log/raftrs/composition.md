@@ -7,7 +7,7 @@ implementation), `src/ports/raftrs/compose_bridge.rs` (the bridge from the port 
 
 ## 0. Conclusion
 
-After A3, each node had proved only that **its own** ghost log satisfies `log_inv ∧ fully_closed ∧ wf`,
+After A3, we had proved only that each node's **own** ghost log satisfies `log_inv ∧ fully_closed ∧ wf`,
 i.e. the single-node behavior given by `theorem_log_refines`. A4 adds the theorem that takes N
 single-node certificates to a **behavior of the distributed model** (`IsValidRaftBehavior` in
 `refinement_proof/state_machine.rs`). As a result, the distributed safety proof
@@ -92,7 +92,7 @@ and the composition theorem indexes packets by the sender's rank.
 | Segment k | `boundaries(log)[k] .. boundaries(log)[k+1]`; `seg_label/pre/post/sent/trig` are read off from it; `lemma_boundaries_adjacent` proves that consecutive boundaries satisfy `adjacent_boundaries` |
 | `seg_recv` / `seg_target` | Message-triggered label ⟹ `Some(trigger.src)`; `SendAppendEntries{follower}` ⟹ `target = Some(follower)` |
 | `seg_pkts(i, n, log, k)` | Timeout segment: every sent message × every dst (`bcast_pkts`); all others: delivered directly as given by `Send(d, m)` (`dir_pkts`) |
-| Schedule `sched: Seq<int>` | At step k, node `sched[k]` executes its segment number `count(sched, sched[k], k)`; `sched_ok`: at every step the node still has a segment left to execute |
+| Schedule `sched: Seq<int>` | At step k, node `sched[k]` executes segment `count(sched, sched[k], k)` of its own log; `sched_ok`: at every step the node still has a segment left to execute |
 | `ds_at(logs, n, sched, k)` | A fold: `ds_init` (all `init_state`, empty network, empty history) → `ds_step` (update that node's state, merge `seg_pkts` into the network, advance the history variables by the `ghost_step` equations) |
 | `causal(logs, n, sched)` | Environment assumption: when a message-triggered segment executes, its `seg_pkt = {src, dst: i, msg}` is already in `ds_at(k).network` |
 
@@ -118,7 +118,7 @@ the replay of its own log up to `count`, and all packet endpoints are in range) 
 3. **The schedule is a global order of segments**: `sched` is some linearization of all nodes' closes.
    Within a node, segments follow log order; across nodes the order is arbitrary. The causality
    assumption is the only constraint on this order.
-4. The trusted base already inside each node is unchanged (`coupling.md` §7: storage trait, FFI,
+4. The existing trusted base inside each node is unchanged (`coupling.md` §7: storage trait, FFI,
    `Raft::new`).
 
 ## 4. Not done / follow-up
@@ -126,6 +126,6 @@ the replay of its own log up to `count`, and all packet endpoints are in range) 
 - ~~Host instantiation~~: done in A6 (2026-09-23, `port-audit.md` §11): one process per node, TCP
   transport; `sched` is the actual order of the processes' event loops, and `causal` is guaranteed by
   "deliver only frames emitted by a peer's `Ready`".
-- For a Timeout segment, the network in `ds_at` expands N packets, one more than the N−1 that raft-rs
-  actually sends (a packet to self); the model allows extra packets (the network is a superset), so
+- For a Timeout segment, the network in `ds_at` gains N packets, one more than the N−1 that raft-rs
+  actually sends (the extra one is a packet to self); the model allows extra packets (the network is a superset), so
   safety is unaffected.

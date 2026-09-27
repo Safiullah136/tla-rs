@@ -7,4 +7,4 @@ These three files were copied from `stonysystems/jetpack@jetpack:tla/`. They are
 
 **They are here only as a reference for the R1 single-process rewrite.** They are written in the "global multi-server arrays + `INSTANCE` composition" style and **cannot** be fed directly to the `tla+2tlars` front end of tla-rs (see `docs/jetpack_verus_feasibility.md` for why).
 
-The **output** of R1 is a hand-written **single-process Verus spec**, which will live in `src/protocol/Jetpack/` (the counterpart of `src/protocol/Paxos/`), **not in this directory**. These `.tla` files are only a reference: they are not compiled and they are not transpiler input.
+The **output** of R1 is a hand-written **single-process Verus spec**, which will live in `src/protocol/Jetpack/` (mirroring `src/protocol/Paxos/`), **not in this directory**. These `.tla` files are only a reference: they are not compiled and they are not transpiler input.

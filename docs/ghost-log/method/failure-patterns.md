@@ -14,8 +14,8 @@ make the code disagree with an atomic spec, so that "direct refinement" (choose 
 per-call ensures on every function) becomes infeasible or prohibitively expensive?
 
 **Conclusion**: the common patterns fall into eight classes. Recast in the vocabulary of Abadi–Lamport (the
-necessity of history/prophecy variables, 1991) and Lipton (movers/commutation, 1975), all eight reduce to
-**the absence of one of three ingredients**: history, prophecy, mover. Direct refinement has to patch each
+necessity of history/prophecy variables, 1991) and Lipton (movers/commutation, 1975), all eight come down to
+**missing ingredients of three kinds**: history, prophecy, mover. Direct refinement has to patch each
 such absence by hand, on the spot; the ghost log institutionalizes all three ingredients once and for all
 (the log itself = the history variable; attaching the label at Close = deferred resolution of prophecy;
 group labels + a commutative vocabulary + the serialization theorem = movers). This is the survey-level
@@ -36,7 +36,7 @@ the nonexistence of α under this constraint into a machine-checked theorem.
 criterion): once an action is split across several fns, there is a **window spanning a return** between
 "starting the work" and "finishing it". During the window, control is in the caller's hands, and what gets
 inserted is decided by the external environment (event loop, timers, network), which the library has no say
-over. So **interleaving is not a possibility; it is part of the input space**. Being single-threaded does
+over. So **interleaving is not a mere possibility; it is part of the input space**. Being single-threaded does
 not help: a single thread only guarantees that there is no interleaving within one call (which is why nested
 helper chains are safe), and once an action is split across calls, interleaving merely coarsens from the
 instruction level to the call level. An implementation can perfectly well eliminate the window defensively
@@ -251,7 +251,7 @@ messages are sent atomically), in a four-tier spectrum:
 | Tier | Implementation shape | Direct refinement | File |
 |---|---|---|---|
 | A | All effects in one call | ✅ Naive α, one-line ensures | `direct.rs` |
-| B′ | Private writes split, messages not split | ✅ Rewinding α (private state may lie) | `direct_deferred.rs` |
+| B′ | Private writes split, messages not split | ✅ Rewinding α (may lie about private state) | `direct_deferred.rs` |
 | B | Observable output split across two calls | ❌ No honest α exists (proved) | `bank.rs` + `no_direct.rs` |
 | — | Same as B, certified by the ghost log | ✅ | `bank.rs` |
 
@@ -297,7 +297,7 @@ estimated at a constant factor (×1.5–2), not an order of magnitude.
 
 ### 3.3 `src/examples/deposit_settle/`: explicit swaps (37 verified items)
 
-This lands the hard half of "conditional serialization". The spec gains one action, `LSettle`, which sweeps
+This specimen realizes the hard half of "conditional serialization". The spec gains one action, `LSettle`, which sweeps
 out the entire balance and resets it to zero (merchant settlement, i.e., read-and-clear; real-world
 relatives include a cash register's end-of-day count, rolling over statistics counters, read-to-clear
 registers, and draining a buffer). `balance := 0` is an **absolute write**: `[deposit 5;settle]` sweeps out
@@ -377,7 +377,7 @@ instance of guard stability.
 - **Clock assumptions of lease reads** (Pattern 8): beyond safety refinement; requires explicit timing
   axioms (the same holds for any method).
 - **Conditional commutation: half delivered.** Explicit swaps (pairwise movers + bubbling + data-locked
-  ordering) landed with deposit_settle (§3.3). The other half that remains is **state-dependent guards**
+  ordering) were realized in deposit_settle (§3.3). The other half that remains is **state-dependent guards**
   (e.g., withdraw's `balance ≥ v`: the effects still commute, but finding a legal serialization order becomes
   a constraint-satisfaction problem, requiring a rely-guarantee-style guard-stability argument); the
   candidate specimen is deposit+withdraw. Beyond that lie "state-dependent observations" (echoing the
