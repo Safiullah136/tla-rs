@@ -358,9 +358,10 @@ The three A9 membership actions (`LLoadConfig` / `LProposeConfChange` / `LApplyC
 | B31 | caller precondition (A8) | reusing a context within one leader term: raft-rs matches echoes by context, so requesting the same context again after it has been answered counts leftover old echoes toward the new round (the read index may then lag behind the commit length at request time); the upstream docs make context uniqueness the caller's obligation | spec guard `!pending ∧ !served`; in the port it is the ghost line `read_ctx_fresh` of `step_pre`, which `valid_incoming` cannot check, so it is handed to the caller as a `requires` of `step_checked` / `RawNode::read_index`; the non-defect table in `findings.md` |
 | B32 | boundary condition (A8) | read requests with an empty context: raft-rs never answers them (heartbeats treat an empty context as "none", and `handle_heartbeat_response` returns immediately on an empty context), and the view uses a non-empty context to tell whether a read is attached (an empty context has `read_ctx` 0, i.e. "none attached") | `step_pre`: `MsgReadIndex ⟹ entries[0].data non-empty ∧ term == 0 ∧ (from == INVALID ∨ from is a voter)`; checked and dropped by `valid_incoming` |
 | B33 | configuration gate (A8, pre-existing) | `ReadOnlyOption::LeaseBased` relies on the clock and is permanently out of bounds | `read_only_option == Safe` in `config_in_gate_spec` (also carried in `reads_ok`; the LeaseBased branch of `step_leader` is proved unreachable) |
-| B34 | caller contract (A9) | the nodes named by a configuration proposal belong to the initial configuration (universe): the rank space is the static universe, and ids outside the universe have no rank | `Raft::propose_in_universe(m)`, a requires of `step` / `step_checked`; the shape (one AddNode / RemoveNode, a non-zero node) is checked by `valid_incoming` |
-| B35 | host contract (A9) | a **leader** does not apply its own removal (`gate_role`: a leader is promotable, i.e. a voter of its configuration): raft-rs keeps such a leader in office with no progress of its own and aborts on the next persist or commit (findings.md 5 and 6); TiKV has the leader step down instead. Removing the last voter (raft-rs refuses). Until 2026-09-27 the gate asked this of every node (`gate_base` required `voters ∋ id`); a follower's own removal is inside the gate since (`promotable` becomes false, `wf` no longer ties it to the role). ~~the leader has unanswered reads at apply time~~; brought inside the gate on 2026-09-25: `LReadAnswer` checks the quorum against the current configuration, and the re-check in `post_conf_change` is exactly that action (`settle_reads` is verified) | `Raft::apply_pre(cc)`: a requires of `RawNode::apply_conf_change_v2` |
+| B34 | caller contract (A9) | the nodes named by a configuration proposal belong to the initial configuration (universe): the rank space is the static universe, and ids outside the universe have no rank | `Raft::propose_in_universe(m)`, a requires of `step` / `step_checked`; the shape is checked by `valid_incoming`: one AddNode / RemoveNode of a non-zero node, or (A9-2) a joint entry of such voter changes (an explicit or implicit transition, or several changes), or a leave (the Auto transition with no changes). A transition with no changes at all is refused: raft-rs admits it as a leave while joint and then fails to apply it. Learner changes are still outside the gate |
+| B35 | host contract (A9) | a **leader** does not apply its own removal (`gate_role`: a leader is promotable, i.e. a voter of its configuration): raft-rs keeps such a leader in office with no progress of its own and aborts on the next persist or commit (findings.md 5 and 6); TiKV has the leader step down instead. Removing the last voter (raft-rs refuses). Until 2026-09-27 the gate asked this of every node (`gate_base` required `voters ∋ id`); a follower's own removal is inside the gate since (`promotable` becomes false, `wf` no longer ties it to the role). ~~the leader has unanswered reads at apply time~~; brought inside the gate on 2026-09-25: `LReadAnswer` checks the quorum against the current configuration, and the re-check in `post_conf_change` is exactly that action (`settle_reads` is verified) | `Raft::apply_pre(cc)`: a requires of `RawNode::apply_conf_change_v2`. A9-2: likewise a leader does not apply a leave of a joint configuration whose incoming half it is not in (the same abort); entering joint keeps it a voter of the outgoing half. "Removing the last voter" is no longer a host promise: a change the changer refuses (that one, a simple change while joint, a leave while stable) is raft-rs's error, read as the spec's no-op apply (`Ok ⟺ change_applies`) |
 | B36 | boundary condition (A9, 2026-09-27) | `MsgHup` at a node that is not promotable (it applied its own removal): upstream `hup` does not check `promotable` (etcd's does), so `campaign()` on a removed node runs an election it can win and then aborts in `become_leader` (findings.md 7); the spec's `LTimeout` requires a voter (`timeout_ok`) | `step_pre`: `MsgHup ⟹ promotable`; `valid_incoming` decides and refuses it (`tick_election` never campaigns at a non-promotable node, as upstream) |
+| B37 | caller precondition (A9-2) | the automatic leave: a leader that applies a joint entry proposed with `auto_leave` (the Auto or Implicit transition) appends the leave itself inside `commit_apply`, i.e. during `advance` / `advance_apply*`, and an append needs index headroom (the log's last index plus two fits in a u64; raft-rs would wrap) | `auto_leave ∧ Leader ⟹ index_headroom()`, a requires of `advance` / `advance_checked` / `advance_apply` / `advance_apply_to` (trivially true in any real run) |
 | B30 | configuration gate (A7-5) | `try_batching` in `batch_append` can merge new entries into an empty append already in the queue, producing a MsgAppend whose `entries` start below `index + 1` (upstream witness `batch_append_merges_into_empty_append_at_a_different_prev`); this is harmless upstream, but the spec has no packet of this shape | `batch_append = false`, leaving batching outside the gate (`!batch_append` in `gate_base`, `send_pre`); bringing it in needs a view rule "an append whose payload does not go past prev reads as an empty append" plus an equivalence proof on the follower side; see `port-audit.md` §6.5 |
 
 ## 6. As built (A3 complete, 2026-09-08)
@@ -369,8 +370,9 @@ The three A9 membership actions (`LLoadConfig` / `LProposeConfChange` / `LApplyC
   at compile time); the views `msg_view` (§2.1), `state_view` (the α of §1, `has_voted = vote != 0`),
   `votes_view` (V1) / `match_view` (V2); `coupled() = replay(log) == state_view`; the ghost operations `open_recv / open_tick /
   ghost_set / ghost_send / close_seg`, which only append and never modify. `gate` is the configuration gate
-  expressed as state (uncompacted, no snapshot requests, no transfer, no joint / learner,
-  `progress.dom() == voters`, `votes.dom() ⊆ voters`, and, added in A5, `store.synchronous()`).
+  expressed as state (uncompacted, no snapshot requests, no transfer, no learner (joint configurations are
+  inside since A9-2), `progress.dom() == voters of both halves`, `votes.dom() ⊆ universe`, and, added in A5,
+  `store.synchronous()`).
 - Segment discipline: `step` opens a Recv group for wire messages (`open_recv_if`) and none for local messages
   (term 0); a message with a higher term first closes LStepDown; each handler closes its own action under the same Recv
   trigger; for a group that did nothing, `settle` rolls back the entry that opened it. Spontaneous actions
@@ -469,14 +471,17 @@ requirements; we have merely written them down as preconditions.
    is a trusted part; see 7.6.
 3. **Apply configuration changes in order (A9).** When the committed log contains a configuration entry, apply
    it by calling `apply_conf_change_v2` before `advance`, in log order (`apply_ok`).
-4. **Configuration changes that can be applied (A9, B35).** Add or remove one voter at a time, and the node
-   must belong to the initial set; a leader must not apply its own removal (raft-rs would crash at the next
-   persist or commit, Findings 5 and 6 in findings.md; TiKV's approach is to have the leader step down first,
-   and a leader that has stepped down applies it like any follower); the last voter must not be removed. A
-   node that has applied its own removal may keep running as a follower; do not ask it to `campaign()` (B36:
-   the call is refused).
+4. **Configuration changes that can be applied (A9, B35).** Voter changes only (no learners yet): one voter
+   at a time in a stable configuration, or a joint entry (several voter changes, or an explicit / implicit
+   transition) followed by a leave; the nodes must belong to the initial set. A leader must not apply its own
+   removal, nor a leave of a joint configuration whose incoming half it is not in (raft-rs would crash at the
+   next persist or commit, Findings 5 and 6 in findings.md; TiKV's approach is to have the leader step down
+   first, and a leader that has stepped down applies it like any follower). A change the changer refuses (the
+   last voter removed, a simple change while joint, a leave while stable) comes back as raft-rs's error and
+   counts as applied; the configuration is untouched. A node that has applied its own removal may keep
+   running as a follower; do not ask it to `campaign()` (B36: the call is refused).
 5. **Configuration change proposals (B34).** The nodes that `propose_conf_change` names must belong to the
-   initial set.
+   initial set; the shape (a voter change, a joint entry of voter changes, a leave) is checked at the boundary.
 6. **The context of read requests (B31, B32).** It must be non-empty and must not repeat within one leader
    term (raft-rs's own documented requirement).
 7. **The range of `advance_apply_to(idx)`.** `applied ≤ idx ≤` the last committed entry already handed to you.
@@ -491,7 +496,7 @@ requirements; we have merely written them down as preconditions.
 |---|---|---|
 | snapshots, log compaction, `request_snapshot` | not yet modeled | A10 |
 | restarting from existing data | not yet modeled | not scheduled |
-| joint consensus, learners | not yet modeled | A9-2 |
+| learners | not yet modeled (joint consensus is inside since 2026-09-27: `port-audit.md` §6.14) | A9-2, second cut |
 | a leader applying its own removal, removing the last voter | raft-rs crashes in the first case (Findings 5 and 6); in the second, raft-rs itself refuses | needs a change to raft-rs, so set aside under the "do not modify raft-rs" principle; a follower's own removal is covered since 2026-09-27 |
 | pre-votes whose term is 2 or more above this node's and whose commit position could advance this node | the spec is stricter than it needs to be; dropped at the entry point (B26, narrowed by one step on 2026-09-24) | the proof work for removing the term guard of `LLearnCommit` is tracked separately (roadmap.md) |
 | pre-votes that a term-0 node would reject | raft-rs crashes here (#511); dropped at the entry point (B25) | needs a change to raft-rs |
@@ -514,8 +519,9 @@ requirements; we have merely written them down as preconditions.
 
 All remaining code is checked by Verus. The other functions marked `external_body` all belong to the areas that
 7.5 puts out of scope, and they come in two kinds. Functions of the first kind have the precondition
-`requires false` or `outside_gate`, so verified code cannot call them at all (the two joint paths, the wrap-up
-of read requests after a membership change, and the RawNode entry points listed above under "do not call").
+`requires false` or `outside_gate`, so verified code cannot call them at all (the wrap-up of read requests after a
+membership change, and the RawNode entry points listed above under "do not call"; the two joint paths of the
+changer carry trusted contracts since A9-2, like the simple one).
 Functions of the second kind have a contract that guarantees only `wf`, not the invariants the proof needs
 (sending, receiving and applying snapshots, `request_snapshot`, and `mut_prs` / `mut_store`, which modify
 internal state directly); once verified code calls one of them, the invariants can no longer be re-established, so the

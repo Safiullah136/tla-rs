@@ -716,6 +716,44 @@ Verification: 2,129 items on pinned 0.2026.08.02 and rolling 0.2026.09.21, 0 aut
 differential tests 112/112; diff-2 lint 0 (the lint now reads a removed `&&&` / `|||` clause as ghost: no executable Rust
 starts that way); `witness_a9.rs` 2/2 on upstream.
 
+### 6.14 A9-2: joint consensus, first cut: entering and leaving, the automatic leave (2026-09-27)
+
+raft-rs's joint paths enter the verified region: `Changer::enter_joint` / `leave_joint` (through their trusted
+contracts, like `simple` in §6.8), the two-halves quorum of `JointConfig`, and the automatic leave a leader
+proposes in `commit_apply`. Learners stay outside the gate (the next cut). The spec side is `spec/raft-spec.md`
+§8 (done the same day); what follows is the port.
+
+| Site | Change |
+|---|---|
+| `alpha.rs` | the gated change shapes: `simple_shape` (as before), `leave_shape` (the Auto transition, no changes: `ConfChangeV2::leave_joint`), `enter_shape` (any other transition, or several changes, of at least one voter change of a non-zero node: `enter_joint()` is Some). A transition with no changes at all is outside the gate: raft-rs admits it as a leave while joint and then refuses to apply it. `gated_cc_view` reads a leave as `LeaveJoint` and a joint entry as `EnterJoint { adds, removes }`, where a node's last single in the batch decides (`last_change`, `adds_of`, `removes_of`; raft-rs's `apply` runs the singles in order) |
+| `coupling.rs`: views and gate | `all_voters = incoming ∪ outgoing` (the spec's `voters_of`); `gate_base` drops "the outgoing half is empty" and "`!auto_leave`" for "a progress exactly for the voters of both halves", "`auto_leave` only in a joint configuration" (the changer sets it on entering and clears it on leaving; what makes the automatic leave legal) and "stable while no entry is applied" |
+| `coupling.rs`: quorums | one lemma per half: `lemma_majority_of_view` (a majority of a half on the view is a majority of its index view: ranks are injective), `lemma_quorum_spec_view` (the tracker's two-halves test is the spec's `quorum_ok`), `lemma_replicators_majority_of` + `lemma_commit_quorum` (the two commit witnesses of `maximal_committed_index` give `commit_quorum_ok`), `lemma_votes_view_quorum` (a Won tally is `election_quorum_ok`), `lemma_quorum_on_view` (reads) |
+| `quorum/joint.rs`, `tracker.rs` | `vote_result` / `has_quorum` / `tally_votes` say exactly "both halves won" (`joint_won_spec`, `quorum_spec`); `committed_index` / `maximal_committed_index` give a witness per non-empty half (`committed_witness`). `last_map_change` and `changes_shape` describe what a change log leaves in the progress map (a node's last change decides: a fresh entry, none, or as before), proved of `apply_conf` by `lemma_applied_changes_shape` |
+| `confchange/changer.rs` | `enter_joint_gated` / `leave_joint_gated` get contracts (trusted, ledger T3 as `simple_gated`): accepted exactly when the spec's `change_applies` holds (stable and non-empty after, resp. joint); the configuration after, and the change log's shape (entering: only nodes without a progress, an Add for each fresh voter; leaving: a Remove for each node of the outgoing half not in the incoming one). `simple_gated` is now exact too: accepted iff stable and not the last voter |
+| `apply_conf_change` | three cases, one proof: the view follows `config_after` / `outgoing_after` (`lemma_idx_view_difference` / `_union` / `_disjoint`), the progress table follows `changes_shape`, the leader's match view only shrinks (`lemma_match_view_shrunk_by_changes`, replacing the per-case lemmas). **A refused entry is the spec's no-op apply**: the `?` on the changer's answer becomes a match ([port, T3]) that records the entry as applied (`conf_index := i`, the configuration untouched) and returns raft-rs's error; the ensures says `Ok ⟺ change_applies`. Whether the changer accepts is therefore not a host promise (`apply_pre` no longer asks "not the last voter") |
+| `apply_pre` (B35) | a leader does not apply its own single removal (as before) nor a leave of a joint configuration it is not in the incoming half of (the same abort: raft-rs keeps it leader without a progress); on entering joint a leader is always a voter of the outgoing half |
+| `check_conf_change_proposals` | its ensures now says exactly when raft-rs admits a configuration entry: no change pending and legal against the applied configuration (`change_legal`: a leave only while joint, anything else only while stable); `append_entry` requires that legality for a configuration entry and closes `LProposeConfChange` with it |
+| `commit_apply_internal` | the automatic leave is live: the empty `EntryConfChangeV2` decodes to a leave (`axiom_spec_cc_v2_empty`, [port, T7]: protobuf's empty payload is the default message), legal because `auto_leave` is only set in a joint configuration, with every configuration entry applied (`applied >= pending_conf_index`); `pending_conf_index` is set to the entry's index before the append ([port, T3]; raft-rs sets it after, same value). The headroom it needs is a precondition of `advance` / `advance_apply*` (B37) |
+| `step_pre`, `conf_proposal_shape_ok` | a proposal may carry any gated shape (`gated_conf_payload`; B34's shape check at the boundary decides the three shapes); a read may be forwarded by a voter of either half |
+| `RawNode` | `advance` / `advance_checked` drop `!auto_leave` for the headroom clause; `apply_conf_change_v2` ensures `Ok ⟺ change_applies`; `new_gated` still starts from a stable configuration |
+| `poll`, `hup`, `reset`, `Raft::new` | `all_voters` where "this node is a voter" or "the progress table is the voters" was meant |
+| `util.rs` `Union::iter` | the materialised union ([port, T3]) now follows `std`'s `HashSet::union` order: the larger set first, then the rest of the smaller one. In a stable configuration the two orders agree; in a joint one the outgoing half is the larger set and the original broadcasts its vote requests in that order. Found by the differential harness (cfg 7's first divergence: two `MsgRequestVote`s swapped) |
+| `eraftpb.rs` codec | the port-owned fixed-layout codec reads an empty payload as the default message, as protobuf does (no field set): the automatic leave is an `EntryConfChangeV2` with no data, which the host hands back to `apply_conf_change` decoded. Found by the differential harness (the port build panicked on `merge_from_bytes` of that entry); what `axiom_spec_cc_v2_empty` states for the verified region |
+
+**Differential test cfg 7**: two voter changes of the initial ids in one entry under a random transition (Auto and
+Implicit leave automatically, Explicit waits), or an explicit leave proposed at a node that sees a joint
+configuration; both builds skip applying a leave at a leader that is not in the incoming half (B35's leave clause,
+like the single self-removal of cfg 5). Refused entries (a simple change while joint, a leave while stable, no
+voters left) run the error path in both builds. The state dump prints the outgoing half while joint.
+
+**What the harness flagged.** Two things the verifier could not see, both about the trusted edges: the port's
+fixed-layout codec refused the empty payload of the automatic leave (protobuf reads it as the default message), and
+the materialised union iterated the two halves in a fixed order where `std` puts the larger set first, which swaps
+the vote requests of a candidate in a joint configuration. Both fixed the same day (rows above).
+Verification: 2,156 items on pinned 0.2026.08.02 and rolling 0.2026.09.27, 0 auto-trigger notes; regeneration
+unchanged (no spec change); differential tests 128/128 (cfg 7 added, 8 seeds × 2 cluster sizes); diff-2 lint 0;
+transpiler tests, clippy, fmt and the model-check drift job green.
+
 ## 7. diff-2 rules (in force from A3)
 
 - Instrumentation only adds lines: every `+` line of `git diff <A2 baseline> -- src/ports/raftrs` must be

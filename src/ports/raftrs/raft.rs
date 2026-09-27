@@ -66,10 +66,10 @@ use vstd::prelude::*;
 use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
 use crate::protocol::Raft::types::LConstants;
 use crate::ports::raftrs::coupling::{msg_view_at, comp_recorded_in, comps_recorded_in, modeled_msg_type, recv_modeled, ci_view, ghost_frame, msg_view, rank, role_view, lemma_rank_bounds, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger, ctx_view, msg_view_count};
-use crate::ports::raftrs::alpha::{value_view, is_conf_type, gated_entry, gated_cc, gated_cc_view, cc_v2_view, cc_v1_view, entry_value_view, change_view, simple_conf_payload, simple_shape, payload_cc, lemma_change_view};
+use crate::ports::raftrs::alpha::{value_view, is_conf_type, gated_entry, gated_cc, gated_cc_view, cc_v2_view, cc_v1_view, entry_value_view, change_view, gated_conf_payload, gated_shape, simple_shape, leave_shape, enter_shape, voter_singles, adds_of, removes_of, payload_cc, lemma_change_view, lemma_gated_shapes_exclusive, lemma_adds_removes_disjoint, lemma_ids_of_in, axiom_spec_cc_v2_empty};
 use crate::ports::raftrs::eraftpb::{parse_conf_change_v1, parse_conf_change_v2, conf_change_into_v2, ConfChangeTransition};
-use crate::ports::raftrs::confchange::{simple_gated, enter_joint_gated, leave_joint_gated, joint_gated};
-use crate::ports::raftrs::tracker::{fresh_progress_ok, one_change, applied_changes};
+use crate::ports::raftrs::confchange::{simple_gated, enter_joint_gated, leave_joint_gated, joint_gated, MapChangeType};
+use crate::ports::raftrs::tracker::{fresh_progress_ok, one_change, applied_changes, last_map_change, changes_shape, lemma_applied_changes_shape, lemma_last_map_change_in};
 use crate::ports::raftrs::coupling::{lemma_idx_view_insert, lemma_idx_view_remove, idx_view, log_conf_free, lemma_log_conf_free_iff, lemma_log_conf_free_join, lemma_log_conf_free_sub, lemma_log_conf_free_agree, lemma_rank_le_id};
 use crate::protocol::Raft::ghost_log::{replay, seg_trigger, seg_sends, seg_state, ActionLabel, LogField, LogValue, Entry as GEntry, fully_closed, log_inv, wf as log_wf, routed, dst_ok};
 use crate::protocol::Raft::types::{LState, LServerRole, LLogEntry, LRaftMessage, LReadReq, LConfChange};
@@ -617,7 +617,7 @@ impl<T: Storage> Raft<T> {
         // empty one: its heartbeats carry it as "no context") and comes from a voter or
         // is local (its answer is addressed to the sender)
         &&& m.msg_type == MessageType::MsgReadIndex ==> m.entries@[0].data@.len() > 0 && m.term == 0
-            && (m.from == INVALID_ID || self.voters().contains(m.from))
+            && (m.from == INVALID_ID || self.all_voters().contains(m.from))
         // [A8 B31] a read context is fresh at a leader: neither pending nor already
         // answered at this term (raft-rs's documented contract for the caller; the
         // network-boundary validator cannot decide it, the caller supplies it)
@@ -638,9 +638,10 @@ impl<T: Storage> Raft<T> {
         // the spec's LClientRequest is one entry)
         &&& m.msg_type == MessageType::MsgPropose ==> m.entries@.len() == 1
             && (m.entries@[0].entry_type == EntryType::EntryNormal
-                // [A9] or one configuration entry carrying a simple change (its node's
-                // membership in the universe is the caller's: `propose_in_universe`)
-                || simple_conf_payload(m.entries@[0].entry_type, m.entries@[0].data@))
+                // [A9] or one configuration entry of a gated shape: a simple change, an
+                // entry into a joint configuration or a leave ([A9-2]; the nodes' membership
+                // in the universe is the caller's: `propose_in_universe`)
+                || gated_conf_payload(m.entries@[0].entry_type, m.entries@[0].data@))
             // and is a local message (raft-rs never attaches a term to one)
             && m.term == 0
         &&& m.msg_type == MessageType::MsgHup ==> self.headroom() && self.r.promotable && m.term < u64::MAX - 1
@@ -1830,16 +1831,8 @@ impl<T: Storage> Raft<T> {
             }
             self.ghost_set(Ghost(LogField::CommitIndex), Ghost(LogValue::VInt(mci as int)));
             proof {
-                assert(self.voters().len() > 0);
-                let w = choose|w: Set<u64>| #[trigger] w.subset_of(self.prs.conf.voters.incoming_view())
-                    && w.len() >= self.prs.conf.voters.incoming_view().len() / 2 + 1
-                    && forall|v: u64| #[trigger] w.contains(v) ==> (mci > 0 ==> self.prs.progress@.contains_key(v) && self.prs.progress@[v].matched >= mci);
-                self.lemma_replicator_count(w, mci as int);
-                // [A9-2] a stable configuration: the replicators lie in `config`, which decides alone
-                self.lemma_outgoing_view_empty();
-                assert(stable(s0.outgoing));
-                assert(replicator_set(s0, self.c@, mci as int).subset_of(s0.config));
-                assert(replicator_set(s0, self.c@, mci as int).intersect(s0.config) =~= replicator_set(s0, self.c@, mci as int));
+                // [A9-2] the tracker's witnesses for both halves: a quorum of the applied configuration
+                self.lemma_commit_quorum(mci);
                 assert(commit_quorum_ok(s0, self.c@, mci as int));
                 assert(LAdvanceCommitIndex(s0, replay(self.log@), self.c@, mci as int, seg_sends(self.log@)));
             }
@@ -1953,6 +1946,34 @@ impl<T: Storage> Raft<T> {
             // (which registers as zero).
             let mut entry = Entry::default();
             entry.set_entry_type(EntryType::EntryConfChangeV2);
+
+            // [A9-2] the automatic leave is `LProposeConfChange(LeaveJoint)`: the empty payload
+            // decodes to a leave, legal because `auto_leave` is only set in a joint
+            // configuration (the gate), and every configuration entry is applied
+            // (`applied >= pending_conf_index`). [port, T3] `pending_conf_index` is set to the
+            // entry's index before the append (raft-rs sets it after; same value), which is
+            // where the leader's clause of the gate wants it.
+            proof {
+                axiom_spec_cc_v2_empty();
+                let u = self.universe();
+                let v = payload_cc(EntryType::EntryConfChangeV2, Seq::<u8>::empty()).unwrap();
+                assert(v.transition == ConfChangeTransition::Auto && v.changes.len() == 0);
+                lemma_gated_shapes_exclusive(v);
+                assert(gated_entry(u, EntryType::EntryConfChangeV2, Seq::<u8>::empty()));
+                assert(change_view(u, EntryType::EntryConfChangeV2, Seq::<u8>::empty()) == LConfChange::LeaveJoint);
+                self.lemma_stable_iff();
+                assert(change_legal(self.config_view(), self.outgoing_view(), LConfChange::LeaveJoint));
+                assert(self.r.pending_conf_index <= self.r.raft_log.applied);
+                self.lemma_confs_applied(replay(self.log@));
+            }
+            let ghost pre_pend = *self;
+            self.r.pending_conf_index = self.raft_log.last_index() + 1;
+            proof {
+                lemma_log_conf_free_sub(self.r.raft_log.log_view(), pre_pend.r.pending_conf_index as int, self.r.raft_log.spec_last_index(),
+                    self.r.pending_conf_index as int, self.r.raft_log.spec_last_index());
+                assert(self.gate_role());
+                assert(self.inv());
+            }
 
             // append_entry will never refuse an empty
             if !self.append_entry(&mut vec![entry]) { // [port, T5] `&mut [entry]` as a Vec
@@ -2183,10 +2204,13 @@ impl<T: Storage> Raft<T> {
             assert(self.r.id != 0 && self.r.raft_log.uncompacted() && self.r.raft_log.spec_last_index() >= 0);
             assert(self.r.pending_request_snapshot == INVALID_INDEX);
             assert(!self.r.batch_append);
-            assert(self.prs.conf.voters.outgoing_view() == Set::<u64>::empty() && self.prs.conf.learners@ == Set::<u64>::empty()
-                && self.prs.conf.learners_next@ == Set::<u64>::empty() && !self.prs.conf.auto_leave);
-            assert(self.prs.progress@.dom() == self.voters());
-            assert(self.prs.votes@.dom().subset_of(self.voters()));
+            // [A9-2] the configuration is untouched: its shape clauses carry over
+            assert(self.prs.conf == g0.prs.conf);
+            assert(self.prs.conf.learners@ == Set::<u64>::empty() && self.prs.conf.learners_next@ == Set::<u64>::empty());
+            assert(self.prs.conf.auto_leave ==> self.prs.conf.voters.outgoing_view() != Set::<u64>::empty());
+            assert(self.all_voters() == g0.all_voters());
+            assert(self.prs.progress@.dom() == self.all_voters());
+            assert(self.prs.votes@.dom().subset_of(self.universe()));
             assert(self.gate_base());
             assert(self.inv_core());
         }
@@ -2211,6 +2235,10 @@ impl<T: Storage> Raft<T> {
                 &&& gated_entry(old(self).universe(), old(es)@[0].entry_type, old(es)@[0].data@)
                 &&& confs_applied(replay(old(self).log@))
                 &&& old(self).r.pending_conf_index == old(self).r.raft_log.spec_last_index() + 1
+                // [A9-2] legal against the applied configuration (`check_conf_change_proposals`;
+                // the automatic leave: `auto_leave` only in a joint configuration)
+                &&& change_legal(old(self).config_view(), old(self).outgoing_view(),
+                        change_view(old(self).universe(), old(es)@[0].entry_type, old(es)@[0].data@))
             },
         ensures
             self.inv(), self.r.state == StateRole::Leader,
@@ -2259,14 +2287,21 @@ impl<T: Storage> Raft<T> {
             if is_conf {
                 assert(!(change is NoChange));
                 let v = payload_cc(e0.entry_type, e0.data@).unwrap();
-                let node_id = v.changes[0].node_id;
                 assert(change == gated_cc_view(u, v));
-                lemma_rank_bounds(u, node_id);
+                lemma_gated_shapes_exclusive(v);
                 vstd::set_lib::lemma_int_range(0, u.len() as int);
-                assert(self.c@.servers.contains(rank(u, node_id)));
-                // [A9-2] a gated change is legal to propose: the configuration is stable
-                self.lemma_outgoing_view_empty();
-                assert(stable(s0.outgoing));
+                if simple_shape(v) {
+                    let node_id = v.changes[0].node_id;
+                    lemma_rank_bounds(u, node_id);
+                    assert(self.c@.servers.contains(rank(u, node_id)));
+                } else if enter_shape(v) {
+                    // [A9-2] the nodes a joint entry adds are servers (their ranks lie in 0..N)
+                    lemma_ids_of_in(u, v.changes);
+                    lemma_adds_removes_disjoint(v.changes);
+                    crate::ports::raftrs::coupling::lemma_idx_view_in_config(u, adds_of(v.changes));
+                }
+                // [A9-2] legal against the applied configuration (the caller's check)
+                assert(s0.config == pre.config_view() && s0.outgoing == pre.outgoing_view());
                 assert(change_legal(s0.config, s0.outgoing, change));
                 assert(change_in_universe(self.c@, change));
                 assert(LProposeConfChange(s0, replay(self.log@), self.c@, change, seg_sends(self.log@)));
@@ -2942,9 +2977,12 @@ impl<T: Storage> Raft<T> {
     /// the message and the node's own state, so that the host never has to
     /// establish it by trust. Every conjunct of `step_pre` is one check here.
     /// [A9] A configuration proposal's shape, decided at the boundary: the
-    /// payload decodes to one AddNode / RemoveNode of a non-zero node.
+    /// payload decodes to one AddNode / RemoveNode of a non-zero node, [A9-2] to a
+    /// leave (the Auto transition, no changes), or to an entry into a joint
+    /// configuration (any other transition, or several changes) of voter changes
+    /// of non-zero nodes.
     pub fn conf_proposal_shape_ok(e: &Entry) -> (r: bool)
-        ensures r == simple_conf_payload(e.entry_type, e.data@),
+        ensures r == gated_conf_payload(e.entry_type, e.data@),
     {
         let cc = if e.get_entry_type() == EntryType::EntryConfChange {
             match parse_conf_change_v1(e.get_data()) {
@@ -2960,8 +2998,48 @@ impl<T: Storage> Raft<T> {
             return false;
         };
         let changes = cc.get_changes();
-        cc.get_transition() == ConfChangeTransition::Auto && changes.len() == 1 && changes[0].get_node_id() != 0
-            && (changes[0].get_change_type() == ConfChangeType::AddNode || changes[0].get_change_type() == ConfChangeType::RemoveNode)
+        let n = changes.len();
+        let auto = cc.get_transition() == ConfChangeTransition::Auto;
+        proof { lemma_gated_shapes_exclusive(cc_v2_view(cc)); }
+        if auto && n == 0 {
+            return true;   // a leave
+        }
+        if auto && n == 1 {   // a simple change
+            return changes[0].get_node_id() != 0
+                && (changes[0].get_change_type() == ConfChangeType::AddNode || changes[0].get_change_type() == ConfChangeType::RemoveNode);
+        }
+        if n == 0 {
+            proof {
+                let v = cc_v2_view(cc);
+                assert(v.changes.len() == 0 && v.transition != ConfChangeTransition::Auto);
+                assert(!simple_shape(v) && !leave_shape(v) && !enter_shape(v));
+            }
+            return false;   // a transition with no changes: outside the gate
+        }
+        // an entry into a joint configuration: every single is a voter change of a non-zero node
+        let mut k: usize = 0;
+        while k < n
+            invariant
+                k <= n, n == changes@.len(), changes@ == cc_v2_view(cc).changes,
+                payload_cc(e.entry_type, e.data@) == Some(cc_v2_view(cc)),
+                cc_v2_view(cc).transition != ConfChangeTransition::Auto || n > 1, n >= 1,
+                forall|j: int| 0 <= j < k ==> (#[trigger] changes@[j]).node_id != 0
+                    && (changes@[j].change_type == ConfChangeType::AddNode || changes@[j].change_type == ConfChangeType::RemoveNode),
+            decreases n - k,
+        {
+            if changes[k].get_node_id() == 0
+                || !(changes[k].get_change_type() == ConfChangeType::AddNode || changes[k].get_change_type() == ConfChangeType::RemoveNode) {
+                proof {
+                    let v = cc_v2_view(cc);
+                    assert(v.changes[k as int] == changes@[k as int]);
+                    assert(!voter_singles(v.changes));
+                    assert(!enter_shape(v) && !simple_shape(v) && !leave_shape(v));
+                }
+                return false;
+            }
+            k += 1;
+        }
+        true
     }
 
     pub fn valid_incoming(&self, m: &Message) -> (r: bool)
@@ -4491,7 +4569,7 @@ impl<T: Storage> Raft<T> {
         // own acknowledgement -- on a single-server cluster that is a quorum and
         // the read is answered at once
         let ghost voters = self.universe();
-        let ghost cur_voters = self.voters();
+        let ghost cur_voters = self.all_voters();   // [A9-2] a forwarder is a voter of either half
         let ghost cv = ctx_view(m.entries@[0].data@);
         let ghost has_origin = m.from != INVALID_ID && m.from != self.r.id;
         let ghost origin = rank(voters, m.from);
@@ -4698,11 +4776,17 @@ impl<T: Storage> Raft<T> {
             m.entries@.len() == 1,
             !is_conf_type(old(m).entries@[0].entry_type) ==>
                 m.entries@ == old(m).entries@ && self.r.pending_conf_index == old(self).r.pending_conf_index,
-            (is_conf_type(old(m).entries@[0].entry_type) && old(self).r.pending_conf_index > old(self).r.raft_log.applied) ==>
-                m.entries@[0].entry_type == EntryType::EntryNormal && m.entries@[0].data@ == Seq::<u8>::empty()
-                && self.r.pending_conf_index == old(self).r.pending_conf_index,
-            (is_conf_type(old(m).entries@[0].entry_type) && old(self).r.pending_conf_index <= old(self).r.raft_log.applied) ==>
-                m.entries@ == old(m).entries@ && self.r.pending_conf_index == old(self).r.raft_log.spec_last_index() + 1,
+            // [A9-2] a configuration entry is admitted when no change is pending and it is
+            // legal against the applied configuration (a voter change or a joint entry in a
+            // stable one, a leave in a joint one); otherwise it is blanked
+            is_conf_type(old(m).entries@[0].entry_type) ==> ({
+                let admitted = old(self).r.pending_conf_index <= old(self).r.raft_log.applied
+                    && change_legal(old(self).config_view(), old(self).outgoing_view(),
+                        change_view(old(self).universe(), old(m).entries@[0].entry_type, old(m).entries@[0].data@));
+                &&& !admitted ==> m.entries@[0].entry_type == EntryType::EntryNormal && m.entries@[0].data@ == Seq::<u8>::empty()
+                        && self.r.pending_conf_index == old(self).r.pending_conf_index
+                &&& admitted ==> m.entries@ == old(m).entries@ && self.r.pending_conf_index == old(self).r.raft_log.spec_last_index() + 1
+            }),
     {
         let i: usize = 0;
         let e_type = m.entries[i].get_entry_type();
@@ -4740,6 +4824,28 @@ impl<T: Storage> Raft<T> {
                 true
             }
         };
+        proof {
+            // [A9-2] raft-rs's two checks are the spec's `change_legal`: a leave is legal exactly
+            // in a joint configuration, any other gated change exactly in a stable one
+            let u = self.universe();
+            let ty = old(m).entries@[0].entry_type;
+            let data = old(m).entries@[0].data@;
+            let v = payload_cc(ty, data).unwrap();
+            assert(cc_v2_view(cc) == v);
+            lemma_gated_shapes_exclusive(v);
+            self.lemma_stable_iff();
+            let change = change_view(u, ty, data);
+            assert(change == gated_cc_view(u, v));
+            if leave_shape(v) {
+                assert(change == LConfChange::LeaveJoint);
+            } else if simple_shape(v) {
+                assert(v.changes.len() == 1);
+            } else {
+                assert(v.changes.len() >= 1);
+            }
+            assert(admit == (old(self).r.pending_conf_index <= old(self).r.raft_log.applied
+                && change_legal(self.config_view(), self.outgoing_view(), change)));
+        }
 
         if admit {
             self.r.pending_conf_index = self.raft_log.last_index() + i as u64 + 1;
@@ -5000,8 +5106,9 @@ impl<T: Storage> Raft<T> {
                 // (the segment's start state carries this node's configuration
                 // and log: the campaign's writes touch neither)
                 assert(s_seg.config == pre.config_view());
+                assert(s_seg.outgoing == pre.outgoing_view());
                 assert(s_seg.log == pre.r.raft_log.log_view());
-                assert(pre.voters().contains(pre.r.id));   // promotable (`hup`'s requires)
+                assert(pre.all_voters().contains(pre.r.id));   // promotable (`hup`'s requires)
                 pre.lemma_timeout_ok(s_seg);
             }
         }
@@ -5049,10 +5156,11 @@ impl<T: Storage> Raft<T> {
                     self.campaign_kind(CampaignType::Election); // [port, T3] enum tag
                 } else {
                     proof {
-                        assert(self.voters().contains(self.r.id));
+                        assert(self.all_voters().contains(self.r.id));
                         self.lemma_votes_view_quorum();
                         assert(replay(self.log@).votes_granted == self.votes_view());
                         assert(replay(self.log@).config == self.config_view());
+                        assert(replay(self.log@).outgoing == self.outgoing_view());
                         assert(election_quorum_ok(replay(self.log@)));
                         // [0b-0 B23] this node's own vote wins only as the sole voter
                         if from == pre.r.id {
@@ -5796,7 +5904,7 @@ impl<T: Storage> Raft<T> {
         requires old(self).inv_sans_promotable(),   // [A9] `promotable` lags the table until it is set below
             // [A9] a leader or (pre-)candidate is still a voter after the change (`apply_pre`:
             // a leader does not apply its own removal; a (pre-)candidate applies nothing)
-            old(self).r.state != StateRole::Follower ==> old(self).voters().contains(old(self).r.id),
+            old(self).r.state != StateRole::Follower ==> old(self).all_voters().contains(old(self).r.id),
         ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed,
     {
@@ -5989,174 +6097,258 @@ impl<T: Storage> Raft<T> {
     #[verifier::rlimit(80)]
     pub fn apply_conf_change(&mut self, cc: &ConfChangeV2) -> (r: Result<ConfState>)
         requires old(self).inv(), old(self).apply_pre(*cc),
-        ensures self.inv(), r is Ok, (self.c == old(self).c && self.universe == old(self).universe),
+        ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.applied == old(self).r.raft_log.applied, self.r.raft_log.committed >= old(self).r.raft_log.committed,
+            // [A9-2] accepted exactly when the spec's change applies; a refused entry is raft-rs's
+            // error, the configuration untouched and the entry counted as applied
+            r is Ok <==> change_applies(old(self).config_view(), old(self).outgoing_view(),
+                gated_cc_view(old(self).universe(), cc_v2_view(*cc))),
     {
         let ghost u = self.universe();
         let ghost s0 = replay(self.log@);
         let ghost v = cc_v2_view(*cc);
-        let ghost single = v.changes[0];
-        let ghost id = single.node_id;
-        let ghost is_add = single.change_type == ConfChangeType::AddNode;
         let ghost change = gated_cc_view(u, v);
         let ghost i = choose|i: int| #[trigger] conf_entry_at(s0, i) && self.conf_g@ < i <= self.r.raft_log.committed
             && no_conf_entry_in(s0, self.conf_g@, i - 1) && s0.log[i - 1].change == change;
         let ghost voters0 = self.voters();
+        let ghost out0 = self.prs.conf.voters.outgoing_view();
+        let ghost dom0 = self.prs.progress@.dom();
         let ghost pre = *self;
+        proof {
+            lemma_gated_shapes_exclusive(v);
+            assert(s0.config == pre.config_view() && s0.outgoing == pre.outgoing_view());
+            assert(s0.conf_index == pre.conf_g@ && s0.commit_index == pre.r.raft_log.committed as int);
+            assert(s0.match_index == pre.match_g@ && s0.log == pre.r.raft_log.log_view());
+            pre.lemma_stable_iff();
+            assert(pre.r.raft_log.applied < i) by {
+                if i <= pre.r.raft_log.applied { assert(s0.log[i - 1].change is NoChange); }
+            }
+            // [A9] a (pre-)candidate applies nothing: no committed configuration entry waits (`gate_role`)
+            if self.r.state == StateRole::Candidate || self.r.state == StateRole::PreCandidate {
+                assert(log_conf_free(pre.r.raft_log.log_view(), pre.r.raft_log.applied as int, pre.r.raft_log.committed as int));
+                assert(s0.log[i - 1].change is NoChange);
+                assert(false);
+            }
+            if pre.conf_g@ == 0 {
+                assert(pre.voters() == u);
+                assert(s0.config == idx_view(u, u));
+                pre.lemma_outgoing_view_empty();
+                assert(stable(s0.outgoing));
+            }
+        }
         self.open_tick();
-        let (cfg, changes) = if cc.leave_joint() {
-            leave_joint_gated(&self.prs)?
+        proof { assert(s0 == seg_state(self.log@)); }
+        // [port, T3] the `?` on the changer's answer as a match: a refused entry is the spec's
+        // no-op apply, recorded (as applied) before raft-rs's error is returned
+        let res = if cc.leave_joint() {
+            leave_joint_gated(&self.prs)
         } else if let Some(auto_leave) = cc.enter_joint() {
-            enter_joint_gated(&self.prs, auto_leave, cc.get_changes())?
+            enter_joint_gated(&self.prs, auto_leave, cc.get_changes())
         } else {
-            simple_gated(&self.prs, cc.get_changes())?
+            simple_gated(&self.prs, cc.get_changes())
+        };
+        proof {
+            // [A9-2] the changer accepts the entry exactly when the spec's change applies
+            let cv = pre.config_view();
+            let ov = pre.outgoing_view();
+            assert(voters0.subset_of(u) && out0.subset_of(u));
+            crate::ports::raftrs::coupling::lemma_idx_view_empty_iff(u, voters0);
+            assert(voters0 != Set::<u64>::empty()) by { if voters0 == Set::<u64>::empty() { assert(voters0.len() == 0); } }
+            if leave_shape(v) {
+                assert(change == LConfChange::LeaveJoint);
+            } else if simple_shape(v) {
+                let id = v.changes[0].node_id;
+                assert(u.contains(id));
+                if v.changes[0].change_type == ConfChangeType::AddNode {
+                    assert(change == LConfChange::AddVoter { node: rank(u, id) });
+                } else {
+                    assert(change == LConfChange::RemoveVoter { node: rank(u, id) });
+                    lemma_idx_view_remove(u, voters0, id);
+                    crate::ports::raftrs::coupling::lemma_idx_view_empty_iff(u, voters0.remove(id));
+                }
+            } else {
+                let a = adds_of(v.changes);
+                let rm = removes_of(v.changes);
+                lemma_ids_of_in(u, v.changes);
+                lemma_adds_removes_disjoint(v.changes);
+                assert(change == LConfChange::EnterJoint { adds: idx_view(u, a), removes: idx_view(u, rm) });
+                crate::ports::raftrs::coupling::lemma_idx_view_disjoint(u, a, rm);
+                crate::ports::raftrs::coupling::lemma_idx_view_difference(u, voters0, rm);
+                crate::ports::raftrs::coupling::lemma_idx_view_union(u, voters0.difference(rm), a);
+                crate::ports::raftrs::coupling::lemma_idx_view_empty_iff(u, voters0.difference(rm).union(a));
+            }
+            assert((res is Ok) == change_applies(cv, ov, change));
+        }
+        let (cfg, changes) = match res {
+            Ok(x) => x,
+            Err(e) => {
+                self.conf_g = Ghost(i);
+                self.ghost_set(Ghost(LogField::ConfIndex), Ghost(LogValue::VInt(i)));
+                proof {
+                    let s1 = replay(self.log@);
+                    assert(self.state_view() == s1);
+                    assert(s1 == (LState { config: config_after(s0.config, s0.outgoing, s0.log[i - 1].change),
+                        outgoing: outgoing_after(s0.config, s0.outgoing, s0.log[i - 1].change), conf_index: i,
+                        match_index: s1.match_index, ..s0 }));
+                    assert(match_shrunk(s1.match_index, s0.match_index));
+                    assert(LApplyConfChange(s0, s1, self.c@, i, seg_sends(self.log@)));
+                    self.lemma_seg_dsts_ok_no_sends(ActionLabel::ApplyConfChange { conf_index: i });
+                    assert(log_conf_free(self.r.raft_log.log_view(), i, self.r.raft_log.applied as int));
+                    assert(self.gate_base());
+                    assert(self.gate_role());
+                    assert(self.inv_mid());
+                }
+                self.close_seg(Ghost(ActionLabel::ApplyConfChange { conf_index: i }));
+                return Err(e);
+            }
         };
         let li = self.raft_log.last_index();
         proof { assert(li >= 1); }
         let ghost prs0 = self.prs;
         self.prs.apply_conf(cfg, changes, li);
         let ghost voters1 = self.voters();
-        // the configuration view follows the change; the progress map follows the change log
+        let ghost out1 = self.prs.conf.voters.outgoing_view();
+        // the configuration view follows the change; the progress table follows the change log
         proof {
-            assert(voters0.subset_of(u));
-            assert(u.contains(id));
-            if is_add {
-                assert(voters1 == voters0.insert(id));
-                lemma_idx_view_insert(u, voters0, id);
-            } else {
-                assert(voters1 == voters0.remove(id));
-                lemma_idx_view_remove(u, voters0, id);
-            }
-            // [A9-2] the changer accepts the change (a stable configuration, not the last voter)
-            pre.lemma_outgoing_view_empty();
-            assert(stable(pre.outgoing_view()));
-            assert(voters1.len() > 0) by {
-                if is_add {
-                    assert(voters1.contains(id));
-                } else if voters0.contains(id) {
-                    assert(voters0 != Set::<u64>::empty().insert(id));
-                    if forall|x: u64| #[trigger] voters0.contains(x) ==> x == id {
-                        assert(voters0 =~= Set::<u64>::empty().insert(id));
+            lemma_applied_changes_shape(prs0.progress@, self.prs.progress@, changes@, li);
+            lemma_last_map_change_in(changes@);
+            assert(change_applies(s0.config, s0.outgoing, change));
+            if leave_shape(v) {
+                // [A9-2] the incoming half stays, the outgoing one goes with its nodes' progress
+                assert(voters1 == voters0 && out1 == Set::<u64>::empty());
+                self.lemma_outgoing_view_empty();
+                assert(self.config_view() == config_after(s0.config, s0.outgoing, change));
+                assert(self.outgoing_view() =~= outgoing_after(s0.config, s0.outgoing, change));
+                assert forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) <==> voters1.contains(id) by {
+                    match last_map_change(changes@, id) {
+                        Some(MapChangeType::Remove) => {
+                            let k = choose|k: int| 0 <= k < changes@.len() && (#[trigger] changes@[k]).0 == id && Some(changes@[k].1) == last_map_change(changes@, id);
+                            assert(!voters0.contains(id));
+                        }
+                        Some(MapChangeType::Add) => {
+                            let k = choose|k: int| 0 <= k < changes@.len() && (#[trigger] changes@[k]).0 == id && Some(changes@[k].1) == last_map_change(changes@, id);
+                            assert(false);
+                        }
+                        None => {
+                            if out0.contains(id) && !voters0.contains(id) { assert(false); }
+                        }
                     }
-                    let x = choose|x: u64| #[trigger] voters0.contains(x) && x != id;
-                    assert(voters1.contains(x));
-                } else {
-                    assert(voters1 =~= voters0);
                 }
-                if voters1.len() == 0 { voters1.lemma_len0_is_empty(); }
-            }
-            assert(self.config_view() == idx_view(u, voters1));
-            crate::ports::raftrs::coupling::lemma_idx_view_len(u, voters1);
-            assert(!(self.config_view() =~= Set::<int>::empty())) by {
-                if self.config_view() =~= Set::<int>::empty() { assert(self.config_view().len() == 0); }
-            }
-            assert(change_applies(pre.config_view(), pre.outgoing_view(), change));
-            assert(self.config_view() == config_after(pre.config_view(), pre.outgoing_view(), change));
-            assert(self.prs.conf.voters.outgoing_view() == Set::<u64>::empty());
-            self.lemma_outgoing_view_empty();
-            assert(self.outgoing_view() == outgoing_after(pre.config_view(), pre.outgoing_view(), change));
-            if changes@.len() == 0 {
-                assert(self.prs.progress@ == prs0.progress@);
+                assert(self.prs.progress@.dom() =~= self.all_voters());
+            } else if simple_shape(v) {
+                let id = v.changes[0].node_id;
+                let is_add = v.changes[0].change_type == ConfChangeType::AddNode;
+                assert(out0 == Set::<u64>::empty() && out1 == Set::<u64>::empty());
+                assert(dom0 =~= voters0);
+                self.lemma_outgoing_view_empty();
+                if is_add {
+                    assert(voters1 == voters0.insert(id));
+                    lemma_idx_view_insert(u, voters0, id);
+                } else {
+                    assert(voters1 == voters0.remove(id));
+                    lemma_idx_view_remove(u, voters0, id);
+                }
+                assert(self.config_view() == config_after(s0.config, s0.outgoing, change));
+                assert(self.outgoing_view() =~= outgoing_after(s0.config, s0.outgoing, change));
+                assert forall|id2: u64| #[trigger] self.prs.progress@.contains_key(id2) <==> voters1.contains(id2) by {
+                    if changes@.len() == 0 {
+                        assert(last_map_change(changes@, id2) is None);
+                    } else {
+                        assert(changes@.len() == 1);
+                        assert(changes@.skip(1).len() == 0);
+                        assert(last_map_change(changes@, id2) == (if changes@[0].0 == id2 { Some(changes@[0].1) } else { None }));
+                    }
+                }
+                assert(self.prs.progress@.dom() =~= self.all_voters());
             } else {
-                let mx = choose|mx: Map<u64, Progress>| #[trigger] one_change(prs0.progress@, mx, changes@[0], li) && applied_changes(mx, self.prs.progress@, changes@.skip(1), li);
-                assert(changes@.skip(1).len() == 0);
-                assert(self.prs.progress@ == mx);
+                // [A9-2] the old voters become the outgoing half; the incoming one is the old
+                // voters less the removed nodes plus the added ones, which get a fresh progress
+                let a = adds_of(v.changes);
+                let rm = removes_of(v.changes);
+                lemma_ids_of_in(u, v.changes);
+                lemma_adds_removes_disjoint(v.changes);
+                assert(out0 == Set::<u64>::empty());
+                assert(dom0 =~= voters0);
+                assert(voters1 == voters0.difference(rm).union(a) && out1 == voters0);
+                crate::ports::raftrs::coupling::lemma_idx_view_difference(u, voters0, rm);
+                crate::ports::raftrs::coupling::lemma_idx_view_union(u, voters0.difference(rm), a);
+                assert(self.config_view() == config_after(s0.config, s0.outgoing, change));
+                assert(self.outgoing_view() == outgoing_after(s0.config, s0.outgoing, change));
+                assert forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) <==> (voters0.contains(id) || a.contains(id)) by {
+                    match last_map_change(changes@, id) {
+                        Some(MapChangeType::Add) => {}
+                        Some(MapChangeType::Remove) => {
+                            let k = choose|k: int| 0 <= k < changes@.len() && (#[trigger] changes@[k]).0 == id && Some(changes@[k].1) == last_map_change(changes@, id);
+                            assert(!dom0.contains(id));
+                            assert(!a.contains(id));
+                        }
+                        None => {
+                            assert(!a.contains(id) || dom0.contains(id));
+                        }
+                    }
+                }
+                assert(self.all_voters() =~= voters0.union(a));
+                assert(self.prs.progress@.dom() =~= self.all_voters());
             }
+            assert(self.prs.progress@.dom() == self.all_voters());
+            assert(voters1.subset_of(u) && out1.subset_of(u));
+            assert(self.all_voters().subset_of(u));
         }
         self.ghost_set(Ghost(LogField::Config), Ghost(LogValue::VIntSet(self.config_view())));
+        self.ghost_set(Ghost(LogField::Outgoing), Ghost(LogValue::VIntSet(self.outgoing_view())));   // [A9-2]
         self.conf_g = Ghost(i);
         self.ghost_set(Ghost(LogField::ConfIndex), Ghost(LogValue::VInt(i)));
-        // the leader's replication table forgets a node that leaves or joins afresh (V2);
-        // [A9-2 TODO] the spec now asks only that the table shrinks (`match_shrunk`)
+        // the leader's replication table (V2) only shrinks under a change (`match_shrunk`): a
+        // node the log leaves alone keeps its entry, a fresh one is at 0, a removed one is gone
         let ghost m_new = if self.r.state == StateRole::Leader { self.match_view() } else { pre.match_g@ };
         self.match_g = Ghost(m_new);
         self.ghost_set_if(Ghost(m_new != pre.match_g@), Ghost(LogField::MatchIndex), Ghost(LogValue::VU64Map(m_new)));
         proof {
-            broadcast use vstd::set::Set::lemma_map_contains;
             let s1 = replay(self.log@);
             // the coupling: the view is the replay
-            assert(s0 == seg_state(self.log@));
             assert(self.state_view() == s1);
             // the action
-            assert(s0.conf_index == pre.conf_g@ && s0.commit_index == pre.r.raft_log.committed as int);
-            assert(s0.config == pre.config_view() && s0.match_index == pre.match_g@ && s0.log == pre.r.raft_log.log_view());
-            if pre.conf_g@ == 0 {
-                assert(pre.voters() == u);
-                assert(s0.config == idx_view(u, u));
-            }
             assert(s1 == (LState { config: config_after(s0.config, s0.outgoing, s0.log[i - 1].change),
                 outgoing: outgoing_after(s0.config, s0.outgoing, s0.log[i - 1].change), conf_index: i,
                 match_index: s1.match_index, ..s0 }));
-            assert(match_shrunk(s1.match_index, s0.match_index));   // [A9-2 TODO]
+            if self.r.state == StateRole::Leader {
+                assert(pre.match_g@ == pre.match_view());
+                Self::lemma_match_view_shrunk_by_changes(&pre, self, changes@, li);
+            }
+            assert(match_shrunk(s1.match_index, s0.match_index));
             assert(LApplyConfChange(s0, s1, self.c@, i, seg_sends(self.log@)));
             self.lemma_seg_dsts_ok_no_sends(ActionLabel::ApplyConfChange { conf_index: i });
             // the gate: the configuration shape, the progress table, the applied index
-            assert(self.prs.progress@.dom() =~= voters1);
-            assert(voters1.subset_of(u));
-            // [A9] the configuration stays non-empty: a removal is not of the last voter (`apply_pre`)
+            // [A9] the configuration stays non-empty (the changer refuses a change down to no voters)
             assert(voters1.len() > 0) by {
-                if is_add {
-                    assert(voters1.contains(id));
-                } else if voters0.contains(id) {
-                    assert(voters0 != Set::<u64>::empty().insert(id));
-                    if forall|x: u64| #[trigger] voters0.contains(x) ==> x == id {
-                        assert(voters0 =~= Set::<u64>::empty().insert(id));
-                    }
-                    let x = choose|x: u64| #[trigger] voters0.contains(x) && x != id;
-                    assert(voters1.contains(x));
-                } else {
-                    assert(voters1 =~= voters0);
-                }
                 if voters1.len() == 0 { voters1.lemma_len0_is_empty(); }
+                crate::ports::raftrs::coupling::lemma_idx_view_empty_iff(u, voters1);
             }
-            assert(pre.r.raft_log.applied < i) by {
-                if i <= pre.r.raft_log.applied { assert(s0.log[i - 1].change is NoChange); }
-            }
-            // [A9] a (pre-)candidate applies nothing: no committed configuration entry waits
-            // (`gate_role`); a leader keeps its seat: the change is not its own removal (`apply_pre`)
-            if self.r.state == StateRole::Candidate || self.r.state == StateRole::PreCandidate {
-                assert(log_conf_free(pre.r.raft_log.log_view(), pre.r.raft_log.applied as int, pre.r.raft_log.committed as int));
-                assert(s0.log[i - 1].change is NoChange);
-                assert(false);
-            }
+            // [A9-2] an automatic leave is pending only in a joint configuration
+            assert(self.prs.conf.auto_leave ==> out1 != Set::<u64>::empty());
+            // a leader keeps its seat: the change is not its own removal, nor a leave it is not
+            // a voter after (`apply_pre`); on entering joint it is a voter of the outgoing half
             if self.r.state == StateRole::Leader {
                 assert(pre.r.promotable);
                 assert(pre.prs.progress@.contains_key(pre.r.id));
-                assert(voters0.contains(pre.r.id));
-                assert(is_add || id != pre.r.id);
-                assert(voters1.contains(self.r.id));
+                assert(self.all_voters().contains(self.r.id));
             }
             assert(log_conf_free(self.r.raft_log.log_view(), i, self.r.raft_log.applied as int));
+            // the progress entries: a kept one is as before, a fresh one asks for no snapshot
+            assert forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) implies
+                self.prs.progress@[id].pending_request_snapshot == INVALID_INDEX
+                && self.prs.progress@[id].pending_snapshot == 0
+                && self.prs.progress@[id].state != ProgressState::Snapshot
+                && (self.r.state == StateRole::Leader ==> self.prs.progress@[id].matched <= self.r.raft_log.spec_last_index()
+                    && self.prs.progress@[id].next_idx <= self.r.raft_log.spec_last_index() + 1) by {
+                match last_map_change(changes@, id) {
+                    Some(MapChangeType::Add) => { assert(fresh_progress_ok(self.prs.progress@[id], li)); }
+                    Some(MapChangeType::Remove) => { assert(false); }
+                    None => { assert(self.prs.progress@[id] == prs0.progress@[id]); }
+                }
+            }
             assert(self.gate_base());
             assert(self.gate_role());
-            // the leader's match table (V2)
-            if self.r.state == StateRole::Leader {
-                if is_add {
-                    if voters0.contains(id) {
-                        assert(pre.config_view().contains(rank(u, id)));
-                        assert(self.prs.progress@ == prs0.progress@);
-                        Self::lemma_match_view_same_progress(&pre, self);
-                    } else {
-                        assert(!prs0.progress@.contains_key(id));
-                        let pr = choose|pr: Progress| #[trigger] fresh_progress_ok(pr, li) && self.prs.progress@ == prs0.progress@.insert(id, pr);
-                        assert(self.prs.progress@[id] == pr);
-                        Self::lemma_match_view_add_fresh(&pre, self, id);
-                        // the removed key was not in the table: it is the rank of an untracked node
-                        lemma_rank_le_id(u, id);
-                        if pre.match_view().dom().contains(rank(u, id) as u64) {
-                            pre.lemma_match_view_dom_key(id);
-                            assert(false);
-                        }
-                        assert(m_new =~= pre.match_g@);
-                    }
-                } else {
-                    assert(id != pre.r.id);   // [A9 B35] not the leader's own removal
-                    assert(self.prs.progress@ =~= prs0.progress@.remove(id));
-                    Self::lemma_match_view_remove(&pre, self, id);
-                }
-                assert(self.match_g@ == self.match_view());
-                assert(match_shrunk(self.match_g@, pre.match_g@));   // [A9-2] the table only shrinks
-            }
             assert(self.role_inv());
             assert(self.wire_ok());
             // [A9] `promotable` still reflects the old configuration until `post_conf_change`

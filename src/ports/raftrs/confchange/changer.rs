@@ -6,7 +6,8 @@
 // Copyright 2020 TiKV Project Authors. Licensed under Apache-2.0.
 
 use crate::ports::raftrs::eraftpb::{ConfChangeSingle, ConfChangeType};
-use crate::ports::raftrs::tracker::{Configuration, ProgressMap, ProgressTracker};
+use crate::ports::raftrs::tracker::{Configuration, ProgressMap, ProgressTracker, last_map_change};
+use crate::ports::raftrs::alpha::{voter_singles, adds_of, removes_of};
 use crate::ports::raftrs::{Error, Result};
 
 use vstd::prelude::*;
@@ -27,27 +28,28 @@ pub type MapChange = Vec<(u64, MapChangeType)>;
 
 /// [A9] `Changer::new(prs).simple(ccs)` for one gated change, as the verified
 /// region sees it (ledger: trusted contract on the change arithmetic). Under
-/// the gate's configuration shape (no outgoing half, no learners, progress =
-/// voters) the change adds the node to the voters (with a fresh progress when
-/// it was not tracked) or removes it (dropping its progress when it was); an
-/// add of a member and a remove of a non-member change nothing; removing the
-/// last voter is refused (kept outside the gate: `apply_pre`).
+/// the gate's configuration shape (no learners, progress = the voters of both
+/// halves) it is accepted exactly in a stable configuration and not down to no
+/// voters ([A9-2]: a simple change in a joint configuration, or of the last
+/// voter, is raft-rs's error, read as the spec's no-op apply). Accepted, the
+/// change adds the node to the voters (with a fresh progress when it was not
+/// tracked) or removes it (dropping its progress when it was); an add of a
+/// member and a remove of a non-member change nothing.
 // [port, T3] the `Changer` methods reached through free functions (a `Changer` borrows the tracker across the match)
 #[verifier::external_body]
 pub fn simple_gated(prs: &ProgressTracker, ccs: &[ConfChangeSingle]) -> (r: crate::ports::raftrs::Result<(Configuration, MapChange)>)
     requires
-        prs.conf.voters.outgoing_view() == Set::<u64>::empty(),
         prs.conf.learners@ == Set::<u64>::empty(),
         prs.conf.learners_next@ == Set::<u64>::empty(),
-        !prs.conf.auto_leave,
-        prs.progress@.dom() == prs.conf.voters.incoming_view(),
+        prs.progress@.dom() == prs.conf.voters.incoming_view().union(prs.conf.voters.outgoing_view()),
         ccs@.len() == 1,
         ccs@[0].node_id != 0,
         ccs@[0].change_type == ConfChangeType::AddNode || ccs@[0].change_type == ConfChangeType::RemoveNode,
-        ccs@[0].change_type == ConfChangeType::RemoveNode ==> prs.conf.voters.incoming_view() != Set::<u64>::empty().insert(ccs@[0].node_id),
     ensures
-        r is Ok,
-        ({
+        r is Ok <==> (prs.conf.voters.outgoing_view() == Set::<u64>::empty()
+            && (ccs@[0].change_type == ConfChangeType::RemoveNode ==>
+                prs.conf.voters.incoming_view().remove(ccs@[0].node_id) != Set::<u64>::empty())),
+        r is Ok ==> ({
             let cfg = r->Ok_0.0;
             let changes = r->Ok_0.1;
             let id = ccs@[0].node_id;
@@ -68,21 +70,76 @@ pub fn simple_gated(prs: &ProgressTracker, ccs: &[ConfChangeSingle]) -> (r: crat
     Changer::new(prs).simple(ccs)
 }
 
-/// [A9] The joint paths of `apply_conf_change`, outside the gate (a gated
-/// change is neither a leave nor an entry into a joint configuration).
+/// [A9-2] `Changer::new(prs).leave_joint()` as the verified region sees it
+/// (ledger: trusted contract on the change arithmetic). Under the gate's shape
+/// (no learners, progress = the voters of both halves) it is accepted exactly in
+/// a joint configuration; it keeps the incoming half, drops the outgoing one and
+/// `auto_leave`, and its change log removes the progress of every node of the
+/// outgoing half that is not in the incoming one (an id at most once, so its
+/// last change decides), and nothing else.
 // [port, T3] (as above)
 #[verifier::external_body]
 pub fn leave_joint_gated(prs: &ProgressTracker) -> (r: crate::ports::raftrs::Result<(Configuration, MapChange)>)
-    requires false,
+    requires
+        prs.conf.learners@ == Set::<u64>::empty(),
+        prs.conf.learners_next@ == Set::<u64>::empty(),
+        prs.progress@.dom() == prs.conf.voters.incoming_view().union(prs.conf.voters.outgoing_view()),
+    ensures
+        r is Ok <==> prs.conf.voters.outgoing_view() != Set::<u64>::empty(),
+        r is Ok ==> ({
+            let cfg = r->Ok_0.0;
+            let changes = r->Ok_0.1;
+            let inc = prs.conf.voters.incoming_view();
+            let out = prs.conf.voters.outgoing_view();
+            &&& cfg.voters.incoming_view() == inc
+            &&& cfg.voters.outgoing_view() == Set::<u64>::empty()
+            &&& cfg.learners@ == Set::<u64>::empty()
+            &&& cfg.learners_next@ == Set::<u64>::empty()
+            &&& !cfg.auto_leave
+            &&& forall|k: int| 0 <= k < changes@.len() ==> (#[trigger] changes@[k]).1 == MapChangeType::Remove
+                    && out.contains(changes@[k].0) && !inc.contains(changes@[k].0)
+            &&& forall|id: u64| #[trigger] out.contains(id) && !inc.contains(id) ==>
+                    last_map_change(changes@, id) == Some(MapChangeType::Remove)
+        }),
 {
     // [port, T3] the raft-rs call
     Changer::new(prs).leave_joint()
 }
 
+/// [A9-2] `Changer::new(prs).enter_joint(auto_leave, ccs)` as the verified
+/// region sees it (ledger: trusted contract on the change arithmetic), for a batch
+/// of voter changes of non-zero nodes. Under the gate's shape it is accepted exactly
+/// in a stable configuration that stays non-empty: the old voters become the
+/// outgoing half, the incoming half is the old voters less the removed nodes plus
+/// the added ones (a node's last change decides: `apply` runs the singles in
+/// order), `auto_leave` is as asked. Its change log names only nodes that had no
+/// progress (an old voter keeps its progress: it is in the outgoing half), and a
+/// node's last change in it is an Add exactly when the batch makes it a voter.
 // [port, T3] (as above)
 #[verifier::external_body]
 pub fn enter_joint_gated(prs: &ProgressTracker, auto_leave: bool, ccs: &[ConfChangeSingle]) -> (r: crate::ports::raftrs::Result<(Configuration, MapChange)>)
-    requires false,
+    requires
+        prs.conf.learners@ == Set::<u64>::empty(),
+        prs.conf.learners_next@ == Set::<u64>::empty(),
+        prs.progress@.dom() == prs.conf.voters.incoming_view().union(prs.conf.voters.outgoing_view()),
+        voter_singles(ccs@),
+    ensures
+        r is Ok <==> (prs.conf.voters.outgoing_view() == Set::<u64>::empty()
+            && prs.conf.voters.incoming_view() != Set::<u64>::empty()
+            && prs.conf.voters.incoming_view().difference(removes_of(ccs@)).union(adds_of(ccs@)) != Set::<u64>::empty()),
+        r is Ok ==> ({
+            let cfg = r->Ok_0.0;
+            let changes = r->Ok_0.1;
+            let v = prs.conf.voters.incoming_view();
+            &&& cfg.voters.incoming_view() == v.difference(removes_of(ccs@)).union(adds_of(ccs@))
+            &&& cfg.voters.outgoing_view() == v
+            &&& cfg.learners@ == Set::<u64>::empty()
+            &&& cfg.learners_next@ == Set::<u64>::empty()
+            &&& cfg.auto_leave == auto_leave
+            &&& forall|k: int| 0 <= k < changes@.len() ==> !prs.progress@.contains_key((#[trigger] changes@[k]).0)
+            &&& forall|id: u64| #[trigger] last_map_change(changes@, id) == Some(MapChangeType::Add)
+                    <==> (adds_of(ccs@).contains(id) && !prs.progress@.contains_key(id))
+        }),
 {
     // [port, T3] the raft-rs call
     Changer::new(prs).enter_joint(auto_leave, ccs)

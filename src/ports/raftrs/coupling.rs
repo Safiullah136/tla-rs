@@ -32,10 +32,12 @@ use crate::protocol::Raft::ghost_log::{
     last_boundary, group_trigger, lemma_no_send_entries, lemma_last_boundary_push_non_close,
 };
 use crate::ports::raftrs::eraftpb::{Message, MessageType};
-use crate::ports::raftrs::alpha::{value_view, entry_value_view, entry_value, entry_change, change_view, ents_view, entry_view, gated_entry, gated_cc, gated_cc_view, cc_v2_view, is_conf_type, log_entry_of, lemma_change_view};
+use crate::ports::raftrs::alpha::{value_view, entry_value_view, entry_value, entry_change, change_view, ents_view, entry_view, gated_entry, gated_cc, gated_cc_view, cc_v2_view, is_conf_type, log_entry_of, lemma_change_view, simple_shape, leave_shape, enter_shape, adds_of, removes_of};
 use crate::ports::raftrs::eraftpb::{ConfChangeV2, ConfChangeType};
 use crate::ports::raftrs::raft::{Raft, StateRole, INVALID_INDEX, INVALID_ID};
 use crate::ports::raftrs::ProgressState;
+use crate::ports::raftrs::confchange::MapChangeType;
+use crate::ports::raftrs::tracker::fresh_progress_ok;
 use crate::ports::raftrs::storage::Storage;
 
 verus! {
@@ -219,6 +221,83 @@ pub proof fn lemma_idx_view_intersect(u: Set<u64>, a: Set<u64>, b: Set<u64>)
         assert(a.intersect(b).contains(x));
     }
     assert(idx_view(u, a.intersect(b)) =~= idx_view(u, a).intersect(idx_view(u, b)));
+}
+
+/// [A9-2] The index view of a union is the union of the views (no injectivity
+/// needed: a rank in either view is the rank of a member of either set).
+pub proof fn lemma_idx_view_union(u: Set<u64>, a: Set<u64>, b: Set<u64>)
+    ensures idx_view(u, a.union(b)) == idx_view(u, a).union(idx_view(u, b)),
+{
+    broadcast use vstd::set::Set::lemma_map_contains;
+    assert forall|y: int| #![auto] idx_view(u, a.union(b)).contains(y) implies idx_view(u, a).union(idx_view(u, b)).contains(y) by {
+        let x = choose|x: u64| #![auto] a.union(b).contains(x) && y == rank(u, x);
+        if a.contains(x) { assert(idx_view(u, a).contains(y)); } else { assert(idx_view(u, b).contains(y)); }
+    }
+    assert forall|y: int| #![auto] idx_view(u, a).union(idx_view(u, b)).contains(y) implies idx_view(u, a.union(b)).contains(y) by {
+        if idx_view(u, a).contains(y) {
+            let x = choose|x: u64| #![auto] a.contains(x) && y == rank(u, x);
+            assert(a.union(b).contains(x));
+        } else {
+            let x = choose|x: u64| #![auto] b.contains(x) && y == rank(u, x);
+            assert(a.union(b).contains(x));
+        }
+    }
+    assert(idx_view(u, a.union(b)) =~= idx_view(u, a).union(idx_view(u, b)));
+}
+
+/// [A9-2] The index view of a difference is the difference of the views (ranks
+/// are injective on the universe).
+pub proof fn lemma_idx_view_difference(u: Set<u64>, a: Set<u64>, b: Set<u64>)
+    requires a.subset_of(u), b.subset_of(u),
+    ensures idx_view(u, a.difference(b)) == idx_view(u, a).difference(idx_view(u, b)),
+{
+    broadcast use vstd::set::Set::lemma_map_contains;
+    assert forall|y: int| #![auto] idx_view(u, a.difference(b)).contains(y) implies idx_view(u, a).difference(idx_view(u, b)).contains(y) by {
+        let x = choose|x: u64| #![auto] a.difference(b).contains(x) && y == rank(u, x);
+        assert(idx_view(u, a).contains(y));
+        if idx_view(u, b).contains(y) {
+            let z = choose|z: u64| #![auto] b.contains(z) && y == rank(u, z);
+            if x != z { lemma_rank_injective(u, x, z); }
+            assert(b.contains(x));
+        }
+    }
+    assert forall|y: int| #![auto] idx_view(u, a).difference(idx_view(u, b)).contains(y) implies idx_view(u, a.difference(b)).contains(y) by {
+        let x = choose|x: u64| #![auto] a.contains(x) && y == rank(u, x);
+        assert(!b.contains(x));
+        assert(a.difference(b).contains(x));
+    }
+    assert(idx_view(u, a.difference(b)) =~= idx_view(u, a).difference(idx_view(u, b)));
+}
+
+/// [A9-2] Disjoint sets have disjoint index views.
+pub proof fn lemma_idx_view_disjoint(u: Set<u64>, a: Set<u64>, b: Set<u64>)
+    requires a.subset_of(u), b.subset_of(u), a.disjoint(b),
+    ensures idx_view(u, a).disjoint(idx_view(u, b)),
+{
+    broadcast use vstd::set::Set::lemma_map_contains;
+    assert forall|y: int| #![auto] idx_view(u, a).contains(y) implies !idx_view(u, b).contains(y) by {
+        let x = choose|x: u64| #![auto] a.contains(x) && y == rank(u, x);
+        if idx_view(u, b).contains(y) {
+            let z = choose|z: u64| #![auto] b.contains(z) && y == rank(u, z);
+            if x != z { lemma_rank_injective(u, x, z); }
+            assert(b.contains(x));
+        }
+    }
+}
+
+/// [A9-2] A set is empty exactly when its index view is.
+pub proof fn lemma_idx_view_empty_iff(u: Set<u64>, s: Set<u64>)
+    requires s.subset_of(u),
+    ensures (idx_view(u, s) =~= Set::<int>::empty()) <==> s == Set::<u64>::empty(),
+{
+    lemma_idx_view_len(u, s);
+    if s == Set::<u64>::empty() {
+        assert(idx_view(u, s).len() == 0);
+        idx_view(u, s).lemma_len0_is_empty();
+    } else if idx_view(u, s) =~= Set::<int>::empty() {
+        assert(idx_view(u, s).len() == 0);
+        s.lemma_len0_is_empty();
+    }
 }
 
 /// [A9] The universe has as many indices as ids.
@@ -1415,10 +1494,43 @@ pub open spec fn ghost_frame<T: Storage>(pre: &Raft<T>, post: &Raft<T>) -> bool 
 }
 
 impl<T: Storage> Raft<T> {
-    /// The current voters (the gate keeps the configuration simple: no
-    /// outgoing half, no learners).
+    /// The current voters: the incoming half of the configuration (the spec's
+    /// `config`; the gate admits no learners).
     pub open spec fn voters(&self) -> Set<u64> {
         self.prs.conf.voters.incoming_view()
+    }
+
+    /// [A9-2] The voters of both halves (the spec's `voters_of`): under the gate,
+    /// exactly the nodes with a progress.
+    pub open spec fn all_voters(&self) -> Set<u64> {
+        self.prs.conf.voters.incoming_view().union(self.prs.conf.voters.outgoing_view())
+    }
+
+    /// [A9-2] The outgoing view is empty exactly when the outgoing half is.
+    pub proof fn lemma_stable_iff(&self)
+        requires self.prs.conf.voters.outgoing_view().subset_of(self.universe()),
+        ensures stable(self.outgoing_view()) <==> self.prs.conf.voters.outgoing_view() == Set::<u64>::empty(),
+    {
+        broadcast use vstd::set::Set::lemma_map_contains;
+        let out = self.prs.conf.voters.outgoing_view();
+        if out == Set::<u64>::empty() {
+            self.lemma_outgoing_view_empty();
+        } else if stable(self.outgoing_view()) {
+            assert(exists|x: u64| #[trigger] out.contains(x)) by {
+                if forall|x: u64| !(#[trigger] out.contains(x)) { assert(out =~= Set::<u64>::empty()); }
+            }
+            let x = choose|x: u64| #[trigger] out.contains(x);
+            assert(idx_view(self.universe(), out).contains(rank(self.universe(), x)));
+            assert(false);
+        }
+    }
+
+    /// [A9-2] The spec's voters of both halves are the index view of `all_voters`.
+    pub proof fn lemma_voters_of_view(&self)
+        requires self.voters().subset_of(self.universe()), self.prs.conf.voters.outgoing_view().subset_of(self.universe()),
+        ensures voters_of(self.state_view()) =~= idx_view(self.universe(), self.all_voters()),
+    {
+        lemma_idx_view_union(self.universe(), self.voters(), self.prs.conf.voters.outgoing_view());
     }
 
     /// [A9] The static universe of ids (see `Raft::universe`): the index
@@ -1451,12 +1563,12 @@ impl<T: Storage> Raft<T> {
     }
 
     /// [A9-2] The outgoing half of a joint configuration, as server indices
-    /// (empty in a stable configuration: the gate, until A9-2 lands).
+    /// (empty in a stable configuration).
     pub open spec fn outgoing_view(&self) -> Set<int> {
         idx_view(self.universe(), self.prs.conf.voters.outgoing_view())
     }
 
-    /// [A9-2] Under the gate the configuration is stable: the outgoing view is empty.
+    /// [A9-2] In a stable configuration the outgoing view is empty.
     pub proof fn lemma_outgoing_view_empty(&self)
         requires self.prs.conf.voters.outgoing_view() == Set::<u64>::empty(),
         ensures self.outgoing_view() =~= Set::<int>::empty(), stable(self.outgoing_view()),
@@ -1602,18 +1714,58 @@ impl<T: Storage> Raft<T> {
         }
     }
 
+    /// [A9-2] A majority of a half of the configuration, on the view: `q` holds a
+    /// majority of `half` exactly when its index view holds a majority of the
+    /// half's (ranks are injective, so the views' intersection is the
+    /// intersection's view).
+    pub proof fn lemma_majority_of_view(u: Set<u64>, half: Set<u64>, q: Set<u64>)
+        requires half.subset_of(u), q.subset_of(u), half.len() > 0,
+        ensures
+            majority_of(idx_view(u, q), idx_view(u, half)) <==> half.filter(|x: u64| q.contains(x)).len() >= half.len() / 2 + 1,
+    {
+        let g = half.filter(|x: u64| q.contains(x));
+        assert(g =~= q.intersect(half));
+        lemma_idx_view_len(u, g);
+        lemma_idx_view_intersect(u, q, half);
+        assert(idx_view(u, q).intersect(idx_view(u, half)) == idx_view(u, g));
+        lemma_idx_view_len(u, half);
+        assert(majority(idx_view(u, half)) == half.len() / 2 + 1);
+    }
+
+    /// [A9-2] The tracker's quorum test on a set of nodes decides the spec's
+    /// `quorum_ok` on the views: a majority of the voters and, in a joint
+    /// configuration, of the outgoing half.
+    pub proof fn lemma_quorum_spec_view(&self, q: Set<u64>, r: bool)
+        requires
+            self.gate_base(), q.subset_of(self.universe()),
+            r <==> crate::ports::raftrs::ProgressTracker::quorum_spec(self.prs.conf.voters, q),
+        ensures r <==> quorum_ok(idx_view(self.universe(), q), self.config_view(), self.outgoing_view()),
+    {
+        let u = self.universe();
+        let inc = self.voters();
+        let out = self.prs.conf.voters.outgoing_view();
+        assert(inc.len() > 0);
+        Self::lemma_majority_of_view(u, inc, q);
+        self.lemma_stable_iff();
+        if out.len() == 0 {
+            out.lemma_len0_is_empty();
+            assert(out == Set::<u64>::empty());
+        } else {
+            assert(out != Set::<u64>::empty()) by { if out == Set::<u64>::empty() { assert(out.len() == 0); } }
+            Self::lemma_majority_of_view(u, out, q);
+        }
+    }
+
     /// `has_quorum` on the acknowledgers decides the spec's quorum on the
-    /// view (the acknowledgers are voters, ranks are injective).
+    /// view (the acknowledgers are nodes of the universe, ranks are injective).
     pub proof fn lemma_quorum_on_view(&self, pre: &Raft<T>, acks: Set<u64>, ctx: Seq<u8>, r: bool)
         requires
             self.wf(), self.gate_base(), self.c_bound(),
             self.r.read_only.has_ctx(ctx),
             self.r.read_only.status_at(self.r.read_only.pos_of(ctx)).acks@ == acks,
-            r <==> (self.voters().len() == 0
-                || self.voters().filter(|x: u64| acks.contains(x)).len() >= self.voters().len() / 2 + 1),
+            r <==> crate::ports::raftrs::ProgressTracker::quorum_spec(self.prs.conf.voters, acks),
         ensures r <==> read_quorum_reached(self.reads_view(), ctx_view(ctx), self.config_view(), self.outgoing_view()),
     {
-        let voters = self.voters();
         let u = self.universe();
         self.lemma_reads_view_pos(ctx);
         let k = self.r.read_only.pos_of(ctx);
@@ -1621,23 +1773,12 @@ impl<T: Storage> Raft<T> {
         // [A9] the acknowledgers are nodes of the universe; the quorum counts the
         // voters among them (the configuration's intersection with the view)
         assert(acks.subset_of(u));
-        assert(voters.subset_of(u));
-        let g = voters.filter(|x: u64| acks.contains(x));
-        assert(g =~= acks.intersect(voters));
-        lemma_idx_view_len(u, g);
         assert(self.reads_view()[k].acks == idx_view(u, acks));
-        assert(voters.len() > 0);
-        lemma_idx_view_intersect(u, acks, voters);
-        assert(self.reads_view()[k].acks.intersect(self.config_view()) == idx_view(u, g));
-        assert(self.reads_view()[k].acks.intersect(self.config_view()).len() == g.len());
-        lemma_idx_view_len(u, voters);
-        assert(self.config_view() == idx_view(u, voters));
-        assert(self.config_view().len() == voters.len());
-        assert(majority(self.config_view()) == voters.len() / 2 + 1);
+        self.lemma_quorum_spec_view(acks, r);
         self.lemma_reads_view_distinct();
         if read_quorum_reached(self.reads_view(), cv, self.config_view(), self.outgoing_view()) {
             let j = choose|j: int| 0 <= j < self.reads_view().len() && (#[trigger] self.reads_view()[j]).ctx == cv
-                && self.reads_view()[j].acks.intersect(self.config_view()).len() as int >= majority(self.config_view());
+                && quorum_ok(self.reads_view()[j].acks, self.config_view(), self.outgoing_view());
             assert(j == k);
         }
     }
@@ -1855,11 +1996,13 @@ impl<T: Storage> Raft<T> {
         &&& self.r.raft_log.spec_last_index() >= 0
         &&& self.r.pending_request_snapshot == INVALID_INDEX
         &&& !self.r.batch_append
-        &&& self.prs.conf.voters.outgoing_view() == Set::<u64>::empty()
+        // [A9-2] no learners (still outside the gate); an automatic leave is pending
+        // only in a joint configuration (the changer sets it on entering, clears it
+        // on leaving); a progress exactly for the voters of both halves
         &&& self.prs.conf.learners@ == Set::<u64>::empty()
         &&& self.prs.conf.learners_next@ == Set::<u64>::empty()
-        &&& !self.prs.conf.auto_leave
-        &&& self.prs.progress@.dom() == self.voters()
+        &&& self.prs.conf.auto_leave ==> self.prs.conf.voters.outgoing_view() != Set::<u64>::empty()
+        &&& self.prs.progress@.dom() == self.all_voters()
         // [A9] the configuration is never empty (raft-rs refuses to remove the last
         // voter: `apply_pre`); this node itself may have left it (a removed node
         // keeps running until its host stops it)
@@ -1871,6 +2014,8 @@ impl<T: Storage> Raft<T> {
         // id outside it is outside the gate); node 0 is no node (raft-rs's
         // "no vote" / "no node"); the log view ranks in this universe
         &&& self.voters().subset_of(self.universe())
+        &&& self.prs.conf.voters.outgoing_view().subset_of(self.universe())   // [A9-2]
+        &&& self.all_voters().subset_of(self.universe())
         &&& self.universe().contains(self.r.id)   // this node is a node of the initial configuration
         &&& !self.universe().contains(INVALID_ID)
         &&& self.r.raft_log.universe@ == self.universe()
@@ -1882,7 +2027,7 @@ impl<T: Storage> Raft<T> {
         &&& 0 <= self.conf_g@ <= self.r.raft_log.committed
         &&& self.r.raft_log.applied <= self.r.raft_log.committed // (raft-rs's `applied_to` contract)
         &&& log_conf_free(self.r.raft_log.log_view(), self.conf_g@, self.r.raft_log.applied as int)
-        &&& (self.conf_g@ == 0 ==> self.voters() == self.universe())
+        &&& (self.conf_g@ == 0 ==> self.voters() == self.universe() && self.prs.conf.voters.outgoing_view() == Set::<u64>::empty())   // [A9-2] and stable
         // no progress asks for, sends, or awaits a snapshot (snapshots are gated)
         &&& forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) ==>
                 self.prs.progress@[id].pending_request_snapshot == INVALID_INDEX
@@ -2183,7 +2328,7 @@ impl<T: Storage> Raft<T> {
             post.universe == pre.universe,
             post.prs.conf == pre.prs.conf,
             post.prs.progress@.dom() == pre.prs.progress@.dom(),
-            post.prs.progress@.dom() == post.voters(),
+            post.prs.progress@.dom() == post.all_voters(),
             forall|id: u64| #[trigger] pre.prs.progress@.contains_key(id) && id != pre.r.id ==>
                 post.prs.progress@[id].matched == pre.prs.progress@[id].matched,
         ensures
@@ -2700,19 +2845,47 @@ impl<T: Storage> Raft<T> {
         }
     }
 
+    /// [A9-2] The match view only shrinks under a change log: an entry the log
+    /// leaves alone keeps its value, a fresh one is at 0 (outside the view), a
+    /// removed one is gone.
+    pub proof fn lemma_match_view_shrunk_by_changes(pre: &Raft<T>, post: &Raft<T>, cs: Seq<(u64, MapChangeType)>, li: u64)
+        requires
+            post.r.id == pre.r.id,
+            post.universe == pre.universe,
+            crate::ports::raftrs::tracker::changes_shape(pre.prs.progress@, post.prs.progress@, cs, li),
+        ensures match_shrunk(post.match_view(), pre.match_view()),
+    {
+        broadcast use vstd::set::Set::lemma_map_by_contains;
+        let u = pre.universe();
+        assert forall|k: u64| #[trigger] post.match_view().dom().contains(k) implies
+            pre.match_view().dom().contains(k) && post.match_view()[k] == pre.match_view()[k] by {
+            let id = unrank_key(u)(k);
+            assert(post.match_ids().contains(id));
+            assert(post.prs.progress@.contains_key(id) && id != post.r.id && post.prs.progress@[id].matched > 0);
+            match crate::ports::raftrs::tracker::last_map_change(cs, id) {
+                Some(MapChangeType::Add) => { assert(fresh_progress_ok(post.prs.progress@[id], li)); assert(false); }
+                Some(MapChangeType::Remove) => { assert(false); }
+                None => {
+                    assert(post.prs.progress@[id] == pre.prs.progress@[id]);
+                    assert(pre.match_ids().contains(id));
+                }
+            }
+        }
+    }
+
     /// The match view after a follower's matched position rises to `n > 0`.
     pub proof fn lemma_match_view_update(pre: &Raft<T>, post: &Raft<T>, id: u64, n: u64)
         requires
             post.r.id == pre.r.id,
             post.universe == pre.universe,
             id != pre.r.id,
-            pre.voters().subset_of(pre.universe()),
+            pre.all_voters().subset_of(pre.universe()),
             pre.prs.progress@.contains_key(id),
             post.prs.progress@ == pre.prs.progress@.insert(id, post.prs.progress@[id]),
             post.prs.progress@[id].matched == n,
             n > 0,
             post.prs.conf == pre.prs.conf,
-            pre.prs.progress@.dom() == pre.voters(),
+            pre.prs.progress@.dom() == pre.all_voters(),
         ensures
             post.match_view() == pre.match_view().insert(rank(pre.universe(), id) as u64, n),
     {
@@ -2722,7 +2895,7 @@ impl<T: Storage> Raft<T> {
         assert(post.match_ids() =~= pre.match_ids().insert(id));
         let f = rank_key(voters);
         let g = unrank_key(voters);
-        assert(pre.voters().contains(id));
+        assert(pre.all_voters().contains(id));
         assert(voters.contains(id));
         lemma_rank_key(voters, id);
         assert forall|k: u64| #[trigger] post.match_view().dom().contains(k) implies
@@ -2873,44 +3046,46 @@ impl<T: Storage> Raft<T> {
         assert(post.match_view() =~= pre.match_view());
     }
 
-    /// The spec's replication count from the tracker's quorum witness: a
-    /// set of voters whose matched position reaches `idx` (the leader itself
-    /// counts regardless) is a lower bound on `replicator_count`.
-    pub proof fn lemma_replicator_count(&self, w: Set<u64>, idx: int)
+    /// The spec's replicators from the tracker's quorum witness: a set of voters
+    /// of one half of the configuration whose matched position reaches `idx`
+    /// (the leader itself counts regardless), a majority of that half, puts a
+    /// majority of the half's view into `replicator_set`.
+    pub proof fn lemma_replicators_majority_of(&self, half: Set<u64>, w: Set<u64>, idx: int)
         requires
             self.gate_base(), self.c_bound(), self.role_inv(),
             self.r.state == StateRole::Leader,
             idx > 0,
-            w.subset_of(self.voters()),
-            w.len() >= self.voters().len() / 2 + 1,
+            half.subset_of(self.all_voters()),
+            w.subset_of(half),
+            w.len() >= half.len() / 2 + 1,
             forall|v: u64| #[trigger] w.contains(v) ==> self.prs.progress@.contains_key(v) && self.prs.progress@[v].matched >= idx,
         ensures
-            replicator_count(self.state_view(), self.c@, idx) >= majority(self.config_view()),
+            majority_of(replicator_set(self.state_view(), self.c@, idx), idx_view(self.universe(), half)),
     {
         broadcast use vstd::set::Set::lemma_map_contains;
         broadcast use vstd::set::Set::lemma_map_by_contains;
         let s = self.state_view();
         let c = self.c@;
-        let voters = self.voters();
         let u = self.universe();
-        assert(voters.subset_of(u));
+        let all = self.all_voters();
+        assert(all.subset_of(u));
+        assert(half.subset_of(u));
         assert(w.subset_of(u));
         let wi = idx_view(u, w);
+        let hv = idx_view(u, half);
         lemma_idx_view_len(u, w);
-        lemma_idx_view_len(u, voters);
-        assert(s.config == idx_view(u, voters));
-        assert(s.config.len() == voters.len());
-        // [A9] the replicators are counted over the applied configuration
-        let counted = s.config.filter(|v: int|
-            v == c.my_id
-            || (s.match_index.contains_key(v as u64)
-                && s.match_index[v as u64] as int >= idx)
-        );
-        assert(wi.subset_of(counted)) by {
-            assert forall|x: int| wi.contains(x) implies counted.contains(x) by {
+        lemma_idx_view_len(u, half);
+        self.lemma_voters_of_view();
+        assert(voters_of(s) == idx_view(u, all));
+        // [A9] the replicators are counted over the applied configuration (both halves)
+        let counted = replicator_set(s, c, idx);
+        assert(wi.subset_of(counted.intersect(hv))) by {
+            assert forall|x: int| #[trigger] wi.contains(x) implies counted.intersect(hv).contains(x) by {
                 let v = choose|v: u64| #[trigger] w.contains(v) && x == rank(u, v);
-                assert(voters.contains(v));
-                assert(s.config.contains(x));
+                assert(half.contains(v));
+                assert(all.contains(v));
+                assert(voters_of(s).contains(x));
+                assert(hv.contains(x));
                 lemma_rank_bounds(u, v);
                 if v != self.r.id {
                     assert(self.match_ids().contains(v));
@@ -2918,14 +3093,41 @@ impl<T: Storage> Raft<T> {
                     assert(self.match_view().dom().contains(rank_key(u)(v)));
                     assert(self.match_view()[rank_key(u)(v)] == self.prs.progress@[v].matched);
                 }
+                assert(counted.contains(x));
             }
         }
-        vstd::set_lib::lemma_len_subset(wi, counted);
-        // [A9-2] the configuration is stable, so the replicators are counted over `config`
-        self.lemma_outgoing_view_empty();
-        assert(voters_of(s) =~= s.config);
-        assert(replicator_set(s, c, idx) =~= counted);
-        assert(replicator_count(s, c, idx) == counted.len());
+        vstd::set_lib::lemma_len_subset(wi, counted.intersect(hv));
+        assert(majority(hv) == half.len() / 2 + 1);
+    }
+
+    /// [A9-2] The tracker's commit witnesses for both halves give the spec's
+    /// commit quorum: `maximal_committed_index`'s answer is committed by a quorum
+    /// of the applied configuration.
+    pub proof fn lemma_commit_quorum(&self, idx: u64)
+        requires
+            self.gate_base(), self.c_bound(), self.role_inv(),
+            self.r.state == StateRole::Leader,
+            idx > 0,
+            crate::ports::raftrs::ProgressTracker::committed_witness(self.voters(), self.prs.progress@, idx),
+            crate::ports::raftrs::ProgressTracker::committed_witness(self.prs.conf.voters.outgoing_view(), self.prs.progress@, idx),
+        ensures commit_quorum_ok(self.state_view(), self.c@, idx as int),
+    {
+        let inc = self.voters();
+        let out = self.prs.conf.voters.outgoing_view();
+        assert(inc.len() > 0);
+        let w = choose|w: Set<u64>| #[trigger] w.subset_of(inc) && w.len() >= inc.len() / 2 + 1
+            && forall|v: u64| #[trigger] w.contains(v) ==> (idx > 0 ==> self.prs.progress@.contains_key(v) && self.prs.progress@[v].matched >= idx);
+        assert(inc.subset_of(self.all_voters()));
+        self.lemma_replicators_majority_of(inc, w, idx as int);
+        self.lemma_stable_iff();
+        if out.len() == 0 {
+            out.lemma_len0_is_empty();
+        } else {
+            let w2 = choose|w: Set<u64>| #[trigger] w.subset_of(out) && w.len() >= out.len() / 2 + 1
+                && forall|v: u64| #[trigger] w.contains(v) ==> (idx > 0 ==> self.prs.progress@.contains_key(v) && self.prs.progress@[v].matched >= idx);
+            assert(out.subset_of(self.all_voters()));
+            self.lemma_replicators_majority_of(out, w2, idx as int);
+        }
     }
 
     /// The follower's answer to an append at its term closes the action the
@@ -3643,39 +3845,28 @@ impl<T: Storage> Raft<T> {
         assert(self.votes_view() =~= Set::<int>::empty());
     }
 
-    /// A won tally means the vote view is a majority of the voters.
+    /// A won tally means the vote view is a quorum of the applied configuration:
+    /// [A9] the votes from members of each half are a majority of it.
     pub proof fn lemma_votes_view_quorum(&self)
         requires
             self.gate_base(),
             self.c_bound(),
-            crate::ports::raftrs::ProgressTracker::won_spec(self.voters(), self.prs.votes@),
+            crate::ports::raftrs::ProgressTracker::joint_won_spec(self.prs.conf.voters, self.prs.votes@),
         ensures
-            // [A9] the votes from members of the configuration are a majority of it
-            self.votes_view().intersect(self.config_view()).len() >= majority(self.config_view()),
+            quorum_ok(self.votes_view(), self.config_view(), self.outgoing_view()),
     {
-        broadcast use vstd::set::Set::lemma_map_by_contains;
         broadcast use vstd::set::Set::lemma_map_contains;
-        let voters = self.voters();
         let u = self.universe();
         let votes = self.prs.votes@;
         let granted = votes.dom().filter(|i: u64| votes[i]);
-        let g = voters.filter(|id: u64| votes.contains_key(id) && votes[id]);
-        assert(voters.len() > 0) by {
-            if voters.len() == 0 { voters.lemma_len0_is_empty(); }
-        }
-        assert(g.subset_of(voters));
-        assert(g.subset_of(granted));
         assert(granted.subset_of(u));
-        assert(voters.subset_of(u));
-        lemma_idx_view_len(u, g);
-        lemma_idx_view_len(u, voters);
-        lemma_idx_view_subset(u, g, granted);
-        lemma_idx_view_subset(u, g, voters);
         assert(self.votes_view() == idx_view(u, granted));
-        assert(self.config_view() == idx_view(u, voters));
-        assert(idx_view(u, g).subset_of(self.votes_view().intersect(self.config_view())));
-        vstd::set_lib::lemma_len_subset(idx_view(u, g), self.votes_view().intersect(self.config_view()));
-        assert(self.config_view().len() == voters.len());
+        let inc = self.voters();
+        let out = self.prs.conf.voters.outgoing_view();
+        assert(inc.filter(|id: u64| votes.contains_key(id) && votes[id]) =~= inc.filter(|x: u64| granted.contains(x)));
+        assert(out.filter(|id: u64| votes.contains_key(id) && votes[id]) =~= out.filter(|x: u64| granted.contains(x)));
+        assert(crate::ports::raftrs::ProgressTracker::quorum_spec(self.prs.conf.voters, granted));
+        self.lemma_quorum_spec_view(granted, true);
     }
 
     /// [A9] This node's index is in its configuration when it is a voter.
@@ -3685,6 +3876,17 @@ impl<T: Storage> Raft<T> {
     {
         broadcast use vstd::set::Set::lemma_map_contains;
         assert(idx_view(self.universe(), self.voters()).contains(rank(self.universe(), self.r.id)));
+    }
+
+    /// [A9-2] This node's index is among the spec's voters of both halves when it
+    /// is a voter of either.
+    pub proof fn lemma_my_id_in_voters_of(&self)
+        requires self.gate_base(), self.c_bound(), self.all_voters().contains(self.r.id),
+        ensures voters_of(self.state_view()).contains(self.c@.my_id),
+    {
+        broadcast use vstd::set::Set::lemma_map_contains;
+        self.lemma_voters_of_view();
+        assert(idx_view(self.universe(), self.all_voters()).contains(rank(self.universe(), self.r.id)));
     }
 
     /// [A9] An index interval where no entry is conf-typed is conf-free
@@ -3713,15 +3915,17 @@ impl<T: Storage> Raft<T> {
     pub proof fn lemma_timeout_ok(&self, s: LState)
         requires
             self.gate_base(), self.c_bound(),
-            self.voters().contains(self.r.id),   // [A9] promotable: a voter of its configuration
+            self.all_voters().contains(self.r.id),   // [A9] promotable: a voter of its configuration (either half)
             s.config == self.config_view(),
+            s.outgoing == self.outgoing_view(),
             s.log == self.r.raft_log.log_view(),
             s.conf_index == self.conf_g@,
             s.commit_index == self.r.raft_log.committed as int,
             log_conf_free(self.r.raft_log.log_view(), self.r.raft_log.applied as int, self.r.raft_log.committed as int),
         ensures timeout_ok(s, self.c@),
     {
-        self.lemma_my_id_in_config();
+        self.lemma_my_id_in_voters_of();
+        assert(voters_of(s) == voters_of(self.state_view()));
         lemma_log_conf_free_join(s.log, self.conf_g@, self.r.raft_log.applied as int, self.r.raft_log.committed as int);
         lemma_log_conf_free_iff(s, self.conf_g@, self.r.raft_log.committed as int);
     }
@@ -3746,10 +3950,17 @@ impl<T: Storage> Raft<T> {
 
     /// [A9] What `apply_conf_change` asks of the host (raft-rs's contract,
     /// "the app must call this when it applies a configuration change", made
-    /// explicit): the change is the next committed configuration entry's,
-    /// gated (one AddNode / RemoveNode of a node of the universe; this cut:
-    /// not this node's own removal, not the last voter's), and no read is
-    /// pending at a leader (the read-quorum re-check is the next cut).
+    /// explicit): the change is the next committed configuration entry's and
+    /// gated (a voter change, a joint entry or a leave, naming nodes of the
+    /// universe). [A9 B35] A leader does not apply a change that leaves it without
+    /// a vote: its own removal, or a leave of a joint configuration it is only in
+    /// the outgoing half of (it steps down or transfers leadership first; raft-rs
+    /// keeps such a leader in office without a progress of its own and aborts on
+    /// the next commit or persist, findings.md 5 and 6). A follower applying
+    /// either is inside the gate. Whether the changer accepts the entry is not
+    /// the host's to promise: a refused entry (a simple change in a joint
+    /// configuration, a leave in a stable one, a change down to no voters) is
+    /// returned as raft-rs's error and read as the spec's no-op apply.
     pub open spec fn apply_pre(&self, cc: ConfChangeV2) -> bool {
         let u = self.universe();
         let v = cc_v2_view(cc);
@@ -3757,12 +3968,9 @@ impl<T: Storage> Raft<T> {
         &&& gated_cc(u, v)
         &&& exists|i: int| #[trigger] conf_entry_at(s, i) && self.conf_g@ < i <= self.r.raft_log.committed
                 && no_conf_entry_in(s, self.conf_g@, i - 1) && s.log[i - 1].change == gated_cc_view(u, v)
-        &&& (v.changes[0].change_type == ConfChangeType::RemoveNode ==>
-                self.voters() != Set::<u64>::empty().insert(v.changes[0].node_id))
-        // [A9 B35] a leader does not apply its own removal (it steps down or transfers
-        // leadership first); a follower applying its own removal is inside the gate
-        &&& (v.changes[0].change_type == ConfChangeType::RemoveNode && v.changes[0].node_id == self.r.id ==>
+        &&& (simple_shape(v) && v.changes[0].change_type == ConfChangeType::RemoveNode && v.changes[0].node_id == self.r.id ==>
                 self.r.state != StateRole::Leader)
+        &&& (leave_shape(v) && self.r.state == StateRole::Leader ==> self.voters().contains(self.r.id))
     }
 
     /// [A9] What advancing the applied cursor asks of the host: every
@@ -3816,6 +4024,7 @@ impl<T: Storage> Raft<T> {
             old(self).served_g@ == Set::<int>::empty(),
             old(self).conf_g@ == 0, // [A9]
             old(self).voters() == old(self).universe(), // the initial configuration is the universe
+            old(self).prs.conf.voters.outgoing_view() == Set::<u64>::empty(), // [A9-2] and stable
             old(self).wf(), old(self).gate(), old(self).c_bound(), old(self).role_inv(), old(self).wire_ok(),
         ensures
             self.inv(),

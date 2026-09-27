@@ -154,14 +154,18 @@ impl<'a> Union<'a> {
 
     /// Returns an iterator iterates the distinct values in two sets.
     /// [port, T3] `first.union(second).cloned()` (iterator adapters) as a
-    /// materialised Vec: every id of either set, each once.
+    /// materialised Vec: every id of either set, each once, in `std`'s order
+    /// (the larger set first, then the rest of the smaller one: what keeps the
+    /// message order of a joint configuration identical to the original's,
+    /// differential test cfg 7).
     #[verifier::external_body]
     pub fn iter(&self) -> (out: Vec<u64>)
         ensures out@.to_set() == self.ids_view(), out@.no_duplicates(),
     {
-        let mut out = Vec::with_capacity(self.first.len() + self.second.len());
-        for id in self.first.iter() { out.push(*id); }
-        for id in self.second.iter() { if !self.first.contains(id) { out.push(*id); } }
+        let (big, small) = if self.first.len() >= self.second.len() { (self.first, self.second) } else { (self.second, self.first) }; // [port, T3] std's union order
+        let mut out = Vec::with_capacity(big.len() + small.len());
+        for id in big.iter() { out.push(*id); } // [port, T3]
+        for id in small.iter() { if !big.contains(id) { out.push(*id); } }
         out
     }
 

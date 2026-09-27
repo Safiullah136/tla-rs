@@ -83,11 +83,16 @@ impl Configuration {
     /// successfully. It's true only when both majorities use group commit.
     pub fn committed_index(&self, use_group_commit: bool, l: &impl AckedIndexer) -> (r: (u64, bool))
         ensures
-            // [port, A3] with no outgoing half the answer is the incoming majority's
-            // ([A7-3] with or without group commit)
-            (self.incoming_view().len() > 0 && self.outgoing_view().len() == 0) ==>
+            // [port, A3] the answer is acknowledged by a majority of the incoming half
+            // ([A7-3] with or without group commit) and [A9-2] of the outgoing half
+            // when there is one (the minimum of the two halves' answers)
+            self.incoming_view().len() > 0 ==>
                 exists|w: Set<u64>| #[trigger] w.subset_of(self.incoming_view())
                     && w.len() >= self.incoming_view().len() / 2 + 1
+                    && forall|v: u64| #[trigger] w.contains(v) ==> super::acked_idx(l, v) >= r.0,
+            self.outgoing_view().len() > 0 ==>
+                exists|w: Set<u64>| #[trigger] w.subset_of(self.outgoing_view())
+                    && w.len() >= self.outgoing_view().len() / 2 + 1
                     && forall|v: u64| #[trigger] w.contains(v) ==> super::acked_idx(l, v) >= r.0,
     {
         let (i_idx, i_use_gc) = self.incoming.committed_index(use_group_commit, l);
@@ -103,12 +108,12 @@ impl Configuration {
             forall|id: u64| #[trigger] check.requires((id,)),
             forall|id: u64, o: Option<bool>| #[trigger] check.ensures((id,), o) ==> o == f(id),
         ensures
-            // [port, A3] a joint win is a win of the incoming half
-            r == VoteResult::Won ==> (self.incoming_view().len() == 0
-                || super::majority::granted_set(self.incoming_view(), f).len() >= self.incoming_view().len() / 2 + 1),
-            // [A8] and, with no outgoing half (the gate), exactly that
-            self.outgoing_view().len() == 0 ==> (r == VoteResult::Won <==> (self.incoming_view().len() == 0
-                || super::majority::granted_set(self.incoming_view(), f).len() >= self.incoming_view().len() / 2 + 1)),
+            // [port, A3 / A9-2] a joint win is exactly a win of both halves (an empty
+            // half wins by convention: a stable configuration is decided by the incoming one)
+            r == VoteResult::Won <==> ((self.incoming_view().len() == 0
+                || super::majority::granted_set(self.incoming_view(), f).len() >= self.incoming_view().len() / 2 + 1)
+                && (self.outgoing_view().len() == 0
+                || super::majority::granted_set(self.outgoing_view(), f).len() >= self.outgoing_view().len() / 2 + 1)),
     {
         let i = self.incoming.vote_result(&check, Ghost(f));
         let o = self.outgoing.vote_result(check, Ghost(f));

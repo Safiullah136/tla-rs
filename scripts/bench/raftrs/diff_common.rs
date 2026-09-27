@@ -196,6 +196,14 @@ impl Scenario {
             if d == format!("cc[RemoveNode({})]", i + 1) || d == format!("ccv2[Auto:RemoveNode({})]", i + 1) {
                 return Some(format!("apply_cc n{} {} skipped(leader self-removal)", i + 1, d));
             }
+            // cfg 7 (A9-2): likewise a leave of a joint configuration whose incoming half the
+            // leader is not in (the same abort; `apply_pre`'s leave clause, B35)
+            if d == "ccv2[Auto:]" {
+                let cs = self.nodes[i].raft.prs().conf().to_conf_state();
+                if !cs.voters.contains(&(i as u64 + 1)) {
+                    return Some(format!("apply_cc n{} {} skipped(leader leaves without a vote)", i + 1, d));
+                }
+            }
         }
         let r = match e.get_entry_type() {
             EntryType::EntryConfChange => {
@@ -211,7 +219,12 @@ impl Scenario {
             _ => return None,
         };
         Some(match r {
-            Ok(cs) => { let mut v = cs.voters.clone(); v.sort(); format!("apply_cc n{} {} => voters={:?}", i + 1, cc_desc(e), v) }
+            Ok(cs) => {
+                let mut v = cs.voters.clone(); v.sort();
+                let mut o = cs.voters_outgoing.clone(); o.sort();
+                if o.is_empty() { format!("apply_cc n{} {} => voters={:?}", i + 1, cc_desc(e), v) }
+                else { format!("apply_cc n{} {} => voters={:?} outgoing={:?} auto_leave={}", i + 1, cc_desc(e), v, o, cs.auto_leave as u8) }
+            }
             Err(err) => format!("apply_cc n{} {} => Err({:?})", i + 1, cc_desc(e), err),
         })
     }
@@ -231,13 +244,17 @@ impl Scenario {
     fn state_dump(&mut self, step: usize) {
         let mut line = format!("state@{}", step);
         for (i, n) in self.nodes.iter().enumerate() {
-            let mut voters = n.raft.prs().conf().to_conf_state().voters.clone();
+            let cs = n.raft.prs().conf().to_conf_state();
+            let mut voters = cs.voters.clone();
             voters.sort();
+            let mut outgoing = cs.voters_outgoing.clone();
+            outgoing.sort();
+            let joint = if outgoing.is_empty() { String::new() } else { format!(" outgoing={:?}", outgoing) };
             line += &format!(
-                " n{}[term={} lead={} role={:?} vote={} commit={} applied={} first={} last={} iso={} voters={:?}]",
+                " n{}[term={} lead={} role={:?} vote={} commit={} applied={} first={} last={} iso={} voters={:?}{}]",
                 i + 1, n.raft.term, n.raft.leader_id, n.raft.state, n.raft.vote,
                 n.raft.raft_log.committed, n.raft.raft_log.applied,
-                n.raft.raft_log.first_index(), n.raft.raft_log.last_index(), self.isolated[i] as u8, voters
+                n.raft.raft_log.first_index(), n.raft.raft_log.last_index(), self.isolated[i] as u8, voters, joint
             );
         }
         self.emit(line);
@@ -301,6 +318,34 @@ pub fn run(n: u64, cfg_kind: u32, seed: u64, steps: usize) -> Vec<String> {
             sc.emit(format!("propose_cc n{} {:?}({}) v{} => {:?}", node + 1, ty, target, if v2 { 2 } else { 1 },
                 r.map_err(|e| format!("{:?}", e)).err().unwrap_or_default()));
             }
+        }
+        // cfg 7 (A9-2): joint membership changes -- two voter changes of the initial ids in
+        // one entry, under a random transition (Auto and Implicit leave by themselves once
+        // applied, Explicit waits for a leave), or, at a node that sees a joint configuration,
+        // an explicit leave; proposed at a random node. Changes the changer refuses (a simple
+        // change while joint, a leave while stable, no voters left) exercise the error path in
+        // both builds alike. The ids stay the universe.
+        if cfg_kind == 7 && step > 300 && rng.below(50) == 0 {
+            let joint = !sc.nodes[node].raft.prs().conf().to_conf_state().voters_outgoing.is_empty();
+            let leave = joint && rng.below(2) == 0;
+            let mut cc = ConfChangeV2::default();
+            if !leave {
+                for _ in 0..2 {
+                    let mut single = ConfChangeSingle::default();
+                    single.node_id = rng.below(n) + 1;
+                    single.change_type = if rng.below(2) == 0 { ConfChangeType::AddNode } else { ConfChangeType::RemoveNode };
+                    cc.changes.push(single);
+                }
+                cc.transition = match rng.below(3) {
+                    0 => ConfChangeTransition::Auto,
+                    1 => ConfChangeTransition::Implicit,
+                    _ => ConfChangeTransition::Explicit,
+                };
+            }
+            let desc: Vec<String> = cc.changes.iter().map(|c| format!("{:?}({})", c.change_type, c.node_id)).collect();
+            let r = sc.nodes[node].propose_conf_change(vec![], cc.clone());
+            sc.emit(format!("propose_cc n{} ccv2[{:?}:{}] => {:?}", node + 1, cc.transition, desc.join(","),
+                r.map_err(|e| format!("{:?}", e)).err().unwrap_or_default()));
         }
         // cfg 6 (A9+): flow control at run time -- a peer's in-flight window resized
         // (0 pauses it), or every idle window's buffer freed

@@ -9,7 +9,7 @@ SEEDS="${1:-8}"; STEPS="${2:-3000}"
 ( cd "$HERE/origbench" && "$CARGO" build --release --quiet )
 ( cd "$HERE/out" && "$VERUS" "$HERE/vbench.rs" --compile --no-verify -C opt-level=3 >/dev/null )
 fail=0; total=0
-for n in 3 5; do for cfg in 0 1 2 3 4 5 6; do for seed in $(seq 1 "$SEEDS"); do
+for n in 3 5; do for cfg in 0 1 2 3 4 5 6 7; do for seed in $(seq 1 "$SEEDS"); do
   total=$((total+1))
   env BENCH_MODE=diff DIFF_N=$n DIFF_CFG=$cfg DIFF_SEED=$seed DIFF_STEPS=$STEPS "$HERE/origbench/target/release/origbench" > "$OUT/orig_n${n}_c${cfg}_s${seed}.txt"
   env BENCH_MODE=diff DIFF_N=$n DIFF_CFG=$cfg DIFF_SEED=$seed DIFF_STEPS=$STEPS "$HERE/out/vbench"                     > "$OUT/port_n${n}_c${cfg}_s${seed}.txt"

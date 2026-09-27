@@ -402,28 +402,44 @@ impl ProgressTracker {
     pub fn maximal_committed_index(&mut self) -> (r: (u64, bool))
         ensures
             *self == *old(self),
-            (self.conf.voters.incoming_view().len() > 0
-                && self.conf.voters.outgoing_view().len() == 0) ==>
-                exists|w: Set<u64>| #[trigger] w.subset_of(self.conf.voters.incoming_view())
-                    && w.len() >= self.conf.voters.incoming_view().len() / 2 + 1
-                    && forall|v: u64| #[trigger] w.contains(v) ==> (r.0 > 0 ==> self.progress@.contains_key(v) && self.progress@[v].matched >= r.0),
+            Self::committed_witness(self.conf.voters.incoming_view(), self.progress@, r.0),
+            Self::committed_witness(self.conf.voters.outgoing_view(), self.progress@, r.0), // [A9-2]
     {
         let r = self.conf
             .voters
             .committed_index(self.group_commit, &self.progress);
         proof {
-            if self.conf.voters.incoming_view().len() > 0
-                && self.conf.voters.outgoing_view().len() == 0 {
-                let voters = self.conf.voters.incoming_view();
-                let w = choose|w: Set<u64>| #[trigger] w.subset_of(voters)
-                    && w.len() >= voters.len() / 2 + 1
-                    && forall|v: u64| #[trigger] w.contains(v) ==> crate::ports::raftrs::quorum::acked_idx(&self.progress, v) >= r.0;
-                assert forall|v: u64| #[trigger] w.contains(v) implies (r.0 > 0 ==> self.progress@.contains_key(v) && self.progress@[v].matched >= r.0) by {
-                    assert(crate::ports::raftrs::quorum::acked_idx(&self.progress, v) >= r.0);
-                }
-            }
+            Self::lemma_committed_witness(self.conf.voters.incoming_view(), &self.progress, r.0);
+            Self::lemma_committed_witness(self.conf.voters.outgoing_view(), &self.progress, r.0);
         }
         r
+    }
+
+    /// [A9-2] `idx` is acknowledged by a majority of `voters` (a non-empty half): a set
+    /// of voters whose matched position reaches it.
+    pub open spec fn committed_witness(voters: Set<u64>, progress: Map<u64, Progress>, idx: u64) -> bool {
+        voters.len() > 0 ==>
+            exists|w: Set<u64>| #[trigger] w.subset_of(voters)
+                && w.len() >= voters.len() / 2 + 1
+                && forall|v: u64| #[trigger] w.contains(v) ==> (idx > 0 ==> progress.contains_key(v) && progress[v].matched >= idx)
+    }
+
+    proof fn lemma_committed_witness(voters: Set<u64>, progress: &ProgressMap, idx: u64)
+        requires
+            voters.len() > 0 ==>
+                exists|w: Set<u64>| #[trigger] w.subset_of(voters)
+                    && w.len() >= voters.len() / 2 + 1
+                    && forall|v: u64| #[trigger] w.contains(v) ==> crate::ports::raftrs::quorum::acked_idx(progress, v) >= idx,
+        ensures Self::committed_witness(voters, progress@, idx),
+    {
+        if voters.len() > 0 {
+            let w = choose|w: Set<u64>| #[trigger] w.subset_of(voters)
+                && w.len() >= voters.len() / 2 + 1
+                && forall|v: u64| #[trigger] w.contains(v) ==> crate::ports::raftrs::quorum::acked_idx(progress, v) >= idx;
+            assert forall|v: u64| #[trigger] w.contains(v) implies (idx > 0 ==> progress@.contains_key(v) && progress@[v].matched >= idx) by {
+                assert(crate::ports::raftrs::quorum::acked_idx(progress, v) >= idx);
+            }
+        }
     }
 
     /// Prepares for a new round of vote counting via recordVote.
@@ -453,7 +469,7 @@ impl ProgressTracker {
     /// TallyVotes returns the number of granted and rejected Votes, and whether the
     /// election outcome is known.
     pub fn tally_votes(&self) -> (r: (usize, usize, VoteResult))
-        ensures r.2 == VoteResult::Won ==> Self::won_spec(self.conf.voters.incoming_view(), self.votes@),
+        ensures r.2 == VoteResult::Won <==> Self::joint_won_spec(self.conf.voters, self.votes@),
     {
         // Make sure to populate granted/rejected correctly even if the Votes slice
         // contains members no longer part of the configuration. This doesn't really
@@ -485,14 +501,31 @@ impl ProgressTracker {
     /// If it is still eligible, it should continue polling nodes and checking.
     /// Eventually, the election will result in this returning either `Elected`
     /// or `Ineligible`, meaning the election can be concluded.
+    /// [A9-2] `q` holds a majority of `voters` (or the set is empty: raft-rs's
+    /// convention for the missing half of a stable configuration).
+    pub open spec fn majority_spec(voters: Set<u64>, q: Set<u64>) -> bool {
+        voters.len() == 0 || voters.filter(|id: u64| q.contains(id)).len() >= voters.len() / 2 + 1
+    }
+
+    /// [A9-2] `q` is a quorum of the joint configuration: a majority of each half.
+    pub open spec fn quorum_spec(conf: JointConfig, q: Set<u64>) -> bool {
+        Self::majority_spec(conf.incoming_view(), q) && Self::majority_spec(conf.outgoing_view(), q)
+    }
+
     /// [port, A3] What a Won tally says about the vote map: the voters that
     /// granted are a majority of the voter set (or the set is empty).
     pub open spec fn won_spec(voters: Set<u64>, votes: Map<u64, bool>) -> bool {
         voters.len() == 0 || voters.filter(|id: u64| votes.contains_key(id) && votes[id]).len() >= voters.len() / 2 + 1
     }
 
+    /// [A9-2] A Won tally of the joint configuration: both halves won (an empty
+    /// outgoing half wins by convention).
+    pub open spec fn joint_won_spec(conf: JointConfig, votes: Map<u64, bool>) -> bool {
+        Self::won_spec(conf.incoming_view(), votes) && Self::won_spec(conf.outgoing_view(), votes)
+    }
+
     pub fn vote_result(&self, votes: &HashMap<u64, bool>) -> (r: VoteResult)
-        ensures r == VoteResult::Won ==> Self::won_spec(self.conf.voters.incoming_view(), votes@),
+        ensures r == VoteResult::Won <==> Self::joint_won_spec(self.conf.voters, votes@),
     {
         let ghost f = |id: u64| if votes@.contains_key(id) { Some(votes@[id]) } else { None::<bool> };
         // [port, T3] `votes.get(&id).cloned()` as a match (`Option::cloned` on a
@@ -504,10 +537,10 @@ impl ProgressTracker {
             Ghost(f),
         );
         proof {
-            if r == VoteResult::Won {
-                let voters = self.conf.voters.incoming_view();
-                assert(crate::ports::raftrs::quorum::majority::granted_set(voters, f) =~= voters.filter(|id: u64| votes@.contains_key(id) && votes@[id]));
-            }
+            let inc = self.conf.voters.incoming_view();
+            let out = self.conf.voters.outgoing_view();
+            assert(crate::ports::raftrs::quorum::majority::granted_set(inc, f) =~= inc.filter(|id: u64| votes@.contains_key(id) && votes@[id]));
+            assert(crate::ports::raftrs::quorum::majority::granted_set(out, f) =~= out.filter(|id: u64| votes@.contains_key(id) && votes@[id]));
         }
         r
     }
@@ -577,19 +610,17 @@ impl ProgressTracker {
     ///
     /// This is the only correct way to verify you have reached a quorum for the whole group.
     #[inline]
-    // [A8] Under the gate (no outgoing configuration): exactly whether the
-    // acknowledgers among the voters are a majority.
+    // [A8 / A9-2] Exactly whether the acknowledgers among the voters are a majority
+    // of each half of the configuration.
     pub fn has_quorum(&self, potential_quorum: &HashSet<u64>) -> (r: bool)
-        ensures
-            self.conf.voters.outgoing_view().len() == 0 ==>
-                (r <==> (self.conf.voters.incoming_view().len() == 0
-                    || self.conf.voters.incoming_view().filter(|id: u64| potential_quorum@.contains(id)).len()
-                        >= self.conf.voters.incoming_view().len() / 2 + 1)),
+        ensures r <==> Self::quorum_spec(self.conf.voters, potential_quorum@),
     {
         proof {
             let f = |id: u64| if potential_quorum@.contains(id) { Some(true) } else { None::<bool> };
             assert(crate::ports::raftrs::quorum::majority::granted_set(self.conf.voters.incoming_view(), f)
                 =~= self.conf.voters.incoming_view().filter(|id: u64| potential_quorum@.contains(id)));
+            assert(crate::ports::raftrs::quorum::majority::granted_set(self.conf.voters.outgoing_view(), f)
+                =~= self.conf.voters.outgoing_view().filter(|id: u64| potential_quorum@.contains(id)));
         }
         self.conf
             .voters
@@ -656,6 +687,104 @@ pub proof fn lemma_applied_changes_push(m0: Map<u64, Progress>, m1: Map<u64, Pro
         assert(cs1.skip(1) =~= cs.skip(1).push(c));
         assert(cs1[0] == cs[0]);
         assert(one_change(m0, mx, cs1[0], next_idx) && applied_changes(mx, m2, cs1.skip(1), next_idx));
+    }
+}
+
+/// [A9-2] The last change of the log that names `id`, if any (the change log is
+/// applied in order, so it decides the node's entry).
+pub open spec fn last_map_change(cs: Seq<(u64, MapChangeType)>, id: u64) -> Option<MapChangeType>
+    decreases cs.len(),
+{
+    if cs.len() == 0 {
+        None
+    } else {
+        match last_map_change(cs.skip(1), id) {
+            Some(t) => Some(t),
+            None => if cs[0].0 == id { Some(cs[0].1) } else { None },
+        }
+    }
+}
+
+/// [A9-2] A node's last change is one of the log's changes.
+pub proof fn lemma_last_map_change_in(cs: Seq<(u64, MapChangeType)>)
+    ensures forall|id: u64| #[trigger] last_map_change(cs, id) is Some ==>
+        exists|k: int| 0 <= k < cs.len() && (#[trigger] cs[k]).0 == id && Some(cs[k].1) == last_map_change(cs, id),
+    decreases cs.len(),
+{
+    if cs.len() > 0 {
+        lemma_last_map_change_in(cs.skip(1));
+        assert forall|id: u64| #[trigger] last_map_change(cs, id) is Some implies
+            exists|k: int| 0 <= k < cs.len() && (#[trigger] cs[k]).0 == id && Some(cs[k].1) == last_map_change(cs, id) by {
+            if last_map_change(cs.skip(1), id) is Some {
+                let k = choose|k: int| 0 <= k < cs.skip(1).len() && (#[trigger] cs.skip(1)[k]).0 == id && Some(cs.skip(1)[k].1) == last_map_change(cs.skip(1), id);
+                assert(cs[k + 1] == cs.skip(1)[k]);
+            } else {
+                assert(cs[0].0 == id);
+            }
+        }
+    }
+}
+
+/// [A9-2] What applying a change log leaves in the progress map: a node's entry
+/// is decided by its last change (added afresh, or removed), and untouched otherwise.
+pub open spec fn changes_shape(m0: Map<u64, Progress>, m1: Map<u64, Progress>, cs: Seq<(u64, MapChangeType)>, next_idx: u64) -> bool {
+    &&& forall|id: u64| #[trigger] m1.contains_key(id) <==> (match last_map_change(cs, id) {
+            Some(MapChangeType::Add) => true,
+            Some(MapChangeType::Remove) => false,
+            None => m0.contains_key(id),
+        })
+    &&& forall|id: u64| #[trigger] m1.contains_key(id) && last_map_change(cs, id) is None ==> m1[id] == m0[id]
+    &&& forall|id: u64| #[trigger] m1.contains_key(id) && last_map_change(cs, id) == Some(MapChangeType::Add) ==> fresh_progress_ok(m1[id], next_idx)
+}
+
+pub proof fn lemma_applied_changes_shape(m0: Map<u64, Progress>, m1: Map<u64, Progress>, cs: Seq<(u64, MapChangeType)>, next_idx: u64)
+    requires applied_changes(m0, m1, cs, next_idx),
+    ensures changes_shape(m0, m1, cs, next_idx),
+    decreases cs.len(),
+{
+    if cs.len() == 0 {
+        assert(m1 == m0);
+    } else {
+        let mx = choose|mx: Map<u64, Progress>| #[trigger] one_change(m0, mx, cs[0], next_idx) && applied_changes(mx, m1, cs.skip(1), next_idx);
+        lemma_applied_changes_shape(mx, m1, cs.skip(1), next_idx);
+        let rest = cs.skip(1);
+        assert forall|id: u64| #[trigger] m1.contains_key(id) <==> (match last_map_change(cs, id) {
+                Some(MapChangeType::Add) => true,
+                Some(MapChangeType::Remove) => false,
+                None => m0.contains_key(id),
+            }) by {
+            if last_map_change(rest, id) is None {
+                match cs[0].1 {
+                    MapChangeType::Add => {
+                        let pr = choose|pr: Progress| #[trigger] fresh_progress_ok(pr, next_idx) && mx == m0.insert(cs[0].0, pr);
+                        assert(mx.contains_key(id) <==> (id == cs[0].0 || m0.contains_key(id)));
+                    }
+                    MapChangeType::Remove => {
+                        assert(mx.contains_key(id) <==> (id != cs[0].0 && m0.contains_key(id)));
+                    }
+                }
+            }
+        }
+        assert forall|id: u64| #[trigger] m1.contains_key(id) && last_map_change(cs, id) is None implies m1[id] == m0[id] by {
+            assert(last_map_change(rest, id) is None);
+            assert(cs[0].0 != id);
+            assert(m1[id] == mx[id]);
+            match cs[0].1 {
+                MapChangeType::Add => {
+                    let pr = choose|pr: Progress| #[trigger] fresh_progress_ok(pr, next_idx) && mx == m0.insert(cs[0].0, pr);
+                    assert(mx[id] == m0[id]);
+                }
+                MapChangeType::Remove => { assert(mx[id] == m0[id]); }
+            }
+        }
+        assert forall|id: u64| #[trigger] m1.contains_key(id) && last_map_change(cs, id) == Some(MapChangeType::Add) implies fresh_progress_ok(m1[id], next_idx) by {
+            if last_map_change(rest, id) is None {
+                assert(cs[0].0 == id && cs[0].1 == MapChangeType::Add);
+                let pr = choose|pr: Progress| #[trigger] fresh_progress_ok(pr, next_idx) && mx == m0.insert(cs[0].0, pr);
+                assert(m1[id] == mx[id]);
+                assert(mx[id] == pr);
+            }
+        }
     }
 }
 

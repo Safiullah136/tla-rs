@@ -1150,6 +1150,11 @@ impl PbMessageExt for ConfChange {
         Ok(out)
     }
     fn merge_from_bytes(&mut self, b: &[u8]) -> Result<(), PbError> {
+        // [A9-2] an empty payload is the default message, as in protobuf (no field set)
+        if b.is_empty() {
+            *self = ConfChange::default();
+            return Ok(());
+        }
         let mut at = 0;
         self.change_type = match get_u64(b, &mut at)? {
             0 => ConfChangeType::AddNode,
@@ -1189,6 +1194,13 @@ impl PbMessageExt for ConfChangeV2 {
         Ok(out)
     }
     fn merge_from_bytes(&mut self, b: &[u8]) -> Result<(), PbError> {
+        // [A9-2] an empty payload is the default message, as in protobuf (no field set): the
+        // automatic leave `commit_apply` appends is an `EntryConfChangeV2` with no data, and
+        // `alpha::axiom_spec_cc_v2_empty` states this reading for the verified region
+        if b.is_empty() {
+            *self = ConfChangeV2::default();
+            return Ok(());
+        }
         let mut at = 0;
         self.transition = match get_u64(b, &mut at)? {
             0 => ConfChangeTransition::Auto,

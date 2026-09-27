@@ -591,6 +591,8 @@ impl<T: Storage> RawNode<T> {
             assert(r.prs.conf.learners@ =~= Set::<u64>::empty());
             assert(r.prs.conf.learners_next@ =~= Set::<u64>::empty());
             assert(r.prs.progress@.dom() =~= voters);
+            assert(r.prs.conf.voters.outgoing_view() =~= Set::<u64>::empty());   // [A9-2] a stable start
+            assert(r.all_voters() =~= voters);
             assert(r.prs.votes@.dom() =~= Set::<u64>::empty());
             assert(r.gate_base());
             assert(r.gate_role());
@@ -660,7 +662,8 @@ impl<T: Storage> RawNode<T> {
     pub fn advance_checked(&mut self, rd: Ready) -> (r: Result<LightReady>)
         requires
             old(self).wf(),
-            !old(self).raft.prs.conf.auto_leave,
+            // [A9-2] the automatic leave a leader proposes on applying the joint entry needs room
+            old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(),
             old(self).persist_storage_ok(),
             old(self).ready_matches(rd), // [0b-0]
             old(self).raft.apply_ok(old(self).commit_since_index as int), // [A9] `advance` applies up to the last Ready's committed entries
@@ -1155,7 +1158,8 @@ impl<T: Storage> RawNode<T> {
     /// Then [`Self::advance_apply`] or [`Self::advance_apply_to`] should be used later to update applying
     /// progress.
     pub fn advance(&mut self, rd: Ready) -> LightReady
-        requires old(self).wf(), old(self).persist_contract(), !old(self).raft.prs.conf.auto_leave,
+        requires old(self).wf(), old(self).persist_contract(),
+            old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(), // [A9-2]
             old(self).ready_matches(rd), // [0b-0]
             // [A9] the host applied every configuration entry the Readies handed it
             // (`apply_conf_change`, in log order) before advancing
@@ -1181,6 +1185,9 @@ impl<T: Storage> RawNode<T> {
         ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf,
             // [0b-0] for `advance`: the apply cursor only moves up, nothing is applied here
             self.raft.r.raft_log.applied == old(self).raft.r.raft_log.applied,
+            // [A9-2] for `advance`'s automatic-leave headroom: the role and the log's end stay
+            self.raft.r.state == old(self).raft.r.state,
+            self.raft.r.raft_log.spec_last_index() == old(self).raft.r.raft_log.spec_last_index(),
             self.commit_since_index >= old(self).commit_since_index,
             self.raft.r.raft_log.log_view() == old(self).raft.r.raft_log.log_view(), self.raft.conf_g == old(self).raft.conf_g, // [A9]
     {
@@ -1247,7 +1254,10 @@ impl<T: Storage> RawNode<T> {
     /// entries through it, in log order, before advancing (`apply_pre`).
     pub fn apply_conf_change_v2(&mut self, cc: &ConfChangeV2) -> (r: Result<ConfState>)
         requires old(self).wf(), old(self).raft.apply_pre(*cc),
-        ensures self.wf(), r is Ok,
+        ensures self.wf(),
+            // [A9-2] accepted exactly when the spec's change applies to the applied configuration
+            r is Ok <==> crate::protocol::Raft::raft::change_applies(old(self).raft.config_view(), old(self).raft.outgoing_view(),
+                crate::ports::raftrs::alpha::gated_cc_view(old(self).raft.universe(), crate::ports::raftrs::alpha::cc_v2_view(*cc))),
     {
         self.raft.apply_conf_change(cc)
     }
