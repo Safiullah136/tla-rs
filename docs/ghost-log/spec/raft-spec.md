@@ -3,7 +3,8 @@
 > Merged on 2026-09-22 from two files that have since been deleted (the comparison record and the
 > round-3 hardening record; see git history). Subject: `src/protocol/Raft/raft.rs` (the refinement
 > target: `LInit` + 17 atomic actions + helpers; the stage-1 composite layer lives in
-> `raft_composite.rs`), `raft_refinement.rs::LNextAtomic` (18 branches), and the safety proof in
+> `raft_composite.rs`), `raft_refinement.rs::LNextAtomic` (17 branches at the merge; 24 since
+> 2026-09-25, after A7–A9 and the four spec simplifications, see the end of §1), and the safety proof in
 > `refinement_proof/`. Anchors: Ongaro's raft.tla (the `original.tla` pinned in the corpus) and §5 of
 > the Raft paper. From round 2 of A0 onward, the anchor is what raft-rs actually does (the closure
 > lens: "can raft-rs's log close, segment by segment, to the spec?"; the log absorbs differences in
@@ -56,7 +57,7 @@ not a VoteResponse) and `LRejectPreVote` (replies `{term: current term, rejected
 the distributed model a PreVote packet can trigger StepDown (the model allows it; raft-rs does not do
 it) / Grant / Reject / CommitByVote, and a PreVoteResponse packet can trigger StepDown / CommitByVote.
 Safety proof: none of the three actions changes state, they only add one kind of packet, and
-`VoteCommitInfoOk` covers the new packets. LNextAtomic 18 → 21 branches.
+`VoteCommitInfoOk` covers the new packets. LNextAtomic 17 → 20 branches.
 
 Hooking up the port side then forced one spec change and one deliberate non-change (A7-2, same day):
 (a) `LRejectAppendEntries` gains a fourth guard, `prev == 0 ∧ !has_entry`. An empty AE with prev 0
@@ -95,8 +96,13 @@ of elections rather than the size of terms, and A9's `TermConfigOk` (the electio
 by an earlier term) would be affected as well. The ledger is in roadmap.md. Net change: 4 actions, 2
 message types and 2 sets of fields deleted; 2 actions and 1 message type added. B26 narrows to "the
 pre-vote request's term is at least 2 above this node's"; B24 stays, recast as the premise of a view
-convention (the grant reply carries no commit position). LNextAtomic 28 → 26 branches (counting
-A9's three membership-change actions, which earlier counts had missed).
+convention (the grant reply carries no commit position). LNextAtomic 28 → 26 branches. Ledger note:
+A9-1's three membership-change actions (`LLoadConfig` / `LProposeConfChange` / `LApplyConfChange`,
+2026-09-23) had taken the count from 25 to 28, and the branch counts written earlier had left them out;
+the counts along this section were re-taken from git on 2026-09-27 (`|||` branches of `LNextAtomic` at
+each commit): 18 at the 2026-09-08 split, 17 once `LSendAppendEntriesAdvance` was retired the same day,
+20 after A7-2, 21 after A7-4, 25 after A8, 28 after A9-1, then 26 / 27 / 26 / 24 through the four
+simplifications.
 
 **A7-4 adds one more action, `LAbdicate`**: raft-rs's check_quorum makes a leader revert to follower
 **within the same term** (when fewer than a majority of followers were active during one election
@@ -106,7 +112,7 @@ and because this step changes modeled state (role, vote tally) it cannot be trea
 shape as LLoseElection, differing only in the role it requires). Safety: the term's votes have already
 been cast, so no second leader can be elected, and the invariants about leaders hold vacuously for a
 node that has stepped down; the branch-by-branch argument for LNextAtomic in `invariants.rs` goes
-through without changes. LNextAtomic 21 → 22 branches.
+through without changes. LNextAtomic 20 → 21 branches.
 
 **Merge (spec simplification item 3, 2026-09-25)**: apart from the role they require (Candidate /
 Leader), `LLoseElection` and `LAbdicate` have exactly the same shape, so they are combined into a
@@ -196,7 +202,8 @@ record at the end of §1.)
 The split and cleanup done the same day: `raft.rs` keeps only the refinement target, and the composite
 layer moved to `raft_composite.rs` (concatenated in by the transpiler's `--extra-input`); `LNextAtomic`
 was brought down to 18 branches (the strict branches removed, `LFollowerHeartbeat` made its own
-branch); the general actions lost their `Any` / `To` suffixes; the oracle (`raft_refinement.rs`) now
+branch; 17 later the same day, when `LSendAppendEntriesAdvance` was retired); the general actions lost
+their `Any` / `To` suffixes; the oracle (`raft_refinement.rs`) now
 proves strict step ⇒ general step, and `oracle_domain` gained two domain restrictions. With B1 (removing
 the guard from `LRejectVote`), the safety proof passed without a single change.
 
@@ -219,9 +226,12 @@ heartbeat; `msg_view_at` reads a heartbeat carrying a context as two components)
 `ReadAck{term, ctx, voter}` (the second component of a heartbeat reply) and
 `ReadIndexResp{term, ctx, index, origin}`. On 2026-09-25 the first two were merged back into the
 heartbeat, becoming the `read_ctx` field on `AppendEntries` / `AppendResponse` (see "Read probes ride
-on heartbeats" later in this section); the table below shows things after that merge. There are four
-actions, all of them refinement targets only (not transpiled; they live in `read_index.rs` because the
-transpiler's parser does not accept quantifier attributes):
+on heartbeats" later in this section); the table below shows things after that merge. Of A8's four
+actions, two keep rows of their own (`LReadRequest`, `LReadRecvAck`); the other two (`LSendReadProbe`,
+`LReadAck`) were folded into existing actions that gained a `read_ctx` parameter (`LSendAppendEntries`,
+`LFollowerHeartbeat`); and `LReadAnswer` was added on 2026-09-25. The read actions are refinement targets
+only (not transpiled; they live in `read_index.rs` because the transpiler's parser does not accept
+quantifier attributes):
 
 | Action | raft-rs | Guard / effect |
 |---|---|---|
@@ -234,7 +244,7 @@ transpiler's parser does not accept quantifier attributes):
 A follower that receives a `ReadIndexResp` goes through the existing `LLearnCommit(term, index, term)`
 (called `LCommitByVote` before 2026-09-24; raft-rs's `maybe_commit(m.index, m.term)`), and
 `CommitInfoOk` (formerly `VoteCommitInfoOk`) covers this kind of packet (the read index is an entry the
-leader committed in its current term). LNextAtomic 22 → 26 branches.
+leader committed in its current term). LNextAtomic 21 → 25 branches.
 
 **Simplifying reads (spec simplification item 2, 2026-09-25)**: enqueueing, counting and answering are
 split into three actions, and answering has a single general rule: once the acks of some pending read
@@ -368,9 +378,9 @@ cardinality of this set ≥ quorum", we built dedicated witness-based counting l
 | After round 3 + the split (2026-09-08) | 1,743 items | transpiler integration tests (including raft regeneration consistency) pass |
 | After A4 | 1,832 items | pinned and rolling agree |
 | After A5 (2026-09-22) | 1,833 items | 0 auto-trigger notes; differential tests 32/32 |
-| A8 spec side (2026-09-23) | See roadmap | LNextAtomic 26 branches; read-safety theorem `ReadsLinearizable`; the leader-election proof gains exclusion lemmas of the `lemma_produces_not_read` kind, and two induction lemmas get `rlimit(30)` (the kind analysis has four more kinds to handle) |
+| A8 spec side (2026-09-23) | See roadmap | LNextAtomic 25 branches; read-safety theorem `ReadsLinearizable`; the leader-election proof gains exclusion lemmas of the `lemma_produces_not_read` kind, and two induction lemmas get `rlimit(30)` (the kind analysis has four more kinds to handle) |
 | After A8 (2026-09-23) | 1,970 items | pinned 0.2026.08.02 and rolling 0.2026.09.21 agree; 0 auto-trigger notes; differential tests 20/20 (cfg 0–4, 2 seeds × 2000 steps) |
-| A7-2 spec side (2026-09-22) | See roadmap | LNextAtomic 21 branches; two rlimit fixes: `lemma_follower_commit_prefix_advanced_heartbeat` is split in two; once the message enum grew, Z3 no longer discharged the `new_match_index < MAX` obligation in the generated `CHandleAppendResponseMsg` automatically, so `raft_transpile.toml` gives `CHandleAppendResponse` a redundant `s.log@.len() < MAX`, which makes the transpiler inject `s_mid@.log == s@.log` at the call site (the transpiler also got a fix for an output bug with the empty field pattern `{ , .. }`) |
+| A7-2 spec side (2026-09-22) | See roadmap | LNextAtomic 20 branches; two rlimit fixes: `lemma_follower_commit_prefix_advanced_heartbeat` is split in two; once the message enum grew, Z3 no longer discharged the `new_match_index < MAX` obligation in the generated `CHandleAppendResponseMsg` automatically, so `raft_transpile.toml` gives `CHandleAppendResponse` a redundant `s.log@.len() < MAX`, which makes the transpiler inject `s_mid@.log == s@.log` at the call site (the transpiler also got a fix for an output bug with the empty field pattern `{ , .. }`) |
 | After spec simplification item 4 (2026-09-25) | 2,129 items | pinned 0.2026.08.02 and rolling 0.2026.09.21 agree; 0 auto-trigger notes; differential tests 112/112; one rlimit issue on rolling: `lemma_ready_read_committed` is split out of `lemma_new_ready_read` and carries only the five invariants it uses |
 
 Line counts (2026-09-09): the atomic spec is 1,692 lines (`raft.rs` 700 + `raft_refinement.rs` 515 +
@@ -395,7 +405,8 @@ sync.
   invariant; the safety proof's term / vote history variables are already in place, and the main work
   is handling commit_index falling back to applied. Not scheduled (the roadmap explicitly leaves it
   outside the gate).
-- **Same-term step-down**: check_quorum's step-down needs `LAbdicate` (A7 item 4).
+- **Same-term step-down**: closed. check_quorum's step-down got `LAbdicate` in A7-4 (2026-09-22), and
+  that action was merged into the guard-free `LStepAside` on 2026-09-25 (§1).
 - **Type conventions**: ids / indices are `int` in the spec, while `match_index` / `next_index` are
   `Map<u64,u64>`; A3's α view has settled on rank indices, but the conventions have not been unified.
 

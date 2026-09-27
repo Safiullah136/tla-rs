@@ -56,7 +56,7 @@ enum Entry {
 ```
 
 **Control logic is not recorded.** The action name is recorded as a label (it supplies the witness for the
-disjunct and aids diagnosis); guard conditions do not enter the log. See §5.3 for the reason.
+disjunct and aids diagnosis); guard conditions do not enter the log. See §5, "Why control logic stays out of the log", for the reason.
 
 ## 3. Formal correspondence
 

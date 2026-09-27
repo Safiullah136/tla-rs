@@ -35,8 +35,8 @@ show up as an action that fails to close or as a panic-freedom obligation that c
 
 ## 2. Conclusions
 
-**Only 4 are feasible, and none of them is a quick win; the 4 concurrency libraries plus HotShot, Quorum
-Store and async-raft are "No".**
+**Only 5 are feasible (openraft, AptosBFT, Sui, Autobahn, spdm-rs), and none of them is a quick win; the 4
+concurrency libraries plus HotShot, Quorum Store and async-raft are "No".**
 
 Three firm conclusions:
 
@@ -44,7 +44,7 @@ Three firm conclusions:
    fundamentally about memory ordering and UAF, and Verus has no weak-memory model; the relevant tools
    for them are loom/GenMC-style stateless model checking or VerusSync, not us. Our search
    found no Rust verifier (Verus/Prusti/Creusot/Kani) that has verified any of these four crates.
-2. **The cost is set by the spec + proof, not by the code.** For all four feasible systems, porting the code
+2. **The cost is set by the spec + proof, not by the code.** For all five feasible systems, porting the code
    is on the order of 4–8 weeks; the difference lies in the proof: openraft can fork our Raft proof (a matter
    of weeks), Jolteon has LiDO's Coq blueprint (4–6 weeks), SPDM's invariants are fairly local (3–5 weeks),
    and Mysticeti/Autobahn need Byzantine inductive invariants written from scratch (8–12 weeks; Moonshot's
@@ -83,7 +83,8 @@ family". By this standard:
 
 Any side-by-side comparison must state one thing clearly: Specula's raft-rs/openraft results (TLC, hundreds
 of millions of states, 0 safety violations) are external corroboration of our conclusion that there are
-"zero safety bugs inside the gate"; and of Specula's 65 bugs across these 12 systems, the roughly 35–40 that
+"zero safety bugs inside the gate"; and of the 74 bugs Specula reports across the 13 systems in the table
+(70 without the raft-rs baseline), the roughly 35–40 that
 fall within our reach are all conditional on "having a spec". Where the spec comes from, and whether the code
 can get into Verus, is the real gap between the two methods.
 

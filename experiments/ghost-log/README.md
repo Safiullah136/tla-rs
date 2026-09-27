@@ -2,7 +2,7 @@
 
 Companion design document: [`docs/ghost-log/method/design.md`](../../docs/ghost-log/method/design.md)
 
-Every number in that document comes from this directory. The target is `github.com/tikv/raft-rs` @ `ad13f3d`,
+The numbers in §6 of that document (the early probe) come from this directory. The target is `github.com/tikv/raft-rs` @ `ad13f3d`,
 the **consensus-core crate** that TiKV uses, not the TiKV database itself.
 
 ---
@@ -151,5 +151,5 @@ It therefore does not need to understand protobuf-generated types, the `Raft<T: 
 - **The extractor follows only the `MsgRequestVote` branch**; the two thousand lines of `step_leader` / `step_follower` are untouched.
 - **The extractor emits 38 actions, which is too many**: the guards are not simplified (`(m.term > term)` and
   `(term != m.term)` sit side by side, redundantly). Adding implication-based elimination should bring it down to single digits.
-- **Dropping Opaque conjuncts is currently silent** (only a one-line count is printed). Per §4.3 of the design document, each dropped conjunct should
-  be listed individually so that together they form a TCB list; this is still to do.
+- **Dropping Opaque conjuncts is currently silent** (only a one-line count is printed). The ③a analysis (design document §4) is meant to fail
+  loudly: each dropped conjunct should be listed individually so that together they form a TCB list; this is still to do.

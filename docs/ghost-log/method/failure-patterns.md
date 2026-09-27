@@ -3,7 +3,7 @@
 > Survey document, 2026-08-25 (updated 2026-08-26: the window principle, the deposit_settle specimen)
 > Machine-verified evidence base: `src/examples/deposit/` (27 items), `src/examples/deposit_batch/`
 > (28 items), `src/examples/deposit_settle/` (37 items, explicit swap)
-> Related: `design.md` (method design), `design.md` §8 (roadmap)
+> Related: `design.md` (method design), `design.md` §8 (boundaries and deferrals)
 
 ---
 
@@ -93,7 +93,8 @@ fsync callback triggered by command j.
 **Instances**: the WAL of every database; Raft persisting HardState before VoteResponse/AppendResponse;
 etcd's batched fsync; InnoDB group commit.
 
-**Where it breaks**: a variant of W1, and harder than the message case. "Persisted but not yet acknowledged"
+**Where it breaks**: a variant of Pattern 1's wall (an action split across a return; call it W1 below), and
+harder than the message case. "Persisted but not yet acknowledged"
 is a long-lived intermediate state, and **crash recovery is a real observer that can cross-examine it**:
 bytes on disk cannot be rewound. On top of that, attribution is scrambled (a reply hangs off a call
 triggered by someone else).
@@ -219,8 +220,8 @@ to be added by any refinement method, so they are not a debt peculiar to the log
 
 Abadi–Lamport (1991): the existence of a refinement mapping in general requires adding history variables +
 prophecy variables. Lipton (1975) supplies the third ingredient: movers (commutation) to handle
-interleaving. All eight patterns fall into these three cells, and the log's three mechanisms fill exactly
-one cell each:
+interleaving. Seven of the eight patterns fall into these three cells (Pattern 7 is the exception; see the
+note below the table), and the log's three mechanisms fill exactly one cell each:
 
 | Missing ingredient | Patterns covered | How direct refinement patches it | Corresponding log mechanism |
 |---|---|---|---|
@@ -236,8 +237,8 @@ the ghost bookkeeping hand-added in cross-call scenarios = the summary of an ope
 the `pending` that a rewinding α borrows = a history variable the implementation happens to carry;
 the star predicate + ghost state chain forced by variable arity = replay + the boundary trace.
 The only difference is whether these organs are private property, hand-rolled separately at each site, or
-shared infrastructure, built once, with a theorem library, and able to drop to runtime checking
-(③a/③b).
+shared infrastructure, built once, with a theorem library, and able to drop to the weaker tiers, static
+analysis or runtime checking (③a/③b).
 
 ---
 

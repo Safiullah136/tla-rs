@@ -9,7 +9,7 @@
 **Scope boundaries**:
 - ✅ In scope: clean TLA+ → single-process Verus **spec** (protocol layer).
 - ❌ Out of scope: generating refinement / safety **proofs** (still manual, as in RSL); also "automatically rewriting a dirty spec into a clean one" (the rewriting is manual, see §3).
-- 🔶 Open: rule-based (default) vs learning-based (see Q1).
+- ✅ Decided: rule-based, not learning-based (see Q1); the corpus is dev/test/eval material, not a training set.
 
 ## Phase structure: 53 (dataset) → 52 (translator) → 51 (reference)
 
@@ -77,7 +77,7 @@ This is the foundation of the whole project: define precisely which TLA+ is "pro
 1. `original.tla` — the original spec as found online.
 2. `clean.tla` — the version manually rewritten into the clean subset.
 3. `rewrite.md` — notes on the rewrite (which history vars were deleted, which instantaneous reads were message-ified and into what messages, which variable is the messages variable).
-4. `expected.rs` (golden) — the expected single-process Verus spec output.
+4. `golden.rs` — the expected single-process Verus spec output.
 
 **Tiered corpus** (from the corpus survey, 2026-08; main entry point = `tlaplus/Examples`, 1550★, about 100+ specs, whose README records the author and whether TLC/TLAPS is included):
 
@@ -105,7 +105,7 @@ This is the foundation of the whole project: define precisely which TLA+ is "pro
 
 - **V1 translation correctness**: the Verus spec that the translator outputs passes `verus` (at least it type-checks and LInit/LNext are well-formed).
 - **V2 semantic fidelity (the most critical)**: `clean.tla` and `original.tla` give **the same TLC model-checking results** (reachable-state counts/invariants), which ensures that **the manual rewrite did not change the semantics**. The rewrite is done by hand and is error-prone, so QA hinges on this layer.
-- **V3 golden regression**: compare the translator's output against `expected.rs` to catch regressions.
+- **V3 golden regression**: compare the translator's output against `golden.rs` to catch regressions.
 - **V4 end-to-end spot checks**: clean.tla → translator → Verus spec → (by hand) add impl + refinement → verify (at least one or two specs from Tier 1).
 
 ---
@@ -118,7 +118,8 @@ This is the foundation of the whole project: define precisely which TLA+ is "pro
 | **M1** | Projection pass (P1/P2/P5) | Tier 0 micro specs translated end to end, output passes verus |
 | **M2** | messages → framework (P3) + quorum → counting (P4) | Tier 1 (Paxos/TwoPhase) translated and compared against the hand-written tla-rs specs |
 | **M3** | Semantic fidelity (V2 TLC comparison) + golden regression (V3) | Tier 0/1 all green |
-| **M4** | Tier 2: Raft → EPaxos → Jetpack | The three complex examples translated + pass verus + TLC fidelity |
+| **M4** | Tier 2: Raft → EPaxos | Both complex examples translated + pass verus + TLC fidelity |
+| **M4b** | Tier 3: Jetpack (hardest, last; heavy rewrite: strip the 3-D log / INSTANCE / cross-node reads) | Translated + passes verus + TLC fidelity |
 | **M5** | Documentation (subset specification, rewrite playbook, evidence) + integration into the tla-rs pipeline | — |
 
 ---

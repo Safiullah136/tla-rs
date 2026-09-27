@@ -43,9 +43,9 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A4 | Composition theorem | Done 2026-09-08 | `theorem_compose_safety`: causal schedule ⇒ RaftSafetyInvariant |
 | A5 | Panic-freedom + witnesses | Done 2026-09-22 | 1833 items, 0 errors; 2 trusted sites remain; 7 sites flagged by the verifier, 2 witnessed |
 | A6 | Host + final ledger | **Done 2026-09-23** | Five-process TCP host: 5 nodes, 20 s, five identical logs; diff-2 lint in CI (0 unrecorded rewrites); measured burden in `port-audit.md` §10 |
-| A7 | **Done 2026-09-22** (five items: relaxing the rule for gated-out messages, pre-vote + priority, group commit, forwarding / transfer / check_quorum, batching; `batch_append` and `skip_bcast_commit` stay outside the gate) | 3 sites flagged by the verifier (#511, commit-by-vote from a higher-term PreVote, the response to a lower-term leader); ledger in `port-audit.md` §6.2 |
+| A7 | Cheap extensions outside the gate (five items: relaxing the rule for gated-out messages, pre-vote + priority, group commit, forwarding / transfer / check_quorum, batching; `batch_append` stays outside the gate, and `skip_bcast_commit` did until 2026-09-24, `port-audit.md` §6.9) | **Done 2026-09-22** | 3 sites flagged by the verifier (#511, commit-by-vote from a higher-term PreVote, the response to a lower-term leader); ledger in `port-audit.md` §6.2 |
 | A8 | ReadIndex (Safe mode, the strong tier: linearizable reads proved) | **Done 2026-09-23** | The spec gains 4 actions and 3 messages; read-safety theorem `ReadsLinearizable`; six methods of `read_only.rs` enter the verified region; differential-test cfg 4; B31–B33 |
-| A9 | Membership change + learners | **A9-1 single-node change: two cuts done** (since 2026-09-23, branch `a9-1-membership`): the spec, composition and safety proof (two sets of certificates, no assume) closed on 2026-09-24; first cut on the port (static configuration wired into the coupling layer, LoadConfig segment) in `port-audit.md` §6.7, second cut (proposal / apply / hup guards into the ghost log, diff cfg 5) in §6.8; the read-quorum re-check came with spec simplification item 2 (§6.11); third cut (a node's own removal, 2026-09-27) in §6.13: a follower's own removal is inside the gate, a leader's stays a host contract (B35), Findings 6 and 7 witnessed. **A9-1 done.** Remaining: A9-2 joint, learners | |
+| A9 | Membership change + learners | **A9-1 single-node change: done 2026-09-27, three cuts** (since 2026-09-23, branch `a9-1-membership`): the spec, composition and safety proof (two sets of certificates, no assume) closed on 2026-09-24; first cut on the port (static configuration wired into the coupling layer, LoadConfig segment) in `port-audit.md` §6.7, second cut (proposal / apply / hup guards into the ghost log, diff cfg 5) in §6.8; the read-quorum re-check came with spec simplification item 2 (§6.11); third cut (a node's own removal, 2026-09-27) in §6.13: a follower's own removal is inside the gate, a leader's stays a host contract (B35), Findings 6 and 7 witnessed. **A9-1 done.** Remaining: A9-2 joint, learners | |
 | A10 | Snapshot | To do | |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
@@ -97,7 +97,7 @@ independent; anything that touches the foundations gets a phase of its own.
 ### A7: cheap extensions outside the gate (3–4 weeks)
 
 Each item touches only handler-local proofs and leaves the `c_bound` / `rank` foundations alone. The
-work splits across three layers: the atomic spec, the coupling layer (`coupling.rs` + the ghost calls in
+work splits across four layers: the atomic spec, the coupling layer (`coupling.rs` + the ghost calls in
 raft.rs), the method layer (`ghost_log.rs` / the composition theorem), and the safety proof.
 
 | # | Item | Estimate | spec | Coupling layer | Method layer | Safety proof | Key points |
@@ -168,7 +168,10 @@ proof has to be extended to dynamic configurations; the two confchange/ modules 
 Learners are bundled in here (a learner is a step of membership change anyway), and the gate's
 `progress.dom() == voters` is relaxed to `voters ⊆ progress.dom()`. The `get_mut(self_id).unwrap()` in
 `maybe_commit` (which forms a chain with Specula #3) is to be flagged here by the verifier under the real
-semantics, as this phase's first output.
+semantics, as this phase's first output. (Flagged on 2026-09-27, in the third cut of A9-1: once the gate
+admitted a node's own removal, that `unwrap()` and the one in `on_persist_entries` failed their
+preconditions; Findings 5 and 6, both witnessed; the leader's own removal is the host contract B35.
+The learner relaxation of the gate is still to come with A9-2.)
 
 **Review of the upstream membership-change spec (2026-09-23)**: upstream tla-rs (2b35fd8b, PR #2) has a
 joint-consensus spec (`protocol/Raft/membership.rs`, 367 lines, + `LAppendConfigurationEntry` /
@@ -263,8 +266,9 @@ depend on implementation details). Step 2 of the approach below is to be read in
   5. delete the three actions `PreVote` / `GrantPreVote` / `RejectPreVote` and the two pre-vote
      messages, and also delete the `commit` / `commit_term` fields from real vote requests / responses
      (back to the shape of original Raft).
-  Net change: 4 actions, 2 message types and 2 sets of fields removed; 1 action and 1 message type
-  added.
+  Net change: 4 actions (the three pre-vote actions and `LCommitByVote`), 2 message types and 2 sets of
+  fields removed; 2 actions (`LShareCommit`, and `LLearnCommit` replacing `LCommitByVote`) and 1 message
+  type added: net −2 actions, as in the ledger below and `../spec/raft-spec.md` §1.
   Views on the code side: pre-vote request ↦ `CommitInfo` (term = message term − 1, since raft-rs
   always sends a pre-vote with "its own term + 1"); pre-vote rejection ↦ `CommitInfo` (the rejecter's
   term); pre-vote grant ↦ not modeled (raft-rs carries no commit when granting, which turns B24 into a
@@ -286,7 +290,9 @@ depend on implementation details). Step 2 of the approach below is to be read in
   apply time" is thereby brought inside the gate (verified in `settle_reads`). The three pieces of data
   (the queue, the ack sets, the set of answered contexts) were judged necessary and kept (the reasons
   are at the end of the A8 paragraph in `../spec/raft-spec.md`). Ledger in `port-audit.md` §6.11.
-  Action count +1 (26 → 27): what this item reduces is branches, not actions.
+  Action count +1 (26 → 27): the item adds one action (`LReadAnswer`) and removes the special cases
+  inside the read actions (the three shortcuts that `LReadRequest` / `LReadRecvAck` used to carry as
+  cases of their own), so what it makes smaller is the actions, not their number.
 - **Ledger (2026-09-25)**: with both items done, LNextAtomic has 27 branches (including A9's three
   membership-change actions; the branch counts written in various places earlier left them out, and
   `raft-spec.md` has been corrected). The pre-vote item is net −2, the read item net +1.

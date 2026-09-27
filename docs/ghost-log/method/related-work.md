@@ -23,7 +23,7 @@
 | CIVL (CAV'15+) / Armada (PLDI'20) | Concurrent programs | Mechanized mover reduction, reusable strategies | No trace artifact; code must be written in their language; proof only |
 | FCSL histories (ESOP'15) / Linked-in-Time (ECOOP'17) | Concurrent data structures | Ghost event histories / **reordering events on the ghost side** | Single-object linearizability; no protocol spec, replay bridge or runtime tier |
 | IronSync/VerusSync (OSDI'23) | Shared-memory concurrency (Verus ecosystem) | Refinement to an atomic state machine | Tokenized ghost state, no trace artifact; the spec must be rewritten in token form; targets thread concurrency |
-| TaDA/Iris logical atomicity, prophecy (POPL'14/'20) | Program logics | Commit point = Close, late choice | Theoretical building blocks, not a systems method |
+| TaDA/Iris logical atomicity, prophecy (ECOOP'14 / POPL'20) | Program logics | Commit point = Close, late choice | Theoretical building blocks, not a systems method |
 | MongoDB XM (VLDB'20) / etcd TLA+ validation / ShardStore (SOSP'21) / Elle (VLDB'20) | Industrial practice | Validating traces against a spec / searching histories for a serialization | **Not formal proofs**; the alignment problem is not formalized; no path up to a stronger tier |
 
 ---
@@ -91,7 +91,7 @@ language (Boogie/the Armada dialect); proof only.
 machines, used to prove that code refines an atomic state machine under thread concurrency. Differences: it
 targets shared-memory thread interleaving; the ghost state is tokens, not a trace; the spec must be
 rewritten in token form; there is no runtime form. It complements this method rather than competing with it
-(the multi-threading deferral in §10 may borrow from it in the future).
+(the multi-threading deferral in `design.md` §8 may borrow from it in the future).
 
 ---
 

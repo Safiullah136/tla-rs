@@ -2,15 +2,18 @@
 
 > Written on 2026-09-08 as the working blueprint for A3; now that A3 is done, it serves as the design note
 > for the coupling layer `src/ports/raftrs/coupling.rs`. Scope: the core paths of `src/ports/raftrs/`
-> reachable under the configuration gate (`port-audit.md` §3.3). Target: the 17 actions of
-> `src/protocol/Raft/raft.rs`. The criterion is the closure lens: **every write to a marked field and every
+> reachable under the configuration gate (`port-audit.md` §3.3). Target: the actions of
+> `src/protocol/Raft/raft.rs` (17 when this was written; 24 since the 2026-09-25 simplifications, of which
+> §4 sites the 21 reached by the core paths, A7 and A8, and `port-audit.md` §6.7–§6.8 site the three A9
+> membership actions). The criterion is the closure lens: **every write to a marked field and every
 > push onto `msgs` must be attributed to an action**. A write or send that no action owns is a hard blocker;
 > a segment that writes only unmarked fields is a stutter (the opened group is rolled back). Each row of §3
 > is the site of one `ghost_set` / `close_seg` in the code.
 
 ## 0. Conclusion
 
-Every core path closes: all 17 actions have a site in raft-rs, subject to the three view conventions of §1,
+Every core path closes: every action has a site in raft-rs (17 actions on 2026-09-08; of the 24 current ones,
+21 are sited in §4 and the three A9 membership actions in `port-audit.md` §6.7–§6.8), subject to the three view conventions of §1,
 the emission rule E1 of §2, one spec relaxation in §5 (B1), and a set of network boundary conditions (B4–B30,
 declared in `step_pre` and checked in `valid_incoming`; B27 is an API contract and B30 is a configuration gate).
 The invariant is `inv = wf ∧ gate ∧ c_bound ∧ coupled ∧ role_inv ∧ wire_ok ∧ routed ∧ log_inv ∧ fully_closed ∧ log wf`;
@@ -51,7 +54,7 @@ raft.tla). Direct coupling does not close, so we use "role-frozen" views instead
   (an invariant: every `record_vote` is followed by a matching `Set(VotesGranted)`). The view freezes at
   `become_leader` (`reset_votes` clears the concrete values but the view stays put, which is exactly
   `votes_granted: s.votes_granted` in `LBecomeLeader`). While Follower, `votes_g == ∅`
-  (`LStepDown`/`LLoseElection` both set it to ∅, consistent with `reset_votes`).
+  (`LStepDown`/`LStepAside` both set it to ∅, consistent with `reset_votes`).
 - **V2 `match_index`**: a ghost map `match_g`. While Leader,
   `match_g == {id ↦ matched | id ≠ self ∧ matched > 0}` (every `maybe_update` is followed by a matching
   `Set(MatchIndex)`). The view freezes when the node leaves Leader (`LStepDown` keeps it); the `reset` in
@@ -100,6 +103,9 @@ and each of these messages corresponds to one `LSendAppendEntries` segment. The 
 > for it either (the `wire` flag in `step` is decided by whether the type is modeled, no longer by `term != 0`).
 > Code: `wire_ok = ∀ m ∈ msgs. wire_msg_ok(m)`, `wire_msg_ok(m) =
 > modeled(m) ⟹ from == id ∧ wire_recorded(m)`; new lemma `lemma_wire_ok_unmodeled`.
+> **Since 2026-09-24** (spec simplification item 1, §2.1): a pre-vote request and a pre-vote rejection are
+> modeled, each as one `CommitInfo` component; of the pre-vote types only a granting response is still
+> unmodeled (a zero-component message), alongside forwarded MsgPropose, MsgTransferLeader and MsgTimeoutNow.
 
 The network model of the safety proof only requires that the packets in the network come from `sent_packets`
 (subset + routing), so having fewer copies is allowed. The composition theorem builds the network only from the
@@ -190,7 +196,7 @@ to Follower, so the Follower requirement of `LGrantVote` holds for the view (A7-
 | `maybe_commit_by_vote` (tail of the reject path) | same as for RequestVote | ⇒ `LLearnCommit(info_term = m.term − 1)` (the term in the view is the candidate's own); when `m.term − 1 > self.term` the spec's `info_term <= current_term` does not hold, and **B26** excludes this path at the boundary (since 2026-09-24 the exclusion is one step narrower than before: `m.term == self.term + 1` is let through) |
 
 **`campaign_kind(PreElection)`** (Tick group, A7-2): `become_pre_candidate` (coming from Candidate, it first
-closes `LLoseElection`; coming from Follower, there is no ghost write: the role view is unchanged and the
+closes `LStepAside`, called `LLoseElection` before 2026-09-25; coming from Follower, there is no ghost write: the role view is unchanged and the
 vote-count view stays ∅); `poll(self, true)` is unmarked (V1 is frozen at ∅ under PreCandidate);
 `open_tick` → `Send(CommitInfo{term, commit, commit_term})` → close `LShareCommit` (the entire content of the
 pre-vote request); N wire copies. A single node wins immediately: `settle` rolls back the empty group, and then
@@ -213,12 +219,12 @@ pre-vote request); N wire copies. A single node wins immediately: `settle` rolls
 | Won | `become_leader`: `reset(term)` (same term, so term/vote do not change; `reset_votes` clears the concrete values and V1 freezes; all progress is zeroed, so the V2 view is ∅); `(leader_id)`; `[state := Leader]`; `(uncommitted_state, self progress become_replicate, pending_conf_index)` | ⇒ `LBecomeLeader` (`votes_granted.len() >= quorum` follows from the majority in `tally_votes`; this needs `c_bound`: `c.servers` = voters) |
 | Won (cont.) | `append_entry([Entry::default()])` → `[log.push({term, empty})]` | ⇒ `LClientRequest(value_view(empty))`, the second segment of the same group |
 | Won (cont.) | `bcast_append` → one `MsgAppend` per follower | each ⇒ `LSendAppendEntries` (see 3.3) |
-| Lost | `become_follower(term, INVALID)` (same term): `[votes := ∅]` `[state := Follower]` `(progress reset)` | ⇒ `LLoseElection` |
+| Lost | `become_follower(term, INVALID)` (same term): `[votes := ∅]` `[state := Follower]` `(progress reset)` | ⇒ `LStepAside` (called `LLoseElection` before 2026-09-25) |
 | then `maybe_commit_by_vote(&m)` | same as in 3.2 | ⇒ `LLearnCommit` (the group is `settle`d first, then a `Recv(CommitInfo)` group is reopened; a newly elected Leader returns immediately) |
 
 **`MsgAppend` / `MsgHeartbeat` in `step_candidate` (same term)**: `become_follower(m.term, from)` in the same
-term → `[votes := ∅] [state := Follower]` ⇒ `LLoseElection` (the return-to-follower branch of raft.tla); the
-message is then handled as in 3.3.
+term → `[votes := ∅] [state := Follower]` ⇒ `LStepAside` (called `LLoseElection` before 2026-09-25; the
+return-to-follower branch of raft.tla); the message is then handled on the follower side as in 3.4.
 
 ### 3.3 Replication: leader side
 
@@ -292,7 +298,10 @@ the result of `commit_to`.
   (a restart) is not `LInit`: Restart is not modeled (roadmap §3), and the certificate covers only freshly
   started nodes.
 
-## 4. Summary table: sites of the 17 actions
+## 4. Summary table: sites of the actions (21 of the current 24)
+
+The three A9 membership actions (`LLoadConfig` / `LProposeConfChange` / `LApplyConfChange`) are sited in
+`port-audit.md` §6.7–§6.8; `LInit` of §3.5 is the initial state, not an action.
 
 | Action | raft-rs site | Trigger |
 |---|---|---|
@@ -336,7 +345,7 @@ the result of `commit_to`.
 | B16 | corner case | raft-rs's `find_conflict` treats an entry "past the end, with term 0" as already present (it matches `term(idx > last) == 0`), whereas the spec would append it | `append_msg_wf`: every entry has `term > 0` (a leader's entries always have term ≥ 1); dual to B10: `index == 0 ⟹ log_term == 0` |
 | B17 | view | the `index` of a reject response is the rejected prev position (a backoff hint), while the spec's reject response has `match_index = 0` | `msg_view`: `reject ⟹ match_index = 0` (a choice of view, no spec change) |
 | B18 | label relaxation | a single-node cluster wins the election directly within its Tick group (`campaign` → `poll` → Won), whereas `BecomeLeader` was originally bound only to a VoteResponse trigger | `label_compatible`: `BecomeLeader` / `LoseElection` hold for any trigger (actions without parameters; the relaxation only weakens wf and leaves the refinement untouched) |
-| B19 | composition point | a candidate receives a leader's Append/Heartbeat in its own term: raft-rs's `become_follower` clears the vote count, while the spec's follower accept keeps `votes_granted` | first close `LLoseElection` (same term, clears the votes, no guard), then close accept as a Follower; both segments share the same Recv trigger |
+| B19 | composition point | a candidate receives a leader's Append/Heartbeat in its own term: raft-rs's `become_follower` clears the vote count, while the spec's follower accept keeps `votes_granted` | first close `LStepAside` (called `LLoseElection` before 2026-09-25; same term, clears the votes, no guard), then close accept as a Follower; both segments share the same Recv trigger |
 | B20 | boundary condition (A4) | the composition theorem indexes network packets by the sender's rank, and a non-voter `from` has no rank | `step_pre`: the six modeled types ⟹ `progress ∋ m.from` (previously required only for the three response types); `valid_incoming` updated to match |
 | B22 | boundary condition (A5) | a heartbeat with `commit > last_index` makes `commit_to` abort; a correct leader sends `min(matched, committed)`, so only a malformed message triggers it | `step_pre`: `MsgHeartbeat ⟹ m.commit <= last`; `valid_incoming` updated to match |
 | B23 | host contract (A5) | `become_leader` asserts `last_index == persisted` (upstream comment: vote messages are sent only after persisting, the log does not change while the node is a candidate, and a single node wins directly) | `step_pre`: a Candidate receiving a VoteResponse ⟹ `persisted == last`; a single voter receiving MsgHup/MsgTimeoutNow ⟹ the same (`singleton_persisted`); likewise for `RawNode::tick`/`campaign`; checked by `valid_incoming` |
@@ -442,8 +451,10 @@ Initial membership: voters only, no learners, not in a joint state, no `auto_lea
 does not contain node 0. The initial member set also serves as the "universe": later membership changes can
 only add or remove nodes within this set (B34).
 
-The remaining settings (`pre_vote`, `check_quorum`, `priority`, `max_size_per_msg`, `max_inflight_msgs`,
-`disable_proposal_forwarding`, `skip_bcast_commit`, group commit, etc.) are within scope whatever their values.
+The remaining settings (`pre_vote`, `check_quorum`, `priority`, `max_size_per_msg`,
+`disable_proposal_forwarding`, `skip_bcast_commit`, group commit, etc.) are within scope whatever their values;
+so is `max_inflight_msgs`, subject only to the overflow bound in the table above (flow control changes no
+protocol state; `port-audit.md` §3.3, §6.9).
 
 ### 7.4 What the caller must ensure
 

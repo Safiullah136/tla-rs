@@ -6,8 +6,8 @@
 > `scripts/port_diff.sh` measures every entry of this ledger module by module.
 > Sections: §1 discipline · §2 allowed transformations (with the pre-port probe's measurements) ·
 > §3 trimming and the configuration gate · §4 diff-1 item-by-item ledger · §5 A2 contracts ·
-> §6 A5 contract ledger · §7 diff-2 rules · §8 differential testing · §9 performance. The "§4" cited
-> in code file headers is this §4.
+> §6 A5 contract ledger · §7 diff-2 rules · §8 differential testing · §9 performance · §10 burden ·
+> §11 runnable host. The "§4" cited in code file headers is this §4.
 
 This document is the static chain of evidence for the claim "the port = the original". The two
 diffs are recorded in separate ledgers:
@@ -15,7 +15,7 @@ diffs are recorded in separate ledgers:
 - **diff-1 (the port diff)**: original source → compilable version. No ghost code. Every
   transformation falls into one category of the §2 allowed list and is recorded item by item in §4.
 - **diff-2 (the instrumentation diff)**: compilable version → instrumented version. **Pure
-  additions**: every added line is a ghost/proof line, and a lint can check this (§5).
+  additions**: every added line is a ghost/proof line, and a lint can check this (§7).
 
 ---
 
@@ -48,7 +48,7 @@ diffs are recorded in separate ledgers:
 | protobuf accessors | T2 | `get_x()` / `set_x()` / `mut_x()` → field access; types replaced by the port's own structs in `eraftpb.rs` | 366 sites | equivalent or better (removes the accessor indirection) |
 | combinators | T3 | iterator chains → explicit loops; closures inlined | 148 chains / 103 closures | equivalent (rustc generates equivalent code for both) |
 | generic monomorphization | T4 | `T: Storage` → `PortStorage`; drop the type parameter from `Raft<T>`/`RaftCore<T>` and unfold the nested Deref into explicit `self.r.x`; argument-position impl-Trait → concrete type | 31 signature sites | equivalent (monomorphization is what rustc produces anyway) |
-| unsafe removal | T5 | the MaybeUninit stack array in `MajorityConfig::committed_index` → fixed-size array + length | 2 sites (same function) | equivalent (fixed-size stack array, n ≤ 7) |
+| unsafe removal | T5 | the MaybeUninit stack array in `MajorityConfig::committed_index` → a `Vec` for every n (the probe had planned a fixed-size array + length; A2 used a `Vec` instead, 2026-09-07). The same label covers the `&mut [T]` parameters that become `&mut Vec<T>` (`append_entry`, the `msgs` argument in raft.rs; §5), which Verus cannot coerce | 2 sites (same function) + 2 signatures | one small allocation per call for n ≤ 7, tens of nanoseconds, measured in §9.3 |
 | sorting | T6 | `sort_unstable_by` → insertion sort with a specification | 4 sites | equivalent (for n ≤ 7, std already falls back to insertion sort internally) |
 | collection types | T7 | `VecDeque` → `Vec`; `HashMap`/`HashSet` kept (covered by vstd) | 3 sites (raw_node ReadState queue) | queue length is bounded by a constant; equivalent |
 | strings/formatting | T8 | move `format!`/`String`/Display out into an external module | 19 sites (errors/Display) | not on the hot path |
@@ -150,8 +150,8 @@ Verus treats as external by default, so A1 needed no annotations at all).
 | File | Class | Contents |
 |---|---|---|
 | `mod.rs` | T9-lib, T1, T7 | mirror of raft-rs `lib.rs`: module tree, `pub use`, `prelude`; `fatal!` becomes a direct `panic!` (the original first logs at crit level through slog and then panics; the message is kept); the `HashMap`/`HashSet` aliases switch from fxhash to std `RandomState` (T7; the keys are peer ids, and there are fewer than ten entries) |
-| `shims.rs` | T1, T9 | `slog`: a `Logger` unit type + six empty macros that expand to `()` (`warn` goes through a `#[macro_export]` alias at the crate root to sidestep the name clash with the built-in attribute); `rand`: `rng().random_range(a..b)` is a process-wide xorshift64* (used for election-timeout jitter, where any value in the range is valid); `fail`: an empty `fail_point!` macro; `raft_proto`: re-exports eraftpb and its helpers, `protocompat`, `prelude` |
-| `eraftpb.rs` | T2 | proto messages → structs with `pub` fields; payload fields are `Bytes = Arc<Vec<u8>>` (the original's default build uses `bytes::Bytes`, §7.2); singular message fields use `Option<_>` (prost/rust-protobuf "present" semantics, with the getter returning a static default when the field is absent); provides every `get_/set_/mut_/take_/has_` accessor that the source calls; `compute_size` computes the exact protobuf3 wire-format size (varint tag/len, defaults omitted, two-byte tag for field 16), which guarantees that `limit_size` batches exactly as the original does, byte for byte; `PbMessage`/`PbMessageExt`/`PbError`; ConfChange encoding and decoding use a fixed-size little-endian layout (reachable only on gated paths) |
+| `shims.rs` | T1, T9 | `slog`: a `Logger` unit type + six empty macros that expand to `()` (`warn` is not among them: it shares its name with the built-in `#[warn]` attribute and cannot be re-exported through `use`, so it is defined textually in `mod.rs` ahead of the module declarations; see the raft.rs row in §4.1); `rand`: `rng().random_range(a..b)` is a process-wide xorshift64* (used for election-timeout jitter, where any value in the range is valid); `fail`: an empty `fail_point!` macro; `raft_proto`: re-exports eraftpb and its helpers, `protocompat`, `prelude` |
+| `eraftpb.rs` | T2 | proto messages → structs with `pub` fields; payload fields are `Bytes = Arc<Vec<u8>>` (the original's default build uses `bytes::Bytes`, §9.2); singular message fields use `Option<_>` (prost/rust-protobuf "present" semantics, with the getter returning a static default when the field is absent); provides every `get_/set_/mut_/take_/has_` accessor that the source calls; `compute_size` computes the exact protobuf3 wire-format size (varint tag/len, defaults omitted, two-byte tag for field 16), which guarantees that `limit_size` batches exactly as the original does, byte for byte; `PbMessage`/`PbMessageExt`/`PbError`; ConfChange encoding and decoding use a fixed-size little-endian layout (reachable only on gated paths) |
 
 **A3 entry points (2026-09-08, minimizing the trusted base, `coupling.md` §7)**: verified entry
 points owned by the port; the original functions are kept unchanged. `raft.rs`: `valid_incoming`
@@ -193,7 +193,7 @@ it).
 | util.rs | 9, 16, 91–119 | T1 | delete the 2 slog KV import lines and `FormatKeyValueList`/`format_kv_list` (29 lines, used only by `fatal!` to render KVs) | 2 comment lines left as markers |
 | read_only.rs, confchange.rs, confchange/{changer,restore}.rs | — | — | T9-import only | gated modules; stay external in A2 |
 | raft.rs (A3) | `Raft` struct | ghost | add 5 ghost fields `log`/`c`/`votes_g`/`match_g`/`next_g` (erased at compile time) | the α view in coupling.rs and the ghost log |
-| raft.rs (A3) | `poll`, `step_leader`; `vote_result` in quorum/{majority,joint}.rs | ghost | each gains one `Ghost(..)` parameter (the campaign flag / the log before the group opens / a spec mirror of the vote-counting function), erased at run time | see pre-review §6.1 |
+| raft.rs (A3) | `poll`, `step_leader`; `vote_result` in quorum/{majority,joint}.rs | ghost | each gains one `Ghost(..)` parameter (the campaign flag / the log before the group opens / a spec mirror of the vote-counting function), erased at run time | see `coupling.md` §6 (the `poll` ghost parameter); the A3 pre-audit that first recorded this was folded into `coupling.md` on 2026-09-22 |
 | raft.rs (A3) | `maybe_send_append` | T3 | `raft_log.entries(next, self.max_msg_size, ..)` → `entries_opt(next, Some(self.max_msg_size), ..)`: a twin function taking an `Option` parameter, which is what lets the contract say "at most one entry when `max_size_per_msg == 0`" | `entries` itself now calls `entries_opt` |
 | raft.rs (A3) | `send_append_aggressively` | T3 | `while cond {}` → `loop { …; if !cond { break } }` (so that ghost bookkeeping can sit between the call and the test) | same semantics |
 | raft_log.rs (A3) | the early-return store branch of `slice` | T3 | call `limit_size` once more before returning: for a store that follows the `limit_size` rule this is the identity, and it makes "at most one entry" checkable for any store | |
@@ -474,7 +474,7 @@ is not hard in itself (`ghost_emit` would re-record messages that have "changed"
 `MsgReadIndex` / `MsgReadIndexResp` are no longer gated out (the gate table in §3.2 shrinks accordingly); six methods of
 `read_only.rs` enter the verified region (`new` / `add_request` / `recv_ack` / `advance` / `last_pending_request_ctx` /
 `pending_read_count`), `handle_ready_read_index` enters the verified region, and `RawNode::read_index` is brought inside
-the gate. For the spec side, see the end of §1 and §4 of `spec/raft-spec.md` (four actions, three messages, theorem
+the gate. For the spec side, see the end of §1 and §4 of `../spec/raft-spec.md` (four actions, three messages, theorem
 `ReadsLinearizable`); for the coupling, see the three rows in §2.1, the five rows in §4, and B31–B33 in `coupling.md`.
 Key points:
 
@@ -591,9 +591,10 @@ log and proves refinement. The shape of the work, and the ledger:
   `advance_checked` require `apply_ok`; `step` / `step_checked` require `propose_in_universe` (B34).
 - **Gate (new rows, coupling.md §5)**: B34: the node named by a configuration proposal belongs to the initial
   configuration (the universe is ghost, so this cannot be checked at run time; it is a caller contract); B35: what this
-  cut does not cover: a leader removing itself, removing the last voter (raft-rs rejects this), and pending reads at
-  apply time (brought inside the gate since 2026-09-25, §6.11) (re-judging the read quorum is a spec action still to be
-  added).
+  cut does not cover: a node removing itself (narrowed in the third cut, §6.13: since 2026-09-27 a follower's own
+  removal is inside the gate and only a leader's stays a host contract), removing the last voter (raft-rs rejects
+  this), and pending reads at apply time (inside the gate since 2026-09-25, §6.11, once re-judging the read quorum
+  became the spec action `LReadAnswer`).
 - **Differential test**: cfg 5: random single-node additions and removals (half with v1 payloads, half with v2); the
   host applies in order and then advances; configuration entries are compared by decoded content (the two sides use
   different codecs, so the bytes are not comparable); the state line adds voters.
@@ -775,7 +776,7 @@ ReadIndex, membership changes, leader transfer, batch append, learners. They are
 list and are external_body in the port, so this section is not evidence of fidelity for them. Rerun
 after A5: 32/32 (8 seeds × 3000 steps, configuration unchanged on both sides).
 
-**What this shows**: the T1–T9 transformations (including the three performance changes in §7.2) do not
+**What this shows**: the T1–T9 transformations (including the three performance changes in §9.2) do not
 change observable behavior: on the same input, every message sent, every hard state persisted and
 every committed entry is identical to the original's. It also provides a baseline for the regression
 check after the A3 instrumentation (instrumentation adds only ghost lines, so the traces must stay
@@ -852,7 +853,8 @@ With trim off, the original drops to 1.66 µs. `run.sh` therefore disables trim 
 | Cluster n=3, batch 16, 1 KiB | 3628 | 3110 (−14%) |
 | Cluster n=5, batch 16, 64 B | 6386 | 5351 (−16%) |
 
-The port is 14–21% faster on the cluster paths and on par elsewhere. The gain comes from places where
+The port is 14–21% faster on the cluster paths, 20–28% faster on `RawNode::new` / `ready`, and on par on
+`propose` (within ±3%, except 16 KiB at −8%). The gain comes from places where
 the port was already cheaper: the slog macros are pure no-ops (the original's `Discard` still builds
 the record), MemStorage has no RwLock (T7), and `Message::default` no longer allocates. The remaining
 bookkeeping overhead (one extra small Vec from rewriting `iter_mut` as a key-snapshot loop, a Vec
@@ -918,16 +920,25 @@ how many lines each part takes, and which of it is mechanical work.
 | Coupling layer (the port's own) | `ports/raftrs/{coupling,alpha,compose_bridge}.rs` | 3,357 | Views, E1, per-path lemmas: **this is where the method actually meets raft-rs** |
 | raft-rs modules (port) | the rest of `ports/raftrs/` | ≈16,500 | The original's 7,265 lines of non-test code (§2 probe) + porting and instrumentation |
 
+Re-measured 2026-09-27 (after A9-1 and the four spec simplifications, same `wc -l`): atomic spec 2,345;
+safety proof 16,129; method layer 2,779; coupling layer 4,028; the rest of `ports/raftrs/` 18,479. The
+table keeps the A8 figures because §10.3 is computed from them.
+
 ### 10.2 Lines inserted into raft-rs (diff-2, `port_diff2_lint.py --stats --breakdown`)
 
 Lines added to the raft-rs modules since the A2 baseline (`36c7b17c`):
 
 | Category | Lines | Notes |
 |---|---|---|
-| Ghost lines | 3,319 | Of which: **recording** 292 (`ghost_set` / `ghost_send` / `open_*` / `close_seg` calls, `Ghost(..)` arguments, `let ghost`); **contracts** 1,211 (`requires` / `ensures` / loop `invariant`); **proofs** 1,298 (`proof {}` blocks, `assert`, lemma calls) |
+| Ghost lines | 3,319 | Of which: **recording** 292 (`ghost_set` / `ghost_send` / `open_*` / `close_seg` calls, `Ghost(..)` arguments, `let ghost`); **contracts** 1,211 (`requires` / `ensures` / loop `invariant`); **proofs** 1,797 (`proof {}` blocks, `assert`, lemma calls). The three heads are the lint's own split and not an exact partition of the total (they sum to 3,300 here; a few boundary lines fall differently in the two passes) |
 | Registered executable rewrites | 500 | All carry a `[port, T<n>]` label: `if let` + `get_mut` rewritten as key checks, `iter_mut` rewritten as key-snapshot loops, result naming, hasher, A8's `read_only.rs`, etc. |
 | Comments / blank lines | 487 | |
 | `eraftpb.rs` / `errors.rs` | 116 / 22 | Hand-written replacement modules (T2 / T8), in the diff-1 ledger |
+
+These are the A8 figures (2026-09-23; the proofs head had been left at its A6 value, 1,298, until
+2026-09-27). Re-measured 2026-09-27 with the same command: ghost lines 3,972 (recording 358, contracts
+1,353, proofs 2,262), registered rewrites 721, comments / blank lines 662, `eraftpb.rs` / `errors.rs`
+161 / 22.
 
 The ledger for the porting layer (A1–A2, diff-1) is in §4–§5: 91% kept verbatim.
 
@@ -945,7 +956,7 @@ other system, count as "mechanical"; lines that can only be written by understan
 
 The 4,820 core lines against the original's 7,265 lines of non-test code give a ratio of 0.66; with the mechanical part included, 1.29 (0.48 / 1.05 at the end of A6; A8 added the read-path proofs). The spec side is not
 amortized into this: it is the cost of "verifying Raft", not of "verifying raft-rs", and carries over
-unchanged to another Raft implementation. The same goes for the 2,653 lines of the method layer. So the
+unchanged to another Raft implementation. The same goes for the 2,801 lines of the method layer. So the
 answer to "conservation of burden" is: **what each implementation pays for is the coupling layer plus
 the contracts and proofs in the port, roughly equal to the original's line count; the spec and the
 safety proof are paid for once**.
@@ -953,8 +964,9 @@ safety proof are paid for once**.
 ### 10.4 Verification time and person-hours
 
 - Single-machine wall time for the full crate (1,970 items after A8, pinned Verus 0.2026.08.02) is in the table below; rolling 0.2026.09.21 is comparable. At the end of A6: 1,871 items / 136 s (user 540 s, 7.4 GB).
-- Person-hours: all commits of the raft-rs track for A0–A7 fall within 8 working days (2026-09-06 to
-  09-09 and 09-22 to 09-23, 63 commits), done by one researcher with an AI assistant. There is no
+- Person-hours: all commits of the raft-rs track for A0–A7 fall within 6 working days (2026-09-06 to
+  09-09 and 09-22 to 09-23; 60 commits, from the stage-2 roadmap `25ac2c46` to the A6 close-out
+  `d60a5247`), done by one researcher with an AI assistant. There is no
   finer-grained time record, so no stronger claim is made.
 
 | Metric | Value |
@@ -973,7 +985,10 @@ files agree on their common prefix and that each file is gap-free from index 1.
 The host calls only verified entry points: `RawNode::new_gated` (empty storage, a configuration inside
 the gate), `step_checked` (the network boundary, where `valid_incoming` drops the messages that
 `step_pre` excludes), `tick`, `propose`, and `ready` / `advance_checked` / `advance_apply`. What it
-guarantees are the four environment assumptions of the composition theorem (`composition.md` §3):
+guarantees are the two environment assumptions of the composition theorem that fall to the host, the
+transport and the configuration (`composition.md` §3, items 1 and 2; the other two there, the global
+schedule and the per-node trusted base, are not the host's to provide), plus the two caller contracts on
+persistence and apply order that the port's entry points require (`coupling.md` §7.4, items 1 and 3):
 
 1. Every message handed to `step_checked` was sent by some peer from its own `Ready` and delivered
    unchanged over TCP (`causal`: only genuine packets are delivered). The encoding is a hand-written
