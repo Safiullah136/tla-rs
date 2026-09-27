@@ -453,10 +453,8 @@ verus! {
                         // [A9] an apply may drop a node's entry; what it keeps is the old entry
                         assert(s.match_index.dom().contains(f) && s_.match_index[f] == s.match_index[f]) by {
                             if st.kind is ApplyConfChange {
-                                reveal(match_after_change);
                                 assert(kind_holds(st.kind, ds, sid, s, s_, c, st.sent));
-                                let ci = st.kind->ApplyConfChange_conf_index;
-                                assert(s_.match_index == match_after_change(s.match_index, s.config, s.log[ci - 1].change));
+                                assert(match_shrunk(s_.match_index, s.match_index));   // [A9-2] the table only shrinks
                             } else {
                                 assert(s_.match_index == s.match_index);
                             }
@@ -518,11 +516,11 @@ verus! {
             } else {
                 // [A9] an election records the new leader's applied configuration
                 let s_ = ds_.server_states[sid];
-                assert(q == s_.config);
+                assert(q == voters_of(s_));   // [A9-2] both halves of the applied configuration
                 assert(ds_.term_commit[t] == 0);
-                assert(s_.config.subset_of(Set::<int>::range(0, ds.num_servers))) by {
+                assert(s_.config.subset_of(Set::<int>::range(0, ds.num_servers)) && s_.outgoing.subset_of(Set::<int>::range(0, ds.num_servers))) by {
                     lemma_leader_frame(ds, ds_, st);
-                    assert(s_.config == s.config) by { lemma_conf_change_facts(ds, ds_, st); }
+                    assert(s_.config == s.config && s_.outgoing == s.outgoing) by { lemma_conf_change_facts(ds, ds_, st); }
                 }
                 assert forall |w: int| #![trigger q.contains(w)] q.contains(w) implies
                     0 <= w < ds_.num_servers && replicated(ds_, t, 0, w) by {
@@ -601,7 +599,7 @@ verus! {
         }
         assert(forall |w: int| #[trigger] q.contains(w) ==> 0 <= w < ds.num_servers && replicated(ds, t, n_, w));
         assert(term_commit_config_rec(ds, t));
-        assert(is_majority_of(q, chain(ds, kq)));
+        assert(is_quorum_of(q, chain(ds, kq), chain_out(ds, kq)));
         assert(commit_point_recorded(ds, t, kq)) by {
             assert(ds.term_log.dom().contains(t) && t <= t && kq <= ds.term_commit[t]);
         }

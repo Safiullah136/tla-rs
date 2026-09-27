@@ -28,7 +28,7 @@ set_fields = ["votes_granted", "servers", "config", "init_config"]
 arc_wrap_types = ["CState"]
 
 [arc_wrap_fields]
-CState = ["log", "votes_granted", "match_index", "next_index", "pending_reads", "served_ctxs", "config"]
+CState = ["log", "votes_granted", "match_index", "next_index", "pending_reads", "served_ctxs", "config", "outgoing"]
 
 # Extra requires clauses per exec function (transpiler can't derive these from spec)
 [extra_requires]
@@ -86,6 +86,11 @@ CState = ["log", "votes_granted", "match_index", "next_index", "pending_reads", 
 # CConstants only has HashSet<u64> and can use verified clone.
 [clone_strategy]
 "CState" = "external_body"
+# [A9-2] enums with HashSet payloads are no longer Copy: their clone is generated and verified
+"CConfChange" = "verified"
+"CRaftMessage" = "verified"
+"CLogEntry" = "verified"
+"CRaftPacket" = "verified"
 
 [naming]
 spec_prefix = "L"

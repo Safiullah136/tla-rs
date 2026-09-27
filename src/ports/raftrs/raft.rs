@@ -1835,6 +1835,12 @@ impl<T: Storage> Raft<T> {
                     && w.len() >= self.prs.conf.voters.incoming_view().len() / 2 + 1
                     && forall|v: u64| #[trigger] w.contains(v) ==> (mci > 0 ==> self.prs.progress@.contains_key(v) && self.prs.progress@[v].matched >= mci);
                 self.lemma_replicator_count(w, mci as int);
+                // [A9-2] a stable configuration: the replicators lie in `config`, which decides alone
+                self.lemma_outgoing_view_empty();
+                assert(stable(s0.outgoing));
+                assert(replicator_set(s0, self.c@, mci as int).subset_of(s0.config));
+                assert(replicator_set(s0, self.c@, mci as int).intersect(s0.config) =~= replicator_set(s0, self.c@, mci as int));
+                assert(commit_quorum_ok(s0, self.c@, mci as int));
                 assert(LAdvanceCommitIndex(s0, replay(self.log@), self.c@, mci as int, seg_sends(self.log@)));
             }
             self.close_seg(Ghost(ActionLabel::AdvanceCommitIndex { new_commit_index: mci as int }));
@@ -2258,6 +2264,11 @@ impl<T: Storage> Raft<T> {
                 lemma_rank_bounds(u, node_id);
                 vstd::set_lib::lemma_int_range(0, u.len() as int);
                 assert(self.c@.servers.contains(rank(u, node_id)));
+                // [A9-2] a gated change is legal to propose: the configuration is stable
+                self.lemma_outgoing_view_empty();
+                assert(stable(s0.outgoing));
+                assert(change_legal(s0.config, s0.outgoing, change));
+                assert(change_in_universe(self.c@, change));
                 assert(LProposeConfChange(s0, replay(self.log@), self.c@, change, seg_sends(self.log@)));
             } else {
                 assert(change is NoChange);
@@ -4138,7 +4149,7 @@ impl<T: Storage> Raft<T> {
             old(self).inv(), old(self).r.state == StateRole::Leader,
             old(self).r.read_only.option == ReadOnlyOption::Safe,
             old(self).r.read_only.has_ctx(ctx@),
-            read_quorum_reached(old(self).reads_view(), ctx_view(ctx@), old(self).config_view()),
+            read_quorum_reached(old(self).reads_view(), ctx_view(ctx@), old(self).config_view(), old(self).outgoing_view()),
         ensures self.inv(), (self.c == old(self).c && self.universe == old(self).universe),
             self.r == (RaftCore { read_only: self.r.read_only, read_states: self.r.read_states, ..old(self).r }),
     {
@@ -4266,7 +4277,7 @@ impl<T: Storage> Raft<T> {
             assert(term == s0.current_term);
             assert(s0.pending_reads == reads0);
             assert(read_ctxs(reads0).contains(cv));
-            assert(read_quorum_reached(reads0, cv, s0.config));
+            assert(read_quorum_reached(reads0, cv, s0.config, s0.outgoing));
             assert(read_pos(reads0, cv) == k);
             assert forall|x: int| 0 <= x <= k && (#[trigger] reads0[x]).has_origin implies self.c@.servers.contains(reads0[x].origin) by {
                 assert(reads0[x] == pre_adv.read_req_view(x));
@@ -6016,7 +6027,34 @@ impl<T: Storage> Raft<T> {
                 assert(voters1 == voters0.remove(id));
                 lemma_idx_view_remove(u, voters0, id);
             }
-            assert(self.config_view() == apply_change(pre.config_view(), change));
+            // [A9-2] the changer accepts the change (a stable configuration, not the last voter)
+            pre.lemma_outgoing_view_empty();
+            assert(stable(pre.outgoing_view()));
+            assert(voters1.len() > 0) by {
+                if is_add {
+                    assert(voters1.contains(id));
+                } else if voters0.contains(id) {
+                    assert(voters0 != Set::<u64>::empty().insert(id));
+                    if forall|x: u64| #[trigger] voters0.contains(x) ==> x == id {
+                        assert(voters0 =~= Set::<u64>::empty().insert(id));
+                    }
+                    let x = choose|x: u64| #[trigger] voters0.contains(x) && x != id;
+                    assert(voters1.contains(x));
+                } else {
+                    assert(voters1 =~= voters0);
+                }
+                if voters1.len() == 0 { voters1.lemma_len0_is_empty(); }
+            }
+            assert(self.config_view() == idx_view(u, voters1));
+            crate::ports::raftrs::coupling::lemma_idx_view_len(u, voters1);
+            assert(!(self.config_view() =~= Set::<int>::empty())) by {
+                if self.config_view() =~= Set::<int>::empty() { assert(self.config_view().len() == 0); }
+            }
+            assert(change_applies(pre.config_view(), pre.outgoing_view(), change));
+            assert(self.config_view() == config_after(pre.config_view(), pre.outgoing_view(), change));
+            assert(self.prs.conf.voters.outgoing_view() == Set::<u64>::empty());
+            self.lemma_outgoing_view_empty();
+            assert(self.outgoing_view() == outgoing_after(pre.config_view(), pre.outgoing_view(), change));
             if changes@.len() == 0 {
                 assert(self.prs.progress@ == prs0.progress@);
             } else {
@@ -6028,13 +6066,13 @@ impl<T: Storage> Raft<T> {
         self.ghost_set(Ghost(LogField::Config), Ghost(LogValue::VIntSet(self.config_view())));
         self.conf_g = Ghost(i);
         self.ghost_set(Ghost(LogField::ConfIndex), Ghost(LogValue::VInt(i)));
-        // the leader's replication table forgets a node that leaves or joins afresh (V2)
-        let ghost m_new = match_after_change(pre.match_g@, pre.config_view(), change);
+        // the leader's replication table forgets a node that leaves or joins afresh (V2);
+        // [A9-2 TODO] the spec now asks only that the table shrinks (`match_shrunk`)
+        let ghost m_new = if self.r.state == StateRole::Leader { self.match_view() } else { pre.match_g@ };
         self.match_g = Ghost(m_new);
         self.ghost_set_if(Ghost(m_new != pre.match_g@), Ghost(LogField::MatchIndex), Ghost(LogValue::VU64Map(m_new)));
         proof {
             broadcast use vstd::set::Set::lemma_map_contains;
-            reveal(match_after_change);
             let s1 = replay(self.log@);
             // the coupling: the view is the replay
             assert(s0 == seg_state(self.log@));
@@ -6046,8 +6084,10 @@ impl<T: Storage> Raft<T> {
                 assert(pre.voters() == u);
                 assert(s0.config == idx_view(u, u));
             }
-            assert(s1 == (LState { config: apply_change(s0.config, s0.log[i - 1].change), conf_index: i,
-                match_index: match_after_change(s0.match_index, s0.config, s0.log[i - 1].change), ..s0 }));
+            assert(s1 == (LState { config: config_after(s0.config, s0.outgoing, s0.log[i - 1].change),
+                outgoing: outgoing_after(s0.config, s0.outgoing, s0.log[i - 1].change), conf_index: i,
+                match_index: s1.match_index, ..s0 }));
+            assert(match_shrunk(s1.match_index, s0.match_index));   // [A9-2 TODO]
             assert(LApplyConfChange(s0, s1, self.c@, i, seg_sends(self.log@)));
             self.lemma_seg_dsts_ok_no_sends(ActionLabel::ApplyConfChange { conf_index: i });
             // the gate: the configuration shape, the progress table, the applied index
@@ -6115,6 +6155,7 @@ impl<T: Storage> Raft<T> {
                     Self::lemma_match_view_remove(&pre, self, id);
                 }
                 assert(self.match_g@ == self.match_view());
+                assert(match_shrunk(self.match_g@, pre.match_g@));   // [A9-2] the table only shrinks
             }
             assert(self.role_inv());
             assert(self.wire_ok());

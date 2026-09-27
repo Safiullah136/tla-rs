@@ -61,8 +61,10 @@ verus! {
                 &&& s.conf_index < i <= s.commit_index
                 &&& conf_entry_at(s, i)
                 &&& no_conf_entry_in(s, s.conf_index, i - 1)
-                &&& s_ == (LState { config: apply_change(s.config, s.log[i - 1].change), conf_index: i,
-                        match_index: match_after_change(s.match_index, s.config, s.log[i - 1].change), ..s })
+                &&& s_ == (LState { config: config_after(s.config, s.outgoing, s.log[i - 1].change),
+                        outgoing: outgoing_after(s.config, s.outgoing, s.log[i - 1].change), conf_index: i,
+                        match_index: s_.match_index, ..s })
+                &&& match_shrunk(s_.match_index, s.match_index)
             })
         &&& (!(st.kind is LoadConfig) && !(st.kind is ApplyConfChange) ==> s_.config == s.config && s_.conf_index == s.conf_index)
     }
@@ -196,36 +198,48 @@ verus! {
                     ds_.term_log.dom().contains(t2)
                     && ds_.term_commit[t2] == ds_.commit_log.len()
                     && prefix_eq(ds_.commit_log, ds_.term_log[t2], ds_.commit_log.len() as int);
-                assert forall |k: int| #![trigger ds_.commit_log[k]] 0 <= k < ds_.commit_log.len() && ds_.commit_log[k].change is AddVoter
-                    implies 0 <= ds_.commit_log[k].change->AddVoter_node < n by {
+                assert forall |k: int| #![trigger ds_.commit_log[k]] 0 <= k < ds_.commit_log.len()
+                    implies change_in_universe_n(ds_.commit_log[k].change, n) by {
                     assert(ds_.commit_log[k] == ds_.term_log[t2][k]);
                 }
             }
         }
         assert forall |k: int| #![trigger chain(ds_, k)] 0 <= k <= ds_.commit_log.len() implies
-            chain(ds_, k).subset_of(Set::<int>::range(0, n)) by {
+            chain(ds_, k).subset_of(Set::<int>::range(0, n)) && chain_out(ds_, k).subset_of(Set::<int>::range(0, n)) by {
             lemma_fold_config_in_universe(init_config_of(ds_), ds_.commit_log, k, n);
         }
         // the stepping server's configuration
-        assert(s_.config.subset_of(Set::<int>::range(0, n))) by {
+        assert(s_.config.subset_of(Set::<int>::range(0, n)) && s_.outgoing.subset_of(Set::<int>::range(0, n))) by {
             if st.kind is LoadConfig {
                 assert(s_.config == c.init_config);
                 assert(c.init_config == init_config_of(ds));
+                assert(s_.outgoing == s.outgoing);
             } else if st.kind is ApplyConfChange {
                 let i = st.kind->ApplyConfChange_conf_index;
-                assert(s_.config == apply_change(s.config, s.log[i - 1].change));
+                let ch = s.log[i - 1].change;
+                assert(s_.config == config_after(s.config, s.outgoing, ch));
+                assert(s_.outgoing == outgoing_after(s.config, s.outgoing, ch));
                 assert(conf_entries_in_universe(s.log, n));
-                match s.log[i - 1].change {
-                    LConfChange::NoChange => {},
-                    LConfChange::AddVoter { node } => { assert(0 <= node < n); },
-                    LConfChange::RemoveVoter { node } => {},
+                assert(change_in_universe_n(ch, n));
+                if change_applies(s.config, s.outgoing, ch) {
+                    match ch {
+                        LConfChange::NoChange => {},
+                        LConfChange::AddVoter { node } => { assert(0 <= node < n); },
+                        LConfChange::RemoveVoter { node } => {},
+                        LConfChange::EnterJoint { adds, removes } => {
+                            assert(s_.config == s.config.difference(removes).union(adds));
+                            assert(s_.outgoing == s.config);
+                        },
+                        LConfChange::LeaveJoint => { assert(s_.config == s.config); },
+                    }
                 }
             } else {
-                assert(s_.config == s.config);
+                assert(s_.config == s.config && s_.outgoing == s.outgoing);
             }
         }
         assert forall |i: int| #![trigger ds_.server_states[i]] 0 <= i < ds_.num_servers implies
-            ds_.server_states[i].config.subset_of(Set::<int>::range(0, ds_.num_servers)) by {
+            ds_.server_states[i].config.subset_of(Set::<int>::range(0, ds_.num_servers))
+            && ds_.server_states[i].outgoing.subset_of(Set::<int>::range(0, ds_.num_servers)) by {
             if i != st.server_id { assert(ds_.server_states[i] == ds.server_states[i]); }
         }
     }
@@ -249,15 +263,15 @@ verus! {
         assert(init_config_of(ds_) == init_config_of(ds));
         assert(c.init_config == init_config_of(ds));
         // the chain is stable on the old committed prefix
-        assert forall |k: int| 0 <= k <= ds.commit_log.len() implies #[trigger] chain(ds_, k) == chain(ds, k) by {
+        assert forall |k: int| 0 <= k <= ds.commit_log.len() implies #[trigger] chain(ds_, k) == chain(ds, k) && chain_out(ds_, k) == chain_out(ds, k) by {
             lemma_chain_stable(ds, ds_, k);
         }
         // the stepping server
         assert({
             &&& 0 <= s_.conf_index <= s_.commit_index
             &&& (s_.conf_index > 0 ==> is_conf_entry(s_.log, s_.conf_index))
-            &&& (loaded(s_) ==> s_.config == chain(ds_, s_.conf_index))
-            &&& (!loaded(s_) ==> s_.config == Set::<int>::empty() && s_.conf_index == 0)
+            &&& (loaded(s_) ==> s_.config == chain(ds_, s_.conf_index) && s_.outgoing == chain_out(ds_, s_.conf_index))
+            &&& (!loaded(s_) ==> s_.config == Set::<int>::empty() && s_.outgoing == Set::<int>::empty() && s_.conf_index == 0)
             &&& (s_.role is Leader && ds_.term_log.dom().contains(s_.current_term)
                     ==> ds_.term_conf_index[s_.current_term] <= s_.conf_index)
         }) by {
@@ -265,13 +279,15 @@ verus! {
             if st.kind is LoadConfig {
                 assert(s_.conf_index == 0 && s_.config == c.init_config);
                 assert(chain(ds_, 0) == init_config_of(ds_));
+                assert(chain_out(ds_, 0) =~= Set::<int>::empty());
+                assert(s_.outgoing == s.outgoing);
                 assert(init_config_of(ds).len() > 0);
                 assert(loaded(s_));
             } else if st.kind is ApplyConfChange {
                 let i = st.kind->ApplyConfChange_conf_index;
                 let k = s.conf_index;
                 assert(loaded(s)) by { if !loaded(s) { assert(s.config == c.init_config); assert(c.init_config.len() > 0); } }
-                assert(s.config == chain(ds, k));
+                assert(s.config == chain(ds, k) && s.outgoing == chain_out(ds, k));
                 // s.log agrees with commit_log up to commit_index >= i
                 assert(prefix_eq(s.log, ds.commit_log, s.commit_index));
                 assert(is_conf_entry(ds.commit_log, i)) by { assert(ds.commit_log[i - 1] == s.log[i - 1]); }
@@ -280,14 +296,16 @@ verus! {
                     if is_conf_entry(ds.commit_log, j) { assert(ds.commit_log[j - 1] == s.log[j - 1]); }
                 }
                 lemma_fold_config_flat(init_config_of(ds), ds.commit_log, k, i - 1);
-                assert(chain(ds, i) == apply_change(chain(ds, i - 1), ds.commit_log[i - 1].change));
+                assert(chain(ds, i) == config_after(chain(ds, i - 1), chain_out(ds, i - 1), ds.commit_log[i - 1].change));
+                assert(chain_out(ds, i) == outgoing_after(chain(ds, i - 1), chain_out(ds, i - 1), ds.commit_log[i - 1].change));
                 assert(ds.commit_log[i - 1] == s.log[i - 1]);
                 assert(s_.config == chain(ds, i));
-                assert(chain(ds_, i) == chain(ds, i));
+                assert(s_.outgoing == chain_out(ds, i));
+                assert(chain(ds_, i) == chain(ds, i) && chain_out(ds_, i) == chain_out(ds, i));
                 assert(is_conf_entry(s_.log, i));
                 assert(loaded(s_));
             } else {
-                assert(s_.config == s.config && s_.conf_index == s.conf_index);
+                assert(s_.config == s.config && s_.outgoing == s.outgoing && s_.conf_index == s.conf_index);
                 assert(s_.commit_index >= s.commit_index);
                 if s.conf_index > 0 {
                     // the entry at conf_index survives every log change (all changes
@@ -316,16 +334,19 @@ verus! {
                         }
                     }
                 }
-                if loaded(s) { assert(loaded(s_)); assert(s_.config == chain(ds_, s_.conf_index)); }
-                else { assert(!loaded(s_)); }
+                if loaded(s) {
+                    assert(loaded(s_));
+                    assert(s_.config == chain(ds_, s_.conf_index));
+                    assert(s_.outgoing == chain_out(ds_, s_.conf_index));
+                } else { assert(!loaded(s_)); }
             }
         }
         assert forall |i: int| #![trigger ds_.server_states[i]] 0 <= i < ds_.num_servers implies {
             let x = ds_.server_states[i];
             &&& 0 <= x.conf_index <= x.commit_index
             &&& (x.conf_index > 0 ==> is_conf_entry(x.log, x.conf_index))
-            &&& (loaded(x) ==> x.config == chain(ds_, x.conf_index))
-            &&& (!loaded(x) ==> x.config == Set::<int>::empty() && x.conf_index == 0)
+            &&& (loaded(x) ==> x.config == chain(ds_, x.conf_index) && x.outgoing == chain_out(ds_, x.conf_index))
+            &&& (!loaded(x) ==> x.config == Set::<int>::empty() && x.outgoing == Set::<int>::empty() && x.conf_index == 0)
             &&& (x.role is Leader && ds_.term_log.dom().contains(x.current_term)
                     ==> ds_.term_conf_index[x.current_term] <= x.conf_index)
         } by {
@@ -333,7 +354,7 @@ verus! {
                 assert(ds_.server_states[i] == ds.server_states[i]);
                 let x = ds.server_states[i];
                 assert(0 <= x.conf_index <= x.commit_index <= ds.commit_log.len());
-                if loaded(x) { assert(chain(ds_, x.conf_index) == chain(ds, x.conf_index)); }
+                if loaded(x) { assert(chain(ds_, x.conf_index) == chain(ds, x.conf_index) && chain_out(ds_, x.conf_index) == chain_out(ds, x.conf_index)); }
             }
         }
     }
@@ -673,9 +694,11 @@ verus! {
         &&& ds_.term_conf_index == (if became_leader(s, s_) { ds.term_conf_index.insert(t, s_.conf_index) } else { ds.term_conf_index })
         &&& ds_.term_commit_config == (if became_leader(s, s_) || leader_committed(s, s_) { ds.term_commit_config.insert(t, s.config) } else { ds.term_commit_config })
         &&& ds_.term_commit_conf_index == (if became_leader(s, s_) || leader_committed(s, s_) { ds.term_commit_conf_index.insert(t, s.conf_index) } else { ds.term_commit_conf_index })
+        &&& ds_.term_outgoing == (if became_leader(s, s_) { ds.term_outgoing.insert(t, s_.outgoing) } else { ds.term_outgoing })
+        &&& ds_.term_commit_outgoing == (if became_leader(s, s_) || leader_committed(s, s_) { ds.term_commit_outgoing.insert(t, s.outgoing) } else { ds.term_commit_outgoing })
         &&& ds_.term_voters == (if became_leader(s, s_) { ds.term_voters.insert(t, s_.votes_granted) } else { ds.term_voters })
         &&& ds_.term_commit_quorum == (if became_leader(s, s_) {
-                ds.term_commit_quorum.insert(t, s_.config)
+                ds.term_commit_quorum.insert(t, voters_of(s_))
             } else if leader_committed(s, s_) {
                 ds.term_commit_quorum.insert(t, replicators(s, st_c(ds, st), s_.commit_index))
             } else { ds.term_commit_quorum })
@@ -688,10 +711,10 @@ verus! {
                 add_term_conf_certs(ds.term_conf_certs, s_.log, s.commit_index, s_.commit_index, step_cert(ds, ds_, st))
             } else { ds.term_conf_certs })
         &&& (became_leader(s, s_) ==> !ds.term_log.dom().contains(t) && st.kind is BecomeLeader && s.role is Candidate
-                && s_.log == s.log && s_.config == s.config && s_.conf_index == s.conf_index && s_.commit_index == s.commit_index
+                && s_.log == s.log && s_.config == s.config && s_.outgoing == s.outgoing && s_.conf_index == s.conf_index && s_.commit_index == s.commit_index
                 && s_.votes_granted == s.votes_granted && s_.current_term == s.current_term)
         &&& (leader_committed(s, s_) ==> st.kind is AdvanceCommit && s_.commit_index == st.kind->AdvanceCommit_nci
-                && s_.log == s.log && s_.config == s.config && s_.conf_index == s.conf_index && ds.term_log.dom().contains(t)
+                && s_.log == s.log && s_.config == s.config && s_.outgoing == s.outgoing && s_.conf_index == s.conf_index && ds.term_log.dom().contains(t)
                 && ds.term_leader[t] == st.server_id && s.current_term == t)
         &&& (ds_.vote_log.dom().contains((st.server_id, t)) && became_leader(s, s_) ==> ds_.vote_log[(st.server_id, t)] == s.log)
     }
@@ -701,7 +724,7 @@ verus! {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         LConfCert {
-            term: s_.current_term, config: s.config, conf_index: s.conf_index,
+            term: s_.current_term, config: s.config, outgoing: s.outgoing, conf_index: s.conf_index,
             quorum: replicators(s, st_c(ds, st), s_.commit_index), commit: s_.commit_index,
         }
     }
@@ -799,9 +822,7 @@ verus! {
             assert(prefix_eq(ds_.commit_log, ds.commit_log, ds.commit_log.len() as int));
         }
         assert(conf_lag_log(s.log, k));
-        assert(is_majority_of(s.votes_granted.intersect(cfg), cfg)) by {
-            assert(s.votes_granted.intersect(cfg).subset_of(cfg));
-        }
+        lemma_quorum_of_votes(s.votes_granted, s.config, s.outgoing);
         // no own commit yet
         assert(ds_.term_commit[t] == 0);
         // the election point was committed by an earlier term
@@ -931,13 +952,23 @@ verus! {
                     vstd::set_lib::lemma_len_subset(s.votes_granted.intersect(cfg), cfg);
                 }
             }
-            assert(ds_.term_commit_quorum[t] == cfg);
-            assert(is_majority_of(cfg, cfg));
+            assert(ds_.term_commit_quorum[t] == voters_of(s));
+            assert(voters_of(s).intersect(s.config) =~= s.config);
+            assert(voters_of(s).intersect(s.outgoing) =~= s.outgoing);
+            assert(quorum_ok(voters_of(s), s.config, s.outgoing)) by {
+                if !stable(s.outgoing) {
+                    assert(s.outgoing.len() > 0) by { if s.outgoing.len() == 0 { s.outgoing.lemma_len0_is_empty(); } }
+                }
+            }
+            lemma_quorum_of_votes(voters_of(s), s.config, s.outgoing);
+            assert(voters_of(s).intersect(s.config.union(s.outgoing)) =~= voters_of(s));
+            assert(is_quorum_of(voters_of(s), cfg, s.outgoing));
             assert(ds_.term_commit[t] == 0);
         } else {
             let nci = st.kind->AdvanceCommit_nci;
             let q = replicators(s, c, nci);
-            assert(is_majority_of(q, cfg));
+            lemma_quorum_of_replicators(s, c, nci);
+            assert(is_quorum_of(q, cfg, s.outgoing));
             assert(ds_.term_commit[t] == nci);
             assert(conf_lag_log(s.log, k));
         }
@@ -1090,7 +1121,8 @@ verus! {
         // the committed prefix of the leader is commit_log's (SCP in the post state)
         assert(prefix_eq(s_.log, ds_.commit_log, s_.commit_index));
         let q = replicators(s, c, nci);
-        assert(is_majority_of(q, s.config));
+        lemma_quorum_of_replicators(s, c, nci);
+        assert(is_quorum_of(q, s.config, s.outgoing));
         assert(loaded(s)) by { if !loaded(s) { assert(s.config == Set::<int>::empty()); assert(s.config.len() == 0); } }
         assert(s.config == chain(ds, s.conf_index));
         lemma_chain_stable(ds, ds_, s.conf_index);

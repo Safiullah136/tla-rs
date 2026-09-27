@@ -160,14 +160,38 @@ pub exec fn Celection_quorum_after(s: &CState, voter: &u64) -> (r: bool)
     votes.insert(*voter);
     let n = count_voted_members(&votes, &*s.config);
     let maj: usize = s.config.len() / 2 + 1;
+    // [A9-2] in a joint configuration the outgoing half must agree as well
+    let n2 = count_voted_members(&votes, &*s.outgoing);
+    let maj2: usize = s.outgoing.len() / 2 + 1;
+    let out_empty = s.outgoing.len() == 0;
     proof {
         assert(votes@ == s.votes_granted@.insert(*voter));
         s.votes_granted@.lemma_set_map_insert_commute(*voter, |x: u64| x as int);
         assert(votes@.map(|x: u64| x as int) =~= s@.votes_granted.insert(*voter as int));
         crate::common::collections::hashsets::lemma_hashset_u64_len_eq_mapped(&*s.config);
         assert(maj as int == majority(s@.config));
+        crate::common::collections::hashsets::lemma_hashset_u64_len_eq_mapped(&*s.outgoing);
+        assert(maj2 as int == majority(s@.outgoing));
+        lemma_outgoing_stable_iff(&*s.outgoing);
     }
-    n >= maj
+    n >= maj && (out_empty || n2 >= maj2)
+}
+
+/// [A9-2] A concrete outgoing half is empty exactly when the spec's is stable.
+proof fn lemma_outgoing_stable_iff(o: &HashSet<u64>)
+    ensures stable(o@.map(|x: u64| x as int)) <==> o.len() == 0,
+{
+    broadcast use vstd::std_specs::hash::group_hash_axioms;
+    crate::common::collections::hashsets::lemma_hashset_u64_len_eq_mapped(o);
+    let v = o@.map(|x: u64| x as int);
+    if o.len() == 0 {
+        assert(v.len() == 0);
+        v.lemma_len0_is_empty();
+        assert(v =~= Set::<int>::empty());
+    } else {
+        assert(v.len() > 0);
+        if v =~= Set::<int>::empty() { assert(v.len() == 0); }
+    }
 }
 
 /// `election_quorum_ok` decided at run time.
@@ -177,11 +201,17 @@ pub exec fn Celection_quorum_ok(s: &CState) -> (r: bool)
 {
     let n = count_voted_members(&*s.votes_granted, &*s.config);
     let maj: usize = s.config.len() / 2 + 1;
+    let n2 = count_voted_members(&*s.votes_granted, &*s.outgoing);
+    let maj2: usize = s.outgoing.len() / 2 + 1;
+    let out_empty = s.outgoing.len() == 0;
     proof {
         crate::common::collections::hashsets::lemma_hashset_u64_len_eq_mapped(&*s.config);
         assert(maj as int == majority(s@.config));
+        crate::common::collections::hashsets::lemma_hashset_u64_len_eq_mapped(&*s.outgoing);
+        assert(maj2 as int == majority(s@.outgoing));
+        lemma_outgoing_stable_iff(&*s.outgoing);
     }
-    n >= maj
+    n >= maj && (out_empty || n2 >= maj2)
 }
 
 /// [A9] `LLoadConfig` at run time (the spec action is refinement-target

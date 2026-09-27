@@ -17,11 +17,26 @@ use vstd::set_lib::*;
 
 verus! {
 
-#[derive(Clone, Copy)]
 pub struct CLogEntry {
     pub term: u64,
     pub value: u64,
     pub change: CConfChange,
+}
+
+impl Clone for CLogEntry {
+    fn clone(&self) -> (res: Self)
+    ensures
+        res@ == self@,
+        res.valid() == self.valid(),
+        res.term == self.term,
+        res.value == self.value,
+    {
+        CLogEntry {
+            term: self.term,
+            value: self.value,
+            change: self.change.clone(),
+        }
+    }
 }
 
 impl CLogEntry {
@@ -101,6 +116,7 @@ pub struct CState {
     pub match_index: Arc<HashMap<u64, u64>>,
     pub next_index: Arc<HashMap<u64, u64>>,
     pub config: Arc<HashSet<u64>>,
+    pub outgoing: Arc<HashSet<u64>>,
     pub conf_index: u64,
     pub pending_reads: Arc<Vec<CReadReq>>,
     pub served_ctxs: Arc<HashSet<u64>>,
@@ -130,6 +146,7 @@ impl Clone for CState {
             match_index: self.match_index.clone(),
             next_index: self.next_index.clone(),
             config: self.config.clone(),
+            outgoing: self.outgoing.clone(),
             conf_index: self.conf_index,
             pending_reads: self.pending_reads.clone(),
             served_ctxs: self.served_ctxs.clone(),
@@ -158,6 +175,7 @@ impl View for CState {
             match_index: self.match_index@,
             next_index: self.next_index@,
             config: self.config@.map(|x: u64| x as int),
+            outgoing: self.outgoing@.map(|x: u64| x as int),
             conf_index: self.conf_index as int,
             pending_reads: self.pending_reads@.map(|i: int, x: CReadReq| x@),
             served_ctxs: self.served_ctxs@.map(|x: u64| x as int),
@@ -165,11 +183,26 @@ impl View for CState {
     }
 }
 
-#[derive(Clone, Copy)]
 pub struct CRaftPacket {
     pub src: u64,
     pub dst: u64,
     pub msg: CRaftMessage,
+}
+
+impl Clone for CRaftPacket {
+    fn clone(&self) -> (res: Self)
+    ensures
+        res@ == self@,
+        res.valid() == self.valid(),
+        res.src == self.src,
+        res.dst == self.dst,
+    {
+        CRaftPacket {
+            src: self.src,
+            dst: self.dst,
+            msg: self.msg.clone(),
+        }
+    }
 }
 
 impl CRaftPacket {
@@ -258,7 +291,6 @@ impl View for CServerRole {
     }
 }
 
-#[derive(Clone, Copy)]
 pub enum CConfChange {
     NoChange,
     AddVoter {
@@ -267,6 +299,27 @@ pub enum CConfChange {
     RemoveVoter {
         node: u64,
     },
+    EnterJoint {
+        adds: HashSet<u64>,
+        removes: HashSet<u64>,
+    },
+    LeaveJoint,
+}
+
+impl Clone for CConfChange {
+    fn clone(&self) -> (res: Self)
+    ensures
+        res@ == self@,
+        res.valid() == self.valid(),
+    {
+        match self {
+            CConfChange::NoChange => CConfChange::NoChange,
+            CConfChange::AddVoter { node } => CConfChange::AddVoter { node: *node },
+            CConfChange::RemoveVoter { node } => CConfChange::RemoveVoter { node: *node },
+            CConfChange::EnterJoint { adds, removes } => CConfChange::EnterJoint { adds: clone_hashset_u64(adds), removes: clone_hashset_u64(removes) },
+            CConfChange::LeaveJoint => CConfChange::LeaveJoint,
+        }
+    }
 }
 
 impl CConfChange {
@@ -275,6 +328,8 @@ impl CConfChange {
             CConfChange::NoChange => true,
             CConfChange::AddVoter { node } => true,
             CConfChange::RemoveVoter { node } => true,
+            CConfChange::EnterJoint { adds, removes } => true,
+            CConfChange::LeaveJoint => true,
         }
     }
 }
@@ -287,11 +342,12 @@ impl View for CConfChange {
             CConfChange::NoChange => LConfChange::NoChange,
             CConfChange::AddVoter { node } => LConfChange::AddVoter { node: *node as int },
             CConfChange::RemoveVoter { node } => LConfChange::RemoveVoter { node: *node as int },
+            CConfChange::EnterJoint { adds, removes } => LConfChange::EnterJoint { adds: adds@.map(|x: u64| x as int), removes: removes@.map(|x: u64| x as int) },
+            CConfChange::LeaveJoint => LConfChange::LeaveJoint,
         }
     }
 }
 
-#[derive(Clone, Copy)]
 pub enum CRaftMessage {
     RequestVote {
         term: u64,
@@ -334,6 +390,23 @@ pub enum CRaftMessage {
         index: u64,
         origin: u64,
     },
+}
+
+impl Clone for CRaftMessage {
+    fn clone(&self) -> (res: Self)
+    ensures
+        res@ == self@,
+        res.valid() == self.valid(),
+    {
+        match self {
+            CRaftMessage::RequestVote { term, candidate, last_log_index, last_log_term } => CRaftMessage::RequestVote { term: *term, candidate: *candidate, last_log_index: *last_log_index, last_log_term: *last_log_term },
+            CRaftMessage::VoteResponse { term, granted, voter } => CRaftMessage::VoteResponse { term: *term, granted: *granted, voter: *voter },
+            CRaftMessage::CommitInfo { term, commit, commit_term } => CRaftMessage::CommitInfo { term: *term, commit: *commit, commit_term: *commit_term },
+            CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, read_ctx } => CRaftMessage::AppendEntries { term: *term, leader: *leader, prev_index: *prev_index, prev_term: *prev_term, entry_term: *entry_term, value: *value, entry_change: entry_change.clone(), has_entry: *has_entry, leader_commit: *leader_commit, read_ctx: *read_ctx },
+            CRaftMessage::AppendResponse { term, success, match_index, follower, read_ctx } => CRaftMessage::AppendResponse { term: *term, success: *success, match_index: *match_index, follower: *follower, read_ctx: *read_ctx },
+            CRaftMessage::ReadIndexResp { term, ctx, index, origin } => CRaftMessage::ReadIndexResp { term: *term, ctx: *ctx, index: *index, origin: *origin },
+        }
+    }
 }
 
 impl CRaftMessage {

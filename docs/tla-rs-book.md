@@ -5451,7 +5451,7 @@ Use `--dump-config` to inspect inferred values and interactions for a real input
 | `view_overrides` | map | Per-field custom View expression, keyed `Type.field`. |
 | `type_view_exprs` | map | Per-type contract View template containing `{param}`. |
 | `extra_fields` | map | Concrete-only field keyed `Type.field`, value `type = default`. |
-| `clone_strategy` | map | Per-concrete-type clone strategy, currently `derive` or `external_body`. |
+| `clone_strategy` | map | Per-concrete-type clone strategy: `derive`, `external_body`, or `verified` (a field-by-field clone with a view-equality contract, for structs and for enums whose payload holds a `HashSet`). |
 | `clone_up_to_view_types` | list | Types cloned with a View-preserving helper. |
 | `arc_wrap_types` | list | Functional-state types whose non-scalar fields use `Arc`. |
 | `arc_wrap_fields` | map | Explicit/computed Arc fields per concrete type. |

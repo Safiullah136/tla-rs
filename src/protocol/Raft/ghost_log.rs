@@ -44,6 +44,8 @@ pub enum LogField {
     /// [A9] the applied configuration and the index it came from
     Config,
     ConfIndex,
+    /// [A9-2] the outgoing half of a joint configuration
+    Outgoing,
 }
 
 /// The concrete new value carried by a `Set` entry. A `Set` records the
@@ -214,6 +216,7 @@ pub open spec fn init_state() -> LState {
         pending_reads: Seq::<LReadReq>::empty(),
         served_ctxs: Set::<int>::empty(),
         config: Set::<int>::empty(),
+        outgoing: Set::<int>::empty(),
         conf_index: 0int,
     }
 }
@@ -236,6 +239,7 @@ pub open spec fn apply_set(s: LState, f: LogField, v: LogValue) -> LState {
         (LogField::ServedCtxs, LogValue::VIntSet(cs)) => LState { served_ctxs: cs, ..s },
         (LogField::Config, LogValue::VIntSet(cfg)) => LState { config: cfg, ..s },
         (LogField::ConfIndex, LogValue::VInt(i)) => LState { conf_index: i, ..s },
+        (LogField::Outgoing, LogValue::VIntSet(o)) => LState { outgoing: o, ..s },
         _ => s,
     }
 }

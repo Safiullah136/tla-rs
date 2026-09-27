@@ -440,21 +440,16 @@ verus! {
             &&& loaded(s)
             &&& 0 <= s.conf_index <= s.commit_index <= ds.commit_log.len()
             &&& s.config == chain(ds, s.conf_index)
-            &&& is_majority_of(s.votes_granted.intersect(s.config), s.config)
+            &&& s.outgoing == chain_out(ds, s.conf_index)
+            &&& is_quorum_of(s.votes_granted.intersect(voters_of(s)), s.config, s.outgoing)
             &&& conf_lag_log(s.log, s.conf_index)
         }),
     {
         reveal(election_inv);
         reveal(transfer_inv);
         let s = ds.server_states[i];
-        assert(s.config.len() > 0) by {
-            if s.config.len() == 0 {
-                assert(s.votes_granted.intersect(s.config).subset_of(s.config));
-                vstd::set_lib::lemma_len_subset(s.votes_granted.intersect(s.config), s.config);
-            }
-        }
+        lemma_quorum_of_votes(s.votes_granted, s.config, s.outgoing);
         assert(loaded(s));
-        assert(s.votes_granted.intersect(s.config).subset_of(s.config));
     }
 
     /// The election record of a term, unfolded from the bundle.
@@ -463,7 +458,8 @@ verus! {
         ensures
             0 <= ds.term_conf_index[t] <= ds.commit_log.len(),
             ds.term_config[t] == chain(ds, ds.term_conf_index[t]),
-            is_majority_of(ds.term_voters[t].intersect(ds.term_config[t]), ds.term_config[t]),
+            ds.term_outgoing[t] == chain_out(ds, ds.term_conf_index[t]),
+            is_quorum_of(term_voters_q(ds, t), ds.term_config[t], ds.term_outgoing[t]),
     {
         reveal(election_inv);
         reveal(transfer_inv);
@@ -548,22 +544,24 @@ verus! {
         let t = s.current_term;
         let vs = ds.term_voters[t];
         let cv = s.votes_granted;
+        let cq = cv.intersect(voters_of(s));
         let ka = s.conf_index;
         let ca = s.config;
         let ku = ds.term_conf_index[t];
         let cu = ds.term_config[t];
+        let vq = term_voters_q(ds, t);
         lemma_candidate_quorum(ds, sid);
         lemma_election_quorum_facts(ds, t);
-        assert(exists |w: int| #![auto] cv.intersect(ca).contains(w) && vs.intersect(cu).contains(w)) by {
+        assert(exists |w: int| #![auto] cq.contains(w) && vq.contains(w)) by {
             if ka <= ku {
                 lemma_chain_adjacent_configs(ds, ka, ku);
-                lemma_adjacent_majorities_meet(chain(ds, ka), chain(ds, ku), cv.intersect(ca), vs.intersect(cu));
+                lemma_adjacent_quorums_meet(chain(ds, ka), chain_out(ds, ka), chain(ds, ku), chain_out(ds, ku), cq, vq);
             } else {
                 lemma_chain_adjacent_configs(ds, ku, ka);
-                lemma_adjacent_majorities_meet(chain(ds, ku), chain(ds, ka), vs.intersect(cu), cv.intersect(ca));
+                lemma_adjacent_quorums_meet(chain(ds, ku), chain_out(ds, ku), chain(ds, ka), chain_out(ds, ka), vq, cq);
             }
         }
-        let w = choose |w: int| #![auto] cv.intersect(ca).contains(w) && vs.intersect(cu).contains(w);
+        let w = choose |w: int| #![auto] cq.contains(w) && vq.contains(w);
         assert(cv.contains(w) && vs.contains(w));
         lemma_shared_voter_contra(ds, sid, w);
     }
@@ -710,8 +708,9 @@ verus! {
         lemma_term_cert_entries(ds, ts, j2, j1);
         assert(0 <= ka <= kc <= ds.commit_log.len());
         lemma_chain_adjacent_configs(ds, ka, kc);
-        lemma_adjacent_majorities_meet(chain(ds, ka), chain(ds, kc), cv.intersect(ca), cert.quorum);
-        let w = choose |w: int| #![auto] cv.intersect(ca).contains(w) && cert.quorum.contains(w);
+        let cq = cv.intersect(voters_of(s));
+        lemma_adjacent_quorums_meet(chain(ds, ka), chain_out(ds, ka), chain(ds, kc), chain_out(ds, kc), cq, cert.quorum);
+        let w = choose |w: int| #![auto] cq.contains(w) && cert.quorum.contains(w);
         assert(cv.contains(w) && cert.quorum.contains(w));
         // every term in (ts, t] carries term_log[ts]'s prefix up to nc
         assert forall |t2: int| #![trigger ds.term_log.dom().contains(t2)]

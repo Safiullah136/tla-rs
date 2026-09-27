@@ -116,7 +116,10 @@ pub struct TranspilerConfig {
 
     /// Clone strategy per exec type.
     /// Determines how #[derive(Clone)] or manual Clone impl is generated.
-    /// Values: "derive" (default), "external_body" (for types containing HashSet)
+    /// Values: "derive" (default), "external_body" (for types containing HashSet),
+    /// "verified" (a hand-rolled field-by-field clone whose ensures is view equality,
+    /// for structs and for enums whose payload holds a HashSet: those are not Copy, so
+    /// a derived Clone is opaque to the verifier)
     /// Key: exec type name (e.g., "CElectionState")
     #[serde(default)]
     pub clone_strategy: HashMap<String, String>,

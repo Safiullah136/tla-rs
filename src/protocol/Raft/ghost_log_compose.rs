@@ -253,6 +253,8 @@ pub open spec fn ds_init(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>) -> RaftD
         term_conf_index: Map::<int, int>::empty(),
         term_commit_config: Map::<int, Set<int>>::empty(),
         term_commit_conf_index: Map::<int, int>::empty(),
+        term_outgoing: Map::<int, Set<int>>::empty(),
+        term_commit_outgoing: Map::<int, Set<int>>::empty(),
         conf_certs: Map::<int, LConfCert>::empty(),
         term_conf_certs: Map::<(int, int), LConfCert>::empty(),
         vote_log: Map::<(int, int), Seq<LLogEntry>>::empty(),
@@ -282,7 +284,7 @@ pub open spec fn hist_step(
                 ds.term_commit
             },
         term_commit_quorum: if became_leader(s, s_) {
-                ds.term_commit_quorum.insert(t, s_.config)
+                ds.term_commit_quorum.insert(t, voters_of(s_))
             } else if leader_committed(s, s_) {
                 ds.term_commit_quorum.insert(t, replicators(s, c, s_.commit_index))
             } else {
@@ -292,15 +294,17 @@ pub open spec fn hist_step(
         term_conf_index: if became_leader(s, s_) { ds.term_conf_index.insert(t, s_.conf_index) } else { ds.term_conf_index },
         term_commit_config: if became_leader(s, s_) || leader_committed(s, s_) { ds.term_commit_config.insert(t, s.config) } else { ds.term_commit_config },
         term_commit_conf_index: if became_leader(s, s_) || leader_committed(s, s_) { ds.term_commit_conf_index.insert(t, s.conf_index) } else { ds.term_commit_conf_index },
+        term_outgoing: if became_leader(s, s_) { ds.term_outgoing.insert(t, s_.outgoing) } else { ds.term_outgoing },
+        term_commit_outgoing: if became_leader(s, s_) || leader_committed(s, s_) { ds.term_commit_outgoing.insert(t, s.outgoing) } else { ds.term_commit_outgoing },
         conf_certs: if leader_committed(s, s_) && s_.commit_index > ds.commit_log.len() {
                 add_conf_certs(ds.conf_certs, s_.log, ds.commit_log.len() as int, s_.commit_index,
-                    LConfCert { term: t, config: s.config, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index })
+                    LConfCert { term: t, config: s.config, outgoing: s.outgoing, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index })
             } else {
                 ds.conf_certs
             },
         term_conf_certs: if leader_committed(s, s_) {
                 add_term_conf_certs(ds.term_conf_certs, s_.log, s.commit_index, s_.commit_index,
-                    LConfCert { term: t, config: s.config, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index })
+                    LConfCert { term: t, config: s.config, outgoing: s.outgoing, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index })
             } else {
                 ds.term_conf_certs
             },

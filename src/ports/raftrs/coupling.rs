@@ -1445,7 +1445,27 @@ impl<T: Storage> Raft<T> {
             pending_reads: self.reads_view(),
             served_ctxs: self.served_g@,
             config: self.config_view(),
+            outgoing: self.outgoing_view(),
             conf_index: self.conf_g@,
+        }
+    }
+
+    /// [A9-2] The outgoing half of a joint configuration, as server indices
+    /// (empty in a stable configuration: the gate, until A9-2 lands).
+    pub open spec fn outgoing_view(&self) -> Set<int> {
+        idx_view(self.universe(), self.prs.conf.voters.outgoing_view())
+    }
+
+    /// [A9-2] Under the gate the configuration is stable: the outgoing view is empty.
+    pub proof fn lemma_outgoing_view_empty(&self)
+        requires self.prs.conf.voters.outgoing_view() == Set::<u64>::empty(),
+        ensures self.outgoing_view() =~= Set::<int>::empty(), stable(self.outgoing_view()),
+    {
+        broadcast use vstd::set::Set::lemma_map_contains;
+        assert forall|x: int| !self.outgoing_view().contains(x) by {
+            if self.outgoing_view().contains(x) {
+                let v = choose|v: u64| #[trigger] self.prs.conf.voters.outgoing_view().contains(v) && x == rank(self.universe(), v);
+            }
         }
     }
 
@@ -1591,7 +1611,7 @@ impl<T: Storage> Raft<T> {
             self.r.read_only.status_at(self.r.read_only.pos_of(ctx)).acks@ == acks,
             r <==> (self.voters().len() == 0
                 || self.voters().filter(|x: u64| acks.contains(x)).len() >= self.voters().len() / 2 + 1),
-        ensures r <==> read_quorum_reached(self.reads_view(), ctx_view(ctx), self.config_view()),
+        ensures r <==> read_quorum_reached(self.reads_view(), ctx_view(ctx), self.config_view(), self.outgoing_view()),
     {
         let voters = self.voters();
         let u = self.universe();
@@ -1615,7 +1635,7 @@ impl<T: Storage> Raft<T> {
         assert(self.config_view().len() == voters.len());
         assert(majority(self.config_view()) == voters.len() / 2 + 1);
         self.lemma_reads_view_distinct();
-        if read_quorum_reached(self.reads_view(), cv, self.config_view()) {
+        if read_quorum_reached(self.reads_view(), cv, self.config_view(), self.outgoing_view()) {
             let j = choose|j: int| 0 <= j < self.reads_view().len() && (#[trigger] self.reads_view()[j]).ctx == cv
                 && self.reads_view()[j].acks.intersect(self.config_view()).len() as int >= majority(self.config_view());
             assert(j == k);
@@ -1705,12 +1725,12 @@ impl<T: Storage> Raft<T> {
 
     /// [A8] A read queued with the leader's own acknowledgement alone has no
     /// quorum on a cluster of two or more voters.
-    pub proof fn lemma_read_request_no_quorum(reads: Seq<LReadReq>, req: LReadReq, config: Set<int>, my_id: int)
+    pub proof fn lemma_read_request_no_quorum(reads: Seq<LReadReq>, req: LReadReq, config: Set<int>, outgoing: Set<int>, my_id: int)
         requires
             !read_ctxs(reads).contains(req.ctx),
             req.acks == Set::<int>::empty().insert(my_id),
             majority(config) >= 2,
-        ensures !read_quorum_reached(reads.push(req), req.ctx, config),
+        ensures !read_quorum_reached(reads.push(req), req.ctx, config, outgoing),
     {
         assert(req.acks.len() == 1) by {
             vstd::set::lemma_set_insert_len(Set::<int>::empty(), my_id);
@@ -2901,6 +2921,10 @@ impl<T: Storage> Raft<T> {
             }
         }
         vstd::set_lib::lemma_len_subset(wi, counted);
+        // [A9-2] the configuration is stable, so the replicators are counted over `config`
+        self.lemma_outgoing_view_empty();
+        assert(voters_of(s) =~= s.config);
+        assert(replicator_set(s, c, idx) =~= counted);
         assert(replicator_count(s, c, idx) == counted.len());
     }
 
@@ -3837,6 +3861,7 @@ impl<T: Storage> Raft<T> {
             self.r.read_only.len() == 0,
             self.served_g@ == Set::<int>::empty(),
             self.conf_g@ == 0, // [A9]
+            self.prs.conf.voters.outgoing_view() == Set::<u64>::empty(), // [A9-2]
         ensures
             replay(self.log@) == init_state(),
             self.state_view() == (LState { config: self.config_view(), ..init_state() }),
@@ -3847,6 +3872,7 @@ impl<T: Storage> Raft<T> {
     {
         assert(self.r.raft_log.log_view() =~= Seq::<LLogEntry>::empty());
         assert(self.reads_view() =~= Seq::<LReadReq>::empty());
+        self.lemma_outgoing_view_empty();
         assert(replay(self.log@) == init_state());
         lemma_empty_log_refines(self.c@);
         lemma_routed_empty();

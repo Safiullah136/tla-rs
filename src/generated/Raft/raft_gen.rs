@@ -167,6 +167,7 @@ ensures
         pending_reads: Arc::new(vec![]),
         served_ctxs: Arc::new(HashSet::new()),
         config: Arc::new(HashSet::new()),
+        outgoing: Arc::new(HashSet::new()),
         conf_index: 0u64,
         role: CServerRole::Follower,
     };
@@ -206,6 +207,7 @@ ensures
     pending_reads: Arc::new(vec![]),
     served_ctxs: Arc::new(HashSet::new()),
     config: s.config.clone(),
+    outgoing: s.outgoing.clone(),
     conf_index: s.conf_index.clone(),
 }, vec![CRaftMessage::RequestVote {
     term: (s.current_term + 1),
@@ -260,6 +262,7 @@ ensures
     pending_reads: Arc::new(vec![]),
     served_ctxs: Arc::new(HashSet::new()),
     config: s.config.clone(),
+    outgoing: s.outgoing.clone(),
     conf_index: s.conf_index.clone(),
 }, vec![CRaftMessage::VoteResponse {
     term: (*candidate_term),
@@ -305,6 +308,7 @@ ensures
     pending_reads: clone_pending_reads(&s.pending_reads),
     served_ctxs: s.served_ctxs.clone(),
     config: s.config.clone(),
+    outgoing: s.outgoing.clone(),
     conf_index: s.conf_index.clone(),
 }, vec![]) }
     };
@@ -345,6 +349,7 @@ ensures
     pending_reads: Arc::new(vec![]),
     served_ctxs: Arc::new(HashSet::new()),
     config: s.config.clone(),
+    outgoing: s.outgoing.clone(),
     conf_index: s.conf_index.clone(),
 }, vec![])
     };
@@ -384,6 +389,7 @@ ensures
     pending_reads: Arc::new(vec![]),
     served_ctxs: Arc::new(HashSet::new()),
     config: s.config.clone(),
+    outgoing: s.outgoing.clone(),
     conf_index: s.conf_index.clone(),
 }, vec![])
     };
@@ -413,6 +419,9 @@ ensures
     value: (*value),
     change: CConfChange::NoChange,
 });
+        proof {
+            lemma_log_push_map_commute(s.log@, __log@.last());
+        }
         { proof {
             lemma_empty_msg_map();
         }; (CState {
@@ -428,13 +437,13 @@ ensures
     pending_reads: clone_pending_reads(&s.pending_reads),
     served_ctxs: s.served_ctxs.clone(),
     config: s.config.clone(),
+    outgoing: s.outgoing.clone(),
     conf_index: s.conf_index.clone(),
 }, vec![]) }
     };
     proof {
         lemma_empty_log_map();
         lemma_empty_pending_reads_map();
-        lemma_log_push_map_commute(s.log@, CLogEntry { term: s.current_term, value: *value, change: CConfChange::NoChange });
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty());
     }
     result
@@ -476,6 +485,7 @@ ensures
     pending_reads: clone_pending_reads(&s.pending_reads),
     served_ctxs: s.served_ctxs.clone(),
     config: s.config.clone(),
+    outgoing: s.outgoing.clone(),
     conf_index: s.conf_index.clone(),
 }, vec![]) }
     };
@@ -521,6 +531,7 @@ ensures
     pending_reads: clone_pending_reads(&s.pending_reads),
     served_ctxs: s.served_ctxs.clone(),
     config: s.config.clone(),
+    outgoing: s.outgoing.clone(),
     conf_index: s.conf_index.clone(),
 }, vec![])
     };
@@ -599,6 +610,7 @@ ensures
     pending_reads: clone_pending_reads(&s.pending_reads),
     served_ctxs: s.served_ctxs.clone(),
     config: s.config.clone(),
+    outgoing: s.outgoing.clone(),
     conf_index: s.conf_index.clone(),
 }, vec![CRaftMessage::AppendEntries {
     term: s.current_term.clone(),
@@ -635,11 +647,13 @@ ensures
     let result = {
         let mut __log = clone_log_inner(&s.log);
         if ae_has_entry {
-                        __log.push(CLogEntry {
+                        { __log.push(CLogEntry {
     term: (*ae_term),
     value: (*ae_value),
     change: ae_change.clone(),
-});
+}); proof {
+                lemma_log_push_map_commute(s.log@, __log@.last());
+            } }
             
 
         };
@@ -671,6 +685,7 @@ ensures
     pending_reads: Arc::new(vec![]),
     served_ctxs: Arc::new(HashSet::new()),
     config: s.config.clone(),
+    outgoing: s.outgoing.clone(),
     conf_index: s.conf_index.clone(),
     role: CServerRole::Follower,
 }, vec![CRaftMessage::AppendResponse {
@@ -689,7 +704,6 @@ ensures
         lemma_empty_set_map();
         lemma_empty_log_map();
         lemma_empty_pending_reads_map();
-        lemma_log_push_map_commute(s.log@, CLogEntry { term: *ae_term, value: *ae_value, change: *ae_change });
         assert(result.1@.map(|i: int, p: CRaftMessage| p@) =~= Seq::empty().push(result.1@[0]@));
     }
     result
@@ -729,6 +743,7 @@ ensures
     pending_reads: clone_pending_reads(&s.pending_reads),
     served_ctxs: s.served_ctxs.clone(),
     config: s.config.clone(),
+    outgoing: s.outgoing.clone(),
     conf_index: s.conf_index.clone(),
 }, vec![]) }
     };
@@ -877,6 +892,7 @@ ensures
     pending_reads: Arc::new(vec![]),
     served_ctxs: Arc::new(HashSet::new()),
     config: s.config.clone(),
+    outgoing: s.outgoing.clone(),
     conf_index: s.conf_index.clone(),
     role: CServerRole::Leader,
 }, vec![]) }

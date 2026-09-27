@@ -51,6 +51,7 @@ verus! {
         &&& s.pending_reads == Seq::<LReadReq>::empty()
         &&& s.served_ctxs == Set::<int>::empty()
         &&& s.config == Set::<int>::empty()   // [A9] no configuration loaded yet (LLoadConfig)
+        &&& s.outgoing == Set::<int>::empty()   // [A9-2] stable
         &&& s.conf_index == 0int
     }
 
@@ -84,6 +85,7 @@ verus! {
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
             config: s.config,
+            outgoing: s.outgoing,
             conf_index: s.conf_index,
         })
         &&& sent_packets == seq![LRaftMessage::RequestVote {
@@ -121,6 +123,7 @@ verus! {
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
             config: s.config,
+            outgoing: s.outgoing,
             conf_index: s.conf_index,
         })
         &&& sent_packets == seq![LRaftMessage::VoteResponse {
@@ -178,6 +181,7 @@ verus! {
             pending_reads: s.pending_reads,
             served_ctxs: s.served_ctxs,
             config: s.config,
+            outgoing: s.outgoing,
             conf_index: s.conf_index,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
@@ -202,6 +206,7 @@ verus! {
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
             config: s.config,
+            outgoing: s.outgoing,
             conf_index: s.conf_index,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
@@ -252,6 +257,7 @@ verus! {
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
             config: s.config,
+            outgoing: s.outgoing,
             conf_index: s.conf_index,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
@@ -334,6 +340,7 @@ verus! {
             pending_reads: s.pending_reads,
             served_ctxs: s.served_ctxs,
             config: s.config,
+            outgoing: s.outgoing,
             conf_index: s.conf_index,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
@@ -410,6 +417,7 @@ verus! {
         &&& s_.pending_reads == s.pending_reads
         &&& s_.served_ctxs == s.served_ctxs
         &&& s_.config == s.config
+        &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -467,6 +475,7 @@ verus! {
             pending_reads: s.pending_reads,
             served_ctxs: s.served_ctxs,
             config: s.config,
+            outgoing: s.outgoing,
             conf_index: s.conf_index,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
@@ -778,16 +787,27 @@ verus! {
         if s.commit_index == 0 { 0int } else { s.log[s.commit_index - 1].term }
     }
 
-    /// Spec helper: count of servers that have replicated log up to `idx`.
-    /// The leader itself counts (it has the entry), and followers are tracked
-    /// via match_index. Used as a transpiler-friendly replacement for the
-    /// existential quorum quantifier in LAdvanceCommitIndex.
-    pub open spec fn replicator_count(s: LState, c: LConstants, idx: int) -> int {
-        s.config.filter(|v: int|
+    /// [A9-2] The voters of the applied configuration: the incoming half and,
+    /// in a joint configuration, the outgoing half too (raft-rs `JointConfig`).
+    pub open spec fn voters_of(s: LState) -> Set<int> {
+        s.config.union(s.outgoing)
+    }
+
+    /// Spec helper: the servers that have replicated the log up to `idx`, among
+    /// the voters. The leader itself counts (it has the entry), and followers
+    /// are tracked via match_index.
+    pub open spec fn replicator_set(s: LState, c: LConstants, idx: int) -> Set<int> {
+        voters_of(s).filter(|v: int|
             v == c.my_id
             || (s.match_index.contains_key(v as u64)
                 && s.match_index[v as u64] as int >= idx)
-        ).len() as int
+        )
+    }
+
+    /// The number of replicators (a transpiler-friendly count; the joint
+    /// quorum test itself is `commit_quorum_ok`).
+    pub open spec fn replicator_count(s: LState, c: LConstants, idx: int) -> int {
+        replicator_set(s, c, idx).len() as int
     }
 
     // ----------------------------------------------------------------------
@@ -800,33 +820,113 @@ verus! {
         config.len() as int / 2 + 1
     }
 
-    /// The leader may commit `idx`: a majority of its applied configuration
+    /// `q` holds a majority of `cfg`.
+    pub open spec fn majority_of(q: Set<int>, cfg: Set<int>) -> bool {
+        q.intersect(cfg).len() as int >= majority(cfg)
+    }
+
+    /// [A9-2] A stable configuration has no outgoing half.
+    pub open spec fn stable(outgoing: Set<int>) -> bool {
+        outgoing =~= Set::<int>::empty()
+    }
+
+    /// [A9-2] `q` is a quorum of the applied configuration `(config, outgoing)`:
+    /// a majority of the voters and, in a joint configuration, of the outgoing
+    /// half as well (raft-rs `JointConfig::vote_result` / `committed_index`:
+    /// both halves must agree; the thesis's C_old,new).
+    pub open spec fn quorum_ok(q: Set<int>, config: Set<int>, outgoing: Set<int>) -> bool {
+        &&& majority_of(q, config)
+        &&& (stable(outgoing) || majority_of(q, outgoing))
+    }
+
+    /// The leader may commit `idx`: a quorum of its applied configuration
     /// has replicated it (raft-rs `maximal_committed_index` over
     /// `conf.voters`; the leader counts only while it is a voter).
     pub open spec fn commit_quorum_ok(s: LState, c: LConstants, idx: int) -> bool {
-        replicator_count(s, c, idx) >= majority(s.config)
+        quorum_ok(replicator_set(s, c, idx), s.config, s.outgoing)
     }
 
-    /// A candidate has the election: the votes it holds from members of its
-    /// applied configuration are a majority of it (raft-rs `vote_result` over
-    /// `conf.voters`; a vote from a non-voter is recorded but not counted).
+    /// A candidate has the election: the votes it holds form a quorum of its
+    /// applied configuration (raft-rs `vote_result` over `conf.voters`; a vote
+    /// from a non-voter is recorded but not counted).
     pub open spec fn election_quorum_ok(s: LState) -> bool {
-        s.votes_granted.intersect(s.config).len() as int >= majority(s.config)
+        quorum_ok(s.votes_granted, s.config, s.outgoing)
     }
 
     /// `election_quorum_ok` after one more vote is counted.
     pub open spec fn election_quorum_after(s: LState, voter: int) -> bool {
-        s.votes_granted.insert(voter).intersect(s.config).len() as int >= majority(s.config)
+        quorum_ok(s.votes_granted.insert(voter), s.config, s.outgoing)
     }
 
-    /// The configuration after one change (raft-rs `Changer::simple` with one
-    /// AddNode / RemoveNode: an add of a member or a remove of a non-member is
-    /// a no-op; the empty configuration is allowed).
-    pub open spec fn apply_change(config: Set<int>, change: LConfChange) -> Set<int> {
+    /// [A9-2] What raft-rs's leader checks before it appends a configuration
+    /// entry (`step_leader`, MsgPropose; it turns a refused proposal into an
+    /// empty normal entry, `LClientRequest`): a change of the voters or an
+    /// entry into joint only from a stable configuration, a leave only from a
+    /// joint one.
+    pub open spec fn change_legal(config: Set<int>, outgoing: Set<int>, change: LConfChange) -> bool {
         match change {
-            LConfChange::NoChange => config,
-            LConfChange::AddVoter { node } => config.insert(node),
-            LConfChange::RemoveVoter { node } => config.remove(node),
+            LConfChange::NoChange => false,
+            LConfChange::LeaveJoint => !stable(outgoing),
+            _ => stable(outgoing),
+        }
+    }
+
+    /// [A9-2] What raft-rs's `Changer` accepts when the entry is applied
+    /// (`check_invariants`): on top of `change_legal`, never down to no
+    /// voters, and a joint entry from a non-empty configuration with disjoint
+    /// adds and removes. An entry it refuses leaves the configuration as it
+    /// is (raft-rs returns the error to the host; a host under the certificate
+    /// never applies such an entry, `apply_pre`).
+    pub open spec fn change_applies(config: Set<int>, outgoing: Set<int>, change: LConfChange) -> bool {
+        &&& change_legal(config, outgoing, change)
+        &&& match change {
+            LConfChange::RemoveVoter { node } => !(config.remove(node) =~= Set::<int>::empty()),
+            LConfChange::EnterJoint { adds, removes } => {
+                &&& !(config =~= Set::<int>::empty())
+                &&& adds.disjoint(removes)
+                &&& !(config.difference(removes).union(adds) =~= Set::<int>::empty())
+            },
+            _ => true,
+        }
+    }
+
+    /// [A9-2] The nodes a change names are servers of the cluster.
+    pub open spec fn change_in_universe(c: LConstants, change: LConfChange) -> bool {
+        match change {
+            LConfChange::AddVoter { node } => c.servers.contains(node),
+            LConfChange::EnterJoint { adds, removes } => adds.subset_of(c.servers),
+            _ => true,
+        }
+    }
+
+    /// The voters after one change is applied (raft-rs `Changer`; a change the
+    /// changer refuses leaves the configuration as it is, so the function is
+    /// total).
+    pub open spec fn config_after(config: Set<int>, outgoing: Set<int>, change: LConfChange) -> Set<int> {
+        if !change_applies(config, outgoing, change) {
+            config
+        } else {
+            match change {
+                LConfChange::NoChange => config,
+                LConfChange::AddVoter { node } => config.insert(node),
+                LConfChange::RemoveVoter { node } => config.remove(node),
+                LConfChange::EnterJoint { adds, removes } => config.difference(removes).union(adds),
+                LConfChange::LeaveJoint => config,
+            }
+        }
+    }
+
+    /// [A9-2] The outgoing half after one change: entering joint keeps the old
+    /// voters as the outgoing half, leaving drops it.
+    pub open spec fn outgoing_after(config: Set<int>, outgoing: Set<int>, change: LConfChange) -> Set<int> {
+        if !change_applies(config, outgoing, change) {
+            outgoing
+        } else {
+            match change {
+                LConfChange::EnterJoint { adds, removes } => config,
+                LConfChange::LeaveJoint => Set::<int>::empty(),
+                _ => outgoing,
+            }
         }
     }
 

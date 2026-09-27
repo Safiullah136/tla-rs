@@ -88,7 +88,7 @@ verus! {
                     &&& ds_.term_leader[t] == st.server_id
                     &&& ds_.term_voters[t] == ds_.server_states[st.server_id].votes_granted
                     &&& ds_.term_commit[t] == 0
-                    &&& ds_.term_commit_quorum[t] == ds_.server_states[st.server_id].config
+                    &&& ds_.term_commit_quorum[t] == voters_of(ds_.server_states[st.server_id])
                     &&& ds_.term_leader.dom().contains(t) && ds_.term_voters.dom().contains(t)
                     &&& ds_.term_commit.dom().contains(t) && ds_.term_commit_quorum.dom().contains(t)
                 })
@@ -218,17 +218,14 @@ verus! {
     pub proof fn lemma_replicators(s: LState, c: LConstants, n_: int)
         ensures
             replicators(s, c, n_).len() == replicator_count(s, c, n_),
-            replicators(s, c, n_).subset_of(s.config),
+            replicators(s, c, n_).subset_of(voters_of(s)),
+            replicators(s, c, n_) == replicator_set(s, c, n_),
             forall |w: int| #[trigger] replicators(s, c, n_).contains(w) ==>
-                s.config.contains(w)
+                voters_of(s).contains(w)
                 && (w == c.my_id || (s.match_index.contains_key(w as u64) && s.match_index[w as u64] as int >= n_)),
     {
         let r = replicators(s, c, n_);
-        let r2 = s.config.filter(|v: int|
-            v == c.my_id
-            || (s.match_index.contains_key(v as u64)
-                && s.match_index[v as u64] as int >= n_));
-        assert(r =~= r2);
+        assert(r =~= replicator_set(s, c, n_));
     }
 
     /// At an AdvanceCommit step the leader's log agrees with commit_log on
@@ -245,8 +242,8 @@ verus! {
                 &&& ds.term_log.dom().contains(t) && ds.term_log[t] == s.log && ds.term_leader[t] == st.server_id
                 &&& s.commit_index < nci <= s.log.len()
                 &&& s.log[nci - 1].term == t
-                // [A9] the replicators are a majority of the leader's applied configuration
-                &&& is_majority_of(q, s.config)
+                // [A9] the replicators are a quorum of the leader's applied configuration
+                &&& is_quorum_of(q, s.config, s.outgoing)
                 &&& (forall |w: int| #[trigger] q.contains(w) ==> 0 <= w < ds.num_servers && replicated(ds, t, nci, w))
                 &&& (forall |u: int| #![trigger ds.term_log.dom().contains(u)]
                         ds.term_log.dom().contains(u) && u > t ==> prefix_eq(ds.term_log[u], s.log, nci))
@@ -278,17 +275,13 @@ verus! {
         lemma_replicators(s, c, nci);
         let q = replicators(s, c, nci);
         assert(commit_quorum_ok(s, c, nci));
-        assert(q.len() as int >= majority(s.config));
-        assert(s.config.len() > 0) by {
-            if s.config.len() == 0 {
-                vstd::set_lib::lemma_len_subset(q, s.config);
-            }
-        }
-        assert(is_majority_of(q, s.config));
+        lemma_quorum_of_replicators(s, c, nci);
+        assert(is_quorum_of(q, s.config, s.outgoing));
         lemma_leader_applied_point(ds, sid);
         assert forall |w: int| #[trigger] q.contains(w) implies 0 <= w < ds.num_servers && replicated(ds, t, nci, w) by {
-            assert(s.config.contains(w));
+            assert(voters_of(s).contains(w));
             assert(s.config.subset_of(Set::<int>::range(0, ds.num_servers)));
+            assert(s.outgoing.subset_of(Set::<int>::range(0, ds.num_servers)));
             if w == c.my_id {
                 assert(w == sid);
                 assert(ds.term_leader[t] == w);
@@ -366,7 +359,7 @@ verus! {
                 &&& ds.term_log.dom().contains(t) && ds.term_log[t] == s.log && ds.term_leader[t] == st.server_id
                 &&& s.commit_index < nci <= s.log.len()
                 &&& s.log[nci - 1].term == t
-                &&& is_majority_of(q, s.config)
+                &&& is_quorum_of(q, s.config, s.outgoing)
                 &&& (forall |w: int| #[trigger] q.contains(w) ==> 0 <= w < ds.num_servers && replicated(ds, t, nci, w))
             }),
         ensures ({
@@ -383,7 +376,7 @@ verus! {
         let q = replicators(s, c, nci);
         let kq = s.conf_index;
         lemma_leader_applied_point(ds, st.server_id);
-        assert(is_majority_of(q, chain(ds, kq)));
+        assert(is_quorum_of(q, chain(ds, kq), chain_out(ds, kq)));
         assert(conf_lag_log(s.log, kq));
         lemma_transfer_inv_from_election_inv(ds);
         assert forall |u: int| #![trigger ds.term_log.dom().contains(u)]
@@ -411,7 +404,9 @@ verus! {
             let s = ds.server_states[i];
             &&& loaded(s)
             &&& s.config == chain(ds, s.conf_index)
+            &&& s.outgoing == chain_out(ds, s.conf_index)
             &&& s.config.subset_of(Set::<int>::range(0, ds.num_servers))
+            &&& s.outgoing.subset_of(Set::<int>::range(0, ds.num_servers))
             &&& 0 <= s.conf_index <= s.commit_index <= ds.commit_log.len()
             &&& conf_lag_log(s.log, s.conf_index)
             &&& ds.term_log.dom().contains(s.current_term)

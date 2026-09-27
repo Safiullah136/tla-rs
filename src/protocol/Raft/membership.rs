@@ -32,7 +32,7 @@ verus! {
     /// configuration (`promotable`), and no committed configuration entry is
     /// waiting to be applied. Attached at the LNextAtomic disjunct level.
     pub open spec fn timeout_ok(s: LState, c: LConstants) -> bool {
-        &&& s.config.contains(c.my_id)
+        &&& voters_of(s).contains(c.my_id)   // [A9-2] a voter of either half (raft-rs `JointConfig::contains`)
         &&& committed_confs_applied(s)
     }
 
@@ -50,7 +50,10 @@ verus! {
     ) -> bool {
         &&& s.role is Leader
         &&& !(change is NoChange)
-        &&& (change is AddVoter ==> c.servers.contains(change->AddVoter_node))   // a server of the cluster
+        &&& change_in_universe(c, change)   // the nodes named are servers of the cluster
+        // [A9-2] a change the changer accepts against the applied configuration
+        // (raft-rs `check_conf_change_proposals` turns any other into an empty entry)
+        &&& change_legal(s.config, s.outgoing, change)
         &&& confs_applied(s)
         // raft-rs does not wait for an entry of its own term to be committed
         // (`pending_conf_index` is the last index BEFORE the term's no-op); the
@@ -63,20 +66,14 @@ verus! {
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
-    /// [A9] The leader's replication table after a change: a node leaving the
-    /// configuration, or joining it afresh, is forgotten (raft-rs `apply_conf`
-    /// drops the removed node's Progress and creates a fresh one, matched 0,
-    /// for a node it did not track); a node already in the configuration
-    /// keeps its entry. Safe: the table only shrinks.
-    // Opaque: the apply action's frame is compared as a term everywhere except where the
-    // table is read (`MatchIndexFromResponses`'s induction, the port's `apply_conf_change`).
-    #[verifier::opaque]
-    pub open spec fn match_after_change(m: Map<u64, u64>, config: Set<int>, change: LConfChange) -> Map<u64, u64> {
-        match change {
-            LConfChange::NoChange => m,
-            LConfChange::AddVoter { node } => if config.contains(node) { m } else { m.remove(node as u64) },
-            LConfChange::RemoveVoter { node } => m.remove(node as u64),
-        }
+    /// [A9] The leader's replication table after a change: a table that keeps
+    /// some of the old entries, unchanged, and nothing else (raft-rs
+    /// `apply_conf` drops a removed node's Progress, keeps an outgoing or
+    /// demoted node's, and creates a fresh one, matched 0 -- which the view
+    /// does not show -- for a node it did not track). Safe: the table only
+    /// shrinks, so every entry is still backed by a response.
+    pub open spec fn match_shrunk(m_: Map<u64, u64>, m: Map<u64, u64>) -> bool {
+        forall |k: u64| #[trigger] m_.contains_key(k) ==> m.contains_key(k) && m_[k] == m[k]
     }
 
     /// [A9] The host applies the next committed configuration entry
@@ -91,13 +88,15 @@ verus! {
         &&& s.conf_index < i <= s.commit_index
         &&& conf_entry_at(s, i)
         &&& no_conf_entry_in(s, s.conf_index, i - 1)
-        &&& (s.conf_index == 0 ==> s.config == c.init_config)   // the configuration has been loaded (raft-rs: at construction)
+        &&& (s.conf_index == 0 ==> s.config == c.init_config && stable(s.outgoing))   // the configuration has been loaded (raft-rs: at construction)
         &&& s_ == (LState {
-            config: apply_change(s.config, s.log[i - 1].change),
+            config: config_after(s.config, s.outgoing, s.log[i - 1].change),
+            outgoing: outgoing_after(s.config, s.outgoing, s.log[i - 1].change),
             conf_index: i,
-            match_index: match_after_change(s.match_index, s.config, s.log[i - 1].change),
+            match_index: s_.match_index,
             ..s
         })
+        &&& match_shrunk(s_.match_index, s.match_index)
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 }

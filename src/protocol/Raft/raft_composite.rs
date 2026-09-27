@@ -49,6 +49,7 @@ verus! {
         &&& s_.pending_reads == s.pending_reads
         &&& s_.served_ctxs == s.served_ctxs
         &&& s_.config == s.config
+        &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
         &&& sent_packets == seq![LRaftMessage::AppendEntries {
             term: s.current_term,
@@ -95,6 +96,7 @@ verus! {
         &&& s_.pending_reads == Seq::<LReadReq>::empty()
         &&& s_.served_ctxs == Set::<int>::empty()
         &&& s_.config == s.config
+        &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
         &&& sent_packets == seq![LRaftMessage::AppendResponse {
             term: ae_term,
@@ -135,6 +137,7 @@ verus! {
         &&& s_.pending_reads == s.pending_reads
         &&& s_.served_ctxs == s.served_ctxs
         &&& s_.config == s.config
+        &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -252,6 +255,7 @@ verus! {
         &&& s_.pending_reads == Seq::<LReadReq>::empty()
         &&& s_.served_ctxs == Set::<int>::empty()
         &&& s_.config == s.config
+        &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }

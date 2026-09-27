@@ -343,7 +343,7 @@ impl TypeGenerator {
             self.validity_predicate_name, self.validity_predicate_name,
         ));
         for field in fields {
-            if Self::is_spec_equality_comparable(&field.ty) {
+            if self.is_exec_equality_comparable(&field.ty) {
                 code.push_str(&format!(
                     "{}    res.{} == self.{},\n",
                     self.indent, field.name, field.name,
@@ -414,6 +414,16 @@ impl TypeGenerator {
             | Type::Set(_)
             | Type::Map(_, _)
             | Type::Tuple(_) => false,
+        }
+    }
+
+    /// A field whose clone is provably equal to the original as an exec value:
+    /// scalars, and named types that are Copy. A named type carrying a
+    /// `HashSet` (a verified clone gives only `res@ == self@`) is not.
+    fn is_exec_equality_comparable(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Named(_) => self.is_copy_scalar_type_for_clone_up_to_view(ty),
+            _ => Self::is_spec_equality_comparable(ty),
         }
     }
 
@@ -593,7 +603,7 @@ impl TypeGenerator {
         if clone_strat == "external_body" {
             self.generate_external_body_clone(&exec_name, &[], &mut code);
         } else if clone_strat == "verified" {
-            self.generate_verified_clone(&exec_name, &[], &mut code);
+            self.generate_verified_clone_enum(&exec_name, &spec.variants, &mut code);
         }
 
         // Generate well_formed predicate unless this type is configured for manual validity impl.
@@ -608,6 +618,78 @@ impl TypeGenerator {
         }
 
         GeneratedCode { code, warnings }
+    }
+
+    /// Verified `Clone` for an enum whose payload is not `Copy` (a derived
+    /// `Clone` would be opaque to every proof): each variant is rebuilt field
+    /// by field -- scalars copied, `HashSet<u64>` through `clone_hashset_u64`,
+    /// anything else through its own specified clone -- so `res@ == self@` is
+    /// proved rather than trusted.
+    fn generate_verified_clone_enum(
+        &self,
+        exec_name: &str,
+        variants: &[VariantDef],
+        code: &mut String,
+    ) {
+        code.push_str(&format!("impl Clone for {} {{\n", exec_name));
+        code.push_str(&format!(
+            "{}fn clone(&self) -> (res: Self)\n{}ensures\n{}    res@ == self@,\n{}    res.{}() == self.{}(),\n{}{{\n{}    match self {{\n",
+            self.indent, self.indent, self.indent, self.indent,
+            self.validity_predicate_name, self.validity_predicate_name,
+            self.indent, self.indent,
+        ));
+        for variant in variants {
+            let vn = self.get_exec_variant_name(&variant.name);
+            let arm = match &variant.fields {
+                VariantFields::Unit => format!("{}::{} => {}::{},", exec_name, vn, exec_name, vn),
+                VariantFields::Tuple(types) => {
+                    let names: Vec<String> = (0..types.len()).map(|i| format!("f{}", i)).collect();
+                    let clones: Vec<String> = names
+                        .iter()
+                        .zip(types.iter())
+                        .map(|(n, t)| self.clone_bound_field(n, t))
+                        .collect();
+                    format!(
+                        "{}::{}({}) => {}::{}({}),",
+                        exec_name,
+                        vn,
+                        names.join(", "),
+                        exec_name,
+                        vn,
+                        clones.join(", ")
+                    )
+                }
+                VariantFields::Struct(fields) => {
+                    let names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+                    let clones: Vec<String> = fields
+                        .iter()
+                        .map(|f| format!("{}: {}", f.name, self.clone_bound_field(&f.name, &f.ty)))
+                        .collect();
+                    format!(
+                        "{}::{} {{ {} }} => {}::{} {{ {} }},",
+                        exec_name,
+                        vn,
+                        names.join(", "),
+                        exec_name,
+                        vn,
+                        clones.join(", ")
+                    )
+                }
+            };
+            code.push_str(&format!("{}        {}\n", self.indent, arm));
+        }
+        code.push_str(&format!("{}    }}\n{}}}\n}}\n\n", self.indent, self.indent));
+    }
+
+    /// The clone of a field bound by reference in a `match` arm.
+    fn clone_bound_field(&self, name: &str, ty: &Type) -> String {
+        if self.is_copy_scalar_type_for_clone_up_to_view(ty) {
+            format!("*{}", name)
+        } else if Self::is_hashset_u64(ty) {
+            format!("clone_hashset_u64({})", name)
+        } else {
+            format!("{}.clone()", name)
+        }
     }
 
     /// Generate a single enum variant (using exec variant name from remapping)

@@ -382,6 +382,7 @@ cardinality of this set ≥ quorum", we built dedicated witness-based counting l
 | After A8 (2026-09-23) | 1,970 items | pinned 0.2026.08.02 and rolling 0.2026.09.21 agree; 0 auto-trigger notes; differential tests 20/20 (cfg 0–4, 2 seeds × 2000 steps) |
 | A7-2 spec side (2026-09-22) | See roadmap | LNextAtomic 20 branches; two rlimit fixes: `lemma_follower_commit_prefix_advanced_heartbeat` is split in two; once the message enum grew, Z3 no longer discharged the `new_match_index < MAX` obligation in the generated `CHandleAppendResponseMsg` automatically, so `raft_transpile.toml` gives `CHandleAppendResponse` a redundant `s.log@.len() < MAX`, which makes the transpiler inject `s_mid@.log == s@.log` at the call site (the transpiler also got a fix for an output bug with the empty field pattern `{ , .. }`) |
 | After spec simplification item 4 (2026-09-25) | 2,129 items | pinned 0.2026.08.02 and rolling 0.2026.09.21 agree; 0 auto-trigger notes; differential tests 112/112; one rlimit issue on rolling: `lemma_ready_read_committed` is split out of `lemma_new_ready_read` and carries only the five invariants it uses |
+| After A9-2 spec and proof (2026-09-27) | 2,135 items | pinned 0.2026.08.02 and rolling 0.2026.09.27 agree; 0 auto-trigger notes; differential tests 112/112 (the port still refuses joint changes at the gate, so the scenarios are those of A9-1). The transpiler learned two things on the way: an enum whose payload holds a `HashSet` (`CConfChange::EnterJoint`) is no longer `Copy`, so a derived `Clone` is opaque to Verus; `clone_strategy = "verified"` now covers enums too and the generated `Clone` ensures view equality (`CConfChange`, `CRaftMessage`, `CLogEntry`, `CRaftPacket`). And a pushed log entry that clones such a field is only view-equal to any reconstruction of it, so the push-commute lemma is now emitted at the push site on the element as it sits in the vector (`__log@.last()`) rather than in the final proof block |
 
 Line counts (2026-09-09): the atomic spec is 1,692 lines (`raft.rs` 700 + `raft_refinement.rs` 515 +
 `raft_composite.rs` 407 + `types.rs` 70); the method layer, reused across systems, is 2,579 lines
@@ -562,3 +563,66 @@ untracked new node, and the V2 view does not record 0); "adding" a node that is 
 configuration leaves it unchanged. The table can only shrink, so the safety proof's
 `MatchIndexFromResponses` induction gains one case (`log_induction_commit.rs`), and nothing else
 changes.
+
+## 8. A9-2 design: joint consensus (from 2026-09-27)
+
+Status: the spec, the ghost log, the composition and the safety proof of §8.1–§8.3 are done and
+verified (2026-09-27, `LNextAtomic` still 24 branches). The port of §8.4 has not started: the
+configuration gate still refuses joint changes, learners and `auto_leave`.
+
+raft-rs's joint consensus (`Changer::enter_joint` / `leave_joint`, ConfChangeV2 with several changes
+or an explicit transition, `auto_leave`) is brought into the spec as a generalization of the
+single-node design of §7: the configuration stays state that takes effect when applied, one change is
+in flight at a time, and elections and commits use the applied configuration. What is new is that a
+configuration may have an outgoing half, and a quorum must then hold a majority of both halves.
+
+### 8.1 Types
+
+| Item | Change |
+|---|---|
+| `LState` | New `outgoing: Set<int>`: the outgoing half of a joint configuration (raft-rs `conf.voters.outgoing`), empty in a stable one. `voters_of(s) = config ∪ outgoing` |
+| `LConfChange` | Two new variants: `EnterJoint { adds, removes }` (the voters become `(config \ removes) ∪ adds`, the old voters stay on as the outgoing half; `adds` and `removes` are disjoint, a node's last change deciding) and `LeaveJoint` (the outgoing half is dropped) |
+| Learners | Not modeled: a learner takes part in no quorum, so `AddLearnerNode` reads as a removal from the voters (a demotion; adding a fresh learner changes nothing), inside a joint change as a member of `removes`. The spec's `match_index` may hold a learner's entry like any server's |
+| `auto_leave` | Not modeled: `LeaveJoint` may be proposed at any time in a joint configuration; raft-rs's leader proposes it as soon as it has applied the joint entry (`post_conf_change`), which is one such time |
+
+### 8.2 Quorums and actions
+
+`quorum_ok(q, config, outgoing)`: `q` holds a majority of `config` and, when `outgoing` is non-empty, a
+majority of `outgoing` too (raft-rs `JointConfig::vote_result` / `committed_index`; the thesis's
+C_old,new). Every quorum test goes through it: `election_quorum_ok` (votes), `commit_quorum_ok`
+(`replicator_set`, the voters of both halves that hold the entry, the leader included while it is a
+voter), and `read_quorum_reached` (acks). `timeout_ok` asks for a voter of either half (raft-rs
+`promotable`).
+
+| Action | Change |
+|---|---|
+| `LProposeConfChange(change)` | Two guards added: `change_in_universe` (the nodes named are servers) and `change_legal(config, outgoing, change)`, what raft-rs's `Changer` accepts against the applied configuration: a single voter change only in a stable configuration and never down to no voters; entering joint only from a non-empty stable configuration to a non-empty one; leaving only from a joint one. raft-rs turns a refused proposal into an empty normal entry, which is `LClientRequest` |
+| `LApplyConfChange` | `config := config_after(...)`, `outgoing := outgoing_after(...)` (both total: a change that is not legal leaves the configuration as it is, so no invariant about the log is needed to apply); the replication table becomes any `match_shrunk` table: some of the old entries, unchanged, and nothing else. This widens §7.4's `match_after_change`, which spelled out raft-rs's table for single changes; raft-rs keeps an outgoing or demoted node's Progress, drops a removed node's, and creates a fresh one (matched 0, invisible to the V2 view) for a node it did not track, all of which shrink the view |
+| Everything else | Unchanged; the branch count of `LNextAtomic` stays 24 |
+
+### 8.3 The safety proof
+
+The chain of §7.3 carries `(config, outgoing)` pairs (`chain` / `chain_out`, folded by `config_after` /
+`outgoing_after`), and "quorums of adjacent configurations intersect" generalizes from "differ by one
+node" to the three legal steps: a stable `C` to joint `(C', C)`, whose quorums hold a majority of the
+outgoing half `C` and so meet every quorum of `C`; joint `(C', C)` to stable `C'`, whose quorums hold a
+majority of `C'`; and a single-node step `C` to `C ± x` as before. Two quorums of the same
+configuration meet on the incoming half. The certificates (`LConfCert`) and the election / commit
+histories (`term_outgoing`, `term_commit_outgoing`) record the outgoing half next to the
+configuration. The three-case commit-transfer argument and the "at most one step behind" facts are
+unchanged in shape.
+
+Compared with upstream tla-rs's joint-consensus spec (`protocol/Raft/membership.rs`, reviewed in
+`../raftrs/roadmap.md`): there the configuration is a function of the committed log (ours is state,
+raft-rs's `apply_conf_change`), elections use the latest configuration in the log (ours the applied
+one, with the `hup` guard), there are no learners and no `auto_leave`, and legality is carried by a
+phase-progression certificate (ours by the proposal guard and a total apply).
+
+### 8.4 The port (plan)
+
+`Changer::enter_joint` / `leave_joint` enter the verified region (the gate currently refuses joint
+changes and `auto_leave`); the views gain `outgoing = idx_view(universe, conf.voters.outgoing)`; the
+gate's `progress.dom() == voters` becomes `voters ⊆ progress.dom()` so that learners may have a
+Progress; `JointConfig::vote_result` / `committed_index` get their joint specifications; the auto-leave
+proposal in `post_conf_change` closes `LProposeConfChange(LeaveJoint)`; differential-test
+configurations with joint changes and learners.

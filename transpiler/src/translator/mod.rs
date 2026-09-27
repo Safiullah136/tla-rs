@@ -649,7 +649,11 @@ impl ProofNeeds {
                                 element,
                                 field_name,
                             });
-                        } else if method == "push" {
+                        } else if method == "push" && !Self::expr_has_nested_clone(&args[0]) {
+                            // A pushed element that clones a non-Copy value (a struct
+                            // literal with a `.clone()` field) is only view-equal to any
+                            // reconstruction of it, so its commute lemma is emitted at the
+                            // push site, on the element as it sits in the vector.
                             self.push_sites.push(PushSite {
                                 source_view: format!("{}@", source),
                                 element,
@@ -679,7 +683,33 @@ impl ProofNeeds {
 
     /// Extract field source from a reference expression.
     /// Given `Unary("&", Field(Var("s"), "pending_sent"))`, returns `"s.pending_sent"`.
-    fn extract_field_source(expr: &ExecExpr) -> Option<String> {
+    /// Whether `expr` contains a `.clone()` below its top level (the top-level
+    /// `Clone(Var)` of a push argument is rewritten to `*var` by
+    /// `deref_mutation_args`; a nested one, such as a struct-literal field, stays a
+    /// clone and yields a value that is only view-equal to the original).
+    pub(crate) fn expr_has_nested_clone(expr: &ExecExpr) -> bool {
+        fn go(e: &ExecExpr) -> bool {
+            match e {
+                ExecExpr::Clone(_) => true,
+                ExecExpr::Unary { expr, .. } => go(expr),
+                ExecExpr::Cast(inner, _) => go(inner),
+                ExecExpr::Field(base, _) => go(base),
+                ExecExpr::Struct { fields, .. } | ExecExpr::StructUpdate { fields, .. } => {
+                    fields.iter().any(|(_, v)| go(v))
+                }
+                ExecExpr::Tuple(items) | ExecExpr::VecLit(items) => items.iter().any(go),
+                ExecExpr::Call { args, .. } => args.iter().any(go),
+                ExecExpr::MethodCall { receiver, args, .. } => go(receiver) || args.iter().any(go),
+                _ => false,
+            }
+        }
+        match expr {
+            ExecExpr::Clone(_) => false,
+            _ => go(expr),
+        }
+    }
+
+    pub(crate) fn extract_field_source(expr: &ExecExpr) -> Option<String> {
         match expr {
             ExecExpr::Unary { op, expr } if op == "&" || op == "*" => {
                 Self::extract_field_source(expr)
@@ -3724,6 +3754,7 @@ impl Translator {
                 // This field is `receiver.insert(val)`, `receiver.remove(val)`, or `receiver.push(val)`
                 // Generate: let mut __fname = <clone>(receiver); __fname.method(args);
                 let tmp_name = format!("__{}", fname);
+                let recv_source = ProofNeeds::extract_field_source(&recv);
 
                 // Clone the receiver based on field type:
                 // - struct_vec_fields (push): use clone_<field>(&recv)
@@ -3773,11 +3804,21 @@ impl Translator {
                 let needs_deref = method == "insert" || method == "push";
                 let deref_args: Vec<ExecExpr> = self.deref_mutation_args(args, ctx, needs_deref);
 
+                let inline_proof = self.inline_push_commute(
+                    &fname,
+                    recv_source.as_deref(),
+                    &tmp_name,
+                    &method,
+                    &deref_args,
+                );
                 pre_stmts.push(ExecExpr::MethodCall {
                     receiver: Box::new(ExecExpr::Var(tmp_name.clone())),
                     method,
                     args: deref_args,
                 });
+                if let Some(pb) = inline_proof {
+                    pre_stmts.push(pb);
+                }
 
                 new_fields.push((fname, ExecExpr::Var(tmp_name)));
             } else if let Some((cond, recv, method, args)) =
@@ -3786,6 +3827,7 @@ impl Translator {
                 // Conditional mutation: if cond { receiver.insert(val) } else { receiver }
                 // Generate: let mut __fname = clone(receiver); if cond { __fname.insert(*val); }
                 let tmp_name = format!("__{}", fname);
+                let recv_source = ProofNeeds::extract_field_source(&recv);
 
                 let clone_call = if self.is_struct_vec_field(&fname) {
                     if is_arc_field {
@@ -3820,10 +3862,21 @@ impl Translator {
                 let deref_args = self.deref_mutation_args(args, ctx, needs_deref);
 
                 // Wrap mutation in conditional
+                let inline_proof = self.inline_push_commute(
+                    &fname,
+                    recv_source.as_deref(),
+                    &tmp_name,
+                    &method,
+                    &deref_args,
+                );
                 let mutation_stmt = ExecExpr::MethodCall {
                     receiver: Box::new(ExecExpr::Var(tmp_name.clone())),
                     method,
                     args: deref_args,
+                };
+                let mutation_stmt = match inline_proof {
+                    Some(pb) => ExecExpr::Block(vec![mutation_stmt, pb]),
+                    None => mutation_stmt,
                 };
                 // Verus doesn't support `is` in exec mode, so use match for variant checks
                 if let ExecExpr::IsVariant {
@@ -4129,6 +4182,39 @@ impl Translator {
     fn is_vec_field(&self, field_name: &str) -> bool {
         self.config.vec_fields.contains(field_name)
             || self.config.hashmap_index_fields.contains(field_name)
+    }
+
+    /// The push-commute lemma for a push whose element carries a nested clone: a
+    /// proof block to place right after `tmp.push(element)`, instantiated with the
+    /// element as it now sits in the vector (`tmp@.last()`), which is the value the
+    /// postcondition is about. Returns None when the final proof block can instantiate
+    /// the lemma from the element expression itself.
+    fn inline_push_commute(
+        &self,
+        fname: &str,
+        source: Option<&str>,
+        tmp_name: &str,
+        method: &str,
+        args: &[ExecExpr],
+    ) -> Option<ExecExpr> {
+        if method != "push" || args.len() != 1 || !ProofNeeds::expr_has_nested_clone(&args[0]) {
+            return None;
+        }
+        let source = source?;
+        let func = if self.is_struct_vec_field(fname) {
+            format!("lemma_{}_push_map_commute", fname)
+        } else {
+            "lemma_seq_push_map_commute".to_string()
+        };
+        Some(ExecExpr::ProofBlock {
+            stmts: vec![ExecExpr::Call {
+                func,
+                args: vec![
+                    ExecExpr::Var(format!("{}@", source)),
+                    ExecExpr::Var(format!("{}@.last()", tmp_name)),
+                ],
+            }],
+        })
     }
 
     /// Check if a field is a struct-typed Vec requiring `clone_<field>()` wrapper.
@@ -26075,6 +26161,60 @@ mod tests {
         assert_eq!(needs.push_sites.len(), 1);
         assert_eq!(needs.push_sites[0].source_view, "s.log@");
         assert_eq!(needs.push_sites[0].element, "entry");
+    }
+
+    #[test]
+    fn test_scan_block_skips_push_with_nested_clone() {
+        // A pushed struct literal with a `.clone()` field (a non-Copy field since
+        // A9-2's `CConfChange::EnterJoint` carries sets) is only view-equal to any
+        // reconstruction, so its commute lemma is emitted at the push site and the
+        // final proof block must not instantiate it from the element expression.
+        let entry = ExecExpr::Struct {
+            name: "CLogEntry".to_string(),
+            fields: vec![
+                (
+                    "term".to_string(),
+                    ExecExpr::Unary {
+                        op: "*".to_string(),
+                        expr: Box::new(ExecExpr::Var("ae_term".to_string())),
+                    },
+                ),
+                (
+                    "change".to_string(),
+                    ExecExpr::Clone(Box::new(ExecExpr::Var("ae_change".to_string()))),
+                ),
+            ],
+        };
+        assert!(ProofNeeds::expr_has_nested_clone(&entry));
+        // a top-level clone is rewritten to `*var` by deref_mutation_args, not nested
+        assert!(!ProofNeeds::expr_has_nested_clone(&ExecExpr::Clone(
+            Box::new(ExecExpr::Var("v".to_string()))
+        )));
+
+        let stmts = vec![
+            ExecExpr::Let {
+                pattern: "mut __log".to_string(),
+                ty: None,
+                value: Box::new(ExecExpr::Call {
+                    func: "clone_log_inner".to_string(),
+                    args: vec![ExecExpr::Unary {
+                        op: "&".to_string(),
+                        expr: Box::new(ExecExpr::Field(
+                            Box::new(ExecExpr::Var("s".to_string())),
+                            "log".to_string(),
+                        )),
+                    }],
+                }),
+            },
+            ExecExpr::MethodCall {
+                receiver: Box::new(ExecExpr::Var("__log".to_string())),
+                method: "push".to_string(),
+                args: vec![entry],
+            },
+        ];
+        let mut needs = ProofNeeds::default();
+        needs.scan_block_for_mutation_sites(&stmts);
+        assert!(needs.push_sites.is_empty());
     }
 
     #[test]

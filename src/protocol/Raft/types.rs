@@ -16,6 +16,16 @@ verus! {
         NoChange,
         AddVoter { node: int },
         RemoveVoter { node: int },
+        /// [A9-2] Enter a joint configuration (raft-rs `Changer::enter_joint`, a
+        /// ConfChangeV2 with several changes or an explicit transition): the
+        /// voters become `(config minus removes) union adds`, and the current voters stay
+        /// on as the outgoing half until `LeaveJoint`. `adds` and `removes` are
+        /// disjoint (a node's last change decides); a learner change is a removal
+        /// from the voters (learners take no part in any quorum).
+        EnterJoint { adds: Set<int>, removes: Set<int> },
+        /// [A9-2] Leave the joint configuration (raft-rs `Changer::leave_joint`,
+        /// an empty ConfChangeV2): the outgoing half is dropped.
+        LeaveJoint,
     }
 
     /// A log entry: term in which the entry was created, and the command value
@@ -96,6 +106,10 @@ verus! {
         // switched when the host applies a configuration entry) and the index of the
         // configuration entry it came from (0: the initial configuration).
         pub config: Set<int>,
+        // [A9-2] The outgoing half of a joint configuration (raft-rs
+        // `conf.voters.outgoing`): empty in a stable configuration. A quorum
+        // must hold a majority of `config` and, when this is non-empty, of it too.
+        pub outgoing: Set<int>,
         pub conf_index: int,
 
         // [A8] Leader read state (raft-rs `ReadOnly`), in request order; the

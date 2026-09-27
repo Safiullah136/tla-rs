@@ -24,12 +24,24 @@ verus! {
     /// The configuration after applying the configuration entries of `log.take(k)`
     /// in order, from `cfg0`.
     pub open spec fn fold_config(cfg0: Set<int>, log: Seq<LLogEntry>, k: int) -> Set<int>
-        decreases k,
+        decreases k, 1int,
     {
         if k <= 0 || k > log.len() {
             cfg0
         } else {
-            apply_change(fold_config(cfg0, log, k - 1), log[k - 1].change)
+            config_after(fold_config(cfg0, log, k - 1), fold_outgoing(cfg0, log, k - 1), log[k - 1].change)
+        }
+    }
+
+    /// [A9-2] The outgoing half after applying the configuration entries of
+    /// `log.take(k)` in order, from the stable `cfg0`.
+    pub open spec fn fold_outgoing(cfg0: Set<int>, log: Seq<LLogEntry>, k: int) -> Set<int>
+        decreases k, 0int,
+    {
+        if k <= 0 || k > log.len() {
+            Set::<int>::empty()
+        } else {
+            outgoing_after(fold_config(cfg0, log, k - 1), fold_outgoing(cfg0, log, k - 1), log[k - 1].change)
         }
     }
 
@@ -42,6 +54,11 @@ verus! {
     /// configuration entries of the committed prefix up to `k` are applied.
     pub open spec fn chain(ds: RaftDistributedState, k: int) -> Set<int> {
         fold_config(init_config_of(ds), ds.commit_log, k)
+    }
+
+    /// [A9-2] The outgoing half at point `k` of the chain.
+    pub open spec fn chain_out(ds: RaftDistributedState, k: int) -> Set<int> {
+        fold_outgoing(init_config_of(ds), ds.commit_log, k)
     }
 
     /// `log[i-1]` (1-based `i`) is a configuration entry.
@@ -96,8 +113,8 @@ verus! {
             let s = ds.server_states[i];
             &&& 0 <= s.conf_index <= s.commit_index
             &&& (s.conf_index > 0 ==> is_conf_entry(s.log, s.conf_index))
-            &&& (loaded(s) ==> s.config == chain(ds, s.conf_index))
-            &&& (!loaded(s) ==> s.config == Set::<int>::empty() && s.conf_index == 0)
+            &&& (loaded(s) ==> s.config == chain(ds, s.conf_index) && s.outgoing == chain_out(ds, s.conf_index))
+            &&& (!loaded(s) ==> s.config == Set::<int>::empty() && s.outgoing == Set::<int>::empty() && s.conf_index == 0)
             // a leader's applied index never falls below its election point
             &&& (s.role is Leader && ds.term_log.dom().contains(s.current_term)
                     ==> ds.term_conf_index[s.current_term] <= s.conf_index)
@@ -119,12 +136,14 @@ verus! {
         let elog = ds.vote_log[(l, t)];
         &&& ds.term_config.dom().contains(t)
         &&& ds.term_conf_index.dom().contains(t)
+        &&& ds.term_outgoing.dom().contains(t)
         &&& 0 <= k <= elog.len()
         &&& cfg == chain(ds, k)
+        &&& ds.term_outgoing[t] == chain_out(ds, k)   // [A9-2]
         &&& (k > 0 ==> is_conf_entry(elog, k))
         &&& prefix_eq(elog, ds.commit_log, k)
         &&& conf_lag_log(elog, k)
-        &&& is_majority_of(ds.term_voters[t].intersect(cfg), cfg)
+        &&& is_quorum_of(term_voters_q(ds, t), cfg, ds.term_outgoing[t])
         // the leader's own commits run past its election point
         &&& (ds.term_commit[t] > 0 ==> k <= ds.term_commit[t])
         // the election point was committed by an earlier term
@@ -149,12 +168,14 @@ verus! {
         let n = ds.term_commit[t];
         &&& ds.term_commit_config.dom().contains(t)
         &&& ds.term_commit_conf_index.dom().contains(t)
+        &&& ds.term_commit_outgoing.dom().contains(t)
         &&& 0 <= k <= ds.commit_log.len()
         &&& k <= ds.term_log[t].len()
         &&& (n > 0 ==> k <= n)
         &&& cfg == chain(ds, k)
+        &&& ds.term_commit_outgoing[t] == chain_out(ds, k)   // [A9-2]
         &&& (k > 0 ==> is_conf_entry(ds.term_log[t], k))
-        &&& is_majority_of(ds.term_commit_quorum[t], cfg)
+        &&& is_quorum_of(ds.term_commit_quorum[t], cfg, ds.term_commit_outgoing[t])
         // the lag at that step: every configuration entry below another one
         // at or below the commit record was applied
         &&& (forall |j1: int, j2: int| #![trigger is_conf_entry(ds.term_log[t], j1), is_conf_entry(ds.term_log[t], j2)]
@@ -191,8 +212,9 @@ verus! {
         &&& 0 <= cert.conf_index < j
         &&& cert.conf_index <= ds.commit_log.len()
         &&& cert.config == chain(ds, cert.conf_index)
+        &&& cert.outgoing == chain_out(ds, cert.conf_index)   // [A9-2]
         &&& conf_lag_upto(ds.term_log[t], cert.conf_index, cert.commit)
-        &&& is_majority_of(cert.quorum, cert.config)
+        &&& is_quorum_of(cert.quorum, cert.config, cert.outgoing)
         &&& (forall |w: int| #![trigger cert.quorum.contains(w)] cert.quorum.contains(w) ==>
                 0 <= w < ds.num_servers && replicated(ds, t, cert.commit, w))
     }
@@ -260,15 +282,25 @@ verus! {
     /// configuration is inside the index space).
     pub open spec fn ConfigsInUniverse(ds: RaftDistributedState) -> bool {
         &&& (forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers ==>
-                ds.server_states[i].config.subset_of(Set::<int>::range(0, ds.num_servers)))
+                ds.server_states[i].config.subset_of(Set::<int>::range(0, ds.num_servers))
+                && ds.server_states[i].outgoing.subset_of(Set::<int>::range(0, ds.num_servers)))
         &&& (forall |k: int| #![trigger chain(ds, k)] 0 <= k <= ds.commit_log.len() ==>
-                chain(ds, k).subset_of(Set::<int>::range(0, ds.num_servers)))
+                chain(ds, k).subset_of(Set::<int>::range(0, ds.num_servers))
+                && chain_out(ds, k).subset_of(Set::<int>::range(0, ds.num_servers)))
     }
 
     /// The added voter of a configuration entry is a server of the cluster.
     pub open spec fn conf_entries_in_universe(log: Seq<LLogEntry>, n: int) -> bool {
-        forall |k: int| #![trigger log[k]] 0 <= k < log.len() && log[k].change is AddVoter ==>
-            0 <= log[k].change->AddVoter_node < n
+        forall |k: int| #![trigger log[k]] 0 <= k < log.len() ==> change_in_universe_n(log[k].change, n)
+    }
+
+    /// [A9-2] The nodes a change adds are in `0..n` (`change_in_universe` on the index space).
+    pub open spec fn change_in_universe_n(change: LConfChange, n: int) -> bool {
+        match change {
+            LConfChange::AddVoter { node } => 0 <= node < n,
+            LConfChange::EnterJoint { adds, removes } => adds.subset_of(Set::<int>::range(0, n)),
+            _ => true,
+        }
     }
 
     /// ConfEntriesInUniverse: on every server log and every term log (whence
@@ -301,7 +333,7 @@ verus! {
     /// The fold up to `k` reads only the first `k` entries.
     pub proof fn lemma_fold_config_prefix(cfg0: Set<int>, a: Seq<LLogEntry>, b: Seq<LLogEntry>, k: int)
         requires 0 <= k <= a.len(), 0 <= k <= b.len(), forall |i: int| 0 <= i < k ==> a[i] == b[i],
-        ensures fold_config(cfg0, a, k) == fold_config(cfg0, b, k),
+        ensures fold_config(cfg0, a, k) == fold_config(cfg0, b, k), fold_outgoing(cfg0, a, k) == fold_outgoing(cfg0, b, k),
         decreases k,
     {
         if k > 0 { lemma_fold_config_prefix(cfg0, a, b, k - 1); }
@@ -311,7 +343,7 @@ verus! {
     pub proof fn lemma_fold_config_flat(cfg0: Set<int>, log: Seq<LLogEntry>, k1: int, k2: int)
         requires 0 <= k1 <= k2 <= log.len(),
             forall |j: int| #![trigger is_conf_entry(log, j)] k1 < j <= k2 ==> !is_conf_entry(log, j),
-        ensures fold_config(cfg0, log, k2) == fold_config(cfg0, log, k1),
+        ensures fold_config(cfg0, log, k2) == fold_config(cfg0, log, k1), fold_outgoing(cfg0, log, k2) == fold_outgoing(cfg0, log, k1),
         decreases k2 - k1,
     {
         if k2 > k1 {
@@ -327,7 +359,7 @@ verus! {
             0 <= k <= ds.commit_log.len(),
             ds_.commit_log.len() >= ds.commit_log.len(),
             forall |i: int| 0 <= i < ds.commit_log.len() ==> ds_.commit_log[i] == ds.commit_log[i],
-        ensures chain(ds_, k) == chain(ds, k),
+        ensures chain(ds_, k) == chain(ds, k), chain_out(ds_, k) == chain_out(ds, k),
     {
         lemma_fold_config_prefix(init_config_of(ds), ds.commit_log, ds_.commit_log, k);
     }
@@ -339,21 +371,39 @@ verus! {
             cfg0.subset_of(Set::<int>::range(0, n)),
             conf_entries_in_universe(log, n),
             0 <= k <= log.len(),
-        ensures fold_config(cfg0, log, k).subset_of(Set::<int>::range(0, n)),
+        ensures
+            fold_config(cfg0, log, k).subset_of(Set::<int>::range(0, n)),
+            fold_outgoing(cfg0, log, k).subset_of(Set::<int>::range(0, n)),
         decreases k,
     {
         if k > 0 {
             lemma_fold_config_in_universe(cfg0, log, k - 1, n);
             let prev = fold_config(cfg0, log, k - 1);
-            match log[k - 1].change {
-                LConfChange::NoChange => {},
-                LConfChange::AddVoter { node } => {
-                    assert(fold_config(cfg0, log, k) == prev.insert(node));
-                    assert(Set::<int>::range(0, n).contains(node));
-                },
-                LConfChange::RemoveVoter { node } => {
-                    assert(fold_config(cfg0, log, k) == prev.remove(node));
-                },
+            let prev_out = fold_outgoing(cfg0, log, k - 1);
+            let ch = log[k - 1].change;
+            assert(change_in_universe_n(ch, n));
+            if change_applies(prev, prev_out, ch) {
+                match ch {
+                    LConfChange::NoChange => {},
+                    LConfChange::AddVoter { node } => {
+                        assert(fold_config(cfg0, log, k) == prev.insert(node));
+                        assert(Set::<int>::range(0, n).contains(node));
+                    },
+                    LConfChange::RemoveVoter { node } => {
+                        assert(fold_config(cfg0, log, k) == prev.remove(node));
+                    },
+                    LConfChange::EnterJoint { adds, removes } => {
+                        assert(fold_config(cfg0, log, k) == prev.difference(removes).union(adds));
+                        assert(fold_outgoing(cfg0, log, k) == prev);
+                    },
+                    LConfChange::LeaveJoint => {
+                        assert(fold_config(cfg0, log, k) == prev);
+                        assert(fold_outgoing(cfg0, log, k) =~= Set::<int>::empty());
+                    },
+                }
+            } else {
+                assert(fold_config(cfg0, log, k) == prev);
+                assert(fold_outgoing(cfg0, log, k) == prev_out);
             }
         }
     }
@@ -539,7 +589,8 @@ verus! {
             j1 <= cert.conf_index < j2,
             cert.conf_index <= ds.commit_log.len(),
             cert.config == chain(ds, cert.conf_index),
-            is_majority_of(cert.quorum, cert.config),
+            cert.outgoing == chain_out(ds, cert.conf_index),
+            is_quorum_of(cert.quorum, cert.config, cert.outgoing),
             forall |w: int| #![trigger cert.quorum.contains(w)] cert.quorum.contains(w) ==>
                 0 <= w < ds.num_servers && replicated(ds, t, cert.commit, w),
     {
@@ -556,29 +607,136 @@ verus! {
     {
     }
 
-    /// Consecutive chain points differ by at most one server.
+    /// [A9-2] One legal step of the configuration chain: the same configuration
+    /// (an entry the changer refuses), one voter added or removed from a stable
+    /// configuration, an entry into joint (the old voters become the outgoing
+    /// half), or a leave (the outgoing half is dropped).
+    pub open spec fn phase_step(c1: Set<int>, o1: Set<int>, c2: Set<int>, o2: Set<int>) -> bool {
+        ||| (c2 == c1 && o2 == o1)
+        ||| (o1 =~= Set::<int>::empty() && o2 =~= Set::<int>::empty()
+                && ((exists |x: int| c2 == c1.insert(x)) || (exists |x: int| c2 == c1.remove(x))))
+        ||| (o1 =~= Set::<int>::empty() && o2 == c1)
+        ||| (o2 =~= Set::<int>::empty() && c2 == c1)
+    }
+
+    /// Consecutive chain points are one legal step apart.
     pub proof fn lemma_chain_step(ds: RaftDistributedState, k1: int, k2: int)
         requires
             0 <= k1 < k2 <= ds.commit_log.len(),
             is_conf_entry(ds.commit_log, k2),
             forall |j: int| #![trigger is_conf_entry(ds.commit_log, j)] k1 < j < k2 ==> !is_conf_entry(ds.commit_log, j),
-        ensures
-            chain(ds, k2) == chain(ds, k1)
-                || (exists |x: int| chain(ds, k2) == chain(ds, k1).insert(x))
-                || (exists |x: int| chain(ds, k2) == chain(ds, k1).remove(x)),
+        ensures phase_step(chain(ds, k1), chain_out(ds, k1), chain(ds, k2), chain_out(ds, k2)),
     {
         lemma_fold_config_flat(init_config_of(ds), ds.commit_log, k1, k2 - 1);
         let e = ds.commit_log[k2 - 1];
-        match e.change {
-            LConfChange::NoChange => { assert(false); },
-            LConfChange::AddVoter { node } => { assert(chain(ds, k2) == chain(ds, k1).insert(node)); },
-            LConfChange::RemoveVoter { node } => { assert(chain(ds, k2) == chain(ds, k1).remove(node)); },
+        let c1 = chain(ds, k1);
+        let o1 = chain_out(ds, k1);
+        assert(chain(ds, k2) == config_after(c1, o1, e.change));
+        assert(chain_out(ds, k2) == outgoing_after(c1, o1, e.change));
+        if change_applies(c1, o1, e.change) {
+            match e.change {
+                LConfChange::NoChange => { assert(false); },
+                LConfChange::AddVoter { node } => { assert(chain(ds, k2) == c1.insert(node)); },
+                LConfChange::RemoveVoter { node } => { assert(chain(ds, k2) == c1.remove(node)); },
+                LConfChange::EnterJoint { adds, removes } => { assert(chain_out(ds, k2) == c1); },
+                LConfChange::LeaveJoint => { assert(chain(ds, k2) == c1); },
+            }
         }
     }
 
     // =====================================================================
     // Majorities of adjacent configurations meet
     // =====================================================================
+
+    /// [A9-2] The voters of term `t` that were members of its election
+    /// configuration (either half): the quorum the election record certifies.
+    pub open spec fn term_voters_q(ds: RaftDistributedState, t: int) -> Set<int> {
+        ds.term_voters[t].intersect(ds.term_config[t].union(ds.term_outgoing[t]))
+    }
+
+    /// [A9-2] A set that passes the spec's quorum test, restricted to the
+    /// voters, is a quorum of the configuration.
+    pub proof fn lemma_quorum_of_votes(v: Set<int>, cfg: Set<int>, out: Set<int>)
+        requires quorum_ok(v, cfg, out),
+        ensures is_quorum_of(v.intersect(cfg.union(out)), cfg, out),
+    {
+        let q = v.intersect(cfg.union(out));
+        assert(q.intersect(cfg) =~= v.intersect(cfg));
+        assert(q.intersect(out) =~= v.intersect(out));
+        assert(cfg.len() > 0) by {
+            if cfg.len() == 0 {
+                assert(v.intersect(cfg).subset_of(cfg));
+                vstd::set_lib::lemma_len_subset(v.intersect(cfg), cfg);
+            }
+        }
+    }
+
+    /// [A9-2] The replicators that let a leader commit are a quorum of its
+    /// configuration (they are drawn from its voters).
+    pub proof fn lemma_quorum_of_replicators(s: LState, c: LConstants, idx: int)
+        requires commit_quorum_ok(s, c, idx),
+        ensures is_quorum_of(replicator_set(s, c, idx), s.config, s.outgoing),
+    {
+        let q = replicator_set(s, c, idx);
+        assert(q.subset_of(voters_of(s)));
+        lemma_quorum_of_votes(q, s.config, s.outgoing);
+        assert(q.intersect(s.config.union(s.outgoing)) =~= q);
+    }
+
+    /// [A9-2] A quorum of a configuration `(cfg, out)`: a majority of `cfg`
+    /// and, in a joint configuration, of `out` as well, drawn from the voters
+    /// of both halves.
+    pub open spec fn is_quorum_of(q: Set<int>, cfg: Set<int>, out: Set<int>) -> bool {
+        &&& cfg.len() > 0
+        &&& q.subset_of(cfg.union(out))
+        &&& q.intersect(cfg).len() as int >= majority(cfg)
+        &&& (out =~= Set::<int>::empty() || q.intersect(out).len() as int >= majority(out))
+    }
+
+    /// [A9-2] Quorums of configurations one legal step apart (either way)
+    /// share a member: across a single-voter step the two incoming halves
+    /// differ by one server; entering joint, the new quorum holds a majority
+    /// of the outgoing half, which is the old configuration; leaving, the old
+    /// quorum holds a majority of the incoming half, which is the new
+    /// configuration.
+    pub proof fn lemma_adjacent_quorums_meet(c1: Set<int>, o1: Set<int>, c2: Set<int>, o2: Set<int>, qa: Set<int>, qb: Set<int>)
+        requires
+            c1.finite(), o1.finite(), c2.finite(), o2.finite(),
+            phase_step(c1, o1, c2, o2) || phase_step(c2, o2, c1, o1),
+            is_quorum_of(qa, c1, o1), is_quorum_of(qb, c2, o2),
+        ensures exists |w: int| #![auto] qa.contains(w) && qb.contains(w),
+    {
+        let ma = qa.intersect(c1);
+        let mb = qb.intersect(c2);
+        assert(is_majority_of(ma, c1));
+        assert(is_majority_of(mb, c2));
+        if c2 == c1 && o2 == o1 {
+            lemma_majorities_of_one_meet(c1, ma, mb);
+        } else if o1 =~= Set::<int>::empty() && o2 =~= Set::<int>::empty()
+                && ((exists |x: int| c2 == c1.insert(x)) || (exists |x: int| c2 == c1.remove(x))) {
+            lemma_adjacent_majorities_meet(c1, c2, ma, mb);
+        } else if o1 =~= Set::<int>::empty() && o2 == c1 {
+            // entering joint from c1: qb holds a majority of the outgoing half c1
+            let mb_out = qb.intersect(o2);
+            assert(is_majority_of(mb_out, c1));
+            lemma_majorities_of_one_meet(c1, ma, mb_out);
+        } else if o2 =~= Set::<int>::empty() && c2 == c1 {
+            lemma_majorities_of_one_meet(c1, ma, mb);
+        } else if o2 =~= Set::<int>::empty() && o1 =~= Set::<int>::empty()
+                && ((exists |x: int| c1 == c2.insert(x)) || (exists |x: int| c1 == c2.remove(x))) {
+            lemma_adjacent_majorities_meet(c2, c1, mb, ma);
+        } else if o2 =~= Set::<int>::empty() && o1 == c2 {
+            // the reverse of entering joint: qa holds a majority of its outgoing half c2
+            let ma_out = qa.intersect(o1);
+            assert(is_majority_of(ma_out, c2));
+            lemma_majorities_of_one_meet(c2, ma_out, mb);
+        } else {
+            assert(o1 =~= Set::<int>::empty() && c1 == c2);
+            lemma_majorities_of_one_meet(c1, ma, mb);
+        }
+        let w = choose |w: int| #![auto] ma.contains(w) && mb.contains(w) || ma.contains(w) && qb.intersect(o2).contains(w) || qa.intersect(o1).contains(w) && mb.contains(w);
+        assert(qa.contains(w) && qb.contains(w));
+    }
 
     /// Two configurations that differ by at most one server: majorities of
     /// both share a member.

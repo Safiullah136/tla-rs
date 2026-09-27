@@ -559,9 +559,12 @@ pub open spec fn replicator_set(s: LState, c: LConstants, idx: int) -> Set<int> 
 }
 
 pub proof fn lemma_replicator_count_is_set(s: LState, c: LConstants, idx: int)
+    requires stable(s.outgoing),   // [A9-2] the specimen's configuration is never joint
     ensures
         replicator_count(s, c, idx) == replicator_set(s, c, idx).len() as int,
 {
+    assert(voters_of(s) =~= s.config);
+    assert(crate::protocol::Raft::raft::replicator_set(s, c, idx) =~= replicator_set(s, c, idx));
 }
 
 /// The bridge: under the c_bound bindings, the spec's filter set IS the

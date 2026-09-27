@@ -131,6 +131,7 @@ impl ExpNode {
         &&& r.served_ctxs == Set::<int>::empty()
         // [A9] the configuration is loaded at construction and never changes
         &&& r.config == self.c@.init_config
+        &&& r.outgoing == Set::<int>::empty()   // [A9-2] never joint
         &&& r.conf_index == 0
     }
 
@@ -736,6 +737,8 @@ impl ExpNode {
                 lemma_votes_view_subset(self.votes@, self.peers@, c.servers);
                 assert(s_v.config == c.init_config);
                 assert(s_v.votes_granted.intersect(s_v.config) =~= s_v.votes_granted);
+                assert(majority_of(s_v.votes_granted, s_v.config));
+                assert(stable(s_v.outgoing));   // [A9-2]
                 assert(election_quorum_ok(s_v));
                 assert(s_v.role is Candidate);
                 assert(LBecomeLeader(s_v, replay(self.log@), c, seg_sends(self.log@)));
@@ -1086,6 +1089,11 @@ impl ExpNode {
             lemma_replicator_set_concrete(s0, c, nci as int, self.peers@, self.my_id);
             lemma_repl_set_count(self.peers@, self.my_id, s0.match_index, nci as int);
             assert(replicator_count(s0, c, nci as int) >= majority(s0.config));
+            // [A9-2] a stable configuration: the replicators are drawn from it
+            assert(stable(s0.outgoing));
+            assert(crate::protocol::Raft::raft::replicator_set(s0, c, nci as int).subset_of(s0.config));
+            assert(crate::protocol::Raft::raft::replicator_set(s0, c, nci as int).intersect(s0.config) =~= crate::protocol::Raft::raft::replicator_set(s0, c, nci as int));
+            assert(majority_of(crate::protocol::Raft::raft::replicator_set(s0, c, nci as int), s0.config));
             assert(commit_quorum_ok(s0, c, nci as int));
             // The remaining guards, from path conditions through coupling.
             assert(s0.log[nci as int - 1].term == s0.current_term);

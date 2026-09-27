@@ -64,6 +64,10 @@ verus! {
         pub term_conf_index: Map<int, int>,
         pub term_commit_config: Map<int, Set<int>>,
         pub term_commit_conf_index: Map<int, int>,
+        /// [A9-2] The outgoing halves that go with `term_config` / `term_commit_config`
+        /// (empty when the configuration was stable).
+        pub term_outgoing: Map<int, Set<int>>,
+        pub term_commit_outgoing: Map<int, Set<int>>,
         /// [A9] Certificates of committed configuration entries. `conf_certs`
         /// keys an entry's index in `commit_log` to the commit step that first
         /// extended `commit_log` past it (the read argument needs the step that
@@ -81,6 +85,8 @@ verus! {
     pub struct LConfCert {
         pub term: int,
         pub config: Set<int>,
+        /// [A9-2] the outgoing half of that configuration (empty when stable)
+        pub outgoing: Set<int>,
         pub conf_index: int,
         pub quorum: Set<int>,
         pub commit: int,
@@ -160,6 +166,8 @@ verus! {
         &&& ds.term_conf_index == Map::<int, int>::empty()
         &&& ds.term_commit_config == Map::<int, Set<int>>::empty()
         &&& ds.term_commit_conf_index == Map::<int, int>::empty()
+        &&& ds.term_outgoing == Map::<int, Set<int>>::empty()
+        &&& ds.term_commit_outgoing == Map::<int, Set<int>>::empty()
         &&& ds.conf_certs == Map::<int, LConfCert>::empty()
         &&& ds.term_conf_certs == Map::<(int, int), LConfCert>::empty()
     }
@@ -383,7 +391,7 @@ verus! {
     /// and every follower whose match_index reaches `idx`. This is exactly the
     /// set `replicator_count` measures.
     pub open spec fn replicators(s: LState, c: LConstants, idx: int) -> Set<int> {
-        s.config.filter(|v: int|
+        voters_of(s).filter(|v: int|
             v == c.my_id
             || (s.match_index.contains_key(v as u64)
                 && s.match_index[v as u64] as int >= idx))
@@ -418,7 +426,7 @@ verus! {
                 ds.term_commit
             })
         &&& ds_.term_commit_quorum == (if became_leader(s, s_) {
-                ds.term_commit_quorum.insert(t, s_.config)
+                ds.term_commit_quorum.insert(t, voters_of(s_))
             } else if leader_committed(s, s_) {
                 ds.term_commit_quorum.insert(t, replicators(s, c, s_.commit_index))
             } else {
@@ -432,6 +440,12 @@ verus! {
             } else {
                 ds.term_commit_config
             })
+        &&& ds_.term_outgoing == (if became_leader(s, s_) { ds.term_outgoing.insert(t, s_.outgoing) } else { ds.term_outgoing })
+        &&& ds_.term_commit_outgoing == (if became_leader(s, s_) || leader_committed(s, s_) {
+                ds.term_commit_outgoing.insert(t, s.outgoing)
+            } else {
+                ds.term_commit_outgoing
+            })
         &&& ds_.term_commit_conf_index == (if became_leader(s, s_) || leader_committed(s, s_) {
                 ds.term_commit_conf_index.insert(t, s.conf_index)
             } else {
@@ -439,13 +453,13 @@ verus! {
             })
         &&& ds_.conf_certs == (if leader_committed(s, s_) && s_.commit_index > ds.commit_log.len() {
                 add_conf_certs(ds.conf_certs, s_.log, ds.commit_log.len() as int, s_.commit_index,
-                    LConfCert { term: t, config: s.config, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index })
+                    LConfCert { term: t, config: s.config, outgoing: s.outgoing, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index })
             } else {
                 ds.conf_certs
             })
         &&& ds_.term_conf_certs == (if leader_committed(s, s_) {
                 add_term_conf_certs(ds.term_conf_certs, s_.log, s.commit_index, s_.commit_index,
-                    LConfCert { term: t, config: s.config, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index })
+                    LConfCert { term: t, config: s.config, outgoing: s.outgoing, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index })
             } else {
                 ds.term_conf_certs
             })

@@ -128,10 +128,7 @@ verus! {
         requires
             0 <= k1 <= k2 <= ds.commit_log.len(),
             chain_adjacent(ds, k1, k2),
-        ensures
-            chain(ds, k2) == chain(ds, k1)
-                || (exists |x: int| chain(ds, k2) == chain(ds, k1).insert(x))
-                || (exists |x: int| chain(ds, k2) == chain(ds, k1).remove(x)),
+        ensures phase_step(chain(ds, k1), chain_out(ds, k1), chain(ds, k2), chain_out(ds, k2)),
     {
         if exists |j: int| k1 < j <= k2 && #[trigger] is_conf_entry(ds.commit_log, j) {
             let j = choose |j: int| k1 < j <= k2 && #[trigger] is_conf_entry(ds.commit_log, j);
@@ -200,7 +197,7 @@ verus! {
         &&& 0 <= kq <= ds.commit_log.len()
         &&& (n_ > 0 ==> kq <= n_)
         &&& commit_point_recorded(ds, t, kq)
-        &&& is_majority_of(q, chain(ds, kq))
+        &&& is_quorum_of(q, chain(ds, kq), chain_out(ds, kq))
         &&& (forall |w: int| #[trigger] q.contains(w) ==> 0 <= w < ds.num_servers && replicated(ds, t, n_, w))
         // the lag at the commit: a configuration entry below another one at or
         // below n_ was applied
@@ -280,27 +277,29 @@ verus! {
             transfer_inv(ds),
             ds.term_log.dom().contains(u),
             0 <= kq <= ds.commit_log.len(),
-            is_majority_of(q, chain(ds, kq)),
+            is_quorum_of(q, chain(ds, kq), chain_out(ds, kq)),
             chain_adjacent(ds, kq, ds.term_conf_index[u]),
         ensures exists |w: int| #![auto] q.contains(w) && ds.term_voters[u].contains(w),
     {
         let vs = ds.term_voters[u];
         let ku = ds.term_conf_index[u];
         let cu = ds.term_config[u];
+        let ou = ds.term_outgoing[u];
+        let vq = term_voters_q(ds, u);
         reveal(transfer_inv);
         assert(term_config_rec(ds, u));
-        assert(cu == chain(ds, ku));
-        assert(is_majority_of(vs.intersect(cu), cu));
-        assert(exists |w: int| #![auto] q.contains(w) && vs.intersect(cu).contains(w)) by {
+        assert(cu == chain(ds, ku) && ou == chain_out(ds, ku));
+        assert(is_quorum_of(vq, cu, ou));
+        assert(exists |w: int| #![auto] q.contains(w) && vq.contains(w)) by {
             if kq <= ku {
                 lemma_chain_adjacent_configs(ds, kq, ku);
-                lemma_adjacent_majorities_meet(chain(ds, kq), chain(ds, ku), q, vs.intersect(cu));
+                lemma_adjacent_quorums_meet(chain(ds, kq), chain_out(ds, kq), chain(ds, ku), chain_out(ds, ku), q, vq);
             } else {
                 lemma_chain_adjacent_configs(ds, ku, kq);
-                lemma_adjacent_majorities_meet(chain(ds, ku), chain(ds, kq), vs.intersect(cu), q);
+                lemma_adjacent_quorums_meet(chain(ds, ku), chain_out(ds, ku), chain(ds, kq), chain_out(ds, kq), vq, q);
             }
         }
-        let w = choose |w: int| #![auto] q.contains(w) && vs.intersect(cu).contains(w);
+        let w = choose |w: int| #![auto] q.contains(w) && vq.contains(w);
         assert(q.contains(w) && vs.contains(w));
     }
 
@@ -540,7 +539,8 @@ verus! {
             &&& j1 <= cert.conf_index < j2
             &&& cert.conf_index <= ds.commit_log.len()
             &&& cert.config == chain(ds, cert.conf_index)
-            &&& is_majority_of(cert.quorum, cert.config)
+            &&& cert.outgoing == chain_out(ds, cert.conf_index)
+            &&& is_quorum_of(cert.quorum, cert.config, cert.outgoing)
             &&& (forall |w: int| #![trigger cert.quorum.contains(w)] cert.quorum.contains(w) ==>
                     0 <= w < ds.num_servers && replicated(ds, ts, cert.commit, w))
         }),
@@ -709,18 +709,20 @@ verus! {
         let ku = ds.term_conf_index[u];
         let vs = ds.term_voters[u];
         let cu = ds.term_config[u];
+        let ou = ds.term_outgoing[u];
+        let vq = term_voters_q(ds, u);
         let cert = ds.term_conf_certs[(ts, j)];
         let kc = cert.conf_index;
         reveal(transfer_inv);
         assert(term_config_rec(ds, u));
         assert(cert_ok(ds, ts, j, cert));
         reveal(cert_ok);
-        assert(cu == chain(ds, ku));
-        assert(is_majority_of(vs.intersect(cu), cu));
+        assert(cu == chain(ds, ku) && ou == chain_out(ds, ku));
+        assert(is_quorum_of(vq, cu, ou));
         assert(0 <= ku <= kc <= ds.commit_log.len());
         lemma_chain_adjacent_configs(ds, ku, kc);
-        lemma_adjacent_majorities_meet(chain(ds, ku), chain(ds, kc), vs.intersect(cu), cert.quorum);
-        let w = choose |w: int| #![auto] vs.intersect(cu).contains(w) && cert.quorum.contains(w);
+        lemma_adjacent_quorums_meet(chain(ds, ku), chain_out(ds, ku), chain(ds, kc), chain_out(ds, kc), vq, cert.quorum);
+        let w = choose |w: int| #![auto] vq.contains(w) && cert.quorum.contains(w);
         assert(cert.quorum.contains(w) && vs.contains(w));
     }
 
@@ -758,7 +760,7 @@ verus! {
         assert(commit_point_recorded(ds, ts, kc)) by {
             assert(ds.term_log.dom().contains(ts) && ts <= ts && kc <= ds.term_commit[ts]);
         }
-        assert(is_majority_of(cert.quorum, chain(ds, kc)));
+        assert(is_quorum_of(cert.quorum, chain(ds, kc), chain_out(ds, kc)));
     }
 
     /// Two configuration entries of term_log[ts] (ts < u) below `nc`, both

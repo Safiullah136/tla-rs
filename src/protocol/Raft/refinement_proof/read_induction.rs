@@ -99,7 +99,7 @@ verus! {
                 let k = read_pos(reads, ctx);
                 &&& 0 <= k < reads.len()
                 &&& reads[k].ctx == ctx
-                &&& reads[k].acks.intersect(s.config).len() as int >= majority(s.config)
+                &&& quorum_ok(reads[k].acks, s.config, s.outgoing)
                 &&& s_.pending_reads == reads.skip(k + 1)
                 &&& s_.served_ctxs == s.served_ctxs.union(read_ctxs(reads.take(k + 1)))
                 &&& sent == read_responses(s.current_term, reads.take(k + 1))
@@ -219,8 +219,8 @@ verus! {
             &&& read_ctxs(reads).contains(ctx)
             &&& 0 <= k < reads.len()
             &&& reads[k].ctx == ctx
-            &&& read_quorum_reached(reads, ctx, s.config)
-            &&& reads[k].acks.intersect(s.config).len() as int >= majority(s.config)
+            &&& read_quorum_reached(reads, ctx, s.config, s.outgoing)
+            &&& quorum_ok(reads[k].acks, s.config, s.outgoing)
             &&& settle_facts(s, s_, c, reads, ctx, st.sent, true)
         }),
     {
@@ -233,7 +233,7 @@ verus! {
         let reads = s.pending_reads;
         lemma_read_pos(reads, ctx);
         let k = read_pos(reads, ctx);
-        let j = choose |j: int| 0 <= j < reads.len() && (#[trigger] reads[j]).ctx == ctx && reads[j].acks.intersect(s.config).len() as int >= majority(s.config);
+        let j = choose |j: int| 0 <= j < reads.len() && (#[trigger] reads[j]).ctx == ctx && quorum_ok(reads[j].acks, s.config, s.outgoing);
         assert(pending_read_ok(ds, sid, s, j));
         assert(j == k);
     }
@@ -408,7 +408,7 @@ verus! {
         assert(ds.conf_certs.dom().contains(j));
         if leader_committed(s, s_) && s_.commit_index > ds.commit_log.len() {
             let lo = ds.commit_log.len() as int;
-            let cert = LConfCert { term: s_.current_term, config: s.config, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index };
+            let cert = LConfCert { term: s_.current_term, config: s.config, outgoing: s.outgoing, conf_index: s.conf_index, quorum: replicators(s, c, s_.commit_index), commit: s_.commit_index };
             assert(ds_.conf_certs == add_conf_certs(ds.conf_certs, s_.log, lo, s_.commit_index, cert));
             assert(s_.commit_index <= s_.log.len());
             lemma_add_conf_certs(ds.conf_certs, s_.log, lo, s_.commit_index, cert);
@@ -638,14 +638,14 @@ verus! {
             ds.term_log.dom().contains(b), b > ds.server_states[i].current_term,
             ds.term_conf_index[b] <= snap <= ds.commit_log.len(),
             forall |w: int| #[trigger] acks.contains(w) ==> ack_ok(ds, ds.server_states[i].current_term, snap, b, w),
-            acks.intersect(ds.server_states[i].config).len() as int >= majority(ds.server_states[i].config),
+            quorum_ok(acks, ds.server_states[i].config, ds.server_states[i].outgoing),
         ensures false,
     {
         let s = ds.server_states[i];
         let t = s.current_term;
         let kt = s.conf_index;
         let kb = ds.term_conf_index[b];
-        lemma_acks_majority(s.config, acks);
+        lemma_acks_majority(s, acks);
         lemma_read_leader_facts(ds, i);
         if chain_adjacent(ds, kt, kb) {
             lemma_read_adjacent(ds, i, snap, b, acks);
@@ -669,6 +669,7 @@ verus! {
             &&& ds.term_commit[s.current_term] <= s.commit_index
             &&& loaded(s)
             &&& s.config == chain(ds, s.conf_index)
+            &&& s.outgoing == chain_out(ds, s.conf_index)
             &&& 0 <= s.conf_index
             &&& ds.term_conf_index[s.current_term] <= s.conf_index <= s.commit_index <= ds.commit_log.len()
             &&& conf_lag_log(s.log, s.conf_index)
@@ -688,23 +689,21 @@ verus! {
         ensures
             0 <= ds.term_conf_index[b] <= ds.commit_log.len(),
             ds.term_config[b] == chain(ds, ds.term_conf_index[b]),
-            is_majority_of(ds.term_voters[b].intersect(ds.term_config[b]), ds.term_config[b]),
+            ds.term_outgoing[b] == chain_out(ds, ds.term_conf_index[b]),
+            is_quorum_of(term_voters_q(ds, b), ds.term_config[b], ds.term_outgoing[b]),
     {
         reveal(read_inv);
         reveal(transfer_inv);
         assert(term_config_rec(ds, b));
     }
 
-    /// The acknowledgers are a majority of the leader's configuration (a
-    /// non-empty one).
-    proof fn lemma_acks_majority(config: Set<int>, acks: Set<int>)
-        requires acks.intersect(config).len() as int >= majority(config),
-        ensures config.len() > 0, is_majority_of(acks.intersect(config), config),
+    /// The acknowledgers among the voters are a quorum of the leader's
+    /// configuration (a non-empty one).
+    proof fn lemma_acks_majority(s: LState, acks: Set<int>)
+        requires quorum_ok(acks, s.config, s.outgoing),
+        ensures s.config.len() > 0, is_quorum_of(acks.intersect(voters_of(s)), s.config, s.outgoing),
     {
-        assert(acks.intersect(config).subset_of(config));
-        if config.len() == 0 {
-            vstd::set_lib::lemma_len_subset(acks.intersect(config), config);
-        }
+        lemma_quorum_of_votes(acks, s.config, s.outgoing);
     }
 
     proof fn lemma_read_adjacent(ds: RaftDistributedState, i: int, snap: int, b: int, acks: Set<int>)
@@ -714,7 +713,7 @@ verus! {
             ds.server_states[i].role is Leader,
             ds.term_log.dom().contains(b), b > ds.server_states[i].current_term,
             forall |w: int| #[trigger] acks.contains(w) ==> ack_ok(ds, ds.server_states[i].current_term, snap, b, w),
-            acks.intersect(ds.server_states[i].config).len() as int >= majority(ds.server_states[i].config),
+            quorum_ok(acks, ds.server_states[i].config, ds.server_states[i].outgoing),
             chain_adjacent(ds, ds.server_states[i].conf_index, ds.term_conf_index[b]),
         ensures false,
     {
@@ -723,19 +722,21 @@ verus! {
         let kb = ds.term_conf_index[b];
         let cb = ds.term_config[b];
         let vs = ds.term_voters[b];
-        lemma_acks_majority(s.config, acks);
+        let vq = term_voters_q(ds, b);
+        let aq = acks.intersect(voters_of(s));
+        lemma_acks_majority(s, acks);
         lemma_read_leader_facts(ds, i);
         lemma_read_election_facts(ds, b);
-        assert(exists |w: int| #![auto] acks.intersect(s.config).contains(w) && vs.intersect(cb).contains(w)) by {
+        assert(exists |w: int| #![auto] aq.contains(w) && vq.contains(w)) by {
             if kt <= kb {
                 lemma_chain_adjacent_configs(ds, kt, kb);
-                lemma_adjacent_majorities_meet(chain(ds, kt), chain(ds, kb), acks.intersect(s.config), vs.intersect(cb));
+                lemma_adjacent_quorums_meet(chain(ds, kt), chain_out(ds, kt), chain(ds, kb), chain_out(ds, kb), aq, vq);
             } else {
                 lemma_chain_adjacent_configs(ds, kb, kt);
-                lemma_adjacent_majorities_meet(chain(ds, kb), chain(ds, kt), vs.intersect(cb), acks.intersect(s.config));
+                lemma_adjacent_quorums_meet(chain(ds, kb), chain_out(ds, kb), chain(ds, kt), chain_out(ds, kt), vq, aq);
             }
         }
-        let w = choose |w: int| #![auto] acks.intersect(s.config).contains(w) && vs.intersect(cb).contains(w);
+        let w = choose |w: int| #![auto] aq.contains(w) && vq.contains(w);
         assert(acks.contains(w) && vs.contains(w));
         assert(ack_ok(ds, s.current_term, snap, b, w));
     }
@@ -748,7 +749,7 @@ verus! {
             ds.term_log.dom().contains(b), b > ds.server_states[i].current_term,
             ds.term_conf_index[b] <= snap <= ds.commit_log.len(),
             forall |w: int| #[trigger] acks.contains(w) ==> ack_ok(ds, ds.server_states[i].current_term, snap, b, w),
-            acks.intersect(ds.server_states[i].config).len() as int >= majority(ds.server_states[i].config),
+            quorum_ok(acks, ds.server_states[i].config, ds.server_states[i].outgoing),
             !chain_adjacent(ds, ds.server_states[i].conf_index, ds.term_conf_index[b]),
             ds.server_states[i].conf_index < ds.term_conf_index[b],
         ensures false,
@@ -757,7 +758,7 @@ verus! {
         let t = s.current_term;
         let kt = s.conf_index;
         let kb = ds.term_conf_index[b];
-        lemma_acks_majority(s.config, acks);
+        lemma_acks_majority(s, acks);
         lemma_read_leader_facts(ds, i);
         lemma_not_adjacent_two_entries(ds, kt, kb);
         lemma_first_two_conf_entries(ds, kt, kb);
@@ -785,8 +786,9 @@ verus! {
             // the certifying quorum meets the acknowledgers
             assert(0 <= kt <= kc <= ds.commit_log.len());
             lemma_chain_adjacent_configs(ds, kt, kc);
-            lemma_adjacent_majorities_meet(chain(ds, kt), chain(ds, kc), acks.intersect(s.config), cert.quorum);
-            let w = choose |w: int| #![auto] acks.intersect(s.config).contains(w) && cert.quorum.contains(w);
+            let aq = acks.intersect(voters_of(s));
+            lemma_adjacent_quorums_meet(chain(ds, kt), chain_out(ds, kt), chain(ds, kc), chain_out(ds, kc), aq, cert.quorum);
+            let w = choose |w: int| #![auto] aq.contains(w) && cert.quorum.contains(w);
             assert(acks.contains(w));
             assert(ack_ok(ds, t, snap, b, w));
             assert(!ds.conf_certs[j2].quorum.contains(w));
@@ -821,7 +823,7 @@ verus! {
             0 <= i < ds.num_servers,
             ds.server_states[i].role is Leader,
             ds.term_log.dom().contains(b), b > ds.server_states[i].current_term,
-            acks.intersect(ds.server_states[i].config).len() as int >= majority(ds.server_states[i].config),
+            quorum_ok(acks, ds.server_states[i].config, ds.server_states[i].outgoing),
             !chain_adjacent(ds, ds.server_states[i].conf_index, ds.term_conf_index[b]),
             ds.server_states[i].conf_index > ds.term_conf_index[b],
         ensures false,
@@ -830,7 +832,7 @@ verus! {
         let t = s.current_term;
         let kt = s.conf_index;
         let kb = ds.term_conf_index[b];
-        lemma_acks_majority(s.config, acks);
+        lemma_acks_majority(s, acks);
         lemma_read_leader_facts(ds, i);
         assert(0 <= kb) by { reveal(read_inv); reveal(transfer_inv); assert(term_config_rec(ds, b)); }
         assert(!chain_adjacent(ds, kb, kt));
@@ -1853,7 +1855,7 @@ verus! {
         &&& k == read_pos(reads, st.kind->ReadAnswer_ctx)
         &&& 0 <= y <= k < reads.len()
         &&& reads[y].ctx == e.ctx
-        &&& reads[k].acks.intersect(s.config).len() as int >= majority(s.config)
+        &&& quorum_ok(reads[k].acks, s.config, s.outgoing)
         &&& (forall |w: int| #[trigger] reads[k].acks.contains(w) ==> 0 <= w < ds.num_servers)
         &&& e.index == reads[y].read_index
         &&& e.snap == ds.read_snaps[(st.server_id, e.ctx)]

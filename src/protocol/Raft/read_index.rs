@@ -55,8 +55,8 @@ verus! {
     }
 
     /// The pending read with context `ctx` has a quorum of acknowledgements.
-    pub open spec fn read_quorum_reached(reads: Seq<LReadReq>, ctx: int, config: Set<int>) -> bool {
-        exists |j: int| 0 <= j < reads.len() && (#[trigger] reads[j]).ctx == ctx && reads[j].acks.intersect(config).len() as int >= majority(config)
+    pub open spec fn read_quorum_reached(reads: Seq<LReadReq>, ctx: int, config: Set<int>, outgoing: Set<int>) -> bool {
+        exists |j: int| 0 <= j < reads.len() && (#[trigger] reads[j]).ctx == ctx && quorum_ok(reads[j].acks, config, outgoing)
     }
 
     /// The answers to the reads taken off the queue: one ReadIndexResp per
@@ -147,7 +147,7 @@ verus! {
     ) -> bool {
         &&& s.role is Leader
         &&& read_ctxs(s.pending_reads).contains(ctx)
-        &&& read_quorum_reached(s.pending_reads, ctx, s.config)
+        &&& read_quorum_reached(s.pending_reads, ctx, s.config, s.outgoing)
         &&& read_answer_ok(s, s_, c, ctx, sent_packets)
     }
 
