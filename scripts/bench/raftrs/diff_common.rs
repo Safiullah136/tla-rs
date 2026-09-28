@@ -79,6 +79,32 @@ struct Scenario {
     out: Vec<String>,
 }
 
+/// The configuration of node `id` under scenario `cfg_kind` (shared by the
+/// start and, in cfg 10, by a restart).
+fn node_config(id: u64, cfg_kind: u32) -> Config {
+    let mut cfg = Config::new(id);
+    cfg.election_tick = 10;
+    cfg.heartbeat_tick = 3;
+    // raft-rs's only randomness: the election timeout. Pin it, but
+    // stagger it per node (a fixed common value splits every vote).
+    cfg.min_election_tick = 10 + 2 * id as usize;
+    cfg.max_election_tick = cfg.min_election_tick + 1;
+    // cfg 6 (A9+): skip the commit broadcast, small in-flight windows (flow control
+    // below adjusts and frees them at run time)
+    if cfg_kind == 6 {
+        cfg.skip_bcast_commit = true;
+        cfg.max_size_per_msg = 1024;
+        cfg.max_inflight_msgs = 2;
+    }
+    if cfg_kind == 1 || cfg_kind == 3 || cfg_kind == 4 {
+        cfg.pre_vote = true;
+        cfg.check_quorum = true;
+        cfg.max_size_per_msg = 1024;
+        cfg.max_inflight_msgs = 4;
+    }
+    cfg
+}
+
 impl Scenario {
     fn new(n: u64, cfg_kind: u32) -> Scenario {
         let voters: Vec<u64> = (1..=n).collect();
@@ -86,26 +112,7 @@ impl Scenario {
             .map(|id| {
                 let cs = ConfState::from((voters.clone(), vec![]));
                 let storage = MemStorage::new_with_conf_state(cs);
-                let mut cfg = Config::new(id);
-                cfg.election_tick = 10;
-                cfg.heartbeat_tick = 3;
-                // raft-rs's only randomness: the election timeout. Pin it, but
-                // stagger it per node (a fixed common value splits every vote).
-                cfg.min_election_tick = 10 + 2 * id as usize;
-                cfg.max_election_tick = cfg.min_election_tick + 1;
-                // cfg 6 (A9+): skip the commit broadcast, small in-flight windows (flow control
-                // below adjusts and frees them at run time)
-                if cfg_kind == 6 {
-                    cfg.skip_bcast_commit = true;
-                    cfg.max_size_per_msg = 1024;
-                    cfg.max_inflight_msgs = 2;
-                }
-                if cfg_kind == 1 || cfg_kind == 3 || cfg_kind == 4 {
-                    cfg.pre_vote = true;
-                    cfg.check_quorum = true;
-                    cfg.max_size_per_msg = 1024;
-                    cfg.max_inflight_msgs = 4;
-                }
+                let cfg = node_config(id, cfg_kind);
                 let mut node = RawNode::new(&cfg, storage, &logger()).unwrap();
                 if cfg_kind == 2 {
                     // group commit (A7-3): voters 1,2 | 3,4 | 5 in three groups
@@ -434,6 +441,18 @@ pub fn run(n: u64, cfg_kind: u32, seed: u64, steps: usize) -> Vec<String> {
                 log_mut(&mut sc.nodes[node].raft).store.wl().compact(applied).unwrap();
                 sc.emit(format!("compact n{} to {}", node + 1, applied));
             }
+        }
+        // cfg 10 (A11): crash and restart at run time -- a node is rebuilt from its store
+        // alone (the hard state, entries, snapshot and conf state the host persisted, with
+        // the applied index its state machine had); role, votes, progress and any
+        // unpersisted Ready are gone. Messages already in flight still reach it.
+        if cfg_kind == 10 && step > 200 && rng.below(60) == 0 {
+            let applied = sc.nodes[node].raft.raft_log.applied;
+            let storage = sc.nodes[node].raft.raft_log.store.clone();
+            let mut cfg = node_config(node as u64 + 1, cfg_kind);
+            cfg.applied = applied;
+            sc.nodes[node] = restart_node(&cfg, storage, &logger());
+            sc.emit(format!("restart n{} applied={}", node + 1, applied));
         }
         if op < 30 {
             // the clock ticks for everyone

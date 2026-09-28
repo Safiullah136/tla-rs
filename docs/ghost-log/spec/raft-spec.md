@@ -25,7 +25,7 @@
 | AdvanceCommitIndex | `LAdvanceCommitIndex` | Same, including the quorum-replication guard and committing only current-term entries |
 | UpdateTerm | `LStepDown` | Same; each handler also folds in its own copy, `step_down_if_needed` |
 | DropStaleResponse / DuplicateMessage / DropMessage | No corresponding action | The network is a grow-only set, so duplicate delivery and message loss are implicit in the model; the effect is equivalent |
-| **Restart** | **None** | Crash-restart and the persistence boundary are not modeled; for tikv this is a real gap, see §6 |
+| **Restart** | **`LStepAside`** (A11, 2026-09-28) | raft-rs's restart keeps the term, the vote, the log, the commit index and the applied configuration and forgets the role, the votes, the progress and the reads: the spec's guard-free step-aside. We keep the commit index where raft.tla resets it (stronger, and safe). The persistence boundary is not spec state: it lives in the port's certificates (`../raftrs/coupling.md` B45–B47, `../raftrs/composition.md` §6) |
 
 Actions we have that raft.tla lacks (all of them raft-rs behavior, all covered by the safety proof):
 `LShareCommit` / `LLearnCommit` (maybe_commit_by_vote; called `LCommitByVote` before 2026-09-24),
@@ -383,6 +383,7 @@ cardinality of this set ≥ quorum", we built dedicated witness-based counting l
 | A7-2 spec side (2026-09-22) | See roadmap | LNextAtomic 20 branches; two rlimit fixes: `lemma_follower_commit_prefix_advanced_heartbeat` is split in two; once the message enum grew, Z3 no longer discharged the `new_match_index < MAX` obligation in the generated `CHandleAppendResponseMsg` automatically, so `raft_transpile.toml` gives `CHandleAppendResponse` a redundant `s.log@.len() < MAX`, which makes the transpiler inject `s_mid@.log == s@.log` at the call site (the transpiler also got a fix for an output bug with the empty field pattern `{ , .. }`) |
 | After spec simplification item 4 (2026-09-25) | 2,129 items | pinned 0.2026.08.02 and rolling 0.2026.09.21 agree; 0 auto-trigger notes; differential tests 112/112; one rlimit issue on rolling: `lemma_ready_read_committed` is split out of `lemma_new_ready_read` and carries only the five invariants it uses |
 | After A10-2, snapshots: the port (2026-09-28) | 2,184 items | pinned 0.2026.08.02 and rolling 0.2026.09.27 agree; 0 auto-trigger notes; two spec changes from the port (the follower may decline any snapshot; the install reply's `success` is `commit_index' > 0`), the A10-1 proof re-verified under them; `Snapshot` carries a ghost prefix, the storage a ghost entry history; differential tests 160/160 (cfg 9 added) |
+| After A11, crash and restart (2026-09-28) | 2,203 items | pinned 0.2026.08.02 and rolling 0.2026.09.27 agree; 0 auto-trigger notes; no spec change (`LNextAtomic` stays at 26 branches: restart is `LStepAside`); the persistence chain is opaque (`certs.rs`) so only `handle_append_entries` needed a higher budget (`rlimit(200)` from 120); differential tests 176/176 (configuration 10: crash and restart at run time, the port through `new_from_store`); ledger in `../raftrs/port-audit.md` §6.17 |
 | After A10-1, snapshots: spec and proof (2026-09-28) | 2,171 items | pinned 0.2026.08.02 and rolling 0.2026.09.27 agree; 0 auto-trigger notes; `LNextAtomic` 26 branches; the port's `handle_append_response` carries `rlimit(20)` (the message enum's new sequence payload put it on the rolling release's cliff in the full-crate run only); the transpiler's verified enum clone routes a sequence payload through `clone_vec_view` |
 | After A9-2 port, second cut: learners (2026-09-28) | 2,157 items | pinned 0.2026.08.02 and rolling 0.2026.09.27 agree; 0 auto-trigger notes; differential tests 144/144 (configuration 8: learner changes); A9 complete; ledger in `../raftrs/port-audit.md` §6.15 |
 | After A9-2 port, first cut (2026-09-27) | 2,156 items | pinned 0.2026.08.02 and rolling 0.2026.09.27 agree; 0 auto-trigger notes; differential tests 128/128 (configuration 7: joint changes); ledger in `../raftrs/port-audit.md` §6.14 |
@@ -404,12 +405,11 @@ sync.
 
 ## 6. Remaining gaps
 
-- **Restart (crash-restart)**: the main raft.tla has it (keeping currentTerm / votedFor / log and
-  clearing volatile state); we do not. For tikv this is a real gap: raft-rs's `RaftLog::persisted` and
-  `Storage`'s hard_state exist precisely for this. The fix is one new action plus a persistence-boundary
-  invariant; the safety proof's term / vote history variables are already in place, and the main work
-  is handling commit_index falling back to applied. Not scheduled (the roadmap explicitly leaves it
-  outside the gate).
+- **Restart (crash-restart)**: closed on 2026-09-28 (A11) without a new action: raft-rs's restart reads as
+  `LStepAside` (§1), and the persistence boundary that makes it safe lives outside the spec, in the port's
+  certificates (what a crash leaves is a certificate the host persisted, and the next incarnation continues
+  it: `../raftrs/coupling.md` B45–B47, `../raftrs/composition.md` §6). The commit index is kept, not reset,
+  so no proof about it changed.
 - **Same-term step-down**: closed. check_quorum's step-down got `LAbdicate` in A7-4 (2026-09-22), and
   that action was merged into the guard-free `LStepAside` on 2026-09-25 (§1).
 - **Type conventions**: ids / indices are `int` in the spec, while `match_index` / `next_index` are

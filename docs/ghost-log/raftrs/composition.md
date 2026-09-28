@@ -145,3 +145,28 @@ behavior does not depend on the choice: raft-rs never reads entries below a snap
 boundary is unchanged; what is new is only that a ghost argument of a step may be fixed by the
 composition rather than by the host, like the ghost preconditions the host already promises.
 
+## 6. Crash and restart: incarnations spliced through certificates (A11, 2026-09-28)
+
+A crash loses the in-memory node, its ghost log included. What survives is the storage, and the port keeps,
+inside `Raft::inv`, the certificates that describe it: `durable`, the ghost log as of the last Ready the host
+reported persisted, and `pending`, the ghost logs as of the Readies handed out since, each a prefix of the
+next and of the live log (`certs.rs`). Every message a Ready hands out has its `Send`s recorded in that
+Ready's certificate (`ready()` ensures it), and the host sends a Ready's messages only after persisting it
+(B45). So at any crash, every message this node ever emitted has its `Send` in a certificate the host had
+persisted, and that certificate is a prefix of the certificate of the last persisted Ready, call it `prev`.
+
+The next incarnation is built by `new_from_store` from the store and `prev` (a ghost argument, as the
+snapshot prefix is: fixed by the composition, not by the host), and its ghost log is `prev` followed by one
+step-aside segment (raft-rs's restart keeps the term, the vote, the log, the commit index and the applied
+configuration, and forgets the role, the votes, the progress and the reads: `LStepAside`). From then on the
+node extends that log as before.
+
+The theorem does not change. A node's certificate for a run with crashes is the spliced log: the last
+incarnation's ghost log, which contains `prev`, which contains the previous incarnation's last persisted
+certificate, and so on down to the first incarnation. It is a closed, refining, well-formed, routed log
+because every piece was, and every `Send` of an emitted message lies in it (the truncated tails held no
+emitted `Send`), so assumption 1 of §3 (`causal`) holds for the spliced logs exactly as it did without
+crashes. What the composition adds to the trust boundary is the two host contracts a restart needs: the
+store holds what the certificate's replayed state says (B46, the hard state and the entries checked in
+exec against each other), and the stored configuration and applied index agree with it (B47).
+

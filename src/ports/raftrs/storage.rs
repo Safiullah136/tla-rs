@@ -167,7 +167,8 @@ pub trait Storage {
     /// created with a configuration, and its last index and term should be greater than 0.
     fn initial_state(&self) -> (r: Result<RaftState>)
         requires self.wf(),
-        ensures r is Ok, r.unwrap().hard_state == self.spec_hard_state();
+        ensures r is Ok, r.unwrap().hard_state == self.spec_hard_state(),
+            r.unwrap().conf_state.same_as(self.spec_conf_state()); // [A11] the stored configuration (what a restart rebuilds from)
 
     /// Returns a slice of log entries in the range `[low, high)`.
     /// max_size limits the total size of the log entries returned if not `None`, however
@@ -877,6 +878,7 @@ impl Storage for MemStorage {
     /// of RaftState carries no specification, the hand-written ConfState one does.
     fn initial_state(&self) -> (r: Result<RaftState>)
         ensures r is Ok, r.unwrap().hard_state == self.spec_hard_state(),
+            r.unwrap().conf_state.same_as(self.spec_conf_state()), // [A11]
     {
         let core = self.rl();
         Ok(RaftState { hard_state: core.raft_state.hard_state, conf_state: core.raft_state.conf_state.clone() })

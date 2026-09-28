@@ -12,6 +12,10 @@ mod prelude {
     pub fn logger() -> Logger { slog::Logger::root(slog::Discard, slog::o!()) }
     use raft::{Raft, RaftLog};
     pub fn log_mut(r: &mut Raft<MemStorage>) -> &mut RaftLog<MemStorage> { &mut r.raft_log }
+    // cfg 10 (A11): upstream restarts through its ordinary constructor
+    pub fn restart_node(cfg: &Config, storage: MemStorage, logger: &Logger) -> RawNode<MemStorage> {
+        RawNode::new(cfg, storage, logger).unwrap()
+    }
 }
 #[path = "../../bench_common.rs"]
 mod bench_common;

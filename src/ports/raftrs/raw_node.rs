@@ -45,11 +45,18 @@ use crate::protocol::Raft::ghost_log::fully_closed;
 use crate::ports::raftrs::coupling::idx_view;
 use crate::protocol::Raft::types::LConstants;
 use crate::ports::raftrs::coupling::rank;
+// [A11] the restart constructor's ghost log
+use crate::protocol::Raft::ghost_log::{replay, LogField, LogValue, ActionLabel, lemma_seg_open, lemma_routed_push_non_close, lemma_no_send_entries, last_boundary, seg_state, seg_sends, seg_dsts_ok};
+use crate::protocol::Raft::types::{LState, LLogEntry, LReadReq, LServerRole};
+use crate::protocol::Raft::raft::LStepAside;
+use crate::ports::raftrs::coupling::{Cert, cs_shape_ok, log_conf_free};
 use crate::ports::raftrs::raft::RaftCore; // [0b-0] named in the advance contracts
 
 verus! {
 
-broadcast use crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers; // [port, T7] the hasher's validity axiom
+
+broadcast use crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers, // [port, T7] the hasher's validity axiom
+    crate::ports::raftrs::certs::lemma_certs_push_auto; // [A11] a push keeps the persistence chain
 
 // [port, A2] the alias lives inside verus! (signatures below use it)
 #[cfg(feature = "protobuf-codec")]
@@ -176,6 +183,8 @@ impl Ready {
     /// [0b-0] The fields `ready_matches` reads (the struct's fields stay private).
     pub closed spec fn spec_number(&self) -> u64 { self.number }
     pub closed spec fn spec_hs(&self) -> Option<HardState> { self.hs }
+    /// [A11] the messages this Ready hands out (its `LightReady`'s)
+    pub closed spec fn spec_light_messages(&self) -> Seq<Message> { self.light.messages@ }
 
     /// The number of current Ready.
     /// It is used for identifying the different Ready and ReadyRecord.
@@ -681,6 +690,261 @@ impl<T: Storage> RawNode<T> {
         Ok(rn)
     }
 
+    /// [A11] The configuration gate for a restart: `config_in_gate_spec` but for
+    /// `applied`, which the host sets to its state machine's applied index.
+    pub open spec fn config_in_gate_restart_spec(c: Config) -> bool {
+        &&& c.id != INVALID_ID
+        &&& c.read_only_option == crate::ports::raftrs::read_only::ReadOnlyOption::Safe
+        &&& !c.batch_append
+        &&& c.max_inflight_msgs <= usize::MAX / 2
+        &&& c.max_apply_unpersisted_log_limit == 0
+        &&& c.applied < u64::MAX
+    }
+
+    pub fn config_in_gate_restart(c: &Config) -> (r: bool)
+        ensures r == Self::config_in_gate_restart_spec(*c),
+    {
+        c.id != INVALID_ID
+            && c.read_only_option == crate::ports::raftrs::read_only::ReadOnlyOption::Safe
+            && !c.batch_append
+            && c.max_inflight_msgs <= usize::MAX / 2
+            && c.max_apply_unpersisted_log_limit == 0
+            && c.applied < u64::MAX
+    }
+
+    /// [A11] The commit index a node starts from (`Raft::new`): the stored hard
+    /// state's, or the position before the store's window when nothing was ever
+    /// persisted.
+    pub open spec fn start_commit(store: T) -> int {
+        if store.spec_hard_state() == (HardState { term: 0, vote: 0, commit: 0 }) { store.spec_first_index() - 1 } else { store.spec_hard_state().commit as int }
+    }
+
+    /// [A11] The applied index a node starts from (`Raft::new`): the configured one,
+    /// or the position before the store's window.
+    pub open spec fn start_applied(c: Config, store: T) -> int {
+        if c.applied > 0 { c.applied as int } else { store.spec_first_index() - 1 }
+    }
+
+    /// [A11 B46] What the restart constructor decides in exec of the store: the hard
+    /// state's term fits; a persisted commit index lies inside the stored log, at or
+    /// after the window's start; a never-persisted hard state comes with a fresh
+    /// store; the configured applied index is at most the commit index, and is given
+    /// when the store was compacted (raft-rs's `RawNode::new` would otherwise start
+    /// its apply cursor below the applied index).
+    pub open spec fn restart_store_ok(c: Config, store: T) -> bool {
+        let hs = store.spec_hard_state();
+        &&& hs.term < u64::MAX
+        &&& (hs != (HardState { term: 0, vote: 0, commit: 0 }) ==> store.spec_first_index() - 1 <= hs.commit && hs.commit <= store.spec_last_index())
+        &&& (hs == (HardState { term: 0, vote: 0, commit: 0 }) ==> store.spec_first_index() == 1)
+        &&& c.applied as int <= Self::start_commit(store)
+        &&& (c.applied == 0 ==> store.spec_first_index() == 1)
+    }
+
+    /// [A11] The stored log as the spec reads it: the log view of a `RaftLog` freshly
+    /// built over the store (`RaftLog::new`: an empty unstable window right after it).
+    pub open spec fn store_log_view(u: Set<u64>, store: T) -> Seq<LLogEntry> {
+        Seq::new(store.spec_last_index() as nat, |k: int|
+            crate::ports::raftrs::alpha::log_entry_of(u, store.spec_entry_term(k + 1), store.spec_entry_type(k + 1), store.spec_entry_data(k + 1)))
+    }
+
+    /// [A11] The applied configuration floor a restarted node starts with
+    /// (`conf_applied_floor`): the applied index, or the position before the window.
+    pub open spec fn start_floor(c: Config, store: T) -> int {
+        let a = Self::start_applied(c, store);
+        let f = store.spec_first_index() - 1;
+        if a >= f { a } else { f }
+    }
+
+    /// [A11 B46, B47] The ghost half of a restart. `prev` is a certificate of the
+    /// previous incarnation for this cluster (the universe `u`, its constants): the one
+    /// of the last Ready the host persisted -- a pending certificate at the time, or the
+    /// durable one -- and its replayed state is what the store holds: the hard state
+    /// (term, vote, commit), the entries (the log view), and the configuration (the
+    /// `ConfState` the host stored is the one at the certificate's applied configuration
+    /// index, whose entries lie at or below the configured applied index). The
+    /// composition instantiates `prev` from the previous incarnation's ghost log; a
+    /// host that persists Readies in order and stores the configuration it applied
+    /// satisfies the rest.
+    pub open spec fn restart_cert_ok(c: Config, store: T, u: Set<u64>, prev: Seq<GhostEntry>) -> bool {
+        let cc = LConstants { servers: Set::<int>::range(0, u.len() as int), init_config: idx_view(u, u), my_id: rank(u, c.id) };
+        let v = replay(prev);
+        let hs = store.spec_hard_state();
+        let cs = store.spec_conf_state();
+        &&& u.contains(c.id) && !u.contains(INVALID_ID)
+        &&& cs.voters@.to_set().subset_of(u) && cs.voters_outgoing@.to_set().subset_of(u)
+        &&& cs.learners@.to_set().subset_of(u) && cs.learners_next@.to_set().subset_of(u)
+        &&& cs_shape_ok(cs)
+        &&& fully_closed(prev)
+        &&& crate::protocol::Raft::ghost_log::log_inv(prev, cc)
+        &&& crate::protocol::Raft::ghost_log::wf(prev)
+        &&& crate::protocol::Raft::ghost_log::routed(prev)
+        &&& v.current_term == hs.term as int
+        &&& v.has_voted == (hs.vote != 0)
+        &&& v.voted_for == (if hs.vote == 0 { 0int } else { rank(u, hs.vote) })
+        &&& v.commit_index == Self::start_commit(store)
+        &&& v.log == Self::store_log_view(u, store)
+        &&& v.config == idx_view(u, cs.voters@.to_set())
+        &&& v.outgoing == idx_view(u, cs.voters_outgoing@.to_set())
+        &&& 0 <= v.conf_index <= v.commit_index
+        &&& log_conf_free(v.log, v.conf_index, Self::start_floor(c, store))
+        &&& (v.conf_index == 0 ==> cs.voters@.to_set() == u && cs.voters_outgoing@.to_set() == Set::<u64>::empty())
+    }
+
+    /// [A11] The ghost log a restart starts with: the previous incarnation's
+    /// certificate, then one step-aside segment (raft-rs's restart keeps the term,
+    /// the vote, the log, the commit index and the applied configuration and forgets
+    /// the role, the votes, the progress and the reads: the spec's guard-free
+    /// `LStepAside`).
+    pub open spec fn restart_log(prev: Seq<GhostEntry>) -> Seq<GhostEntry> {
+        prev.push(GhostEntry::Tick)
+            .push(GhostEntry::Set(LogField::Role, LogValue::VRole(LServerRole::Follower)))
+            .push(GhostEntry::Set(LogField::VotesGranted, LogValue::VIntSet(Set::<int>::empty())))
+            .push(GhostEntry::Set(LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty())))
+            .push(GhostEntry::Set(LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty())))
+            .push(GhostEntry::Close(ActionLabel::StepAside))
+    }
+
+    /// [A11] The restart constructor the certificate covers: `new_gated`'s twin for a
+    /// store the host persisted. The configuration is inside the gate but for
+    /// `applied`; the store is checked in exec (`restart_store_ok`: a store the node
+    /// cannot have persisted is refused with `StoreInvalid`); the ghost argument
+    /// `prev` is the certificate the node resumes from (`restart_cert_ok`, the caller's:
+    /// B46, B47). The new incarnation's ghost log is `prev` followed by a step-aside
+    /// (`restart_log`), and `prev` is its durable certificate: a crash before its first
+    /// Ready is persisted resumes from `prev` again.
+    pub fn new_from_store(config: &Config, store: T, logger: &Logger, Ghost(u): Ghost<Set<u64>>, Ghost(prev): Ghost<Seq<GhostEntry>>) -> (r: Result<Self>)
+        requires store.wf(), store.synchronous(), // [0b-0] see `Storage::synchronous`
+            store.spec_first_index() - 1 == store.spec_snapshot_index(), // [A10] `Raft::new`
+            Self::restart_cert_ok(*config, store, u, prev),
+        ensures r is Ok ==> {
+            let n = r.unwrap();
+            &&& n.wf()
+            &&& Self::config_in_gate_restart_spec(*config)
+            &&& Self::restart_store_ok(*config, store)
+            &&& n.raft.r.id == config.id
+            &&& n.raft.r.state == StateRole::Follower
+            &&& n.raft.universe@ == u
+            &&& n.raft.durable@.log == prev
+            &&& n.raft.log@ == Self::restart_log(prev)
+            &&& fully_closed(n.raft.log@)
+            &&& n.records@.len() == 0
+        },
+    {
+        if !Self::config_in_gate_restart(config) {
+            return Err(Error::ConfigOutsideGate);
+        }
+        let first = match store.first_index() { Ok(i) => i, Err(_) => { return Err(Error::StoreInvalid); } };
+        let last = match store.last_index() { Ok(i) => i, Err(_) => { return Err(Error::StoreInvalid); } };
+        let rs = match store.initial_state() { Ok(rs) => rs, Err(_) => { return Err(Error::StoreInvalid); } };
+        let hs = rs.hard_state;
+        let fresh = hs.term == 0 && hs.vote == 0 && hs.commit == 0;
+        if hs.term == u64::MAX {
+            return Err(Error::StoreInvalid);
+        }
+        if !fresh && (hs.commit < first - 1 || hs.commit > last) {
+            return Err(Error::StoreInvalid);
+        }
+        if fresh && first != 1 {
+            return Err(Error::StoreInvalid);
+        }
+        let start_commit = if fresh { first - 1 } else { hs.commit };
+        if config.applied > start_commit {
+            return Err(Error::StoreInvalid);
+        }
+        if config.applied == 0 && first != 1 {
+            return Err(Error::StoreInvalid);
+        }
+        proof { assert(Self::restart_store_ok(*config, store)); }
+        let mut r = match Raft::new(config, store, logger) { Ok(r) => r, Err(e) => { return Err(e); } };
+        // [A11] bind the ghost constants to the cluster (`c_bound`), the shadows to the
+        // certificate's state, and the log to the certificate
+        let ghost v = replay(prev);
+        let ghost cs = store.spec_conf_state();
+        r.universe = Ghost(u);
+        r.r.raft_log.universe = Ghost(u);
+        r.c = Ghost(LConstants {
+            servers: Set::<int>::range(0, u.len() as int),
+            init_config: idx_view(u, u),
+            my_id: rank(u, r.r.id),
+        });
+        r.conf_g = Ghost(v.conf_index);
+        r.match_g = Ghost(v.match_index);
+        r.next_g = Ghost(v.next_index);
+        r.durable = Ghost(Cert { log: prev, view: v, hs: hs, number: 0 });
+        r.pending = Ghost(Seq::empty());
+        r.log = Ghost(prev);
+        proof {
+            // the log view is the stored log (an empty unstable window right after it)
+            assert(r.r.raft_log.unstable.offset == store.spec_last_index() + 1);
+            assert forall|k: int| 0 <= k < r.r.raft_log.spec_last_index() implies
+                #[trigger] r.r.raft_log.log_view()[k] == Self::store_log_view(u, store)[k] by {
+                assert(k + 1 < r.r.raft_log.unstable.offset);
+            }
+            assert(r.r.raft_log.log_view() =~= Self::store_log_view(u, store));
+            assert(r.reads_view() =~= Seq::<LReadReq>::empty());
+            assert(r.prs.progress@.dom() == r.prs.tracked_ids());
+            assert(r.all_voters() =~= cs.voters@.to_set().union(cs.voters_outgoing@.to_set()));
+            assert(r.gate_base());
+            assert(r.gate_role());
+            assert(r.gate());
+            assert(r.c_bound());
+            assert(r.role_inv());
+            assert(r.wire_ok());
+            assert(r.wf());
+            assert(r.cert_ok(r.durable@));
+            crate::ports::raftrs::coupling::lemma_log_grows_refl(prev);
+            reveal(crate::ports::raftrs::certs::certs_ok_of);
+            assert(r.certs_ok());
+        }
+        // [A11] the restart segment: one step-aside
+        let ghost l0 = r.log@;
+        r.log = Ghost(l0.push(GhostEntry::Tick));
+        proof {
+            lemma_seg_open(l0, GhostEntry::Tick, r.c@);
+            lemma_routed_push_non_close(l0, GhostEntry::Tick);
+            assert(r.wire_ok());
+        }
+        r.ghost_set(Ghost(LogField::Role), Ghost(LogValue::VRole(LServerRole::Follower)));
+        r.ghost_set(Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(Set::<int>::empty())));
+        r.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(Seq::<LReadReq>::empty())));
+        r.ghost_set(Ghost(LogField::ServedCtxs), Ghost(LogValue::VIntSet(Set::<int>::empty())));
+        proof {
+            assert(replay(r.log@) == (LState {
+                role: LServerRole::Follower,
+                votes_granted: Set::<int>::empty(),
+                pending_reads: Seq::<LReadReq>::empty(),
+                served_ctxs: Set::<int>::empty(),
+                ..v
+            }));
+            assert(r.state_view() == replay(r.log@));
+            assert(r.coupled());
+            assert(seg_state(r.log@) == v);
+            assert(seg_sends(r.log@) == Seq::<crate::protocol::Raft::types::LRaftMessage>::empty());
+            assert(LStepAside(v, replay(r.log@), r.c@, seg_sends(r.log@)));
+            assert(seg_dsts_ok(r.log@, ActionLabel::StepAside)) by {
+                lemma_no_send_entries(r.log@, last_boundary(r.log@), r.log@.len() as int);
+            }
+        }
+        r.close_seg(Ghost(ActionLabel::StepAside));
+        proof {
+            assert(r.log@ == Self::restart_log(prev));
+            assert(r.certs_ok());
+            assert(r.inv());
+        }
+        let mut rn = RawNode {
+            raft: r,
+            prev_hs: Default::default(),
+            prev_ss: Default::default(),
+            max_number: 0,
+            records: VecDeque::new(),
+            commit_since_index: config.applied,
+        };
+        rn.prev_hs = rn.raft.hard_state();
+        rn.prev_ss = rn.raft.soft_state();
+        proof { assert(rn.wf()); }
+        Ok(rn)
+    }
+
     /// [A3] The message types the first-submission gate keeps off the wire.
     pub fn gated_msg_type(t: MessageType) -> (r: bool)
         ensures r == crate::ports::raftrs::raft::gated_msg_type_spec(t),
@@ -934,6 +1198,7 @@ impl<T: Storage> RawNode<T> {
             // [0b-0] only the uncommitted-size bookkeeping, the outbox and the apply cursor move
             self.raft.r == (RaftCore { uncommitted_state: self.raft.r.uncommitted_state, ..old(self).raft.r }),
             self.raft.conf_g == old(self).raft.conf_g, // [A9]
+            self.raft.log == old(self).raft.log, self.raft.durable == old(self).raft.durable, self.raft.pending == old(self).raft.pending, // [A11]
             self.commit_since_index >= old(self).commit_since_index,
             self.prev_hs == old(self).prev_hs,
             rd.spec_messages() == old(self).raft.msgs@, // the outbox moves into the LightReady
@@ -988,7 +1253,7 @@ impl<T: Storage> RawNode<T> {
     /// `step`, `propose`, `campaign` to change internal state.
     ///
     /// [`Self::has_ready`] should be called first to check if it's necessary to handle the ready.
-    pub fn ready(&mut self) -> Ready
+    pub fn ready(&mut self) -> (rd: Ready)
         requires old(self).wf(),
             // [0b-0 B23] raft-rs's assertion on a fresh leader: the vote that won was sent after
             // the host persisted its Ready, so no record with entries is still pending
@@ -997,6 +1262,14 @@ impl<T: Storage> RawNode<T> {
                 forall|i: int| 0 <= i < old(self).records@.len() ==>
                     (#[trigger] old(self).records@[i]).last_entry is None && old(self).records@[i].snapshot is None,
         ensures self.wf(), self.records@.len() > 0,
+            // [A11 B45] every message this Ready hands out has its sends in the Ready's
+            // certificate (the last pending one): a host that sends them only after the
+            // Ready is persisted emits nothing a crash could disown
+            self.raft.pending@.len() > 0,
+            forall|i: int| 0 <= i < rd.spec_light_messages().len()
+                && crate::ports::raftrs::coupling::modeled_msg_type((#[trigger] rd.spec_light_messages()[i]).msg_type) ==>
+                crate::ports::raftrs::coupling::comps_recorded_in(self.raft.pending@.last().log, self.raft.universe(),
+                    rd.spec_light_messages()[i], crate::ports::raftrs::coupling::msg_view_count(rd.spec_light_messages()[i])),
     {
         // [port, T4-b] `let raft = &mut self.raft` spelled as `self.raft` below;
         // T3-LO: the Ready counter saturates
@@ -1024,6 +1297,10 @@ impl<T: Storage> RawNode<T> {
                 assert!(record.last_entry.is_none());
                 assert!(record.snapshot.is_none());
             }
+            // [A11] the certificates of the dropped records go with them; the durable one stays
+            let ghost pre_g = self.raft;
+            self.raft.pending = Ghost(Seq::empty());
+            proof { Raft::<T>::lemma_certs_pop_all(&pre_g, &self.raft); assert(self.raft.inv()); }
         }
 
         let ss = self.raft.soft_state();
@@ -1085,7 +1362,28 @@ impl<T: Storage> RawNode<T> {
         // Leader can send messages immediately to make replication concurrently.
         // For more details, check raft thesis 10.2.1.
         rd.is_persisted_msg = self.raft.state != StateRole::Leader;
+        let ghost pre_l = self.raft;
         rd.light = self.gen_light_ready();
+        // [A11] the certificate this Ready hands the host: the log as it stands (closed),
+        // its state and hard state; a crash after this Ready is persisted resumes from it
+        let ghost pre_cert = self.raft;
+        let ghost k = crate::ports::raftrs::coupling::Cert {
+            log: self.raft.log@, view: self.raft.state_view(), hs: self.raft.spec_hard_state(), number: self.max_number,
+        };
+        self.raft.pending = Ghost(self.raft.pending@.push(k));
+        proof {
+            assert(pre_cert.cert_ok(k));
+            Raft::<T>::lemma_certs_push(&pre_cert, &self.raft, k);
+            assert(self.raft.inv());
+            // [A11 B45] the outbox this Ready carries was recorded in its certificate
+            assert forall|i: int| 0 <= i < rd.spec_light_messages().len()
+                && crate::ports::raftrs::coupling::modeled_msg_type((#[trigger] rd.spec_light_messages()[i]).msg_type) implies
+                crate::ports::raftrs::coupling::comps_recorded_in(self.raft.pending@.last().log, self.raft.universe(),
+                    rd.spec_light_messages()[i], crate::ports::raftrs::coupling::msg_view_count(rd.spec_light_messages()[i])) by {
+                assert(rd.spec_light_messages()[i] == pre_l.msgs@[i]);
+                assert(pre_l.wire_msg_ok(pre_l.msgs@[i]));
+            }
+        }
         self.records.push_back(rd_record);
         rd
     }
@@ -1211,7 +1509,9 @@ impl<T: Storage> RawNode<T> {
         let mut snap_index = 0;
         // [port, T3] `while let Some(record) = self.records.front()` (no `front` spec) as an indexed loop
         loop
-            invariant self.wf(), self.raft == old(self).raft, self.snap_records_ok(),
+            invariant self.wf(), self.snap_records_ok(),
+                // [A11] only the persistence bookkeeping moves in the loop
+                self.raft == (Raft { durable: self.raft.durable, pending: self.raft.pending, ..old(self).raft }),
                 // [A10] a snapshot record popped names a position `on_persist_snap` accepts
                 snap_index != 0 ==> snap_index <= self.raft.r.raft_log.committed && snap_index < self.raft.r.raft_log.unstable.offset,
             decreases self.records@.len(),
@@ -1223,6 +1523,13 @@ impl<T: Storage> RawNode<T> {
                 break;
             }
             let record = self.records.pop_front().unwrap();
+            // [A11] this Ready is persisted: its certificate becomes the durable one
+            // (the ghost queue mirrors the records: same pushes, same pops)
+            let ghost pre_g = self.raft;
+            let ghost take = pre_g.pending@.len() > 0 && pre_g.pending@[0].number <= number;
+            self.raft.durable = Ghost(if take { pre_g.pending@[0] } else { pre_g.durable@ });
+            self.raft.pending = Ghost(if take { pre_g.pending@.drop_first() } else { pre_g.pending@ });
+            proof { if take { Raft::<T>::lemma_certs_pop_advance(&pre_g, &self.raft); } assert(self.raft.inv()); }
 
             if let Some((i, _)) = record.snapshot {
                 snap_index = i;

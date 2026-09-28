@@ -47,7 +47,7 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A8 | ReadIndex (Safe mode, the strong tier: linearizable reads proved) | **Done 2026-09-23** | The spec gains 4 actions and 3 messages; read-safety theorem `ReadsLinearizable`; six methods of `read_only.rs` enter the verified region; differential-test cfg 4; B31–B33 |
 | A9 | Membership change + learners | **A9-1 single-node change: done 2026-09-27, three cuts** (since 2026-09-23, branch `a9-1-membership`): the spec, composition and safety proof (two sets of certificates, no assume) closed on 2026-09-24; first cut on the port (static configuration wired into the coupling layer, LoadConfig segment) in `port-audit.md` §6.7, second cut (proposal / apply / hup guards into the ghost log, diff cfg 5) in §6.8; the read-quorum re-check came with spec simplification item 2 (§6.11); third cut (a node's own removal, 2026-09-27) in §6.13: a follower's own removal is inside the gate, a leader's stays a host contract (B35), Findings 6 and 7 witnessed. **A9-1 done.** A9-2 joint consensus: the spec, composition and safety proof are done (2026-09-27, `spec/raft-spec.md` §8: `outgoing` half, `quorum_ok` over both halves, `EnterJoint` / `LeaveJoint`, learners read as demotions); the port's first cut (entering / leaving joint, the automatic leave, refused entries as no-op applies; `port-audit.md` §6.14) landed 2026-09-27, the second (learners, §6.15) 2026-09-28. **A9 done.** | |
 | A10 | Snapshot | In progress since 2026-09-28: design in `spec/raft-spec.md` §9 (one message, two actions, one invariant; the prefix a ghost argument of the receive). A10-1, the spec and safety proof, done 2026-09-28 (`LNextAtomic` 26 branches); A10-2, the port, done 2026-09-28 (the storage's ghost entry history for compaction, `MsgSnapshot` at the boundary with the prefix riding on the snapshot as a ghost field, `restore` and the leader's snapshot sends and progress states verified, the Ready with a snapshot; two spec changes: a follower may decline any snapshot, the install reply's `success` is `commit_index' > 0`); `request_snapshot` outside, asynchronous log fetching not scheduled | |
-| A11 | Crash-restart (the persistence boundary) | Planned 2026-09-28 (design settled in discussion, §3 A11): no new spec action, restart reads as `LStepAside`; the persistence boundary lives in the ghost log (a durable watermark) and the composition theorem (incarnations) | — |
+| A11 | Crash-restart (the persistence boundary) | **Done 2026-09-28** (planned and built the same day): no spec action, restart reads as `LStepAside`; the persistence boundary lives in the port's certificates (`certs.rs`: the durable and pending certificates in `Raft::inv`) and the restart constructor `new_from_store` continues the persisted one; B45–B47 | Differential cfg 10 (crash and restart at run time) 16/16; ledger in `port-audit.md` §6.17 |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -550,15 +550,31 @@ What *does* model the crash is where the node continues from, and that lives out
 Order: the ghost-log watermark and E1 first (coupling.rs), then the composition theorem, then the port,
 then the docs (`spec/raft-spec.md` §1's Restart row becomes `LStepAside`, §6's gap closes).
 
+**As built (2026-09-28; `port-audit.md` §6.17, `coupling.md` B45–B47, `composition.md` §6).** The watermark
+became a chain of certificates inside `Raft::inv` rather than a field `RawNode` keeps: `Raft::durable` (the
+certificate of the last Ready the host reported persisted) and `Raft::pending` (the certificates of the
+Readies handed out since), each a closed certificate with its replayed state and hard state, each a prefix
+of the next, the log above the last (`certs.rs`, opaque, one broadcast lemma for a push). Putting the chain
+in `Raft::inv` is what lets every mutator keep it without a word: a chain kept by `RawNode` would have
+needed every `Raft` entry point to promise the frontier unchanged. `ready()` pushes a certificate and ensures
+every message it hands out has its `Send`s in it (B45); `on_persist_ready` pops by Ready number (no lockstep
+invariant with the exec records is needed). `new_from_store` is the restart constructor: `prev` (the
+previous incarnation's persisted certificate, a ghost argument as the snapshot prefix is) followed by one
+step-aside segment, the store checked in exec (B46) and the configuration's consistency the host's (B47).
+The composition theorem did not change: a node's log across incarnations is the spliced certificate, and
+`causal` holds because every emitted message's `Send` lies in a persisted certificate (`composition.md` §6).
+Upstream's leader-side early send stays outside (B45). Two hours from plan to green, because A10 had already
+made a compacted, snapshot-reset store a legal starting point.
+
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 
 - **lease read** and **the clock semantics of check_quorum itself**: they depend on timing assumptions
   and cannot be proved in a clock-free spec.
 - **apply-unpersisted** (`max_apply_unpersisted_log_limit`): only a model with restarts could expose it.
-- **Restart (crash and restart)**: raft.tla's main line has this action; for tikv it is a real gap. Left
-  outside through A10 because persistence ordering was out of scope along with crash-cut semantics;
-  **scheduled as A11** (above): no spec action, the persistence boundary as a ghost-log watermark and
-  incarnations in the composition theorem. `../spec/raft-spec.md` §6 records the gap until then.
+- **Restart (crash and restart)**: raft.tla's main line has this action; for tikv it was a real gap. Left
+  outside through A10 because persistence ordering was out of scope along with crash-cut semantics; **inside
+  since A11 (2026-09-28)**: no spec action, the persistence boundary as certificates in the node's invariant.
+  What stays outside is raft-rs's leader-side early send (B45).
 
 ### Three rules of execution
 

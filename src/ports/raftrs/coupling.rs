@@ -42,6 +42,8 @@ use crate::ports::raftrs::storage::Storage;
 
 verus! {
 
+broadcast use crate::ports::raftrs::certs::lemma_certs_push_auto; // [A11] a push keeps the persistence chain
+
 /// Every send of the open segment goes to `d` (the routing ticket a close
 /// discharges: a response segment's sends all go back to the group's sender).
 pub open spec fn seg_sends_to(log: Seq<GEntry>, d: int) -> bool {
@@ -77,24 +79,7 @@ pub open spec fn modeled_msg_type(t: MessageType) -> bool {
 /// no entry and prev 0/0 (LFollowerHeartbeat); a heartbeat response is a
 /// successful AppendResponse reporting nothing (match 0). An append with an
 /// entry carries that entry's own term and value (the spec's payload).
-/// The spec's server index of a raft id: its rank in the (static) voter
-/// set. The distributed model (refinement_proof/) indexes servers 0..N-1
-/// with `my_id == index`; raft-rs ids are arbitrary non-zero u64s, and the
-/// rank is the canonical bijection every node computes from the same
-/// configuration (A4).
-pub open spec fn rank(voters: Set<u64>, id: u64) -> int {
-    voters.filter(|x: u64| x < id).len() as int
-}
-
-/// The raft id at a server index (the inverse of `rank` on the voters).
-pub open spec fn unrank(voters: Set<u64>, i: int) -> u64 {
-    choose|x: u64| #[trigger] voters.contains(x) && rank(voters, x) == i
-}
-
-/// A set of raft ids as a set of server indices.
-pub open spec fn idx_view(voters: Set<u64>, s: Set<u64>) -> Set<int> {
-    s.map(|x: u64| rank(voters, x))
-}
+pub use crate::ports::raftrs::rankidx::{rank, unrank, idx_view}; // [A11] moved out (the persistence certificates name `rank`)
 
 /// [A9] The index view of a subset of the voters lies inside the (static)
 /// configuration: the server indices 0..N-1.
@@ -1594,44 +1579,11 @@ pub open spec fn vote_resp_trigger(log: Seq<GEntry>, term: int, granted: bool, v
     }
 }
 
-/// A log ending in a dangling opener on top of `l0`: the shape a handler
-/// leaves when it opened a group for a message and then did nothing.
-pub open spec fn dangling_opener(log: Seq<GEntry>, l0: Seq<GEntry>) -> bool {
-    &&& log.len() == l0.len() + 1
-    &&& log == l0.push(log.last())
-    &&& is_opener(log.last())
-}
+pub use crate::protocol::Raft::ghost_log::{log_grows, lemma_log_grows_trans, lemma_log_grows_push, lemma_log_grows_keeps, lemma_log_grows_refl, lemma_log_grows_push_auto}; // [A11] moved to the ghost log (a broadcast lemma cannot live where it is broadcast)
 
-/// The log only grows: `post` extends `pre`.
-pub open spec fn log_grows(pre: Seq<GEntry>, post: Seq<GEntry>) -> bool {
-    &&& post.len() >= pre.len()
-    &&& post.take(pre.len() as int) == pre
-}
+pub use crate::protocol::Raft::ghost_log::{dangling_opener, lemma_last_boundary_ge_close, lemma_closed_prefix_le_last_boundary, lemma_log_grows_drop_opener}; // [A11] moved to the ghost log
 
-pub proof fn lemma_log_grows_trans(a: Seq<GEntry>, b: Seq<GEntry>, c: Seq<GEntry>)
-    requires log_grows(a, b), log_grows(b, c),
-    ensures log_grows(a, c),
-{
-    assert(c.take(a.len() as int) =~= a) by {
-        assert forall|i: int| 0 <= i < a.len() implies #[trigger] c.take(a.len() as int)[i] == a[i] by {
-            assert(c.take(b.len() as int)[i] == b[i]);
-            assert(b.take(a.len() as int)[i] == a[i]);
-        }
-    }
-}
-
-pub proof fn lemma_log_grows_push(a: Seq<GEntry>, e: GEntry)
-    ensures log_grows(a, a.push(e)),
-{
-    assert(a.push(e).take(a.len() as int) =~= a);
-}
-
-pub proof fn lemma_log_grows_keeps(a: Seq<GEntry>, b: Seq<GEntry>, k: int)
-    requires log_grows(a, b), 0 <= k < a.len(),
-    ensures b[k] == a[k],
-{
-    assert(b.take(a.len() as int)[k] == a[k]);
-}
+pub use crate::ports::raftrs::certs::Cert; // [A11]
 
 /// The exec fields the ghost operations leave alone: everything but `log`.
 pub open spec fn ghost_frame<T: Storage>(pre: &Raft<T>, post: &Raft<T>) -> bool {
@@ -1644,6 +1596,7 @@ pub open spec fn ghost_frame<T: Storage>(pre: &Raft<T>, post: &Raft<T>) -> bool 
     &&& post.match_g == pre.match_g
     &&& post.next_g == pre.next_g && post.conf_g == pre.conf_g
     &&& post.served_g == pre.served_g
+    &&& post.durable == pre.durable && post.pending == pre.pending // [A11]
 }
 
 impl<T: Storage> Raft<T> {
@@ -2256,6 +2209,62 @@ impl<T: Storage> Raft<T> {
         &&& log_inv(self.log@, self.c@)
         &&& log_wf(self.log@)
         &&& routed(self.log@)
+        &&& self.certs_ok()
+    }
+
+    /// [A11] See `certs.rs`: the certificates this node handed its host.
+    pub open spec fn cert_ok(&self, k: Cert) -> bool {
+        crate::ports::raftrs::certs::cert_ok_of(k, self.c@, self.universe())
+    }
+
+    pub open spec fn cert_before(&self, i: int) -> Seq<GEntry> {
+        crate::ports::raftrs::certs::cert_before_of(self.durable@, self.pending@, i)
+    }
+
+    /// [A11] The persistence frontier: the last certificate handed out.
+    pub open spec fn frontier(&self) -> Seq<GEntry> {
+        crate::ports::raftrs::certs::frontier_of(self.durable@, self.pending@)
+    }
+
+    /// [A11] The persistence chain (`certs_ok_of`, opaque): the durable
+    /// certificate, the pending ones, the log above the last. What a crash
+    /// leaves is the durable certificate (or a pending one the host had
+    /// persisted); a restart resumes from it (`new_from_store`).
+    pub open spec fn certs_ok(&self) -> bool {
+        crate::ports::raftrs::certs::certs_ok_of(self.durable@, self.pending@, self.c@, self.universe(), self.log@)
+    }
+
+    /// [A11] `ready()` hands out a certificate: the log, closed, as a new pending one.
+    pub proof fn lemma_certs_push(pre: &Raft<T>, post: &Raft<T>, k: Cert)
+        requires
+            pre.certs_ok(), pre.cert_ok(k), k.log == pre.log@,
+            post.pending@ == pre.pending@.push(k), post.durable == pre.durable,
+            post.log == pre.log, post.c == pre.c, post.universe == pre.universe,
+        ensures post.certs_ok(),
+    {
+        crate::ports::raftrs::certs::lemma_certs_push(pre.durable@, pre.pending@, pre.c@, pre.universe(), pre.log@, k);
+    }
+
+    /// [A11] The host reported a Ready persisted: its certificate becomes the durable one.
+    pub proof fn lemma_certs_pop_advance(pre: &Raft<T>, post: &Raft<T>)
+        requires
+            pre.certs_ok(), pre.pending@.len() > 0,
+            post.durable@ == pre.pending@[0], post.pending@ == pre.pending@.drop_first(),
+            post.log == pre.log, post.c == pre.c, post.universe == pre.universe,
+        ensures post.certs_ok(),
+    {
+        crate::ports::raftrs::certs::lemma_certs_pop_advance(pre.durable@, pre.pending@, pre.c@, pre.universe(), pre.log@);
+    }
+
+    /// [A11] A new leader drops its pending records; the durable certificate stays.
+    pub proof fn lemma_certs_pop_all(pre: &Raft<T>, post: &Raft<T>)
+        requires
+            pre.certs_ok(),
+            post.pending@ == Seq::<Cert>::empty(), post.durable == pre.durable,
+            post.log == pre.log, post.c == pre.c, post.universe == pre.universe,
+        ensures post.certs_ok(),
+    {
+        crate::ports::raftrs::certs::lemma_certs_pop_all(pre.durable@, pre.pending@, pre.c@, pre.universe(), pre.log@);
     }
 
     /// Routing tickets. A segment with no sends routes trivially; a segment
@@ -2359,6 +2368,7 @@ impl<T: Storage> Raft<T> {
         &&& log_inv(self.log@, self.c@)
         &&& log_wf(self.log@)
         &&& routed(self.log@)
+        &&& self.certs_ok() // [A11]
     }
 
     /// [A9] `inv` without `promotable_ok` (see `inv_mid_sans_promotable`).
@@ -2390,6 +2400,7 @@ impl<T: Storage> Raft<T> {
         &&& post.match_g == pre.match_g
         &&& post.next_g == pre.next_g && post.conf_g == pre.conf_g
         &&& post.served_g == pre.served_g
+        &&& post.durable == pre.durable && post.pending == pre.pending // [A11]
     }
 
     /// `inv` without `wire_ok`: what holds between a `RaftCore` send and the
@@ -2404,6 +2415,7 @@ impl<T: Storage> Raft<T> {
         &&& log_wf(self.log@)
         &&& routed(self.log@)
         &&& fully_closed(self.log@)
+        &&& self.certs_ok() // [A11]
     }
 
     /// What a `RaftCore` sender leaves behind for `ghost_emit`: the node is
@@ -2418,7 +2430,7 @@ impl<T: Storage> Raft<T> {
             post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
             post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log, (post.c == pre.c && post.universe == pre.universe),
             post.votes_g == pre.votes_g, post.match_g == pre.match_g, post.next_g == pre.next_g && post.conf_g == pre.conf_g,
-            post.served_g == pre.served_g,
+            post.served_g == pre.served_g, post.durable == pre.durable, post.pending == pre.pending, // [A11]
         ensures post.inv(),
     {
         assert(post.prs.progress@[id].wf());
@@ -2460,7 +2472,7 @@ impl<T: Storage> Raft<T> {
             post.prs == (crate::ports::raftrs::ProgressTracker { progress: post.prs.progress, ..pre.prs }),
             post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log, (post.c == pre.c && post.universe == pre.universe),
             post.votes_g == pre.votes_g, post.match_g == pre.match_g, post.next_g == pre.next_g && post.conf_g == pre.conf_g,
-            post.served_g == pre.served_g,
+            post.served_g == pre.served_g, post.durable == pre.durable, post.pending == pre.pending, // [A11]
         ensures post.inv(),
     {
         assert forall|k: u64| #[trigger] post.prs.progress@.contains_key(k) implies
@@ -3168,7 +3180,7 @@ impl<T: Storage> Raft<T> {
             post.r == pre.r, post.msgs == pre.msgs, post.log == pre.log,
             post.c == pre.c, post.universe == pre.universe,
             post.votes_g == pre.votes_g, post.match_g == pre.match_g, post.next_g == pre.next_g,
-            post.served_g == pre.served_g, post.conf_g == pre.conf_g,
+            post.served_g == pre.served_g, post.conf_g == pre.conf_g, post.durable == pre.durable, post.pending == pre.pending, // [A11]
         ensures post.inv(), Self::ins_only(pre, post),
     {
         crate::ports::raftrs::ProgressTracker::lemma_wf_insert(pre.prs, post.prs, id, post.prs.progress@[id]);
@@ -3505,6 +3517,7 @@ impl<T: Storage> Raft<T> {
     {
         let ghost l = self.log@;
         self.log = Ghost(if dangling_opener(l, l0) { l0 } else { l });
+        proof { if dangling_opener(l, l0) { crate::ports::raftrs::certs::lemma_certs_drop_opener(self.durable@, self.pending@, self.c@, self.universe(), l0, l); } } // [A11]
         proof {
             if dangling_opener(l, l0) {
                 crate::protocol::Raft::ghost_log::lemma_replay_push_passive(l0, l.last());
@@ -3562,6 +3575,8 @@ impl<T: Storage> Raft<T> {
         self.log = Ghost(emit_log(voters, l, ms, n0, ms.len() as int));
         proof {
             self.lemma_emit(l, ms, n0, ms.len() as int);
+            assert(log_grows(l, self.log@)); // [A11]
+            crate::ports::raftrs::certs::lemma_certs_grow(self.durable@, self.pending@, self.c@, self.universe(), l, self.log@);
             let e = self.log@;
             assert forall|i: int| 0 <= i < ms.len() implies self.wire_msg_ok(#[trigger] ms[i]) by {
                 let m = ms[i];
@@ -3592,6 +3607,7 @@ impl<T: Storage> Raft<T> {
             // `inv_mid` less `coupled`: the exec write has happened, the log has not caught up
             old(self).wf(), old(self).gate(), old(self).c_bound(), old(self).role_inv(), old(self).wire_ok(),
             log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@), routed(old(self).log@),
+            old(self).certs_ok(), // [A11]
             old(self).at_boundary(),
             seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), *m))),
             old(self).r.state == StateRole::Follower,
@@ -3661,6 +3677,8 @@ impl<T: Storage> Raft<T> {
         self.log = Ghost(if k >= 2 { append_groups(voters, my_id, src, l, s0, *m, k) } else { l.push(e_log).push(e_ci) });
         proof {
             let e = self.log@;
+            assert(log_grows(l, e)); // [A11]
+            crate::ports::raftrs::certs::lemma_certs_grow(self.durable@, self.pending@, self.c@, self.universe(), l, e);
             if k >= 2 {
                 assert(replay(e) == append_state(s0, voters, *m, k));
             }
@@ -4244,12 +4262,13 @@ impl<T: Storage> Raft<T> {
             old(self).voters() == old(self).universe(), // the initial configuration is the universe
             old(self).prs.conf.voters.outgoing_view() == Set::<u64>::empty(), // [A9-2] and stable
             old(self).wf(), old(self).gate(), old(self).c_bound(), old(self).role_inv(), old(self).wire_ok(),
+            old(self).pending@ == Seq::<Cert>::empty(), old(self).durable@ == Cert::empty(), // [A11]
         ensures
             self.inv(),
             ghost_frame(old(self), self),
     {
         let ghost c = self.c@;
-        proof { self.lemma_init_replay(); }
+        proof { self.lemma_init_replay(); crate::ports::raftrs::certs::lemma_certs_empty(self.c@, self.universe()); }
         let ghost l0 = self.log@;
         self.log = Ghost(l0.push(GEntry::Tick));
         proof {

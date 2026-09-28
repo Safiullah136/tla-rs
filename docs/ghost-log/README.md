@@ -168,10 +168,11 @@ ported into `src/ports/raftrs/` with 98% of its lines kept verbatim (A1).
 - **Coverage.** Inside the gate: elections with pre-vote, priority, check-quorum and leader transfer; log
   replication with batching and flow control; commit, including group commit; proposal forwarding; ReadIndex
   reads in Safe mode; membership changes (A9: single voter changes, joint consensus, learners), including a
-  follower applying its own removal; snapshots and log compaction (A10).
+  follower applying its own removal; snapshots and log compaction (A10); crash and restart from persisted
+  storage (A11: the persistence boundary as certificates, restart as `LStepAside`).
   Still outside: a leader applying its own removal (raft-rs aborts on it; the host must step it down first),
-  `request_snapshot`, asynchronous log fetching, restarting from existing storage, `batch_append`, and
-  lease-based reads (permanently).
+  `request_snapshot`, asynchronous log fetching, a leader's sends before its Ready is persisted,
+  `batch_append`, and lease-based reads (permanently).
 - **Fidelity and cost.** Differential testing gives byte-identical traces in all 160 scenarios (3 and 5
   nodes, ten configurations, eight seeds each). With the ghost code erased, the verified port runs 16–23%
   faster than the original on the cluster benchmarks; the gains come from no-op logging, storage without a
@@ -232,6 +233,7 @@ below.
 | A8 | ReadIndex (Safe mode, the strong tier: the spec gains read actions and linearizable reads are proved as `ReadsLinearizable`; `read_only.rs` enters the verified region) | Done 2026-09-23 (lease read permanently out of scope) | Same as above; ledger in `raftrs/port-audit.md` §6.6, theorem in `spec/raft-spec.md` §4 |
 | A9 | Membership change + learners (touches the foundations: the rank index space, c_bound) | A9-1 (single-node changes) done 2026-09-27: spec, composition and safety proof, three cuts into the port (static configuration, dynamic changes, a node's own removal); A9-2 (joint consensus) and learners to do | `spec/raft-spec.md` §7; ledger in `raftrs/port-audit.md` §6.7–§6.8, §6.13 |
 | A10 | Snapshot / compaction (depends on A9) | Done 2026-09-28 (`request_snapshot` and asynchronous log fetching left outside) | Same as above |
+| A11 | Crash and restart: the persistence boundary as certificates in the node's invariant, a verified restart constructor, restart read as `LStepAside` (no spec change) | Done 2026-09-28 (a leader's early send left outside) | `raftrs/port-audit.md` §6.17, `raftrs/coupling.md` B45–B47, `raftrs/composition.md` §6 |
 
 Key to code labels: `[A2 R1]` is the A2-era marker for "function body not yet verified"; `R2c` is the
 third batch of A2 records (the ReadIndex entry precondition takes its name from it); `[A3]` and

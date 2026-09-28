@@ -18,6 +18,12 @@ mod prelude {
     use crate::ports::raftrs::{Raft, RaftLog};
     // the port dropped `DerefMut for Raft` (T4-a): writes go through the `r` field
     pub fn log_mut(r: &mut Raft<MemStorage>) -> &mut RaftLog<MemStorage> { &mut r.r.raft_log }
+    // cfg 10 (A11): a node rebuilt from its store goes through the verified restart
+    // constructor (the ghost arguments are the composition's: the previous incarnation's
+    // certificate and the universe; a store the node cannot have persisted is refused)
+    pub fn restart_node(cfg: &Config, storage: MemStorage, logger: &Logger) -> RawNode<MemStorage> {
+        RawNode::new_from_store(cfg, storage, logger, vstd::prelude::Ghost::assume_new(), vstd::prelude::Ghost::assume_new()).expect("a store the node persisted")
+    }
 }
 #[path = "bench_common.rs"]
 mod bench_common;

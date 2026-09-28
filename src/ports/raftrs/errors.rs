@@ -56,6 +56,8 @@ pub enum Error {
     StepOutsideGate,
     ConfigOutsideGate,
     StoreNotEmpty,
+    /// [A11] the store a restart was asked to resume from is not one the node persisted
+    StoreInvalid,
     PersistContractViolated,
 }
 
@@ -82,6 +84,7 @@ impl std::fmt::Display for Error {
             Error::StepOutsideGate => write!(f, "raft: message type outside the first-submission gate"),
             Error::ConfigOutsideGate => write!(f, "raft: config outside the first-submission gate"),
             Error::StoreNotEmpty => write!(f, "raft: storage not empty at start (restart is not modeled)"),
+            Error::StoreInvalid => write!(f, "raft: storage is not one this node persisted (restart refused)"),
             Error::PersistContractViolated => write!(f, "raft: advance without the Ready being persisted"),
         }
     }
@@ -116,6 +119,7 @@ impl PartialEq for Error {
             (Error::StepOutsideGate, Error::StepOutsideGate) => true,
             (Error::ConfigOutsideGate, Error::ConfigOutsideGate) => true,
             (Error::StoreNotEmpty, Error::StoreNotEmpty) => true,
+            (Error::StoreInvalid, Error::StoreInvalid) => true,
             (Error::PersistContractViolated, Error::PersistContractViolated) => true,
             _ => false,
         }

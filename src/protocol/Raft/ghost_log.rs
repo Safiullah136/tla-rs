@@ -1886,4 +1886,110 @@ pub proof fn lemma_routed_push_close(log: Seq<Entry>, label: ActionLabel)
     }
 }
 
+// ---------------------------------------------------------------
+// [A11] Growth of a log: what the persistence frontier relies on
+// ---------------------------------------------------------------
+
+/// The log only grows: `post` extends `pre`.
+pub open spec fn log_grows(pre: Seq<Entry>, post: Seq<Entry>) -> bool {
+    &&& post.len() >= pre.len()
+    &&& post.take(pre.len() as int) == pre
+}
+
+pub proof fn lemma_log_grows_trans(a: Seq<Entry>, b: Seq<Entry>, c: Seq<Entry>)
+    requires log_grows(a, b), log_grows(b, c),
+    ensures log_grows(a, c),
+{
+    assert(c.take(a.len() as int) =~= a) by {
+        assert forall|i: int| 0 <= i < a.len() implies #[trigger] c.take(a.len() as int)[i] == a[i] by {
+            assert(c.take(b.len() as int)[i] == b[i]);
+            assert(b.take(a.len() as int)[i] == a[i]);
+        }
+    }
+}
+
+pub proof fn lemma_log_grows_push(a: Seq<Entry>, e: Entry)
+    ensures log_grows(a, a.push(e)),
+{
+    assert(a.push(e).take(a.len() as int) =~= a);
+}
+
+pub proof fn lemma_log_grows_keeps(a: Seq<Entry>, b: Seq<Entry>, k: int)
+    requires log_grows(a, b), 0 <= k < a.len(),
+    ensures b[k] == a[k],
+{
+    assert(b.take(a.len() as int)[k] == a[k]);
+}
+
+pub proof fn lemma_log_grows_refl(a: Seq<Entry>)
+    ensures log_grows(a, a),
+{
+    assert(a.take(a.len() as int) =~= a);
+}
+
+/// [A11] A push keeps every prefix (the automatic form: what lets `inv`'s
+/// `frontier_ok` survive the ghost helpers without a word in each).
+pub broadcast proof fn lemma_log_grows_push_auto(a: Seq<Entry>, l: Seq<Entry>, e: Entry)
+    requires log_grows(a, l),
+    ensures #[trigger] log_grows(a, l.push(e)),
+{
+    lemma_log_grows_push(l, e);
+    lemma_log_grows_trans(a, l, l.push(e));
+}
+
+
+// ---------------------------------------------------------------
+// [A11] Open groups and closed prefixes (moved from the port's coupling)
+// ---------------------------------------------------------------
+
+/// A log ending in a dangling opener on top of `l0`: the shape a handler
+/// leaves when it opened a group for a message and then did nothing.
+pub open spec fn dangling_opener(log: Seq<Entry>, l0: Seq<Entry>) -> bool {
+    &&& log.len() == l0.len() + 1
+    &&& log == l0.push(log.last())
+    &&& is_opener(log.last())
+}
+
+/// [A11] A `Close` at `k` puts the last boundary past it.
+pub proof fn lemma_last_boundary_ge_close(l: Seq<Entry>, k: int)
+    requires 0 <= k < l.len(), is_close(l[k]),
+    ensures last_boundary(l) >= k + 1,
+    decreases l.len(),
+{
+    if k < l.len() - 1 && !is_close(l.last()) {
+        lemma_last_boundary_ge_close(l.drop_last(), k);
+        assert(l.drop_last()[k] == l[k]);
+    }
+}
+
+/// [A11] A fully closed prefix ends at or below the last boundary: what an open
+/// group's rollback (`settle`) and the accept rewrite leave untouched.
+pub proof fn lemma_closed_prefix_le_last_boundary(f: Seq<Entry>, l: Seq<Entry>)
+    requires fully_closed(f), log_grows(f, l),
+    ensures f.len() <= last_boundary(l),
+{
+    lemma_last_boundary_is_boundary(l);
+    if f.len() > 0 {
+        // a fully closed, non-empty log ends in a Close
+        lemma_last_boundary_is_boundary(f.drop_last());
+        assert(is_close(f.last()));
+        lemma_log_grows_keeps(f, l, f.len() - 1);
+        lemma_last_boundary_ge_close(l, f.len() - 1);
+    }
+}
+
+/// [A11] Rolling a dangling opener back keeps a fully closed prefix.
+pub proof fn lemma_log_grows_drop_opener(f: Seq<Entry>, l0: Seq<Entry>, l: Seq<Entry>)
+    requires fully_closed(f), log_grows(f, l), dangling_opener(l, l0),
+    ensures log_grows(f, l0),
+{
+    let op = l.last();
+    assert(l == l0.push(op));
+    lemma_last_boundary_push_non_close(l0, op);
+    lemma_closed_prefix_le_last_boundary(f, l);
+    lemma_last_boundary_is_boundary(l0);
+    lemma_take_push(l0, op, f.len() as int);
+    assert(l0.take(f.len() as int) == l.take(f.len() as int));
+}
+
 } // verus!

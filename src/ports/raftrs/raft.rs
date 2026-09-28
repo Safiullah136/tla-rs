@@ -79,7 +79,9 @@ use crate::protocol::Raft::read_index::*;
 
 verus! {
 
-broadcast use crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers; // [port, T7] the hasher's validity axiom
+
+broadcast use crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers, // [port, T7] the hasher's validity axiom
+    crate::ports::raftrs::certs::lemma_certs_push_auto; // [A11] a push keeps the persistence chain
 
 /// A constant represents invalid id of raft.
 pub const INVALID_ID: u64 = 0;
@@ -341,6 +343,15 @@ pub struct Raft<T: Storage> {
     /// shadow: raft-rs keeps `pending_conf_index` (the leader's guard), not
     /// the applied one.
     pub conf_g: Ghost<int>,
+    /// [A11] Ghost: the persistence bookkeeping. `durable` is the certificate
+    /// the host last reported persisted (`on_persist_ready`); `pending` the
+    /// certificates of the Readies handed out since, oldest first (`ready()`
+    /// pushes, persistence pops). Each is a closed certificate with its
+    /// replayed state and hard state (`Cert`), each a prefix of the next and
+    /// of the log (`certs_ok`): what a crash leaves, and what a restart
+    /// resumes from (`new_from_store`).
+    pub durable: Ghost<crate::ports::raftrs::coupling::Cert>,
+    pub pending: Ghost<Seq<crate::ports::raftrs::coupling::Cert>>,
 }
 
 impl<T: Storage> Deref for Raft<T> {
@@ -724,12 +735,31 @@ impl<T: Storage> Raft<T> {
     pub fn new(c: &Config, store: T, logger: &Logger) -> (r: Result<Self>)
         requires store.wf(), c.max_inflight_msgs <= usize::MAX / 2, c.applied < u64::MAX,
             store.spec_first_index() - 1 == store.spec_snapshot_index(), // [A10] `RaftLog::new`
+            // [A11] `load_state`'s abort: a stored commit index inside the stored log
+            store.spec_hard_state() != (HardState { term: 0, vote: 0, commit: 0 }) ==>
+                store.spec_first_index() - 1 <= store.spec_hard_state().commit <= store.spec_last_index(),
+            store.spec_hard_state().term < u64::MAX,
         ensures r is Ok ==> {
             let n = r.unwrap();
             &&& n.wf()
             &&& n.r.id == c.id
             &&& n.r.state == StateRole::Follower
             &&& n.r.raft_log.store == store
+            // [A11] a restart: the node starts from the stored hard state (`load_state`) and
+            // the stored configuration (`confchange::restore`, as `restore_gated` says)
+            &&& n.r.term == store.spec_hard_state().term
+            &&& n.r.vote == store.spec_hard_state().vote
+            &&& n.r.raft_log.committed == (if store.spec_hard_state() == (HardState { term: 0, vote: 0, commit: 0 }) { store.spec_first_index() - 1 } else { store.spec_hard_state().commit as int })
+            &&& n.r.raft_log.persisted == store.spec_last_index()
+            &&& n.prs.conf.voters.incoming_view() == store.spec_conf_state().voters@.to_set()
+            &&& n.prs.conf.voters.outgoing_view() == store.spec_conf_state().voters_outgoing@.to_set()
+            &&& n.prs.conf.learners@ == store.spec_conf_state().learners@.to_set()
+            &&& n.prs.conf.learners_next@ == store.spec_conf_state().learners_next@.to_set()
+            &&& n.prs.conf.auto_leave == store.spec_conf_state().auto_leave
+            &&& n.prs.conf_shape_ok()
+            &&& n.r.promotable == store.spec_conf_state().voters@.to_set().contains(c.id)
+            &&& n.r.leader_id == INVALID_ID
+            &&& n.prs.votes@ == Map::<u64, bool>::empty()
             &&& n.r.raft_log.unstable.entries.len() == 0
             &&& n.r.raft_log.unstable.snapshot is None
             &&& n.r.raft_log.spec_last_index() == store.spec_last_index()
@@ -763,6 +793,7 @@ impl<T: Storage> Raft<T> {
             &&& n.next_g@ == Map::<u64, u64>::empty()
             &&& n.served_g@ == Set::<int>::empty()
             &&& n.conf_g@ == 0 // [A9]
+            &&& n.durable@ == crate::ports::raftrs::coupling::Cert::empty() && n.pending@ == Seq::<crate::ports::raftrs::coupling::Cert>::empty() // [A11]
             // [A8] the read bookkeeping starts empty, in the configured mode
             &&& n.r.read_only.len() == 0
             &&& n.r.read_only.wf()
@@ -797,6 +828,8 @@ impl<T: Storage> Raft<T> {
             served_g: Ghost(Set::empty()),
             universe: Ghost(Set::empty()),
             conf_g: Ghost(0int),
+            durable: Ghost(crate::ports::raftrs::coupling::Cert::empty()),
+            pending: Ghost(Seq::empty()),
             r: RaftCore {
                 id: c.id,
                 read_states: Default::default(),
@@ -2262,6 +2295,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe,
                 self.votes_g == g0.votes_g, self.match_g == g0.match_g, self.next_g == g0.next_g,
                 self.served_g == g0.served_g, self.conf_g == g0.conf_g, // [A8]
+                self.durable == g0.durable, self.pending == g0.pending, // [A11]
                 ids@.to_set() == old(self).prs.progress@.dom(),
                 ids@.no_duplicates(),
                 last_index < u64::MAX,
@@ -5694,7 +5728,9 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // commit index (LFollowerStaleAppend), accepted (LFollowerAppendEntries:
     // Set RaftLog / CommitIndex), refused (LRejectAppendEntries). Each sends
     // its AppendResponse and closes under the message's Recv group.
-    #[verifier::rlimit(120)] // [A7] the no-claim answer (accept at last-new 0); raised again for LStepAside's branch (A7-4, like `step`)
+    // [A7] the no-claim answer (accept at last-new 0); raised again for LStepAside's branch (A7-4, like `step`);
+    // [A11] and once more for the persistence chain clause of `inv` (opaque, one broadcast trigger)
+    #[verifier::rlimit(200)]
     pub fn handle_append_entries(&mut self, m: &Message)
         requires
             old(self).inv_mid(), old(self).at_boundary(),

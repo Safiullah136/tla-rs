@@ -828,6 +828,29 @@ Verification: 2,184 items on pinned 0.2026.08.02 and rolling 0.2026.09.27, 0 aut
 notes; regeneration unchanged; differential tests 160/160 (cfg 9 added); diff-2 lint 0; transpiler tests,
 clippy, fmt and the model-check drift job green.
 
+### 6.17 A11: crash and restart, the persistence boundary (2026-09-28)
+
+Restart enters the verified region without a spec change: raft-rs's restart reads as the guard-free
+`LStepAside` (the term, the vote, the log, the commit index and the applied configuration come back from
+storage; the role, the votes, the progress and the reads are gone). What the port adds is the
+persistence boundary: which certificate a crash leaves, and how the next incarnation continues it.
+
+| Site | Change |
+|---|---|
+| `certs.rs` (new) | `Cert`: a certificate handed to the host with a Ready (the ghost log at `ready()`, its replayed state, the hard state that state persists as, the Ready's number). `cert_ok_of` (closed, refining, well-formed, routed, replays to its state, whose term / vote / commit are the hard state's); `certs_ok_of` (opaque): the durable certificate, then the pending ones, each a prefix of the next, the log above the last. One broadcast lemma keeps it across a push (`lemma_certs_push_auto`); explicit lemmas for a rollback (`settle`), an emission, the accept rewrite, and the host's steps (a Ready handed out, a Ready persisted, a new leader's sweep) |
+| `rankidx.rs` (new) | `rank` / `unrank` / `idx_view` moved out of `coupling.rs` (which broadcasts the chain lemma: Verus refuses a definition cycle through a module-level broadcast); `coupling.rs` re-exports them |
+| `ghost_log.rs` | `log_grows` and its lemmas, `dangling_opener`, the closed-prefix lemmas (`lemma_last_boundary_ge_close`, `lemma_closed_prefix_le_last_boundary`, `lemma_log_grows_drop_opener`) moved in from the coupling (generic) |
+| `raft.rs` | `Raft::durable`, `Raft::pending` (ghost); `certs_ok` in every invariant bundle (`inv_core`, `inv_mid_sans_promotable`, `inv_but_wire`) and in `ghost_frame` / `same_ghost`; `Raft::new`'s trusted contract for a non-empty store (term, vote and commit from the hard state, the configuration from the stored `ConfState` as `restore_gated` says, `promotable`, `persisted`); `handle_append_entries` at `rlimit(200)` (from 120: the chain clause's one trigger) |
+| `raw_node.rs` | `ready()` hands out a certificate (`pending.push`) and ensures every message it carries has its `Send`s in it (B45); a new leader's sweep drops the pending certificates with the records (the durable one stays); `on_persist_ready` moves the durable certificate to the last record popped (the ghost queue mirrors the records by number). `new_from_store`: the restart constructor (`config_in_gate_restart`, `restart_store_ok` decided in exec, `restart_cert_ok` the caller's), the ghost log `prev` followed by the step-aside segment (`restart_log`), `prev` its durable certificate |
+| `storage.rs` | `initial_state` reports the stored `ConfState` (`spec_conf_state`) |
+| `errors.rs` | `StoreInvalid`: a restart from a store the node cannot have persisted |
+| `diff_common.rs`, the preludes | configuration 10: at random points a node is rebuilt from its store alone (the port through `new_from_store`, upstream through `RawNode::new`); messages in flight still reach it. 16/16 identical, 40–50 restarts per run |
+
+Not done, by design: raft-rs's leader-side early send (a leader's `Ready.messages` sent before the Ready is
+persisted) stays outside the gate (B45); with a persist-before-send host every message has a surviving
+certificate, which is what the composition needs (`composition.md` §6). Apply-unpersisted (B44) stays at 0;
+now that restarts are modeled it is the natural next probe.
+
 ## 7. diff-2 rules (in force from A3)
 
 - Instrumentation only adds lines: every `+` line of `git diff <A2 baseline> -- src/ports/raftrs` must be
