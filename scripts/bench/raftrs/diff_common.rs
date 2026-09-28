@@ -71,12 +71,28 @@ fn msg_desc(m: &Message) -> String {
     )
 }
 
+/// cfg 11 (A12): a Ready the host took through the split API but has not yet reported
+/// persisted: its number, hard state and entries (what the durable copy of the store takes
+/// when it is), and the messages that wait for that report (a follower's).
+struct PendingReady {
+    number: u64,
+    hs: Option<HardState>,
+    entries: Vec<Entry>,
+    msgs: Vec<Message>,
+}
+
 struct Scenario {
+    cfg_kind: u32,
     nodes: Vec<RawNode<MemStorage>>,
     isolated: Vec<bool>,
     iso_until: Vec<usize>,
     queue: Vec<Message>,
     out: Vec<String>,
+    // cfg 11 (A12): per node, the Readies not yet reported persisted, and the durable copy of
+    // its store (the hard state and entries of the Readies it did report: what a restart reads)
+    pending: Vec<Vec<PendingReady>>,
+    durable_hs: Vec<HardState>,
+    durable_entries: Vec<Vec<Entry>>,
 }
 
 /// The configuration of node `id` under scenario `cfg_kind` (shared by the
@@ -123,7 +139,11 @@ impl Scenario {
                 node
             })
             .collect();
-        Scenario { nodes, isolated: vec![false; n as usize], iso_until: vec![0; n as usize], queue: Vec::new(), out: Vec::new() }
+        let mut pending = Vec::new();
+        let mut durable_entries = Vec::new();
+        for _ in 0..n { pending.push(Vec::new()); durable_entries.push(Vec::new()); }
+        Scenario { cfg_kind, nodes, isolated: vec![false; n as usize], iso_until: vec![0; n as usize], queue: Vec::new(), out: Vec::new(),
+            pending, durable_hs: vec![HardState::default(); n as usize], durable_entries }
     }
 
     fn emit(&mut self, s: String) { self.out.push(s); }
@@ -134,6 +154,7 @@ impl Scenario {
             return;
         }
         let mut rd = self.nodes[i].ready();
+        let hs_taken = rd.hs().cloned(); // cfg 11: what the durable copy takes when the Ready is reported persisted
         let mut line = format!("ready n{}", i + 1);
         if let Some(ss) = rd.ss() {
             line += &format!(" ss=({},{:?})", ss.leader_id, ss.raft_state);
@@ -169,6 +190,24 @@ impl Scenario {
             line += &format!(" reads=[{}]", d.join(","));
         }
         let mut msgs = rd.take_messages();
+        // cfg 11 (A12): the split API. The host wrote the Ready to its store above (raft-rs
+        // reads the log back from it), sends what a leader may send before persisting, applied
+        // the committed entries, and reports the Ready persisted later (`persist`, in order);
+        // a follower's messages (`persisted_messages`) wait for that report.
+        if self.cfg_kind == 11 {
+            let number = rd.number();
+            let later = rd.take_persisted_messages();
+            self.nodes[i].advance_append_async(rd);
+            self.nodes[i].advance_apply();
+            line += &format!(" async#{}", number);
+            self.pending[i].push(PendingReady { number, hs: hs_taken, entries: ents, msgs: later });
+            for m in &msgs {
+                line += &format!("\n  send {}", msg_desc(m));
+            }
+            self.emit(line);
+            self.queue.extend(msgs);
+            return;
+        }
         msgs.extend(rd.take_persisted_messages());
         let mut light = self.nodes[i].advance(rd);
         if let Some(ci) = light.commit_index() {
@@ -189,6 +228,38 @@ impl Scenario {
         }
         self.emit(line);
         self.queue.extend(msgs);
+    }
+
+    /// cfg 11 (A12): the host reports its oldest unreported Ready persisted: the durable copy
+    /// of the store (what a restart reads back) takes its hard state and entries, raft-rs is
+    /// told (`on_persist_ready`), and the messages that waited for it go out.
+    fn persist(&mut self, i: usize) {
+        if self.pending[i].is_empty() { return; }
+        let p = self.pending[i].remove(0);
+        if let Some(hs) = &p.hs { self.durable_hs[i] = hs.clone(); }
+        if let Some(first) = p.entries.first() {
+            let idx = first.index;
+            self.durable_entries[i].retain(|e| e.index < idx);
+            self.durable_entries[i].extend(p.entries.iter().cloned());
+        }
+        self.nodes[i].on_persist_ready(p.number);
+        let last = self.durable_entries[i].last().map(|e| e.index).unwrap_or(0);
+        let mut line = format!("persist n{} #{} durable_commit={} durable_last={}", i + 1, p.number, self.durable_hs[i].commit, last);
+        for m in &p.msgs {
+            line += &format!("\n  send {}", msg_desc(m));
+        }
+        self.emit(line);
+        self.queue.extend(p.msgs);
+    }
+
+    /// cfg 11 (A12): the store a restart reads: what the host reported persisted.
+    #[allow(unused_mut)] // upstream's `wl` takes `&self`, the port's `&mut self`
+    fn durable_store(&self, i: usize) -> MemStorage {
+        let voters: Vec<u64> = (1..=self.nodes.len() as u64).collect();
+        let mut s = MemStorage::new_with_conf_state(ConfState::from((voters, vec![])));
+        if !self.durable_entries[i].is_empty() { s.wl().append(&self.durable_entries[i]).unwrap(); }
+        s.wl().set_hardstate(self.durable_hs[i].clone());
+        s
     }
 
     /// cfg 5 (A9): apply a committed configuration entry (the host's duty,
@@ -446,13 +517,43 @@ pub fn run(n: u64, cfg_kind: u32, seed: u64, steps: usize) -> Vec<String> {
         // alone (the hard state, entries, snapshot and conf state the host persisted, with
         // the applied index its state machine had); role, votes, progress and any
         // unpersisted Ready are gone. Messages already in flight still reach it.
-        if cfg_kind == 10 && step > 200 && rng.below(60) == 0 {
+        // cfg 11 (A12): likewise, from the durable copy of the store (the Readies the host
+        // reported persisted); the Readies it had not reported are lost with the crash.
+        if (cfg_kind == 10 || cfg_kind == 11) && step > 200 && rng.below(60) == 0 {
             let applied = sc.nodes[node].raft.raft_log.applied;
-            let storage = sc.nodes[node].raft.raft_log.store.clone();
             let mut cfg = node_config(node as u64 + 1, cfg_kind);
             cfg.applied = applied;
-            sc.nodes[node] = restart_node(&cfg, storage, &logger());
-            sc.emit(format!("restart n{} applied={}", node + 1, applied));
+            if cfg_kind == 11 && applied > sc.durable_hs[node].commit {
+                // the state machine is ahead of the persisted commit index (the window
+                // apply-unpersisted opens, or a commit index the host had not reported yet):
+                // the certificate refuses such a store (B49) and the plain `advance` loop aborts
+                // on it (Finding 1); both builds skip the restart alike
+                sc.emit(format!("restart n{} skipped(applied={} > durable_commit={})", node + 1, applied, sc.durable_hs[node].commit));
+            } else {
+                let storage = if cfg_kind == 11 {
+                    sc.pending[node].clear();
+                    sc.durable_store(node)
+                } else {
+                    sc.nodes[node].raft.raft_log.store.clone()
+                };
+                sc.nodes[node] = restart_node(&cfg, storage, &logger());
+                sc.emit(format!("restart n{} applied={}", node + 1, applied));
+            }
+        }
+        // cfg 11 (A12): apply-unpersisted at a leader, with the split API (`ready`): a leader
+        // hands out committed entries up to 4 past its persisted position (the setter at a
+        // leader, raft-rs's scope; the library zeroes it on demotion), and the host reports
+        // Readies persisted on a delay
+        if cfg_kind == 11 {
+            if sc.nodes[node].raft.state == StateRole::Leader && sc.nodes[node].raft.raft_log.max_apply_unpersisted_log_limit == 0 {
+                sc.nodes[node].raft.set_max_apply_unpersisted_log_limit(4);
+                sc.emit(format!("apply_unpersisted n{} limit=4", node + 1));
+            }
+            // a leader reports late (it keeps sixteen Readies unreported, most of them carrying
+            // only heartbeats), so that its persisted position lags what the followers commit
+            // for it and the limit takes effect
+            let late = sc.nodes[node].raft.state == StateRole::Leader && sc.pending[node].len() < 16;
+            if rng.below(4) != 0 && !late { sc.persist(node); }
         }
         if op < 30 {
             // the clock ticks for everyone
@@ -510,6 +611,7 @@ pub fn run(n: u64, cfg_kind: u32, seed: u64, steps: usize) -> Vec<String> {
     // settle: heal, drain
     for i in 0..sc.isolated.len() { sc.isolated[i] = false; }
     for _ in 0..2000 {
+        for i in 0..sc.nodes.len() { while !sc.pending[i].is_empty() { sc.persist(i); } } // cfg 11
         if sc.queue.is_empty() && !sc.nodes.iter().any(|nd| nd.has_ready()) { break; }
         for i in 0..sc.nodes.len() { sc.ready(i); }
         while !sc.queue.is_empty() { let m = sc.queue.remove(0); sc.deliver(m, "settle"); }

@@ -872,6 +872,56 @@ struct literal's callees with contracts. The obstacle was that the marked mutato
 | `confchange/restore.rs` | `to_conf_change_single` and `restore` verified (the four `for` loops as index loops, the `?`s as matches through the gated wrappers, `&[i]` as a one-element vector, raft-proto's `new_conf_change_single` as the two-field literal); `restore_gated` is now a plain call with the same contract plus `cs_ids_nonzero` (what each Changer step requires). The proof: the two slices as sequences (`outgoing_singles`, `incoming_singles`), the last change of an id in a concatenation of homogeneous runs (`lemma_last_change_add`, `lemma_last_change_singles`, `lemma_incoming_facts`), a prefix-fold invariant over the voters and the learners for the stable case and over the outgoing voters for the joint case (`lemma_shape_prefix`, `lemma_one_add`), and `enter_joint_gated`'s set expressions evaluated on `incoming` (the voters, the outgoing half, the learners, the staged learners; no progress removed). What stays trusted on the path is the Changer's own arithmetic (`simple_gated`, `enter_joint_gated`) |
 | `coupling.rs` | `cs_ids_nonzero` (no id 0), `vec_nonzero`, `lemma_cs_ids_nonzero_of_universe` (a snapshot's configuration names nodes of a universe without node 0: the install path's obligation) |
 
+### 6.19 A12: apply-unpersisted inside the gate (2026-09-28)
+
+`max_apply_unpersisted_log_limit` lets a leader hand committed entries to its state machine before it
+has persisted them itself (`applied_index_upper_bound = min(committed, persisted + limit)`); raft-rs zeroes
+it on demotion. B44 had kept it at 0 since A10 because one A10 proof rested on it: `ready()` asserts that
+a Ready carrying a snapshot hands out no committed entries, proved from "every entry handed out is below
+`persisted`, which is below a pending snapshot's end". The feature is now free at a running leader; the
+proof rests on B48 instead; the window it opens at a restart stays outside as B49. The spec does not
+change (`applied` is not spec state).
+
+| Site | Change |
+|---|---|
+| `raw_node.rs` gates | `config_in_gate`, `config_in_gate_restart`: the `max_apply_unpersisted_log_limit == 0` clause dropped (B44 lifted) |
+| `coupling.rs` `gate_base` | `limit == 0` replaced by `limit > 0 ⟹ leader with no pending snapshot` (B48); `applied <= committed` stays (a restart keeps it, B49) |
+| `raft.rs` `set_max_apply_unpersisted_log_limit` | was `outside_gate`; now `requires inv, state == Leader, unstable.snapshot is None`, ensures `inv` and a frame (B48: the host's obligation, stated where the port cannot derive it) |
+| `raw_node.rs` `ready()` | the two proofs that used B44 (an entry handed out lies below a pending snapshot's end; the snapshot assertion) now case-split: with a snapshot pending the limit is 0 by `gate_base`, so the A10 argument applies |
+
+**What the verifier flagged, and the witnesses (the A5 order).** With the setter unrestricted (the probe
+before B48), `ready()`'s snapshot assertion is the site: the port cannot show that a follower holding a
+pending snapshot has a zero limit. Upstream witness `limit_at_a_follower_with_a_pending_snapshot_aborts_ready`
+(`origbench/tests/witness_a12.rs`): a follower installs a snapshot at 5 (unpersisted), the host sets the
+limit, the leader's next append (6, 7; commit 7) is accepted, and `ready()` aborts with "has snapshot but
+also has committed entries since 5". Not a defect: raft-rs's `become_follower` zeroes the limit with the
+comment that applying unpersisted entries at a follower is not supported; recorded in `findings.md`'s table
+of flagged non-defects (an API-doc note on the setter). The restart probe (the plan's item: `restart_store_ok` admitting `applied > start_commit`, the exec check
+dropped): the verifier rejects `new_from_store` at `gate_base`'s `applied <= committed`, the node's own
+invariant, one step before the 2026-09-22 probe's site (`RawNode::wf`'s `commit_since_index <= committed`),
+since `Raft::new` sets `applied = c.applied` past `committed` on purpose. The site is Finding 1's.
+
+**Why the restart window is not modeled (B49).** The plan (roadmap §3) had `restart_store_ok` admit
+`applied > start_commit` and the local invariants relax to raft-rs's shape. That does not close: the
+configuration a host applied and stored under the feature can come from an entry past the persisted commit
+index, so the restarted node's applied configuration index would sit past its commit index, a state the
+spec does not have (`conf_index <= commit_index`) and that `LStepAside`, which keeps both, cannot enter;
+and the local invariant "every configuration entry up to the applied cursor is applied" cannot survive an
+append that truncates below an applied cursor ahead of the commit index (locally, the entries there are
+whatever the leader sends; only the global safety argument says they agree). The exec check stays; a host
+that wants such a restart catches the commit index up first (tikv's loop advances the apply cursor itself).
+Finding 1 is what the plain `advance` loop does there, now reached end to end through the feature
+(upstream witness `restart_after_applying_unpersisted_entries_aborts_first_advance`; the update under
+Finding 1 in `findings.md`).
+
+**Differential configuration 11.** The split API at every node (`advance_append_async`, the Ready written
+to the store at once and reported persisted later through `on_persist_ready`, a follower's messages waiting
+for that report, a leader's going out at once), a leader that reports late (sixteen Readies behind, so its
+persisted position lags what the followers commit for it) and hands out entries up to 4 past it (the traces
+show hand-outs up to the full 4 past the leader's durable end), and cfg 10's restarts from the durable copy of the store
+(what the host reported), skipped alike on both builds when the applied index is ahead of the durable commit
+index (B49). The first harness configuration in which persistence lags at all.
+
 ## 7. diff-2 rules (in force from A3)
 
 - Instrumentation only adds lines: every `+` line of `git diff <A2 baseline> -- src/ports/raftrs` must be

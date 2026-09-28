@@ -49,7 +49,7 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A10 | Snapshot | In progress since 2026-09-28: design in `spec/raft-spec.md` §9 (one message, two actions, one invariant; the prefix a ghost argument of the receive). A10-1, the spec and safety proof, done 2026-09-28 (`LNextAtomic` 26 branches); A10-2, the port, done 2026-09-28 (the storage's ghost entry history for compaction, `MsgSnapshot` at the boundary with the prefix riding on the snapshot as a ghost field, `restore` and the leader's snapshot sends and progress states verified, the Ready with a snapshot; two spec changes: a follower may decline any snapshot, the install reply's `success` is `commit_index' > 0`); `request_snapshot` outside, asynchronous log fetching not scheduled | |
 | A11 | Crash-restart (the persistence boundary) | **Done 2026-09-28** (planned and built the same day): no spec action, restart reads as `LStepAside`; the persistence boundary lives in the port's certificates (`certs.rs`: the durable and pending certificates in `Raft::inv`) and the restart constructor `new_from_store` continues the persisted one; B45–B47 | Differential cfg 10 (crash and restart at run time) 16/16; ledger in `port-audit.md` §6.17 |
 | A11-2 | The restart path's body: `Raft::new` and `confchange::restore` verified | **Done 2026-09-28** (the Changer's own arithmetic stays the trusted contract) | ledger in `port-audit.md` §6.18 |
-| A12 | Apply-unpersisted (`max_apply_unpersisted_log_limit`) inside the gate: B44 lifted, the restart-time window `applied > committed` modeled; the verifier's flagged sites become witnesses (Finding 9 candidate: the first `advance` after such a restart) | Planned 2026-09-28 (§3 A12, 2–3 days; after A11-2) | — |
+| A12 | Apply-unpersisted (`max_apply_unpersisted_log_limit`) inside the gate: B44 lifted; the restart-time window `applied > committed` stays outside as B49 (the verifier's flagged sites became two upstream witnesses: the setter at a follower with a pending snapshot, and Finding 1 reached through the feature) | **Done 2026-09-28** | ledger in `port-audit.md` §6.19 |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -642,8 +642,10 @@ in the verifier's view once the restart path's body is.
 
 - **lease read** and **the clock semantics of check_quorum itself**: they depend on timing assumptions
   and cannot be proved in a clock-free spec.
-- **apply-unpersisted** (`max_apply_unpersisted_log_limit`): only a model with restarts could expose it;
-  **scheduled as A12** now that A11 provides one (B44 stays in force until then).
+- **apply-unpersisted** (`max_apply_unpersisted_log_limit`): **inside since A12 (2026-09-28)** at a running
+  leader (B48). What stays outside is the restart from a store whose commit index is behind the applied
+  index, the window the feature opens (B49): the plain `advance` loop aborts there (Finding 1), and the
+  applied configuration can then sit past the persisted commit index, which the spec has no state for.
 - **Restart (crash and restart)**: raft.tla's main line has this action; for tikv it was a real gap. Left
   outside through A10 because persistence ordering was out of scope along with crash-cut semantics; **inside
   since A11 (2026-09-28)**: no spec action, the persistence boundary as certificates in the node's invariant.

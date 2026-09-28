@@ -88,6 +88,19 @@ crash-loop on restart, not a transient failure. Availability, not safety: no sta
 is not known to hit this path; the exposure is to other raft-rs users following the documented
 `ready` / `advance` loop.
 
+**Update (A12, 2026-09-28): reached end to end through `max_apply_unpersisted_log_limit`.** The
+feature's purpose is a leader applying committed entries before persisting them itself, so a leader
+crash leaves exactly this state without any host mistake: the upstream witness
+`restart_after_applying_unpersisted_entries_aborts_first_advance` (`origbench/tests/witness_a12.rs`)
+elects a leader of three, sets the limit, has the two followers persist and acknowledge one proposal,
+lets the leader apply the two committed entries with nothing of its own persisted, restarts it from its
+(empty) store with `Config::applied = 2` as documented, and gets `applied(2) is out of range
+[prev_applied(2), committed(0)]` on the first `advance()`. raft-rs's own comment in `RaftLog` says the
+invariant `applied <= committed` "can be broken after restart if max_apply_unpersisted_log_limit > 0";
+the `advance` loop does not tolerate it. The certificate refuses such a store (B49) rather than
+modeling the state: with the applied configuration possibly past the persisted commit index, the spec
+has no state to read it as.
+
 **Suggested fix.** Either make `Config::validate`-time or `RawNode::new`-time policy explicit
 (reject `applied > hard_state.commit`, contradicting the comment in `Raft::new`), or make
 `applied_to` tolerate an initial `applied` beyond `committed` by clamping `commit_since_index`
@@ -313,6 +326,7 @@ B35) and made the `MsgHup` candidate reachable (Finding 7, refused at the bounda
 
 | Site | Required condition | Why it is not a defect |
 |---|---|---|
+| `ready()`: `assert!(!has_next_entries_since(snapshot.index), "has snapshot but also has committed entries")` with a non-zero `max_apply_unpersisted_log_limit` (A12) | the limit is set at a leader with no snapshot pending (B48) | `set_max_apply_unpersisted_log_limit` has no role check; set at a follower with a pending snapshot, the next append past the snapshot makes `ready()` hand out entries above a snapshot that is not persisted and abort (upstream witness `limit_at_a_follower_with_a_pending_snapshot_aborts_ready`). raft-rs scopes the feature to a leader: `become_follower` zeroes the limit with the comment that applying unpersisted entries at a follower is not supported. Worth an API-doc note on the setter, not a bug |
 | `become_leader`: `assert_eq!(last_index, persisted)` | the log is persisted when the winning vote arrives | raft-rs's own comment: vote messages are sent only after persisting the Ready that carried them (`is_persisted_msg`); violating that ordering is host misuse |
 | `ready()` on becoming leader: `assert_eq!(record.last_entry, None)` | no entries-record pending when the election completes | same contract; a host using `advance_append_async` must call `on_persist_ready` before letting a vote response in. Worth an API-doc note, not a bug |
 | `handle_heartbeat`: `commit_to(m.commit > last_index)` | heartbeat `commit <= last_index` | a correct leader sends `min(matched, committed)`; only a malformed message triggers it. Same class as Finding 2; could be reported together as "unvalidated network input" |

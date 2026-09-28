@@ -576,7 +576,6 @@ impl<T: Storage> RawNode<T> {
         &&& !c.batch_append
         &&& c.applied == 0
         &&& c.max_inflight_msgs <= usize::MAX / 2
-        &&& c.max_apply_unpersisted_log_limit == 0   // [A10 B44] raft-rs's default: only persisted entries are applied
         &&& c.election_tick <= usize::MAX / 2   // [A11-2] `Config::max_election_tick` doubles it (raft-rs's latent overflow)
     }
 
@@ -588,7 +587,6 @@ impl<T: Storage> RawNode<T> {
             && !c.batch_append
             && c.applied == 0
             && c.max_inflight_msgs <= usize::MAX / 2
-            && c.max_apply_unpersisted_log_limit == 0 // [A10 B44]
             && c.election_tick <= usize::MAX / 2 // [A11-2]
     }
 
@@ -699,7 +697,6 @@ impl<T: Storage> RawNode<T> {
         &&& c.read_only_option == crate::ports::raftrs::read_only::ReadOnlyOption::Safe
         &&& !c.batch_append
         &&& c.max_inflight_msgs <= usize::MAX / 2
-        &&& c.max_apply_unpersisted_log_limit == 0
         &&& c.applied < u64::MAX
         &&& c.election_tick <= usize::MAX / 2   // [A11-2]
     }
@@ -711,7 +708,6 @@ impl<T: Storage> RawNode<T> {
             && c.read_only_option == crate::ports::raftrs::read_only::ReadOnlyOption::Safe
             && !c.batch_append
             && c.max_inflight_msgs <= usize::MAX / 2
-            && c.max_apply_unpersisted_log_limit == 0
             && c.applied < u64::MAX
             && c.election_tick <= usize::MAX / 2 // [A11-2]
     }
@@ -1232,10 +1228,14 @@ impl<T: Storage> RawNode<T> {
         if let Some(e) = rd.committed_entries.last() {
             assert!(self.commit_since_index < e.get_index());
             proof {
-                // [A10] an entry handed out is applicable (below the persisted position, B44),
-                // hence below a pending snapshot's end (`persisted < offset`)
+                // [A10] an entry handed out is applicable; [A12] with a snapshot pending the limit
+                // is 0 (B48), so it lies below the persisted position, hence below the snapshot's
+                // end (`persisted < offset`)
                 assert(e.index <= self.raft.r.raft_log.spec_apply_upper());
-                assert(self.raft.r.raft_log.spec_apply_upper() <= self.raft.r.raft_log.persisted);
+                if self.raft.r.raft_log.unstable.snapshot is Some {
+                    assert(self.raft.r.raft_log.max_apply_unpersisted_log_limit == 0);
+                    assert(self.raft.r.raft_log.spec_apply_upper() <= self.raft.r.raft_log.persisted);
+                }
             }
             self.commit_since_index = e.get_index();
         }
@@ -1337,8 +1337,10 @@ impl<T: Storage> RawNode<T> {
             // If there is a snapshot, the latter entries can not be persisted
             // so there is no committed entries.
             proof {
-                // [A10] nothing beyond the snapshot is applicable: only persisted entries are
-                // (B44), and the persisted position sits below the window that starts after it
+                // [A10] nothing beyond the snapshot is applicable: with a snapshot pending only
+                // persisted entries are ([A12] the limit is 0 then, B48), and the persisted
+                // position sits below the window that starts after it
+                assert(self.raft.r.raft_log.max_apply_unpersisted_log_limit == 0);
                 assert(self.raft.r.raft_log.spec_apply_upper() <= self.raft.r.raft_log.persisted);
                 assert(self.raft.r.raft_log.persisted < self.raft.r.raft_log.unstable.offset);
             }

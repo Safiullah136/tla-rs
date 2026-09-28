@@ -1255,11 +1255,21 @@ impl<T: Storage> Raft<T> {
     }
 
     /// Set the maximum limit that applied index can be ahead of persisted index.
+    // [A12 B48] the host sets it at a leader (raft-rs's scope: the library zeroes it on
+    // demotion) with no snapshot pending (a leader has none: B23); `ready()`'s "has snapshot
+    // but also has committed entries" assertion rests on it
     pub fn set_max_apply_unpersisted_log_limit(&mut self, limit: u64)
-        requires old(self).wf(), crate::ports::raftrs::raw_node::outside_gate(), // [A10 B44] the gate keeps the default 0
-        ensures self.wf(),
+        requires old(self).inv(), old(self).r.state == StateRole::Leader, old(self).r.raft_log.unstable.snapshot is None,
+        ensures self.inv(),
+            *self == (Raft { r: RaftCore { raft_log: RaftLog { max_apply_unpersisted_log_limit: limit, ..old(self).r.raft_log }, ..old(self).r }, ..*old(self) }),
     {
+        let ghost rl0 = self.r.raft_log;
         self.r.raft_log.max_apply_unpersisted_log_limit = limit;
+        proof {
+            assert(self.r.raft_log.log_view() =~= rl0.log_view());
+            assert(self.state_view() == replay(self.log@));
+            assert(self.inv());
+        }
     }
 }
 

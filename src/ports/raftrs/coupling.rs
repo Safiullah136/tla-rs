@@ -2278,9 +2278,11 @@ impl<T: Storage> Raft<T> {
                 self.prs.progress@[id].pending_request_snapshot == INVALID_INDEX
         // [A8] the read bookkeeping names voters and answers by quorum
         &&& self.reads_ok()
-        // [A10 B44] the gate keeps raft-rs's default: only persisted entries are applied
-        // (what keeps a pending snapshot ahead of every entry handed out for application)
-        &&& self.r.raft_log.max_apply_unpersisted_log_limit == 0
+        // [A12 B48] a non-zero limit (committed entries handed out for application beyond the
+        // persisted position) is a leader's, raft-rs's scope (its demotion resets it), with no
+        // snapshot pending: what keeps a pending snapshot ahead of every entry handed out
+        &&& self.r.raft_log.max_apply_unpersisted_log_limit > 0 ==>
+                (self.r.state == StateRole::Leader && self.r.raft_log.unstable.snapshot is None)
         // [A10] the persisted position sits below the unstable window (raft-rs's invariant)
         &&& self.r.raft_log.persisted < self.r.raft_log.unstable.offset
         // [A10 B42] the store's persisted hard state is one this node handed out
