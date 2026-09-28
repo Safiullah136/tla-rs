@@ -591,8 +591,10 @@ impl<T: Storage> RawNode<T> {
             assert(r.prs.conf.learners@ =~= Set::<u64>::empty());
             assert(r.prs.conf.learners_next@ =~= Set::<u64>::empty());
             assert(r.prs.progress@.dom() =~= voters);
-            assert(r.prs.conf.voters.outgoing_view() =~= Set::<u64>::empty());   // [A9-2] a stable start
+            assert(r.prs.conf.voters.outgoing_view() =~= Set::<u64>::empty());   // [A9-2] a stable start, no learners
             assert(r.all_voters() =~= voters);
+            assert(r.prs.tracked_ids() =~= voters);
+            assert(r.prs.conf_shape_ok());
             assert(r.prs.votes@.dom() =~= Set::<u64>::empty());
             assert(r.gate_base());
             assert(r.gate_role());
@@ -1207,6 +1209,11 @@ impl<T: Storage> RawNode<T> {
             light_rd.commit_index = None;
         }
         assert_eq!(hard_state, self.prev_hs, "hard state != prev_hs");
+        proof {
+            // [A9-2] the log's end is its view's length
+            assert(self.raft.r.raft_log.log_view().len() == self.raft.r.raft_log.spec_last_index() as nat);
+            assert(old(self).raft.r.raft_log.log_view().len() == old(self).raft.r.raft_log.spec_last_index() as nat);
+        }
         light_rd
     }
 

@@ -66,7 +66,7 @@ use vstd::prelude::*;
 use crate::protocol::Raft::ghost_log::Entry as GhostEntry;
 use crate::protocol::Raft::types::LConstants;
 use crate::ports::raftrs::coupling::{msg_view_at, comp_recorded_in, comps_recorded_in, modeled_msg_type, recv_modeled, ci_view, ghost_frame, msg_view, rank, role_view, lemma_rank_bounds, dangling_opener, lemma_log_grows_keeps, lemma_log_grows_push, lemma_log_grows_trans, log_grows, vote_resp_trigger, ctx_view, msg_view_count};
-use crate::ports::raftrs::alpha::{value_view, is_conf_type, gated_entry, gated_cc, gated_cc_view, cc_v2_view, cc_v1_view, entry_value_view, change_view, gated_conf_payload, gated_shape, simple_shape, leave_shape, enter_shape, voter_singles, adds_of, removes_of, payload_cc, lemma_change_view, lemma_gated_shapes_exclusive, lemma_adds_removes_disjoint, lemma_ids_of_in, axiom_spec_cc_v2_empty};
+use crate::ports::raftrs::alpha::{value_view, is_conf_type, gated_entry, gated_cc, gated_cc_view, cc_v2_view, cc_v1_view, entry_value_view, change_view, gated_conf_payload, gated_shape, simple_shape, leave_shape, enter_shape, gated_singles, adds_of, removes_of, learners_of, last_change, payload_cc, lemma_change_view, lemma_gated_shapes_exclusive, lemma_adds_removes_disjoint, lemma_ids_of_in, lemma_last_change_in, axiom_spec_cc_v2_empty};
 use crate::ports::raftrs::eraftpb::{parse_conf_change_v1, parse_conf_change_v2, conf_change_into_v2, ConfChangeTransition};
 use crate::ports::raftrs::confchange::{simple_gated, enter_joint_gated, leave_joint_gated, joint_gated, MapChangeType};
 use crate::ports::raftrs::tracker::{fresh_progress_ok, one_change, applied_changes, last_map_change, changes_shape, lemma_applied_changes_shape, lemma_last_map_change_in};
@@ -535,10 +535,12 @@ impl<T: Storage> Raft<T> {
         &&& self.r.read_only.wf()
     }
 
-    /// A promotable node has a progress of its own (raft-rs sets `promotable` from the
-    /// applied configuration: at construction and in `post_conf_change`).
+    /// A promotable node is a voter of its configuration (either half) and so has a
+    /// progress of its own (raft-rs sets `promotable` from the applied configuration:
+    /// at construction and in `post_conf_change`). [A9-2] With learners inside the gate
+    /// a progress alone no longer says "voter".
     pub open spec fn promotable_ok(&self) -> bool {
-        self.r.promotable ==> self.prs.progress@.contains_key(self.r.id)
+        self.r.promotable ==> self.prs.progress@.contains_key(self.r.id) && self.all_voters().contains(self.r.id)
     }
 
     /// [port, A2] Room for one more appended entry (`become_leader` appends
@@ -617,7 +619,7 @@ impl<T: Storage> Raft<T> {
         // empty one: its heartbeats carry it as "no context") and comes from a voter or
         // is local (its answer is addressed to the sender)
         &&& m.msg_type == MessageType::MsgReadIndex ==> m.entries@[0].data@.len() > 0 && m.term == 0
-            && (m.from == INVALID_ID || self.all_voters().contains(m.from))
+            && (m.from == INVALID_ID || self.prs.progress@.contains_key(m.from))   // [A9-2] a tracked node: a learner forwards reads too
         // [A8 B31] a read context is fresh at a leader: neither pending nor already
         // answered at this term (raft-rs's documented contract for the caller; the
         // network-boundary validator cannot decide it, the caller supplies it)
@@ -2204,12 +2206,8 @@ impl<T: Storage> Raft<T> {
             assert(self.r.id != 0 && self.r.raft_log.uncompacted() && self.r.raft_log.spec_last_index() >= 0);
             assert(self.r.pending_request_snapshot == INVALID_INDEX);
             assert(!self.r.batch_append);
-            // [A9-2] the configuration is untouched: its shape clauses carry over
-            assert(self.prs.conf == g0.prs.conf);
-            assert(self.prs.conf.learners@ == Set::<u64>::empty() && self.prs.conf.learners_next@ == Set::<u64>::empty());
-            assert(self.prs.conf.auto_leave ==> self.prs.conf.voters.outgoing_view() != Set::<u64>::empty());
-            assert(self.all_voters() == g0.all_voters());
-            assert(self.prs.progress@.dom() == self.all_voters());
+            // [A9-2] the configuration and the table's keys are untouched: the shape carries over
+            crate::ports::raftrs::coupling::lemma_conf_shape_carry(&g0.prs, &self.prs);
             assert(self.prs.votes@.dom().subset_of(self.universe()));
             assert(self.gate_base());
             assert(self.inv_core());
@@ -2977,10 +2975,9 @@ impl<T: Storage> Raft<T> {
     /// the message and the node's own state, so that the host never has to
     /// establish it by trust. Every conjunct of `step_pre` is one check here.
     /// [A9] A configuration proposal's shape, decided at the boundary: the
-    /// payload decodes to one AddNode / RemoveNode of a non-zero node, [A9-2] to a
-    /// leave (the Auto transition, no changes), or to an entry into a joint
-    /// configuration (any other transition, or several changes) of voter changes
-    /// of non-zero nodes.
+    /// payload decodes to one change of a non-zero node, [A9-2] to a leave (the
+    /// Auto transition, no changes), or to an entry into a joint configuration (any
+    /// other transition, or several changes) of changes of non-zero nodes.
     pub fn conf_proposal_shape_ok(e: &Entry) -> (r: bool)
         ensures r == gated_conf_payload(e.entry_type, e.data@),
     {
@@ -3004,9 +3001,8 @@ impl<T: Storage> Raft<T> {
         if auto && n == 0 {
             return true;   // a leave
         }
-        if auto && n == 1 {   // a simple change
-            return changes[0].get_node_id() != 0
-                && (changes[0].get_change_type() == ConfChangeType::AddNode || changes[0].get_change_type() == ConfChangeType::RemoveNode);
+        if auto && n == 1 {   // a simple change ([A9-2] of any kind, learners included)
+            return changes[0].get_node_id() != 0;
         }
         if n == 0 {
             proof {
@@ -3023,16 +3019,14 @@ impl<T: Storage> Raft<T> {
                 k <= n, n == changes@.len(), changes@ == cc_v2_view(cc).changes,
                 payload_cc(e.entry_type, e.data@) == Some(cc_v2_view(cc)),
                 cc_v2_view(cc).transition != ConfChangeTransition::Auto || n > 1, n >= 1,
-                forall|j: int| 0 <= j < k ==> (#[trigger] changes@[j]).node_id != 0
-                    && (changes@[j].change_type == ConfChangeType::AddNode || changes@[j].change_type == ConfChangeType::RemoveNode),
+                forall|j: int| 0 <= j < k ==> (#[trigger] changes@[j]).node_id != 0,
             decreases n - k,
         {
-            if changes[k].get_node_id() == 0
-                || !(changes[k].get_change_type() == ConfChangeType::AddNode || changes[k].get_change_type() == ConfChangeType::RemoveNode) {
+            if changes[k].get_node_id() == 0 {
                 proof {
                     let v = cc_v2_view(cc);
                     assert(v.changes[k as int] == changes@[k as int]);
-                    assert(!voter_singles(v.changes));
+                    assert(!gated_singles(v.changes));
                     assert(!enter_shape(v) && !simple_shape(v) && !leave_shape(v));
                 }
                 return false;
@@ -4569,7 +4563,7 @@ impl<T: Storage> Raft<T> {
         // own acknowledgement -- on a single-server cluster that is a quorum and
         // the read is answered at once
         let ghost voters = self.universe();
-        let ghost cur_voters = self.all_voters();   // [A9-2] a forwarder is a voter of either half
+        let ghost cur_voters = self.prs.progress@.dom();   // [A9-2] a forwarder is a tracked node (a voter of either half, or a learner)
         let ghost cv = ctx_view(m.entries@[0].data@);
         let ghost has_origin = m.from != INVALID_ID && m.from != self.r.id;
         let ghost origin = rank(voters, m.from);
@@ -6112,6 +6106,8 @@ impl<T: Storage> Raft<T> {
             && no_conf_entry_in(s0, self.conf_g@, i - 1) && s0.log[i - 1].change == change;
         let ghost voters0 = self.voters();
         let ghost out0 = self.prs.conf.voters.outgoing_view();
+        let ghost l0 = self.prs.conf.learners@;
+        let ghost ln0 = self.prs.conf.learners_next@;
         let ghost dom0 = self.prs.progress@.dom();
         let ghost pre = *self;
         proof {
@@ -6135,6 +6131,7 @@ impl<T: Storage> Raft<T> {
                 pre.lemma_outgoing_view_empty();
                 assert(stable(s0.outgoing));
             }
+            assert(dom0 == voters0.union(out0).union(l0));
         }
         self.open_tick();
         proof { assert(s0 == seg_state(self.log@)); }
@@ -6208,49 +6205,62 @@ impl<T: Storage> Raft<T> {
         self.prs.apply_conf(cfg, changes, li);
         let ghost voters1 = self.voters();
         let ghost out1 = self.prs.conf.voters.outgoing_view();
+        let ghost l1 = self.prs.conf.learners@;
+        let ghost ln1 = self.prs.conf.learners_next@;
+        let ghost dom1 = self.prs.progress@.dom();
         // the configuration view follows the change; the progress table follows the change log
         proof {
             lemma_applied_changes_shape(prs0.progress@, self.prs.progress@, changes@, li);
             lemma_last_map_change_in(changes@);
             assert(change_applies(s0.config, s0.outgoing, change));
             if leave_shape(v) {
-                // [A9-2] the incoming half stays, the outgoing one goes with its nodes' progress
-                assert(voters1 == voters0 && out1 == Set::<u64>::empty());
+                // [A9-2] the incoming half stays, the staged learners become learners, the rest
+                // of the outgoing half goes with its progress
+                assert(voters1 == voters0 && out1 == Set::<u64>::empty() && l1 == l0.union(ln0) && ln1 == Set::<u64>::empty());
                 self.lemma_outgoing_view_empty();
                 assert(self.config_view() == config_after(s0.config, s0.outgoing, change));
                 assert(self.outgoing_view() =~= outgoing_after(s0.config, s0.outgoing, change));
-                assert forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) <==> voters1.contains(id) by {
+                assert forall|id: u64| #[trigger] dom1.contains(id) <==> (voters1.contains(id) || l1.contains(id)) by {
                     match last_map_change(changes@, id) {
                         Some(MapChangeType::Remove) => {
                             let k = choose|k: int| 0 <= k < changes@.len() && (#[trigger] changes@[k]).0 == id && Some(changes@[k].1) == last_map_change(changes@, id);
-                            assert(!voters0.contains(id));
+                            assert(!voters0.contains(id) && !l1.contains(id));
                         }
                         Some(MapChangeType::Add) => {
                             let k = choose|k: int| 0 <= k < changes@.len() && (#[trigger] changes@[k]).0 == id && Some(changes@[k].1) == last_map_change(changes@, id);
                             assert(false);
                         }
                         None => {
-                            if out0.contains(id) && !voters0.contains(id) { assert(false); }
+                            if out0.contains(id) && !voters0.contains(id) && !l1.contains(id) { assert(false); }
+                            assert(dom0.contains(id) <==> (voters0.contains(id) || out0.contains(id) || l0.contains(id)));
                         }
                     }
                 }
-                assert(self.prs.progress@.dom() =~= self.all_voters());
+                assert(dom1 =~= self.prs.tracked_ids());
+                assert(l1.disjoint(voters1) && l1.disjoint(out1));
+                assert(ln1.subset_of(out1) && ln1.disjoint(voters1) && ln1.disjoint(l1));
             } else if simple_shape(v) {
                 let id = v.changes[0].node_id;
-                let is_add = v.changes[0].change_type == ConfChangeType::AddNode;
-                assert(out0 == Set::<u64>::empty() && out1 == Set::<u64>::empty());
-                assert(dom0 =~= voters0);
+                let ty = v.changes[0].change_type;
+                assert(out0 == Set::<u64>::empty() && out1 == Set::<u64>::empty() && ln1 == Set::<u64>::empty());
+                assert(dom0 =~= voters0.union(l0));
                 self.lemma_outgoing_view_empty();
-                if is_add {
+                if ty == ConfChangeType::AddNode {
                     assert(voters1 == voters0.insert(id));
                     lemma_idx_view_insert(u, voters0, id);
-                } else {
+                } else if ty == ConfChangeType::RemoveNode || !l0.contains(id) {
                     assert(voters1 == voters0.remove(id));
+                    lemma_idx_view_remove(u, voters0, id);
+                } else {
+                    // a learner made a learner again: nothing moves (and it is no voter)
+                    assert(voters1 == voters0 && !voters0.contains(id));
+                    assert(voters0.remove(id) =~= voters0);
                     lemma_idx_view_remove(u, voters0, id);
                 }
                 assert(self.config_view() == config_after(s0.config, s0.outgoing, change));
                 assert(self.outgoing_view() =~= outgoing_after(s0.config, s0.outgoing, change));
-                assert forall|id2: u64| #[trigger] self.prs.progress@.contains_key(id2) <==> voters1.contains(id2) by {
+                // the table: one change of the log at most, of this node
+                assert forall|id2: u64| #[trigger] dom1.contains(id2) <==> (voters1.contains(id2) || l1.contains(id2)) by {
                     if changes@.len() == 0 {
                         assert(last_map_change(changes@, id2) is None);
                     } else {
@@ -6259,40 +6269,84 @@ impl<T: Storage> Raft<T> {
                         assert(last_map_change(changes@, id2) == (if changes@[0].0 == id2 { Some(changes@[0].1) } else { None }));
                     }
                 }
-                assert(self.prs.progress@.dom() =~= self.all_voters());
+                assert(dom1 =~= self.prs.tracked_ids());
+                assert(l1.disjoint(voters1) && l1.disjoint(out1));
+                assert(ln1.subset_of(out1) && ln1.disjoint(voters1) && ln1.disjoint(l1));
             } else {
                 // [A9-2] the old voters become the outgoing half; the incoming one is the old
-                // voters less the removed nodes plus the added ones, which get a fresh progress
-                let a = adds_of(v.changes);
-                let rm = removes_of(v.changes);
-                lemma_ids_of_in(u, v.changes);
-                lemma_adds_removes_disjoint(v.changes);
-                assert(out0 == Set::<u64>::empty());
-                assert(dom0 =~= voters0);
+                // voters less the removed and demoted nodes plus the added ones; the learners
+                // follow each node's last change; a fresh node gets a progress, an old learner
+                // removed loses its own, an old voter keeps its own
+                let cs = v.changes;
+                let a = adds_of(cs);
+                let rm = removes_of(cs);
+                let lc = learners_of(cs);
+                lemma_ids_of_in(u, cs);
+                lemma_adds_removes_disjoint(cs);
+                assert(out0 == Set::<u64>::empty() && ln0 == Set::<u64>::empty());
+                assert(dom0 =~= voters0.union(l0));
                 assert(voters1 == voters0.difference(rm).union(a) && out1 == voters0);
+                assert(l1 == l0.filter(|id: u64| last_change(cs, id) != Some(ConfChangeType::AddNode)
+                        && last_change(cs, id) != Some(ConfChangeType::RemoveNode)).union(lc.difference(voters0)));
+                assert(ln1 == lc.intersect(voters0));
                 crate::ports::raftrs::coupling::lemma_idx_view_difference(u, voters0, rm);
                 crate::ports::raftrs::coupling::lemma_idx_view_union(u, voters0.difference(rm), a);
                 assert(self.config_view() == config_after(s0.config, s0.outgoing, change));
                 assert(self.outgoing_view() == outgoing_after(s0.config, s0.outgoing, change));
-                assert forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) <==> (voters0.contains(id) || a.contains(id)) by {
-                    match last_map_change(changes@, id) {
-                        Some(MapChangeType::Add) => {}
-                        Some(MapChangeType::Remove) => {
-                            let k = choose|k: int| 0 <= k < changes@.len() && (#[trigger] changes@[k]).0 == id && Some(changes@[k].1) == last_map_change(changes@, id);
-                            assert(!dom0.contains(id));
-                            assert(!a.contains(id));
+                assert forall|id: u64| #[trigger] dom1.contains(id) <==> (voters1.contains(id) || out1.contains(id) || l1.contains(id)) by {
+                    lemma_last_change_in(cs, id);
+                    if voters0.contains(id) {
+                        assert(last_map_change(changes@, id) is None);
+                    } else if l0.contains(id) {
+                        if last_change(cs, id) == Some(ConfChangeType::RemoveNode) {
+                            assert(last_map_change(changes@, id) == Some(MapChangeType::Remove));
+                            assert(rm.contains(id) && !a.contains(id) && !lc.contains(id));
+                        } else {
+                            assert(last_map_change(changes@, id) is None) by {
+                                if last_map_change(changes@, id) == Some(MapChangeType::Remove) { assert(false); }
+                            }
+                            match last_change(cs, id) {
+                                Some(ConfChangeType::AddNode) => { assert(a.contains(id)); }
+                                Some(ConfChangeType::AddLearnerNode) => { assert(lc.contains(id)); }
+                                _ => {}
+                            }
                         }
-                        None => {
-                            assert(!a.contains(id) || dom0.contains(id));
+                    } else {
+                        // a node without a progress: present exactly when its last change adds it
+                        match last_change(cs, id) {
+                            Some(ConfChangeType::AddNode) => { assert(a.contains(id)); assert(last_map_change(changes@, id) == Some(MapChangeType::Add)); }
+                            Some(ConfChangeType::AddLearnerNode) => { assert(lc.contains(id)); assert(last_map_change(changes@, id) == Some(MapChangeType::Add)); }
+                            _ => {
+                                assert(!a.contains(id) && !lc.contains(id));
+                                assert(last_map_change(changes@, id) != Some(MapChangeType::Add));
+                            }
                         }
                     }
                 }
-                assert(self.all_voters() =~= voters0.union(a));
-                assert(self.prs.progress@.dom() =~= self.all_voters());
+                assert(dom1 =~= self.prs.tracked_ids());
+                assert(l1.disjoint(voters1)) by {
+                    assert forall|id: u64| #[trigger] l1.contains(id) implies !voters1.contains(id) by {
+                        lemma_last_change_in(cs, id);
+                        if l0.contains(id) { assert(!a.contains(id) && !voters0.contains(id)); }
+                        else { assert(lc.contains(id) && !voters0.contains(id)); assert(rm.contains(id)); }
+                    }
+                }
+                assert(l1.disjoint(out1));
+                assert(ln1.subset_of(out1));
+                assert(ln1.disjoint(voters1)) by {
+                    assert forall|id: u64| #[trigger] ln1.contains(id) implies !voters1.contains(id) by {
+                        lemma_last_change_in(cs, id);
+                        assert(lc.contains(id)); assert(rm.contains(id)); assert(!a.contains(id));
+                    }
+                }
+                assert(ln1.disjoint(l1));
+                assert(out1 != Set::<u64>::empty());
             }
-            assert(self.prs.progress@.dom() == self.all_voters());
-            assert(voters1.subset_of(u) && out1.subset_of(u));
+            assert(dom1 == self.prs.tracked_ids());
+            assert(self.prs.conf_shape_ok());
+            assert(voters1.subset_of(u) && out1.subset_of(u) && l1.subset_of(u));
             assert(self.all_voters().subset_of(u));
+            assert(dom1.subset_of(u));
         }
         self.ghost_set(Ghost(LogField::Config), Ghost(LogValue::VIntSet(self.config_view())));
         self.ghost_set(Ghost(LogField::Outgoing), Ghost(LogValue::VIntSet(self.outgoing_view())));   // [A9-2]
@@ -6324,13 +6378,11 @@ impl<T: Storage> Raft<T> {
                 if voters1.len() == 0 { voters1.lemma_len0_is_empty(); }
                 crate::ports::raftrs::coupling::lemma_idx_view_empty_iff(u, voters1);
             }
-            // [A9-2] an automatic leave is pending only in a joint configuration
-            assert(self.prs.conf.auto_leave ==> out1 != Set::<u64>::empty());
-            // a leader keeps its seat: the change is not its own removal, nor a leave it is not
-            // a voter after (`apply_pre`); on entering joint it is a voter of the outgoing half
+            // a leader keeps its seat: the change is not its own removal or demotion, nor a leave
+            // it is not a voter after (`apply_pre`); on entering joint it is a voter of the outgoing half
             if self.r.state == StateRole::Leader {
                 assert(pre.r.promotable);
-                assert(pre.prs.progress@.contains_key(pre.r.id));
+                assert(voters0.contains(pre.r.id) || out0.contains(pre.r.id));
                 assert(self.all_voters().contains(self.r.id));
             }
             assert(log_conf_free(self.r.raft_log.log_view(), i, self.r.raft_log.applied as int));
@@ -6352,7 +6404,7 @@ impl<T: Storage> Raft<T> {
             assert(self.role_inv());
             assert(self.wire_ok());
             // [A9] `promotable` still reflects the old configuration until `post_conf_change`
-            // sets it (a removed follower is still marked promotable here)
+            // sets it (a removed or demoted follower is still marked promotable here)
             assert(self.inv_mid_sans_promotable());
         }
         self.close_seg(Ghost(ActionLabel::ApplyConfChange { conf_index: i }));

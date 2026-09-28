@@ -754,6 +754,40 @@ Verification: 2,156 items on pinned 0.2026.08.02 and rolling 0.2026.09.27, 0 aut
 unchanged (no spec change); differential tests 128/128 (cfg 7 added, 8 seeds × 2 cluster sizes); diff-2 lint 0;
 transpiler tests, clippy, fmt and the model-check drift job green.
 
+### 6.15 A9-2: learners, second cut (2026-09-28)
+
+Learners enter the verified region, which completes A9: every kind of membership change raft-rs offers
+(single voter changes, joint entries, leaves, learner additions, promotions and demotions) is inside the gate.
+The spec needed no change: a learner takes part in no quorum, so the spec has no learner state; the port reads
+`AddLearnerNode` as a removal from the voters (a demotion; adding a fresh learner changes nothing on the spec
+side) and, inside a joint batch, as a member of `removes`. A learner's progress is a server's like any other
+(the spec's `match_index` may record it; commits count voters only).
+
+| Site | Change |
+|---|---|
+| `alpha.rs` | `simple_shape` admits any single change of a non-zero node (`AddLearnerNode` included); `gated_singles` replaces `voter_singles`; `removes_of` counts a node whose last change is `AddLearnerNode`; `learners_of` (the nodes a batch makes learners) for the port's own bookkeeping |
+| `tracker.rs` | `tracked_ids = incoming ∪ outgoing ∪ learners`; `conf_shape_ok`: raft-rs's `check_invariants` as state (a progress exactly for the tracked nodes; learners are no voters; a staged learner (`learners_next`) is a voter of the outgoing half only, and not yet a learner; a stable configuration stages nothing and leaves nothing automatically) |
+| `gate_base` | the three shape clauses of §6.14 become `conf_shape_ok` plus "learners and the progress table's keys lie in the universe" |
+| `promotable_ok` (`Raft::wf`) | a promotable node is a voter of either half, not just a node with a progress (with learners inside, a progress alone no longer says "voter"); `post_conf_change` sets it from `voters.contains`, so nothing else changes |
+| `confchange/changer.rs` | the three contracts carry learners: `simple` (an AddNode makes a voter, out of the learners; a RemoveNode drops the node from both; an AddLearnerNode of a non-learner demotes or adds it, of a learner changes nothing); `enter_joint` (the learners after are the old ones less those promoted or removed plus the nodes demoted or added as learners that are not old voters; an old voter demoted is staged until the leave; a Remove in the change log is only of a node outside the old voters, and every old learner removed gets one); `leave_joint` (the staged learners become learners; the outgoing nodes that are neither incoming voters nor learners lose their progress) |
+| `apply_conf_change` | the three cases re-proved with learners: the progress table after is exactly the tracked nodes, by a case split on each node's last change in the batch (`lemma_last_change_in`), and the shape (`conf_shape_ok`) holds after each kind of change; the leader's match view still only shrinks |
+| `apply_pre` (B35) | a leader does not apply its own demotion either (raft-rs keeps a demoted leader in office, `post_conf_change`'s "removed or demoted" branch, and `gate_role` wants a leader to be a voter) |
+| `conf_proposal_shape_ok`, `step_pre` | the boundary admits learner changes; a read may be forwarded by any tracked node (a learner forwards reads like a follower; B32 narrowed to "a server") |
+| `RawNode::new_gated` | still starts from voters only (learners come by changes) |
+
+**Differential test cfg 8**: learner changes of the initial ids (a fresh learner, a demotion, a promotion, a
+removal of a learner) as simple v1 / v2 changes, or two such changes in a joint entry under a random transition,
+or a leave; a leader's own demotion is skipped at apply in both builds, like its removal. The apply line and the
+state dump print the learners and the staged learners.
+
+**What the verifier flagged.** With learners tracked, "a node with a progress" no longer meant "a voter": the
+boundary's read-forwarder check (`progress ∋ from`) stopped implying the spec's premise until the premise was
+narrowed to what the spec asks (a server: B32), and `promotable_ok` had to say "a voter" itself, since the
+campaign guard (`timeout_ok`) reads it from `promotable` alone.
+Verification: 2,157 items on pinned 0.2026.08.02 and rolling 0.2026.09.27, 0 auto-trigger notes; regeneration
+unchanged; differential tests 144/144 (cfg 8 added); diff-2 lint 0; transpiler tests, clippy, fmt and the
+model-check drift job green.
+
 ## 7. diff-2 rules (in force from A3)
 
 - Instrumentation only adds lines: every `+` line of `git diff <A2 baseline> -- src/ports/raftrs` must be

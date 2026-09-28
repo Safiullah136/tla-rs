@@ -382,6 +382,7 @@ cardinality of this set ≥ quorum", we built dedicated witness-based counting l
 | After A8 (2026-09-23) | 1,970 items | pinned 0.2026.08.02 and rolling 0.2026.09.21 agree; 0 auto-trigger notes; differential tests 20/20 (cfg 0–4, 2 seeds × 2000 steps) |
 | A7-2 spec side (2026-09-22) | See roadmap | LNextAtomic 20 branches; two rlimit fixes: `lemma_follower_commit_prefix_advanced_heartbeat` is split in two; once the message enum grew, Z3 no longer discharged the `new_match_index < MAX` obligation in the generated `CHandleAppendResponseMsg` automatically, so `raft_transpile.toml` gives `CHandleAppendResponse` a redundant `s.log@.len() < MAX`, which makes the transpiler inject `s_mid@.log == s@.log` at the call site (the transpiler also got a fix for an output bug with the empty field pattern `{ , .. }`) |
 | After spec simplification item 4 (2026-09-25) | 2,129 items | pinned 0.2026.08.02 and rolling 0.2026.09.21 agree; 0 auto-trigger notes; differential tests 112/112; one rlimit issue on rolling: `lemma_ready_read_committed` is split out of `lemma_new_ready_read` and carries only the five invariants it uses |
+| After A9-2 port, second cut: learners (2026-09-28) | 2,157 items | pinned 0.2026.08.02 and rolling 0.2026.09.27 agree; 0 auto-trigger notes; differential tests 144/144 (configuration 8: learner changes); A9 complete; ledger in `../raftrs/port-audit.md` §6.15 |
 | After A9-2 port, first cut (2026-09-27) | 2,156 items | pinned 0.2026.08.02 and rolling 0.2026.09.27 agree; 0 auto-trigger notes; differential tests 128/128 (configuration 7: joint changes); ledger in `../raftrs/port-audit.md` §6.14 |
 | After A9-2 spec and proof (2026-09-27) | 2,135 items | pinned 0.2026.08.02 and rolling 0.2026.09.27 agree; 0 auto-trigger notes; differential tests 112/112 (the port still refuses joint changes at the gate, so the scenarios are those of A9-1). The transpiler learned two things on the way: an enum whose payload holds a `HashSet` (`CConfChange::EnterJoint`) is no longer `Copy`, so a derived `Clone` is opaque to Verus; `clone_strategy = "verified"` now covers enums too and the generated `Clone` ensures view equality (`CConfChange`, `CRaftMessage`, `CLogEntry`, `CRaftPacket`). And a pushed log entry that clones such a field is only view-equal to any reconstruction of it, so the push-commute lemma is now emitted at the push site on the element as it sits in the vector (`__log@.last()`) rather than in the final proof block |
 
@@ -569,8 +570,8 @@ changes.
 
 Status: the spec, the ghost log, the composition and the safety proof of §8.1–§8.3 are done and
 verified (2026-09-27, `LNextAtomic` still 24 branches). The port's first cut of §8.4 (entering and
-leaving joint, the automatic leave; ledger in `../raftrs/port-audit.md` §6.14) landed the same day;
-learners are still outside the gate.
+leaving joint, the automatic leave; ledger in `../raftrs/port-audit.md` §6.14) landed the same day,
+the second (learners, §6.15) on 2026-09-28. A9 is complete.
 
 raft-rs's joint consensus (`Changer::enter_joint` / `leave_joint`, ConfChangeV2 with several changes
 or an explicit transition, `auto_leave`) is brought into the spec as a generalization of the
@@ -628,4 +629,6 @@ conf.voters.outgoing)`; the gate's progress table is the voters of both halves; 
 / `committed_index` say "both halves"; the automatic leave in `commit_apply` closes
 `LProposeConfChange(LeaveJoint)`; a change the changer refuses is read as the no-op apply that
 `config_after`'s totality provides; differential-test configuration 7 drives joint changes. Second cut
-(to come): learners, with `progress.dom() ⊇ voters` so that a learner may have a Progress.
+(2026-09-28, §6.15): learners, with the progress table exactly the voters of both halves plus the
+learners (raft-rs's `check_invariants` as the gate's `conf_shape_ok`), `AddLearnerNode` read as a
+demotion, and the leader barred from applying its own; configuration 8 drives learner changes.

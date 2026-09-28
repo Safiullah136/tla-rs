@@ -193,7 +193,8 @@ impl Scenario {
         let allow_self = std::env::var("DIFF_ALLOW_SELF_REMOVAL").is_ok();
         if !allow_self && self.nodes[i].raft.state == StateRole::Leader {
             let d = cc_desc(e);
-            if d == format!("cc[RemoveNode({})]", i + 1) || d == format!("ccv2[Auto:RemoveNode({})]", i + 1) {
+            if d == format!("cc[RemoveNode({})]", i + 1) || d == format!("ccv2[Auto:RemoveNode({})]", i + 1)
+                || d == format!("cc[AddLearnerNode({})]", i + 1) || d == format!("ccv2[Auto:AddLearnerNode({})]", i + 1) {
                 return Some(format!("apply_cc n{} {} skipped(leader self-removal)", i + 1, d));
             }
             // cfg 7 (A9-2): likewise a leave of a joint configuration whose incoming half the
@@ -222,8 +223,13 @@ impl Scenario {
             Ok(cs) => {
                 let mut v = cs.voters.clone(); v.sort();
                 let mut o = cs.voters_outgoing.clone(); o.sort();
-                if o.is_empty() { format!("apply_cc n{} {} => voters={:?}", i + 1, cc_desc(e), v) }
-                else { format!("apply_cc n{} {} => voters={:?} outgoing={:?} auto_leave={}", i + 1, cc_desc(e), v, o, cs.auto_leave as u8) }
+                let mut l = cs.learners.clone(); l.sort();
+                let mut ln = cs.learners_next.clone(); ln.sort();
+                let mut line = format!("apply_cc n{} {} => voters={:?}", i + 1, cc_desc(e), v);
+                if !o.is_empty() { line += &format!(" outgoing={:?} auto_leave={}", o, cs.auto_leave as u8); }
+                if !l.is_empty() { line += &format!(" learners={:?}", l); }
+                if !ln.is_empty() { line += &format!(" learners_next={:?}", ln); }
+                line
             }
             Err(err) => format!("apply_cc n{} {} => Err({:?})", i + 1, cc_desc(e), err),
         })
@@ -249,7 +255,10 @@ impl Scenario {
             voters.sort();
             let mut outgoing = cs.voters_outgoing.clone();
             outgoing.sort();
-            let joint = if outgoing.is_empty() { String::new() } else { format!(" outgoing={:?}", outgoing) };
+            let mut learners = cs.learners.clone();
+            learners.sort();
+            let mut joint = if outgoing.is_empty() { String::new() } else { format!(" outgoing={:?}", outgoing) };
+            if !learners.is_empty() { joint += &format!(" learners={:?}", learners); }
             line += &format!(
                 " n{}[term={} lead={} role={:?} vote={} commit={} applied={} first={} last={} iso={} voters={:?}{}]",
                 i + 1, n.raft.term, n.raft.leader_id, n.raft.state, n.raft.vote,
@@ -346,6 +355,61 @@ pub fn run(n: u64, cfg_kind: u32, seed: u64, steps: usize) -> Vec<String> {
             let r = sc.nodes[node].propose_conf_change(vec![], cc.clone());
             sc.emit(format!("propose_cc n{} ccv2[{:?}:{}] => {:?}", node + 1, cc.transition, desc.join(","),
                 r.map_err(|e| format!("{:?}", e)).err().unwrap_or_default()));
+        }
+        // cfg 8 (A9-2, learners): learner changes of the initial ids -- a node made a learner
+        // (a fresh learner or a demoted voter), promoted (AddNode) or removed, as a simple change
+        // (v1 or v2), or two such changes in one joint entry under a random transition, or a
+        // leave at a node that sees a joint configuration. A leader's own demotion is not
+        // applied (both builds alike, like its removal in cfg 5).
+        if cfg_kind == 8 && step > 300 && rng.below(40) == 0 {
+            let joint = !sc.nodes[node].raft.prs().conf().to_conf_state().voters_outgoing.is_empty();
+            let kind = rng.below(4);
+            let pick = |rng: &mut Rng| match rng.below(4) {
+                0 | 1 => ConfChangeType::AddLearnerNode,
+                2 => ConfChangeType::AddNode,
+                _ => ConfChangeType::RemoveNode,
+            };
+            if joint && kind == 0 {
+                let cc = ConfChangeV2::default();
+                let r = sc.nodes[node].propose_conf_change(vec![], cc);
+                sc.emit(format!("propose_cc n{} ccv2[Auto:] => {:?}", node + 1, r.map_err(|e| format!("{:?}", e)).err().unwrap_or_default()));
+            } else if kind <= 1 {
+                let target = rng.below(n) + 1;
+                let ty = pick(&mut rng);
+                let v2 = rng.below(2) == 0;
+                let r = if v2 {
+                    let mut single = ConfChangeSingle::default();
+                    single.node_id = target;
+                    single.change_type = ty;
+                    let mut cc = ConfChangeV2::default();
+                    cc.changes.push(single);
+                    sc.nodes[node].propose_conf_change(vec![], cc)
+                } else {
+                    let mut cc = ConfChange::default();
+                    cc.node_id = target;
+                    cc.change_type = ty;
+                    sc.nodes[node].propose_conf_change(vec![], cc)
+                };
+                sc.emit(format!("propose_cc n{} {:?}({}) v{} => {:?}", node + 1, ty, target, if v2 { 2 } else { 1 },
+                    r.map_err(|e| format!("{:?}", e)).err().unwrap_or_default()));
+            } else {
+                let mut cc = ConfChangeV2::default();
+                for _ in 0..2 {
+                    let mut single = ConfChangeSingle::default();
+                    single.node_id = rng.below(n) + 1;
+                    single.change_type = pick(&mut rng);
+                    cc.changes.push(single);
+                }
+                cc.transition = match rng.below(3) {
+                    0 => ConfChangeTransition::Auto,
+                    1 => ConfChangeTransition::Implicit,
+                    _ => ConfChangeTransition::Explicit,
+                };
+                let desc: Vec<String> = cc.changes.iter().map(|c| format!("{:?}({})", c.change_type, c.node_id)).collect();
+                let r = sc.nodes[node].propose_conf_change(vec![], cc.clone());
+                sc.emit(format!("propose_cc n{} ccv2[{:?}:{}] => {:?}", node + 1, cc.transition, desc.join(","),
+                    r.map_err(|e| format!("{:?}", e)).err().unwrap_or_default()));
+            }
         }
         // cfg 6 (A9+): flow control at run time -- a peer's in-flight window resized
         // (0 pauses it), or every idle window's buffer freed

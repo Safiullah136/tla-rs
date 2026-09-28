@@ -245,6 +245,15 @@ pub proof fn lemma_idx_view_union(u: Set<u64>, a: Set<u64>, b: Set<u64>)
     assert(idx_view(u, a.union(b)) =~= idx_view(u, a).union(idx_view(u, b)));
 }
 
+/// [A9-2] The configuration's shape carries over to a tracker with the same
+/// configuration and the same table keys.
+pub proof fn lemma_conf_shape_carry(pre: &crate::ports::raftrs::ProgressTracker, post: &crate::ports::raftrs::ProgressTracker)
+    requires pre.conf_shape_ok(), post.conf == pre.conf, post.progress@.dom() == pre.progress@.dom(),
+    ensures post.conf_shape_ok(),
+{
+    assert(post.tracked_ids() == pre.tracked_ids());
+}
+
 /// [A9-2] The index view of a difference is the difference of the views (ranks
 /// are injective on the universe).
 pub proof fn lemma_idx_view_difference(u: Set<u64>, a: Set<u64>, b: Set<u64>)
@@ -1996,13 +2005,13 @@ impl<T: Storage> Raft<T> {
         &&& self.r.raft_log.spec_last_index() >= 0
         &&& self.r.pending_request_snapshot == INVALID_INDEX
         &&& !self.r.batch_append
-        // [A9-2] no learners (still outside the gate); an automatic leave is pending
-        // only in a joint configuration (the changer sets it on entering, clears it
-        // on leaving); a progress exactly for the voters of both halves
-        &&& self.prs.conf.learners@ == Set::<u64>::empty()
-        &&& self.prs.conf.learners_next@ == Set::<u64>::empty()
-        &&& self.prs.conf.auto_leave ==> self.prs.conf.voters.outgoing_view() != Set::<u64>::empty()
-        &&& self.prs.progress@.dom() == self.all_voters()
+        // [A9-2] the configuration's shape (raft-rs `check_invariants`): a progress exactly
+        // for the tracked nodes (the voters of both halves and the learners), learners are
+        // no voters, staged learners are voters of the outgoing half, and an automatic
+        // leave is pending only in a joint configuration
+        &&& self.prs.conf_shape_ok()
+        &&& self.prs.conf.learners@.subset_of(self.universe())
+        &&& self.prs.progress@.dom().subset_of(self.universe())
         // [A9] the configuration is never empty (raft-rs refuses to remove the last
         // voter: `apply_pre`); this node itself may have left it (a removed node
         // keeps running until its host stops it)
@@ -2328,7 +2337,7 @@ impl<T: Storage> Raft<T> {
             post.universe == pre.universe,
             post.prs.conf == pre.prs.conf,
             post.prs.progress@.dom() == pre.prs.progress@.dom(),
-            post.prs.progress@.dom() == post.all_voters(),
+            post.prs.progress@.dom().subset_of(post.universe()),
             forall|id: u64| #[trigger] pre.prs.progress@.contains_key(id) && id != pre.r.id ==>
                 post.prs.progress@[id].matched == pre.prs.progress@[id].matched,
         ensures
@@ -2879,13 +2888,12 @@ impl<T: Storage> Raft<T> {
             post.r.id == pre.r.id,
             post.universe == pre.universe,
             id != pre.r.id,
-            pre.all_voters().subset_of(pre.universe()),
+            pre.prs.progress@.dom().subset_of(pre.universe()),
             pre.prs.progress@.contains_key(id),
             post.prs.progress@ == pre.prs.progress@.insert(id, post.prs.progress@[id]),
             post.prs.progress@[id].matched == n,
             n > 0,
             post.prs.conf == pre.prs.conf,
-            pre.prs.progress@.dom() == pre.all_voters(),
         ensures
             post.match_view() == pre.match_view().insert(rank(pre.universe(), id) as u64, n),
     {
@@ -2895,7 +2903,6 @@ impl<T: Storage> Raft<T> {
         assert(post.match_ids() =~= pre.match_ids().insert(id));
         let f = rank_key(voters);
         let g = unrank_key(voters);
-        assert(pre.all_voters().contains(id));
         assert(voters.contains(id));
         lemma_rank_key(voters, id);
         assert forall|k: u64| #[trigger] post.match_view().dom().contains(k) implies
@@ -3968,8 +3975,8 @@ impl<T: Storage> Raft<T> {
         &&& gated_cc(u, v)
         &&& exists|i: int| #[trigger] conf_entry_at(s, i) && self.conf_g@ < i <= self.r.raft_log.committed
                 && no_conf_entry_in(s, self.conf_g@, i - 1) && s.log[i - 1].change == gated_cc_view(u, v)
-        &&& (simple_shape(v) && v.changes[0].change_type == ConfChangeType::RemoveNode && v.changes[0].node_id == self.r.id ==>
-                self.r.state != StateRole::Leader)
+        &&& (simple_shape(v) && v.changes[0].change_type != ConfChangeType::AddNode && v.changes[0].node_id == self.r.id ==>
+                self.r.state != StateRole::Leader)   // its own removal or demotion
         &&& (leave_shape(v) && self.r.state == StateRole::Leader ==> self.voters().contains(self.r.id))
     }
 

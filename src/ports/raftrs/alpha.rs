@@ -75,14 +75,14 @@ pub open spec fn payload_cc(ty: EntryType, data: Seq<u8>) -> Option<CcView> {
     }
 }
 
-/// A simple, single-voter change's shape (decidable at the boundary): one
-/// AddNode / RemoveNode (raft-rs `Changer::simple`; `enter_joint()` is None
-/// for it) of a non-zero node (raft-rs skips node 0).
+/// A simple change's shape (decidable at the boundary): one AddNode /
+/// RemoveNode / AddLearnerNode (raft-rs `Changer::simple`; `enter_joint()` is
+/// None for it) of a non-zero node (raft-rs skips node 0). [A9-2] A learner
+/// change reads as a demotion (`gated_cc_view`).
 pub open spec fn simple_shape(v: CcView) -> bool {
     &&& v.transition == ConfChangeTransition::Auto
     &&& v.changes.len() == 1
     &&& v.changes[0].node_id != 0
-    &&& v.changes[0].change_type == ConfChangeType::AddNode || v.changes[0].change_type == ConfChangeType::RemoveNode
 }
 
 /// [A9-2] A leave of a joint configuration: an empty V2 change with the Auto
@@ -93,11 +93,10 @@ pub open spec fn leave_shape(v: CcView) -> bool {
     &&& v.changes.len() == 0
 }
 
-/// [A9-2] The singles of a joint entry inside the gate: voter changes (AddNode /
-/// RemoveNode) of non-zero nodes. Learners are outside the gate for now.
-pub open spec fn voter_singles(ccs: Seq<ConfChangeSingle>) -> bool {
+/// [A9-2] The singles of a joint entry inside the gate: changes of non-zero
+/// nodes (raft-rs skips node 0; any of the three kinds, learners included).
+pub open spec fn gated_singles(ccs: Seq<ConfChangeSingle>) -> bool {
     forall|k: int| 0 <= k < ccs.len() ==> (#[trigger] ccs[k]).node_id != 0
-        && (ccs[k].change_type == ConfChangeType::AddNode || ccs[k].change_type == ConfChangeType::RemoveNode)
 }
 
 /// [A9-2] An entry into a joint configuration (raft-rs `ConfChangeV2::enter_joint`
@@ -107,7 +106,7 @@ pub open spec fn voter_singles(ccs: Seq<ConfChangeSingle>) -> bool {
 pub open spec fn enter_shape(v: CcView) -> bool {
     &&& v.transition != ConfChangeTransition::Auto || v.changes.len() > 1
     &&& v.changes.len() >= 1
-    &&& voter_singles(v.changes)
+    &&& gated_singles(v.changes)
 }
 
 /// [A9-2] Whether raft-rs leaves the joint configuration by itself once the entry
@@ -136,13 +135,22 @@ pub open spec fn ids_of(ccs: Seq<ConfChangeSingle>) -> Set<u64> {
 }
 
 /// [A9-2] The nodes a batch makes voters (their last change is AddNode) and the
-/// ones it removes (RemoveNode); disjoint by construction.
+/// ones it takes out of the voters (RemoveNode, or AddLearnerNode: a learner
+/// takes part in no quorum, so the spec reads a demotion as a removal from the
+/// voters); disjoint by construction. `learners_of`: the nodes whose last change
+/// makes them learners (what the port's own configuration records; the spec has
+/// no learner state).
 pub open spec fn adds_of(ccs: Seq<ConfChangeSingle>) -> Set<u64> {
     ids_of(ccs).filter(|id: u64| last_change(ccs, id) == Some(ConfChangeType::AddNode))
 }
 
 pub open spec fn removes_of(ccs: Seq<ConfChangeSingle>) -> Set<u64> {
-    ids_of(ccs).filter(|id: u64| last_change(ccs, id) == Some(ConfChangeType::RemoveNode))
+    ids_of(ccs).filter(|id: u64| last_change(ccs, id) == Some(ConfChangeType::RemoveNode)
+        || last_change(ccs, id) == Some(ConfChangeType::AddLearnerNode))
+}
+
+pub open spec fn learners_of(ccs: Seq<ConfChangeSingle>) -> Set<u64> {
+    ids_of(ccs).filter(|id: u64| last_change(ccs, id) == Some(ConfChangeType::AddLearnerNode))
 }
 
 /// [A9-2] The nodes a batch names are nodes of the universe.
@@ -223,6 +231,7 @@ pub proof fn lemma_adds_removes_disjoint(ccs: Seq<ConfChangeSingle>)
     ensures
         adds_of(ccs).disjoint(removes_of(ccs)),
         adds_of(ccs).subset_of(ids_of(ccs)), removes_of(ccs).subset_of(ids_of(ccs)),
+        learners_of(ccs).subset_of(removes_of(ccs)),
         ids_of(ccs).finite(),
 {
 }

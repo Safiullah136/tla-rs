@@ -501,6 +501,28 @@ impl ProgressTracker {
     /// If it is still eligible, it should continue polling nodes and checking.
     /// Eventually, the election will result in this returning either `Elected`
     /// or `Ineligible`, meaning the election can be concluded.
+    /// [A9-2] The nodes the tracker follows: the voters of both halves and the
+    /// learners (a staged learner, `learners_next`, is a voter of the outgoing half).
+    pub open spec fn tracked_ids(&self) -> Set<u64> {
+        self.conf.voters.incoming_view().union(self.conf.voters.outgoing_view()).union(self.conf.learners@)
+    }
+
+    /// [A9-2] The shape of a configuration raft-rs's `Changer` accepts and returns
+    /// (`check_invariants`), with the progress table it goes with: a progress exactly
+    /// for the tracked nodes; learners are no voters; a staged learner is a voter of
+    /// the outgoing half only, and not yet a learner; a stable configuration stages
+    /// nothing and leaves nothing automatically.
+    pub open spec fn conf_shape_ok(&self) -> bool {
+        let inc = self.conf.voters.incoming_view();
+        let out = self.conf.voters.outgoing_view();
+        let l = self.conf.learners@;
+        let ln = self.conf.learners_next@;
+        &&& self.progress@.dom() == self.tracked_ids()
+        &&& l.disjoint(inc) && l.disjoint(out)
+        &&& ln.subset_of(out) && ln.disjoint(inc) && ln.disjoint(l)
+        &&& out == Set::<u64>::empty() ==> ln == Set::<u64>::empty() && !self.conf.auto_leave
+    }
+
     /// [A9-2] `q` holds a majority of `voters` (or the set is empty: raft-rs's
     /// convention for the missing half of a stable configuration).
     pub open spec fn majority_spec(voters: Set<u64>, q: Set<u64>) -> bool {
