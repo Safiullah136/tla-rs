@@ -7,9 +7,9 @@
 
 use vstd::prelude::*;
 use crate::protocol::Raft::types::*;
-use crate::protocol::Raft::ghost_log::{Entry as GEntry, fully_closed, log_inv, wf as log_wf, routed, replay, init_state,
-    log_grows, lemma_log_grows_trans, lemma_log_grows_push, lemma_log_grows_refl, lemma_empty_log_refines, lemma_routed_empty,
-    dangling_opener, lemma_log_grows_drop_opener};
+use crate::protocol::Raft::ghost_log::{Entry as GEntry, fully_closed, log_inv, wf as log_wf, routed, replay, init_state};
+use crate::protocol::Raft::ghost_log::{log_grows, lemma_log_grows_trans, lemma_log_grows_push, lemma_log_grows_refl};
+use crate::protocol::Raft::ghost_log::{lemma_empty_log_refines, lemma_routed_empty, dangling_opener, lemma_log_grows_drop_opener};
 use crate::ports::raftrs::rankidx::rank;
 use crate::ports::raftrs::eraftpb::HardState;
 
@@ -18,11 +18,12 @@ verus! {
 /// A certificate handed to the host with a Ready: the ghost log as of
 /// `ready()`, its replayed state, the hard state that state persists as, and
 /// the Ready's number (what `on_persist_ready` reports persisted).
+// [port, T9] a ghost-only record (spec-typed fields, `pub` for the contracts that read them)
 pub struct Cert {
-    pub log: Seq<GEntry>,
-    pub view: LState,
-    pub hs: HardState,
-    pub number: u64,
+    pub log: Seq<GEntry>, // [port, T9]
+    pub view: LState, // [port, T9]
+    pub hs: HardState, // [port, T9]
+    pub number: u64, // [port, T9]
 }
 
 impl Cert {
