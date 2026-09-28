@@ -5773,8 +5773,9 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // Set RaftLog / CommitIndex), refused (LRejectAppendEntries). Each sends
     // its AppendResponse and closes under the message's Recv group.
     // [A7] the no-claim answer (accept at last-new 0); raised again for LStepAside's branch (A7-4, like `step`);
-    // [A11] and once more for the persistence chain clause of `inv` (opaque, one broadcast trigger)
-    #[verifier::rlimit(200)]
+    // [A11] and once more for the persistence chain clause of `inv` (opaque, one broadcast trigger);
+    // [A11-2] 300: at 200 it sat on the cliff (passing in one run, failing in the next)
+    #[verifier::rlimit(300)]
     pub fn handle_append_entries(&mut self, m: &Message)
         requires
             old(self).inv_mid(), old(self).at_boundary(),
@@ -6282,6 +6283,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
 
         self.prs.clear();
         let last_index = self.raft_log.last_index();
+        // [A11-2] the snapshot's configuration names nodes of the universe, which has no node 0
+        proof { crate::ports::raftrs::coupling::lemma_cs_ids_nonzero_of_universe(self.universe(), *cs); }
         if let Err(e) = confchange::restore_gated(&mut self.prs, last_index, cs) { // [port, T3] through the gated wrapper
             // This should never happen. Either there's a bug in our config change
             // handling or the client corrupted the conf change.

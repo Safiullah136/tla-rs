@@ -149,6 +149,45 @@ pub open spec fn cs_shape_ok(cs: ConfState) -> bool {
     &&& out == Set::<u64>::empty() ==> ln == Set::<u64>::empty() && !cs.auto_leave
 }
 
+/// [A11-2] No id a `ConfState` names is 0 (raft-rs's "no node"): what the Changer's
+/// steps require of each change (`simple_gated`, `enter_joint_gated`).
+pub open spec fn cs_ids_nonzero(cs: ConfState) -> bool {
+    &&& forall|k: int| 0 <= k < cs.voters@.len() ==> #[trigger] cs.voters@[k] != 0
+    &&& forall|k: int| 0 <= k < cs.voters_outgoing@.len() ==> #[trigger] cs.voters_outgoing@[k] != 0
+    &&& forall|k: int| 0 <= k < cs.learners@.len() ==> #[trigger] cs.learners@[k] != 0
+    &&& forall|k: int| 0 <= k < cs.learners_next@.len() ==> #[trigger] cs.learners_next@[k] != 0
+}
+
+/// [A11-2] A `ConfState` whose ids are nodes of a universe without node 0 is zero-free.
+pub proof fn lemma_cs_ids_nonzero_of_universe(u: Set<u64>, cs: ConfState)
+    requires !u.contains(INVALID_ID),
+        cs.voters@.to_set().subset_of(u), cs.voters_outgoing@.to_set().subset_of(u),
+        cs.learners@.to_set().subset_of(u), cs.learners_next@.to_set().subset_of(u),
+    ensures cs_ids_nonzero(cs),
+{
+    assert forall|k: int| 0 <= k < cs.voters@.len() implies #[trigger] cs.voters@[k] != 0 by { assert(cs.voters@.to_set().contains(cs.voters@[k])); }
+    assert forall|k: int| 0 <= k < cs.voters_outgoing@.len() implies #[trigger] cs.voters_outgoing@[k] != 0 by { assert(cs.voters_outgoing@.to_set().contains(cs.voters_outgoing@[k])); }
+    assert forall|k: int| 0 <= k < cs.learners@.len() implies #[trigger] cs.learners@[k] != 0 by { assert(cs.learners@.to_set().contains(cs.learners@[k])); }
+    assert forall|k: int| 0 <= k < cs.learners_next@.len() implies #[trigger] cs.learners_next@[k] != 0 by { assert(cs.learners_next@.to_set().contains(cs.learners_next@[k])); }
+}
+
+/// [A11-2] No entry of `v` is 0.
+pub fn vec_nonzero(v: &Vec<u64>) -> (r: bool)
+    ensures r == (forall|k: int| 0 <= k < v@.len() ==> #[trigger] v@[k] != 0),
+{
+    let mut i: usize = 0;
+    while i < v.len()
+        invariant i <= v.len(), forall|k: int| 0 <= k < i ==> #[trigger] v@[k] != 0,
+        decreases v.len() - i,
+    {
+        if v[i] == 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// [A11-2] Whether `x` is one of `v`'s entries.
 pub fn vec_has(v: &Vec<u64>, x: u64) -> (r: bool)
     ensures r == v@.contains(x),
@@ -170,9 +209,12 @@ pub fn vec_has(v: &Vec<u64>, x: u64) -> (r: bool)
 /// `ConfState` before it restores the configuration from it (raft-rs's changer would
 /// refuse a malformed one entry by entry).
 pub fn cs_shape_check(cs: &ConfState) -> (r: bool)
-    ensures r ==> cs_shape_ok(*cs),
+    ensures r ==> cs_shape_ok(*cs) && cs_ids_nonzero(*cs),
 {
     if cs.voters.len() == 0 {
+        return false;
+    }
+    if !vec_nonzero(&cs.voters) || !vec_nonzero(&cs.voters_outgoing) || !vec_nonzero(&cs.learners) || !vec_nonzero(&cs.learners_next) {
         return false;
     }
     let mut i: usize = 0;

@@ -869,9 +869,8 @@ struct literal's callees with contracts. The obstacle was that the marked mutato
 | `tracker.rs`, `quorum/*.rs` | the constructors (`ProgressTracker::with_capacity`, the tracker's `Configuration::with_capacity`, `JointConfig::with_capacity`, `MajorityConfig::with_capacity`) promise the empty configuration and table `restore_gated` starts from; the capacity hint `voters + learners` saturates (raft-rs's latent overflow); two derived `Default` calls replaced by the capacity constructors |
 | `raw_node.rs` | the configuration gates require `election_tick <= usize::MAX / 2` (`max_election_tick` doubles it: raft-rs's latent overflow) |
 
-Not done: `confchange::restore`'s body (the sequence of `simple` / `enter_joint` steps that rebuilds a
-configuration from a `ConfState`) is still used through `restore_gated`'s trusted contract; it has no abort
-of its own, so verifying it buys contract fidelity rather than a discharged abort.
+| `confchange/restore.rs` | `to_conf_change_single` and `restore` verified (the four `for` loops as index loops, the `?`s as matches through the gated wrappers, `&[i]` as a one-element vector, raft-proto's `new_conf_change_single` as the two-field literal); `restore_gated` is now a plain call with the same contract plus `cs_ids_nonzero` (what each Changer step requires). The proof: the two slices as sequences (`outgoing_singles`, `incoming_singles`), the last change of an id in a concatenation of homogeneous runs (`lemma_last_change_add`, `lemma_last_change_singles`, `lemma_incoming_facts`), a prefix-fold invariant over the voters and the learners for the stable case and over the outgoing voters for the joint case (`lemma_shape_prefix`, `lemma_one_add`), and `enter_joint_gated`'s set expressions evaluated on `incoming` (the voters, the outgoing half, the learners, the staged learners; no progress removed). What stays trusted on the path is the Changer's own arithmetic (`simple_gated`, `enter_joint_gated`) |
+| `coupling.rs` | `cs_ids_nonzero` (no id 0), `vec_nonzero`, `lemma_cs_ids_nonzero_of_universe` (a snapshot's configuration names nodes of a universe without node 0: the install path's obligation) |
 
 ## 7. diff-2 rules (in force from A3)
 

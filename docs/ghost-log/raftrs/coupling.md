@@ -546,15 +546,17 @@ requirements; we have merely written them down as preconditions.
   of the `Storage` trait.
 - **Encoding and decoding of configuration changes**: a fixed-length format written by the port itself;
   `parse_conf_change_v1/v2` is used through its contract.
-- **The change computation in `Changer::simple`**: used through the trusted contract `simple_gated`; its body
-  is not verified. Likewise `confchange::restore` (the configuration a snapshot carries, through `restore_gated`).
+- **The change computation in `Changer::simple` / `enter_joint`**: used through the trusted contracts
+  `simple_gated` / `enter_joint_gated`; their bodies are not verified. (`confchange::restore`, the sequence of
+  such steps that rebuilds a configuration from a `ConfState` at a restart or a snapshot, is verified since
+  A11-2.)
 - **The storage's `compact`, `apply_snapshot` and `snapshot`** (A10, `MemStorage`): trusted bodies with contracts
   (the entry history kept across compaction, the snapshot's position, term, configuration and ghost prefix), and the
   host's part of them (B41, B42).
 - ~~**Construction in `Raft::new`**: a trusted contract~~ Verified since A11-2 (2026-09-28): the constructor's
   body (the literal, the configuration restored through `restore_gated`, the hard state loaded, the applied index
   set, the closing reset) is verified, so no abort between a store and a running node is trusted; what stays
-  trusted on that path is `restore_gated`'s contract (above). `RawNode::new`, the ungated constructor the
+  trusted on that path is the Changer's arithmetic (above). `RawNode::new`, the ungated constructor the
   harness uses, keeps a trusted contract; the certificate's entry points are `new_gated` and `new_from_store`.
 - **Low-level wrappers such as protobuf accessors and hash-map keys** (the `external_body` functions in
   `eraftpb.rs` and `shims.rs`): each performs a single field read/write or container operation.
