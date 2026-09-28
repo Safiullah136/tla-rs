@@ -46,7 +46,7 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A7 | Cheap extensions outside the gate (five items: relaxing the rule for gated-out messages, pre-vote + priority, group commit, forwarding / transfer / check_quorum, batching; `batch_append` stays outside the gate, and `skip_bcast_commit` did until 2026-09-24, `port-audit.md` §6.9) | **Done 2026-09-22** | 3 sites flagged by the verifier (#511, commit-by-vote from a higher-term PreVote, the response to a lower-term leader); ledger in `port-audit.md` §6.2 |
 | A8 | ReadIndex (Safe mode, the strong tier: linearizable reads proved) | **Done 2026-09-23** | The spec gains 4 actions and 3 messages; read-safety theorem `ReadsLinearizable`; six methods of `read_only.rs` enter the verified region; differential-test cfg 4; B31–B33 |
 | A9 | Membership change + learners | **A9-1 single-node change: done 2026-09-27, three cuts** (since 2026-09-23, branch `a9-1-membership`): the spec, composition and safety proof (two sets of certificates, no assume) closed on 2026-09-24; first cut on the port (static configuration wired into the coupling layer, LoadConfig segment) in `port-audit.md` §6.7, second cut (proposal / apply / hup guards into the ghost log, diff cfg 5) in §6.8; the read-quorum re-check came with spec simplification item 2 (§6.11); third cut (a node's own removal, 2026-09-27) in §6.13: a follower's own removal is inside the gate, a leader's stays a host contract (B35), Findings 6 and 7 witnessed. **A9-1 done.** A9-2 joint consensus: the spec, composition and safety proof are done (2026-09-27, `spec/raft-spec.md` §8: `outgoing` half, `quorum_ok` over both halves, `EnterJoint` / `LeaveJoint`, learners read as demotions); the port's first cut (entering / leaving joint, the automatic leave, refused entries as no-op applies; `port-audit.md` §6.14) landed 2026-09-27, the second (learners, §6.15) 2026-09-28. **A9 done.** | |
-| A10 | Snapshot | To do | |
+| A10 | Snapshot | In progress since 2026-09-28: design in `spec/raft-spec.md` §9 (one message, two actions, one invariant; the prefix a ghost argument of the receive). A10-1, the spec and safety proof, done 2026-09-28 (`LNextAtomic` 26 branches); next the port (storage ghost history for compaction, `MsgSnapshot` at the boundary, the leader's snapshot progress), then asynchronous log fetching | |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -478,7 +478,10 @@ representation is introduced.
   parameter that is fixed only at composition time), not a spec change; it is also the first real use
   in this project of prophecy as described in `method/failure-patterns.md`. The details have not been fully
   worked out, and the risk lies in how much the composition theorem has to change; the first thing to
-  do when A10 starts is to settle the design of this layer.
+  do when A10 starts is to settle the design of this layer. **Settled 2026-09-28: no prophecy variable
+  and no change to the theorem. The prefix is a ghost argument of the receiving `step`, constrained by
+  the wire message, and the composition instantiates it with the sender's payload, which is what
+  `causal` already states (`spec/raft-spec.md` §9.4, `composition.md` §5).**
 - Compared with the original plan: the spec change shrinks from "the log representation changes, and
   every action and proof that reads the log changes" to "one message type, two actions"; model checking
   still works on the "complete log" abstraction; the offset shape reserved in α remains useful (the

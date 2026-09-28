@@ -34,6 +34,9 @@ fn to_wire(cm: &CRaftMessage) -> RaftMessage {
         // [A8] nor read answers
         CRaftMessage::ReadIndexResp { .. } =>
             unreachable!("the composite Raft spec sends no read messages"),
+        // [A10] nor snapshots
+        CRaftMessage::Snapshot { .. } =>
+            unreachable!("the composite Raft spec sends no snapshots"),
     }
 }
 

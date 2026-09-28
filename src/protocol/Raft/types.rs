@@ -65,6 +65,12 @@ verus! {
         /// `origin` is the follower that forwarded the read (where the answer
         /// goes: the network routes it there, ghost_log's `dst_ok`).
         ReadIndexResp { term: int, ctx: int, index: int, origin: int },
+        // [A10] A snapshot: the sender's term, the snapshot's position and that
+        // entry's term, and the full content of the first `index` entries (a
+        // spec message is abstract and may carry a stretch of log; the wire
+        // message carries the state-machine image the prefix produced, and the
+        // receiver's proof takes the prefix as a ghost argument).
+        Snapshot { term: int, index: int, snap_term: int, prefix: Seq<LLogEntry> },
     }
 
     /// [A8] A read waiting at the leader for its quorum of acknowledgements:

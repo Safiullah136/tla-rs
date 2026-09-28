@@ -382,6 +382,7 @@ cardinality of this set ≥ quorum", we built dedicated witness-based counting l
 | After A8 (2026-09-23) | 1,970 items | pinned 0.2026.08.02 and rolling 0.2026.09.21 agree; 0 auto-trigger notes; differential tests 20/20 (cfg 0–4, 2 seeds × 2000 steps) |
 | A7-2 spec side (2026-09-22) | See roadmap | LNextAtomic 20 branches; two rlimit fixes: `lemma_follower_commit_prefix_advanced_heartbeat` is split in two; once the message enum grew, Z3 no longer discharged the `new_match_index < MAX` obligation in the generated `CHandleAppendResponseMsg` automatically, so `raft_transpile.toml` gives `CHandleAppendResponse` a redundant `s.log@.len() < MAX`, which makes the transpiler inject `s_mid@.log == s@.log` at the call site (the transpiler also got a fix for an output bug with the empty field pattern `{ , .. }`) |
 | After spec simplification item 4 (2026-09-25) | 2,129 items | pinned 0.2026.08.02 and rolling 0.2026.09.21 agree; 0 auto-trigger notes; differential tests 112/112; one rlimit issue on rolling: `lemma_ready_read_committed` is split out of `lemma_new_ready_read` and carries only the five invariants it uses |
+| After A10-1, snapshots: spec and proof (2026-09-28) | 2,171 items | pinned 0.2026.08.02 and rolling 0.2026.09.27 agree; 0 auto-trigger notes; `LNextAtomic` 26 branches; the port's `handle_append_response` carries `rlimit(20)` (the message enum's new sequence payload put it on the rolling release's cliff in the full-crate run only); the transpiler's verified enum clone routes a sequence payload through `clone_vec_view` |
 | After A9-2 port, second cut: learners (2026-09-28) | 2,157 items | pinned 0.2026.08.02 and rolling 0.2026.09.27 agree; 0 auto-trigger notes; differential tests 144/144 (configuration 8: learner changes); A9 complete; ledger in `../raftrs/port-audit.md` §6.15 |
 | After A9-2 port, first cut (2026-09-27) | 2,156 items | pinned 0.2026.08.02 and rolling 0.2026.09.27 agree; 0 auto-trigger notes; differential tests 128/128 (configuration 7: joint changes); ledger in `../raftrs/port-audit.md` §6.14 |
 | After A9-2 spec and proof (2026-09-27) | 2,135 items | pinned 0.2026.08.02 and rolling 0.2026.09.27 agree; 0 auto-trigger notes; differential tests 112/112 (the port still refuses joint changes at the gate, so the scenarios are those of A9-1). The transpiler learned two things on the way: an enum whose payload holds a `HashSet` (`CConfChange::EnterJoint`) is no longer `Copy`, so a derived `Clone` is opaque to Verus; `clone_strategy = "verified"` now covers enums too and the generated `Clone` ensures view equality (`CConfChange`, `CRaftMessage`, `CLogEntry`, `CRaftPacket`). And a pushed log entry that clones such a field is only view-equal to any reconstruction of it, so the push-commute lemma is now emitted at the push site on the element as it sits in the vector (`__log@.last()`) rather than in the final proof block |
@@ -632,3 +633,86 @@ conf.voters.outgoing)`; the gate's progress table is the voters of both halves; 
 (2026-09-28, §6.15): learners, with the progress table exactly the voters of both halves plus the
 learners (raft-rs's `check_invariants` as the gate's `conf_shape_ok`), `AddLearnerNode` read as a
 demotion, and the leader barred from applying its own; configuration 8 drives learner changes.
+
+## 9. A10 design: snapshots and log compaction (from 2026-09-28)
+
+Status: A10-1 (the spec, the ghost log, the composition and the safety proof of §9.1–§9.3) is done and
+verified (2026-09-28; `LNextAtomic` 26 branches). The port of §9.5 has not started.
+
+raft-rs's snapshot machinery (`prepare_send_snapshot`, `handle_snapshot` / `restore`, `request_snapshot`,
+the storage's `compact` / `apply_snapshot`, the `Snapshot` progress state) is brought in with the smallest
+spec change the roadmap settled on: the log in the spec stays one complete sequence, and a snapshot reads
+as the committed prefix it stands for.
+
+### 9.1 Types
+
+| Item | Change |
+|---|---|
+| `LRaftMessage` | one new message, `Snapshot { term, index, snap_term, prefix: Seq<LLogEntry> }`: the sender's term, the snapshot's position and that entry's term, and `prefix`, the full content of the first `index` entries. A spec message is abstract and may carry a stretch of log; the wire message carries the state-machine image instead (§9.4) |
+| `LState` | unchanged: no "snapshot + remainder" representation |
+
+### 9.2 Actions
+
+| Action | Definition |
+|---|---|
+| `LSendSnapshot(follower, snap_index)` | a leader, for a server other than itself and any committed position `0 < snap_index <= commit_index`, sends `Snapshot { term: current_term, index: snap_index, snap_term: log[snap_index - 1].term, prefix: log.take(snap_index) }`; no state change. raft-rs sends the storage's snapshot (an applied position, so committed) when the follower's next index has been compacted away or on request; the spec leaves the position free |
+| `LInstallSnapshot(term, index, snap_term, prefix, installed)` | at a follower in the sender's term (a higher term steps the node down first, a candidate at the same term steps aside first, a lower term is a dropped packet, as for appends), with `prefix.len() == index` and `prefix[index - 1].term == snap_term`. Three outcomes, as raft-rs's `restore`: (i) `index < commit_index`: nothing changes, the reply carries `commit_index`; (ii) the log matches (`index <= log.len()` and `log[index - 1].term == snap_term`): the commit index becomes `index`, the log stays; (iii) otherwise the log becomes `prefix`, the commit index `index`, and the configuration is recomputed from `prefix` (`config` / `outgoing` by folding `config_after` / `outgoing_after` over its configuration entries from `init_config`, `conf_index` the position of the last one, 0 if none). In (ii) and (iii) the reply is `AppendResponse { term, success: true, match_index: index, follower: my_id, read_ctx: 0 }` (raft-rs replies with its commit index, which is `index` then). A matching snapshot never truncates: discarding entries the node has acknowledged would break the quorum-intersection argument (a delayed success response would still count them towards a commit the node no longer holds). raft-rs replaces even a matching log for a node that asked for the snapshot (`request_snapshot`); the request is made at the node's last index and appends are ignored while it is pending, so the replacement is the same log, but the node cannot know that from its own state (the prefix is a ghost argument): `request_snapshot` stays outside the gate |
+| Everything else | unchanged. `LNextAtomic` goes from 24 to 26 branches |
+
+Not modeled, absorbed by the port (§9.5): local compaction, snapshot requests, the leader's snapshot
+progress state and its status reports, a snapshot that is temporarily unavailable.
+
+### 9.3 The safety proof
+
+One invariant on the network, `SnapshotPrefixOk`: every `Snapshot` packet's `prefix` is the committed log
+up to its position (`prefix == commit_log.take(index)`, `snap_term` that entry's term), the sender's term
+has a term log, and some term at or below the sender's committed `index` (`index <= term_commit[t]`). It
+holds at the send by `ServerCommitPrefix` (a leader's log up to its commit index is the committed log) and
+is kept by every other step, since the committed log and the commit records only grow. Outcome (iii) then
+keeps `ServerCommitPrefix` directly (the installing node's whole log is a committed prefix), and the
+conditional-agreement invariants (`ResponsesAgree`, `LeaderSelfAgrees`) by one argument
+(`lemma_agree_after_install`): the new log lies in the committing term's log and, by leader completeness,
+in every later term's; where the old log agreed with an older term's log beyond the snapshot, the mismatch
+at the snapshot's position is a conflict between that term and the committing one. Outcome (ii) is the
+argument of `LLearnCommit`. The configuration recomputed from the prefix is the chain of §7.3 / §8.3 at
+the prefix's last configuration entry (`prefix_config` is the proof's fold, `lemma_prefix_config_is_fold`),
+so `ConfIndexOk` and the certificates carry over. The commit-transfer and election arguments are untouched;
+the local lemma "a step keeps the committed prefix" (`committed.rs`) gained the install as its one
+non-local case, discharged from `ServerCommitPrefix` on both sides.
+
+### 9.4 Composition: the prefix is a ghost argument of the receive
+
+The roadmap's worry was that the receiver cannot compute `prefix` (the wire snapshot carries no log), and
+proposed a global prophecy variable `cp` fixed at composition time. The design settled on 2026-09-28 is
+simpler and changes nothing in the composition theorem: the receiver's `step` takes the prefix as a
+**ghost argument** (`Ghost<Seq<LLogEntry>>`), constrained only by what the wire message says (`len ==
+index`, last term `== snap_term`, its configuration fold `== conf_state`), and its ghost log records
+`Recv(src, Snapshot { .., prefix })` with that value; from then on the node's log view is that prefix
+followed by the entries it holds. The node's certificate holds for every such argument. At composition the
+argument is the sender's `Send` payload, and the theorem's `causal` assumption already says exactly that a
+received packet, with its full view, was sent by some node. Nothing physical needs to carry the prefix:
+raft-rs never reads the content of entries below a snapshot (an append at a lower position is answered by
+the stale-append shortcut, a term lookup there is "compacted"), so the executable behavior is the same for
+every choice, and the choice that closes the composition is the sender's. This is the same shape as the
+ghost preconditions the host already promises (`propose_in_universe`, `read_ctx_fresh`), not a new
+mechanism.
+
+### 9.5 The port (plan)
+
+- The log view becomes `dropped ++ entries`: the trusted storage keeps a ghost history of the entries it
+  discarded (`compact` appends the compacted entries to it, `apply_snapshot` sets it to the snapshot's
+  prefix, from the same ghost argument); `uncompacted` leaves the gate.
+- `MsgSnapshot` enters the boundary: `step(m, Ghost(prefix))`, with the constraints of §9.4 as a
+  requires (B-row); a stale one is dropped as an append is; a leader receiving one at its own term is
+  outside (raft-rs's defense bumps its term).
+- `restore` verified: outcome (i)/(ii) as today's commit fast path, (iii) as `RaftLog::restore` plus
+  `confchange::restore` (the configuration from the `ConfState`, which the ghost argument ties to the
+  prefix's fold) and `post_conf_change`.
+- The leader side: `prepare_send_snapshot` closes `LSendSnapshot` (the storage contract: the snapshot's
+  index is applied, so committed, and its `ConfState` is the prefix's fold); the `Snapshot` progress
+  state, `pending_snapshot`, `handle_snapshot_status` / `report_snapshot`, `request_snapshot` and
+  `SnapshotTemporarilyUnavailable` are progress-only or nothing: the gate's snapshot clauses (B14) go.
+- Asynchronous log fetching (`LogTemporarilyUnavailable`, `on_entries_fetched`) in the same phase: it
+  changes the storage contract as compaction does.
+- Differential-test configuration 9: hosts that compact and snapshot; a follower that requests one.
+

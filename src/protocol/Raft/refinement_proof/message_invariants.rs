@@ -27,6 +27,8 @@ verus! {
                 LRaftMessage::CommitInfo { .. } => true,
                 // [A8] a read answer names nobody
                 LRaftMessage::ReadIndexResp { .. } => true,
+                // [A10] nor a snapshot
+                LRaftMessage::Snapshot { .. } => true,
             }
         }
     }

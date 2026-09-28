@@ -283,6 +283,321 @@ verus! {
         lemma_agree_from_prefix(ds_, s_.log, tp, mi, s_.current_term, false);
     }
 
+    /// [A10] After an install the follower's log agrees with the committed log up to
+    /// its commit index (nothing moved below the snapshot; a matching snapshot: the
+    /// LearnCommit argument; an installed one: the log is that prefix), and some term
+    /// at or below the sender's committed that position.
+    /// [A10] The install's log: the snapshot's index and term, and the follower's log
+    /// agreeing with the committed log up to its new commit index.
+    proof fn lemma_install_log_prefix(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            ServerCommitPrefix(ds),
+            ServerLogsFromLeaders(ds),
+            TermLogsWellFormed(ds),
+            CommitLogOk(ds),
+            SnapshotPrefixOk(ds),
+            st.kind is InstallSnapshot,
+        ensures
+            ({
+                let s = st_s(ds, st);
+                let s_ = ds_.server_states[st.server_id];
+                let index = st.kind->InstallSnapshot_index;
+                &&& s_.current_term == s.current_term
+                &&& st.kind->InstallSnapshot_term == s.current_term
+                &&& !(s_.role is Leader)
+                &&& 1 <= index <= ds.commit_log.len()
+                &&& (index < s.commit_index ==> s_ == s)
+                &&& (index >= s.commit_index ==> s_.commit_index == index)
+                &&& prefix_eq(s_.log, ds.commit_log, s_.commit_index)
+            }),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let pkt = kind_pkt(st.kind).unwrap();
+        assert(ds.network.contains(pkt));
+        let index = st.kind->InstallSnapshot_index;
+        let snap_term = st.kind->InstallSnapshot_snap_term;
+        assert(pkt.msg == LRaftMessage::Snapshot { term: st.kind->InstallSnapshot_term, index, snap_term, prefix: st.kind->InstallSnapshot_prefix });
+        let cl = ds.commit_log;
+        assert(1 <= index <= cl.len());
+        assert(cl[index - 1].term == snap_term);
+        if index < s.commit_index {
+            assert(s_ == s);
+        } else if index <= s.log.len() && s.log[index - 1].term == snap_term {
+            assert(s_.log == s.log && s_.commit_index == index);
+            assert(log_from_leaders(ds, s.log));
+            assert(log_from_leaders(ds, cl));
+            lemma_lfl_pair_agree(ds, s.log, cl, index - 1);
+        } else {
+            assert(s_.log == cl.take(index) && s_.commit_index == index);
+        }
+    }
+
+    /// [A10] After an install the follower's log agrees with the committed log up to
+    /// its commit index, and some term at or below the sender's committed that position.
+    proof fn lemma_install_commit_prefix(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            ServerCommitPrefix(ds),
+            ServerLogsFromLeaders(ds),
+            TermLogsWellFormed(ds),
+            CommitLogOk(ds),
+            SnapshotPrefixOk(ds),
+            st.kind is InstallSnapshot,
+        ensures
+            ({
+                let s = st_s(ds, st);
+                let s_ = ds_.server_states[st.server_id];
+                &&& s_.current_term == s.current_term
+                &&& !(s_.role is Leader)
+                &&& 0 <= s_.commit_index
+                &&& prefix_eq(s_.log, ds.commit_log, s_.commit_index)
+                &&& ds.term_log.dom().contains(s.current_term)
+                &&& exists |ti: int| #![trigger ds.term_log.dom().contains(ti)]
+                        ds.term_log.dom().contains(ti) && ti <= s.current_term && s_.commit_index <= ds.term_commit[ti]
+            }),
+    {
+        lemma_install_log_prefix(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let pkt = kind_pkt(st.kind).unwrap();
+        assert(ds.network.contains(pkt));
+        let index = st.kind->InstallSnapshot_index;
+        assert(pkt.msg == LRaftMessage::Snapshot { term: st.kind->InstallSnapshot_term, index, snap_term: st.kind->InstallSnapshot_snap_term, prefix: st.kind->InstallSnapshot_prefix });
+        if index < s.commit_index {
+            let t0 = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
+                ds.term_log.dom().contains(ti) && ti <= s.current_term && s.commit_index <= ds.term_commit[ti];
+            assert(ds.term_log.dom().contains(t0) && t0 <= s.current_term && s_.commit_index <= ds.term_commit[t0]);
+        } else {
+            let t0 = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
+                ds.term_log.dom().contains(ti) && ti <= s.current_term && index <= ds.term_commit[ti];
+            assert(ds.term_log.dom().contains(t0) && t0 <= s.current_term && s_.commit_index <= ds.term_commit[t0]);
+        }
+    }
+
+    /// [A10] `lemma_responses_agree_new_success`, the install half: the answer's match
+    /// index is the commit index after the step, which the follower's log agrees with
+    /// the committed log up to, and the sender's term log holds that prefix by leader
+    /// completeness.
+    pub proof fn lemma_responses_agree_new_success_install(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket)
+        requires
+            step_facts(ds, ds_, st),
+            ServerCommitPrefix(ds),
+            ServerLogsFromLeaders(ds),
+            TermLogsWellFormed(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            SnapshotPrefixOk(ds),
+            ds_.network.contains(p),
+            !ds.network.contains(p),
+            p.msg is AppendResponse,
+            p.msg->AppendResponse_success,
+            st.kind is InstallSnapshot,
+        ensures
+            ({
+                let term = p.msg->AppendResponse_term;
+                let match_index = p.msg->AppendResponse_match_index;
+                let follower = p.msg->AppendResponse_follower;
+                &&& 0 <= follower < ds_.num_servers
+                &&& ds_.term_log.dom().contains(term)
+                &&& 0 <= match_index <= ds_.term_log[term].len()
+                &&& ds_.server_states[follower].current_term >= term
+                &&& agrees_or_conflicted(ds_, ds_.server_states[follower].log, term, match_index,
+                                         ds_.server_states[follower].current_term, false)
+            }),
+    {
+        lemma_append_sends(ds, ds_, st);
+        lemma_install_commit_prefix(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let sid = st.server_id;
+        let term = p.msg->AppendResponse_term;
+        let mi = p.msg->AppendResponse_match_index;
+        let f = p.msg->AppendResponse_follower;
+        let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
+        assert(f == sid);
+        assert(term == s_.current_term && s_.current_term == s.current_term);
+        assert(mi == s_.commit_index);
+        assert(ds_.term_log == ds.term_log);
+        let cl = ds.commit_log;
+        assert(prefix_eq(s_.log, cl, mi));
+        let ti = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
+            ds.term_log.dom().contains(ti) && ti <= term && mi <= ds.term_commit[ti];
+        assert(prefix_eq(cl, ds.term_log[ti], ds.term_commit[ti]));
+        lemma_prefix_eq_shrink(cl, ds.term_log[ti], ds.term_commit[ti], mi);
+        if ti < term {
+            assert(prefix_eq(ds.term_log[term], ds.term_log[ti], ds.term_commit[ti]));
+            lemma_prefix_eq_shrink(ds.term_log[term], ds.term_log[ti], ds.term_commit[ti], mi);
+            lemma_prefix_eq_sym(ds.term_log[term], ds.term_log[ti], mi);
+            lemma_prefix_eq_trans(cl, ds.term_log[ti], ds.term_log[term], mi);
+        }
+        lemma_prefix_eq_trans(s_.log, cl, ds.term_log[term], mi);
+        lemma_agree_from_prefix(ds_, s_.log, term, mi, s_.current_term, false);
+    }
+
+    /// [A10] One position of `lemma_agree_after_install`: with the installed log a
+    /// prefix of the committing term's log (and of every later term's), the old
+    /// relation at `m2` yields the new one.
+    proof fn lemma_agree_after_install_at(
+        ds: RaftDistributedState, ds_: RaftDistributedState, s: LState, s_: LState,
+        t: int, ti: int, index: int, snap_term: int, m2: int,
+    )
+        requires
+            TermLogsWellFormed(ds),
+            ds_.term_log == ds.term_log,
+            ds.term_log.dom().contains(t),
+            ds.term_log.dom().contains(ti),
+            ti <= s.current_term,
+            s_.current_term == s.current_term,
+            s_.log.len() == index,
+            1 <= index,
+            prefix_eq(s_.log, ds.term_log[ti], index),
+            snap_term == ds.term_log[ti][index - 1].term,
+            !(index <= s.log.len() && s.log[index - 1].term == snap_term),
+            t >= ti ==> prefix_eq(s_.log, ds.term_log[t], index) && ds.term_log[t][index - 1] == ds.term_log[ti][index - 1],
+            0 <= m2,
+            prefix_eq(s.log, ds.term_log[t], m2) || exists |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                ds.term_log.dom().contains(t2) && t < t2 && t2 <= s.current_term && conflict_below(ds, t, t2, m2),
+        ensures
+            prefix_eq(s_.log, ds_.term_log[t], m2) || exists |t2: int| #![trigger ds_.term_log.dom().contains(t2)]
+                ds_.term_log.dom().contains(t2) && t < t2 && t2 <= s_.current_term && conflict_below(ds_, t, t2, m2),
+    {
+        if exists |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+            ds.term_log.dom().contains(t2) && t < t2 && t2 <= s.current_term && conflict_below(ds, t, t2, m2) {
+            // a conflict between term logs, which did not move
+            let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                ds.term_log.dom().contains(t2) && t < t2 && t2 <= s.current_term && conflict_below(ds, t, t2, m2);
+            assert(conflict_below(ds_, t, t2, m2));
+        } else {
+            assert(prefix_eq(s.log, ds.term_log[t], m2));
+            if m2 <= index {
+                if t >= ti {
+                    lemma_prefix_eq_shrink(s_.log, ds.term_log[t], index, m2);
+                } else if !prefix_eq(s_.log, ds.term_log[t], m2) {
+                    // some entry below m2 differs: the committing term conflicts with t there
+                    assert(m2 <= ds.term_log[t].len());
+                    assert(0 <= m2 <= s_.log.len());
+                    let j = choose |j: int| 0 <= j < m2 && #[trigger] s_.log[j] != #[trigger] ds.term_log[t][j];
+                    assert(s_.log[j] == ds.term_log[ti][j]);
+                    if ds.term_log[ti][j].term == ds.term_log[t][j].term {
+                        lemma_lfl_pair_agree(ds, ds.term_log[ti], ds.term_log[t], j);
+                        assert(false);
+                    }
+                    assert(conflict_below(ds, t, ti, m2));
+                    assert(conflict_below(ds_, t, ti, m2));
+                }
+            } else {
+                // beyond the snapshot the new log ends; the old log agreed with the term's
+                // log there, which therefore carries the entry the snapshot mismatched: a
+                // conflict with the committing term (leader completeness rules out t >= ti)
+                assert(index <= s.log.len());
+                assert(s.log[index - 1] == ds.term_log[t][index - 1]);
+                assert(s.log[index - 1].term != snap_term);
+                if t >= ti {
+                    assert(false);
+                } else {
+                    assert(ds.term_log[ti][index - 1].term != ds.term_log[t][index - 1].term);
+                    assert(conflict_below(ds, t, ti, m2));
+                    assert(conflict_below(ds_, t, ti, m2));
+                }
+            }
+        }
+    }
+
+    /// [A10] The facts `lemma_agree_after_install_at` needs, and the committing term
+    /// they are about: the installed log is the committing term's prefix (and, by
+    /// leader completeness, every later term's), and the old log mismatched it.
+    proof fn lemma_agree_after_install_setup(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, t: int) -> (ti: int)
+        requires
+            step_facts(ds, ds_, st),
+            TermLogsWellFormed(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            SnapshotPrefixOk(ds),
+            st.kind is InstallSnapshot,
+            ds_.server_states[st.server_id].log != st_s(ds, st).log,
+            ds.term_log.dom().contains(t),
+        ensures
+            ({
+                let s = st_s(ds, st);
+                let s_ = ds_.server_states[st.server_id];
+                let index = st.kind->InstallSnapshot_index;
+                let snap_term = st.kind->InstallSnapshot_snap_term;
+                &&& ds_.term_log == ds.term_log
+                &&& ds.term_log.dom().contains(ti)
+                &&& ti <= s.current_term
+                &&& s_.current_term == s.current_term
+                &&& s_.log.len() == index
+                &&& 1 <= index
+                &&& prefix_eq(s_.log, ds.term_log[ti], index)
+                &&& snap_term == ds.term_log[ti][index - 1].term
+                &&& !(index <= s.log.len() && s.log[index - 1].term == snap_term)
+                &&& (t >= ti ==> prefix_eq(s_.log, ds.term_log[t], index) && ds.term_log[t][index - 1] == ds.term_log[ti][index - 1])
+            }),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let pkt = kind_pkt(st.kind).unwrap();
+        let index = st.kind->InstallSnapshot_index;
+        let snap_term = st.kind->InstallSnapshot_snap_term;
+        let cl = ds.commit_log;
+        assert(ds.network.contains(pkt));
+        assert(pkt.msg == LRaftMessage::Snapshot { term: st.kind->InstallSnapshot_term, index, snap_term, prefix: st.kind->InstallSnapshot_prefix });
+        assert(ds_.term_log == ds.term_log);
+        assert(s_.log == cl.take(index) && s_.current_term == s.current_term && s_.log.len() == index);
+        assert(!(index <= s.log.len() && s.log[index - 1].term == snap_term));
+        let ti = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
+            ds.term_log.dom().contains(ti) && ti <= s.current_term && index <= ds.term_commit[ti];
+        assert(prefix_eq(cl, ds.term_log[ti], ds.term_commit[ti]));
+        lemma_prefix_eq_shrink(cl, ds.term_log[ti], ds.term_commit[ti], index);
+        assert(prefix_eq(s_.log, cl, index));
+        lemma_prefix_eq_trans(s_.log, cl, ds.term_log[ti], index);
+        assert(snap_term == cl[index - 1].term);
+        assert(cl[index - 1] == ds.term_log[ti][index - 1]);
+        if t > ti {
+            assert(prefix_eq(ds.term_log[t], ds.term_log[ti], ds.term_commit[ti]));
+            lemma_prefix_eq_shrink(ds.term_log[t], ds.term_log[ti], ds.term_commit[ti], index);
+            lemma_prefix_eq_sym(ds.term_log[t], ds.term_log[ti], index);
+            lemma_prefix_eq_trans(s_.log, ds.term_log[ti], ds.term_log[t], index);
+        }
+        ti
+    }
+
+    /// [A10] An installed snapshot keeps a log's conditional agreement with a term's
+    /// log: the new log is a committed prefix, held by the committing term's log and,
+    /// by leader completeness, by every later term's; where the old log agreed with
+    /// the term's log beyond the snapshot's position, the mismatch there is a conflict
+    /// between that term and the committing one.
+    pub proof fn lemma_agree_after_install(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, t: int, m: int)
+        requires
+            step_facts(ds, ds_, st),
+            TermLogsWellFormed(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            SnapshotPrefixOk(ds),
+            st.kind is InstallSnapshot,
+            ds_.server_states[st.server_id].log != st_s(ds, st).log,
+            ds.term_log.dom().contains(t),
+            0 <= m,
+            agrees_or_conflicted(ds, st_s(ds, st).log, t, m, st_s(ds, st).current_term, false),
+        ensures
+            agrees_or_conflicted(ds_, ds_.server_states[st.server_id].log, t, m, ds_.server_states[st.server_id].current_term, false),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let index = st.kind->InstallSnapshot_index;
+        let snap_term = st.kind->InstallSnapshot_snap_term;
+        let ti = lemma_agree_after_install_setup(ds, ds_, st, t);
+        assert forall |m2: int| #![trigger prefix_eq(s_.log, ds_.term_log[t], m2)] 0 <= m2 <= m implies {
+            ||| prefix_eq(s_.log, ds_.term_log[t], m2)
+            ||| exists |t2: int| #![trigger ds_.term_log.dom().contains(t2)]
+                    ds_.term_log.dom().contains(t2) && t < t2 && t2 <= s_.current_term && conflict_below(ds_, t, t2, m2)
+        } by {
+            lemma_agree_after_install_at(ds, ds_, s, s_, t, ti, index, snap_term, m2);
+        }
+    }
+
     /// `lemma_responses_agree_new_success`, the accept half.
     pub proof fn lemma_responses_agree_new_success_accept(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket)
         requires
@@ -349,6 +664,7 @@ verus! {
             TermLogsWellFormed(ds),
             CommitLogOk(ds),
             LeaderCompletenessGhost(ds),
+            ServerLogsFromLeaders(ds), SnapshotPrefixOk(ds), // [A10]
             ds_.network.contains(p),
             !ds.network.contains(p),
             p.msg is AppendResponse,
@@ -378,16 +694,20 @@ verus! {
         let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
         assert(f == sid);
         assert(term == s_.current_term);
-        let pkt = kind_pkt(st.kind).unwrap();
-        lemma_ae_packet_facts(ds, pkt);
-        let tp = pkt.msg->AppendEntries_term;
-        assert(tp == term);
-        assert(!(s_.role is Leader));
-        assert(ds_.term_log == ds.term_log);
-        if st.kind is StaleAppend {
-            lemma_responses_agree_new_success_stale(ds, ds_, st, p);
+        if st.kind is InstallSnapshot {
+            lemma_responses_agree_new_success_install(ds, ds_, st, p); // [A10]
         } else {
-            lemma_responses_agree_new_success_accept(ds, ds_, st, p);
+            let pkt = kind_pkt(st.kind).unwrap();
+            lemma_ae_packet_facts(ds, pkt);
+            let tp = pkt.msg->AppendEntries_term;
+            assert(tp == term);
+            assert(!(s_.role is Leader));
+            assert(ds_.term_log == ds.term_log);
+            if st.kind is StaleAppend {
+                lemma_responses_agree_new_success_stale(ds, ds_, st, p);
+            } else {
+                lemma_responses_agree_new_success_accept(ds, ds_, st, p);
+            }
         }
     }
 
@@ -400,6 +720,7 @@ verus! {
             TermLogsWellFormed(ds),
             CommitLogOk(ds),
             LeaderCompletenessGhost(ds),
+            ServerLogsFromLeaders(ds), SnapshotPrefixOk(ds), // [A10]
         ensures ResponsesAgree(ds_)
     {
         lemma_append_sends(ds, ds_, st);
@@ -443,6 +764,8 @@ verus! {
                             }
                             lemma_agree_extend_log(ds, s.log, s_.log, term, mi, s.current_term, false);
                             lemma_agree_transfer(ds, ds_, s_.log, term, mi, s.current_term, s_.current_term, false);
+                        } else if st.kind is InstallSnapshot && s_.log != s.log {
+                            lemma_agree_after_install(ds, ds_, st, term, mi); // [A10]
                         } else {
                             assert(s_.log == s.log);
                             lemma_agree_transfer(ds, ds_, s.log, term, mi, s.current_term, s_.current_term, false);
@@ -466,6 +789,7 @@ verus! {
             AppendEntriesFromTermLog(ds),
             TermLogsWellFormed(ds),
             LeadersOwnTermLogs(ds),
+            CommitLogOk(ds), LeaderCompletenessGhost(ds), SnapshotPrefixOk(ds), // [A10]
         ensures LeaderSelfAgrees(ds_)
     {
         let s = st_s(ds, st);
@@ -508,6 +832,8 @@ verus! {
                     }
                     lemma_agree_extend_log(ds, s.log, s_.log, t, m, s.current_term, false);
                     lemma_agree_transfer(ds, ds_, s_.log, t, m, s.current_term, s_.current_term, false);
+                } else if st.kind is InstallSnapshot && s_.log != s.log {
+                    lemma_agree_after_install(ds, ds_, st, t, m); // [A10]
                 } else {
                     assert(s_.log == s.log);
                     lemma_agree_transfer(ds, ds_, s.log, t, m, s.current_term, s_.current_term, false);

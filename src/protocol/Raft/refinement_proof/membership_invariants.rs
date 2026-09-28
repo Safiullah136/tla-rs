@@ -340,6 +340,54 @@ verus! {
     }
 
     /// Without a configuration entry in (k1, k2], the chain does not move.
+    /// [A10] `prefix_config` (the spec's fold, used by an installed snapshot) is
+    /// the proof's fold of the whole log from the initial configuration.
+    pub proof fn lemma_prefix_config_is_fold(c: LConstants, log: Seq<LLogEntry>)
+        ensures
+            prefix_config(c, log).0 == fold_config(c.init_config, log, log.len() as int),
+            prefix_config(c, log).1 == fold_outgoing(c.init_config, log, log.len() as int),
+        decreases log.len(),
+    {
+        if log.len() > 0 {
+            let n = log.len() as int;
+            let cfg0 = c.init_config;
+            lemma_prefix_config_is_fold(c, log.drop_last());
+            lemma_fold_config_prefix(cfg0, log.drop_last(), log, n - 1);
+            let ch = log[n - 1].change;
+            if ch is NoChange {
+                // a command leaves the configuration as it is
+                assert(!change_applies(fold_config(cfg0, log, n - 1), fold_outgoing(cfg0, log, n - 1), ch));
+            }
+        }
+    }
+
+    /// [A10] The last configuration entry's position: a configuration entry (or 0),
+    /// with none above it.
+    pub proof fn lemma_last_conf_index_facts(log: Seq<LLogEntry>)
+        ensures
+            0 <= last_conf_index(log) <= log.len(),
+            last_conf_index(log) > 0 ==> is_conf_entry(log, last_conf_index(log)),
+            forall |j: int| #![trigger is_conf_entry(log, j)] last_conf_index(log) < j <= log.len() ==> !is_conf_entry(log, j),
+        decreases log.len(),
+    {
+        if log.len() > 0 {
+            let lci = last_conf_index(log);
+            lemma_last_conf_index_facts(log.drop_last());
+            if log.last().change is NoChange {
+                assert forall |j: int| #![trigger is_conf_entry(log, j)] lci < j <= log.len() implies !is_conf_entry(log, j) by {
+                    if j < log.len() {
+                        assert(log.drop_last()[j - 1] == log[j - 1]);
+                        assert(!is_conf_entry(log.drop_last(), j));
+                    }
+                }
+                if lci > 0 {
+                    assert(is_conf_entry(log.drop_last(), lci));
+                    assert(log.drop_last()[lci - 1] == log[lci - 1]);
+                }
+            }
+        }
+    }
+
     pub proof fn lemma_fold_config_flat(cfg0: Set<int>, log: Seq<LLogEntry>, k1: int, k2: int)
         requires 0 <= k1 <= k2 <= log.len(),
             forall |j: int| #![trigger is_conf_entry(log, j)] k1 < j <= k2 ==> !is_conf_entry(log, j),

@@ -70,6 +70,9 @@ verus! {
             StepKind::RejectAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             StepKind::StaleAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             StepKind::ShareCommit { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is CommitInfo); },
+            // [A10] a snapshot send carries the snapshot; an install answers with an AppendResponse
+            StepKind::SendSnapshot { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is Snapshot); },
+            StepKind::InstallSnapshot { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             // [A8] the read kinds send read messages only
             StepKind::ReadRequest { ctx, has_origin, origin } => {
                 assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {

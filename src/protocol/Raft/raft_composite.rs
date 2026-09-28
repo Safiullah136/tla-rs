@@ -407,6 +407,9 @@ verus! {
             // [A8] The composite layer takes no reads either.
             LRaftMessage::ReadIndexResp { .. } =>
                 LIgnoreMessage(s, s_, c, sent_packets),
+            // [A10] Nor snapshots: a stutter (the port takes them, `LInstallSnapshot`).
+            LRaftMessage::Snapshot { .. } =>
+                LIgnoreMessage(s, s_, c, sent_packets),
         }
     }
 

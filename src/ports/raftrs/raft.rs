@@ -3752,6 +3752,10 @@ impl<T: Storage> Raft<T> {
     // shadow); a fresh match is LHandleAppendResponse (Set MatchIndex /
     // NextIndex, the V2/V3 shadows); the pushes that follow are
     // LSendAppendEntries segments and the commit move LAdvanceCommitIndex.
+    // [A10] The message enum gained a sequence payload (Snapshot); on the rolling release
+    // this handler then sits on the default limit's cliff in the full-crate run only (it
+    // verifies alone, and as its module, at the default; 2026-09-28).
+    #[verifier::rlimit(20)]
     fn handle_append_response(&mut self, m: &Message)
         requires
             old(self).inv_mid(), old(self).at_boundary(),

@@ -390,6 +390,12 @@ pub enum CRaftMessage {
         index: u64,
         origin: u64,
     },
+    Snapshot {
+        term: u64,
+        index: u64,
+        snap_term: u64,
+        prefix: Vec<CLogEntry>,
+    },
 }
 
 impl Clone for CRaftMessage {
@@ -405,6 +411,7 @@ impl Clone for CRaftMessage {
             CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, read_ctx } => CRaftMessage::AppendEntries { term: *term, leader: *leader, prev_index: *prev_index, prev_term: *prev_term, entry_term: *entry_term, value: *value, entry_change: entry_change.clone(), has_entry: *has_entry, leader_commit: *leader_commit, read_ctx: *read_ctx },
             CRaftMessage::AppendResponse { term, success, match_index, follower, read_ctx } => CRaftMessage::AppendResponse { term: *term, success: *success, match_index: *match_index, follower: *follower, read_ctx: *read_ctx },
             CRaftMessage::ReadIndexResp { term, ctx, index, origin } => CRaftMessage::ReadIndexResp { term: *term, ctx: *ctx, index: *index, origin: *origin },
+            CRaftMessage::Snapshot { term, index, snap_term, prefix } => CRaftMessage::Snapshot { term: *term, index: *index, snap_term: *snap_term, prefix: crate::common::collections::vecs::clone_vec_view(prefix) },
         }
     }
 }
@@ -418,6 +425,7 @@ impl CRaftMessage {
             CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, read_ctx } => entry_change.valid(),
             CRaftMessage::AppendResponse { term, success, match_index, follower, read_ctx } => true,
             CRaftMessage::ReadIndexResp { term, ctx, index, origin } => true,
+            CRaftMessage::Snapshot { term, index, snap_term, prefix } => true,
         }
     }
 }
@@ -433,6 +441,7 @@ impl View for CRaftMessage {
             CRaftMessage::AppendEntries { term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, read_ctx } => LRaftMessage::AppendEntries { term: *term as int, leader: *leader as int, prev_index: *prev_index as int, prev_term: *prev_term as int, entry_term: *entry_term as int, value: *value as int, entry_change: entry_change@, has_entry: *has_entry, leader_commit: *leader_commit as int, read_ctx: *read_ctx as int },
             CRaftMessage::AppendResponse { term, success, match_index, follower, read_ctx } => LRaftMessage::AppendResponse { term: *term as int, success: *success, match_index: *match_index as int, follower: *follower as int, read_ctx: *read_ctx as int },
             CRaftMessage::ReadIndexResp { term, ctx, index, origin } => LRaftMessage::ReadIndexResp { term: *term as int, ctx: *ctx as int, index: *index as int, origin: *origin as int },
+            CRaftMessage::Snapshot { term, index, snap_term, prefix } => LRaftMessage::Snapshot { term: *term as int, index: *index as int, snap_term: *snap_term as int, prefix: prefix@.map(|i: int, x: CLogEntry| x@) },
         }
     }
 }

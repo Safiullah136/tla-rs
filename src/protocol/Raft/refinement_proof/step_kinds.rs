@@ -52,6 +52,9 @@ verus! {
         LoadConfig,
         ProposeConfChange { change: LConfChange },
         ApplyConfChange { conf_index: int },
+        /// [A10] snapshots: the leader's send (to its follower), the install.
+        SendSnapshot { follower: int, snap_index: int },
+        InstallSnapshot { pkt: LRaftPacket, term: int, index: int, snap_term: int, prefix: Seq<LLogEntry> },
     }
 
     /// The packet a message-triggered kind carries.
@@ -69,6 +72,7 @@ verus! {
             StepKind::HandleAppendResponse { pkt, .. } => Some(pkt),
             StepKind::HandleAppendReject { pkt, .. } => Some(pkt),
             StepKind::ReadRecvAck { pkt, .. } => Some(pkt),
+            StepKind::InstallSnapshot { pkt, .. } => Some(pkt),
             _ => None,
         }
     }
@@ -77,6 +81,7 @@ verus! {
     pub open spec fn kind_target(k: StepKind) -> Option<int> {
         match k {
             StepKind::SendAppend { follower, .. } => Some(follower),
+            StepKind::SendSnapshot { follower, .. } => Some(follower),
             _ => None,
         }
     }
@@ -201,6 +206,11 @@ verus! {
                 &&& LReadRecvAck(s, s_, c, term, ctx, voter, sent)
             },
             StepKind::ReadAnswer { ctx } => LReadAnswer(s, s_, c, ctx, sent),
+            StepKind::SendSnapshot { follower, snap_index } => LSendSnapshot(s, s_, c, follower, snap_index, sent),
+            StepKind::InstallSnapshot { pkt, term, index, snap_term, prefix } => {
+                &&& pkt.msg == LRaftMessage::Snapshot { term, index, snap_term, prefix }
+                &&& LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, sent)
+            },
         }
     }
 
@@ -212,6 +222,7 @@ verus! {
             LRaftMessage::AppendResponse { term, .. } => term,
             LRaftMessage::CommitInfo { term, .. } => term,
             LRaftMessage::ReadIndexResp { term, .. } => term,
+            LRaftMessage::Snapshot { term, .. } => term,
         }
     }
 
@@ -296,6 +307,14 @@ verus! {
                     StepKind::LearnCommit { pkt, term, commit: index, commit_term: term }
                 }
             },
+            LRaftMessage::Snapshot { term, index, snap_term, prefix } => {
+                if LStepDown(s, s_, c, term, sent) {
+                    StepKind::StepDown { pkt, new_term: term }
+                } else {
+                    assert(LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, sent));
+                    StepKind::InstallSnapshot { pkt, term, index, snap_term, prefix }
+                }
+            },
             LRaftMessage::AppendResponse { term, success, match_index, follower, read_ctx } => {
                 if LStepDown(s, s_, c, term, sent) {
                     StepKind::StepDown { pkt, new_term: term }
@@ -346,14 +365,25 @@ verus! {
             // other spontaneous kind carries none (so the target postcondition is
             // immediate and the kinds need not be told apart by their effects).
             if target is Some {
-                // the one leader send with a target (the probe rides it)
-                let (follower, et, ev, ec, pli, plt, he, lc, rc) = choose |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int, rc: int|
-                    LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, rc, sent)
-                    && target == Some(follower);
-                assert(s_ == (LState { next_index: s_.next_index, ..s }));
-                let k = StepKind::SendAppend { follower, entry_term: et, value: ev, entry_change: ec, prev: pli, prev_term: plt, has_entry: he, leader_commit: lc, read_ctx: rc };
-                assert(kind_holds(k, ds, server_id, s, s_, c, sent));
-                k
+                if exists |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int, rc: int|
+                        LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, rc, sent)
+                        && target == Some(follower) {
+                    // the leader send with a target (the probe rides it)
+                    let (follower, et, ev, ec, pli, plt, he, lc, rc) = choose |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int, rc: int|
+                        LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, rc, sent)
+                        && target == Some(follower);
+                    assert(s_ == (LState { next_index: s_.next_index, ..s }));
+                    let k = StepKind::SendAppend { follower, entry_term: et, value: ev, entry_change: ec, prev: pli, prev_term: plt, has_entry: he, leader_commit: lc, read_ctx: rc };
+                    assert(kind_holds(k, ds, server_id, s, s_, c, sent));
+                    k
+                } else {
+                    // [A10] the other leader send with a target: a snapshot
+                    let (follower, si) = choose |follower: int, si: int|
+                        LSendSnapshot(s, s_, c, follower, si, sent) && target == Some(follower);
+                    let k = StepKind::SendSnapshot { follower, snap_index: si };
+                    assert(kind_holds(k, ds, server_id, s, s_, c, sent));
+                    k
+                }
             } else if LTimeout(s, s_, c, sent) && timeout_ok(s, c) {
                 let k = StepKind::Timeout;
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));

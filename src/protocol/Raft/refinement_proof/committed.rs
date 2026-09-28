@@ -4,6 +4,10 @@ use crate::protocol::Raft::raft_refinement::LNextAtomic;
 use crate::protocol::Raft::refinement_proof::state_machine::*;
 use crate::protocol::Raft::refinement_proof::invariants::*;
 use crate::protocol::Raft::refinement_proof::induction::*;
+use crate::protocol::Raft::refinement_proof::step_kinds::*; // [A10] extract_step
+use crate::protocol::Raft::refinement_proof::log_induction::lemma_commit_log_extends;
+use crate::protocol::Raft::refinement_proof::log_induction_frame::lemma_election_inv_from_safety;
+use crate::protocol::Raft::refinement_proof::log_invariants::{prefix_eq, ServerCommitPrefix};
 use vstd::prelude::*;
 use vstd::{map::*, seq::*, set::*};
 
@@ -75,13 +79,16 @@ verus! {
             s.commit_index <= s.log.len(),
         ensures
             s_.log.len() >= s.commit_index,
-            forall |k: int| #![trigger s_.log[k]] #![trigger s.log[k]]
-                0 <= k < s.commit_index ==> s_.log[k] == s.log[k],
+            // [A10] or the log is replaced by an installed snapshot, committed whole (a
+            // committed prefix by the distributed invariant, not a local fact)
+            (forall |k: int| #![trigger s_.log[k]] #![trigger s.log[k]]
+                0 <= k < s.commit_index ==> s_.log[k] == s.log[k])
+            || (s.role is Follower && s_.commit_index >= s.commit_index && s_.log.len() == s_.commit_index),
     {
         // Branches that touch the log: LClientRequest (push) and
         // LFollowerAppendEntries (ae_log_after: unchanged / push / take(prev).push
         // with prev >= commit_index by truncate_ok). In each case the first
-        // commit_index entries are kept.
+        // commit_index entries are kept. LInstallSnapshot replaces the log.
     }
 
     // =========================================================================
@@ -241,6 +248,12 @@ verus! {
         lemma_committed_log_len(ds);
         lemma_committed_log_len(ds_);
 
+        // [A10] the committed log only grows (for the installed-snapshot case of the core lemma)
+        let st = extract_step(ds, ds_);
+        lemma_election_inv_from_safety(ds);
+        lemma_commit_log_extends(ds, ds_, st);
+        assert(prefix_eq(ds_.commit_log, ds.commit_log, ds.commit_log.len() as int));
+
         // Prefix preservation: delegate to core with minimal invariants
         lemma_committed_log_monotone_core(ds, ds_, server_id);
     }
@@ -262,6 +275,9 @@ verus! {
             0 <= server_id < ds.num_servers,
             ServerTookStep(ds, ds_, server_id),
             MaxCommitIndex(ds_) >= MaxCommitIndex(ds),
+            // [A10] for an installed snapshot: both logs' committed prefixes are the committed log's
+            ServerCommitPrefix(ds), ServerCommitPrefix(ds_),
+            prefix_eq(ds_.commit_log, ds.commit_log, ds.commit_log.len() as int),
         ensures
             forall |k: int| #![trigger GetCommittedLog(ds_)[k]]
                 0 <= k < GetCommittedLog(ds).len()
@@ -280,6 +296,19 @@ verus! {
                 lemma_commit_index_nondecreasing_for_server(ds, ds_, server_id, s0);
                 lemma_lnext_committed_prefix_preserved(
                     ds.server_states[s0], ds_.server_states[s0], ds.server_constants[s0]);
+                let x = ds.server_states[s0];
+                let x_ = ds_.server_states[s0];
+                // [A10] an installed snapshot: the committed prefix is the committed log's on both sides
+                assert forall |k: int| #![trigger x_.log[k]] #![trigger x.log[k]] 0 <= k < x.commit_index implies x_.log[k] == x.log[k] by {
+                    if !(forall |k2: int| #![trigger x_.log[k2]] #![trigger x.log[k2]] 0 <= k2 < x.commit_index ==> x_.log[k2] == x.log[k2]) {
+                        assert(prefix_eq(x.log, ds.commit_log, x.commit_index));
+                        assert(prefix_eq(x_.log, ds_.commit_log, x_.commit_index));
+                        assert(x_.commit_index >= x.commit_index);
+                        assert(x.log[k] == ds.commit_log[k]);
+                        assert(x_.log[k] == ds_.commit_log[k]);
+                        assert(ds_.commit_log[k] == ds.commit_log[k]);
+                    }
+                }
                 lemma_committed_log_prefix_via_server(ds, ds_, s0);
             }
         }

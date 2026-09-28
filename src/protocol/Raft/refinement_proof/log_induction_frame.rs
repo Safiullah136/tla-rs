@@ -52,6 +52,9 @@ verus! {
             StepKind::RejectAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             StepKind::StaleAppend { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             StepKind::ShareCommit { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is CommitInfo); },
+            // [A10] a snapshot send carries the snapshot; an install answers with an AppendResponse
+            StepKind::SendSnapshot { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is Snapshot); },
+            StepKind::InstallSnapshot { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             // [A8] the read kinds send read messages only
             StepKind::ReadRequest { ctx, has_origin, origin } => {
                 assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
@@ -123,6 +126,9 @@ verus! {
             StepKind::RejectAppend { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             StepKind::RejectVote { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             StepKind::ShareCommit { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
+            // [A10] a snapshot send changes nothing; an install is a follower's step
+            StepKind::SendSnapshot { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
+            StepKind::InstallSnapshot { .. } => { assert(false); },
             StepKind::LearnCommit { .. } => { assert(false); },
             StepKind::Timeout => { assert(false); },
             StepKind::StepAside => { assert(false); },

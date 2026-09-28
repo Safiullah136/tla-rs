@@ -78,6 +78,9 @@ verus! {
             StepKind::LoadConfig => { assert(read_kept(s, s_)); },
             StepKind::ProposeConfChange { .. } => { assert(read_kept(s, s_)); },
             StepKind::ApplyConfChange { .. } => { assert(read_kept(s, s_)); },
+            // [A10] a snapshot send changes nothing; an install leaves the read queue alone
+            StepKind::SendSnapshot { .. } => { assert(read_kept(s, s_)); },
+            StepKind::InstallSnapshot { .. } => { assert(read_kept(s, s_)); },
             StepKind::ReadRecvAck { .. } => {},
             StepKind::ReadAnswer { .. } => {},
         }

@@ -736,6 +736,19 @@ verus! {
                  && kind_pkt(st.kind).unwrap().dst == st.server_id
                  && kind_pkt(st.kind).unwrap().msg is AppendEntries
                  && accept_post(ds, s, s_, c, kind_pkt(st.kind).unwrap().msg, st.sent, st.kind is FollowerHeartbeat))
+            // [A10] an installed snapshot: the follower's log becomes the prefix the
+            // packet carries (a committed prefix, SnapshotPrefixOk), committed whole
+            ||| (st.kind is InstallSnapshot && s_.log != s.log
+                 && s.role is Follower && s_.role is Follower && s_.current_term == s.current_term
+                 && kind_pkt(st.kind) is Some
+                 && ds.network.contains(kind_pkt(st.kind).unwrap())
+                 && kind_pkt(st.kind).unwrap().dst == st.server_id
+                 && kind_pkt(st.kind).unwrap().msg == LRaftMessage::Snapshot {
+                        term: s.current_term, index: s_.log.len() as int,
+                        snap_term: st.kind->InstallSnapshot_snap_term, prefix: s_.log }
+                 && s_.commit_index == s_.log.len()
+                 && s_ == (LState { log: s_.log, commit_index: s_.commit_index, config: s_.config,
+                        outgoing: s_.outgoing, conf_index: s_.conf_index, ..s }))
         })
     }
 
@@ -792,6 +805,7 @@ verus! {
             !(st.kind is ProposeConfChange),
             !(st.kind is FollowerHeartbeat),
             !(st.kind is FollowerAppend),
+            !(st.kind is InstallSnapshot),
         ensures
             log_change(ds, ds_, st),
     {
@@ -821,8 +835,31 @@ verus! {
                 StepKind::ReadRequest { .. } => {},
                 StepKind::ReadRecvAck { .. } => {},
                 StepKind::ReadAnswer { .. } => {},
+                StepKind::SendSnapshot { .. } => {},
                 _ => { assert(false); },
             }
+        }
+    }
+
+    /// [A10] An install: the log is the packet's prefix, or (not installed) unchanged.
+    proof fn lemma_log_change_install(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_ok(ds, ds_, st),
+            WellFormedRaftDistributed(ds),
+            st.kind is InstallSnapshot,
+        ensures
+            log_change(ds, ds_, st),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        lemma_lnext_term_monotone(s, s_, c);
+        let pkt = kind_pkt(st.kind).unwrap();
+        let index = st.kind->InstallSnapshot_index;
+        if index < s.commit_index || (index <= s.log.len() && s.log[index - 1].term == st.kind->InstallSnapshot_snap_term) {
+            assert(s_.log == s.log);
+        } else {
+            assert(s_.log == st.kind->InstallSnapshot_prefix);
         }
     }
 
@@ -843,6 +880,8 @@ verus! {
             lemma_log_change_client_request(ds, ds_, st);
         } else if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {
             lemma_log_change_accept(ds, ds_, st);
+        } else if st.kind is InstallSnapshot {
+            lemma_log_change_install(ds, ds_, st);
         } else {
             lemma_log_change_other(ds, ds_, st);
         }

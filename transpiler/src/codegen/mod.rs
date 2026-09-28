@@ -687,6 +687,10 @@ impl TypeGenerator {
             format!("*{}", name)
         } else if Self::is_hashset_u64(ty) {
             format!("clone_hashset_u64({})", name)
+        } else if matches!(ty, Type::Seq(_)) {
+            // a sequence payload (Vec<T>): vstd's Vec clone relates the elements through
+            // `cloned`, not their views; the helper keeps the view
+            format!("crate::common::collections::vecs::clone_vec_view({})", name)
         } else {
             format!("{}.clone()", name)
         }

@@ -14,6 +14,7 @@ use crate::protocol::Raft::refinement_proof::step_kinds::*;
 use crate::protocol::Raft::refinement_proof::commit_transfer::*;
 use crate::protocol::Raft::refinement_proof::log_induction_frame::*;
 use crate::protocol::Raft::refinement_proof::log_induction::*;
+use crate::protocol::Raft::refinement_proof::log_induction_commit::lemma_lfl_take; // [A10]
 use vstd::prelude::*;
 use vstd::{map::*, seq::*, set::*};
 
@@ -365,6 +366,7 @@ verus! {
             term_logs_extend(ds, ds_),
             log_change(ds, ds_, st),
             ServerLogsFromLeaders(ds),
+            CommitLogOk(ds), SnapshotPrefixOk(ds), // [A10] an installed prefix is the committed log's
         ensures ServerLogsFromLeaders(ds_)
     {
         let s = st_s(ds, st);
@@ -389,6 +391,15 @@ verus! {
                 lemma_lfl_after_push(ds, ds_, s.log, t, e);
             } else if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {
                 lemma_lfl_transfer(ds, ds_, s_.log);
+            } else if st.kind is InstallSnapshot && s_.log != s.log {
+                // [A10] the installed log is a prefix of the committed log, a leaders' log
+                let pkt = kind_pkt(st.kind).unwrap();
+                let index = pkt.msg->Snapshot_index;
+                assert(ds.network.contains(pkt));
+                assert(pkt.msg->Snapshot_prefix == s_.log && index == s_.log.len());
+                assert(s_.log == ds.commit_log.take(index));
+                lemma_lfl_take(ds, ds.commit_log, index);
+                lemma_lfl_transfer(ds, ds_, s_.log);
             } else {
                 assert(s_.log == s.log);
                 lemma_lfl_transfer(ds, ds_, s.log);
@@ -402,6 +413,7 @@ verus! {
             log_change(ds, ds_, st),
             TermLogsWellFormed(ds),
             CurrentTermGeLogTerms(ds),
+            CommitLogOk(ds), SnapshotPrefixOk(ds), // [A10]
         ensures CurrentTermGeLogTerms(ds_)
     {
         let s = st_s(ds, st);
@@ -432,6 +444,21 @@ verus! {
                     }
                     assert(s_.log[k] == s.log[k]);
                 }
+            } else if st.kind is InstallSnapshot && s_.log != s.log {
+                // [A10] the entries of the installed prefix are the committing term's, at or below it
+                let pkt = kind_pkt(st.kind).unwrap();
+                let index = pkt.msg->Snapshot_index;
+                let term = pkt.msg->Snapshot_term;
+                assert(ds.network.contains(pkt));
+                assert(pkt.msg->Snapshot_prefix == s_.log && index == s_.log.len() && term == s.current_term);
+                assert(s_.log == ds.commit_log.take(index) && s_.current_term == term);
+                assert(k < index);
+                let ti = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
+                    ds.term_log.dom().contains(ti) && ti <= term && index <= ds.term_commit[ti];
+                assert(prefix_eq(ds.commit_log, ds.term_log[ti], ds.term_commit[ti]));
+                assert(s_.log[k] == ds.commit_log[k]);
+                assert(ds.commit_log[k] == ds.term_log[ti][k]);
+                assert(ds.term_log[ti][k].term <= ti);
             } else {
                 assert(s_.log == s.log);
             }
@@ -444,6 +471,7 @@ verus! {
             log_change(ds, ds_, st),
             TermLogsWellFormed(ds),
             TermsNonNegative(ds),
+            CommitLogOk(ds), SnapshotPrefixOk(ds), // [A10]
         ensures TermsNonNegative(ds_)
     {
         let s = st_s(ds, st);
@@ -481,6 +509,21 @@ verus! {
                     }
                     assert(s_.log[k] == s.log[k]);
                 }
+            } else if st.kind is InstallSnapshot && s_.log != s.log {
+                // [A10] the installed prefix's entries are a term log's
+                let pkt = kind_pkt(st.kind).unwrap();
+                let index = pkt.msg->Snapshot_index;
+                let term = pkt.msg->Snapshot_term;
+                assert(ds.network.contains(pkt));
+                assert(pkt.msg->Snapshot_prefix == s_.log && index == s_.log.len());
+                assert(s_.log == ds.commit_log.take(index));
+                assert(k < index);
+                let ti = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
+                    ds.term_log.dom().contains(ti) && ti <= term && index <= ds.term_commit[ti];
+                assert(prefix_eq(ds.commit_log, ds.term_log[ti], ds.term_commit[ti]));
+                assert(s_.log[k] == ds.commit_log[k]);
+                assert(ds.commit_log[k] == ds.term_log[ti][k]);
+                assert(ds.term_log[ti][k].term >= 0);
             } else {
                 assert(s_.log == s.log);
             }

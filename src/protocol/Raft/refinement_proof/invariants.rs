@@ -653,6 +653,7 @@ verus! {
                     LRaftMessage::AppendResponse { follower, .. } => p.src == follower,
                     LRaftMessage::CommitInfo { .. } => true,
                     LRaftMessage::ReadIndexResp { .. } => true,
+                    LRaftMessage::Snapshot { .. } => true,
                 }
             } by {
             let (sid, sp, rf) = lemma_new_packet_witness(ds, ds_, p);

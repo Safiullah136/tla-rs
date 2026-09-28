@@ -66,7 +66,21 @@ verus! {
                         match_index: s_.match_index, ..s })
                 &&& match_shrunk(s_.match_index, s.match_index)
             })
-        &&& (!(st.kind is LoadConfig) && !(st.kind is ApplyConfChange) ==> s_.config == s.config && s_.conf_index == s.conf_index)
+        // [A10] an installed snapshot recomputes the configuration from the new log (the
+        // prefix); the other outcomes leave it alone
+        &&& (st.kind is InstallSnapshot ==> {
+                if s_.log == s.log {
+                    s_.config == s.config && s_.outgoing == s.outgoing && s_.conf_index == s.conf_index
+                } else {
+                    &&& s_.log == st.kind->InstallSnapshot_prefix
+                    &&& s_.commit_index == s_.log.len()
+                    &&& s_.config == prefix_config(st_c(ds, st), s_.log).0
+                    &&& s_.outgoing == prefix_config(st_c(ds, st), s_.log).1
+                    &&& s_.conf_index == last_conf_index(s_.log)
+                }
+            })
+        &&& (!(st.kind is LoadConfig) && !(st.kind is ApplyConfChange) && !(st.kind is InstallSnapshot)
+                ==> s_.config == s.config && s_.conf_index == s.conf_index)
     }
 
     pub proof fn lemma_conf_change_facts(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
@@ -103,6 +117,8 @@ verus! {
             StepKind::ReadRequest { .. } => {},
             StepKind::ReadRecvAck { .. } => {},
             StepKind::ReadAnswer { .. } => {},
+            StepKind::SendSnapshot { .. } => {},
+            StepKind::InstallSnapshot { .. } => {},
         }
     }
 
@@ -110,9 +126,35 @@ verus! {
     // ConfEntriesInUniverse / ConfigsInUniverse
     // =====================================================================
 
+    /// [A10] An installed prefix's entries name servers: they are the committing
+    /// term's log's, whose entries do (ConfEntriesInUniverse).
+    proof fn lemma_conf_entries_in_universe_install(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires step_facts(ds, ds_, st), ConfEntriesInUniverse(ds), TermLogsWellFormed(ds),
+            CommitLogOk(ds), SnapshotPrefixOk(ds),
+            st.kind is InstallSnapshot, ds_.server_states[st.server_id].log != st_s(ds, st).log,
+        ensures conf_entries_in_universe(ds_.server_states[st.server_id].log, ds.num_servers),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let n = ds.num_servers;
+        let index = st.kind->InstallSnapshot_index;
+        let term = st.kind->InstallSnapshot_term;
+        assert(ds.network.contains(kind_pkt(st.kind).unwrap()));
+        assert(s_.log == ds.commit_log.take(index));
+        let ti = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
+            ds.term_log.dom().contains(ti) && ti <= term && index <= ds.term_commit[ti];
+        assert(prefix_eq(ds.commit_log, ds.term_log[ti], ds.term_commit[ti]));
+        assert(conf_entries_in_universe(ds.term_log[ti], n));
+        assert forall |k: int| #![trigger s_.log[k]] 0 <= k < s_.log.len() implies change_in_universe_n(s_.log[k].change, n) by {
+            assert(s_.log[k] == ds.commit_log[k]);
+            assert(ds.commit_log[k] == ds.term_log[ti][k]);
+        }
+    }
+
     #[verifier::rlimit(30)]
     proof fn lemma_conf_entries_in_universe_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires step_facts(ds, ds_, st), ConfEntriesInUniverse(ds), TermLogsWellFormed(ds),
+            CommitLogOk(ds), SnapshotPrefixOk(ds), // [A10]
         ensures ConfEntriesInUniverse(ds_),
     {
         let s = st_s(ds, st);
@@ -160,6 +202,8 @@ verus! {
                         }
                     }
                 }
+            } else if st.kind is InstallSnapshot && s_.log != s.log {
+                lemma_conf_entries_in_universe_install(ds, ds_, st); // [A10]
             } else {
                 assert(s_.log == s.log);
             }
@@ -233,6 +277,14 @@ verus! {
                         LConfChange::LeaveJoint => { assert(s_.config == s.config); },
                     }
                 }
+            } else if st.kind is InstallSnapshot && s_.log != s.log {
+                // [A10] the installed configuration is the fold of the new log, whose
+                // entries name servers (ConfEntriesInUniverse of the post state)
+                assert(s_.config == prefix_config(c, s_.log).0 && s_.outgoing == prefix_config(c, s_.log).1);
+                lemma_prefix_config_is_fold(c, s_.log);
+                assert(conf_entries_in_universe(s_.log, n));
+                assert(c.init_config == init_config_of(ds));
+                lemma_fold_config_in_universe(c.init_config, s_.log, s_.log.len() as int, n);
             } else {
                 assert(s_.config == s.config && s_.outgoing == s.outgoing);
             }
@@ -252,6 +304,7 @@ verus! {
     proof fn lemma_conf_index_ok_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires step_facts(ds, ds_, st), record_change_facts(ds, ds_, st), LeadersOwnTermLogs(ds),
             ConfIndexOk(ds), ServerCommitPrefix(ds), ServerCommitPrefix(ds_),
+            SnapshotPrefixOk(ds), // [A10] an installed prefix is committed
         ensures ConfIndexOk(ds_),
     {
         lemma_conf_index_leader_inductive(ds, ds_, st);
@@ -304,6 +357,42 @@ verus! {
                 assert(chain(ds_, i) == chain(ds, i) && chain_out(ds_, i) == chain_out(ds, i));
                 assert(is_conf_entry(s_.log, i));
                 assert(loaded(s_));
+            } else if st.kind is InstallSnapshot && s_.log != s.log {
+                // [A10] the installed log is a committed prefix (SnapshotPrefixOk): its
+                // configuration is the chain at its last configuration entry
+                let pkt = kind_pkt(st.kind).unwrap();
+                let index = st.kind->InstallSnapshot_index;
+                assert(ds.network.contains(pkt));
+                assert(pkt.msg == LRaftMessage::Snapshot { term: st.kind->InstallSnapshot_term, index,
+                    snap_term: st.kind->InstallSnapshot_snap_term, prefix: st.kind->InstallSnapshot_prefix });
+                assert(s_.log == st.kind->InstallSnapshot_prefix);
+                assert(s_.log == ds.commit_log.take(index));
+                assert(1 <= index <= ds.commit_log.len());
+                assert(s_.commit_index == index && s_.log.len() == index);
+                let lci = last_conf_index(s_.log);
+                lemma_last_conf_index_facts(s_.log);
+                lemma_prefix_config_is_fold(c, s_.log);
+                assert(s_.config == fold_config(c.init_config, s_.log, index) && s_.outgoing == fold_outgoing(c.init_config, s_.log, index));
+                assert forall |j: int| 0 <= j < index implies s_.log[j] == ds.commit_log[j] by {}
+                lemma_fold_config_prefix(c.init_config, s_.log, ds.commit_log, index);
+                assert forall |j: int| #![trigger is_conf_entry(ds.commit_log, j)] lci < j <= index implies !is_conf_entry(ds.commit_log, j) by {
+                    assert(ds.commit_log[j - 1] == s_.log[j - 1]);
+                    assert(!is_conf_entry(s_.log, j));
+                }
+                lemma_fold_config_flat(c.init_config, ds.commit_log, lci, index);
+                assert(s_.config == chain(ds, lci) && s_.outgoing == chain_out(ds, lci));
+                assert(chain(ds_, lci) == chain(ds, lci) && chain_out(ds_, lci) == chain_out(ds, lci));
+                assert(s_.conf_index == lci);
+                if lci > 0 {
+                    assert(is_conf_entry(s_.log, lci));
+                }
+                assert(loaded(s_)) by {
+                    if lci == 0 {
+                        assert(s_.config == chain(ds, 0));
+                        assert(chain(ds, 0) == init_config_of(ds));
+                        assert(init_config_of(ds).len() > 0);
+                    }
+                }
             } else {
                 assert(s_.config == s.config && s_.outgoing == s.outgoing && s_.conf_index == s.conf_index);
                 assert(s_.commit_index >= s.commit_index);
@@ -354,7 +443,10 @@ verus! {
                 assert(ds_.server_states[i] == ds.server_states[i]);
                 let x = ds.server_states[i];
                 assert(0 <= x.conf_index <= x.commit_index <= ds.commit_log.len());
-                if loaded(x) { assert(chain(ds_, x.conf_index) == chain(ds, x.conf_index) && chain_out(ds_, x.conf_index) == chain_out(ds, x.conf_index)); }
+                if loaded(x) {
+                    lemma_chain_stable(ds, ds_, x.conf_index);
+                    assert(chain(ds_, x.conf_index) == chain(ds, x.conf_index) && chain_out(ds_, x.conf_index) == chain_out(ds, x.conf_index));
+                }
             }
         }
     }
@@ -485,6 +577,11 @@ verus! {
                         }
                     }
                 }
+            } else if st.kind is InstallSnapshot && s_.log != s.log {
+                // [A10] the installed log is committed whole
+                assert(s_.commit_index == s_.log.len());
+                assert forall |j1: int, j2: int| #![trigger is_conf_entry(s_.log, j1), is_conf_entry(s_.log, j2)]
+                    is_conf_entry(s_.log, j1) && is_conf_entry(s_.log, j2) && j1 < j2 implies s_.commit_index >= j1 by {}
             } else {
                 assert(s_.log == s.log) by {
                     if st.kind is FollowerHeartbeat {
@@ -657,6 +754,8 @@ verus! {
                         StepKind::ReadRequest { .. } => {},
                         StepKind::ReadRecvAck { .. } => {},
                         StepKind::ReadAnswer { .. } => {},
+                        StepKind::SendSnapshot { .. } => {},
+                        StepKind::InstallSnapshot { .. } => { assert(false); }, // [A10] a follower's step
                     }
                 }
                 assert(conf_lag_log(s.log, s.conf_index));

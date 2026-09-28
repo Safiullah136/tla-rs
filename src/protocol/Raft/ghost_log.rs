@@ -164,6 +164,10 @@ pub enum ActionLabel {
     LoadConfig,
     ProposeConfChange { change: LConfChange },
     ApplyConfChange { conf_index: int },
+    // [A10] snapshots: the leader's send (routed to its follower), the
+    // follower's install (bound to the Snapshot payload it received)
+    SendSnapshot { follower: int, snap_index: int },
+    InstallSnapshot { term: int, index: int, snap_term: int, prefix: Seq<LLogEntry> },
     /// A0.5: reject handling with a hint-directed backtrack target.
     HandleAppendReject {
         resp_term: int,
@@ -395,6 +399,9 @@ pub open spec fn action_holds(
         ActionLabel::LoadConfig => LLoadConfig(s, s_, c, sent),
         ActionLabel::ProposeConfChange { change } => LProposeConfChange(s, s_, c, change, sent),
         ActionLabel::ApplyConfChange { conf_index } => LApplyConfChange(s, s_, c, conf_index, sent),
+        ActionLabel::SendSnapshot { follower, snap_index } => LSendSnapshot(s, s_, c, follower, snap_index, sent),
+        ActionLabel::InstallSnapshot { term, index, snap_term, prefix } =>
+            LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, sent),
     }
 }
 
@@ -470,6 +477,7 @@ pub open spec fn msg_term(m: LRaftMessage) -> int {
         LRaftMessage::AppendResponse { term, .. } => term,
         LRaftMessage::CommitInfo { term, .. } => term,
         LRaftMessage::ReadIndexResp { term, .. } => term,
+        LRaftMessage::Snapshot { term, .. } => term,
     }
 }
 
@@ -520,6 +528,14 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             ActionLabel::LoadConfig => true,
             ActionLabel::ProposeConfChange { .. } => true,
             ActionLabel::ApplyConfChange { .. } => true,
+            // [A10] a leader's snapshot send is spontaneous (raft-rs sends one in
+            // place of an append); an install is bound to the Snapshot received
+            ActionLabel::SendSnapshot { .. } => true,
+            ActionLabel::InstallSnapshot { term, index, snap_term, prefix } => match t {
+                Entry::Recv(_, LRaftMessage::Snapshot { term: t2, index: i2, snap_term: st2, prefix: p2 }) =>
+                    term == t2 && index == i2 && snap_term == st2 && prefix == p2,
+                _ => false,
+            },
             // the echo rides the AppendResponse (a heartbeat's answer)
             ActionLabel::ReadRecvAck { ack_term, ctx, voter } => match t {
                 Entry::Recv(_, LRaftMessage::AppendResponse { term, follower: v2, read_ctx: c2, .. }) =>
@@ -785,6 +801,10 @@ pub proof fn lemma_action_refines_atomic(
         ActionLabel::LoadConfig => { assert(LLoadConfig(s, s_, c, sent)); },
         ActionLabel::ProposeConfChange { change } => { assert(LProposeConfChange(s, s_, c, change, sent)); },
         ActionLabel::ApplyConfChange { conf_index } => { assert(LApplyConfChange(s, s_, c, conf_index, sent)); },
+        ActionLabel::SendSnapshot { follower, snap_index } => { assert(LSendSnapshot(s, s_, c, follower, snap_index, sent)); },
+        ActionLabel::InstallSnapshot { term, index, snap_term, prefix } => {
+            assert(LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, sent));
+        },
         ActionLabel::HandleAppendReject {
             resp_term, resp_success, resp_match_index, resp_follower, follower, new_next_index,
         } => {
@@ -1719,6 +1739,8 @@ pub open spec fn dst_ok(label: ActionLabel, trigger: Option<Entry>, dst: int) ->
         ActionLabel::LoadConfig => true,
         ActionLabel::ProposeConfChange { .. } => true,
         ActionLabel::ApplyConfChange { .. } => true,
+        // [A10] a snapshot goes to its follower; the install's reply to the sender (default)
+        ActionLabel::SendSnapshot { follower, .. } => dst == follower,
         _ => match trigger {
             Option::Some(Entry::Recv(src, _)) => dst == src,
             _ => false,

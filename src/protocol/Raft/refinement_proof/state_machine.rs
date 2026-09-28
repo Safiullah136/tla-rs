@@ -230,6 +230,11 @@ verus! {
                 ||| LStepDown(s, s_, c, term, sent_packets)
                 ||| LLearnCommit(s, s_, c, term, index, term, sent_packets)
             },
+            // [A10] a snapshot: installed, fast-forwarded, or below the commit index
+            LRaftMessage::Snapshot { term, index, snap_term, prefix } => {
+                ||| LStepDown(s, s_, c, term, sent_packets)
+                ||| LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, sent_packets)
+            },
         }
     }
 
@@ -267,6 +272,9 @@ verus! {
             ||| (received_from is None && target is None && LLoadConfig(s, s_, c, sent_packets))
             ||| (received_from is None && target is None && (exists |ch: LConfChange| LProposeConfChange(s, s_, c, ch, sent_packets)))
             ||| (received_from is None && target is None && (exists |i: int| LApplyConfChange(s, s_, c, i, sent_packets)))
+            // [A10] a snapshot send, to its follower
+            ||| (received_from is None && (exists |follower: int, si: int|
+                    LSendSnapshot(s, s_, c, follower, si, sent_packets) && target == Some(follower)))
             // (B) Message-triggered actions -- received packet must be in network
             ||| (target is None && exists |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
                     &&& received_from == Some(pkt.src)
@@ -298,6 +306,7 @@ verus! {
             ||| (received_from is None && (exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent_packets))) // [A8]
             ||| (received_from is None && (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent_packets)))
             ||| (received_from is None && LLoadConfig(s, s_, c, sent_packets)) // [A9]
+            ||| (received_from is None && (exists |follower: int, si: int| LSendSnapshot(s, s_, c, follower, si, sent_packets))) // [A10]
             ||| (received_from is None && (exists |ch: LConfChange| LProposeConfChange(s, s_, c, ch, sent_packets)))
             ||| (received_from is None && (exists |i: int| LApplyConfChange(s, s_, c, i, sent_packets)))
             ||| (exists |pkt: LRaftPacket| #![trigger ds.network.contains(pkt)] {
@@ -773,6 +782,7 @@ verus! {
             LRaftMessage::AppendResponse { .. } => {},
             LRaftMessage::CommitInfo { .. } => {},
             LRaftMessage::ReadIndexResp { .. } => {},
+            LRaftMessage::Snapshot { .. } => {},
         }
     }
 

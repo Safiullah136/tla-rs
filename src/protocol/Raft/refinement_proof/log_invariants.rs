@@ -529,6 +529,24 @@ verus! {
     }
 
     /// LFL for every server log.
+    /// [A10] SnapshotPrefixOk: every snapshot on the wire carries a committed
+    /// prefix: its `prefix` is the committed log up to its position, its term
+    /// that entry's, and its position was committed by a term at or below the
+    /// sender's (what the sender's ServerCommitPrefix said when it sent it).
+    pub open spec fn SnapshotPrefixOk(ds: RaftDistributedState) -> bool {
+        forall |p: LRaftPacket| #![trigger ds.network.contains(p)] ds.network.contains(p) ==> match p.msg {
+            LRaftMessage::Snapshot { term, index, snap_term, prefix } => {
+                &&& 1 <= index <= ds.commit_log.len()
+                &&& prefix == ds.commit_log.take(index)
+                &&& snap_term == ds.commit_log[index - 1].term
+                &&& ds.term_log.dom().contains(term)
+                &&& exists |t: int| #![trigger ds.term_log.dom().contains(t)]
+                        ds.term_log.dom().contains(t) && t <= term && index <= ds.term_commit[t]
+            },
+            _ => true,
+        }
+    }
+
     pub open spec fn ServerLogsFromLeaders(ds: RaftDistributedState) -> bool {
         forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers ==>
             log_from_leaders(ds, ds.server_states[i].log)
@@ -561,6 +579,8 @@ verus! {
         &&& VotesAgree(ds)
         &&& AllVotesAgree(ds)
         &&& ServerLogsFromLeaders(ds)
+        // [A10] snapshots on the wire are committed prefixes
+        &&& SnapshotPrefixOk(ds)
         // [A8] the read queue, the read messages, and the answered reads
         &&& ReadInvariants(ds)
         // [A9] the configuration chain, the lag facts, the certificates
@@ -723,6 +743,7 @@ verus! {
         // messages and commits
         lemma_ae_from_term_log_inductive(ds, ds_, st);
         lemma_commit_info_inductive(ds, ds_, st);
+        lemma_snapshot_prefix_ok_inductive(ds, ds_, st); // [A10]
         lemma_match_index_from_responses_inductive(ds, ds_, st);
         lemma_commit_quorums_ok_inductive(ds, ds_, st);
         lemma_commit_log_ok_inductive(ds, ds_, st);

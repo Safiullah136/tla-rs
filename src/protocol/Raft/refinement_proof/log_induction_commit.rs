@@ -125,9 +125,24 @@ verus! {
                             read_ctx: st.kind->SendAppend_read_ctx,
                         })
                 &&& (forall |i: int| 0 <= i < st.sent.len() && #[trigger] st.sent[i] is AppendResponse && st.sent[i]->AppendResponse_success ==>
-                        (st.kind is FollowerHeartbeat || st.kind is FollowerAppend || st.kind is StaleAppend)
+                        (st.kind is FollowerHeartbeat || st.kind is FollowerAppend || st.kind is StaleAppend || st.kind is InstallSnapshot)
                         && st.sent[i]->AppendResponse_follower == st.server_id
                         && st.sent[i]->AppendResponse_term == s_.current_term)
+                // [A10] a snapshot send is the leader's committed prefix; an install answers at its commit index
+                &&& (forall |i: int| 0 <= i < st.sent.len() && #[trigger] st.sent[i] is Snapshot ==>
+                        st.kind is SendSnapshot && s.role is Leader && s_ == s
+                        && 0 < st.kind->SendSnapshot_snap_index <= s.commit_index
+                        && st.kind->SendSnapshot_snap_index <= s.log.len()
+                        && st.sent[i] == LRaftMessage::Snapshot {
+                            term: s.current_term, index: st.kind->SendSnapshot_snap_index,
+                            snap_term: s.log[st.kind->SendSnapshot_snap_index - 1].term,
+                            prefix: s.log.take(st.kind->SendSnapshot_snap_index),
+                        })
+                &&& (st.kind is InstallSnapshot ==> {
+                        &&& s_.current_term == s.current_term
+                        &&& s_.commit_index >= s.commit_index
+                        &&& st.sent == seq![LRaftMessage::AppendResponse { term: s_.current_term, success: true, match_index: s_.commit_index, follower: st.server_id, read_ctx: 0int }]
+                    })
                 &&& (st.kind is StaleAppend ==> {
                         &&& s_.log == s.log
                         &&& s_.commit_index == s.commit_index
@@ -155,6 +170,15 @@ verus! {
             StepKind::GrantVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is VoteResponse); },
             StepKind::RejectVote { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is VoteResponse); },
             StepKind::ShareCommit { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is CommitInfo); },
+            // [A10] a snapshot send; an install's answer
+            StepKind::SendSnapshot { follower, snap_index } => {
+                assert(st.sent.len() == 1);
+                assert(LSendSnapshot(s, s_, c, follower, snap_index, st.sent));
+            },
+            StepKind::InstallSnapshot { pkt, term, index, snap_term, prefix } => {
+                assert(st.sent.len() == 1);
+                assert(LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, st.sent));
+            },
             // [A8] the read kinds send read messages only
             StepKind::ReadRequest { ctx, has_origin, origin } => {
                 assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
@@ -713,6 +737,7 @@ verus! {
             LeadersOwnTermLogs(ds),
             CommitLogOk(ds),
             LeaderCompletenessGhost(ds),
+            SnapshotPrefixOk(ds), // [A10]
         ensures ServerCommitPrefix(ds_)
     {
         let s = st_s(ds, st);
@@ -772,6 +797,7 @@ verus! {
             LeadersOwnTermLogs(ds),
             CommitLogOk(ds),
             LeaderCompletenessGhost(ds),
+            SnapshotPrefixOk(ds), // [A10]
         ensures scp_goal(ds_, st.server_id),
     {
         match st.kind {
@@ -779,7 +805,120 @@ verus! {
             StepKind::FollowerHeartbeat { .. } => { lemma_follower_commit_prefix(ds, ds_, st); },
             StepKind::FollowerAppend { .. } => { lemma_follower_commit_prefix(ds, ds_, st); },
             StepKind::LearnCommit { .. } => { lemma_scp_commit_by_vote(ds, ds_, st); },
+            StepKind::InstallSnapshot { .. } => { lemma_scp_install(ds, ds_, st); }, // [A10]
             _ => { lemma_scp_other(ds, ds_, st); },
+        }
+    }
+
+    /// [A10] An install: below the commit index nothing moves; a matching snapshot
+    /// moves the commit index to a position the log agrees with the committed log on
+    /// (the LearnCommit argument); otherwise the log becomes the committed prefix,
+    /// committed whole. The commit witness is the snapshot's (SnapshotPrefixOk).
+    proof fn lemma_scp_install(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            ServerCommitPrefix(ds),
+            ServerLogsFromLeaders(ds),
+            TermLogsWellFormed(ds),
+            CommitLogOk(ds),
+            SnapshotPrefixOk(ds),
+            st.kind is InstallSnapshot,
+        ensures scp_goal(ds_, st.server_id),
+    {
+        lemma_scp_old_witness(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let cl = ds.commit_log;
+        let cl_ = ds_.commit_log;
+        assert(cl_ == cl);
+        let pkt = kind_pkt(st.kind).unwrap();
+        assert(ds.network.contains(pkt));
+        let term = st.kind->InstallSnapshot_term;
+        let index = st.kind->InstallSnapshot_index;
+        let snap_term = st.kind->InstallSnapshot_snap_term;
+        assert(pkt.msg == LRaftMessage::Snapshot { term, index, snap_term, prefix: st.kind->InstallSnapshot_prefix });
+        assert(term == s.current_term && s_.current_term == s.current_term);
+        assert(1 <= index <= cl.len());
+        assert(cl[index - 1].term == snap_term);
+        let ti = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
+            ds.term_log.dom().contains(ti) && ti <= term && index <= ds.term_commit[ti];
+        assert(ds_.term_log.dom().contains(ti) && index <= ds_.term_commit[ti]);
+        if index < s.commit_index {
+            assert(s_ == s);
+        } else if index <= s.log.len() && s.log[index - 1].term == snap_term {
+            assert(s_.log == s.log && s_.commit_index == index);
+            assert(log_from_leaders(ds, s.log));
+            assert(log_from_leaders(ds, cl));
+            lemma_lfl_pair_agree(ds, s.log, cl, index - 1);
+            assert(prefix_eq(s_.log, cl_, index));
+        } else {
+            assert(s_.log == cl.take(index) && s_.commit_index == index);
+            assert(prefix_eq(s_.log, cl_, index));
+        }
+    }
+
+    /// [A10] SnapshotPrefixOk is inductive: an old snapshot's prefix stays a prefix
+    /// of the (only growing) committed log and its commit witness stays; a new one
+    /// is a leader's committed prefix (ServerCommitPrefix at the sender).
+    pub proof fn lemma_snapshot_prefix_ok_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            SnapshotPrefixOk(ds),
+            ServerCommitPrefix(ds),
+            LeadersOwnTermLogs(ds),
+            TermLogsWellFormed(ds),
+        ensures SnapshotPrefixOk(ds_),
+    {
+        lemma_append_sends(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let cl = ds.commit_log;
+        let cl_ = ds_.commit_log;
+        assert(prefix_eq(cl_, cl, cl.len() as int));
+        assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)] ds_.network.contains(p) implies match p.msg {
+            LRaftMessage::Snapshot { term, index, snap_term, prefix } => {
+                &&& 1 <= index <= cl_.len()
+                &&& prefix == cl_.take(index)
+                &&& snap_term == cl_[index - 1].term
+                &&& ds_.term_log.dom().contains(term)
+                &&& exists |t: int| #![trigger ds_.term_log.dom().contains(t)]
+                        ds_.term_log.dom().contains(t) && t <= term && index <= ds_.term_commit[t]
+            },
+            _ => true,
+        } by {
+            if p.msg is Snapshot {
+                let term = p.msg->Snapshot_term;
+                let index = p.msg->Snapshot_index;
+                let snap_term = p.msg->Snapshot_snap_term;
+                let prefix = p.msg->Snapshot_prefix;
+                if ds.network.contains(p) {
+                    assert(1 <= index <= cl.len());
+                    assert(prefix == cl.take(index));
+                    assert(cl_.take(index) =~= cl.take(index));
+                    assert(cl_[index - 1] == cl[index - 1]);
+                    let t = choose |t: int| #![trigger ds.term_log.dom().contains(t)]
+                        ds.term_log.dom().contains(t) && t <= term && index <= ds.term_commit[t];
+                    assert(ds_.term_log.dom().contains(t) && index <= ds_.term_commit[t]);
+                    assert(ds_.term_log.dom().contains(term));
+                } else {
+                    let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
+                    assert(st.kind is SendSnapshot);
+                    let si = st.kind->SendSnapshot_snap_index;
+                    assert(index == si && prefix == s.log.take(si) && term == s.current_term && snap_term == s.log[si - 1].term);
+                    assert(s.role is Leader);
+                    assert(cl_ == cl);
+                    // the leader's log up to its commit index is the committed log
+                    assert(prefix_eq(s.log, cl, s.commit_index));
+                    assert(s.commit_index <= cl.len());
+                    assert(prefix =~= cl.take(si));
+                    assert(cl[si - 1] == s.log[si - 1]);
+                    let t = choose |t: int| #![trigger ds.term_log.dom().contains(t)]
+                        ds.term_log.dom().contains(t) && t <= s.current_term && s.commit_index <= ds.term_commit[t];
+                    assert(ds_.term_log.dom().contains(t) && index <= ds_.term_commit[t]);
+                    assert(ds.term_log.dom().contains(s.current_term));
+                    assert(ds_.term_log.dom().contains(term));
+                }
+            }
         }
     }
 
@@ -913,6 +1052,7 @@ verus! {
             !(st.kind is FollowerHeartbeat),
             !(st.kind is FollowerAppend),
             !(st.kind is LearnCommit),
+            !(st.kind is InstallSnapshot),
         ensures scp_goal(ds_, st.server_id),
     {
         lemma_scp_old_witness(ds, ds_, st);
@@ -943,6 +1083,7 @@ verus! {
                 StepKind::ReadRequest { .. } => {},
                 StepKind::ReadRecvAck { .. } => {},
                 StepKind::ReadAnswer { .. } => {},
+                StepKind::SendSnapshot { .. } => {},
                 _ => { assert(false); },
             }
         }

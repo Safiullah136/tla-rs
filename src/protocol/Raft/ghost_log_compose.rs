@@ -130,6 +130,7 @@ pub open spec fn spontaneous(label: ActionLabel) -> bool {
     ||| label is LoadConfig // [A9] construction, proposal (a local message), the host's apply
     ||| label is ProposeConfChange
     ||| label is ApplyConfChange
+    ||| label is SendSnapshot // [A10] a leader-driven send, like SendAppendEntries
 }
 
 /// `received_from` of the segment's distributed step.
@@ -148,6 +149,7 @@ pub open spec fn seg_recv(log: Seq<Entry>, k: int) -> Option<int> {
 pub open spec fn seg_target(log: Seq<Entry>, k: int) -> Option<int> {
     match seg_label(log, k) {
         ActionLabel::SendAppendEntries { follower, .. } => Option::Some(follower),
+        ActionLabel::SendSnapshot { follower, .. } => Option::Some(follower), // [A10]
         _ => Option::<int>::None,
     }
 }
@@ -601,6 +603,10 @@ pub proof fn lemma_seg_action(
         ActionLabel::ReadAnswer { ctx } => {
             assert(LReadAnswer(s, s_, c, ctx, sent));
         },
+        ActionLabel::SendSnapshot { follower, snap_index } => {
+            assert(LSendSnapshot(s, s_, c, follower, snap_index, sent));
+            assert(seg_target(log, k) == Option::Some(follower));
+        },
         _ => {
             // message-triggered: the label's compatibility pins the trigger
             // to a Recv whose payload carries the label's parameters
@@ -649,6 +655,9 @@ pub proof fn lemma_seg_action(
                     },
                     ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
                         assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
+                    },
+                    ActionLabel::InstallSnapshot { term, index, snap_term, prefix } => {
+                        assert(LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, sent));
                     },
                     _ => { assert(false); },
                 }
@@ -780,6 +789,14 @@ pub proof fn lemma_ds_step_next(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, s
             match label {
                 ActionLabel::SendAppendEntries { follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, read_ctx } => {
                     assert(LSendAppendEntries(s, s_, c, follower, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, leader_commit, read_ctx, sent));
+                    vstd::set_lib::lemma_int_range(0, n);
+                    assert(c.servers.contains(follower));
+                    assert(!(pkt.msg is ReadIndexResp));
+                    assert(pkt.dst == follower);
+                },
+                // [A10] a snapshot goes to its follower, like an append
+                ActionLabel::SendSnapshot { follower, snap_index } => {
+                    assert(LSendSnapshot(s, s_, c, follower, snap_index, sent));
                     vstd::set_lib::lemma_int_range(0, n);
                     assert(c.servers.contains(follower));
                     assert(!(pkt.msg is ReadIndexResp));

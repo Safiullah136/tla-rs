@@ -317,6 +317,105 @@ verus! {
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
+    // ---------------------------------------------------------------
+    // [A10] Snapshots (raft-spec.md section 9): a leader sends a committed prefix
+    // of its log; a follower installs it, or only learns its position. The
+    // spec's log stays one complete sequence.
+    // ---------------------------------------------------------------
+
+    /// [A10] A leader sends a snapshot: any committed prefix of its log, to a
+    /// server other than itself (raft-rs `prepare_send_snapshot` sends the
+    /// storage's snapshot, an applied position, when the follower's next index
+    /// was compacted away or on request). No state change.
+    pub open spec fn LSendSnapshot(
+        s: LState, s_: LState, c: LConstants,
+        follower: int, snap_index: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s.role is Leader
+        &&& c.servers.contains(follower)
+        &&& follower != c.my_id
+        &&& 0 < snap_index <= s.commit_index
+        &&& snap_index <= s.log.len()
+        &&& s_ == s
+        &&& sent_packets == seq![LRaftMessage::Snapshot {
+            term: s.current_term, index: snap_index, snap_term: s.log[snap_index - 1].term,
+            prefix: s.log.take(snap_index),
+        }]
+    }
+
+    /// [A10] The configuration a log prefix yields: `config_after` /
+    /// `outgoing_after` folded over its configuration entries, in order, from
+    /// the initial configuration (what applying the prefix in log order leaves).
+    pub open spec fn prefix_config(c: LConstants, log: Seq<LLogEntry>) -> (Set<int>, Set<int>)
+        decreases log.len(),
+    {
+        if log.len() == 0 {
+            (c.init_config, Set::<int>::empty())
+        } else {
+            let prev = prefix_config(c, log.drop_last());
+            let change = log.last().change;
+            if change is NoChange {
+                prev
+            } else {
+                (config_after(prev.0, prev.1, change), outgoing_after(prev.0, prev.1, change))
+            }
+        }
+    }
+
+    /// [A10] The position of the last configuration entry of a log (0 if none).
+    pub open spec fn last_conf_index(log: Seq<LLogEntry>) -> int
+        decreases log.len(),
+    {
+        if log.len() == 0 {
+            0int
+        } else if !(log.last().change is NoChange) {
+            log.len() as int
+        } else {
+            last_conf_index(log.drop_last())
+        }
+    }
+
+    /// [A10] A follower receives a snapshot at its term (raft-rs `restore`, in
+    /// `step_follower`: a higher term steps the node down first, a candidate at
+    /// the same term steps aside first, a lower term is a dropped packet).
+    /// Three outcomes: below its commit index, nothing changes; else, if the
+    /// log matches the snapshot's position, only the commit index moves there;
+    /// else the log becomes the prefix, the commit index its length, and the
+    /// configuration is recomputed from it. A matching snapshot never
+    /// truncates the log (raft-rs replaces even a matching log for a node
+    /// that asked for the snapshot, `request_snapshot`; the request is made
+    /// at the node's last index, so the replacement is the same log, but the
+    /// node cannot know that locally: the request stays outside the gate).
+    /// The reply is an AppendResponse at the commit index after the step.
+    pub open spec fn LInstallSnapshot(
+        s: LState, s_: LState, c: LConstants,
+        term: int, index: int, snap_term: int, prefix: Seq<LLogEntry>,
+        sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& term == s.current_term
+        &&& s.role is Follower
+        &&& prefix.len() == index
+        &&& index >= 1
+        &&& prefix[index - 1].term == snap_term
+        &&& (if index < s.commit_index {
+                s_ == s
+            } else if index <= s.log.len() && s.log[index - 1].term == snap_term {
+                s_ == (LState { commit_index: index, ..s })
+            } else {
+                s_ == (LState {
+                    log: prefix,
+                    commit_index: index,
+                    config: prefix_config(c, prefix).0,
+                    outgoing: prefix_config(c, prefix).1,
+                    conf_index: last_conf_index(prefix),
+                    ..s
+                })
+            })
+        &&& sent_packets == seq![LRaftMessage::AppendResponse {
+            term: s.current_term, success: true, match_index: s_.commit_index, follower: c.my_id, read_ctx: 0int,
+        }]
+    }
+
     // ----------------------------------------------------------------------
     // Actions: replication, leader side
     // ----------------------------------------------------------------------

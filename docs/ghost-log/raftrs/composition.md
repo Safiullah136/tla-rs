@@ -129,3 +129,19 @@ the replay of its own log up to `count`, and all packet endpoints are in range) 
 - For a Timeout segment, the network in `ds_at` gains N packets, one more than the N−1 that raft-rs
   actually sends (the extra one is a packet to self); the model allows extra packets (the network is a superset), so
   safety is unaffected.
+
+## 5. Snapshots: a ghost argument of the receive, not a prophecy variable (A10, 2026-09-28)
+
+A snapshot on the wire carries a state-machine image, while the spec's `Snapshot` message carries the log
+prefix it stands for (`spec/raft-spec.md` §9). The receiver cannot compute that prefix. The roadmap first
+planned a prophecy variable: a ghost parameter `cp` of every node proof, the run's final committed log,
+instantiated at composition. The design settled on 2026-09-28 needs no such parameter and no change to the
+theorem: the receiving `step` takes the prefix as a ghost argument, constrained by the wire message (its
+length is the snapshot index, its last term the snapshot term, its configuration fold the `ConfState`),
+and records `Recv(src, Snapshot { .., prefix })` with that value. The certificate holds for every such
+argument; at composition the argument is the sender's `Send` payload, and assumption 1 of §3 (`causal`:
+a received packet, with its full view, was sent) is exactly the consistency needed. The executable
+behavior does not depend on the choice: raft-rs never reads entries below a snapshot. So the trust
+boundary is unchanged; what is new is only that a ghost argument of a step may be fixed by the
+composition rather than by the host, like the ghost preconditions the host already promises.
+

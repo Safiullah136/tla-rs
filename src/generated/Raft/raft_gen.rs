@@ -1081,6 +1081,7 @@ match msg {
         CRaftMessage::AppendResponse { term: term, success: success, match_index: match_index, follower: follower, .. } => CHandleAppendResponseMsg(&s, &c, &term, (*success), &match_index, &follower),
         CRaftMessage::CommitInfo { .. } => CIgnoreMessage(&s, &c),
         CRaftMessage::ReadIndexResp { .. } => CIgnoreMessage(&s, &c),
+        CRaftMessage::Snapshot { .. } => CIgnoreMessage(&s, &c),
     }
 }
 

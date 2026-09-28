@@ -114,6 +114,12 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
             LProposeConfChange(s, s_, c, ch, sent_packets)
     ||| exists |i: int, sent_packets: Seq<LRaftMessage>|
             LApplyConfChange(s, s_, c, i, sent_packets)
+    // [A10] snapshots: a leader sends a committed prefix, a non-leader installs
+    // it (or only learns its position).
+    ||| exists |f: int, si: int, sent_packets: Seq<LRaftMessage>|
+            LSendSnapshot(s, s_, c, f, si, sent_packets)
+    ||| exists |t: int, idx: int, st: int, pf: Seq<LLogEntry>, sent_packets: Seq<LRaftMessage>|
+            LInstallSnapshot(s, s_, c, t, idx, st, pf, sent_packets)
 }
 
 /// The composite (transpiled) spec's domain relative to the atomic one; a
@@ -524,6 +530,8 @@ ensures
             LRaftMessage::CommitInfo { .. } => { assert(s_ == s); }
             // [A8] and the read answers
             LRaftMessage::ReadIndexResp { .. } => { assert(s_ == s); }
+            // [A10] and snapshots (the composite layer takes none)
+            LRaftMessage::Snapshot { .. } => { assert(s_ == s); }
         }
     } else {
         // LTryAdvanceCommitIndex
