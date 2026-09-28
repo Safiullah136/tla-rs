@@ -47,6 +47,7 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A8 | ReadIndex (Safe mode, the strong tier: linearizable reads proved) | **Done 2026-09-23** | The spec gains 4 actions and 3 messages; read-safety theorem `ReadsLinearizable`; six methods of `read_only.rs` enter the verified region; differential-test cfg 4; B31–B33 |
 | A9 | Membership change + learners | **A9-1 single-node change: done 2026-09-27, three cuts** (since 2026-09-23, branch `a9-1-membership`): the spec, composition and safety proof (two sets of certificates, no assume) closed on 2026-09-24; first cut on the port (static configuration wired into the coupling layer, LoadConfig segment) in `port-audit.md` §6.7, second cut (proposal / apply / hup guards into the ghost log, diff cfg 5) in §6.8; the read-quorum re-check came with spec simplification item 2 (§6.11); third cut (a node's own removal, 2026-09-27) in §6.13: a follower's own removal is inside the gate, a leader's stays a host contract (B35), Findings 6 and 7 witnessed. **A9-1 done.** A9-2 joint consensus: the spec, composition and safety proof are done (2026-09-27, `spec/raft-spec.md` §8: `outgoing` half, `quorum_ok` over both halves, `EnterJoint` / `LeaveJoint`, learners read as demotions); the port's first cut (entering / leaving joint, the automatic leave, refused entries as no-op applies; `port-audit.md` §6.14) landed 2026-09-27, the second (learners, §6.15) 2026-09-28. **A9 done.** | |
 | A10 | Snapshot | In progress since 2026-09-28: design in `spec/raft-spec.md` §9 (one message, two actions, one invariant; the prefix a ghost argument of the receive). A10-1, the spec and safety proof, done 2026-09-28 (`LNextAtomic` 26 branches); A10-2, the port, done 2026-09-28 (the storage's ghost entry history for compaction, `MsgSnapshot` at the boundary with the prefix riding on the snapshot as a ghost field, `restore` and the leader's snapshot sends and progress states verified, the Ready with a snapshot; two spec changes: a follower may decline any snapshot, the install reply's `success` is `commit_index' > 0`); `request_snapshot` outside, asynchronous log fetching not scheduled | |
+| A11 | Crash-restart (the persistence boundary) | Planned 2026-09-28 (design settled in discussion, §3 A11): no new spec action, restart reads as `LStepAside`; the persistence boundary lives in the ghost log (a durable watermark) and the composition theorem (incarnations) | — |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -499,14 +500,65 @@ representation is introduced.
   Finding 8 (B39). `request_snapshot` stays outside (its progress state is not modeled and its replacement
   of a matching log is not in the spec).
 
+### A11: crash-restart, the persistence boundary (4–6 weeks; planned 2026-09-28)
+
+The last gap raft.tla's main line has and we do not (`../spec/raft-spec.md` §6). A10 laid the ground:
+the storage's ghost entry history and `spec_snapshot_index` make a compacted, snapshot-reset store a
+legal starting point of a `RaftLog` (`RaftLog::new` already asks that the store start right after its
+snapshot), B42 pins the persisted hard state to what the node handed out, and B44 keeps applied at or
+below persisted.
+
+**Design principle (settled 2026-09-28).** Persistence is not an action of the spec, and restart is
+not a new one either. raft.tla treats `currentTerm`, `votedFor` and `log` as durable the moment they
+are written and lets `Restart` clear the volatile rest; we do the same, and raft-rs's restart (term,
+vote, log, commit and the applied configuration back from storage; role Follower; votes, the match and
+next tables and the reads gone) is field for field a `LStepAside`, which has been guard-free since
+2026-09-25 (one state change, several reasons: a lost election, an abdication, now a crash; the match
+and next tables it keeps are reset by `LBecomeLeader` before anyone reads them). We keep the commit
+index (raft-rs restarts from `hard_state.commit`), a stronger choice than raft.tla's reset to 0, which
+leaves the commit-monotonicity lemmas untouched. `LNextAtomic` and the safety proof do not change.
+
+What *does* model the crash is where the node continues from, and that lives outside the spec:
+
+- **Ghost log: a durable watermark.** A step records its segment as today; the host's `advance` /
+  `on_persist_ready` moves the watermark up to it. The emission rule E1 gains one clause: a message
+  put on the wire copies a `Send` below the watermark (raft-rs's "persist the Ready, then send its
+  messages", made a contract). A crash truncates the ghost log to the watermark; nothing above it had
+  an external effect (its messages were never emitted, and a `Recv` consumes nothing from the spec's
+  network), so the truncated log is a certificate of its own. The next incarnation appends a
+  `StepAside`-labelled segment and continues. A `Restart` label as a synonym of `StepAside`
+  (`label_compatible`, as B18 does for `BecomeLeader`) keeps the certificate readable; the name
+  `LStepAside` stays (it names the state change, which is exact for a restart).
+- **Composition theorem: incarnations.** A node's behaviour is the splice of its incarnations' ghost
+  logs, each truncated to its watermark at the crash and the next starting with a step-aside of the
+  previous one's end state. The new incarnation's constructor takes that end state as a ghost
+  argument, constrained by what the store says (hard state, entries, the snapshot's ConfState) and
+  instantiated at composition with the actual one, exactly as the snapshot prefix is (§9.4 of the
+  spec document).
+- **Port.** `RawNode` carries the watermark; `ready()` hands out only messages below it; a
+  `new_from_store` constructor (today `new_gated` refuses a non-empty store) verifies raft-rs's
+  `Raft::new` path from a persisted store: `load_state`, `commit_apply(applied)`, the configuration
+  from the ConfState (B41's contract, reused); the host's obligations become "persist the Ready in
+  order, then send" (B23 and B42 already say most of it). Differential-test cfg 10: kill a node at a
+  random point and rebuild it from its `MemStorage`.
+- **Edges to watch.** The read states and committed entries a Ready hands to the application leave
+  before the Ready is persisted, but they rest on a quorum-durable commit, so a crash cannot retract
+  them; B44 (`max_apply_unpersisted_log_limit == 0`) must stay, or the state machine may have applied
+  entries the truncation forgets. Once restart is in, B44 is the natural next probe: the roadmap has
+  always said that only a model with restarts can expose apply-unpersisted.
+
+Order: the ghost-log watermark and E1 first (coupling.rs), then the composition theorem, then the port,
+then the docs (`spec/raft-spec.md` §1's Restart row becomes `LStepAside`, §6's gap closes).
+
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 
 - **lease read** and **the clock semantics of check_quorum itself**: they depend on timing assumptions
   and cannot be proved in a clock-free spec.
 - **apply-unpersisted** (`max_apply_unpersisted_log_limit`): only a model with restarts could expose it.
-- **Restart (crash and restart)**: raft.tla's main line has this action; for tikv it is a real gap, but
-  persistence ordering is already out of scope along with crash-cut semantics. `../spec/raft-spec.md` §6
-  records the gap.
+- **Restart (crash and restart)**: raft.tla's main line has this action; for tikv it is a real gap. Left
+  outside through A10 because persistence ordering was out of scope along with crash-cut semantics;
+  **scheduled as A11** (above): no spec action, the persistence boundary as a ghost-log watermark and
+  incarnations in the composition theorem. `../spec/raft-spec.md` §6 records the gap until then.
 
 ### Three rules of execution
 
