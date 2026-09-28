@@ -12,6 +12,8 @@ use super::changer::Changer;
 use crate::ports::raftrs::eraftpb::{ConfChangeSingle, ConfChangeType, ConfState};
 use crate::ports::raftrs::tracker::ProgressTracker;
 use crate::ports::raftrs::Result;
+use vstd::prelude::*;
+use crate::ports::raftrs::tracker::{fresh_progress_ok, Progress};
 
 /// Translates a conf state into 1) a slice of operations creating first the config that
 /// will become the outgoing one, and then the incoming one, and b) another slice that,
@@ -110,3 +112,40 @@ pub fn restore(tracker: &mut ProgressTracker, next_idx: u64, cs: &ConfState) -> 
     }
     Ok(())
 }
+
+verus! {
+
+/// [A10] `restore` for the verified region (a gated wrapper, as the Changer's;
+/// the body above stays trusted). The contract: from an empty tracker, the
+/// configuration the `ConfState` describes, with a fresh progress for every
+/// node of it -- what the Changer's `simple` / `enter_joint` steps leave for
+/// a well-shaped `ConfState` (`cs_shape_ok`), which they never refuse.
+#[verifier::external_body]
+// [port, T3] the gated wrapper (as `simple_gated`): the body above stays raft-rs's
+pub fn restore_gated(tracker: &mut ProgressTracker, next_idx: u64, cs: &ConfState) -> (r: Result<()>)
+    requires
+        old(tracker).wf(), next_idx >= 1,
+        old(tracker).progress@ == Map::<u64, Progress>::empty(),
+        old(tracker).conf.voters.incoming_view() == Set::<u64>::empty(),
+        old(tracker).conf.voters.outgoing_view() == Set::<u64>::empty(),
+        old(tracker).conf.learners@ == Set::<u64>::empty(),
+        old(tracker).conf.learners_next@ == Set::<u64>::empty(),
+        crate::ports::raftrs::coupling::cs_shape_ok(*cs),
+    ensures
+        r is Ok, tracker.wf(),
+        tracker.max_inflight == old(tracker).max_inflight,
+        tracker.group_commit == old(tracker).group_commit,
+        tracker.votes == old(tracker).votes,
+        tracker.conf.voters.incoming_view() == cs.voters@.to_set(),
+        tracker.conf.voters.outgoing_view() == cs.voters_outgoing@.to_set(),
+        tracker.conf.learners@ == cs.learners@.to_set(),
+        tracker.conf.learners_next@ == cs.learners_next@.to_set(),
+        tracker.conf.auto_leave == cs.auto_leave,
+        tracker.progress@.dom() == tracker.tracked_ids(),
+        forall|id: u64| #[trigger] tracker.progress@.contains_key(id) ==> fresh_progress_ok(tracker.progress@[id], next_idx),
+        tracker.conf_shape_ok(),
+{
+    restore(tracker, next_idx, cs) // [port, T3] the wrapper's one call
+}
+
+} // verus!

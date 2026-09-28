@@ -424,6 +424,17 @@ pub fn run(n: u64, cfg_kind: u32, seed: u64, steps: usize) -> Vec<String> {
                 sc.emit(format!("free_inflight n{}", node + 1));
             }
         }
+        // cfg 9 (A10): log compaction at run time -- a node's store compacted up to its
+        // applied index (raft-rs's `compact` contract: never past `applied`); a follower
+        // that fell behind (the partitions) then gets a snapshot from its leader
+        if cfg_kind == 9 && step > 200 && rng.below(15) == 0 {
+            let applied = sc.nodes[node].raft.raft_log.applied;
+            let first = sc.nodes[node].raft.raft_log.first_index();
+            if applied > first {
+                log_mut(&mut sc.nodes[node].raft).store.wl().compact(applied).unwrap();
+                sc.emit(format!("compact n{} to {}", node + 1, applied));
+            }
+        }
         if op < 30 {
             // the clock ticks for everyone
             let mut line = String::from("tick");

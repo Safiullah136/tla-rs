@@ -36,7 +36,7 @@ GHOST_CALL = re.compile(
 GHOST_START = re.compile(r"^\s*(proof\s*\{|assert\s*\(|assert\s+forall|assert_seqs_equal|reveal|broadcast use)")
 GHOST_LINE = re.compile(
     r"^\s*(let\s+ghost\b|let\s+tracked\b|#\[verifier|#!\[verifier|requires\b|ensures\b|invariant\b|decreases\b|"
-    r"(pub\s+)?(open\s+|closed\s+|uninterp\s+)?(spec|proof)\s+fn\b|ghost\s+)")
+    r"(pub(\(\w+\))?\s+)?(open\s+|closed\s+|uninterp\s+)?(spec|proof)\s+fn\b|ghost\s+)")
 CONTRACT_KW = re.compile(r"^\s*(requires|ensures|invariant|decreases)\b")
 SPEC_SYNTAX = re.compile(r"(==>|&&&|\|\|\||forall\||exists\||\bold\(|@\b|@\.|@\[|\bspec_[a-z_]+\(|\bis\s+[A-Z][A-Za-z]+\b|\bas\s+int\b|\bas\s+nat\b|\bint\b)")
 REGISTER = re.compile(r"\[(port,\s*T\d|port,\s*A\d|0b-\d|A[2-7](-\d)?[ \]]|A7 B\d)")
@@ -110,6 +110,8 @@ def ghost_regions(path):
             if "{" in line:
                 depth = line.count("{") - line.count("}")
                 mode = "block" if depth > 0 else None
+            elif st.endswith(";"):
+                mode = None   # a body-less declaration (a trait's spec / proof fn)
             continue
         if mode == "contract":
             if (st.startswith("{") and cdepth == 0) or re.match(r"^(pub(\(\w+\))?\s+)?(fn|proof fn|spec fn)\b", st):
@@ -126,7 +128,7 @@ def ghost_regions(path):
             ghost.add(i); depth = line.count("{") - line.count("}")
             if depth > 0: mode = "block"
             continue
-        if re.match(r"^(pub\s+)?(open\s+|closed\s+|uninterp\s+)?(broadcast\s+)?(spec|proof)\s+fn\b", st) or st.startswith("pub assume_specification"):
+        if re.match(r"^(pub(\(\w+\))?\s+)?(open\s+|closed\s+|uninterp\s+)?(broadcast\s+)?(spec|proof)\s+fn\b", st) or st.startswith("pub assume_specification"):
             ghost.add(i); depth = line.count("{") - line.count("}")
             if "{" not in line:
                 mode = "head"

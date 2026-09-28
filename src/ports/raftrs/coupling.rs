@@ -31,7 +31,7 @@ use crate::protocol::Raft::ghost_log::{
     routed, seg_dsts_ok, dst_ok, lemma_routed_empty, lemma_routed_push_non_close, lemma_routed_push_close,
     last_boundary, group_trigger, lemma_no_send_entries, lemma_last_boundary_push_non_close,
 };
-use crate::ports::raftrs::eraftpb::{Message, MessageType};
+use crate::ports::raftrs::eraftpb::{Message, MessageType, ConfState, Snapshot};
 use crate::ports::raftrs::alpha::{value_view, entry_value_view, entry_value, entry_change, change_view, ents_view, entry_view, gated_entry, gated_cc, gated_cc_view, cc_v2_view, is_conf_type, log_entry_of, lemma_change_view, simple_shape, leave_shape, enter_shape, adds_of, removes_of};
 use crate::ports::raftrs::eraftpb::{ConfChangeV2, ConfChangeType};
 use crate::ports::raftrs::raft::{Raft, StateRole, INVALID_INDEX, INVALID_ID};
@@ -69,6 +69,8 @@ pub open spec fn modeled_msg_type(t: MessageType) -> bool {
     // [A8] a read answer (spec ReadIndexResp); the probe and the echo ride the
     // heartbeat and its response as their second component (`msg_view_at`)
     ||| t == MessageType::MsgReadIndexResp
+    // [A10] a snapshot (spec Snapshot: LSendSnapshot / LInstallSnapshot)
+    ||| t == MessageType::MsgSnapshot
 }
 
 /// A wire message as the spec sees it. A heartbeat is an AppendEntries with
@@ -145,6 +147,125 @@ pub proof fn lemma_idx_view_remove(u: Set<u64>, s: Set<u64>, id: u64)
         assert(s.remove(id).contains(x));
     }
     assert(idx_view(u, s.remove(id)) =~= idx_view(u, s).remove(rank(u, id)));
+}
+
+/// [A10] The shape of a `ConfState` a gated tracker produces (`conf_shape_ok`, as
+/// raft-rs's `to_conf_state` writes it): there is a voter, learners are no voters,
+/// staged learners are outgoing voters only and not yet learners, and a stable
+/// configuration stages nothing and leaves nothing automatically.
+pub open spec fn cs_shape_ok(cs: ConfState) -> bool {
+    let inc = cs.voters@.to_set();
+    let out = cs.voters_outgoing@.to_set();
+    let l = cs.learners@.to_set();
+    let ln = cs.learners_next@.to_set();
+    &&& inc.len() > 0
+    &&& l.disjoint(inc) && l.disjoint(out)
+    &&& ln.subset_of(out) && ln.disjoint(inc) && ln.disjoint(l)
+    &&& out == Set::<u64>::empty() ==> ln == Set::<u64>::empty() && !cs.auto_leave
+}
+
+/// [A10] A configuration (raft-rs `ConfState`) is the one a log prefix yields (the
+/// spec's `prefix_config`), with every id in the universe (the static index space).
+pub open spec fn conf_state_matches(u: Set<u64>, c: LConstants, cs: ConfState, prefix: Seq<LLogEntry>) -> bool {
+    &&& cs.voters@.to_set().subset_of(u)
+    &&& cs.voters_outgoing@.to_set().subset_of(u)
+    &&& cs.learners@.to_set().subset_of(u)
+    &&& cs.learners_next@.to_set().subset_of(u)
+    &&& idx_view(u, cs.voters@.to_set()) == prefix_config(c, prefix).0
+    &&& idx_view(u, cs.voters_outgoing@.to_set()) == prefix_config(c, prefix).1
+}
+
+/// [A10 B40] A snapshot as the boundary admits it (`step_pre` for MsgSnapshot,
+/// the gate for a pending one): the wire half (`snapshot_ok_wire`, decided by
+/// `valid_incoming`) and the ghost half (`snapshot_ok_ghost`, the caller's:
+/// the composition instantiates it from the sender's log).
+pub open spec fn snapshot_ok(u: Set<u64>, c: LConstants, s: Snapshot) -> bool {
+    &&& snapshot_ok_wire(s)
+    &&& snapshot_ok_ghost(u, c, s)
+}
+
+/// [A10 B40] What the wire says of a snapshot: a real position with a real term
+/// (a leader's entries have terms from 1), room for `+ 1`, and a configuration.
+pub open spec fn snapshot_ok_wire(s: Snapshot) -> bool {
+    &&& s.spec_metadata().index >= 1
+    &&& s.spec_metadata().index < u64::MAX
+    &&& s.spec_metadata().term >= 1
+    &&& s.spec_metadata().conf_state is Some
+}
+
+/// [A10 B40] What only the sender knows of a snapshot: its ghost prefix describes
+/// it (`prefix_ok`), its configuration is the prefix's and has a shape raft-rs's
+/// `Changer` restores (`cs_shape_ok`).
+pub open spec fn snapshot_ok_ghost(u: Set<u64>, c: LConstants, s: Snapshot) -> bool {
+    &&& s.prefix_ok()
+    &&& s.spec_metadata().conf_state is Some ==> {
+        &&& conf_state_matches(u, c, s.spec_metadata().conf_state.unwrap(), ents_view(u, s.prefix@))
+        &&& cs_shape_ok(s.spec_metadata().conf_state.unwrap())
+    }
+}
+
+/// [A10] A log with no configuration entry yields the initial configuration
+/// (`prefix_config` folds `config_after` / `outgoing_after` over no change).
+pub proof fn lemma_prefix_config_conf_free(c: LConstants, log: Seq<LLogEntry>)
+    requires log_conf_free(log, 0, log.len() as int),
+    ensures prefix_config(c, log).0 == c.init_config, prefix_config(c, log).1 == Set::<int>::empty(),
+    decreases log.len(),
+{
+    if log.len() > 0 {
+        let d = log.drop_last();
+        assert(log_conf_free(d, 0, d.len() as int)) by {
+            assert forall|i: int| 0 < i <= d.len() && 1 <= i <= d.len() implies (#[trigger] d[i - 1]).change is NoChange by {
+                assert(d[i - 1] == log[i - 1]);
+            }
+        }
+        lemma_prefix_config_conf_free(c, d);
+        assert(log.last().change is NoChange);
+    }
+}
+
+/// [A10] Above its last configuration entry a log has none (the spec's
+/// `last_conf_index`; restated on `log_conf_free` for the port, whose bench
+/// build does not carry the proof modules' `lemma_last_conf_index_facts`).
+pub proof fn lemma_last_conf_index_free(log: Seq<LLogEntry>)
+    ensures 0 <= last_conf_index(log) <= log.len(), log_conf_free(log, last_conf_index(log), log.len() as int),
+    decreases log.len(),
+{
+    if log.len() > 0 {
+        let n = log.len() as int;
+        if log.last().change is NoChange {
+            let d = log.drop_last();
+            lemma_last_conf_index_free(d);
+            assert(last_conf_index(log) == last_conf_index(d));
+            assert forall|i: int| last_conf_index(log) < i <= n && 1 <= i <= n implies (#[trigger] log[i - 1]).change is NoChange by {
+                if i < n { assert(d[i - 1] == log[i - 1]); assert(d[i - 1].change is NoChange); }
+                else { assert(log[i - 1] == log.last()); }
+            }
+        } else {
+            assert(last_conf_index(log) == n);
+        }
+    }
+}
+
+/// [A10] Two subsets of the universe with the same index view are the same set
+/// (ranks are injective on the universe).
+pub proof fn lemma_idx_view_eq_subset(u: Set<u64>, a: Set<u64>, b: Set<u64>)
+    requires a.subset_of(u), b.subset_of(u), idx_view(u, a) == idx_view(u, b),
+    ensures a == b,
+{
+    broadcast use vstd::set::Set::lemma_map_contains;
+    assert forall|x: u64| a.contains(x) implies b.contains(x) by {
+        lemma_idx_view_contains(u, a, x);
+        assert(idx_view(u, b).contains(rank(u, x)));
+        let y = choose|y: u64| #[trigger] b.contains(y) && rank(u, x) == rank(u, y);
+        if y != x { lemma_rank_injective(u, x, y); }
+    }
+    assert forall|x: u64| b.contains(x) implies a.contains(x) by {
+        lemma_idx_view_contains(u, b, x);
+        assert(idx_view(u, a).contains(rank(u, x)));
+        let y = choose|y: u64| #[trigger] a.contains(y) && rank(u, x) == rank(u, y);
+        if y != x { lemma_rank_injective(u, x, y); }
+    }
+    assert(a =~= b);
 }
 
 /// [A9] No configuration entry in the index interval (lo, hi] of a log
@@ -557,6 +678,21 @@ pub open spec fn msg_view(voters: Set<u64>, m: Message) -> LRaftMessage {
             index: m.index as int,
             origin: rank(voters, m.to),
         }
+    } else if m.msg_type == MessageType::MsgSnapshot {
+        // [A10] a snapshot: its position and term, and (ghost) the log prefix it
+        // stands for (a message without a snapshot reads as one at 0, which no
+        // action accepts)
+        if m.snapshot is Some {
+            let s = m.snapshot.unwrap();
+            LRaftMessage::Snapshot {
+                term: m.term as int,
+                index: s.spec_metadata().index as int,
+                snap_term: s.spec_metadata().term as int,
+                prefix: ents_view(voters, s.prefix@),
+            }
+        } else {
+            LRaftMessage::Snapshot { term: m.term as int, index: 0int, snap_term: 0int, prefix: Seq::<LLogEntry>::empty() }
+        }
     } else {
         // MsgHeartbeatResponse (and, vacuously, every unmodeled type)
         // [A8] a response carrying a read context is the echo of that read's probe
@@ -650,8 +786,15 @@ pub open spec fn role_view(s: StateRole) -> LServerRole {
     }
 }
 
-/// The spec's `LSendAppendEntries` label for a wire append or heartbeat.
+/// The spec's `LSendAppendEntries` label for a wire append or heartbeat;
+/// [A10] `LSendSnapshot`'s for a snapshot.
 pub open spec fn send_label(voters: Set<u64>, m: Message) -> ActionLabel {
+    if m.msg_type == MessageType::MsgSnapshot {
+        ActionLabel::SendSnapshot {
+            follower: rank(voters, m.to),
+            snap_index: if m.snapshot is Some { m.snapshot.unwrap().spec_metadata().index as int } else { 0int },
+        }
+    } else {
     ActionLabel::SendAppendEntries {
         follower: rank(voters, m.to),
         entry_term: if m.entries@.len() > 0 { m.entries@[0].term as int } else { 0int },
@@ -662,6 +805,7 @@ pub open spec fn send_label(voters: Set<u64>, m: Message) -> ActionLabel {
         has_entry: m.entries@.len() > 0,
         leader_commit: m.commit as int,
         read_ctx: if m.msg_type == MessageType::MsgHeartbeat && m.context@.len() > 0 { ctx_view(m.context@) } else { 0int },
+    }
     }
 }
 
@@ -975,7 +1119,7 @@ pub proof fn lemma_ents_view_push(voters: Set<u64>, s: Seq<crate::ports::raftrs:
 /// below the conflict match the follower's log position by position.
 pub proof fn lemma_matched_entries<T: Storage>(rl0: crate::ports::raftrs::raft_log::RaftLog<T>, rl: crate::ports::raftrs::raft_log::RaftLog<T>, m: Message, conflict: int)
     requires
-        rl0.wf(), rl0.uncompacted(), rl0.spec_last_index() >= 0,
+        rl0.wf(), rl0.spec_last_index() >= 0,
         m.msg_type == MessageType::MsgAppend,
         crate::ports::raftrs::raft::append_msg_wf(m),
         append_conflict(rl0, rl, m, conflict),
@@ -1017,7 +1161,7 @@ pub proof fn lemma_comp_guards<T: Storage>(
 )
     requires
         rl0.universe@ == voters, rl.universe@ == voters, // [A9] the log ranks in the universe
-        rl0.wf(), rl0.uncompacted(), rl0.spec_last_index() >= 0,
+        rl0.wf(), rl0.spec_last_index() >= 0,
         s0.log == rl0.log_view(),
         s0.commit_index == rl0.committed as int,
         s0.current_term == m.term as int,
@@ -1119,7 +1263,7 @@ pub proof fn lemma_comp_after<T: Storage>(
 )
     requires
         rl0.universe@ == voters, rl.universe@ == voters, // [A9] the log ranks in the universe
-        rl0.wf(), rl0.uncompacted(), rl0.spec_last_index() >= 0,
+        rl0.wf(), rl0.spec_last_index() >= 0,
         s0.log == rl0.log_view(),
         s0.commit_index == rl0.committed as int,
         s0.current_term == m.term as int,
@@ -1228,7 +1372,7 @@ pub proof fn lemma_append_decomposition<T: Storage>(
 )
     requires
         rl0.universe@ == voters, rl.universe@ == voters, // [A9] the log ranks in the universe
-        rl0.wf(), rl0.uncompacted(), rl0.spec_last_index() >= 0,
+        rl0.wf(), rl0.spec_last_index() >= 0,
         s0.log == rl0.log_view(),
         s0.commit_index == rl0.committed as int,
         s0.current_term == m.term as int,
@@ -1267,7 +1411,7 @@ pub proof fn lemma_append_decomposition_final<T: Storage>(
 )
     requires
         rl0.universe@ == voters, rl.universe@ == voters, // [A9] the log ranks in the universe
-        rl0.wf(), rl0.uncompacted(), rl0.spec_last_index() >= 0,
+        rl0.wf(), rl0.spec_last_index() >= 0,
         s0.log == rl0.log_view(),
         s0.commit_index == rl0.committed as int,
         s0.current_term == m.term as int,
@@ -1915,6 +2059,19 @@ impl<T: Storage> Raft<T> {
         replay(self.log@) == self.state_view()
     }
 
+    /// [A10] The reply an install records (`restore`): an AppendResponse at the
+    /// commit index after the step, claiming a match there when it is a real
+    /// position (the spec's `LInstallSnapshot`; the wire reply's view).
+    pub open spec fn install_reply_view(&self) -> LRaftMessage {
+        LRaftMessage::AppendResponse {
+            term: self.r.term as int,
+            success: self.r.raft_log.committed > 0,
+            match_index: self.r.raft_log.committed as int,
+            follower: rank(self.universe(), self.r.id),
+            read_ctx: 0int,
+        }
+    }
+
     /// The ghost constants agree with the configuration: this node's id,
     /// the voter set, and the majority threshold (`util::majority`).
     pub open spec fn c_bound(&self) -> bool {
@@ -1971,18 +2128,22 @@ impl<T: Storage> Raft<T> {
         // what keeps the leader's `maybe_commit` term match inside the log
         &&& (self.r.state == StateRole::Candidate || self.r.state == StateRole::Leader) ==> self.r.term >= 1
         // a leader's progress table stays inside its (append-only) log
+        // ([A10] and a snapshot it sent is a committed position: `prepare_send_snapshot` sends the store's)
         &&& self.r.state == StateRole::Leader ==> forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) ==>
                 self.prs.progress@[id].matched <= self.r.raft_log.spec_last_index()
                 && self.prs.progress@[id].next_idx <= self.r.raft_log.spec_last_index() + 1
+                && self.prs.progress@[id].pending_snapshot <= self.r.raft_log.spec_last_index()
         // [A9] a leader's configuration entries sit at or below `pending_conf_index`
         // (raft-rs sets it to the last index on election, to the entry's index on a
         // proposal): what makes "no pending change" mean "every one applied"
         &&& self.r.state == StateRole::Leader ==> log_conf_free(self.r.raft_log.log_view(), self.r.pending_conf_index as int, self.r.raft_log.spec_last_index())
         // [A9] a (pre-)candidate found no committed configuration entry waiting to be
         // applied (raft-rs `hup`'s scan; `maybe_commit_by_vote` re-scans or steps down):
-        // the election guard `timeout_ok` when the campaign's segment closes
+        // the election guard `timeout_ok` (the spec's `committed_confs_applied`) when the
+        // campaign's segment closes. [A10] Stated from the applied configuration's index
+        // (not the applied cursor): a snapshot's configuration counts as applied.
         &&& (self.r.state == StateRole::Candidate || self.r.state == StateRole::PreCandidate) ==>
-                log_conf_free(self.r.raft_log.log_view(), self.r.raft_log.applied as int, self.r.raft_log.committed as int)
+                log_conf_free(self.r.raft_log.log_view(), self.conf_g@, self.r.raft_log.committed as int)
         // [A9 B35] a leader is a voter of its configuration: it has not applied its own
         // removal (raft-rs keeps such a leader in office without a progress of its own and
         // aborts on the next commit or persist: `maybe_commit`, `on_persist_entries`;
@@ -1999,7 +2160,9 @@ impl<T: Storage> Raft<T> {
 
     pub open spec fn gate_base(&self) -> bool {
         &&& self.r.id != 0
-        &&& self.r.raft_log.uncompacted()
+        // [A10] no `uncompacted` clause any more: compaction and snapshots are inside
+        // the gate (the log view is total through the store's entry history and a
+        // pending snapshot's prefix; `RaftLog::wf` keeps the dummy position known)
         // [0b-0] the store serves committed reads synchronously (raft-rs aborts otherwise)
         &&& self.r.raft_log.store.synchronous()
         &&& self.r.raft_log.spec_last_index() >= 0
@@ -2035,15 +2198,51 @@ impl<T: Storage> Raft<T> {
         // the first one is, the configuration is the initial one
         &&& 0 <= self.conf_g@ <= self.r.raft_log.committed
         &&& self.r.raft_log.applied <= self.r.raft_log.committed // (raft-rs's `applied_to` contract)
-        &&& log_conf_free(self.r.raft_log.log_view(), self.conf_g@, self.r.raft_log.applied as int)
+        // [A10] up to the applied cursor, or up to the snapshot the log was last restored
+        // from (its configuration came with it): `conf_applied_floor`
+        &&& log_conf_free(self.r.raft_log.log_view(), self.conf_g@, self.conf_applied_floor())
         &&& (self.conf_g@ == 0 ==> self.voters() == self.universe() && self.prs.conf.voters.outgoing_view() == Set::<u64>::empty())   // [A9-2] and stable
-        // no progress asks for, sends, or awaits a snapshot (snapshots are gated)
+        // no progress asks for a snapshot (`request_snapshot` is gated); [A10] the `Snapshot`
+        // progress state is inside (a leader's pending snapshot position is bounded in `gate_role`)
         &&& forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) ==>
                 self.prs.progress@[id].pending_request_snapshot == INVALID_INDEX
-                && self.prs.progress@[id].pending_snapshot == 0
-                && self.prs.progress@[id].state != ProgressState::Snapshot
         // [A8] the read bookkeeping names voters and answers by quorum
         &&& self.reads_ok()
+        // [A10 B44] the gate keeps raft-rs's default: only persisted entries are applied
+        // (what keeps a pending snapshot ahead of every entry handed out for application)
+        &&& self.r.raft_log.max_apply_unpersisted_log_limit == 0
+        // [A10] the persisted position sits below the unstable window (raft-rs's invariant)
+        &&& self.r.raft_log.persisted < self.r.raft_log.unstable.offset
+        // [A10 B42] the store's persisted hard state is one this node handed out
+        &&& self.r.store_hs_core_ok()
+        // [A10] a pending snapshot is one the boundary admitted
+        &&& self.r.raft_log.unstable.snapshot is Some ==> snapshot_ok(self.universe(), self.c@, self.r.raft_log.unstable.snapshot.unwrap())
+    }
+
+    /// [A10] The position up to which every configuration entry is applied: the
+    /// applied cursor, or the snapshot the log was last restored from when the host
+    /// has not yet applied it (raft-rs's `hup` scans from a pending snapshot's index:
+    /// a snapshot carries its configuration, `restore` installs it).
+    pub open spec fn conf_applied_floor(&self) -> int {
+        let a = self.r.raft_log.applied as int;
+        let f = self.r.raft_log.spec_first_index() - 1;
+        if a >= f { a } else { f }
+    }
+
+    /// [A10 B39] The node has applied the snapshot its log was last restored from,
+    /// or that snapshot is still pending (raft-rs's `hup` scans from `applied + 1`,
+    /// which a persisted-but-unapplied snapshot has compacted away: the scan aborts).
+    pub open spec fn snapshot_applied(&self) -> bool {
+        self.r.raft_log.unstable.snapshot is Some || self.r.raft_log.applied + 1 >= self.r.raft_log.spec_first_index()
+    }
+
+    /// [A10] What a step leaves of a pending snapshot: the one there was, or a new
+    /// one at or above the commit index the step started from (`restore` refuses
+    /// lower ones). What keeps `RawNode`'s apply cursor below a pending snapshot.
+    pub open spec fn snap_kept(pre: &Raft<T>, post: &Raft<T>) -> bool {
+        post.r.raft_log.unstable.snapshot is Some ==>
+            (post.r.raft_log.unstable.snapshot == pre.r.raft_log.unstable.snapshot
+             || post.r.raft_log.unstable.snapshot.unwrap().spec_metadata().index >= pre.r.raft_log.committed)
     }
 
     /// The role-independent core of `inv_mid`: what every inner mutator
@@ -2314,8 +2513,7 @@ impl<T: Storage> Raft<T> {
         assert forall|id: u64| #[trigger] pre.prs.progress@.contains_key(id) implies
             post.prs.progress@[id].matched == pre.prs.progress@[id].matched
             && post.prs.progress@[id].pending_request_snapshot == INVALID_INDEX
-            && post.prs.progress@[id].pending_snapshot == 0
-            && post.prs.progress@[id].state != ProgressState::Snapshot
+            && post.prs.progress@[id].pending_snapshot <= post.r.raft_log.spec_last_index()
             && post.prs.progress@[id].matched <= post.r.raft_log.spec_last_index()
             && post.prs.progress@[id].next_idx <= post.r.raft_log.spec_last_index() + 1 by {
             if id != to {
@@ -2360,7 +2558,8 @@ impl<T: Storage> Raft<T> {
         &&& self.prs.progress@.contains_key(m.to)
         &&& m.to != self.r.id
         &&& (self.r.append_send_ok(m, m.to)
-            || self.r.heartbeat_send_ok(m, m.to, self.prs.progress@[m.to].matched))
+            || self.r.heartbeat_send_ok(m, m.to, self.prs.progress@[m.to].matched)
+            || self.r.snapshot_send_ok(m, m.to))   // [A10]
         // [A8] a heartbeat's context is a pending read's (LSendAppendEntries's read_ctx guard)
         &&& (m.msg_type == MessageType::MsgHeartbeat && m.context@.len() > 0
                 ==> read_ctxs(self.reads_view()).contains(ctx_view(m.context@)))
@@ -3145,7 +3344,7 @@ impl<T: Storage> Raft<T> {
         accepted: bool, label: ActionLabel, sent: Seq<LRaftMessage>,
     )
         requires
-            rl0.wf(), rl0.uncompacted(), rl0.spec_last_index() >= 0,
+            rl0.wf(), rl0.spec_last_index() >= 0,
             self.r.raft_log.wf(),
             rl0.universe@ == self.universe(), self.r.raft_log.universe@ == self.universe(), // [A9]
             s0.log == rl0.log_view(),
@@ -3406,7 +3605,7 @@ impl<T: Storage> Raft<T> {
             s0 == replay(old(self).log@),
             // the view before the write: the log and commit were `rl0`'s, the rest is as now
             s0 == (LState { log: rl0.log_view(), commit_index: rl0.committed as int, ..old(self).state_view() }),
-            rl0.wf(), rl0.uncompacted(), rl0.spec_last_index() >= 0,
+            rl0.wf(), rl0.spec_last_index() >= 0,
             s0.log == rl0.log_view(), s0.commit_index == rl0.committed as int,
             m.index >= rl0.committed,
             rl0.spec_match_term(m.index as int, m.log_term as int),
@@ -3660,6 +3859,21 @@ impl<T: Storage> Raft<T> {
         vstd::set_lib::lemma_int_range(0, voters.len() as int);
         assert(c.servers.contains(rank(voters, m.to)));
         assert(s.log.len() == rl.spec_last_index());
+        if self.r.snapshot_send_ok(m, m.to) {
+            // [A10] LSendSnapshot: a committed position of the leader's log, that entry's
+            // term, and the prefix up to it (the ghost the snapshot carries)
+            let sn = m.snapshot.unwrap();
+            let index = sn.spec_metadata().index as int;
+            assert(1 <= index <= s.commit_index && index <= s.log.len());
+            assert(s.log[index - 1].term == rl.spec_term_at(index));
+            assert(s.log.take(index) == ents_view(voters, sn.prefix@));
+            assert(rank(voters, m.to) != c.my_id) by { lemma_rank_injective(voters, m.to, self.r.id); }
+            assert(seq![msg_view(voters, m)] =~= seq![LRaftMessage::Snapshot {
+                term: s.current_term, index, snap_term: s.log[index - 1].term, prefix: s.log.take(index),
+            }]);
+            assert(LSendSnapshot(s, s, c, rank(voters, m.to), index, seq![msg_view(voters, m)]));
+            return;
+        }
         if self.r.append_send_ok(m, m.to) {
             assert(m.index > 0 ==> s.log[m.index - 1].term == rl.spec_term_at(m.index as int));
             if m.entries@.len() >= 1 {
@@ -3718,7 +3932,7 @@ impl<T: Storage> Raft<T> {
     /// LGrantVote hold for the state after the vote is recorded.
     pub proof fn lemma_grant_vote(&self, s_mid: LState, m: Message, pre_vote: u64, sent: Seq<LRaftMessage>)
         requires
-            self.r.raft_log.uncompacted(), self.r.raft_log.spec_last_index() >= 0,
+            self.r.raft_log.spec_last_index() >= 0,
             self.c@.my_id == rank(self.universe(), self.r.id),
             s_mid.log == self.r.raft_log.log_view(),
             s_mid.current_term == m.term as int,
@@ -3775,7 +3989,6 @@ impl<T: Storage> Raft<T> {
     /// empty one (0/0, what a refusal in the term prelude carries).
     pub proof fn lemma_share_commit(&self, s: LState, commit: int, commit_term: int, sent: Seq<LRaftMessage>)
         requires
-            self.r.raft_log.uncompacted(),
             s.log == self.r.raft_log.log_view(),
             s.commit_index == self.r.raft_log.committed as int,
             s.current_term == self.r.term as int,
@@ -3802,7 +4015,6 @@ impl<T: Storage> Raft<T> {
     /// `is_up_to_date` decides the spec's `candidate_log_ok` on the view.
     pub proof fn lemma_candidate_log_ok(&self, last_index: u64, term: u64)
         requires
-            self.r.raft_log.uncompacted(),
             self.r.raft_log.spec_last_index() >= 0,
         ensures
             candidate_log_ok(self.state_view(), term as int, last_index as int) == ({
@@ -3928,12 +4140,11 @@ impl<T: Storage> Raft<T> {
             s.log == self.r.raft_log.log_view(),
             s.conf_index == self.conf_g@,
             s.commit_index == self.r.raft_log.committed as int,
-            log_conf_free(self.r.raft_log.log_view(), self.r.raft_log.applied as int, self.r.raft_log.committed as int),
+            log_conf_free(self.r.raft_log.log_view(), self.conf_g@, self.r.raft_log.committed as int), // [A10] (was: from `applied`)
         ensures timeout_ok(s, self.c@),
     {
         self.lemma_my_id_in_voters_of();
         assert(voters_of(s) == voters_of(self.state_view()));
-        lemma_log_conf_free_join(s.log, self.conf_g@, self.r.raft_log.applied as int, self.r.raft_log.committed as int);
         lemma_log_conf_free_iff(s, self.conf_g@, self.r.raft_log.committed as int);
     }
 

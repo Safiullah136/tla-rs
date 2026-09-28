@@ -181,7 +181,16 @@ impl Configuration {
     }
 
     /// Create a new `ConfState` from the configuration itself.
-    pub fn to_conf_state(&self) -> ConfState {
+    /// [A10] The `ConfState` carries the configuration's sets (in some order).
+    pub fn to_conf_state(&self) -> (state: ConfState)
+        ensures
+            state.voters@.to_set() == self.voters.incoming_view(),
+            state.voters_outgoing@.to_set() == self.voters.outgoing_view(),
+            state.learners@.to_set() == self.learners@,
+            state.learners_next@.to_set() == self.learners_next@,
+            state.auto_leave == self.auto_leave,
+    {
+        proof { self.voters.lemma_views(); }
         // Note: Different from etcd, we don't sort.
         let mut state = ConfState::default();
         state.set_voters(self.voters.incoming.raw_slice());
@@ -297,7 +306,23 @@ impl ProgressTracker {
         self.group_commit
     }
 
-    pub(crate) fn clear(&mut self) {
+    /// [A10] Trusted body (`HashMap::clear` / `HashSet::clear` reached through
+    /// `DerefMut` have no vstd model here): the tracker is emptied, what
+    /// `confchange::restore` starts from.
+    #[verifier::external_body]
+    pub(crate) fn clear(&mut self)
+        ensures
+            self.wf(),
+            self.progress@ == Map::<u64, Progress>::empty(),
+            self.votes@ == Map::<u64, bool>::empty(),
+            self.conf.voters.incoming_view() == Set::<u64>::empty(),
+            self.conf.voters.outgoing_view() == Set::<u64>::empty(),
+            self.conf.learners@ == Set::<u64>::empty(),
+            self.conf.learners_next@ == Set::<u64>::empty(),
+            !self.conf.auto_leave,
+            self.max_inflight == old(self).max_inflight,
+            self.group_commit == old(self).group_commit,
+    {
         self.progress.clear();
         self.conf.clear();
         self.votes.clear();

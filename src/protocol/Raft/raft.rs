@@ -378,15 +378,18 @@ verus! {
     /// [A10] A follower receives a snapshot at its term (raft-rs `restore`, in
     /// `step_follower`: a higher term steps the node down first, a candidate at
     /// the same term steps aside first, a lower term is a dropped packet).
-    /// Three outcomes: below its commit index, nothing changes; else, if the
-    /// log matches the snapshot's position, only the commit index moves there;
-    /// else the log becomes the prefix, the commit index its length, and the
-    /// configuration is recomputed from it. A matching snapshot never
-    /// truncates the log (raft-rs replaces even a matching log for a node
-    /// that asked for the snapshot, `request_snapshot`; the request is made
-    /// at the node's last index, so the replacement is the same log, but the
-    /// node cannot know that locally: the request stays outside the gate).
-    /// The reply is an AppendResponse at the commit index after the step.
+    /// Three outcomes: the follower declines it and nothing changes (raft-rs:
+    /// below its commit index, or a snapshot whose configuration does not
+    /// contain it; any reason is allowed); else, if the log matches the
+    /// snapshot's position, only the commit index moves there; else the log
+    /// becomes the prefix, the commit index its length, and the configuration
+    /// is recomputed from it. A matching snapshot never truncates the log
+    /// (raft-rs replaces even a matching log for a node that asked for the
+    /// snapshot, `request_snapshot`; the request is made at the node's last
+    /// index, so the replacement is the same log, but the node cannot know
+    /// that locally: the request stays outside the gate). The reply is an
+    /// AppendResponse at the commit index after the step, claiming a match
+    /// there when it is a real position (at 0 it claims none).
     pub open spec fn LInstallSnapshot(
         s: LState, s_: LState, c: LConstants,
         term: int, index: int, snap_term: int, prefix: Seq<LLogEntry>,
@@ -397,22 +400,22 @@ verus! {
         &&& prefix.len() == index
         &&& index >= 1
         &&& prefix[index - 1].term == snap_term
-        &&& (if index < s.commit_index {
-                s_ == s
-            } else if index <= s.log.len() && s.log[index - 1].term == snap_term {
-                s_ == (LState { commit_index: index, ..s })
-            } else {
-                s_ == (LState {
-                    log: prefix,
-                    commit_index: index,
-                    config: prefix_config(c, prefix).0,
-                    outgoing: prefix_config(c, prefix).1,
-                    conf_index: last_conf_index(prefix),
-                    ..s
-                })
-            })
+        &&& ({
+            ||| s_ == s
+            ||| (s.commit_index <= index <= s.log.len() && s.log[index - 1].term == snap_term
+                    && s_ == (LState { commit_index: index, ..s }))
+            ||| (s.commit_index <= index && !(index <= s.log.len() && s.log[index - 1].term == snap_term)
+                    && s_ == (LState {
+                        log: prefix,
+                        commit_index: index,
+                        config: prefix_config(c, prefix).0,
+                        outgoing: prefix_config(c, prefix).1,
+                        conf_index: last_conf_index(prefix),
+                        ..s
+                    }))
+        })
         &&& sent_packets == seq![LRaftMessage::AppendResponse {
-            term: s.current_term, success: true, match_index: s_.commit_index, follower: c.my_id, read_ctx: 0int,
+            term: s.current_term, success: s_.commit_index > 0, match_index: s_.commit_index, follower: c.my_id, read_ctx: 0int,
         }]
     }
 

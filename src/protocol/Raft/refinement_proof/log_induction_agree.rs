@@ -307,8 +307,7 @@ verus! {
                 &&& st.kind->InstallSnapshot_term == s.current_term
                 &&& !(s_.role is Leader)
                 &&& 1 <= index <= ds.commit_log.len()
-                &&& (index < s.commit_index ==> s_ == s)
-                &&& (index >= s.commit_index ==> s_.commit_index == index)
+                &&& (s_ == s || (index >= s.commit_index && s_.commit_index == index))
                 &&& prefix_eq(s_.log, ds.commit_log, s_.commit_index)
             }),
     {
@@ -322,8 +321,7 @@ verus! {
         let cl = ds.commit_log;
         assert(1 <= index <= cl.len());
         assert(cl[index - 1].term == snap_term);
-        if index < s.commit_index {
-            assert(s_ == s);
+        if s_ == s {
         } else if index <= s.log.len() && s.log[index - 1].term == snap_term {
             assert(s_.log == s.log && s_.commit_index == index);
             assert(log_from_leaders(ds, s.log));
@@ -365,7 +363,7 @@ verus! {
         assert(ds.network.contains(pkt));
         let index = st.kind->InstallSnapshot_index;
         assert(pkt.msg == LRaftMessage::Snapshot { term: st.kind->InstallSnapshot_term, index, snap_term: st.kind->InstallSnapshot_snap_term, prefix: st.kind->InstallSnapshot_prefix });
-        if index < s.commit_index {
+        if s_ == s {
             let t0 = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
                 ds.term_log.dom().contains(ti) && ti <= s.current_term && s.commit_index <= ds.term_commit[ti];
             assert(ds.term_log.dom().contains(t0) && t0 <= s.current_term && s_.commit_index <= ds.term_commit[t0]);

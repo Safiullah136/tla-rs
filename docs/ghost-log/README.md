@@ -167,12 +167,13 @@ ported into `src/ports/raftrs/` with 98% of its lines kept verbatim (A1).
   in the verified code is unreachable.
 - **Coverage.** Inside the gate: elections with pre-vote, priority, check-quorum and leader transfer; log
   replication with batching and flow control; commit, including group commit; proposal forwarding; ReadIndex
-  reads in Safe mode; single-node membership changes (A9-1), including a follower applying its own removal.
+  reads in Safe mode; membership changes (A9: single voter changes, joint consensus, learners), including a
+  follower applying its own removal; snapshots and log compaction (A10).
   Still outside: a leader applying its own removal (raft-rs aborts on it; the host must step it down first),
-  joint consensus (A9-2), learners, snapshots and log compaction (A10), restarting from existing storage,
-  `batch_append`, and lease-based reads (permanently).
-- **Fidelity and cost.** Differential testing gives byte-identical traces in all 112 scenarios (3 and 5
-  nodes, seven configurations, eight seeds each). With the ghost code erased, the verified port runs 16–23%
+  `request_snapshot`, asynchronous log fetching, restarting from existing storage, `batch_append`, and
+  lease-based reads (permanently).
+- **Fidelity and cost.** Differential testing gives byte-identical traces in all 160 scenarios (3 and 5
+  nodes, ten configurations, eight seeds each). With the ghost code erased, the verified port runs 16–23%
   faster than the original on the cluster benchmarks; the gains come from no-op logging, storage without a
   lock and cheaper message construction, not from the verification. A five-node host runs the port over TCP.
 - **Findings.** The work turned up seven problems in raft-rs, all flagged by the verifier. Five are witnessed by
@@ -230,7 +231,7 @@ below.
 | A7 | Cheap extensions outside the gate: relaxing the rule for gated-out messages, pre-vote + priority, group commit, forwarding / transfer / check_quorum, batching | Done 2026-09-22 (`batch_append` stays outside the gate; `skip_bcast_commit` came inside on 2026-09-24, `raftrs/port-audit.md` §6.9) | Same as above; ledger in `raftrs/port-audit.md` §6.1–§6.5 |
 | A8 | ReadIndex (Safe mode, the strong tier: the spec gains read actions and linearizable reads are proved as `ReadsLinearizable`; `read_only.rs` enters the verified region) | Done 2026-09-23 (lease read permanently out of scope) | Same as above; ledger in `raftrs/port-audit.md` §6.6, theorem in `spec/raft-spec.md` §4 |
 | A9 | Membership change + learners (touches the foundations: the rank index space, c_bound) | A9-1 (single-node changes) done 2026-09-27: spec, composition and safety proof, three cuts into the port (static configuration, dynamic changes, a node's own removal); A9-2 (joint consensus) and learners to do | `spec/raft-spec.md` §7; ledger in `raftrs/port-audit.md` §6.7–§6.8, §6.13 |
-| A10 | Snapshot / compaction + request_snapshot (depends on A9) | To do | Same as above |
+| A10 | Snapshot / compaction (depends on A9) | Done 2026-09-28 (`request_snapshot` and asynchronous log fetching left outside) | Same as above |
 
 Key to code labels: `[A2 R1]` is the A2-era marker for "function body not yet verified"; `R2c` is the
 third batch of A2 records (the ReadIndex entry precondition takes its name from it); `[A3]` and

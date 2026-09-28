@@ -71,7 +71,9 @@ impl Configuration {
     }
 
     /// Returns the MajorityConfig as a slice.
-    pub fn raw_slice(&self) -> Vec<u64> {
+    pub fn raw_slice(&self) -> (out: Vec<u64>)
+        ensures out@.to_set() == self.voters_view(), // [A10]
+    {
         set_to_vec(&self.voters) // [port, T3] `self.voters.iter().cloned().collect()`
     }
 

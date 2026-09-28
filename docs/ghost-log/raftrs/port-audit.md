@@ -788,6 +788,46 @@ Verification: 2,157 items on pinned 0.2026.08.02 and rolling 0.2026.09.27, 0 aut
 unchanged; differential tests 144/144 (cfg 8 added); diff-2 lint 0; transpiler tests, clippy, fmt and the
 model-check drift job green.
 
+### 6.16 A10-2: snapshots and log compaction, the port (2026-09-28)
+
+Compaction and snapshots enter the verified region. The spec's log stays one complete sequence (§9 of the
+spec); the port makes the log view total and reads a snapshot as the committed prefix it stands for.
+
+| Site | Change |
+|---|---|
+| `storage.rs` | `MemStorageCore.hist` (ghost): the entry at every position `1..=last_index`, kept across `compact` and reset by `apply_snapshot` to the snapshot's prefix; `spec_entry_*` read it, so a compacted position still has its entry. `spec_snapshot_index` (the store's snapshot; `term` answers there and nowhere else below the window), `spec_conf_state`; `compact` / `apply_snapshot` / `snapshot` trusted with contracts (the window, the history, the snapshot's position, term, `ConfState` and ghost prefix) |
+| `eraftpb.rs` | `Snapshot.prefix` (ghost; hand-written `Debug` / `PartialEq`, since `Ghost` derives neither), `prefix_ok`, `set_metadata_index`, `ConfState::same_as`, `conf_state_eq` with a contract |
+| `log_unstable.rs` | a pending snapshot carries `prefix_ok`; `maybe_term` answers for the pending snapshot's position |
+| `raft_log.rs` | `uncompacted` removed. `spec_term_at` / `spec_data_at` / `spec_type_at` read a pending snapshot's prefix below the window; `dummy_term_known` / `term_known` / `term_answered` / `match_exact` say which positions the code can look up (`term`, `match_term`, `find_conflict`, `find_conflict_by_term`, `maybe_append`, `maybe_commit`, `commit_info`, `last_term` re-contracted on them); `wf` keeps the dummy position known when nothing above it is committed; `stable_snap` takes the host's snapshot contract (`persisted_snapshot_matches`) and keeps the log view; `restore` functional (the log becomes the prefix); `snapshot` (the pending one, or the store's) verified; `spec_apply_upper`; every contract exposes the window's start and the persisted position where a write moves them |
+| `coupling.rs` | `gate_base`: no `uncompacted`; `conf_applied_floor` (every configuration entry up to the applied cursor or a pending snapshot's end is applied); the candidate's election guard from `conf_g` (the spec's `committed_confs_applied`); `persisted < offset`; `store_hs_core_ok` (B42); a pending snapshot is `snapshot_ok` (B40); progress in the `Snapshot` state allowed (`pending_snapshot` at most the log's end). `msg_view` / `send_label` / `lemma_leader_send_action` for `MsgSnapshot` (`LSendSnapshot`); `install_reply_view`; `snapshot_ok` (wire / ghost halves), `conf_state_matches`, `cs_shape_ok`; `snap_kept` (what a step leaves of a pending snapshot, on every dispatcher's contract) |
+| `raft.rs`, leader side | `prepare_send_snapshot` verified (`snapshot_payload_ok`); `maybe_send_append` sends an append or a snapshot (`snapshot_send_ok`), a failed read means the follower's next position was compacted away; `handle_snapshot_status` verified (progress-only); `on_persist_snap` against the invariant; `store_hs_core_ok` in `send_pre` |
+| `raft.rs`, follower side | `handle_snapshot` and `restore` verified: the three outcomes of `LInstallSnapshot` closed inside `restore` with the reply recorded, the wire reply its copy (`lemma_wire_ok_copy`); `confchange::restore` through `restore_gated` (a trusted exact contract, as the Changer's); a candidate steps aside first (as for an append); `hup`'s scan from the floor (B39); the reject scan's abort discharged by B38 |
+| `raw_node.rs` | a Ready may carry a snapshot: `persist_records_ok` / `persist_storage_ok` (the store applied it, with the prefix the Ready carried; the hard state is the host's, B42) and `persist_records_check`; `commit_ready` stabilizes the snapshot then the entries; `on_persist_ready` / `advance*` take `snap_records_ok` (B43, `advance_checked` decides it); `ready`'s two snapshot assertions discharged (`wf`: the apply cursor never runs past a pending snapshot; B44); `report_snapshot` inside; `config_in_gate`: `max_apply_unpersisted_log_limit == 0` (B44) |
+| `tracker.rs`, `quorum/*.rs`, `confchange/restore.rs` | `clear` (trusted contract), `to_conf_state` and `raw_slice` with contracts, `restore_gated` |
+
+**Two spec changes came out of the port** (`spec/raft-spec.md` §9.2): a follower may decline any snapshot
+(raft-rs ignores one whose configuration does not contain it: outcome (i) is no longer tied to "below the
+commit index"), and the install reply's `success` is `commit_index' > 0` (raft-rs replies with its commit
+index, and the wire reads an index 0 as no match). The A10-1 proof was re-verified under both.
+
+**Differential test cfg 9**: a node's store is compacted up to its applied index at random (raft-rs's
+`compact` contract), and the partitions of every configuration then make followers fall behind a
+compacted leader, which sends snapshots; the trace records the compaction, the snapshot a Ready carries and
+the snapshot messages. The host applies a Ready's snapshot before its entries (raft-rs's order).
+
+**What the verifier flagged.** Three sites turned into boundary rows, one into a finding: the reject scan
+walks into compacted positions (B38: a correct leader's prev carries a term at least the committed entry's,
+which the boundary decides), a campaign scans the log from an applied cursor that a persisted, unapplied
+snapshot has compacted away (B39, Finding 8, witnessed upstream), a snapshot's position, term and
+configuration (B40), and the two `ready` assertions on a pending snapshot (the apply cursor and the
+applied-unpersisted limit, B44). `MemStorage` answers `term(first_index − 1)` only when that position is its
+snapshot's, although the `Storage` trait's documentation promises the term of the entry before
+`first_index`; the port states what `MemStorage` does (`spec_snapshot_index`) and shows the code never needs
+more (a compaction stops at the applied index, so the commit index stays inside the window; `RaftLog::wf`).
+Verification: 2,184 items on pinned 0.2026.08.02 and rolling 0.2026.09.27, 0 auto-trigger
+notes; regeneration unchanged; differential tests 160/160 (cfg 9 added); diff-2 lint 0; transpiler tests,
+clippy, fmt and the model-check drift job green.
+
 ## 7. diff-2 rules (in force from A3)
 
 - Instrumentation only adds lines: every `+` line of `git diff <A2 baseline> -- src/ports/raftrs` must be

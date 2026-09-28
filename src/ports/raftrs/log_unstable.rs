@@ -72,6 +72,9 @@ impl Unstable {
         &&& self.offset >= 1
         &&& self.snapshot is Some && self.snapshot.unwrap().spec_metadata().index == 0
                 ==> self.snapshot.unwrap().spec_metadata().term == 0
+        // [A10] a pending snapshot carries the log prefix it stands for (the ghost
+        // its sender attached): the entries at 1..=index, the last with its term
+        &&& self.snapshot is Some ==> self.snapshot.unwrap().prefix_ok()
     }
 
     /// Creates a new log of unstable entries.
@@ -124,6 +127,9 @@ impl Unstable {
             self.offset <= idx < self.offset + self.entries.len() ==> r == Some(self.entries@[idx - self.offset].term),
             idx >= self.offset + self.entries.len() ==> r is None,
             self.snapshot is None && idx < self.offset ==> r is None,
+            // [A10] below the window a pending snapshot answers for its own position only
+            self.snapshot is Some && idx < self.offset ==>
+                r == (if idx == self.snapshot.unwrap().spec_metadata().index { Some(self.snapshot.unwrap().spec_metadata().term) } else { None::<u64> }),
     {
         if idx < self.offset {
             let snapshot = self.snapshot.as_ref()?;
@@ -260,7 +266,9 @@ impl Unstable {
             old(self).wf(),
             snap.spec_metadata().index < u64::MAX,
             snap.spec_metadata().index == 0 ==> snap.spec_metadata().term == 0,
+            snap.prefix_ok(), // [A10]
         ensures self.wf(), self.offset == snap.spec_metadata().index + 1, self.snapshot == Some(snap),
+            self.entries.len() == 0,
     {
         self.entries.clear();
         self.entries_size = 0;

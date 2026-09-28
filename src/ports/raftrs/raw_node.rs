@@ -378,15 +378,50 @@ pub struct RawNode<T: Storage> {
 impl<T: Storage> RawNode<T> {
     /// [port, A2] Well-formedness: the node is well-formed and the applied
     /// cursor stays inside the index space.
-    // [A3] The node's invariant carries the ghost-log coupling (`Raft::inv`);
-    // inside the gate no Ready ever carries a snapshot.
+    // [A3] The node's invariant carries the ghost-log coupling (`Raft::inv`).
+    // [A10] A Ready may carry a snapshot: the apply cursor never runs past a
+    // pending one (raft-rs's `ready` asserts it).
     pub open spec fn wf(&self) -> bool {
         &&& self.raft.inv()
         &&& self.commit_since_index < u64::MAX
-        &&& forall|i: int| 0 <= i < self.records@.len() ==> (#[trigger] self.records@[i]).snapshot is None
         // [0b-0] the apply cursor sits between what is applied and what is committed:
         // `advance_apply` hands it to `commit_apply`, which aborts outside that range
         &&& self.raft.r.raft_log.applied <= self.commit_since_index <= self.raft.r.raft_log.committed
+        &&& self.raft.r.raft_log.unstable.snapshot is Some ==>
+                self.commit_since_index <= self.raft.r.raft_log.unstable.snapshot.unwrap().spec_metadata().index
+    }
+
+    /// [A10 B43] The snapshot records not yet reported persisted name positions at or
+    /// below the commit index and below the unstable window (what `on_persist_snap`
+    /// asserts; true in every run, decided in exec by `advance_checked`).
+    pub open spec fn snap_records_ok(&self) -> bool {
+        forall|i: int| 0 <= i < self.records@.len() && (#[trigger] self.records@[i]).snapshot is Some ==>
+            self.records@[i].snapshot.unwrap().0 <= self.raft.r.raft_log.committed
+            && self.records@[i].snapshot.unwrap().0 < self.raft.r.raft_log.unstable.offset
+    }
+
+    /// [A10 B43] `snap_records_ok` decided in exec.
+    pub fn snap_records_check(&self) -> (r: bool)
+        requires self.wf(),
+        ensures r ==> self.snap_records_ok(),
+    {
+        let committed = self.raft.raft_log.committed;
+        let offset = self.raft.raft_log.unstable.offset;
+        let mut i: usize = 0;
+        while i < self.records.len()
+            invariant i <= self.records@.len(), committed == self.raft.r.raft_log.committed, offset == self.raft.r.raft_log.unstable.offset,
+                forall|j: int| 0 <= j < i && (#[trigger] self.records@[j]).snapshot is Some ==>
+                    self.records@[j].snapshot.unwrap().0 <= committed && self.records@[j].snapshot.unwrap().0 < offset,
+            decreases self.records@.len() - i,
+        {
+            if let Some((sidx, _)) = self.records[i].snapshot {
+                if sidx > committed || sidx >= offset {
+                    return false;
+                }
+            }
+            i += 1;
+        }
+        true
     }
 
     /// [0b-0] `rd` is the `Ready` this node last handed out and nothing was stepped
@@ -412,7 +447,15 @@ impl<T: Storage> RawNode<T> {
         &&& {
             let rec = self.records@.last();
             let rl = self.raft.r.raft_log;
-            &&& rec.snapshot is Some ==> rl.store.spec_last_index() + 1 == rl.unstable.offset
+            // [A10] a snapshot record: the pending snapshot is the recorded one, the store
+            // starts right after it and ends at it unless the record's entries went in behind
+            &&& rec.snapshot is Some ==> {
+                &&& rl.unstable.snapshot is Some
+                &&& rl.unstable.snapshot.unwrap().spec_metadata().index == rec.snapshot.unwrap().0
+                &&& rl.store.spec_first_index() == rec.snapshot.unwrap().0 + 1
+                &&& rl.store.spec_last_index() >= rec.snapshot.unwrap().0
+                &&& rec.last_entry is None ==> rl.store.spec_last_index() == rec.snapshot.unwrap().0
+            }
             &&& rec.snapshot is None ==> rl.unstable.snapshot is None
             &&& rec.last_entry is Some ==> {
                 &&& rl.unstable.entries.len() > 0
@@ -427,8 +470,17 @@ impl<T: Storage> RawNode<T> {
     /// it was given. Not decidable here (it is a property of the storage
     /// implementation); the one clause of the contract that stays trusted.
     pub open spec fn persist_storage_ok(&self) -> bool {
-        self.records@.len() > 0 && self.records@.last().last_entry is Some ==>
+        &&& self.records@.len() > 0 && self.records@.last().last_entry is Some ==>
             self.raft.r.raft_log.persisted_window_matches()
+        // [A10] a snapshot record: the store applied that snapshot (its snapshot position
+        // is the record's) with the prefix the Ready's snapshot carried
+        &&& self.records@.len() > 0 && self.records@.last().snapshot is Some ==> {
+            &&& self.raft.r.raft_log.store.spec_snapshot_index() == self.records@.last().snapshot.unwrap().0
+            &&& self.raft.r.raft_log.persisted_snapshot_matches()
+        }
+        // [A10 B42] the hard state the host persisted is the one this node handed out, in
+        // Ready order (see `RaftCore::store_hs_core_ok`)
+        &&& self.raft.r.store_hs_core_ok()
     }
 
     pub open spec fn persist_contract(&self) -> bool {
@@ -449,10 +501,16 @@ impl<T: Storage> RawNode<T> {
             return false;
         }
         let store_last = match self.raft.store().last_index() { Ok(i) => i, Err(_) => { return false; } };
+        let store_first = match self.raft.store().first_index() { Ok(i) => i, Err(_) => { return false; } };
         let offset = self.raft.raft_log.unstable.offset;
         let win = self.raft.raft_log.unstable.entries.len();
         if let Some((sidx, _)) = rec.snapshot {
-            if store_last == u64::MAX || store_last + 1 != offset {
+            // [A10] the pending snapshot is the recorded one and the store applied it
+            let pending = match self.raft.raft_log.unstable_snapshot() { Some(s) => s.get_metadata().index == sidx, None => false };
+            if !pending || sidx == u64::MAX || store_first != sidx + 1 || store_last < sidx {
+                return false;
+            }
+            if rec.last_entry.is_none() && store_last != sidx {
                 return false;
             }
         } else if self.raft.raft_log.unstable.snapshot.is_some() {
@@ -478,6 +536,7 @@ impl<T: Storage> RawNode<T> {
     #[verifier::external_body]
     pub fn new(config: &Config, store: T, logger: &Logger) -> (r: Result<Self>)
         requires store.wf(), config.max_inflight_msgs <= usize::MAX / 2, config.applied < u64::MAX,
+            store.spec_first_index() - 1 == store.spec_snapshot_index(), // [A10] `Raft::new`
         ensures r is Ok ==> r.unwrap().wf(),
     {
         assert_ne!(config.id, 0, "config.id must not be zero");
@@ -508,6 +567,7 @@ impl<T: Storage> RawNode<T> {
         &&& !c.batch_append
         &&& c.applied == 0
         &&& c.max_inflight_msgs <= usize::MAX / 2
+        &&& c.max_apply_unpersisted_log_limit == 0   // [A10 B44] raft-rs's default: only persisted entries are applied
     }
 
     pub fn config_in_gate(c: &Config) -> (r: bool)
@@ -518,6 +578,7 @@ impl<T: Storage> RawNode<T> {
             && !c.batch_append
             && c.applied == 0
             && c.max_inflight_msgs <= usize::MAX / 2
+            && c.max_apply_unpersisted_log_limit == 0 // [A10 B44]
     }
 
     /// [A3] The constructor the certificate covers: the configuration is
@@ -624,11 +685,8 @@ impl<T: Storage> RawNode<T> {
     pub fn gated_msg_type(t: MessageType) -> (r: bool)
         ensures r == crate::ports::raftrs::raft::gated_msg_type_spec(t),
     {
-        matches!(
-            t,
-            MessageType::MsgSnapshot
-                | MessageType::MsgSnapStatus
-        )
+        false // [A10] no type is gated any more
+
     }
 
     /// [A3] `step` behind the network-boundary validator: gated message
@@ -644,6 +702,9 @@ impl<T: Storage> RawNode<T> {
             // [A9 B34] a configuration proposal names a node of the initial
             // configuration (the universe is ghost: the caller's contract)
             old(self).raft.propose_in_universe(m),
+            // [A10 B40] a snapshot's ghost half is the caller's
+            (m.msg_type == MessageType::MsgSnapshot && m.snapshot is Some)
+                ==> crate::ports::raftrs::coupling::snapshot_ok_ghost(old(self).raft.universe(), old(self).raft.c@, m.snapshot.unwrap()),
         ensures self.wf(),
     {
         if Self::gated_msg_type(m.get_msg_type()) {
@@ -672,6 +733,9 @@ impl<T: Storage> RawNode<T> {
         ensures self.wf(),
     {
         if !self.persist_records_check(rd.number()) {
+            return Err(Error::PersistContractViolated);
+        }
+        if !self.snap_records_check() { // [A10 B43]
             return Err(Error::PersistContractViolated);
         }
         Ok(self.advance(rd))
@@ -709,6 +773,7 @@ impl<T: Storage> RawNode<T> {
     /// needs to be handled.
     pub fn tick(&mut self) -> bool
         requires old(self).wf(), old(self).raft.headroom(), old(self).raft.singleton_persisted(), // [0b-0 B23]
+            old(self).raft.snapshot_applied(), // [A10 B39]
         ensures self.wf(),
     {
         self.raft.tick()
@@ -718,6 +783,7 @@ impl<T: Storage> RawNode<T> {
     pub fn campaign(&mut self) -> Result<()>
         requires old(self).wf(), old(self).raft.headroom(), old(self).raft.r.promotable,
             old(self).raft.singleton_persisted(), // [0b-0 B23]
+            old(self).raft.snapshot_applied(), // [A10 B39]
         ensures self.wf(),
     {
         let mut m = Message::default();
@@ -896,6 +962,12 @@ impl<T: Storage> RawNode<T> {
         }
         if let Some(e) = rd.committed_entries.last() {
             assert!(self.commit_since_index < e.get_index());
+            proof {
+                // [A10] an entry handed out is applicable (below the persisted position, B44),
+                // hence below a pending snapshot's end (`persisted < offset`)
+                assert(e.index <= self.raft.r.raft_log.spec_apply_upper());
+                assert(self.raft.r.raft_log.spec_apply_upper() <= self.raft.r.raft_log.persisted);
+            }
             self.commit_since_index = e.get_index();
         }
 
@@ -920,8 +992,10 @@ impl<T: Storage> RawNode<T> {
         requires old(self).wf(),
             // [0b-0 B23] raft-rs's assertion on a fresh leader: the vote that won was sent after
             // the host persisted its Ready, so no record with entries is still pending
+            // ([A10] and no record with a snapshot: a snapshot is installed as a follower)
             (old(self).prev_ss.raft_state != StateRole::Leader && old(self).raft.r.state == StateRole::Leader) ==>
-                forall|i: int| 0 <= i < old(self).records@.len() ==> (#[trigger] old(self).records@[i]).last_entry is None,
+                forall|i: int| 0 <= i < old(self).records@.len() ==>
+                    (#[trigger] old(self).records@[i]).last_entry is None && old(self).records@[i].snapshot is None,
         ensures self.wf(), self.records@.len() > 0,
     {
         // [port, T4-b] `let raft = &mut self.raft` spelled as `self.raft` below;
@@ -943,7 +1017,7 @@ impl<T: Storage> RawNode<T> {
             // [port, T3] `drain(..)` as a pop-front loop; `assert_eq!(x, None)` as `is_none()`
             loop
                 invariant self.wf(), self.raft == old(self).raft,
-                    forall|i: int| 0 <= i < self.records@.len() ==> (#[trigger] self.records@[i]).last_entry is None,
+                    forall|i: int| 0 <= i < self.records@.len() ==> (#[trigger] self.records@[i]).last_entry is None && self.records@[i].snapshot is None,
                 decreases self.records@.len(),
             {
                 let record = match self.records.pop_front() { Some(r) => r, None => break };
@@ -977,10 +1051,16 @@ impl<T: Storage> RawNode<T> {
 
         if let Some(snapshot) = self.raft.raft_log.unstable_snapshot() { // [port, T3] `&<&Option>` pattern flattened
             rd.snapshot = snapshot.clone();
-            assert!(self.commit_since_index <= rd.snapshot.get_metadata().index);
+            assert!(self.commit_since_index <= rd.snapshot.get_metadata().index); // [A10] `wf`
             self.commit_since_index = rd.snapshot.get_metadata().index;
             // If there is a snapshot, the latter entries can not be persisted
             // so there is no committed entries.
+            proof {
+                // [A10] nothing beyond the snapshot is applicable: only persisted entries are
+                // (B44), and the persisted position sits below the window that starts after it
+                assert(self.raft.r.raft_log.spec_apply_upper() <= self.raft.r.raft_log.persisted);
+                assert(self.raft.r.raft_log.persisted < self.raft.r.raft_log.unstable.offset);
+            }
             assert!(
                 !self.raft
                     .raft_log
@@ -1050,6 +1130,7 @@ impl<T: Storage> RawNode<T> {
         false
     }
 
+    #[verifier::rlimit(60)] // [A10] the snapshot record's two-step stabilization (stable_snap, stable_entries)
     fn commit_ready(&mut self, rd: Ready)
         requires old(self).wf(), old(self).persist_contract(), old(self).ready_matches(rd), // [0b-0]
         ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf, self.records == old(self).records,
@@ -1061,6 +1142,9 @@ impl<T: Storage> RawNode<T> {
             self.commit_since_index == old(self).commit_since_index,
             self.prev_hs == old(self).raft.spec_hard_state(),
             self.raft.r.raft_log.log_view() == old(self).raft.r.raft_log.log_view(), self.raft.conf_g == old(self).raft.conf_g, // [A9]
+            // [A10] the window only moves up, and no snapshot is pending afterwards
+            self.raft.r.raft_log.unstable.offset >= old(self).raft.r.raft_log.unstable.offset,
+            self.raft.r.raft_log.unstable.snapshot is None,
     {
         if let Some(ss) = rd.ss {
             self.prev_ss = ss;
@@ -1070,19 +1154,26 @@ impl<T: Storage> RawNode<T> {
         }
         let rd_record = &self.records[self.records.len() - 1]; // [port, T3] `back().unwrap()` (no `back` spec)
         assert!(rd_record.number == rd.number);
-        proof { assert(self.records@[self.records@.len() - 1].snapshot is None); }
         let ghost pre = self.raft;
         let raft = &mut self.raft;
         if let Some((index, _)) = rd_record.snapshot {
             raft.r.raft_log.stable_snap(index);
+            proof {
+                assert(raft.r.raft_log.persisted_window_matches() == pre.r.raft_log.persisted_window_matches());
+                assert(raft.r.raft_log.log_view() == pre.r.raft_log.log_view());
+            }
         }
         if let Some((index, term)) = rd_record.last_entry {
             raft.r.raft_log.stable_entries(index, term);
         }
         proof {
+            assert(self.raft.r.raft_log.log_view() == pre.r.raft_log.log_view());
             assert(self.raft.state_view() == pre.state_view());
             assert(self.raft.match_view() =~= pre.match_view());
             assert(self.raft.votes_view() =~= pre.votes_view());
+            assert(self.raft.gate_base());
+            assert(self.raft.gate_role());
+            assert(self.raft.wf());
             assert(self.raft.inv());
         }
     }
@@ -1104,7 +1195,7 @@ impl<T: Storage> RawNode<T> {
     /// [`Self::has_ready`] and [`Self::ready`] should be called later to handle further
     /// updates that become valid after ready being persisted.
     pub fn on_persist_ready(&mut self, number: u64)
-        requires old(self).wf(),
+        requires old(self).wf(), old(self).snap_records_ok(), // [A10 B43]
         ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf,
             // [0b-0] see `Raft::on_persist_entries`
             self.raft.r.state == old(self).raft.r.state, self.raft.r.term == old(self).raft.r.term,
@@ -1120,7 +1211,9 @@ impl<T: Storage> RawNode<T> {
         let mut snap_index = 0;
         // [port, T3] `while let Some(record) = self.records.front()` (no `front` spec) as an indexed loop
         loop
-            invariant self.wf(), self.raft == old(self).raft, snap_index == 0,
+            invariant self.wf(), self.raft == old(self).raft, self.snap_records_ok(),
+                // [A10] a snapshot record popped names a position `on_persist_snap` accepts
+                snap_index != 0 ==> snap_index <= self.raft.r.raft_log.committed && snap_index < self.raft.r.raft_log.unstable.offset,
             decreases self.records@.len(),
         {
             if self.records.len() == 0 {
@@ -1160,7 +1253,7 @@ impl<T: Storage> RawNode<T> {
     /// Then [`Self::advance_apply`] or [`Self::advance_apply_to`] should be used later to update applying
     /// progress.
     pub fn advance(&mut self, rd: Ready) -> LightReady
-        requires old(self).wf(), old(self).persist_contract(),
+        requires old(self).wf(), old(self).persist_contract(), old(self).snap_records_ok(), // [A10 B43]
             old(self).raft.prs.conf.auto_leave && old(self).raft.r.state == StateRole::Leader ==> old(self).raft.index_headroom(), // [A9-2]
             old(self).ready_matches(rd), // [0b-0]
             // [A9] the host applied every configuration entry the Readies handed it
@@ -1184,6 +1277,7 @@ impl<T: Storage> RawNode<T> {
     #[inline]
     pub fn advance_append(&mut self, rd: Ready) -> LightReady
         requires old(self).wf(), old(self).persist_contract(), old(self).ready_matches(rd), // [0b-0]
+            old(self).snap_records_ok(), // [A10 B43]
         ensures self.wf(), self.raft.prs.conf == old(self).raft.prs.conf,
             // [0b-0] for `advance`: the apply cursor only moves up, nothing is applied here
             self.raft.r.raft_log.applied == old(self).raft.r.raft_log.applied,
@@ -1194,6 +1288,7 @@ impl<T: Storage> RawNode<T> {
             self.raft.r.raft_log.log_view() == old(self).raft.r.raft_log.log_view(), self.raft.conf_g == old(self).raft.conf_g, // [A9]
     {
         self.commit_ready(rd);
+        proof { assert(self.snap_records_ok()); } // [A10 B43] kept: the window only moved up
         self.on_persist_ready(self.max_number);
         let mut light_rd = self.gen_light_ready();
         if self.raft.state != StateRole::Leader && !light_rd.messages().is_empty() {
@@ -1306,8 +1401,9 @@ impl<T: Storage> RawNode<T> {
     }
 
     /// ReportSnapshot reports the status of the sent snapshot.
+    /// [A10] Inside the gate: a local MsgSnapStatus (progress-only at the leader).
     pub fn report_snapshot(&mut self, id: u64, status: SnapshotStatus)
-        requires old(self).wf(), outside_gate(),
+        requires old(self).wf(),
         ensures self.wf(),
     {
         let rej = status == SnapshotStatus::Failure;

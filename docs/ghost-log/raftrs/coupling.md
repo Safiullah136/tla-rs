@@ -82,7 +82,8 @@ raft.tla). Direct coupling does not close, so we use "role-frozen" views instead
 | `MsgHup` / `MsgBeat` / `MsgPropose` (local) | open a group with a `Tick` trigger | not network messages; they do not enter the view |
 | `MsgRequestPreVote{term, from, index, log_term, commit, commit_term}` (A7-2) | `CommitInfo{term: term − 1, commit, commit_term}` (one component: the pre-vote round itself changes no modeled state, and the model sees only the commit position it carries) | built by `campaign_kind(PreElection)`, with `term = self.term + 1`; on the spec side it is `LShareCommit` (since 2026-09-24; before that it was a `PreVote` message) |
 | `MsgRequestPreVoteResponse{term, from, reject, commit, commit_term}` (A7-2) | reject: `CommitInfo{term, commit, commit_term}`; grant: not modeled (a zero-component message: `msg_view_count` is 0, and no Recv group is opened on receipt: `recv_modeled`) | on the grant path commit is 0/0 (B24; this is now the premise of the view convention that treats grant replies as zero-component messages) |
-| `MsgSnapshot`, `MsgSnapStatus`, `MsgUnreachable`, `MsgTransferLeader`, `MsgTimeoutNow`, `MsgReadIndex`, `MsgCheckQuorum` | none | unmodeled types: zero-semantics messages, outside the certificate (E1 as amended in A7-1); `MsgReadIndex` (a local or forwarded read request) opens a Tick group on the leader side that closes `LReadRequest` |
+| `MsgSnapshot{term, from, snapshot}` (A10) | `Snapshot{term, index: snapshot.index, snap_term: snapshot.term, prefix: ents_view(snapshot.prefix)}` | `prefix` is the snapshot's ghost field (`Snapshot.prefix`: the sender fills it from its log in `RaftLog::snapshot`, it travels with the message, the pending snapshot and the Ready, down to the storage's `apply_snapshot`). The wire carries the data and the `ConfState`, which the view does not read: B40 ties the `ConfState` to the prefix's fold. A message without a snapshot reads as one at position 0, which the boundary refuses |
+| `MsgSnapStatus`, `MsgUnreachable`, `MsgTransferLeader`, `MsgTimeoutNow`, `MsgReadIndex`, `MsgCheckQuorum` | none | unmodeled types: zero-semantics messages, outside the certificate (E1 as amended in A7-1); `MsgReadIndex` (a local or forwarded read request) opens a Tick group on the leader side that closes `LReadRequest` |
 
 `send()` fills in `m.term = self.term` for every non-vote message, so the `term` of each AppendEntries or
 response is the current term at send time, matching the `term` field of the spec message.
@@ -340,7 +341,7 @@ The three A9 membership actions (`LLoadConfig` / `LProposeConfChange` / `LApplyC
 | B11 | composition point | `step(MsgHup)` in `tick_election`, `step(MsgBeat)` in `tick_heartbeat`, `become_leader` + `bcast_append` in `poll`, `send_append*` in `handle_append_response`: several segments per group, nested calls | follow the "expected consecutive segments" discipline: the group opens at the entry of `step` / `tick` / `propose` / `on_persist_entries` / `advance` and is `fully_closed` at the exit; internal calls only close segments and never open groups |
 | B12 | boundary condition (found while building A3) | raft-rs treats `term == 0` as a local message and skips the term check; the spec sends a term-0 AppendEntries down the stale/reject path | `step_pre`: the six modeled types ⟹ `m.term > 0`; conversely, MsgHup / MsgBeat / MsgUnreachable / MsgPropose ⟹ `m.term == 0` (raft-rs's own convention: `send` does not attach a term to Propose) |
 | B13 | boundary condition | messages a node sends to itself: a candidate that receives a RequestVote with `from == id` would grant it because `vote == from`, while the spec's grant requires Follower; `from == 0` would make `vote = 0` conflict with `has_voted = true` | `step_pre`: modeled type ⟹ `m.from != id ∧ m.from != 0` |
-| B14 | boundary condition | `MsgAppendResponse.request_snapshot != 0` would push the progress into the snapshot-request state (outside the gate) | `step_pre`: `MsgAppendResponse ⟹ request_snapshot == INVALID_INDEX`; `gate` invariant: every progress has no snapshot request, `pending_snapshot == 0`, and a state other than Snapshot |
+| B14 | boundary condition | `MsgAppendResponse.request_snapshot != 0` would push the progress into the snapshot-request state (outside the gate) | `step_pre`: `MsgAppendResponse ⟹ request_snapshot == INVALID_INDEX`; `gate` invariant: every progress has no snapshot request (A10: the `Snapshot` progress state and `pending_snapshot` are inside the gate; a pending snapshot position is at most the log's end) |
 | B15 | boundary condition | the spec's LClientRequest appends one entry at a time; `RawNode::propose` builds a single EntryNormal | `step_pre`: `MsgPropose ⟹ entries.len() == 1 ∧ EntryNormal ∧ term == 0` |
 | B16 | corner case | raft-rs's `find_conflict` treats an entry "past the end, with term 0" as already present (it matches `term(idx > last) == 0`), whereas the spec would append it | `append_msg_wf`: every entry has `term > 0` (a leader's entries always have term ≥ 1); dual to B10: `index == 0 ⟹ log_term == 0` |
 | B17 | view | the `index` of a reject response is the rejected prev position (a backoff hint), while the spec's reject response has `match_index = 0` | `msg_view`: `reject ⟹ match_index = 0` (a choice of view, no spec change) |
@@ -362,6 +363,13 @@ The three A9 membership actions (`LLoadConfig` / `LProposeConfChange` / `LApplyC
 | B35 | host contract (A9) | a **leader** does not apply its own removal (`gate_role`: a leader is promotable, i.e. a voter of its configuration): raft-rs keeps such a leader in office with no progress of its own and aborts on the next persist or commit (findings.md 5 and 6); TiKV has the leader step down instead. Removing the last voter (raft-rs refuses). Until 2026-09-27 the gate asked this of every node (`gate_base` required `voters ∋ id`); a follower's own removal is inside the gate since (`promotable` becomes false, `wf` no longer ties it to the role). ~~the leader has unanswered reads at apply time~~; brought inside the gate on 2026-09-25: `LReadAnswer` checks the quorum against the current configuration, and the re-check in `post_conf_change` is exactly that action (`settle_reads` is verified) | `Raft::apply_pre(cc)`: a requires of `RawNode::apply_conf_change_v2`. A9-2: likewise a leader does not apply a leave of a joint configuration whose incoming half it is not in, nor its own demotion to learner (the same abort: raft-rs's `post_conf_change` keeps a "removed or demoted" leader in office); entering joint keeps it a voter of the outgoing half. "Removing the last voter" is no longer a host promise: a change the changer refuses (that one, a simple change while joint, a leave while stable) is raft-rs's error, read as the spec's no-op apply (`Ok ⟺ change_applies`) |
 | B36 | boundary condition (A9, 2026-09-27) | `MsgHup` at a node that is not promotable (it applied its own removal): upstream `hup` does not check `promotable` (etcd's does), so `campaign()` on a removed node runs an election it can win and then aborts in `become_leader` (findings.md 7); the spec's `LTimeout` requires a voter (`timeout_ok`) | `step_pre`: `MsgHup ⟹ promotable`; `valid_incoming` decides and refuses it (`tick_election` never campaigns at a non-promotable node, as upstream) |
 | B37 | caller precondition (A9-2) | the automatic leave: a leader that applies a joint entry proposed with `auto_leave` (the Auto or Implicit transition) appends the leave itself inside `commit_apply`, i.e. during `advance` / `advance_apply*`, and an append needs index headroom (the log's last index plus two fits in a u64; raft-rs would wrap) | `auto_leave ∧ Leader ⟹ index_headroom()`, a requires of `advance` / `advance_checked` / `advance_apply` / `advance_apply_to` (trivially true in any real run) |
+| B38 | boundary condition (A10) | the reject scan: on a prev that does not match, raft-rs's `handle_append_entries` walks down from prev while the terms exceed the message's `log_term` (`find_conflict_by_term`) and aborts if it walks into a position whose term the store no longer has (a store keeps the term of its snapshot's position only; after a compaction past it, `first_index − 1` has none). A correct leader's prev at or beyond the follower's commit index carries a term at least the committed entry's (leader completeness), so the scan stops at the commit index at the latest | `step_pre`: `MsgAppend ∧ prev ≥ committed ∧ committed ≥ first_index ⟹ term(committed) ≤ log_term`; `valid_incoming` decides it (`term(committed)` is always answered) |
+| B39 | boundary condition (A10) | a campaign after a persisted, unapplied snapshot: `hup` scans for unapplied configuration entries from `applied + 1` (or from a pending snapshot's end), and a snapshot that the host persisted (`stable_snap`) but has not applied yet has compacted that away; the scan aborts (Finding 8) | `step_pre`: `MsgHup` / `MsgTimeoutNow` (at a promotable node) `⟹ snapshot_applied()` (a snapshot is pending, or `applied + 1 ≥ first_index`); a requires of `tick` / `campaign` (`RawNode` too); `valid_incoming` decides it |
+| B40 | boundary condition + caller contract (A10) | a `MsgSnapshot` is one the boundary admits: at a real position (`index ≥ 1`, room for `+ 1`) with a real term (a leader's entries have terms from 1; a term 0 would make a matching test at 0 abort `commit_to`) and a configuration (the wire half, `snapshot_ok_wire`); its ghost prefix describes it (`prefix_ok`: one entry per position, the last with the snapshot's term) and its `ConfState` is the prefix's configuration (`prefix_config`) in a shape raft-rs's `Changer` restores (`cs_shape_ok`) (the ghost half, `snapshot_ok_ghost`) | `step_pre`: `MsgSnapshot ⟹ snapshot is Some ∧ snapshot_ok`; `valid_incoming` decides the wire half and takes the ghost half as its requires (`step_checked` likewise): the composition instantiates it from the sender's `LSendSnapshot` payload, whose port side is B41. A node that the snapshot's configuration does not contain declines it (raft-rs ignores it; the spec lets a follower decline any snapshot) |
+| B41 | host contract (A10) | the sender side of B40: the storage's `snapshot()` is built from the host's persisted hard state and `ConfState` (`MemStorage`: the snapshot at `hard_state.commit`, "we assume all entries up to the commit have been applied", the raft-rs TODO for async apply); its configuration is the prefix's fold only if the host stored the configuration at that commit, which a host that applies committed entries before it takes the next Ready does | not decided by the port: the trusted `Storage::snapshot` contract gives the position, the term, the store's `ConfState` and the entries up to the commit as the ghost prefix; that the `ConfState` is the prefix's configuration is the host's (7.4 item 9) |
+| B42 | host contract (A10) | the hard state the host persisted is one this node handed out, persisted in Ready order: its commit is at most the node's commit index, at most the store's last entry, below the unstable window (the entries up to it were persisted first), and at or above the store's snapshot and the window's start (the host compacts only up to what it applied, which it applied after persisting) | `RaftCore::store_hs_core_ok`, a clause of `gate_base` re-established from the trusted `persist_storage_ok` at every `advance` (`RaftLog::snapshot` reads the store's snapshot under it: a real committed position of the leader's log) |
+| B43 | caller contract, decided in exec (A10) | the snapshot records not yet reported persisted name positions at or below the commit index and below the unstable window: what `on_persist_snap` (raft-rs's two aborts) needs of each record `on_persist_ready` pops; true in every run (a record is made from a pending snapshot at or below commit, and the window never drops to or below the commit index), but the port carries no invariant across `step` for it | `snap_records_ok()`, a requires of `advance` / `advance_append` / `on_persist_ready`; `advance_checked` decides it (`snap_records_check`) |
+| B44 | configuration gate (A10) | `max_apply_unpersisted_log_limit` stays at raft-rs's default 0 inside the gate: only persisted entries are handed out for application, which keeps every entry a Ready hands out below a pending snapshot's end (raft-rs's `ready` asserts "has snapshot but also has committed entries") | `config_in_gate`; `set_max_apply_unpersisted_log_limit` is `outside_gate` |
 | B30 | configuration gate (A7-5) | `try_batching` in `batch_append` can merge new entries into an empty append already in the queue, producing a MsgAppend whose `entries` start below `index + 1` (upstream witness `batch_append_merges_into_empty_append_at_a_different_prev`); this is harmless upstream, but the spec has no packet of this shape | `batch_append = false`, leaving batching outside the gate (`!batch_append` in `gate_base`, `send_pre`); bringing it in needs a view rule "an append whose payload does not go past prev reads as an empty append" plus an equivalence proof on the follower side; see `port-audit.md` §6.5 |
 
 ## 6. As built (A3 complete, 2026-09-08)
@@ -370,10 +378,14 @@ The three A9 membership actions (`LLoadConfig` / `LProposeConfChange` / `LApplyC
   at compile time); the views `msg_view` (§2.1), `state_view` (the α of §1, `has_voted = vote != 0`),
   `votes_view` (V1) / `match_view` (V2); `coupled() = replay(log) == state_view`; the ghost operations `open_recv / open_tick /
   ghost_set / ghost_send / close_seg`, which only append and never modify. `gate` is the configuration gate
-  expressed as state (uncompacted, no snapshot requests, no transfer, the configuration's shape as raft-rs's
+  expressed as state (no snapshot requests, no transfer, the configuration's shape as raft-rs's
   `check_invariants` states it (`conf_shape_ok`: a progress exactly for the voters of both halves and the
   learners, learners no voters, staged learners in the outgoing half; joint configurations and learners are
-  inside since A9-2), `votes.dom() ⊆ universe`, and, added in A5, `store.synchronous()`).
+  inside since A9-2), `votes.dom() ⊆ universe`, and, added in A5, `store.synchronous()`). Since A10 compaction and
+  snapshots are inside: the log view is total (the store's entry history answers for compacted positions, a pending
+  snapshot's ghost prefix for the positions it covers), the gate keeps the dummy position `first_index − 1` known
+  when nothing above it is committed (`RaftLog::wf`), and carries the host's hard-state contract (B42) and the
+  pending snapshot's admissibility (B40).
 - Segment discipline: `step` opens a Recv group for wire messages (`open_recv_if`) and none for local messages
   (term 0); a message with a higher term first closes LStepDown; each handler closes its own action under the same Recv
   trigger; for a group that did nothing, `settle` rolls back the entry that opened it. Spontaneous actions
@@ -425,15 +437,16 @@ happens" (for example, that a leader will be elected).
 | Use this | Not this | What it checks for you; what happens otherwise |
 |---|---|---|
 | `RawNode::new_gated` | `RawNode::new` | the configuration is within the range of 7.3 and the storage is empty (restarting from existing data is not supported); otherwise it returns `ConfigOutsideGate` / `StoreNotEmpty` |
-| `RawNode::step_checked` | `RawNode::step` | the message satisfies `step_pre`: snapshot messages, malformed messages, and messages that would crash raft-rs or leave the scope of the proof (B4, B10, B12, B13, B20, B22, B25, B26, B28, B29, B32, B36, etc.) are all refused, and it returns `StepOutsideGate` / `StepInvalid`. In the spec, a refused message is the same as a packet the network dropped |
+| `RawNode::step_checked` | `RawNode::step` | the message satisfies `step_pre`: malformed messages (a snapshot message without a snapshot, or one at position 0), and messages that would crash raft-rs or leave the scope of the proof (B4, B10, B12, B13, B20, B22, B25, B26, B28, B29, B32, B36, B38, B39, B40, etc.) are all refused, and it returns `StepOutsideGate` / `StepInvalid`. In the spec, a refused message is the same as a packet the network dropped |
 | `RawNode::advance_checked` | `RawNode::advance` | the Ready handed back is the last one taken, and the end of the log in storage agrees with what the Ready recorded; otherwise it returns `PersistContractViolated` |
 | `RawNode::apply_conf_change_v2` | `RawNode::apply_conf_change` | no checks; it is simply the verified version; see 7.4 for its conditions |
 
 The other entry points (`tick`, `campaign`, `propose`, `read_index`, `ready`, `advance_apply(_to)`,
 `transfer_leader`, `report_unreachable`, `set_priority`, `ping`, `skip_bcast_commit`, and the flow-control
 interface `adjust_max_inflight_msgs` / `maybe_free_inflight_buffers` on `Raft`) are verified; just use them as
-7.4 describes. The entry points marked `outside_gate` (`on_entries_fetched`, `request_snapshot`,
-`report_snapshot`, `set_batch_append`) are outside the scope of the proof; do not call them.
+7.4 describes; so are `report_snapshot` and the snapshot path (A10). The entry points marked `outside_gate`
+(`on_entries_fetched`, `request_snapshot`, `set_batch_append`, `set_max_apply_unpersisted_log_limit`) are outside
+the scope of the proof; do not call them.
 
 Several entry points have preconditions such as `headroom`: the term and the log indices still have room below
 2^64. These always hold in practice, and the caller need not worry about them.
@@ -488,20 +501,32 @@ requirements; we have merely written them down as preconditions.
    term (raft-rs's own documented requirement).
 7. **The range of `advance_apply_to(idx)`.** `applied ≤ idx ≤` the last committed entry already handed to you.
 8. **The group ids passed to `assign_commit_groups` are greater than 0 (B27)**, as the upstream docs require.
-9. **Do not compact or replace the log in storage.** Do not call the storage's `compact` or `apply_snapshot`,
-   and do not modify internal state directly through `mut_store` / `mut_prs`. The proof requires the log to be
-   kept intact from entry 1 onward (`uncompacted`), and the port does not check this at runtime.
+9. **Compaction and snapshots (A10).** Compact the storage only up to the applied index (raft-rs's `compact`
+   contract; the port's `compact` asks for at most the last index) and only through the storage's own `compact`;
+   the proof keeps a ghost history of the compacted entries. Apply a Ready's snapshot to the storage
+   (`apply_snapshot`) before its entries and hard state (raft-rs's order), passing the snapshot the Ready handed
+   you (its ghost prefix is what the storage contract records). After a Ready that carried a snapshot, apply it
+   (`advance`, or `advance_apply` after `advance_append`) before the next `tick` or `campaign` (B39: raft-rs's
+   `hup` aborts otherwise, Finding 8). The hard state you persist is the one the Ready gave you, persisted after
+   the entries it covers (B42), and the storage's `ConfState` is the configuration at the persisted commit
+   index (B41: what a snapshot you send carries; a host that applies committed entries before taking the next
+   Ready satisfies it). Every Ready that carried a snapshot reaches `advance` / `on_persist_ready` (B43;
+   `advance_checked` decides it). Do not modify internal state directly through `mut_store` / `mut_prs`
+   beyond these storage calls.
+10. **Snapshots you deliver (B40).** A `MsgSnapshot` handed to `step_checked` carries the snapshot its sender
+   built: the boundary checks the position, the term and the presence of a configuration; the ghost prefix
+   and the configuration's shape are the sender's (B41).
 
 ### 7.5 What the proof does not cover
 
 | Out of scope | Reason | Plan |
 |---|---|---|
-| snapshots, log compaction, `request_snapshot` | not yet modeled | A10 |
+| `request_snapshot` (a follower asking for a snapshot) | its progress state is not modeled, and the snapshot it asks for replaces a matching log, which the spec does not allow (`spec/raft-spec.md` §9.2) | not scheduled |
 | restarting from existing data | not yet modeled | not scheduled |
 | a leader applying its own removal or demotion | raft-rs crashes (Findings 5 and 6) | needs a change to raft-rs, so set aside under the "do not modify raft-rs" principle; a follower's own removal or demotion is covered since 2026-09-27 (a change the changer refuses, such as removing the last voter, is inside: raft-rs's error, read as a no-op apply) |
 | pre-votes whose term is 2 or more above this node's and whose commit position could advance this node | the spec is stricter than it needs to be; dropped at the entry point (B26, narrowed by one step on 2026-09-24) | the proof work for removing the term guard of `LLearnCommit` is tracked separately (roadmap.md) |
 | pre-votes that a term-0 node would reject | raft-rs crashes here (#511); dropped at the entry point (B25) | needs a change to raft-rs |
-| clock-based reads, `batch_append`, asynchronous log reads | not modeled | LeaseBased never; asynchronous log reads come with A10; `batch_append` not scheduled |
+| clock-based reads, `batch_append`, asynchronous log reads | not modeled | LeaseBased never; asynchronous log reads were left out of A10 (the storage contract now makes them a local change: `Storage::entries` may defer and `on_entries_fetched` resumes) but are not scheduled; `batch_append` not scheduled |
 | liveness | the method itself proves only safety | not planned |
 
 ### 7.6 Trusted parts (not verified)
@@ -511,7 +536,10 @@ requirements; we have merely written them down as preconditions.
 - **Encoding and decoding of configuration changes**: a fixed-length format written by the port itself;
   `parse_conf_change_v1/v2` is used through its contract.
 - **The change computation in `Changer::simple`**: used through the trusted contract `simple_gated`; its body
-  is not verified.
+  is not verified. Likewise `confchange::restore` (the configuration a snapshot carries, through `restore_gated`).
+- **The storage's `compact`, `apply_snapshot` and `snapshot`** (A10, `MemStorage`): trusted bodies with contracts
+  (the entry history kept across compaction, the snapshot's position, term, configuration and ghost prefix), and the
+  host's part of them (B41, B42).
 - **Construction in `Raft::new`**: a trusted contract; when starting from empty storage, the initial state it
   produces is checked by `new_gated`.
 - **Low-level wrappers such as protobuf accessors and hash-map keys** (the `external_body` functions in
@@ -524,8 +552,8 @@ All remaining code is checked by Verus. The other functions marked `external_bod
 membership change, and the RawNode entry points listed above under "do not call"; the two joint paths of the
 changer carry trusted contracts since A9-2, like the simple one).
 Functions of the second kind have a contract that guarantees only `wf`, not the invariants the proof needs
-(sending, receiving and applying snapshots, `request_snapshot`, and `mut_prs` / `mut_store`, which modify
-internal state directly); once verified code calls one of them, the invariants can no longer be re-established, so the
+(`request_snapshot`, asynchronous log fetching, and `mut_prs` / `mut_store`, which modify internal state
+directly beyond the storage calls of 7.4 item 9); once verified code calls one of them, the invariants can no longer be re-established, so the
 verifier forces us to prove that these call sites are unreachable within scope. A caller that invokes them
 directly leaves the scope of the proof.
 

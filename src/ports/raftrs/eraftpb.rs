@@ -37,7 +37,7 @@ static SNAPSHOT_METADATA_DEFAULT: SnapshotMetadata =
     SnapshotMetadata { conf_state: None, index: 0, term: 0 };
 static EMPTY_BYTES: std::sync::LazyLock<Bytes> = std::sync::LazyLock::new(|| Arc::new(Vec::new()));
 static SNAPSHOT_DEFAULT: std::sync::LazyLock<Snapshot> =
-    std::sync::LazyLock::new(|| Snapshot { data: EMPTY_BYTES.clone(), metadata: None });
+    std::sync::LazyLock::new(|| Snapshot { data: EMPTY_BYTES.clone(), metadata: None, prefix: Ghost::assume_new() });
 
 #[inline]
 fn varint_size(v: u64) -> u32 {
@@ -300,6 +300,14 @@ impl Default for ConfState {
 }
 
 impl ConfState {
+    /// [A10] Field-wise equality of the views (the vectors as sequences).
+    pub open spec fn same_as(&self, o: ConfState) -> bool {
+        &&& self.voters@ == o.voters@
+        &&& self.learners@ == o.learners@
+        &&& self.voters_outgoing@ == o.voters_outgoing@
+        &&& self.learners_next@ == o.learners_next@
+        &&& self.auto_leave == o.auto_leave
+    }
     pub fn get_voters(&self) -> (r: &[u64])
         ensures r@ == self.voters@,
     { &self.voters }
@@ -391,6 +399,21 @@ impl From<(Vec<u64>, Vec<u64>)> for ConfState {
     }
 }
 
+// [A10] `Snapshot` carries a ghost field, which derives no `Debug` / `PartialEq`:
+// both hand-written on the real fields (outside Verus: neither is called from
+// verified code; `Message`'s derived `PartialEq` goes through this one).
+impl PartialEq for Snapshot {
+    fn eq(&self, other: &Snapshot) -> bool {
+        self.data == other.data && self.metadata == other.metadata
+    }
+}
+
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshot").field("data", &self.data).field("metadata", &self.metadata).finish()
+    }
+}
+
 verus! {
 
 #[derive(Debug, PartialEq)] // [port, T9] `Clone` hand-written below
@@ -465,10 +488,17 @@ impl SnapshotMetadata {
     }
 }
 
-#[derive(Debug, PartialEq)] // [port, T9] `Clone` hand-written below
+// [port, T9] `Clone`, `Debug` and `PartialEq` hand-written (the ghost field has none of them)
 pub struct Snapshot {
     pub data: Bytes,
     pub metadata: Option<SnapshotMetadata>,
+    /// [A10] Ghost: the log prefix the snapshot stands for (the entries at
+    /// positions 1..=index of its sender's log, `prefix_ok`). It travels with the
+    /// snapshot from the sender's `prepare_send_snapshot` through the message and
+    /// the pending `Unstable` snapshot to the host's `apply_snapshot`; the wire
+    /// carries nothing of it, so a decoded snapshot's prefix is the caller's word
+    /// (the composition instantiates it with the sender's: composition.md 5).
+    pub prefix: Ghost<Seq<Entry>>,
 }
 
 /// proto3 default (hand-written: derived `Default` is external to Verus).
@@ -477,9 +507,10 @@ impl Default for Snapshot {
         ensures ({
             &&& out.data@ == Seq::<u8>::empty()
             &&& out.metadata == None
+            &&& out.prefix@ == Seq::<Entry>::empty()
         })
     {
-        Snapshot { data: empty_bytes(), metadata: None }
+        Snapshot { data: empty_bytes(), metadata: None, prefix: Ghost(Seq::<Entry>::empty()) }
     }
 }
 
@@ -490,6 +521,13 @@ impl Snapshot {
             Some(m) => m,
             None => SnapshotMetadata { conf_state: None, index: 0, term: 0 },
         }
+    }
+    /// [A10] The ghost prefix describes the snapshot: one entry per position
+    /// 1..=index, in order, the last with the snapshot's term.
+    pub open spec fn prefix_ok(&self) -> bool {
+        &&& self.prefix@.len() == self.spec_metadata().index
+        &&& forall|i: int| 0 <= i < self.prefix@.len() ==> (#[trigger] self.prefix@[i]).index == i + 1
+        &&& self.spec_metadata().index > 0 ==> self.prefix@[self.spec_metadata().index - 1].term == self.spec_metadata().term
     }
     pub fn get_data(&self) -> (r: &[u8])
         ensures r@ == self.data@,
@@ -513,6 +551,28 @@ impl Snapshot {
     pub fn set_metadata(&mut self, v: SnapshotMetadata)
         ensures *self == (Self { metadata: Some(v), ..*old(self) }),
     { self.metadata = Some(v); }
+    /// [A10] `mut_metadata().index = v` with a specification: the proto default
+    /// metadata is materialized first (as `mut_metadata` does), the rest is kept.
+    pub fn set_metadata_index(&mut self, v: u64)
+        ensures
+            self.data == old(self).data, self.prefix == old(self).prefix,
+            self.metadata is Some,
+            self.spec_metadata().index == v,
+            self.spec_metadata().term == old(self).spec_metadata().term,
+            (self.spec_metadata().conf_state is Some) == (old(self).spec_metadata().conf_state is Some),
+            self.spec_metadata().conf_state is Some ==>
+                self.spec_metadata().conf_state.unwrap().same_as(old(self).spec_metadata().conf_state.unwrap()),
+    {
+        let meta = match &self.metadata {
+            Some(m) => SnapshotMetadata {
+                conf_state: match &m.conf_state { Some(cs) => Some(cs.clone()), None => None },
+                index: v,
+                term: m.term,
+            },
+            None => SnapshotMetadata { conf_state: None, index: v, term: 0 },
+        };
+        self.metadata = Some(meta);
+    }
     #[verifier::external_body] // Option::get_or_insert_with; the returned &mut is not modelled (gated paths only)
     pub fn mut_metadata(&mut self) -> &mut SnapshotMetadata {
         self.metadata.get_or_insert_with(SnapshotMetadata::default)
@@ -754,6 +814,7 @@ impl Clone for SnapshotMetadata {
             out.index == self.index,
             out.term == self.term,
             out.conf_state.is_some() == self.conf_state.is_some(),
+            out.conf_state is Some ==> out.conf_state.unwrap().same_as(self.conf_state.unwrap()), // [A10]
     {
         SnapshotMetadata {
             conf_state: match &self.conf_state { Some(cs) => Some(cs.clone()), None => None },
@@ -770,10 +831,15 @@ impl Clone for Snapshot {
             out.metadata.is_some() == self.metadata.is_some(),
             out.spec_metadata().index == self.spec_metadata().index,
             out.spec_metadata().term == self.spec_metadata().term,
+            out.spec_metadata().conf_state.is_some() == self.spec_metadata().conf_state.is_some(),
+            out.spec_metadata().conf_state is Some ==>
+                out.spec_metadata().conf_state.unwrap().same_as(self.spec_metadata().conf_state.unwrap()),
+            out.prefix == self.prefix, // [A10]
     {
         Snapshot {
             data: self.data.clone(),
             metadata: match &self.metadata { Some(m) => Some(m.clone()), None => None },
+            prefix: self.prefix,
         }
     }
 }
@@ -1039,9 +1105,21 @@ fn eq_without_order(lhs: &[u64], rhs: &[u64]) -> bool {
     true
 }
 
+verus! {
 /// raft-proto `confstate.rs`
+/// [A10] Trusted body (`eq_without_order` is mutual containment): the two
+/// configurations agree as sets.
 #[must_use]
-pub fn conf_state_eq(lhs: &ConfState, rhs: &ConfState) -> bool {
+#[verifier::external_body]
+pub fn conf_state_eq(lhs: &ConfState, rhs: &ConfState) -> (r: bool)
+    ensures r == ({
+        &&& lhs.voters@.to_set() == rhs.voters@.to_set()
+        &&& lhs.learners@.to_set() == rhs.learners@.to_set()
+        &&& lhs.voters_outgoing@.to_set() == rhs.voters_outgoing@.to_set()
+        &&& lhs.learners_next@.to_set() == rhs.learners_next@.to_set()
+        &&& lhs.auto_leave == rhs.auto_leave
+    }),
+{
     if lhs.get_voters() == rhs.get_voters()
         && lhs.get_learners() == rhs.get_learners()
         && lhs.get_voters_outgoing() == rhs.get_voters_outgoing()
@@ -1056,6 +1134,7 @@ pub fn conf_state_eq(lhs: &ConfState, rhs: &ConfState) -> bool {
         && eq_without_order(lhs.get_learners_next(), rhs.get_learners_next())
         && lhs.auto_leave == rhs.auto_leave
 }
+} // verus!
 
 // ---------------------------------------------------------------------
 // protocompat: the codec surface raft-rs touches (gated path only).

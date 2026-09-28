@@ -10,7 +10,7 @@ pub mod datadriven_test;
 mod restore;
 
 pub use self::changer::{Changer, MapChange, MapChangeType, simple_gated, enter_joint_gated, leave_joint_gated};
-pub use self::restore::restore;
+pub use self::restore::{restore, restore_gated};
 
 use crate::ports::raftrs::tracker::Configuration;
 

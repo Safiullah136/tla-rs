@@ -141,7 +141,7 @@ verus! {
                 &&& (st.kind is InstallSnapshot ==> {
                         &&& s_.current_term == s.current_term
                         &&& s_.commit_index >= s.commit_index
-                        &&& st.sent == seq![LRaftMessage::AppendResponse { term: s_.current_term, success: true, match_index: s_.commit_index, follower: st.server_id, read_ctx: 0int }]
+                        &&& st.sent == seq![LRaftMessage::AppendResponse { term: s_.current_term, success: s_.commit_index > 0, match_index: s_.commit_index, follower: st.server_id, read_ctx: 0int }]
                     })
                 &&& (st.kind is StaleAppend ==> {
                         &&& s_.log == s.log
@@ -843,8 +843,7 @@ verus! {
         let ti = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
             ds.term_log.dom().contains(ti) && ti <= term && index <= ds.term_commit[ti];
         assert(ds_.term_log.dom().contains(ti) && index <= ds_.term_commit[ti]);
-        if index < s.commit_index {
-            assert(s_ == s);
+        if s_ == s {
         } else if index <= s.log.len() && s.log[index - 1].term == snap_term {
             assert(s_.log == s.log && s_.commit_index == index);
             assert(log_from_leaders(ds, s.log));

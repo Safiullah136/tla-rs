@@ -35,6 +35,12 @@ impl Configuration {
         self.outgoing.voters_view()
     }
 
+    /// [A10] The two views are the halves' own (for callers outside this module).
+    pub(crate) proof fn lemma_views(&self)
+        ensures self.incoming_view() == self.incoming.voters_view(), self.outgoing_view() == self.outgoing.voters_view(),
+    {
+    }
+
     /// [port, A3] Whether the outgoing half is empty, i.e. the configuration
     /// is not joint (what `RawNode::new_gated` checks).
     pub fn outgoing_is_empty(&self) -> (b: bool)

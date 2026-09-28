@@ -131,6 +131,9 @@ impl Progress {
             self.pending_request_snapshot == old(self).pending_request_snapshot,
             self.state == ProgressState::Probe, self.pending_snapshot == 0,
             old(self).state != ProgressState::Snapshot ==> self.next_idx == old(self).matched + 1,
+            // [A10] after a snapshot: probing from the snapshot's end at least
+            old(self).state == ProgressState::Snapshot ==>
+                self.next_idx == (if old(self).matched + 1 >= old(self).pending_snapshot + 1 { old(self).matched + 1 } else { old(self).pending_snapshot + 1 }),
     {
         // If the original state is ProgressStateSnapshot, progress knows that
         // the pending snapshot has been sent to this peer successfully, then
@@ -161,7 +164,9 @@ impl Progress {
     #[inline]
     pub fn become_snapshot(&mut self, snapshot_idx: u64)
         requires old(self).wf(), snapshot_idx < u64::MAX,
-        ensures self.wf(),
+        ensures self.wf(), self.matched == old(self).matched, self.next_idx == old(self).next_idx,
+            self.pending_request_snapshot == old(self).pending_request_snapshot,
+            self.state == ProgressState::Snapshot, self.pending_snapshot == snapshot_idx, // [A10]
     {
         self.reset_state(ProgressState::Snapshot);
         self.pending_snapshot = snapshot_idx;
@@ -177,7 +182,9 @@ impl Progress {
 
     /// Returns true if Match is equal or higher than the pendingSnapshot.
     #[inline]
-    pub fn is_snapshot_caught_up(&self) -> bool {
+    pub fn is_snapshot_caught_up(&self) -> (r: bool)
+        ensures r == (self.state == ProgressState::Snapshot && self.matched >= self.pending_snapshot), // [A10]
+    {
         self.state == ProgressState::Snapshot && self.matched >= self.pending_snapshot
     }
 

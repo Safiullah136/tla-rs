@@ -856,8 +856,7 @@ verus! {
         lemma_lnext_term_monotone(s, s_, c);
         let pkt = kind_pkt(st.kind).unwrap();
         let index = st.kind->InstallSnapshot_index;
-        if index < s.commit_index || (index <= s.log.len() && s.log[index - 1].term == st.kind->InstallSnapshot_snap_term) {
-            assert(s_.log == s.log);
+        if s_.log == s.log {
         } else {
             assert(s_.log == st.kind->InstallSnapshot_prefix);
         }

@@ -272,6 +272,34 @@ contract's way), applies it, is asked to `campaign()`, becomes a candidate, and 
 
 **Suggested fix.** Check `promotable` in `hup`, as etcd does.
 
+## Finding 8: a campaign after a persisted, unapplied snapshot aborts
+
+**Status:** verifier-flagged at A10-2 (the port's `has_unapplied_conf_changes` needs its scan to start
+inside the store's window: gate row B39); witnessed on upstream 2026-09-28. The port refuses `MsgHup` and
+`MsgTimeoutNow` at such a node in `valid_incoming` and asks `tick` / `campaign` for the applied snapshot
+(`snapshot_applied`). Not reported upstream (by decision).
+
+**Site.** `Raft::hup` (upstream `raft.rs`): `has_unapplied_conf_changes(low, high, ..)` scans the
+committed, unapplied entries for a configuration entry, from `applied + 1` when no snapshot is pending
+(the pending case starts at the snapshot's end, "snapshot updates configuration already"). A follower
+that received a snapshot, handed it out in a Ready, had it persisted (`advance_append`, or
+`advance_append_async` followed by `on_persist_ready`: `stable_snap` clears the pending snapshot) but not
+yet applied (`advance_apply` still to come) has `applied` below the snapshot's index and a store that
+starts right after it. The scan's `slice(applied + 1, ..)` starts below the store's first index,
+`Storage::entries` answers `Compacted`, and `RaftLog::scan` treats that as fatal ("error scanning
+unapplied entries"). With the combined `advance` the window does not exist; with the split-apply API
+raft-rs documents (`advance_append` then `advance_apply`), an election timeout in between aborts the
+node.
+
+**Witness.** `witness_a10.rs`, `campaign_after_persisted_unapplied_snapshot_aborts`: a two-node
+configuration; node 1 receives a snapshot at index 5 from node 2, persists the Ready with
+`advance_append`, and is asked to `campaign()` before `advance_apply`; it aborts with
+`error scanning unapplied entries [1, 6): Store(Compacted)`.
+
+**Suggested fix.** Start the scan at `max(applied + 1, first_index)` (a snapshot's configuration is
+applied when the snapshot is restored, as the pending case already assumes), or decline the campaign in
+`hup` while `applied + 1 < first_index`.
+
 ## Sites the verifier flagged that are not defects
 
 These are conditions the verifier required and that turned out to be documented host contracts or

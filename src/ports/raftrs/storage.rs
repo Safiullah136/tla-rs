@@ -129,6 +129,16 @@ pub trait Storage {
     /// The index the next `first_index()` / `last_index()` calls return.
     spec fn spec_first_index(&self) -> int;
     spec fn spec_last_index(&self) -> int;
+    /// [A10] The index of the snapshot the store last applied (0 for a store that
+    /// never applied one). It sits below `first_index` and is the one position below
+    /// the stored window whose term the store still answers (`term`): raft-rs's
+    /// `MemStorage` keeps that entry's term "for matching purpose" only there, and a
+    /// store compacted past its snapshot answers `Compacted` at `first_index - 1`.
+    spec fn spec_snapshot_index(&self) -> int;
+    /// [A10] The configuration the store's snapshot carries (`RaftState::conf_state`:
+    /// what the host stored after applying the configuration entries; host contract B42
+    /// says it is the configuration at the persisted commit index).
+    spec fn spec_conf_state(&self) -> ConfState;
 
     /// [port, A3] Content model (the α of the stored log): the term and the
     /// payload of the entry at `idx`, meaningful for
@@ -214,6 +224,10 @@ pub trait Storage {
             self.spec_first_index() <= idx <= self.spec_last_index() ==>
                 r is Ok && r.unwrap() as int == self.spec_entry_term(idx as int),
             idx == 0 && self.spec_first_index() == 1 ==> r is Ok,
+            // [A10] the snapshot's position is answered with the snapshot's term (the
+            // history's entry there); any other position below the window is compacted
+            idx == self.spec_snapshot_index() ==> r is Ok && (idx >= 1 ==> r.unwrap() as int == self.spec_entry_term(idx as int)),
+            (idx < self.spec_first_index() && idx != self.spec_snapshot_index()) ==> r is Err,
             // [0b-0] the only errors are the two raft-rs tolerates (`RaftLog::term` aborts on any other)
             r is Err ==> (r.unwrap_err() is Store
                 && (r.unwrap_err()->Store_0 is Compacted || r.unwrap_err()->Store_0 is Unavailable));
@@ -226,7 +240,20 @@ pub trait Storage {
     fn first_index(&self) -> (r: Result<u64>)
         requires self.wf(),
         ensures r is Ok, r.unwrap() == self.spec_first_index(), 1 <= r.unwrap(),
+            // [A10] the snapshot sits below the window and inside the log
+            0 <= self.spec_snapshot_index(), self.spec_snapshot_index() + 1 <= r.unwrap(),
+            self.spec_snapshot_index() <= self.spec_last_index(),
             r.unwrap() <= self.spec_last_index() + 1;
+
+    /// [A10] The index facts of a well-formed store, for proofs that make no call:
+    /// the window starts inside the log, the snapshot sits below the window and
+    /// inside the log.
+    proof fn lemma_index_facts(&self)
+        requires self.wf(),
+        ensures
+            1 <= self.spec_first_index(), self.spec_first_index() <= self.spec_last_index() + 1,
+            0 <= self.spec_snapshot_index(), self.spec_snapshot_index() + 1 <= self.spec_first_index(),
+            self.spec_snapshot_index() <= self.spec_last_index();
 
     /// The index of the last entry replicated in the `Storage`.
     fn last_index(&self) -> (r: Result<u64>)
@@ -240,8 +267,34 @@ pub trait Storage {
     /// snapshot and call snapshot later.
     /// A snapshot's index must not be less than the `request_index`.
     /// `to` indicates which peer is requesting the snapshot.
-    fn snapshot(&self, request_index: u64, to: u64) -> Result<Snapshot>
-        requires self.wf();
+    /// [A10] The snapshot is the store's own: at the persisted hard state's commit index
+    /// (raft-rs's `MemStorage` assumes every entry up to it was applied; the host
+    /// contract B42 makes that so), with that entry's term, the store's configuration,
+    /// and (ghost) the entries up to the commit as its prefix. A request above the
+    /// commit index (`request_snapshot`, outside the gate) only bumps the index. The one
+    /// refusal is "temporarily unavailable" (raft-rs aborts on any other error).
+    /// `MemStorage` aborts on a commit below its snapshot or past its end: the requires.
+    fn snapshot(&self, request_index: u64, to: u64) -> (r: Result<Snapshot>)
+        requires self.wf(),
+            self.spec_snapshot_index() <= self.spec_hard_state().commit <= self.spec_last_index(),
+        ensures
+            r is Ok ==> {
+                let s = r.unwrap();
+                let commit = self.spec_hard_state().commit;
+                &&& s.spec_metadata().index == (if commit >= request_index { commit } else { request_index })
+                &&& (commit >= 1 ==> s.spec_metadata().term as int == self.spec_entry_term(commit as int))
+                &&& (commit == 0 ==> s.spec_metadata().term == 0)
+                &&& s.spec_metadata().conf_state is Some
+                &&& s.spec_metadata().conf_state.unwrap().same_as(self.spec_conf_state())
+                &&& s.prefix@.len() == commit
+                &&& forall|i: int| 0 <= i < s.prefix@.len() ==> {
+                    &&& (#[trigger] s.prefix@[i]).index == i + 1
+                    &&& s.prefix@[i].term as int == self.spec_entry_term(i + 1)
+                    &&& s.prefix@[i].data@ == self.spec_entry_data(i + 1)
+                    &&& s.prefix@[i].entry_type == self.spec_entry_type(i + 1)
+                }
+            },
+            r is Err ==> r.unwrap_err() == Error::Store(StorageError::SnapshotTemporarilyUnavailable);
 }
 
 /// The Memory Storage Core instance holds the actual state of the storage struct. To access this
@@ -260,6 +313,11 @@ pub struct MemStorageCore {
     trigger_log_unavailable: bool,
     // Stores get entries context.
     get_entries_context: Option<GetEntriesContext>,
+    /// [A10] Ghost: the entry at every position 1..=last_index, kept across
+    /// compaction (`spec_entry_*` read it, so they are total on the whole log and a
+    /// compacted position still has its entry for the spec). A snapshot resets it
+    /// to the snapshot's prefix (`apply_snapshot`'s ghost argument).
+    pub hist: Ghost<Seq<Entry>>,
 }
 
 /// (hand-written: derived `Default` is external to Verus)
@@ -274,6 +332,7 @@ impl Default for MemStorageCore {
             trigger_snap_unavailable: false,
             trigger_log_unavailable: false,
             get_entries_context: None,
+            hist: Ghost(Seq::<Entry>::empty()),
         }
     }
 }
@@ -290,6 +349,17 @@ impl MemStorageCore {
         &&& self.snapshot_metadata.index < u64::MAX
         // the dummy position 0 carries term 0
         &&& self.snapshot_metadata.index == 0 ==> self.snapshot_metadata.term == 0
+        // [A10] the history covers the log, the stored window agrees with it, and the
+        // snapshot's position carries the snapshot's term
+        &&& self.hist@.len() == self.spec_last_index()
+        &&& forall|i: int| 0 <= i < self.hist@.len() ==> (#[trigger] self.hist@[i]).index == i + 1
+        &&& forall|i: int| 0 <= i < self.entries.len() ==> {
+                let h = self.hist@[self.entries[0].index - 1 + i];
+                &&& (#[trigger] self.entries[i]).term == h.term
+                &&& self.entries[i].data@ == h.data@
+                &&& self.entries[i].entry_type == h.entry_type
+            }
+        &&& self.snapshot_metadata.index > 0 ==> self.hist@[self.snapshot_metadata.index - 1].term == self.snapshot_metadata.term
     }
 
     pub closed spec fn spec_first_index(&self) -> int {
@@ -298,20 +368,30 @@ impl MemStorageCore {
 
     pub closed spec fn spec_hard_state(&self) -> HardState { self.raft_state.hard_state }
 
+    /// [A10] the snapshot the store last applied
+    pub closed spec fn spec_snapshot_index(&self) -> int { self.snapshot_metadata.index as int }
+
+    /// [A10] the configuration the host stored (`set_conf_state`)
+    pub closed spec fn spec_conf_state(&self) -> ConfState { self.raft_state.conf_state }
+
     pub closed spec fn spec_last_index(&self) -> int {
         if self.entries.len() > 0 { self.entries[self.entries.len() - 1].index as int } else { self.snapshot_metadata.index as int }
     }
 
     /// [port, A3] the stored entry at `idx` (recommends a non-empty log and
     /// `spec_first_index() <= idx <= spec_last_index()`)
+    /// [A10] The history: the entry at every position 1..=last_index.
+    pub closed spec fn spec_hist(&self) -> Seq<Entry> { self.hist@ }
+
+    // [A10] the history answers for every position, compacted or stored
     pub closed spec fn spec_entry_term(&self, idx: int) -> int {
-        self.entries[idx - self.entries[0].index].term as int
+        self.hist@[idx - 1].term as int
     }
     pub closed spec fn spec_entry_data(&self, idx: int) -> Seq<u8> {
-        self.entries[idx - self.entries[0].index].data@
+        self.hist@[idx - 1].data@
     }
     pub closed spec fn spec_entry_type(&self, idx: int) -> EntryType {
-        self.entries[idx - self.entries[0].index].entry_type
+        self.hist@[idx - 1].entry_type
     }
 
     /// Saves the current HardState.
@@ -408,11 +488,32 @@ impl MemStorageCore {
     /// # Panics
     ///
     /// Panics if the snapshot index is less than the storage's first index.
-    /// [port, A2] gated (no snapshots in the first submission): trusted body.
+    /// [A10] Trusted body; the contract: the log becomes the snapshot's prefix
+    /// (the ghost `prefix` the snapshot carries from its sender: the entries at
+    /// positions 1..=index, the last with the snapshot's term), the stored window
+    /// is empty after it, the hard state's commit is the snapshot's index and its
+    /// term at least the snapshot's. A snapshot below the stored window is refused
+    /// (`SnapshotOutOfDate`) and changes nothing.
     #[verifier::external_body]
-    pub fn apply_snapshot(&mut self, mut snapshot: Snapshot) -> Result<()>
+    pub fn apply_snapshot(&mut self, mut snapshot: Snapshot) -> (r: Result<()>)
         requires old(self).wf(),
-        ensures self.wf(),
+            snapshot.spec_metadata().index < u64::MAX,
+            snapshot.prefix_ok(),
+            snapshot.spec_metadata().index == 0 ==> snapshot.spec_metadata().term == 0,
+        ensures
+            self.wf(),
+            r is Ok <==> old(self).spec_first_index() <= snapshot.spec_metadata().index,
+            r is Err ==> *self == *old(self),
+            r is Ok ==> {
+                &&& self.spec_hist() == snapshot.prefix@
+                &&& self.spec_snapshot_index() == snapshot.spec_metadata().index
+                &&& self.spec_first_index() == snapshot.spec_metadata().index + 1
+                &&& self.spec_last_index() == snapshot.spec_metadata().index
+                &&& self.spec_hard_state().commit == snapshot.spec_metadata().index
+                &&& self.spec_hard_state().term == (if old(self).spec_hard_state().term >= snapshot.spec_metadata().term { old(self).spec_hard_state().term } else { snapshot.spec_metadata().term })
+                &&& self.spec_hard_state().vote == old(self).spec_hard_state().vote
+                &&& self.spec_trigger_log_unavailable() == old(self).spec_trigger_log_unavailable()
+            },
     {
         let mut meta = snapshot.take_metadata();
         let index = meta.index;
@@ -432,9 +533,21 @@ impl MemStorageCore {
         Ok(())
     }
 
-    /// [port, A2] gated (no snapshots in the first submission): trusted body.
+    /// [A10] Trusted body; the contract is `Storage::snapshot`'s for a request at 0:
+    /// the snapshot at the hard state's commit, its term from the window or the
+    /// snapshot metadata (the history's term there, `wf`), the stored conf state, and
+    /// the history up to the commit as the ghost prefix. The two aborts are the requires.
     #[verifier::external_body]
-    fn snapshot(&self) -> Snapshot {
+    fn snapshot(&self) -> (s: Snapshot)
+        requires self.wf(), self.spec_snapshot_index() <= self.spec_hard_state().commit <= self.spec_last_index(),
+        ensures
+            s.spec_metadata().index == self.spec_hard_state().commit,
+            self.spec_hard_state().commit >= 1 ==> s.spec_metadata().term as int == self.spec_entry_term(self.spec_hard_state().commit as int),
+            self.spec_hard_state().commit == 0 ==> s.spec_metadata().term == 0,
+            s.spec_metadata().conf_state is Some,
+            s.spec_metadata().conf_state.unwrap().same_as(self.spec_conf_state()),
+            s.prefix@ == self.spec_hist().take(self.spec_hard_state().commit as int),
+    {
         let mut snapshot = Snapshot::default();
 
         // We assume all entries whose indexes are less than `hard_state.commit`
@@ -467,11 +580,22 @@ impl MemStorageCore {
     /// # Panics
     ///
     /// Panics if `compact_index` is higher than `Storage::last_index(&self) + 1`.
-    /// [port, A2] gated (no compaction in the first submission): trusted body.
+    /// [A10] Trusted body; the contract: the stored window now starts at
+    /// `compact_index` (or where it was, when that is later), the log's end and
+    /// every position's entry (the history) stay. The host compacts inside the
+    /// log (at most up to its last entry: raft-rs's `MemStorage` would otherwise
+    /// forget its end).
     #[verifier::external_body]
-    pub fn compact(&mut self, compact_index: u64) -> Result<()>
-        requires old(self).wf(),
-        ensures self.wf(),
+    pub fn compact(&mut self, compact_index: u64) -> (r: Result<()>)
+        requires old(self).wf(), compact_index <= old(self).spec_last_index(),
+        ensures
+            self.wf(), r is Ok,
+            self.spec_first_index() == (if compact_index <= old(self).spec_first_index() { old(self).spec_first_index() } else { compact_index as int }),
+            self.spec_last_index() == old(self).spec_last_index(),
+            self.spec_hist() == old(self).spec_hist(),
+            self.spec_snapshot_index() == old(self).spec_snapshot_index(),
+            self.spec_hard_state() == old(self).spec_hard_state(),
+            self.spec_trigger_log_unavailable() == old(self).spec_trigger_log_unavailable(),
     {
         if compact_index <= self.first_index() {
             // Don't need to treat this case as an error.
@@ -514,7 +638,7 @@ impl MemStorageCore {
             ents@.len() > 0 ==> {
                 &&& self.spec_first_index() == old(self).spec_first_index()
                 &&& self.spec_last_index() == ents@[0].index + ents@.len() - 1
-                &&& forall|idx: int| old(self).spec_first_index() <= idx < ents@[0].index ==>
+                &&& forall|idx: int| 1 <= idx < ents@[0].index ==>
                     #[trigger] self.spec_entry_term(idx) == old(self).spec_entry_term(idx)
                     && self.spec_entry_data(idx) == old(self).spec_entry_data(idx)
                     && self.spec_entry_type(idx) == old(self).spec_entry_type(idx)
@@ -546,8 +670,11 @@ impl MemStorageCore {
         let diff = ents[0].index - self.first_index();
         let ghost e0 = self.entries@;
         let ghost first0 = self.spec_first_index();
+        let ghost hist0 = self.hist@;
         self.entries.truncate(diff as usize); // [port, T3] `drain(diff..)` == `truncate(diff)`
         self.entries.extend_from_slice(ents);
+        // [A10] the history: the kept positions, then `ents`
+        self.hist = Ghost(hist0.take(ents@[0].index - 1).add(ents@));
         proof {
             // The new log is the kept prefix followed by copies of `ents` (the
             // `cloned` relation of `extend_from_slice` preserves `index`), and
@@ -566,18 +693,41 @@ impl MemStorageCore {
                 }
             }
             assert(self.entries@[0].index == first0);
-            // content: kept prefix, then the copies of `ents`
-            assert forall|idx: int| first0 <= idx < ents@[0].index
+            // the history: the kept positions are as before, the new ones are `ents`
+            let k = ents@[0].index - 1;
+            assert(k == first0 - 1 + d);
+            assert(k <= hist0.len());
+            assert(self.hist@.len() == k + ents@.len());
+            assert forall|idx: int| 1 <= idx < ents@[0].index
                 implies #[trigger] self.spec_entry_term(idx) == old(self).spec_entry_term(idx)
                     && self.spec_entry_data(idx) == old(self).spec_entry_data(idx)
                     && self.spec_entry_type(idx) == old(self).spec_entry_type(idx) by {
-                assert(self.entries@[idx - first0] == e0[idx - first0]);
+                assert(self.hist@[idx - 1] == hist0[idx - 1]);
             }
             assert forall|i: int| 0 <= i < ents@.len()
                 implies #[trigger] self.spec_entry_term(ents@[0].index + i) == ents@[i].term as int
                     && self.spec_entry_data(ents@[0].index + i) == ents@[i].data@
                     && self.spec_entry_type(ents@[0].index + i) == ents@[i].entry_type by {
-                assert(vstd::pervasive::cloned::<Entry>(ents@[i], self.entries@[d + i]));
+                assert(self.hist@[ents@[0].index - 1 + i] == ents@[i]);
+            }
+            // the stored window agrees with the history
+            assert forall|i: int| 0 <= i < self.entries.len() implies {
+                let h = self.hist@[self.entries[0].index - 1 + i];
+                &&& (#[trigger] self.entries[i]).term == h.term
+                &&& self.entries[i].data@ == h.data@
+                &&& self.entries[i].entry_type == h.entry_type
+            } by {
+                if i < d {
+                    assert(self.entries@[i] == e0[i]);
+                    assert(self.hist@[first0 - 1 + i] == hist0[first0 - 1 + i]);
+                } else {
+                    assert(vstd::pervasive::cloned::<Entry>(ents@[i - d], self.entries@[i]));
+                    assert(self.hist@[first0 - 1 + i] == ents@[i - d]);
+                }
+            }
+            if self.snapshot_metadata.index > 0 {
+                assert(self.snapshot_metadata.index < first0);
+                assert(self.hist@[self.snapshot_metadata.index - 1] == hist0[self.snapshot_metadata.index - 1]);
             }
         }
         Ok(())
@@ -707,7 +857,17 @@ impl Storage for MemStorage {
     closed spec fn wf(&self) -> bool { self.core.wf() }
     closed spec fn spec_first_index(&self) -> int { self.core.spec_first_index() }
     closed spec fn spec_last_index(&self) -> int { self.core.spec_last_index() }
+    closed spec fn spec_snapshot_index(&self) -> int { self.core.spec_snapshot_index() }
+    closed spec fn spec_conf_state(&self) -> ConfState { self.core.spec_conf_state() }
     closed spec fn spec_entry_term(&self, idx: int) -> int { self.core.spec_entry_term(idx) }
+
+    proof fn lemma_index_facts(&self) {
+        // [A10] from the core's well-formedness: a non-empty window starts above the
+        // snapshot and runs contiguously; an empty one leaves the log at the snapshot
+        if self.core.entries.len() > 0 {
+            assert(self.core.entries[self.core.entries.len() - 1].index == self.core.entries[0].index + (self.core.entries.len() - 1));
+        }
+    }
     closed spec fn spec_entry_data(&self, idx: int) -> Seq<u8> { self.core.spec_entry_data(idx) }
     closed spec fn spec_entry_type(&self, idx: int) -> EntryType { self.core.spec_entry_type(idx) }
     closed spec fn spec_hard_state(&self) -> HardState { self.core.spec_hard_state() }
@@ -809,9 +969,8 @@ impl Storage for MemStorage {
     }
 
     /// Implements the Storage trait.
-    /// [port, A2] gated (no snapshots in the first submission): trusted body.
-    #[verifier::external_body]
-    fn snapshot(&self, request_index: u64, _to: u64) -> Result<Snapshot> {
+    /// [A10] Verified against the trait's contract (the core's body stays trusted).
+    fn snapshot(&self, request_index: u64, _to: u64) -> (r: Result<Snapshot>) {
         let core = self.rl();
         if core.trigger_snap_unavailable {
             // [port, T9] gated test hook: the one-shot flag cannot be cleared through `&self`
@@ -819,7 +978,17 @@ impl Storage for MemStorage {
         } else {
             let mut snap = core.snapshot();
             if snap.get_metadata().index < request_index {
-                snap.mut_metadata().index = request_index;
+                snap.set_metadata_index(request_index); // [port, T3] `mut_metadata().index = ..` (the `&mut` is not modelled)
+            }
+            proof {
+                assert forall|i: int| 0 <= i < snap.prefix@.len() implies {
+                    &&& (#[trigger] snap.prefix@[i]).index == i + 1
+                    &&& snap.prefix@[i].term as int == self.spec_entry_term(i + 1)
+                    &&& snap.prefix@[i].data@ == self.spec_entry_data(i + 1)
+                    &&& snap.prefix@[i].entry_type == self.spec_entry_type(i + 1)
+                } by {
+                    assert(snap.prefix@[i] == core.spec_hist()[i]);
+                }
             }
             Ok(snap)
         }
