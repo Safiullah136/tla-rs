@@ -48,6 +48,8 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A9 | Membership change + learners | **A9-1 single-node change: done 2026-09-27, three cuts** (since 2026-09-23, branch `a9-1-membership`): the spec, composition and safety proof (two sets of certificates, no assume) closed on 2026-09-24; first cut on the port (static configuration wired into the coupling layer, LoadConfig segment) in `port-audit.md` §6.7, second cut (proposal / apply / hup guards into the ghost log, diff cfg 5) in §6.8; the read-quorum re-check came with spec simplification item 2 (§6.11); third cut (a node's own removal, 2026-09-27) in §6.13: a follower's own removal is inside the gate, a leader's stays a host contract (B35), Findings 6 and 7 witnessed. **A9-1 done.** A9-2 joint consensus: the spec, composition and safety proof are done (2026-09-27, `spec/raft-spec.md` §8: `outgoing` half, `quorum_ok` over both halves, `EnterJoint` / `LeaveJoint`, learners read as demotions); the port's first cut (entering / leaving joint, the automatic leave, refused entries as no-op applies; `port-audit.md` §6.14) landed 2026-09-27, the second (learners, §6.15) 2026-09-28. **A9 done.** | |
 | A10 | Snapshot | In progress since 2026-09-28: design in `spec/raft-spec.md` §9 (one message, two actions, one invariant; the prefix a ghost argument of the receive). A10-1, the spec and safety proof, done 2026-09-28 (`LNextAtomic` 26 branches); A10-2, the port, done 2026-09-28 (the storage's ghost entry history for compaction, `MsgSnapshot` at the boundary with the prefix riding on the snapshot as a ghost field, `restore` and the leader's snapshot sends and progress states verified, the Ready with a snapshot; two spec changes: a follower may decline any snapshot, the install reply's `success` is `commit_index' > 0`); `request_snapshot` outside, asynchronous log fetching not scheduled | |
 | A11 | Crash-restart (the persistence boundary) | **Done 2026-09-28** (planned and built the same day): no spec action, restart reads as `LStepAside`; the persistence boundary lives in the port's certificates (`certs.rs`: the durable and pending certificates in `Raft::inv`) and the restart constructor `new_from_store` continues the persisted one; B45–B47 | Differential cfg 10 (crash and restart at run time) 16/16; ledger in `port-audit.md` §6.17 |
+| A11-2 | The restart path's body: `Raft::new` verified, the last trusted Changer path (`confchange::restore`) verified | Planned 2026-09-28 (§3 A11-2, about a day) | — |
+| A12 | Apply-unpersisted (`max_apply_unpersisted_log_limit`) inside the gate: B44 lifted, the restart-time window `applied > committed` modeled; the verifier's flagged sites become witnesses (Finding 9 candidate: the first `advance` after such a restart) | Planned 2026-09-28 (§3 A12, 2–3 days; after A11-2) | — |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -566,11 +568,73 @@ The composition theorem did not change: a node's log across incarnations is the 
 Upstream's leader-side early send stays outside (B45). Two hours from plan to green, because A10 had already
 made a compacted, snapshot-reset store a legal starting point.
 
+### A11-2: the restart path's body (about a day; planned 2026-09-28)
+
+A11 verified the restart constructor *around* `Raft::new`, whose body has been trusted since A2 (`load_state`,
+`confchange::restore`, `commit_apply(applied)` with the range check skipped, `become_follower`). So no abort
+on the restart path has been examined by the verifier, which is why A11 produced no finding. This phase
+shrinks the trusted part to the struct literal, so that every abort between a store and a running node
+must be proved unreachable.
+
+The obstacle is that the marked mutators the body calls require `inv`, and a node under construction is not
+coupled to a ghost log yet. The pieces, each a `[port, T3]` rewrite where the call changes shape:
+
+1. `confchange::restore`: verify its body (a loop over the `ConfState`'s entries through `simple_gated` /
+   `enter_joint_gated`), dropping `restore_gated`'s trusted contract; add an exec `cs_shape_check` so a
+   malformed `ConfState` is an `Err`, not a ghost premise.
+2. `to_conf_state`: a contract (the output's views are the tracker's configuration), so the
+   `fatal!("invalid restore")` after `post_conf_change` is provably unreachable.
+3. `post_conf_change` at construction runs only its first two statements (the `ConfState`, `promotable`; a
+   follower returns): a follower-prefix variant with a `wf`-level precondition.
+4. `commit_apply_internal(applied, skip)` at construction is `applied_to_unchecked(applied)` (the
+   automatic-leave branch is dead for a follower): call that.
+5. The closing `become_follower(term, INVALID_ID)` is a `reset` at the node's own term on a fresh node: timers,
+   `leader_id`, `pending_conf_index`, every progress's `next` at `last + 1`, the node's own `matched` at
+   `persisted`; a `reset_at_start` with a `wf`-level precondition (`become_follower`'s contract already says
+   the ghost log does not move in this case).
+6. `Raft::new` loses `external_body`; its A11 contract stays. `load_state`'s abort is covered by the A11
+   requires. `RawNode::new` (the ungated constructor the harness uses) stays trusted: it is not an entry of
+   the certificate.
+
+### A12: apply-unpersisted inside the gate (2–3 days; planned 2026-09-28, after A11-2)
+
+`max_apply_unpersisted_log_limit` lets a leader hand committed entries to its state machine before it has
+persisted them itself, up to `limit` entries past `persisted` (`applied_index_upper_bound = min(committed,
+persisted + limit)`); raft-rs resets it to 0 on demotion. Safe for the state machine because a committed
+entry the leader has not persisted was persisted by a quorum of the others (its own match is `persisted`);
+the cost is at restart, where the state machine may be ahead of the local log: raft-rs's own comment says
+the invariant `applied <= committed` "can be broken after restart if `max_apply_unpersisted_log_limit > 0`,
+but once the committed catches up with applied, it should never fall behind again", and `Raft::new` skips
+the range check for that reason. The roadmap has always said only a model with restarts could expose it;
+A11 is that model.
+
+What changes: the configuration gate loses B44; `RaftLog::wf`, `gate_base` and `RawNode::wf` relax
+`applied <= committed` (and `applied <= commit_since_index <= committed`) to the raft-rs shape;
+`restart_store_ok` admits `applied > start_commit`. The spec does not change (`applied` is not spec state;
+safety is about commits). One A10 proof rests on B44: `ready()`'s assertion that a Ready with a snapshot
+carries no committed entries was proved from "every entry handed out is below `persisted`, which is below
+a pending snapshot's end"; it needs another argument or it is the verifier's first flagged site.
+
+Sites the verifier is expected to flag, to be confirmed by witnesses (the A5 order: the verifier first,
+the test afterwards; a candidate read from the code is not a finding):
+
+- after a restart with `applied > committed`, `RawNode::new` starts `commit_since_index` at `applied` and
+  the first `advance` calls `advance_apply_to(commit_since_index)` unconditionally, which reaches
+  `applied_to`'s `idx > committed` abort unless the commit index has caught up first (Finding 9 candidate);
+- `ready()`'s snapshot assertion (above);
+- `conf_applied_floor` / `apply_ok`: "every configuration entry up to the applied cursor is applied" has to
+  be restated when the cursor may sit past the commit index.
+
+Differential configuration 11: a leader with a non-zero limit, combined with configuration 10's restarts.
+Order: A11-2 first, since the expected abort lies between `Raft::new` and the first `advance`, which is only
+in the verifier's view once the restart path's body is.
+
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 
 - **lease read** and **the clock semantics of check_quorum itself**: they depend on timing assumptions
   and cannot be proved in a clock-free spec.
-- **apply-unpersisted** (`max_apply_unpersisted_log_limit`): only a model with restarts could expose it.
+- **apply-unpersisted** (`max_apply_unpersisted_log_limit`): only a model with restarts could expose it;
+  **scheduled as A12** now that A11 provides one (B44 stays in force until then).
 - **Restart (crash and restart)**: raft.tla's main line has this action; for tikv it was a real gap. Left
   outside through A10 because persistence ordering was out of scope along with crash-cut semantics; **inside
   since A11 (2026-09-28)**: no spec action, the persistence boundary as certificates in the node's invariant.
