@@ -4716,7 +4716,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         }
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
     // [A10] Verified: a progress-only update (the snapshot state, `pending_snapshot`,
     // the probe position); no view changes.
     fn handle_snapshot_status(&mut self, m: &Message)
@@ -4738,6 +4737,18 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             }
         };
         if pr.state != ProgressState::Snapshot {
+            // [A12] the progress is left as it was: the argument at the end, with nothing changed
+            proof {
+                assert(self.prs.progress@ =~= pre.prs.progress@);
+                ProgressTracker::lemma_wf_insert(pre.prs, self.prs, m.from, self.prs.progress@[m.from]);
+                Self::lemma_match_view_same(&pre, self);
+                assert(self.state_view() == pre.state_view());
+                assert(self.gate_base());
+                assert(self.gate_role());
+                assert(self.role_inv());
+                assert(self.wf());
+                assert(self.inv());
+            }
             return;
         }
         if m.reject {
@@ -4758,6 +4769,12 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 "progress" => ?pr,
             );
         }
+        // If snapshot finish, wait for the msgAppResp from the remote node before sending
+        // out the next msgAppend.
+        // If snapshot failure, wait for a heartbeat interval before next try
+        pr.pause();
+        pr.pending_request_snapshot = INVALID_INDEX;
+        // [A12] the proof after the last use of `pr` (Verus keeps the `&mut` borrow alive until it)
         proof {
             ProgressTracker::lemma_wf_insert(pre.prs, self.prs, m.from, self.prs.progress@[m.from]);
             Self::lemma_match_view_same(&pre, self);
@@ -4775,11 +4792,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(self.wf());
             assert(self.inv());
         }
-        // If snapshot finish, wait for the msgAppResp from the remote node before sending
-        // out the next msgAppend.
-        // If snapshot failure, wait for a heartbeat interval before next try
-        pr.pause();
-        pr.pending_request_snapshot = INVALID_INDEX;
     }
 
     // [A3] Unmarked bookkeeping (the probe reset stays inside the log bounds).
@@ -6060,7 +6072,6 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         }
     }
 
-    #[verifier::external_body] // [A2 R1] body not yet verified
     // [A10] LInstallSnapshot: `restore` decides the outcome and records the segment
     // with its reply; the wire reply sent here is that recorded send's copy.
     // [port, T3] the two reply constructions folded into one (the index differs).

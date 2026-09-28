@@ -535,7 +535,7 @@ requirements; we have merely written them down as preconditions.
 | Out of scope | Reason | Plan |
 |---|---|---|
 | `request_snapshot` (a follower asking for a snapshot) | its progress state is not modeled, and the snapshot it asks for replaces a matching log, which the spec does not allow (`spec/raft-spec.md` §9.2) | not scheduled |
-| restarting from existing data | not yet modeled | not scheduled |
+| restarting from a store whose commit index is behind the applied index | the window apply-unpersisted opens (B49): the plain `advance` loop aborts there (Finding 1), and the applied configuration could sit past the commit index, a state the spec lacks. A restart from a consistent store is inside since A11 | the host catches the commit index up first |
 | a leader applying its own removal or demotion | raft-rs crashes (Findings 5 and 6) | needs a change to raft-rs, so set aside under the "do not modify raft-rs" principle; a follower's own removal or demotion is covered since 2026-09-27 (a change the changer refuses, such as removing the last voter, is inside: raft-rs's error, read as a no-op apply) |
 | pre-votes whose term is 2 or more above this node's and whose commit position could advance this node | the spec is stricter than it needs to be; dropped at the entry point (B26, narrowed by one step on 2026-09-24) | the proof work for removing the term guard of `LLearnCommit` is tracked separately (roadmap.md) |
 | pre-votes that a term-0 node would reject | raft-rs crashes here (#511); dropped at the entry point (B25) | needs a change to raft-rs |
@@ -563,6 +563,10 @@ requirements; we have merely written them down as preconditions.
 - **Low-level wrappers such as protobuf accessors and hash-map keys** (the `external_body` functions in
   `eraftpb.rs` and `shims.rs`): each performs a single field read/write or container operation.
 - **Two capacity `debug_assert`s** (`inflights.rs`), active only in debug builds.
+- **Thin trusted wrappers**: `Config::validate` (its checks stated as the postcondition), `campaign` (the
+  byte-string tag mapped to `CampaignType`; `campaign_kind` is verified), `tracker::clear`, `util::iter`,
+  `inflight_buffers_size`, and the ungated `RawNode::new` / `with_default_logger` the harness uses.
+  (`handle_snapshot` and `handle_snapshot_status` are verified since A12.)
 
 All remaining code is checked by Verus. The other functions marked `external_body` all belong to the areas that
 7.5 puts out of scope, and they come in two kinds. Functions of the first kind have the precondition

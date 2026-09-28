@@ -914,6 +914,12 @@ Finding 1 is what the plain `advance` loop does there, now reached end to end th
 (upstream witness `restart_after_applying_unpersisted_entries_aborts_first_advance`; the update under
 Finding 1 in `findings.md`).
 
+**Two trusted bodies closed on the way.** `handle_snapshot` (the reply around the verified `restore`) and
+`handle_snapshot_status` (a progress-only update) had kept the `external_body` attribute since A2 although A10
+gave them contracts and proof blocks; both now verify. The status handler's proof moved after the last use of
+the progress borrow (Verus keeps a `&mut` borrow alive until then), and its early return (the peer is not in
+the Snapshot state) got the same argument with nothing changed.
+
 **Differential configuration 11.** The split API at every node (`advance_append_async`, the Ready written
 to the store at once and reported persisted later through `on_persist_ready`, a follower's messages waiting
 for that report, a leader's going out at once), a leader that reports late (sixteen Readies behind, so its
