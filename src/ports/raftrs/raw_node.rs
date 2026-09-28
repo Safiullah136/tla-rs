@@ -577,6 +577,7 @@ impl<T: Storage> RawNode<T> {
         &&& c.applied == 0
         &&& c.max_inflight_msgs <= usize::MAX / 2
         &&& c.max_apply_unpersisted_log_limit == 0   // [A10 B44] raft-rs's default: only persisted entries are applied
+        &&& c.election_tick <= usize::MAX / 2   // [A11-2] `Config::max_election_tick` doubles it (raft-rs's latent overflow)
     }
 
     pub fn config_in_gate(c: &Config) -> (r: bool)
@@ -588,6 +589,7 @@ impl<T: Storage> RawNode<T> {
             && c.applied == 0
             && c.max_inflight_msgs <= usize::MAX / 2
             && c.max_apply_unpersisted_log_limit == 0 // [A10 B44]
+            && c.election_tick <= usize::MAX / 2 // [A11-2]
     }
 
     /// [A3] The constructor the certificate covers: the configuration is
@@ -699,6 +701,7 @@ impl<T: Storage> RawNode<T> {
         &&& c.max_inflight_msgs <= usize::MAX / 2
         &&& c.max_apply_unpersisted_log_limit == 0
         &&& c.applied < u64::MAX
+        &&& c.election_tick <= usize::MAX / 2   // [A11-2]
     }
 
     pub fn config_in_gate_restart(c: &Config) -> (r: bool)
@@ -710,6 +713,7 @@ impl<T: Storage> RawNode<T> {
             && c.max_inflight_msgs <= usize::MAX / 2
             && c.max_apply_unpersisted_log_limit == 0
             && c.applied < u64::MAX
+            && c.election_tick <= usize::MAX / 2 // [A11-2]
     }
 
     /// [A11] The commit index a node starts from (`Raft::new`): the stored hard

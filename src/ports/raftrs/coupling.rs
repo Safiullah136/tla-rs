@@ -149,6 +149,81 @@ pub open spec fn cs_shape_ok(cs: ConfState) -> bool {
     &&& out == Set::<u64>::empty() ==> ln == Set::<u64>::empty() && !cs.auto_leave
 }
 
+/// [A11-2] Whether `x` is one of `v`'s entries.
+pub fn vec_has(v: &Vec<u64>, x: u64) -> (r: bool)
+    ensures r == v@.contains(x),
+{
+    let mut i: usize = 0;
+    while i < v.len()
+        invariant i <= v.len(), forall|j: int| 0 <= j < i ==> v@[j] != x,
+        decreases v.len() - i,
+    {
+        if v[i] == x {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// [A11-2] `cs_shape_ok` decided in exec: what the constructor checks of a stored
+/// `ConfState` before it restores the configuration from it (raft-rs's changer would
+/// refuse a malformed one entry by entry).
+pub fn cs_shape_check(cs: &ConfState) -> (r: bool)
+    ensures r ==> cs_shape_ok(*cs),
+{
+    if cs.voters.len() == 0 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < cs.learners.len()
+        invariant i <= cs.learners.len(),
+            forall|j: int| 0 <= j < i ==> !cs.voters@.contains(#[trigger] cs.learners@[j]) && !cs.voters_outgoing@.contains(cs.learners@[j]),
+        decreases cs.learners.len() - i,
+    {
+        let l = cs.learners[i];
+        if vec_has(&cs.voters, l) || vec_has(&cs.voters_outgoing, l) {
+            return false;
+        }
+        i += 1;
+    }
+    let mut k: usize = 0;
+    while k < cs.learners_next.len()
+        invariant k <= cs.learners_next.len(),
+            forall|j: int| 0 <= j < k ==> cs.voters_outgoing@.contains(#[trigger] cs.learners_next@[j])
+                && !cs.voters@.contains(cs.learners_next@[j]) && !cs.learners@.contains(cs.learners_next@[j]),
+        decreases cs.learners_next.len() - k,
+    {
+        let x = cs.learners_next[k];
+        if !vec_has(&cs.voters_outgoing, x) || vec_has(&cs.voters, x) || vec_has(&cs.learners, x) {
+            return false;
+        }
+        k += 1;
+    }
+    if cs.voters_outgoing.len() == 0 && (cs.learners_next.len() > 0 || cs.auto_leave) {
+        return false;
+    }
+    proof {
+        let inc = cs.voters@.to_set();
+        let out = cs.voters_outgoing@.to_set();
+        let l = cs.learners@.to_set();
+        let ln = cs.learners_next@.to_set();
+        assert(inc.contains(cs.voters@[0]));
+        if inc.len() == 0 { inc.lemma_len0_is_empty(); }
+        assert forall|x: u64| l.contains(x) implies !inc.contains(x) && !out.contains(x) by {
+            let j = choose|j: int| 0 <= j < cs.learners@.len() && cs.learners@[j] == x;
+        }
+        assert forall|x: u64| ln.contains(x) implies out.contains(x) && !inc.contains(x) && !l.contains(x) by {
+            let j = choose|j: int| 0 <= j < cs.learners_next@.len() && cs.learners_next@[j] == x;
+        }
+        if out == Set::<u64>::empty() {
+            assert(cs.voters_outgoing@.len() == 0) by { if cs.voters_outgoing@.len() > 0 { assert(out.contains(cs.voters_outgoing@[0])); } }
+            assert(ln =~= Set::<u64>::empty());
+        }
+    }
+    true
+}
+
 /// [A10] A configuration (raft-rs `ConfState`) is the one a log prefix yields (the
 /// spec's `prefix_config`), with every id in the universe (the static index space).
 pub open spec fn conf_state_matches(u: Set<u64>, c: LConstants, cs: ConfState, prefix: Seq<LLogEntry>) -> bool {

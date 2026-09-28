@@ -75,10 +75,12 @@ impl Configuration {
     }
 
     /// Creates an empty configuration with given capacity.
-    pub fn with_capacity(cap: usize) -> Configuration {
+    pub fn with_capacity(cap: usize) -> (out: Configuration)
+        ensures out.incoming_view() == Set::<u64>::empty(), out.outgoing_view() == Set::<u64>::empty(), // [A11-2]
+    {
         Configuration {
             incoming: MajorityConfig::with_capacity(cap),
-            outgoing: MajorityConfig::default(),
+            outgoing: MajorityConfig::with_capacity(0), // [port, T3] `MajorityConfig::default()` (a derived `Default` has no contract)
         }
     }
 

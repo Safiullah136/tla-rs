@@ -51,7 +51,9 @@ impl Configuration {
     }
 
     /// Creates an empty configuration with given capacity.
-    pub fn with_capacity(cap: usize) -> Configuration {
+    pub fn with_capacity(cap: usize) -> (out: Configuration)
+        ensures out.voters_view() == Set::<u64>::empty(), // [A11-2] what a fresh node's constructor relies on
+    {
         Configuration {
             // [port, T7] `with_capacity_and_hasher(cap, DefaultHashBuilder::default())`: std hasher
             voters: HashSet::with_capacity_and_hasher(cap, DefaultHashBuilder::default()),

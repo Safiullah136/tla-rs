@@ -171,11 +171,16 @@ impl Configuration {
 verus! {
 
 impl Configuration {
-    fn with_capacity(voters: usize, learners: usize) -> Self {
+    fn with_capacity(voters: usize, learners: usize) -> (out: Self)
+        ensures // [A11-2] an empty configuration (what `restore_gated` starts from)
+            out.voters.incoming_view() == Set::<u64>::empty(), out.voters.outgoing_view() == Set::<u64>::empty(),
+            out.learners@ == Set::<u64>::empty(), out.learners_next@ == Set::<u64>::empty(), !out.auto_leave,
+    {
         Self {
             voters: JointConfig::with_capacity(voters),
+            // [port, T7] `with_capacity_and_hasher(.., DefaultHashBuilder::default())`: std hasher
             learners: HashSet::with_capacity_and_hasher(learners, DefaultHashBuilder::default()),
-            learners_next: HashSet::default(),
+            learners_next: HashSet::with_capacity_and_hasher(0, DefaultHashBuilder::default()), // [port, T3] `HashSet::default()` (a derived `Default` has no contract)
             auto_leave: false,
         }
     }
@@ -279,12 +284,16 @@ impl ProgressTracker {
 
     /// Create a progress set with the specified sizes already reserved.
     pub fn with_capacity(voters: usize, learners: usize, max_inflight: usize) -> (out: Self)
-        requires voters + learners <= usize::MAX, max_inflight <= usize::MAX / 2,
-        ensures out.wf(), out.group_commit == false,
+        requires max_inflight <= usize::MAX / 2,
+        ensures out.wf(), out.group_commit == false, out.max_inflight == max_inflight,
+            // [A11-2] empty: what `restore_gated` starts from
+            out.progress@ == Map::<u64, Progress>::empty(), out.votes@ == Map::<u64, bool>::empty(),
+            out.conf.voters.incoming_view() == Set::<u64>::empty(), out.conf.voters.outgoing_view() == Set::<u64>::empty(),
+            out.conf.learners@ == Set::<u64>::empty(), out.conf.learners_next@ == Set::<u64>::empty(), !out.conf.auto_leave,
     {
         ProgressTracker {
             // [port, T7] `with_capacity_and_hasher(.., DefaultHashBuilder::default())`: std hasher
-            progress: HashMap::with_capacity_and_hasher(voters + learners, DefaultHashBuilder::default()),
+            progress: HashMap::with_capacity_and_hasher(voters.saturating_add(learners), DefaultHashBuilder::default()), // [port, T3] a capacity hint; `voters + learners` is raft-rs's latent overflow
             conf: Configuration::with_capacity(voters, learners),
             votes: HashMap::with_capacity_and_hasher(voters, DefaultHashBuilder::default()),
             max_inflight,

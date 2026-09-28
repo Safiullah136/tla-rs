@@ -118,8 +118,8 @@ the replay of its own log up to `count`, and all packet endpoints are in range) 
 3. **The schedule is a global order of segments**: `sched` is some linearization of all nodes' closes.
    Within a node, segments follow log order; across nodes the order is arbitrary. The causality
    assumption is the only constraint on this order.
-4. The existing trusted base inside each node is unchanged (`coupling.md` §7: storage trait, FFI,
-   `Raft::new`).
+4. The existing trusted base inside each node is unchanged (`coupling.md` §7: storage trait, FFI;
+   `Raft::new` until A11-2 verified its body).
 
 ## 4. Not done / follow-up
 

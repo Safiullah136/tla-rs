@@ -730,10 +730,13 @@ impl<T: Storage> Raft<T> {
     // and on a zero hard state with `applied == 0` the term, vote and commit
     // index are their initial values (`load_state` / `commit_apply` are
     // skipped). What `new_gated` in raw_node.rs turns into LInit.
+    // [A11-2] Verified (trusted since A2): the restart path's aborts are discharged; the
+    // pieces the body calls that would need a ghost coupling are the init-time variants
+    // (`post_conf_change_at_start`, `applied_to_unchecked`, `reset_at_start`).
     #[allow(clippy::new_ret_no_self)]
-    #[verifier::external_body]
     pub fn new(c: &Config, store: T, logger: &Logger) -> (r: Result<Self>)
         requires store.wf(), c.max_inflight_msgs <= usize::MAX / 2, c.applied < u64::MAX,
+            c.election_tick <= usize::MAX / 2, // [A11-2] `max_election_tick` doubles it
             store.spec_first_index() - 1 == store.spec_snapshot_index(), // [A10] `RaftLog::new`
             // [A11] `load_state`'s abort: a stored commit index inside the stored log
             store.spec_hard_state() != (HardState { term: 0, vote: 0, commit: 0 }) ==>
@@ -757,7 +760,7 @@ impl<T: Storage> Raft<T> {
             &&& n.prs.conf.learners_next@ == store.spec_conf_state().learners_next@.to_set()
             &&& n.prs.conf.auto_leave == store.spec_conf_state().auto_leave
             &&& n.prs.conf_shape_ok()
-            &&& n.r.promotable == store.spec_conf_state().voters@.to_set().contains(c.id)
+            &&& n.r.promotable == (store.spec_conf_state().voters@.to_set().contains(c.id) || store.spec_conf_state().voters_outgoing@.to_set().contains(c.id))
             &&& n.r.leader_id == INVALID_ID
             &&& n.prs.votes@ == Map::<u64, bool>::empty()
             &&& n.r.raft_log.unstable.entries.len() == 0
@@ -766,7 +769,7 @@ impl<T: Storage> Raft<T> {
             // [A10] `RaftLog::new`: the window starts after the store, the persisted position is its end
             &&& n.r.raft_log.unstable.offset == store.spec_last_index() + 1
             &&& n.r.raft_log.persisted == store.spec_last_index()
-            &&& n.r.raft_log.max_apply_unpersisted_log_limit == c.max_apply_unpersisted_log_limit
+            &&& n.r.raft_log.max_apply_unpersisted_log_limit == 0 // [A11-2] the closing `become_follower` zeroes it (raft-rs applies it at a leader)
             // [A3] the literal's fixed fields and the config it copies
             &&& n.msgs@.len() == 0
             &&& n.r.pending_request_snapshot == INVALID_INDEX
@@ -810,16 +813,17 @@ impl<T: Storage> Raft<T> {
             &&& c.applied > 0 ==> n.r.raft_log.applied == c.applied
         },
     {
-        c.validate()?;
+        // [port, T3] the constructor's two `?`s as matches
+        match c.validate() { Ok(()) => {}, Err(e) => { return Err(e); } }
         let logger = logger.new(o!("raft_id" => c.id));
-        let raft_state = store.initial_state()?;
+        let raft_state = match store.initial_state() { Ok(rs) => rs, Err(e) => { return Err(e); } };
         let conf_state = &raft_state.conf_state;
         let voters = &conf_state.voters;
         let learners = &conf_state.learners;
 
         let mut r = Raft {
             prs: ProgressTracker::with_capacity(voters.len(), learners.len(), c.max_inflight_msgs),
-            msgs: Default::default(),
+            msgs: Vec::new(), // [port, T3] the literal's default values spelled out (a derived `Default` has no contract)
             log: Ghost(Seq::empty()),
             c: Ghost(LConstants { servers: Set::empty(), init_config: Set::empty(), my_id: 0 }),
             votes_g: Ghost(Set::empty()),
@@ -832,8 +836,8 @@ impl<T: Storage> Raft<T> {
             pending: Ghost(Seq::empty()),
             r: RaftCore {
                 id: c.id,
-                read_states: Default::default(),
-                raft_log: RaftLog::new(store, logger.clone(), c),
+                read_states: Vec::new(),
+                raft_log: RaftLog::new(store, Logger::default(), c), // [port, T3] the unit logger's clone
                 max_inflight: c.max_inflight_msgs,
                 max_msg_size: c.max_size_per_msg,
                 pending_request_snapshot: INVALID_INDEX,
@@ -844,14 +848,14 @@ impl<T: Storage> Raft<T> {
                 read_only: ReadOnly::new(c.read_only_option),
                 heartbeat_timeout: c.heartbeat_tick,
                 election_timeout: c.election_tick,
-                leader_id: Default::default(),
+                leader_id: INVALID_ID, // [port, T3]
                 lead_transferee: None,
-                term: Default::default(),
-                election_elapsed: Default::default(),
-                pending_conf_index: Default::default(),
-                vote: Default::default(),
-                heartbeat_elapsed: Default::default(),
-                randomized_election_timeout: Default::default(),
+                term: 0, // [port, T3]
+                election_elapsed: 0, // [port, T3]
+                pending_conf_index: 0, // [port, T3]
+                vote: INVALID_ID, // [port, T3]
+                heartbeat_elapsed: 0, // [port, T3]
+                randomized_election_timeout: 0, // [port, T3]
                 min_election_timeout: c.min_election_tick(),
                 max_election_timeout: c.max_election_tick(),
                 skip_bcast_commit: c.skip_bcast_commit,
@@ -867,8 +871,18 @@ impl<T: Storage> Raft<T> {
                 disable_proposal_forwarding: c.disable_proposal_forwarding,
             },
         };
-        confchange::restore(&mut r.prs, r.r.raft_log.last_index(), conf_state)?;
-        let new_cs = r.post_conf_change();
+        // [A11-2] a malformed configuration in the store is refused up front (raft-rs's
+        // changer would refuse it entry by entry: `restore_gated`'s contract needs the shape)
+        if !crate::ports::raftrs::coupling::cs_shape_check(conf_state) {
+            return Err(Error::StoreInvalid); // [port, T3] the changer's refusal, decided before the restore
+        }
+        // [port, T3] through the gated wrapper, at the interim next index `reset_at_start` sets anyway
+        // (raft-rs hands `last_index`, a 0 on an empty store that `Progress::wf` forbids; nothing reads it before the reset)
+        match confchange::restore_gated(&mut r.prs, r.r.raft_log.last_index() + 1, conf_state) {
+            Ok(()) => {}
+            Err(e) => { return Err(e); }
+        }
+        let new_cs = r.post_conf_change_at_start(); // [port, T3] the constructor's `post_conf_change`
         if !crate::ports::raftrs::shims::raft_proto::conf_state_eq(&new_cs, conf_state) {
             fatal!(
                 r.logger,
@@ -878,15 +892,45 @@ impl<T: Storage> Raft<T> {
             );
         }
 
-        if raft_state.hard_state != HardState::default() {
+        let hs = raft_state.hard_state;
+        if hs.term != 0 || hs.vote != 0 || hs.commit != 0 { // [port, T3] `!= HardState::default()`
             r.load_state(&raft_state.hard_state);
         }
         if c.applied > 0 {
             // at initialize, it is possible that applied_index > committed_index,
             // so we should skip the check at `commit_apply`.
-            r.commit_apply_internal(c.applied, true);
+            r.r.raft_log.applied_to_unchecked(c.applied); // [port, T3] `commit_apply_internal(c.applied, true)`: the check-free apply (its automatic-leave hook is a leader's)
         }
-        r.become_follower(r.term, INVALID_ID);
+        r.reset_at_start(); // [port, T3] `become_follower(r.term, INVALID_ID)` on a fresh node
+        proof {
+            let cs = store.spec_conf_state();
+            assert(r.wf());
+            assert(r.r.raft_log.store == store);
+            assert(r.r.term == store.spec_hard_state().term);
+            assert(r.r.vote == store.spec_hard_state().vote);
+            assert(r.r.raft_log.committed == (if store.spec_hard_state() == (HardState { term: 0, vote: 0, commit: 0 }) { store.spec_first_index() - 1 } else { store.spec_hard_state().commit as int }));
+            assert(r.r.raft_log.persisted == store.spec_last_index());
+            assert(r.prs.conf.voters.incoming_view() == cs.voters@.to_set());
+            assert(r.prs.conf.voters.outgoing_view() == cs.voters_outgoing@.to_set());
+            assert(r.prs.conf.learners@ == cs.learners@.to_set());
+            assert(r.prs.conf.learners_next@ == cs.learners_next@.to_set());
+            assert(r.prs.conf_shape_ok());
+            assert(r.r.promotable == (cs.voters@.to_set().contains(c.id) || cs.voters_outgoing@.to_set().contains(c.id)));
+            assert(r.prs.votes@ == Map::<u64, bool>::empty());
+            assert(r.r.raft_log.unstable.entries.len() == 0 && r.r.raft_log.unstable.snapshot is None);
+            assert(r.r.raft_log.spec_last_index() == store.spec_last_index());
+            assert(r.r.raft_log.unstable.offset == store.spec_last_index() + 1);
+            assert(r.msgs@.len() == 0);
+            assert(r.prs.progress@.dom() == r.prs.conf.voters.incoming_view() + r.prs.conf.voters.outgoing_view() + r.prs.conf.learners@);
+            assert(forall|id: u64| #[trigger] r.prs.progress@.contains_key(id) ==>
+                r.prs.progress@[id].pending_request_snapshot == INVALID_INDEX
+                && r.prs.progress@[id].pending_snapshot == 0
+                && r.prs.progress@[id].state == ProgressState::Probe);
+            assert(!r.prs.group_commit);
+            assert(r.r.read_only.len() == 0 && r.r.read_only.wf() && r.r.read_only.option == c.read_only_option);
+            assert(c.applied == 0 ==> r.r.raft_log.applied == store.spec_first_index() - 1);
+            assert(c.applied > 0 ==> r.r.raft_log.applied == c.applied);
+        }
 
         info!(
             r.logger,
@@ -6355,6 +6399,164 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // (`apply_pre`: no read pending), the transfer abort is unmarked.
     // [port, T3] `iter_mut().filter(..).for_each(..)` as a key-snapshot loop with `get_mut`;
     // `is_some_and(closure)` as a match.
+    /// [A11-2] The constructor's `post_conf_change`: at a fresh follower it computes the
+    /// `ConfState` and sets `promotable`, and returns (the follow-ups are a leader's), so
+    /// it needs no ghost coupling (the log is bound after construction). [port, T3]
+    fn post_conf_change_at_start(&mut self) -> (cs: ConfState)
+        requires old(self).wf(), old(self).prs.conf_shape_ok(),
+        ensures self.wf(),
+            *self == (Raft { r: RaftCore { promotable: self.r.promotable, ..old(self).r }, ..*old(self) }),
+            self.r.promotable == (old(self).prs.conf.voters.incoming_view().contains(old(self).r.id)
+                || old(self).prs.conf.voters.outgoing_view().contains(old(self).r.id)),
+            cs.voters@.to_set() == old(self).prs.conf.voters.incoming_view(),
+            cs.voters_outgoing@.to_set() == old(self).prs.conf.voters.outgoing_view(),
+            cs.learners@.to_set() == old(self).prs.conf.learners@,
+            cs.learners_next@.to_set() == old(self).prs.conf.learners_next@,
+            cs.auto_leave == old(self).prs.conf.auto_leave,
+    {
+        info!(self.logger, "switched to configuration"; "config" => ?self.prs.conf());
+        let cs = self.prs.conf().to_conf_state();
+        let is_voter = self.prs.conf().voters.contains(self.id);
+        self.r.promotable = is_voter;
+        cs
+    }
+
+    /// [A11-2] The constructor's `become_follower(term, INVALID_ID)`: `reset` at the node's
+    /// own term on a fresh node, whose marked writes are all no-ops (`reset`'s contract: the
+    /// ghost log does not move when the term, the tally and the reads are already what a
+    /// reset leaves), then the follower's own writes. Spelled as the exec statements, so
+    /// that it needs no ghost coupling (the log is bound after construction). [port, T3]
+    fn reset_at_start(&mut self)
+        requires old(self).wf(),
+        ensures
+            self.wf(),
+            self.r == (RaftCore {
+                leader_id: INVALID_ID, randomized_election_timeout: self.r.randomized_election_timeout,
+                election_elapsed: 0, heartbeat_elapsed: 0, lead_transferee: None, pending_conf_index: 0,
+                read_only: self.r.read_only, pending_request_snapshot: INVALID_INDEX, state: StateRole::Follower,
+                raft_log: RaftLog { max_apply_unpersisted_log_limit: 0, ..old(self).r.raft_log },
+                ..old(self).r
+            }),
+            self.r.read_only.len() == 0, self.r.read_only.wf(), self.r.read_only.option == old(self).r.read_only.option,
+            self.prs.conf == old(self).prs.conf, self.prs.votes@ == Map::<u64, bool>::empty(),
+            self.prs.group_commit == old(self).prs.group_commit,
+            self.prs.progress@.dom() == old(self).prs.progress@.dom(),
+            forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) ==>
+                (id != self.r.id ==> self.prs.progress@[id].matched == 0)
+                && (id == self.r.id ==> self.prs.progress@[id].matched == self.r.raft_log.persisted)
+                && self.prs.progress@[id].next_idx == self.r.raft_log.spec_last_index() + 1
+                && self.prs.progress@[id].pending_snapshot == 0
+                && self.prs.progress@[id].pending_request_snapshot == INVALID_INDEX
+                && self.prs.progress@[id].state == ProgressState::Probe,
+            self.msgs == old(self).msgs, self.log == old(self).log, self.c == old(self).c, self.universe == old(self).universe,
+            self.votes_g == old(self).votes_g, self.match_g == old(self).match_g, self.next_g == old(self).next_g,
+            self.served_g == old(self).served_g, self.conf_g == old(self).conf_g,
+            self.durable == old(self).durable, self.pending == old(self).pending,
+    {
+        self.r.leader_id = INVALID_ID;
+        self.reset_randomized_election_timeout();
+        self.r.election_elapsed = 0;
+        self.r.heartbeat_elapsed = 0;
+        self.abort_leader_transfer();
+        self.prs.reset_votes();
+        self.r.pending_conf_index = 0;
+        self.r.read_only = ReadOnly::new(self.read_only.option);
+        self.r.pending_request_snapshot = INVALID_INDEX;
+
+        let last_index = self.raft_log.last_index();
+        let committed = self.raft_log.committed;
+        let persisted = self.raft_log.persisted;
+        let self_id = self.id;
+        // [port, T3] `for (&id, pr) in self.mut_prs().iter_mut()` as a key-snapshot loop with `get_mut`
+        let ghost r0 = self.r;
+        let ghost g0 = *self;
+        let ids = crate::ports::raftrs::shims::keys_of(&self.prs.progress);
+        for k in 0..ids.len()
+            invariant
+                self.wf(),
+                self.r == r0,
+                self.prs.progress@.dom() == old(self).prs.progress@.dom(),
+                self.prs.conf == g0.prs.conf,
+                self.prs.votes@ == g0.prs.votes@,
+                self.prs.group_commit == g0.prs.group_commit,
+                self.msgs == g0.msgs, self.log == g0.log, self.c == g0.c, self.universe == g0.universe,
+                self.votes_g == g0.votes_g, self.match_g == g0.match_g, self.next_g == g0.next_g,
+                self.served_g == g0.served_g, self.conf_g == g0.conf_g,
+                self.durable == g0.durable, self.pending == g0.pending,
+                ids@.to_set() == old(self).prs.progress@.dom(),
+                ids@.no_duplicates(),
+                last_index < u64::MAX,
+                persisted < u64::MAX,
+                last_index == self.r.raft_log.spec_last_index(),
+                forall|j: int| 0 <= j < k ==> {
+                    let id = #[trigger] ids@[j];
+                    &&& self.prs.progress@.contains_key(id)
+                    &&& (id != self_id ==> self.prs.progress@[id].matched == 0)
+                    &&& (id == self_id ==> self.prs.progress@[id].matched == persisted)
+                    &&& self.prs.progress@[id].next_idx == last_index + 1
+                    &&& self.prs.progress@[id].pending_request_snapshot == INVALID_INDEX
+                    &&& self.prs.progress@[id].pending_snapshot == 0
+                    &&& self.prs.progress@[id].state == ProgressState::Probe
+                },
+                forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) && !ids@.take(k as int).contains(id) ==>
+                    self.prs.progress@[id] == g0.prs.progress@[id],
+        {
+            let id = ids[k];
+            proof { assert(ids@.contains(id)); }
+            let ghost prs0 = self.prs;
+            let pr = self.mut_prs().get_mut(id).unwrap();
+            pr.reset(last_index + 1);
+            if id == self_id {
+                pr.matched = persisted;
+                pr.committed_index = committed;
+            }
+            proof {
+                ProgressTracker::lemma_wf_insert(prs0, self.prs, id, self.prs.progress@[id]);
+                assert(ids@.take(k as int + 1) =~= ids@.take(k as int).push(id));
+                assert(self.prs.progress@ == prs0.progress@.insert(id, self.prs.progress@[id]));
+                assert forall|idx: u64| #[trigger] self.prs.progress@.contains_key(idx) && idx != id implies
+                    self.prs.progress@[idx] == prs0.progress@[idx] by {}
+                assert(ids@.take(k as int + 1)[k as int] == id);
+                assert forall|idx: u64| #[trigger] self.prs.progress@.contains_key(idx) && !ids@.take(k as int + 1).contains(idx) implies
+                    self.prs.progress@[idx] == g0.prs.progress@[idx] by {
+                    assert(idx != id);
+                    if ids@.take(k as int).contains(idx) {
+                        let j = choose|j: int| 0 <= j < k && ids@.take(k as int)[j] == idx;
+                        assert(ids@.take(k as int + 1)[j] == idx);
+                    }
+                }
+                assert forall|j: int| 0 <= j < k + 1 implies {
+                    let idj = #[trigger] ids@[j];
+                    &&& self.prs.progress@.contains_key(idj)
+                    &&& (idj != self_id ==> self.prs.progress@[idj].matched == 0)
+                    &&& (idj == self_id ==> self.prs.progress@[idj].matched == persisted)
+                    &&& self.prs.progress@[idj].next_idx == last_index + 1
+                    &&& self.prs.progress@[idj].pending_request_snapshot == INVALID_INDEX
+                    &&& self.prs.progress@[idj].pending_snapshot == 0
+                    &&& self.prs.progress@[idj].state == ProgressState::Probe
+                } by {
+                    if j < k { assert(ids@[j] != id); }
+                }
+                assert(self.wf());
+            }
+        }
+        proof {
+            assert(ids@.take(ids@.len() as int) =~= ids@);
+            assert forall|id: u64| #[trigger] self.prs.progress@.contains_key(id) implies
+                (id != self.r.id ==> self.prs.progress@[id].matched == 0)
+                && (id == self.r.id ==> self.prs.progress@[id].matched == self.r.raft_log.persisted)
+                && self.prs.progress@[id].next_idx == self.r.raft_log.spec_last_index() + 1
+                && self.prs.progress@[id].pending_snapshot == 0
+                && self.prs.progress@[id].pending_request_snapshot == INVALID_INDEX
+                && self.prs.progress@[id].state == ProgressState::Probe by {
+                assert(ids@.to_set().contains(id));
+                let j = choose|j: int| 0 <= j < ids@.len() && ids@[j] == id;
+            }
+        }
+        self.r.state = StateRole::Follower;
+        self.r.raft_log.max_apply_unpersisted_log_limit = 0;
+    }
+
     #[verifier::rlimit(60)] // [A10] the returned ConfState's contract (was 40)
     pub fn post_conf_change(&mut self) -> (cs: ConfState)
         requires old(self).inv_sans_promotable(),   // [A9] `promotable` lags the table until it is set below
@@ -6912,6 +7114,9 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             // [0b-0] the `fatal!` below: the stored commit index is inside this log
             old(self).r.raft_log.committed <= hs.commit <= old(self).r.raft_log.spec_last_index(),
         ensures self.wf(),
+            // [A11-2] the three fields the hard state carries, nothing else (the constructor's frame)
+            *self == (Raft { r: RaftCore { term: hs.term, vote: hs.vote,
+                raft_log: RaftLog { committed: hs.commit, ..old(self).r.raft_log }, ..old(self).r }, ..*old(self) }),
     {
         if hs.commit < self.raft_log.committed || hs.commit > self.raft_log.last_index() {
             fatal!(

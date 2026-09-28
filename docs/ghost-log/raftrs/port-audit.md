@@ -851,6 +851,28 @@ persisted) stays outside the gate (B45); with a persist-before-send host every m
 certificate, which is what the composition needs (`composition.md` §6). Apply-unpersisted (B44) stays at 0;
 now that restarts are modeled it is the natural next probe.
 
+### 6.18 A11-2: the restart path's body (2026-09-28)
+
+`Raft::new` had been trusted since A2; A11 verified the restart constructor around it, so no abort on the
+path from a store to a running node had been examined. Now the body is verified and the trusted part is the
+struct literal's callees with contracts. The obstacle was that the marked mutators the body calls require
+`inv`, which a node under construction cannot have (its ghost log is bound afterwards, by `new_gated` or
+`new_from_store`); each call at construction time is replaced by the init-time shape it has there.
+
+| Site | Change |
+|---|---|
+| `raft.rs` `Raft::new` | `external_body` dropped. The two `?`s as matches; the literal's `Default::default()`s as their values and the unit logger's `clone()` as `Logger::default()` (a derived impl has no contract); a stored `ConfState` of the wrong shape refused up front (`cs_shape_check`, `StoreInvalid`) so that `restore_gated`'s contract applies; the restore at the interim next index `last_index + 1` (raft-rs hands `last_index`, a 0 on an empty store that `Progress::wf` forbids; `reset_at_start` sets `last_index + 1` regardless and nothing reads it before); `!= HardState::default()` spelled on the fields. The contract's `max_apply_unpersisted_log_limit` clause corrected to 0 (the closing `become_follower` zeroes it; the configured value is a leader's), `promotable` to either half |
+| `raft.rs` `post_conf_change_at_start` | the constructor's `post_conf_change`: the `ConfState` and `promotable` at a fresh follower (the follow-ups are a leader's); `wf`-level contract |
+| `raft.rs` `reset_at_start` | the constructor's `become_follower(term, INVALID_ID)`: `reset` at the node's own term on a fresh node (every marked write a no-op, as `reset`'s contract says) then the follower's writes, as their exec statements with a `wf`-level contract |
+| `raft.rs` `load_state` | a frame contract (term, vote and commit from the hard state, nothing else) |
+| `coupling.rs` | `cs_shape_check` / `vec_has`: `cs_shape_ok` decided in exec |
+| `tracker.rs`, `quorum/*.rs` | the constructors (`ProgressTracker::with_capacity`, the tracker's `Configuration::with_capacity`, `JointConfig::with_capacity`, `MajorityConfig::with_capacity`) promise the empty configuration and table `restore_gated` starts from; the capacity hint `voters + learners` saturates (raft-rs's latent overflow); two derived `Default` calls replaced by the capacity constructors |
+| `raw_node.rs` | the configuration gates require `election_tick <= usize::MAX / 2` (`max_election_tick` doubles it: raft-rs's latent overflow) |
+
+Not done: `confchange::restore`'s body (the sequence of `simple` / `enter_joint` steps that rebuilds a
+configuration from a `ConfState`) is still used through `restore_gated`'s trusted contract; it has no abort
+of its own, so verifying it buys contract fidelity rather than a discharged abort.
+
 ## 7. diff-2 rules (in force from A3)
 
 - Instrumentation only adds lines: every `+` line of `git diff <A2 baseline> -- src/ports/raftrs` must be

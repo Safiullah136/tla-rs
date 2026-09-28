@@ -551,8 +551,11 @@ requirements; we have merely written them down as preconditions.
 - **The storage's `compact`, `apply_snapshot` and `snapshot`** (A10, `MemStorage`): trusted bodies with contracts
   (the entry history kept across compaction, the snapshot's position, term, configuration and ghost prefix), and the
   host's part of them (B41, B42).
-- **Construction in `Raft::new`**: a trusted contract; when starting from empty storage, the initial state it
-  produces is checked by `new_gated`.
+- ~~**Construction in `Raft::new`**: a trusted contract~~ Verified since A11-2 (2026-09-28): the constructor's
+  body (the literal, the configuration restored through `restore_gated`, the hard state loaded, the applied index
+  set, the closing reset) is verified, so no abort between a store and a running node is trusted; what stays
+  trusted on that path is `restore_gated`'s contract (above). `RawNode::new`, the ungated constructor the
+  harness uses, keeps a trusted contract; the certificate's entry points are `new_gated` and `new_from_store`.
 - **Low-level wrappers such as protobuf accessors and hash-map keys** (the `external_body` functions in
   `eraftpb.rs` and `shims.rs`): each performs a single field read/write or container operation.
 - **Two capacity `debug_assert`s** (`inflights.rs`), active only in debug builds.
