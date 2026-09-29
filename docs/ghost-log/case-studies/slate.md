@@ -1,5 +1,46 @@
 # Case-study slate: 2 popular + 2 young (decided 2026-09-09)
 
+## Selection criteria (fixed 2026-09-29)
+
+These criteria supersede the slot structure below for every new choice. The paper targets OSDI, and
+verifying multi-threaded code is a follow-up project, not part of this paper. Criteria 1–9 are required;
+10 and 11 are preferences that break ties.
+
+**Can we do it at all?**
+
+1. **Code shape.** The protocol core is a single-threaded state machine that handles one input at a time.
+   No `unsafe`, no atomics, no memory shared across threads. `async` may appear only in the layer around the
+   core, which is treated as host.
+2. **A crisp safety property.** It can be stated as "no execution ever reaches a bad state". Convergence,
+   liveness and performance properties are out of reach of the method.
+3. **A source for the spec, and a spec that can stay abstract.** A normative standard, the authors' own
+   model, or a published protocol. The spec must be model-checkable and must not follow the code's
+   structure; implementation detail is absorbed by the coupling, as in raft-rs.
+4. **A manageable size.** A core of a few thousand lines (raft-rs's 6K is the reference), so that the port,
+   the spec and the proof fit in a few months.
+
+**Is it worth doing for OSDI?**
+
+5. **Practical impact.** We can name who uses it: large deployments, downloads, dependent projects. The
+   project is maintained; a stalled one weakens the case.
+6. **An evaluation in a real system.** The verified code can replace the original in a real system under
+   real load, and performance does not drop.
+7. **A bug story.** Bugs of the kind the proof excludes have occurred in practice, with issues as evidence.
+   Ideally the method finds a new bug, or reproduces a known one: the original shows it, the verified version
+   excludes it. What "everything closes" and "something does not close" would each let us write is known
+   before we start.
+8. **Distance from prior work.** No code-level verification of this code exists. If the authors have a model,
+   it is usually bounded; we give an unbounded, code-level proof.
+
+**How do the case studies fit together?**
+
+9. **Different protocol families and different spec sources** across the set, answering "does it only work
+   for Raft?" and "was the spec trimmed to fit the code?".
+10. *(Preferred.)* Each case study shows a different side of the method.
+11. *(Preferred.)* The set tells one story, for example TiKV from replication to transactions.
+
+## The 2026-09-09 slate
+
 User decision, 2026-09-09: there will be **4 case studies = 2 with many users + 2 with few users and immature
 code**, and the explicit goal of the latter two is to **actually find bugs**. This document is the slate that
 came out of three rounds of surveying (the 12 Rust systems in Specula's Table 1, candidates for the popular
