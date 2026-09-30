@@ -1,0 +1,928 @@
+{
+  "retrieved_on": "2026-09-30",
+  "repositories": [
+    {
+      "directory": "algesten--sctp-proto",
+      "remote": "https://github.com/algesten/sctp-proto.git",
+      "head": "4f36eb81016b9a15d22e7a6d4bb68bb53b7f2ae9",
+      "head_commit_date": "2026-09-27"
+    },
+    {
+      "directory": "algesten--ureq-proto",
+      "remote": "https://github.com/algesten/ureq-proto.git",
+      "head": "bd8ec535c6567ab59683446b18fd6c36748afb16",
+      "head_commit_date": "2026-09-16"
+    },
+    {
+      "directory": "hyperium--h2",
+      "remote": "https://github.com/hyperium/h2.git",
+      "head": "3c5f61c9bac3b9ab9b24031a3bb90d8b58eccb9a",
+      "head_commit_date": "2026-09-14"
+    },
+    {
+      "directory": "informalsystems--tendermint-rs",
+      "remote": "https://github.com/informalsystems/tendermint-rs.git",
+      "head": "a2aa5bffcb2a2b62f775ba0c150819ff3341f881",
+      "head_commit_date": "2025-11-22"
+    },
+    {
+      "directory": "iroh-gossip",
+      "remote": "https://github.com/n0-computer/iroh-gossip.git",
+      "head": "2885dd9f1120e46aca5acbcd7f212e4c64e278b9",
+      "head_commit_date": "2026-09-29"
+    },
+    {
+      "directory": "lapin",
+      "remote": "https://github.com/amqp-rs/lapin.git",
+      "head": "8ff0d0733e6a14d0650eab4ed5046e8008a687e0",
+      "head_commit_date": "2026-09-18"
+    },
+    {
+      "directory": "lucaspoffo--renet",
+      "remote": "https://github.com/lucaspoffo/renet.git",
+      "head": "2a5080d78d9ea4c3868c3efc80487573906a0eb1",
+      "head_commit_date": "2026-06-20"
+    },
+    {
+      "directory": "omicron",
+      "remote": "https://github.com/oxidecomputer/omicron.git",
+      "head": "888be08e840aa54155ac4e217e519d467834fb1a",
+      "head_commit_date": "2026-09-29"
+    },
+    {
+      "directory": "oxidecomputer--steno",
+      "remote": "https://github.com/oxidecomputer/steno.git",
+      "head": "b47f830210ed26b9b0bc0aa03f5ba1708333c30c",
+      "head_commit_date": "2026-07-06"
+    },
+    {
+      "directory": "quinn",
+      "remote": "https://github.com/quinn-rs/quinn.git",
+      "head": "ffa809c223efc7aeae2882f4b13233effcb19d39",
+      "head_commit_date": "2026-09-28"
+    },
+    {
+      "directory": "rumqtt",
+      "remote": "https://github.com/bytebeamio/rumqtt.git",
+      "head": "e886a788935d1b78a666b45124b9036cd6d14002",
+      "head_commit_date": "2026-05-01"
+    },
+    {
+      "directory": "rust-crdt",
+      "remote": "https://github.com/rust-crdt/rust-crdt.git",
+      "head": "c92f8d12d775113618da1f50e8d32f2e91e4398b",
+      "head_commit_date": "2024-05-06"
+    },
+    {
+      "directory": "rustls",
+      "remote": "https://github.com/rustls/rustls.git",
+      "head": "99f2358cae2954837dbb866faf6727de75489ab9",
+      "head_commit_date": "2026-09-24"
+    },
+    {
+      "directory": "str0m",
+      "remote": "https://github.com/algesten/str0m.git",
+      "head": "b8f13c14e122d641cdf24e890e91385884844d22",
+      "head_commit_date": "2026-09-27"
+    }
+  ],
+  "crate_metrics": {
+    "quinn-proto": {
+      "downloads": 335323759,
+      "recent_downloads": 114945264,
+      "max_stable_version": "0.11.18",
+      "updated_at": "2026-09-14T10:08:32.833754Z",
+      "repository": "https://github.com/quinn-rs/quinn"
+    },
+    "rumqttc": {
+      "downloads": 8601480,
+      "recent_downloads": 2008183,
+      "max_stable_version": "0.25.1",
+      "updated_at": "2025-11-21T17:51:15.795498Z",
+      "repository": "https://github.com/bytebeamio/rumqtt"
+    },
+    "ureq": {
+      "downloads": 213749309,
+      "recent_downloads": 62223580,
+      "max_stable_version": "3.4.2",
+      "updated_at": "2026-09-13T13:47:40.862114Z",
+      "repository": "https://github.com/algesten/ureq"
+    },
+    "ureq-proto": {
+      "downloads": 96539420,
+      "recent_downloads": 42172512,
+      "max_stable_version": "0.6.4",
+      "updated_at": "2026-09-16T10:56:28.441130Z",
+      "repository": "https://github.com/algesten/ureq-proto"
+    },
+    "sctp-proto": {
+      "downloads": 3070334,
+      "recent_downloads": 1014258,
+      "max_stable_version": "0.10.5",
+      "updated_at": "2026-09-18T20:31:56.276728Z",
+      "repository": "https://github.com/algesten/sctp-proto"
+    },
+    "iroh-gossip": {
+      "downloads": 746081,
+      "recent_downloads": 372930,
+      "max_stable_version": "0.101.0",
+      "updated_at": "2026-06-15T13:41:18.455860Z",
+      "repository": "https://github.com/n0-computer/iroh-gossip"
+    },
+    "tendermint-light-client-verifier": {
+      "downloads": 1174534,
+      "recent_downloads": 77599,
+      "max_stable_version": "0.40.4",
+      "updated_at": "2025-05-05T09:42:05.050579Z",
+      "repository": "https://github.com/informalsystems/tendermint-rs"
+    }
+  },
+  "source_sizes": [
+    {
+      "root": "algesten--ureq-proto/src",
+      "physical_lines": 5082,
+      "files": [
+        {
+          "path": "algesten--ureq-proto/src/body.rs",
+          "physical_lines_before_inline_test_module": 576,
+          "total_physical_lines": 653
+        },
+        {
+          "path": "algesten--ureq-proto/src/chunk.rs",
+          "physical_lines_before_inline_test_module": 179,
+          "total_physical_lines": 249
+        },
+        {
+          "path": "algesten--ureq-proto/src/client/amended.rs",
+          "physical_lines_before_inline_test_module": 321,
+          "total_physical_lines": 379
+        },
+        {
+          "path": "algesten--ureq-proto/src/client/await100.rs",
+          "physical_lines_before_inline_test_module": 112,
+          "total_physical_lines": 112
+        },
+        {
+          "path": "algesten--ureq-proto/src/client/mod.rs",
+          "physical_lines_before_inline_test_module": 535,
+          "total_physical_lines": 1416
+        },
+        {
+          "path": "algesten--ureq-proto/src/client/prepare.rs",
+          "physical_lines_before_inline_test_module": 108,
+          "total_physical_lines": 108
+        },
+        {
+          "path": "algesten--ureq-proto/src/client/recvbody.rs",
+          "physical_lines_before_inline_test_module": 102,
+          "total_physical_lines": 102
+        },
+        {
+          "path": "algesten--ureq-proto/src/client/recvresp.rs",
+          "physical_lines_before_inline_test_module": 209,
+          "total_physical_lines": 209
+        },
+        {
+          "path": "algesten--ureq-proto/src/client/redirect.rs",
+          "physical_lines_before_inline_test_module": 127,
+          "total_physical_lines": 127
+        },
+        {
+          "path": "algesten--ureq-proto/src/client/sendbody.rs",
+          "physical_lines_before_inline_test_module": 104,
+          "total_physical_lines": 104
+        },
+        {
+          "path": "algesten--ureq-proto/src/client/sendreq.rs",
+          "physical_lines_before_inline_test_module": 272,
+          "total_physical_lines": 272
+        },
+        {
+          "path": "algesten--ureq-proto/src/close_reason.rs",
+          "physical_lines_before_inline_test_module": 45,
+          "total_physical_lines": 45
+        },
+        {
+          "path": "algesten--ureq-proto/src/error.rs",
+          "physical_lines_before_inline_test_module": 545,
+          "total_physical_lines": 545
+        },
+        {
+          "path": "algesten--ureq-proto/src/ext.rs",
+          "physical_lines_before_inline_test_module": 164,
+          "total_physical_lines": 231
+        },
+        {
+          "path": "algesten--ureq-proto/src/lib.rs",
+          "physical_lines_before_inline_test_module": 60,
+          "total_physical_lines": 60
+        },
+        {
+          "path": "algesten--ureq-proto/src/parser.rs",
+          "physical_lines_before_inline_test_module": 209,
+          "total_physical_lines": 283
+        },
+        {
+          "path": "algesten--ureq-proto/src/server/amended.rs",
+          "physical_lines_before_inline_test_module": 120,
+          "total_physical_lines": 120
+        },
+        {
+          "path": "algesten--ureq-proto/src/server/mod.rs",
+          "physical_lines_before_inline_test_module": 445,
+          "total_physical_lines": 1039
+        },
+        {
+          "path": "algesten--ureq-proto/src/server/provres.rs",
+          "physical_lines_before_inline_test_module": 72,
+          "total_physical_lines": 72
+        },
+        {
+          "path": "algesten--ureq-proto/src/server/recvbody.rs",
+          "physical_lines_before_inline_test_module": 82,
+          "total_physical_lines": 82
+        },
+        {
+          "path": "algesten--ureq-proto/src/server/recvreq.rs",
+          "physical_lines_before_inline_test_module": 154,
+          "total_physical_lines": 154
+        },
+        {
+          "path": "algesten--ureq-proto/src/server/send100.rs",
+          "physical_lines_before_inline_test_module": 45,
+          "total_physical_lines": 45
+        },
+        {
+          "path": "algesten--ureq-proto/src/server/sendbody.rs",
+          "physical_lines_before_inline_test_module": 110,
+          "total_physical_lines": 110
+        },
+        {
+          "path": "algesten--ureq-proto/src/server/sendres.rs",
+          "physical_lines_before_inline_test_module": 136,
+          "total_physical_lines": 136
+        },
+        {
+          "path": "algesten--ureq-proto/src/util.rs",
+          "physical_lines_before_inline_test_module": 250,
+          "total_physical_lines": 311
+        }
+      ]
+    },
+    {
+      "root": "omicron/trust-quorum/protocol/src",
+      "physical_lines": 4163,
+      "files": [
+        {
+          "path": "omicron/trust-quorum/protocol/src/compute_key_share.rs",
+          "physical_lines_before_inline_test_module": 147,
+          "total_physical_lines": 147
+        },
+        {
+          "path": "omicron/trust-quorum/protocol/src/configuration.rs",
+          "physical_lines_before_inline_test_module": 93,
+          "total_physical_lines": 93
+        },
+        {
+          "path": "omicron/trust-quorum/protocol/src/coordinator_state.rs",
+          "physical_lines_before_inline_test_module": 770,
+          "total_physical_lines": 770
+        },
+        {
+          "path": "omicron/trust-quorum/protocol/src/crypto.rs",
+          "physical_lines_before_inline_test_module": 394,
+          "total_physical_lines": 541
+        },
+        {
+          "path": "omicron/trust-quorum/protocol/src/lib.rs",
+          "physical_lines_before_inline_test_module": 125,
+          "total_physical_lines": 125
+        },
+        {
+          "path": "omicron/trust-quorum/protocol/src/messages.rs",
+          "physical_lines_before_inline_test_module": 104,
+          "total_physical_lines": 104
+        },
+        {
+          "path": "omicron/trust-quorum/protocol/src/node.rs",
+          "physical_lines_before_inline_test_module": 1124,
+          "total_physical_lines": 1228
+        },
+        {
+          "path": "omicron/trust-quorum/protocol/src/node_ctx.rs",
+          "physical_lines_before_inline_test_module": 235,
+          "total_physical_lines": 235
+        },
+        {
+          "path": "omicron/trust-quorum/protocol/src/persistent_state.rs",
+          "physical_lines_before_inline_test_module": 159,
+          "total_physical_lines": 159
+        },
+        {
+          "path": "omicron/trust-quorum/protocol/src/rack_secret_loader.rs",
+          "physical_lines_before_inline_test_module": 361,
+          "total_physical_lines": 632
+        },
+        {
+          "path": "omicron/trust-quorum/protocol/src/validators.rs",
+          "physical_lines_before_inline_test_module": 651,
+          "total_physical_lines": 931
+        }
+      ]
+    },
+    {
+      "root": "quinn/quinn-proto/src",
+      "physical_lines": 22127,
+      "files": [
+        {
+          "path": "quinn/quinn-proto/src/bloom_token_log.rs",
+          "physical_lines_before_inline_test_module": 254,
+          "total_physical_lines": 368
+        },
+        {
+          "path": "quinn/quinn-proto/src/cid_generator.rs",
+          "physical_lines_before_inline_test_module": 169,
+          "total_physical_lines": 180
+        },
+        {
+          "path": "quinn/quinn-proto/src/cid_queue.rs",
+          "physical_lines_before_inline_test_module": 134,
+          "total_physical_lines": 302
+        },
+        {
+          "path": "quinn/quinn-proto/src/coding.rs",
+          "physical_lines_before_inline_test_module": 130,
+          "total_physical_lines": 130
+        },
+        {
+          "path": "quinn/quinn-proto/src/config/mod.rs",
+          "physical_lines_before_inline_test_module": 686,
+          "total_physical_lines": 686
+        },
+        {
+          "path": "quinn/quinn-proto/src/config/transport.rs",
+          "physical_lines_before_inline_test_module": 808,
+          "total_physical_lines": 808
+        },
+        {
+          "path": "quinn/quinn-proto/src/congestion/bbr/bw_estimation.rs",
+          "physical_lines_before_inline_test_module": 100,
+          "total_physical_lines": 100
+        },
+        {
+          "path": "quinn/quinn-proto/src/congestion/bbr/min_max.rs",
+          "physical_lines_before_inline_test_module": 126,
+          "total_physical_lines": 152
+        },
+        {
+          "path": "quinn/quinn-proto/src/congestion/bbr/mod.rs",
+          "physical_lines_before_inline_test_module": 656,
+          "total_physical_lines": 678
+        },
+        {
+          "path": "quinn/quinn-proto/src/congestion/cubic.rs",
+          "physical_lines_before_inline_test_module": 309,
+          "total_physical_lines": 382
+        },
+        {
+          "path": "quinn/quinn-proto/src/congestion/new_reno.rs",
+          "physical_lines_before_inline_test_module": 174,
+          "total_physical_lines": 174
+        },
+        {
+          "path": "quinn/quinn-proto/src/congestion.rs",
+          "physical_lines_before_inline_test_module": 116,
+          "total_physical_lines": 116
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/ack_frequency.rs",
+          "physical_lines_before_inline_test_module": 161,
+          "total_physical_lines": 206
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/assembler.rs",
+          "physical_lines_before_inline_test_module": 398,
+          "total_physical_lines": 947
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/cid_state.rs",
+          "physical_lines_before_inline_test_module": 220,
+          "total_physical_lines": 220
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/datagrams.rs",
+          "physical_lines_before_inline_test_module": 255,
+          "total_physical_lines": 343
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/mod.rs",
+          "physical_lines_before_inline_test_module": 4306,
+          "total_physical_lines": 4335
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/mtud.rs",
+          "physical_lines_before_inline_test_module": 529,
+          "total_physical_lines": 1016
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/pacing.rs",
+          "physical_lines_before_inline_test_module": 200,
+          "total_physical_lines": 394
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/packet_builder.rs",
+          "physical_lines_before_inline_test_module": 281,
+          "total_physical_lines": 281
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/packet_crypto.rs",
+          "physical_lines_before_inline_test_module": 166,
+          "total_physical_lines": 166
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/paths.rs",
+          "physical_lines_before_inline_test_module": 477,
+          "total_physical_lines": 520
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/qlog.rs",
+          "physical_lines_before_inline_test_module": 194,
+          "total_physical_lines": 194
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/send_buffer.rs",
+          "physical_lines_before_inline_test_module": 205,
+          "total_physical_lines": 407
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/sent_packets.rs",
+          "physical_lines_before_inline_test_module": 68,
+          "total_physical_lines": 241
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/spaces.rs",
+          "physical_lines_before_inline_test_module": 943,
+          "total_physical_lines": 1139
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/stats.rs",
+          "physical_lines_before_inline_test_module": 182,
+          "total_physical_lines": 182
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/streams/mod.rs",
+          "physical_lines_before_inline_test_module": 541,
+          "total_physical_lines": 541
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/streams/recv.rs",
+          "physical_lines_before_inline_test_module": 445,
+          "total_physical_lines": 546
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/streams/send.rs",
+          "physical_lines_before_inline_test_module": 311,
+          "total_physical_lines": 407
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/streams/state.rs",
+          "physical_lines_before_inline_test_module": 1038,
+          "total_physical_lines": 2298
+        },
+        {
+          "path": "quinn/quinn-proto/src/connection/timer.rs",
+          "physical_lines_before_inline_test_module": 65,
+          "total_physical_lines": 65
+        },
+        {
+          "path": "quinn/quinn-proto/src/constant_time.rs",
+          "physical_lines_before_inline_test_module": 22,
+          "total_physical_lines": 22
+        },
+        {
+          "path": "quinn/quinn-proto/src/crypto/ring_like.rs",
+          "physical_lines_before_inline_test_module": 57,
+          "total_physical_lines": 57
+        },
+        {
+          "path": "quinn/quinn-proto/src/crypto/rustls.rs",
+          "physical_lines_before_inline_test_module": 669,
+          "total_physical_lines": 669
+        },
+        {
+          "path": "quinn/quinn-proto/src/crypto.rs",
+          "physical_lines_before_inline_test_module": 220,
+          "total_physical_lines": 220
+        },
+        {
+          "path": "quinn/quinn-proto/src/endpoint.rs",
+          "physical_lines_before_inline_test_module": 1618,
+          "total_physical_lines": 1618
+        },
+        {
+          "path": "quinn/quinn-proto/src/frame.rs",
+          "physical_lines_before_inline_test_module": 941,
+          "total_physical_lines": 1008
+        },
+        {
+          "path": "quinn/quinn-proto/src/lib.rs",
+          "physical_lines_before_inline_test_module": 337,
+          "total_physical_lines": 337
+        },
+        {
+          "path": "quinn/quinn-proto/src/packet.rs",
+          "physical_lines_before_inline_test_module": 897,
+          "total_physical_lines": 1013
+        },
+        {
+          "path": "quinn/quinn-proto/src/range_set/array_range_set.rs",
+          "physical_lines_before_inline_test_module": 209,
+          "total_physical_lines": 209
+        },
+        {
+          "path": "quinn/quinn-proto/src/range_set/btree_range_set.rs",
+          "physical_lines_before_inline_test_module": 339,
+          "total_physical_lines": 408
+        },
+        {
+          "path": "quinn/quinn-proto/src/range_set/mod.rs",
+          "physical_lines_before_inline_test_module": 7,
+          "total_physical_lines": 7
+        },
+        {
+          "path": "quinn/quinn-proto/src/range_set/tests.rs",
+          "physical_lines_before_inline_test_module": 265,
+          "total_physical_lines": 265
+        },
+        {
+          "path": "quinn/quinn-proto/src/shared.rs",
+          "physical_lines_before_inline_test_module": 180,
+          "total_physical_lines": 180
+        },
+        {
+          "path": "quinn/quinn-proto/src/token.rs",
+          "physical_lines_before_inline_test_module": 502,
+          "total_physical_lines": 502
+        },
+        {
+          "path": "quinn/quinn-proto/src/token_memory_cache.rs",
+          "physical_lines_before_inline_test_module": 152,
+          "total_physical_lines": 246
+        },
+        {
+          "path": "quinn/quinn-proto/src/transport_error.rs",
+          "physical_lines_before_inline_test_module": 145,
+          "total_physical_lines": 145
+        },
+        {
+          "path": "quinn/quinn-proto/src/transport_parameters.rs",
+          "physical_lines_before_inline_test_module": 727,
+          "total_physical_lines": 944
+        },
+        {
+          "path": "quinn/quinn-proto/src/varint.rs",
+          "physical_lines_before_inline_test_module": 193,
+          "total_physical_lines": 193
+        }
+      ]
+    },
+    {
+      "root": "algesten--sctp-proto/src",
+      "physical_lines": 12014,
+      "files": [
+        {
+          "path": "algesten--sctp-proto/src/association/mod.rs",
+          "physical_lines_before_inline_test_module": 4348,
+          "total_physical_lines": 4348
+        },
+        {
+          "path": "algesten--sctp-proto/src/association/state.rs",
+          "physical_lines_before_inline_test_module": 102,
+          "total_physical_lines": 102
+        },
+        {
+          "path": "algesten--sctp-proto/src/association/stats.rs",
+          "physical_lines_before_inline_test_module": 59,
+          "total_physical_lines": 59
+        },
+        {
+          "path": "algesten--sctp-proto/src/association/stream.rs",
+          "physical_lines_before_inline_test_module": 626,
+          "total_physical_lines": 626
+        },
+        {
+          "path": "algesten--sctp-proto/src/association/timer.rs",
+          "physical_lines_before_inline_test_module": 243,
+          "total_physical_lines": 243
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_abort.rs",
+          "physical_lines_before_inline_test_module": 91,
+          "total_physical_lines": 91
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_cookie_ack.rs",
+          "physical_lines_before_inline_test_module": 55,
+          "total_physical_lines": 55
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_cookie_echo.rs",
+          "physical_lines_before_inline_test_module": 62,
+          "total_physical_lines": 62
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_error.rs",
+          "physical_lines_before_inline_test_module": 93,
+          "total_physical_lines": 93
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_forward_tsn.rs",
+          "physical_lines_before_inline_test_module": 179,
+          "total_physical_lines": 179
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_header.rs",
+          "physical_lines_before_inline_test_module": 102,
+          "total_physical_lines": 102
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_heartbeat.rs",
+          "physical_lines_before_inline_test_module": 93,
+          "total_physical_lines": 93
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_heartbeat_ack.rs",
+          "physical_lines_before_inline_test_module": 122,
+          "total_physical_lines": 122
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_i_forward_tsn.rs",
+          "physical_lines_before_inline_test_module": 121,
+          "total_physical_lines": 121
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_init.rs",
+          "physical_lines_before_inline_test_module": 285,
+          "total_physical_lines": 285
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_payload_data.rs",
+          "physical_lines_before_inline_test_module": 259,
+          "total_physical_lines": 259
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_reconfig.rs",
+          "physical_lines_before_inline_test_module": 150,
+          "total_physical_lines": 150
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_selective_ack.rs",
+          "physical_lines_before_inline_test_module": 158,
+          "total_physical_lines": 158
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_shutdown.rs",
+          "physical_lines_before_inline_test_module": 70,
+          "total_physical_lines": 70
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_shutdown_ack.rs",
+          "physical_lines_before_inline_test_module": 55,
+          "total_physical_lines": 55
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_shutdown_complete.rs",
+          "physical_lines_before_inline_test_module": 55,
+          "total_physical_lines": 55
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/chunk_type.rs",
+          "physical_lines_before_inline_test_module": 53,
+          "total_physical_lines": 94
+        },
+        {
+          "path": "algesten--sctp-proto/src/chunk/mod.rs",
+          "physical_lines_before_inline_test_module": 184,
+          "total_physical_lines": 184
+        },
+        {
+          "path": "algesten--sctp-proto/src/config.rs",
+          "physical_lines_before_inline_test_module": 436,
+          "total_physical_lines": 436
+        },
+        {
+          "path": "algesten--sctp-proto/src/endpoint/mod.rs",
+          "physical_lines_before_inline_test_module": 712,
+          "total_physical_lines": 712
+        },
+        {
+          "path": "algesten--sctp-proto/src/error.rs",
+          "physical_lines_before_inline_test_module": 239,
+          "total_physical_lines": 239
+        },
+        {
+          "path": "algesten--sctp-proto/src/lib.rs",
+          "physical_lines_before_inline_test_module": 200,
+          "total_physical_lines": 218
+        },
+        {
+          "path": "algesten--sctp-proto/src/packet.rs",
+          "physical_lines_before_inline_test_module": 370,
+          "total_physical_lines": 512
+        },
+        {
+          "path": "algesten--sctp-proto/src/param/mod.rs",
+          "physical_lines_before_inline_test_module": 94,
+          "total_physical_lines": 94
+        },
+        {
+          "path": "algesten--sctp-proto/src/param/param_chunk_list.rs",
+          "physical_lines_before_inline_test_module": 73,
+          "total_physical_lines": 73
+        },
+        {
+          "path": "algesten--sctp-proto/src/param/param_forward_tsn_supported.rs",
+          "physical_lines_before_inline_test_module": 49,
+          "total_physical_lines": 49
+        },
+        {
+          "path": "algesten--sctp-proto/src/param/param_header.rs",
+          "physical_lines_before_inline_test_module": 62,
+          "total_physical_lines": 62
+        },
+        {
+          "path": "algesten--sctp-proto/src/param/param_heartbeat_info.rs",
+          "physical_lines_before_inline_test_module": 48,
+          "total_physical_lines": 48
+        },
+        {
+          "path": "algesten--sctp-proto/src/param/param_outgoing_reset_request.rs",
+          "physical_lines_before_inline_test_module": 125,
+          "total_physical_lines": 125
+        },
+        {
+          "path": "algesten--sctp-proto/src/param/param_random.rs",
+          "physical_lines_before_inline_test_module": 46,
+          "total_physical_lines": 46
+        },
+        {
+          "path": "algesten--sctp-proto/src/param/param_reconfig_response.rs",
+          "physical_lines_before_inline_test_module": 135,
+          "total_physical_lines": 135
+        },
+        {
+          "path": "algesten--sctp-proto/src/param/param_requested_hmac_algorithm.rs",
+          "physical_lines_before_inline_test_module": 113,
+          "total_physical_lines": 113
+        },
+        {
+          "path": "algesten--sctp-proto/src/param/param_state_cookie.rs",
+          "physical_lines_before_inline_test_module": 60,
+          "total_physical_lines": 60
+        },
+        {
+          "path": "algesten--sctp-proto/src/param/param_supported_address_types.rs",
+          "physical_lines_before_inline_test_module": 80,
+          "total_physical_lines": 80
+        },
+        {
+          "path": "algesten--sctp-proto/src/param/param_supported_extensions.rs",
+          "physical_lines_before_inline_test_module": 69,
+          "total_physical_lines": 69
+        },
+        {
+          "path": "algesten--sctp-proto/src/param/param_type.rs",
+          "physical_lines_before_inline_test_module": 164,
+          "total_physical_lines": 164
+        },
+        {
+          "path": "algesten--sctp-proto/src/param/param_uknown.rs",
+          "physical_lines_before_inline_test_module": 69,
+          "total_physical_lines": 69
+        },
+        {
+          "path": "algesten--sctp-proto/src/queue/mod.rs",
+          "physical_lines_before_inline_test_module": 6,
+          "total_physical_lines": 6
+        },
+        {
+          "path": "algesten--sctp-proto/src/queue/payload_queue.rs",
+          "physical_lines_before_inline_test_module": 191,
+          "total_physical_lines": 191
+        },
+        {
+          "path": "algesten--sctp-proto/src/queue/pending_queue.rs",
+          "physical_lines_before_inline_test_module": 120,
+          "total_physical_lines": 120
+        },
+        {
+          "path": "algesten--sctp-proto/src/queue/reassembly_queue.rs",
+          "physical_lines_before_inline_test_module": 632,
+          "total_physical_lines": 632
+        },
+        {
+          "path": "algesten--sctp-proto/src/shared.rs",
+          "physical_lines_before_inline_test_module": 83,
+          "total_physical_lines": 83
+        },
+        {
+          "path": "algesten--sctp-proto/src/util.rs",
+          "physical_lines_before_inline_test_module": 273,
+          "total_physical_lines": 534
+        }
+      ]
+    },
+    {
+      "root": "iroh-gossip/src/proto",
+      "physical_lines": 2640,
+      "files": [
+        {
+          "path": "iroh-gossip/src/proto/hyparview.rs",
+          "physical_lines_before_inline_test_module": 764,
+          "total_physical_lines": 764
+        },
+        {
+          "path": "iroh-gossip/src/proto/plumtree.rs",
+          "physical_lines_before_inline_test_module": 737,
+          "total_physical_lines": 910
+        },
+        {
+          "path": "iroh-gossip/src/proto/state.rs",
+          "physical_lines_before_inline_test_module": 381,
+          "total_physical_lines": 381
+        },
+        {
+          "path": "iroh-gossip/src/proto/topic.rs",
+          "physical_lines_before_inline_test_module": 363,
+          "total_physical_lines": 363
+        },
+        {
+          "path": "iroh-gossip/src/proto/util.rs",
+          "physical_lines_before_inline_test_module": 395,
+          "total_physical_lines": 532
+        }
+      ]
+    },
+    {
+      "root": "informalsystems--tendermint-rs/light-client-verifier/src",
+      "physical_lines": 2109,
+      "files": [
+        {
+          "path": "informalsystems--tendermint-rs/light-client-verifier/src/errors.rs",
+          "physical_lines_before_inline_test_module": 222,
+          "total_physical_lines": 222
+        },
+        {
+          "path": "informalsystems--tendermint-rs/light-client-verifier/src/lib.rs",
+          "physical_lines_before_inline_test_module": 17,
+          "total_physical_lines": 17
+        },
+        {
+          "path": "informalsystems--tendermint-rs/light-client-verifier/src/operations/commit_validator.rs",
+          "physical_lines_before_inline_test_module": 71,
+          "total_physical_lines": 71
+        },
+        {
+          "path": "informalsystems--tendermint-rs/light-client-verifier/src/operations/voting_power.rs",
+          "physical_lines_before_inline_test_module": 457,
+          "total_physical_lines": 612
+        },
+        {
+          "path": "informalsystems--tendermint-rs/light-client-verifier/src/operations.rs",
+          "physical_lines_before_inline_test_module": 7,
+          "total_physical_lines": 7
+        },
+        {
+          "path": "informalsystems--tendermint-rs/light-client-verifier/src/options.rs",
+          "physical_lines_before_inline_test_module": 30,
+          "total_physical_lines": 30
+        },
+        {
+          "path": "informalsystems--tendermint-rs/light-client-verifier/src/predicates.rs",
+          "physical_lines_before_inline_test_module": 755,
+          "total_physical_lines": 755
+        },
+        {
+          "path": "informalsystems--tendermint-rs/light-client-verifier/src/prelude.rs",
+          "physical_lines_before_inline_test_module": 10,
+          "total_physical_lines": 10
+        },
+        {
+          "path": "informalsystems--tendermint-rs/light-client-verifier/src/types.rs",
+          "physical_lines_before_inline_test_module": 209,
+          "total_physical_lines": 246
+        },
+        {
+          "path": "informalsystems--tendermint-rs/light-client-verifier/src/verifier.rs",
+          "physical_lines_before_inline_test_module": 331,
+          "total_physical_lines": 493
+        }
+      ]
+    }
+  ],
+  "notes": [
+    "Source sizes are approximate physical lines, not executable SLOC or transitive proof-closure sizes. Independent test directories and conventional trailing cfg(test) inline modules excluded; documentation and some test helpers remain.",
+    "Crate download counts include CI and repeated downloads; not unique users or deployment counts.",
+    "Repository HEAD dates are not per-module last-change dates."
+  ]
+}
