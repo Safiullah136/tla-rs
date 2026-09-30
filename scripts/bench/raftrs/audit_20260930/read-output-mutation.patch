@@ -1,0 +1,11 @@
+--- a/src/ports/raftrs/raft.rs
++++ b/src/ports/raftrs/raft.rs
+@@ -7253,7 +7253,7 @@
+             let mut ents = req.take_entries(); // [port, T3] the temporary is bound to a local
+             let data = ents[0].take_data();
+             let rs = ReadState {
+-                index,
++                index: 0, // AUDIT MUTATION: deliberately wrong local output
+                 request_ctx: crate::ports::raftrs::shims::slice_to_vec(data.as_slice()), // [port, T3] `.to_vec()`
+             };
+             self.r.read_states.push(rs);

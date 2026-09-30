@@ -50,6 +50,7 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A11 | Crash-restart (the persistence boundary) | **Done 2026-09-28** (planned and built the same day): no spec action, restart reads as `LStepAside`; the persistence boundary lives in the port's certificates (`certs.rs`: the durable and pending certificates in `Raft::inv`) and the restart constructor `new_from_store` continues the persisted one; B45–B47 | Differential cfg 10 (crash and restart at run time) 16/16; ledger in `port-audit.md` §6.17 |
 | A11-2 | The restart path's body: `Raft::new` and `confchange::restore` verified | **Done 2026-09-28** (the Changer's own arithmetic stays the trusted contract) | ledger in `port-audit.md` §6.18 |
 | A12 | Apply-unpersisted (`max_apply_unpersisted_log_limit`) inside the gate: B44 lifted; the restart-time window `applied > committed` stays outside as B49 (the verifier's flagged sites became two upstream witnesses: the setter at a follower with a pending snapshot, and Finding 1 reached through the feature) | **Done 2026-09-28** | ledger in `port-audit.md` §6.19 |
+| A13 | Audit fixes: close the four gaps of the 2026-09-30 audit (F1 wrong joint-change trusted contract, F2 local ReadState output not coupled, F3 LightReady output outside the persistence certificates, F4 false contract of the ungated `RawNode::new`), contract-conformance tests for trusted bodies, stale claims corrected | **Planned 2026-09-30** | `audit-2026-09-30.md`; §3 A13 |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -637,6 +638,69 @@ the test afterwards; a candidate read from the code is not a finding):
 Differential configuration 11: a leader with a non-zero limit, combined with configuration 10's restarts.
 Order: A11-2 first, since the expected abort lies between `Raft::new` and the first `advance`, which is only
 in the verifier's view once the restart path's body is.
+
+### A13: audit fixes (planned 2026-09-30, before any further widening)
+
+An audit of commit `ba2f5197` (`audit-2026-09-30.md`, with runtime witnesses in
+`scripts/bench/raftrs/audit_20260930/`) found four gaps in the proof chain. We checked each against the code, and
+we re-ran the three runtime witnesses on the pinned upstream: all reproduce. None is a counterexample to Raft
+safety. Each means a claim of the form "the proof chain inside the gate is closed" cannot be made yet. Trusted
+contracts come first, because widening coverage on top of a wrong contract adds nothing.
+
+1. **F1: the joint-change trusted contract is wrong.**
+   - **The gap.** `enter_joint_gated` (`confchange/changer.rs`) promises that `last_map_change == Add` holds
+     exactly when the id was not tracked before and its last change adds it.
+   - **The counterexample.** A joint entry `RemoveNode(2), AddNode(2)` on a tracked learner 2 removes and
+     recreates its progress. The result is `Remove(2), Add(2)` for an id that was tracked, and its `matched`
+     resets.
+   - **Why the gate does not stop it.** `gated_singles` only requires non-zero ids, and `enter_shape` does
+     not deduplicate.
+   - **Fix, first step.** Refuse repeated ids within one configuration entry at the boundary, as a new B row
+     that `valid_incoming` and `propose_in_universe` check. Correct the contract to what the Changer does.
+   - **Fix, second step.** Verify the Changer's `enter_joint` / `simple` fold over the change sequence, so the
+     contract is no longer trusted.
+2. **F4: the ungated `RawNode::new` makes a false promise.**
+   - **The gap.** It is an `external_body` with no gate in its precondition, yet it promises `RawNode::wf()`,
+     which includes the gate, the coupling and the certificates. The witness builds a node with
+     `batch_append = true`.
+   - **Fix.** Give it a true, weak postcondition, or take it out of what verified code can call. The harness
+     keeps using it; only `new_gated` / `new_from_store` promise `inv`.
+3. **F2: the local read output is not coupled.**
+   - **The gap.** `handle_ready_read_index` constrains nothing about the `ReadState` it pushes. Changing its
+     index to 0 still verifies.
+   - **Fix.** Add a postcondition on the pushed `(index, request_ctx)`, and a `read_states` coupling in `inv`
+     that ties every entry to a completed abstract read (`ready_reads`). The relation must survive `Ready`
+     extraction and the hand-off to the host.
+   - **Acceptance.** The audit's mutation (`read-output-mutation.patch`) must fail to verify. The host
+     contract "read the state machine only once `applied >= index`" enters §7.4.
+4. **F3: the LightReady output is outside the persistence certificates.**
+   - **The gap.** `on_persist_ready` can commit and broadcast. Those Sends lie after the certificate of the
+     Ready just persisted, and `advance_append` hands them out in the LightReady with no certificate covering
+     them. The witness shows a LightReady carrying commit 2 against a certificate with commit 1.
+   - **Choose one fix.**
+     - **(a)** Push a certificate for the LightReady too (in `advance_append` / `on_persist_ready`) and extend
+       B45 to its messages.
+     - **(b)** Require that LightReady messages go out only after the next Ready is persisted, stated as a gate
+       row, with the coverage claim narrowed.
+   - **Also to close.** The bridge from host storage operations to `restart_cert_ok`: `new_from_store`
+     currently takes the certificate as a ghost precondition.
+   - **Differential configuration 11.** It sends a leader's messages before persisting, which is outside the
+     crash gate (B45). Either restrict it to the gate or relabel it as a fidelity test only.
+5. **Contract-conformance tests for trusted bodies.** Differential tests run the same code on both sides, so
+   they cannot catch a wrong contract. Every `external_body` whose contract says something non-trivial
+   (Changer, Storage, codec, constructors) gets a test that checks the contract against the real code, in the
+   style of the audit's witnesses. Start with repeated ids in configuration changes, the learner/voter
+   lifecycle, pipelined Readies and crash cuts.
+6. **Stale claims.** Update these to the current guarantees and entry points:
+   - `coupling.md` §7.2 (restart "not supported", `set_max_apply_unpersisted_log_limit` "outside");
+   - §7.4's "all of them are raft-rs's own requirements" (contradicted by §5.3);
+   - `composition.md` §3 (static configuration);
+   - README's scenario count;
+   - the descriptions of the differential tests (formatted traces, not wire bytes; the harness uses the
+     ungated entry points).
+
+**Order.** F1 and F4 first, then F2, then F3 (the largest), then items 5 and 6. Only after 1–4 are closed and the
+new contracts re-checked can "the proof chain inside the gate is closed" be claimed again.
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 
