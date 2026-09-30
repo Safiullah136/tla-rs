@@ -748,8 +748,8 @@ contracts come first, because widening coverage on top of a wrong contract adds 
 new contracts re-checked can "the proof chain inside the gate is closed" be claimed again.
 
 **Status 2026-09-30, end of day.** F1, F4, F2, F3, item 5 (Changer and Storage) and item 6 (but README) are
-done: d5cf0f0a, fbafd74d, 63cccf8c, e6347e95, b53c5869, 2f09d964, f7b604b9. What remains of A13, each with
-its design:
+done: d5cf0f0a, fbafd74d, 63cccf8c, e6347e95, b53c5869, 2f09d964, f7b604b9. The audit's re-check of this
+state is `audit-2026-09-30.md` §0; it agrees. What remains of A13, each with its design:
 
 - **F2 residue: the received answer's segment is a receive.** `theorem_read_output` assumes, for a
   received answer, that the receiving segment's label is not spontaneous. The port's closes satisfy it
@@ -764,12 +764,18 @@ its design:
   `campaign_kind`). Two to four hours, with the usual rlimit risk in the big handlers.
 - **F3 residue: a host in Verus.** `lemma_restart_cert_of_store` says what a host must keep; a host written
   in Verus that carries the durable certificate across `on_persist_ready` and restarts through
-  `new_from_store` would discharge `restart_cert_ok` instead of assuming it. The runnable host and the
-  harness restart through `RawNode::new`.
+  `new_from_store` would discharge `restart_cert_ok` instead of assuming it. Today the runnable host never
+  restarts, and the differential harness's port side restarts through `new_from_store` with both ghost
+  arguments supplied by `Ghost::assume_new()` (`vbench.rs`), i.e. the precondition is assumed, not shown
+  (the audit's §0.3 states this correctly; an earlier line here said `RawNode::new`). The same host would
+  also carry the read contract of §7.4 item 12 (`applied >= index` before serving).
+- **F1 residue: the Changer fold.** `enter_joint_gated` / `simple_gated` / `leave_joint_gated` are still
+  `external_body`; their contracts are corrected and tested (item 5), not proved. Verifying the Changer's
+  fold over the change sequence removes that trusted base (the second step planned under F1 above).
 - **Item 6 residue: README.** The scenario count and the "byte-identical" wording wait for another session's
   uncommitted README edits.
 
-With those three open, the claim "the proof chain inside the gate is closed" is not yet made; what can be
+With those four open, the claim "the proof chain inside the gate is closed" is not yet made; what can be
 said is in `coupling.md` §7.1.
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)

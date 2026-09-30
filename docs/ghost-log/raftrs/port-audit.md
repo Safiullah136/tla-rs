@@ -1050,8 +1050,9 @@ does not run past a configuration entry the certificate has not applied. Everyth
 asks for follows from the certificate; the one step is the zero hard state, whose store starts at 1. The
 hypotheses are B46 and B47 restated, so a host that keeps the durable certificate (ghost) beside its store
 proves the precondition instead of assuming it. A host written in Verus that does so, with the certificate
-carried across `on_persist_ready`, is the remaining step; the runnable host (`host_common.rs`, erased Rust)
-and the differential harness restart through the ungated `RawNode::new`.
+carried across `on_persist_ready`, is the remaining step. The runnable host (`host_common.rs`, erased Rust)
+never restarts; the differential harness's port side restarts through `new_from_store` with both ghost
+arguments from `Ghost::assume_new()` (`vbench.rs`), so there the precondition is assumed, not discharged.
 
 | Site | Change |
 |---|---|
