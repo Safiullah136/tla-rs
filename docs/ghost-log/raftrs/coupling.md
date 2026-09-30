@@ -502,7 +502,8 @@ happens" (for example, that a leader will be elected).
 
 | Use this | Not this | What it checks for you; what happens otherwise |
 |---|---|---|
-| `RawNode::new_gated` | `RawNode::new` | the configuration is within the range of 7.3 and the storage is empty (restarting from existing data is not supported); otherwise it returns `ConfigOutsideGate` / `StoreNotEmpty` |
+| `RawNode::new_gated` | `RawNode::new` | the configuration is within the range of 7.3 and the storage is empty; otherwise it returns `ConfigOutsideGate` / `StoreNotEmpty` |
+| `RawNode::new_from_store` (A11) | `RawNode::new` | a restart from the store the host persisted: the configuration is within the range of 7.3 but for `applied`, and the store is one the node can have persisted (`restart_store_ok`); otherwise it returns `ConfigOutsideGate` / `StoreInvalid`. The certificate it resumes from is the caller's (7.4 item 11). `RawNode::new` itself is verified since A13 but promises only the node's shape, not the certificate |
 | `RawNode::step_checked` | `RawNode::step` | the message satisfies `step_pre`: malformed messages (a snapshot message without a snapshot, or one at position 0), and messages that would crash raft-rs or leave the scope of the proof (B4, B10, B12, B13, B20, B22, B25, B26, B28, B29, B32, B36, B38, B39, B40, etc.) are all refused, and it returns `StepOutsideGate` / `StepInvalid`. In the spec, a refused message is the same as a packet the network dropped |
 | `RawNode::advance_checked` | `RawNode::advance` | the Ready handed back is the last one taken, and the end of the log in storage agrees with what the Ready recorded; otherwise it returns `PersistContractViolated` |
 | `RawNode::apply_conf_change_v2` | `RawNode::apply_conf_change` | no checks; it is simply the verified version; see 7.4 for its conditions |
@@ -510,9 +511,10 @@ happens" (for example, that a leader will be elected).
 The other entry points (`tick`, `campaign`, `propose`, `read_index`, `ready`, `advance_apply(_to)`,
 `transfer_leader`, `report_unreachable`, `set_priority`, `ping`, `skip_bcast_commit`, and the flow-control
 interface `adjust_max_inflight_msgs` / `maybe_free_inflight_buffers` on `Raft`) are verified; just use them as
-7.4 describes; so are `report_snapshot` and the snapshot path (A10). The entry points marked `outside_gate`
-(`on_entries_fetched`, `request_snapshot`, `set_batch_append`, `set_max_apply_unpersisted_log_limit`) are outside
-the scope of the proof; do not call them.
+7.4 describes; so are `report_snapshot` and the snapshot path (A10), and (A12)
+`set_max_apply_unpersisted_log_limit` at a leader with no snapshot pending (B48). The entry points marked
+`outside_gate` (`on_entries_fetched`, `request_snapshot`, `set_batch_append`) are outside the scope of the proof;
+do not call them.
 
 Several entry points have preconditions such as `headroom`: the term and the log indices still have room below
 2^64. These always hold in practice, and the caller need not worry about them.
@@ -540,8 +542,10 @@ protocol state; `port-audit.md` §3.3, §6.9).
 
 ### 7.4 What the caller must ensure
 
-The port cannot check the following, so only the caller can ensure them. All of them are raft-rs's own usage
-requirements; we have merely written them down as preconditions.
+The port cannot check the following, so only the caller can ensure them. Most are raft-rs's own usage
+requirements, written down as preconditions. Some come from the scope of the proof instead (the rows of §5.3):
+raft-rs allows the usage, and the certificate does not cover it. Examples are the initial node set (items 4 and
+5) and sending only after persisting (item 11).
 
 1. **The order of Ready handling (B23).** After getting a Ready, first write the hard state and the new log
    entries to storage, then send the messages, then call `advance`. When a leader is elected, raft-rs asserts

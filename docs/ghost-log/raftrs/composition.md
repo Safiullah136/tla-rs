@@ -113,8 +113,10 @@ the replay of its own log up to `count`, and all packet endpoints are in range) 
    to its `to`. Duplication, reordering and loss are all allowed (the network set is monotone, and
    `causal` only requires "was sent at some point"). This is an environment assumption that cannot be
    proved inside a node: a node cannot see the other nodes.
-2. **Static, shared configuration**: every node has the same `voters` (so the ranks agree). Membership
-   changes are out of scope (A9).
+2. **A shared universe and initial configuration**: every node is built with the same initial voter set
+   (`cfg0`, the universe the ranks are taken in, so the ranks agree). Since A9, configuration changes among
+   the universe's nodes are inside the theorem (the spec's `LProposeConfChange` / `LApplyConfChange`, joint
+   configurations since A9-2). A node outside the initial set is not (`coupling.md` §5.3, B34).
 3. **The schedule is a global order of segments**: `sched` is some linearization of all nodes' closes.
    Within a node, segments follow log order; across nodes the order is arbitrary. The causality
    assumption is the only constraint on this order.

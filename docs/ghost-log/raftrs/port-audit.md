@@ -1058,7 +1058,10 @@ sides use the configuration from §3.3.
 compilation roots with the benchmarks): a built-in deterministic PRNG generates an event stream from a
 seed: global clock ticks, random batched deliveries, ready/persist/advance on every node, proposals with
 variable-length payloads, packet drops, duplicate deliveries, time-limited partitions (30–130 steps) and
-random campaigns. Every message sent and delivered is printed field by field (type, from/to, term,
+random campaigns. (A13: the traces are formatted descriptions, field by field, not wire bytes; and the
+harness drives the ungated entry points (`RawNode::new`, `step`, `advance`) on both sides. So the test checks
+that the port behaves as raft-rs does. It checks neither the gate nor the trusted contracts; those are the
+conformance tests' job, `scripts/bench/raftrs/conformance/`.) Every message sent and delivered is printed field by field (type, from/to, term,
 index, log_term, commit, commit_term, reject, reject_hint, request_snapshot, snapshot index, context
 hash, and (index, term, type, length, content hash) for each entry); each ready prints its
 ss/hs/entries/committed/light parts; and every 200 steps the term/lead/role/vote/commit/applied/first/last

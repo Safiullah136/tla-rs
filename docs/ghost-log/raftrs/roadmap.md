@@ -725,6 +725,9 @@ contracts come first, because widening coverage on top of a wrong contract adds 
    - §7.4's "all of them are raft-rs's own requirements" (contradicted by §5.3);
    - `composition.md` §3 (static configuration);
    - README's scenario count;
+   - **Done 2026-09-30, except README.** Done: coupling §7.2 (restart, the apply limit), the §7.4 intro,
+     composition §3, and the differential-test description (`port-audit.md` §8). README's scenario count and
+     its "byte-identical" wording wait: README has another session's uncommitted edits.
    - the descriptions of the differential tests (formatted traces, not wire bytes; the harness uses the
      ungated entry points).
 
