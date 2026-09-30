@@ -2091,6 +2091,7 @@ impl<T: Storage> Raft<T> {
             old(self).apply_ok(applied as int), // [A9]
         ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), self.prs.conf == old(self).prs.conf, (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.committed == old(self).r.raft_log.committed, self.r.raft_log.applied == (if applied == 0 { old(self).r.raft_log.applied } else { applied }), // [0b-0],
+            self.durable == old(self).durable && self.pending == old(self).pending, // [A13 F3]
     {
         self.commit_apply_internal(applied, false)
     }
@@ -2120,6 +2121,7 @@ impl<T: Storage> Raft<T> {
             old(self).apply_ok(applied as int), // [A9] every configuration entry up to `applied` was applied
         ensures self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */, self.inv(), self.prs.conf == old(self).prs.conf, (self.c == old(self).c && self.universe == old(self).universe),
             self.r.raft_log.committed == old(self).r.raft_log.committed, !skip_check ==> self.r.raft_log.applied == (if applied == 0 { old(self).r.raft_log.applied } else { applied }), // [0b-0],
+            self.durable == old(self).durable && self.pending == old(self).pending, // [A13 F3]
     {
         let ghost pre = *self;
         let old_applied = self.raft_log.applied;
@@ -2466,6 +2468,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             self.prs == old(self).prs,
             self.r.raft_log.spec_last_index() >= old(self).r.raft_log.spec_last_index(),
             !r ==> self.log@ == old(self).log@,
+            self.durable == old(self).durable && self.pending == old(self).pending, // [A13 F3]
             (self.c == old(self).c && self.universe == old(self).universe),
             // [0b-0] "append_entry never refuses entries whose size is zero" (become_leader)
             (forall|i: int| 0 <= i < old(es)@.len() ==> #[trigger] old(es)@[i].data@.len() == 0) ==> r,

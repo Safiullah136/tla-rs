@@ -50,7 +50,7 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A11 | Crash-restart (the persistence boundary) | **Done 2026-09-28** (planned and built the same day): no spec action, restart reads as `LStepAside`; the persistence boundary lives in the port's certificates (`certs.rs`: the durable and pending certificates in `Raft::inv`) and the restart constructor `new_from_store` continues the persisted one; B45–B47 | Differential cfg 10 (crash and restart at run time) 16/16; ledger in `port-audit.md` §6.17 |
 | A11-2 | The restart path's body: `Raft::new` and `confchange::restore` verified | **Done 2026-09-28** (the Changer's own arithmetic stays the trusted contract) | ledger in `port-audit.md` §6.18 |
 | A12 | Apply-unpersisted (`max_apply_unpersisted_log_limit`) inside the gate: B44 lifted; the restart-time window `applied > committed` stays outside as B49 (the verifier's flagged sites became two upstream witnesses: the setter at a follower with a pending snapshot, and Finding 1 reached through the feature) | **Done 2026-09-28** | ledger in `port-audit.md` §6.19 |
-| A13 | Audit fixes: close the four gaps of the 2026-09-30 audit (F1 wrong joint-change trusted contract, F2 local ReadState output not coupled, F3 LightReady output outside the persistence certificates, F4 false contract of the ungated `RawNode::new`), contract-conformance tests for trusted bodies, stale claims corrected | **In progress** (F1 first step, F4 and F2 done 2026-09-30) | `audit-2026-09-30.md`; §3 A13; `port-audit.md` §6.20 |
+| A13 | Audit fixes: close the four gaps of the 2026-09-30 audit (F1 wrong joint-change trusted contract, F2 local ReadState output not coupled, F3 LightReady output outside the persistence certificates, F4 false contract of the ungated `RawNode::new`), contract-conformance tests for trusted bodies, stale claims corrected | **In progress** (F1 first step, F4, F2 and F3 done 2026-09-30) | `audit-2026-09-30.md`; §3 A13; `port-audit.md` §6.20 |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -635,7 +635,8 @@ the test afterwards; a candidate read from the code is not a finding):
 - `conf_applied_floor` / `apply_ok`: "every configuration entry up to the applied cursor is applied" has to
   be restated when the cursor may sit past the commit index.
 
-Differential configuration 11: a leader with a non-zero limit, combined with configuration 10's restarts.
+Differential configuration 11: a leader with a non-zero limit, combined with configuration 10's restarts. (A13: a fidelity test
+only, since its leader sends before persisting, which is outside the crash gate B45.)
 Order: A11-2 first, since the expected abort lies between `Raft::new` and the first `advance`, which is only
 in the verifier's view once the restart path's body is.
 
@@ -704,6 +705,14 @@ contracts come first, because widening coverage on top of a wrong contract adds 
        row, with the coverage claim narrowed.
    - **Also to close.** The bridge from host storage operations to `restart_cert_ok`: `new_from_store`
      currently takes the certificate as a ghost precondition.
+   - **Done 2026-09-30, option (a).**
+     - `advance_append` pushes a certificate for the LightReady, holding its commit index. `advance`,
+       `advance_append` and `advance_checked` promise its messages are recorded in it (`light_certified`).
+     - The host stores the LightReady's commit index before sending, which is raft-rs's documented order
+       (§7.4 item 11). The runnable host now does so.
+     - `on_persist_ready` retires every certificate up to the reported number.
+     - Configuration 11 is labelled a fidelity test.
+     - Still open: the bridge from host storage to `restart_cert_ok`. Details in `port-audit.md` §6.20.
    - **Differential configuration 11.** It sends a leader's messages before persisting, which is outside the
      crash gate (B45). Either restrict it to the gate or relabel it as a fidelity test only.
 5. **Contract-conformance tests for trusted bodies.** Differential tests run the same code on both sides, so

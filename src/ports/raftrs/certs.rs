@@ -160,6 +160,26 @@ pub proof fn lemma_certs_push(d: Cert, p: Seq<Cert>, c: LConstants, u: Set<u64>,
 }
 
 /// The host reported a Ready persisted: its certificate becomes the durable one.
+/// [A13 F3] The certificates a report "persisted up to `n`" retires: every pending one
+/// numbered `n` or less, in order (a Ready's and then its LightReady's share a number).
+pub open spec fn pop_upto(d: Cert, p: Seq<Cert>, n: u64) -> (Cert, Seq<Cert>)
+    decreases p.len(),
+{
+    if p.len() > 0 && p[0].number <= n { pop_upto(p[0], p.drop_first(), n) } else { (d, p) }
+}
+
+/// [A13 F3] Retiring them keeps the chain.
+pub proof fn lemma_certs_pop_upto(d: Cert, p: Seq<Cert>, c: LConstants, u: Set<u64>, l: Seq<GEntry>, n: u64)
+    requires certs_ok_of(d, p, c, u, l),
+    ensures certs_ok_of(pop_upto(d, p, n).0, pop_upto(d, p, n).1, c, u, l),
+    decreases p.len(),
+{
+    if p.len() > 0 && p[0].number <= n {
+        lemma_certs_pop_advance(d, p, c, u, l);
+        lemma_certs_pop_upto(p[0], p.drop_first(), c, u, l, n);
+    }
+}
+
 pub proof fn lemma_certs_pop_advance(d: Cert, p: Seq<Cert>, c: LConstants, u: Set<u64>, l: Seq<GEntry>)
     requires certs_ok_of(d, p, c, u, l), p.len() > 0,
     ensures certs_ok_of(p[0], p.drop_first(), c, u, l),

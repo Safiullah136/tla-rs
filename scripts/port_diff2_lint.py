@@ -23,8 +23,9 @@ from collections import Counter
 BASE = "36c7b17c"  # port(A2 close): the last commit before the A3 instrumentation
 PATH = "src/ports/raftrs"
 # The port's own files (no raft-rs original): the coupling layer, the alpha view, the bridge to
-# the composition theorem, the shims and the module wiring. Not subject to the only-add-proof rule.
-PORT_OWN = {"coupling.rs", "alpha.rs", "compose_bridge.rs", "shims.rs", "mod.rs"}
+# the composition theorem, the shims, the module wiring, and ([A13]) the read outputs' witnesses.
+# Not subject to the only-add-proof rule.
+PORT_OWN = {"coupling.rs", "alpha.rs", "compose_bridge.rs", "shims.rs", "mod.rs", "outputs.rs"}
 # Hand-written replacement modules (diff-1 ledger §4: the proto shell is T2, the error shell is
 # T8/T9): edits there are diff-1 work, registered as a whole.
 WHOLE_FILE_T = {"eraftpb.rs": "T2", "errors.rs": "T8"}

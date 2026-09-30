@@ -194,6 +194,8 @@ impl Scenario {
         // reads the log back from it), sends what a leader may send before persisting, applied
         // the committed entries, and reports the Ready persisted later (`persist`, in order);
         // a follower's messages (`persisted_messages`) wait for that report.
+        // [A13] A fidelity test only: a leader's early send is outside the crash gate (B45),
+        // so this run checks that the port behaves as raft-rs, not a covered host.
         if self.cfg_kind == 11 {
             let number = rd.number();
             let later = rd.take_persisted_messages();

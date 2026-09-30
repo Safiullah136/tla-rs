@@ -994,6 +994,36 @@ passes only if `handle_ready_read_index` fails with "postcondition not satisfied
 | `raft.rs` | `handle_ready_read_index` ensures the pushed `ReadState` is `(index, the request's context)`; the answer loop and the follower's `MsgReadIndexResp` arm establish the witness; `Raft::new` ensures no read outputs |
 | `raw_node.rs` | `ready()`'s new postcondition; `Ready::default`, `read_states`, `take_read_states` with contracts; `new_from_store` starts with none |
 
+**F3: the LightReady's certificate** (2026-09-30). `advance_append` persists a Ready and then runs
+`on_persist_entries`, which can commit and broadcast. The LightReady hands out those messages and the new commit
+index, but no certificate covered them: in the audit's witness the LightReady carries commit 2 against a
+certificate with commit 1. We took the audit's option (a).
+
+- **The certificate.** `advance_append` pushes a certificate for the LightReady: the log, the state and the hard
+  state with the new commit index, under the persisted Ready's number. `advance`, `advance_append` and
+  `advance_checked` promise `light_certified`: the LightReady's messages are recorded in that certificate, and
+  its hard state is `prev_hs`.
+- **The host's side.** The host stores the LightReady's commit index before sending its messages. This is
+  raft-rs's documented order and `coupling.md` §7.4 item 11. The runnable host did not store it at all and now
+  does (`host_common.rs`; `host.sh 5 10` passes).
+- **Retiring certificates.** `on_persist_ready` now retires every pending certificate numbered up to the
+  reported one (`pop_upto`), so a Ready's and its LightReady's retire together.
+- **Framing.** The apply path (`append_entry`, `commit_apply`, `advance_apply_to`) now states that it leaves the
+  certificates alone.
+- **rlimit.** `ready()` needs rlimit 20 (the F2 and F3 clauses).
+
+Differential configuration 11 sends a leader's messages before persisting, which is outside B45. It is now
+labelled a fidelity test only. Still open: a bridge from the host's storage operations to `restart_cert_ok`.
+`new_from_store` still takes the certificate as a ghost precondition.
+
+| Site | Change |
+|---|---|
+| `certs.rs` | `pop_upto`, `lemma_certs_pop_upto` |
+| `raw_node.rs` | `advance_append` pushes the LightReady's certificate; `light_certified`; `advance` / `advance_checked` / `advance_append` ensure it; `on_persist_ready` retires with `pop_upto`; `commit_apply` / `advance_apply_to` frame the certificates; `ready()` at rlimit 20 |
+| `raft.rs` | `append_entry`, `commit_apply`, `commit_apply_internal` frame `durable` / `pending` |
+| `scripts/bench/raftrs/host_common.rs` | the host stores the LightReady's commit index before sending |
+| `scripts/bench/raftrs/diff_common.rs` | configuration 11 labelled a fidelity test |
+
 ## 7. diff-2 rules (in force from A3)
 
 - Instrumentation only adds lines: every `+` line of `git diff <A2 baseline> -- src/ports/raftrs` must be
