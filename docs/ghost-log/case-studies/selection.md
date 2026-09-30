@@ -14,8 +14,18 @@ which it merges and corrects:
 The four texts are in git history: rounds 3 and 4 as of commit `ba2f5197`, the independent survey and its
 review as of `89dbb1f0`. The pinned versions and the size and download snapshots of the independent survey
 are kept in `selection-evidence/evidence.json`, and its MQTT reproduction in
-`selection-evidence/mqtt-pkid-repro.rs`. Rounds 1 and 2 (`slate.md`, `survey/`) are older and are cited only
+`selection-evidence/mqtt-pkid-repro.rs`. Timely, Restate and Crucible, which that snapshot does not cover, have
+their pinned commits, counts and sources in `selection-evidence/additions-2026-09-30.json`, counted with
+`selection-evidence/strip_test_modules.py`. Rounds 1 and 2 (`slate.md`, `survey/`) are older and are cited only
 where a fact carries over.
+
+**Revision (same day).** A review of the first version corrected six things, all applied here:
+- Timely's contribution is the link to the Rust code, not a proof of batching or cancellation (§3, §4.1);
+- pilots run in two phases, and only the first is time-boxed (§3);
+- Restate's mismatch property and its stop condition (§4.4);
+- one rule for host mechanisms, applied equally to Timely's channels and rumqttd's buffers (§2);
+- a bug-to-theorem table, with #654's history corrected (§3.1);
+- the evidence for Timely, Restate and Crucible (`selection-evidence/`).
 
 **Standing constraints.** The paper targets OSDI. Verifying multi-threaded code is a follow-up project and is
 not part of this paper. This is a selection study: nothing below has been ported, specified, proved or
@@ -68,10 +78,18 @@ state it reads and writes, not a `sans-IO` label or the fact that a handler is s
 
 - Several nodes running concurrently is not shared-memory concurrency: each verified core is still called
   sequentially, and the host may run many of them.
-- Protocol-relevant shared mutable state cannot be moved into the host and then assumed correct. This covers
-  reconnection, acknowledgement of persistence, commit decisions, actual sends and delivery to the
-  application. Wrapping shared memory in a synchronous method, or giving it an `external_body`, does not
-  satisfy criterion 1.
+- **Protocol decisions stay in the verified code; mechanisms may be trusted.** A protocol decision is when
+  to send, what to send, when to advance state on a persistence result, what to deliver to the application,
+  and when to reconnect or resume a session. These are inside the proof. A mechanism moves or stores bytes
+  without deciding anything: a transport, a storage write, a channel's synchronisation. It may be trusted
+  under a written contract, for example FIFO per sender–receiver pair, no duplication, no loss while the
+  connection lives.
+- The same principle applies whatever a mechanism is called or however it is built. Timely's inter-worker
+  channels and rumqttd's `Arc<Mutex<VecDeque<_>>>` packet buffers are both mechanisms and are treated the
+  same way. For each, we check two things: that its contract actually holds, and that no protocol decision
+  hides in the code around it, such as batching, dropping or reordering in the buffer handling. Wrapping
+  protocol state in a synchronous method, or giving it an `external_body`, does not move a decision into a
+  mechanism.
 - State that is local to one thread (`Rc<RefCell<_>>` inside one Timely worker) is not shared memory.
 - Immutable configuration behind `Arc<Config>`, and library types whose internals use atomics (`Bytes`),
   are a trusted library boundary, like `Vec` and `HashMap` in raft-rs. They must be listed with their
@@ -121,9 +139,14 @@ IP and part of UDP. That work is bounded and not end to end, but it is code-leve
 ## 3. Recommendation
 
 **First pilot: Timely progress tracking.** It gives the strongest method story of any candidate:
-- it has an independent, general proof of the protocol;
-- the Rust code batches, cancels and nests where that proof does not;
+- the abstract progress protocol is already proved, including the accumulation, cancellation and partial
+  sending of updates (§4.1);
+- what is not proved is that the real Rust code (its caches, merging, send conditions, propagation and
+  connectivity summaries) implements those abstract actions; nested scopes add a coverage gap of their own;
 - it has a production user whose build we can swap.
+
+Our contribution is therefore the connection from the proved abstract protocol to the Rust implementation,
+plus the extra proof obligations of hierarchical scopes. It is not a new proof of the protocol.
 
 **Second: sctp-proto.** It adds a standard-sourced transport protocol with the best known production bug:
 a replayed stream reset deleted a newly reused stream.
@@ -138,20 +161,26 @@ The resulting set is raft-rs, Timely and SCTP, plus one of the three. It covers 
 coordination and transport, and three spec provenances: our own spec aligned with raft.tla, the authors'
 machine-checked proofs, and the RFCs.
 
-Each pilot is time-boxed to one or two weeks and must deliver the same five things:
-1. an abstract safety contract independent of the code;
-2. the code boundary and the trusted boundary, written down;
-3. one complete refinement through a path that exercises the implementation's complexity;
-4. a historical bug: the old version fails, the fixed version passes;
-5. the verified core built into the real system, compared against a baseline.
+Each pilot runs in two phases. Only phase 1 is time-boxed, and only phase 1 has stop conditions: it decides
+whether the candidate is worth a full case study, not whether a full case study can be finished in two weeks.
 
-| Candidate | Pilot delivers | Stop when |
+**Phase 1 (one to two weeks): feasibility.**
+1. The code boundary and the trusted boundary are written down, with every mechanism's contract (§2).
+2. The original runs as a baseline in the real system, and one historical regression is replayed on it.
+3. One key proof obligation is chosen and stated against an abstract contract independent of the code.
+4. Porting that part to Verus and linking it back into the real system are shown to be feasible.
+
+**Phase 2: the case study.** A proof from real inputs to visible outputs through the paths that carry the
+implementation's complexity, the bug-to-theorem link of §3.1 established, and the integrated performance
+experiment.
+
+| Candidate | Phase 1 delivers | Stop phase 1 when |
 |---|---|---|
-| Timely | one progress propagation with batching and cancellation, from input counts to the published frontier; the data-channel and progress-channel contracts; one historical regression; the verified core running in a real worker | only flat array helpers can be proved and frontier safety itself has to be trusted |
-| sctp-proto | a replay of PR #30's bad and good versions; an abstract reset and reuse spec; one proof of generation isolation; the proof closure and the plan for `Arc`/`Bytes` | the closure grows to the whole crate; only panic freedom can be proved; the hot path must be rewritten |
-| TiKV 2PC (boundary study, not a proof) | evidence that the reachable path in the chosen configuration touches no state outside the latches; the scheduler, latch and persistence contracts | the path needs the ConcurrencyManager or other shared state |
-| Restate | a small independent model of one path (run, notifications, eager/lazy reads) checked at finite size; the VM's returns and outgoing messages proved on that path; the core running inside one official SDK | the theorem has to assume the user program is deterministic, which erases the mismatch detection we want to prove |
-| ureq-proto | a small spec without buffers or typestates; outputs proved across two chunks and several reads; one historical bug trace; the core built into ureq | only parser panics can be proved, or the RFC spec needs the compatibility and streaming paths removed |
+| Timely | the boundary between the progress core and the channel mechanisms, with their contracts; Differential or Materialize running on the pinned version; the #651/#654 regression replayed; the chosen obligation (for example, one `Subgraph::schedule` round's frontier output is justified by the abstract state), with a porting sketch | frontier safety itself would have to be trusted, and only flat array helpers could be proved |
+| sctp-proto | the proof closure and the plan for `Arc`/`Bytes`; str0m running on the pinned version; PR #30's bad and good versions replayed; the generation-isolation obligation stated against an abstract reset spec | the closure grows to the whole crate; only panic freedom could be proved; the hot path would have to be rewritten |
+| TiKV 2PC | phase 1 only, as a boundary study: evidence that the reachable path in the chosen configuration touches no state outside the latches; the scheduler, latch and persistence contracts | the path needs the ConcurrencyManager or other shared state |
+| Restate | one path (run, notifications, eager/lazy reads) as a small independent model checked at finite size; one official SDK running on the pinned core; PR #95's scenario replayed; the chosen obligation stated | the mismatch-detection theorem could only be stated by assuming that every call matches the journal (§4.4) |
+| ureq-proto | a small spec without buffers or typestates; ureq running on the pinned core; one historical bug replayed; an obligation that connects outputs across two chunks and several reads | only parser panics could be proved, or the RFC spec would need the compatibility and streaming paths removed |
 
 A proof that does not close is reported in one of four categories:
 - a real implementation bug, which needs an executable counterexample under the stated environment;
@@ -162,6 +191,24 @@ A proof that does not close is reported in one of four categories:
 Only the first is a bug. The second and third are fixed in the spec or the coupling, and the change is
 recorded.
 
+### 3.1 Which theorem would exclude which bug
+
+"The old version fails a test and the fixed version passes" and "the old version cannot satisfy the target
+theorem" are different evidence. A pilot tries to establish the second; until then a bug counts only as a
+lead for its property.
+
+| Candidate | Bug | Observed bad behaviour | Target property | In the verified scope? |
+|---|---|---|---|---|
+| Timely | [#654](https://github.com/TimelyDataflow/timely-dataflow/issues/654), introduced by [#651](https://github.com/TimelyDataflow/timely-dataflow/pull/651), fixed by [#658](https://github.com/TimelyDataflow/timely-dataflow/pull/658) | the debug progress validator (`validate_progress`) panicked: an increment not supported by consumed or internal counts, after a change to how operator connectivity is represented. Found on unreleased master; never in a release | a published frontier is justified by outstanding work (§4.1); connectivity summaries feed local propagation | to audit: the abstract model takes summaries as given, so this is code the model does not cover; whether the panic implies a wrong frontier is not established |
+| Timely | [PR #327](https://github.com/TimelyDataflow/timely-dataflow/pull/327) | a requirement found by the Isabelle work; the maintainer asked whether it only fixed a validator requirement | the same | to audit; not our finding |
+| sctp-proto | [PR #30](https://github.com/algesten/sctp-proto/pull/30) | a retransmitted old reset deleted a reused stream | a reset acts only on its own stream generation | yes, if reset and reuse are in scope (§4.2) |
+| sctp-proto | [PR #54](https://github.com/algesten/sctp-proto/pull/54) | stale acknowledgements and pending DATA across overlapping resets | generation isolation; no old data in a new generation | yes, same condition |
+| TiKV 2PC | [#16620](https://github.com/tikv/tikv/issues/16620) | an atomicity violation (critical, 2024) | a primary is decided once | to audit: whether the path uses only latched state in the gated configuration |
+| Restate | [PR #95](https://github.com/restatedev/sdk-shared-core/pull/95) | a missing handle treated as completed; cancellation-handle state after consumption | a completion belongs to the right logical call; an old cancellation affects no later call | yes, if notifications and cancellation are in scope |
+| Restate | [PR #57](https://github.com/restatedev/sdk-shared-core/pull/57) | a replay mismatch not detected | an incompatible replay produces no further business command | yes |
+| ureq-proto | [#9](https://github.com/algesten/ureq-proto/issues/9) → [#10](https://github.com/algesten/ureq-proto/pull/10) | an incomplete 302 accepted early; later `Set-Cookie` lost | splitting the input does not change the delivered message | yes |
+| ureq-proto | [ureq #1137](https://github.com/algesten/ureq/issues/1137) → [#1139](https://github.com/algesten/ureq/pull/1139) | panic on an unsolicited 100 Continue followed by 200 | a 1xx response is never taken as final | yes (panic freedom plus the property) |
+
 ## 4. Candidates
 
 Sizes are labelled "code" (`cloc` code lines, tests removed) or "physical" (physical lines, usual tests
@@ -169,11 +216,12 @@ removed). Commits are the pinned versions the surveys read.
 
 ### 4.1 Timely dataflow progress tracking — first pilot
 
-- **Code.** `TimelyDataflow/timely-dataflow` at `9efd0107`. `timely/src/progress/` is 2,141 code lines; with
+- **Code.** [`TimelyDataflow/timely-dataflow` at `9efd0107`](https://github.com/TimelyDataflow/timely-dataflow/tree/9efd010790a4368c30be6d803f1e4066187179e2/timely/src/progress). `timely/src/progress/` is 2,141 code lines; with
   capabilities and the counting pushers and pullers the core is 2,932. That is 42% of the `timely` crate and
   30% of the five library crates (9,650). It has no `async fn`, `unsafe`, atomics or mutexes. Its
-  `Rc<RefCell<_>>` stays within one worker thread, and workers exchange progress over channels, which are
-  host.
+  `Rc<RefCell<_>>` stays within one worker thread. Workers exchange progress over channels, which are a
+  mechanism under §2's rule: their contract (per-pair FIFO, no loss, no duplication) is written down and
+  checked, and no progress decision may sit in the channel code.
 - **Complexity the ghost log has to absorb.** `Subgraph::schedule` receives frontiers, collects input
   counts, receives progress messages, propagates, schedules children and sends progress, all in one call.
   `ChangeBatch` merges and cancels signed updates before a broadcast. A comment in `propagate_pointstamps`
@@ -183,30 +231,49 @@ removed). Commits are the pinned versions the surveys read.
   message or capability can still produce input for it in that range. The model keeps work, messages and
   capabilities, not `SmallVec`s or cleaned prefixes.
 - **Spec source.** Two proofs of the algorithm by the authors' side: Abadi, McSherry, Murray and Rodeheffer
-  (FORTE 2013, TLAPS), and Brun, Decova, Lattuada and Traytel (ITP 2021, Isabelle, in the Archive of Formal
-  Proofs). The Isabelle model's actions (performing an operation, sending an update, receiving an update,
-  local propagation) line up with the steps of `Subgraph::schedule`.
-- **Impact.** Materialize's `Cargo.toml` depends on `timely = "0.31.0"` without patching it. Pathway vendors a
-  fork. Bytewax also uses Timely.
+  (FORTE 2013, TLAPS), and Brun, Decova, Lattuada and Traytel ([ITP 2021](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ITP.2021.10),
+  Isabelle, in the [Archive of Formal Proofs](https://www.isa-afp.org/entries/Progress_Tracking.html)). The
+  ITP model already has the implementation-shaped features:
+  - pointstamp changes are signed multisets, so positive and negative updates cancel;
+  - each worker accumulates changes in `temp`;
+  - `send_upd` broadcasts only part of `temp`, provided what remains stays upright.
+
+  The paper states that it models the progress tracking of the modern Rust implementation. Its actions
+  (`perf_op`, `send_upd`, `recv_upd`, local propagation) line up with the steps of `Subgraph::schedule`.
+- **What is not covered, and is our contribution.** No proof connects the Rust code to those actions:
+  - `ChangeBatch`'s compaction and clean prefix;
+  - the conditions under which progress is actually sent;
+  - the propagation worklist;
+  - the representation of operator connectivity, which the model takes as given and where the 2025 bug
+    lived (§3.1).
+
+  Nested scopes are a separate gap: the model is one flat graph, and
+  [Decova's thesis](https://www.research-collection.ethz.ch/bitstream/handle/20.500.11850/444762/1/Decova_Sara.pdf)
+  (§9.3) lists nesting as future work.
+- **Impact.** [Materialize's `Cargo.toml`](https://github.com/MaterializeInc/materialize/blob/main/Cargo.toml)
+  depends on `timely = "0.31.0"` without patching it. Pathway vendors a fork. Bytewax also uses Timely.
 - **Evaluation.** Build Materialize, or Differential's `tpchlike` and `bfs` examples with several workers and
   processes, against the verified core.
-- **Bugs.** Few, and none of them ours:
+- **Bugs.** Few, none of them ours, and none known to have shipped (§3.1):
   - PR #327 came out of the verification research, and the maintainer asked whether it only fixed a validator
     requirement rather than an observed violation.
-  - #654 → #658 (2025) is a Materialize crash with a stack trace, caused by a shadowed variable. It is a
-    regression introduced by a new optimisation and the best candidate for a replay.
+  - #654: PR #651 (merged 2025-03-15) changed how operator connectivity is represented. Materialize, built
+    against unreleased master, then panicked in the debug progress validator (2025-03-19). PR #658 (merged
+    2025-03-26) redid the change without a shadowing bug that seemed to be the cause. timely 0.20.0 (2025-03-28)
+    shipped the fixed version, and 0.19.0 predates #651, so no release contained the bug. It is still the best
+    replay candidate, because it sits in code the abstract model takes as given.
 - **Main risks.**
   - **Overlap.** Andrea Lattuada co-wrote the Isabelle proof and co-leads Verus, and the ITP paper names "a
     verified, executable variant of Timely Dataflow" as its long-term goal. No public code-level work was
     found, but this must be checked before committing.
-  - **Nested scopes.** The Isabelle model is one flat graph, and Decova's thesis (§9.3) lists nesting as future
-    work. If the evaluation needs nesting, we must prove the projection or state the smaller coverage.
-  - **What we cannot claim.** The first arbitrary-size proof of progress safety; that already exists. Our
-    contribution is the connection to the Rust code as it is.
+  - **Nested scopes.** If the evaluation needs nesting, we must prove the projection or state the smaller
+    coverage.
+  - **What we cannot claim.** The first arbitrary-size proof of progress safety, or the first model of
+    batching and cancellation; both exist. Our contribution is the connection to the Rust code as it is.
 
 ### 4.2 sctp-proto — second
 
-- **Code.** `algesten/sctp-proto` at `4f36eb81`. It is sans-IO and `#![forbid(unsafe_code)]`, with one handler
+- **Code.** [`algesten/sctp-proto` at `4f36eb81`](https://github.com/algesten/sctp-proto/tree/4f36eb81016b9a15d22e7a6d4bb68bb53b7f2ae9). It is sans-IO and `#![forbid(unsafe_code)]`, with one handler
   per chunk type matching RFC 9260's sections.
   - The association and the queues are 4,791 code lines.
   - The independent survey measured 6.3K physical lines for the main state logic and 12,014 physical lines
@@ -223,9 +290,10 @@ removed). Commits are the pinned versions the surveys read.
   - A completed reset leaves no old data that could leak into the new generation.
   - TSNs and SSNs are finite and wrap, so the proof needs a generation argument or a stated window or packet-
     lifetime assumption; the same issue as TCP.
-- **Spec source.** RFC 9260 and RFC 6525; we write the model. The SPIN model of Ginesin et al. (USENIX Security
-  2024) covers association setup and teardown, not reset or data delivery.
-- **Impact.** 3.07M downloads, mainly through str0m (a sans-IO WebRTC stack), plus ex_sctp. str0m issue #977 is
+- **Spec source.** [RFC 9260](https://www.rfc-editor.org/rfc/rfc9260.html) and [RFC 6525](https://www.rfc-editor.org/rfc/rfc6525.html);
+  we write the model. The SPIN model of Ginesin et al. ([USENIX Security 2024](https://arxiv.org/abs/2403.05663))
+  covers association setup and teardown, not reset or data delivery.
+- **Impact.** 3.07M downloads, mainly through [str0m](https://github.com/algesten/str0m) (a sans-IO WebRTC stack), plus ex_sctp. str0m issue #977 is
   considering a move to dcSCTP, which is a maintenance risk. Only 11 stars.
 - **Evaluation.** str0m with the verified core, talking to a browser over data channels, with batched,
   fragmented and large messages, rapid close and reopen, and injected loss, reordering and duplication.
@@ -257,7 +325,7 @@ removed). Commits are the pinned versions the surveys read.
   representativeness then shrink, and the result cannot be called verification of TiKV's main transaction
   path as deployed.
 - **Safety.** A transaction's primary is decided once, never both committed and rolled back; snapshot isolation.
-- **Spec source.** PingCAP's `DistributedTransaction.tla` (891 lines, TLC, ten invariants, optimistic and
+- **Spec source.** PingCAP's [`DistributedTransaction.tla`](https://github.com/pingcap/tla-plus/tree/master/DistributedTransaction) (891 lines, TLC, ten invariants, optimistic and
   pessimistic 2PC and `CheckTxnStatus`). It predates async commit, 1PC, shared locks (January 2026) and
   pipelined DML.
 - **Impact and evaluation.** The strongest impact of all candidates. The evaluation joins the raft-rs
@@ -268,35 +336,45 @@ removed). Commits are the pinned versions the surveys read.
 
 ### 4.4 Restate `sdk-shared-core` — third-slot option
 
-- **Code.** `restatedev/sdk-shared-core` at `511152be`. About 3.8K code lines of VM (6.4K for the crate). No
+- **Code.** [`restatedev/sdk-shared-core` at `511152be`](https://github.com/restatedev/sdk-shared-core/tree/511152beec29e2c1c7ffd7dfd766e0284322c836). `src/vm/` is 3,755 code lines; the crate
+  without tests and generated protobuf code is 6,366. No
   `unsafe`, atomics, mutexes or `async fn`: a synchronous VM takes bytes, system calls and runtime
   notifications.
-- **Impact.** Shared by Restate's TypeScript, Python, Go, Ruby and Rust SDKs. The repository has 7 stars, which
-  understates this.
-- **Spec source.** The in-repo service invocation protocol document (normative prose). The model is
+- **Impact.** Shared by Restate's TypeScript, Python, Go, Ruby and Rust SDKs, per its
+  [README](https://github.com/restatedev/sdk-shared-core/blob/511152beec29e2c1c7ffd7dfd766e0284322c836/README.md).
+  The repository has 7 stars, which understates this.
+- **Spec source.** The in-repo [service invocation protocol](https://github.com/restatedev/sdk-shared-core/blob/511152beec29e2c1c7ffd7dfd766e0284322c836/docs/service-invocation-protocol.md)
+  document (normative prose). The model is
   independent of the code: a durable journal, the current attempt, logical commands, notifications and their
   order, and the end state.
 - **Safety.**
   - A `run` whose result is journaled is not executed again.
   - A completion returned to user code belongs to the right logical call, in the protocol's order.
-  - Replay that is incompatible with the journal produces no further output.
+  - Replay that is incompatible with the journal produces no further business command. The protocol still
+    requires the stream to end with exactly one terminator, so the SDK may, and must, close it with the
+    prescribed error: an `ErrorMessage`, for a mismatch `570 JOURNAL_MISMATCH` (protocol document, lines 101
+    and 349).
   - Eager and lazy state reads have the same key-value semantics.
   - An old cancellation does not affect a later compensating call.
 - **Bugs.** PR #95 fixed a missing handle treated as completed, and cancellation-handle state after
   consumption, with a reserve → sleep → cancel → unreserve regression test. PR #57 added a missing replay
   mismatch check. The diffs were read; the tests were not rerun.
+- **Two theorems, two sets of assumptions.** The theorem that a correct replay reproduces the journal's
+  results may assume a deterministic or journal-compatible user program. The theorem that a mismatch is
+  detected must not: it cannot assume that every call matches the journal, because that assumption erases the
+  property. Phase 1 stops only if the second theorem can be stated no other way.
 - **Main risks.** The relation between the real journal, the ghost history and externally visible calls. The
   theorem is about the SDK side only, not end-to-end exactly-once. Temporal's core is in the same family (see
   4.9), so at most one of the two.
 
 ### 4.5 ureq-proto — third-slot option, lowest risk
 
-- **Code.** `algesten/ureq-proto` at `bd8ec535`. 5,082 physical lines for client and server; 3,918 for the client
+- **Code.** [`algesten/ureq-proto` at `bd8ec535`](https://github.com/algesten/ureq-proto/tree/bd8ec535c6567ab59683446b18fd6c36748afb16). 5,082 physical lines for client and server; 3,918 for the client
   with body, chunk and parser. `#![forbid(unsafe_code)]`; no atomics, locks or `async`. State advances through
   a typestate `Call<State>` over byte slices.
 - **Impact.** 96.5M downloads; ureq (213.7M) depends on it with only the client feature. Hugging Face's hf-hub
   0.5.0 depends on ureq 3.
-- **Spec source.** RFC 9112, with RFC 9110 for status semantics; we write the model: request–response
+- **Spec source.** [RFC 9112](https://www.rfc-editor.org/rfc/rfc9112.html), with [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html) for status semantics; we write the model: request–response
   association, body contents, completion and whether the connection can be reused.
 - **Safety.**
   - Body bytes handed to the application come from the current response, in order, within message
@@ -321,24 +399,34 @@ removed). Commits are the pinned versions the surveys read.
 
 ### 4.6 Oxide Crucible Upstairs — valuable, not first
 
-- **Code.** `oxidecomputer/crucible` at `310808d1`. `Upstairs::apply(action)` is synchronous; in production code
-  only `run`, `select` and two `await_deferred_*` functions are `async`. RFD 444 records the deliberate move
-  from eight async tasks sharing locks to a synchronous core with async edges.
-  - The Upstairs core is about 6.4K code lines; the Downstairs adds about 3.5K, and its handlers await storage.
+- **Code.** [`oxidecomputer/crucible` at `310808d1`](https://github.com/oxidecomputer/crucible/tree/310808d1207b993932e6d0e45a6535d7d1af3ccd/upstairs/src).
+  `Upstairs::apply(action)` is synchronous (`upstairs.rs:544`); in production code only `run`, `select` and
+  two `await_deferred_*` functions are `async`. [RFD 444](https://rfd.shared.oxide.computer/rfd/0444) records
+  the deliberate move from eight async tasks sharing locks to a synchronous core with async edges.
+  - The Upstairs core (`upstairs`, `downstairs`, `client`, `active_jobs`, `deferred`, `mend`) is 7,162 code
+    lines with test modules removed but test-only items kept, or 6,366 when each file is cut at its first
+    `#[cfg(test)]`. The second count may drop production code that follows a test-only item, so the scope is
+    6.4–7.2K. The Downstairs adds about 3.5K, and its handlers await storage.
   - Round 4 missed atomic state: `DownstairsClient.client_delay_us` is an `Arc<AtomicU64>` that the core
     writes and an I/O task reads (`client.rs:178, 1761, 1766`), and `UpstairsConfig.generation` is an
     `AtomicU64` whose setter the code says is test-only. Both must be cut out or reviewed before criterion 1
     passes.
-- **Safety.** At most one active Upstairs per generation, and the durable history covered by a completed flush
-  is never overwritten by reconciliation or live repair. The global forms ("replicas identical after repair")
-  need a precise statement against partitions, concurrent writes and the fault model. Proving only the
-  Upstairs and trusting the Downstairs would make the result weak.
-- **Spec source.** RFD 60 and RFD 177 (prose). No formal model.
+- **Safety, as candidate properties still to be made precise.**
+  - The durable history covered by a completed flush is never overwritten by reconciliation or live repair.
+  - "At most one active Upstairs per generation" and "replicas identical after repair" are not yet contracts:
+    each needs an observation scope and a fault model (partitions, concurrent writes) before it can be stated.
+
+  Proving only the Upstairs and trusting the Downstairs would make the result weak.
+- **Spec source.** [RFD 60](https://rfd.shared.oxide.computer/rfd/0060) and [RFD 177](https://rfd.shared.oxide.computer/rfd/0177) (prose). No formal model.
 - **Bugs.** Field bugs:
-  - #1146: replicas diverged after live repair at equal generation and flush;
-  - #1555: a write was acknowledged while two replicas were faulted;
-  - #1765: customer disk corruption, open, root cause unknown, so not yet evidence;
-  - #1980: a production panic on an illegal state change, open.
+  - [#1146](https://github.com/oxidecomputer/crucible/issues/1146): replicas diverged after live repair at equal
+    generation and flush;
+  - [#1555](https://github.com/oxidecomputer/crucible/issues/1555): a write was acknowledged while two replicas
+    were faulted;
+  - [#1765](https://github.com/oxidecomputer/crucible/issues/1765): customer disk corruption, open, root cause
+    unknown, so not yet evidence;
+  - [#1980](https://github.com/oxidecomputer/crucible/issues/1980): a production panic on an illegal state
+    change, open.
 - **Impact and evaluation.** Every Oxide rack runs it; 262 stars and no crates.io. It runs on Linux, and the
   repository has harnesses for evaluation (`dsc` with `crutest`, `nbd_server` with `fio`, and the live-repair
   fault test that found #1146).
@@ -346,7 +434,7 @@ removed). Commits are the pinned versions the surveys read.
 
 ### 4.7 Oxide trust-quorum — backup with the authors' model
 
-- **Code.** `omicron/trust-quorum/protocol` at `888be08e`, 4,163 physical lines, no I/O. `Node`, the coordinator,
+- **Code.** [`omicron/trust-quorum/protocol` at `888be08e`](https://github.com/oxidecomputer/omicron/tree/888be08e840aa54155ac4e217e519d467834fb1a/trust-quorum), 4,163 physical lines, no I/O. `Node`, the coordinator,
   the persistent state and validation have no `unsafe`, atomics, locks or `async`.
 - **The node core is not the whole product's safety.** The reconfiguration and commit decisions live in Nexus:
   - `nexus/src/app/trust_quorum.rs` (484 lines);
@@ -355,7 +443,7 @@ removed). Commits are the pinned versions the surveys read.
   - `trust-quorum/src/task.rs` (2,434), which saves state before sending.
 
   Verifying the node core means assuming an abstract Nexus and storage contract.
-- **The authors' model restricts scheduling.** `trust_quorum.tla` receives messages with `CHOOSE m \in ms:
+- **The authors' model restricts scheduling.** [`trust_quorum.tla`](https://github.com/oxidecomputer/omicron/blob/888be08e840aa54155ac4e217e519d467834fb1a/trust-quorum/tla/trust_quorum.tla) receives messages with `CHOOSE m \in ms:
   TRUE`, which always picks the same valid message. The model's own comment calls this a state-space trade-off.
   Choosing among nodes nondeterministically does not recover arbitrary message order at one node. Route B would
   first generalise the receive to real nondeterminism, keeping the original model and the diff, and re-run the
@@ -371,14 +459,15 @@ removed). Commits are the pinned versions the surveys read.
 
 ### 4.8 rumqtt (rumqttc client state, rumqttd router) — small, useful as a bug experiment
 
-- **Code.** `bytebeamio/rumqtt` at `e886a788`.
+- **Code.** [`bytebeamio/rumqtt` at `e886a788`](https://github.com/bytebeamio/rumqtt/tree/e886a788935d1b78a666b45124b9036cd6d14002).
   - The client's `MqttState`: 361 code lines for MQTT 3.1.1 and 521 for MQTT 5; 502 and 684 physical. It is
     sans-IO, with no `async`, `unsafe` or atomics.
   - Reconnection logic sits in the event loop and the framing layer: `pending`, `session_present`, `clean`,
     batched reads and writes. A cross-reconnect property needs that sequential logic extracted and verified.
   - The broker's router is 2,701 code lines with no `async`. It runs on its own thread and exchanges packets
-    with connection tasks through `Arc<Mutex<VecDeque<_>>>` buffers. Round 3 treated those as channels; they
-    are shared memory and need an explicit channel contract.
+    with connection tasks through `Arc<Mutex<VecDeque<_>>>` buffers. Under §2's rule these are a mechanism,
+    treated like Timely's channels: they need a written contract (FIFO, no loss, no duplication), and the code
+    that fills and drains them must be checked for protocol decisions such as batching or dropping.
 - **Safety.** A packet identifier is not reused while its exchange is open, and an acknowledgement never
   completes the wrong exchange. QoS 2 retransmission causes no duplicate protocol-level delivery. MQTT's
   guarantees are protocol-level, not application exactly-once.
@@ -403,7 +492,7 @@ removed). Commits are the pinned versions the surveys read.
 | Candidate | Status | Reason |
 |---|---|---|
 | Quinn stream subsystem (`quinn-proto` at `ffa809c2`) | alternative to SCTP | Very strong impact (335M downloads; rust-libp2p's QUIC transport). Streams, assembler and send buffer are 2,938 physical lines, but `quinn-proto` as a whole (22K) has `unsafe`, `Arc` configuration and a `Mutex` token cache, and stream frames are dispatched from the 3.2K-line `Connection`. The result would be "Quinn's stream subsystem", never "QUIC". Bugs: #966, #2650. Pick SCTP or Quinn, not both |
-| Temporal `sdk-core` workflow machines | behind Restate | About 6.7K code lines in 16 `fsm!` machines, no `async` or shared state in production code, bug history (#888, #110, #659, #1231). No spec source at all. The core is shared by the TypeScript, Python, .NET and Ruby SDKs, not by Go or Java |
+| Temporal `sdk-core` workflow machines | behind Restate | About 6.7K code lines in 16 `fsm!` machines, no `async` or shared state in production code, bug history (#888, #110, #659, #1231). No spec source complete and suitable enough for this task has been found. The core is shared by the TypeScript, Python, .NET and Ruby SDKs, not by Go or Java |
 | TiKV resolved-ts | no | Correctness rests on hand-offs across threads (`update_max_ts` before `global_min_lock`, `RegionReadProgress`, `TxnStatusCache`) |
 | ibc-rs, Helios | no for OSDI | IBC: clean handlers and a normative spec, but upstream stalled since 2025-01-29, and chains prove each other's past state, which needs new composition work. Helios: a single-node verifier whose code mirrors its executable spec closely, so it shows little of the method |
 | tendermint-rs light client | no | `unsafe impl Send/Sync` in `voting_power.rs` (lines 194–195); slow releases; consensus-adjacent. #282 (nil votes counted) is a real safety bug, worth citing |
@@ -418,8 +507,8 @@ removed). Commits are the pinned versions the surveys read.
 The independent survey and its cross-review corrected these; the corrections are applied above.
 
 - **Crucible, criterion 1.** Marked as passing, but two atomic fields sit in the core's state (4.6).
-- **rumqttd router.** Called free of shared state, but its packet buffers are `Arc<Mutex<_>>` shared with
-  connection tasks (4.8).
+- **rumqttd router.** Called free of shared state without stating the contract of its `Arc<Mutex<_>>` packet
+  buffers or checking the code around them (4.8, §2).
 - **smoltcp, criterion 8.** Marked "never verified at code level"; Kani and Prognosis work exists (§2).
 - **rumqttc's second lead.** Stated as a QoS 2 violation without checking that a compliant broker can reach it
   (4.8).
@@ -439,7 +528,11 @@ Where this document keeps round 3/4 judgements over the independent survey:
 ## 6. Evidence boundary and open questions
 
 **Done:**
-- pinned-source reading and scans of protocol boundaries;
+- pinned-source reading and scans of protocol boundaries, with pinned commits and counts for every
+  shortlisted candidate in `selection-evidence/`;
+- for Timely: the ITP 2021 model read for its update semantics, and the #651/#654/#658 timeline checked
+  against crates.io releases;
+- for Restate: the protocol's stream terminators and mismatch error checked in the protocol document;
 - size counts, crates.io snapshots of 2026-09-30, and repository activity from `gh api`;
 - reading the standards, the authors' documents, issues and fix diffs;
 - one MQTT reproduction at the core API.
