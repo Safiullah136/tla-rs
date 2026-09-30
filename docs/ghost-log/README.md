@@ -187,7 +187,7 @@ ported into `src/ports/raftrs/` with 98% of its lines kept verbatim (A1).
   `raftrs/port-audit.md`. The coupling and the boundary conditions: `raftrs/coupling.md`. The spec and the
   safety proof: `spec/raft-spec.md`.
 
-Further case-study candidates, and the reasons for choosing them, are in `case-studies/slate.md`.
+Further case-study candidates, and the reasons for choosing them, are in `case-studies/selection.md`.
 
 ## 5. Docs map
 
@@ -202,7 +202,8 @@ Further case-study candidates, and the reasons for choosing them, are in `case-s
 | | `raftrs/coupling.md` | A3's coupling design: field correspondence table and views V1–V5, message field mapping and E1, per-path sites, boundary conditions B1–B49, grouped by origin (§5), usage conventions and trusted base (§7: what the caller must satisfy for the proof to hold) | When reading the proof; read §7 before using the port |
 | | `raftrs/composition.md` | The A4 composition theorem: the rank index space, routing, `theorem_compose`, the list of assumptions | When reading the proof |
 | | `raftrs/findings.md` | raft-rs defects flagged by the verifier and witnessed upstream (fit to share outside the project) | For outside readers |
-| `case-studies/` | `case-studies/slate.md` | The selection criteria (fixed 2026-09-29), the 2026-09-09 slate and the reasons behind it | |
+| `case-studies/` | `case-studies/selection.md` | Case-study selection: the fixed criteria, how they are applied, every candidate with its evidence, the recommendation and the pilot plan (2026-09-30; merges rounds 3–4 and the independent survey) | Before choosing a case study |
+| | `case-studies/slate.md` | The 2026-09-09 slate and the reasons behind it (history) | |
 | | `case-studies/spec-sourcing.md` | Where the spec comes from: route A (prove it ourselves) vs route B (plug in the authors' model-checked TLA+) | |
 | | `case-studies/survey-specula-rust.md`, `case-studies/survey/` (including `rust-raft-impls.md`: immature Rust Raft implementations, for bug hunting) | A system-by-system survey of the 12 Rust systems in the Specula table and of the candidates | For evidence |
 
