@@ -747,6 +747,31 @@ contracts come first, because widening coverage on top of a wrong contract adds 
 **Order.** F1 and F4 first, then F2, then F3 (the largest), then items 5 and 6. Only after 1–4 are closed and the
 new contracts re-checked can "the proof chain inside the gate is closed" be claimed again.
 
+**Status 2026-09-30, end of day.** F1, F4, F2, F3, item 5 (Changer and Storage) and item 6 (but README) are
+done: d5cf0f0a, fbafd74d, 63cccf8c, e6347e95, b53c5869, 2f09d964, f7b604b9. What remains of A13, each with
+its design:
+
+- **F2 residue: the received answer's segment is a receive.** `theorem_read_output` assumes, for a
+  received answer, that the receiving segment's label is not spontaneous. The port's closes satisfy it
+  (`LearnCommit`, `LTakeReadAnswer`, the prelude's `LStepDown`) but do not record it. The route: W2 of the
+  ghost log's `wf`, by making every spontaneous arm of `label_compatible` refuse a read-answer trigger
+  (`t is Recv && t->Recv_1 is ReadIndexResp`); the theorem then derives the fact from `node_cert`'s `wf`.
+  The cost is on the port's side: every spontaneous close (about twenty: `StepAside` ×8, `ShareCommit`,
+  `ApplyConfChange`, `LoadConfig`, `BecomeLeader`, `AdvanceCommitIndex`, `ReadRequest`, `ReadAnswer`,
+  `ProposeConfChange`, `SendAppendEntries`, `ClientRequest`, `SendSnapshot`) must show its trigger is no
+  read answer: one line in a Tick group (`open_tick` gives the trigger) or where the message is in scope
+  (`msg_view` of a non-`MsgReadIndexResp` message), a ghost precondition where it is not (`poll`,
+  `campaign_kind`). Two to four hours, with the usual rlimit risk in the big handlers.
+- **F3 residue: a host in Verus.** `lemma_restart_cert_of_store` says what a host must keep; a host written
+  in Verus that carries the durable certificate across `on_persist_ready` and restarts through
+  `new_from_store` would discharge `restart_cert_ok` instead of assuming it. The runnable host and the
+  harness restart through `RawNode::new`.
+- **Item 6 residue: README.** The scenario count and the "byte-identical" wording wait for another session's
+  uncommitted README edits.
+
+With those three open, the claim "the proof chain inside the gate is closed" is not yet made; what can be
+said is in `coupling.md` §7.1.
+
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 
 - **lease read** and **the clock semantics of check_quorum itself**: they depend on timing assumptions
