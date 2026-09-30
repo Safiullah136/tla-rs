@@ -1613,6 +1613,9 @@ impl<T: Storage> RaftCore<T> {
         let commit = rl.store.spec_hard_state().commit as int;
         &&& rl.store.spec_snapshot_index() <= commit
         &&& rl.store.spec_first_index() - 1 <= commit
+        // [A13] the commit's entry is still stored, or is the snapshot's position (the host
+        // compacts only up to what it applied): raft-rs's `snapshot` reads its term
+        &&& (commit == rl.store.spec_snapshot_index() || rl.store.spec_first_index() <= commit)
         &&& commit <= rl.store.spec_last_index()
         &&& commit < rl.unstable.offset
         &&& commit <= rl.committed

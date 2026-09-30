@@ -9,6 +9,11 @@
 // ids included) with both `auto_leave` values, and the leave. The contracts are
 // those of `simple_gated`, `enter_joint_gated` and `leave_joint_gated`
 // (`confchange/changer.rs`); `conf_shape_ok` is checked on every state reached.
+//
+// Storage: random walks over `MemStorageCore` (appends, hard-state writes,
+// compactions, snapshots applied and taken) checking the observable clauses of the
+// three trusted bodies, `compact`, `apply_snapshot` and `snapshot` (`storage.rs`).
+// The ghost history (`spec_hist`, a snapshot's `prefix`) is erased and not checked.
 #![feature(allocator_api)]
 #![allow(unused_imports, dead_code, unused_variables, unused_mut, non_snake_case)]
 #![verifier::deprecated_postcondition_mut_ref_style(true)]
@@ -18,6 +23,9 @@ use vstd::prelude::*;
 use ports::raftrs::{Changer, ProgressTracker};
 use ports::raftrs::eraftpb::{ConfChangeSingle, ConfChangeType};
 use std::collections::{BTreeSet, HashSet as StdSet};
+use ports::raftrs::storage::MemStorage;
+use ports::raftrs::Storage;
+use ports::raftrs::eraftpb::{ConfState, Entry, HardState, Snapshot};
 
 type S = BTreeSet<u64>;
 const IDS: [u64; 4] = [1, 2, 3, 4];
@@ -193,6 +201,105 @@ fn batches(max: usize) -> Vec<Vec<ConfChangeSingle>> {
     out
 }
 
+/// A small deterministic PRNG (the harness's style).
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 { self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); self.0 >> 33 }
+    fn below(&mut self, n: u64) -> u64 { if n == 0 { 0 } else { self.next() % n } }
+}
+
+fn obs(st: &MemStorage) -> (u64, u64, HardState) {
+    (st.first_index().unwrap(), st.last_index().unwrap(), st.initial_state().unwrap().hard_state)
+}
+
+fn storage_main() -> usize {
+    let mut fails: Vec<String> = vec![];
+    let (mut n_compact, mut n_apply, mut n_snap) = (0usize, 0usize, 0usize);
+    for seed in 0..400u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9e3779b97f4a7c15) | 1);
+        let mut st = MemStorage::new_with_conf_state(ConfState::from((vec![1, 2, 3], vec![])));
+        for step in 0..80 {
+            let (first, last, hs) = obs(&st);
+            let ctx = format!("seed {seed} step {step} first={first} last={last} hs=({},{},{})", hs.term, hs.vote, hs.commit);
+            match rng.below(5) {
+                0 => {
+                    // append 1..4 entries after the last, terms non-decreasing from the last one
+                    let lt = st.term(last).unwrap_or(0);
+                    let k = 1 + rng.below(4);
+                    let mut t = lt.max(1);
+                    let mut ents = vec![];
+                    for j in 0..k { t += rng.below(2); let mut e = Entry::default(); e.index = last + 1 + j; e.term = t; ents.push(e); }
+                    st.wl().append(&ents).unwrap();
+                }
+                1 => {
+                    // a hard state: commit within [first - 1, last], term at least the stored one
+                    let lo = first - 1;
+                    let commit = lo + rng.below(last - lo + 1);
+                    let mut h = HardState::default();
+                    h.term = hs.term + rng.below(2); h.vote = rng.below(4); h.commit = commit;
+                    st.wl().set_hardstate(h);
+                }
+                2 => {
+                    // compact(ci), ci <= last
+                    n_compact += 1;
+                    let ci = rng.below(last + 1);
+                    let r = st.wl().compact(ci);
+                    let (f2, l2, hs2) = obs(&st);
+                    let want_first = if ci <= first { first } else { ci };
+                    if r.is_err() { fails.push(format!("compact: Err ({ctx}, ci={ci})")); }
+                    if f2 != want_first || l2 != last || hs2 != hs { fails.push(format!("compact: first/last/hs ({ctx}, ci={ci}) -> {f2} {l2}")); }
+                }
+                3 => {
+                    // apply a snapshot at index i (term 0 at index 0)
+                    n_apply += 1;
+                    let i = rng.below(last + 4);
+                    let term = if i == 0 { 0 } else { 1 + rng.below(hs.term + 2) };
+                    let mut snap = Snapshot::default();
+                    snap.mut_metadata().index = i;
+                    snap.mut_metadata().term = term;
+                    snap.mut_metadata().set_conf_state(ConfState::from((vec![1, 2, 3], vec![])));
+                    let r = st.wl().apply_snapshot(snap);
+                    let (f2, l2, hs2) = obs(&st);
+                    if r.is_ok() != (first <= i) { fails.push(format!("apply_snapshot: Ok iff ({ctx}, i={i})")); }
+                    if r.is_err() && (f2, l2, hs2.clone()) != (first, last, hs.clone()) { fails.push(format!("apply_snapshot: Err changed the store ({ctx}, i={i})")); }
+                    if r.is_ok() {
+                        if f2 != i + 1 || l2 != i { fails.push(format!("apply_snapshot: first/last ({ctx}, i={i}) -> {f2} {l2}")); }
+                        if hs2.commit != i || hs2.term != hs.term.max(term) || hs2.vote != hs.vote {
+                            fails.push(format!("apply_snapshot: hard state ({ctx}, i={i}, t={term}) -> ({},{},{})", hs2.term, hs2.vote, hs2.commit));
+                        }
+                    }
+                }
+                _ => {
+                    // take a snapshot: the contract requires snapshot_index <= commit <= last and the
+                    // commit's term still at hand (commit == snapshot_index or first <= commit; A13:
+                    // raft-rs panics otherwise, a precondition this test found missing); the request
+                    // index varies. The snapshot index is the stored term's position: term(i) Ok below first.
+                    let snap_idx = (0..first).rev().find(|i| st.term(*i).is_ok()).unwrap_or(0);
+                    if hs.commit > last || hs.commit < snap_idx || !(hs.commit == snap_idx || first <= hs.commit) { continue; }
+                    n_snap += 1;
+                    let req = rng.below(last + 3);
+                    let conf = st.initial_state().unwrap().conf_state;
+                    match st.snapshot(req, 2) {
+                        Ok(s) => {
+                            let m = s.get_metadata();
+                            if m.index != hs.commit.max(req) { fails.push(format!("snapshot: index ({ctx}, req={req}) -> {}", m.index)); }
+                            if hs.commit == 0 && m.term != 0 { fails.push(format!("snapshot: term at 0 ({ctx})")); }
+                            if hs.commit >= 1 {
+                                if let Ok(t) = st.term(hs.commit) { if m.term != t { fails.push(format!("snapshot: term ({ctx}) -> {} vs {t}", m.term)); } }
+                            }
+                            if *m.get_conf_state() != conf { fails.push(format!("snapshot: conf_state ({ctx})")); }
+                        }
+                        Err(e) => fails.push(format!("snapshot: unexpected Err {e:?} ({ctx})")),
+                    }
+                }
+            }
+        }
+    }
+    println!("storage: {n_compact} compactions, {n_apply} snapshots applied, {n_snap} taken, {} contract violations", fails.len());
+    for f in fails.iter().take(5) { println!("  FAIL {f}"); }
+    fails.len()
+}
+
 fn main() {
     let mut fails: Vec<Fail> = vec![];
     let add = {
@@ -253,5 +360,6 @@ fn main() {
         let k = f.0.split(':').take(2).collect::<Vec<_>>().join(":");
         if kinds.insert(k) { println!("  FAIL {}", f.0); }
     }
-    if !fails.is_empty() { std::process::exit(1); }
+    let storage_fails = storage_main();
+    if !fails.is_empty() || storage_fails > 0 { std::process::exit(1); }
 }

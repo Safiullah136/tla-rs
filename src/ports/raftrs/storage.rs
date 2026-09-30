@@ -278,6 +278,9 @@ pub trait Storage {
     fn snapshot(&self, request_index: u64, to: u64) -> (r: Result<Snapshot>)
         requires self.wf(),
             self.spec_snapshot_index() <= self.spec_hard_state().commit <= self.spec_last_index(),
+            // [A13] the commit's entry is still stored, or is the snapshot's position: raft-rs's
+            // `snapshot` reads its term and panics otherwise (found by the conformance test)
+            self.spec_hard_state().commit == self.spec_snapshot_index() || self.spec_first_index() <= self.spec_hard_state().commit,
         ensures
             r is Ok ==> {
                 let s = r.unwrap();
@@ -541,6 +544,7 @@ impl MemStorageCore {
     #[verifier::external_body]
     fn snapshot(&self) -> (s: Snapshot)
         requires self.wf(), self.spec_snapshot_index() <= self.spec_hard_state().commit <= self.spec_last_index(),
+            self.spec_hard_state().commit == self.spec_snapshot_index() || self.spec_first_index() <= self.spec_hard_state().commit, // [A13] see the trait's `snapshot`
         ensures
             s.spec_metadata().index == self.spec_hard_state().commit,
             self.spec_hard_state().commit >= 1 ==> s.spec_metadata().term as int == self.spec_entry_term(self.spec_hard_state().commit as int),

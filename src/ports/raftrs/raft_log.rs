@@ -1108,6 +1108,7 @@ impl<T: Storage> RaftLog<T> {
         requires self.wf(),
             request_index == 0, // [A3] snapshot requests are gated (`pending_request_snapshot == INVALID_INDEX`)
             self.store.spec_snapshot_index() <= self.store.spec_hard_state().commit <= self.store.spec_last_index(),
+            self.store.spec_hard_state().commit == self.store.spec_snapshot_index() || self.store.spec_first_index() <= self.store.spec_hard_state().commit, // [A13]
             self.store.spec_hard_state().commit < self.unstable.offset,
             self.store.spec_hard_state().commit <= self.committed,
         ensures

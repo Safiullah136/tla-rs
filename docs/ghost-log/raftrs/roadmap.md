@@ -720,6 +720,14 @@ contracts come first, because widening coverage on top of a wrong contract adds 
    (Changer, Storage, codec, constructors) gets a test that checks the contract against the real code, in the
    style of the audit's witnesses. Start with repeated ids in configuration changes, the learner/voter
    lifecycle, pipelined Readies and crash cuts.
+   - **Done 2026-09-30: Changer and Storage.** `scripts/bench/raftrs/conformance/run.sh` checks the three
+     Changer contracts exhaustively (small scope) and the three trusted storage bodies by random walks. The
+     storage walk found a missing precondition: `snapshot` panics on a store compacted past its commit. B42
+     and the snapshot contracts now require the commit's term at hand (`port-audit.md` §6.20). The
+     constructors are verified since A13 (F4), so they need no test; the codec's spec is uninterpreted, so
+     there is no clause to test. Pipelined Readies and crash cuts are covered by differential configurations
+     10 and 11 as fidelity tests; a contract test of the certificates against `restart_cert_ok` waits for the
+     F3 bridge.
 6. **Stale claims.** Update these to the current guarantees and entry points:
    - `coupling.md` §7.2 (restart "not supported", `set_max_apply_unpersisted_log_limit` "outside");
    - §7.4's "all of them are raft-rs's own requirements" (contradicted by §5.3);

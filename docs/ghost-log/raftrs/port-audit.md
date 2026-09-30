@@ -1024,6 +1024,33 @@ labelled a fidelity test only. Still open: a bridge from the host's storage oper
 | `scripts/bench/raftrs/host_common.rs` | the host stores the LightReady's commit index before sending |
 | `scripts/bench/raftrs/diff_common.rs` | configuration 11 labelled a fidelity test |
 
+**Item 5, the storage contracts** (2026-09-30). `conformance.rs` now also walks `MemStorageCore` at random
+(400 seeds, 80 steps each: appends, hard-state writes, compactions, snapshots applied and taken) and checks
+the observable clauses of the three trusted bodies `compact`, `apply_snapshot` and `snapshot`; the ghost
+history is erased and not checked. Result: 6,441 compactions, 6,272 snapshots applied, 5,925 taken, 0
+violations, after one finding:
+
+- **A missing precondition on `snapshot`.** raft-rs's `MemStorageCore::snapshot` reads the term of the
+  commit's entry from the stored window (`entries[commit - offset]`), so on a store compacted past its
+  commit it panics (an out-of-bounds index). The contract only required `snapshot_index <= commit <=
+  last_index`, and the `compact` contract allows compacting past the commit. Not a raft-rs bug: its docs
+  say to compact only up to the applied index, which never passes the persisted commit. The fix is on our
+  side: `snapshot` (the core's and the trait's) and `RaftLog::snapshot` now require the commit's term to be
+  at hand (the commit is the snapshot's position, or at or above `first_index`), and B42
+  (`store_hs_core_ok`, a gate clause the host's persist contract carries) states the same of the persisted
+  hard state. The verified leader's snapshot send discharges it from B42.
+
+The remaining trusted bodies with non-trivial contracts are the codec (`parse_conf_change_v1/v2`, whose
+spec is uninterpreted: no clause to test beyond `axiom_spec_cc_v2_empty`), `Config::validate` (its checks
+are its postcondition) and the small wrappers of §7.6.
+
+| Site | Change |
+|---|---|
+| `storage.rs` | `MemStorageCore::snapshot` and `Storage::snapshot` require the commit's term at hand |
+| `raft_log.rs` | `RaftLog::snapshot` requires the same |
+| `raft.rs` | `store_hs_core_ok` (B42) states it of the persisted hard state |
+| `scripts/bench/raftrs/conformance/conformance.rs` | the storage walk |
+
 ## 7. diff-2 rules (in force from A3)
 
 - Instrumentation only adds lines: every `+` line of `git diff <A2 baseline> -- src/ports/raftrs` must be
