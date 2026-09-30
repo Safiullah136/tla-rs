@@ -1,5 +1,10 @@
 # Where the spec comes from and how much must be proved: two routes, and tiers for the four candidates
 
+> **Superseded in part (2026-09-30).** The user decided that in every track we prove the spec's safety
+> ourselves (route A). Route B below (plugging in an authors' bounded model check) is no longer an accepted
+> end point; an authors' model is a spec source and supporting evidence only. See `selection.md` §1
+> criterion 3.
+
 Date: 2026-09-09. Scope: the method level (not limited to raft-rs). Companion documents: `slate.md` (the
 slate), `survey/` (per-system evidence), `../spec/raft-spec.md` (an example of an alignment record).
 

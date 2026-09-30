@@ -42,9 +42,11 @@ Criteria 1–9 are required; 10 and 11 break ties.
    core, which is treated as host.
 2. **A crisp safety property.** It can be stated as "no execution ever reaches a bad state". Convergence,
    liveness and performance properties are out of reach of the method.
-3. **A source for the spec, and a spec that can stay abstract.** A normative standard, the authors' own
-   model, or a published protocol. The spec must be model-checkable and must not follow the code's
-   structure; implementation detail is absorbed by the coupling, as in raft-rs.
+3. **A source for the spec, a spec that can stay abstract, and a safety proof we write.** The source is a
+   normative standard, the authors' own model, or a published protocol. The spec must be model-checkable
+   and must not follow the code's structure; implementation detail is absorbed by the coupling, as in
+   raft-rs. Whatever the track, we prove the spec's safety ourselves (route A; user, 2026-09-30). An
+   authors' model-checked spec is a source and supporting evidence, never a substitute for the proof.
 4. **A manageable size.** A core of a few thousand lines (raft-rs's 6K is the reference), so that the port,
    the spec and the proof fit in a few months.
 
@@ -116,8 +118,22 @@ existing model is not automatically the model we need:
 - its exploration shortcuts may restrict behaviour (trust-quorum's `CHOOSE` in `Recv`, §4.7).
 
 Passing TLC on a finite instance, plus refinement of code at every size, does not give system safety at
-every size. That needs a parameterised safety proof of the spec (route A) or an explicitly cited theorem
-with its assumptions.
+every size. That needs a parameterised safety proof of the spec, which criterion 3 now requires in every
+track. Plugging in an authors' bounded model check (route B in `spec-sourcing.md`) is no longer an accepted
+end point.
+
+**The cost of proving the spec is therefore part of every choice.** Where it stands for the candidates this
+document recommends:
+
+| Candidate | Proof we must write | What we can build on |
+|---|---|---|
+| noraft (§5b) | the Raft proof, widened for noraft's variant | our own machine-checked Raft proof |
+| omnipaxos (§5b) | Sequence Paxos including trim, snapshots and log synchronisation | the authors' paper proof; their bounded TLA+ |
+| Multi-Paxos (§5c) | Multi-Paxos safety | a TLAPS proof of Multi-Paxos (Chand, Liu, Stoller, FM 2016, arXiv 1606.01387; Stony Brook); Lamport's Paxos invariants |
+| Timely (§4.1) | progress safety, in Verus | the authors' Isabelle proof (ITP 2021) and TLAPS proof (FORTE 2013), to port rather than rediscover; nested scopes are new |
+| sctp-proto (§4.2) | per-stream delivery and generation isolation | none: RFC prose only; end-to-end needs a sequence-window or packet-lifetime assumption |
+| TiKV 2PC (§4.3) | Percolator atomicity and snapshot isolation | the authors' TLA+ (bounded TLC only) |
+| EPaxos (§5c) | commit, recovery, and consistent execution order | EPaxos\*'s hand proofs; no mechanized proof anywhere; roughly 2–3× Multi-Paxos |
 
 **Impact (5).** Crate downloads include CI and are not users. A parent project's adoption is not direct
 evidence that the chosen version or feature is deployed. Adoption through several SDKs counts, but the
@@ -720,19 +736,29 @@ Rejected, with reasons in the notes:
 consensus-verification SoK lists no leaderless entries. efficient/epaxos has three open safety reports and one
 liveness report from December 2025, none answered by a maintainer: #26, #27, #28, #29.
 
-### Recommendation for this track
+### Recommendation for this track (revised 2026-09-30: the spec proof is ours)
 
-1. **EPaxos (EPaxos\*'s simple variant).**
-   - **Why:** it is the best-known academic protocol with no verified implementation. Its authors' spec and
-     code have documented bugs. EPaxos\* gives a corrected, abstract, TLC-checked spec with hand proofs to
-     build on.
-   - **Benchmarks:** the SOSP'13 LAN experiments, with batching and durable mode.
-   - **Baselines:** efficient/epaxos, and swiftpaxos's corrected EPaxos.
-   - **The transpiler step:** it has generated an EPaxos-shaped toy spec before (`src/protocol/EPaxos`).
-   - **Risk:** proof effort.
-2. **Summerset MultiPaxos with leases** if a Multi-Paxos-family protocol is preferred. It is the only
-   candidate with model-checked TLA+ for exactly the protocols a maintained implementation runs.
-3. **Rabia** as a lower-proof-cost alternative.
+1. **Multi-Paxos, with our own abstract spec and safety proof.**
+   - **Spec.** Written from Lamport's Multi-Paxos and Summerset's 244-line canonical MultiPaxos (which
+     refines ConsensusMulti), not from the repository's RSL spec.
+   - **Proof.** Its shape is well known: a machine-checked TLAPS proof of Multi-Paxos exists (Chand, Liu,
+     Stoller, FM 2016, from Stony Brook), and the quorum-intersection lemmas of our Raft proof carry over in
+     spirit.
+   - **Pipeline.** The transpiler generates the basic version; the ghost log carries the performant one.
+   - **Baselines, one proof and two comparisons.**
+     - Summerset MultiPaxos is the primary baseline. It is async Rust, maintained, has the authors' TLA+,
+       and is the baseline of Bodega (OSDI 2026). Being Rust too, it removes the language excuse. The win must
+       come from LAN throughput, fsync on, and no fixed batch timer.
+     - Compartmentalized MultiPaxos (VLDB'21, JVM, 200K → 800K cmd/s on about 15 machines) is the stretch
+       target: how far a verified single-threaded core on 3–5 machines gets.
+   - **Extensions later.** Leader leases (Bodega) need a time argument; flexible quorums (Flexible Paxos) can
+     be folded into the quorum definition.
+2. **Rabia** if the proof must be cheapest: the authors machine-checked the one-instance core in Ivy and Coq,
+   and the replication layer is independent slots. It is not Paxos-family and its baseline is widely seen as
+   weak.
+3. **EPaxos (EPaxos\*)** is demoted by proof cost. It remains the most novel target: no mechanized proof of any
+   EPaxos-family protocol exists, and the original spec and code have documented bugs. It is worth
+   revisiting only once the Multi-Paxos proof is done and reusable.
 
 ## 6. Evidence boundary and open questions
 
