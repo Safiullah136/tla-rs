@@ -1,0 +1,186 @@
+# omnipaxos @ e48d757f; crate placed at <clone>/survey_repro; cargo test [--release] --test survey_repro -- --nocapture --test-threads=1
+## debug
+
+running 5 tests
+test control_no_trim ... node 1: promise.n=3 decided_idx=11 accepted_idx=11 compacted_idx=0
+node 2: promise.n=3 decided_idx=11 accepted_idx=11 compacted_idx=0
+node 3: promise.n=3 decided_idx=11 accepted_idx=11 compacted_idx=0
+ok
+test delta_sync_snapshots_with_new_decided_idx ... before rejoin: node 1: promise.n=1 decided_idx=3 accepted_idx=5 compacted_idx=0
+before rejoin: node 2: promise.n=2 decided_idx=5 accepted_idx=5 compacted_idx=0
+before rejoin: node 3: promise.n=2 decided_idx=5 accepted_idx=5 compacted_idx=0
+     Prepare(n=3) 2->1
+     Prepare(n=3) 2->3
+     Promise(n=3,na=1,acc=5,dec=3,sync=false) 1->2
+     Promise(n=3,na=2,acc=5,dec=5,sync=false) 3->2
+     AcceptSync(n=3,dec=5,sync_idx=5,suffix_len=0) 2->1
+     AcceptSync(n=3,dec=5,sync_idx=5,suffix_len=0) 2->3
+     Accepted(n=3,idx=5) 1->2
+     Accepted(n=3,idx=5) 3->2
+after rejoin: node 1: promise.n=3 decided_idx=5 accepted_idx=5 compacted_idx=5
+  read(0) = Some(Snapshotted(SnapshottedEntry { trimmed_idx: 5, snapshot: WS([1, 2, 3, 6, 7, 4, 5]), _p: PhantomData<survey_repro::W> }))
+after rejoin: node 2: promise.n=3 decided_idx=5 accepted_idx=5 compacted_idx=0
+  read(0) = Some(Decided(W(1)))
+after rejoin: node 3: promise.n=3 decided_idx=5 accepted_idx=5 compacted_idx=0
+  read(0) = Some(Decided(W(1)))
+node 1 decided entries 0..5 should be [1,2,3,4,5]; node 1 has Some(Snapshotted(SnapshottedEntry { trimmed_idx: 5, snapshot: WS([1, 2, 3, 6, 7, 4, 5]), _p: PhantomData<survey_repro::W> }))
+
+thread 'delta_sync_snapshots_with_new_decided_idx' (927720) panicked at tests/survey_repro.rs:323:43:
+assertion `left == right` failed: node 1 snapshot at trimmed_idx 5 contains non-chosen entries
+  left: WS([1, 2, 3, 6, 7, 4, 5])
+ right: WS([1, 2, 3, 4, 5])
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test preparereq_from_unknown_pid_panics_leader ... 
+thread 'preparereq_from_unknown_pid_panics_leader' (927721) panicked at <scratchpad>/cat3/repos/omnipaxos/omnipaxos/src/util.rs:152:27:
+index out of bounds: the len is 3 but the index is 3
+ok
+test trim_then_resync_stale_follower ... node 1: promise.n=2 decided_idx=10 accepted_idx=10 compacted_idx=10
+node 2: promise.n=2 decided_idx=10 accepted_idx=10 compacted_idx=10
+node 3: promise.n=1 decided_idx=0 accepted_idx=10 compacted_idx=0
+
+thread 'trim_then_resync_stale_follower' (927722) panicked at <scratchpad>/cat3/repos/omnipaxos/omnipaxos_storage/src/memory_storage.rs:103:31:
+attempt to subtract with overflow
+     Prepare(n=1) 1->2
+     Prepare(n=1) 1->3
+     Promise(n=1,na=0,acc=0,dec=0,sync=false) 2->1
+     Promise(n=1,na=0,acc=0,dec=0,sync=false) 3->1
+     AcceptSync(n=1,dec=0,sync_idx=0,suffix_len=0) 1->2
+     AcceptSync(n=1,dec=0,sync_idx=0,suffix_len=0) 1->3
+     Accepted(n=1,idx=0) 2->1
+     Accepted(n=1,idx=0) 3->1
+     AcceptDecide(n=1,dec=0,entries=10) 1->2
+     AcceptDecide(n=1,dec=0,entries=10) 1->3
+     Accepted(n=1,idx=10) 2->1
+     Accepted(n=1,idx=10) 3->1
+     Decide(n=1,dec=10) 1->2
+DROP Decide(n=1,dec=10) 1->3
+     Compaction(Trim(10)) 1->2
+     Compaction(Trim(10)) 1->3
+     Prepare(n=2) 2->1
+DROP Prepare(n=2) 2->3
+     Promise(n=2,na=1,acc=10,dec=10,sync=false) 1->2
+     AcceptSync(n=2,dec=10,sync_idx=10,suffix_len=0) 2->1
+     Accepted(n=2,idx=10) 1->2
+     Prepare(n=3) 1->2
+     Prepare(n=3) 1->3
+     Promise(n=3,na=2,acc=10,dec=10,sync=false) 2->1
+     Promise(n=3,na=1,acc=10,dec=0,sync=false) 3->1
+PANIC (debug build): attempt to subtract with overflow
+ok
+test trim_then_stale_node_becomes_leader ... 
+thread 'trim_then_stale_node_becomes_leader' (927723) panicked at <scratchpad>/cat3/repos/omnipaxos/omnipaxos_storage/src/memory_storage.rs:103:31:
+attempt to subtract with overflow
+PANIC (debug build), see message above
+ok
+
+failures:
+
+failures:
+    delta_sync_snapshots_with_new_decided_idx
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test survey_repro`
+## release
+
+running 5 tests
+test control_no_trim ... node 1: promise.n=3 decided_idx=11 accepted_idx=11 compacted_idx=0
+node 2: promise.n=3 decided_idx=11 accepted_idx=11 compacted_idx=0
+node 3: promise.n=3 decided_idx=11 accepted_idx=11 compacted_idx=0
+ok
+test delta_sync_snapshots_with_new_decided_idx ... before rejoin: node 1: promise.n=1 decided_idx=3 accepted_idx=5 compacted_idx=0
+before rejoin: node 2: promise.n=2 decided_idx=5 accepted_idx=5 compacted_idx=0
+before rejoin: node 3: promise.n=2 decided_idx=5 accepted_idx=5 compacted_idx=0
+     Prepare(n=3) 2->1
+     Prepare(n=3) 2->3
+     Promise(n=3,na=1,acc=5,dec=3,sync=false) 1->2
+     Promise(n=3,na=2,acc=5,dec=5,sync=false) 3->2
+     AcceptSync(n=3,dec=5,sync_idx=5,suffix_len=0) 2->1
+     AcceptSync(n=3,dec=5,sync_idx=5,suffix_len=0) 2->3
+     Accepted(n=3,idx=5) 1->2
+     Accepted(n=3,idx=5) 3->2
+after rejoin: node 1: promise.n=3 decided_idx=5 accepted_idx=5 compacted_idx=5
+  read(0) = Some(Snapshotted(SnapshottedEntry { trimmed_idx: 5, snapshot: WS([1, 2, 3, 6, 7, 4, 5]), _p: PhantomData<survey_repro::W> }))
+after rejoin: node 2: promise.n=3 decided_idx=5 accepted_idx=5 compacted_idx=0
+  read(0) = Some(Decided(W(1)))
+after rejoin: node 3: promise.n=3 decided_idx=5 accepted_idx=5 compacted_idx=0
+  read(0) = Some(Decided(W(1)))
+node 1 decided entries 0..5 should be [1,2,3,4,5]; node 1 has Some(Snapshotted(SnapshottedEntry { trimmed_idx: 5, snapshot: WS([1, 2, 3, 6, 7, 4, 5]), _p: PhantomData<survey_repro::W> }))
+
+thread 'delta_sync_snapshots_with_new_decided_idx' (927739) panicked at tests/survey_repro.rs:323:43:
+assertion `left == right` failed: node 1 snapshot at trimmed_idx 5 contains non-chosen entries
+  left: WS([1, 2, 3, 6, 7, 4, 5])
+ right: WS([1, 2, 3, 4, 5])
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test preparereq_from_unknown_pid_panics_leader ... 
+thread 'preparereq_from_unknown_pid_panics_leader' (927740) panicked at <scratchpad>/cat3/repos/omnipaxos/omnipaxos/src/util.rs:152:27:
+index out of bounds: the len is 3 but the index is 3
+ok
+test trim_then_resync_stale_follower ... node 1: promise.n=2 decided_idx=10 accepted_idx=10 compacted_idx=10
+node 2: promise.n=2 decided_idx=10 accepted_idx=10 compacted_idx=10
+node 3: promise.n=1 decided_idx=0 accepted_idx=10 compacted_idx=0
+     Prepare(n=1) 1->2
+     Prepare(n=1) 1->3
+     Promise(n=1,na=0,acc=0,dec=0,sync=false) 2->1
+     Promise(n=1,na=0,acc=0,dec=0,sync=false) 3->1
+     AcceptSync(n=1,dec=0,sync_idx=0,suffix_len=0) 1->2
+     AcceptSync(n=1,dec=0,sync_idx=0,suffix_len=0) 1->3
+     Accepted(n=1,idx=0) 2->1
+     Accepted(n=1,idx=0) 3->1
+     AcceptDecide(n=1,dec=0,entries=10) 1->2
+     AcceptDecide(n=1,dec=0,entries=10) 1->3
+     Accepted(n=1,idx=10) 2->1
+     Accepted(n=1,idx=10) 3->1
+     Decide(n=1,dec=10) 1->2
+DROP Decide(n=1,dec=10) 1->3
+     Compaction(Trim(10)) 1->2
+     Compaction(Trim(10)) 1->3
+     Prepare(n=2) 2->1
+DROP Prepare(n=2) 2->3
+     Promise(n=2,na=1,acc=10,dec=10,sync=false) 1->2
+     AcceptSync(n=2,dec=10,sync_idx=10,suffix_len=0) 2->1
+     Accepted(n=2,idx=10) 1->2
+     Prepare(n=3) 1->2
+     Prepare(n=3) 1->3
+     Promise(n=3,na=2,acc=10,dec=10,sync=false) 2->1
+     Promise(n=3,na=1,acc=10,dec=0,sync=false) 3->1
+     AcceptSync(n=3,dec=10,sync_idx=10,suffix_len=0) 1->2
+     AcceptSync(n=3,dec=10,sync_idx=0,suffix_len=0) 1->3
+     Accepted(n=3,idx=10) 2->1
+     Accepted(n=3,idx=0) 3->1
+after round 3 sync: node 1: promise.n=3 decided_idx=10 accepted_idx=10 compacted_idx=10
+after round 3 sync: node 2: promise.n=3 decided_idx=10 accepted_idx=10 compacted_idx=10
+after round 3 sync: node 3: promise.n=3 decided_idx=10 accepted_idx=0 compacted_idx=0
+node 3: decided_idx=10 accepted_idx=0 (invariant decided <= accepted VIOLATED)
+after append V(100): node 1: promise.n=3 decided_idx=11 accepted_idx=11 compacted_idx=10
+after append V(100): node 2: promise.n=3 decided_idx=11 accepted_idx=11 compacted_idx=10
+after append V(100): node 3: promise.n=3 decided_idx=1 accepted_idx=1 compacted_idx=0
+node1.read(10) = Some(Decided(V(100)))
+node3.read(0)  = Some(Decided(V(100)))   (index 0 was decided as V(0) in round 1)
+node3.read(10) = None
+
+thread 'trim_then_resync_stale_follower' (927741) panicked at tests/survey_repro.rs:225:5:
+assertion `left == right` failed: UniformAgreement: node 3 reports a different decided entry at index 0
+  left: Some(Decided(V(100)))
+ right: Some(Decided(V(0)))
+FAILED
+test trim_then_stale_node_becomes_leader ... node 1: promise.n=2 decided_idx=10 accepted_idx=10 compacted_idx=10
+node 2: promise.n=2 decided_idx=10 accepted_idx=10 compacted_idx=10
+node 3: promise.n=2 decided_idx=10 accepted_idx=0 compacted_idx=0
+
+thread 'trim_then_stale_node_becomes_leader' (927742) panicked at tests/survey_repro.rs:355:5:
+new leader 3 has decided_idx 10 > accepted_idx 0
+FAILED
+
+failures:
+
+failures:
+    delta_sync_snapshots_with_new_decided_idx
+    trim_then_resync_stale_follower
+    trim_then_stale_node_becomes_leader
+
+test result: FAILED. 2 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test survey_repro`

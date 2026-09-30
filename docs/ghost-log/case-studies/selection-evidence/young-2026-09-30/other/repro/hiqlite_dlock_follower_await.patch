@@ -1,0 +1,63 @@
+diff --git a/hiqlite/src/store/state_machine/memory/dlock_handler.rs b/hiqlite/src/store/state_machine/memory/dlock_handler.rs
+index 2ebfe84..f6a113c 100644
+--- a/hiqlite/src/store/state_machine/memory/dlock_handler.rs
++++ b/hiqlite/src/store/state_machine/memory/dlock_handler.rs
+@@ -759,3 +759,58 @@ mod tests {
+         assert_eq!(alive_lock(&tx, "k", 1).await, LockState::Released);
+     }
+ }
++
++// ---- ghost-log survey reproduction (scratch clone only) ----
++// Two dlock handlers stand for the leader L and a follower F. Both apply the same raft entries
++// (Lock/Alive are raft log entries, applied on every node). An embedded client on F waits with
++// `Client::lock_await`, which (client/dlock.rs) sends `LockRequest::Await` to F's *local* handler.
++// F then stops receiving entries (partition / apply lag). L keeps applying the holder's Alive
++// heartbeats. F's local sweep promotes the waiter on F's wall clock and tells it `Locked`.
++#[cfg(test)]
++mod ghostlog_repro {
++    use super::*;
++    use std::borrow::Cow;
++    use tokio::sync::oneshot;
++
++    fn apply_lock(tx: &flume::Sender<LockRequest>, key: &str, log_id: u64) -> oneshot::Receiver<LockState> {
++        let (ack, rx) = oneshot::channel();
++        tx.send(LockRequest::Lock(LockRequestPayload { key: Cow::Owned(key.into()), log_id, ack })).unwrap();
++        rx
++    }
++    fn apply_alive(tx: &flume::Sender<LockRequest>, key: &str, id: u64) -> oneshot::Receiver<LockState> {
++        let (ack, rx) = oneshot::channel();
++        tx.send(LockRequest::Alive(LockAlivePayload { key: Cow::Owned(key.into()), id, ack })).unwrap();
++        rx
++    }
++
++    #[tokio::test]
++    async fn follower_local_await_grants_while_leader_holder_is_alive() {
++        let leader = spawn();
++        let follower = spawn();
++        // entry 1: client A locks; entry 2: client B locks -> queued. Applied on both nodes.
++        for n in [&leader, &follower] {
++            assert_eq!(apply_lock(n, "k", 1).await.unwrap(), LockState::Locked(1));
++            assert_eq!(apply_lock(n, "k", 2).await.unwrap(), LockState::Queued(2));
++        }
++        // B's embedded client lives on the follower: lock_await goes to the local handler.
++        let (ack, mut b_wait) = oneshot::channel();
++        follower.send(LockRequest::Await(LockAwaitPayload { key: Cow::Borrowed("k"), id: 2, ack })).unwrap();
++
++        // The follower is cut off. The leader keeps applying A's heartbeats (LOCK_ALIVE_INTERVAL).
++        let start = std::time::Instant::now();
++        let mut granted_to_b_at = None;
++        while start.elapsed() < std::time::Duration::from_secs(LOCK_VALID_SECONDS as u64 + 3) {
++            tokio::time::sleep(LOCK_ALIVE_INTERVAL).await;
++            let a = apply_alive(&leader, "k", 1).await.unwrap();
++            assert_eq!(a, LockState::Locked(1), "leader still grants the lease to A");
++            if granted_to_b_at.is_none() {
++                if let Ok(s) = b_wait.try_recv() {
++                    granted_to_b_at = Some((start.elapsed(), s));
++                }
++            }
++        }
++        println!("B told by follower: {:?}; A's lease renewed by leader throughout", granted_to_b_at);
++        assert_eq!(granted_to_b_at.map(|x| x.1), Some(LockState::Locked(2)),
++            "B was told Locked(2) by the follower while the leader kept A (ticket 1) as holder");
++    }
++}

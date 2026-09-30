@@ -525,6 +525,61 @@ Where this document keeps round 3/4 judgements over the independent survey:
   what the ghost log adds.
 - **TiKV 2PC stays in contention.** It is kept for criterion 11, as a boundary study first.
 
+## 5b. Bug-hunting track: young implementations (2026-09-30)
+
+A separate direction from §1–§5, set by the user on 2026-09-30:
+- Rust, a single-threaded core, no `unsafe`;
+- not very mature, and preferably a consensus or distributed protocol;
+- a high chance of implementation errors.
+
+Criteria 5 (impact) and 6 (evaluation) weigh less here, but a zero-user toy is still out. Three parallel
+surveys covered:
+- Raft implementations (59 repositories cloned);
+- non-Raft consensus and replication (21 code bases measured);
+- other distributed protocols (about 540 repositories and 1,240 crates searched).
+
+Each surveyed candidate got a manual bug pass against the classic mistakes of its protocol family. Notes,
+tests, patches and outputs are in `selection-evidence/young-2026-09-30/`, in the subdirectories `raft/`,
+`nonraft/` and `other/`.
+
+**Status of the bugs.** These bugs were found by reading and testing, not by the verifier. A pilot's job is to
+show that the refinement fails exactly there: the verifier first, then the witness, as in raft-rs. Only then
+can a bug be written up as found by the method. Otherwise it is written up as a known bug that the proof of
+the fixed version excludes. Nothing has been reported upstream.
+
+**Re-run by us** on fresh copies of the pinned clones:
+- **noraft.** A committed entry (2,4) is missing from the term-5 leader's log after a restart.
+- **omnipaxos**, release build. Index 0 is reported as decided `V(100)` by one node and `V(0)` by another.
+- **rbft.** Four honest nodes seal different blocks at height 1 when messages are lost; no node is Byzantine.
+  The repository's cargo configuration asks for `clang`, so the build used the system linker. Protocol code
+  was not changed.
+
+The other bugs marked "test" below were confirmed by the surveys' tests and not re-run by us.
+
+| Candidate | Protocol | Pinned | Users | Core (code) | Shape | Bugs (test = reproduced by a test) | Spec |
+|---|---|---|---|---|---|---|---|
+| **sile/noraft** | Raft (joint consensus, learners, snapshots) | `f21ec166` | 54★, 4.4K downloads; only the author's own crates | 1,691 | no_std, `forbid(unsafe)`, no I/O, 0 async | **N1** (test, end to end): two AppendEntries handled in one action batch are merged into a malformed append (`action.rs:135`, `log.rs:611-625`); the node acknowledges an entry it never persists, and after a restart a committed entry is lost. The predecessor raftbare 0.2.2 (still published) also compares only the last index in the election restriction (N3, test) | ours, reused; three widenings (term markers as entries, truncation without append, the vote overwrite) |
+| **haraldng/omnipaxos** | Sequence Paxos | `e48d757f` | 224★, 31K downloads, 0.2.3 released 2026-09-24; used by tsoracle | 3,700 | 0 async, `unsafe`, atomics (2 mutexes in the logger) | **agreement** (test): after `trim`, resyncing a stale follower from below the compacted index without clamping `decided_idx` makes it report a different decided value; **snapshot** (test): `sync_log` stores the new `decided_idx` before snapshotting, so a snapshot contains never-chosen entries, matching open issue #152 | the authors' paper proof and TLA+, neither covering trim or snapshots |
+| NodeDB `nodedb-raft` | Raft (pre-vote, check-quorum, single-server changes, learners, snapshots, ReadIndex) | `e235fe55` | 201★; used by NodeDB | 2,103 | 0 async in the core; reads `Instant::now` | D1 (test): no stale-term filter on append responses, so a late ack commits an entry held by 2 of 5; D2/D3 (test): ReadIndex without a current-term commit and with stale acks; D4 (test): snapshot install keeps a divergent suffix | ours, reused; licence BUSL |
+| raylsnetwork/rbft | QBFT | `9312413a` | 15★, no users found, idle since 2026-03-20 | 2,968 | 0 async, `unsafe`, atomics | **fork** (test): proposal justification ignores round changes prepared for another block; an honest leader abandons a prepared value | ConsenSys's Dafny spec with a machine-checked proof, which the code claims to translate |
+| Nisshi (formerly Tansu) group coordinator | Kafka consumer-group membership with generation fencing over a CAS store | `16d19ced` | 1,875★ | 2,822 | storage calls inside transitions (38 `async fn`) | N1/N2 (test): an offset commit rejected with `UnknownMemberId` is written anyway | Kafka's protocol; ours |
+| circlefin/malachite | Tendermint | `72143f6c` | 459★; Arc, Starknet pathfinder | 5,887 | coroutine effects, no I/O | a sync commit certificate is not written to the WAL (core-level test; known upstream as #1445) | Quint in repo |
+| toydb, kaya-raft, trembita, raftlog, Aditya-1304/raft, Hiqlite `dlock`, kube-leader-election | — | see notes | — | — | — | toydb: two restart panics (test); kaya-raft: `div_ceil(2)` quorum for even sizes (test) and more; kube-leader-election: split brain on takeover without a precondition (test, fake API server); Hiqlite: waiters promoted on each node's clock (handler-level test) | — |
+
+**Recommendation for this track.**
+1. **noraft first.** Our Raft spec and safety proof carry over, and only the port and instrumentation are
+   new. The code has the ideal shape. The bug sits on the persistence boundary that A11's certificates
+   model, so the refinement should fail exactly at the acknowledgement of an unpersisted entry.
+   Weakness: real users are few.
+2. **omnipaxos second.** It is a different protocol with real, if small, adoption and an active release,
+   and it has a confirmed agreement violation. We must write the spec for trim, snapshots and log
+   synchronisation.
+3. **nodedb-raft as a third Raft variant** if its BUSL licence allows publishing a port. It has the richest
+   feature overlap with our spec and four confirmed bugs.
+
+rbft has the most striking bug and the best spec source, a Dafny proof, but no users. It is a short example
+at most, like kube-leader-election.
+
 ## 6. Evidence boundary and open questions
 
 **Done:**

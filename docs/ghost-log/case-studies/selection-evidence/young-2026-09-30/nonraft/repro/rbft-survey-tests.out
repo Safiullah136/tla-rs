@@ -1,0 +1,8 @@
+# cd repos/rbft && git apply rbft-survey-tests.patch; CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS= cargo test -p rbft --lib survey_ -- --nocapture --test-threads=1   (rbft @ 9312413a)
+test tests::survey_r1_fresh_block_accepted_despite_quorum_prepared_for_other_value ... R1: is_valid_proposal(fresh w | 3 RCs prepared (0,v)) = true
+test tests::survey_r2_honest_leader_abandons_prepared_value ... R2: justified block body = "test block body 1"; prepared v body = "value v prepared in round 0"
+test tests::survey_r3_fork_without_byzantine_nodes ... R3: node 0 height=2 block@1 = Some("test block body 0") round=Some(0) seals=Some([0x1a642f0e3c3af545e7acbd38b07251b3990914f1, 0x3325a78425f17a7e487eb5666b2bfd93abb06c70, 0x5050a4f4b3f9338c3472dcc01a87c76a144b3c9c])
+R3: node 1 height=20 block@1 = Some("test block body 1") round=Some(1) seals=Some([0x3325a78425f17a7e487eb5666b2bfd93abb06c70, 0x5050a4f4b3f9338c3472dcc01a87c76a144b3c9c, 0xc48b812bb43401392c037381aca934f4069c0517])
+R3: node 2 height=20 block@1 = Some("test block body 1") round=Some(1) seals=Some([0x3325a78425f17a7e487eb5666b2bfd93abb06c70, 0x5050a4f4b3f9338c3472dcc01a87c76a144b3c9c, 0xc48b812bb43401392c037381aca934f4069c0517])
+R3: node 3 height=20 block@1 = Some("test block body 1") round=Some(1) seals=Some([0x3325a78425f17a7e487eb5666b2bfd93abb06c70, 0x5050a4f4b3f9338c3472dcc01a87c76a144b3c9c, 0xc48b812bb43401392c037381aca934f4069c0517])
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out; finished in 5.99s

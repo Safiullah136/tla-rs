@@ -1,0 +1,19 @@
+# malachite @72143f6c; files go to code/crates/core-driver/tests/ (pol_round) and code/crates/core-consensus/tests/ (others)
+    Finished `test` profile [optimized + debuginfo] target(s) in 36.56s
+     Running tests/survey_pol_round.rs (<scratchpad>/cat3/malachite-target/debug/deps/survey_pol_round-e73732bd15cd1bf0)
+running 2 tests
+test control_pol_round_nil_precommits_on_polka ... ok
+test pol_round_equal_to_round_drops_current_polka ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+    Finished `test` profile [optimized + debuginfo] target(s) in 3.71s
+     Running tests/survey_sync_skip_restart.rs (<scratchpad>/cat3/malachite-target/debug/deps/survey_sync_skip_restart-e4733727ec37c2c8)
+running 1 test
+pre-crash prevotes at r=2: [Nil]; post-crash: [Val(ValueId(20817))]
+test sync_certificate_round_skip_is_not_replayed_and_allows_conflicting_prevote ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+    Finished `test` profile [optimized + debuginfo] target(s) in 3.24s
+     Running tests/survey_future_proposals.rs (<scratchpad>/cat3/malachite-target/debug/deps/survey_future_proposals-a5f65b46e41e8bc0)
+running 1 test
+far-future proposals sent: 2000, WAL-appended: 2000, consensus round: 0
+test far_future_proposals_are_all_walled ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.36s

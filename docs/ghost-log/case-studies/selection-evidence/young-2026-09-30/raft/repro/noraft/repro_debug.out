@@ -1,0 +1,4 @@
+error: no bin target named `repro` in default-run packages
+help: available bin targets:
+    e2e
+    noraft-repro

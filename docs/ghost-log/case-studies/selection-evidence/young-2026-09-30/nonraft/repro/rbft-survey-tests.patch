@@ -1,0 +1,146 @@
+diff --git a/crates/rbft/src/tests.rs b/crates/rbft/src/tests.rs
+index b32d6a1..144ca62 100644
+--- a/crates/rbft/src/tests.rs
++++ b/crates/rbft/src/tests.rs
+@@ -2481,3 +2481,141 @@ fn test_follower_late_join() {
+         "Late-joining follower should not emit any messages"
+     );
+ }
++
++// ---------------------------------------------------------------------------
++// Survey reproduction tests (ghost-log case-study survey, 2026-09-30).
++// Not upstream code. They exercise the "no prepared value" branch of
++// `is_proposal_justification`, which only looks at round changes whose prepared
++// value matches the *proposed* block.
++// ---------------------------------------------------------------------------
++
++fn survey_block(swarm: &NodeSwarm, round: u64, body: &str) -> Block {
++    let height = swarm.node(0).blockchain().height();
++    let header = BlockHeader {
++        proposer: proposer(round, swarm.node(0).blockchain()),
++        round_number: round,
++        commit_seals: vec![],
++        height,
++        timestamp: 2,
++        validators: swarm.validators.clone(),
++        digest: Default::default(),
++    };
++    Block::new(header, Bytes::from(body.as_bytes().to_vec()))
++}
++
++/// R1: three round changes for round 1 all report prepared (round 0, v). QBFT
++/// (Dafny `isProposalJustification` + `isHighestPrepared`) then only justifies a
++/// round-1 proposal that re-proposes v. A proposal of a fresh block w is accepted.
++#[test]
++fn survey_r1_fresh_block_accepted_despite_quorum_prepared_for_other_value() {
++    use crate::node_auxilliary_functions::is_valid_proposal;
++    setup_tracing();
++    let mut swarm = NodeSwarm::new(4);
++    let v = survey_block(&swarm, 0, "value v prepared in round 0");
++    let w = survey_block(&swarm, 1, "fresh value w");
++    assert_ne!(digest(&v), digest(&w));
++
++    let rcs: Vec<SignedRoundChange> = (0..3)
++        .map(|i| round_change_for_block(&swarm, i, 1, Some(0), Some(&v)).round_change_payload)
++        .collect();
++    let leader = proposer(1, swarm.node(0).blockchain());
++    let leader_idx = swarm.validators.iter().position(|a| *a == leader).unwrap();
++    let proposal = Proposal {
++        proposal_payload: sign_proposal(
++            &UnsignedProposal { height: w.header.height, round: 1, digest: digest(&w) },
++            swarm.node(leader_idx),
++        ),
++        proposed_block: w.clone(),
++        proposal_justification: rcs,
++        round_change_justification: vec![],
++    };
++    // A validator that has moved to round 1 without a proposal yet.
++    let checker = (leader_idx + 1) % 4;
++    swarm.node_mut(checker).set_round(1);
++    swarm.node_mut(checker).set_proposal_accepted_for_current_round(None);
++    let accepted = is_valid_proposal(&proposal, swarm.node(checker));
++    println!("R1: is_valid_proposal(fresh w | 3 RCs prepared (0,v)) = {accepted}");
++    assert!(accepted, "expected (bug) acceptance; QBFT requires rejection");
++}
++
++/// R2: honest round-1 leader. Round changes from 3 validators; two report
++/// prepared (0, v) (enough for v to have been committed: A, B, C sent commits),
++/// one reports nothing. The leader abandons v and proposes its own block.
++#[test]
++fn survey_r2_honest_leader_abandons_prepared_value() {
++    setup_tracing();
++    let mut swarm = NodeSwarm::new(4);
++    let v = survey_block(&swarm, 0, "value v prepared in round 0");
++    let leader = proposer(1, swarm.node(0).blockchain());
++    let leader_idx = swarm.validators.iter().position(|a| *a == leader).unwrap();
++    let others: Vec<usize> = (0..4).filter(|i| *i != leader_idx && *i != 0).collect();
++    // round changes: leader and others[0] prepared v; others[1] prepared nothing.
++    let mut msgs = vec![
++        QbftMessage::RoundChange(round_change_for_block(&swarm, leader_idx, 1, Some(0), Some(&v))),
++        QbftMessage::RoundChange(round_change_for_block(&swarm, others[0], 1, Some(0), Some(&v))),
++        QbftMessage::RoundChange(round_change_for_block(&swarm, others[1], 1, None, None)),
++    ];
++    for signer in 0..3 {
++        msgs.push(QbftMessage::Prepare(prepare_for_block(&swarm, signer, 0, &v)));
++    }
++    swarm.prepare_state(0); // gives every node its own candidate block
++    swarm.node_mut(leader_idx).set_round(1);
++    swarm.node_mut(leader_idx).set_proposal_accepted_for_current_round(None);
++    swarm.node_mut(leader_idx).add_messages(msgs, 0);
++    let j = has_received_proposal_justification(swarm.node(leader_idx))
++        .expect("some justification is found");
++    let mut v1 = replace_round(&v, 0);
++    v1.header.proposer = proposer(0, swarm.node(0).blockchain());
++    println!(
++        "R2: justified block body = {:?}; prepared v body = {:?}",
++        String::from_utf8_lossy(j.block.body()),
++        String::from_utf8_lossy(v.body())
++    );
++    assert_ne!(digest(&replace_round(&j.block, 0)), digest(&v1),
++        "expected (bug) the leader's own block, not v");
++}
++
++fn replace_round(b: &Block, r: u64) -> Block {
++    crate::node_auxilliary_functions::replace_round_in_block(b, r)
++}
++
++/// R3: end-to-end fork with four honest validators and only message loss.
++/// Node 0 (round-0 proposer) gets commits from 0,1,2 and seals v at height 1.
++/// Commits and node 0's NewBlock never reach 1,2,3; prepares never reach 3.
++/// Nodes 1,2,3 time out, change to round 1, and seal a different block at height 1.
++#[test]
++fn survey_r3_fork_without_byzantine_nodes() {
++    setup_tracing();
++    let mut swarm = NodeSwarm::new(4);
++    for t in 0..40 {
++        for tick in 0..NodeSwarm::TICKS_PER_SECOND {
++            swarm.tick(t, tick);
++            swarm.map_delayed_messages(|msg| {
++                let h = msg.message.height();
++                let r0 = msg.message.round() == 0;
++                // Only round-0 traffic at height 1 is lost; everything later is delivered.
++                let drop = h == 1
++                    && ((r0 && matches!(msg.message, QbftMessage::Commit(_)) && msg.node != 0)
++                        || (r0 && matches!(msg.message, QbftMessage::NewBlock(_)) && msg.node != 0)
++                        || (r0 && matches!(msg.message, QbftMessage::Prepare(_)) && msg.node == 3));
++                if drop { None } else { Some(msg) }
++            });
++        }
++    }
++    let block_at = |i: usize, h: u64| -> Option<Block> {
++        swarm.node(i).blockchain().blocks().iter().find(|b| b.header.height == h).cloned()
++    };
++    for i in 0..4 {
++        let b = block_at(i, 1);
++        println!(
++            "R3: node {i} height={} block@1 = {:?} round={:?} seals={:?}",
++            swarm.node(i).height(),
++            b.as_ref().map(|b| String::from_utf8_lossy(b.body()).to_string()),
++            b.as_ref().map(|b| b.header.round_number),
++            b.as_ref().map(|b| b.header.commit_seals.iter().map(|s| s.author()).collect::<Vec<_>>())
++        );
++    }
++    let a = block_at(0, 1).expect("node 0 sealed height 1");
++    let b = block_at(1, 1).expect("node 1 has height 1");
++    assert_ne!(digest(&a), digest(&b), "expected (bug) two different blocks at height 1");
++}

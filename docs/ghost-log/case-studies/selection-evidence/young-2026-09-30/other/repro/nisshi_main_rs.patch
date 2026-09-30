@@ -1,0 +1,9 @@
+diff --git a/nisshi-broker/tests/it/main.rs b/nisshi-broker/tests/it/main.rs
+index ff6dc9f..de2c37b 100644
+--- a/nisshi-broker/tests/it/main.rs
++++ b/nisshi-broker/tests/it/main.rs
+@@ -85,3 +85,4 @@ fn every_test_file_is_declared() -> std::io::Result<()> {
+     );
+     Ok(())
+ }
++pub mod ghostlog_offset_commit;
