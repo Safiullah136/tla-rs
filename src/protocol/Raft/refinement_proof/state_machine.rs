@@ -225,10 +225,12 @@ verus! {
                 ||| LLearnCommit(s, s_, c, term, commit, commit_term, sent_packets)
             },
             // [A8] a read answer is a commit position of the leader's term
-            // (raft-rs: maybe_commit(m.index, m.term)).
+            // (raft-rs: maybe_commit(m.index, m.term)); [A13] or it is only
+            // taken (handed to the host, the position not adopted).
             LRaftMessage::ReadIndexResp { term, ctx, index, .. } => {
                 ||| LStepDown(s, s_, c, term, sent_packets)
                 ||| LLearnCommit(s, s_, c, term, index, term, sent_packets)
+                ||| LTakeReadAnswer(s, s_, c, sent_packets)
             },
             // [A10] a snapshot: installed, fast-forwarded, or below the commit index
             LRaftMessage::Snapshot { term, index, snap_term, prefix } => {

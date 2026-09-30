@@ -835,6 +835,7 @@ verus! {
                 StepKind::ReadRequest { .. } => {},
                 StepKind::ReadRecvAck { .. } => {},
                 StepKind::ReadAnswer { .. } => {},
+                StepKind::TakeReadAnswer { .. } => {}, // [A13] no change
                 StepKind::SendSnapshot { .. } => {},
                 _ => { assert(false); },
             }

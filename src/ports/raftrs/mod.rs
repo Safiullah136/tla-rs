@@ -101,6 +101,7 @@ macro_rules! warn {
 pub mod alpha; // [port, A3] abstraction vocabulary (port-owned)
 pub mod coupling; // [port, A3] ghost-log coupling (port-owned)
 pub mod certs; // [A11] the persistence certificates (port-owned)
+pub mod outputs; // [A13] the read outputs, witnessed (port-owned)
 pub mod rankidx; // [A11] the rank of a raft id (port-owned)
 pub mod eraftpb;
 pub mod shims;

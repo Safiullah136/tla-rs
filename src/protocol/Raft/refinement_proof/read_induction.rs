@@ -83,6 +83,7 @@ verus! {
             StepKind::InstallSnapshot { .. } => { assert(read_kept(s, s_)); },
             StepKind::ReadRecvAck { .. } => {},
             StepKind::ReadAnswer { .. } => {},
+            StepKind::TakeReadAnswer { .. } => { assert(read_kept(s, s_)); }, // [A13] no change
         }
     }
 

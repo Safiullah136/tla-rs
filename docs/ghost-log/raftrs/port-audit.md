@@ -965,6 +965,35 @@ counterexample.
 | `raft.rs` `apply_conf_change` | an old learner whose last change adds it: "no `Remove`" instead of "no map change" |
 | `raw_node.rs` `RawNode::new` | `external_body` dropped; requires as `Raft::new` plus `config.id != 0`; ensures `Raft::wf()`, the id, no records |
 
+**F2: the read outputs** (2026-09-30). Before, nothing tied a `ReadState` to the spec: the audit's mutation
+(a local read's index set to 0) still verified. Now every invariant bundle carries `read_outs_ok`: each
+`ReadState` waiting for the next `Ready` is witnessed in the ghost log (`outputs.rs`), in one of two ways.
+
+- **A local read** is witnessed by the segment that answered it: the read was pending with this read index and
+  no origin when the segment opened, and its context is served now (`local_read_at`).
+- **A follower's read** is witnessed by the receipt of the leader's `ReadIndexResp` carrying this context and
+  index (`taken_read`).
+
+A receipt used to be rolled back when the follower did not adopt the answer's position. So the atomic spec
+gains `LTakeReadAnswer`: a read answer is taken, with no state change and nothing sent. `settle` now closes a
+dangling read-answer opener with it instead of dropping it. The safety proof needed only empty arms for the
+new step kind.
+
+`ready()` promises that the outputs it hands out are witnessed in the Ready's certificate log
+(`read_outs_ok_of(rd.spec_read_states(), pending.last().log)`). The host's part, serving a read only once
+applied reaches its index, is `coupling.md` §7.4 item 12.
+
+Acceptance: `scripts/bench/raftrs/conformance/read_mutation.sh` applies the audit's patch to a copy and
+passes only if `handle_ready_read_index` fails with "postcondition not satisfied".
+
+| Site | Change |
+|---|---|
+| `protocol/Raft/read_index.rs`, `raft_refinement.rs`, `ghost_log.rs`, `ghost_log_compose.rs`, `refinement_proof/*` | `LTakeReadAnswer`: the action, its `LNextAtomic` disjunct, the `ReadIndexResp` dispatch, `StepKind::TakeReadAnswer`, the label `TakeReadAnswer` bound to a received `ReadIndexResp`; empty arms in the induction |
+| `outputs.rs` (new, port-owned) | `ctx_view` (moved from `coupling.rs`: the broadcast lemma needs it outside the module that broadcasts it), `read_outs_ok_of` (opaque), the push, growth, drop-opener and witness lemmas |
+| `coupling.rs` | `read_outs_ok` in `inv_core`, `inv_mid_sans_promotable` and `inv_but_wire`; `settle` closes a read-answer opener; the emit / accept rewrites carry the witnesses (`lemma_read_outs_grow`); `load_config` starts with none |
+| `raft.rs` | `handle_ready_read_index` ensures the pushed `ReadState` is `(index, the request's context)`; the answer loop and the follower's `MsgReadIndexResp` arm establish the witness; `Raft::new` ensures no read outputs |
+| `raw_node.rs` | `ready()`'s new postcondition; `Ready::default`, `read_states`, `take_read_states` with contracts; `new_from_store` starts with none |
+
 ## 7. diff-2 rules (in force from A3)
 
 - Instrumentation only adds lines: every `+` line of `git diff <A2 baseline> -- src/ports/raftrs` must be

@@ -117,6 +117,7 @@ verus! {
             StepKind::ReadRequest { .. } => {},
             StepKind::ReadRecvAck { .. } => {},
             StepKind::ReadAnswer { .. } => {},
+            StepKind::TakeReadAnswer { .. } => {}, // [A13]
             StepKind::SendSnapshot { .. } => {},
             StepKind::InstallSnapshot { .. } => {},
         }
@@ -754,6 +755,7 @@ verus! {
                         StepKind::ReadRequest { .. } => {},
                         StepKind::ReadRecvAck { .. } => {},
                         StepKind::ReadAnswer { .. } => {},
+                        StepKind::TakeReadAnswer { .. } => {}, // [A13]
                         StepKind::SendSnapshot { .. } => {},
                         StepKind::InstallSnapshot { .. } => { assert(false); }, // [A10] a follower's step
                     }

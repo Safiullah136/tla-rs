@@ -27,7 +27,7 @@ use vstd::prelude::*;
 
 verus! {
 
-/// The atomic LNext: the 17 refinement-target actions of raft.rs, one
+/// The atomic LNext: the refinement-target actions of raft.rs, one
 /// disjunct each. Guards that the effect predicates do not carry (the
 /// transpiled ones must stay as the generated code ensures them) are
 /// attached here, at the disjunct level; refinement_proof::state_machine::
@@ -106,6 +106,9 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
             LReadRecvAck(s, s_, c, at, ctx, v, sent_packets)
     ||| exists |ctx: int, sent_packets: Seq<LRaftMessage>|
             LReadAnswer(s, s_, c, ctx, sent_packets)
+    // [A13] the addressee of a read answer takes it (no state change)
+    ||| exists |sent_packets: Seq<LRaftMessage>|
+            LTakeReadAnswer(s, s_, c, sent_packets)
     // [A9] membership: load at construction, propose one change, apply the
     // next committed change.
     ||| exists |sent_packets: Seq<LRaftMessage>|

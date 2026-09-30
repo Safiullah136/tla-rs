@@ -42,7 +42,8 @@ use crate::ports::raftrs::storage::Storage;
 
 verus! {
 
-broadcast use crate::ports::raftrs::certs::lemma_certs_push_auto; // [A11] a push keeps the persistence chain
+broadcast use crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
+    crate::ports::raftrs::outputs::lemma_read_outs_push_auto; // [A13 F2] and every read output's witness
 
 /// Every send of the open segment goes to `d` (the routing ticket a close
 /// discharges: a response segment's sends all go back to the group's sender).
@@ -825,14 +826,9 @@ pub open spec fn reads_view_of(ro: crate::ports::raftrs::read_only::ReadOnly, vo
     Seq::new(ro.len() as nat, |i: int| read_req_view_of(ro, voters, id, i))
 }
 
-/// [A8] A read context (its bytes) as the spec's context: an injective
-/// encoding (base 256 with every byte shifted by one, so that no two byte
-/// strings, whatever their lengths, share a code).
-pub open spec fn ctx_view(b: Seq<u8>) -> int
-    decreases b.len(),
-{
-    if b.len() == 0 { 0int } else { ctx_view(b.drop_last()) * 256 + b.last() as int + 1 }
-}
+/// [A8] A read context as the spec's context (defined in `outputs.rs`, which the
+/// broadcast of its lemma needs outside this module).
+pub use crate::ports::raftrs::outputs::ctx_view;
 
 pub proof fn lemma_ctx_view_nonneg(b: Seq<u8>)
     ensures ctx_view(b) >= 0, b.len() > 0 ==> ctx_view(b) >= 1,
@@ -871,6 +867,7 @@ pub proof fn lemma_ctx_view_injective(a: Seq<u8>, b: Seq<u8>)
         assert(a =~= b);
     }
 }
+
 
 // ---------------------------------------------------------------
 // State view (pre-audit section 1)
@@ -2329,6 +2326,7 @@ impl<T: Storage> Raft<T> {
         &&& log_wf(self.log@)
         &&& routed(self.log@)
         &&& self.certs_ok()
+        &&& self.read_outs_ok() // [A13 F2]
     }
 
     /// [A11] See `certs.rs`: the certificates this node handed its host.
@@ -2351,6 +2349,12 @@ impl<T: Storage> Raft<T> {
     /// persisted); a restart resumes from it (`new_from_store`).
     pub open spec fn certs_ok(&self) -> bool {
         crate::ports::raftrs::certs::certs_ok_of(self.durable@, self.pending@, self.c@, self.universe(), self.log@)
+    }
+
+    /// [A13 F2] Every read output waiting for the next `Ready` is a completed read,
+    /// witnessed in the ghost log (`outputs.rs`).
+    pub open spec fn read_outs_ok(&self) -> bool {
+        crate::ports::raftrs::outputs::read_outs_ok_of(self.r.read_states@, self.log@)
     }
 
     /// [A11] `ready()` hands out a certificate: the log, closed, as a new pending one.
@@ -2488,6 +2492,7 @@ impl<T: Storage> Raft<T> {
         &&& log_wf(self.log@)
         &&& routed(self.log@)
         &&& self.certs_ok() // [A11]
+        &&& self.read_outs_ok() // [A13 F2]
     }
 
     /// [A9] `inv` without `promotable_ok` (see `inv_mid_sans_promotable`).
@@ -2535,6 +2540,7 @@ impl<T: Storage> Raft<T> {
         &&& routed(self.log@)
         &&& fully_closed(self.log@)
         &&& self.certs_ok() // [A11]
+        &&& self.read_outs_ok() // [A13 F2]
     }
 
     /// What a `RaftCore` sender leaves behind for `ghost_emit`: the node is
@@ -3632,8 +3638,22 @@ impl<T: Storage> Raft<T> {
             self.inv(),
             ghost_frame(old(self), self),
             replay(self.log@) == replay(old(self).log@),
-            self.log@ == old(self).log@ || self.log@ == l0,
+            self.log@ == old(self).log@ || self.log@ == l0
+                || self.log@ == old(self).log@.push(GEntry::Close(ActionLabel::TakeReadAnswer)), // [A13 F2]
     {
+        // [A13 F2] a read answer's receipt is never rolled back: it may witness a read
+        // output (a follower's `ReadState`), so it closes as LTakeReadAnswer (a stutter)
+        let ghost take = dangling_opener(self.log@, l0) && crate::ports::raftrs::outputs::is_read_answer(self.log@.last());
+        proof {
+            if take {
+                let l = self.log@;
+                lemma_seg_open(l0, l.last(), self.c@);
+                assert(l == l0.push(l.last()));
+                assert(LTakeReadAnswer(seg_state(l), replay(l), self.c@, seg_sends(l)));
+                self.lemma_seg_dsts_ok_no_sends(ActionLabel::TakeReadAnswer);
+            }
+        }
+        self.close_seg_if(Ghost(take), Ghost(ActionLabel::TakeReadAnswer));
         let ghost l = self.log@;
         self.log = Ghost(if dangling_opener(l, l0) { l0 } else { l });
         proof { if dangling_opener(l, l0) { crate::ports::raftrs::certs::lemma_certs_drop_opener(self.durable@, self.pending@, self.c@, self.universe(), l0, l); } } // [A11]
@@ -3643,6 +3663,7 @@ impl<T: Storage> Raft<T> {
                 assert(replay(l) == replay(l0));
                 assert(l.take(l0.len() as int) =~= l0);
                 self.lemma_wire_ok_prefix(l0, l, self.msgs@, self.r.id);
+                crate::ports::raftrs::outputs::lemma_read_outs_drop_opener(self.r.read_states@, l0, l); // [A13 F2]
             }
         }
     }
@@ -3696,6 +3717,7 @@ impl<T: Storage> Raft<T> {
             self.lemma_emit(l, ms, n0, ms.len() as int);
             assert(log_grows(l, self.log@)); // [A11]
             crate::ports::raftrs::certs::lemma_certs_grow(self.durable@, self.pending@, self.c@, self.universe(), l, self.log@);
+            crate::ports::raftrs::outputs::lemma_read_outs_grow(self.r.read_states@, l, self.log@); // [A13 F2]
             let e = self.log@;
             assert forall|i: int| 0 <= i < ms.len() implies self.wire_msg_ok(#[trigger] ms[i]) by {
                 let m = ms[i];
@@ -3727,6 +3749,7 @@ impl<T: Storage> Raft<T> {
             old(self).wf(), old(self).gate(), old(self).c_bound(), old(self).role_inv(), old(self).wire_ok(),
             log_inv(old(self).log@, old(self).c@), log_wf(old(self).log@), routed(old(self).log@),
             old(self).certs_ok(), // [A11]
+            old(self).read_outs_ok(), // [A13 F2]
             old(self).at_boundary(),
             seg_trigger(old(self).log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), msg_view(old(self).universe(), *m))),
             old(self).r.state == StateRole::Follower,
@@ -3798,6 +3821,7 @@ impl<T: Storage> Raft<T> {
             let e = self.log@;
             assert(log_grows(l, e)); // [A11]
             crate::ports::raftrs::certs::lemma_certs_grow(self.durable@, self.pending@, self.c@, self.universe(), l, e);
+            crate::ports::raftrs::outputs::lemma_read_outs_grow(self.r.read_states@, l, e); // [A13 F2]
             if k >= 2 {
                 assert(replay(e) == append_state(s0, voters, *m, k));
             }
@@ -4376,6 +4400,7 @@ impl<T: Storage> Raft<T> {
             old(self).match_g@ == Map::<u64, u64>::empty(),
             old(self).next_g@ == Map::<u64, u64>::empty(),
             old(self).r.read_only.len() == 0,
+            old(self).r.read_states@.len() == 0, // [A13 F2]
             old(self).served_g@ == Set::<int>::empty(),
             old(self).conf_g@ == 0, // [A9]
             old(self).voters() == old(self).universe(), // the initial configuration is the universe
@@ -4387,7 +4412,11 @@ impl<T: Storage> Raft<T> {
             ghost_frame(old(self), self),
     {
         let ghost c = self.c@;
-        proof { self.lemma_init_replay(); crate::ports::raftrs::certs::lemma_certs_empty(self.c@, self.universe()); }
+        proof {
+            self.lemma_init_replay(); crate::ports::raftrs::certs::lemma_certs_empty(self.c@, self.universe());
+            assert(self.r.read_states@ =~= Seq::<crate::ports::raftrs::read_only::ReadState>::empty()); // [A13 F2]
+            crate::ports::raftrs::outputs::lemma_read_outs_empty(self.log@);
+        }
         let ghost l0 = self.log@;
         self.log = Ghost(l0.push(GEntry::Tick));
         proof {

@@ -656,6 +656,10 @@ pub proof fn lemma_seg_action(
                     ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
                         assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
                     },
+                    ActionLabel::TakeReadAnswer => {
+                        assert(LTakeReadAnswer(s, s_, c, sent));
+                        assert(m is ReadIndexResp);
+                    },
                     ActionLabel::InstallSnapshot { term, index, snap_term, prefix } => {
                         assert(LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, sent));
                     },
@@ -827,6 +831,11 @@ pub proof fn lemma_ds_step_next(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, s
                 },
                 ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
                     assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
+                    assert(sent == Seq::<LRaftMessage>::empty());
+                    assert(false);
+                },
+                ActionLabel::TakeReadAnswer => {
+                    assert(LTakeReadAnswer(s, s_, c, sent));
                     assert(sent == Seq::<LRaftMessage>::empty());
                     assert(false);
                 },

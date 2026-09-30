@@ -246,6 +246,13 @@ A follower that receives a `ReadIndexResp` goes through the existing `LLearnComm
 `CommitInfoOk` (formerly `VoteCommitInfoOk`) covers this kind of packet (the read index is an entry the
 leader committed in its current term). LNextAtomic 21 → 25 branches.
 
+**Taking a read answer (A13, 2026-09-30).** When the follower does not adopt the answer's position
+(`maybe_commit` fails: it already has that commit, or its log disagrees), it still hands the answer to its host.
+`LTakeReadAnswer` is that step: no state change, nothing sent, triggered by the `ReadIndexResp`
+(`StepKind::TakeReadAnswer`). It is a widening that only adds a stutter, and every invariant of the
+safety proof carries over unchanged (the new arms are empty). It exists so that the receipt stays in the ghost
+log, where it witnesses the follower's `ReadState` (`outputs.rs`). It is one more branch of LNextAtomic.
+
 **Simplifying reads (spec simplification item 2, 2026-09-25)**: enqueueing, counting and answering are
 split into three actions, and answering has a single general rule: once the acks of some pending read
 form a quorum of the leader's **current** configuration, that read is answered together with every read

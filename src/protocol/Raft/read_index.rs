@@ -151,6 +151,17 @@ verus! {
         &&& read_answer_ok(s, s_, c, ctx, sent_packets)
     }
 
+    /// [A13] The server a read answer is addressed to takes it: it hands the
+    /// answer to its host (raft-rs: a follower's `ReadState`) and its own state
+    /// does not change. Needed when the answer's position is not adopted
+    /// (LLearnCommit does not apply), so that the receipt stays on record.
+    pub open spec fn LTakeReadAnswer(
+        s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s_ == s
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
 
     // ----------------------------------------------------------------------
     // Lemmas on the read-queue helpers

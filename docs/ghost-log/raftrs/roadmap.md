@@ -50,7 +50,7 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A11 | Crash-restart (the persistence boundary) | **Done 2026-09-28** (planned and built the same day): no spec action, restart reads as `LStepAside`; the persistence boundary lives in the port's certificates (`certs.rs`: the durable and pending certificates in `Raft::inv`) and the restart constructor `new_from_store` continues the persisted one; B45–B47 | Differential cfg 10 (crash and restart at run time) 16/16; ledger in `port-audit.md` §6.17 |
 | A11-2 | The restart path's body: `Raft::new` and `confchange::restore` verified | **Done 2026-09-28** (the Changer's own arithmetic stays the trusted contract) | ledger in `port-audit.md` §6.18 |
 | A12 | Apply-unpersisted (`max_apply_unpersisted_log_limit`) inside the gate: B44 lifted; the restart-time window `applied > committed` stays outside as B49 (the verifier's flagged sites became two upstream witnesses: the setter at a follower with a pending snapshot, and Finding 1 reached through the feature) | **Done 2026-09-28** | ledger in `port-audit.md` §6.19 |
-| A13 | Audit fixes: close the four gaps of the 2026-09-30 audit (F1 wrong joint-change trusted contract, F2 local ReadState output not coupled, F3 LightReady output outside the persistence certificates, F4 false contract of the ungated `RawNode::new`), contract-conformance tests for trusted bodies, stale claims corrected | **In progress** (F1 first step and F4 done 2026-09-30) | `audit-2026-09-30.md`; §3 A13; `port-audit.md` §6.20 |
+| A13 | Audit fixes: close the four gaps of the 2026-09-30 audit (F1 wrong joint-change trusted contract, F2 local ReadState output not coupled, F3 LightReady output outside the persistence certificates, F4 false contract of the ungated `RawNode::new`), contract-conformance tests for trusted bodies, stale claims corrected | **In progress** (F1 first step, F4 and F2 done 2026-09-30) | `audit-2026-09-30.md`; §3 A13; `port-audit.md` §6.20 |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -682,6 +682,17 @@ contracts come first, because widening coverage on top of a wrong contract adds 
      extraction and the hand-off to the host.
    - **Acceptance.** The audit's mutation (`read-output-mutation.patch`) must fail to verify. The host
      contract "read the state machine only once `applied >= index`" enters §7.4.
+   - **Done 2026-09-30.** `read_outs_ok` in every invariant bundle (`outputs.rs`). A local read is witnessed by
+     the segment that answered it, a follower's by the `ReadIndexResp` it received. `ready()` promises the
+     outputs it hands out are witnessed in its certificate log.
+     - **Spec widening.** The atomic spec gains `LTakeReadAnswer` (take a read answer, no state change), so
+       that an unadopted answer's receipt is closed rather than rolled back (`settle`). The safety proof only
+       gained empty arms.
+     - **Checks.** The mutation now fails (`scripts/bench/raftrs/conformance/read_mutation.sh`). §7.4 item 12
+       is the host contract. Details in `port-audit.md` §6.20.
+     - **Still open.** Linking the witnessed record to the composition's `ready_reads` history, so that the
+       linearizability theorem names the host's `ReadState` directly. It is a composition lemma; no port
+       change is needed.
 4. **F3: the LightReady output is outside the persistence certificates.**
    - **The gap.** `on_persist_ready` can commit and broadcast. Those Sends lie after the certificate of the
      Ready just persisted, and `advance_append` hands them out in the LightReady with no certificate covering

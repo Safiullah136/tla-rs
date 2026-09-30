@@ -158,6 +158,9 @@ pub enum ActionLabel {
     /// configuration acknowledged it): spontaneous, right after the count, the
     /// request (a single server) or the configuration change that made it so.
     ReadAnswer { ctx: int },
+    /// [A13] The addressee of a read answer takes it: no state change (bound to
+    /// the ReadIndexResp received).
+    TakeReadAnswer,
     /// [A9] membership: the initial configuration is loaded (raft-rs
     /// `Raft::new`), the leader proposes one change, the host applies the
     /// next committed change. All spontaneous.
@@ -396,6 +399,7 @@ pub open spec fn action_holds(
             LReadRequest(s, s_, c, ctx, has_origin, origin, sent),
         ActionLabel::ReadRecvAck { ack_term, ctx, voter } => LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent),
         ActionLabel::ReadAnswer { ctx } => LReadAnswer(s, s_, c, ctx, sent),
+        ActionLabel::TakeReadAnswer => LTakeReadAnswer(s, s_, c, sent),
         ActionLabel::LoadConfig => LLoadConfig(s, s_, c, sent),
         ActionLabel::ProposeConfChange { change } => LProposeConfChange(s, s_, c, change, sent),
         ActionLabel::ApplyConfChange { conf_index } => LApplyConfChange(s, s_, c, conf_index, sent),
@@ -534,6 +538,11 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             ActionLabel::InstallSnapshot { term, index, snap_term, prefix } => match t {
                 Entry::Recv(_, LRaftMessage::Snapshot { term: t2, index: i2, snap_term: st2, prefix: p2 }) =>
                     term == t2 && index == i2 && snap_term == st2 && prefix == p2,
+                _ => false,
+            },
+            // [A13] a read answer taken is bound to the answer received
+            ActionLabel::TakeReadAnswer => match t {
+                Entry::Recv(_, LRaftMessage::ReadIndexResp { .. }) => true,
                 _ => false,
             },
             // the echo rides the AppendResponse (a heartbeat's answer)
@@ -798,6 +807,7 @@ pub proof fn lemma_action_refines_atomic(
             assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
         },
         ActionLabel::ReadAnswer { ctx } => { assert(LReadAnswer(s, s_, c, ctx, sent)); },
+        ActionLabel::TakeReadAnswer => { assert(LTakeReadAnswer(s, s_, c, sent)); },
         ActionLabel::LoadConfig => { assert(LLoadConfig(s, s_, c, sent)); },
         ActionLabel::ProposeConfChange { change } => { assert(LProposeConfChange(s, s_, c, change, sent)); },
         ActionLabel::ApplyConfChange { conf_index } => { assert(LApplyConfChange(s, s_, c, conf_index, sent)); },

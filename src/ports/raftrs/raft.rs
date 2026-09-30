@@ -81,7 +81,8 @@ verus! {
 
 
 broadcast use crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers, // [port, T7] the hasher's validity axiom
-    crate::ports::raftrs::certs::lemma_certs_push_auto; // [A11] a push keeps the persistence chain
+    crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
+    crate::ports::raftrs::outputs::lemma_read_outs_push_auto; // [A13 F2] and every read output's witness
 
 /// A constant represents invalid id of raft.
 pub const INVALID_ID: u64 = 0;
@@ -772,6 +773,7 @@ impl<T: Storage> Raft<T> {
             &&& n.r.raft_log.max_apply_unpersisted_log_limit == 0 // [A11-2] the closing `become_follower` zeroes it (raft-rs applies it at a leader)
             // [A3] the literal's fixed fields and the config it copies
             &&& n.msgs@.len() == 0
+            &&& n.r.read_states@.len() == 0 // [A13 F2]
             &&& n.r.pending_request_snapshot == INVALID_INDEX
             &&& n.r.lead_transferee is None
             &&& n.r.pre_vote == c.pre_vote
@@ -4534,6 +4536,9 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 seg_state(self.log@) == s0,
                 seg_trigger(self.log@) == seg_trigger(pre_adv.log@),
                 replay(self.log@) == s_settled,
+                // [A13 F2] what a local output's witness reads
+                s0.pending_reads == reads0, popped == reads0.take(k + 1), reads0 == pre_adv.reads_view(), k + 1 <= reads0.len(),
+                s_settled.served_ctxs == s0.served_ctxs.union(read_ctxs(popped)),
                 seg_sends(self.log@) == read_responses(term, popped.take(j as int)),
                 log_inv(self.log@, self.c@), log_wf(self.log@), routed(self.log@),
                 forall|d: int| #[trigger] dst_ok(label, seg_trigger(self.log@), d),
@@ -4557,6 +4562,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 assert(popped.take(j as int + 1) =~= popped.take(j as int).push(rv));
                 assert(popped.take(j as int + 1).drop_last() =~= popped.take(j as int));
             }
+            let ghost pre_call = *self;
+            let ghost req0 = rs.req;
             if let Some(msg) = self.handle_ready_read_index(rs.req, rs.index) {
                 let ghost pre_send = *self;
                 self.r.send(msg, &mut self.msgs);
@@ -4591,6 +4598,24 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 proof {
                     assert(rs.req.from == INVALID_ID || rs.req.from == pre_adv.r.id);
                     assert(!rv.has_origin);
+                    // [A13 F2] the output is the local read answered here
+                    let out = self.r.read_states@.last();
+                    assert(req0.entries@[0].data@ == pre_adv.r.read_only.ctx_at(j as int));
+                    assert(ctx_view(out.request_ctx@) == rv.ctx);
+                    assert(out.index as int == rv.read_index);
+                    assert(self.log@ == pre_call.log@);
+                    assert(seg_state(self.log@) == s0);
+                    assert(s0.pending_reads == reads0);
+                    assert(popped[j as int] == reads0[j as int]);
+                    lemma_read_ctxs_contains(popped, rv.ctx);
+                    assert(read_ctxs(popped).contains(rv.ctx));
+                    assert(replay(self.log@).served_ctxs.contains(rv.ctx));
+                    assert(crate::ports::raftrs::outputs::local_read_at(self.log@, rv.ctx, rv.read_index));
+                    crate::ports::raftrs::outputs::lemma_local_out(self.log@, out);
+                    assert(pre_call.read_outs_ok());
+                    crate::ports::raftrs::outputs::lemma_read_outs_push_out(pre_call.r.read_states@, self.log@, out);
+                    assert(self.r.read_states@ == pre_call.r.read_states@.push(out));
+                    assert(self.read_outs_ok());
                     let pt = popped.take(j as int + 1);
                     assert(pt.len() == j + 1);
                     assert(pt.drop_last() == popped.take(j as int));
@@ -5713,6 +5738,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     );
                     return Ok(());
                 }
+                let ghost m0 = m;
+                let ghost pre_out = *self;
                 let mut ents = m.take_entries(); // [port, T3] the temporary is bound to a local (no `&mut` into an rvalue in Verus)
                 let data = ents[0].take_data();
                 let rs = ReadState {
@@ -5720,6 +5747,22 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     request_ctx: crate::ports::raftrs::shims::slice_to_vec(data.as_slice()), // [port, T3] `.to_vec()` (unspecified)
                 };
                 self.r.read_states.push(rs);
+                // [A13 F2] the output is the answer this group received
+                proof {
+                    let out = self.r.read_states@.last();
+                    assert(out.request_ctx@ == m0.entries@[0].data@);
+                    assert(out.index == m0.index);
+                    assert(recv_modeled(m0));
+                    assert(msg_view(self.universe(), m0) == (LRaftMessage::ReadIndexResp {
+                        term: m0.term as int, ctx: ctx_view(out.request_ctx@), index: out.index as int,
+                        origin: rank(self.universe(), m0.to) }));
+                    crate::ports::raftrs::outputs::lemma_taken_out(self.log@, out, rank(self.universe(), m0.from),
+                        m0.term as int, rank(self.universe(), m0.to));
+                    assert(pre_out.read_outs_ok());
+                    crate::ports::raftrs::outputs::lemma_read_outs_push_out(pre_out.r.read_states@, self.log@, out);
+                    assert(self.r.read_states@ == pre_out.r.read_states@.push(out));
+                    assert(self.read_outs_ok());
+                }
                 // `index` and `term` in MsgReadIndexResp is the leader's commit index and its current term,
                 // the log entry in the leader's commit index will always have the leader's current term,
                 // because the leader only handle MsgReadIndex after it has committed log entry in its term.
@@ -5737,6 +5780,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     }
                     self.close_seg(Ghost(ActionLabel::LearnCommit { info_term: m.term as int, commit: m.index as int, commit_term: m.term as int }));
                 }
+                // [A13 F2] not adopted, the group stays open: `step`'s `settle` closes it
+                // as LTakeReadAnswer (a read answer's receipt is never rolled back)
             }
             _ => {}
         }
@@ -7242,6 +7287,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         ensures self.wf(),
             *self == (Raft { r: RaftCore { read_states: self.r.read_states, ..old(self).r }, ..*old(self) }),
             (r is None) == (req.from == INVALID_ID || req.from == old(self).r.id),
+            // [A13 F2] a local read's output: this read index, the request's context
+            r is None ==> self.r.read_states@ == old(self).r.read_states@.push(ReadState { index, request_ctx: self.r.read_states@.last().request_ctx })
+                && self.r.read_states@.last().request_ctx@ == req.entries@[0].data@,
+            r is Some ==> self.r.read_states == old(self).r.read_states,
             // [0b-0] the response is a term-less `MsgReadIndexResp` (what `send` accepts)
             r is Some ==> r.unwrap() == (Message {
                 msg_type: MessageType::MsgReadIndexResp, to: req.from, index: index, entries: req.entries,

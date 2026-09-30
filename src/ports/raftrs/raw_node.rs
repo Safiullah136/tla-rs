@@ -56,7 +56,8 @@ verus! {
 
 
 broadcast use crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers, // [port, T7] the hasher's validity axiom
-    crate::ports::raftrs::certs::lemma_certs_push_auto; // [A11] a push keeps the persistence chain
+    crate::ports::raftrs::certs::lemma_certs_push_auto, // [A11] a push keeps the persistence chain
+    crate::ports::raftrs::outputs::lemma_read_outs_push_auto; // [A13 F2] and every read output's witness
 
 // [port, A2] the alias lives inside verus! (signatures below use it)
 #[cfg(feature = "protobuf-codec")]
@@ -148,7 +149,9 @@ pub struct Ready {
 }
 
 impl Default for Ready {
-    fn default() -> Ready {
+    fn default() -> (out: Ready)
+        ensures out.spec_read_states().len() == 0, // [A13 F2]
+    {
         Ready {
             number: 0,
             ss: None,
@@ -185,6 +188,8 @@ impl Ready {
     pub closed spec fn spec_hs(&self) -> Option<HardState> { self.hs }
     /// [A11] the messages this Ready hands out (its `LightReady`'s)
     pub closed spec fn spec_light_messages(&self) -> Seq<Message> { self.light.messages@ }
+    /// [A13 F2] the read outputs this Ready hands out
+    pub closed spec fn spec_read_states(&self) -> Seq<ReadState> { self.read_states@ }
 
     /// The number of current Ready.
     /// It is used for identifying the different Ready and ReadyRecord.
@@ -212,13 +217,17 @@ impl Ready {
 
     /// ReadStates specifies the state for read only query.
     #[inline]
-    pub fn read_states(&self) -> &Vec<ReadState> {
+    pub fn read_states(&self) -> (out: &Vec<ReadState>)
+        ensures out@ == self.spec_read_states(), // [A13 F2]
+    {
         &self.read_states
     }
 
     /// Take the ReadStates.
     #[inline]
-    pub fn take_read_states(&mut self) -> Vec<ReadState> {
+    pub fn take_read_states(&mut self) -> (out: Vec<ReadState>)
+        ensures out@ == old(self).spec_read_states(), // [A13 F2]
+    {
         crate::ports::raftrs::shims::take_vec(&mut self.read_states)
     }
 
@@ -937,6 +946,8 @@ impl<T: Storage> RawNode<T> {
         proof {
             assert(r.log@ == Self::restart_log(prev));
             assert(r.certs_ok());
+            assert(r.r.read_states@ =~= Seq::<crate::ports::raftrs::read_only::ReadState>::empty()); // [A13 F2]
+            crate::ports::raftrs::outputs::lemma_read_outs_empty(r.log@);
             assert(r.inv());
         }
         let mut rn = RawNode {
@@ -1282,6 +1293,9 @@ impl<T: Storage> RawNode<T> {
                 && crate::ports::raftrs::coupling::modeled_msg_type((#[trigger] rd.spec_light_messages()[i]).msg_type) ==>
                 crate::ports::raftrs::coupling::comps_recorded_in(self.raft.pending@.last().log, self.raft.universe(),
                     rd.spec_light_messages()[i], crate::ports::raftrs::coupling::msg_view_count(rd.spec_light_messages()[i])),
+            // [A13 F2] every read output this Ready hands out is a read the spec completed,
+            // witnessed in the Ready's certificate
+            crate::ports::raftrs::outputs::read_outs_ok_of(rd.spec_read_states(), self.raft.pending@.last().log),
     {
         // [port, T4-b] `let raft = &mut self.raft` spelled as `self.raft` below;
         // T3-LO: the Ready counter saturates
@@ -1327,10 +1341,17 @@ impl<T: Storage> RawNode<T> {
             rd.hs = Some(hs);
         }
 
+        let ghost l_rs = self.raft.log@; // [A13 F2] the log the read outputs are witnessed in
         if !self.raft.read_states.is_empty() {
             let ghost pre = self.raft;
             rd.read_states = crate::ports::raftrs::shims::take_vec(&mut self.raft.r.read_states);
             proof {
+                // [A13 F2] the outputs leave with their witnesses; none wait behind
+                assert(pre.read_outs_ok());
+                assert(rd.read_states@ == pre.r.read_states@ && pre.log@ == l_rs);
+                assert(crate::ports::raftrs::outputs::read_outs_ok_of(rd.read_states@, l_rs));
+                assert(self.raft.r.read_states@ =~= Seq::<ReadState>::empty());
+                crate::ports::raftrs::outputs::lemma_read_outs_empty(self.raft.log@);
                 assert(self.raft.state_view() == pre.state_view());
                 assert(self.raft.match_view() =~= pre.match_view());
                 assert(self.raft.votes_view() =~= pre.votes_view());
@@ -1381,6 +1402,16 @@ impl<T: Storage> RawNode<T> {
         // [A11] the certificate this Ready hands the host: the log as it stands (closed),
         // its state and hard state; a crash after this Ready is persisted resumes from it
         let ghost pre_cert = self.raft;
+        proof {
+            // [A13 F2] the log only grew since the outputs were taken
+            if rd.read_states@.len() == 0 {
+                crate::ports::raftrs::outputs::lemma_read_outs_empty(self.raft.log@);
+                assert(rd.read_states@ =~= Seq::<ReadState>::empty());
+            } else {
+                assert(crate::ports::raftrs::outputs::read_outs_ok_of(rd.read_states@, l_rs));
+                assert(self.raft.log@ == l_rs);
+            }
+        }
         let ghost k = crate::ports::raftrs::coupling::Cert {
             log: self.raft.log@, view: self.raft.state_view(), hs: self.raft.spec_hard_state(), number: self.max_number,
         };
@@ -1397,6 +1428,12 @@ impl<T: Storage> RawNode<T> {
                 assert(rd.spec_light_messages()[i] == pre_l.msgs@[i]);
                 assert(pre_l.wire_msg_ok(pre_l.msgs@[i]));
             }
+        }
+        proof {
+            // [A13 F2] the outputs are witnessed in the certificate just pushed
+            assert(self.raft.pending@.last() == k);
+            assert(rd.spec_read_states() == rd.read_states@);
+            assert(crate::ports::raftrs::outputs::read_outs_ok_of(rd.spec_read_states(), self.raft.pending@.last().log));
         }
         self.records.push_back(rd_record);
         rd

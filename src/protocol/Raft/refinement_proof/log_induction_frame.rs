@@ -142,6 +142,7 @@ verus! {
             StepKind::ReadRequest { .. } => { assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             StepKind::ReadRecvAck { .. } => { assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             StepKind::ReadAnswer { .. } => { assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
+            StepKind::TakeReadAnswer { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); }, // [A13] no change
             // [A9] a load / an apply moves the configuration only; a proposal appends one entry
             StepKind::LoadConfig => { assert(s_.log == s.log); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             StepKind::ApplyConfChange { .. } => { assert(s_.log == s.log); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },

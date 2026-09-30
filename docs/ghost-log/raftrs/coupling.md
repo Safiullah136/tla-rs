@@ -299,7 +299,7 @@ the result of `commit_to`.
   (a restart) is not `LInit`: Restart is not modeled (roadmap §3), and the certificate covers only freshly
   started nodes.
 
-## 4. Summary table: sites of the actions (21 of the current 24)
+## 4. Summary table: sites of the actions (22 of the current 25)
 
 The three A9 membership actions (`LLoadConfig` / `LProposeConfChange` / `LApplyConfChange`) are sited in
 `port-audit.md` §6.7–§6.8; `LInit` of §3.5 is the initial state, not an action.
@@ -322,7 +322,7 @@ The three A9 membership actions (`LLoadConfig` / `LProposeConfChange` / `LApplyC
 | `LReadRequest` (A8) | the `MsgReadIndex` arm of `step_leader`, split out as `step_leader_read_index` (`step_leader` itself has reached its rlimit): the `commit_to_current_term` guard → `add_request` enqueues (since 2026-09-25 a single node also enqueues first, `[port, T3]`); then a single node goes through `settle_reads` (its own ack is a quorum: `LReadAnswer`), while with multiple nodes the leader broadcasts heartbeats carrying the context | Tick (`MsgReadIndex` is a local / forwarded message) |
 | `LReadRecvAck` (A8) | the read tail of `handle_heartbeat_response`, split out as `handle_read_ack` (also because of the rlimit): it closes as soon as `recv_ack` (`[pending_reads]`) runs; if the ctx is no longer pending, the group is rolled back | Recv(AppendResponse with non-zero `read_ctx`): the response itself is first rolled back once as a stutter, then the read tail opens a new Recv group (before 2026-09-25 it opened on the response's component 1, `ReadAck`) |
 | `LReadAnswer` (since 2026-09-25, a general action split out of `LReadRequest` / `LReadRecvAck`) | `answer_reads` (the `advance` loop shared by three call sites, `[port, T3]`): once `has_quorum` is true, `advance` (`[pending_reads] [served_ctxs]`) → `→ MsgReadIndexResp` for each read. Call sites: `handle_read_ack` (the echoes reach a quorum), `settle_reads` (a read just enqueued on a single node; the re-check in `post_conf_change`: the leader acking itself again is a no-op, since `reads_ok` guarantees its own ack is already in, and `has_quorum` is then evaluated under the new configuration) | spontaneous; inside either a Tick or a Recv group (answers are routed by the origin in the message) |
-| `LLearnCommit` (A8 source) | `MsgReadIndexResp` in `step_follower`: `read_states.push` (host output, not modeled) + `maybe_commit(index, term)` | Recv(ReadIndexResp) |
+| `LLearnCommit` (A8 source) / `LTakeReadAnswer` (A13) | `MsgReadIndexResp` in `step_follower`: `read_states.push` (the host output, coupled since A13: witnessed by this `Recv`, `outputs.rs`) + `maybe_commit(index, term)`; when the position is not adopted the group closes `LTakeReadAnswer` (no state change), so that the receipt stays in the log (before A13 the group was rolled back) | Recv(ReadIndexResp) |
 
 ## 5. Gate constraints (the B rows)
 
@@ -490,6 +490,9 @@ When every node meets the four groups of conditions below:
 - taken together, the nodes satisfy Raft's safety properties: at most one leader per term, log matching,
   committed entries are never lost or altered, and reads are linearizable (the composition theorem,
   `composition.md`);
+- (A13) every `ReadState` a `Ready` hands out is a read the spec completed: a local read answered by the
+  node itself, with the read index that read was queued with, or the answer a follower received from its
+  leader (`read_outs_ok_of`, `outputs.rs`, witnessed in the Ready's certificate log);
 - every `panic!` / `assert!` / `unwrap()` / `fatal!` in the verified code is proved unreachable.
 
 Liveness is not guaranteed: the proof says only "nothing wrong happens", not "what should happen eventually
@@ -587,6 +590,10 @@ requirements; we have merely written them down as preconditions.
    cannot have persisted (`StoreInvalid`). The node comes back as a follower with the persisted term, vote,
    commit index and configuration, which the spec reads as one `LStepAside`. raft-rs's leader-side early
    send (`Ready.messages` before persisting) is outside the gate.
+12. **Serve a read only once it is applied (A13).** A `ReadState { index, request_ctx }` from a Ready means
+   the read with that context may be served at `index`: answer it from the state machine only after the
+   host has applied at least up to `index` (raft-rs's documented usage). The proof guarantees the index (7.1);
+   the wait is the host's.
 
 ### 7.5 What the proof does not cover
 

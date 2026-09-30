@@ -47,6 +47,8 @@ verus! {
         ReadRecvAck { pkt: LRaftPacket, term: int, ctx: int, voter: int },
         /// The leader answers the reads up to `ctx` (spontaneous).
         ReadAnswer { ctx: int },
+        /// [A13] A read answer taken by its addressee: no state change.
+        TakeReadAnswer { pkt: LRaftPacket },
         /// [A9] membership: the load at construction, a proposed change (one
         /// entry), an applied change (the configuration switches).
         LoadConfig,
@@ -72,6 +74,7 @@ verus! {
             StepKind::HandleAppendResponse { pkt, .. } => Some(pkt),
             StepKind::HandleAppendReject { pkt, .. } => Some(pkt),
             StepKind::ReadRecvAck { pkt, .. } => Some(pkt),
+            StepKind::TakeReadAnswer { pkt } => Some(pkt),
             StepKind::InstallSnapshot { pkt, .. } => Some(pkt),
             _ => None,
         }
@@ -206,6 +209,10 @@ verus! {
                 &&& LReadRecvAck(s, s_, c, term, ctx, voter, sent)
             },
             StepKind::ReadAnswer { ctx } => LReadAnswer(s, s_, c, ctx, sent),
+            StepKind::TakeReadAnswer { pkt } => {
+                &&& pkt.msg is ReadIndexResp
+                &&& LTakeReadAnswer(s, s_, c, sent)
+            },
             StepKind::SendSnapshot { follower, snap_index } => LSendSnapshot(s, s_, c, follower, snap_index, sent),
             StepKind::InstallSnapshot { pkt, term, index, snap_term, prefix } => {
                 &&& pkt.msg == LRaftMessage::Snapshot { term, index, snap_term, prefix }
@@ -302,9 +309,11 @@ verus! {
             LRaftMessage::ReadIndexResp { term, ctx, index, .. } => {
                 if LStepDown(s, s_, c, term, sent) {
                     StepKind::StepDown { pkt, new_term: term }
-                } else {
-                    assert(LLearnCommit(s, s_, c, term, index, term, sent));
+                } else if LLearnCommit(s, s_, c, term, index, term, sent) {
                     StepKind::LearnCommit { pkt, term, commit: index, commit_term: term }
+                } else {
+                    assert(LTakeReadAnswer(s, s_, c, sent));
+                    StepKind::TakeReadAnswer { pkt }
                 }
             },
             LRaftMessage::Snapshot { term, index, snap_term, prefix } => {
