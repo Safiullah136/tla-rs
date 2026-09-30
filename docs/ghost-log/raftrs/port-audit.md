@@ -348,7 +348,7 @@ storage failure in `next_entries` (storage synchrony).
 **Limitations.** (1) Storage synchrony, B23, ready/advance pairing and no unpersisted record at election are all
 host contracts. The port writes them as preconditions at the `RawNode` entry points and checks the decidable parts in
 `valid_incoming`, but `RawNode::new` is still `external_body`, so the apply-cursor clause newly added to its `wf`
-postcondition is **trusted**; this is exactly where findings #1 sits. (2) Differential testing and benchmarks are
+postcondition is **trusted**; this is exactly where findings #1 sits. (A13, §6.20: `RawNode::new` is verified now and promises no `wf`.) (2) Differential testing and benchmarks are
 unaffected: every change is a contract, and not a single line of executable logic changed (diff-2 rule).
 
 ### 6.1 A7-1: relaxation for gated-out messages (2026-09-22)
@@ -927,6 +927,43 @@ persisted position lags what the followers commit for it) and hands out entries 
 show hand-outs up to the full 4 past the leader's durable end), and cfg 10's restarts from the durable copy of the store
 (what the host reported), skipped alike on both builds when the applied index is ahead of the durable commit
 index (B49). The first harness configuration in which persistence lags at all.
+
+### 6.20 A13: the audit fixes, F1 and F4 (2026-09-30)
+
+The 2026-09-30 audit (`audit-2026-09-30.md`) found two trusted contracts that promised more than the code does.
+
+**F1: `enter_joint_gated`.** The contract said a node's last map change is `Add` exactly when it had no
+progress before and its last change adds it. raft-rs's Changer runs the singles in order, so an old learner
+that one entry removes and then adds again (`RemoveNode(2), AddNode(2)`) gets `Remove(2), Add(2)` and a fresh
+progress. The corrected clause: `Add` exactly when the node is no old voter, its last change adds it, and it
+had no progress **or the entry removes it somewhere** (`removed_in`, `alpha.rs`). The roadmap's first step
+also had a boundary row refusing repeated ids. It is not needed, and it would be wrong: `confchange::restore`
+itself hands the Changer repeated ids (`RemoveNode(o), AddNode(o)` for an outgoing voter that stays), and
+nothing in the proof needs an old learner's progress to survive. One proof step in `apply_conf_change` had
+used the wrong clause (an old learner whose last change adds it has no map change). It now needs only "no
+`Remove`": kept or fresh, the node is tracked.
+
+**F4: `RawNode::new`.** It was `external_body` and promised `RawNode::wf()`, which includes the gate, the
+coupling and the certificates. It establishes none of them (the audit's witness builds a node with
+`batch_append = true`). `external_body` is dropped: the body verifies as it stands, with `Raft::new`'s
+preconditions (plus `config.id != 0`, the body's `assert_ne!`). It now promises only `Raft::wf()`, the id,
+and an empty record queue. The certificate's constructors stay `new_gated` and `new_from_store`.
+
+**Conformance test** (`scripts/bench/raftrs/conformance/run.sh`, roadmap A13 item 5). It runs the real
+Changer and checks the three gated contracts (`simple_gated`, `enter_joint_gated`, `leave_joint_gated`)
+clause by clause in plain Rust. The inputs are every configuration reachable from the stable ones over nodes
+1..=3 (node 4 starts unknown) within three accepted changes, and from each one every simple change, every
+entry of up to three singles (repeated ids included) with both `auto_leave` values, and the leave. It also
+checks `conf_shape_ok` on every configuration reached. Result: 1,383 configurations, 5,231,889 calls, 0
+violations. With the old `Add` clause put back, it reports 9,456 violations, the first being the audit's
+counterexample.
+
+| Site | Change |
+|---|---|
+| `alpha.rs` | `removed_in(ccs, id)`: the entry removes the node at some position |
+| `confchange/changer.rs` | `enter_joint_gated`: the `Add` clause corrected (above); the doc comment says why |
+| `raft.rs` `apply_conf_change` | an old learner whose last change adds it: "no `Remove`" instead of "no map change" |
+| `raw_node.rs` `RawNode::new` | `external_body` dropped; requires as `Raft::new` plus `config.id != 0`; ensures `Raft::wf()`, the id, no records |
 
 ## 7. diff-2 rules (in force from A3)
 

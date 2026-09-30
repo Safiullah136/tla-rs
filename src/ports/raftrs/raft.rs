@@ -7002,9 +7002,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                             assert(last_map_change(changes@, id) == Some(MapChangeType::Remove));
                             assert(rm.contains(id) && !a.contains(id) && !lc.contains(id));
                         } else {
-                            assert(last_map_change(changes@, id) is None) by {
-                                if last_map_change(changes@, id) == Some(MapChangeType::Remove) { assert(false); }
-                            }
+                            // [A13 F1] kept (None) or, removed and re-added in the batch, fresh (Add)
+                            assert(last_map_change(changes@, id) != Some(MapChangeType::Remove));
                             match last_change(cs, id) {
                                 Some(ConfChangeType::AddNode) => { assert(a.contains(id)); }
                                 Some(ConfChangeType::AddLearnerNode) => { assert(lc.contains(id)); }

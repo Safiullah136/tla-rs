@@ -7,7 +7,7 @@
 
 use crate::ports::raftrs::eraftpb::{ConfChangeSingle, ConfChangeType};
 use crate::ports::raftrs::tracker::{Configuration, ProgressMap, ProgressTracker, last_map_change};
-use crate::ports::raftrs::alpha::{gated_singles, adds_of, removes_of, learners_of, last_change};
+use crate::ports::raftrs::alpha::{gated_singles, adds_of, removes_of, learners_of, last_change, removed_in};
 use crate::ports::raftrs::{Error, Result};
 
 use vstd::prelude::*;
@@ -116,10 +116,13 @@ pub fn leave_joint_gated(prs: &ProgressTracker) -> (r: crate::ports::raftrs::Res
 /// order); the learners are the old ones, less those made voters or removed, plus
 /// the nodes demoted or added as learners that are not old voters; an old voter
 /// demoted is staged (`learners_next`) until the leave; `auto_leave` is as asked.
-/// Its change log: a node without a progress gets one (Add) exactly when its last
-/// change adds it (as a voter or a learner); a Remove is only of a node outside the
-/// old voters whose last change removes it, and every old learner so removed gets
-/// one; an old voter's progress is never touched (it is in the outgoing half).
+/// Its change log: a node outside the old voters ends with a fresh progress (Add)
+/// exactly when its last change adds it (as a voter or a learner) and it had no
+/// progress or the batch removes it first ([A13 F1] the singles run in order, so an
+/// old learner removed and then re-added gets a fresh progress: `Remove(id), Add(id)`);
+/// a Remove is only of a node outside the old voters whose last change removes it,
+/// and every old learner so removed gets one; an old voter's progress is never
+/// touched (it is in the outgoing half).
 // [port, T3] (as above)
 #[verifier::external_body]
 pub fn enter_joint_gated(prs: &ProgressTracker, auto_leave: bool, ccs: &[ConfChangeSingle]) -> (r: crate::ports::raftrs::Result<(Configuration, MapChange)>)
@@ -145,7 +148,8 @@ pub fn enter_joint_gated(prs: &ProgressTracker, auto_leave: bool, ccs: &[ConfCha
             &&& cfg.learners_next@ == learners_of(cs).intersect(v)
             &&& cfg.auto_leave == auto_leave
             &&& forall|id: u64| #[trigger] last_map_change(changes@, id) == Some(MapChangeType::Add)
-                    <==> (!tr.contains(id)
+                    <==> (!v.contains(id)
+                        && (!tr.contains(id) || removed_in(cs, id))
                         && (last_change(cs, id) == Some(ConfChangeType::AddNode) || last_change(cs, id) == Some(ConfChangeType::AddLearnerNode)))
             &&& forall|id: u64| #[trigger] last_map_change(changes@, id) == Some(MapChangeType::Remove)
                     ==> !v.contains(id) && last_change(cs, id) == Some(ConfChangeType::RemoveNode)

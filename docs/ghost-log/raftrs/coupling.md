@@ -606,10 +606,13 @@ requirements; we have merely written them down as preconditions.
   of the `Storage` trait.
 - **Encoding and decoding of configuration changes**: a fixed-length format written by the port itself;
   `parse_conf_change_v1/v2` is used through its contract.
-- **The change computation in `Changer::simple` / `enter_joint`**: used through the trusted contracts
-  `simple_gated` / `enter_joint_gated`; their bodies are not verified. (`confchange::restore`, the sequence of
-  such steps that rebuilds a configuration from a `ConfState` at a restart or a snapshot, is verified since
-  A11-2.)
+- **The change computation in `Changer::simple` / `enter_joint` / `leave_joint`**: used through the trusted
+  contracts `simple_gated` / `enter_joint_gated` / `leave_joint_gated`; their bodies are not verified.
+  (`confchange::restore`, the sequence of such steps that rebuilds a configuration from a `ConfState` at a
+  restart or a snapshot, is verified since A11-2.) The 2026-09-30 audit found `enter_joint_gated`'s `Add` clause
+  wrong for an entry that removes and re-adds an old learner. It was corrected in A13, and the three contracts are
+  now checked against the real Changer by an exhaustive small-scope test (`scripts/bench/raftrs/conformance/`;
+  `port-audit.md` §6.20).
 - **The storage's `compact`, `apply_snapshot` and `snapshot`** (A10, `MemStorage`): trusted bodies with contracts
   (the entry history kept across compaction, the snapshot's position, term, configuration and ghost prefix), and the
   host's part of them (B41, B42).
@@ -617,13 +620,14 @@ requirements; we have merely written them down as preconditions.
   body (the literal, the configuration restored through `restore_gated`, the hard state loaded, the applied index
   set, the closing reset) is verified, so no abort between a store and a running node is trusted; what stays
   trusted on that path is the Changer's arithmetic (above). `RawNode::new`, the ungated constructor the
-  harness uses, keeps a trusted contract; the certificate's entry points are `new_gated` and `new_from_store`.
+  harness uses, is verified since A13 and promises only the node's shape (`Raft::wf`), not `wf()`; the
+  certificate's entry points are `new_gated` and `new_from_store`.
 - **Low-level wrappers such as protobuf accessors and hash-map keys** (the `external_body` functions in
   `eraftpb.rs` and `shims.rs`): each performs a single field read/write or container operation.
 - **Two capacity `debug_assert`s** (`inflights.rs`), active only in debug builds.
 - **Thin trusted wrappers**: `Config::validate` (its checks stated as the postcondition), `campaign` (the
   byte-string tag mapped to `CampaignType`; `campaign_kind` is verified), `tracker::clear`, `util::iter`,
-  `inflight_buffers_size`, and the ungated `RawNode::new` / `with_default_logger` the harness uses.
+  `inflight_buffers_size`, and `with_default_logger` (no postcondition).
   (`handle_snapshot` and `handle_snapshot_status` are verified since A12.)
 
 All remaining code is checked by Verus. The other functions marked `external_body` all belong to the areas that

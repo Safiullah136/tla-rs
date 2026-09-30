@@ -50,7 +50,7 @@ ghost code) and diff-2 (the instrumentation diff, pure additions). The ledger is
 | A11 | Crash-restart (the persistence boundary) | **Done 2026-09-28** (planned and built the same day): no spec action, restart reads as `LStepAside`; the persistence boundary lives in the port's certificates (`certs.rs`: the durable and pending certificates in `Raft::inv`) and the restart constructor `new_from_store` continues the persisted one; B45–B47 | Differential cfg 10 (crash and restart at run time) 16/16; ledger in `port-audit.md` §6.17 |
 | A11-2 | The restart path's body: `Raft::new` and `confchange::restore` verified | **Done 2026-09-28** (the Changer's own arithmetic stays the trusted contract) | ledger in `port-audit.md` §6.18 |
 | A12 | Apply-unpersisted (`max_apply_unpersisted_log_limit`) inside the gate: B44 lifted; the restart-time window `applied > committed` stays outside as B49 (the verifier's flagged sites became two upstream witnesses: the setter at a follower with a pending snapshot, and Finding 1 reached through the feature) | **Done 2026-09-28** | ledger in `port-audit.md` §6.19 |
-| A13 | Audit fixes: close the four gaps of the 2026-09-30 audit (F1 wrong joint-change trusted contract, F2 local ReadState output not coupled, F3 LightReady output outside the persistence certificates, F4 false contract of the ungated `RawNode::new`), contract-conformance tests for trusted bodies, stale claims corrected | **Planned 2026-09-30** | `audit-2026-09-30.md`; §3 A13 |
+| A13 | Audit fixes: close the four gaps of the 2026-09-30 audit (F1 wrong joint-change trusted contract, F2 local ReadState output not coupled, F3 LightReady output outside the persistence certificates, F4 false contract of the ungated `RawNode::new`), contract-conformance tests for trusted bodies, stale claims corrected | **In progress** (F1 first step and F4 done 2026-09-30) | `audit-2026-09-30.md`; §3 A13; `port-audit.md` §6.20 |
 
 The ordering principle from A5 (user, 2026-09-22) is recorded here because every later phase uses it:
 **findings belong to the verifier; tests are only witnesses**. Deductive verification says "this site
@@ -657,6 +657,13 @@ contracts come first, because widening coverage on top of a wrong contract adds 
      not deduplicate.
    - **Fix, first step.** Refuse repeated ids within one configuration entry at the boundary, as a new B row
      that `valid_incoming` and `propose_in_universe` check. Correct the contract to what the Changer does.
+   - **Done 2026-09-30, without the B row.** The contract now says `Add` exactly when the node is no old voter,
+     its last change adds it, and it had no progress or the entry removes it somewhere (`removed_in`). The
+     B row is dropped: `confchange::restore` itself passes repeated ids to the Changer, and no proof needs an
+     old learner's progress to survive, so refusing them would over-tighten the gate. One step of
+     `apply_conf_change` used the wrong clause and now needs only "no `Remove`". The three Changer contracts
+     are checked against the real code by `scripts/bench/raftrs/conformance/` (1,383 configurations, 5.2M
+     calls, 0 violations; 9,456 with the old clause). Details in `port-audit.md` §6.20.
    - **Fix, second step.** Verify the Changer's `enter_joint` / `simple` fold over the change sequence, so the
      contract is no longer trusted.
 2. **F4: the ungated `RawNode::new` makes a false promise.**
@@ -665,6 +672,8 @@ contracts come first, because widening coverage on top of a wrong contract adds 
      `batch_append = true`.
    - **Fix.** Give it a true, weak postcondition, or take it out of what verified code can call. The harness
      keeps using it; only `new_gated` / `new_from_store` promise `inv`.
+   - **Done 2026-09-30.** `external_body` dropped: the body verifies under `Raft::new`'s preconditions (plus
+     `config.id != 0`), and it now promises only `Raft::wf()`, the id and an empty record queue.
 3. **F2: the local read output is not coupled.**
    - **The gap.** `handle_ready_read_index` constrains nothing about the `ReadState` it pushes. Changing its
      index to 0 still verifies.

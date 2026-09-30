@@ -541,12 +541,20 @@ impl<T: Storage> RawNode<T> {
 
     #[allow(clippy::new_ret_no_self)]
     /// Create a new RawNode given some [`Config`].
-    // [port, A2 trusted] see `Raft::new`
-    #[verifier::external_body]
+    // [A13 F4] Verified, and outside the gate: it promises the node's shape
+    // (`Raft::wf`), not `wf()` (the gate, the coupling, the certificates), which it
+    // does not establish (a `batch_append` configuration is accepted). The
+    // constructors the certificate covers are `new_gated` and `new_from_store`.
     pub fn new(config: &Config, store: T, logger: &Logger) -> (r: Result<Self>)
-        requires store.wf(), config.max_inflight_msgs <= usize::MAX / 2, config.applied < u64::MAX,
+        requires
+            config.id != 0,
+            store.wf(), config.max_inflight_msgs <= usize::MAX / 2, config.applied < u64::MAX,
+            config.election_tick <= usize::MAX / 2,
             store.spec_first_index() - 1 == store.spec_snapshot_index(), // [A10] `Raft::new`
-        ensures r is Ok ==> r.unwrap().wf(),
+            store.spec_hard_state() != (HardState { term: 0, vote: 0, commit: 0 }) ==>
+                store.spec_first_index() - 1 <= store.spec_hard_state().commit <= store.spec_last_index(),
+            store.spec_hard_state().term < u64::MAX,
+        ensures r is Ok ==> r.unwrap().raft.wf() && r.unwrap().raft.r.id == config.id && r.unwrap().records@.len() == 0,
     {
         assert_ne!(config.id, 0, "config.id must not be zero");
         let r = Raft::new(config, store, logger)?;

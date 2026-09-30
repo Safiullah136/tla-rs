@@ -129,6 +129,13 @@ pub open spec fn last_change(ccs: Seq<ConfChangeSingle>, id: u64) -> Option<Conf
     }
 }
 
+/// [A13 F1] Whether a batch removes the node somewhere (`RemoveNode`, at any
+/// position): a tracked node removed and then added again gets a fresh progress.
+pub open spec fn removed_in(ccs: Seq<ConfChangeSingle>, id: u64) -> bool {
+    exists|k: int| 0 <= k < ccs.len() && (#[trigger] ccs[k]).node_id == id
+        && ccs[k].change_type == ConfChangeType::RemoveNode
+}
+
 /// [A9-2] The nodes a batch names.
 pub open spec fn ids_of(ccs: Seq<ConfChangeSingle>) -> Set<u64> {
     ccs.map_values(|c: ConfChangeSingle| c.node_id).to_set()
