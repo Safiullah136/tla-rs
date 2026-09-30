@@ -691,9 +691,11 @@ contracts come first, because widening coverage on top of a wrong contract adds 
        gained empty arms.
      - **Checks.** The mutation now fails (`scripts/bench/raftrs/conformance/read_mutation.sh`). §7.4 item 12
        is the host contract. Details in `port-audit.md` §6.20.
-     - **Still open.** Linking the witnessed record to the composition's `ready_reads` history, so that the
-       linearizability theorem names the host's `ReadState` directly. It is a composition lemma; no port
-       change is needed.
+     - **Linked to the composition (same day).** `theorem_read_output` (`compose_bridge.rs`): a witnessed
+       output is a ready read of the distributed state with `snap <= index`. The witness became a segment
+       fact for it (`outputs.rs`), and `answer_reads` establishes it at its close. One hypothesis remains on
+       the port's side for a received answer: the receiving segment's label is not spontaneous, which the
+       port's closes satisfy but do not yet record; a `close_seg` precondition would close it.
 4. **F3: the LightReady output is outside the persistence certificates.**
    - **The gap.** `on_persist_ready` can commit and broadcast. Those Sends lie after the certificate of the
      Ready just persisted, and `advance_append` hands them out in the LightReady with no certificate covering

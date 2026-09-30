@@ -234,6 +234,21 @@ pub proof fn lemma_count_nonneg(sched: Seq<int>, i: int, k: int)
     if k > 0 { lemma_count_nonneg(sched, i, k - 1); }
 }
 
+/// [A13] A segment a server has run by step `k` ran at some earlier step.
+pub proof fn lemma_count_scheduled(sched: Seq<int>, i: int, k: int, k0: int)
+    requires 0 <= k <= sched.len(), 0 <= k0 < count(sched, i, k),
+    ensures exists|k1: int| 0 <= k1 < k && #[trigger] sched[k1] == i && count(sched, i, k1) == k0,
+    decreases k,
+{
+    if k > 0 {
+        if sched[k - 1] == i && count(sched, i, k - 1) == k0 {
+            assert(0 <= k - 1 < k && sched[k - 1] == i && count(sched, i, k - 1) == k0);
+        } else {
+            lemma_count_scheduled(sched, i, k - 1, k0);
+        }
+    }
+}
+
 /// Every step names a server that still has a segment to run.
 pub open spec fn sched_ok(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>) -> bool {
     forall|k: int| 0 <= k < sched.len() ==>
@@ -902,6 +917,32 @@ pub proof fn lemma_ds_at_props(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sc
     } else {
         lemma_ds_at_props(logs, n, cfg0, sched, k - 1);
         lemma_ds_step_next(logs, n, cfg0, sched, k - 1);
+    }
+}
+
+/// [A13] What a step adds to the ready reads: the segment's `ready_of`.
+pub proof fn lemma_ds_step_ready_reads(d: RaftDistributedState, logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, i: int, k: int)
+    ensures ds_step(d, logs, n, cfg0, i, k).ready_reads
+        == d.ready_reads.union(ready_of(d, i, seg_pre(logs[i], k), seg_post(logs[i], k))),
+{
+}
+
+/// [A13] The ready reads only grow along the schedule.
+pub proof fn lemma_ready_reads_monotone(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, sched: Seq<int>, k1: int, k2: int)
+    requires 0 <= k1 <= k2,
+    ensures ds_at(logs, n, cfg0, sched, k1).ready_reads.subset_of(ds_at(logs, n, cfg0, sched, k2).ready_reads),
+    decreases k2 - k1,
+{
+    if k2 > k1 {
+        lemma_ready_reads_monotone(logs, n, cfg0, sched, k1, k2 - 1);
+        let d = ds_at(logs, n, cfg0, sched, k2 - 1);
+        let i = sched[k2 - 1];
+        let k = count(sched, i, k2 - 1);
+        let log = logs[i];
+        assert(ds_at(logs, n, cfg0, sched, k2) == ds_step(d, logs, n, cfg0, i, k));
+        assert(ds_step(d, logs, n, cfg0, i, k).ready_reads
+            == d.ready_reads.union(ready_of(d, i, seg_pre(log, k), seg_post(log, k))));
+        assert(d.ready_reads.subset_of(ds_at(logs, n, cfg0, sched, k2).ready_reads));
     }
 }
 

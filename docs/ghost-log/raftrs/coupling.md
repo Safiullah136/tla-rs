@@ -492,7 +492,9 @@ When every node meets the four groups of conditions below:
   `composition.md`);
 - (A13) every `ReadState` a `Ready` hands out is a read the spec completed: a local read answered by the
   node itself, with the read index that read was queued with, or the answer a follower received from its
-  leader (`read_outs_ok_of`, `outputs.rs`, witnessed in the Ready's certificate log);
+  leader (`read_outs_ok_of`, `outputs.rs`, witnessed in the Ready's certificate log). Composed
+  (`theorem_read_output`, `compose_bridge.rs`), it is a ready read of the cluster, linearizable: nothing
+  beyond its index was committed anywhere when it was requested;
 - every `panic!` / `assert!` / `unwrap()` / `fatal!` in the verified code is proved unreachable.
 
 Liveness is not guaranteed: the proof says only "nothing wrong happens", not "what should happen eventually

@@ -2479,6 +2479,27 @@ impl<T: Storage> Raft<T> {
         &&& self.promotable_ok()
     }
 
+    /// [A13 F2] `inv_mid` without `read_outs_ok`: what `answer_reads` carries between
+    /// pushing a local read's output and closing the segment that witnesses it.
+    pub open spec fn inv_mid_no_outs(&self) -> bool {
+        &&& self.wf_sans_promotable()
+        &&& self.gate()
+        &&& self.c_bound()
+        &&& self.coupled()
+        &&& self.role_inv()
+        &&& self.wire_ok()
+        &&& log_inv(self.log@, self.c@)
+        &&& log_wf(self.log@)
+        &&& routed(self.log@)
+        &&& self.certs_ok()
+        &&& self.promotable_ok()
+    }
+
+    pub proof fn lemma_inv_mid_split(&self)
+        ensures self.inv_mid() <==> (self.inv_mid_no_outs() && self.read_outs_ok()),
+    {
+    }
+
     /// [A9] `inv_mid` without `promotable_ok`: what `apply_conf_change` has after the
     /// progress table changed and before `post_conf_change` sets `promotable` from it.
     pub open spec fn inv_mid_sans_promotable(&self) -> bool {
@@ -3717,6 +3738,7 @@ impl<T: Storage> Raft<T> {
             self.lemma_emit(l, ms, n0, ms.len() as int);
             assert(log_grows(l, self.log@)); // [A11]
             crate::ports::raftrs::certs::lemma_certs_grow(self.durable@, self.pending@, self.c@, self.universe(), l, self.log@);
+            assert(crate::ports::raftrs::outputs::openers_at_boundaries(self.log@)); // [A13 F2] W1 of `log_wf`
             crate::ports::raftrs::outputs::lemma_read_outs_grow(self.r.read_states@, l, self.log@); // [A13 F2]
             let e = self.log@;
             assert forall|i: int| 0 <= i < ms.len() implies self.wire_msg_ok(#[trigger] ms[i]) by {
@@ -3821,6 +3843,8 @@ impl<T: Storage> Raft<T> {
             let e = self.log@;
             assert(log_grows(l, e)); // [A11]
             crate::ports::raftrs::certs::lemma_certs_grow(self.durable@, self.pending@, self.c@, self.universe(), l, e);
+            assert(log_wf(e));
+            assert(crate::ports::raftrs::outputs::openers_at_boundaries(e)); // [A13 F2] W1 of `log_wf`
             crate::ports::raftrs::outputs::lemma_read_outs_grow(self.r.read_states@, l, e); // [A13 F2]
             if k >= 2 {
                 assert(replay(e) == append_state(s0, voters, *m, k));

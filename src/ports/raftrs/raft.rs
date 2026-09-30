@@ -2216,7 +2216,7 @@ impl<T: Storage> Raft<T> {
     // VotedFor) when the term changes, the vote tally (Set VotesGranted, and
     // the V1 shadow). The progress reset is unmarked bookkeeping; its effect
     // on the V2 view (every follower at 0) is what `become_leader` reads.
-    #[verifier::rlimit(60)] // [A8] the read reset; [A9] the configuration view reads the voters' ranks; the CommitInfo views (2026-09-24)
+    #[verifier::rlimit(120)] // [A8] the read reset; [A9] the configuration view reads the voters' ranks; the CommitInfo views (2026-09-24) // [A13] the read-output push lemma's case split per ghost push (from 60)
     pub fn reset(&mut self, term: u64)
         requires old(self).inv_core(), term < u64::MAX,
         ensures
@@ -4514,7 +4514,10 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         self.ghost_set(Ghost(LogField::ServedCtxs), Ghost(LogValue::VIntSet(self.served_g@)));
         let ghost s_settled = replay(self.log@);
         let ghost pre_loop = *self;
+        let ghost n0 = pre_loop.r.read_states@.len();
         proof {
+            assert(pre_loop.r.read_states@.take(n0 as int) =~= pre_loop.r.read_states@);
+            crate::protocol::Raft::ghost_log::lemma_log_grows_refl(pre_loop.log@);
             assert(pre_adv.wf());
             assert(pre_adv.gate_base());
             assert(pre_adv.reads_ok());
@@ -4528,7 +4531,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let mut j: usize = 0;
         while j < n
             invariant
-                self.inv_mid(), self.r.state == StateRole::Leader,
+                // [A13 F2] the outputs pushed here are witnessed only once the segment closes
+                self.inv_mid_no_outs(), self.r.state == StateRole::Leader,
+                self.r.read_states@.len() >= n0, self.r.read_states@.take(n0 as int) == pre_loop.r.read_states@,
+                forall|t: int| n0 <= t < self.r.read_states@.len() ==>
+                    exists|j: int| 0 <= j < popped.len() && (#[trigger] popped[j]).ctx == ctx_view((#[trigger] self.r.read_states@[t]).request_ctx@)
+                        && popped[j].read_index == self.r.read_states@[t].index as int && !popped[j].has_origin,
+                log_grows(pre_loop.log@, self.log@),
                 (self.c == pre_loop.c && self.universe == pre_loop.universe), self.voters() == voters, self.universe() == u, self.c@.my_id == rank(u, self.r.id),
                 self.r == (RaftCore { read_states: self.r.read_states, ..pre_loop.r }),
                 self.r.term as int == term,
@@ -4576,6 +4585,9 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 self.ghost_send(Ghost(rank(u, self.msgs@.last().to)), Ghost(msg_view(u, self.msgs@.last())));
                 proof {
                     self.lemma_wire_ok_send(pre_send, self.msgs@.last());
+                    // [A13 F2] the log grew by the send's record
+                    lemma_log_grows_push(pre_send.log@, self.log@.last());
+                    lemma_log_grows_trans(pre_loop.log@, pre_send.log@, self.log@);
                     let sent = self.msgs@.last();
                     assert(sent == pre_send.r.spec_sent(msg));
                     assert(sent.msg_type == MessageType::MsgReadIndexResp);
@@ -4604,24 +4616,22 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                 proof {
                     assert(rs.req.from == INVALID_ID || rs.req.from == pre_adv.r.id);
                     assert(!rv.has_origin);
-                    // [A13 F2] the output is the local read answered here
+                    // [A13 F2] the output is the local read `popped[j]` (witnessed at the close)
                     let out = self.r.read_states@.last();
                     assert(req0.entries@[0].data@ == pre_adv.r.read_only.ctx_at(j as int));
                     assert(ctx_view(out.request_ctx@) == rv.ctx);
                     assert(out.index as int == rv.read_index);
-                    assert(self.log@ == pre_call.log@);
-                    assert(seg_state(self.log@) == s0);
-                    assert(s0.pending_reads == reads0);
-                    assert(popped[j as int] == reads0[j as int]);
-                    lemma_read_ctxs_contains(popped, rv.ctx);
-                    assert(read_ctxs(popped).contains(rv.ctx));
-                    assert(replay(self.log@).served_ctxs.contains(rv.ctx));
-                    assert(crate::ports::raftrs::outputs::local_read_at(self.log@, rv.ctx, rv.read_index));
-                    crate::ports::raftrs::outputs::lemma_local_out(self.log@, out);
-                    assert(pre_call.read_outs_ok());
-                    crate::ports::raftrs::outputs::lemma_read_outs_push_out(pre_call.r.read_states@, self.log@, out);
                     assert(self.r.read_states@ == pre_call.r.read_states@.push(out));
-                    assert(self.read_outs_ok());
+                    assert(self.r.read_states@.take(n0 as int) =~= pre_call.r.read_states@.take(n0 as int));
+                    assert forall|t: int| n0 <= t < self.r.read_states@.len() implies
+                        exists|j2: int| 0 <= j2 < popped.len() && (#[trigger] popped[j2]).ctx == ctx_view((#[trigger] self.r.read_states@[t]).request_ctx@)
+                            && popped[j2].read_index == self.r.read_states@[t].index as int && !popped[j2].has_origin by {
+                        if t == self.r.read_states@.len() - 1 {
+                            assert(popped[j as int] == rv);
+                        } else {
+                            assert(self.r.read_states@[t] == pre_call.r.read_states@[t]);
+                        }
+                    }
                     let pt = popped.take(j as int + 1);
                     assert(pt.len() == j + 1);
                     assert(pt.drop_last() == popped.take(j as int));
@@ -4660,7 +4670,35 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             assert(LReadAnswer(s0, replay(self.log@), self.c@, cv, seg_sends(self.log@)));
             self.lemma_seg_dsts_ok_free(label);
         }
+        let ghost pre_close = *self;
         self.close_seg(Ghost(label));
+        // [A13 F2] the segment just closed witnesses every local read answered here; the
+        // earlier outputs' witnesses survive the log's growth
+        proof {
+            let l = self.log@;
+            let rs = self.r.read_states@;
+            assert(l.drop_last() =~= pre_close.log@);
+            assert(seg_state(pre_close.log@) == s0);
+            assert(s0.role is Leader);
+            assert forall|t: int| n0 <= t < rs.len() implies crate::ports::raftrs::outputs::read_out_ok(l, #[trigger] rs[t]) by {
+                let j = choose|j: int| 0 <= j < popped.len() && (#[trigger] popped[j]).ctx == ctx_view(rs[t].request_ctx@)
+                    && popped[j].read_index == rs[t].index as int && !popped[j].has_origin;
+                assert(popped[j] == reads0[j]);
+                assert(s0.pending_reads[j] == reads0[j]);
+                lemma_read_ctxs_contains(popped, popped[j].ctx);
+                assert(read_ctxs(popped).contains(popped[j].ctx));
+                assert(replay(l).served_ctxs.contains(ctx_view(rs[t].request_ctx@)));
+                crate::ports::raftrs::outputs::lemma_local_out_closed(l, rs[t], j);
+            }
+            assert(pre_loop.read_outs_ok());
+            crate::protocol::Raft::ghost_log::lemma_log_grows_push(pre_close.log@, l.last());
+            crate::protocol::Raft::ghost_log::lemma_log_grows_trans(pre_loop.log@, pre_close.log@, l);
+            crate::ports::raftrs::outputs::lemma_read_outs_grow(pre_loop.r.read_states@, pre_loop.log@, l);
+            crate::ports::raftrs::outputs::lemma_read_outs_extend(pre_loop.r.read_states@, rs, l);
+            assert(self.read_outs_ok());
+            self.lemma_inv_mid_split();
+            assert(self.inv_mid());
+        }
     }
 
 

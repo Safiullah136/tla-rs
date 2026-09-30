@@ -986,6 +986,32 @@ applied reaches its index, is `coupling.md` §7.4 item 12.
 Acceptance: `scripts/bench/raftrs/conformance/read_mutation.sh` applies the audit's patch to a copy and
 passes only if `handle_ready_read_index` fails with "postcondition not satisfied".
 
+**The link to the composition** (later the same day). The witness was restated so that the composition can
+consume it: both forms name a *segment* of the node's log (`read_out_at(log, k0, ctx, index)`), which is a
+fact about a prefix and so survives any growth of the log. A local read's segment is the closed one whose
+start state is a leader holding the read with this index and whose end state serves the context; the answer
+loop (`answer_reads`) carries `inv_mid_no_outs` while it pushes outputs and establishes the witnesses at its
+close. A received answer's segment is the one whose trigger is that receipt; the port knows it at the push,
+and a `Close` turns the open segment's witness into a closed one (`lemma_taken_read_seg_push`; an opener is
+pushed only onto a closed log, W1, where no open witness exists). `compose_bridge.rs` then proves
+`theorem_read_output`: under `theorem_compose`'s hypotheses, once the schedule has run the witness's segment,
+the distributed state records a ready read with this context and index, and `ReadyReadsOk` gives
+`snap <= index` (`ReadsLinearizable`). The local case goes through `ready_of` (the segment served a context a
+leader held; `ReadsWellFormed` makes the context unique in the queue); the received case through `causal`
+and `ReadRespsOk`. The received case takes one hypothesis the composition needs and the port does not yet
+record as a log invariant: the receiving segment's label is not spontaneous (a receive in the composition's
+sense). The port closes every group a read answer opens with `LearnCommit`, `LTakeReadAnswer` or the
+prelude's `LStepDown`, none spontaneous; recording that at `close_seg` is the remaining step.
+
+| Site | Change |
+|---|---|
+| `outputs.rs` | `local_read_seg`, `taken_read_seg` (trigger form), `seg_upto`, `read_answer_msg`; `lemma_boundaries_prefix` / `_increasing`, `lemma_group_trigger_prefix`, the push lemma (an opener only onto a closed log), the growth lemma (under W1), `lemma_local_out_closed`, `lemma_read_outs_extend` |
+| `coupling.rs` | `inv_mid_no_outs`, `lemma_inv_mid_split`; the two rewrites pass W1 to the growth lemma |
+| `raft.rs` `answer_reads` | the loop carries `inv_mid_no_outs` and the outputs' `(ctx, index)` against `popped`; the close witnesses them |
+| `ghost_log_compose.rs` | `lemma_count_scheduled`, `lemma_ds_step_ready_reads`, `lemma_ready_reads_monotone` |
+| `compose_bridge.rs` | `theorem_read_output` and its four helpers |
+| `raft.rs` `reset` | rlimit 60 → 120: the push lemma's precondition (an opener only onto a closed log) is one case split per ghost push, and `reset` pushes many; a split of `reset` would be a diff-2 change |
+
 | Site | Change |
 |---|---|
 | `protocol/Raft/read_index.rs`, `raft_refinement.rs`, `ghost_log.rs`, `ghost_log_compose.rs`, `refinement_proof/*` | `LTakeReadAnswer`: the action, its `LNextAtomic` disjunct, the `ReadIndexResp` dispatch, `StepKind::TakeReadAnswer`, the label `TakeReadAnswer` bound to a received `ReadIndexResp`; empty arms in the induction |
