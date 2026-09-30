@@ -1,0 +1,398 @@
+{
+  "noraft": {
+    "files": {
+      "node.rs": {
+        "blank": 151,
+        "comment": 745,
+        "code": 807,
+        "language": "Rust"
+      },
+      "log.rs": {
+        "blank": 79,
+        "comment": 543,
+        "code": 381,
+        "language": "Rust"
+      },
+      "message.rs": {
+        "blank": 27,
+        "comment": 60,
+        "code": 159,
+        "language": "Rust"
+      },
+      "action.rs": {
+        "blank": 19,
+        "comment": 94,
+        "code": 94,
+        "language": "Rust"
+      },
+      "config.rs": {
+        "blank": 16,
+        "comment": 91,
+        "code": 93,
+        "language": "Rust"
+      },
+      "quorum.rs": {
+        "blank": 11,
+        "comment": 12,
+        "code": 77,
+        "language": "Rust"
+      },
+      "lib.rs": {
+        "blank": 17,
+        "comment": 69,
+        "code": 63,
+        "language": "Rust"
+      },
+      "role.rs": {
+        "blank": 6,
+        "comment": 10,
+        "code": 17,
+        "language": "Rust"
+      }
+    },
+    "sum": {
+      "blank": 326,
+      "comment": 1624,
+      "code": 1691,
+      "nFiles": 8
+    }
+  },
+  "omnipaxos": {
+    "files": {
+      "storage/internal_storage.rs": {
+        "blank": 41,
+        "comment": 25,
+        "code": 474,
+        "language": "Rust"
+      },
+      "sequence_paxos/mod.rs": {
+        "blank": 29,
+        "comment": 49,
+        "code": 418,
+        "language": "Rust"
+      },
+      "sequence_paxos/leader.rs": {
+        "blank": 22,
+        "comment": 13,
+        "code": 381,
+        "language": "Rust"
+      },
+      "util.rs": {
+        "blank": 51,
+        "comment": 44,
+        "code": 378,
+        "language": "Rust"
+      },
+      "omni_paxos.rs": {
+        "blank": 38,
+        "comment": 107,
+        "code": 349,
+        "language": "Rust"
+      },
+      "ballot_leader_election.rs": {
+        "blank": 24,
+        "comment": 51,
+        "code": 276,
+        "language": "Rust"
+      },
+      "sequence_paxos/follower.rs": {
+        "blank": 16,
+        "comment": 18,
+        "code": 257,
+        "language": "Rust"
+      },
+      "messages.rs": {
+        "blank": 27,
+        "comment": 88,
+        "code": 231,
+        "language": "Rust"
+      },
+      "unicache/lru_cache.rs": {
+        "blank": 19,
+        "comment": 7,
+        "code": 192,
+        "language": "Rust"
+      },
+      "unicache/lfu/mod.rs": {
+        "blank": 33,
+        "comment": 3,
+        "code": 182,
+        "language": "Rust"
+      },
+      "storage/mod.rs": {
+        "blank": 40,
+        "comment": 61,
+        "code": 114,
+        "language": "Rust"
+      },
+      "storage/state_cache.rs": {
+        "blank": 9,
+        "comment": 22,
+        "code": 96,
+        "language": "Rust"
+      },
+      "unicache/lfu_cache.rs": {
+        "blank": 5,
+        "comment": 4,
+        "code": 88,
+        "language": "Rust"
+      },
+      "unicache/mod.rs": {
+        "blank": 15,
+        "comment": 25,
+        "code": 76,
+        "language": "Rust"
+      },
+      "errors.rs": {
+        "blank": 6,
+        "comment": 4,
+        "code": 56,
+        "language": "Rust"
+      },
+      "unicache/lfu/serialization.rs": {
+        "blank": 7,
+        "comment": 0,
+        "code": 56,
+        "language": "Rust"
+      },
+      "utils/ui.rs": {
+        "blank": 3,
+        "comment": 12,
+        "code": 31,
+        "language": "Rust"
+      },
+      "lib.rs": {
+        "blank": 5,
+        "comment": 21,
+        "code": 22,
+        "language": "Rust"
+      },
+      "utils/logger.rs": {
+        "blank": 5,
+        "comment": 1,
+        "code": 20,
+        "language": "Rust"
+      },
+      "utils/mod.rs": {
+        "blank": 0,
+        "comment": 2,
+        "code": 3,
+        "language": "Rust"
+      }
+    },
+    "sum": {
+      "blank": 395,
+      "comment": 557,
+      "code": 3700,
+      "nFiles": 20
+    }
+  },
+  "omnipaxos-runtime": {
+    "files": {
+      "actor.rs": {
+        "blank": 36,
+        "comment": 147,
+        "code": 538,
+        "language": "Rust"
+      },
+      "handle.rs": {
+        "blank": 25,
+        "comment": 83,
+        "code": 216,
+        "language": "Rust"
+      },
+      "event.rs": {
+        "blank": 6,
+        "comment": 44,
+        "code": 78,
+        "language": "Rust"
+      },
+      "traits.rs": {
+        "blank": 8,
+        "comment": 15,
+        "code": 23,
+        "language": "Rust"
+      },
+      "tokio_rt.rs": {
+        "blank": 5,
+        "comment": 1,
+        "code": 15,
+        "language": "Rust"
+      },
+      "lib.rs": {
+        "blank": 5,
+        "comment": 15,
+        "code": 13,
+        "language": "Rust"
+      }
+    },
+    "sum": {
+      "blank": 85,
+      "comment": 305,
+      "code": 883,
+      "nFiles": 6
+    }
+  },
+  "raft-io": {
+    "files": {
+      "node.rs": {
+        "blank": 123,
+        "comment": 615,
+        "code": 1227,
+        "language": "Rust"
+      },
+      "wal_log.rs": {
+        "blank": 30,
+        "comment": 76,
+        "code": 264,
+        "language": "Rust"
+      },
+      "log.rs": {
+        "blank": 33,
+        "comment": 193,
+        "code": 190,
+        "language": "Rust"
+      },
+      "types.rs": {
+        "blank": 23,
+        "comment": 247,
+        "code": 165,
+        "language": "Rust"
+      },
+      "message.rs": {
+        "blank": 15,
+        "comment": 317,
+        "code": 121,
+        "language": "Rust"
+      },
+      "config.rs": {
+        "blank": 18,
+        "comment": 161,
+        "code": 99,
+        "language": "Rust"
+      },
+      "error.rs": {
+        "blank": 17,
+        "comment": 102,
+        "code": 82,
+        "language": "Rust"
+      },
+      "lib.rs": {
+        "blank": 4,
+        "comment": 85,
+        "code": 46,
+        "language": "Rust"
+      },
+      "transport.rs": {
+        "blank": 8,
+        "comment": 74,
+        "code": 32,
+        "language": "Rust"
+      },
+      "rng.rs": {
+        "blank": 5,
+        "comment": 25,
+        "code": 26,
+        "language": "Rust"
+      },
+      "framing.rs": {
+        "blank": 4,
+        "comment": 53,
+        "code": 8,
+        "language": "Rust"
+      }
+    },
+    "sum": {
+      "blank": 280,
+      "comment": 1948,
+      "code": 2260,
+      "nFiles": 11
+    }
+  },
+  "toydb-raft": {
+    "files": {
+      "node.rs": {
+        "blank": 141,
+        "comment": 309,
+        "code": 704,
+        "language": "Rust"
+      },
+      "log.rs": {
+        "blank": 36,
+        "comment": 128,
+        "code": 206,
+        "language": "Rust"
+      },
+      "state.rs": {
+        "blank": 27,
+        "comment": 53,
+        "code": 132,
+        "language": "Rust"
+      },
+      "message.rs": {
+        "blank": 21,
+        "comment": 110,
+        "code": 77,
+        "language": "Rust"
+      },
+      "mod.rs": {
+        "blank": 7,
+        "comment": 245,
+        "code": 14,
+        "language": "Rust"
+      }
+    },
+    "sum": {
+      "blank": 232,
+      "comment": 845,
+      "code": 1133,
+      "nFiles": 5
+    }
+  },
+  "pins": {
+    "noraft": "f21ec1664b4397899d917714a730570bf5dc4f1f 2026-08-22T16:41:18+09:00",
+    "crabka-raft": "698930e5f2a80d8daefb5c33432da2829324146f 2026-09-12T18:36:30-04:00",
+    "ditsing--ruaft": "f5ff46482ac4562d67d177f0f72d4ad6fbd9bf57 2024-01-28T08:38:16-08:00",
+    "tsoracle-driver-paxos": "8fe518e680e82a1114e3e5441ceced83ab824753 2026-09-24T19:20:39-07:00",
+    "al8n--ruraft": "482f88ea7a5ecd84db21dfe0750f3e8fa2cb261c 2024-04-18T02:17:54+08:00",
+    "spacewalkhq--raft-rs": "d6ddebb30a790ca7975c81aa76eef2851ca39d3e 2026-02-09T23:04:10+05:30",
+    "rufton": "345623710464c890844419b454fbd1d7491244cc 2026-02-16T19:09:32+09:00",
+    "raft-io": "0e5072dee8400772b01898c524946a5bff7a1e43 2026-06-17T04:24:30-04:00",
+    "raftlog": "25d663b3e8eda35224cd666e1f1ef05b44ace884 2021-10-12T11:20:11+09:00",
+    "omnipaxos": "e48d757fea99fdc21879680eea850deee358e1a4 2026-09-25T16:29:51+02:00",
+    "erikgrinaker--toydb": "0f42c9fc3b5cfc4327b7da95417459ef8a21a006 2026-07-28T00:09:08+02:00",
+    "zsumz--rafter": "021f4f9bb2f6960cb75b24f5a627f1872a12d430 2026-09-22T09:57:42-05:00",
+    "haraldng--omnipaxos": "e48d757fea99fdc21879680eea850deee358e1a4 2026-09-25T16:29:51+02:00",
+    "paxakos": "b9b4461d2f451b1de54f5a6c0b34851b6f5b2ba9 2023-01-15T18:58:24+01:00",
+    "sukari": "5551eb850a63efc1d0186c62bfd64cc9e7939b05 2026-08-18T09:07:47+09:00"
+  },
+  "observed_at": "2026-09-30",
+  "crate_observations": {
+    "noraft": {
+      "downloads": 4427,
+      "recent_downloads": 2987,
+      "reverse_dependencies_total": 2,
+      "source": "https://crates.io/api/v1/crates/noraft"
+    },
+    "omnipaxos": {
+      "downloads": 31191,
+      "recent_downloads": 5831,
+      "reverse_dependencies_total": 6,
+      "source": "https://crates.io/api/v1/crates/omnipaxos"
+    },
+    "raft-io": {
+      "downloads": 191,
+      "recent_downloads": 35,
+      "reverse_dependencies_total": 0,
+      "source": "https://crates.io/api/v1/crates/raft-io"
+    }
+  },
+  "validation": {
+    "noraft": {
+      "command": "cargo test -p noraft --test test_scenario",
+      "passed": 22,
+      "failed": 0,
+      "old_version_replay": false
+    }
+  }
+}
