@@ -658,6 +658,82 @@ searches:
 - MinBFT is a research backup, if current use can be shown.
 - Malachite's sync subsystem is a candidate only if a sync subprotocol is accepted as a case study.
 
+## 5c. Spec-to-implementation track: an academic protocol, verified and faster (2026-09-30)
+
+The last direction, set by the user on 2026-09-30. It shows the method's other value: developing an
+implementation from a spec, not verifying an existing one.
+
+**The case study has four steps.**
+1. Write an abstract, model-checkable spec of an academic protocol.
+2. Let the transpiler (the AutoMan reimplementation in `transpiler/`) generate a basic verified implementation.
+3. Use the ghost log to develop a performant verified Rust implementation with batching, pipelining and
+   persistence optimisations.
+4. Beat the authors' unverified implementation on their own benchmark.
+
+**Constraints from the user:**
+- Not Raft: the paper already has too many Raft case studies.
+- Multi-Paxos-family protocols are welcome, but not generated from the repository's RSL spec. That spec was
+  debugged against an implementation and is not abstract.
+- The spec may be rewritten from scratch.
+
+Only RSL and Raft in the repository have a spec, a proof and generated code today, so the chosen protocol
+needs a new spec and a new safety proof.
+
+Three surveys covered leader-based Paxos variants, leaderless and fast-path protocols, and other academic
+replication protocols. Notes, and the WPaxos counterexample below, are in
+`selection-evidence/spec-to-impl-2026-09-30/`, in the subdirectories `leader-paxos/`, `leaderless/` and
+`other-replication/`.
+
+**A finding along the way: the authors' WPaxos TLA+ is unsafe.**
+- **The spec:** `ailidani/paxi` `tla/wpaxos.tla` at `6823d0b`, which the TPDS'19 paper says was verified by
+  model checking.
+- **The violation:** its live `Safety` invariant requires all commit messages for an object and slot to carry
+  the same value, and it fails. Phase-1b messages carry only a slot number, not the acceptor's accepted votes,
+  so a second leader never recovers a committed value.
+- **Reproduced by us:** we fetched the upstream file (byte-identical to the survey's copy) and ran TLC with the
+  authors' constants (`Z=2, F=0, f=1, Objects={a,b}, MaxSlot=2`), a directed 18-step scenario and deadlock
+  checking off. The final state holds two commit messages for object `b`, slot 1, with values
+  `<<1,<<1,1>>>>` and `<<1,<<2,1>>>>`.
+- **Why plain search missed it:** the violation is 36 PlusCal steps deep.
+- **Scope:** the Go implementation's `P1b` does carry the log, so the bug is in the spec only. It has not been
+  reported upstream.
+
+### Candidates
+
+| Protocol | Spec source | Authors' implementation | Published performance | Headroom and fairness | Main risk |
+|---|---|---|---|---|---|
+| **EPaxos**, via **EPaxos\*** (Ryabinin, Gotsman, Sutra, OPODIS 2025; arXiv 2511.02743, "Making Democracy Work: Fixing and Simplifying Egalitarian Paxos") | EPaxos\*'s TLA+ (616 lines, TLC-checked at 3 processes with Agreement and Visibility) and hand proofs. The original authors' TLA+ (718 lines, commit protocol only, no config) contains the ballot bug found by Sutra (IPL 2020) | efficient/epaxos (Go, 2013; 635★): ~1.6K lines of protocol code; durability is an fsync inside every handler, and the log is truncated at startup. A corrected EPaxos in imdea-software/swiftpaxos (Go, 2026, builds) | SOSP'13 LAN experiments: unbatched up to ~50K req/s, batched ~500K, durable ≤1.8K (read from charts) | Large; also beat the corrected swiftpaxos EPaxos, so the win is not only against a 2013 prototype | Proof effort, roughly 2–3× Multi-Paxos: recovery with fast ballots, cross-instance visibility, and the same order of conflicting commands under SCC-based execution. Keep dependency compaction out (Whittaker's bug) |
+| **Summerset MultiPaxos with leader leases**, stretching to **Bodega** (Hu et al., OSDI 2026) | The authors' PlusCal/TLA+: MultiPaxos 244 lines with refinement to consensus, an SMR-style version with linearizability (646), a leased version (1,224); TLC over 11.2 billion states. Bodega 1,449 lines, 4.27 billion states | josehu07/summerset (async Rust, maintained; ~3K lines per protocol) | Normalised throughput; WAN and netem; 1 ms batching; fsync off by default | Moderate; Rust against Rust removes the language excuse. Wins must come from LAN throughput, fsync on and no fixed batch timer | Headroom; Bodega's leases need a time argument |
+| **Rabia** (Pan et al., SOSP'21; named by two surveys) | The authors' Ivy (384 lines) and Coq (247 lines) machine-checked proof of the one-instance core; the replication layer is pseudocode | haochenpan/rabia (Go, 2023; builds; artifact-evaluated; no pipelining) | ~400–450K req/s batched on 3 GCP VMs (read from charts) | High, but the baseline is known to be weak | Randomised, not Paxos-family; the pipelined replication spec is ours |
+| Compartmentalized MultiPaxos (Whittaker et al., VLDB'21) | None from the authors (prose) | frankenpaxos (Scala/JVM, unmaintained since 2022) | Batched MultiPaxos 200K → 800K cmd/s on ~15 machines | Large; could be read as Rust against the JVM | No spec |
+| NOPaxos (Li et al., OSDI'16) | The authors' TLA+ for the whole protocol (648 lines, model-checked) | C++ (single-threaded replica; software sequencer shipped) | ~240K ops/s null RPC, 5 replicas, 10 GbE, with the hardware sequencer | High | Ordered delivery by the sequencer is an unverified environment assumption; compare against the software sequencer |
+| WPaxos and PigPaxos (Paxi, Go) | WPaxos TLA+ is unsafe (above); PigPaxos has none | Paxi: HTTP clients, gob encoding, no batching | WAN or 25-VM benchmarks | Very large, but beating a strawman proves little | Weak baseline |
+| Nezha, Tempo (fantoch, Rust), BPaxos, Omni-Paxos, Hermes | TLA+ (Nezha 1,499 lines, BPaxos, Omni-Paxos, Hermes), none (Tempo) | various | — | — | Nezha needs commercial clock sync; Tempo's baseline is a multi-worker Rust runtime; Hermes needs RDMA; Omni-Paxos's log protocol is Raft-like |
+
+Rejected, with reasons in the notes:
+- no authors' formal spec: Mencius, Quorum Leases, SwiftPaxos, Gryff, CRAQ, Derecho, Caesar, Atlas, CURP;
+- no usable implementation: Zeus, Caesar, Atlas;
+- already verified: TAPIR, where MIT reports a verified system that matches it;
+- not academic: Accord.
+
+**No mechanized proof or verified implementation of any EPaxos-family protocol was found.** The August 2026
+consensus-verification SoK lists no leaderless entries. efficient/epaxos has three open safety reports and one
+liveness report from December 2025, none answered by a maintainer: #26, #27, #28, #29.
+
+### Recommendation for this track
+
+1. **EPaxos (EPaxos\*'s simple variant).**
+   - **Why:** it is the best-known academic protocol with no verified implementation. Its authors' spec and
+     code have documented bugs. EPaxos\* gives a corrected, abstract, TLC-checked spec with hand proofs to
+     build on.
+   - **Benchmarks:** the SOSP'13 LAN experiments, with batching and durable mode.
+   - **Baselines:** efficient/epaxos, and swiftpaxos's corrected EPaxos.
+   - **The transpiler step:** it has generated an EPaxos-shaped toy spec before (`src/protocol/EPaxos`).
+   - **Risk:** proof effort.
+2. **Summerset MultiPaxos with leases** if a Multi-Paxos-family protocol is preferred. It is the only
+   candidate with model-checked TLA+ for exactly the protocols a maintained implementation runs.
+3. **Rabia** as a lower-proof-cost alternative.
+
 ## 6. Evidence boundary and open questions
 
 **Done:**
