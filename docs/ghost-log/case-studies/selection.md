@@ -532,15 +532,33 @@ A separate direction from §1–§5, set by the user on 2026-09-30:
 - not very mature, and preferably a consensus or distributed protocol;
 - a high chance of implementation errors.
 
-Criteria 5 (impact) and 6 (evaluation) weigh less here, but a zero-user toy is still out. Three parallel
-surveys covered:
-- Raft implementations (59 repositories cloned);
-- non-Raft consensus and replication (21 code bases measured);
-- other distributed protocols (about 540 repositories and 1,240 crates searched).
+Criteria 5 (impact) and 6 (evaluation) weigh less here, but a zero-user toy is still out.
 
-Each surveyed candidate got a manual bug pass against the classic mistakes of its protocol family. Notes,
-tests, patches and outputs are in `selection-evidence/young-2026-09-30/`, in the subdirectories `raft/`,
-`nonraft/` and `other/`.
+**Two independent surveys are merged here.**
+- **Ours**, with a manual bug pass. Three surveys cover Raft (59 repositories cloned), non-Raft consensus and
+  replication (21 code bases measured), and other distributed protocols (about 540 repositories and 1,240
+  crates searched). Each candidate was checked against the classic mistakes of its protocol family, with
+  tests where cheap.
+- **Round 5**, a separate session's survey of the same direction. It had no bug pass, but applied the hard
+  criteria more strictly and added candidates. Its documents are in git history at `e2d36df1`.
+
+Evidence is in `selection-evidence/young-2026-09-30/`: `raft/`, `nonraft/` and `other/` hold our notes,
+tests, patches and outputs; `round5/` holds round 5's pinned commits, counts and count scripts.
+
+**Round 5's conclusion that no new reachable safety bug was found is superseded.** Round 5 did no bug search.
+The noraft and omnipaxos bugs below reproduce on the same commits it pinned.
+
+**How the criteria are applied here,** taken from round 5 where it was stricter:
+- **Async inside the core.** Async that interleaves protocol state inside the core does not count as host,
+  even on one thread. This covers Iggy's `Cell`/`RefCell` state behind `&self` with awaits between steps, and
+  Malachite's coroutine effects in `core-consensus`.
+- **Scope of shape checks.** A clean grep of the chosen directory does not cover its dependencies. Atomics
+  reached through a default feature count; iroh-gossip's `metrics` is an example.
+- **Maturity is a filter, not evidence of bugs.** Being 0.x, having few tests or having many `unwrap`s shows
+  nothing by itself, and an existing simulator does not exclude a candidate.
+- **Panic freedom comes with a fault model.** Before claiming no panics, state what is allowed: configuration,
+  membership and authentication, loss, reordering and duplication, crash and recovery, numeric bounds, and
+  storage errors. Crash-fault Raft and Byzantine inputs are different models.
 
 **Status of the bugs.** These bugs were found by reading and testing, not by the verifier. A pilot's job is to
 show that the refinement fails exactly there: the verifier first, then the witness, as in raft-rs. Only then
@@ -548,7 +566,7 @@ can a bug be written up as found by the method. Otherwise it is written up as a 
 the fixed version excludes. Nothing has been reported upstream.
 
 **Re-run by us** on fresh copies of the pinned clones:
-- **noraft.** A committed entry (2,4) is missing from the term-5 leader's log after a restart.
+- **noraft.** Committed position (2,4) carries term 1 in the term-5 leader's log after a restart.
 - **omnipaxos**, release build. Index 0 is reported as decided `V(100)` by one node and `V(0)` by another.
 - **rbft.** Four honest nodes seal different blocks at height 1 when messages are lost; no node is Byzantine.
   The repository's cargo configuration asks for `clang`, so the build used the system linker. Protocol code
@@ -556,29 +574,89 @@ the fixed version excludes. Nothing has been reported upstream.
 
 The other bugs marked "test" below were confirmed by the surveys' tests and not re-run by us.
 
+**Upstream status, checked 2026-09-30** against each repository's issue and pull-request lists and keyword
+searches:
+- **noraft N1** is unreported. noraft has never had an issue, and its HEAD `f21ec166` (2026-08-22) is the
+  commit we reproduced on.
+- **raftbare's N3** was fixed by the author in noraft PR #22 without an issue. The published crate raftbare
+  0.2.2 still has it.
+- **omnipaxos's snapshot bug.** Its symptom is open issue #152 (2025-02-05), attributed there to Unicache; we
+  reproduce it without Unicache.
+- **omnipaxos's agreement violation** is unreported. The nearest items are #129 (storage trim length) and the
+  unmerged PR #160.
+- **rbft, nodedb-raft, kaya-raft, kube-leader-election, Nisshi, Hiqlite and toydb** have no matching reports.
+  nodedb's safety epic #165 even states that ReadIndex closed the read hole.
+- **Malachite's WAL issue** is known as #1445.
+
+### Candidates
+
 | Candidate | Protocol | Pinned | Users | Core (code) | Shape | Bugs (test = reproduced by a test) | Spec |
 |---|---|---|---|---|---|---|---|
-| **sile/noraft** | Raft (joint consensus, learners, snapshots) | `f21ec166` | 54★, 4.4K downloads; only the author's own crates | 1,691 | no_std, `forbid(unsafe)`, no I/O, 0 async | **N1** (test, end to end): two AppendEntries handled in one action batch are merged into a malformed append (`action.rs:135`, `log.rs:611-625`); the node acknowledges an entry it never persists, and after a restart a committed entry is lost. The predecessor raftbare 0.2.2 (still published) also compares only the last index in the election restriction (N3, test) | ours, reused; three widenings (term markers as entries, truncation without append, the vote overwrite) |
-| **haraldng/omnipaxos** | Sequence Paxos | `e48d757f` | 224★, 31K downloads, 0.2.3 released 2026-09-24; used by tsoracle | 3,700 | 0 async, `unsafe`, atomics (2 mutexes in the logger) | **agreement** (test): after `trim`, resyncing a stale follower from below the compacted index without clamping `decided_idx` makes it report a different decided value; **snapshot** (test): `sync_log` stores the new `decided_idx` before snapshotting, so a snapshot contains never-chosen entries, matching open issue #152 | the authors' paper proof and TLA+, neither covering trim or snapshots |
+| **sile/noraft** | Raft (joint consensus, learners, snapshots) | `f21ec166` | 54★, 4,427 downloads; its two dependents (rufton, sukari) are the author's own | 1,691 | no_std, `forbid(unsafe)`, no I/O, 0 async | see below | ours, reused; three widenings (term markers as entries, truncation without append, the vote overwrite) |
+| **haraldng/omnipaxos** | Sequence Paxos | `e48d757f` | 224★, 31K downloads, 0.2.3 released 2026-09-24; used by tsoracle (independent) | 3,700 (sync core) | sync core: 0 async, `unsafe`, atomics; the logger's mutex is off by default | see below | the authors' paper proof and TLA+, neither covering trim or snapshots |
 | NodeDB `nodedb-raft` | Raft (pre-vote, check-quorum, single-server changes, learners, snapshots, ReadIndex) | `e235fe55` | 201★; used by NodeDB | 2,103 | 0 async in the core; reads `Instant::now` | D1 (test): no stale-term filter on append responses, so a late ack commits an entry held by 2 of 5; D2/D3 (test): ReadIndex without a current-term commit and with stale acks; D4 (test): snapshot install keeps a divergent suffix | ours, reused; licence BUSL |
 | raylsnetwork/rbft | QBFT | `9312413a` | 15★, no users found, idle since 2026-03-20 | 2,968 | 0 async, `unsafe`, atomics | **fork** (test): proposal justification ignores round changes prepared for another block; an honest leader abandons a prepared value | ConsenSys's Dafny spec with a machine-checked proof, which the code claims to translate |
 | Nisshi (formerly Tansu) group coordinator | Kafka consumer-group membership with generation fencing over a CAS store | `16d19ced` | 1,875★ | 2,822 | storage calls inside transitions (38 `async fn`) | N1/N2 (test): an offset commit rejected with `UnknownMemberId` is written anyway | Kafka's protocol; ours |
-| circlefin/malachite | Tendermint | `72143f6c` | 459★; Arc, Starknet pathfinder | 5,887 | coroutine effects, no I/O | a sync commit certificate is not written to the WAL (core-level test; known upstream as #1445) | Quint in repo |
-| toydb, kaya-raft, trembita, raftlog, Aditya-1304/raft, Hiqlite `dlock`, kube-leader-election | — | see notes | — | — | — | toydb: two restart panics (test); kaya-raft: `div_ceil(2)` quorum for even sizes (test) and more; kube-leader-election: split brain on takeover without a precondition (test, fake API server); Hiqlite: waiters promoted on each node's clock (handler-level test) | — |
+| circlefin/malachite, sync subsystem | Tendermint | `72143f6c` | 459★; Arc, Starknet pathfinder | 4,178 (`core-{driver,state-machine,votekeeper,types}`) | sync, `forbid(unsafe)`; `core-consensus` (3,224 lines, 34 coroutine `async fn`) holds real decisions and is out | a sync commit certificate is not written to the WAL (core-level test; known as #1445). Also recorded, not re-run: #1240 (proposer mismatch panic on catch-up), #1206, #1573 (engine layer) | Quint in repo |
+| abcperf/minbft | MinBFT (needs a trusted USIG) | `16279183` | 8,952 downloads; academic use through ABCperf; no commit since 2024-05 | 5,690 | sync, 0 async, no shared state | none confirmed; audit points in new-view handling and the USIG ordering queue | the MinBFT paper; safety depends on the USIG assumption |
+| toydb, kaya-raft, trembita, raftlog, Aditya-1304/raft, raft-io, Hiqlite `dlock`, kube-leader-election | — | see notes | — | — | — | toydb: two restart panics (test); kaya-raft: `div_ceil(2)` quorum for even sizes (test) and more; kube-leader-election: split brain on takeover without a precondition (test, fake API server); Hiqlite: waiters promoted on each node's clock (handler-level test); raft-io (`0e5072de`, created 2026-05, 191 downloads): watch only | — |
 
-**Recommendation for this track.**
-1. **noraft first.** Our Raft spec and safety proof carry over, and only the port and instrumentation are
-   new. The code has the ideal shape. The bug sits on the persistence boundary that A11's certificates
-   model, so the refinement should fail exactly at the acknowledgement of an unpersisted entry.
-   Weakness: real users are few.
-2. **omnipaxos second.** It is a different protocol with real, if small, adoption and an active release,
-   and it has a confirmed agreement violation. We must write the spec for trim, snapshots and log
-   synchronisation.
-3. **nodedb-raft as a third Raft variant** if its BUSL licence allows publishing a port. It has the richest
+**noraft bugs:**
+- **N1 (test, end to end).**
+  - Two AppendEntries handled in one action batch are merged into a malformed append (`action.rs:135`,
+    `log.rs:611-625`). The node acknowledges an entry it never persists, and after a restart a committed
+    log position is lost.
+  - `LogEntry::Command` is a unit value, and the host keeps command payloads. So N1 is a log-level violation
+    (log matching and leader completeness over positions and terms). Stating it as a lost client write needs
+    a host contract that binds payloads to (term, index).
+  - noraft is not thinly tested: tests and property-based tests are 4,197 code lines, including a cluster
+    safety PBT; its scenario tests (22) pass at HEAD. They miss N1 because the PBT never checks the contents
+    of an append action.
+- **N3 (test), in the predecessor.** raftbare 0.2.2 compares only the last index in the election restriction.
+
+**omnipaxos bugs:**
+- **Agreement (test).** After `trim`, resyncing a stale follower from below the compacted index without
+  clamping `decided_idx` makes it report a different decided value.
+- **Snapshot (test).** `sync_log` stores the new `decided_idx` before snapshotting, so a snapshot contains
+  never-chosen entries. This matches open issue #152.
+- **Scope.** The core panics on storage errors (24 `expect(READ_ERROR_MSG / WRITE_ERROR_MSG)`), so panic
+  freedom holds only in a fail-stop storage model unless the code changes. The async runtime added in PR #170
+  (883 code lines) carries protocol meaning (`append_notify`, index assignment) and is outside a proof of the
+  sync core.
+
+### Examined and not promoted
+
+| Candidate | Reason |
+|---|---|
+| Apache Iggy VSR (`3a00b5ba`) | VSR shipped in the standard server with 0.9.0 (2026-09-21), so "clustering unreleased" in earlier notes is out of date. Excluded on shape: protocol state in `Cell`/`RefCell` behind `&self`, 17 non-test `async fn`, and an `await` between a check and a state change (`rollback_pipelined_prepare`); also a deterministic simulator already exists. Its history (#3824, #4073) is strong bug evidence |
+| iroh-gossip (`2885dd9f`) | 1,847 code lines, clean except the default `metrics` feature (atomic counters). Safety is local: broadcast integrity, topic isolation, stale-neighbour handling. Open PR #163 (a stale neighbour's control message re-adds a removed peer to the broadcast sets) is a lead to watch |
+| foca (`9b9963a2`) | The cleanest sequential core (2,274 code lines, `no_std`, `forbid(unsafe)`), with the author's own no-panic promise. But it is 2.0, maintained since 2021 and well tested, so it is not young; its safety (identity and incarnation ordering) is local |
+| webrtc-rs/signaling (`cb04eac2`) | New (2026-07), 3,204 code lines, an authority core with epochs and a join barrier; the worker side is async with an atomic ID counter, and it has one downstream (AppRTC) and 221 downloads |
+| hbbft (DMD fork), hotstuff_rs, Hotmint, hyperscale-rs, Commonware, AlephBFT, chitchat, PgDog, spacewalkhq/raft-rs, ruraft, ruaft, paxakos, rafter, Crabka KRaft | `unsafe` (hotstuff_rs), shared state or async decisions (Hotmint, Commonware, AlephBFT, chitchat, PgDog, spacewalkhq), size (hyperscale-rs), or no maintenance or use; reasons in the round-5 history and our notes |
+
+### Recommendation for this track
+
+1. **noraft first.**
+   - **Why:** our Raft spec and safety proof carry over; only the port and instrumentation are new. N1 sits on
+     the persistence boundary that A11's certificates model, so the refinement should fail exactly at the
+     acknowledgement of an unpersisted entry.
+   - **Scope to state:** the claim is log-level; value-level claims need the payload contract above.
+   - **Weakness:** real users are few.
+2. **omnipaxos second.**
+   - **Why:** a different protocol, independent adoption (tsoracle), an active release, and a confirmed
+     agreement violation.
+   - **Cost:** we write the spec for trim, snapshots and log synchronisation, and state the storage fault
+     model.
+3. **nodedb-raft as a third Raft variant**, if its BUSL licence allows publishing a port. It has the richest
    feature overlap with our spec and four confirmed bugs.
 
-rbft has the most striking bug and the best spec source, a Dafny proof, but no users. It is a short example
-at most, like kube-leader-election.
+**Short examples at most:**
+- rbft has the most striking bug and the best spec source, a Dafny proof, but no users.
+- kube-leader-election.
+
+**If the scope widens:**
+- MinBFT is a research backup, if current use can be shown.
+- Malachite's sync subsystem is a candidate only if a sync subprotocol is accepted as a case study.
 
 ## 6. Evidence boundary and open questions
 
