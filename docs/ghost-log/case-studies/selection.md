@@ -31,6 +31,44 @@ where a fact carries over.
 not part of this paper. This is a selection study: nothing below has been ported, specified, proved or
 benchmarked, and no candidate is claimed to meet all nine required criteria before a pilot has run.
 
+## 0. Current plan: five case studies (user, 2026-09-30)
+
+| Direction | Case study | Spec it refines | Status |
+|---|---|---|---|
+| 1. Verify a mature system | tikv/raft-rs | Raft (ours, proved) | done (A0–A12) |
+| 1. Verify a mature system | Timely dataflow progress tracking (§4.1) | Timely progress (new; port the authors' Isabelle/TLAPS proofs) | to start: phase 1 |
+| 2. Verify an immature system, find bugs | sile/noraft (§5b) | Raft (ours), widened three ways | to start |
+| 2. Verify an immature system, find bugs | omnipaxos (§5b) | Multi-Paxos (new), widened for Sequence Paxos's trim, snapshots and log synchronisation | after the Paxos spec |
+| 3. From a spec to a verified, performant implementation | Multi-Paxos (§5c) | Multi-Paxos (new; proof shape from Chand, Liu, Stoller, FM 2016) | after the Paxos spec |
+
+**Two specs, each refined by two implementations.** The Raft spec is refined by raft-rs and by noraft; the new
+Multi-Paxos spec by our performant implementation and by omnipaxos. With Timely, five case studies need three
+specs and three safety proofs, of which Raft's exists. The shared specs are also the paper's answer to "was the
+spec trimmed to fit the code?": one abstract spec accepts implementations by different authors at different
+maturity.
+
+**Order.**
+1. **Multi-Paxos spec and its safety proof.** It is the critical path, since it unblocks two case studies.
+2. **noraft,** in parallel. It is cheap, since the Raft spec and proof carry over, and it tests early whether the
+   Raft spec is abstract enough.
+3. **Timely phase 1,** in parallel. Settle the overlap question with the ETH group, the boundary and the
+   integration route first (§3).
+4. **omnipaxos and the performant Multi-Paxos,** both on the Paxos spec. The performant one is benchmarked
+   against Summerset MultiPaxos, with Compartmentalized MultiPaxos as the stretch target.
+
+**Risks and fallbacks.**
+- **Four of five are consensus protocols,** so reviewers may ask whether the method only works for consensus.
+  Timely is the answer. If its phase 1 fails (overlap, or frontier safety cannot be reached), sctp-proto
+  (§4.2) replaces it; it is also not consensus.
+- **For the omnipaxos slot, nodedb-raft** is a fallback bug-hunting candidate if its BUSL licence allows
+  publishing a port.
+- **Rabia** is the cheaper-proof fallback for direction 3.
+
+**Presentation.** OSDI's page limit does not allow five equally deep case studies. Two are deep, one for each
+kind of value of the method: raft-rs (verifying existing code) and the performant Multi-Paxos (developing
+from a spec). Three are shorter, each making one point: noraft and omnipaxos (bugs found), Timely (beyond
+consensus).
+
 ## 1. Criteria (fixed 2026-09-29)
 
 Criteria 1–9 are required; 10 and 11 break ties.
