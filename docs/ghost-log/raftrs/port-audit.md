@@ -1013,8 +1013,19 @@ certificate with commit 1. We took the audit's option (a).
 - **rlimit.** `ready()` needs rlimit 20 (the F2 and F3 clauses).
 
 Differential configuration 11 sends a leader's messages before persisting, which is outside B45. It is now
-labelled a fidelity test only. Still open: a bridge from the host's storage operations to `restart_cert_ok`.
-`new_from_store` still takes the certificate as a ghost precondition.
+labelled a fidelity test only.
+
+**The bridge to `restart_cert_ok`** (later the same day). `new_from_store` takes the certificate it resumes
+from as a ghost precondition. `RawNode::lemma_restart_cert_of_store` now states what discharges it, in storage
+terms: a certificate the node handed out (`cert_ok_of` for the cluster and this id), a store that passes
+`restart_store_ok` and holds the certificate's hard state and log, a stored `ConfState` that is the
+certificate's applied configuration (the initial one when no change was applied), and an applied index that
+does not run past a configuration entry the certificate has not applied. Everything else `restart_cert_ok`
+asks for follows from the certificate; the one step is the zero hard state, whose store starts at 1. The
+hypotheses are B46 and B47 restated, so a host that keeps the durable certificate (ghost) beside its store
+proves the precondition instead of assuming it. A host written in Verus that does so, with the certificate
+carried across `on_persist_ready`, is the remaining step; the runnable host (`host_common.rs`, erased Rust)
+and the differential harness restart through the ungated `RawNode::new`.
 
 | Site | Change |
 |---|---|

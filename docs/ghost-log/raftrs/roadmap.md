@@ -712,7 +712,10 @@ contracts come first, because widening coverage on top of a wrong contract adds 
        (§7.4 item 11). The runnable host now does so.
      - `on_persist_ready` retires every certificate up to the reported number.
      - Configuration 11 is labelled a fidelity test.
-     - Still open: the bridge from host storage to `restart_cert_ok`. Details in `port-audit.md` §6.20.
+     - The bridge from host storage to `restart_cert_ok`: `lemma_restart_cert_of_store` (B46, B47 in storage
+       terms). What remains is a host in Verus that carries the durable certificate and calls
+       `new_from_store` through it; the runnable host and the harness restart through `RawNode::new`.
+       Details in `port-audit.md` §6.20.
    - **Differential configuration 11.** It sends a leader's messages before persisting, which is outside the
      crash gate (B45). Either restrict it to the gate or relabel it as a fidelity test only.
 5. **Contract-conformance tests for trusted bodies.** Differential tests run the same code on both sides, so

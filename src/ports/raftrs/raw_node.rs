@@ -807,6 +807,51 @@ impl<T: Storage> RawNode<T> {
         &&& (v.conf_index == 0 ==> cs.voters@.to_set() == u && cs.voters_outgoing@.to_set() == Set::<u64>::empty())
     }
 
+    /// [A13 F3] The bridge from the host's store to `restart_cert_ok`: a certificate this
+    /// node handed out (`cert_ok_of`, for the cluster `u` and this id) plus what the host
+    /// must have stored and done, stated in storage terms, give the restart constructor's
+    /// ghost precondition. The host's part, and nothing else (B46, B47): the store holds the
+    /// certificate's hard state and log; the stored `ConfState` is the certificate's applied
+    /// configuration (the initial one when no change was applied); the store passes
+    /// `restart_store_ok` (checked in exec); and the applied index it restarts with does not
+    /// run past a configuration entry the certificate has not applied. The certificate is
+    /// the durable one at the crash (`on_persist_ready`), or its LightReady's.
+    pub proof fn lemma_restart_cert_of_store(k: crate::ports::raftrs::coupling::Cert, c: Config, store: T, u: Set<u64>)
+        requires
+            crate::ports::raftrs::certs::cert_ok_of(k,
+                LConstants { servers: Set::<int>::range(0, u.len() as int), init_config: idx_view(u, u), my_id: rank(u, c.id) }, u),
+            u.contains(c.id) && !u.contains(INVALID_ID),
+            Self::restart_store_ok(c, store),
+            // the store holds the certificate's hard state and log
+            store.spec_hard_state() == k.hs,
+            Self::store_log_view(u, store) == k.view.log,
+            // the stored configuration is the certificate's applied one, of nodes of the cluster
+            store.spec_conf_state().voters@.to_set().subset_of(u),
+            store.spec_conf_state().voters_outgoing@.to_set().subset_of(u),
+            store.spec_conf_state().learners@.to_set().subset_of(u),
+            store.spec_conf_state().learners_next@.to_set().subset_of(u),
+            cs_shape_ok(store.spec_conf_state()),
+            idx_view(u, store.spec_conf_state().voters@.to_set()) == k.view.config,
+            idx_view(u, store.spec_conf_state().voters_outgoing@.to_set()) == k.view.outgoing,
+            k.view.conf_index == 0 ==> store.spec_conf_state().voters@.to_set() == u
+                && store.spec_conf_state().voters_outgoing@.to_set() == Set::<u64>::empty(),
+            // the apply order: the applied configuration is the last one below the restart's floor
+            0 <= k.view.conf_index <= k.view.commit_index,
+            log_conf_free(k.view.log, k.view.conf_index, Self::start_floor(c, store)),
+        ensures Self::restart_cert_ok(c, store, u, k.log),
+    {
+        let hs = store.spec_hard_state();
+        let v = replay(k.log);
+        assert(v == k.view);
+        // the commit index: the persisted one, or 0 for a never-persisted hard state
+        // (whose store starts at 1: `restart_store_ok`)
+        if hs == (HardState { term: 0, vote: 0, commit: 0 }) {
+            assert(store.spec_first_index() == 1);
+            assert(Self::start_commit(store) == 0);
+        }
+        assert(v.commit_index == Self::start_commit(store));
+    }
+
     /// [A11] The ghost log a restart starts with: the previous incarnation's
     /// certificate, then one step-aside segment (raft-rs's restart keeps the term,
     /// the vote, the log, the commit index and the applied configuration and forgets

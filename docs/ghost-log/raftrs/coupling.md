@@ -591,7 +591,11 @@ raft-rs allows the usage, and the certificate does not cover it. Examples are th
    certificate that survives a crash (B45). To restart, build the node with `new_from_store` from the store
    as you persisted it, with `applied` set to your state machine's applied index and the `ConfState` you
    stored when you applied the last configuration entry (B46, B47); the constructor refuses a store the node
-   cannot have persisted (`StoreInvalid`). The node comes back as a follower with the persisted term, vote,
+   cannot have persisted (`StoreInvalid`). (A13) The certificate is a ghost argument; how a host discharges it
+   is `RawNode::lemma_restart_cert_of_store`: a certificate the node handed out, plus the store holding its
+   hard state and log, the stored `ConfState` being its applied configuration, and an applied index not past
+   a configuration entry it has not applied, give `restart_cert_ok`. Those hypotheses are the whole of the
+   host's part. The node comes back as a follower with the persisted term, vote,
    commit index and configuration, which the spec reads as one `LStepAside`. raft-rs's leader-side early
    send (`Ready.messages` before persisting) is outside the gate. (A13) The same holds for the
    `LightReady` that `advance` / `advance_append` returns: store its commit index (if any) before sending
