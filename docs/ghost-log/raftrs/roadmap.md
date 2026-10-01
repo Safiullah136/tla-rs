@@ -771,11 +771,11 @@ state is `audit-2026-09-30.md` §0; it agrees. What remains of A13, each with it
   `check_invariants`, the copy and `check_and_copy`; stage B the fold `apply` with its steps, the three entry
   points and the "more than one voter changed" check. The wrappers are plain calls; the change arithmetic
   is no longer trusted (two wrappers remain, `cc_error` and `extend_from`, see `port-audit.md` §6.20).
-- **Item 6 residue: README.** The scenario count and the "byte-identical" wording wait for another session's
-  uncommitted README edits.
+- **Item 6 residue: README. Done 2026-10-01** (192 scenarios, twelve configurations; identical formatted
+  traces, not wire bytes).
 
-With the F2 residue and the Changer fold closed, two stay open: a host in Verus (the host contracts of §7.4
-are stated, not discharged by a verified host) and README's counts. Inside the gate, the port's own code
+With the F2 residue, the Changer fold and README closed, one stays open: a host in Verus (the host contracts
+of §7.4 are stated, not discharged by a verified host), deferred to the TiKV integration experiment. Inside the gate, the port's own code
 has no trusted contract left but the storage, the codec and the small wrappers of `coupling.md` §7.6; that
 is the sense in which "the proof chain inside the gate is closed" can be said again, with §7.6 as its list
 of what is still assumed.

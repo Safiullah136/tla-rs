@@ -129,7 +129,7 @@ The raft-rs case study went through the following steps; the A labels are its ph
    entry point checks at run time or the caller must guarantee.
 4. **Compose.** Take the per-node certificates and a causal schedule to distributed safety (A4).
 5. **Show fidelity.** Differential testing runs the port and the unmodified original on the same inputs and
-   requires byte-identical traces; benchmarks compare their performance (A6). Together with the ledgers,
+   requires identical formatted traces (field by field, not wire bytes); benchmarks compare their performance (A6). Together with the ledgers,
    this is the bridge from "the port is verified" to "raft-rs is verified".
 6. **Widen the gate.** Features start behind a configuration gate and are brought in one at a time
    (A7–A10). Each feature brought in deletes a row from the gate table in `raftrs/port-audit.md` §3.3.
@@ -175,8 +175,8 @@ ported into `src/ports/raftrs/` with 98% of its lines kept verbatim (A1).
   `request_snapshot`, asynchronous log fetching, a leader's sends before its Ready is persisted, a restart
   whose applied index is ahead of the stored commit index (Finding 1's state), `batch_append`, and
   lease-based reads (permanently).
-- **Fidelity and cost.** Differential testing gives byte-identical traces in all 160 scenarios (3 and 5
-  nodes, ten configurations, eight seeds each). With the ghost code erased, the verified port runs 16–23%
+- **Fidelity and cost.** Differential testing gives identical formatted traces in all 192 scenarios (3 and 5
+  nodes, twelve configurations, eight seeds each). With the ghost code erased, the verified port runs 16–23%
   faster than the original on the cluster benchmarks; the gains come from no-op logging, storage without a
   lock and cheaper message construction, not from the verification. A five-node host runs the port over TCP.
 - **Findings.** The work turned up seven problems in raft-rs, all flagged by the verifier. Five are witnessed by
