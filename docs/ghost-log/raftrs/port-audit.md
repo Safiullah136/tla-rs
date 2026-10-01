@@ -1040,8 +1040,11 @@ gated wrappers' contracts. Stage B verifies them: a prefix-fold invariant over t
 | `tracker.rs` | `progress()` with its contract |
 
 **The Changer fold, stage B** (2026-10-01). The fold and the three entry points are verified; the gated
-wrappers are plain calls with their contracts unchanged, so `restore.rs` and `raft.rs` are untouched. No
-Changer code is trusted any more.
+wrappers are plain calls with their contracts unchanged, so `restore.rs` and `raft.rs` are untouched. The
+change arithmetic and the fold are no longer trusted; what stays trusted on this path is two wrappers,
+`cc_error` (an error string by code, no protocol meaning) and `MajorityConfig::extend_from` (a container
+operation with a set-union contract, kept for raft-rs's iteration order; see below), the class of §7.6's
+low-level wrappers.
 
 - **The fold.** `apply` runs the singles in order through the verified per-single steps (`make_voter`,
   `make_learner`, `remove`, `init_progress`, each with a contract on the views). Its invariant, `fold_ok`:

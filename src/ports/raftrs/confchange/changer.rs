@@ -28,7 +28,8 @@ pub enum MapChangeType {
 pub type MapChange = Vec<(u64, MapChangeType)>;
 
 /// [A9] `Changer::new(prs).simple(ccs)` for one gated change, as the verified
-/// region sees it (ledger: trusted contract on the change arithmetic). Under the
+/// region sees it (verified since A13: the fold is proved; only `extend_from` and
+/// `cc_error` stay trusted, as container and string wrappers). Under the
 /// gate's shape (`conf_shape_ok`) it is accepted exactly in a stable configuration
 /// and not down to no voters ([A9-2]: a simple change in a joint configuration, or
 /// of the last voter, is raft-rs's error, read as the spec's no-op apply).
@@ -75,7 +76,7 @@ pub fn simple_gated(prs: &ProgressTracker, ccs: &[ConfChangeSingle]) -> (r: crat
 }
 
 /// [A9-2] `Changer::new(prs).leave_joint()` as the verified region sees it
-/// (ledger: trusted contract on the change arithmetic). Under the gate's shape it
+/// (verified since A13; see `simple_gated`). Under the gate's shape it
 /// is accepted exactly in a joint configuration; it keeps the incoming half, drops
 /// the outgoing one and `auto_leave`, makes the staged learners learners, and its
 /// change log removes the progress of every node of the outgoing half that is
@@ -109,7 +110,7 @@ pub fn leave_joint_gated(prs: &ProgressTracker) -> (r: crate::ports::raftrs::Res
 }
 
 /// [A9-2] `Changer::new(prs).enter_joint(auto_leave, ccs)` as the verified
-/// region sees it (ledger: trusted contract on the change arithmetic), for a batch
+/// region sees it (verified since A13; see `simple_gated`), for a batch
 /// of changes of non-zero nodes. Under the gate's shape it is accepted exactly in a
 /// stable configuration that stays non-empty. The old voters become the outgoing
 /// half; the incoming half is the old voters less the removed and demoted nodes

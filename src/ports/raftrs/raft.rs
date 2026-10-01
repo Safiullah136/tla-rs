@@ -6896,7 +6896,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     #[doc(hidden)]
     // [A9] Verified: closes `LApplyConfChange` (Tick, Set Config, Set ConfIndex,
     // [Set MatchIndex], Close) and runs raft-rs's follow-ups (`post_conf_change`).
-    // The change arithmetic (`Changer::simple`) keeps a trusted contract
+    // [A13] The change arithmetic (`Changer::simple`) is verified since the Changer fold
     // (`simple_gated`, ledger); the joint paths are outside the gate (`apply_pre`).
     // [port, T3] the `Changer` methods are reached through the gated wrappers
     // (a `Changer` borrows the tracker across the match).

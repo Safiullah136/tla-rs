@@ -768,7 +768,8 @@ state is `audit-2026-09-30.md` §0; it agrees. What remains of A13, each with it
   fold over the change sequence removes that trusted base (the second step planned under F1 above).
   **Done 2026-10-01** (`port-audit.md` §6.20): stage A verified the change log's `contains`,
   `check_invariants`, the copy and `check_and_copy`; stage B the fold `apply` with its steps, the three entry
-  points and the "more than one voter changed" check. The wrappers are plain calls; no Changer code is trusted.
+  points and the "more than one voter changed" check. The wrappers are plain calls; the change arithmetic
+  is no longer trusted (two wrappers remain, `cc_error` and `extend_from`, see `port-audit.md` §6.20).
 - **Item 6 residue: README.** The scenario count and the "byte-identical" wording wait for another session's
   uncommitted README edits.
 
