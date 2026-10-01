@@ -193,15 +193,18 @@ Further case-study candidates, and the reasons for choosing them, are in `case-s
 
 | Directory | File | Contents | Read it |
 |---|---|---|---|
+| `paper/` | [paper/naming.md](paper/naming.md) | Project-name candidates GLIDER and REFLEX, their meanings, paper titles, and naming-conflict notes | When choosing the paper title |
 | `method/` | `method/design.md` | The ghost-log method itself: motivation, the formal correspondence between log and spec, the interface contract, what it buys, what can be claimed, its limits | First |
 | | `method/failure-patterns.md` | Why direct refinement fails: eight classes of pattern, three ingredients (history / prophecy / mover), three machine-verified specimens | For the paper's motivation |
 | | `method/related-work.md` | Map of prior work and the net novelty statement | For the paper |
+| `theory/` | [theory/README.md](theory/README.md) | Existing theoretical contributions, evidence boundaries, and candidate rules for constructing abstract executions while preserving observable behavior (discussion notes, in Chinese) | For theory development |
 | `spec/` | `spec/raft-spec.md` | The atomic Raft spec: action-by-action table against raft.tla, modeling choices, history of the three hardening rounds, architecture of the safety proof, gaps | Before reading the proof |
 | `raftrs/` | `raftrs/roadmap.md` | The raft-rs line: claims, A0–A10 progress and schedule, technical points of the remaining phases, non-goals | To see what comes next |
 | | `raftrs/port-audit.md` | The port ledger: discipline, allowed transformations T1–T9, the configuration gate, the item-by-item ledger of diff-1, A2 contracts, the A5 contract ledger, differential tests, benchmarks | To look up what was changed |
 | | `raftrs/coupling.md` | A3's coupling design: field correspondence table and views V1–V5, message field mapping and E1, per-path sites, boundary conditions B1–B49, grouped by origin (§5), usage conventions and trusted base (§7: what the caller must satisfy for the proof to hold) | When reading the proof; read §7 before using the port |
 | | `raftrs/composition.md` | The A4 composition theorem: the rank index space, routing, `theorem_compose`, the list of assumptions | When reading the proof |
 | | `raftrs/findings.md` | raft-rs defects flagged by the verifier and witnessed upstream (fit to share outside the project) | For outside readers |
+| | [raftrs/audit-2026-09-30.md](raftrs/audit-2026-09-30.md) | Audit of proof contracts, feature coverage, host outputs and crash certificates, with runtime and mutation witnesses (in Chinese) | For the limits of the current proof claims |
 | `case-studies/` | `case-studies/selection.md` | Case-study selection: the fixed criteria, how they are applied, every candidate with its evidence, the recommendation and the pilot plan (2026-09-30; merges rounds 3–4 and the independent survey) | Before choosing a case study |
 | | `case-studies/slate.md` | The 2026-09-09 slate and the reasons behind it (history) | |
 | | `case-studies/spec-sourcing.md` | Where the spec comes from: route A (prove it ourselves) vs route B (plug in the authors' model-checked TLA+) | |
