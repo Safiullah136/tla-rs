@@ -1,0 +1,9 @@
+# Pinned upstream reference for the Timely progress-tracking port (the D line,
+# docs/ghost-log/timely/roadmap.md). The checkout itself is gitignored;
+# scripts/fetch_timely.sh materialises it. The port and its diff-1 ledger are
+# measured against exactly this commit.
+url=https://github.com/TimelyDataflow/timely-dataflow
+commit=9efd010790a4368c30be6d803f1e4066187179e2
+describe=timely-v0.31.0-6-g9efd0107
+commit_date=2026-09-22
+pinned_on=2026-10-01

@@ -205,6 +205,7 @@ Further case-study candidates, and the reasons for choosing them, are in `case-s
 | | `raftrs/composition.md` | The A4 composition theorem: the rank index space, routing, `theorem_compose`, the list of assumptions | When reading the proof |
 | | `raftrs/findings.md` | raft-rs defects flagged by the verifier and witnessed upstream (fit to share outside the project) | For outside readers |
 | | [raftrs/audit-2026-09-30.md](raftrs/audit-2026-09-30.md) | Audit of proof contracts, feature coverage, host outputs and crash certificates, with runtime and mutation witnesses (in Chinese) | For the limits of the current proof claims |
+| `timely/` | [timely/roadmap.md](timely/roadmap.md) | The Timely line (started 2026-10-01): claims, the spec ↔ code correspondence for `timely/src/progress/`, the gate and boundary rows G1–G8, the D0–D8 schedule, phase-1 deliverables and stop condition | Before working on the Timely case study |
 | `case-studies/` | `case-studies/selection.md` | Case-study selection: the fixed criteria, how they are applied, every candidate with its evidence, the recommendation and the pilot plan (2026-09-30; merges rounds 3–4 and the independent survey) | Before choosing a case study |
 | | `case-studies/slate.md` | The 2026-09-09 slate and the reasons behind it (history) | |
 | | `case-studies/spec-sourcing.md` | Where the spec comes from: route A (prove it ourselves) vs route B (plug in the authors' model-checked TLA+) | |
@@ -258,3 +259,6 @@ third batch of A2 records (the ReadIndex entry precondition takes its name from 
 | BR1–BR3 | The three method-level rules for batching: bundle view, ghost decomposition, modify-is-resend (formerly R1–R3, renamed BR because the names clashed with the A2 record numbers) | `raftrs/roadmap.md` §3 |
 | diff-1 / diff-2 | Port diff (original code → compilable version) / instrumentation diff (added lines only) | `raftrs/port-audit.md` |
 | ③a / ③b / ③c | The three tiers of guarantee for the third clause of the interface contract: static analysis / runtime assertions / Verus proof. This project does only ③c; the first two tiers are the method's fallback paths to a weaker guarantee | `method/design.md` §4 |
+| D0–D8 | The phases of the Timely line (spec and proof, port, exec obligations, coupling, composition, fidelity, capability discipline, nested scopes, evaluation); separate from the A line | `timely/roadmap.md` §1, §4 |
+| G1–G8 | Boundary rows of the Timely port (G1 no zero-summary cycle, G2 FIFO transport, G3 `results_in` overflow, G4 timestamp trait laws, G5 the operator contract, G6–G7 scope, G8 scheduling); separate from B1–B49 | `timely/roadmap.md` §3.2 |
+| T10–T14 | Transformation categories the Timely port adds to T1–T9 (`SmallVec`, columnar tables, the worklist heap, the `Rc<RefCell>` child interface, peekable iteration) | `timely/roadmap.md` §4 D1 |

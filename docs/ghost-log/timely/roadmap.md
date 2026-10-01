@@ -1,0 +1,493 @@
+# The Timely line: claims, correspondence, scope, schedule
+
+> Started 2026-10-01 on branch `timely-1`. This is the plan for the second "verify a mature system" case
+> study (`../case-studies/selection.md` §0, §4.1): the progress-tracking core of
+> [TimelyDataflow/timely-dataflow](https://github.com/TimelyDataflow/timely-dataflow), proved to refine an
+> abstract progress-tracking spec with the ghost-log method. Phases are the **D line** (D0–D8), boundary
+> rows are **G1–Gn**, so that nothing clashes with the raft-rs numbering (`../README.md` §6–§7). Nothing
+> below has been ported, specified or proved yet; the status table in §1 is the only record of progress.
+
+## 0. Claims and the structure of the artifacts
+
+**What the case study is for.** raft-rs answers "does the method work on a real consensus library". Timely
+answers "does it work beyond consensus", on a protocol whose shape is unlike Raft's: worker-local
+propagation and distributed exchange intertwined, signed multisets instead of logs and terms, a partial
+order of timestamps instead of integers, and one `schedule()` call that performs many spec steps. If the
+proof closes, the paper has a non-consensus case study with a production user (Materialize builds against
+timely 0.31 unpatched). The target claim is a two-part one, as for raft-rs:
+
+```
+③c:     [the port of timely/src/progress] refines the abstract progress-tracking spec; N workers under a
+        FIFO progress transport and any causal schedule satisfy frontier safety   ← full-strength proof
+bridge: port fidelity (diff-1 ledger + differential testing on timely's own examples)
+```
+
+**Frontier safety** (the Isabelle `safe_combined`, Combined.thy): for every initialized worker `w`, every
+pointstamp `(loc1, t)` present anywhere in the system (a capability held by any worker, or a data message in
+flight), every location `loc2` and every path summary `s` from `loc1` to `loc2`, the frontier that `w`'s
+propagation holds for `loc2` contains some `t' ≤ results_in(t, s)`. In words: no worker ever tells an
+operator that a timestamp is done while a message or capability that could still produce it exists.
+
+**What is ours and what is theirs.** The abstract protocol and its safety are already proved by Brun,
+Decova, Lattuada and Traytel (ITP 2021; AFP entry `Progress_Tracking`, 7,966 lines of Isabelle). Our
+contribution is (i) the same spec and proof in Verus, written by us (route A, `../case-studies/selection.md`
+§1 criterion 3: an authors' proof is a source, never a substitute), (ii) the connection from the Rust code
+as it is (its caches, lazy compaction, worklist heap, send conditions, connectivity summaries) to that spec,
+and (iii) nested scopes, which the Isabelle model does not have and every iterative dataflow needs (§3.3).
+We do not claim the first proof of progress safety or the first model of batching and cancellation.
+
+**Sources, pinned.**
+
+| Source | Version | Where |
+|---|---|---|
+| timely-dataflow | commit `9efd0107` (2026-09-22; `timely` 0.31.0, edition 2021, rust-version 1.86) | `third_party/timely.lock`, `scripts/fetch_timely.sh` |
+| The Isabelle model and proof | AFP `Progress_Tracking` (Exchange 3,192 lines, Propagate 1,702, Combined 1,224, Graph/Antichain/Auxiliary 940, Exchange_Abadi 908) | https://www.isa-afp.org/entries/Progress_Tracking.html |
+| The extended report | ITP 2021, `rep.pdf` in matthias-brun/progress-tracking-formalization | proof sketches of every invariant |
+| Decova's thesis | ETH 2020 | §9.3 lists nesting as future work |
+
+**Size of the target** (code lines, tests removed; `selection-evidence/additions-2026-09-30.json`):
+`timely/src/progress/` is 2,141 (3,981 physical: `reachability.rs` 1,116, `frontier.rs` 869, `subgraph.rs`
+825, `change_batch.rs` 321, `stamp.rs` 206, `operate.rs` 206, `timestamp.rs` 177, `broadcast.rs` 153,
+`mod.rs` 108); with the capability discipline (`dataflow/operators/capability.rs` 617 physical,
+`generic/builder_raw.rs` 250, `generic/builder_rc.rs` 359, `channels/{pushers,pullers}/counter.rs` 125) the
+core is 2,932 code lines. `progress/` has no `unsafe`, no atomics, no `async`; the `Rc<RefCell<_>>` it uses
+is worker-local.
+
+## 1. Progress
+
+| Phase | Content | Status |
+|---|---|---|
+| D0 | The spec and its safety proof in Verus (port of the Isabelle Combined model; a signed-multiset library; the timestamp laws as a trait) | **In progress since 2026-10-01.** Done the same day, in `src/protocol/Timely/`: the signed-multiset library (`zmset.rs`), the partial order and frontier (`order.rs`), the exchange protocol with its five actions (`exchange.rs`), the `justified` theory including `PerformOp` preserving a justification (`justified.rs`), the exchange invariants `InvRecordCount`, non-negativity, `InvJustifiedII`/`GII`, `SafeRecordsMono`, `InvGlobVacantImpRecordsVacant` (`exchange_inv.rs`), and `theorem_exchange_safe` along a behavior (`exchange_safety.rs`): Exchange.thy's main safety statement, 0 errors on the pinned and the rolling Verus, 0 auto-trigger notes. To do: `SafeGlobMono` (the `justified_with` invariants), the propagation model and its safety (Propagate.thy), the combined protocol (Combined.thy) |
+| D1 | Port: `timely/src/progress/` compiles inside the crate, with its diff-1 ledger | not started |
+| D2 | Exec obligations and panic-freedom | not started |
+| D3 | Instrumentation and coupling: every `schedule()` closes its segments; the operator contract trusted | not started |
+| D4 | Composition: N worker certificates + FIFO progress channels + a causal schedule ⇒ `FullSpec` ⇒ frontier safety | not started |
+| D5 | Fidelity: differential testing on timely's examples, benchmarks, a runnable host | not started |
+| D6 | The capability discipline verified (`capability.rs`, the counters, `builder_rc`), discharging the operator contract for operators built through it | not started |
+| D7 | Nested scopes: the spec extension (a verified scope is an operator of its parent), `Refines`, child 0 | not started |
+| D8 | Evaluation and the bug link: #654 replayed, Differential's examples and Materialize on the verified core | not started |
+
+Phase 1 of the pilot (`../case-studies/selection.md` §3, time-boxed to one or two weeks) is §5 below; it
+takes pieces of D0, D1 and D8 and ends with a go/no-go.
+
+## 2. The correspondence: spec ↔ code
+
+This section is the Timely counterpart of `../raftrs/coupling.md` §1–§4, written before the fact. It is
+the design the phases execute, and it will be rewritten from the code once D3 closes.
+
+### 2.1 The spec (D0): the Isabelle Combined model, one worker at a time
+
+The model has a global configuration; as for Raft, the ghost log is per worker, and the composition theorem
+(D4) rebuilds the global one. Per-worker state (`'p` is the worker, `'loc × 't` the pointstamp):
+
+| Isabelle field | Meaning | Lives in the worker's certificate as |
+|---|---|---|
+| `c_caps p` | the worker's capabilities, a signed multiset of pointstamps | `caps: zmset<(Location, T)>` |
+| `c_temp p` | progress updates performed and not yet broadcast | `temp` |
+| `c_glob p` | the worker's conservative view of all pointstamps in the system | `glob` |
+| `c_pts`, `c_imp`, `c_work` (one `Propagate.configuration` per worker) | tracked pointstamps (`= glob`, `InvGlobPointstampsEq`), implications, worklists, each per location | `imp`, `work` (`pts` is `glob`) |
+| `init p` | the worker has completed one propagation | `init` |
+| `c_msg p q` | FIFO list of progress messages from `p` to `q` (global) | the network of the composition |
+| `c_data_msg` | multiset of capabilities carried by in-flight data messages (global) | the network of the composition |
+
+The six transitions of `Next'` (Combined.thy), each one ghost-log label:
+
+| Action | Guard | Effect |
+|---|---|---|
+| `PerformOp(Δneg, Δmint_msg, Δmint_self)` | `Δneg ≤ caps`; `minting_self`: each self-minted pointstamp has a `≤` capability held; `minting_msg`: each message-minted pointstamp has a `<` capability held; the change is non-empty | `caps += Δmint_self − Δneg`; `data_msg += Δmint_msg`; `temp += Δ` |
+| `RecvCap(loc, t)` | `(me, (loc, t)) ∈ data_msg` | `caps += (loc, t)`; `data_msg −= …` |
+| `SendUpd(tt)` | `γ = temp ↾ tt ≠ 0`; `justified(caps, temp − γ)` | append `γ` to every outgoing progress queue; `temp −= γ` |
+| `RecvUpd(from)` | `init`; the queue from `from` is non-empty | pop its head `M`; `glob += M`; `cm_all(M)`: for each `(loc, t)` in `M`, `change_multiplicity(loc, t, M#(loc,t))`, which updates `pts` and adds the frontier change of `pts(loc)` to `work(loc)` |
+| `Propagate` | — | `init := true`; `propagate_all`: repeat `propagate(loc, t)` for a globally minimal worklist entry until all worklists are empty: `imp(loc) += work(loc)#t · t`, and every successor's worklist gains the frontier change of `imp(loc)` pushed through `summary(loc, loc')` |
+| stutter | — | — |
+
+The pointstamp order of the exchange protocol is could-result-in: `(l, t) ≤ (l', t') ⇔ ∃ s ∈
+path_summary(l, l'). results_in(t, s) ≤ t'`. The dataflow is a locale: locations, a summary antichain per
+ordered pair, `results_in` monotone and compositional, and **no proper cycle with a zero summary**
+(`no_zero_cycle`, needed for antisymmetry). This last assumption is what Timely only warns about (G1).
+
+What D0 has to build that the Raft spec did not need:
+
+- a **signed-multiset library** (`zmset<T>`: `Map<T, int>` with finite support; `+`, `−`, `zcount`, image,
+  positive part, `frontier` = minimal elements with positive count, sums over finite sets of workers and
+  locations). The Isabelle proof lives on these; the SMT pain will be the sums over workers, the Timely
+  counterpart of Raft's quorum counting;
+- a **timestamp trait** carrying the laws the proof uses: a partial order compatible with a total `Ord`
+  (what `timely::progress::Timestamp` promises in its doc comment), `results_in` monotone in both arguments
+  and compositional, `followed_by` associative, the zero summary neutral. The proof is generic in `T`; the
+  laws are trusted for the instances (`usize`, `Product`, `()`), as `PartialOrder`'s are for `HashMap` keys
+  in raft-rs;
+- the **model-checkable shape** is judged by inspection (`../feedback-abstract-spec` rule): finite workers,
+  finite locations, timestamps and summaries bounded in a small instance. `propagate_all` as a `while` is
+  the one place to watch: the spec keeps it as the reflexive-transitive closure of `propagate`, as the
+  Isabelle `NextPropagate'` does.
+
+The safety proof is ported invariant by invariant from the Isabelle sources, in the same order: the
+exchange invariants (`InvRecordCount`: `records = glob(q) + GlobalIncomingInfo(q)`; `InvCapsNonneg`;
+`InvJustifiedGII`; `InvTempJustified`; `InvMsgInGlob`; `InvInfoJustifiedWithGII` for monotonicity), the
+propagation invariants (`inv_implications_nonneg`, `inv_imps_work_sum`: `imp + work = frontier(pts) +
+Σ_pred after_summary(frontier(imp(pred)))`), and the combination (`InvGlobPointstampsEq`,
+`InvMsgCMConditions`, `inv_init_imp_prop_safe`, then `safe_combined`). Monotonicity of `glob`
+(`SafeGlobMono`) comes along because `InvMsgCMConditions` rests on it.
+
+### 2.2 The code: one worker's `Subgraph` at the root
+
+A worker runs `Worker::step` → `Wrapper::step` → `Subgraph::schedule()` for each dataflow it holds. One
+`schedule()` is, in order (`subgraph.rs`):
+
+```
+accept_frontier()        parent frontier changes → tracker source updates at child 0   (dead at the root)
+harvest_inputs()         records entering the scope → local_pointstamp                   (dead at the root)
+progcaster.recv(final)   every received progress message appended to final_pointstamp
+propagate_pointstamps()  final_pointstamp drained into the tracker; propagate_all(); frontier changes
+                         handed to children; shutdown candidates
+activate children        child.schedule(), then extract_progress(): the child's consumeds / internals /
+                         produceds → local_pointstamp (child.local) or final_pointstamp (!child.local)
+send_progress()          Eager, or a blocking entry remains ⇒ progcaster.send(local_pointstamp)
+```
+
+The intended attribution, one row per site (the `[X]` / `→ M` / `⇒ A` notation of `coupling.md` §3):
+
+| Site | Effect on the view | Attribution |
+|---|---|---|
+| `Progcaster::recv` | `final_pointstamp` grows by each received message, in channel order | opens one `Recv` group per message; the group stays open across `propagate_pointstamps` (the debt: `glob` is not updated yet) |
+| `propagate_pointstamps`, drain of `final_pointstamp` into `Tracker::update` | buffered in `target_changes` / `source_changes` | still open |
+| `Tracker::propagate_all` step 1 (`pointstamps.update_iter`) | `[glob += M]`, `[work(loc) += frontier change]` per message | ⇒ `RecvUpd(from)` × k, closed one message at a time (BR2-style ghost decomposition of one drain into k spec steps, in receive order) |
+| `Tracker::propagate_all` step 2 (the worklist heap) | `[imp(loc) += …]`, `[work(loc') += …]` repeatedly | ⇒ `Propagate` (one Tick segment; the loop body is `propagate(loc, t)` iterated, `init := true` after the first) |
+| `pushed_changes` → `children[n].shared_progress.frontiers[port]` | the output handed to operators | the **output coupling** (§2.4): each change handed to an operator is a frontier change of `imp` at that target |
+| `activate_child` → `extract_progress` | `[temp += Δ]` where `Δ` = the child's drained consumeds (−), internals (+), produceds (+ at each edge target); `[caps += internals − consumeds]`; `[data_msg += produceds]` | ⇒ `PerformOp(Δneg, Δmint_msg, Δmint_self)`, one per child scheduled, under the operator contract (G5) |
+| a `pullers::Counter` pull (`ConsumedGuard` drop) | the consumed count at `(target, t)` | ⇒ `RecvCap(target, t)` then `PerformOp(Δneg = (target, t))`: the message's capability arrives and is consumed in the same segment, so `caps` never holds a target pointstamp at a segment boundary; the data pool is the composition's network |
+| `send_progress` with `must_send` | `local_pointstamp` emptied, one message on every outgoing queue, including the worker's own | ⇒ `SendUpd(tt = everything)`: `γ = temp`, and `justified(caps, 0)` is trivial. Without `must_send`: stutter |
+| `Subgraph::initialize` | children's initial internals (`peers` copies of `T::minimum()` per output, `builder_raw.rs`) → `final_pointstamp` → `propagate_pointstamps` | the initial `glob = records` of `E.Init` (every worker computes every worker's initial capabilities locally), then the first `Propagate` (`init := true`) |
+| `accept_frontier`, `harvest_inputs`, child-0 arms of `propagate_pointstamps`, `pushed_output`, `output_capabilities` | — | dead at the root scope (no inputs, no outputs); D7 |
+
+Why this is a ghost-log case and not a direct-refinement one: a single `schedule()` closes `k + 1 + m + 1`
+actions whose state changes are interleaved across four helper calls, `glob` is updated in a different
+function from the one that received the message, and the Isabelle `RecvUpd` applies the message to `glob`
+and runs `cm_all` atomically where Timely buffers twice (`final_pointstamp`, then `target_changes`). The
+`local_pointstamp` buffer is Pattern 1 (deferred effects) and the per-message decomposition of one drain
+is Pattern 3 (`../method/failure-patterns.md`).
+
+### 2.3 Views (the α of the port)
+
+| Spec | Code | View |
+|---|---|---|
+| `glob(loc)` | `Tracker.per_operator[loc.node].{targets,sources}[loc.port].pointstamps` (`MutableAntichain`) | the signed multiset folded from `updates` (compaction, the `clean` prefix and `maintain_bounds` are representation); the buffers `target_changes` / `source_changes` and `final_pointstamp` are debt inside open segments |
+| `imp(loc)` | `…[loc].implications` | the same fold |
+| `work(loc)` | `Tracker.worklist: BinaryHeap<Reverse<(T, Location, i64)>>` | the multiset of `(t, diff)` entries at `loc` |
+| `temp` | `Subgraph.local_pointstamp: ChangeBatch<(Location, T)>` | the fold |
+| `caps` | not a field of the progress core: the capabilities operators hold and the messages at their inputs | a ghost shadow `caps_g`, written at each `PerformOp` / `RecvCap`; the operator contract (G5) is what ties it to reality until D6 |
+| `init` | `Subgraph` has run `initialize` | a ghost flag set at the first `Propagate` |
+| frontier of a signed multiset | `MutableAntichain::frontier` (rebuilt from `updates` on demand) | `frontier(M)` = minimal elements with positive count; `update_iter`'s returned changes = the frontier delta |
+| `summary(loc, loc')` | `Tracker.nodes` (target → source, the operator's connectivity) and `Tracker.edges` (source → target, summary `{0}`) | the locale's `summary`; `path_summary` is derived in the spec, never computed by the code (the code's `target_summaries` / `source_summaries` serve only scope outputs: D7) |
+| `results_in`, `followed_by` | `PathSummary::results_in` (returns `Option`), `followed_by` | the trait of §2.1; `None` on overflow is G3 |
+| `could-result-in` order | never computed by the code | spec-only |
+| a progress message | `ProgressMsg<T> = (source, counter, ChangeBatch<(Location, T)>)` | the fold of the batch; `source` is the sender's rank; `counter` is unused by the proof (the channel is FIFO, G2) |
+| a data message | `Message<T, C>` with a `Stamp<T>` (a multiset of timestamps) and a record count | `Δmint_msg` = `record_count` copies of `(target, t)` for each `t` in the stamp (an empty stamp mints nothing; a multi-element stamp mints once per element, as the puller's `ConsumedGuard` accounts it) |
+
+The static graph (`reachability::Builder`) is built before the first `schedule()` and never changes; it is
+the certificate's constant, as `voters` is for raft-rs.
+
+### 2.4 The output coupling, from the start
+
+A13's lesson (`../raftrs/audit-2026-09-30.md` F2) is that an output handed to the host must be coupled to
+the spec on day one, not after an audit. Timely's output is the frontier change pushed into
+`children[n].shared_progress.frontiers[port]`, which the operator later reads as its input frontier. D3
+states, in the invariant, that every change pushed is a change of `frontier(imp(target))` made by the
+segment that pushed it, and `theorem_frontier_output` (D4) lifts it: at any point of the schedule, the
+frontier an operator on worker `w` has been told for `loc2` is `frontier(imp_w(loc2))`, to which
+`safe_combined` applies.
+
+### 2.5 What is different from raft-rs, and what carries over
+
+Carries over unchanged: the method layer's shape (`Entry`, `replay`, segments, `wf`, `log_inv`,
+`fully_closed`, `theorem_log_refines`, the composition skeleton `ds_at` / `causal`), the porting discipline
+(`../raftrs/port-audit.md` §1–§2), the diff-2 lint, the finding discipline (the verifier first, the witness
+after). The method layer is currently specialized to Raft's `LogField` / `ActionLabel` / `action_holds`
+(`../theory/README.md` §3.2); D3 is the first test of how much of `ghost_log.rs` is generic and how much
+has to be instantiated per protocol. Both outcomes are results for the paper.
+
+Different: the network is **FIFO per pair** for progress messages (the Isabelle `c_msg` lists and the
+`hd` / `tl` in `RecvUpd`), not a grow-only set as for Raft; the data messages are a multiset. The
+composition's environment assumption is therefore the channel contract of `../case-studies/selection.md`
+§2: per-pair FIFO, no loss, no duplication (G2). The ghost-log entry for a receive needs the sender's
+identity and the position in its queue, which `Recv(src, m)` already carries.
+
+## 3. Scope: the gate, the boundary rows, the trusted base
+
+### 3.1 Inside the gate at D3
+
+- one dataflow per worker, the root scope only (child 0 has no ports: `accept_frontier`,
+  `harvest_inputs`, the child-0 arms and `pushed_output` are dead), with every child a **local leaf
+  operator** (`child.local == true`, built by `builder_raw` / `builder_rc`; a child subgraph has
+  `local == false` and goes to `final_pointstamp` without exchange, which the model has no step for: D7);
+- any `Timestamp` satisfying the trait laws of §2.1; `Product` and `usize` are the instances tested;
+- both progress modes (`Eager` sends every round; `Demand` sends when a scope-wide negative or a child-0
+  statement is pending, which under the view of §2.2 is "send everything or stutter");
+- `ChangeBatch` and `MutableAntichain` in full, including lazy compaction; `Stamp` with zero, one or
+  several elements; `Antichain`;
+- the `Tracker` in full but for the scope-output summaries; the `Builder`'s `is_acyclic` as a check at
+  construction (G1) rather than a warning.
+
+### 3.2 Boundary rows (G1–G8, provisional)
+
+| # | Type | Issue | Resolution |
+|---|---|---|---|
+| G1 | host contract, checked at construction | the model assumes no cycle of zero summaries (`no_zero_cycle`; without it could-result-in is not antisymmetric and the exchange proof does not apply). Timely's `Builder::build` only prints "Cycle detected without timestamp increment" and proceeds | the port's gated constructor refuses a graph that fails `is_acyclic`; the check itself enters the verified region (it decides `no_zero_cycle` for the finite graph). This is the first verifier-flagged site to expect: the model needs a condition the code does not enforce |
+| G2 | transport contract (composition) | progress messages between a pair of workers are delivered in order, exactly once; data messages are delivered at most once each | the `Progcaster`'s channel (`worker.broadcast`, `timely_communication`) is a mechanism under a written contract; the `counter` field is not used by the proof |
+| G3 | spec widening or boundary | `PathSummary::results_in` returns `None` on overflow and the tracker drops that implication; the locale's `results_in` is total | either the spec takes a partial `results_in` and the safety statement is restricted to timestamps with headroom, or the port requires headroom as raft-rs does for terms. Decided in D0 |
+| G4 | trusted trait laws | the `Timestamp` / `PathSummary` instances satisfy the laws of §2.1 (in particular `Ord` is a linear extension of `PartialOrder`, which is what makes the heap's pop a globally minimal worklist entry, the guard of `propagate`) | trusted for the std instances and `Product`; stated as trait specs so a user instance is checked where it is written in Verus |
+| G5 | operator contract (until D6) | the batches a child reports at `extract_progress` are a legal `PerformOp`: consumeds are bounded by the messages it received, internals are minted from capabilities it holds (`≤`), produceds are minted under a held capability (`<` in the could-result-in order, which an edge of summary 0 to a different location gives) | trusted at D3 (the Timely analogue of raft-rs's storage trait); D6 verifies `capability.rs` and the counters so that every operator built through `builder_rc` discharges it; user code outside the capability API stays trusted |
+| G6 | scope | `child.local == false` (nested scopes) and child-0 ports | outside until D7 |
+| G7 | scope | `drop_dataflow`, logging (`TrackerLogger`, `ProgressLogger`), `validate_progress` (debug only), `Drop for Tracker` | logging shimmed as in raft-rs (T1); the rest outside |
+| G8 | not a constraint | the `Scheduler` / `Activations` (which child runs when, `temp_active`, `maybe_shutdown`, the `incomplete` flags) | scheduling policy, not protocol state: unmarked, free |
+
+### 3.3 Nested scopes (D7) are not optional for the evaluation
+
+Every iterative Timely computation (`iterate`, `feedback` with `Product` timestamps) is a child `Subgraph`,
+and Differential Dataflow and Materialize are built on them. The flat gate of §3.1 covers acyclic root
+dataflows and timely's flat examples; it does not cover the WCC example of the ITP paper. D7 is therefore
+on the critical path of D8, and its design is the one piece of spec work that is ours:
+
+- **A scope is an operator of its parent.** From the parent's view a child `Subgraph` reports consumeds
+  (its child-0 source pointstamps, `[XXX]`), produceds (`[YYY]`) and internals (the frontier of its own
+  outputs filtered through `output_capabilities`), with a summary `Refines::summarize` of its internal
+  paths. The parent's proof needs exactly G5 of it. So D7 proves: a verified `Subgraph<TOuter, TInner>`
+  satisfies the operator contract in `TOuter`, given the `Refines` laws (`to_inner` / `to_outer` monotone,
+  `summarize` sound: `results_in(summarize(p), t) ≤ to_outer(results_in(p, to_inner(t)))`, the doc
+  comment's "or at least produces times less or equal").
+- **The inner scope is another instance of the theorem**, in `TInner`, whose child 0 is the parent: the
+  parent's frontier changes arrive as source pointstamps at child 0 (`accept_frontier`, a `PerformOp`
+  whose minting is justified by the parent's own safety), and records entering are harvested as messages
+  at the inner targets.
+- The end-to-end statement composes the two: the frontier an inner operator sees is safe with respect to
+  pointstamps in the inner scope and, through child 0, to every outer pointstamp that could reach the
+  scope's inputs.
+
+This is the one place the paper can say the spec grew to cover an implementation feature the published
+model lacks, and it is the obvious reviewer question ("the proof is for a flat graph; real dataflows are
+nested"). It is scheduled after the flat proof so that the flat result stands on its own if D7 overruns.
+
+### 3.4 Trusted base (expected)
+
+Verus; the transport (G2); the trait laws (G4); the operator contract (G5, shrinking in D6); the
+`Scheduler`; serialization (`Bincode`, serde: the progress message is sent as the batch's fold, and the
+encoding is a mechanism); the small wrappers the port introduces (as `../raftrs/coupling.md` §7.6).
+Liveness, including the termination of `propagate_all` (the Isabelle model leaves it unproved too and uses
+`while_option`), is not claimed; Verus's `exec_allows_no_decreases_clause` marks the loop.
+
+## 4. Schedule
+
+The main line is three steps (user, 2026-10-01): (1) write Timely's spec in Verus and prove it (D0);
+(2) port the corresponding code to Verus (D1, D2); (3) apply the method (D3, D4, with D5 as the fidelity
+evidence). Steps 1 and 2 are independent and run in parallel; step 3 needs both. D6–D8 widen the result
+afterwards, as A7–A12 did for raft-rs; D7 repeats steps 1 and 3 for nested scopes.
+
+Ordering principle as for raft-rs: the spec first, since it multiplies everything after it; the port in
+parallel, since it is independent of the spec; anything that touches the method layer's generality (D3's
+first contact with a non-Raft `ActionLabel`, D7's spec extension) gets a phase of its own.
+
+### D0: the spec and the safety proof (4–8 weeks, the critical path)
+
+1. `src/protocol/Timely/zmset.rs`: signed multisets over an arbitrary `T` as `Map<T, int>` with a finite
+   domain, the operations the proof uses, and lemmas about sums over finite sets (the counterpart of the
+   `lemma_replicator_count` family).
+2. `src/protocol/Timely/types.rs`: `Location`, `Port`, the `Timestamp` and `PathSummary` traits with
+   their laws as spec members, the dataflow locale as a struct of constants (`summary`, `path_summary`
+   derived by a recursive spec over paths, `no_zero_cycle` as a predicate), could-result-in.
+3. `src/protocol/Timely/exchange.rs`, `propagate.rs`, `combined.rs`: the configurations and the six
+   actions of §2.1, `Init`, `Next`, `safe_combined`, written so that each action's guard and update is a
+   finite, local predicate (model-checkable by inspection).
+4. `src/protocol/Timely/safety_proof/`: the invariants in the Isabelle order (§2.1), as separate files per
+   topic with each lemma carrying only the invariants it uses (the rlimit lesson of `spec/raft-spec.md`
+   §7.3: opaque invariant bundles revealed only in leaf lemmas).
+5. Acceptance: `theorem_safe_combined`, full-crate verification with zero auto-trigger notes on the
+   rolling Verus; a written comparison of every Isabelle invariant to its Verus name.
+
+Risk: the Isabelle proof uses Sledgehammer-discharged algebra on signed multisets and sums over `UNIV`;
+the Verus cost of the same facts is unknown until the first invariant (`InvRecordCount`) is through. The
+first two weeks of D0 answer that, and are also phase-1 deliverable 3 (§5).
+
+### D1: the port (1–2 weeks, in parallel with D0)
+
+1. `third_party/timely.lock` + `scripts/fetch_timely.sh` (done with this plan); the compatibility probe
+   of `scripts/raftrs_compat_probe.py` run over `timely/src/progress/` (the script's root is hard-coded;
+   generalize it). Measured by hand today: 75 closures, 76 iterator chains, 6 `unwrap` / `expect`, 12
+   `Rc<RefCell<_>>` sites, 18 `SmallVec`, 7 `BinaryHeap`, 8 `dyn` in `progress/`.
+2. `src/ports/timely/` mirroring `timely/src/progress/` file by file, with the transformations recorded
+   in a diff-1 ledger under the existing categories where they apply (T1 logging shims, T3 combinators to
+   loops, T6 sorting with a spec, T7 collection types, T8 formatting out, T9 one-offs) and new categories
+   for what raft-rs did not need:
+   - **T10** `SmallVec<[T; N]>` → `Vec<T>` (18 sites; the inline storage is an allocation optimization;
+     measured in D5);
+   - **T11** `columnar::Vecs<Vecs<Vec<_>>>` → `Vec<Vec<Vec<_>>>` (the four tracker tables; the columnar
+     layout is a cache optimization; measured);
+   - **T12** `BinaryHeap<Reverse<_>>` → a port-owned binary heap with a specification (`pop` returns a
+     minimum under `Ord`); the worklist is the hot loop of `propagate_all`;
+   - **T13** `Rc<RefCell<SharedProgress<T>>>` between a `Subgraph` and its children, and `Box<dyn
+     Schedule>` / `Box<dyn Operate>` → a trusted child interface (`schedule()`, `take_progress()`,
+     `push_frontier()`) with the operator contract G5 as its specification; the `PerOperatorState` keeps
+     its shape;
+   - **T14** `itertools::peeking_take_while` and `Peekable` in `propagate_all` step 1 → index loops over
+     the drained, sorted batch.
+3. Acceptance: the port compiles in-crate with `--no-verify`, the diff-1 ledger is complete, and the
+   verbatim percentage is measured (raft-rs: 98%).
+
+### D2: exec obligations and panic-freedom (1 week)
+
+The aborts in `progress/` outside tests and doc examples: `subgraph.rs` 163 (children sorted by index),
+563–564 (child 0's shape at `initialize`), 734 (a frontier reported to a shut-down operator: "Operator
+prematurely shut down"), 800 / 812 (`validate_progress`, debug only); `reachability.rs` 179–180, 202–203
+(debug asserts on shapes) and the four `unwrap`s of the worklist loop and the proposal merge;
+`stamp.rs` 97 (`expect_singleton`); `frontier.rs` 314 / 319 / 798 (`TotalOrder` antichains have at most one
+element, debug only). Each becomes `requires false` on `abort` and is either proved unreachable or flagged
+with a precondition, in the A5 discipline. The one to watch is `subgraph.rs` 734: the model says a frontier
+change can only reach a location whose implications are already non-empty; whether Timely can push a
+change to an operator it has already shut down is a prove-or-find item.
+
+### D3: instrumentation and coupling (3–5 weeks)
+
+1. The views of §2.3 in `src/ports/timely/coupling.rs`; the `ChangeBatch` fold and the `MutableAntichain`
+   frontier as functional specs on the ported types (the `compact` / `rebuild` paths change nothing in the
+   view: these lemmas come first, since every later proof reads through them).
+2. The method layer: either `ghost_log.rs` is generalized over a protocol trait (`LogField`,
+   `ActionLabel`, `action_holds`, `label_compatible`), or a `ghost_log_timely.rs` is instantiated by copy.
+   Decided by what the first attempt costs; either answer goes in `../theory/README.md` §3.2.
+3. The sites of §2.2, in this order: `Propagate` (one site, no network), `RecvUpd` (the BR2-style
+   decomposition of one `propagate_all` step 1 into k closes), `SendUpd`, `PerformOp` at
+   `extract_progress` under G5, `RecvCap` at the puller, `initialize`.
+4. The output coupling of §2.4 in the invariant from the first site on.
+5. `inv = wf ∧ gate ∧ coupled ∧ graph_ok ∧ outputs_ok ∧ log_inv ∧ fully_closed`, `Subgraph::wf` includes it,
+   fully closed at every exit of `schedule()`.
+6. Acceptance: `lemma_worker_cert`: `inv ⇒ node_cert(log, graph, rank)`; the gate table of §3.1 as a
+   configuration check in a gated constructor.
+
+### D4: composition (1–2 weeks)
+
+`theorem_compose` for Timely: N worker certificates, a FIFO network of progress messages per pair, a
+multiset of data messages, a schedule that is a linearization of all workers' closes, and `causal` (a
+received progress message is the head of its queue as sent; a consumed data message was produced) ⇒
+`FullSpec(behavior_of(...))` ⇒ `safe_combined` at every step (`theorem_compose_safety`) and
+`theorem_frontier_output` (§2.4). The index space is the worker rank, as for raft-rs (`rank` of §1.1 of
+`../raftrs/composition.md`, with `peers` the universe).
+
+### D5: fidelity and performance (1–2 weeks)
+
+1. **Differential testing.** The port is the `progress` module of a fork of timely at the pinned commit;
+   both builds run timely's own examples (`barrier`, `bfs`, `pagerank`, `hashjoin`, `wordcount`,
+   `distinct`, `exchange`, `unionfind`, `sequence`, `pingpong`; `loopdemo` and anything with `iterative`
+   wait for D7) under several worker counts and seeds, with the progress trace (every `Progcaster` send
+   and receive, every frontier change handed to an operator) formatted and compared field by field, as
+   `scripts/bench/raftrs/diff.sh` does.
+2. **Benchmarks.** The same examples, port vs. original, with the ghost code erased; `open-loop` for
+   latency; the T10 / T11 / T12 substitutions measured separately, since each is a representation change
+   the original made for performance.
+3. **Host.** Timely's own worker loop is the host: the port replaces `timely::progress` in a fork; the
+   `Scheduler` and the communication crate are untouched. This is also the adapter shell of the
+   end-state (§6).
+
+### D6: the capability discipline (2–3 weeks)
+
+`capability.rs` (`Capability::new` increments `internal`; `delayed` requires `self.time ≤ new_time`;
+`drop` decrements; `downgrade`), `pushers::Counter` (produced at each stamp element, times the record
+count), `pullers::Counter` / `ConsumedGuard` (consumed on drop), `builder_rc::publish_progress` (the three
+drains into `SharedProgress`). Proved: for an operator built through `builder_rc`, the batch it publishes
+is a legal `PerformOp` given the capabilities it was handed. G5 narrows to "user logic does not forge a
+`Capability`", which Rust's type system gives (the constructor is `pub(crate)`). The `Rc<RefCell<_>>`
+buffers are T13 again; the capability's `Drop` is the one site where an effect happens in a destructor.
+
+### D7: nested scopes (3–5 weeks; design in §3.3)
+
+Spec: the scope-as-operator theorem and the `Refines` laws; the child-0 rows of §2.2 come alive
+(`accept_frontier` as `PerformOp` at child 0's sources, `harvest_inputs` as the messages at inner targets,
+the `[XXX]` / `[YYY]` reports, `output_capabilities` as a `MutableAntichain` filter, `pushed_output` and
+the scope-output summaries of `summarize_outputs`, which then enter the verified region). Port: `Refines`,
+`Product<TOuter, TInner>` as a timestamp instance, `summarize`. Acceptance: `loopdemo` and `iterative`
+examples in the differential test; the ITP paper's WCC dataflow as the worked example.
+
+### D8: evaluation and the bug link (2–3 weeks, after D5; D7 for the Differential and Materialize parts)
+
+1. **#654** (`../case-studies/selection.md` §3.1): PR #651 changed how operator connectivity is
+   represented and Materialize's debug validator panicked; PR #658 fixed it. Replay: build the port's
+   `reachability` against the #651 tree's connectivity representation and see which obligation fails
+   (`validate_progress`'s "increment not supported by consumed or internal" is `PerformOp`'s `minting_self`
+   / `minting_msg` guard in the spec's words, so the expectation is a G5 violation visible to the verifier
+   once D6 is in). PR #327 the same way. The write-up follows the raft-rs rule: the verifier first, the
+   witness after; a bug found by the authors' earlier work is not ours.
+2. **Differential Dataflow** examples (`bfs`, `tpchlike`) with several workers and processes on the
+   verified core (after D7); **Materialize** built against the fork, its own test suite as the functional
+   check and a throughput comparison on one of its benchmarks as the performance check.
+3. **Prior work**: the ITP paper names "a verified, executable variant of Timely Dataflow" as its
+   authors' long-term goal. We do not ask them and do not wait on it (user, 2026-10-01): our work is
+   ours whether or not a parallel effort exists. The paper writes "no public code-level proof found",
+   checked once more against the public record before submission.
+
+## 5. Phase 1 of the pilot: deliverables and the stop condition
+
+From `../case-studies/selection.md` §3, instantiated:
+
+1. **The boundary** (this document §2–§3): the code that is the progress core, the mechanisms and their
+   contracts (G2, G4, G5, G8), the gate.
+2. **The baseline**: timely's examples and Differential's `bfs` running on the pinned commit with several
+   workers; `#654` replayed on the #651 tree (the validator panic reproduced) and absent on #658.
+3. **One obligation stated against the abstract spec**: `RecvUpd` for one message in `propagate_all` step
+   1, i.e. that `pointstamps.update_iter` on the drained batch is `glob += M` and `work += frontier
+   changes` for the `MutableAntichain` view, including the lazy-compaction lemmas; and, from D0, the
+   `zmset` library with `InvRecordCount` proved for `PerformOp` and `RecvUpd`. These two are the probes of
+   the two unknowns (the view through `ChangeBatch` / `MutableAntichain`, and the SMT cost of signed
+   multisets). **The D0 half is answered (2026-10-01):** the whole exchange safety proof went through in a
+   day (§1), so the signed-multiset algebra and the sums over workers are within Verus's reach. The method
+   that made it cheap: invariants stated by counts rather than multiset equality (no well-formedness side
+   conditions), summands named as `spec fn`s returning closures (so proofs and specs share one closure
+   term), and the Isabelle binary `justified_add` induction replaced by one argument about a minimal
+   positive entry (`lemma_justified_sum`).
+4. **Porting feasibility**: `progress/` compiling in-crate (D1 items 1–2) and the fork build of D5 item 3
+   linking the ported module back into timely.
+
+Stop phase 1 (per `selection.md` §3) if frontier safety itself would have to be trusted, which here means:
+if T13 cannot be given a contract under which `extract_progress` closes `PerformOp` without trusting the
+whole of `propagate_pointstamps`, or if the `zmset` sums are out of Verus's reach at the size of
+`InvRecordCount`. Then sctp-proto replaces Timely as the non-consensus case study.
+
+## 6. End state
+
+A fork of timely at the pinned commit whose `progress` module is the verified port, usable by Differential
+Dataflow and Materialize without source changes (the public API of `timely::progress` kept, as raft-rs's
+was), with: the flat proof (D0–D4), the capability discipline (D6), nested scopes (D7), the differential
+and performance evidence (D5), and the #654 replay (D8). The paper's claim: the first code-level proof of
+Timely's progress tracking, generic in the timestamp type, covering the Rust implementation's batching,
+lazy compaction, demand-driven sending and nesting.
+
+## 7. Non-goals
+
+- Liveness (`propagate_all` termination; a frontier eventually advancing).
+- The communication crate and serialization; `drop_dataflow`; logging.
+- Multi-threaded or multi-process verification: workers are sequential, the transport is a mechanism.
+- User operator logic beyond the capability API (G5's residue after D6).
+- A new proof of the abstract protocol's ideas: the Isabelle invariants are the template, cited as such.
+
+## 8. Risks
+
+| Risk | Where it bites | Mitigation |
+|---|---|---|
+| A parallel code-level effort by the ITP authors appears | the paper's novelty claim, not the work | accepted (user, 2026-10-01): we proceed regardless; the claim is written as "no public code-level proof found" |
+| Verus cost of signed-multiset algebra and sums over workers | D0 | the `zmset` library first with `InvRecordCount` as the probe (phase-1 item 3); opaque bundles; split lemmas by topic |
+| Generic `T: Timestamp` through the whole proof (raft-rs monomorphized) | D0, D3 | trait specs with laws; `usize` as the first instance if trait reasoning stalls, generalized after |
+| T13: the `Rc<RefCell<SharedProgress>>` boundary | D1, D3 | the child interface is a trait with G5 as its contract, exactly the storage-trait shape; D6 verifies the other side |
+| The method layer is Raft-specific | D3 item 2 | both outcomes are reportable; budget one week for the generalization attempt |
+| Nested scopes need a spec the model lacks | D7, D8 | the flat result stands alone; the scope-as-operator design reuses G5 |
+| Materialize's build and benchmarks are large | D8 | Differential's examples first; Materialize's test suite as the functional check |
+| The worklist order (`Ord` on `T`) vs. the spec's minimality guard | D3 | G4 states it; `Product`'s `Ord` is lexicographic and compatible, checked in D0 |
+
+## 9. Open questions to settle in D0 / D3
+
+- G3: partial `results_in` in the spec, or headroom as a precondition?
+- Does the Demand-mode rule (`is_global ∧ diff < 0 ∨ node == 0`) ever send a strict subset of
+  `local_pointstamp`? Reading of `send_progress` at the pinned commit: no, it sends all or nothing. If a
+  later version sends subsets, `justified(caps, temp − γ)` becomes a real guard and the operator-side
+  unpublished buffers enter `temp`'s view.
+- Are the four `unwrap`s in `reachability.rs` reachable (two are guarded by `peek`; two are in
+  `summarize_outputs`, dead at the root)?
+- Does `subgraph.rs` 734 (a frontier change for a shut-down operator) have a reachable path? The model's
+  `change_multiplicity` guard suggests not, but shutdown is decided by `cap_counts == 0 ∧ implications
+  empty`, which is a different test.
