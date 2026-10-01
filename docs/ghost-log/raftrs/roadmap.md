@@ -710,7 +710,8 @@ contracts come first, because widening coverage on top of a wrong contract adds 
    - **Done 2026-09-30, option (a).**
      - `advance_append` pushes a certificate for the LightReady, holding its commit index. `advance`,
        `advance_append` and `advance_checked` promise its messages are recorded in it (`light_certified`).
-     - The host stores the LightReady's commit index before sending, which is raft-rs's documented order
+     - The host stores the LightReady's commit index before sending. This is the proof's own contract (B45
+       extended), stricter than raft-rs, whose `LightReady` says the commit index need not be stored
        (§7.4 item 11). The runnable host now does so.
      - `on_persist_ready` retires every certificate up to the reported number.
      - Configuration 11 is labelled a fidelity test.

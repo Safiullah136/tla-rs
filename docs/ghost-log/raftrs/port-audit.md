@@ -1102,7 +1102,8 @@ certificate with commit 1. We took the audit's option (a).
   `advance_checked` promise `light_certified`: the LightReady's messages are recorded in that certificate, and
   its hard state is `prev_hs`.
 - **The host's side.** The host stores the LightReady's commit index before sending its messages. This is
-  raft-rs's documented order and `coupling.md` §7.4 item 11. The runnable host did not store it at all and now
+  this proof's contract (B45 extended; raft-rs's `LightReady` says the commit index need not be stored, so
+  the requirement is ours), `coupling.md` §7.4 item 11. The runnable host did not store it at all and now
   does (`host_common.rs`; `host.sh 5 10` passes).
 - **Retiring certificates.** `on_persist_ready` now retires every pending certificate numbered up to the
   reported one (`pop_upto`), so a Ready's and its LightReady's retire together.

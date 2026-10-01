@@ -202,7 +202,8 @@ fn handle_ready(node: &mut RawNode<MemStorage>, peers: &Peers, applied: &mut Vec
     msgs.extend(rd.take_persisted_messages());
     let mut light = node.advance_checked(rd).expect("persist contract");
     // [A13 F3, B45] the LightReady's commit index is stored before its messages go out
-    // (raft-rs's documented order; its certificate carries that commit index)
+    // (this proof's host contract, B45 extended: raft-rs itself does not require the commit index
+    // to be stored; its certificate carries that commit index)
     if let Some(commit) = light.commit_index() {
         log_mut(&mut node.raft).store.wl().mut_hard_state().commit = commit;
     }

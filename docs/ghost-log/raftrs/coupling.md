@@ -601,7 +601,8 @@ raft-rs allows the usage, and the certificate does not cover it. Examples are th
    commit index and configuration, which the spec reads as one `LStepAside`. raft-rs's leader-side early
    send (`Ready.messages` before persisting) is outside the gate. (A13) The same holds for the
    `LightReady` that `advance` / `advance_append` returns: store its commit index (if any) before sending
-   its messages, which is raft-rs's documented order. The LightReady has a certificate of its own
+   its messages. raft-rs itself does not ask for this (its `LightReady` says the commit index need not be
+   stored); it is this proof's contract, because the LightReady has a certificate of its own
    (`light_certified`: its messages are recorded in it, and its hard state carries that commit index), so a
    crash after the store resumes from it.
 12. **Serve a read only once it is applied (A13).** A `ReadState { index, request_ctx }` from a Ready means
