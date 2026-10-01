@@ -691,7 +691,9 @@ impl ProgressTracker {
     }
 
     #[inline]
-    pub(crate) fn progress(&self) -> &ProgressMap {
+    pub(crate) fn progress(&self) -> (out: &ProgressMap)
+        ensures *out == self.progress, // [A13] the Changer's change log reads it
+    {
         &self.progress
     }
 

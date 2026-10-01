@@ -6,7 +6,7 @@
 // Copyright 2020 TiKV Project Authors. Licensed under Apache-2.0.
 
 use crate::ports::raftrs::eraftpb::{ConfChangeSingle, ConfChangeType};
-use crate::ports::raftrs::tracker::{Configuration, ProgressMap, ProgressTracker, last_map_change};
+use crate::ports::raftrs::tracker::{Configuration, ProgressMap, ProgressTracker, Progress, last_map_change};
 use crate::ports::raftrs::alpha::{gated_singles, adds_of, removes_of, learners_of, last_change, removed_in};
 use crate::ports::raftrs::{Error, Result};
 
@@ -162,60 +162,294 @@ pub fn enter_joint_gated(prs: &ProgressTracker, auto_leave: bool, ccs: &[ConfCha
     Changer::new(prs).enter_joint(auto_leave, ccs)
 }
 
-} // verus!
+// ---------------------------------------------------------------
+// [A13] The Changer's pieces in the verified region (its fold stays trusted for
+// now: `apply` and the three entry points below `verus!`, through the gated
+// wrappers above).
+// ---------------------------------------------------------------
 
+broadcast use crate::ports::raftrs::shims::fx::axiom_fx_builds_valid_hashers;
+
+/// [A13] raft-rs's `ConfChangeError` messages, built outside the verified region
+/// (`format!` is outside what Verus compiles): the texts are the originals, by code.
+#[verifier::external_body]
+fn cc_error(code: u8, id: u64) -> Error {
+    Error::ConfChangeError(match code {
+        0 => format!("no progress for voter {id}"),
+        1 => format!("no progress for learner {id}"),
+        2 => format!("{id} is in learners and outgoing voters"),
+        3 => format!("{id} is in learners and incoming voters"),
+        4 => format!("no progress for learner(next) {id}"),
+        5 => format!("{id} is in learners_next and outgoing voters"),
+        6 => "learners_next must be empty when not joint".to_owned(),
+        _ => "auto_leave must be false when not joint".to_owned(),
+    })
+}
+
+// [port, T3] `IncrChangeMap` and `check_invariants` in the verified region (the
+// `rfind` and the `for`s as index loops; the messages by code)
 /// A map that stores updates instead of apply them directly.
 pub struct IncrChangeMap<'a> {
     changes: MapChange,
     base: &'a ProgressMap,
 }
 
-impl IncrChangeMap<'_> {
-    pub fn into_changes(self) -> MapChange {
-        self.changes
-    }
-
-    fn contains(&self, id: u64) -> bool {
-        match self.changes.iter().rfind(|(i, _)| *i == id) {
-            Some((_, MapChangeType::Remove)) => false,
-            Some((_, MapChangeType::Add)) => true,
-            None => self.base.contains_key(&id),
+/// `last_map_change` at the last position holding `id`.
+pub proof fn lemma_last_map_change_at(cs: Seq<(u64, MapChangeType)>, id: u64, k: int)
+    requires 0 <= k < cs.len(), cs[k].0 == id, forall|j: int| k < j < cs.len() ==> (#[trigger] cs[j]).0 != id,
+    ensures last_map_change(cs, id) == Some(cs[k].1),
+    decreases cs.len(),
+{
+    if k == 0 {
+        lemma_last_map_change_absent(cs.skip(1), id);
+    } else {
+        assert forall|j: int| k - 1 < j < cs.skip(1).len() implies (#[trigger] cs.skip(1)[j]).0 != id by {
+            assert(cs.skip(1)[j] == cs[j + 1]);
         }
+        lemma_last_map_change_at(cs.skip(1), id, k - 1);
     }
 }
 
-/// Changer facilitates configuration changes.
-///
-/// It exposes methods to handle
-/// simple and joint consensus while performing the proper validation that allows
-/// refusing invalid configuration changes before they affect the active
-/// configuration.
+/// `last_map_change` of an absent id.
+pub proof fn lemma_last_map_change_absent(cs: Seq<(u64, MapChangeType)>, id: u64)
+    requires forall|j: int| 0 <= j < cs.len() ==> (#[trigger] cs[j]).0 != id,
+    ensures last_map_change(cs, id) is None,
+    decreases cs.len(),
+{
+    if cs.len() > 0 {
+        assert forall|j: int| 0 <= j < cs.skip(1).len() implies (#[trigger] cs.skip(1)[j]).0 != id by {
+            assert(cs.skip(1)[j] == cs[j + 1]);
+        }
+        lemma_last_map_change_absent(cs.skip(1), id);
+    }
+}
+
+/// Whether `id` has a progress once `changes` are applied over `base`: its last
+/// change decides, else the base map.
+pub open spec fn tracked_of(changes: Seq<(u64, MapChangeType)>, base: Map<u64, Progress>, id: u64) -> bool {
+    match last_map_change(changes, id) {
+        Some(MapChangeType::Add) => true,
+        Some(MapChangeType::Remove) => false,
+        None => base.contains_key(id),
+    }
+}
+
+impl<'a> IncrChangeMap<'a> {
+    /// The change log and the base map it is over (the fields, outside the module).
+    pub closed spec fn spec_changes(&self) -> Seq<(u64, MapChangeType)> { self.changes@ }
+    pub closed spec fn spec_base(&self) -> Map<u64, Progress> { self.base@ }
+
+    pub open spec fn tracked(&self, id: u64) -> bool {
+        tracked_of(self.spec_changes(), self.spec_base(), id)
+    }
+
+    // [port, T3] with its contract
+    pub fn into_changes(self) -> (r: MapChange)
+        ensures r@ == self.spec_changes(),
+    {
+        self.changes
+    }
+
+    // [port, T3] `rfind` as a backward index loop
+    fn contains(&self, id: u64) -> (r: bool)
+        ensures r == self.tracked(id),
+    {
+        // [port, T3] `self.changes.iter().rfind(|(i, _)| *i == id)` as a backward index loop
+        let mut k = self.changes.len();
+        while k > 0
+            invariant k <= self.changes.len(),
+                forall|j: int| k <= j < self.changes@.len() ==> (#[trigger] self.changes@[j]).0 != id,
+            decreases k,
+        {
+            k -= 1;
+            if self.changes[k].0 == id {
+                proof { lemma_last_map_change_at(self.changes@, id, k as int); }
+                return self.changes[k].1 == MapChangeType::Add;
+            }
+        }
+        proof { lemma_last_map_change_absent(self.changes@, id); }
+        self.base.contains_key(&id)
+    }
+}
+
+/// The invariants raft-rs checks of a configuration against a change log
+/// (`check_invariants`): every voter, learner and staged learner has a progress;
+/// learners are no voters of either half; staged learners are outgoing voters;
+/// a stable configuration stages nothing and leaves nothing.
+pub open spec fn cfg_invariants_of(cfg: Configuration, changes: Seq<(u64, MapChangeType)>, base: Map<u64, Progress>) -> bool {
+    let inc = cfg.voters.incoming_view();
+    let out = cfg.voters.outgoing_view();
+    let l = cfg.learners@;
+    let ln = cfg.learners_next@;
+    &&& forall|id: u64| inc.contains(id) || out.contains(id) ==> #[trigger] tracked_of(changes, base, id)
+    &&& forall|id: u64| #[trigger] l.contains(id) ==> tracked_of(changes, base, id) && !out.contains(id) && !inc.contains(id)
+    &&& forall|id: u64| #[trigger] ln.contains(id) ==> tracked_of(changes, base, id) && out.contains(id)
+    &&& out == Set::<u64>::empty() ==> ln == Set::<u64>::empty() && !cfg.auto_leave
+}
+
+pub open spec fn cfg_invariants(cfg: Configuration, prs: IncrChangeMap) -> bool {
+    cfg_invariants_of(cfg, prs.spec_changes(), prs.spec_base())
+}
+
+/// [A13] Verified: decides `cfg_invariants` (raft-rs returns the first violation).
+// [port, T3] each `for` over a set as an index loop over `raw_slice` / `set_to_vec`
+fn check_invariants(cfg: &Configuration, prs: &IncrChangeMap) -> (r: Result<()>)
+    ensures r is Ok <==> cfg_invariants(*cfg, *prs),
+{
+    // [port, T3] the sets as vectors, each `for` as an index loop
+    proof { cfg.voters.lemma_views(); }
+    let inc = cfg.voters.incoming.raw_slice();
+    let out = cfg.voters.outgoing.raw_slice();
+    let mut k: usize = 0;
+    while k < inc.len()
+        invariant k <= inc.len(), inc@.to_set() == cfg.voters.incoming_view(),
+            forall|j: int| 0 <= j < k ==> prs.tracked(#[trigger] inc@[j]),
+        decreases inc.len() - k,
+    {
+        if !prs.contains(inc[k]) {
+            proof { assert(inc@.contains(inc@[k as int])); }
+            return Err(cc_error(0, inc[k]));
+        }
+        k += 1;
+    }
+    let mut k: usize = 0;
+    while k < out.len()
+        invariant k <= out.len(), out@.to_set() == cfg.voters.outgoing_view(),
+            forall|j: int| 0 <= j < k ==> prs.tracked(#[trigger] out@[j]),
+        decreases out.len() - k,
+    {
+        if !prs.contains(out[k]) {
+            proof { assert(out@.contains(out@[k as int])); }
+            return Err(cc_error(0, out[k]));
+        }
+        k += 1;
+    }
+    let ls = crate::ports::raftrs::shims::set_to_vec(&cfg.learners);
+    let mut k: usize = 0;
+    while k < ls.len()
+        invariant k <= ls.len(), ls@.to_set() == cfg.learners@,
+            forall|j: int| 0 <= j < k ==> prs.tracked(#[trigger] ls@[j]) && !cfg.voters.outgoing_view().contains(ls@[j]) && !cfg.voters.incoming_view().contains(ls@[j]),
+        decreases ls.len() - k,
+    {
+        let id = ls[k];
+        proof { cfg.voters.lemma_views(); assert(ls@.contains(ls@[k as int])); assert(cfg.learners@.contains(id)); } // (a loop body sees only its invariants)
+        if !prs.contains(id) {
+            return Err(cc_error(1, id));
+        }
+        if cfg.voters.outgoing.contains_id(id) {
+            return Err(cc_error(2, id));
+        }
+        if cfg.voters.incoming.contains_id(id) {
+            return Err(cc_error(3, id));
+        }
+        k += 1;
+    }
+    let lns = crate::ports::raftrs::shims::set_to_vec(&cfg.learners_next);
+    let mut k: usize = 0;
+    while k < lns.len()
+        invariant k <= lns.len(), lns@.to_set() == cfg.learners_next@,
+            forall|j: int| 0 <= j < k ==> prs.tracked(#[trigger] lns@[j]) && cfg.voters.outgoing_view().contains(lns@[j]),
+        decreases lns.len() - k,
+    {
+        let id = lns[k];
+        proof { cfg.voters.lemma_views(); assert(lns@.contains(lns@[k as int])); assert(cfg.learners_next@.contains(id)); }
+        if !prs.contains(id) {
+            return Err(cc_error(4, id));
+        }
+        if !cfg.voters.outgoing.contains_id(id) {
+            return Err(cc_error(5, id));
+        }
+        k += 1;
+    }
+    if cfg.voters.outgoing_is_empty() {
+        if !cfg.learners_next.is_empty() {
+            return Err(cc_error(6, 0));
+        }
+        if cfg.auto_leave {
+            return Err(cc_error(7, 0));
+        }
+    }
+    proof {
+        assert forall|id: u64| cfg.voters.incoming_view().contains(id) || cfg.voters.outgoing_view().contains(id) implies #[trigger] tracked_of(prs.spec_changes(), prs.spec_base(), id) by {
+            if cfg.voters.incoming_view().contains(id) { let j = choose|j: int| 0 <= j < inc@.len() && inc@[j] == id; assert(prs.tracked(inc@[j])); }
+            else { let j = choose|j: int| 0 <= j < out@.len() && out@[j] == id; assert(prs.tracked(out@[j])); }
+        }
+        assert forall|id: u64| #[trigger] cfg.learners@.contains(id) implies tracked_of(prs.spec_changes(), prs.spec_base(), id) && !cfg.voters.outgoing_view().contains(id) && !cfg.voters.incoming_view().contains(id) by {
+            let j = choose|j: int| 0 <= j < ls@.len() && ls@[j] == id; assert(prs.tracked(ls@[j]));
+        }
+        assert forall|id: u64| #[trigger] cfg.learners_next@.contains(id) implies tracked_of(prs.spec_changes(), prs.spec_base(), id) && cfg.voters.outgoing_view().contains(id) by {
+            let j = choose|j: int| 0 <= j < lns@.len() && lns@[j] == id; assert(prs.tracked(lns@[j]));
+        }
+        if cfg.voters.outgoing_view() == Set::<u64>::empty() { cfg.learners_next@.lemma_len0_is_empty(); }
+    }
+    Ok(())
+}
+
+/// [A13] `Configuration::clone` for the verified region (a derived `Clone` has no
+/// contract): the four sets copied, the flag kept.
+// [port, T3] `self.tracker.conf().clone()` as a field-wise copy
+fn clone_cfg(cfg: &Configuration) -> (out: Configuration)
+    ensures
+        out.voters.incoming_view() == cfg.voters.incoming_view(), out.voters.outgoing_view() == cfg.voters.outgoing_view(),
+        out.learners@ == cfg.learners@, out.learners_next@ == cfg.learners_next@, out.auto_leave == cfg.auto_leave,
+{
+    proof { cfg.voters.lemma_views(); }
+    let out = Configuration {
+        voters: crate::ports::raftrs::JointConfig {
+            incoming: crate::ports::raftrs::MajorityConfig::new(crate::ports::raftrs::shims::clone_id_set(&cfg.voters.incoming)),
+            outgoing: crate::ports::raftrs::MajorityConfig::new(crate::ports::raftrs::shims::clone_id_set(&cfg.voters.outgoing)),
+        },
+        learners: crate::ports::raftrs::shims::clone_id_set(&cfg.learners),
+        learners_next: crate::ports::raftrs::shims::clone_id_set(&cfg.learners_next),
+        auto_leave: cfg.auto_leave,
+    };
+    proof { out.voters.lemma_views(); }
+    out
+}
+
+// [port, T3] `Changer::new` and `check_and_copy` in the verified region
 pub struct Changer<'a> {
     tracker: &'a ProgressTracker,
 }
 
-impl Changer<'_> {
-    /// Creates a changer.
-    pub fn new(tracker: &ProgressTracker) -> Changer<'_> {
+impl<'a> Changer<'a> {
+    /// The tracker the change is computed against.
+    pub closed spec fn spec_tracker(&self) -> ProgressTracker { *self.tracker }
+
+    pub fn new(tracker: &'a ProgressTracker) -> (r: Changer<'a>)
+        ensures r.spec_tracker() == *tracker,
+    {
         Changer { tracker }
     }
 
-    /// Verifies that the outgoing (=right) majority config of the joint
-    /// config is empty and initializes it with a copy of the incoming (=left)
-    /// majority config. That is, it transitions from
-    /// ```text
-    ///     (1 2 3)&&()
-    /// ```
-    /// to
-    /// ```text
-    ///     (1 2 3)&&(1 2 3)
-    /// ```.
-    ///
-    /// The supplied changes are then applied to the incoming majority config,
-    /// resulting in a joint configuration that in terms of the Raft thesis[1]
-    /// (Section 4.3) corresponds to `C_{new,old}`.
-    ///
-    /// [1]: https://github.com/ongardie/dissertation/blob/master/online-trim.pdf
+    /// [A13] Verified: the tracker's configuration passes the invariants (against an
+    /// empty change log), and is copied together with that empty log.
+    // [port, T3] the `?` as a match; the clone through `clone_cfg`
+    fn check_and_copy(&self) -> (r: Result<(Configuration, IncrChangeMap<'a>)>)
+        ensures
+            r is Ok <==> cfg_invariants_of(self.tracker.conf, Seq::<(u64, MapChangeType)>::empty(), self.tracker.progress@),
+            r is Ok ==> ({
+                let (cfg, prs) = r->Ok_0;
+                &&& cfg.voters.incoming_view() == self.tracker.conf.voters.incoming_view()
+                &&& cfg.voters.outgoing_view() == self.tracker.conf.voters.outgoing_view()
+                &&& cfg.learners@ == self.tracker.conf.learners@ && cfg.learners_next@ == self.tracker.conf.learners_next@
+                &&& cfg.auto_leave == self.tracker.conf.auto_leave
+                &&& prs.spec_changes() == Seq::<(u64, MapChangeType)>::empty() && prs.spec_base() == self.tracker.progress@
+            }),
+    {
+        let prs = IncrChangeMap { changes: Vec::new(), base: self.tracker.progress() };
+        match check_invariants(self.tracker.conf(), &prs) {
+            Ok(()) => {}
+            Err(e) => { return Err(e); }
+        }
+        Ok((clone_cfg(self.tracker.conf()), prs))
+    }
+}
+
+
+} // verus!
+
+impl Changer<'_> {
     pub fn enter_joint(
         &self,
         auto_leave: bool,
@@ -416,86 +650,6 @@ impl Changer<'_> {
         }
         prs.changes.push((id, MapChangeType::Add));
     }
-
-    /// Copies the tracker's config. It returns an error if checkInvariants does.
-    ///
-    /// Unlike Etcd, we don't copy progress as we don't need to mutate the `is_learner`
-    /// flags. Additions and Removals should be done after everything is checked OK.
-    fn check_and_copy(&self) -> Result<(Configuration, IncrChangeMap<'_>)> {
-        let prs = IncrChangeMap {
-            changes: vec![],
-            base: self.tracker.progress(),
-        };
-        check_invariants(self.tracker.conf(), &prs)?;
-        Ok((self.tracker.conf().clone(), prs))
-    }
+    // [port, T3] `check_and_copy` is in the verified region above
 }
-
-/// Makes sure that the config and progress are compatible with each other.
-/// This is used to check both what the Changer is initialized with, as well
-/// as what it returns.
-fn check_invariants(cfg: &Configuration, prs: &IncrChangeMap) -> Result<()> {
-    // NB: intentionally allow the empty config. In production we'll never see a
-    // non-empty config (we prevent it from being created) but we will need to
-    // be able to *create* an initial config, for example during bootstrap (or
-    // during tests). Instead of having to hand-code this, we allow
-    // transitioning from an empty config into any other legal and non-empty
-    // config.
-    for id in cfg.voters().ids().iter() {
-        if !prs.contains(id) {
-            return Err(Error::ConfChangeError(format!(
-                "no progress for voter {id}"
-            )));
-        }
-    }
-    for id in &cfg.learners {
-        if !prs.contains(*id) {
-            return Err(Error::ConfChangeError(format!(
-                "no progress for learner {id}"
-            )));
-        }
-        // Conversely Learners and Voters doesn't intersect at all.
-        if cfg.voters().outgoing.contains(id) {
-            return Err(Error::ConfChangeError(format!(
-                "{id} is in learners and outgoing voters"
-            )));
-        }
-        if cfg.voters().incoming.contains(id) {
-            return Err(Error::ConfChangeError(format!(
-                "{id} is in learners and incoming voters"
-            )));
-        }
-    }
-    for id in &cfg.learners_next {
-        if !prs.contains(*id) {
-            return Err(Error::ConfChangeError(format!(
-                "no progress for learner(next) {id}"
-            )));
-        }
-
-        // Any staged learner was staged because it could not be directly added due
-        // to a conflicting voter in the outgoing config.
-        if !cfg.voters().outgoing.contains(id) {
-            return Err(Error::ConfChangeError(format!(
-                "{id} is in learners_next and outgoing voters"
-            )));
-        }
-    }
-
-    if !super::joint(cfg) {
-        // Etcd enforces outgoing and learner_next to be nil map. But there is no nil
-        // in rust. We just check empty for simplicity.
-        if !cfg.learners_next().is_empty() {
-            return Err(Error::ConfChangeError(
-                "learners_next must be empty when not joint".to_owned(),
-            ));
-        }
-        if cfg.auto_leave {
-            return Err(Error::ConfChangeError(
-                "auto_leave must be false when not joint".to_owned(),
-            ));
-        }
-    }
-
-    Ok(())
-}
+// [port, T3] `check_invariants` is in the verified region above

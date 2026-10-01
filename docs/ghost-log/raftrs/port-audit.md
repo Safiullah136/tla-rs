@@ -1023,6 +1023,22 @@ nothing (`poll` promises its log unchanged), hence the condition on the candidat
 | `ghost_log.rs`, `ghost_log_compose.rs` | W2 (2026-10-01): `read_answer_trigger`; the twelve spontaneous arms of `label_compatible` refuse it; `lemma_read_answer_not_spontaneous` |
 | `raft.rs` | `no_read_answer_trigger` preconditions on `become_leader`, `share_commit_seg`, `poll` (as a candidate); the callers' trigger facts in `campaign_kind` and `step_candidate` |
 
+**The Changer fold, stage A** (2026-10-01). The pieces around the fold enter the verified region:
+`IncrChangeMap::contains` (the `rfind` as a backward index loop; its result is `tracked_of`: the last map change
+of the id decides, else the base map), `check_invariants` (the four `for`s as index loops over `raw_slice` /
+`set_to_vec`; it decides `cfg_invariants_of`, raft-rs's four conditions), the configuration copy
+(`clone_cfg`, field-wise through `clone_id_set`) and `check_and_copy`. The error texts are built by a coded
+`external_body` helper, since `format!` lies outside what Verus compiles; the texts are the originals. What
+stays trusted after stage A: `apply` with its three per-single steps and the three entry points, behind the
+gated wrappers' contracts. Stage B verifies them: a prefix-fold invariant over the singles (the shape of
+`restore.rs`'s proof), after which the wrappers become plain calls.
+
+| Site | Change |
+|---|---|
+| `confchange/changer.rs` | `tracked_of`, `cfg_invariants_of`, `lemma_last_map_change_at` / `_absent`; verified `contains`, `check_invariants`, `clone_cfg`, `Changer::new`, `check_and_copy`; `cc_error` |
+| `quorum/majority.rs` | `MajorityConfig::new` with its contract; `contains_id` on the view |
+| `tracker.rs` | `progress()` with its contract |
+
 | Site | Change |
 |---|---|
 | `protocol/Raft/read_index.rs`, `raft_refinement.rs`, `ghost_log.rs`, `ghost_log_compose.rs`, `refinement_proof/*` | `LTakeReadAnswer`: the action, its `LNextAtomic` disjunct, the `ReadIndexResp` dispatch, `StepKind::TakeReadAnswer`, the label `TakeReadAnswer` bound to a received `ReadIndexResp`; empty arms in the induction |

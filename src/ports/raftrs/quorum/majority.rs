@@ -46,8 +46,19 @@ verus! {
 
 impl Configuration {
     /// Creates a new configuration using the given IDs.
-    pub fn new(voters: HashSet<u64>) -> Configuration {
+    pub fn new(voters: HashSet<u64>) -> (out: Configuration)
+        ensures out.voters_view() == voters@, // [A13] the Changer's copy
+    {
         Configuration { voters }
+    }
+
+    /// [A13] Membership, on the view (the `Deref` to the set states it on the
+    /// set's own view, closed outside this module).
+    // [port, T3] a `contains` with a contract
+    pub fn contains_id(&self, id: u64) -> (r: bool)
+        ensures r == self.voters_view().contains(id),
+    {
+        self.voters.contains(&id)
     }
 
     /// Creates an empty configuration with given capacity.

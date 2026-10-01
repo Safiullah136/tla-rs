@@ -766,6 +766,8 @@ state is `audit-2026-09-30.md` §0; it agrees. What remains of A13, each with it
 - **F1 residue: the Changer fold.** `enter_joint_gated` / `simple_gated` / `leave_joint_gated` are still
   `external_body`; their contracts are corrected and tested (item 5), not proved. Verifying the Changer's
   fold over the change sequence removes that trusted base (the second step planned under F1 above).
+  Stage A done 2026-10-01 (`port-audit.md` §6.20): the change log's `contains`, `check_invariants`, the copy
+  and `check_and_copy` are verified; stage B is the fold `apply` with its three steps and the entry points.
 - **Item 6 residue: README.** The scenario count and the "byte-identical" wording wait for another session's
   uncommitted README edits.
 
