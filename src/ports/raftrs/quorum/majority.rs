@@ -61,6 +61,31 @@ impl Configuration {
         self.voters.contains(&id)
     }
 
+    /// [A13] Insertion and removal, on the view (`DerefMut` is not modelled).
+    // [port, T3] `insert` / `remove` with contracts
+    pub fn insert_id(&mut self, id: u64)
+        ensures self.voters_view() == old(self).voters_view().insert(id),
+    {
+        self.voters.insert(id);
+    }
+
+    pub fn remove_id(&mut self, id: u64)
+        ensures self.voters_view() == old(self).voters_view().remove(id),
+    {
+        self.voters.remove(&id);
+    }
+
+    /// [A13] `self.voters.extend(other.voters.iter().cloned())`, raft-rs's own call kept
+    /// (its `reserve` fixes the table's layout, hence the iteration order the broadcasts
+    /// follow; a copy would differ): a trusted container wrapper, like `clone_id_set`.
+    // [port, T3] `extend` with a contract
+    #[verifier::external_body]
+    pub fn extend_from(&mut self, other: &Configuration)
+        ensures self.voters_view() == old(self).voters_view().union(other.voters_view()),
+    {
+        self.voters.extend(other.voters.iter().cloned());
+    }
+
     /// Creates an empty configuration with given capacity.
     pub fn with_capacity(cap: usize) -> (out: Configuration)
         ensures out.voters_view() == Set::<u64>::empty(), // [A11-2] what a fresh node's constructor relies on

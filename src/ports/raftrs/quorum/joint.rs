@@ -41,6 +41,16 @@ impl Configuration {
     {
     }
 
+    /// [A13] Whether the incoming half is empty (the Changer's "removed all voters").
+    // [port, T3] `incoming.is_empty()` with a contract
+    pub fn incoming_is_empty(&self) -> (b: bool)
+        ensures b == (self.incoming_view() == Set::<u64>::empty()),
+    {
+        let b = (*self.incoming).is_empty();
+        proof { if b { self.incoming.voters_view().lemma_len0_is_empty(); } }
+        b
+    }
+
     /// [port, A3] Whether the outgoing half is empty, i.e. the configuration
     /// is not joint (what `RawNode::new_gated` checks).
     pub fn outgoing_is_empty(&self) -> (b: bool)

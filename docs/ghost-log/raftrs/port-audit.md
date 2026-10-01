@@ -1039,6 +1039,48 @@ gated wrappers' contracts. Stage B verifies them: a prefix-fold invariant over t
 | `quorum/majority.rs` | `MajorityConfig::new` with its contract; `contains_id` on the view |
 | `tracker.rs` | `progress()` with its contract |
 
+**The Changer fold, stage B** (2026-10-01). The fold and the three entry points are verified; the gated
+wrappers are plain calls with their contracts unchanged, so `restore.rs` and `raft.rs` are untouched. No
+Changer code is trusted any more.
+
+- **The fold.** `apply` runs the singles in order through the verified per-single steps (`make_voter`,
+  `make_learner`, `remove`, `init_progress`, each with a contract on the views). Its invariant, `fold_ok`:
+  after a prefix `p`, the incoming half is the start's less `removes_of(p)` plus `adds_of(p)`, the learners
+  are the start's whose last change in `p` is neither an add nor a remove plus the nodes `p` last made
+  learners outside the outgoing half, the staged learners are those inside it; and, per node, the change
+  log is the run of a two-state automaton over `p` (`id_log`: the first add of an untracked node records
+  an `Add`, a remove of a tracked node outside the outgoing half records a `Remove`, nothing else records
+  anything). Three step lemmas (one per kind) and the push lemmas for the set formulas carry the invariant;
+  `lemma_id_log_facts` turns the automaton into the wrappers' clauses (`Add` exactly when the node's last
+  change adds it and it was untracked or removed earlier in the batch, which is F1's corrected clause).
+- **The entry points.** `enter_joint` copies the incoming half into the outgoing one and folds;
+  `leave_joint` merges the staged learners, records a `Remove` for every outgoing voter that is neither a
+  voter nor a learner now, and clears the half; `simple` folds one single and runs raft-rs's "more than one
+  voter changed" check, implemented as a witness-counting `sym_diff_gt1` (a `true` comes with two distinct
+  ids in the symmetric difference; under the gate the difference is within one id, so the check passes).
+  Each proves `check_invariants` succeeds after it (`lemma_fold_disjoint`, `lemma_shape_invariants`).
+- **Sequence form.** `apply` also states, for a batch of one single, the change log as a sequence
+  (`one_change`), since `raft.rs` and `restore.rs` consume `simple_gated`'s exact sequence.
+- **Rewrites (T3).** The `for`s as index loops; `extend` / `drain` / `clear` as set copies and a fresh
+  set; `rfind` as a backward loop; `symmetric_difference(..).count()` as two counts; the error texts by
+  code; `simple` takes `&self` (raft-rs's `&mut self` mutates nothing). Verus does not model `DerefMut`,
+  so `MajorityConfig` gains `insert_id` / `remove_id` / `contains_id` on the view. One message changed: raft-rs's
+  "configuration is not joint: {cfg:?}" is unreachable (a joint configuration has a non-empty outgoing
+  half) and the port's text drops the configuration.
+- **One lesson from the differential test.** A first version copied the incoming half into the outgoing one
+  (`clone`) where raft-rs *extends* the empty half; one scenario (3 nodes, configuration 7, seed 4) then
+  swapped two `MsgRequestVote` sends: hashbrown's `extend` reserves before inserting, a clone keeps the
+  source's table, and the table's layout is the iteration order the broadcasts follow. The port keeps
+  raft-rs's call through `MajorityConfig::extend_from`, a trusted container wrapper with a view contract (the
+  class of `clone_id_set` and `set_to_vec`, §7.6). Behaviour that the proof does not see can still decide
+  fidelity.
+
+| Site | Change |
+|---|---|
+| `confchange/changer.rs` | `id_log`, `fold_ok`, `one_change`, the push and step lemmas, `lemma_fold_disjoint`, `lemma_shape_invariants`; verified `apply`, the four steps, `enter_joint`, `leave_joint`, `simple`, `sym_diff_gt1` / `count_not_in`; the gated wrappers as plain calls |
+| `quorum/majority.rs` | `insert_id`, `remove_id`; `extend_from` (trusted, a container wrapper) |
+| `quorum/joint.rs` | `incoming_is_empty` |
+
 | Site | Change |
 |---|---|
 | `protocol/Raft/read_index.rs`, `raft_refinement.rs`, `ghost_log.rs`, `ghost_log_compose.rs`, `refinement_proof/*` | `LTakeReadAnswer`: the action, its `LNextAtomic` disjunct, the `ReadIndexResp` dispatch, `StepKind::TakeReadAnswer`, the label `TakeReadAnswer` bound to a received `ReadIndexResp`; empty arms in the induction |
