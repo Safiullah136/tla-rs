@@ -2479,6 +2479,13 @@ impl<T: Storage> Raft<T> {
         &&& self.promotable_ok()
     }
 
+    /// [A13] The open group was not opened by a read answer's receipt: what a
+    /// spontaneous close needs (`label_compatible`, W2). A Tick group, or a group a
+    /// message of another type opened.
+    pub open spec fn no_read_answer_trigger(&self) -> bool {
+        seg_trigger(self.log@) is Some ==> !crate::protocol::Raft::ghost_log::read_answer_trigger(seg_trigger(self.log@).unwrap())
+    }
+
     /// [A13 F2] `inv_mid` without `read_outs_ok`: what `answer_reads` carries between
     /// pushing a local read's output and closing the segment that witnesses it.
     pub open spec fn inv_mid_no_outs(&self) -> bool {

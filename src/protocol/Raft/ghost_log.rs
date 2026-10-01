@@ -500,6 +500,13 @@ pub open spec fn group_trigger(log: Seq<Entry>, upto: int) -> Option<Entry>
     }
 }
 
+/// [A13] The receipt of a read answer (raft-rs `MsgReadIndexResp`): the one trigger a
+/// spontaneous action may not close, so that a received answer's segment is a receive
+/// in the composition's sense (`compose_bridge::theorem_read_output`).
+pub open spec fn read_answer_trigger(t: Entry) -> bool {
+    t is Recv && t->Recv_1 is ReadIndexResp
+}
+
 /// Contract ① binding: which action labels a given trigger can justify,
 /// and how the label's parameters must match the trigger's payload.
 /// This is what makes label parameters witnesses instead of fabrications:
@@ -514,27 +521,29 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             // values are pinned by the coupling), and raft-rs performs them
             // inside message groups too -- a leader appends its no-op entry
             // and broadcasts on election, pushes and commits on an
-            // AppendResponse (round 3, H6) -- so any trigger justifies them.
+            // AppendResponse (round 3, H6) -- so any trigger justifies them,
+            // [A13] but a read answer's receipt: that group is a receive
+            // (`LearnCommit`, `TakeReadAnswer`, `StepDown` close it).
             ActionLabel::Timeout => t is Tick,
             // a share is spontaneous: raft-rs attaches the position to a vote
             // request (a Tick group) or to a refusal (the request's group)
-            ActionLabel::ShareCommit { .. } => true,
-            ActionLabel::ClientRequest { .. } => true,
-            ActionLabel::SendAppendEntries { .. } => true,
-            ActionLabel::AdvanceCommitIndex { .. } => true,
+            ActionLabel::ShareCommit { .. } => !read_answer_trigger(t),
+            ActionLabel::ClientRequest { .. } => !read_answer_trigger(t),
+            ActionLabel::SendAppendEntries { .. } => !read_answer_trigger(t),
+            ActionLabel::AdvanceCommitIndex { .. } => !read_answer_trigger(t),
             // [A8] a read request is a local or forwarded message the model does
             // not see (like a client request); the probe rides an append
-            ActionLabel::ReadRequest { .. } => true,
-            ActionLabel::ReadAnswer { .. } => true,
+            ActionLabel::ReadRequest { .. } => !read_answer_trigger(t),
+            ActionLabel::ReadAnswer { .. } => !read_answer_trigger(t),
             // [A9] the three membership actions are spontaneous: a load at
             // construction, a proposal (a local message the model does not
             // see), an apply by the host
-            ActionLabel::LoadConfig => true,
-            ActionLabel::ProposeConfChange { .. } => true,
-            ActionLabel::ApplyConfChange { .. } => true,
+            ActionLabel::LoadConfig => !read_answer_trigger(t),
+            ActionLabel::ProposeConfChange { .. } => !read_answer_trigger(t),
+            ActionLabel::ApplyConfChange { .. } => !read_answer_trigger(t),
             // [A10] a leader's snapshot send is spontaneous (raft-rs sends one in
             // place of an append); an install is bound to the Snapshot received
-            ActionLabel::SendSnapshot { .. } => true,
+            ActionLabel::SendSnapshot { .. } => !read_answer_trigger(t),
             ActionLabel::InstallSnapshot { term, index, snap_term, prefix } => match t {
                 Entry::Recv(_, LRaftMessage::Snapshot { term: t2, index: i2, snap_term: st2, prefix: p2 }) =>
                     term == t2 && index == i2 && snap_term == st2 && prefix == p2,
@@ -581,7 +590,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             // group of its own timeout (raft-rs `campaign` -> `poll` -> Won),
             // and abdication follows the same tally. Neither carries a
             // parameter, so any trigger justifies them.
-            ActionLabel::BecomeLeader => true,
+            ActionLabel::BecomeLeader => !read_answer_trigger(t),
             ActionLabel::FollowerAppendEntries {
                 ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_change,
                 ae_has_entry, ae_leader_commit,
@@ -671,7 +680,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 },
                 _ => false,
             },
-            ActionLabel::StepAside => true,
+            ActionLabel::StepAside => !read_answer_trigger(t),
             ActionLabel::HandleAppendReject {
                 resp_term, resp_success, resp_match_index, resp_follower, ..
             } => match t {

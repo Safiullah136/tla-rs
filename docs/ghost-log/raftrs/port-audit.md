@@ -998,10 +998,19 @@ pushed only onto a closed log, W1, where no open witness exists). `compose_bridg
 the distributed state records a ready read with this context and index, and `ReadyReadsOk` gives
 `snap <= index` (`ReadsLinearizable`). The local case goes through `ready_of` (the segment served a context a
 leader held; `ReadsWellFormed` makes the context unique in the queue); the received case through `causal`
-and `ReadRespsOk`. The received case takes one hypothesis the composition needs and the port does not yet
-record as a log invariant: the receiving segment's label is not spontaneous (a receive in the composition's
-sense). The port closes every group a read answer opens with `LearnCommit`, `LTakeReadAnswer` or the
-prelude's `LStepDown`, none spontaneous; recording that at `close_seg` is the remaining step.
+and `ReadRespsOk`. The received case needs the receiving segment to be a receive in the composition's
+sense (its label not spontaneous). That is now W2 of the ghost log's `wf` (2026-10-01): every spontaneous
+arm of `label_compatible` refuses a read answer's receipt as its trigger (`read_answer_trigger`), so
+`lemma_read_answer_not_spontaneous` derives the fact from `node_cert`, and the theorem has no hypothesis
+beyond `theorem_compose`'s. On the port's side only three functions needed the fact as a precondition
+(`no_read_answer_trigger`: `become_leader`, `share_commit_seg`, and `poll` when it runs as a candidate,
+whose callers hold a Tick or a vote response); every other spontaneous close had its trigger in scope. One
+subtlety surfaced on the way: a group that pushes no opener (a pre-vote grant carries nothing the model
+sees) closes under the *previous* group's trigger, so a spontaneous close there would need that trigger
+to be no read answer, which the port cannot know; it is harmless because a pre-candidate's tally records
+nothing (`poll` promises its log unchanged), hence the condition on the candidate state. rlimit:
+`step_follower` 20, `poll` 60 → 120, `reset` 120 → 240 (a near miss perturbed by the larger
+`label_compatible`; `reset` closes nothing itself).
 
 | Site | Change |
 |---|---|
@@ -1010,7 +1019,9 @@ prelude's `LStepDown`, none spontaneous; recording that at `close_seg` is the re
 | `raft.rs` `answer_reads` | the loop carries `inv_mid_no_outs` and the outputs' `(ctx, index)` against `popped`; the close witnesses them |
 | `ghost_log_compose.rs` | `lemma_count_scheduled`, `lemma_ds_step_ready_reads`, `lemma_ready_reads_monotone` |
 | `compose_bridge.rs` | `theorem_read_output` and its four helpers |
-| `raft.rs` `reset` | rlimit 60 → 120: the push lemma's precondition (an opener only onto a closed log) is one case split per ghost push, and `reset` pushes many; a split of `reset` would be a diff-2 change |
+| `raft.rs` `reset` | rlimit 60 → 120: the push lemma's precondition (an opener only onto a closed log) is one case split per ghost push, and `reset` pushes many; a split of `reset` would be a diff-2 change (→ 240 with W2, below) |
+| `ghost_log.rs`, `ghost_log_compose.rs` | W2 (2026-10-01): `read_answer_trigger`; the twelve spontaneous arms of `label_compatible` refuse it; `lemma_read_answer_not_spontaneous` |
+| `raft.rs` | `no_read_answer_trigger` preconditions on `become_leader`, `share_commit_seg`, `poll` (as a candidate); the callers' trigger facts in `campaign_kind` and `step_candidate` |
 
 | Site | Change |
 |---|---|

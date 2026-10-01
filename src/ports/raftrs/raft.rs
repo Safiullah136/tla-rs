@@ -2216,7 +2216,7 @@ impl<T: Storage> Raft<T> {
     // VotedFor) when the term changes, the vote tally (Set VotesGranted, and
     // the V1 shadow). The progress reset is unmarked bookkeeping; its effect
     // on the V2 view (every follower at 0) is what `become_leader` reads.
-    #[verifier::rlimit(120)] // [A8] the read reset; [A9] the configuration view reads the voters' ranks; the CommitInfo views (2026-09-24) // [A13] the read-output push lemma's case split per ghost push (from 60)
+    #[verifier::rlimit(240)] // [A8] the read reset; [A9] the configuration view reads the voters' ranks; the CommitInfo views (2026-09-24) // [A13] the read-output push lemma's case split per ghost push (from 60) // [A13] a near miss perturbed by the larger label_compatible (W2); reset closes nothing itself (from 120)
     pub fn reset(&mut self, term: u64)
         requires old(self).inv_core(), term < u64::MAX,
         ensures
@@ -2940,7 +2940,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
             old(self).inv_mid(), old(self).index_headroom(),
             old(self).r.state == StateRole::Candidate,
             old(self).at_boundary(),
-            seg_trigger(old(self).log@) is Some,
+            seg_trigger(old(self).log@) is Some, old(self).no_read_answer_trigger(), // [A13] W2: a spontaneous close
             election_quorum_ok(replay(old(self).log@)), // [A9] the tally's members of the configuration are a majority of it
             // [0b-0 B23] raft-rs's `assert_eq!(last_index, persisted)`: the log is persisted
             // when the winning vote arrives (a host contract, see `log_persisted`)
@@ -3099,7 +3099,14 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         let self_id = self.id;
         let ghost pre_poll = *self;
         let ghost pre_election = campaign_type == CampaignType::PreElection;
-        proof { if pre_election { self.lemma_closed_at_boundary(); } }
+        proof {
+            if pre_election { self.lemma_closed_at_boundary(); }
+            // [A13] W2: an election's tally closes under the Tick group opened above
+            if !pre_election {
+                assert(seg_trigger(self.log@) == Some(GEntry::Tick));
+                assert(self.no_read_answer_trigger());
+            }
+        }
         if VoteResult::Won == self.poll(self_id, vote_msg, true, Ghost(true), Ghost(pre_poll.log@)) {
             // We won the election after voting for ourselves (which must mean that
             // this is a single-node cluster).
@@ -3954,6 +3961,7 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     /// `share_view` (a request, a refusal) over the empty 0/0 (a grant).
     fn share_commit_seg(&mut self, Ghost(dst): Ghost<int>, Ghost(full): Ghost<bool>)
         requires old(self).inv_mid(), old(self).at_boundary(), seg_trigger(old(self).log@) is Some,
+            old(self).no_read_answer_trigger(), // [A13] W2: ShareCommit is spontaneous
         ensures
 self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [A10] */,             self.inv_mid(), self.at_boundary(), fully_closed(self.log@),
             replay(self.log@) == replay(old(self).log@),
@@ -5357,10 +5365,13 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
     // `become_leader` and then broadcasts; Lost closes LStepAside.
     // `campaign` is a ghost parameter (erased): which of the two the caller is.
     #[verifier::exec_allows_no_decreases_clause] // see `campaign_kind`
-    #[verifier::rlimit(60)] // [A7] the pre-candidate branches
+    #[verifier::rlimit(120)] // [A7] the pre-candidate branches // [A13] W2's precondition handed to become_leader (from 60)
     fn poll(&mut self, from: u64, t: MessageType, vote: bool, Ghost(campaign): Ghost<bool>, Ghost(l0): Ghost<Seq<GEntry>>) -> (res: VoteResult)
         requires
             old(self).inv_mid(),
+            // [A13] W2: the tally of a candidate closes BecomeLeader / StepAside / ClientRequest in
+            // its group (a pre-candidate's records nothing)
+            old(self).r.state == StateRole::Candidate ==> old(self).no_read_answer_trigger(),
             old(self).index_headroom(),
             old(self).r.state == StateRole::Candidate || old(self).r.state == StateRole::PreCandidate,
             seg_sends(old(self).log@) == Seq::<LRaftMessage>::empty(),
@@ -5635,6 +5646,19 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
                     return Ok(());
                 }
 
+                proof {
+                    // [A13] W2: a candidate's tally closes in the vote response's group (a
+                    // pre-candidate's records nothing; a pre-vote grant, which the model does
+                    // not see, reaches the tally only as a pre-candidate)
+                    if self.r.state == StateRole::Candidate {
+                        assert(recv_modeled(m));
+                        assert(self.log@ == old(self).log@ && self.universe() == old(self).universe());
+                        let mv = msg_view(old(self).universe(), m);
+                        assert(seg_trigger(self.log@) == Some(GEntry::Recv(rank(old(self).universe(), m.from), mv)));
+                        assert(!(mv is ReadIndexResp)) by { assert(m.msg_type != MessageType::MsgReadIndexResp); }
+                        assert(self.no_read_answer_trigger());
+                    }
+                }
                 let _ = self.poll(m.from, m.get_msg_type(), !m.reject, Ghost(false), Ghost(l0));
                 // The tally may have recorded nothing (a refusal, a repeat) or run the
                 // election (a pre-candidate's win): drop the answer's group if it is
@@ -5662,6 +5686,8 @@ self.r.raft_log.unstable.snapshot == old(self).r.raft_log.unstable.snapshot /* [
         Ok(())
     }
 
+
+    #[verifier::rlimit(20)] // [A13] W2's case split at the ReadIndexResp arm (default 10 exceeded)
     fn step_follower(&mut self, mut m: Message) -> (r: Result<()>)
         requires
             old(self).inv_mid(), old(self).step_pre(m), old(self).r.state == StateRole::Follower,

@@ -122,7 +122,7 @@ proof fn lemma_taken_read_recorded(logs: Seq<Seq<GEntry>>, n: int, cfg0: Set<int
         0 <= k0 < nsegs(logs[i]),
         ReadRespsOk(ds_at(logs, n, cfg0, sched, k1)),
         taken_read_seg(logs[i], k0, ctx, index),
-        !spontaneous(seg_label(logs[i], k0)),
+        crate::protocol::Raft::ghost_log::wf(logs[i]),
     ensures
         exists|e: LReadyRead| #[trigger] ds_at(logs, n, cfg0, sched, k1).ready_reads.contains(e)
             && e.ctx == ctx && e.index == index,
@@ -139,6 +139,8 @@ proof fn lemma_taken_read_recorded(logs: Seq<Seq<GEntry>>, n: int, cfg0: Set<int
     let src = trig.unwrap()->Recv_0;
     let m = trig.unwrap()->Recv_1;
     assert(read_answer_msg(m, ctx, index));
+    // W2: a read answer's receipt is closed by no spontaneous label
+    crate::protocol::Raft::ghost_log_compose::lemma_read_answer_not_spontaneous(log, k0);
     assert(seg_recv(log, k0) == Some(src));
     assert(seg_recv(logs[sched[k1]], count(sched, sched[k1], k1)) is Some);
     let p = seg_pkt(log, k0, i);
@@ -154,10 +156,9 @@ proof fn lemma_taken_read_recorded(logs: Seq<Seq<GEntry>>, n: int, cfg0: Set<int
 /// completed. With the witness (segment `k0` of node `i`'s log, `read_out_at`) run by
 /// step `k` of the schedule, the distributed state at `k` records a ready read with
 /// this context and index, and (`ReadyReadsOk`: `ReadsLinearizable`) nothing beyond
-/// that index was committed anywhere when the read was requested. For a received
-/// answer the segment is a receive in the composition's sense (its label is not
-/// spontaneous): what the port closes every group a read answer opens with
-/// (`LearnCommit`, `LTakeReadAnswer`, or the prelude's `LStepDown`).
+/// that index was committed anywhere when the read was requested. A received
+/// answer's segment is a receive in the composition's sense by W2 of the ghost log's
+/// `wf`: no spontaneous label closes a group a read answer opened (`label_compatible`).
 #[verifier::rlimit(20)]
 pub proof fn theorem_read_output(logs: Seq<Seq<GEntry>>, n: int, cfg0: Set<int>, sched: Seq<int>, k: int, i: int, k0: int, ctx: int, index: int)
     requires
@@ -165,7 +166,6 @@ pub proof fn theorem_read_output(logs: Seq<Seq<GEntry>>, n: int, cfg0: Set<int>,
         0 <= k <= sched.len(), 0 <= i < n,
         read_out_at(logs[i], k0, ctx, index),
         k0 < count(sched, i, k),
-        taken_read_seg(logs[i], k0, ctx, index) ==> !spontaneous(seg_label(logs[i], k0)),
     ensures
         exists|e: LReadyRead| #[trigger] ds_at(logs, n, cfg0, sched, k).ready_reads.contains(e)
             && e.ctx == ctx && e.index == index && e.snap <= e.index,
@@ -183,6 +183,7 @@ pub proof fn theorem_read_output(logs: Seq<Seq<GEntry>>, n: int, cfg0: Set<int>,
             && e.ctx == ctx && e.index == index;
         assert(ds2.ready_reads.contains(e));
     } else {
+        assert(crate::protocol::Raft::ghost_log_compose::node_cert(log, n, cfg0, i));
         lemma_taken_read_recorded(logs, n, cfg0, sched, k1, i, k0, ctx, index);
         let e = choose|e: LReadyRead| #[trigger] ds.ready_reads.contains(e) && e.ctx == ctx && e.index == index;
         assert(ds2.ready_reads.contains(e));

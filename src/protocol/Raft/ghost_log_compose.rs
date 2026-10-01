@@ -234,6 +234,25 @@ pub proof fn lemma_count_nonneg(sched: Seq<int>, i: int, k: int)
     if k > 0 { lemma_count_nonneg(sched, i, k - 1); }
 }
 
+/// [A13] A segment triggered by a read answer's receipt is a receive: no spontaneous
+/// label closes such a group (W2 of `wf`, through `label_compatible`).
+pub proof fn lemma_read_answer_not_spontaneous(log: Seq<Entry>, k0: int)
+    requires wf(log), 0 <= k0 < nsegs(log), seg_trig(log, k0) is Some, read_answer_trigger(seg_trig(log, k0).unwrap()),
+    ensures !spontaneous(seg_label(log, k0)),
+{
+    lemma_boundaries_adjacent(log, k0);
+    let k = seg_hi(log, k0) - 1;
+    assert(is_close(log[k]));
+    assert(label_compatible(close_label(log[k]), group_trigger(log, k)));
+    assert(seg_label(log, k0) == close_label(log[k]));
+    assert(group_trigger(log, k) == seg_trig(log, k0));
+    let t = seg_trig(log, k0).unwrap();
+    if spontaneous(seg_label(log, k0)) {
+        assert(!(t is Tick));
+        assert(false);
+    }
+}
+
 /// [A13] A segment a server has run by step `k` ran at some earlier step.
 pub proof fn lemma_count_scheduled(sched: Seq<int>, i: int, k: int, k0: int)
     requires 0 <= k <= sched.len(), 0 <= k0 < count(sched, i, k),

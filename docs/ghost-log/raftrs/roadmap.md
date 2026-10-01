@@ -693,9 +693,9 @@ contracts come first, because widening coverage on top of a wrong contract adds 
        is the host contract. Details in `port-audit.md` §6.20.
      - **Linked to the composition (same day).** `theorem_read_output` (`compose_bridge.rs`): a witnessed
        output is a ready read of the distributed state with `snap <= index`. The witness became a segment
-       fact for it (`outputs.rs`), and `answer_reads` establishes it at its close. One hypothesis remains on
-       the port's side for a received answer: the receiving segment's label is not spontaneous, which the
-       port's closes satisfy but do not yet record; a `close_seg` precondition would close it.
+       fact for it (`outputs.rs`), and `answer_reads` establishes it at its close. The received case's
+       last fact (the receiving segment is a receive) became W2 of `wf` on 2026-10-01; the theorem now
+       has no hypothesis beyond `theorem_compose`'s.
 4. **F3: the LightReady output is outside the persistence certificates.**
    - **The gap.** `on_persist_ready` can commit and broadcast. Those Sends lie after the certificate of the
      Ready just persisted, and `advance_append` hands them out in the LightReady with no certificate covering
@@ -751,17 +751,11 @@ new contracts re-checked can "the proof chain inside the gate is closed" be clai
 done: d5cf0f0a, fbafd74d, 63cccf8c, e6347e95, b53c5869, 2f09d964, f7b604b9. The audit's re-check of this
 state is `audit-2026-09-30.md` §0; it agrees. What remains of A13, each with its design:
 
-- **F2 residue: the received answer's segment is a receive.** `theorem_read_output` assumes, for a
-  received answer, that the receiving segment's label is not spontaneous. The port's closes satisfy it
-  (`LearnCommit`, `LTakeReadAnswer`, the prelude's `LStepDown`) but do not record it. The route: W2 of the
-  ghost log's `wf`, by making every spontaneous arm of `label_compatible` refuse a read-answer trigger
-  (`t is Recv && t->Recv_1 is ReadIndexResp`); the theorem then derives the fact from `node_cert`'s `wf`.
-  The cost is on the port's side: every spontaneous close (about twenty: `StepAside` ×8, `ShareCommit`,
-  `ApplyConfChange`, `LoadConfig`, `BecomeLeader`, `AdvanceCommitIndex`, `ReadRequest`, `ReadAnswer`,
-  `ProposeConfChange`, `SendAppendEntries`, `ClientRequest`, `SendSnapshot`) must show its trigger is no
-  read answer: one line in a Tick group (`open_tick` gives the trigger) or where the message is in scope
-  (`msg_view` of a non-`MsgReadIndexResp` message), a ghost precondition where it is not (`poll`,
-  `campaign_kind`). Two to four hours, with the usual rlimit risk in the big handlers.
+- **F2 residue: the received answer's segment is a receive. Done 2026-10-01.** W2 of the ghost log's
+  `wf`: every spontaneous arm of `label_compatible` refuses a read answer's receipt as its trigger
+  (`read_answer_trigger`), and `theorem_read_output` derives the fact from `node_cert`. The feared twenty
+  port sites came to three preconditions (`become_leader`, `poll`, `share_commit_seg`:
+  `no_read_answer_trigger`); the rest had the trigger in scope.
 - **F3 residue: a host in Verus.** `lemma_restart_cert_of_store` says what a host must keep; a host written
   in Verus that carries the durable certificate across `on_persist_ready` and restarts through
   `new_from_store` would discharge `restart_cert_ok` instead of assuming it. Today the runnable host never
@@ -775,8 +769,9 @@ state is `audit-2026-09-30.md` §0; it agrees. What remains of A13, each with it
 - **Item 6 residue: README.** The scenario count and the "byte-identical" wording wait for another session's
   uncommitted README edits.
 
-With those four open, the claim "the proof chain inside the gate is closed" is not yet made; what can be
-said is in `coupling.md` §7.1.
+With the F2 residue closed, three stay open (the Changer fold, a host in Verus, README). The claim "the proof
+chain inside the gate is closed" waits for the Changer fold; the host contracts of §7.4 are stated, not
+discharged by a verified host.
 
 ### Explicitly left outside the gate (with the reasons stated in the paper)
 
