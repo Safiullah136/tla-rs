@@ -194,6 +194,7 @@ Further case-study candidates, and the reasons for choosing them, are in `case-s
 | Directory | File | Contents | Read it |
 |---|---|---|---|
 | `paper/` | [paper/naming.md](paper/naming.md) | Project-name candidates GLIDER and REFLEX, their meanings, paper titles, and naming-conflict notes | When choosing the paper title |
+| | [paper/abstract-intro.md](paper/abstract-intro.md) | Draft abstract and introduction (2026-10-02): the one-line story, hook/claim/evidence, the six-paragraph intro, contributions, and notes on `story.md` | When writing the paper's front matter |
 | `method/` | `method/design.md` | The ghost-log method itself: motivation, the formal correspondence between log and spec, the interface contract, what it buys, what can be claimed, its limits | First |
 | | `method/failure-patterns.md` | Why direct refinement fails: eight classes of pattern, three ingredients (history / prophecy / mover), three machine-verified specimens | For the paper's motivation |
 | | `method/related-work.md` | Map of prior work and the net novelty statement | For the paper |
@@ -204,6 +205,7 @@ Further case-study candidates, and the reasons for choosing them, are in `case-s
 | | `raftrs/coupling.md` | A3's coupling design: field correspondence table and views V1–V5, message field mapping and E1, per-path sites, boundary conditions B1–B49, grouped by origin (§5), usage conventions and trusted base (§7: what the caller must satisfy for the proof to hold) | When reading the proof; read §7 before using the port |
 | | `raftrs/composition.md` | The A4 composition theorem: the rank index space, routing, `theorem_compose`, the list of assumptions | When reading the proof |
 | | `raftrs/findings.md` | raft-rs defects flagged by the verifier and witnessed upstream (fit to share outside the project) | For outside readers |
+| | [raftrs/historical-bugs.md](raftrs/historical-bugs.md) | Survey of tikv/raft-rs's issue history (2026-10-01): which historical bugs a refinement proof flags (one protocol fix, one sentinel family, one host flag; the rest liveness or host misuse), and the five re-injection experiments E1–E5 | For the bug-hunting evaluation |
 | | [raftrs/audit-2026-09-30.md](raftrs/audit-2026-09-30.md) | Audit of proof contracts, feature coverage, host outputs and crash certificates, with runtime and mutation witnesses (in Chinese) | For the limits of the current proof claims |
 | `timely/` | [timely/roadmap.md](timely/roadmap.md) | The Timely line (started 2026-10-01): claims, the spec ↔ code correspondence for `timely/src/progress/`, the gate and boundary rows G1–G8, the D0–D8 schedule, phase-1 deliverables and stop condition | Before working on the Timely case study |
 | `case-studies/` | `case-studies/selection.md` | Case-study selection: the fixed criteria, how they are applied, every candidate with its evidence, the recommendation and the pilot plan (2026-09-30; merges rounds 3–4 and the independent survey) | Before choosing a case study |
