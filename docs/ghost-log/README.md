@@ -194,6 +194,7 @@ Further case-study candidates, and the reasons for choosing them, are in `case-s
 | Directory | File | Contents | Read it |
 |---|---|---|---|
 | `paper/` | [paper/naming.md](paper/naming.md) | Project-name candidates GLIDER and REFLEX, their meanings, paper titles, and naming-conflict notes | When choosing the paper title |
+| | [paper/abstract-intro.md](paper/abstract-intro.md) | Draft abstract and introduction (2026-10-02): the one-line story, hook/claim/evidence, the six-paragraph intro, contributions, and notes on `story.md` | When writing the paper's front matter |
 | `method/` | `method/design.md` | The ghost-log method itself: motivation, the formal correspondence between log and spec, the interface contract, what it buys, what can be claimed, its limits | First |
 | | `method/failure-patterns.md` | Why direct refinement fails: eight classes of pattern, three ingredients (history / prophecy / mover), three machine-verified specimens | For the paper's motivation |
 | | `method/related-work.md` | Map of prior work and the net novelty statement | For the paper |
