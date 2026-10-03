@@ -40,3 +40,6 @@ ci-local/
 
 # Timely reference checkout (pinned by third_party/timely.lock; fetch with scripts/fetch_timely.sh)
 third_party/timely/
+
+# Overleaf repo of the REFLEX paper (its own git; never tracked here)
+Reflex/
