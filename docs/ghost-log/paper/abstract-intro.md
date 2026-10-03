@@ -23,7 +23,7 @@ Production systems break this correspondence for performance, packing several ac
 This makes refinement hard to establish or even break the refinment.
 The challenge is to keep the spec abstract enough to verify and the impl flexible enough to optimize, and still connect the two.
 
-We present REFLEX, which bridges this gap with a ghost log. The key insight is that an impl's execution and its correctness witness need not share the same structure. The ghost log is this witness: a proof-only record of the impl's protocol-relevant effects, such as state changes and messages, with the code's shape erased. The record can be rearranged into a serial sequence of spec actions; we call each action's portion of the log a segment. REFLEX establishes three machine-checked guarantees over the log: (1) the log faithfully reflects the code; (2) every segment is a legal spec action; and (3) the logs of all nodes compose into a legal execution of the distributed spec. The impl and the spec are thus formally connected without sharing a structure. The log is ghost state, erased at compile time, and adds no runtime overhead.
+We present REFLEX, which bridges this gap with a ghost log. The key insight is that an impl's execution and its correctness witness need not share the same structure. The ghost log is this witness: a proof-only record of the impl's protocol-relevant effects, such as state changes and messages, with the code's shape erased. The record can be rearranged into a serial sequence of spec actions; we call each action's portion of the log a segment. REFLEX establishes three machine-checked guarantees over the log: (1) the log faithfully reflects the code; (2) every segment is a legal spec action; and (3) the nodes' logs agree on every message, so together they form a legal execution of the distributed spec. The impl and the spec are thus formally connected without sharing a structure. The log is ghost state, erased at compile time, and adds no runtime overhead.
 
 In practice, REFLEX supports both verifying existing optimized systems and developing high-performance systems from specs. We instantiate it in Verus for Rust and apply it to raft-rs, the consensus library of TiKV.
 Reflex proved raft-rs refines an abstract Raft spec and inherits its safety properties.
@@ -51,11 +51,11 @@ its outputs, satisfy the action's constraints.
 In production systems, however, code and spec actions rarely line up neatly.
 A single function may perform several actions, while one action's updates may be spread over a chain of nested function calls, each of which performs only part of it.
 Moreover, optimizations such as batching further break the correspondence, and in a way that no choice of α can repair.
-Consider group commit (Figure 2). In the spec, one action, Accept(e), persists an entry e and acknowledges it. The impl, to save I/Os, persists three entries in one flush and then acknowledges them one by one.
+Consider group commit (Figure 2). In the spec, one action, A(e), persists an entry e and acknowledges it. The impl, to save I/Os, persists three entries in one flush and then acknowledges them one by one. Before the first acknowledgment, another request arrives whose answer depends on the log's contents (B; for instance, a vote request from a candidate with a shorter log, which the follower must now refuse because e1..e3 are in its log).
 
-[Figure 2: group commit defeats direct refinement. TikZ source: `Reflex/Figure/group-commit.tex`]
+[Figure 2: group commit with an intervening request defeats direct refinement. TikZ source: `Reflex/Figure/group-commit.tex`]
 
-After the flush, three actions are each half done: the entries are persisted, but no acknowledgment has been sent. The spec has no such state, since Accept persists and acknowledges in one step.
+After the flush, three actions are each half done: the entries are persisted, but no acknowledgment has been sent. The spec has no such state, since A persists and acknowledges in one step, and no choice of α can hide it. Mapping c1 back to s0, as if nothing had been persisted, makes the next step illegal: at s0 the log is empty, so the spec would answer B differently. Mapping c1 forward to s3 claims three acknowledgments that were never sent. Direct refinement is stuck.
 <!-- A proof matching one impl function call to one spec action therefore has nothing to say about the flush or about any single acknowledgment.  -->
 One response is to enrich the spec with impl details; another is to
 constrain the impl to follow the spec's structure. Both compromise the
@@ -63,30 +63,33 @@ separation between a protocol model designed for verification and code designed 
 Then there is a question: Can the proof absorb these structural differences instead?
 
 Our insight is that **an execution and its correctness witness need not have the same structure**.
-REFLEX makes the witness explicit as a ghost log maintained alongside the code (Figure 3). The log records events such as
+REFLEX makes the witness explicit as a ghost log maintained alongside the code: a proof object checked by the verifier, not a runtime trace (Figure 3). The log records events such as
 protocol state changes and communication in the impl code, in a form that can be replayed to reconstruct abstract states.
 Its events are organized into segments, each corresponding to a spec action, with segment boundaries independent of function boundaries.
 A function can leave a segment open
 for its caller to finish, and a single call can open several segments at once. In the example, the
-flush opens three segments, each recording the persist of one entry; each acknowledgment closes one
-of them, and a closed segment replays to exactly one Accept. The log thus reads as three
-Accepts executed one after another, although the code never passes through `s1` or `s2` (Figure 4).
+flush opens three segments, each recording the persist of one entry. B opens a fourth: its reply is justified by the state replayed from the log at that moment, which already holds e1..e3, and the segment closes at once. Each acknowledgment then closes its own segment.
+Regrouping the events by segment, with the acknowledgments moved past B (a send commutes with B's events), yields three consecutive A actions followed by B (Figure 4), whose replay
+passes through intermediate states that the impl never visits.
 
-[Figure 3: the group-commit code of Figure 2 with REFLEX's ghost instrumentation; the ghost lines produce the log of Figure 4. Source: `Reflex/Figure/instrumentation.tex`]
+[Figure 3: the example of Figure 2: the spec actions A and B in TLA+, and the Verus impl with REFLEX's ghost instrumentation; the ghost lines produce the log of Figure 4. Source: `Reflex/Figure/instrumentation.tex`]
 
-[Figure 4: the ghost log of Figure 2's execution, rearranged into three segments, replays to the serial spec execution. TikZ source: `Reflex/Figure/ghost-log.tex`]
+[Figure 4: the ghost log of Figure 2's execution, rearranged into four segments with the acknowledgments moved past B, replays to the serial spec execution. TikZ source: `Reflex/Figure/ghost-log.tex`]
 
-The log sits between the spec and the impl, extending the refinement chain by one layer (Figure 1b), and connects them through three machine-checked proof obligations.
-First, the log must be complete and accurate: it records every protocol-relevant effect, and only effects that actually happened. This is enforced by a coupling invariant, checked by the verifier at every function: replaying the log must reproduce the impl's current protocol state and the messages it has sent. A missed write or an invented one would break the match, so the log can neither omit nor fabricate.
-Second, every segment must be a real spec action. Let s be the state replayed up to the segment's start and s' the state replayed up to its end. When the segment closes, the proof must show that some spec action A relates them, A(s, s'): replaying the segment's events takes s to s' exactly as A does.
-Third, the logs of all nodes must fit together. Each node keeps its own log, but the spec describes the whole cluster, and nodes interact only through messages. So every message a node's log records as received must appear as sent in some node's log, and the send must come before the receive. Under this condition, the per-node logs interleave into one execution of the distributed spec, and the safety properties proved on the spec hold of the cluster.
-These obligations make the witness an explanation of the code's behavior that the verifier checks for all executions, rather than a trace checked only in tests.
+The log connects the spec and the impl through three machine-checked proof obligations (Figure 1b).
+First, **faithful recording**: every protocol-relevant state change, message send, and message receive
+must appear in the log with its actual values. The log must neither omit an effect that occurred
+nor record one that did not.
+Second, **legal actions**: each completed segment must obey a spec action's rules. Any regrouping or reordering must preserve the relevant effects and observable ordering, so the segments together describe a valid spec execution.
+Third, **distributed composition**: combining the nodes' logs while preserving each node's action order
+and placing every receive after its matching send must yield a legal execution of the distributed spec.
+Together, these obligations ensure that the implementation inherits the spec's safety guarantees.
 
 The new chain in Figure 1b splits the proof work in two. The log ← impl step absorbs everything that depends on the impl, such as its data structures, batching, and call structure, through the coupling invariant and the construction of segments. The spec ← log step is independent of the impl: the spec keeps its abstract actions, and the proof that a well-formed log refines the spec is done once and shared by different impls. And since the log is ghost state, erased at compile time, none of this costs anything at run time.
 
 Practical impact: REFLEX brings refinement-based verification to two kinds of systems that could benefit. Existing systems can be verified as they are: a developer writes an abstract spec for the protocol and connects the optimized code to it, without changing the code's logic. New systems can be developed from a spec: start with a straightforward impl of the spec, then optimize freely, proving each optimization against the same spec.
 
-In both cases the result is a proof that settles correctness once and for all. Afterwards, the correctness of the system rests on a trusted base small enough to read and audit, usually tens of lines of code; everything else is checked by the verifier for every execution. This is a different position from testing-based assurance, where developers are flooded with bug reports, increasingly generated by LLM-driven tools, and must triage and reproduce each one, with no guarantee that the last report has been seen. We instantiate REFLEX in Verus and apply it to raft-rs, connecting the production consensus core of TiKV to an abstract Raft spec. Additional case studies are underway.
+In both cases the result is a proof that settles correctness once and for all. Afterwards, the correctness of the system rests on a trusted base small enough to read and audit, usually tens of lines of code; everything else is checked by the verifier for every execution. This is a different position from testing-based assurance, where developers are flooded with bug reports, increasingly generated by LLM-driven tools, and must triage and reproduce each one, with no guarantee that the last report has been seen. We instantiate REFLEX in Verus and apply it to raft-rs, connecting the production consensus core of TiKV to an abstract Raft spec. More case studies are underway.
 
 ## Earlier versions of the introduction (kept in comments, for reference)
 
