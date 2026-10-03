@@ -360,10 +360,11 @@ verus! {
         &&& forall|x: T| #[trigger] ts.zcount(x) > 0 ==> minting_at(po, c0, x)
     }
 
-    /// Under `not_justified_at`'s facts at a least positive `t` of `m1`,
-    /// no capability of `c0` lies strictly below `t`.
-    /// (Isabelle: the `case 2` argument, shared by several cases.)
-    proof fn lemma_perf_no_cap_below<T>(
+    /// If `m1` is non-negative and `c1` is zero strictly below `t`, no
+    /// capability of `c0` lies strictly below `t` either. (Isabelle: the
+    /// `case 2` argument, shared by several cases, here also by
+    /// `justified_with`'s preservation.)
+    pub proof fn lemma_perf_no_cap_below<T>(
         po: PO<T>, c0: ZMset<T>, c1: ZMset<T>, m: ZMset<T>, m1: ZMset<T>, ng: ZMset<T>, ms: ZMset<T>, ts: ZMset<T>, t: T,
     )
         requires
@@ -371,7 +372,7 @@ verus! {
             performop_counts(c0, c1, m, m1, ng, ms, ts),
             performop_guards(po, c0, ng, ms, ts),
             justified(po, c0, m),
-            forall|s: T| #[trigger] po.lt(s, t) ==> m1.zcount(s) == 0,
+            forall|s: T| #[trigger] po.lt(s, t) ==> m1.zcount(s) >= 0,
             forall|s: T| #[trigger] po.lt(s, t) ==> c1.zcount(s) == 0,
         ensures !cap_below(po, c0, t),
     {
@@ -389,7 +390,7 @@ verus! {
                 }
             }
             assert(ms.zcount(u) == 0 && ng.zcount(u) == c0.zcount(u));
-            assert(m.zcount(u) == c0.zcount(u));
+            assert(m.zcount(u) >= c0.zcount(u));
             assert(m.zcount(u) > 0);
             lemma_justified_strong(po, c0, m, u);
             if supported_strong(po, m, u) {
@@ -474,6 +475,304 @@ verus! {
             }
         }
         lemma_justified_leastI(po, c1, m1);
+    }
+
+
+    // -----------------------------------------------------------------
+    // justified_with: a message justified together with the information
+    // that follows it (Exchange.thy `justified_with` and its facts)
+    // -----------------------------------------------------------------
+
+    /// Every positive entry of `m` is supported by a negative entry of `m`
+    /// or of `n` strictly below, or has a capability strictly below, or
+    /// `m + n` is outnumbered by the capabilities at the same pointstamp.
+    pub open spec fn justified_with<T>(po: PO<T>, c: ZMset<T>, m: ZMset<T>, n: ZMset<T>) -> bool {
+        forall|t: T| #[trigger] m.zcount(t) > 0 ==>
+            (exists|s: T| #[trigger] po.lt(s, t) && (m.zcount(s) < 0 || n.zcount(s) < 0))
+            || cap_below(po, c, t)
+            || m.zcount(t) + n.zcount(t) < c.zcount(t)
+    }
+
+    pub open spec fn supported_either<T>(po: PO<T>, m: ZMset<T>, n: ZMset<T>, t: T) -> bool {
+        exists|s: T| #[trigger] po.lt(s, t) && (m.zcount(s) < 0 || n.zcount(s) < 0)
+    }
+
+    /// Isabelle `justified_with_leastI`.
+    pub proof fn lemma_justified_with_leastI<T>(po: PO<T>, c: ZMset<T>, m: ZMset<T>, n: ZMset<T>)
+        requires
+            po.wf(),
+            forall|t: T| #[trigger] least_pos(po, m, t) ==>
+                supported_either(po, m, n, t) || cap_below(po, c, t) || m.zcount(t) + n.zcount(t) < c.zcount(t),
+        ensures justified_with(po, c, m, n),
+    {
+        assert forall|t: T| #[trigger] m.zcount(t) > 0 implies
+            supported_either(po, m, n, t) || cap_below(po, c, t) || m.zcount(t) + n.zcount(t) < c.zcount(t) by {
+            lemma_min_pos_below(po, m, t);
+            let x = choose|x: T| #[trigger] po.le(x, t) && least_pos(po, m, x);
+            if supported_either(po, m, n, x) {
+                let s = choose|s: T| #[trigger] po.lt(s, x) && (m.zcount(s) < 0 || n.zcount(s) < 0);
+                lemma_lt_le_trans(po, s, x, t);
+                assert(supported_either(po, m, n, t));
+            } else if cap_below(po, c, x) {
+                let s = choose|s: T| #[trigger] po.lt(s, x) && c.zcount(s) > 0;
+                lemma_lt_le_trans(po, s, x, t);
+            } else {
+                assert(m.zcount(x) + n.zcount(x) < c.zcount(x));
+                if x == t {
+                } else {
+                    assert(po.lt(x, t));
+                    if c.zcount(x) > 0 {
+                        assert(cap_below(po, c, t));
+                    } else {
+                        // m(x) > 0 and m(x) + n(x) < c(x) <= 0: n is negative at x < t
+                        assert(n.zcount(x) < 0);
+                        assert(supported_either(po, m, n, t));
+                    }
+                }
+            }
+        }
+    }
+
+    pub proof fn lemma_justified_with_congr<T>(po: PO<T>, c: ZMset<T>, c2: ZMset<T>, m: ZMset<T>, m2: ZMset<T>, n: ZMset<T>, n2: ZMset<T>)
+        requires
+            justified_with(po, c, m, n),
+            forall|t: T| #[trigger] c2.zcount(t) == c.zcount(t),
+            forall|t: T| #[trigger] m2.zcount(t) == m.zcount(t),
+            forall|t: T| #[trigger] n2.zcount(t) == n.zcount(t),
+        ensures justified_with(po, c2, m2, n2),
+    {
+        assert forall|t: T| #[trigger] m2.zcount(t) > 0 implies
+            supported_either(po, m2, n2, t) || cap_below(po, c2, t) || m2.zcount(t) + n2.zcount(t) < c2.zcount(t) by {
+            assert(m.zcount(t) > 0);
+            if supported_either(po, m, n, t) {
+                let s = choose|s: T| #[trigger] po.lt(s, t) && (m.zcount(s) < 0 || n.zcount(s) < 0);
+                assert(m2.zcount(s) < 0 || n2.zcount(s) < 0);
+            } else if cap_below(po, c, t) {
+                let s = choose|s: T| #[trigger] po.lt(s, t) && c.zcount(s) > 0;
+                assert(c2.zcount(s) > 0);
+            }
+        }
+    }
+
+    /// Isabelle `justified_with_add_records`.
+    pub proof fn lemma_justified_with_mono_caps<T>(po: PO<T>, c: ZMset<T>, c2: ZMset<T>, m: ZMset<T>, n: ZMset<T>)
+        requires justified_with(po, c, m, n), forall|t: T| #[trigger] c2.zcount(t) >= c.zcount(t),
+        ensures justified_with(po, c2, m, n),
+    {
+        assert forall|t: T| #[trigger] m.zcount(t) > 0 implies
+            supported_either(po, m, n, t) || cap_below(po, c2, t) || m.zcount(t) + n.zcount(t) < c2.zcount(t) by {
+            if supported_either(po, m, n, t) {
+            } else if cap_below(po, c, t) {
+                let s = choose|s: T| #[trigger] po.lt(s, t) && c.zcount(s) > 0;
+                assert(c2.zcount(s) > 0);
+            }
+        }
+    }
+
+    /// A message with no positive entry is justified with anything.
+    pub proof fn lemma_justified_with_nonpos<T>(po: PO<T>, c: ZMset<T>, m: ZMset<T>, n: ZMset<T>)
+        requires forall|t: T| #[trigger] m.zcount(t) <= 0,
+        ensures justified_with(po, c, m, n),
+    {
+    }
+
+    /// Isabelle `PositiveImplies_justified_with`: if `m + n` (given as `mn`
+    /// by counts) is justified and `m` is positive only where `m + n` is,
+    /// then `m` is justified with `n`.
+    pub proof fn lemma_positive_implies_justified_with<T>(po: PO<T>, c: ZMset<T>, m: ZMset<T>, n: ZMset<T>, mn: ZMset<T>)
+        requires
+            po.wf(),
+            justified(po, c, mn),
+            forall|t: T| #[trigger] mn.zcount(t) == m.zcount(t) + n.zcount(t),
+            forall|t: T| #[trigger] m.zcount(t) > 0 ==> mn.zcount(t) > 0,
+        ensures justified_with(po, c, m, n),
+    {
+        assert forall|t: T| #[trigger] m.zcount(t) > 0 implies
+            supported_either(po, m, n, t) || cap_below(po, c, t) || m.zcount(t) + n.zcount(t) < c.zcount(t) by {
+            assert(mn.zcount(t) > 0);
+            lemma_justified_strong(po, c, mn, t);
+            if supported_strong(po, mn, t) {
+                let s = choose|s: T| #[trigger] po.lt(s, t) && mn.zcount(s) < 0 && nonpos_upto(po, mn, s);
+                assert(m.zcount(s) < 0 || n.zcount(s) < 0);
+                assert(supported_either(po, m, n, t));
+            }
+        }
+    }
+
+    /// `PerformOp` keeps a message justified with what follows it
+    /// (Isabelle `next_performop'_preserves_justified_with`): the message
+    /// `m` is unchanged, the information after it becomes `n1 = n + ts +
+    /// ms - ng`, the capabilities `c1 = c0 + ms - ng`.
+    pub proof fn lemma_performop_preserves_justified_with<T>(
+        po: PO<T>, c0: ZMset<T>, c1: ZMset<T>, m: ZMset<T>, n: ZMset<T>, n1: ZMset<T>, ng: ZMset<T>, ms: ZMset<T>, ts: ZMset<T>,
+    )
+        requires
+            po.wf(),
+            performop_counts(c0, c1, n, n1, ng, ms, ts),
+            performop_guards(po, c0, ng, ms, ts),
+            justified_with(po, c0, m, n),
+            justified(po, c0, n),
+        ensures justified_with(po, c1, m, n1),
+    {
+        assert forall|t: T| #[trigger] least_pos(po, m, t) implies
+            supported_either(po, m, n1, t) || cap_below(po, c1, t) || m.zcount(t) + n1.zcount(t) < c1.zcount(t) by {
+            if !(supported_either(po, m, n1, t) || cap_below(po, c1, t) || m.zcount(t) + n1.zcount(t) < c1.zcount(t)) {
+                // below t: m is zero, n1 is non-negative, c1 is zero
+                assert forall|s: T| #[trigger] po.lt(s, t) implies n1.zcount(s) >= 0 by {
+                    if n1.zcount(s) < 0 { assert(supported_either(po, m, n1, t)); }
+                }
+                assert forall|s: T| #[trigger] po.lt(s, t) implies c1.zcount(s) == 0 by {
+                    assert(c1.zcount(s) >= 0);
+                    if c1.zcount(s) > 0 { assert(cap_below(po, c1, t)); }
+                }
+                lemma_perf_no_cap_below(po, c0, c1, n, n1, ng, ms, ts, t);
+                assert(ts.zcount(t) == 0);
+                // m's own justification at t fails in every branch
+                if supported_either(po, m, n, t) {
+                    let s = choose|s: T| #[trigger] po.lt(s, t) && (m.zcount(s) < 0 || n.zcount(s) < 0);
+                    assert(m.zcount(s) <= 0);
+                    if m.zcount(s) < 0 { assert(supported_either(po, m, n1, t)); }
+                    // n(s) < 0: n1(s) = n(s) + ts(s) - c0(s) >= 0 needs a mint at s, hence a capability below s
+                    assert(ms.zcount(s) == 0 && ng.zcount(s) == c0.zcount(s));
+                    assert(ts.zcount(s) > 0);
+                    let w = choose|w: T| #[trigger] po.lt(w, s) && c0.zcount(w) > 0;
+                    lemma_lt_le_trans(po, w, s, t);
+                    assert(cap_below(po, c0, t));
+                    assert(false);
+                } else if cap_below(po, c0, t) {
+                    assert(false);
+                } else {
+                    assert(m.zcount(t) + n.zcount(t) < c0.zcount(t));
+                    assert(m.zcount(t) + n1.zcount(t) < c1.zcount(t));
+                    assert(false);
+                }
+            }
+        }
+        lemma_justified_with_leastI(po, c1, m, n1);
+    }
+
+    /// Isabelle `justified_with_sum`: a message justified with its sender's
+    /// information is justified with everyone's, by everyone's
+    /// capabilities, when each sender's information is justified by its own.
+    pub proof fn lemma_justified_with_sum<T>(po: PO<T>, cf: spec_fn(int) -> ZMset<T>, nf: spec_fn(int) -> ZMset<T>, n: int, p: int, m: ZMset<T>)
+        requires
+            po.wf(),
+            0 <= p < n,
+            forall|i: int| 0 <= i < n ==> #[trigger] cf(i).nonneg(),
+            forall|i: int| 0 <= i < n ==> justified(po, #[trigger] cf(i), nf(i)),
+            justified_with(po, cf(p), m, nf(p)),
+        ensures justified_with(po, sum_range(cf, n), m, sum_range(nf, n)),
+    {
+        let sc = sum_range(cf, n);
+        let sn = sum_range(nf, n);
+        assert forall|t: T| #[trigger] least_pos(po, m, t) implies
+            supported_either(po, m, sn, t) || cap_below(po, sc, t) || m.zcount(t) + sn.zcount(t) < sc.zcount(t) by {
+            if !(supported_either(po, m, sn, t) || cap_below(po, sc, t) || m.zcount(t) + sn.zcount(t) < sc.zcount(t)) {
+                // below t: every capability is zero, and the sum of information is non-negative
+                assert forall|s: T, i: int| #[trigger] po.lt(s, t) && 0 <= i < n implies #[trigger] cf(i).zcount(s) == 0 by {
+                    assert(cf(i).nonneg());
+                    if cf(i).zcount(s) > 0 {
+                        lemma_zcount_sum_range(cf, n, s);
+                        let gc = |j: int| cf(j).zcount(s);
+                        let z = |j: int| 0int;
+                        assert forall|j: int| 0 <= j < n && j != i implies #[trigger] gc(j) >= z(j) by { assert(cf(j).nonneg()); }
+                        lemma_sum_int_ge_pick(z, gc, n, i, gc(i));
+                        lemma_sum_int_zero(n);
+                        assert(cap_below(po, sc, t));
+                    }
+                }
+                // and below t every sender's information is non-negative: a negative entry of some
+                // nf(j) at a minimal such x < t would need a positive nf(i) at x, whose justification fails
+                let z = supports_union(nf, n).filter(|x: T| po.le(x, t) && exists|j: int| 0 <= j < n && #[trigger] nf(j).zcount(x) < 0);
+                assert forall|s: T, i: int| #[trigger] po.lt(s, t) && 0 <= i < n implies #[trigger] nf(i).zcount(s) >= 0 by {
+                    if nf(i).zcount(s) < 0 {
+                        lemma_supports_union_contains(nf, n, i, s);
+                        assert(z.contains(s));
+                        lemma_exists_foundation(po, z, s);
+                        let x = choose|x: T| #[trigger] minimal_in(po, z, x) && po.le(x, s);
+                        let j = choose|j: int| 0 <= j < n && #[trigger] nf(j).zcount(x) < 0;
+                        lemma_le_lt_trans(po, x, s, t);
+                        assert(po.lt(x, t));
+                        // nothing negative below x
+                        assert forall|y: T, k: int| #[trigger] po.lt(y, x) && 0 <= k < n implies #[trigger] nf(k).zcount(y) >= 0 by {
+                            if nf(k).zcount(y) < 0 {
+                                lemma_supports_union_contains(nf, n, k, y);
+                                lemma_lt_le_trans(po, y, x, t);
+                                assert(z.contains(y));
+                            }
+                        }
+                        // the sum at x is non-negative (x < t), so some other sender is positive at x
+                        assert(sn.zcount(x) >= 0) by {
+                            assert(m.zcount(x) <= 0);
+                            if sn.zcount(x) < 0 { assert(supported_either(po, m, sn, t)); }
+                        }
+                        lemma_zcount_sum_range(nf, n, x);
+                        let gn = |k: int| nf(k).zcount(x);
+                        if !(exists|k: int| 0 <= k < n && #[trigger] gn(k) > 0) {
+                            let z0 = |k: int| 0int;
+                            assert forall|k: int| 0 <= k < n && k != j implies #[trigger] gn(k) <= z0(k) by {}
+                            assert(gn(j) <= z0(j) + (-1));
+                            lemma_sum_int_ge_pick(gn, z0, n, j, 1);
+                            lemma_sum_int_zero(n);
+                            assert(false);
+                        }
+                        let i2 = choose|k: int| 0 <= k < n && #[trigger] gn(k) > 0;
+                        assert(nf(i2).zcount(x) > 0);
+                        lemma_justified_strong(po, cf(i2), nf(i2), x);
+                        if supported_strong(po, nf(i2), x) {
+                            let y = choose|y: T| #[trigger] po.lt(y, x) && nf(i2).zcount(y) < 0 && nonpos_upto(po, nf(i2), y);
+                            assert(false);
+                        } else if cap_below(po, cf(i2), x) {
+                            let y = choose|y: T| #[trigger] po.lt(y, x) && cf(i2).zcount(y) > 0;
+                            lemma_lt_le_trans(po, y, x, t);
+                            assert(false);
+                        } else {
+                            assert(nf(i2).zcount(x) < cf(i2).zcount(x));
+                            assert(cf(i2).zcount(x) == 0);
+                            assert(false);
+                        }
+                    }
+                }
+                // now m's justification with nf(p) at t fails in every branch
+                if supported_either(po, m, nf(p), t) {
+                    let s = choose|s: T| #[trigger] po.lt(s, t) && (m.zcount(s) < 0 || nf(p).zcount(s) < 0);
+                    assert(m.zcount(s) <= 0);
+                    assert(nf(p).zcount(s) >= 0);
+                    assert(false);
+                } else if cap_below(po, cf(p), t) {
+                    let s = choose|s: T| #[trigger] po.lt(s, t) && cf(p).zcount(s) > 0;
+                    assert(false);
+                } else {
+                    assert(m.zcount(t) + nf(p).zcount(t) < cf(p).zcount(t));
+                    // the sums: some other sender's information at t exceeds its capabilities
+                    lemma_zcount_sum_range(cf, n, t);
+                    lemma_zcount_sum_range(nf, n, t);
+                    let gc = |k: int| cf(k).zcount(t);
+                    let gn = |k: int| nf(k).zcount(t);
+                    assert forall|k: int| 0 <= k < n && k != p implies #[trigger] gc(k) >= gn(k) by {
+                        assert(cf(k).nonneg());
+                        if nf(k).zcount(t) > cf(k).zcount(t) {
+                            assert(nf(k).zcount(t) > 0);
+                            lemma_justified_strong(po, cf(k), nf(k), t);
+                            if supported_strong(po, nf(k), t) {
+                                let y = choose|y: T| #[trigger] po.lt(y, t) && nf(k).zcount(y) < 0 && nonpos_upto(po, nf(k), y);
+                                assert(false);
+                            } else if cap_below(po, cf(k), t) {
+                                let y = choose|y: T| #[trigger] po.lt(y, t) && cf(k).zcount(y) > 0;
+                                assert(false);
+                            } else {
+                                assert(false);
+                            }
+                        }
+                    }
+                    assert(gc(p) >= gn(p) + (m.zcount(t) + nf(p).zcount(t) + 1 - nf(p).zcount(t)) - m.zcount(t) + 0) by {}
+                    lemma_sum_int_ge_pick(gn, gc, n, p, 1 + m.zcount(t));
+                    assert(m.zcount(t) + sn.zcount(t) < sc.zcount(t));
+                    assert(false);
+                }
+            }
+        }
+        lemma_justified_with_leastI(po, sc, m, sn);
     }
 
 }

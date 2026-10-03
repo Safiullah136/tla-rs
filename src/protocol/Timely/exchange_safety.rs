@@ -7,6 +7,7 @@ use crate::protocol::Timely::zmset::*;
 use crate::protocol::Timely::order::*;
 use crate::protocol::Timely::exchange::*;
 use crate::protocol::Timely::exchange_inv::*;
+use crate::protocol::Timely::exchange_mono::*;
 
 verus! {
 
@@ -24,6 +25,7 @@ verus! {
         &&& inv_pool_nonneg(c)
         &&& inv_record_count(c)
         &&& inv_justified_ii(po, c)
+        &&& inv_info_jw_ii(po, c)
     }
 
     pub proof fn lemma_init_exchange_invs<P>(po: PO<P>, c: EConfig<P>)
@@ -33,6 +35,7 @@ verus! {
         lemma_init_caps_nonneg(c);
         lemma_init_record_count(c);
         lemma_init_justified_ii(po, c);
+        lemma_init_info_jw_ii(po, c);
     }
 
     pub proof fn lemma_next_preserves_exchange_invs<P>(po: PO<P>, c0: EConfig<P>, c1: EConfig<P>)
@@ -43,6 +46,7 @@ verus! {
         lemma_next_preserves_caps_nonneg(po, c0, c1);
         lemma_next_preserves_record_count(po, c0, c1);
         lemma_next_preserves_justified_ii(po, c0, c1);
+        lemma_next_preserves_info_jw_ii(po, c0, c1);
     }
 
     /// The invariants hold at every point of a behavior.
@@ -68,11 +72,15 @@ verus! {
             inv_records_nonneg(b[i]),
             inv_justified_gii(po, b[i]),
             inv_glob_vacant_imp_records_vacant(po, b[i]),
+            inv_glob_nonpos_eq_vacant(po, b[i]),
+            inv_msg_in_glob(po, b[i]),
     {
         lemma_exchange_invs_at(po, b, i);
         lemma_records_nonneg(b[i]);
         lemma_justified_ii_implies_gii(po, b[i]);
         lemma_glob_vacant_imp_records_vacant(po, b[i]);
+        lemma_glob_nonpos_eq_vacant(po, b[i]);
+        lemma_invs_imp_msg_in_glob(po, b[i]);
     }
 
     /// Vacancy of the records is sticky along a behavior (`SafeRecordsMono`).

@@ -4,7 +4,14 @@
 //! code correspondence: docs/ghost-log/timely/roadmap.md.
 pub mod zmset;
 pub mod order;
+pub mod finsum;
+pub mod image;
+pub mod graph;
+pub mod propagate;
+pub mod propagate_safety;
+pub mod combined;
 pub mod justified;
 pub mod exchange;
 pub mod exchange_inv;
+pub mod exchange_mono;
 pub mod exchange_safety;
