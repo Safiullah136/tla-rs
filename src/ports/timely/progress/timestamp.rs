@@ -126,8 +126,15 @@ impl Clone for Root {
     }
 }
 
+// [D3, G9] The derived `PartialEq` of the unit struct: always equal.
+impl vstd::std_specs::cmp::PartialEqSpecImpl for Root {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &Self) -> bool { true }
+}
+
 impl PartialOrder for Root {
     open spec fn spec_less_equal(&self, other: &Self) -> bool { true }
+    open spec fn spec_less_than(&self, other: &Self) -> bool { false }
     open spec fn obeys_order_spec() -> bool { true }
     #[inline] fn less_than(&self, other: &Self) -> bool { false }
     #[inline] fn less_equal(&self, other: &Self) -> bool { true }

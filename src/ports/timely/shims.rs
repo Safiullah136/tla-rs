@@ -753,6 +753,7 @@ pub mod smallvec {
     use std::ops::{Deref, DerefMut, RangeBounds};
     use vstd::prelude::*;
     use vstd::std_specs::iter::IteratorSpec;
+    use vstd::std_specs::cmp::OrdSpec;
 
     verus! {
 
@@ -833,6 +834,11 @@ pub mod smallvec {
         }
     }
 
+    /// The predicate `retain_nonzero` keeps (one spec closure, so every use is the same term).
+    pub open spec fn nonzero_delta<T>() -> spec_fn((T, i64)) -> bool {
+        |x: (T, i64)| x.1 != 0
+    }
+
     impl<A: Array> SmallVec<A> {
         pub fn new() -> (r: Self)
             ensures r@ == Seq::<A::Item>::empty(),
@@ -911,6 +917,31 @@ pub mod smallvec {
                 forall|i: int| 0 <= i < self@.len() ==> old(self)@.contains(#[trigger] self@[i]),
         {
             self.v.sort_unstable_by(compare);
+        }
+
+        /// `sort_unstable_by(|x, y| x.0.cmp(&y.0))` on pairs: a permutation, sorted by the
+        /// first component (by `Ord`'s `cmp_spec`, for a key type whose `cmp` is specified).
+        #[verifier::external_body]
+        pub fn sort_by_first_key<K: Ord, U>(&mut self)
+            where A: Array<Item = (K, U)>,
+            ensures
+                self@.len() == old(self)@.len(),
+                self@.to_multiset() == old(self)@.to_multiset(),
+                forall|i: int| 0 <= i < self@.len() ==> old(self)@.contains(#[trigger] self@[i]),
+                K::obeys_cmp_spec() ==> forall|i: int, j: int| 0 <= i < j < self@.len()
+                    ==> (#[trigger] self@[i]).0.cmp_spec(&(#[trigger] self@[j]).0) != core::cmp::Ordering::Greater,
+        {
+            self.v.sort_unstable_by(|x, y| x.0.cmp(&y.0));
+        }
+
+        /// `retain(|x| x.1 != 0)` on `(T, i64)` pairs: exactly the non-zero entries, in order.
+        #[verifier::external_body]
+        pub fn retain_nonzero<T>(&mut self)
+            where A: Array<Item = (T, i64)>,
+            ensures
+                self@ == old(self)@.filter(nonzero_delta::<T>()),
+        {
+            self.v.retain(|x| x.1 != 0);
         }
 
         /// `sort`: a permutation, as above.
@@ -1685,21 +1716,24 @@ pub mod sharing {
         }
     }
 
-    impl<'a, T> core::ops::Deref for SharedBatchGuard<'a, T> {
+    // [D2/D3, G7] The shared batch is only ever touched through `ChangeBatch`'s methods (by the
+    // scope and by the operators' input handles), so it carries the type's invariants `wf` and
+    // (for a key type) `wf_ord`; stated here, as the cell is trusted.
+    impl<'a, T: Ord> core::ops::Deref for SharedBatchGuard<'a, T> {
         type Target = ChangeBatch<T>;
         #[verifier::external_body]
         fn deref(&self) -> (r: &ChangeBatch<T>)
-            ensures r.wf(),
+            ensures r.wf(), r.wf_ord(),
         {
             &*self.inner
         }
     }
 
-    impl<'a, T> core::ops::DerefMut for SharedBatchGuard<'a, T> {
+    impl<'a, T: Ord> core::ops::DerefMut for SharedBatchGuard<'a, T> {
         #[verifier::deprecated_postcondition_mut_ref_style(false)]
         #[verifier::external_body]
         fn deref_mut(&mut self) -> (r: &mut ChangeBatch<T>)
-            ensures r.wf(),
+            ensures r.wf(), r.wf_ord(),
         {
             &mut *self.inner
         }

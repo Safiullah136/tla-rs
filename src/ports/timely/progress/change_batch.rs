@@ -9,6 +9,14 @@
 use crate::ports::timely::shims::serde::{Deserialize, Serialize};
 use crate::ports::timely::shims::smallvec::SmallVec;
 use vstd::prelude::*;
+// [D3] the abstraction: the batch as a signed multiset, and the key laws compaction relies on
+use crate::ports::timely::alpha::{zmset_of, zmset_step, abs_sum, abs_i64, key_sum, key_laws, canonical, sorted_le,
+    clean_canonical, lemma_abs_sum_perm, lemma_key_sum_perm, lemma_abs_sum_push, lemma_zmset_of_push,
+    lemma_abs_sum_pair, lemma_abs_sum_update, lemma_key_sum_update, lemma_sorted_only_last, lemma_filter_canonical,
+    lemma_filter_nonzero_sums, lemma_zmset_of_ext, lemma_zmset_of_wf, lemma_zmset_of_add, lemma_abs_sum_add};
+use crate::ports::timely::shims::smallvec::nonzero_delta;
+use crate::protocol::Timely::zmset::{ZMset, lemma_add_comm, lemma_add_empty};
+use vstd::std_specs::iter::IteratorSpec;
 
 // [port, D2] The module is inside `verus!`: Verus discharges the exec-layer
 // obligations (index bounds, arithmetic) of every function below. The edits
@@ -87,7 +95,7 @@ impl<T, const X: usize> ChangeBatch<T, X> {
 
 impl<T: Clone, const X: usize> Clone for ChangeBatch<T, X> {
     fn clone(&self) -> (r: Self)
-        ensures r@.len() == self@.len(), self.wf() ==> r.wf(),
+        ensures r@.len() == self@.len(), self.wf() ==> r.wf(), r.spec_clean() == self.spec_clean(),
     {
         ChangeBatch { updates: self.updates.clone(), clean: self.clean }
     }
@@ -106,7 +114,7 @@ impl<T, const X: usize> ChangeBatch<T, X> {
     /// assert!(batch.is_empty());
     ///```
     pub fn new() -> (r: Self)
-        ensures r@.len() == 0, r.wf(),
+        ensures r@.len() == 0, r.wf(), r.spec_clean() == 0,
     {
         ChangeBatch {
             updates: SmallVec::new(),
@@ -125,7 +133,7 @@ impl<T, const X: usize> ChangeBatch<T, X> {
     /// assert!(batch.is_empty());
     ///```
     pub fn with_capacity(capacity: usize) -> (r: Self)
-        ensures r@.len() == 0, r.wf(),
+        ensures r@.len() == 0, r.wf(), r.spec_clean() == 0,
     {
         ChangeBatch {
             updates: SmallVec::with_capacity(capacity),
@@ -161,7 +169,7 @@ impl<T, const X: usize> ChangeBatch<T, X> {
     ///```
     #[inline]
     pub fn clear(&mut self)
-        ensures self@.len() == 0, self.wf(),
+        ensures self@.len() == 0, self.wf(), self.spec_clean() == 0,
     {
         self.updates.clear();
         self.clean = 0;
@@ -172,6 +180,26 @@ impl<T, const X: usize> ChangeBatch<T, X>
 where
     T: Ord,
 {
+    /// [D3] The compacted prefix is in canonical form (keys strictly sorted), for a lawful key
+    /// type. With `wf`, the invariant every method keeps; a fresh or cleared batch has it
+    /// (`spec_clean() == 0`).
+    pub open spec fn wf_ord(&self) -> bool {
+        clean_canonical::<T>(self@, self.spec_clean())
+    }
+
+    /// [D3] The batch as a signed multiset: the fold of its entries.
+    pub open spec fn zmset(&self) -> ZMset<T> {
+        zmset_of(self@)
+    }
+
+    /// A fresh (or cleared) batch has `wf_ord`: nothing is compacted.
+    pub proof fn lemma_fresh_wf_ord(&self)
+        requires self.spec_clean() == 0,
+        ensures self.wf_ord(),
+    {
+        assert(self@.take(0).len() == 0);
+    }
+
 
     /// Allocates a new `ChangeBatch` with a single entry.
     ///
@@ -184,7 +212,9 @@ where
     /// assert!(!batch.is_empty());
     ///```
     pub fn new_from(key: T, val: i64) -> (r: Self)
-        ensures r.wf(),
+        ensures r.wf(), r.wf_ord(),
+            key_laws::<T>() && abs_i64(val) <= i64::MAX ==> zmset_of(r@) == zmset_step(ZMset::<T>::empty(), (key, val)),
+            abs_i64(val) <= i64::MAX ==> abs_sum(r@) <= abs_i64(val),
     {
         let mut result = ChangeBatch::new();
         result.update(key, val);
@@ -209,10 +239,19 @@ where
     ///```
     #[inline]
     pub fn update(&mut self, item: T, value: i64)
-        requires old(self).wf(),
-        ensures self.wf(), Self::keys_subset(self@, old(self)@.push((item, value))),
+        requires old(self).wf(), old(self).wf_ord(),
+        ensures self.wf(), self.wf_ord(), Self::keys_subset(self@, old(self)@.push((item, value))),
+            // [D3] one more entry in the multiset (exactly, while the magnitudes fit an `i64`)
+            key_laws::<T>() && abs_sum(old(self)@) + abs_i64(value) <= i64::MAX
+                ==> zmset_of(self@) == zmset_step(zmset_of(old(self)@), (item, value)),
+            abs_sum(old(self)@) + abs_i64(value) <= i64::MAX ==> abs_sum(self@) <= abs_sum(old(self)@) + abs_i64(value),
     {
         self.updates.push((item, value));
+        proof {
+            lemma_abs_sum_push(old(self).updates@, (item, value));
+            lemma_zmset_of_push(old(self).updates@, (item, value));
+            assert(self.updates@.take(self.clean as int) =~= old(self).updates@.take(self.clean as int));
+        }
         self.maintain_bounds();
     }
 
@@ -229,13 +268,19 @@ where
     ///```
     #[inline]
     pub fn extend<I: Iterator<Item=(T, i64)>>(&mut self, iterator: I)
-        requires old(self).wf(),
-        ensures self.wf(),
+        requires old(self).wf(), old(self).wf_ord(),
+        ensures self.wf(), self.wf_ord(),
             // for an iterator that obeys vstd's laws (the port's all do): no key but the old and the yielded
-            vstd::std_specs::iter::IteratorSpec::obeys_prophetic_iter_laws(&iterator)
-                ==> Self::keys_subset(self@, old(self)@ + vstd::std_specs::iter::IteratorSpec::remaining(&iterator)),
+            iterator.obeys_prophetic_iter_laws()
+                ==> Self::keys_subset(self@, old(self)@ + iterator.remaining()),
+            // [D3] the multiset gains the yielded entries (exactly, while the magnitudes fit an `i64`)
+            iterator.obeys_prophetic_iter_laws() && key_laws::<T>() && abs_sum(old(self)@ + iterator.remaining()) <= i64::MAX
+                ==> zmset_of(self@) == zmset_of(old(self)@ + iterator.remaining()),
+            iterator.obeys_prophetic_iter_laws() && abs_sum(old(self)@ + iterator.remaining()) <= i64::MAX
+                ==> abs_sum(self@) <= abs_sum(old(self)@ + iterator.remaining()),
     {
         self.updates.extend(iterator);
+        proof { assert(self.updates@.take(self.clean as int) =~= old(self).updates@.take(self.clean as int)); }
         self.maintain_bounds();
     }
 
@@ -250,8 +295,12 @@ where
     /// assert_eq!(batch.into_inner().to_vec(), vec![(17, 1)]);
     ///```
     // [port, D2, T3] `mut self` is not accepted by Verus: rebound to a local.
-    pub fn into_inner(self) -> SmallVec<[(T, i64); X]>
-        requires self.wf(),
+    pub fn into_inner(self) -> (r: SmallVec<[(T, i64); X]>)
+        requires self.wf(), self.wf_ord(),
+        ensures
+            key_laws::<T>() ==> canonical(r@),
+            key_laws::<T>() && abs_sum(self@) <= i64::MAX ==> zmset_of(r@) == zmset_of(self@),
+            abs_sum(self@) <= i64::MAX ==> abs_sum(r@) <= abs_sum(self@),
     {
         let mut this = self;
         this.compact();
@@ -276,8 +325,12 @@ where
     // [port, D2, T3] `'_` in a return type is not accepted by Verus: the lifetime is named.
     #[inline]
     pub fn iter<'a>(&'a mut self) -> (it: std::slice::Iter<'a, (T, i64)>)
-        requires old(self).wf(),
-        ensures self.wf(), Self::keys_subset(self@, old(self)@),
+        requires old(self).wf(), old(self).wf_ord(),
+        ensures self.wf(), self.wf_ord(), Self::keys_subset(self@, old(self)@),
+            // [D3] what is iterated: the compacted multiset, one entry per key
+            key_laws::<T>() ==> canonical(self@),
+            key_laws::<T>() && abs_sum(old(self)@) <= i64::MAX ==> zmset_of(self@) == zmset_of(old(self)@),
+            abs_sum(old(self)@) <= i64::MAX ==> abs_sum(self@) <= abs_sum(old(self)@),
             // the iterator a `for` loop can run (vstd's slice iterator contract)
             vstd::std_specs::iter::IteratorSpec::remaining(&it) == self@.as_ref(),
             vstd::std_specs::iter::IteratorSpec::decrease(&it) is Some,
@@ -307,11 +360,15 @@ where
     // [port, D2, T3] `'_` in a return type is not accepted by Verus: the lifetime is named.
     #[inline]
     pub fn drain<'a>(&'a mut self) -> (d: crate::ports::timely::shims::smallvec::Drain<'a, [(T, i64); X]>)
-        requires old(self).wf(),
-        ensures self@.len() == 0, self.wf(),
-            vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some,
+        requires old(self).wf(), old(self).wf_ord(),
+        ensures self@.len() == 0, self.wf(), self.wf_ord(), self.spec_clean() == 0,
+            d.decrease() is Some, d.obeys_prophetic_iter_laws(),
             // what the drain yields: the compacted entries, whose keys are the old keys
-            Self::keys_subset(vstd::std_specs::iter::IteratorSpec::remaining(&d), old(self)@),
+            Self::keys_subset(d.remaining(), old(self)@),
+            // [D3] the yielded entries are the old multiset, one entry per key
+            key_laws::<T>() ==> canonical(d.remaining()),
+            key_laws::<T>() && abs_sum(old(self)@) <= i64::MAX ==> zmset_of(d.remaining()) == zmset_of(old(self)@),
+            abs_sum(old(self)@) <= i64::MAX ==> abs_sum(d.remaining()) <= abs_sum(old(self)@),
     {
         self.compact();
         self.clean = 0;
@@ -336,8 +393,13 @@ where
     ///```
     #[inline]
     pub fn is_empty(&mut self) -> (r: bool)
-        requires old(self).wf(),
-        ensures self.wf(), Self::keys_subset(self@, old(self)@), r ==> self@.len() == 0,
+        requires old(self).wf(), old(self).wf_ord(),
+        ensures self.wf(), self.wf_ord(), Self::keys_subset(self@, old(self)@), r ==> self@.len() == 0,
+            // [D3] the multiset is kept; `true` means it is empty (`false` need not mean
+            // non-empty: the shortcut, and a single zero entry, finding D3-1)
+            key_laws::<T>() && abs_sum(old(self)@) <= i64::MAX ==> zmset_of(self@) == zmset_of(old(self)@),
+            abs_sum(old(self)@) <= i64::MAX ==> abs_sum(self@) <= abs_sum(old(self)@),
+            r && key_laws::<T>() && abs_sum(old(self)@) <= i64::MAX ==> zmset_of(old(self)@) == ZMset::<T>::empty(),
     {
         if self.clean > self.updates.len() / 2 {
             false
@@ -365,8 +427,11 @@ where
     ///```
     #[inline]
     pub fn len(&mut self) -> (n: usize)
-        requires old(self).wf(),
-        ensures self.wf(), n == self@.len(), Self::keys_subset(self@, old(self)@),
+        requires old(self).wf(), old(self).wf_ord(),
+        ensures self.wf(), self.wf_ord(), n == self@.len(), Self::keys_subset(self@, old(self)@),
+            key_laws::<T>() ==> canonical(self@),
+            key_laws::<T>() && abs_sum(old(self)@) <= i64::MAX ==> zmset_of(self@) == zmset_of(old(self)@),
+            abs_sum(old(self)@) <= i64::MAX ==> abs_sum(self@) <= abs_sum(old(self)@),
     {
         self.compact();
         self.updates.len()
@@ -392,13 +457,27 @@ where
     ///```
     #[inline]
     pub fn drain_into(&mut self, other: &mut ChangeBatch<T, X>) where T: Clone
-        requires old(self).wf(), old(other).wf(),
-        ensures self.wf(), other.wf(), self@.len() == 0,
+        requires old(self).wf(), old(other).wf(), old(self).wf_ord(), old(other).wf_ord(),
+        ensures self.wf(), other.wf(), self.wf_ord(), other.wf_ord(), self@.len() == 0,
+            // [D3] `other` gains `self`'s multiset (exactly, while the magnitudes fit an `i64`)
+            key_laws::<T>() && abs_sum(old(self)@) + abs_sum(old(other)@) <= i64::MAX
+                ==> zmset_of(other@) == zmset_of(old(other)@).add(zmset_of(old(self)@)),
+            abs_sum(old(self)@) + abs_sum(old(other)@) <= i64::MAX
+                ==> abs_sum(other@) <= abs_sum(old(self)@) + abs_sum(old(other)@),
     {
         if other.updates.is_empty() {
             ::std::mem::swap(self, other);
+            proof {
+                lemma_zmset_of_wf(old(self).updates@);
+                lemma_add_empty(zmset_of(old(self).updates@));
+                lemma_add_comm(zmset_of(old(self).updates@), ZMset::<T>::empty());
+            }
         }
         else {
+            proof {
+                lemma_abs_sum_add(old(other).updates@, old(self).updates@);
+                lemma_zmset_of_add(old(other).updates@, old(self).updates@);
+            }
             other.extend(self.updates.drain(..));
             self.clean = 0;
         }
@@ -411,48 +490,112 @@ where
     /// elements is non-zero.
     #[inline]
     pub fn compact(&mut self)
-        ensures self.wf(), self.spec_clean() == self@.len(), Self::keys_subset(self@, old(self)@),
+        requires old(self).wf(), old(self).wf_ord(),
+        ensures self.wf(), self.wf_ord(), self.spec_clean() == self@.len(), Self::keys_subset(self@, old(self)@),
+            // [D3] canonical form, the same multiset (exactly, while the magnitudes fit an `i64`)
+            key_laws::<T>() ==> canonical(self@),
+            key_laws::<T>() && abs_sum(old(self)@) <= i64::MAX ==> zmset_of(self@) == zmset_of(old(self)@),
+            abs_sum(old(self)@) <= i64::MAX ==> abs_sum(self@) <= abs_sum(old(self)@),
     {
         if self.clean < self.updates.len() && self.updates.len() > 1 {
-            // [D2, T6] `sort_unstable_by` is the shim's method (a permutation), the call verbatim.
-            self.updates.sort_unstable_by(|x,y| x.0.cmp(&y.0));
+            // [D2, T6] `sort_unstable_by(|x,y| x.0.cmp(&y.0))` is the shim's `sort_by_first_key`
+            // (the same call inside; a permutation, sorted by `cmp`'s spec).
+            self.updates.sort_by_first_key();
             proof { Self::lemma_contains_keys_subset(self.updates@, old(self).updates@); }
             let ghost sorted = self.updates@;
+            proof {
+                lemma_abs_sum_perm(sorted, old(self).updates@);
+                assert forall|t: T| #[trigger] key_sum(sorted, t) == key_sum(old(self).updates@, t) by {
+                    lemma_key_sum_perm(sorted, old(self).updates@, t);
+                }
+            }
             let n = self.updates.len();
             for i in 0 .. n - 1
                 invariant n == self.updates@.len(), n > 1,
                     forall|j: int| 0 <= j < n ==> (#[trigger] self.updates@[j]).0 == sorted[j].0,
+                    // [D3] the merge keeps every count and never grows the magnitudes (exactly,
+                    // while they fit an `i64`); the first of two adjacent equal keys is zeroed
+                    abs_sum(sorted) <= i64::MAX ==> abs_sum(self.updates@) <= abs_sum(sorted),
+                    key_laws::<T>() && abs_sum(sorted) <= i64::MAX
+                        ==> forall|t: T| #[trigger] key_sum(self.updates@, t) == key_sum(sorted, t),
+                    key_laws::<T>() ==> forall|j: int| 0 <= j < i && (#[trigger] self.updates@[j]).0 == self.updates@[j + 1].0
+                        ==> self.updates@[j].1 == 0,
             {
                 if self.updates[i].0 == self.updates[i+1].0 {
+                    let ghost cur = self.updates@;
+                    proof { lemma_abs_sum_pair(cur, i as int, i + 1); }
                     // [port, D2, T8] `+=` on the accumulated delta can overflow i64 (the
                     // original wraps in release and panics in debug); the wrap is made
                     // explicit, so the port's release behaviour is the original's. A bound
                     // that rules the overflow out is the coupling's (D3), not this module's.
                     self.updates[i+1].1 = crate::ports::timely::shims::num::wrapping_add_i64(self.updates[i+1].1, self.updates[i].1);
+                    let ghost mid = self.updates@;
                     self.updates[i].1 = 0;
+                    proof {
+                        let fin = self.updates@;
+                        assert(mid == cur.update(i + 1, mid[i + 1]));
+                        assert(fin == mid.update(i as int, fin[i as int]));
+                        lemma_abs_sum_update(cur, i + 1, mid[i + 1]);
+                        lemma_abs_sum_update(mid, i as int, fin[i as int]);
+                        if key_laws::<T>() && abs_sum(sorted) <= i64::MAX {
+                            assert forall|t: T| #[trigger] key_sum(fin, t) == key_sum(sorted, t) by {
+                                lemma_key_sum_update(cur, i + 1, mid[i + 1], t);
+                                lemma_key_sum_update(mid, i as int, fin[i as int], t);
+                            }
+                        }
+                    }
                 }
             }
 
             assert(Self::keys_subset(self.updates@, sorted));
             let ghost merged = self.updates@;
-            // [D2] `retain` is the shim's method (a subsequence), the call verbatim.
-            self.updates.retain(|x| x.1 != 0);
             proof {
+                if key_laws::<T>() {
+                    assert(sorted_le(merged));
+                    lemma_sorted_only_last(merged);
+                    lemma_filter_canonical(merged);
+                }
+            }
+            // [D2] `retain(|x| x.1 != 0)` is the shim's `retain_nonzero` (the same call inside;
+            // exactly the non-zero entries, in order).
+            self.updates.retain_nonzero();
+            proof {
+                assert forall|i: int| 0 <= i < self.updates@.len() implies merged.contains(#[trigger] self.updates@[i]) by {
+                    merged.lemma_filter_contains_rev(nonzero_delta::<T>(), self.updates@[i]);
+                }
                 Self::lemma_contains_keys_subset(self.updates@, merged);
                 Self::lemma_keys_subset_trans(self.updates@, merged, sorted);
                 Self::lemma_keys_subset_trans(self.updates@, sorted, old(self).updates@);
+                assert forall|t: T| #[trigger] key_sum(self.updates@, t) == key_sum(merged, t) by {
+                    lemma_filter_nonzero_sums(merged, t);
+                }
+                lemma_filter_nonzero_sums(merged, old(self).updates@[0].0);
+                if key_laws::<T>() && abs_sum(old(self).updates@) <= i64::MAX {
+                    assert forall|t: T| #[trigger] key_sum(self.updates@, t) == key_sum(old(self).updates@, t) by {
+                        assert(key_sum(merged, t) == key_sum(sorted, t));
+                    }
+                    lemma_zmset_of_ext(self.updates@, old(self).updates@);
+                }
             }
         } else {
             assert(Self::keys_subset(self.updates@, old(self).updates@));
+            proof {
+                if self.updates@.len() > 1 {
+                    assert(self.updates@.take(self.clean as int) =~= self.updates@);
+                }
+            }
         }
         self.clean = self.updates.len();
+        proof { assert(self.updates@.take(self.clean as int) =~= self.updates@); }
     }
 
     /// Maintain the bounds of pending (non-compacted) updates versus clean (compacted) data.
     /// This function tries to minimize work by only compacting if enough work has accumulated.
     fn maintain_bounds(&mut self)
-        requires old(self).wf(),
-        ensures self.wf(), Self::keys_subset(self@, old(self)@),
+        requires old(self).wf(), old(self).wf_ord(),
+        ensures self.wf(), self.wf_ord(), Self::keys_subset(self@, old(self)@),
+            key_laws::<T>() && abs_sum(old(self)@) <= i64::MAX ==> zmset_of(self@) == zmset_of(old(self)@),
+            abs_sum(old(self)@) <= i64::MAX ==> abs_sum(self@) <= abs_sum(old(self)@),
     {
         // if we have more than 32 elements and at least half of them are not clean, compact
         if self.updates.len() > 32 && self.updates.len() >> 1 >= self.clean {
@@ -463,7 +606,7 @@ where
 
 impl<T, const X: usize> Default for ChangeBatch<T, X> {
     fn default() -> (r: Self)
-        ensures r@.len() == 0, r.wf(),
+        ensures r@.len() == 0, r.wf(), r.spec_clean() == 0,
     {
         Self::new()
     }

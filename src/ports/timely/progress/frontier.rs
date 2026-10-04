@@ -334,6 +334,7 @@ impl<T: PartialOrder> PartialOrder for Antichain<T> {
     open spec fn spec_less_equal(&self, other: &Self) -> bool {
         forall|j: int| #![trigger other@[j]] 0 <= j < other@.len() ==> exists|i: int| 0 <= i < self@.len() && (#[trigger] self@[i]).spec_less_equal(&other@[j])
     }
+    open spec fn spec_less_than(&self, other: &Self) -> bool { false }
     open spec fn obeys_order_spec() -> bool { false }
     // [port, D3, T3] the trait's default body (the inherent `less_equal` takes a time, hence the path)
     fn less_than(&self, other: &Self) -> bool {
@@ -461,6 +462,12 @@ impl<T> MutableAntichain<T> {
         self.updates.wf() && self.changes.wf()
     }
 
+    /// [D3] Both batches are fresh (nothing compacted yet): what `new` and `clear` leave, and
+    /// what gives `wf_ord` for a key type (`lemma_fresh_wf_ord`; `T: Ord` is not available here).
+    pub closed spec fn fresh(&self) -> bool {
+        self.updates.spec_clean() == 0 && self.changes.spec_clean() == 0
+    }
+
     /// [D2] The frontier, for contracts.
     pub closed spec fn spec_frontier(&self) -> Seq<T> {
         self.frontier@
@@ -493,7 +500,7 @@ impl<T> MutableAntichain<T> {
     ///```
     #[inline]
     pub fn new() -> (r: MutableAntichain<T>)
-        ensures r.wf(), r.spec_frontier().len() == 0,
+        ensures r.wf(), r.fresh(), r.spec_frontier().len() == 0,
     {
         MutableAntichain {
             updates: ChangeBatch::new(),
@@ -515,7 +522,7 @@ impl<T> MutableAntichain<T> {
     ///```
     #[inline]
     pub fn clear(&mut self)
-        ensures self.wf(), self.spec_frontier().len() == 0,
+        ensures self.wf(), self.fresh(), self.spec_frontier().len() == 0,
     {
         self.updates.clear();
         self.frontier.clear();
@@ -554,7 +561,7 @@ impl<T> MutableAntichain<T> {
     pub fn from_elem(bottom: T) -> (r: MutableAntichain<T>)
     where
         T: Ord+Clone,
-        ensures r.wf(),
+        ensures r.wf(), r.wf_ord(),
     {
         // [port, D2, T3] `vec![bottom]` (a boxed-slice expansion) has no vstd spec: a push.
         let mut frontier = Vec::new();
@@ -647,14 +654,14 @@ impl<T> MutableAntichain<T> {
     where
         T: Clone + PartialOrder + Ord,
         I: Iterator<Item = (T, i64)>,
-        requires old(self).wf(),
-        ensures self.wf(), vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some,
+        requires old(self).wf(), old(self).wf_ord(),
+        ensures self.wf(), self.wf_ord(), vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some,
     {
         // track whether a rebuild is needed.
         let mut rebuild_required = false;
         let mut updates = updates;
         while let Some((time, delta)) = updates.next()
-            invariant self.wf(),
+            invariant self.wf(), self.wf_ord(),
         {
             // If we do not yet require a rebuild, test whether we might require one
             // and set the flag in that case.
@@ -707,12 +714,12 @@ impl<T> MutableAntichain<T> {
     fn rebuild(&mut self)
     where
         T: Clone + PartialOrder + Ord,
-        requires old(self).wf(),
-        ensures self.wf(),
+        requires old(self).wf(), old(self).wf_ord(),
+        ensures self.wf(), self.wf_ord(),
     {
         // [port, D2, T3] `Vec::drain(..)` has no vstd spec: the shim's `drain_vec` (the same drain).
         for time in crate::ports::timely::shims::smallvec::drain_vec(&mut self.frontier)
-            invariant self.updates.wf(), self.changes.wf(),
+            invariant self.updates.wf() && self.updates.wf_ord(), self.changes.wf() && self.changes.wf_ord(),
         {
             self.changes.update(time, -1);
         }
@@ -721,7 +728,7 @@ impl<T> MutableAntichain<T> {
         // as the times are sorted, we don't need to worry that we might displace frontier elements.
         // [port, D2, T3] `.filter(|x| x.1 > 0)` has no vstd spec: the test inside the loop.
         for time in self.updates.iter()
-            invariant self.changes.wf(),
+            invariant self.changes.wf() && self.changes.wf_ord(),
         {
             if time.1 > 0 {
                 if !self.frontier.iter().any(|f| f.less_equal(&time.0)) {
@@ -731,7 +738,7 @@ impl<T> MutableAntichain<T> {
         }
 
         for time in self.frontier.iter()
-            invariant self.updates.wf(), self.changes.wf(),
+            invariant self.updates.wf() && self.updates.wf_ord(), self.changes.wf() && self.changes.wf_ord(),
         {
             self.changes.update(time.clone(), 1);
         }
@@ -760,17 +767,31 @@ impl<T> MutableAntichain<T> {
     pub fn updates<'a>(&'a mut self) -> std::slice::Iter<'a, (T, i64)>
     where
         T: Clone + PartialOrder + Ord,
-        requires old(self).wf(),
-        ensures self.wf(),
+        requires old(self).wf(), old(self).wf_ord(),
+        ensures self.wf(), self.wf_ord(),
     {
         self.rebuild();
         self.updates.iter()
     }
 }
 
+impl<T: Ord> MutableAntichain<T> {
+    /// [D3] Both batches' compacted prefixes are canonical (the batches' `wf_ord`).
+    pub closed spec fn wf_ord(&self) -> bool {
+        self.updates.wf_ord() && self.changes.wf_ord()
+    }
+
+    /// A fresh antichain has `wf_ord` (nothing is compacted).
+    pub proof fn lemma_fresh_wf_ord(&self)
+        requires self.fresh(),
+        ensures self.wf_ord(),
+    {
+    }
+}
+
 impl<T> Default for MutableAntichain<T> {
     fn default() -> (r: Self)
-        ensures r.wf(),
+        ensures r.wf(), r.fresh(),
     {
         Self::new()
     }
@@ -795,8 +816,8 @@ pub trait MutableAntichainFilter<T: PartialOrder+Ord+Clone> {
     /// ```
     // [port, D2, T3] `'_` named; the blanket impl is over `Iterator` (callers add `.into_iter()`).
     fn filter_through<'a>(self, antichain: &'a mut MutableAntichain<T>) -> (d: crate::ports::timely::shims::smallvec::Drain<'a, [(T,i64); 2]>)
-        requires old(antichain).wf(),
-        ensures antichain.wf(), vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some;
+        requires old(antichain).wf(), old(antichain).wf_ord(),
+        ensures antichain.wf(), antichain.wf_ord(), vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some;
 }
 
 impl<T: PartialOrder+Ord+Clone, I: Iterator<Item=(T,i64)>> MutableAntichainFilter<T> for I {
@@ -958,6 +979,7 @@ impl<T: PartialOrder> PartialOrder for AntichainRef<'_, T> {
     open spec fn spec_less_equal(&self, other: &Self) -> bool {
         forall|j: int| #![trigger other@[j]] 0 <= j < other@.len() ==> exists|i: int| 0 <= i < self@.len() && (#[trigger] self@[i]).spec_less_equal(&other@[j])
     }
+    open spec fn spec_less_than(&self, other: &Self) -> bool { false }
     open spec fn obeys_order_spec() -> bool { false }
     // [port, D3, T3] the trait's default body (the inherent `less_equal` takes a time, hence the path)
     fn less_than(&self, other: &Self) -> bool {

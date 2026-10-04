@@ -311,21 +311,30 @@ impl<T: Timestamp> SharedProgress<T> {
     /// [D2] Every batch is well-formed.
     pub open spec fn wf(&self) -> bool {
         &&& forall|i: int| 0 <= i < self.frontiers@.len() ==> #[trigger] self.frontiers@[i].wf()
+        &&& forall|i: int| 0 <= i < self.frontiers@.len() ==> #[trigger] self.frontiers@[i].wf_ord()
         &&& forall|i: int| 0 <= i < self.consumeds@.len() ==> #[trigger] self.consumeds@[i].wf()
+        &&& forall|i: int| 0 <= i < self.consumeds@.len() ==> #[trigger] self.consumeds@[i].wf_ord()
         &&& forall|i: int| 0 <= i < self.internals@.len() ==> #[trigger] self.internals@[i].wf()
+        &&& forall|i: int| 0 <= i < self.internals@.len() ==> #[trigger] self.internals@[i].wf_ord()
         &&& forall|i: int| 0 <= i < self.produceds@.len() ==> #[trigger] self.produceds@[i].wf()
+        &&& forall|i: int| 0 <= i < self.produceds@.len() ==> #[trigger] self.produceds@[i].wf_ord()
     }
 }
 
 /// [D2] `n` fresh change batches (what `vec![ChangeBatch::new(); n]` builds).
-pub fn new_batches<T>(n: usize) -> (r: Vec<ChangeBatch<T>>)
-    ensures r@.len() == n, forall|i: int| 0 <= i < n ==> #[trigger] r@[i].wf() && r@[i]@.len() == 0,
+pub fn new_batches<T: Ord>(n: usize) -> (r: Vec<ChangeBatch<T>>)
+    ensures r@.len() == n,
+        forall|i: int| 0 <= i < n ==> #[trigger] r@[i].wf() && r@[i]@.len() == 0,
+        forall|i: int| 0 <= i < n ==> #[trigger] r@[i].wf_ord(),
 {
     let mut r: Vec<ChangeBatch<T>> = Vec::with_capacity(n);
     for k in 0..n
-        invariant r@.len() == k, forall|i: int| 0 <= i < k ==> (#[trigger] r@[i]).wf() && r@[i]@.len() == 0,
+        invariant r@.len() == k,
+            forall|i: int| 0 <= i < k ==> (#[trigger] r@[i]).wf() && r@[i]@.len() == 0,
+            forall|i: int| 0 <= i < k ==> (#[trigger] r@[i]).wf_ord(),
     {
         let b = ChangeBatch::new();
+        proof { b.lemma_fresh_wf_ord(); }
         r.push(b);
         assert(r@[k as int] == b);
     }

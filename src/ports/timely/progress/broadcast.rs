@@ -61,7 +61,7 @@ impl<T: Timestamp> ProgressChannel<T> {
     pub fn pull(&mut self) -> (r: Option<ProgressMsg<T>>)
         ensures
             self.shape() == old(self).shape(),
-            r is Some ==> r.unwrap().payload.2.wf(),
+            r is Some ==> r.unwrap().payload.2.wf() && r.unwrap().payload.2.wf_ord(),
             r is Some ==> forall|i: int| 0 <= i < r.unwrap().payload.2@.len()
                 ==> Tracker::<T>::loc_ok(self.shape(), (#[trigger] r.unwrap().payload.2@[i]).0.0),
     {
@@ -117,8 +117,8 @@ impl<T: Timestamp> ProgressLogging<T> {
     /// The receive-side log: the `iter()` inside compacts the received batch (its keys stay).
     #[verifier::external_body]
     fn log_recv(&self, recv_changes: &mut ChangeBatch<(Location, T)>, source: usize, counter: usize, channel: usize, identifier: usize)
-        requires old(recv_changes).wf(),
-        ensures recv_changes.wf(),
+        requires old(recv_changes).wf() && old(recv_changes).wf_ord(),
+        ensures recv_changes.wf() && recv_changes.wf_ord(),
             ChangeBatch::<(Location, T)>::keys_subset(recv_changes@, old(recv_changes)@),
     {
         // See comments above about the relatively high cost of this logging, and our
@@ -181,8 +181,8 @@ impl<T:Timestamp+Send> Progcaster<T> {
 
     /// Sends pointstamp changes to all workers.
     pub fn send(&mut self, changes: &mut ChangeBatch<(Location, T)>)
-        requires old(changes).wf(),
-        ensures changes.wf(), changes@.len() == 0, self.shape() == old(self).shape(),
+        requires old(changes).wf() && old(changes).wf_ord(),
+        ensures changes.wf() && changes.wf_ord(), changes@.len() == 0, self.shape() == old(self).shape(),
     {
 
         changes.compact();
@@ -211,8 +211,8 @@ impl<T:Timestamp+Send> Progcaster<T> {
     // [port, D2] No measure: the channel decides how many messages are pending.
     #[verifier::exec_allows_no_decreases_clause]
     pub fn recv(&mut self, changes: &mut ChangeBatch<(Location, T)>)
-        requires old(changes).wf(),
-        ensures changes.wf(), self.shape() == old(self).shape(),
+        requires old(changes).wf() && old(changes).wf_ord(),
+        ensures changes.wf() && changes.wf_ord(), self.shape() == old(self).shape(),
             // every key is an old key or a location of this dataflow
             forall|i: int| 0 <= i < changes@.len() ==>
                 ChangeBatch::<(Location, T)>::key_in(old(changes)@, (#[trigger] changes@[i]).0)
@@ -221,7 +221,7 @@ impl<T:Timestamp+Send> Progcaster<T> {
 
         while let Some(message) = self.channel.pull()
             invariant
-                changes.wf(), self.shape() == old(self).shape(),
+                changes.wf() && changes.wf_ord(), self.shape() == old(self).shape(),
                 forall|i: int| 0 <= i < changes@.len() ==>
                     ChangeBatch::<(Location, T)>::key_in(old(changes)@, (#[trigger] changes@[i]).0)
                     || Tracker::<T>::loc_ok(self.shape(), changes@[i].0.0),

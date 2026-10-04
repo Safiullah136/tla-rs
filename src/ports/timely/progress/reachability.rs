@@ -567,15 +567,15 @@ pub struct PortInformation<T: Timestamp> {
 }
 
 impl<T: Timestamp> PortInformation<T> {
-    /// [D2] Both antichains are well-formed.
+    /// [D2] Both antichains are well-formed ([D3] with canonical compacted prefixes).
     pub open spec fn wf(&self) -> bool {
-        self.pointstamps.wf() && self.implications.wf()
+        self.pointstamps.wf() && self.pointstamps.wf_ord() && self.implications.wf() && self.implications.wf_ord()
     }
 }
 
 impl<T: Timestamp> Clone for PortInformation<T> {
     fn clone(&self) -> (r: Self)
-        ensures self.wf() ==> r.wf(),
+        ensures self.wf() ==> r.pointstamps.wf() && r.implications.wf(),
     {
         PortInformation { pointstamps: self.pointstamps.clone(), implications: self.implications.clone() }
     }
@@ -587,10 +587,12 @@ impl<T: Timestamp> PortInformation<T> {
     pub fn new() -> (r: Self)
         ensures r.wf(),
     {
-        PortInformation {
+        let r = PortInformation {
             pointstamps: MutableAntichain::new(),
             implications: MutableAntichain::new(),
-        }
+        };
+        proof { r.pointstamps.lemma_fresh_wf_ord(); r.implications.lemma_fresh_wf_ord(); }
+        r
     }
 
     /// Returns `true` if updates at this pointstamp uniquely block progress.
@@ -698,7 +700,8 @@ impl<T: Timestamp> Tracker<T> {
         &&& forall|n: int, p: int, k: int| 0 <= n < shape.len() && 0 <= p < shape[n].1 && 0 <= k < edges.spec_entries(n, p).len()
             ==> Self::target_ok(shape, #[trigger] edges.spec_entries(n, p)[k])
         &&& forall|i: int| 0 <= i < output_changes@.len() ==> #[trigger] output_changes@[i].wf()
-        &&& target_changes.wf() && source_changes.wf() && pushed_changes.wf()
+        &&& forall|i: int| 0 <= i < output_changes@.len() ==> #[trigger] output_changes@[i].wf_ord()
+        &&& target_changes.wf() && target_changes.wf_ord() && source_changes.wf() && source_changes.wf_ord() && pushed_changes.wf() && pushed_changes.wf_ord()
         &&& forall|i: int| 0 <= i < pushed_changes@.len() ==> Self::loc_ok(shape, (#[trigger] pushed_changes@[i]).0.0)
         &&& forall|i: int| 0 <= i < worklist@.len() ==> Self::loc_ok(shape, (#[trigger] worklist@[i]).0.1)
     }

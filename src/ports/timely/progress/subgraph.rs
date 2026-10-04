@@ -354,12 +354,13 @@ where
         &&& self.input_messages@.len() == self.inputs
         &&& self.output_capabilities@.len() == self.outputs
         &&& forall|i: int| 0 <= i < self.output_capabilities@.len() ==> (#[trigger] self.output_capabilities@[i]).wf()
+        &&& forall|i: int| 0 <= i < self.output_capabilities@.len() ==> (#[trigger] self.output_capabilities@[i]).wf_ord()
         &&& self.notify_me@.len() == self.inputs
         &&& self.shared_progress.inputs() == self.inputs
         &&& self.shared_progress.outputs() == self.outputs
-        &&& self.local_pointstamp.wf()
+        &&& self.local_pointstamp.wf() && self.local_pointstamp.wf_ord()
         &&& forall|i: int| 0 <= i < self.local_pointstamp@.len() ==> Tracker::<TInner>::loc_ok(shape, (#[trigger] self.local_pointstamp@[i]).0.0)
-        &&& self.final_pointstamp.wf()
+        &&& self.final_pointstamp.wf() && self.final_pointstamp.wf_ord()
         &&& forall|i: int| 0 <= i < self.final_pointstamp@.len() ==> Tracker::<TInner>::loc_ok(shape, (#[trigger] self.final_pointstamp@[i]).0.0)
         &&& self.progcaster.shape() == shape
         &&& self.activations.bound() == self.children@.len()
@@ -1124,8 +1125,8 @@ impl<T: Timestamp> PerOperatorState<T> {
 
     /// Extracts shared progress information and converts to pointstamp changes.
     fn extract_progress(&self, pointstamps: &mut ChangeBatch<(Location, T)>, temp_active: &mut BinaryHeap<Reverse<usize>>)
-        requires old(pointstamps).wf(), self.edges@.len() == self.shared_progress.outputs(),
-        ensures pointstamps.wf(),
+        requires old(pointstamps).wf() && old(pointstamps).wf_ord(), self.edges@.len() == self.shared_progress.outputs(),
+        ensures pointstamps.wf() && pointstamps.wf_ord(),
             forall|i: int| 0 <= i < pointstamps@.len() ==>
                 ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
             forall|i: int| 0 <= i < temp_active@.len() ==> old(temp_active)@.contains(#[trigger] temp_active@[i]) || self.activates(temp_active@[i].0),
@@ -1137,7 +1138,7 @@ impl<T: Timestamp> PerOperatorState<T> {
         // Record consumed messages.
         let n_in = shared_progress.consumeds.len();
         for input in 0..n_in
-            invariant pointstamps.wf(), n_in == self.shared_progress.inputs(),
+            invariant pointstamps.wf() && pointstamps.wf_ord(), n_in == self.shared_progress.inputs(),
                 shared_progress.inputs() == self.shared_progress.inputs(), shared_progress.outputs() == self.shared_progress.outputs(),
                 forall|i: int| 0 <= i < pointstamps@.len() ==>
                     ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
@@ -1145,7 +1146,7 @@ impl<T: Timestamp> PerOperatorState<T> {
         {
             let target = Location::new_target(self.index, input);
             for (time, delta) in shared_progress.consumeds[input].drain()
-                invariant pointstamps.wf(), input < self.shared_progress.inputs(),
+                invariant pointstamps.wf() && pointstamps.wf_ord(), input < self.shared_progress.inputs(),
                     target == (Location { node: self.index, port: Port::Target(input) }),
                     forall|i: int| 0 <= i < pointstamps@.len() ==>
                         ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
@@ -1158,7 +1159,7 @@ impl<T: Timestamp> PerOperatorState<T> {
         // Record internal capability changes.
         let n_out = shared_progress.internals.len();
         for output in 0..n_out
-            invariant pointstamps.wf(), n_out == self.shared_progress.outputs(),
+            invariant pointstamps.wf() && pointstamps.wf_ord(), n_out == self.shared_progress.outputs(),
                 shared_progress.inputs() == self.shared_progress.inputs(), shared_progress.outputs() == self.shared_progress.outputs(),
                 forall|i: int| 0 <= i < pointstamps@.len() ==>
                     ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
@@ -1166,7 +1167,7 @@ impl<T: Timestamp> PerOperatorState<T> {
         {
             let source = Location::new_source(self.index, output);
             for (time, delta) in shared_progress.internals[output].drain()
-                invariant pointstamps.wf(), output < self.shared_progress.outputs(),
+                invariant pointstamps.wf() && pointstamps.wf_ord(), output < self.shared_progress.outputs(),
                     source == (Location { node: self.index, port: Port::Source(output) }),
                     forall|i: int| 0 <= i < pointstamps@.len() ==>
                         ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
@@ -1177,14 +1178,14 @@ impl<T: Timestamp> PerOperatorState<T> {
 
         // Translate output produced reports into message updates.
         for output in 0..n_out
-            invariant pointstamps.wf(), n_out == self.shared_progress.outputs(), n_out == self.edges@.len(),
+            invariant pointstamps.wf() && pointstamps.wf_ord(), n_out == self.shared_progress.outputs(), n_out == self.edges@.len(),
                 shared_progress.inputs() == self.shared_progress.inputs(), shared_progress.outputs() == self.shared_progress.outputs(),
                 forall|i: int| 0 <= i < pointstamps@.len() ==>
                     ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
                 forall|i: int| 0 <= i < temp_active@.len() ==> old(temp_active)@.contains(#[trigger] temp_active@[i]) || self.activates(temp_active@[i].0),
         {
             for (time, delta) in shared_progress.produceds[output].drain()
-                invariant pointstamps.wf(), output < self.edges@.len(),
+                invariant pointstamps.wf() && pointstamps.wf_ord(), output < self.edges@.len(),
                     forall|i: int| 0 <= i < pointstamps@.len() ==>
                         ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),
                     forall|i: int| 0 <= i < temp_active@.len() ==> old(temp_active)@.contains(#[trigger] temp_active@[i]) || self.activates(temp_active@[i].0),
@@ -1197,7 +1198,7 @@ impl<T: Timestamp> PerOperatorState<T> {
                     assert(*last == all[all.len() - 1]);
                     // [port, D2, T3] `for target in rest` as an index loop.
                     for k in 0..rest.len()
-                        invariant pointstamps.wf(), output < self.edges@.len(),
+                        invariant pointstamps.wf() && pointstamps.wf_ord(), output < self.edges@.len(),
                             all == self.edges@[output as int]@, all.len() >= 1, rest@ == all.take(all.len() - 1),
                             forall|i: int| 0 <= i < pointstamps@.len() ==>
                                 ChangeBatch::<(Location, T)>::key_in(old(pointstamps)@, (#[trigger] pointstamps@[i]).0) || self.emits_ok(pointstamps@[i].0.0),

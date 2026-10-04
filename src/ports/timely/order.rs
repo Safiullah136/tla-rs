@@ -24,6 +24,9 @@ pub trait PartialOrder<Rhs: ?Sized = Self>: PartialEq<Rhs> {
     /// [D3] The order as a specification: what `less_equal` computes, for the types that
     /// obey it (`obeys_order_spec`). The coupling's partial order `PO<T>` is this function.
     spec fn spec_less_equal(&self, other: &Rhs) -> bool;
+    /// [D3] What `less_than` computes (`less_equal && !=`, as the original's default body; the
+    /// coupling's `PO::lt` once equality is `==`, `alpha::order_laws`).
+    spec fn spec_less_than(&self, other: &Rhs) -> bool;
     /// [D3] Whether `less_equal` is specified by `spec_less_equal`: the timestamps are, the
     /// antichains (whose `less_equal` runs iterator closures) are not.
     spec fn obeys_order_spec() -> bool;
@@ -33,7 +36,10 @@ pub trait PartialOrder<Rhs: ?Sized = Self>: PartialEq<Rhs> {
     // into the impls that relied on it: with a provided method in the trait, Verus fails the
     // trait's conditional contract on every generic impl (probe, 2026-10-04).
     #[must_use]
-    fn less_than(&self, other: &Rhs) -> bool;
+    // [D3] For a type that obeys its order spec, `less_than` is the spec's strict order
+    // (`le && !=`; the coupling's `PO::lt`).
+    fn less_than(&self, other: &Rhs) -> (r: bool)
+        ensures <Self as PartialOrder<Rhs>>::obeys_order_spec() ==> r == self.spec_less_than(other);
 
     /// Returns true iff one element is less than or equal to the other.
     #[must_use]
@@ -65,72 +71,84 @@ impl Empty for () { }
 // trait's `spec fn` items); each is the original `implement_partial!` instance plus its spec.
 impl PartialOrder for u8 {
     open spec fn spec_less_equal(&self, other: &Self) -> bool { *self <= *other }
+    open spec fn spec_less_than(&self, other: &Self) -> bool { *self < *other }
     open spec fn obeys_order_spec() -> bool { true }
     #[inline] fn less_than(&self, other: &Self) -> bool { self < other }
     #[inline] fn less_equal(&self, other: &Self) -> bool { self <= other }
 }
 impl PartialOrder for u16 {
     open spec fn spec_less_equal(&self, other: &Self) -> bool { *self <= *other }
+    open spec fn spec_less_than(&self, other: &Self) -> bool { *self < *other }
     open spec fn obeys_order_spec() -> bool { true }
     #[inline] fn less_than(&self, other: &Self) -> bool { self < other }
     #[inline] fn less_equal(&self, other: &Self) -> bool { self <= other }
 }
 impl PartialOrder for u32 {
     open spec fn spec_less_equal(&self, other: &Self) -> bool { *self <= *other }
+    open spec fn spec_less_than(&self, other: &Self) -> bool { *self < *other }
     open spec fn obeys_order_spec() -> bool { true }
     #[inline] fn less_than(&self, other: &Self) -> bool { self < other }
     #[inline] fn less_equal(&self, other: &Self) -> bool { self <= other }
 }
 impl PartialOrder for u64 {
     open spec fn spec_less_equal(&self, other: &Self) -> bool { *self <= *other }
+    open spec fn spec_less_than(&self, other: &Self) -> bool { *self < *other }
     open spec fn obeys_order_spec() -> bool { true }
     #[inline] fn less_than(&self, other: &Self) -> bool { self < other }
     #[inline] fn less_equal(&self, other: &Self) -> bool { self <= other }
 }
 impl PartialOrder for u128 {
     open spec fn spec_less_equal(&self, other: &Self) -> bool { *self <= *other }
+    open spec fn spec_less_than(&self, other: &Self) -> bool { *self < *other }
     open spec fn obeys_order_spec() -> bool { true }
     #[inline] fn less_than(&self, other: &Self) -> bool { self < other }
     #[inline] fn less_equal(&self, other: &Self) -> bool { self <= other }
 }
 impl PartialOrder for usize {
     open spec fn spec_less_equal(&self, other: &Self) -> bool { *self <= *other }
+    open spec fn spec_less_than(&self, other: &Self) -> bool { *self < *other }
     open spec fn obeys_order_spec() -> bool { true }
     #[inline] fn less_than(&self, other: &Self) -> bool { self < other }
     #[inline] fn less_equal(&self, other: &Self) -> bool { self <= other }
 }
 impl PartialOrder for i8 {
     open spec fn spec_less_equal(&self, other: &Self) -> bool { *self <= *other }
+    open spec fn spec_less_than(&self, other: &Self) -> bool { *self < *other }
     open spec fn obeys_order_spec() -> bool { true }
     #[inline] fn less_than(&self, other: &Self) -> bool { self < other }
     #[inline] fn less_equal(&self, other: &Self) -> bool { self <= other }
 }
 impl PartialOrder for i16 {
     open spec fn spec_less_equal(&self, other: &Self) -> bool { *self <= *other }
+    open spec fn spec_less_than(&self, other: &Self) -> bool { *self < *other }
     open spec fn obeys_order_spec() -> bool { true }
     #[inline] fn less_than(&self, other: &Self) -> bool { self < other }
     #[inline] fn less_equal(&self, other: &Self) -> bool { self <= other }
 }
 impl PartialOrder for i32 {
     open spec fn spec_less_equal(&self, other: &Self) -> bool { *self <= *other }
+    open spec fn spec_less_than(&self, other: &Self) -> bool { *self < *other }
     open spec fn obeys_order_spec() -> bool { true }
     #[inline] fn less_than(&self, other: &Self) -> bool { self < other }
     #[inline] fn less_equal(&self, other: &Self) -> bool { self <= other }
 }
 impl PartialOrder for i64 {
     open spec fn spec_less_equal(&self, other: &Self) -> bool { *self <= *other }
+    open spec fn spec_less_than(&self, other: &Self) -> bool { *self < *other }
     open spec fn obeys_order_spec() -> bool { true }
     #[inline] fn less_than(&self, other: &Self) -> bool { self < other }
     #[inline] fn less_equal(&self, other: &Self) -> bool { self <= other }
 }
 impl PartialOrder for i128 {
     open spec fn spec_less_equal(&self, other: &Self) -> bool { *self <= *other }
+    open spec fn spec_less_than(&self, other: &Self) -> bool { *self < *other }
     open spec fn obeys_order_spec() -> bool { true }
     #[inline] fn less_than(&self, other: &Self) -> bool { self < other }
     #[inline] fn less_equal(&self, other: &Self) -> bool { self <= other }
 }
 impl PartialOrder for isize {
     open spec fn spec_less_equal(&self, other: &Self) -> bool { *self <= *other }
+    open spec fn spec_less_than(&self, other: &Self) -> bool { *self < *other }
     open spec fn obeys_order_spec() -> bool { true }
     #[inline] fn less_than(&self, other: &Self) -> bool { self < other }
     #[inline] fn less_equal(&self, other: &Self) -> bool { self <= other }
@@ -138,6 +156,7 @@ impl PartialOrder for isize {
 impl PartialOrder for () {
     // (vstd has no spec for `<=` on the unit type; the impl does not claim to obey)
     open spec fn spec_less_equal(&self, other: &Self) -> bool { true }
+    open spec fn spec_less_than(&self, other: &Self) -> bool { false }
     open spec fn obeys_order_spec() -> bool { false }
     #[inline] fn less_than(&self, other: &Self) -> bool { self < other }
     #[inline] fn less_equal(&self, other: &Self) -> bool { self <= other }
@@ -171,6 +190,7 @@ mod product {
     use crate::ports::timely::progress::timestamp::PathSummary;
     use crate::ports::timely::progress::timestamp::Refines;
     use vstd::prelude::*;
+    use vstd::std_specs::cmp::{PartialEqSpec, PartialOrdSpec, OrdSpec};
 
     verus! {
 
@@ -185,6 +205,42 @@ mod product {
         pub outer: TOuter,
         /// Inner timestamp.
         pub inner: TInner,
+    }
+
+    // [D3, G9] The derived `PartialEq`/`PartialOrd`/`Ord` are not analysed by Verus; their specs
+    // are stated: fieldwise equality and the lexicographic order (what `derive` generates).
+    // Trusted; row G9 of docs/ghost-log/timely/port-audit.md §3.3.
+    impl<TOuter: PartialEq, TInner: PartialEq> vstd::std_specs::cmp::PartialEqSpecImpl for Product<TOuter, TInner> {
+        open spec fn obeys_eq_spec() -> bool {
+            <TOuter as PartialEqSpec>::obeys_eq_spec() && <TInner as PartialEqSpec>::obeys_eq_spec()
+        }
+        open spec fn eq_spec(&self, other: &Self) -> bool {
+            self.outer.eq_spec(&other.outer) && self.inner.eq_spec(&other.inner)
+        }
+    }
+
+    impl<TOuter: PartialOrd, TInner: PartialOrd> vstd::std_specs::cmp::PartialOrdSpecImpl for Product<TOuter, TInner> {
+        open spec fn obeys_partial_cmp_spec() -> bool {
+            <TOuter as PartialOrdSpec>::obeys_partial_cmp_spec() && <TInner as PartialOrdSpec>::obeys_partial_cmp_spec()
+        }
+        open spec fn partial_cmp_spec(&self, other: &Self) -> Option<core::cmp::Ordering> {
+            match self.outer.partial_cmp_spec(&other.outer) {
+                Some(core::cmp::Ordering::Equal) => self.inner.partial_cmp_spec(&other.inner),
+                o => o,
+            }
+        }
+    }
+
+    impl<TOuter: Ord, TInner: Ord> vstd::std_specs::cmp::OrdSpecImpl for Product<TOuter, TInner> {
+        open spec fn obeys_cmp_spec() -> bool {
+            <TOuter as OrdSpec>::obeys_cmp_spec() && <TInner as OrdSpec>::obeys_cmp_spec()
+        }
+        open spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering {
+            match self.outer.cmp_spec(&other.outer) {
+                core::cmp::Ordering::Equal => self.inner.cmp_spec(&other.inner),
+                o => o,
+            }
+        }
     }
 
     impl<TOuter, TInner> Product<TOuter, TInner> {
@@ -229,8 +285,14 @@ mod product {
         open spec fn spec_less_equal(&self, other: &Product<TOuter2, TInner2>) -> bool {
             self.outer.spec_less_equal(&other.outer) && self.inner.spec_less_equal(&other.inner)
         }
+        // [D3] obeying the order spec includes `!=` (the derived `PartialEq`, G9) being its spec
         open spec fn obeys_order_spec() -> bool {
-            <TOuter as PartialOrder<TOuter2>>::obeys_order_spec() && <TInner as PartialOrder<TInner2>>::obeys_order_spec()
+            &&& <TOuter as PartialOrder<TOuter2>>::obeys_order_spec() && <TInner as PartialOrder<TInner2>>::obeys_order_spec()
+            &&& <Product<TOuter, TInner> as PartialEqSpec<Product<TOuter2, TInner2>>>::obeys_eq_spec()
+        }
+        // [D3] the body below, with `!=` as its spec: `le && !eq_spec`
+        open spec fn spec_less_than(&self, other: &Product<TOuter2, TInner2>) -> bool {
+            self.spec_less_equal(other) && !self.eq_spec(other)
         }
         // [port, D3, T3] the trait's default body
         fn less_than(&self, other: &Product<TOuter2, TInner2>) -> bool {
@@ -361,6 +423,7 @@ mod tuple {
         // [D3] No specification: the lexicographic order mixes `less_than` and `eq`, which carry
         // none (and equality across the two type parameters is not expressible); the impl does not obey.
         open spec fn spec_less_equal(&self, other: &(TOuter2, TInner2)) -> bool { false }
+        open spec fn spec_less_than(&self, other: &(TOuter2, TInner2)) -> bool { false }
         open spec fn obeys_order_spec() -> bool { false }
         // [port, D3, T3] the trait's default body
         fn less_than(&self, other: &(TOuter2, TInner2)) -> bool {
