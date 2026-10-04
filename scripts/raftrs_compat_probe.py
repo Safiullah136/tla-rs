@@ -6,7 +6,11 @@ taxes, bucketed by the treatment channel from the stage-2 roadmap.
 """
 import re, sys, os, json
 
-ROOT = "raft-rs/src"
+# A root may be given on the command line (used for the Timely port, D1); the
+# default is the raft-rs checkout the script was written for. With a given
+# root every .rs file under it is listed and the Timely-relevant columns are added.
+ROOT = sys.argv[1] if len(sys.argv) > 1 else "raft-rs/src"
+EXTRA = len(sys.argv) > 1
 
 CATS = {
     # -- mechanical rewrite (diff-1: combinators -> loops etc.) --
@@ -31,6 +35,13 @@ CATS = {
     "hashmap_set": re.compile(r"HashMap|HashSet"),
     "while_let": re.compile(r"while\s+let\b|loop\s*\{"),
     "slice_range": re.compile(r"\[[a-z_0-9\.\s]*\.\.[a-z_0-9\.\s()]*\]"),
+    # -- Timely-specific friction (D1) --
+    "smallvec": re.compile(r"\bSmallVec\b"),
+    "columnar": re.compile(r"\bcolumnar::|\bVecs<|\bColumnar\b"),
+    "rc_refcell": re.compile(r"Rc<RefCell<|\.borrow_mut\(\)|\.borrow\(\)"),
+    "binary_heap": re.compile(r"\bBinaryHeap\b"),
+    "dyn_trait": re.compile(r"\bdyn\s"),
+    "serde_derive": re.compile(r"\bSerialize\b|\bDeserialize\b"),
 }
 
 def strip(line):
@@ -80,6 +91,11 @@ order = ["raft.rs", "raft_log.rs", "log_unstable.rs", "raw_node.rs",
 cols = ["iter_chain", "slog_macro", "protobuf", "generic_trait", "unwrap_panic",
         "question_op", "closure", "sort_search", "vecdeque_btree", "hashmap_set",
         "mem_ops", "string_fmt", "unsafe", "float"]
+if EXTRA:
+    order = sorted(results)
+    cols = ["iter_chain", "closure", "generic_trait", "dyn_trait", "unwrap_panic", "sort_search",
+            "vecdeque_btree", "hashmap_set", "mem_ops", "string_fmt", "unsafe", "smallvec",
+            "columnar", "rc_refcell", "binary_heap", "serde_derive"]
 print(f"{'file':<24}{'loc':>5}" + "".join(f"{c[:9]:>10}" for c in cols))
 for rel in order:
     if rel not in results:

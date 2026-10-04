@@ -1,0 +1,15 @@
+# T10 attribution (port-audit §6): the original timely built against this crate
+# in place of smallvec 1.15.1 differs from the original in exactly the port's
+# SmallVec substitution (a Vec behind SmallVec's name and methods). The body is
+# the port's `shims::smallvec` module.
+[package]
+name = "smallvec"
+version = "1.15.1"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", optional = true }
+
+[features]
+serde = ["dep:serde"]
+const_generics = []

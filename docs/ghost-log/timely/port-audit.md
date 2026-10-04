@@ -1,0 +1,251 @@
+# Timely port audit (diff-1 ledger)
+
+> Started 2026-10-03 at D1 (`roadmap.md` §4). Subject: timely-dataflow at
+> `9efd010790a4368c30be6d803f1e4066187179e2` (`timely` 0.31.0, 2026-09-22), pinned in
+> `third_party/timely.lock`; `scripts/fetch_timely.sh` fetches the reference copy,
+> `scripts/port_seed_timely.py` seeds the port from it and `scripts/port_diff_timely.sh` measures every
+> entry of this ledger module by module. Sections: §1 discipline · §2 allowed transformations (with the
+> pre-port probe's measurements) · §3 what is ported and what is a shim · §4 diff-1 ledger · §5 compile
+> status · §6 the fidelity and performance plan.
+
+This document is the static chain of evidence for the claim "the port = the original". As for raft-rs
+(`../raftrs/port-audit.md`), the two diffs are recorded in separate ledgers: **diff-1**, the port diff
+(original source → compilable version, no ghost code; this document), and **diff-2**, the
+instrumentation diff (pure additions; from D3 on).
+
+## 1. Porting discipline
+
+The rules are raft-rs's (`../raftrs/port-audit.md` §1), restated as the user set them for this port
+(2026-10-03): change the original as little as possible; never change code logic, only rewrite
+constructs the Verus subset does not support into supported ones; record every change; after the
+port, analyze consistency with the original, including performance.
+
+1. **Porting ≠ rewriting.** Structure, decomposition, call graph and statement order are kept as they
+   are. Functions are not merged, split or reordered; control flow is not rewritten.
+2. **Transform only where the Verus subset rejects the code**, and only with a transformation from
+   the §2 list. A need the list does not cover means extending the list first, with its performance
+   argument, and only then touching the code.
+3. **Every category must be performance-equivalent or demonstrably better**, or its cost measured
+   (§6).
+4. **Module layout and public type shapes follow timely closely**: `src/ports/timely/progress/`
+   mirrors `timely/src/progress/` file by file, and the public API keeps its names and shapes, so the
+   port can replace the module inside a timely fork (`roadmap.md` §4 D5, §6).
+5. **Mechanisms are shims, not rewrites.** The timely modules the port does not carry (logging,
+   communication, scheduling, worker) and the external crates it depends on are supplied by
+   `shims.rs` with the smallest surface the ported sources touch, so that every call site stays
+   verbatim. A shim is a mechanism under a contract (`roadmap.md` §3.2: G2, G5, G7, G8), never
+   protocol logic.
+6. **License and attribution.** timely-dataflow is MIT. Every ported file keeps its original text
+   with the `//!` port header placed before it; the NOTICE next to this repository's LICENSE is to be
+   extended when D1 wraps up.
+
+## 2. Allowed transformations (diff-1 categories, with measurements)
+
+The categories T1–T9 are raft-rs's (`../raftrs/port-audit.md` §2) and keep their numbers; T10–T14 are
+new for this port (`roadmap.md` §4 D1). The "measured" column is the pre-port probe below; the
+"applied at D1" column is what the seed actually changed. Everything else waits for D2, when the
+modules enter `verus!` and the subset restrictions bite (as T3–T6 did for raft-rs at A2).
+
+| Category | No. | Transformation | Measured (probe) | Applied at D1 | Performance argument |
+|---|---|---|---|---|---|
+| logging | T1 | the logging calls stay in the source; the loggers are shims whose `log` does nothing | 14 `l.log(..)` sites in `broadcast.rs` / `subgraph.rs`, 2 in `reachability::logging` | 0 lines changed (shim) | zero cost: logging is off in the original unless a logger is registered |
+| combinators | T3 | iterator chains → explicit loops; closures inlined | 281 chain hits / 125 closures | 0 | equivalent (rustc generates equivalent code) |
+| generics / traits | T4 | `T: Timestamp`, `S: PathSummary` stay generic; `Box<dyn Operate>` / `Box<dyn Schedule>` (8 sites) become the child interface of T13 | 120 generic sites, 8 `dyn` | 0 | — |
+| unsafe removal | T5 | `order.rs`'s `unsafe fn copy` in the columnation region (unused by progress tracking) | 1 site (`order.rs`) | 0 | not on any path the port exercises |
+| sorting | T6 | `sort_unstable_by` / `sort` / `sort_unstable` with a specification | 14 sort/search sites (`change_batch::compact`, `Antichain::sort`, `BinaryRuns`, `summarize_outputs`, `subgraph::maybe_shutdown`) | 0 | equivalent |
+| collection types | T7 | `HashMap` / `BTreeMap`: none in `progress/` | 0 | 0 | — |
+| strings / formatting | T8 | `format!` in `Subgraph::build` (logger names), `println!` + `panic!` in `PerOperatorState::schedule`, `Debug` for `Antichain` | 3 `format!`, 3 `println!` | 0 | not on the hot path |
+| other | T9 | one-off rewrites (`mem::take` ×5, `Option` combinators) | 5 | 0 | recorded item by item |
+| T9-import | | import re-anchoring: `crate::` → `crate::ports::timely::`, and the modules / crates the port does not carry → `shims::` | — | 55 lines (table in §4) | none |
+| external derives | T9-derive | `#[derive(Serialize, Deserialize, Columnar)]` and `#[columnar(..)]` dropped: proc-macro derives of external crates, which no shim can supply; the marker traits exist in `shims::serde` / `shims::columnar` so the `use` lines stay | 22 `Serialize` / `Deserialize` hits, 4 `Columnar` | 10 derive lists edited, 1 attribute dropped | none: the derives generate serialization code the progress module itself never calls (the `Bincode` wrapper is the wire format; the port's transport is the fork's) |
+| SmallVec | T10 | `SmallVec<[T; N]>` → `shims::smallvec::SmallVec<A>`, a `Vec<A::Item>` behind SmallVec's name, constructors (`new`, `with_capacity`, `from_buf`) and the methods used (`drain` returning a `smallvec::Drain`, `into_vec`, `IntoIterator`, `From<&[T]>`, the comparison / hash traits); the rest through `Deref<Target = Vec<_>>` | 18 sites (`change_batch.rs` 6, `frontier.rs` 6, `stamp.rs` 6) | 0 lines of ported code changed (shim) | the inline storage for ≤ N elements is lost: one heap allocation per non-empty `Antichain` / `Stamp` / `ChangeBatch` (N = 1, 1, 2). Measured in §6; raft-rs's T5 (a `Vec` for a stack array) cost tens of nanoseconds |
+| columnar | T11 | `columnar::{Vecs, Index, Len}` reimplemented in `shims::columnar` **with columnar's own layout** (`values` back to back, `bounds` the end offsets; `Slice<&TC>` for `get`, `IterOwn` for `into_index_iter`), so the tracker's four tables keep their shape and the indexing code its cost | 21 sites (`reachability.rs` 13, `mod.rs` 4, `operate.rs` 2, `stamp.rs` 2) | 0 lines of ported code changed (shim) | equivalent: the same data layout and the same index arithmetic, without the generic `Columnar` machinery |
+| worklist heap | T12 | `BinaryHeap<Reverse<_>>` → a port-owned heap with a specification | 7 sites (`subgraph.rs` 4, `reachability.rs` 3) | 0 (D2) | the worklist is `propagate_all`'s hot loop; measured when it lands |
+| child interface | T13 | `Rc<RefCell<SharedProgress<T>>>` between a `Subgraph` and its children, and `Box<dyn Schedule>` / `Box<dyn Operate>` → a trusted child interface with the operator contract (G5) as its specification | 22 `Rc<RefCell` / `borrow` sites, 8 `dyn` | 0 (D2/D3; at D1 the originals compile as external code) | none: the same objects, behind a trait |
+| peekable iteration | T14 | `itertools::peeking_take_while` in `propagate_all` step 1 → `shims::itertools::Itertools` (the same method on `Peekable`) at D1; index loops at D2 | 1 site, 2 uses | 0 (shim) | equivalent |
+
+**Pre-port probe (2026-10-03, `scripts/raftrs_compat_probe.py third_party/timely/timely/src/progress`,
+`cfg(test)` excluded)**: the progress module is 2,141 lines of code (3,981 physical). Iterator chains
+281, closures 125, generic sites 120, `dyn` 8, `unwrap` / `panic` / `assert` 20, sort / search 14,
+`mem::` 5, `format!` / `String` 3, `unsafe` 0 (the one in `order.rs` is outside `progress/`), `SmallVec`
+18, columnar 21, `Rc<RefCell>` / `borrow` 22, `BinaryHeap` 7, `Serialize` / `Deserialize` 22. The
+incompatible constructs sit inside the core functions (`propagate_all` is 115 chain hits in one
+file), so, as for raft-rs, "mark it external wholesale" is not an option and the transformations are
+statement by statement. Two differences from raft-rs: there is no protobuf boundary and no logging
+macro to hoist (timely logs through method calls on an optional logger, which the shim makes inert),
+and there are two external data-structure crates (`smallvec`, `columnar`) whose replacement is the
+one place the port's representation differs from the original's (T10; T11 keeps the layout).
+
+**D1 measurements (2026-10-03)**: getting the port to compile needed only T9-import and T9-derive. Every
+other category stays at zero lines changed, because the external crates and the missing timely modules
+are behind shims and Verus treats code outside `verus!` as external (rustc compiles it as it is).
+
+## 3. What is ported, what is a shim, what is left out
+
+### 3.1 File-level disposition
+
+| timely file | Lines (physical) | Disposition |
+|---|---|---|
+| `progress/{mod,timestamp,stamp,operate,broadcast,change_batch,frontier,reachability,subgraph}.rs` | 3,981 | ported, file by file |
+| `order.rs` (`PartialOrder`, `TotalOrder`, `Product`, tuple orders) | 263 | ported (the progress module's bounds); its `columnation` region impls compile against a shim and are unused |
+| `dataflow/operators/capability.rs`, `generic/builder_{raw,rc}.rs`, `channels/{pushers,pullers}/counter.rs` | 1,353 | **not at D1**: the capability discipline (the operator side of G5) is D6's |
+| `logging.rs`, `logging_core`, `communication/`, `scheduling/`, `worker.rs` | — | **shims** (`shims.rs`, 941 lines): mechanisms under contract, §3.2 |
+| `columnar`, `columnation`, `smallvec`, `serde`, `itertools`, `timely_container`, `timely_logging` | — | **shims** (`shims.rs`) |
+| `*/tests`, doc tests | — | `cfg(test)` modules are carried verbatim inside the files but not compiled; doc tests are not carried |
+
+### 3.2 The shims and their contracts
+
+| Shim | Stands for | What it does | Contract / trust (roadmap §3.2) |
+|---|---|---|---|
+| `shims::columnar` | `columnar::{Vecs, Slice, Index, Len, IterOwn, Columnar}` | the same layout and index arithmetic as columnar 0.13.2 | a data structure of the port (T11), verified in D2 |
+| `shims::smallvec` | `smallvec::{SmallVec, Drain, IntoIter}` | a `Vec` behind SmallVec's interface | a data structure of the port (T10), verified in D2 through vstd's `Vec` |
+| `shims::serde` | `Serialize`, `Deserialize` | marker traits | none (no code is generated) |
+| `shims::itertools` | `Itertools::peeking_take_while` on `Peekable` | the same semantics | a data structure of the port (T14); gone at D2 |
+| `shims::columnation` | `Columnation`, `Region` | the trait signatures `order.rs` implements | unused by the port |
+| `shims::logging`, `logging_core`, `timely_logging`, `timely_container` | timely's event types, `Logger`, `TypedLogger` | the event types as in timely; `log` and `flush` do nothing | G7: logging is outside the proof |
+| `shims::communication` | `Push`, `Pull` | the traits as in timely_communication | G2: the transport is a mechanism (FIFO per pair, no loss, no duplication); the fork's real channel in D5 |
+| `shims::scheduling` | `Schedule`, `Activations` | `Schedule` as in timely; `Activations` is a verbatim subset of timely's (`activate` / `advance` / `for_extensions` / `map_active`, the same `bounds` / `slices` logic; the timer queue and the inter-thread channel left out). The subgraph's child-scheduling order depends on this logic, so the shim keeps it rather than approximating it (2026-10-04; the first cut consumed activations on read and the subgraph trace showed it) | G8: scheduling policy, not protocol state |
+| `shims::worker` | `Worker` (`index`, `peers`, `config`, `new_identifier`, `activations`, `logging`, `logger_for`, `broadcast`), `ProgressMode` | a single worker; `broadcast` is a loopback queue | the host; D5 runs the port in real timely |
+| `ExchangeData`, `Bincode` | `timely::{ExchangeData, Bincode}` | a bound (blanket) and a payload wrapper with `Deref` | none |
+
+### 3.3 Gate
+
+No configuration gate yet: D1 compiles everything in `progress/`. The gate of `roadmap.md` §3.1
+(root scope only, all children local leaf operators, one dataflow per worker) is D3's, stated as the
+coupling's `gate` predicate and checked by a gated constructor.
+
+## 4. diff-1 ledger (one row per transformation)
+
+The port is seeded by `scripts/port_seed_timely.py`; the table is its output, re-measured by
+`scripts/port_diff_timely.sh` (header lines excluded). "Verbatim" counts the original's lines that
+appear unchanged in the port.
+
+### 4.1 Seed: import re-anchoring and external derives (2026-10-03)
+
+| Module | Original lines | Rewrites | Of which | Verbatim |
+|---|---|---|---|---|
+| `order.rs` | 261 | 12 | crate re-anchor 7, `columnar` → shim 1, `columnation` → shim 1, `serde` → shim 1, derive dropped 1 (`Serialize, Deserialize, Columnar` on `Product`), `#[columnar]` dropped 1 | 95.4% |
+| `progress/mod.rs` | 106 | 4 | `columnar` → shim 1, `serde` → shim 1, derive dropped 2 (`Location`, `Port`) | 96.2% |
+| `progress/timestamp.rs` | 175 | 3 | crate re-anchor 2, `ExchangeData` → shim 1 | 98.3% |
+| `progress/stamp.rs` | 184 | 8 | crate re-anchor 5, `serde` → shim 1, `smallvec` → shim 1, derive dropped 1 (`Stamp`) | 95.7% |
+| `progress/operate.rs` | 204 | 5 | crate re-anchor 1, `PartialOrder` re-anchor 2, `scheduling` → shim 1, derive dropped 1 (`PortConnectivity`) | 97.5% |
+| `progress/broadcast.rs` | 151 | 11 | crate re-anchor 2, `logging` → shim 6, `communication` → shim 1, `worker` → shim 1, `Bincode` → shim 1 | 92.7% |
+| `progress/change_batch.rs` | 319 | 4 | `serde` → shim 1, `smallvec` → shim 2, derive dropped 1 (`ChangeBatch`) | 98.7% |
+| `progress/frontier.rs` | 867 | 11 | crate re-anchor 2, `serde` → shim 1, `smallvec` → shim 6, derive dropped 2 (`Antichain`, `MutableAntichain`) | 98.7% |
+| `progress/reachability.rs` | 1,040 | 12 | crate re-anchor 7, `columnar` → shim 1, `itertools` → shim 1, `logging_core` / `timely_logging` / `timely_container` → shim 3 | 98.8% |
+| `progress/subgraph.rs` | 818 | 21 | crate re-anchor 9, `logging` → shim 8, `scheduling` → shim 2, `worker` → shim 2 | 97.4% |
+| **Total** | **4,125** | **91** | 55 import re-anchors, 25 crate / module redirections, 10 derive lists, 1 attribute | **97.8%** |
+
+Every rewrite is on a `use` line, a path inside a type or expression (`crate::…`, `smallvec::Drain`,
+`columnar::Vecs`), or a `#[derive]` list. No statement of the original changed.
+
+### 4.2 The port's own files (no counterpart in the original)
+
+| File | Lines | Role |
+|---|---|---|
+| `mod.rs` | 31 | the module tree and the two crate-level items (`ExchangeData`, `Bincode`) of timely's `lib.rs` the progress module reaches |
+| `shims.rs` | 941 | §3.2 |
+
+## 5. Compile status (D1 acceptance)
+
+- `verus --crate-type=dylib src/lib.rs --no-verify` (pinned 0.2026.08.02): compiles, 0 errors, 0
+  warnings from `src/ports/timely/`.
+- The verified modules are unaffected (`protocol::Timely::zmset` re-verified with the port present).
+- Verbatim: 97.8% of the original's 4,125 lines (raft-rs at A1: 98%).
+- The local gate (`scripts/ci_local.sh format test lint rolling drift`, 2026-10-03, log `ci-local/20261003-235019`):
+  all five jobs pass; rolling Verus 2529 items verified, 0 errors, 0 auto-trigger notes.
+
+## 6. Fidelity and performance: the harness and the D1 baseline
+
+The behavioral evidence follows raft-rs's shape (`../raftrs/port-audit.md` §8–§9, `scripts/bench/raftrs/`):
+one harness body compiled twice, once against the pinned original with cargo and once against the port with
+`verus --compile --no-verify -C opt-level=3`. Harness: `scripts/bench/timely/`.
+
+| File | Role |
+|---|---|
+| `origbench/` | the original side: a cargo crate with a path dependency on `third_party/timely/timely`; `src/main.rs` is the `prelude` that names the original's types |
+| `vbench.rs`, `ports/mod.rs` | the port side: a Verus root that `#[path]`-includes `src/ports/timely` and a `prelude` naming the port's types (the shim `Worker::single` in place of `Worker::new(Config, Allocator::Thread, None)`) |
+| `diff_common.rs` | the differential scenarios (below) and the toy child operator |
+| `bench_common.rs` | the micro-benchmarks (below) |
+| `diff.sh`, `run.sh` | drivers; `run.sh` prints a three-column summary (`out/summary.txt`) |
+| `origbench-vecsmall/`, `smallvec-vec/` | the T10 attribution build: the original timely with `smallvec` replaced (cargo `[patch]`) by the port's Vec-backed `SmallVec` (the shim module as a crate, plus the `inline_size` / `spilled` / `from_raw_parts` / serde surface timely's `columnation` dependency needs) |
+
+The two sides see the same surfaces: `ChangeBatch`, `Antichain`, `MutableAntichain`, `reachability::{Builder,
+Tracker}`, `SubgraphBuilder` / `Subgraph`, `Operate` / `Schedule` / `SharedProgress`, `Activations`, a
+`Worker`. The harness has no data plane: a toy operator's messages are counts in a shared `ChangeBatch`
+(the subgraph's `input_messages` for the first child, the producer's "outbox" for the rest), and the
+activation a pusher would perform is done by the producer (`activations.activate(next_path)`); the driver
+calls `advance()` before each `schedule()`, as the worker's `step` does.
+
+### 6.1 Differential test (2026-10-04)
+
+`scripts/bench/timely/diff.sh 8 200`: 5 scenarios × 8 seeds × 200 steps, every trace byte-identical
+(**40/40**). What each scenario prints:
+
+| cfg | Scenario | Observables printed |
+|---|---|---|
+| 0 | `ChangeBatch<u64>`: random `update` / `compact` / `drain_into` / `drain` / `extend` / `len` / `is_empty` | the sorted contents of both batches every 25 steps, each `len` / `is_dirty` |
+| 1 | `MutableAntichain<Product<u64,u64>>`: random `update_iter` on a multiset kept non-negative | the changes `update_iter` returns, the frontier, `less_than` / `less_equal` / `count_for` / `is_empty` at a random time |
+| 2 | `reachability::Tracker` on a random acyclic graph (3–6 nodes, 1–2 ports a side, random internal summaries 0/+1), random `update_source` / `update_target` on non-negative counts, `propagate_all` | `is_acyclic`, the scope summary, every `pushed` change (sorted), every node's `cap_counts` and the implication frontiers of all its ports, `tracking_anything`, `is_global` at a random location |
+| 3 | `Subgraph<(), u64>` with a chain of 2–4 toy operators (identity summary, one capability each that follows the input frontier), driven by sends at the parent's position, parent-frontier advances, a close after the midpoint, scheduled to quiescence | each toy's frontier changes, consumed counts and capability moves; the subgraph's reported `consumeds` / `internals` / `produceds` and its `schedule()` return value every round |
+| 4 | as 3 in `Demand` progress mode | the same |
+
+The trace is substantive: in `cfg 3 seed 1` (1,823 lines) the toys consume on 79 rounds, capabilities move
+with the input frontier, and the close makes every toy drop its capability and the subgraph report
+`more=false`. The first cut of the shim `Activations` (consume-on-read) made the toys run only once; the
+subgraph trace showed it and the shim became timely's own logic (§3.2).
+
+Not covered yet (D5 proper): several workers and the real `Progcaster` channel, nested scopes (`Product`
+timestamps inside a subgraph), timely's own examples through a fork.
+
+### 6.2 Performance baseline (2026-10-04)
+
+`BENCH_CORE=8 scripts/bench/timely/run.sh`; one core (`taskset`), 2 runs each, run-to-run spread under 2%.
+Checksums identical across the three builds. `original+vecsmall` is the original timely with the T10
+substitution only (§6 table).
+
+| Benchmark | original | original + Vec-backed smallvec | port |
+|---|---|---|---|
+| `ChangeBatch::new_from` + `Antichain::from_elem` (a fresh 1-element pair per iteration) | **5.0** | 56.1 | 55.2 |
+| `MutableAntichain::new` + 2 updates (fresh per iteration) | **94.6** | 143.1 | 129.2 |
+| `ChangeBatch::update`, 4 keys | 52.2 | 48.9 | 48.8 |
+| `ChangeBatch::update`, 64 keys | 100.2 | 97.2 | 96.9 |
+| `ChangeBatch::update`, 1024 keys | 117.1 | 113.2 | 113.9 |
+| `ChangeBatch::drain_into`, 2 elements | 50.0 | 37.8 | 38.2 |
+| `MutableAntichain::update_iter` (reused) | 135.3 | 128.3 | 130.2 |
+| `Tracker::propagate_all`, chain of 4 | 1,814 | 1,163 | 1,229 |
+| `Tracker::propagate_all`, chain of 16 | 8,391 | 6,289 | 6,463 |
+| `Tracker::propagate_all`, chain of 64 | 37,062 | 29,360 | 29,631 |
+| `Subgraph::schedule`, 2 toys, eager | 1,632 | 1,095 | 957 |
+| `Subgraph::schedule`, 8 toys, eager | 3,892 | 2,715 | 2,425 |
+| `Subgraph::schedule`, 8 toys, demand | 3,952 | 2,690 | 2,525 |
+
+ns per operation. Reading:
+
+1. **The port is not slower than the original in any steady-state benchmark**, and is 20–30% faster on the
+   tracker and 35% faster on the subgraph. The middle column shows the cause: the original with the Vec-backed
+   `SmallVec` lands on the port's numbers (tracker within 3%), so the gain is **T10**, not anything the port
+   does. `SmallVec<[T; 1]>` / `[T; 2]` checks "inline or spilled" on every access and every push; once the
+   structure has spilled (every tracker and antichain of more than two entries), that check is pure cost.
+2. **T10 is a cost where structures are short-lived.** A fresh one-element `ChangeBatch` + `Antichain` costs
+   5 ns with inline storage and 55 ns with a heap allocation each; a fresh `MutableAntichain` with two updates,
+   95 vs. 129–143 ns. Timely creates these at operator construction (`vec![ChangeBatch::new(); n]`,
+   `Antichain::from_elem` in summaries) and in `update_iter`'s temporaries; which direction dominates in a
+   real dataflow is what D5's fork run on timely's examples decides. The D2 options are to keep `Vec` (verified
+   through vstd's `Vec`) and carry this table, or a verified `SmallVec` later if the examples show the
+   allocation cost.
+3. **The shims cost nothing measurable** and remove a little: the remaining 7–10% between `original+vecsmall`
+   and the port on `Subgraph::schedule` is the loopback progress channel in place of the `Thread` allocator's
+   channel, the `Activations` without its `mpsc` drain and timer check in `advance`, and `logging()` as a
+   constant `None`. D5's fork run, with the real worker, removes this column.
+4. **Toolchain checked.** cargo uses rustc 1.98.0; Verus's `--compile` uses its pinned rustc 1.97.1. The
+   original rebuilt with rustc 1.97.1 (`origbench/target-1971`) reproduces the original column within 2%, so
+   the compiler is not a factor.
+
+### 6.3 Still planned (D5)
+
+1. **The fork.** The port replaces `timely::progress` in a fork of timely at the pinned commit; timely's
+   examples run on both and their outputs are compared. This exercises the real transport, scheduler and
+   logger behind the shims' contracts, several workers, and nested scopes once D7 is in.
+2. **Examples as benchmarks** (`open-loop` for latency; the examples' end-to-end throughput), with T10 / T11 /
+   T12 attributed separately as §6.2 does for T10.

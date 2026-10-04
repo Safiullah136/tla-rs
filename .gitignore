@@ -43,3 +43,9 @@ third_party/timely/
 
 # Overleaf repo of the REFLEX paper (its own git; never tracked here)
 Reflex/
+scripts/bench/timely/out/
+scripts/bench/timely/origbench/target/
+scripts/bench/timely/origbench/Cargo.lock
+scripts/bench/timely/origbench-vecsmall/target/
+scripts/bench/timely/origbench-vecsmall/Cargo.lock
+scripts/bench/timely/origbench/target-1971/
