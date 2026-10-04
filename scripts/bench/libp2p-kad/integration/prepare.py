@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Build the pinned upstream crate or its auditable private correctness fork.
+
+All generated copies stay under target/. Access-only adapters are appended;
+--corrected additionally applies the tracked private-fork patch before adapters.
+"""
+import json
+import hashlib
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tomllib
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[3]
+UPSTREAM = ROOT / "third_party/rust-libp2p"
+OUT = HERE.parent / ("target/integration-fixed" if "--corrected" in sys.argv else "target/integration")
+
+
+def value(obj):
+    if isinstance(obj, dict):
+        return "{ " + ", ".join(f"{json.dumps(k)} = {value(v)}" for k, v in obj.items()) + " }"
+    return json.dumps(obj)
+
+
+def main():
+    if sys.argv[1:] not in ([], ["--corrected"]):
+        raise SystemExit("usage: prepare.py [--corrected]")
+    corrected = bool(sys.argv[1:])
+    lock = dict(line.split("=", 1) for line in (ROOT / "third_party/libp2p-kad.lock").read_text().splitlines())
+    head = subprocess.check_output(["git", "-C", str(UPSTREAM), "rev-parse", "HEAD"], text=True).strip()
+    if head != lock["commit"]:
+        raise SystemExit("upstream revision differs from pin")
+    subprocess.run(["git", "-C", str(UPSTREAM), "diff", "--exit-code", head, "--"], check=True)
+    src = UPSTREAM / "protocols/kad/src"
+    OUT.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src, OUT / "src", dirs_exist_ok=True)
+    if corrected:
+        corrected_lock = dict(line.split("=", 1) for line in (ROOT / "third_party/libp2p-kad-corrected.lock").read_text().splitlines())
+        patch = ROOT / "third_party" / corrected_lock["patch"]
+        if corrected_lock["base_commit"] != head or hashlib.sha256(patch.read_bytes()).hexdigest() != corrected_lock["patch_sha256"]:
+            raise SystemExit("corrected source provenance mismatch")
+        subprocess.run(["git", "apply", "--unsafe-paths", f"--directory={OUT}", str(patch)], check=True, cwd=ROOT)
+    workspace = tomllib.loads((UPSTREAM / "Cargo.toml").read_text())["workspace"]
+    package = tomllib.loads((UPSTREAM / "protocols/kad/Cargo.toml").read_text())
+    def dependencies(section):
+        deps = {}
+        for name, original in package.get(section, {}).items():
+            entry = original.copy() if isinstance(original, dict) else {"version": original}
+            base_dir = UPSTREAM / "protocols/kad"
+            if entry.pop("workspace", False):
+                base = workspace["dependencies"][name]
+                base = base.copy() if isinstance(base, dict) else {"version": base}
+                if "features" in entry:
+                    entry["features"] = base.get("features", []) + entry["features"]
+                base.update(entry)
+                entry = base
+                base_dir = UPSTREAM
+            if "path" in entry:
+                entry["path"] = str((base_dir / entry["path"]).resolve())
+            deps[name] = entry
+        return "\n".join(f"{name} = {value(dep)}" for name, dep in deps.items())
+
+    manifest = ('[package]\nname = "kad-integration-witness"\nversion = "0.0.0"\n'
+                'edition = "2024"\npublish = false\n\n[workspace]\n\n[features]\nserde = ["dep:serde", "bytes/serde"]\n')
+    for section in ("dependencies", "dev-dependencies"):
+        manifest += f"\n[{section}]\n" + dependencies(section) + "\n"
+    manifest += '\n\n[patch.crates-io]\nlibp2p-identity = { path = ' + value(str(UPSTREAM / "identity")) + ' }\n'
+    (OUT / "Cargo.toml").write_text(manifest)
+    dependency_lock = HERE / "Cargo.lock"
+    if dependency_lock.exists():
+        shutil.copyfile(dependency_lock, OUT / "Cargo.lock")
+    with (OUT / "src/handler.rs").open("a") as file:
+        file.write('\n// Access-only adapter; upstream process_kad_response is unchanged.\n'
+                   'pub(crate) fn refinement_response(response: KadResponseMsg, id: crate::RefinementRequestId) -> HandlerEvent {\n'
+                   '    process_kad_response(response, id)\n}\n')
+    for source, adapter in [
+        ("kbucket.rs", "routing_source.rs"),
+        ("kbucket/bucket.rs", "routing_bucket_source.rs"),
+        ("addresses.rs", "routing_addresses_source.rs"),
+        ("protocol.rs", "records_protocol.rs"),
+        ("jobs.rs", "records_jobs.rs"),
+        ("handler.rs", "records_handler.rs"),
+        ("behaviour.rs", "records_behaviour.rs"),
+        ("behaviour.rs", "expiry_source.rs"),
+        ("query/peers/fixed.rs", "fixed_source.rs"),
+        ("query/peers/closest/disjoint.rs", "disjoint_source.rs"),
+    ]:
+        with (OUT / "src" / source).open("a") as file:
+            file.write("\n" + (HERE / adapter).read_text())
+    with (OUT / "src/query/peers/closest.rs").open("a") as file:
+        file.write("\n" + (HERE / "lifecycle_upstream.rs").read_text())
+    with (OUT / "src/query.rs").open("a") as file:
+        file.write('\npub(crate) fn refinement_trace(line: &str) -> String { peers::closest::refinement_trace(line) }\n'
+                   'pub(crate) fn refinement_fixed_trace(line: &str) -> String { peers::fixed::refinement_fixed_trace(line) }\n'
+                   'pub(crate) fn refinement_disjoint_trace(line: &str) -> String { peers::closest::disjoint::refinement_disjoint_trace(line) }\n')
+    token_type = "crate::query::QueryPhaseId" if corrected else "crate::QueryId"
+    token_expr = "self.queries.get(&id).unwrap().request_id()" if corrected else "id"
+    with (OUT / "src/behaviour.rs").open("a") as file:
+        file.write('\nimpl<TStore: RecordStore> Behaviour<TStore> {\n'
+                   '    pub(crate) fn refinement_request_id(&self, id: QueryId) -> crate::RefinementRequestId {\n'
+                   f'        {token_expr}\n    }}\n}}\n')
+    with (OUT / "src/lib.rs").open("a") as file:
+        file.write(f'\n#[path = {value(str(HERE / "rpc.rs"))}]\nmod refinement_rpc;\n'
+                   f'#[path = {value(str(HERE / "fixture.rs"))}]\nmod refinement_data;\n'
+                   f'#[path = {value(str(HERE / "records_witness.rs"))}]\nmod refinement_records;\n'
+                   'pub(crate) use refinement_data::fixture as refinement_fixture;\n'
+                   f'pub(crate) type RefinementRequestId = {token_type};\n'
+                   f'pub const REFINEMENT_CORRECTED: bool = {str(corrected).lower()};\n'
+                   'pub fn refinement_rpc_witness() { refinement_rpc::run(); }\n'
+                   'pub fn refinement_routing_witness() { kbucket::refinement_routing_witness(); addresses::refinement_addresses_witness(); }\n'
+                   'pub fn refinement_routing_trace(line: &str) -> String { kbucket::refinement_routing_trace(line) }\n'
+                   'pub fn refinement_geometry_trace(line: &str) -> String { kbucket::refinement_geometry_trace(line) }\n'
+                   'pub fn refinement_records_witness() { refinement_records::run(); }\n'
+                   'pub fn refinement_expiry_trace(line: &str) -> String { behaviour::refinement_expiry_trace(line) }\n'
+                   'pub fn refinement_trace(line: &str) -> String { query::refinement_trace(line) }\n'
+                   'pub fn refinement_fixed_trace(line: &str) -> String { query::refinement_fixed_trace(line) }\n'
+                   'pub fn refinement_disjoint_trace(line: &str) -> String { query::refinement_disjoint_trace(line) }\n'
+                   'pub fn refinement_distances() -> String { refinement_data::distances() }\n')
+    (OUT / "src/main.rs").write_text((HERE / "main.rs").read_text())
+    print(f"integration witness source: {head}; corrected={corrected}")
+
+
+if __name__ == "__main__":
+    main()

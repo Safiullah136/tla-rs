@@ -18,7 +18,7 @@ def main():
     mutations = (
         ("ignore-nearer-waiting", "result_counter = None;", "result_counter = Some(0);"),
         ("lose-timeout-accounting", "self.num_waiting -= 1;", "// mutant: missing waiting decrement"),
-        ("certify-cancel-as-completion", "Action::Cancel);", "Action::Complete { k: self.k as nat });"),
+        ("certify-cancel-as-completion", "Action::Cancel);", "Action::Complete);"),
     )
     for name, before, after in mutations:
         with tempfile.TemporaryDirectory(prefix=f"kad-{name}-") as tmp:
@@ -26,8 +26,9 @@ def main():
             shutil.copytree(source, root / "libp2p_kad")
             port = root / "libp2p_kad/closest.rs"
             text = port.read_text()
-            assert text.count(before) == 1, f"mutation site changed: {name}"
-            port.write_text(text.replace(before, after))
+            prefix, marker, body = text.partition("pub fn next(") if name == "lose-timeout-accounting" else ("", "", text)
+            assert body.count(before) == 1, f"mutation site changed: {name}"
+            port.write_text(prefix + marker + body.replace(before, after))
             harness = root / "verify.rs"
             harness.write_text('#![allow(dead_code, unused_imports)]\n'
                                '#![verifier::deprecated_postcondition_mut_ref_style(true)]\n'

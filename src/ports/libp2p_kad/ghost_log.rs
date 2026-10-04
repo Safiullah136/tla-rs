@@ -7,6 +7,10 @@ verus! {
 
 pub enum Write {
     Peer { index: int, value: PeerState },
+    InsertKey { index: int, key: Distance },
+    InsertPeer { index: int, value: PeerState },
+    NoProgress { count: nat },
+    Stalled { stalled: bool },
     Waiting { count: nat },
     Finished,
 }
@@ -19,6 +23,10 @@ pub struct Segment {
 pub open spec fn apply_write(s: State, write: Write) -> State {
     match write {
         Write::Peer { index, value } => State { peers: s.peers.update(index, value), ..s },
+        Write::InsertKey { index, key } => State { keys: insert_at(s.keys, index, key), ..s },
+        Write::InsertPeer { index, value } => State { peers: insert_at(s.peers, index, value), ..s },
+        Write::NoProgress { count } => State { no_progress: count, ..s },
+        Write::Stalled { stalled } => State { stalled, ..s },
         Write::Waiting { count } => State { num_waiting: count, ..s },
         Write::Finished => State { finished: true, ..s },
     }
@@ -126,6 +134,87 @@ pub proof fn theorem_log_refines(initial: State, log: Seq<Segment>)
         lemma_prefix_wf(initial, log, i);
         lemma_replay_wf(initial, log.take(i));
     }
+}
+
+/// Once contacted, an identity stays known and never returns to NotContacted,
+/// across arbitrarily many insertions that change its vector rank.
+pub proof fn theorem_log_identity(initial: State, log: Seq<Segment>, start: int, index: int)
+    requires log_wf(initial, log), 0 <= start <= log.len(),
+        0 <= index < replay(initial, log.take(start)).keys.len(),
+        replay(initial, log.take(start)).peers[index] != PeerState::NotContacted,
+    ensures exists|j: int| 0 <= j < replay(initial, log).keys.len()
+        && replay(initial, log).keys[j] == replay(initial, log.take(start)).keys[index]
+        && replay(initial, log).peers[j] != PeerState::NotContacted,
+    decreases log.len(),
+{
+    if start == log.len() {
+        assert(log.take(start) =~= log);
+        assert(replay(initial, log).keys[index] == replay(initial, log.take(start)).keys[index]);
+    } else {
+        assert(log.drop_last().take(start) =~= log.take(start));
+        theorem_log_identity(initial, log.drop_last(), start, index);
+        let pre = replay(initial, log.drop_last());
+        let j = choose|j: int| 0 <= j < pre.keys.len()
+            && pre.keys[j] == replay(initial, log.take(start)).keys[index]
+            && pre.peers[j] != PeerState::NotContacted;
+        lemma_replay_wf(initial, log.drop_last());
+        lemma_no_recontact(pre, replay(initial, log), log.last().action, j);
+    }
+}
+
+/// Obtain only one indexed transition, rather than instantiating the universal
+/// behavior theorem in clients that need two particular contact actions.
+pub proof fn lemma_contact_at(initial: State, log: Seq<Segment>, at: int,
+    index: int, now: u64, timeout: u64)
+    requires log_wf(initial, log), 0 <= at < log.len(),
+        log[at].action == (Action::Contact { index, now, timeout }),
+    ensures
+        wf(replay(initial, log.take(at))),
+        0 <= index < replay(initial, log.take(at)).keys.len(),
+        replay(initial, log.take(at)).peers[index] == PeerState::NotContacted,
+        replay(initial, log.take(at + 1)).keys == replay(initial, log.take(at)).keys,
+        replay(initial, log.take(at + 1)).peers[index] != PeerState::NotContacted,
+{
+    lemma_prefix_wf(initial, log, at + 1);
+    assert(log.take(at + 1).drop_last() =~= log.take(at));
+    assert(log.take(at + 1).last() == log[at]);
+    lemma_replay_wf(initial, log.take(at));
+    assert(step(replay(initial, log.take(at)), replay(initial, log.take(at + 1)),
+        Action::Contact { index, now, timeout }));
+}
+
+pub proof fn lemma_distinct_status_keys(s: State, a: int, b: int)
+    requires wf(s), 0 <= a < s.keys.len(), 0 <= b < s.keys.len(),
+        s.peers[a] != PeerState::NotContacted, s.peers[b] == PeerState::NotContacted,
+    ensures s.keys[a] != s.keys[b],
+{
+    if s.keys[a] == s.keys[b] {
+        lemma_distance_order(s.keys[a], s.keys[b], s.keys[a]);
+        if a < b { assert(distance_lt(s.keys[a], s.keys[b])); }
+        if b < a { assert(distance_lt(s.keys[b], s.keys[a])); }
+        assert(a == b);
+    }
+}
+
+/// Two Contact actions in the same non-resetting history name distinct stable
+/// distance identities, even if their returned rank numbers happen to agree.
+pub proof fn theorem_contacts_distinct(initial: State, log: Seq<Segment>,
+    a: int, b: int, ia: int, ib: int, ta: u64, tb: u64, da: u64, db: u64)
+    requires log_wf(initial, log), 0 <= a < b < log.len(),
+        log[a].action == (Action::Contact { index: ia, now: ta, timeout: da }),
+        log[b].action == (Action::Contact { index: ib, now: tb, timeout: db }),
+    ensures behavior(initial, log)[a].keys[ia] != behavior(initial, log)[b].keys[ib],
+{
+    lemma_contact_at(initial, log, a, ia, ta, da);
+    lemma_contact_at(initial, log, b, ib, tb, db);
+    lemma_prefix_wf(initial, log, b);
+    assert(log.take(b).take(a + 1) =~= log.take(a + 1));
+    theorem_log_identity(initial, log.take(b), a + 1, ia);
+    let before = behavior(initial, log)[a];
+    let later = behavior(initial, log)[b];
+    let j = choose|j: int| 0 <= j < later.keys.len()
+        && later.keys[j] == before.keys[ia] && later.peers[j] != PeerState::NotContacted;
+    lemma_distinct_status_keys(later, j, ib);
 }
 
 } // verus!
