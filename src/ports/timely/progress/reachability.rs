@@ -777,13 +777,22 @@ impl<T: Timestamp> Tracker<T> {
     }
 
     /// [D3] An operator's internal connectivity from input `p`: `(output, summary)` pairs.
-    pub closed spec fn spec_node_entries(&self, n: int, p: int) -> Seq<(usize, T::Summary)> {
-        self.nodes.spec_entries(n, p)
+    pub open spec fn spec_node_entries(&self, n: int, p: int) -> Seq<(usize, T::Summary)> {
+        self.spec_nodes().spec_entries(n, p)
+    }
+
+    /// [D3] The connectivity tables themselves (fixed at construction): what the spec's
+    /// dataflow is built from, so that it is one value across the tracker's states.
+    pub closed spec fn spec_nodes(&self) -> Vecs<Vecs<Vec<(usize, T::Summary)>>> {
+        self.nodes
+    }
+    pub closed spec fn spec_edges(&self) -> Vecs<Vecs<Vec<Target>>> {
+        self.edges
     }
 
     /// [D3] The targets of the edges from output `o` of operator `n`.
-    pub closed spec fn spec_edge_entries(&self, n: int, o: int) -> Seq<Target> {
-        self.edges.spec_entries(n, o)
+    pub open spec fn spec_edge_entries(&self, n: int, o: int) -> Seq<Target> {
+        self.spec_edges().spec_entries(n, o)
     }
 
     pub closed spec fn wf(&self) -> bool {

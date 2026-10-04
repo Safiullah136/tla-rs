@@ -24,6 +24,7 @@ use crate::ports::timely::progress::{ChangeBatch, Location, Port, Target};
 use crate::ports::timely::progress::frontier::MutableAntichain;
 use crate::ports::timely::progress::reachability::Tracker;
 use crate::ports::timely::shims::collections::Reverse;
+use crate::ports::timely::shims::columnar::Vecs;
 use vstd::seq_lib::*;
 use vstd::std_specs::cmp::{OrdSpec, PartialEqSpec};
 use crate::ports::timely::shims::smallvec::nonzero_delta;
@@ -1120,25 +1121,38 @@ pub open spec fn edge_to(targets: Seq<Target>, l: Location) -> bool {
 /// The spec's `summary(l1, l2)`: inside an operator, from an input to an output, the
 /// connectivity's summaries; along an edge, from an output to the input it feeds, the zero
 /// summary; nothing otherwise.
-pub open spec fn summary_between<T: Timestamp>(tr: Tracker<T>, l1: Location, l2: Location) -> Set<T::Summary> {
+pub open spec fn summary_between_parts<T: Timestamp>(nodes: Nodes<T>, edges: Edges, l1: Location, l2: Location) -> Set<T::Summary> {
     match (l1.port, l2.port) {
-        (Port::Target(p), Port::Source(o)) => if l1.node == l2.node { summaries_to(tr.spec_node_entries(l1.node as int, p as int), o as int) } else { Set::empty() },
-        (Port::Source(o), Port::Target(q)) => if edge_to(tr.spec_edge_entries(l1.node as int, o as int), l2) { Set::empty().insert(T::Summary::spec_zero()) } else { Set::empty() },
+        (Port::Target(p), Port::Source(o)) => if l1.node == l2.node { summaries_to(nodes.spec_entries(l1.node as int, p as int), o as int) } else { Set::empty() },
+        (Port::Source(o), Port::Target(q)) => if edge_to(edges.spec_entries(l1.node as int, o as int), l2) { Set::empty().insert(T::Summary::spec_zero()) } else { Set::empty() },
         _ => Set::empty(),
     }
 }
 
-/// A tracker, as the spec's dataflow: its locations, its summaries, and the timestamp type's
-/// order, monoid and action.
-pub open spec fn dataflow_of<T: Timestamp>(tr: Tracker<T>) -> Dataflow<T, T::Summary> {
-    let shape = tr.shape();
+pub open spec fn summary_between<T: Timestamp>(tr: Tracker<T>, l1: Location, l2: Location) -> Set<T::Summary> {
+    summary_between_parts::<T>(tr.spec_nodes(), tr.spec_edges(), l1, l2)
+}
+
+/// The tracker's connectivity tables (`Tracker::spec_nodes` / `spec_edges`).
+pub type Nodes<T> = Vecs<Vecs<Vec<(usize, <T as Timestamp>::Summary)>>>;
+pub type Edges = Vecs<Vecs<Vec<Target>>>;
+
+/// The spec's dataflow from a tracker's fixed parts (shape and connectivity tables): its
+/// locations, its summaries, and the timestamp type's order, monoid and action. Built from
+/// the parts, not the tracker, so that it is one value across the tracker's states.
+pub open spec fn dataflow_of_parts<T: Timestamp>(shape: Seq<(int, int)>, nodes: Nodes<T>, edges: Edges) -> Dataflow<T, T::Summary> {
     Dataflow {
         nl: num_locations(shape),
-        summary: |i1: int, i2: int| summary_between(tr, loc_of_index(shape, i1), loc_of_index(shape, i2)),
+        summary: |i1: int, i2: int| summary_between_parts::<T>(nodes, edges, loc_of_index(shape, i1), loc_of_index(shape, i2)),
         results_in: results_in_of::<T>(),
         po: po_of::<T>(),
         sm: sm_of::<T>(),
     }
+}
+
+/// A tracker, as the spec's dataflow.
+pub open spec fn dataflow_of<T: Timestamp>(tr: Tracker<T>) -> Dataflow<T, T::Summary> {
+    dataflow_of_parts::<T>(tr.shape(), tr.spec_nodes(), tr.spec_edges())
 }
 
 /// The dataflow of a tracker is well-formed: the laws come from the timestamp type, and a

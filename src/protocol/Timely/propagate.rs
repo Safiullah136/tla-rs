@@ -255,20 +255,27 @@ verus! {
     /// The worklist entry `t` at `loc`, minimal over all worklists, moves into
     /// the implications; the change of their frontier, pushed through each
     /// outgoing summary, enters the successors' worklists.
-    pub open spec fn next_propagate<T, S>(g: Dataflow<T, S>, c0: PConfig<T>, c1: PConfig<T>, loc: int, t: T) -> bool {
+    /// The configuration after propagating `t` at `loc` (the result half of `next_propagate`,
+    /// named so that a refinement proof can compare it field by field; D3).
+    pub open spec fn propagate_result<T, S>(g: Dataflow<T, S>, c0: PConfig<T>, loc: int, t: T) -> PConfig<T> {
         let k = c0.work[loc].zcount(t);
         let imp1 = c0.imp[loc].add(ZMset::<T>::single(t, k));
         let fc = frontier_changes(g.po, imp1, c0.imp[loc]);
-        &&& g.loc_ok(loc)
-        &&& k != 0
-        &&& forall|l2: int, t2: T| 0 <= l2 < c0.nl && #[trigger] c0.work[l2].zcount(t2) != 0 ==> !g.po.lt(t2, t)
-        &&& c1 == (PConfig {
+        PConfig {
             imp: c0.imp.update(loc, imp1),
             work: Seq::new(c0.nl as nat, |l2: int|
                 if l2 == loc { c0.work[loc].sub(ZMset::<T>::single(t, k)) }
                 else { c0.work[l2].add(after_summary(g, fc, g.summary(loc, l2))) }),
             ..c0
-        })
+        }
+    }
+
+    pub open spec fn next_propagate<T, S>(g: Dataflow<T, S>, c0: PConfig<T>, c1: PConfig<T>, loc: int, t: T) -> bool {
+        let k = c0.work[loc].zcount(t);
+        &&& g.loc_ok(loc)
+        &&& k != 0
+        &&& forall|l2: int, t2: T| 0 <= l2 < c0.nl && #[trigger] c0.work[l2].zcount(t2) != 0 ==> !g.po.lt(t2, t)
+        &&& c1 == propagate_result(g, c0, loc, t)
     }
 
     pub open spec fn next<T, S>(g: Dataflow<T, S>, c0: PConfig<T>, c1: PConfig<T>) -> bool {
