@@ -1,9 +1,10 @@
 # Findings in tikv/raft-rs from the verified port
 
-Status as of 2026-09-24. Upstream reference: tikv/raft-rs `0.7.0`, commit `ad13f3d9` (2026-05-13).
+Status as of 2026-10-04. Upstream reference: tikv/raft-rs `0.7.0`, commit `ad13f3d9` (2026-05-13).
 Ledger with the verification details: `port-audit.md` §5–§6. Witness tests:
-`scripts/bench/raftrs/origbench/tests/witness_0b1.rs` (run against the upstream checkout with
-`cargo test --release --test witness_0b1`).
+`scripts/bench/raftrs/origbench/tests/witness_*.rs` (run against the upstream checkout with
+`cargo test --release --test witness_0b1`, and likewise for `witness_a9`, `witness_a10`, `witness_a12`,
+`witness_readindex_ctx`).
 
 ## How a finding is made, and what "found by verification" means here
 
@@ -22,8 +23,9 @@ verifier does the discovery; the witness is a reporting artifact that confirms r
 
 Two things this does not claim: the port's own gate (single static voter set, no snapshot, no
 read index; pre-vote and priority are inside the gate since 2026-09-22) bounds what has been
-examined, and none of the findings is a violation of Raft's safety invariants. Every safety
-obligation inside the gate is proven.
+examined, and none of Findings 1–8 is a violation of Raft's safety invariants; Finding 9 is one (a
+non-linearizable read), reachable only when the caller reuses a read context, which the proof forbids
+as a caller contract (B31). Every safety obligation inside the gate is proven.
 
 Findings 1 and 2 are aborts the verifier flagged and witnesses confirmed. Findings 3 and 4 came
 out of widening the gate to pre-vote: 3 is an abort the verifier flagged whose reachability is
@@ -313,6 +315,136 @@ configuration; node 1 receives a snapshot at index 5 from node 2, persists the R
 applied when the snapshot is restored, as the pending case already assumes), or decline the campaign in
 `hup` while `applied + 1 < first_index`.
 
+## Finding 9: a reused read context lets a stale echo answer a read at a deposed leader
+
+**Status:** verifier-flagged at A8 (2026-09-23) as the spec guard `!pending ∧ !served` on `LReadRequest`,
+carried by the port as the caller precondition `read_ctx_fresh` of `RawNode::read_index` and
+`step_checked` (row B31) and listed below as "not a defect" because upstream documents context
+uniqueness as the caller's duty. Re-examined 2026-10-04 after finding that the sibling implementation
+etcd/raft had reported the same mechanism as a bug (etcd-io/raft#392, 2026-02-28: "With
+retries/duplicates, read-only index can be stale (non-linearizable)", a contributor to the Antithesis
+stale-read report etcd-io/etcd#20418) and fixed it in the library (etcd-io/raft#397, merged 2026-03-09:
+heartbeat contexts become unique per-leader indices, so a late echo can only validate reads that were
+pending when it was sent) besides documenting the restriction (etcd-io/raft#398). raft-rs's
+`read_only.rs` is the unmodified port of the old design, so the bug is present at `ad13f3d9`.
+Witnessed on upstream 2026-10-04. Not reported upstream (by decision). **Finding 9 is the first finding
+that is a safety violation of the spec** (`ReadsLinearizable`), not an abort: a read is answered with an
+index below the commit index the cluster had when the read was requested.
+
+**Site.** `ReadOnly::add_request` inserts a request under its context unless that context is pending;
+`recv_ack(id, ctx)` credits an echo to whichever request currently carries `ctx`; `advance(ctx)` pops
+every request queued *up to and including* `ctx` once that one has a quorum. Echoes are matched to
+requests by context alone, with no round or term distinction. A heartbeat echo of an earlier round for
+context `X`, delayed in the network, therefore validates a *later* request that reused `X`, and with it
+every request queued before it.
+
+**Why that breaks linearizability.** The requests ahead of the reused `X` may have been queued at a
+leader that has since been deposed. Such requests must never be answered: the heartbeat round that would
+confirm the leadership cannot reach a quorum. The late echo for `X` short-circuits that check, and the
+deposed leader hands out `ReadState`s at its own, stale commit index.
+
+**Witness.** `witness_readindex_ctx.rs`, `reused_read_context_answers_a_read_at_a_deposed_leader_with_a_stale_index`.
+Three nodes; node 1 leads at term 1 with commit index 1. It serves a read `X`: node 2's echo is
+delivered, node 3's is held in flight. Node 1 is then partitioned; nodes 2 and 3 elect node 2 at term 2
+and commit a new entry (cluster commit index 3). A read `Y` reaches the deposed node 1 (queued at index
+1; its heartbeats reach nobody), and the client retries `X` with the same context. Node 3's held echo
+for `X` now arrives: node 1 emits `ReadState { Y, index: 1 }` and `ReadState { X, index: 1 }` although
+the cluster had committed index 3 before `Y` was requested. The control test
+`fresh_read_context_leaves_the_deposed_leader_silent` repeats the run with a fresh context `Z` for the
+retry: the late echo matches nothing and node 1 answers no read.
+
+**Exposure.** The trigger needs a context reused at the same leader across rounds. raft-rs's API doc
+asks for a unique context; TiKV's `Peer::retry_pending_reads` re-issues a forwarded read index with the
+*same* `Uuid` after a retry interval (`components/raftstore/src/store/peer.rs`), which is the retry
+pattern etcd/raft#392 describes. Whether the full scenario (a deposed leader that still has a pending
+read and a delayed echo) occurs in TiKV is not established here.
+
+**In the port.** `read_ctx_fresh` is a `requires` of `RawNode::read_index` and of `step_checked` for a
+forwarded `MsgReadIndex`; `valid_incoming` cannot check it, so the caller carries it. The spec's
+`served_ctxs` records every context answered in the current leader term; a reused context fails
+`LReadRequest`'s guard, and the proof's `ReadsLinearizable` theorem holds only under it.
+
+**Suggested fix.** etcd-io/raft#397's design: give each read request a per-leader sequence number, carry
+that number as the heartbeat context, record per follower the highest number echoed, and confirm a
+request when a quorum has echoed a number at least as large. Then a late echo cannot validate a request
+queued after it was sent, and duplicate client contexts are harmless.
+
+**How the verifier found it (the refinement route, step by step).** All three steps happened in the A8
+commit `a20b2657` (2026-09-23).
+
+1. *The safety proof demanded the guard.* `ReadsLinearizable` says a read is answered with an index no
+   smaller than the commit index at the moment it was requested. Its inductive invariant is that the
+   echoes credited to a request were all sent after the request was queued. The spec's echo action,
+   `LReadRecvAck`, can attribute an echo only by context, so the invariant holds only if a context names
+   one request per leader term. Hence `LState` gained `served_ctxs`, the contexts answered in the current
+   term, and `LReadRequest` gained the guard `!pending ∧ !served`. The guard was written for the proof,
+   not copied from the code.
+2. *The coupling found nothing in the code to map it to.* `pending_reads` maps to
+   `read_only.pending_read_index`; `served_ctxs` maps to nothing, because raft-rs does not record which
+   contexts it has answered (`port-audit.md` §6, A8: "raft-rs does not record which contexts it has
+   already answered"). The port shadows it with the ghost variable `served_g`.
+3. *Closing the segment failed on the served half.* The read-request path must close an `LReadRequest`
+   segment, which needs the guard. The `!pending` half follows from `add_request`'s `contains_key`
+   check; the `!served` half follows from nothing, since no code path checks it. The verifier reported the
+   unprovable precondition. That is the finding: raft-rs lacks the state and the check without which
+   its reads are not linearizable.
+
+What followed was triage, not verification: the precondition was moved to the public entry points as a
+`requires` (`read_ctx_fresh`), and the `ReadState` doc comment ("e.g. given a unique id as request_ctx")
+was taken as upstream's statement that uniqueness is the caller's duty. The row's own text already named
+the consequence ("the read index may then lag behind the commit length at request time"), i.e. a stale
+read, but no witness was written. Finding 4 has the same shape (a spec guard the safety proof needs,
+unprovable from the code); there the hand analysis was recorded, here the doc comment was trusted.
+
+**The etcd/raft correspondence.** raft-rs's `read_only.rs` is a line-for-line port of etcd/raft's
+`read_only.go`, including the doc comment. On etcd's side:
+
+| Date | Item |
+|---|---|
+| 2025-07-29 | etcd-io/etcd#20418 "Stale reads caused by process pausing": an Antithesis run observes a member serving reads and writes while its revision has not progressed. |
+| 2026-02-28 | etcd-io/raft#392 "With retries/duplicates, read-only index can be stale (non-linearizable)": the `readOnly` queue `[bad; good-duplicate]` is validated as a whole when the duplicate's late echo arrives; a test reproduces it; named as a contributor to #20418. |
+| 2026-03-09 | etcd-io/raft#397 merged: heartbeat contexts become unique per-leader indices; each follower's highest echoed index is tracked; a request is confirmed when a quorum echoed an index at least as large. Backwards compatible, since only the leader's behaviour changes. |
+| 2026-03-10 | etcd-io/raft#398 merged: documents that `ReadIndex` must not be retried with the same `rctx` (and the author notes duplicated `MsgReadIndex` over UDP would also be a bug). |
+| 2026-09-23 | Our A8: the verifier flags the same mechanism as the unprovable `!served` guard; triaged as caller contract B31. |
+| 2026-10-04 | Reading etcd/raft's tracker for sibling bugs surfaces #392; B31 reclassified as Finding 9; witness written and run on upstream raft-rs; TiKV's `retry_pending_reads` found to reuse the `Uuid`. |
+
+Two points of comparison. etcd's maintainers did not treat the doc comment as a defence: they fixed the
+library first and documented the restriction second. And our discovery was independent of theirs, seven
+months later and without knowing of it, by a proof rather than by a fuzzer; the proof also says exactly
+which state is missing (`served_ctxs`) and therefore what a fix must track.
+
+**Triage rule from this finding** (applies to the whole B-table). A verifier flag whose consequence is a
+violation of a spec safety property, rather than an abort, is a finding regardless of what upstream
+documentation says; the caller contract may remain as a `requires`, but it is an annotation on the
+finding, not a reason to close it. A flag closed as a caller or host contract must be checked against
+(a) the main user's code (TiKV: does it satisfy the contract?) and (b) the sibling implementation's
+tracker (etcd/raft: has the same mechanism been reported?). The caller-contract rows B23, B34, B37, B41,
+B42, B45, B46, B47 and B49 are to be re-examined under this rule.
+
+## Re-audit of the caller- and host-contract rows (2026-10-04)
+
+Done under the triage rule above, for the nine rows the port closes as a contract rather than deciding in
+`valid_incoming`. For each: what breaks if the contract is violated (an abort, or a spec safety property),
+whether TiKV's raftstore satisfies it (read at `tikv/tikv` master, `components/raftstore/src/store/`), and
+whether etcd/raft's tracker has the same mechanism. No new finding; one correction of our own wording (B45).
+
+| Row | Contract | If violated | TiKV | etcd/raft tracker | Verdict |
+|---|---|---|---|---|---|
+| B23 | A candidate's log is persisted when the winning vote arrives (`become_leader` asserts `last_index == persisted`) | abort (raft-rs #489's report) | Satisfied: vote responses are `persisted_messages`, attached to the write task and sent after it completes (`peer.rs`, `handle_raft_ready_append`) | nothing | stays (abort class) |
+| B34 | Configuration changes name nodes of the static universe | nothing in the code; a modelling assumption of the composition's rank space | TiKV creates fresh peer ids constantly; satisfied by reading the universe as the finite set of all ids a run ever uses | — | stays; reword as a modelling assumption, not a caller duty |
+| B37 | `auto_leave` at a leader needs index headroom (`last + 2` fits in `u64`) | abort by wraparound | trivially true | — | stays |
+| B41 | The storage's snapshot carries the configuration at its position | **spec safety** (the receiver's membership is wrong) | Satisfied by construction: the apply worker builds the snapshot at the applied index with the region's peer list at that index (`peer_storage.rs` `snapshot`, `validate_snap`); the risk is only in `MemStorage`, which snapshots at the persisted commit with the stored `ConfState` and assumes the host applied up to it | #370 (bootstrap snapshot with only a `ConfState`): not a bug | stays host contract; satisfied by the main user |
+| B42 | The persisted hard state is one this node handed out, in Ready order; `commit ≤ last stored entry`; compaction only up to the applied index; the commit's entry is stored | abort (`MemStorage::snapshot`, found by the storage conformance test) and certificate soundness | Satisfied: `entry_storage.rs` `validate_states` rejects `commit > last_index` at restart; log compaction is an admin command at the applied index | #197 (follower panics after disk loss): the lost-state case, manual recovery per maintainers | stays |
+| B45 | Messages go out after the Ready that carried them is persisted; the LightReady's commit is stored before its messages are sent | certificate soundness (a crash could leave a sent message no certificate holds) | **Not satisfied for the leader's `Ready.messages`**: TiKV sends them before the write (`handle_raft_ready_append`, `assert!(self.is_leader())`), which raft-rs's `is_persisted_msg` design sanctions. The commit half is satisfied: the LightReady commit goes into the store before its messages are sent, and the apply state records `commit_index`, which `validate_states` restores at restart | PR #300 (2025-05, ahrtr): `MustSync` must be true when `HardState.Commit` changes, else `applied > commit` after a restart; pav-kv: or set `Commit = max(Commit, Applied)` on restart; resolved in the etcd server (etcd-io/etcd#20055) | **split**: the commit half is a host duty etcd's maintainers also hold, and our earlier wording "stricter than raft-rs" (f64fac95) should read "stricter than raft-rs's documentation, as etcd's maintainers require"; the leader-early-send half is our proof's limitation, to be lifted (roadmap candidate), not a bug |
+| B46 | A restart resumes from a store this node persisted (term, commit inside the log, applied given when compacted) | undefined behaviour / abort | Satisfied: raft state in the raft engine, apply state and region in the kv engine, written by the apply worker; `validate_states` errors on inconsistency ("may lose data") | #197 | stays, half decided in exec |
+| B47 | The stored `ConfState` and applied index agree with the certificate's `conf_index` | **spec safety** (membership) | Satisfied: region (peer list) and apply state are written together per applied batch | nothing | stays host contract; satisfied by the main user |
+| B49 | At restart `applied ≤ commit` | abort at the first `advance` (Finding 1) | Satisfied in the normal case: the apply state records the commit index seen when applying, and `validate_states` raises the hard state's commit to it; a remaining `applied > commit` is only logged | PR #300 and etcd-io/etcd#20055 are the same hazard; raft-rs #320, #392 (host side) | stays; the hazard is known to both lineages, raft-rs's `MemStorage`-based hosts hit Finding 1 |
+
+Reading. The nine rows survive the re-audit: none hides a spec-safety violation that the main user
+triggers, which is the pattern Finding 9 had. Two are not caller duties at all (B34, B37). B45 is the one
+whose text needed correcting, and its leader-early-send half is the only contract TiKV does not meet,
+so the proof's guarantee currently applies to a TiKV-like host only after that half is lifted.
+
 ## Sites the verifier flagged that are not defects
 
 These are conditions the verifier required and that turned out to be documented host contracts or
@@ -334,7 +466,7 @@ B35) and made the `MsgHup` candidate reachable (Finding 7, refused at the bounda
 | `set_randomized_election_timeout` | `min <= t < max` | `#[doc(hidden)]` test interface |
 | `try_batching` with `batch_append` (A7-5) | the merged `MsgAppend` must carry entries contiguous from `index + 1` (the spec's packet shape) | the continuity check is vacuous for a queued entry-less append, so a rejection that moves `next_idx` below that message's prev yields entries starting below `index + 1` (witness `batch_append_merges_into_empty_append_at_a_different_prev`). Harmless upstream: the follower checks every entry by its own index (a matching follower already holds them, a lagging one rejects at prev), and the leader's log ends at prev at merge time so the commit cannot run past it. `batch_append` stays outside the gate (B30) because no spec packet has that shape |
 | `step_follower`: re-forwarding a forwarded `MsgTransferLeader` (A7-4) | the message's term must be unset when a follower forwards it (`send` aborts otherwise) | a forwarded transfer request carries the forwarder's term and is addressed to its leader; only that leader (which handles it) or a node past that term (which ignores it) can receive it, so a follower with a known leader never sees one in a correct run. Recorded as boundary assumption B29 and refused at the boundary; same "unvalidated network input" class as the heartbeat commit bound |
-| `read_only.rs`: a read context reused within one leader term (A8) | a context names one read per leader term (the spec's `served_ctxs` guard; port row B31) | raft-rs matches echoes to requests by context; a stale echo of an earlier round with the same context would be counted for the new round, so the read index could fall short of what was committed when the read was requested. Upstream documents context uniqueness as the caller's duty (`ReadState`'s doc comment: "given a unique id as request_ctx"); the certificate covers exactly that contract, stated as a `requires` of `step_checked` / `RawNode::read_index` |
+| `read_only.rs`: a read context reused within one leader term (A8) | a context names one read per leader term (the spec's `served_ctxs` guard; port row B31) | **Reclassified 2026-10-04 as Finding 9** once etcd/raft#392 showed the same mechanism causes stale reads in the sibling implementation and the witness reproduced it on upstream raft-rs; the contract stays a `requires` in the port |
 | `step_leader`: a read request with an empty context (A8) | the context is non-empty (port row B32) | raft-rs never answers it: heartbeats treat an empty context as "none" and `handle_heartbeat_response` returns before counting an empty echo. Liveness only; the validator drops it |
 | `step`: answer to a lower-term leader under `pre_vote` / `check_quorum` (A7-2) | the `MsgAppendResponse` it sends (not rejected, index 0, at the node's own term) needs a spec action | a spec coverage gap, not a defect: the answer claims no match; the spec's refusal action was widened so that an entry-less append at prev 0 may be answered with a refusal at 0, and the view reads a non-rejected index-0 answer as that refusal |
 
