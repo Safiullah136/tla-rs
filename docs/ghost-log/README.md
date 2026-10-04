@@ -188,6 +188,20 @@ ported into `src/ports/raftrs/` with 98% of its lines kept verbatim (A1).
   `raftrs/port-audit.md`. The coupling and the boundary conditions: `raftrs/coupling.md`. The spec and the
   safety proof: `spec/raft-spec.md`.
 
+### 4.3 rust-libp2p Kademlia lookup scan
+
+The private `work/libp2p-kad-log-refinement` branch starts the DHT study with a bounded **code surface**,
+not a bounded proof: `ClosestPeersIter::next` and explicit cancellation at rust-libp2p `4c083786`.
+The port logs actual field writes, proves each closed segment is a `Timeout`, `Contact`, `Complete`
+or `Cancel` action, and derives an atomic behavior. Normal completion cannot skip an unresolved nearer
+candidate. Verification starts from any well-formed ordered snapshot; discovery/callback coupling,
+routing tables, records, networking and liveness are not proved.
+
+The integrated gate verifies 26 obligations, runs the compiled scan, compares 68,228 snapshots against
+the genuine upstream iterator, and rejects three semantic mutants. An authentic historical #4932
+witness reproduces spurious stalled mode, **not** unsafe completion. Exact transformations, assumptions,
+commands and results: [Kademlia scan proof](case-studies/survey/libp2p-kad.md#8-active-scan-proof-on-the-private-branch).
+
 Further case-study candidates, and the reasons for choosing them, are in `case-studies/selection.md`.
 
 ## 5. Docs map

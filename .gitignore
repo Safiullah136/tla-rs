@@ -49,3 +49,7 @@ scripts/bench/timely/origbench/Cargo.lock
 scripts/bench/timely/origbench-vecsmall/target/
 scripts/bench/timely/origbench-vecsmall/Cargo.lock
 scripts/bench/timely/origbench/target-1971/
+
+# Pinned libp2p source and lookup-proof executable artifacts.
+third_party/rust-libp2p/
+scripts/bench/libp2p-kad/out/

@@ -1,8 +1,10 @@
 # rust-libp2p Kademlia (`libp2p-kad`) as a case-study candidate
 
 Survey date: 2026-10-04. Prompted by Shuai's suggestion that libp2p's DHT is "usually hard to get right,
-especially the failure recovery part". Scored against the fixed criteria of `../selection.md` §1. Nothing
-here has been ported or proved; sizes and counts are measured, judgements are marked as such.
+especially the failure recovery part". Scored against the fixed criteria of `../selection.md` §1.
+**Work status:** the scoped closest-peer scan now has an executable Verus port and a ghost-log
+refinement proof; §8 records its exact scope. The rest of this document is the original broader
+case-study assessment, not a claim that the whole DHT has been proved.
 
 ## 0. Summary
 
@@ -19,8 +21,8 @@ here has been ported or proved; sizes and counts are measured, judgements are ma
   kind Raft's committed-log or Chord's ring order provides: Kademlia's correctness under churn is
   probabilistic and eventual, i.e. liveness, which the method cannot reach. The "failure recovery" story
   Shuai has in mind is mostly on that side.
-- **The bug history matches the properties we can state.** Of 34 merged fix PRs, two fixed the lookup
-  termination rule (#4932, #4934: a lookup declared done while closer, uncontacted candidates remained),
+- **The bug history includes relevant local logic.** Of 34 merged fix PRs, two fixed lookup-progress
+  classification (#4932, #4934; early unsafe completion has not been established here),
   one fixed routing-table admission (#1611: a node added before its protocol was confirmed), and several
   were debug-assert or arithmetic-overflow panics (#1291, #1437, #1491, #1492, #2092). The same classes
   recur in go-libp2p-kad-dht (#808, #811, #330). An open issue (#5418) is a candidate for a new finding.
@@ -28,11 +30,10 @@ here has been ported or proved; sizes and counts are measured, judgements are ma
   Forest (Filecoin), fuel-core, rust-ipfs and Substrate. Polkadot, the largest user, made Parity's litep2p
   the default backend in polkadot-sdk 2503-7, so its mainnet path no longer runs this crate. litep2p's own
   Kademlia (7,913 lines) implements the same libp2p spec but its core is `async`, so it fails criterion 1.
-- **Verdict.** Viable as the non-consensus case study, with industrial impact and a concrete bug story,
-  but with a weaker headline property than Raft. It competes with Timely for that slot rather than adding
-  to the set. A cheap pilot settles the value question: write the routing-table and lookup spec, state the
-  termination invariant, and check that the pre-#4932 code violates it (the re-injection pattern of
-  `../../raftrs/historical-bugs.md`).
+- **Verdict.** Viable as the non-consensus case study, with industrial impact and concrete local
+  properties, but with a weaker headline property than Raft. The scan pilot in §8 now verifies the
+  normal-completion guard and reproduces #4932's distinct progress bug. The latter must not be
+  presented as a verifier-discovered termination-safety defect.
 
 ## 1. What was measured
 
@@ -70,7 +71,7 @@ nondeterministic inputs of the spec, as ticks did for raft-rs.
 | 4 | Size | **Pass.** 5,017-line core, below raft-rs's 6K reference. |
 | 5 | Practical impact | **Pass, with a caveat.** 15.2M downloads; Forest, fuel-core, rust-ipfs, Substrate. Polkadot's default moved to litep2p (2503-7, after a year of Kusama testing), so the largest deployment now runs a different Kademlia. |
 | 6 | Evaluation in a real system | **Plausible.** The behaviour is a plug-in to the Swarm; the verified port can replace it in the `ipfs-kad` example or in Forest. Measurable: lookup latency and completion rate on a local network under churn; interoperability against go-libp2p-kad-dht as a bonus, since the wire format is shared. Not yet tried. |
-| 7 | Bug story | **Pass.** §4: lookup termination (#4932, #4934), admission (#1611), panics (#1291, #1437, #1491, #1492, #2092), two open issues to explain (#5418, #5981). Re-injection of #4932 is the obvious experiment. |
+| 7 | Bug story | **Partial for the present proof.** §4: progress classification (#4932, #4934), admission (#1611), panics (#1291, #1437, #1491, #1492, #2092), two open issues to explain (#5418, #5981). §8 reproduces #4932, but the scan theorem does not cover the defective `on_success` heuristic. |
 | 8 | Distance from prior work | **Pass.** No code-level verification of any Kademlia implementation found. Formal models of Kademlia: a Maude specification analysed by time-bounded model checking (Pita and Riesco, 2015). For other DHTs: Zave's Chord correction and Alloy analysis (TSE 2017), and the TLAPS proof of Pastry's CorrectDelivery (Lu, Merz, Weidenbach). Those give us the proof shape and the vocabulary. |
 | 9 | Different family and spec source | **Pass.** Overlay routing, not consensus; spec from a protocol paper and an industry document rather than a TLA+ spec. |
 | 10 | Different side of the method | Shows the method on a system whose spec has to be extracted from prose, and on properties about a data structure (the table) rather than a replicated log. Timers and randomness as spec inputs. |
@@ -87,8 +88,16 @@ Stated as invariants of one node; `self` is the local key, `d` the XOR distance,
 - R4 Demotion: a connection failure only changes the status or addresses of the failing peer; it never removes another entry.
 
 **Lookups** (the closest-peers iterator, and the disjoint-paths variant).
-- L1 A lookup contacts only peers it learned from the table or from responses, each at most once, with at most `α` requests in flight (quickcheck already tests "no duplicates" and parallelism for bounded cases).
-- L2 Termination: when a lookup reports completion, every known candidate closer than the `k`-th responded peer has been contacted and has responded or failed. PRs #4932 and #4934 fixed violations: progress was judged on the last reported peer only, and "closer" was measured against the closest peer instead of the `k`-th, so lookups finished early.
+- L1 A lookup contacts only peers it learned from the table or from responses, each at most once.
+  The scan gates **new** requests at `α` in `Iterating`, and at `max(k, α)` in `Stalled`.
+  After leaving `Stalled`, existing requests may temporarily exceed `α`; timeouts stop counting
+  toward this limit even though the underlying RPC may remain live. A blanket `in-flight ≤ α`
+  invariant would be false.
+- L2 Normal completion: when `next` first reports completion, every known candidate closer than the
+  `k`-th responded peer is resolved (succeeded, failed, or timed out), or all candidates are exhausted.
+  Explicit `finish()` is cancellation and is not subject to this guarantee. Late responses from
+  `Unresponsive` peers are accepted before finish. Historical PRs #4932/#4934 concern the progress
+  heuristic; the concrete #4932 witness in §8 demonstrates spurious `Stalled`, **not** an L2 violation.
 - L3 Result: the result is exactly the `k` closest peers among those that responded, in distance order; failed and unresponsive peers are never in it.
 
 **Records and providers.**
@@ -104,8 +113,8 @@ These are what "the DHT works" means in practice, and they are out of scope.
 
 | Item | Date | What the code did | Class | Which property |
 |---|---|---|---|---|
-| PR #4932 | 2023-12 | Iterator progress decided by the last reported peer only; a response with a closer peer earlier in the list counted as no progress, so lookups stalled early | protocol logic | L2 |
-| PR #4934 | 2024-04 | "Closer" measured against the single closest peer, not the `k`-th; lookups finished while closer candidates remained | protocol logic | L2 |
+| PR #4932 | 2023-12 | Iterator progress decided by the last reported peer only; a response with a closer peer earlier in the list counted as no progress, causing a spurious `Stalled` transition | protocol logic | progress/capacity; §8 reproduces it, without claiming an L2 violation |
+| PR #4934 | 2024-04 | "Closer" measured against the single closest peer, not the `k`-th; corrected the progress range | protocol logic | progress heuristic; no termination-safety counterexample established here |
 | Issue #1611 | 2020-06 | A node was added to the table on connection, before protocol negotiation, so nodes not speaking Kademlia entered it | admission | R2 |
 | Issue #1163 | 2019-06 | A finished lookup kept contacting `NotContacted` peers | efficiency | none (opposite of L2) |
 | PR #1291 | 2019-10 | Arithmetic underflow when active queries exceeded the job capacity | panic | panic-freedom |
@@ -150,11 +159,12 @@ fits better, but there is no production Rust implementation of one.
   `../selection.md`): Timely has a stronger spec source (the authors' Isabelle and TLAPS proofs) and a
   cleaner global property; libp2p-kad has stronger industrial impact and a better bug story, but a weaker
   property. Do not add it as a sixth study.
-- **Pilot (one to two weeks).** Write the routing-table and lookup spec (R1–R4, L1–L3) in TLA style, prove
-  the invariants inductive, then check the pre-#4932 iterator against L2 by re-injecting the old
-  `on_success` into a port of `closest.rs` alone (280 lines, no host dependencies). If L2 flags it, the
-  case study has its bug story and its spec; if the old code satisfies every property we can state, the
-  study's value is limited to panic-freedom and admission, and Timely should keep the slot.
+- **Pilot direction.** Start with the closest-peer scan and its normal-completion condition, then
+  extend the code-to-log coupling through discovery and callbacks before claiming a complete iterator
+  proof. The original suggestion to use #4932 as a termination-safety negative control was too strong:
+  the authentic historical witness below establishes a progress/capacity regression, not early finish.
+  The scan proof instead has semantic controls for ignoring a nearer pending request, missing timeout
+  accounting, and certifying cancellation as normal completion.
 - If adopted: host boundary at the handler; timers and random targets as spec inputs; the record store as
   a trait contract (like raft-rs's `Storage`); interoperability with go-libp2p-kad-dht as the evaluation
   that no other case study offers.
@@ -170,3 +180,106 @@ fits better, but there is no production Rust implementation of one.
 - I. Pita, A. Riesco, "Specifying and analyzing the Kademlia protocol in Maude", LNCS 9399, 2015.
 - T. Lu, S. Merz, C. Weidenbach, "A machine-checked correctness proof for Pastry" (TLAPS).
 - P. Maymounkov, D. Mazières, "Kademlia: A peer-to-peer information system based on the XOR metric", 2002.
+
+## 8. Active scan proof on the private branch
+
+Baseline: private `raft-rs` at `bb315f505aba78e57fd9a8a30109a11c5087895d`.
+Work branch: `work/libp2p-kad-log-refinement`. Upstream:
+[`libp2p/rust-libp2p` at `4c08378612b6d410a22d141a0fe9df3e114b8755`](https://github.com/libp2p/rust-libp2p/blob/4c08378612b6d410a22d141a0fe9df3e114b8755/protocols/kad/src/query/peers/closest.rs).
+`third_party/libp2p-kad.lock` records the commit and SHA-256 of `closest.rs`;
+`scripts/fetch_libp2p_kad.sh` materialises it without resetting an existing checkout.
+
+### What is proved
+
+`src/ports/libp2p_kad/` contains three separate layers:
+
+| File | Obligation |
+|---|---|
+| `model.rs` | Atomic `Timeout`, `Contact`, `Complete`, and `Cancel` transitions; exact waiting-count invariant; resolved-prefix completion condition; preservation of non-`NotContacted` status |
+| `ghost_log.rs` | Replay actual `Peer`, `Waiting`, and `Finished` writes; require each closed segment to satisfy its model action; prove the complete sequence of closed segments is an invariant-preserving model behavior |
+| `closest.rs` | Port `ClosestPeersIter::next` (upstream lines 304–382), `finish` (385–387), and the capacity decision (414–422); discharge each segment's guard from the concrete scan path and maintain `state() == replay(initial, log)` |
+
+This is a proof from **any well-formed input snapshot**, not a proof that upstream constructors and
+callbacks establish the snapshot. The executable adapter computes the waiting count; Verus checks its
+loop, all scan bounds/arithmetic, loop termination, and the ghost instrumentation. There are no
+`assume`, `admit`, `external_body`, or `--no-verify` escapes in these proof modules or their gate.
+The SMT/Verus/vstd trusted base remains the same as for the other case studies.
+
+An upstream call can time out several peers before returning. Each timeout logs the waiting-count
+write followed by the peer-state write, then closes a `Timeout` segment. Contact logs the opposite
+write order, exactly as upstream does. Only the closed segment must be a valid atomic transition:
+the intermediate counter/state mismatch is permitted. Completion and cancellation log the actual
+finished flag write under different action labels. Calls that only return waiting/capacity, and calls
+on an already-finished snapshot, stutter unless they first performed timeout transitions.
+
+For **normal completion**, either a resolved prefix contains at least `k` successful peers, or all
+known candidates are resolved. Thus a nearer `Waiting` or `NotContacted` candidate cannot be skipped.
+This does not assert that `k` live peers exist, that all network-nearest peers were discovered, or that
+every lookup eventually completes.
+
+### Port fidelity and assumptions
+
+- The ordered `BTreeMap<Distance, Peer>` values become a rank-indexed `Vec<PeerState>`. Map iteration
+  order is the abstraction boundary. The port does not implement SHA-256, XOR distance, `PeerId`,
+  insertion, or borrow lifetimes; output ranks stand for the corresponding original `PeerId`.
+- `Instant`/`Duration` become `u64` ticks. The port requires representable `now + peer_timeout`; the
+  upstream witness uses checked host-`Instant` conversions. Time monotonicity or fairness is not needed
+  for this local safety theorem.
+- `k` and `α` must be positive. The snapshot adapter is new verification/harness code, **not** a
+  translation of `with_config`. It permits snapshots with more waiting peers than the current capacity.
+- Statement/branch ordering, the `Some`/`None` result counter, and the **entry-time cached**
+  `at_capacity` decision are retained. Expiring a peer may therefore return `AtCapacity` with zero
+  waiting peers; silently recomputing capacity would change upstream behavior.
+- Ghost fields and operations erase. `next` performs no runtime log allocation or snapshot copying.
+  The standalone port is not installed as a replacement for the production `libp2p-kad` crate.
+
+The source-inclusion harness in `scripts/bench/libp2p-kad/` executes the unmodified pinned iterator
+with real `PeerId`, key hashing, XOR distances, and time types. Deterministic callback scenarios cover
+nearer pending/uncontacted peers, timeout plus late success, both orderings of `k` and `α` in stalled
+mode, cancellation, ordered successful results, and exhaustion. A snapshot adapter compares the
+port and upstream scan field-for-field; it is fidelity evidence, not a reachability proof.
+
+The historical witness executes the actual parent and fix sources for
+[#4932](https://github.com/libp2p/rust-libp2p/pull/4932):
+parent `c1925e5e612bd609e57d6ac50a7b28cf16a1aa2c`,
+fix `d8d548250092752958a96ae7fd83b8ab553839be`.
+For a response `[near, far]`, the parent spuriously enters `Stalled`, allowing two waiting requests
+where the fix and current code allow one. It uses current real key/dependency types, not the entire
+historical dependency graph. This witness **does not demonstrate unsafe normal completion**.
+
+### Reproduction
+
+With Verus `0.2026.08.02.b677dd5` and its Rust `1.97.1` toolchain installed:
+
+```bash
+VERUS=/path/to/verus bash scripts/verify_libp2p_kad.sh
+```
+
+The command fetches/checks the pin, verifies and compiles the scan, runs its executable smoke,
+runs the upstream witnesses and bounded differential checks, then requires three isolated semantic
+mutants to fail proof obligations. Temporary mutants are removed automatically; generated upstream
+sources and Cargo artifacts are confined to ignored directories. Python 3, Cargo, Git and access to
+the pinned upstream/dependencies are required; no network daemon is launched.
+
+Observed integrated gate on 2026-10-04:
+
+- Verus: **26 verified, 0 errors**, with compilation and an executed timeout/contact/completion smoke.
+- Upstream: all deterministic callback scenarios above passed, including authentic parent/fix #4932.
+- Differential: **68,228 snapshots** matched exactly on poll/output rank, every peer state/deadline,
+  waiting count, finished flag and mode. Exhaustive snapshots of zero through four peers use seven
+  peer states (including deadlines before/at/after `now`), four `(k, α)` pairs, all three modes, and
+  zero/nonzero timeout; larger deterministic cases reach 64 peers.
+- Negative controls: each of ignoring nearer waiting, dropping the timeout decrement, and treating
+  cancellation as normal completion was rejected by a logical Verus obligation, not a parse error.
+- One unused-import warning comes from the unmodified upstream `record/store.rs` included by the
+  witness crate. No whole-repository verification or network-level integration was run.
+
+### Remaining proof boundary
+
+This is **not yet a proof of the complete closest-peer iterator or the DHT**. The unproved code-to-log
+boundaries are `with_config`, discovery and progress updates in `on_success`, late-success/failure
+callbacks, `into_result`, the disjoint iterator, query/behaviour integration, routing-table admission
+and eviction, records/providers, and the Swarm/handler. Upstream callback witnesses do not discharge
+those proof obligations. Extending the log through `on_success` is the next substantive boundary:
+it changes both the candidate universe and progress mode, so stable ranks cannot simply be reused
+across insertion without a proved identity/order mapping.
