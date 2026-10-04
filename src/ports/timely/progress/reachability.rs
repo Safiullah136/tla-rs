@@ -631,12 +631,27 @@ struct Run<'a, K, T> {
     pos: usize,
 }
 
+/// [D3] What a run yields: the `(time, diff)` pairs of its entries from the position on.
+pub open spec fn run_remaining<K, T>(items: Seq<((K, T), i64)>, pos: int) -> Seq<(T, i64)> {
+    items.skip(pos).map(|i: int, e: ((K, T), i64)| (e.0.1, e.1))
+}
+
+// [D3] The run iterator obeys vstd's iterator laws (its `remaining` is `run_remaining`), so the
+// `update_iter` of a run in `propagate_all` has its functional contract.
 impl<'a, K, T: Clone> vstd::std_specs::iter::IteratorSpecImpl for Run<'a, K, T> {
-    open spec fn obeys_prophetic_iter_laws(&self) -> bool { false }
-    uninterp spec fn remaining(&self) -> Seq<Self::Item>;
-    uninterp spec fn will_return_none(&self) -> bool;
-    open spec fn decrease(&self) -> Option<nat> { None }
-    open spec fn peek(&self, index: int) -> Option<Self::Item> { None }
+    open spec fn obeys_prophetic_iter_laws(&self) -> bool { true }
+    closed spec fn remaining(&self) -> Seq<Self::Item> {
+        if self.pos <= self.items@.len() { run_remaining(self.items@, self.pos as int) } else { Seq::empty() }
+    }
+    open spec fn will_return_none(&self) -> bool { true }
+    closed spec fn decrease(&self) -> Option<nat> { Some(run_len(self)) }
+    closed spec fn peek(&self, index: int) -> Option<Self::Item> {
+        if 0 <= index < run_len(self) { Some(run_remaining(self.items@, self.pos as int)[index]) } else { None }
+    }
+}
+
+closed spec fn run_len<K, T>(r: &Run<K, T>) -> nat {
+    if r.pos <= r.items@.len() { (r.items@.len() - r.pos) as nat } else { 0 }
 }
 
 impl<'a, K, T: Clone> Iterator for Run<'a, K, T> {
@@ -646,7 +661,13 @@ impl<'a, K, T: Clone> Iterator for Run<'a, K, T> {
         if self.pos < self.items.len() {
             let x = &self.items[self.pos];
             self.pos = self.pos + 1;
-            Some((x.0.1.clone(), x.1))
+            // [port, D3, T16] `.clone()` as the shim `clone_of` (G10: the clone is the value)
+            let r = Some((crate::ports::timely::shims::ghost::clone_of(&x.0.1), x.1));
+            proof {
+                assert(run_remaining(self.items@, old(self).pos as int) =~= run_remaining(self.items@, self.pos as int).insert(0, (x.0.1, x.1)));
+                assert(run_remaining(self.items@, old(self).pos as int).drop_first() =~= run_remaining(self.items@, self.pos as int));
+            }
+            r
         } else {
             None
         }
