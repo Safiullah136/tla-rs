@@ -30,6 +30,10 @@ use crate::ports::timely::shims::serde::{Deserialize, Serialize};
 use crate::ports::timely::shims::smallvec::SmallVec;
 
 use crate::ports::timely::order::{PartialOrder, TotalOrder};
+use vstd::prelude::*;
+
+// [port, D2] Inside `verus!` (ledger: docs/ghost-log/timely/port-audit.md §4.3).
+verus! {
 
 /// A multiset of timestamps affixed to a message, stored sorted.
 ///
@@ -41,43 +45,71 @@ use crate::ports::timely::order::{PartialOrder, TotalOrder};
 /// As with [`Antichain`](crate::ports::timely::progress::Antichain), the storage holds a single
 /// element inline, so the overwhelmingly common zero- and one-element stamps
 /// require no allocation.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+// [port, D2, T4] `Clone` is written by hand below (Verus does not specify a derived Clone).
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Stamp<T> {
     elements: SmallVec<[T; 1]>,
 }
 
+impl<T> View for Stamp<T> {
+    type V = Seq<T>;
+    closed spec fn view(&self) -> Seq<T> {
+        self.elements@
+    }
+}
+
+impl<T: Clone> Clone for Stamp<T> {
+    fn clone(&self) -> (r: Self)
+        ensures r@.len() == self@.len(),
+    {
+        Stamp { elements: self.elements.clone() }
+    }
+}
+
 impl<T> Stamp<T> {
     /// An empty stamp, making no progress claims.
-    pub fn new() -> Self {
+    pub fn new() -> (r: Self)
+        ensures r@.len() == 0,
+    {
         Stamp { elements: SmallVec::new() }
     }
 
     /// A stamp containing a single element.
-    pub fn from_elem(element: T) -> Self {
+    pub fn from_elem(element: T) -> (r: Self)
+        ensures r@ == seq![element],
+    {
         Stamp { elements: SmallVec::from_buf([element]) }
     }
 
     /// The elements of the stamp, in increasing `Ord` order.
+    // [port, D2, T3] `[..]` (a `RangeFull` index) has no vstd spec: the slice itself.
     #[inline]
-    pub fn elements(&self) -> &[T] {
-        &self.elements[..]
+    pub fn elements(&self) -> (r: &[T])
+        ensures r@ == self@,
+    {
+        &self.elements
     }
 
     /// An iterator over the elements of the stamp.
+    // [port, D2, T3] `'_` in a return type is not accepted by Verus: the lifetime is named.
     #[inline]
-    pub fn iter(&self) -> std::slice::Iter<'_, T> {
+    pub fn iter<'a>(&'a self) -> std::slice::Iter<'a, T> {
         self.elements.iter()
     }
 
     /// True iff the stamp contains no elements.
     #[inline]
-    pub fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> (r: bool)
+        ensures r == (self@.len() == 0),
+    {
         self.elements.is_empty()
     }
 
     /// The number of elements in the stamp.
     #[inline]
-    pub fn len(&self) -> usize {
+    pub fn len(&self) -> (n: usize)
+        ensures n == self@.len(),
+    {
         self.elements.len()
     }
 
@@ -89,7 +121,9 @@ impl<T> Stamp<T> {
 
     /// The sole element of the stamp, if the stamp is a singleton.
     #[inline]
-    pub fn as_singleton(&self) -> Option<&T> {
+    pub fn as_singleton(&self) -> (r: Option<&T>)
+        ensures r is Some <==> self@.len() == 1,
+    {
         if self.elements.len() == 1 { Some(&self.elements[0]) } else { None }
     }
 
@@ -97,11 +131,16 @@ impl<T> Stamp<T> {
     ///
     /// This supports pre-stamp interfaces that insist on a single timestamp per
     /// message; such interfaces cannot be used with multi- or zero-element stamps.
+    // [port, D2, T3] `unwrap_or_else` with a panicking closure, as a match; the `panic!` (shadowed,
+    // `requires false`) makes "a singleton" the precondition (prove-or-find).
     #[inline]
-    pub fn expect_singleton(&self) -> &T where T: std::fmt::Debug {
-        self.as_singleton().unwrap_or_else(|| {
-            panic!("expected a singleton stamp; found {:?} elements: {:?}", self.elements.len(), self.elements())
-        })
+    pub fn expect_singleton(&self) -> &T where T: std::fmt::Debug
+        requires self@.len() == 1,
+    {
+        match self.as_singleton() {
+            Some(x) => x,
+            None => panic!("expected a singleton stamp; found {:?} elements: {:?}", self.elements.len(), self.elements()),
+        }
     }
 }
 
@@ -114,9 +153,17 @@ impl<T: TotalOrder> Stamp<T> {
     ///
     /// Elements are stored in `Ord` order, but `TotalOrder` speaks only of `PartialOrder`
     /// and need not agree with `Ord`, so this is a reduction rather than `first()`.
+    // [port, D2, T3] `reduce` with a closure has no vstd spec: the same fold as a loop.
     #[inline]
     pub fn least(&self) -> Option<&T> {
-        self.elements.iter().reduce(|a, b| if b.less_equal(a) { b } else { a })
+        let mut least: Option<&T> = None;
+        for b in self.elements.iter() {
+            least = match least {
+                None => Some(b),
+                Some(a) => if b.less_equal(a) { Some(b) } else { Some(a) },
+            };
+        }
+        least
     }
 }
 
@@ -129,6 +176,7 @@ impl<T: PartialOrder + Ord> Stamp<T> {
             false
         } else {
             self.elements.retain(|x| !element.less_equal(x));
+            // [D2] `partition_point` is the shim's method (an index within bounds), the call verbatim.
             let position = self.elements.partition_point(|x| x < &element);
             self.elements.insert(position, element);
             true
@@ -149,9 +197,15 @@ impl<T: PartialOrder + Ord> Stamp<T> {
     /// comparable after mapping. It may only be used by operators that account
     /// for their own consumed and produced messages, as it changes the number
     /// of pointstamps a message is accounted at.
-    pub fn map_into<T2: PartialOrder + Ord>(&self, mut logic: impl FnMut(&T) -> Option<T2>) -> Stamp<T2> {
+    // [port, D2, T3] argument-position `impl FnMut` → a type parameter; the closure's precondition
+    // is required of every element (and restated as the loop invariant: Verus drops it in the loop).
+    pub fn map_into<T2: PartialOrder + Ord, F: FnMut(&T) -> Option<T2>>(&self, mut logic: F) -> Stamp<T2>
+        requires forall|x: &T| #[trigger] logic.requires((x,)),
+    {
         let mut result = Stamp::new();
-        for element in self.elements.iter() {
+        for element in self.elements.iter()
+            invariant forall|x: &T| #[trigger] logic.requires((x,)),
+        {
             if let Some(mapped) = logic(element) {
                 result.insert(mapped);
             }
@@ -170,16 +224,29 @@ impl<T: PartialOrder + Ord> Stamp<T> {
     /// coordinate). The resulting stamp may contain comparable or duplicate
     /// elements; this weakens no guarantee, as the stamp promises only that
     /// message contents are greater or equal to *some* element.
-    pub fn map_pointwise<T2: Ord>(&self, logic: impl FnMut(&T) -> T2) -> Stamp<T2> {
-        let mut elements: SmallVec<[T2; 1]> = self.elements.iter().map(logic).collect();
+    // [port, D2, T3] argument-position `impl FnMut` → a type parameter; `.iter().map(logic).collect()`
+    // → a loop of pushes (the same elements in the same order, then sorted as before).
+    pub fn map_pointwise<T2: Ord, F: FnMut(&T) -> T2>(&self, mut logic: F) -> Stamp<T2>
+        requires forall|x: &T| #[trigger] logic.requires((x,)),
+    {
+        let mut elements: SmallVec<[T2; 1]> = SmallVec::new();
+        for element in self.elements.iter()
+            invariant forall|x: &T| #[trigger] logic.requires((x,)),
+        {
+            elements.push(logic(element));
+        }
         elements.sort();
         Stamp { elements }
     }
 }
 
 impl<T> Default for Stamp<T> {
-    fn default() -> Self { Self::new() }
+    fn default() -> (r: Self) ensures r@.len() == 0 { Self::new() }
 }
+
+} // verus!
+
+// [port, D2] The std conversion trait stays outside `verus!`.
 
 impl<T: PartialOrder + Ord> FromIterator<T> for Stamp<T> {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {

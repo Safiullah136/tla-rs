@@ -12,6 +12,11 @@ use std::default::Default;
 
 use crate::ports::timely::shims::ExchangeData;
 use crate::ports::timely::order::PartialOrder;
+use crate::ports::timely::order::{TotalOrder, Empty};
+use vstd::prelude::*;
+
+// [port, D2] Inside `verus!` (ledger: docs/ghost-log/timely/port-audit.md §4.3).
+verus! {
 
 /// A composite trait for types that serve as timestamps in timely dataflow.
 ///
@@ -93,10 +98,33 @@ pub trait PathSummary<T> : Clone+Eq+PartialOrder+Debug+Default {
     fn followed_by(&self, other: &Self) -> Option<Self>;
 }
 
-impl Timestamp for () { type Summary = (); fn minimum() -> Self { }}
-impl PathSummary<()> for () {
-    #[inline] fn results_in(&self, _src: &()) -> Option<()> { Some(()) }
-    #[inline] fn followed_by(&self, _other: &()) -> Option<()> { Some(()) }
+// [port, D2, T15] The unit type `()` cannot implement a Verus trait with a
+// `Clone` supertrait (Verus's trait checker knows no `Clone` for `()`, and
+// `assume_specification` cannot name core's built-in impl), so the root
+// scope's timestamp is the unit struct `Root` in the port. It is `()` in
+// every other respect: one value, `Debug` prints `()`, the summary is itself.
+#[derive(Copy, Hash, Eq, PartialEq, Default, Ord, PartialOrd)]
+pub struct Root;
+
+impl Clone for Root {
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        Root
+    }
+}
+
+impl PartialOrder for Root {
+    #[inline] fn less_than(&self, other: &Self) -> bool { false }
+    #[inline] fn less_equal(&self, other: &Self) -> bool { true }
+}
+impl TotalOrder for Root { }
+impl Empty for Root { }
+
+impl Timestamp for Root { type Summary = Root; fn minimum() -> Self { Root }}
+impl PathSummary<Root> for Root {
+    #[inline] fn results_in(&self, _src: &Root) -> Option<Root> { Some(Root) }
+    #[inline] fn followed_by(&self, _other: &Root) -> Option<Root> { Some(Root) }
 }
 
 /// Implements [`Timestamp`] and [`PathSummary`] for types with a `checked_add` method.
@@ -108,10 +136,11 @@ macro_rules! implement_timestamp_add {
                 fn minimum() -> Self { Self::MIN }
             }
             impl PathSummary<$index_type> for $index_type {
+                // [port, D2, T8] `checked_add` has no vstd spec: the shim's `CheckedAdd` (the same result).
                 #[inline]
-                fn results_in(&self, src: &$index_type) -> Option<$index_type> { self.checked_add(*src) }
+                fn results_in(&self, src: &$index_type) -> Option<$index_type> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *src) }
                 #[inline]
-                fn followed_by(&self, other: &$index_type) -> Option<$index_type> { self.checked_add(*other) }
+                fn followed_by(&self, other: &$index_type) -> Option<$index_type> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *other) }
             }
         )*
     )
@@ -119,10 +148,17 @@ macro_rules! implement_timestamp_add {
 
 implement_timestamp_add!(usize, u128, u64, u32, u16, u8, isize, i128, i64, i32, i16, i8,);
 
+} // verus!
+
+// [port, D2, T15] `Duration` as a timestamp stays outside `verus!` (Verus
+// knows neither its `Clone` nor `checked_add`); timely uses it in examples
+// and logging, not in progress tracking.
+#[verifier::external]
 impl Timestamp for ::std::time::Duration {
     type Summary = ::std::time::Duration;
     fn minimum() -> Self { ::std::time::Duration::new(0, 0) }
 }
+#[verifier::external]
 impl PathSummary<::std::time::Duration> for ::std::time::Duration {
     #[inline]
     fn results_in(&self, src: &::std::time::Duration) -> Option<::std::time::Duration> { self.checked_add(*src) }
@@ -134,6 +170,9 @@ pub use self::refines::Refines;
 mod refines {
 
     use crate::ports::timely::progress::Timestamp;
+    use vstd::prelude::*;
+
+    verus! {
 
     /// Conversion between pointstamp types.
     ///
@@ -167,17 +206,34 @@ mod refines {
     ///
     /// We have a macro here because a blanket implement would conflict with the "refines self"
     /// blanket implementation just above. Waiting on specialization to fix that, I guess.
+    // [port, D2, T15] `()` → `Root` (above); [T3] `_` parameters named.
     macro_rules! implement_refines_empty {
         ($($index_type:ty,)*) => (
             $(
-                impl Refines<()> for $index_type {
-                    fn to_inner(_: ()) -> $index_type { Default::default() }
-                    fn to_outer(self) -> () { }
-                    fn summarize(_: <$index_type as Timestamp>::Summary) -> () { }
+                impl Refines<super::Root> for $index_type {
+                    fn to_inner(_other: super::Root) -> $index_type { Default::default() }
+                    fn to_outer(self) -> super::Root { super::Root }
+                    fn summarize(_path: <$index_type as Timestamp>::Summary) -> super::Root { super::Root }
                 }
             )*
         )
     }
 
-    implement_refines_empty!(usize, u128, u64, u32, u16, u8, isize, i128, i64, i32, i16, i8, ::std::time::Duration,);
+    implement_refines_empty!(usize, u128, u64, u32, u16, u8, isize, i128, i64, i32, i16, i8,);
+
+    } // verus!
+
+    #[verifier::external]
+    impl Refines<super::Root> for ::std::time::Duration {
+        fn to_inner(_: super::Root) -> ::std::time::Duration { Default::default() }
+        fn to_outer(self) -> super::Root { super::Root }
+        fn summarize(_: <::std::time::Duration as Timestamp>::Summary) -> super::Root { super::Root }
+    }
+}
+
+// `Root` prints as `()`, which it stands for.
+impl Debug for Root {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("()")
+    }
 }

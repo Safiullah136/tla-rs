@@ -11,6 +11,13 @@ use std::cell::RefCell;
 
 use crate::ports::timely::shims::scheduling::Schedule;
 use crate::ports::timely::progress::{Timestamp, ChangeBatch, Antichain};
+use vstd::prelude::*;
+
+// [port, D2] The connectivity types (`PortConnectivity`, its builder, the
+// `Connectivity` alias), `FrontierInterest` and `SharedProgress` are inside
+// `verus!` (reachability.rs reads them). The `Operate` trait (`Box<Self>`,
+// `Box<dyn Schedule>`, `Rc<RefCell<_>>`: the child interface, T13) stays
+// outside until subgraph.rs; so do the `FromIterator` / `IntoIterator` impls.
 
 /// A dataflow operator that progress with a specific timestamp type.
 ///
@@ -70,6 +77,8 @@ pub trait Operate<T: Timestamp> {
 }
 
 /// The ways in which an operator can express interest in activation when an input frontier changes.
+verus! {
+
 #[derive(Ord, PartialOrd, Eq, PartialEq, Copy, Clone, Debug)]
 pub enum FrontierInterest {
     /// Never interested in frontier changes, as for example the `map()` and `filter()` operators.
@@ -88,10 +97,26 @@ pub type Connectivity<TS> = Vec<PortConnectivity<TS>>;
 /// Summaries may be introduced in any order, and repeatedly for the same port.
 /// The `freeze` method canonicalizes the accumulation into a `PortConnectivity`,
 /// which is the only way to read the contents back out.
-#[derive(Debug, Clone)]
+// [port, D2, T4] `Clone` is written by hand below (Verus does not specify a derived Clone).
+#[derive(Debug)]
 pub struct PortConnectivityBuilder<TS> {
     /// Pairs of port and path summary antichain, in insertion order.
     entries: Vec<(usize, Antichain<TS>)>,
+}
+
+impl<TS> PortConnectivityBuilder<TS> {
+    /// [D2] The number of entries, for contracts (the field is private).
+    pub closed spec fn spec_len(&self) -> int {
+        self.entries@.len() as int
+    }
+}
+
+impl<TS: Clone> Clone for PortConnectivityBuilder<TS> {
+    fn clone(&self) -> (r: Self)
+        ensures r.spec_len() == self.spec_len(),
+    {
+        Self { entries: self.entries.clone() }
+    }
 }
 
 impl<TS> Default for PortConnectivityBuilder<TS> {
@@ -121,13 +146,18 @@ impl<TS> PortConnectivityBuilder<TS> {
     ///
     /// Duplicate ports are merged by antichain insertion, whose result is independent of
     /// the order in which elements were introduced.
-    pub fn freeze(mut self) -> PortConnectivity<TS> where TS : crate::ports::timely::order::PartialOrder {
-        self.entries.sort_unstable_by_key(|(port, _)| *port);
-        let mut entries: Vec<(usize, Antichain<TS>)> = Vec::with_capacity(self.entries.len());
-        for (port, summary) in self.entries {
+    // [port, D2, T3] `mut self` → a local; `sort_unstable_by_key` → the shim's (a permutation) with a
+    // plain-identifier closure parameter; the `Some((last, antichain)) if ..` pattern on a `&mut` pair
+    // → a binding; `for element in summary` (the `IntoIterator` impl is outside `verus!`) → `drain()`.
+    pub fn freeze(self) -> PortConnectivity<TS> where TS : crate::ports::timely::order::PartialOrder {
+        let mut this = self;
+        crate::ports::timely::shims::collections::sort_unstable_by_key(&mut this.entries, |e| e.0);
+        let mut entries: Vec<(usize, Antichain<TS>)> = Vec::with_capacity(this.entries.len());
+        for (port, summary) in this.entries {
             match entries.last_mut() {
-                Some((last, antichain)) if *last == port => {
-                    for element in summary { antichain.insert(element); }
+                Some(last) if last.0 == port => {
+                    let mut summary = summary;
+                    for element in summary.drain() { last.1.insert(element); }
                 }
                 _ => { entries.push((port, summary)); }
             }
@@ -135,6 +165,8 @@ impl<TS> PortConnectivityBuilder<TS> {
         PortConnectivity { entries }
     }
 }
+
+} // verus!
 
 impl<TS> FromIterator<(usize, Antichain<TS>)> for PortConnectivityBuilder<TS> {
     fn from_iter<T>(iter: T) -> Self where T: IntoIterator<Item = (usize, Antichain<TS>)> {
@@ -147,17 +179,67 @@ impl<TS> FromIterator<(usize, Antichain<TS>)> for PortConnectivityBuilder<TS> {
 /// Always in canonical form: ports sorted and distinct, antichains non-empty.
 /// Values are constructed by `PortConnectivityBuilder::freeze` (or collected from
 /// an iterator), and offer no mutation.
-#[derive(Debug, Clone, Eq, PartialEq)]
+verus! {
+
+// [port, D2, T4] `Clone` is written by hand below (Verus does not specify a derived Clone).
+#[derive(Debug, Eq, PartialEq)]
 pub struct PortConnectivity<TS> {
     /// Pairs of port and path summary antichain, sorted by distinct port.
     entries: Vec<(usize, Antichain<TS>)>,
 }
 
+impl<TS> PortConnectivity<TS> {
+    /// [D2] The entries, for contracts (the field is private).
+    pub closed spec fn spec_entries(&self) -> Seq<(usize, Antichain<TS>)> {
+        self.entries@
+    }
+}
+
+impl<TS: Clone> Clone for PortConnectivity<TS> {
+    fn clone(&self) -> (r: Self)
+        ensures r.spec_entries().len() == self.spec_entries().len(),
+    {
+        Self { entries: self.entries.clone() }
+    }
+}
+
+/// [port, D2, T3] The iterator `iter_ports` returns (`impl Iterator` with a
+/// `map` closure in the original): the same items, `(port, &antichain)`.
+pub struct PortIter<'a, TS> {
+    entries: &'a [(usize, Antichain<TS>)],
+    pos: usize,
+}
+
+impl<'a, TS> vstd::std_specs::iter::IteratorSpecImpl for PortIter<'a, TS> {
+    open spec fn obeys_prophetic_iter_laws(&self) -> bool { false }
+    uninterp spec fn remaining(&self) -> Seq<Self::Item>;
+    uninterp spec fn will_return_none(&self) -> bool;
+    open spec fn decrease(&self) -> Option<nat> { None }
+    open spec fn peek(&self, index: int) -> Option<Self::Item> { None }
+}
+
+impl<'a, TS> Iterator for PortIter<'a, TS> {
+    type Item = (usize, &'a Antichain<TS>);
+    fn next(&mut self) -> (r: Option<(usize, &'a Antichain<TS>)>) {
+        if self.pos < self.entries.len() {
+            let e = &self.entries[self.pos];
+            self.pos = self.pos + 1;
+            Some((e.0, &e.1))
+        } else {
+            None
+        }
+    }
+}
+
 impl<TS> Default for PortConnectivity<TS> {
-    fn default() -> Self {
+    fn default() -> (r: Self)
+        ensures r.spec_entries().len() == 0,
+    {
         Self { entries: Vec::new() }
     }
 }
+
+} // verus!
 
 impl<TS> IntoIterator for PortConnectivity<TS> {
     type Item = (usize, Antichain<TS>);
@@ -166,19 +248,25 @@ impl<TS> IntoIterator for PortConnectivity<TS> {
     fn into_iter(self) -> Self::IntoIter { self.entries.into_iter() }
 }
 
+verus! {
+
 impl<TS> PortConnectivity<TS> {
     /// Borrowing iterator of port identifiers and antichains.
-    pub fn iter_ports(&self) -> impl Iterator<Item = (usize, &Antichain<TS>)> {
-        self.entries.iter().map(|(o,p)| (*o, p))
+    // [port, D2, T3] `impl Iterator` with a `map` closure → the `PortIter` above (the same items).
+    pub fn iter_ports<'a>(&'a self) -> PortIter<'a, TS> {
+        PortIter { entries: &self.entries, pos: 0 }
     }
     /// Returns the associated path summary, if it exists.
+    // [port, D2, T3] `binary_search_by_key(..).ok().map(..)` → the shim's search and a match.
     pub fn get(&self, index: usize) -> Option<&Antichain<TS>> {
-        self.entries
-            .binary_search_by_key(&index, |(port, _)| *port)
-            .ok()
-            .map(|position| &self.entries[position].1)
+        match crate::ports::timely::shims::collections::binary_search_port(&self.entries, index) {
+            Some(position) => Some(&self.entries[position].1),
+            None => None,
+        }
     }
 }
+
+} // verus!
 
 impl<TS: crate::ports::timely::order::PartialOrder> FromIterator<(usize, Antichain<TS>)> for PortConnectivity<TS> {
     fn from_iter<T>(iter: T) -> Self where T: IntoIterator<Item = (usize, Antichain<TS>)> {
@@ -187,6 +275,8 @@ impl<TS: crate::ports::timely::order::PartialOrder> FromIterator<(usize, Anticha
 }
 
 /// Progress information shared between parent and child.
+verus! {
+
 #[derive(Debug)]
 pub struct SharedProgress<T: Timestamp> {
     /// Frontier capability changes reported by the parent scope.
@@ -201,12 +291,45 @@ pub struct SharedProgress<T: Timestamp> {
 
 impl<T: Timestamp> SharedProgress<T> {
     /// Allocates a new shared progress structure.
-    pub fn new(inputs: usize, outputs: usize) -> Self {
+    // [port, D2, T3] `vec![ChangeBatch::new(); n]` clones a fresh batch `n` times; vstd's `vec![x; n]`
+    // spec says only that the elements are clones, so the batches are pushed one by one (the same
+    // values) and are known well-formed.
+    pub fn new(inputs: usize, outputs: usize) -> (r: Self)
+        ensures r.wf(), r.frontiers@.len() == inputs, r.consumeds@.len() == inputs,
+            r.internals@.len() == outputs, r.produceds@.len() == outputs,
+    {
         SharedProgress {
-            frontiers: vec![ChangeBatch::new(); inputs],
-            consumeds: vec![ChangeBatch::new(); inputs],
-            internals: vec![ChangeBatch::new(); outputs],
-            produceds: vec![ChangeBatch::new(); outputs],
+            frontiers: new_batches(inputs),
+            consumeds: new_batches(inputs),
+            internals: new_batches(outputs),
+            produceds: new_batches(outputs),
         }
     }
 }
+
+impl<T: Timestamp> SharedProgress<T> {
+    /// [D2] Every batch is well-formed.
+    pub open spec fn wf(&self) -> bool {
+        &&& forall|i: int| 0 <= i < self.frontiers@.len() ==> #[trigger] self.frontiers@[i].wf()
+        &&& forall|i: int| 0 <= i < self.consumeds@.len() ==> #[trigger] self.consumeds@[i].wf()
+        &&& forall|i: int| 0 <= i < self.internals@.len() ==> #[trigger] self.internals@[i].wf()
+        &&& forall|i: int| 0 <= i < self.produceds@.len() ==> #[trigger] self.produceds@[i].wf()
+    }
+}
+
+/// [D2] `n` fresh change batches (what `vec![ChangeBatch::new(); n]` builds).
+pub fn new_batches<T>(n: usize) -> (r: Vec<ChangeBatch<T>>)
+    ensures r@.len() == n, forall|i: int| 0 <= i < n ==> #[trigger] r@[i].wf() && r@[i]@.len() == 0,
+{
+    let mut r: Vec<ChangeBatch<T>> = Vec::with_capacity(n);
+    for k in 0..n
+        invariant r@.len() == k, forall|i: int| 0 <= i < k ==> (#[trigger] r@[i]).wf() && r@[i]@.len() == 0,
+    {
+        let b = ChangeBatch::new();
+        r.push(b);
+        assert(r@[k as int] == b);
+    }
+    r
+}
+
+} // verus!

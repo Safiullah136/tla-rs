@@ -6,6 +6,12 @@
 
 //! Traits and types for partially ordered sets.
 
+use vstd::prelude::*;
+
+// [port, D2] Inside `verus!`: the orders are the bounds every progress type
+// carries (ledger: docs/ghost-log/timely/port-audit.md §4.3).
+verus! {
+
 /// A type that is partially ordered.
 ///
 /// This trait is distinct from Rust's `PartialOrd` trait, because the implementation
@@ -68,6 +74,8 @@ macro_rules! implement_total {
 implement_partial!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, (), ::std::time::Duration,);
 implement_total!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize, (), ::std::time::Duration,);
 
+} // verus!
+
 pub use product::Product;
 /// A pair of timestamps, partially ordered by the product order.
 mod product {
@@ -80,12 +88,16 @@ mod product {
     use crate::ports::timely::progress::Timestamp;
     use crate::ports::timely::progress::timestamp::PathSummary;
     use crate::ports::timely::progress::timestamp::Refines;
+    use vstd::prelude::*;
+
+    verus! {
 
     /// A nested pair of timestamps, one outer and one inner.
     ///
     /// We use `Product` rather than `(TOuter, TInner)` so that we can derive our own `PartialOrder`,
     /// because Rust just uses the lexicographic total order.
-    #[derive(Copy, Clone, Hash, Eq, PartialEq, Default, Ord, PartialOrd)]
+    // [port, D2, T4] `Clone` is written by hand below (Verus does not specify a derived Clone).
+    #[derive(Copy, Hash, Eq, PartialEq, Default, Ord, PartialOrd)]
     pub struct Product<TOuter, TInner> {
         /// Outer timestamp.
         pub outer: TOuter,
@@ -95,7 +107,9 @@ mod product {
 
     impl<TOuter, TInner> Product<TOuter, TInner> {
         /// Creates a new product from outer and inner coordinates.
-        pub fn new(outer: TOuter, inner: TInner) -> Self {
+        pub fn new(outer: TOuter, inner: TInner) -> (r: Self)
+            ensures r.outer == outer, r.inner == inner,
+        {
             Product {
                 outer,
                 inner,
@@ -103,12 +117,25 @@ mod product {
         }
     }
 
+    impl<TOuter: Clone, TInner: Clone> Clone for Product<TOuter, TInner> {
+        fn clone(&self) -> (r: Self)
+            ensures cloned::<TOuter>(self.outer, r.outer), cloned::<TInner>(self.inner, r.inner),
+        {
+            Product { outer: self.outer.clone(), inner: self.inner.clone() }
+        }
+    }
+
+    } // verus!
+
     // Debug implementation to avoid seeing fully qualified path names.
+    // [port, D2] outside `verus!` (formatting is not verified code).
     impl<TOuter: Debug, TInner: Debug> Debug for Product<TOuter, TInner> {
         fn fmt(&self, f: &mut Formatter) -> Result<(), Error> {
             f.write_str(&format!("({:?}, {:?})", self.outer, self.inner))
         }
     }
+
+    verus! {
 
     use super::PartialOrder;
     impl<TOuter, TOuter2, TInner, TInner2> PartialOrder<Product<TOuter2, TInner2>> for Product<TOuter, TInner>
@@ -131,19 +158,25 @@ mod product {
     impl<TOuter: Timestamp, TInner: Timestamp> PathSummary<Product<TOuter, TInner>> for Product<TOuter::Summary, TInner::Summary> {
         #[inline]
         fn results_in(&self, product: &Product<TOuter, TInner>) -> Option<Product<TOuter, TInner>> {
-            self.outer.results_in(&product.outer)
-                .and_then(|outer|
-                    self.inner.results_in(&product.inner)
-                        .map(|inner| Product::new(outer, inner))
-                )
+            // [port, D2, T3] `and_then` / `map` with closures, as a match.
+            match self.outer.results_in(&product.outer) {
+                Some(outer) => match self.inner.results_in(&product.inner) {
+                    Some(inner) => Some(Product::new(outer, inner)),
+                    None => None,
+                },
+                None => None,
+            }
         }
         #[inline]
         fn followed_by(&self, other: &Self) -> Option<Self> {
-            self.outer.followed_by(&other.outer)
-                .and_then(|outer|
-                    self.inner.followed_by(&other.inner)
-                        .map(|inner| Product::new(outer, inner))
-                )
+            // [port, D2, T3] `and_then` / `map` with closures, as a match.
+            match self.outer.followed_by(&other.outer) {
+                Some(outer) => match self.inner.followed_by(&other.inner) {
+                    Some(inner) => Some(Product::new(outer, inner)),
+                    None => None,
+                },
+                None => None,
+            }
         }
     }
 
@@ -162,6 +195,10 @@ mod product {
     impl<T1: Empty, T2: Empty> Empty for Product<T1, T2> { }
     impl<T1, T2> TotalOrder for Product<T1, T2> where T1: Empty, T2: TotalOrder { }
 
+    } // verus!
+
+    // [port, D2] The columnation region stays outside `verus!` (unsafe
+    // copying into a region; unused by the port, §3 of the audit).
     impl<T1: Columnation, T2: Columnation> Columnation for Product<T1, T2> {
         type InnerRegion = ProductRegion<T1::InnerRegion, T2::InnerRegion>;
     }
@@ -208,6 +245,9 @@ mod product {
 mod tuple {
 
     use super::PartialOrder;
+    use vstd::prelude::*;
+
+    verus! {
     impl<TOuter, TOuter2, TInner, TInner2> PartialOrder<(TOuter2, TInner2)> for (TOuter, TInner)
     where
         TOuter: PartialOrder<TOuter2>,
@@ -224,45 +264,15 @@ mod tuple {
     use super::TotalOrder;
     impl<T1, T2> TotalOrder for (T1, T2) where T1: TotalOrder, T2: TotalOrder { }
 
-    use crate::ports::timely::progress::Timestamp;
-    impl<TOuter: Timestamp, TInner: Timestamp> Timestamp for (TOuter, TInner) {
-        type Summary = (TOuter::Summary, TInner::Summary);
-        fn minimum() -> Self { (TOuter::minimum(), TInner::minimum()) }
-    }
-
-    use crate::ports::timely::progress::timestamp::PathSummary;
-    impl<TOuter: Timestamp, TInner: Timestamp> PathSummary<(TOuter, TInner)> for (TOuter::Summary, TInner::Summary) {
-        #[inline]
-        fn results_in(&self, (outer, inner): &(TOuter, TInner)) -> Option<(TOuter, TInner)> {
-            self.0.results_in(outer)
-                .and_then(|outer|
-                    self.1.results_in(inner)
-                        .map(|inner| (outer, inner))
-                )
-        }
-        #[inline]
-        fn followed_by(&self, (outer, inner): &(TOuter::Summary, TInner::Summary)) -> Option<(TOuter::Summary, TInner::Summary)> {
-            self.0.followed_by(outer)
-                .and_then(|outer|
-                    self.1.followed_by(inner)
-                        .map(|inner| (outer, inner))
-                )
-        }
-    }
-
-    use crate::ports::timely::progress::timestamp::Refines;
-    impl<TOuter: Timestamp, TInner: Timestamp> Refines<TOuter> for (TOuter, TInner) {
-        fn to_inner(other: TOuter) -> Self {
-            (other, TInner::minimum())
-        }
-        fn to_outer(self: (TOuter, TInner)) -> TOuter {
-            self.0
-        }
-        fn summarize(path: <Self as Timestamp>::Summary) -> <TOuter as Timestamp>::Summary {
-            path.0
-        }
-    }
+    // [port, D2, T15] The original also makes a pair `(TOuter, TInner)` a
+    // `Timestamp` (lexicographic), with its `PathSummary` and `Refines<TOuter>`.
+    // Verus's trait checker knows no `Clone` for tuples (a built-in impl that
+    // `assume_specification` cannot name), so a tuple cannot implement a trait
+    // with a `Clone` supertrait: the three impls are left out of the port
+    // (46 lines; `Product` is the pair timestamp the progress module uses).
 
     use super::Empty;
     impl<T1: Empty, T2: Empty> Empty for (T1, T2) { }
+
+    } // verus!
 }

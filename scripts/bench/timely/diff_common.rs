@@ -10,7 +10,7 @@
 //   1  MutableAntichain<Product<u64,u64>>: random update_iter on a nonneg multiset
 //   2  reachability Tracker: random DAG with +1 back edges, random source/target
 //      pointstamp updates, propagate_all, pushed changes and implications
-//   3  Subgraph<(), u64> with a chain of toy child operators driven by input
+//   3  Subgraph<RootT, u64> with a chain of toy child operators driven by input
 //      counts and parent frontier changes, scheduled until quiescent
 //   4  as 3 in demand (non-eager) progress mode
 use super::prelude::*;
@@ -83,7 +83,7 @@ fn cfg_mutable_antichain(rng: &mut Rng, steps: u64) {
             *counts.entry(t).or_insert(0) += v;
             updates.push((t, v));
         }
-        let changes: Vec<(Product<u64, u64>, i64)> = ma.update_iter(updates).collect();
+        let changes: Vec<(Product<u64, u64>, i64)> = ma.update_iter(updates.into_iter()).collect(); // `.into_iter()`: the port's update_iter takes an Iterator (T3)
         let frontier: Vec<Product<u64, u64>> = ma.frontier().iter().cloned().collect();
         println!("step {} changes {:?} frontier {:?}", step, changes.iter().map(|(t, d)| (t.outer, t.inner, *d)).collect::<Vec<_>>(), frontier.iter().map(|t| (t.outer, t.inner)).collect::<Vec<_>>());
         let q = Product::new(rng.below(6), rng.below(6));
@@ -239,10 +239,10 @@ impl Schedule for Toy {
     }
 }
 
-fn show_shared(name: &str, sp: &mut SharedProgress<()>) {
-    let c: Vec<((), i64)> = sp.consumeds[0].drain().collect();
-    let i: Vec<((), i64)> = sp.internals[0].drain().collect();
-    let p: Vec<((), i64)> = sp.produceds[0].drain().collect();
+fn show_shared(name: &str, sp: &mut SharedProgress<RootT>) {
+    let c: Vec<(RootT, i64)> = sp.consumeds[0].drain().collect();
+    let i: Vec<(RootT, i64)> = sp.internals[0].drain().collect();
+    let p: Vec<(RootT, i64)> = sp.produceds[0].drain().collect();
     println!("  {} consumed {:?} internal {:?} produced {:?}", name, c, i, p);
 }
 
@@ -250,7 +250,7 @@ fn show_shared(name: &str, sp: &mut SharedProgress<()>) {
 /// output. Returns the input message counter (the subgraph's view), the first
 /// toy's inbox (the toys' view; the driver keeps the two consistent) and the
 /// built subgraph.
-pub fn build_chain(worker: &Worker, children: usize, verbose: bool) -> (Rc<RefCell<ChangeBatch<u64>>>, Rc<RefCell<ChangeBatch<u64>>>, Subgraph<(), u64>) {
+pub fn build_chain(worker: &Worker, children: usize, verbose: bool) -> (Rc<RefCell<ChangeBatch<u64>>>, Rc<RefCell<ChangeBatch<u64>>>, Subgraph<RootT, u64>) {
     let mut builder: SubgraphBuilder<u64> = SubgraphBuilder::new_from(Rc::from(vec![0usize]), worker.new_identifier(), "sub");
     let input_counts: Rc<RefCell<ChangeBatch<u64>>> = Rc::new(RefCell::new(ChangeBatch::new()));
     let input = builder.new_input(Rc::clone(&input_counts));
@@ -283,7 +283,7 @@ pub fn build_chain(worker: &Worker, children: usize, verbose: bool) -> (Rc<RefCe
         inbox = outbox;
     }
     builder.connect(prev, Target::new(0, output.port));
-    let sub: Subgraph<(), u64> = builder.build(worker);
+    let sub: Subgraph<RootT, u64> = builder.build(worker);
     (input_counts, first_inbox, sub)
 }
 
@@ -295,7 +295,7 @@ fn cfg_subgraph(rng: &mut Rng, steps: u64, eager: bool) {
     println!("children={} summary {:?}", children, summary.iter().map(|pc| pc.iter_ports().map(|(o, a)| (o, a.len())).collect::<Vec<_>>()).collect::<Vec<_>>());
     show_shared("init", &mut shared.borrow_mut());
     // parent frontier at the subgraph input: {0} initially (the parent holds the input open)
-    shared.borrow_mut().frontiers[0].update((), 1);
+    shared.borrow_mut().frontiers[0].update(ROOT, 1);
     let mut frontier_open = true;
     let mut sent_upto: u64 = 0; // messages are sent at times >= the parent's position
     for step in 0..steps {
@@ -313,7 +313,7 @@ fn cfg_subgraph(rng: &mut Rng, steps: u64, eager: bool) {
                 println!("step {} advance parent frontier (inner position {})", step, sent_upto);
             }
             5 if frontier_open && step > steps / 2 => {
-                shared.borrow_mut().frontiers[0].update((), -1);
+                shared.borrow_mut().frontiers[0].update(ROOT, -1);
                 frontier_open = false;
                 println!("step {} close parent frontier", step);
             }

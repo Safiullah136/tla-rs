@@ -11,6 +11,12 @@ use crate::ports::timely::shims::smallvec::SmallVec;
 
 use crate::ports::timely::progress::ChangeBatch;
 use crate::ports::timely::order::{PartialOrder, TotalOrder};
+use vstd::prelude::*;
+
+// [port, D2] Inside `verus!` (ledger: docs/ghost-log/timely/port-audit.md §4.3).
+// Views: an `Antichain` and an `AntichainRef` are their element sequences; a
+// `MutableAntichain` is well-formed when its two change batches are.
+verus! {
 
 /// A set of mutually incomparable elements.
 ///
@@ -25,6 +31,13 @@ use crate::ports::timely::order::{PartialOrder, TotalOrder};
 #[derive(Debug)]
 pub struct Antichain<T> {
     elements: SmallVec<[T; 1]>
+}
+
+impl<T> View for Antichain<T> {
+    type V = Seq<T>;
+    closed spec fn view(&self) -> Seq<T> {
+        self.elements@
+    }
 }
 
 impl<T: PartialOrder> Antichain<T> {
@@ -93,7 +106,9 @@ impl<T: PartialOrder> Antichain<T> {
     /// assert!(frontier.insert_with(&2, |x| *x));
     /// assert!(!frontier.insert(3));
     ///```
-    pub fn insert_with<O: PartialOrder<T>, F: FnOnce(&O) -> T>(&mut self, element: &O, to_owned: F) -> bool where T: PartialOrder<O> {
+    pub fn insert_with<O: PartialOrder<T>, F: FnOnce(&O) -> T>(&mut self, element: &O, to_owned: F) -> bool where T: PartialOrder<O>
+        requires to_owned.requires((element,)),
+    {
         if !self.elements.iter().any(|x| x.less_equal(element)) {
             self.elements.retain(|x| !element.less_equal(x));
             self.elements.push(to_owned(element));
@@ -121,9 +136,13 @@ impl<T: PartialOrder> Antichain<T> {
     /// assert!(frontier.extend(vec![2, 5]));
     /// assert!(!frontier.extend(vec![3, 4]));
     ///```
-    pub fn extend<I: IntoIterator<Item=T>>(&mut self, iterator: I) -> bool {
+    // [port, D2, T3] `IntoIterator` → `Iterator` (Verus does not resolve `IntoIterator::IntoIter`;
+    // callers add `.into_iter()`), and the `for` over a generic iterator as `while let` (no measure).
+    #[verifier::exec_allows_no_decreases_clause]
+    pub fn extend<I: Iterator<Item=T>>(&mut self, iterator: I) -> bool {
         let mut added = false;
-        for element in iterator {
+        let mut iterator = iterator;
+        while let Some(element) = iterator.next() {
             added = self.insert(element) || added;
         }
         added
@@ -177,16 +196,22 @@ impl<T: PartialOrder> Antichain<T> {
     }
 }
 
+} // verus!
+
+// [port, D2] The std conversion traits stay outside `verus!` (their trait
+// specs in vstd are not what the port needs); `.into_iter()` for T3.
 impl<T: PartialOrder> std::iter::FromIterator<T> for Antichain<T> {
     fn from_iter<I>(iterator: I) -> Self
     where
         I: IntoIterator<Item=T>
     {
         let mut result = Self::new();
-        result.extend(iterator);
+        result.extend(iterator.into_iter());
         result
     }
 }
+
+verus! {
 
 impl<T> Antichain<T> {
 
@@ -199,7 +224,7 @@ impl<T> Antichain<T> {
     ///
     /// let mut frontier = Antichain::<u32>::new();
     ///```
-    pub fn new() -> Antichain<T> { Antichain { elements: SmallVec::new() } }
+    pub fn new() -> (r: Antichain<T>) ensures r@.len() == 0 { Antichain { elements: SmallVec::new() } }
 
     /// Creates a new empty `Antichain` with space for `capacity` elements.
     ///
@@ -225,7 +250,9 @@ impl<T> Antichain<T> {
     ///
     /// let mut frontier = Antichain::from_elem(2);
     ///```
-    pub fn from_elem(element: T) -> Antichain<T> {
+    pub fn from_elem(element: T) -> (r: Antichain<T>)
+        ensures r@ == seq![element],
+    {
         let mut elements = SmallVec::with_capacity(1);
         elements.push(element);
         Antichain { elements }
@@ -242,10 +269,13 @@ impl<T> Antichain<T> {
     /// frontier.clear();
     /// assert!(frontier.elements().is_empty());
     ///```
-    pub fn clear(&mut self) { self.elements.clear() }
+    pub fn clear(&mut self) ensures self@.len() == 0 { self.elements.clear() }
 
     /// Drains the elements, leaving the allocation for reuse.
-    pub fn drain(&mut self) -> crate::ports::timely::shims::smallvec::Drain<'_, [T; 1]> { self.elements.drain(..) }
+    // [port, D2, T3] `'_` in a return type is not accepted by Verus: the lifetime is named.
+    pub fn drain<'a>(&'a mut self) -> (d: crate::ports::timely::shims::smallvec::Drain<'a, [T; 1]>)
+        ensures self@.len() == 0, vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some,
+    { self.elements.drain(..) }
 
     /// Sorts the elements so that comparisons between antichains can be made.
     pub fn sort(&mut self) where T: Ord { self.elements.sort() }
@@ -264,7 +294,8 @@ impl<T> Antichain<T> {
     /// let mut frontier = Antichain::from_elem(2);
     /// assert_eq!(frontier.elements(), &[2]);
     ///```
-    #[inline] pub fn elements(&self) -> &[T] { &self[..] }
+    // [port, D2, T3] `&self[..]` (a `RangeFull` index through `Deref`) has no vstd spec: the slice itself.
+    #[inline] pub fn elements(&self) -> (r: &[T]) ensures r@ == self@ { &self.elements }
 
     /// Reveals the elements in the antichain.
     ///
@@ -276,8 +307,12 @@ impl<T> Antichain<T> {
     /// let mut frontier = Antichain::from_elem(2);
     /// assert_eq!(&*frontier.borrow(), &[2]);
     ///```
-    #[inline] pub fn borrow(&self) -> AntichainRef<'_, T> { AntichainRef::new(&self.elements) }}
+    #[inline] pub fn borrow<'a>(&'a self) -> (r: AntichainRef<'a, T>) ensures r@ == self@ { AntichainRef::new(&self.elements) }}
 
+} // verus!
+
+// [port, D2] Equality stays outside `verus!` (`zip` has no vstd spec; no
+// verified code compares antichains).
 impl<T: PartialEq> PartialEq for Antichain<T> {
     fn eq(&self, other: &Self) -> bool {
         // Lengths should be the same, with the option for fast acceptance if identical.
@@ -291,6 +326,8 @@ impl<T: PartialEq> PartialEq for Antichain<T> {
 
 impl<T: Eq> Eq for Antichain<T> { }
 
+verus! {
+
 impl<T: PartialOrder> PartialOrder for Antichain<T> {
     fn less_equal(&self, other: &Self) -> bool {
         other.elements().iter().all(|t2| self.elements().iter().any(|t1| t1.less_equal(t2)))
@@ -298,9 +335,13 @@ impl<T: PartialOrder> PartialOrder for Antichain<T> {
 }
 
 impl<T: Clone> Clone for Antichain<T> {
-    fn clone(&self) -> Self {
+    fn clone(&self) -> (r: Self)
+        ensures r@.len() == self@.len(),
+    {
         Antichain { elements: self.elements.clone() }
     }
+    // [port, D2] Verus does not support `clone_from`: the override is trusted (it reuses the buffer).
+    #[verifier::external_body]
     fn clone_from(&mut self, source: &Self) {
         self.elements.clone_from(&source.elements)
     }
@@ -316,17 +357,36 @@ impl<T: TotalOrder> TotalOrder for Antichain<T> { }
 
 impl<T: TotalOrder> Antichain<T> {
     /// Convert to the at most one element the antichain contains.
-    pub fn into_option(mut self) -> Option<T> {
-        debug_assert!(self.len() <= 1);
-        self.elements.pop()
+    // [port, D2, T3] `mut self` → a local; the `debug_assert!` is the precondition (prove-or-find).
+    pub fn into_option(self) -> Option<T>
+        requires self@.len() <= 1,
+    {
+        let mut this = self;
+        debug_assert!(this.len() <= 1);
+        this.elements.pop()
     }
     /// Return a reference to the at most one element the antichain contains.
-    pub fn as_option(&self) -> Option<&T> {
+    // [port, D2] the `debug_assert!` is the precondition (prove-or-find).
+    pub fn as_option(&self) -> Option<&T>
+        requires self@.len() <= 1,
+    {
         debug_assert!(self.len() <= 1);
         self.elements.last()
     }
 }
 
+impl<T> ::std::ops::Deref for Antichain<T> {
+    type Target = [T];
+    fn deref(&self) -> (r: &[T])
+        ensures r@ == self@,
+    {
+        &self.elements
+    }
+}
+
+} // verus!
+
+// [port, D2] Hashing and the std conversion traits stay outside `verus!`.
 impl<T: Ord+std::hash::Hash> std::hash::Hash for Antichain<T> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         let mut temp = self.elements.iter().collect::<Vec<_>>();
@@ -352,13 +412,6 @@ impl<T> From<Antichain<T>> for SmallVec<[T; 1]> {
     }
 }
 
-impl<T> ::std::ops::Deref for Antichain<T> {
-    type Target = [T];
-    fn deref(&self) -> &Self::Target {
-        &self.elements
-    }
-}
-
 impl<T> ::std::iter::IntoIterator for Antichain<T> {
     type Item = T;
     type IntoIter = crate::ports::timely::shims::smallvec::IntoIter<[T; 1]>;
@@ -366,6 +419,8 @@ impl<T> ::std::iter::IntoIterator for Antichain<T> {
         self.elements.into_iter()
     }
 }
+
+verus! {
 
 /// An antichain based on a multiset whose elements frequencies can be updated.
 ///
@@ -382,11 +437,32 @@ impl<T> ::std::iter::IntoIterator for Antichain<T> {
 /// The `MutableAntichain` implementation is done with the intent that updates to it are done in batches,
 /// and it is acceptable to rebuild the frontier from scratch when a batch of updates change it. This means
 /// that it can be expensive to maintain a large number of counts and change few elements near the frontier.
-#[derive(Clone, Debug)]
+// [port, D2, T4] `Clone` is written by hand below (Verus does not specify a derived Clone).
+#[derive(Debug)]
 pub struct MutableAntichain<T> {
     updates: ChangeBatch<T>,
     frontier: Vec<T>,
     changes: ChangeBatch<T>,
+}
+
+impl<T> MutableAntichain<T> {
+    /// [D2] Both change batches are well-formed (what their methods require).
+    pub closed spec fn wf(&self) -> bool {
+        self.updates.wf() && self.changes.wf()
+    }
+
+    /// [D2] The frontier, for contracts.
+    pub closed spec fn spec_frontier(&self) -> Seq<T> {
+        self.frontier@
+    }
+}
+
+impl<T: Clone> Clone for MutableAntichain<T> {
+    fn clone(&self) -> (r: Self)
+        ensures self.wf() ==> r.wf(),
+    {
+        MutableAntichain { updates: self.updates.clone(), frontier: self.frontier.clone(), changes: self.changes.clone() }
+    }
 }
 
 impl<T> MutableAntichain<T> {
@@ -401,7 +477,9 @@ impl<T> MutableAntichain<T> {
     /// assert!(frontier.is_empty());
     ///```
     #[inline]
-    pub fn new() -> MutableAntichain<T> {
+    pub fn new() -> (r: MutableAntichain<T>)
+        ensures r.wf(), r.spec_frontier().len() == 0,
+    {
         MutableAntichain {
             updates: ChangeBatch::new(),
             frontier:  Vec::new(),
@@ -421,7 +499,9 @@ impl<T> MutableAntichain<T> {
     /// assert!(frontier.is_empty());
     ///```
     #[inline]
-    pub fn clear(&mut self) {
+    pub fn clear(&mut self)
+        ensures self.wf(), self.spec_frontier().len() == 0,
+    {
         self.updates.clear();
         self.frontier.clear();
         self.changes.clear();
@@ -437,8 +517,11 @@ impl<T> MutableAntichain<T> {
     /// let mut frontier = MutableAntichain::<usize>::new();
     /// assert!(frontier.frontier().len() == 0);
     ///```
+    // [port, D2, T3] `'_` in a return type is not accepted by Verus: the lifetime is named.
     #[inline]
-    pub fn frontier(&self) -> AntichainRef<'_, T> {
+    pub fn frontier<'a>(&'a self) -> (r: AntichainRef<'a, T>)
+        ensures r@ == self.spec_frontier(),
+    {
         AntichainRef::new(&self.frontier)
     }
 
@@ -453,13 +536,17 @@ impl<T> MutableAntichain<T> {
     /// assert!(frontier.frontier() == AntichainRef::new(&[0u64]));
     ///```
     #[inline]
-    pub fn from_elem(bottom: T) -> MutableAntichain<T>
+    pub fn from_elem(bottom: T) -> (r: MutableAntichain<T>)
     where
         T: Ord+Clone,
+        ensures r.wf(),
     {
+        // [port, D2, T3] `vec![bottom]` (a boxed-slice expansion) has no vstd spec: a push.
+        let mut frontier = Vec::new();
+        frontier.push(bottom.clone());
         MutableAntichain {
-            updates: ChangeBatch::new_from(bottom.clone(), 1),
-            frontier: vec![bottom],
+            updates: ChangeBatch::new_from(bottom, 1),
+            frontier,
             changes: ChangeBatch::new(),
         }
     }
@@ -475,7 +562,9 @@ impl<T> MutableAntichain<T> {
     /// assert!(frontier.is_empty());
     ///```
     #[inline]
-    pub fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> (r: bool)
+        ensures r == (self.spec_frontier().len() == 0),
+    {
         self.frontier.is_empty()
     }
 
@@ -535,15 +624,23 @@ impl<T> MutableAntichain<T> {
     /// assert!(frontier.frontier() == AntichainRef::new(&[2]));
     /// assert!(changes == vec![(1, -1), (2, 1)]);
     ///```
+    // [port, D2, T3] `IntoIterator` → `Iterator` (callers add `.into_iter()`); the `for` over the
+    // generic iterator as `while let` (no measure); `'_` named.
     #[inline]
-    pub fn update_iter<I>(&mut self, updates: I) -> crate::ports::timely::shims::smallvec::Drain<'_, [(T, i64); 2]>
+    #[verifier::exec_allows_no_decreases_clause]
+    pub fn update_iter<'a, I>(&'a mut self, updates: I) -> (d: crate::ports::timely::shims::smallvec::Drain<'a, [(T, i64); 2]>)
     where
         T: Clone + PartialOrder + Ord,
-        I: IntoIterator<Item = (T, i64)>,
+        I: Iterator<Item = (T, i64)>,
+        requires old(self).wf(),
+        ensures self.wf(), vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some,
     {
         // track whether a rebuild is needed.
         let mut rebuild_required = false;
-        for (time, delta) in updates {
+        let mut updates = updates;
+        while let Some((time, delta)) = updates.next()
+            invariant self.wf(),
+        {
             // If we do not yet require a rebuild, test whether we might require one
             // and set the flag in that case.
             if !rebuild_required {
@@ -595,20 +692,32 @@ impl<T> MutableAntichain<T> {
     fn rebuild(&mut self)
     where
         T: Clone + PartialOrder + Ord,
+        requires old(self).wf(),
+        ensures self.wf(),
     {
-        for time in self.frontier.drain(..) {
+        // [port, D2, T3] `Vec::drain(..)` has no vstd spec: the shim's `drain_vec` (the same drain).
+        for time in crate::ports::timely::shims::smallvec::drain_vec(&mut self.frontier)
+            invariant self.updates.wf(), self.changes.wf(),
+        {
             self.changes.update(time, -1);
         }
 
         // build new frontier using strictly positive times.
         // as the times are sorted, we don't need to worry that we might displace frontier elements.
-        for time in self.updates.iter().filter(|x| x.1 > 0) {
-            if !self.frontier.iter().any(|f| f.less_equal(&time.0)) {
-                self.frontier.push(time.0.clone());
+        // [port, D2, T3] `.filter(|x| x.1 > 0)` has no vstd spec: the test inside the loop.
+        for time in self.updates.iter()
+            invariant self.changes.wf(),
+        {
+            if time.1 > 0 {
+                if !self.frontier.iter().any(|f| f.less_equal(&time.0)) {
+                    self.frontier.push(time.0.clone());
+                }
             }
         }
 
-        for time in self.frontier.iter() {
+        for time in self.frontier.iter()
+            invariant self.updates.wf(), self.changes.wf(),
+        {
             self.changes.update(time.clone(), 1);
         }
     }
@@ -618,20 +727,26 @@ impl<T> MutableAntichain<T> {
     where
         T: PartialEq<O>,
     {
-        self.updates
-            .unstable_internal_updates()
-            .iter()
-            .filter(|td| td.0.eq(query_time))
-            .map(|td| td.1)
-            .sum()
+        // [port, D2, T3] the `filter` / `map` / `sum` chain as a loop; [T8] the sum wraps as the
+        // original's `sum()` does in release (the bound on counts is the coupling's, finding D2-1).
+        let mut sum: i64 = 0;
+        for td in self.updates.unstable_internal_updates().iter() {
+            if td.0.eq(query_time) {
+                sum = crate::ports::timely::shims::num::wrapping_add_i64(sum, td.1);
+            }
+        }
+        sum
     }
 
     /// Reports the updates that form the frontier. Returns an iterator of timestamps and their frequency.
     ///
     /// Rebuilds the internal representation before revealing times and frequencies.
-    pub fn updates(&mut self) -> impl Iterator<Item=&(T, i64)>
+    // [port, D2, T3] `impl Iterator` in a return type is not accepted by Verus: the concrete iterator.
+    pub fn updates<'a>(&'a mut self) -> std::slice::Iter<'a, (T, i64)>
     where
         T: Clone + PartialOrder + Ord,
+        requires old(self).wf(),
+        ensures self.wf(),
     {
         self.rebuild();
         self.updates.iter()
@@ -639,7 +754,9 @@ impl<T> MutableAntichain<T> {
 }
 
 impl<T> Default for MutableAntichain<T> {
-    fn default() -> Self {
+    fn default() -> (r: Self)
+        ensures r.wf(),
+    {
         Self::new()
     }
 }
@@ -661,26 +778,39 @@ pub trait MutableAntichainFilter<T: PartialOrder+Ord+Clone> {
     ///
     /// assert!(changes == vec![(1, -1), (2, 1)]);
     /// ```
-    fn filter_through(self, antichain: &mut MutableAntichain<T>) -> crate::ports::timely::shims::smallvec::Drain<'_, [(T,i64); 2]>;
+    // [port, D2, T3] `'_` named; the blanket impl is over `Iterator` (callers add `.into_iter()`).
+    fn filter_through<'a>(self, antichain: &'a mut MutableAntichain<T>) -> crate::ports::timely::shims::smallvec::Drain<'a, [(T,i64); 2]>
+        requires old(antichain).wf(),
+        ensures antichain.wf();
 }
 
-impl<T: PartialOrder+Ord+Clone, I: IntoIterator<Item=(T,i64)>> MutableAntichainFilter<T> for I {
-    fn filter_through(self, antichain: &mut MutableAntichain<T>) -> crate::ports::timely::shims::smallvec::Drain<'_, [(T,i64); 2]> {
+impl<T: PartialOrder+Ord+Clone, I: Iterator<Item=(T,i64)>> MutableAntichainFilter<T> for I {
+    fn filter_through<'a>(self, antichain: &'a mut MutableAntichain<T>) -> crate::ports::timely::shims::smallvec::Drain<'a, [(T,i64); 2]> {
         antichain.update_iter(self)
     }
 }
 
+} // verus!
+
+// [port, D2] The std conversion traits stay outside `verus!`; [T3] the
+// `.map(|time| (time, 1))` closures become a materialized `Vec` of pairs
+// (one `update_iter` call, as in the original), and `.into_iter()` is added.
+
 impl<T: PartialOrder+Ord+Clone> From<Antichain<T>> for MutableAntichain<T> {
     fn from(antichain: Antichain<T>) -> Self {
         let mut result = MutableAntichain::new();
-        result.update_iter(antichain.into_iter().map(|time| (time, 1)));
+        let mut pairs = Vec::new();
+        for time in antichain.into_iter() { pairs.push((time, 1)); }
+        result.update_iter(pairs.into_iter());
         result
     }
 }
 impl<'a, T: PartialOrder+Ord+Clone> From<AntichainRef<'a, T>> for MutableAntichain<T> {
     fn from(antichain: AntichainRef<'a, T>) -> Self {
         let mut result = MutableAntichain::new();
-        result.update_iter(antichain.into_iter().map(|time| (time.clone(), 1)));
+        let mut pairs = Vec::new();
+        for time in antichain.into_iter() { pairs.push((time.clone(), 1)); }
+        result.update_iter(pairs.into_iter());
         result
     }
 }
@@ -694,16 +824,25 @@ where
         I: IntoIterator<Item=(T, i64)>,
     {
         let mut result = Self::new();
-        result.update_iter(iterator);
+        result.update_iter(iterator.into_iter());
         result
     }
 }
+
+verus! {
 
 /// A wrapper for elements of an antichain.
 #[derive(Debug)]
 pub struct AntichainRef<'a, T: 'a> {
     /// Elements contained in the antichain.
     frontier: &'a [T],
+}
+
+impl<'a, T: 'a> View for AntichainRef<'a, T> {
+    type V = Seq<T>;
+    closed spec fn view(&self) -> Seq<T> {
+        self.frontier@
+    }
 }
 
 impl<'a, T: 'a> Clone for AntichainRef<'a, T> {
@@ -717,7 +856,9 @@ impl<'a, T: 'a> AntichainRef<'a, T> {
     ///
     /// This method does not check that this antichain has any particular properties, for example
     /// that there are no elements strictly less than other elements.
-    pub fn new(frontier: &'a [T]) -> Self {
+    pub fn new(frontier: &'a [T]) -> (r: Self)
+        ensures r@ == frontier@,
+    {
         Self {
             frontier,
         }
@@ -733,9 +874,12 @@ impl<'a, T: 'a> AntichainRef<'a, T> {
     /// let frontier = AntichainRef::new(&[1u64]);
     /// assert_eq!(frontier.to_owned(), Antichain::from_elem(1u64));
     ///```
-    pub fn to_owned(&self) -> Antichain<T> where T: Clone {
+    pub fn to_owned(&self) -> (r: Antichain<T>) where T: Clone
+        ensures r@.len() == self@.len(),
+    {
+        // [port, D2, T3] `.into()` (the shim's `From<&[T]>`, outside `verus!`) as the shim's `from_slice`.
         Antichain {
-            elements: self.frontier.into()
+            elements: SmallVec::from_slice(self.frontier)
         }
     }
 }
@@ -777,6 +921,9 @@ impl<T> AntichainRef<'_, T> {
     }
 }
 
+} // verus!
+
+// [port, D2] Equality stays outside `verus!` (as for `Antichain`).
 impl<T: PartialEq> PartialEq for AntichainRef<'_, T> {
     fn eq(&self, other: &Self) -> bool {
         // Lengths should be the same, with the option for fast acceptance if identical.
@@ -790,6 +937,8 @@ impl<T: PartialEq> PartialEq for AntichainRef<'_, T> {
 
 impl<T: Eq> Eq for AntichainRef<'_, T> { }
 
+verus! {
+
 impl<T: PartialOrder> PartialOrder for AntichainRef<'_, T> {
     fn less_equal(&self, other: &Self) -> bool {
         other.iter().all(|t2| self.iter().any(|t1| t1.less_equal(t2)))
@@ -800,7 +949,10 @@ impl<T: TotalOrder> TotalOrder for AntichainRef<'_, T> { }
 
 impl<T: TotalOrder> AntichainRef<'_, T> {
     /// Return a reference to the at most one element the antichain contains.
-    pub fn as_option(&self) -> Option<&T> {
+    // [port, D2] the `debug_assert!` is the precondition (prove-or-find).
+    pub fn as_option(&self) -> Option<&T>
+        requires self@.len() <= 1,
+    {
         debug_assert!(self.len() <= 1);
         self.frontier.last()
     }
@@ -808,10 +960,14 @@ impl<T: TotalOrder> AntichainRef<'_, T> {
 
 impl<T> ::std::ops::Deref for AntichainRef<'_, T> {
     type Target = [T];
-    fn deref(&self) -> &Self::Target {
+    fn deref(&self) -> (r: &[T])
+        ensures r@ == self@,
+    {
         self.frontier
     }
 }
+
+} // verus!
 
 impl<'a, T: 'a> ::std::iter::IntoIterator for &'a AntichainRef<'a, T> {
     type Item = &'a T;

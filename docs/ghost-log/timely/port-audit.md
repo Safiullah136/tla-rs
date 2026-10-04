@@ -63,6 +63,7 @@ modules enter `verus!` and the subset restrictions bite (as T3–T6 did for raft
 | worklist heap | T12 | `BinaryHeap<Reverse<_>>` → a port-owned heap with a specification | 7 sites (`subgraph.rs` 4, `reachability.rs` 3) | 0 (D2) | the worklist is `propagate_all`'s hot loop; measured when it lands |
 | child interface | T13 | `Rc<RefCell<SharedProgress<T>>>` between a `Subgraph` and its children, and `Box<dyn Schedule>` / `Box<dyn Operate>` → a trusted child interface with the operator contract (G5) as its specification | 22 `Rc<RefCell` / `borrow` sites, 8 `dyn` | 0 (D2/D3; at D1 the originals compile as external code) | none: the same objects, behind a trait |
 | peekable iteration | T14 | `itertools::peeking_take_while` in `propagate_all` step 1 → `shims::itertools::Itertools` (the same method on `Peekable`) at D1; index loops at D2 | 1 site, 2 uses | 0 (shim) | equivalent |
+| types Verus cannot see as `Clone` | T15 | `()` → `Root` as the root timestamp; `Duration` timestamp impls external; no tuple `Timestamp` impl | 3 impl groups | D2 (2026-10-04) | the same values and orders; §4.3 |
 
 **Pre-port probe (2026-10-03, `scripts/raftrs_compat_probe.py third_party/timely/timely/src/progress`,
 `cfg(test)` excluded)**: the progress module is 2,141 lines of code (3,981 physical). Iterator chains
@@ -97,8 +98,10 @@ are behind shims and Verus treats code outside `verus!` as external (rustc compi
 
 | Shim | Stands for | What it does | Contract / trust (roadmap §3.2) |
 |---|---|---|---|
-| `shims::columnar` | `columnar::{Vecs, Slice, Index, Len, IterOwn, Columnar}` | the same layout and index arithmetic as columnar 0.13.2 | a data structure of the port (T11), verified in D2 |
-| `shims::smallvec` | `smallvec::{SmallVec, Drain, IntoIter}` | a `Vec` behind SmallVec's interface | a data structure of the port (T10), verified in D2 through vstd's `Vec` |
+| `shims::columnar` | `columnar::{Vecs, Slice, Index, Len, IterOwn, Columnar}` | the same layout and index arithmetic as columnar 0.13.2; **D2: `Vecs` inside `verus!`** with specs for the two nestings the tracker uses (`wf`: monotone offsets inside `values`; `spec_len` / `spec_ports` / `spec_entries`) and the verified readers `get1` / `get2` (bounds-checked index arithmetic). The `Index` / `Len` / `Slice` / `IterOwn` machinery that builds the lists stays outside, used by the trusted constructor only | a data structure of the port (T11) |
+| `shims::collections` | `std::collections::BinaryHeap`, `std::cmp::Reverse`, `Some(x).into_iter()`, `Vec::sort_unstable_by_key`, `binary_search_by_key(..).ok()` | **D2 (T12)**: `BinaryHeap` opaque with a sequence view (`push` appends; `pop` / `peek` return some element; the least, by `Reverse`'s order, is D3's statement); `Reverse` as a plain struct Verus can see (its `Ord` outside); `Once` (the one-element iterator); the two `Vec` operations with permutation / position contracts | trusted one-liners, each the original std call |
+| `shims::smallvec` | `smallvec::{SmallVec, Drain, IntoIter}` | a `Vec` behind SmallVec's interface; **D2: inside `verus!`** with `View` to `Seq`, reads through `Deref` to `Vec` (vstd's specs), writes through `DerefMut` (final-style contract); `Drain` / `IntoIter` are opaque wrappers of std's with vstd's iterator spec (`remaining`, `decrease`) and a trusted `next` | a data structure of the port (T10). Trusted one-liners (`external_body`, each the original std call): `from_buf`, `drain(..)`, `sort_unstable_by_first` (a permutation), `retain_nonzero` (`filter`), `Drain::next` / `IntoIter::next`; `extend` of a generic iterator is verified (`exec_allows_no_decreases_clause`: a generic iterator has no measure) |
+| `shims::num` | — | `wrapping_add_i64`: `i64::wrapping_add` with the contract "the sum when it fits" | T8 (D2): the one accumulation the original does with `+=` on deltas; see §4.3 |
 | `shims::serde` | `Serialize`, `Deserialize` | marker traits | none (no code is generated) |
 | `shims::itertools` | `Itertools::peeking_take_while` on `Peekable` | the same semantics | a data structure of the port (T14); gone at D2 |
 | `shims::columnation` | `Columnation`, `Region` | the trait signatures `order.rs` implements | unused by the port |
@@ -145,6 +148,134 @@ Every rewrite is on a `use` line, a path inside a type or expression (`crate::�
 |---|---|---|
 | `mod.rs` | 31 | the module tree and the two crate-level items (`ExchangeData`, `Bincode`) of timely's `lib.rs` the progress module reaches |
 | `shims.rs` | 941 | §3.2 |
+
+### 4.3 D2: modules into `verus!` (exec-layer obligations; started 2026-10-04)
+
+D2 = move the modules into `verus!` one by one and discharge the exec obligations (overflow /
+out-of-bounds / unwrap / panic), with no protocol ghost code (the raft-rs A2 shape, `../raftrs/port-audit.md`
+§5). Every edit carries a `[port, D2, T<n>]` comment at the site. Contracts added are the smallest that
+let the module and its callers verify: a `View` (the batch as its sequence of pairs), a `wf` (the clean
+prefix is a prefix), and `requires`/`ensures` on `wf` and lengths. Functional specifications (what
+`compact` computes) are D3's, when the coupling needs them.
+
+**Mechanism decisions**, each backed by a probe on the pinned Verus (scratch files, not in the repo):
+
+- The shim's `SmallVec` methods that stand in for unspecified `Vec` ones keep the original names and
+  signatures (`sort_unstable_by(f)`, `sort()`, `retain(f)`, `drain(..)`, `extend(it)`), so the call
+  sites stay verbatim; their contracts are the weakest useful ones (a permutation; a subsequence;
+  emptied; a longer vector). The one exception is `Vec::drain(..)` on a plain `Vec` (`drain_vec`).
+- `SmallVec` enters `verus!` as a `Vec` with a `View`; a type outside `verus!` could not be reasoned
+  about, and an alias to `Vec` would break `SmallVec::new()` inference at every construction site.
+  Reads through `Deref` verify against vstd's `Vec` specs unchanged (`self.updates[i]`, `.len()`,
+  `.is_empty()`, `.iter()`); element writes (`self.updates[i].1 = 0`) go through a `DerefMut` whose
+  contract is in the final style (`#[verifier::deprecated_postcondition_mut_ref_style(false)]` on that
+  one function; the crate is otherwise in the old style).
+- vstd has no `Vec::drain`, `retain`, `sort_unstable_by`, `extend<I>` or `Vec::from([T; N])`; each is a
+  shim method with a one-line trusted body (§3.2). The iterator types are our own wrappers because the
+  orphan rule forbids implementing vstd's `IteratorSpecImpl` for std's `Drain`; a wrapper struct holding
+  an external type is `#[verifier::external_body]` (opaque) with `reject_recursive_types`.
+- `#[derive(Clone)]` gets no specification from Verus (warning `autoderive_clone_without_spec`): `Clone` is
+  hand-written with vstd's `cloned` per element. `Debug`, `Eq`, `PartialEq` derives are fine on a struct
+  whose fields implement them, but on `SmallVec<A>` the derive would bound `A` rather than `A::Item`, so
+  those three are hand-written outside `verus!` (as they were).
+- A bound on an associated-type projection (`A::Item: Clone`) is not resolved by Verus at call sites
+  ("does not recognize this trait bound"): `Clone for SmallVec<[T; N]>` is stated over arrays.
+- `#[verifier::truncate]` applies to the cast only, not to the addition inside it, so a wrapping `+=` needs
+  `wrapping_add`; vstd specifies it for unsigned types only, hence `shims::num::wrapping_add_i64`.
+- A private field cannot appear in a `pub` contract: `spec_clean()` exposes `clean`.
+- Verus rejects `'_` in return types and `mut self` receivers (both seen in raft-rs A2 as well).
+- **T15 (new class): types Verus cannot see as `Clone`.** Verus's trait-conflict checker knows `Clone`
+  only for types vstd specifies; the built-in impls for `()`, tuples and `Duration` are not among them and
+  `assume_specification` cannot name a built-in impl ("verus_builtin impl 'Misc'"). A trait with a `Clone`
+  supertrait (`Timestamp`) therefore cannot be implemented for them anywhere in the crate, `#[verifier::
+  external]` included. Consequences, each a few lines: the root scope's timestamp is the unit struct
+  `Root` (one value, prints `()`), `Duration` timestamps are `external` impls, and the pair timestamp
+  `(TOuter, TInner)` has no `Timestamp` impl in the port (`Product` is the pair the progress module
+  uses). The fork (D5) spells `Root` where timely spells `()`.
+- `Any` as a supertrait makes Verus panic (`compute_dyn_compatibility: missing trait Any`) until the trait
+  is declared with `external_trait_specification` (`ExAny: 'static`).
+- A `macro_rules!` body cannot carry Verus syntax (`-> (r: T)`, `ensures`): the twelve `CheckedAdd` impls
+  are written out.
+- **`IntoIterator` bounds become `Iterator`** (`extend`, `update_iter`, the `MutableAntichainFilter` blanket):
+  Verus does not resolve `<I as IntoIterator>::IntoIter`, and a `for` over a generic iterator fails its
+  implicit invariant, so the loops are `while let Some(x) = it.next()` under `exec_allows_no_decreases_clause`
+  (a generic iterator has no measure). Callers add `.into_iter()` (4 sites); `Some(x).into_iter()` has no
+  vstd spec at all (`core::option::IntoIter`), hence the shim's `once(x)`.
+- A `for` over our own iterator types needs `IteratorSpec::decrease(&it) is Some` in the producing function's
+  contract (`Drain`, `VecDrain`, `ChangeBatch::iter`); iterators without a measure (`PortIter`, `Run`, `Once`)
+  declare `obeys_prophetic_iter_laws = false` and are consumed by `while let` only.
+- Verified `for` loops over a slice read each element by index (`for k in 0..entries.len()`, `&entries[k]`):
+  the index is what relates the element to the list's specification (`spec_entries(n, p)[k]`). The
+  original's `for entry in slice.iter()` is the same traversal.
+- A loop invariant that mentions `self` while a field of `self` is mutably borrowed is rejected by the borrow
+  checker ("cannot borrow `(Verus spec self)`"). `propagate_all` holds `&mut per_operator[n].targets[p]`
+  across its inner loops, so the tracker's frame is a spec function over the other fields
+  (`frame_parts(shape, nodes, edges, ..., worklist)`), and the operator shape is snapshotted in a ghost
+  variable (`shape_of(per_operator@)`) before the borrow.
+- Facts about a closure parameter are lost inside a loop body: the closure's precondition is restated as the
+  loop invariant (`map_into`, `map_pointwise`); a `FnOnce` argument needs `requires f.requires((x,))`.
+- Implementing `From` inside `verus!` requires `FromSpecImpl` (vstd's `From` contract: `ret == from_spec(v)`).
+- `clone_from` is not supported inside `verus!`: `Antichain`'s override is `external_body` (it reuses the buffer).
+- `vec![x; n]` gives only `cloned(x, v[i])` (which admits `strictly_cloned`, an uninterpreted relation), so
+  well-formedness of the elements is not derivable: the sites that need it push `n` fresh values instead.
+
+| Module | Status | Items | Edits (site-tagged) | Verbatim |
+|---|---|---|---|---|
+| `shims::smallvec`, `shims::num` | verified 2026-10-04 | 16 | the shim's own file (§3.2) | — |
+| `progress/change_batch.rs` | **verified 2026-10-04** | 13 fns, 0 errors, 0 trigger notes | `verus!` wrapper; `View`, `wf`, `spec_clean`, hand-written `Clone` (T4); `iter` / `drain` lifetimes named (T3); `into_inner(mut self)` → `let mut this = self` (T3); `sort_unstable_by` and `retain` are the shim's methods, the calls verbatim (T6 / T3); `+=` on the delta → `wrapping_add_i64` (T8, below); `maintain_bounds` requires `wf` | see the table below |
+| `order.rs` | **verified 2026-10-04** | 0 errors | three `verus!` blocks (the traits and integer orders; `Product`; the tuple order), `Debug for Product` and the columnation region outside; hand-written `Clone for Product` (T4); `and_then` / `map` closures → `match` (T3, 4 sites); tuple-pattern parameters → bindings (T3, 2 sites); the tuple `Timestamp` / `PathSummary` / `Refines` impls left out (T15, 46 lines) | |
+| `progress/timestamp.rs` | **verified 2026-10-04** | 0 errors | `verus!`; `()` → `Root` (T15); `checked_add` → `shims::num::CheckedAdd` (T8, 2 sites in the macro); `_` parameters named (T3); `Duration` impls outside `verus!` (`#[verifier::external]`, T15); `Any` declared to Verus (`shims::ExAny`); `ExchangeData` into `verus!` | |
+| `progress/frontier.rs` | **verified 2026-10-04** | 0 errors | six `verus!` blocks (equality, hashing, the std conversion traits and `IntoIterator` outside); `View`s for `Antichain` / `AntichainRef` (the element sequence), `wf` for `MutableAntichain` (its two batches); hand-written `Clone` (T4; `clone_from` kept as a trusted override); `IntoIterator` bounds → `Iterator` on `extend`, `update_iter` and the `MutableAntichainFilter` blanket, with `.into_iter()` at the callers (T3; 2 sites in reachability.rs, the `From` / `FromIterator` impls); generic-iterator `for` → `while let` (T3, 2); `'_` and `impl Iterator` return types named / made concrete (T3, 5); `&self[..]` → the slice, `vec![x]` → a push, `.into()` → `from_slice`, `.filter()` → a test in the loop, the `count_for` chain → a loop with `wrapping_add_i64` (T3/T8); `Vec::drain(..)` → `drain_vec` (T3); `insert_with` requires its closure's precondition; `into_option` / `as_option`: the `debug_assert!(len <= 1)` is now the precondition (below) | |
+| `progress/mod.rs` | **verified 2026-10-04** | 0 errors | `Location` / `Port` / `Source` / `Target` and their `From` conversions in `verus!`; constructors get `ensures`; `FromSpecImpl` for the two conversions (vstd's `From` contract asks for the conversion's spec) | |
+| `progress/operate.rs` | **verified 2026-10-04** (connectivity types, `FrontierInterest`, `SharedProgress`; the `Operate` trait stays outside until subgraph.rs, T13) | 0 errors | hand-written `Clone`s (T4); `freeze`: `mut self` → a local, `sort_unstable_by_key(|(port, _)| *port)` → the shim's with `|e| e.0`, the `Some((last, antichain)) if ..` pattern on a `&mut` pair → a binding, `for element in summary` → `summary.drain()` (T3); `iter_ports`'s `impl Iterator` + `map` → the `PortIter` struct (the same items); `get`'s `binary_search_by_key(..).ok().map(..)` → the shim's search + match; `SharedProgress::new`'s `vec![ChangeBatch::new(); n]` → `new_batches` (pushes; vstd's `vec![x; n]` spec knows only "clones"); `spec_entries` / `spec_len` accessors; `SharedProgress::wf` | |
+| `progress/reachability.rs` | **verified 2026-10-04** (`Builder`, `PerOperator`, `PortInformation`, `Tracker`, **`propagate_all`**); trusted: `Builder::build`, `is_acyclic`, `Tracker::allocate_from`, `log_changes`, `connectivity_ports_below`; outside `verus!`: `build_nested_vecs`, `BinaryRuns`, `summarize_outputs`, `logging`, `Drop` | 37 items, 0 errors | `BinaryHeap` / `Reverse` → the shim's (T12); `peekable()` + `peeking_take_while(..).map(..)` → the runs read in place from the compacted batch (`compact`, `unstable_internal_updates`, `clear`: what `drain` does) with the `Run` iterator yielding the `(time, diff)` pairs (T14); columnar's `(&x).get(n).get(p).into_index_iter()` → `get2(n, p)` + index loops (T11 / T3); `+=` on `total_counts` / `cap_counts` / `diff` → `wrapping_add_i64` (T8, finding D2-1); `peek().map(..).unwrap_or(false)` → a match; `Some(x).into_iter()` → `once(x)`; `&mut v[..]` → `as_mut_slice`; `vec![PortInformation::new(); n]` → pushes; the `debug_assert`s of `add_node` / `add_edge` → preconditions (the runtime checks stay; the connectivity check through a trusted helper); `Tracker::wf` (below), `Builder::wf`, `PerOperator::wf`, `PortInformation::wf`; `update_*` require the location in range | |
+| `progress/stamp.rs` | **verified 2026-10-04** | 0 errors | `verus!` (the `FromIterator` impl outside); `View`; hand-written `Clone` (T4); `[..]` → the slice, `'_` named, `reduce` → a loop, `unwrap_or_else(|| panic!)` → a match whose `panic!` makes "a singleton" the precondition, argument-position `impl FnMut` → type parameters whose precondition is required of every element and restated as the loop invariant, `.iter().map().collect()` → a loop of pushes (T3); `partition_point` is the shim's method, the call verbatim | |
+| `progress/subgraph.rs`, `progress/broadcast.rs` | next (T13) | | | |
+
+Verbatim after D2 so far (`scripts/port_diff_timely.sh`; header lines excluded; "added" lines are
+contracts, invariants, the `verus!` wrappers and the site comments):
+
+| Module | Verbatim | Changed / added |
+|---|---|---|
+| `order.rs` | 77.8% | 58 of 261 lines changed, 67 added (46 of the changed lines are the tuple `Timestamp` impls left out, T15) |
+| `progress/mod.rs` | 92.5% | 8 of 106 lines changed, 39 added |
+| `progress/timestamp.rs` | 92.0% | 14 of 175 lines changed, 70 added |
+| `progress/change_batch.rs` | 92.5% | 24 of 319 lines changed, 164 added |
+| `progress/frontier.rs` | 92.7% | 63 of 867 lines changed, 219 added |
+| `progress/stamp.rs` | 85.9% | 26 of 184 lines changed, 93 added |
+| `progress/operate.rs` | 88.7% | 23 of 204 lines changed, 146 added |
+| `progress/reachability.rs` | 88.7% | 118 of 1040 lines changed, 492 added (`propagate_all` rewritten around the in-place runs and index loops; the specs are 170 of the added lines) |
+| **All ten files** | **91.1%** | (`subgraph.rs` and `broadcast.rs` are at their D1 values) |
+
+raft-rs's A2 ended at 91% on the same measure.
+
+**The tracker's well-formedness (D2).** `Tracker::wf` is: the four nested lists (`nodes`, `edges`,
+`target_summaries`, `source_summaries`) have the operators' shape (one inner list per port, offsets
+monotone), every index they hold is in range (an output port below the operator's output count, a scope
+output below `output_changes.len()`, an edge target in range), every batch and every port's two
+antichains are well-formed, and every pending change and every worklist entry names a location in range.
+`propagate_all` requires and ensures it; the obligations it discharges are the indexings of the original
+(`per_operator[node].targets[port]`, `output_changes[output]`, the nested lists) and the `unwrap` after a
+successful `peek`. The constructor `allocate_from` ensures it and is **trusted at D2** (with `build`,
+`is_acyclic` and the summary computation `summarize_outputs` / `BinaryRuns`, all construction-time code
+written as iterator chains): the trusted-base rows this adds are listed in §3.2 and are what D3 must
+either verify or state as the constructor's contract (the dataflow's path summaries).
+
+**Obligation D2-2 (Antichain::into_option / as_option, AntichainRef::as_option).** The original's
+`debug_assert!(self.len() <= 1)` ("an antichain of a total order has at most one element") is the
+method's precondition in the port: a caller must show the antichain it hands over has at most one
+element. Inside the port that fact follows from the antichain invariant (pairwise incomparable
+elements) and the total-order law, neither of which is stated at D2; the callers (reachability /
+subgraph, when they enter `verus!`) will carry the obligation until D3 states the invariant. Not a bug
+finding; a debug check turned into a proof obligation, as D2 intends.
+
+**Finding D2-1 (ChangeBatch::compact).** `self.updates[i+1].1 += self.updates[i].1` accumulates
+`i64` deltas with no bound: with 2^63 outstanding counts at one time the sum overflows. The original
+wraps in release and panics in debug; the port calls `wrapping_add_i64`, so its release behaviour is
+the original's and the verifier sees exactly what is known (the sum, when it fits). Nothing in this
+module bounds the counts; the bound is the coupling's (D3: a count is the number of messages or
+capabilities at a pointstamp, finite and small in any run the spec describes). Not a bug of the
+original in practice; recorded because the verifier made the missing bound explicit.
 
 ## 5. Compile status (D1 acceptance)
 
@@ -241,6 +372,13 @@ ns per operation. Reading:
 4. **Toolchain checked.** cargo uses rustc 1.98.0; Verus's `--compile` uses its pinned rustc 1.97.1. The
    original rebuilt with rustc 1.97.1 (`origbench/target-1971`) reproduces the original column within 2%, so
    the compiler is not a factor.
+
+**After D2's reachability work (2026-10-04).** The same table, re-run with `propagate_all` verified: every
+line within run-to-run noise of the D1 baseline (`Tracker::propagate_all` chain 16: 6,487 ns vs. 6,499 for
+`original+vecsmall`; chain 64: 30,382 vs. 29,751; `Subgraph::schedule` 8 toys: 2,508 vs. 2,571). The
+first cut of the shims cost 8–10% on the tracker until the shim methods (`BinaryHeap::push` / `pop` /
+`peek`, `get2`, `wrapping_add_i64`, the `Run` and `Once` iterators) carried `#[inline]`, which the std
+methods they stand for have. The differential test stays at 40/40.
 
 ### 6.3 Still planned (D5)
 

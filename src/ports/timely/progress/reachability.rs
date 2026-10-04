@@ -80,8 +80,8 @@
 //! assert_eq!(results[2], ((Location::new_target(2, 0), 17), -1));
 //! ```
 
-use std::collections::BinaryHeap;
-use std::cmp::Reverse;
+// [port, D2, T12] std's heap and `Reverse`, as the shim's (the worklist is a verified-code value).
+use crate::ports::timely::shims::collections::{BinaryHeap, Reverse};
 
 use crate::ports::timely::shims::columnar::{Vecs, Index as ColumnarIndex};
 
@@ -92,6 +92,8 @@ use crate::ports::timely::progress::{Location, Port};
 use crate::ports::timely::progress::operate::{Connectivity, PortConnectivity, PortConnectivityBuilder};
 use crate::ports::timely::progress::frontier::{Antichain, MutableAntichain};
 use crate::ports::timely::progress::timestamp::PathSummary;
+use crate::ports::timely::shims::smallvec::SmallVec;
+use vstd::prelude::*;
 
 /// Build a `Vecs<Vecs<Vec<S>>>` from nested iterators.
 ///
@@ -106,6 +108,21 @@ fn build_nested_vecs<S>(nodes: impl Iterator<Item = impl Iterator<Item = impl It
     }
     result
 }
+
+// [port, D2] Inside `verus!` (ledger: docs/ghost-log/timely/port-audit.md §4.3): the builder,
+// the tracker and `propagate_all`; the constructor and the summary computation are trusted (below).
+verus! {
+
+/// [port, D2] The second `debug_assert` of `Builder::add_node`, verbatim, as a trusted helper:
+/// every port a connectivity names is below `outputs`.
+#[verifier::external_body]
+fn connectivity_ports_below<TS>(summary: &Connectivity<TS>, outputs: usize) -> (r: bool)
+    ensures r == (forall|i: int, j: int| 0 <= i < summary@.len() && 0 <= j < summary@[i].spec_entries().len()
+        ==> (#[trigger] summary@[i].spec_entries()[j]).0 < outputs),
+{
+    summary.iter().all(|os| os.iter_ports().all(|(o,_)| o < outputs))
+}
+
 
 /// A topology builder, which can summarize reachability along paths.
 ///
@@ -148,7 +165,8 @@ fn build_nested_vecs<S>(nodes: impl Iterator<Item = impl Iterator<Item = impl It
 /// // Summarize reachability information.
 /// let (tracker, _) = builder.build(None);
 /// ```
-#[derive(Clone, Debug)]
+// [port, D2, T4] `Clone` is written by hand below (Verus does not specify a derived Clone).
+#[derive(Debug)]
 pub struct Builder<T: Timestamp> {
     /// Internal connections within hosted operators.
     ///
@@ -166,9 +184,28 @@ pub struct Builder<T: Timestamp> {
 }
 
 impl<T: Timestamp> Builder<T> {
+    /// [D2] The three lists describe the same operators; every operator's edge list has one
+    /// entry per output.
+    pub open spec fn wf(&self) -> bool {
+        &&& self.nodes@.len() == self.shape@.len()
+        &&& self.edges@.len() == self.shape@.len()
+        &&& forall|n: int| 0 <= n < self.shape@.len() ==> (#[trigger] self.edges@[n])@.len() == self.shape@[n].1
+    }
+}
+
+impl<T: Timestamp> Clone for Builder<T> {
+    fn clone(&self) -> Self {
+        Builder { nodes: self.nodes.clone(), edges: self.edges.clone(), shape: self.shape.clone() }
+    }
+}
+
+
+impl<T: Timestamp> Builder<T> {
 
     /// Create a new empty topology builder.
-    pub fn new() -> Self {
+    pub fn new() -> (r: Self)
+        ensures r.wf(), r.shape@.len() == 0,
+    {
         Builder {
             nodes: Vec::new(),
             edges: Vec::new(),
@@ -179,13 +216,28 @@ impl<T: Timestamp> Builder<T> {
     /// Add links internal to operators.
     ///
     /// This method overwrites any existing summary, instead of anything more sophisticated.
-    pub fn add_node(&mut self, index: usize, inputs: usize, outputs: usize, summary: Connectivity<T::Summary>) {
+    // [port, D2] The two `debug_assert`s are the preconditions (prove-or-find); the runtime checks stay,
+    // the second through a trusted helper (its iterator chain has no vstd spec).
+    pub fn add_node(&mut self, index: usize, inputs: usize, outputs: usize, summary: Connectivity<T::Summary>)
+        requires old(self).wf(), index < usize::MAX,
+            inputs == summary@.len(),
+            forall|i: int, j: int| 0 <= i < summary@.len() && 0 <= j < summary@[i].spec_entries().len()
+                ==> (#[trigger] summary@[i].spec_entries()[j]).0 < outputs,
+        ensures self.wf(), self.shape@.len() > index, self.shape@[index as int] == (inputs, outputs),
+            self.shape@.len() as int == if old(self).shape@.len() > index { old(self).shape@.len() as int } else { index + 1 },
+    {
 
         // Assert that all summaries exist.
         debug_assert_eq!(inputs, summary.len());
-        debug_assert!(summary.iter().all(|os| os.iter_ports().all(|(o,_)| o < outputs)));
+        debug_assert!(connectivity_ports_below(&summary, outputs));
 
-        while self.nodes.len() <= index {
+        while self.nodes.len() <= index
+            invariant self.wf(), index < usize::MAX,
+                self.shape@.len() >= old(self).shape@.len(),
+                self.shape@.len() <= old(self).shape@.len() || self.shape@.len() <= index + 1,
+                forall|n: int| 0 <= n < old(self).shape@.len() ==> self.shape@[n] == old(self).shape@[n],
+            decreases index + 1 - self.nodes@.len(),
+        {
             self.nodes.push(Vec::new());
             self.edges.push(Vec::new());
             self.shape.push((0, 0));
@@ -202,7 +254,13 @@ impl<T: Timestamp> Builder<T> {
     ///
     /// This method does not check that the associated nodes and ports exist. References to
     /// missing nodes or ports are discovered in `build`.
-    pub fn add_edge(&mut self, source: Source, target: Target) {
+    // [port, D2] The two `debug_assert`s are the preconditions (prove-or-find); the runtime checks stay.
+    pub fn add_edge(&mut self, source: Source, target: Target)
+        requires old(self).wf(),
+            source.node < old(self).shape@.len(), source.port < old(self).shape@[source.node as int].1,
+            target.node < old(self).shape@.len(), target.port < old(self).shape@[target.node as int].0,
+        ensures self.wf(), self.shape@ == old(self).shape@,
+    {
 
         // Assert that the edge is between existing ports.
         debug_assert!(source.port < self.shape[source.node].1);
@@ -218,7 +276,12 @@ impl<T: Timestamp> Builder<T> {
     /// default summaries (a serious liveness issue).
     ///
     /// The optional logger information is baked into the resulting tracker.
-    pub fn build(self, logger: Option<logging::TrackerLogger<T>>) -> (Tracker<T>, Connectivity<T::Summary>) {
+    // [port, D2] Trusted at D2 (it prints on a cycle, then calls the trusted constructor); the
+    // postcondition is the tracker's well-formedness.
+    #[verifier::external_body]
+    pub fn build(self, logger: Option<logging::TrackerLogger<T>>) -> (r: (Tracker<T>, Connectivity<T::Summary>))
+        ensures r.0.wf(),
+    {
 
         if !self.is_acyclic() {
             println!("Cycle detected without timestamp increment");
@@ -286,6 +349,8 @@ impl<T: Timestamp> Builder<T> {
     ///
     /// assert!(builder.is_acyclic());
     /// ```
+    // [port, D2] A diagnostic (its result is printed); trusted at D2, outside the proof's concerns.
+    #[verifier::external_body]
     pub fn is_acyclic(&self) -> bool {
 
         // Dense per-location in-degree counts, with each node's targets and
@@ -393,6 +458,8 @@ impl<T: Timestamp> Default for Builder<T> {
 /// A `Tracker` tracks, for a fixed graph topology, the implications of
 /// pointstamp changes at various node input and output ports. These changes may
 /// alter the potential pointstamps that could arrive at downstream input ports.
+// [port, D2] `T` sits under the opaque logger type, which Verus treats as a non-positive position.
+#[verifier::reject_recursive_types(T)]
 pub struct Tracker<T:Timestamp> {
 
     /// Internal operator connectivity, columnar form of `Vec<Vec<PortConnectivity<T::Summary>>>`.
@@ -451,18 +518,47 @@ pub struct PerOperator<T: Timestamp> {
 }
 
 impl<T: Timestamp> PerOperator<T> {
+    /// [D2] Every port's antichains are well-formed.
+    pub open spec fn wf(&self) -> bool {
+        &&& forall|i: int| 0 <= i < self.targets@.len() ==> (#[trigger] self.targets@[i]).wf()
+        &&& forall|i: int| 0 <= i < self.sources@.len() ==> (#[trigger] self.sources@[i]).wf()
+    }
+}
+
+
+impl<T: Timestamp> PerOperator<T> {
     /// A new PerOperator bundle from numbers of input and output ports.
-    pub fn new(inputs: usize, outputs: usize) -> Self {
+    // [port, D2, T3] `vec![PortInformation::new(); n]` → `n` pushes of a fresh port (the same values;
+    // vstd's `vec![x; n]` spec says only that the elements are clones).
+    pub fn new(inputs: usize, outputs: usize) -> (r: Self)
+        ensures r.wf(), r.targets@.len() == inputs, r.sources@.len() == outputs, r.cap_counts == 0,
+    {
+        let mut targets: Vec<PortInformation<T>> = Vec::with_capacity(inputs);
+        for k in 0..inputs
+            invariant targets@.len() == k, forall|i: int| 0 <= i < k ==> (#[trigger] targets@[i]).wf(),
+        {
+            let port = PortInformation::new();
+            targets.push(port);
+            assert(targets@[k as int] == port);
+        }
+        let mut sources: Vec<PortInformation<T>> = Vec::with_capacity(outputs);
+        for k in 0..outputs
+            invariant sources@.len() == k, forall|i: int| 0 <= i < k ==> (#[trigger] sources@[i]).wf(),
+        {
+            let port = PortInformation::new();
+            sources.push(port);
+            assert(sources@[k as int] == port);
+        }
         PerOperator {
-            targets: vec![PortInformation::new(); inputs],
-            sources: vec![PortInformation::new(); outputs],
+            targets,
+            sources,
             cap_counts: 0,
         }
     }
 }
 
 /// Per-port progress-tracking information.
-#[derive(Clone)]
+// [port, D2, T4] `Clone` is written by hand below (Verus does not specify a derived Clone).
 pub struct PortInformation<T: Timestamp> {
     /// Current counts of active pointstamps.
     pub pointstamps: MutableAntichain<T>,
@@ -471,8 +567,26 @@ pub struct PortInformation<T: Timestamp> {
 }
 
 impl<T: Timestamp> PortInformation<T> {
+    /// [D2] Both antichains are well-formed.
+    pub open spec fn wf(&self) -> bool {
+        self.pointstamps.wf() && self.implications.wf()
+    }
+}
+
+impl<T: Timestamp> Clone for PortInformation<T> {
+    fn clone(&self) -> (r: Self)
+        ensures self.wf() ==> r.wf(),
+    {
+        PortInformation { pointstamps: self.pointstamps.clone(), implications: self.implications.clone() }
+    }
+}
+
+
+impl<T: Timestamp> PortInformation<T> {
     /// Creates empty port information.
-    pub fn new() -> Self {
+    pub fn new() -> (r: Self)
+        ensures r.wf(),
+    {
         PortInformation {
             pointstamps: MutableAntichain::new(),
             implications: MutableAntichain::new(),
@@ -488,7 +602,9 @@ impl<T: Timestamp> PortInformation<T> {
     /// are outstanding pointstamp updates that are strictly less than
     /// this pointstamp.
     #[inline]
-    pub fn is_global(&self, time: &T) -> bool {
+    pub fn is_global(&self, time: &T) -> bool
+        requires self.wf(),
+    {
         let dominated = self.implications.frontier().iter().any(|t| t.less_than(time));
         let redundant = self.implications.count_for(time) > 1;
         !dominated && !redundant
@@ -501,11 +617,136 @@ impl<T: Timestamp> Default for PortInformation<T> {
     }
 }
 
+/// [port, D2, T14] The run of changes at one location, as `peeking_take_while(..).map(..)`
+/// yielded it: `(time, diff)` for each entry of a slice of the compacted batch.
+struct Run<'a, K, T> {
+    items: &'a [((K, T), i64)],
+    pos: usize,
+}
+
+impl<'a, K, T: Clone> vstd::std_specs::iter::IteratorSpecImpl for Run<'a, K, T> {
+    open spec fn obeys_prophetic_iter_laws(&self) -> bool { false }
+    uninterp spec fn remaining(&self) -> Seq<Self::Item>;
+    uninterp spec fn will_return_none(&self) -> bool;
+    open spec fn decrease(&self) -> Option<nat> { None }
+    open spec fn peek(&self, index: int) -> Option<Self::Item> { None }
+}
+
+impl<'a, K, T: Clone> Iterator for Run<'a, K, T> {
+    type Item = (T, i64);
+    #[inline]
+    fn next(&mut self) -> (r: Option<(T, i64)>) {
+        if self.pos < self.items.len() {
+            let x = &self.items[self.pos];
+            self.pos = self.pos + 1;
+            Some((x.0.1.clone(), x.1))
+        } else {
+            None
+        }
+    }
+}
+
+impl<T: Timestamp> Tracker<T> {
+    /// [D2] The number of input and output ports of every operator.
+    pub open spec fn shape_of(ops: Seq<PerOperator<T>>) -> Seq<(int, int)> {
+        ops.map(|i: int, po: PerOperator<T>| (po.targets@.len() as int, po.sources@.len() as int))
+    }
+    pub open spec fn target_ok(shape: Seq<(int, int)>, t: Target) -> bool {
+        t.node < shape.len() && t.port < shape[t.node as int].0
+    }
+    pub open spec fn source_ok(shape: Seq<(int, int)>, s: Source) -> bool {
+        s.node < shape.len() && s.port < shape[s.node as int].1
+    }
+    pub open spec fn loc_ok(shape: Seq<(int, int)>, l: Location) -> bool {
+        l.node < shape.len() && match l.port {
+            Port::Target(p) => p < shape[l.node as int].0,
+            Port::Source(p) => p < shape[l.node as int].1,
+        }
+    }
+
+    /// [D2] What `propagate_all` keeps while one operator's port is borrowed, over the fields
+    /// themselves (a borrowed `per_operator` forbids mentioning `self`): the nested lists agree
+    /// with `shape`, every index they hold is in range, the batches are well-formed, and the
+    /// worklist holds only locations in range.
+    pub closed spec fn frame_parts(
+        shape: Seq<(int, int)>,
+        nodes: Vecs<Vecs<Vec<(usize, T::Summary)>>>,
+        edges: Vecs<Vecs<Vec<Target>>>,
+        target_summaries: Vecs<Vecs<Vec<(usize, T::Summary)>>>,
+        source_summaries: Vecs<Vecs<Vec<(usize, T::Summary)>>>,
+        output_changes: Vec<ChangeBatch<T>>,
+        target_changes: ChangeBatch<(Target, T)>,
+        source_changes: ChangeBatch<(Source, T)>,
+        pushed_changes: ChangeBatch<(Location, T)>,
+        worklist: BinaryHeap<Reverse<(T, Location, i64)>>,
+    ) -> bool {
+        &&& nodes.wf() && edges.wf() && target_summaries.wf() && source_summaries.wf()
+        &&& nodes.spec_len() == shape.len()
+        &&& edges.spec_len() == shape.len()
+        &&& target_summaries.spec_len() == shape.len()
+        &&& source_summaries.spec_len() == shape.len()
+        &&& forall|n: int| 0 <= n < shape.len() ==> #[trigger] nodes.spec_ports(n) == shape[n].0
+        &&& forall|n: int| 0 <= n < shape.len() ==> #[trigger] target_summaries.spec_ports(n) == shape[n].0
+        &&& forall|n: int| 0 <= n < shape.len() ==> #[trigger] edges.spec_ports(n) == shape[n].1
+        &&& forall|n: int| 0 <= n < shape.len() ==> #[trigger] source_summaries.spec_ports(n) == shape[n].1
+        &&& forall|n: int, p: int, k: int| 0 <= n < shape.len() && 0 <= p < shape[n].0 && 0 <= k < nodes.spec_entries(n, p).len()
+            ==> (#[trigger] nodes.spec_entries(n, p)[k]).0 < shape[n].1
+        &&& forall|n: int, p: int, k: int| 0 <= n < shape.len() && 0 <= p < shape[n].0 && 0 <= k < target_summaries.spec_entries(n, p).len()
+            ==> (#[trigger] target_summaries.spec_entries(n, p)[k]).0 < output_changes@.len()
+        &&& forall|n: int, p: int, k: int| 0 <= n < shape.len() && 0 <= p < shape[n].1 && 0 <= k < source_summaries.spec_entries(n, p).len()
+            ==> (#[trigger] source_summaries.spec_entries(n, p)[k]).0 < output_changes@.len()
+        &&& forall|n: int, p: int, k: int| 0 <= n < shape.len() && 0 <= p < shape[n].1 && 0 <= k < edges.spec_entries(n, p).len()
+            ==> Self::target_ok(shape, #[trigger] edges.spec_entries(n, p)[k])
+        &&& forall|i: int| 0 <= i < output_changes@.len() ==> #[trigger] output_changes@[i].wf()
+        &&& target_changes.wf() && source_changes.wf() && pushed_changes.wf()
+        &&& forall|i: int| 0 <= i < pushed_changes@.len() ==> Self::loc_ok(shape, (#[trigger] pushed_changes@[i]).0.0)
+        &&& forall|i: int| 0 <= i < worklist@.len() ==> Self::loc_ok(shape, (#[trigger] worklist@[i]).0.1)
+    }
+
+    pub closed spec fn frame_ok(&self, shape: Seq<(int, int)>) -> bool {
+        Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries,
+            self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist)
+    }
+
+    /// [D2] The tracker's shape, for contracts (the field is private).
+    pub closed spec fn shape(&self) -> Seq<(int, int)> {
+        Self::shape_of(self.per_operator@)
+    }
+    /// [D2] The number of operators, for contracts.
+    pub closed spec fn spec_num_operators(&self) -> int {
+        self.per_operator@.len() as int
+    }
+    /// [D2] Operator `index`'s state, for contracts.
+    pub closed spec fn spec_operator(&self, index: int) -> PerOperator<T> {
+        self.per_operator@[index]
+    }
+    /// [D2] The number of scope outputs (`output_changes.len()`), for contracts.
+    pub closed spec fn spec_outputs(&self) -> int {
+        self.output_changes@.len() as int
+    }
+    /// [D2] The pushed changes, for contracts.
+    pub closed spec fn spec_pushed(&self) -> Seq<((Location, T), i64)> {
+        self.pushed_changes@
+    }
+
+    pub closed spec fn wf(&self) -> bool {
+        let shape = Self::shape_of(self.per_operator@);
+        &&& self.frame_ok(shape)
+        &&& forall|n: int| 0 <= n < self.per_operator@.len() ==> (#[trigger] self.per_operator@[n]).wf()
+        &&& forall|i: int| 0 <= i < self.target_changes@.len() ==> Self::target_ok(shape, (#[trigger] self.target_changes@[i]).0.0)
+        &&& forall|i: int| 0 <= i < self.source_changes@.len() ==> Self::source_ok(shape, (#[trigger] self.source_changes@[i]).0.0)
+    }
+}
+
+
 impl<T:Timestamp> Tracker<T> {
 
     /// Updates the count for a time at a location.
     #[inline]
-    pub fn update(&mut self, location: Location, time: T, value: i64) {
+    pub fn update(&mut self, location: Location, time: T, value: i64)
+        requires old(self).wf(), Self::loc_ok(old(self).shape(), location),
+        ensures self.wf(), self.shape() == old(self).shape(),
+    {
         match location.port {
             Port::Target(port) => self.update_target(Target::new(location.node, port), time, value),
             Port::Source(port) => self.update_source(Source::new(location.node, port), time, value),
@@ -514,17 +755,26 @@ impl<T:Timestamp> Tracker<T> {
 
     /// Updates the count for a time at a target (operator input, scope output).
     #[inline]
-    pub fn update_target(&mut self, target: Target, time: T, value: i64) {
+    pub fn update_target(&mut self, target: Target, time: T, value: i64)
+        requires old(self).wf(), Self::target_ok(old(self).shape(), target),
+        ensures self.wf(), self.shape() == old(self).shape(),
+    {
         self.target_changes.update((target, time), value);
     }
     /// Updates the count for a time at a source (operator output, scope input).
     #[inline]
-    pub fn update_source(&mut self, source: Source, time: T, value: i64) {
+    pub fn update_source(&mut self, source: Source, time: T, value: i64)
+        requires old(self).wf(), Self::source_ok(old(self).shape(), source),
+        ensures self.wf(), self.shape() == old(self).shape(),
+    {
         self.source_changes.update((source, time), value);
     }
 
     /// Indicates if any pointstamps have positive count.
-    pub fn tracking_anything(&mut self) -> bool {
+    pub fn tracking_anything(&mut self) -> bool
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
         !self.source_changes.is_empty() ||
         !self.target_changes.is_empty() ||
         self.total_counts > 0
@@ -536,7 +786,13 @@ impl<T:Timestamp> Tracker<T> {
     /// output port.
     ///
     /// If the optional logger is provided, it will be used to log various tracker events.
-    pub fn allocate_from(builder: Builder<T>, logger: Option<logging::TrackerLogger<T>>) -> (Self, Connectivity<T::Summary>) {
+    // [port, D2] The constructor is trusted at D2: it builds the four nested lists and the
+    // scope summaries by iterator chains (`build_nested_vecs`, `summarize_outputs`), and its
+    // postcondition is the tracker's well-formedness. D3 states what it delivers.
+    #[verifier::external_body]
+    pub fn allocate_from(builder: Builder<T>, logger: Option<logging::TrackerLogger<T>>) -> (r: (Self, Connectivity<T::Summary>))
+        ensures r.0.wf(),
+    {
 
         // Allocate buffer space for each input and input port.
         let per_operator =
@@ -640,102 +896,174 @@ impl<T:Timestamp> Tracker<T> {
     ///
     /// The method drains `self.input_changes` and circulates their implications
     /// until we cease deriving new implications.
-    pub fn propagate_all(&mut self) {
+    // [port, D2] The worklist loop has no measure: its termination is the no-zero-cycle property
+    // of the dataflow (a liveness fact the spec states as `no_zero_cycle`), not an exec obligation.
+    #[verifier::exec_allows_no_decreases_clause]
+    pub fn propagate_all(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(),
+    {
+        // [port, D2] The logging branch of the original, verbatim inside a trusted helper
+        // (G7: logging is outside the proof).
+        self.log_changes();
 
-        // Step 0: If logging is enabled, construct and log inbound changes.
-        if let Some(logger) = &mut self.logger {
-
-            let target_changes =
-            self.target_changes
-                .iter()
-                .map(|((target, time), diff)| (target.node, target.port, time, *diff));
-
-            logger.log_target_updates(target_changes);
-
-            let source_changes =
-            self.source_changes
-                .iter()
-                .map(|((source, time), diff)| (source.node, source.port, time, *diff));
-
-            logger.log_source_updates(source_changes);
-        }
-
-        // Step 1: Drain `self.input_changes` and determine actual frontier changes.
-        //
-        // Not all changes in `self.input_changes` may alter the frontier at a location.
-        // By filtering the changes through `self.pointstamps` we react only to discrete
-        // changes in the frontier, rather than changes in the pointstamp counts that
-        // witness that frontier.
-        use crate::ports::timely::shims::itertools::Itertools;
-        let mut target_changes = self.target_changes.drain().peekable();
-        while let Some(((target, _), _)) = target_changes.peek() {
-
-            let target = *target;
-            let operator = &mut self.per_operator[target.node].targets[target.port];
-            let target_updates = target_changes.peeking_take_while(|((t, _),_)| t == &target).map(|((_,time),diff)| (time,diff));
-            let changes = operator.pointstamps.update_iter(target_updates);
-
-            for (time, diff) in changes {
-                self.total_counts += diff;
-                for &(output, ref summary) in (&self.target_summaries).get(target.node).get(target.port).into_index_iter() {
-                    if let Some(out_time) = summary.results_in(&time) {
-                        self.output_changes[output].update(out_time, diff);
-                    }
+        // [port, D2, T14] `drain().peekable()` with `peeking_take_while(..).map(..)` (itertools) has no
+        // vstd spec. The same runs of changes are read in place from the compacted batch (`drain`
+        // compacts first) and the batch is cleared afterwards (`drain` leaves it empty); `Run` yields
+        // the `(time, diff)` pairs of one location, as the `map` did. [T8] `+=` on the counts wraps as
+        // the original's does in release (finding D2-1). [T11] the nested lists are read through
+        // `get2` (the same elements) instead of columnar's `Index` chain.
+        let ghost shape = Self::shape_of(self.per_operator@);
+        self.target_changes.compact();
+        {
+            let items = self.target_changes.unstable_internal_updates();
+            let mut start: usize = 0;
+            while start < items.len()
+                invariant
+                    self.wf(),
+                    Self::shape_of(self.per_operator@) == shape,
+                    items@ == self.target_changes@,
+                decreases items@.len() - start,
+            {
+                let target = items[start].0.0;
+                // (the run starts with `items[start]` itself, so the scan may begin one past it)
+                let mut end = start + 1;
+                while end < items.len() && items[end].0.0 == target
+                    invariant start < end <= items@.len(),
+                    decreases items@.len() - end,
+                {
+                    end = end + 1;
                 }
-                self.worklist.push(Reverse((time, Location::from(target), diff)));
-            }
-        }
-
-        let mut source_changes = self.source_changes.drain().peekable();
-        while let Some(((source, _), _)) = source_changes.peek() {
-
-            let source = *source;
-            let operator = &mut self.per_operator[source.node];
-            let op_source = &mut operator.sources[source.port];
-            let source_updates = source_changes.peeking_take_while(|((s, _),_)| s == &source).map(|((_,time),diff)| (time,diff));
-            let changes = op_source.pointstamps.update_iter(source_updates);
-
-            for (time, diff) in changes {
-                self.total_counts += diff;
-                operator.cap_counts += diff;
-                for &(output, ref summary) in (&self.source_summaries).get(source.node).get(source.port).into_index_iter() {
-                    if let Some(out_time) = summary.results_in(&time) {
-                        self.output_changes[output].update(out_time, diff);
+                assert(Self::target_ok(shape, target));
+                let operator = &mut self.per_operator[target.node].targets[target.port];
+                let target_updates = Run { items: &items[start..end], pos: 0 };
+                let changes = operator.pointstamps.update_iter(target_updates);
+                for (time, diff) in changes
+                    invariant
+                        Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
+                        Self::target_ok(shape, target),
+                {
+                    self.total_counts = crate::ports::timely::shims::num::wrapping_add_i64(self.total_counts, diff);
+                    // [port, D2, T3] `for entry in <slice>.iter()` as an index loop (the same elements, in order):
+                    // the verifier relates each element to the list's specification by its index.
+                    let summaries = self.target_summaries.get2(target.node, target.port);
+                    for k in 0..summaries.len()
+                        invariant
+                            Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
+                            Self::target_ok(shape, target),
+                            summaries@ == self.target_summaries.spec_entries(target.node as int, target.port as int),
+                    {
+                        let entry = &summaries[k];
+                        let output = entry.0;
+                        let summary = &entry.1;
+                        if let Some(out_time) = summary.results_in(&time) {
+                            self.output_changes[output].update(out_time, diff);
+                        }
                     }
+                    self.worklist.push(Reverse((time, Location::from(target), diff)));
                 }
-                self.worklist.push(Reverse((time, Location::from(source), diff)));
+                start = end;
             }
         }
+        self.target_changes.clear();
 
-        // Step 2: Circulate implications of changes to `self.pointstamps`.
-        //
-        // TODO: The argument that this always terminates is subtle, and should be made.
-        //       The intent is that that by moving forward in layers through `time`, we
-        //       will discover zero-change times when we first visit them, as no further
-        //       changes can be made to them once we complete them.
-        while let Some(Reverse((time, location, mut diff))) = self.worklist.pop() {
+        self.source_changes.compact();
+        {
+            let items = self.source_changes.unstable_internal_updates();
+            let mut start: usize = 0;
+            while start < items.len()
+                invariant
+                    self.wf(),
+                    Self::shape_of(self.per_operator@) == shape,
+                    items@ == self.source_changes@,
+                decreases items@.len() - start,
+            {
+                let source = items[start].0.0;
+                let mut end = start + 1;
+                while end < items.len() && items[end].0.0 == source
+                    invariant start < end <= items@.len(),
+                    decreases items@.len() - end,
+                {
+                    end = end + 1;
+                }
+                assert(Self::source_ok(shape, source));
+                let operator = &mut self.per_operator[source.node];
+                let op_source = &mut operator.sources[source.port];
+                let source_updates = Run { items: &items[start..end], pos: 0 };
+                let changes = op_source.pointstamps.update_iter(source_updates);
+                for (time, diff) in changes
+                    invariant
+                        Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
+                        Self::source_ok(shape, source),
+                {
+                    self.total_counts = crate::ports::timely::shims::num::wrapping_add_i64(self.total_counts, diff);
+                    operator.cap_counts = crate::ports::timely::shims::num::wrapping_add_i64(operator.cap_counts, diff);
+                    let summaries = self.source_summaries.get2(source.node, source.port);
+                    for k in 0..summaries.len()
+                        invariant
+                            Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
+                            Self::source_ok(shape, source),
+                            summaries@ == self.source_summaries.spec_entries(source.node as int, source.port as int),
+                    {
+                        let entry = &summaries[k];
+                        let output = entry.0;
+                        let summary = &entry.1;
+                        if let Some(out_time) = summary.results_in(&time) {
+                            self.output_changes[output].update(out_time, diff);
+                        }
+                    }
+                    self.worklist.push(Reverse((time, Location::from(source), diff)));
+                }
+                start = end;
+            }
+        }
+        self.source_changes.clear();
 
-            // Drain and accumulate all updates that have the same time and location.
-            while self.worklist.peek().map(|x| ((x.0).0 == time) && ((x.0).1 == location)).unwrap_or(false) {
-                diff += (self.worklist.pop().unwrap().0).2;
+        // Step 3: Drain the worklist, propagating implications along summaries and edges.
+        // [port, D2, T3] `peek().map(..).unwrap_or(false)` as a match; the loop has no measure
+        // (termination is the no-zero-cycle property, not an exec obligation).
+        while let Some(Reverse((time, location, diff))) = self.worklist.pop()
+            invariant
+                self.wf(),
+                Self::shape_of(self.per_operator@) == shape,
+        {
+            let mut diff = diff;
+            while (match self.worklist.peek() { Some(x) => (x.0).0 == time && (x.0).1 == location, None => false })
+                invariant
+                    self.wf(),
+                    Self::shape_of(self.per_operator@) == shape,
+                decreases self.worklist@.len(),
+            {
+                diff = crate::ports::timely::shims::num::wrapping_add_i64(diff, (self.worklist.pop().unwrap().0).2);
             }
 
-            // Only act if there is a net change, positive or negative.
             if diff != 0 {
-
                 match location.port {
-                    // Update to an operator input.
-                    // Propagate any changes forward across the operator.
                     Port::Target(port_index) => {
-
                         let changes =
                         self.per_operator[location.node]
                             .targets[port_index]
                             .implications
-                            .update_iter(Some((time, diff)));
-
-                        for (time, diff) in changes {
-                            for &(output_port, ref summary) in (&self.nodes).get(location.node).get(port_index).into_index_iter() {
+                            .update_iter(crate::ports::timely::shims::collections::once((time, diff))); // [port, D2, T3] `update_iter` takes an `Iterator`; `Some(x).into_iter()` has no vstd spec
+                        for (time, diff) in changes
+                            invariant
+                                Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
+                                Self::loc_ok(shape, location),
+                                location.port == Port::Target(port_index),
+                        {
+                            let entries = self.nodes.get2(location.node, port_index);
+                            for k in 0..entries.len()
+                                invariant
+                                    Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
+                                    Self::loc_ok(shape, location),
+                                    location.port == Port::Target(port_index),
+                                    entries@ == self.nodes.spec_entries(location.node as int, port_index as int),
+                            {
+                                let entry = &entries[k];
+                                assert(*entry == self.nodes.spec_entries(location.node as int, port_index as int)[k as int]);
+                                let output_port = entry.0;
+                                assert(output_port < shape[location.node as int].1);
+                                let summary = &entry.1;
                                 if let Some(new_time) = summary.results_in(&time) {
                                     let source = Location { node: location.node, port: Port::Source(output_port) };
                                     self.worklist.push(Reverse((new_time, source, diff)));
@@ -744,18 +1072,29 @@ impl<T:Timestamp> Tracker<T> {
                             self.pushed_changes.update((location, time), diff);
                         }
                     }
-                    // Update to an operator output.
-                    // Propagate any changes forward along outgoing edges.
                     Port::Source(port_index) => {
-
                         let changes =
                         self.per_operator[location.node]
                             .sources[port_index]
                             .implications
-                            .update_iter(Some((time, diff)));
-
-                        for (time, diff) in changes {
-                            for new_target in (&self.edges).get(location.node).get(port_index).into_index_iter() {
+                            .update_iter(crate::ports::timely::shims::collections::once((time, diff))); // [port, D2, T3] `update_iter` takes an `Iterator`; `Some(x).into_iter()` has no vstd spec
+                        for (time, diff) in changes
+                            invariant
+                                Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
+                                Self::loc_ok(shape, location),
+                                location.port == Port::Source(port_index),
+                        {
+                            let targets = self.edges.get2(location.node, port_index);
+                            for k in 0..targets.len()
+                                invariant
+                                    Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
+                                    Self::loc_ok(shape, location),
+                                    location.port == Port::Source(port_index),
+                                    targets@ == self.edges.spec_entries(location.node as int, port_index as int),
+                            {
+                                let new_target = &targets[k];
+                                assert(*new_target == self.edges.spec_entries(location.node as int, port_index as int)[k as int]);
+                                assert(Self::target_ok(shape, *new_target));
                                 self.worklist.push(Reverse((
                                     time.clone(),
                                     Location::from(*new_target),
@@ -770,18 +1109,77 @@ impl<T:Timestamp> Tracker<T> {
         }
     }
 
+    /// [port, D2] The logging branch at the head of `propagate_all`, verbatim; trusted (G7).
+    /// `iter()` compacts the batches, which keeps them well-formed and changes nothing else
+    /// the proof tracks.
+    #[verifier::external_body]
+    fn log_changes(&mut self)
+        requires old(self).wf(),
+        ensures *self == *old(self),
+    {
+        if let Some(logger) = &mut self.logger {
+            let target_changes =
+            self.target_changes
+                .iter()
+                .map(|((target, time), diff)| (target.node, target.port, time, *diff));
+            logger.log_target_updates(target_changes);
+            let source_changes =
+            self.source_changes
+                .iter()
+                .map(|((source, time), diff)| (source.node, source.port, time, *diff));
+            logger.log_source_updates(source_changes);
+        }
+    }
+
     /// Implications of maintained capabilities projected to each output.
+    // [port, D2, T3] `&mut v[..]` (a `RangeFull` index) has no vstd spec: `as_mut_slice`.
     pub fn pushed_output(&mut self) -> &mut [ChangeBatch<T>] {
-        &mut self.output_changes[..]
+        self.output_changes.as_mut_slice()
     }
 
     /// A mutable reference to the pushed results of changes.
+    /// [port, D2] The three steps `pushed().0.drain()` performs, as tracker methods (the subgraph
+    /// reads the pushed changes in place while it also reads operator states): compact, read, clear.
+    pub fn pushed_compact(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
+    {
+        self.pushed_changes.compact();
+    }
+
+    pub fn pushed_entries(&self) -> (r: &SmallVec<[((Location, T), i64); 2]>)
+        requires self.wf(),
+        ensures r@ == self.spec_pushed(),
+            forall|i: int| 0 <= i < r@.len() ==> Self::loc_ok(self.shape(), (#[trigger] r@[i]).0.0),
+    {
+        self.pushed_changes.unstable_internal_updates()
+    }
+
+    pub fn pushed_clear(&mut self)
+        requires old(self).wf(),
+        ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
+    {
+        self.pushed_changes.clear();
+    }
+
+    /// [port, D2] `pushed_output()[output].drain()` as one method (the tracker stays well-formed).
+    pub fn drain_output_at<'a>(&'a mut self, output: usize) -> (d: crate::ports::timely::shims::smallvec::Drain<'a, [(T, i64); 2]>)
+        requires old(self).wf(), output < old(self).spec_outputs(),
+        ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
+            vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some,
+    {
+        self.output_changes[output].drain()
+    }
+
     pub fn pushed(&mut self) -> (&mut ChangeBatch<(Location, T)>, &[PerOperator<T>]) {
         (&mut self.pushed_changes, &self.per_operator)
     }
 
     /// Reveals per-operator frontier state.
-    pub fn node_state(&self, index: usize) -> &PerOperator<T> {
+    pub fn node_state(&self, index: usize) -> (r: &PerOperator<T>)
+        requires index < self.spec_num_operators(),
+        ensures *r == self.spec_operator(index as int),
+    {
         &self.per_operator[index]
     }
 
@@ -791,13 +1189,21 @@ impl<T:Timestamp> Tracker<T> {
     /// to `self.implications`, which is what we track for per operator input frontiers.
     /// If the above do not hold, then its removal either 1. shouldn't be possible,
     /// or 2. will not affect the output of `self.implications`.
-    pub fn is_global(&self, location: Location, time: &T) -> bool {
+    pub fn is_global(&self, location: Location, time: &T) -> bool
+        requires self.wf(), Self::loc_ok(self.shape(), location),
+    {
         match location.port {
             Port::Target(port) => self.per_operator[location.node].targets[port].is_global(time),
             Port::Source(port) => self.per_operator[location.node].sources[port].is_global(time),
         }
     }
 }
+
+} // verus!
+
+// [port, D2] The summary computation below (`BinaryRuns`, `summarize_outputs`) runs once, at
+// construction, inside the trusted `allocate_from`; it stays outside `verus!` (iterator chains
+// throughout). D3 states what the constructor delivers (the dataflow's path summaries).
 
 /// A sorted map maintained as a single vector of power-of-two sorted runs.
 ///
@@ -1002,10 +1408,19 @@ pub mod logging {
     pub type TrackerEventBuilder<T> = CapacityContainerBuilder<Vec<(Duration, TrackerEvent<T>)>>;
 
     /// A logger with additional identifying information about the tracker.
+    use vstd::prelude::*;
+
+    verus! {
+
+    /// [port, D2] Opaque to the verifier (G7): the tracker holds an `Option` of it.
+    #[verifier::external_body]
+    #[verifier::reject_recursive_types(T)]
     pub struct TrackerLogger<T: Clone + 'static> {
         identifier: usize,
         logger: TypedLogger<TrackerEventBuilder<T>, TrackerEvent<T>>,
     }
+
+    } // verus!
 
     impl<T: Clone + 'static> TrackerLogger<T> {
         /// Create a new tracker logger from its fields.
@@ -1085,6 +1500,8 @@ pub mod logging {
 // prematurely dropped dataflows. At the moment, this is only possible through `drop_dataflow`,
 // because in all other cases the tracker stays alive while it has outstanding work, leaving no
 // remaining work for this Drop implementation.
+// [port, D2] The destructor logs the final state (G7: logging is outside the proof).
+#[verifier::external]
 impl<T: Timestamp> Drop for Tracker<T> {
     fn drop(&mut self) {
         let logger = if let Some(logger) = &mut self.logger {

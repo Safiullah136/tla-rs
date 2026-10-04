@@ -40,18 +40,43 @@ use std::collections::VecDeque;
 // crate-level items of timely/src/lib.rs
 // ---------------------------------------------------------------------
 
+use vstd::prelude::*;
+
+verus! {
+
 /// timely's `ExchangeData` (data that can cross workers); the progress
-/// module uses it only as a bound on timestamps.
+/// module uses it only as a bound on timestamps. [D2] Inside `verus!`, as a
+/// supertrait of the verified `Timestamp`.
 pub trait ExchangeData: 'static + Send {}
 impl<T: 'static + Send> ExchangeData for T {}
 
+/// [D2] `core::any::Any` is a supertrait of `Timestamp`; Verus knows an
+/// external trait only through a declaration like this one.
+#[verifier::external_trait_specification]
+pub trait ExAny: 'static {
+    type ExternalTraitSpecificationFor: core::any::Any;
+}
+
 /// timely's `Bincode<T>`: a payload serialized with bincode for the wire;
-/// the progress messages travel in it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// the progress messages travel in it. [D2] Inside `verus!` (the verified
+/// `Progcaster` builds and opens it); the conversions follow outside, and
+/// `Clone` is hand-written below (Verus does not specify a derived Clone).
+#[derive(Debug, PartialEq, Eq)]
 pub struct Bincode<T> {
     /// Bincode contents.
     pub payload: T,
 }
+
+impl<T: Clone> Clone for Bincode<T> {
+    fn clone(&self) -> (r: Self)
+        ensures cloned::<T>(self.payload, r.payload),
+    {
+        Bincode { payload: self.payload.clone() }
+    }
+}
+
+} // verus!
+
 
 impl<T> From<T> for Bincode<T> {
     fn from(payload: T) -> Self {
@@ -88,8 +113,120 @@ pub mod serde {
 // ---------------------------------------------------------------------
 
 pub mod columnar {
+    use vstd::prelude::*;
+
     /// Marker standing in for `columnar::Columnar`; the derive is dropped.
     pub trait Columnar {}
+
+    // [D2, T11] `Vecs` is inside `verus!`: the tracker's four nested lists
+    // (`Vecs<Vecs<Vec<_>>>`) are read by the verified `propagate_all`. The
+    // two concrete nestings get their specs and a bounds-checked reader
+    // (`get1` / `get2`); the generic `Index` / `Len` / `Slice` / `IterOwn`
+    // machinery that builds them stays outside (used by the trusted
+    // constructor only).
+    verus! {
+
+    /// A list of lists: `values` holds every inner list's elements back to
+    /// back, `bounds[i]` is the end offset of list `i` (columnar's `Vecs`).
+    pub struct Vecs<TC, BC = Vec<u64>> {
+        pub bounds: BC,
+        pub values: TC,
+    }
+
+    impl<S> Vecs<Vec<S>> {
+        /// Offsets are monotone and end inside `values`.
+        pub open spec fn wf(&self) -> bool {
+            &&& forall|i: int| 0 <= i < self.bounds@.len() ==> #[trigger] self.bounds@[i] as int <= self.values@.len()
+            &&& forall|i: int, j: int| 0 <= i < j < self.bounds@.len() ==> #[trigger] self.bounds@[i] <= #[trigger] self.bounds@[j]
+        }
+        pub open spec fn spec_len(&self) -> int {
+            self.bounds@.len() as int
+        }
+        pub open spec fn spec_lo(&self, i: int) -> int {
+            if i == 0 { 0 } else { self.bounds@[i - 1] as int }
+        }
+        pub open spec fn spec_hi(&self, i: int) -> int {
+            self.bounds@[i] as int
+        }
+        /// The `i`-th inner list.
+        pub open spec fn spec_get(&self, i: int) -> Seq<S> {
+            self.values@.subrange(self.spec_lo(i), self.spec_hi(i))
+        }
+        #[inline]
+        pub fn get1(&self, i: usize) -> (r: &[S])
+            requires self.wf(), i < self.spec_len(),
+            ensures r@ == self.spec_get(i as int),
+        {
+            let lower = if i == 0 { 0 } else { self.bounds[i - 1] as usize };
+            let upper = self.bounds[i] as usize;
+            &self.values[lower..upper]
+        }
+    }
+
+    impl<S> Vecs<Vecs<Vec<S>>> {
+        pub open spec fn wf(&self) -> bool {
+            &&& self.values.wf()
+            &&& forall|i: int| 0 <= i < self.bounds@.len() ==> #[trigger] self.bounds@[i] as int <= self.values.spec_len()
+            &&& forall|i: int, j: int| 0 <= i < j < self.bounds@.len() ==> #[trigger] self.bounds@[i] <= #[trigger] self.bounds@[j]
+        }
+        pub open spec fn spec_len(&self) -> int {
+            self.bounds@.len() as int
+        }
+        pub open spec fn spec_lo(&self, n: int) -> int {
+            if n == 0 { 0 } else { self.bounds@[n - 1] as int }
+        }
+        pub open spec fn spec_hi(&self, n: int) -> int {
+            self.bounds@[n] as int
+        }
+        /// The number of inner lists of outer element `n`.
+        pub open spec fn spec_ports(&self, n: int) -> int {
+            self.spec_hi(n) - self.spec_lo(n)
+        }
+        /// The `p`-th inner list of outer element `n`.
+        pub open spec fn spec_entries(&self, n: int, p: int) -> Seq<S> {
+            self.values.spec_get(self.spec_lo(n) + p)
+        }
+        #[inline]
+        pub fn len(&self) -> (r: usize)
+            ensures r == self.spec_len(),
+        {
+            self.bounds.len()
+        }
+        #[inline]
+        pub fn get2(&self, n: usize, p: usize) -> (r: &[S])
+            requires self.wf(), n < self.spec_len(), p < self.spec_ports(n as int),
+            ensures r@ == self.spec_entries(n as int, p as int),
+        {
+            let lower = if n == 0 { 0 } else { self.bounds[n - 1] as usize };
+            self.values.get1(lower + p)
+        }
+    }
+
+    } // verus!
+
+    impl<TC: Default, BC: Default> Default for Vecs<TC, BC> {
+        fn default() -> Self {
+            Vecs { bounds: BC::default(), values: TC::default() }
+        }
+    }
+
+    impl<TC: Clone, BC: Clone> Clone for Vecs<TC, BC> {
+        fn clone(&self) -> Self {
+            Vecs { bounds: self.bounds.clone(), values: self.values.clone() }
+        }
+    }
+
+    impl<TC: std::fmt::Debug, BC: std::fmt::Debug> std::fmt::Debug for Vecs<TC, BC> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Vecs").field("bounds", &self.bounds).field("values", &self.values).finish()
+        }
+    }
+
+    impl<TC: PartialEq, BC: PartialEq> PartialEq for Vecs<TC, BC> {
+        fn eq(&self, other: &Self) -> bool {
+            self.bounds == other.bounds && self.values == other.values
+        }
+    }
 
     /// The number of contained elements (columnar's `Len`).
     pub trait Len {
@@ -112,31 +249,11 @@ pub mod columnar {
         }
     }
 
-    /// A list of lists: `values` holds every inner list's elements back to
-    /// back, `bounds[i]` is the end offset of list `i` (columnar's `Vecs`).
-    #[derive(Debug, Default, Clone, PartialEq)]
-    pub struct Vecs<TC, BC = Vec<u64>> {
-        pub bounds: BC,
-        pub values: TC,
-    }
-
     impl<T> Vecs<Vec<T>> {
         /// Appends one inner list from an iterator (columnar's `push_iter`).
         pub fn push_iter<I>(&mut self, iter: I)
         where
             I: IntoIterator<Item = T>,
-        {
-            self.values.extend(iter);
-            self.bounds.push(self.values.len() as u64);
-        }
-    }
-
-    impl<TC: Len> Vecs<TC> {
-        /// Appends one inner list whose elements are already in `values`.
-        pub fn push_iter_nested<I>(&mut self, iter: I)
-        where
-            TC: Extend<I::Item>,
-            I: IntoIterator,
         {
             self.values.extend(iter);
             self.bounds.push(self.values.len() as u64);
@@ -247,6 +364,179 @@ pub mod columnar {
 }
 
 // ---------------------------------------------------------------------
+// collections (T12): the worklist's priority queue, and Vec operations
+// vstd leaves unspecified
+// ---------------------------------------------------------------------
+
+// [D2] `std::collections::BinaryHeap` is unknown to Verus. The shim wraps it
+// (opaque) with a sequence view: `push` appends, `pop` / `peek` return some
+// element of the view (which one -- the least -- is the ordering's business,
+// stated when a proof needs it, D3). `Reverse` is std's, as a plain struct
+// Verus can see. The free functions are `Vec` operations with no vstd spec.
+pub mod collections {
+    use vstd::prelude::*;
+
+    verus! {
+
+    /// `std::cmp::Reverse`.
+    #[derive(Copy, Eq, PartialEq, Debug)]
+    pub struct Reverse<T>(pub T);
+
+    impl<T: Clone> Clone for Reverse<T> {
+        fn clone(&self) -> (r: Self)
+            ensures cloned::<T>(self.0, r.0),
+        {
+            Reverse(self.0.clone())
+        }
+    }
+
+    /// `std::collections::BinaryHeap<E>`, opaque; viewed as the sequence of
+    /// its elements in insertion order.
+    #[verifier::external_body]
+    #[verifier::reject_recursive_types(E)]
+    pub struct BinaryHeap<E> {
+        inner: std::collections::BinaryHeap<E>,
+    }
+
+    impl<E> View for BinaryHeap<E> {
+        type V = Seq<E>;
+        uninterp spec fn view(&self) -> Seq<E>;
+    }
+
+    impl<E: Ord> BinaryHeap<E> {
+        #[verifier::external_body]
+        pub fn new() -> (r: Self)
+            ensures r@.len() == 0,
+        {
+            BinaryHeap { inner: std::collections::BinaryHeap::new() }
+        }
+
+        #[verifier::external_body]
+        #[inline]
+        pub fn push(&mut self, x: E)
+            ensures self@ == old(self)@.push(x),
+        {
+            self.inner.push(x)
+        }
+
+        #[verifier::external_body]
+        #[inline]
+        pub fn pop(&mut self) -> (r: Option<E>)
+            ensures
+                r is None ==> old(self)@.len() == 0 && self@ == old(self)@,
+                r is Some ==> exists|i: int| 0 <= i < old(self)@.len() && #[trigger] old(self)@[i] == r.unwrap() && self@ == old(self)@.remove(i),
+        {
+            self.inner.pop()
+        }
+
+        #[verifier::external_body]
+        #[inline]
+        pub fn peek(&self) -> (r: Option<&E>)
+            ensures
+                r is None <==> self@.len() == 0,
+                r is Some ==> exists|i: int| 0 <= i < self@.len() && #[trigger] self@[i] == *r.unwrap(),
+        {
+            self.inner.peek()
+        }
+
+        #[verifier::external_body]
+        pub fn len(&self) -> (r: usize)
+            ensures r == self@.len(),
+        {
+            self.inner.len()
+        }
+
+        #[verifier::external_body]
+        pub fn is_empty(&self) -> (r: bool)
+            ensures r == (self@.len() == 0),
+        {
+            self.inner.is_empty()
+        }
+    }
+
+    /// `Some(x).into_iter()` (`core::option::IntoIter`, unknown to Verus): the
+    /// one-element iterator.
+    pub struct Once<X> {
+        item: Option<X>,
+    }
+
+    impl<X> vstd::std_specs::iter::IteratorSpecImpl for Once<X> {
+        open spec fn obeys_prophetic_iter_laws(&self) -> bool { false }
+        uninterp spec fn remaining(&self) -> Seq<Self::Item>;
+        uninterp spec fn will_return_none(&self) -> bool;
+        open spec fn decrease(&self) -> Option<nat> { None }
+        open spec fn peek(&self, index: int) -> Option<Self::Item> { None }
+    }
+
+    impl<X> Iterator for Once<X> {
+        type Item = X;
+        #[inline]
+        fn next(&mut self) -> (r: Option<X>) {
+            let mut taken: Option<X> = None;
+            core::mem::swap(&mut self.item, &mut taken);
+            taken
+        }
+    }
+
+    #[inline]
+    pub fn once<X>(x: X) -> Once<X> {
+        Once { item: Some(x) }
+    }
+
+    /// `Vec::sort_unstable` then `dedup` on a list of indices (`maybe_shutdown`): a
+    /// set-preserving contraction (every element kept was present, nothing is invented).
+    #[verifier::external_body]
+    pub fn sort_unstable_dedup(v: &mut Vec<usize>)
+        ensures
+            v@.len() <= old(v)@.len(),
+            forall|i: int| 0 <= i < v@.len() ==> old(v)@.contains(#[trigger] v@[i]),
+    {
+        v.sort_unstable();
+        v.dedup();
+    }
+
+    /// `<[T]>::split_last` has no vstd spec.
+    pub assume_specification<T>[ <[T]>::split_last ](s: &[T]) -> (r: Option<(&T, &[T])>)
+        ensures
+            r is Some <==> s@.len() > 0,
+            r is Some ==> *r.unwrap().0 == s@[s@.len() - 1] && r.unwrap().1@ == s@.take(s@.len() - 1);
+
+    /// `Vec::sort_unstable_by_key`: a permutation.
+    #[verifier::external_body]
+    pub fn sort_unstable_by_key<X, K: Ord, F: FnMut(&X) -> K>(v: &mut Vec<X>, f: F)
+        ensures
+            v@.len() == old(v)@.len(),
+            v@.to_multiset() == old(v)@.to_multiset(),
+    {
+        v.sort_unstable_by_key(f);
+    }
+
+    /// `binary_search_by_key(&index, |(port, _)| *port).ok()` on a list of
+    /// `(port, _)` pairs: a position holding `index`, if any.
+    #[verifier::external_body]
+    pub fn binary_search_port<X>(v: &Vec<(usize, X)>, index: usize) -> (r: Option<usize>)
+        ensures
+            r is Some ==> r.unwrap() < v@.len() && v@[r.unwrap() as int].0 == index,
+    {
+        v.binary_search_by_key(&index, |(port, _)| *port).ok()
+    }
+
+    } // verus!
+
+    impl<T: PartialOrd> PartialOrd for Reverse<T> {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            other.0.partial_cmp(&self.0)
+        }
+    }
+
+    impl<T: Ord> Ord for Reverse<T> {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            other.0.cmp(&self.0)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
 // columnation (order.rs's Product region, unused by progress tracking)
 // ---------------------------------------------------------------------
 
@@ -274,23 +564,205 @@ pub mod columnation {
 }
 
 // ---------------------------------------------------------------------
+// panic: the escape hatch for code inside `verus!`
+// ---------------------------------------------------------------------
+
+// [D2] Every `assert!` / `debug_assert!` / `panic!` / `unreachable!` of the
+// ported sources routes here (the shadow macros in mod.rs). `requires false`:
+// the verifier must prove each one unreachable (vstd's `unreached` shape).
+pub mod panic {
+    use vstd::prelude::*;
+
+    verus! {
+
+    #[verifier::external_body]
+    pub fn abort(msg: &str) -> !
+        requires false,
+    {
+        // `std::` explicitly: mod.rs shadows `panic!` for the whole port.
+        std::panic!("timely fatal: {}", msg)
+    }
+
+    } // verus!
+}
+
+// ---------------------------------------------------------------------
+// num (T8): integer operations vstd leaves unspecified
+// ---------------------------------------------------------------------
+
+// [D2] `i64::wrapping_add`, for the one place the original accumulates
+// deltas with `+=` (ChangeBatch::compact): the original wraps in release.
+// The contract says nothing when the sum does not fit; a bound that rules
+// that out is the coupling's (D3).
+pub mod num {
+    use vstd::prelude::*;
+
+    verus! {
+
+    #[verifier::external_body]
+    #[inline]
+    pub fn wrapping_add_i64(a: i64, b: i64) -> (r: i64)
+        ensures
+            i64::MIN <= a + b <= i64::MAX ==> r == a + b,
+    {
+        a.wrapping_add(b)
+    }
+
+    /// `-x` on an `i64` delta (`i64::MIN` has no negation; the original wraps in release).
+    #[inline]
+    #[verifier::external_body]
+    pub fn wrapping_neg_i64(a: i64) -> (r: i64)
+        ensures a > i64::MIN ==> r == -a,
+    {
+        a.wrapping_neg()
+    }
+
+    /// `checked_add` for the integer timestamps (timestamp.rs's path
+    /// summaries): the sum when it fits, `None` otherwise. One impl per
+    /// type because a `macro_rules!` body cannot carry Verus syntax, and
+    /// vstd specifies `checked_add` for no integer type.
+    pub trait CheckedAdd: Sized {
+        fn checked_add_(self, other: Self) -> Option<Self>;
+    }
+
+    impl CheckedAdd for usize {
+        #[verifier::external_body]
+        fn checked_add_(self, other: Self) -> (r: Option<Self>)
+            ensures r == (if usize::MIN <= self + other <= usize::MAX { Some((self + other) as usize) } else { None::<usize> }),
+        {
+            self.checked_add(other)
+        }
+    }
+
+    impl CheckedAdd for u128 {
+        #[verifier::external_body]
+        fn checked_add_(self, other: Self) -> (r: Option<Self>)
+            ensures r == (if u128::MIN <= self + other <= u128::MAX { Some((self + other) as u128) } else { None::<u128> }),
+        {
+            self.checked_add(other)
+        }
+    }
+
+    impl CheckedAdd for u64 {
+        #[verifier::external_body]
+        fn checked_add_(self, other: Self) -> (r: Option<Self>)
+            ensures r == (if u64::MIN <= self + other <= u64::MAX { Some((self + other) as u64) } else { None::<u64> }),
+        {
+            self.checked_add(other)
+        }
+    }
+
+    impl CheckedAdd for u32 {
+        #[verifier::external_body]
+        fn checked_add_(self, other: Self) -> (r: Option<Self>)
+            ensures r == (if u32::MIN <= self + other <= u32::MAX { Some((self + other) as u32) } else { None::<u32> }),
+        {
+            self.checked_add(other)
+        }
+    }
+
+    impl CheckedAdd for u16 {
+        #[verifier::external_body]
+        fn checked_add_(self, other: Self) -> (r: Option<Self>)
+            ensures r == (if u16::MIN <= self + other <= u16::MAX { Some((self + other) as u16) } else { None::<u16> }),
+        {
+            self.checked_add(other)
+        }
+    }
+
+    impl CheckedAdd for u8 {
+        #[verifier::external_body]
+        fn checked_add_(self, other: Self) -> (r: Option<Self>)
+            ensures r == (if u8::MIN <= self + other <= u8::MAX { Some((self + other) as u8) } else { None::<u8> }),
+        {
+            self.checked_add(other)
+        }
+    }
+
+    impl CheckedAdd for isize {
+        #[verifier::external_body]
+        fn checked_add_(self, other: Self) -> (r: Option<Self>)
+            ensures r == (if isize::MIN <= self + other <= isize::MAX { Some((self + other) as isize) } else { None::<isize> }),
+        {
+            self.checked_add(other)
+        }
+    }
+
+    impl CheckedAdd for i128 {
+        #[verifier::external_body]
+        fn checked_add_(self, other: Self) -> (r: Option<Self>)
+            ensures r == (if i128::MIN <= self + other <= i128::MAX { Some((self + other) as i128) } else { None::<i128> }),
+        {
+            self.checked_add(other)
+        }
+    }
+
+    impl CheckedAdd for i64 {
+        #[verifier::external_body]
+        fn checked_add_(self, other: Self) -> (r: Option<Self>)
+            ensures r == (if i64::MIN <= self + other <= i64::MAX { Some((self + other) as i64) } else { None::<i64> }),
+        {
+            self.checked_add(other)
+        }
+    }
+
+    impl CheckedAdd for i32 {
+        #[verifier::external_body]
+        fn checked_add_(self, other: Self) -> (r: Option<Self>)
+            ensures r == (if i32::MIN <= self + other <= i32::MAX { Some((self + other) as i32) } else { None::<i32> }),
+        {
+            self.checked_add(other)
+        }
+    }
+
+    impl CheckedAdd for i16 {
+        #[verifier::external_body]
+        fn checked_add_(self, other: Self) -> (r: Option<Self>)
+            ensures r == (if i16::MIN <= self + other <= i16::MAX { Some((self + other) as i16) } else { None::<i16> }),
+        {
+            self.checked_add(other)
+        }
+    }
+
+    impl CheckedAdd for i8 {
+        #[verifier::external_body]
+        fn checked_add_(self, other: Self) -> (r: Option<Self>)
+            ensures r == (if i8::MIN <= self + other <= i8::MAX { Some((self + other) as i8) } else { None::<i8> }),
+        {
+            self.checked_add(other)
+        }
+    }
+
+    } // verus!
+}
+
+// ---------------------------------------------------------------------
 // smallvec (T10): a Vec behind SmallVec's name and methods
 // ---------------------------------------------------------------------
 
+// [D2] The module is inside `verus!`: `SmallVec` is a verified data structure
+// of the port (a `Vec` with a `View` to `Seq`), so the modules that use it can
+// enter the verified region with their SmallVec calls unchanged. Reads go
+// through `Deref` to `Vec` (vstd's specs apply), writes through `DerefMut`
+// (final-style contract). The operations vstd does not specify (`drain`,
+// `extend` of a generic iterator, `sort_unstable_by`, `retain`, `from_buf`)
+// are methods here with the smallest contract the port needs; their bodies
+// are the one-line std calls and are trusted (`external_body`), listed in
+// docs/ghost-log/timely/port-audit.md §3.2.
 pub mod smallvec {
     use std::ops::{Deref, DerefMut, RangeBounds};
+    use vstd::prelude::*;
+    use vstd::std_specs::iter::IteratorSpec;
+
+    verus! {
 
     /// The array type parameter of `SmallVec<[T; N]>`.
     pub trait Array {
         type Item;
-        fn into_vec(self) -> Vec<Self::Item>;
     }
 
     impl<T, const N: usize> Array for [T; N] {
         type Item = T;
-        fn into_vec(self) -> Vec<T> {
-            Vec::from(self)
-        }
     }
 
     /// `smallvec::SmallVec<A>`, as a `Vec<A::Item>` (the inline storage is
@@ -299,54 +771,282 @@ pub mod smallvec {
         v: Vec<A::Item>,
     }
 
+    impl<A: Array> View for SmallVec<A> {
+        type V = Seq<A::Item>;
+        closed spec fn view(&self) -> Seq<A::Item> {
+            self.v@
+        }
+    }
+
+    /// `smallvec::Drain`: wraps std's, opaque to the verifier; the iterator
+    /// spec below is what callers see, and `next` is trusted to follow it.
+    #[verifier::external_body]
+    #[verifier::reject_recursive_types(A)]
+    pub struct Drain<'a, A: Array> {
+        inner: std::vec::Drain<'a, A::Item>,
+    }
+
+    impl<'a, A: Array> vstd::std_specs::iter::IteratorSpecImpl for Drain<'a, A> {
+        open spec fn obeys_prophetic_iter_laws(&self) -> bool {
+            true
+        }
+        uninterp spec fn remaining(&self) -> Seq<Self::Item>;
+        uninterp spec fn will_return_none(&self) -> bool;
+        uninterp spec fn decrease(&self) -> Option<nat>;
+        open spec fn peek(&self, index: int) -> Option<Self::Item> {
+            None
+        }
+    }
+
+    impl<'a, A: Array> Iterator for Drain<'a, A> {
+        type Item = A::Item;
+        #[verifier::external_body]
+        fn next(&mut self) -> (ret: Option<A::Item>) {
+            self.inner.next()
+        }
+    }
+
+    /// `smallvec::IntoIter`: as `Drain`.
+    #[verifier::external_body]
+    #[verifier::reject_recursive_types(A)]
+    pub struct IntoIter<A: Array> {
+        inner: std::vec::IntoIter<A::Item>,
+    }
+
+    impl<A: Array> vstd::std_specs::iter::IteratorSpecImpl for IntoIter<A> {
+        open spec fn obeys_prophetic_iter_laws(&self) -> bool {
+            true
+        }
+        uninterp spec fn remaining(&self) -> Seq<Self::Item>;
+        uninterp spec fn will_return_none(&self) -> bool;
+        uninterp spec fn decrease(&self) -> Option<nat>;
+        open spec fn peek(&self, index: int) -> Option<Self::Item> {
+            None
+        }
+    }
+
+    impl<A: Array> Iterator for IntoIter<A> {
+        type Item = A::Item;
+        #[verifier::external_body]
+        fn next(&mut self) -> (ret: Option<A::Item>) {
+            self.inner.next()
+        }
+    }
+
     impl<A: Array> SmallVec<A> {
-        pub fn new() -> Self {
+        pub fn new() -> (r: Self)
+            ensures r@ == Seq::<A::Item>::empty(),
+        {
             SmallVec { v: Vec::new() }
         }
-        pub fn with_capacity(capacity: usize) -> Self {
+
+        pub fn with_capacity(capacity: usize) -> (r: Self)
+            ensures r@ == Seq::<A::Item>::empty(),
+        {
             SmallVec { v: Vec::with_capacity(capacity) }
         }
-        pub fn from_buf(buf: A) -> Self {
-            SmallVec { v: buf.into_vec() }
-        }
-        pub fn into_vec(self) -> Vec<A::Item> {
+
+        pub fn into_vec(self) -> (r: Vec<A::Item>)
+            ensures r@ == self@,
+        {
             self.v
         }
-        pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> Drain<'_, A> {
+
+        /// `drain(..)`: hands out every element and leaves the vector empty.
+        #[verifier::external_body]
+        pub fn drain<'a>(&'a mut self, range: core::ops::RangeFull) -> (d: Drain<'a, A>)
+            ensures
+                self@ == Seq::<A::Item>::empty(),
+                vstd::std_specs::iter::IteratorSpec::remaining(&d) == old(self)@,
+                vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some,
+        {
             Drain { inner: self.v.drain(range) }
+        }
+
+        /// `extend` of an arbitrary iterator: appends whatever it yields. For
+        /// an iterator that obeys vstd's iterator laws (every iterator of
+        /// the port does), the result is the old contents followed by the
+        /// iterator's remaining elements.
+        #[verifier::exec_allows_no_decreases_clause]
+        pub fn extend<I: Iterator<Item = A::Item>>(&mut self, iterator: I)
+            ensures
+                self@.len() >= old(self)@.len(),
+                forall|i: int| 0 <= i < old(self)@.len() ==> self@[i] == old(self)@[i],
+                iterator.obeys_prophetic_iter_laws() ==> self@ == old(self)@ + iterator.remaining(),
+        {
+            let ghost it0 = iterator;
+            let mut iterator = iterator;
+            loop
+                invariant
+                    self@.len() >= old(self)@.len(),
+                    forall|i: int| 0 <= i < old(self)@.len() ==> self@[i] == old(self)@[i],
+                    it0.obeys_prophetic_iter_laws() ==> iterator.obeys_prophetic_iter_laws(),
+                    it0.obeys_prophetic_iter_laws() ==> old(self)@ + it0.remaining() == self@ + iterator.remaining(),
+                ensures
+                    it0.obeys_prophetic_iter_laws() ==> self@ == old(self)@ + it0.remaining(),
+            {
+                let r = iterator.next();
+                match r {
+                    Some(x) => { self.v.push(x); }
+                    None => {
+                        proof {
+                            if it0.obeys_prophetic_iter_laws() {
+                                assert(iterator.remaining().len() == 0);
+                                assert(self@ + iterator.remaining() =~= self@);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        /// `sort_unstable_by`: a permutation (what the comparator orders is
+        /// stated in the caller's terms when a proof needs it, D3).
+        #[verifier::external_body]
+        pub fn sort_unstable_by<F: FnMut(&A::Item, &A::Item) -> core::cmp::Ordering>(&mut self, compare: F)
+            ensures
+                self@.len() == old(self)@.len(),
+                self@.to_multiset() == old(self)@.to_multiset(),
+                forall|i: int| 0 <= i < self@.len() ==> old(self)@.contains(#[trigger] self@[i]),
+        {
+            self.v.sort_unstable_by(compare);
+        }
+
+        /// `sort`: a permutation, as above.
+        #[verifier::external_body]
+        pub fn sort(&mut self)
+            where A::Item: Ord,
+            ensures
+                self@.len() == old(self)@.len(),
+                self@.to_multiset() == old(self)@.to_multiset(),
+                forall|i: int| 0 <= i < self@.len() ==> old(self)@.contains(#[trigger] self@[i]),
+        {
+            self.v.sort();
+        }
+
+        /// `retain`: keeps a subsequence (which one is the predicate's business).
+        #[verifier::external_body]
+        pub fn retain<F: FnMut(&A::Item) -> bool>(&mut self, f: F)
+            ensures
+                self@.len() <= old(self)@.len(),
+                forall|i: int| 0 <= i < self@.len() ==> old(self)@.contains(#[trigger] self@[i]),
+        {
+            self.v.retain(f);
+        }
+
+        /// `partition_point`: an index within bounds (where the predicate
+        /// flips is the caller's business).
+        #[verifier::external_body]
+        pub fn partition_point<F: FnMut(&A::Item) -> bool>(&self, pred: F) -> (r: usize)
+            ensures r <= self@.len(),
+        {
+            self.v.partition_point(pred)
+        }
+
+        /// `SmallVec::from(&[T])` (the `From` impl is outside `verus!`).
+        #[verifier::external_body]
+        pub fn from_slice(s: &[A::Item]) -> (r: Self)
+            where A::Item: Clone,
+            ensures r@.len() == s@.len(),
+        {
+            SmallVec { v: s.to_vec() }
+        }
+    }
+
+    /// `Vec::drain(..)` for the plain `Vec`s of the ported sources
+    /// (`MutableAntichain::frontier`), as `SmallVec::drain`.
+    #[verifier::external_body]
+    #[verifier::reject_recursive_types(T)]
+    pub struct VecDrain<'a, T> {
+        inner: std::vec::Drain<'a, T>,
+    }
+
+    impl<'a, T> vstd::std_specs::iter::IteratorSpecImpl for VecDrain<'a, T> {
+        open spec fn obeys_prophetic_iter_laws(&self) -> bool {
+            true
+        }
+        uninterp spec fn remaining(&self) -> Seq<Self::Item>;
+        uninterp spec fn will_return_none(&self) -> bool;
+        uninterp spec fn decrease(&self) -> Option<nat>;
+        open spec fn peek(&self, index: int) -> Option<Self::Item> {
+            None
+        }
+    }
+
+    impl<'a, T> Iterator for VecDrain<'a, T> {
+        type Item = T;
+        #[verifier::external_body]
+        fn next(&mut self) -> (ret: Option<T>) {
+            self.inner.next()
+        }
+    }
+
+    #[verifier::external_body]
+    pub fn drain_vec<'a, T>(v: &'a mut Vec<T>) -> (d: VecDrain<'a, T>)
+        ensures
+            v@ == Seq::<T>::empty(),
+            vstd::std_specs::iter::IteratorSpec::remaining(&d) == old(v)@,
+            vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some,
+    {
+        VecDrain { inner: v.drain(..) }
+    }
+
+    impl<T, const N: usize> SmallVec<[T; N]> {
+        /// `SmallVec::from_buf([x])`: the array's elements, in order.
+        #[verifier::external_body]
+        pub fn from_buf(buf: [T; N]) -> (r: Self)
+            ensures r@ == buf@,
+        {
+            SmallVec { v: Vec::from(buf) }
         }
     }
 
     impl<A: Array> Deref for SmallVec<A> {
         type Target = Vec<A::Item>;
-        fn deref(&self) -> &Vec<A::Item> {
+        fn deref(&self) -> (r: &Vec<A::Item>)
+            ensures r@ == self@,
+        {
             &self.v
         }
     }
 
     impl<A: Array> DerefMut for SmallVec<A> {
-        fn deref_mut(&mut self) -> &mut Vec<A::Item> {
+        #[verifier::deprecated_postcondition_mut_ref_style(false)]
+        fn deref_mut(&mut self) -> (r: &mut Vec<A::Item>)
+            ensures
+                r@ == old(self)@,
+                final(self)@ == final(r)@,
+        {
             &mut self.v
         }
     }
 
     impl<A: Array> Default for SmallVec<A> {
-        fn default() -> Self {
+        fn default() -> (r: Self)
+            ensures r@ == Seq::<A::Item>::empty(),
+        {
             Self::new()
         }
     }
 
-    impl<A: Array> Clone for SmallVec<A>
-    where
-        A::Item: Clone,
-    {
-        fn clone(&self) -> Self {
+    // Stated over arrays rather than `A::Item: Clone`: Verus does not resolve
+    // a bound on an associated-type projection at the call sites.
+    impl<T: Clone, const N: usize> Clone for SmallVec<[T; N]> {
+        fn clone(&self) -> (r: Self)
+            ensures
+                r@.len() == self@.len(),
+                forall|i: int| 0 <= i < self@.len() ==> cloned::<T>(self@[i], #[trigger] r@[i]),
+        {
             SmallVec { v: self.v.clone() }
         }
-        fn clone_from(&mut self, source: &Self) {
-            self.v.clone_from(&source.v)
-        }
     }
+
+    } // verus!
+
+    // The remaining trait surface the ported sources use outside the
+    // verified region (equality, comparison, hashing, construction from
+    // iterators and slices, iteration by value). Each delegates to Vec.
 
     impl<A: Array> std::fmt::Debug for SmallVec<A>
     where
@@ -395,12 +1095,6 @@ pub mod smallvec {
         }
     }
 
-    impl<A: Array> Extend<A::Item> for SmallVec<A> {
-        fn extend<I: IntoIterator<Item = A::Item>>(&mut self, iter: I) {
-            self.v.extend(iter)
-        }
-    }
-
     impl<A: Array> std::iter::FromIterator<A::Item> for SmallVec<A> {
         fn from_iter<I: IntoIterator<Item = A::Item>>(iter: I) -> Self {
             SmallVec { v: Vec::from_iter(iter) }
@@ -429,36 +1123,6 @@ pub mod smallvec {
         type IntoIter = std::slice::Iter<'a, A::Item>;
         fn into_iter(self) -> Self::IntoIter {
             self.v.iter()
-        }
-    }
-
-    /// `smallvec::Drain`.
-    pub struct Drain<'a, A: Array> {
-        inner: std::vec::Drain<'a, A::Item>,
-    }
-
-    impl<'a, A: Array> Iterator for Drain<'a, A> {
-        type Item = A::Item;
-        fn next(&mut self) -> Option<A::Item> {
-            self.inner.next()
-        }
-        fn size_hint(&self) -> (usize, Option<usize>) {
-            self.inner.size_hint()
-        }
-    }
-
-    /// `smallvec::IntoIter`.
-    pub struct IntoIter<A: Array> {
-        inner: std::vec::IntoIter<A::Item>,
-    }
-
-    impl<A: Array> Iterator for IntoIter<A> {
-        type Item = A::Item;
-        fn next(&mut self) -> Option<A::Item> {
-            self.inner.next()
-        }
-        fn size_hint(&self) -> (usize, Option<usize>) {
-            self.inner.size_hint()
         }
     }
 }
@@ -721,7 +1385,15 @@ pub mod communication {
 // ---------------------------------------------------------------------
 
 pub mod scheduling {
+    use vstd::prelude::*;
+
+    verus! {
+
     /// timely's `Schedule`: a schedulable unit (an operator or a scope).
+    /// [D2, T13] Inside `verus!` so a `Box<dyn Schedule>` child can be held
+    /// and called by verified code; the trait carries no contract (a child's
+    /// `schedule` is external operator code: the operator contract G5 is
+    /// stated at D3).
     pub trait Schedule {
         /// A descriptive name for the operator.
         fn name(&self) -> &str;
@@ -729,6 +1401,44 @@ pub mod scheduling {
         fn path(&self) -> &[usize];
         /// Schedules the operator, receives `true` if it is incomplete.
         fn schedule(&mut self) -> bool;
+    }
+
+    /// [D2, T13] The scope's handle on the worker's `Activations`
+    /// (`Rc<RefCell<Activations>>`), opaque to the verifier. `bound()` is the
+    /// number of children of the scope at the handle's path: the activations
+    /// name children of this scope only (G8, trusted).
+    #[verifier::external_body]
+    pub struct ActivationsCell {
+        inner: std::rc::Rc<std::cell::RefCell<activate::Activations>>,
+    }
+
+    impl ActivationsCell {
+        pub uninterp spec fn bound(&self) -> int;
+
+        /// `activations.borrow_mut().activate(path)`.
+        #[verifier::external_body]
+        pub fn activate(&self, path: &[usize]) {
+            self.inner.borrow_mut().activate(path)
+        }
+
+        /// `activations.borrow_mut().for_extensions(path, |index| heap.push(Reverse(index)))`:
+        /// the extensions are children of this scope.
+        #[verifier::external_body]
+        pub fn for_extensions_into(&self, path: &[usize], heap: &mut super::collections::BinaryHeap<super::collections::Reverse<usize>>)
+            ensures
+                forall|i: int| 0 <= i < heap@.len() ==> old(heap)@.contains(#[trigger] heap@[i]) || (heap@[i].0 as int) < self.bound(),
+        {
+            self.inner.borrow_mut().for_extensions(path, |index| heap.push(super::collections::Reverse(index)))
+        }
+    }
+
+    } // verus!
+
+    // (plain Rust: the constructors take the `Rc<RefCell<_>>` Verus does not know)
+    impl ActivationsCell {
+        pub fn new(inner: std::rc::Rc<std::cell::RefCell<activate::Activations>>) -> Self {
+            ActivationsCell { inner }
+        }
     }
 
     pub use self::activate::Activations;
@@ -828,6 +1538,169 @@ pub mod scheduling {
 }
 
 // ---------------------------------------------------------------------
+// sharing (T13): the Rc<RefCell<_>> cells between a scope and its children
+// ---------------------------------------------------------------------
+
+// [D2] A subgraph and its children share `SharedProgress` and message-count
+// batches through `Rc<RefCell<_>>`. The verified side holds them as opaque
+// cells; `borrow_mut` hands out a guard whose `Deref` / `DerefMut` expose
+// the contents to the verifier for the borrow's duration, with the cell's
+// structural shape (fixed at construction, never resized by anyone: G5,
+// trusted) and well-formedness of the batches (every writer keeps it: the
+// verified scope by proof, the child operators by G5).
+pub mod sharing {
+    use std::rc::Rc;
+    use std::cell::{RefCell, RefMut};
+    use vstd::prelude::*;
+    use super::super::progress::ChangeBatch;
+    use super::super::progress::operate::SharedProgress;
+    use super::super::progress::Timestamp;
+
+    verus! {
+
+    /// `Rc<RefCell<SharedProgress<T>>>`.
+    #[verifier::external_body]
+    #[verifier::reject_recursive_types(T)]
+    pub struct SharedProgressCell<T: Timestamp> {
+        inner: Rc<RefCell<SharedProgress<T>>>,
+    }
+
+    /// A `RefMut<SharedProgress<T>>`.
+    #[verifier::external_body]
+    #[verifier::reject_recursive_types(T)]
+    pub struct SharedProgressGuard<'a, T: Timestamp> {
+        inner: RefMut<'a, SharedProgress<T>>,
+    }
+
+    impl<T: Timestamp> SharedProgressCell<T> {
+        /// The number of inputs (frontiers / consumeds) the contents carry.
+        pub uninterp spec fn inputs(&self) -> int;
+        /// The number of outputs (internals / produceds) the contents carry.
+        pub uninterp spec fn outputs(&self) -> int;
+
+        #[verifier::external_body]
+        pub fn new(x: SharedProgress<T>) -> (r: Self)
+            requires x.wf(), x.consumeds@.len() == x.frontiers@.len(), x.produceds@.len() == x.internals@.len(),
+            ensures r.inputs() == x.frontiers@.len(), r.outputs() == x.internals@.len(),
+        {
+            SharedProgressCell { inner: Rc::new(RefCell::new(x)) }
+        }
+
+        /// `Rc::clone`: the same contents.
+        #[verifier::external_body]
+        pub fn clone_handle(&self) -> (r: Self)
+            ensures r.inputs() == self.inputs(), r.outputs() == self.outputs(),
+        {
+            SharedProgressCell { inner: Rc::clone(&self.inner) }
+        }
+
+        /// `borrow_mut()`.
+        #[verifier::external_body]
+        pub fn borrow_mut<'a>(&'a self) -> (g: SharedProgressGuard<'a, T>)
+            ensures g.inputs() == self.inputs(), g.outputs() == self.outputs(),
+        {
+            SharedProgressGuard { inner: self.inner.borrow_mut() }
+        }
+    }
+
+    impl<'a, T: Timestamp> SharedProgressGuard<'a, T> {
+        pub uninterp spec fn inputs(&self) -> int;
+        pub uninterp spec fn outputs(&self) -> int;
+
+        /// What the guard exposes: the shape and the batches' well-formedness.
+        pub open spec fn exposes(&self, sp: SharedProgress<T>) -> bool {
+            &&& sp.wf()
+            &&& sp.frontiers@.len() == self.inputs()
+            &&& sp.consumeds@.len() == self.inputs()
+            &&& sp.internals@.len() == self.outputs()
+            &&& sp.produceds@.len() == self.outputs()
+        }
+    }
+
+    impl<'a, T: Timestamp> core::ops::Deref for SharedProgressGuard<'a, T> {
+        type Target = SharedProgress<T>;
+        #[verifier::external_body]
+        fn deref(&self) -> (r: &SharedProgress<T>)
+            ensures self.exposes(*r),
+        {
+            &*self.inner
+        }
+    }
+
+    impl<'a, T: Timestamp> core::ops::DerefMut for SharedProgressGuard<'a, T> {
+        #[verifier::deprecated_postcondition_mut_ref_style(false)]
+        #[verifier::external_body]
+        fn deref_mut(&mut self) -> (r: &mut SharedProgress<T>)
+            ensures old(self).exposes(*r), final(self).inputs() == old(self).inputs(), final(self).outputs() == old(self).outputs(),
+        {
+            &mut *self.inner
+        }
+    }
+
+    /// `Rc<RefCell<ChangeBatch<T>>>` (the message counts entering a scope).
+    #[verifier::external_body]
+    #[verifier::reject_recursive_types(T)]
+    pub struct SharedBatchCell<T> {
+        inner: Rc<RefCell<ChangeBatch<T>>>,
+    }
+
+    #[verifier::external_body]
+    #[verifier::reject_recursive_types(T)]
+    pub struct SharedBatchGuard<'a, T> {
+        inner: RefMut<'a, ChangeBatch<T>>,
+    }
+
+    impl<T> SharedBatchCell<T> {
+        #[verifier::external_body]
+        pub fn borrow_mut<'a>(&'a self) -> (g: SharedBatchGuard<'a, T>) {
+            SharedBatchGuard { inner: self.inner.borrow_mut() }
+        }
+    }
+
+    impl<'a, T> core::ops::Deref for SharedBatchGuard<'a, T> {
+        type Target = ChangeBatch<T>;
+        #[verifier::external_body]
+        fn deref(&self) -> (r: &ChangeBatch<T>)
+            ensures r.wf(),
+        {
+            &*self.inner
+        }
+    }
+
+    impl<'a, T> core::ops::DerefMut for SharedBatchGuard<'a, T> {
+        #[verifier::deprecated_postcondition_mut_ref_style(false)]
+        #[verifier::external_body]
+        fn deref_mut(&mut self) -> (r: &mut ChangeBatch<T>)
+            ensures r.wf(),
+        {
+            &mut *self.inner
+        }
+    }
+
+    } // verus!
+
+    // (plain Rust: conversions to and from the `Rc<RefCell<_>>` Verus does not know;
+    // used by the trusted constructors and the child interface)
+    impl<T: Timestamp> SharedProgressCell<T> {
+        pub fn from_rc(inner: Rc<RefCell<SharedProgress<T>>>) -> Self {
+            SharedProgressCell { inner }
+        }
+        pub fn into_rc(self) -> Rc<RefCell<SharedProgress<T>>> {
+            self.inner
+        }
+        pub fn rc(&self) -> Rc<RefCell<SharedProgress<T>>> {
+            Rc::clone(&self.inner)
+        }
+    }
+
+    impl<T> SharedBatchCell<T> {
+        pub fn from_rc(inner: Rc<RefCell<ChangeBatch<T>>>) -> Self {
+            SharedBatchCell { inner }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
 // worker: the methods the progress module calls on `Worker`
 // ---------------------------------------------------------------------
 
@@ -838,7 +1711,11 @@ pub mod worker {
     use super::communication::{Push, Pull};
     use super::scheduling::Activations;
 
-    /// timely's `ProgressMode`.
+    use vstd::prelude::*;
+
+    verus! {
+
+    /// timely's `ProgressMode`. [D2] Inside `verus!` (the subgraph compares it).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ProgressMode {
         /// Eagerly transmit all progress updates produced by a worker.
@@ -846,6 +1723,8 @@ pub mod worker {
         /// Delay transmission of progress updates until any could cause a change.
         Demand,
     }
+
+    } // verus!
 
     /// The configuration the progress module reads.
     #[derive(Debug, Clone)]

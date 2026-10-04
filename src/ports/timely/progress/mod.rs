@@ -24,6 +24,12 @@ pub mod broadcast;
 pub mod reachability;
 pub mod subgraph;
 
+use vstd::prelude::*;
+
+// [port, D2] The location types and their conversions are inside `verus!`
+// (the verified modules index by them).
+verus! {
+
 /// A timely dataflow location.
 #[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug)]
 pub struct Location {
@@ -35,17 +41,36 @@ pub struct Location {
 
 impl Location {
     /// Creates a new target location (operator input or scope output).
-    pub fn new_target(node: usize, port: usize) -> Location {
+    pub fn new_target(node: usize, port: usize) -> (r: Location)
+        ensures r == (Location { node, port: Port::Target(port) }),
+    {
         Location { node, port: Port::Target(port) }
     }
     /// Creates a new source location (operator output or scope input).
-    pub fn new_source(node: usize, port: usize) -> Location {
+    pub fn new_source(node: usize, port: usize) -> (r: Location)
+        ensures r == (Location { node, port: Port::Source(port) }),
+    {
         Location { node, port: Port::Source(port) }
     }
     /// If the location is a target.
     pub fn is_target(&self) -> bool { matches!(self.port, Port::Target(_)) }
     /// If the location is a source.
     pub fn is_source(&self) -> bool { matches!(self.port, Port::Source(_)) }
+}
+
+// [port, D2] vstd's `From` contract asks for the conversion's specification.
+impl vstd::std_specs::convert::FromSpecImpl<Target> for Location {
+    open spec fn obeys_from_spec() -> bool { true }
+    open spec fn from_spec(target: Target) -> Self {
+        Location { node: target.node, port: Port::Target(target.port) }
+    }
+}
+
+impl vstd::std_specs::convert::FromSpecImpl<Source> for Location {
+    open spec fn obeys_from_spec() -> bool { true }
+    open spec fn from_spec(source: Source) -> Self {
+        Location { node: source.node, port: Port::Source(source.port) }
+    }
 }
 
 impl From<Target> for Location {
@@ -89,7 +114,9 @@ pub struct Source {
 
 impl Source {
     /// Creates a new source from node and port identifiers.
-    pub fn new(node: usize, port: usize) -> Self {
+    pub fn new(node: usize, port: usize) -> (r: Self)
+        ensures r.node == node, r.port == port,
+    {
         Self { node, port }
     }
 }
@@ -108,7 +135,11 @@ pub struct Target {
 
 impl Target {
     /// Creates a new target from node and port identifiers.
-    pub fn new(node: usize, port: usize) -> Self {
+    pub fn new(node: usize, port: usize) -> (r: Self)
+        ensures r.node == node, r.port == port,
+    {
         Self { node, port }
     }
 }
+
+} // verus!
