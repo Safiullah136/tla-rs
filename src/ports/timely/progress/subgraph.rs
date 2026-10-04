@@ -43,6 +43,7 @@ use crate::ports::timely::refine::lemma_prefix_trans;
 use crate::ports::timely::progress::broadcast::Progcaster;
 use crate::ports::timely::progress::reachability;
 use crate::ports::timely::progress::reachability::Tracker;
+use crate::ports::timely::alpha::{builder_dataflow, builder_shape, tables_of, stash_edges, lemma_builder_dataflow};
 use crate::ports::timely::progress::timestamp::Refines;
 
 use crate::ports::timely::shims::worker::ProgressMode;
@@ -192,26 +193,17 @@ where
             .collect();
         assert!(children.iter().enumerate().all(|(i,x)| i == x.index));
 
-        let mut builder = reachability::Builder::new();
-
-        // Child 0 has `inputs` outputs and `outputs` inputs, not yet connected.
-        let summary = (0..outputs).map(|_| PortConnectivity::default()).collect();
-        builder.add_node(0, outputs, inputs, summary);
-        for (index, child) in children.iter_mut().enumerate().skip(1) {
-            let summary = std::mem::take(&mut child.internal_summary);
-            builder.add_node(index, child.inputs, child.outputs, summary);
-        }
-
-        for (source, target) in self.edge_stash {
-            children[source.node].edges[source.port].push(target);
-            builder.add_edge(source, target);
-        }
-
         let reachability_logging =
         worker.logger_for(&format!("timely/reachability/{type_name}"))
               .map(|logger| reachability::logging::TrackerLogger::new(self.identifier, logger));
         let progress_logging = worker.logger_for(&format!("timely/progress/{type_name}"));
-        let (tracker, scope_summary) = builder.build(reachability_logging);
+        // [port, D3, T17] The builder-filling lines and `builder.build` moved into `build_tracker`
+        // (inside `verus!`, with the contract that the tracker's dataflow is the children's
+        // declared summaries and the stashed edges); the reachability logger is created before
+        // the call instead of after the loops (no dependence either way). Its preconditions are
+        // G14: `PerOperatorState::new`'s runtime asserts on the summaries, the builder's debug
+        // asserts on the edges, and child 0's shape as `empty(outputs, inputs)` gives it.
+        let (tracker, scope_summary, _built) = build_tracker(&mut children, self.edge_stash, inputs, outputs, reachability_logging);
 
         let progcaster = Progcaster::new(worker, Rc::clone(&self.path), self.identifier, logging, progress_logging);
 
@@ -509,6 +501,8 @@ where
         ensures r.wf(),
             // [D3, G13] trusted: the log starts empty at the scope's initial view
             r.logs(), r.spec_log().len() == 0, r.spec_views().len() == 1, r.spec_seg_ends().len() == 0, r.spec_exact(),
+            // [D3] the scope's dataflow is its tracker's (the field is stored as given)
+            r.dataflow() == dataflow_of(pointstamp_tracker),
     {
         Subgraph {
             name,
@@ -1396,6 +1390,214 @@ where
 }
 
 verus! {
+
+impl<T: Timestamp> PerOperatorState<T> {
+    /// [D3, G14] The child's declared summary has one row per input and names only its outputs
+    /// (`PerOperatorState::new`'s two runtime asserts; `Builder::add_node`'s precondition).
+    spec fn summary_ok(&self) -> bool {
+        &&& self.internal_summary@.len() == self.inputs
+        &&& forall|i: int, j: int| 0 <= i < self.internal_summary@.len() && 0 <= j < self.internal_summary@[i].spec_entries().len()
+            ==> (#[trigger] self.internal_summary@[i].spec_entries()[j]).0 < self.outputs
+    }
+
+    /// [D3] The fields `build_tracker` leaves alone.
+    spec fn same_core(&self, before: Self) -> bool {
+        &&& self.index == before.index && self.id == before.id && self.local == before.local
+        &&& self.notify@ == before.notify@ && self.inputs == before.inputs && self.outputs == before.outputs
+        &&& self.shared_progress == before.shared_progress
+    }
+
+    /// [D3] After `build_tracker` took the child's summary (children `1..`).
+    spec fn summary_taken(&self, before: Self) -> bool {
+        &&& self.same_core(before)
+        &&& self.edges == before.edges
+        &&& self.internal_summary@.len() == 0
+    }
+
+    /// [D3] After `build_tracker` appended the stashed edges from the child's outputs.
+    spec fn edges_added(&self, before: Self, n: int, stash: Seq<(Source, Target)>) -> bool {
+        &&& self.same_core(before)
+        &&& self.internal_summary == before.internal_summary
+        &&& self.edges@.len() == before.edges@.len()
+        &&& forall|o: int| 0 <= o < self.edges@.len() ==> (#[trigger] self.edges@[o])@ == before.edges@[o]@ + stash_edges(stash, n, o)
+    }
+
+    /// [D3] Both: what `build_tracker` does to child `n`.
+    spec fn wired(&self, before: Self, n: int, stash: Seq<(Source, Target)>) -> bool {
+        &&& self.same_core(before)
+        &&& self.edges@.len() == before.edges@.len()
+        &&& forall|o: int| 0 <= o < self.edges@.len() ==> (#[trigger] self.edges@[o])@ == before.edges@[o]@ + stash_edges(stash, n, o)
+        &&& if n == 0 { self.internal_summary == before.internal_summary } else { self.internal_summary@.len() == 0 }
+    }
+}
+
+/// [D3] The shape of a scope's children: `(inputs, outputs)` per child.
+spec fn children_shape<T: Timestamp>(cs: Seq<PerOperatorState<T>>) -> Seq<(int, int)> {
+    Seq::new(cs.len(), |n: int| (cs[n].inputs as int, cs[n].outputs as int))
+}
+
+/// [D3, G14] A stashed edge names an existing output and an existing input (the builder's two
+/// debug asserts, as a precondition of `build_tracker`).
+spec fn edge_ok<T: Timestamp>(cs: Seq<PerOperatorState<T>>, e: (Source, Target)) -> bool {
+    &&& e.0.node < cs.len() && e.0.port < cs[e.0.node as int].outputs
+    &&& e.1.node < cs.len() && e.1.port < cs[e.1.node as int].inputs
+}
+
+/// [port, D3, T17] The lines of `SubgraphBuilder::build` that fill the reachability builder and
+/// build the tracker, as one function inside `verus!` so that they carry a contract: the
+/// tracker refines the spec from its initial configuration (G11) and its dataflow is the graph
+/// the builder describes, whose tables are child 0's empty connectivity, the children's declared
+/// summaries (`internal_summary`, taken), and the stashed edges (also appended to the children's
+/// own edge lists, as before). The ghost builder is returned so that the caller can name that
+/// graph (`builder_dataflow`).
+fn build_tracker<T: Timestamp>(
+    children: &mut Vec<PerOperatorState<T>>,
+    edge_stash: Vec<(Source, Target)>,
+    inputs: usize,
+    outputs: usize,
+    logger: Option<reachability::logging::TrackerLogger<T>>,
+) -> (r: (Tracker<T>, Connectivity<T::Summary>, Ghost<reachability::Builder<T>>))
+    requires
+        1 <= old(children)@.len() < usize::MAX,
+        old(children)@[0].inputs == outputs,
+        old(children)@[0].outputs == inputs,
+        forall|n: int| 1 <= n < old(children)@.len() ==> (#[trigger] old(children)@[n]).summary_ok(),
+        forall|n: int| 0 <= n < old(children)@.len() ==> (#[trigger] old(children)@[n]).edges@.len() == old(children)@[n].outputs,
+        forall|k: int| 0 <= k < edge_stash@.len() ==> edge_ok(old(children)@, #[trigger] edge_stash@[k]),
+    ensures
+        r.0.wf(), r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(), r.0.spec_trace().len() == 1,
+        r.2@.wf(), tables_of(r.0, r.2@),
+        dataflow_of(r.0) == builder_dataflow(r.2@),
+        builder_shape(r.2@) == children_shape(old(children)@),
+        r.2@.nodes@[0]@.len() == outputs,
+        forall|p: int| 0 <= p < outputs ==> (#[trigger] r.2@.nodes@[0]@[p]).spec_entries().len() == 0,
+        forall|n: int| 1 <= n < old(children)@.len() ==> #[trigger] r.2@.nodes@[n] == old(children)@[n].internal_summary,
+        forall|n: int, o: int| 0 <= n < old(children)@.len() && 0 <= o < old(children)@[n].outputs
+            ==> (#[trigger] r.2@.edges@[n]@[o])@ == stash_edges(edge_stash@, n, o),
+        children@.len() == old(children)@.len(),
+        forall|n: int| 0 <= n < children@.len() ==> (#[trigger] children@[n]).wired(old(children)@[n], n, edge_stash@),
+{
+    let len = children.len();
+    let mut builder = reachability::Builder::new();
+
+    // Child 0 has `inputs` outputs and `outputs` inputs, not yet connected.
+    // [port, D3, T3] `(0..outputs).map(|_| PortConnectivity::default()).collect()` as a loop.
+    let mut summary: Connectivity<T::Summary> = Vec::new();
+    for p in 0..outputs
+        invariant
+            summary@.len() == p,
+            forall|q: int| 0 <= q < summary@.len() ==> (#[trigger] summary@[q]).spec_entries().len() == 0,
+    {
+        summary.push(PortConnectivity::default());
+    }
+    builder.add_node(0, outputs, inputs, summary);
+
+    // [port, D3, T3] `for (index, child) in children.iter_mut().enumerate().skip(1)` as an index
+    // loop; `std::mem::take` as a swap with a fresh list.
+    let mut index: usize = 1;
+    while index < len
+        invariant
+            1 <= index <= len, len == children@.len(), len == old(children)@.len(), len < usize::MAX,
+            old(children)@[0].inputs == outputs, old(children)@[0].outputs == inputs,
+            forall|n: int| 1 <= n < len ==> (#[trigger] old(children)@[n]).summary_ok(),
+            forall|n: int| 0 <= n < len ==> (#[trigger] old(children)@[n]).edges@.len() == old(children)@[n].outputs,
+            builder.wf(), builder.shape@.len() == index,
+            forall|n: int| 0 <= n < index ==> #[trigger] builder.shape@[n] == (old(children)@[n].inputs, old(children)@[n].outputs),
+            builder.nodes@[0]@.len() == outputs,
+            forall|p: int| 0 <= p < outputs ==> (#[trigger] builder.nodes@[0]@[p]).spec_entries().len() == 0,
+            forall|n: int| 1 <= n < index ==> #[trigger] builder.nodes@[n] == old(children)@[n].internal_summary,
+            forall|n: int| 0 <= n < index ==> (#[trigger] builder.edges@[n])@.len() == old(children)@[n].outputs,
+            forall|n: int, o: int| 0 <= n < index && 0 <= o < old(children)@[n].outputs ==> (#[trigger] builder.edges@[n]@[o])@.len() == 0,
+            children@[0] == old(children)@[0],
+            forall|n: int| index <= n < len ==> #[trigger] children@[n] == old(children)@[n],
+            forall|n: int| 1 <= n < index ==> (#[trigger] children@[n]).summary_taken(old(children)@[n]),
+        decreases len - index,
+    {
+        let child = &mut children[index];
+        let mut summary: Connectivity<T::Summary> = Vec::new();
+        core::mem::swap(&mut summary, &mut child.internal_summary);
+        builder.add_node(index, child.inputs, child.outputs, summary);
+        index += 1;
+    }
+
+    let ghost c1 = children@;
+    let ghost b1 = builder;
+    let stash_len = edge_stash.len();
+    for k in 0..stash_len
+        invariant
+            stash_len == edge_stash@.len(),
+            len == children@.len(), len == c1.len(), len == old(children)@.len(),
+            forall|k: int| 0 <= k < edge_stash@.len() ==> edge_ok(old(children)@, #[trigger] edge_stash@[k]),
+            forall|n: int| 0 <= n < len ==> (#[trigger] c1[n]).inputs == old(children)@[n].inputs
+                && c1[n].outputs == old(children)@[n].outputs && c1[n].edges@.len() == old(children)@[n].outputs,
+            builder.wf(), builder.shape@ == b1.shape@, builder.nodes@ == b1.nodes@,
+            b1.shape@.len() == len,
+            forall|n: int| 0 <= n < len ==> #[trigger] b1.shape@[n] == (old(children)@[n].inputs, old(children)@[n].outputs),
+            builder.edges@.len() == len,
+            forall|n: int| 0 <= n < len ==> (#[trigger] builder.edges@[n])@.len() == old(children)@[n].outputs,
+            forall|n: int, o: int| 0 <= n < len && 0 <= o < old(children)@[n].outputs
+                ==> (#[trigger] builder.edges@[n]@[o])@ == stash_edges(edge_stash@.take(k as int), n, o),
+            forall|n: int| 0 <= n < len ==> (#[trigger] children@[n]).edges_added(c1[n], n, edge_stash@.take(k as int)),
+    {
+        let e = edge_stash[k];
+        let source = e.0;
+        let target = e.1;
+        let ghost stash_k = edge_stash@.take(k as int);
+        let ghost stash_k1 = edge_stash@.take(k as int + 1);
+        let ghost children_k = children@;
+        let ghost builder_k = builder;
+        children[source.node].edges[source.port].push(target);
+        builder.add_edge(source, target);
+        proof {
+            assert(stash_k1.drop_last() =~= stash_k);
+            assert(stash_k1.last() == e);
+            assert forall|n: int, o: int| 0 <= n < len && 0 <= o < old(children)@[n].outputs
+                implies (#[trigger] builder.edges@[n]@[o])@ == stash_edges(stash_k1, n, o) by {
+                if n == source.node && o == source.port {
+                    assert(builder.edges@[n]@[o]@ == builder_k.edges@[n]@[o]@.push(target));
+                } else {
+                    assert(builder.edges@[n]@[o] == builder_k.edges@[n]@[o]);
+                }
+            }
+            assert forall|n: int| 0 <= n < len implies (#[trigger] children@[n]).edges_added(c1[n], n, stash_k1) by {
+                if n == source.node {
+                    assert forall|o: int| 0 <= o < children@[n].edges@.len()
+                        implies (#[trigger] children@[n].edges@[o])@ == c1[n].edges@[o]@ + stash_edges(stash_k1, n, o) by {
+                        if o == source.port {
+                            assert(children@[n].edges@[o]@ == children_k[n].edges@[o]@.push(target));
+                            assert(c1[n].edges@[o]@ + stash_edges(stash_k, n, o).push(target) =~= (c1[n].edges@[o]@ + stash_edges(stash_k, n, o)).push(target));
+                        } else {
+                            assert(children@[n].edges@[o] == children_k[n].edges@[o]);
+                        }
+                    }
+                } else {
+                    assert(children@[n] == children_k[n]);
+                }
+            }
+        }
+    }
+    proof {
+        assert(edge_stash@.take(stash_len as int) =~= edge_stash@);
+    }
+
+    let ghost b = builder;
+    let (tracker, scope_summary) = builder.build(logger);
+    proof {
+        assert(crate::ports::timely::refine::structural(tracker));
+        lemma_builder_dataflow(tracker, b);
+        assert(builder_shape(b) =~= children_shape(old(children)@));
+        assert forall|n: int| 0 <= n < len implies (#[trigger] children@[n]).wired(old(children)@[n], n, edge_stash@) by {
+            assert(children@[n].edges_added(c1[n], n, edge_stash@));
+            if n == 0 {
+                assert(c1[n] == old(children)@[n]);
+            } else {
+                assert(c1[n].summary_taken(old(children)@[n]));
+            }
+        }
+    }
+    (tracker, scope_summary, Ghost(b))
+}
+
 
 /// [port, D2, G7] A child's optional logger, opaque to the verifier (used inside the trusted
 /// `schedule` / `shut_down` only).

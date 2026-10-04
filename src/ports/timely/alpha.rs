@@ -21,8 +21,8 @@ use vstd::prelude::*;
 use crate::ports::timely::order::{PartialOrder, Product};
 use crate::ports::timely::progress::timestamp::{Root, Timestamp, PathSummary};
 use crate::ports::timely::progress::{ChangeBatch, Location, Port, Target, Source};
-use crate::ports::timely::progress::frontier::MutableAntichain;
-use crate::ports::timely::progress::reachability::Tracker;
+use crate::ports::timely::progress::frontier::{MutableAntichain, Antichain};
+use crate::ports::timely::progress::reachability::{Tracker, Builder};
 use crate::ports::timely::shims::collections::Reverse;
 use crate::ports::timely::shims::columnar::Vecs;
 use vstd::seq_lib::*;
@@ -1166,9 +1166,12 @@ pub type Edges = Vecs<Vecs<Vec<Target>>>;
 /// locations, its summaries, and the timestamp type's order, monoid and action. Built from
 /// the parts, not the tracker, so that it is one value across the tracker's states.
 pub open spec fn dataflow_of_parts<T: Timestamp>(shape: Seq<(int, int)>, nodes: Nodes<T>, edges: Edges) -> Dataflow<T, T::Summary> {
+    let nl = num_locations(shape);
     Dataflow {
-        nl: num_locations(shape),
-        summary: |i1: int, i2: int| summary_between_parts::<T>(nodes, edges, loc_of_index(shape, i1), loc_of_index(shape, i2)),
+        nl,
+        // Empty outside the location range, so that the dataflow is a function of the shape and
+        // the in-range summaries alone (`lemma_builder_dataflow` compares it to the builder's).
+        summary: |i1: int, i2: int| if 0 <= i1 < nl && 0 <= i2 < nl { summary_between_parts::<T>(nodes, edges, loc_of_index(shape, i1), loc_of_index(shape, i2)) } else { Set::empty() },
         results_in: results_in_of::<T>(),
         po: po_of::<T>(),
         sm: sm_of::<T>(),
@@ -1196,6 +1199,198 @@ pub proof fn lemma_dataflow_wf<T: TimestampLaws>(tr: Tracker<T>)
             Port::Source(o) => {},
         }
     }
+}
+
+
+// -------------------------------------------------------------------------------------------
+// The builder's graph: what `Builder::build` / `Tracker::allocate_from` deliver (D3, the
+// constructors' contract)
+// -------------------------------------------------------------------------------------------
+
+/// `(port, s)` for each `s`, in order.
+pub open spec fn tagged<S>(port: usize, ss: Seq<S>) -> Seq<(usize, S)> {
+    ss.map_values(|s: S| (port, s))
+}
+
+/// An input's connectivity flattened to `(output, summary)` pairs, in order: what
+/// `allocate_from`'s `flat_map` builds for the tracker's `nodes` table.
+pub open spec fn conn_flat<S>(entries: Seq<(usize, Antichain<S>)>) -> Seq<(usize, S)>
+    decreases entries.len(),
+{
+    if entries.len() == 0 {
+        Seq::empty()
+    } else {
+        conn_flat(entries.drop_last()) + tagged(entries.last().0, entries.last().1@)
+    }
+}
+
+/// The summaries an input's connectivity records for output `o`.
+pub open spec fn conn_summaries<S>(entries: Seq<(usize, Antichain<S>)>, o: int) -> Set<S>
+    decreases entries.len(),
+{
+    if entries.len() == 0 {
+        Set::empty()
+    } else {
+        let rest = conn_summaries(entries.drop_last(), o);
+        if entries.last().0 == o { rest.union(entries.last().1@.to_set()) } else { rest }
+    }
+}
+
+/// The targets the stashed edges (`SubgraphBuilder::connect`) name from output `o` of operator
+/// `n`, in stash order.
+pub open spec fn stash_edges(stash: Seq<(Source, Target)>, n: int, o: int) -> Seq<Target>
+    decreases stash.len(),
+{
+    if stash.len() == 0 {
+        Seq::empty()
+    } else {
+        let rest = stash_edges(stash.drop_last(), n, o);
+        let e = stash.last();
+        if e.0.node == n && e.0.port == o { rest.push(e.1) } else { rest }
+    }
+}
+
+/// The builder's shape, as the tracker's.
+pub open spec fn builder_shape<T: Timestamp>(b: Builder<T>) -> Seq<(int, int)> {
+    Seq::new(b.shape@.len(), |n: int| (b.shape@[n].0 as int, b.shape@[n].1 as int))
+}
+
+/// The spec's `summary(l1, l2)` in the builder's terms (cf. `summary_between_parts`): inside
+/// an operator the declared connectivity, along a stashed edge the zero summary.
+pub open spec fn builder_summary<T: Timestamp>(b: Builder<T>, l1: Location, l2: Location) -> Set<T::Summary> {
+    match (l1.port, l2.port) {
+        (Port::Target(p), Port::Source(o)) => if l1.node == l2.node { conn_summaries(b.nodes@[l1.node as int]@[p as int].spec_entries(), o as int) } else { Set::empty() },
+        (Port::Source(o), Port::Target(q)) => if b.edges@[l1.node as int]@[o as int]@.contains(Target { node: l2.node, port: q }) { Set::empty().insert(T::Summary::spec_zero()) } else { Set::empty() },
+        _ => Set::empty(),
+    }
+}
+
+/// The graph a builder describes: the spec's dataflow built from the builder's tables.
+pub open spec fn builder_dataflow<T: Timestamp>(b: Builder<T>) -> Dataflow<T, T::Summary> {
+    let shape = builder_shape(b);
+    let nl = num_locations(shape);
+    Dataflow {
+        nl,
+        summary: |i1: int, i2: int| if 0 <= i1 < nl && 0 <= i2 < nl { builder_summary(b, loc_of_index(shape, i1), loc_of_index(shape, i2)) } else { Set::empty() },
+        results_in: results_in_of::<T>(),
+        po: po_of::<T>(),
+        sm: sm_of::<T>(),
+    }
+}
+
+/// What the constructor delivers about the tracker's fixed tables, in the builder's terms: the
+/// shape is the builder's, each input's `nodes` row is its connectivity flattened, each output's
+/// `edges` row is its target list.
+pub open spec fn tables_of<T: Timestamp>(tr: Tracker<T>, b: Builder<T>) -> bool {
+    let shape = builder_shape(b);
+    &&& tr.shape() == shape
+    &&& forall|n: int, p: int| 0 <= n < shape.len() && 0 <= p < shape[n].0
+        ==> #[trigger] tr.spec_nodes().spec_entries(n, p) == conn_flat(b.nodes@[n]@[p].spec_entries())
+    &&& forall|n: int, o: int| 0 <= n < shape.len() && 0 <= o < shape[n].1
+        ==> #[trigger] tr.spec_edges().spec_entries(n, o) == b.edges@[n]@[o]@
+}
+
+pub proof fn lemma_summaries_to_concat<S>(a: Seq<(usize, S)>, b: Seq<(usize, S)>, o: int)
+    ensures summaries_to(a + b, o) =~= summaries_to(a, o).union(summaries_to(b, o)),
+    decreases b.len(),
+{
+    if b.len() == 0 {
+        assert(a + b =~= a);
+    } else {
+        assert((a + b).drop_last() =~= a + b.drop_last());
+        assert((a + b).last() == b.last());
+        lemma_summaries_to_concat(a, b.drop_last(), o);
+    }
+}
+
+pub proof fn lemma_summaries_to_tagged<S>(port: usize, ss: Seq<S>, o: int)
+    ensures summaries_to(tagged(port, ss), o) =~= if port == o { ss.to_set() } else { Set::<S>::empty() },
+    decreases ss.len(),
+{
+    let t = tagged(port, ss);
+    if ss.len() == 0 {
+        assert(ss.to_set() =~= Set::<S>::empty());
+    } else {
+        assert(t.drop_last() =~= tagged(port, ss.drop_last()));
+        assert(t.last() == (port, ss.last()));
+        lemma_summaries_to_tagged(port, ss.drop_last(), o);
+        assert(ss.to_set() =~= ss.drop_last().to_set().insert(ss.last())) by {
+            assert forall|x: S| #[trigger] ss.to_set().contains(x) implies ss.drop_last().to_set().insert(ss.last()).contains(x) by {
+                let i = choose|i: int| 0 <= i < ss.len() && ss[i] == x;
+                if i < ss.len() - 1 {
+                    assert(ss.drop_last()[i] == x);
+                }
+            }
+            assert forall|x: S| #[trigger] ss.drop_last().to_set().insert(ss.last()).contains(x) implies ss.to_set().contains(x) by {
+                if ss.drop_last().contains(x) {
+                    let i = choose|i: int| 0 <= i < ss.drop_last().len() && ss.drop_last()[i] == x;
+                    assert(ss[i] == x);
+                } else {
+                    assert(ss[ss.len() - 1] == x);
+                }
+            }
+        }
+    }
+}
+
+/// The tracker's row for an input lists exactly the summaries its connectivity declares.
+pub proof fn lemma_summaries_to_flat<S>(entries: Seq<(usize, Antichain<S>)>, o: int)
+    ensures summaries_to(conn_flat(entries), o) =~= conn_summaries(entries, o),
+    decreases entries.len(),
+{
+    if entries.len() > 0 {
+        lemma_summaries_to_flat(entries.drop_last(), o);
+        let last = entries.last();
+        lemma_summaries_to_concat(conn_flat(entries.drop_last()), tagged(last.0, last.1@), o);
+        lemma_summaries_to_tagged(last.0, last.1@, o);
+    }
+}
+
+/// The tracker's dataflow is the builder's graph, given the tables (`tables_of`).
+pub proof fn lemma_builder_dataflow<T: Timestamp>(tr: Tracker<T>, b: Builder<T>)
+    requires
+        tables_of(tr, b),
+        shape_nonneg(tr.shape()), num_locations(tr.shape()) <= usize::MAX, tr.shape().len() <= usize::MAX,
+    ensures dataflow_of(tr) == builder_dataflow(b),
+{
+    let shape = tr.shape();
+    let nl = num_locations(shape);
+    let g1 = dataflow_of(tr);
+    let g2 = builder_dataflow(b);
+    assert forall|i1: int, i2: int| #[trigger] (g1.summary)(i1, i2) =~= (g2.summary)(i1, i2) by {
+        if 0 <= i1 < nl && 0 <= i2 < nl {
+            lemma_index_loc_inverse(shape, i1);
+            lemma_index_loc_inverse(shape, i2);
+            let l1 = loc_of_index(shape, i1);
+            let l2 = loc_of_index(shape, i2);
+            let n = l1.node as int;
+            match (l1.port, l2.port) {
+                (Port::Target(p), Port::Source(o)) => {
+                    if l1.node == l2.node {
+                        assert(tr.spec_nodes().spec_entries(n, p as int) == conn_flat(b.nodes@[n]@[p as int].spec_entries()));
+                        lemma_summaries_to_flat(b.nodes@[n]@[p as int].spec_entries(), o as int);
+                    }
+                }
+                (Port::Source(o), Port::Target(q)) => {
+                    let ts = tr.spec_edges().spec_entries(n, o as int);
+                    assert(ts == b.edges@[n]@[o as int]@);
+                    let t = Target { node: l2.node, port: q };
+                    if edge_to(ts, l2) {
+                        let k = choose|k: int| 0 <= k < ts.len() && (#[trigger] ts[k]).node == l2.node && Port::Target(ts[k].port) == l2.port;
+                        assert(ts[k] == t);
+                        assert(ts.contains(t));
+                    }
+                    if ts.contains(t) {
+                        let k = choose|k: int| 0 <= k < ts.len() && ts[k] == t;
+                        assert(edge_to(ts, l2));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    assert(g1.summary =~= g2.summary);
+    assert(g1 == g2);
 }
 
 

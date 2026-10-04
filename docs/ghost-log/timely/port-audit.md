@@ -65,6 +65,7 @@ modules enter `verus!` and the subset restrictions bite (as T3–T6 did for raft
 | peekable iteration | T14 | `itertools::peeking_take_while` in `propagate_all` step 1 → `shims::itertools::Itertools` (the same method on `Peekable`) at D1; index loops at D2 | 1 site, 2 uses | 0 (shim) | equivalent |
 | types Verus cannot see as `Clone` | T15 | `()` → `Root` as the root timestamp; `Duration` timestamp impls external; no tuple `Timestamp` impl | 3 impl groups | D2 (2026-10-04) | the same values and orders; §4.3 |
 | a generic `.clone()` the spec needs | T16 | `t.clone()` on a `T: Clone` whose result a proof must name → `shims::ghost::clone_of(&t)` (the same call inside; trusted: the clone is the value, G10). Verus's `Clone` has no contract for a generic `T` | 3 sites (`MutableAntichain::rebuild` ×2, `from_elem`) | D3 (2026-10-04) | the same call, `#[inline]`; §4.4 |
+| the builder-filling lines of `SubgraphBuilder::build` | T17 | the statements that create the reachability builder, add child 0 and the children's summaries, push the stashed edges into the children and the builder, and call `builder.build` → one function `build_tracker` inside `verus!` (the `(0..outputs).map(..).collect()` as a push loop, `iter_mut().enumerate().skip(1)` as an index loop, `mem::take` as a swap with a fresh list; the reachability logger is created before the call instead of after the loops, no dependence either way) | 1 site (`build`) | D3 (2026-10-04) | the same statements in the same order; the function carries the constructors' contract (§4.4); its preconditions are G14 |
 
 **Pre-port probe (2026-10-03, `scripts/raftrs_compat_probe.py third_party/timely/timely/src/progress`,
 `cfg(test)` excluded)**: the progress module is 2,141 lines of code (3,981 physical). Iterator chains
@@ -103,7 +104,7 @@ are behind shims and Verus treats code outside `verus!` as external (rustc compi
 | `shims::collections` | `std::collections::BinaryHeap`, `std::cmp::Reverse`, `Some(x).into_iter()`, `Vec::sort_unstable_by_key`, `binary_search_by_key(..).ok()` | **D2 (T12)**: `BinaryHeap` opaque with a sequence view (`push` appends; `pop` / `peek` return some element — **D3**: a maximum by the element type's `cmp_spec`, i.e. for `Reverse<X>` a minimum of `X`, the worklist's minimality guard); `Reverse` as a plain struct Verus can see (its `Ord` outside; **D3**: its `Eq` / `Ord` spec impls reverse the inner order); `Once` (the one-element iterator; **D3**: obeys vstd's iterator laws, `remaining` = the item then nothing, so `update_iter(once(x))` has its contract); the two `Vec` operations with permutation / position contracts | trusted one-liners, each the original std call; the heap's maximum and `Reverse`'s order are std's documented behaviour |
 | `shims::smallvec` | `smallvec::{SmallVec, Drain, IntoIter}` | a `Vec` behind SmallVec's interface; **D2: inside `verus!`** with `View` to `Seq`, reads through `Deref` to `Vec` (vstd's specs), writes through `DerefMut` (final-style contract); `Drain` / `IntoIter` are opaque wrappers of std's with vstd's iterator spec (`remaining`, `decrease`) and a trusted `next` | a data structure of the port (T10). Trusted one-liners (`external_body`, each the original std call): `from_buf`, `drain(..)`, `sort_unstable_by` (a permutation), `sort_by_first_key` (D3: `sort_unstable_by(|x, y| x.0.cmp(&y.0))` with its order stated: a permutation, sorted by `Ord`'s `cmp_spec` when the key type obeys it), `retain_nonzero` (D3: `retain(|x| x.1 != 0)` = `filter(nonzero_delta())`), `Drain::next` / `IntoIter::next`; `extend` of a generic iterator is verified (`exec_allows_no_decreases_clause`: a generic iterator has no measure) |
 | `shims::ghost` | — | **D3**: `ExactFlag`, a `Ghost<bool>` wrapped so a struct keeping it keeps its derives (`Debug` prints nothing, `==` is true; erased at runtime): `ChangeBatch`'s sticky "every accumulation was within `i64`" flag; `clone_of` (T16) | `ExactFlag` is ghost (no trust); `clone_of` is G10 (trusted: a timestamp's clone is the value) |
-| `Tracker::allocate_from` (trusted constructor, `reachability.rs`) | the original's constructor | builds the four nested tables and the per-operator antichains by iterator chains; **D3**: its postcondition states `refines` with a one-configuration trace, `exact`, `guarded` | **G11**: the initial configuration (empty antichains, empty worklist) is the spec's `init_config`; the tables are duplicate-free (the builder's antichains, one stream per input) and the shape indexable (`structural`) |
+| `Tracker::allocate_from` (trusted constructor, `reachability.rs`) | the original's constructor | builds the four nested tables and the per-operator antichains by iterator chains; **D3**: its postcondition states `refines` with a one-configuration trace, `exact`, `guarded`, and (the constructors' contract) `tables_of`: the shape is the builder's, each `nodes` row is the input's connectivity flattened in order (`conn_flat`, what the `flat_map` builds), each `edges` row is the output's target list; `Builder::build` passes the same contract on | **G11**: the initial configuration (empty antichains, empty worklist) is the spec's `init_config`; the tables are duplicate-free (the builder's antichains, one stream per input) and the shape indexable (`structural`); the tables are the builder's |
 | `shims::num` | — | `wrapping_add_i64` / `wrapping_neg_i64`: `i64::wrapping_add` / `wrapping_neg` with the contract "the result when it fits"; `CheckedAdd` (`checked_add` per integer type) | T8 (D2): the accumulations the original does with `+=` / `-x` on deltas; see §4.3 |
 | `shims::sharing` | `Rc<RefCell<SharedProgress<T>>>`, `Rc<RefCell<ChangeBatch<T>>>` | **D2 (T13)**: opaque cells whose `borrow_mut` hands out a guard; the guard's `Deref` / `DerefMut` expose the contents to the verifier for the borrow's duration with the cell's structural shape (`inputs()` / `outputs()`: the batch lists' lengths, fixed at construction) and the batches' well-formedness (D3: `wf` and `wf_ord`, the canonical compacted prefix) | G5-structural: nobody resizes the lists; every writer keeps the batches well-formed (the verified scope by proof, the child operators by G5) |
 | `shims::scheduling` (D2 additions) | `Rc<RefCell<Activations>>`, `Rc<[usize]>` | `ActivationsCell`: `activate(path)` and `for_extensions_into(path, heap)` (the original's closure pushing into `temp_active`), with `bound()` = the scope's children count; `PathRc`: the scope address, opaque, `as_slice()` | G8: the activations name children of this scope only (trusted) |
@@ -269,10 +270,10 @@ indentation changed):
 | `progress/frontier.rs` | 90.5% | 82 of 867 lines changed, 650 added (D3: `tracks`, the `update_iter` / `rebuild` / `requires_rebuild` contracts and proofs, the `any_*` helpers; the 19 changed lines are the `while let` → `loop`, the `break` → guard, the five `any` sites, the split `iter()`, three `clone_of`) |
 | `progress/stamp.rs` | 85.9% | 26 of 184 lines changed, 93 added |
 | `progress/operate.rs` | 88.7% | 23 of 204 lines changed, 155 added |
-| `progress/reachability.rs` | 87.8% | 127 of 1040 lines changed, 1789 added (`propagate_all` rewritten around the in-place runs and index loops, then as three refined passes; D3's ghost trace and flags, `refines`, the frame lemmas, the proofs and the Combined-model view are some 1,200 of the added lines) |
+| `progress/reachability.rs` | 87.8% | 127 of 1040 lines changed, 1823 added (`propagate_all` rewritten around the in-place runs and index loops, then as three refined passes; D3's ghost trace and flags, `refines`, the frame lemmas, the proofs and the Combined-model view are some 1,200 of the added lines) |
 | `progress/broadcast.rs` | 32.5% | 102 of 151 lines changed, 300 added (the two logging closures moved verbatim into the trusted logger's methods, at a different indentation; the channel and logger shims are 90 of the added lines; D3: `recv` returns the ghost records of the messages received) |
-| `progress/subgraph.rs` | 68.3% | 259 of 818 lines changed, 1204 added (the iterator-chain sites became index loops; `Subgraph::wf`, `PerOperatorState::wf_at` and the four lemmas are 180 of the added lines; `assemble` repeats the 20-field literal; D3: the ghost log, the view, the gate and the bookkeeping of `step` and its helpers are 430 of the added lines) |
-| **All ten files** | **81.7%** (83.2% at the end of D2; D3's trait specs and `Product` impls in `order.rs` / `timestamp.rs`, the `frontier.rs` loop rewrites and the pass split of `propagate_all` are the difference) | |
+| `progress/subgraph.rs` | 66.4% | 275 of 818 lines changed, 1422 added (the iterator-chain sites became index loops; `Subgraph::wf`, `PerOperatorState::wf_at` and the four lemmas are 180 of the added lines; `assemble` repeats the 20-field literal; D3: the ghost log, the view, the gate and the bookkeeping of `step` and its helpers are 430 of the added lines; the builder-filling lines moved into `build_tracker` (T17, 16 lines moved, some 200 lines of contract and proof added)) |
+| **All ten files** | **81.3%** (83.2% at the end of D2; D3's trait specs and `Product` impls in `order.rs` / `timestamp.rs`, the `frontier.rs` loop rewrites, the pass split of `propagate_all` and the `build_tracker` extraction (T17) are the difference) | |
 
 raft-rs's A2 ended at 91% on the same measure; the Timely port's last two files are the child interface
 (T13), where every `Rc<RefCell<_>>` access and iterator chain had to change form, which raft-rs did not
@@ -668,11 +669,63 @@ Mechanism notes from this part:
 - **The `tracking_anything` frame is at the multiset level**: `is_empty` compacts the batches, so
   the batches' sequences change but the pending view does not.
 
-What D3 still owes (in order): the constructors' contracts
-(`allocate_from` / `assemble` deliver `pconfig_of` = the initial configuration and `dataflow_of` = the
-built graph); the model-checkability review of the D0 spec; the dormant parts of the view (`glob` as the sum of
-the pointstamps, `caps` under G5) as D4 needs them; `Progcaster::send` recording the messages sent
-(the labels carry them already).
+#### The constructors' contracts (2026-10-04, late): the tracker's dataflow is the built graph
+
+The last D3 item. Before it, `dataflow_of(tracker)` was a value read off the tracker's private
+tables with no statement of where the tables came from; `logs` and `refines` were about *some*
+graph. Now the graph is named at construction:
+
+- **The builder's contracts** (`reachability::Builder`, verified). `wf` also says that every
+  operator's connectivity has one row per input naming only its outputs. `add_node` ensures what it
+  recorded: the summary at `index`, the edge lists (kept when their number already matched, fresh
+  otherwise), every other operator as before, the filler operators empty. `add_edge` ensures the
+  target appended to the source's list and nothing else.
+- **The builder's graph** (`alpha.rs`): `builder_shape`, `builder_summary` (inside an operator the
+  declared connectivity's summaries for the output, `conn_summaries`; along a stashed edge the zero
+  summary), `builder_dataflow` (the spec's `Dataflow` from them), and `tables_of(tracker, builder)`:
+  the tracker's shape is the builder's, each `nodes` row the input's connectivity flattened in order
+  (`conn_flat`), each `edges` row the output's target list. `lemma_builder_dataflow` proves
+  `dataflow_of(tracker) == builder_dataflow(builder)` from `tables_of` (the rows' `summaries_to` is the
+  connectivity's `conn_summaries`: `lemma_summaries_to_flat`, by induction over the entries through a
+  concatenation lemma and a lemma for one tagged antichain).
+- **The trusted constructor states its tables** (`allocate_from`, `Builder::build`; G11 extended):
+  `tables_of(r.0, builder)` joins `refines` in the postcondition. The claim is what the body's
+  `flat_map` / `build_nested_vecs` compute, checkable by reading it.
+- **`build_tracker`** (`subgraph.rs`, T17, verified): the builder-filling lines of
+  `SubgraphBuilder::build` as one function, with the contract that the tracker refines the spec from
+  its initial configuration and that `dataflow_of(tracker) == builder_dataflow(b)` for the ghost
+  builder `b` it returns, whose tables are: child 0 with `outputs` empty connectivity rows, each
+  child's declared `internal_summary` (taken, as before), and the stashed edges per output in stash
+  order (`stash_edges`), which are also appended to the children's own edge lists (`wired`).
+  Preconditions (**G14**): the children's declared summaries have one row per input naming only
+  their outputs (the two runtime `assert!`s in `PerOperatorState::new`), the stashed edges name
+  existing ports (the builder's two `debug_assert!`s), child 0's shape is `(outputs, inputs)`
+  (`PerOperatorState::empty(outputs, inputs)`), and each child's edge list has one entry per output
+  (`vec![vec![]; outputs]`); all four hold where `build` calls it, in plain Rust.
+- **`assemble`** also ensures `r.dataflow() == dataflow_of(pointstamp_tracker)` (the field is stored
+  as given).
+
+So the chain is: `Subgraph::dataflow()` = `dataflow_of` of the tracker `assemble` was given =
+`builder_dataflow(b)` where `b`'s tables are the children's declared summaries and the `connect`
+calls. The two verified pieces (`build_tracker`, `assemble`) meet in the plain-Rust `build` (T13),
+which passes one's result to the other three lines later.
+
+One definitional change for this: `dataflow_of_parts`'s summary closure now returns the empty set
+outside the location range, so that the dataflow is a function of the shape and the in-range
+summaries alone and two trackers with the same tables have *equal* dataflows (spec-function
+extensionality, `=~=` on the closure, which this Verus supports). The existing proofs read the
+closure only in range (one site, `lemma_propagate_step`) and were unaffected.
+
+Mechanism notes: a nested `children[n].edges[o].push(t)` through `&mut Vec<_>` is accepted and
+yields the element-wise update facts directly; the loop invariants restate the function's `requires`
+(loop isolation) and keep the two snapshots (`c1`, `b1`: the children and the builder after the
+summaries were taken) to split the final `wired` into `summary_taken` then `edges_added`.
+
+What D3 still owes: nothing on its list. Deferred to D4, where they are needed: the dormant parts
+of the view (`glob` as the sum of the pointstamps, `caps` under G5); `Progcaster::send` recording
+the messages sent (the labels carry them already); a ghost field on the `Subgraph` for the built
+graph, if the composition wants `dataflow()` tied to the builder inside the invariant rather than
+at the call site.
 
 ## 5. Compile status (D1 acceptance)
 

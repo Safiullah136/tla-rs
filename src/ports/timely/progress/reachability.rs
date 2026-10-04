@@ -112,6 +112,7 @@ use crate::protocol::Timely::propagate_safety::all_work_empty;
 use crate::protocol::Timely::image::image;
 use crate::ports::timely::shims::collections::once_remaining;
 use crate::ports::timely::shims::ghost::clone_of;
+use crate::ports::timely::alpha::tables_of;
 use crate::protocol::Timely::propagate::{PConfig, next, next_propagate, frontier_changes};
 use crate::protocol::Timely::propagate_safety::propagate_behavior;
 use crate::protocol::Timely::zmset::{ZMset, lemma_add_comm, lemma_add_assoc, lemma_add_empty, lemma_sub_wf, lemma_single_wf};
@@ -207,11 +208,14 @@ pub struct Builder<T: Timestamp> {
 
 impl<T: Timestamp> Builder<T> {
     /// [D2] The three lists describe the same operators; every operator's edge list has one
-    /// entry per output.
+    /// entry per output. [D3] Its connectivity has one row per input, naming only its outputs.
     pub open spec fn wf(&self) -> bool {
         &&& self.nodes@.len() == self.shape@.len()
         &&& self.edges@.len() == self.shape@.len()
         &&& forall|n: int| 0 <= n < self.shape@.len() ==> (#[trigger] self.edges@[n])@.len() == self.shape@[n].1
+        &&& forall|n: int| 0 <= n < self.shape@.len() ==> (#[trigger] self.nodes@[n])@.len() == self.shape@[n].0
+        &&& forall|n: int, p: int, j: int| 0 <= n < self.shape@.len() && 0 <= p < self.nodes@[n]@.len() && 0 <= j < self.nodes@[n]@[p].spec_entries().len()
+            ==> (#[trigger] self.nodes@[n]@[p].spec_entries()[j]).0 < self.shape@[n].1
     }
 }
 
@@ -247,6 +251,17 @@ impl<T: Timestamp> Builder<T> {
                 ==> (#[trigger] summary@[i].spec_entries()[j]).0 < outputs,
         ensures self.wf(), self.shape@.len() > index, self.shape@[index as int] == (inputs, outputs),
             self.shape@.len() as int == if old(self).shape@.len() > index { old(self).shape@.len() as int } else { index + 1 },
+            // [D3] what was recorded: the summary at `index`, its edge lists (kept when their
+            // number already matched, fresh otherwise), every other operator as before, the
+            // filler operators (between the old end and `index`) empty
+            self.nodes@[index as int] == summary,
+            self.edges@[index as int]@.len() == outputs,
+            forall|o: int| 0 <= o < outputs ==> (#[trigger] self.edges@[index as int]@[o])@
+                == (if old(self).shape@.len() > index && old(self).edges@[index as int]@.len() == outputs { old(self).edges@[index as int]@[o]@ } else { Seq::<Target>::empty() }),
+            forall|n: int| 0 <= n < old(self).shape@.len() && n != index ==> #[trigger] self.shape@[n] == old(self).shape@[n]
+                && self.nodes@[n] == old(self).nodes@[n] && self.edges@[n] == old(self).edges@[n],
+            forall|n: int| old(self).shape@.len() <= n < self.shape@.len() && n != index ==> #[trigger] self.shape@[n] == (0usize, 0usize)
+                && self.nodes@[n]@.len() == 0 && self.edges@[n]@.len() == 0,
     {
 
         // Assert that all summaries exist.
@@ -257,7 +272,10 @@ impl<T: Timestamp> Builder<T> {
             invariant self.wf(), index < usize::MAX,
                 self.shape@.len() >= old(self).shape@.len(),
                 self.shape@.len() <= old(self).shape@.len() || self.shape@.len() <= index + 1,
-                forall|n: int| 0 <= n < old(self).shape@.len() ==> self.shape@[n] == old(self).shape@[n],
+                forall|n: int| 0 <= n < old(self).shape@.len() ==> #[trigger] self.shape@[n] == old(self).shape@[n]
+                    && self.nodes@[n] == old(self).nodes@[n] && self.edges@[n] == old(self).edges@[n],
+                forall|n: int| old(self).shape@.len() <= n < self.shape@.len() ==> #[trigger] self.shape@[n] == (0usize, 0usize)
+                    && self.nodes@[n]@.len() == 0 && self.edges@[n]@.len() == 0,
             decreases index + 1 - self.nodes@.len(),
         {
             self.nodes.push(Vec::new());
@@ -282,6 +300,14 @@ impl<T: Timestamp> Builder<T> {
             source.node < old(self).shape@.len(), source.port < old(self).shape@[source.node as int].1,
             target.node < old(self).shape@.len(), target.port < old(self).shape@[target.node as int].0,
         ensures self.wf(), self.shape@ == old(self).shape@,
+            // [D3] what was recorded: the target appended to the source's list, nothing else
+            self.nodes@ == old(self).nodes@,
+            self.edges@.len() == old(self).edges@.len(),
+            forall|n: int| 0 <= n < self.edges@.len() && n != source.node ==> #[trigger] self.edges@[n] == old(self).edges@[n],
+            self.edges@[source.node as int]@.len() == old(self).edges@[source.node as int]@.len(),
+            forall|o: int| 0 <= o < self.edges@[source.node as int]@.len() && o != source.port
+                ==> #[trigger] self.edges@[source.node as int]@[o] == old(self).edges@[source.node as int]@[o],
+            self.edges@[source.node as int]@[source.port as int]@ == old(self).edges@[source.node as int]@[source.port as int]@.push(target),
     {
 
         // Assert that the edge is between existing ports.
@@ -299,10 +325,14 @@ impl<T: Timestamp> Builder<T> {
     ///
     /// The optional logger information is baked into the resulting tracker.
     // [port, D2] Trusted at D2 (it prints on a cycle, then calls the trusted constructor); the
-    // postcondition is the tracker's well-formedness.
+    // postcondition is the tracker's well-formedness. [D3] It passes `allocate_from`'s contract on
+    // (G11), including the tables (`tables_of`).
     #[verifier::external_body]
     pub fn build(self, logger: Option<logging::TrackerLogger<T>>) -> (r: (Tracker<T>, Connectivity<T::Summary>))
+        requires self.wf(), self.shape@.len() > 0,
         ensures r.0.wf(),
+            r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(), r.0.spec_trace().len() == 1,
+            tables_of(r.0, self),
     {
 
         if !self.is_acyclic() {
@@ -1193,10 +1223,14 @@ impl<T:Timestamp> Tracker<T> {
     // postcondition is the tracker's well-formedness. D3 states what it delivers.
     #[verifier::external_body]
     pub fn allocate_from(builder: Builder<T>, logger: Option<logging::TrackerLogger<T>>) -> (r: (Self, Connectivity<T::Summary>))
+        requires builder.wf(), builder.shape@.len() > 0,
         ensures r.0.wf(),
             // [D3, G11] trusted: the tracker is structural (duplicate-free tables, an indexable
             // shape), exact and guarded, and its trace is the spec's initial configuration
             r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(), r.0.spec_trace().len() == 1,
+            // [D3, G11] trusted: the tables are the builder's (`per_operator` from `shape`,
+            // `nodes` the connectivities flattened by the `flat_map` below, `edges` copied)
+            tables_of(r.0, builder),
     {
 
         // Allocate buffer space for each input and input port.
