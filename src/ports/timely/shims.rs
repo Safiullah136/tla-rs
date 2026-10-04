@@ -376,11 +376,27 @@ pub mod columnar {
 pub mod collections {
     use vstd::prelude::*;
 
+    use vstd::std_specs::cmp::{OrdSpec, PartialOrdSpec, PartialEqSpec};
+    use vstd::std_specs::iter::IteratorSpec;
     verus! {
 
     /// `std::cmp::Reverse`.
     #[derive(Copy, Eq, PartialEq, Debug)]
     pub struct Reverse<T>(pub T);
+    // [D3] `Reverse`'s `Ord` (outside `verus!`, as std's) reverses the inner order; its spec, so
+    // the heap's maximum is the inner minimum. Trusted (G9-like: a one-line derived-style impl).
+    impl<T: PartialEq> vstd::std_specs::cmp::PartialEqSpecImpl for Reverse<T> {
+        open spec fn obeys_eq_spec() -> bool { <T as PartialEqSpec>::obeys_eq_spec() }
+        open spec fn eq_spec(&self, other: &Self) -> bool { self.0.eq_spec(&other.0) }
+    }
+    impl<T: PartialOrd> vstd::std_specs::cmp::PartialOrdSpecImpl for Reverse<T> {
+        open spec fn obeys_partial_cmp_spec() -> bool { <T as PartialOrdSpec>::obeys_partial_cmp_spec() }
+        open spec fn partial_cmp_spec(&self, other: &Self) -> Option<core::cmp::Ordering> { other.0.partial_cmp_spec(&self.0) }
+    }
+    impl<T: Ord> vstd::std_specs::cmp::OrdSpecImpl for Reverse<T> {
+        open spec fn obeys_cmp_spec() -> bool { <T as OrdSpec>::obeys_cmp_spec() }
+        open spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering { other.0.cmp_spec(&self.0) }
+    }
 
     impl<T: Clone> Clone for Reverse<T> {
         fn clone(&self) -> (r: Self)
@@ -425,6 +441,9 @@ pub mod collections {
             ensures
                 r is None ==> old(self)@.len() == 0 && self@ == old(self)@,
                 r is Some ==> exists|i: int| 0 <= i < old(self)@.len() && #[trigger] old(self)@[i] == r.unwrap() && self@ == old(self)@.remove(i),
+                // [D3] the popped element is a maximum by `E`'s order (for `Reverse<X>`: a minimum of `X`)
+                r is Some && E::obeys_cmp_spec() ==> forall|i: int| 0 <= i < old(self)@.len()
+                    ==> (#[trigger] old(self)@[i]).cmp_spec(&r.unwrap()) != core::cmp::Ordering::Greater,
         {
             self.inner.pop()
         }
@@ -435,6 +454,9 @@ pub mod collections {
             ensures
                 r is None <==> self@.len() == 0,
                 r is Some ==> exists|i: int| 0 <= i < self@.len() && #[trigger] self@[i] == *r.unwrap(),
+                // [D3] a maximum by `E`'s order
+                r is Some && E::obeys_cmp_spec() ==> forall|i: int| 0 <= i < self@.len()
+                    ==> (#[trigger] self@[i]).cmp_spec(&*r.unwrap()) != core::cmp::Ordering::Greater,
         {
             self.inner.peek()
         }
@@ -460,12 +482,21 @@ pub mod collections {
         item: Option<X>,
     }
 
+    pub closed spec fn once_remaining<X>(o: &Once<X>) -> Seq<X> {
+        match o.item { Some(x) => seq![x], None => Seq::empty() }
+    }
+
+    // [D3] The one-element iterator obeys vstd's iterator laws (its `remaining` is the item, then
+    // nothing), so `update_iter(once(x))` in `propagate_all` has its functional contract.
     impl<X> vstd::std_specs::iter::IteratorSpecImpl for Once<X> {
-        open spec fn obeys_prophetic_iter_laws(&self) -> bool { false }
-        uninterp spec fn remaining(&self) -> Seq<Self::Item>;
-        uninterp spec fn will_return_none(&self) -> bool;
-        open spec fn decrease(&self) -> Option<nat> { None }
-        open spec fn peek(&self, index: int) -> Option<Self::Item> { None }
+        open spec fn obeys_prophetic_iter_laws(&self) -> bool { true }
+        open spec fn remaining(&self) -> Seq<Self::Item> { once_remaining(self) }
+        // (a prophecy, constant across `next`: this iterator always ends)
+        open spec fn will_return_none(&self) -> bool { true }
+        open spec fn decrease(&self) -> Option<nat> { Some(once_remaining(self).len()) }
+        open spec fn peek(&self, index: int) -> Option<Self::Item> {
+            if 0 <= index < once_remaining(self).len() { Some(once_remaining(self)[index]) } else { None }
+        }
     }
 
     impl<X> Iterator for Once<X> {
@@ -474,12 +505,20 @@ pub mod collections {
         fn next(&mut self) -> (r: Option<X>) {
             let mut taken: Option<X> = None;
             core::mem::swap(&mut self.item, &mut taken);
+            proof {
+                if taken is Some {
+                    assert(once_remaining(old(self)) =~= seq![taken.unwrap()]);
+                    assert(once_remaining(self) =~= Seq::<X>::empty());
+                }
+            }
             taken
         }
     }
 
     #[inline]
-    pub fn once<X>(x: X) -> Once<X> {
+    pub fn once<X>(x: X) -> (r: Once<X>)
+        ensures once_remaining(&r) == seq![x],
+    {
         Once { item: Some(x) }
     }
 

@@ -100,6 +100,63 @@ pub enum Port {
     Source(usize),
 }
 
+// [D3, G9] The derived `PartialEq` / `PartialOrd` / `Ord` of `Location` and `Port` are not
+// analysed by Verus; their specs are stated: fieldwise equality, the lexicographic order
+// (`node`, then `port`; a `Target` before a `Source`, then the index), which is what `derive`
+// generates. Trusted; the pointstamp batches' keys `(Location, T)` get their laws from these
+// (`alpha::lemma_key_laws_location`).
+impl vstd::std_specs::cmp::PartialEqSpecImpl for Port {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &Self) -> bool { *self == *other }
+}
+
+/// The lexicographic order of `Port` (one spec fn, so `partial_cmp_spec` and `cmp_spec` are not a cycle).
+pub open spec fn port_cmp_spec(a: Port, b: Port) -> core::cmp::Ordering {
+    match (a, b) {
+        (Port::Target(x), Port::Target(y)) => vstd::std_specs::cmp::OrdSpec::cmp_spec(&x, &y),
+        (Port::Target(_), Port::Source(_)) => core::cmp::Ordering::Less,
+        (Port::Source(_), Port::Target(_)) => core::cmp::Ordering::Greater,
+        (Port::Source(x), Port::Source(y)) => vstd::std_specs::cmp::OrdSpec::cmp_spec(&x, &y),
+    }
+}
+
+/// The lexicographic order of `Location`.
+pub open spec fn location_cmp_spec(a: Location, b: Location) -> core::cmp::Ordering {
+    match vstd::std_specs::cmp::OrdSpec::cmp_spec(&a.node, &b.node) {
+        core::cmp::Ordering::Equal => port_cmp_spec(a.port, b.port),
+        o => o,
+    }
+}
+
+impl vstd::std_specs::cmp::PartialOrdSpecImpl for Port {
+    open spec fn obeys_partial_cmp_spec() -> bool { true }
+    open spec fn partial_cmp_spec(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(port_cmp_spec(*self, *other))
+    }
+}
+
+impl vstd::std_specs::cmp::OrdSpecImpl for Port {
+    open spec fn obeys_cmp_spec() -> bool { true }
+    open spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering { port_cmp_spec(*self, *other) }
+}
+
+impl vstd::std_specs::cmp::PartialEqSpecImpl for Location {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &Self) -> bool { *self == *other }
+}
+
+impl vstd::std_specs::cmp::PartialOrdSpecImpl for Location {
+    open spec fn obeys_partial_cmp_spec() -> bool { true }
+    open spec fn partial_cmp_spec(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(location_cmp_spec(*self, *other))
+    }
+}
+
+impl vstd::std_specs::cmp::OrdSpecImpl for Location {
+    open spec fn obeys_cmp_spec() -> bool { true }
+    open spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering { location_cmp_spec(*self, *other) }
+}
+
 /// Names a source of a data stream.
 ///
 /// A source of data is either a child output, or an input from a parent.

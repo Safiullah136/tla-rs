@@ -750,6 +750,32 @@ pub proof fn lemma_key_laws_product<A: Ord, B: Ord>()
     }
 }
 
+pub proof fn lemma_key_laws_port() ensures key_laws::<Port>() {
+    assert forall|a: Port, b: Port| (#[trigger] a.cmp_spec(&b)) == Ordering::Equal <==> a == b by {
+        match (a, b) { (Port::Target(x), Port::Target(y)) => {}, (Port::Source(x), Port::Source(y)) => {}, _ => {} }
+    }
+    assert forall|a: Port, b: Port| (#[trigger] a.cmp_spec(&b)) == Ordering::Less <==> b.cmp_spec(&a) == Ordering::Greater by {
+        match (a, b) { (Port::Target(x), Port::Target(y)) => {}, (Port::Source(x), Port::Source(y)) => {}, _ => {} }
+    }
+}
+
+pub proof fn lemma_key_laws_location() ensures key_laws::<Location>() {
+    lemma_key_laws_port();
+}
+
+/// A pair of lawful key types is lawful (vstd's lexicographic tuple specs).
+pub proof fn lemma_key_laws_pair<A: Ord, B: Ord>()
+    requires key_laws::<A>(), key_laws::<B>(),
+    ensures key_laws::<(A, B)>(),
+{
+    assert forall|a: (A, B), b: (A, B)| (#[trigger] a.cmp_spec(&b)) == Ordering::Less <==> b.cmp_spec(&a) == Ordering::Greater by {
+        let _ = a.0.cmp_spec(&b.0);
+        let _ = b.0.cmp_spec(&a.0);
+        let _ = a.1.cmp_spec(&b.1);
+        let _ = b.1.cmp_spec(&a.1);
+    }
+}
+
 /// Keys sorted non-decreasingly (what `sort_by_first_key` leaves).
 pub open spec fn sorted_le<K: Ord>(s: Seq<(K, i64)>) -> bool {
     forall|i: int, j: int| 0 <= i < j < s.len() ==> (#[trigger] s[i]).0.cmp_spec(&(#[trigger] s[j]).0) != Ordering::Greater

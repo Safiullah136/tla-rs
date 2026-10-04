@@ -100,7 +100,7 @@ are behind shims and Verus treats code outside `verus!` as external (rustc compi
 | Shim | Stands for | What it does | Contract / trust (roadmap §3.2) |
 |---|---|---|---|
 | `shims::columnar` | `columnar::{Vecs, Slice, Index, Len, IterOwn, Columnar}` | the same layout and index arithmetic as columnar 0.13.2; **D2: `Vecs` inside `verus!`** with specs for the two nestings the tracker uses (`wf`: monotone offsets inside `values`; `spec_len` / `spec_ports` / `spec_entries`) and the verified readers `get1` / `get2` (bounds-checked index arithmetic). The `Index` / `Len` / `Slice` / `IterOwn` machinery that builds the lists stays outside, used by the trusted constructor only | a data structure of the port (T11) |
-| `shims::collections` | `std::collections::BinaryHeap`, `std::cmp::Reverse`, `Some(x).into_iter()`, `Vec::sort_unstable_by_key`, `binary_search_by_key(..).ok()` | **D2 (T12)**: `BinaryHeap` opaque with a sequence view (`push` appends; `pop` / `peek` return some element; the least, by `Reverse`'s order, is D3's statement); `Reverse` as a plain struct Verus can see (its `Ord` outside); `Once` (the one-element iterator); the two `Vec` operations with permutation / position contracts | trusted one-liners, each the original std call |
+| `shims::collections` | `std::collections::BinaryHeap`, `std::cmp::Reverse`, `Some(x).into_iter()`, `Vec::sort_unstable_by_key`, `binary_search_by_key(..).ok()` | **D2 (T12)**: `BinaryHeap` opaque with a sequence view (`push` appends; `pop` / `peek` return some element — **D3**: a maximum by the element type's `cmp_spec`, i.e. for `Reverse<X>` a minimum of `X`, the worklist's minimality guard); `Reverse` as a plain struct Verus can see (its `Ord` outside; **D3**: its `Eq` / `Ord` spec impls reverse the inner order); `Once` (the one-element iterator; **D3**: obeys vstd's iterator laws, `remaining` = the item then nothing, so `update_iter(once(x))` has its contract); the two `Vec` operations with permutation / position contracts | trusted one-liners, each the original std call; the heap's maximum and `Reverse`'s order are std's documented behaviour |
 | `shims::smallvec` | `smallvec::{SmallVec, Drain, IntoIter}` | a `Vec` behind SmallVec's interface; **D2: inside `verus!`** with `View` to `Seq`, reads through `Deref` to `Vec` (vstd's specs), writes through `DerefMut` (final-style contract); `Drain` / `IntoIter` are opaque wrappers of std's with vstd's iterator spec (`remaining`, `decrease`) and a trusted `next` | a data structure of the port (T10). Trusted one-liners (`external_body`, each the original std call): `from_buf`, `drain(..)`, `sort_unstable_by` (a permutation), `sort_by_first_key` (D3: `sort_unstable_by(|x, y| x.0.cmp(&y.0))` with its order stated: a permutation, sorted by `Ord`'s `cmp_spec` when the key type obeys it), `retain_nonzero` (D3: `retain(|x| x.1 != 0)` = `filter(nonzero_delta())`), `Drain::next` / `IntoIter::next`; `extend` of a generic iterator is verified (`exec_allows_no_decreases_clause`: a generic iterator has no measure) |
 | `shims::ghost` | — | **D3**: `ExactFlag`, a `Ghost<bool>` wrapped so a struct keeping it keeps its derives (`Debug` prints nothing, `==` is true; erased at runtime): `ChangeBatch`'s sticky "every accumulation was within `i64`" flag; `clone_of` (T16) | `ExactFlag` is ghost (no trust); `clone_of` is G10 (trusted: a timestamp's clone is the value) |
 | `shims::num` | — | `wrapping_add_i64` / `wrapping_neg_i64`: `i64::wrapping_add` / `wrapping_neg` with the contract "the result when it fits"; `CheckedAdd` (`checked_add` per integer type) | T8 (D2): the accumulations the original does with `+=` / `-x` on deltas; see §4.3 |
@@ -503,8 +503,33 @@ zero delta), so `canonical` does not claim non-zero deltas and `is_empty`'s cont
 means empty). Not a bug; a fidelity note for the spec's `is_empty` tests (`Subgraph::step` calls
 `is_empty` on the pointstamp batches to decide whether to broadcast).
 
-What D3 still owes (in order): `key_laws` / `antichain_laws` for `(Location, T)` and `Product` as
-used (spec impls for `Location` / `Port`, the tuple laws from vstd's); the constructors' contracts
+**Keys of the pointstamp batches (2026-10-04).** `Location` and `Port` carry their derived
+`PartialEq` / `PartialOrd` / `Ord` as spec impls (G9; `progress/mod.rs`: fieldwise equality, the
+lexicographic order with a `Target` before a `Source`), and `lemma_key_laws_port` /
+`lemma_key_laws_location` / `lemma_key_laws_pair` give `key_laws` for `(Location, T)` from a lawful
+`T` through vstd's lexicographic tuple specs. (A `partial_cmp_spec` defined through `cmp_spec` of the
+same type is a "cyclic self-reference" for Verus; both go through one standalone spec fn.)
+
+**The Propagate refinement, planned (2026-10-04).** `propagate_all` is three passes, each a chain of
+spec steps: pass 1 (per target run) and pass 2 (per source run) are `next_cm` steps, one per `(time,
+diff)` entry of the run (the spec's `work` gains `frontier_changes(pts1, pts0)` per step; the chain
+telescopes to what one `update_iter` of the run returns, and the code pushes exactly those changes into
+the worklist); pass 3 pops a run of equal `(time, location)` entries — the heap's minimum, which by G4
+is the spec's minimality guard `forall l2, t2. work[l2](t2) ≠ 0 ⇒ ¬(t2 < t)` — sums their diffs to the
+spec's `k = work[loc](t)`, moves `(t, k)` into the implications (`update_iter(once(..))`, whose
+changes are the spec's `fc`), and pushes `fc` through the summaries: for a target, each node entry
+`(o, s)` contributes `image(results_in(·, s), fc)` at `Source(o)`; for a source, each edge contributes
+`fc` itself (summary zero) at the target — the spec's `after_summary(g, fc, summary(loc, l2))`, provided
+the entry lists have no duplicate `(o, s)` pairs / targets (the builder's antichains and one stream per
+input: a structural clause for `Tracker::wf`, delivered by the trusted constructor). A `results_in`
+returning `None` (G3) and a batch flag going false are the two ways the tracker leaves exactness: a
+ghost `exact` on the tracker, as on the batches. The ghost log is a `Ghost<Seq<PConfig<T>>>` on the
+tracker (its segments: one `next` per step above), so the ensures of `propagate_all` is "the trace was
+extended by `next` steps to `pconfig_of(self)`", and `theorem_propagate_safe` applies to it. The
+`next_cm` guard (a frontier element of the implications below the changed time) is the operator
+contract's half (G5), a hypothesis on the batches `propagate_all` consumes.
+
+What D3 still owes (in order): the constructors' contracts
 (`allocate_from` / `assemble` deliver `pconfig_of` = the initial configuration and `dataflow_of` = the
 built graph); the refinement lemmas, `propagate_all` ⇒ `Propagate` first (its per-port antichains now
 have the contract this needs), then `send` / `recv` ⇒ SendUpd / RecvUpd, `extract_progress` ⇒
