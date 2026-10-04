@@ -64,6 +64,7 @@ modules enter `verus!` and the subset restrictions bite (as T3–T6 did for raft
 | child interface | T13 | `Rc<RefCell<SharedProgress<T>>>` between a `Subgraph` and its children, and `Box<dyn Schedule>` / `Box<dyn Operate>` → a trusted child interface with the operator contract (G5) as its specification | 22 `Rc<RefCell` / `borrow` sites, 8 `dyn` | 0 (D2/D3; at D1 the originals compile as external code) | none: the same objects, behind a trait |
 | peekable iteration | T14 | `itertools::peeking_take_while` in `propagate_all` step 1 → `shims::itertools::Itertools` (the same method on `Peekable`) at D1; index loops at D2 | 1 site, 2 uses | 0 (shim) | equivalent |
 | types Verus cannot see as `Clone` | T15 | `()` → `Root` as the root timestamp; `Duration` timestamp impls external; no tuple `Timestamp` impl | 3 impl groups | D2 (2026-10-04) | the same values and orders; §4.3 |
+| a generic `.clone()` the spec needs | T16 | `t.clone()` on a `T: Clone` whose result a proof must name → `shims::ghost::clone_of(&t)` (the same call inside; trusted: the clone is the value, G10). Verus's `Clone` has no contract for a generic `T` | 3 sites (`MutableAntichain::rebuild` ×2, `from_elem`) | D3 (2026-10-04) | the same call, `#[inline]`; §4.4 |
 
 **Pre-port probe (2026-10-03, `scripts/raftrs_compat_probe.py third_party/timely/timely/src/progress`,
 `cfg(test)` excluded)**: the progress module is 2,141 lines of code (3,981 physical). Iterator chains
@@ -101,6 +102,7 @@ are behind shims and Verus treats code outside `verus!` as external (rustc compi
 | `shims::columnar` | `columnar::{Vecs, Slice, Index, Len, IterOwn, Columnar}` | the same layout and index arithmetic as columnar 0.13.2; **D2: `Vecs` inside `verus!`** with specs for the two nestings the tracker uses (`wf`: monotone offsets inside `values`; `spec_len` / `spec_ports` / `spec_entries`) and the verified readers `get1` / `get2` (bounds-checked index arithmetic). The `Index` / `Len` / `Slice` / `IterOwn` machinery that builds the lists stays outside, used by the trusted constructor only | a data structure of the port (T11) |
 | `shims::collections` | `std::collections::BinaryHeap`, `std::cmp::Reverse`, `Some(x).into_iter()`, `Vec::sort_unstable_by_key`, `binary_search_by_key(..).ok()` | **D2 (T12)**: `BinaryHeap` opaque with a sequence view (`push` appends; `pop` / `peek` return some element; the least, by `Reverse`'s order, is D3's statement); `Reverse` as a plain struct Verus can see (its `Ord` outside); `Once` (the one-element iterator); the two `Vec` operations with permutation / position contracts | trusted one-liners, each the original std call |
 | `shims::smallvec` | `smallvec::{SmallVec, Drain, IntoIter}` | a `Vec` behind SmallVec's interface; **D2: inside `verus!`** with `View` to `Seq`, reads through `Deref` to `Vec` (vstd's specs), writes through `DerefMut` (final-style contract); `Drain` / `IntoIter` are opaque wrappers of std's with vstd's iterator spec (`remaining`, `decrease`) and a trusted `next` | a data structure of the port (T10). Trusted one-liners (`external_body`, each the original std call): `from_buf`, `drain(..)`, `sort_unstable_by` (a permutation), `sort_by_first_key` (D3: `sort_unstable_by(|x, y| x.0.cmp(&y.0))` with its order stated: a permutation, sorted by `Ord`'s `cmp_spec` when the key type obeys it), `retain_nonzero` (D3: `retain(|x| x.1 != 0)` = `filter(nonzero_delta())`), `Drain::next` / `IntoIter::next`; `extend` of a generic iterator is verified (`exec_allows_no_decreases_clause`: a generic iterator has no measure) |
+| `shims::ghost` | — | **D3**: `ExactFlag`, a `Ghost<bool>` wrapped so a struct keeping it keeps its derives (`Debug` prints nothing, `==` is true; erased at runtime): `ChangeBatch`'s sticky "every accumulation was within `i64`" flag; `clone_of` (T16) | `ExactFlag` is ghost (no trust); `clone_of` is G10 (trusted: a timestamp's clone is the value) |
 | `shims::num` | — | `wrapping_add_i64` / `wrapping_neg_i64`: `i64::wrapping_add` / `wrapping_neg` with the contract "the result when it fits"; `CheckedAdd` (`checked_add` per integer type) | T8 (D2): the accumulations the original does with `+=` / `-x` on deltas; see §4.3 |
 | `shims::sharing` | `Rc<RefCell<SharedProgress<T>>>`, `Rc<RefCell<ChangeBatch<T>>>` | **D2 (T13)**: opaque cells whose `borrow_mut` hands out a guard; the guard's `Deref` / `DerefMut` expose the contents to the verifier for the borrow's duration with the cell's structural shape (`inputs()` / `outputs()`: the batch lists' lengths, fixed at construction) and the batches' well-formedness (D3: `wf` and `wf_ord`, the canonical compacted prefix) | G5-structural: nobody resizes the lists; every writer keeps the batches well-formed (the verified scope by proof, the child operators by G5) |
 | `shims::scheduling` (D2 additions) | `Rc<RefCell<Activations>>`, `Rc<[usize]>` | `ActivationsCell`: `activate(path)` and `for_extensions_into(path, heap)` (the original's closure pushing into `temp_active`), with `bound()` = the scope's children count; `PathRc`: the scope address, opaque, `as_slice()` | G8: the activations name children of this scope only (trusted) |
@@ -259,17 +261,17 @@ indentation changed):
 
 | Module | Verbatim | Changed / added |
 |---|---|---|
-| `order.rs` | 72.0% | 73 of 261 lines changed, 231 added (46 of the changed lines are the tuple `Timestamp` impls left out, T15; D3 added the trait specs, `Product`'s law and `Eq` / `Ord` spec impls, and made `less_than` a required method, 15 more changed lines) |
+| `order.rs` | 72.0% | 73 of 261 lines changed, 257 added (46 of the changed lines are the tuple `Timestamp` impls left out, T15; D3 added the trait specs, `Product`'s law and `Eq` / `Ord` spec impls, and made `less_than` a required method, 15 more changed lines) |
 | `progress/mod.rs` | 92.5% | 8 of 106 lines changed, 39 added |
-| `progress/timestamp.rs` | 84.0% | 28 of 175 lines changed, 216 added (D3: the `PathSummary` specs; the integer impls spelled out with their saturating specs) |
-| `progress/change_batch.rs` | 91.8% | 26 of 319 lines changed, 314 added (D3: the multiset contracts and the `compact` proof are 145 of the added lines) |
-| `progress/frontier.rs` | 92.7% | 63 of 867 lines changed, 263 added |
+| `progress/timestamp.rs` | 84.0% | 28 of 175 lines changed, 223 added (D3: the `PathSummary` specs; the integer impls spelled out with their saturating specs) |
+| `progress/change_batch.rs` | 91.8% | 26 of 319 lines changed, 345 added (D3: the multiset contracts, the exactness flag and the `compact` proof are 175 of the added lines) |
+| `progress/frontier.rs` | 90.5% | 82 of 867 lines changed, 650 added (D3: `tracks`, the `update_iter` / `rebuild` / `requires_rebuild` contracts and proofs, the `any_*` helpers; the 19 changed lines are the `while let` → `loop`, the `break` → guard, the five `any` sites, the split `iter()`, three `clone_of`) |
 | `progress/stamp.rs` | 85.9% | 26 of 184 lines changed, 93 added |
 | `progress/operate.rs` | 88.7% | 23 of 204 lines changed, 155 added |
-| `progress/reachability.rs` | 88.5% | 120 of 1040 lines changed, 580 added (`propagate_all` rewritten around the in-place runs and index loops; the specs are 170 of the added lines) |
+| `progress/reachability.rs` | 88.6% | 119 of 1040 lines changed, 584 added (`propagate_all` rewritten around the in-place runs and index loops; the specs are 170 of the added lines) |
 | `progress/broadcast.rs` | 32.5% | 102 of 151 lines changed, 256 added (the two logging closures moved verbatim into the trusted logger's methods, at a different indentation; the channel and logger shims are 90 of the added lines) |
-| `progress/subgraph.rs` | 68.5% | 258 of 818 lines changed, 773 added (the iterator-chain sites became index loops; `Subgraph::wf`, `PerOperatorState::wf_at` and the four lemmas are 180 of the added lines; `assemble` repeats the 20-field literal) |
-| **All ten files** | **82.4%** (83.2% at the end of D2; D3's trait specs and `Product` impls in `order.rs` / `timestamp.rs` are the difference) | |
+| `progress/subgraph.rs` | 68.5% | 258 of 818 lines changed, 774 added (the iterator-chain sites became index loops; `Subgraph::wf`, `PerOperatorState::wf_at` and the four lemmas are 180 of the added lines; `assemble` repeats the 20-field literal) |
+| **All ten files** | **81.9%** (83.2% at the end of D2; D3's trait specs and `Product` impls in `order.rs` / `timestamp.rs`, and the `frontier.rs` loop rewrites, are the difference) | |
 
 raft-rs's A2 ended at 91% on the same measure; the Timely port's last two files are the child interface
 (T13), where every `Rc<RefCell<_>>` access and iterator chain had to change form, which raft-rs did not
@@ -377,18 +379,26 @@ sorting is representation. Beside it `key_sum(s, t)` (the count of `t`), `abs_su
 magnitude) and their algebra (`push`, `+`, `update`, the pair bound `|s[i]| + |s[j]| ≤ abs_sum`, the
 `filter` of the zero entries keeping both). The contracts, all in `change_batch.rs`:
 
-- `compact`: `self.wf_ord()`; `key_laws::<T>() ==> canonical(self@)`; `key_laws::<T>() && abs_sum(old@)
-  ≤ i64::MAX ==> zmset_of(self@) == zmset_of(old@)`; `abs_sum(old@) ≤ i64::MAX ==> abs_sum(self@) ≤
-  abs_sum(old@)`. The proof: the sort is a permutation (counts and magnitude kept), the merge loop keeps
-  every count and never grows the magnitude while the pair bound makes `wrapping_add_i64` exact (so
-  finding D2-1 is now a theorem: **the accumulation is exact whenever the batch's total magnitude fits
-  an `i64`**, and the bound is what the coupling has to carry), and the `retain` is `filter`. Canonical
-  form (`canonical`: keys strictly sorted by `cmp_spec`, hence distinct; `lemma_canonical_exact`: each
-  entry is its key's count) comes from `sorted_le` after the sort, the loop's "the first of two adjacent
-  equal keys is zeroed" (`lemma_sorted_only_last` lifts it to whole runs), and `lemma_filter_canonical`.
+- **The exactness flag.** The `i64` bound would otherwise be a hypothesis of every caller, up to
+  `Subgraph::step`. Instead the batch carries a ghost `exact: ExactFlag` (§3.2), set by `new` /
+  `clear`, cleared for good by the first `update` / `extend` / `drain_into` whose magnitudes would not
+  fit (`update`: `self.exact() == (old.exact() && abs_sum(old@) + |value| ≤ i64::MAX)`; `extend`
+  under the iterator's laws likewise; `drain_into` makes both flags the conjunction), copied by the
+  readers, and `false` for a `clone` (whose contents `Clone` does not specify). `wf` adds `exact ==>
+  abs_sum(self@) ≤ i64::MAX`. Every functional clause is then conditional on `self.exact()` instead of
+  a bound, and the coupling's headroom assumption is "the flags stay set" (finding D2-1 is a theorem
+  under it: the accumulation is exact whenever the batch's total magnitude fits an `i64`).
+- `compact`: `self.wf_ord()`; `self.exact() == old.exact()`; `key_laws::<T>() ==> canonical(self@)`;
+  `self.exact() && key_laws::<T>() ==> zmset_of(self@) == zmset_of(old@)`; `self.exact() ==>
+  abs_sum(self@) ≤ abs_sum(old@)`. The proof: the sort is a permutation (counts and magnitude kept),
+  the merge loop keeps every count and never grows the magnitude while the pair bound makes
+  `wrapping_add_i64` exact, and the `retain` is `filter`. Canonical form (`canonical`: keys strictly
+  sorted by `cmp_spec`, hence distinct; `lemma_canonical_exact`: each entry is its key's count) comes
+  from `sorted_le` after the sort, the loop's "the first of two adjacent equal keys is zeroed"
+  (`lemma_sorted_only_last` lifts it to whole runs), and `lemma_filter_canonical`.
 - `update` / `extend` / `drain_into`: the multiset gains the entry / the yielded entries / the other
-  batch (exactly, under the magnitude bound); `drain` / `iter` / `len` / `into_inner` yield the old
-  multiset in canonical form; `is_empty` keeps the multiset and `true` means it is empty.
+  batch (while exact); `drain` / `iter` / `len` / `into_inner` yield the old multiset in canonical
+  form; `is_empty` keeps the multiset and `true` means it is empty.
 - The invariant gained a clause, `wf_ord` = `clean_canonical(self@, clean)`: for a lawful key type the
   compacted prefix is canonical (what `compact`'s early exit relies on). `ChangeBatch<T>`'s `wf` lives
   in the unbounded impl and cannot name `cmp_spec`, so `wf_ord` is a second predicate in the `T: Ord`
@@ -396,6 +406,52 @@ magnitude) and their algebra (`push`, `+`, `update`, the pair bound `|s[i]| + |s
   `lemma_fresh_wf_ord` gives it, and `MutableAntichain` carries the same split (`wf`, `fresh`, `wf_ord`).
   Every container's invariant (`SharedProgress`, `PortInformation`, `Tracker::frame_parts`,
   `Subgraph::wf`) and the shared-batch guard (G7 row, §3.2) state `wf_ord` beside `wf`.
+
+**`MutableAntichain`'s functional contract (2026-10-04).** The view is the multiset of its `updates`
+(`antichain_view`); the invariant `tracks` says that, for a lawful element type (`antichain_laws`:
+`key_laws`, the order laws of `spec_less_equal` / `spec_less_than`, and `Ord` as a linear extension of
+the partial order, roadmap G4) and while the updates are exact, `frontier` lists once each the frontier
+of that multiset: its minimal elements with positive count (`alpha::is_frontier_of`, provably the
+spec's `frontier`, `lemma_in_frontier_iff`). `tracks` is in a `T: PartialOrder + Ord` impl; fresh
+antichains give it by `lemma_fresh_tracks`; `PortInformation::wf` and `Subgraph::wf` carry it for every
+antichain they hold. The contracts:
+
+- `update_iter(updates)`: keeps `wf` / `wf_ord` / `tracks`; drains `changes`; under the iterator's
+  laws and exactness, `antichain_view(self) == antichain_view(old) + zmset_of(remaining)` and the
+  drained changes are `zmset_of(old changes) + frontier_changes(po, new view, old view)` (the spec's
+  `frontier_changes`, i.e. `frontier_mset(new) - frontier_mset(old)`). The proof follows the code: while
+  no rebuild is required, the frontier still lists the multiset's frontier (`lemma_frontier_keeps_dominated`
+  when some frontier element is strictly below the update's time, `lemma_frontier_keeps_outside` for a
+  removal at a time no frontier element is below — the two cases of `requires_rebuild`, whose contract
+  states exactly its two flags); if one was required, `rebuild`'s contract gives the new frontier and
+  the `±1` entries, and `lemma_units_frontier_mset` turns a frontier listing's unit entries into the
+  spec's `frontier_mset`. Without a rebuild the two multisets have the same frontier, so
+  `frontier_changes` is empty (`lemma_frontier_mset_same`).
+- `rebuild`: `tracks` from scratch, the updates' multiset kept, `changes` gaining `-1` per old frontier
+  element and `+1` per new one. The greedy pass over the compacted (canonical) updates keeps
+  `is_frontier_of(frontier, zmset_of(processed prefix))`: a non-positive entry changes nothing
+  (`lemma_frontier_keeps_nonpos`), a positive time some frontier element is below is dominated
+  (`lemma_frontier_skip`), otherwise it joins the frontier (`lemma_frontier_insert`), which needs that
+  the listed elements are earlier keys (`keys_among`) and hence below it by `Ord` — the one place G4 is
+  used: a time strictly below an earlier frontier element would be below it by `Ord` too, against the
+  sort. This is the original's comment "as the times are sorted, we don't need to worry that we might
+  displace frontier elements", made a theorem.
+- `updates()`: `rebuild` then the canonical entries, the frontier deltas left pending in `changes`.
+- `frontier()` is the listing; `Antichain` / `AntichainRef` `less_than` / `less_equal` (and the
+  `MutableAntichain` methods over them) return `exists` an element below the time, for a type that
+  obeys its order spec.
+
+Code edits for this (T3, logged in §4.3's spirit): the `while let` over the generic iterator as a
+`loop` with an `ensures` (Verus keeps no exit knowledge from a `while let`); the early `break` of
+`requires_rebuild` as a guard (once both flags are set neither can change; same result, no exit
+knowledge from a `break` out of a `for`); `xs.iter().any(|x| x.less_equal(t))` (five sites) as the
+helpers `any_less_equal` / `any_less_than` (the slice iterator's `any` is std's own override, so
+vstd's `Iterator::any` contract does not apply to it); `self.updates.iter()` in `rebuild` as `compact`
+followed by the compacted list's iterator, so the invariant can name the list; T16 for the three clones.
+
+Trusted additions: G10 (`clone_of`: a timestamp's clone is the value) and the `tracks` / `wf_ord`
+clauses of the shared-batch guard (G7). `count_for` and `Antichain::insert*` keep their D2 contracts
+(not on the proof's path yet).
 
 `key_laws::<K>()` is what the compaction proof assumes of the key type: `==` and `cmp` are their vstd
 specs (`obeys_eq_spec`, `obeys_cmp_spec`), `eq_spec` is `==`, `cmp_spec` is `Equal` exactly on equal
@@ -418,6 +474,26 @@ Mechanism notes:
   triggers (`v@[i].wf()`, `v@[i].wf_ord()`) verify. The same split in the helper's `ensures`.
 - **The ordering is three-valued by case analysis.** `o != Greater && o != Equal ==> o == Less` needs a
   `match` (`lemma_ordering_third`); the solver does not do it from the datatype axioms alone.
+- **A `Ghost<T>` field breaks `derive`** (`Debug`, `PartialEq`, `Eq` are not implemented for `Ghost`):
+  wrap it (`ExactFlag`, §3.2) with inert impls outside `verus!`.
+- **A prophetic spec value cannot be stored in a `Ghost`** (`iterator.remaining()` of a generic
+  iterator): `extend` sets its flag from the extended list after the call, and states the equivalence
+  with the prophecy under the iterator's laws.
+- **The `for` loop's named iterator is a wrapper**: `for x in it: e` gives `it.index()` (elements
+  before the current one; in the body `x == it.seq()[it.index()]`), `it.seq()` (the whole sequence,
+  prophetic but usable in invariants), `it.history()`; the plain `it.remaining()` is `it.iter.remaining()`.
+  A slice iterator's `seq()` is `s@.as_ref()` (references), so invariants over it dereference.
+- **No exit knowledge from `break` / `while let`**: after a `for` with a `break` or a `while let`, only
+  the invariants are known (not "the iterator is exhausted"); a `loop` with `ensures`, or a guard in
+  place of the `break`, where the proof needs the exit.
+- **`slice::Iter::any` is std's override** of the default method, so vstd's `default_ensures` for
+  `Iterator::any` says nothing about it (D2's uses verified only because nothing depended on the result);
+  spelled out as helper loops.
+- **A quantifier that is the goal has no ground trigger term**: proving `forall|j| … fr[j] …` from an
+  identical hypothesis fails when the trigger is the bare `fr[j]`; a helper predicate applied to `fr[j]`
+  (`positive_key(ups, k, fr[j])`) is a ground term in the skolemized goal and triggers.
+- **A lemma over a `Vec`'s view needs the view equality asserted** before its quantified fact carries
+  over (`assert(xs@ == self@)` in the four `less_*` methods): the closed `view` is otherwise not unfolded.
 
 **Finding D3-1 (`ChangeBatch::compact` leaves a lone zero).** `compact` does nothing when the batch has
 one entry (`self.updates.len() > 1` guards the pass), so `ChangeBatch::new_from(k, 0)` is "clean" with
@@ -427,14 +503,12 @@ zero delta), so `canonical` does not claim non-zero deltas and `is_empty`'s cont
 means empty). Not a bug; a fidelity note for the spec's `is_empty` tests (`Subgraph::step` calls
 `is_empty` on the pointstamp batches to decide whether to broadcast).
 
-What D3 still owes (in order): `key_laws` for `(Location, T)` (spec impls for `Location` / `Port`);
-the functional contracts of `MutableAntichain` (`frontier` = the minimal positive elements of
-`zmset_of(updates)`, `update_iter`'s returned changes = the frontier delta; the `requires_rebuild`
-shortcut needs the PO ⊆ Ord compatibility law, G4); the constructors' contracts (`allocate_from` /
-`assemble` deliver `pconfig_of` = the initial configuration and `dataflow_of` = the built graph); the
-refinement lemmas, `propagate_all` ⇒ `Propagate` first, then `send` / `recv` ⇒ SendUpd / RecvUpd,
-`extract_progress` ⇒ PerformOp under G5; the ghost log's segments in `step`; the model-checkability
-review of the D0 spec.
+What D3 still owes (in order): `key_laws` / `antichain_laws` for `(Location, T)` and `Product` as
+used (spec impls for `Location` / `Port`, the tuple laws from vstd's); the constructors' contracts
+(`allocate_from` / `assemble` deliver `pconfig_of` = the initial configuration and `dataflow_of` = the
+built graph); the refinement lemmas, `propagate_all` ⇒ `Propagate` first (its per-port antichains now
+have the contract this needs), then `send` / `recv` ⇒ SendUpd / RecvUpd, `extract_progress` ⇒
+PerformOp under G5; the ghost log's segments in `step`; the model-checkability review of the D0 spec.
 
 ## 5. Compile status (D1 acceptance)
 

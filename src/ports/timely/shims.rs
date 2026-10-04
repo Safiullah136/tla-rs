@@ -594,6 +594,62 @@ pub mod panic {
 // deltas with `+=` (ChangeBatch::compact): the original wraps in release.
 // The contract says nothing when the sum does not fit; a bound that rules
 // that out is the coupling's (D3).
+// ---------------------------------------------------------------------
+// ghost: a sticky exactness flag (D3)
+// ---------------------------------------------------------------------
+
+/// [D3] A ghost `bool` that a struct can carry without losing its derives: `Debug` prints
+/// nothing, `==` is always true (it is erased at runtime). `ChangeBatch` records in it whether
+/// every accumulation so far was within `i64` (finding D2-1); once false it stays false.
+pub mod ghost {
+    use vstd::prelude::*;
+
+    verus! {
+
+    #[derive(Clone, Copy)]
+    pub struct ExactFlag {
+        pub flag: Ghost<bool>,
+    }
+
+    impl View for ExactFlag {
+        type V = bool;
+        open spec fn view(&self) -> bool { self.flag@ }
+    }
+
+    impl ExactFlag {
+        #[inline]
+        pub fn set(Ghost(b): Ghost<bool>) -> (r: ExactFlag)
+            ensures r@ == b,
+        {
+            ExactFlag { flag: Ghost(b) }
+        }
+    }
+
+    } // verus!
+
+    impl core::fmt::Debug for ExactFlag {
+        fn fmt(&self, _f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) }
+    }
+    impl PartialEq for ExactFlag {
+        fn eq(&self, _other: &Self) -> bool { true }
+    }
+    impl Eq for ExactFlag {}
+
+    /// [D3, G10] `Clone` of a timestamp is the value. Verus's `Clone` has no specification for
+    /// a generic `T`; the port calls this in place of `.clone()` where a proof needs the result
+    /// (`MutableAntichain::rebuild` / `from_elem`), trusting that every timestamp type's clone
+    /// is the identity (the integers and `Product` are `Copy`).
+    verus! {
+    #[verifier::external_body]
+    #[inline]
+    pub fn clone_of<T: Clone>(t: &T) -> (r: T)
+        ensures r == *t,
+    {
+        t.clone()
+    }
+    } // verus!
+}
+
 pub mod num {
     use vstd::prelude::*;
 

@@ -12,6 +12,17 @@ use crate::ports::timely::shims::smallvec::SmallVec;
 use crate::ports::timely::progress::ChangeBatch;
 use crate::ports::timely::order::{PartialOrder, TotalOrder};
 use vstd::prelude::*;
+// [D3] the abstraction: the antichain's updates as a multiset, its frontier as that multiset's frontier
+use crate::ports::timely::alpha::{antichain_laws, key_laws, po_of, in_frontier, is_frontier_of, zmset_of, zmset_step, units,
+    canonical, abs_sum, abs_i64, lemma_zmset_of_push, lemma_zmset_of_zcount, lemma_key_sum_absent, lemma_canonical_distinct,
+    lemma_frontier_of_empty, lemma_frontier_keeps_nonpos, lemma_frontier_keeps_dominated, lemma_frontier_keeps_outside,
+    lemma_frontier_insert, lemma_frontier_skip, lemma_is_frontier_of_same, lemma_frontier_mset_same, lemma_units_frontier_mset,
+    lemma_zmset_of_wf, keys_among, lemma_keys_among_weaken, lemma_keys_among_push};
+use crate::ports::timely::shims::ghost::clone_of;
+use crate::protocol::Timely::zmset::{ZMset, lemma_add_assoc, lemma_add_comm, lemma_add_empty, lemma_sub_self, lemma_neg_wf};
+use crate::protocol::Timely::propagate::{frontier_mset, frontier_changes};
+use vstd::std_specs::iter::IteratorSpec;
+use vstd::std_specs::cmp::OrdSpec;
 
 // [port, D2] Inside `verus!` (ledger: docs/ghost-log/timely/port-audit.md §4.3).
 // Views: an `Antichain` and an `AntichainRef` are their element sequences; a
@@ -38,6 +49,39 @@ impl<T> View for Antichain<T> {
     closed spec fn view(&self) -> Seq<T> {
         self.elements@
     }
+}
+
+// [port, D3, T3] `xs.iter().any(|x| x.less_equal(time))` / `.any(|x| x.less_than(time))`: the
+// slice iterator's `any` is std's own override (vstd's `Iterator::any` contract does not apply),
+// so the two loops are spelled out once, with the contract the callers need.
+pub fn any_less_equal<T: PartialOrder<O>, O>(xs: &[T], time: &O) -> (r: bool)
+    ensures <T as PartialOrder<O>>::obeys_order_spec()
+        ==> r == exists|i: int| 0 <= i < xs@.len() && (#[trigger] xs@[i]).spec_less_equal(time),
+{
+    for i in 0..xs.len()
+        invariant <T as PartialOrder<O>>::obeys_order_spec()
+            ==> forall|j: int| 0 <= j < i ==> !(#[trigger] xs@[j]).spec_less_equal(time),
+    {
+        if xs[i].less_equal(time) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn any_less_than<T: PartialOrder<O>, O>(xs: &[T], time: &O) -> (r: bool)
+    ensures <T as PartialOrder<O>>::obeys_order_spec()
+        ==> r == exists|i: int| 0 <= i < xs@.len() && (#[trigger] xs@[i]).spec_less_than(time),
+{
+    for i in 0..xs.len()
+        invariant <T as PartialOrder<O>>::obeys_order_spec()
+            ==> forall|j: int| 0 <= j < i ==> !(#[trigger] xs@[j]).spec_less_than(time),
+    {
+        if xs[i].less_than(time) {
+            return true;
+        }
+    }
+    false
 }
 
 impl<T: PartialOrder> Antichain<T> {
@@ -164,8 +208,19 @@ impl<T: PartialOrder> Antichain<T> {
     /// assert!(!frontier.less_than(&3));
     ///```
     #[inline]
-    pub fn less_than(&self, time: &T) -> bool {
-        self.elements.iter().any(|x| x.less_than(time))
+    pub fn less_than(&self, time: &T) -> (r: bool)
+        ensures <T as PartialOrder>::obeys_order_spec() ==> r == exists|i: int| 0 <= i < self@.len() && (#[trigger] self@[i]).spec_less_than(time),
+    {
+        // [port, D3, T3] `self.elements.iter().any(|x| x.less_than(time))` as the helper loop
+        let xs = self.elements.as_slice();
+        let r = any_less_than(xs, time);
+        proof {
+            assert(xs@ == self@);
+            if <T as PartialOrder>::obeys_order_spec() {
+                assert(r == exists|i: int| 0 <= i < xs@.len() && (#[trigger] xs@[i]).spec_less_than(time));
+            }
+        }
+        r
     }
 
     /// Returns `true` if any item in the antichain is less than or equal to the argument.
@@ -184,8 +239,19 @@ impl<T: PartialOrder> Antichain<T> {
     /// assert!(!frontier.less_equal(&3));
     ///```
     #[inline]
-    pub fn less_equal(&self, time: &T) -> bool {
-        self.elements.iter().any(|x| x.less_equal(time))
+    pub fn less_equal(&self, time: &T) -> (r: bool)
+        ensures <T as PartialOrder>::obeys_order_spec() ==> r == exists|i: int| 0 <= i < self@.len() && (#[trigger] self@[i]).spec_less_equal(time),
+    {
+        // [port, D3, T3] `self.elements.iter().any(|x| x.less_equal(time))` as the helper loop
+        let xs = self.elements.as_slice();
+        let r = any_less_equal(xs, time);
+        proof {
+            assert(xs@ == self@);
+            if <T as PartialOrder>::obeys_order_spec() {
+                assert(r == exists|i: int| 0 <= i < xs@.len() && (#[trigger] xs@[i]).spec_less_equal(time));
+            }
+        }
+        r
     }
 
     /// Returns `true` if every element of `other` is greater or equal to some element of `self`.
@@ -462,11 +528,24 @@ impl<T> MutableAntichain<T> {
         self.updates.wf() && self.changes.wf()
     }
 
-    /// [D3] Both batches are fresh (nothing compacted yet): what `new` and `clear` leave, and
-    /// what gives `wf_ord` for a key type (`lemma_fresh_wf_ord`; `T: Ord` is not available here).
+    /// [D3] Everything is empty and exact: what `new` and `clear` leave, and what gives `wf_ord`
+    /// and `tracks` for an ordered type (`lemma_fresh_wf_ord` / `lemma_fresh_tracks`; the bounds
+    /// are not available here).
     pub closed spec fn fresh(&self) -> bool {
-        self.updates.spec_clean() == 0 && self.changes.spec_clean() == 0
+        &&& self.updates.spec_clean() == 0 && self.changes.spec_clean() == 0
+        &&& self.updates@.len() == 0 && self.frontier@.len() == 0 && self.changes@.len() == 0
+        &&& self.updates.exact() && self.changes.exact()
     }
+
+    /// [D3] The pending frontier changes (the `changes` batch, drained by `update_iter`).
+    pub closed spec fn spec_changes(&self) -> Seq<(T, i64)> {
+        self.changes@
+    }
+
+    /// [D3] The batches' exactness flags (`ChangeBatch::exact`): the updates' multiset is the
+    /// one the operations describe; the pending changes are the frontier deltas.
+    pub closed spec fn updates_exact(&self) -> bool { self.updates.exact() }
+    pub closed spec fn changes_exact(&self) -> bool { self.changes.exact() }
 
     /// [D2] The frontier, for contracts.
     pub closed spec fn spec_frontier(&self) -> Seq<T> {
@@ -561,11 +640,14 @@ impl<T> MutableAntichain<T> {
     pub fn from_elem(bottom: T) -> (r: MutableAntichain<T>)
     where
         T: Ord+Clone,
-        ensures r.wf(), r.wf_ord(),
+        ensures r.wf(), r.wf_ord(), r.spec_frontier() == seq![bottom], r.spec_changes().len() == 0,
+            r.updates_exact(), r.changes_exact(),
+            key_laws::<T>() ==> zmset_of(r.spec_updates()) == zmset_step(ZMset::<T>::empty(), (bottom, 1i64)),
     {
         // [port, D2, T3] `vec![bottom]` (a boxed-slice expansion) has no vstd spec: a push.
         let mut frontier = Vec::new();
-        frontier.push(bottom.clone());
+        // [port, D3, T16] `.clone()` as the shim `clone_of` (G10: the clone is the value)
+        frontier.push(clone_of(&bottom));
         MutableAntichain {
             updates: ChangeBatch::new_from(bottom, 1),
             frontier,
@@ -654,15 +736,60 @@ impl<T> MutableAntichain<T> {
     where
         T: Clone + PartialOrder + Ord,
         I: Iterator<Item = (T, i64)>,
-        requires old(self).wf(), old(self).wf_ord(),
-        ensures self.wf(), self.wf_ord(), vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some,
+        requires old(self).wf(), old(self).wf_ord(), old(self).tracks(),
+        ensures self.wf(), self.wf_ord(), self.tracks(), d.decrease() is Some, d.obeys_prophetic_iter_laws(),
+            self.spec_changes().len() == 0,
+            // [D3] exactness is sticky (the batches' rule over the yielded entries / the frontier deltas)
+            self.updates_exact() ==> old(self).updates_exact(),
+            self.changes_exact() ==> old(self).changes_exact(),
+            // the updates' multiset gains the yielded entries
+            updates.obeys_prophetic_iter_laws() && self.updates_exact() && antichain_laws::<T>()
+                ==> zmset_of(self.spec_updates()) == zmset_of(old(self).spec_updates() + updates.remaining()),
+            // the drained changes are the pending ones plus the frontier's delta
+            updates.obeys_prophetic_iter_laws() && self.updates_exact() && self.changes_exact() && antichain_laws::<T>()
+                ==> zmset_of(d.remaining()) == zmset_of(old(self).spec_changes()).add(
+                        frontier_changes(po_of::<T>(), zmset_of(self.spec_updates()), zmset_of(old(self).spec_updates()))),
     {
         // track whether a rebuild is needed.
         let mut rebuild_required = false;
         let mut updates = updates;
-        while let Some((time, delta)) = updates.next()
+        let ghost all = updates.remaining();
+        let ghost obeys = updates.obeys_prophetic_iter_laws();
+        let ghost fr0 = self.frontier@;
+        let ghost ups0 = self.updates@;
+        // [port, D3, T3] `while let Some(..) = updates.next()` as a `loop` with a `match`: Verus
+        // keeps no exit information from a `while let`, and the proof needs "every entry was
+        // yielded" afterwards (the loop's `ensures`).
+        loop
             invariant self.wf(), self.wf_ord(),
+                self.frontier@ == fr0, self.changes == old(self).changes,
+                obeys == updates.obeys_prophetic_iter_laws(),
+                obeys ==> updates.remaining().len() <= all.len() && updates.remaining() == all.skip(all.len() - updates.remaining().len()),
+                self.updates.exact() ==> old(self).updates.exact(),
+                // [D3] the processed entries are in the multiset
+                obeys && self.updates.exact() && key_laws::<T>()
+                    ==> zmset_of(self.updates@) == zmset_of(ups0 + all.take(all.len() - updates.remaining().len())),
+                // while no rebuild is required, the frontier still lists the multiset's frontier
+                !rebuild_required && antichain_laws::<T>() && self.updates.exact()
+                    ==> is_frontier_of(fr0, zmset_of(self.updates@)),
+            ensures obeys ==> updates.remaining().len() == 0,
         {
+            let next = updates.next();
+            if next.is_none() { break; }
+            let (time, delta) = next.unwrap();
+            let ghost before = self.updates@;
+            // (the `while let` head has advanced the iterator: `k` counts this entry too)
+            let ghost k = all.len() - updates.remaining().len();
+            proof {
+                if obeys {
+                    assert(k >= 1);
+                    assert(all.skip(k - 1).drop_first() =~= all.skip(k));
+                    assert((time, delta) == all[k - 1]);
+                    assert(all.take(k) =~= all.take(k - 1).push((time, delta)));
+                    assert(ups0 + all.take(k) =~= (ups0 + all.take(k - 1)).push((time, delta)));
+                    lemma_zmset_of_push(ups0 + all.take(k - 1), (time, delta));
+                }
+            }
             // If we do not yet require a rebuild, test whether we might require one
             // and set the flag in that case.
             if !rebuild_required {
@@ -670,10 +797,67 @@ impl<T> MutableAntichain<T> {
             }
 
             self.updates.update(time, delta);
+            proof {
+                if !rebuild_required && antichain_laws::<T>() && self.updates.exact() {
+                    let m = zmset_of(before);
+                    let po = po_of::<T>();
+                    let beyond = exists|i: int| 0 <= i < fr0.len() && (#[trigger] fr0[i]).spec_less_than(&time);
+                    let before_frontier = !(exists|i: int| 0 <= i < fr0.len() && (#[trigger] fr0[i]).spec_less_equal(&time));
+                    assert(beyond || (delta < 0 && before_frontier));
+                    if beyond {
+                        let i = choose|i: int| 0 <= i < fr0.len() && (#[trigger] fr0[i]).spec_less_than(&time);
+                        assert(fr0.contains(fr0[i]));
+                        assert(in_frontier(m, fr0[i]));
+                        assert(po.lt(fr0[i], time));
+                        lemma_frontier_keeps_dominated(m, time, delta as int, fr0[i]);
+                    } else {
+                        assert forall|f: T| !(#[trigger] in_frontier(m, f) && po.le(f, time)) by {
+                            if in_frontier(m, f) {
+                                assert(fr0.contains(f));
+                                let i = choose|i: int| 0 <= i < fr0.len() && fr0[i] == f;
+                                assert(!fr0[i].spec_less_equal(&time));
+                            }
+                        }
+                        lemma_frontier_keeps_outside(m, time, delta as int);
+                    }
+                    lemma_is_frontier_of_same(fr0, m, zmset_step(m, (time, delta)));
+                }
+            }
+        }
+        proof {
+            if obeys {
+                assert(updates.remaining().len() == 0);
+                assert(all.take(all.len() - updates.remaining().len()) =~= all);
+            }
         }
 
+        let ghost ups1 = self.updates@;
         if rebuild_required {
             self.rebuild()
+        }
+        proof {
+            if obeys && self.updates.exact() && self.changes.exact() && antichain_laws::<T>() {
+                let po = po_of::<T>();
+                let m_old = zmset_of(ups0);
+                let m_new = zmset_of(self.updates@);
+                assert(zmset_of(ups1) == m_new);
+                lemma_units_frontier_mset(fr0, m_old);
+                lemma_units_frontier_mset(self.frontier@, m_new);
+                if rebuild_required {
+                    // changes = old + units(fr0, -1) + units(frontier, 1) = old + (fm_new - fm_old)
+                    let c0 = zmset_of(old(self).changes@);
+                    let fm_old = frontier_mset(po, m_old);
+                    let fm_new = frontier_mset(po, m_new);
+                    lemma_add_assoc(c0, fm_old.neg(), fm_new);
+                    lemma_add_comm(fm_old.neg(), fm_new);
+                } else {
+                    // the frontier is unchanged, and lists both multisets' frontiers
+                    lemma_frontier_mset_same(fr0, m_new, m_old);
+                    lemma_sub_self(frontier_mset(po, m_new));
+                    lemma_zmset_of_wf(old(self).changes@);
+                    lemma_add_empty(zmset_of(old(self).changes@));
+                }
+            }
         }
         self.changes.drain()
     }
@@ -683,24 +867,44 @@ impl<T> MutableAntichain<T> {
     /// Factored out of [`Self::update_iter`] so it is generic only over `T` and not
     /// the iterator type, deduplicating the inlined `frontier.iter().any(...)` bodies
     /// across `update_iter` monomorphizations.
-    fn requires_rebuild(&self, time: &T, delta: i64) -> bool
+    fn requires_rebuild(&self, time: &T, delta: i64) -> (r: bool)
     where
         T: PartialOrder,
+        ensures
+            // [D3] no rebuild iff some frontier element is strictly below `time` (the update is
+            // dominated), or the update is a removal at a `time` no frontier element is below
+            <T as PartialOrder>::obeys_order_spec() ==> r == !(
+                (exists|i: int| 0 <= i < self.frontier@.len() && (#[trigger] self.frontier@[i]).spec_less_than(time))
+                || (delta < 0 && !(exists|i: int| 0 <= i < self.frontier@.len() && (#[trigger] self.frontier@[i]).spec_less_equal(time)))),
     {
         // Single-pass `for` loop (instead of two `Iterator::any` calls) avoids
         // monomorphizing `slice::Iter::any` over per-call-site closure types and
         // traverses `self.frontier` at most once.
         let mut beyond_frontier = false;
         let mut before_frontier = true;
-        for f in &self.frontier {
-            if !beyond_frontier && f.less_than(time) {
-                beyond_frontier = true;
-            }
-            if before_frontier && f.less_equal(time) {
-                before_frontier = false;
-            }
-            if beyond_frontier && !before_frontier {
-                break;
+        let ghost fr = self.frontier@;
+        // [port, D3, T3] `for f in &self.frontier` as the named slice iterator (the loop's position
+        // is what the contract above is proved from)
+        for f in it: self.frontier.iter()
+            invariant
+                it.seq() == fr.as_ref(), it.index() <= fr.len(),
+                <T as PartialOrder>::obeys_order_spec() ==> {
+                    &&& beyond_frontier == exists|i: int| 0 <= i < it.index() && (#[trigger] fr[i]).spec_less_than(time)
+                    &&& before_frontier == !(exists|i: int| 0 <= i < it.index() && (#[trigger] fr[i]).spec_less_equal(time))
+                },
+        {
+            let ghost k = it.index();
+            proof { assert(*f == fr[k]); }
+            // [port, D3, T3] the early `break` as a guard (once both flags are set neither can
+            // change, so the result is the same; Verus keeps no exit information from a `break`
+            // out of a `for`)
+            if !(beyond_frontier && !before_frontier) {
+                if !beyond_frontier && f.less_than(time) {
+                    beyond_frontier = true;
+                }
+                if before_frontier && f.less_equal(time) {
+                    before_frontier = false;
+                }
             }
         }
         !(beyond_frontier || (delta < 0 && before_frontier))
@@ -715,33 +919,147 @@ impl<T> MutableAntichain<T> {
     where
         T: Clone + PartialOrder + Ord,
         requires old(self).wf(), old(self).wf_ord(),
-        ensures self.wf(), self.wf_ord(),
+        ensures self.wf(), self.wf_ord(), self.tracks(),
+            // [D3] the updates' multiset is kept (compaction), the frontier rebuilt from it, and
+            // `changes` gains `-1` per old frontier element and `+1` per new one
+            self.updates_exact() == old(self).updates_exact(),
+            self.changes_exact() ==> old(self).changes_exact(),
+            self.updates_exact() && key_laws::<T>() ==> zmset_of(self.spec_updates()) == zmset_of(old(self).spec_updates()),
+            self.changes_exact() && key_laws::<T>() ==> zmset_of(self.spec_changes())
+                == zmset_of(old(self).spec_changes()).add(zmset_of(units(old(self).spec_frontier(), -1i64))).add(zmset_of(units(self.spec_frontier(), 1i64))),
     {
+        let ghost fr0 = self.frontier@;
+        let ghost ch0 = self.changes@;
         // [port, D2, T3] `Vec::drain(..)` has no vstd spec: the shim's `drain_vec` (the same drain).
-        for time in crate::ports::timely::shims::smallvec::drain_vec(&mut self.frontier)
+        for time in it: crate::ports::timely::shims::smallvec::drain_vec(&mut self.frontier)
             invariant self.updates.wf() && self.updates.wf_ord(), self.changes.wf() && self.changes.wf_ord(),
+                self.updates == old(self).updates,
+                it.seq() == fr0, it.index() <= fr0.len(),
+                self.changes.exact() ==> old(self).changes.exact(),
+                self.changes.exact() && key_laws::<T>() ==> zmset_of(self.changes@)
+                    == zmset_of(ch0).add(zmset_of(units(fr0.take(it.index()), -1i64))),
         {
+            let ghost k = it.index();
+            proof { assert(time == fr0[k]); }
             self.changes.update(time, -1);
+            proof {
+                assert(units(fr0.take(k + 1), -1i64) =~= units(fr0.take(k), -1i64).push((time, -1i64)));
+                lemma_zmset_of_push(units(fr0.take(k), -1i64), (time, -1i64));
+                if self.changes.exact() && key_laws::<T>() {
+                    lemma_add_assoc(zmset_of(ch0), zmset_of(units(fr0.take(k), -1i64)), ZMset::single(time, -1int));
+                }
+            }
         }
+        proof { assert(fr0.take(fr0.len() as int) =~= fr0); assert(self.frontier@.len() == 0); }
+        let ghost ch1 = self.changes@;
+        let ghost ch1_exact = self.changes.exact();
 
         // build new frontier using strictly positive times.
         // as the times are sorted, we don't need to worry that we might displace frontier elements.
         // [port, D2, T3] `.filter(|x| x.1 > 0)` has no vstd spec: the test inside the loop.
-        for time in self.updates.iter()
-            invariant self.changes.wf() && self.changes.wf_ord(),
+        // [port, D3, T3] `self.updates.iter()` (= compact, then iterate) split in two so the
+        // compacted list can be named by the invariant.
+        self.updates.compact();
+        let ghost ups = self.updates@;
+        proof {
+            // the empty frontier lists the empty multiset's frontier
+            lemma_frontier_of_empty::<T>();
+            assert(ups.take(0) =~= Seq::<(T, i64)>::empty());
+            assert(self.frontier@ =~= Seq::<T>::empty());
+        }
+        for time in it: self.updates.unstable_internal_updates().iter()
+            invariant self.changes.wf() && self.changes.wf_ord(), self.changes@ == ch1,
+                self.updates@ == ups, self.updates.exact() == old(self).updates.exact(),
+                it.seq() == ups.as_ref(), it.index() <= ups.len(),
+                key_laws::<T>() ==> canonical(ups),
+                // [D3] the frontier so far lists the frontier of the processed prefix …
+                antichain_laws::<T>() && self.updates.exact()
+                    ==> is_frontier_of(self.frontier@, zmset_of(ups.take(it.index()))),
+                // … and consists of processed positive keys (hence below the current key by `Ord`)
+                keys_among(self.frontier@, ups, it.index()),
         {
+            let ghost k = it.index();
+            let ghost fr = self.frontier@;
+            let ghost m = zmset_of(ups.take(k));
+            proof {
+                assert(*time == ups[k]);
+                assert(ups.take(k + 1) =~= ups.take(k).push(ups[k]));
+                lemma_zmset_of_push(ups.take(k), ups[k]);
+                if antichain_laws::<T>() && self.updates.exact() {
+                    // the current key is new: canonical keys are distinct
+                    assert(key_laws::<T>());
+                    assert forall|j: int| 0 <= j < ups.take(k).len() implies (#[trigger] ups.take(k)[j]).0 != ups[k].0 by {
+                        lemma_canonical_distinct(ups, j, k);
+                    }
+                    lemma_key_sum_absent(ups.take(k), ups[k].0);
+                    lemma_zmset_of_zcount(ups.take(k), ups[k].0);
+                    assert(m.zcount(ups[k].0) == 0);
+                }
+            }
             if time.1 > 0 {
-                if !self.frontier.iter().any(|f| f.less_equal(&time.0)) {
-                    self.frontier.push(time.0.clone());
+                // [port, D3, T3] `self.frontier.iter().any(|f| f.less_equal(&time.0))` as the helper loop
+                let dominated = any_less_equal(self.frontier.as_slice(), &time.0);
+                if !dominated
+                {
+                    proof {
+                        if antichain_laws::<T>() && self.updates.exact() {
+                            assert forall|j: int| 0 <= j < fr.len() implies (#[trigger] fr[j]).cmp_spec(&time.0) == core::cmp::Ordering::Less by {
+                                assert(keys_among(fr, ups, k));
+                                assert(crate::ports::timely::alpha::positive_key(ups, k, fr[j]));
+                                let i = choose|i: int| 0 <= i < k && (#[trigger] ups[i]).0 == fr[j] && ups[i].1 > 0;
+                                assert(ups[i].0.cmp_spec(&ups[k].0) == core::cmp::Ordering::Less);
+                            }
+                            lemma_frontier_insert(m, fr, time.0, time.1 as int);
+                        }
+                        // the new frontier element is the current (positive) key
+                        lemma_keys_among_push(fr, ups, k);
+                    }
+                    // [port, D3, T16] `.clone()` as the shim `clone_of` (G10: the clone is the value)
+                    self.frontier.push(clone_of(&time.0));
+                } else {
+                    proof {
+                        if antichain_laws::<T>() && self.updates.exact() {
+                            let idx = choose|idx: int| 0 <= idx < fr.len() && (#[trigger] fr[idx]).spec_less_equal(&time.0);
+                            lemma_frontier_skip(m, fr, time.0, time.1 as int, idx);
+                        }
+                        lemma_keys_among_weaken(fr, ups, k);
+                    }
+                }
+            } else {
+                proof {
+                    if antichain_laws::<T>() && self.updates.exact() {
+                        lemma_frontier_keeps_nonpos(m, time.0, time.1 as int);
+                        lemma_is_frontier_of_same(fr, m, zmset_step(m, ups[k]));
+                    }
+                    lemma_keys_among_weaken(fr, ups, k);
+                }
+            }
+            proof { assert(keys_among(self.frontier@, ups, k + 1)); }
+        }
+        proof { assert(ups.take(ups.len() as int) =~= ups); }
+
+        let ghost fr1 = self.frontier@;
+        for time in it: self.frontier.iter()
+            invariant self.updates.wf() && self.updates.wf_ord(), self.changes.wf() && self.changes.wf_ord(),
+                self.updates@ == ups, self.updates.exact() == old(self).updates.exact(), self.frontier@ == fr1,
+                it.seq() == fr1.as_ref(), it.index() <= fr1.len(),
+                self.changes.exact() ==> ch1_exact,
+                self.changes.exact() && key_laws::<T>() ==> zmset_of(self.changes@)
+                    == zmset_of(ch1).add(zmset_of(units(fr1.take(it.index()), 1i64))),
+        {
+            let ghost k = it.index();
+            proof { assert(*time == fr1[k]); }
+            // [port, D3, T16] `.clone()` as the shim `clone_of` (G10)
+            self.changes.update(clone_of(time), 1);
+            proof {
+                assert(units(fr1.take(k + 1), 1i64) =~= units(fr1.take(k), 1i64).push((*time, 1i64)));
+                lemma_zmset_of_push(units(fr1.take(k), 1i64), (*time, 1i64));
+                if self.changes.exact() && key_laws::<T>() {
+                    lemma_add_assoc(zmset_of(ch1), zmset_of(units(fr1.take(k), 1i64)), ZMset::single(*time, 1int));
                 }
             }
         }
-
-        for time in self.frontier.iter()
-            invariant self.updates.wf() && self.updates.wf_ord(), self.changes.wf() && self.changes.wf_ord(),
-        {
-            self.changes.update(time.clone(), 1);
-        }
+        proof { assert(fr1.take(fr1.len() as int) =~= fr1); }
     }
 
     /// Reports the count for a queried time.
@@ -764,11 +1082,19 @@ impl<T> MutableAntichain<T> {
     ///
     /// Rebuilds the internal representation before revealing times and frequencies.
     // [port, D2, T3] `impl Iterator` in a return type is not accepted by Verus: the concrete iterator.
-    pub fn updates<'a>(&'a mut self) -> std::slice::Iter<'a, (T, i64)>
+    pub fn updates<'a>(&'a mut self) -> (it: std::slice::Iter<'a, (T, i64)>)
     where
         T: Clone + PartialOrder + Ord,
         requires old(self).wf(), old(self).wf_ord(),
-        ensures self.wf(), self.wf_ord(),
+        ensures self.wf(), self.wf_ord(), self.tracks(),
+            it.remaining() == self.spec_updates().as_ref(), it.decrease() is Some,
+            key_laws::<T>() ==> canonical(self.spec_updates()),
+            self.updates_exact() == old(self).updates_exact(),
+            self.updates_exact() && key_laws::<T>() ==> zmset_of(self.spec_updates()) == zmset_of(old(self).spec_updates()),
+            // [D3] the pending changes gain the frontier deltas, as `rebuild`'s (not drained here)
+            self.changes_exact() ==> old(self).changes_exact(),
+            self.changes_exact() && key_laws::<T>() ==> zmset_of(self.spec_changes())
+                == zmset_of(old(self).spec_changes()).add(zmset_of(units(old(self).spec_frontier(), -1i64))).add(zmset_of(units(self.spec_frontier(), 1i64))),
     {
         self.rebuild();
         self.updates.iter()
@@ -786,6 +1112,25 @@ impl<T: Ord> MutableAntichain<T> {
         requires self.fresh(),
         ensures self.wf_ord(),
     {
+    }
+}
+
+impl<T: PartialOrder + Ord> MutableAntichain<T> {
+    /// [D3] The functional invariant: for a lawful element type, while the updates are exact,
+    /// `frontier` lists (once each) the frontier of the updates' multiset: its minimal elements
+    /// with positive count (`alpha::is_frontier_of`; the spec's `frontier`).
+    pub closed spec fn tracks(&self) -> bool {
+        antichain_laws::<T>() && self.updates.exact() ==> is_frontier_of(self.frontier@, zmset_of(self.updates@))
+    }
+
+    /// A fresh antichain tracks (the empty multiset has an empty frontier).
+    pub proof fn lemma_fresh_tracks(&self)
+        requires self.fresh(),
+        ensures self.tracks(),
+    {
+        lemma_frontier_of_empty::<T>();
+        assert(self.updates@ =~= Seq::<(T, i64)>::empty());
+        assert(self.frontier@ =~= Seq::<T>::empty());
     }
 }
 
@@ -816,8 +1161,8 @@ pub trait MutableAntichainFilter<T: PartialOrder+Ord+Clone> {
     /// ```
     // [port, D2, T3] `'_` named; the blanket impl is over `Iterator` (callers add `.into_iter()`).
     fn filter_through<'a>(self, antichain: &'a mut MutableAntichain<T>) -> (d: crate::ports::timely::shims::smallvec::Drain<'a, [(T,i64); 2]>)
-        requires old(antichain).wf(), old(antichain).wf_ord(),
-        ensures antichain.wf(), antichain.wf_ord(), vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some;
+        requires old(antichain).wf(), old(antichain).wf_ord(), old(antichain).tracks(),
+        ensures antichain.wf(), antichain.wf_ord(), antichain.tracks(), vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some;
 }
 
 impl<T: PartialOrder+Ord+Clone, I: Iterator<Item=(T,i64)>> MutableAntichainFilter<T> for I {
@@ -935,8 +1280,19 @@ impl<T> AntichainRef<'_, T> {
     /// assert!(frontier.less_than(&2));
     ///```
     #[inline]
-    pub fn less_than<O>(&self, time: &O) -> bool where T: PartialOrder<O> {
-        self.iter().any(|x| x.less_than(time))
+    pub fn less_than<O>(&self, time: &O) -> (r: bool) where T: PartialOrder<O>
+        ensures <T as PartialOrder<O>>::obeys_order_spec() ==> r == exists|i: int| 0 <= i < self@.len() && (#[trigger] self@[i]).spec_less_than(time),
+    {
+        // [port, D3, T3] `self.iter().any(|x| x.less_than(time))` as the helper loop (the
+        // intermediate assertion carries the quantifier across the view equality)
+        let r = any_less_than(self.frontier, time);
+        proof {
+            assert(self.frontier@ == self@);
+            if <T as PartialOrder<O>>::obeys_order_spec() {
+                assert(r == exists|i: int| 0 <= i < self.frontier@.len() && (#[trigger] self.frontier@[i]).spec_less_than(time));
+            }
+        }
+        r
     }
 
     /// Returns `true` if any item in the `AntichainRef` is less than or equal to the argument.
@@ -952,8 +1308,18 @@ impl<T> AntichainRef<'_, T> {
     /// assert!(frontier.less_equal(&1));
     /// assert!(frontier.less_equal(&2));
     ///```
-    pub fn less_equal<O>(&self, time: &O) -> bool where T: PartialOrder<O> {
-        self.iter().any(|x| x.less_equal(time))
+    pub fn less_equal<O>(&self, time: &O) -> (r: bool) where T: PartialOrder<O>
+        ensures <T as PartialOrder<O>>::obeys_order_spec() ==> r == exists|i: int| 0 <= i < self@.len() && (#[trigger] self@[i]).spec_less_equal(time),
+    {
+        // [port, D3, T3] `self.iter().any(|x| x.less_equal(time))` as the helper loop
+        let r = any_less_equal(self.frontier, time);
+        proof {
+            assert(self.frontier@ == self@);
+            if <T as PartialOrder<O>>::obeys_order_spec() {
+                assert(r == exists|i: int| 0 <= i < self.frontier@.len() && (#[trigger] self.frontier@[i]).spec_less_equal(time));
+            }
+        }
+        r
     }
 }
 

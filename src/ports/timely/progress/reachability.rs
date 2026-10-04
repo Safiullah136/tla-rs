@@ -567,9 +567,11 @@ pub struct PortInformation<T: Timestamp> {
 }
 
 impl<T: Timestamp> PortInformation<T> {
-    /// [D2] Both antichains are well-formed ([D3] with canonical compacted prefixes).
+    /// [D2] Both antichains are well-formed ([D3] with canonical compacted prefixes, and each
+    /// frontier listing the frontier of its updates' multiset: `tracks`).
     pub open spec fn wf(&self) -> bool {
-        self.pointstamps.wf() && self.pointstamps.wf_ord() && self.implications.wf() && self.implications.wf_ord()
+        &&& self.pointstamps.wf() && self.pointstamps.wf_ord() && self.pointstamps.tracks()
+        &&& self.implications.wf() && self.implications.wf_ord() && self.implications.tracks()
     }
 }
 
@@ -591,7 +593,10 @@ impl<T: Timestamp> PortInformation<T> {
             pointstamps: MutableAntichain::new(),
             implications: MutableAntichain::new(),
         };
-        proof { r.pointstamps.lemma_fresh_wf_ord(); r.implications.lemma_fresh_wf_ord(); }
+        proof {
+            r.pointstamps.lemma_fresh_wf_ord(); r.implications.lemma_fresh_wf_ord();
+            r.pointstamps.lemma_fresh_tracks(); r.implications.lemma_fresh_tracks();
+        }
         r
     }
 

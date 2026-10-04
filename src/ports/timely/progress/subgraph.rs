@@ -355,6 +355,7 @@ where
         &&& self.output_capabilities@.len() == self.outputs
         &&& forall|i: int| 0 <= i < self.output_capabilities@.len() ==> (#[trigger] self.output_capabilities@[i]).wf()
         &&& forall|i: int| 0 <= i < self.output_capabilities@.len() ==> (#[trigger] self.output_capabilities@[i]).wf_ord()
+        &&& forall|i: int| 0 <= i < self.output_capabilities@.len() ==> (#[trigger] self.output_capabilities@[i]).tracks()
         &&& self.notify_me@.len() == self.inputs
         &&& self.shared_progress.inputs() == self.inputs
         &&& self.shared_progress.outputs() == self.outputs

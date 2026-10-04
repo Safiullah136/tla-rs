@@ -1249,6 +1249,23 @@ pub proof fn lemma_frontier_same_positives<T: PartialOrder>(m1: ZMset<T>, m2: ZM
     }
 }
 
+/// A listing of one multiset's frontier lists another's when memberships agree.
+pub proof fn lemma_is_frontier_of_same<T: PartialOrder>(fr: Seq<T>, m1: ZMset<T>, m2: ZMset<T>)
+    requires is_frontier_of(fr, m1), forall|t: T| #[trigger] in_frontier(m2, t) <==> in_frontier(m1, t),
+    ensures is_frontier_of(fr, m2),
+{
+}
+
+/// Two listings of the same multiset's frontier, or one listing of two multisets, give the same
+/// `frontier_mset`.
+pub proof fn lemma_frontier_mset_same<T: PartialOrder>(fr: Seq<T>, m1: ZMset<T>, m2: ZMset<T>)
+    requires is_frontier_of(fr, m1), is_frontier_of(fr, m2),
+    ensures frontier_mset(po_of::<T>(), m1) == frontier_mset(po_of::<T>(), m2),
+{
+    lemma_units_frontier_mset(fr, m1);
+    lemma_units_frontier_mset(fr, m2);
+}
+
 /// Adding `(time, d)` where `time` stays non-positive changes no frontier membership.
 pub proof fn lemma_frontier_keeps_nonpos<T: PartialOrder>(m: ZMset<T>, time: T, d: int)
     requires m.zcount(time) <= 0, m.zcount(time) + d <= 0,
@@ -1427,6 +1444,48 @@ pub proof fn lemma_frontier_skip<T: PartialOrder + Ord>(m: ZMset<T>, fr: Seq<T>,
     assert(fr[i] != time);
     assert(po.lt(fr[i], time));
     lemma_frontier_keeps_dominated(m, time, d, fr[i]);
+}
+
+/// Every listed frontier element is the key of a positive entry among the first `k` (the
+/// greedy pass of `rebuild`: so every listed element is below the current key by `Ord`).
+/// `t` is the key of a positive entry among the first `k`.
+pub open spec fn positive_key<T>(ups: Seq<(T, i64)>, k: int, t: T) -> bool {
+    exists|i: int| 0 <= i < k && (#[trigger] ups[i]).0 == t && ups[i].1 > 0
+}
+
+// (triggered on the predicate application, which carries `fr[j]`: a bare `fr[j]` trigger is
+// never a ground term when the quantifier is the goal)
+pub open spec fn keys_among<T>(fr: Seq<T>, ups: Seq<(T, i64)>, k: int) -> bool {
+    forall|j: int| 0 <= j < fr.len() ==> #[trigger] positive_key(ups, k, fr[j])
+}
+
+pub proof fn lemma_keys_among_weaken<T>(fr: Seq<T>, ups: Seq<(T, i64)>, k: int)
+    requires keys_among(fr, ups, k),
+    ensures keys_among(fr, ups, k + 1),
+{
+    assert forall|j: int| 0 <= j < fr.len() implies #[trigger] positive_key(ups, k + 1, fr[j]) by {
+        assert(positive_key(ups, k, fr[j]));
+        let i = choose|i: int| 0 <= i < k && (#[trigger] ups[i]).0 == fr[j] && ups[i].1 > 0;
+        assert(0 <= i < k + 1 && ups[i].0 == fr[j] && ups[i].1 > 0);
+    }
+}
+
+pub proof fn lemma_keys_among_push<T>(fr: Seq<T>, ups: Seq<(T, i64)>, k: int)
+    requires keys_among(fr, ups, k), 0 <= k < ups.len(), ups[k].1 > 0,
+    ensures keys_among(fr.push(ups[k].0), ups, k + 1),
+{
+    let fr2 = fr.push(ups[k].0);
+    assert forall|j: int| 0 <= j < fr2.len() implies #[trigger] positive_key(ups, k + 1, fr2[j]) by {
+        if j < fr.len() {
+            assert(fr2[j] == fr[j]);
+            assert(positive_key(ups, k, fr[j]));
+            let i = choose|i: int| 0 <= i < k && (#[trigger] ups[i]).0 == fr[j] && ups[i].1 > 0;
+            assert(0 <= i < k + 1 && ups[i].0 == fr2[j] && ups[i].1 > 0);
+        } else {
+            assert(fr2[j] == ups[k].0);
+            assert(0 <= k < k + 1 && ups[k].0 == fr2[j] && ups[k].1 > 0);
+        }
+    }
 }
 
 /// The frontier elements as unit entries (what `rebuild` pushes into `changes`).
