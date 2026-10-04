@@ -132,6 +132,16 @@ impl vstd::std_specs::cmp::PartialEqSpecImpl for Root {
     open spec fn eq_spec(&self, other: &Self) -> bool { true }
 }
 
+// [D3, G9] The derived `PartialOrd` / `Ord` of the unit struct: always equal.
+impl vstd::std_specs::cmp::PartialOrdSpecImpl for Root {
+    open spec fn obeys_partial_cmp_spec() -> bool { true }
+    open spec fn partial_cmp_spec(&self, other: &Self) -> Option<core::cmp::Ordering> { Some(core::cmp::Ordering::Equal) }
+}
+impl vstd::std_specs::cmp::OrdSpecImpl for Root {
+    open spec fn obeys_cmp_spec() -> bool { true }
+    open spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering { core::cmp::Ordering::Equal }
+}
+
 impl PartialOrder for Root {
     open spec fn spec_less_equal(&self, other: &Self) -> bool { true }
     open spec fn spec_less_than(&self, other: &Self) -> bool { false }

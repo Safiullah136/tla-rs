@@ -224,7 +224,7 @@ verus! {
         }
     }
 
-    #[verifier::rlimit(30)]
+    #[verifier::rlimit(60)]
     proof fn lemma_configs_in_universe_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires step_facts(ds, ds_, st), ConfigsInUniverse(ds), ConfEntriesInUniverse(ds), ConfEntriesInUniverse(ds_), ServerCommitPrefix(ds_), CommitLogOk(ds_),
         ensures ConfigsInUniverse(ds_),

@@ -20,7 +20,7 @@
 use vstd::prelude::*;
 use crate::ports::timely::order::{PartialOrder, Product};
 use crate::ports::timely::progress::timestamp::{Root, Timestamp, PathSummary};
-use crate::ports::timely::progress::{ChangeBatch, Location, Port, Target};
+use crate::ports::timely::progress::{ChangeBatch, Location, Port, Target, Source};
 use crate::ports::timely::progress::frontier::MutableAntichain;
 use crate::ports::timely::progress::reachability::Tracker;
 use crate::ports::timely::shims::collections::Reverse;
@@ -70,6 +70,11 @@ pub open spec fn laws_hold<T: Timestamp>() -> bool {
     // equality is specified (what `less_than`'s `!=` needs; vstd for the integers, G9 for the rest)
     &&& <T as PartialEqSpec>::obeys_eq_spec()
     &&& <T::Summary as PartialEqSpec>::obeys_eq_spec()
+    // the timestamps are lawful keys (`==` / `cmp` are their specs, `cmp` a total order consistent
+    // with `==`), `Ord` extends the partial order (G4), `less_than` is the strict order
+    &&& key_laws::<T>()
+    &&& ord_compat::<T>()
+    &&& forall|a: T, b: T| #[trigger] a.spec_less_than(&b) <==> a.spec_less_equal(&b) && a != b
     // the timestamp order is a partial order
     &&& forall|a: T| #[trigger] a.spec_less_equal(&a)
     &&& forall|a: T, b: T| #[trigger] a.spec_less_equal(&b) && #[trigger] b.spec_less_equal(&a) ==> a == b
@@ -94,6 +99,17 @@ pub open spec fn laws_hold<T: Timestamp>() -> bool {
         #![trigger s1.spec_results_in(t1), s2.spec_results_in(t2)]
         t1.spec_less_equal(&t2) && s1.spec_less_equal(&s2) ==> s1.spec_results_in(t1).spec_less_equal(&s2.spec_results_in(t2))
     &&& forall|t: T, s1: T::Summary, s2: T::Summary| #[trigger] s2.spec_results_in(s1.spec_results_in(t)) == s1.spec_followed_by(&s2).spec_results_in(t)
+}
+
+/// The laws give what `MutableAntichain`'s contract and the heap's minimality need.
+pub proof fn lemma_laws_antichain<T: Timestamp>()
+    requires laws_hold::<T>(),
+    ensures antichain_laws::<T>(),
+{
+    reveal(laws_hold);
+    assert(po_of::<T>().wf()) by {
+        assert forall|a: T| #[trigger] (po_of::<T>().le)(a, a) by {}
+    }
 }
 
 /// A timestamp type whose traits' specifications satisfy the dataflow's laws.
@@ -156,6 +172,7 @@ impl TimestampLaws for usize {
 impl TimestampLaws for Root {
     proof fn lemma_laws() {
         reveal(laws_hold);
+        assert forall|a: Root, b: Root| (#[trigger] a.cmp_spec(&b)) == Ordering::Equal <==> a == b by {}
     }
 }
 
@@ -381,6 +398,11 @@ proof fn lemma_ps_obeys<A: TimestampLaws, B: TimestampLaws>()
 pub proof fn lemma_product_laws<A: TimestampLaws, B: TimestampLaws>()
     ensures laws_hold::<PT<A, B>>(),
 {
+    A::lemma_laws();
+    B::lemma_laws();
+    lemma_laws_antichain::<A>();
+    lemma_laws_antichain::<B>();
+    lemma_antichain_laws_product::<A, B>();
     lemma_ps_obeys::<A, B>();
     lemma_pt_refl::<A, B>();
     lemma_pt_antisym::<A, B>();
@@ -763,6 +785,9 @@ pub proof fn lemma_key_laws_port() ensures key_laws::<Port>() {
 pub proof fn lemma_key_laws_location() ensures key_laws::<Location>() {
     lemma_key_laws_port();
 }
+
+pub proof fn lemma_key_laws_target() ensures key_laws::<Target>() {}
+pub proof fn lemma_key_laws_source() ensures key_laws::<Source>() {}
 
 /// A pair of lawful key types is lawful (vstd's lexicographic tuple specs).
 pub proof fn lemma_key_laws_pair<A: Ord, B: Ord>()

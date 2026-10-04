@@ -579,7 +579,7 @@ impl<T> MutableAntichain<T> {
     ///```
     #[inline]
     pub fn new() -> (r: MutableAntichain<T>)
-        ensures r.wf(), r.fresh(), r.spec_frontier().len() == 0,
+        ensures r.wf(), r.fresh(), r.spec_frontier().len() == 0, r.spec_changes().len() == 0, r.spec_updates().len() == 0,
     {
         MutableAntichain {
             updates: ChangeBatch::new(),
@@ -601,7 +601,7 @@ impl<T> MutableAntichain<T> {
     ///```
     #[inline]
     pub fn clear(&mut self)
-        ensures self.wf(), self.fresh(), self.spec_frontier().len() == 0,
+        ensures self.wf(), self.fresh(), self.spec_frontier().len() == 0, self.spec_changes().len() == 0, self.spec_updates().len() == 0,
     {
         self.updates.clear();
         self.frontier.clear();

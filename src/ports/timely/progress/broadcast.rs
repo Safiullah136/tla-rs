@@ -15,6 +15,10 @@ use crate::ports::timely::shims::logging::TimelyProgressLogger as ProgressLogger
 use crate::ports::timely::shims::Bincode;
 
 use vstd::prelude::*;
+// [D3] the abstraction's multiset view and the received-message records
+use crate::ports::timely::alpha::{zmset_of, key_laws, lemma_zmset_of_add, lemma_zmset_of_wf};
+use crate::ports::timely::refine::{RecvRec, recs_sum};
+use crate::protocol::Timely::zmset::{lemma_add_assoc, lemma_add_empty};
 use vstd::std_specs::iter::IteratorSpec;
 use crate::ports::timely::progress::reachability::Tracker;
 
@@ -64,6 +68,8 @@ impl<T: Timestamp> ProgressChannel<T> {
             r is Some ==> r.unwrap().payload.2.wf() && r.unwrap().payload.2.wf_ord(),
             r is Some ==> forall|i: int| 0 <= i < r.unwrap().payload.2@.len()
                 ==> Tracker::<T>::loc_ok(self.shape(), (#[trigger] r.unwrap().payload.2@[i]).0.0),
+            // [D3, G12] a delivered batch is exact (its sender's was; the wire carries the entries)
+            r is Some ==> r.unwrap().payload.2.exact(),
     {
         self.puller.pull().take()
     }
@@ -120,6 +126,9 @@ impl<T: Timestamp> ProgressLogging<T> {
         requires old(recv_changes).wf() && old(recv_changes).wf_ord(),
         ensures recv_changes.wf() && recv_changes.wf_ord(),
             ChangeBatch::<(Location, T)>::keys_subset(recv_changes@, old(recv_changes)@),
+            // [D3, G7] the compaction inside keeps the multiset (what `ChangeBatch::compact` ensures)
+            recv_changes.exact() == old(recv_changes).exact(),
+            recv_changes.exact() && key_laws::<(Location, T)>() ==> zmset_of(recv_changes@) == zmset_of(old(recv_changes)@),
     {
         // See comments above about the relatively high cost of this logging, and our
         // options for improving it if performance limits users who want other logging.
@@ -210,21 +219,35 @@ impl<T:Timestamp+Send> Progcaster<T> {
     /// Receives pointstamp changes from all workers.
     // [port, D2] No measure: the channel decides how many messages are pending.
     #[verifier::exec_allows_no_decreases_clause]
-    pub fn recv(&mut self, changes: &mut ChangeBatch<(Location, T)>)
+    // [D3] Returns (ghost) the messages received: sender, sequence number and batch, for the
+    // ghost log's RecvUpd entries; `changes` gains exactly their multisets (while exact).
+    pub fn recv(&mut self, changes: &mut ChangeBatch<(Location, T)>) -> (recs: Ghost<Seq<RecvRec<T>>>)
         requires old(changes).wf() && old(changes).wf_ord(),
         ensures changes.wf() && changes.wf_ord(), self.shape() == old(self).shape(),
             // every key is an old key or a location of this dataflow
             forall|i: int| 0 <= i < changes@.len() ==>
                 ChangeBatch::<(Location, T)>::key_in(old(changes)@, (#[trigger] changes@[i]).0)
                 || Tracker::<T>::loc_ok(self.shape(), changes@[i].0.0),
+            changes.exact() ==> old(changes).exact(),
+            changes.exact() && key_laws::<(Location, T)>() ==> zmset_of(changes@) == zmset_of(old(changes)@).add(recs_sum(recs@)),
+            forall|k: int, i: int| 0 <= k < recs@.len() && 0 <= i < recs@[k].msg.len()
+                ==> Tracker::<T>::loc_ok(self.shape(), (#[trigger] recs@[k].msg[i]).0.0),
     {
-
+        let ghost mut recs: Seq<RecvRec<T>> = Seq::empty();
+        proof {
+            lemma_zmset_of_wf(old(changes)@);
+            lemma_add_empty(zmset_of(old(changes)@));
+        }
         while let Some(message) = self.channel.pull()
             invariant
                 changes.wf() && changes.wf_ord(), self.shape() == old(self).shape(),
                 forall|i: int| 0 <= i < changes@.len() ==>
                     ChangeBatch::<(Location, T)>::key_in(old(changes)@, (#[trigger] changes@[i]).0)
                     || Tracker::<T>::loc_ok(self.shape(), changes@[i].0.0),
+                changes.exact() ==> old(changes).exact(),
+                changes.exact() && key_laws::<(Location, T)>() ==> zmset_of(changes@) == zmset_of(old(changes)@).add(recs_sum(recs)),
+                forall|k: int, i: int| 0 <= k < recs.len() && 0 <= i < recs[k].msg.len()
+                    ==> Tracker::<T>::loc_ok(self.shape(), (#[trigger] recs[k].msg[i]).0.0),
         {
             // [port, D2, T13] the message is owned (taken out of the puller's slot): `.payload`
             // instead of the `Deref` the original goes through.
@@ -254,6 +277,33 @@ impl<T:Timestamp+Send> Progcaster<T> {
             changes.extend(drained);
 
             proof {
+                // [D3] the batch gains the delivered message's multiset (while exact)
+                let rec = RecvRec { from: source as int, seq: counter as int, msg: delivered };
+                if changes.exact() && key_laws::<(Location, T)>() {
+                    assert(zmset_of(changes@) == zmset_of(prev + rem));
+                    lemma_zmset_of_add(prev, rem);
+                    assert(zmset_of(rem) == zmset_of(delivered));
+                    assert(recs_sum(recs.push(rec)) == recs_sum(recs).add(zmset_of(delivered))) by {
+                        assert(recs.push(rec).drop_last() =~= recs);
+                    }
+                    lemma_add_assoc(zmset_of(old(changes)@), recs_sum(recs), zmset_of(delivered));
+                }
+                let recs0 = recs;
+                recs = recs.push(rec);
+                assert forall|k: int, i: int| 0 <= k < recs.len() && 0 <= i < recs[k].msg.len()
+                    implies Tracker::<T>::loc_ok(self.shape(), (#[trigger] recs[k].msg[i]).0.0) by {
+                    if k < recs0.len() {
+                        assert(recs[k] == recs0[k]);
+                        assert(recs[k].msg[i] == recs0[k].msg[i]);
+                        assert(Tracker::<T>::loc_ok(self.shape(), recs0[k].msg[i].0.0));
+                    } else {
+                        assert(recs[k] == rec);
+                        assert(recs[k].msg[i] == delivered[i]);
+                        assert(Tracker::<T>::loc_ok(shape, delivered[i].0.0));
+                    }
+                }
+            }
+            proof {
                 assert forall|i: int| 0 <= i < changes@.len() implies
                     ChangeBatch::<(Location, T)>::key_in(old(changes)@, (#[trigger] changes@[i]).0)
                     || Tracker::<T>::loc_ok(shape, changes@[i].0.0) by {
@@ -271,7 +321,7 @@ impl<T:Timestamp+Send> Progcaster<T> {
                 }
             }
         }
-
+        Ghost(recs)
     }
 }
 

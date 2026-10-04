@@ -103,6 +103,7 @@ are behind shims and Verus treats code outside `verus!` as external (rustc compi
 | `shims::collections` | `std::collections::BinaryHeap`, `std::cmp::Reverse`, `Some(x).into_iter()`, `Vec::sort_unstable_by_key`, `binary_search_by_key(..).ok()` | **D2 (T12)**: `BinaryHeap` opaque with a sequence view (`push` appends; `pop` / `peek` return some element — **D3**: a maximum by the element type's `cmp_spec`, i.e. for `Reverse<X>` a minimum of `X`, the worklist's minimality guard); `Reverse` as a plain struct Verus can see (its `Ord` outside; **D3**: its `Eq` / `Ord` spec impls reverse the inner order); `Once` (the one-element iterator; **D3**: obeys vstd's iterator laws, `remaining` = the item then nothing, so `update_iter(once(x))` has its contract); the two `Vec` operations with permutation / position contracts | trusted one-liners, each the original std call; the heap's maximum and `Reverse`'s order are std's documented behaviour |
 | `shims::smallvec` | `smallvec::{SmallVec, Drain, IntoIter}` | a `Vec` behind SmallVec's interface; **D2: inside `verus!`** with `View` to `Seq`, reads through `Deref` to `Vec` (vstd's specs), writes through `DerefMut` (final-style contract); `Drain` / `IntoIter` are opaque wrappers of std's with vstd's iterator spec (`remaining`, `decrease`) and a trusted `next` | a data structure of the port (T10). Trusted one-liners (`external_body`, each the original std call): `from_buf`, `drain(..)`, `sort_unstable_by` (a permutation), `sort_by_first_key` (D3: `sort_unstable_by(|x, y| x.0.cmp(&y.0))` with its order stated: a permutation, sorted by `Ord`'s `cmp_spec` when the key type obeys it), `retain_nonzero` (D3: `retain(|x| x.1 != 0)` = `filter(nonzero_delta())`), `Drain::next` / `IntoIter::next`; `extend` of a generic iterator is verified (`exec_allows_no_decreases_clause`: a generic iterator has no measure) |
 | `shims::ghost` | — | **D3**: `ExactFlag`, a `Ghost<bool>` wrapped so a struct keeping it keeps its derives (`Debug` prints nothing, `==` is true; erased at runtime): `ChangeBatch`'s sticky "every accumulation was within `i64`" flag; `clone_of` (T16) | `ExactFlag` is ghost (no trust); `clone_of` is G10 (trusted: a timestamp's clone is the value) |
+| `Tracker::allocate_from` (trusted constructor, `reachability.rs`) | the original's constructor | builds the four nested tables and the per-operator antichains by iterator chains; **D3**: its postcondition states `refines` with a one-configuration trace, `exact`, `guarded` | **G11**: the initial configuration (empty antichains, empty worklist) is the spec's `init_config`; the tables are duplicate-free (the builder's antichains, one stream per input) and the shape indexable (`structural`) |
 | `shims::num` | — | `wrapping_add_i64` / `wrapping_neg_i64`: `i64::wrapping_add` / `wrapping_neg` with the contract "the result when it fits"; `CheckedAdd` (`checked_add` per integer type) | T8 (D2): the accumulations the original does with `+=` / `-x` on deltas; see §4.3 |
 | `shims::sharing` | `Rc<RefCell<SharedProgress<T>>>`, `Rc<RefCell<ChangeBatch<T>>>` | **D2 (T13)**: opaque cells whose `borrow_mut` hands out a guard; the guard's `Deref` / `DerefMut` expose the contents to the verifier for the borrow's duration with the cell's structural shape (`inputs()` / `outputs()`: the batch lists' lengths, fixed at construction) and the batches' well-formedness (D3: `wf` and `wf_ord`, the canonical compacted prefix) | G5-structural: nobody resizes the lists; every writer keeps the batches well-formed (the verified scope by proof, the child operators by G5) |
 | `shims::scheduling` (D2 additions) | `Rc<RefCell<Activations>>`, `Rc<[usize]>` | `ActivationsCell`: `activate(path)` and `for_extensions_into(path, heap)` (the original's closure pushing into `temp_active`), with `bound()` = the scope's children count; `PathRc`: the scope address, opaque, `as_slice()` | G8: the activations name children of this scope only (trusted) |
@@ -268,10 +269,10 @@ indentation changed):
 | `progress/frontier.rs` | 90.5% | 82 of 867 lines changed, 650 added (D3: `tracks`, the `update_iter` / `rebuild` / `requires_rebuild` contracts and proofs, the `any_*` helpers; the 19 changed lines are the `while let` → `loop`, the `break` → guard, the five `any` sites, the split `iter()`, three `clone_of`) |
 | `progress/stamp.rs` | 85.9% | 26 of 184 lines changed, 93 added |
 | `progress/operate.rs` | 88.7% | 23 of 204 lines changed, 155 added |
-| `progress/reachability.rs` | 88.6% | 119 of 1040 lines changed, 584 added (`propagate_all` rewritten around the in-place runs and index loops; the specs are 170 of the added lines) |
-| `progress/broadcast.rs` | 32.5% | 102 of 151 lines changed, 256 added (the two logging closures moved verbatim into the trusted logger's methods, at a different indentation; the channel and logger shims are 90 of the added lines) |
-| `progress/subgraph.rs` | 68.5% | 258 of 818 lines changed, 774 added (the iterator-chain sites became index loops; `Subgraph::wf`, `PerOperatorState::wf_at` and the four lemmas are 180 of the added lines; `assemble` repeats the 20-field literal) |
-| **All ten files** | **81.9%** (83.2% at the end of D2; D3's trait specs and `Product` impls in `order.rs` / `timestamp.rs`, and the `frontier.rs` loop rewrites, are the difference) | |
+| `progress/reachability.rs` | 87.8% | 127 of 1040 lines changed, 1789 added (`propagate_all` rewritten around the in-place runs and index loops, then as three refined passes; D3's ghost trace and flags, `refines`, the frame lemmas, the proofs and the Combined-model view are some 1,200 of the added lines) |
+| `progress/broadcast.rs` | 32.5% | 102 of 151 lines changed, 300 added (the two logging closures moved verbatim into the trusted logger's methods, at a different indentation; the channel and logger shims are 90 of the added lines; D3: `recv` returns the ghost records of the messages received) |
+| `progress/subgraph.rs` | 68.3% | 259 of 818 lines changed, 1204 added (the iterator-chain sites became index loops; `Subgraph::wf`, `PerOperatorState::wf_at` and the four lemmas are 180 of the added lines; `assemble` repeats the 20-field literal; D3: the ghost log, the view, the gate and the bookkeeping of `step` and its helpers are 430 of the added lines) |
+| **All ten files** | **81.7%** (83.2% at the end of D2; D3's trait specs and `Product` impls in `order.rs` / `timestamp.rs`, the `frontier.rs` loop rewrites and the pass split of `propagate_all` are the difference) | |
 
 raft-rs's A2 ended at 91% on the same measure; the Timely port's last two files are the child interface
 (T13), where every `Rc<RefCell<_>>` access and iterator chain had to change form, which raft-rs did not
@@ -529,11 +530,149 @@ extended by `next` steps to `pconfig_of(self)`", and `theorem_propagate_safe` ap
 `next_cm` guard (a frontier element of the implications below the changed time) is the operator
 contract's half (G5), a hypothesis on the batches `propagate_all` consumes.
 
+**The Propagate refinement, done (2026-10-04).** `src/ports/timely/refine.rs` (port-owned) holds the
+lemmas, `reachability.rs` the ghost state and the wiring.
+
+- *Ghost state.* `Tracker` carries `trace: Ghost<Seq<PConfig<T>>>` (the spec behavior followed so
+  far), `exact: Ghost<bool>` (every accumulation within `i64`, every `results_in` total, every batch
+  exact) and `guarded: Ghost<bool>` (every pointstamp change at a time the location's implications
+  cover: the operator contract, G5). The invariant `refines` = `structural` (an indexable shape,
+  duplicate-free connectivity tables) ∧ (`laws_hold::<T>() && exact && guarded ==>
+  propagate_behavior(dataflow_of(self), trace) && trace.last() == pconfig_of(self)`). The trusted
+  constructor delivers it with a one-configuration trace (**G11**: the spec's initial configuration,
+  with the structure the tables have by construction); every method keeps it (`same_view` for the
+  batch-only methods through `lemma_batches_only`; `drain_output_at`, which returns a borrow into the
+  tracker, states its frame through accessors and its caller in `Subgraph` re-establishes `refines`
+  with `lemma_view_frame`). Both flags are sticky-false; the coupling's assumption is that they stay
+  set, and D0's `theorem_propagate_safe` then applies to the trace.
+- *`propagate_all` is three methods* (T3: `drain_target_changes`, `drain_source_changes`,
+  `propagate_worklist`, each with `old(self)` at its pass's start), each ensuring `refines`, flag
+  monotonicity and that the old trace is a prefix of the new one.
+- *Passes 1 and 2 (`lemma_cm_run`, `lemma_cm_chain`).* A run of changes at one location (the
+  compacted batch's entries with that key, what `Run` yields) is `cm_chain`: one `cm_result` per
+  entry, a zero entry a stutter. The chain's end has the run folded into the location's pointstamps
+  and `frontier_changes(pts_end, pts_start)` added to its worklist (the frontier changes telescope,
+  proved on counts). `update_iter`'s contract gives both: the pointstamps' multiset gains the run,
+  the drained changes are that frontier change (the port's `MutableAntichain` contract, §4.4 above),
+  and the loop pushes exactly them at the location (`cm_contrib`). The guard of each step is
+  `cm_guard` on the implications' frontier: evaluated in ghost code per run (`ok`) and conjoined into
+  `guarded`. The spec's `next_cm` gained a named result half (`cm_result`), as `next_propagate` had
+  (`propagate_result`): a pure split of the D0 definitions.
+- *Pass 3 (`lemma_propagate_step`, `lemma_close_run`).* A worklist run is the popped minimum and
+  every further pop with the same `(time, location)`: the heap's `pop` / `peek` deliver a minimum by
+  `Reverse`'s order, so the first pop is the spec's minimality guard (`lemma_min_minimality`, by G4:
+  a time strictly below it in the partial order would be below it by `Ord`), and the peek that stops
+  the run witnesses that no entry of its key remains (`lemma_run_exhausted`: between two entries of
+  one key, by the lexicographic order, lie only entries of that key). The run's total is the spec's
+  `k`; `update_iter(once((time, k)))` on the implications gives `imp1` and the drained `fc`; the
+  pushes through the node entries / along the edges are `after_summary(fc, summary(loc, l2))`
+  (`entries_contrib` / `edges_contrib`, equal to the spec's set-indexed sums for duplicate-free
+  tables; the edges' zero summary acts as the identity by the laws). A run whose total is zero is a
+  stutter (the counts are unchanged). `results_in` returning `None` (G3) and an `i64` overflow of
+  the run's total clear `exact`.
+- *Verified:* `drain_target_changes`, `drain_source_changes`, `propagate_worklist`, `propagate_all`
+  (390 items in the port, 0 errors); the differential harness is unchanged (40/40). The generic
+  `T: Timestamp` is kept throughout: the laws enter as the hypothesis `laws_hold::<T>()` of
+  `refines`'s implication, discharged by `TimestampLaws::lemma_laws` for the instances.
+
+Mechanism notes from the refinement:
+
+- **Loop isolation hides outer facts.** A loop body knows its invariants and nothing established
+  before the loop, even about variables the loop never writes (`let ghost r = (time, location, diff0)`
+  had to be restated as an invariant). `loop_isolation(false)` makes the whole function one query, which
+  exceeded the resource limit here; invariants it is.
+- **A ghost field write invalidates the whole-struct views.** `pconfig_of(tr)` closes over the tracker
+  value; after `self.trace = Ghost(..)` the terms `pconfig_of(before)` and `pconfig_of(after)` differ
+  syntactically although every field they read is equal. The frame lemmas (`lemma_pconfig_frame`,
+  `lemma_structural_frame`) re-establish them; writing the ghost fields first and taking the snapshot
+  the lemmas compare against after that keeps the proof short.
+- **A prophetic value cannot be stored or passed in a `Ghost`** (`Drain::remaining()` of the changes),
+  so the per-run bookkeeping is a `proof fn` over two tracker states (`lemma_close_run`,
+  `lemma_close_cm_run`) with the sequence as a proof argument, and the exec code only writes the trace.
+- **`&mut self` returning a borrow forbids `*self` in ghost code afterwards**, including proof blocks
+  (`drain_output_at`): the method states the frame through accessors and the caller proves the
+  invariant after the borrow ends.
+- **Two minima of a total order are equal.** The heap shim's `peek` and `pop` each return *a* maximum;
+  that the popped entry is the peeked one is `lemma_tuple_antisym` on the lexicographic tuple order
+  (which needs `key_laws` for the timestamp and for `Location`).
+- **A `Seq::new` length as `nat`**: `Seq::new(nl as nat, ..)` with `nl: int` is indexed up to `nl as
+  nat`, which for a negative `nl` is unspecified; quantify the per-index proof over `.len()`, not `nl`.
+- **`frontier` / `cm_result` / `propagate_result`**: a refinement proof wants the spec's result
+  configuration as a named term to compare field by field; a `let`-bound struct literal inside the
+  action predicate is not addressable from outside.
+
+**The Combined model's worker, and the ghost log (2026-10-04, later).** The Propagate-layer trace
+above is the tracker's own; the Combined model (`combined.rs`) is what D4 composes, and its worker
+has four actions on three local components. The port's view and log:
+
+- *The tracker's Combined view.* Besides `refines`, `propagate_all` ensures (while exact) that the
+  new configuration is the spec's `propagate_all` (a chain of `propagate_step`s to empty worklists)
+  from `cm_all(pconfig_of(old), pending_view(old))`: the pending batches applied at once, as the
+  spec's RecvUpd applies a received message (`cm_all`). Passes 1 and 2 deliver `cm_all` of their
+  batch (`lemma_cm_chain_is_cm_all`: a run's `next_cm` chain ends where `cm_all` of the run injected
+  at its location ends; `lemma_cm_all_add`: `cm_all` is additive, the frontier changes telescope;
+  the operator-contract guard is not needed for this, so the chain lemmas state it as an
+  implication), pass 3 the propagate chain (`pchain`, a ghost sequence local to the pass) and the
+  empty worklists (`lemma_all_work_empty`). The relocation of batch keys to the spec's `(location,
+  time)` is an `image` (`reloc_target` / `reloc_source` / `reloc_loc`), so compaction is invisible
+  to it. `Location` / `Port` / `Target` / `Source` carry their derived `Eq` / `Ord` specs (G9).
+- *The worker's view* (`Subgraph::lview`): `temp` = the pre-exchange buffer `local_pointstamp`
+  (relocated); `prop` = the tracker's configuration with everything received but not yet applied
+  (the tracker's pending batches and the post-exchange buffer `final_pointstamp`) folded in by
+  `cm_all` — the spec applies a received message at once, the code defers it to the next
+  `propagate_pointstamps`, which is therefore a no-op on `prop` until its `propagate_all`.
+- *The ghost log* (`LAction`: `PerformOp {child, delta}`, `SendUpd {msg}`, `RecvUpd {from, seq,
+  msg}`, `Propagate`; `local_step` = each action's effect on the view; `local_run` = the views along
+  a log). `Subgraph` carries `log`, `views`, `seg_ends` (the log length at the end of each
+  `schedule()`: the segments) and a sticky `exact`. The invariant `logs`: for a lawful type, inside
+  the gate, while exact, `local_run(dataflow, views, log) && views.last() == lview()`. Established
+  by the trusted constructor (**G13**: the empty log at the initial view), kept by `step`, which
+  appends one segment: the `RecvUpd` of every message `Progcaster::recv` reports (it returns the
+  ghost records; `recs_sum`; the receive-side logging compacts, its trusted contract now says the
+  multiset is kept), the `Propagate` of `propagate_pointstamps`, a `PerformOp` per child scheduled
+  (`activate_child`: `delta` = the buffer's view after minus before — its legality is G5, left to
+  the composition), the `SendUpd` of `send_progress` when it sends (the whole buffer: the spec's
+  `gamma` is all of `temp`, so `justified(caps, temp - gamma)` is vacuous; an empty message is a
+  stutter at both ends). `accept_frontier` / `harvest_inputs` are no-ops inside the gate (a root
+  scope has no inputs). Verified: `step` and its five helpers (480 items in the port, 0 errors).
+- *The gate* (`Subgraph::gate`, roadmap §3.1): a root scope (`inputs == outputs == 0`: child 0 has
+  no ports, so no pointstamp leaves for a parent, G6) whose children are all local (every child's
+  progress goes through the pre-exchange buffer). Outside it the view is not tracked (`logs` is
+  conditional); the code is unchanged.
+- *Exactness, once more.* The Subgraph's `exact` is conjoined with a buffer's flag just before the
+  buffer is emptied (`final_pointstamp.clear()`, `send`), since a fresh buffer is exact again; the
+  tracker's `exact` absorbs its pending batches' flags at the start of each pass (`propagate_all`
+  ensures `exact ==> old.pending_exact()`); a delivered batch is exact by **G12** (the wire carries
+  the entries; the sender's flag is the sender's business — a composition-side assumption).
+
+What D4 takes from here: per worker, `seg_ends` splits `log` into the segments of its `schedule()`
+calls; the `RecvUpd` entries name sender and sequence number, the `SendUpd` entries the message; the
+transport's FIFO delivery (G2) matches them across workers; `PerformOp`'s `delta` is the exchange
+model's `timestamps(mint_msg) + mint_self - neg` (G5 supplies the decomposition and the capability
+conditions); `Propagate` is `c_next_propagate` through the tracker's contract; the initial view is
+`c_init` through G11 / G13.
+
+Mechanism notes from this part:
+
+- **A `while let` loop over a trusted `pull()`** records its ghost findings in a `let ghost mut`
+  accumulator and returns it as `Ghost<Seq<..>>` (`Progcaster::recv`): the caller gets the list of
+  messages without the exec code changing.
+- **A ghost flag that a reset would revive** (a cleared batch is exact) is captured into a sticky
+  flag *before* the reset; the view's exactness is then the conjunction of the sticky flag and the
+  live flags.
+- **A quantified `gate` over the children** needs both directions proved by instantiation after a
+  child changed (`same_shape` keeps `local`; the solver does not lift the per-child equality to the
+  quantifier on its own).
+- **`loop_isolation`** again: every `let ghost` definition a loop body uses is restated in the
+  invariant (`shape == old(self).shape()`, `g == dataflow_of(*old(self))`, `f == reloc_..`).
+- **The `tracking_anything` frame is at the multiset level**: `is_empty` compacts the batches, so
+  the batches' sequences change but the pending view does not.
+
 What D3 still owes (in order): the constructors' contracts
 (`allocate_from` / `assemble` deliver `pconfig_of` = the initial configuration and `dataflow_of` = the
-built graph); the refinement lemmas, `propagate_all` ⇒ `Propagate` first (its per-port antichains now
-have the contract this needs), then `send` / `recv` ⇒ SendUpd / RecvUpd, `extract_progress` ⇒
-PerformOp under G5; the ghost log's segments in `step`; the model-checkability review of the D0 spec.
+built graph); the model-checkability review of the D0 spec; the dormant parts of the view (`glob` as the sum of
+the pointstamps, `caps` under G5) as D4 needs them; `Progcaster::send` recording the messages sent
+(the labels carry them already).
 
 ## 5. Compile status (D1 acceptance)
 

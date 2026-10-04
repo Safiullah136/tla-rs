@@ -240,16 +240,22 @@ verus! {
     /// The count of `t` at `loc` changes by `n`, which may only happen at a
     /// timestamp the location's implications already account for; the
     /// worklist takes the change of the pointstamp frontier.
-    pub open spec fn next_cm<T, S>(g: Dataflow<T, S>, c0: PConfig<T>, c1: PConfig<T>, loc: int, t: T, n: int) -> bool {
+    /// The configuration after the count of `t` at `loc` changed by `n` (the result half of
+    /// `next_cm`, named so that a refinement proof can compare it field by field; D3).
+    pub open spec fn cm_result<T, S>(g: Dataflow<T, S>, c0: PConfig<T>, loc: int, t: T, n: int) -> PConfig<T> {
         let pts1 = c0.pts[loc].add(ZMset::<T>::single(t, n));
-        &&& g.loc_ok(loc)
-        &&& n != 0
-        &&& exists|t2: T| #[trigger] frontier(g.po, c0.imp[loc]).contains(t2) && g.po.le(t2, t)
-        &&& c1 == (PConfig {
+        PConfig {
             pts: c0.pts.update(loc, pts1),
             work: c0.work.update(loc, c0.work[loc].add(frontier_changes(g.po, pts1, c0.pts[loc]))),
             ..c0
-        })
+        }
+    }
+
+    pub open spec fn next_cm<T, S>(g: Dataflow<T, S>, c0: PConfig<T>, c1: PConfig<T>, loc: int, t: T, n: int) -> bool {
+        &&& g.loc_ok(loc)
+        &&& n != 0
+        &&& exists|t2: T| #[trigger] frontier(g.po, c0.imp[loc]).contains(t2) && g.po.le(t2, t)
+        &&& c1 == cm_result(g, c0, loc, t, n)
     }
 
     /// The worklist entry `t` at `loc`, minimal over all worklists, moves into

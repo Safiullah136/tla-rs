@@ -140,6 +140,41 @@ impl vstd::std_specs::cmp::OrdSpecImpl for Port {
     open spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering { port_cmp_spec(*self, *other) }
 }
 
+// [D3, G9] The derived `PartialEq` / `PartialOrd` / `Ord` of `Source` and `Target`: fieldwise
+// equality, the lexicographic order (`node`, then `port`). The pointstamp batches of the tracker
+// are keyed by them.
+pub open spec fn port_pair_cmp_spec(a: (usize, usize), b: (usize, usize)) -> core::cmp::Ordering {
+    match vstd::std_specs::cmp::OrdSpec::cmp_spec(&a.0, &b.0) {
+        core::cmp::Ordering::Equal => vstd::std_specs::cmp::OrdSpec::cmp_spec(&a.1, &b.1),
+        o => o,
+    }
+}
+
+impl vstd::std_specs::cmp::PartialEqSpecImpl for Source {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &Self) -> bool { *self == *other }
+}
+impl vstd::std_specs::cmp::PartialOrdSpecImpl for Source {
+    open spec fn obeys_partial_cmp_spec() -> bool { true }
+    open spec fn partial_cmp_spec(&self, other: &Self) -> Option<core::cmp::Ordering> { Some(port_pair_cmp_spec((self.node, self.port), (other.node, other.port))) }
+}
+impl vstd::std_specs::cmp::OrdSpecImpl for Source {
+    open spec fn obeys_cmp_spec() -> bool { true }
+    open spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering { port_pair_cmp_spec((self.node, self.port), (other.node, other.port)) }
+}
+impl vstd::std_specs::cmp::PartialEqSpecImpl for Target {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &Self) -> bool { *self == *other }
+}
+impl vstd::std_specs::cmp::PartialOrdSpecImpl for Target {
+    open spec fn obeys_partial_cmp_spec() -> bool { true }
+    open spec fn partial_cmp_spec(&self, other: &Self) -> Option<core::cmp::Ordering> { Some(port_pair_cmp_spec((self.node, self.port), (other.node, other.port))) }
+}
+impl vstd::std_specs::cmp::OrdSpecImpl for Target {
+    open spec fn obeys_cmp_spec() -> bool { true }
+    open spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering { port_pair_cmp_spec((self.node, self.port), (other.node, other.port)) }
+}
+
 impl vstd::std_specs::cmp::PartialEqSpecImpl for Location {
     open spec fn obeys_eq_spec() -> bool { true }
     open spec fn eq_spec(&self, other: &Self) -> bool { *self == *other }
