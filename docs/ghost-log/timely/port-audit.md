@@ -320,6 +320,63 @@ module bounds the counts; the bound is the coupling's (D3: a count is the number
 capabilities at a pointstamp, finite and small in any run the spec describes). Not a bug of the
 original in practice; recorded because the verifier made the missing bound explicit.
 
+### 4.4 D3: the abstraction (started 2026-10-04)
+
+D3 = couple the verified port to the D0 spec. Its first deliverable is the abstraction vocabulary,
+`src/ports/timely/alpha.rs` (port-owned; the raft-rs counterpart is `alpha.rs` there), in two parts.
+
+**The timestamp laws.** The spec's dataflow carries a partial order on timestamps, a partially ordered
+monoid of summaries and the action `results_in`, with laws (`Dataflow::wf`). The port's traits now carry
+specifications of their exec methods: `PartialOrder::spec_less_equal` with `less_equal` ensuring
+`obeys_order_spec() ==> r == spec_less_equal`, and `PathSummary::{spec_results_in, spec_followed_by,
+spec_zero}` with `results_in` / `followed_by` ensuring `obeys_summary_spec() && r is Some ==> r ==
+spec` (the vstd `obeys_eq_spec` idiom: an impl whose exec runs iterator closures, the antichains, or
+whose order is lexicographic through unspecified methods, the tuples, declares that it does not obey).
+The integer action is specified as the **saturating** sum, total where `checked_add` returns `None`
+(G3; the `None` branch of the code is the overflow the coupling will have to exclude or treat as a
+boundary). `TimestampLaws: Timestamp` is the trait whose single `proof fn lemma_laws()` delivers all
+fifteen laws (`laws_hold`, opaque); it is implemented and proved for `u32`, `u64`, `usize`, `Root` and
+`Product` of two law-abiding types (componentwise, one lemma per clause). The other integer widths and
+the signed types do not claim the laws (a negative summary breaks "zero is least"); `Duration` leaves
+the port as a timestamp (T15: an impl outside `verus!` cannot carry the traits' `spec fn` items).
+`lemma_laws_dataflow` turns the laws into the law half of `Dataflow::wf` for a dataflow whose order,
+monoid and action are the type's (`po_of`, `sm_of`, `results_in_of`).
+
+**The views.** Locations are numbered `0..nl` by operator, each operator's targets then its sources
+(the order `Builder::is_acyclic` uses): `loc_index` / `loc_of_index` with the two inverse lemmas. A
+`ChangeBatch` is the signed multiset its entries fold to (`zmset_of`; compaction is representation), a
+`MutableAntichain` the multiset of its `updates`, a batch of pointstamp changes a multiset over
+`(location index, time)`. A tracker's per-port `pointstamps` / `implications` are the spec's `pts` /
+`imp` (`glob_at`, `imp_at`), its worklist entries at a location the spec's `work` (`work_at`), the
+whole a `PConfig` (`pconfig_of`). The tracker's connectivity entries are the spec's `summary`: inside
+an operator from an input to an output the entries' summaries, along an edge from an output to the
+input it feeds the zero summary (`summary_between`), the whole a `Dataflow` (`dataflow_of`) whose
+well-formedness `lemma_dataflow_wf` proves from the laws and "no location has a summary to itself".
+
+Mechanism notes added by D3 so far:
+
+- **A trait with a provided method makes Verus fail the trait's conditional contract on every
+  generic impl** (probe 2026-10-04: the same impls verify once the default body is removed). The
+  original's default `less_than` is therefore a required method, its body copied into the four impls
+  that relied on it (T3).
+- **Method syntax on `PathSummary<T>` items is ambiguous for rustc** (the trait is generic in `T`), so
+  the pair's law proofs use fully qualified calls (`<PS<A, B> as PathSummary<PT<A, B>>>::…`).
+- **Monotonicity laws must not be triggered on `spec_less_equal`**: the conclusion is itself a
+  `spec_less_equal` term, the solver loops, and every proof carrying the law exhausts its limit. Both
+  monotonicity laws are triggered on the composed terms (`s1.spec_followed_by(&s3), s2.spec_followed_by(&s4)`;
+  `s1.spec_results_in(t1), s2.spec_results_in(t2)`), the fifteen-clause predicate is opaque, and a proof
+  takes the one clause it needs through an accessor lemma.
+- A trait method's `ensures` that mentions a static trait spec fn must name the instantiation
+  (`<Self as PartialOrder<Rhs>>::obeys_order_spec()`), or for an impl with `Rhs != Self` it refers to a
+  different instance.
+
+What D3 still owes (in order): the constructors' contracts (`allocate_from` / `assemble` deliver
+`pconfig_of` = the initial configuration and `dataflow_of` = the built graph); the functional
+contracts of `MutableAntichain` (`frontier` = `frontier(antichain_view)`, `update_iter`'s returned
+changes = the frontier delta); the refinement lemmas, `propagate_all` ⇒ `Propagate` first, then
+`send` / `recv` ⇒ SendUpd / RecvUpd, `extract_progress` ⇒ PerformOp under G5; the ghost log's segments
+in `step`; the model-checkability review of the D0 spec.
+
 ## 5. Compile status (D1 acceptance)
 
 - `verus --crate-type=dylib src/lib.rs --no-verify` (pinned 0.2026.08.02): compiles, 0 errors, 0

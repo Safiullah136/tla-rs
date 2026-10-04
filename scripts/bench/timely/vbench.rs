@@ -5,6 +5,7 @@
 #![verifier::deprecated_postcondition_mut_ref_style(true)]
 use vstd::prelude::*;
 mod ports; // -> ports/mod.rs -> src/ports/timely
+mod protocol; // -> protocol/mod.rs -> src/protocol/Timely (the spec the abstraction refers to)
 mod prelude {
     pub use crate::ports::timely::progress::{ChangeBatch, Antichain, Timestamp, PathSummary, Location, Port, Source, Target};
     pub use crate::ports::timely::progress::frontier::{MutableAntichain, AntichainRef};

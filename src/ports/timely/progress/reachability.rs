@@ -734,6 +734,29 @@ impl<T: Timestamp> Tracker<T> {
         self.pushed_changes@
     }
 
+    /// [D3] The state of a port (its pointstamps and implications), for the view.
+    pub closed spec fn spec_port(&self, l: Location) -> PortInformation<T> {
+        match l.port {
+            Port::Target(p) => self.per_operator@[l.node as int].targets@[p as int],
+            Port::Source(p) => self.per_operator@[l.node as int].sources@[p as int],
+        }
+    }
+
+    /// [D3] The worklist's entries, for the view.
+    pub closed spec fn spec_worklist(&self) -> Seq<Reverse<(T, Location, i64)>> {
+        self.worklist@
+    }
+
+    /// [D3] An operator's internal connectivity from input `p`: `(output, summary)` pairs.
+    pub closed spec fn spec_node_entries(&self, n: int, p: int) -> Seq<(usize, T::Summary)> {
+        self.nodes.spec_entries(n, p)
+    }
+
+    /// [D3] The targets of the edges from output `o` of operator `n`.
+    pub closed spec fn spec_edge_entries(&self, n: int, o: int) -> Seq<Target> {
+        self.edges.spec_entries(n, o)
+    }
+
     pub closed spec fn wf(&self) -> bool {
         let shape = Self::shape_of(self.per_operator@);
         &&& self.frame_ok(shape)

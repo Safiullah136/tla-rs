@@ -33,6 +33,16 @@ pub trait Timestamp: Clone+Eq+PartialOrder+Ord+Debug+Any+ExchangeData {
 
 /// A summary of how a timestamp advances along a timely dataflow path.
 pub trait PathSummary<T> : Clone+Eq+PartialOrder+Debug+Default {
+    /// [D3] The action of the summary on a timestamp, as a total specification (the
+    /// integer instances saturate where `results_in` returns `None`: G3). `results_in`
+    /// returns it whenever it returns at all, for the types that obey the spec.
+    spec fn spec_results_in(&self, src: T) -> T;
+    /// [D3] The composition of two summaries, as a total specification.
+    spec fn spec_followed_by(&self, other: &Self) -> Self;
+    /// [D3] The identity summary (`Default::default()`).
+    spec fn spec_zero() -> Self;
+    /// [D3] Whether `results_in` / `followed_by` are specified by the two functions above.
+    spec fn obeys_summary_spec() -> bool;
     /// Advances a timestamp according to the timestamp actions on the path.
     ///
     /// The path may advance the timestamp sufficiently that it is no longer valid, for example if
@@ -64,7 +74,8 @@ pub trait PathSummary<T> : Clone+Eq+PartialOrder+Debug+Default {
     /// assert_eq!(summary1.results_in(&timestamp), Some(8));
     /// assert_eq!(summary2.results_in(&timestamp), None);
     /// ```
-    fn results_in(&self, src: &T) -> Option<T>;
+    fn results_in(&self, src: &T) -> (r: Option<T>)
+        ensures Self::obeys_summary_spec() && r is Some ==> r.unwrap() == self.spec_results_in(*src);
     /// Composes this path summary with another path summary.
     ///
     /// It is possible that the two composed paths result in an invalid summary, for example when
@@ -95,7 +106,8 @@ pub trait PathSummary<T> : Clone+Eq+PartialOrder+Debug+Default {
     /// );
     ///
     /// ```
-    fn followed_by(&self, other: &Self) -> Option<Self>;
+    fn followed_by(&self, other: &Self) -> (r: Option<Self>)
+        ensures Self::obeys_summary_spec() && r is Some ==> r.unwrap() == self.spec_followed_by(other);
 }
 
 // [port, D2, T15] The unit type `()` cannot implement a Verus trait with a
@@ -115,6 +127,8 @@ impl Clone for Root {
 }
 
 impl PartialOrder for Root {
+    open spec fn spec_less_equal(&self, other: &Self) -> bool { true }
+    open spec fn obeys_order_spec() -> bool { true }
     #[inline] fn less_than(&self, other: &Self) -> bool { false }
     #[inline] fn less_equal(&self, other: &Self) -> bool { true }
 }
@@ -123,48 +137,173 @@ impl Empty for Root { }
 
 impl Timestamp for Root { type Summary = Root; fn minimum() -> Self { Root }}
 impl PathSummary<Root> for Root {
+    open spec fn spec_results_in(&self, src: Root) -> Root { Root }
+    open spec fn spec_followed_by(&self, other: &Self) -> Self { Root }
+    open spec fn spec_zero() -> Self { Root }
+    open spec fn obeys_summary_spec() -> bool { true }
     #[inline] fn results_in(&self, _src: &Root) -> Option<Root> { Some(Root) }
     #[inline] fn followed_by(&self, _other: &Root) -> Option<Root> { Some(Root) }
 }
 
 /// Implements [`Timestamp`] and [`PathSummary`] for types with a `checked_add` method.
-macro_rules! implement_timestamp_add {
+// [port, D3] The integer timestamps, written out (a `macro_rules!` body cannot carry the
+// trait's `spec fn` items); each is the original `implement_timestamp_add!` instance plus its
+// spec. The specification of the summary action is the saturating sum (total, where
+// `checked_add` returns `None`); `u32`, `u64` and `usize` obey it (the proofs are in
+// `alpha.rs`), the other widths and the signed types do not claim to (a negative summary
+// breaks the zero-is-least law the dataflow needs).
+macro_rules! implement_timestamp {
     ($($index_type:ty,)*) => (
         $(
             impl Timestamp for $index_type {
                 type Summary = $index_type;
                 fn minimum() -> Self { Self::MIN }
             }
-            impl PathSummary<$index_type> for $index_type {
-                // [port, D2, T8] `checked_add` has no vstd spec: the shim's `CheckedAdd` (the same result).
-                #[inline]
-                fn results_in(&self, src: &$index_type) -> Option<$index_type> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *src) }
-                #[inline]
-                fn followed_by(&self, other: &$index_type) -> Option<$index_type> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *other) }
-            }
         )*
     )
 }
 
-implement_timestamp_add!(usize, u128, u64, u32, u16, u8, isize, i128, i64, i32, i16, i8,);
+implement_timestamp!(usize, u128, u64, u32, u16, u8, isize, i128, i64, i32, i16, i8,);
+
+impl PathSummary<usize> for usize {
+    open spec fn spec_results_in(&self, src: usize) -> usize { if *self + src > usize::MAX { usize::MAX } else { (*self + src) as usize } }
+    open spec fn spec_followed_by(&self, other: &Self) -> Self { if *self + *other > usize::MAX { usize::MAX } else { (*self + *other) as usize } }
+    open spec fn spec_zero() -> Self { 0 }
+    open spec fn obeys_summary_spec() -> bool { true }
+    // [port, D2, T8] `checked_add` has no vstd spec: the shim's `CheckedAdd` (the same result).
+    #[inline]
+    fn results_in(&self, src: &usize) -> Option<usize> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *src) }
+    #[inline]
+    fn followed_by(&self, other: &usize) -> Option<usize> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *other) }
+}
+impl PathSummary<u128> for u128 {
+    open spec fn spec_results_in(&self, src: u128) -> u128 { if *self + src > u128::MAX { u128::MAX } else { (*self + src) as u128 } }
+    open spec fn spec_followed_by(&self, other: &Self) -> Self { if *self + *other > u128::MAX { u128::MAX } else { (*self + *other) as u128 } }
+    open spec fn spec_zero() -> Self { 0 }
+    open spec fn obeys_summary_spec() -> bool { false }
+    // [port, D2, T8] `checked_add` has no vstd spec: the shim's `CheckedAdd` (the same result).
+    #[inline]
+    fn results_in(&self, src: &u128) -> Option<u128> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *src) }
+    #[inline]
+    fn followed_by(&self, other: &u128) -> Option<u128> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *other) }
+}
+impl PathSummary<u64> for u64 {
+    open spec fn spec_results_in(&self, src: u64) -> u64 { if *self + src > u64::MAX { u64::MAX } else { (*self + src) as u64 } }
+    open spec fn spec_followed_by(&self, other: &Self) -> Self { if *self + *other > u64::MAX { u64::MAX } else { (*self + *other) as u64 } }
+    open spec fn spec_zero() -> Self { 0 }
+    open spec fn obeys_summary_spec() -> bool { true }
+    // [port, D2, T8] `checked_add` has no vstd spec: the shim's `CheckedAdd` (the same result).
+    #[inline]
+    fn results_in(&self, src: &u64) -> Option<u64> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *src) }
+    #[inline]
+    fn followed_by(&self, other: &u64) -> Option<u64> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *other) }
+}
+impl PathSummary<u32> for u32 {
+    open spec fn spec_results_in(&self, src: u32) -> u32 { if *self + src > u32::MAX { u32::MAX } else { (*self + src) as u32 } }
+    open spec fn spec_followed_by(&self, other: &Self) -> Self { if *self + *other > u32::MAX { u32::MAX } else { (*self + *other) as u32 } }
+    open spec fn spec_zero() -> Self { 0 }
+    open spec fn obeys_summary_spec() -> bool { true }
+    // [port, D2, T8] `checked_add` has no vstd spec: the shim's `CheckedAdd` (the same result).
+    #[inline]
+    fn results_in(&self, src: &u32) -> Option<u32> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *src) }
+    #[inline]
+    fn followed_by(&self, other: &u32) -> Option<u32> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *other) }
+}
+impl PathSummary<u16> for u16 {
+    open spec fn spec_results_in(&self, src: u16) -> u16 { if *self + src > u16::MAX { u16::MAX } else { (*self + src) as u16 } }
+    open spec fn spec_followed_by(&self, other: &Self) -> Self { if *self + *other > u16::MAX { u16::MAX } else { (*self + *other) as u16 } }
+    open spec fn spec_zero() -> Self { 0 }
+    open spec fn obeys_summary_spec() -> bool { false }
+    // [port, D2, T8] `checked_add` has no vstd spec: the shim's `CheckedAdd` (the same result).
+    #[inline]
+    fn results_in(&self, src: &u16) -> Option<u16> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *src) }
+    #[inline]
+    fn followed_by(&self, other: &u16) -> Option<u16> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *other) }
+}
+impl PathSummary<u8> for u8 {
+    open spec fn spec_results_in(&self, src: u8) -> u8 { if *self + src > u8::MAX { u8::MAX } else { (*self + src) as u8 } }
+    open spec fn spec_followed_by(&self, other: &Self) -> Self { if *self + *other > u8::MAX { u8::MAX } else { (*self + *other) as u8 } }
+    open spec fn spec_zero() -> Self { 0 }
+    open spec fn obeys_summary_spec() -> bool { false }
+    // [port, D2, T8] `checked_add` has no vstd spec: the shim's `CheckedAdd` (the same result).
+    #[inline]
+    fn results_in(&self, src: &u8) -> Option<u8> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *src) }
+    #[inline]
+    fn followed_by(&self, other: &u8) -> Option<u8> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *other) }
+}
+impl PathSummary<isize> for isize {
+    open spec fn spec_results_in(&self, src: isize) -> isize { if *self + src > isize::MAX { isize::MAX } else if *self + src < isize::MIN { isize::MIN } else { (*self + src) as isize } }
+    open spec fn spec_followed_by(&self, other: &Self) -> Self { if *self + *other > isize::MAX { isize::MAX } else if *self + *other < isize::MIN { isize::MIN } else { (*self + *other) as isize } }
+    open spec fn spec_zero() -> Self { 0 }
+    open spec fn obeys_summary_spec() -> bool { false }
+    // [port, D2, T8] `checked_add` has no vstd spec: the shim's `CheckedAdd` (the same result).
+    #[inline]
+    fn results_in(&self, src: &isize) -> Option<isize> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *src) }
+    #[inline]
+    fn followed_by(&self, other: &isize) -> Option<isize> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *other) }
+}
+impl PathSummary<i128> for i128 {
+    open spec fn spec_results_in(&self, src: i128) -> i128 { if *self + src > i128::MAX { i128::MAX } else if *self + src < i128::MIN { i128::MIN } else { (*self + src) as i128 } }
+    open spec fn spec_followed_by(&self, other: &Self) -> Self { if *self + *other > i128::MAX { i128::MAX } else if *self + *other < i128::MIN { i128::MIN } else { (*self + *other) as i128 } }
+    open spec fn spec_zero() -> Self { 0 }
+    open spec fn obeys_summary_spec() -> bool { false }
+    // [port, D2, T8] `checked_add` has no vstd spec: the shim's `CheckedAdd` (the same result).
+    #[inline]
+    fn results_in(&self, src: &i128) -> Option<i128> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *src) }
+    #[inline]
+    fn followed_by(&self, other: &i128) -> Option<i128> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *other) }
+}
+impl PathSummary<i64> for i64 {
+    open spec fn spec_results_in(&self, src: i64) -> i64 { if *self + src > i64::MAX { i64::MAX } else if *self + src < i64::MIN { i64::MIN } else { (*self + src) as i64 } }
+    open spec fn spec_followed_by(&self, other: &Self) -> Self { if *self + *other > i64::MAX { i64::MAX } else if *self + *other < i64::MIN { i64::MIN } else { (*self + *other) as i64 } }
+    open spec fn spec_zero() -> Self { 0 }
+    open spec fn obeys_summary_spec() -> bool { false }
+    // [port, D2, T8] `checked_add` has no vstd spec: the shim's `CheckedAdd` (the same result).
+    #[inline]
+    fn results_in(&self, src: &i64) -> Option<i64> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *src) }
+    #[inline]
+    fn followed_by(&self, other: &i64) -> Option<i64> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *other) }
+}
+impl PathSummary<i32> for i32 {
+    open spec fn spec_results_in(&self, src: i32) -> i32 { if *self + src > i32::MAX { i32::MAX } else if *self + src < i32::MIN { i32::MIN } else { (*self + src) as i32 } }
+    open spec fn spec_followed_by(&self, other: &Self) -> Self { if *self + *other > i32::MAX { i32::MAX } else if *self + *other < i32::MIN { i32::MIN } else { (*self + *other) as i32 } }
+    open spec fn spec_zero() -> Self { 0 }
+    open spec fn obeys_summary_spec() -> bool { false }
+    // [port, D2, T8] `checked_add` has no vstd spec: the shim's `CheckedAdd` (the same result).
+    #[inline]
+    fn results_in(&self, src: &i32) -> Option<i32> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *src) }
+    #[inline]
+    fn followed_by(&self, other: &i32) -> Option<i32> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *other) }
+}
+impl PathSummary<i16> for i16 {
+    open spec fn spec_results_in(&self, src: i16) -> i16 { if *self + src > i16::MAX { i16::MAX } else if *self + src < i16::MIN { i16::MIN } else { (*self + src) as i16 } }
+    open spec fn spec_followed_by(&self, other: &Self) -> Self { if *self + *other > i16::MAX { i16::MAX } else if *self + *other < i16::MIN { i16::MIN } else { (*self + *other) as i16 } }
+    open spec fn spec_zero() -> Self { 0 }
+    open spec fn obeys_summary_spec() -> bool { false }
+    // [port, D2, T8] `checked_add` has no vstd spec: the shim's `CheckedAdd` (the same result).
+    #[inline]
+    fn results_in(&self, src: &i16) -> Option<i16> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *src) }
+    #[inline]
+    fn followed_by(&self, other: &i16) -> Option<i16> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *other) }
+}
+impl PathSummary<i8> for i8 {
+    open spec fn spec_results_in(&self, src: i8) -> i8 { if *self + src > i8::MAX { i8::MAX } else if *self + src < i8::MIN { i8::MIN } else { (*self + src) as i8 } }
+    open spec fn spec_followed_by(&self, other: &Self) -> Self { if *self + *other > i8::MAX { i8::MAX } else if *self + *other < i8::MIN { i8::MIN } else { (*self + *other) as i8 } }
+    open spec fn spec_zero() -> Self { 0 }
+    open spec fn obeys_summary_spec() -> bool { false }
+    // [port, D2, T8] `checked_add` has no vstd spec: the shim's `CheckedAdd` (the same result).
+    #[inline]
+    fn results_in(&self, src: &i8) -> Option<i8> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *src) }
+    #[inline]
+    fn followed_by(&self, other: &i8) -> Option<i8> { crate::ports::timely::shims::num::CheckedAdd::checked_add_(*self, *other) }
+}
+
 
 } // verus!
 
-// [port, D2, T15] `Duration` as a timestamp stays outside `verus!` (Verus
-// knows neither its `Clone` nor `checked_add`); timely uses it in examples
-// and logging, not in progress tracking.
-#[verifier::external]
-impl Timestamp for ::std::time::Duration {
-    type Summary = ::std::time::Duration;
-    fn minimum() -> Self { ::std::time::Duration::new(0, 0) }
-}
-#[verifier::external]
-impl PathSummary<::std::time::Duration> for ::std::time::Duration {
-    #[inline]
-    fn results_in(&self, src: &::std::time::Duration) -> Option<::std::time::Duration> { self.checked_add(*src) }
-    #[inline]
-    fn followed_by(&self, other: &::std::time::Duration) -> Option<::std::time::Duration> { self.checked_add(*other) }
-}
+// [port, D2 / D3, T15] `Duration` is not a timestamp in the port: Verus knows neither its `Clone`
+// nor `checked_add`, and an impl outside `verus!` cannot carry the traits' `spec fn` items. timely
+// uses `Duration` timestamps in examples and logging only (the original's two impls: 10 lines).
 
 pub use self::refines::Refines;
 mod refines {
@@ -222,13 +361,6 @@ mod refines {
     implement_refines_empty!(usize, u128, u64, u32, u16, u8, isize, i128, i64, i32, i16, i8,);
 
     } // verus!
-
-    #[verifier::external]
-    impl Refines<super::Root> for ::std::time::Duration {
-        fn to_inner(_: super::Root) -> ::std::time::Duration { Default::default() }
-        fn to_outer(self) -> super::Root { super::Root }
-        fn summarize(_: <::std::time::Duration as Timestamp>::Summary) -> super::Root { super::Root }
-    }
 }
 
 // `Root` prints as `()`, which it stands for.

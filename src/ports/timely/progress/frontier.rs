@@ -329,6 +329,16 @@ impl<T: Eq> Eq for Antichain<T> { }
 verus! {
 
 impl<T: PartialOrder> PartialOrder for Antichain<T> {
+    // [D3] the intended order (every element of `other` is dominated); the exec runs iterator
+    // closures, so this impl does not claim to obey it.
+    open spec fn spec_less_equal(&self, other: &Self) -> bool {
+        forall|j: int| #![trigger other@[j]] 0 <= j < other@.len() ==> exists|i: int| 0 <= i < self@.len() && (#[trigger] self@[i]).spec_less_equal(&other@[j])
+    }
+    open spec fn obeys_order_spec() -> bool { false }
+    // [port, D3, T3] the trait's default body (the inherent `less_equal` takes a time, hence the path)
+    fn less_than(&self, other: &Self) -> bool {
+        <Self as PartialOrder>::less_equal(self, other) && self != other
+    }
     fn less_equal(&self, other: &Self) -> bool {
         other.elements().iter().all(|t2| self.elements().iter().any(|t1| t1.less_equal(t2)))
     }
@@ -454,6 +464,11 @@ impl<T> MutableAntichain<T> {
     /// [D2] The frontier, for contracts.
     pub closed spec fn spec_frontier(&self) -> Seq<T> {
         self.frontier@
+    }
+
+    /// [D3] The accumulated updates, for the view (the signed multiset they fold to).
+    pub closed spec fn spec_updates(&self) -> Seq<(T, i64)> {
+        self.updates@
     }
 }
 
@@ -940,6 +955,14 @@ impl<T: Eq> Eq for AntichainRef<'_, T> { }
 verus! {
 
 impl<T: PartialOrder> PartialOrder for AntichainRef<'_, T> {
+    open spec fn spec_less_equal(&self, other: &Self) -> bool {
+        forall|j: int| #![trigger other@[j]] 0 <= j < other@.len() ==> exists|i: int| 0 <= i < self@.len() && (#[trigger] self@[i]).spec_less_equal(&other@[j])
+    }
+    open spec fn obeys_order_spec() -> bool { false }
+    // [port, D3, T3] the trait's default body (the inherent `less_equal` takes a time, hence the path)
+    fn less_than(&self, other: &Self) -> bool {
+        <Self as PartialOrder>::less_equal(self, other) && self != other
+    }
     fn less_equal(&self, other: &Self) -> bool {
         other.iter().all(|t2| self.iter().any(|t1| t1.less_equal(t2)))
     }
@@ -987,6 +1010,7 @@ mod tests {
     struct Elem(char, usize);
 
     impl PartialOrder for Elem {
+        fn less_than(&self, other: &Self) -> bool { self.less_equal(other) && self != other }
         fn less_equal(&self, other: &Self) -> bool {
             self.0 <= other.0 && self.1 <= other.1
         }
