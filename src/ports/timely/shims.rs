@@ -1434,10 +1434,38 @@ pub mod scheduling {
 
     } // verus!
 
-    // (plain Rust: the constructors take the `Rc<RefCell<_>>` Verus does not know)
+    verus! {
+
+    /// [D2, T13] A scope's address, `Rc<[usize]>` in timely (an `Rc` of an
+    /// unsized slice, which Verus does not model), opaque to the verifier.
+    #[verifier::external_body]
+    pub struct PathRc {
+        inner: std::rc::Rc<[usize]>,
+    }
+
+    impl PathRc {
+        /// `&path[..]`.
+        #[verifier::external_body]
+        pub fn as_slice(&self) -> &[usize] {
+            &self.inner[..]
+        }
+    }
+
+    } // verus!
+
+    // (plain Rust: the constructors take the `Rc` types Verus does not know)
     impl ActivationsCell {
         pub fn new(inner: std::rc::Rc<std::cell::RefCell<activate::Activations>>) -> Self {
             ActivationsCell { inner }
+        }
+    }
+
+    impl PathRc {
+        pub fn new(inner: std::rc::Rc<[usize]>) -> Self {
+            PathRc { inner }
+        }
+        pub fn rc(&self) -> std::rc::Rc<[usize]> {
+            std::rc::Rc::clone(&self.inner)
         }
     }
 

@@ -720,6 +720,11 @@ impl<T: Timestamp> Tracker<T> {
     pub closed spec fn spec_operator(&self, index: int) -> PerOperator<T> {
         self.per_operator@[index]
     }
+    /// [D2] The shape has one entry per operator.
+    pub proof fn lemma_shape_len(&self)
+        ensures self.shape().len() == self.spec_num_operators(),
+    {
+    }
     /// [D2] The number of scope outputs (`output_changes.len()`), for contracts.
     pub closed spec fn spec_outputs(&self) -> int {
         self.output_changes@.len() as int
@@ -745,7 +750,7 @@ impl<T:Timestamp> Tracker<T> {
     #[inline]
     pub fn update(&mut self, location: Location, time: T, value: i64)
         requires old(self).wf(), Self::loc_ok(old(self).shape(), location),
-        ensures self.wf(), self.shape() == old(self).shape(),
+        ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
     {
         match location.port {
             Port::Target(port) => self.update_target(Target::new(location.node, port), time, value),
@@ -757,7 +762,7 @@ impl<T:Timestamp> Tracker<T> {
     #[inline]
     pub fn update_target(&mut self, target: Target, time: T, value: i64)
         requires old(self).wf(), Self::target_ok(old(self).shape(), target),
-        ensures self.wf(), self.shape() == old(self).shape(),
+        ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
     {
         self.target_changes.update((target, time), value);
     }
@@ -765,7 +770,7 @@ impl<T:Timestamp> Tracker<T> {
     #[inline]
     pub fn update_source(&mut self, source: Source, time: T, value: i64)
         requires old(self).wf(), Self::source_ok(old(self).shape(), source),
-        ensures self.wf(), self.shape() == old(self).shape(),
+        ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
     {
         self.source_changes.update((source, time), value);
     }
@@ -773,7 +778,7 @@ impl<T:Timestamp> Tracker<T> {
     /// Indicates if any pointstamps have positive count.
     pub fn tracking_anything(&mut self) -> bool
         requires old(self).wf(),
-        ensures self.wf(),
+        ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
     {
         !self.source_changes.is_empty() ||
         !self.target_changes.is_empty() ||
@@ -901,7 +906,7 @@ impl<T:Timestamp> Tracker<T> {
     #[verifier::exec_allows_no_decreases_clause]
     pub fn propagate_all(&mut self)
         requires old(self).wf(),
-        ensures self.wf(),
+        ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
     {
         // [port, D2] The logging branch of the original, verbatim inside a trusted helper
         // (G7: logging is outside the proof).
@@ -920,6 +925,7 @@ impl<T:Timestamp> Tracker<T> {
             let mut start: usize = 0;
             while start < items.len()
                 invariant
+                    self.output_changes@.len() == old(self).output_changes@.len(),
                     self.wf(),
                     Self::shape_of(self.per_operator@) == shape,
                     items@ == self.target_changes@,
@@ -940,6 +946,7 @@ impl<T:Timestamp> Tracker<T> {
                 let changes = operator.pointstamps.update_iter(target_updates);
                 for (time, diff) in changes
                     invariant
+                        self.output_changes@.len() == old(self).output_changes@.len(),
                         Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                         Self::target_ok(shape, target),
                 {
@@ -949,6 +956,7 @@ impl<T:Timestamp> Tracker<T> {
                     let summaries = self.target_summaries.get2(target.node, target.port);
                     for k in 0..summaries.len()
                         invariant
+                            self.output_changes@.len() == old(self).output_changes@.len(),
                             Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                             Self::target_ok(shape, target),
                             summaries@ == self.target_summaries.spec_entries(target.node as int, target.port as int),
@@ -973,6 +981,7 @@ impl<T:Timestamp> Tracker<T> {
             let mut start: usize = 0;
             while start < items.len()
                 invariant
+                    self.output_changes@.len() == old(self).output_changes@.len(),
                     self.wf(),
                     Self::shape_of(self.per_operator@) == shape,
                     items@ == self.source_changes@,
@@ -993,6 +1002,7 @@ impl<T:Timestamp> Tracker<T> {
                 let changes = op_source.pointstamps.update_iter(source_updates);
                 for (time, diff) in changes
                     invariant
+                        self.output_changes@.len() == old(self).output_changes@.len(),
                         Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                         Self::source_ok(shape, source),
                 {
@@ -1001,6 +1011,7 @@ impl<T:Timestamp> Tracker<T> {
                     let summaries = self.source_summaries.get2(source.node, source.port);
                     for k in 0..summaries.len()
                         invariant
+                            self.output_changes@.len() == old(self).output_changes@.len(),
                             Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                             Self::source_ok(shape, source),
                             summaries@ == self.source_summaries.spec_entries(source.node as int, source.port as int),
@@ -1024,12 +1035,14 @@ impl<T:Timestamp> Tracker<T> {
         // (termination is the no-zero-cycle property, not an exec obligation).
         while let Some(Reverse((time, location, diff))) = self.worklist.pop()
             invariant
+                self.output_changes@.len() == old(self).output_changes@.len(),
                 self.wf(),
                 Self::shape_of(self.per_operator@) == shape,
         {
             let mut diff = diff;
             while (match self.worklist.peek() { Some(x) => (x.0).0 == time && (x.0).1 == location, None => false })
                 invariant
+                    self.output_changes@.len() == old(self).output_changes@.len(),
                     self.wf(),
                     Self::shape_of(self.per_operator@) == shape,
                 decreases self.worklist@.len(),
@@ -1047,6 +1060,7 @@ impl<T:Timestamp> Tracker<T> {
                             .update_iter(crate::ports::timely::shims::collections::once((time, diff))); // [port, D2, T3] `update_iter` takes an `Iterator`; `Some(x).into_iter()` has no vstd spec
                         for (time, diff) in changes
                             invariant
+                                self.output_changes@.len() == old(self).output_changes@.len(),
                                 Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                                 Self::loc_ok(shape, location),
                                 location.port == Port::Target(port_index),
@@ -1054,6 +1068,7 @@ impl<T:Timestamp> Tracker<T> {
                             let entries = self.nodes.get2(location.node, port_index);
                             for k in 0..entries.len()
                                 invariant
+                                    self.output_changes@.len() == old(self).output_changes@.len(),
                                     Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                                     Self::loc_ok(shape, location),
                                     location.port == Port::Target(port_index),
@@ -1080,6 +1095,7 @@ impl<T:Timestamp> Tracker<T> {
                             .update_iter(crate::ports::timely::shims::collections::once((time, diff))); // [port, D2, T3] `update_iter` takes an `Iterator`; `Some(x).into_iter()` has no vstd spec
                         for (time, diff) in changes
                             invariant
+                                self.output_changes@.len() == old(self).output_changes@.len(),
                                 Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                                 Self::loc_ok(shape, location),
                                 location.port == Port::Source(port_index),
@@ -1087,6 +1103,7 @@ impl<T:Timestamp> Tracker<T> {
                             let targets = self.edges.get2(location.node, port_index);
                             for k in 0..targets.len()
                                 invariant
+                                    self.output_changes@.len() == old(self).output_changes@.len(),
                                     Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                                     Self::loc_ok(shape, location),
                                     location.port == Port::Source(port_index),
@@ -1177,7 +1194,7 @@ impl<T:Timestamp> Tracker<T> {
 
     /// Reveals per-operator frontier state.
     pub fn node_state(&self, index: usize) -> (r: &PerOperator<T>)
-        requires index < self.spec_num_operators(),
+        requires index < self.shape().len(),
         ensures *r == self.spec_operator(index as int),
     {
         &self.per_operator[index]

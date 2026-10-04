@@ -310,6 +310,8 @@ where
         requires old(self).wf(),
         ensures self@.len() == 0, self.wf(),
             vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some,
+            // what the drain yields: the compacted entries, whose keys are the old keys
+            Self::keys_subset(vstd::std_specs::iter::IteratorSpec::remaining(&d), old(self)@),
     {
         self.compact();
         self.clean = 0;
@@ -335,7 +337,7 @@ where
     #[inline]
     pub fn is_empty(&mut self) -> (r: bool)
         requires old(self).wf(),
-        ensures self.wf(), Self::keys_subset(self@, old(self)@),
+        ensures self.wf(), Self::keys_subset(self@, old(self)@), r ==> self@.len() == 0,
     {
         if self.clean > self.updates.len() / 2 {
             false

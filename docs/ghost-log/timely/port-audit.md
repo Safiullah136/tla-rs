@@ -101,7 +101,10 @@ are behind shims and Verus treats code outside `verus!` as external (rustc compi
 | `shims::columnar` | `columnar::{Vecs, Slice, Index, Len, IterOwn, Columnar}` | the same layout and index arithmetic as columnar 0.13.2; **D2: `Vecs` inside `verus!`** with specs for the two nestings the tracker uses (`wf`: monotone offsets inside `values`; `spec_len` / `spec_ports` / `spec_entries`) and the verified readers `get1` / `get2` (bounds-checked index arithmetic). The `Index` / `Len` / `Slice` / `IterOwn` machinery that builds the lists stays outside, used by the trusted constructor only | a data structure of the port (T11) |
 | `shims::collections` | `std::collections::BinaryHeap`, `std::cmp::Reverse`, `Some(x).into_iter()`, `Vec::sort_unstable_by_key`, `binary_search_by_key(..).ok()` | **D2 (T12)**: `BinaryHeap` opaque with a sequence view (`push` appends; `pop` / `peek` return some element; the least, by `Reverse`'s order, is D3's statement); `Reverse` as a plain struct Verus can see (its `Ord` outside); `Once` (the one-element iterator); the two `Vec` operations with permutation / position contracts | trusted one-liners, each the original std call |
 | `shims::smallvec` | `smallvec::{SmallVec, Drain, IntoIter}` | a `Vec` behind SmallVec's interface; **D2: inside `verus!`** with `View` to `Seq`, reads through `Deref` to `Vec` (vstd's specs), writes through `DerefMut` (final-style contract); `Drain` / `IntoIter` are opaque wrappers of std's with vstd's iterator spec (`remaining`, `decrease`) and a trusted `next` | a data structure of the port (T10). Trusted one-liners (`external_body`, each the original std call): `from_buf`, `drain(..)`, `sort_unstable_by_first` (a permutation), `retain_nonzero` (`filter`), `Drain::next` / `IntoIter::next`; `extend` of a generic iterator is verified (`exec_allows_no_decreases_clause`: a generic iterator has no measure) |
-| `shims::num` | — | `wrapping_add_i64`: `i64::wrapping_add` with the contract "the sum when it fits" | T8 (D2): the one accumulation the original does with `+=` on deltas; see §4.3 |
+| `shims::num` | — | `wrapping_add_i64` / `wrapping_neg_i64`: `i64::wrapping_add` / `wrapping_neg` with the contract "the result when it fits"; `CheckedAdd` (`checked_add` per integer type) | T8 (D2): the accumulations the original does with `+=` / `-x` on deltas; see §4.3 |
+| `shims::sharing` | `Rc<RefCell<SharedProgress<T>>>`, `Rc<RefCell<ChangeBatch<T>>>` | **D2 (T13)**: opaque cells whose `borrow_mut` hands out a guard; the guard's `Deref` / `DerefMut` expose the contents to the verifier for the borrow's duration with the cell's structural shape (`inputs()` / `outputs()`: the batch lists' lengths, fixed at construction) and the batches' well-formedness | G5-structural: nobody resizes the lists; every writer keeps the batches well-formed (the verified scope by proof, the child operators by G5) |
+| `shims::scheduling` (D2 additions) | `Rc<RefCell<Activations>>`, `Rc<[usize]>` | `ActivationsCell`: `activate(path)` and `for_extensions_into(path, heap)` (the original's closure pushing into `temp_active`), with `bound()` = the scope's children count; `PathRc`: the scope address, opaque, `as_slice()` | G8: the activations name children of this scope only (trusted) |
+| `broadcast::ProgressChannel`, `broadcast::ProgressLogging`, `subgraph::ChildLogger`, `reachability::logging::TrackerLogger` | `Box<dyn Push>` + `Box<dyn Pull>`; the optional loggers | opaque; `push(msg)` returns what the pusher left, `pull()` takes the message out of the slot (its batch well-formed and naming locations of the channel's dataflow, `shape()`); the loggers' methods are the original's logging closures verbatim | G2 (the transport delivers this dataflow's messages), G7 (logging outside the proof) |
 | `shims::serde` | `Serialize`, `Deserialize` | marker traits | none (no code is generated) |
 | `shims::itertools` | `Itertools::peeking_take_while` on `Peekable` | the same semantics | a data structure of the port (T14); gone at D2 |
 | `shims::columnation` | `Columnation`, `Region` | the trait signatures `order.rs` implements | unused by the port |
@@ -218,6 +221,23 @@ prefix is a prefix), and `requires`/`ensures` on `wf` and lengths. Functional sp
 - `clone_from` is not supported inside `verus!`: `Antichain`'s override is `external_body` (it reuses the buffer).
 - `vec![x; n]` gives only `cloned(x, v[i])` (which admits `strictly_cloned`, an uninterpreted relation), so
   well-formedness of the elements is not derivable: the sites that need it push `n` fresh values instead.
+- **T13, the child interface.** `Rc<RefCell<_>>` is unknown to Verus and `assume_specification` cannot
+  name a type it does not know, so the shared state between a scope and its children is held as opaque
+  cells with guards (§3.2 `shims::sharing`): the verifier sees the contents only through the guard's
+  `Deref` / `DerefMut` contracts (the lists' lengths, the batches' well-formedness), which is exactly the
+  structural half of the operator contract G5; the counting half (what a child may report) is D3's.
+  `Box<dyn Schedule>` works inside `verus!` once the trait is in `verus!` (an external operator can still
+  implement it); `Box<dyn Operate>` stays outside (its `initialize(self: Box<Self>)` returns the cell).
+  A trait method cannot carry `requires` in Verus, so `Schedule::schedule` is a trusted shell around the
+  verified `step(&mut self) requires wf ensures wf`: the host contract "schedule only scopes you built".
+- A constructor whose arguments include types Verus does not know (`Worker`, the trait objects, the
+  `Rc`s) is plain Rust; its last step (`assemble`, `ProgressChannel::new`, …) is a trusted `external_body`
+  function inside `verus!` whose postcondition is the invariant (`Subgraph::assemble ensures r.wf()`),
+  the same shape as raft-rs's trusted `new` (A2).
+- A `while let Some(x) = it.next()` loop loses the fact "`next` returned `None`" at exit; a `loop` with an
+  explicit `match` and `break`, plus a loop `ensures`, keeps it (`SmallVec::extend`'s contract).
+- A `&mut` borrow of one field plus a method call on `self` (`child.schedule()` then `self.note_incomplete`)
+  is rejected by the borrow checker when the borrow is used later: the child is re-borrowed after the call.
 
 | Module | Status | Items | Edits (site-tagged) | Verbatim |
 |---|---|---|---|---|
@@ -230,24 +250,30 @@ prefix is a prefix), and `requires`/`ensures` on `wf` and lengths. Functional sp
 | `progress/operate.rs` | **verified 2026-10-04** (connectivity types, `FrontierInterest`, `SharedProgress`; the `Operate` trait stays outside until subgraph.rs, T13) | 0 errors | hand-written `Clone`s (T4); `freeze`: `mut self` → a local, `sort_unstable_by_key(|(port, _)| *port)` → the shim's with `|e| e.0`, the `Some((last, antichain)) if ..` pattern on a `&mut` pair → a binding, `for element in summary` → `summary.drain()` (T3); `iter_ports`'s `impl Iterator` + `map` → the `PortIter` struct (the same items); `get`'s `binary_search_by_key(..).ok().map(..)` → the shim's search + match; `SharedProgress::new`'s `vec![ChangeBatch::new(); n]` → `new_batches` (pushes; vstd's `vec![x; n]` spec knows only "clones"); `spec_entries` / `spec_len` accessors; `SharedProgress::wf` | |
 | `progress/reachability.rs` | **verified 2026-10-04** (`Builder`, `PerOperator`, `PortInformation`, `Tracker`, **`propagate_all`**); trusted: `Builder::build`, `is_acyclic`, `Tracker::allocate_from`, `log_changes`, `connectivity_ports_below`; outside `verus!`: `build_nested_vecs`, `BinaryRuns`, `summarize_outputs`, `logging`, `Drop` | 37 items, 0 errors | `BinaryHeap` / `Reverse` → the shim's (T12); `peekable()` + `peeking_take_while(..).map(..)` → the runs read in place from the compacted batch (`compact`, `unstable_internal_updates`, `clear`: what `drain` does) with the `Run` iterator yielding the `(time, diff)` pairs (T14); columnar's `(&x).get(n).get(p).into_index_iter()` → `get2(n, p)` + index loops (T11 / T3); `+=` on `total_counts` / `cap_counts` / `diff` → `wrapping_add_i64` (T8, finding D2-1); `peek().map(..).unwrap_or(false)` → a match; `Some(x).into_iter()` → `once(x)`; `&mut v[..]` → `as_mut_slice`; `vec![PortInformation::new(); n]` → pushes; the `debug_assert`s of `add_node` / `add_edge` → preconditions (the runtime checks stay; the connectivity check through a trusted helper); `Tracker::wf` (below), `Builder::wf`, `PerOperator::wf`, `PortInformation::wf`; `update_*` require the location in range | |
 | `progress/stamp.rs` | **verified 2026-10-04** | 0 errors | `verus!` (the `FromIterator` impl outside); `View`; hand-written `Clone` (T4); `[..]` → the slice, `'_` named, `reduce` → a loop, `unwrap_or_else(|| panic!)` → a match whose `panic!` makes "a singleton" the precondition, argument-position `impl FnMut` → type parameters whose precondition is required of every element and restated as the loop invariant, `.iter().map().collect()` → a loop of pushes (T3); `partition_point` is the shim's method, the call verbatim | |
-| `progress/subgraph.rs`, `progress/broadcast.rs` | next (T13) | | | |
+| `progress/broadcast.rs` | **verified 2026-10-04** (`send`, `recv`: the SendUpd / RecvUpd actions); trusted: `ProgressChannel::push` / `pull`, the two logging helpers; `new` outside | 0 errors | the `pusher` / `puller` fields → one opaque `ProgressChannel` (T13); `Option<ProgressLogger>` → opaque `ProgressLogging` whose two methods are the logging closures verbatim (G7); `std::mem::take(changes)` → the swap it performs (T3); `counter += 1` → `wrapping_add` (T8); `while let Some(message) = self.puller.pull()` with the message taken out and `.payload` instead of `Deref` (T13); `recv` ensures every key is an old key or a location of the channel's dataflow (proved from `extend`'s and `drain`'s key contracts and the channel's) | |
+| `progress/subgraph.rs` | **verified 2026-10-04** (`step` = the body of `Schedule::schedule`, `accept_frontier`, `harvest_inputs`, `propagate_pointstamps`, `send_progress`, `activate_child`, `note_incomplete`, `PerOperatorState::extract_progress`) under `Subgraph::wf`; trusted (T13): `Schedule::schedule` (the host's entry: a trait method carries no precondition, so it is the shell around `step`), `name` / `path`, `Subgraph::assemble` (the constructor's last step, `ensures wf`), `PerOperatorState::schedule` / `shut_down` (the child calls, structural fields unchanged), `validate_progress` (the debug validator); outside `verus!`: `SubgraphBuilder` and `build`, `initialize` (the `Operate` impl), `PerOperatorState::new` / `empty`, `Drop` | 0 errors | the cells (T13: `activations`, `input_messages`, `shared_progress`, children's `shared_progress`, `path`, `logging`); `BinaryHeap` / `Reverse` → the shim's (T12); `iter_mut().enumerate()` over the cells' batch lists and `for target in &edges[..]` / `for target in rest` → index loops (T3); `final_pointstamp.drain()` and `pushed().0.drain()` → read in place through the tracker's accessors, then cleared (T14); `sort_unstable()` + `dedup()` → the shim's, `drain(..)` → a swap (T3 / T6); the `map` / `filter_through` / `for_each` chain → the `ToOuter` iterator and a loop; `iter().any(closure)` in `send_progress` → a loop calling the tracker directly (`is_global` has a precondition); `-delta` → `wrapping_neg_i64` (T8, 3 sites); `incomplete_count ± 1` under `count_true` (proved); `#[cfg(debug_assertions)] { .. }` → `if cfg!(debug_assertions)` | |
 
-Verbatim after D2 so far (`scripts/port_diff_timely.sh`; header lines excluded; "added" lines are
-contracts, invariants, the `verus!` wrappers and the site comments):
+Verbatim after D2 (`scripts/port_diff_timely.sh`; header lines excluded; "added" lines are contracts,
+invariants, proofs, the `verus!` wrappers and the site comments; a line counts as changed when its text or
+indentation changed):
 
 | Module | Verbatim | Changed / added |
 |---|---|---|
 | `order.rs` | 77.8% | 58 of 261 lines changed, 67 added (46 of the changed lines are the tuple `Timestamp` impls left out, T15) |
 | `progress/mod.rs` | 92.5% | 8 of 106 lines changed, 39 added |
 | `progress/timestamp.rs` | 92.0% | 14 of 175 lines changed, 70 added |
-| `progress/change_batch.rs` | 92.5% | 24 of 319 lines changed, 164 added |
+| `progress/change_batch.rs` | 92.5% | 24 of 319 lines changed, 169 added |
 | `progress/frontier.rs` | 92.7% | 63 of 867 lines changed, 219 added |
 | `progress/stamp.rs` | 85.9% | 26 of 184 lines changed, 93 added |
 | `progress/operate.rs` | 88.7% | 23 of 204 lines changed, 146 added |
-| `progress/reachability.rs` | 88.7% | 118 of 1040 lines changed, 492 added (`propagate_all` rewritten around the in-place runs and index loops; the specs are 170 of the added lines) |
-| **All ten files** | **91.1%** | (`subgraph.rs` and `broadcast.rs` are at their D1 values) |
+| `progress/reachability.rs` | 88.7% | 118 of 1040 lines changed, 552 added (`propagate_all` rewritten around the in-place runs and index loops; the specs are 170 of the added lines) |
+| `progress/broadcast.rs` | 32.5% | 102 of 151 lines changed, 256 added (the two logging closures moved verbatim into the trusted logger's methods, at a different indentation; the channel and logger shims are 90 of the added lines) |
+| `progress/subgraph.rs` | 68.5% | 258 of 818 lines changed, 772 added (the iterator-chain sites became index loops; `Subgraph::wf`, `PerOperatorState::wf_at` and the four lemmas are 180 of the added lines; `assemble` repeats the 20-field literal) |
+| **All ten files** | **83.2%** | |
 
-raft-rs's A2 ended at 91% on the same measure.
+raft-rs's A2 ended at 91% on the same measure; the Timely port's last two files are the child interface
+(T13), where every `Rc<RefCell<_>>` access and iterator chain had to change form, which raft-rs did not
+have.
 
 **The tracker's well-formedness (D2).** `Tracker::wf` is: the four nested lists (`nodes`, `edges`,
 `target_summaries`, `source_summaries`) have the operators' shape (one inner list per port, offsets
@@ -260,6 +286,23 @@ successful `peek`. The constructor `allocate_from` ensures it and is **trusted a
 `is_acyclic` and the summary computation `summarize_outputs` / `BinaryRuns`, all construction-time code
 written as iterator chains): the trusted-base rows this adds are listed in §3.2 and are what D3 must
 either verify or state as the constructor's contract (the dataflow's path summaries).
+
+**Obligation D2-3 (the premature-shutdown panic).** `PerOperatorState::schedule` panics when a child
+whose operator was shut down still receives frontier changes ("Operator prematurely shut down"). The
+method is the child call itself (it runs the operator's own `schedule`, external code), so it is trusted
+at D2 and its `panic!` is the one assertion of the module that is not an obligation yet; the condition
+("a shut-down child receives no frontier change") is a progress invariant that D3 states.
+
+**The scope's well-formedness (D2).** `Subgraph::wf`: the tracker is well-formed and has one row per
+child, node 0 mirroring the scope (as many "inputs" as the scope has outputs and vice versa); every
+child's `index`, port counts, per-input interests, per-output edge lists (targets in range) and shared
+cell agree with its row; the vectors indexed by input, output and child have those lengths;
+`incomplete_count` counts the flags (`count_true`, with its update lemma); every pending pointstamp
+(local and final), every queued child and every shutdown candidate names a location or child of this
+scope; the channel's dataflow is the tracker's; the activations handle is this scope's. `step` requires
+and ensures it; the obligations discharged are the original's indexings (`children[node].notify[port]`,
+the cells' batch lists, `edges[input]`, `output_capabilities[output]`), the `usize` counter arithmetic,
+and `is_global`'s precondition.
 
 **Obligation D2-2 (Antichain::into_option / as_option, AntichainRef::as_option).** The original's
 `debug_assert!(self.len() <= 1)` ("an antichain of a total order has at most one element") is the
@@ -372,6 +415,10 @@ ns per operation. Reading:
 4. **Toolchain checked.** cargo uses rustc 1.98.0; Verus's `--compile` uses its pinned rustc 1.97.1. The
    original rebuilt with rustc 1.97.1 (`origbench/target-1971`) reproduces the original column within 2%, so
    the compiler is not a factor.
+
+**After D2 (2026-10-04, all ten files in `verus!`).** Unchanged: `Subgraph::schedule` 8 toys 2,541 ns vs.
+2,547 for `original+vecsmall`; `Tracker::propagate_all` chain 64 29,833 vs. 29,686; differential test
+40/40.
 
 **After D2's reachability work (2026-10-04).** The same table, re-run with `propagate_all` verified: every
 line within run-to-run noise of the D1 baseline (`Tracker::propagate_all` chain 16: 6,487 ns vs. 6,499 for

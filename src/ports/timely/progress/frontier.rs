@@ -779,9 +779,9 @@ pub trait MutableAntichainFilter<T: PartialOrder+Ord+Clone> {
     /// assert!(changes == vec![(1, -1), (2, 1)]);
     /// ```
     // [port, D2, T3] `'_` named; the blanket impl is over `Iterator` (callers add `.into_iter()`).
-    fn filter_through<'a>(self, antichain: &'a mut MutableAntichain<T>) -> crate::ports::timely::shims::smallvec::Drain<'a, [(T,i64); 2]>
+    fn filter_through<'a>(self, antichain: &'a mut MutableAntichain<T>) -> (d: crate::ports::timely::shims::smallvec::Drain<'a, [(T,i64); 2]>)
         requires old(antichain).wf(),
-        ensures antichain.wf();
+        ensures antichain.wf(), vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some;
 }
 
 impl<T: PartialOrder+Ord+Clone, I: Iterator<Item=(T,i64)>> MutableAntichainFilter<T> for I {
