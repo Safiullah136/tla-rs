@@ -79,7 +79,30 @@ on the recorded vote logs and is untouched.
 request's context or 0.
 
 
-### S4 — a prev below commit counts as matching (planned)
+### S4 — a prev below the commit index counts as matching (2026-10-05)
+
+**Change.** `LFollowerAppendEntries`'s guard `prev_log_ok(s, ae_prev_index, ae_prev_term)` becomes
+`prev_log_ok(..) || ae_prev_index < s.commit_index`. The reply is unchanged (it already carries the segment's
+end, `last_new_index`).
+
+**Why openraft needs it.** `has_log_id` (`raft_state/log_state_reader.rs:24`) treats any log id below the
+committed index as present without comparing terms, so an append whose `prev` lies in the committed prefix
+is accepted on the index alone.
+
+**Why it is a widening.** The old guard is one disjunct of the new one.
+
+**Why it is safe, and the proof impact.** The new disjunct admits no new step: the follower's committed
+prefix is the commit log's (`ServerCommitPrefix`), and the sender's term log, at the follower's term or
+later, contains that prefix (`LeaderCompletenessGhost` through the term that committed it, or
+`CommitLogOk` when that is the sender's own term), so the entry at `prev` matches and `prev_log_ok` holds
+anyway. That is `lemma_prev_below_commit_ok`, called in `lemma_accept_any` before the agreement argument;
+`CommitLogOk` and `LeaderCompletenessGhost` are threaded through `lemma_log_change` and
+`lemma_log_change_accept` (they were already in `lemma_step_facts`'s requires). The enlarged guard pushed
+`lemma_agree_after_install_setup` over its resource limit; its fact extraction was split out as
+`lemma_install_step_facts`.
+
+**Model checking.** No new choice.
+
 
 ### S5 — the snapshot reply's match is a range (planned)
 
@@ -96,3 +119,4 @@ request's context or 0.
 | 2026-10-05 | copy, unchanged | 441 | 0 | 1 min 38 s |
 | 2026-10-05 | S2 | 442 | 0 | 1 min 46 s |
 | 2026-10-05 | S3 | 445 | 0 | 1 min 56 s |
+| 2026-10-05 | S4 | 447 | 0 | 1 min 47 s |

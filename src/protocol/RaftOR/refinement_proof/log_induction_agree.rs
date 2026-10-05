@@ -583,6 +583,42 @@ verus! {
     /// [A10] The facts `lemma_agree_after_install_at` needs, and the committing term
     /// they are about: the installed log is the committing term's prefix (and, by
     /// leader completeness, every later term's), and the old log mismatched it.
+    /// [S4 split, 2026-10-05] The install's facts read off `log_change` and the step, split
+    /// out of `lemma_agree_after_install_setup`, which hit its resource limit once the
+    /// accept guard and `log_change` grew (S3, S4).
+    proof fn lemma_install_step_facts(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            SnapshotPrefixOk(ds),
+            st.kind is InstallSnapshot,
+            ds_.server_states[st.server_id].log != st_s(ds, st).log,
+        ensures ({
+            let s = st_s(ds, st);
+            let s_ = ds_.server_states[st.server_id];
+            let pkt = kind_pkt(st.kind).unwrap();
+            let index = st.kind->InstallSnapshot_index;
+            let snap_term = st.kind->InstallSnapshot_snap_term;
+            &&& kind_pkt(st.kind) is Some
+            &&& ds.network.contains(pkt)
+            &&& pkt.msg == LRaftMessage::Snapshot { term: st.kind->InstallSnapshot_term, index, snap_term, prefix: st.kind->InstallSnapshot_prefix }
+            &&& ds_.term_log == ds.term_log
+            &&& s_.log == ds.commit_log.take(index) && s_.current_term == s.current_term && s_.log.len() == index
+            &&& !(index <= s.log.len() && s.log[index - 1].term == snap_term)
+        }),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let pkt = kind_pkt(st.kind).unwrap();
+        let index = st.kind->InstallSnapshot_index;
+        let snap_term = st.kind->InstallSnapshot_snap_term;
+        let cl = ds.commit_log;
+        assert(ds.network.contains(pkt));
+        assert(pkt.msg == LRaftMessage::Snapshot { term: st.kind->InstallSnapshot_term, index, snap_term, prefix: st.kind->InstallSnapshot_prefix });
+        assert(ds_.term_log == ds.term_log);
+        assert(s_.log == cl.take(index) && s_.current_term == s.current_term && s_.log.len() == index);
+        assert(!(index <= s.log.len() && s.log[index - 1].term == snap_term));
+    }
+
     proof fn lemma_agree_after_install_setup(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, t: int) -> (ti: int)
         requires
             step_facts(ds, ds_, st),
@@ -617,11 +653,7 @@ verus! {
         let index = st.kind->InstallSnapshot_index;
         let snap_term = st.kind->InstallSnapshot_snap_term;
         let cl = ds.commit_log;
-        assert(ds.network.contains(pkt));
-        assert(pkt.msg == LRaftMessage::Snapshot { term: st.kind->InstallSnapshot_term, index, snap_term, prefix: st.kind->InstallSnapshot_prefix });
-        assert(ds_.term_log == ds.term_log);
-        assert(s_.log == cl.take(index) && s_.current_term == s.current_term && s_.log.len() == index);
-        assert(!(index <= s.log.len() && s.log[index - 1].term == snap_term));
+        lemma_install_step_facts(ds, ds_, st);
         let ti = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
             ds.term_log.dom().contains(ti) && ti <= s.current_term && index <= ds.term_commit[ti];
         assert(prefix_eq(cl, ds.term_log[ti], ds.term_commit[ti]));

@@ -645,6 +645,42 @@ verus! {
         }
     }
 
+    /// [S4, RaftOR] A prev below the follower's commit index matches the leader's
+    /// log: the follower's committed prefix is the commit log's, and the leader's
+    /// term log (the follower's term or later) contains it (`LeaderCompletenessGhost`
+    /// through the term that committed it, or `CommitLogOk` when that is the
+    /// leader's own term).
+    pub proof fn lemma_prev_below_commit_ok(ds: RaftDistributedState, s: LState, t: int, prev: int, prev_term: int)
+        requires
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            prefix_eq(s.log, ds.commit_log, s.commit_index),
+            s.commit_index > 0 ==> exists |t0: int| #![trigger ds.term_log.dom().contains(t0)]
+                ds.term_log.dom().contains(t0) && t0 <= s.current_term && s.commit_index <= ds.term_commit[t0],
+            ds.term_log.dom().contains(t),
+            t >= s.current_term,
+            0 < prev < s.commit_index,
+            ds.term_log[t].len() >= prev,
+            ds.term_log[t][prev - 1].term == prev_term,
+        ensures
+            prev_log_ok(s, prev, prev_term),
+    {
+        let t0 = choose |t0: int| #![trigger ds.term_log.dom().contains(t0)]
+            ds.term_log.dom().contains(t0) && t0 <= s.current_term && s.commit_index <= ds.term_commit[t0];
+        let tl = ds.term_log[t];
+        let j = prev - 1;
+        assert(s.log[j] == ds.commit_log[j]);
+        assert(prefix_eq(ds.commit_log, ds.term_log[t0], ds.term_commit[t0]));
+        assert(ds.commit_log[j] == ds.term_log[t0][j]);
+        if t0 < t {
+            assert(prefix_eq(tl, ds.term_log[t0], ds.term_commit[t0]));
+            assert(tl[j] == ds.term_log[t0][j]);
+        } else {
+            assert(t0 == t);
+        }
+        assert(tl[j] == s.log[j]);
+    }
+
     /// The general accept (round 3).
     pub proof fn lemma_accept_any(
         ds: RaftDistributedState, s: LState, s_: LState, c: LConstants, pkt: LRaftPacket, sent: Seq<LRaftMessage>,
@@ -652,6 +688,11 @@ verus! {
         requires
             TermLogsWellFormed(ds),
             AppendEntriesFromTermLog(ds),
+            CommitLogOk(ds), // [S4]
+            LeaderCompletenessGhost(ds), // [S4]
+            prefix_eq(s.log, ds.commit_log, s.commit_index), // [S4]
+            s.commit_index > 0 ==> exists |t0: int| #![trigger ds.term_log.dom().contains(t0)]
+                ds.term_log.dom().contains(t0) && t0 <= s.current_term && s.commit_index <= ds.term_commit[t0], // [S4]
             log_from_leaders(ds, s.log),
             0 <= s.commit_index <= s.log.len(),
             ds.network.contains(pkt),
@@ -672,6 +713,10 @@ verus! {
         let et = m->AppendEntries_entry_term;
         let val = m->AppendEntries_value;
         let ch = m->AppendEntries_entry_change;
+        if !prev_log_ok(s, prev, m->AppendEntries_prev_term) {
+            // [S4] prev < commit_index: the committed prefix matches the leader's log
+            lemma_prev_below_commit_ok(ds, s, t, prev, m->AppendEntries_prev_term);
+        }
         assert(prev_log_ok(s, prev, m->AppendEntries_prev_term));
         lemma_prev_agrees(ds, s.log, t, prev, m->AppendEntries_prev_term);
         assert(s_.log == ae_log_after(s, prev, et, val, ch, has_e));
@@ -794,6 +839,8 @@ verus! {
             ServerLogsFromLeaders(ds),
             ServerCommitPrefix(ds),
             CommitIndexBounded(ds),
+            CommitLogOk(ds), // [S4]
+            LeaderCompletenessGhost(ds), // [S4]
             st.kind is FollowerHeartbeat || st.kind is FollowerAppend,
         ensures
             log_change(ds, ds_, st),
@@ -804,6 +851,7 @@ verus! {
         lemma_lnext_term_monotone(s, s_, c);
         assert(log_from_leaders(ds, s.log));
         assert(0 <= s.commit_index <= s.log.len());
+        assert(prefix_eq(s.log, ds.commit_log, s.commit_index)); // [S4] from ServerCommitPrefix
         let pkt = kind_pkt(st.kind).unwrap();
         if st.kind is FollowerHeartbeat {
             lemma_accept_heartbeat(ds, s, s_, c, pkt, st.sent);
@@ -944,6 +992,8 @@ verus! {
             ServerLogsFromLeaders(ds),
             ServerCommitPrefix(ds),
             CommitIndexBounded(ds),
+            CommitLogOk(ds), // [S4]
+            LeaderCompletenessGhost(ds), // [S4]
         ensures
             log_change(ds, ds_, st),
     {

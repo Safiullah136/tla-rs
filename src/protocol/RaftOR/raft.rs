@@ -610,7 +610,10 @@ verus! {
         let last_new_index = ae_prev_index + ae_entry_count(ae_has_entry);
         &&& ae_term >= s.current_term
         &&& ae_prev_index >= 0
-        &&& prev_log_ok(s, ae_prev_index, ae_prev_term)
+        // [S4, RaftOR] a prev below the commit index counts as matching without
+        // looking at its term (openraft's `has_log_id`): the committed prefix is
+        // in every leader's log, so it matches anyway (lemma_prev_below_commit_ok)
+        &&& (prev_log_ok(s, ae_prev_index, ae_prev_term) || ae_prev_index < s.commit_index)
         &&& truncate_ok(s, ae_prev_index, ae_entry_term, ae_has_entry)
         &&& s_ == (LState {
             current_term: ae_term,
