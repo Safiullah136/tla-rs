@@ -7,8 +7,8 @@
 >
 > §1 is the log as recorded with the first cut. §2 replays every witness on the newest upstream code,
 > §3 weighs each finding, and §4 states what the current proof does and does not show about how they
-> were found. §5 records the findings made since on the unmodified port (`port-audit.md`), starting with
-> KAD-11 (K2, 2026-10-05).
+> were found. §5 records the findings made since on the unmodified port (`port-audit.md`): KAD-11 and
+> KAD-12 (K2, 2026-10-05).
 
 ## 1. The findings log, as recorded with the first cut
 
@@ -294,6 +294,7 @@ worth fixing is a separate question.
 | | KAD-03 | needs a caller to pass duplicate destinations to `put_record_to`; nothing forbids it, but upstream may call it misuse |
 | Contested | KAD-07 | upstream deliberately drops newcomers to a full provider list (#5536); whether a local `start_providing` must then fail rather than report success is a question of how the API is read |
 | | KAD-11 | a zero or overflowing job interval passed to a public `Config` setter panics the node (§5). Configuration only, not remote; the zero case was already noted downstream |
+| | KAD-12 | an overflowing bucket pending timeout passed to `Config::set_kbucket_pending_timeout` panics the node the next time a confirmed peer meets a full bucket (§5). The value is local configuration, the moment is chosen by remote peers; no prior record found |
 | Latent, not reachable in practice | KAD-08 | routing-table keys are SHA-256 hashes; a peer at XOR distance one from the local key needs a hash that differs from ours in the last bit only. The witness uses constructed keys |
 
 For a paper: KAD-01, -02, -04, -05 and -06 as the main findings, KAD-09, -10 and -03 as minor ones,
@@ -378,4 +379,37 @@ obligation first and the witness second, in the order they happened.
   obligation was expected while writing the contract of `check_ready`; the witness was written after the
   verifier confirmed it, including the check with the positivity clause removed.
 
+### KAD-12 — An overflowing bucket pending timeout panics on a peer's arrival
+
+- **Source:** `kbucket/bucket.rs::KBucket::insert`, the `Connected` arm on a full bucket:
+  `replace: Instant::now() + self.pending_timeout`. The value comes unchecked from
+  `Config::set_kbucket_pending_timeout` through `KBucketConfig` and `KBucketsTable::new`.
+  **Witness:** [pending_timeout/main.rs][kad-pending-timeout-witness],
+  `bash scripts/bench/libp2p-kad/pending_timeout/run.sh`.
+- **The obligation (K2 step 8).** `Instant + Duration` panics on overflow, so the addition needs
+  `bounded_dur(pending_timeout)`. The bucket invariant carries it and `KBucket::new` requires it of its
+  configuration (`KBucketConfig::wf`); with the clause removed from the invariant, the addition fails
+  ("precondition not satisfied", `kbucket/bucket.rs` line 388 of the port). The setter stores any `Duration`;
+  `KBucketsTable::new` and `Behaviour::with_config` are where the verifier will report the caller's side
+  once they enter `verus!`.
+- **Failure (witnessed).** Two in-memory swarms (libp2p-swarm-test) with identify and Kademlia. Node X has
+  bucket size 1 and pending timeout `Duration::MAX`, and knows one disconnected peer A in the bucket of peer B.
+  X dials B; identify confirms that B speaks Kademlia; X inserts B as connected; the bucket is full and its
+  first node is disconnected, so B becomes the pending node, and computing its eviction time panics:
+  `overflow when adding duration to instant` at `kbucket/bucket.rs:340`. The control run (default 60 s) takes
+  the same path and emits `PendingRoutablePeer` for B.
+- **Reproduced on:** the pin `4c083786` and `master` `2e3407e8`; `kbucket/bucket.rs` is byte-identical in the
+  0.49.0 release.
+- **Weight.** Only absurd values overflow (beyond about 2^63 seconds for std's `Instant` on Linux), but
+  `Duration::MAX` is a natural way to say "never evict", nothing in the setter's docs forbids it, and the panic
+  is then triggered by ordinary remote activity: any peer that connects into a full bucket. Bucket size 1 only
+  makes the witness short; any full bucket will do.
+- **Prior record.** A targeted search found no report. The class is that of KAD-11 (configured durations used
+  unchecked) and of [CVE-2026-34219](https://cvefeed.io/vuln/detail/CVE-2026-34219) (`Instant` overflow), but the
+  site and the setter are different.
+- **Detection boundary.** An exec-safety obligation (K2). The addition was noticed while planning the bucket
+  invariant, before the verifier ran; the verifier then required the clause, the negative check confirmed it,
+  and the witness was written last.
+
 [kad-job-interval-witness]: ../../../scripts/bench/libp2p-kad/job_interval/main.rs
+[kad-pending-timeout-witness]: ../../../scripts/bench/libp2p-kad/pending_timeout/main.rs

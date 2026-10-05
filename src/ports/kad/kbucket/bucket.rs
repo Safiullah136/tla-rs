@@ -31,6 +31,12 @@
 
 use super::*;
 pub(crate) use crate::ports::kad::K_VALUE;
+use crate::ports::kad::shims::std_specs::abort; // [port, K2]
+use crate::ports::kad::shims::web_time::bounded_dur; // [port, K2]
+use vstd::prelude::*; // [port, K2]
+
+verus! { // [port, K2] the bucket's positions: `remove(0)`, `nodes[0]`, `insert(p, ..)`, `p - 1`, `p += 1`
+
 /// A `PendingNode` is a `Node` that is pending insertion into a `KBucket`.
 #[derive(Debug, Clone)]
 pub(crate) struct PendingNode<TKey, TVal> {
@@ -49,7 +55,7 @@ pub(crate) struct PendingNode<TKey, TVal> {
 /// The status of a node in a bucket together with the time of the
 /// last status change determines the position of the node in a
 /// bucket.
-#[derive(PartialEq, Eq, Debug, Copy, Clone)]
+#[derive(PartialEq, Eq, Debug, Copy, Clone, Structural)] // [port, K2, T9-derive] Structural: exec `==` visible to specs
 pub enum NodeStatus {
     /// The node is considered connected.
     Connected,
@@ -162,16 +168,27 @@ pub(crate) struct AppliedPending<TKey, TVal> {
     pub(crate) evicted: Option<Node<TKey, TVal>>,
 }
 
-impl<TKey, TVal> Default for KBucket<TKey, TVal> {
-    fn default() -> Self {
-        KBucket {
-            nodes: Vec::with_capacity(K_VALUE.get()),
-            capacity: K_VALUE.get(),
-            first_connected_pos: None,
-            pending: None,
-            pending_timeout: Duration::from_secs(60),
-        }
+impl<TKey, TVal> KBucket<TKey, TVal> {
+    /// [port, K2] The bucket's invariant: room for a node, at most `capacity` nodes, the first connected
+    /// position names a node, and the pending timeout can be added to a clock reading.
+    pub(crate) closed spec fn wf(&self) -> bool {
+        &&& self.capacity >= 1
+        &&& self.nodes@.len() <= self.capacity
+        &&& self.first_connected_pos matches Some(p) ==> p < self.nodes@.len()
+        &&& bounded_dur(self.pending_timeout)
     }
+
+    /// [port, K2] The number of nodes, the capacity, and the status of a position, for contracts.
+    pub(crate) closed spec fn num_nodes(&self) -> nat { self.nodes@.len() }
+    pub(crate) closed spec fn cap(&self) -> nat { self.capacity as nat }
+    pub(crate) closed spec fn status_at(&self, pos: Position) -> NodeStatus {
+        if (self.first_connected_pos matches Some(i) && pos.0 >= i) { NodeStatus::Connected } else { NodeStatus::Disconnected }
+    }
+}
+
+impl Position {
+    /// [port, K2] The index a position names.
+    pub(crate) closed spec fn index(self) -> nat { self.0 as nat }
 }
 
 impl<TKey, TVal> KBucket<TKey, TVal>
@@ -180,7 +197,10 @@ where
     TVal: Clone,
 {
     /// Creates a new `KBucket` with the given configuration.
-    pub(crate) fn new(config: KBucketConfig) -> Self {
+    pub(crate) fn new(config: KBucketConfig) -> (r: Self)
+        requires config.wf(), // [port, K2] contract
+        ensures r.wf(),
+    {
         KBucket {
             nodes: Vec::with_capacity(config.bucket_size),
             capacity: config.bucket_size,
@@ -202,12 +222,14 @@ where
 
     /// Returns a reference to the pending node of the bucket, if there is any
     /// with a matching key.
+    #[verifier::external_body] // [port, K2] compares through the generic `AsRef`; no exec obligation
     pub(crate) fn as_pending(&self, key: &TKey) -> Option<&PendingNode<TKey, TVal>> {
         self.pending()
             .filter(|p| p.node.key.as_ref() == key.as_ref())
     }
 
     /// Returns an iterator over the nodes in the bucket, together with their status.
+    #[verifier::external] // [port, K2] returns `impl Iterator`; not called from verified code yet
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&Node<TKey, TVal>, NodeStatus)> {
         self.nodes
             .iter()
@@ -221,7 +243,10 @@ where
     /// If a pending node has been inserted, its key is returned together with
     /// the node that was replaced. `None` indicates that the nodes in the
     /// bucket remained unchanged.
-    pub(crate) fn apply_pending(&mut self) -> Option<AppliedPending<TKey, TVal>> {
+    pub(crate) fn apply_pending(&mut self) -> (r: Option<AppliedPending<TKey, TVal>>)
+        requires old(self).wf(), // [port, K2] contract
+        ensures self.wf(),
+    {
         if let Some(pending) = self.pending.take() {
             if pending.replace <= Instant::now() {
                 if self.nodes.len() >= self.capacity {
@@ -229,23 +254,28 @@ where
                         // The bucket is full with connected nodes. Drop the pending node.
                         return None;
                     }
-                    debug_assert!(self.first_connected_pos.is_none_or(|p| p > 0)); // (*)
+                    // [port, K2] `debug_assert!(self.first_connected_pos.is_none_or(|p| p > 0))` -> `abort`
+                    // (requires false), with `is_none_or` as the same test in a `match` (T3)
+                    if !(match self.first_connected_pos { None => true, Some(p) => p > 0 }) { abort("assertion failed: (*)"); } // (*)
                     // The pending node will be inserted.
                     let inserted = pending.node.clone();
                     // A connected pending node goes at the end of the list for
                     // the connected peers, removing the least-recently connected.
                     if pending.status == NodeStatus::Connected {
                         let evicted = Some(self.nodes.remove(0));
-                        self.first_connected_pos = self
-                            .first_connected_pos
-                            .map_or_else(|| Some(self.nodes.len()), |p| p.checked_sub(1));
+                        // [port, K2, T3] `.map_or_else(|| Some(self.nodes.len()), |p| p.checked_sub(1))` -> a `match`
+                        self.first_connected_pos = match self.first_connected_pos {
+                            None => Some(self.nodes.len()),
+                            Some(p) => p.checked_sub(1),
+                        };
                         self.nodes.push(pending.node);
                         return Some(AppliedPending { inserted, evicted });
                     }
                     // A disconnected pending node goes at the end of the list
                     // for the disconnected peers.
                     else if let Some(p) = self.first_connected_pos {
-                        let insert_pos = p.checked_sub(1).expect("by (*)");
+                        // [port, K2] `.expect("by (*)")` -> a `match` whose `None` arm aborts (requires false)
+                        let insert_pos = match p.checked_sub(1) { Some(q) => q, None => abort("by (*)") };
                         let evicted = Some(self.nodes.remove(0));
                         self.nodes.insert(insert_pos, pending.node);
                         return Some(AppliedPending { inserted, evicted });
@@ -266,7 +296,7 @@ where
                                 evicted: None,
                             });
                         }
-                        _ => unreachable!("Bucket is not full."),
+                        _ => abort("Bucket is not full."), // [port, K2] `unreachable!` -> `abort`
                     }
                 }
             } else {
@@ -278,20 +308,29 @@ where
     }
 
     /// Updates the status of the pending node, if any.
-    pub(crate) fn update_pending(&mut self, status: NodeStatus) {
+    pub(crate) fn update_pending(&mut self, status: NodeStatus)
+        requires old(self).wf(), // [port, K2] contract
+        ensures self.wf(),
+    {
         if let Some(pending) = &mut self.pending {
             pending.status = status
         }
     }
 
     /// Removes the pending node from the bucket, if any.
-    pub(crate) fn remove_pending(&mut self) -> Option<PendingNode<TKey, TVal>> {
+    pub(crate) fn remove_pending(&mut self) -> (r: Option<PendingNode<TKey, TVal>>)
+        requires old(self).wf(), // [port, K2] contract
+        ensures self.wf(),
+    {
         self.pending.take()
     }
 
     /// Updates the status of the node referred to by the given key, if it is
     /// in the bucket.
-    pub(crate) fn update(&mut self, key: &TKey, status: NodeStatus) {
+    pub(crate) fn update(&mut self, key: &TKey, status: NodeStatus)
+        requires old(self).wf(), // [port, K2] contract
+        ensures self.wf(),
+    {
         // Remove the node from its current position and then reinsert it
         // with the desired status, which puts it at the end of either the
         // prefix list of disconnected nodes or the suffix list of connected
@@ -306,7 +345,7 @@ where
             // Reinsert the node with the desired status.
             match self.insert(node, status) {
                 InsertResult::Inserted => {}
-                _ => unreachable!("The node is removed before being (re)inserted."),
+                _ => abort("The node is removed before being (re)inserted."), // [port, K2] `unreachable!` -> `abort`
             }
         }
     }
@@ -331,7 +370,13 @@ where
         &mut self,
         node: Node<TKey, TVal>,
         status: NodeStatus,
-    ) -> InsertResult<TKey> {
+    ) -> (r: InsertResult<TKey>)
+        requires old(self).wf(), // [port, K2] contract
+        ensures
+            self.wf(),
+            old(self).num_nodes() < old(self).cap() ==> r is Inserted,
+            self.cap() == old(self).cap(),
+    {
         match status {
             NodeStatus::Connected => {
                 if self.nodes.len() >= self.capacity {
@@ -349,7 +394,8 @@ where
                     }
                 }
                 let pos = self.nodes.len();
-                self.first_connected_pos = self.first_connected_pos.or(Some(pos));
+                // [port, K2, T3] `self.first_connected_pos.or(Some(pos))` -> a `match`
+                self.first_connected_pos = match self.first_connected_pos { Some(p) => Some(p), None => Some(pos) };
                 self.nodes.push(node);
                 InsertResult::Inserted
             }
@@ -372,7 +418,14 @@ where
     pub(crate) fn remove(
         &mut self,
         key: &TKey,
-    ) -> Option<(Node<TKey, TVal>, NodeStatus, Position)> {
+    ) -> (r: Option<(Node<TKey, TVal>, NodeStatus, Position)>)
+        requires old(self).wf(), // [port, K2] contract
+        ensures
+            self.wf(),
+            self.cap() == old(self).cap(),
+            r is Some ==> self.num_nodes() == old(self).num_nodes() - 1,
+            r is None ==> self.num_nodes() == old(self).num_nodes(),
+    {
         if let Some(pos) = self.position(key) {
             // Remove the node from its current position.
             let status = self.status(pos);
@@ -380,7 +433,8 @@ where
             // Adjust `first_connected_pos` accordingly.
             match status {
                 NodeStatus::Connected => {
-                    if self.first_connected_pos.is_some_and(|p| p == pos.0)
+                    // [port, K2, T3] `is_some_and(|p| p == pos.0)` -> the same test as a `match`
+                    if (match self.first_connected_pos { Some(p) => p == pos.0, None => false })
                         && pos.0 == self.nodes.len()
                     {
                         // It was the last connected node.
@@ -400,8 +454,12 @@ where
     }
 
     /// Returns the status of the node at the given position.
-    pub(crate) fn status(&self, pos: Position) -> NodeStatus {
-        if self.first_connected_pos.is_some_and(|i| pos.0 >= i) {
+    pub(crate) fn status(&self, pos: Position) -> (r: NodeStatus)
+        ensures // [port, K2] contract
+            r == self.status_at(pos),
+    {
+        // [port, K2, T3] `is_some_and(|i| pos.0 >= i)` -> the same test as a `match`
+        if (match self.first_connected_pos { Some(i) => pos.0 >= i, None => false }) {
             NodeStatus::Connected
         } else {
             NodeStatus::Disconnected
@@ -426,7 +484,10 @@ where
     }
 
     /// Gets the position of an node in the bucket.
-    pub(crate) fn position(&self, key: &TKey) -> Option<Position> {
+    #[verifier::external_body] // [port, K2] compares through the generic `AsRef`; trusted as std's `position`
+    pub(crate) fn position(&self, key: &TKey) -> (r: Option<Position>)
+        ensures r matches Some(pos) ==> pos.index() < self.num_nodes(),
+    {
         self.nodes
             .iter()
             .position(|p| p.key.as_ref() == key.as_ref())
@@ -437,10 +498,25 @@ where
     ///
     /// Returns `None` if the given key does not refer to a node in the
     /// bucket.
+    #[verifier::external_body] // [port, K2] compares through the generic `AsRef`; no exec obligation
     pub(crate) fn get_mut(&mut self, key: &TKey) -> Option<&mut Node<TKey, TVal>> {
         self.nodes
             .iter_mut()
             .find(move |p| p.key.as_ref() == key.as_ref())
+    }
+}
+
+} // verus! [port, K2]
+
+impl<TKey, TVal> Default for KBucket<TKey, TVal> { // [port, K2] outside `verus!`: `K_VALUE` is a constant outside it
+    fn default() -> Self {
+        KBucket {
+            nodes: Vec::with_capacity(K_VALUE.get()),
+            capacity: K_VALUE.get(),
+            first_connected_pos: None,
+            pending: None,
+            pending_timeout: Duration::from_secs(60),
+        }
     }
 }
 

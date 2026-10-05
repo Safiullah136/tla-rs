@@ -85,10 +85,12 @@ pub(crate) use key::{axiom_dist_val_injective, axiom_distance_obeys_cmp, dist_va
 use crate::ports::kad::shims::rand::RngExt;
 use crate::ports::kad::shims::smallvec::SmallVec;
 use crate::ports::kad::shims::web_time::Instant;
+use vstd::prelude::*; // [port, K2]
 
 /// Maximum number of k-buckets.
 const NUM_BUCKETS: usize = 256;
 
+verus! { // [port, K2]
 /// The configuration for `KBucketsTable`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct KBucketConfig {
@@ -100,16 +102,13 @@ pub(crate) struct KBucketConfig {
     pending_timeout: Duration,
 }
 
-impl Default for KBucketConfig {
-    fn default() -> Self {
-        KBucketConfig {
-            bucket_size: K_VALUE.get(),
-            pending_timeout: Duration::from_secs(60),
-        }
-    }
-}
-
 impl KBucketConfig {
+    /// [port, K2] What a bucket needs of its configuration: room for a node and a timeout that can be
+    /// added to a clock reading.
+    pub(crate) closed spec fn wf(&self) -> bool {
+        self.bucket_size >= 1 && crate::ports::kad::shims::web_time::bounded_dur(self.pending_timeout)
+    }
+
     /// Modifies the maximal number of nodes that a bucket can contain.
     pub(crate) fn set_bucket_size(&mut self, bucket_size: NonZeroUsize) {
         self.bucket_size = bucket_size.get();
@@ -120,6 +119,16 @@ impl KBucketConfig {
     /// least-recently (dis)connected node.
     pub(crate) fn set_pending_timeout(&mut self, pending_timeout: Duration) {
         self.pending_timeout = pending_timeout;
+    }
+}
+} // verus! [port, K2]
+
+impl Default for KBucketConfig { // [port, K2] outside `verus!`: `K_VALUE` is a constant outside it
+    fn default() -> Self {
+        KBucketConfig {
+            bucket_size: K_VALUE.get(),
+            pending_timeout: Duration::from_secs(60),
+        }
     }
 }
 
