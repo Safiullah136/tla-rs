@@ -484,6 +484,11 @@ verus! {
                                  ds.server_states[i].match_index[f] as int, f as int)
     }
 
+    /// [S8-2, RaftOR] The durable prefix of a server's log: what a crash keeps.
+    pub open spec fn durable_log(s: LState) -> Seq<LLogEntry> {
+        s.log.take(s.durable_len)
+    }
+
     /// A follower that answered success at term t up to m agreed with
     /// term_log[t] up to m at that moment; now it either still does or was
     /// truncated by a conflicting later leader (a term it has reached).
@@ -497,7 +502,9 @@ verus! {
                     &&& follower != ds.term_leader[term]
                     &&& 0 <= match_index <= ds.term_log[term].len()
                     &&& ds.server_states[follower].current_term >= term
-                    &&& agrees_or_conflicted(ds, ds.server_states[follower].log, term, match_index,
+                    // [S8-2] measured on the durable prefix: what a restart keeps (every
+                    // success reply's position is durable when it is sent)
+                    &&& agrees_or_conflicted(ds, durable_log(ds.server_states[follower]), term, match_index,
                                              ds.server_states[follower].current_term, false)
                 },
                 _ => true,

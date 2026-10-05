@@ -63,17 +63,10 @@ verus! {
         requires RaftDistributedInit(ds)
         ensures GetCommittedLog(ds) == Seq::<int>::empty()
     {
-        // All servers at init satisfy LInit, which sets commit_index == 0
-        assert forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers
-        implies ds.server_states[i].commit_index == 0
-        by {
-            // RaftDistributedInit ensures LInit for each server
-            // LInit specifies s.commit_index == 0
-        }
-
-        lemma_max_commit_index_zero_when_all_zero(ds);
-        // MaxCommitIndex(ds) == 0
-        // GetCommittedLog checks max_commit <= 0, returns Seq::empty()
+        // [S8-2] the ghost committed log is empty at initialization
+        assert(ds.commit_log == Seq::<LLogEntry>::empty());
+        lemma_extract_log_values_len(ds.commit_log, 0);
+        assert(GetCommittedLog(ds) =~= Seq::<int>::empty());
     }
 
     // =========================================================================

@@ -153,6 +153,7 @@ verus! {
             if st.kind is BecomeLeader {
                 lemma_term_records_extend_become_leader(ds, ds_, st);
             } else {
+                lemma_election_inv_published_bound(ds); // [S8-2]
                 lemma_term_records_extend_same_leader(ds, ds_, st);
             }
         } else {
@@ -219,6 +220,7 @@ verus! {
             WellFormedRaftDistributed(ds),
             TermLogsWellFormed(ds),
             LeadersOwnTermLogs(ds),
+            PublishedBound(ds), // [S8-2] a resume keeps the published prefix
             ds_.server_states[st.server_id].role is Leader,
             !(st.kind is BecomeLeader),
         ensures
@@ -242,15 +244,27 @@ verus! {
         assert(ds_.term_log == ds.term_log.insert(t, s_.log.take(n)));
         assert(ds_.term_leader == ds.term_leader.insert(t, sid));
         assert(ds.term_leader.dom().contains(t));
-        // the published prefix grows or stays, within the leader's log
-        assert(prefix_eq(s_.log, s.log, s.log.len() as int));
-        assert(old <= s.log.len() <= s_.log.len());
+        // the published prefix grows or stays, within the leader's log ([S8-2] a resume
+        // cuts the log to its durable prefix, which holds the published one)
+        let lo = if s_.log.len() < s.log.len() { s_.log.len() as int } else { s.log.len() as int };
+        assert forall |k: int| #![trigger s_.log[k]] #![trigger s.log[k]] 0 <= k < lo implies s_.log[k] == s.log[k] by {
+            if st.kind is Restart { assert(s_.log == s.log.take(s.durable_len)); }
+        }
+        assert(old <= s_.log.len()) by {
+            if st.kind is Restart {
+                assert(published_bound_at(ds, t));
+                assert(s_.log == s.log.take(s.durable_len));
+                assert(ds.vote_log[(sid, t)].len() <= s.durable_len);
+                assert(s.sent_len <= s.durable_len && s.commit_index <= s.durable_len);
+            }
+        }
         assert(old <= n <= s_.log.len());
         let tl_ = s_.log.take(n);
         assert(tl_.len() == n);
         assert(prefix_eq(tl_, tl, old)) by {
             assert forall |k: int| #![trigger tl_[k]] #![trigger tl[k]] 0 <= k < old implies tl_[k] == tl[k] by {
                 assert(tl_[k] == s_.log[k]);
+                assert(k < lo);
                 assert(s_.log[k] == s.log[k]);
                 assert(s.log[k] == tl[k]);
             }
@@ -261,6 +275,7 @@ verus! {
         assert forall |k: int| #![trigger tl_[k]] old <= k < n implies tl_[k].term == t by {
             assert(tl_[k] == s_.log[k]);
             if k < s.log.len() {
+                assert(k < lo);
                 assert(s_.log[k] == s.log[k]);
             } else {
                 // the leader's own append, of its term
@@ -295,6 +310,7 @@ verus! {
                             StepKind::LoadConfig => { assert(st.sent.len() == 0); },
                             StepKind::ApplyConfChange { .. } => { assert(st.sent.len() == 0); },
                             StepKind::Flush { .. } => { assert(st.sent.len() == 0); },
+                            StepKind::Restart { .. } => { assert(st.sent.len() == 0); }, // [S8-2]
                             _ => { assert(false); },
                         }
                     }
@@ -1297,7 +1313,8 @@ verus! {
         let c = st_c(ds, st);
         &&& s_.current_term >= s.current_term
         &&& ({
-            ||| (s_.log == s.log && !(st.kind is ClientRequest) && !(st.kind is ProposeConfChange) && !(st.kind is FollowerHeartbeat) && !(st.kind is FollowerAppend))
+            ||| (s_.log == s.log && !(st.kind is ClientRequest) && !(st.kind is ProposeConfChange) && !(st.kind is FollowerHeartbeat) && !(st.kind is FollowerAppend)
+                 && !(st.kind is Restart))
             ||| (st.kind is ClientRequest && s.role is Leader && s_.role is Leader && s_.current_term == s.current_term
                  && s_.log == s.log.push(LLogEntry { term: s.current_term, value: st.kind->ClientRequest_value, change: LConfChange::NoChange })
                  && s_.commit_index == s.commit_index
@@ -1342,6 +1359,18 @@ verus! {
                  && s_.commit_index == s_.log.len()
                  && s_ == (LState { log: s_.log, commit_index: s_.commit_index, config: s_.config,
                         outgoing: s_.outgoing, conf_index: s_.conf_index, accepted: s_.accepted, durable_len: s_.durable_len, ..s }))
+            // [S8-2, RaftOR] a restart: the durable prefix of the log, the saved committed
+            // index (within it, at most the old one); a resumed leader keeps its commit
+            ||| (st.kind is Restart
+                 && s_.log == s.log.take(s.durable_len)
+                 && 0 <= s.durable_len <= s.log.len()
+                 && s_.current_term == s.current_term
+                 && 0 <= s_.commit_index <= s.commit_index
+                 && s_.commit_index <= s.durable_len
+                 && s_.durable_len == s.durable_len
+                 && (s_.role is Leader ==> s.role is Leader && s_.commit_index == s.commit_index
+                        && s.sent_len <= s.durable_len && s_.sent_len == s.sent_len)
+                 && (!(s_.role is Leader) ==> s_.role is Follower && s_.sent_len == 0))
         })
     }
 
@@ -1493,6 +1522,7 @@ verus! {
             !(st.kind is FollowerAppend),
             !(st.kind is InstallSnapshot),
             !(st.kind is RejectAppend),
+            !(st.kind is Restart), // [S8-2]
         ensures
             log_change(ds, ds_, st),
     {
@@ -1527,6 +1557,21 @@ verus! {
                 _ => { assert(false); },
             }
         }
+    }
+
+    /// [S8-2, RaftOR] A restart: the durable prefix of the log, the saved committed index.
+    proof fn lemma_log_change_restart(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_ok(ds, ds_, st),
+            WellFormedRaftDistributed(ds),
+            st.kind is Restart,
+        ensures
+            log_change(ds, ds_, st),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        assert(LRestart(s, s_, c, st.kind->Restart_resume, st.kind->Restart_new_commit, st.sent));
     }
 
     /// [S3, RaftOR] A refusal: the log is unchanged, or truncated at the conflicting prev.
@@ -1631,6 +1676,8 @@ verus! {
             lemma_log_change_install(ds, ds_, st);
         } else if st.kind is RejectAppend {
             lemma_log_change_reject(ds, ds_, st);
+        } else if st.kind is Restart {
+            lemma_log_change_restart(ds, ds_, st); // [S8-2]
         } else {
             lemma_log_change_other(ds, ds_, st);
         }

@@ -85,6 +85,8 @@ verus! {
             StepKind::ReadAnswer { .. } => {},
             StepKind::TakeReadAnswer { .. } => { assert(read_kept(s, s_)); }, // [A13] no change
             StepKind::Flush { .. } => { assert(read_kept(s, s_)); }, // [S8] the durable prefix only
+            // [S8-2] a resumed leader keeps its read queue; a follower restarts without one
+            StepKind::Restart { resume, .. } => { if resume { assert(read_kept(s, s_)); } else { assert(read_cleared(s_)); } },
         }
     }
 
@@ -1710,6 +1712,8 @@ verus! {
             StepKind::FollowerHeartbeat { .. } => { assert(s_.role is Follower); },
             StepKind::FollowerAppend { .. } => { assert(s_.role is Follower); },
             StepKind::StaleAppend { .. } => { assert(s_.role is Follower); },
+            // [S8-2] a resumed leader keeps its queue; a follower restart is no leader
+            StepKind::Restart { resume, .. } => { if resume { assert(read_kept(s, s_)); } else { assert(s_.role is Follower); } },
             _ => { assert(read_kept(s, s_)); },
         }
     }

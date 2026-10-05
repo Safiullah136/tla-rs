@@ -13,6 +13,7 @@ use crate::protocol::RaftOR::refinement_proof::invariants::*;
 use crate::protocol::RaftOR::refinement_proof::log_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::membership_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::commit_transfer::*;
+use crate::protocol::RaftOR::refinement_proof::log_induction_agree::lemma_agree_durable_to_log; // [S8-2]
 use crate::protocol::RaftOR::refinement_proof::log_induction::{term_records_ext, term_logs_extend};
 use crate::protocol::RaftOR::refinement_proof::step_kinds::*;
 use crate::common::collections::sets::*;
@@ -104,6 +105,15 @@ verus! {
                      && (s_.log == s.log || s_.commit_index == s.commit_index)
                      && s_.has_voted == s.has_voted && s_.voted_for == s.voted_for
                      && s_.votes_granted == s.votes_granted)
+                // [S8-2] a resume: the durable prefix of the log, the same commit
+                ||| (st.kind is Restart && s.role is Leader && !became_leader(s, s_)
+                     && s_.current_term == s.current_term
+                     && s_.commit_index == s.commit_index
+                     && s_.log == s.log.take(s.durable_len)
+                     && 0 <= s.durable_len <= s.log.len()
+                     && s.sent_len <= s.durable_len && s.commit_index <= s.durable_len
+                     && s_.has_voted == s.has_voted && s_.voted_for == s.voted_for
+                     && s_.votes_granted == s.votes_granted)
             }),
     {
         let s = st_s(ds, st);
@@ -149,6 +159,11 @@ verus! {
             StepKind::ProposeConfChange { .. } => { assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             // [S8] a flush moves the durable prefix only
             StepKind::Flush { .. } => { assert(s_.log == s.log); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
+            // [S8-2] a resume
+            StepKind::Restart { resume, new_commit } => {
+                assert(LRestart(s, s_, c, resume, new_commit, st.sent));
+                assert(resume && s.role is Leader);
+            },
         }
     }
 
@@ -442,6 +457,8 @@ verus! {
         &&& LeaderCompletenessGhost(ds)
         &&& CurrentTermGeLogTerms(ds)
         &&& TermsNonNegative(ds)
+        &&& PublishedBound(ds) // [S8-2] what a resume's record step reads
+        &&& DurableOk(ds) // [S8-2] the durable prefix lies within the log (ResponsesAgree reads it)
     }
 
     /// The per-term log facts, unfolded from the bundle.
@@ -453,6 +470,15 @@ verus! {
     {
         reveal(election_inv);
         reveal(transfer_inv);
+    }
+
+    /// [S8-2] The published-prefix bound of the bundle, unfolded (what a resume's
+    /// record step reads).
+    pub proof fn lemma_election_inv_published_bound(ds: RaftDistributedState)
+        requires election_inv(ds),
+        ensures PublishedBound(ds),
+    {
+        reveal(election_inv);
     }
 
     /// [S8] The response-agreement fact of the bundle, unfolded (what the
@@ -830,6 +856,10 @@ verus! {
                     &&& p.msg matches LRaftMessage::AppendResponse { term, success, match_index, follower, .. }
                     &&& success && term == ts && follower == w && match_index == m
                 };
+                // [S8-2] the response agrees on the durable prefix, hence on the log
+                assert(agrees_or_conflicted(ds, durable_log(s), ts, m, t, false));
+                assert(0 <= s.durable_len <= s.log.len());
+                lemma_agree_durable_to_log(ds, s, ts, m, t, false);
                 assert(agrees_or_conflicted(ds, s.log, ts, m, t, false));
                 lemma_agree_at(ds, s.log, ts, m, t, false, nc);
             }

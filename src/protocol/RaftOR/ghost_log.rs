@@ -164,6 +164,9 @@ pub enum ActionLabel {
     ReadRecvAck { ack_term: int, ctx: int, voter: int, lo: int },
     /// [S8, RaftOR] storage flushed the log up to `new_len`
     Flush { new_len: int },
+    /// [S8-2, RaftOR] a crash and a restart with the saved committed index; a
+    /// leader may resume its term
+    Restart { resume: bool, new_commit: int },
     /// The leader answers the reads up to `ctx` (a quorum of its current
     /// configuration acknowledged it): spontaneous, right after the count, the
     /// request (a single server) or the configuration change that made it so.
@@ -416,6 +419,7 @@ pub open spec fn action_holds(
         ActionLabel::ReadRecvAck { ack_term, ctx, voter, lo } => LReadRecvAck(s, s_, c, ack_term, ctx, voter, lo, sent),
         ActionLabel::ReadAnswer { ctx } => LReadAnswer(s, s_, c, ctx, sent),
         ActionLabel::Flush { new_len } => LFlush(s, s_, c, new_len, sent),   // [S8]
+        ActionLabel::Restart { resume, new_commit } => LRestart(s, s_, c, resume, new_commit, sent),   // [S8-2]
         ActionLabel::TakeReadAnswer => LTakeReadAnswer(s, s_, c, sent),
         ActionLabel::LoadConfig => LLoadConfig(s, s_, c, sent),
         ActionLabel::ProposeConfChange { change } => LProposeConfChange(s, s_, c, change, sent),
@@ -554,6 +558,8 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             ActionLabel::ReadAnswer { .. } => !read_answer_trigger(t),
             // [S8] a flush is spontaneous (a storage completion the model does not see)
             ActionLabel::Flush { .. } => !read_answer_trigger(t),
+            // [S8-2] a restart is spontaneous too
+            ActionLabel::Restart { .. } => !read_answer_trigger(t),
             // [A9] the three membership actions are spontaneous: a load at
             // construction, a proposal (a local message the model does not
             // see), an apply by the host
@@ -837,6 +843,7 @@ pub proof fn lemma_action_refines_atomic(
         },
         ActionLabel::ReadAnswer { ctx } => { assert(LReadAnswer(s, s_, c, ctx, sent)); },
         ActionLabel::Flush { new_len } => { assert(LFlush(s, s_, c, new_len, sent)); },
+        ActionLabel::Restart { resume, new_commit } => { assert(LRestart(s, s_, c, resume, new_commit, sent)); },
         ActionLabel::TakeReadAnswer => { assert(LTakeReadAnswer(s, s_, c, sent)); },
         ActionLabel::LoadConfig => { assert(LLoadConfig(s, s_, c, sent)); },
         ActionLabel::ProposeConfChange { change } => { assert(LProposeConfChange(s, s_, c, change, sent)); },
@@ -1776,6 +1783,7 @@ pub open spec fn dst_ok(label: ActionLabel, trigger: Option<Entry>, dst: int) ->
         ActionLabel::ReadRecvAck { .. } => true,
         ActionLabel::ReadAnswer { .. } => true,
         ActionLabel::Flush { .. } => true, // [S8] no sends
+        ActionLabel::Restart { .. } => true, // [S8-2] no sends
         // [A9] no sends
         ActionLabel::LoadConfig => true,
         ActionLabel::ProposeConfChange { .. } => true,

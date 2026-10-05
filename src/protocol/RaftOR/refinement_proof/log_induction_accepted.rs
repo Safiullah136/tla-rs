@@ -116,6 +116,7 @@ verus! {
             StepKind::ClientRequest { .. } => { lemma_accepted_leader_append(ds, ds_, st); },
             StepKind::ProposeConfChange { .. } => { lemma_accepted_leader_append(ds, ds_, st); },
             StepKind::BecomeLeader => { lemma_accepted_become_leader(ds, ds_, st); },
+            StepKind::Restart { .. } => { lemma_accepted_restart(ds, ds_, st); }, // [S8-2]
             _ => { lemma_accepted_other(ds, ds_, st); },
         }
     }
@@ -158,6 +159,7 @@ verus! {
             !(st.kind is ClientRequest),
             !(st.kind is ProposeConfChange),
             !(st.kind is BecomeLeader),
+            !(st.kind is Restart), // [S8-2]
         ensures accepted_goal(ds_, st.server_id),
     {
         let s = st_s(ds, st);
@@ -201,6 +203,26 @@ verus! {
                 if s_.role is Leader { lemma_leader_frame(ds, ds_, st); }
             }
             lemma_accepted_carry(ds, ds_, st);
+        }
+    }
+
+    /// [S8-2] A restart: a resumed leader accepts its whole durable log (it is
+    /// exempt from the agreement clause); a follower accepts nothing yet.
+    proof fn lemma_accepted_restart(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            st.kind is Restart,
+        ensures accepted_goal(ds_, st.server_id),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        assert(LRestart(s, s_, c, st.kind->Restart_resume, st.kind->Restart_new_commit, st.sent));
+        assert(s_.log == s.log.take(s.durable_len) && s_.log.len() == s.durable_len);
+        if st.kind->Restart_resume {
+            assert(s_.role is Leader && s_.accepted == s.durable_len);
+        } else {
+            assert(s_.accepted == 0);
         }
     }
 
@@ -423,7 +445,8 @@ verus! {
         lemma_commit_log_in_term_log(ds, t, index);
         assert(prefix_eq(cl, tl, index));
         assert(ds.server_states[st.server_id] == s);
-        if s_ == s {
+        if s_ == (LState { durable_len: durable_covering(s, s.commit_index), ..s }) {
+            // [S8-2] declined: the reply's position is made durable, nothing else moves
             lemma_accepted_carry(ds, ds_, st);
         } else if index <= s.log.len() && s.log[index - 1].term == snap_term {
             assert(s_.log == s.log && s_.current_term == t);

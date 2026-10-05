@@ -18,6 +18,7 @@ use crate::protocol::RaftOR::refinement_proof::log_induction_frame::*;
 use crate::protocol::RaftOR::refinement_proof::membership_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::membership_induction::*;
 use crate::protocol::RaftOR::refinement_proof::log_induction::*;
+use crate::protocol::RaftOR::refinement_proof::log_induction_agree::lemma_install_commit_prefix; // [S8-2]
 use crate::protocol::RaftOR::refinement_proof::log_induction_terms::*;
 use crate::protocol::RaftOR::refinement_proof::log_induction_votes::*;
 use crate::protocol::RaftOR::refinement_proof::read_invariants::*;
@@ -843,6 +844,7 @@ verus! {
             StepKind::FollowerAppend { .. } => { lemma_follower_commit_prefix(ds, ds_, st); },
             StepKind::LearnCommit { .. } => { lemma_scp_commit_by_vote(ds, ds_, st); },
             StepKind::InstallSnapshot { .. } => { lemma_scp_install(ds, ds_, st); }, // [A10]
+            StepKind::Restart { .. } => { lemma_scp_restart(ds, ds_, st); }, // [S8-2]
             _ => { lemma_scp_other(ds, ds_, st); },
         }
     }
@@ -863,42 +865,43 @@ verus! {
             st.kind is InstallSnapshot,
         ensures scp_goal(ds_, st.server_id),
     {
-        lemma_scp_old_witness(ds, ds_, st);
+        // [S8-2] the committed-prefix facts of an install, from the agreement file
+        // (kept light for the rolling release's limit)
+        lemma_install_commit_prefix(ds, ds_, st);
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
-        let cl = ds.commit_log;
-        let cl_ = ds_.commit_log;
-        assert(cl_ == cl);
-        let pkt = kind_pkt(st.kind).unwrap();
-        assert(ds.network.contains(pkt));
-        let term = st.kind->InstallSnapshot_term;
-        let index = st.kind->InstallSnapshot_index;
-        let snap_term = st.kind->InstallSnapshot_snap_term;
-        assert(pkt.msg == LRaftMessage::Snapshot { term, index, snap_term, prefix: st.kind->InstallSnapshot_prefix });
-        assert(term == s.current_term && s_.current_term == s.current_term);
-        assert(1 <= index <= cl.len());
-        assert(cl[index - 1].term == snap_term);
+        assert(ds_.commit_log == ds.commit_log);
+        assert(prefix_eq(s_.log, ds_.commit_log, s_.commit_index));
         let ti = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
-            ds.term_log.dom().contains(ti) && ti <= term && index <= ds.term_commit[ti];
-        assert(ds_.term_log.dom().contains(ti) && index <= ds_.term_commit[ti]);
-        if s_ == s {
-        } else if index <= s.log.len() && s.log[index - 1].term == snap_term {
-            assert(s_.log == s.log && s_.commit_index == index);
-            // [S8, T1] the snapshot went to this server, which is not its term's leader: its
-            // whole log is visible
-            assert(pkt.dst == st.server_id && pkt.dst != ds.term_leader[term]);
-            assert(!(s.role is Leader)) by {
-                if s.role is Leader { assert(ds.server_states[st.server_id] == s); assert(ds.term_leader[term] == st.server_id); }
-            }
-            assert(visible_log(ds, st.server_id) == s.log);
-            assert(log_from_leaders(ds, s.log));
-            assert(log_from_leaders(ds, cl));
-            lemma_lfl_pair_agree(ds, s.log, cl, index - 1);
-            assert(prefix_eq(s_.log, cl_, index));
-        } else {
-            assert(s_.log == cl.take(index) && s_.commit_index == index);
-            assert(prefix_eq(s_.log, cl_, index));
+            ds.term_log.dom().contains(ti) && ti <= s.current_term && s_.commit_index <= ds.term_commit[ti];
+        assert(ds_.term_log.dom().contains(ti) && ti <= s_.current_term && s_.commit_index <= ds_.term_commit[ti]);
+    }
+
+    /// The matched install: the follower's log (a leaders' log: the installing server
+    /// is no leader) agrees with the committed log up to the snapshot's position.
+    proof fn lemma_scp_install_matched(ds: RaftDistributedState, s: LState, sid: int, index: int, snap_term: int)
+        requires
+            ServerLogsFromLeaders(ds),
+            TermLogsWellFormed(ds),
+            LeadersOwnTermLogs(ds),
+            CommitLogOk(ds),
+            0 <= sid < ds.num_servers,
+            ds.server_states[sid] == s,
+            ds.term_log.dom().contains(s.current_term) ==> ds.term_leader[s.current_term] != sid,
+            1 <= index <= s.log.len(),
+            index <= ds.commit_log.len(),
+            s.log[index - 1].term == snap_term,
+            ds.commit_log[index - 1].term == snap_term,
+        ensures prefix_eq(s.log, ds.commit_log, index),
+    {
+        let cl = ds.commit_log;
+        assert(!(s.role is Leader)) by {
+            if s.role is Leader { assert(ds.term_leader[s.current_term] == sid); }
         }
+        assert(visible_log(ds, sid) == s.log);
+        assert(log_from_leaders(ds, s.log));
+        assert(log_from_leaders(ds, cl));
+        lemma_lfl_pair_agree(ds, s.log, cl, index - 1);
     }
 
     /// [A10] SnapshotPrefixOk is inductive: an old snapshot's prefix stays a prefix
@@ -1059,6 +1062,37 @@ verus! {
         }
     }
 
+    /// [S8-2] A restart: the saved committed index lies within the old one and
+    /// the durable prefix, so the old committed prefix and its witness serve.
+    proof fn lemma_scp_restart(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            ServerCommitPrefix(ds),
+            st.kind is Restart,
+        ensures scp_goal(ds_, st.server_id),
+    {
+        lemma_scp_old_witness(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let cl = ds.commit_log;
+        assert(LRestart(s, s_, c, st.kind->Restart_resume, st.kind->Restart_new_commit, st.sent));
+        assert(ds_.commit_log == cl);
+        let nc = s_.commit_index;
+        assert(0 <= nc <= s.commit_index && nc <= s.durable_len);
+        assert(s_.log == s.log.take(s.durable_len));
+        assert(prefix_eq(s.log, cl, s.commit_index));
+        assert forall |k: int| #![trigger s_.log[k]] #![trigger cl[k]] 0 <= k < nc implies s_.log[k] == cl[k] by {
+            assert(s_.log[k] == s.log[k]);
+        }
+        assert(prefix_eq(s_.log, cl, nc));
+        if nc > 0 {
+            let t = choose |t: int| #![trigger ds_.term_log.dom().contains(t)]
+                ds_.term_log.dom().contains(t) && t <= s_.current_term && s.commit_index <= ds_.term_commit[t];
+            assert(ds_.term_log.dom().contains(t) && t <= s_.current_term && nc <= ds_.term_commit[t]);
+        }
+    }
+
     /// The old commit witness carries over.
     proof fn lemma_scp_old_witness(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
@@ -1190,6 +1224,7 @@ verus! {
             !(st.kind is FollowerAppend),
             !(st.kind is LearnCommit),
             !(st.kind is InstallSnapshot),
+            !(st.kind is Restart), // [S8-2]
         ensures scp_goal(ds_, st.server_id),
     {
         lemma_scp_old_witness(ds, ds_, st);

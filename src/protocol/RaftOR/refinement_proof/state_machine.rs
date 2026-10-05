@@ -280,6 +280,8 @@ verus! {
             ||| (received_from is None && target is None && (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent_packets)))
             // [S8] a flush: spontaneous, no message
             ||| (received_from is None && target is None && (exists |nl: int| LFlush(s, s_, c, nl, sent_packets)))
+            // [S8-2] a restart: spontaneous, no message
+            ||| (received_from is None && target is None && (exists |r: bool, nc: int| LRestart(s, s_, c, r, nc, sent_packets)))
             // [A9] membership: load at construction, one proposed change, one applied change
             ||| (received_from is None && target is None && LLoadConfig(s, s_, c, sent_packets))
             ||| (received_from is None && target is None && (exists |ch: LConfChange| LProposeConfChange(s, s_, c, ch, sent_packets)))
@@ -318,6 +320,7 @@ verus! {
             ||| (received_from is None && (exists |ctx: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ri, ho, o, sent_packets))) // [A8]
             ||| (received_from is None && (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent_packets)))
             ||| (received_from is None && (exists |nl: int| LFlush(s, s_, c, nl, sent_packets))) // [S8]
+            ||| (received_from is None && (exists |r: bool, nc: int| LRestart(s, s_, c, r, nc, sent_packets))) // [S8-2]
             ||| (received_from is None && LLoadConfig(s, s_, c, sent_packets)) // [A9]
             ||| (received_from is None && (exists |follower: int, si: int| LSendSnapshot(s, s_, c, follower, si, sent_packets))) // [A10]
             ||| (received_from is None && (exists |ch: LConfChange| LProposeConfChange(s, s_, c, ch, sent_packets)))
@@ -1059,24 +1062,11 @@ verus! {
     ///
     /// Simplified definition: extract from the leader's commit_index.
     pub open spec fn GetCommittedLog(ds: RaftDistributedState) -> Seq<int> {
-        // The committed log is derived from the longest commit prefix
-        // backed by majority agreement. For well-behaved behaviors,
-        // this equals the leader's log[0..commit_index].
-        //
-        // We define it as the log prefix up to the maximum commit_index
-        // among all servers, projected through any server's log.
-        // Safety invariants ensure all servers agree on committed entries.
-        let max_commit = MaxCommitIndex(ds);
-        if max_commit <= 0 {
-            Seq::<int>::empty()
-        } else {
-            // Use the first server that has commit_index >= max_commit
-            // (Safety invariants guarantee all such servers agree)
-            let server_id = choose |id: int| #![trigger ds.server_states[id]] 0 <= id < ds.num_servers
-                && ds.server_states[id].commit_index >= max_commit
-                && ds.server_states[id].log.len() >= max_commit;
-            ExtractLogValues(ds.server_states[server_id].log, max_commit)
-        }
+        // [S8-2, RaftOR] the ghost committed log: what the cluster has committed. A
+        // server's own commit index is volatile (a lossy restart may lower it); the
+        // record only grows (commit_log_ext), and every server's committed prefix
+        // agrees with it (ServerCommitPrefix).
+        ExtractLogValues(ds.commit_log, ds.commit_log.len() as int)
     }
 
     /// Maximum commit_index across all servers
@@ -1324,24 +1314,9 @@ verus! {
 
     /// GetCommittedLog length equals MaxCommitIndex when CommitIndexBounded holds
     pub proof fn lemma_committed_log_len(ds: RaftDistributedState)
-        requires
-            WellFormedRaftDistributed(ds),
-            CommitIndexBounded(ds),
-        ensures
-            GetCommittedLog(ds).len() == if MaxCommitIndex(ds) <= 0 { 0 } else { MaxCommitIndex(ds) }
+        ensures GetCommittedLog(ds).len() == ds.commit_log.len()
     {
-        let max_commit = MaxCommitIndex(ds);
-        if max_commit <= 0 {
-            // GetCommittedLog returns empty
-        } else {
-            // Find a server achieving max_commit with log.len() >= max_commit
-            lemma_max_commit_index_witness(ds);
-            let j = choose |id: int| #![trigger ds.server_states[id]] 0 <= id < ds.num_servers
-                && ds.server_states[id].commit_index >= max_commit
-                && ds.server_states[id].log.len() >= max_commit;
-            // ExtractLogValues(log, max_commit) has length max_commit
-            lemma_extract_log_values_len(ds.server_states[j].log, max_commit);
-        }
+        lemma_extract_log_values_len(ds.commit_log, ds.commit_log.len() as int);
     }
 
     /// If every server's commit_index in states' >= that in states,

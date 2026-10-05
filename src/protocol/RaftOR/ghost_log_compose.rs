@@ -132,6 +132,7 @@ pub open spec fn spontaneous(label: ActionLabel) -> bool {
     ||| label is ProposeConfChange
     ||| label is ApplyConfChange
     ||| label is Flush // [S8] a storage completion the model does not see
+    ||| label is Restart // [S8-2] a crash and a restart
     ||| label is SendSnapshot // [A10] a leader-driven send, like SendAppendEntries
 }
 
@@ -660,6 +661,7 @@ pub proof fn lemma_seg_action(
             assert(seg_target(log, k) == Option::Some(follower));
         },
         ActionLabel::Flush { new_len } => { assert(LFlush(s, s_, c, new_len, sent)); }, // [S8]
+        ActionLabel::Restart { resume, new_commit } => { assert(LRestart(s, s_, c, resume, new_commit, sent)); }, // [S8-2]
         _ => {
             // message-triggered: the label's compatibility pins the trigger
             // to a Recv whose payload carries the label's parameters
@@ -860,7 +862,7 @@ pub proof fn lemma_ds_step_next(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, s
                     assert(pkt.dst == follower);
                 },
                 ActionLabel::ClientRequest { .. } | ActionLabel::AdvanceCommitIndex { .. }
-                | ActionLabel::BecomeLeader | ActionLabel::StepAside | ActionLabel::Flush { .. } => {
+                | ActionLabel::BecomeLeader | ActionLabel::StepAside | ActionLabel::Flush { .. } | ActionLabel::Restart { .. } => {
                     // no sends
                     assert(sent == Seq::<LRaftMessage>::empty());
                     assert(false);

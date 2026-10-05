@@ -553,20 +553,9 @@ verus! {
     // Supporting invariant induction: CommitIndexBounded
     // =========================================================================
 
-    /// A well-bounded commit index never decreases across LNext.
-    proof fn lemma_lnext_commit_index_monotone(
-        s: LState, s_: LState, c: LConstants,
-    )
-        requires
-            LNextAtomic(s, s_, c),
-            s.commit_index <= s.log.len(),
-        ensures
-            s_.commit_index >= s.commit_index,
-    {
-        // The only modifying branches advance the commit index or take the
-        // minimum of a larger leader_commit and a log length that is at least
-        // the old log length.
-    }
+    // [S8-2, RaftOR] (the per-server commit-index monotonicity lemma is gone: a
+    // lossy restart may lower a server's commit index; the abstraction reads the
+    // ghost committed log, committed.rs)
 
     /// [S6, RaftOR] The commit bound of the post-state, from its committed prefix
     /// (ServerCommitPrefix, proven in the log bundle). Until S6 this was an argument

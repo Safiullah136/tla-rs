@@ -430,9 +430,11 @@ verus! {
         &&& index >= 1
         &&& prefix[index - 1].term == snap_term
         &&& ({
-            ||| s_ == s
+            // [S8-2] in every outcome the reply's position (within the new commit index) is durable
+            ||| s_ == (LState { durable_len: durable_covering(s, s.commit_index), ..s })
             ||| (s.commit_index <= index <= s.log.len() && s.log[index - 1].term == snap_term
-                    && s_ == (LState { commit_index: index, accepted: install_accepted_after(s, index), ..s }))
+                    && s_ == (LState { commit_index: index, accepted: install_accepted_after(s, index),
+                                       durable_len: durable_covering(s, index), ..s }))
             ||| (s.commit_index <= index && !(index <= s.log.len() && s.log[index - 1].term == snap_term)
                     && s_ == (LState {
                         log: prefix,
@@ -758,6 +760,7 @@ verus! {
             votes_granted: s_mid.votes_granted,
             accepted: accepted_after_step_down(s, ae_term),   // [S6]
             sent_len: 0int,   // [S8]
+            durable_len: durable_covering(s, s.commit_index),   // [S8-2] the claimed position is durable
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
             ..s
@@ -1034,6 +1037,76 @@ verus! {
     ) -> bool {
         &&& s.durable_len < new_len <= s.log.len()
         &&& s_ == (LState { durable_len: new_len, ..s })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
+    /// [S8-2, RaftOR] The durable prefix after a reply that claims `pos`: the node
+    /// has flushed up to it (a non-leader's reply position is durable when the
+    /// reply is sent, S8-1).
+    pub open spec fn durable_covering(s: LState, pos: int) -> int {
+        if s.durable_len >= pos { s.durable_len } else { pos }
+    }
+
+    /// [S8-2, RaftOR] Position `j` of `log` (1-based) holds a configuration entry.
+    pub open spec fn conf_entry(log: Seq<LLogEntry>, j: int) -> bool {
+        1 <= j <= log.len() && !(log[j - 1].change is NoChange)
+    }
+
+    /// [S8-2, RaftOR] Every configuration entry of `log` that another one follows
+    /// lies within `commit` (the proof's `conf_committed_log`).
+    pub open spec fn superseded_conf_committed(log: Seq<LLogEntry>, commit: int) -> bool {
+        forall |j1: int, j2: int| #![trigger conf_entry(log, j1), conf_entry(log, j2)]
+            conf_entry(log, j1) && conf_entry(log, j2) && j1 < j2 ==> commit >= j1
+    }
+
+    /// [S8-2, RaftOR] A crash and a restart. The node comes back with the durable
+    /// prefix of its log and a saved committed index `new_commit` no larger than
+    /// the one it had (the save may lag) and within the durable prefix. Its vote
+    /// (`current_term`, `has_voted`, `voted_for`) is durable (K11). The saved
+    /// committed index covers every superseded configuration entry of the durable
+    /// log (K13: openraft takes the last two membership entries of its log as the
+    /// committed and the effective membership on startup; the model asks the saved
+    /// committed index to reach the earlier one, which is committed, ConfCommitted).
+    ///
+    /// As a follower (`!resume`) the node forgets the rest: votes received,
+    /// replication progress, the accepted prefix, the sent prefix, the read queue;
+    /// its applied configuration is recomputed from the saved committed prefix,
+    /// as after an installed snapshot. A leader resumes its term (`resume`:
+    /// openraft's leader restore, K7) only when nothing it relied on is lost:
+    /// every entry it sent and its committed index lie within the durable prefix,
+    /// and the saved committed index is its own; it keeps its read queue, its
+    /// applied configuration and its sent prefix, starts its replication progress
+    /// afresh, and accepts its whole durable log.
+    pub open spec fn LRestart(
+        s: LState, s_: LState, c: LConstants, resume: bool, new_commit: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        let dlog = s.log.take(s.durable_len);
+        let clog = s.log.take(new_commit);
+        &&& 0 <= s.durable_len <= s.log.len()
+        &&& 0 <= new_commit <= s.commit_index
+        &&& new_commit <= s.durable_len
+        &&& superseded_conf_committed(dlog, new_commit) // K13
+        &&& (resume ==> s.role is Leader && s.sent_len <= s.durable_len && s.commit_index <= s.durable_len
+                && new_commit == s.commit_index)
+        &&& s_ == (LState {
+            current_term: s.current_term,
+            role: if resume { LServerRole::Leader } else { LServerRole::Follower },
+            has_voted: s.has_voted,
+            voted_for: s.voted_for,
+            log: dlog,
+            commit_index: new_commit,
+            votes_granted: if resume { s.votes_granted } else { Set::<int>::empty() },
+            match_index: Map::<u64, u64>::empty(),
+            next_index: Map::<u64, u64>::empty(),
+            pending_reads: if resume { s.pending_reads } else { Seq::<LReadReq>::empty() },
+            served_ctxs: if resume { s.served_ctxs } else { Set::<int>::empty() },
+            config: if resume { s.config } else { prefix_config(c, clog).0 },
+            outgoing: if resume { s.outgoing } else { prefix_config(c, clog).1 },
+            conf_index: if resume { s.conf_index } else { last_conf_index(clog) },
+            accepted: if resume { s.durable_len } else { 0int },
+            durable_len: s.durable_len,
+            sent_len: if resume { s.sent_len } else { 0int },
+        })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 

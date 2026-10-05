@@ -264,7 +264,9 @@ log beyond its election log holds that term's entries only) and `SentPrefixOk`: 
 it, every reference to its log by anyone else, the appends and snapshots of the term, the term's entries in
 other servers' logs, in the vote records and in other terms' leader logs, lies within `sent_len`, and the
 election log lies within `durable_len`. These are what makes a lossy resume safe: the entries beyond the sent
-prefix are referred to by nobody. `durable_induction.rs` holds the three inductions. The `Flush` kind is a
+prefix are referred to by nobody. `durable_induction.rs` holds the three inductions. (S8-2 restated this as
+the published prefix: `SentPrefixOk` became `PublishedBound` and `VouchedDurable` once the term log itself was
+redefined as that prefix.) The `Flush` kind is a
 no-op for every existing invariant (the frames gain an arm); the send frames carry `sent_len`. Two
 resource-limit cliffs were split: the common commit-advanced lemma (now step facts + a core on them) and the
 committed-log monotonicity theorem (its body runs with the invariant folded for the pre-state).
@@ -275,7 +277,81 @@ cannot express). To be recorded as a boundary row in O4.
 
 **Model checking.** One bounded choice per flush (the new length).
 
-#### S8-2 — LRestart and leader restore (planned)
+#### S8-2 — LRestart and leader restore (2026-10-05)
+
+**Change.** The new action `LRestart(s, s_, c, resume, new_commit, sent_packets)`: a crash and a restart.
+The node comes back with the durable prefix of its log (`log.take(durable_len)`), its vote (`current_term`,
+`has_voted`, `voted_for`; durable by K11) and a saved committed index `new_commit` that is at most the one
+it had (the save may lag) and lies within the durable prefix. As a follower (`resume == false`) it forgets
+the rest — votes received, replication progress, the accepted prefix, the sent prefix, the read queue — and
+recomputes its applied configuration from the saved committed prefix (`prefix_config`, `last_conf_index`:
+the installed-snapshot rule). A leader resumes its term (`resume == true`, openraft's leader restore, K7)
+only when nothing it relied on is lost: every entry it sent and its committed index lie within the durable
+prefix (`sent_len <= durable_len`, `commit_index <= durable_len`) and the saved committed index is its own
+(K13 below); it keeps its read queue, its applied configuration and its sent prefix, starts its replication
+progress afresh, and accepts its whole durable log. The action is spontaneous (no message, no send); the
+step kinds and the ghost-log labels gain `Restart { resume, new_commit }`.
+
+Two replies learn S8-1's rule that a non-leader's reply position is durable when the reply is sent: the
+stale-append answer (S4) and the install answer (S5) now move `durable_len` to `durable_covering(s, pos)`,
+the larger of the durable prefix and the claimed position (openraft replies after the IO; raft-rs's log is
+durable throughout, so the rule changes nothing there).
+
+**Why openraft needs it.** A node restarts from storage (`get_initial_state`: the log, the vote, the saved
+committed index if the storage keeps one, the last two membership entries of the log), and with
+`enable_leader_restore` (default) a node whose vote names itself and is committed resumes as the leader
+of its term (K7). Submitted-but-unflushed entries are lost at a crash (S8-1), which is what the durable
+prefix models.
+
+**Why it is a widening.** raft-rs has no restart in the model (its port runs under a host that never
+crashes inside a behavior); the new disjunct of `LNextAtomic` is unused by the raft-rs coupling (O9).
+
+**The committed log of the abstraction.** A server's commit index may fall at a restart (the saved
+committed index lags), so the per-server monotonicity the raft-rs proof used is false here. The abstraction
+(`GetCommittedLog`, `refinement.rs`) now reads the ghost committed log `commit_log` (what the cluster has
+committed, grown only by a leader's commit) instead of the longest server commit prefix; every server's
+committed prefix agrees with it (`ServerCommitPrefix`), it never shrinks (`commit_log_ext`), and the
+former per-server lemmas of `committed.rs` are gone.
+
+**Proof impact.** The ghost term log is redefined: `term_log[t]` is the *published* prefix of the leader's
+log (what it has sent, `sent_len`; what it has committed; or its whole log the moment it leaves the term),
+not the whole log. The entries beyond it are referred to by nobody, so a lossy resume may drop them. With
+that redefinition: `LeadersOwnTermLogs` states that a leader's log extends its term log by entries of its
+own term and that its commit lies within the published prefix; `ServerLogsFromLeaders` reads a leader's
+*visible* log (its published prefix); `AcceptedAgrees` exempts leaders (their accepted prefix runs beyond
+the published one); a new ghost record `term_vouched[t]` (the commit a leader counted itself in, 0 at
+election; it only grows) bounds the leader's own agreement in `LeaderSelfAgrees`, `VotesAgree` and
+`AllVotesAgree`, and `replicated` splits into the stable record form `replicated_rec` (a success response,
+or the leader up to its vouch) and the leader's live durable count read by `AdvanceCommit`;
+`PublishedBound` (while a term's leader leads it, its published prefix lies within its election log, its
+sent prefix or its commit, and its election log within its durable prefix) and `VouchedDurable` replace
+S8-1's `SentPrefixOk`; `term_log_extension.rs` carries the transfer bundle across a publication.
+`ResponsesAgree` is measured on the follower's durable prefix (`durable_log`), which is exactly what a
+restart keeps; its producers make the claimed position durable (above). The T1 tightening (no append or
+snapshot to oneself, S8-1) enters `AppendEntriesFromTermLog`, `SnapshotPrefixOk` (`dst != leader`) and
+`ResponsesAgree` (`follower != leader`): a leader never handles an append of its own term, so an accept at
+a leader is an accept of a later term, which publishes its log (`pre_published`). A forwarded read records
+its committed index's position in the committed log (`pending_read_ok`), since the leader's own log may
+lose it. The record step of a resume reads `PublishedBound` (the bundle `election_inv` carries it and
+`DurableOk`).
+
+**Host contract.** K13: the saved committed index a node restarts with covers every superseded
+configuration entry of its durable log (`superseded_conf_committed`), and a resuming leader's saved
+committed index is its current one. openraft takes the last two membership entries of its log as the
+committed and the effective membership on startup, whichever its saved committed index says; the model
+keeps one applied configuration, recomputed from the saved committed prefix, so it asks the saved index to
+reach the earlier entry (which is committed: `ConfCommitted`). A host whose saved committed index lags
+raises it to that entry before coming back. To be recorded as a boundary row in O4, with K12.
+
+**Lead notes for O4/O8.** (1) A resumed leader keeps its pending reads, whose read index may now lie beyond
+its (shortened) log; nothing after queueing relies on that entry (`pending_read_ok` no longer names it),
+but the port must check how openraft's linearizer treats a `read_log_id` the restarted leader no longer
+holds. (2) The candidate finding of K7 (a restarted leader reissuing log ids that followers hold with other
+payloads) is excluded by the resume guard `sent_len <= durable_len`: a host that resumes without it has no
+step here.
+
+**Model checking.** One choice per restart (`resume`, `new_commit`); the K13 guard is a check over the
+durable log.
 
 
 ## 2. Verification status
@@ -290,3 +366,5 @@ cannot express). To be recorded as a boundary row in O4.
 | 2026-10-05 | S6 | 455 | 0 | 1 min 48 s (rolling 0.2026.09.27: 2 min 11 s) |
 | 2026-10-05 | S7 | 456 | 0 | 1 min 55 s (rolling 0.2026.09.27: 1 min 52 s; one take-indexing fact split out of the install core for its limit) |
 | 2026-10-05 | S8-1 | 475 | 0 | 1 min 43 s (rolling 0.2026.09.27: 1 min 47 s) |
+| 2026-10-05 | S8-2, the published prefix (commit `7611fabd`) | 514 | 0 | pinned and rolling clean; the rolling release needed two splits (the response dispatcher, the candidate-votes stepping case) |
+| 2026-10-05 | S8-2, `LRestart` | 530 | 0 | 1 min 52 s (rolling 0.2026.09.27: 1 min 57 s; the install and stale replies' durability, the stepping leader's term log and the stepping server's old responses each split into case lemmas for the rolling release's limit) |

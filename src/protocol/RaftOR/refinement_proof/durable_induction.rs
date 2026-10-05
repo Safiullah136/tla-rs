@@ -31,6 +31,7 @@ verus! {
         requires
             step_facts(ds, ds_, st),
             DurableOk(ds),
+            ServerCommitPrefix(ds), // [S8-2] a reply's position (within the commit index) is made durable
         ensures DurableOk(ds_),
     {
         let sid = st.server_id;
@@ -47,6 +48,7 @@ verus! {
         requires
             step_facts(ds, ds_, st),
             DurableOk(ds),
+            ServerCommitPrefix(ds), // [S8-2]
         ensures durable_goal(ds_, st.server_id),
     {
         let s = st_s(ds, st);
@@ -55,6 +57,8 @@ verus! {
         assert(ds.server_states[st.server_id] == s);
         assert(0 <= s.durable_len <= s.log.len());
         assert(0 <= s.sent_len <= s.log.len());
+        assert(prefix_eq(s.log, ds.commit_log, s.commit_index));
+        assert(s.commit_index <= s.log.len());
         match st.kind {
             StepKind::Timeout => {},
             StepKind::ClientRequest { .. } => {},
@@ -84,6 +88,7 @@ verus! {
             StepKind::ApplyConfChange { .. } => {},
             StepKind::InstallSnapshot { .. } => {},
             StepKind::Flush { .. } => {},
+            StepKind::Restart { .. } => {}, // [S8-2] the durable prefix is kept
         }
     }
 
@@ -266,6 +271,7 @@ verus! {
                     StepKind::LoadConfig => {},
                     StepKind::ApplyConfChange { .. } => {},
                     StepKind::Flush { .. } => {},
+                    StepKind::Restart { .. } => {}, // [S8-2] a resume keeps all three
                     _ => { assert(false); },
                 }
             }
@@ -508,6 +514,7 @@ verus! {
                             StepKind::LoadConfig => {},
                             StepKind::ApplyConfChange { .. } => {},
                             StepKind::Flush { .. } => {},
+                            StepKind::Restart { .. } => {}, // [S8-2]
                             _ => { assert(false); },
                         }
                     }
@@ -666,7 +673,7 @@ verus! {
         assert(ds.server_states[st.server_id] == s);
         assert(v <= s.durable_len <= s.log.len());
         if s_.log == s.log {
-            assert(s_.durable_len == s.durable_len);
+            assert(s_.durable_len >= s.durable_len); // [S8-2] the reply's position is made durable
         } else {
             assert(s_.durable_len == index);
             assert(!(index <= s.log.len() && s.log[index - 1].term == snap_term));
@@ -723,6 +730,60 @@ verus! {
             assert(ds.server_states[st.server_id] == s);
             assert(u > t);
             assert(ds.term_log[u][k] == ds.term_log[t][k]);
+        }
+    }
+
+    /// [S8-2] A step that keeps the log (and is no restart) keeps or grows the
+    /// durable prefix, within the log.
+    pub proof fn lemma_durable_kept_or_grown(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_ok(ds, ds_, st),
+            WellFormedRaftDistributed(ds),
+            DurableOk(ds),
+            ServerCommitPrefix(ds),
+            ds_.server_states[st.server_id].log == st_s(ds, st).log,
+            !(st.kind is Restart),
+        ensures
+            st_s(ds, st).durable_len <= ds_.server_states[st.server_id].durable_len,
+            ds_.server_states[st.server_id].durable_len <= ds_.server_states[st.server_id].log.len(),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        assert(ds.server_states[st.server_id] == s);
+        assert(0 <= s.durable_len <= s.log.len());
+        assert(prefix_eq(s.log, ds.commit_log, s.commit_index));
+        assert(s.commit_index <= s.log.len());
+        match st.kind {
+            StepKind::Timeout => {},
+            StepKind::ClientRequest { .. } => {},
+            StepKind::ProposeConfChange { .. } => {},
+            StepKind::SendAppend { .. } => {},
+            StepKind::SendSnapshot { .. } => {},
+            StepKind::AdvanceCommit { .. } => {},
+            StepKind::BecomeLeader => {},
+            StepKind::StepAside => {},
+            StepKind::StepDown { .. } => {},
+            StepKind::GrantVote { .. } => {},
+            StepKind::RejectVote { .. } => {},
+            StepKind::LearnCommit { .. } => {},
+            StepKind::ReceiveVoteGranted { .. } => {},
+            StepKind::FollowerHeartbeat { .. } => {},
+            StepKind::FollowerAppend { .. } => {},
+            StepKind::RejectAppend { .. } => {},
+            StepKind::StaleAppend { .. } => {},
+            StepKind::HandleAppendResponse { .. } => {},
+            StepKind::HandleAppendReject { .. } => {},
+            StepKind::ShareCommit { .. } => {},
+            StepKind::ReadRequest { .. } => {},
+            StepKind::ReadRecvAck { .. } => {},
+            StepKind::ReadAnswer { .. } => {},
+            StepKind::TakeReadAnswer { .. } => {},
+            StepKind::LoadConfig => {},
+            StepKind::ApplyConfChange { .. } => {},
+            StepKind::InstallSnapshot { .. } => {},
+            StepKind::Flush { .. } => {},
+            StepKind::Restart { .. } => { assert(false); },
         }
     }
 
@@ -786,6 +847,11 @@ verus! {
             StepKind::FollowerAppend { .. } => { lemma_vouched_kept_by_accept(ds, ds_, st, t); },
             StepKind::RejectAppend { .. } => { lemma_vouched_kept_by_reject(ds, ds_, st, t); },
             StepKind::InstallSnapshot { .. } => { lemma_vouched_kept_by_install(ds, ds_, st, t); },
+            StepKind::Restart { .. } => {
+                // [S8-2] the durable prefix holds the vouched one
+                assert(s_.log == s.log.take(s.durable_len));
+                assert forall |k: int| #![trigger s_.log[k]] #![trigger s.log[k]] 0 <= k < v implies s_.log[k] == s.log[k] by {}
+            },
             _ => {
                 // every other kind keeps the log or appends to it
                 assert(prefix_eq(s_.log, s.log, s.log.len() as int)) by {
