@@ -187,6 +187,17 @@ a `[port, K2, ...]` comment at the site. Not-yet-verified functions inside a `ve
 |---|---|---|---|---|
 | 1 | `shims/{web_time, bytes, libp2p_identity, libp2p_core}.rs`, `record.rs` | `Instant`, `Bytes`, `PeerId`, `Multihash`, `Multiaddr`; `Key` (view: its bytes), `Record`, `ProviderRecord` | both `is_expired`: `self.expires.is_some_and(\|t\| now >= t)` → the same test as a `match` (T3), contract `expired_at` | 8 |
 | 2 | `shims/{sha2, smallvec, std_specs}.rs`, `kbucket/key.rs`, `record/store.rs`, `record/store/memory.rs` | the digest `Array`, `SmallVec`; `kbucket::Key<T>` (`preimage`, `into_preimage` verified; `new`, `distance`, `hashed_bytes`, `for_distance` external), `KeyBytes` (opaque); the store's `Result` and `Error`; `MemoryStore`, `MemoryStoreConfig` | T13-shell for `put`, `remove`, `add_provider`, `providers`, `remove_provider`; in `add_provider`, `for p in providers.iter_mut()` → an index loop (`*p = record` → `providers[i] = record`, `self.provided.remove(p)` → `remove(&providers[i])`); in `providers`, `map_or_else(Vec::new, \|ps\| ..)` → a `match`; in `remove_provider`, `iter().position(..)` → an index search with `break` | 9 (+7 shim) |
+| 3 | `shims/{web_time, futures_timer, std_specs}.rs`, `record/store.rs`, `jobs.rs` | `Instant + Duration` (`AddSpecImpl`: defined when `instant_add_ok`, result `instant_add`, `ticks` advance by `dur_ticks`, trusted axiom), `Delay` (opaque, `delay_fired`; a positive delay is not fired when created), `Context`, `Poll`, `Cow::into_owned` (signature-level), `abort`; the `RecordStore` trait; `PeriodicJob`, `PutRecordJob`, `AddProviderJob` (`check_ready` `external_body` under a contract, KG6) | both `assert!(!self.inner.check_ready(cx, now))` → `if .. { abort(..) }` (an abort, `requires false`); the snapshot chains `records().filter_map(..).collect().into_iter()` and `provided().map(..).collect().into_iter()` → `while let` loops over the same iterator into the same vector (T3); `for r in records` / `for r in keys` → `while let` (T3); `is_some_and`, `or_else`, `map` on options → `match` (T3); contracts: `new` requires a positive bounded interval, `poll` requires `wf` and a clock reading, ensures `wf` | 9 (+2 store) |
+
+Step 3 is the first K2 obligation that the unmodified code does not discharge on its own: the jobs' `abort`
+needs `dur_ticks(interval) > 0`, which the public `Config` setters do not ensure. Recorded as KAD-11 in
+`findings.md` §5, with its witness. Two mechanisms are new here. The loops that drain a job's state iterate
+through `&mut self.inner.state`, so their invariant cannot name `self`; they state it of a ghost copy taken
+before the borrow and carry the rest with `#[verifier::loop_isolation(false)]`. Loops over a generic iterator
+have no measure and use `#[verifier::exec_allows_no_decreases_clause]` (termination is not a K2 obligation).
+
+After step 3, `scripts/port_diff_kad.sh` reports 97.6% of the upstream lines verbatim (`jobs.rs` 90.4%); the
+crate builds with 0 errors.
 
 ### 4.4 The port's own files
 

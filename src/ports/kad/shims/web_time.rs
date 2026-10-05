@@ -41,9 +41,38 @@ impl PartialOrd for Instant {
     fn partial_cmp(&self, other: &Instant) -> (r: Option<std::cmp::Ordering>) { self.0.partial_cmp(&other.0) }
 }
 
+/// A duration short enough to add to any instant the clock reports (KG3: the configured intervals and
+/// TTLs are; `Duration::MAX` is not, and std panics on the addition).
+pub uninterp spec fn bounded_dur(d: Duration) -> bool;
+
 impl Instant {
     #[verifier::external_body]
-    pub fn now() -> Instant { Instant(std::time::Instant::now()) }
+    pub fn now() -> (r: Instant)
+        ensures forall|d: Duration| bounded_dur(d) ==> #[trigger] instant_add_ok(r, d),
+    { Instant(std::time::Instant::now()) }
+}
+
+/// The length of a duration, in the same units as `ticks`.
+pub uninterp spec fn dur_ticks(d: Duration) -> nat;
+/// `i + d`, when representable.
+pub uninterp spec fn instant_add(i: Instant, d: Duration) -> Instant;
+/// `i + d` is representable (std panics otherwise: "overflow when adding duration to instant").
+pub uninterp spec fn instant_add_ok(i: Instant, d: Duration) -> bool;
+
+/// Adding a duration moves an instant forward by its length (KG3).
+pub broadcast proof fn axiom_instant_add(i: Instant, d: Duration)
+    ensures #[trigger] ticks(instant_add(i, d)) == ticks(i) + dur_ticks(d),
+{ admit() }
+
+impl vstd::std_specs::ops::AddSpecImpl<Duration> for Instant {
+    open spec fn obeys_add_spec() -> bool { true }
+    open spec fn add_req(self, rhs: Duration) -> bool { instant_add_ok(self, rhs) }
+    open spec fn add_spec(self, rhs: Duration) -> Instant { instant_add(self, rhs) }
+}
+impl std::ops::Add<Duration> for Instant {
+    type Output = Instant;
+    #[verifier::external_body]
+    fn add(self, d: Duration) -> (r: Instant) { Instant(self.0 + d) }
 }
 
 } // verus!
@@ -58,10 +87,6 @@ impl Instant {
     pub fn saturating_duration_since(&self, earlier: Instant) -> Duration { self.0.saturating_duration_since(earlier.0) }
     pub fn checked_duration_since(&self, earlier: Instant) -> Option<Duration> { self.0.checked_duration_since(earlier.0) }
     pub fn elapsed(&self) -> Duration { self.0.elapsed() }
-}
-impl std::ops::Add<Duration> for Instant {
-    type Output = Instant;
-    fn add(self, d: Duration) -> Instant { Instant(self.0 + d) }
 }
 impl std::ops::Sub<Duration> for Instant {
     type Output = Instant;

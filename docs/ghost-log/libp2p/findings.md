@@ -7,7 +7,8 @@
 >
 > §1 is the log as recorded with the first cut. §2 replays every witness on the newest upstream code,
 > §3 weighs each finding, and §4 states what the current proof does and does not show about how they
-> were found.
+> were found. §5 records the findings made since on the unmodified port (`port-audit.md`), starting with
+> KAD-11 (K2, 2026-10-05).
 
 ## 1. The findings log, as recorded with the first cut
 
@@ -292,6 +293,7 @@ worth fixing is a separate question.
 | | KAD-06 | contradicts the comment above it ("only if neither TTL is set is the record stored forever"); needs `record_ttl = None`, a documented but non-default setting |
 | | KAD-03 | needs a caller to pass duplicate destinations to `put_record_to`; nothing forbids it, but upstream may call it misuse |
 | Contested | KAD-07 | upstream deliberately drops newcomers to a full provider list (#5536); whether a local `start_providing` must then fail rather than report success is a question of how the API is read |
+| | KAD-11 | a zero or overflowing job interval passed to a public `Config` setter panics the node (§5). Configuration only, not remote; the zero case was already noted downstream |
 | Latent, not reachable in practice | KAD-08 | routing-table keys are SHA-256 hashes; a peer at XOR distance one from the local key needs a hash that differs from ours in the last bit only. The witness uses constructed keys |
 
 For a paper: KAD-01, -02, -04, -05 and -06 as the main findings, KAD-09, -10 and -03 as minor ones,
@@ -328,3 +330,52 @@ settle it:
 `roadmap.md` §3 gives, for each finding, the clause of the new abstract spec it is expected to violate and
 the obligation where the unmodified code should fail; §6 gives the evidence protocol that turns those
 failures into a record of detection.
+
+## 5. Findings on the unmodified port
+
+Found while moving the unmodified upstream code into `verus!` (`port-audit.md` §4). Each entry gives the
+obligation first and the witness second, in the order they happened.
+
+### KAD-11 — A zero or overflowing job interval panics the periodic jobs
+
+- **Source:** `jobs.rs::PutRecordJob::{new, poll}`, `AddProviderJob::{new, poll}`; the values come unchecked
+  from `Config::set_replication_interval`, `set_publication_interval` and
+  `set_provider_publication_interval` through `Behaviour::with_config` (`behaviour.rs`).
+  **Witness:** [job_interval/main.rs][kad-job-interval-witness], `bash scripts/bench/libp2p-kad/job_interval/run.sh`.
+- **The obligation (K2 step 3).** Each job's `poll` ends a run with `assert!(!self.inner.check_ready(cx, now))`,
+  which K2 turns into a call of `abort` (`requires false`), so the verifier must show the assertion holds.
+  `check_ready`'s trusted contract says it returns `now >= deadline || delay_fired(delay)`. Just before the
+  assertion the job sets `deadline = now + interval` and `delay = Delay::new(interval)`, so the call is
+  unreachable exactly when `interval` is positive. With the job invariant `wf` stating
+  `dur_ticks(interval) > 0` and `bounded_dur(interval)`, `jobs.rs` verifies (9 items); with the positivity
+  clause removed, both `abort` calls fail ("precondition not satisfied", `jobs.rs` lines 316 and 417 of
+  the port). The constructors therefore require a positive bounded interval. The second clause,
+  `bounded_dur`, is the precondition of `Instant + Duration` (std panics on overflow), needed by `new`'s
+  `now + interval`.
+- **Who violates it.** The three setters store any `Option<Duration>`, and `with_config` passes it to the
+  constructors. No caller establishes the precondition; when `behaviour.rs` enters `verus!`, `with_config`
+  is where the verifier will report it.
+- **Failure (witnessed).** `Duration::ZERO` for any of the three intervals: the job is ready at once, the
+  snapshot drains (an empty store suffices), the job re-arms with `deadline = now`, and the assertion fails
+  on the first `Behaviour::poll`: `assertion failed: !self.inner.check_ready(cx, now)` at `jobs.rs:251`
+  (records) or `:331` (providers). `Duration::MAX` panics earlier, in the constructor:
+  `overflow when adding duration to instant` at `jobs.rs:153` / `:274`. `assert!` is not `debug_assert!`,
+  so release builds panic too. A control run with the jobs disabled does not panic.
+- **Reproduced on:** the pin `4c083786`, `master` `2e3407e8`, and the 0.49.0 release (its `jobs.rs` and
+  `behaviour.rs` are byte-identical to `master`'s).
+- **Weight.** A configuration-only trigger: a remote peer cannot cause it. Nothing in the setters' docs
+  forbids zero (`None` is the documented way to disable a job), and the failure is a panic of the node's
+  event loop rather than an error at configuration time.
+- **Prior record.** The zero case is already public downstream: a review comment of 2026-09-08 on
+  [telcoin-network #1299](https://github.com/Telcoin-Association/telcoin-network/pull/1299) describes the same
+  panic at the same assertion and works around it by validating the configuration at startup. A targeted
+  search found no upstream rust-libp2p issue for it, and nothing for the `Duration::MAX` overflow. So the
+  zero case is an independent rediscovery, not a new bug; what is new is that it fell out of a proof
+  obligation of the unmodified code. The overflow belongs to the class of
+  [CVE-2026-34219](https://cvefeed.io/vuln/detail/CVE-2026-34219) (gossipsub, `Instant` + remote backoff), but
+  here the duration is local configuration.
+- **Detection boundary.** This is an exec-safety obligation (K2), not a violation of the abstract spec. The
+  obligation was expected while writing the contract of `check_ready`; the witness was written after the
+  verifier confirmed it, including the check with the positivity clause removed.
+
+[kad-job-interval-witness]: ../../../scripts/bench/libp2p-kad/job_interval/main.rs

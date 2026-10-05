@@ -52,6 +52,7 @@ pub enum Error {
 }
 } // verus! [port, K2]
 
+verus! { // [port, K2] the store interface is visible to the verifier
 /// Trait for types implementing a record store.
 ///
 /// There are two types of records managed by a `RecordStore`:
@@ -103,3 +104,4 @@ pub trait RecordStore {
     /// Removes a provider record from the store.
     fn remove_provider(&mut self, k: &Key, p: &PeerId);
 }
+} // verus! [port, K2]

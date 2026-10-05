@@ -10,4 +10,29 @@ pub assume_specification<'a, K, V, A: core::alloc::Allocator, F: FnOnce() -> V>[
     std::collections::hash_map::Entry::<'a, K, V, A>::or_insert_with
 ](e: std::collections::hash_map::Entry<'a, K, V, A>, default: F) -> &'a mut V;
 
+/// `Cow` reads through to the borrowed or owned value.
+pub assume_specification<'a, 'b, B: ?Sized + ToOwned>[ <std::borrow::Cow<'a, B> as std::ops::Deref>::deref ](
+    c: &'b std::borrow::Cow<'a, B>) -> &'b B;
+
+/// `Cow::into_owned` yields the owned value (signature-level: the copy is not related to the
+/// borrowed value here; no K2 obligation reads it).
+pub assume_specification<'a, B: ?Sized + ToOwned>[ std::borrow::Cow::<'a, B>::into_owned ](
+    c: std::borrow::Cow<'a, B>) -> <B as ToOwned>::Owned;
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExContext<'a>(std::task::Context<'a>);
+
+#[verifier::external_type_specification]
+pub struct ExPoll<T>(std::task::Poll<T>);
+
+/// A panic inside the verified region is a proof failure: every call site must be unreachable
+/// (the raft-rs port's `abort`; `-> !` as vstd's `__call_panic`).
+#[verifier::external_body]
+pub fn abort(msg: &str) -> !
+    requires false,
+{
+    std::panic!("{}", msg)
+}
+
 } // verus!

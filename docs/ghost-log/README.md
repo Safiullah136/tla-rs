@@ -200,6 +200,8 @@ replies from untrusted peers.
   and the models follow the code's structure (`libp2p/first-cut.md`).
 - **Findings.** Ten defects, KAD-01 to KAD-10, each with a witness on the unmodified crate; all ten still
   reproduce on upstream `master` and on the crates.io release as of 2026-10-05 (`libp2p/findings.md`).
+  KAD-11 (a zero or overflowing job interval panics the node) came out of a K2 obligation of the unmodified
+  port; its zero case was already noted downstream.
 - **The abstract spec (K line).** A Kademlia node spec written from the paper and the libp2p
   specification, proved first and committed before a port of the unmodified code, so that the findings
   appear as failed obligations of the original code (`libp2p/roadmap.md`). It is verified
@@ -234,7 +236,7 @@ Further case-study candidates, and the reasons for choosing them, are in `case-s
 | `libp2p/` | [libp2p/roadmap.md](libp2p/roadmap.md) | The libp2p-kad line (2026-10-05): claims, what the first cut established and why the spec is redone, the abstract Kademlia node spec with its sources and theorems, the finding-to-clause table, the boundary rows KG1–KG9, the evidence protocol for detection, the K0–K8 schedule | Before working on the libp2p case study |
 | | [libp2p/spec.md](libp2p/spec.md) | The abstract Kademlia node spec as built (K0, 2026-10-05): files, every action as built with its source, the theorems with their Verus names and premises, the model-checkability review by inspection | Before reading `src/protocol/Kademlia/` |
 | | [libp2p/port-audit.md](libp2p/port-audit.md) | The K1 port ledger (2026-10-05): discipline, transformations with the pre-port probe, the file disposition and the shims (faithful vs. signature-level), the seed counts and the seven let-chain edits, the compile status and verbatim share, the K5 fidelity plan | To look up what the port changed |
-| | [libp2p/findings.md](libp2p/findings.md) | KAD-01 to KAD-10 with witnesses, their replay on the newest upstream, their weight, and what the current proof shows about how they were found | For outside readers and the bug evaluation |
+| | [libp2p/findings.md](libp2p/findings.md) | KAD-01 to KAD-11 with witnesses, their replay on the newest upstream, their weight, and what the current proof shows about how they were found | For outside readers and the bug evaluation |
 | | [libp2p/first-cut.md](libp2p/first-cut.md) | Shuai's first proof on a corrected fork (2026-10-04): local contracts, the correction changelog, conditional composition, the fidelity gate | To look up what the first cut proved |
 | | [libp2p/survey.md](libp2p/survey.md) | The selection survey (2026-10-04): measurements, criteria, candidate safety properties R1–R4 / L1–L3 / P1–P3, the bug history | For the case for choosing libp2p-kad |
 | `case-studies/` | `case-studies/selection.md` | Case-study selection: the fixed criteria, how they are applied, every candidate with its evidence, the recommendation and the pilot plan (2026-09-30; merges rounds 3–4 and the independent survey) | Before choosing a case study |
@@ -295,4 +297,4 @@ third batch of A2 records (the ReadIndex entry precondition takes its name from 
 | T10–T14 | Transformation categories the Timely port adds to T1–T9 (`SmallVec`, columnar tables, the worklist heap, the `Rc<RefCell>` child interface, peekable iteration) | `timely/roadmap.md` §4 D1 |
 | K0–K8 | The phases of the libp2p-kad line (abstract spec and proof, port of the unmodified code, exec obligations, coupling, composition, fidelity, the detection record, widening, evaluation); separate from the A and D lines | `libp2p/roadmap.md` §1, §7 |
 | KG1–KG9 | Boundary rows of the libp2p-kad port (KG1 hash injectivity, KG2 the stream transport contract, KG3 the clock, KG4 application choices, KG5 other record stores, KG6 scheduling, KG7 the codec, KG8 resource limits, KG9 the timely-delivery premise); separate from B and G | `libp2p/roadmap.md` §5 |
-| KAD-01–KAD-10 | Findings in rust-libp2p's Kademlia crate | `libp2p/findings.md` |
+| KAD-01–KAD-11 | Findings in rust-libp2p's Kademlia crate | `libp2p/findings.md` |

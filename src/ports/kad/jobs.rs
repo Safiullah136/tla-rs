@@ -77,6 +77,14 @@ use crate::ports::kad::shims::libp2p_identity::PeerId;
 use crate::ports::kad::shims::web_time::Instant;
 
 use crate::ports::kad::record::{self, ProviderRecord, Record, store::RecordStore};
+use crate::ports::kad::shims::futures_timer::delay_fired; // [port, K2]
+use crate::ports::kad::shims::std_specs::abort; // [port, K2]
+use crate::ports::kad::shims::web_time::{dur_ticks, instant_add_ok, ticks}; // [port, K2]
+use vstd::prelude::*; // [port, K2]
+
+verus! { // [port, K2] the jobs are verified for their exec obligations
+
+broadcast use crate::ports::kad::shims::web_time::axiom_instant_add; // [port, K2]
 
 /// The maximum number of queries towards which background jobs
 /// are allowed to start new queries on an invocation of
@@ -114,7 +122,15 @@ impl<T> PeriodicJob<T> {
 
     /// Returns `true` if the job is currently not running but ready
     /// to be run, `false` otherwise.
-    fn check_ready(&mut self, cx: &mut Context<'_>, now: Instant) -> bool {
+    #[verifier::external_body] // [port, K2] polls the timer (KG6); trusted under this contract
+    fn check_ready(&mut self, cx: &mut Context<'_>, now: Instant) -> (r: bool)
+        ensures
+            *self == *old(self),
+            match old(self).state {
+                PeriodicJobState::Waiting(delay, deadline) => r == (ticks(now) >= ticks(deadline) || delay_fired(delay)),
+                PeriodicJobState::Running(_) => !r,
+            },
+    {
         // [port, T3-edition] let chain (edition 2024) -> nested `if`, same evaluation order
         if let PeriodicJobState::Waiting(delay, deadline) = &mut self.state {
             if now >= *deadline || !Future::poll(Pin::new(delay), cx).is_pending() {
@@ -145,7 +161,29 @@ pub(crate) struct PutRecordJob {
     inner: PeriodicJob<vec::IntoIter<Record>>,
 }
 
+/// [port, K2] A reading of the clock: every bounded duration can be added to it.
+pub(crate) open spec fn clock_reading(now: Instant) -> bool {
+    forall|d: Duration| crate::ports::kad::shims::web_time::bounded_dur(d) ==> #[trigger] instant_add_ok(now, d)
+}
+
+/// [port, K2] An optional duration that is bounded when present.
+pub(crate) open spec fn bounded_opt(d: Option<Duration>) -> bool {
+    match d { Some(x) => crate::ports::kad::shims::web_time::bounded_dur(x), None => true }
+}
+
+impl<T> PeriodicJob<T> {
+    /// [port, K2] The job's interval is bounded and positive.
+    pub(crate) closed spec fn wf(&self) -> bool {
+        crate::ports::kad::shims::web_time::bounded_dur(self.interval) && dur_ticks(self.interval) > 0
+    }
+}
+
 impl PutRecordJob {
+    /// [port, K2] The job's durations are bounded and its interval positive.
+    pub(crate) closed spec fn wf(&self) -> bool {
+        self.inner.wf() && bounded_opt(self.publish_interval) && bounded_opt(self.record_ttl)
+    }
+
     /// Creates a new periodic job for replicating and re-publishing
     /// locally stored records.
     pub(crate) fn new(
@@ -153,11 +191,18 @@ impl PutRecordJob {
         replicate_interval: Duration,
         publish_interval: Option<Duration>,
         record_ttl: Option<Duration>,
-    ) -> Self {
+    ) -> (r: Self)
+        requires // [port, K2] contract
+            crate::ports::kad::shims::web_time::bounded_dur(replicate_interval),
+            dur_ticks(replicate_interval) > 0,
+            bounded_opt(publish_interval), bounded_opt(record_ttl),
+        ensures r.wf(),
+    {
         let now = Instant::now();
         let deadline = now + replicate_interval;
         let delay = Delay::new(replicate_interval);
-        let next_publish = publish_interval.map(|i| now + i);
+        // [port, K2, T3] `publish_interval.map(|i| now + i)` -> the same as a `match`
+        let next_publish = match publish_interval { Some(i) => Some(now + i), None => None };
         Self {
             local_id,
             next_publish,
@@ -200,39 +245,48 @@ impl PutRecordJob {
     /// Must be called in the context of a task. When `NotReady` is returned,
     /// the current task is registered to be notified when the job is ready
     /// to be run.
+    #[verifier::exec_allows_no_decreases_clause] // [port, K2] a generic iterator has no measure
     pub(crate) fn poll<T>(
         &mut self,
         cx: &mut Context<'_>,
         store: &mut T,
         now: Instant,
-    ) -> Poll<Record>
+    ) -> (r: Poll<Record>)
     where
         T: RecordStore,
+        requires old(self).wf(), clock_reading(now), // [port, K2] contract
+        ensures self.wf(),
     {
         if self.inner.check_ready(cx, now) {
-            let publish = self.next_publish.is_some_and(|t_pub| now >= t_pub);
-            let records = store
-                .records()
-                .filter_map(|r| {
+            // [port, K2, T3] `self.next_publish.is_some_and(|t_pub| now >= t_pub)` -> the same as a `match`
+            let publish = match self.next_publish { Some(t_pub) => now >= t_pub, None => false };
+            // [port, K2, T3] `store.records().filter_map(|r| { .. }).collect::<Vec<_>>().into_iter()`
+            // -> the same filter as a loop over the same iterator, collected into the same vector
+            let mut collected: Vec<Record> = Vec::new();
+            let mut records_iter = store.records();
+            while let Some(r) = records_iter.next()
+                invariant self.wf(), clock_reading(now), // [port, K2] loop invariant
+            {
                     let is_publisher = r.publisher.as_ref() == Some(&self.local_id);
                     if self.skipped.contains(&r.key) || (!publish && is_publisher) {
-                        None
                     } else {
                         let mut record = r.into_owned();
                         if publish && is_publisher {
-                            record.expires = record
-                                .expires
-                                .or_else(|| self.record_ttl.map(|ttl| now + ttl));
+                            // [port, K2, T3] `.or_else(|| self.record_ttl.map(|ttl| now + ttl))` -> a `match`
+                            record.expires = match record.expires {
+                                Some(t) => Some(t),
+                                None => match self.record_ttl { Some(ttl) => Some(now + ttl), None => None },
+                            };
                         }
-                        Some(record)
+                        collected.push(record);
                     }
-                })
-                .collect::<Vec<_>>()
-                .into_iter();
+            }
+            let records = collected.into_iter();
 
             // Schedule the next publishing run.
             if publish {
-                self.next_publish = self.publish_interval.map(|i| now + i);
+                // [port, K2, T3] `self.publish_interval.map(|i| now + i)` -> the same as a `match`
+                self.next_publish = match self.publish_interval { Some(i) => Some(now + i), None => None };
             }
 
             self.skipped.clear();
@@ -240,8 +294,13 @@ impl PutRecordJob {
             self.inner.state = PeriodicJobState::Running(records);
         }
 
+        let ghost pre = *self; // [port, K2] `self` is borrowed by the loop below
         if let PeriodicJobState::Running(records) = &mut self.inner.state {
-            for r in records {
+            // [port, K2, T3] `for r in records` (an iterator held by `&mut`) -> `while let`
+            #[verifier::loop_isolation(false)]
+            while let Some(r) = records.next()
+                invariant pre.wf(), clock_reading(now), // [port, K2] loop invariant
+            {
                 if r.is_expired(now) {
                     store.remove(&r.key)
                 } else {
@@ -253,7 +312,8 @@ impl PutRecordJob {
             let deadline = now + self.inner.interval;
             let delay = Delay::new(self.inner.interval);
             self.inner.state = PeriodicJobState::Waiting(delay, deadline);
-            assert!(!self.inner.check_ready(cx, now));
+            // [port, K2] `assert!(..)` -> `abort` (requires false): the verifier must show it holds
+            if self.inner.check_ready(cx, now) { abort("assertion failed: !self.inner.check_ready(cx, now)"); }
         }
 
         Poll::Pending
@@ -269,8 +329,15 @@ pub(crate) struct AddProviderJob {
 }
 
 impl AddProviderJob {
+    /// [port, K2] The job's interval is bounded and positive.
+    pub(crate) closed spec fn wf(&self) -> bool { self.inner.wf() }
+
     /// Creates a new periodic job for provider announcements.
-    pub(crate) fn new(interval: Duration) -> Self {
+    pub(crate) fn new(interval: Duration) -> (r: Self)
+        requires // [port, K2] contract
+            crate::ports::kad::shims::web_time::bounded_dur(interval), dur_ticks(interval) > 0,
+        ensures r.wf(),
+    {
         let now = Instant::now();
         Self {
             inner: PeriodicJob {
@@ -303,26 +370,39 @@ impl AddProviderJob {
     /// Must be called in the context of a task. When `NotReady` is returned,
     /// the current task is registered to be notified when the job is ready
     /// to be run.
+    #[verifier::exec_allows_no_decreases_clause] // [port, K2] a generic iterator has no measure
     pub(crate) fn poll<T>(
         &mut self,
         cx: &mut Context<'_>,
         store: &mut T,
         now: Instant,
-    ) -> Poll<ProviderRecord>
+    ) -> (r: Poll<ProviderRecord>)
     where
         T: RecordStore,
+        requires old(self).wf(), clock_reading(now), // [port, K2] contract
+        ensures self.wf(),
     {
         if self.inner.check_ready(cx, now) {
-            let records = store
-                .provided()
-                .map(|r| r.into_owned())
-                .collect::<Vec<_>>()
-                .into_iter();
+            // [port, K2, T3] `store.provided().map(|r| r.into_owned()).collect::<Vec<_>>().into_iter()`
+            // -> the same copy as a loop over the same iterator, collected into the same vector
+            let mut collected: Vec<ProviderRecord> = Vec::new();
+            let mut provided_iter = store.provided();
+            while let Some(r) = provided_iter.next()
+                invariant self.wf(), clock_reading(now), // [port, K2] loop invariant
+            {
+                collected.push(r.into_owned());
+            }
+            let records = collected.into_iter();
             self.inner.state = PeriodicJobState::Running(records);
         }
 
+        let ghost pre = *self; // [port, K2] `self` is borrowed by the loop below
         if let PeriodicJobState::Running(keys) = &mut self.inner.state {
-            for r in keys {
+            // [port, K2, T3] `for r in keys` (an iterator held by `&mut`) -> `while let`
+            #[verifier::loop_isolation(false)]
+            while let Some(r) = keys.next()
+                invariant pre.wf(), clock_reading(now), // [port, K2] loop invariant
+            {
                 if r.is_expired(now) {
                     store.remove_provider(&r.key, &r.provider)
                 } else {
@@ -333,12 +413,15 @@ impl AddProviderJob {
             let deadline = now + self.inner.interval;
             let delay = Delay::new(self.inner.interval);
             self.inner.state = PeriodicJobState::Waiting(delay, deadline);
-            assert!(!self.inner.check_ready(cx, now));
+            // [port, K2] `assert!(..)` -> `abort` (requires false): the verifier must show it holds
+            if self.inner.check_ready(cx, now) { abort("assertion failed: !self.inner.check_ready(cx, now)"); }
         }
 
         Poll::Pending
     }
 }
+
+} // verus! [port, K2]
 
 #[cfg(test)]
 mod tests {
