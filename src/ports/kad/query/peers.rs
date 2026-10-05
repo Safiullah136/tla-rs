@@ -45,7 +45,9 @@ pub(crate) mod fixed;
 use std::borrow::Cow;
 
 use crate::ports::kad::shims::libp2p_identity::PeerId;
+use vstd::prelude::*; // [port, K2]
 
+verus! { // [port, K2]
 /// The state of a peer iterator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeersIterState<'a> {
@@ -67,3 +69,4 @@ pub enum PeersIterState<'a> {
     /// The iterator finished.
     Finished,
 }
+} // verus! [port, K2]

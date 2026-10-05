@@ -14,6 +14,18 @@ pub struct PeerId { multihash: Multihash<64> }
 /// The peer id's byte encoding (what `to_bytes` returns).
 pub uninterp spec fn peer_bytes(p: PeerId) -> Seq<u8>;
 
+/// [K2] Trusted: a peer id is its multihash, and `to_bytes` encodes the multihash injectively (code,
+/// length, digest), so equal encodings are equal ids.
+pub broadcast proof fn axiom_peer_bytes_injective(a: PeerId, b: PeerId)
+    ensures #[trigger] peer_bytes(a) == #[trigger] peer_bytes(b) ==> a == b,
+{ admit(); }
+
+/// [K2] Trusted: `PeerId`'s `Eq` and `Hash` are those of the multihash it wraps (derived), so it obeys
+/// vstd's key model for hash maps and sets.
+pub broadcast proof fn axiom_peer_id_key_model()
+    ensures #[trigger] vstd::std_specs::hash::obeys_key_model::<PeerId>(),
+{ admit(); }
+
 impl PartialEqSpecImpl for PeerId {
     open spec fn obeys_eq_spec() -> bool { true }
     open spec fn eq_spec(&self, other: &PeerId) -> bool { peer_bytes(*self) == peer_bytes(*other) }

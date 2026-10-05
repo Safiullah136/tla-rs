@@ -1,7 +1,18 @@
 //! `fnv`: the 64-bit FNV-1a hasher, as in the crate, and its map and set aliases.
 use std::hash::{BuildHasherDefault, Hasher};
+use vstd::prelude::*;
 
+verus! {
+/// [K2] Opaque to the verifier.
+#[verifier::external_body]
 pub struct FnvHasher(u64);
+
+/// [K2] Trusted: FNV-1a is a deterministic function of the bytes written, so every hasher the builder
+/// makes hashes equal keys equally (vstd's `builds_valid_hashers`, as its axiom for `RandomState`).
+pub broadcast proof fn axiom_fnv_builds_valid_hashers()
+    ensures #[trigger] vstd::std_specs::hash::builds_valid_hashers::<BuildHasherDefault<FnvHasher>>(),
+{ admit(); }
+} // verus!
 impl Default for FnvHasher {
     fn default() -> FnvHasher { FnvHasher(0xcbf29ce484222325) }
 }

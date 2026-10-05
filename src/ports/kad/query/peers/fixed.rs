@@ -27,6 +27,14 @@ use std::{collections::hash_map::Entry, num::NonZeroUsize, vec};
 use crate::ports::kad::shims::fnv::FnvHashMap;
 
 use super::*;
+use vstd::prelude::*; // [port, K2]
+
+verus! { // [port, K2] the waiting counter: `-= 1` must not underflow, `+= 1` must not overflow
+
+broadcast use crate::ports::kad::shims::libp2p_identity::axiom_peer_id_key_model,
+    crate::ports::kad::shims::fnv::axiom_fnv_builds_valid_hashers,
+    crate::ports::kad::shims::std_specs::axiom_hash_map_finite,
+    crate::ports::raftrs::shims::axiom_key_of; // [port, K2] `get_mut`'s spec is the crate's one
 
 /// A peer iterator for a fixed set of peers.
 pub(crate) struct FixedPeersIter {
@@ -61,13 +69,45 @@ enum PeerState {
     Succeeded,
 }
 
+/// [port, K2] The peers the iterator is waiting for.
+spec fn waiting_set(m: Map<PeerId, PeerState>) -> Set<PeerId> {
+    m.dom().filter(|p: PeerId| m[p] == PeerState::Waiting)
+}
+
+/// [port, K2] Marking a waiting peer as answered removes it from the waiting set.
+proof fn lemma_answered(m: Map<PeerId, PeerState>, k: PeerId, s: PeerState)
+    requires m.dom().finite(), m.contains_key(k), m[k] == PeerState::Waiting, s != PeerState::Waiting,
+    ensures
+        waiting_set(m).len() >= 1,
+        waiting_set(m.insert(k, s)).len() == waiting_set(m).len() - 1,
+{
+    assert(waiting_set(m).contains(k));
+    assert(waiting_set(m.insert(k, s)) =~= waiting_set(m).remove(k));
+}
+
+/// [port, K2] Emitting a new peer adds it to the waiting set.
+proof fn lemma_emitted(m: Map<PeerId, PeerState>, k: PeerId)
+    requires m.dom().finite(), !m.contains_key(k),
+    ensures waiting_set(m.insert(k, PeerState::Waiting)).len() == waiting_set(m).len() + 1,
+{
+    assert(waiting_set(m.insert(k, PeerState::Waiting)) =~= waiting_set(m).insert(k));
+}
+
 impl FixedPeersIter {
-    #[allow(clippy::needless_collect)]
-    pub(crate) fn new<I>(peers: I, parallelism: NonZeroUsize) -> Self
-    where
-        I: IntoIterator<Item = PeerId>,
+    /// [port, K2] The counter of a waiting iterator is the number of peers it waits for.
+    pub(crate) closed spec fn wf(&self) -> bool {
+        match self.state {
+            State::Waiting { num_waiting } => num_waiting == waiting_set(self.peers@).len(),
+            State::Finished => true,
+        }
+    }
+
+    // [port, K2, T13-shell] the rest of `new`, after its `collect` (the generic shell is below, outside
+    // `verus!`: Verus cannot translate the bound `I: IntoIterator<Item = PeerId>`)
+    pub(crate) fn new_collected(peers: Vec<PeerId>, parallelism: NonZeroUsize) -> (r: Self)
+        ensures r.wf(), // [port, K2] contract
     {
-        let peers = peers.into_iter().collect::<Vec<_>>();
+        proof { assert(waiting_set(Map::<PeerId, PeerState>::empty()) =~= Set::empty()); }
 
         Self {
             parallelism,
@@ -87,15 +127,21 @@ impl FixedPeersIter {
     /// If the iterator is finished, it is not currently waiting for a
     /// result from `peer`, or a result for `peer` has already been reported,
     /// calling this function has no effect and `false` is returned.
-    pub(crate) fn on_success(&mut self, peer: &PeerId) -> bool {
+    pub(crate) fn on_success(&mut self, peer: &PeerId) -> bool
+        requires old(self).wf(), // [port, K2] contract
+        ensures self.wf(),
+    {
+        let ghost before = self.peers@; // [port, K2]
         // [port, T3-edition] let chain (edition 2024) -> nested `if`, same evaluation order
         if let State::Waiting { num_waiting } = &mut self.state {
             if let Some(state @ PeerState::Waiting) = self.peers.get_mut(peer) {
             *state = PeerState::Succeeded;
+            proof { lemma_answered(before, *peer, PeerState::Succeeded); } // [port, K2]
             *num_waiting -= 1;
             return true;
             }
         }
+        proof { assert(self.peers@ == before); } // [port, K2] the borrows ended: nothing was written
         false
     }
 
@@ -109,15 +155,21 @@ impl FixedPeersIter {
     /// If the iterator is finished, it is not currently waiting for a
     /// result from `peer`, or a result for `peer` has already been reported,
     /// calling this function has no effect and `false` is returned.
-    pub(crate) fn on_failure(&mut self, peer: &PeerId) -> bool {
+    pub(crate) fn on_failure(&mut self, peer: &PeerId) -> bool
+        requires old(self).wf(), // [port, K2] contract
+        ensures self.wf(),
+    {
+        let ghost before = self.peers@; // [port, K2]
         // [port, T3-edition] let chain (edition 2024) -> nested `if`, same evaluation order
         if let State::Waiting { num_waiting } = &mut self.state {
             if let Some(state @ PeerState::Waiting) = self.peers.get_mut(peer) {
             *state = PeerState::Failed;
+            proof { lemma_answered(before, *peer, PeerState::Failed); } // [port, K2]
             *num_waiting -= 1;
             return true;
             }
         }
+        proof { assert(self.peers@ == before); } // [port, K2] the borrows ended: nothing was written
         false
     }
 
@@ -132,37 +184,53 @@ impl FixedPeersIter {
         self.state == State::Finished
     }
 
-    pub(crate) fn next(&mut self) -> PeersIterState<'_> {
+    #[verifier::exec_allows_no_decreases_clause] // [port, K2] the backlog shrinks, unmeasured here
+    pub(crate) fn next(&mut self) -> (r: PeersIterState<'_>)
+        requires old(self).wf(), // [port, K2] contract
+        ensures self.wf(),
+    {
+        let ghost before = self.peers@; // [port, K2]
         match &mut self.state {
             State::Finished => PeersIterState::Finished,
             State::Waiting { num_waiting } => {
                 if *num_waiting >= self.parallelism.get() {
                     return PeersIterState::WaitingAtCapacity;
                 }
-                loop {
+                #[verifier::loop_isolation(false)]
+                loop
+                    invariant // [port, K2]
+                        *num_waiting < self.parallelism.get(),
+                        *num_waiting == waiting_set(before).len(),
+                        self.peers@ == before,
+                {
                     match self.iter.next() {
-                        None => {
-                            if *num_waiting == 0 {
-                                self.state = State::Finished;
-                                return PeersIterState::Finished;
-                            } else {
-                                return PeersIterState::Waiting(None);
-                            }
-                        }
+                        // [port, K2, T3] the exit arm's body moves below the loop, reached by `break`
+                        // (same path; the loop no longer assigns `self.state`, which it borrows)
+                        None => break,
                         Some(p) => match self.peers.entry(p) {
                             Entry::Occupied(_) => {} // skip duplicates
                             Entry::Vacant(e) => {
+                                proof { lemma_emitted(before, p); } // [port, K2]
                                 *num_waiting += 1;
                                 e.insert(PeerState::Waiting);
+                                proof { assert(self.peers@ == before.insert(p, PeerState::Waiting)); } // [port, K2]
                                 return PeersIterState::Waiting(Some(Cow::Owned(p)));
                             }
                         },
                     }
                 }
+                if *num_waiting == 0 {
+                    self.state = State::Finished;
+                    return PeersIterState::Finished;
+                } else {
+                    proof { assert(self.peers@ == before); } // [port, K2]
+                    return PeersIterState::Waiting(None);
+                }
             }
         }
     }
 
+    #[verifier::external] // [port, K2] returns `impl Iterator`; not called from verified code yet
     pub(crate) fn into_result(self) -> impl Iterator<Item = PeerId> {
         self.peers.into_iter().filter_map(|(p, s)| {
             if let PeerState::Succeeded = s {
@@ -171,6 +239,20 @@ impl FixedPeersIter {
                 None
             }
         })
+    }
+}
+
+} // verus! [port, K2]
+
+impl FixedPeersIter { // [port, K2, T13-shell]
+    #[allow(clippy::needless_collect)]
+    pub(crate) fn new<I>(peers: I, parallelism: NonZeroUsize) -> Self
+    where
+        I: IntoIterator<Item = PeerId>,
+    {
+        let peers = peers.into_iter().collect::<Vec<_>>();
+
+        Self::new_collected(peers, parallelism)
     }
 }
 

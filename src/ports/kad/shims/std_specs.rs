@@ -27,6 +27,19 @@ pub assume_specification[ std::time::Duration::from_secs ](secs: u64) -> (r: std
 /// `Duration::as_secs` (signature-level in K2).
 pub assume_specification[ std::time::Duration::as_secs ](d: &std::time::Duration) -> u64;
 
+// `HashMap::get_mut` is specified once for the crate, in `ports::raftrs::shims` (an
+// `assume_specification` is global); the kad port uses that one and its `axiom_key_of`.
+
+/// A `HashMap` holds finitely many entries.
+pub broadcast proof fn axiom_hash_map_finite<K, V, S, A: core::alloc::Allocator>(m: std::collections::HashMap<K, V, S, A>)
+    ensures #[trigger] m@.dom().finite(),
+{ admit(); }
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::reject_recursive_types(H)]
+pub struct ExBuildHasherDefault<H>(std::hash::BuildHasherDefault<H>);
+
 /// `Vec::shrink_to_fit` releases spare capacity; the contents are unchanged.
 pub assume_specification<T, A: core::alloc::Allocator>[ Vec::<T, A>::shrink_to_fit ](v: &mut Vec<T, A>)
     ensures v@ == old(v)@;
