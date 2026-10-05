@@ -197,6 +197,253 @@ untracked source of truth. `integration/prepare.py` checks the original checkout
 before constructing the two whole-crate witnesses. Their dependencies use the tracked integration
 `Cargo.lock` and `--locked`.
 
+### Bug findings log
+
+These are the concrete failure cases investigated in the work committed as
+[`09b1ea65`](https://github.com/ZhangZihao270/ghost-log-refinement/commit/09b1ea65),
+not merely a list of changes made to obtain a proof. Zihao's earlier `9231885b` contributed the survey
+and historical issue inventory; the witnesses and corrections below were added in this work.
+Finding IDs group related contract failures; they are not a count of distinct vulnerabilities or CVEs.
+
+**Status shared by KAD-01 through KAD-10:**
+
+- **Affected revision:** immutable upstream `4c08378612b6d410a22d141a0fe9df3e114b8755`.
+  The public-status check on 2026-10-05 resolved public `master` to that exact commit, so these
+  observations still apply to public `master` at that check.
+- **Private correction:** included in `09b1ea65` and the hash-checked patch named above.
+  This work has not submitted these findings or fixes as public upstream issues/PRs.
+- **Novelty:** targeted searches of public issues, PRs and relevant discussions found no exact
+  matching defect report for KAD-01 through KAD-09. KAD-10's novelty was not separately assessed.
+  This is not an exhaustive novelty result. Related prior discussions are identified explicitly;
+  “unfixed” does not mean “previously unknown.”
+- **Evidence boundary:** the witnesses call the actual original/corrected crate implementations.
+  RPC witnesses inject authenticated-peer/connection events at the Swarm boundary after real
+  codec/handler conversion; they are not deployed-network attacks. Maintenance witnesses install
+  actual collected snapshots as running job state to select an interleaving deterministically.
+  KAD-08 uses synthetic hash geometry. KAD-10 distinguishes an upstream return-value/cache defect
+  from the payload-loss regression introduced by our initial correction.
+
+Source locations below are relative to upstream `protocols/kad/src/`. The original witness asserts
+the observed bad outcome, while the corrected witness asserts the revised outcome; therefore both
+witness programs should exit successfully. Successful execution of the original witness does not
+mean the defect is absent.
+
+#### KAD-01 — Responses are not bound to the requested key, value and RPC kind
+
+- **Source:** `behaviour.rs` response handling and `handler.rs` response conversion.
+  **Witness:** [rpc.rs][kad-rpc-witness], default mode.
+- **Failure:** issue a GET for A, then deliver a GET response containing a record for B. Upstream
+  emits `FoundRecord` despite `matching_key=false`. For PUT quorum-one, an acknowledgement with
+  the wrong key, wrong value, or both still produces success. A `FIND_NODE` response to a pending
+  GET is counted as `success=1 failure=0`.
+- **Impact:** the application receives an unrelated GET result, or a PUT succeeds on an
+  acknowledgement that does not match its request. This is response-correlation failure, not
+  evidence of remote durable storage or a cryptographic-authentication bypass.
+- **Private fix / observed result:** check active request kind and GET key or PUT key/value before
+  consuming the response; wrong-key GET emits no record, mismatched PUT does not satisfy quorum,
+  and wrong-kind GET records `success=0 failure=1`.
+- **Prior public context:** [open #6217](https://github.com/libp2p/rust-libp2p/issues/6217) concerns
+  PUT response wire shape, not this validation failure. The expectation that echoed PUT values
+  match was already discussed in [#1144's review](https://github.com/libp2p/rust-libp2p/pull/1144#discussion_r287119797).
+  We do not claim that expectation itself is new.
+
+#### KAD-02 — A reply from an earlier query phase is accepted by its successor
+
+- **Source:** `query.rs` continuation/identity handling, `handler.rs`, and `behaviour.rs`.
+  **Witness:** [rpc.rs][kad-rpc-witness], `BOOTSTRAP previous_phase_response_accepted`.
+- **Failure:** start bootstrap with an RPC outstanding; call the public query `finish()`; poll the
+  continuation; deliver the old phase's reply. The reused public query ID lets the reply update the
+  new phase: `previous_phase_response_accepted=true`.
+- **Impact:** a completed phase's response is attributed to a different active phase. The witness
+  uses the public finish/continuation path; it does not assert unsafe normal iterator completion.
+- **Private fix / observed result:** retain the public ID but issue a fresh internal generation for
+  every phase and carry it through handler contexts. The old reply is rejected. The normal two-phase
+  PUT witness still retains its public ID and succeeds on a matching store-phase acknowledgement.
+- **Prior public context:** [merged #4971](https://github.com/libp2p/rust-libp2p/pull/4971) fixes
+  concurrent RPC bookkeeping under a shared query ID, not late cross-phase acceptance.
+  [Merged #1567](https://github.com/libp2p/rust-libp2p/pull/1567) deliberately retained public IDs
+  across phases; public ID stability itself is not the defect.
+
+#### KAD-03 — Duplicate custom destinations inflate the PUT quorum denominator
+
+- **Source:** `behaviour.rs::put_record_to` and the deduplicating fixed-peer iterator.
+  **Witnesses:** [rpc.rs][kad-rpc-witness] and [records_behaviour.rs][kad-record-behaviour-witness].
+- **Failure:** call `put_record_to` with `[P, P]` and `Quorum::All`. Upstream computes `required=2`
+  from two input entries, but contacts the one distinct peer once. Even its matching acknowledgement
+  leaves `quorum_all_succeeded=false`.
+- **Impact:** an otherwise successful write to every distinct requested destination cannot satisfy
+  the requested quorum.
+- **Private fix / observed result:** deduplicate destinations before computing quorum and reuse that
+  buffer for the iterator. The witness has `required=1` and `quorum_all_succeeded=true`.
+  Ordinary replication-factor quorum semantics are intentionally unchanged.
+
+#### KAD-04 — Maintenance acts on obsolete record/provider snapshots
+
+- **Source:** `jobs.rs`, `PutRecordJob` and `AddProviderJob`.
+  **Witness:** [records_jobs.rs][kad-job-witness], reached by `--records`.
+- **Failure A:** collect an expiring record snapshot, replace the stored record at the same key with
+  a fresh value, then poll the old snapshot at expiry. Upstream removes the replacement:
+  `RECORD_JOB stale_expired_snapshot: replacement_survives=false`. The corresponding provider
+  replacement is also deleted.
+- **Failure B:** remove the local provider after its snapshot is collected. The queued job still
+  emits it: `PROVIDER_JOB stopped_after_snapshot: emitted=true`.
+- **Failure C:** replace provider addresses after collection. The old snapshot is still emitted:
+  `PROVIDER_JOB replaced_addresses: stale_emitted=true`.
+- **Impact:** fresh local data can be deleted; pending local publication can outlive a stop or a
+  replacement. The stop case is not a claim that already-sent remote advertisements can be revoked.
+- **Private fix / observed result:** compare the full current entry before emission or removal,
+  including provider expiry and addresses. Replacements survive; stopped/stale provider snapshots
+  are not emitted.
+- **Prior public context:** [open #4817](https://github.com/libp2p/rust-libp2p/issues/4817) discusses
+  snapshot allocation; [merged #5980](https://github.com/libp2p/rust-libp2p/pull/5980) discusses
+  provider garbage collection. Neither reviewed discussion reports these replacement/stop sequences.
+
+#### KAD-05 — Wire TTL conversion loses finite lifetime information
+
+- **Source:** `protocol.rs::record_to_proto` / `record_from_proto`.
+  **Witness:** [records_protocol.rs][kad-wire-witness], reached by `--records`.
+- **Failure A:** encode a record with about 800 ms of remaining lifetime. Flooring to whole seconds
+  produces `ttl=0`, whose decoded meaning is unbounded: `finite=false`.
+- **Failure B:** encode a lifetime greater than `u32::MAX` seconds. The unchecked narrowing wraps;
+  the recorded large-lifetime witness encoded `ttl=8` instead of saturating.
+- **Impact:** a finite record can become unbounded on decode, or a very long lifetime can become
+  short. Actual subsequent retention also depends on the receiver's local TTL policy.
+- **Private fix / observed result:** ceil finite TTLs to seconds and saturate at `u32::MAX`.
+  The subsecond witness produces `ttl=1 finite=true`; the large witness produces `4294967295`.
+  Only an unbounded lifetime encodes zero.
+- **Prior public context:** [merged #1492](https://github.com/libp2p/rust-libp2p/pull/1492) fixed a
+  different overflow in distance-based right shifting. TTL is a Rust-specific wire extension
+  introduced by [#1189](https://github.com/libp2p/rust-libp2p/pull/1189); this finding concerns its
+  lifetime-preservation semantics, not a claimed shared TTL contract across all implementations.
+
+#### KAD-06 — Disabling local TTL erases a received finite expiry
+
+- **Source:** `behaviour.rs::record_received`.
+  **Witness:** [records_witness.rs][kad-record-witness], `RECORD_INBOUND` in `--records`.
+- **Failure:** configure `record_ttl=None`, use unfiltered storage, and receive a record expiring in
+  60 seconds. Upstream stores it but changes the deadline to unbounded:
+  `filtered=false ack=true stored=true ... finite=false`.
+- **Impact:** “no additional local TTL cap” becomes “discard the sender's finite expiry.”
+  This is distinct from the wire-rounding error in KAD-05.
+- **Private fix / observed result:** preserve the inbound deadline when there is no local cap;
+  otherwise use the earlier deadline. The same witness stores `finite=true`.
+  Filtered records remain offered to the application rather than automatically stored.
+
+#### KAD-07 — Local provider registration succeeds without retaining publication intent
+
+- **Source:** `record/store/memory.rs::add_provider` and `behaviour.rs::start_providing`.
+  **Witness:** [records_witness.rs][kad-record-witness], `PROVIDER_SATURATION` in `--records`.
+- **Failure:** set per-key provider capacity to one, fill it with a remote provider, then call
+  `start_providing` locally. Upstream returns success while retaining no local provider entry:
+  `started=true local_intent_retained=false`.
+- **Impact:** the caller believes local publication was registered, but the `provided` index has
+  no corresponding entry for subsequent republication.
+- **Private fix / observed result:** return `MaxProvidersPerKey` for a new local provider that
+  cannot be retained. The witness gets `started=false`; existing remote entries are not evicted.
+- **Prior public context / qualification:** [merged #5536](https://github.com/libp2p/rust-libp2p/pull/5536)
+  deliberately keeps old providers and drops newcomers. That policy is known and remains intact
+  for remote announcements. The finding is the local success/intent mismatch, not newcomer dropping
+  in general; upstream agreement on that API interpretation has not been obtained.
+
+#### KAD-08 — Nearest enumeration visits bucket zero twice
+
+- **Source:** `kbucket.rs::ClosestBucketsIter`.
+  **Witness:** [routing_source.rs][kad-routing-witness], reached by `--routing`.
+- **Failure:** install a key at XOR distance one and enumerate toward it. Upstream visits bucket zero
+  twice, produces a 257-entry bucket schedule, and returns that key twice:
+  `routing-distance-one count=2 bucket0_visits=2`.
+- **Impact:** the nearest-peer enumeration violates uniqueness.
+- **Private fix / observed result:** handle a bucket-zero starting point without revisiting it.
+  The schedule has 256 entries and the witness prints `count=1 bucket0_visits=1`.
+- **Reachability qualification:** this uses synthetic `KeyBytes` hash geometry, not a found pair of
+  naturally SHA-256-hashed peer IDs at distance one. A practical network trigger was not established.
+
+#### KAD-09 — Replacing an address can introduce duplicates
+
+- **Source:** `addresses.rs::Addresses::replace`.
+  **Witness:** [routing_addresses_source.rs][kad-address-witness], reached by `--routing`.
+- **Failure:** start with `[A, B]`, then replace A with the already-present B. Upstream returns success
+  but leaves `[B, B]`.
+- **Impact:** address-set uniqueness is lost. The witness also observes changed last-address removal
+  semantics: removing B reports success while another B remains.
+- **Private fix / observed result:** remove A when B already exists, leaving `[B]`; the existing rule
+  prohibiting removal of the last address then applies.
+- **Prior public context:** [merged #4816](https://github.com/libp2p/rust-libp2p/pull/4816) corrected
+  `Addresses::remove` for an absent address, a different failure from replacement introducing duplicates.
+
+#### KAD-10 — Disjoint callback result and cache ignore an accepting nonowner
+
+- **Source:** `query/peers/closest/disjoint.rs::on_success` / `on_failure`.
+  **Witness:** [disjoint_source.rs][kad-disjoint-witness], `--disjoint-traces`.
+- **Failure:** use `k=1`, two paths and seeds A/B. A discovers nearer C on its owning path. The other
+  path finishes on A while the first still waits for B/C. B's owner is now finished, but the nonowner
+  still accepts B's callback. Upstream updates that child yet returns `success:false` or
+  `failure:false`, and leaves the shared response cache at `W` (waiting).
+- **Observed original/corrected comparison:** the success trace changes the nonowner states to
+  `[W,S,S]` in both variants, but only the corrected version returns true and caches `S`.
+  The failure trace changes them to `[W,S,F]`; only the corrected version returns true and caches `F`.
+- **Private fix:** return the disjunction of actual child acceptances and cache the first accepted
+  outcome once. Continue passing referrals only to the owner.
+- **Attribution boundary:** untouched upstream still delivers the matching GET payload in the
+  [RPC witness][kad-rpc-witness]. Dropping that payload occurred only after our first acceptance
+  guard trusted the incorrect boolean; that regression is recorded separately below.
+  The public issue search above did not separately establish novelty for this iterator API case.
+
+#### Reproducing the logged findings
+
+First run the integrated gate in “Fidelity boundary and reproduction” below; it builds both variants
+and runs KAD-01 through KAD-09 and the whole-behaviour disjoint payload check. The individual commands
+are then available from the repository root:
+
+```bash
+base=scripts/bench/libp2p-kad/target
+for variant in integration integration-fixed; do
+    exe="$base/$variant/target/debug/kad-integration-witness"
+    "$exe"             # RPC binding, phases, custom quorum, disjoint payload
+    "$exe" --records   # TTL, maintenance, inbound expiry, provider capacity
+    "$exe" --routing   # bucket-zero and address uniqueness
+    printf '%s\n' \
+      '1:2:2,3|n:0:5|n:0:5|n:0:5|s:2:1|n:0:5|n:0:5|s:3:-|r' \
+      '1:2:2,3|n:0:5|n:0:5|n:0:5|s:2:1|n:0:5|n:0:5|f:3|r' \
+      | "$exe" --disjoint-traces
+done
+```
+
+The last two inputs are KAD-10's success/failure traces, using fixture ranks C=1, A=2, B=3.
+Their penultimate snapshots expose the callback boolean and shared cached response described above.
+The lifecycle differential gate also retains these traces against the corrected source.
+
+#### Historical findings and mistakes in our own work — not new upstream bugs
+
+- **HIST-01: #4932.** Already fixed upstream; originally catalogued in Zihao's survey. Our historical
+  parent/fix witness reproduces its progress/capacity difference, not unsafe normal completion.
+- **OWN-01: disjoint payload loss after adding the response guard.** KAD-10's false callback result
+  made our initial corrected `Behaviour` discard a valid GET record accepted by a nonowner path.
+  The intermediate fork printed `matching_record_delivered=false`; untouched upstream and the final
+  corrected fork print `true`. This was our regression, fixed before `09b1ea65`, not a claim that
+  original upstream discarded that payload.
+- **OWN-02: requiring identical source/received record expiry.** Our initial retrieval composition
+  used full-record equality across TTL encoding and receipt. Relative TTL rebasing invalidates that
+  premise for ordinary finite records. The correction relates content separately from per-peer
+  send/receive clocks and permits distinct repair deadlines. This was a specification/composition
+  mistake, not an upstream defect.
+- **Additional corrective boundaries, not independently reproduced findings:** fail-stop query-ID
+  allocation avoids wraparound reuse; maintenance separates outgoing default publication expiry
+  from an originally unbounded stored record. They are covered by the corrected contracts, but are
+  not counted here as additional original-source executable counterexamples.
+- **Not bugs claimed by this work:** a PUT ACK is not proof of storage, a provider advertisement
+  completion is not remote confirmation, and local `stop_providing` cannot revoke messages already
+  received by other nodes.
+
+[kad-rpc-witness]: ../../../../scripts/bench/libp2p-kad/integration/rpc.rs
+[kad-record-behaviour-witness]: ../../../../scripts/bench/libp2p-kad/integration/records_behaviour.rs
+[kad-job-witness]: ../../../../scripts/bench/libp2p-kad/integration/records_jobs.rs
+[kad-wire-witness]: ../../../../scripts/bench/libp2p-kad/integration/records_protocol.rs
+[kad-record-witness]: ../../../../scripts/bench/libp2p-kad/integration/records_witness.rs
+[kad-routing-witness]: ../../../../scripts/bench/libp2p-kad/integration/routing_source.rs
+[kad-address-witness]: ../../../../scripts/bench/libp2p-kad/integration/routing_addresses_source.rs
+[kad-disjoint-witness]: ../../../../scripts/bench/libp2p-kad/integration/disjoint_source.rs
+
 ### Local contracts
 
 The Verus ports are in `src/ports/libp2p_kad/`. These are explicit ports with ghost instrumentation,
