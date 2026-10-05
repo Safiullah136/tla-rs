@@ -63,7 +63,7 @@ impl<T> Key<T> {
     ///
     /// The preimage of type `T` is preserved. See [`Key::preimage`] and
     /// [`Key::into_preimage`].
-    #[verifier::external] // [port, K2] not yet verified
+    #[verifier::external_body] // [port, K2] hashes the preimage (SHA-256, a shim); signature-level
     pub fn new(preimage: T) -> Key<T>
     where
         T: Borrow<[u8]>,

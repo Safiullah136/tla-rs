@@ -132,6 +132,7 @@ impl Default for KBucketConfig { // [port, K2] outside `verus!`: `K_VALUE` is a 
     }
 }
 
+verus! { // [port, K2]
 /// A `KBucketsTable` represents a Kademlia routing table.
 #[derive(Debug, Clone)]
 pub(crate) struct KBucketsTable<TKey, TVal> {
@@ -145,6 +146,7 @@ pub(crate) struct KBucketsTable<TKey, TVal> {
     /// entries since the last call to [`KBucketsTable::take_applied_pending`].
     applied_pending: VecDeque<AppliedPending<TKey, TVal>>,
 }
+} // verus! [port, K2]
 
 /// A (type-safe) index into a `KBucketsTable`, i.e. a non-negative integer in the
 /// interval `[0, NUM_BUCKETS)`.
@@ -211,10 +213,51 @@ where
         }
     }
 
+}
+
+verus! { // [port, K2]
+impl<TKey, TVal> KBucketsTable<TKey, TVal>
+where
+    TKey: Clone + AsRef<KeyBytes>,
+    TVal: Clone,
+{
     /// Returns the local key.
     pub(crate) fn local_key(&self) -> &TKey {
         &self.local_key
     }
+
+    /// Counts the number of nodes between the local node and the node
+    /// closest to `target`.
+    ///
+    /// The number of nodes between the local node and the target are
+    /// calculated by backtracking from the target towards the local key.
+    #[verifier::external_body] // [port, K2] walks the buckets through iterators; signature-level
+    pub(crate) fn count_nodes_between<T>(&mut self, target: &T) -> usize
+    where
+        T: AsRef<KeyBytes>,
+    {
+        let local_key = self.local_key.clone();
+        let distance = target.as_ref().distance(&local_key);
+        let mut iter = ClosestBucketsIter::new(distance).take_while(|i| i.get() != 0);
+        if let Some(i) = iter.next() {
+            let num_first = self.buckets[i.get()]
+                .iter()
+                .filter(|(n, _)| n.key.as_ref().distance(&local_key) <= distance)
+                .count();
+            let num_rest: usize = iter.map(|i| self.buckets[i.get()].num_entries()).sum();
+            num_first + num_rest
+        } else {
+            0
+        }
+    }
+}
+} // verus! [port, K2]
+
+impl<TKey, TVal> KBucketsTable<TKey, TVal>
+where
+    TKey: Clone + AsRef<KeyBytes>,
+    TVal: Clone,
+{
 
     /// Returns an `Entry` for the given key, representing the state of the entry
     /// in the routing table.
@@ -328,29 +371,6 @@ where
         }
     }
 
-    /// Counts the number of nodes between the local node and the node
-    /// closest to `target`.
-    ///
-    /// The number of nodes between the local node and the target are
-    /// calculated by backtracking from the target towards the local key.
-    pub(crate) fn count_nodes_between<T>(&mut self, target: &T) -> usize
-    where
-        T: AsRef<KeyBytes>,
-    {
-        let local_key = self.local_key.clone();
-        let distance = target.as_ref().distance(&local_key);
-        let mut iter = ClosestBucketsIter::new(distance).take_while(|i| i.get() != 0);
-        if let Some(i) = iter.next() {
-            let num_first = self.buckets[i.get()]
-                .iter()
-                .filter(|(n, _)| n.key.as_ref().distance(&local_key) <= distance)
-                .count();
-            let num_rest: usize = iter.map(|i| self.buckets[i.get()].num_entries()).sum();
-            num_first + num_rest
-        } else {
-            0
-        }
-    }
 }
 
 /// An iterator over (some projection of) the closest entries in a

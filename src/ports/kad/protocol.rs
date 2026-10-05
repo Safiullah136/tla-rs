@@ -56,6 +56,7 @@ pub(crate) const DEFAULT_PROTO_NAME: StreamProtocol = StreamProtocol::new("/ipfs
 pub(crate) const DEFAULT_MAX_PACKET_SIZE: usize = 16 * 1024;
 /// The default timeout of outbound_substreams to be 10 (seconds).
 const DEFAULT_SUBSTREAMS_TIMEOUT_S: Duration = Duration::from_secs(10);
+verus! { // [port, K2]
 /// Status of our connection to a node reported by the Kademlia protocol.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Hash)]
 pub enum ConnectionType {
@@ -68,6 +69,7 @@ pub enum ConnectionType {
     /// Sender tried to connect to peer but failed.
     CannotConnect = 3,
 }
+} // verus! [port, K2]
 
 impl From<proto::ConnectionType> for ConnectionType {
     fn from(raw: proto::ConnectionType) -> ConnectionType {
@@ -93,6 +95,7 @@ impl From<ConnectionType> for proto::ConnectionType {
     }
 }
 
+verus! { // [port, K2]
 /// Information about a peer, as known by the sender.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KadPeer {
@@ -103,6 +106,7 @@ pub struct KadPeer {
     /// How the sender is connected to that remote.
     pub connection_ty: ConnectionType,
 }
+} // verus! [port, K2]
 
 // Builds a `KadPeer` from a corresponding protobuf message.
 impl TryFrom<proto::Peer> for KadPeer {
@@ -151,6 +155,7 @@ impl From<KadPeer> for proto::Peer {
 // TODO: if, as suspected, we can confirm with Protocol Labs that each open Kademlia substream does
 //       only one request, then we can change the output of the `InboundUpgrade` and
 //       `OutboundUpgrade` to be just a single message
+verus! { // [port, K2]
 #[derive(Debug, Clone)]
 pub struct ProtocolConfig {
     protocol_names: Vec<StreamProtocol>,
@@ -159,6 +164,7 @@ pub struct ProtocolConfig {
     /// Specifies the outbound_substreams timeout in seconds
     substreams_timeout_s: Duration,
 }
+} // verus! [port, K2]
 
 impl ProtocolConfig {
     /// Builds a new `ProtocolConfig` with the given protocol name.
@@ -568,6 +574,8 @@ fn proto_to_resp_msg(message: proto::Message) -> Result<KadResponseMsg, io::Erro
 }
 
 verus! { // [port, K2] the record TTL conversion (KG7's exception to the trusted codec)
+
+broadcast use crate::ports::kad::shims::web_time::axiom_max_dur_secs; // [port, K2]
 
 fn record_from_proto(record: proto::Record) -> Result<Record, io::Error> {
     let key = record::Key::from(record.key);

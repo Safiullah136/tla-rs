@@ -37,6 +37,7 @@ use peers::{
 };
 use crate::ports::kad::shims::smallvec::SmallVec;
 use crate::ports::kad::shims::web_time::Instant;
+use vstd::prelude::*; // [port, K2]
 
 use crate::ports::kad::{
     ALPHA_VALUE, K_VALUE, QueryInfo,
@@ -50,11 +51,14 @@ use crate::ports::kad::{
 /// Internally, a `Query` is in turn driven by an underlying `QueryPeerIter`
 /// that determines the peer selection strategy, i.e. the order in which the
 /// peers involved in the query should be contacted.
+verus! { // [port, K2] opaque to the verifier (a field of `Behaviour`)
+#[verifier::external_body]
 pub(crate) struct QueryPool {
     next_id: usize,
     config: QueryConfig,
     queries: FnvHashMap<QueryId, Query>,
 }
+} // verus! [port, K2]
 
 /// The observable states emitted by [`QueryPool::poll`].
 pub(crate) enum QueryPoolState<'a> {
@@ -79,10 +83,19 @@ impl QueryPool {
         }
     }
 
+}
+
+verus! { // [port, K2]
+impl QueryPool {
     /// Gets a reference to the `QueryConfig` used by the pool.
+    #[verifier::external_body] // [port, K2] reads the opaque pool
     pub(crate) fn config(&self) -> &QueryConfig {
         &self.config
     }
+}
+} // verus! [port, K2]
+
+impl QueryPool {
 
     /// Returns an iterator over the queries in the pool.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Query> {
@@ -241,8 +254,10 @@ impl QueryPool {
 }
 
 /// Unique identifier for an active query.
+verus! { // [port, K2]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
 pub struct QueryId(usize);
+} // verus! [port, K2]
 
 impl std::fmt::Display for QueryId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -251,6 +266,7 @@ impl std::fmt::Display for QueryId {
 }
 
 /// The configuration for queries in a `QueryPool`.
+verus! { // [port, K2]
 #[derive(Debug, Clone)]
 pub(crate) struct QueryConfig {
     /// Timeout of a single query.
@@ -270,6 +286,7 @@ pub(crate) struct QueryConfig {
     /// See [`crate::ports::kad::behaviour::Config::disjoint_query_paths`] for details.
     pub(crate) disjoint_query_paths: bool,
 }
+} // verus! [port, K2]
 
 impl Default for QueryConfig {
     fn default() -> Self {
@@ -468,6 +485,7 @@ impl Query {
 }
 
 /// Execution statistics of a query.
+verus! { // [port, K2]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueryStats {
     requests: u32,
@@ -476,6 +494,7 @@ pub struct QueryStats {
     start: Option<Instant>,
     end: Option<Instant>,
 }
+} // verus! [port, K2]
 
 impl QueryStats {
     pub fn empty() -> Self {

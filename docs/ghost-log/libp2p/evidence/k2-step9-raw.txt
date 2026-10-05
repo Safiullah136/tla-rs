@@ -1,0 +1,26 @@
+# K2 step 9: Verus on the unchanged record_received / provider_received, no contract
+# pinned Verus 0.2026.08.02, 2026-10-05; command: verus --crate-type=dylib src/lib.rs --verify-module ports::kad::behaviour
+error: precondition not satisfied
+    --> src/ports/kad/behaviour.rs:1920:24
+     |
+1920 |             .map(|ttl| now + exp_decrease(ttl, num_beyond_k));
+     |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+    --> vstd/std_specs/ops.rs:68:24
+     |
+     = note: failed precondition
+
+error: precondition not satisfied
+    --> src/ports/kad/behaviour.rs:2013:61
+     |
+2013 |                 expires: self.provider_record_ttl.map(|ttl| Instant::now() + ttl),
+     |                                                             ^^^^^^^^^^^^^^^^^^^^
+     |
+    --> vstd/std_specs/ops.rs:68:24
+     |
+     = note: failed precondition
+
+verification results:: 33 verified, 2 errors (partial verification with `--verify-*`)
+error: aborting due to 2 previous errors; 109 warnings emitted
+
+verification results:: 33 verified, 2 errors (partial verification with `--verify-*`)

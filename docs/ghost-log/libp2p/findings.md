@@ -7,8 +7,8 @@
 >
 > §1 is the log as recorded with the first cut. §2 replays every witness on the newest upstream code,
 > §3 weighs each finding, and §4 states what the current proof does and does not show about how they
-> were found. §5 records the findings made since on the unmodified port (`port-audit.md`): KAD-11 and
-> KAD-12 (K2, 2026-10-05).
+> were found. §5 records the findings made since on the unmodified port (`port-audit.md`): KAD-11 to
+> KAD-13 (K2, 2026-10-05).
 
 ## 1. The findings log, as recorded with the first cut
 
@@ -295,6 +295,7 @@ worth fixing is a separate question.
 | Contested | KAD-07 | upstream deliberately drops newcomers to a full provider list (#5536); whether a local `start_providing` must then fail rather than report success is a question of how the API is read |
 | | KAD-11 | a zero or overflowing job interval passed to a public `Config` setter panics the node (§5). Configuration only, not remote; the zero case was already noted downstream |
 | | KAD-12 | an overflowing bucket pending timeout passed to `Config::set_kbucket_pending_timeout` panics the node the next time a confirmed peer meets a full bucket (§5). The value is local configuration, the moment is chosen by remote peers; no prior record found |
+| | KAD-13 | an overflowing record or provider TTL passed to `Config::set_record_ttl` / `set_provider_record_ttl` lets any remote peer panic the node with an ordinary PUT_VALUE or ADD_PROVIDER request (§5). The heaviest of the K2 findings; no prior record found |
 | Latent, not reachable in practice | KAD-08 | routing-table keys are SHA-256 hashes; a peer at XOR distance one from the local key needs a hash that differs from ours in the last bit only. The witness uses constructed keys |
 
 For a paper: KAD-01, -02, -04, -05 and -06 as the main findings, KAD-09, -10 and -03 as minor ones,
@@ -411,5 +412,45 @@ obligation first and the witness second, in the order they happened.
   invariant, before the verifier ran; the verifier then required the clause, the negative check confirmed it,
   and the witness was written last.
 
+### KAD-13 — An overflowing record or provider TTL lets any peer panic the node
+
+- **Source:** `behaviour.rs::record_received`, `now + exp_decrease(ttl, num_beyond_k)`, and
+  `behaviour.rs::provider_received`, `Instant::now() + ttl`. The TTLs come unchecked from
+  `Config::set_record_ttl` and `Config::set_provider_record_ttl`. Both functions run on every inbound
+  PUT_VALUE and ADD_PROVIDER request.
+  **Witness:** [remote_ttl/main.rs][kad-remote-ttl-witness], `bash scripts/bench/libp2p-kad/remote_ttl/run.sh`.
+- **The obligation (K2 step 9), verifier first.** With both functions moved into `verus!` unchanged and no
+  contract, the verifier rejects exactly two expressions and nothing else in them: "precondition not
+  satisfied" at `now + exp_decrease(ttl, num_beyond_k)` and at `Instant::now() + ttl` (`Instant + Duration`
+  panics on overflow). Giving `Behaviour` the invariant that both configured TTLs are bounded, and
+  `exp_decrease` the contract that it never lengthens its argument, both functions verify. The setters store any
+  `Duration`, so `Behaviour::with_config` cannot establish the invariant; that call site is where the verifier
+  will report the caller's side once it enters `verus!`.
+- **Failure (witnessed).** Two in-memory swarms (libp2p-swarm-test) with identify and Kademlia. B dials X and
+  adds X to its routing table, then calls `put_record` (or `start_providing`) for some key: X, B's only peer,
+  receives a PUT_VALUE (or ADD_PROVIDER) request. With X's record TTL (or provider TTL) set to `Duration::MAX`,
+  X panics while computing the record's expiry: `overflow when adding duration to instant` at `behaviour.rs:1866`
+  (records) and `behaviour.rs:1959` (providers). The control runs (default TTLs) show X receiving and processing
+  the same requests (`Event::InboundRequest::PutRecord` / `AddProvider`) without panicking.
+- **Reproduced on:** the pin `4c083786` and `master` `2e3407e8`; `behaviour.rs` is byte-identical in the 0.49.0
+  release.
+- **Weight.** The trigger is any remote peer sending an ordinary request; the misconfiguration only has to be
+  present. A huge TTL is a plausible way to ask for "records never expire locally", the more so since the
+  documented way, `None`, has its own defect (KAD-06: it erases a finite expiry received with the record). For
+  records, `exp_decrease` halves the TTL once per node beyond the replication factor between the local node and
+  the key, so very large tables can bring the value back under the limit; small and medium deployments cannot.
+- **Prior record.** A targeted search found no report for Kademlia. The same class was fixed elsewhere in
+  rust-libp2p: rendezvous capped remote TTLs before building an expiry timer
+  ([#6619](https://github.com/libp2p/rust-libp2p/pull/6619)), and gossipsub's remote backoff overflow is
+  [CVE-2026-34219](https://cvefeed.io/vuln/detail/CVE-2026-34219). Here the duration is local configuration and
+  the moment is chosen by any remote peer.
+- **Also on this setter.** `put_record` and `put_record_to` compute `Instant::now() + ttl` from the same record
+  TTL on a local API call. They are not in `verus!` yet (their iterator arguments need the T13-shell treatment),
+  so they are not counted here until the verifier has flagged them.
+- **Detection boundary.** An exec-safety obligation (K2). The sites were found by a scan for duration
+  arithmetic while choosing the next file; the verifier was then run on the unchanged functions, and its raw
+  output ([evidence/k2-step9-raw.txt](evidence/k2-step9-raw.txt)) named exactly these two expressions; the witness was written after.
+
 [kad-job-interval-witness]: ../../../scripts/bench/libp2p-kad/job_interval/main.rs
+[kad-remote-ttl-witness]: ../../../scripts/bench/libp2p-kad/remote_ttl/main.rs
 [kad-pending-timeout-witness]: ../../../scripts/bench/libp2p-kad/pending_timeout/main.rs

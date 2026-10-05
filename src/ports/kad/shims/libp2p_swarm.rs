@@ -6,18 +6,27 @@ use super::libp2p_core::{transport::PortUse, ConnectedPoint, Endpoint, Multiaddr
 use std::collections::HashSet;
 use std::task::{Context, Poll};
 use std::time::Duration;
+use vstd::prelude::*;
 
 // ---------------------------------------------------------------- identities and protocols
 
+verus! {
+/// [K2] Opaque to the verifier.
+#[verifier::external_body]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ConnectionId(usize);
+
+/// [K2] Opaque to the verifier (`Clone` is written out below the block).
+#[verifier::external_body]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StreamProtocol { inner: std::borrow::Cow<'static, str> }
+} // verus!
+impl Clone for StreamProtocol { fn clone(&self) -> StreamProtocol { StreamProtocol { inner: self.inner.clone() } } }
 impl ConnectionId {
     pub fn new_unchecked(id: usize) -> ConnectionId { ConnectionId(id) }
 }
 
 /// A protocol name (`StreamProtocol`); the crate accepts only names starting with `/`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct StreamProtocol { inner: std::borrow::Cow<'static, str> }
 impl StreamProtocol {
     pub const fn new(s: &'static str) -> StreamProtocol {
         match s.as_bytes() {
@@ -68,10 +77,15 @@ pub enum DialError {
 
 pub mod dial_opts {
     use super::{Multiaddr, PeerId};
+    use vstd::prelude::*;
     #[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
     pub enum PeerCondition { Disconnected, NotDialing, #[default] DisconnectedAndNotDialing, Always }
+    verus! {
+    /// [K2] Opaque to the verifier.
+    #[verifier::external_body]
     #[derive(Debug)]
     pub struct DialOpts { peer_id: Option<PeerId>, condition: PeerCondition, addresses: Vec<Multiaddr>, extend_addresses_through_behaviour: bool }
+    } // verus!
     impl DialOpts {
         pub fn peer_id(peer_id: PeerId) -> WithPeerId {
             WithPeerId { peer_id, condition: PeerCondition::default(), addresses: Vec::new(), extend: true }
@@ -87,8 +101,13 @@ pub mod dial_opts {
         }
     }
 }
+verus! {
+/// [K2] Opaque to the verifier.
+#[verifier::external_body]
 #[derive(Debug)]
 pub struct ListenOpts { _private: () }
+/// [K2] Opaque to the verifier.
+#[verifier::external_body]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct ListenerId(u64);
 
@@ -96,8 +115,8 @@ pub struct ListenerId(u64);
 
 #[derive(Debug, Clone)]
 pub enum NotifyHandler { One(ConnectionId), Any }
-#[derive(Debug, Clone, Default)]
-pub enum CloseConnection { One(ConnectionId), #[default] All }
+#[derive(Debug, Clone)]
+pub enum CloseConnection { One(ConnectionId), All }
 
 #[derive(Debug)]
 pub enum ToSwarm<TOutEvent, TInEvent> {
@@ -112,6 +131,21 @@ pub enum ToSwarm<TOutEvent, TInEvent> {
     CloseConnection { peer_id: PeerId, connection: CloseConnection },
     NewExternalAddrOfPeer { peer_id: PeerId, address: Multiaddr },
 }
+
+/// [K2] Opaque to the verifier (`Clone` and `Default` are written out below the block).
+#[verifier::external_body]
+#[derive(Debug)]
+pub struct ExternalAddresses { addresses: Vec<Multiaddr> }
+/// [K2] Opaque to the verifier (`Clone` and `Default` are written out below the block).
+#[verifier::external_body]
+#[derive(Debug)]
+pub struct ListenAddresses { addresses: HashSet<Multiaddr> }
+} // verus!
+impl Default for CloseConnection { fn default() -> CloseConnection { CloseConnection::All } }
+impl Clone for ExternalAddresses { fn clone(&self) -> Self { ExternalAddresses { addresses: self.addresses.clone() } } }
+impl Default for ExternalAddresses { fn default() -> Self { ExternalAddresses { addresses: Vec::new() } } }
+impl Clone for ListenAddresses { fn clone(&self) -> Self { ListenAddresses { addresses: self.addresses.clone() } } }
+impl Default for ListenAddresses { fn default() -> Self { ListenAddresses { addresses: HashSet::new() } } }
 
 pub type THandler<B> = <B as NetworkBehaviour>::ConnectionHandler;
 pub type THandlerInEvent<B> = <THandler<B> as ConnectionHandler>::FromBehaviour;
@@ -184,8 +218,6 @@ pub struct ExternalAddrExpired<'a> { pub addr: &'a Multiaddr }
 pub struct NewExternalAddrOfPeer<'a> { pub peer_id: PeerId, pub addr: &'a Multiaddr }
 
 /// The node's confirmed external addresses, newest first (the crate's `ExternalAddresses`).
-#[derive(Debug, Clone, Default)]
-pub struct ExternalAddresses { addresses: Vec<Multiaddr> }
 impl ExternalAddresses {
     pub fn iter(&self) -> std::slice::Iter<'_, Multiaddr> { self.addresses.iter() }
     pub fn as_slice(&self) -> &[Multiaddr] { &self.addresses }
@@ -213,8 +245,6 @@ impl ExternalAddresses {
     }
 }
 /// The node's listen addresses (the crate's `ListenAddresses`).
-#[derive(Debug, Clone, Default)]
-pub struct ListenAddresses { addresses: HashSet<Multiaddr> }
 impl ListenAddresses {
     pub fn iter(&self) -> std::collections::hash_set::Iter<'_, Multiaddr> { self.addresses.iter() }
     pub fn on_swarm_event(&mut self, event: &FromSwarm) -> bool {

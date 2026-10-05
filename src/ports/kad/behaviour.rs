@@ -48,6 +48,8 @@ use crate::ports::kad::shims::libp2p_swarm::{
 use crate::ports::kad::shims::thiserror::Error;
 use crate::ports::kad::shims::tracing::Level;
 use crate::ports::kad::shims::web_time::Instant;
+use vstd::prelude::*; // [port, K2]
+use crate::ports::kad::shims::web_time::bounded_dur; // [port, K2]
 
 pub use crate::ports::kad::query::QueryStats;
 use crate::ports::kad::{
@@ -66,6 +68,7 @@ use crate::ports::kad::{
     },
 };
 
+verus! { // [port, K2] the behaviour state
 /// `Behaviour` is a `NetworkBehaviour` that implements the libp2p
 /// Kademlia protocol.
 pub struct Behaviour<TStore> {
@@ -128,6 +131,15 @@ pub struct Behaviour<TStore> {
     bootstrap_status: bootstrap::Status,
 }
 
+impl<TStore> Behaviour<TStore> {
+    /// [port, K2] The configured lifetimes can be added to a clock reading.
+    pub(crate) closed spec fn wf(&self) -> bool {
+        bounded_opt(self.record_ttl) && bounded_opt(self.provider_record_ttl)
+    }
+}
+} // verus! [port, K2]
+
+verus! { // [port, K2] 
 /// The configurable strategies for the insertion of peers
 /// and their addresses into the k-buckets of the Kademlia
 /// routing table.
@@ -151,7 +163,9 @@ pub enum BucketInserts {
     /// > as well as the network addresses).
     Manual,
 }
+} // verus! [port, K2]
 
+verus! { // [port, K2] 
 /// The configurable filtering strategies for the acceptance of
 /// incoming records.
 ///
@@ -175,6 +189,7 @@ pub enum StoreInserts {
     /// be retrieved via [`Behaviour::store_mut`].
     FilterBoth,
 }
+} // verus! [port, K2]
 
 /// The configuration for the `Kademlia` behaviour.
 ///
@@ -205,6 +220,7 @@ impl Default for Config {
     }
 }
 
+verus! { // [port, K2] 
 /// The configuration for Kademlia "write-back" caching after successful
 /// lookups via [`Behaviour::get_record`].
 #[derive(Debug, Clone)]
@@ -220,6 +236,7 @@ pub enum Caching {
     /// [`Behaviour::put_record_to`].
     Enabled { max_peers: u16 },
 }
+} // verus! [port, K2]
 
 impl Config {
     /// Builds a new `Config` with the given protocol name.
@@ -461,21 +478,25 @@ impl Config {
     }
 }
 
+verus! { // [port, K2] the behaviour's methods (those not yet verified are external)
 impl<TStore> Behaviour<TStore>
 where
     TStore: RecordStore + Send + 'static,
 {
     /// Creates a new `Kademlia` network behaviour with a default configuration.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn new(id: PeerId, store: TStore) -> Self {
         Self::with_config(id, store, Default::default())
     }
 
     /// Get the protocol name of this kademlia instance.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn protocol_names(&self) -> &[StreamProtocol] {
         self.protocol_config.protocol_names()
     }
 
     /// Creates a new `Kademlia` network behaviour with the given configuration.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn with_config(id: PeerId, store: TStore, config: Config) -> Self {
         let local_key = kbucket::Key::from(id);
 
@@ -524,6 +545,7 @@ where
     }
 
     /// Gets an iterator over immutable references to all running queries.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn iter_queries(&self) -> impl Iterator<Item = QueryRef<'_>> {
         self.queries.iter().filter_map(|query| {
             if !query.is_finished() {
@@ -535,6 +557,7 @@ where
     }
 
     /// Gets an iterator over mutable references to all running queries.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn iter_queries_mut(&mut self) -> impl Iterator<Item = QueryMut<'_>> {
         self.queries.iter_mut().filter_map(|query| {
             if !query.is_finished() {
@@ -546,6 +569,7 @@ where
     }
 
     /// Gets an immutable reference to a running query, if it exists.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn query(&self, id: &QueryId) -> Option<QueryRef<'_>> {
         self.queries.get(id).and_then(|query| {
             if !query.is_finished() {
@@ -557,6 +581,7 @@ where
     }
 
     /// Gets a mutable reference to a running query, if it exists.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn query_mut<'a>(&'a mut self, id: &QueryId) -> Option<QueryMut<'a>> {
         self.queries.get_mut(id).and_then(|query| {
             if !query.is_finished() {
@@ -582,6 +607,7 @@ where
     ///
     /// If the routing table has been updated as a result of this operation,
     /// a [`Event::RoutingUpdated`] event is emitted.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn add_address(&mut self, peer: &PeerId, address: Multiaddr) -> RoutingUpdate {
         // ensuring address is a fully-qualified /p2p multiaddr
         let Ok(address) = address.with_p2p(*peer) else {
@@ -662,6 +688,7 @@ where
     ///
     /// If the given peer or address is not in the routing table,
     /// this is a no-op.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn remove_address(
         &mut self,
         peer: &PeerId,
@@ -692,6 +719,7 @@ where
     ///
     /// Returns `None` if the peer was not in the routing table,
     /// not even pending insertion.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn remove_peer(
         &mut self,
         peer: &PeerId,
@@ -705,6 +733,7 @@ where
     }
 
     /// Returns an iterator over all non-empty buckets in the routing table.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn kbuckets(
         &mut self,
     ) -> impl Iterator<Item = kbucket::KBucketRef<'_, kbucket::Key<PeerId>, Addresses>> {
@@ -714,6 +743,7 @@ where
     /// Returns the k-bucket for the distance to the given key.
     ///
     /// Returns `None` if the given key refers to the local key.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn kbucket<K>(
         &mut self,
         key: K,
@@ -728,6 +758,7 @@ where
     ///
     /// The result of the query is delivered in a
     /// [`Event::OutboundQueryProgressed`] with `result` [`QueryResult::GetClosestPeers`].
+    #[verifier::external] // [port, K2] not yet verified
     pub fn get_closest_peers<K>(&mut self, key: K) -> QueryId
     where
         K: Into<kbucket::Key<K>> + Into<Vec<u8>> + Clone,
@@ -741,6 +772,7 @@ where
     ///
     /// The result of the query is delivered in a
     /// [`Event::OutboundQueryProgressed`] with `result` [`QueryResult::GetClosestPeers`].
+    #[verifier::external] // [port, K2] not yet verified
     pub fn get_n_closest_peers<K>(&mut self, key: K, num_results: NonZeroUsize) -> QueryId
     where
         K: Into<kbucket::Key<K>> + Into<Vec<u8>> + Clone,
@@ -753,6 +785,7 @@ where
         self.get_closest_peers_inner(key, capped_num_results)
     }
 
+    #[verifier::external] // [port, K2] not yet verified
     fn get_closest_peers_inner<K>(&mut self, key: K, num_results: NonZeroUsize) -> QueryId
     where
         K: Into<kbucket::Key<K>> + Into<Vec<u8>> + Clone,
@@ -770,6 +803,7 @@ where
 
     /// Returns all peers ordered by distance to the given key; takes peers from local routing table
     /// only.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn get_closest_local_peers<'a, K: Clone>(
         &'a mut self,
         key: &'a kbucket::Key<K>,
@@ -782,6 +816,7 @@ where
     ///
     /// Takes peers from local routing table only. Only returns number of peers equal to configured
     /// replication factor.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn find_closest_local_peers<'a, K: Clone>(
         &'a mut self,
         key: &'a kbucket::Key<K>,
@@ -798,6 +833,7 @@ where
     ///
     /// The result of this operation is delivered in a
     /// [`Event::OutboundQueryProgressed`] with `result` [`QueryResult::GetRecord`].
+    #[verifier::external] // [port, K2] not yet verified
     pub fn get_record(&mut self, key: record::Key) -> QueryId {
         let record = if let Some(record) = self.store.get(&key) {
             if record.is_expired(Instant::now()) {
@@ -868,6 +904,7 @@ where
     /// does not update the record's expiration in local storage, thus a given record
     /// with an explicit expiration will always expire at that instant and until then
     /// is subject to regular (re-)replication and (re-)publication.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn put_record(
         &mut self,
         mut record: Record,
@@ -908,6 +945,7 @@ where
     /// > method must be used to ensure the standard Kademlia
     /// > procedure of "caching" (i.e. storing) a found record at the closest
     /// > node to the key that _did not_ return it.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn put_record_to<I>(&mut self, mut record: Record, peers: I, quorum: Quorum) -> QueryId
     where
         I: ExactSizeIterator<Item = PeerId>,
@@ -945,6 +983,7 @@ where
     /// This is a _local_ operation. However, it also has the effect that
     /// the record will no longer be periodically re-published, allowing the
     /// record to eventually expire throughout the DHT.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn remove_record(&mut self, key: &record::Key) {
         // [port, T3-edition] let chain (edition 2024) -> nested `if`, same evaluation order
         if let Some(r) = self.store.get(key) {
@@ -955,6 +994,7 @@ where
     }
 
     /// Gets a mutable reference to the record store.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn store_mut(&mut self) -> &mut TStore {
         &mut self.store
     }
@@ -986,6 +1026,7 @@ where
     /// > when a new peer is inserted in the routing table.
     /// > This parameter is used to call [`Behaviour::bootstrap`] periodically and automatically
     /// > to ensure a healthy routing table.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn bootstrap(&mut self) -> Result<QueryId, NoKnownPeers> {
         let local_key = *self.kbuckets.local_key();
         let info = QueryInfo::Bootstrap {
@@ -1026,6 +1067,7 @@ where
     /// The results of the (repeated) provider announcements sent by this node are
     /// reported via [`Event::OutboundQueryProgressed`] with `result`
     /// [`QueryResult::StartProviding`].
+    #[verifier::external] // [port, K2] not yet verified
     pub fn start_providing(&mut self, key: record::Key) -> Result<QueryId, store::Error> {
         // Note: We store our own provider records locally without local addresses
         // to avoid redundant storage and outdated addresses. Instead these are
@@ -1053,6 +1095,7 @@ where
     ///
     /// This is a local operation. The local node will still be considered as a
     /// provider for the key by other nodes until these provider records expire.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn stop_providing(&mut self, key: &record::Key) {
         self.store
             .remove_provider(key, self.kbuckets.local_key().preimage());
@@ -1062,6 +1105,7 @@ where
     ///
     /// The result of this operation is delivered in a
     /// reported via [`Event::OutboundQueryProgressed`] with `result` [`QueryResult::GetProviders`].
+    #[verifier::external] // [port, K2] not yet verified
     pub fn get_providers(&mut self, key: record::Key) -> QueryId {
         let providers: HashSet<_> = self
             .store
@@ -1120,6 +1164,7 @@ where
     /// Setting a mode via this function disables this automatic behaviour and unconditionally
     /// operates in the specified mode. To reactivate the automatic configuration, pass [`None`]
     /// instead.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn set_mode(&mut self, mode: Option<Mode>) {
         match mode {
             Some(mode) => {
@@ -1139,10 +1184,12 @@ where
     }
 
     /// Get the [`Mode`] in which the DHT is currently operating.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn mode(&self) -> Mode {
         self.mode
     }
 
+    #[verifier::external] // [port, K2] not yet verified
     fn reconfigure_mode(&mut self) {
         if self.connections.is_empty() {
             return;
@@ -1170,6 +1217,7 @@ where
             );
     }
 
+    #[verifier::external] // [port, K2] not yet verified
     fn determine_mode_from_external_addresses(&mut self) {
         let old_mode = self.mode;
 
@@ -1221,6 +1269,7 @@ where
     }
 
     /// Processes discovered peers from a successful request in an iterative `Query`.
+    #[verifier::external] // [port, K2] not yet verified
     fn discovered<'a, I>(&'a mut self, query_id: &QueryId, source: &PeerId, peers: I)
     where
         I: Iterator<Item = &'a KadPeer> + Clone,
@@ -1244,6 +1293,7 @@ where
     }
 
     /// Collects all peers who are known to be providers of the value for a given `Multihash`.
+    #[verifier::external] // [port, K2] not yet verified
     fn provider_peers(&mut self, key: &record::Key, source: &PeerId) -> Vec<KadPeer> {
         self.store
             .providers(key)
@@ -1302,6 +1352,7 @@ where
     }
 
     /// Starts an iterative `ADD_PROVIDER` query for the given key.
+    #[verifier::external] // [port, K2] not yet verified
     fn start_add_provider(&mut self, key: record::Key, context: AddProviderContext) {
         let info = QueryInfo::AddProvider {
             context,
@@ -1314,6 +1365,7 @@ where
     }
 
     /// Starts an iterative `PUT_VALUE` query for the given record.
+    #[verifier::external] // [port, K2] not yet verified
     fn start_put_record(&mut self, record: Record, quorum: Quorum, context: PutRecordContext) {
         let quorum = quorum.eval(self.queries.config().replication_factor);
         let target = kbucket::Key::new(record.key.clone());
@@ -1328,6 +1380,7 @@ where
     }
 
     /// Updates the routing table with a new connection status and address of a peer.
+    #[verifier::external] // [port, K2] not yet verified
     fn connection_updated(
         &mut self,
         peer: PeerId,
@@ -1444,6 +1497,7 @@ where
     /// A new peer has been inserted in the routing table but we check if the routing
     /// table is currently small (less that `K_VALUE` peers are present) and only
     /// trigger a bootstrap in that case
+    #[verifier::external] // [port, K2] not yet verified
     fn bootstrap_on_low_peers(&mut self) {
         if self
             .kbuckets()
@@ -1456,6 +1510,7 @@ where
     }
 
     /// Handles a finished (i.e. successful) query.
+    #[verifier::external] // [port, K2] not yet verified
     fn query_finished(&mut self, q: Query) -> Option<Event> {
         let query_id = q.id();
         crate::ports::kad::shims::tracing::trace!(query=?query_id, "Query finished");
@@ -1694,6 +1749,7 @@ where
     }
 
     /// Handles a query that timed out.
+    #[verifier::external] // [port, K2] not yet verified
     fn query_timeout(&mut self, query: Query) -> Option<Event> {
         let query_id = query.id();
         crate::ports::kad::shims::tracing::trace!(query=?query_id, "Query timed out");
@@ -1840,7 +1896,10 @@ where
         connection: ConnectionId,
         request_id: RequestId,
         mut record: Record,
-    ) {
+    )
+        requires old(self).wf(), // [port, K2] contract
+        ensures self.wf(),
+    {
         if record.publisher.as_ref() == Some(self.kbuckets.local_key().preimage()) {
             // If the (alleged) publisher is the local node, do nothing. The record of
             // the original publisher should never change as a result of replication
@@ -1867,9 +1926,11 @@ where
         let num_between = self.kbuckets.count_nodes_between(&target);
         let k = self.queries.config().replication_factor.get();
         let num_beyond_k = (usize::max(k, num_between) - k) as u32;
-        let expiration = self
-            .record_ttl
-            .map(|ttl| now + exp_decrease(ttl, num_beyond_k));
+        // [port, K2, T3] `self.record_ttl.map(|ttl| now + exp_decrease(ttl, num_beyond_k))` -> a `match`
+        let expiration = match self.record_ttl {
+            Some(ttl) => Some(now + exp_decrease(ttl, num_beyond_k)),
+            None => None,
+        };
         // The smaller TTL prevails. Only if neither TTL is set is the record
         // stored "forever".
         record.expires = record.expires.or(expiration).min(expiration);
@@ -1957,12 +2018,16 @@ where
     }
 
     /// Processes a provider record received from a peer.
-    fn provider_received(&mut self, key: record::Key, provider: KadPeer) {
+    fn provider_received(&mut self, key: record::Key, provider: KadPeer)
+        requires old(self).wf(), // [port, K2] contract
+        ensures self.wf(),
+    {
         if &provider.node_id != self.kbuckets.local_key().preimage() {
             let record = ProviderRecord {
                 key,
                 provider: provider.node_id,
-                expires: self.provider_record_ttl.map(|ttl| Instant::now() + ttl),
+                // [port, K2, T3] `self.provider_record_ttl.map(|ttl| Instant::now() + ttl)` -> a `match`
+                expires: match self.provider_record_ttl { Some(ttl) => Some(Instant::now() + ttl), None => None },
                 addresses: provider.multiaddrs,
             };
             match self.record_filtering {
@@ -1989,6 +2054,7 @@ where
         }
     }
 
+    #[verifier::external] // [port, K2] not yet verified
     fn address_failed(&mut self, peer_id: PeerId, address: &Multiaddr) {
         let key = kbucket::Key::from(peer_id);
 
@@ -2029,6 +2095,7 @@ where
         }
     }
 
+    #[verifier::external] // [port, K2] not yet verified
     fn on_connection_established(
         &mut self,
         ConnectionEstablished {
@@ -2048,6 +2115,7 @@ where
         }
     }
 
+    #[verifier::external] // [port, K2] not yet verified
     fn on_address_change(
         &mut self,
         AddressChange {
@@ -2116,6 +2184,7 @@ where
         }
     }
 
+    #[verifier::external] // [port, K2] not yet verified
     fn on_dial_failure(&mut self, DialFailure { peer_id, error, .. }: DialFailure) {
         let Some(peer_id) = peer_id else { return };
 
@@ -2150,6 +2219,7 @@ where
         }
     }
 
+    #[verifier::external] // [port, K2] not yet verified
     fn on_connection_closed(
         &mut self,
         ConnectionClosed {
@@ -2172,6 +2242,7 @@ where
 
     /// Preloads a new [`Handler`] with requests that are waiting
     /// to be sent to the newly connected peer.
+    #[verifier::external] // [port, K2] not yet verified
     fn preload_new_handler(
         &mut self,
         handler: &mut Handler,
@@ -2191,11 +2262,16 @@ where
         }
     }
 }
+} // verus! [port, K2]
 
+verus! { // [port, K2]
 /// Exponentially decrease the given duration (base 2).
-fn exp_decrease(ttl: Duration, exp: u32) -> Duration {
+fn exp_decrease(ttl: Duration, exp: u32) -> (r: Duration)
+    ensures bounded_dur(ttl) ==> bounded_dur(r), // [port, K2] contract: never longer than `ttl`
+{
     Duration::from_secs(ttl.as_secs().checked_shr(exp).unwrap_or(0))
 }
+} // verus! [port, K2]
 
 impl<TStore> NetworkBehaviour for Behaviour<TStore>
 where
@@ -2714,6 +2790,7 @@ where
     }
 }
 
+verus! { // [port, K2] the events and results
 /// Peer Info combines a Peer ID with a set of multiaddrs that the peer is listening on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerInfo {
@@ -2734,6 +2811,7 @@ pub enum Quorum {
 
 impl Quorum {
     /// Evaluate the quorum w.r.t a given total (number of peers).
+    #[verifier::external] // [port, K2] not yet verified
     fn eval(&self, total: NonZeroUsize) -> NonZeroUsize {
         match self {
             Quorum::One => NonZeroUsize::new(1).expect("1 != 0"),
@@ -2761,6 +2839,7 @@ pub struct PeerRecord {
 ///
 /// See [`NetworkBehaviour::poll`].
 #[derive(Debug, Clone)]
+#[verifier::external_derive(Clone)] // [port, K2] the derived clone copies a tuple, which Verus does not model
 #[allow(clippy::large_enum_variant)]
 pub enum Event {
     /// An inbound request has been received and handled.
@@ -2848,6 +2927,7 @@ pub struct ProgressStep {
 }
 
 impl ProgressStep {
+    #[verifier::external] // [port, K2] not yet verified
     fn first() -> Self {
         Self {
             count: NonZeroUsize::new(1).expect("1 to be greater than 0."),
@@ -2855,12 +2935,14 @@ impl ProgressStep {
         }
     }
 
+    #[verifier::external] // [port, K2] not yet verified
     fn first_and_last() -> Self {
         let mut first = ProgressStep::first();
         first.last = true;
         first
     }
 
+    #[verifier::external] // [port, K2] not yet verified
     fn next(&self) -> Self {
         assert!(!self.last);
         let count = NonZeroUsize::new(self.count.get() + 1).expect("Adding 1 not to result in 0.");
@@ -3151,6 +3233,8 @@ impl AddProviderError {
     }
 }
 
+} // verus! [port, K2]
+
 impl From<kbucket::EntryView<kbucket::Key<PeerId>, Addresses>> for KadPeer {
     fn from(e: kbucket::EntryView<kbucket::Key<PeerId>, Addresses>) -> KadPeer {
         KadPeer {
@@ -3435,11 +3519,13 @@ pub enum RoutingUpdate {
     Failed,
 }
 
+verus! { // [port, K2] 
 #[derive(PartialEq, Copy, Clone, Debug)]
 pub enum Mode {
     Client,
     Server,
 }
+} // verus! [port, K2]
 
 impl fmt::Display for Mode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

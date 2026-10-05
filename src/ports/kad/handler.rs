@@ -34,6 +34,7 @@ use crate::ports::kad::shims::either::Either;
 use crate::ports::kad::shims::futures::{channel::oneshot, prelude::*, stream::SelectAll};
 use crate::ports::kad::shims::libp2p_core::{ConnectedPoint, upgrade};
 use crate::ports::kad::shims::libp2p_identity::PeerId;
+use vstd::prelude::*; // [port, K2]
 use crate::ports::kad::shims::libp2p_swarm::{
     ConnectionHandler, ConnectionHandlerEvent, Stream, StreamUpgradeError, SubstreamProtocol,
     SupportedProtocols,
@@ -317,6 +318,7 @@ impl error::Error for HandlerQueryErr {
     }
 }
 
+verus! { // [port, K2]
 /// Event to send to the handler.
 #[derive(Debug)]
 pub enum HandlerIn {
@@ -432,6 +434,7 @@ pub struct RequestId {
 /// Unique identifier for a connection.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 struct UniqueConnecId(u64);
+} // verus! [port, K2]
 
 impl Handler {
     pub fn new(

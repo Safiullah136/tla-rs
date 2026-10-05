@@ -19,13 +19,14 @@ pub assume_specification<'a, 'b, B: ?Sized + ToOwned>[ <std::borrow::Cow<'a, B> 
 pub assume_specification<'a, B: ?Sized + ToOwned>[ std::borrow::Cow::<'a, B>::into_owned ](
     c: std::borrow::Cow<'a, B>) -> <B as ToOwned>::Owned;
 
-/// `Duration::from_secs`. Trusted (KG3): a duration of at most `u32::MAX` seconds (about 136 years)
-/// can be added to a clock reading without overflow, which holds for std's and `web_time`'s `Instant`.
+/// `Duration::from_secs`: a duration of exactly `secs` whole seconds. (With `axiom_max_dur_secs`, at most
+/// `u32::MAX` seconds can be added to a clock reading.)
 pub assume_specification[ std::time::Duration::from_secs ](secs: u64) -> (r: std::time::Duration)
-    ensures secs <= u32::MAX ==> super::web_time::bounded_dur(r);
+    ensures super::web_time::dur_secs(r) == secs;
 
-/// `Duration::as_secs` (signature-level in K2).
-pub assume_specification[ std::time::Duration::as_secs ](d: &std::time::Duration) -> u64;
+/// `Duration::as_secs`: the whole seconds.
+pub assume_specification[ std::time::Duration::as_secs ](d: &std::time::Duration) -> (r: u64)
+    ensures r == super::web_time::dur_secs(*d);
 
 // `HashMap::get_mut` is specified once for the crate, in `ports::raftrs::shims` (an
 // `assume_specification` is global); the kad port uses that one and its `axiom_key_of`.
@@ -57,6 +58,18 @@ pub assume_specification<T, A: core::alloc::Allocator>[ Vec::<T, A>::shrink_to_f
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExIoError(std::io::Error);
+
+/// `Option::or`: the option itself if it is `Some`, otherwise the alternative.
+pub assume_specification<T>[ Option::<T>::or ](option: Option<T>, optb: Option<T>) -> (r: Option<T>)
+    ensures r == (match option { Some(x) => Some(x), None => optb });
+
+/// `u64::checked_shr`: `None` exactly when the shift is 64 or more; a right shift never grows the value.
+pub assume_specification[ u64::checked_shr ](x: u64, rhs: u32) -> (r: Option<u64>)
+    ensures r is Some <==> rhs < 64, r matches Some(v) ==> v <= x;
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExWaker(std::task::Waker);
 
 #[verifier::external_type_specification]
 #[verifier::external_body]

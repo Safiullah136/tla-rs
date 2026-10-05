@@ -43,7 +43,18 @@ impl PartialOrd for Instant {
 
 /// A duration short enough to add to any instant the clock reports (KG3: the configured intervals and
 /// TTLs are; `Duration::MAX` is not, and std panics on the addition).
-pub uninterp spec fn bounded_dur(d: Duration) -> bool;
+pub open spec fn bounded_dur(d: Duration) -> bool { dur_secs(d) <= max_dur_secs() }
+
+/// A duration's whole seconds (what `as_secs` returns).
+pub uninterp spec fn dur_secs(d: Duration) -> nat;
+
+/// The largest number of whole seconds that can be added to a clock reading: trusted (KG3) to be at
+/// least `u32::MAX` (about 136 years), which holds for std's and `web_time`'s `Instant`.
+pub uninterp spec fn max_dur_secs() -> nat;
+
+pub broadcast proof fn axiom_max_dur_secs()
+    ensures #[trigger] max_dur_secs() >= u32::MAX,
+{ admit(); }
 
 impl Instant {
     #[verifier::external_body]
