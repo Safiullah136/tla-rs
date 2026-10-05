@@ -31,7 +31,9 @@ use crate::ports::kad::shims::smallvec::SmallVec;
 
 use super::*;
 use crate::ports::kad::kbucket;
+use vstd::prelude::*; // [port, K2]
 
+verus! { // [port, K2] the store's types are visible to the verifier
 /// In-memory implementation of a `RecordStore`.
 pub struct MemoryStore {
     /// The identity of the peer owning the store.
@@ -63,6 +65,7 @@ pub struct MemoryStoreConfig {
     /// local node is the provider.
     pub max_provided_keys: usize,
 }
+} // verus! [port, K2]
 
 impl Default for MemoryStoreConfig {
     fn default() -> Self {
@@ -115,6 +118,42 @@ impl RecordStore for MemoryStore {
     }
 
     fn put(&mut self, r: Record) -> Result<()> {
+        // [port, K2, T13-shell] the body is the inherent method of the same name, verified below
+        MemoryStore::put(self, r)
+    }
+
+    fn remove(&mut self, k: &Key) {
+        // [port, K2, T13-shell] the body is the inherent method of the same name, verified below
+        MemoryStore::remove(self, k)
+    }
+
+    fn records(&self) -> Self::RecordsIter<'_> {
+        self.records.values().map(Cow::Borrowed)
+    }
+
+    fn add_provider(&mut self, record: ProviderRecord) -> Result<()> {
+        // [port, K2, T13-shell] the body is the inherent method of the same name, verified below
+        MemoryStore::add_provider(self, record)
+    }
+
+    fn providers(&self, key: &Key) -> Vec<ProviderRecord> {
+        // [port, K2, T13-shell] the body is the inherent method of the same name, verified below
+        MemoryStore::providers(self, key)
+    }
+
+    fn provided(&self) -> Self::ProvidedIter<'_> {
+        self.provided.iter().map(Cow::Borrowed)
+    }
+
+    fn remove_provider(&mut self, key: &Key, provider: &PeerId) {
+        // [port, K2, T13-shell] the body is the inherent method of the same name, verified below
+        MemoryStore::remove_provider(self, key, provider)
+    }
+}
+
+verus! { // [port, K2, T13-shell] the trait's method bodies, verbatim but for the T3 rewrites marked
+impl MemoryStore {
+    pub fn put(&mut self, r: Record) -> Result<()> {
         if r.value.len() >= self.config.max_value_bytes {
             return Err(Error::ValueTooLarge);
         }
@@ -135,16 +174,10 @@ impl RecordStore for MemoryStore {
 
         Ok(())
     }
-
-    fn remove(&mut self, k: &Key) {
+    pub fn remove(&mut self, k: &Key) {
         self.records.remove(k);
     }
-
-    fn records(&self) -> Self::RecordsIter<'_> {
-        self.records.values().map(Cow::Borrowed)
-    }
-
-    fn add_provider(&mut self, record: ProviderRecord) -> Result<()> {
+    pub fn add_provider(&mut self, record: ProviderRecord) -> Result<()> {
         let num_keys = self.providers.len();
 
         // Obtain the entry
@@ -159,16 +192,22 @@ impl RecordStore for MemoryStore {
         }
         .or_insert_with(Default::default);
 
-        for p in providers.iter_mut() {
-            if p.provider == record.provider {
+        // [port, K2, T3] `for p in providers.iter_mut()` -> the same traversal by index
+        let mut i: usize = 0;
+        while i < providers.len()
+            invariant 0 <= i <= providers@.len(),
+            decreases providers@.len() - i,
+        {
+            if providers[i].provider == record.provider {
                 // In-place update of an existing provider record.
                 if self.local_key.preimage() == &record.provider {
-                    self.provided.remove(p);
+                    self.provided.remove(&providers[i]);
                     self.provided.insert(record.clone());
                 }
-                *p = record;
+                providers[i] = record;
                 return Ok(());
             }
+            i += 1;
         }
 
         // If the providers list is full, we ignore the new provider.
@@ -186,21 +225,30 @@ impl RecordStore for MemoryStore {
 
         Ok(())
     }
-
-    fn providers(&self, key: &Key) -> Vec<ProviderRecord> {
-        self.providers
-            .get(key)
-            .map_or_else(Vec::new, |ps| ps.clone().into_vec())
+    pub fn providers(&self, key: &Key) -> Vec<ProviderRecord> {
+        // [port, K2, T3] `.map_or_else(Vec::new, |ps| ps.clone().into_vec())` -> the same as a `match`
+        match self.providers.get(key) {
+            Some(ps) => ps.clone().into_vec(),
+            None => Vec::new(),
+        }
     }
-
-    fn provided(&self) -> Self::ProvidedIter<'_> {
-        self.provided.iter().map(Cow::Borrowed)
-    }
-
-    fn remove_provider(&mut self, key: &Key, provider: &PeerId) {
+    pub fn remove_provider(&mut self, key: &Key, provider: &PeerId) {
         if let hash_map::Entry::Occupied(mut e) = self.providers.entry(key.clone()) {
             let providers = e.get_mut();
-            if let Some(i) = providers.iter().position(|p| &p.provider == provider) {
+            // [port, K2, T3] `providers.iter().position(|p| &p.provider == provider)` -> the same search by index
+            let mut position: Option<usize> = None;
+            let mut j: usize = 0;
+            while j < providers.len()
+                invariant 0 <= j <= providers@.len(), position matches Some(q) ==> q < providers@.len(),
+                decreases providers@.len() - j,
+            {
+                if &providers[j].provider == provider {
+                    position = Some(j);
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(i) = position {
                 let p = providers.remove(i);
                 if &p.provider == self.local_key.preimage() {
                     self.provided.remove(&p);
@@ -212,6 +260,8 @@ impl RecordStore for MemoryStore {
         }
     }
 }
+} // verus! [port, K2]
+
 
 #[cfg(test)]
 mod tests {

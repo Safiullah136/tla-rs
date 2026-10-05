@@ -149,7 +149,46 @@ Each is marked `// [port, T3-edition]` in the source. `if A && let P = e { B }` 
 | `query/peers/fixed.rs` | `FixedPeersIter::on_success` | the iterator is waiting and the peer is waiting |
 | `query/peers/fixed.rs` | `FixedPeersIter::on_failure` | the iterator is waiting and the peer is waiting |
 
-### 4.3 The port's own files
+### 4.3 K2: files into `verus!` (exec obligations; started 2026-10-05)
+
+K2 = move the files into `verus!` and discharge the exec obligations (overflow, out-of-bounds, `unwrap`, panic),
+with no protocol ghost code (the raft-rs A2 and Timely D2 shape). Functional contracts are K3's. Every edit carries
+a `[port, K2, ...]` comment at the site. Not-yet-verified functions inside a `verus!` region carry
+`#[verifier::external]`, so a region's layout and order stay the original's.
+
+**Mechanism decisions**, each backed by a probe on the pinned Verus (scratch files, not in the repo):
+
+- **`Instant` is a newtype.** Verus rejects `std::time::Instant` as a field type until it has an
+  `external_type_specification`, and the orphan rule forbids implementing vstd's `PartialOrdSpecImpl` for a std type.
+  So `shims::web_time::Instant` wraps std's (the same API, re-implemented as one-line forwards), is opaque, and its
+  order is specified over an uninterpreted point `ticks(i)`: `==`, `partial_cmp`, hence `<` / `>=`, compare points.
+  Trusted (KG3).
+- **Opaque identity types.** `PeerId`, `Multihash`, `Multiaddr`, `KeyBytes` and the digest `Array` are
+  `external_body`; derives on them are fine except those that construct the value (`Default`, and `Clone` of a
+  non-`Copy` type), which move outside `verus!` as hand-written impls. `PeerId` equality is specified by its byte
+  encoding `peer_bytes`.
+- **`Bytes` and `SmallVec` are transparent** with a sequence view (the `SmallVec` of the Timely port: reads through
+  `Deref` to vstd's `Vec` specs, writes through a final-style `DerefMut`). `SmallVec`'s inline capacity is a
+  separate `Capacity` trait outside `verus!`, because an associated constant of `Array` cannot be.
+- **T13-shell: a trait implementation stays outside `verus!` and forwards.** `impl RecordStore for MemoryStore`
+  names std iterator types (`iter::Map<hash_map::Values<..>, fn(..)>`) in its associated types, which Verus does not
+  know. The trait implementation therefore stays outside `verus!`; each method with logic is a one-line forward to
+  the inherent method of the same name, whose body is the original's, verbatim but for the marked T3 rewrites,
+  inside `verus!`. The methods without logic (`get`, `records`, `provided`) stay in the shell as they were. This is
+  the shape of Timely's `Schedule::schedule` (a trusted shell around the verified `step`).
+- **HashMap entries need no rewrite.** vstd specifies `entry`, `OccupiedEntry::{insert, get_mut, remove}` and
+  `VacantEntry::insert`, so the store's `match self.records.entry(..)` stays as written. `Entry::or_insert_with`
+  has a trusted `assume_specification` with no postcondition (`shims::std_specs`).
+- **No key-model axiom for `ProviderRecord`.** Its `PartialEq` and `Hash` compare key and provider only, so it does
+  not obey vstd's key model, and asserting it would be unsound. K2 needs none: the HashSet calls have no
+  preconditions. K3 will state what the `provided` set holds by its own view.
+
+| Step | Files | What entered `verus!` | Edits | Items |
+|---|---|---|---|---|
+| 1 | `shims/{web_time, bytes, libp2p_identity, libp2p_core}.rs`, `record.rs` | `Instant`, `Bytes`, `PeerId`, `Multihash`, `Multiaddr`; `Key` (view: its bytes), `Record`, `ProviderRecord` | both `is_expired`: `self.expires.is_some_and(\|t\| now >= t)` → the same test as a `match` (T3), contract `expired_at` | 8 |
+| 2 | `shims/{sha2, smallvec, std_specs}.rs`, `kbucket/key.rs`, `record/store.rs`, `record/store/memory.rs` | the digest `Array`, `SmallVec`; `kbucket::Key<T>` (`preimage`, `into_preimage` verified; `new`, `distance`, `hashed_bytes`, `for_distance` external), `KeyBytes` (opaque); the store's `Result` and `Error`; `MemoryStore`, `MemoryStoreConfig` | T13-shell for `put`, `remove`, `add_provider`, `providers`, `remove_provider`; in `add_provider`, `for p in providers.iter_mut()` → an index loop (`*p = record` → `providers[i] = record`, `self.provided.remove(p)` → `remove(&providers[i])`); in `providers`, `map_or_else(Vec::new, \|ps\| ..)` → a `match`; in `remove_provider`, `iter().position(..)` → an index search with `break` | 9 (+7 shim) |
+
+### 4.4 The port's own files
 
 `src/ports/kad/shims.rs` and `src/ports/kad/shims/*.rs` (twenty modules, §3.2); `scripts/port_seed_kad.py`;
 `scripts/port_diff_kad.sh`.

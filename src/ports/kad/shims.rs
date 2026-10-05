@@ -32,3 +32,4 @@ pub mod prost_codec;
 pub mod libp2p_identity;
 pub mod libp2p_core;
 pub mod libp2p_swarm;
+pub mod std_specs;

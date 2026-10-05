@@ -32,6 +32,9 @@ use crate::ports::kad::shims::thiserror::Error;
 use super::*;
 use crate::ports::kad::K_VALUE;
 
+use vstd::prelude::*; // [port, K2]
+
+verus! { // [port, K2] the error type is visible to the verifier
 /// The result of an operation on a `RecordStore`.
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -47,6 +50,7 @@ pub enum Error {
     /// The store cannot store this value because it is too large.
     ValueTooLarge,
 }
+} // verus! [port, K2]
 
 /// Trait for types implementing a record store.
 ///

@@ -3,9 +3,16 @@ pub mod digest {
     pub mod common {
         pub mod array {
             use std::marker::PhantomData;
-            pub mod typenum { pub struct U32; }
+            use vstd::prelude::*;
+            pub mod typenum { use vstd::prelude::*; verus! { pub struct U32; } }
+            verus! {
             /// A 32-byte digest (`hybrid_array::Array<u8, U32>`); only `u8` / `U32` occur.
-            pub struct Array<T, N> { data: [u8; 32], _m: PhantomData<fn() -> (T, N)> }
+            /// [K2] Opaque to the verifier.
+            #[verifier::external_body]
+            #[verifier::reject_recursive_types(T)]
+            #[verifier::reject_recursive_types(N)]
+            pub struct Array<T, N> { data: [u8; 32], _m: PhantomData<(T, N)> }
+            } // verus!
             impl<T, N> Array<T, N> {
                 pub fn as_slice(&self) -> &[u8] { &self.data }
             }

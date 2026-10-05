@@ -36,6 +36,7 @@ use crate::ports::kad::shims::sha2::{
 };
 
 use crate::ports::kad::record;
+use vstd::prelude::*; // [port, K2]
 
 crate::ports::kad::shims::uint::construct_uint! {
     /// 256-bit unsigned integer.
@@ -49,6 +50,7 @@ crate::ports::kad::shims::uint::construct_uint! {
 ///
 /// `Key`s have an XOR metric as defined in the Kademlia paper, i.e. the bitwise XOR of
 /// the hash digests, interpreted as an integer. See [`Key::distance`].
+verus! { // [port, K2] the key types are visible to the verifier
 #[derive(Clone, Copy, Debug)]
 pub struct Key<T> {
     preimage: T,
@@ -61,6 +63,7 @@ impl<T> Key<T> {
     ///
     /// The preimage of type `T` is preserved. See [`Key::preimage`] and
     /// [`Key::into_preimage`].
+    #[verifier::external] // [port, K2] not yet verified
     pub fn new(preimage: T) -> Key<T>
     where
         T: Borrow<[u8]>,
@@ -80,6 +83,7 @@ impl<T> Key<T> {
     }
 
     /// Computes the distance of the keys according to the XOR metric.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn distance<U>(&self, other: &U) -> Distance
     where
         U: AsRef<KeyBytes>,
@@ -88,6 +92,7 @@ impl<T> Key<T> {
     }
 
     /// Exposing the hashed bytes.
+    #[verifier::external] // [port, K2] not yet verified
     pub fn hashed_bytes(&self) -> &[u8] {
         &self.bytes.0
     }
@@ -97,10 +102,12 @@ impl<T> Key<T> {
     /// This implements the following equivalence:
     ///
     /// `self xor other = distance <==> other = self xor distance`
+    #[verifier::external] // [port, K2] not yet verified
     pub fn for_distance(&self, d: Distance) -> KeyBytes {
         self.bytes.for_distance(d)
     }
 }
+} // verus! [port, K2]
 
 impl<T> From<Key<T>> for KeyBytes {
     fn from(key: Key<T>) -> KeyBytes {
@@ -155,8 +162,11 @@ impl<T> Hash for Key<T> {
 }
 
 /// The raw bytes of a key in the DHT keyspace.
+verus! { // [port, K2]
+#[verifier::external_body] // [port, K2] opaque to the verifier
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub struct KeyBytes(Array<u8, U32>);
+} // verus! [port, K2]
 
 impl KeyBytes {
     /// Creates a new key in the DHT keyspace by running the given
