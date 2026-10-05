@@ -43,7 +43,41 @@ analysis is now `lemma_stepping_server_config_in_universe`.
 **Model checking.** `new_term` ranges over the bounded term set a checker uses for Raft (raft.tla's
 `MaxTerm`), as the other term-valued parameters do.
 
-### S3 — rejections may truncate and echo the read clock (planned)
+### S3 — a refusal may drop the conflicting suffix, and may echo the read context (2026-10-05)
+
+**Change.** `LRejectAppendEntries(s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, ae_read_ctx,
+reply_ctx, sent_packets)`: in place of `s_ == s`, the post-state is `s` with the log given by
+`reject_truncates_ok`: unchanged, or, when the refusing node is a Follower, the request's term is its own
+(`ae_term == s.current_term`), the request's `prev` is inside the log with another term there
+(`s.log[prev - 1].term != ae_prev_term`) and that position is at or above the commit index, the log becomes
+`s.log.take(prev - 1)`. The reply's `read_ctx` is `reply_ctx`, which is `0` or, when `ae_term ==
+s.current_term`, the request's `ae_read_ctx`. The step kind and the ghost-log label carry the two new
+parameters; `LNextAtomic` quantifies over them.
+
+**Why openraft needs it.** `following_handler::append_entries` truncates the local log at `prev` when
+`has_log_id(prev)` fails, before answering `ConflictingLogId` (`following_handler/mod.rs:129-137`); the
+truncation and the refusal are one step of the code. And openraft's heartbeat worker acknowledges the read
+clock on the vote match carried by any reply, so a refused heartbeat still advances the leader's clock.
+
+**Why it is a widening.** raft-rs's refusal is the `s_.log == s.log`, `reply_ctx == 0` case.
+
+**Why it is safe, and the proof impact.** The dropped suffix starts at an index where the leader of the
+follower's own term disagrees, so it is the truncation half of the accept path (`truncate_ok`) without the
+append: nothing committed is dropped, and every agreement claim about the old log either lives below the cut
+or was already "conflicted" by that leader's term. Concretely: `log_change` (the per-step summary every
+induction consumes) gains a fifth disjunct, with `lemma_log_change_reject` and the helper
+`lemma_reject_truncation_facts`; `lemma_agree_after_reject` (the analogue of `lemma_agree_after_accept`)
+carries `ResponsesAgree` and `LeaderSelfAgrees` across the cut; and the inductions that previously asserted
+`s_.log == s.log` for a refusal gain an arm: the configuration-entry invariants (`membership_induction.rs`,
+three sites), logs-from-leaders, term bounds and non-negativity (`log_induction_terms.rs`, three sites, via
+`lemma_lfl_take`), and the commit prefix (`lemma_scp_other`). The echo needs `ae_term == s.current_term`
+because `ReadAcksOk` ties an echo to a probe of the same term; `lemma_new_ack_shape` and
+`lemma_read_acks_ok_inductive` gain the refusal arm (the probe is the refused packet). `VotesAgree` is stated
+on the recorded vote logs and is untouched.
+
+**Model checking.** No new unbounded choice: the truncation point is the request's `prev`, the echo is the
+request's context or 0.
+
 
 ### S4 — a prev below commit counts as matching (planned)
 
@@ -61,3 +95,4 @@ analysis is now `lemma_stepping_server_config_in_universe`.
 |---|---|---|---|---|
 | 2026-10-05 | copy, unchanged | 441 | 0 | 1 min 38 s |
 | 2026-10-05 | S2 | 442 | 0 | 1 min 46 s |
+| 2026-10-05 | S3 | 445 | 0 | 1 min 56 s |

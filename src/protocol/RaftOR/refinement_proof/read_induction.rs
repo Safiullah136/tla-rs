@@ -365,7 +365,12 @@ verus! {
             StepKind::RejectVote { .. } => { assert(false); },
             StepKind::SendAppend { .. } => { assert(false); },
             StepKind::FollowerAppend { .. } => { assert(false); },
-            StepKind::RejectAppend { .. } => { assert(false); },
+            StepKind::RejectAppend { pkt, term, prev, prev_term, has_entry, read_ctx, reply_ctx } => {
+                // [S3] a refusal may echo the request's read context, at the refusing node's term
+                assert(LRejectAppendEntries(s, s_, c, term, prev, prev_term, has_entry, read_ctx, reply_ctx, st.sent));
+                assert(p.msg == LRaftMessage::AppendResponse { term: s.current_term, success: false, match_index: 0int, follower: c.my_id, read_ctx: reply_ctx });
+                assert(c.my_id == sid);
+            },
             StepKind::StaleAppend { .. } => { assert(false); },
             StepKind::ShareCommit { .. } => { assert(false); },
             _ => { assert(st.sent.len() == 0); assert(false); },
@@ -1811,7 +1816,17 @@ verus! {
                     StepKind::RejectVote { .. } => { assert(false); },
                     StepKind::SendAppend { .. } => { assert(false); },
                     StepKind::FollowerAppend { .. } => { assert(false); },
-                    StepKind::RejectAppend { .. } => { assert(false); },
+                    StepKind::RejectAppend { pkt, term, prev, prev_term, has_entry, read_ctx, reply_ctx } => {
+                        // [S3] the echo answers the refused request: same term (the refusing
+                        // node's own), same context
+                        assert(LRejectAppendEntries(s, s_, c, term, prev, prev_term, has_entry, read_ctx, reply_ctx, st.sent));
+                        assert(p.msg == LRaftMessage::AppendResponse { term: s.current_term, success: false, match_index: 0int, follower: c.my_id, read_ctx: reply_ctx });
+                        assert(reply_ctx == read_ctx && term == s.current_term);
+                        assert(c.my_id == sid);
+                        assert(ds.network.contains(pkt));
+                        assert(pkt.msg is AppendEntries && pkt.msg->AppendEntries_term == term && pkt.msg->AppendEntries_read_ctx == read_ctx);
+                        assert(ds_.network.contains(pkt));
+                    },
                     StepKind::StaleAppend { .. } => { assert(false); },
                     StepKind::ShareCommit { .. } => { assert(false); },
                     _ => { assert(st.sent.len() == 0); assert(false); },

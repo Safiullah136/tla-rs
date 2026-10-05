@@ -201,7 +201,7 @@ verus! {
                 ||| LStepDown(s, s_, c, term, sent_packets)
                 ||| (LFollowerHeartbeat(s, s_, c, term, leader_commit, read_ctx, sent_packets)
                      && !has_entry && prev_index == 0)
-                ||| LRejectAppendEntries(s, s_, c, term, prev_index, prev_term, has_entry, sent_packets)
+                ||| (exists |rc: int| LRejectAppendEntries(s, s_, c, term, prev_index, prev_term, has_entry, read_ctx, rc, sent_packets))
                 ||| LFollowerAppendEntries(s, s_, c, term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, sent_packets)
                 ||| LFollowerStaleAppend(s, s_, c, term, prev_index, sent_packets)
             },

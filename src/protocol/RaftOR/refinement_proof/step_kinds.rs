@@ -35,7 +35,7 @@ verus! {
         /// An entry-less AppendEntries at prev 0 (LFollowerHeartbeat).
         FollowerHeartbeat { pkt: LRaftPacket, term: int, leader_commit: int, read_ctx: int },
         FollowerAppend { pkt: LRaftPacket, term: int, leader: int, prev: int, prev_term: int, entry_term: int, value: int, entry_change: LConfChange, has_entry: bool, leader_commit: int, read_ctx: int },
-        RejectAppend { pkt: LRaftPacket, term: int, prev: int, prev_term: int, has_entry: bool },
+        RejectAppend { pkt: LRaftPacket, term: int, prev: int, prev_term: int, has_entry: bool, read_ctx: int, reply_ctx: int },
         StaleAppend { pkt: LRaftPacket, term: int, prev: int },
         HandleAppendResponse { pkt: LRaftPacket, term: int, match_index: int, follower: int, read_ctx: int },
         HandleAppendReject { pkt: LRaftPacket, term: int, match_index: int, follower: int, new_next: int, read_ctx: int },
@@ -169,13 +169,14 @@ verus! {
                 }
                 &&& LFollowerAppendEntries(s, s_, c, term, leader, prev, prev_term, entry_term, value, entry_change, has_entry, leader_commit, sent)
             },
-            StepKind::RejectAppend { pkt, term, prev, prev_term, has_entry } => {
+            StepKind::RejectAppend { pkt, term, prev, prev_term, has_entry, read_ctx, reply_ctx } => {
                 &&& pkt.msg is AppendEntries
                 &&& pkt.msg->AppendEntries_term == term
                 &&& pkt.msg->AppendEntries_prev_index == prev
                 &&& pkt.msg->AppendEntries_prev_term == prev_term
                 &&& pkt.msg->AppendEntries_has_entry == has_entry
-                &&& LRejectAppendEntries(s, s_, c, term, prev, prev_term, has_entry, sent)
+                &&& pkt.msg->AppendEntries_read_ctx == read_ctx
+                &&& LRejectAppendEntries(s, s_, c, term, prev, prev_term, has_entry, read_ctx, reply_ctx, sent)
             },
             StepKind::StaleAppend { pkt, term, prev } => {
                 &&& pkt.msg is AppendEntries
@@ -289,8 +290,9 @@ verus! {
                 } else if LFollowerHeartbeat(s, s_, c, term, leader_commit, read_ctx, sent)
                           && !has_entry && prev_index == 0 {
                     StepKind::FollowerHeartbeat { pkt, term, leader_commit, read_ctx }
-                } else if LRejectAppendEntries(s, s_, c, term, prev_index, prev_term, has_entry, sent) {
-                    StepKind::RejectAppend { pkt, term, prev: prev_index, prev_term, has_entry }
+                } else if exists |rc: int| LRejectAppendEntries(s, s_, c, term, prev_index, prev_term, has_entry, read_ctx, rc, sent) {
+                    let rc = choose |rc: int| LRejectAppendEntries(s, s_, c, term, prev_index, prev_term, has_entry, read_ctx, rc, sent);
+                    StepKind::RejectAppend { pkt, term, prev: prev_index, prev_term, has_entry, read_ctx, reply_ctx: rc }
                 } else if LFollowerAppendEntries(s, s_, c, term, leader, prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, sent) {
                     StepKind::FollowerAppend { pkt, term, leader, prev: prev_index, prev_term, entry_term, value, entry_change, has_entry, leader_commit, read_ctx }
                 } else {

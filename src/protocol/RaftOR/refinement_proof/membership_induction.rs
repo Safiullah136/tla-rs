@@ -205,6 +205,12 @@ verus! {
                 }
             } else if st.kind is InstallSnapshot && s_.log != s.log {
                 lemma_conf_entries_in_universe_install(ds, ds_, st); // [A10]
+            } else if st.kind is RejectAppend && s_.log != s.log {
+                // [S3] the kept prefix's entries are the old log's
+                lemma_reject_truncation_facts(ds, ds_, st);
+                assert forall |k: int| #![trigger s_.log[k]] 0 <= k < s_.log.len() implies change_in_universe_n(s_.log[k].change, n) by {
+                    assert(s_.log[k] == s.log[k]);
+                }
             } else {
                 assert(s_.log == s.log);
             }
@@ -432,6 +438,11 @@ verus! {
                             else if prev == s.log.len() { assert(s_.log[k - 1] == s.log[k - 1]); }
                             else if s.log[prev].term == et { assert(s_.log == s.log); }
                             else { assert(prev >= s.commit_index >= k); assert(s_.log[k - 1] == s.log[k - 1]); }
+                        } else if st.kind is RejectAppend && s_.log != s.log {
+                            // [S3] the cut is at or above the commit index, above the configuration entry
+                            lemma_reject_truncation_facts(ds, ds_, st);
+                            assert(s_.log.len() >= s.commit_index >= k);
+                            assert(s_.log[k - 1] == s.log[k - 1]);
                         } else {
                             assert(s_.log == s.log) by {
                                 if st.kind is FollowerHeartbeat {
@@ -601,6 +612,15 @@ verus! {
                 assert(s_.commit_index == s_.log.len());
                 assert forall |j1: int, j2: int| #![trigger is_conf_entry(s_.log, j1), is_conf_entry(s_.log, j2)]
                     is_conf_entry(s_.log, j1) && is_conf_entry(s_.log, j2) && j1 < j2 implies s_.commit_index >= j1 by {}
+            } else if st.kind is RejectAppend && s_.log != s.log {
+                // [S3] the kept prefix's configuration entries are the old log's
+                lemma_reject_truncation_facts(ds, ds_, st);
+                assert forall |j1: int, j2: int| #![trigger is_conf_entry(s_.log, j1), is_conf_entry(s_.log, j2)]
+                    is_conf_entry(s_.log, j1) && is_conf_entry(s_.log, j2) && j1 < j2 implies s_.commit_index >= j1 by {
+                    assert(s_.log[j1 - 1] == s.log[j1 - 1]);
+                    assert(s_.log[j2 - 1] == s.log[j2 - 1]);
+                    assert(is_conf_entry(s.log, j1) && is_conf_entry(s.log, j2));
+                }
             } else {
                 assert(s_.log == s.log) by {
                     if st.kind is FollowerHeartbeat {

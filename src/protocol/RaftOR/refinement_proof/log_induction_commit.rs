@@ -1091,6 +1091,12 @@ verus! {
             assert forall |k: int| #![trigger s_.log[k]] #![trigger cl_[k]] 0 <= k < s.commit_index implies s_.log[k] == cl_[k] by {
                 assert(s_.log[k] == s.log[k]);
             }
+        } else if st.kind is RejectAppend && s_.log != s.log {
+            // [S3] the cut is at or above the commit index: the committed prefix is kept
+            lemma_reject_truncation_facts(ds, ds_, st);
+            assert forall |k: int| #![trigger s_.log[k]] #![trigger cl_[k]] 0 <= k < s.commit_index implies s_.log[k] == cl_[k] by {
+                assert(s_.log[k] == s.log[k]);
+            }
         } else {
             assert(s_.log == s.log);
         }

@@ -684,8 +684,8 @@ pub proof fn lemma_seg_action(
                     ActionLabel::FollowerStaleAppend { ae_term, ae_prev_index } => {
                         assert(LFollowerStaleAppend(s, s_, c, ae_term, ae_prev_index, sent));
                     },
-                    ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry } => {
-                        assert(LRejectAppendEntries(s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, sent));
+                    ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry, ae_read_ctx, reply_ctx } => {
+                        assert(LRejectAppendEntries(s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, ae_read_ctx, reply_ctx, sent));
                     },
                     ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
                         assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));

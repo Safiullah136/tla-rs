@@ -99,6 +99,8 @@ pub enum ActionLabel {
         ae_prev_index: int,
         ae_prev_term: int,
         ae_has_entry: bool,
+        ae_read_ctx: int,
+        reply_ctx: int,
     },
     /// A0.5 closability hardening: refusing a vote sends the refusal.
     RejectVote {
@@ -364,8 +366,8 @@ pub open spec fn action_holds(
           && resp_term == s.current_term,
         ActionLabel::AdvanceCommitIndex { new_commit_index } =>
             LAdvanceCommitIndex(s, s_, c, new_commit_index, sent),
-        ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry } =>
-            LRejectAppendEntries(s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, sent),
+        ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry, ae_read_ctx, reply_ctx } =>
+            LRejectAppendEntries(s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, ae_read_ctx, reply_ctx, sent),
         ActionLabel::RejectVote {
             candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
         } => LRejectVote(
@@ -655,14 +657,15 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 _ => false,
             },
             ActionLabel::RejectAppendEntries {
-                ae_term, ae_prev_index, ae_prev_term, ae_has_entry,
+                ae_term, ae_prev_index, ae_prev_term, ae_has_entry, ae_read_ctx, ..
             } => match t {
                 Entry::Recv(_, LRaftMessage::AppendEntries {
-                    term, prev_index, prev_term, has_entry, ..
+                    term, prev_index, prev_term, has_entry, read_ctx, ..
                 }) => {
                     &&& ae_term == term
                     &&& ae_prev_index == prev_index
                     &&& ae_prev_term == prev_term
+                    &&& ae_read_ctx == read_ctx
                     &&& ae_has_entry == has_entry
                 },
                 _ => false,
@@ -768,9 +771,9 @@ pub proof fn lemma_action_refines_atomic(
         ActionLabel::AdvanceCommitIndex { new_commit_index } => {
             assert(LAdvanceCommitIndex(s, s_, c, new_commit_index, sent));
         },
-        ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry } => {
+        ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry, ae_read_ctx, reply_ctx } => {
             assert(LRejectAppendEntries(
-                s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, sent,
+                s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, ae_read_ctx, reply_ctx, sent,
             ));
         },
         ActionLabel::RejectVote {

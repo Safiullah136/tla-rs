@@ -400,6 +400,11 @@ verus! {
                 assert(s_.log == ds.commit_log.take(index));
                 lemma_lfl_take(ds, ds.commit_log, index);
                 lemma_lfl_transfer(ds, ds_, s_.log);
+            } else if st.kind is RejectAppend && s_.log != s.log {
+                // [S3] the kept prefix of a leaders' log is a leaders' log
+                lemma_reject_truncation_facts(ds, ds_, st);
+                lemma_lfl_take(ds, s.log, s_.log.len() as int);
+                lemma_lfl_transfer(ds, ds_, s_.log);
             } else {
                 assert(s_.log == s.log);
                 lemma_lfl_transfer(ds, ds_, s.log);
@@ -459,6 +464,9 @@ verus! {
                 assert(s_.log[k] == ds.commit_log[k]);
                 assert(ds.commit_log[k] == ds.term_log[ti][k]);
                 assert(ds.term_log[ti][k].term <= ti);
+            } else if st.kind is RejectAppend && s_.log != s.log {
+                lemma_reject_truncation_facts(ds, ds_, st); // [S3]
+                assert(s_.log[k] == s.log[k]);
             } else {
                 assert(s_.log == s.log);
             }
@@ -524,6 +532,9 @@ verus! {
                 assert(s_.log[k] == ds.commit_log[k]);
                 assert(ds.commit_log[k] == ds.term_log[ti][k]);
                 assert(ds.term_log[ti][k].term >= 0);
+            } else if st.kind is RejectAppend && s_.log != s.log {
+                lemma_reject_truncation_facts(ds, ds_, st); // [S3]
+                assert(s_.log[k] == s.log[k]);
             } else {
                 assert(s_.log == s.log);
             }

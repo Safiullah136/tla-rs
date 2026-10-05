@@ -736,6 +736,21 @@ verus! {
                  && kind_pkt(st.kind).unwrap().dst == st.server_id
                  && kind_pkt(st.kind).unwrap().msg is AppendEntries
                  && accept_post(ds, s, s_, c, kind_pkt(st.kind).unwrap().msg, st.sent, st.kind is FollowerHeartbeat))
+            // [S3, RaftOR] a refused append that drops the suffix conflicting at prev:
+            // the leader of the follower's own term disagrees there (a committed
+            // prefix is never dropped)
+            ||| (st.kind is RejectAppend && s_.log != s.log
+                 && s.role is Follower && s_.role is Follower && s_.current_term == s.current_term
+                 && kind_pkt(st.kind) is Some
+                 && ds.network.contains(kind_pkt(st.kind).unwrap())
+                 && kind_pkt(st.kind).unwrap().dst == st.server_id
+                 && kind_pkt(st.kind).unwrap().msg is AppendEntries
+                 && kind_pkt(st.kind).unwrap().msg->AppendEntries_term == s.current_term
+                 && 1 <= kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index <= s.log.len()
+                 && s.log[kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1].term
+                        != kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_term
+                 && kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1 >= s.commit_index
+                 && s_ == (LState { log: s.log.take(kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1), ..s }))
             // [A10] an installed snapshot: the follower's log becomes the prefix the
             // packet carries (a committed prefix, SnapshotPrefixOk), committed whole
             ||| (st.kind is InstallSnapshot && s_.log != s.log
@@ -806,6 +821,7 @@ verus! {
             !(st.kind is FollowerHeartbeat),
             !(st.kind is FollowerAppend),
             !(st.kind is InstallSnapshot),
+            !(st.kind is RejectAppend),
         ensures
             log_change(ds, ds_, st),
     {
@@ -827,7 +843,6 @@ verus! {
                 StepKind::RejectVote { .. } => {},
                 StepKind::LearnCommit { .. } => {},
                 StepKind::ReceiveVoteGranted { .. } => {},
-                StepKind::RejectAppend { .. } => {},
                 StepKind::StaleAppend { .. } => {},
                 StepKind::HandleAppendResponse { .. } => {},
                 StepKind::HandleAppendReject { .. } => {},
@@ -839,6 +854,62 @@ verus! {
                 StepKind::SendSnapshot { .. } => {},
                 _ => { assert(false); },
             }
+        }
+    }
+
+    /// [S3, RaftOR] A refusal: the log is unchanged, or truncated at the conflicting prev.
+    proof fn lemma_log_change_reject(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_ok(ds, ds_, st),
+            WellFormedRaftDistributed(ds),
+            st.kind is RejectAppend,
+        ensures
+            log_change(ds, ds_, st),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        lemma_lnext_term_monotone(s, s_, c);
+        let pkt = kind_pkt(st.kind).unwrap();
+        assert(kind_holds(st.kind, ds, st.server_id, s, s_, c, st.sent));
+        if s_.log == s.log {
+        } else {
+            assert(reject_truncates_ok(s, s_, pkt.msg->AppendEntries_term, pkt.msg->AppendEntries_prev_index, pkt.msg->AppendEntries_prev_term));
+        }
+    }
+
+    /// [S3, RaftOR] What a truncating refusal did, read off `log_change`: the stepping
+    /// server kept the prefix below the conflicting `prev`, everything else as it was.
+    pub proof fn lemma_reject_truncation_facts(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            log_change(ds, ds_, st),
+            st.kind is RejectAppend,
+            ds_.server_states[st.server_id].log != st_s(ds, st).log,
+        ensures ({
+            let s = st_s(ds, st);
+            let s_ = ds_.server_states[st.server_id];
+            let pkt = kind_pkt(st.kind).unwrap();
+            let m = pkt.msg;
+            let k = m->AppendEntries_prev_index - 1;
+            &&& kind_pkt(st.kind) is Some
+            &&& ds.network.contains(pkt)
+            &&& m is AppendEntries
+            &&& m->AppendEntries_term == s.current_term
+            &&& 0 <= k < s.log.len()
+            &&& s.log[k].term != m->AppendEntries_prev_term
+            &&& k >= s.commit_index
+            &&& s_ == (LState { log: s.log.take(k), ..s })
+            &&& s_.log.len() == k
+            &&& forall |j: int| #![trigger s_.log[j]] 0 <= j < s_.log.len() ==> s_.log[j] == s.log[j]
+        }),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let m = kind_pkt(st.kind).unwrap().msg;
+        let k = m->AppendEntries_prev_index - 1;
+        assert(s_ == (LState { log: s.log.take(k), ..s }));
+        assert forall |j: int| #![trigger s_.log[j]] 0 <= j < s_.log.len() implies s_.log[j] == s.log[j] by {
+            assert(s_.log[j] == s.log.take(k)[j]);
         }
     }
 
@@ -882,6 +953,8 @@ verus! {
             lemma_log_change_accept(ds, ds_, st);
         } else if st.kind is InstallSnapshot {
             lemma_log_change_install(ds, ds_, st);
+        } else if st.kind is RejectAppend {
+            lemma_log_change_reject(ds, ds_, st);
         } else {
             lemma_log_change_other(ds, ds_, st);
         }

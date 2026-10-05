@@ -716,6 +716,7 @@ verus! {
     pub open spec fn LRejectAppendEntries(
         s: LState, s_: LState, c: LConstants,
         ae_term: int, ae_prev_index: int, ae_prev_term: int, ae_has_entry: bool,
+        ae_read_ctx: int, reply_ctx: int,
         sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         &&& ({
@@ -728,14 +729,37 @@ verus! {
             // to a stale leader under pre_vote / check_quorum; both read as this.
             ||| (ae_prev_index == 0 && !ae_has_entry)
         })
-        &&& s_ == s
+        // [S3, RaftOR] the follower may drop the suffix that conflicts at prev
+        &&& reject_truncates_ok(s, s_, ae_term, ae_prev_index, ae_prev_term)
+        &&& s_ == (LState { log: s_.log, ..s })
+        // [S3, RaftOR] the refusal may echo the request's read context when the
+        // refusing node is at the request's term (openraft's heartbeat worker
+        // acknowledges the read clock on the vote match, not on success)
+        &&& (reply_ctx == 0 || (reply_ctx == ae_read_ctx && ae_term == s.current_term))
         &&& sent_packets == seq![LRaftMessage::AppendResponse {
             term: s.current_term,
             success: false,
             match_index: 0int,
             follower: c.my_id,
-            read_ctx: 0int,
+            read_ctx: reply_ctx,
         }]
+    }
+
+    /// [S3, RaftOR] A refusal leaves the log alone, or, when a leader of the
+    /// follower's own term disagrees at `prev` (the entry there has another
+    /// term), drops that entry and everything after it. The dropped suffix is
+    /// above the commit index, as in `truncate_ok`. openraft's
+    /// `following_handler::append_entries` truncates at `prev` before it refuses.
+    pub open spec fn reject_truncates_ok(
+        s: LState, s_: LState, ae_term: int, ae_prev_index: int, ae_prev_term: int,
+    ) -> bool {
+        ||| s_.log == s.log
+        ||| (s.role is Follower
+            && ae_term == s.current_term
+            && 1 <= ae_prev_index <= s.log.len()
+            && s.log[ae_prev_index - 1].term != ae_prev_term
+            && ae_prev_index - 1 >= s.commit_index
+            && s_.log == s.log.take(ae_prev_index - 1))
     }
 
     // ----------------------------------------------------------------------

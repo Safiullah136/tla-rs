@@ -69,8 +69,8 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
             LFollowerHeartbeat(s, s_, c, at, alc, arc, sent_packets)
     ||| exists |at: int, api: int, sent_packets: Seq<LRaftMessage>|
             LFollowerStaleAppend(s, s_, c, at, api, sent_packets)
-    ||| exists |at: int, api: int, apt: int, ahe: bool, sent_packets: Seq<LRaftMessage>|
-            LRejectAppendEntries(s, s_, c, at, api, apt, ahe, sent_packets)
+    ||| exists |at: int, api: int, apt: int, ahe: bool, arc: int, rc: int, sent_packets: Seq<LRaftMessage>|
+            LRejectAppendEntries(s, s_, c, at, api, apt, ahe, arc, rc, sent_packets)
     // Hardened (atomic-safety): the bookkeeping parameters (u64) are bound
     // to the response's fields; a success response is only counted at the
     // leader's current term (H8: raft-rs drops lower-term messages, and with

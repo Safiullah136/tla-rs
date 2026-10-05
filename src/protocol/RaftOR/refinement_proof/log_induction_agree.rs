@@ -208,6 +208,83 @@ verus! {
         }
     }
 
+    /// [S3, RaftOR] Agreement survives a truncating refusal: below the cut the
+    /// log is unchanged; at or above it, the old log either already conflicted,
+    /// or agreed with term_log[t] at the cut, where the refused request's term
+    /// log (the follower's own term) carries another term: a conflict below.
+    pub proof fn lemma_agree_after_reject(
+        ds: RaftDistributedState, ds_: RaftDistributedState, st: Step,
+        t: int, m: int,
+    )
+        requires
+            step_ok(ds, ds_, st),
+            WellFormedRaftDistributed(ds),
+            TermLogsWellFormed(ds),
+            AppendEntriesFromTermLog(ds),
+            log_change(ds, ds_, st),
+            st.kind is RejectAppend,
+            ds_.server_states[st.server_id].log != st_s(ds, st).log,
+            ds_.term_log == ds.term_log,
+            ds.term_log.dom().contains(t),
+            t <= st_s(ds, st).current_term,
+            agrees_or_conflicted(ds, st_s(ds, st).log, t, m, st_s(ds, st).current_term, false),
+        ensures
+            agrees_or_conflicted(ds_, ds_.server_states[st.server_id].log, t, m, ds_.server_states[st.server_id].current_term, false),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        lemma_reject_truncation_facts(ds, ds_, st);
+        let pkt = kind_pkt(st.kind).unwrap();
+        let mm = pkt.msg;
+        lemma_ae_packet_facts(ds, pkt);
+        let tp = mm->AppendEntries_term;
+        let tlp = ds.term_log[tp];
+        let prev = mm->AppendEntries_prev_index;
+        let k = prev - 1;
+        let tl = ds.term_log[t];
+        assert(tp == s.current_term && s_.current_term == s.current_term);
+        assert(tlp[k].term == mm->AppendEntries_prev_term);
+        assert(s.log[k].term != tlp[k].term);
+        assert forall |m2: int| #![trigger prefix_eq(s_.log, ds_.term_log[t], m2)] 0 <= m2 <= m implies {
+            ||| prefix_eq(s_.log, ds_.term_log[t], m2)
+            ||| exists |t2: int| #![trigger ds_.term_log.dom().contains(t2)]
+                    ds_.term_log.dom().contains(t2)
+                    && t < t2
+                    && t2 <= s_.current_term
+                    && conflict_below(ds_, t, t2, m2)
+        } by {
+            if prefix_eq(s.log, tl, m2) {
+                if m2 <= k {
+                    assert forall |j: int| #![trigger s_.log[j]] #![trigger tl[j]] 0 <= j < m2 implies s_.log[j] == tl[j] by {
+                        assert(s_.log[j] == s.log[j]);
+                    }
+                    assert(prefix_eq(s_.log, ds_.term_log[t], m2));
+                } else {
+                    // The old log agreed with term_log[t] at the cut, where the refused
+                    // request's term log carries another term.
+                    assert(s.log[k] == tl[k]);
+                    assert(tl[k].term != tlp[k].term);
+                    assert(tp != t);
+                    assert(t < tp);
+                    assert(conflict_below(ds_, t, tp, m2)) by {
+                        assert(0 <= k < m2);
+                        assert(k < ds_.term_log[tp].len());
+                        assert(k < ds_.term_log[t].len());
+                        assert(ds_.term_log[tp][k].term != ds_.term_log[t][k].term);
+                    }
+                    assert(ds_.term_log.dom().contains(tp) && t < tp && tp <= s_.current_term);
+                }
+            } else {
+                let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
+                    ds.term_log.dom().contains(t2)
+                    && t < t2
+                    && t2 <= s.current_term
+                    && conflict_below(ds, t, t2, m2);
+                assert(conflict_below(ds_, t, t2, m2));
+            }
+        }
+    }
+
     // =========================================================================
     // ResponsesAgree
     // =========================================================================
@@ -764,6 +841,8 @@ verus! {
                             lemma_agree_transfer(ds, ds_, s_.log, term, mi, s.current_term, s_.current_term, false);
                         } else if st.kind is InstallSnapshot && s_.log != s.log {
                             lemma_agree_after_install(ds, ds_, st, term, mi); // [A10]
+                        } else if st.kind is RejectAppend && s_.log != s.log {
+                            lemma_agree_after_reject(ds, ds_, st, term, mi); // [S3]
                         } else {
                             assert(s_.log == s.log);
                             lemma_agree_transfer(ds, ds_, s.log, term, mi, s.current_term, s_.current_term, false);
@@ -832,6 +911,8 @@ verus! {
                     lemma_agree_transfer(ds, ds_, s_.log, t, m, s.current_term, s_.current_term, false);
                 } else if st.kind is InstallSnapshot && s_.log != s.log {
                     lemma_agree_after_install(ds, ds_, st, t, m); // [A10]
+                } else if st.kind is RejectAppend && s_.log != s.log {
+                    lemma_agree_after_reject(ds, ds_, st, t, m); // [S3]
                 } else {
                     assert(s_.log == s.log);
                     lemma_agree_transfer(ds, ds_, s.log, t, m, s.current_term, s_.current_term, false);
