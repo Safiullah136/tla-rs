@@ -812,6 +812,45 @@ in), not architecture. Intermediate milestone: an existence proof of a drop-in f
 the `raft` crate (the A6 host is its prototype). Acceptance: a tikv cluster running on the verified core
 passes the functional tests, and tikv-grade stress tests show performance on par with the original.
 
+### 4.1 Verifying the host: TiKV raftstore v1 (scope analysis, 2026-10-05; nothing started)
+
+Discussed with the user on 2026-10-05, after the round-7 survey ranked raftstore v1 high on bug potential
+(`../case-studies/survey/round7/databases.md` §3.1, leads 3–4). Measured at TiKV master `c61d92c2`
+(2026-10-02). raftstore is the host around raft-rs: one Raft group per region (multi-raft), the Ready loop
+(persist to raft-engine, send, hand committed entries to `ApplyFsm`), region management (split, merge,
+conf-change execution, snapshot generation and install, peer create/destroy) and the read paths (ReadIndex,
+lease read, follower read). About 20K non-test lines (`fsm/peer.rs`, `peer.rs`, `fsm/apply.rs`,
+`fsm/store.rs`, `peer_storage.rs`, `entry_storage.rs`).
+
+**Threading shape.** raftstore v1 has no `async`. Each region's `PeerFsm` is polled by one batch-system
+thread at a time; it migrates between pollers but is owned exclusively, so it matches the method's
+single-threaded model. `PeerFsm`, `ApplyFsm`, the store write threads (`store_io_pool_size` defaults to 1, so
+persistence runs on a separate thread and is acknowledged by message) and the snapshot worker talk through
+messages. The problems are the shared state listed per layer below. The raw `unsafe` counts by grep (43 in
+`fsm/peer.rs`) are mostly the name `unsafe_recovery`; real `unsafe` blocks are still to be counted.
+
+| Layer | What is verified | Spec | Shared state it touches | In this paper? |
+|---|---|---|---|---|
+| 1. raft-rs host contracts | `PeerFsm` meets the caller contracts the raft-rs proof assumes (`coupling.md` §5, §7: B23, B31, B45–B47, B49, …): HardState durable before a vote is sent, LightReady commit stored before sending, read contexts not reused, applied ≤ stored commit on restart. Closes A13's open item (a verified host carrying the durable certificates) inside TiKV | Ours, existing: the Raft spec plus the B contracts. PingCAP's `Raft.tla` is Ongaro's raft.tla ported as-is (2018-02), nothing to add | Write threads: message passing, modelled as the IO boundary like Storage. Peer creation: `pending_create_peers` (`Arc<Mutex<HashMap>>`), to be an atomic step or a contract. Snapshot generation status: `Arc<AtomicBool/AtomicU64/AtomicUsize>` shared with the region worker (`peer_storage.rs`), trusted boundary | Yes |
+| 2. Region-local linearizable reads | Apply order equals log order; ReadIndex and follower-read answers are linearizable at the KV level | Extend ours: A8's read actions and `ReadsLinearizable` plus a KV state machine linking the value read to what was applied. No external spec | ReadIndex goes through `PeerFsm`: in scope. Lease read runs in `LocalReader` on other threads via `ReadDelegate` in `StoreMeta` and `RemoteLease` atomics: contract only (lease reads are already out of scope for raft-rs, B33). The follower-read cache (#18570's fix): boundary | Yes, without lease read |
+| 3. Split and merge | At any time each key is served by at most one valid leader; split and merge lose no data | PingCAP's `RaftMerge.tla` (538 lines): last changed 2018-03, two regions on the same stores, fixed leaders, quorum hacked to 1 for TLC; it predates the 2020 merge rewrite (#6481, after #6460), so it is stale. No split spec | `store_meta.lock()` at 25 sites in `fsm/peer.rs` (split, merge, snapshot overlap, create/destroy, reader delegates); merge hand-off through `WaitMergeSource(Arc<AtomicU64>)` | No: multithreaded follow-up (decision 2026-09-29) |
+
+**Bug story inside layers 1–2** (all open upstream, all reported by others, none reproduced by us):
+- #3572 / #9579: two leaders in one term. Confirmed at `c61d92c2`: `peer_storage.rs:1044-1050` skips
+  `set_hard_state` when `last_index == 0`, so an uninitialized peer votes without a durable HardState. This
+  breaks B23/B46; the layer-1 proof would stop here.
+- #19421 (Jepsen, 2026): a restart assertion with applied > commit, the state of our Finding 1.
+- #20000 (2026-08): `assert!(read.read_index.is_some())` at `peer.rs:3729` aborts when one
+  `MsgReadIndexResp` is lost; Finding 9's family.
+
+Novelty caveat: PingCAP runs Jepsen and Chaos Mesh continuously and, since 2026, an AI bug finder (15
+issues). Our claim would be "the proof stops here and explains why", not "we found it". #3572 has been open
+since 2018.
+
+**Next step when this is picked up:** a layer-1 boundary study (1–2 days): which `PeerFsm` functions touch
+raft-rs's Ready and persistence, which B contract each discharges, which shared state becomes a trusted
+boundary, and a real count of `unsafe` blocks.
+
 ## 5. Non-goals and deferred items
 
 - Automation (generator / macros / tooling for the completeness lint): follow-up; this stage is
