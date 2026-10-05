@@ -109,6 +109,28 @@ impl<TS> PortConnectivityBuilder<TS> {
     pub closed spec fn spec_len(&self) -> int {
         self.entries@.len() as int
     }
+    /// [D4] The entries, for contracts.
+    pub closed spec fn spec_entries(&self) -> Seq<(usize, Antichain<TS>)> {
+        self.entries@
+    }
+}
+
+/// [D4] `s` is listed under `port` in the entries `t`.
+pub open spec fn listed<TS>(t: Seq<(usize, Antichain<TS>)>, port: usize, s: TS) -> bool {
+    exists|i: int, m: int| 0 <= i < t.len() && 0 <= m < t[i].1@.len() && t[i].0 == port && #[trigger] t[i].1@[m] == s
+}
+
+/// [D4] Some summary listed under `port` in `t` is at or below `s`.
+pub open spec fn dominated<TS: crate::ports::timely::order::PartialOrder>(t: Seq<(usize, Antichain<TS>)>, port: usize, s: TS) -> bool {
+    exists|i: int, m: int| 0 <= i < t.len() && 0 <= m < t[i].1@.len() && t[i].0 == port && (#[trigger] t[i].1@[m]).spec_less_equal(&s)
+}
+
+/// [D4] `b` lists every element of `a`'s entries under the same port, and dominates each: what
+/// `freeze` keeps of what was added (soundness and completeness of the merge). The inner
+/// existentials are the functions above, so that the triggers are ground.
+pub open spec fn conn_refines<TS: crate::ports::timely::order::PartialOrder>(a: Seq<(usize, Antichain<TS>)>, b: Seq<(usize, Antichain<TS>)>) -> bool {
+    &&& forall|j: int, k: int| #![trigger b[j].1@[k]] 0 <= j < b.len() && 0 <= k < b[j].1@.len() ==> listed(a, b[j].0, b[j].1@[k])
+    &&& forall|i: int, m: int| #![trigger a[i].1@[m]] 0 <= i < a.len() && 0 <= m < a[i].1@.len() ==> dominated(b, a[i].0, a[i].1@[m])
 }
 
 impl<TS: Clone> Clone for PortConnectivityBuilder<TS> {
@@ -126,6 +148,12 @@ impl<TS> Default for PortConnectivityBuilder<TS> {
 }
 
 impl<TS> PortConnectivityBuilder<TS> {
+    /// [D4] `Default::default()`, specified (the derived `Default` has no contract).
+    pub fn empty() -> (r: Self)
+        ensures r.spec_entries().len() == 0,
+    {
+        Self { entries: Vec::new() }
+    }
     /// Inserts a summary element for `index`.
     ///
     /// Equivalent to `add_port` with a single-element antichain.
@@ -137,7 +165,11 @@ impl<TS> PortConnectivityBuilder<TS> {
     ///
     /// Summaries for the same port are merged by antichain insertion, and describe the
     /// union of the claimed paths. Empty summaries are discarded.
-    pub fn add_port(&mut self, port: usize, summary: Antichain<TS>) {
+    pub fn add_port(&mut self, port: usize, summary: Antichain<TS>)
+        ensures
+            summary@.len() > 0 ==> self.spec_entries() == old(self).spec_entries().push((port, summary)),
+            summary@.len() == 0 ==> self.spec_entries() == old(self).spec_entries(),
+    {
         if !summary.is_empty() {
             self.entries.push((port, summary));
         }
@@ -149,20 +181,274 @@ impl<TS> PortConnectivityBuilder<TS> {
     // [port, D2, T3] `mut self` → a local; `sort_unstable_by_key` → the shim's (a permutation) with a
     // plain-identifier closure parameter; the `Some((last, antichain)) if ..` pattern on a `&mut` pair
     // → a binding; `for element in summary` (the `IntoIterator` impl is outside `verus!`) → `drain()`.
-    pub fn freeze(self) -> PortConnectivity<TS> where TS : crate::ports::timely::order::PartialOrder {
+    // [port, D4, T3 / T16] the consuming `for` over `this.entries` as an index loop that swaps each
+    // entry out; `entries.last_mut()` as an index; `for element in summary.drain()` as an index loop
+    // over `elements()` with `clone_of` (G10): the same merge, so that it carries its contract
+    // (`conn_refines`: nothing invented, nothing lost up to domination). `TS: Clone` is what every
+    // summary type has (`PathSummary: Clone`).
+    pub fn freeze(self) -> (r: PortConnectivity<TS>) where TS : crate::ports::timely::order::PartialOrder + Clone
+        ensures crate::ports::timely::progress::frontier::order_po::<TS>() ==> conn_refines(self.spec_entries(), r.spec_entries()),
+    {
         let mut this = self;
+        let ghost e0 = this.entries@;
         crate::ports::timely::shims::collections::sort_unstable_by_key(&mut this.entries, |e| e.0);
-        let mut entries: Vec<(usize, Antichain<TS>)> = Vec::with_capacity(this.entries.len());
-        for (port, summary) in this.entries {
-            match entries.last_mut() {
-                Some(last) if last.0 == port => {
-                    let mut summary = summary;
-                    for element in summary.drain() { last.1.insert(element); }
+        let ghost sorted = this.entries@;
+        let n = this.entries.len();
+        let mut entries: Vec<(usize, Antichain<TS>)> = Vec::with_capacity(n);
+        let ghost ord = crate::ports::timely::progress::frontier::order_po::<TS>();
+        let mut i: usize = 0;
+        while i < n
+            invariant
+                i <= n, n == this.entries@.len(), this.entries@.len() == sorted.len(),
+                forall|j: int| i <= j < n ==> #[trigger] this.entries@[j] == sorted[j],
+                ord == crate::ports::timely::progress::frontier::order_po::<TS>(),
+                ord ==> conn_refines(sorted.take(i as int), entries@),
+            decreases n - i,
+        {
+            let mut taken: (usize, Antichain<TS>) = (0, Antichain::new());
+            core::mem::swap(&mut taken, &mut this.entries[i]);
+            let (port, summary) = taken;
+            let ghost before = entries@;
+            let m = entries.len();
+            if m > 0 && entries[m - 1].0 == port {
+                let last = &mut entries[m - 1];
+                let ghost base = before[m - 1].1@;
+                let elems = summary.elements();
+                let k_end = elems.len();
+                let mut k: usize = 0;
+                proof {
+                    if ord {
+                        reveal(crate::ports::timely::progress::frontier::order_po);
+                        assert forall|x: int| 0 <= x < base.len() implies crate::ports::timely::progress::frontier::dom_in(last.1@, #[trigger] base[x]) by {
+                            assert(last.1@[x].spec_less_equal(&base[x]));
+                        }
+                        assert(summary@.take(0) =~= Seq::<TS>::empty());
+                    }
                 }
-                _ => { entries.push((port, summary)); }
+                while k < k_end
+                    invariant
+                        k <= k_end, k_end == summary@.len(), elems@ == summary@, last.0 == port,
+                        ord == crate::ports::timely::progress::frontier::order_po::<TS>(),
+                        // what the antichain held is kept up to domination, and nothing but the
+                        // old elements and the ones merged so far is in it
+                        base == before[m - 1].1@,
+                        ord ==> Self::merged(base, summary@, k as int, last.1@),
+                    decreases k_end - k,
+                {
+                    let ghost prev = last.1@;
+                    let element = crate::ports::timely::shims::ghost::clone_of(&elems[k]);
+                    let inserted = last.1.insert(element);
+                    proof {
+                        if ord {
+                            reveal(crate::ports::timely::progress::frontier::order_po);
+                            Self::lemma_merge_iter(base, summary@, k as int, prev, last.1@, inserted);
+                        }
+                    }
+                    k += 1;
+                }
+                proof {
+                    if ord {
+                        assert(summary@.take(k_end as int) =~= summary@);
+                        assert(sorted.take(i + 1) =~= sorted.take(i as int).push(sorted[i as int]));
+                        Self::lemma_merge_step(sorted.take(i as int), before, entries@, port, summary, m - 1);
+                    }
+                }
+            } else {
+                entries.push((port, summary));
+                proof {
+                    if ord {
+                        assert(sorted.take(i + 1) =~= sorted.take(i as int).push(sorted[i as int]));
+                        Self::lemma_push_step(sorted.take(i as int), before, port, summary);
+                    }
+                }
+            }
+            i += 1;
+        }
+        proof {
+            if ord {
+                assert(sorted.take(n as int) =~= sorted);
+                Self::lemma_refines_perm(e0, sorted, entries@);
             }
         }
         PortConnectivity { entries }
+    }
+
+    /// [D4] `conn_refines` from a permutation of the left side: the same elements under the same
+    /// ports, so the same statements.
+    proof fn lemma_refines_perm(a: Seq<(usize, Antichain<TS>)>, b: Seq<(usize, Antichain<TS>)>, c: Seq<(usize, Antichain<TS>)>)
+        where TS: crate::ports::timely::order::PartialOrder
+        requires a.to_multiset() == b.to_multiset(), conn_refines(b, c),
+        ensures conn_refines(a, c),
+    {
+        assert forall|j: int, k: int| #![trigger c[j].1@[k]] 0 <= j < c.len() && 0 <= k < c[j].1@.len() implies listed(a, c[j].0, c[j].1@[k]) by {
+            assert(listed(b, c[j].0, c[j].1@[k]));
+            let (ib, mb) = choose|ib: int, mb: int| 0 <= ib < b.len() && 0 <= mb < b[ib].1@.len() && b[ib].0 == c[j].0 && #[trigger] b[ib].1@[mb] == c[j].1@[k];
+            vstd::seq_lib::to_multiset_contains(a, b[ib]);
+            vstd::seq_lib::to_multiset_contains(b, b[ib]);
+            assert(b.contains(b[ib]));
+            assert(a.contains(b[ib]));
+            let ia = choose|ia: int| 0 <= ia < a.len() && a[ia] == b[ib];
+            assert(a[ia].1@[mb] == c[j].1@[k]);
+        }
+        assert forall|i: int, m: int| #![trigger a[i].1@[m]] 0 <= i < a.len() && 0 <= m < a[i].1@.len() implies dominated(c, a[i].0, a[i].1@[m]) by {
+            vstd::seq_lib::to_multiset_contains(a, a[i]);
+            vstd::seq_lib::to_multiset_contains(b, a[i]);
+            assert(a.contains(a[i]));
+            assert(b.contains(a[i]));
+            let ib = choose|ib: int| 0 <= ib < b.len() && b[ib] == a[i];
+            assert(b[ib].1@[m] == a[i].1@[m]);
+            assert(dominated(c, b[ib].0, b[ib].1@[m]));
+        }
+    }
+
+    /// [D4] Appending an entry to the input and the output together keeps `conn_refines`.
+    proof fn lemma_push_step(a: Seq<(usize, Antichain<TS>)>, b: Seq<(usize, Antichain<TS>)>, port: usize, summary: Antichain<TS>)
+        where TS: crate::ports::timely::order::PartialOrder
+        requires crate::ports::timely::progress::frontier::order_po::<TS>(), conn_refines(a, b),
+        ensures conn_refines(a.push((port, summary)), b.push((port, summary))),
+    {
+        reveal(crate::ports::timely::progress::frontier::order_po);
+        let a2 = a.push((port, summary));
+        let b2 = b.push((port, summary));
+        let na = a.len() as int;
+        let nb = b.len() as int;
+        assert forall|j: int, k: int| #![trigger b2[j].1@[k]] 0 <= j < b2.len() && 0 <= k < b2[j].1@.len() implies listed(a2, b2[j].0, b2[j].1@[k]) by {
+            if j < nb {
+                assert(b2[j] == b[j]);
+                assert(listed(a, b[j].0, b[j].1@[k]));
+                let (i, m) = choose|i: int, m: int| 0 <= i < a.len() && 0 <= m < a[i].1@.len() && a[i].0 == b[j].0 && #[trigger] a[i].1@[m] == b[j].1@[k];
+                assert(a2[i] == a[i]);
+                assert(a2[i].1@[m] == b2[j].1@[k]);
+            } else {
+                assert(b2[j] == (port, summary));
+                assert(a2[na] == (port, summary));
+                assert(a2[na].1@[k] == b2[j].1@[k]);
+            }
+        }
+        assert forall|i: int, m: int| #![trigger a2[i].1@[m]] 0 <= i < a2.len() && 0 <= m < a2[i].1@.len() implies dominated(b2, a2[i].0, a2[i].1@[m]) by {
+            if i < na {
+                assert(a2[i] == a[i]);
+                assert(dominated(b, a[i].0, a[i].1@[m]));
+                let (j, k) = choose|j: int, k: int| 0 <= j < b.len() && 0 <= k < b[j].1@.len() && b[j].0 == a[i].0 && (#[trigger] b[j].1@[k]).spec_less_equal(&a[i].1@[m]);
+                assert(b2[j] == b[j]);
+                assert(b2[j].1@[k].spec_less_equal(&a2[i].1@[m]));
+            } else {
+                assert(a2[i] == (port, summary));
+                assert(b2[nb] == (port, summary));
+                assert(b2[nb].1@[m].spec_less_equal(&a2[i].1@[m]));
+            }
+        }
+    }
+
+    /// [D4] The state of one antichain while `freeze` merges `items` into it, `k` merged so far:
+    /// what it held (`base`) and the items merged are dominated, and nothing else is in it.
+    pub open spec fn merged(base: Seq<TS>, items: Seq<TS>, k: int, cur: Seq<TS>) -> bool
+        where TS: crate::ports::timely::order::PartialOrder
+    {
+        &&& forall|x: int| 0 <= x < base.len() ==> crate::ports::timely::progress::frontier::dom_in(cur, #[trigger] base[x])
+        &&& forall|x: int| 0 <= x < k ==> crate::ports::timely::progress::frontier::dom_in(cur, #[trigger] items[x])
+        &&& forall|y: int| 0 <= y < cur.len() ==> base.contains(#[trigger] cur[y]) || items.take(k).contains(cur[y])
+    }
+
+    /// [D4] One `insert` of `items[k]` keeps `merged`, now with `k + 1`.
+    proof fn lemma_merge_iter(base: Seq<TS>, items: Seq<TS>, k: int, prev: Seq<TS>, after: Seq<TS>, inserted: bool)
+        where TS: crate::ports::timely::order::PartialOrder
+        requires
+            crate::ports::timely::progress::frontier::order_po::<TS>(),
+            0 <= k < items.len(),
+            Self::merged(base, items, k, prev),
+            !inserted ==> after == prev && crate::ports::timely::progress::frontier::dom_in(prev, items[k]),
+            inserted ==> after == prev.filter(|x: TS| !items[k].spec_less_equal(&x)).push(items[k]),
+        ensures Self::merged(base, items, k + 1, after),
+    {
+        reveal(crate::ports::timely::progress::frontier::order_po);
+        Antichain::<TS>::lemma_insert_dominates(prev, after, items[k], inserted);
+        assert(items.take(k + 1) =~= items.take(k).push(items[k]));
+        assert forall|x: int| 0 <= x < base.len() implies crate::ports::timely::progress::frontier::dom_in(after, #[trigger] base[x]) by {
+            let y0 = choose|y0: int| 0 <= y0 < prev.len() && (#[trigger] prev[y0]).spec_less_equal(&base[x]);
+            assert(crate::ports::timely::progress::frontier::dom_in(after, prev[y0]));
+            let y = choose|y: int| 0 <= y < after.len() && (#[trigger] after[y]).spec_less_equal(&prev[y0]);
+            assert(after[y].spec_less_equal(&base[x]));
+        }
+        assert forall|x: int| 0 <= x < k + 1 implies crate::ports::timely::progress::frontier::dom_in(after, #[trigger] items[x]) by {
+            if x < k {
+                let y0 = choose|y0: int| 0 <= y0 < prev.len() && (#[trigger] prev[y0]).spec_less_equal(&items[x]);
+                assert(crate::ports::timely::progress::frontier::dom_in(after, prev[y0]));
+                let y = choose|y: int| 0 <= y < after.len() && (#[trigger] after[y]).spec_less_equal(&prev[y0]);
+                assert(after[y].spec_less_equal(&items[x]));
+            }
+        }
+        assert forall|y: int| 0 <= y < after.len() implies base.contains(#[trigger] after[y]) || items.take(k + 1).contains(after[y]) by {
+            if prev.contains(after[y]) {
+                let z = choose|z: int| 0 <= z < prev.len() && prev[z] == after[y];
+                if items.take(k).contains(prev[z]) {
+                    let w = choose|w: int| 0 <= w < items.take(k).len() && items.take(k)[w] == prev[z];
+                    assert(items.take(k + 1)[w] == after[y]);
+                }
+            } else {
+                assert(after[y] == items[k]);
+                assert(items.take(k + 1)[k] == items[k]);
+            }
+        }
+    }
+
+    /// [D4] Merging an entry into the output's antichain `j` (same port) keeps `conn_refines`,
+    /// given `merged` for that antichain (what the inner loop leaves).
+    proof fn lemma_merge_step(a: Seq<(usize, Antichain<TS>)>, b: Seq<(usize, Antichain<TS>)>, b2: Seq<(usize, Antichain<TS>)>, port: usize, summary: Antichain<TS>, j: int)
+        where TS: crate::ports::timely::order::PartialOrder
+        requires
+            conn_refines(a, b), 0 <= j < b.len(), b[j].0 == port,
+            b2.len() == b.len(), forall|x: int| 0 <= x < b.len() && x != j ==> b2[x] == b[x], b2[j].0 == port,
+            Self::merged(b[j].1@, summary@, summary@.len() as int, b2[j].1@),
+            crate::ports::timely::progress::frontier::order_po::<TS>(),
+        ensures conn_refines(a.push((port, summary)), b2),
+    {
+        reveal(crate::ports::timely::progress::frontier::order_po);
+        assert(summary@.take(summary@.len() as int) =~= summary@);
+        let a2 = a.push((port, summary));
+        let na = a.len() as int;
+        assert forall|j2: int, k: int| #![trigger b2[j2].1@[k]] 0 <= j2 < b2.len() && 0 <= k < b2[j2].1@.len() implies listed(a2, b2[j2].0, b2[j2].1@[k]) by {
+            if j2 != j {
+                assert(b2[j2] == b[j2]);
+                assert(listed(a, b[j2].0, b[j2].1@[k]));
+                let (i, m) = choose|i: int, m: int| 0 <= i < a.len() && 0 <= m < a[i].1@.len() && a[i].0 == b[j2].0 && #[trigger] a[i].1@[m] == b[j2].1@[k];
+                assert(a2[i] == a[i]);
+                assert(a2[i].1@[m] == b2[j2].1@[k]);
+            } else {
+                let e = b2[j].1@[k];
+                if b[j].1@.contains(e) {
+                    let x = choose|x: int| 0 <= x < b[j].1@.len() && b[j].1@[x] == e;
+                    assert(listed(a, b[j].0, b[j].1@[x]));
+                    let (i, m) = choose|i: int, m: int| 0 <= i < a.len() && 0 <= m < a[i].1@.len() && a[i].0 == b[j].0 && #[trigger] a[i].1@[m] == b[j].1@[x];
+                    assert(a2[i] == a[i]);
+                    assert(a2[i].1@[m] == b2[j].1@[k]);
+                } else {
+                    let x = choose|x: int| 0 <= x < summary@.len() && summary@[x] == e;
+                    assert(a2[na] == (port, summary));
+                    assert(a2[na].1@[x] == b2[j].1@[k]);
+                }
+            }
+        }
+        assert forall|i: int, m: int| #![trigger a2[i].1@[m]] 0 <= i < a2.len() && 0 <= m < a2[i].1@.len() implies dominated(b2, a2[i].0, a2[i].1@[m]) by {
+            if i < na {
+                assert(a2[i] == a[i]);
+                assert(dominated(b, a[i].0, a[i].1@[m]));
+                let (j1, k1) = choose|j1: int, k1: int| 0 <= j1 < b.len() && 0 <= k1 < b[j1].1@.len() && b[j1].0 == a[i].0 && (#[trigger] b[j1].1@[k1]).spec_less_equal(&a[i].1@[m]);
+                if j1 != j {
+                    assert(b2[j1] == b[j1]);
+                    assert(b2[j1].1@[k1].spec_less_equal(&a2[i].1@[m]));
+                } else {
+                    assert(crate::ports::timely::progress::frontier::dom_in(b2[j].1@, b[j].1@[k1]));
+                    let y = choose|y: int| 0 <= y < b2[j].1@.len() && (#[trigger] b2[j].1@[y]).spec_less_equal(&b[j].1@[k1]);
+                    assert(b2[j].1@[y].spec_less_equal(&a2[i].1@[m]));
+                }
+            } else {
+                assert(a2[i] == (port, summary));
+                assert(crate::ports::timely::progress::frontier::dom_in(b2[j].1@, summary@[m]));
+                let y = choose|y: int| 0 <= y < b2[j].1@.len() && (#[trigger] b2[j].1@[y]).spec_less_equal(&summary@[m]);
+                assert(b2[j].1@[y].spec_less_equal(&a2[i].1@[m]));
+            }
+        }
     }
 }
 
@@ -256,6 +542,12 @@ impl<TS> PortConnectivity<TS> {
     pub fn iter_ports<'a>(&'a self) -> PortIter<'a, TS> {
         PortIter { entries: &self.entries, pos: 0 }
     }
+    /// [D4] The entries as a slice, for verified callers (`summarize_outputs`).
+    pub fn entries(&self) -> (r: &[(usize, Antichain<TS>)])
+        ensures r@ == self.spec_entries(),
+    {
+        &self.entries
+    }
     /// Returns the associated path summary, if it exists.
     // [port, D2, T3] `binary_search_by_key(..).ok().map(..)` → the shim's search and a match.
     pub fn get(&self, index: usize) -> Option<&Antichain<TS>> {
@@ -268,7 +560,8 @@ impl<TS> PortConnectivity<TS> {
 
 } // verus!
 
-impl<TS: crate::ports::timely::order::PartialOrder> FromIterator<(usize, Antichain<TS>)> for PortConnectivity<TS> {
+// [port, D4] `TS: Clone` added with `freeze`'s bound (every summary type is `Clone`).
+impl<TS: crate::ports::timely::order::PartialOrder + Clone> FromIterator<(usize, Antichain<TS>)> for PortConnectivity<TS> {
     fn from_iter<T>(iter: T) -> Self where T: IntoIterator<Item = (usize, Antichain<TS>)> {
         iter.into_iter().collect::<PortConnectivityBuilder<TS>>().freeze()
     }

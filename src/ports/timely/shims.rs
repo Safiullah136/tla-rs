@@ -540,6 +540,16 @@ pub mod collections {
             r is Some <==> s@.len() > 0,
             r is Some ==> *r.unwrap().0 == s@[s@.len() - 1] && r.unwrap().1@ == s@.take(s@.len() - 1);
 
+    /// [D4] `sort_unstable()` then `dedup()`: the same set of elements (what `summarize_outputs`'s
+    /// reverse-edge list needs; the order is the lookup's business).
+    #[verifier::external_body]
+    pub fn sort_dedup<X: Ord>(v: &mut Vec<X>)
+        ensures v@.to_set() == old(v)@.to_set(),
+    {
+        v.sort_unstable();
+        v.dedup();
+    }
+
     /// `Vec::sort_unstable_by_key`: a permutation.
     #[verifier::external_body]
     pub fn sort_unstable_by_key<X, K: Ord, F: FnMut(&X) -> K>(v: &mut Vec<X>, f: F)
@@ -685,6 +695,16 @@ pub mod ghost {
         ensures r == *t,
     {
         t.clone()
+    }
+
+    /// [D4, G10] `Default::default()` of a path summary is the zero summary (`spec_zero`), as the
+    /// trait's documentation promises ("`Self::default()` is expected to behave as an empty or
+    /// noop summary"); the port calls this where a proof needs the value (`summarize_outputs`).
+    #[verifier::external_body]
+    pub fn zero_of<T, S: crate::ports::timely::progress::timestamp::PathSummary<T>>() -> (r: S)
+        ensures r == S::spec_zero(),
+    {
+        S::default()
     }
     } // verus!
 }
@@ -1049,6 +1069,18 @@ pub mod smallvec {
                 forall|i: int| 0 <= i < self@.len() ==> old(self)@.contains(#[trigger] self@[i]),
         {
             self.v.sort();
+        }
+
+        /// [D4] `retain(|x| !element.less_equal(x))`: exactly the entries the element does not
+        /// dominate, in order (the same call, specified; `Antichain::insert`'s pass).
+        #[verifier::external_body]
+        pub fn retain_not_above(&mut self, element: &A::Item)
+            where A::Item: crate::ports::timely::order::PartialOrder,
+            ensures
+                <A::Item as crate::ports::timely::order::PartialOrder>::obeys_order_spec()
+                    ==> self@ == old(self)@.filter(|x: A::Item| !<A::Item as crate::ports::timely::order::PartialOrder>::spec_less_equal(element, &x)),
+        {
+            self.v.retain(|x| !crate::ports::timely::order::PartialOrder::less_equal(element, x));
         }
 
         /// `retain`: keeps a subsequence (which one is the predicate's business).

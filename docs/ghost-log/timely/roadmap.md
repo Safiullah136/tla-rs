@@ -504,8 +504,9 @@ lazy compaction, demand-driven sending and nesting.
   host assumption or the partial-`results_in` spec to be closed. G1 (a zero-summary cycle is only warned
   about) is open in the proof; the witness of 2026-10-05 (`scripts/bench/timely/g1witness`: 6 configurations)
   saw no safety violation and a frontier stuck at `[0]` from the start, Timely's documented liveness
-  failure. `is_acyclic` is still trusted. **Next:** the `summarize_outputs` contract (`historical-bugs.md`
-  T-E1/T-E2), then the gated constructor (a verified zero-cycle check plus the strict-advance law), then D5.
+  failure. `is_acyclic` is still trusted. The `summarize_outputs` contract: soundness verified and **T-E1 run 2026-10-05** (the #651 bug fails
+  the proof at its composition step; `port-audit.md` §4.5); completeness next, then the gated constructor
+  (a verified zero-cycle check plus the strict-advance law), then D5.
 - G3: partial `results_in` in the spec, or headroom as a precondition? (At D0: headroom; the port marks
   exactness lost on the `None` path. See the row above.)
 - Does the Demand-mode rule (`is_global ∧ diff < 0 ∨ node == 0`) ever send a strict subset of

@@ -54,6 +54,22 @@ impl<T> View for Antichain<T> {
 // [port, D3, T3] `xs.iter().any(|x| x.less_equal(time))` / `.any(|x| x.less_than(time))`: the
 // slice iterator's `any` is std's own override (vstd's `Iterator::any` contract does not apply),
 // so the two loops are spelled out once, with the contract the callers need.
+/// [D4] The order's spec is a reflexive, transitive relation specified by `less_equal` (what the
+/// antichain contracts need of `T`; `laws_hold` gives it for timestamps and summaries). Opaque:
+/// transitivity instantiates without bound in a large context; revealed where a proof needs it.
+#[verifier::opaque]
+pub open spec fn order_po<T: PartialOrder>() -> bool {
+    &&& <T as PartialOrder>::obeys_order_spec()
+    &&& forall|a: T| #[trigger] a.spec_less_equal(&a)
+    &&& forall|a: T, b: T, c: T| #[trigger] a.spec_less_equal(&b) && #[trigger] b.spec_less_equal(&c) ==> a.spec_less_equal(&c)
+}
+
+/// [D4] Some element of `cur` is at or below `s` (an inner existential, kept as its own function so
+/// that quantifiers over it have ground triggers).
+pub open spec fn dom_in<T: PartialOrder>(cur: Seq<T>, s: T) -> bool {
+    exists|y: int| 0 <= y < cur.len() && (#[trigger] cur[y]).spec_less_equal(&s)
+}
+
 pub fn any_less_equal<T: PartialOrder<O>, O>(xs: &[T], time: &O) -> (r: bool)
     ensures <T as PartialOrder<O>>::obeys_order_spec()
         ==> r == exists|i: int| 0 <= i < xs@.len() && (#[trigger] xs@[i]).spec_less_equal(time),
@@ -98,9 +114,17 @@ impl<T: PartialOrder> Antichain<T> {
     /// assert!(frontier.insert(2));
     /// assert!(!frontier.insert(3));
     ///```
-    pub fn insert(&mut self, element: T) -> bool {
-        if !self.elements.iter().any(|x| x.less_equal(&element)) {
-            self.elements.retain(|x| !element.less_equal(x));
+    // [port, D4, T3] `self.elements.iter().any(|x| x.less_equal(&element))` as the helper loop
+    // `any_less_equal`, `retain(|x| !element.less_equal(x))` as the shim's `retain_not_above`: the
+    // same tests, so that the method can carry its contract (what `summarize_outputs` needs).
+    pub fn insert(&mut self, element: T) -> (r: bool)
+        ensures
+            !r ==> self@ == old(self)@,
+            <T as PartialOrder>::obeys_order_spec() ==> r == !(exists|i: int| 0 <= i < old(self)@.len() && (#[trigger] old(self)@[i]).spec_less_equal(&element)),
+            <T as PartialOrder>::obeys_order_spec() && r ==> self@ == old(self)@.filter(|x: T| !element.spec_less_equal(&x)).push(element),
+    {
+        if !any_less_equal(self.elements.as_slice(), &element) {
+            self.elements.retain_not_above(&element);
             self.elements.push(element);
             true
         }
@@ -124,10 +148,60 @@ impl<T: PartialOrder> Antichain<T> {
     /// assert!(frontier.insert_ref(&2));
     /// assert!(!frontier.insert(3));
     ///```
-    pub fn insert_ref(&mut self, element: &T) -> bool where T: Clone {
-        if !self.elements.iter().any(|x| x.less_equal(element)) {
-            self.elements.retain(|x| !element.less_equal(x));
-            self.elements.push(element.clone());
+    /// [D4] What one `insert` does to domination (`prev` the elements before, `after` the elements
+    /// after, `inserted` its result): every old element is still dominated, the element offered
+    /// is dominated (by itself, or by what refused it), and nothing but old elements and the
+    /// offered one is present.
+    pub proof fn lemma_insert_dominates(prev: Seq<T>, after: Seq<T>, element: T, inserted: bool)
+        requires
+            order_po::<T>(),
+            !inserted ==> after == prev && dom_in(prev, element),
+            inserted ==> after == prev.filter(|x: T| !element.spec_less_equal(&x)).push(element),
+        ensures
+            forall|x: int| 0 <= x < prev.len() ==> dom_in(after, #[trigger] prev[x]),
+            dom_in(after, element),
+            forall|y: int| 0 <= y < after.len() ==> prev.contains(#[trigger] after[y]) || after[y] == element,
+    {
+        reveal(order_po);
+        if inserted {
+            let pred = |x: T| !element.spec_less_equal(&x);
+            let f = prev.filter(pred);
+            let last = after.len() - 1;
+            assert(after[last] == element);
+            assert forall|x: int| 0 <= x < prev.len() implies dom_in(after, #[trigger] prev[x]) by {
+                if element.spec_less_equal(&prev[x]) {
+                    assert(after[last].spec_less_equal(&prev[x]));
+                } else {
+                    prev.lemma_filter_contains(pred, x);
+                    let y = choose|y: int| 0 <= y < f.len() && f[y] == prev[x];
+                    assert(after[y] == prev[x]);
+                    assert(after[y].spec_less_equal(&prev[x]));
+                }
+            }
+            assert(after[last].spec_less_equal(&element));
+            assert forall|y: int| 0 <= y < after.len() implies prev.contains(#[trigger] after[y]) || after[y] == element by {
+                if y < f.len() {
+                    prev.lemma_filter_contains_rev(pred, f[y]);
+                }
+            }
+        } else {
+            assert forall|x: int| 0 <= x < prev.len() implies dom_in(after, #[trigger] prev[x]) by {
+                assert(after[x].spec_less_equal(&prev[x]));
+            }
+            assert forall|y: int| 0 <= y < after.len() implies prev.contains(#[trigger] after[y]) || after[y] == element by {}
+        }
+    }
+
+    // [port, D4, T3 / T16] as `insert`; `element.clone()` as `clone_of` (G10).
+    pub fn insert_ref(&mut self, element: &T) -> (r: bool) where T: Clone
+        ensures
+            !r ==> self@ == old(self)@,
+            <T as PartialOrder>::obeys_order_spec() ==> r == !(exists|i: int| 0 <= i < old(self)@.len() && (#[trigger] old(self)@[i]).spec_less_equal(element)),
+            <T as PartialOrder>::obeys_order_spec() && r ==> self@ == old(self)@.filter(|x: T| !element.spec_less_equal(&x)).push(*element),
+    {
+        if !any_less_equal(self.elements.as_slice(), element) {
+            self.elements.retain_not_above(element);
+            self.elements.push(crate::ports::timely::shims::ghost::clone_of(element));
             true
         }
         else {
