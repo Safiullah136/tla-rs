@@ -1451,7 +1451,7 @@ pub struct LView<T> {
     pub prop: PConfig<T>,
 }
 
-/// A worker's local action, as the ghost log records it: the spec's four worker actions.
+/// A worker's local action, as the ghost log records it: the spec's worker actions.
 /// `PerformOp` carries the change a child reported (its legality is the operator contract,
 /// G5, checked at composition); `SendUpd` the message broadcast; `RecvUpd` the message
 /// received with its sender and sequence number; `Propagate` has no data.
@@ -1461,6 +1461,13 @@ pub enum LAction<T> {
     SendUpd { msg: ZMset<(int, T)> },
     RecvUpd { from: int, seq: int, msg: ZMset<(int, T)> },
     Propagate,
+    /// [D7] The parent's frontier change at a scope input (the spec's `Accept`): one batch of
+    /// pointstamp changes at child-0 source locations, applied to the propagation state at once.
+    Accept { d: ZMset<(int, T)> },
+    /// [D7] One harvested record at a scope input (the spec's `RecvCap` plus operator 0's
+    /// `PerformOp`): the worker's unsent progress gains the record's count at each edge target
+    /// of the input and loses it at the child-0 source, which is the batch `d`.
+    Harvest { d: ZMset<(int, T)> },
 }
 
 /// The local effect of each action (the spec's action restricted to the worker's components).
@@ -1470,6 +1477,8 @@ pub open spec fn local_step<T: Timestamp>(g: Dataflow<T, T::Summary>, v0: LView<
         LAction::SendUpd { msg } => msg == v0.temp && v1 == (LView { temp: ZMset::<(int, T)>::empty(), prop: v0.prop }),
         LAction::RecvUpd { from, seq, msg } => v1 == (LView { temp: v0.temp, prop: cm_all(g, v0.prop, msg) }),
         LAction::Propagate => v1.temp == v0.temp && spec_propagate_all(g, v0.prop, v1.prop),
+        LAction::Accept { d } => v1 == (LView { temp: v0.temp, prop: cm_all(g, v0.prop, d) }),
+        LAction::Harvest { d } => v1 == (LView { temp: v0.temp.add(d), prop: v0.prop }),
     }
 }
 

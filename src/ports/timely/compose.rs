@@ -262,6 +262,11 @@ pub open spec fn sched_ok<T: Timestamp>(c: Comp<T>) -> bool {
             &&& match action_at(c, p, k) {
                 LAction::RecvUpd { from, seq, msg } => 0 <= from < c.n && recvs(prefix(c, p, k), from).len() < sends(prefix(c, from, k)).len(),
                 LAction::PerformOp { child, delta } => legal_performop(c, k, p, delta),
+                // [D7] Scope inputs (`Accept`) and harvests (`Harvest`) are logged once the
+                // port half of §3.3.2 couples `accept_frontier` / `harvest_inputs`; until then
+                // a schedule that uses them is outside the flat certificate.
+                LAction::Accept { .. } => false,
+                LAction::Harvest { .. } => false,
                 _ => true,
             }
         }
@@ -404,6 +409,8 @@ pub proof fn lemma_temp_wf<T: Timestamp>(c: Comp<T>, p: int, i: int)
             LAction::SendUpd { msg } => { lemma_empty_wf::<(int, T)>(); }
             LAction::RecvUpd { from, seq, msg } => {}
             LAction::Propagate => {}
+            LAction::Accept { d } => {}
+            LAction::Harvest { d } => { lemma_add_wf(c.views[p][i - 1].temp, d); }
         }
     }
 }
@@ -855,6 +862,15 @@ pub proof fn lemma_step<T: Timestamp>(c: Comp<T>, k: int)
                 LAction::Propagate => {
                     lemma_step_propagate(c, k, p);
                     assert(c_next_propagate(g, c0, c1, p));
+                }
+                LAction::Accept { d } => {
+                    // [D7] `sched_ok` refuses `Accept` under the flat certificate; §3.3.2
+                    // replaces this with the `c_next_accept` coupling.
+                    assert(false);
+                }
+                LAction::Harvest { d } => {
+                    // [D7] As for `Accept`, with `c_next_performop_ext`.
+                    assert(false);
                 }
             }
         }
