@@ -214,6 +214,7 @@ Further case-study candidates, and the reasons for choosing them, are in `case-s
 | | `case-studies/slate.md` | The 2026-09-09 slate and the reasons behind it (history) | |
 | | `case-studies/spec-sourcing.md` | Where the spec comes from: route A (prove it ourselves) vs route B (plug in the authors' model-checked TLA+) | |
 | | `case-studies/survey-specula-rust.md`, `case-studies/survey/` (including `rust-raft-impls.md`: immature Rust Raft implementations, for bug hunting) | A system-by-system survey of the 12 Rust systems in the Specula table and of the candidates | For evidence |
+| | [case-studies/survey/round7/README.md](case-studies/survey/round7/README.md) | Round 7 (2026-10-05): ~120 Rust distributed-system cores ranked by bug-finding potential (bug history, recent change, churn, notoriety) with fit scored separately; a combined shortlist, links to the current plan, cheapest checks, three witnesses | When looking for a case study with a bug story |
 
 Counterparts in the code: the method layer is `src/protocol/Raft/ghost_log.rs` and
 `ghost_log_compose.rs`; the spec is `src/protocol/Raft/raft.rs` (plus `raft_composite.rs` and

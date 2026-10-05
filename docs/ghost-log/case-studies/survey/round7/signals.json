@@ -1,0 +1,2571 @@
+[
+ {
+  "repo": "databendlabs/openraft",
+  "stars": 2077,
+  "created": "2021-05-14",
+  "pushed": "2026-10-03",
+  "archived": false,
+  "open_issues": 22,
+  "commits_90d": 343,
+  "commits_365d": 809,
+  "releases_365d": 6,
+  "bug_labels": {
+   "C-bug": {
+    "all": 8,
+    "365d": 0
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 2,
+  "correct_b": 11,
+  "correct_b_365d": 5,
+  "crash": 21,
+  "crash_365d": 14,
+  "refactor_prs_365d": 132,
+  "repo_in": "databendlabs/openraft"
+ },
+ {
+  "repo": "tikv/raft-rs",
+  "stars": 3407,
+  "created": "2017-12-19",
+  "pushed": "2026-05-13",
+  "archived": false,
+  "open_issues": 82,
+  "commits_90d": 0,
+  "commits_365d": 6,
+  "releases_365d": 0,
+  "bug_labels": {
+   "Bug": {
+    "all": 25,
+    "365d": 0
+   },
+   "bugfix": {
+    "all": 4,
+    "365d": 0
+   }
+  },
+  "correct_a": 1,
+  "correct_a_365d": 1,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 12,
+  "crash_365d": 1,
+  "refactor_prs_365d": 0,
+  "repo_in": "tikv/raft-rs"
+ },
+ {
+  "repo": "tikv/raft-engine",
+  "stars": 640,
+  "created": "2020-06-03",
+  "pushed": "2026-09-10",
+  "archived": false,
+  "open_issues": 36,
+  "commits_90d": 4,
+  "commits_365d": 10,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 8,
+    "365d": 0
+   },
+   "type/bug": {
+    "all": 0,
+    "365d": 0
+   },
+   "type/bugfix": {
+    "all": 0,
+    "365d": 0
+   }
+  },
+  "correct_a": 6,
+  "correct_a_365d": 0,
+  "correct_b": 1,
+  "correct_b_365d": 0,
+  "crash": 3,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "tikv/raft-engine"
+ },
+ {
+  "repo": "sile/noraft",
+  "stars": 54,
+  "created": "2024-08-02",
+  "pushed": "2026-08-22",
+  "archived": false,
+  "open_issues": 0,
+  "commits_90d": 115,
+  "commits_365d": 176,
+  "releases_365d": 10,
+  "bug_labels": {
+   "bug": {
+    "all": 0,
+    "365d": 0
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 0,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "sile/noraft"
+ },
+ {
+  "repo": "erikgrinaker/toydb",
+  "stars": 7294,
+  "created": "2019-04-28",
+  "pushed": "2026-10-02",
+  "archived": false,
+  "open_issues": 0,
+  "commits_90d": 5,
+  "commits_365d": 11,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 4,
+    "365d": 0
+   },
+   "correctness": {
+    "all": 7,
+    "365d": 0
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 1,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "erikgrinaker/toydb"
+ },
+ {
+  "repo": "deventlab/d-engine",
+  "stars": 53,
+  "created": "2025-03-13",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 78,
+  "commits_90d": 8,
+  "commits_365d": 57,
+  "releases_365d": 4,
+  "bug_labels": {
+   "concern:correctness": {
+    "all": 13,
+    "365d": 13
+   }
+  },
+  "correct_a": 9,
+  "correct_a_365d": 9,
+  "correct_b": 11,
+  "correct_b_365d": 10,
+  "crash": 6,
+  "crash_365d": 4,
+  "refactor_prs_365d": 8,
+  "repo_in": "deventlab/d-engine"
+ },
+ {
+  "repo": "haraldng/omnipaxos",
+  "stars": 224,
+  "created": "2021-02-24",
+  "pushed": "2026-09-25",
+  "archived": false,
+  "open_issues": 16,
+  "commits_90d": 6,
+  "commits_365d": 6,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 3,
+    "365d": 0
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 1,
+  "correct_b_365d": 0,
+  "crash": 1,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "haraldng/omnipaxos"
+ },
+ {
+  "repo": "xline-kv/Xline",
+  "stars": 717,
+  "created": "2022-05-05",
+  "pushed": "2026-10-01",
+  "archived": false,
+  "open_issues": 34,
+  "commits_90d": 0,
+  "commits_365d": 0,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 97,
+    "365d": 1
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 1,
+  "correct_b_365d": 0,
+  "crash": 19,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "xline-kv/Xline"
+ },
+ {
+  "repo": "informalsystems/malachite",
+  "stars": 10,
+  "created": "2025-09-02",
+  "pushed": "2025-11-26",
+  "archived": false,
+  "open_issues": 12,
+  "commits_90d": 0,
+  "commits_365d": 21,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 6,
+    "365d": 0
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 0,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "informalsystems/malachite"
+ },
+ {
+  "repo": "commonwarexyz/monorepo",
+  "stars": 614,
+  "created": "2024-07-13",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 582,
+  "commits_90d": 344,
+  "commits_365d": 1433,
+  "releases_365d": 10,
+  "bug_labels": {
+   "bug": {
+    "all": 51,
+    "365d": 18
+   }
+  },
+  "correct_a": 7,
+  "correct_a_365d": 6,
+  "correct_b": 17,
+  "correct_b_365d": 11,
+  "crash": 61,
+  "crash_365d": 41,
+  "refactor_prs_365d": 24,
+  "repo_in": "commonwarexyz/monorepo"
+ },
+ {
+  "repo": "apache/iggy",
+  "stars": 5030,
+  "created": "2023-03-18",
+  "pushed": "2026-10-05",
+  "archived": false,
+  "open_issues": 231,
+  "commits_90d": 456,
+  "commits_365d": 1193,
+  "releases_365d": 4,
+  "bug_labels": {
+   "bug": {
+    "all": 503,
+    "365d": 77
+   }
+  },
+  "correct_a": 3,
+  "correct_a_365d": 3,
+  "correct_b": 9,
+  "correct_b_365d": 9,
+  "crash": 17,
+  "crash_365d": 14,
+  "refactor_prs_365d": 79,
+  "repo_in": "apache/iggy"
+ },
+ {
+  "repo": "sebadob/hiqlite",
+  "stars": 507,
+  "created": "2024-07-18",
+  "pushed": "2026-09-25",
+  "archived": false,
+  "open_issues": 3,
+  "commits_90d": 22,
+  "commits_365d": 105,
+  "releases_365d": 10,
+  "bug_labels": {
+   "bug": {
+    "all": 4,
+    "365d": 3
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 1,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "sebadob/hiqlite"
+ },
+ {
+  "repo": "quickwit-oss/chitchat",
+  "stars": 378,
+  "created": "2021-11-30",
+  "pushed": "2026-10-01",
+  "archived": false,
+  "open_issues": 28,
+  "commits_90d": 28,
+  "commits_365d": 51,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 6,
+    "365d": 1
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 1,
+  "correct_b_365d": 0,
+  "crash": 0,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "quickwit-oss/chitchat"
+ },
+ {
+  "repo": "al8n/memberlist",
+  "stars": 140,
+  "created": "2021-10-18",
+  "pushed": "2026-09-14",
+  "archived": false,
+  "open_issues": 15,
+  "commits_90d": 41,
+  "commits_365d": 247,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 4,
+    "365d": 2
+   }
+  },
+  "correct_a": 1,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 1,
+  "crash_365d": 1,
+  "refactor_prs_365d": 2,
+  "repo_in": "al8n/memberlist"
+ },
+ {
+  "repo": "caio/foca",
+  "stars": 238,
+  "created": "2021-11-04",
+  "pushed": "2026-08-02",
+  "archived": false,
+  "open_issues": 2,
+  "commits_90d": 11,
+  "commits_365d": 21,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 0,
+    "365d": 0
+   }
+  },
+  "correct_a": 1,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 1,
+  "crash_365d": 1,
+  "refactor_prs_365d": 0,
+  "repo_in": "caio/foca"
+ },
+ {
+  "repo": "n0-computer/iroh-gossip",
+  "stars": 145,
+  "created": "2024-10-21",
+  "pushed": "2026-10-02",
+  "archived": false,
+  "open_issues": 38,
+  "commits_90d": 3,
+  "commits_365d": 34,
+  "releases_365d": 10,
+  "bug_labels": {
+   "bug": {
+    "all": 3,
+    "365d": 2
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 1,
+  "crash_365d": 1,
+  "refactor_prs_365d": 2,
+  "repo_in": "n0-computer/iroh-gossip"
+ },
+ {
+  "repo": "superfly/corrosion",
+  "stars": 1860,
+  "created": "2023-04-23",
+  "pushed": "2026-09-29",
+  "archived": false,
+  "open_issues": 64,
+  "commits_90d": 44,
+  "commits_365d": 262,
+  "releases_365d": 4,
+  "bug_labels": {
+   "bug": {
+    "all": 10,
+    "365d": 4
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 1,
+  "correct_b": 1,
+  "correct_b_365d": 0,
+  "crash": 3,
+  "crash_365d": 1,
+  "refactor_prs_365d": 0,
+  "repo_in": "superfly/corrosion"
+ },
+ {
+  "repo": "automerge/automerge",
+  "stars": 6637,
+  "created": "2019-12-26",
+  "pushed": "2026-10-05",
+  "archived": false,
+  "open_issues": 97,
+  "commits_90d": 146,
+  "commits_365d": 249,
+  "releases_365d": 20,
+  "bug_labels": {
+   "bug": {
+    "all": 30,
+    "365d": 10
+   }
+  },
+  "correct_a": 5,
+  "correct_a_365d": 3,
+  "correct_b": 6,
+  "correct_b_365d": 2,
+  "crash": 9,
+  "crash_365d": 4,
+  "refactor_prs_365d": 2,
+  "repo_in": "automerge/automerge"
+ },
+ {
+  "repo": "loro-dev/loro",
+  "stars": 6189,
+  "created": "2022-07-12",
+  "pushed": "2026-09-30",
+  "archived": false,
+  "open_issues": 62,
+  "commits_90d": 97,
+  "commits_365d": 252,
+  "releases_365d": 82,
+  "bug_labels": {
+   "bug": {
+    "all": 29,
+    "365d": 0
+   }
+  },
+  "correct_a": 4,
+  "correct_a_365d": 1,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 25,
+  "crash_365d": 16,
+  "refactor_prs_365d": 2,
+  "repo_in": "loro-dev/loro"
+ },
+ {
+  "repo": "y-crdt/y-crdt",
+  "stars": 2173,
+  "created": "2020-09-29",
+  "pushed": "2026-09-30",
+  "archived": false,
+  "open_issues": 135,
+  "commits_90d": 41,
+  "commits_365d": 150,
+  "releases_365d": 3,
+  "bug_labels": {
+   "bug": {
+    "all": 42,
+    "365d": 5
+   }
+  },
+  "correct_a": 6,
+  "correct_a_365d": 0,
+  "correct_b": 1,
+  "correct_b_365d": 0,
+  "crash": 18,
+  "crash_365d": 2,
+  "refactor_prs_365d": 2,
+  "repo_in": "y-crdt/y-crdt"
+ },
+ {
+  "repo": "josephg/diamond-types",
+  "stars": 1841,
+  "created": "2020-07-24",
+  "pushed": "2026-09-02",
+  "archived": false,
+  "open_issues": 19,
+  "commits_90d": 12,
+  "commits_365d": 20,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 0,
+    "365d": 0
+   }
+  },
+  "correct_a": 1,
+  "correct_a_365d": 1,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 2,
+  "crash_365d": 2,
+  "refactor_prs_365d": 0,
+  "repo_in": "josephg/diamond-types"
+ },
+ {
+  "repo": "nacos-group/r-nacos",
+  "stars": 1590,
+  "created": "2023-05-03",
+  "pushed": "2026-08-30",
+  "archived": false,
+  "open_issues": 55,
+  "commits_90d": 47,
+  "commits_365d": 156,
+  "releases_365d": 18,
+  "bug_labels": {
+   "bug": {
+    "all": 6,
+    "365d": 0
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 1,
+  "crash_365d": 0,
+  "refactor_prs_365d": 2,
+  "repo_in": "heqingpan/rnacos"
+ },
+ {
+  "repo": "robustmq/robustmq",
+  "stars": 1831,
+  "created": "2023-08-03",
+  "pushed": "2026-09-27",
+  "archived": false,
+  "open_issues": 107,
+  "commits_90d": 33,
+  "commits_365d": 415,
+  "releases_365d": 38,
+  "bug_labels": {
+   "bug": {
+    "all": 1,
+    "365d": 1
+   },
+   "kind:bug": {
+    "all": 107,
+    "365d": 29
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 1,
+  "correct_b": 1,
+  "correct_b_365d": 0,
+  "crash": 2,
+  "crash_365d": 2,
+  "refactor_prs_365d": 214,
+  "repo_in": "robustmq/robustmq"
+ },
+ {
+  "repo": "slawlor/ractor",
+  "stars": 2117,
+  "created": "2023-01-03",
+  "pushed": "2026-09-04",
+  "archived": false,
+  "open_issues": 19,
+  "commits_90d": 28,
+  "commits_365d": 57,
+  "releases_365d": 11,
+  "bug_labels": {
+   "bug": {
+    "all": 34,
+    "365d": 2
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 1,
+  "correct_b_365d": 0,
+  "crash": 5,
+  "crash_365d": 0,
+  "refactor_prs_365d": 2,
+  "repo_in": "slawlor/ractor"
+ },
+ {
+  "repo": "tqwewe/kameo",
+  "stars": 1397,
+  "created": "2024-03-29",
+  "pushed": "2026-09-28",
+  "archived": false,
+  "open_issues": 22,
+  "commits_90d": 13,
+  "commits_365d": 124,
+  "releases_365d": 17,
+  "bug_labels": {
+   "bug": {
+    "all": 32,
+    "365d": 9
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 0,
+  "correct_b": 3,
+  "correct_b_365d": 2,
+  "crash": 7,
+  "crash_365d": 3,
+  "refactor_prs_365d": 2,
+  "repo_in": "tqwewe/kameo"
+ },
+ {
+  "repo": "tikv/tikv",
+  "stars": 16903,
+  "created": "2015-12-31",
+  "pushed": "2026-10-02",
+  "archived": false,
+  "open_issues": 1873,
+  "commits_90d": 69,
+  "commits_365d": 219,
+  "releases_365d": 6,
+  "bug_labels": {
+   "AI-Bug-Finder": {
+    "all": 15,
+    "365d": 15
+   },
+   "impact/crash": {
+    "all": 7,
+    "365d": 0
+   }
+  },
+  "correct_a": 75,
+  "correct_a_365d": 3,
+  "correct_b": 160,
+  "correct_b_365d": 7,
+  "crash": 448,
+  "crash_365d": 29,
+  "refactor_prs_365d": 0,
+  "repo_in": "tikv/tikv"
+ },
+ {
+  "repo": "neondatabase/neon",
+  "stars": 23172,
+  "created": "2021-03-26",
+  "pushed": "2026-08-31",
+  "archived": false,
+  "open_issues": 570,
+  "commits_90d": 1,
+  "commits_365d": 5,
+  "releases_365d": 0,
+  "bug_labels": {
+   "m/bug-bash-feb22": {
+    "all": 13,
+    "365d": 0
+   },
+   "m/bug-bash-may22": {
+    "all": 4,
+    "365d": 0
+   },
+   "t/bug": {
+    "all": 1070,
+    "365d": 21
+   }
+  },
+  "correct_a": 12,
+  "correct_a_365d": 0,
+  "correct_b": 28,
+  "correct_b_365d": 1,
+  "crash": 85,
+  "crash_365d": 4,
+  "refactor_prs_365d": 0,
+  "repo_in": "neondatabase/neon"
+ },
+ {
+  "repo": "databendlabs/databend",
+  "stars": 9456,
+  "created": "2020-10-10",
+  "pushed": "2026-10-05",
+  "archived": false,
+  "open_issues": 495,
+  "commits_90d": 338,
+  "commits_365d": 1272,
+  "releases_365d": 100,
+  "bug_labels": {
+   "C-bug": {
+    "all": 1509,
+    "365d": 117
+   },
+   "pr-bugfix": {
+    "all": 2684,
+    "365d": 542
+   }
+  },
+  "correct_a": 21,
+  "correct_a_365d": 5,
+  "correct_b": 40,
+  "correct_b_365d": 4,
+  "crash": 229,
+  "crash_365d": 23,
+  "refactor_prs_365d": 272,
+  "repo_in": "databendlabs/databend"
+ },
+ {
+  "repo": "risingwavelabs/risingwave",
+  "stars": 9359,
+  "created": "2022-01-28",
+  "pushed": "2026-10-05",
+  "archived": false,
+  "open_issues": 1751,
+  "commits_90d": 410,
+  "commits_365d": 1613,
+  "releases_365d": 25,
+  "bug_labels": {
+   "bug": {
+    "all": 2,
+    "365d": 2
+   }
+  },
+  "correct_a": 59,
+  "correct_a_365d": 11,
+  "correct_b": 93,
+  "correct_b_365d": 28,
+  "crash": 545,
+  "crash_365d": 84,
+  "refactor_prs_365d": 241,
+  "repo_in": "risingwavelabs/risingwave"
+ },
+ {
+  "repo": "MaterializeInc/materialize",
+  "stars": 6380,
+  "created": "2019-02-22",
+  "pushed": "2026-10-05",
+  "archived": false,
+  "open_issues": 730,
+  "commits_90d": 1459,
+  "commits_365d": 5640,
+  "releases_365d": 22,
+  "bug_labels": {
+   "C-bug": {
+    "all": 22,
+    "365d": 2
+   },
+   "T-correctness": {
+    "all": 4,
+    "365d": 2
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 0,
+  "crash_365d": 0,
+  "refactor_prs_365d": 37,
+  "repo_in": "MaterializeInc/materialize"
+ },
+ {
+  "repo": "GreptimeTeam/greptimedb",
+  "stars": 6724,
+  "created": "2022-04-11",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 286,
+  "commits_90d": 630,
+  "commits_365d": 1564,
+  "releases_365d": 66,
+  "bug_labels": {
+   "C-bug": {
+    "all": 602,
+    "365d": 152
+   },
+   "heavy-regression": {
+    "all": 0,
+    "365d": 0
+   },
+   "query-regression": {
+    "all": 7,
+    "365d": 7
+   }
+  },
+  "correct_a": 18,
+  "correct_a_365d": 8,
+  "correct_b": 24,
+  "correct_b_365d": 10,
+  "crash": 52,
+  "crash_365d": 14,
+  "refactor_prs_365d": 139,
+  "repo_in": "GreptimeTeam/greptimedb"
+ },
+ {
+  "repo": "qdrant/qdrant",
+  "stars": 34931,
+  "created": "2020-05-30",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 751,
+  "commits_90d": 754,
+  "commits_365d": 2081,
+  "releases_365d": 12,
+  "bug_labels": {
+   "bug": {
+    "all": 813,
+    "365d": 207
+   }
+  },
+  "correct_a": 27,
+  "correct_a_365d": 14,
+  "correct_b": 13,
+  "correct_b_365d": 5,
+  "crash": 78,
+  "crash_365d": 20,
+  "refactor_prs_365d": 92,
+  "repo_in": "qdrant/qdrant"
+ },
+ {
+  "repo": "quickwit-oss/quickwit",
+  "stars": 11698,
+  "created": "2021-04-13",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 839,
+  "commits_90d": 127,
+  "commits_365d": 472,
+  "releases_365d": 6,
+  "bug_labels": {
+   "bug": {
+    "all": 1118,
+    "365d": 53
+   }
+  },
+  "correct_a": 11,
+  "correct_a_365d": 1,
+  "correct_b": 11,
+  "correct_b_365d": 3,
+  "crash": 36,
+  "crash_365d": 5,
+  "refactor_prs_365d": 4,
+  "repo_in": "quickwit-oss/quickwit"
+ },
+ {
+  "repo": "surrealdb/surrealdb",
+  "stars": 33099,
+  "created": "2021-12-09",
+  "pushed": "2026-10-01",
+  "archived": false,
+  "open_issues": 698,
+  "commits_90d": 3,
+  "commits_365d": 763,
+  "releases_365d": 50,
+  "bug_labels": {
+   "GitHub Bug": {
+    "all": 182,
+    "365d": 79
+   }
+  },
+  "correct_a": 26,
+  "correct_a_365d": 6,
+  "correct_b": 26,
+  "correct_b_365d": 6,
+  "crash": 93,
+  "crash_365d": 11,
+  "refactor_prs_365d": 5,
+  "repo_in": "surrealdb/surrealdb"
+ },
+ {
+  "repo": "slatedb/slatedb",
+  "stars": 3463,
+  "created": "2024-03-26",
+  "pushed": "2026-10-03",
+  "archived": false,
+  "open_issues": 194,
+  "commits_90d": 166,
+  "commits_365d": 822,
+  "releases_365d": 17,
+  "bug_labels": {
+   "bug": {
+    "all": 406,
+    "365d": 247
+   }
+  },
+  "correct_a": 5,
+  "correct_a_365d": 3,
+  "correct_b": 5,
+  "correct_b_365d": 5,
+  "crash": 17,
+  "crash_365d": 12,
+  "refactor_prs_365d": 23,
+  "repo_in": "slatedb/slatedb"
+ },
+ {
+  "repo": "deuxfleurs-org/garage",
+  "stars": 4636,
+  "created": "2021-11-17",
+  "pushed": "2026-10-02",
+  "archived": false,
+  "open_issues": 2,
+  "commits_90d": 114,
+  "commits_365d": 430,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 0,
+    "365d": 0
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 0,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "deuxfleurs-org/garage"
+ },
+ {
+  "repo": "readysettech/readyset",
+  "stars": 5287,
+  "created": "2022-05-24",
+  "pushed": "2026-10-02",
+  "archived": false,
+  "open_issues": 116,
+  "commits_90d": 322,
+  "commits_365d": 1575,
+  "releases_365d": 12,
+  "bug_labels": {
+   "bug": {
+    "all": 221,
+    "365d": 61
+   },
+   "Correctness": {
+    "all": 6,
+    "365d": 0
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 0,
+  "correct_b": 8,
+  "correct_b_365d": 3,
+  "crash": 20,
+  "crash_365d": 6,
+  "refactor_prs_365d": 0,
+  "repo_in": "readysettech/readyset"
+ },
+ {
+  "repo": "fluvio-community/fluvio",
+  "stars": 5261,
+  "created": "2019-08-31",
+  "pushed": "2026-08-30",
+  "archived": false,
+  "open_issues": 139,
+  "commits_90d": 0,
+  "commits_365d": 37,
+  "releases_365d": 1,
+  "bug_labels": {
+   "bug": {
+    "all": 315,
+    "365d": 2
+   },
+   "regression": {
+    "all": 30,
+    "365d": 0
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 0,
+  "correct_b": 13,
+  "correct_b_365d": 0,
+  "crash": 14,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "infinyon/fluvio"
+ },
+ {
+  "repo": "restatedev/restate",
+  "stars": 4520,
+  "created": "2023-01-04",
+  "pushed": "2026-10-02",
+  "archived": false,
+  "open_issues": 457,
+  "commits_90d": 303,
+  "commits_365d": 1168,
+  "releases_365d": 34,
+  "bug_labels": {
+   "bug": {
+    "all": 119,
+    "365d": 30
+   }
+  },
+  "correct_a": 5,
+  "correct_a_365d": 1,
+  "correct_b": 11,
+  "correct_b_365d": 6,
+  "crash": 51,
+  "crash_365d": 16,
+  "refactor_prs_365d": 6,
+  "repo_in": "restatedev/restate"
+ },
+ {
+  "repo": "ArroyoSystems/arroyo",
+  "stars": 5048,
+  "created": "2023-03-31",
+  "pushed": "2026-10-02",
+  "archived": false,
+  "open_issues": 135,
+  "commits_90d": 54,
+  "commits_365d": 152,
+  "releases_365d": 1,
+  "bug_labels": {
+   "bug": {
+    "all": 33,
+    "365d": 0
+   },
+   "regression": {
+    "all": 1,
+    "365d": 0
+   },
+   "runtime-panic": {
+    "all": 3,
+    "365d": 0
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 1,
+  "correct_b_365d": 0,
+  "crash": 13,
+  "crash_365d": 4,
+  "refactor_prs_365d": 1,
+  "repo_in": "ArroyoSystems/arroyo"
+ },
+ {
+  "repo": "feldera/feldera",
+  "stars": 2111,
+  "created": "2023-05-11",
+  "pushed": "2026-10-05",
+  "archived": false,
+  "open_issues": 580,
+  "commits_90d": 1057,
+  "commits_365d": 3110,
+  "releases_365d": 100,
+  "bug_labels": {
+   "bug": {
+    "all": 776,
+    "365d": 134
+   }
+  },
+  "correct_a": 11,
+  "correct_a_365d": 4,
+  "correct_b": 26,
+  "correct_b_365d": 10,
+  "crash": 84,
+  "crash_365d": 23,
+  "refactor_prs_365d": 7,
+  "repo_in": "feldera/feldera"
+ },
+ {
+  "repo": "pathwaycom/pathway",
+  "stars": 62183,
+  "created": "2022-11-27",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 38,
+  "commits_90d": 187,
+  "commits_365d": 687,
+  "releases_365d": 11,
+  "bug_labels": {
+   "bug": {
+    "all": 39,
+    "365d": 12
+   }
+  },
+  "correct_a": 1,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 4,
+  "crash_365d": 1,
+  "refactor_prs_365d": 0,
+  "repo_in": "pathwaycom/pathway"
+ },
+ {
+  "repo": "hydro-project/hydro",
+  "stars": 1364,
+  "created": "2021-08-25",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 297,
+  "commits_90d": 122,
+  "commits_365d": 659,
+  "releases_365d": 96,
+  "bug_labels": {
+   "bug": {
+    "all": 73,
+    "365d": 6
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 1,
+  "correct_b": 4,
+  "correct_b_365d": 0,
+  "crash": 17,
+  "crash_365d": 7,
+  "refactor_prs_365d": 116,
+  "repo_in": "hydro-project/hydro"
+ },
+ {
+  "repo": "TimelyDataflow/timely-dataflow",
+  "stars": 3648,
+  "created": "2014-12-07",
+  "pushed": "2026-09-22",
+  "archived": false,
+  "open_issues": 109,
+  "commits_90d": 8,
+  "commits_365d": 79,
+  "releases_365d": 45,
+  "bug_labels": {
+   "bug": {
+    "all": 0,
+    "365d": 0
+   }
+  },
+  "correct_a": 1,
+  "correct_a_365d": 0,
+  "correct_b": 1,
+  "correct_b_365d": 0,
+  "crash": 6,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "TimelyDataflow/timely-dataflow"
+ },
+ {
+  "repo": "TimelyDataflow/differential-dataflow",
+  "stars": 3016,
+  "created": "2015-05-05",
+  "pushed": "2026-10-01",
+  "archived": false,
+  "open_issues": 132,
+  "commits_90d": 25,
+  "commits_365d": 136,
+  "releases_365d": 24,
+  "bug_labels": {
+   "bug": {
+    "all": 0,
+    "365d": 0
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 8,
+  "crash_365d": 1,
+  "refactor_prs_365d": 2,
+  "repo_in": "TimelyDataflow/differential-dataflow"
+ },
+ {
+  "repo": "tursodatabase/turso",
+  "stars": 24602,
+  "created": "2023-08-26",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 1093,
+  "commits_90d": 2419,
+  "commits_365d": 10797,
+  "releases_365d": 100,
+  "bug_labels": {
+   "correctness": {
+    "all": 399,
+    "365d": 393
+   },
+   "panic": {
+    "all": 146,
+    "365d": 145
+   },
+   "performance-regression": {
+    "all": 1,
+    "365d": 1
+   },
+   "regression": {
+    "all": 2,
+    "365d": 1
+   }
+  },
+  "correct_a": 102,
+  "correct_a_365d": 80,
+  "correct_b": 71,
+  "correct_b_365d": 65,
+  "crash": 367,
+  "crash_365d": 244,
+  "refactor_prs_365d": 46,
+  "repo_in": "tursodatabase/turso"
+ },
+ {
+  "repo": "tursodatabase/libsql",
+  "stars": 17256,
+  "created": "2022-09-29",
+  "pushed": "2026-10-01",
+  "archived": false,
+  "open_issues": 459,
+  "commits_90d": 6,
+  "commits_365d": 102,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 73,
+    "365d": 1
+   }
+  },
+  "correct_a": 6,
+  "correct_a_365d": 2,
+  "correct_b": 2,
+  "correct_b_365d": 1,
+  "crash": 15,
+  "crash_365d": 1,
+  "refactor_prs_365d": 0,
+  "repo_in": "tursodatabase/libsql"
+ },
+ {
+  "repo": "get-convex/convex-backend",
+  "stars": 12651,
+  "created": "2024-03-08",
+  "pushed": "2026-10-03",
+  "archived": false,
+  "open_issues": 236,
+  "commits_90d": 1162,
+  "commits_365d": 3949,
+  "releases_365d": 100,
+  "bug_labels": {
+   "bug": {
+    "all": 6,
+    "365d": 0
+   }
+  },
+  "correct_a": 1,
+  "correct_a_365d": 1,
+  "correct_b": 2,
+  "correct_b_365d": 2,
+  "crash": 11,
+  "crash_365d": 7,
+  "refactor_prs_365d": 0,
+  "repo_in": "get-convex/convex-backend"
+ },
+ {
+  "repo": "clockworklabs/SpacetimeDB",
+  "stars": 25256,
+  "created": "2023-06-17",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 952,
+  "commits_90d": 203,
+  "commits_365d": 1268,
+  "releases_365d": 33,
+  "bug_labels": {
+   "bug": {
+    "all": 92,
+    "365d": 17
+   },
+   "bugfix": {
+    "all": 98,
+    "365d": 42
+   }
+  },
+  "correct_a": 6,
+  "correct_a_365d": 6,
+  "correct_b": 11,
+  "correct_b_365d": 9,
+  "crash": 37,
+  "crash_365d": 21,
+  "refactor_prs_365d": 10,
+  "repo_in": "clockworklabs/SpacetimeDB"
+ },
+ {
+  "repo": "apache/datafusion-ballista",
+  "stars": 2144,
+  "created": "2022-05-19",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 159,
+  "commits_90d": 363,
+  "commits_365d": 779,
+  "releases_365d": 13,
+  "bug_labels": {
+   "bug": {
+    "all": 192,
+    "365d": 61
+   },
+   "correctness": {
+    "all": 1,
+    "365d": 0
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 1,
+  "correct_b": 12,
+  "correct_b_365d": 6,
+  "crash": 16,
+  "crash_365d": 15,
+  "refactor_prs_365d": 12,
+  "repo_in": "apache/datafusion-ballista"
+ },
+ {
+  "repo": "cnosdb/cnosdb",
+  "stars": 1759,
+  "created": "2021-10-25",
+  "pushed": "2025-09-26",
+  "archived": false,
+  "open_issues": 84,
+  "commits_90d": 0,
+  "commits_365d": 0,
+  "releases_365d": 0,
+  "bug_labels": {
+   "type/bug": {
+    "all": 236,
+    "365d": 0
+   }
+  },
+  "correct_a": 15,
+  "correct_a_365d": 0,
+  "correct_b": 8,
+  "correct_b_365d": 0,
+  "crash": 29,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "cnosdb/cnosdb"
+ },
+ {
+  "repo": "apache/horaedb",
+  "stars": 2826,
+  "created": "2022-05-26",
+  "pushed": "2026-02-05",
+  "archived": true,
+  "open_issues": 27,
+  "commits_90d": 0,
+  "commits_365d": 3,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 126,
+    "365d": 1
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 0,
+  "correct_b": 5,
+  "correct_b_365d": 0,
+  "crash": 16,
+  "crash_365d": 0,
+  "refactor_prs_365d": 1,
+  "repo_in": "apache/horaedb"
+ },
+ {
+  "repo": "lance-format/lance",
+  "stars": 7134,
+  "created": "2022-07-07",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 1256,
+  "commits_90d": 1039,
+  "commits_365d": 2515,
+  "releases_365d": 100,
+  "bug_labels": {
+   "bug": {
+    "all": 2256,
+    "365d": 1596
+   }
+  },
+  "correct_a": 24,
+  "correct_a_365d": 19,
+  "correct_b": 34,
+  "correct_b_365d": 25,
+  "crash": 127,
+  "crash_365d": 86,
+  "refactor_prs_365d": 115,
+  "repo_in": "lancedb/lance"
+ },
+ {
+  "repo": "CurvineIO/curvine",
+  "stars": 955,
+  "created": "2025-05-27",
+  "pushed": "2026-09-30",
+  "archived": false,
+  "open_issues": 151,
+  "commits_90d": 420,
+  "commits_365d": 865,
+  "releases_365d": 16,
+  "bug_labels": {
+   "bug": {
+    "all": 334,
+    "365d": 253
+   }
+  },
+  "correct_a": 8,
+  "correct_a_365d": 8,
+  "correct_b": 17,
+  "correct_b_365d": 16,
+  "crash": 28,
+  "crash_365d": 26,
+  "refactor_prs_365d": 117,
+  "repo_in": "CurvineIO/curvine"
+ },
+ {
+  "repo": "vectordotdev/vector",
+  "stars": 22666,
+  "created": "2018-08-27",
+  "pushed": "2026-10-02",
+  "archived": false,
+  "open_issues": 2488,
+  "commits_90d": 480,
+  "commits_365d": 1347,
+  "releases_365d": 12,
+  "bug_labels": {
+   "meta: regression": {
+    "all": 115,
+    "365d": 13
+   }
+  },
+  "correct_a": 37,
+  "correct_a_365d": 7,
+  "correct_b": 37,
+  "correct_b_365d": 6,
+  "crash": 148,
+  "crash_365d": 14,
+  "refactor_prs_365d": 31,
+  "repo_in": "vectordotdev/vector"
+ },
+ {
+  "repo": "TraceMachina/nativelink",
+  "stars": 1607,
+  "created": "2020-12-24",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 154,
+  "commits_90d": 245,
+  "commits_365d": 609,
+  "releases_365d": 36,
+  "bug_labels": {
+   "bug": {
+    "all": 84,
+    "365d": 4
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 0,
+  "correct_b": 7,
+  "correct_b_365d": 3,
+  "crash": 15,
+  "crash_365d": 6,
+  "refactor_prs_365d": 3,
+  "repo_in": "TraceMachina/nativelink"
+ },
+ {
+  "repo": "s2-streamstore/s2",
+  "stars": 753,
+  "created": "2025-11-07",
+  "pushed": "2026-09-28",
+  "archived": false,
+  "open_issues": 40,
+  "commits_90d": 123,
+  "commits_365d": 628,
+  "releases_365d": 100,
+  "bug_labels": {},
+  "correct_a": 4,
+  "correct_a_365d": 4,
+  "correct_b": 8,
+  "correct_b_365d": 8,
+  "crash": 19,
+  "crash_365d": 19,
+  "refactor_prs_365d": 14,
+  "repo_in": "s2-streamstore/s2"
+ },
+ {
+  "repo": "quinn-rs/quinn",
+  "stars": 5281,
+  "created": "2018-04-03",
+  "pushed": "2026-10-02",
+  "archived": false,
+  "open_issues": 183,
+  "commits_90d": 161,
+  "commits_365d": 344,
+  "releases_365d": 12,
+  "bug_labels": {
+   "bug": {
+    "all": 59,
+    "365d": 6
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 0,
+  "correct_b": 14,
+  "correct_b_365d": 3,
+  "crash": 35,
+  "crash_365d": 3,
+  "refactor_prs_365d": 8,
+  "repo_in": "quinn-rs/quinn"
+ },
+ {
+  "repo": "aws/s2n-quic",
+  "stars": 1372,
+  "created": "2020-06-25",
+  "pushed": "2026-10-02",
+  "archived": false,
+  "open_issues": 292,
+  "commits_90d": 83,
+  "commits_365d": 294,
+  "releases_365d": 24,
+  "bug_labels": {
+   "bug": {
+    "all": 20,
+    "365d": 2
+   }
+  },
+  "correct_a": 1,
+  "correct_a_365d": 1,
+  "correct_b": 7,
+  "correct_b_365d": 2,
+  "crash": 8,
+  "crash_365d": 2,
+  "refactor_prs_365d": 12,
+  "repo_in": "aws/s2n-quic"
+ },
+ {
+  "repo": "cloudflare/quiche",
+  "stars": 12745,
+  "created": "2018-09-29",
+  "pushed": "2026-10-02",
+  "archived": false,
+  "open_issues": 387,
+  "commits_90d": 75,
+  "commits_365d": 316,
+  "releases_365d": 13,
+  "bug_labels": {
+   "bug": {
+    "all": 2,
+    "365d": 0
+   },
+   "type: bugfix": {
+    "all": 74,
+    "365d": 63
+   }
+  },
+  "correct_a": 6,
+  "correct_a_365d": 2,
+  "correct_b": 9,
+  "correct_b_365d": 3,
+  "crash": 21,
+  "crash_365d": 4,
+  "refactor_prs_365d": 4,
+  "repo_in": "cloudflare/quiche"
+ },
+ {
+  "repo": "mozilla/neqo",
+  "stars": 2243,
+  "created": "2019-02-18",
+  "pushed": "2026-10-03",
+  "archived": false,
+  "open_issues": 192,
+  "commits_90d": 161,
+  "commits_365d": 763,
+  "releases_365d": 25,
+  "bug_labels": {
+   "bug": {
+    "all": 32,
+    "365d": 3
+   },
+   "regression": {
+    "all": 3,
+    "365d": 0
+   }
+  },
+  "correct_a": 5,
+  "correct_a_365d": 0,
+  "correct_b": 12,
+  "correct_b_365d": 1,
+  "crash": 30,
+  "crash_365d": 2,
+  "refactor_prs_365d": 19,
+  "repo_in": "mozilla/neqo"
+ },
+ {
+  "repo": "hyperium/h2",
+  "stars": 1554,
+  "created": "2017-03-10",
+  "pushed": "2026-09-14",
+  "archived": false,
+  "open_issues": 98,
+  "commits_90d": 33,
+  "commits_365d": 61,
+  "releases_365d": 7,
+  "bug_labels": {
+   "bug": {
+    "all": 34,
+    "365d": 1
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 30,
+  "crash_365d": 0,
+  "refactor_prs_365d": 4,
+  "repo_in": "hyperium/h2"
+ },
+ {
+  "repo": "hyperium/hyper",
+  "stars": 16350,
+  "created": "2014-08-30",
+  "pushed": "2026-10-03",
+  "archived": false,
+  "open_issues": 242,
+  "commits_90d": 40,
+  "commits_365d": 124,
+  "releases_365d": 7,
+  "bug_labels": {
+   "C-bug": {
+    "all": 320,
+    "365d": 31
+   }
+  },
+  "correct_a": 3,
+  "correct_a_365d": 0,
+  "correct_b": 9,
+  "correct_b_365d": 0,
+  "crash": 85,
+  "crash_365d": 3,
+  "refactor_prs_365d": 12,
+  "repo_in": "hyperium/hyper"
+ },
+ {
+  "repo": "rustls/rustls",
+  "stars": 7654,
+  "created": "2016-05-02",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 101,
+  "commits_90d": 372,
+  "commits_365d": 1232,
+  "releases_365d": 13,
+  "bug_labels": {
+   "bug": {
+    "all": 0,
+    "365d": 0
+   }
+  },
+  "correct_a": 1,
+  "correct_a_365d": 0,
+  "correct_b": 3,
+  "correct_b_365d": 0,
+  "crash": 19,
+  "crash_365d": 1,
+  "refactor_prs_365d": 2,
+  "repo_in": "rustls/rustls"
+ },
+ {
+  "repo": "webrtc-rs/webrtc",
+  "stars": 5159,
+  "created": "2019-08-15",
+  "pushed": "2026-10-03",
+  "archived": false,
+  "open_issues": 4,
+  "commits_90d": 127,
+  "commits_365d": 327,
+  "releases_365d": 25,
+  "bug_labels": {
+   "bug": {
+    "all": 35,
+    "365d": 4
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 2,
+  "correct_b_365d": 1,
+  "crash": 10,
+  "crash_365d": 1,
+  "refactor_prs_365d": 1,
+  "repo_in": "webrtc-rs/webrtc"
+ },
+ {
+  "repo": "algesten/str0m",
+  "stars": 631,
+  "created": "2020-12-15",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 33,
+  "commits_90d": 52,
+  "commits_365d": 314,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 2,
+    "365d": 1
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 2,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 10,
+  "crash_365d": 1,
+  "refactor_prs_365d": 4,
+  "repo_in": "algesten/str0m"
+ },
+ {
+  "repo": "algesten/sctp-proto",
+  "stars": 11,
+  "created": "2023-01-11",
+  "pushed": "2026-09-27",
+  "archived": false,
+  "open_issues": 10,
+  "commits_90d": 11,
+  "commits_365d": 44,
+  "releases_365d": 1,
+  "bug_labels": {
+   "bug": {
+    "all": 0,
+    "365d": 0
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 0,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "webrtc-rs/sctp-proto"
+ },
+ {
+  "repo": "smoltcp-rs/smoltcp",
+  "stars": 4611,
+  "created": "2016-12-02",
+  "pushed": "2026-10-03",
+  "archived": false,
+  "open_issues": 111,
+  "commits_90d": 41,
+  "commits_365d": 201,
+  "releases_365d": 2,
+  "bug_labels": {
+   "kind/bug": {
+    "all": 75,
+    "365d": 0
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 0,
+  "correct_b": 3,
+  "correct_b_365d": 1,
+  "crash": 25,
+  "crash_365d": 2,
+  "refactor_prs_365d": 0,
+  "repo_in": "smoltcp-rs/smoltcp"
+ },
+ {
+  "repo": "bytebeamio/rumqtt",
+  "stars": 2174,
+  "created": "2019-10-15",
+  "pushed": "2026-05-01",
+  "archived": false,
+  "open_issues": 183,
+  "commits_90d": 0,
+  "commits_365d": 5,
+  "releases_365d": 1,
+  "bug_labels": {
+   "bug": {
+    "all": 5,
+    "365d": 0
+   }
+  },
+  "correct_a": 1,
+  "correct_a_365d": 1,
+  "correct_b": 4,
+  "correct_b_365d": 1,
+  "crash": 9,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "bytebeamio/rumqtt"
+ },
+ {
+  "repo": "rmqtt/rmqtt",
+  "stars": 1022,
+  "created": "2021-03-09",
+  "pushed": "2026-09-28",
+  "archived": false,
+  "open_issues": 21,
+  "commits_90d": 171,
+  "commits_365d": 396,
+  "releases_365d": 11,
+  "bug_labels": {
+   "bug": {
+    "all": 0,
+    "365d": 0
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 5,
+  "crash_365d": 4,
+  "refactor_prs_365d": 18,
+  "repo_in": "rmqtt/rmqtt"
+ },
+ {
+  "repo": "amqp-rs/lapin",
+  "stars": 1237,
+  "created": "2017-03-02",
+  "pushed": "2026-09-18",
+  "archived": false,
+  "open_issues": 2,
+  "commits_90d": 9,
+  "commits_365d": 124,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 0,
+    "365d": 0
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 4,
+  "correct_b_365d": 0,
+  "crash": 16,
+  "crash_365d": 3,
+  "refactor_prs_365d": 0,
+  "repo_in": "amqp-rs/lapin"
+ },
+ {
+  "repo": "nats-io/nats.rs",
+  "stars": 1546,
+  "created": "2020-02-24",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 89,
+  "commits_90d": 13,
+  "commits_365d": 123,
+  "releases_365d": 8,
+  "bug_labels": {
+   "bug": {
+    "all": 70,
+    "365d": 0
+   },
+   "defect": {
+    "all": 85,
+    "365d": 26
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 2,
+  "correct_b": 5,
+  "correct_b_365d": 0,
+  "crash": 21,
+  "crash_365d": 4,
+  "refactor_prs_365d": 0,
+  "repo_in": "nats-io/nats.rs"
+ },
+ {
+  "repo": "libp2p/rust-libp2p",
+  "stars": 5617,
+  "created": "2017-03-24",
+  "pushed": "2026-10-03",
+  "archived": false,
+  "open_issues": 302,
+  "commits_90d": 117,
+  "commits_365d": 266,
+  "releases_365d": 1,
+  "bug_labels": {
+   "bug": {
+    "all": 80,
+    "365d": 0
+   }
+  },
+  "correct_a": 5,
+  "correct_a_365d": 0,
+  "correct_b": 7,
+  "correct_b_365d": 0,
+  "crash": 36,
+  "crash_365d": 4,
+  "refactor_prs_365d": 3,
+  "repo_in": "libp2p/rust-libp2p"
+ },
+ {
+  "repo": "n0-computer/iroh",
+  "stars": 12645,
+  "created": "2022-03-14",
+  "pushed": "2026-10-02",
+  "archived": false,
+  "open_issues": 176,
+  "commits_90d": 83,
+  "commits_365d": 618,
+  "releases_365d": 22,
+  "bug_labels": {
+   "bug": {
+    "all": 249,
+    "365d": 74
+   },
+   "regression": {
+    "all": 3,
+    "365d": 1
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 0,
+  "correct_b": 4,
+  "correct_b_365d": 1,
+  "crash": 31,
+  "crash_365d": 5,
+  "refactor_prs_365d": 113,
+  "repo_in": "n0-computer/iroh"
+ },
+ {
+  "repo": "paritytech/litep2p",
+  "stars": 164,
+  "created": "2023-03-15",
+  "pushed": "2026-10-02",
+  "archived": false,
+  "open_issues": 149,
+  "commits_90d": 30,
+  "commits_365d": 125,
+  "releases_365d": 16,
+  "bug_labels": {
+   "bug": {
+    "all": 67,
+    "365d": 22
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 1,
+  "correct_b_365d": 0,
+  "crash": 7,
+  "crash_365d": 4,
+  "refactor_prs_365d": 3,
+  "repo_in": "paritytech/litep2p"
+ },
+ {
+  "repo": "hickory-dns/hickory-dns",
+  "stars": 5439,
+  "created": "2015-08-08",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 405,
+  "commits_90d": 295,
+  "commits_365d": 1103,
+  "releases_365d": 8,
+  "bug_labels": {
+   "bug": {
+    "all": 126,
+    "365d": 0
+   },
+   "bug:critical": {
+    "all": 8,
+    "365d": 0
+   },
+   "bug:tests": {
+    "all": 11,
+    "365d": 0
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 0,
+  "correct_b": 9,
+  "correct_b_365d": 4,
+  "crash": 27,
+  "crash_365d": 4,
+  "refactor_prs_365d": 4,
+  "repo_in": "hickory-dns/hickory-dns"
+ },
+ {
+  "repo": "cloudflare/boringtun",
+  "stars": 7208,
+  "created": "2018-10-12",
+  "pushed": "2026-06-29",
+  "archived": false,
+  "open_issues": 109,
+  "commits_90d": 0,
+  "commits_365d": 20,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 18,
+    "365d": 0
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 1,
+  "correct_b_365d": 0,
+  "crash": 2,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "cloudflare/boringtun"
+ },
+ {
+  "repo": "holo-routing/holo",
+  "stars": 541,
+  "created": "2023-04-12",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 47,
+  "commits_90d": 88,
+  "commits_365d": 286,
+  "releases_365d": 1,
+  "bug_labels": {
+   "bug": {
+    "all": 6,
+    "365d": 2
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 1,
+  "correct_b_365d": 1,
+  "crash": 4,
+  "crash_365d": 1,
+  "refactor_prs_365d": 0,
+  "repo_in": "holo-routing/holo"
+ },
+ {
+  "repo": "osrg/rustybgp",
+  "stars": 605,
+  "created": "2019-11-26",
+  "pushed": "2026-09-29",
+  "archived": false,
+  "open_issues": 6,
+  "commits_90d": 16,
+  "commits_365d": 723,
+  "releases_365d": 2,
+  "bug_labels": {
+   "bug": {
+    "all": 0,
+    "365d": 0
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 2,
+  "crash_365d": 0,
+  "refactor_prs_365d": 17,
+  "repo_in": "osrg/rustybgp"
+ },
+ {
+  "repo": "oxidecomputer/maghemite",
+  "stars": 94,
+  "created": "2021-09-03",
+  "pushed": "2026-10-03",
+  "archived": false,
+  "open_issues": 139,
+  "commits_90d": 70,
+  "commits_365d": 208,
+  "releases_365d": 0,
+  "bug_labels": {
+   "Bug": {
+    "all": 97,
+    "365d": 43
+   }
+  },
+  "correct_a": 1,
+  "correct_a_365d": 0,
+  "correct_b": 2,
+  "correct_b_365d": 0,
+  "crash": 4,
+  "crash_365d": 3,
+  "refactor_prs_365d": 1,
+  "repo_in": "oxidecomputer/maghemite"
+ },
+ {
+  "repo": "cloudflare/pingora",
+  "stars": 27584,
+  "created": "2023-05-05",
+  "pushed": "2026-09-11",
+  "archived": false,
+  "open_issues": 307,
+  "commits_90d": 100,
+  "commits_365d": 348,
+  "releases_365d": 4,
+  "bug_labels": {
+   "bug": {
+    "all": 131,
+    "365d": 68
+   }
+  },
+  "correct_a": 1,
+  "correct_a_365d": 1,
+  "correct_b": 6,
+  "correct_b_365d": 4,
+  "crash": 13,
+  "crash_365d": 6,
+  "refactor_prs_365d": 0,
+  "repo_in": "cloudflare/pingora"
+ },
+ {
+  "repo": "kube-rs/kube",
+  "stars": 3838,
+  "created": "2018-11-11",
+  "pushed": "2026-10-02",
+  "archived": false,
+  "open_issues": 121,
+  "commits_90d": 41,
+  "commits_365d": 268,
+  "releases_365d": 5,
+  "bug_labels": {
+   "bug": {
+    "all": 190,
+    "365d": 25
+   }
+  },
+  "correct_a": 3,
+  "correct_a_365d": 1,
+  "correct_b": 3,
+  "correct_b_365d": 0,
+  "crash": 12,
+  "crash_365d": 1,
+  "refactor_prs_365d": 2,
+  "repo_in": "kube-rs/kube"
+ },
+ {
+  "repo": "linkerd/linkerd2-proxy",
+  "stars": 2151,
+  "created": "2018-07-07",
+  "pushed": "2026-10-02",
+  "archived": false,
+  "open_issues": 19,
+  "commits_90d": 37,
+  "commits_365d": 343,
+  "releases_365d": 47,
+  "bug_labels": {
+   "bug": {
+    "all": 11,
+    "365d": 0
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 0,
+  "crash_365d": 0,
+  "refactor_prs_365d": 17,
+  "repo_in": "linkerd/linkerd2-proxy"
+ },
+ {
+  "repo": "oxidecomputer/omicron",
+  "stars": 574,
+  "created": "2020-02-06",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 1606,
+  "commits_90d": 347,
+  "commits_365d": 1220,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 121,
+    "365d": 26
+   }
+  },
+  "correct_a": 11,
+  "correct_a_365d": 2,
+  "correct_b": 29,
+  "correct_b_365d": 10,
+  "crash": 77,
+  "crash_365d": 11,
+  "refactor_prs_365d": 17,
+  "repo_in": "oxidecomputer/omicron"
+ },
+ {
+  "repo": "oxidecomputer/crucible",
+  "stars": 264,
+  "created": "2021-02-18",
+  "pushed": "2026-10-02",
+  "archived": false,
+  "open_issues": 219,
+  "commits_90d": 18,
+  "commits_365d": 133,
+  "releases_365d": 0,
+  "bug_labels": {
+   ":bug: bug": {
+    "all": 0,
+    "365d": 0
+   }
+  },
+  "correct_a": 2,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 33,
+  "crash_365d": 3,
+  "refactor_prs_365d": 0,
+  "repo_in": "oxidecomputer/crucible"
+ },
+ {
+  "repo": "temporalio/sdk-rust",
+  "stars": 528,
+  "created": "2021-01-12",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 97,
+  "commits_90d": 153,
+  "commits_365d": 354,
+  "releases_365d": 10,
+  "bug_labels": {
+   "bug": {
+    "all": 139,
+    "365d": 24
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 4,
+  "correct_b_365d": 1,
+  "crash": 14,
+  "crash_365d": 5,
+  "refactor_prs_365d": 3,
+  "repo_in": "temporalio/sdk-core"
+ },
+ {
+  "repo": "restatedev/sdk-shared-core",
+  "stars": 7,
+  "created": "2024-07-15",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 6,
+  "commits_90d": 7,
+  "commits_365d": 46,
+  "releases_365d": 6,
+  "bug_labels": {
+   "bug": {
+    "all": 2,
+    "365d": 0
+   }
+  },
+  "correct_a": 0,
+  "correct_a_365d": 0,
+  "correct_b": 0,
+  "correct_b_365d": 0,
+  "crash": 1,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "restatedev/sdk-shared-core"
+ },
+ {
+  "repo": "golemcloud/golem",
+  "stars": 1506,
+  "created": "2023-11-24",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 25,
+  "commits_90d": 267,
+  "commits_365d": 1603,
+  "releases_365d": 100,
+  "bug_labels": {
+   "bug": {
+    "all": 110,
+    "365d": 21
+   }
+  },
+  "correct_a": 5,
+  "correct_a_365d": 2,
+  "correct_b": 4,
+  "correct_b_365d": 1,
+  "crash": 19,
+  "crash_365d": 9,
+  "refactor_prs_365d": 7,
+  "repo_in": "golemcloud/golem"
+ },
+ {
+  "repo": "anza-xyz/agave",
+  "stars": 1932,
+  "created": "2024-01-30",
+  "pushed": "2026-10-03",
+  "archived": false,
+  "open_issues": 624,
+  "commits_90d": 1156,
+  "commits_365d": 4297,
+  "releases_365d": 72,
+  "bug_labels": {
+   "bug": {
+    "all": 24,
+    "365d": 8
+   }
+  },
+  "correct_a": 11,
+  "correct_a_365d": 6,
+  "correct_b": 24,
+  "correct_b_365d": 13,
+  "crash": 43,
+  "crash_365d": 26,
+  "refactor_prs_365d": 180,
+  "repo_in": "anza-xyz/agave"
+ },
+ {
+  "repo": "MystenLabs/sui",
+  "stars": 7763,
+  "created": "2021-11-09",
+  "pushed": "2026-10-05",
+  "archived": false,
+  "open_issues": 873,
+  "commits_90d": 573,
+  "commits_365d": 2906,
+  "releases_365d": 98,
+  "bug_labels": {
+   "Type: Bug": {
+    "all": 164,
+    "365d": 1
+   }
+  },
+  "correct_a": 20,
+  "correct_a_365d": 2,
+  "correct_b": 16,
+  "correct_b_365d": 3,
+  "crash": 94,
+  "crash_365d": 32,
+  "refactor_prs_365d": 50,
+  "repo_in": "MystenLabs/sui"
+ },
+ {
+  "repo": "aptos-labs/aptos-core",
+  "stars": 6436,
+  "created": "2022-02-23",
+  "pushed": "2026-10-05",
+  "archived": false,
+  "open_issues": 553,
+  "commits_90d": 290,
+  "commits_365d": 1757,
+  "releases_365d": 99,
+  "bug_labels": {
+   "bug": {
+    "all": 1457,
+    "365d": 52
+   },
+   "customer-bug": {
+    "all": 23,
+    "365d": 1
+   }
+  },
+  "correct_a": 17,
+  "correct_a_365d": 1,
+  "correct_b": 18,
+  "correct_b_365d": 2,
+  "crash": 82,
+  "crash_365d": 10,
+  "refactor_prs_365d": 24,
+  "repo_in": "aptos-labs/aptos-core"
+ },
+ {
+  "repo": "sigp/lighthouse",
+  "stars": 3479,
+  "created": "2018-07-06",
+  "pushed": "2026-10-05",
+  "archived": false,
+  "open_issues": 575,
+  "commits_90d": 23,
+  "commits_365d": 482,
+  "releases_365d": 13,
+  "bug_labels": {
+   "bug": {
+    "all": 486,
+    "365d": 78
+   }
+  },
+  "correct_a": 12,
+  "correct_a_365d": 1,
+  "correct_b": 16,
+  "correct_b_365d": 4,
+  "crash": 34,
+  "crash_365d": 3,
+  "refactor_prs_365d": 11,
+  "repo_in": "sigp/lighthouse"
+ },
+ {
+  "repo": "paradigmxyz/reth",
+  "stars": 5807,
+  "created": "2022-09-15",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 296,
+  "commits_90d": 703,
+  "commits_365d": 3689,
+  "releases_365d": 25,
+  "bug_labels": {
+   "C-bug": {
+    "all": 3131,
+    "365d": 556
+   },
+   "C-regression": {
+    "all": 13,
+    "365d": 5
+   }
+  },
+  "correct_a": 40,
+  "correct_a_365d": 6,
+  "correct_b": 23,
+  "correct_b_365d": 9,
+  "crash": 90,
+  "crash_365d": 30,
+  "refactor_prs_365d": 356,
+  "repo_in": "paradigmxyz/reth"
+ },
+ {
+  "repo": "paritytech/polkadot-sdk",
+  "stars": 2811,
+  "created": "2023-08-04",
+  "pushed": "2026-10-05",
+  "archived": false,
+  "open_issues": 2459,
+  "commits_90d": 263,
+  "commits_365d": 1191,
+  "releases_365d": 54,
+  "bug_labels": {
+   "bug": {
+    "all": 0,
+    "365d": 0
+   },
+   "I0-panic": {
+    "all": 1,
+    "365d": 0
+   },
+   "I2-bug": {
+    "all": 571,
+    "365d": 84
+   }
+  },
+  "correct_a": 19,
+  "correct_a_365d": 1,
+  "correct_b": 31,
+  "correct_b_365d": 13,
+  "crash": 65,
+  "crash_365d": 17,
+  "refactor_prs_365d": 14,
+  "repo_in": "paritytech/polkadot-sdk"
+ },
+ {
+  "repo": "near/nearcore",
+  "stars": 2622,
+  "created": "2018-10-02",
+  "pushed": "2026-10-03",
+  "archived": false,
+  "open_issues": 531,
+  "commits_90d": 293,
+  "commits_365d": 1347,
+  "releases_365d": 37,
+  "bug_labels": {
+   "C-bug": {
+    "all": 411,
+    "365d": 4
+   }
+  },
+  "correct_a": 29,
+  "correct_a_365d": 0,
+  "correct_b": 18,
+  "correct_b_365d": 1,
+  "crash": 88,
+  "crash_365d": 4,
+  "refactor_prs_365d": 186,
+  "repo_in": "near/nearcore"
+ },
+ {
+  "repo": "cometbft/tendermint-rs",
+  "stars": 673,
+  "created": "2019-07-22",
+  "pushed": "2026-04-17",
+  "archived": false,
+  "open_issues": 175,
+  "commits_90d": 0,
+  "commits_365d": 2,
+  "releases_365d": 0,
+  "bug_labels": {
+   "bug": {
+    "all": 111,
+    "365d": 0
+   }
+  },
+  "correct_a": 3,
+  "correct_a_365d": 0,
+  "correct_b": 2,
+  "correct_b_365d": 0,
+  "crash": 5,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "informalsystems/tendermint-rs"
+ },
+ {
+  "repo": "penumbra-zone/penumbra",
+  "stars": 484,
+  "created": "2021-04-20",
+  "pushed": "2026-01-24",
+  "archived": false,
+  "open_issues": 203,
+  "commits_90d": 0,
+  "commits_365d": 4,
+  "releases_365d": 2,
+  "bug_labels": {
+   "C-bug": {
+    "all": 140,
+    "365d": 0
+   }
+  },
+  "correct_a": 3,
+  "correct_a_365d": 0,
+  "correct_b": 12,
+  "correct_b_365d": 0,
+  "crash": 18,
+  "crash_365d": 0,
+  "refactor_prs_365d": 0,
+  "repo_in": "penumbra-zone/penumbra"
+ },
+ {
+  "repo": "FuelLabs/fuel-core",
+  "stars": 56815,
+  "created": "2020-08-27",
+  "pushed": "2026-10-04",
+  "archived": false,
+  "open_issues": 208,
+  "commits_90d": 10,
+  "commits_365d": 75,
+  "releases_365d": 8,
+  "bug_labels": {
+   "bug": {
+    "all": 133,
+    "365d": 2
+   }
+  },
+  "correct_a": 3,
+  "correct_a_365d": 0,
+  "correct_b": 5,
+  "correct_b_365d": 1,
+  "crash": 10,
+  "crash_365d": 2,
+  "refactor_prs_365d": 2,
+  "repo_in": "FuelLabs/fuel-core"
+ }
+]

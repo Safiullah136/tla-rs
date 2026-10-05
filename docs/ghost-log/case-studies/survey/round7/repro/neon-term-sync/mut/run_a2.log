@@ -1,0 +1,352 @@
+TLC2 Version 2026.10.04.025638 (rev: 1813307)
+Running breadth-first search Model-Checking with fp 42 and seed -3719908970711100945 with 8 workers on 128 cores with 7282MB heap and 64MB offheap memory [pid: 2138238] (Linux 6.8.0-137-generic amd64, Ubuntu 21.0.12.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-db/tlc-exp/mut/MCProposerAcceptorReconfig.tla
+Parsing file /tmp/tlc-15572237523722357592/TLC.tla (jar:file:/tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-db/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-db/tlc-exp/mut/ProposerAcceptorReconfig.tla
+Parsing file /tmp/tlc-15572237523722357592/_TLCTrace.tla (jar:file:/tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-db/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-15572237523722357592/Integers.tla (jar:file:/tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-db/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-15572237523722357592/Sequences.tla (jar:file:/tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-db/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-15572237523722357592/FiniteSets.tla (jar:file:/tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-db/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-15572237523722357592/Naturals.tla (jar:file:/tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-db/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-db/tlc-exp/mut/ProposerAcceptorStatic.tla
+Parsing file /tmp/tlc-15572237523722357592/TLCExt.tla (jar:file:/tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-db/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module ProposerAcceptorStatic
+Semantic processing of module ProposerAcceptorReconfig
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module MCProposerAcceptorReconfig
+Linting of module ProposerAcceptorStatic
+Linting of module ProposerAcceptorReconfig
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module MCProposerAcceptorReconfig
+Starting... (2026-10-05 02:37:48)
+Computing initial states...
+Finished computing initial states: 2 states generated, with 1 of them distinct at 2026-10-05 02:37:48.
+Error: Invariant ElectionSafetyFull is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ prop_state = ( p1 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "campaign",
+        votes |-> <<>>,
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |-> <<>> ] @@
+  p2 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "campaign",
+        votes |-> <<>>,
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |-> <<>> ] )
+/\ prop_conf = ( p1 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] @@
+  p2 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] )
+/\ acc_state = ( a1 :>
+      [term |-> 0, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] @@
+  a2 :>
+      [term |-> 0, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] )
+/\ acc_conf = ( a1 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] @@
+  a2 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] )
+/\ committed = {}
+/\ conf_store = [generation |-> 1, members |-> {a1}, newMembers |-> NULL]
+
+State 2: <StartChange({a2}) line 210, col 5 to line 214, col 91 of module ProposerAcceptorReconfig>
+/\ prop_state = ( p1 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "campaign",
+        votes |-> <<>>,
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |-> <<>> ] @@
+  p2 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "campaign",
+        votes |-> <<>>,
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |-> <<>> ] )
+/\ prop_conf = ( p1 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] @@
+  p2 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] )
+/\ acc_state = ( a1 :>
+      [term |-> 0, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] @@
+  a2 :>
+      [term |-> 0, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] )
+/\ acc_conf = ( a1 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] @@
+  a2 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] )
+/\ committed = {}
+/\ conf_store = [generation |-> 2, members |-> {a1}, newMembers |-> {a2}]
+
+State 3: <Vote(p1,a1) line 118, col 5 to line 125, col 52 of module ProposerAcceptorReconfig>
+/\ prop_state = ( p1 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "campaign",
+        votes |->
+            ( a1 :>
+                  [ termHistory |-> <<[term |-> 0, lsn |-> 1]>>,
+                    flushLsn |-> 1 ] ),
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |-> <<>> ] @@
+  p2 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "campaign",
+        votes |-> <<>>,
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |-> <<>> ] )
+/\ prop_conf = ( p1 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] @@
+  p2 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] )
+/\ acc_state = ( a1 :>
+      [term |-> 1, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] @@
+  a2 :>
+      [term |-> 0, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] )
+/\ acc_conf = ( a1 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] @@
+  a2 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] )
+/\ committed = {}
+/\ conf_store = [generation |-> 2, members |-> {a1}, newMembers |-> {a2}]
+
+State 4: <BecomeLeader(p1) line 129, col 5 to line 143, col 52 of module ProposerAcceptorReconfig>
+/\ prop_state = ( p1 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "leader",
+        votes |->
+            ( a1 :>
+                  [ termHistory |-> <<[term |-> 0, lsn |-> 1]>>,
+                    flushLsn |-> 1 ] ),
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |->
+            <<[term |-> 0, lsn |-> 1], [term |-> 1, lsn |-> 1]>> ] @@
+  p2 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "campaign",
+        votes |-> <<>>,
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |-> <<>> ] )
+/\ prop_conf = ( p1 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] @@
+  p2 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] )
+/\ acc_state = ( a1 :>
+      [term |-> 1, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] @@
+  a2 :>
+      [term |-> 0, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] )
+/\ acc_conf = ( a1 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] @@
+  a2 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] )
+/\ committed = {}
+/\ conf_store = [generation |-> 2, members |-> {a1}, newMembers |-> {a2}]
+
+State 5: <AccSwitchConf(a1) line 270, col 5 to line 273, col 97 of module ProposerAcceptorReconfig>
+/\ prop_state = ( p1 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "leader",
+        votes |->
+            ( a1 :>
+                  [ termHistory |-> <<[term |-> 0, lsn |-> 1]>>,
+                    flushLsn |-> 1 ] ),
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |->
+            <<[term |-> 0, lsn |-> 1], [term |-> 1, lsn |-> 1]>> ] @@
+  p2 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "campaign",
+        votes |-> <<>>,
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |-> <<>> ] )
+/\ prop_conf = ( p1 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] @@
+  p2 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] )
+/\ acc_state = ( a1 :>
+      [term |-> 1, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] @@
+  a2 :>
+      [term |-> 0, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] )
+/\ acc_conf = ( a1 :> [generation |-> 2, members |-> {a1}, newMembers |-> {a2}] @@
+  a2 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] )
+/\ committed = {}
+/\ conf_store = [generation |-> 2, members |-> {a1}, newMembers |-> {a2}]
+
+State 6: <AccSwitchConf(a2) line 270, col 5 to line 273, col 97 of module ProposerAcceptorReconfig>
+/\ prop_state = ( p1 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "leader",
+        votes |->
+            ( a1 :>
+                  [ termHistory |-> <<[term |-> 0, lsn |-> 1]>>,
+                    flushLsn |-> 1 ] ),
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |->
+            <<[term |-> 0, lsn |-> 1], [term |-> 1, lsn |-> 1]>> ] @@
+  p2 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "campaign",
+        votes |-> <<>>,
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |-> <<>> ] )
+/\ prop_conf = ( p1 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] @@
+  p2 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] )
+/\ acc_state = ( a1 :>
+      [term |-> 1, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] @@
+  a2 :>
+      [term |-> 0, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] )
+/\ acc_conf = ( a1 :> [generation |-> 2, members |-> {a1}, newMembers |-> {a2}] @@
+  a2 :> [generation |-> 2, members |-> {a1}, newMembers |-> {a2}] )
+/\ committed = {}
+/\ conf_store = [generation |-> 2, members |-> {a1}, newMembers |-> {a2}]
+
+State 7: <FinishChange line 223, col 5 to line 258, col 91 of module ProposerAcceptorReconfig>
+/\ prop_state = ( p1 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "leader",
+        votes |->
+            ( a1 :>
+                  [ termHistory |-> <<[term |-> 0, lsn |-> 1]>>,
+                    flushLsn |-> 1 ] ),
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |->
+            <<[term |-> 0, lsn |-> 1], [term |-> 1, lsn |-> 1]>> ] @@
+  p2 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "campaign",
+        votes |-> <<>>,
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |-> <<>> ] )
+/\ prop_conf = ( p1 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] @@
+  p2 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] )
+/\ acc_state = ( a1 :>
+      [term |-> 1, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] @@
+  a2 :>
+      [term |-> 0, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] )
+/\ acc_conf = ( a1 :> [generation |-> 2, members |-> {a1}, newMembers |-> {a2}] @@
+  a2 :> [generation |-> 2, members |-> {a1}, newMembers |-> {a2}] )
+/\ committed = {}
+/\ conf_store = [generation |-> 3, members |-> {a2}, newMembers |-> NULL]
+
+State 8: <AccSwitchConf(a2) line 270, col 5 to line 273, col 97 of module ProposerAcceptorReconfig>
+/\ prop_state = ( p1 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "leader",
+        votes |->
+            ( a1 :>
+                  [ termHistory |-> <<[term |-> 0, lsn |-> 1]>>,
+                    flushLsn |-> 1 ] ),
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |->
+            <<[term |-> 0, lsn |-> 1], [term |-> 1, lsn |-> 1]>> ] @@
+  p2 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "campaign",
+        votes |-> <<>>,
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |-> <<>> ] )
+/\ prop_conf = ( p1 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] @@
+  p2 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] )
+/\ acc_state = ( a1 :>
+      [term |-> 1, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] @@
+  a2 :>
+      [term |-> 0, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] )
+/\ acc_conf = ( a1 :> [generation |-> 2, members |-> {a1}, newMembers |-> {a2}] @@
+  a2 :> [generation |-> 3, members |-> {a2}, newMembers |-> NULL] )
+/\ committed = {}
+/\ conf_store = [generation |-> 3, members |-> {a2}, newMembers |-> NULL]
+
+State 9: <RestartProposer(p1) line 111, col 5 to line 113, col 41 of module ProposerAcceptorReconfig>
+/\ prop_state = ( p1 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "campaign",
+        votes |-> <<>>,
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |-> <<>> ] @@
+  p2 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "campaign",
+        votes |-> <<>>,
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |-> <<>> ] )
+/\ prop_conf = ( p1 :> [generation |-> 3, members |-> {a2}, newMembers |-> NULL] @@
+  p2 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] )
+/\ acc_state = ( a1 :>
+      [term |-> 1, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] @@
+  a2 :>
+      [term |-> 0, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] )
+/\ acc_conf = ( a1 :> [generation |-> 2, members |-> {a1}, newMembers |-> {a2}] @@
+  a2 :> [generation |-> 3, members |-> {a2}, newMembers |-> NULL] )
+/\ committed = {}
+/\ conf_store = [generation |-> 3, members |-> {a2}, newMembers |-> NULL]
+
+State 10: <Vote(p1,a2) line 118, col 5 to line 125, col 52 of module ProposerAcceptorReconfig>
+/\ prop_state = ( p1 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "campaign",
+        votes |->
+            ( a2 :>
+                  [ termHistory |-> <<[term |-> 0, lsn |-> 1]>>,
+                    flushLsn |-> 1 ] ),
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |-> <<>> ] @@
+  p2 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "campaign",
+        votes |-> <<>>,
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |-> <<>> ] )
+/\ prop_conf = ( p1 :> [generation |-> 3, members |-> {a2}, newMembers |-> NULL] @@
+  p2 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] )
+/\ acc_state = ( a1 :>
+      [term |-> 1, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] @@
+  a2 :>
+      [term |-> 1, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] )
+/\ acc_conf = ( a1 :> [generation |-> 2, members |-> {a1}, newMembers |-> {a2}] @@
+  a2 :> [generation |-> 3, members |-> {a2}, newMembers |-> NULL] )
+/\ committed = {}
+/\ conf_store = [generation |-> 3, members |-> {a2}, newMembers |-> NULL]
+
+State 11: <BecomeLeader(p1) line 129, col 5 to line 143, col 52 of module ProposerAcceptorReconfig>
+/\ prop_state = ( p1 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "leader",
+        votes |->
+            ( a2 :>
+                  [ termHistory |-> <<[term |-> 0, lsn |-> 1]>>,
+                    flushLsn |-> 1 ] ),
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |->
+            <<[term |-> 0, lsn |-> 1], [term |-> 1, lsn |-> 1]>> ] @@
+  p2 :>
+      [ term |-> 1,
+        wal |-> <<>>,
+        state |-> "campaign",
+        votes |-> <<>>,
+        nextSendLsn |-> (a1 :> NULL @@ a2 :> NULL),
+        termHistory |-> <<>> ] )
+/\ prop_conf = ( p1 :> [generation |-> 3, members |-> {a2}, newMembers |-> NULL] @@
+  p2 :> [generation |-> 1, members |-> {a1}, newMembers |-> NULL] )
+/\ acc_state = ( a1 :>
+      [term |-> 1, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] @@
+  a2 :>
+      [term |-> 1, wal |-> <<>>, termHistory |-> <<[term |-> 0, lsn |-> 1]>>] )
+/\ acc_conf = ( a1 :> [generation |-> 2, members |-> {a1}, newMembers |-> {a2}] @@
+  a2 :> [generation |-> 3, members |-> {a2}, newMembers |-> NULL] )
+/\ committed = {}
+/\ conf_store = [generation |-> 3, members |-> {a2}, newMembers |-> NULL]
+
+264103 states generated, 33987 distinct states found, 16114 states left on queue.
+The depth of the complete state graph search is 12.
+Finished in 03s at (2026-10-05 02:37:51)
+Trace exploration spec path: ./MCProposerAcceptorReconfig_TTrace_1791167867.tla

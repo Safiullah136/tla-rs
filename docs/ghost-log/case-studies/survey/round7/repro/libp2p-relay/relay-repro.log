@@ -1,0 +1,32 @@
+   Compiling multiaddr v0.19.1
+   Compiling libp2p-core v0.44.0 (/tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-net/g4-p2p/libp2p_rust-libp2p/core)
+   Compiling libp2p-swarm v0.48.0 (/tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-net/g4-p2p/libp2p_rust-libp2p/swarm)
+   Compiling libp2p-plaintext v0.44.0 (/tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-net/g4-p2p/libp2p_rust-libp2p/transports/plaintext)
+   Compiling libp2p-yamux v0.48.0 (/tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-net/g4-p2p/libp2p_rust-libp2p/muxers/yamux)
+   Compiling libp2p-tcp v0.45.0 (/tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-net/g4-p2p/libp2p_rust-libp2p/transports/tcp)
+   Compiling libp2p-swarm-test v0.7.0 (/tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-net/g4-p2p/libp2p_rust-libp2p/swarm-test)
+   Compiling libp2p-ping v0.48.0 (/tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-net/g4-p2p/libp2p_rust-libp2p/protocols/ping)
+   Compiling libp2p-relay v0.22.0 (/tmp/claude-1017/-home-users-zihao-ghost-log-refinement/daa9cbac-b8a1-476c-94dd-5c732414f6cd/scratchpad/r7-net/g4-p2p/libp2p_rust-libp2p/protocols/relay)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 27.75s
+     Running unittests src/lib.rs (../target-relay/debug/deps/libp2p_relay-32d196e274a8f1df)
+
+running 1 test
+test repro_lead::timed_out_then_renewal_accepted_panics ... FAILED
+
+failures:
+
+---- repro_lead::timed_out_then_renewal_accepted_panics stdout ----
+
+thread 'repro_lead::timed_out_then_renewal_accepted_panics' (2080862) panicked at protocols/relay/src/behaviour.rs:625:22:
+valid connection
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    repro_lead::timed_out_then_renewal_accepted_panics
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p libp2p-relay --lib`
+
+[exited with code 0]
