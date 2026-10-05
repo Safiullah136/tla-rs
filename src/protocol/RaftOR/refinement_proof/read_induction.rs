@@ -554,17 +554,24 @@ verus! {
             let s = ds.server_states[i];
             let t = s.current_term;
             &&& ds.term_log.dom().contains(t)
-            &&& ds.term_log[t] == s.log
+            // [S8] the term log is the published prefix of the leader's log, past its commit
+            &&& prefix_eq(s.log, ds.term_log[t], ds.term_log[t].len() as int)
+            &&& s.commit_index <= ds.term_log[t].len()
             &&& 0 < s.commit_index <= s.log.len()
             &&& s.commit_index <= ds.term_commit[t]
             &&& s.log[s.commit_index - 1].term == t
+            &&& s.commit_index <= ds.commit_log.len()
+            &&& ds.commit_log[s.commit_index - 1].term == t
         }),
     {
         let s = ds.server_states[i];
         let t = s.current_term;
         let ci = s.commit_index;
-        assert(ds.term_log.dom().contains(t) && ds.term_log[t] == s.log);
+        assert(ds.term_log.dom().contains(t));
+        assert(prefix_eq(s.log, ds.term_log[t], ds.term_log[t].len() as int) && ci <= ds.term_log[t].len());
         assert(prefix_eq(s.log, ds.commit_log, ci));
+        assert(ds.commit_log[ci - 1] == s.log[ci - 1]);
+        assert(ds.term_log[t][ci - 1] == s.log[ci - 1]);
         let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
             ds.term_log.dom().contains(t2) && t2 <= t && ci <= ds.term_commit[t2];
         if t2 < t {
@@ -597,7 +604,9 @@ verus! {
         let s = ds.server_states[i];
         let t = s.current_term;
         let ci = s.commit_index;
-        assert(ds.term_log.dom().contains(t) && ds.term_log[t] == s.log);
+        assert(ds.term_log.dom().contains(t));
+        // [S8] the term log is the published prefix of the leader's log
+        assert(prefix_eq(s.log, ds.term_log[t], ds.term_log[t].len() as int));
         assert(ds.term_commit[t] <= ci);
         assert(ds.commit_log.len() > ci);
         assert(ds.commit_log.len() > 0);
@@ -610,6 +619,7 @@ verus! {
         } else if b < t {
             assert(prefix_eq(ds.term_log[t], ds.term_log[b], ds.term_commit[b]));
             assert(ds.term_log[t][r - 1] == ds.term_log[b][r - 1]);
+            assert(ds.term_log[t][r - 1] == s.log[r - 1]);
             assert(ds.term_log[b][r - 1].term <= b);
             assert(false);
         }
@@ -682,7 +692,10 @@ verus! {
             ds.server_states[i].config.len() > 0,
         ensures ({
             let s = ds.server_states[i];
-            &&& ds.term_log.dom().contains(s.current_term) && ds.term_log[s.current_term] == s.log
+            &&& ds.term_log.dom().contains(s.current_term)
+            // [S8] the term log is the published prefix of the leader's log, past its commit
+            &&& prefix_eq(s.log, ds.term_log[s.current_term], ds.term_log[s.current_term].len() as int)
+            &&& s.commit_index <= ds.term_log[s.current_term].len()
             &&& ds.term_commit[s.current_term] <= s.commit_index
             &&& loaded(s)
             &&& s.config == chain(ds, s.conf_index)
@@ -882,6 +895,7 @@ verus! {
             ds_.term_log.dom().contains(s.current_term),
             prefix_eq(ds_.term_log[s.current_term], ds.term_log[s.current_term], ds.term_log[s.current_term].len() as int),
             ds_.term_commit[s.current_term] >= ds.term_commit[s.current_term],
+            prefix_eq(ds_.commit_log, ds.commit_log, ds.commit_log.len() as int), // [S8]
             ds_.num_servers == ds.num_servers,
             ds_.read_snaps.dom().contains((i, s.pending_reads[j].ctx)),
             ds_.read_blocker.dom().contains((i, s.pending_reads[j].ctx)),
@@ -889,7 +903,7 @@ verus! {
     {
         let r = s.pending_reads[j];
         let t = s.current_term;
-        assert(ds_.term_log[t][r.read_index - 1] == ds.term_log[t][r.read_index - 1]);
+        if r.has_origin { assert(ds_.commit_log[r.read_index - 1] == ds.commit_log[r.read_index - 1]); }
     }
 
     /// The term-record facts of a leader's term across a step.
@@ -903,6 +917,7 @@ verus! {
             ds_.term_leader[t] == ds.term_leader[t],
             ds_.term_conf_index[t] == ds.term_conf_index[t],
             ds_.commit_log.len() >= ds.commit_log.len(),
+            prefix_eq(ds_.commit_log, ds.commit_log, ds.commit_log.len() as int), // [S8]
     {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
@@ -935,7 +950,7 @@ verus! {
         };
         let reads = s.pending_reads.push(req);
         let ri = st.kind->ReadRequest_read_index;
-        assert(ds.term_log.dom().contains(t) && ds.term_log[t] == s.log);
+        assert(ds.term_log.dom().contains(t));
         if st.kind->ReadRequest_has_origin { lemma_leader_commit_recorded(ds, sid); }
         lemma_leader_term_records(ds, ds_, st, t);
         let n = s.pending_reads.len() as int;
@@ -948,7 +963,7 @@ verus! {
             assert(reads[j] == s.pending_reads[j]);
             assert(pending_read_ok(ds, sid, s, j));
             let r = s.pending_reads[j];
-            assert(ds_.term_log[t][r.read_index - 1] == ds.term_log[t][r.read_index - 1]);
+            if r.has_origin { assert(ds_.commit_log[r.read_index - 1] == ds.commit_log[r.read_index - 1]); }
             assert forall |j2: int| #![trigger s_.pending_reads[j2]]
                 0 <= j2 < s_.pending_reads.len() && j2 != j implies s_.pending_reads[j2].ctx != r.ctx by {
                 if j2 < n { assert(s.pending_reads[j2].ctx != r.ctx); } else { assert(r.ctx != ctx); }
@@ -956,8 +971,13 @@ verus! {
         } else {
             assert(s_.pending_reads[j] == req);
             assert(read_index_ok(s, ri));
-            assert(ds_.term_log[t][ri - 1] == ds.term_log[t][ri - 1]);
-            assert(ds.term_log[t][ri - 1] == s.log[ri - 1]);
+            if st.kind->ReadRequest_has_origin {
+                // [S7, S8] a forwarded read's index is the commit index: a committed entry
+                // of the leader's term, which the committed log keeps
+                assert(ri == s.commit_index);
+                assert(ri <= ds.term_commit[t] && ri <= ds.commit_log.len() && ds.commit_log[ri - 1].term == t);
+                assert(ds_.commit_log[ri - 1] == ds.commit_log[ri - 1]);
+            }
             assert forall |w: int| #[trigger] req.acks.contains(w) implies 0 <= w < ds.num_servers by {
                 assert(w == sid);
             }
@@ -992,7 +1012,7 @@ verus! {
         let r0 = s.pending_reads[j];
         let r = s_.pending_reads[j];
         assert(r.ctx == r0.ctx && r.read_index == r0.read_index);
-        assert(ds_.term_log[t][r.read_index - 1] == ds.term_log[t][r.read_index - 1]);
+        if r.has_origin { assert(ds_.commit_log[r.read_index - 1] == ds.commit_log[r.read_index - 1]); } // [S8]
         assert forall |w: int| #[trigger] r.acks.contains(w) implies 0 <= w < ds.num_servers by {
             if r0.acks.contains(w) {} else { assert(w == voter); }
         }
@@ -1030,7 +1050,7 @@ verus! {
         assert(s_.pending_reads[j] == reads[jj]);
         assert(pending_read_ok(ds, sid, s, jj));
         let r = s_.pending_reads[j];
-        assert(ds_.term_log[t][r.read_index - 1] == ds.term_log[t][r.read_index - 1]);
+        if r.has_origin { assert(ds_.commit_log[r.read_index - 1] == ds.commit_log[r.read_index - 1]); } // [S8]
         assert forall |j2: int| #![trigger s_.pending_reads[j2]]
             0 <= j2 < s_.pending_reads.len() && j2 != j implies s_.pending_reads[j2].ctx != r.ctx by {
             assert(s_.pending_reads[j2] == reads[j2 + k + 1]);
@@ -1975,8 +1995,7 @@ verus! {
         ensures
             e.snap <= e.index,
             ds.term_log.dom().contains(e.term),
-            0 < e.index <= ds.term_log[e.term].len(),
-            ds.term_log[e.term][e.index - 1].term == e.term,
+            0 < e.index,
             e.forwarded ==> 0 < e.index <= ds.commit_log.len()
                 && ds.commit_log[e.index - 1].term == e.term
                 && e.index <= ds.term_commit[e.term],
@@ -1997,8 +2016,7 @@ verus! {
             ready_shape(ds, ds_, st, e, k, y),
         ensures
             ds.term_log.dom().contains(e.term),
-            0 < e.index <= ds.term_log[e.term].len(),
-            ds.term_log[e.term][e.index - 1].term == e.term,
+            0 < e.index,
             e.forwarded ==> 0 < e.index <= ds.commit_log.len()
                 && ds.commit_log[e.index - 1].term == e.term
                 && e.index <= ds.term_commit[e.term],
@@ -2006,17 +2024,15 @@ verus! {
         let s = st_s(ds, st);
         let sid = st.server_id;
         let t = s.current_term;
-        assert(ds.term_log.dom().contains(t) && ds.term_log[t] == s.log);
+        assert(ds.term_log.dom().contains(t));
         let r = s.pending_reads[y];
         assert(pending_read_ok(ds, sid, s, y));
-        assert(0 < r.read_index <= ds.term_log[t].len());
-        assert(ds.term_log[t][e.index - 1].term == t);
+        assert(0 < r.read_index);
         if e.forwarded {
+            // [S8] what the queue records of a forwarded read
             assert(r.has_origin);
             assert(0 < e.index <= ds.term_commit[t]);
-            assert(ds.term_commit[t] <= ds.commit_log.len());
-            assert(prefix_eq(ds.commit_log, ds.term_log[t], ds.term_commit[t]));
-            assert(ds.commit_log[e.index - 1] == ds.term_log[t][e.index - 1]);
+            assert(e.index <= ds.commit_log.len() && ds.commit_log[e.index - 1].term == t);
         }
     }
 
@@ -2035,8 +2051,7 @@ verus! {
         assert forall |e: LReadyRead| #[trigger] ds_.ready_reads.contains(e) implies {
             &&& e.snap <= e.index
             &&& ds_.term_log.dom().contains(e.term)
-            &&& 0 < e.index <= ds_.term_log[e.term].len()
-            &&& ds_.term_log[e.term][e.index - 1].term == e.term
+            &&& 0 < e.index
             &&& (e.forwarded ==> 0 < e.index <= ds_.commit_log.len()
                     && ds_.commit_log[e.index - 1].term == e.term
                     && e.index <= ds_.term_commit[e.term])
@@ -2045,7 +2060,6 @@ verus! {
                 lemma_new_ready_read(ds, ds_, st, e);
             }
             lemma_leader_term_records(ds, ds_, st, e.term);
-            assert(ds_.term_log[e.term][e.index - 1] == ds.term_log[e.term][e.index - 1]);
             assert(prefix_eq(ds_.commit_log, ds.commit_log, ds.commit_log.len() as int));
             if e.forwarded {
                 assert(ds_.commit_log[e.index - 1] == ds.commit_log[e.index - 1]);

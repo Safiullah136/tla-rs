@@ -37,11 +37,15 @@ verus! {
         &&& !s.served_ctxs.contains(r.ctx)
         &&& (forall |j2: int| #![trigger s.pending_reads[j2]]
                 0 <= j2 < s.pending_reads.len() && j2 != j ==> s.pending_reads[j2].ctx != r.ctx)
-        // [S7, RaftOR] the read index is an entry of the leader's term, committed
-        // only for a forwarded read (its answer is adopted as a commit position)
-        &&& 0 < r.read_index <= ds.term_log[t].len()
-        &&& ds.term_log[t][r.read_index - 1].term == t
-        &&& (r.has_origin ==> r.read_index <= ds.term_commit[t])
+        // [S7, RaftOR] the read index was an entry of the leader's term when the
+        // read was queued ([S8] it may since have been lost by a resume: nothing
+        // after queueing relies on it); a forwarded read's is committed (its
+        // answer is adopted as a commit position)
+        &&& 0 < r.read_index
+        // [S8] a forwarded read's index is a committed entry of the leader's term (the
+        // committed log keeps it; the leader's log may lose it to a lossy resume)
+        &&& (r.has_origin ==> r.read_index <= ds.term_commit[t]
+                && r.read_index <= ds.commit_log.len() && ds.commit_log[r.read_index - 1].term == t)
         &&& r.acks.finite()
         &&& (forall |w: int| #[trigger] r.acks.contains(w) ==> 0 <= w < ds.num_servers)
         &&& ds.read_snaps.dom().contains((i, r.ctx))
@@ -156,8 +160,7 @@ verus! {
         forall |e: LReadyRead| #[trigger] ds.ready_reads.contains(e) ==> {
             &&& e.snap <= e.index
             &&& ds.term_log.dom().contains(e.term)
-            &&& 0 < e.index <= ds.term_log[e.term].len()
-            &&& ds.term_log[e.term][e.index - 1].term == e.term
+            &&& 0 < e.index
             &&& (e.forwarded ==> 0 < e.index <= ds.commit_log.len()
                     && ds.commit_log[e.index - 1].term == e.term
                     && e.index <= ds.term_commit[e.term])

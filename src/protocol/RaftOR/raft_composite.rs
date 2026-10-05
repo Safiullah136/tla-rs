@@ -25,6 +25,7 @@ verus! {
     pub open spec fn LSendAppendEntriesStrict(s: LState, s_: LState, c: LConstants, follower: int, entry_value: int, entry_change: LConfChange, prev_log_index: int, prev_log_term: int, has_entry: bool, sent_packets: Seq<LRaftMessage>, ) -> bool {
         &&& s.role is Leader
         &&& c.servers.contains(follower)
+        &&& follower != c.my_id // [S8, T1]
         // Log-consistency constraints: message parameters match the leader's log
         &&& prev_log_index >= 0
         &&& s.log.len() >= prev_log_index + ae_entry_count(has_entry)

@@ -820,11 +820,17 @@ verus! {
 
         // w's vote log carries term_log[t]'s first n_ entries.
         assert(prefix_eq(v_log, tl, n_)) by {
-            if w == ds.term_leader[t] {
-                assert(agrees_or_conflicted(ds, v_log, t, tl.len() as int, u, true));
-                lemma_agree_at(ds, v_log, t, tl.len() as int, u, true, n_);
+            assert(replicated(ds, t, n_, w));
+            if w == ds.term_leader[t]
+                && !(exists |m: int| #![trigger success_response(ds, t, m, w)] m >= n_ && success_response(ds, t, m, w)) {
+                // [S8] the leader's record agrees up to the position it vouched for; a
+                // leader still at t cast no vote at u > t
+                assert(ds.vote_log.dom().contains((w, u)));
+                assert(ds.server_states[w].current_term >= u);
+                assert(n_ <= ds.term_vouched[t]);
+                assert(agrees_or_conflicted(ds, v_log, t, ds.term_vouched[t], u, true));
+                lemma_agree_at(ds, v_log, t, ds.term_vouched[t], u, true, n_);
             } else {
-                assert(replicated(ds, t, n_, w));
                 let m = choose |m: int| #![trigger success_response(ds, t, m, w)] m >= n_ && success_response(ds, t, m, w);
                 let p = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
                     &&& ds.network.contains(p)

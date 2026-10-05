@@ -216,7 +216,7 @@ verus! {
         &&& conf_lag_upto(ds.term_log[t], cert.conf_index, cert.commit)
         &&& is_quorum_of(cert.quorum, cert.config, cert.outgoing)
         &&& (forall |w: int| #![trigger cert.quorum.contains(w)] cert.quorum.contains(w) ==>
-                0 <= w < ds.num_servers && replicated(ds, t, cert.commit, w))
+                0 <= w < ds.num_servers && replicated_rec(ds, t, cert.commit, w))
     }
 
     /// ConfCertsOk: every committed configuration entry carries the
@@ -640,7 +640,7 @@ verus! {
             cert.outgoing == chain_out(ds, cert.conf_index),
             is_quorum_of(cert.quorum, cert.config, cert.outgoing),
             forall |w: int| #![trigger cert.quorum.contains(w)] cert.quorum.contains(w) ==>
-                0 <= w < ds.num_servers && replicated(ds, t, cert.commit, w),
+                0 <= w < ds.num_servers && replicated_rec(ds, t, cert.commit, w),
     {
         reveal(cert_ok);
         assert(ds.term_log[t][j1 - 1] == ds.commit_log[j1 - 1]);

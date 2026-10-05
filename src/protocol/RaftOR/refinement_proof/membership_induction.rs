@@ -11,6 +11,7 @@ use crate::protocol::RaftOR::refinement_proof::step_kinds::*;
 use crate::protocol::RaftOR::refinement_proof::log_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::message_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::log_induction::*;
+use crate::protocol::RaftOR::refinement_proof::log_induction_commit::lemma_new_quorum_replicated_rec; // [S8]
 use crate::protocol::RaftOR::refinement_proof::log_induction_frame::*;
 use crate::protocol::RaftOR::refinement_proof::invariants::*;
 use crate::protocol::RaftOR::refinement_proof::commit_transfer::*;
@@ -182,12 +183,22 @@ verus! {
                 let m = pkt.msg;
                 let tt = m->AppendEntries_term;
                 let last_new = m->AppendEntries_prev_index + ae_entry_count(m->AppendEntries_has_entry);
-                assert(accept_post(ds, s, s_, c, m, st.sent, st.kind is FollowerHeartbeat));
-                assert(prefix_eq(s_.log, ds.term_log[tt], last_new));
-                assert(conf_entries_in_universe(ds.term_log[tt], n));
+                // [S8] on the published records: the sender's term log, or the accepting
+                // leader's own log
+                let dsP = pre_published(ds, s);
+                assert(accept_post(dsP, s, s_, c, m, st.sent, st.kind is FollowerHeartbeat));
+                assert(prefix_eq(s_.log, dsP.term_log[tt], last_new));
+                assert(conf_entries_in_universe(dsP.term_log[tt], n)) by {
+                    if s.role is Leader && tt == s.current_term {
+                        assert(dsP.term_log[tt] == s.log);
+                        assert(conf_entries_in_universe(ds.server_states[st.server_id].log, n));
+                    } else {
+                        assert(dsP.term_log[tt] == ds.term_log[tt]);
+                    }
+                }
                 assert forall |k: int| #![trigger s_.log[k]] 0 <= k < s_.log.len() && s_.log[k].change is AddVoter
                     implies 0 <= s_.log[k].change->AddVoter_node < n by {
-                    if k < last_new { assert(s_.log[k] == ds.term_log[tt][k]); }
+                    if k < last_new { assert(s_.log[k] == dsP.term_log[tt][k]); }
                     else {
                         // beyond the append: the entry is the follower's own (kept tail)
                         assert(s_.log[k] == s.log[k]) by {
@@ -224,7 +235,19 @@ verus! {
         assert forall |tt: int| #![trigger ds_.term_log.dom().contains(tt)] ds_.term_log.dom().contains(tt) implies
             conf_entries_in_universe(ds_.term_log[tt], ds_.num_servers) by {
             if s_.role is Leader && tt == s_.current_term {
-                assert(ds_.term_log[tt] == s_.log);
+                // [S8] the published prefix of the leader's log
+                let tl = ds_.term_log[tt];
+                assert(tl == s_.log.take(tl.len() as int) && tl.len() <= s_.log.len());
+                assert(conf_entries_in_universe(tl, ds_.num_servers)) by {
+                    assert forall |k: int| #![trigger tl[k]] 0 <= k < tl.len() implies change_in_universe_n(tl[k].change, ds_.num_servers) by {
+                        assert(tl[k] == s_.log[k]);
+                    }
+                }
+            } else if !(s_.role is Leader) && s.role is Leader && tt == s.current_term {
+                // [S8] the leaving leader's whole log
+                assert(ds_.term_log == ds.term_log.insert(s.current_term, s.log));
+                assert(ds_.term_log[tt] == s.log);
+                assert(conf_entries_in_universe(ds.server_states[st.server_id].log, ds.num_servers));
             } else {
                 assert(ds_.term_log[tt] == ds.term_log[tt]);
             }
@@ -542,6 +565,7 @@ verus! {
     #[verifier::rlimit(30)]
     proof fn lemma_conf_committed_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires step_facts(ds, ds_, st), ConfCommitted(ds), AppendConfCommitted(ds), ConfIndexOk(ds),
+            AppendEntriesFromTermLog(ds), LeadersOwnTermLogs(ds), // [S8] lemma_accept_core
         ensures ConfCommitted(ds_),
     {
         let s = st_s(ds, st);
@@ -579,7 +603,8 @@ verus! {
                 let has_e = m->AppendEntries_has_entry;
                 assert(s_.log == ae_log_after(s, prev, et, m->AppendEntries_value, m->AppendEntries_entry_change, has_e));
                 assert(s_.commit_index >= ae_commit_after(s, lc, prev + ae_entry_count(has_e))); // [S6] the range's lower end
-                assert(accept_post(ds, s, s_, c, m, st.sent, false));
+                lemma_accept_core(ds, ds_, st); // [S8]
+                assert(accept_post_core(ds, s, s_, c, m, st.sent, false));
                 if !has_e || (prev < s.log.len() && s.log[prev].term == et) {
                     assert(s_.log == s.log);
                 } else {
@@ -682,12 +707,15 @@ verus! {
                 }
                 assert(s.role is Leader);
                 assert(tt == s.current_term);
-                assert(ds_.term_log[tt] == s_.log);
+                // [S8] the term log is the published prefix of the leader's log
+                let tl = ds_.term_log[tt];
+                assert(tl == s_.log.take(tl.len() as int) && tl.len() <= s_.log.len());
                 assert(s_.log == s.log);
                 assert(p.msg->AppendEntries_leader_commit == s.commit_index);
                 assert(is_conf_entry(s.log, prev + 1));
                 assert forall |j1: int| #![trigger is_conf_entry(ds_.term_log[tt], j1)]
                     is_conf_entry(ds_.term_log[tt], j1) && j1 <= prev implies p.msg->AppendEntries_leader_commit >= j1 by {
+                    assert(tl[j1 - 1] == s.log[j1 - 1]);
                     assert(is_conf_entry(s.log, j1) && is_conf_entry(s.log, prev + 1));
                     assert(conf_committed_log(s.log, s.commit_index));
                 }
@@ -1016,8 +1044,8 @@ verus! {
             if i < ds.term_log[t].len() {
                 assert(ds_.term_log[t][i] == ds.term_log[t][i]);
             } else {
+                // [S8] the entries published beyond the old prefix are of term t
                 assert(ds_.term_log[t] != ds.term_log[t]);
-                assert(i == ds.term_log[t].len());
             }
         }
         assert(ds_.term_config[t] == ds.term_config[t]);
@@ -1081,7 +1109,11 @@ verus! {
         let k = s.conf_index;
         let cfg = s.config;
         assert(ds_.term_commit_config[t] == cfg && ds_.term_commit_conf_index[t] == k);
-        assert(ds_.term_log[t] == s_.log && s_.log == s.log);
+        // [S8] the term log is the published prefix of the leader's log, past the commit
+        let tl_ = ds_.term_log[t];
+        assert(tl_ == s_.log.take(tl_.len() as int) && tl_.len() <= s_.log.len() && s_.commit_index <= tl_.len());
+        assert(s_.log == s.log);
+        assert forall |i: int| #![trigger tl_[i]] #![trigger s.log[i]] 0 <= i < tl_.len() implies tl_[i] == s.log[i] by {}
         assert(0 <= k <= s.commit_index <= s.log.len());
         assert(k <= ds.commit_log.len());
         if became_leader(s, s_) {
@@ -1116,6 +1148,17 @@ verus! {
         assert(loaded(s)) by { if !loaded(s) { assert(cfg == Set::<int>::empty()); assert(cfg.len() == 0); } }
         assert(cfg == chain(ds, k));
         lemma_chain_stable(ds, ds_, k);
+        // [S8] the record's clauses on the published prefix
+        assert(k <= s_.commit_index <= tl_.len());
+        assert(k > 0 ==> is_conf_entry(tl_, k)) by {
+            if k > 0 { assert(is_conf_entry(s.log, k)); assert(tl_[k - 1] == s.log[k - 1]); }
+        }
+        assert forall |j1: int, j2: int| #![trigger is_conf_entry(tl_, j1), is_conf_entry(tl_, j2)]
+            is_conf_entry(tl_, j1) && is_conf_entry(tl_, j2) && j1 < j2 <= ds_.term_commit[t] implies k >= j1 by {
+            assert(tl_[j1 - 1] == s.log[j1 - 1] && tl_[j2 - 1] == s.log[j2 - 1]);
+            assert(is_conf_entry(s.log, j1) && is_conf_entry(s.log, j2));
+            assert(conf_lag_log(s.log, k));
+        }
     }
 
     /// A commit record that the step does not rewrite: the term log only grew.
@@ -1181,11 +1224,12 @@ verus! {
         requires
             step_facts(ds, ds_, st),
             ds.term_log.dom().contains(tt),
-            replicated(ds, tt, j, w),
-        ensures replicated(ds_, tt, j, w),
+            replicated_rec(ds, tt, j, w),
+        ensures replicated_rec(ds_, tt, j, w),
     {
         assert(ds_.term_leader[tt] == ds.term_leader[tt]);
-        if w != ds.term_leader[tt] && j != 0 {
+        assert(ds_.term_vouched[tt] >= ds.term_vouched[tt]); // [S8] the vouch only grows
+        if !(w == ds.term_leader[tt] && j <= ds.term_vouched[tt]) && j != 0 {
             let m = choose |m: int| #![trigger success_response(ds, tt, m, w)] m >= j && success_response(ds, tt, m, w);
             let p = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
                 &&& ds.network.contains(p)
@@ -1228,8 +1272,53 @@ verus! {
             assert(is_conf_entry(ds.term_log[t], j1) && is_conf_entry(ds.term_log[t], j2));
         }
         assert forall |w: int| #![trigger cert.quorum.contains(w)] cert.quorum.contains(w)
-            implies 0 <= w < ds_.num_servers && replicated(ds_, t, cert.commit, w) by {
+            implies 0 <= w < ds_.num_servers && replicated_rec(ds_, t, cert.commit, w) by {
             lemma_replicated_persists(ds, ds_, st, t, cert.commit, w);
+        }
+    }
+
+    /// [S8] The term-log facts a new certificate reads: the term log is the
+    /// published prefix of the leader's log, past the commit; it holds the
+    /// configuration entry and the leader's configuration lag up to the commit.
+    proof fn lemma_new_cert_term_log_facts(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, j: int)
+        requires
+            step_facts(ds, ds_, st),
+            leader_committed(st_s(ds, st), ds_.server_states[st.server_id]),
+            ConfLag(ds),
+            st_s(ds, st).commit_index < j <= ds_.server_states[st.server_id].commit_index,
+            is_conf_entry(ds_.server_states[st.server_id].log, j),
+        ensures ({
+            let s = st_s(ds, st);
+            let s_ = ds_.server_states[st.server_id];
+            let tn = s_.current_term;
+            let tl_ = ds_.term_log[tn];
+            let nci = s_.commit_index;
+            &&& st.kind is AdvanceCommit && nci == st.kind->AdvanceCommit_nci
+            &&& s.role is Leader && s.current_term == tn && ds.term_log.dom().contains(tn)
+            &&& s_.log == s.log
+            &&& ds_.term_log.dom().contains(tn)
+            &&& nci <= tl_.len() <= s.log.len()
+            &&& forall |i: int| #![trigger tl_[i]] #![trigger s.log[i]] 0 <= i < tl_.len() ==> tl_[i] == s.log[i]
+            &&& tl_[nci - 1].term == tn
+            &&& is_conf_entry(tl_, j)
+            &&& conf_lag_upto(tl_, s.conf_index, nci)
+        }),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let tn = s_.current_term;
+        let nci = s_.commit_index;
+        assert(st.kind is AdvanceCommit && nci == st.kind->AdvanceCommit_nci);
+        let tl_ = ds_.term_log[tn];
+        assert(nci <= tl_.len() <= s.log.len() && tl_ == s.log.take(tl_.len() as int) && s_.log == s.log);
+        assert forall |i: int| #![trigger tl_[i]] #![trigger s.log[i]] 0 <= i < tl_.len() implies tl_[i] == s.log[i] by {}
+        assert(tl_[nci - 1].term == tn);
+        assert(is_conf_entry(tl_, j)) by { assert(tl_[j - 1] == s.log[j - 1]); }
+        assert(conf_lag_log(s.log, s.conf_index));
+        assert forall |j1: int, j2: int| #![trigger is_conf_entry(tl_, j1), is_conf_entry(tl_, j2)]
+            is_conf_entry(tl_, j1) && is_conf_entry(tl_, j2) && j1 < j2 <= nci implies s.conf_index >= j1 by {
+            assert(tl_[j1 - 1] == s.log[j1 - 1] && tl_[j2 - 1] == s.log[j2 - 1]);
+            assert(is_conf_entry(s.log, j1) && is_conf_entry(s.log, j2));
         }
     }
 
@@ -1254,9 +1343,11 @@ verus! {
         assert(init_config_of(ds_) == init_config_of(ds));
         assert(st.kind is AdvanceCommit && nci == st.kind->AdvanceCommit_nci);
         assert(s.role is Leader && s.current_term == tn && ds.term_log.dom().contains(tn));
-        assert(ds_.term_log[tn] == s.log && s_.log == s.log);
+        // [S8] the term log is the published prefix of the leader's log, past the commit
+        lemma_new_cert_term_log_facts(ds, ds_, st, j);
+        let tl_ = ds_.term_log[tn];
         assert(ds_.term_commit[tn] == nci);
-        assert(ds_.term_log[tn][nci - 1].term == tn);
+        assert(tl_[nci - 1].term == tn);
         assert(0 <= s.conf_index <= s.commit_index <= ds.commit_log.len());
         assert(prefix_eq(ds_.commit_log, ds.commit_log, ds.commit_log.len() as int));
         // the committed prefix of the leader is commit_log's (SCP in the post state)
@@ -1269,9 +1360,9 @@ verus! {
         lemma_chain_stable(ds, ds_, s.conf_index);
         assert(conf_lag_log(s.log, s.conf_index));
         assert forall |w: int| #![trigger q.contains(w)] q.contains(w)
-            implies 0 <= w < ds_.num_servers && replicated(ds_, tn, nci, w) by {
+            implies 0 <= w < ds_.num_servers && replicated_rec(ds_, tn, nci, w) by {
             assert(replicated(ds, tn, nci, w));
-            lemma_replicated_persists(ds, ds_, st, tn, nci, w);
+            lemma_new_quorum_replicated_rec(ds, ds_, st, w); // [S8] the leader through the recorded vouch
         }
     }
 
@@ -1466,8 +1557,8 @@ verus! {
         let nci = s_.commit_index;
         let cert = step_cert(ds, ds_, st);
         assert(st.kind is AdvanceCommit && nci == st.kind->AdvanceCommit_nci);
-        assert(s.role is Leader && s.current_term == tn && ds.term_log.dom().contains(tn) && ds.term_log[tn] == s.log);
-        assert(ds_.term_log[tn] == s.log && s_.log == s.log);
+        assert(s.role is Leader && s.current_term == tn && ds.term_log.dom().contains(tn));
+        assert(s_.log == s.log);
         assert(ds_.term_commit[tn] == nci);
         assert(0 <= lo < nci <= s.log.len());
         assert(ds_.term_conf_certs == add_term_conf_certs(ds.term_conf_certs, s_.log, lo, nci, cert));
@@ -1530,8 +1621,11 @@ verus! {
             let s_ = ds_.server_states[st.server_id];
             let tn = s_.current_term;
             &&& st.kind is AdvanceCommit && s_.commit_index == st.kind->AdvanceCommit_nci
-            &&& s.role is Leader && s.current_term == tn && ds.term_log.dom().contains(tn) && ds.term_log[tn] == s.log
-            &&& ds_.term_log[tn] == s.log && s_.log == s.log
+            &&& s.role is Leader && s.current_term == tn && ds.term_log.dom().contains(tn)
+            // [S8] the term log is the published prefix of the leader's log, past the commit
+            &&& s_.log == s.log
+            &&& ds_.term_log.dom().contains(tn) && ds_.term_log[tn].len() >= s_.commit_index
+            &&& ds_.term_log[tn] == s.log.take(ds_.term_log[tn].len() as int)
             &&& ds_.term_commit[tn] == s_.commit_index
             &&& 0 <= s.commit_index < s_.commit_index <= s.log.len()
             &&& ds.term_commit[tn] <= s.commit_index
@@ -1543,8 +1637,8 @@ verus! {
         let s_ = ds_.server_states[st.server_id];
         let tn = s_.current_term;
         assert(st.kind is AdvanceCommit && s_.commit_index == st.kind->AdvanceCommit_nci);
-        assert(s.role is Leader && s.current_term == tn && ds.term_log.dom().contains(tn) && ds.term_log[tn] == s.log);
-        assert(ds_.term_log[tn] == s.log && s_.log == s.log);
+        assert(s.role is Leader && s.current_term == tn && ds.term_log.dom().contains(tn));
+        assert(s_.log == s.log);
         assert(ds_.term_commit[tn] == s_.commit_index);
         assert(0 <= s.conf_index <= s.commit_index);
         assert(s.commit_index < s_.commit_index <= s.log.len());

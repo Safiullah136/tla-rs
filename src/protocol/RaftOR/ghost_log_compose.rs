@@ -34,6 +34,7 @@ use crate::protocol::RaftOR::read_index::*;
 use crate::protocol::RaftOR::membership::*;
 use crate::protocol::RaftOR::ghost_log::*;
 use crate::protocol::RaftOR::refinement_proof::state_machine::{
+    published_len, sent_end,
     RaftDistributedState, RaftDistributedInit, RaftDistributedNext, RaftServerStepWithNetwork,
     RaftActionProducesT, RaftMessageAction, ghost_step, WellFormedRaftDistributed,
     IsValidRaftBehavior, RaftBehavior, LReadyRead, routed as pkt_routed, routed_msg as pkt_routed_msg, became_leader, leader_committed,
@@ -286,6 +287,7 @@ pub open spec fn ds_init(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>) -> RaftD
         term_voters: Map::<int, Set<int>>::empty(),
         term_commit: Map::<int, int>::empty(),
         term_commit_quorum: Map::<int, Set<int>>::empty(),
+        term_vouched: Map::<int, int>::empty(),
         term_config: Map::<int, Set<int>>::empty(),
         term_conf_index: Map::<int, int>::empty(),
         term_commit_config: Map::<int, Set<int>>::empty(),
@@ -310,7 +312,15 @@ pub open spec fn hist_step(
 ) -> RaftDistributedState {
     let t = s_.current_term;
     RaftDistributedState {
-        term_log: if s_.role is Leader { ds.term_log.insert(t, s_.log) } else { ds.term_log },
+        // [S8] the term log is the published prefix while leading; a leader leaving
+        // its term publishes the rest of its log
+        term_log: if s_.role is Leader {
+                ds.term_log.insert(t, s_.log.take(published_len(ds, s_, sent)))
+            } else if s.role is Leader {
+                ds.term_log.insert(s.current_term, s.log)
+            } else {
+                ds.term_log
+            },
         term_leader: if s_.role is Leader { ds.term_leader.insert(t, i) } else { ds.term_leader },
         term_voters: if became_leader(s, s_) { ds.term_voters.insert(t, s_.votes_granted) } else { ds.term_voters },
         term_commit: if became_leader(s, s_) {
@@ -326,6 +336,13 @@ pub open spec fn hist_step(
                 ds.term_commit_quorum.insert(t, replicators(s, c, s_.commit_index))
             } else {
                 ds.term_commit_quorum
+            },
+        term_vouched: if became_leader(s, s_) {
+                ds.term_vouched.insert(t, 0int)
+            } else if leader_committed(s, s_) && replicators(s, c, s_.commit_index).contains(c.my_id) {
+                ds.term_vouched.insert(t, s_.commit_index)
+            } else {
+                ds.term_vouched
             },
         term_config: if became_leader(s, s_) { ds.term_config.insert(t, s_.config) } else { ds.term_config },
         term_conf_index: if became_leader(s, s_) { ds.term_conf_index.insert(t, s_.conf_index) } else { ds.term_conf_index },

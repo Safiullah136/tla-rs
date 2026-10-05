@@ -137,6 +137,8 @@ verus! {
 
     pub proof fn lemma_vote_logs_ok_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
+            step_facts(ds, ds_, st), // [S8] the stepping leader's log is published when it leaves
+            TermLogsWellFormed(ds), TermLogsWellFormed(ds_), LeadersOwnTermLogs(ds),
             step_ok(ds, ds_, st),
             WellFormedRaftDistributed(ds),
             others_unchanged(ds, ds_, st.server_id),
@@ -179,8 +181,19 @@ verus! {
                 // New record: the stepping server at its new term, with its log.
                 assert(v == sid && t == s_.current_term);
                 assert(ds_.vote_log[(v, t)] == s.log);
-                lemma_lfl_transfer(ds, ds_, s.log);
-                assert(log_from_leaders(ds, s.log));
+                // [S8] a leader stepping down publishes its log; a non-leader's log is from leaders
+                assert(!(s_.role is Leader && s.role is Leader)) by {
+                    if s_.role is Leader && s.role is Leader {
+                        lemma_vote_records_frame(ds, ds_, st);
+                        match st.kind {
+                            StepKind::GrantVote { .. } => { assert(s_.role is Follower); },
+                            StepKind::BecomeLeader => { assert(s.role is Candidate); },
+                            _ => { assert(ds_.vote_log == ds.vote_log); },
+                        }
+                    }
+                }
+                lemma_leader_left_log_from_leaders(ds, ds_, st);
+                assert(log_from_leaders(ds_, s.log));
                 assert(terms_monotone(s.log)) by {
                     assert forall |j: int, k: int| #![trigger s.log[j], s.log[k]] 0 <= j <= k < s.log.len()
                         implies s.log[j].term <= s.log[k].term by {
@@ -646,39 +659,72 @@ verus! {
             let t = ds_.server_states[i].current_term;
             if i != sid {
                 assert(ds_.server_states[i] == ds.server_states[i]);
-                if ds.term_log.dom().contains(t) { assert(ds_.term_log.dom().contains(t)); }
-            } else {
-                match st.kind {
-                    StepKind::Timeout => {
-                        assert(s_.votes_granted == Set::<int>::empty().insert(sid));
-                        assert(false);
-                    },
-                    StepKind::ReceiveVoteGranted { pkt, term, voter } => {
-                        assert(s_.votes_granted == s.votes_granted.insert(voter));
-                        assert(t == s.current_term);
-                        if s.votes_granted.contains(w) {
-                            assert(s.role is Candidate);
-                            if ds.term_log.dom().contains(t) { assert(ds_.term_log.dom().contains(t)); }
-                        } else {
-                            assert(w == voter);
-                            assert(ds.network.contains(pkt));
-                            assert(pkt.msg->VoteResponse_granted && pkt.msg->VoteResponse_term == t
-                                && pkt.msg->VoteResponse_voter == w);
-                            assert(ds.vote_log.dom().contains((w, t)));
-                            if !ds_.term_log.dom().contains(t) {
-                                assert(!ds.term_log.dom().contains(t));
-                                assert(ds.pre_election_votes.contains((w, t)));
-                            }
-                        }
-                    },
-                    _ => {
-                        assert(s.role is Candidate);
-                        assert(s_.votes_granted == s.votes_granted);
-                        assert(s_.current_term == s.current_term);
-                        if ds.term_log.dom().contains(t) { assert(ds_.term_log.dom().contains(t)); }
-                    },
+                assert(ds.server_states[i].votes_granted.contains(w));
+                assert(ds.pre_election_votes.contains((w, t)) || ds.term_log.dom().contains(t));
+                if ds.pre_election_votes.contains((w, t)) {
+                    assert(ds_.pre_election_votes.contains((w, t)));
+                } else {
+                    assert(ds_.term_log.dom().contains(t));
                 }
+            } else {
+                lemma_candidate_votes_pre_election_stepping(ds, ds_, st, w);
+                assert(ds_.pre_election_votes.contains((w, t)) || ds_.term_log.dom().contains(t));
             }
+        }
+    }
+
+    /// The stepping server's votes (split out for the rolling release's
+    /// resource limit, 2026-10-05).
+    proof fn lemma_candidate_votes_pre_election_stepping(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, w: int)
+        requires
+            step_ok(ds, ds_, st),
+            WellFormedRaftDistributed(ds),
+            others_unchanged(ds, ds_, st.server_id),
+            term_logs_extend(ds, ds_),
+            CandidateVotesPreElection(ds),
+            GrantedVotesRecorded(ds),
+            VoteLogsOk(ds),
+            ds_.server_states[st.server_id].role is Candidate,
+            ds_.server_states[st.server_id].votes_granted.contains(w),
+            w != st.server_id,
+        ensures
+            ds_.pre_election_votes.contains((w, ds_.server_states[st.server_id].current_term))
+            || ds_.term_log.dom().contains(ds_.server_states[st.server_id].current_term),
+    {
+        lemma_vote_records_frame(ds, ds_, st);
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let sid = st.server_id;
+        let t = s_.current_term;
+        match st.kind {
+            StepKind::Timeout => {
+                assert(s_.votes_granted == Set::<int>::empty().insert(sid));
+                assert(false);
+            },
+            StepKind::ReceiveVoteGranted { pkt, term, voter } => {
+                assert(s_.votes_granted == s.votes_granted.insert(voter));
+                assert(t == s.current_term);
+                if s.votes_granted.contains(w) {
+                    assert(s.role is Candidate);
+                    if ds.term_log.dom().contains(t) { assert(ds_.term_log.dom().contains(t)); }
+                } else {
+                    assert(w == voter);
+                    assert(ds.network.contains(pkt));
+                    assert(pkt.msg->VoteResponse_granted && pkt.msg->VoteResponse_term == t
+                        && pkt.msg->VoteResponse_voter == w);
+                    assert(ds.vote_log.dom().contains((w, t)));
+                    if !ds_.term_log.dom().contains(t) {
+                        assert(!ds.term_log.dom().contains(t));
+                        assert(ds.pre_election_votes.contains((w, t)));
+                    }
+                }
+            },
+            _ => {
+                assert(s.role is Candidate);
+                assert(s_.votes_granted == s.votes_granted);
+                assert(s_.current_term == s.current_term);
+                if ds.term_log.dom().contains(t) { assert(ds_.term_log.dom().contains(t)); }
+            },
         }
     }
 

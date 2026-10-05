@@ -39,6 +39,11 @@ verus! {
         pub term_commit: Map<int, int>,
         /// The replication quorum that justified term_commit[T].
         pub term_commit_quorum: Map<int, Set<int>>,
+        /// [S8, RaftOR] The position up to which the leader of T vouched for its
+        /// own log in a commit quorum (0 on election; the committed position of
+        /// the latest commit the leader counted itself in, which lies within its
+        /// durable prefix): what the leader's own log is relied on for.
+        pub term_vouched: Map<int, int>,
         /// (voter, term) -> the voter's log when it FIRST granted its vote at
         /// that term (a leader also records its own log on election).
         pub vote_log: Map<(int, int), Seq<LLogEntry>>,
@@ -158,6 +163,7 @@ verus! {
         &&& ds.term_voters == Map::<int, Set<int>>::empty()
         &&& ds.term_commit == Map::<int, int>::empty()
         &&& ds.term_commit_quorum == Map::<int, Set<int>>::empty()
+        &&& ds.term_vouched == Map::<int, int>::empty()
         &&& ds.vote_log == Map::<(int, int), Seq<LLogEntry>>::empty()
         &&& ds.pre_election_votes == Set::<(int, int)>::empty()
         &&& ds.commit_log == Seq::<LLogEntry>::empty()
@@ -431,7 +437,18 @@ verus! {
         s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         let t = s_.current_term;
-        &&& ds_.term_log == (if s_.role is Leader { ds.term_log.insert(t, s_.log) } else { ds.term_log })
+        // [S8, RaftOR] the term's leader log records the PUBLISHED prefix of the
+        // leader's log (published_len): what has left the leader or been committed
+        &&& ds_.term_log == (if s_.role is Leader {
+                ds.term_log.insert(t, s_.log.take(published_len(ds, s_, sent_packets)))
+            } else if s.role is Leader {
+                // the leader leaves its term (a step-down, or a restart as a follower):
+                // the rest of its log is published, so that the log it keeps as a
+                // follower is a leader's log
+                ds.term_log.insert(s.current_term, s.log)
+            } else {
+                ds.term_log
+            })
         &&& ds_.term_leader == (if s_.role is Leader { ds.term_leader.insert(t, server_id) } else { ds.term_leader })
         &&& ds_.term_voters == (if became_leader(s, s_) { ds.term_voters.insert(t, s_.votes_granted) } else { ds.term_voters })
         &&& ds_.term_commit == (if became_leader(s, s_) {
@@ -447,6 +464,14 @@ verus! {
                 ds.term_commit_quorum.insert(t, replicators(s, c, s_.commit_index))
             } else {
                 ds.term_commit_quorum
+            })
+        // [S8] the leader vouches for its own log up to a commit it counted itself in
+        &&& ds_.term_vouched == (if became_leader(s, s_) {
+                ds.term_vouched.insert(t, 0int)
+            } else if leader_committed(s, s_) && replicators(s, c, s_.commit_index).contains(c.my_id) {
+                ds.term_vouched.insert(t, s_.commit_index)
+            } else {
+                ds.term_vouched
             })
         // [A9] the configurations behind the election and the commit records
         &&& ds_.term_config == (if became_leader(s, s_) { ds.term_config.insert(t, s_.config) } else { ds.term_config })
@@ -519,6 +544,36 @@ verus! {
                 Option::None => ds.read_blocker,
             })
         &&& ds_.ready_reads == ds.ready_reads.union(ready_of(ds, server_id, s, s_))
+    }
+
+    /// [S8, RaftOR] The end of the payload a step sent: an append's last entry,
+    /// a snapshot's position; 0 for anything else.
+    pub open spec fn sent_end(sent: Seq<LRaftMessage>) -> int {
+        if sent.len() == 0 {
+            0int
+        } else {
+            match sent[0] {
+                LRaftMessage::AppendEntries { prev_index, has_entry, .. } => prev_index + ae_entry_count(has_entry),
+                LRaftMessage::Snapshot { index, .. } => index,
+                _ => 0int,
+            }
+        }
+    }
+
+    /// [S8, RaftOR] The published prefix of a leader's log after its step: the
+    /// longest of the prefix recorded so far (the whole log at election), the
+    /// commit index, and the end of the payload the step sent -- what has left
+    /// the leader in a message or been committed. The entries beyond it have
+    /// left the leader in no way, so a crash may lose them (LRestart) without
+    /// anyone noticing; the term's leader log is therefore this prefix, never
+    /// the leader's whole log, and it only grows.
+    pub open spec fn published_len(ds: RaftDistributedState, s_: LState, sent: Seq<LRaftMessage>) -> int {
+        let t = s_.current_term;
+        let old = if ds.term_log.dom().contains(t) { ds.term_log[t].len() as int } else { s_.log.len() as int };
+        let m1 = if s_.commit_index > old { s_.commit_index } else { old };
+        let e = sent_end(sent);
+        let m2 = if e > m1 { e } else { m1 };
+        if m2 > s_.log.len() { s_.log.len() as int } else { m2 }
     }
 
     /// [A8] The context of the read this step queued (LReadRequest on a

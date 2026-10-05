@@ -237,6 +237,7 @@ verus! {
                     let tl = ds_.term_log[term];
                     &&& ds_.term_log.dom().contains(term)
                     &&& ds_.term_leader[term] == leader
+                    &&& p.dst != leader
                     &&& prev_index >= 0
                     &&& tl.len() >= prev_index + ae_entry_count(has_entry)
                     &&& (prev_index > 0 ==> tl[prev_index - 1].term == prev_term)
@@ -273,14 +274,29 @@ verus! {
                     assert(st.kind is SendAppend);
                     let follower = st.kind->SendAppend_follower;
                     assert(term == s.current_term && m->AppendEntries_leader == sid);
+                    // [S8, T1] the packet is routed to the follower, which is not the leader
+                    assert(st.received_from is None && st.target == Some(follower));
+                    assert(routed_msg(st.received_from, st.target, p));
+                    assert(p.dst == follower && follower != c.my_id && c.my_id == sid);
                     assert(s.role is Leader);
                     assert(s_.role is Leader);
                     assert(s_.log == s.log);
-                    assert(ds.term_log.dom().contains(term) && ds.term_log[term] == s.log);
-                    assert(ds_.term_log == ds.term_log.insert(term, s_.log));
-                    assert(ds_.term_log[term] == s.log);
+                    assert(ds.term_log.dom().contains(term));
+                    // [S8] the send publishes the leader's log up to the payload's end
+                    let n = ds_.term_log[term].len() as int;
+                    assert(ds_.term_log[term] == s_.log.take(n) && n <= s_.log.len());
+                    assert(ds_.term_log[term] == s.log.take(n));
                     assert(ds_.term_leader[term] == sid);
                     assert(ae_payload_ok(s, m->AppendEntries_entry_term, m->AppendEntries_value, m->AppendEntries_entry_change, prev, m->AppendEntries_prev_term, m->AppendEntries_has_entry));
+                    assert(n >= prev + ae_entry_count(m->AppendEntries_has_entry)) by {
+                        assert(ghost_step(ds, ds_, sid, s, s_, c, st.sent));
+                        assert(sent_end(st.sent) == prev + ae_entry_count(m->AppendEntries_has_entry));
+                        assert(ds_.term_log == ds.term_log.insert(term, s_.log.take(published_len(ds, s_, st.sent))));
+                        assert(prev + ae_entry_count(m->AppendEntries_has_entry) <= s.log.len());
+                    }
+                    assert(prefix_eq(ds_.term_log[term], s.log, n));
+                    if prev > 0 { assert(ds_.term_log[term][prev - 1] == s.log[prev - 1]); }
+                    if m->AppendEntries_has_entry { assert(ds_.term_log[term][prev] == s.log[prev]); }
                     // commit bound
                     assert(lc <= s.commit_index);
                     assert(0 <= s.commit_index <= ds.commit_log.len());
@@ -288,6 +304,13 @@ verus! {
                     assert(0 <= lc);
                     assert(ds_.commit_log == ds.commit_log);
                     lemma_prefix_eq_shrink(s.log, ds.commit_log, s.commit_index, lc);
+                    assert(lc <= s.commit_index <= n);
+                    assert(prefix_eq(ds_.term_log[term], ds.commit_log, lc)) by {
+                        assert forall |k: int| #![trigger ds_.term_log[term][k]] #![trigger ds.commit_log[k]] 0 <= k < lc
+                            implies ds_.term_log[term][k] == ds.commit_log[k] by {
+                            assert(ds_.term_log[term][k] == s.log[k]);
+                        }
+                    }
                     if lc > 0 {
                         let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
                             ds.term_log.dom().contains(t2) && t2 <= s.current_term && s.commit_index <= ds.term_commit[t2];
@@ -502,16 +525,17 @@ verus! {
         assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)] ds_.term_log.dom().contains(t) implies {
             let q = ds_.term_commit_quorum[t];
             &&& (forall |w: int| #![trigger q.contains(w)] q.contains(w) ==>
-                    0 <= w < ds_.num_servers && replicated(ds_, t, ds_.term_commit[t], w))
+                    0 <= w < ds_.num_servers && replicated_rec(ds_, t, ds_.term_commit[t], w))
         } by {
             let q = ds_.term_commit_quorum[t];
             if ds.term_log.dom().contains(t) {
+                assert(ds_.term_leader[t] == ds.term_leader[t] && ds_.term_vouched[t] >= ds.term_vouched[t]);
                 if ds_.term_commit[t] == ds.term_commit[t] {
                     assert(q == ds.term_commit_quorum[t]);
                     assert forall |w: int| #![trigger q.contains(w)] q.contains(w) implies
-                        0 <= w < ds_.num_servers && replicated(ds_, t, ds_.term_commit[t], w) by {
-                        assert(replicated(ds, t, ds.term_commit[t], w));
-                        if w == ds.term_leader[t] || ds.term_commit[t] == 0 {
+                        0 <= w < ds_.num_servers && replicated_rec(ds_, t, ds_.term_commit[t], w) by {
+                        assert(replicated_rec(ds, t, ds.term_commit[t], w));
+                        if (w == ds.term_leader[t] && ds.term_commit[t] <= ds.term_vouched[t]) || ds.term_commit[t] == 0 {
                         } else {
                             let m = choose |m: int| #![trigger success_response(ds, t, m, w)] m >= ds.term_commit[t] && success_response(ds, t, m, w);
                             lemma_success_response_persists(ds, ds_, t, m, w);
@@ -521,10 +545,19 @@ verus! {
                     let nci = st.kind->AdvanceCommit_nci;
                     assert(t == s.current_term);
                     assert(q == replicators(s, c, nci));
+                    assert(ds.term_leader[t] == sid);
                     assert forall |w: int| #![trigger q.contains(w)] q.contains(w) implies
-                        0 <= w < ds_.num_servers && replicated(ds_, t, nci, w) by {
+                        0 <= w < ds_.num_servers && replicated_rec(ds_, t, nci, w) by {
                         assert(replicated(ds, t, nci, w));
-                        if w == ds.term_leader[t] || nci == 0 {
+                        if w == ds.term_leader[t] {
+                            // [S8] the leader counted itself: the step records the vouch at nci
+                            assert(q.contains(sid));
+                            assert(ds_.term_vouched[t] == nci) by {
+                                let sx = ds_.server_states[sid];
+                                assert(leader_committed(s, sx) && replicators(s, c, sx.commit_index).contains(c.my_id));
+                                assert(ds_.term_vouched == ds.term_vouched.insert(t, sx.commit_index));
+                            }
+                        } else if nci == 0 {
                         } else {
                             let m = choose |m: int| #![trigger success_response(ds, t, m, w)] m >= nci && success_response(ds, t, m, w);
                             lemma_success_response_persists(ds, ds_, t, m, w);
@@ -541,7 +574,7 @@ verus! {
                     assert(s_.config == s.config && s_.outgoing == s.outgoing) by { lemma_conf_change_facts(ds, ds_, st); }
                 }
                 assert forall |w: int| #![trigger q.contains(w)] q.contains(w) implies
-                    0 <= w < ds_.num_servers && replicated(ds_, t, 0, w) by {
+                    0 <= w < ds_.num_servers && replicated_rec(ds_, t, 0, w) by {
                     assert(Set::<int>::range(0, ds.num_servers).contains(w));
                 }
             }
@@ -589,10 +622,14 @@ verus! {
                     assert(t == s.current_term);
                     assert(ds_.term_commit[t] == nci);
                     assert(prefix_eq(ds.term_log[u], s.log, nci));
-                    assert(ds_.term_log[t] == s_.log);
-                    assert(s_.log == s.log);
+                    // [S8] the term log is published past the commit, a prefix of the leader's log
+                    assert(ds_.term_log[t].len() >= nci && ds_.term_log[t] == s.log.take(ds_.term_log[t].len() as int));
                     assert(prefix_eq(ds_.term_log[u], ds.term_log[u], ds.term_log[u].len() as int));
                     lemma_prefix_eq_extend_both(ds.term_log[u], s.log, ds_.term_log[u], s.log, nci);
+                    assert forall |k: int| #![trigger ds_.term_log[u][k]] #![trigger ds_.term_log[t][k]] 0 <= k < nci
+                        implies ds_.term_log[u][k] == ds_.term_log[t][k] by {
+                        assert(ds_.term_log[t][k] == s.log[k]);
+                    }
                 }
             }
         }
@@ -636,6 +673,7 @@ verus! {
             ServerLogsFromLeaders(ds),
             CommitLogOk(ds),
             TermLogsWellFormed(ds),
+            TermLogsWellFormed(ds_), // [S8] the new committed prefix is the published term log's
             LeadersOwnTermLogs(ds),
         ensures CommitLogOk(ds_)
     {
@@ -648,11 +686,7 @@ verus! {
         if cl_ == cl {
             lemma_lfl_transfer(ds, ds_, cl);
         } else {
-            let nci = st.kind->AdvanceCommit_nci;
-            assert(cl_ == s.log.take(nci));
-            assert(log_from_leaders(ds, s.log));
-            lemma_lfl_take(ds, s.log, nci);
-            lemma_lfl_transfer(ds, ds_, cl_);
+            lemma_clo_new_commit_log_from_leaders(ds, ds_, st);
         }
         // (2) source
         assert(cl_.len() > 0 ==> exists |t: int| #![trigger ds_.term_log.dom().contains(t)]
@@ -681,10 +715,15 @@ verus! {
                     let nci = st.kind->AdvanceCommit_nci;
                     let ts = s.current_term;
                     assert(ds_.term_commit[ts] == nci);
-                    assert(ds_.term_log[ts] == s_.log && s_.log == s.log);
+                    // [S8] the term log is published past the commit, a prefix of the leader's log
+                    let tl_ = ds_.term_log[ts];
+                    assert(tl_.len() >= nci && tl_ == s.log.take(tl_.len() as int));
                     assert(cl_ == s.log.take(nci));
-                    assert(prefix_eq(cl_, s.log, nci)) by {
-                        assert forall |k: int| #![trigger cl_[k]] #![trigger s.log[k]] 0 <= k < nci implies cl_[k] == s.log[k] by {}
+                    assert(prefix_eq(cl_, tl_, nci)) by {
+                        assert forall |k: int| #![trigger cl_[k]] #![trigger tl_[k]] 0 <= k < nci implies cl_[k] == tl_[k] by {
+                            assert(cl_[k] == s.log[k]);
+                            assert(tl_[k] == s.log[k]);
+                        }
                     }
                 }
             }
@@ -701,15 +740,19 @@ verus! {
             } else {
                 let nci = st.kind->AdvanceCommit_nci;
                 assert(t == s.current_term);
-                assert(ds_.term_log[t] == s.log);
+                // [S8] the term log is published past the commit, a prefix of the leader's log
+                let tl_ = ds_.term_log[t];
+                assert(tl_.len() >= nci && tl_ == s.log.take(tl_.len() as int));
+                assert forall |k: int| #![trigger tl_[k]] #![trigger s.log[k]] 0 <= k < nci implies tl_[k] == s.log[k] by {}
                 if nci <= cl.len() {
                     assert(cl_ == cl);
                     assert(prefix_eq(s.log, cl, nci));
-                    lemma_prefix_eq_sym(s.log, cl, nci);
+                    assert forall |k: int| #![trigger cl_[k]] #![trigger tl_[k]] 0 <= k < nci implies cl_[k] == tl_[k] by { assert(cl[k] == s.log[k]); }
                 } else {
                     assert(cl_ == s.log.take(nci));
-                    assert forall |k: int| #![trigger cl_[k]] #![trigger s.log[k]] 0 <= k < nci implies cl_[k] == s.log[k] by {}
+                    assert forall |k: int| #![trigger cl_[k]] #![trigger tl_[k]] 0 <= k < nci implies cl_[k] == tl_[k] by { assert(cl_[k] == s.log[k]); }
                 }
+                assert(prefix_eq(cl_, tl_, nci));
             }
         }
     }
@@ -814,6 +857,7 @@ verus! {
             ServerCommitPrefix(ds),
             ServerLogsFromLeaders(ds),
             TermLogsWellFormed(ds),
+            LeadersOwnTermLogs(ds), // [S8, T1] the installing server is not the leader of its term
             CommitLogOk(ds),
             SnapshotPrefixOk(ds),
             st.kind is InstallSnapshot,
@@ -840,6 +884,13 @@ verus! {
         if s_ == s {
         } else if index <= s.log.len() && s.log[index - 1].term == snap_term {
             assert(s_.log == s.log && s_.commit_index == index);
+            // [S8, T1] the snapshot went to this server, which is not its term's leader: its
+            // whole log is visible
+            assert(pkt.dst == st.server_id && pkt.dst != ds.term_leader[term]);
+            assert(!(s.role is Leader)) by {
+                if s.role is Leader { assert(ds.server_states[st.server_id] == s); assert(ds.term_leader[term] == st.server_id); }
+            }
+            assert(visible_log(ds, st.server_id) == s.log);
             assert(log_from_leaders(ds, s.log));
             assert(log_from_leaders(ds, cl));
             lemma_lfl_pair_agree(ds, s.log, cl, index - 1);
@@ -874,6 +925,7 @@ verus! {
                 &&& prefix == cl_.take(index)
                 &&& snap_term == cl_[index - 1].term
                 &&& ds_.term_log.dom().contains(term)
+                &&& p.dst != ds_.term_leader[term]
                 &&& exists |t: int| #![trigger ds_.term_log.dom().contains(t)]
                         ds_.term_log.dom().contains(t) && t <= term && index <= ds_.term_commit[t]
             },
@@ -893,10 +945,12 @@ verus! {
                         ds.term_log.dom().contains(t) && t <= term && index <= ds.term_commit[t];
                     assert(ds_.term_log.dom().contains(t) && index <= ds_.term_commit[t]);
                     assert(ds_.term_log.dom().contains(term));
+                    assert(ds_.term_leader[term] == ds.term_leader[term]);
                 } else {
                     let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
                     assert(st.kind is SendSnapshot);
                     let si = st.kind->SendSnapshot_snap_index;
+                    lemma_send_snapshot_not_to_leader(ds, ds_, st, p); // [S8, T1]
                     assert(index == si && prefix == s.log.take(si) && term == s.current_term && snap_term == s.log[si - 1].term);
                     assert(s.role is Leader);
                     assert(cl_ == cl);
@@ -912,6 +966,96 @@ verus! {
                     assert(ds_.term_log.dom().contains(term));
                 }
             }
+        }
+    }
+
+    /// [S8, RaftOR; T1] A snapshot a leader sends is routed to a follower, never
+    /// to itself, the leader of its term.
+    proof fn lemma_send_snapshot_not_to_leader(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, p: LRaftPacket)
+        requires
+            step_facts(ds, ds_, st),
+            LeadersOwnTermLogs(ds),
+            st.kind is SendSnapshot,
+            ds_.network.contains(p),
+            !ds.network.contains(p),
+            p.msg is Snapshot,
+        ensures
+            p.msg->Snapshot_term == st_s(ds, st).current_term,
+            p.dst != ds_.term_leader[p.msg->Snapshot_term],
+    {
+        let s = st_s(ds, st);
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
+        let follower = st.kind->SendSnapshot_follower;
+        assert(LSendSnapshot(s, ds_.server_states[sid], c, follower, st.kind->SendSnapshot_snap_index, st.sent));
+        assert(st.sent.len() == 1 && p.msg == st.sent[0]);
+        assert(p.msg->Snapshot_term == s.current_term);
+        assert(s.role is Leader);
+        assert(ds.server_states[sid] == s);
+        assert(ds.term_log.dom().contains(s.current_term) && ds.term_leader[s.current_term] == sid);
+        assert(ds_.term_leader[s.current_term] == sid);
+        assert(st.received_from is None && st.target == Some(follower));
+        assert(routed_msg(st.received_from, st.target, p));
+        assert(p.dst == follower && follower != c.my_id && c.my_id == sid);
+    }
+
+    /// [S8, RaftOR] The committed log a leader commit writes is a prefix of the
+    /// published term log, a leaders' log in the post-state's records.
+    proof fn lemma_clo_new_commit_log_from_leaders(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            TermLogsWellFormed(ds_),
+            ds_.commit_log != ds.commit_log,
+        ensures log_from_leaders(ds_, ds_.commit_log),
+    {
+        let s = st_s(ds, st);
+        let cl_ = ds_.commit_log;
+        assert(st.kind is AdvanceCommit);
+        let nci = st.kind->AdvanceCommit_nci;
+        assert(cl_ == s.log.take(nci));
+        let t = s.current_term;
+        let tl_ = ds_.term_log[t];
+        assert(ds_.term_log.dom().contains(t) && tl_.len() >= nci && tl_ == s.log.take(tl_.len() as int));
+        assert(cl_ =~= tl_.take(nci)) by {
+            assert forall |k: int| #![trigger cl_[k]] 0 <= k < nci implies cl_[k] == tl_.take(nci)[k] by {
+                assert(cl_[k] == s.log[k]);
+                assert(tl_[k] == s.log[k]);
+            }
+        }
+        assert(log_from_leaders(ds_, tl_));
+        lemma_lfl_take(ds_, tl_, nci);
+    }
+
+    /// [S8, RaftOR] A member of the replicator set of a leader commit is recorded as
+    /// having replicated the committed position after the step: the leader itself
+    /// through the vouch the step records, every other member through its success
+    /// response.
+    pub proof fn lemma_new_quorum_replicated_rec(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, w: int)
+        requires
+            step_facts(ds, ds_, st),
+            st.kind is AdvanceCommit,
+            replicators(st_s(ds, st), st_c(ds, st), st.kind->AdvanceCommit_nci).contains(w),
+        ensures replicated_rec(ds_, st_s(ds, st).current_term, st.kind->AdvanceCommit_nci, w),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let sid = st.server_id;
+        let nci = st.kind->AdvanceCommit_nci;
+        let t = s.current_term;
+        assert(replicated(ds, t, nci, w));
+        assert(ds.term_leader[t] == sid && ds_.term_leader[t] == sid);
+        assert(c.my_id == sid);
+        if w == sid {
+            assert(ghost_step(ds, ds_, sid, s, s_, c, st.sent));
+            assert(leader_committed(s, s_) && s_.commit_index == nci);
+            assert(ds_.term_vouched == ds.term_vouched.insert(t, s_.commit_index));
+            assert(ds_.term_vouched[t] == nci);
+        } else if nci == 0 {
+        } else {
+            let m = choose |m: int| #![trigger success_response(ds, t, m, w)] m >= nci && success_response(ds, t, m, w);
+            lemma_success_response_persists(ds, ds_, t, m, w);
         }
     }
 
@@ -1105,6 +1249,7 @@ verus! {
             TermLogsWellFormed(ds),
             ServerCommitPrefix(ds),
             AppendEntriesFromTermLog(ds),
+            LeadersOwnTermLogs(ds), // [S8]
             ResponsesAgree(ds),
             CommitLogOk(ds),
             LeaderCompletenessGhost(ds),
@@ -1134,6 +1279,7 @@ verus! {
         requires
             step_facts(ds, ds_, st),
             ServerCommitPrefix(ds),
+            AppendEntriesFromTermLog(ds), LeadersOwnTermLogs(ds), // [S8]
             st.kind is FollowerHeartbeat || st.kind is FollowerAppend,
             ds_.server_states[st.server_id].commit_index == st_s(ds, st).commit_index,
         ensures
@@ -1154,7 +1300,8 @@ verus! {
         let pkt = kind_pkt(st.kind).unwrap();
         let m = pkt.msg;
         let heartbeat = st.kind is FollowerHeartbeat;
-        assert(accept_post(ds, s, s_, c, m, st.sent, heartbeat));
+        lemma_accept_core(ds, ds_, st); // [S8] on the pre-state's records
+        assert(accept_post_core(ds, s, s_, c, m, st.sent, heartbeat));
         let prev = m->AppendEntries_prev_index;
         let et = m->AppendEntries_entry_term;
         assert(ds_.commit_log == cl);
@@ -1202,6 +1349,7 @@ verus! {
             TermLogsWellFormed(ds),
             ServerCommitPrefix(ds),
             AppendEntriesFromTermLog(ds),
+            LeadersOwnTermLogs(ds), // [S8]
             CommitLogOk(ds),
             LeaderCompletenessGhost(ds),
             st.kind is FollowerHeartbeat || st.kind is FollowerAppend,
@@ -1242,18 +1390,20 @@ verus! {
     proof fn lemma_accept_step_facts(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_facts(ds, ds_, st),
+            AppendEntriesFromTermLog(ds), LeadersOwnTermLogs(ds), // [S8]
             st.kind is FollowerHeartbeat || st.kind is FollowerAppend,
         ensures
             kind_pkt(st.kind) is Some,
             ds.network.contains(kind_pkt(st.kind).unwrap()),
             kind_pkt(st.kind).unwrap().msg is AppendEntries,
-            accept_post(ds, st_s(ds, st), ds_.server_states[st.server_id], st_c(ds, st), kind_pkt(st.kind).unwrap().msg, st.sent, st.kind is FollowerHeartbeat),
+            accept_post_core(ds, st_s(ds, st), ds_.server_states[st.server_id], st_c(ds, st), kind_pkt(st.kind).unwrap().msg, st.sent, st.kind is FollowerHeartbeat),
             ds_.commit_log == ds.commit_log,
             term_records_ext(ds, ds_, st),
             st.kind is FollowerHeartbeat ==> !kind_pkt(st.kind).unwrap().msg->AppendEntries_has_entry,
     {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
+        lemma_accept_core(ds, ds_, st); // [S8]
         assert(!(s_.role is Leader));
         assert(ds_.commit_log == ds.commit_log);
     }
@@ -1271,7 +1421,7 @@ verus! {
             kind_pkt(st.kind) is Some,
             ds.network.contains(kind_pkt(st.kind).unwrap()),
             kind_pkt(st.kind).unwrap().msg is AppendEntries,
-            accept_post(ds, st_s(ds, st), ds_.server_states[st.server_id], st_c(ds, st), kind_pkt(st.kind).unwrap().msg, st.sent, st.kind is FollowerHeartbeat),
+            accept_post_core(ds, st_s(ds, st), ds_.server_states[st.server_id], st_c(ds, st), kind_pkt(st.kind).unwrap().msg, st.sent, st.kind is FollowerHeartbeat),
             ds_.commit_log == ds.commit_log,
             term_records_ext(ds, ds_, st),
             st.kind is FollowerHeartbeat ==> !kind_pkt(st.kind).unwrap().msg->AppendEntries_has_entry,
@@ -1339,6 +1489,7 @@ verus! {
             TermLogsWellFormed(ds),
             ServerCommitPrefix(ds),
             AppendEntriesFromTermLog(ds),
+            LeadersOwnTermLogs(ds), // [S8]
             CommitLogOk(ds),
             LeaderCompletenessGhost(ds),
             st.kind is FollowerHeartbeat || st.kind is FollowerAppend,
@@ -1362,7 +1513,8 @@ verus! {
         let pkt = kind_pkt(st.kind).unwrap();
         let m = pkt.msg;
         let heartbeat = st.kind is FollowerHeartbeat;
-        assert(accept_post(ds, s, s_, c, m, st.sent, heartbeat));
+        lemma_accept_core(ds, ds_, st); // [S8] on the pre-state's records
+        assert(accept_post_core(ds, s, s_, c, m, st.sent, heartbeat));
         let t = m->AppendEntries_term;
         let tl = ds.term_log[t];
         let lc = m->AppendEntries_leader_commit;

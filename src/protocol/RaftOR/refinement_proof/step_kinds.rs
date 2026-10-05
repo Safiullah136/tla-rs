@@ -110,6 +110,7 @@ verus! {
             StepKind::SendAppend { follower, entry_term, value, entry_change, prev, prev_term, has_entry, leader_commit, read_ctx } => {
                 &&& s.role is Leader
                 &&& c.servers.contains(follower)
+                &&& follower != c.my_id // [S8, T1]
                 &&& ae_payload_ok(s, entry_term, value, entry_change, prev, prev_term, has_entry)
                 &&& (read_ctx != 0 ==> read_ctxs(s.pending_reads).contains(read_ctx))
                 &&& leader_commit <= s.commit_index

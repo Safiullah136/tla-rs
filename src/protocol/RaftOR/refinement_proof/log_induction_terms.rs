@@ -184,14 +184,30 @@ verus! {
             if tl == old {
                 lemma_lfl_transfer(ds, ds_, tl);
             } else {
-                // The leader of t appended one entry of term t.
-                let e = if st.kind is ClientRequest {
-                    LLogEntry { term: t, value: st.kind->ClientRequest_value, change: LConfChange::NoChange }
-                } else {
-                    LLogEntry { term: t, value: 0int, change: st.kind->ProposeConfChange_change }
-                };
-                assert(tl == old.push(e));
-                lemma_lfl_after_push(ds, ds_, old, t, e);
+                // [S8] the leader of t published more of its log: the old prefix, then
+                // entries of term t
+                assert(prefix_eq(tl, old, old.len() as int));
+                assert(forall |k: int| #![trigger tl[k]] old.len() <= k < tl.len() ==> tl[k].term == t);
+                lemma_lfl_transfer(ds, ds_, old);
+                assert forall |k: int| #![trigger tl[k]] 0 <= k < tl.len() implies {
+                    let tk = tl[k].term;
+                    &&& ds_.term_log.dom().contains(tk)
+                    &&& ds_.term_log[tk].len() > k
+                    &&& prefix_eq(tl, ds_.term_log[tk], k + 1)
+                } by {
+                    if k < old.len() {
+                        assert(tl[k] == old[k]);
+                        let tk = old[k].term;
+                        assert(prefix_eq(old, ds_.term_log[tk], k + 1));
+                        assert forall |j: int| #![trigger tl[j]] #![trigger ds_.term_log[tk][j]] 0 <= j < k + 1 implies tl[j] == ds_.term_log[tk][j] by {
+                            assert(tl[j] == old[j]);
+                        }
+                    } else {
+                        assert(tl[k].term == t);
+                        assert(ds_.term_log[t] == tl);
+                        assert(prefix_eq(tl, tl, k + 1));
+                    }
+                }
                 assert forall |k: int| #![trigger tl[k]] 0 <= k < tl.len() implies 0 <= tl[k].term <= t by {
                     if k < old.len() { assert(tl[k] == old[k]); }
                 }
@@ -204,8 +220,15 @@ verus! {
                 assert(st.kind is AdvanceCommit);
                 assert(t == ds_.server_states[st.server_id].current_term);
                 assert(t == s.current_term);
-                assert(tl == old);
-                assert(old == s.log);
+                // [S8] the term log is published past the commit, a prefix of the leader's log
+                let nci = st.kind->AdvanceCommit_nci;
+                assert(ds_.term_commit[t] == nci);
+                assert(0 < nci <= s.log.len());
+                assert(tl.len() >= nci && tl == s.log.take(tl.len() as int));
+                assert(0 <= nci - 1 < tl.len());
+                assert(s.log.take(tl.len() as int)[nci - 1] == s.log[nci - 1]);
+                assert(tl[nci - 1] == s.log[nci - 1]);
+                assert(s.log[nci - 1].term == t);
             }
         } else {
             // New term: the new leader's log.
@@ -252,28 +275,52 @@ verus! {
         let c = st_c(ds, st);
         let sid = st.server_id;
         lemma_lnext_term_monotone(s, s_, c);
-        // (1) every leader owns its term log
+        // (1) every leader owns its term log: [S8] the term log is a published prefix
+        // of its log, the rest is of its term, and its commit lies within the prefix
         assert forall |i: int| #![trigger ds_.server_states[i]]
             0 <= i < ds_.num_servers && ds_.server_states[i].role is Leader implies {
-                let t = ds_.server_states[i].current_term;
+                let l = ds_.server_states[i];
+                let t = l.current_term;
                 &&& ds_.term_log.dom().contains(t)
-                &&& ds_.term_log[t] == ds_.server_states[i].log
+                &&& prefix_eq(l.log, ds_.term_log[t], ds_.term_log[t].len() as int)
+                &&& (forall |k: int| #![trigger l.log[k]] ds_.term_log[t].len() <= k < l.log.len() ==> l.log[k].term == t)
                 &&& ds_.term_leader[t] == i
-                &&& ds_.term_commit[t] <= ds_.server_states[i].commit_index
+                &&& ds_.term_commit[t] <= l.commit_index
+                &&& l.commit_index <= ds_.term_log[t].len()
             } by {
             let t = ds_.server_states[i].current_term;
             if i == sid {
                 lemma_leader_frame(ds, ds_, st);
-                assert(ds_.term_log == ds.term_log.insert(t, s_.log));
-                assert(ds_.term_leader == ds.term_leader.insert(t, sid));
-                assert(ds_.term_log[t] == s_.log);
-                assert(ds_.term_leader[t] == sid);
+                let tl = ds_.term_log[t];
+                assert(ds_.term_log == ds.term_log.insert(t, tl));
+                assert(tl == s_.log.take(tl.len() as int) && tl.len() <= s_.log.len());
+                assert(s_.commit_index <= tl.len());
+                assert forall |k: int| #![trigger s_.log[k]] #![trigger tl[k]] 0 <= k < tl.len() implies s_.log[k] == tl[k] by {}
+                assert(prefix_eq(s_.log, tl, tl.len() as int));
                 if st.kind is BecomeLeader {
-                    assert(ds_.term_commit == ds.term_commit.insert(t, 0int));
+                    assert(!ds.term_log.dom().contains(t));
+                    assert(ds_.term_leader[t] == sid);
+                    assert(tl == s.log && s_.log == s.log);
+                    assert(ds_.term_commit[t] == 0);
                     assert(0 <= s.commit_index);
                     assert(s_.commit_index == s.commit_index);
                 } else {
+                    assert(s.role is Leader && s.current_term == t);
                     assert(ds.term_log.dom().contains(t));
+                    assert(ds_.term_leader[t] == ds.term_leader[t] && ds.term_leader[t] == sid);
+                    let old = ds.term_log[t];
+                    assert(prefix_eq(tl, old, old.len() as int));
+                    // the tail: entries of the old tail (of term t), or the leader's own append
+                    assert forall |k: int| #![trigger s_.log[k]] tl.len() <= k < s_.log.len() implies s_.log[k].term == t by {
+                        if k < s.log.len() {
+                            assert(s_.log[k] == s.log[k]);
+                            assert(old.len() <= k);
+                            assert(s.log[k].term == t);
+                        } else {
+                            assert(k == s.log.len());
+                            assert(st.kind is ClientRequest || st.kind is ProposeConfChange);
+                        }
+                    }
                     if leader_committed(s, s_) {
                         assert(ds_.term_commit[t] == s_.commit_index);
                     } else {
@@ -282,29 +329,18 @@ verus! {
                     }
                 }
             } else {
-                assert(ds_.server_states[i] == ds.server_states[i]);
+                let l = ds.server_states[i];
+                assert(ds_.server_states[i] == l);
                 assert(ds.term_log.dom().contains(t));
-                if s_.role is Leader {
-                    // [A9] not a second leader of t: an election at t would find
-                    // t unrecorded; a continuing leader of t is term_leader[t] == i
-                    assert(s_.current_term != t) by {
-                        if s_.current_term == t {
-                            if st.kind is BecomeLeader {
-                                assert(!ds.term_log.dom().contains(t));
-                            } else {
-                                assert(s.role is Leader);
-                                lemma_leader_frame(ds, ds_, st);
-                                assert(s.current_term == t);
-                                assert(ds.term_leader[t] == sid && ds.term_leader[t] == i);
-                            }
-                        }
-                    }
-                    assert(ds_.term_log == ds.term_log.insert(s_.current_term, s_.log));
-                    assert(ds_.term_log[t] == ds.term_log[t]);
-                } else {
-                    assert(ds_.term_log == ds.term_log);
+                assert(ds.term_leader[t] == i);
+                // t's log does not move: only its leader (i, not the stepping server) can move it
+                assert(ds_.term_log[t] == ds.term_log[t]) by {
+                    if ds_.term_log[t] != ds.term_log[t] { assert(ds.term_leader[t] == sid); }
                 }
-                assert(ds_.term_commit[t] == ds.term_commit[t]);
+                assert(ds_.term_commit[t] == ds.term_commit[t]) by {
+                    if ds_.term_commit[t] != ds.term_commit[t] { assert(ds.term_leader[t] == sid); }
+                }
+                assert(ds_.term_leader[t] == ds.term_leader[t]);
             }
         }
         // (2) the recorded leader never falls below its term / campaigns again
@@ -313,7 +349,7 @@ verus! {
             &&& l.current_term >= t
             &&& (l.current_term == t ==> !(l.role is Candidate))
             &&& (l.current_term == t ==> l.has_voted && l.voted_for == ds_.term_leader[t])
-            &&& (l.current_term == t && l.role is Leader ==> l.log == ds_.term_log[t])
+            &&& (l.current_term == t && l.role is Leader ==> prefix_eq(l.log, ds_.term_log[t], ds_.term_log[t].len() as int))
         } by {
             let lid = ds_.term_leader[t];
             if ds.term_log.dom().contains(t) {
@@ -335,8 +371,8 @@ verus! {
                             assert(false);
                         }
                         if s_.role is Leader {
-                            lemma_leader_frame(ds, ds_, st);
-                            assert(ds_.term_log[t] == s_.log);
+                            // part (1) at the stepping server
+                            assert(ds_.server_states[sid].role is Leader);
                         }
                     }
                 } else {
@@ -352,6 +388,7 @@ verus! {
                 assert(ds_.term_log[t] == s.log);
                 assert(s_.log == s.log);
                 assert(s_.role is Leader && s_.current_term == t);
+                assert(prefix_eq(s_.log, ds_.term_log[t], ds_.term_log[t].len() as int));
             }
         }
     }
@@ -362,10 +399,11 @@ verus! {
 
     pub proof fn lemma_server_logs_from_leaders_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
-            others_unchanged(ds, ds_, st.server_id),
-            term_logs_extend(ds, ds_),
-            log_change(ds, ds_, st),
+            step_facts(ds, ds_, st),
             ServerLogsFromLeaders(ds),
+            LeadersOwnTermLogs(ds), // [S8]
+            TermLogsWellFormed(ds), TermLogsWellFormed(ds_), // [S8] a leader's visible log is its term log
+            AppendEntriesFromTermLog(ds), // [S8] lemma_accept_core
             CommitLogOk(ds), SnapshotPrefixOk(ds), // [A10] an installed prefix is the committed log's
         ensures ServerLogsFromLeaders(ds_)
     {
@@ -373,41 +411,57 @@ verus! {
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
         let sid = st.server_id;
+        assert(ds.server_states[sid] == s);
         assert forall |i: int| #![trigger ds_.server_states[i]] 0 <= i < ds_.num_servers implies
-            log_from_leaders(ds_, ds_.server_states[i].log) by
+            log_from_leaders(ds_, visible_log(ds_, i)) by
         {
             if i != sid {
-                assert(ds_.server_states[i] == ds.server_states[i]);
-                lemma_lfl_transfer(ds, ds_, ds.server_states[i].log);
-            } else if st.kind is ClientRequest || st.kind is ProposeConfChange {
-                let t = s.current_term;
-                let e = if st.kind is ClientRequest {
-                    LLogEntry { term: t, value: st.kind->ClientRequest_value, change: LConfChange::NoChange }
-                } else {
-                    LLogEntry { term: t, value: 0int, change: st.kind->ProposeConfChange_change }
-                };
-                assert(s_.log == s.log.push(e));
-                assert(ds_.term_log.dom().contains(t) && ds_.term_log[t] == s_.log);
-                lemma_lfl_after_push(ds, ds_, s.log, t, e);
-            } else if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {
-                lemma_lfl_transfer(ds, ds_, s_.log);
-            } else if st.kind is InstallSnapshot && s_.log != s.log {
-                // [A10] the installed log is a prefix of the committed log, a leaders' log
-                let pkt = kind_pkt(st.kind).unwrap();
-                let index = pkt.msg->Snapshot_index;
-                assert(ds.network.contains(pkt));
-                assert(pkt.msg->Snapshot_prefix == s_.log && index == s_.log.len());
-                assert(s_.log == ds.commit_log.take(index));
-                lemma_lfl_take(ds, ds.commit_log, index);
-                lemma_lfl_transfer(ds, ds_, s_.log);
-            } else if st.kind is RejectAppend && s_.log != s.log {
-                // [S3] the kept prefix of a leaders' log is a leaders' log
-                lemma_reject_truncation_facts(ds, ds_, st);
-                lemma_lfl_take(ds, s.log, s_.log.len() as int);
-                lemma_lfl_transfer(ds, ds_, s_.log);
+                let x = ds.server_states[i];
+                assert(ds_.server_states[i] == x);
+                // another server's visible log does not move: the term log of a leader
+                // other than the stepping server is untouched
+                assert(visible_log(ds_, i) == visible_log(ds, i)) by {
+                    if x.role is Leader {
+                        let tx = x.current_term;
+                        assert(ds.term_log.dom().contains(tx) && ds.term_leader[tx] == i);
+                        assert(ds_.term_log[tx] == ds.term_log[tx]) by {
+                            if ds_.term_log[tx] != ds.term_log[tx] { assert(ds.term_leader[tx] == sid); }
+                        }
+                        assert(ds_.term_log.dom().contains(tx));
+                    }
+                }
+                lemma_lfl_transfer(ds, ds_, visible_log(ds, i));
+            } else if s_.role is Leader {
+                // [S8] a leader's visible log is its published prefix: the term log itself
+                let t = s_.current_term;
+                assert(ds_.term_log == ds.term_log.insert(t, ds_.term_log[t]));
+                assert(ds_.term_log.dom().contains(t));
+                assert(ds_.term_log[t] == s_.log.take(ds_.term_log[t].len() as int));
+                assert(visible_log(ds_, sid) == ds_.term_log[t]);
+                assert(log_from_leaders(ds_, ds_.term_log[t]));
             } else {
-                assert(s_.log == s.log);
-                lemma_lfl_transfer(ds, ds_, s.log);
+                assert(visible_log(ds_, sid) == s_.log);
+                if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {
+                    lemma_accept_core(ds, ds_, st);
+                } else if st.kind is InstallSnapshot && s_.log != s.log {
+                    // [A10] the installed log is a prefix of the committed log, a leaders' log
+                    let pkt = kind_pkt(st.kind).unwrap();
+                    let index = pkt.msg->Snapshot_index;
+                    assert(ds.network.contains(pkt));
+                    assert(pkt.msg->Snapshot_prefix == s_.log && index == s_.log.len());
+                    assert(s_.log == ds.commit_log.take(index));
+                    lemma_lfl_take(ds, ds.commit_log, index);
+                    lemma_lfl_transfer(ds, ds_, s_.log);
+                } else if st.kind is RejectAppend && s_.log != s.log {
+                    // [S3] the kept prefix of a leaders' log is a leaders' log ([S8] the
+                    // refusing server's log is one in the post-state's records)
+                    lemma_reject_truncation_facts(ds, ds_, st);
+                    lemma_leader_left_log_from_leaders(ds, ds_, st);
+                    lemma_lfl_take(ds_, s.log, s_.log.len() as int);
+                } else {
+                    assert(s_.log == s.log);
+                    lemma_leader_left_log_from_leaders(ds, ds_, st);
+                }
             }
         }
     }
@@ -438,8 +492,21 @@ verus! {
                 let prev = m->AppendEntries_prev_index;
                 let last_new = prev + ae_entry_count(m->AppendEntries_has_entry);
                 if k < last_new {
-                    assert(s_.log[k] == ds.term_log[t][k]);
-                    assert(ds.term_log[t][k].term <= t);
+                    // [S8] on the published records: the sender's term log, or the accepting
+                    // leader's own log (whose entries its term bounds)
+                    let dsP = pre_published(ds, s);
+                    assert(accept_post(dsP, s, s_, st_c(ds, st), m, st.sent, st.kind is FollowerHeartbeat));
+                    assert(prefix_eq(s_.log, dsP.term_log[t], last_new));
+                    assert(s_.log[k] == dsP.term_log[t][k]);
+                    if s.role is Leader && t == s.current_term {
+                        assert(dsP.term_log[t] == s.log);
+                        assert(last_new <= dsP.term_log[t].len());
+                        assert(k < s.log.len());
+                        assert(ds.server_states[sid].log[k].term <= ds.server_states[sid].current_term);
+                    } else {
+                        assert(dsP.term_log[t] == ds.term_log[t]);
+                        assert(ds.term_log[t][k].term <= t);
+                    }
                 } else if !m->AppendEntries_has_entry {
                     assert(s_.log == s.log);
                 } else {
@@ -506,8 +573,20 @@ verus! {
                 let prev = m->AppendEntries_prev_index;
                 let last_new = prev + ae_entry_count(m->AppendEntries_has_entry);
                 if k < last_new {
-                    assert(s_.log[k] == ds.term_log[t][k]);
-                    assert(ds.term_log[t][k].term >= 0);
+                    // [S8] on the published records
+                    let dsP = pre_published(ds, s);
+                    assert(accept_post(dsP, s, s_, st_c(ds, st), m, st.sent, st.kind is FollowerHeartbeat));
+                    assert(prefix_eq(s_.log, dsP.term_log[t], last_new));
+                    assert(s_.log[k] == dsP.term_log[t][k]);
+                    if s.role is Leader && t == s.current_term {
+                        assert(dsP.term_log[t] == s.log);
+                        assert(last_new <= dsP.term_log[t].len());
+                        assert(k < s.log.len());
+                        assert(ds.server_states[sid].log[k].term >= 0);
+                    } else {
+                        assert(dsP.term_log[t] == ds.term_log[t]);
+                        assert(ds.term_log[t][k].term >= 0);
+                    }
                 } else if !m->AppendEntries_has_entry {
                     assert(s_.log == s.log);
                 } else {

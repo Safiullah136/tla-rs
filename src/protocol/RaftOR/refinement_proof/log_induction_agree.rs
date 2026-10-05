@@ -17,6 +17,7 @@ use crate::protocol::RaftOR::refinement_proof::log_induction::*;
 use crate::protocol::RaftOR::refinement_proof::log_induction_terms::*;
 use crate::protocol::RaftOR::refinement_proof::log_induction_votes::*;
 use crate::protocol::RaftOR::refinement_proof::log_induction_commit::*;
+use crate::protocol::RaftOR::refinement_proof::durable_induction::*; // [S8] the vouched prefix
 use vstd::prelude::*;
 use vstd::{map::*, seq::*, set::*};
 
@@ -115,15 +116,16 @@ verus! {
         t: int, m: int,
     )
         requires
-            step_ok(ds, ds_, st),
-            WellFormedRaftDistributed(ds),
+            step_facts(ds, ds_, st),
             TermLogsWellFormed(ds),
             AppendEntriesFromTermLog(ds),
-            log_change(ds, ds_, st),
+            LeadersOwnTermLogs(ds), // [S8]
             st.kind is FollowerHeartbeat || st.kind is FollowerAppend,
-            ds_.term_log == ds.term_log,
             ds.term_log.dom().contains(t),
             t <= st_s(ds, st).current_term,
+            // [S8] a leader accepting (a later term's append) publishes its own term log,
+            // which is not t's
+            st_s(ds, st).role is Leader ==> t < st_s(ds, st).current_term,
             agrees_or_conflicted(ds, st_s(ds, st).log, t, m, st_s(ds, st).current_term, false),
         ensures
             agrees_or_conflicted(ds_, ds_.server_states[st.server_id].log, t, m, ds_.server_states[st.server_id].current_term, false),
@@ -134,9 +136,15 @@ verus! {
         let pkt = kind_pkt(st.kind).unwrap();
         let mm = pkt.msg;
         let heartbeat = st.kind is FollowerHeartbeat;
-        assert(accept_post(ds, s, s_, c, mm, st.sent, heartbeat));
+        lemma_accept_core(ds, ds_, st);
+        assert(accept_post_core(ds, s, s_, c, mm, st.sent, heartbeat));
         lemma_ae_packet_facts(ds, pkt);
         let tp = mm->AppendEntries_term;
+        assert(ds_.term_log[tp] == ds.term_log[tp]);
+        assert(ds_.term_log.dom().contains(t) && ds_.term_log[t] == ds.term_log[t]) by {
+            if s.role is Leader { assert(ds_.term_log == ds.term_log.insert(s.current_term, s.log)); assert(t != s.current_term); }
+            else { assert(ds_.term_log == ds.term_log); }
+        }
         let tlp = ds.term_log[tp];
         let prev = mm->AppendEntries_prev_index;
         let et = mm->AppendEntries_entry_term;
@@ -295,6 +303,7 @@ verus! {
             step_facts(ds, ds_, st),
             ResponsesAgree(ds),
             AppendEntriesFromTermLog(ds),
+            LeadersOwnTermLogs(ds), // [S8]
             ServerCommitPrefix(ds),
             TermLogsWellFormed(ds),
             CommitLogOk(ds),
@@ -311,6 +320,7 @@ verus! {
                 let follower = p.msg->AppendResponse_follower;
                 &&& 0 <= follower < ds_.num_servers
                 &&& ds_.term_log.dom().contains(term)
+                &&& follower != ds_.term_leader[term] // [S8, T1]
                 &&& 0 <= match_index <= ds_.term_log[term].len()
                 &&& ds_.server_states[follower].current_term >= term
                 &&& agrees_or_conflicted(ds_, ds_.server_states[follower].log, term, match_index,
@@ -333,8 +343,20 @@ verus! {
         lemma_ae_packet_facts(ds, pkt);
         let tp = pkt.msg->AppendEntries_term;
         assert(tp == term);
+        assert(pkt.dst == sid && pkt.dst != ds.term_leader[tp] && ds_.term_leader[tp] == ds.term_leader[tp]);
         assert(!(s_.role is Leader));
-        assert(ds_.term_log == ds.term_log);
+        // [S8] the sender's term log does not move: a leader here is leaving its own
+        // term (T1), whose log alone the step publishes
+        assert(ds_.term_log.dom().contains(tp) && ds_.term_log[tp] == ds.term_log[tp]) by {
+            if s.role is Leader {
+                assert(ds.server_states[sid] == s);
+                assert(ds.term_leader[s.current_term] == sid);
+                assert(tp != s.current_term);
+                assert(ds_.term_log == ds.term_log.insert(s.current_term, s.log));
+            } else {
+                assert(ds_.term_log == ds.term_log);
+            }
+        }
         assert(mi == s.commit_index);
         assert(s_.log == s.log);
         assert(0 <= s.commit_index);
@@ -476,6 +498,7 @@ verus! {
                 let follower = p.msg->AppendResponse_follower;
                 &&& 0 <= follower < ds_.num_servers
                 &&& ds_.term_log.dom().contains(term)
+                &&& follower != ds_.term_leader[term] // [S8, T1]
                 &&& 0 <= match_index <= ds_.term_log[term].len()
                 &&& ds_.server_states[follower].current_term >= term
                 &&& agrees_or_conflicted(ds_, ds_.server_states[follower].log, term, match_index,
@@ -496,6 +519,13 @@ verus! {
         // [S5] the reply claims the commit index or the snapshot's position within it
         assert(0 <= s.commit_index);
         assert(0 <= mi <= s_.commit_index);
+        // [S8, T1] the snapshot went to this server, which is not the leader of its term
+        let spkt = kind_pkt(st.kind).unwrap();
+        assert(ds.network.contains(spkt) && spkt.dst == sid && spkt.msg is Snapshot);
+        assert(spkt.msg->Snapshot_term == s.current_term);
+        assert(spkt.dst != ds.term_leader[term] && ds_.term_leader[term] == ds.term_leader[term]);
+        assert(!(s_.role is Leader));
+        lemma_term_log_unchanged_idle(ds, ds_, st);
         assert(ds_.term_log == ds.term_log);
         lemma_responses_agree_install_core(ds, ds_, s_, term, mi);
     }
@@ -781,6 +811,7 @@ verus! {
             step_facts(ds, ds_, st),
             ResponsesAgree(ds),
             AppendEntriesFromTermLog(ds),
+            LeadersOwnTermLogs(ds), // [S8]
             ServerCommitPrefix(ds),
             TermLogsWellFormed(ds),
             CommitLogOk(ds),
@@ -797,6 +828,7 @@ verus! {
                 let follower = p.msg->AppendResponse_follower;
                 &&& 0 <= follower < ds_.num_servers
                 &&& ds_.term_log.dom().contains(term)
+                &&& follower != ds_.term_leader[term] // [S8, T1]
                 &&& 0 <= match_index <= ds_.term_log[term].len()
                 &&& ds_.server_states[follower].current_term >= term
                 &&& agrees_or_conflicted(ds_, ds_.server_states[follower].log, term, match_index,
@@ -819,13 +851,17 @@ verus! {
         lemma_ae_packet_facts(ds, pkt);
         let tp = pkt.msg->AppendEntries_term;
         assert(tp == term);
+        assert(pkt.dst == sid && pkt.dst != ds.term_leader[tp] && ds_.term_leader[tp] == ds.term_leader[tp]);
         assert(!(s_.role is Leader));
-        assert(ds_.term_log == ds.term_log);
         let heartbeat = st.kind is FollowerHeartbeat;
-        assert(accept_post(ds, s, s_, c, pkt.msg, st.sent, heartbeat));
+        // [S8] the accept's facts on the pre-state's records (the sender's term log
+        // is unchanged by the step)
+        lemma_accept_core(ds, ds_, st);
+        assert(accept_post_core(ds, s, s_, c, pkt.msg, st.sent, heartbeat));
         let last_new = pkt.msg->AppendEntries_prev_index + ae_entry_count(pkt.msg->AppendEntries_has_entry);
         assert(mi == last_new);
         assert(prefix_eq(s_.log, ds.term_log[tp], last_new));
+        assert(ds_.term_log[tp] == ds.term_log[tp]);
         lemma_agree_from_prefix(ds_, s_.log, tp, mi, s_.current_term, false);
     }
 
@@ -837,6 +873,7 @@ verus! {
             step_facts(ds, ds_, st),
             ResponsesAgree(ds),
             AppendEntriesFromTermLog(ds),
+            LeadersOwnTermLogs(ds), // [S8]
             ServerCommitPrefix(ds),
             TermLogsWellFormed(ds),
             CommitLogOk(ds),
@@ -853,38 +890,22 @@ verus! {
                 let follower = p.msg->AppendResponse_follower;
                 &&& 0 <= follower < ds_.num_servers
                 &&& ds_.term_log.dom().contains(term)
+                &&& follower != ds_.term_leader[term] // [S8, T1]
                 &&& 0 <= match_index <= ds_.term_log[term].len()
                 &&& ds_.server_states[follower].current_term >= term
                 &&& agrees_or_conflicted(ds_, ds_.server_states[follower].log, term, match_index,
                                          ds_.server_states[follower].current_term, false)
             }),
     {
+        // a dispatcher: the three producers of a success response (kept light for
+        // the rolling release's resource limit, 2026-10-05)
         lemma_append_sends(ds, ds_, st);
-        let s = st_s(ds, st);
-        let s_ = ds_.server_states[st.server_id];
-        let c = st_c(ds, st);
-        let sid = st.server_id;
-        lemma_lnext_term_monotone(s, s_, c);
-        let term = p.msg->AppendResponse_term;
-        let mi = p.msg->AppendResponse_match_index;
-        let f = p.msg->AppendResponse_follower;
-        let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
-        assert(f == sid);
-        assert(term == s_.current_term);
         if st.kind is InstallSnapshot {
             lemma_responses_agree_new_success_install(ds, ds_, st, p); // [A10]
+        } else if st.kind is StaleAppend {
+            lemma_responses_agree_new_success_stale(ds, ds_, st, p);
         } else {
-            let pkt = kind_pkt(st.kind).unwrap();
-            lemma_ae_packet_facts(ds, pkt);
-            let tp = pkt.msg->AppendEntries_term;
-            assert(tp == term);
-            assert(!(s_.role is Leader));
-            assert(ds_.term_log == ds.term_log);
-            if st.kind is StaleAppend {
-                lemma_responses_agree_new_success_stale(ds, ds_, st, p);
-            } else {
-                lemma_responses_agree_new_success_accept(ds, ds_, st, p);
-            }
+            lemma_responses_agree_new_success_accept(ds, ds_, st, p);
         }
     }
 
@@ -893,6 +914,7 @@ verus! {
             step_facts(ds, ds_, st),
             ResponsesAgree(ds),
             AppendEntriesFromTermLog(ds),
+            LeadersOwnTermLogs(ds), // [S8]
             ServerCommitPrefix(ds),
             TermLogsWellFormed(ds),
             CommitLogOk(ds),
@@ -911,6 +933,7 @@ verus! {
                 LRaftMessage::AppendResponse { term, success, match_index, follower, .. } => success ==> {
                     &&& 0 <= follower < ds_.num_servers
                     &&& ds_.term_log.dom().contains(term)
+                    &&& follower != ds_.term_leader[term] // [S8, T1]
                     &&& 0 <= match_index <= ds_.term_log[term].len()
                     &&& ds_.server_states[follower].current_term >= term
                     &&& agrees_or_conflicted(ds_, ds_.server_states[follower].log, term, match_index,
@@ -925,6 +948,7 @@ verus! {
                 if ds.network.contains(p) {
                     assert(ds.term_log.dom().contains(term));
                     assert(prefix_eq(ds_.term_log[term], ds.term_log[term], ds.term_log[term].len() as int));
+                    assert(ds_.term_leader[term] == ds.term_leader[term]);
                     if f != sid {
                         assert(ds_.server_states[f] == ds.server_states[f]);
                         lemma_agree_transfer(ds, ds_, ds.server_states[f].log, term, mi,
@@ -933,7 +957,14 @@ verus! {
                         assert(term <= s.current_term);
                         if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {
                             assert(!(s_.role is Leader));
-                            assert(ds_.term_log == ds.term_log);
+                            // [S8, T1] no response of the leader at its own term: a leader here
+                            // answers a later term's append, and `term` is below its term
+                            assert(f != ds.term_leader[term]);
+                            if s.role is Leader {
+                                assert(ds.server_states[sid] == s);
+                                assert(ds.term_leader[s.current_term] == sid);
+                                assert(term < s.current_term);
+                            }
                             lemma_agree_after_accept(ds, ds_, st, term, mi);
                         } else if st.kind is ClientRequest || st.kind is ProposeConfChange {
                             assert(prefix_eq(s_.log, s.log, s.log.len() as int)) by {
@@ -969,6 +1000,7 @@ verus! {
             TermLogsWellFormed(ds),
             LeadersOwnTermLogs(ds),
             CommitLogOk(ds), LeaderCompletenessGhost(ds), SnapshotPrefixOk(ds), // [A10]
+            VouchedDurable(ds), DurableOk(ds), // [S8]
         ensures LeaderSelfAgrees(ds_)
     {
         let s = st_s(ds, st);
@@ -976,48 +1008,54 @@ verus! {
         let c = st_c(ds, st);
         let sid = st.server_id;
         lemma_lnext_term_monotone(s, s_, c);
+        // [S8] the bound is the vouched position: the leader keeps that prefix of its
+        // log at every step, and the term log keeps it too
         assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)] ds_.term_log.dom().contains(t) implies {
             let l = ds_.server_states[ds_.term_leader[t]];
-            agrees_or_conflicted(ds_, l.log, t, ds_.term_log[t].len() as int, l.current_term, false)
+            agrees_or_conflicted(ds_, l.log, t, ds_.term_vouched[t], l.current_term, false)
         } by {
             let lid = ds_.term_leader[t];
             if !ds.term_log.dom().contains(t) {
-                assert(lid == sid && ds_.term_log[t] == s.log && s_.log == s.log);
-                assert(prefix_eq(s_.log, ds_.term_log[t], ds_.term_log[t].len() as int));
-                lemma_agree_from_prefix(ds_, s_.log, t, ds_.term_log[t].len() as int, s_.current_term, false);
+                // a fresh term: nothing vouched yet
+                assert(lid == sid && ds_.term_vouched[t] == 0);
+                assert(prefix_eq(s_.log, ds_.term_log[t], 0));
+                lemma_agree_from_prefix(ds_, s_.log, t, 0, s_.current_term, false);
             } else {
                 assert(lid == ds.term_leader[t]);
-                let m = ds.term_log[t].len() as int;
+                let v = ds.term_vouched[t];
+                let v_ = ds_.term_vouched[t];
                 let l = ds.server_states[lid];
-                assert(agrees_or_conflicted(ds, l.log, t, m, l.current_term, false));
+                assert(agrees_or_conflicted(ds, l.log, t, v, l.current_term, false));
                 assert(l.current_term >= t);
+                assert(0 <= v <= ds.term_commit[t] <= ds.term_log[t].len());
+                assert(prefix_eq(ds_.term_log[t], ds.term_log[t], ds.term_log[t].len() as int));
                 if lid != sid {
                     assert(ds_.server_states[lid] == l);
-                    assert(ds_.term_log[t] == ds.term_log[t]);
-                    lemma_agree_transfer(ds, ds_, l.log, t, m, l.current_term, l.current_term, false);
-                } else if ds_.term_log[t] != ds.term_log[t] {
-                    // sid appended to its own term log: full agreement.
-                    assert((st.kind is ClientRequest || st.kind is ProposeConfChange) && t == s_.current_term);
-                    assert(ds_.term_log[t] == s_.log);
-                    assert(prefix_eq(s_.log, ds_.term_log[t], ds_.term_log[t].len() as int));
-                    lemma_agree_from_prefix(ds_, s_.log, t, ds_.term_log[t].len() as int, s_.current_term, false);
-                } else if st.kind is FollowerHeartbeat || st.kind is FollowerAppend {
-                    assert(!(s_.role is Leader));
-                    assert(ds_.term_log == ds.term_log);
-                    lemma_agree_after_accept(ds, ds_, st, t, m);
-                } else if st.kind is ClientRequest || st.kind is ProposeConfChange {
-                    assert(prefix_eq(s_.log, s.log, s.log.len() as int)) by {
-                        assert forall |k: int| #![trigger s_.log[k]] #![trigger s.log[k]] 0 <= k < s.log.len() implies s_.log[k] == s.log[k] by {}
-                    }
-                    lemma_agree_extend_log(ds, s.log, s_.log, t, m, s.current_term, false);
-                    lemma_agree_transfer(ds, ds_, s_.log, t, m, s.current_term, s_.current_term, false);
-                } else if st.kind is InstallSnapshot && s_.log != s.log {
-                    lemma_agree_after_install(ds, ds_, st, t, m); // [A10]
-                } else if st.kind is RejectAppend && s_.log != s.log {
-                    lemma_agree_after_reject(ds, ds_, st, t, m); // [S3]
-                } else {
+                    assert(v_ == v);
+                    lemma_agree_transfer(ds, ds_, l.log, t, v, l.current_term, l.current_term, false);
+                } else if v_ != v {
+                    // the leader counted itself in a commit: the vouch moves to the commit,
+                    // and the term log is published past it
+                    assert(st.kind is AdvanceCommit && v_ == st.kind->AdvanceCommit_nci && t == s.current_term);
+                    lemma_leader_frame(ds, ds_, st);
                     assert(s_.log == s.log);
-                    lemma_agree_transfer(ds, ds_, s.log, t, m, s.current_term, s_.current_term, false);
+                    assert(ds_.term_log[t].len() >= v_ && ds_.term_log[t] == s.log.take(ds_.term_log[t].len() as int));
+                    assert forall |k: int| #![trigger s_.log[k]] #![trigger ds_.term_log[t][k]] 0 <= k < v_ implies s_.log[k] == ds_.term_log[t][k] by {
+                        assert(ds_.term_log[t][k] == s.log[k]);
+                    }
+                    assert(prefix_eq(s_.log, ds_.term_log[t], v_));
+                    lemma_agree_from_prefix(ds_, s_.log, t, v_, s_.current_term, false);
+                } else {
+                    // the leader's own step keeps its vouched prefix, which the term log holds
+                    lemma_leader_keeps_vouched_prefix(ds, ds_, st, t);
+                    assert forall |k: int| #![trigger s_.log[k]] #![trigger ds_.term_log[t][k]] 0 <= k < v implies s_.log[k] == ds_.term_log[t][k] by {
+                        lemma_leader_holds_vouched(ds, t, k);
+                        assert(s_.log[k] == s.log[k]);
+                        assert(s.log[k] == ds.term_log[t][k]);
+                        assert(ds_.term_log[t][k] == ds.term_log[t][k]);
+                    }
+                    assert(prefix_eq(s_.log, ds_.term_log[t], v));
+                    lemma_agree_from_prefix(ds_, s_.log, t, v, s_.current_term, false);
                 }
             }
         }
@@ -1055,7 +1093,7 @@ verus! {
                     })
                 &&& (forall |t: int| #![trigger ds_.term_log.dom().contains(t)]
                     ds_.term_log.dom().contains(t) && ds_.term_leader[t] == v && t < u ==>
-                        agrees_or_conflicted(ds_, ds_.vote_log[(v, u)], t, ds_.term_log[t].len() as int, u, true))
+                        agrees_or_conflicted(ds_, ds_.vote_log[(v, u)], t, ds_.term_vouched[t], u, true)) // [S8]
             } by {
             let vl = ds_.vote_log[(v, u)];
             if ds.pre_election_votes.contains((v, u)) {
@@ -1088,15 +1126,21 @@ verus! {
                 }
                 assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)]
                     ds_.term_log.dom().contains(t) && ds_.term_leader[t] == v && t < u implies
-                        agrees_or_conflicted(ds_, vl, t, ds_.term_log[t].len() as int, u, true) by {
+                        agrees_or_conflicted(ds_, vl, t, ds_.term_vouched[t], u, true) by {
                     if ds.term_log.dom().contains(t) {
                         assert(ds.term_leader[t] == v);
+                        // [S8] v voted at u > t: it is past t, so it neither leads t now nor
+                        // leaves t at this step; t's log and vouched position do not move
+                        assert(ds.vote_log.dom().contains((v, u)));
+                        assert(ds.server_states[v].current_term >= u);
                         if ds_.term_log[t] != ds.term_log[t] {
-                            // v would be leading t now, below its vote term.
-                            assert(v == sid && t == s_.current_term);
+                            assert(v == sid && t == s.current_term);
                             assert(false);
                         }
-                        lemma_agree_transfer(ds, ds_, vl, t, ds.term_log[t].len() as int, u, u, true);
+                        assert(ds_.term_vouched[t] == ds.term_vouched[t]) by {
+                            if ds_.term_vouched[t] != ds.term_vouched[t] { assert(v == sid && t == s.current_term); assert(false); }
+                        }
+                        lemma_agree_transfer(ds, ds_, vl, t, ds.term_vouched[t], u, u, true);
                     } else {
                         assert(v == sid && t == s_.current_term);
                         assert(false);
@@ -1137,17 +1181,27 @@ verus! {
                 }
                 assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)]
                     ds_.term_log.dom().contains(t) && ds_.term_leader[t] == v && t < u implies
-                        agrees_or_conflicted(ds_, vl, t, ds_.term_log[t].len() as int, u, true) by {
+                        agrees_or_conflicted(ds_, vl, t, ds_.term_vouched[t], u, true) by {
                     assert(ds.term_log.dom().contains(t)) by {
                         if !ds.term_log.dom().contains(t) { assert(t == s_.current_term); assert(false); }
                     }
                     assert(ds.term_leader[t] == sid);
-                    assert(ds_.term_log[t] == ds.term_log[t]) by {
-                        if ds_.term_log[t] != ds.term_log[t] { assert(t == s_.current_term); assert(false); }
+                    let m = ds.term_vouched[t];
+                    assert(ds_.term_vouched[t] == m) by {
+                        if ds_.term_vouched[t] != m { assert(st.kind is AdvanceCommit && t == s.current_term); assert(false); }
                     }
-                    let m = ds.term_log[t].len() as int;
-                    assert(agrees_or_conflicted(ds, s.log, t, m, s.current_term, false));
-                    lemma_strict_at_vote(ds, ds_, s.log, t, m, s.current_term, u);
+                    assert(0 <= m <= ds.term_commit[t] <= ds.term_log[t].len());
+                    if ds_.term_log[t] != ds.term_log[t] {
+                        // [S8] sid leaves its own term t at this vote: its whole log is published
+                        assert(s.role is Leader && t == s.current_term);
+                        assert(!(s_.role is Leader) && ds_.term_log[t] == s.log);
+                        assert(prefix_eq(s.log, ds.term_log[t], ds.term_log[t].len() as int));
+                        assert(prefix_eq(vl, ds_.term_log[t], m));
+                        lemma_agree_from_prefix(ds_, vl, t, m, u, true);
+                    } else {
+                        assert(agrees_or_conflicted(ds, s.log, t, m, s.current_term, false));
+                        lemma_strict_at_vote(ds, ds_, s.log, t, m, s.current_term, u);
+                    }
                 }
             }
         }
@@ -1188,7 +1242,7 @@ verus! {
                     })
                 &&& (forall |t: int| #![trigger ds_.term_log.dom().contains(t)]
                     ds_.term_log.dom().contains(t) && ds_.term_leader[t] == v && t < u ==>
-                        agrees_or_conflicted(ds_, ds_.vote_log[(v, u)], t, ds_.term_log[t].len() as int, u, false))
+                        agrees_or_conflicted(ds_, ds_.vote_log[(v, u)], t, ds_.term_vouched[t], u, false)) // [S8]
             } by {
             let vl = ds_.vote_log[(v, u)];
             if ds.vote_log.dom().contains((v, u)) {
@@ -1219,14 +1273,19 @@ verus! {
                 }
                 assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)]
                     ds_.term_log.dom().contains(t) && ds_.term_leader[t] == v && t < u implies
-                        agrees_or_conflicted(ds_, vl, t, ds_.term_log[t].len() as int, u, false) by {
+                        agrees_or_conflicted(ds_, vl, t, ds_.term_vouched[t], u, false) by {
                     if ds.term_log.dom().contains(t) {
                         assert(ds.term_leader[t] == v);
+                        // [S8] v is past t: t's log and vouched position do not move
+                        assert(ds.server_states[v].current_term >= u);
                         if ds_.term_log[t] != ds.term_log[t] {
-                            assert(v == sid && t == s_.current_term);
+                            assert(v == sid && t == s.current_term);
                             assert(false);
                         }
-                        lemma_agree_transfer(ds, ds_, vl, t, ds.term_log[t].len() as int, u, u, false);
+                        assert(ds_.term_vouched[t] == ds.term_vouched[t]) by {
+                            if ds_.term_vouched[t] != ds.term_vouched[t] { assert(v == sid && t == s.current_term); assert(false); }
+                        }
+                        lemma_agree_transfer(ds, ds_, vl, t, ds.term_vouched[t], u, u, false);
                     } else {
                         assert(v == sid && t == s_.current_term);
                         assert(false);
@@ -1261,17 +1320,27 @@ verus! {
                 }
                 assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)]
                     ds_.term_log.dom().contains(t) && ds_.term_leader[t] == v && t < u implies
-                        agrees_or_conflicted(ds_, vl, t, ds_.term_log[t].len() as int, u, false) by {
+                        agrees_or_conflicted(ds_, vl, t, ds_.term_vouched[t], u, false) by {
                     assert(ds.term_log.dom().contains(t)) by {
                         if !ds.term_log.dom().contains(t) { assert(t == s_.current_term); assert(false); }
                     }
                     assert(ds.term_leader[t] == sid);
-                    assert(ds_.term_log[t] == ds.term_log[t]) by {
-                        if ds_.term_log[t] != ds.term_log[t] { assert(t == s_.current_term); assert(false); }
+                    let m = ds.term_vouched[t];
+                    assert(ds_.term_vouched[t] == m) by {
+                        if ds_.term_vouched[t] != m { assert(st.kind is AdvanceCommit && t == s.current_term); assert(false); }
                     }
-                    let m = ds.term_log[t].len() as int;
-                    assert(agrees_or_conflicted(ds, s.log, t, m, s.current_term, false));
-                    lemma_agree_transfer(ds, ds_, s.log, t, m, s.current_term, u, false);
+                    assert(0 <= m <= ds.term_commit[t] <= ds.term_log[t].len());
+                    if ds_.term_log[t] != ds.term_log[t] {
+                        // [S8] sid leaves its own term t at this vote: its whole log is published
+                        assert(s.role is Leader && t == s.current_term);
+                        assert(!(s_.role is Leader) && ds_.term_log[t] == s.log);
+                        assert(prefix_eq(s.log, ds.term_log[t], ds.term_log[t].len() as int));
+                        assert(prefix_eq(vl, ds_.term_log[t], m));
+                        lemma_agree_from_prefix(ds_, vl, t, m, u, false);
+                    } else {
+                        assert(agrees_or_conflicted(ds, s.log, t, m, s.current_term, false));
+                        lemma_agree_transfer(ds, ds_, s.log, t, m, s.current_term, u, false);
+                    }
                 }
             }
         }

@@ -159,11 +159,13 @@ verus! {
             step_ok(ds, ds_, st),
             !(ds_.server_states[st.server_id].role is Leader),
         ensures
-            ds_.term_log == ds.term_log,
+            // [S8] a leader leaving its term publishes the rest of its log into the term log
+            ds_.term_log == (if st_s(ds, st).role is Leader { ds.term_log.insert(st_s(ds, st).current_term, st_s(ds, st).log) } else { ds.term_log }),
             ds_.term_leader == ds.term_leader,
             ds_.term_voters == ds.term_voters,
             ds_.term_commit == ds.term_commit,
             ds_.term_commit_quorum == ds.term_commit_quorum,
+            ds_.term_vouched == ds.term_vouched,
             ds_.commit_log == ds.commit_log,
     {
         let s = st_s(ds, st);
@@ -180,6 +182,7 @@ verus! {
         requires
             step_ok(ds, ds_, st),
             TermLogsWellFormed(ds),
+            LeadersOwnTermLogs(ds), // [S8] a leader leaving its term publishes the rest of its log
             !(ds_.server_states[st.server_id].role is Leader),
         ensures
             term_records_ext(ds, ds_, st),
@@ -188,9 +191,17 @@ verus! {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
+        let sid = st.server_id;
         if st.kind is BecomeLeader {
             assert(LBecomeLeader(s, s_, c, st.sent));
             assert(false);
+        }
+        let t0 = s.current_term;
+        if s.role is Leader {
+            assert(ds.server_states[sid] == s);
+            assert(ds.term_log.dom().contains(t0) && ds.term_leader[t0] == sid);
+            assert(prefix_eq(s.log, ds.term_log[t0], ds.term_log[t0].len() as int));
+            assert(ds_.term_log == ds.term_log.insert(t0, s.log));
         }
         assert forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) implies {
             &&& ds_.term_log.dom().contains(t)
@@ -200,21 +211,43 @@ verus! {
             &&& ds_.term_commit[t] >= ds.term_commit[t]
             &&& ds_.term_leader.dom().contains(t) && ds_.term_voters.dom().contains(t)
             &&& ds_.term_commit.dom().contains(t) && ds_.term_commit_quorum.dom().contains(t)
-            &&& ds_.term_log[t] == ds.term_log[t]
             &&& ds_.term_commit[t] == ds.term_commit[t]
+            &&& (ds_.term_log[t] != ds.term_log[t] ==>
+                    ds.term_leader[t] == sid && t == t0 && s.role is Leader
+                    && ds.term_log[t].len() < ds_.term_log[t].len()
+                    && (forall |k: int| #![trigger ds_.term_log[t][k]] ds.term_log[t].len() <= k < ds_.term_log[t].len() ==> ds_.term_log[t][k].term == t)
+                    && ds_.term_log[t] == s.log)
         } by {
             let tl = ds.term_log[t];
-            assert(ds_.term_log[t] == tl);
-            assert(prefix_eq(tl, tl, tl.len() as int));
             assert(ds.term_leader.dom().contains(t));
             assert(ds.term_voters.dom().contains(t));
             assert(ds.term_commit.dom().contains(t));
             assert(ds.term_commit_quorum.dom().contains(t));
+            if s.role is Leader && t == t0 {
+                assert(ds_.term_log[t] == s.log);
+                assert(prefix_eq(s.log, tl, tl.len() as int));
+                if s.log != tl {
+                    assert(tl.len() < s.log.len()) by {
+                        if tl.len() == s.log.len() {
+                            assert(s.log =~= tl);
+                        }
+                    }
+                    assert forall |k: int| #![trigger s.log[k]] tl.len() <= k < s.log.len() implies s.log[k].term == t by {}
+                }
+            } else {
+                assert(ds_.term_log[t] == tl);
+                assert(prefix_eq(tl, tl, tl.len() as int));
+            }
         }
         assert(term_logs_extend(ds, ds_));
         assert forall |t: int| #![trigger ds_.term_log.dom().contains(t)]
             ds_.term_log.dom().contains(t) && !ds.term_log.dom().contains(t) implies false by {
-            assert(ds_.term_log.dom() == ds.term_log.dom());
+            if s.role is Leader {
+                assert(ds_.term_log.dom() == ds.term_log.dom().insert(t0));
+                assert(ds.term_log.dom().contains(t0));
+            } else {
+                assert(ds_.term_log.dom() == ds.term_log.dom());
+            }
         }
     }
 
@@ -420,6 +453,15 @@ verus! {
     {
         reveal(election_inv);
         reveal(transfer_inv);
+    }
+
+    /// [S8] The response-agreement fact of the bundle, unfolded (what the
+    /// published-records extension reads).
+    pub proof fn lemma_election_inv_responses_agree(ds: RaftDistributedState)
+        requires election_inv(ds),
+        ensures ResponsesAgree(ds),
+    {
+        reveal(election_inv);
     }
 
     /// [A9] The configuration facts of the bundle, unfolded (what
@@ -774,9 +816,13 @@ verus! {
         if w == i {
             // the candidate itself replicated the prefix, and it is a leader
             // log agreement or a response agreement bounded by its term
-            if w == ds.term_leader[ts] {
-                assert(agrees_or_conflicted(ds, s.log, ts, ds.term_log[ts].len() as int, t, false));
-                lemma_agree_at(ds, s.log, ts, ds.term_log[ts].len() as int, t, false, nc);
+            // [S8] a candidate is not leading; the leader's own record agrees up to
+            // the position it vouched for
+            if w == ds.term_leader[ts]
+                && !(exists |m: int| #![trigger success_response(ds, ts, m, w)] m >= nc && success_response(ds, ts, m, w)) {
+                assert(nc <= ds.term_vouched[ts]);
+                assert(agrees_or_conflicted(ds, s.log, ts, ds.term_vouched[ts], t, false));
+                lemma_agree_at(ds, s.log, ts, ds.term_vouched[ts], t, false, nc);
             } else {
                 let m = choose |m: int| #![trigger success_response(ds, ts, m, w)] m >= nc && success_response(ds, ts, m, w);
                 let p = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {
@@ -798,9 +844,14 @@ verus! {
             assert(ds.vote_log.dom().contains((w, t)));
             let vlog = ds.vote_log[(w, t)];
             assert(prefix_eq(vlog, ds.term_log[ts], nc)) by {
-                if w == ds.term_leader[ts] {
-                    assert(agrees_or_conflicted(ds, vlog, ts, ds.term_log[ts].len() as int, t, false));
-                    lemma_agree_at(ds, vlog, ts, ds.term_log[ts].len() as int, t, false, nc);
+                // [S8] w reached t > ts, so it is not leading ts; the leader's own
+                // record agrees up to the position it vouched for
+                if w == ds.term_leader[ts]
+                    && !(exists |m: int| #![trigger success_response(ds, ts, m, w)] m >= nc && success_response(ds, ts, m, w)) {
+                    assert(ds.server_states[w].current_term >= t);
+                    assert(nc <= ds.term_vouched[ts]);
+                    assert(agrees_or_conflicted(ds, vlog, ts, ds.term_vouched[ts], t, false));
+                    lemma_agree_at(ds, vlog, ts, ds.term_vouched[ts], t, false, nc);
                 } else {
                     let m = choose |m: int| #![trigger success_response(ds, ts, m, w)] m >= nc && success_response(ds, ts, m, w);
                     let p = choose |p: LRaftPacket| #![trigger ds.network.contains(p)] {

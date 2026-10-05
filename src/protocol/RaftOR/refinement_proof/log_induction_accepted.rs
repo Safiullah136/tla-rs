@@ -24,7 +24,7 @@ verus! {
     pub open spec fn accepted_goal(ds_: RaftDistributedState, sid: int) -> bool {
         let x = ds_.server_states[sid];
         &&& 0 <= x.accepted <= x.log.len()
-        &&& (x.accepted > 0 ==> ds_.term_log.dom().contains(x.current_term)
+        &&& (x.accepted > 0 && !(x.role is Leader) ==> ds_.term_log.dom().contains(x.current_term)
                 && prefix_eq(x.log, ds_.term_log[x.current_term], x.accepted))
     }
 
@@ -64,6 +64,7 @@ verus! {
         requires
             step_facts(ds, ds_, st),
             AcceptedAgrees(ds),
+            LeadersOwnTermLogs(ds), // [S8]
             TermLogsWellFormed(ds),
             ServerLogsFromLeaders(ds),
             CommitLogOk(ds),
@@ -76,13 +77,13 @@ verus! {
         assert forall |i: int| #![trigger ds_.server_states[i]] 0 <= i < ds_.num_servers implies {
             let x = ds_.server_states[i];
             &&& 0 <= x.accepted <= x.log.len()
-            &&& (x.accepted > 0 ==> ds_.term_log.dom().contains(x.current_term)
+            &&& (x.accepted > 0 && !(x.role is Leader) ==> ds_.term_log.dom().contains(x.current_term)
                     && prefix_eq(x.log, ds_.term_log[x.current_term], x.accepted))
         } by {
             if i != sid {
                 let x = ds.server_states[i];
                 assert(ds_.server_states[i] == x);
-                if x.accepted > 0 {
+                if x.accepted > 0 && !(x.role is Leader) {
                     let t = x.current_term;
                     assert(ds.term_log.dom().contains(t));
                     lemma_prefix_eq_extend_both(x.log, ds.term_log[t], x.log, ds_.term_log[t], x.accepted);
@@ -98,6 +99,7 @@ verus! {
         requires
             step_facts(ds, ds_, st),
             AcceptedAgrees(ds),
+            LeadersOwnTermLogs(ds), // [S8]
             TermLogsWellFormed(ds),
             ServerLogsFromLeaders(ds),
             CommitLogOk(ds),
@@ -129,13 +131,14 @@ verus! {
                 &&& s_.accepted == s.accepted
                 &&& s_.log == s.log
                 &&& s_.current_term == s.current_term
+                &&& (s_.role is Leader <==> s.role is Leader)
             }),
         ensures accepted_goal(ds_, st.server_id),
     {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         assert(ds.server_states[st.server_id] == s);
-        if s.accepted > 0 {
+        if s.accepted > 0 && !(s.role is Leader) {
             let t = s.current_term;
             assert(ds.term_log.dom().contains(t));
             lemma_prefix_eq_extend_both(s.log, ds.term_log[t], s_.log, ds_.term_log[t], s.accepted);
@@ -188,7 +191,15 @@ verus! {
         }
         if s_.accepted == 0 {
             assert(0 <= s_.log.len());
+        } else if s.role is Leader && !(s_.role is Leader) {
+            // [S8] a leader leaving its term publishes its whole log into its term log
+            assert(ds_.term_log == ds.term_log.insert(s.current_term, s.log));
+            assert(ds_.term_log.dom().contains(s_.current_term) && ds_.term_log[s_.current_term] == s_.log);
+            assert(prefix_eq(s_.log, ds_.term_log[s_.current_term], s_.accepted));
         } else {
+            assert(s_.role is Leader <==> s.role is Leader) by {
+                if s_.role is Leader { lemma_leader_frame(ds, ds_, st); }
+            }
             lemma_accepted_carry(ds, ds_, st);
         }
     }
@@ -204,11 +215,11 @@ verus! {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let t = s.current_term;
+        // [S8] a leader is exempt from the agreement clause (its accepted prefix
+        // runs beyond the published one); only the bounds remain
         assert(s_.log.len() == s.log.len() + 1);
         assert(s_.accepted == s.log.len() as int + 1);
-        assert(s_.current_term == t);
-        assert(ds_.term_log.dom().contains(t) && ds_.term_log[t] == s_.log);
-        assert(prefix_eq(s_.log, s_.log, s_.log.len() as int));
+        assert(s_.role is Leader);
     }
 
     /// Becoming leader: the new term's log is this log, accepted whole.
@@ -221,12 +232,10 @@ verus! {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let t = s_.current_term;
+        // [S8] a leader is exempt from the agreement clause; only the bounds remain
         assert(s_.log == s.log);
         assert(s_.accepted == s.log.len() as int);
         assert(s_.role is Leader);
-        assert(ds_.term_log == ds.term_log.insert(t, s_.log));
-        assert(ds_.term_log.dom().contains(t) && ds_.term_log[t] == s_.log);
-        assert(prefix_eq(s_.log, s_.log, s_.log.len() as int));
     }
 
     /// A heartbeat: the log is untouched; a higher term resets the prefix.
@@ -234,6 +243,7 @@ verus! {
         requires
             step_facts(ds, ds_, st),
             AcceptedAgrees(ds),
+            AppendEntriesFromTermLog(ds), LeadersOwnTermLogs(ds), // [S8]
             st.kind is FollowerHeartbeat,
         ensures accepted_goal(ds_, st.server_id),
     {
@@ -243,7 +253,10 @@ verus! {
         let pkt = kind_pkt(st.kind).unwrap();
         let m = pkt.msg;
         let t = m->AppendEntries_term;
-        assert(accept_post(ds, s, s_, c, m, st.sent, true));
+        // [S8] the accept's facts on the pre-state's records; a leader only accepts a
+        // higher term's heartbeat (T1)
+        lemma_accept_core(ds, ds_, st);
+        assert(accept_post_core(ds, s, s_, c, m, st.sent, true));
         assert(LFollowerHeartbeat(s, s_, c, t, m->AppendEntries_leader_commit, m->AppendEntries_read_ctx, st.sent));
         assert(s_.accepted == accepted_after_step_down(s, t));
         assert(s_.log == s.log);
@@ -251,6 +264,7 @@ verus! {
             assert(s_.accepted == 0);
         } else {
             assert(s_.current_term == s.current_term);
+            assert(!(s.role is Leader));
             lemma_accepted_carry(ds, ds_, st);
         }
     }
@@ -263,6 +277,7 @@ verus! {
             step_facts(ds, ds_, st),
             AcceptedAgrees(ds),
             AppendEntriesFromTermLog(ds),
+            LeadersOwnTermLogs(ds), // [S8]
             st.kind is FollowerAppend,
         ensures accepted_goal(ds_, st.server_id),
     {
@@ -275,7 +290,11 @@ verus! {
         let prev = m->AppendEntries_prev_index;
         let last_new = prev + ae_entry_count(m->AppendEntries_has_entry);
         assert(ds.network.contains(pkt));
-        assert(accept_post(ds, s, s_, c, m, st.sent, false));
+        // [S8] the accept's facts on the pre-state's records (the sender's term log
+        // does not move at this step)
+        lemma_accept_core(ds, ds_, st);
+        assert(accept_post_core(ds, s, s_, c, m, st.sent, false));
+        assert(ds_.term_log[t] == ds.term_log[t]);
         lemma_ae_packet_facts(ds, pkt);
         let tl = ds.term_log[t];
         assert(LFollowerAppendEntries(s, s_, c, t, m->AppendEntries_leader, prev, m->AppendEntries_prev_term,
@@ -292,6 +311,7 @@ verus! {
         } else {
             // t == s.current_term and the old prefix reaches beyond the payload
             assert(t == s.current_term);
+            assert(!(s.role is Leader));
             assert(s_.accepted == s.accepted);
             assert(s.accepted > last_new);
             assert(ds.server_states[st.server_id] == s);
@@ -315,6 +335,7 @@ verus! {
             step_facts(ds, ds_, st),
             AcceptedAgrees(ds),
             AppendEntriesFromTermLog(ds),
+            LeadersOwnTermLogs(ds), // [S8]
             st.kind is RejectAppend,
         ensures accepted_goal(ds_, st.server_id),
     {
@@ -323,6 +344,7 @@ verus! {
         let c = st_c(ds, st);
         let pkt = kind_pkt(st.kind).unwrap();
         let m = pkt.msg;
+        lemma_accept_not_own_term(ds, ds_, st); // [S8] the role does not change here
         assert(LRejectAppendEntries(s, s_, c, m->AppendEntries_term, m->AppendEntries_prev_index,
             m->AppendEntries_prev_term, m->AppendEntries_has_entry, m->AppendEntries_read_ctx,
             st.kind->RejectAppend_reply_ctx, st.sent));
@@ -370,6 +392,7 @@ verus! {
             CommitLogOk(ds),
             LeaderCompletenessGhost(ds),
             SnapshotPrefixOk(ds),
+            LeadersOwnTermLogs(ds), // [S8]
             st.kind is InstallSnapshot,
         ensures accepted_goal(ds_, st.server_id),
     {
@@ -388,6 +411,11 @@ verus! {
         let t = s.current_term;
         assert(term == t);
         assert(ds.term_log.dom().contains(t));
+        // [S8, T1] the snapshot went to this server, which is not the leader of its term
+        assert(pkt.dst == st.server_id && pkt.dst != ds.term_leader[term]);
+        assert(!(s.role is Leader)) by {
+            if s.role is Leader { assert(ds.server_states[st.server_id] == s); assert(ds.term_leader[t] == st.server_id); }
+        }
         let tl = ds.term_log[t];
         assert(1 <= index <= cl.len());
         assert(prefix == cl.take(index));

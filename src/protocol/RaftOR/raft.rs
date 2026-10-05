@@ -506,6 +506,10 @@ verus! {
     ) -> bool {
         &&& s.role is Leader
         &&& c.servers.contains(follower)
+        // [S8, RaftOR, T1] a leader never addresses itself (openraft's replication
+        // streams are per remote node; raft-rs never sends to itself either): the
+        // one tightening of the copy, recorded in spec/openraft-spec.md
+        &&& follower != c.my_id
         &&& ae_payload_ok(s, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry)
         &&& (read_ctx != 0 ==> read_ctxs(s.pending_reads).contains(read_ctx))
         &&& 0 <= leader_commit <= s.commit_index

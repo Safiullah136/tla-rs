@@ -128,12 +128,23 @@ verus! {
         }
     }
 
-    /// `w` is known to have replicated term_log[t] up to `n_`: it is the leader
-    /// itself, or it answered a success AppendResponse at t reaching n_.
-    pub open spec fn replicated(ds: RaftDistributedState, t: int, n_: int, w: int) -> bool {
-        ||| w == ds.term_leader[t]
+    /// `w` is known to have replicated term_log[t] up to `n_`, as the records
+    /// state it: it is the leader itself, up to the position it vouched for
+    /// ([S8, RaftOR]: within its durable prefix, not its whole log), or it
+    /// answered a success AppendResponse at t reaching n_. Stable across steps
+    /// (the vouched position only grows, the network only grows).
+    pub open spec fn replicated_rec(ds: RaftDistributedState, t: int, n_: int, w: int) -> bool {
+        ||| (w == ds.term_leader[t] && n_ <= ds.term_vouched[t])
         ||| n_ == 0
         ||| exists |m: int| #![trigger success_response(ds, t, m, w)] m >= n_ && success_response(ds, t, m, w)
+    }
+
+    /// `replicated_rec`, or the leader still at its term counting its durable
+    /// prefix (what an AdvanceCommit step reads before it records the vouch).
+    pub open spec fn replicated(ds: RaftDistributedState, t: int, n_: int, w: int) -> bool {
+        ||| replicated_rec(ds, t, n_, w)
+        ||| (w == ds.term_leader[t] && ds.server_states[w].role is Leader && ds.server_states[w].current_term == t
+             && n_ <= ds.server_states[w].durable_len)
     }
 
     // =========================================================================
@@ -158,6 +169,9 @@ verus! {
             &&& ds.term_commit_quorum.dom().contains(t)
             &&& 0 <= ds.term_commit[t] <= tl.len()
             &&& (ds.term_commit[t] > 0 ==> tl[ds.term_commit[t] - 1].term == t)
+            // [S8] the leader's vouched position lies within its commit record
+            &&& ds.term_vouched.dom().contains(t)
+            &&& 0 <= ds.term_vouched[t] <= ds.term_commit[t]
         }
     }
 
@@ -168,18 +182,24 @@ verus! {
         &&& (forall |i: int| #![trigger ds.server_states[i]]
             0 <= i < ds.num_servers && ds.server_states[i].role is Leader ==> {
                 let t = ds.server_states[i].current_term;
+                let l = ds.server_states[i];
                 &&& ds.term_log.dom().contains(t)
-                &&& ds.term_log[t] == ds.server_states[i].log
+                // [S8, RaftOR] the term log is the published prefix of the leader's
+                // log; beyond it the log holds the leader's own term's entries only
+                &&& prefix_eq(l.log, ds.term_log[t], ds.term_log[t].len() as int)
+                &&& (forall |k: int| #![trigger l.log[k]] ds.term_log[t].len() <= k < l.log.len() ==> l.log[k].term == t)
                 &&& ds.term_leader[t] == i
-                // Its own commit record never exceeds its commit index.
-                &&& ds.term_commit[t] <= ds.server_states[i].commit_index
+                // Its own commit record never exceeds its commit index, which lies
+                // within the published prefix.
+                &&& ds.term_commit[t] <= l.commit_index
+                &&& l.commit_index <= ds.term_log[t].len()
             })
         &&& (forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==> {
                 let l = ds.server_states[ds.term_leader[t]];
                 &&& l.current_term >= t
                 &&& (l.current_term == t ==> !(l.role is Candidate))
                 &&& (l.current_term == t ==> l.has_voted && l.voted_for == ds.term_leader[t])
-                &&& (l.current_term == t && l.role is Leader ==> l.log == ds.term_log[t])
+                &&& (l.current_term == t && l.role is Leader ==> prefix_eq(l.log, ds.term_log[t], ds.term_log[t].len() as int))
             })
     }
 
@@ -362,7 +382,7 @@ verus! {
             let q = ds.term_commit_quorum[t];
             // [A9] the quorum's size is stated against its configuration (TermCommitConfigOk)
             &&& (forall |w: int| #![trigger q.contains(w)] q.contains(w) ==>
-                    0 <= w < ds.num_servers && replicated(ds, t, ds.term_commit[t], w))
+                    0 <= w < ds.num_servers && replicated_rec(ds, t, ds.term_commit[t], w))
         }
     }
 
@@ -426,6 +446,8 @@ verus! {
                     let tl = ds.term_log[term];
                     &&& ds.term_log.dom().contains(term)
                     &&& ds.term_leader[term] == leader
+                    // [S8, RaftOR; T1] a leader never appends to itself
+                    &&& p.dst != leader
                     &&& prev_index >= 0
                     &&& tl.len() >= prev_index + ae_entry_count(has_entry)
                     &&& (prev_index > 0 ==> tl[prev_index - 1].term == prev_term)
@@ -471,6 +493,8 @@ verus! {
                 LRaftMessage::AppendResponse { term, success, match_index, follower, .. } => success ==> {
                     &&& 0 <= follower < ds.num_servers
                     &&& ds.term_log.dom().contains(term)
+                    // [S8, RaftOR; T1] the leader of the term never answers its own append
+                    &&& follower != ds.term_leader[term]
                     &&& 0 <= match_index <= ds.term_log[term].len()
                     &&& ds.server_states[follower].current_term >= term
                     &&& agrees_or_conflicted(ds, ds.server_states[follower].log, term, match_index,
@@ -484,7 +508,9 @@ verus! {
     pub open spec fn LeaderSelfAgrees(ds: RaftDistributedState) -> bool {
         forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==> {
             let l = ds.server_states[ds.term_leader[t]];
-            agrees_or_conflicted(ds, l.log, t, ds.term_log[t].len() as int, l.current_term, false)
+            // [S8, RaftOR] up to the position the leader vouched for (a lossy restart may
+            // drop what lies beyond)
+            agrees_or_conflicted(ds, l.log, t, ds.term_vouched[t], l.current_term, false)
         }
     }
 
@@ -503,7 +529,7 @@ verus! {
                     })
                 &&& (forall |t: int| #![trigger ds.term_log.dom().contains(t)]
                     ds.term_log.dom().contains(t) && ds.term_leader[t] == v && t < u ==>
-                        agrees_or_conflicted(ds, ds.vote_log[(v, u)], t, ds.term_log[t].len() as int, u, true))
+                        agrees_or_conflicted(ds, ds.vote_log[(v, u)], t, ds.term_vouched[t], u, true)) // [S8] up to the vouched position
             }
     }
 
@@ -522,7 +548,7 @@ verus! {
                     })
                 &&& (forall |t: int| #![trigger ds.term_log.dom().contains(t)]
                     ds.term_log.dom().contains(t) && ds.term_leader[t] == v && t < u ==>
-                        agrees_or_conflicted(ds, ds.vote_log[(v, u)], t, ds.term_log[t].len() as int, u, false))
+                        agrees_or_conflicted(ds, ds.vote_log[(v, u)], t, ds.term_vouched[t], u, false)) // [S8]
             }
     }
 
@@ -538,6 +564,8 @@ verus! {
                 &&& prefix == ds.commit_log.take(index)
                 &&& snap_term == ds.commit_log[index - 1].term
                 &&& ds.term_log.dom().contains(term)
+                // [S8, RaftOR; T1] a leader never sends a snapshot to itself
+                &&& p.dst != ds.term_leader[term]
                 &&& exists |t: int| #![trigger ds.term_log.dom().contains(t)]
                         ds.term_log.dom().contains(t) && t <= term && index <= ds.term_commit[t]
             },
@@ -554,7 +582,8 @@ verus! {
         forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers ==> {
             let s = ds.server_states[i];
             &&& 0 <= s.accepted <= s.log.len()
-            &&& (s.accepted > 0 ==> ds.term_log.dom().contains(s.current_term)
+            // [S8] a leader's accepted prefix reaches beyond its published prefix
+            &&& (s.accepted > 0 && !(s.role is Leader) ==> ds.term_log.dom().contains(s.current_term)
                     && prefix_eq(s.log, ds.term_log[s.current_term], s.accepted))
         }
     }
@@ -581,45 +610,52 @@ verus! {
             ==> ds.term_log[t][k].term == t
     }
 
-    /// [S8, RaftOR] While a term's leader leads it, everything anyone else refers
-    /// to in the leader's log lies within the leader's sent prefix: the appends
-    /// and snapshots of the term, the entries of the term in other servers' logs,
-    /// in the vote records and in other terms' leader logs; and the election log
-    /// is durable. What a lossy resume (LRestart) may drop, the unflushed tail
-    /// beyond the sent prefix, is then referred to by nobody.
-    pub open spec fn sent_prefix_ok_at(ds: RaftDistributedState, t: int) -> bool {
+    /// [S8, RaftOR] While a term's leader leads it, its published prefix (the
+    /// term's leader log) lies within the longest of its election log, its sent
+    /// prefix and its commit index, and its election log is durable. With
+    /// LRestart's resume guard (sent and committed within the durable prefix),
+    /// the published prefix survives a crash: a lossy resume drops only
+    /// unpublished entries, which no term log, packet or other server refers to.
+    pub open spec fn published_bound_at(ds: RaftDistributedState, t: int) -> bool {
         let li = ds.term_leader[t];
         let l = ds.server_states[li];
+        let e = ds.vote_log[(li, t)].len() as int;
         &&& ds.vote_log.dom().contains((li, t))
-        &&& ds.vote_log[(li, t)].len() <= l.durable_len
-        &&& (forall |p: LRaftPacket| #![trigger ds.network.contains(p)] ds.network.contains(p) ==> match p.msg {
-                LRaftMessage::AppendEntries { term, prev_index, has_entry, .. } =>
-                    term == t ==> prev_index + ae_entry_count(has_entry) <= l.sent_len,
-                LRaftMessage::Snapshot { term, index, .. } => term == t ==> index <= l.sent_len,
-                _ => true,
-            })
-        &&& (forall |i: int, k: int| #![trigger ds.server_states[i].log[k]]
-                0 <= i < ds.num_servers && i != li && 0 <= k < ds.server_states[i].log.len()
-                && ds.server_states[i].log[k].term == t ==> k < l.sent_len)
-        &&& (forall |u: int, k: int| #![trigger ds.term_log[u][k]]
-                ds.term_log.dom().contains(u) && u != t && 0 <= k < ds.term_log[u].len()
-                && ds.term_log[u][k].term == t ==> k < l.sent_len)
-        &&& (forall |v: int, u: int, k: int| #![trigger ds.vote_log[(v, u)][k]]
-                ds.vote_log.dom().contains((v, u)) && 0 <= k < ds.vote_log[(v, u)].len()
-                && ds.vote_log[(v, u)][k].term == t ==> k < l.sent_len)
+        &&& e <= l.durable_len
+        &&& ds.term_log[t].len() <= e || ds.term_log[t].len() <= l.sent_len || ds.term_log[t].len() <= l.commit_index
     }
 
-    pub open spec fn SentPrefixOk(ds: RaftDistributedState) -> bool {
+    /// [S8, RaftOR] The leader of a term keeps, durably, the positions it vouched
+    /// for in its commit quorums: they were within its durable prefix when it
+    /// vouched, and a cut never reaches a position every later leader also holds.
+    pub open spec fn VouchedDurable(ds: RaftDistributedState) -> bool {
+        forall |t: int| #![trigger ds.term_log.dom().contains(t)] ds.term_log.dom().contains(t) ==>
+            ds.term_vouched[t] <= ds.server_states[ds.term_leader[t]].durable_len
+    }
+
+    pub open spec fn PublishedBound(ds: RaftDistributedState) -> bool {
         forall |t: int| #![trigger ds.term_log.dom().contains(t)]
             ds.term_log.dom().contains(t)
             && ds.server_states[ds.term_leader[t]].current_term == t
             && ds.server_states[ds.term_leader[t]].role is Leader
-            ==> sent_prefix_ok_at(ds, t)
+            ==> published_bound_at(ds, t)
+    }
+
+    /// [S8, RaftOR] The part of a server's log the leaders' logs account for: a
+    /// leader's published prefix (its own unpublished entries are in no term
+    /// log yet), anyone else's whole log.
+    pub open spec fn visible_log(ds: RaftDistributedState, i: int) -> Seq<LLogEntry> {
+        let s = ds.server_states[i];
+        if s.role is Leader && ds.term_log.dom().contains(s.current_term) {
+            s.log.take(ds.term_log[s.current_term].len() as int)
+        } else {
+            s.log
+        }
     }
 
     pub open spec fn ServerLogsFromLeaders(ds: RaftDistributedState) -> bool {
         forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers ==>
-            log_from_leaders(ds, ds.server_states[i].log)
+            log_from_leaders(ds, visible_log(ds, i))
     }
 
     // =========================================================================
@@ -656,7 +692,8 @@ verus! {
         // [S8, RaftOR] the durable and sent prefixes
         &&& DurableOk(ds)
         &&& LeaderTailOwnTerm(ds)
-        &&& SentPrefixOk(ds)
+        &&& PublishedBound(ds)
+        &&& VouchedDurable(ds)
         // [A8] the read queue, the read messages, and the answered reads
         &&& ReadInvariants(ds)
         // [A9] the configuration chain, the lag facts, the certificates
@@ -690,10 +727,49 @@ verus! {
         }
     }
 
+    /// [S8, RaftOR] A position of a server's log is visible (within its published
+    /// prefix, if it leads) or lies in a leader's unpublished tail, where every
+    /// entry is of its own term.
+    pub proof fn lemma_visible_or_own_tail(ds: RaftDistributedState, i: int, k: int)
+        requires
+            TermLogsWellFormed(ds), ServerLogsFromLeaders(ds), LeadersOwnTermLogs(ds),
+            0 <= i < ds.num_servers,
+            0 <= k < ds.server_states[i].log.len(),
+        ensures ({
+            let s = ds.server_states[i];
+            let v = visible_log(ds, i);
+            &&& v.len() <= s.log.len()
+            &&& forall |m: int| #![trigger v[m]] #![trigger s.log[m]] 0 <= m < v.len() ==> v[m] == s.log[m]
+            &&& (k < v.len() ==> ds.term_log.dom().contains(s.log[k].term)
+                    && ds.term_log[s.log[k].term].len() > k
+                    && prefix_eq(s.log, ds.term_log[s.log[k].term], k + 1))
+            &&& (k >= v.len() ==> s.role is Leader && s.log[k].term == s.current_term
+                    && ds.term_log.dom().contains(s.current_term)
+                    && ds.term_leader[s.current_term] == i
+                    && ds.term_log[s.current_term].len() <= k)
+        }),
+    {
+        let s = ds.server_states[i];
+        let v = visible_log(ds, i);
+        assert(log_from_leaders(ds, v));
+        if s.role is Leader {
+            assert(ds.term_log.dom().contains(s.current_term));
+        }
+        if k < v.len() {
+            let t = s.log[k].term;
+            assert(v[k] == s.log[k]);
+            assert(prefix_eq(v, ds.term_log[t], k + 1));
+            assert forall |m: int| #![trigger s.log[m]] #![trigger ds.term_log[t][m]] 0 <= m < k + 1 implies s.log[m] == ds.term_log[t][m] by {
+                assert(v[m] == s.log[m]);
+            }
+        }
+    }
+
     pub proof fn lemma_log_matching_from_invariants(ds: RaftDistributedState)
         requires
             TermLogsWellFormed(ds),
             ServerLogsFromLeaders(ds),
+            LeadersOwnTermLogs(ds),
         ensures
             LogMatching(ds),
     {
@@ -707,7 +783,47 @@ verus! {
                 && m < ds.server_states[j].log.len()
                 ==> ds.server_states[i].log[m] == ds.server_states[j].log[m])
         by {
-            lemma_lfl_pair_agree(ds, ds.server_states[i].log, ds.server_states[j].log, k);
+            lemma_log_matching_at(ds, i, j, k);
+        }
+    }
+
+    /// [S8, RaftOR] Two logs agreeing on a term at a position agree below it: both
+    /// positions are visible (the leaders' logs of that term), or one lies in a
+    /// leader's unpublished tail, and then the other server is that leader (a
+    /// visible entry of the term lies within the term's published prefix).
+    proof fn lemma_log_matching_at(ds: RaftDistributedState, i: int, j: int, k: int)
+        requires
+            TermLogsWellFormed(ds), ServerLogsFromLeaders(ds), LeadersOwnTermLogs(ds),
+            0 <= i < ds.num_servers && 0 <= j < ds.num_servers,
+            0 <= k < ds.server_states[i].log.len(),
+            0 <= k < ds.server_states[j].log.len(),
+            ds.server_states[i].log[k].term == ds.server_states[j].log[k].term,
+        ensures forall |m: int| 0 <= m <= k ==> ds.server_states[i].log[m] == ds.server_states[j].log[m],
+    {
+        let a = ds.server_states[i].log;
+        let b = ds.server_states[j].log;
+        let t = a[k].term;
+        lemma_visible_or_own_tail(ds, i, k);
+        lemma_visible_or_own_tail(ds, j, k);
+        let va = visible_log(ds, i);
+        let vb = visible_log(ds, j);
+        if k < va.len() && k < vb.len() {
+            assert forall |m: int| 0 <= m <= k implies a[m] == b[m] by {
+                assert(a[m] == ds.term_log[t][m]);
+                assert(b[m] == ds.term_log[t][m]);
+            }
+        } else {
+            // one position is in a leader's tail: the other server is that leader
+            if k >= va.len() && k < vb.len() {
+                assert(ds.term_log[t].len() > k);
+                assert(false);
+            }
+            if k >= vb.len() && k < va.len() {
+                assert(ds.term_log[t].len() > k);
+                assert(false);
+            }
+            assert(ds.term_leader[t] == i && ds.term_leader[t] == j);
+            assert(i == j);
         }
     }
 
@@ -734,6 +850,8 @@ verus! {
         requires
             TermLogsWellFormed(ds),
             ServerLogsFromLeaders(ds),
+            LeadersOwnTermLogs(ds),
+            CurrentTermGeLogTerms(ds),
         ensures
             LogTermsMonotonic(ds),
     {
@@ -745,10 +863,17 @@ verus! {
         by {
             let log = ds.server_states[i].log;
             let t = log[k].term;
-            assert(prefix_eq(log, ds.term_log[t], k + 1));
-            assert(log[j] == ds.term_log[t][j]);
-            assert(log[k] == ds.term_log[t][k]);
-            assert(terms_monotone(ds.term_log[t]));
+            lemma_visible_or_own_tail(ds, i, k);
+            if k < visible_log(ds, i).len() {
+                assert(prefix_eq(log, ds.term_log[t], k + 1));
+                assert(log[j] == ds.term_log[t][j]);
+                assert(log[k] == ds.term_log[t][k]);
+                assert(terms_monotone(ds.term_log[t]));
+            } else {
+                // [S8] a leader's tail entry is of its term, which bounds every entry
+                assert(t == ds.server_states[i].current_term);
+                assert(log[j].term <= ds.server_states[i].current_term);
+            }
         }
     }
 
@@ -825,7 +950,8 @@ verus! {
         lemma_accepted_agrees_inductive(ds, ds_, st); // [S6, RaftOR]
         lemma_durable_ok_inductive(ds, ds_, st); // [S8, RaftOR]
         lemma_leader_tail_own_term_inductive(ds, ds_, st);
-        lemma_sent_prefix_ok_inductive(ds, ds_, st);
+        lemma_published_bound_inductive(ds, ds_, st);
+        lemma_vouched_durable_inductive(ds, ds_, st);
         lemma_match_index_from_responses_inductive(ds, ds_, st);
         lemma_commit_quorums_ok_inductive(ds, ds_, st);
         lemma_commit_log_ok_inductive(ds, ds_, st);
