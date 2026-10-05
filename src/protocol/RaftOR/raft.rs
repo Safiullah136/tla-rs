@@ -541,6 +541,7 @@ verus! {
         &&& s_.config == s.config
         &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
+        &&& s_.accepted == s.accepted   // [S6]
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 

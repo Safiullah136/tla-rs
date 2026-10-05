@@ -43,6 +43,7 @@ use crate::protocol::RaftOR::refinement_proof::log_induction_commit::*;
 use crate::protocol::RaftOR::refinement_proof::read_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::read_induction::*;
 use crate::protocol::RaftOR::refinement_proof::log_induction_agree::*;
+use crate::protocol::RaftOR::refinement_proof::log_induction_accepted::*; // [S6, RaftOR]
 use vstd::prelude::*;
 use vstd::{map::*, seq::*, set::*};
 
@@ -547,6 +548,20 @@ verus! {
         }
     }
 
+    /// [S6, RaftOR] The accepted prefix lies within the log and agrees with the
+    /// leader log of the node's own term: it is what the node took from that
+    /// leader (openraft `log_progress.accepted`; a leader's own log end). The
+    /// follower's commit rule rests on it (LFollowerAppendEntries,
+    /// LFollowerHeartbeat: at most min(leader commit, accepted)).
+    pub open spec fn AcceptedAgrees(ds: RaftDistributedState) -> bool {
+        forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers ==> {
+            let s = ds.server_states[i];
+            &&& 0 <= s.accepted <= s.log.len()
+            &&& (s.accepted > 0 ==> ds.term_log.dom().contains(s.current_term)
+                    && prefix_eq(s.log, ds.term_log[s.current_term], s.accepted))
+        }
+    }
+
     pub open spec fn ServerLogsFromLeaders(ds: RaftDistributedState) -> bool {
         forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers ==>
             log_from_leaders(ds, ds.server_states[i].log)
@@ -581,6 +596,8 @@ verus! {
         &&& ServerLogsFromLeaders(ds)
         // [A10] snapshots on the wire are committed prefixes
         &&& SnapshotPrefixOk(ds)
+        // [S6, RaftOR] the accepted prefix is a prefix of its term's leader log
+        &&& AcceptedAgrees(ds)
         // [A8] the read queue, the read messages, and the answered reads
         &&& ReadInvariants(ds)
         // [A9] the configuration chain, the lag facts, the certificates
@@ -687,6 +704,7 @@ verus! {
         assert forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers implies
             log_from_leaders(ds, ds.server_states[i].log)
             && prefix_eq(ds.server_states[i].log, ds.commit_log, ds.server_states[i].commit_index)
+            && 0 <= ds.server_states[i].accepted <= ds.server_states[i].log.len() // [S6]
         by {
             assert(LInit(ds.server_states[i], ds.server_constants[i]));
         }
@@ -744,6 +762,7 @@ verus! {
         lemma_ae_from_term_log_inductive(ds, ds_, st);
         lemma_commit_info_inductive(ds, ds_, st);
         lemma_snapshot_prefix_ok_inductive(ds, ds_, st); // [A10]
+        lemma_accepted_agrees_inductive(ds, ds_, st); // [S6, RaftOR]
         lemma_match_index_from_responses_inductive(ds, ds_, st);
         lemma_commit_quorums_ok_inductive(ds, ds_, st);
         lemma_commit_log_ok_inductive(ds, ds_, st);
