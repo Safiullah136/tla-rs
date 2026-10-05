@@ -316,6 +316,25 @@ and #1808.
 | #2116 (open: `unwrap` on a purge/apply race) | K3's readability clause | host; in the proof only if the executor is ported |
 | #2095, #2117 | client semantics, liveness | outside the method |
 
+**Mechanisms of the 2026 bugs** (read in the fixes at `49488dd5`, 2026-10-05; line numbers at that commit). Which
+layer each lives in decides which phase can catch it:
+
+| Bug | Fixed code | Mechanism | Layer | Invariant it broke |
+|---|---|---|---|---|
+| #1802 | now in `quorum-set` (last in-tree: `7c9d04bc^:progress/vec_progress.rs:291-294`); caller `replication_handler/mod.rs:215-229` | `update_with` re-sorted a voter only when it crossed `quorum_accepted` from below; one already above it that advanced was left out of order, and the prefix scan then counted a value held by 2 of 5 | Engine, progress | entries above `quorum_accepted` stay in descending order; the accepted value is held by a quorum |
+| #1808 | `membership_state/mod.rs:237-249`; call sites `following_handler/mod.rs:214,310` | snapshot install compared membership log ids by index only, so a stale uncommitted effective membership at a higher index survived the purge | Engine, following handler + membership state | effective membership = the last one in snapshot ∪ log, backed by an entry that still exists |
+| #1795 | `replication/mod.rs:178-190`, `stream_state.rs:74-81` (fatal on read error), `:102-109` (debug assert on contiguity) | a storage read error made `next_request` look exhausted; the retry recomputed the range with `prev = None` across the purged prefix; the first returned index is still not checked in release builds | runtime, replication stream (K5) | `entries[0].index == prev_log_id.next_index()` |
+| `cecb5de8d` | `progress/entry/update.rs:127-135`, `inflight/mod.rs:171-173`, `replication/mod.rs:275,523,532` | pipelined acks share one inflight id; after a reversion cleared it, queued acks still advanced `matching`; a pending watch notification replayed a consumed command | Engine progress + runtime | `matching[f]` never exceeds what f holds |
+| #1892 | `following_handler/mod.rs:263-283` (two release asserts), `storage/helper.rs:163-172`; crash site `replication_handler/mod.rs:428` | a snapshot at a higher leader id but lower index than the committed tail compared "greater" (log ids order by leader id first) and the conflicting tail stayed; restart adopted the hole | Engine + storage recovery | log ids monotone in leader id; a snapshot's last id ≤ the installer's vote and > committed |
+| #2095 | `raft_core.rs:2447,2469` (`LogEntryDiscarded`) | a truncated or purged entry's responder got `ForwardToLeader`, which promises "never appended" | RaftCore responders, client semantics | a retry-inviting error implies the write cannot commit |
+| #2116 (open) | `raft_core.rs:2493` (`get_log_id(..).unwrap()`); command from `engine_impl.rs:893-905`; `PurgeLog` from `log_handler/mod.rs:62` | under load `SaveCommittedAndApply` runs after a snapshot install dropped the log ids and queued `PurgeLog`, so the apply range starts below the purge boundary | RaftCore executor (K3) | the apply range stays inside the in-memory `log_ids` |
+| #2117 (open, rejected) | `engine_impl.rs:428-440` | a vote request rejected on log recency does not adopt the higher term; intentional in openraft, since a vote names a candidate | Engine | none of openraft's; classic Raft's "adopt any higher term" (liveness) |
+| #2118 | `vote_handler/mod.rs:215-223`; consumers `raft_core.rs:2347-2356`, `:2067-2068` | `become_leader` emitted `UpdateIOProgress { when: None }`, so a `LocalIO` notification marked the log flushed before any write completed; safe only under the store's ordering contract | Engine ↔ RaftCore ↔ storage (K3/K4, S8) | `log_progress.flushed ≤` what is durable |
+| #2120 (open; fixed on main by `8c790e54f`, `26f75780`) | `progress/entry/update.rs:139,144`; `replication/mod.rs:411-418` | an older ack carrying the live inflight id skipped the monotonicity guard, so `matching` moved backwards (debug assert; silent in release) | Engine progress, from the network ordering contract | `matching` monotone per follower |
+
+Pure Engine bugs, which the refinement sees: #1802, #1808, `cecb5de8d` (progress half), #1892, #2120. Runtime: #1795, #2116.
+Storage contract: #2118. Client semantics: #2095. Liveness: #2117.
+
 ### O8: widening the gate (after the first cut; 6–9 weeks)
 S9 (membership by log), which lifts the static-voter gate; then K8 (log reversion, which brings `cecb5de8d` into
 scope).

@@ -8,3 +8,4 @@ pub(crate) mod response;
 
 pub(crate) use payload::Payload;
 pub(crate) use replication_session_id::ReplicationSessionId;
+pub(crate) use response::Progress;

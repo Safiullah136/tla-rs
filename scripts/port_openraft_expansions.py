@@ -301,3 +301,165 @@ where C: RaftTypeConfig
 }
 """,
 }
+
+EXPANSIONS[("openraft", "errors/fatal.rs")] = HEADER + """
+impl<C> std::fmt::Display for Fatal<C>
+where C: RaftTypeConfig
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::StorageError(e) => std::fmt::Display::fmt(e, f),
+            // fatal.rs:12
+            Self::Panicked => write!(f, "panicked"),
+            // fatal.rs:14
+            Self::Stopped => write!(f, "raft stopped"),
+        }
+    }
+}
+
+impl<C> std::error::Error for Fatal<C> where C: RaftTypeConfig {}
+
+impl<C> From<StorageError<C>> for Fatal<C>
+where C: RaftTypeConfig
+{
+    fn from(e: StorageError<C>) -> Self {
+        Self::StorageError(e)
+    }
+}
+"""
+
+# TO1 lifts: protocol decisions extracted by name from a host file into a port-own carrier.
+LIFTS = {
+    ("openraft", "core/raft_core.rs"): {
+        "dest": "core/protocol.rs",
+        "header": """//! [O1b] The protocol decisions of openraft `core/raft_core.rs` (pinned:
+//! third_party/openraft.lock), lifted into a port-own carrier (TO1). `RaftCore`
+//! is the async runtime: the event loop, the command executor, replication and
+//! storage I/O. Among its methods, the ones below take protocol decisions
+//! (follower commit adoption, election timing, read admission, membership-change
+//! admission, vote matching, local I/O progress, the state-machine results) and
+//! must be inside the verified region. They are extracted verbatim by
+//! scripts/port_seed_openraft.py (item names and the preamble in
+//! scripts/port_openraft_expansions.py `LIFTS`; each item's original line range
+//! is printed by the seed run and recorded in docs/ghost-log/openraft/port-audit.md).
+//! The carrier `CoreProtocol` holds exactly the `RaftCore` fields the lifted
+//! methods touch; the runtime's remaining fields (channels, replication handles,
+//! the network factory, storage) are the host's (boundary rows K3-K5).
+
+""",
+        "preamble": """use std::fmt;
+use std::fmt::Debug;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use crate::ports::openraft::ChangeMembers;
+use crate::ports::openraft::RaftState;
+use crate::ports::openraft::RaftTypeConfig;
+use crate::ports::openraft::async_runtime::OneshotSender;
+use crate::ports::openraft::batch::Batch;
+use crate::ports::openraft::config::Config;
+use crate::ports::openraft::config::RuntimeConfig;
+use crate::ports::openraft::core::ClientResponderQueue;
+use crate::ports::openraft::core::PendingRead;
+use crate::ports::openraft::core::PendingReadDeadlineNotifier;
+use crate::ports::openraft::core::PendingReadQueue;
+use crate::ports::openraft::core::ServerState;
+use crate::ports::openraft::core::notification::Notification;
+use crate::ports::openraft::core::raft_msg::AppendEntriesTx;
+use crate::ports::openraft::core::raft_msg::ClientReadTx;
+use crate::ports::openraft::core::raft_msg::membership_payloads::MembershipPayloads;
+use crate::ports::openraft::core::sm;
+use crate::ports::openraft::core::stage::Stage;
+use crate::ports::openraft::display_ext::DisplayInstantExt;
+use crate::ports::openraft::engine::Engine;
+use crate::ports::openraft::engine::handler::leader_handler::LeaderHandler;
+use crate::ports::openraft::engine::leader_log_ids::LeaderLogIds;
+use crate::ports::openraft::entry::RaftPayload;
+use crate::ports::openraft::errors::ClientWriteError;
+use crate::ports::openraft::errors::Fatal;
+use crate::ports::openraft::errors::ForwardReason;
+use crate::ports::openraft::errors::ForwardToLeader;
+use crate::ports::openraft::errors::LinearizableReadError;
+use crate::ports::openraft::errors::PreconditionFailed;
+use crate::ports::openraft::errors::UncommittedLeaderLog;
+use crate::ports::openraft::impls::ProgressResponder;
+use crate::ports::openraft::proposer::Leader;
+use crate::ports::openraft::proposer::LeaderQuorumSet;
+use crate::ports::openraft::raft::AppendEntriesRequest;
+use crate::ports::openraft::raft::ClientWriteResult;
+use crate::ports::openraft::raft::LogSegment;
+use crate::ports::openraft::raft::Precondition;
+use crate::ports::openraft::raft::linearizable_read::Linearizer;
+use crate::ports::openraft::raft::linearizable_read::LinearizerOption;
+use crate::ports::openraft::raft::responder::Responder;
+use crate::ports::openraft::raft::responder::core_responder::CoreResponder;
+use crate::ports::openraft::raft_state::LogStateReader;
+use crate::ports::openraft::raft_state::io_state::io_id::IOId;
+use crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId;
+use crate::ports::openraft::shims::display_more::DisplayOptionExt;
+use crate::ports::openraft::shims::metrics::MetricsRecorder;
+use crate::ports::openraft::shims::metrics::RuntimeStats;
+use crate::ports::openraft::storage::RaftStateMachine;
+use crate::ports::openraft::type_config::TypeConfigExt;
+use crate::ports::openraft::type_config::alias::BatchOf;
+use crate::ports::openraft::type_config::alias::ChangeMembershipErrorOf;
+use crate::ports::openraft::type_config::alias::CommittedLeaderIdOf;
+use crate::ports::openraft::type_config::alias::InstantOf;
+use crate::ports::openraft::type_config::alias::LogIdOf;
+use crate::ports::openraft::type_config::alias::MembershipStateOf;
+use crate::ports::openraft::type_config::alias::PayloadOf;
+use crate::ports::openraft::vote::RaftVote;
+use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
+
+/// The `RaftCore` fields the lifted methods touch (`core/raft_core.rs:189-285`, same names and types).
+pub(crate) struct CoreProtocol<C, SM>
+where
+    C: RaftTypeConfig,
+    SM: RaftStateMachine<C>,
+{
+    pub(crate) id: C::NodeId,
+    pub(crate) config: Arc<Config>,
+    pub(crate) runtime_config: Arc<RuntimeConfig>,
+    pub(crate) engine: Engine<C, SM>,
+    pub(crate) client_responders: ClientResponderQueue<CoreResponder<C>>,
+    pub(crate) pending_reads: PendingReadQueue<C>,
+    pub(crate) pending_read_deadline_notifier: PendingReadDeadlineNotifier<C>,
+    pub(crate) runtime_stats: RuntimeStats<C>,
+    pub(crate) metrics_recorder: Option<Arc<dyn MetricsRecorder>>,
+}
+
+// The free items below and the methods of the `impl` are verbatim from `core/raft_core.rs`.
+""",
+        "impl_header": """impl<C, SM> CoreProtocol<C, SM>
+where
+    C: RaftTypeConfig,
+    SM: RaftStateMachine<C>,
+{""",
+        "items": [
+            ("free", "pub(crate) struct ApplyResult<C: RaftTypeConfig> {"),
+            ("free", "impl<C: RaftTypeConfig> Debug for ApplyResult<C> {"),
+            ("free", "impl<C: RaftTypeConfig> fmt::Display for ApplyResult<C> {"),
+            ("free", "fn apply_membership_to_payload<C>("),
+            ("method", "ensure_preconditions_satisfied"),
+            ("method", "handle_get_linearizer"),
+            ("method", "change_membership"),
+            ("method", "append_membership"),
+            ("method", "ensure_leader_log_committed"),
+            ("method", "ensure_leader_handler"),
+            ("method", "ensure_writable_leader_handler"),
+            ("method", "write_entries"),
+            ("method", "send_heartbeat"),
+            ("method", "process_pending_reads"),
+            ("method", "fail_pending_reads"),
+            ("method", "reschedule_pending_read_check"),
+            ("method", "handle_append_entries_request"),
+            ("method", "handle_notification"),
+            ("method", "handle_local_io"),
+            ("method", "handle_state_machine_result"),
+            ("method", "handle_tick"),
+            ("method", "handle_tick_election"),
+            ("method", "does_vote_match"),
+        ],
+    },
+}

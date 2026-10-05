@@ -25,6 +25,12 @@ The ONLY edits applied are:
  (4) one removal (T9): quorum-set's `impl QuorumSet for QuorumTree` and its
      helper, dead code for a type openraft never builds (the `tree` module is
      not carried, it needs sha2).
+ (5) lifts (TO1): the protocol decisions that live in a host file
+     (`core/raft_core.rs`) are extracted by item name, verbatim, into a port-own
+     carrier file (`core/protocol.rs`), whose preamble (imports, the carrier
+     struct and the impl header) is the port's own text in
+     scripts/port_openraft_expansions.py (`LIFTS`). Each lifted item's original
+     line range is printed for the ledger.
 Everything else, including `#[cfg(test)]` modules and `#[cfg_attr(feature =
 "serde", ..)]` attributes (which evaluate to false in this crate), stays
 verbatim. Every rewritten or dropped line is counted and printed; the counts go
@@ -53,7 +59,7 @@ RT = SHIMS + "::openraft_rt"
 VALIDIT = SHIMS + "::validit"
 DISPLAY_MORE = SHIMS + "::display_more"
 
-EXTERNAL = "display_more|validit|maplit|rand|tracing|futures_util|futures_channel|anyerror|openraft_rt|peel_off"
+EXTERNAL = "display_more|validit|maplit|rand|tracing|futures_util|futures_channel|anyerror|openraft_rt|peel_off|rt"
 
 # (regex, replacement, ledger tag). Specific paths before the generic re-anchor.
 RULES = {
@@ -126,7 +132,7 @@ def split_let_chains(lines, counts):
 
 # Hand-written expansions of dropped derives (TO2), appended per file; see the sidecar module.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from port_openraft_expansions import EXPANSIONS
+from port_openraft_expansions import EXPANSIONS, LIFTS
 
 # Attributes dropped whole (multi-line aware): the line must start with one of these.
 DROP_ATTR_PREFIXES = ("#[since(", "#[since]", "#[tracing::instrument(", "#[add_async_trait]", "#[error(",
@@ -186,7 +192,6 @@ def seed(origin, rel, force):
         if body:
             print(f"{origin}:{rel}: already has a body, skipped (use --force)"); return
     counts = {}
-    out = []
     lines = open(src).read().split("\n")
     for exact in REMOVE_LINES.get((origin, rel), []):
         n0 = len(lines); lines = [l for l in lines if l.strip() != exact]
@@ -205,6 +210,26 @@ def seed(origin, rel, force):
         if cut < len(lines) and lines[cut].strip() == "": cut += 1
         counts["dead code removed (T9)"] = counts.get("dead code removed (T9)", 0) + (cut - si)
         lines = lines[:si] + lines[cut:]
+    out = transform(lines, origin, counts)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    with open(dst, "w") as f:
+        f.write(header(origin, rel))
+        f.write("\n".join(out))
+        if not out or out[-1] != "":
+            f.write("\n")
+        if (origin, rel) in APPEND:
+            f.write(APPEND[(origin, rel)])
+            counts["macro re-export appended"] = counts.get("macro re-export appended", 0) + 1
+        if (origin, rel) in EXPANSIONS:
+            f.write(EXPANSIONS[(origin, rel)])
+            counts["proc-macro expansion appended (lines)"] = EXPANSIONS[(origin, rel)].count("\n")
+    total = sum(counts.values())
+    detail = ", ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
+    print(f"{origin}:{rel}: {len(out)} lines, {total} rewrites ({detail})")
+
+def transform(lines, origin, counts):
+    """The per-line rules (attribute drops, derive drops, re-anchoring) and the let-chain split."""
+    out = []
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -243,22 +268,63 @@ def seed(origin, rel, force):
                 counts[tag] = counts.get(tag, 0) + n
         out.append(new)
         i += 1
-    out = split_let_chains(out, counts)
+    return split_let_chains(out, counts)
+
+METHOD_HEAD = r"^    (pub(\([a-z]+\))? )?(async )?fn %s\b"
+
+def extract_free(lines, start_text):
+    """A top-level item starting with `start_text` (column 0) up to its closing `}` at column 0."""
+    si = next(i for i, l in enumerate(lines) if l.startswith(start_text))
+    ei = next(i for i in range(si, len(lines)) if lines[i] == "}")
+    return si, ei + 1
+
+def extract_method(lines, name):
+    """A 4-space-indented method `fn name` with its contiguous preceding attributes and doc comments,
+    up to its closing `    }`."""
+    rx = re.compile(METHOD_HEAD % re.escape(name))
+    fi = next(i for i, l in enumerate(lines) if rx.match(l))
+    si = fi
+    while si > 0 and lines[si - 1].startswith(("    #[", "    ///")):
+        si -= 1
+    ei = next(i for i in range(fi, len(lines)) if lines[i] == "    }")
+    return si, ei + 1
+
+def lift(origin, rel, spec, force):
+    src = os.path.join(ORIG[origin], rel)
+    dst = os.path.join(PORT, spec["dest"])
+    if not os.path.exists(src):
+        print(f"{origin}:{rel}: original missing (run scripts/fetch_openraft.sh)"); return
+    if os.path.exists(dst) and not force:
+        print(f"lift {spec['dest']}: exists, skipped (use --force)"); return
+    lines = open(src).read().split("\n")
+    counts = {}
+    body = []
+    ranges = []
+    body.extend(spec["preamble"].split("\n"))
+    for kind, name in spec["items"]:
+        if kind == "free":
+            si, ei = extract_free(lines, name)
+            body.extend(lines[si:ei]); body.append("")
+            ranges.append((name, si + 1, ei))
+    body.extend(spec["impl_header"].split("\n"))
+    for kind, name in spec["items"]:
+        if kind == "method":
+            si, ei = extract_method(lines, name)
+            body.extend(lines[si:ei]); body.append("")
+            ranges.append((name, si + 1, ei))
+    body.append("}")
+    out = transform(body, origin, counts)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     with open(dst, "w") as f:
-        f.write(header(origin, rel))
+        f.write(spec["header"])
         f.write("\n".join(out))
         if not out or out[-1] != "":
             f.write("\n")
-        if (origin, rel) in APPEND:
-            f.write(APPEND[(origin, rel)])
-            counts["macro re-export appended"] = counts.get("macro re-export appended", 0) + 1
-        if (origin, rel) in EXPANSIONS:
-            f.write(EXPANSIONS[(origin, rel)])
-            counts["proc-macro expansion appended (lines)"] = EXPANSIONS[(origin, rel)].count("\n")
-    total = sum(counts.values())
+    lifted = sum(e - s + 1 for _, s, e in ranges)
     detail = ", ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
-    print(f"{origin}:{rel}: {len(out)} lines, {total} rewrites ({detail})")
+    print(f"lift {origin}:{rel} -> {spec['dest']}: {len(ranges)} items, {lifted} original lines ({detail})")
+    for name, s0, e0 in ranges:
+        print(f"    {name}: {rel}:{s0}-{e0}")
 
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
@@ -268,3 +334,6 @@ if __name__ == "__main__":
         mods = [(o, r) for (o, r) in mods if r in args or f"{o}:{r}" in args]
     for origin, rel in mods:
         seed(origin, rel, force)
+    for (origin, rel), spec in LIFTS.items():
+        if not args or rel in args or spec["dest"] in args:
+            lift(origin, rel, spec, force)

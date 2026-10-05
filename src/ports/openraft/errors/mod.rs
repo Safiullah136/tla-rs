@@ -10,6 +10,7 @@
 
 mod conflicting_log_id;
 mod error_source;
+mod fatal;
 mod leader_changed;
 mod linearizable_read_error;
 mod membership_error;
@@ -29,6 +30,7 @@ use std::collections::BTreeSet;
 pub use self::conflicting_log_id::ConflictingLogId;
 pub use self::error_source::BacktraceDisplay;
 pub use self::error_source::ErrorSource;
+pub use self::fatal::Fatal;
 pub use self::leader_changed::LeaderChanged;
 pub use self::linearizable_read_error::LinearizableReadError;
 pub use self::membership_error::MembershipError;

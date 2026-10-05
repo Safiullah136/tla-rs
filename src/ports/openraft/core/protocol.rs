@@ -1,0 +1,862 @@
+//! [O1b] The protocol decisions of openraft `core/raft_core.rs` (pinned:
+//! third_party/openraft.lock), lifted into a port-own carrier (TO1). `RaftCore`
+//! is the async runtime: the event loop, the command executor, replication and
+//! storage I/O. Among its methods, the ones below take protocol decisions
+//! (follower commit adoption, election timing, read admission, membership-change
+//! admission, vote matching, local I/O progress, the state-machine results) and
+//! must be inside the verified region. They are extracted verbatim by
+//! scripts/port_seed_openraft.py (item names and the preamble in
+//! scripts/port_openraft_expansions.py `LIFTS`; each item's original line range
+//! is printed by the seed run and recorded in docs/ghost-log/openraft/port-audit.md).
+//! The carrier `CoreProtocol` holds exactly the `RaftCore` fields the lifted
+//! methods touch; the runtime's remaining fields (channels, replication handles,
+//! the network factory, storage) are the host's (boundary rows K3-K5).
+
+use std::fmt;
+use std::fmt::Debug;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use crate::ports::openraft::ChangeMembers;
+use crate::ports::openraft::RaftState;
+use crate::ports::openraft::RaftTypeConfig;
+use crate::ports::openraft::async_runtime::OneshotSender;
+use crate::ports::openraft::batch::Batch;
+use crate::ports::openraft::config::Config;
+use crate::ports::openraft::config::RuntimeConfig;
+use crate::ports::openraft::core::ClientResponderQueue;
+use crate::ports::openraft::core::PendingRead;
+use crate::ports::openraft::core::PendingReadDeadlineNotifier;
+use crate::ports::openraft::core::PendingReadQueue;
+use crate::ports::openraft::core::ServerState;
+use crate::ports::openraft::core::notification::Notification;
+use crate::ports::openraft::core::raft_msg::AppendEntriesTx;
+use crate::ports::openraft::core::raft_msg::ClientReadTx;
+use crate::ports::openraft::core::raft_msg::membership_payloads::MembershipPayloads;
+use crate::ports::openraft::core::sm;
+use crate::ports::openraft::core::stage::Stage;
+use crate::ports::openraft::display_ext::DisplayInstantExt;
+use crate::ports::openraft::engine::Engine;
+use crate::ports::openraft::engine::handler::leader_handler::LeaderHandler;
+use crate::ports::openraft::engine::leader_log_ids::LeaderLogIds;
+use crate::ports::openraft::entry::RaftPayload;
+use crate::ports::openraft::errors::ClientWriteError;
+use crate::ports::openraft::errors::Fatal;
+use crate::ports::openraft::errors::ForwardReason;
+use crate::ports::openraft::errors::ForwardToLeader;
+use crate::ports::openraft::errors::LinearizableReadError;
+use crate::ports::openraft::errors::PreconditionFailed;
+use crate::ports::openraft::errors::UncommittedLeaderLog;
+use crate::ports::openraft::impls::ProgressResponder;
+use crate::ports::openraft::proposer::Leader;
+use crate::ports::openraft::proposer::LeaderQuorumSet;
+use crate::ports::openraft::raft::AppendEntriesRequest;
+use crate::ports::openraft::raft::ClientWriteResult;
+use crate::ports::openraft::raft::LogSegment;
+use crate::ports::openraft::raft::Precondition;
+use crate::ports::openraft::raft::linearizable_read::Linearizer;
+use crate::ports::openraft::raft::linearizable_read::LinearizerOption;
+use crate::ports::openraft::raft::responder::Responder;
+use crate::ports::openraft::raft::responder::core_responder::CoreResponder;
+use crate::ports::openraft::raft_state::LogStateReader;
+use crate::ports::openraft::raft_state::io_state::io_id::IOId;
+use crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId;
+use crate::ports::openraft::shims::display_more::DisplayOptionExt;
+use crate::ports::openraft::shims::metrics::MetricsRecorder;
+use crate::ports::openraft::shims::metrics::RuntimeStats;
+use crate::ports::openraft::storage::RaftStateMachine;
+use crate::ports::openraft::type_config::TypeConfigExt;
+use crate::ports::openraft::type_config::alias::BatchOf;
+use crate::ports::openraft::type_config::alias::ChangeMembershipErrorOf;
+use crate::ports::openraft::type_config::alias::CommittedLeaderIdOf;
+use crate::ports::openraft::type_config::alias::InstantOf;
+use crate::ports::openraft::type_config::alias::LogIdOf;
+use crate::ports::openraft::type_config::alias::MembershipStateOf;
+use crate::ports::openraft::type_config::alias::PayloadOf;
+use crate::ports::openraft::vote::RaftVote;
+use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
+
+/// The `RaftCore` fields the lifted methods touch (`core/raft_core.rs:189-285`, same names and types).
+pub(crate) struct CoreProtocol<C, SM>
+where
+    C: RaftTypeConfig,
+    SM: RaftStateMachine<C>,
+{
+    pub(crate) id: C::NodeId,
+    pub(crate) config: Arc<Config>,
+    pub(crate) runtime_config: Arc<RuntimeConfig>,
+    pub(crate) engine: Engine<C, SM>,
+    pub(crate) client_responders: ClientResponderQueue<CoreResponder<C>>,
+    pub(crate) pending_reads: PendingReadQueue<C>,
+    pub(crate) pending_read_deadline_notifier: PendingReadDeadlineNotifier<C>,
+    pub(crate) runtime_stats: RuntimeStats<C>,
+    pub(crate) metrics_recorder: Option<Arc<dyn MetricsRecorder>>,
+}
+
+// The free items below and the methods of the `impl` are verbatim from `core/raft_core.rs`.
+
+pub(crate) struct ApplyResult<C: RaftTypeConfig> {
+    pub(crate) since: u64,
+    pub(crate) end: u64,
+    pub(crate) last_applied: LogIdOf<C>,
+}
+
+impl<C: RaftTypeConfig> Debug for ApplyResult<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApplyResult")
+            .field("since", &self.since)
+            .field("end", &self.end)
+            .field("last_applied", &self.last_applied)
+            .finish()
+    }
+}
+
+impl<C: RaftTypeConfig> fmt::Display for ApplyResult<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "ApplyResult([{}, {}), last_applied={})",
+            self.since, self.end, self.last_applied,
+        )
+    }
+}
+
+fn apply_membership_to_payload<C>(
+    membership_state: &MembershipStateOf<C>,
+    changes: ChangeMembers<C::NodeId, C::Node>,
+    retain: bool,
+    payloads: MembershipPayloads<C>,
+) -> Result<C::Payload, ChangeMembershipErrorOf<C>>
+where
+    C: RaftTypeConfig,
+{
+    let membership = membership_state.next_membership(changes, retain)?;
+    let payload = payloads.select(membership);
+    Ok(payload)
+}
+
+impl<C, SM> CoreProtocol<C, SM>
+where
+    C: RaftTypeConfig,
+    SM: RaftStateMachine<C>,
+{
+    fn ensure_preconditions_satisfied(
+        &self,
+        preconditions: BatchOf<C, Precondition<C>>,
+    ) -> Result<(), PreconditionFailed<C>> {
+        for c in preconditions {
+            c.ensure_satisfied(&self.engine.state)?;
+        }
+
+        Ok(())
+    }
+
+    /// Handle `is_leader` requests.
+    ///
+    /// Send heartbeat to all voters. We respond once we have
+    /// a quorum of agreement.
+    ///
+    /// Why:
+    /// To ensure linearizability, a read request proposed at time `T1` confirms this node's
+    /// leadership to guarantee that all the committed entries proposed before `T1` are present in
+    /// this node.
+    ///
+    /// Both the fast path and the queue require `now < acked + age`; an acknowledgement at the
+    /// exact threshold is not fresh enough.
+    ///
+    /// Broadcasting a heartbeat per read does not amplify RPCs: heartbeat events reach each target
+    /// through a watch channel, so a burst coalesces to the latest event, and a heartbeat sent
+    /// later also satisfies the thresholds of the reads queued before it.
+    pub(super) fn handle_get_linearizer(&mut self, linearizer_option: LinearizerOption, tx: ClientReadTx<C>) {
+        // Setup sentinel values to track when we've received majority confirmation of leadership.
+
+        let now = C::now();
+        let leader_lease = self.engine.config.timer_config.leader_lease;
+        let max_quorum_ack_age = linearizer_option.effective_max_quorum_ack_age(leader_lease);
+        let applied = self.engine.state.io_applied().cloned();
+        let id = self.id.clone();
+
+        let mut lh = match self.ensure_leader_handler() {
+            Ok(leading_handler) => leading_handler,
+            Err(forward) => {
+                tx.send(Err(forward.into())).ok();
+                return;
+            }
+        };
+
+        let read_log_id = lh.get_read_log_id();
+
+        let linearizer = Linearizer::new(id, read_log_id, applied);
+
+        if lh.leader.is_self_quorum() {
+            tx.send(Ok(linearizer)).ok();
+            return;
+        }
+
+        let last_quorum_acked_at = lh.leader.last_quorum_acked_time();
+
+        // This comparison must remain strict. A zero `max_quorum_ack_age` selects ReadIndex,
+        // which requires a fresh heartbeat round to be acknowledged by a quorum. It must not reuse
+        // a recorded acknowledgement, even when its timestamp equals `now`; using `<=` would take
+        // this fast path and skip the new quorum confirmation.
+        if last_quorum_acked_at.is_some_and(|last_quorum_acked_at| now < last_quorum_acked_at + max_quorum_ack_age) {
+            tx.send(Ok(linearizer)).ok();
+            return;
+        }
+
+        let min_quorum_acked_at = now - max_quorum_ack_age;
+        let wait_timeout = linearizer_option.effective_wait_timeout(leader_lease);
+
+        // A read that will not wait cannot benefit from a newer quorum acknowledgement.
+        if wait_timeout.is_zero() {
+            let quorum_not_enough = lh.leader.clock_quorum_not_enough(min_quorum_acked_at);
+            let err = LinearizableReadError::QuorumNotEnough(quorum_not_enough);
+            tx.send(Err(err)).ok();
+            return;
+        }
+
+        if linearizer_option.heartbeat_if_quorum_ack_stale {
+            lh.send_heartbeat(true);
+        }
+
+        let deadline = now + wait_timeout;
+        let pending_read = PendingRead::new(deadline, linearizer, tx);
+        self.pending_reads.push(min_quorum_acked_at, pending_read);
+        self.reschedule_pending_read_check();
+    }
+
+    pub(super) fn change_membership(
+        &mut self,
+        changes: ChangeMembers<C::NodeId, C::Node>,
+        retain: bool,
+        preconditions: BatchOf<C, Precondition<C>>,
+        payloads: MembershipPayloads<C>,
+        tx: ProgressResponder<C, ClientWriteResult<C>>,
+    ) {
+        if let Err(e) = self.ensure_leader_handler() {
+            tx.on_complete(Err(ClientWriteError::ForwardToLeader(e)));
+            return;
+        }
+
+        if let Err(e) = self.ensure_preconditions_satisfied(preconditions) {
+            tx.on_complete(Err(e.into()));
+            return;
+        }
+
+        let res = apply_membership_to_payload::<C>(&self.engine.state.membership_state, changes, retain, payloads);
+        let payload = match res {
+            Ok(x) => x,
+            Err(e) => {
+                tx.on_complete(Err(ClientWriteError::ChangeMembershipError(e)));
+                return;
+            }
+        };
+
+        self.write_entries(
+            Batch::of([payload]),
+            Batch::of([Some(CoreResponder::Progress(tx))]),
+            #[cfg(feature = "runtime-stats")]
+            C::now(),
+        );
+    }
+
+    /// Append a caller-built membership as one log entry, with no intermediate joint membership.
+    ///
+    /// `payload` already carries the proposed membership, bound by
+    /// [`RaftPayload::with_membership()`]. That payload is the only source of truth here: the
+    /// membership this method validates is read back out of it, and the entry written to the log
+    /// is that same payload.
+    ///
+    /// [`RaftPayload::with_membership()`]: crate::ports::openraft::entry::RaftPayload::with_membership
+    pub(super) fn append_membership(
+        &mut self,
+        payload: C::Payload,
+        preconditions: BatchOf<C, Precondition<C>>,
+        tx: ProgressResponder<C, ClientWriteResult<C>>,
+    ) {
+        let lh = match self.ensure_writable_leader_handler() {
+            Ok(lh) => lh,
+            Err(forward) => {
+                tx.on_complete(Err(ClientWriteError::ForwardToLeader(forward)));
+                return;
+            }
+        };
+
+        // Read the barrier while the leader handler is still borrowed, but report it only after
+        // the preconditions: every `Precondition` is checked before anything else is validated,
+        // so a caller holding a stale membership log id learns that instead of being told to
+        // retry.
+        let leader_log_committed = Self::ensure_leader_log_committed(lh.state, lh.leader);
+
+        if let Err(e) = self.ensure_preconditions_satisfied(preconditions) {
+            tx.on_complete(Err(e.into()));
+            return;
+        }
+
+        if let Err(e) = leader_log_committed {
+            tx.on_complete(Err(ClientWriteError::ChangeMembershipError(e.into())));
+            return;
+        }
+
+        // Safe unwrap(): the caller bound `membership` into this payload with
+        // `RaftPayload::with_membership()`, whose contract is that `get_membership()` returns it.
+        let membership = payload.get_membership().unwrap();
+
+        let membership_state = &self.engine.state.membership_state;
+        if let Err(e) = membership_state.validate_append_membership(&membership) {
+            tx.on_complete(Err(ClientWriteError::ChangeMembershipError(e)));
+            return;
+        }
+
+        self.write_entries(
+            Batch::of([payload]),
+            Batch::of([Some(CoreResponder::Progress(tx))]),
+            #[cfg(feature = "runtime-stats")]
+            C::now(),
+        );
+    }
+
+    /// Ensure the leader has committed a log entry proposed in its own term.
+    ///
+    /// A direct membership append needs this barrier on top of a valid leader lease. Without it,
+    /// two configurations proposed in different terms from the same committed parent can both
+    /// become committed, even when their quorums do not intersect. See [`UncommittedLeaderLog`]
+    /// for a run that loses a committed membership this way.
+    ///
+    /// A valid lease does not imply the barrier. The lease reads the quorum acknowledgement clock,
+    /// which the heartbeat worker advances even when a follower reports a log conflict, so the
+    /// lease proves a quorum still sees this leader but not that a quorum stored the blank log.
+    ///
+    /// [`Raft::change_membership()`] deliberately does not take this barrier: its two proposals
+    /// share an exact constituent voter set, so every pair of quorums intersects through the two
+    /// strict majorities of that set.
+    ///
+    /// [`Raft::change_membership()`]: crate::ports::openraft::raft::Raft::change_membership
+    fn ensure_leader_log_committed(
+        state: &RaftState<C>,
+        leader: &Leader<C, LeaderQuorumSet<C>>,
+    ) -> Result<(), UncommittedLeaderLog<CommittedLeaderIdOf<C>>> {
+        let noop_log_id = leader.noop_log_id();
+        let cluster_committed = state.cluster_committed();
+
+        if cluster_committed >= Some(noop_log_id) {
+            return Ok(());
+        }
+
+        Err(UncommittedLeaderLog {
+            committed: cluster_committed.cloned(),
+            leader_log_id: noop_log_id.clone(),
+        })
+    }
+
+    /// Ensure this node is the leader and is not transferring leadership.
+    ///
+    /// Returns `Err(ForwardToLeader)` if:
+    /// - This node is not the leader
+    /// - The leader is transferring leadership to another node
+    fn ensure_leader_handler(&mut self) -> Result<LeaderHandler<'_, C, SM>, ForwardToLeader<C>> {
+        let lh = self.engine.try_leader_handler()?;
+
+        // If the leader is transferring leadership, forward requests to the new leader.
+        if let Some(to) = lh.leader.get_transfer_to() {
+            let forward = lh.state.new_forward_to_leader(to.clone());
+            return Err(forward.with_reason(ForwardReason::LeadershipTransfer));
+        }
+
+        Ok(lh)
+    }
+
+    /// Ensure this node has a valid leader lease and may accept new writes.
+    fn ensure_writable_leader_handler(&mut self) -> Result<LeaderHandler<'_, C, SM>, ForwardToLeader<C>> {
+        let lh = self.ensure_leader_handler()?;
+
+        if !lh.is_lease_valid() {
+            return Err(ForwardToLeader::empty().with_reason(ForwardReason::LeaseExpired));
+        }
+
+        Ok(lh)
+    }
+
+    /// Write log entries to the cluster through raft protocol.
+    ///
+    /// I.e.: append the log entries to local store, forward them to a quorum(including the
+    /// leader), waiting for them to be committed and applied.
+    ///
+    /// Returns the log IDs assigned to the entries, or `None` if the entries could not be
+    /// written (e.g., this node is not the leader).
+    ///
+    /// The result of applying each entry to state machine is sent to its corresponding responder,
+    /// if provided. The calling side may not receive a result if raft is shut down.
+    ///
+    /// The responder is either Responder type of [`RaftTypeConfig::Responder`]
+    /// (application-defined) or [`ProgressResponder`] (general-purpose); the former is for
+    /// application-defined entries like user data, the latter is for membership configuration
+    /// changes.
+    pub fn write_entries(
+        &mut self,
+        payloads: BatchOf<C, PayloadOf<C>>,
+        responders: BatchOf<C, Option<CoreResponder<C>>>,
+        #[cfg(feature = "runtime-stats")] proposed_at: InstantOf<C>,
+    ) -> Option<LeaderLogIds<CommittedLeaderIdOf<C>>> {
+        debug_assert_eq!(
+            payloads.len(),
+            responders.len(),
+            "payloads and responders must have same length"
+        );
+
+        crate::ports::openraft::shims::tracing::debug!("write {} entries", payloads.len());
+
+        let mut lh = match self.ensure_writable_leader_handler() {
+            Ok(lh) => lh,
+            Err(forward_err) => {
+                let err = ClientWriteError::ForwardToLeader(forward_err);
+                for tx in responders.into_iter().flatten() {
+                    tx.on_complete(Err(err.clone()))
+                }
+                return None;
+            }
+        };
+
+        let entry_count = payloads.len() as u64;
+        let log_ids = lh.leader_append_entries(payloads)?;
+
+        #[cfg(feature = "runtime-stats")]
+        {
+            let right = log_ids.last_ref().index() + 1;
+            self.runtime_stats.record_log_stage(Stage::Proposed, right, proposed_at);
+            self.runtime_stats.record_log_stage_now(Stage::Received, right);
+        }
+
+        // Record write batch size to external metrics recorder
+        if let Some(r) = &self.metrics_recorder {
+            r.record_write_batch(entry_count);
+        }
+
+        for (log_id, resp_tx) in log_ids.clone().into_iter().zip(responders) {
+            if let Some(tx) = resp_tx {
+                let index = log_id.index();
+                crate::ports::openraft::shims::tracing::debug!("write entries: push tx to responders, log_id: {}", log_id);
+                self.client_responders.push(index, tx);
+            }
+        }
+
+        Some(log_ids)
+    }
+
+    /// Send a heartbeat message to every follower/learners.
+    pub(crate) fn send_heartbeat(&mut self, emitter: impl fmt::Display) -> bool {
+        crate::ports::openraft::shims::tracing::debug!("send heartbeat, now: {}", C::now().display());
+
+        let Some(mut lh) = self.engine.try_leader_handler().ok() else {
+            crate::ports::openraft::shims::tracing::debug!(
+                "{} failed to send heartbeat, not a Leader: now: {}",
+                emitter,
+                C::now().display()
+            );
+            return false;
+        };
+
+        if lh.leader.get_transfer_to().is_some() {
+            crate::ports::openraft::shims::tracing::debug!(
+                "{} is transferring leadership, skip sending heartbeat: now: {}",
+                emitter,
+                C::now().display()
+            );
+            return false;
+        }
+
+        if !lh.send_heartbeat(false) {
+            return false;
+        }
+
+        // Record heartbeat to external metrics recorder
+        if let Some(r) = &self.metrics_recorder {
+            r.increment_heartbeat();
+        }
+
+        crate::ports::openraft::shims::tracing::debug!("{} triggered sending heartbeat", emitter);
+        true
+    }
+
+    fn process_pending_reads(&mut self) {
+        let now = C::now();
+        let applied = self.engine.state.io_applied().cloned();
+
+        let lh_res = self.engine.try_leader_handler();
+        match lh_res {
+            Ok(lh) => {
+                // Quorum satisfaction takes precedence over a delayed timeout wake-up.
+                let quorum_acked_at = lh.leader.last_quorum_acked_time();
+                if let Some(quorum_acked_at) = quorum_acked_at {
+                    self.pending_reads.drain_satisfied(quorum_acked_at, applied);
+                }
+
+                let leader = &*lh.leader;
+                let make_error = |min_quorum_acked_at| {
+                    let quorum_not_enough = leader.clock_quorum_not_enough(min_quorum_acked_at);
+                    LinearizableReadError::QuorumNotEnough(quorum_not_enough)
+                };
+
+                self.pending_reads.drain_expired(now, make_error);
+            }
+            Err(forward) => {
+                let err = LinearizableReadError::ForwardToLeader(forward);
+                self.pending_reads.drain_all_with_error(err);
+            }
+        }
+
+        self.reschedule_pending_read_check();
+    }
+
+    fn fail_pending_reads(&mut self) {
+        let forward = self.engine.state.forward_to_leader();
+        let err = LinearizableReadError::ForwardToLeader(forward);
+        self.pending_reads.drain_all_with_error(err);
+        self.reschedule_pending_read_check();
+    }
+
+    fn reschedule_pending_read_check(&self) {
+        let deadline = self.pending_reads.earliest_deadline();
+        self.pending_read_deadline_notifier.set_deadline(deadline);
+    }
+
+    pub(super) fn handle_append_entries_request(&mut self, req: AppendEntriesRequest<C>, tx: AppendEntriesTx<C>) {
+        crate::ports::openraft::shims::tracing::debug!("{}: req: {}", func_name!(), req);
+
+        let segment = LogSegment::new(req.prev_log_id, req.entries);
+        self.engine.handle_append_entries(&req.vote, segment, tx);
+
+        // Record append entries to external metrics recorder
+        if let Some(r) = &self.metrics_recorder {
+            r.increment_append();
+        }
+
+        let committed = LogIOId::new(req.vote.to_committed(), req.leader_commit);
+        self.engine.state.update_committed(committed);
+    }
+
+    pub(crate) fn handle_notification(&mut self, notify: Notification<C>) -> Result<(), Fatal<C>> {
+        crate::ports::openraft::shims::tracing::debug!("RAFT_event id={:<2} notify: {}", self.id, notify);
+
+        self.runtime_stats.record_notification(notify.name());
+
+        match notify {
+            Notification::VoteResponse {
+                target,
+                resp,
+                candidate_vote,
+            } => {
+                let now = C::now();
+
+                crate::ports::openraft::shims::tracing::info!(
+                    "received Notification::VoteResponse: {}, now: {}, resp: {}",
+                    func_name!(),
+                    now.display(),
+                    resp
+                );
+
+                #[allow(clippy::collapsible_if)]
+                if self.engine.candidate.is_some() {
+                    let my_vote = self.engine.candidate_ref().map(|x| x.vote_ref());
+                    if Self::does_vote_match("Candidate", &candidate_vote, my_vote, "VoteResponse") {
+                        self.engine.handle_vote_resp(target, resp);
+                    }
+                }
+            }
+
+            Notification::PreVoteResponse {
+                target,
+                resp,
+                candidate_vote,
+            } => {
+                crate::ports::openraft::shims::tracing::info!(
+                    "received Notification::PreVoteResponse: target: {}, resp: {}",
+                    target,
+                    resp
+                );
+
+                #[allow(clippy::collapsible_if)]
+                if self.engine.pre_candidate.is_some() {
+                    let my_vote = self.engine.pre_candidate_ref().map(|x| x.vote_ref());
+                    if Self::does_vote_match("Pre-Candidate", &candidate_vote, my_vote, "PreVoteResponse") {
+                        self.engine.handle_pre_vote_resp(target, resp);
+                    }
+                }
+            }
+
+            Notification::HigherVote {
+                target,
+                higher,
+                leader_vote,
+            } => {
+                crate::ports::openraft::shims::tracing::info!(
+                    "{}: received Notification::HigherVote, target: {}, higher_vote: {}, sending_vote: {}",
+                    func_name!(),
+                    target,
+                    higher,
+                    leader_vote
+                );
+
+                let my_vote = self.engine.leader.as_ref().map(|x| &x.committed_vote);
+                if Self::does_vote_match("Leader", &leader_vote, my_vote, "HigherVote") {
+                    // Rejected vote change is ok.
+                    self.engine.vote_handler().update_vote(&higher).ok();
+                }
+            }
+
+            Notification::Tick { i } => self.handle_tick(i),
+            Notification::StorageError { error } => {
+                crate::ports::openraft::shims::tracing::error!("RaftCore received Notification::StorageError: {}", error);
+                return Err(Fatal::StorageError(error));
+            }
+
+            Notification::LocalIO { io_id } => self.handle_local_io(io_id),
+            Notification::ReplicationProgress {
+                stream_id,
+                progress,
+                inflight_id,
+            } => {
+                crate::ports::openraft::shims::tracing::debug!("recv Notification::ReplicationProgress: progress: {}", progress);
+
+                if let Some(mut rh) = self.engine.try_replication_handler() {
+                    rh.update_progress(progress.target, stream_id, progress.result, inflight_id);
+                }
+            }
+
+            Notification::HeartbeatProgress {
+                stream_id,
+                sending_time,
+                target,
+            } => {
+                if let Some(mut rh) = self.engine.try_replication_handler() {
+                    rh.try_update_leader_clock(stream_id, target, sending_time);
+                }
+            }
+
+            Notification::StateMachine { command_result } => self.handle_state_machine_result(command_result)?,
+            Notification::PendingReadDeadlineReached => self.process_pending_reads(),
+        };
+        Ok(())
+    }
+
+    /// Handle [`Notification::LocalIO`]: a local log or vote write reached the disk.
+    fn handle_local_io(&mut self, io_id: IOId<C>) {
+        self.engine.state.log_progress_mut().try_flush(io_id.clone());
+
+        match io_id {
+            IOId::Log(log_io_id) => {
+                if let Some(ref log_id) = log_io_id.log_id {
+                    self.runtime_stats.record_log_stage_now(Stage::Persisted, log_id.index() + 1);
+                }
+
+                // No need to check against membership change,
+                // because not like removing-then-adding a remote node,
+                // local log wont revert when membership changes.
+                #[allow(clippy::collapsible_if)]
+                if self.engine.leader.is_some() {
+                    let my_vote = self.engine.leader.as_ref().map(|x| &x.committed_vote);
+                    if Self::does_vote_match("Leader", &log_io_id.committed_vote, my_vote, "LocalIO Notification") {
+                        self.engine.replication_handler().update_local_progress(log_io_id.log_id);
+                    }
+                }
+            }
+            IOId::Vote(_vote) => {
+                // nothing to do
+            }
+        }
+    }
+
+    /// Handle [`Notification::StateMachine`]: the state machine worker finished a command.
+    fn handle_state_machine_result(&mut self, command_result: sm::CommandResult<C>) -> Result<(), Fatal<C>> {
+        crate::ports::openraft::shims::tracing::debug!("sm::StateMachine command result: {:?}", command_result);
+
+        let res = command_result.result?;
+
+        match res {
+            sm::Response::BuildSnapshotDone(meta) => {
+                crate::ports::openraft::shims::tracing::info!(
+                    "sm::StateMachine command done: BuildSnapshotDone: {}: {}",
+                    meta.display(),
+                    func_name!()
+                );
+
+                self.engine.on_building_snapshot_done(meta);
+            }
+            sm::Response::InstallSnapshot((log_io_id, meta)) => {
+                crate::ports::openraft::shims::tracing::info!(
+                    "sm::StateMachine command done: InstallSnapshot: {}, log_io_id: {}: {}",
+                    meta.display(),
+                    log_io_id,
+                    func_name!()
+                );
+
+                self.engine.state.log_progress_mut().try_flush(IOId::Log(log_io_id));
+
+                if let Some(meta) = meta {
+                    let st = self.engine.state.io_state_mut();
+                    if let Some(last) = &meta.last_log_id {
+                        st.apply_progress.try_flush(last.clone());
+                        st.snapshot.try_flush(last.clone());
+                    }
+                }
+            }
+            sm::Response::Apply(res) => {
+                self.runtime_stats.record_log_stage_now(Stage::Applied, res.last_applied.index() + 1);
+                self.engine.state.apply_progress_mut().try_flush(res.last_applied);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Handle [`Notification::Tick`]: check the election timer and, if leading, the heartbeat
+    /// timer.
+    fn handle_tick(&mut self, i: u64) {
+        // check every timer
+
+        let now = C::now();
+        crate::ports::openraft::shims::tracing::debug!("received tick: {}, now: {}", i, now.display());
+
+        self.handle_tick_election();
+
+        // Leader send heartbeat
+        let heartbeat_at = self.engine.leader_ref().map(|l| l.next_heartbeat);
+        if let Some(t) = heartbeat_at {
+        if now >= t {
+            if self.runtime_config.enable_heartbeat.load(Ordering::Relaxed) {
+                self.send_heartbeat("tick");
+            }
+
+            // Install next heartbeat
+            if let Some(l) = self.engine.leader_mut() {
+                l.next_heartbeat = C::now() + Duration::from_millis(self.config.heartbeat_interval);
+            }
+        }
+        }
+    }
+
+    fn handle_tick_election(&mut self) {
+        let now = C::now();
+
+        crate::ports::openraft::shims::tracing::debug!("try to trigger election, now: {}", now.display());
+
+        if self.engine.state.server_state == ServerState::Leader {
+            crate::ports::openraft::shims::tracing::debug!("skip election, already a leader");
+            return;
+        }
+
+        if !self.engine.state.membership_state.is_voter_in_effective_or_committed(&self.id) {
+            crate::ports::openraft::shims::tracing::debug!("skip election, not a voter in effective or committed membership");
+            return;
+        }
+
+        if !self.runtime_config.enable_elect.load(Ordering::Relaxed) {
+            crate::ports::openraft::shims::tracing::debug!("skip election, election disabled");
+            return;
+        }
+
+        let mut election_timeout = self.engine.config.timer_config.election_timeout;
+        if self.engine.is_there_greater_log() {
+            election_timeout += self.engine.config.timer_config.smaller_log_timeout;
+        }
+
+        let effective = self.engine.state.membership_state.effective();
+        // Whether this node is the only one that will start an election.
+        // There is no need to check `committed` membership.
+        // Because there won't be a leader established without contacting this node, if effective membership
+        // contains only this node.
+        let is_single_campaigner = effective.is_voter(&self.id) && effective.voter_ids().count() == 1;
+
+        if is_single_campaigner {
+            // When a node restart, it may stay in any state but the in progress election(engine.candidate) is
+            // empty.
+            if self.engine.candidate_ref().is_some() {
+                crate::ports::openraft::shims::tracing::debug!("skip election, single voter already has an active election in progress");
+                return;
+            }
+            crate::ports::openraft::shims::tracing::debug!("single voter, elect immediately");
+        } else {
+            crate::ports::openraft::shims::tracing::debug!("remote votes required, check election timeout");
+
+            let local_vote = &self.engine.state.vote;
+            crate::ports::openraft::shims::tracing::debug!("local vote: {}, election_timeout: {:?}", local_vote, election_timeout,);
+
+            if local_vote.is_expired(now, election_timeout) {
+                crate::ports::openraft::shims::tracing::info!("election timeout expired, triggering election");
+            } else {
+                crate::ports::openraft::shims::tracing::debug!("election timeout not yet expired");
+                return;
+            }
+        }
+
+        // Only a node that is itself the sole effective voter can skip Pre-Vote. A removed
+        // committed voter still needs a remote quorum, even if there is only one effective voter.
+        let pre_vote = self.runtime_config.enable_pre_vote.load(Ordering::Relaxed) && !is_single_campaigner;
+
+        if pre_vote {
+            // A Pre-Vote does not advance `vote.last_update_time`, so without this guard a node
+            // would re-issue a Pre-Vote on every tick. Skip while a fresh round is still in flight;
+            // restart once it has been pending longer than `election_timeout`.
+            if let Some(started) = self.engine.pre_candidate_ref().map(|pc| pc.starting_time()) {
+            if now < started + election_timeout {
+                crate::ports::openraft::shims::tracing::debug!("skip pre-vote, a pre-vote round is already in flight");
+                return;
+            }
+            }
+        }
+
+        // Every time elect, reset this flag.
+        self.engine.reset_greater_log();
+
+        if pre_vote {
+            crate::ports::openraft::shims::tracing::info!("trigger pre-vote");
+            self.engine.pre_elect();
+        } else {
+            crate::ports::openraft::shims::tracing::info!("trigger election");
+            self.engine.elect();
+        }
+    }
+
+    /// If a message is sent under a vote that this node no longer holds, it is a stale message
+    /// and should be just ignored.
+    ///
+    /// `role` names the role the vote belongs to, for the log message, e.g. `"Candidate"`.
+    /// `my_vote` is the vote this node currently holds in that role, `None` if it left the role
+    /// (a Candidate that finished voting has no vote).
+    ///
+    /// The two votes may have different types: the vote a message was sent under is an
+    /// `UncommittedVote`/`CommittedVote`, while the vote this node holds may be the
+    /// application's `C::Vote`. They are therefore compared by leader id.
+    fn does_vote_match<V, W>(role: &str, sent_vote: &V, my_vote: Option<&W>, msg: impl fmt::Display) -> bool
+    where
+        V: RaftVote,
+        W: RaftVote<LeaderId = V::LeaderId>,
+    {
+        let Some(my_vote) = my_vote else {
+            crate::ports::openraft::shims::tracing::warn_!(
+                "A message will be ignored because this node is no longer {}: \
+                 msg sent by vote: {}; when ({})",
+                role,
+                sent_vote,
+                msg
+            );
+            return false;
+        };
+
+        if sent_vote.leader_id() != my_vote.leader_id() {
+            crate::ports::openraft::shims::tracing::warn_!(
+                "A message will be ignored because {} vote changed: \
+                msg sent by vote: {}; current my vote: {}; when ({})",
+                role,
+                sent_vote,
+                my_vote,
+                msg
+            );
+            return false;
+        }
+
+        true
+    }
+
+}

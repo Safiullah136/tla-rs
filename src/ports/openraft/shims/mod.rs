@@ -30,6 +30,8 @@
 #![allow(unused_imports)]
 
 pub mod openraft_rt;
+/// openraft names the runtime crate `rt` in its Cargo manifest (`use rt::..` in a few files).
+pub use openraft_rt as rt;
 pub mod validit;
 pub mod display_more;
 
@@ -165,6 +167,43 @@ pub mod futures_channel {
                 }
             }
         }
+    }
+}
+
+pub mod metrics {
+    //! Metrics compiled out (T1): the two recorders the lifted `raft_core`
+    //! decisions call. `RuntimeStats` keeps the original's method names
+    //! (`core/runtime_stats/runtime_stats.rs:162,166,176`), whose bodies are
+    //! already empty without the `runtime-stats` feature; `MetricsRecorder`
+    //! is the trait of `metrics/metrics_recorder.rs` reduced to the methods
+    //! the lifted code calls.
+    use std::marker::PhantomData;
+
+    use crate::ports::openraft::RaftTypeConfig;
+    use crate::ports::openraft::core::NotificationName;
+    use crate::ports::openraft::core::stage::Stage;
+    use crate::ports::openraft::type_config::alias::InstantOf;
+
+    pub struct RuntimeStats<C: RaftTypeConfig>(PhantomData<C>);
+
+    impl<C: RaftTypeConfig> Default for RuntimeStats<C> {
+        fn default() -> Self {
+            Self(PhantomData)
+        }
+    }
+
+    impl<C: RaftTypeConfig> RuntimeStats<C> {
+        pub fn record_notification(&mut self, _name: NotificationName) {}
+
+        pub fn record_log_stage_now(&mut self, _stage: Stage, _index: u64) {}
+
+        pub fn record_log_stage(&mut self, _stage: Stage, _index: u64, _now: InstantOf<C>) {}
+    }
+
+    pub trait MetricsRecorder: Send + Sync {
+        fn record_write_batch(&self, _entry_count: u64) {}
+        fn increment_append(&self) {}
+        fn increment_heartbeat(&self) {}
     }
 }
 
