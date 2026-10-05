@@ -706,6 +706,16 @@ pub mod ghost {
     {
         S::default()
     }
+
+    /// [port, G1] `summary == &Default::default()`: the default is the zero summary (G10), and
+    /// `==` is equality on every summary type the port runs with (the integers, `Root`, the
+    /// derived `PartialEq` of `Product`).
+    #[verifier::external_body]
+    pub fn is_zero<T, S: crate::ports::timely::progress::timestamp::PathSummary<T>>(s: &S) -> (r: bool)
+        ensures r == (*s == S::spec_zero()),
+    {
+        *s == S::default()
+    }
     } // verus!
 }
 

@@ -233,7 +233,7 @@ identity and the position in its queue, which `Recv(src, m)` already carries.
 
 | # | Type | Issue | Resolution |
 |---|---|---|---|
-| G1 | host contract, checked at construction | the model assumes no cycle of zero summaries (`no_zero_cycle`; without it could-result-in is not antisymmetric and the exchange proof does not apply). Timely's `Builder::build` only prints "Cycle detected without timestamp increment" and proceeds | the port's gated constructor refuses a graph that fails `is_acyclic`; the check itself enters the verified region (it decides `no_zero_cycle` for the finite graph). This is the first verifier-flagged site to expect: the model needs a condition the code does not enforce |
+| G1 | host contract, checked at construction | the model assumes no cycle of zero summaries (`no_zero_cycle`; without it could-result-in is not antisymmetric and the exchange proof does not apply). Timely's `Builder::build` only prints "Cycle detected without timestamp increment" and proceeds | the port's gated constructor refuses a graph that fails `is_acyclic`; the check itself enters the verified region (it decides `no_zero_cycle` for the finite graph). This is the first verifier-flagged site to expect: the model needs a condition the code does not enforce. **Done 2026-10-05** (`port-audit.md` §4.7): `is_acyclic` verified to decide `no_zero_path` (T23), `build` refuses and sets the tracker's ghost flag (T24), `lemma_scope_no_zero_cycle` gives the model's `no_zero_cycle` from the flag and the strict-advance law `advance_law` (proved for `Root` and `Product`; for the integers it is G3's headroom hypothesis) |
 | G2 | transport contract (composition) | progress messages between a pair of workers are delivered in order, exactly once; data messages are delivered at most once each | the `Progcaster`'s channel (`worker.broadcast`, `timely_communication`) is a mechanism under a written contract; the `counter` field is not used by the proof |
 | G3 | spec widening or boundary | `PathSummary::results_in` returns `None` on overflow and the tracker drops that implication; the locale's `results_in` is total | either the spec takes a partial `results_in` and the safety statement is restricted to timestamps with headroom, or the port requires headroom as raft-rs does for terms. Decided in D0 |
 | G4 | trusted trait laws | the `Timestamp` / `PathSummary` instances satisfy the laws of §2.1 (in particular `Ord` is a linear extension of `PartialOrder`, which is what makes the heap's pop a globally minimal worklist entry, the guard of `propagate`) | trusted for the std instances and `Product`; stated as trait specs so a user instance is checked where it is written in Verus |
@@ -502,17 +502,18 @@ lazy compaction, demand-driven sending and nesting.
   progress messages) is closed by the D4 widening. D2-1 (the `i64` accumulation) and G3 (the dropped
   implication on `results_in == None`) are harmless by a host argument, not by proof: each needs a stated
   host assumption or the partial-`results_in` spec to be closed. G1 (a zero-summary cycle is only warned
-  about) is open in the proof; the witness of 2026-10-05 (`scripts/bench/timely/g1witness`: 6 configurations)
-  saw no safety violation and a frontier stuck at `[0]` from the start, Timely's documented liveness
-  failure. `is_acyclic` is still trusted. The `summarize_outputs` contract is **verified for soundness and
+  about) is **closed by the gate (2026-10-05, `port-audit.md` §4.7)**: `is_acyclic` is verified to decide
+  `no_zero_path`, `build` refuses a failing graph, and the model's `no_zero_cycle` follows with the
+  strict-advance law (G3 for the integers); the witness of 2026-10-05 (`scripts/bench/timely/g1witness`:
+  6 configurations, on the pinned original) saw no safety violation and a frontier stuck at `[0]` from the
+  start, Timely's documented liveness failure. The `summarize_outputs` contract is **verified for soundness and
   completeness (2026-10-05)**, completeness under `single_source`, `node0_blank` and the ghost `exact` flag
   (G3); **T-E1 run** (the #651 bug fails the proof at its composition step) and **T-E2 run** (the synthetic
   dropped proposal fails the provenance obligation); `port-audit.md` §4.5. The `allocate_from` link (the
   frozen rows are the tracker's tables) is still trusted glue. These are contract findings in the
   refinement's vocabulary, not refinement findings: the tables are a premise of the model, read by no
   root-scope theorem; they become refinement findings with D7 (the parent consumes the child's
-  summaries). Next: the gated constructor (a verified zero-cycle check plus the strict-advance law),
-  then D5.
+  summaries). Next: D7 (nested scopes), with D5 (fidelity) alongside.
 - G3: partial `results_in` in the spec, or headroom as a precondition? (At D0: headroom; the port marks
   exactness lost on the `None` path. See the row above.)
 - Does the Demand-mode rule (`is_global ∧ diff < 0 ∨ node == 0`) ever send a strict subset of

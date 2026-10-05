@@ -111,6 +111,8 @@ use crate::ports::timely::refine::{pushes_since, tag_loc, lemma_pushes_run, lemm
 use crate::ports::timely::alpha::{builder_shape, builder_dataflow, lemma_index_loc_inverse};
 use crate::ports::timely::outputs::{builder_pre, shape_bounds, edges_ok, table_sound, output_loc, sum_ok, loc_part, todo_locs, props_locs, todo_ok, props_ok, acc_ok, rows_ok, rev_ok, lemma_builder_dataflow_wf, lemma_internal_in_graph, lemma_edge_in_graph, lemma_is_path_sum_step, lemma_conn_summaries_mem, lemma_acc_ok_add, lemma_acc_ok_perm, lemma_table_sound_from_rows, lemma_order_po_summary, lemma_props_perm};
 use crate::ports::timely::alpha::conn_summaries;
+use crate::ports::timely::alpha::{node_offset, lemma_node_offset_mono, dataflow_of_parts, lemma_builder_dataflow};
+use crate::ports::timely::acyclic::{no_zero_path, acyclic_flag_ok, check_pre, offsets_ok, wl_below, slots_from, entries_slots, target_processed, elem_slots, cnt, sum_sel, sel_is, shape_ok, degrees_ok, degrees_minus, wl_ok, zeros_covered, done_ok, slots_ordered_done, sel_complement, pos_count, lemma_sel_start, lemma_sel_insert, lemma_sel_next_node, lemma_sel_phase, lemma_sel_full, lemma_sum_sel_empty, lemma_cnt_empty, lemma_cnt_add, lemma_cnt_take_succ, lemma_cnt_take_le, lemma_load, lemma_charge, lemma_charge_wl, lemma_degrees_loaded, lemma_degrees_minus_start, lemma_degrees_minus_end, lemma_elem_slots_step, lemma_entries_slots_step, lemma_target_processed_le, lemma_pos_count_push, lemma_pos_count_update, lemma_pos_count_le_len, lemma_pos_count_nonneg, lemma_fill, lemma_pop, lemma_all_done, lemma_order_no_zero_path};
 use crate::ports::timely::order::PartialOrder;
 use crate::ports::timely::outputs::{table_complete, single_source, node0_blank, acc_dom, props_dom, todo_has, elem_in, dom_of_acc, dom_of_props, no_props, no_todo, prefix_of, expanded, acc_closed, seeds_closed, rev_entry, rev_prefix, rev_complete, seeds_prefix, acc_covered, elems_from, props_covered, inputs_walked, entries_walked, elems_walked, rows_has, rows_cover, lemma_push_keeps_contains, lemma_conn_summaries_rev, lemma_acc_dom_up, lemma_acc_dom_mono, lemma_acc_covered_trans, lemma_acc_step_covered, lemma_acc_push_covered, lemma_acc_perm_facts, lemma_acc_refl, lemma_dom_in_trans, lemma_todo_has_grow, lemma_props_dom_grow, lemma_props_dom_perm, lemma_expanded_source, lemma_expanded_target, lemma_expanded_props_to_acc, lemma_expanded_props_perm, lemma_expanded_props_grow, lemma_closed_transfer, lemma_table_complete_from_rows, lemma_batch_step, lemma_insert_covered, lemma_insert_provenance, lemma_insert_elems};
 use crate::ports::timely::progress::operate::conn_refines;
@@ -332,25 +334,44 @@ impl<T: Timestamp> Builder<T> {
     /// default summaries (a serious liveness issue).
     ///
     /// The optional logger information is baked into the resulting tracker.
-    // [port, D2] Trusted at D2 (it prints on a cycle, then calls the trusted constructor); the
-    // postcondition is the tracker's well-formedness. [D3] It passes `allocate_from`'s contract on
-    // (G11), including the tables (`tables_of`).
-    #[verifier::external_body]
+    // [port, D2 → G1, T24] Verified (it was trusted at D2): the zero-cycle check decides
+    // `no_zero_path` (T23), a graph that fails it is refused where the original printed and went
+    // on, and the tracker records the check in its ghost `acyclic` flag (`acyclic_flag_ok` in
+    // `wf`). [D3] It passes `allocate_from`'s contract on (G11), including the tables (`tables_of`).
     pub fn build(self, logger: Option<logging::TrackerLogger<T>>) -> (r: (Tracker<T>, Connectivity<T::Summary>))
-        requires self.wf(), self.shape@.len() > 0,
+        requires self.wf(), self.shape@.len() > 0, check_pre(self),
         ensures r.0.wf(),
             r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(), r.0.spec_trace().len() == 1,
             tables_of(r.0, self),
             pconfig_of(r.0) == init_pconfig(dataflow_of(r.0)),
             r.0.spec_pushed().len() == 0,
+            r.0.spec_acyclic(),
     {
 
         if !self.is_acyclic() {
-            println!("Cycle detected without timestamp increment");
-            println!("{:?}", self);
+            // [G1] refused, where the original printed "Cycle detected without timestamp increment"
+            refuse_zero_cycle(&self);
         }
 
-        Tracker::allocate_from(self, logger)
+        let ghost b = self;
+        let (mut tracker, summary) = Tracker::allocate_from(self, logger);
+        let ghost t0 = tracker;
+        tracker.acyclic = Ghost(true);
+        proof {
+            // the ghost flag is the only change: the view, the tables and the trace are the same
+            Tracker::<T>::lemma_batches_only(t0, tracker);
+            assert(crate::ports::timely::refine::structural(t0));
+            Tracker::<T>::lemma_structural_frame(t0, tracker);
+            assert(tracker.spec_pushed() == t0.spec_pushed());
+            assert(tables_of(tracker, b));
+            lemma_builder_dataflow(tracker, b);
+            assert(dataflow_of(tracker) == builder_dataflow(b));
+            assert(acyclic_flag_ok::<T>(true, tracker.shape(), tracker.nodes, tracker.edges)) by {
+                reveal(acyclic_flag_ok);
+                assert(dataflow_of_parts::<T>(tracker.shape(), tracker.nodes, tracker.edges) == dataflow_of(tracker));
+            }
+        }
+        (tracker, summary)
     }
 
     /// Tests whether the graph includes a cycle of default path summaries.
@@ -411,102 +432,519 @@ impl<T: Timestamp> Builder<T> {
     ///
     /// assert!(builder.is_acyclic());
     /// ```
-    // [port, D2] A diagnostic (its result is printed); trusted at D2, outside the proof's concerns.
-    #[verifier::external_body]
-    pub fn is_acyclic(&self) -> bool {
+    // [port, G1, T23] Inside `verus!` with a contract (it was a trusted diagnostic at D2): `true`
+    // means no cycle of zero summaries in the builder's graph (`no_zero_path`, `acyclic.rs`). The
+    // proof is Kahn's: the in-degrees count the zero-summary slots from the locations not yet
+    // popped, exactly; a location is popped once its count is zero, so the pop order increases
+    // along every slot; with nothing remaining every location was popped. Changes: iterator
+    // chains → index loops (T3); the `index_of` closure → the method `index_of`; `vec![0; n]` →
+    // pushes; `Location::from` → `new_target`; `summary == &Default::default()` → the shim
+    // `is_zero` (G10); `iter().filter(..).count()` → a loop; `while let Some(..) = pop()` →
+    // `while len > 0` with `pop().unwrap()`; the two `+= 1` → `checked_add`, and an in-degree that
+    // would overflow a `usize` answers `false` (the original panics in debug builds, wraps in
+    // release). Same counts in the same order, same answer.
+    #[verifier::exec_allows_no_decreases_clause]
+    pub fn is_acyclic(&self) -> (r: bool)
+        requires check_pre(*self),
+        ensures laws_hold::<T>() && r ==> no_zero_path(builder_dataflow(*self)),
+    {
+        let ghost b = *self;
+        let ghost shape = builder_shape(b);
+        let ghost nl = num_locations(shape);
 
         // Dense per-location in-degree counts, with each node's targets and
         // then sources laid out contiguously at a per-node offset.
-        let mut offsets = Vec::with_capacity(self.shape.len());
-        let mut locations = 0;
-        for (targets, sources) in self.shape.iter() {
+        let mut offsets: Vec<usize> = Vec::with_capacity(self.shape.len());
+        let mut locations: usize = 0;
+        let ns = self.shape.len();
+        for n in 0..ns
+            invariant
+                check_pre(b), b == *self, shape == builder_shape(b), ns == b.shape@.len(),
+                offsets@.len() == n, locations as int == node_offset(shape, n as int),
+                forall|m: int| 0 <= m < n ==> (#[trigger] offsets@[m]) as int == node_offset(shape, m),
+        {
             offsets.push(locations);
-            locations += targets + sources;
-        }
-        let index_of = |location: &Location| {
-            let (targets, _) = self.shape[location.node];
-            match location.port {
-                Port::Target(port) => offsets[location.node] + port,
-                Port::Source(port) => offsets[location.node] + targets + port,
+            proof {
+                lemma_node_offset_mono(shape, n as int + 1, shape.len() as int);
+                assert(node_offset(shape, n as int + 1) == node_offset(shape, n as int) + shape[n as int].0 + shape[n as int].1);
+                assert(shape[n as int] == (b.shape@[n as int].0 as int, b.shape@[n as int].1 as int));
             }
-        };
-        let mut in_degree = vec![0usize; locations];
+            locations = locations + self.shape[n].0 + self.shape[n].1;
+        }
+        proof {
+            assert(locations as int == nl);
+            assert(offsets_ok(shape, offsets@));
+        }
+        // [port, T3] `vec![0usize; locations]`
+        let mut in_degree: Vec<usize> = Vec::new();
+        for k in 0..locations
+            invariant in_degree@.len() == k, forall|j: int| 0 <= j < k ==> #[trigger] in_degree@[j] == 0,
+        {
+            in_degree.push(0);
+        }
+        let ghost mut sel: Set<int> = Set::empty();
+        proof {
+            lemma_sel_start(shape);
+            assert forall|j: int| 0 <= j < nl implies (#[trigger] in_degree@[j]) as int == sum_sel(b, sel, j, nl) by { lemma_sum_sel_empty(b, j, nl); }
+            assert(degrees_ok(b, sel, in_degree@));
+        }
 
         // Load edges as default summaries.
-        for ports in self.edges.iter() {
-            for targets in ports.iter() {
-                for &target in targets.iter() {
-                    in_degree[index_of(&Location::from(target))] += 1;
+        let ne = self.edges.len();
+        for node in 0..ne
+            invariant
+                check_pre(b), b == *self, shape == builder_shape(b), nl == num_locations(shape), ne == b.edges@.len(),
+                offsets_ok(shape, offsets@),
+                degrees_ok(b, sel, in_degree@),
+                sel_is(shape, sel, 1, node as int, 0),
+        {
+            let outs = self.edges[node].len();
+            for output in 0..outs
+                invariant
+                    check_pre(b), b == *self, shape == builder_shape(b), nl == num_locations(shape), ne == b.edges@.len(), node < ne,
+                    outs == b.edges@[node as int]@.len(),
+                    offsets_ok(shape, offsets@),
+                    degrees_ok(b, sel, in_degree@),
+                    sel_is(shape, sel, 1, node as int, output as int),
+            {
+                let ghost src = Location { node, port: Port::Source(output) };
+                let ghost i = loc_index(shape, src);
+                let ghost sl = slots_from(b, i);
+                proof {
+                    assert(shape[node as int].1 == b.edges@[node as int]@.len());
+                    lemma_sel_insert(shape, sel, 1, node as int, output as int);
+                    lemma_loc_index_inverse(shape, src);
+                    assert(sl == b.edges@[node as int]@[output as int]@.map_values(|t: Target| loc_index(shape, Location { node: t.node, port: Port::Target(t.port) })));
+                    assert(sl.take(0) =~= Seq::<int>::empty());
+                    assert forall|j: int| 0 <= j < nl implies (#[trigger] in_degree@[j]) as int == sum_sel(b, sel, j, nl) + cnt(sl.take(0), j) by { lemma_cnt_empty(j); }
                 }
-            }
-        }
-
-        // Load default intra-node summaries.
-        for (index, summary) in self.nodes.iter().enumerate() {
-            for outputs in summary.iter() {
-                for (output, summaries) in outputs.iter_ports() {
-                    let source = Location::new_source(index, output);
-                    for summary in summaries.elements().iter() {
-                        if summary == &Default::default() {
-                            in_degree[index_of(&source)] += 1;
+                let ts = self.edges[node][output].len();
+                for k in 0..ts
+                    invariant
+                        check_pre(b), b == *self, shape == builder_shape(b), nl == num_locations(shape), ne == b.edges@.len(), node < ne,
+                        outs == b.edges@[node as int]@.len(), output < outs, ts == b.edges@[node as int]@[output as int]@.len(),
+                        offsets_ok(shape, offsets@),
+                        in_degree@.len() == nl, 0 <= i < nl, !sel.contains(i),
+                        src == (Location { node, port: Port::Source(output) }), i == loc_index(shape, src), sl == slots_from(b, i), sl.len() == ts,
+                        sl == b.edges@[node as int]@[output as int]@.map_values(|t: Target| loc_index(shape, Location { node: t.node, port: Port::Target(t.port) })),
+                        forall|j: int| 0 <= j < nl ==> (#[trigger] in_degree@[j]) as int == sum_sel(b, sel, j, nl) + cnt(sl.take(k as int), j),
+                        sel_is(shape, sel, 1, node as int, output as int),
+                {
+                    let target = self.edges[node][output][k];
+                    let tl = Location::new_target(target.node, target.port);
+                    proof {
+                        assert(Tracker::<T>::target_ok(shape, b.edges@[node as int]@[output as int]@[k as int]));
+                        assert(Tracker::<T>::loc_ok(shape, tl));
+                    }
+                    let index = self.index_of(&offsets, tl);
+                    let ghost t = loc_index(shape, tl);
+                    proof {
+                        lemma_loc_index_inverse(shape, tl);
+                        assert(sl[k as int] == t);
+                        assert(sl.take(k as int + 1) =~= sl.take(k as int).push(t));
+                    }
+                    match in_degree[index].checked_add(1) {
+                        Some(v) => {
+                            let ghost before = in_degree@;
+                            in_degree[index] = v;
+                            proof { lemma_load(b, sel, before, sl.take(k as int), t); }
                         }
+                        None => { return false; }
                     }
                 }
+                proof {
+                    assert(sl.take(ts as int) =~= sl);
+                    lemma_degrees_loaded(b, sel, in_degree@, i);
+                    sel = sel.insert(i);
+                }
             }
+            proof { lemma_sel_next_node(shape, sel, 1, node as int); }
         }
+        proof { lemma_sel_phase(shape, sel); }
+
+        // Load default intra-node summaries.
+        let nn = self.nodes.len();
+        for index in 0..nn
+            invariant
+                check_pre(b), b == *self, shape == builder_shape(b), nl == num_locations(shape), nn == b.nodes@.len(),
+                offsets_ok(shape, offsets@),
+                degrees_ok(b, sel, in_degree@),
+                sel_is(shape, sel, 2, index as int, 0),
+        {
+            let inputs = self.nodes[index].len();
+            for input in 0..inputs
+                invariant
+                    check_pre(b), b == *self, shape == builder_shape(b), nl == num_locations(shape), nn == b.nodes@.len(), index < nn,
+                    inputs == b.nodes@[index as int]@.len(),
+                    offsets_ok(shape, offsets@),
+                    degrees_ok(b, sel, in_degree@),
+                    sel_is(shape, sel, 2, index as int, input as int),
+            {
+                let ghost tgt = Location { node: index, port: Port::Target(input) };
+                let ghost i = loc_index(shape, tgt);
+                let ghost es = b.nodes@[index as int]@[input as int].spec_entries();
+                let ghost sl = slots_from(b, i);
+                proof {
+                    assert(shape[index as int].0 == b.nodes@[index as int]@.len());
+                    lemma_sel_insert(shape, sel, 2, index as int, input as int);
+                    lemma_loc_index_inverse(shape, tgt);
+                    assert(sl == entries_slots::<T::Summary, T>(shape, index as int, es, es.len() as int));
+                    assert(target_processed::<T::Summary, T>(shape, index as int, es, 0, 0) =~= Seq::<int>::empty());
+                    assert forall|j: int| 0 <= j < nl implies (#[trigger] in_degree@[j]) as int == sum_sel(b, sel, j, nl) + cnt(target_processed::<T::Summary, T>(shape, index as int, es, 0, 0), j) by { lemma_cnt_empty(j); }
+                }
+                let entries = self.nodes[index][input].entries();
+                let ne2 = entries.len();
+                for j2 in 0..ne2
+                    invariant
+                        check_pre(b), b == *self, shape == builder_shape(b), nl == num_locations(shape), nn == b.nodes@.len(), index < nn,
+                        inputs == b.nodes@[index as int]@.len(), input < inputs,
+                        entries@ == es, ne2 == es.len(), es == b.nodes@[index as int]@[input as int].spec_entries(),
+                        offsets_ok(shape, offsets@),
+                        in_degree@.len() == nl, 0 <= i < nl, !sel.contains(i),
+                        tgt == (Location { node: index, port: Port::Target(input) }), i == loc_index(shape, tgt), sl == slots_from(b, i),
+                        sl == entries_slots::<T::Summary, T>(shape, index as int, es, es.len() as int),
+                        forall|j: int| 0 <= j < nl ==> (#[trigger] in_degree@[j]) as int == sum_sel(b, sel, j, nl) + cnt(target_processed::<T::Summary, T>(shape, index as int, es, j2 as int, 0), j),
+                        sel_is(shape, sel, 2, index as int, input as int),
+                {
+                    let output = entries[j2].0;
+                    let source = Location::new_source(index, output);
+                    proof {
+                        assert(es[j2 as int].0 < shape[index as int].1);
+                        assert(Tracker::<T>::loc_ok(shape, source));
+                    }
+                    let sidx = self.index_of(&offsets, source);
+                    let ghost t = loc_index(shape, source);
+                    proof { lemma_loc_index_inverse(shape, source); }
+                    let elems = entries[j2].1.elements();
+                    let nm = elems.len();
+                    for m in 0..nm
+                        invariant
+                            check_pre(b), b == *self, shape == builder_shape(b), nl == num_locations(shape), nn == b.nodes@.len(), index < nn,
+                            inputs == b.nodes@[index as int]@.len(), input < inputs,
+                            entries@ == es, ne2 == es.len(), j2 < ne2, es == b.nodes@[index as int]@[input as int].spec_entries(),
+                            elems@ == es[j2 as int].1@, nm == elems@.len(), output == es[j2 as int].0,
+                            source == (Location { node: index, port: Port::Source(output) }), t == loc_index(shape, source), sidx == t,
+                            offsets_ok(shape, offsets@),
+                            in_degree@.len() == nl, 0 <= i < nl, !sel.contains(i), 0 <= t < nl,
+                            tgt == (Location { node: index, port: Port::Target(input) }), i == loc_index(shape, tgt), sl == slots_from(b, i),
+                            sl == entries_slots::<T::Summary, T>(shape, index as int, es, es.len() as int),
+                            forall|j: int| 0 <= j < nl ==> (#[trigger] in_degree@[j]) as int == sum_sel(b, sel, j, nl) + cnt(target_processed::<T::Summary, T>(shape, index as int, es, j2 as int, m as int), j),
+                            sel_is(shape, sel, 2, index as int, input as int),
+                    {
+                        if crate::ports::timely::shims::ghost::is_zero::<T, T::Summary>(&elems[m]) {
+                            proof {
+                                lemma_elem_slots_step::<T::Summary, T>(shape, index as int, output, elems@, m as int, t);
+                                assert(target_processed::<T::Summary, T>(shape, index as int, es, j2 as int, m as int + 1)
+                                    =~= target_processed::<T::Summary, T>(shape, index as int, es, j2 as int, m as int).push(t));
+                            }
+                            match in_degree[sidx].checked_add(1) {
+                                Some(v) => {
+                                    let ghost before = in_degree@;
+                                    in_degree[sidx] = v;
+                                    proof { lemma_load(b, sel, before, target_processed::<T::Summary, T>(shape, index as int, es, j2 as int, m as int), t); }
+                                }
+                                None => { return false; }
+                            }
+                        } else {
+                            proof {
+                                assert(target_processed::<T::Summary, T>(shape, index as int, es, j2 as int, m as int + 1)
+                                    =~= target_processed::<T::Summary, T>(shape, index as int, es, j2 as int, m as int));
+                            }
+                        }
+                    }
+                    proof {
+                        assert(target_processed::<T::Summary, T>(shape, index as int, es, j2 as int, nm as int)
+                            =~= target_processed::<T::Summary, T>(shape, index as int, es, j2 as int + 1, 0));
+                    }
+                }
+                proof {
+                    assert(target_processed::<T::Summary, T>(shape, index as int, es, ne2 as int, 0) =~= sl);
+                    lemma_degrees_loaded(b, sel, in_degree@, i);
+                    sel = sel.insert(i);
+                }
+            }
+            proof { lemma_sel_next_node(shape, sel, 2, index as int); }
+        }
+        proof { lemma_sel_full(shape, sel); }
 
         // A worklist of nodes that cannot be reached from the whole graph.
         // Initially this list contains locations with no incoming edges, but
         // as the algorithm develops we add to it any locations that can only
         // be reached by nodes that have been on this list.
-        let mut remaining = in_degree.iter().filter(|count| **count > 0).count();
-        let mut worklist = Vec::with_capacity(locations);
-        for (node, &(targets, sources)) in self.shape.iter().enumerate() {
-            for port in 0 .. targets {
+        // [port, T3] `in_degree.iter().filter(|count| **count > 0).count()` as a loop
+        let mut remaining: usize = 0;
+        for j in 0..locations
+            invariant in_degree@.len() == nl, locations as int == nl, remaining as int == pos_count(in_degree@.take(j as int)),
+        {
+            proof {
+                lemma_pos_count_le_len(in_degree@.take(j as int));
+                assert(in_degree@.take(j as int + 1) =~= in_degree@.take(j as int).push(in_degree@[j as int]));
+                lemma_pos_count_push(in_degree@.take(j as int), in_degree@[j as int]);
+            }
+            if in_degree[j] > 0 { remaining = remaining + 1; }
+        }
+        proof { assert(in_degree@.take(nl) =~= in_degree@); }
+        let mut worklist: Vec<Location> = Vec::with_capacity(locations);
+        for node in 0..ns
+            invariant
+                check_pre(b), b == *self, shape == builder_shape(b), nl == num_locations(shape), ns == b.shape@.len(),
+                offsets_ok(shape, offsets@), in_degree@.len() == nl,
+                wl_ok(shape, in_degree@, Set::<int>::empty(), worklist@),
+                wl_below(shape, worklist@, node_offset(shape, node as int)),
+                zeros_covered(shape, in_degree@, Set::<int>::empty(), worklist@, node_offset(shape, node as int)),
+        {
+            let (targets, sources) = self.shape[node];
+            proof {
+                assert(shape[node as int] == (targets as int, sources as int));
+                lemma_node_offset_mono(shape, node as int + 1, shape.len() as int);
+                assert(node_offset(shape, node as int + 1) == node_offset(shape, node as int) + targets + sources);
+            }
+            for port in 0..targets
+                invariant
+                    check_pre(b), b == *self, shape == builder_shape(b), nl == num_locations(shape), ns == b.shape@.len(), node < ns,
+                    shape[node as int] == (targets as int, sources as int),
+                    offsets_ok(shape, offsets@), in_degree@.len() == nl,
+                    wl_ok(shape, in_degree@, Set::<int>::empty(), worklist@),
+                    wl_below(shape, worklist@, node_offset(shape, node as int) + port),
+                    zeros_covered(shape, in_degree@, Set::<int>::empty(), worklist@, node_offset(shape, node as int) + port),
+            {
                 let location = Location::new_target(node, port);
-                if in_degree[index_of(&location)] == 0 { worklist.push(location); }
+                proof { assert(Tracker::<T>::loc_ok(shape, location)); lemma_loc_index_inverse(shape, location); }
+                let idx = self.index_of(&offsets, location);
+                proof { lemma_fill(shape, in_degree@, worklist@, location, idx as int); }
+                if in_degree[idx] == 0 { worklist.push(location); }
             }
-            for port in 0 .. sources {
+            for port in 0..sources
+                invariant
+                    check_pre(b), b == *self, shape == builder_shape(b), nl == num_locations(shape), ns == b.shape@.len(), node < ns,
+                    shape[node as int] == (targets as int, sources as int),
+                    offsets_ok(shape, offsets@), in_degree@.len() == nl,
+                    wl_ok(shape, in_degree@, Set::<int>::empty(), worklist@),
+                    wl_below(shape, worklist@, node_offset(shape, node as int) + targets + port),
+                    zeros_covered(shape, in_degree@, Set::<int>::empty(), worklist@, node_offset(shape, node as int) + targets + port),
+            {
                 let location = Location::new_source(node, port);
-                if in_degree[index_of(&location)] == 0 { worklist.push(location); }
+                proof { assert(Tracker::<T>::loc_ok(shape, location)); lemma_loc_index_inverse(shape, location); }
+                let idx = self.index_of(&offsets, location);
+                proof { lemma_fill(shape, in_degree@, worklist@, location, idx as int); }
+                if in_degree[idx] == 0 { worklist.push(location); }
             }
+        }
+        let ghost mut done: Set<int> = Set::empty();
+        let ghost mut order: Map<int, int> = Map::empty();
+        let ghost mut next: int = 0;
+        proof {
+            assert(node_offset(shape, ns as int) == nl);
+            assert(sel_complement(sel, done, nl));
+            assert(done_ok(in_degree@, done, order, next, nl));
+            assert(slots_ordered_done(b, done, order));
         }
 
         // Repeatedly remove nodes and update adjacent in-edges.
-        while let Some(Location { node, port }) = worklist.pop() {
-            match port {
+        // [port, T3] `while let Some(Location { node, port }) = worklist.pop()` as `while len > 0`
+        while worklist.len() > 0
+            invariant
+                check_pre(b), b == *self, shape == builder_shape(b), nl == num_locations(shape),
+                offsets_ok(shape, offsets@), in_degree@.len() == nl,
+                degrees_ok(b, sel, in_degree@), sel_complement(sel, done, nl),
+                wl_ok(shape, in_degree@, done, worklist@), zeros_covered(shape, in_degree@, done, worklist@, nl),
+                done_ok(in_degree@, done, order, next, nl), slots_ordered_done(b, done, order),
+                remaining as int == pos_count(in_degree@),
+        {
+            let ghost wl_before = worklist@;
+            let location = worklist.pop().unwrap();
+            let node = location.node;
+            let ghost i = loc_index(shape, location);
+            let ghost sl = slots_from(b, i);
+            proof {
+                assert(wl_before.last() == location);
+                assert(worklist@ =~= wl_before.drop_last());
+                lemma_pop(b, sel, in_degree@, done, order, next, wl_before, location);
+                done = done.insert(i);
+                order = order.insert(i, next);
+                next = next + 1;
+                lemma_degrees_minus_start(b, sel, in_degree@);
+                lemma_loc_index_inverse(shape, location);
+            }
+            match location.port {
                 Port::Source(port) => {
-                    for target in self.edges[node][port].iter() {
-                        let target = Location::from(*target);
-                        let index = index_of(&target);
-                        in_degree[index] -= 1;
-                        if in_degree[index] == 0 {
-                            remaining -= 1;
-                            worklist.push(target);
+                    proof {
+                        assert(sl == b.edges@[node as int]@[port as int]@.map_values(|t: Target| loc_index(shape, Location { node: t.node, port: Port::Target(t.port) })));
+                        assert(sl.take(0) =~= Seq::<int>::empty());
+                    }
+                    let ts = self.edges[node][port].len();
+                    for k in 0..ts
+                        invariant
+                            check_pre(b), b == *self, shape == builder_shape(b), nl == num_locations(shape),
+                            offsets_ok(shape, offsets@), in_degree@.len() == nl,
+                            node < b.edges@.len(), port < b.edges@[node as int]@.len(), ts == b.edges@[node as int]@[port as int]@.len(),
+                            0 <= i < nl, sel.contains(i), sl == slots_from(b, i), sl.len() == ts,
+                            sl == b.edges@[node as int]@[port as int]@.map_values(|t: Target| loc_index(shape, Location { node: t.node, port: Port::Target(t.port) })),
+                            degrees_minus(b, sel, in_degree@, sl.take(k as int)),
+                            wl_ok(shape, in_degree@, done, worklist@), zeros_covered(shape, in_degree@, done, worklist@, nl),
+                            done_ok(in_degree@, done, order, next, nl), slots_ordered_done(b, done, order),
+                            remaining as int == pos_count(in_degree@),
+                    {
+                        let target = self.edges[node][port][k];
+                        let tl = Location::new_target(target.node, target.port);
+                        proof {
+                            assert(Tracker::<T>::target_ok(shape, b.edges@[node as int]@[port as int]@[k as int]));
+                            assert(Tracker::<T>::loc_ok(shape, tl));
                         }
+                        let index = self.index_of(&offsets, tl);
+                        let ghost t = loc_index(shape, tl);
+                        let ghost before = in_degree@;
+                        proof {
+                            lemma_loc_index_inverse(shape, tl);
+                            assert(sl[k as int] == t);
+                            assert(sl.take(k as int + 1) =~= sl.take(k as int).push(t));
+                            lemma_cnt_take_le(sl, k as int + 1, t);
+                            lemma_charge(b, sel, before, i, sl.take(k as int), t);
+                            lemma_charge_wl(shape, before, done, order, next, nl, worklist@, tl);
+                            lemma_pos_count_update(before, t, (before[t] - 1) as usize);
+                            lemma_pos_count_nonneg(before.update(t, (before[t] - 1) as usize));
+                        }
+                        let v = in_degree[index] - 1;
+                        in_degree[index] = v;
+                        if v == 0 {
+                            remaining = remaining - 1;
+                            worklist.push(tl);
+                        }
+                    }
+                    proof {
+                        assert(sl.take(ts as int) =~= sl);
+                        lemma_degrees_minus_end(b, sel, in_degree@, i);
+                        sel = sel.remove(i);
                     }
                 },
                 Port::Target(port) => {
-                    for (output, summaries) in self.nodes[node][port].iter_ports() {
+                    let ghost es = b.nodes@[node as int]@[port as int].spec_entries();
+                    proof {
+                        assert(sl == entries_slots::<T::Summary, T>(shape, node as int, es, es.len() as int));
+                        assert(target_processed::<T::Summary, T>(shape, node as int, es, 0, 0) =~= Seq::<int>::empty());
+                    }
+                    let entries = self.nodes[node][port].entries();
+                    let ne2 = entries.len();
+                    for j2 in 0..ne2
+                        invariant
+                            check_pre(b), b == *self, shape == builder_shape(b), nl == num_locations(shape),
+                            offsets_ok(shape, offsets@), in_degree@.len() == nl,
+                            node < b.nodes@.len(), port < b.nodes@[node as int]@.len(),
+                            entries@ == es, ne2 == es.len(), es == b.nodes@[node as int]@[port as int].spec_entries(),
+                            0 <= i < nl, sel.contains(i), sl == slots_from(b, i),
+                            sl == entries_slots::<T::Summary, T>(shape, node as int, es, es.len() as int),
+                            degrees_minus(b, sel, in_degree@, target_processed::<T::Summary, T>(shape, node as int, es, j2 as int, 0)),
+                            wl_ok(shape, in_degree@, done, worklist@), zeros_covered(shape, in_degree@, done, worklist@, nl),
+                            done_ok(in_degree@, done, order, next, nl), slots_ordered_done(b, done, order),
+                            remaining as int == pos_count(in_degree@),
+                    {
+                        let output = entries[j2].0;
                         let source = Location::new_source(node, output);
-                        let index = index_of(&source);
-                        for summary in summaries.elements().iter() {
-                            if summary == &Default::default() {
-                                in_degree[index] -= 1;
-                                if in_degree[index] == 0 {
-                                    remaining -= 1;
+                        proof {
+                            assert(es[j2 as int].0 < shape[node as int].1);
+                            assert(Tracker::<T>::loc_ok(shape, source));
+                        }
+                        let sidx = self.index_of(&offsets, source);
+                        let ghost t = loc_index(shape, source);
+                        proof { lemma_loc_index_inverse(shape, source); }
+                        let elems = entries[j2].1.elements();
+                        let nm = elems.len();
+                        for m in 0..nm
+                            invariant
+                                check_pre(b), b == *self, shape == builder_shape(b), nl == num_locations(shape),
+                                offsets_ok(shape, offsets@), in_degree@.len() == nl,
+                                node < b.nodes@.len(), port < b.nodes@[node as int]@.len(),
+                                entries@ == es, ne2 == es.len(), j2 < ne2, es == b.nodes@[node as int]@[port as int].spec_entries(),
+                                elems@ == es[j2 as int].1@, nm == elems@.len(), output == es[j2 as int].0,
+                                source == (Location { node, port: Port::Source(output) }), t == loc_index(shape, source), sidx == t, 0 <= t < nl,
+                                0 <= i < nl, sel.contains(i), sl == slots_from(b, i),
+                                sl == entries_slots::<T::Summary, T>(shape, node as int, es, es.len() as int),
+                                degrees_minus(b, sel, in_degree@, target_processed::<T::Summary, T>(shape, node as int, es, j2 as int, m as int)),
+                                wl_ok(shape, in_degree@, done, worklist@), zeros_covered(shape, in_degree@, done, worklist@, nl),
+                                done_ok(in_degree@, done, order, next, nl), slots_ordered_done(b, done, order),
+                                remaining as int == pos_count(in_degree@),
+                        {
+                            if crate::ports::timely::shims::ghost::is_zero::<T, T::Summary>(&elems[m]) {
+                                let ghost before = in_degree@;
+                                let ghost processed = target_processed::<T::Summary, T>(shape, node as int, es, j2 as int, m as int);
+                                proof {
+                                    lemma_elem_slots_step::<T::Summary, T>(shape, node as int, output, elems@, m as int, t);
+                                    assert(target_processed::<T::Summary, T>(shape, node as int, es, j2 as int, m as int + 1) =~= processed.push(t));
+                                    lemma_target_processed_le::<T::Summary, T>(shape, node as int, es, j2 as int, m as int + 1, t);
+                                    lemma_charge(b, sel, before, i, processed, t);
+                                    lemma_charge_wl(shape, before, done, order, next, nl, worklist@, source);
+                                    lemma_pos_count_update(before, t, (before[t] - 1) as usize);
+                                    lemma_pos_count_nonneg(before.update(t, (before[t] - 1) as usize));
+                                }
+                                let v = in_degree[sidx] - 1;
+                                in_degree[sidx] = v;
+                                if v == 0 {
+                                    remaining = remaining - 1;
                                     worklist.push(source);
+                                }
+                            } else {
+                                proof {
+                                    assert(target_processed::<T::Summary, T>(shape, node as int, es, j2 as int, m as int + 1)
+                                        =~= target_processed::<T::Summary, T>(shape, node as int, es, j2 as int, m as int));
                                 }
                             }
                         }
+                        proof {
+                            assert(target_processed::<T::Summary, T>(shape, node as int, es, j2 as int, nm as int)
+                                =~= target_processed::<T::Summary, T>(shape, node as int, es, j2 as int + 1, 0));
+                        }
+                    }
+                    proof {
+                        assert(target_processed::<T::Summary, T>(shape, node as int, es, ne2 as int, 0) =~= sl);
+                        lemma_degrees_minus_end(b, sel, in_degree@, i);
+                        sel = sel.remove(i);
                     }
                 },
             }
         }
 
         // Acyclic graphs should drain every positive in-degree to zero.
+        proof {
+            if remaining == 0 && laws_hold::<T>() {
+                lemma_all_done(b, in_degree@, done, order, worklist@);
+                lemma_order_no_zero_path(b, order);
+            }
+        }
         remaining == 0
     }
+
+    /// [port, G1, T23] `index_of`: a location's index from the per-node offsets (the closure of
+    /// `is_acyclic`, as a method so that it carries its contract).
+    fn index_of(&self, offsets: &Vec<usize>, location: Location) -> (r: usize)
+        requires
+            check_pre(*self), offsets_ok(builder_shape(*self), offsets@),
+            Tracker::<T>::loc_ok(builder_shape(*self), location),
+        ensures r as int == loc_index(builder_shape(*self), location),
+    {
+        let ghost shape = builder_shape(*self);
+        proof {
+            lemma_node_offset_mono(shape, 0, location.node as int);
+            lemma_node_offset_mono(shape, location.node as int + 1, shape.len() as int);
+            assert(node_offset(shape, location.node as int + 1) == node_offset(shape, location.node as int) + shape[location.node as int].0 + shape[location.node as int].1);
+            assert(shape[location.node as int] == (self.shape@[location.node as int].0 as int, self.shape@[location.node as int].1 as int));
+        }
+        let (targets, _) = self.shape[location.node];
+        match location.port {
+            Port::Target(port) => offsets[location.node] + port,
+            Port::Source(port) => offsets[location.node] + targets + port,
+        }
+    }
+}
+
+/// [G1] The gate's refusal: construction stops here, where the original printed its two lines
+/// and went on. Trusted: it does not return.
+#[verifier::external_body]
+fn refuse_zero_cycle<T: Timestamp>(builder: &Builder<T>) -> !
+    ensures false,
+{
+    println!("Cycle detected without timestamp increment");
+    println!("{:?}", builder);
+    std::process::abort()
 }
 
 impl<T: Timestamp> Default for Builder<T> {
@@ -575,6 +1013,8 @@ pub struct Tracker<T:Timestamp> {
     trace: Ghost<Seq<PConfig<T>>>,
     exact: Ghost<bool>,
     guarded: Ghost<bool>,
+    // [G1] Ghost: whether the gated `build` checked the graph for zero cycles (`acyclic_ok`).
+    acyclic: Ghost<bool>,
 }
 
 /// Target and source information for each operator.
@@ -1112,8 +1552,21 @@ impl<T: Timestamp> Tracker<T> {
         self.spec_edges().spec_entries(n, o)
     }
 
+    /// [G1] Whether the gated `build` checked this tracker's graph.
+    pub closed spec fn spec_acyclic(&self) -> bool { self.acyclic@ }
+
+    /// [G1] What the flag stands for.
+    pub proof fn lemma_acyclic_flag(&self)
+        requires self.wf(), self.spec_acyclic(), laws_hold::<T>(),
+        ensures no_zero_path(dataflow_of(*self)),
+    {
+        reveal(acyclic_flag_ok);
+        assert(dataflow_of(*self) == dataflow_of_parts::<T>(self.shape(), self.nodes, self.edges));
+    }
+
     pub closed spec fn wf(&self) -> bool {
         let shape = Self::shape_of(self.per_operator@);
+        &&& acyclic_flag_ok::<T>(self.acyclic@, shape, self.nodes, self.edges)
         &&& self.frame_ok(shape)
         &&& forall|n: int| 0 <= n < self.per_operator@.len() ==> (#[trigger] self.per_operator@[n]).wf()
         &&& forall|i: int| 0 <= i < self.target_changes@.len() ==> Self::target_ok(shape, (#[trigger] self.target_changes@[i]).0.0)
@@ -1362,6 +1815,7 @@ impl<T:Timestamp> Tracker<T> {
             trace: Ghost::assume_new(),
             exact: Ghost::assume_new(),
             guarded: Ghost::assume_new(),
+            acyclic: Ghost(false),
         };
 
         (tracker, builder_summary)

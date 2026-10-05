@@ -49,6 +49,7 @@ use crate::protocol::Timely::propagate::{frontier_mset, frontier_changes};
 use crate::protocol::Timely::zmset::lemma_sub_wf;
 use crate::ports::timely::compose::init_view;
 use crate::ports::timely::alpha::{builder_dataflow, builder_shape, tables_of, stash_edges, lemma_builder_dataflow};
+use crate::ports::timely::acyclic::check_pre;
 use crate::ports::timely::progress::timestamp::Refines;
 
 use crate::ports::timely::shims::worker::ProgressMode;
@@ -412,6 +413,22 @@ where
         dataflow_of(self.pointstamp_tracker)
     }
 
+    /// [G1] The scope's graph passed the gated constructor's zero-cycle check.
+    pub closed spec fn acyclic(&self) -> bool {
+        self.pointstamp_tracker.spec_acyclic()
+    }
+
+    /// [G1] The model's `no_zero_cycle` for the scope's graph: the gate's check (no proper cycle
+    /// sums to zero) and the strict-advance law of the timestamp type.
+    pub proof fn lemma_scope_no_zero_cycle(&self)
+        requires self.wf(), self.acyclic(), laws_hold::<TInner>(), crate::ports::timely::acyclic::advance_law::<TInner>(),
+        ensures self.dataflow().no_zero_cycle(),
+    {
+        let tr = self.pointstamp_tracker;
+        tr.lemma_acyclic_flag();
+        crate::ports::timely::acyclic::lemma_no_zero_cycle::<TInner>(self.dataflow());
+    }
+
     /// [D3] The configuration gate (roadmap §3.1): the root scope (no ports at child 0, so no
     /// pointstamp leaves for the parent) with local children only (every child's progress goes
     /// through the pre-exchange buffer).
@@ -595,6 +612,8 @@ where
             r.logs(), r.spec_log().len() == 0, r.spec_views().len() == 1, r.spec_seg_ends().len() == 0, r.spec_exact(),
             // [D3] the scope's dataflow is its tracker's (the field is stored as given)
             r.dataflow() == dataflow_of(pointstamp_tracker),
+            // [G1] the tracker's check flag is stored as given (it is `build_tracker`'s tracker)
+            r.acyclic() == pointstamp_tracker.spec_acyclic(),
             // [D4, G13] trusted: no records yet (`build` passes fresh buffers and a fresh tracker,
             // G11), so the log's first view is the initial view with no records
             r.spec_records() == ZMset::<(int, TInner)>::empty(), r.init_ready(),
@@ -1723,6 +1742,24 @@ spec fn edge_ok<T: Timestamp>(cs: Seq<PerOperatorState<T>>, e: (Source, Target))
     &&& e.1.node < cs.len() && e.1.port < cs[e.1.node as int].inputs
 }
 
+/// [G1] An entry of `stash_edges(stash, n, o)` is the target of a stashed edge from `(n, o)`.
+proof fn lemma_stash_edges_mem(stash: Seq<(Source, Target)>, n: int, o: int, k: int)
+    requires 0 <= k < stash_edges(stash, n, o).len(),
+    ensures exists|x: int| 0 <= x < stash.len() && stash[x].0.node == n && stash[x].0.port == o && #[trigger] stash[x].1 == stash_edges(stash, n, o)[k],
+    decreases stash.len(),
+{
+    let rest = stash_edges(stash.drop_last(), n, o);
+    let e = stash.last();
+    if e.0.node == n && e.0.port == o && k == rest.len() {
+        assert(stash[stash.len() - 1].1 == stash_edges(stash, n, o)[k]);
+    } else {
+        lemma_stash_edges_mem(stash.drop_last(), n, o, k);
+        let x = choose|x: int| 0 <= x < stash.drop_last().len() && stash.drop_last()[x].0.node == n && stash.drop_last()[x].0.port == o && #[trigger] stash.drop_last()[x].1 == rest[k];
+        assert(stash[x] == stash.drop_last()[x]);
+        assert(stash[x].1 == stash_edges(stash, n, o)[k]);
+    }
+}
+
 /// [port, D3, T17] The lines of `SubgraphBuilder::build` that fill the reachability builder and
 /// build the tracker, as one function inside `verus!` so that they carry a contract: the
 /// tracker refines the spec from its initial configuration (G11) and its dataflow is the graph
@@ -1744,8 +1781,12 @@ fn build_tracker<T: Timestamp>(
         forall|n: int| 1 <= n < old(children)@.len() ==> (#[trigger] old(children)@[n]).summary_ok(),
         forall|n: int| 0 <= n < old(children)@.len() ==> (#[trigger] old(children)@[n]).edges@.len() == old(children)@[n].outputs,
         forall|k: int| 0 <= k < edge_stash@.len() ==> edge_ok(old(children)@, #[trigger] edge_stash@[k]),
+        // [G1, G14] the locations are countable in a `usize` (the check's in-degree table)
+        num_locations(children_shape(old(children)@)) <= usize::MAX,
     ensures
         r.0.wf(), r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(), r.0.spec_trace().len() == 1,
+        // [G1] the gated `build` checked the graph: no cycle of zero summaries
+        r.0.spec_acyclic(),
         r.2@.wf(), tables_of(r.0, r.2@),
         dataflow_of(r.0) == builder_dataflow(r.2@),
         builder_shape(r.2@) == children_shape(old(children)@),
@@ -1861,6 +1902,18 @@ fn build_tracker<T: Timestamp>(
     }
 
     let ghost b = builder;
+    proof {
+        // [G1] what the gated `build` needs: index bounds and edges in range (each stashed edge
+        // names an existing input, G14)
+        assert(builder_shape(b) =~= children_shape(old(children)@));
+        assert forall|n: int, o: int, k: int| 0 <= n < builder_shape(b).len() && 0 <= o < builder_shape(b)[n].1 && 0 <= k < b.edges@[n]@[o]@.len()
+            implies Tracker::<T>::target_ok(builder_shape(b), #[trigger] b.edges@[n]@[o]@[k]) by {
+            lemma_stash_edges_mem(edge_stash@, n, o, k);
+            let x = choose|x: int| 0 <= x < edge_stash@.len() && edge_stash@[x].0.node == n && edge_stash@[x].0.port == o && #[trigger] edge_stash@[x].1 == stash_edges(edge_stash@, n, o)[k];
+            assert(edge_ok(old(children)@, edge_stash@[x]));
+        }
+        assert(check_pre(b));
+    }
     let (tracker, scope_summary) = builder.build(logger);
     proof {
         assert(crate::ports::timely::refine::structural(tracker));
