@@ -20,6 +20,16 @@ impl Bytes {
     { Bytes(data.to_vec()) }
 }
 
+impl vstd::std_specs::convert::FromSpecImpl<Vec<u8>> for Bytes {
+    open spec fn obeys_from_spec() -> bool { false } // specified by its own `ensures`
+    uninterp spec fn from_spec(v: Vec<u8>) -> Bytes;
+}
+impl From<Vec<u8>> for Bytes {
+    fn from(v: Vec<u8>) -> (r: Bytes)
+        ensures r@ == v@,
+    { Bytes(v) }
+}
+
 } // verus!
 
 impl Bytes {
@@ -28,7 +38,6 @@ impl Bytes {
     pub fn len(&self) -> usize { self.0.len() }
     pub fn is_empty(&self) -> bool { self.0.is_empty() }
 }
-impl From<Vec<u8>> for Bytes { fn from(v: Vec<u8>) -> Bytes { Bytes(v) } }
 impl From<Bytes> for Vec<u8> { fn from(b: Bytes) -> Vec<u8> { b.0 } }
 impl std::ops::Deref for Bytes { type Target = [u8]; fn deref(&self) -> &[u8] { &self.0 } }
 impl AsRef<[u8]> for Bytes { fn as_ref(&self) -> &[u8] { &self.0 } }

@@ -188,6 +188,7 @@ a `[port, K2, ...]` comment at the site. Not-yet-verified functions inside a `ve
 | 1 | `shims/{web_time, bytes, libp2p_identity, libp2p_core}.rs`, `record.rs` | `Instant`, `Bytes`, `PeerId`, `Multihash`, `Multiaddr`; `Key` (view: its bytes), `Record`, `ProviderRecord` | both `is_expired`: `self.expires.is_some_and(\|t\| now >= t)` → the same test as a `match` (T3), contract `expired_at` | 8 |
 | 2 | `shims/{sha2, smallvec, std_specs}.rs`, `kbucket/key.rs`, `record/store.rs`, `record/store/memory.rs` | the digest `Array`, `SmallVec`; `kbucket::Key<T>` (`preimage`, `into_preimage` verified; `new`, `distance`, `hashed_bytes`, `for_distance` external), `KeyBytes` (opaque); the store's `Result` and `Error`; `MemoryStore`, `MemoryStoreConfig` | T13-shell for `put`, `remove`, `add_provider`, `providers`, `remove_provider`; in `add_provider`, `for p in providers.iter_mut()` → an index loop (`*p = record` → `providers[i] = record`, `self.provided.remove(p)` → `remove(&providers[i])`); in `providers`, `map_or_else(Vec::new, \|ps\| ..)` → a `match`; in `remove_provider`, `iter().position(..)` → an index search with `break` | 9 (+7 shim) |
 | 3 | `shims/{web_time, futures_timer, std_specs}.rs`, `record/store.rs`, `jobs.rs` | `Instant + Duration` (`AddSpecImpl`: defined when `instant_add_ok`, result `instant_add`, `ticks` advance by `dur_ticks`, trusted axiom), `Delay` (opaque, `delay_fired`; a positive delay is not fired when created), `Context`, `Poll`, `Cow::into_owned` (signature-level), `abort`; the `RecordStore` trait; `PeriodicJob`, `PutRecordJob`, `AddProviderJob` (`check_ready` `external_body` under a contract, KG6) | both `assert!(!self.inner.check_ready(cx, now))` → `if .. { abort(..) }` (an abort, `requires false`); the snapshot chains `records().filter_map(..).collect().into_iter()` and `provided().map(..).collect().into_iter()` → `while let` loops over the same iterator into the same vector (T3); `for r in records` / `for r in keys` → `while let` (T3); `is_some_and`, `or_else`, `map` on options → `match` (T3); contracts: `new` requires a positive bounded interval, `poll` requires `wf` and a clock reading, ensures `wf` | 9 (+2 store) |
+| 4 | `shims/{bytes, web_time, std_specs, libp2p_identity}.rs`, `record.rs`, `generated/dht.pb.rs`, `protocol.rs` | `Bytes::from`, `Instant - Instant` (std and `web_time` saturate at zero: no precondition), `Duration::{from_secs, as_secs}`, `io::Error` (opaque), `PeerId::{from_bytes, to_bytes}` (`external_body`, by `peer_bytes`); `Key::to_vec` (`external_body`), `From<Vec<u8>> for Key`; the wire `proto::Record`; `record_from_proto`, `record_to_proto` (the TTL conversion, KG7's exception) | `.map(Some)` → `.map(\|p\| Some(p))` and `\|_\|` → `\|_e\|` (T3: Verus takes neither a constructor as a function value nor a pattern parameter); `invalid_data` stays outside `verus!` (its bound is a `dyn` of three traits) and the verified code calls it through `invalid_data_msg(&'static str)` (T9-call) | 2 |
 
 Step 3 is the first K2 obligation that the unmodified code does not discharge on its own: the jobs' `abort`
 needs `dur_ticks(interval) > 0`, which the public `Config` setters do not ensure. Recorded as KAD-11 in
@@ -198,6 +199,13 @@ have no measure and use `#[verifier::exec_allows_no_decreases_clause]` (terminat
 
 After step 3, `scripts/port_diff_kad.sh` reports 97.6% of the upstream lines verbatim (`jobs.rs` 90.4%); the
 crate builds with 0 errors.
+
+Step 4 discharges with no new precondition: `Instant::now() + Duration::from_secs(ttl as u64)` needs only that
+`u32::MAX` seconds can be added to a clock reading (`from_secs`'s trusted contract, KG3), and `record_to_proto`'s
+`t - now` cannot panic. KAD-05 (a sub-second lifetime sent as "never expires") is a functional property and
+waits for K3's contract on `record_to_proto`. Two `From` impls entered `verus!` here (`Bytes`, `Key`); vstd extends `From` with `FromSpecImpl`, so each says
+`obeys_from_spec() == false` and is specified by its own `ensures`. After step 4: 45 items over the K2 modules,
+0 errors.
 
 ### 4.4 The port's own files
 

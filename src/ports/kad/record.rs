@@ -52,19 +52,23 @@ impl View for Key {
     closed spec fn view(&self) -> Seq<u8> { self.0@ }
 }
 
-} // verus! [port, K2]
-
 impl Key {
     /// Creates a new key from the bytes of the input.
+    #[verifier::external] // [port, K2] generic over `AsRef`, not called from verified code yet
     pub fn new<K: AsRef<[u8]>>(key: &K) -> Self {
         Key(Bytes::copy_from_slice(key.as_ref()))
     }
 
     /// Copies the bytes of the key into a new vector.
-    pub fn to_vec(&self) -> Vec<u8> {
+    #[verifier::external_body] // [port, K2] reads `Bytes` through `Deref` (a shim); no exec obligation
+    pub fn to_vec(&self) -> (r: Vec<u8>)
+        ensures r@ == self@,
+    {
         Vec::from(&self.0[..])
     }
 }
+
+} // verus! [port, K2]
 
 impl Borrow<[u8]> for Key {
     fn borrow(&self) -> &[u8] {
@@ -78,11 +82,20 @@ impl AsRef<[u8]> for Key {
     }
 }
 
+verus! { // [port, K2]
+// [port, K2] vstd's `From` extension: this impl is specified by its own `ensures`
+impl vstd::std_specs::convert::FromSpecImpl<Vec<u8>> for Key {
+    open spec fn obeys_from_spec() -> bool { false }
+    uninterp spec fn from_spec(v: Vec<u8>) -> Key;
+}
 impl From<Vec<u8>> for Key {
-    fn from(v: Vec<u8>) -> Key {
+    fn from(v: Vec<u8>) -> (r: Key)
+        ensures r@ == v@, // [port, K2] contract
+    {
         Key(Bytes::from(v))
     }
 }
+} // verus! [port, K2]
 
 impl<const S: usize> From<Multihash<S>> for Key {
     fn from(m: Multihash<S>) -> Key {

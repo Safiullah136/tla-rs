@@ -75,6 +75,21 @@ impl std::ops::Add<Duration> for Instant {
     fn add(self, d: Duration) -> (r: Instant) { Instant(self.0 + d) }
 }
 
+/// `later - earlier` as a duration. std saturates at zero (since Rust 1.60), as does `web_time`, so
+/// the subtraction has no precondition.
+pub uninterp spec fn instant_sub(i: Instant, j: Instant) -> Duration;
+
+impl vstd::std_specs::ops::SubSpecImpl<Instant> for Instant {
+    open spec fn obeys_sub_spec() -> bool { true }
+    open spec fn sub_req(self, rhs: Instant) -> bool { true }
+    open spec fn sub_spec(self, rhs: Instant) -> Duration { instant_sub(self, rhs) }
+}
+impl std::ops::Sub<Instant> for Instant {
+    type Output = Duration;
+    #[verifier::external_body]
+    fn sub(self, other: Instant) -> Duration { self.0 - other.0 }
+}
+
 } // verus!
 
 impl Ord for Instant {
@@ -91,10 +106,6 @@ impl Instant {
 impl std::ops::Sub<Duration> for Instant {
     type Output = Instant;
     fn sub(self, d: Duration) -> Instant { Instant(self.0 - d) }
-}
-impl std::ops::Sub<Instant> for Instant {
-    type Output = Duration;
-    fn sub(self, other: Instant) -> Duration { self.0 - other.0 }
 }
 impl std::ops::AddAssign<Duration> for Instant {
     fn add_assign(&mut self, d: Duration) { self.0 += d }

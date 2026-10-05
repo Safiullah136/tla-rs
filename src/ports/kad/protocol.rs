@@ -43,6 +43,7 @@ use crate::ports::kad::shims::libp2p_identity::PeerId;
 use crate::ports::kad::shims::libp2p_swarm::StreamProtocol;
 use crate::ports::kad::shims::tracing::debug;
 use crate::ports::kad::shims::web_time::Instant;
+use vstd::prelude::*; // [port, K2]
 
 use crate::ports::kad::{
     proto,
@@ -566,14 +567,16 @@ fn proto_to_resp_msg(message: proto::Message) -> Result<KadResponseMsg, io::Erro
     }
 }
 
+verus! { // [port, K2] the record TTL conversion (KG7's exception to the trusted codec)
+
 fn record_from_proto(record: proto::Record) -> Result<Record, io::Error> {
     let key = record::Key::from(record.key);
     let value = record.value;
 
     let publisher = if !record.publisher.is_empty() {
         PeerId::from_bytes(&record.publisher)
-            .map(Some)
-            .map_err(|_| invalid_data("Invalid publisher peer ID."))?
+            .map(|p| Some(p)) // [port, K2, T3] `.map(Some)`: a constructor as a function value -> a closure
+            .map_err(|_e| invalid_data_msg("Invalid publisher peer ID."))? // [port, K2, T3] `|_|` -> `|_e|`
     } else {
         None
     };
@@ -611,6 +614,15 @@ fn record_to_proto(record: Record) -> proto::Record {
         time_received: String::new(),
     }
 }
+
+// [port, K2, T9-call] `invalid_data` stays outside `verus!` (its bound names a `dyn` of several
+// traits); the verified conversion calls it through this forward, at a message
+#[verifier::external_body]
+fn invalid_data_msg(e: &'static str) -> io::Error {
+    invalid_data(e)
+}
+
+} // verus! [port, K2]
 
 /// Creates an `io::Error` with `io::ErrorKind::InvalidData`.
 fn invalid_data<E>(e: E) -> io::Error

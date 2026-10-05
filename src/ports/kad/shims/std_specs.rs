@@ -19,6 +19,18 @@ pub assume_specification<'a, 'b, B: ?Sized + ToOwned>[ <std::borrow::Cow<'a, B> 
 pub assume_specification<'a, B: ?Sized + ToOwned>[ std::borrow::Cow::<'a, B>::into_owned ](
     c: std::borrow::Cow<'a, B>) -> <B as ToOwned>::Owned;
 
+/// `Duration::from_secs`. Trusted (KG3): a duration of at most `u32::MAX` seconds (about 136 years)
+/// can be added to a clock reading without overflow, which holds for std's and `web_time`'s `Instant`.
+pub assume_specification[ std::time::Duration::from_secs ](secs: u64) -> (r: std::time::Duration)
+    ensures secs <= u32::MAX ==> super::web_time::bounded_dur(r);
+
+/// `Duration::as_secs` (signature-level in K2).
+pub assume_specification[ std::time::Duration::as_secs ](d: &std::time::Duration) -> u64;
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExIoError(std::io::Error);
+
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExContext<'a>(std::task::Context<'a>);

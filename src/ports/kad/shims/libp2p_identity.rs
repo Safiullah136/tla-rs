@@ -24,10 +24,24 @@ impl PartialEq for PeerId {
 }
 impl Eq for PeerId {}
 
-} // verus!
+impl PeerId {
+    #[verifier::external_body]
+    pub fn from_bytes(data: &[u8]) -> (r: Result<PeerId, ParseError>)
+        ensures r matches Ok(p) ==> peer_bytes(p) == data@,
+    {
+        PeerId::from_multihash(Multihash::from_bytes(data).map_err(|_| ParseError)?).map_err(|_| ParseError)
+    }
+    #[verifier::external_body]
+    pub fn to_bytes(self) -> (r: Vec<u8>)
+        ensures r@ == peer_bytes(self),
+    { self.multihash.to_bytes() }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError;
+
+} // verus!
+
 impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "invalid peer id") }
 }
@@ -44,10 +58,6 @@ impl PeerId {
             _ => Err(multihash),
         }
     }
-    pub fn from_bytes(data: &[u8]) -> Result<PeerId, ParseError> {
-        PeerId::from_multihash(Multihash::from_bytes(data).map_err(|_| ParseError)?).map_err(|_| ParseError)
-    }
-    pub fn to_bytes(self) -> Vec<u8> { self.multihash.to_bytes() }
     /// A peer id from 32 random bytes under the identity hash, as the crate's `PeerId::random` does.
     pub fn random() -> PeerId {
         let peer_id = super::rand::random::<[u8; 32]>();
