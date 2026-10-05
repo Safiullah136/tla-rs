@@ -90,7 +90,7 @@ use crate::ports::timely::progress::{Source, Target};
 use crate::ports::timely::progress::ChangeBatch;
 use crate::ports::timely::progress::{Location, Port};
 use crate::ports::timely::progress::operate::{Connectivity, PortConnectivity, PortConnectivityBuilder};
-use crate::ports::timely::progress::frontier::{Antichain, MutableAntichain};
+use crate::ports::timely::progress::frontier::{Antichain, MutableAntichain, dom_in};
 use crate::ports::timely::progress::timestamp::PathSummary;
 use crate::ports::timely::shims::smallvec::SmallVec;
 use vstd::prelude::*;
@@ -110,6 +110,9 @@ use crate::ports::timely::alpha::{lemma_key_laws_target, lemma_key_laws_source, 
 use crate::ports::timely::refine::{pushes_since, tag_loc, lemma_pushes_run, lemma_pushes_since_refl, lemma_pushes_since_trans, lemma_pushes_since_same};
 use crate::ports::timely::alpha::{builder_shape, builder_dataflow, lemma_index_loc_inverse};
 use crate::ports::timely::outputs::{builder_pre, shape_bounds, edges_ok, table_sound, output_loc, sum_ok, loc_part, todo_locs, props_locs, todo_ok, props_ok, acc_ok, rows_ok, rev_ok, lemma_builder_dataflow_wf, lemma_internal_in_graph, lemma_edge_in_graph, lemma_is_path_sum_step, lemma_conn_summaries_mem, lemma_acc_ok_add, lemma_acc_ok_perm, lemma_table_sound_from_rows, lemma_order_po_summary, lemma_props_perm};
+use crate::ports::timely::alpha::conn_summaries;
+use crate::ports::timely::order::PartialOrder;
+use crate::ports::timely::outputs::{table_complete, single_source, node0_blank, acc_dom, props_dom, todo_has, elem_in, dom_of_acc, dom_of_props, no_props, no_todo, prefix_of, expanded, acc_closed, seeds_closed, rev_entry, rev_prefix, rev_complete, seeds_prefix, acc_covered, elems_from, props_covered, inputs_walked, entries_walked, elems_walked, rows_has, rows_cover, lemma_push_keeps_contains, lemma_conn_summaries_rev, lemma_acc_dom_up, lemma_acc_dom_mono, lemma_acc_covered_trans, lemma_acc_step_covered, lemma_acc_push_covered, lemma_acc_perm_facts, lemma_acc_refl, lemma_dom_in_trans, lemma_todo_has_grow, lemma_props_dom_grow, lemma_props_dom_perm, lemma_expanded_source, lemma_expanded_target, lemma_expanded_props_to_acc, lemma_expanded_props_perm, lemma_expanded_props_grow, lemma_closed_transfer, lemma_table_complete_from_rows, lemma_batch_step, lemma_insert_covered, lemma_insert_provenance, lemma_insert_elems};
 use crate::ports::timely::progress::operate::conn_refines;
 use crate::protocol::Timely::graph::{lemma_path_empty, lemma_plus_zero};
 use crate::protocol::Timely::combined::{cm_all, propagate_chain, propagate_step, propagate_all as spec_propagate_all};
@@ -2710,7 +2713,9 @@ impl<K: Ord, V> BinaryRuns<K, V> {
 #[verifier::exec_allows_no_decreases_clause]
 fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, PortConnectivity<T::Summary>)>, Ghost<bool>))
     requires builder_pre(*builder),
-    ensures laws_hold::<T>() ==> table_sound(*builder, r.0@),
+    ensures
+        laws_hold::<T>() ==> table_sound(*builder, r.0@),
+        laws_hold::<T>() && single_source(*builder) && node0_blank(*builder) && r.1@ ==> table_complete(*builder, r.0@),
 {
     let ghost b = *builder;
     let ghost g = builder_dataflow(b);
@@ -2718,6 +2723,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
     let ghost lh = laws_hold::<T>();
     proof { if lh { lemma_builder_dataflow_wf(b); } }
     let ghost mut exact: bool = true;
+    let ghost ss = single_source(b);
 
     // A reverse edge map, to allow us to walk back up the dataflow graph.
     // Sorted by target location; each target should have at most one source.
@@ -2728,6 +2734,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
             builder_pre(b),
             nn == b.edges@.len(), b == *builder,
             forall|i: int| 0 <= i < reverse_edges@.len() ==> rev_ok(b, #[trigger] reverse_edges@[i]),
+            rev_prefix(b, reverse_edges@, node as int, 0, 0),
     {
         let outs = builder.edges[node].len();
         for output in 0..outs
@@ -2735,6 +2742,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                 builder_pre(b),
                 nn == b.edges@.len(), b == *builder, node < nn, outs == b.edges@[node as int]@.len(),
                 forall|i: int| 0 <= i < reverse_edges@.len() ==> rev_ok(b, #[trigger] reverse_edges@[i]),
+                rev_prefix(b, reverse_edges@, node as int, output as int, 0),
         {
             let ts = builder.edges[node][output].len();
             for k in 0..ts
@@ -2743,10 +2751,25 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                     nn == b.edges@.len(), b == *builder, node < nn, outs == b.edges@[node as int]@.len(), output < outs,
                     ts == b.edges@[node as int]@[output as int]@.len(),
                     forall|i: int| 0 <= i < reverse_edges@.len() ==> rev_ok(b, #[trigger] reverse_edges@[i]),
+                    rev_prefix(b, reverse_edges@, node as int, output as int, k as int),
             {
                 let target = builder.edges[node][output][k];
                 proof { assert(b.edges@[node as int]@[output as int]@.contains(target)); }
+                let ghost rev_prev = reverse_edges@;
                 reverse_edges.push((Location::new_target(target.node, target.port), Location { node, port: Port::Source(output) }));
+                proof {
+                    let pushed = reverse_edges@[reverse_edges@.len() - 1];
+                    assert(pushed == rev_entry(b, node as int, output as int, k as int));
+                    assert forall|n: int, q: int, k2: int| 0 <= n < b.edges@.len() && 0 <= q < b.edges@[n]@.len() && 0 <= k2 < b.edges@[n]@[q]@.len()
+                        && (n < node || (n == node && q < output) || (n == node && q == output && k2 < k + 1))
+                        implies reverse_edges@.contains(#[trigger] rev_entry(b, n, q, k2)) by {
+                        if n == node && q == output && k2 == k {
+                            assert(reverse_edges@.contains(pushed));
+                        } else {
+                            lemma_push_keeps_contains(rev_prev, pushed, rev_entry(b, n, q, k2));
+                        }
+                    }
+                }
             }
         }
     }
@@ -2758,6 +2781,15 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
             assert(rev0.contains(reverse_edges@[i]));
             let j = choose|j: int| 0 <= j < rev0.len() && rev0[j] == reverse_edges@[i];
         }
+        // [completeness] every edge has its reverse entry (the dedup keeps the set)
+        assert forall|n: int, q: int, k: int| 0 <= n < shape.len() && 0 <= q < shape[n].1 && 0 <= k < b.edges@[n]@[q]@.len()
+            implies reverse_edges@.contains(#[trigger] rev_entry(b, n, q, k)) by {
+            assert(shape.len() == b.edges@.len() && shape[n].1 == b.edges@[n]@.len());
+            assert(rev0.contains(rev_entry(b, n, q, k)));
+            assert(rev0.to_set().contains(rev_entry(b, n, q, k)));
+            assert(reverse_edges@.to_set().contains(rev_entry(b, n, q, k)));
+        }
+        assert(rev_complete(b, reverse_edges@));
     }
 
     // Accumulated summaries to scope outputs, keyed by `(location, output)`.
@@ -2774,6 +2806,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
             nn == b.edges@.len(), b == *builder, lh == laws_hold::<T>(), g == builder_dataflow(b), shape == builder_shape(b),
             todo_locs(b, todo@),
             lh ==> todo_ok(b, todo@),
+            seeds_prefix(b, todo@, node as int, 0, 0),
     {
         let outs = builder.edges[node].len();
         for output in 0..outs
@@ -2783,6 +2816,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                 lh == laws_hold::<T>(), g == builder_dataflow(b), shape == builder_shape(b),
                 todo_locs(b, todo@),
                 lh ==> todo_ok(b, todo@),
+                seeds_prefix(b, todo@, node as int, output as int, 0),
         {
             let ts = builder.edges[node][output].len();
             for k in 0..ts
@@ -2793,6 +2827,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                     lh == laws_hold::<T>(), g == builder_dataflow(b), shape == builder_shape(b),
                     todo_locs(b, todo@),
                     lh ==> todo_ok(b, todo@),
+                    seeds_prefix(b, todo@, node as int, output as int, k as int),
             {
                 let target = builder.edges[node][output][k];
                 if target.node == 0 {
@@ -2811,9 +2846,34 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                             assert(sum_ok(b, l, target.port as int, zero));
                         }
                     }
+                    let ghost todo_prev = todo@;
                     todo.push((Location::new_target(target.node, target.port), target.port, zero));
+                    proof {
+                        assert(todo@[todo@.len() - 1] == (output_loc(target.port as int), target.port, zero));
+                        assert forall|n: int, q: int, k2: int| 0 <= n < b.edges@.len() && 0 <= q < b.edges@[n]@.len() && 0 <= k2 < b.edges@[n]@[q]@.len()
+                            && (n < node || (n == node && q < output) || (n == node && q == output && k2 < k + 1))
+                            && (#[trigger] b.edges@[n]@[q]@[k2]).node == 0
+                            implies todo_has(todo@, output_loc(b.edges@[n]@[q]@[k2].port as int), b.edges@[n]@[q]@[k2].port as int, T::Summary::spec_zero()) by {
+                            if n == node && q == output && k2 == k {
+                                assert(b.edges@[n]@[q]@[k2] == target);
+                            } else {
+                                lemma_todo_has_grow(todo_prev, todo@, output_loc(b.edges@[n]@[q]@[k2].port as int), b.edges@[n]@[q]@[k2].port as int, T::Summary::spec_zero());
+                            }
+                        }
+                    }
                 }
             }
+        }
+    }
+    proof {
+        if lh && ss && exact {
+            // [completeness] the seeds are on `todo`; nothing is accumulated yet
+            assert forall|n: int, q: int, k: int| 0 <= n < shape.len() && 0 <= q < shape[n].1 && 0 <= k < b.edges@[n]@[q]@.len() && (#[trigger] b.edges@[n]@[q]@[k]).node == 0
+                implies todo_has(todo@, output_loc(b.edges@[n]@[q]@[k].port as int), b.edges@[n]@[q]@[k].port as int, T::Summary::spec_zero()) by {
+                assert(shape.len() == b.edges@.len() && shape[n].1 == b.edges@[n]@.len());
+            }
+            assert(seeds_closed(b, accumulated.entries@, no_props(), todo@));
+            assert(acc_closed(b, accumulated.entries@, no_props(), todo@));
         }
     }
 
@@ -2829,8 +2889,13 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
             todo_locs(b, todo@),
             lh ==> todo_ok(b, todo@),
             lh ==> acc_ok(b, accumulated.entries@),
+            ss == single_source(b),
+            rev_complete(b, reverse_edges@),
+            lh && ss && exact ==> acc_closed(b, accumulated.entries@, no_props(), todo@),
+            lh && ss && exact ==> seeds_closed(b, accumulated.entries@, no_props(), todo@),
     {
         // Collect proposed summaries from the triples changed last round.
+        let ghost exact_c = exact;
         let ntodo = todo.len();
         let mut t: usize = 0;
         while t < ntodo
@@ -2842,11 +2907,17 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                 todo_locs(b, todo@), props_locs(b, proposals@),
                 lh ==> todo_ok(b, todo@),
                 lh ==> props_ok(b, proposals@),
+                ss == single_source(b),
+                rev_complete(b, reverse_edges@),
+                exact ==> exact_c,
+                lh && ss && exact ==> forall|i: int| 0 <= i < t ==> expanded(b, dom_of_props(proposals@), (#[trigger] todo@[i]).0, todo@[i].1 as int, todo@[i].2),
             decreases ntodo - t,
         {
             let location = todo[t].0;
             let output = todo[t].1;
             let summary = crate::ports::timely::shims::ghost::clone_of(&todo[t].2);
+            let ghost ps_t = proposals@;
+            let ghost exact_t = exact;
             proof {
                 assert(loc_part(b, location, output as int));
                 if lh { assert(sum_ok(b, location, output as int, summary)); }
@@ -2871,6 +2942,10 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                             location == (Location { node: n, port: Port::Source(q) }), loc_part(b, location, output as int), sum_ok(b, location, output as int, summary) || !lh,
                             props_locs(b, proposals@),
                             lh ==> props_ok(b, proposals@),
+                            ss == single_source(b),
+                            exact ==> exact_t,
+                            prefix_of(ps_t, proposals@),
+                            lh && ss && exact ==> inputs_walked(b, proposals@, n as int, q as int, output as int, summary, p as int),
                     {
                         let entries = builder.nodes[n][p].entries();
                         let ne = entries.len();
@@ -2883,6 +2958,11 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                                 location == (Location { node: n, port: Port::Source(q) }), loc_part(b, location, output as int), sum_ok(b, location, output as int, summary) || !lh,
                                 props_locs(b, proposals@),
                                 lh ==> props_ok(b, proposals@),
+                                ss == single_source(b),
+                                exact ==> exact_t,
+                                prefix_of(ps_t, proposals@),
+                                lh && ss && exact ==> inputs_walked(b, proposals@, n as int, q as int, output as int, summary, p as int),
+                                lh && ss && exact ==> entries_walked(b, proposals@, n as int, p as int, q as int, output as int, summary, j as int),
                         {
                             if entries[j].0 == q {
                                 let ops = entries[j].1.elements();
@@ -2897,6 +2977,12 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                                         location == (Location { node: n, port: Port::Source(q) }), loc_part(b, location, output as int), sum_ok(b, location, output as int, summary) || !lh,
                                         props_locs(b, proposals@),
                                         lh ==> props_ok(b, proposals@),
+                                        ss == single_source(b),
+                                        exact ==> exact_t,
+                                        prefix_of(ps_t, proposals@),
+                                        lh && ss && exact ==> inputs_walked(b, proposals@, n as int, q as int, output as int, summary, p as int),
+                                        lh && ss && exact ==> entries_walked(b, proposals@, n as int, p as int, q as int, output as int, summary, j as int),
+                                        lh && ss && exact ==> elems_walked::<T>(proposals@, ops@, Location { node: n, port: Port::Target(p) }, output as int, summary, m as int),
                                 {
                                     match ops[m].followed_by(&summary) {
                                         Some(combined) => {
@@ -2917,7 +3003,22 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                                                     assert(sum_ok(b, l1, output as int, combined));
                                                 }
                                             }
+                                            let ghost ps_prev = proposals@;
                                             proposals.push(((Location::new_target(n, p), output), combined));
+                                            proof {
+                                                lemma_props_dom_grow(ps_prev, proposals@);
+                                                if lh && ss && exact {
+                                                    reveal(laws_hold);
+                                                    let tgt = Location { node: n, port: Port::Target(p) };
+                                                    assert(proposals@[proposals@.len() - 1] == ((tgt, output), combined));
+                                                    assert(combined == ops@[m as int].spec_followed_by(&summary));
+                                                    assert(combined.spec_less_equal(&combined));
+                                                    assert(props_dom(proposals@, tgt, output as int, ops@[m as int].spec_followed_by(&summary)));
+                                                    assert(inputs_walked(b, proposals@, n as int, q as int, output as int, summary, p as int));
+                                                    assert(entries_walked(b, proposals@, n as int, p as int, q as int, output as int, summary, j as int));
+                                                    assert(elems_walked::<T>(proposals@, ops@, tgt, output as int, summary, m + 1));
+                                                }
+                                            }
                                         }
                                         None => {
                                             // [D4, G3] a composition without headroom: the proposal is dropped, completeness lost
@@ -2925,7 +3026,45 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                                         }
                                     }
                                 }
+                                proof {
+                                    if lh && ss && exact {
+                                        // [completeness] entry `j` has been walked: its elements are the antichain's
+                                        assert forall|j2: int, mm: int| 0 <= j2 < j + 1 && b.nodes@[n as int]@[p as int].spec_entries()[j2].0 == q && 0 <= mm < b.nodes@[n as int]@[p as int].spec_entries()[j2].1@.len()
+                                            implies props_dom(proposals@, Location { node: n, port: Port::Target(p) }, output as int, (#[trigger] b.nodes@[n as int]@[p as int].spec_entries()[j2].1@[mm]).spec_followed_by(&summary)) by {
+                                            if j2 == j {
+                                                assert(ops@[mm] == b.nodes@[n as int]@[p as int].spec_entries()[j2].1@[mm]);
+                                            }
+                                        }
+                                        assert(entries_walked(b, proposals@, n as int, p as int, q as int, output as int, summary, j + 1));
+                                    }
+                                }
                             }
+                        }
+                        proof {
+                            if lh && ss && exact {
+                                // [completeness] input `p` has been walked: every recorded summary is some entry's element
+                                assert forall|p2: int, op: T::Summary| 0 <= p2 < p + 1 && #[trigger] conn_summaries(b.nodes@[n as int]@[p2].spec_entries(), q as int).contains(op)
+                                    implies props_dom(proposals@, Location { node: n, port: Port::Target(p2 as usize) }, output as int, op.spec_followed_by(&summary)) by {
+                                    if p2 == p {
+                                        lemma_conn_summaries_rev(b.nodes@[n as int]@[p as int].spec_entries(), q as int, op);
+                                        let (j2, mm) = choose|j2: int, mm: int| 0 <= j2 < b.nodes@[n as int]@[p as int].spec_entries().len() && b.nodes@[n as int]@[p as int].spec_entries()[j2].0 == q && 0 <= mm < b.nodes@[n as int]@[p as int].spec_entries()[j2].1@.len() && #[trigger] b.nodes@[n as int]@[p as int].spec_entries()[j2].1@[mm] == op;
+                                        assert(j2 < ne);
+                                    }
+                                }
+                                assert(inputs_walked(b, proposals@, n as int, q as int, output as int, summary, p + 1));
+                            }
+                        }
+                    }
+                    proof {
+                        if lh && ss && exact {
+                            // [completeness] every input walked: the triple is expanded into the proposals
+                            assert(b.nodes@[n as int]@.len() == shape[n as int].0);
+                            assert forall|p2: int, op: T::Summary| 0 <= p2 < shape[n as int].0
+                                && #[trigger] conn_summaries(b.nodes@[n as int]@[p2].spec_entries(), q as int).contains(op)
+                                implies dom_of_props(proposals@)(Location { node: n, port: Port::Target(p2 as usize) }, output as int, op.spec_followed_by(&summary)) by {
+                                assert(props_dom(proposals@, Location { node: n, port: Port::Target(p2 as usize) }, output as int, op.spec_followed_by(&summary)));
+                            }
+                            assert(expanded(b, dom_of_props(proposals@), location, output as int, summary));
                         }
                     }
                 }
@@ -2934,20 +3073,21 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                 // We want to walk back the (unique) edge leading to it.
                 Port::Target(_port) => {
                     // [port, D4, T19] `reverse_edges.binary_search_by_key(&location, |(target, _)| *target)` as a scan
+                    // (it stops through its condition rather than a `break`, so that a miss is known to have seen every entry)
                     let nr = reverse_edges.len();
                     let mut idx: usize = 0;
                     let mut found: Option<Location> = None;
-                    while idx < nr
+                    while idx < nr && found.is_none()
                         invariant
                             builder_pre(b),
                             idx <= nr, nr == reverse_edges@.len(),
                             forall|i: int| 0 <= i < reverse_edges@.len() ==> rev_ok(b, #[trigger] reverse_edges@[i]),
                             found is Some ==> exists|i: int| 0 <= i < reverse_edges@.len() && #[trigger] reverse_edges@[i] == (location, found.unwrap()),
+                            found is None ==> forall|i: int| 0 <= i < idx ==> (#[trigger] reverse_edges@[i]).0 != location,
                         decreases nr - idx,
                     {
                         if reverse_edges[idx].0 == location {
                             found = Some(reverse_edges[idx].1);
-                            break;
                         }
                         idx += 1;
                     }
@@ -2977,10 +3117,64 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                         }
                         proposals.push(((source, output), summary));
                     }
+                    proof {
+                        if lh && ss && exact {
+                            // [completeness] the one edge into this input (single_source) has its source proposed, or there is none
+                            lemma_order_po_summary::<T>();
+                            reveal(crate::ports::timely::progress::frontier::order_po);
+                            assert forall|n: int, q: int, k: int| 0 <= n < shape.len() && 0 <= q < shape[n].1 && 0 <= k < b.edges@[n]@[q]@.len()
+                                && (#[trigger] b.edges@[n]@[q]@[k]) == (Target { node: location.node, port: _port })
+                                implies dom_of_props(proposals@)(Location { node: n as usize, port: Port::Source(q as usize) }, output as int, summary) by {
+                                let src2 = Location { node: n as usize, port: Port::Source(q as usize) };
+                                assert(shape.len() == b.edges@.len() && shape[n].1 == b.edges@[n]@.len());
+                                match found {
+                                    Some(source) => {
+                                        let i = choose|i: int| 0 <= i < reverse_edges@.len() && #[trigger] reverse_edges@[i] == (location, source);
+                                        assert(rev_ok(b, (location, source)));
+                                        match source.port {
+                                            Port::Source(sq) => {
+                                                let tg = Target { node: location.node, port: _port };
+                                                assert(b.edges@[source.node as int]@[sq as int]@.contains(tg));
+                                                let kk = choose|kk: int| 0 <= kk < b.edges@[source.node as int]@[sq as int]@.len() && b.edges@[source.node as int]@[sq as int]@[kk] == tg;
+                                                assert(b.edges@[n]@[q]@[k] == b.edges@[source.node as int]@[sq as int]@[kk]);
+                                                assert(n == source.node && q == sq);
+                                                assert(src2 == source);
+                                                assert(proposals@[proposals@.len() - 1] == ((source, output), summary));
+                                                assert(summary.spec_less_equal(&summary));
+                                                assert(props_dom(proposals@, src2, output as int, summary));
+                                            }
+                                            Port::Target(_) => { assert(false); }
+                                        }
+                                    }
+                                    None => {
+                                        assert(reverse_edges@.contains(rev_entry(b, n, q, k)));
+                                        let i = choose|i: int| 0 <= i < reverse_edges@.len() && reverse_edges@[i] == rev_entry(b, n, q, k);
+                                        assert(reverse_edges@[i].0 == location);
+                                        assert(false);
+                                    }
+                                }
+                            }
+                            assert(expanded(b, dom_of_props(proposals@), location, output as int, summary));
+                        }
+                    }
+                }
+            }
+            proof {
+                if lh && ss && exact {
+                    // [completeness] the triples before `t` stay expanded as the proposals grow; this one is expanded now
+                    assert(prefix_of(ps_t, proposals@));
+                    assert forall|i: int| 0 <= i < t + 1 implies expanded(b, dom_of_props(proposals@), (#[trigger] todo@[i]).0, todo@[i].1 as int, todo@[i].2) by {
+                        if i < t {
+                            lemma_expanded_props_grow(b, ps_t, proposals@, todo@[i].0, todo@[i].1 as int, todo@[i].2);
+                        } else {
+                            assert(todo@[i].0 == location && todo@[i].1 == output && todo@[i].2 == summary);
+                        }
+                    }
                 }
             }
             t += 1;
         }
+        let ghost td0 = todo@;
         todo.clear();
 
         // Merge the batch of proposals into the accumulated summaries. Proposals are
@@ -2991,6 +3185,46 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
         crate::ports::timely::shims::collections::sort_unstable_by_key(&mut proposals, |e| e.0);
         proof { lemma_props_perm(b, props_before_sort, proposals@, lh); }
         let mut fresh: Vec<((Location, usize), Antichain<T::Summary>)> = Vec::new();
+        proof {
+            if lh && ss && exact {
+                // [completeness] every accumulated triple was expanded into the antichains or was on the old `todo`,
+                // hence is expanded into this round's proposals (a permutation of what the walk produced); the seeds likewise
+                let acc = accumulated.entries@;
+                assert forall|i: int, k: int| 0 <= i < acc.len() && 0 <= k < acc[i].1@.len() implies
+                    expanded(b, dom_of_acc(acc), acc[i].0.0, acc[i].0.1 as int, #[trigger] acc[i].1@[k])
+                    || expanded(b, dom_of_props(proposals@), acc[i].0.0, acc[i].0.1 as int, acc[i].1@[k])
+                    || todo_has(todo@, acc[i].0.0, acc[i].0.1 as int, acc[i].1@[k]) by {
+                    let l = acc[i].0.0;
+                    let o = acc[i].0.1 as int;
+                    let s = acc[i].1@[k];
+                    if todo_has(td0, l, o, s) {
+                        let t2 = choose|t2: int| 0 <= t2 < td0.len() && (#[trigger] td0[t2]).0 == l && td0[t2].1 == o && td0[t2].2 == s;
+                        assert(expanded(b, dom_of_props(props_before_sort), td0[t2].0, td0[t2].1 as int, td0[t2].2));
+                        lemma_expanded_props_perm(b, props_before_sort, proposals@, l, o, s);
+                    } else if expanded(b, dom_of_props(no_props::<T::Summary>()), l, o, s) {
+                        lemma_expanded_props_grow(b, no_props(), proposals@, l, o, s);
+                    }
+                }
+                assert forall|n: int, q: int, k: int| 0 <= n < shape.len() && 0 <= q < shape[n].1 && 0 <= k < b.edges@[n]@[q]@.len() && (#[trigger] b.edges@[n]@[q]@[k]).node == 0
+                    implies acc_dom(acc, Location { node: n as usize, port: Port::Source(q as usize) }, b.edges@[n]@[q]@[k].port as int, T::Summary::spec_zero())
+                     || props_dom(proposals@, Location { node: n as usize, port: Port::Source(q as usize) }, b.edges@[n]@[q]@[k].port as int, T::Summary::spec_zero())
+                     || todo_has(todo@, output_loc(b.edges@[n]@[q]@[k].port as int), b.edges@[n]@[q]@[k].port as int, T::Summary::spec_zero()) by {
+                    let tg = b.edges@[n]@[q]@[k];
+                    let src = Location { node: n as usize, port: Port::Source(q as usize) };
+                    let o = tg.port as int;
+                    if todo_has(td0, output_loc(o), o, T::Summary::spec_zero()) {
+                        let t2 = choose|t2: int| 0 <= t2 < td0.len() && (#[trigger] td0[t2]).0 == output_loc(o) && td0[t2].1 == o && td0[t2].2 == T::Summary::spec_zero();
+                        assert(expanded(b, dom_of_props(props_before_sort), output_loc(o), o, T::Summary::spec_zero()));
+                        assert(output_loc(o) == (Location { node: tg.node, port: Port::Target(tg.port) }));
+                        lemma_expanded_target(b, dom_of_props(props_before_sort), tg, o, T::Summary::spec_zero(), n, q, k);
+                        lemma_props_dom_perm(props_before_sort, proposals@, src, o, T::Summary::spec_zero());
+                    }
+                }
+                assert(acc + fresh@ =~= acc);
+                assert(acc_closed(b, acc + fresh@, proposals@, todo@));
+                assert(seeds_closed(b, acc + fresh@, proposals@, todo@));
+            }
+        }
         let np = proposals.len();
         let mut idx: usize = 0;
         while idx < np
@@ -3003,8 +3237,13 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                 lh ==> acc_ok(b, accumulated.entries@),
                 lh ==> acc_ok(b, fresh@),
                 lh ==> todo_ok(b, todo@),
+                ss == single_source(b),
+                lh && ss && exact ==> forall|j: int| 0 <= j < idx ==> acc_dom(accumulated.entries@ + fresh@, (#[trigger] proposals@[j]).0.0, proposals@[j].0.1 as int, proposals@[j].1),
+                lh && ss && exact ==> acc_closed(b, accumulated.entries@ + fresh@, proposals@, todo@),
+                lh && ss && exact ==> seeds_closed(b, accumulated.entries@ + fresh@, proposals@, todo@),
             decreases np - idx,
         {
+            let ghost g0 = idx;
             let key = proposals[idx].0;
             proof { assert(loc_part(b, key.0, key.1 as int)); }
             let mut batch: Antichain<T::Summary> = Antichain::new();
@@ -3032,6 +3271,9 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                     b == *builder, lh == laws_hold::<T>(), g == builder_dataflow(b), shape == builder_shape(b),
                     lh ==> props_ok(b, proposals@),
                     lh ==> forall|y: int| 0 <= y < batch@.len() ==> sum_ok(b, key.0, key.1 as int, #[trigger] batch@[y]),
+                    g0 + 1 == idx_start,
+                    forall|j: int| g0 <= j < idx ==> (#[trigger] proposals@[j]).0 == key,
+                    lh ==> forall|j: int| g0 <= j < idx ==> dom_in(batch@, (#[trigger] proposals@[j]).1),
                 decreases np - idx,
             {
                 let next = crate::ports::timely::shims::ghost::clone_of(&proposals[idx].1);
@@ -3047,6 +3289,8 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                                 let z = choose|z: int| 0 <= z < prev.len() && prev[z] == batch@[y];
                             }
                         }
+                        // [completeness] the group's proposals so far stay dominated by the batch
+                        lemma_batch_step(prev, batch@, next, proposals@, g0 as int, idx as int);
                     }
                 }
                 idx += 1;
@@ -3055,6 +3299,9 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                 Some(pos) => {
                     let elems = batch.elements();
                     let nb = elems.len();
+                    let ghost acc_g = accumulated.entries@;
+                    let ghost todo_g = todo@;
+                    proof { if lh { lemma_order_po_summary::<T>(); lemma_acc_refl(acc_g + fresh@, todo_g); } }
                     for e in 0..nb
                         invariant
                             builder_pre(b),
@@ -3064,6 +3311,12 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                             lh ==> forall|y: int| 0 <= y < batch@.len() ==> sum_ok(b, key.0, key.1 as int, #[trigger] batch@[y]),
                             lh ==> acc_ok(b, accumulated.entries@),
                             lh ==> todo_ok(b, todo@),
+                            accumulated.entries@.len() == acc_g.len(),
+                            forall|i: int| 0 <= i < acc_g.len() && i != pos ==> #[trigger] accumulated.entries@[i] == acc_g[i],
+                            prefix_of(todo_g, todo@),
+                            lh ==> forall|e2: int| 0 <= e2 < e ==> dom_in(accumulated.entries@[pos as int].1@, #[trigger] elems@[e2]),
+                            lh ==> acc_covered(acc_g + fresh@, accumulated.entries@ + fresh@),
+                            lh ==> elems_from(accumulated.entries@ + fresh@, acc_g + fresh@, todo@),
                     {
                         let ghost prev = accumulated.entries@[pos as int].1@;
                         let ghost acc_before = accumulated.entries@;
@@ -3086,12 +3339,45 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                                 }
                             }
                         }
+                        let ghost todo_prev = todo@;
                         if inserted {
                             todo.push((key.0, key.1, crate::ports::timely::shims::ghost::clone_of(&elems[e])));
+                        }
+                        proof {
+                            if lh {
+                                // [completeness] the insert covers the old antichain; its new element is on `todo`
+                                lemma_order_po_summary::<T>();
+                                lemma_insert_covered(acc_g, acc_before, accumulated.entries@, fresh@, pos as int, prev);
+                                lemma_insert_provenance(acc_g, acc_before, accumulated.entries@, fresh@, pos as int, key, prev, elems@[e as int], inserted, todo_prev, todo@);
+                                lemma_insert_elems(prev, accumulated.entries@[pos as int].1@, elems@[e as int], elems@, e as int);
+                            }
+                        }
+                    }
+                    proof {
+                        if lh && ss && exact {
+                            // [completeness] the group is merged: the closure facts carry over, and its proposals are dominated at `pos`
+                            lemma_order_po_summary::<T>();
+                            reveal(crate::ports::timely::progress::frontier::order_po);
+                            let a1 = acc_g + fresh@;
+                            let a2 = accumulated.entries@ + fresh@;
+                            lemma_closed_transfer(b, a1, a2, proposals@, todo_g, todo@);
+                            assert forall|j: int| 0 <= j < idx implies acc_dom(a2, (#[trigger] proposals@[j]).0.0, proposals@[j].0.1 as int, proposals@[j].1) by {
+                                if j < g0 {
+                                    lemma_acc_dom_mono(a1, a2, proposals@[j].0.0, proposals@[j].0.1 as int, proposals@[j].1);
+                                } else {
+                                    let y = choose|y: int| 0 <= y < batch@.len() && (#[trigger] batch@[y]).spec_less_equal(&proposals@[j].1);
+                                    let z = choose|z: int| 0 <= z < accumulated.entries@[pos as int].1@.len() && (#[trigger] accumulated.entries@[pos as int].1@[z]).spec_less_equal(&elems@[y]);
+                                    assert(a2[pos as int] == accumulated.entries@[pos as int]);
+                                    assert(a2[pos as int].1@[z].spec_less_equal(&proposals@[j].1));
+                                    assert(proposals@[j].0 == key);
+                                }
+                            }
                         }
                     }
                 }
                 None => {
+                    let ghost bat = batch@;
+                    let ghost todo_g = todo@;
                     let elems = batch.elements();
                     let nb = elems.len();
                     for e in 0..nb
@@ -3102,13 +3388,91 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                             loc_part(b, key.0, key.1 as int), todo_locs(b, todo@),
                             lh ==> forall|y: int| 0 <= y < batch@.len() ==> sum_ok(b, key.0, key.1 as int, #[trigger] batch@[y]),
                             lh ==> todo_ok(b, todo@),
+                            elems@ == bat,
+                            prefix_of(todo_g, todo@),
+                            forall|e2: int| 0 <= e2 < e ==> todo_has(todo@, key.0, key.1 as int, #[trigger] bat[e2]),
                     {
+                        let ghost todo_prev = todo@;
                         todo.push((key.0, key.1, crate::ports::timely::shims::ghost::clone_of(&elems[e])));
+                        proof {
+                            assert forall|e2: int| 0 <= e2 < e + 1 implies todo_has(todo@, key.0, key.1 as int, #[trigger] bat[e2]) by {
+                                if e2 < e {
+                                    lemma_todo_has_grow(todo_prev, todo@, key.0, key.1 as int, bat[e2]);
+                                } else {
+                                    assert(todo@[todo@.len() - 1] == (key.0, key.1, bat[e2]));
+                                }
+                            }
+                        }
                     }
                     let mut taken: Antichain<T::Summary> = Antichain::new();
                     core::mem::swap(&mut taken, &mut batch);
+                    let ghost taken_v = taken;
+                    let ghost fresh_before = fresh@;
                     fresh.push((key, taken));
+                    proof {
+                        if lh && ss && exact {
+                            // [completeness] a fresh key: the batch is appended whole, its elements all on `todo`
+                            lemma_order_po_summary::<T>();
+                            reveal(crate::ports::timely::progress::frontier::order_po);
+                            let a1 = accumulated.entries@ + fresh_before;
+                            let a2 = accumulated.entries@ + fresh@;
+                            assert(fresh@ == fresh_before.push((key, taken_v)));
+                            assert(a2 =~= a1.push((key, taken_v)));
+                            lemma_acc_push_covered(a1, (key, taken_v));
+                            assert(taken_v@ == bat);
+                            assert forall|i: int, k: int| 0 <= i < a2.len() && 0 <= k < a2[i].1@.len() implies elem_in(a1, a2[i].0, #[trigger] a2[i].1@[k]) || todo_has(todo@, a2[i].0.0, a2[i].0.1 as int, a2[i].1@[k]) by {
+                                if i < a1.len() {
+                                    assert(a2[i] == a1[i]);
+                                    assert(a1[i].1@[k] == a2[i].1@[k]);
+                                } else {
+                                    assert(a2[i] == (key, taken_v));
+                                    assert(todo_has(todo@, key.0, key.1 as int, bat[k]));
+                                }
+                            }
+                            lemma_closed_transfer(b, a1, a2, proposals@, todo_g, todo@);
+                            assert forall|j: int| 0 <= j < idx implies acc_dom(a2, (#[trigger] proposals@[j]).0.0, proposals@[j].0.1 as int, proposals@[j].1) by {
+                                if j < g0 {
+                                    lemma_acc_dom_mono(a1, a2, proposals@[j].0.0, proposals@[j].0.1 as int, proposals@[j].1);
+                                } else {
+                                    let y = choose|y: int| 0 <= y < bat.len() && (#[trigger] bat[y]).spec_less_equal(&proposals@[j].1);
+                                    assert(a2[a2.len() - 1] == (key, taken_v));
+                                    assert(a2[a2.len() - 1].1@[y].spec_less_equal(&proposals@[j].1));
+                                    assert(proposals@[j].0 == key);
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+        }
+        proof {
+            if lh && ss && exact {
+                // [completeness] all proposals merged: what was expanded into the proposals is expanded into the antichains
+                lemma_order_po_summary::<T>();
+                reveal(crate::ports::timely::progress::frontier::order_po);
+                let a = accumulated.entries@ + fresh@;
+                assert(props_covered(proposals@, a));
+                assert forall|i: int, k: int| 0 <= i < a.len() && 0 <= k < a[i].1@.len() implies
+                    expanded(b, dom_of_acc(a), a[i].0.0, a[i].0.1 as int, #[trigger] a[i].1@[k])
+                    || expanded(b, dom_of_props(no_props::<T::Summary>()), a[i].0.0, a[i].0.1 as int, a[i].1@[k])
+                    || todo_has(todo@, a[i].0.0, a[i].0.1 as int, a[i].1@[k]) by {
+                    if expanded(b, dom_of_props(proposals@), a[i].0.0, a[i].0.1 as int, a[i].1@[k]) {
+                        lemma_expanded_props_to_acc(b, proposals@, a, a[i].0.0, a[i].0.1 as int, a[i].1@[k]);
+                    }
+                }
+                assert forall|n: int, q: int, k: int| 0 <= n < shape.len() && 0 <= q < shape[n].1 && 0 <= k < b.edges@[n]@[q]@.len() && (#[trigger] b.edges@[n]@[q]@[k]).node == 0
+                    implies acc_dom(a, Location { node: n as usize, port: Port::Source(q as usize) }, b.edges@[n]@[q]@[k].port as int, T::Summary::spec_zero())
+                     || props_dom(no_props::<T::Summary>(), Location { node: n as usize, port: Port::Source(q as usize) }, b.edges@[n]@[q]@[k].port as int, T::Summary::spec_zero())
+                     || todo_has(todo@, output_loc(b.edges@[n]@[q]@[k].port as int), b.edges@[n]@[q]@[k].port as int, T::Summary::spec_zero()) by {
+                    let src = Location { node: n as usize, port: Port::Source(q as usize) };
+                    let o = b.edges@[n]@[q]@[k].port as int;
+                    if props_dom(proposals@, src, o, T::Summary::spec_zero()) {
+                        let j = choose|j: int| 0 <= j < proposals@.len() && (#[trigger] proposals@[j]).0.0 == src && proposals@[j].0.1 == o && proposals@[j].1.spec_less_equal(&T::Summary::spec_zero());
+                        lemma_acc_dom_up(a, src, o, proposals@[j].1, T::Summary::spec_zero());
+                    }
+                }
+                assert(acc_closed(b, a, no_props(), todo@));
+                assert(seeds_closed(b, a, no_props(), todo@));
             }
         }
         proposals.clear();
@@ -3116,7 +3480,20 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
         // Introduce the novel keys.
         let ghost acc_before = accumulated.entries@;
         accumulated.insert_batch(fresh);
-        proof { if lh { lemma_acc_ok_add(b, acc_before, fresh@, accumulated.entries@); } }
+        proof {
+            if lh { lemma_acc_ok_add(b, acc_before, fresh@, accumulated.entries@); }
+            if lh && ss && exact {
+                // [completeness] the runs hold the same entries
+                lemma_order_po_summary::<T>();
+                reveal(crate::ports::timely::progress::frontier::order_po);
+                vstd::seq_lib::lemma_multiset_commutative(acc_before, fresh@);
+                assert(accumulated.entries@.to_multiset() == (acc_before + fresh@).to_multiset());
+                lemma_acc_perm_facts(acc_before + fresh@, accumulated.entries@);
+                assert(elems_from(accumulated.entries@, acc_before + fresh@, todo@));
+                assert(prefix_of(todo@, todo@));
+                lemma_closed_transfer(b, acc_before + fresh@, accumulated.entries@, no_props(), todo@, todo@);
+            }
+        }
     }
 
     // Merge all runs into one sorted list, and group it by location.
@@ -3124,7 +3501,20 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
     // `into_iter().map(freeze).collect()` as a second loop.
     let ghost acc_final = accumulated.entries@;
     let mut sorted = accumulated.into_sorted();
-    proof { if lh { lemma_acc_ok_perm(b, acc_final, sorted@); } }
+    proof {
+        if lh { lemma_acc_ok_perm(b, acc_final, sorted@); }
+        if lh && ss && exact {
+            // [completeness] `todo` is empty: the sorted entries are a closure
+            lemma_order_po_summary::<T>();
+            reveal(crate::ports::timely::progress::frontier::order_po);
+            assert(todo@ =~= no_todo::<T::Summary>());
+            lemma_acc_perm_facts(acc_final, sorted@);
+            assert(elems_from(sorted@, acc_final, no_todo()));
+            assert(prefix_of(no_todo::<T::Summary>(), no_todo::<T::Summary>()));
+            lemma_closed_transfer(b, acc_final, sorted@, no_props(), no_todo(), no_todo());
+        }
+    }
+    let ghost sorted0 = sorted@;
     let mut results: Vec<(Location, PortConnectivityBuilder<T::Summary>)> = Vec::new();
     let ns = sorted.len();
     let mut si: usize = 0;
@@ -3134,12 +3524,16 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
             si <= ns, ns == sorted@.len(), b == *builder, lh == laws_hold::<T>(),
             lh ==> acc_ok(b, sorted@),
             lh ==> rows_ok(b, results@),
+            ns == sorted0.len(),
+            forall|i: int| si <= i < ns ==> #[trigger] sorted@[i] == sorted0[i],
+            lh ==> forall|i: int| 0 <= i < si && (#[trigger] sorted0[i]).1@.len() > 0 ==> rows_has(results@, sorted0[i].0.0, sorted0[i].0.1, sorted0[i].1),
         decreases ns - si,
     {
         let mut taken: ((Location, usize), Antichain<T::Summary>) = ((Location::new_target(0, 0), 0), Antichain::new());
         core::mem::swap(&mut taken, &mut sorted[si]);
         let ((location, output), antichain) = taken;
         let ghost sorted_entry = sorted@[si as int];
+        proof { assert(sorted0[si as int] == ((location, output), antichain)); }
         let m = results.len();
         if m > 0 && results[m - 1].0 == location {
             let ghost rows_before = results@;
@@ -3154,6 +3548,18 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                             assert(results@[i].1.spec_entries()[j] == rows_before[i].1.spec_entries()[j]);
                         } else {
                             assert(results@[i].1.spec_entries()[j] == (output, antichain));
+                        }
+                    }
+                    // [completeness] the entries so far keep their rows; this one joins the last row
+                    assert forall|i: int| 0 <= i < si + 1 && (#[trigger] sorted0[i]).1@.len() > 0 implies rows_has(results@, sorted0[i].0.0, sorted0[i].0.1, sorted0[i].1) by {
+                        if i < si {
+                            let (r, j) = choose|r: int, j: int| 0 <= r < rows_before.len() && rows_before[r].0 == sorted0[i].0.0 && 0 <= j < rows_before[r].1.spec_entries().len() && #[trigger] rows_before[r].1.spec_entries()[j] == (sorted0[i].0.1, sorted0[i].1);
+                            assert(results@[r].0 == rows_before[r].0);
+                            assert(results@[r].1.spec_entries()[j] == rows_before[r].1.spec_entries()[j]);
+                        } else {
+                            let r = m - 1;
+                            let j = results@[r as int].1.spec_entries().len() - 1;
+                            assert(results@[r as int].1.spec_entries()[j] == (output, antichain));
                         }
                     }
                 }
@@ -3171,6 +3577,16 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                             assert(results@[i] == rows_before[i]);
                         } else {
                             assert(results@[i].1.spec_entries()[j] == (output, antichain));
+                        }
+                    }
+                    // [completeness] the entries so far keep their rows; this one opens a row
+                    assert forall|i: int| 0 <= i < si + 1 && (#[trigger] sorted0[i]).1@.len() > 0 implies rows_has(results@, sorted0[i].0.0, sorted0[i].0.1, sorted0[i].1) by {
+                        if i < si {
+                            let (r, j) = choose|r: int, j: int| 0 <= r < rows_before.len() && rows_before[r].0 == sorted0[i].0.0 && 0 <= j < rows_before[r].1.spec_entries().len() && #[trigger] rows_before[r].1.spec_entries()[j] == (sorted0[i].0.1, sorted0[i].1);
+                            assert(results@[r] == rows_before[r]);
+                        } else {
+                            let r = results@.len() - 1;
+                            assert(results@[r].1.spec_entries()[0] == (output, antichain));
                         }
                     }
                 }
@@ -3207,7 +3623,14 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
         frozen.push((location, conn));
         ri += 1;
     }
-    proof { if lh { lemma_table_sound_from_rows(b, rows, frozen@); } }
+    proof {
+        if lh { lemma_table_sound_from_rows(b, rows, frozen@); }
+        if lh && single_source(b) && node0_blank(b) && exact {
+            // [completeness] the closure, grouped into rows and frozen, dominates every path sum
+            assert(rows_cover(sorted0, rows));
+            lemma_table_complete_from_rows(b, sorted0, rows, frozen@);
+        }
+    }
     (frozen, Ghost(exact))
 }
 

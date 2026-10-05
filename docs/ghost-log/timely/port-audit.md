@@ -65,7 +65,7 @@ modules enter `verus!` and the subset restrictions bite (as T3–T6 did for raft
 | peekable iteration | T14 | `itertools::peeking_take_while` in `propagate_all` step 1 → `shims::itertools::Itertools` (the same method on `Peekable`) at D1; index loops at D2 | 1 site, 2 uses | 0 (shim) | equivalent |
 | types Verus cannot see as `Clone` | T15 | `()` → `Root` as the root timestamp; `Duration` timestamp impls external; no tuple `Timestamp` impl | 3 impl groups | D2 (2026-10-04) | the same values and orders; §4.3 |
 | a generic `.clone()` the spec needs | T16 | `t.clone()` on a `T: Clone` whose result a proof must name → `shims::ghost::clone_of(&t)` (the same call inside; trusted: the clone is the value, G10). Verus's `Clone` has no contract for a generic `T` | 3 sites (`MutableAntichain::rebuild` ×2, `from_elem`) | D3 (2026-10-04) | the same call, `#[inline]`; §4.4 |
-| `summarize_outputs` and `BinaryRuns` into `verus!` | T19 | the construction-time summary computation (trusted since D2) moved inside `verus!` and specified: the builder is passed instead of its two tables (the spec reads its shape); iterator chains → index loops (T3); the two pre-sorted reverse indexes (`binary_search_by_key` on the reverse-edge list, `partition_point` + `take_while` on the reverse-internal list) → a linear scan of the reverse-edge list and a direct scan of the connectivity rows (the same proposals, O(n) per visit instead of O(log n), at construction); `drain(..).peekable()` → an index loop over the sorted proposals; `mem::take` → a swap; `.clone()` → `clone_of`, `Default::default()` → `zero_of` (G10); `results.last_mut()` → an index; `into_iter().map(freeze).collect()` → a loop | 1 function (`summarize_outputs`), ~250 lines | D4 (2026-10-05) | same rounds, same proposals, same merges; §4.5 |
+| `summarize_outputs` and `BinaryRuns` into `verus!` | T19 | the construction-time summary computation (trusted since D2) moved inside `verus!` and specified: the builder is passed instead of its two tables (the spec reads its shape); iterator chains → index loops (T3); the two pre-sorted reverse indexes (`binary_search_by_key` on the reverse-edge list, `partition_point` + `take_while` on the reverse-internal list) → a linear scan of the reverse-edge list and a direct scan of the connectivity rows (the same proposals, O(n) per visit instead of O(log n), at construction); `drain(..).peekable()` → an index loop over the sorted proposals; `mem::take` → a swap; `.clone()` → `clone_of`, `Default::default()` → `zero_of` (G10); `results.last_mut()` → an index; `into_iter().map(freeze).collect()` → a loop; the reverse-edge scan stops through its condition (`idx < nr && found.is_none()`) instead of a `break` (completeness needs a miss to have seen every entry) | 1 function (`summarize_outputs`), ~250 lines | D4 (2026-10-05) | same rounds, same proposals, same merges; §4.5 |
 | `BinaryRuns` (the sorted-runs map) | T20 | kept as is, its three methods trusted under a map contract (`position` finds a present key or none, `insert_batch` adds the batch, `into_sorted` is a permutation); `get_mut` → `position` + an index into `entries`, since a `&mut` return cannot carry the contract | 3 methods | D4 (2026-10-05) | the run structure is the structure's own invariant; the proof never needs the keys distinct (`freeze` merges duplicates anyway) |
 | `Antichain::insert` / `insert_ref` | T21 | `self.elements.iter().any(|x| x.less_equal(&element))` → the helper loop `any_less_equal`; `retain(|x| !element.less_equal(x))` → the shim's `retain_not_above` (the same call, specified); `element.clone()` → `clone_of` | 2 methods | D4 (2026-10-05) | the same tests; the methods now carry their contract (what `summarize_outputs` and `freeze` need) |
 | `PortConnectivityBuilder::freeze` | T22 | the consuming `for` → an index loop with swaps; `last_mut()` → an index; `for element in summary.drain()` → an index loop over `elements()` with `clone_of`; `TS: Clone` added to the bound (every summary type is `Clone`) | 1 method | D4 (2026-10-05) | the same merge; contract `conn_refines` (nothing invented, nothing lost up to domination) |
@@ -275,7 +275,7 @@ indentation changed):
 | `progress/frontier.rs` | 89.7% | 89 of 867 lines changed, 731 added (D4: `Antichain::insert` contracts, T21; D3: `tracks`, the `update_iter` / `rebuild` / `requires_rebuild` contracts and proofs, the `any_*` helpers; the 19 changed lines are the `while let` → `loop`, the `break` → guard, the five `any` sites, the split `iter()`, three `clone_of`) |
 | `progress/stamp.rs` | 85.9% | 26 of 184 lines changed, 93 added |
 | `progress/operate.rs` | 87.3% | 26 of 204 lines changed, 451 added (D4: `freeze`'s contract and its lemmas, T22) |
-| `progress/reachability.rs` | 80.0% | 208 of 1040 lines changed, 2442 added (D4: `summarize_outputs` and `BinaryRuns` into `verus!`, T19/T20, 81 lines changed and some 480 of contract and proof added; D4: the pushed-changes accounting, some 130 lines; `propagate_all` rewritten around the in-place runs and index loops, then as three refined passes; D3's ghost trace and flags, `refines`, the frame lemmas, the proofs and the Combined-model view are some 1,200 of the added lines) |
+| `progress/reachability.rs` | 80.0% | 208 of 1040 lines changed, 2865 added (D4: `summarize_outputs` and `BinaryRuns` into `verus!`, T19/T20, 81 lines changed and some 900 of contract and proof added, soundness and completeness; D4: the pushed-changes accounting, some 130 lines; `propagate_all` rewritten around the in-place runs and index loops, then as three refined passes; D3's ghost trace and flags, `refines`, the frame lemmas, the proofs and the Combined-model view are some 1,200 of the added lines) |
 | `progress/broadcast.rs` | 32.5% | 102 of 151 lines changed, 300 added (the two logging closures moved verbatim into the trusted logger's methods, at a different indentation; the channel and logger shims are 90 of the added lines; D3: `recv` returns the ghost records of the messages received) |
 | `progress/subgraph.rs` | 66.0% | 278 of 818 lines changed, 1705 added (D4: `inject_initial` (T18), the initial view in `logs`, the `told` accounting of the output coupling; the iterator-chain sites became index loops; `Subgraph::wf`, `PerOperatorState::wf_at` and the four lemmas are 180 of the added lines; `assemble` repeats the 20-field literal; D3: the ghost log, the view, the gate and the bookkeeping of `step` and its helpers are 430 of the added lines; the builder-filling lines moved into `build_tracker` (T17, 16 lines moved, some 200 lines of contract and proof added)) |
 | **All ten files** | **79.1%** (83.2% at the end of D2; D3's trait specs and `Product` impls in `order.rs` / `timestamp.rs`, the `frontier.rs` loop rewrites, the pass split of `propagate_all` and the `build_tracker` extraction (T17) are the difference) | |
@@ -860,10 +860,39 @@ through an operator is its recorded summary composed in front (`lemma_internal_i
 `lemma_conn_summaries_mem`, `followed_by`'s contract); the antichain merges keep only proposals
 (`lemma_insert_dominates`), the map's batches and sorts are permutations (`lemma_acc_ok_add`,
 `lemma_acc_ok_perm`), the final `freeze` lists only what was added (`conn_refines`,
-`lemma_table_sound_from_rows`). Completeness (the closure argument, `lemma_complete_from_closure` is
-written and verified; the loop invariants that feed it are not) is the next step; its statement is
-conditioned on the ghost "every `followed_by` returned `Some`" (G3) and on `single_source` (each
-target fed by one edge, which the algorithm's reverse lookup assumes).
+`lemma_table_sound_from_rows`).
+
+**Completeness (2026-10-05, later the same day).** `summarize_outputs` is also **verified for
+completeness**: `laws_hold ∧ single_source(b) ∧ node0_blank(b) ∧ exact ⟹ table_complete(b, table)`.
+The three hypotheses: `single_source`, every input is fed by one edge (what `connect` builds; the
+algorithm walks "the (unique) edge leading to" an input, so a second edge would be missed);
+`node0_blank`, the scope's own node has no internal connectivity (what `Subgraph::build` gives it);
+`exact`, the ghost flag "every `followed_by` returned `Some`" (G3: a composition without headroom
+drops a proposal, and completeness is genuinely lost there). The argument is the semi-naive closure
+invariant, stated in `outputs.rs`: a triple `(l, o, s)` is *expanded* into a relation once every
+one-step predecessor of `l` is in it (the source of every edge into an input, with the same `s`; every
+input of an output's operator, with its recorded summary composed in front: `expanded`); at every
+round boundary each accumulated triple is expanded into the accumulated antichains, or expanded into
+this round's proposals, or on `todo` (`acc_closed`), and the source of every edge into an output is
+accumulated with zero, proposed with zero, or its seed is on `todo` (`seeds_closed`). The walk of one
+`todo` triple establishes `expanded` into the proposals (three nested prefix predicates
+`inputs_walked` / `entries_walked` / `elems_walked` for the operator case, `single_source` plus the
+reverse-edge list's completeness `rev_complete` for the edge case); the merge keeps the facts because
+an `Antichain::insert` covers what it removes (`lemma_insert_covered`), a novel element goes on
+`todo` (`lemma_insert_provenance`), and the runs and the final sort are permutations
+(`lemma_acc_perm_facts`, `lemma_closed_transfer`). With `todo` empty the accumulated antichains satisfy
+`closure_ok` (`lemma_closure_from_closed`), `lemma_complete_from_closure` gives domination of every
+path sum, and the grouping into rows plus `freeze`'s `conn_refines` carry it to the table
+(`rows_cover`, `lemma_table_complete_from_rows`). The `allocate_from` link (the frozen rows are the
+tracker's two tables) is still trusted glue.
+
+Two mechanism notes from this half. A ghost flag that only ever falls (`exact`) is havocked by every
+loop that may clear it, so a fact established under the flag before such a loop is unusable after it
+unless the loop's invariant carries `exact ⟹ exact_before` (a snapshot taken before the loop); this
+cost one round of "precondition not satisfied" on facts that were plainly true. And a `break` out of a
+scan leaves no knowledge of the elements not seen, so the reverse-edge scan (T19) now stops through its
+loop condition (`idx < nr && found.is_none()`): a miss is then known to have seen every entry, which
+the edge case of completeness needs.
 
 *T-E1, run.* With PR #651's line injected (`summary.followed_by(&summary)` in place of
 `op_summary.followed_by(&summary)`: the inner loop variable shadowing the path summary), the proof of
@@ -872,6 +901,15 @@ proposed summary is no longer the operator's summary composed with the path's, s
 to be a path sum. The original passes (19 items). This is the historical bug the Materialize debug
 validator caught by accident in 2025, rejected by the contract before any dataflow runs. Reported as
 "the proof obligation rejects the historical version", not as a finding of ours.
+
+*T-E2, run (2026-10-05, after completeness).* #383's shape (a pre-allocation that left the reported
+summary with too few elements) no longer exists in the pinned algorithm, so the re-injection is the
+synthetic drop the survey planned: a novel element merged into a present key's antichain is recorded
+but not scheduled for the next round (the `if inserted { todo.push(..) }` removed). Soundness is
+untouched (18 items pass); completeness fails at exactly one obligation, the provenance precondition
+of `lemma_insert_provenance` (`inserted ⟹ todo' == todo.push((key, element))`): the element's
+predecessors are never walked, so some path's summary is no longer dominated. The original passes
+(19 items).
 
 Mechanism notes: the function's `requires` have to be restated in every loop invariant (18 loops:
 `builder_pre`), as every `let ghost` does; an outer quantifier whose trigger term appears only inside
