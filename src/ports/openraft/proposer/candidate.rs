@@ -1,0 +1,158 @@
+//! Port of openraft `openraft/src/proposer/candidate.rs` (pinned: third_party/openraft.lock).
+//! Seeded verbatim by scripts/port_seed_openraft.py (import re-anchoring and
+//! dropping proc-macro attributes only); every further edit is logged in
+//! docs/ghost-log/openraft/port-audit.md. Measure against the original with
+//! scripts/port_diff_openraft.sh.
+
+use std::fmt;
+
+use crate::ports::openraft::shims::display_more::DisplayOptionExt;
+use crate::ports::openraft::shims::validit::Valid;
+
+use crate::ports::openraft::RaftTypeConfig;
+use crate::ports::openraft::base::shared_id_generator::SharedIdGenerator;
+use crate::ports::openraft::display_ext::DisplayInstantExt;
+use crate::ports::openraft::engine::leader_log_ids::LeaderLogIds;
+use crate::ports::openraft::progress::IdVal;
+use crate::ports::openraft::progress::VecProgress;
+use crate::ports::openraft::proposer::Leader;
+use crate::ports::openraft::quorum::QuorumSet;
+use crate::ports::openraft::type_config::alias::InstantOf;
+use crate::ports::openraft::type_config::alias::LogIdOf;
+use crate::ports::openraft::type_config::alias::VoteOf;
+use crate::ports::openraft::vote::RaftVote;
+use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
+
+/// Candidate: voting state.
+#[derive(Clone, Debug)]
+pub(crate) struct Candidate<C, QS>
+where
+    C: RaftTypeConfig,
+    QS: QuorumSet<Id = C::NodeId>,
+{
+    /// When the voting is started.
+    starting_time: InstantOf<C>,
+
+    /// The vote.
+    vote: VoteOf<C>,
+
+    last_log_id: Option<LogIdOf<C>>,
+
+    /// Which nodes have granted the vote at certain time point.
+    progress: Valid<VecProgress<IdVal<C::NodeId, bool>, QS>>,
+
+    quorum_set: QS,
+
+    learner_ids: Vec<C::NodeId>,
+
+    progress_id_gen: SharedIdGenerator,
+}
+
+impl<C, QS> fmt::Display for Candidate<C, QS>
+where
+    C: RaftTypeConfig,
+    QS: QuorumSet<Id = C::NodeId> + fmt::Debug + 'static,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{{{}@{}, last_log_id:{} progress:{}}}",
+            self.vote,
+            self.starting_time.display(),
+            self.last_log_id.display(),
+            self.progress
+        )
+    }
+}
+
+impl<C, QS> Candidate<C, QS>
+where
+    C: RaftTypeConfig,
+    QS: QuorumSet<Id = C::NodeId> + fmt::Debug + Clone + 'static,
+{
+    pub(crate) fn new(
+        starting_time: InstantOf<C>,
+        vote: VoteOf<C>,
+        last_log_id: Option<LogIdOf<C>>,
+        quorum_set: QS,
+        learner_ids: impl IntoIterator<Item = C::NodeId>,
+        progress_id_gen: SharedIdGenerator,
+    ) -> Self {
+        Self {
+            starting_time,
+            vote,
+            last_log_id,
+            progress: Valid::new(VecProgress::new(quorum_set.clone(), [], IdVal::new_default)),
+            quorum_set,
+            learner_ids: learner_ids.into_iter().collect::<Vec<_>>(),
+            progress_id_gen,
+        }
+    }
+
+    pub(crate) fn vote_ref(&self) -> &VoteOf<C> {
+        &self.vote
+    }
+
+    pub(crate) fn last_log_id(&self) -> Option<&LogIdOf<C>> {
+        self.last_log_id.as_ref()
+    }
+
+    /// The time at which this voting round started.
+    ///
+    /// Used to rate-limit Pre-Vote retries: a fresh round already in flight should not be restarted
+    /// on every tick.
+    pub(crate) fn starting_time(&self) -> InstantOf<C> {
+        self.starting_time
+    }
+
+    pub(crate) fn progress(&self) -> &VecProgress<IdVal<C::NodeId, bool>, QS> {
+        &self.progress
+    }
+
+    /// Grant the vote by a node.
+    pub(crate) fn grant_by(&mut self, target: &C::NodeId) -> bool {
+        let Some(granted) = self.progress.update_progress(target, true) else {
+            crate::ports::openraft::shims::tracing::warn_!(
+                "{}: ignore vote from target not in quorum set: {}",
+                func_name!(),
+                target
+            );
+            return false;
+        };
+        let granted = *granted;
+
+        crate::ports::openraft::shims::tracing::info!("{}: voting: {}", func_name!(), self);
+
+        granted
+    }
+
+    /// Return the node ids that have granted this vote.
+    #[allow(dead_code)]
+    pub(crate) fn granters(&self) -> impl Iterator<Item = C::NodeId> + '_ {
+        self.progress().iter().filter(|item| item.val).map(|item| item.id.clone())
+    }
+
+    pub(crate) fn into_leader(self) -> Leader<C, QS> {
+        // Mark the vote as committed, i.e., being granted and saved by a quorum.
+        let vote = {
+            let vote = self.vote_ref().clone();
+            debug_assert!(!vote.is_committed());
+            vote.to_committed()
+        };
+
+        // TODO: tricky: the new LeaderId is different from the last log id
+        //       Thus only the last().index is used.
+        //       Thus the first() is ignored.
+        //       But we should not fake the first() there.
+        let last = self.last_log_id();
+        let last_leader_log_ids = last.cloned().map(LeaderLogIds::new_single);
+
+        Leader::new(
+            vote,
+            self.quorum_set.clone(),
+            self.learner_ids,
+            last_leader_log_ids, // already Option<LeaderLogIds>
+            self.progress_id_gen,
+        )
+    }
+}

@@ -79,8 +79,8 @@ the runtime, replication, storage, metrics and network.
 
 | Phase | Content | Status |
 |---|---|---|
-| O0 | Copy the spec, safety proof and method layer to `src/protocol/RaftOR/`; widen the copy for the first cut (S2–S8, including persistence, restart and leader restore); safety proof of the copy | Not started |
-| O1 | Port compiles in-crate, verbatim (A1 analogue) | Not started |
+| O0 | Copy the spec, safety proof and method layer to `src/protocol/RaftOR/`; widen the copy for the first cut (S2–S8, including persistence, restart and leader restore); safety proof of the copy | **Copy done 2026-10-05**: `src/protocol/RaftOR/` = `src/protocol/Raft/` with its crate paths rewritten (216 references), `raft_transpile.toml` left out; verifies unchanged on the pinned Verus (441 items, 0 errors, 0 trigger notes, 1 min 38 s). Widening S2–S8: not started |
+| O1 | Port compiles in-crate, verbatim (A1 analogue) | **O1a done 2026-10-05** (`port-audit.md`): the tier, quorum-set, the boundary types and the runtime-trait crate seeded from the pinned sources into `src/ports/openraft/` (168 seeded files, 22,555 original lines, 92.1% verbatim; 24 port-own files), rebuilt from scratch by `scripts/port_seed_openraft.py`; `verus --no-verify` builds the crate with 0 errors. **O1b pending**: the TO1 lift of the ≈380 `raft_core.rs` decision lines and the read queue |
 | O2 | Inside `verus!`, exec obligations discharged (A2 analogue) | Not started |
 | O3 | Panic-freedom and the core's structural invariants (A5 analogue) | Not started |
 | O4 | Instrumentation and coupling: the ghost log, views, E1; every action closes (A3 analogue) | Not started |
@@ -90,7 +90,7 @@ the runtime, replication, storage, metrics and network.
 | O8 | Widening the gate: membership by log (S9), log reversion | Not started |
 | O9 | Spec subsumption: every step of the raft-rs spec is a step of RaftOR (`raft-rs spec ⊑ RaftOR`) | Not started |
 
-Planning done 2026-10-05 (this file).
+Planning done 2026-10-05 (this file); O0's copy and O1a landed the same day.
 
 ## 2. The spec: what openraft needs
 

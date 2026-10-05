@@ -41,6 +41,13 @@ ci-local/
 # Timely reference checkout (pinned by third_party/timely.lock; fetch with scripts/fetch_timely.sh)
 third_party/timely/
 
+# openraft reference checkout and the quorum-set crate source (pinned by third_party/openraft.lock;
+# fetch with scripts/fetch_openraft.sh)
+third_party/openraft/
+third_party/quorum-set/
+third_party/validit/
+third_party/display-more/
+
 # Overleaf repo of the REFLEX paper (its own git; never tracked here)
 Reflex/
 scripts/bench/timely/out/

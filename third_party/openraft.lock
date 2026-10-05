@@ -1,0 +1,35 @@
+# Pinned upstream reference for the openraft port (the O line,
+# docs/ghost-log/openraft/roadmap.md). The checkout itself is gitignored;
+# scripts/fetch_openraft.sh materialises it. The port and its diff-1 ledger are
+# measured against exactly this commit.
+url=https://github.com/databendlabs/openraft
+commit=49488dd5b4d3024867dacd31cf5593b8e4c31aa6
+describe=v0.10.0-alpha.36-6-g49488dd5
+commit_date=2026-10-04
+pinned_on=2026-10-05
+
+# quorum-set: the crate that holds VecProgress and the quorum sets since openraft
+# 7c9d04bc6 (2026-09-03); part of the verified region. Pinned to the crates.io
+# release openraft's Cargo.toml resolves to (no Cargo.lock upstream), verified
+# by checksum; extracted to third_party/quorum-set/ (gitignored).
+quorum_set_version=0.2.0
+quorum_set_sha256=13a9adf2ebd80012835895cc8257f411c7cc9d8f72bbfbe17fa9be519c56e105
+quorum_set_repository=https://github.com/drmingdrmer/quorum-set
+
+# Small external crates the protocol tier uses, resolved from openraft's
+# workspace Cargo.toml on the pinned commit. validit and display-more are pure
+# and are seeded verbatim into src/ports/openraft/shims/{validit,display_more}/
+# from the crates.io releases below (checked by sha256, extracted to
+# third_party/, gitignored). anyerror (serde-laden), maplit (two macros),
+# tracing (compiled out), rand (one range call) and futures-util (one trait)
+# are re-implemented by hand in src/ports/openraft/shims/mod.rs (T1), citing
+# these versions.
+validit_version=0.2.6
+validit_sha256=4417835826b78aa6265724624d424df2b1e6e71a33329227d8b04a88950780dc
+display_more_version=0.2.6
+display_more_sha256=bf8aaad655bf39f0691f6f4025a8b58f1ff46fb12cb70f6d69e4f0dd2eb717a8
+anyerror=0.1.13
+maplit=1.0.2
+tracing=0.1.40
+rand=0.10
+futures-util=0.3

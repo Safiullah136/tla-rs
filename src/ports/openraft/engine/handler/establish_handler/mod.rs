@@ -1,0 +1,54 @@
+//! Port of openraft `openraft/src/engine/handler/establish_handler/mod.rs` (pinned: third_party/openraft.lock).
+//! Seeded verbatim by scripts/port_seed_openraft.py (import re-anchoring and
+//! dropping proc-macro attributes only); every further edit is logged in
+//! docs/ghost-log/openraft/port-audit.md. Measure against the original with
+//! scripts/port_diff_openraft.sh.
+
+use crate::ports::openraft::RaftTypeConfig;
+use crate::ports::openraft::engine::EngineConfig;
+use crate::ports::openraft::proposer::Candidate;
+use crate::ports::openraft::proposer::Leader;
+use crate::ports::openraft::proposer::LeaderQuorumSet;
+use crate::ports::openraft::proposer::LeaderState;
+use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
+
+/// Establish a leader for the Engine, when Candidate finishes voting stage.
+pub(crate) struct EstablishHandler<'x, C>
+where C: RaftTypeConfig
+{
+    pub(crate) config: &'x mut EngineConfig<C>,
+    pub(crate) leader: &'x mut LeaderState<C>,
+}
+
+impl<'x, C> EstablishHandler<'x, C>
+where C: RaftTypeConfig
+{
+    /// Consume the `candidate` state and establish a leader.
+    pub(crate) fn establish(
+        self,
+        candidate: Candidate<C, LeaderQuorumSet<C>>,
+    ) -> Option<&'x mut Leader<C, LeaderQuorumSet<C>>> {
+        let vote = candidate.vote_ref().clone();
+
+        debug_assert_eq!(
+            vote.leader_node_id(),
+            &self.config.id,
+            "it can only commit its own vote"
+        );
+
+        if let Some(l) = self.leader.as_ref() {
+            #[allow(clippy::neg_cmp_op_on_partial_ord)]
+            if !(vote.as_ref_vote() > l.committed_vote_ref().as_ref_vote()) {
+                crate::ports::openraft::shims::tracing::warn_!(
+                    "vote is not greater than current existing leader vote. Do not establish new leader and quit"
+                );
+                return None;
+            }
+        }
+
+        let leader = candidate.into_leader();
+        *self.leader = Some(Box::new(leader));
+
+        self.leader.as_mut().map(|x| x.as_mut())
+    }
+}

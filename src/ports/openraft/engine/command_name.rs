@@ -1,0 +1,269 @@
+//! Port of openraft `openraft/src/engine/command_name.rs` (pinned: third_party/openraft.lock).
+//! Seeded verbatim by scripts/port_seed_openraft.py (import re-anchoring and
+//! dropping proc-macro attributes only); every further edit is logged in
+//! docs/ghost-log/openraft/port-audit.md. Measure against the original with
+//! scripts/port_diff_openraft.sh.
+
+
+/// Enum representing the name of each `sm::Command` variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SMCommandName {
+    BuildSnapshot,
+    GetSnapshot,
+    InstallFullSnapshot,
+    Apply,
+    ExternalFunc,
+}
+
+/// Enum representing the name of each `Command` variant.
+///
+/// This provides an efficient way to identify command types without
+/// string comparisons, useful for logging, metrics, and debugging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CommandName {
+    UpdateIOProgress,
+    AppendEntries,
+    ReplicateCommitted,
+    BroadcastHeartbeat,
+    SaveCommittedAndApply,
+    Replicate,
+    ReplicateSnapshot,
+    BroadcastTransferLeader,
+    CloseReplicationStreams,
+    FailPendingReads,
+    RebuildReplicationStreams,
+    SaveVote,
+    SendVote,
+    SendPreVote,
+    PurgeLog,
+    TruncateLog,
+    StateMachine(SMCommandName),
+    Respond,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CommandName;
+    use super::SMCommandName;
+    use crate::ports::openraft::batch::Batch;
+    use crate::ports::openraft::core::sm;
+    use crate::ports::openraft::engine::Command;
+    use crate::ports::openraft::engine::TargetProgress;
+    use crate::ports::openraft::engine::testing::UTConfig;
+    use crate::ports::openraft::engine::testing::UTLeaderId;
+    use crate::ports::openraft::engine::testing::log_id;
+    use crate::ports::openraft::impls::Vote;
+    use crate::ports::openraft::progress::entry::ProgressEntry;
+    use crate::ports::openraft::progress::inflight_id::InflightId;
+    use crate::ports::openraft::progress::stream_id::StreamId;
+    use crate::ports::openraft::raft::VoteRequest;
+    use crate::ports::openraft::raft::message::TransferLeaderRequest;
+    use crate::ports::openraft::raft_state::IOId;
+    use crate::ports::openraft::replication::ReplicationSessionId;
+    use crate::ports::openraft::replication::replicate::Replicate;
+    use crate::ports::openraft::vote::committed::CommittedVote;
+    use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
+
+    type C = UTConfig;
+
+    fn committed_vote(term: u64, node_id: u64) -> CommittedVote<UTLeaderId> {
+        Vote::<UTLeaderId>::new(term, node_id).to_committed()
+    }
+
+    #[test]
+    fn test_command_name() {
+        let cv = committed_vote(1, 0);
+
+        // UpdateIOProgress
+        let cmd: Command<C> = Command::UpdateIOProgress {
+            when: None,
+            io_id: IOId::new_log_io(cv.clone(), Some(log_id(1, 0, 1))),
+        };
+        assert_eq!(cmd.name(), CommandName::UpdateIOProgress);
+
+        // AppendEntries
+        let cmd: Command<C> = Command::AppendEntries {
+            committed_vote: cv.clone(),
+            entries: Batch::of([]),
+        };
+        assert_eq!(cmd.name(), CommandName::AppendEntries);
+
+        // ReplicateCommitted
+        let cmd: Command<C> = Command::ReplicateCommitted { committed: None };
+        assert_eq!(cmd.name(), CommandName::ReplicateCommitted);
+
+        // BroadcastHeartbeat
+        let cmd: Command<C> = Command::BroadcastHeartbeat {
+            session_id: ReplicationSessionId::new(cv.clone(), None),
+            bypass_min_interval: false,
+        };
+        assert_eq!(cmd.name(), CommandName::BroadcastHeartbeat);
+
+        // SaveCommittedAndApply
+        let cmd: Command<C> = Command::SaveCommittedAndApply {
+            already_applied: None,
+            upto: log_id(1, 0, 1),
+        };
+        assert_eq!(cmd.name(), CommandName::SaveCommittedAndApply);
+
+        // Replicate
+        let cmd: Command<C> = Command::Replicate {
+            target: 1,
+            req: Replicate::new_probe(
+                crate::ports::openraft::log_id_range::LogIdRange::new(None, Some(log_id(1, 0, 1))),
+                InflightId::new(1),
+            ),
+        };
+        assert_eq!(cmd.name(), CommandName::Replicate);
+
+        // ReplicateSnapshot
+        let cmd: Command<C> = Command::ReplicateSnapshot {
+            leader_vote: cv.clone(),
+            target: 1,
+            inflight_id: InflightId::new(1),
+        };
+        assert_eq!(cmd.name(), CommandName::ReplicateSnapshot);
+
+        // BroadcastTransferLeader
+        let cmd: Command<C> = Command::BroadcastTransferLeader {
+            req: TransferLeaderRequest::new(Vote::new(1, 0), 1, None),
+        };
+        assert_eq!(cmd.name(), CommandName::BroadcastTransferLeader);
+
+        // CloseReplicationStreams
+        let cmd: Command<C> = Command::CloseReplicationStreams;
+        assert_eq!(cmd.name(), CommandName::CloseReplicationStreams);
+
+        // FailPendingReads
+        let cmd: Command<C> = Command::FailPendingReads;
+        assert_eq!(cmd.name(), CommandName::FailPendingReads);
+
+        // RebuildReplicationStreams
+        let cmd: Command<C> = Command::RebuildReplicationStreams {
+            leader_vote: cv.clone(),
+            targets: vec![TargetProgress {
+                target: 1,
+                target_node: (),
+                progress: ProgressEntry::empty(1, StreamId::new(1), 1),
+            }],
+            close_old_streams: false,
+        };
+        assert_eq!(cmd.name(), CommandName::RebuildReplicationStreams);
+
+        // SaveVote
+        let cmd: Command<C> = Command::SaveVote { vote: Vote::new(1, 0) };
+        assert_eq!(cmd.name(), CommandName::SaveVote);
+
+        // SendVote
+        let cmd: Command<C> = Command::SendVote {
+            vote_req: VoteRequest::new(Vote::new(1, 0), None),
+        };
+        assert_eq!(cmd.name(), CommandName::SendVote);
+
+        // PurgeLog
+        let cmd: Command<C> = Command::PurgeLog { upto: log_id(1, 0, 1) };
+        assert_eq!(cmd.name(), CommandName::PurgeLog);
+
+        // TruncateLog
+        let cmd: Command<C> = Command::TruncateLog {
+            after: Some(log_id(1, 0, 1)),
+        };
+        assert_eq!(cmd.name(), CommandName::TruncateLog);
+
+        // Respond - skip as it requires a oneshot sender
+    }
+
+    #[test]
+    fn test_sm_command_name() {
+        // BuildSnapshot
+        let cmd: sm::Command<C> = sm::Command::build_snapshot();
+        assert_eq!(cmd.name(), SMCommandName::BuildSnapshot);
+
+        // Apply
+        let cmd: sm::Command<C> = sm::Command::apply(log_id(1, 0, 1), log_id(1, 0, 2), vec![]);
+        assert_eq!(cmd.name(), SMCommandName::Apply);
+
+        // GetSnapshot and InstallFullSnapshot require channels/data
+        // Test via StateMachine command wrapper
+        let cmd: Command<C> = Command::StateMachine {
+            command: sm::Command::build_snapshot(),
+        };
+        assert_eq!(cmd.name(), CommandName::StateMachine(SMCommandName::BuildSnapshot));
+
+        let cmd: Command<C> = Command::StateMachine {
+            command: sm::Command::apply(log_id(1, 0, 1), log_id(1, 0, 2), vec![]),
+        };
+        assert_eq!(cmd.name(), CommandName::StateMachine(SMCommandName::Apply));
+    }
+
+    #[test]
+    fn test_command_name_as_str() {
+        assert_eq!(CommandName::UpdateIOProgress.as_str(), "UpdateIOProgress");
+        assert_eq!(CommandName::AppendEntries.as_str(), "AppendEntries");
+        assert_eq!(CommandName::ReplicateCommitted.as_str(), "ReplicateCommitted");
+        assert_eq!(CommandName::BroadcastHeartbeat.as_str(), "BroadcastHeartbeat");
+        assert_eq!(CommandName::SaveCommittedAndApply.as_str(), "SaveCommittedAndApply");
+        assert_eq!(CommandName::Replicate.as_str(), "Replicate");
+        assert_eq!(CommandName::ReplicateSnapshot.as_str(), "ReplicateSnapshot");
+        assert_eq!(CommandName::BroadcastTransferLeader.as_str(), "BroadcastTransferLeader");
+        assert_eq!(CommandName::CloseReplicationStreams.as_str(), "CloseReplicationStreams");
+        assert_eq!(CommandName::FailPendingReads.as_str(), "FailPendingReads");
+        assert_eq!(
+            CommandName::RebuildReplicationStreams.as_str(),
+            "RebuildReplicationStreams"
+        );
+        assert_eq!(CommandName::SaveVote.as_str(), "SaveVote");
+        assert_eq!(CommandName::SendVote.as_str(), "SendVote");
+        assert_eq!(CommandName::PurgeLog.as_str(), "PurgeLog");
+        assert_eq!(CommandName::TruncateLog.as_str(), "TruncateLog");
+        assert_eq!(CommandName::Respond.as_str(), "Respond");
+
+        // StateMachine delegates to SMCommandName
+        assert_eq!(
+            CommandName::StateMachine(SMCommandName::BuildSnapshot).as_str(),
+            "SM::BuildSnapshot"
+        );
+        assert_eq!(CommandName::StateMachine(SMCommandName::Apply).as_str(), "SM::Apply");
+    }
+
+    #[test]
+    fn test_sm_command_name_as_str() {
+        assert_eq!(SMCommandName::BuildSnapshot.as_str(), "SM::BuildSnapshot");
+        assert_eq!(SMCommandName::GetSnapshot.as_str(), "SM::GetSnapshot");
+        assert_eq!(SMCommandName::InstallFullSnapshot.as_str(), "SM::InstallFullSnapshot");
+        assert_eq!(SMCommandName::Apply.as_str(), "SM::Apply");
+        assert_eq!(SMCommandName::ExternalFunc.as_str(), "SM::ExternalFunc");
+    }
+
+    #[test]
+    fn test_sm_command_name_index() {
+        assert_eq!(SMCommandName::COUNT, SMCommandName::ALL.len());
+
+        for (i, name) in SMCommandName::ALL.iter().enumerate() {
+            assert_eq!(
+                name.index(),
+                i,
+                "SMCommandName::{:?} index mismatch: expected {}, got {}",
+                name,
+                i,
+                name.index()
+            );
+        }
+    }
+
+    #[test]
+    fn test_command_name_index() {
+        assert_eq!(CommandName::COUNT, CommandName::ALL.len());
+
+        for (i, name) in CommandName::ALL.iter().enumerate() {
+            assert_eq!(
+                name.index(),
+                i,
+                "CommandName::{:?} index mismatch: expected {}, got {}",
+                name,
+                i,
+                name.index()
+            );
+        }
+    }
+}
