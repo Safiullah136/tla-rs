@@ -1005,6 +1005,34 @@ code; and a frame across a ghost-field update needs the existing frame lemmas (`
 `lemma_structural_frame`), since a quantified fact about the old value has no trigger term for the
 new one.
 
+### 4.8 D7 step 1, the port half: scope inputs (2026-10-05)
+
+The ghost log speaks the nested model (`exchange_ext.rs` / `combined_ext.rs`, roadmap §3.3.1).
+`refine.rs`: the ghost action `Accept { d }`; `local_step` and `local_run` take the scope's external
+classes `e` (`ext_of(shape)`: child 0's sources and targets by index; both empty at the root), a
+`RecvUpd` applies the message's inner part (`inner_part(e, msg)`), an `Accept` applies `d` as a
+received message is applied; `recv_views` / `lemma_recv_run` likewise; the inner part's algebra
+(`lemma_inner_part_add`, `_single`, `_empty`, `_id` with no external pointstamps, `lemma_ext_of_loc`).
+
+`subgraph.rs`: the gate keeps `outputs == 0` and local children and drops `inputs == 0`. The view's
+`prop` applies the inner part of the post-exchange buffer (its child-0 entries are reported to the
+parent when drained, never applied), and `propagate_pointstamps`'s drain invariant says exactly that:
+the pending view gains the inner part of the entries processed, a child-0 entry contributing nothing;
+the old `root` flag and its "a node-0 entry cannot occur" assertions are gone. `accept_frontier` logs
+one `Accept { d }` per call (`d` = what the tracker's pending view gained from the parent's frontier
+changes: the view's `prop` becomes `cm_all(prop, d)`, its implications untouched, so `told` and
+`outputs_ok` are as before); `harvest_inputs` logs one `PerformOp { child: 0, delta }` per call
+(`delta` = what the pre-exchange buffer gained: `+δ` at every target of the input's edges, `−δ` at
+the input). Both push only when the scope has inputs, so a root scope's log is as before. The
+guards and premises of both actions (`next_accept`, the delivered capabilities a harvest draws on
+as `RecvCap × δ`) are the host's, to be stated in `compose::sched_ok` when the composition is
+generalised (next). `compose.rs` meanwhile instantiates the flat case: `local_run` with `no_ext`,
+`Accept` excluded by `sched_ok`, the received message's inner part equal to the message
+(`lemma_sends_wf`: every sent message is a sender's buffer, canonical).
+
+No executable line changed (one local copy of `self.inputs` for the ghost branch). refine 88,
+compose 38, subgraph 50 items.
+
 ## 5. Compile status (D1 acceptance)
 
 - `verus --crate-type=dylib src/lib.rs --no-verify` (pinned 0.2026.08.02): compiles, 0 errors, 0

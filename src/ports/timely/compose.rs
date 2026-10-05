@@ -14,7 +14,8 @@
 
 use vstd::prelude::*;
 use crate::ports::timely::progress::timestamp::Timestamp;
-use crate::ports::timely::refine::{LAction, LView, local_run, local_step};
+use crate::ports::timely::refine::{LAction, LView, local_run, local_step, lemma_inner_part_id};
+use crate::protocol::Timely::combined_ext::no_ext;
 use crate::ports::timely::alpha::init_pconfig;
 use crate::protocol::Timely::zmset::*;
 use crate::protocol::Timely::exchange::{EConfig, drop_seq, lemma_drop_seq_push, timestamps, records, next_performop, next_recvcap, next_sendupd, next_recvupd, restrict, lemma_zcount_restrict, lemma_zcount_timestamps, lemma_zcount_slice, lemma_zcount_records};
@@ -223,7 +224,7 @@ pub open spec fn certs_ok<T: Timestamp>(c: Comp<T>) -> bool {
     &&& c.n > 0
     &&& c.views.len() == c.n && c.logs.len() == c.n && c.caps0.len() == c.n
     &&& c.g.wf() && c.g.no_zero_cycle()
-    &&& forall|p: int| 0 <= p < c.n ==> local_run(c.g, c.views[p], #[trigger] c.logs[p])
+    &&& forall|p: int| 0 <= p < c.n ==> local_run(c.g, no_ext::<T>(), c.views[p], #[trigger] c.logs[p])
     &&& forall|p: int| 0 <= p < c.n ==> (#[trigger] c.logs[p]).len() >= 1 && c.logs[p][0] == LAction::<T>::Propagate
     &&& forall|p: int| 0 <= p < c.n ==> (#[trigger] c.views[p])[0] == init_view(c.g, records0(c))
     &&& forall|p: int| 0 <= p < c.n ==> (#[trigger] c.caps0[p]).nonneg()
@@ -262,11 +263,8 @@ pub open spec fn sched_ok<T: Timestamp>(c: Comp<T>) -> bool {
             &&& match action_at(c, p, k) {
                 LAction::RecvUpd { from, seq, msg } => 0 <= from < c.n && recvs(prefix(c, p, k), from).len() < sends(prefix(c, from, k)).len(),
                 LAction::PerformOp { child, delta } => legal_performop(c, k, p, delta),
-                // [D7] Scope inputs (`Accept`) and harvests (`Harvest`) are logged once the
-                // port half of §3.3.2 couples `accept_frontier` / `harvest_inputs`; until then
-                // a schedule that uses them is outside the flat certificate.
-                LAction::Accept { .. } => false,
-                LAction::Harvest { .. } => false,
+                // [D7] the flat composition: no scope inputs, so no frontier accepted
+                LAction::Accept { d } => false,
                 _ => true,
             }
         }
@@ -387,7 +385,7 @@ pub proof fn lemma_counts<T: Timestamp>(c: Comp<T>, k: int)
 pub proof fn lemma_view_step<T: Timestamp>(c: Comp<T>, p: int, k: int)
     requires certs_ok(c), sched_ok(c), 0 <= p < c.n, 0 <= k < c.sched.len(),
     ensures
-        is_local(c.sched[k], p) ==> local_step(c.g, view(c, p, k), action_at(c, p, k), view(c, p, k + 1)),
+        is_local(c.sched[k], p) ==> local_step(c.g, no_ext::<T>(), view(c, p, k), action_at(c, p, k), view(c, p, k + 1)),
         !is_local(c.sched[k], p) ==> view(c, p, k + 1) == view(c, p, k),
 {
     lemma_pos_bounds(c, p, k);
@@ -410,7 +408,36 @@ pub proof fn lemma_temp_wf<T: Timestamp>(c: Comp<T>, p: int, i: int)
             LAction::RecvUpd { from, seq, msg } => {}
             LAction::Propagate => {}
             LAction::Accept { d } => {}
-            LAction::Harvest { d } => { lemma_add_wf(c.views[p][i - 1].temp, d); }
+        }
+    }
+}
+
+/// Every message a log sent is canonical: it was the sender's buffer at the time.
+pub proof fn lemma_sends_wf<T: Timestamp>(c: Comp<T>, p: int, j: int)
+    requires certs_ok(c), 0 <= p < c.n, 0 <= j <= c.logs[p].len(),
+    ensures forall|i: int| 0 <= i < sends(c.logs[p].take(j)).len() ==> (#[trigger] sends(c.logs[p].take(j))[i]).wf(),
+    decreases j,
+{
+    if j == 0 {
+        assert(c.logs[p].take(0) =~= Seq::<LAction<T>>::empty());
+    } else {
+        lemma_sends_wf(c, p, j - 1);
+        let a = c.logs[p][j - 1];
+        assert(c.logs[p].take(j) =~= c.logs[p].take(j - 1).push(a));
+        lemma_sends_push(c.logs[p].take(j - 1), a);
+        let s0 = sends(c.logs[p].take(j - 1));
+        let s1 = sends(c.logs[p].take(j));
+        match a {
+            LAction::SendUpd { msg } => {
+                assert(local_step(c.g, no_ext::<T>(), c.views[p][j - 1], c.logs[p][j - 1], c.views[p][j]));
+                assert(msg == c.views[p][j - 1].temp);
+                lemma_temp_wf(c, p, j - 1);
+                assert(s1 == s0.push(msg));
+                assert forall|i: int| 0 <= i < s1.len() implies (#[trigger] s1[i]).wf() by {
+                    if i < s0.len() { assert(s1[i] == s0[i]); } else { assert(s1[i] == msg); }
+                }
+            }
+            _ => { assert(s1 == s0); }
         }
     }
 }
@@ -776,6 +803,13 @@ proof fn lemma_step_recvupd<T: Timestamp>(c: Comp<T>, k: int, q: int, from: int,
         ..e0
     }));
     assert(next_recvupd(e0, e1, from, q));
+    // [D7] the local step applies the message's inner part, which is the message with no external
+    // pointstamps (every message sent is a sender's buffer, canonical)
+    lemma_sends_wf(c, from, c.logs[from].len() as int);
+    assert(c.logs[from].take(c.logs[from].len() as int) =~= c.logs[from]);
+    assert(sq[r].wf());
+    assert forall|x: (int, T)| !(#[trigger] no_ext::<T>().is_ext(x)) by {}
+    lemma_inner_part_id(no_ext::<T>(), msg);
     assert(c1.prop =~= c0.prop.update(q, cm_all(g, c0.prop[q], e0.msg[from][q][0])));
     assert(c1.init =~= c0.init);
 }
@@ -864,12 +898,6 @@ pub proof fn lemma_step<T: Timestamp>(c: Comp<T>, k: int)
                     assert(c_next_propagate(g, c0, c1, p));
                 }
                 LAction::Accept { d } => {
-                    // [D7] `sched_ok` refuses `Accept` under the flat certificate; §3.3.2
-                    // replaces this with the `c_next_accept` coupling.
-                    assert(false);
-                }
-                LAction::Harvest { d } => {
-                    // [D7] As for `Accept`, with `c_next_performop_ext`.
                     assert(false);
                 }
             }

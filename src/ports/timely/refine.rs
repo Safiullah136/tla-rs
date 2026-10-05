@@ -1103,6 +1103,7 @@ verus! {
 
 use crate::protocol::Timely::combined::{cm_all, msg_at, propagate_chain, propagate_step, propagate_all as spec_propagate_all};
 use crate::protocol::Timely::exchange::lemma_zcount_slice;
+use crate::protocol::Timely::exchange_ext::{Ext, inner_part, lemma_zcount_inner_part};
 use crate::ports::timely::progress::reachability::run_remaining;
 
 // -------------------------------------------------------------------------------------------
@@ -1451,7 +1452,7 @@ pub struct LView<T> {
     pub prop: PConfig<T>,
 }
 
-/// A worker's local action, as the ghost log records it: the spec's worker actions.
+/// A worker's local action, as the ghost log records it: the spec's four worker actions.
 /// `PerformOp` carries the change a child reported (its legality is the operator contract,
 /// G5, checked at composition); `SendUpd` the message broadcast; `RecvUpd` the message
 /// received with its sender and sequence number; `Propagate` has no data.
@@ -1461,40 +1462,47 @@ pub enum LAction<T> {
     SendUpd { msg: ZMset<(int, T)> },
     RecvUpd { from: int, seq: int, msg: ZMset<(int, T)> },
     Propagate,
-    /// [D7] The parent's frontier change at a scope input (the spec's `Accept`): one batch of
-    /// pointstamp changes at child-0 source locations, applied to the propagation state at once.
+    /// [D7] The parent's frontier accepted at the scope's inputs (`accept_frontier`): the change
+    /// `d` at child 0's sources, applied to the worker's pointstamps as a received message is.
     Accept { d: ZMset<(int, T)> },
-    /// [D7] One harvested record at a scope input (the spec's `RecvCap` plus operator 0's
-    /// `PerformOp`): the worker's unsent progress gains the record's count at each edge target
-    /// of the input and loses it at the child-0 source, which is the batch `d`.
-    Harvest { d: ZMset<(int, T)> },
+}
+
+/// [D7] The external pointstamps of a scope with this shape: child 0's sources (the scope's
+/// inputs) and targets (its outputs). At the root scope child 0 has no ports and both classes are
+/// empty, so the inner part of every message is the message.
+pub open spec fn ext_of<T>(shape: Seq<(int, int)>) -> Ext<(int, T)> {
+    Ext {
+        src: |x: (int, T)| 0 <= x.0 < num_locations(shape) && loc_of_index(shape, x.0).node == 0 && (loc_of_index(shape, x.0).port is Source),
+        tgt: |x: (int, T)| 0 <= x.0 < num_locations(shape) && loc_of_index(shape, x.0).node == 0 && (loc_of_index(shape, x.0).port is Target),
+    }
 }
 
 /// The local effect of each action (the spec's action restricted to the worker's components).
-pub open spec fn local_step<T: Timestamp>(g: Dataflow<T, T::Summary>, v0: LView<T>, a: LAction<T>, v1: LView<T>) -> bool {
+/// [D7] A received message is applied in its inner part; the external part is the scope's
+/// report to its parent.
+pub open spec fn local_step<T: Timestamp>(g: Dataflow<T, T::Summary>, e: Ext<(int, T)>, v0: LView<T>, a: LAction<T>, v1: LView<T>) -> bool {
     match a {
         LAction::PerformOp { child, delta } => v1 == (LView { temp: v0.temp.add(delta), prop: v0.prop }),
         LAction::SendUpd { msg } => msg == v0.temp && v1 == (LView { temp: ZMset::<(int, T)>::empty(), prop: v0.prop }),
-        LAction::RecvUpd { from, seq, msg } => v1 == (LView { temp: v0.temp, prop: cm_all(g, v0.prop, msg) }),
+        LAction::RecvUpd { from, seq, msg } => v1 == (LView { temp: v0.temp, prop: cm_all(g, v0.prop, inner_part(e, msg)) }),
         LAction::Propagate => v1.temp == v0.temp && spec_propagate_all(g, v0.prop, v1.prop),
         LAction::Accept { d } => v1 == (LView { temp: v0.temp, prop: cm_all(g, v0.prop, d) }),
-        LAction::Harvest { d } => v1 == (LView { temp: v0.temp.add(d), prop: v0.prop }),
     }
 }
 
 /// `views` are the states along `log`.
-pub open spec fn local_run<T: Timestamp>(g: Dataflow<T, T::Summary>, views: Seq<LView<T>>, log: Seq<LAction<T>>) -> bool {
+pub open spec fn local_run<T: Timestamp>(g: Dataflow<T, T::Summary>, e: Ext<(int, T)>, views: Seq<LView<T>>, log: Seq<LAction<T>>) -> bool {
     &&& views.len() == log.len() + 1
-    &&& forall|i: int| 0 <= i < log.len() ==> local_step(g, views[i], #[trigger] log[i], views[i + 1])
+    &&& forall|i: int| 0 <= i < log.len() ==> local_step(g, e, views[i], #[trigger] log[i], views[i + 1])
 }
 
-pub proof fn lemma_local_run_extend<T: Timestamp>(g: Dataflow<T, T::Summary>, views: Seq<LView<T>>, log: Seq<LAction<T>>, a: LAction<T>, v: LView<T>)
-    requires local_run(g, views, log), local_step(g, views.last(), a, v),
-    ensures local_run(g, views.push(v), log.push(a)),
+pub proof fn lemma_local_run_extend<T: Timestamp>(g: Dataflow<T, T::Summary>, e: Ext<(int, T)>, views: Seq<LView<T>>, log: Seq<LAction<T>>, a: LAction<T>, v: LView<T>)
+    requires local_run(g, e, views, log), local_step(g, e, views.last(), a, v),
+    ensures local_run(g, e, views.push(v), log.push(a)),
 {
     let views2 = views.push(v);
     let log2 = log.push(a);
-    assert forall|i: int| 0 <= i < log2.len() implies local_step(g, views2[i], #[trigger] log2[i], views2[i + 1]) by {
+    assert forall|i: int| 0 <= i < log2.len() implies local_step(g, e, views2[i], #[trigger] log2[i], views2[i + 1]) by {
         if i < log.len() {
             assert(log2[i] == log[i] && views2[i] == views[i] && views2[i + 1] == views[i + 1]);
         } else {
@@ -1533,15 +1541,116 @@ pub open spec fn recv_actions<T>(shape: Seq<(int, int)>, recs: Seq<RecvRec<T>>) 
     recs.map(|i: int, r: RecvRec<T>| LAction::RecvUpd { from: r.from, seq: r.seq, msg: batch_msg(shape, r.msg) })
 }
 
-/// The views along them: each message applied with `cm_all`.
-pub open spec fn recv_views<T: Timestamp>(g: Dataflow<T, T::Summary>, v0: LView<T>, shape: Seq<(int, int)>, recs: Seq<RecvRec<T>>) -> Seq<LView<T>>
+/// The views along them: each message's inner part applied with `cm_all`.
+pub open spec fn recv_views<T: Timestamp>(g: Dataflow<T, T::Summary>, e: Ext<(int, T)>, v0: LView<T>, shape: Seq<(int, int)>, recs: Seq<RecvRec<T>>) -> Seq<LView<T>>
     decreases recs.len(),
 {
     if recs.len() == 0 {
         seq![v0]
     } else {
-        let vs = recv_views(g, v0, shape, recs.drop_last());
-        vs.push(LView { temp: vs.last().temp, prop: cm_all(g, vs.last().prop, batch_msg(shape, recs.last().msg)) })
+        let vs = recv_views(g, e, v0, shape, recs.drop_last());
+        vs.push(LView { temp: vs.last().temp, prop: cm_all(g, vs.last().prop, inner_part(e, batch_msg(shape, recs.last().msg))) })
+    }
+}
+
+/// [D7] The inner part is additive.
+pub proof fn lemma_inner_part_add<T>(e: Ext<(int, T)>, a: ZMset<(int, T)>, b: ZMset<(int, T)>)
+    ensures inner_part(e, a.add(b)) == inner_part(e, a).add(inner_part(e, b)),
+{
+    let l = inner_part(e, a.add(b));
+    let r = inner_part(e, a).add(inner_part(e, b));
+    lemma_from_counts_wf(a.add(b).support(), |t: (int, T)| if e.is_ext(t) { 0 } else { a.add(b).zcount(t) });
+    lemma_from_counts_wf(a.support(), |t: (int, T)| if e.is_ext(t) { 0 } else { a.zcount(t) });
+    lemma_from_counts_wf(b.support(), |t: (int, T)| if e.is_ext(t) { 0 } else { b.zcount(t) });
+    lemma_add_wf(inner_part(e, a), inner_part(e, b));
+    assert forall|t: (int, T)| #[trigger] l.zcount(t) == r.zcount(t) by {
+        lemma_zcount_inner_part(e, a.add(b), t);
+        lemma_zcount_inner_part(e, a, t);
+        lemma_zcount_inner_part(e, b, t);
+        lemma_zcount_add(a, b, t);
+        lemma_zcount_add(inner_part(e, a), inner_part(e, b), t);
+    }
+    lemma_ext(l, r);
+}
+
+/// [D7] With no external pointstamps, the inner part of a canonical multiset is the multiset.
+pub proof fn lemma_inner_part_id<T>(e: Ext<(int, T)>, m: ZMset<(int, T)>)
+    requires m.wf(), forall|x: (int, T)| !(#[trigger] e.is_ext(x)),
+    ensures inner_part(e, m) == m,
+{
+    lemma_from_counts_wf(m.support(), |t: (int, T)| if e.is_ext(t) { 0 } else { m.zcount(t) });
+    assert forall|t: (int, T)| #[trigger] inner_part(e, m).zcount(t) == m.zcount(t) by {
+        lemma_zcount_inner_part(e, m, t);
+        assert(!e.is_ext(t));
+    }
+    lemma_ext(inner_part(e, m), m);
+}
+
+/// [D7] The inner part of nothing is nothing.
+pub proof fn lemma_inner_part_empty<T>(e: Ext<(int, T)>)
+    ensures inner_part(e, ZMset::<(int, T)>::empty()) == ZMset::<(int, T)>::empty(),
+{
+    let m = ZMset::<(int, T)>::empty();
+    lemma_from_counts_wf(m.support(), |t: (int, T)| if e.is_ext(t) { 0 } else { m.zcount(t) });
+    lemma_empty_wf::<(int, T)>();
+    assert forall|t: (int, T)| #[trigger] inner_part(e, m).zcount(t) == m.zcount(t) by {
+        lemma_zcount_inner_part(e, m, t);
+        lemma_zcount_empty::<(int, T)>(t);
+    }
+    lemma_ext(inner_part(e, m), m);
+}
+
+/// [D7] The inner part of a single entry: the entry if inner, nothing if external.
+pub proof fn lemma_inner_part_single<T>(e: Ext<(int, T)>, x: (int, T), n: int)
+    ensures
+        e.is_ext(x) ==> inner_part(e, ZMset::<(int, T)>::single(x, n)) == ZMset::<(int, T)>::empty(),
+        !e.is_ext(x) ==> inner_part(e, ZMset::<(int, T)>::single(x, n)) == ZMset::<(int, T)>::single(x, n),
+{
+    let m = ZMset::<(int, T)>::single(x, n);
+    lemma_from_counts_wf(m.support(), |t: (int, T)| if e.is_ext(t) { 0 } else { m.zcount(t) });
+    lemma_single_wf(x, n);
+    lemma_empty_wf::<(int, T)>();
+    if e.is_ext(x) {
+        assert forall|t: (int, T)| #[trigger] inner_part(e, m).zcount(t) == ZMset::<(int, T)>::empty().zcount(t) by {
+            lemma_zcount_inner_part(e, m, t);
+            lemma_zcount_single(x, n, t);
+            lemma_zcount_empty::<(int, T)>(t);
+        }
+        lemma_ext(inner_part(e, m), ZMset::<(int, T)>::empty());
+    } else {
+        assert forall|t: (int, T)| #[trigger] inner_part(e, m).zcount(t) == m.zcount(t) by {
+            lemma_zcount_inner_part(e, m, t);
+            lemma_zcount_single(x, n, t);
+        }
+        lemma_ext(inner_part(e, m), m);
+    }
+}
+
+/// [D7] A location's pointstamp is external exactly when the location is child 0's.
+pub proof fn lemma_ext_of_loc<T>(shape: Seq<(int, int)>, l: Location, t: T)
+    requires shape_nonneg(shape), Tracker::<u64>::loc_ok(shape, l),
+    ensures ext_of::<T>(shape).is_ext((loc_index(shape, l), t)) <==> l.node == 0,
+{
+    lemma_loc_index_inverse(shape, l);
+    let i = loc_index(shape, l);
+    assert(loc_of_index(shape, i) == l);
+    match l.port { Port::Target(p) => {}, Port::Source(q) => {} }
+}
+
+/// [D7] At the root scope (child 0 without ports) no pointstamp is external.
+pub proof fn lemma_ext_of_root<T>(shape: Seq<(int, int)>)
+    requires shape_nonneg(shape), num_locations(shape) <= usize::MAX, shape.len() <= usize::MAX, shape.len() >= 1, shape[0] == (0int, 0int),
+    ensures forall|x: (int, T)| !(#[trigger] ext_of::<T>(shape).is_ext(x)),
+{
+    let e = ext_of::<T>(shape);
+    assert forall|x: (int, T)| !(#[trigger] e.is_ext(x)) by {
+        if 0 <= x.0 < num_locations(shape) {
+            lemma_index_loc_inverse(shape, x.0);
+            let l = loc_of_index(shape, x.0);
+            if l.node == 0 {
+                match l.port { Port::Target(p) => { assert(false); }, Port::Source(q) => { assert(false); } }
+            }
+        }
     }
 }
 
@@ -1565,47 +1674,69 @@ pub open spec fn recs_msgs_sum<T>(shape: Seq<(int, int)>, recs: Seq<RecvRec<T>>)
     if recs.len() == 0 { ZMset::empty() } else { recs_msgs_sum(shape, recs.drop_last()).add(batch_msg(shape, recs.last().msg)) }
 }
 
+/// The relocated messages' sum is canonical.
+pub proof fn lemma_recs_msgs_sum_wf<T>(shape: Seq<(int, int)>, recs: Seq<RecvRec<T>>)
+    ensures recs_msgs_sum(shape, recs).wf(),
+    decreases recs.len(),
+{
+    if recs.len() == 0 {
+        lemma_empty_wf::<(int, T)>();
+    } else {
+        lemma_recs_msgs_sum_wf(shape, recs.drop_last());
+        lemma_image_wf(reloc_loc::<T>(shape), zmset_of(recs.last().msg));
+        lemma_add_wf(recs_msgs_sum(shape, recs.drop_last()), batch_msg(shape, recs.last().msg));
+    }
+}
+
 /// Receiving `recs` is the chain of their RecvUpd steps, ending with all of them applied.
-pub proof fn lemma_recv_run<T: Timestamp>(g: Dataflow<T, T::Summary>, v0: LView<T>, shape: Seq<(int, int)>, recs: Seq<RecvRec<T>>)
+pub proof fn lemma_recv_run<T: Timestamp>(g: Dataflow<T, T::Summary>, e: Ext<(int, T)>, v0: LView<T>, shape: Seq<(int, int)>, recs: Seq<RecvRec<T>>)
     requires v0.prop.shape_ok(g), entries_wf(v0.prop),
     ensures ({
-        let vs = recv_views(g, v0, shape, recs);
-        &&& local_run(g, vs, recv_actions(shape, recs))
+        let vs = recv_views(g, e, v0, shape, recs);
+        &&& local_run(g, e, vs, recv_actions(shape, recs))
         &&& vs[0] == v0
-        &&& vs.last() == (LView { temp: v0.temp, prop: cm_all(g, v0.prop, recs_msgs_sum(shape, recs)) })
+        &&& vs.last() == (LView { temp: v0.temp, prop: cm_all(g, v0.prop, inner_part(e, recs_msgs_sum(shape, recs))) })
     }),
     decreases recs.len(),
 {
-    let vs = recv_views(g, v0, shape, recs);
+    let vs = recv_views(g, e, v0, shape, recs);
     let acts = recv_actions(shape, recs);
     if recs.len() == 0 {
         assert(acts =~= Seq::<LAction<T>>::empty());
+        lemma_empty_wf::<(int, T)>();
+        assert forall|x: (int, T)| #[trigger] inner_part(e, ZMset::<(int, T)>::empty()).zcount(x) == 0 by {
+            lemma_zcount_inner_part(e, ZMset::<(int, T)>::empty(), x);
+            lemma_zcount_empty::<(int, T)>(x);
+        }
+        lemma_from_counts_wf(ZMset::<(int, T)>::empty().support(), |t: (int, T)| if e.is_ext(t) { 0 } else { ZMset::<(int, T)>::empty().zcount(t) });
+        lemma_ext(inner_part(e, ZMset::<(int, T)>::empty()), ZMset::<(int, T)>::empty());
         lemma_cm_all_empty(g, v0.prop);
     } else {
         let recs1 = recs.drop_last();
-        lemma_recv_run(g, v0, shape, recs1);
-        let vs1 = recv_views(g, v0, shape, recs1);
+        lemma_recv_run(g, e, v0, shape, recs1);
+        let vs1 = recv_views(g, e, v0, shape, recs1);
         assert(vs1.len() >= 1);
         let acts1 = recv_actions(shape, recs1);
         let r = recs.last();
         let a = LAction::RecvUpd { from: r.from, seq: r.seq, msg: batch_msg(shape, r.msg) };
         assert(acts =~= acts1.push(a));
-        let v = LView { temp: vs1.last().temp, prop: cm_all(g, vs1.last().prop, batch_msg(shape, r.msg)) };
-        assert(local_step(g, vs1.last(), a, v));
-        lemma_local_run_extend(g, vs1, acts1, a, v);
-        lemma_cm_all_add(g, v0.prop, recs_msgs_sum(shape, recs1), batch_msg(shape, r.msg));
+        let v = LView { temp: vs1.last().temp, prop: cm_all(g, vs1.last().prop, inner_part(e, batch_msg(shape, r.msg))) };
+        assert(local_step(g, e, vs1.last(), a, v));
+        lemma_local_run_extend(g, e, vs1, acts1, a, v);
+        lemma_cm_all_add(g, v0.prop, inner_part(e, recs_msgs_sum(shape, recs1)), inner_part(e, batch_msg(shape, r.msg)));
+        lemma_inner_part_add(e, recs_msgs_sum(shape, recs1), batch_msg(shape, r.msg));
     }
 }
 
 /// Two runs chained: the second starts where the first ends.
-pub proof fn lemma_local_run_append<T: Timestamp>(g: Dataflow<T, T::Summary>, views: Seq<LView<T>>, log: Seq<LAction<T>>, views2: Seq<LView<T>>, log2: Seq<LAction<T>>)
-    requires local_run(g, views, log), local_run(g, views2, log2), views2[0] == views.last(),
-    ensures local_run(g, views + views2.drop_first(), log + log2), (views + views2.drop_first()).last() == views2.last(),
+pub proof fn lemma_local_run_append<T: Timestamp>(g: Dataflow<T, T::Summary>, e: Ext<(int, T)>, views: Seq<LView<T>>, log: Seq<LAction<T>>, views2: Seq<LView<T>>, log2: Seq<LAction<T>>)
+    requires local_run(g, e, views, log), local_run(g, e, views2, log2), views2[0] == views.last(),
+    ensures local_run(g, e, views + views2.drop_first(), log + log2), (views + views2.drop_first()).last() == views2.last(),
 {
     let vs = views + views2.drop_first();
     let lg = log + log2;
     assert(vs.len() == lg.len() + 1);
-    assert forall|i: int| 0 <= i < lg.len() implies local_step(g, vs[i], #[trigger] lg[i], vs[i + 1]) by {
+    assert forall|i: int| 0 <= i < lg.len() implies local_step(g, e, vs[i], #[trigger] lg[i], vs[i + 1]) by {
         if i < log.len() {
             assert(lg[i] == log[i]);
             assert(vs[i] == views[i]);
