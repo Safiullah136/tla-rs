@@ -2,7 +2,7 @@
 
 > Started 2026-10-05 on branch `openraft` (worktree `.claude/worktrees/openraft`). This is the plan for proving
 > that the protocol core of [databendlabs/openraft](https://github.com/databendlabs/openraft) refines our
-> abstract Raft spec with the ghost-log method. Phases are the **O line** (O0–O8); boundary rows are **K1–Kn**;
+> abstract Raft spec with the ghost-log method. Phases are the **O line** (O0–O9); boundary rows are **K1–Kn**;
 > transformation categories new to this port are **TO1–TOn** (the shared categories T1–T9 of
 > `../raftrs/port-audit.md` §2 apply unchanged). None of these clash with the raft-rs A line, B rows or the
 > Timely D line and G rows (`../README.md` §6–§7). Nothing below has been ported, specified or proved; §1 is
@@ -12,9 +12,13 @@
 ## 0. Claims and the structure of the artifacts
 
 **What the case study is for.**
-1. **The same spec, a second implementation by other authors.** raft-rs and openraft refine one abstract
-   Raft spec. That is the paper's answer to "was the spec tailored to the code?". The spec changes it forces
-   must be general widenings that raft-rs still satisfies, never openraft-shaped tightenings.
+1. **One abstract spec, a second implementation by other authors.** openraft gets its own copy of the Raft spec,
+   safety proof and method layer (`src/protocol/RaftOR/`, user's decision 2026-10-05), widened for what openraft
+   does; raft-rs's spec in `src/protocol/Raft/` stays frozen, so its finished proof is never disturbed. A
+   spec-to-spec theorem (O9) then shows that every step of the raft-rs spec is a step of the widened spec. By
+   transitivity raft-rs refines the widened spec too, and the paper can still say that one abstract spec is
+   refined by two independent implementations: its answer to "was the spec tailored to the code?". O9 is also
+   the abstraction check: an openraft-shaped tightening would make it fail.
 2. **A bug story in live code.** openraft received a run of safety fixes in 2026, mostly reported by outside
    users: #1802 (commit without a quorum, latent since 2023 in every release up to 0.9.24), #1808, #1795,
    `cecb5de8d`, #1892, #2118; #2116 is still open (`../case-studies/survey/round7/consensus.md`, openraft
@@ -25,8 +29,9 @@
 **Target claim**, two parts, as for raft-rs:
 
 ```
-③c:     [the port of openraft's Engine and its protocol modules] refines the abstract Raft spec (widened as
-        in §2); N nodes under any causal schedule satisfy RaftSafetyInvariant      ← full-strength proof
+③c:     [the port of openraft's Engine and its protocol modules] refines RaftOR, the widened copy of the Raft
+        spec (§2); N nodes under any causal schedule satisfy its safety invariant   ← full-strength proof
+spec:   the raft-rs spec refines RaftOR (O9), so raft-rs's existing result carries over to RaftOR
 bridge: port fidelity (diff-1 ledger + differential testing, including openraft's own engine tests)
 ```
 
@@ -47,7 +52,7 @@ raft-rs's caller is. Two complications that raft-rs did not have:
 | openraft | `main` at `49488dd5` (2026-10-04, `v0.10.0-alpha.36-6`), pinned exactly | the verification target (O1–O6) |
 | quorum-set | 0.2.0 (2026-09-03; `Cargo.toml:40`; newest release) | holds `VecProgress` and the quorum sets since 2026-09; part of the verified region |
 | openraft | 0.9.24 (and 0.9.25) | bug re-injection only (O7): 0.9.24 still has #1802 and #1808 |
-| Our Raft spec and safety proof | `src/protocol/Raft/` | the spec to refine, widened in O0 |
+| Our Raft spec, safety proof and method layer | `src/protocol/Raft/` (22.9K lines incl. the proof) | frozen for raft-rs; copied to `src/protocol/RaftOR/` in O0, and the copy is widened |
 
 Why `main` and not 0.9.25: it is what the largest user is closest to (Databend runs alpha.29, 54 core commits
 behind), and it is where the 2026 bugs were fixed and where new code lands (Pre-Vote 2026-06, joint quorum as
@@ -74,7 +79,7 @@ the runtime, replication, storage, metrics and network.
 
 | Phase | Content | Status |
 |---|---|---|
-| O0 | Spec widening and safety-proof update for the first cut (§2) | Not started |
+| O0 | Copy the spec, safety proof and method layer to `src/protocol/RaftOR/`; widen the copy for the first cut (S2–S8, including persistence, restart and leader restore); safety proof of the copy | Not started |
 | O1 | Port compiles in-crate, verbatim (A1 analogue) | Not started |
 | O2 | Inside `verus!`, exec obligations discharged (A2 analogue) | Not started |
 | O3 | Panic-freedom and the core's structural invariants (A5 analogue) | Not started |
@@ -82,7 +87,8 @@ the runtime, replication, storage, metrics and network.
 | O5 | Composition: N node certificates + a causal schedule ⇒ safety (A4 analogue) | Not started |
 | O6 | Fidelity and cost: differential testing, benchmarks, a runtime running the verified Engine | Not started |
 | O7 | Bug re-injection: the 2026 bugs put back, each flagged by a named obligation | Not started |
-| O8 | Widening the gate: persistence in the spec, membership by log, leader restore, log reversion | Not started |
+| O8 | Widening the gate: membership by log (S9), log reversion | Not started |
+| O9 | Spec subsumption: every step of the raft-rs spec is a step of RaftOR (`raft-rs spec ⊑ RaftOR`) | Not started |
 
 Planning done 2026-10-05 (this file).
 
@@ -109,7 +115,7 @@ Our spec admits most of openraft through views, as raft-rs needed V1–V5. Mappi
 | `transfer_leader` | zero-component message + `LTimeout` | view; `elect_by_leadership_transfer` skips the voter check (K10) |
 | reads (`get_read_log_id`, `handle_get_linearizer`, read queue) | `LReadRequest`, `LReadRecvAck`, `LReadAnswer` | widen (below) |
 | `initialize` | `LLoadConfig` | view: entry 0 (the initial membership at `(0, initializer)`) is dropped from the view; exactly one node initializes (K2) |
-| `startup` | `LStepAside` with leader restore off | K7 |
+| `startup` | `LRestart` (S8): the durable vote and log prefix survive; a node whose durable vote names it as committed leader may resume as leader only if its durable log holds every entry it sent under that leader id | widen (S8), in the first cut; K7 |
 
 **Leader identity.** In **std** mode a `LeaderId (T, N)` is compared by term, and two ids of the same term and
 different nodes are incomparable; the committed leader id is the term. In **adv** mode (the default, and what
@@ -125,7 +131,7 @@ spec.
 
 **Spec changes, by cost** (weeks of proof on the ~17K-line safety proof):
 
-| # | Change | Why openraft needs it | Raft-rs still refines it? | Proof touched | Cost | In |
+| # | Change | Why openraft needs it | raft-rs spec step still admitted (O9)? | Proof touched | Cost | In |
 |---|---|---|---|---|---|---|
 | S1 | Views only: std ghost vote, adv `enc`, Pre-Vote, transfer, blank entry, purge, initialization entry | — | — | none | 0 | O4 |
 | S2 | `LTimeout` to any higher term | adv's term jump | yes (special case) | 19 uses of `current_term + 1` in the term/vote induction and message invariants | 3–5 days | O0 |
@@ -134,19 +140,54 @@ spec.
 | S5 | Snapshot reply match in [index, commit'] | the reply is `{vote}`, the leader records match = snapshot index | yes | `SnapshotPrefixOk` arms | 2–3 days | O0 |
 | S6 | A per-node `accepted` prefix: the part of the log acknowledged to the current-term leader, reset on a term change; invariant `log.take(accepted) == term_log[current_term].take(accepted)`; a follower may commit up to it | under pipelining or a heartbeat at an old match, the follower adopts a commit beyond what this request carried, which `LLearnCommit` cannot absorb | yes (raft-rs's accepted = its matched prefix) | AcceptedAgrees, feeding into SCP | 1.5–2 weeks | O0 |
 | S7 | Reads: `LReadRequest` takes any index in [commit, len] whose entry has the current term; answers are local only; `read_ctx` becomes a sequence number with prefix acks | the read index is `max(blank entry, committed)` and can be uncommitted; no `committed_at_current_term` guard; no ReadIndexResp; one ack covers every read queued before it | yes | ReadsBlocked, ReadyReadsOk, `ack_ok` | 1.5–2 weeks | O0 |
-| S8 | Persistence in the spec: a durable prefix, a restart that may drop non-durable entries, `replicator_set` counting the leader only up to its durable index | **the leader replicates unflushed entries by design**, which breaks B45's premise; raft-rs's A11 certificates would orphan sent messages | yes | `replicator_set`, `term_commit_quorum`, commit transfer / ARVote, SCP | 3–4 weeks | O8 |
+| S8 | Persistence, restart and leader restore in the spec (§2.1): a durable vote and durable log prefix per node, `LRestart` that keeps only the durable state, resume-as-leader guarded by "the durable log holds every entry sent under this leader id", `replicator_set` counting the leader only up to its durable index | **the leader replicates unflushed entries by design**, which breaks B45's premise; and leader restore is on by default | yes (raft-rs: durable = everything, restart = `LStepAside`) | `replicator_set`, `term_commit_quorum`, commit transfer / ARVote, SCP, plus restart arms in every induction | 3–4 weeks | O0 |
 | S9 | Membership as a function of the log: a node's quorum configuration is the fold of its log to the last or second-to-last configuration entry, with at most one uncommitted | openraft's configuration takes effect on append and reverts on truncation; it commits a leave-joint entry under the new quorum before applying it and elects under uncommitted configurations; no view bridges this to raft-rs's apply-time rule | yes (raft-rs is the "second-to-last" case) | A9's chain and both certificate maps, ConfCommitted, L1/L2, the three-case `lemma_commit_transfer`, the read-side `ack_ok`; plus a shared-constituent lemma for the single-step path | 5–8 weeks | O8 |
 
-Every change is a widening that raft-rs still refines; after each one the raft-rs proof must re-verify with no
-change to its coupling (the check that the spec was not bent towards openraft). Each change is recorded in
-`../spec/raft-spec.md` like the earlier hardening rounds.
+**The rule for changes.** All of them are made in the copy, `src/protocol/RaftOR/`; `src/protocol/Raft/` is not
+edited. Every change must be a widening of the raft-rs spec, which O9 checks once for all of them: if a change
+cannot be shown to admit the raft-rs step it replaces, it is an openraft-shaped tightening and is reworked. Each
+change is recorded with its reason in a new `../spec/openraft-spec.md`, in the style of `../spec/raft-spec.md`.
+
+### 2.1 S8 in detail: persistence, restart and leader restore
+
+**Why it is in the first cut** (user, 2026-10-05). openraft has two departures that are each reasonable alone:
+the replication task sends entries that are submitted but not yet flushed (`replication/stream_state.rs`,
+`get_log_id_range` reads `io_submitted`), and a node whose durable vote names it as committed leader restarts as
+leader under the **same** leader id (`engine/engine_impl.rs:187`, `enable_leader_restore` defaults to true,
+`config/config.rs:674`). Together they suggest a scenario, read in the code and **not witnessed**:
+
+1. leader `(T, N)` writes entry 10 = X, sends it before the flush, and two followers persist it;
+2. the leader crashes and loses X; it restarts as leader `(T, N)` with a log ending at 9;
+3. it writes a new entry 10 = Y, whose log id `((T, N), 10)` equals X's;
+4. a follower holding X sees the same log id, keeps X and reports a match at 10;
+5. the leader commits index 10 on a quorum: Y on the leader, X on the followers.
+
+Raft's Log Matching rests on "one log id, one entry", which this breaks. openraft's own documentation warns
+about restore only for a stale state machine (`config.rs:565-580`); a search of its issues (13 hits for leader
+restore) found no report of this scenario.
+
+**How the spec models it.** A spec that admitted unconditional restore would not be safe, so the spec states the
+safe general rule and lets the code try to meet it:
+- per node, a durable vote and a durable log prefix; storage actions move the durable prefix forward (and
+  truncate it with the log); a granted vote is durable when the grant is sent (K11 carries this to the code);
+- sends may carry entries beyond the durable prefix (openraft's design, a widening);
+- `LRestart(n)`: the node keeps its durable vote and durable log prefix, and its persisted committed index if any;
+  it resumes as leader **only if** its durable log holds every entry it sent under its current leader id (a ghost
+  record of the longest prefix sent); otherwise it restarts as a follower, which is raft-rs's `LStepAside` case;
+- the leader counts itself in a commit quorum only up to its durable index (openraft already does this).
+
+**What we expect.** At `startup`, the code restores without any check of what was sent. The coupling must prove
+the resume guard, and on the reading above it cannot: the verifier should flag the restore path, and only then is
+a witness written on upstream (the raft-rs rule, §4 O3). If the guard turns out provable (a protection we did not
+see), the restore path is verified and the lead is closed. Either outcome is reported.
 
 ## 3. Scope of the first cut, and the boundary rows
 
 **Gate for O1–O7** (configuration and API, not code edits, as raft-rs's gate):
 - adv mode, one concrete type config (NodeId = Term = u64, Node = (), Batch = Vec, opaque payload);
 - static voters from initialization; learner-only membership entries allowed; voter changes outside (S9);
-- `enable_leader_restore = false`, `allow_log_reversion = false`, no `loosen-follower-log-revert`;
+- `enable_leader_restore` at its default (on, inside the gate; §2.1); `allow_log_reversion = false`, no
+  `loosen-follower-log-revert`;
 - LeaseRead outside (clock); ReadIndex-style linearizable reads inside;
 - Pre-Vote, transfer leader, snapshots and purge inside.
 
@@ -157,15 +198,15 @@ host contract, as raft-rs's B rows):
 |---|---|---|
 | K1 | Static universe: all node ids belong to the initial membership (rank space for `enc`) | caller contract (B34's analogue) |
 | K2 | Exactly one node calls `initialize` | caller contract |
-| K3 | Command executor: a completion is reported only after the IO is durable; commands run in order except for postponement on `when`; entries in (applied, upto] stay readable until applied (the open #2116 breaks this last clause) | host contract, until the executor is ported |
+| K3 | Command executor: a completion is reported only after the IO is durable (the flushed cursor is coupled to the spec's durable prefix, S8); commands run in order except for postponement on `when`; entries in (applied, upto] stay readable until applied (the open #2116 breaks this last clause) | host contract, until the executor is ported |
 | K4 | `handle_local_io` receives a flush only after the storage callback | host contract |
 | K5 | The replication task (`replication/stream_state.rs`, async) sends, for each request, the leader's vote, a `prev_log_id` immediately before the first entry, exactly the leader's log entries in (prev, last], and a `leader_commit` no larger than the leader's committed index; in pipeline mode it also picks the next range itself from the submitted log id | host contract for the whole first cut (user, 2026-10-05); #1795 lives here, so it stays outside the claim |
 | K6 | The leader's clock is monotonic (read-queue clock progress) | host assumption |
-| K7 | `enable_leader_restore = false`; restart reads as `LStepAside` | gate. Under restore (on by default) a restarted leader keeps the same committed leader id with a shorter log and could reissue log ids followers hold with different payloads: a **candidate finding**, to be settled in O8 |
+| K7 | `enable_leader_restore` on (default); restart closes `LRestart` and resume-as-leader must meet its guard (§2.1) | inside the gate since 2026-10-05. The **candidate finding** (a restarted leader reissues log ids that followers hold with other payloads) is expected to surface as an unprovable obligation at `startup` |
 | K8 | `allow_log_reversion = false` | gate |
 | K9 | LeaseRead out of scope | permanent (as raft-rs's B33) |
 | K10 | A transfer-induced election checks voter status | to decide in O4 |
-| K11 | SaveVote finishes before the next command runs (`vote_handler/mod.rs:215-222` states this assumption but nothing enforces it) | host contract, a candidate for a run-time check |
+| K11 | SaveVote finishes before the next command runs (`vote_handler/mod.rs:215-222` states this assumption but nothing enforces it); with S8 this is what makes a sent grant durable | host contract, a candidate for a run-time check |
 
 ## 4. Phases
 
@@ -173,16 +214,20 @@ The order is spec work in parallel with porting, then the "foundation" (exec obl
 then the ghost log and refinement, then composition, fidelity and the bug experiments.
 
 ```
-O0 spec widening (S2–S7) ─────────────────────────────┐
+O0 copy + widen RaftOR (S2–S8) ───────────────────────────────┐
 O1 port compiles ─► O2 exec obligations ─► O3 panic-freedom ─► O4 log + coupling ─► O5 compose ─► O6 fidelity
                                                                                               └─► O7 re-injection
-O8 gate widening (S8 persistence, S9 membership, K7, K8) after the first cut
+O9 raft-rs spec ⊑ RaftOR (after O0; redone after O8)
+O8 gate widening (S9 membership, K8 log reversion) after the first cut
 ```
 
-### O0: spec widening (parallel with O1–O3; 5–7 weeks)
-S2–S7 of §2, each a widening, each re-checked against raft-rs. Start with S2 (adv), since the port is
-monomorphized to adv. Exit: the safety proof verifies with no `assume`, raft-rs's coupling verifies unchanged,
-and `../spec/raft-spec.md` records each change with its reason.
+### O0: copy and widen the spec (parallel with O1–O3; 8–10 weeks, the critical path)
+- Copy `src/protocol/Raft/` (spec, `refinement_proof/`, `ghost_log.rs`, `ghost_log_compose.rs`, 22.9K lines) to
+  `src/protocol/RaftOR/`; the copy verifies unchanged before any edit.
+- S2–S7 of §2, then S8 (§2.1). Start with S2 (adv), since the port is monomorphized to adv. S2–S7 are cheaper
+  than first estimated (5–7 weeks), since no raft-rs re-verification follows each change.
+- Exit: RaftOR's safety proof verifies with no `assume`; `../spec/openraft-spec.md` records each change with its
+  reason and states the model-checkability review by inspection (as `../spec/timely-spec.md` did).
 
 ### O1: the port compiles (≈ 1 week)
 - Vendor the pinned sources into `src/ports/openraft/` with a fetch script and a lock file, as raft-rs and
@@ -233,8 +278,14 @@ and `../spec/raft-spec.md` records each change with its reason.
   directly. For `Replicate`, E1 is stated at the Engine's command (the range and the leader's vote) and K5 maps
   it to the wire message. Porting the payload construction is deferred (user, 2026-10-05): it is mechanism
   around the protocol, though not free of safety consequences (#1795), and it is async.
+- Persistence (S8): the flushed cursors of `IOProgress` are coupled to the spec's durable vote and log prefix
+  through certificates (raft-rs A11's `certs.rs` is the template), with K3/K4 as the storage's honesty; the ghost
+  record of the longest prefix sent under the current leader id is kept by the coupling.
+- `startup` closes `LRestart`; the resume-as-leader guard is the obligation where the candidate of §2.1 is
+  expected to show.
 - Every Engine entry point closes its actions; the lifted `raft_core` decisions close theirs.
-- Exit: `inv` holds at every entry point; every action of §2's table closes.
+- Exit: `inv` holds at every entry point; every action of §2's table closes, or a flagged site is recorded with
+  its reason.
 
 ### O5: composition (≈ 1 week)
 `theorem_compose` is reused; the bridge supplies node certificates over `enc` ranks. Exit:
@@ -260,17 +311,24 @@ and #1808.
 | #1892 (higher-term snapshot at a lower index kept a conflicting tail) | no `LInstallSnapshot` outcome fits; the fixed code's asserts become panic obligations | O3 / O4 |
 | #2120 (out-of-order acks regress matching; fixed on main) | V2's match monotonicity, and the debug assert at `progress/entry/update.rs:144` | O3 / O4 |
 | #1795 (`prev_log_id = None` gap) | AppendEntries contiguity; in the replication task | outside the first cut (K5) |
-| #2118 (unflushed IO marked flushed) | the flush certificate (K3/K4) | O8 (S8) |
+| #2118 (unflushed IO marked flushed) | the flush certificate (S8 coupling, K3/K4) | O4 |
+| leader restore (candidate, §2.1; not a re-injection: it is in the pinned code) | `LRestart`'s resume-as-leader guard | O4 |
 | #2116 (open: `unwrap` on a purge/apply race) | K3's readability clause | host; in the proof only if the executor is ported |
 | #2095, #2117 | client semantics, liveness | outside the method |
 
-### O8: widening the gate (after the first cut; 8–12 weeks)
-S8 (persistence) first, since it settles #2118's class and K3/K4; then S9 (membership by log), which lifts the
-static-voter gate; then K7 (leader restore, with the candidate finding) and K8 (log reversion, which brings
-`cecb5de8d` into scope).
+### O8: widening the gate (after the first cut; 6–9 weeks)
+S9 (membership by log), which lifts the static-voter gate; then K8 (log reversion, which brings `cecb5de8d` into
+scope).
 
-**Total.** First cut (O0–O7): about 11–13 weeks, with O0 running alongside O1–O3. Full coverage (O8): another
-8–12 weeks.
+### O9: spec subsumption (1–2 weeks; after O0, redone after O8)
+Prove `raft-rs spec ⊑ RaftOR`: for every action of the frozen spec, the same step (under a state map) is a step
+of RaftOR. S2–S7 are guard implications, mostly by unfolding. S8 maps raft-rs's state with the durable prefix equal
+to the whole log and its restart to `LRestart`'s follower case. S9 (after O8) maps raft-rs's apply-time
+configuration to the "second-to-last" case. Composed with the existing raft-rs refinement, raft-rs refines
+RaftOR. Exit: the theorem verifies; a failure means a change in RaftOR was not a widening and is reworked.
+
+**Total.** First cut (O0–O7, O9): about 14–16 weeks, with O0 the critical path and O1–O3 alongside it. Full
+coverage (O8, then O9 again): another 7–10 weeks.
 
 ## 5. Risks and stop conditions
 
@@ -279,7 +337,10 @@ static-voter gate; then K7 (leader restore, with the candidate finding) and K8 (
 | The `&mut` handler idiom does not verify | TO3, a registered borrow rewrite; if it changes the call graph, stop and re-plan the cut |
 | The AppendEntries payload is built in async code | kept outside as K5 and stated in the claim; porting it is a later option |
 | S9 (membership) proves more expensive than 8 weeks | the first cut stands on static voters; S9 is reported as future work, as raft-rs's A9 was scheduled late |
-| A spec change that raft-rs no longer refines | the change is wrong: rework it; never fork the spec per implementation |
+| RaftOR drifts towards openraft's shape | O9 fails for that change: rework it in RaftOR; `src/protocol/Raft/` stays frozen |
+| Two copies of a ~17K-line proof | the raft-rs copy is frozen; a fix found in one is carried to the other by hand and recorded |
+| S8 costs more than 4 weeks (it is on the critical path) | fall back to restore off (K7 as a gate) and S8 in O8; the first cut then has no leader-restore result |
+| The leader-restore lead is wrong (a protection we did not see) | the restore path is verified instead; the bug story rests on O3 panic sites and O7 re-injection |
 | Churn on `main` | exact pin; re-pinning is a separate, recorded step |
 | Single maintainer, alpha API | the claim is about the pinned commit; Databend's alpha.29 is the deployment we name |
 | Overlap: Specula ran TLC on openraft (0 violations); Antithesis reports unspecified bugs | our claim is an unbounded proof of the code; prior-work statements from the public record only |
@@ -290,7 +351,9 @@ Taken 2026-10-05: pin `main` at `49488dd5`; adv mode; 0.9.24 for re-injection; s
 porting; the first-cut gate of §3.
 
 Taken by the user, 2026-10-05: openraft replaces noraft in `../case-studies/selection.md` §0 (direction 2,
-noraft the fallback); the replication task's payload construction stays outside for the first cut (K5).
+noraft the fallback); the replication task's payload construction stays outside for the first cut (K5);
+openraft gets its own copy of the spec (`src/protocol/RaftOR/`) with a spec-to-spec theorem (O9) instead of
+widening the shared spec; persistence and leader restore (S8, K7) move into O0 and the first cut.
 
 Open, for the user:
 - Whether to report the leader-restore candidate (K7) and the K11 assumption upstream once witnessed (so far no
