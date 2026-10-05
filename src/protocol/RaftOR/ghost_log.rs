@@ -337,7 +337,7 @@ pub open spec fn action_holds(
 ) -> bool {
     match label {
         // [A9] the election guards travel with the label (LNextAtomic repeats them)
-        ActionLabel::Timeout => LTimeout(s, s_, c, sent) && timeout_ok(s, c),
+        ActionLabel::Timeout => LTimeout(s, s_, c, s_.current_term, sent) && timeout_ok(s, c),
         ActionLabel::StepDown { new_term } => LStepDown(s, s_, c, new_term, sent),
         ActionLabel::GrantVote {
             candidate_term, candidate_last_log_term, candidate_last_log_index, candidate_id,
@@ -733,7 +733,7 @@ pub proof fn lemma_action_refines_atomic(
 {
     match label {
         ActionLabel::Timeout => {
-            assert(LTimeout(s, s_, c, sent) && timeout_ok(s, c));
+            assert(LTimeout(s, s_, c, s_.current_term, sent) && timeout_ok(s, c));
         },
         ActionLabel::StepDown { new_term } => {
             assert(LStepDown(s, s_, c, new_term, sent));

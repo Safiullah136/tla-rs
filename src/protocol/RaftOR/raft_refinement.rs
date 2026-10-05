@@ -35,8 +35,8 @@ verus! {
 pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
     // [A9] a campaign needs the node to be a voter of its applied
     // configuration with no committed change waiting to be applied.
-    ||| exists |sent_packets: Seq<LRaftMessage>|
-            LTimeout(s, s_, c, sent_packets)
+    ||| exists |new_term: int, sent_packets: Seq<LRaftMessage>|
+            LTimeout(s, s_, c, new_term, sent_packets)
             && timeout_ok(s, c)
     ||| exists |new_term: int, sent_packets: Seq<LRaftMessage>|
             LStepDown(s, s_, c, new_term, sent_packets)
@@ -484,7 +484,7 @@ ensures
     // Branch 4 (LHandleMessage) dispatches to per-handler lemmas.
     // Branch 5 (LTryAdvanceCommitIndex) delegates to its lemma.
 
-    if exists |sent_packets: Seq<LRaftMessage>| LTimeout(s, s_, c, sent_packets) {
+    if exists |new_term: int, sent_packets: Seq<LRaftMessage>| LTimeout(s, s_, c, new_term, sent_packets) {
         // Direct match to LNextAtomic
     } else if exists |value: int, sent_packets: Seq<LRaftMessage>|
                   LClientRequest(s, s_, c, value, sent_packets) {

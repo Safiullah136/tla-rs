@@ -68,12 +68,15 @@ verus! {
     }
 
     /// Timeout: a Follower or Candidate starts a new election
-    /// Increments term, becomes Candidate, votes for self, sends RequestVote
-    // @automan predicate(s: in, s_: out, c: in, sent_packets: out)
-    pub open spec fn LTimeout(s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>) -> bool {
+    /// Moves to a higher term, becomes Candidate, votes for self, sends RequestVote.
+    /// [S2, RaftOR] The new term is any term above the current one, not only the
+    /// next (openraft's adv mode campaigns at `(term + 1, self)`, which under the
+    /// ballot encoding is a jump over the ballots of the other nodes).
+    pub open spec fn LTimeout(s: LState, s_: LState, c: LConstants, new_term: int, sent_packets: Seq<LRaftMessage>) -> bool {
         &&& s.role is Follower || s.role is Candidate
+        &&& new_term > s.current_term
         &&& s_ == (LState {
-            current_term: s.current_term + 1,
+            current_term: new_term,
             role: LServerRole::Candidate,
             has_voted: true,
             voted_for: c.my_id,
@@ -89,7 +92,7 @@ verus! {
             conf_index: s.conf_index,
         })
         &&& sent_packets == seq![LRaftMessage::RequestVote {
-            term: s.current_term + 1,
+            term: new_term,
             candidate: c.my_id,
             // RequestVote must carry the candidate's current last-log summary.
             last_log_index: s.log.len() as int,

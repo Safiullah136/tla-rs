@@ -257,7 +257,7 @@ verus! {
     ) -> bool {
         {
             // (A) Spontaneous actions -- no message received from network
-            ||| (received_from is None && target is None && LTimeout(s, s_, c, sent_packets) && timeout_ok(s, c)) // [A9] guard
+            ||| (received_from is None && target is None && (exists |new_term: int| LTimeout(s, s_, c, new_term, sent_packets)) && timeout_ok(s, c)) // [A9] guard; [S2] any higher term
             ||| (received_from is None && target is None && (exists |value: int| LClientRequest(s, s_, c, value, sent_packets)))
             ||| (received_from is None && (exists |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int, rc: int|
                     LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, rc, sent_packets)
@@ -297,7 +297,7 @@ verus! {
         received_from: Option<int>,
     ) -> bool {
         {
-            ||| (received_from is None && LTimeout(s, s_, c, sent_packets) && timeout_ok(s, c)) // [A9]
+            ||| (received_from is None && (exists |new_term: int| LTimeout(s, s_, c, new_term, sent_packets)) && timeout_ok(s, c)) // [A9]; [S2]
             ||| (received_from is None && (exists |value: int| LClientRequest(s, s_, c, value, sent_packets)))
             ||| (received_from is None && (exists |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int, rc: int|
                     LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, rc, sent_packets)))

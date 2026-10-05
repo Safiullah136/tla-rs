@@ -329,7 +329,7 @@ verus! {
                             // A Candidate only arises by Timeout (which raises the
                             // term) or from a Candidate.
                             match st.kind {
-                                StepKind::Timeout => { assert(s_.current_term == s.current_term + 1); },
+                                StepKind::Timeout => { assert(s_.current_term > s.current_term); },
                                 _ => { assert(s.role is Candidate); },
                             }
                             assert(false);

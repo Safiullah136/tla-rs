@@ -101,7 +101,7 @@ verus! {
             None => true,
         })
         &&& match k {
-            StepKind::Timeout => LTimeout(s, s_, c, sent) && timeout_ok(s, c),
+            StepKind::Timeout => LTimeout(s, s_, c, s_.current_term, sent) && timeout_ok(s, c),
             StepKind::ClientRequest { value } => LClientRequest(s, s_, c, value, sent),
             StepKind::LoadConfig => LLoadConfig(s, s_, c, sent),
             StepKind::ProposeConfChange { change } => LProposeConfChange(s, s_, c, change, sent),
@@ -393,7 +393,7 @@ verus! {
                     assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                     k
                 }
-            } else if LTimeout(s, s_, c, sent) && timeout_ok(s, c) {
+            } else if LTimeout(s, s_, c, s_.current_term, sent) && timeout_ok(s, c) {
                 let k = StepKind::Timeout;
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k

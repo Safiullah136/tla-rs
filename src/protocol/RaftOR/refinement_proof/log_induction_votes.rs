@@ -31,7 +31,7 @@ verus! {
                 &&& c.my_id == st.server_id
                 &&& (forall |i: int| 0 <= i < st.sent.len() && #[trigger] st.sent[i] is RequestVote ==>
                         st.kind is Timeout
-                        && st.sent[i]->RequestVote_term == s.current_term + 1
+                        && st.sent[i]->RequestVote_term == s_.current_term
                         && st.sent[i]->RequestVote_candidate == st.server_id
                         && st.sent[i]->RequestVote_last_log_index == s.log.len()
                         && st.sent[i]->RequestVote_last_log_term == last_term(s.log))
@@ -39,7 +39,7 @@ verus! {
                         st.kind is GrantVote
                         && st.sent[i]->VoteResponse_term == s_.current_term
                         && st.sent[i]->VoteResponse_voter == st.server_id)
-                &&& (st.kind is Timeout ==> s_.current_term == s.current_term + 1 && s_.log == s.log && s_.role is Candidate
+                &&& (st.kind is Timeout ==> s_.current_term > s.current_term && s_.log == s.log && s_.role is Candidate
                         && s_.has_voted && s_.voted_for == st.server_id)
                 &&& (st.kind is GrantVote ==> s_.role is Follower && s_.log == s.log && s_.has_voted
                         && s_.voted_for == st.kind->GrantVote_cand && s_.current_term == st.kind->GrantVote_term
@@ -352,7 +352,7 @@ verus! {
             let d = p.msg->RequestVote_candidate;
             if !ds.network.contains(p) {
                 // A new RequestVote: the stepping server's Timeout to t.
-                assert(st.kind is Timeout && d == sid && t == s.current_term + 1);
+                assert(st.kind is Timeout && d == sid && t == s_.current_term && t > s.current_term);
                 if v == sid {
                     // No record of sid at a term above its old one.
                     assert(ds_.vote_log.dom().contains((sid, t)) ==> ds.vote_log.dom().contains((sid, t)));
@@ -466,7 +466,7 @@ verus! {
                 } else {
                     // New RequestVote: sid's Timeout to t; but v's granted vote at t
                     // for sid implies sid's RequestVote at t already existed.
-                    assert(st.kind is Timeout && d == sid && t == s.current_term + 1);
+                    assert(st.kind is Timeout && d == sid && t == s_.current_term && t > s.current_term);
                     let rq = choose |rq: LRaftPacket| #![trigger ds.network.contains(rq)] {
                         &&& ds.network.contains(rq)
                         &&& rq.src == vote_pkt.dst
@@ -565,7 +565,7 @@ verus! {
             } else {
                 match st.kind {
                     StepKind::Timeout => {
-                        assert(s_.current_term == s.current_term + 1);
+                        assert(s_.current_term > s.current_term);
                         assert(s.current_term >= 0);
                         assert(s_.log == s.log);
                         assert(last_term(s.log) <= s.current_term) by {
@@ -806,7 +806,7 @@ verus! {
             implies p.msg->RequestVote_last_log_index == e.len()
                 && p.msg->RequestVote_last_log_term == last_term(e) by {
             if !ds.network.contains(p) {
-                assert(st.kind is Timeout && l == sid && t == s.current_term + 1);
+                assert(st.kind is Timeout && l == sid && t == s_.current_term && t > s.current_term);
                 assert(false);
             }
         }

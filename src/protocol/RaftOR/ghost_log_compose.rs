@@ -607,7 +607,7 @@ pub proof fn lemma_seg_action(
     let trig = seg_trig(log, k);
     match label {
         ActionLabel::Timeout => {
-            assert(LTimeout(s, s_, c, sent));
+            assert(LTimeout(s, s_, c, s_.current_term, sent));
         },
         ActionLabel::ClientRequest { value } => {
             assert(LClientRequest(s, s_, c, value, sent));

@@ -945,7 +945,7 @@ verus! {
     }
 
     /// If RaftActionProduces outputs a RequestVote, the action must be LTimeout,
-    /// so sent_pkts has exactly one message and term = s.current_term + 1.
+    /// so sent_pkts has exactly one message and term = s_.current_term > s.current_term [S2].
     proof fn lemma_action_request_vote_implies_timeout(
         ds: RaftDistributedState,
         server_id: int,
@@ -959,7 +959,8 @@ verus! {
             0 <= i < sent_pkts.len(),
             sent_pkts[i] is RequestVote,
         ensures
-            sent_pkts[i]->RequestVote_term == s.current_term + 1,
+            sent_pkts[i]->RequestVote_term == s_.current_term,
+            s_.current_term > s.current_term,
             sent_pkts[i]->RequestVote_candidate == c.my_id,
             sent_pkts.len() == 1,
     {
@@ -1538,10 +1539,10 @@ verus! {
         let c = ds.server_constants[server_id];
         let i = choose |i: int| 0 <= i < sp.len() && p.msg == #[trigger] sp[i];
         lemma_produces_not_read(ds, server_id, s, s_, c, sp, rf, i);
-        assert(LTimeout(s, s_, c, seq![p.msg]));
+        assert(LTimeout(s, s_, c, s_.current_term, seq![p.msg]));
         let t = p.msg->RequestVote_term;
         let last_term = p.msg->RequestVote_last_log_term;
-        assert(t == s.current_term + 1);
+        assert(t == s_.current_term && t > s.current_term);
         assert(last_term == s.log[s.log.len() - 1].term);
         // CurrentTermGeLogTerms: s.log[k].term <= s.current_term
         let _ = ds.server_states[server_id].log[s.log.len() - 1];
@@ -1634,7 +1635,7 @@ verus! {
                     let c2 = ds.server_constants[sid2];
                     let i = choose |i: int| 0 <= i < sp.len() && p.msg == #[trigger] sp[i];
                     lemma_produces_not_read(ds, sid2, s2, s2_, c2, sp, rf, i);
-                    assert(LTimeout(s2, s2_, c2, sp));
+                    assert(LTimeout(s2, s2_, c2, s2_.current_term, sp));
                     assert(c2.my_id == sid2);
                     assert(d == sid2 && p.src == sid2);
                 }
@@ -1706,8 +1707,8 @@ verus! {
         lemma_action_request_vote_implies_timeout(
             ds, server_id, s, ds_.server_states[server_id], c,
             sent_pkts, recv_from, i);
-        // Now: t == s.current_term + 1
-        assert(t == s.current_term + 1);
+        // Now: t == s_.current_term > s.current_term [S2]
+        assert(t == ds_.server_states[server_id].current_term && t > s.current_term);
         // SenderIntegrity on p_new: p_new.src == candidate field
         assert(SenderIntegrity(ds_));
         assert(p_new.msg->RequestVote_candidate == server_id);

@@ -224,6 +224,58 @@ verus! {
         }
     }
 
+    /// [S2 split, 2026-10-05] The stepping server's configuration after the step stays inside the
+    /// universe; split out of `lemma_configs_in_universe_inductive`, which hit its resource limit
+    /// once `LTimeout` quantified over the new term.
+    #[verifier::rlimit(30)]
+    proof fn lemma_stepping_server_config_in_universe(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires step_facts(ds, ds_, st), ConfigsInUniverse(ds), ConfEntriesInUniverse(ds), ConfEntriesInUniverse(ds_),
+        ensures
+            ds_.server_states[st.server_id].config.subset_of(Set::<int>::range(0, ds.num_servers)),
+            ds_.server_states[st.server_id].outgoing.subset_of(Set::<int>::range(0, ds.num_servers)),
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        let c = st_c(ds, st);
+        let n = ds.num_servers;
+        lemma_conf_change_facts(ds, ds_, st);
+        assert(init_config_of(ds_) == init_config_of(ds));
+        if st.kind is LoadConfig {
+            assert(s_.config == c.init_config);
+            assert(c.init_config == init_config_of(ds));
+            assert(s_.outgoing == s.outgoing);
+        } else if st.kind is ApplyConfChange {
+            let i = st.kind->ApplyConfChange_conf_index;
+            let ch = s.log[i - 1].change;
+            assert(s_.config == config_after(s.config, s.outgoing, ch));
+            assert(s_.outgoing == outgoing_after(s.config, s.outgoing, ch));
+            assert(conf_entries_in_universe(s.log, n));
+            assert(change_in_universe_n(ch, n));
+            if change_applies(s.config, s.outgoing, ch) {
+                match ch {
+                    LConfChange::NoChange => {},
+                    LConfChange::AddVoter { node } => { assert(0 <= node < n); },
+                    LConfChange::RemoveVoter { node } => {},
+                    LConfChange::EnterJoint { adds, removes } => {
+                        assert(s_.config == s.config.difference(removes).union(adds));
+                        assert(s_.outgoing == s.config);
+                    },
+                    LConfChange::LeaveJoint => { assert(s_.config == s.config); },
+                }
+            }
+        } else if st.kind is InstallSnapshot && s_.log != s.log {
+            // [A10] the installed configuration is the fold of the new log, whose
+            // entries name servers (ConfEntriesInUniverse of the post state)
+            assert(s_.config == prefix_config(c, s_.log).0 && s_.outgoing == prefix_config(c, s_.log).1);
+            lemma_prefix_config_is_fold(c, s_.log);
+            assert(conf_entries_in_universe(s_.log, n));
+            assert(c.init_config == init_config_of(ds));
+            lemma_fold_config_in_universe(c.init_config, s_.log, s_.log.len() as int, n);
+        } else {
+            assert(s_.config == s.config && s_.outgoing == s.outgoing);
+        }
+    }
+
     #[verifier::rlimit(30)]
     proof fn lemma_configs_in_universe_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires step_facts(ds, ds_, st), ConfigsInUniverse(ds), ConfEntriesInUniverse(ds), ConfEntriesInUniverse(ds_), ServerCommitPrefix(ds_), CommitLogOk(ds_),
@@ -253,43 +305,9 @@ verus! {
             chain(ds_, k).subset_of(Set::<int>::range(0, n)) && chain_out(ds_, k).subset_of(Set::<int>::range(0, n)) by {
             lemma_fold_config_in_universe(init_config_of(ds_), ds_.commit_log, k, n);
         }
-        // the stepping server's configuration
-        assert(s_.config.subset_of(Set::<int>::range(0, n)) && s_.outgoing.subset_of(Set::<int>::range(0, n))) by {
-            if st.kind is LoadConfig {
-                assert(s_.config == c.init_config);
-                assert(c.init_config == init_config_of(ds));
-                assert(s_.outgoing == s.outgoing);
-            } else if st.kind is ApplyConfChange {
-                let i = st.kind->ApplyConfChange_conf_index;
-                let ch = s.log[i - 1].change;
-                assert(s_.config == config_after(s.config, s.outgoing, ch));
-                assert(s_.outgoing == outgoing_after(s.config, s.outgoing, ch));
-                assert(conf_entries_in_universe(s.log, n));
-                assert(change_in_universe_n(ch, n));
-                if change_applies(s.config, s.outgoing, ch) {
-                    match ch {
-                        LConfChange::NoChange => {},
-                        LConfChange::AddVoter { node } => { assert(0 <= node < n); },
-                        LConfChange::RemoveVoter { node } => {},
-                        LConfChange::EnterJoint { adds, removes } => {
-                            assert(s_.config == s.config.difference(removes).union(adds));
-                            assert(s_.outgoing == s.config);
-                        },
-                        LConfChange::LeaveJoint => { assert(s_.config == s.config); },
-                    }
-                }
-            } else if st.kind is InstallSnapshot && s_.log != s.log {
-                // [A10] the installed configuration is the fold of the new log, whose
-                // entries name servers (ConfEntriesInUniverse of the post state)
-                assert(s_.config == prefix_config(c, s_.log).0 && s_.outgoing == prefix_config(c, s_.log).1);
-                lemma_prefix_config_is_fold(c, s_.log);
-                assert(conf_entries_in_universe(s_.log, n));
-                assert(c.init_config == init_config_of(ds));
-                lemma_fold_config_in_universe(c.init_config, s_.log, s_.log.len() as int, n);
-            } else {
-                assert(s_.config == s.config && s_.outgoing == s.outgoing);
-            }
-        }
+        // the stepping server's configuration: split out, see lemma_stepping_server_config_in_universe
+        lemma_stepping_server_config_in_universe(ds, ds_, st);
+        assert(s_.config.subset_of(Set::<int>::range(0, n)) && s_.outgoing.subset_of(Set::<int>::range(0, n)));
         assert forall |i: int| #![trigger ds_.server_states[i]] 0 <= i < ds_.num_servers implies
             ds_.server_states[i].config.subset_of(Set::<int>::range(0, ds_.num_servers))
             && ds_.server_states[i].outgoing.subset_of(Set::<int>::range(0, ds_.num_servers)) by {
@@ -703,7 +721,7 @@ verus! {
         assert(!(s_.role is Follower) ==> conf_lag_log(s_.log, s_.conf_index)) by {
             if s_.role is Follower {}
             else if st.kind is Timeout {
-                assert(LTimeout(s, s_, c, st.sent) && timeout_ok(s, c));
+                assert(LTimeout(s, s_, c, s_.current_term, st.sent) && timeout_ok(s, c));
                 assert(s_.log == s.log && s_.conf_index == s.conf_index);
                 assert(conf_committed_log(s.log, s.commit_index));
                 assert forall |j1: int, j2: int| #![trigger is_conf_entry(s_.log, j1), is_conf_entry(s_.log, j2)]
