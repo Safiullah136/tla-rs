@@ -304,3 +304,37 @@ The D0 acceptance item "a written comparison of every Isabelle invariant to its 
 | `inv_init_imp_prop_safe` | `inv_init_prop_safe` | `combined.rs` |
 | `safe_combined`, `safe_satisfied`, `alw_safe_combined` | `safe_combined`, `lemma_safe_combined`, `theorem_combined_safe` | `combined.rs` |
 | the `dataflow_topology` locale | `Dataflow::wf` (opaque laws) + `no_zero_cycle` | `graph.rs` |
+
+## 9. The nested extension (D7, 2026-10-05)
+
+`exchange_ext.rs` and `combined_ext.rs` extend the Combined model for a nested scope. The state is
+unchanged. Two classes of pointstamps are *external*, given as predicates: `src`, child 0's sources
+(the scope's inputs), and `tgt`, child 0's targets (the scope's outputs). Two actions are added and
+two changed:
+
+| Action | Guard / premise | Update |
+|---|---|---|
+| `Deliver(p, t)` | `t` is `src`; **premise**: every worker's view has a positive entry at or below `t` (`pos_below(glob[q], t)` for all `q`) | the pool gains `(p, t)` |
+| `Accept(q, d)` | `d` is supported at `src` pointstamps only; the view stays non-negative there and every positive entry of `d` is at or above a positive entry of `glob[q]`; **premise**: the new view dominates every `src` record `q` has not seen consumed (`records(t) − gii_at(q)(t) > 0`) | `glob[q] += d`; `prop[q] := cm_all(prop[q], d)` |
+| `RecvUpd(p, q)` | as before | `glob[q]` and `prop[q]` take the message's *inner* part; the external part is the scope's report to its parent |
+| `PerformOp`, `RecvCap` | as before, plus: nothing minted at `src`, nothing dropped or received at `tgt` | as before |
+
+The parent's frontier at an input is the worker's own view at the `src` pointstamps: it is never
+exchanged, and the harvested records' consumption travels as the exchanged `−δ` at the source,
+which receivers report rather than apply. `harvest_inputs` is then `RecvCap × δ` and one `PerformOp`
+of operator 0 (justified by `supported`: the `−δ` at the source lies strictly below the `+δ` at the
+targets). The two premises are what the parent's own `safe_combined` at its target `(scope, i)`
+provides; discharging them is the composition of the two levels (D7 step 3).
+
+Invariants: `InvRecordCount` for inner pointstamps; `inv_ext_dom` (every `src` record unseen by `q`
+is dominated by `glob[q]`); queued and unsent changes non-positive at `src`; views zero at `tgt`,
+non-negative at `src`. The laws on the classes (`Ext::wf`): disjoint, `tgt` upward closed and `src`
+downward closed in could-result-in. The theorem `theorem_combined_safe_ext` is the flat statement
+for every record not at a scope output.
+
+Model-checkability: unchanged in kind. The two new actions are guarded updates with parameters of
+the same sorts as `PerformOp`'s; the premises are state predicates over `records`, `gii_at` and
+`glob` (finite sums and bounded existentials over the pointstamps present); nothing is quantified
+over behaviors. `Deliver`'s premise is a universal over the workers, as `InvRecordCount` already is.
+The flat model is the instance with both classes empty, so §6's instance is unchanged.
+

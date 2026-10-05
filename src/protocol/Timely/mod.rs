@@ -14,4 +14,6 @@ pub mod justified;
 pub mod exchange;
 pub mod exchange_inv;
 pub mod exchange_mono;
+pub mod exchange_ext;
+pub mod combined_ext;
 pub mod exchange_safety;

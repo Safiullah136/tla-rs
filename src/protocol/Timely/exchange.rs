@@ -378,15 +378,23 @@ verus! {
         }
     }
 
-    pub proof fn lemma_performop_preserves_record_count<P>(
+    /// The change a `PerformOp` records at pointstamp `t`.
+    pub open spec fn performop_delta<P>(neg: ZMset<P>, mint_msg: ZMset<(int, P)>, mint_self: ZMset<P>, n: int, t: P) -> int {
+        timestamps(mint_msg, n).zcount(t) + mint_self.zcount(t) - neg.zcount(t)
+    }
+
+    /// [D7] A `PerformOp`'s effect on the counts at `t`: the records and every worker's incoming
+    /// information change by the recorded change; the views do not.
+    pub proof fn lemma_performop_counts<P>(
         po: PO<P>, c0: EConfig<P>, c1: EConfig<P>, p: int,
-        neg: ZMset<P>, mint_msg: ZMset<(int, P)>, mint_self: ZMset<P>,
+        neg: ZMset<P>, mint_msg: ZMset<(int, P)>, mint_self: ZMset<P>, q: int, t: P,
     )
-        requires c0.shape_ok(), inv_record_count(c0), next_performop(po, c0, c1, p, neg, mint_msg, mint_self),
-        ensures inv_record_count(c1),
+        requires c0.shape_ok(), 0 <= q < c0.n, next_performop(po, c0, c1, p, neg, mint_msg, mint_self),
+        ensures
+            records(c1).zcount(t) == records(c0).zcount(t) + performop_delta(neg, mint_msg, mint_self, c0.n, t),
+            gii_at(c1, q).zcount(t) == gii_at(c0, q).zcount(t) + performop_delta(neg, mint_msg, mint_self, c0.n, t),
+            c1.glob == c0.glob,
     {
-        assert forall|q: int, t: P| 0 <= q < c1.n implies
-            records(c1).zcount(t) == gii_at(c1, q).zcount(t) + #[trigger] c1.glob[q].zcount(t) by {
             // the change d at pointstamp t
             let dc = mint_self.zcount(t) - neg.zcount(t);
             let d = timestamps(mint_msg, c0.n).zcount(t) + dc;
@@ -422,17 +430,32 @@ verus! {
                 lemma_zcount_incoming_info(c1, 0, p, q, t);
             }
             lemma_sum_int_pick_changed(h0, h1, c0.n, p, d);
-            assert(c1.glob[q] == c0.glob[q]);
+    }
+
+    pub proof fn lemma_performop_preserves_record_count<P>(
+        po: PO<P>, c0: EConfig<P>, c1: EConfig<P>, p: int,
+        neg: ZMset<P>, mint_msg: ZMset<(int, P)>, mint_self: ZMset<P>,
+    )
+        requires c0.shape_ok(), inv_record_count(c0), next_performop(po, c0, c1, p, neg, mint_msg, mint_self),
+        ensures inv_record_count(c1),
+    {
+        assert forall|q: int, t: P| 0 <= q < c1.n implies
+            records(c1).zcount(t) == gii_at(c1, q).zcount(t) + #[trigger] c1.glob[q].zcount(t) by {
+            lemma_performop_counts(po, c0, c1, p, neg, mint_msg, mint_self, q, t);
         }
     }
 
-    pub proof fn lemma_recvupd_preserves_record_count<P>(c0: EConfig<P>, c1: EConfig<P>, p: int, q: int)
-        requires c0.shape_ok(), inv_record_count(c0), next_recvupd(c0, c1, p, q),
-        ensures inv_record_count(c1),
+    /// [D7] A `RecvUpd`'s effect on the counts at `t`: the records are unchanged, the receiver's
+    /// incoming information loses the message, its view gains it.
+    pub proof fn lemma_recvupd_counts<P>(c0: EConfig<P>, c1: EConfig<P>, p: int, q: int, q2: int, t: P)
+        requires c0.shape_ok(), 0 <= q2 < c0.n, next_recvupd(c0, c1, p, q),
+        ensures
+            records(c1).zcount(t) == records(c0).zcount(t),
+            gii_at(c1, q2).zcount(t) == gii_at(c0, q2).zcount(t) - (if q2 == q { c0.msg[p][q][0].zcount(t) } else { 0 }),
+            c1.glob[q] == c0.glob[q].add(c0.msg[p][q][0]),
+            q2 != q ==> c1.glob[q2] == c0.glob[q2],
     {
         let m = c0.msg[p][q][0];
-        assert forall|q2: int, t: P| 0 <= q2 < c1.n implies
-            records(c1).zcount(t) == gii_at(c1, q2).zcount(t) + #[trigger] c1.glob[q2].zcount(t) by {
             // records unchanged
             lemma_zcount_records(c0, t);
             lemma_zcount_records(c1, t);
@@ -459,7 +482,6 @@ verus! {
                     lemma_sum_seq_head_tail(c0.msg[p][q], t);
                 }
                 lemma_sum_int_pick_changed(h0, h1, c0.n, p, -m.zcount(t));
-                lemma_zcount_add(c0.glob[q], m, t);
             } else {
                 // nothing addressed to q2 changed
                 assert forall|p2: int| 0 <= p2 < c0.n implies #[trigger] h0(p2) == h1(p2) by {
@@ -470,16 +492,30 @@ verus! {
                 lemma_sum_int_congr(h0, h1, c0.n);
                 assert(c1.glob[q2] == c0.glob[q2]);
             }
+    }
+
+    pub proof fn lemma_recvupd_preserves_record_count<P>(c0: EConfig<P>, c1: EConfig<P>, p: int, q: int)
+        requires c0.shape_ok(), inv_record_count(c0), next_recvupd(c0, c1, p, q),
+        ensures inv_record_count(c1),
+    {
+        let m = c0.msg[p][q][0];
+        assert forall|q2: int, t: P| 0 <= q2 < c1.n implies
+            records(c1).zcount(t) == gii_at(c1, q2).zcount(t) + #[trigger] c1.glob[q2].zcount(t) by {
+            lemma_recvupd_counts(c0, c1, p, q, q2, t);
+            if q2 == q { lemma_zcount_add(c0.glob[q], m, t); }
         }
     }
 
-    pub proof fn lemma_sendupd_preserves_record_count<P>(po: PO<P>, c0: EConfig<P>, c1: EConfig<P>, p: int, tt: Set<P>)
-        requires c0.shape_ok(), inv_record_count(c0), next_sendupd(po, c0, c1, p, tt),
-        ensures inv_record_count(c1),
+    /// [D7] A `SendUpd` leaves the counts at `t` as they are: what leaves `p`'s unsent changes
+    /// enters every queue from `p`.
+    pub proof fn lemma_sendupd_counts<P>(po: PO<P>, c0: EConfig<P>, c1: EConfig<P>, p: int, tt: Set<P>, q: int, t: P)
+        requires c0.shape_ok(), 0 <= q < c0.n, next_sendupd(po, c0, c1, p, tt),
+        ensures
+            records(c1).zcount(t) == records(c0).zcount(t),
+            gii_at(c1, q).zcount(t) == gii_at(c0, q).zcount(t),
+            c1.glob == c0.glob,
     {
         let gamma = restrict(c0.temp[p], tt);
-        assert forall|q: int, t: P| 0 <= q < c1.n implies
-            records(c1).zcount(t) == gii_at(c1, q).zcount(t) + #[trigger] c1.glob[q].zcount(t) by {
             lemma_zcount_records(c0, t);
             lemma_zcount_records(c1, t);
             let g0 = caps_counts(c0, t);
@@ -506,16 +542,28 @@ verus! {
             }
             lemma_sum_int_congr(h0, h1, c0.n);
             assert(c1.glob[q] == c0.glob[q]);
+    }
+
+    pub proof fn lemma_sendupd_preserves_record_count<P>(po: PO<P>, c0: EConfig<P>, c1: EConfig<P>, p: int, tt: Set<P>)
+        requires c0.shape_ok(), inv_record_count(c0), next_sendupd(po, c0, c1, p, tt),
+        ensures inv_record_count(c1),
+    {
+        assert forall|q: int, t: P| 0 <= q < c1.n implies
+            records(c1).zcount(t) == gii_at(c1, q).zcount(t) + #[trigger] c1.glob[q].zcount(t) by {
+            lemma_sendupd_counts(po, c0, c1, p, tt, q, t);
         }
     }
 
-    pub proof fn lemma_recvcap_preserves_record_count<P>(c0: EConfig<P>, c1: EConfig<P>, p: int, t0: P)
-        requires c0.shape_ok(), inv_record_count(c0), next_recvcap(c0, c1, p, t0),
-        ensures inv_record_count(c1),
+    /// [D7] A `RecvCap` leaves the counts at `t` as they are: the capability moves from the pool
+    /// to the worker.
+    pub proof fn lemma_recvcap_counts<P>(c0: EConfig<P>, c1: EConfig<P>, p: int, t0: P, q: int, t: P)
+        requires c0.shape_ok(), 0 <= q < c0.n, next_recvcap(c0, c1, p, t0),
+        ensures
+            records(c1).zcount(t) == records(c0).zcount(t),
+            gii_at(c1, q).zcount(t) == gii_at(c0, q).zcount(t),
+            c1.glob == c0.glob,
     {
         let one = ZMset::<(int, P)>::single((p, t0), 1);
-        assert forall|q: int, t: P| 0 <= q < c1.n implies
-            records(c1).zcount(t) == gii_at(c1, q).zcount(t) + #[trigger] c1.glob[q].zcount(t) by {
             lemma_zcount_records(c0, t);
             lemma_zcount_records(c1, t);
             // the capability moves from the pool to p: records unchanged
@@ -551,6 +599,15 @@ verus! {
             }
             lemma_sum_int_congr(h0, h1, c0.n);
             assert(c1.glob[q] == c0.glob[q]);
+    }
+
+    pub proof fn lemma_recvcap_preserves_record_count<P>(c0: EConfig<P>, c1: EConfig<P>, p: int, t0: P)
+        requires c0.shape_ok(), inv_record_count(c0), next_recvcap(c0, c1, p, t0),
+        ensures inv_record_count(c1),
+    {
+        assert forall|q: int, t: P| 0 <= q < c1.n implies
+            records(c1).zcount(t) == gii_at(c1, q).zcount(t) + #[trigger] c1.glob[q].zcount(t) by {
+            lemma_recvcap_counts(c0, c1, p, t0, q, t);
         }
     }
 

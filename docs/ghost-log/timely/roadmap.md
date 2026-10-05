@@ -64,7 +64,7 @@ is worker-local.
 | D4 | Composition: N worker certificates + FIFO progress channels + a causal schedule ⇒ `FullSpec` ⇒ frontier safety | **Done 2026-10-05** (started the same day). **Core DONE 2026-10-05:** `src/ports/timely/compose.rs`: the inputs (`Comp`: the dataflow, `n`, each worker's views and log, the initial capabilities, a schedule of `Local { p }` / `RecvCap { p, x }` events, the `PerformOp` decompositions), the global configuration after `k` events (`cconfig_at`: `temp` / `prop` from the views, the FIFO queues from the logs' send/receive entries, `glob` / `caps` / the data pool replayed), the hypotheses (`certs_ok` incl. G15, `fifo` = G2, `sched_ok` incl. causality and G5's `legal_performop`), `theorem_compose` (⇒ `c_behavior`) and `theorem_compose_safety` (⇒ `safe_combined` after every event); 36 items. Port side: `Subgraph::logs` also fixes the first view (`init_view` with the injected `records`), `initialize`'s injection is the verified `inject_initial` (T18, the ghost log's start), `lemma_worker_cert` hands `certs_ok`'s per-worker clauses over; G11 states the fresh tracker's configuration, G13 `init_ready`. Spec widened: the two non-emptiness guards dropped (`spec/timely-spec.md` §5 row 9). **Output coupling DONE (2026-10-05):** the tracker's pushed changes are the implications' frontier changes (`pushes_since`), the scope's ghost `told` per input equals `frontier_mset(imp)` (`outputs_ok`, in `logs`), and `theorem_frontier_output` states where that frontier stands. **D4 complete**; the host-level reading of the hypotheses is `port-audit.md` §4.5 |
 | D5 | Fidelity: differential testing on timely's examples, benchmarks, a runnable host | harness and module-level baseline done 2026-10-04 (D1 row; `port-audit.md` §6); the fork, timely's examples and the real worker not started |
 | D6 | The capability discipline verified (`capability.rs`, the counters, `builder_rc`), discharging the operator contract for operators built through it | not started |
-| D7 | Nested scopes: the spec extension (a verified scope is an operator of its parent), `Refines`, child 0 | not started |
+| D7 | Nested scopes: the spec extension (a verified scope is an operator of its parent), `Refines`, child 0 | **started 2026-10-05** (design §3.3.1). **Step 1, spec half DONE 2026-10-05:** `src/protocol/Timely/exchange_ext.rs` (the nested exchange: external classes `src` / `tgt`, `Deliver` / `Accept` with the environment premises, `RecvUpd` applying the inner part, `InvRecordCount` for inner pointstamps, `inv_ext_dom`, the vacancy chain with the external cases, `inv_msg_in_glob_ext`; 21 items) and `combined_ext.rs` (`c_next_ext`, `c_invs_ext`, `theorem_combined_safe_ext` for every record not at a scope output; 8 items); `exchange.rs`'s four record-count proofs factored into per-pointstamp count lemmas (the flat statements unchanged). Next: the port half (lift `inputs == 0`, couple `accept_frontier` / `harvest_inputs` / the node-0 arms, the premises into `compose::sched_ok`) |
 | D8 | Evaluation and the bug link: #654 replayed, Differential's examples and Materialize on the verified core | not started. The bug survey is done (2026-10-05, `historical-bugs.md`): no historical bug in the root-scope core; the replay candidates are #654 and #383 (one `summarize_outputs` contract, T-E1/T-E2, feasible before D7), #360 (after D7's scope inputs), #186 (after D6) |
 
 Phase 1 of the pilot (`../case-studies/selection.md` §3, time-boxed to one or two weeks) is §5 below; it
@@ -307,30 +307,46 @@ one place: the parent's frontier does **not** travel as a `PerformOp`. Four fact
    `shared_progress.internals[o]`: the scope's held capability at output `o` is the frontier of
    `{results_in(x, s) : x a pointstamp, s a summary from x's location to o}`, in `TOuter`.
 
-**The model extension (spec, ours).** The inner instance is the Combined model plus an *environment*
-for child 0, in the inner timestamp type:
+**The model extension (spec, ours; refined 2026-10-05 against the exchange proof).** The inner
+instance is the exchange protocol with two classes of *external* pointstamps, `src` (child 0's
+sources, the scope inputs) and `tgt` (child 0's targets, the scope outputs), given as predicates on
+pointstamps (`exchange_ext.rs`; the flat model is the instance with both empty). The parent's
+frontier needs no state of its own: it *is* `glob[q]` at the `src` pointstamps (fact 2). Then:
 
-- state: `ext[p][i]` (per worker, per scope input), the parent's frontier at input `i` as worker `p`
-  has accepted it, a multiset of `TInner`;
-- `AcceptFrontier(p, i, Δ)`: `ext[p][i] += Δ` and `glob[p](Source(0, i)) += Δ` together, with the
-  guard that `ext[p][i]` stays a frontier that only advances (`Δ = −old + new`, every `new ≥ some old`;
-  the parent's `imp` at its target only advances: the parent-level `SafeGlobMono`);
-- `Harvest(p, i, t, δ)`: a `PerformOp` by operator 0 on worker `p`: `mint_msg` of `δ` records at
-  `(Target(n, k), t)` for each edge `Source(0, i) → Target(n, k)`, and `neg = δ` at `(Source(0, i), t)`
-  **reported, not held**: the inner `caps[p]` never holds child-0 source capabilities, so `neg` is
-  not drawn from `caps`; the guard is the **environment premise** `ext[q][i] ≤ t` for every worker
-  `q`, which is the parent's `safe_combined` at its target `(scope, i)` for the record `t`, projected
-  through `to_inner`. The record is justified at `q` because `q`'s `imp` downstream derives from
-  `glob[q](Source(0, i)) = ext[q][i] ≤ t`; once `q` has exchanged the `+δ` at the targets the premise
-  is no longer needed there, and that is when the parent at `q` may advance (fact 3);
-- the exchanged child-0 entries do not enter `glob`; they are the scope's `consumed[i]` / `produced[o]`
-  reports (`to_outer`), a per-worker output of the model.
+- `Accept(q, d)`: `glob[q] += d` at `src` pointstamps only, and the worker's propagation state takes
+  `cm_all(d)` (the tracker's `source_changes`); guards: the view stays non-negative there and only
+  advances (every positive entry of `d` is at or above a positive entry of `glob[q]`); the
+  **environment premise**: the new view dominates every `src` record still unseen by `q`, i.e. every
+  `t` with `records(t) − gii_at(q)(t) > 0` (delivered and not yet reported consumed at `q`);
+- `Deliver(p, t)`: a record at a `src` pointstamp enters the pool for worker `p` (the data the parent
+  put on `p`'s scope input); the **premise**: every worker's view dominates it (`pos_below(glob[q], t)`
+  for all `q`, the parent's `safe_combined` at its target `(scope, i)` through `to_inner`);
+- `harvest_inputs` is then the standard actions: `RecvCap` × δ (the pool entry moves to `caps[p]`) and
+  one `PerformOp` by operator 0 with `neg` the delivered capability and `mint_msg` δ at each edge
+  target for receiver `p`; the change is justified by `supported` (the `−δ` at the source lies
+  strictly below the `+δ` at the targets in could-result-in), so no new justification rule is needed;
+- `RecvUpd` applies the message's *inner* part to `glob[q]` and to the propagation state; the external
+  part is the scope's consumed / produced report to the parent (fact 3), an output of the model;
+- `PerformOp` mints nothing at `src` pointstamps and drops nothing at `tgt` ones, `RecvCap` takes
+  nothing at `tgt` (inner workers never consume scope-output records; the parent does); on the
+  instance, `tgt` pointstamps are terminal in could-result-in (`node0_blank`).
 
-The invariants change in one place: `InvRecordCount` and the justification invariants exclude the
-child-0 sources (there `glob[q] = ext[q]`), and `safe_combined`'s conclusion is kept for every
-location of nodes `≥ 1`, with the premise `ext[q][i] ≤ t` for the records that entered at `i`. The
-rest of the Isabelle proof is unchanged, which is the point: the environment is an assumption schema
-in the inner model, discharged by the outer instance's theorem in step 2.
+The invariants: `InvRecordCount` restated for inner pointstamps only; new, `inv_ext_dom`: every `src`
+record still unseen by `q` is dominated by `glob[q]` (the shape of the two premises); the queued and
+unsent changes are non-positive at `src` pointstamps (harvests only); `glob` is zero at `tgt`
+pointstamps and non-negative at `src`. The vacancy chain (`glob` non-positive up to `t` ⟹ the
+non-target records are, ⟹ vacant; receipt keeps vacancy; `InvMsgInGlob` for inner pointstamps) is
+the Isabelle argument with one extra case per lemma, the `src` case discharged by `inv_ext_dom` and
+the `tgt` case by closure. `safe_combined` keeps its statement for every non-target record.
+
+*As proved (2026-10-05, `exchange_ext.rs` / `combined_ext.rs`).* The laws on the two classes are
+closure laws, not terminality: the `tgt` class is upward closed in could-result-in (nothing leaves a
+scope output; a later time at the same output is still `tgt`) and the `src` class downward closed
+(nothing enters a scope input). Both follow on the instance from node 0 having no internal
+connectivity. The flat model is the instance with both classes empty (`no_ext`). The exchange-level
+proofs reuse the flat per-action lemmas where an action is unchanged (`PerformOp`, `SendUpd`,
+`RecvCap`, and the queue half of `RecvUpd` through the flat configuration `flat_recv` plus a
+"the view is irrelevant" lemma), and re-prove by cases only the four lemmas of the vacancy chain.
 
 **Steps, with the acceptance for each.**
 
@@ -339,8 +355,9 @@ in the inner model, discharged by the outer instance's theorem in step 2.
    `inputs == 0` from the gate; couple `accept_frontier` (AcceptFrontier, per port, per entry), the
    node-0 arms of `propagate_pointstamps` (the diverted entries become the reports), `harvest_inputs`
    (Harvest, one per `(input, time)` entry, the `+δ` / `−δ` pairs). The premise enters `certs_ok` as a
-   per-worker, per-input clause. **Acceptance: T-E3 runs** (remove the set-up `accept_frontier`: the
-   first Propagate's `outputs_ok` or `certs_ok`'s initial clause fails, #360).
+   per-worker, per-input clause. **Acceptance: the inner theorem under the premises, and the three
+   paths coupled.** (T-E3, #360, is a step-3 experiment: at step 1 the premise is a hypothesis; only
+   the composition of the two levels can fail when the set-up accepts the frontier too late.)
 2. *Scope as an operator of its parent.* The scope's `consumed[i]` / `produced[o]` / `internals[o]`
    reports satisfy G5 in `TOuter`: `neg` ≤ held (the parent's capability at the scope's input is the
    record it delivered), `mint_msg` at the outputs justified by a held capability strictly below
