@@ -65,7 +65,7 @@ is worker-local.
 | D5 | Fidelity: differential testing on timely's examples, benchmarks, a runnable host | harness and module-level baseline done 2026-10-04 (D1 row; `port-audit.md` §6); the fork, timely's examples and the real worker not started |
 | D6 | The capability discipline verified (`capability.rs`, the counters, `builder_rc`), discharging the operator contract for operators built through it | not started |
 | D7 | Nested scopes: the spec extension (a verified scope is an operator of its parent), `Refines`, child 0 | not started |
-| D8 | Evaluation and the bug link: #654 replayed, Differential's examples and Materialize on the verified core | not started |
+| D8 | Evaluation and the bug link: #654 replayed, Differential's examples and Materialize on the verified core | not started. The bug survey is done (2026-10-05, `historical-bugs.md`): no historical bug in the root-scope core; the replay candidates are #654 and #383 (one `summarize_outputs` contract, T-E1/T-E2, feasible before D7), #360 (after D7's scope inputs), #186 (after D6) |
 
 Phase 1 of the pilot (`../case-studies/selection.md` §3, time-boxed to one or two weeks) is §5 below; it
 takes pieces of D0, D1 and D8 and ends with a go/no-go.
