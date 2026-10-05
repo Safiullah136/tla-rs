@@ -1,0 +1,1055 @@
+//! Raft atomic spec: the refinement target of the ghost-log method.
+//!
+//! Every action here is one that the gated raft-rs core (election +
+//! replication + commit, see docs/ghost-log/raftrs/port-audit.md section 3) closes a
+//! ghost-log segment to; `LNextAtomic` in raft_refinement.rs is their
+//! disjunction (17 branches). Actions carrying an `// @automan` directive are additionally
+//! transpiled for the stage-1 host (src/generated/Raft/raft_gen.rs); the ones
+//! marked "Refinement-target only" are not.
+//!
+//! The stage-1 composite layer (transpiled message handlers, the strict
+//! single-term variants they ensure, and `LNext`) lives in raft_composite.rs.
+//!
+//! Form: every action states its post-state as one struct equality. The
+//! refinement-target-only actions write `s_ == (LState { changed, ..s })`;
+//! the transpiled ones list every field (`s_ == (LState { all fields })`),
+//! which the transpiler reads as per-field assignments -- its struct-update
+//! path does not carry the Arc wrapping, set-mutation hoisting and overflow
+//! guards of the field-wise path. LHandleAppendResponse alone stays
+//! field-wise, for the `=~=` its map updates need in the generated proof.
+//! Naming: `L`-prefixed CamelCase names are actions (the transpiler's
+//! `spec_prefix`, mapped to `C...` exec functions); snake_case names are pure
+//! helpers, grouped below into guards (`..._ok`) and effects (`..._after`,
+//! `..._of`).
+//! Message-handler actions take every message field as a parameter even
+//! where the effect ignores it: those parameters are the binding surface
+//! for the disjunct-level guards (LNextAtomic) and for ghost_log's
+//! label_compatible, which pins a label to the message that triggered it.
+use crate::protocol::RaftOR::types::*;
+use crate::protocol::RaftOR::read_index::read_ctxs;
+use vstd::prelude::*;
+
+verus! {
+
+    // ----------------------------------------------------------------------
+    // Actions: election
+    // ----------------------------------------------------------------------
+
+    /// Initialize the Raft protocol state
+    /// Server starts as Follower with empty log, no votes, term 0
+    // @automan predicate(s: out, c: in)
+    pub open spec fn LInit(s: LState, c: LConstants) -> bool {
+        &&& s.current_term == 0int
+        &&& s.role is Follower
+        &&& s.has_voted == false
+        &&& s.voted_for == 0int
+        &&& s.log == Seq::<LLogEntry>::empty()
+        &&& s.commit_index == 0int
+        &&& s.votes_granted == Set::<int>::empty()
+        &&& s.match_index == Map::<u64, u64>::empty()
+        &&& s.next_index == Map::<u64, u64>::empty()
+        &&& s.pending_reads == Seq::<LReadReq>::empty()
+        &&& s.served_ctxs == Set::<int>::empty()
+        &&& s.config == Set::<int>::empty()   // [A9] no configuration loaded yet (LLoadConfig)
+        &&& s.outgoing == Set::<int>::empty()   // [A9-2] stable
+        &&& s.conf_index == 0int
+    }
+
+    /// [A9] The node loads its initial configuration from its store (raft-rs
+    /// `Raft::new`: the tracker is restored from the stored ConfState). Until
+    /// then the configuration is empty: the node cannot campaign (it is not a
+    /// voter), win, or commit (no majority of the empty set is ever reached).
+    // Refinement-target only (not transpiled).
+    pub open spec fn LLoadConfig(s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>) -> bool {
+        &&& s.config == Set::<int>::empty()
+        &&& s.conf_index == 0int
+        &&& s_ == (LState { config: c.init_config, ..s })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
+    /// Timeout: a Follower or Candidate starts a new election
+    /// Increments term, becomes Candidate, votes for self, sends RequestVote
+    // @automan predicate(s: in, s_: out, c: in, sent_packets: out)
+    pub open spec fn LTimeout(s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>) -> bool {
+        &&& s.role is Follower || s.role is Candidate
+        &&& s_ == (LState {
+            current_term: s.current_term + 1,
+            role: LServerRole::Candidate,
+            has_voted: true,
+            voted_for: c.my_id,
+            log: s.log,
+            commit_index: s.commit_index,
+            votes_granted: Set::<int>::empty().insert(c.my_id),
+            match_index: s.match_index,
+            next_index: s.next_index,
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
+            config: s.config,
+            outgoing: s.outgoing,
+            conf_index: s.conf_index,
+        })
+        &&& sent_packets == seq![LRaftMessage::RequestVote {
+            term: s.current_term + 1,
+            candidate: c.my_id,
+            // RequestVote must carry the candidate's current last-log summary.
+            last_log_index: s.log.len() as int,
+            last_log_term: if s.log.len() == 0 {
+                0int
+            } else {
+                s.log[s.log.len() - 1].term
+            },
+        }]
+    }
+
+    /// Grant a vote to a candidate and send VoteResponse
+    // @automan predicate(s: in, s_: out, c: in, candidate_term: in, candidate_last_log_term: in, candidate_last_log_index: in, candidate_id: in, sent_packets: out)
+    pub open spec fn LGrantVote(
+        s: LState, s_: LState, c: LConstants,
+        candidate_term: int, candidate_last_log_term: int, candidate_last_log_index: int,
+        candidate_id: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& candidate_term >= s.current_term
+        &&& !s.has_voted || s.voted_for == candidate_id
+        &&& s_ == (LState {
+            current_term: candidate_term,
+            role: LServerRole::Follower,
+            has_voted: true,
+            voted_for: candidate_id,
+            log: s.log,
+            commit_index: s.commit_index,
+            votes_granted: s.votes_granted,
+            match_index: s.match_index,
+            next_index: s.next_index,
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
+            config: s.config,
+            outgoing: s.outgoing,
+            conf_index: s.conf_index,
+        })
+        &&& sent_packets == seq![LRaftMessage::VoteResponse {
+            term: candidate_term,
+            granted: true,
+            voter: c.my_id,
+        }]
+    }
+
+    /// Reject a vote request (A0.5 hardening, raft.tla's RequestVoteResponse
+    /// with voteGranted=FALSE). State unchanged; sends the refusal.
+    /// Unguarded (A3 pre-audit B1): refusing a vote is always safe -- it only
+    /// withholds a grant and the refusal is counted by nobody -- and raft-rs
+    /// refuses for a reason raft.tla does not have (a leader is already known
+    /// at this term), which this state cannot see. raft.tla's three reasons
+    /// (stale term, already voted for another, log not up-to-date) are what
+    /// the composite layer and the specimen exercise; they are the negation
+    /// of LGrantVote's guard.
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
+    pub open spec fn LRejectVote(
+        s: LState, s_: LState, c: LConstants,
+        candidate_term: int, candidate_last_log_term: int, candidate_last_log_index: int,
+        candidate_id: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s_ == s
+        // raft-rs attaches the voter's commit position to a refusal (H3).
+        &&& sent_packets == seq![LRaftMessage::VoteResponse {
+            term: s.current_term,
+            granted: false,
+            voter: c.my_id,
+        }]
+    }
+
+    /// Receive a vote granted response
+    // @automan predicate(s: in, s_: out, c: in, vote_term: in, vote_granted: in, voter: in, sent_packets: out)
+    pub open spec fn LReceiveVoteGranted(
+        s: LState, s_: LState, c: LConstants,
+        vote_term: int, vote_granted: bool, voter: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s.role is Candidate
+        &&& vote_granted == true
+        &&& c.servers.contains(voter)
+        &&& s_ == (LState {
+            current_term: s.current_term,
+            role: s.role,
+            has_voted: s.has_voted,
+            voted_for: s.voted_for,
+            log: s.log,
+            commit_index: s.commit_index,
+            votes_granted: s.votes_granted.insert(voter),
+            match_index: s.match_index,
+            next_index: s.next_index,
+            pending_reads: s.pending_reads,
+            served_ctxs: s.served_ctxs,
+            config: s.config,
+            outgoing: s.outgoing,
+            conf_index: s.conf_index,
+        })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
+    /// Become leader after receiving a quorum of votes
+    /// Initializes match_index and next_index. Uses Set::len() for quorum check.
+    // @automan predicate(s: in, s_: out, c: in, sent_packets: out)
+    pub open spec fn LBecomeLeader(s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>) -> bool {
+        &&& s.role is Candidate
+        &&& election_quorum_ok(s)   // [A9] a majority of the applied configuration voted
+        &&& s_ == (LState {
+            current_term: s.current_term,
+            role: LServerRole::Leader,
+            has_voted: s.has_voted,
+            voted_for: s.voted_for,
+            log: s.log,
+            commit_index: s.commit_index,
+            votes_granted: s.votes_granted,
+            match_index: Map::<u64, u64>::empty(),
+            next_index: Map::<u64, u64>::empty(),
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
+            config: s.config,
+            outgoing: s.outgoing,
+            conf_index: s.conf_index,
+        })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
+    /// Step aside: a server returns to Follower at its CURRENT term, dropping
+    /// its vote tally and its reads; the vote it cast stays, the log, the
+    /// commit index and the match / next tables are what they were (spec
+    /// simplification, 2026-09-25: one action for a candidate that gives up its
+    /// election on a majority of refusals -- A0.5's LLoseElection -- and a
+    /// leader whose check_quorum found too few active followers -- A7-4's
+    /// LAbdicate). Giving up leadership or a candidacy is always safe: the
+    /// votes of this term are spent, so no second leader can arise at it, and
+    /// nothing committed is forgotten. When to step aside is implementation
+    /// policy, not safety content, so the action has no guard.
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
+    pub open spec fn LStepAside(
+        s: LState, s_: LState, c: LConstants, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s_ == (LState {
+            role: LServerRole::Follower,
+            votes_granted: Set::<int>::empty(),
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
+            ..s
+        })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
+    /// Step down: a server discovers a higher term and becomes Follower
+    // @automan predicate(s: in, s_: out, c: in, new_term: in, sent_packets: out)
+    pub open spec fn LStepDown(
+        s: LState, s_: LState, c: LConstants, new_term: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& new_term > s.current_term
+        &&& s_ == (LState {
+            current_term: new_term,
+            role: LServerRole::Follower,
+            has_voted: false,
+            voted_for: 0int,
+            log: s.log,
+            commit_index: s.commit_index,
+            votes_granted: Set::<int>::empty(),
+            match_index: s.match_index,
+            next_index: s.next_index,
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
+            config: s.config,
+            outgoing: s.outgoing,
+            conf_index: s.conf_index,
+        })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
+    // ----------------------------------------------------------------------
+    // Sharing and learning commit positions (spec simplification, 2026-09-24;
+    // replaces the round-3 LCommitByVote and the [A7] pre-vote actions).
+    // raft-rs attaches "what I know is committed" to vote requests, vote
+    // refusals and pre-vote messages, and the receiver adopts the position
+    // when its own log agrees. Original Raft has no such message; the model
+    // gives it one general mechanism instead of a per-message rule.
+    // Refinement-target only (not transpiled).
+    // ----------------------------------------------------------------------
+
+    /// A commit position this server may vouch for: at or below its commit
+    /// index, with that entry's term (0/0 for "nothing").
+    pub open spec fn commit_info_of(s: LState, commit: int, commit_term: int) -> bool {
+        &&& 0 <= commit <= s.commit_index
+        &&& commit_term == (if commit == 0 { 0int } else { s.log[commit - 1].term })
+    }
+
+    /// Share a commit position: any server, any time, nothing changes. The
+    /// one packet is broadcast (the composition delivers it anywhere).
+    pub open spec fn LShareCommit(
+        s: LState, s_: LState, c: LConstants, commit: int, commit_term: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& commit_info_of(s, commit, commit_term)
+        &&& s_ == s
+        &&& sent_packets == seq![LRaftMessage::CommitInfo {
+            term: s.current_term,
+            commit: commit,
+            commit_term: commit_term,
+        }]
+    }
+
+    /// Learn a commit position (raft-rs `maybe_commit_by_vote`, and the
+    /// follower's `maybe_commit(m.index, m.term)` on a read answer): if the
+    /// local entry at that position has the advertised term, everything up to
+    /// it is known committed. `info_term` is the message's term; the safety
+    /// proof's commit witness (ServerCommitPrefix) needs it at most the
+    /// receiver's, which the term prelude guarantees for every message but a
+    /// pre-vote request (gate row B26; dropping the bound is a separate proof
+    /// project, roadmap.md).
+    pub open spec fn LLearnCommit(
+        s: LState, s_: LState, c: LConstants,
+        info_term: int, commit: int, commit_term: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& info_term <= s.current_term
+        // raft-rs returns early for a leader; a leader's commit index is only
+        // ever advanced by its own quorum count (the history records rely on it).
+        &&& !(s.role is Leader)
+        &&& commit > s.commit_index
+        &&& commit <= s.log.len()
+        &&& s.log[commit - 1].term == commit_term
+        &&& s_ == (LState { commit_index: commit, ..s })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
+    // ---------------------------------------------------------------
+    // [A10] Snapshots (raft-spec.md section 9): a leader sends a committed prefix
+    // of its log; a follower installs it, or only learns its position. The
+    // spec's log stays one complete sequence.
+    // ---------------------------------------------------------------
+
+    /// [A10] A leader sends a snapshot: any committed prefix of its log, to a
+    /// server other than itself (raft-rs `prepare_send_snapshot` sends the
+    /// storage's snapshot, an applied position, when the follower's next index
+    /// was compacted away or on request). No state change.
+    pub open spec fn LSendSnapshot(
+        s: LState, s_: LState, c: LConstants,
+        follower: int, snap_index: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s.role is Leader
+        &&& c.servers.contains(follower)
+        &&& follower != c.my_id
+        &&& 0 < snap_index <= s.commit_index
+        &&& snap_index <= s.log.len()
+        &&& s_ == s
+        &&& sent_packets == seq![LRaftMessage::Snapshot {
+            term: s.current_term, index: snap_index, snap_term: s.log[snap_index - 1].term,
+            prefix: s.log.take(snap_index),
+        }]
+    }
+
+    /// [A10] The configuration a log prefix yields: `config_after` /
+    /// `outgoing_after` folded over its configuration entries, in order, from
+    /// the initial configuration (what applying the prefix in log order leaves).
+    pub open spec fn prefix_config(c: LConstants, log: Seq<LLogEntry>) -> (Set<int>, Set<int>)
+        decreases log.len(),
+    {
+        if log.len() == 0 {
+            (c.init_config, Set::<int>::empty())
+        } else {
+            let prev = prefix_config(c, log.drop_last());
+            let change = log.last().change;
+            if change is NoChange {
+                prev
+            } else {
+                (config_after(prev.0, prev.1, change), outgoing_after(prev.0, prev.1, change))
+            }
+        }
+    }
+
+    /// [A10] The position of the last configuration entry of a log (0 if none).
+    pub open spec fn last_conf_index(log: Seq<LLogEntry>) -> int
+        decreases log.len(),
+    {
+        if log.len() == 0 {
+            0int
+        } else if !(log.last().change is NoChange) {
+            log.len() as int
+        } else {
+            last_conf_index(log.drop_last())
+        }
+    }
+
+    /// [A10] A follower receives a snapshot at its term (raft-rs `restore`, in
+    /// `step_follower`: a higher term steps the node down first, a candidate at
+    /// the same term steps aside first, a lower term is a dropped packet).
+    /// Three outcomes: the follower declines it and nothing changes (raft-rs:
+    /// below its commit index, or a snapshot whose configuration does not
+    /// contain it; any reason is allowed); else, if the log matches the
+    /// snapshot's position, only the commit index moves there; else the log
+    /// becomes the prefix, the commit index its length, and the configuration
+    /// is recomputed from it. A matching snapshot never truncates the log
+    /// (raft-rs replaces even a matching log for a node that asked for the
+    /// snapshot, `request_snapshot`; the request is made at the node's last
+    /// index, so the replacement is the same log, but the node cannot know
+    /// that locally: the request stays outside the gate). The reply is an
+    /// AppendResponse at the commit index after the step, claiming a match
+    /// there when it is a real position (at 0 it claims none).
+    pub open spec fn LInstallSnapshot(
+        s: LState, s_: LState, c: LConstants,
+        term: int, index: int, snap_term: int, prefix: Seq<LLogEntry>,
+        sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& term == s.current_term
+        &&& s.role is Follower
+        &&& prefix.len() == index
+        &&& index >= 1
+        &&& prefix[index - 1].term == snap_term
+        &&& ({
+            ||| s_ == s
+            ||| (s.commit_index <= index <= s.log.len() && s.log[index - 1].term == snap_term
+                    && s_ == (LState { commit_index: index, ..s }))
+            ||| (s.commit_index <= index && !(index <= s.log.len() && s.log[index - 1].term == snap_term)
+                    && s_ == (LState {
+                        log: prefix,
+                        commit_index: index,
+                        config: prefix_config(c, prefix).0,
+                        outgoing: prefix_config(c, prefix).1,
+                        conf_index: last_conf_index(prefix),
+                        ..s
+                    }))
+        })
+        &&& sent_packets == seq![LRaftMessage::AppendResponse {
+            term: s.current_term, success: s_.commit_index > 0, match_index: s_.commit_index, follower: c.my_id, read_ctx: 0int,
+        }]
+    }
+
+    // ----------------------------------------------------------------------
+    // Actions: replication, leader side
+    // ----------------------------------------------------------------------
+
+    /// Client request: leader appends a new entry to its log
+    // @automan predicate(s: in, s_: out, c: in, value: in, sent_packets: out)
+    pub open spec fn LClientRequest(
+        s: LState, s_: LState, c: LConstants, value: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s.role is Leader
+        &&& s_ == (LState {
+            current_term: s.current_term,
+            role: s.role,
+            has_voted: s.has_voted,
+            voted_for: s.voted_for,
+            log: s.log.push(LLogEntry { term: s.current_term, value: value, change: LConfChange::NoChange }),
+            commit_index: s.commit_index,
+            votes_granted: s.votes_granted,
+            match_index: s.match_index,
+            next_index: s.next_index,
+            pending_reads: s.pending_reads,
+            served_ctxs: s.served_ctxs,
+            config: s.config,
+            outgoing: s.outgoing,
+            conf_index: s.conf_index,
+        })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
+    /// Leader sends AppendEntries, general form (round-3 hardening, H7):
+    /// the entry may come from an earlier term (raft-rs `send_append` from
+    /// next_idx), and the carried commit may be any position up to the
+    /// leader's own (raft-rs heartbeats carry `min(matched, committed)`).
+    /// No bookkeeping change (raft-rs probe state / heartbeats). The message
+    /// may carry the context of a pending read as a probe (`read_ctx != 0`;
+    /// raft-rs: the heartbeat's `context`; A8's LSendReadProbe, folded in
+    /// 2026-09-25).
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
+    pub open spec fn LSendAppendEntries(
+        s: LState, s_: LState, c: LConstants,
+        follower: int, entry_term: int, entry_value: int, entry_change: LConfChange,
+        prev_log_index: int, prev_log_term: int, has_entry: bool,
+        leader_commit: int, read_ctx: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s.role is Leader
+        &&& c.servers.contains(follower)
+        &&& ae_payload_ok(s, entry_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry)
+        &&& (read_ctx != 0 ==> read_ctxs(s.pending_reads).contains(read_ctx))
+        &&& 0 <= leader_commit <= s.commit_index
+        // [A9] an append carrying an entry carries the leader's commit index itself
+        // (raft-rs `send_append`: `m.commit = self.raft_log.committed`). Membership
+        // safety needs it: whoever holds a configuration entry then knows the
+        // previous one is committed (spec/raft-spec.md section 7.3, ConfCommitted).
+        &&& (has_entry ==> leader_commit == s.commit_index)
+        &&& (!has_entry && prev_log_index == 0 ==> heartbeat_commit_ok(s, follower, leader_commit))
+        &&& s_ == s
+        &&& sent_packets == seq![LRaftMessage::AppendEntries {
+            term: s.current_term,
+            leader: c.my_id,
+            prev_index: prev_log_index,
+            prev_term: prev_log_term,
+            entry_term: entry_term,
+            value: entry_value,
+            entry_change: entry_change,
+            has_entry: has_entry,
+            leader_commit: leader_commit,
+            read_ctx: read_ctx,
+        }]
+    }
+    /// Handle a successful AppendEntries response from a follower
+    /// Updates match_index and next_index for the responding server
+    // @automan predicate(s: in, s_: out, c: in, resp_term: in, resp_success: in, resp_match_index: in, resp_follower: in, follower: in, new_match_index: in, sent_packets: out)
+    pub open spec fn LHandleAppendResponse(
+        s: LState, s_: LState, c: LConstants,
+        resp_term: int, resp_success: bool, resp_match_index: int, resp_follower: int,
+        follower: u64, new_match_index: u64, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s.role is Leader
+        &&& resp_success == true
+        &&& c.servers.contains(follower as int)
+        &&& new_match_index as int >= 0int
+        &&& new_match_index as int <= s.log.len()
+        // Field-wise on purpose: the two map updates are stated with `=~=`,
+        // which the transpiler-generated proof needs (a HashMap insert is
+        // only extensionally equal to the spec's Map::insert); a struct
+        // literal can only carry `==`.
+        &&& s_.current_term == s.current_term
+        &&& s_.role == s.role
+        &&& s_.has_voted == s.has_voted
+        &&& s_.voted_for == s.voted_for
+        &&& s_.log == s.log
+        &&& s_.commit_index == s.commit_index
+        &&& s_.votes_granted == s.votes_granted
+        &&& s_.match_index =~= s.match_index.insert(follower, new_match_index)
+        &&& s_.next_index =~= s.next_index.insert(follower, u64_inc(new_match_index))
+        &&& s_.pending_reads == s.pending_reads
+        &&& s_.served_ctxs == s.served_ctxs
+        &&& s_.config == s.config
+        &&& s_.outgoing == s.outgoing
+        &&& s_.conf_index == s.conf_index
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
+    /// Handle a failed AppendEntries response (A0.5 hardening): raft-rs jumps
+    /// next_index using the response's reject hint rather than decrementing by
+    /// one. Backtrack policy is bookkeeping, not safety; any in-range target is
+    /// allowed (the decrement-by-one variant of the stage-1 host is
+    /// `LHandleAppendRejectStrict` in raft_composite.rs).
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
+    pub open spec fn LHandleAppendReject(
+        s: LState, s_: LState, c: LConstants,
+        resp_term: int, resp_success: bool, resp_match_index: int, resp_follower: int,
+        follower: u64, new_next_index: u64, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s.role is Leader
+        &&& resp_success == false
+        &&& c.servers.contains(follower as int)
+        &&& new_next_index >= 1
+        &&& new_next_index as int <= s.log.len() + 1
+        &&& s_ == (LState {
+            next_index: s.next_index.insert(follower, new_next_index),
+            ..s
+        })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
+    /// Advance commit index: leader commits entries replicated on a quorum.
+    /// Requires a quorum of servers to have replicated log up to new_commit_index:
+    /// the leader itself counts (it has the entry), and followers are tracked
+    /// via match_index.
+    // @automan predicate(s: in, s_: out, c: in, new_commit_index: in, sent_packets: out)
+    pub open spec fn LAdvanceCommitIndex(
+        s: LState, s_: LState, c: LConstants,
+        new_commit_index: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s.role is Leader
+        &&& new_commit_index > s.commit_index
+        &&& new_commit_index <= s.log.len()
+        &&& s.log[new_commit_index - 1].term == s.current_term
+        // Quorum replication guard: a majority of the applied configuration has the entry
+        &&& commit_quorum_ok(s, c, new_commit_index)
+        &&& s_ == (LState {
+            current_term: s.current_term,
+            role: s.role,
+            has_voted: s.has_voted,
+            voted_for: s.voted_for,
+            log: s.log,
+            commit_index: new_commit_index,
+            votes_granted: s.votes_granted,
+            match_index: s.match_index,
+            next_index: s.next_index,
+            pending_reads: s.pending_reads,
+            served_ctxs: s.served_ctxs,
+            config: s.config,
+            outgoing: s.outgoing,
+            conf_index: s.conf_index,
+        })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
+    // ----------------------------------------------------------------------
+    // Actions: replication, follower side
+    // ----------------------------------------------------------------------
+
+    /// Follower accepts AppendEntries (round-3 hardening, H1/H2/H7): the
+    /// entry carries its own term; an existing identical entry is kept, a
+    /// conflicting tail is truncated. The step-down is folded in
+    /// (step_down_if_needed). The prev-log guard is part of the action; the
+    /// stale-term reject and the shortcut for an already-committed prefix are
+    /// LRejectAppendEntries / LFollowerStaleAppend, a heartbeat is
+    /// LFollowerHeartbeat.
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
+    pub open spec fn LFollowerAppendEntries(
+        s: LState, s_: LState, c: LConstants,
+        ae_term: int, ae_leader: int, ae_prev_index: int, ae_prev_term: int,
+        ae_entry_term: int, ae_value: int, ae_change: LConfChange, ae_has_entry: bool, ae_leader_commit: int,
+        sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        let s_mid = step_down_if_needed(s, ae_term);
+        let last_new_index = ae_prev_index + ae_entry_count(ae_has_entry);
+        &&& ae_term >= s.current_term
+        &&& ae_prev_index >= 0
+        &&& prev_log_ok(s, ae_prev_index, ae_prev_term)
+        &&& truncate_ok(s, ae_prev_index, ae_entry_term, ae_has_entry)
+        &&& s_ == (LState {
+            current_term: ae_term,
+            role: LServerRole::Follower,
+            has_voted: s_mid.has_voted,
+            voted_for: s_mid.voted_for,
+            votes_granted: s_mid.votes_granted,
+            log: ae_log_after(s, ae_prev_index, ae_entry_term, ae_value, ae_change, ae_has_entry),
+            commit_index: ae_commit_after(s, ae_leader_commit, last_new_index),
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
+            ..s
+        })
+        &&& sent_packets == seq![LRaftMessage::AppendResponse {
+            term: ae_term,
+            success: true,
+            match_index: last_new_index,
+            follower: c.my_id,
+            read_ctx: 0int,
+        }]
+    }
+
+    /// Follower handles a heartbeat: an entry-less AppendEntries at prev 0
+    /// (raft-rs's MsgHeartbeat viewed as an AppendEntries; the sender bounds
+    /// the carried commit by the follower's acknowledged match,
+    /// heartbeat_commit_ok). Same step-down as LFollowerAppendEntries; the
+    /// log is untouched, the commit index moves to heartbeat_commit_after, and
+    /// the success answer carries match 0 (raft-rs MsgHeartbeatResponse
+    /// carries no match) and echoes the heartbeat's read context, if any
+    /// (A8's LReadAck, folded in 2026-09-25: the echo is at the answer's term,
+    /// which the step-down made the follower's own).
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
+    pub open spec fn LFollowerHeartbeat(
+        s: LState, s_: LState, c: LConstants,
+        ae_term: int, ae_leader_commit: int, ae_read_ctx: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        let s_mid = step_down_if_needed(s, ae_term);
+        &&& ae_term >= s.current_term
+        &&& s_ == (LState {
+            current_term: ae_term,
+            role: LServerRole::Follower,
+            has_voted: s_mid.has_voted,
+            voted_for: s_mid.voted_for,
+            votes_granted: s_mid.votes_granted,
+            commit_index: heartbeat_commit_after(s, ae_leader_commit),
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
+            ..s
+        })
+        &&& sent_packets == seq![LRaftMessage::AppendResponse {
+            term: ae_term,
+            success: true,
+            match_index: 0int,
+            follower: c.my_id,
+            read_ctx: ae_read_ctx,
+        }]
+    }
+
+    /// Follower answers an AppendEntries whose prev position lies below its
+    /// commit index without consulting the log (round-3 hardening, H4;
+    /// raft-rs `handle_append_entries`: `m.index < committed`): state
+    /// unchanged apart from the step-down, success with match = commit_index.
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
+    pub open spec fn LFollowerStaleAppend(
+        s: LState, s_: LState, c: LConstants,
+        ae_term: int, ae_prev_index: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        let s_mid = step_down_if_needed(s, ae_term);
+        &&& ae_term >= s.current_term
+        &&& 0 <= ae_prev_index < s.commit_index
+        &&& s_ == (LState {
+            current_term: ae_term,
+            role: LServerRole::Follower,
+            has_voted: s_mid.has_voted,
+            voted_for: s_mid.voted_for,
+            votes_granted: s_mid.votes_granted,
+            pending_reads: Seq::<LReadReq>::empty(),
+            served_ctxs: Set::<int>::empty(),
+            ..s
+        })
+        &&& sent_packets == seq![LRaftMessage::AppendResponse {
+            term: ae_term,
+            success: true,
+            match_index: s.commit_index,
+            follower: c.my_id,
+            read_ctx: 0int,
+        }]
+    }
+
+    /// Reject an AppendEntries: stale term, prev-log mismatch, or wrong append
+    /// position. State unchanged; sends AppendResponse{success: false},
+    /// mirroring raft.tla's AppendEntriesResponse with success=FALSE and the
+    /// composite handler's three reject branches. New atomic action
+    /// (stage-2 Phase 0 hardening): previously these sends existed only in the
+    /// composite layer.
+    // Refinement-target only (not transpiled): this action exists for the
+    // ghost-log refinement and the atomic safety proof; no host code is
+    // generated from it, so it carries no @automan directive.
+    pub open spec fn LRejectAppendEntries(
+        s: LState, s_: LState, c: LConstants,
+        ae_term: int, ae_prev_index: int, ae_prev_term: int, ae_has_entry: bool,
+        sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& ({
+            ||| ae_term < s.current_term
+            ||| !prev_log_ok(s, ae_prev_index, ae_prev_term)
+            ||| !append_pos_ok(s, ae_prev_index, ae_has_entry)
+            // [A7] an entry-less append at prev 0 changes nothing either way; the
+            // follower may answer it with a refusal at 0 (claiming no match). raft-rs's
+            // success answer to it carries index 0, the same wire shape as its answer
+            // to a stale leader under pre_vote / check_quorum; both read as this.
+            ||| (ae_prev_index == 0 && !ae_has_entry)
+        })
+        &&& s_ == s
+        &&& sent_packets == seq![LRaftMessage::AppendResponse {
+            term: s.current_term,
+            success: false,
+            match_index: 0int,
+            follower: c.my_id,
+            read_ctx: 0int,
+        }]
+    }
+
+    // ----------------------------------------------------------------------
+    // Guards (`_ok`): pure predicates on the pre-state and the message
+    // ----------------------------------------------------------------------
+
+    /// Spec helper: check if candidate's log is at least as up-to-date as ours.
+    // @automan helper(s: in, candidate_last_log_term: in, candidate_last_log_index: in) -> bool
+    pub open spec fn candidate_log_ok(
+        s: LState, candidate_last_log_term: int, candidate_last_log_index: int,
+    ) -> bool {
+        let my_last_log_term: int = if s.log.len() == 0 {
+            0int
+        } else {
+            s.log[s.log.len() - 1].term
+        };
+        candidate_last_log_term > my_last_log_term
+            || (candidate_last_log_term == my_last_log_term
+                && candidate_last_log_index >= s.log.len())
+    }
+
+    /// Hardening (stage-2 Phase 0, per raft.tla 5.3): prev-log consistency --
+    /// the follower has a matching entry at ae_prev_index. Mirrors the
+    /// composite handler's reject condition exactly (its negation).
+    pub open spec fn prev_log_ok(s: LState, ae_prev_index: int, ae_prev_term: int) -> bool {
+        ae_prev_index > 0 ==> (
+            ae_prev_index <= s.log.len()
+            && s.log[ae_prev_index - 1].term == ae_prev_term
+        )
+    }
+
+    /// Hardening: without log truncation, an entry may only extend the log at
+    /// its end (guards LogMatching). Mirrors the composite handler's third
+    /// reject condition (its negation). Only the strict (single-term) layer
+    /// needs it as an accept guard; LRejectAppendEntries keeps it as one of
+    /// its reject reasons, which is why it stays in this file.
+    pub open spec fn append_pos_ok(s: LState, ae_prev_index: int, ae_has_entry: bool) -> bool {
+        ae_has_entry ==> ae_prev_index == s.log.len()
+    }
+
+    /// The truncation guard (round-3 hardening, H2): a conflicting entry may
+    /// only be overwritten at or beyond the follower's commit index. raft-rs
+    /// treats a conflict at or below `committed` as fatal, so this is the
+    /// precise dual of that check.
+    pub open spec fn truncate_ok(
+        s: LState, ae_prev_index: int, ae_entry_term: int, ae_has_entry: bool,
+    ) -> bool {
+        (ae_has_entry && ae_prev_index < s.log.len()
+            && s.log[ae_prev_index].term != ae_entry_term)
+        ==> ae_prev_index >= s.commit_index
+    }
+
+    /// A heartbeat (no entry, prev 0) may only carry a commit position the
+    /// follower is known to have replicated: raft-rs sends
+    /// `min(pr.matched, committed)`. Without this bound a follower whose log
+    /// diverges from the leader's beyond what it has acknowledged could
+    /// commit its own uncommitted tail (an unsoundness of the previous spec,
+    /// closed only by the composite layer's control flow).
+    pub open spec fn heartbeat_commit_ok(s: LState, follower: int, leader_commit: int) -> bool {
+        ||| leader_commit == 0
+        ||| (0 <= follower <= u64::MAX as int
+            && s.match_index.contains_key(follower as u64)
+            && leader_commit <= s.match_index[follower as u64] as int)
+    }
+
+    /// Consistency of one AppendEntries payload with the leader's log: the
+    /// carried entry is `s.log[prev_log_index]` with its OWN term (H7: a new
+    /// leader replicates entries created in earlier terms), and the prev
+    /// summary matches. Shared by the general send actions.
+    pub open spec fn ae_payload_ok(
+        s: LState, entry_term: int, entry_value: int, entry_change: LConfChange,
+        prev_log_index: int, prev_log_term: int, has_entry: bool,
+    ) -> bool {
+        &&& prev_log_index >= 0
+        &&& s.log.len() >= prev_log_index + ae_entry_count(has_entry)
+        &&& (prev_log_index > 0 ==> s.log[prev_log_index - 1].term == prev_log_term)
+        &&& (has_entry ==> s.log[prev_log_index].term == entry_term)
+        &&& (has_entry ==> s.log[prev_log_index].value == entry_value)
+        &&& (has_entry ==> s.log[prev_log_index].change == entry_change)   // [A9]
+    }
+
+    // ----------------------------------------------------------------------
+    // Effects (`_after`, `_of`): the post-state pieces the actions assemble
+    // ----------------------------------------------------------------------
+
+    /// Spec helper: compute step-down intermediate state.
+    /// If new_term > current_term, become Follower and reset voting state.
+    /// Otherwise, return s unchanged.
+    // @automan helper(s: in, new_term: in) -> LState
+    pub open spec fn step_down_if_needed(s: LState, new_term: int) -> LState {
+        if new_term > s.current_term {
+            LState {
+                current_term: new_term,
+                role: LServerRole::Follower,
+                has_voted: false,
+                voted_for: 0int,
+                votes_granted: Set::<int>::empty(),
+                pending_reads: Seq::<LReadReq>::empty(),
+                served_ctxs: Set::<int>::empty(),
+                ..s
+            }
+        } else {
+            s
+        }
+    }
+
+    /// Spec helper: number of entries in an AppendEntries message.
+    pub open spec fn ae_entry_count(has_entry: bool) -> int {
+        if has_entry { 1int } else { 0int }
+    }
+
+    /// The follower's log after accepting one AppendEntries payload at
+    /// `ae_prev_index` (raft-rs `maybe_append` / `find_conflict` /
+    /// `truncate_and_append`): no entry -> unchanged; entry at the end ->
+    /// appended; an existing entry with the same term -> unchanged (H1,
+    /// duplicate delivery); a conflicting entry -> the tail from that index
+    /// is discarded and the entry appended (H2).
+    pub open spec fn ae_log_after(
+        s: LState, ae_prev_index: int, ae_entry_term: int, ae_value: int, ae_change: LConfChange, ae_has_entry: bool,
+    ) -> Seq<LLogEntry> {
+        let e = LLogEntry { term: ae_entry_term, value: ae_value, change: ae_change };
+        if !ae_has_entry {
+            s.log
+        } else if ae_prev_index == s.log.len() {
+            s.log.push(e)
+        } else if s.log[ae_prev_index].term == ae_entry_term {
+            s.log
+        } else {
+            s.log.take(ae_prev_index).push(e)
+        }
+    }
+
+    /// The new commit index after accepting an AppendEntries whose payload
+    /// ends at `last_new_index` (raft-rs `maybe_append`:
+    /// `commit_to(min(m.commit, last_new_index))`, where `commit_to` never
+    /// moves backwards).
+    pub open spec fn ae_commit_after(s: LState, ae_leader_commit: int, last_new_index: int) -> int {
+        let target = if ae_leader_commit <= last_new_index { ae_leader_commit } else { last_new_index };
+        if target > s.commit_index { target } else { s.commit_index }
+    }
+
+    /// The follower's commit index after a heartbeat carrying `leader_commit`
+    /// (raft-rs `handle_heartbeat`: `commit_to(m.commit)`, never backwards;
+    /// the spec caps at the log length where raft-rs treats a commit past the
+    /// last index as fatal): ae_commit_after with the payload ending at the
+    /// follower's own log end.
+    pub open spec fn heartbeat_commit_after(s: LState, ae_leader_commit: int) -> int {
+        ae_commit_after(s, ae_leader_commit, s.log.len() as int)
+    }
+
+    /// Spec helper: the term of the entry at the commit position (0 when
+    /// nothing is committed) -- raft-rs `RaftLog::commit_info().1`.
+    pub open spec fn commit_term_of(s: LState) -> int {
+        if s.commit_index == 0 { 0int } else { s.log[s.commit_index - 1].term }
+    }
+
+    /// [A9-2] The voters of the applied configuration: the incoming half and,
+    /// in a joint configuration, the outgoing half too (raft-rs `JointConfig`).
+    pub open spec fn voters_of(s: LState) -> Set<int> {
+        s.config.union(s.outgoing)
+    }
+
+    /// Spec helper: the servers that have replicated the log up to `idx`, among
+    /// the voters. The leader itself counts (it has the entry), and followers
+    /// are tracked via match_index.
+    pub open spec fn replicator_set(s: LState, c: LConstants, idx: int) -> Set<int> {
+        voters_of(s).filter(|v: int|
+            v == c.my_id
+            || (s.match_index.contains_key(v as u64)
+                && s.match_index[v as u64] as int >= idx)
+        )
+    }
+
+    /// The number of replicators (a transpiler-friendly count; the joint
+    /// quorum test itself is `commit_quorum_ok`).
+    pub open spec fn replicator_count(s: LState, c: LConstants, idx: int) -> int {
+        replicator_set(s, c, idx).len() as int
+    }
+
+    // ----------------------------------------------------------------------
+    // [A9] Membership: quorums over the applied configuration, the
+    // configuration entries of the log, and the two membership actions
+    // ----------------------------------------------------------------------
+
+    /// The majority threshold of a configuration: |config| / 2 + 1.
+    pub open spec fn majority(config: Set<int>) -> int {
+        config.len() as int / 2 + 1
+    }
+
+    /// `q` holds a majority of `cfg`.
+    pub open spec fn majority_of(q: Set<int>, cfg: Set<int>) -> bool {
+        q.intersect(cfg).len() as int >= majority(cfg)
+    }
+
+    /// [A9-2] A stable configuration has no outgoing half.
+    pub open spec fn stable(outgoing: Set<int>) -> bool {
+        outgoing =~= Set::<int>::empty()
+    }
+
+    /// [A9-2] `q` is a quorum of the applied configuration `(config, outgoing)`:
+    /// a majority of the voters and, in a joint configuration, of the outgoing
+    /// half as well (raft-rs `JointConfig::vote_result` / `committed_index`:
+    /// both halves must agree; the thesis's C_old,new).
+    pub open spec fn quorum_ok(q: Set<int>, config: Set<int>, outgoing: Set<int>) -> bool {
+        &&& majority_of(q, config)
+        &&& (stable(outgoing) || majority_of(q, outgoing))
+    }
+
+    /// The leader may commit `idx`: a quorum of its applied configuration
+    /// has replicated it (raft-rs `maximal_committed_index` over
+    /// `conf.voters`; the leader counts only while it is a voter).
+    pub open spec fn commit_quorum_ok(s: LState, c: LConstants, idx: int) -> bool {
+        quorum_ok(replicator_set(s, c, idx), s.config, s.outgoing)
+    }
+
+    /// A candidate has the election: the votes it holds form a quorum of its
+    /// applied configuration (raft-rs `vote_result` over `conf.voters`; a vote
+    /// from a non-voter is recorded but not counted).
+    pub open spec fn election_quorum_ok(s: LState) -> bool {
+        quorum_ok(s.votes_granted, s.config, s.outgoing)
+    }
+
+    /// `election_quorum_ok` after one more vote is counted.
+    pub open spec fn election_quorum_after(s: LState, voter: int) -> bool {
+        quorum_ok(s.votes_granted.insert(voter), s.config, s.outgoing)
+    }
+
+    /// [A9-2] What raft-rs's leader checks before it appends a configuration
+    /// entry (`step_leader`, MsgPropose; it turns a refused proposal into an
+    /// empty normal entry, `LClientRequest`): a change of the voters or an
+    /// entry into joint only from a stable configuration, a leave only from a
+    /// joint one.
+    pub open spec fn change_legal(config: Set<int>, outgoing: Set<int>, change: LConfChange) -> bool {
+        match change {
+            LConfChange::NoChange => false,
+            LConfChange::LeaveJoint => !stable(outgoing),
+            _ => stable(outgoing),
+        }
+    }
+
+    /// [A9-2] What raft-rs's `Changer` accepts when the entry is applied
+    /// (`check_invariants`): on top of `change_legal`, never down to no
+    /// voters, and a joint entry from a non-empty configuration with disjoint
+    /// adds and removes. An entry it refuses leaves the configuration as it
+    /// is (raft-rs returns the error to the host; a host under the certificate
+    /// never applies such an entry, `apply_pre`).
+    pub open spec fn change_applies(config: Set<int>, outgoing: Set<int>, change: LConfChange) -> bool {
+        &&& change_legal(config, outgoing, change)
+        &&& match change {
+            LConfChange::RemoveVoter { node } => !(config.remove(node) =~= Set::<int>::empty()),
+            LConfChange::EnterJoint { adds, removes } => {
+                &&& !(config =~= Set::<int>::empty())
+                &&& adds.disjoint(removes)
+                &&& !(config.difference(removes).union(adds) =~= Set::<int>::empty())
+            },
+            _ => true,
+        }
+    }
+
+    /// [A9-2] The nodes a change names are servers of the cluster.
+    pub open spec fn change_in_universe(c: LConstants, change: LConfChange) -> bool {
+        match change {
+            LConfChange::AddVoter { node } => c.servers.contains(node),
+            LConfChange::EnterJoint { adds, removes } => adds.subset_of(c.servers),
+            _ => true,
+        }
+    }
+
+    /// The voters after one change is applied (raft-rs `Changer`; a change the
+    /// changer refuses leaves the configuration as it is, so the function is
+    /// total).
+    pub open spec fn config_after(config: Set<int>, outgoing: Set<int>, change: LConfChange) -> Set<int> {
+        if !change_applies(config, outgoing, change) {
+            config
+        } else {
+            match change {
+                LConfChange::NoChange => config,
+                LConfChange::AddVoter { node } => config.insert(node),
+                LConfChange::RemoveVoter { node } => config.remove(node),
+                LConfChange::EnterJoint { adds, removes } => config.difference(removes).union(adds),
+                LConfChange::LeaveJoint => config,
+            }
+        }
+    }
+
+    /// [A9-2] The outgoing half after one change: entering joint keeps the old
+    /// voters as the outgoing half, leaving drops it.
+    pub open spec fn outgoing_after(config: Set<int>, outgoing: Set<int>, change: LConfChange) -> Set<int> {
+        if !change_applies(config, outgoing, change) {
+            outgoing
+        } else {
+            match change {
+                LConfChange::EnterJoint { adds, removes } => config,
+                LConfChange::LeaveJoint => Set::<int>::empty(),
+                _ => outgoing,
+            }
+        }
+    }
+
+    /// A configuration entry sits at index `i` (1-based) of the log.
+    pub open spec fn conf_entry_at(s: LState, i: int) -> bool {
+        1 <= i <= s.log.len() && !(s.log[i - 1].change is NoChange)
+    }
+
+    /// The leader's log has a committed entry of its current term.
+    pub open spec fn committed_at_current_term_of(s: LState) -> bool {
+        s.commit_index > 0 && s.log[s.commit_index - 1].term == s.current_term
+    }
+
+    // ----------------------------------------------------------------------
+    // u64 bookkeeping (match_index / next_index are Map<u64, u64>; goes away with the int/u64 alignment)
+    // ----------------------------------------------------------------------
+
+    /// Helper: increment a u64 by 1 in spec mode, staying in u64
+    pub open spec fn u64_inc(x: u64) -> u64 { (x + 1) as u64 }
+
+    /// Helper: decrement a u64 by 1 in spec mode, staying in u64
+    pub open spec fn u64_dec(x: u64) -> u64 { (x - 1) as u64 }
+
+}
