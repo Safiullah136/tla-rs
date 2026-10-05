@@ -259,7 +259,7 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
             &&& s2 == Node {
                     queries: s.queries.insert(s.next_query,
                         Query { kind, step: 0, active: true, required, acks: Set::empty(), found: Seq::empty(),
-                            cands: Map::empty(), referrer: Map::empty() }),
+                            cands: Map::empty(), referrer: Map::empty(), replies: Map::empty() }),
                     next_query: s.next_query + 1,
                     ..s }
             &&& sent == Set::<Packet>::empty()

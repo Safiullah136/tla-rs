@@ -281,7 +281,7 @@ proof fn lemma_start_query(c: Config, now: nat, s: Node, s2: Node, sent: Set<Pac
 {
     let qn = s.next_query;
     let qr = Query { kind, step: 0, active: true, required, acks: Set::empty(), found: Seq::empty(),
-            cands: Map::empty(), referrer: Map::empty() };
+            cands: Map::empty(), referrer: Map::empty(), replies: Map::empty() };
     assert(!s.queries.contains_key(qn));
     assert(query_struct_ok(qr));
     assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq) implies seq < s2.next_seq

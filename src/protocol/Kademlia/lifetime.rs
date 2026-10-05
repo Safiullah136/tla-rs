@@ -201,7 +201,7 @@ pub proof fn lemma_node_life(c: Config, now: nat, s: Node, s2: Node, recv: Optio
                 }
             }
             let qr = Query { kind, step: 0, active: true, required, acks: Set::empty(), found: Seq::empty(),
-            cands: Map::empty(), referrer: Map::empty() };
+            cands: Map::empty(), referrer: Map::empty(), replies: Map::empty() };
             assert(query_life_ok(c, qr));
             lemma_query_update(c, s, s.next_query, qr);
         },

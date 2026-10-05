@@ -40,6 +40,11 @@ pub open spec fn succeeded_within(cands: Map<PeerId, Cand>, key: Key, d: nat) ->
     cands.dom().filter(|p: PeerId| cands[p] == Cand::Succeeded && dist(key, p) <= d)
 }
 
+/// The number of members of `s` strictly closer to `key` than `p`.
+pub open spec fn rank(s: Set<PeerId>, key: Key, p: PeerId) -> nat {
+    s.filter(|q: PeerId| dist(key, q) < dist(key, p)).len()
+}
+
 pub open spec fn succeeded_closer(cands: Map<PeerId, Cand>, key: Key, p: PeerId) -> Set<PeerId> {
     cands.dom().filter(|q: PeerId| cands[q] == Cand::Succeeded && dist(key, q) < dist(key, p))
 }
@@ -58,14 +63,12 @@ pub open spec fn ready(cands: Map<PeerId, Cand>, k: nat, key: Key) -> bool {
         && forall|p: PeerId| #[trigger] cands.contains_key(p) && dist(key, p) <= d ==> resolved(cands[p])
 }
 
-/// `peers` is a result of the lookup: `min(k, answered)` answered peers, none farther than an
-/// answered peer left out.
+/// `peers` is the result of the lookup: the answered peers with fewer than `k` answered peers closer.
+/// (With distinct distances, as XOR distances to one target are, this is the `min(k, answered)`
+/// closest answered peers.)
 pub open spec fn closest_set(cands: Map<PeerId, Cand>, k: nat, key: Key, peers: Set<PeerId>) -> bool {
     let succ = succeeded(cands);
-    &&& forall|p: PeerId| #[trigger] peers.contains(p) ==> succ.contains(p)
-    &&& peers.len() == if succ.len() < k { succ.len() } else { k }
-    &&& forall|p: PeerId, q: PeerId| #[trigger] peers.contains(p) && #[trigger] succ.contains(q) && !peers.contains(q)
-            ==> dist(key, p) <= dist(key, q)
+    peers == succ.filter(|p: PeerId| rank(succ, key, p) < k)
 }
 
 /// A request to candidate `peer` is out.
@@ -81,6 +84,7 @@ pub open spec fn learn(qr: Query, src: PeerId, closer: Seq<PeerId>, me: PeerId) 
         cands: Map::new(dom, |p: PeerId| if p == src { Cand::Succeeded }
             else if qr.cands.contains_key(p) { qr.cands[p] } else { Cand::NotContacted }),
         referrer: Map::new(dom, |p: PeerId| if qr.referrer.contains_key(p) { qr.referrer[p] } else { Some(src) }),
+        replies: qr.replies.insert(src, closer),
         ..qr
     }
 }

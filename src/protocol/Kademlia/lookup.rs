@@ -18,9 +18,17 @@ verus! {
 
 pub open spec fn awaiting(x: Cand) -> bool { x == Cand::Waiting || x == Cand::Unresponsive }
 
+/// Every closer peer an answered candidate replied with (other than the node itself) is a candidate.
+pub open spec fn replies_closed(s: Node, qr: Query) -> bool {
+    forall|p: PeerId| #[trigger] qr.cands.contains_key(p) && qr.cands[p] == Cand::Succeeded ==> qr.replies.contains_key(p)
+        && forall|i: int| 0 <= i < qr.replies[p].len() && qr.replies[p][i] != s.id
+            ==> qr.cands.contains_key(#[trigger] qr.replies[p][i])
+}
+
 pub open spec fn query_lookup_ok(s: Node, qr: Query) -> bool {
     &&& qr.cands.dom() == qr.referrer.dom()
     &&& !qr.cands.contains_key(s.id)
+    &&& replies_closed(s, qr)
     &&& forall|p: PeerId| #[trigger] qr.referrer.contains_key(p) ==> match qr.referrer[p] {
             Some(r) => qr.cands.contains_key(r) && qr.cands[r] == Cand::Succeeded,
             None => true,

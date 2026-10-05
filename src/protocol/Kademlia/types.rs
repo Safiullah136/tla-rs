@@ -151,6 +151,8 @@ pub struct Query {
     pub cands: Map<PeerId, Cand>,
     /// Ghost: how each candidate was learned, `None` from the routing table, `Some(r)` from `r`'s reply.
     pub referrer: Map<PeerId, Option<PeerId>>,
+    /// Ghost: the closer peers each answered candidate replied with.
+    pub replies: Map<PeerId, Seq<PeerId>>,
 }
 
 pub struct ProviderEntry {
