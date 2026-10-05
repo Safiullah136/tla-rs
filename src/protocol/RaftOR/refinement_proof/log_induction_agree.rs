@@ -497,8 +497,30 @@ verus! {
         assert(0 <= s.commit_index);
         assert(0 <= mi <= s_.commit_index);
         assert(ds_.term_log == ds.term_log);
+        lemma_responses_agree_install_core(ds, ds_, s_, term, mi);
+    }
+
+    /// [S6 split, 2026-10-05] The prefix argument of the install half, from explicit
+    /// facts: the claimed position lies in the committed prefix, which the committing
+    /// term's log and (leader completeness) the sender's term's log contain. Split out
+    /// of `lemma_responses_agree_new_success_install`, which hit its resource limit
+    /// once the follower accept carried the commit range.
+    proof fn lemma_responses_agree_install_core(ds: RaftDistributedState, ds_: RaftDistributedState, s_: LState, term: int, mi: int)
+        requires
+            TermLogsWellFormed(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            ds_.term_log == ds.term_log,
+            ds.term_log.dom().contains(term),
+            0 <= mi <= s_.commit_index,
+            prefix_eq(s_.log, ds.commit_log, s_.commit_index),
+            exists |ti: int| #![trigger ds.term_log.dom().contains(ti)]
+                ds.term_log.dom().contains(ti) && ti <= term && s_.commit_index <= ds.term_commit[ti],
+        ensures
+            mi <= ds_.term_log[term].len(),
+            agrees_or_conflicted(ds_, s_.log, term, mi, s_.current_term, false),
+    {
         let cl = ds.commit_log;
-        assert(prefix_eq(s_.log, cl, s_.commit_index));
         lemma_prefix_eq_shrink(s_.log, cl, s_.commit_index, mi);
         assert(prefix_eq(s_.log, cl, mi));
         let ti = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
@@ -657,12 +679,49 @@ verus! {
         let pkt = kind_pkt(st.kind).unwrap();
         let index = st.kind->InstallSnapshot_index;
         let snap_term = st.kind->InstallSnapshot_snap_term;
-        let cl = ds.commit_log;
         lemma_install_step_facts(ds, ds_, st);
+        assert(ds.network.contains(pkt));
+        assert(st.kind->InstallSnapshot_term == s.current_term);
+        // [S6 split] the prefix argument from explicit facts
+        lemma_agree_after_install_setup_core(ds, s, s_, index, snap_term, t)
+    }
+
+    /// [S6 split, 2026-10-05] The prefix argument of `lemma_agree_after_install_setup`,
+    /// from explicit facts (the packet's SnapshotPrefixOk instance and the step's
+    /// outcome): the step's context pushed the one-piece lemma over its resource
+    /// limit once the follower accept carried the commit range.
+    proof fn lemma_agree_after_install_setup_core(
+        ds: RaftDistributedState, s: LState, s_: LState, index: int, snap_term: int, t: int,
+    ) -> (ti: int)
+        requires
+            TermLogsWellFormed(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            ds.term_log.dom().contains(t),
+            1 <= index <= ds.commit_log.len(),
+            s_.log == ds.commit_log.take(index),
+            snap_term == ds.commit_log[index - 1].term,
+            s_.current_term == s.current_term,
+            !(index <= s.log.len() && s.log[index - 1].term == snap_term),
+            exists |ti: int| #![trigger ds.term_log.dom().contains(ti)]
+                ds.term_log.dom().contains(ti) && ti <= s.current_term && index <= ds.term_commit[ti],
+        ensures
+            ds.term_log.dom().contains(ti),
+            ti <= s.current_term,
+            s_.log.len() == index,
+            prefix_eq(s_.log, ds.term_log[ti], index),
+            snap_term == ds.term_log[ti][index - 1].term,
+            t >= ti ==> prefix_eq(s_.log, ds.term_log[t], index) && ds.term_log[t][index - 1] == ds.term_log[ti][index - 1],
+    {
+        let cl = ds.commit_log;
         let ti = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
             ds.term_log.dom().contains(ti) && ti <= s.current_term && index <= ds.term_commit[ti];
         assert(prefix_eq(cl, ds.term_log[ti], ds.term_commit[ti]));
         lemma_prefix_eq_shrink(cl, ds.term_log[ti], ds.term_commit[ti], index);
+        assert(s_.log.len() == index);
+        assert forall |k: int| #![trigger s_.log[k]] #![trigger cl[k]] 0 <= k < index implies s_.log[k] == cl[k] by {
+            assert(s_.log[k] == cl.take(index)[k]);
+        }
         assert(prefix_eq(s_.log, cl, index));
         lemma_prefix_eq_trans(s_.log, cl, ds.term_log[ti], index);
         assert(snap_term == cl[index - 1].term);

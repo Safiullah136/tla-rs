@@ -114,7 +114,6 @@ verus! {
                 &&& leader_commit <= s.commit_index
                 &&& (leader_commit == s.commit_index || 0 <= leader_commit)
                 &&& (has_entry ==> leader_commit == s.commit_index) // [A9]
-                &&& (!has_entry && prev == 0 ==> heartbeat_commit_ok(s, follower, leader_commit))
                 &&& s_ == (LState { next_index: s_.next_index, ..s })
                 &&& sent == seq![LRaftMessage::AppendEntries {
                     term: s.current_term, leader: c.my_id, prev_index: prev, prev_term: prev_term,

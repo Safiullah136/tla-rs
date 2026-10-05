@@ -140,8 +140,9 @@ pub enum ActionLabel {
         ae_has_entry: bool,
         ae_leader_commit: int,
     },
-    /// A heartbeat: entry-less AppendEntries at prev 0, commit moved to
-    /// heartbeat_commit_after; the answer echoes the heartbeat's read context.
+    /// A heartbeat: entry-less AppendEntries at prev 0, commit moved within
+    /// the accepted prefix (follower_commit_ok); the answer echoes the
+    /// heartbeat's read context.
     FollowerHeartbeat { ae_term: int, ae_leader_commit: int, ae_read_ctx: int },
     /// Round 3 (H4): success answer for a prev position already committed.
     FollowerStaleAppend { ae_term: int, ae_prev_index: int },

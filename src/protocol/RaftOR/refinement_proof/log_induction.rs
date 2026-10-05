@@ -513,9 +513,6 @@ verus! {
                 &&& prefix_eq(tl, ds.commit_log, m->AppendEntries_leader_commit)
                 &&& (m->AppendEntries_leader_commit > 0 ==> exists |t2: int| #![trigger ds.term_log.dom().contains(t2)]
                         ds.term_log.dom().contains(t2) && t2 <= t && m->AppendEntries_leader_commit <= ds.term_commit[t2])
-                &&& (!m->AppendEntries_has_entry && prev == 0 && m->AppendEntries_leader_commit > 0 ==>
-                        exists |mm: int| #![trigger success_response(ds, t, mm, pkt.dst)]
-                            mm >= m->AppendEntries_leader_commit && success_response(ds, t, mm, pkt.dst))
             }),
     {
         assert(AppendEntriesFromTermLog(ds));
@@ -600,10 +597,13 @@ verus! {
                 && prev >= s.commit_index)
         &&& s.commit_index <= s_.commit_index <= s_.log.len()
         &&& (s_.commit_index != s.commit_index ==> s_.commit_index <= m->AppendEntries_leader_commit)
-        &&& (s_.commit_index != s.commit_index && !heartbeat ==> s_.commit_index <= last_new)
-        &&& (heartbeat ==> prev == 0 && s_.log == s.log
-                && (s_.commit_index == s.commit_index
-                    || s_.commit_index == (if m->AppendEntries_leader_commit <= s.log.len() { m->AppendEntries_leader_commit } else { s.log.len() as int })))
+        // [S6, RaftOR] the commit moves within the accepted prefix, which agrees
+        // with the leader's log (so the new commit is a committed prefix)
+        &&& (s_.commit_index != s.commit_index ==> s_.commit_index <= s_.accepted)
+        &&& s_.accepted == (if heartbeat { accepted_after_step_down(s, t) } else { ae_accepted_after(s, t, last_new) })
+        &&& 0 <= s_.accepted <= s_.log.len()
+        &&& prefix_eq(s_.log, ds.term_log[t], s_.accepted)
+        &&& (heartbeat ==> prev == 0 && s_.log == s.log)
         &&& s_.match_index == s.match_index && s_.next_index == s.next_index
         &&& (s_.current_term == s.current_term ==> s_.has_voted == s.has_voted && s_.voted_for == s.voted_for && s_.votes_granted == s.votes_granted)
         &&& (s_.current_term > s.current_term ==> !s_.has_voted && s_.voted_for == 0 && s_.votes_granted == Set::<int>::empty())
@@ -619,6 +619,8 @@ verus! {
             AppendEntriesFromTermLog(ds),
             log_from_leaders(ds, s.log),
             0 <= s.commit_index <= s.log.len(),
+            0 <= s.accepted <= s.log.len(), // [S6]
+            s.accepted > 0 ==> ds.term_log.dom().contains(s.current_term) && prefix_eq(s.log, ds.term_log[s.current_term], s.accepted), // [S6]
             ds.network.contains(pkt),
             pkt.msg is AppendEntries,
             ({
@@ -640,9 +642,14 @@ verus! {
             assert(step_down_if_needed(s, t).has_voted == false);
             assert(step_down_if_needed(s, t).voted_for == 0);
             assert(step_down_if_needed(s, t).votes_granted == Set::<int>::empty());
+            assert(s_.accepted == 0);
         } else {
             assert(step_down_if_needed(s, t) == s);
+            assert(s_.accepted == s.accepted);
+            if s.accepted > 0 { assert(prefix_eq(s_.log, tl, s.accepted)); }
         }
+        // [S6] the commit range
+        assert(follower_commit_ok(s, s_.commit_index, m->AppendEntries_leader_commit, 0int, s_.accepted));
     }
 
     /// [S4, RaftOR] A prev below the follower's commit index matches the leader's
@@ -695,6 +702,8 @@ verus! {
                 ds.term_log.dom().contains(t0) && t0 <= s.current_term && s.commit_index <= ds.term_commit[t0], // [S4]
             log_from_leaders(ds, s.log),
             0 <= s.commit_index <= s.log.len(),
+            0 <= s.accepted <= s.log.len(), // [S6]
+            s.accepted > 0 ==> ds.term_log.dom().contains(s.current_term) && prefix_eq(s.log, ds.term_log[s.current_term], s.accepted), // [S6]
             ds.network.contains(pkt),
             pkt.msg is AppendEntries,
             ({
@@ -751,6 +760,27 @@ verus! {
         } else {
             assert(step_down_if_needed(s, t) == s);
         }
+        // [S6] the accepted prefix: the payload's end, or the old prefix when
+        // that is longer (then the payload sits inside it and the log is unchanged)
+        let last_new = prev + ae_entry_count(has_e);
+        let a = accepted_after_step_down(s, t);
+        assert(s_.accepted == ae_accepted_after(s, t, last_new));
+        if last_new >= a {
+            assert(s_.accepted == last_new);
+            assert(prefix_eq(s_.log, tl, last_new));
+        } else {
+            assert(t == s.current_term);
+            assert(s_.accepted == s.accepted);
+            assert(s.accepted > last_new);
+            assert(prefix_eq(s.log, tl, s.accepted));
+            if has_e {
+                assert(prev < s.accepted);
+                assert(s.log[prev] == tl[prev]);
+                assert(s.log[prev].term == et);
+            }
+            assert(s_.log == s.log);
+        }
+        assert(follower_commit_ok(s, s_.commit_index, m->AppendEntries_leader_commit, last_new, s_.accepted));
     }
 
     // =========================================================================
@@ -841,6 +871,7 @@ verus! {
             CommitIndexBounded(ds),
             CommitLogOk(ds), // [S4]
             LeaderCompletenessGhost(ds), // [S4]
+            AcceptedAgrees(ds), // [S6]
             st.kind is FollowerHeartbeat || st.kind is FollowerAppend,
         ensures
             log_change(ds, ds_, st),
@@ -849,6 +880,8 @@ verus! {
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
         lemma_lnext_term_monotone(s, s_, c);
+        assert(ds.server_states[st.server_id] == s);
+        assert(0 <= s.accepted <= s.log.len()); // [S6] AcceptedAgrees
         assert(log_from_leaders(ds, s.log));
         assert(0 <= s.commit_index <= s.log.len());
         assert(prefix_eq(s.log, ds.commit_log, s.commit_index)); // [S4] from ServerCommitPrefix
@@ -994,6 +1027,7 @@ verus! {
             CommitIndexBounded(ds),
             CommitLogOk(ds), // [S4]
             LeaderCompletenessGhost(ds), // [S4]
+            AcceptedAgrees(ds), // [S6]
         ensures
             log_change(ds, ds_, st),
     {
@@ -1049,6 +1083,7 @@ verus! {
             ServerLogsFromLeaders(ds),
             ServerCommitPrefix(ds),
             CommitIndexBounded(ds),
+            AcceptedAgrees(ds), // [S6]
         ensures step_facts(ds, ds_, st)
     {
         lemma_term_records_extend(ds, ds_, st);

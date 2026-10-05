@@ -127,7 +127,62 @@ inspects the reply.
 **Model checking.** One binary choice per install.
 
 
-### S6 — the accepted prefix (planned)
+### S6 — the accepted prefix bounds a follower's commit (2026-10-05)
+
+**Change.** `LState` gains `accepted: int`, the length of the prefix the node has accepted from the leader
+of its current term: 0 at a new term (`LTimeout`, `LStepDown`, `LStepAside`, a vote or append at a higher
+term: `accepted_after_step_down`), the larger of itself and the payload's end on an accept
+(`ae_accepted_after`), the larger of itself and the snapshot's position on a matched or installed snapshot
+(`install_accepted_after`), the log's end on a leader (`LBecomeLeader`, `LClientRequest`,
+`LProposeConfChange`), unchanged otherwise (a refusal keeps it). The follower's commit rule becomes a range,
+`follower_commit_ok`: after `LFollowerAppendEntries` the commit index lies in
+[`ae_commit_after(s, lc, last_new)`, `ae_commit_after(s, lc, accepted')`] (the old rule's value, and the
+same with the accepted prefix in place of the payload's end); after `LFollowerHeartbeat` in
+[`s.commit_index`, `ae_commit_after(s, lc, accepted')`]. The sender's heartbeat bound
+(`heartbeat_commit_ok`, raft-rs's `min(matched, committed)`) is dropped from `LSendAppendEntries`: a
+heartbeat carries any committed position.
+
+**Why openraft needs it.** openraft's follower commits `min(leader_committed, accepted)`
+(`raft_state/io_state.rs` `do_calculate_local_committed`, `raft_state/mod.rs` `update_committed`), where
+`accepted` (`log_progress.accepted`, written by `accept_log_io`) is the last log id taken from the current
+leader's vote: reset on a vote change (`vote_handler/mod.rs:145`), raised to the payload's end on an append
+(`following_handler/mod.rs:89`), to the snapshot's last log id on an install (`:306`), to the leader's own
+last log id on becoming leader (`vote_handler/mod.rs:219`) and on its appends (`leader_handler/mod.rs:113`).
+Its heartbeat (`HeartbeatEvent`) carries the leader's committed index, not bounded by the follower's match.
+Neither fits raft-rs's rule: the heartbeat value is not bounded at the sender, and an append may commit
+beyond the payload's end (a re-sent entry 5 carrying commit 8 commits 8 on a follower that had accepted 10).
+
+**Why it is a widening.** raft-rs's values are the ranges' lower ends: `min(lc, last_new)` on an append;
+on a heartbeat `min(lc, log end)`, which under raft-rs's sender bound (`lc <= matched`, a position the
+follower acknowledged at this term and so within its accepted prefix) lies below the upper end. Dropping the
+sender bound only adds heartbeats. The new field is a history variable of raft-rs behaviours (the largest
+position acknowledged at the current term, capped by the log; O9 states the mapping).
+
+**Why it is safe, and the proof impact.** The accepted prefix agrees with the leader log of the node's
+term: the new invariant `AcceptedAgrees` (`log_invariants.rs`), inductive by `log_induction_accepted.rs`.
+An accept keeps or extends it (when the old prefix outreaches the payload, the payload sits inside it and
+the log is unchanged); a refusal's cut (S3) and an installed snapshot's position lie beyond it, since the
+leader of the node's term disagrees there and the prefix agrees; a leader's log is the prefix whole. With
+that, a commit within `min(lc, accepted')` is a committed prefix: `lc` is a committed position the leader's
+log agrees with the committed log on (`AppendEntriesFromTermLog`), and the accepted prefix agrees with that
+log. `accept_post` states the accepted prefix and the commit range; the three follower commit-prefix lemmas
+(the heartbeat half via `ResponsesAgree`, the append half, their dispatcher) become one,
+`lemma_follower_commit_prefix_advanced`; the heartbeat-acknowledgement clause of `AppendEntriesFromTermLog`
+and `lemma_heartbeat_ack_prefix` go. `CommitIndexBounded` is no longer provable per transition (one
+transition cannot see that no accepted entry is truncated) and is derived from `ServerCommitPrefix` after
+the log bundle. Three resource-limit cliffs were split, not raised: the install halves of
+`lemma_responses_agree_new_success_install` and `lemma_agree_after_install_setup` got cores on explicit
+facts; `lemma_request_vote_log_params_pair` lost the whole safety invariant from its context (it used one
+clause).
+
+**The composite layer.** raft-rs's handler model (`raft_composite.rs`) commits the old formula; its
+refinement to the atomic spec (`raft_refinement.rs`) now assumes `heartbeat_in_domain` for a heartbeat (the
+carried commit is committed here, or reaches no further than the accepted prefix), the receive-side
+counterpart of `oracle_send_domain`, true of raft-rs executions by the sender bound. The composite layer is
+raft-rs's; openraft couples to the atomic spec.
+
+**Model checking.** One bounded choice per follower accept (a value in the range).
+
 
 ### S7 — reads: an uncommitted current-term read index, local answers, prefix acks (planned)
 
@@ -142,3 +197,4 @@ inspects the reply.
 | 2026-10-05 | S3 | 445 | 0 | 1 min 56 s |
 | 2026-10-05 | S4 | 447 | 0 | 1 min 47 s |
 | 2026-10-05 | S5 | 447 | 0 | 2 min 3 s |
+| 2026-10-05 | S6 | 455 | 0 | 1 min 48 s (rolling 0.2026.09.27: 2 min 11 s) |

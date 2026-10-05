@@ -553,24 +553,6 @@ verus! {
     // Supporting invariant induction: CommitIndexBounded
     // =========================================================================
 
-    /// Helper: LNext preserves commit_index <= log.len() for all branches.
-    /// Key cases:
-    /// - LTimeout, LReceiveVoteGranted, LBecomeLeader, LSendAppendEntries,
-    ///   LHandleAppendResponse, LHandleAppendReject, LStepDown: both unchanged.
-    /// - LClientRequest: log grows by 1, commit_index unchanged → still bounded.
-    /// - LAdvanceCommitIndex: new_commit_index <= s.log.len() by spec precondition.
-    /// - LFollowerAppendEntries: commit_index = min(ae_leader_commit, new_log_len)
-    ///   which is bounded by s_.log.len() by construction.
-    proof fn lemma_lnext_commit_bounded(s: LState, s_: LState, c: LConstants)
-        requires
-            LNextAtomic(s, s_, c),
-            s.commit_index <= s.log.len(),
-        ensures
-            s_.commit_index <= s_.log.len(),
-    {
-        // Verus case-splits on LNext and verifies each branch automatically.
-    }
-
     /// A well-bounded commit index never decreases across LNext.
     proof fn lemma_lnext_commit_index_monotone(
         s: LState, s_: LState, c: LConstants,
@@ -586,40 +568,21 @@ verus! {
         // the old log length.
     }
 
-    proof fn lemma_commit_index_bounded_inductive(
-        ds: RaftDistributedState, ds_: RaftDistributedState
-    )
+    /// [S6, RaftOR] The commit bound of the post-state, from its committed prefix
+    /// (ServerCommitPrefix, proven in the log bundle). Until S6 this was an argument
+    /// on one server's transition; the follower accept's commit range stays within
+    /// the accepted prefix only by the step's context (the accepted prefix agrees
+    /// with the leader's log, so no accepted entry is truncated), which the log
+    /// bundle's induction carries and a single transition does not.
+    proof fn lemma_commit_index_bounded_inductive(ds: RaftDistributedState, ds_: RaftDistributedState)
         requires
-            WellFormedRaftDistributed(ds),
-            CommitIndexBounded(ds),
-            RaftDistributedNext(ds, ds_),
+            ServerCommitPrefix(ds_),
         ensures
             CommitIndexBounded(ds_)
     {
-        lemma_distributed_next_implies_legacy(ds, ds_);
-        let server_id = choose |server_id: int| #![trigger ds.server_states[server_id]] #![trigger ds_.server_states[server_id]] #![trigger ds.server_constants[server_id]] {
-            &&& 0 <= server_id < ds.num_servers
-            &&& LNextAtomic(ds.server_states[server_id], ds_.server_states[server_id], ds.server_constants[server_id])
-            &&& (forall |j: int| #![trigger ds_.server_states[j]]
-                0 <= j < ds.num_servers && j != server_id ==>
-                ds_.server_states[j] == ds.server_states[j])
-        };
-
-        let s = ds.server_states[server_id];
-        let s_ = ds_.server_states[server_id];
-        let c = ds.server_constants[server_id];
-
-        assert(CommitIndexBounded(ds));
-        lemma_lnext_commit_bounded(s, s_, c);
-
-        assert forall |i: int| #![trigger ds_.server_states[i]]
-            0 <= i < ds_.num_servers
-        implies
-            ds_.server_states[i].commit_index <= ds_.server_states[i].log.len()
-        by {
-            if i != server_id {
-                assert(ds_.server_states[i] == ds.server_states[i]);
-            }
+        assert forall |i: int| #![trigger ds_.server_states[i]] 0 <= i < ds_.num_servers
+            implies ds_.server_states[i].commit_index <= ds_.server_states[i].log.len() by {
+            assert(prefix_eq(ds_.server_states[i].log, ds_.commit_log, ds_.server_states[i].commit_index));
         }
     }
 
@@ -1768,7 +1731,10 @@ verus! {
         p1: LRaftPacket, p2: LRaftPacket,
     )
         requires
-            RaftSafetyInvariant(ds),
+            // [S6, RaftOR] the whole safety invariant was in context here; only the
+            // consistency of the old packets is used (the rolling rlimit, once the
+            // follower accept carried the commit range)
+            RequestVoteLogParamsConsistent(ds),
             safety_folded(ds),
             RaftDistributedNext(ds, ds_),
             0 <= server_id < ds.num_servers,
@@ -1811,6 +1777,7 @@ verus! {
             RequestVoteLogParamsConsistent(ds_)
     {
         assert(safety_folded(ds)) by { reveal(safety_folded); }
+        assert(RequestVoteLogParamsConsistent(ds));
         let (server_id, sent_pkts, recv_from) =
             lemma_extract_step_with_network(ds, ds_);
         assert forall |p1: LRaftPacket, p2: LRaftPacket| #![trigger ds_.network.contains(p1), ds_.network.contains(p2)]
@@ -2035,7 +2002,6 @@ verus! {
         lemma_candidate_or_leader_voted_for_self_inductive(ds, ds_);
         lemma_candidate_or_leader_voted_for_self_id_inductive(ds, ds_);
         lemma_voters_voted_for_candidate_inductive(ds, ds_);
-        lemma_commit_index_bounded_inductive(ds, ds_);
 
         // Message invariants
         lemma_sender_integrity_inductive(ds, ds_);
@@ -2053,6 +2019,8 @@ verus! {
 
         // Log safety (round 3)
         lemma_log_invariants_inductive(ds, ds_);
+        // [S6, RaftOR] the commit bound follows from the committed prefix
+        lemma_commit_index_bounded_inductive(ds, ds_);
         // [A9] Election safety: from the term records
         lemma_election_safety_from_leaders(ds_);
         lemma_log_matching_from_invariants(ds_);

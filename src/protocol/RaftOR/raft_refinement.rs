@@ -143,12 +143,24 @@ pub open spec fn oracle_domain(s: LState, msg: LRaftMessage) -> bool {
             &&& (!success && 0 <= follower <= u64::MAX as int ==>
                     reject_backtrack_in_domain(s, follower as u64))
         },
-        LRaftMessage::AppendEntries { term, entry_term, has_entry, prev_index, .. } => {
+        LRaftMessage::AppendEntries { term, entry_term, has_entry, prev_index, leader_commit, .. } => {
             &&& (!has_entry ==> prev_index == 0)
             &&& (has_entry ==> entry_term == term)
+            &&& (!has_entry ==> heartbeat_in_domain(s, term, leader_commit))   // [S6, RaftOR]
         },
         _ => true,
     }
+}
+
+/// [S6, RaftOR] The composite's heartbeat commit formula (raft-rs's
+/// `min(leader commit, log end)`) lies in the atomic range when the carried
+/// commit is already committed here or reaches no further than the accepted
+/// prefix: what the sender's bound (heartbeat_commit_ok: the carried commit
+/// is one this follower acknowledged at the sender's term, which the
+/// composite's accepted prefix records) guarantees in a raft-rs execution.
+pub open spec fn heartbeat_in_domain(s: LState, term: int, leader_commit: int) -> bool {
+    ||| leader_commit <= s.commit_index
+    ||| (if leader_commit <= s.log.len() { leader_commit } else { s.log.len() as int }) <= accepted_after_step_down(s, term)
 }
 
 /// The strict decrement-by-one backtrack lands in the atomic reject's range
@@ -255,6 +267,7 @@ requires
                             ae_leader_commit, sent_packets),
     !ae_has_entry ==> ae_prev_index == 0,
     ae_has_entry ==> ae_entry_term == ae_term,
+    !ae_has_entry ==> heartbeat_in_domain(s, ae_term, ae_leader_commit),   // [S6, RaftOR]
     0 <= s.commit_index <= s.log.len(),
 ensures
     refines_atomic(s, s_, c),
@@ -311,9 +324,14 @@ ensures
             assert(ae_log_after(s, ae_prev_index, ae_entry_term, ae_value, ae_change, ae_has_entry)
                 == s.log.push(LLogEntry { term: ae_term, value: ae_value, change: ae_change }));
             assert(ae_commit_after(s, ae_leader_commit, ae_prev_index + 1) == s_.commit_index);
+            // [S6] the strict formula is the range's lower end; the accepted prefix reaches the entry
+            assert(ae_accepted_after(s, ae_term, ae_prev_index + 1) >= ae_prev_index + 1);
+            assert(follower_commit_ok(s, s_.commit_index, ae_leader_commit, ae_prev_index + 1, ae_accepted_after(s, ae_term, ae_prev_index + 1)));
             assert(LFollowerAppendEntries(s, s_, c, ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_change, ae_has_entry, ae_leader_commit, sent_packets));
         } else {
             assert(heartbeat_commit_after(s, ae_leader_commit) == s_.commit_index);
+            // [S6] in the domain (heartbeat_in_domain), the strict formula lies in the range
+            assert(follower_commit_ok(s, s_.commit_index, ae_leader_commit, 0int, accepted_after_step_down(s, ae_term)));
             assert(LFollowerHeartbeat(s, s_, c, ae_term, ae_leader_commit, 0int, sent_packets));
         }
         assert(LNextAtomic(s, s_, c));

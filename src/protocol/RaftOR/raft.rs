@@ -495,7 +495,11 @@ verus! {
         // safety needs it: whoever holds a configuration entry then knows the
         // previous one is committed (spec/raft-spec.md section 7.3, ConfCommitted).
         &&& (has_entry ==> leader_commit == s.commit_index)
-        &&& (!has_entry && prev_log_index == 0 ==> heartbeat_commit_ok(s, follower, leader_commit))
+        // [S6, RaftOR] a heartbeat carries any committed position (openraft sends
+        // its commit index; raft-rs's min(matched, committed) is a special case):
+        // the follower bounds what it commits by its accepted prefix instead
+        // (follower_commit_ok). raft-rs's bound, heartbeat_commit_ok, stays as
+        // the composite layer's domain assumption.
         &&& s_ == s
         &&& sent_packets == seq![LRaftMessage::AppendEntries {
             term: s.current_term,
@@ -641,12 +645,15 @@ verus! {
             voted_for: s_mid.voted_for,
             votes_granted: s_mid.votes_granted,
             log: ae_log_after(s, ae_prev_index, ae_entry_term, ae_value, ae_change, ae_has_entry),
-            commit_index: ae_commit_after(s, ae_leader_commit, last_new_index),
+            commit_index: s_.commit_index,   // [S6] within follower_commit_ok below
             accepted: ae_accepted_after(s, ae_term, last_new_index),   // [S6]
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
             ..s
         })
+        // [S6, RaftOR] the commit index moves within [the payload's reach, the
+        // accepted prefix's reach] under the leader's commit
+        &&& follower_commit_ok(s, s_.commit_index, ae_leader_commit, last_new_index, ae_accepted_after(s, ae_term, last_new_index))
         &&& sent_packets == seq![LRaftMessage::AppendResponse {
             term: ae_term,
             success: true,
@@ -657,10 +664,11 @@ verus! {
     }
 
     /// Follower handles a heartbeat: an entry-less AppendEntries at prev 0
-    /// (raft-rs's MsgHeartbeat viewed as an AppendEntries; the sender bounds
-    /// the carried commit by the follower's acknowledged match,
-    /// heartbeat_commit_ok). Same step-down as LFollowerAppendEntries; the
-    /// log is untouched, the commit index moves to heartbeat_commit_after, and
+    /// (raft-rs's MsgHeartbeat viewed as an AppendEntries). Same step-down as
+    /// LFollowerAppendEntries; the log is untouched, the commit index moves
+    /// within the accepted prefix ([S6, RaftOR] follower_commit_ok: openraft
+    /// commits min(leader commit, accepted); raft-rs's min(leader commit, log
+    /// end) under its sender bound lies in the range), and
     /// the success answer carries match 0 (raft-rs MsgHeartbeatResponse
     /// carries no match) and echoes the heartbeat's read context, if any
     /// (A8's LReadAck, folded in 2026-09-25: the echo is at the answer's term,
@@ -680,12 +688,15 @@ verus! {
             has_voted: s_mid.has_voted,
             voted_for: s_mid.voted_for,
             votes_granted: s_mid.votes_granted,
-            commit_index: heartbeat_commit_after(s, ae_leader_commit),
+            commit_index: s_.commit_index,   // [S6] within follower_commit_ok below
             accepted: accepted_after_step_down(s, ae_term),   // [S6]
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
             ..s
         })
+        // [S6, RaftOR] the commit index moves at most to the accepted prefix's
+        // reach under the leader's commit (a heartbeat proves no position itself)
+        &&& follower_commit_ok(s, s_.commit_index, ae_leader_commit, 0int, accepted_after_step_down(s, ae_term))
         &&& sent_packets == seq![LRaftMessage::AppendResponse {
             term: ae_term,
             success: true,
@@ -837,12 +848,11 @@ verus! {
         ==> ae_prev_index >= s.commit_index
     }
 
-    /// A heartbeat (no entry, prev 0) may only carry a commit position the
-    /// follower is known to have replicated: raft-rs sends
-    /// `min(pr.matched, committed)`. Without this bound a follower whose log
-    /// diverges from the leader's beyond what it has acknowledged could
-    /// commit its own uncommitted tail (an unsoundness of the previous spec,
-    /// closed only by the composite layer's control flow).
+    /// raft-rs's heartbeat bound: a heartbeat (no entry, prev 0) carries a
+    /// commit position the follower is known to have replicated,
+    /// `min(pr.matched, committed)`. [S6, RaftOR] No longer the action's guard
+    /// (the follower bounds its commit by its accepted prefix instead); kept
+    /// as the composite layer's domain assumption (raft_refinement.rs).
     pub open spec fn heartbeat_commit_ok(s: LState, follower: int, leader_commit: int) -> bool {
         ||| leader_commit == 0
         ||| (0 <= follower <= u64::MAX as int
@@ -934,6 +944,18 @@ verus! {
     /// follower's own log end.
     pub open spec fn heartbeat_commit_after(s: LState, ae_leader_commit: int) -> int {
         ae_commit_after(s, ae_leader_commit, s.log.len() as int)
+    }
+
+    /// [S6, RaftOR] The follower's commit index after an accept whose payload
+    /// ends at `payload_end` (0 for a heartbeat) and whose accepted prefix is
+    /// `accepted_`: at least the payload's own reach under the leader's commit
+    /// (raft-rs: `commit_to(min(m.commit, last_new_index))`), at most the
+    /// accepted prefix's (openraft: `min(leader_committed, accepted)`), never
+    /// backwards. The accepted prefix agrees with the leader's log, so every
+    /// value in the range is a committed prefix of the follower's log.
+    pub open spec fn follower_commit_ok(s: LState, new_commit: int, ae_leader_commit: int, payload_end: int, accepted_: int) -> bool {
+        &&& ae_commit_after(s, ae_leader_commit, payload_end) <= new_commit
+        &&& new_commit <= ae_commit_after(s, ae_leader_commit, accepted_)
     }
 
     /// [S6, RaftOR] The accepted prefix once a message at `term` has been

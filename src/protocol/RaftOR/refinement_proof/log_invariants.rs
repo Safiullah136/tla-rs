@@ -433,10 +433,6 @@ verus! {
                     &&& prefix_eq(tl, ds.commit_log, leader_commit)
                     &&& (leader_commit > 0 ==> exists |t2: int| #![trigger ds.term_log.dom().contains(t2)]
                             ds.term_log.dom().contains(t2) && t2 <= term && leader_commit <= ds.term_commit[t2])
-                    // A heartbeat's commit is one its target acknowledged at this term.
-                    &&& (!has_entry && prev_index == 0 && leader_commit > 0 ==>
-                            exists |m: int| #![trigger success_response(ds, term, m, p.dst)]
-                                m >= leader_commit && success_response(ds, term, m, p.dst))
                 }
                 _ => true,
             }
@@ -726,7 +722,6 @@ verus! {
             CandidateOrLeaderVotedForSelf(ds_),
             CandidateOrLeaderVotedForSelfId(ds_),
             VotersVotedForCandidate(ds_),
-            CommitIndexBounded(ds_),
             SenderIntegrity(ds_),
             VoteResponseIntegrity(ds_),
             VoteResponseHasRequestVote(ds_),

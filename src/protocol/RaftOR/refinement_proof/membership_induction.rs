@@ -577,7 +577,7 @@ verus! {
                 let lc = m->AppendEntries_leader_commit;
                 let has_e = m->AppendEntries_has_entry;
                 assert(s_.log == ae_log_after(s, prev, et, m->AppendEntries_value, m->AppendEntries_entry_change, has_e));
-                assert(s_.commit_index == ae_commit_after(s, lc, prev + ae_entry_count(has_e)));
+                assert(s_.commit_index >= ae_commit_after(s, lc, prev + ae_entry_count(has_e))); // [S6] the range's lower end
                 assert(accept_post(ds, s, s_, c, m, st.sent, false));
                 if !has_e || (prev < s.log.len() && s.log[prev].term == et) {
                     assert(s_.log == s.log);
