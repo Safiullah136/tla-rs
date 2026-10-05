@@ -283,7 +283,7 @@ findings with their replay on the newest upstream (`findings.md`).
 |---|---|---|
 | `behaviour.rs` is 2,400 lines with large event matches | K1, K3 | port only the record, provider and response arms first; split lemmas by arm (the raft-rs `step` lesson) |
 | The spec turns out too strict for correct code | K3 | widen the general action with the reason recorded, never add an implementation-specific action (`../spec/raft-spec.md` §1, simplification rule) |
-| The spec turns out too abstract to expose some findings | §3.3 | already expected for KAD-08 to -10; reported as functional-contract findings, not hidden |
+| The spec turns out too abstract to expose some findings | §3.3 | already expected for KAD-09 and -10; reported as functional-contract findings, not hidden |
 | Parallel work on the same files on Shuai's branch | all | this line lives on `libp2p-kad-spec`; merges are coordinated, never forced |
 | The headline property is weaker than Raft's | the paper | lead with the lifetime and binding theorems and the ten findings in the current release |
 
