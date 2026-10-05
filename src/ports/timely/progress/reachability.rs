@@ -106,7 +106,8 @@ use crate::ports::timely::refine::{structural, distinct_entries, distinct_target
     reloc_target, reloc_source, pending_view, inject, entries_wf, lemma_pconfig_entries_wf, lemma_cm_all_empty, lemma_cm_all_add,
     lemma_cm_chain_is_cm_all, lemma_inject_is_image, lemma_image_add_zmset, lemma_image_empty_zmset, lemma_all_work_empty, lemma_pchain_extend,
     lemma_pconfig_shape_ok, lemma_image_single_zmset};
-use crate::ports::timely::alpha::{lemma_key_laws_target, lemma_key_laws_source, lemma_key_laws_pair};
+use crate::ports::timely::alpha::{lemma_key_laws_target, lemma_key_laws_source, lemma_key_laws_pair, lemma_key_laws_location};
+use crate::ports::timely::refine::{pushes_since, tag_loc, lemma_pushes_run, lemma_pushes_since_refl, lemma_pushes_since_trans, lemma_pushes_since_same};
 use crate::protocol::Timely::combined::{cm_all, propagate_chain, propagate_step, propagate_all as spec_propagate_all};
 use crate::protocol::Timely::propagate_safety::all_work_empty;
 use crate::protocol::Timely::image::image;
@@ -334,6 +335,7 @@ impl<T: Timestamp> Builder<T> {
             r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(), r.0.spec_trace().len() == 1,
             tables_of(r.0, self),
             pconfig_of(r.0) == init_pconfig(dataflow_of(r.0)),
+            r.0.spec_pushed().len() == 0,
     {
 
         if !self.is_acyclic() {
@@ -802,6 +804,18 @@ impl<T: Timestamp> Tracker<T> {
             self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist)
     }
 
+    /// [D4] Two trackers with the same per-operator state have the same implications (and shape).
+    proof fn lemma_imp_same(a: Self, b: Self)
+        requires a.per_operator == b.per_operator,
+        ensures a.shape() == b.shape(), pconfig_of(a).imp == pconfig_of(b).imp,
+    {
+        assert forall|i: int| 0 <= i < num_locations(a.shape()) implies #[trigger] pconfig_of(a).imp[i] == pconfig_of(b).imp[i] by {
+            let l = loc_of_index(a.shape(), i);
+            assert(a.spec_port(l) == b.spec_port(l));
+        }
+        assert(pconfig_of(a).imp =~= pconfig_of(b).imp);
+    }
+
     /// [D2] The tracker's shape, for contracts (the field is private).
     pub closed spec fn shape(&self) -> Seq<(int, int)> {
         Self::shape_of(self.per_operator@)
@@ -826,6 +840,10 @@ impl<T: Timestamp> Tracker<T> {
     /// [D2] The pushed changes, for contracts.
     pub closed spec fn spec_pushed(&self) -> Seq<((Location, T), i64)> {
         self.pushed_changes@
+    }
+    /// [D4] Whether the pushed changes' accumulation stayed exact.
+    pub closed spec fn pushed_exact(&self) -> bool {
+        self.pushed_changes.exact()
     }
 
     /// [D3] The state of a port (its pointstamps and implications), for the view.
@@ -1105,6 +1123,7 @@ impl<T:Timestamp> Tracker<T> {
         requires old(self).wf(), Self::loc_ok(old(self).shape(), location),
         ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
             Self::same_view(*old(self), *self), old(self).refines() ==> self.refines(),
+            self.spec_pushed() == old(self).spec_pushed(), self.pushed_exact() == old(self).pushed_exact(),
             // [D3] the pending changes gain the entry (in the spec's coordinates; while exact)
             self.pending_exact() ==> old(self).pending_exact(),
             laws_hold::<T>() && self.pending_exact() ==> pending_view(*self)
@@ -1163,6 +1182,7 @@ impl<T:Timestamp> Tracker<T> {
         requires old(self).wf(), Self::target_ok(old(self).shape(), target),
         ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
             Self::same_view(*old(self), *self), old(self).refines() ==> self.refines(),
+            self.spec_pushed() == old(self).spec_pushed(), self.pushed_exact() == old(self).pushed_exact(),
             self.spec_source_changes() == old(self).spec_source_changes(),
             self.pending_exact() ==> old(self).pending_exact(),
             self.pending_exact() && key_laws::<(Target, T)>() ==> zmset_of(self.spec_target_changes())
@@ -1177,6 +1197,7 @@ impl<T:Timestamp> Tracker<T> {
         requires old(self).wf(), Self::source_ok(old(self).shape(), source),
         ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
             Self::same_view(*old(self), *self), old(self).refines() ==> self.refines(),
+            self.spec_pushed() == old(self).spec_pushed(), self.pushed_exact() == old(self).pushed_exact(),
             self.spec_target_changes() == old(self).spec_target_changes(),
             self.pending_exact() ==> old(self).pending_exact(),
             self.pending_exact() && key_laws::<(Source, T)>() ==> zmset_of(self.spec_source_changes())
@@ -1191,6 +1212,7 @@ impl<T:Timestamp> Tracker<T> {
         requires old(self).wf(),
         ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
             Self::same_view(*old(self), *self), old(self).refines() ==> self.refines(),
+            self.spec_pushed() == old(self).spec_pushed(), self.pushed_exact() == old(self).pushed_exact(),
             // [D3] `is_empty` may compact the batches: their multisets (the pending view) are kept
             self.pending_exact() == old(self).pending_exact(),
             laws_hold::<T>() && self.pending_exact() ==> pending_view(*self) == pending_view(*old(self)),
@@ -1234,6 +1256,7 @@ impl<T:Timestamp> Tracker<T> {
             tables_of(r.0, builder),
             // [D4, G11] trusted: nothing is tracked yet (fresh antichains, an empty worklist)
             pconfig_of(r.0) == init_pconfig(dataflow_of(r.0)),
+            r.0.spec_pushed().len() == 0,
     {
 
         // Allocate buffer space for each input and input port.
@@ -1358,6 +1381,9 @@ impl<T:Timestamp> Tracker<T> {
             self.spec_exact() ==> old(self).pending_exact(),
             laws_hold::<T>() && self.spec_exact() ==> spec_propagate_all(dataflow_of(*old(self)),
                 cm_all(dataflow_of(*old(self)), pconfig_of(*old(self)), pending_view(*old(self))), pconfig_of(*self)),
+            // [D4] the output coupling: the pushed changes grew by the implications' frontier changes
+            self.pushed_exact() ==> old(self).pushed_exact(),
+            laws_hold::<T>() && self.spec_exact() && self.pushed_exact() ==> pushes_since(*old(self), *self),
     {
         // [port, D2] The logging branch of the original, verbatim inside a trusted helper
         // (G7: logging is outside the proof).
@@ -1385,7 +1411,18 @@ impl<T:Timestamp> Tracker<T> {
         // Step 3: Drain the worklist, propagating implications along summaries and edges.
         // [port, D3, T3] as its own method (`propagate_worklist`), so that the refinement proof's
         // `old(self)` is the pass's start.
+        let ghost s2 = *self;
         self.propagate_worklist();
+        proof {
+            // [D4] the drains touched neither the pushed changes nor the implications
+            if laws_hold::<T>() && self.spec_exact() && self.pushed_exact() {
+                lemma_pushes_since_refl(*old(self));
+                assert(crate::ports::timely::refine::pushed_view(s2) == crate::ports::timely::refine::pushed_view(*old(self)));
+                assert(pconfig_of(s2).imp == pconfig_of(*old(self)).imp);
+                lemma_pushes_since_same(*old(self), *old(self), s2);
+                lemma_pushes_since_trans(*old(self), s2, *self);
+            }
+        }
     }
 
     /// Step 1 of `propagate_all`: drain the pending target changes into the per-port pointstamps,
@@ -1400,6 +1437,7 @@ impl<T:Timestamp> Tracker<T> {
     // `get2` (the same elements) instead of columnar's `Index` chain.
     // [port, D3, T3] as its own method (the refinement proof's `old(self)` is the pass's start);
     // `for (time, diff) in changes` as `for ch in it: changes` (the iterator named).
+    #[verifier::rlimit(40)]
     fn drain_target_changes(&mut self)
         requires old(self).wf(), old(self).refines(),
         ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
@@ -1413,6 +1451,8 @@ impl<T:Timestamp> Tracker<T> {
             self.spec_source_changes() == old(self).spec_source_changes(), self.spec_source_exact() == old(self).spec_source_exact(),
             laws_hold::<T>() && self.spec_exact() ==> pconfig_of(*self)
                 == cm_all(dataflow_of(*old(self)), pconfig_of(*old(self)), image(reloc_target::<T>(old(self).shape()), zmset_of(old(self).spec_target_changes()))),
+            // [D4] the pushed changes are untouched
+            self.spec_pushed() == old(self).spec_pushed(), self.pushed_exact() == old(self).pushed_exact(),
     {
         let ghost shape = Self::shape_of(self.per_operator@);
         let ghost lh = laws_hold::<T>();
@@ -1457,6 +1497,7 @@ impl<T:Timestamp> Tracker<T> {
             let mut start: usize = 0;
             while start < items.len()
                 invariant
+                    self.pushed_changes == old(self).pushed_changes,
                     self.output_changes@.len() == old(self).output_changes@.len(),
                     self.wf(),
                     Self::shape_of(self.per_operator@) == shape,
@@ -1482,6 +1523,7 @@ impl<T:Timestamp> Tracker<T> {
                 let mut end = start + 1;
                 while end < items.len() && items[end].0.0 == target
                     invariant start < end <= items@.len(),
+                        self.pushed_changes == old(self).pushed_changes,
                         forall|i: int| start <= i < end ==> (#[trigger] items@[i]).0.0 == target,
                     decreases items@.len() - end,
                 {
@@ -1510,6 +1552,7 @@ impl<T:Timestamp> Tracker<T> {
                 }
                 for ch in it: changes
                     invariant
+                        self.pushed_changes == old(self).pushed_changes,
                         self.output_changes@.len() == old(self).output_changes@.len(),
                         Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                         Self::target_ok(shape, target),
@@ -1530,6 +1573,7 @@ impl<T:Timestamp> Tracker<T> {
                     let summaries = self.target_summaries.get2(target.node, target.port);
                     for k in 0..summaries.len()
                         invariant
+                            self.pushed_changes == old(self).pushed_changes,
                             self.output_changes@.len() == old(self).output_changes@.len(),
                             Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                             Self::target_ok(shape, target),
@@ -1642,6 +1686,7 @@ impl<T:Timestamp> Tracker<T> {
     // `get2` (the same elements) instead of columnar's `Index` chain.
     // [port, D3, T3] as its own method (the refinement proof's `old(self)` is the pass's start);
     // `for (time, diff) in changes` as `for ch in it: changes` (the iterator named).
+    #[verifier::rlimit(40)]
     fn drain_source_changes(&mut self)
         requires old(self).wf(), old(self).refines(),
         ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
@@ -1655,6 +1700,8 @@ impl<T:Timestamp> Tracker<T> {
             self.spec_target_changes() == old(self).spec_target_changes(), self.spec_target_exact() == old(self).spec_target_exact(),
             laws_hold::<T>() && self.spec_exact() ==> pconfig_of(*self)
                 == cm_all(dataflow_of(*old(self)), pconfig_of(*old(self)), image(reloc_source::<T>(old(self).shape()), zmset_of(old(self).spec_source_changes()))),
+            // [D4] the pushed changes are untouched
+            self.spec_pushed() == old(self).spec_pushed(), self.pushed_exact() == old(self).pushed_exact(),
     {
         let ghost shape = Self::shape_of(self.per_operator@);
         let ghost lh = laws_hold::<T>();
@@ -1699,6 +1746,7 @@ impl<T:Timestamp> Tracker<T> {
             let mut start: usize = 0;
             while start < items.len()
                 invariant
+                    self.pushed_changes == old(self).pushed_changes,
                     self.output_changes@.len() == old(self).output_changes@.len(),
                     self.wf(),
                     Self::shape_of(self.per_operator@) == shape,
@@ -1724,6 +1772,7 @@ impl<T:Timestamp> Tracker<T> {
                 let mut end = start + 1;
                 while end < items.len() && items[end].0.0 == source
                     invariant start < end <= items@.len(),
+                        self.pushed_changes == old(self).pushed_changes,
                         forall|i: int| start <= i < end ==> (#[trigger] items@[i]).0.0 == source,
                     decreases items@.len() - end,
                 {
@@ -1749,6 +1798,7 @@ impl<T:Timestamp> Tracker<T> {
                 }
                 for ch in it: changes
                     invariant
+                        self.pushed_changes == old(self).pushed_changes,
                         self.output_changes@.len() == old(self).output_changes@.len(),
                         Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                         Self::source_ok(shape, source),
@@ -1769,6 +1819,7 @@ impl<T:Timestamp> Tracker<T> {
                     let summaries = self.source_summaries.get2(source.node, source.port);
                     for k in 0..summaries.len()
                         invariant
+                            self.pushed_changes == old(self).pushed_changes,
                             self.output_changes@.len() == old(self).output_changes@.len(),
                             Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                             Self::source_ok(shape, source),
@@ -1878,6 +1929,7 @@ impl<T:Timestamp> Tracker<T> {
     // (the proof names the worklist before it); `for (time, diff) in changes` as `for ch in it: changes`
     // (the iterator named); `time.clone()` as `clone_of` (T16).
     #[verifier::exec_allows_no_decreases_clause]
+    #[verifier::rlimit(40)]
     fn propagate_worklist(&mut self)
         requires old(self).wf(), old(self).refines(),
         ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
@@ -1889,12 +1941,16 @@ impl<T:Timestamp> Tracker<T> {
             self.spec_worklist().len() == 0,
             self.spec_target_changes() == old(self).spec_target_changes(), self.spec_source_changes() == old(self).spec_source_changes(),
             laws_hold::<T>() && self.spec_exact() ==> spec_propagate_all(dataflow_of(*old(self)), pconfig_of(*old(self)), pconfig_of(*self)),
+            // [D4] the output coupling: the pushed changes grew by the implications' frontier changes
+            self.pushed_exact() ==> old(self).pushed_exact(),
+            laws_hold::<T>() && self.spec_exact() && self.pushed_exact() ==> pushes_since(*old(self), *self),
     {
         let ghost shape = Self::shape_of(self.per_operator@);
         let ghost lh = laws_hold::<T>();
         let ghost g = dataflow_of(*old(self));
         proof { if lh { lemma_laws_antichain::<T>(); } }
         let ghost mut pchain: Seq<PConfig<T>> = seq![pconfig_of(*old(self))];
+        proof { lemma_pushes_since_refl(*old(self)); }
         loop
             invariant
                 self.output_changes@.len() == old(self).output_changes@.len(),
@@ -1907,6 +1963,9 @@ impl<T:Timestamp> Tracker<T> {
                 self.guarded@ == old(self).guarded@,
                 old(self).trace@.is_prefix_of(self.trace@),
                 lh == laws_hold::<T>(), g == dataflow_of(*old(self)), shape == Self::shape_of(old(self).per_operator@),
+                // [D4] the pushed changes grew by the frontier changes of the implications
+                self.pushed_changes.exact() ==> old(self).pushed_changes.exact(),
+                lh && self.exact@ && self.pushed_changes.exact() ==> pushes_since(*old(self), *self),
                 // [D3] the runs so far are a propagate chain from the pass's start to here
                 lh && self.exact@ ==> propagate_chain(g, pchain) && pchain[0] == pconfig_of(*old(self)) && pchain.last() == pconfig_of(*self),
             ensures self.worklist@.len() == 0,
@@ -1922,6 +1981,11 @@ impl<T:Timestamp> Tracker<T> {
                     assert(dataflow_of(*self) == dataflow_of(t0));
                     assert(self.refines());
                     assert(self.worklist@.len() == 0);
+                    // [D4] an empty pop moved nothing
+                    Self::lemma_imp_same(t0, *self);
+                    if lh && self.exact@ && self.pushed_changes.exact() {
+                        lemma_pushes_since_same(*old(self), t0, *self);
+                    }
                 }
                 break;
             }
@@ -1946,6 +2010,7 @@ impl<T:Timestamp> Tracker<T> {
                     self.wf(),
                     Self::shape_of(self.per_operator@) == shape,
                     self.per_operator == t0.per_operator, self.nodes == t0.nodes, self.edges == t0.edges,
+                    self.pushed_changes == t0.pushed_changes,
                     self.trace == t0.trace, self.guarded == t0.guarded, self.exact@ ==> t0.exact@,
                     lh == laws_hold::<T>(),
                     r == (time, location, diff0),
@@ -2037,6 +2102,8 @@ impl<T:Timestamp> Tracker<T> {
                                 self.exact@ ==> ex1, lh == laws_hold::<T>(),
                                 entries_all == self.nodes.spec_entries(location.node as int, port_index as int),
                                 it.seq() == chs, it.index() <= chs.len(),
+                                self.pushed_changes.exact() ==> t0.pushed_changes.exact(),
+                                self.exact@ && lh && self.pushed_changes.exact() ==> zmset_of(self.pushed_changes@) == zmset_of(t0.pushed_changes@).add(zmset_of(tag_loc(location, chs.take(it.index())))),
                                 self.exact@ && lh ==> forall|l2: Location, u: T| #[trigger] wl_count(self.worklist@, l2, u)
                                     == wl_count(w1, l2, u) + entries_contrib::<T>(location.node, entries_all, chs.take(it.index()), l2, u),
                         {
@@ -2044,6 +2111,7 @@ impl<T:Timestamp> Tracker<T> {
                             let ghost j = it.index();
                             let ghost wj = self.worklist@;
                             let ghost exj = self.exact@;
+                            let ghost pj = self.pushed_changes;
                             let entries = self.nodes.get2(location.node, port_index);
                             proof {
                                 assert(self.nodes == t0.nodes);
@@ -2065,6 +2133,7 @@ impl<T:Timestamp> Tracker<T> {
                                     location.port == Port::Target(port_index),
                                     self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded,
                                     self.exact@ ==> exj, exj ==> ex1, lh == laws_hold::<T>(),
+                                    self.pushed_changes == pj,
                                     entries@ == self.nodes.spec_entries(location.node as int, port_index as int),
                                     entries@ == entries_all,
                                     self.exact@ && lh ==> forall|l2: Location, u: T| #[trigger] wl_count(self.worklist@, l2, u)
@@ -2106,6 +2175,17 @@ impl<T:Timestamp> Tracker<T> {
                             proof { assert(entries_all.take(entries_all.len() as int) =~= entries_all); }
                             self.pushed_changes.update((location, time), diff);
                             proof {
+                                // [D4] the pushed changes gained this frontier change
+                                if self.exact@ && lh && self.pushed_changes.exact() {
+                                    reveal(laws_hold);
+                                    lemma_key_laws_location();
+                                    lemma_key_laws_pair::<Location, T>();
+                                    assert(tag_loc(location, chs.take(j + 1)) =~= tag_loc(location, chs.take(j)).push(((location, time), diff)));
+                                    crate::ports::timely::alpha::lemma_zmset_of_push(tag_loc(location, chs.take(j)), ((location, time), diff));
+                                    lemma_add_assoc(zmset_of(t0.pushed_changes@), zmset_of(tag_loc(location, chs.take(j))), ZMset::<(Location, T)>::single((location, time), diff as int));
+                                }
+                            }
+                            proof {
                                 if self.exact@ && lh {
                                     assert forall|l2: Location, u: T| #[trigger] wl_count(self.worklist@, l2, u)
                                         == wl_count(w1, l2, u) + entries_contrib::<T>(location.node, entries_all, chs.take(j + 1), l2, u) by {
@@ -2125,6 +2205,12 @@ impl<T:Timestamp> Tracker<T> {
                         self.exact = Ghost(still);
                         proof {
                             Self::lemma_close_run(t0, *self, w0, r, ksum, chs);
+                            // [D4] the run's pushes are its frontier changes: the output coupling carries over
+                            if lh && self.exact@ && self.pushed_changes.exact() {
+                                assert(chs.take(chs.len() as int) =~= chs);
+                                lemma_pushes_run(t0, *self, location, chs);
+                                lemma_pushes_since_trans(*old(self), t0, *self);
+                            }
                             if lh && self.exact@ && self.guarded@ {
                                 lemma_behavior_extend(dataflow_of(t0), t0.trace@, pconfig_of(*self));
                             }
@@ -2145,6 +2231,11 @@ impl<T:Timestamp> Tracker<T> {
                                 assert(propagate_behavior(dataflow_of(t0), self.trace@));
                             }
                             assert(self.refines());
+                            // [D4] the trace write left the pushed changes and the implications as they were
+                            Self::lemma_imp_same(t2, *self);
+                            if lh && self.exact@ && self.pushed_changes.exact() {
+                                lemma_pushes_since_same(*old(self), t2, *self);
+                            }
                             // [D3] the Combined view: one propagate step of the pass's chain
                             if lh && self.exact@ {
                                 assert(dataflow_of(t0) == g);
@@ -2179,6 +2270,8 @@ impl<T:Timestamp> Tracker<T> {
                                 self.exact@ ==> ex1, lh == laws_hold::<T>(),
                                 targets_all == self.edges.spec_entries(location.node as int, port_index as int),
                                 it.seq() == chs, it.index() <= chs.len(),
+                                self.pushed_changes.exact() ==> t0.pushed_changes.exact(),
+                                self.exact@ && lh && self.pushed_changes.exact() ==> zmset_of(self.pushed_changes@) == zmset_of(t0.pushed_changes@).add(zmset_of(tag_loc(location, chs.take(it.index())))),
                                 self.exact@ && lh ==> forall|l2: Location, u: T| #[trigger] wl_count(self.worklist@, l2, u)
                                     == wl_count(w1, l2, u) + edges_contrib(targets_all, chs.take(it.index()), l2, u),
                         {
@@ -2186,6 +2279,7 @@ impl<T:Timestamp> Tracker<T> {
                             let ghost j = it.index();
                             let ghost wj = self.worklist@;
                             let ghost exj = self.exact@;
+                            let ghost pj = self.pushed_changes;
                             let targets = self.edges.get2(location.node, port_index);
                             proof {
                                 assert(self.edges == t0.edges);
@@ -2207,6 +2301,7 @@ impl<T:Timestamp> Tracker<T> {
                                     location.port == Port::Source(port_index),
                                     self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded,
                                     self.exact@ ==> exj, exj ==> ex1, lh == laws_hold::<T>(),
+                                    self.pushed_changes == pj,
                                     targets@ == self.edges.spec_entries(location.node as int, port_index as int),
                                     targets@ == targets_all,
                                     self.exact@ && lh ==> forall|l2: Location, u: T| #[trigger] wl_count(self.worklist@, l2, u)
@@ -2235,6 +2330,17 @@ impl<T:Timestamp> Tracker<T> {
                             proof { assert(targets_all.take(targets_all.len() as int) =~= targets_all); }
                             self.pushed_changes.update((location, time), diff);
                             proof {
+                                // [D4] the pushed changes gained this frontier change
+                                if self.exact@ && lh && self.pushed_changes.exact() {
+                                    reveal(laws_hold);
+                                    lemma_key_laws_location();
+                                    lemma_key_laws_pair::<Location, T>();
+                                    assert(tag_loc(location, chs.take(j + 1)) =~= tag_loc(location, chs.take(j)).push(((location, time), diff)));
+                                    crate::ports::timely::alpha::lemma_zmset_of_push(tag_loc(location, chs.take(j)), ((location, time), diff));
+                                    lemma_add_assoc(zmset_of(t0.pushed_changes@), zmset_of(tag_loc(location, chs.take(j))), ZMset::<(Location, T)>::single((location, time), diff as int));
+                                }
+                            }
+                            proof {
                                 if self.exact@ && lh {
                                     assert forall|l2: Location, u: T| #[trigger] wl_count(self.worklist@, l2, u)
                                         == wl_count(w1, l2, u) + edges_contrib(targets_all, chs.take(j + 1), l2, u) by {
@@ -2254,6 +2360,12 @@ impl<T:Timestamp> Tracker<T> {
                         self.exact = Ghost(still);
                         proof {
                             Self::lemma_close_run(t0, *self, w0, r, ksum, chs);
+                            // [D4] the run's pushes are its frontier changes: the output coupling carries over
+                            if lh && self.exact@ && self.pushed_changes.exact() {
+                                assert(chs.take(chs.len() as int) =~= chs);
+                                lemma_pushes_run(t0, *self, location, chs);
+                                lemma_pushes_since_trans(*old(self), t0, *self);
+                            }
                             if lh && self.exact@ && self.guarded@ {
                                 lemma_behavior_extend(dataflow_of(t0), t0.trace@, pconfig_of(*self));
                             }
@@ -2274,6 +2386,11 @@ impl<T:Timestamp> Tracker<T> {
                                 assert(propagate_behavior(dataflow_of(t0), self.trace@));
                             }
                             assert(self.refines());
+                            // [D4] the trace write left the pushed changes and the implications as they were
+                            Self::lemma_imp_same(t2, *self);
+                            if lh && self.exact@ && self.pushed_changes.exact() {
+                                lemma_pushes_since_same(*old(self), t2, *self);
+                            }
                             // [D3] the Combined view: one propagate step of the pass's chain
                             if lh && self.exact@ {
                                 assert(dataflow_of(t0) == g);
@@ -2299,6 +2416,11 @@ impl<T:Timestamp> Tracker<T> {
                         Self::lemma_pconfig_frame(t0, *self);
                     }
                     assert(self.refines());
+                    // [D4] no run: neither the pushed changes nor the implications moved
+                    Self::lemma_imp_same(t0, *self);
+                    if lh && self.exact@ && self.pushed_changes.exact() {
+                        lemma_pushes_since_same(*old(self), t0, *self);
+                    }
                 }
             }
         }
@@ -2345,6 +2467,9 @@ impl<T:Timestamp> Tracker<T> {
         ensures
             structural(t2), dataflow_of(t2) == dataflow_of(t0),
             laws_hold::<T>() && t2.exact@ ==> next_propagate(dataflow_of(t0), pconfig_of(t0), pconfig_of(t2), loc_index(t0.shape(), r.1), r.0),
+            // [D4] the drained changes are the implications' frontier delta; the other ports' implications are as before
+            laws_hold::<T>() && t2.exact@ ==> zmset_of(chs) == frontier_changes(po_of::<T>(), imp_at(t2, r.1), imp_at(t0, r.1)),
+            forall|l: Location| Self::loc_ok(t0.shape(), l) && l != r.1 ==> #[trigger] imp_at(t2, l) == imp_at(t0, l),
             laws_hold::<T>() && t2.exact@ ==> next(dataflow_of(t0), pconfig_of(t0), pconfig_of(t2)),
     {
         assert(t2.shape() == t0.shape());
@@ -2415,6 +2540,9 @@ impl<T:Timestamp> Tracker<T> {
         ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
             Self::same_view(*old(self), *self), old(self).refines() ==> self.refines(),
             self.spec_target_changes() == old(self).spec_target_changes(), self.spec_source_changes() == old(self).spec_source_changes(), self.pending_exact() == old(self).pending_exact(),
+            // [D4] the pushed changes' multiset is kept (while exact), the per-operator state untouched
+            self.pushed_exact() == old(self).pushed_exact(), self.spec_per_operator() == old(self).spec_per_operator(),
+            key_laws::<(Location, T)>() && self.pushed_exact() ==> zmset_of(self.spec_pushed()) == zmset_of(old(self).spec_pushed()),
     {
         self.pushed_changes.compact();
         proof { Self::lemma_batches_only(*old(self), *self); }
@@ -2433,6 +2561,8 @@ impl<T:Timestamp> Tracker<T> {
         ensures self.wf(), self.shape() == old(self).shape(), self.spec_outputs() == old(self).spec_outputs(),
             Self::same_view(*old(self), *self), old(self).refines() ==> self.refines(),
             self.spec_target_changes() == old(self).spec_target_changes(), self.spec_source_changes() == old(self).spec_source_changes(), self.pending_exact() == old(self).pending_exact(),
+            // [D4] nothing pushed any more, the per-operator state untouched
+            self.spec_pushed().len() == 0, self.spec_per_operator() == old(self).spec_per_operator(),
     {
         self.pushed_changes.clear();
         proof { Self::lemma_batches_only(*old(self), *self); }
@@ -2449,6 +2579,7 @@ impl<T:Timestamp> Tracker<T> {
             self.spec_nodes() == old(self).spec_nodes(), self.spec_edges() == old(self).spec_edges(),
             self.spec_trace() == old(self).spec_trace(), self.spec_exact() == old(self).spec_exact(), self.spec_guarded() == old(self).spec_guarded(),
             self.spec_target_changes() == old(self).spec_target_changes(), self.spec_source_changes() == old(self).spec_source_changes(), self.pending_exact() == old(self).pending_exact(),
+            self.spec_pushed() == old(self).spec_pushed(), self.pushed_exact() == old(self).pushed_exact(),
     {
         self.output_changes[output].drain()
     }

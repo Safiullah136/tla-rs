@@ -19,7 +19,7 @@ use crate::protocol::Timely::image::*;
 use crate::protocol::Timely::graph::Dataflow;
 use crate::protocol::Timely::propagate::*;
 use crate::protocol::Timely::propagate_safety::{propagate_behavior, all_work_empty};
-use crate::protocol::Timely::order::frontier;
+use crate::protocol::Timely::order::{frontier, PO};
 use core::cmp::Ordering;
 use vstd::std_specs::cmp::OrdSpec;
 use crate::ports::timely::order::PartialOrder;
@@ -1674,6 +1674,194 @@ pub proof fn lemma_image_wf<T, U>(f: spec_fn(T) -> U, m: ZMset<T>)
     ensures image(f, m).wf(),
 {
     lemma_from_counts_wf(m.support().map(f), |u: U| image_count(f, m, u));
+}
+
+} // verus!
+
+verus! {
+
+// -------------------------------------------------------------------------------------------
+// D4: the output coupling — the frontier changes a tracker pushes for the operators
+// -------------------------------------------------------------------------------------------
+
+/// The frontier changes the tracker has pushed and not yet handed out, in the spec's coordinates.
+pub open spec fn pushed_view<T: Timestamp>(tr: Tracker<T>) -> ZMset<(int, T)> {
+    batch_msg(tr.shape(), tr.spec_pushed())
+}
+
+/// From `a` to `b`, the pushed changes grew by exactly the frontier changes of the implications,
+/// location by location.
+pub open spec fn pushes_since<T: Timestamp>(a: Tracker<T>, b: Tracker<T>) -> bool {
+    forall|i: int| 0 <= i < num_locations(b.shape()) ==>
+        #[trigger] msg_at(pushed_view(b), i) == msg_at(pushed_view(a), i).add(frontier_changes(po_of::<T>(), pconfig_of(b).imp[i], pconfig_of(a).imp[i]))
+}
+
+/// A run's frontier changes as pushed entries at `l`.
+pub open spec fn tag_loc<T>(l: Location, run: Seq<(T, i64)>) -> Seq<((Location, T), i64)> {
+    run.map(|i: int, e: (T, i64)| ((l, e.0), e.1))
+}
+
+/// A location's slice of a message is canonical.
+pub proof fn lemma_msg_at_wf<T>(m: ZMset<(int, T)>, l: int)
+    ensures msg_at(m, l).wf(),
+{
+    lemma_from_counts_wf(m.support().filter(|x: (int, T)| x.0 == l).map_by(|x: (int, T)| x.1, |t: T| (l, t)), |t: T| m.zcount((l, t)));
+}
+
+pub proof fn lemma_msg_at_add<T>(a: ZMset<(int, T)>, b: ZMset<(int, T)>, l: int)
+    ensures msg_at(a.add(b), l) == msg_at(a, l).add(msg_at(b, l)),
+{
+    let x = msg_at(a.add(b), l);
+    let y = msg_at(a, l).add(msg_at(b, l));
+    assert forall|t: T| #[trigger] x.zcount(t) == y.zcount(t) by {
+        lemma_zcount_slice(a.add(b), l, t);
+        lemma_zcount_add(a, b, (l, t));
+        lemma_zcount_add(msg_at(a, l), msg_at(b, l), t);
+        lemma_zcount_slice(a, l, t);
+        lemma_zcount_slice(b, l, t);
+    }
+    lemma_msg_at_wf(a.add(b), l);
+    lemma_add_wf(msg_at(a, l), msg_at(b, l));
+    lemma_ext(x, y);
+}
+
+pub proof fn lemma_msg_at_single<T>(x: (int, T), n: int, l: int)
+    ensures msg_at(ZMset::<(int, T)>::single(x, n), l) == if x.0 == l { ZMset::<T>::single(x.1, n) } else { ZMset::<T>::empty() },
+{
+    let a = msg_at(ZMset::<(int, T)>::single(x, n), l);
+    let b = if x.0 == l { ZMset::<T>::single(x.1, n) } else { ZMset::<T>::empty() };
+    assert forall|t: T| #[trigger] a.zcount(t) == b.zcount(t) by {
+        lemma_zcount_slice(ZMset::<(int, T)>::single(x, n), l, t);
+        lemma_zcount_single(x, n, (l, t));
+        lemma_zcount_single(x.1, n, t);
+        lemma_zcount_empty::<T>(t);
+    }
+    lemma_msg_at_wf(ZMset::<(int, T)>::single(x, n), l);
+    lemma_single_wf(x.1, n);
+    lemma_empty_wf::<T>();
+    lemma_ext(a, b);
+}
+
+/// The pushed entries of one run, read at a location: the run's multiset at the run's location,
+/// nothing elsewhere.
+pub proof fn lemma_msg_at_tag_loc<T: Timestamp>(shape: Seq<(int, int)>, l: Location, run: Seq<(T, i64)>, i: int)
+    ensures msg_at(batch_msg(shape, tag_loc(l, run)), i) == if i == loc_index(shape, l) { zmset_of(run) } else { ZMset::<T>::empty() },
+    decreases run.len(),
+{
+    let f = reloc_loc::<T>(shape);
+    if run.len() == 0 {
+        assert(tag_loc(l, run) =~= Seq::<((Location, T), i64)>::empty());
+        lemma_zmset_of_empty::<(Location, T)>();
+        lemma_image_empty_zmset::<(Location, T), (int, T)>(f);
+        lemma_msg_at_empty::<T>(i);
+        lemma_zmset_of_empty::<T>();
+    } else {
+        let e = run.last();
+        let pre = run.drop_last();
+        assert(tag_loc(l, run) =~= tag_loc(l, pre).push(((l, e.0), e.1)));
+        assert(run =~= pre.push(e));
+        lemma_msg_at_tag_loc(shape, l, pre, i);
+        lemma_zmset_of_push(tag_loc(l, pre), ((l, e.0), e.1));
+        lemma_zmset_of_push(pre, e);
+        lemma_image_add_zmset(f, zmset_of(tag_loc(l, pre)), ZMset::<(Location, T)>::single((l, e.0), e.1 as int));
+        lemma_image_single_zmset(f, (l, e.0), e.1 as int);
+        assert(f((l, e.0)) == (loc_index(shape, l), e.0));
+        lemma_msg_at_add(batch_msg(shape, tag_loc(l, pre)), ZMset::<(int, T)>::single((loc_index(shape, l), e.0), e.1 as int), i);
+        lemma_msg_at_single((loc_index(shape, l), e.0), e.1 as int, i);
+        if i != loc_index(shape, l) {
+            lemma_empty_wf::<T>();
+            lemma_add_empty(ZMset::<T>::empty());
+        }
+    }
+}
+
+/// Frontier changes telescope.
+pub proof fn lemma_fc_telescope<T>(po: PO<T>, x: ZMset<T>, y: ZMset<T>, z: ZMset<T>)
+    ensures frontier_changes(po, z, x) == frontier_changes(po, y, x).add(frontier_changes(po, z, y)),
+{
+    let a = frontier_changes(po, z, x);
+    let b = frontier_changes(po, y, x).add(frontier_changes(po, z, y));
+    assert forall|t: T| #[trigger] a.zcount(t) == b.zcount(t) by {
+        lemma_zcount_sub(frontier_mset(po, z), frontier_mset(po, x), t);
+        lemma_zcount_sub(frontier_mset(po, y), frontier_mset(po, x), t);
+        lemma_zcount_sub(frontier_mset(po, z), frontier_mset(po, y), t);
+        lemma_zcount_add(frontier_changes(po, y, x), frontier_changes(po, z, y), t);
+    }
+    lemma_sub_wf(frontier_mset(po, z), frontier_mset(po, x));
+    lemma_add_wf(frontier_changes(po, y, x), frontier_changes(po, z, y));
+    lemma_ext(a, b);
+}
+
+pub proof fn lemma_fc_self<T>(po: PO<T>, x: ZMset<T>)
+    ensures frontier_changes(po, x, x) == ZMset::<T>::empty(),
+{
+    lemma_sub_self(frontier_mset(po, x));
+}
+
+pub proof fn lemma_pushes_since_refl<T: Timestamp>(a: Tracker<T>)
+    ensures pushes_since(a, a),
+{
+    assert forall|i: int| 0 <= i < num_locations(a.shape()) implies
+        #[trigger] msg_at(pushed_view(a), i) == msg_at(pushed_view(a), i).add(frontier_changes(po_of::<T>(), pconfig_of(a).imp[i], pconfig_of(a).imp[i])) by {
+        lemma_fc_self(po_of::<T>(), pconfig_of(a).imp[i]);
+        lemma_msg_at_wf(pushed_view(a), i);
+        lemma_add_empty(msg_at(pushed_view(a), i));
+    }
+}
+
+pub proof fn lemma_pushes_since_trans<T: Timestamp>(a: Tracker<T>, b: Tracker<T>, c: Tracker<T>)
+    requires pushes_since(a, b), pushes_since(b, c), a.shape() == b.shape(), b.shape() == c.shape(),
+    ensures pushes_since(a, c),
+{
+    let po = po_of::<T>();
+    assert forall|i: int| 0 <= i < num_locations(c.shape()) implies
+        #[trigger] msg_at(pushed_view(c), i) == msg_at(pushed_view(a), i).add(frontier_changes(po, pconfig_of(c).imp[i], pconfig_of(a).imp[i])) by {
+        let ia = pconfig_of(a).imp[i];
+        let ib = pconfig_of(b).imp[i];
+        let ic = pconfig_of(c).imp[i];
+        assert(msg_at(pushed_view(b), i) == msg_at(pushed_view(a), i).add(frontier_changes(po, ib, ia)));
+        lemma_add_assoc(msg_at(pushed_view(a), i), frontier_changes(po, ib, ia), frontier_changes(po, ic, ib));
+        lemma_fc_telescope(po, ia, ib, ic);
+    }
+}
+
+/// Nothing pushed, nothing implied: the relation carries over.
+pub proof fn lemma_pushes_since_same<T: Timestamp>(a: Tracker<T>, b: Tracker<T>, c: Tracker<T>)
+    requires pushes_since(a, b), pushed_view(c) == pushed_view(b), pconfig_of(c).imp == pconfig_of(b).imp, c.shape() == b.shape(),
+    ensures pushes_since(a, c),
+{
+}
+
+/// One propagate run: the implications at `location` changed by `chs`'s multiset (the frontier
+/// delta), nothing else did, and the pushed changes gained `chs` at `location`.
+pub proof fn lemma_pushes_run<T: Timestamp>(t0: Tracker<T>, t2: Tracker<T>, location: Location, chs: Seq<(T, i64)>)
+    requires
+        structural(t0), t2.shape() == t0.shape(), Tracker::<T>::loc_ok(t0.shape(), location),
+        zmset_of(chs) == frontier_changes(po_of::<T>(), imp_at(t2, location), imp_at(t0, location)),
+        forall|l: Location| Tracker::<T>::loc_ok(t0.shape(), l) && l != location ==> #[trigger] imp_at(t2, l) == imp_at(t0, l),
+        zmset_of(t2.spec_pushed()) == zmset_of(t0.spec_pushed()).add(zmset_of(tag_loc(location, chs))),
+    ensures pushes_since(t0, t2),
+{
+    let shape = t0.shape();
+    let po = po_of::<T>();
+    let f = reloc_loc::<T>(shape);
+    lemma_image_add_zmset(f, zmset_of(t0.spec_pushed()), zmset_of(tag_loc(location, chs)));
+    assert(pushed_view(t2) == pushed_view(t0).add(batch_msg(shape, tag_loc(location, chs))));
+    lemma_loc_index_inverse(shape, location);
+    assert forall|i: int| 0 <= i < num_locations(shape) implies
+        #[trigger] msg_at(pushed_view(t2), i) == msg_at(pushed_view(t0), i).add(frontier_changes(po, pconfig_of(t2).imp[i], pconfig_of(t0).imp[i])) by {
+        lemma_msg_at_add(pushed_view(t0), batch_msg(shape, tag_loc(location, chs)), i);
+        lemma_msg_at_tag_loc(shape, location, chs, i);
+        lemma_index_loc_inverse(shape, i);
+        let l = loc_of_index(shape, i);
+        if i == loc_index(shape, location) {
+            assert(l == location);
+        } else {
+            assert(l != location);
+            assert(imp_at(t2, l) == imp_at(t0, l));
+            lemma_fc_self(po, imp_at(t2, l));
+        }
+    }
 }
 
 } // verus!

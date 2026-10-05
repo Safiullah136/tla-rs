@@ -35,7 +35,7 @@ use crate::ports::timely::refine::{LAction, LView, local_step, local_run, lemma_
     pending_view, RecvRec, recs_sum, recs_msgs_sum, recv_actions, recv_views, lemma_recv_run, lemma_image_recs_sum, lemma_image_add_zmset,
     lemma_image_empty_zmset, lemma_image_single_zmset, lemma_cm_all_add, lemma_cm_all_empty, lemma_cm_all_wf, lemma_pconfig_entries_wf,
     lemma_pconfig_shape_ok, lemma_add_sub_round, lemma_zmset_of_empty, structural, lemma_add_empty_right, lemma_pending_view_wf, lemma_image_wf};
-use crate::protocol::Timely::combined::{cm_all, propagate_all as spec_propagate_all};
+use crate::protocol::Timely::combined::{cm_all, msg_at, propagate_all as spec_propagate_all};
 use crate::protocol::Timely::zmset::{ZMset, lemma_add_assoc, lemma_add_comm, lemma_add_empty, lemma_add_wf, lemma_from_counts_wf};
 use crate::protocol::Timely::image::{image, image_count};
 use crate::ports::timely::shims::ghost::clone_of;
@@ -43,7 +43,10 @@ use crate::ports::timely::refine::lemma_prefix_trans;
 use crate::ports::timely::progress::broadcast::Progcaster;
 use crate::ports::timely::progress::reachability;
 use crate::ports::timely::progress::reachability::Tracker;
-use crate::ports::timely::alpha::init_pconfig;
+use crate::ports::timely::alpha::{init_pconfig, num_locations, loc_of_index, lemma_index_loc_inverse, po_of};
+use crate::ports::timely::refine::{pushed_view, pushes_since, lemma_msg_at_add, lemma_msg_at_single, lemma_msg_at_empty, lemma_msg_at_wf};
+use crate::protocol::Timely::propagate::{frontier_mset, frontier_changes};
+use crate::protocol::Timely::zmset::lemma_sub_wf;
 use crate::ports::timely::compose::init_view;
 use crate::ports::timely::alpha::{builder_dataflow, builder_shape, tables_of, stash_edges, lemma_builder_dataflow};
 use crate::ports::timely::progress::timestamp::Refines;
@@ -318,6 +321,9 @@ where
     // [D4] Ghost: the initial records, the pointstamps `initialize` injected (G15: every worker's
     // initial capabilities); the log's first view is the initial view with them.
     records: Ghost<ZMset<(int, TInner)>>,
+    // [D4] Ghost: per location (by index), the frontier the child has been told at that input: the
+    // sum of the changes handed to its `shared_progress.frontiers` (the output coupling, §2.4).
+    told: Ghost<Seq<ZMset<TInner>>>,
 }
 
 /// [D2] The number of `true` flags (the meaning of `incomplete_count`).
@@ -396,6 +402,10 @@ where
     pub closed spec fn spec_exact(&self) -> bool { self.exact@ }
     /// [D4] The initial records (what `initialize` injected), for contracts.
     pub closed spec fn spec_records(&self) -> ZMset<(int, TInner)> { self.records@ }
+    /// [D4] The frontiers told to the children's inputs, by location index, for contracts.
+    pub closed spec fn spec_told(&self) -> Seq<ZMset<TInner>> { self.told@ }
+    /// [D4] The scope's shape (its tracker's), for contracts.
+    pub closed spec fn spec_shape(&self) -> Seq<(int, int)> { self.pointstamp_tracker.shape() }
 
     /// [D3] The spec's dataflow of this scope (its tracker's).
     pub closed spec fn dataflow(&self) -> crate::protocol::Timely::graph::Dataflow<TInner, TInner::Summary> {
@@ -432,12 +442,44 @@ where
     /// [D3] The refinement of the Combined model's worker: the views run along the log (for a
     /// lawful type, inside the gate, while exact) and end at the current view.
     pub open spec fn logs(&self) -> bool {
+        &&& self.logs_core()
+        &&& self.outputs_ok()
+    }
+
+    /// [D3] The log part of `logs`.
+    pub open spec fn logs_core(&self) -> bool {
         &&& self.spec_views().len() >= 1
         &&& self.spec_views()[0] == init_view(self.dataflow(), self.spec_records())
         &&& laws_hold::<TInner>() && self.gate() && self.view_exact() ==> {
             &&& local_run(self.dataflow(), self.spec_views(), self.spec_log())
             &&& self.spec_views().last() == self.lview()
         }
+    }
+
+    /// [D4] The output coupling (roadmap §2.4): nothing pushed is pending between calls, and the
+    /// frontier each child has been told at an input (`told`: the sum of the changes handed to its
+    /// `shared_progress.frontiers`) is the frontier of the view's implications there (while exact,
+    /// for a lawful type).
+    pub closed spec fn outputs_ok(&self) -> bool {
+        let shape = self.pointstamp_tracker.shape();
+        self.gate() ==> {
+            &&& self.pointstamp_tracker.spec_pushed().len() == 0
+            &&& self.told@.len() == num_locations(shape)
+            &&& forall|i: int| 0 <= i < self.told@.len() ==> (#[trigger] self.told@[i]).wf()
+            &&& laws_hold::<TInner>() && self.view_exact() ==> forall|i: int| 0 <= i < num_locations(shape) && (loc_of_index(shape, i).port is Target)
+                ==> #[trigger] self.told@[i] == frontier_mset(po_of::<TInner>(), self.lview().prop.imp[i])
+        }
+    }
+
+    /// [D4] What a child has been told is the frontier of the worker's implications at its input
+    /// (`theorem_frontier_output` in `compose.rs` says where that frontier stands).
+    pub proof fn lemma_frontier_told(&self)
+        requires self.wf(), self.logs(), laws_hold::<TInner>(), self.gate(), self.view_exact(),
+        ensures
+            self.spec_told().len() == num_locations(self.spec_shape()),
+            forall|i: int| 0 <= i < num_locations(self.spec_shape()) && (loc_of_index(self.spec_shape(), i).port is Target)
+                ==> #[trigger] self.spec_told()[i] == frontier_mset(po_of::<TInner>(), self.lview().prop.imp[i]),
+    {
     }
 
     /// [D4] Ready for `initialize`'s injection: nothing sent, nothing tracked, no action logged
@@ -463,6 +505,13 @@ where
     /// [D3] What the methods that touch neither buffer nor the tracker's per-operator state,
     /// worklist and pending batches leave as it was: the view, the log and the gate.
     spec fn view_frame(a: Self, b: Self) -> bool {
+        &&& Self::view_frame_core(a, b)
+        &&& b.told == a.told
+        &&& b.pointstamp_tracker.spec_pushed() == a.pointstamp_tracker.spec_pushed()
+    }
+
+    /// [D4] `view_frame` without the output side (the pushed changes and `told`).
+    spec fn view_frame_core(a: Self, b: Self) -> bool {
         &&& Tracker::<TInner>::same_view(a.pointstamp_tracker, b.pointstamp_tracker)
         &&& b.pointstamp_tracker.spec_target_changes() == a.pointstamp_tracker.spec_target_changes()
         &&& b.pointstamp_tracker.spec_source_changes() == a.pointstamp_tracker.spec_source_changes()
@@ -478,15 +527,30 @@ where
     {
     }
 
-    /// Under the frame, the view (and so `logs`) is as before.
-    proof fn lemma_view_frame_logs(a: Self, b: Self)
-        requires Self::view_frame(a, b), a.logs(),
-        ensures b.logs(), b.lview() == a.lview(), b.gate() == a.gate(), b.view_exact() == a.view_exact(),
+    proof fn lemma_view_frame_core_trans(a: Self, b: Self, c: Self)
+        requires Self::view_frame_core(a, b), Self::view_frame_core(b, c),
+        ensures Self::view_frame_core(a, c),
+    {
+    }
+
+    /// Under the core frame, the view (and so `logs_core`) is as before.
+    proof fn lemma_view_frame_core_logs(a: Self, b: Self)
+        requires Self::view_frame_core(a, b), a.logs_core(),
+        ensures b.logs_core(), b.lview() == a.lview(), b.gate() == a.gate(), b.view_exact() == a.view_exact(),
     {
         assert(b.pointstamp_tracker.shape() == a.pointstamp_tracker.shape());
         assert(pending_view(b.pointstamp_tracker) == pending_view(a.pointstamp_tracker));
         assert(dataflow_of(b.pointstamp_tracker) == dataflow_of(a.pointstamp_tracker));
         assert(b.lview() == a.lview());
+    }
+
+    /// Under the frame, the view (and so `logs`) is as before.
+    proof fn lemma_view_frame_logs(a: Self, b: Self)
+        requires Self::view_frame(a, b), a.logs(),
+        ensures b.logs(), b.lview() == a.lview(), b.gate() == a.gate(), b.view_exact() == a.view_exact(),
+    {
+        Self::lemma_view_frame_core_logs(a, b);
+        assert(b.outputs_ok());
     }
 
     /// [D3] The view's `prop` is a well-shaped, canonical configuration.
@@ -561,6 +625,7 @@ where
             seg_ends: Ghost::assume_new(),
             exact: Ghost::assume_new(),
             records: Ghost::assume_new(),
+            told: Ghost::assume_new(),
         }
     }
 }
@@ -993,7 +1058,7 @@ where
     /// (the tracker is untouched and fresh, G11, so the view's configuration is the spec's
     /// `cm_all` of the records over the empty configuration).
     fn inject_initial(&mut self)
-        requires old(self).wf(), old(self).init_ready(),
+        requires old(self).wf(), old(self).logs(), old(self).init_ready(),
         ensures self.wf(), self.logs(), self.init_ready(),
             self.spec_log().len() == 0, self.spec_views().len() == 1, self.spec_seg_ends() == old(self).spec_seg_ends(),
             self.spec_views()[0] == init_view(self.dataflow(), self.spec_records()),
@@ -1009,10 +1074,13 @@ where
                 self.pointstamp_tracker == s0.pointstamp_tracker,
                 self.local_pointstamp == s0.local_pointstamp,
                 self.log == s0.log, self.views == s0.views, self.seg_ends == s0.seg_ends, self.exact == s0.exact, self.records == s0.records,
+                self.told == s0.told, self.children == s0.children,
+                self.final_pointstamp.exact() ==> s0.final_pointstamp.exact(),
                 self.inputs == s0.inputs && self.outputs == s0.outputs,
             decreases n - index,
         {
-            let child = &mut self.children[index];
+            // (`extract_progress` takes `&self`: the child is read, the buffers written)
+            let child = &self.children[index];
             let ghost before = self.final_pointstamp@;
             let ghost queued = self.temp_active@;
             child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active);
@@ -1030,6 +1098,11 @@ where
             assert(self.lview().prop == cm_all(self.dataflow(), pconfig_of(tr), m));
             assert(self.lview() == init_view(self.dataflow(), m));
             assert(local_run(self.dataflow(), self.views@, self.log@));
+            // [D4] the output coupling is as before: the tracker (and so the implications) and `told` are untouched
+            assert(self.lview().prop.imp == s0.lview().prop.imp);
+            assert(self.view_exact() ==> s0.view_exact());
+            assert(self.gate() == s0.gate());
+            assert(self.outputs_ok());
         }
     }
 
@@ -1094,6 +1167,8 @@ where
                     self.local_pointstamp == s0.local_pointstamp, self.children == s0.children,
                     self.inputs == s0.inputs, self.outputs == s0.outputs, root == (self.inputs == 0 && self.outputs == 0),
                     self.log == s0.log, self.views == s0.views, self.seg_ends == s0.seg_ends, self.exact == s0.exact,
+                    self.told == s0.told, self.records == s0.records,
+                    self.pointstamp_tracker.spec_pushed() == tr0.spec_pushed(), self.pointstamp_tracker.pushed_exact() == tr0.pushed_exact(),
                     Tracker::<TInner>::same_view(tr0, self.pointstamp_tracker),
                     self.pointstamp_tracker.pending_exact() ==> tr0.pending_exact(),
                     lh == laws_hold::<TInner>(), f == reloc_loc::<TInner>(shape), shape == tr0.shape(),
@@ -1164,6 +1239,10 @@ where
         self.pointstamp_tracker.propagate_all();
         // [D3] the Propagate step of the log
         let ghost tr2 = self.pointstamp_tracker;
+        // [D4] the pushed changes' exactness joins the scope's sticky flag (captured before they are
+        // handed out and cleared)
+        let ghost e2 = self.exact@ && tr2.pushed_exact();
+        self.exact = Ghost(e2);
         proof {
             if s0.logs() && lh && self.gate() && self.view_exact() {
                 // the gate and the exactness were as they are (sticky flags, captured before the clear)
@@ -1208,26 +1287,64 @@ where
         self.log = Ghost(self.log@.push(LAction::Propagate));
         self.views = Ghost(self.views@.push(self.lview()));
         let ghost s2 = *self;
-        proof { if s0.logs() { assert(self.logs()); } }
+        proof { if s0.logs() { assert(self.logs_core()); } }
 
         // Drain propagated information into shared progress structure.
         // [port, D2, T3] `let (pushed, operators) = self.pointstamp_tracker.pushed(); for (..) in pushed.drain()`:
         // the pushed changes read in place through the tracker's accessors (the operator states are
         // read at the same time), then cleared.
         self.pointstamp_tracker.pushed_compact();
+        // [D4] the output coupling: each change handed to a child's input is accounted in `told`
+        let ghost tr2c = self.pointstamp_tracker;
+        let ghost told0 = self.told@;
+        let ghost pv = tr2c.spec_pushed();
+        let ghost nl = num_locations(shape);
+        let ghost ok0 = s0.logs() && s0.gate();
+        proof {
+            if ok0 {
+                assert(self.gate() == s0.gate());
+                assert(told0.len() == nl);
+                assert(pv.take(0) =~= Seq::<((Location, TInner), i64)>::empty());
+                lemma_zmset_of_empty::<(Location, TInner)>();
+                lemma_image_empty_zmset::<(Location, TInner), (int, TInner)>(f);
+                assert forall|i: int| 0 <= i < nl && (loc_of_index(shape, i).port is Target)
+                    implies #[trigger] self.told@[i] == told0[i].add(msg_at(batch_msg(shape, pv.take(0)), i)) by {
+                    lemma_msg_at_empty::<TInner>(i);
+                    lemma_add_empty(told0[i]);
+                }
+            }
+        }
         {
             let pushed = self.pointstamp_tracker.pushed_entries();
             for k in 0..pushed.len()
                 invariant self.wf(), shape == self.pointstamp_tracker.shape(), pushed@ == self.pointstamp_tracker.spec_pushed(),
                     forall|i: int| 0 <= i < pushed@.len() ==> Tracker::<TInner>::loc_ok(shape, (#[trigger] pushed@[i]).0.0),
-                    Self::view_frame(s2, *self),
+                    self.pointstamp_tracker == tr2c, pushed@ == pv,
+                    Self::view_frame_core(s2, *self),
+                    self.told@.len() == told0.len(), nl == num_locations(shape), f == reloc_loc::<TInner>(shape),
+                    ok0 == (s0.logs() && s0.gate()),
+                    ok0 ==> told0.len() == nl,
+                    ok0 ==> forall|i: int| 0 <= i < self.told@.len() ==> (#[trigger] self.told@[i]).wf(),
+                    ok0 ==> forall|i: int| 0 <= i < nl && (loc_of_index(shape, i).port is Target)
+                        ==> #[trigger] self.told@[i] == told0[i].add(msg_at(batch_msg(shape, pv.take(k as int)), i)),
             {
                 let location = pushed[k].0.0;
-                let time = pushed[k].0.1.clone();
+                // [port, D4, T16] `.clone()` as the shim `clone_of` (G10), so that the accounting names the time
+                let time = clone_of(&pushed[k].0.1);
                 let diff = pushed[k].1;
+                let ghost idx = loc_index(shape, location);
+                proof {
+                    assert(pv.take(k + 1) =~= pv.take(k as int).push(pv[k as int]));
+                    lemma_zmset_of_push(pv.take(k as int), pv[k as int]);
+                    lemma_image_add_zmset(f, zmset_of(pv.take(k as int)), ZMset::<(Location, TInner)>::single(pv[k as int].0, diff as int));
+                    lemma_image_single_zmset(f, pv[k as int].0, diff as int);
+                    assert(f(pv[k as int].0) == (idx, time));
+                    lemma_loc_index_inverse(shape, location);
+                }
 
                 // Targets are actionable, sources are not.
                 self.maybe_shutdown.push(location.node);
+                let ghost told_k = self.told@;
                 if let Port::Target(port) = location.port {
                     let activate = match self.children[location.node].notify[port] {
                         FrontierInterest::Always => true,
@@ -1241,10 +1358,94 @@ where
                         .borrow_mut()
                         .frontiers[port]
                         .update(time, diff);
+                    // [D4] the frontier told to that input gains the change
+                    self.told = Ghost(self.told@.update(idx, self.told@[idx].add(ZMset::<TInner>::single(time, diff as int))));
+                }
+                proof {
+                    if ok0 {
+                        let single_k = ZMset::<(int, TInner)>::single((idx, time), diff as int);
+                        assert(batch_msg(shape, pv.take(k + 1)) == batch_msg(shape, pv.take(k as int)).add(single_k));
+                        assert forall|i: int| 0 <= i < nl && (loc_of_index(shape, i).port is Target)
+                            implies #[trigger] self.told@[i] == told0[i].add(msg_at(batch_msg(shape, pv.take(k + 1)), i)) by {
+                            lemma_msg_at_add(batch_msg(shape, pv.take(k as int)), single_k, i);
+                            lemma_msg_at_single((idx, time), diff as int, i);
+                            match location.port {
+                                Port::Target(port) => {
+                                    if i == idx {
+                                        assert(loc_of_index(shape, i) == location);
+                                        assert(self.told@[i] == told_k[idx].add(ZMset::<TInner>::single(time, diff as int)));
+                                        lemma_add_assoc(told0[i], msg_at(batch_msg(shape, pv.take(k as int)), i), ZMset::<TInner>::single(time, diff as int));
+                                    } else {
+                                        assert(self.told@[i] == told_k[i]);
+                                        lemma_msg_at_wf(batch_msg(shape, pv.take(k as int)), i);
+                                        lemma_add_empty(msg_at(batch_msg(shape, pv.take(k as int)), i));
+                                    }
+                                }
+                                Port::Source(_) => {
+                                    assert(loc_of_index(shape, idx) == location);
+                                    assert(i != idx);
+                                    assert(self.told@ == told_k);
+                                    lemma_msg_at_wf(batch_msg(shape, pv.take(k as int)), i);
+                                    lemma_add_empty(msg_at(batch_msg(shape, pv.take(k as int)), i));
+                                }
+                            }
+                        }
+                        assert forall|i: int| 0 <= i < self.told@.len() implies (#[trigger] self.told@[i]).wf() by {
+                            if i == idx && (location.port is Target) {
+                                lemma_add_wf(told_k[idx], ZMset::<TInner>::single(time, diff as int));
+                            } else {
+                                assert(self.told@[i] == told_k[i]);
+                            }
+                        }
+                    }
                 }
             }
         }
+        proof { assert(pv.take(pv.len() as int) =~= pv); }
         self.pointstamp_tracker.pushed_clear();
+        let ghost s3 = *self;
+        proof {
+            if s0.logs() {
+                Self::lemma_view_frame_core_logs(s2, *self);
+                // [D4] the output coupling after the hand-out: what each input was told is the frontier of
+                // the new implications there (the old frontier plus the frontier change pushed)
+                assert(self.gate() == s0.gate());
+                if self.gate() && lh && self.view_exact() {
+                    assert(s0.exact@);
+                    assert(tr2.pushed_exact());
+                    assert(tr0.spec_exact());
+                    assert(tr1.pending_exact());
+                    assert(tr0.pending_exact());
+                    assert(s0.view_exact());
+                    assert(pushes_since(tr1, tr2));
+                    assert(zmset_of(tr2c.spec_pushed()) == zmset_of(tr2.spec_pushed()));
+                    assert(batch_msg(shape, pv) == pushed_view(tr2));
+                    assert(tr1.spec_pushed() =~= Seq::<((Location, TInner), i64)>::empty());
+                    lemma_zmset_of_empty::<(Location, TInner)>();
+                    lemma_image_empty_zmset::<(Location, TInner), (int, TInner)>(f);
+                    assert(pushed_view(tr1) == ZMset::<(int, TInner)>::empty());
+                    assert(pconfig_of(tr1).imp == pconfig_of(tr0).imp);
+                    assert(s0.lview().prop.imp == pconfig_of(tr0).imp);
+                    assert(self.lview().prop.imp == pconfig_of(tr2).imp);
+                    assert forall|i: int| 0 <= i < nl && (loc_of_index(shape, i).port is Target)
+                        implies #[trigger] self.told@[i] == frontier_mset(po_of::<TInner>(), self.lview().prop.imp[i]) by {
+                        let po = po_of::<TInner>();
+                        let imp1 = pconfig_of(tr1).imp[i];
+                        let imp2 = pconfig_of(tr2).imp[i];
+                        assert(told0[i] == frontier_mset(po, imp1));
+                        assert(msg_at(pushed_view(tr2), i) == msg_at(pushed_view(tr1), i).add(frontier_changes(po, imp2, imp1)));
+                        lemma_msg_at_empty::<TInner>(i);
+                        lemma_sub_wf(frontier_mset(po, imp2), frontier_mset(po, imp1));
+                        lemma_add_comm(ZMset::<TInner>::empty(), frontier_changes(po, imp2, imp1));
+                        lemma_add_empty(frontier_changes(po, imp2, imp1));
+                        lemma_from_counts_wf(crate::protocol::Timely::order::frontier(po, imp2), |t: TInner| 1int);
+                        lemma_add_sub_round(frontier_mset(po, imp2), frontier_mset(po, imp1));
+                    }
+                }
+                assert(self.outputs_ok());
+                assert(self.logs());
+            }
+        }
 
         // Consider scheduling each recipient of a frontier update, if now shutdown-able.
         // [port, D2, T3 / T6] `sort_unstable()` + `dedup()` as the shim's; `drain(..)` as a swap and an index loop.
@@ -1254,7 +1455,7 @@ where
         for k in 0..maybe_shutdown.len()
             invariant self.wf(), shape == self.pointstamp_tracker.shape(),
                 forall|i: int| 0 <= i < maybe_shutdown@.len() ==> ((#[trigger] maybe_shutdown@[i]) as int) < self.children@.len(),
-                Self::view_frame(s2, *self),
+                Self::view_frame(s3, *self),
         {
             let child_index = maybe_shutdown[k];
             let child_state = self.pointstamp_tracker.node_state(child_index);
@@ -1273,7 +1474,7 @@ where
         for output in 0..n
             invariant self.wf(), shape == self.pointstamp_tracker.shape(), n == self.outputs,
                 shared.inputs() == self.inputs, shared.outputs() == self.outputs,
-                Self::view_frame(s2, *self),
+                Self::view_frame(s3, *self),
         {
             let ghost pre = self.pointstamp_tracker;
             let ghost s_pre = *self;
@@ -1287,10 +1488,10 @@ where
             // [D3] the drain touched the tracker's output batch only: its refinement is as before
             proof {
                 crate::ports::timely::progress::reachability::Tracker::lemma_view_frame(pre, self.pointstamp_tracker);
-                Self::lemma_view_frame_trans(s2, s_pre, *self);
+                Self::lemma_view_frame_trans(s3, s_pre, *self);
             }
         }
-        proof { if s0.logs() { Self::lemma_view_frame_logs(s2, *self); } }
+        proof { if s0.logs() { Self::lemma_view_frame_logs(s3, *self); } }
     }
 
     /// Sends local progress updates to all workers.

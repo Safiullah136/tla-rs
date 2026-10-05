@@ -20,6 +20,7 @@ use crate::protocol::Timely::zmset::*;
 use crate::protocol::Timely::exchange::{EConfig, drop_seq, lemma_drop_seq_push, timestamps, records, next_performop, next_recvcap, next_sendupd, next_recvupd, restrict, lemma_zcount_restrict, lemma_zcount_timestamps, lemma_zcount_slice, lemma_zcount_records};
 use crate::protocol::Timely::exchange::init_config as e_init_config;
 use crate::protocol::Timely::propagate::{PConfig, frontier_changes, frontier_mset, lemma_zcount_frontier_mset};
+use crate::protocol::Timely::graph::is_path_sum;
 use crate::protocol::Timely::propagate::init_config as p_init_config;
 use crate::protocol::Timely::combined::*;
 use crate::protocol::Timely::order::{PO, justified, minting_self, minting_at};
@@ -893,6 +894,28 @@ pub proof fn theorem_compose_safety<T: Timestamp>(c: Comp<T>, k: int)
     theorem_compose(c);
     theorem_combined_safe(c.g, behavior_of(c), k);
     assert(behavior_of(c)[k] == cconfig_at(c, k));
+}
+
+/// THE OUTPUT THEOREM (roadmap §2.4): after any event, the frontier an initialized worker `p` has
+/// told its operators at an input `loc2` (`Subgraph::lemma_frontier_told`: the frontier of its
+/// view's implications there, as a 0/1 multiset) has an element at or below where any pointstamp
+/// in the system (a record `(loc1, t)`) could result in along any path summary `s` to `loc2`: no
+/// operator is told a frontier the system's pointstamps could still undercut.
+pub proof fn theorem_frontier_output<T: Timestamp>(c: Comp<T>, k: int, p: int, loc1: int, t: T, loc2: int, s: T::Summary)
+    requires
+        certs_ok(c), sched_ok(c), fifo(c), 0 <= k <= c.sched.len(),
+        0 <= p < c.n, pos(c, p, k) > 0,
+        records(cconfig_at(c, k).exch).zcount((loc1, t)) > 0,
+        is_path_sum(c.g, loc1, loc2, s),
+    ensures
+        exists|t2: T| #[trigger] frontier_mset(c.g.po, view(c, p, k).prop.imp[loc2]).zcount(t2) > 0 && c.g.po.le(t2, c.g.results_in(t, s)),
+{
+    theorem_compose_safety(c, k);
+    let cc = cconfig_at(c, k);
+    assert(cc.init[p]);
+    assert(cc.prop[p] == view(c, p, k).prop);
+    let t2 = choose|t2: T| #[trigger] crate::protocol::Timely::order::frontier(c.g.po, cc.prop[p].imp[loc2]).contains(t2) && c.g.po.le(t2, c.g.results_in(t, s));
+    lemma_zcount_frontier_mset(c.g.po, cc.prop[p].imp[loc2], t2);
 }
 
 } // verus!

@@ -271,9 +271,9 @@ indentation changed):
 | `progress/frontier.rs` | 90.5% | 82 of 867 lines changed, 650 added (D3: `tracks`, the `update_iter` / `rebuild` / `requires_rebuild` contracts and proofs, the `any_*` helpers; the 19 changed lines are the `while let` → `loop`, the `break` → guard, the five `any` sites, the split `iter()`, three `clone_of`) |
 | `progress/stamp.rs` | 85.9% | 26 of 184 lines changed, 93 added |
 | `progress/operate.rs` | 88.7% | 23 of 204 lines changed, 155 added |
-| `progress/reachability.rs` | 87.8% | 127 of 1040 lines changed, 1826 added (`propagate_all` rewritten around the in-place runs and index loops, then as three refined passes; D3's ghost trace and flags, `refines`, the frame lemmas, the proofs and the Combined-model view are some 1,200 of the added lines) |
+| `progress/reachability.rs` | 87.8% | 127 of 1040 lines changed, 1957 added (D4: the pushed-changes accounting, some 130 lines; `propagate_all` rewritten around the in-place runs and index loops, then as three refined passes; D3's ghost trace and flags, `refines`, the frame lemmas, the proofs and the Combined-model view are some 1,200 of the added lines) |
 | `progress/broadcast.rs` | 32.5% | 102 of 151 lines changed, 300 added (the two logging closures moved verbatim into the trusted logger's methods, at a different indentation; the channel and logger shims are 90 of the added lines; D3: `recv` returns the ghost records of the messages received) |
-| `progress/subgraph.rs` | 66.0% | 278 of 818 lines changed, 1504 added (D4: `inject_initial` (T18) and the initial view in `logs`; the iterator-chain sites became index loops; `Subgraph::wf`, `PerOperatorState::wf_at` and the four lemmas are 180 of the added lines; `assemble` repeats the 20-field literal; D3: the ghost log, the view, the gate and the bookkeeping of `step` and its helpers are 430 of the added lines; the builder-filling lines moved into `build_tracker` (T17, 16 lines moved, some 200 lines of contract and proof added)) |
+| `progress/subgraph.rs` | 66.0% | 278 of 818 lines changed, 1705 added (D4: `inject_initial` (T18), the initial view in `logs`, the `told` accounting of the output coupling; the iterator-chain sites became index loops; `Subgraph::wf`, `PerOperatorState::wf_at` and the four lemmas are 180 of the added lines; `assemble` repeats the 20-field literal; D3: the ghost log, the view, the gate and the bookkeeping of `step` and its helpers are 430 of the added lines; the builder-filling lines moved into `build_tracker` (T17, 16 lines moved, some 200 lines of contract and proof added)) |
 | **All ten files** | **81.3%** (83.2% at the end of D2; D3's trait specs and `Product` impls in `order.rs` / `timestamp.rs`, the `frontier.rs` loop rewrites, the pass split of `propagate_all` and the `build_tracker` extraction (T17) are the difference) | |
 
 raft-rs's A2 ended at 91% on the same measure; the Timely port's last two files are the child interface
@@ -795,7 +795,52 @@ buffer's support (`restrict(m, m.support()) == m` for canonical `m`); nested seq
 `=~~=`; a `seq![..]` cannot be written inside `Ghost(..)` (bind it with `let ghost` first);
 `is_prefix_of` needs the `subrange` index spelled out to transfer an element.
 
-Open in D4: `theorem_frontier_output` (§2.4 of the roadmap).
+**The output coupling (2026-10-05): `theorem_frontier_output`.** Roadmap §2.4 asked that the output
+handed to the host, the frontier changes pushed into `children[n].shared_progress.frontiers[port]`, be
+coupled to the spec from day one. It now is, at three levels.
+
+- *Tracker.* `propagate_worklist` (and so `propagate_all`) ensures `pushes_since(old, self)`: for every
+  location, the pushed changes (`pushed_view`, the `pushed_changes` batch in the spec's coordinates) grew by
+  exactly the frontier change of the implications there (`frontier_changes(imp_after, imp_before)`),
+  while exact (the tracker's flag and the batch's own `pushed_exact`). The proof follows the worklist
+  loop: each run's drained frontier changes `chs` are pushed one by one (`tag_loc(location, chs)`,
+  invariant over the drain), `lemma_close_run` now also says `zmset_of(chs)` is the implications' frontier
+  delta at the run's location and that no other port moved, `lemma_pushes_run` turns the run into one
+  `pushes_since` step, and the steps compose (`lemma_pushes_since_trans`, telescoping frontier changes);
+  pops, empty pops and the trace write move nothing (`lemma_pushes_since_same`, `lemma_imp_same`). The
+  drains, `update`, `update_source`, `tracking_anything`, `drain_output_at` state that they leave the
+  pushed changes alone; `pushed_compact` keeps their multiset; `pushed_clear` empties them. G11 adds that
+  a fresh tracker has pushed nothing.
+- *Scope.* A ghost `told: Seq<ZMset<T>>` per location index accumulates every change handed to a
+  child's input. `outputs_ok` (now part of `logs`, inside the gate): nothing pushed is pending between
+  calls, and for every input location `told[i] == frontier_mset(lview().prop.imp[i])`, the frontier of
+  the view's implications there, while exact for a lawful type. `propagate_pointstamps` re-establishes
+  it: before the hand-out `told` is the old frontier (`s0`), the hand-out adds the pushed slice at each
+  input (`lemma_msg_at_add` / `lemma_msg_at_single`, by induction over the compacted batch), the pushed
+  slice is the frontier change since the pass began (`pushes_since`, with nothing pushed before), and
+  old frontier + frontier change = new frontier (`lemma_add_sub_round`). The pushed batch's exactness
+  joins the scope's sticky flag right after `propagate_all`, before the batch is cleared. Every other
+  method keeps `outputs_ok` through the frame (`view_frame` now also fixes `told` and the pushed
+  changes). `Subgraph::lemma_frontier_told` hands the statement over.
+- *Composition.* `compose::theorem_frontier_output`: after any event of a valid schedule, for an
+  initialized worker `p`, a record `(loc1, t)` and a path summary `s` to `loc2`, the frontier `p`'s
+  view implies at `loc2` (a 0/1 multiset, what `told[loc2]` equals by the scope lemma) has an element
+  at or below `results_in(t, s)`: no operator is ever told a frontier the system's pointstamps could
+  still undercut. It is `theorem_compose_safety` read through `lemma_frontier_told`.
+
+Trusted additions: G11 (fresh tracker: nothing pushed), G13 (`assemble`'s `logs` now includes
+`outputs_ok`: `told` empty-consistent with empty implications). Three functions needed
+`#[verifier::rlimit(40)]` (the two drains and `propagate_worklist`) once their loop invariants carried
+the pushed changes.
+
+Mechanism notes: a `&mut` element borrow (`&mut self.children[i]`) is treated as a write even when
+only `&self` methods are called through it, so a loop that needs `children` unchanged borrows `&`; a
+ghost `Seq::update` out of range is unspecified, so an accumulation invariant over a sequence of
+unknown length is conditioned on the fact that fixes the length; a ghost write inside one branch of
+an `if let` is reasoned about in the following proof block by matching on the same scrutinee.
+
+D4 is complete: `theorem_compose`, `theorem_compose_safety`, `theorem_frontier_output`, and the
+scope-side lemmas that feed them (`lemma_worker_cert`, `lemma_frontier_told`).
 
 ## 5. Compile status (D1 acceptance)
 
