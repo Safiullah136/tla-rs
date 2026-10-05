@@ -31,10 +31,11 @@ use vstd::prelude::*; // [port, K2]
 
 verus! { // [port, K2] the waiting counter: `-= 1` must not underflow, `+= 1` must not overflow
 
-broadcast use crate::ports::kad::shims::libp2p_identity::axiom_peer_id_key_model,
+broadcast use { // [port, K2] `get_mut`'s spec is the crate's one (`axiom_key_of`)
+    crate::ports::kad::shims::libp2p_identity::axiom_peer_id_key_model,
     crate::ports::kad::shims::fnv::axiom_fnv_builds_valid_hashers,
-    crate::ports::kad::shims::std_specs::axiom_hash_map_finite,
-    crate::ports::raftrs::shims::axiom_key_of; // [port, K2] `get_mut`'s spec is the crate's one
+    crate::ports::raftrs::shims::axiom_key_of,
+};
 
 /// A peer iterator for a fixed set of peers.
 pub(crate) struct FixedPeersIter {
@@ -76,7 +77,7 @@ spec fn waiting_set(m: Map<PeerId, PeerState>) -> Set<PeerId> {
 
 /// [port, K2] Marking a waiting peer as answered removes it from the waiting set.
 proof fn lemma_answered(m: Map<PeerId, PeerState>, k: PeerId, s: PeerState)
-    requires m.dom().finite(), m.contains_key(k), m[k] == PeerState::Waiting, s != PeerState::Waiting,
+    requires m.contains_key(k), m[k] == PeerState::Waiting, s != PeerState::Waiting,
     ensures
         waiting_set(m).len() >= 1,
         waiting_set(m.insert(k, s)).len() == waiting_set(m).len() - 1,
@@ -87,7 +88,7 @@ proof fn lemma_answered(m: Map<PeerId, PeerState>, k: PeerId, s: PeerState)
 
 /// [port, K2] Emitting a new peer adds it to the waiting set.
 proof fn lemma_emitted(m: Map<PeerId, PeerState>, k: PeerId)
-    requires m.dom().finite(), !m.contains_key(k),
+    requires !m.contains_key(k),
     ensures waiting_set(m.insert(k, PeerState::Waiting)).len() == waiting_set(m).len() + 1,
 {
     assert(waiting_set(m.insert(k, PeerState::Waiting)) =~= waiting_set(m).insert(k));

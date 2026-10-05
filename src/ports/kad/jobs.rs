@@ -161,10 +161,7 @@ pub(crate) struct PutRecordJob {
     inner: PeriodicJob<vec::IntoIter<Record>>,
 }
 
-/// [port, K2] A reading of the clock: every bounded duration can be added to it.
-pub(crate) open spec fn clock_reading(now: Instant) -> bool {
-    forall|d: Duration| crate::ports::kad::shims::web_time::bounded_dur(d) ==> #[trigger] instant_add_ok(now, d)
-}
+pub(crate) use crate::ports::kad::shims::web_time::clock_reading; // [port, K2]
 
 /// [port, K2] An optional duration that is bounded when present.
 pub(crate) open spec fn bounded_opt(d: Option<Duration>) -> bool {

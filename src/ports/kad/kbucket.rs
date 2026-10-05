@@ -81,6 +81,7 @@ use std::{collections::VecDeque, num::NonZeroUsize, time::Duration};
 use bucket::KBucket;
 pub use bucket::NodeStatus;
 pub use entry::*;
+pub(crate) use key::{axiom_dist_val_injective, axiom_distance_obeys_cmp, dist_val}; // [port, K2, T9-import] the distance's order axioms
 use crate::ports::kad::shims::rand::RngExt;
 use crate::ports::kad::shims::smallvec::SmallVec;
 use crate::ports::kad::shims::web_time::Instant;

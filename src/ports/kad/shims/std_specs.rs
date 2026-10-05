@@ -30,10 +30,20 @@ pub assume_specification[ std::time::Duration::as_secs ](d: &std::time::Duration
 // `HashMap::get_mut` is specified once for the crate, in `ports::raftrs::shims` (an
 // `assume_specification` is global); the kad port uses that one and its `axiom_key_of`.
 
-/// A `HashMap` holds finitely many entries.
-pub broadcast proof fn axiom_hash_map_finite<K, V, S, A: core::alloc::Allocator>(m: std::collections::HashMap<K, V, S, A>)
-    ensures #[trigger] m@.dom().finite(),
-{ admit(); }
+/// `m.get_mut(k)` on a `BTreeMap`, which the pinned vstd does not specify (the rolling one does, so an
+/// `assume_specification` here would clash there); the call sites use this forward (T9-call).
+#[verifier::external_body]
+#[verifier::deprecated_postcondition_mut_ref_style(false)]
+pub fn btree_get_mut<'a, Key: Ord, Value>(m: &'a mut std::collections::BTreeMap<Key, Value>, k: &Key)
+    -> (result: Option<&'a mut Value>)
+    ensures
+        vstd::laws_cmp::obeys_cmp::<Key>() ==> match result {
+            Some(v) => old(m)@.contains_key(*k) && *v == old(m)@[*k] && final(m)@ == old(m)@.insert(*k, *final(v)),
+            None => !old(m)@.contains_key(*k) && final(m)@ == old(m)@,
+        },
+{
+    m.get_mut(k)
+}
 
 #[verifier::external_type_specification]
 #[verifier::external_body]

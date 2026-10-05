@@ -37,6 +37,17 @@ use crate::ports::kad::{
 };
 
 pub(crate) mod disjoint;
+use crate::ports::kad::kbucket::{axiom_distance_obeys_cmp, axiom_dist_val_injective}; // [port, K2]
+use crate::ports::kad::shims::std_specs::abort; // [port, K2]
+use crate::ports::kad::shims::web_time::{bounded_dur, instant_add_ok}; // [port, K2]
+use vstd::prelude::*; // [port, K2]
+
+verus! { // [port, K2] the waiting counter, the progress counter, the result counter and the timeout
+
+broadcast use { // [port, K2]
+    axiom_distance_obeys_cmp, axiom_dist_val_injective,
+};
+
 /// A peer iterator for a dynamically changing list of peers, sorted by increasing
 /// distance to a chosen target.
 #[derive(Debug, Clone)]
@@ -82,52 +93,72 @@ pub struct ClosestPeersIterConfig {
     pub peer_timeout: Duration,
 }
 
-impl Default for ClosestPeersIterConfig {
-    fn default() -> Self {
-        ClosestPeersIterConfig {
-            parallelism: ALPHA_VALUE,
-            num_results: K_VALUE,
-            peer_timeout: Duration::from_secs(10),
-        }
-    }
+/// [port, K2] The peers the iterator is waiting for.
+spec fn waiting_set(m: Map<Distance, Peer>) -> Set<Distance> {
+    m.dom().filter(|d: Distance| m[d].state is Waiting)
+}
+
+/// [port, K2] An answer, a failure or a timeout removes a waiting peer from the waiting set.
+proof fn lemma_unwaited(m: Map<Distance, Peer>, k: Distance, p: Peer)
+    requires m.contains_key(k), m[k].state is Waiting, !(p.state is Waiting),
+    ensures
+        waiting_set(m).len() >= 1,
+        waiting_set(m.insert(k, p)).len() == waiting_set(m).len() - 1,
+{
+    assert(waiting_set(m).contains(k));
+    assert(waiting_set(m.insert(k, p)) =~= waiting_set(m).remove(k));
+}
+
+/// [port, K2] Contacting a peer adds it to the waiting set.
+proof fn lemma_waited(m: Map<Distance, Peer>, k: Distance, p: Peer)
+    requires m.contains_key(k), !(m[k].state is Waiting), p.state is Waiting,
+    ensures waiting_set(m.insert(k, p)).len() == waiting_set(m).len() + 1,
+{
+    assert(!waiting_set(m).contains(k));
+    assert(waiting_set(m.insert(k, p)) =~= waiting_set(m).insert(k));
+}
+
+/// [port, K2] A write that keeps a peer waiting or not waiting keeps the waiting set.
+proof fn lemma_same_waiting(m: Map<Distance, Peer>, k: Distance, p: Peer)
+    requires m.contains_key(k) ==> (m[k].state is Waiting <==> p.state is Waiting),
+        !m.contains_key(k) ==> !(p.state is Waiting),
+    ensures waiting_set(m.insert(k, p)) == waiting_set(m),
+{
+    assert(waiting_set(m.insert(k, p)) =~= waiting_set(m));
 }
 
 impl ClosestPeersIter {
-    /// Creates a new iterator with a default configuration.
-    pub fn new<I>(target: KeyBytes, known_closest_peers: I) -> Self
-    where
-        I: IntoIterator<Item = Key<PeerId>>,
-    {
-        Self::with_config(
-            ClosestPeersIterConfig::default(),
-            target,
-            known_closest_peers,
-        )
+    /// [port, K2] The counters' invariant.
+    pub closed spec fn wf(&self) -> bool {
+        &&& self.num_waiting == waiting_set(self.closest_peers@).len()
+        &&& self.state matches State::Iterating { no_progress } ==> no_progress < self.config.parallelism.get()
+        &&& bounded_dur(self.config.peer_timeout)
     }
 
-    /// Creates a new iterator with the given configuration.
-    pub fn with_config<I, T>(
-        config: ClosestPeersIterConfig,
-        target: T,
-        known_closest_peers: I,
-    ) -> Self
-    where
-        I: IntoIterator<Item = Key<PeerId>>,
-        T: Into<KeyBytes>,
+    // [port, K2, T13-shell] the rest of `with_config` after its generic conversions (the shell is below,
+    // outside `verus!`); the `BTreeMap::from_iter` over the mapped keys becomes the same inserts, in
+    // order, so that a later duplicate replaces an earlier one, as `from_iter` keeps the last
+    pub fn with_config_collected(config: ClosestPeersIterConfig, target: KeyBytes, known: Vec<Key<PeerId>>) -> (r: Self)
+        requires bounded_dur(config.peer_timeout), // [port, K2] contract
+        ensures r.wf(),
     {
-        let target = target.into();
+        let mut closest_peers: BTreeMap<Distance, Peer> = BTreeMap::new();
+        let mut i: usize = 0;
+        while i < known.len()
+            invariant
+                i <= known@.len(),
+                forall|d: Distance| #[trigger] closest_peers@.contains_key(d) ==> !(closest_peers@[d].state is Waiting),
+            decreases known@.len() - i,
+        {
+            let key = known[i];
+            let distance = key.distance(&target);
+            let state = PeerState::NotContacted;
+            proof { lemma_same_waiting(closest_peers@, distance, Peer { key, state }); }
+            closest_peers.insert(distance, Peer { key, state });
+            i += 1;
+        }
 
-        // Initialise the closest peers to start the iterator with.
-        let closest_peers = BTreeMap::from_iter(
-            known_closest_peers
-                .into_iter()
-                .map(|key| {
-                    let distance = key.distance(&target);
-                    let state = PeerState::NotContacted;
-                    (distance, Peer { key, state })
-                })
-                .take(K_VALUE.into()),
-        );
+        proof { assert(waiting_set(closest_peers@) =~= Set::empty()); } // [port, K2]
 
         // The iterator initially makes progress by iterating towards the target.
         let state = State::Iterating { no_progress: 0 };
@@ -157,9 +188,12 @@ impl ClosestPeersIter {
     /// If the iterator is finished, it is not currently waiting for a
     /// result from `peer`, or a result for `peer` has already been reported,
     /// calling this function has no effect and `false` is returned.
-    pub fn on_success<I>(&mut self, peer: &PeerId, closer_peers: I) -> bool
-    where
-        I: IntoIterator<Item = PeerId>,
+    // [port, K2, T13-shell] the body of `on_success` over the collected `closer_peers` (the generic shell
+    // is below, outside `verus!`)
+    #[verifier::exec_allows_no_decreases_clause] // [port, K2] the map iterator is unmeasured here
+    pub fn on_success_collected(&mut self, peer: &PeerId, closer_peers: Vec<PeerId>) -> bool
+        requires old(self).wf(), // [port, K2] contract
+        ensures self.wf(),
     {
         if let State::Finished = self.state {
             return false;
@@ -169,33 +203,50 @@ impl ClosestPeersIter {
         let distance = key.distance(&self.target);
 
         // Mark the peer as succeeded.
-        match self.closest_peers.entry(distance) {
-            Entry::Vacant(..) => return false,
-            Entry::Occupied(mut e) => match e.get().state {
+        // [port, K2, T3] `match self.closest_peers.entry(distance) { Vacant => .., Occupied(mut e) => match
+        // e.get().state { .. e.get_mut().state = .. } }` -> the same lookup through `get_mut`
+        let ghost before = self.closest_peers@;
+        match crate::ports::kad::shims::std_specs::btree_get_mut(&mut self.closest_peers, &distance) { // [port, K2, T9-call]
+            None => return false,
+            Some(e) => match e.state {
                 PeerState::Waiting(..) => {
-                    debug_assert!(self.num_waiting > 0);
+                    proof { lemma_unwaited(before, distance, Peer { key: e.key, state: PeerState::Succeeded }); }
+                    // [port, K2] `debug_assert!` -> `abort` (requires false): the verifier must show it holds
+                    if !(self.num_waiting > 0) { abort("assertion failed: self.num_waiting > 0"); }
                     self.num_waiting -= 1;
-                    e.get_mut().state = PeerState::Succeeded;
+                    e.state = PeerState::Succeeded;
                 }
                 PeerState::Unresponsive => {
-                    e.get_mut().state = PeerState::Succeeded;
+                    e.state = PeerState::Succeeded;
+                    proof { lemma_same_waiting(before, distance, *e); }
                 }
-                PeerState::NotContacted | PeerState::Failed | PeerState::Succeeded => return false,
+                PeerState::NotContacted | PeerState::Failed | PeerState::Succeeded => {
+                    proof { assert(self.closest_peers@ == before); }
+                    return false
+                }
             },
         }
 
         let mut cur_range = distance;
         let num_results = self.config.num_results.get();
         // furthest_peer is the furthest peer in range among the closest_peers
-        let furthest_peer = self
-            .closest_peers
-            .iter()
-            .enumerate()
-            .nth(num_results - 1)
-            .map(|(_, peer)| peer)
-            .or_else(|| self.closest_peers.iter().last());
-        if let Some((dist, _)) = furthest_peer {
-            cur_range = *dist;
+        // [port, K2, T3] `self.closest_peers.iter().enumerate().nth(num_results - 1).map(|(_, peer)| peer)
+        // .or_else(|| self.closest_peers.iter().last())` -> one pass that stops at index `num_results - 1`
+        // and otherwise ends at the last entry; the same entry
+        let mut furthest_peer: Option<Distance> = None;
+        let mut idx: usize = 0;
+        let mut entries = self.closest_peers.iter();
+        while let Some((dist, _)) = entries.next()
+            invariant idx < num_results,
+        {
+            furthest_peer = Some(*dist);
+            if idx == num_results - 1 {
+                break;
+            }
+            idx += 1;
+        }
+        if let Some(dist) = furthest_peer {
+            cur_range = dist;
         }
 
         // Incorporate the reported closer peers into the iterator.
@@ -206,23 +257,35 @@ impl ClosestPeersIter {
         //     2, any of the new peers is closer to the target than any peer seen so far
         //        (i.e. is the first entry after being incorporated)
         let mut progress = self.closest_peers.len() < self.config.num_results.get();
-        for peer in closer_peers {
-            let key = peer.into();
+        // [port, K2, T3] `for peer in closer_peers` (now a `Vec`) -> an index loop
+        let mut i: usize = 0;
+        while i < closer_peers.len()
+            invariant
+                i <= closer_peers@.len(),
+                self.num_waiting == waiting_set(self.closest_peers@).len(),
+                self.state == old(self).state, self.config == old(self).config,
+            decreases closer_peers@.len() - i,
+        {
+            let peer = closer_peers[i];
+            let key: Key<PeerId> = peer.into();
             let distance = self.target.distance(&key);
             let peer = Peer {
                 key,
                 state: PeerState::NotContacted,
             };
 
-            let is_first_insert = match self.closest_peers.entry(distance) {
-                Entry::Occupied(_) => false,
-                Entry::Vacant(entry) => {
-                    entry.insert(peer);
-                    true
-                }
+            // [port, K2, T3] `match self.closest_peers.entry(distance) { Occupied(_) => false, Vacant(entry) =>
+            // { entry.insert(peer); true } }` -> the same test and insert
+            let is_first_insert = if self.closest_peers.contains_key(&distance) {
+                false
+            } else {
+                proof { lemma_same_waiting(self.closest_peers@, distance, peer); }
+                self.closest_peers.insert(distance, peer);
+                true
             };
 
             progress = (is_first_insert && distance < cur_range) || progress;
+            i += 1;
         }
 
         // Update the iterator state.
@@ -258,7 +321,10 @@ impl ClosestPeersIter {
     /// If the iterator is finished, it is not currently waiting for a
     /// result from `peer`, or a result for `peer` has already been reported,
     /// calling this function has no effect and `false` is returned.
-    pub fn on_failure(&mut self, peer: &PeerId) -> bool {
+    pub fn on_failure(&mut self, peer: &PeerId) -> bool
+        requires old(self).wf(), // [port, K2] contract
+        ensures self.wf(),
+    {
         if let State::Finished = self.state {
             return false;
         }
@@ -266,16 +332,26 @@ impl ClosestPeersIter {
         let key = Key::from(*peer);
         let distance = key.distance(&self.target);
 
-        match self.closest_peers.entry(distance) {
-            Entry::Vacant(_) => return false,
-            Entry::Occupied(mut e) => match e.get().state {
+        // [port, K2, T3] `entry` -> `get_mut`, as in `on_success`
+        let ghost before = self.closest_peers@;
+        match crate::ports::kad::shims::std_specs::btree_get_mut(&mut self.closest_peers, &distance) { // [port, K2, T9-call]
+            None => return false,
+            Some(e) => match e.state {
                 PeerState::Waiting(_) => {
-                    debug_assert!(self.num_waiting > 0);
+                    proof { lemma_unwaited(before, distance, Peer { key: e.key, state: PeerState::Failed }); }
+                    // [port, K2] `debug_assert!` -> `abort` (requires false)
+                    if !(self.num_waiting > 0) { abort("assertion failed: self.num_waiting > 0"); }
                     self.num_waiting -= 1;
-                    e.get_mut().state = PeerState::Failed
+                    e.state = PeerState::Failed
                 }
-                PeerState::Unresponsive => e.get_mut().state = PeerState::Failed,
-                PeerState::NotContacted | PeerState::Failed | PeerState::Succeeded => return false,
+                PeerState::Unresponsive => {
+                    e.state = PeerState::Failed;
+                    proof { lemma_same_waiting(before, distance, *e); }
+                }
+                PeerState::NotContacted | PeerState::Failed | PeerState::Succeeded => {
+                    proof { assert(self.closest_peers@ == before); }
+                    return false
+                }
             },
         }
 
@@ -284,6 +360,7 @@ impl ClosestPeersIter {
 
     /// Returns the list of peers for which the iterator is currently waiting
     /// for results.
+    #[verifier::external] // [port, K2] returns `impl Iterator`; not called from verified code yet
     pub fn waiting(&self) -> impl Iterator<Item = &PeerId> {
         self.closest_peers
             .values()
@@ -300,12 +377,17 @@ impl ClosestPeersIter {
     }
 
     /// Returns true if the iterator is waiting for a response from the given peer.
+    #[verifier::external] // [port, K2] reads `waiting`'s iterator
     pub fn is_waiting(&self, peer: &PeerId) -> bool {
         self.waiting().any(|p| peer == p)
     }
 
     /// Advances the state of the iterator, potentially getting a new peer to contact.
-    pub fn next(&mut self, now: Instant) -> PeersIterState<'_> {
+    #[verifier::exec_allows_no_decreases_clause] // [port, K2] the key iterator is unmeasured here
+    pub fn next(&mut self, now: Instant) -> (r: PeersIterState<'_>)
+        requires old(self).wf(), crate::ports::kad::shims::web_time::clock_reading(now), // [port, K2] contract
+        ensures self.wf(),
+    {
         if let State::Finished = self.state {
             return PeersIterState::Finished;
         }
@@ -320,19 +402,60 @@ impl ClosestPeersIter {
         // Check if the iterator is at capacity w.r.t. the allowed parallelism.
         let at_capacity = self.at_capacity();
 
-        for peer in self.closest_peers.values_mut() {
+        // [port, K2, T3] `for peer in self.closest_peers.values_mut()` -> a loop over a snapshot of the
+        // keys (in the same increasing order) that reaches each value through `get_mut` (vstd has no model
+        // of mutable iteration; the raft-rs port's key-snapshot loops). The loop changes no key, so it
+        // visits the same values in the same order. The one branch that returns a borrow of the value
+        // records its key and leaves the loop, and the borrow is taken again below (a borrow returned
+        // from inside a `get_mut` loop is rejected by the borrow checker).
+        let mut keys: Vec<Distance> = Vec::new();
+        let mut key_iter = self.closest_peers.keys();
+        while let Some(k) = key_iter.next() {
+            keys.push(*k);
+        }
+        let mut contacted: Option<Distance> = None;
+        let mut ki: usize = 0;
+        while ki < keys.len()
+            invariant_except_break
+                contacted is None,
+                self.num_waiting <= old(self).num_waiting,
+            invariant
+                ki <= keys@.len(),
+                self.wf(),
+                crate::ports::kad::shims::web_time::clock_reading(now),
+                self.state != State::Finished,
+                !at_capacity ==> old(self).num_waiting < usize::MAX,
+                self.state == old(self).state, self.config == old(self).config,
+                result_counter matches Some(c) ==> c < self.config.num_results.get(),
+                contacted matches Some(k) ==> self.closest_peers@.contains_key(k),
+            decreases keys@.len() - ki,
+        {
+            let ghost before = self.closest_peers@;
+            let k = keys[ki];
+            ki += 1;
+            let peer = match crate::ports::kad::shims::std_specs::btree_get_mut(&mut self.closest_peers, &k) { // [port, K2, T9-call]
+                Some(peer) => peer,
+                None => {
+                    proof { assert(self.closest_peers@ == before); } // [port, K2] nothing was written
+                    continue
+                }
+            };
             match peer.state {
                 PeerState::Waiting(timeout) => {
                     if now >= timeout {
                         // Unresponsive peers no longer count towards the limit for the
                         // bounded parallelism, though they might still be ongoing and
                         // their results can still be delivered to the iterator.
-                        debug_assert!(self.num_waiting > 0);
+                        proof { lemma_unwaited(before, k, Peer { key: peer.key, state: PeerState::Unresponsive }); }
+                        // [port, K2] `debug_assert!` -> `abort` (requires false)
+                        if !(self.num_waiting > 0) { abort("assertion failed: self.num_waiting > 0"); }
                         self.num_waiting -= 1;
-                        peer.state = PeerState::Unresponsive
+                        peer.state = PeerState::Unresponsive;
+                        proof { assert(self.closest_peers@ == before.insert(k, Peer { key: before[k].key, state: PeerState::Unresponsive })); } // [port, K2]
                     } else if at_capacity {
                         // The iterator is still waiting for a result from a peer and is
                         // at capacity w.r.t. the maximum number of peers being waited on.
+                        proof { assert(self.closest_peers@ == before); } // [port, K2] nothing was written
                         return PeersIterState::WaitingAtCapacity;
                     } else {
                         // The iterator is still waiting for a result from a peer and the
@@ -340,10 +463,12 @@ impl ClosestPeersIter {
                         // the iterator is not yet done, regardless of already successful
                         // queries to peers farther from the target.
                         result_counter = None;
+                        proof { assert(self.closest_peers@ == before); } // [port, K2] nothing was written
                     }
                 }
 
                 PeerState::Succeeded => {
+                    proof { assert(self.closest_peers@ == before); } // [port, K2] nothing was written
                     if let Some(ref mut cnt) = result_counter {
                         *cnt += 1;
                         // If `num_results` successful results have been delivered for the
@@ -358,17 +483,30 @@ impl ClosestPeersIter {
                 PeerState::NotContacted => {
                     if !at_capacity {
                         let timeout = now + self.config.peer_timeout;
+                        proof { lemma_waited(before, k, Peer { key: peer.key, state: PeerState::Waiting(timeout) }); }
                         peer.state = PeerState::Waiting(timeout);
+                        proof { assert(self.closest_peers@ == before.insert(k, Peer { key: before[k].key, state: PeerState::Waiting(timeout) })); } // [port, K2]
                         self.num_waiting += 1;
-                        return PeersIterState::Waiting(Some(Cow::Borrowed(peer.key.preimage())));
+                        // [port, K2, T3] `return PeersIterState::Waiting(Some(Cow::Borrowed(peer.key.preimage())))`
+                        // -> leave with the key; the same return follows the loop
+                        contacted = Some(k);
+                        break;
                     } else {
+                        proof { assert(self.closest_peers@ == before); } // [port, K2] nothing was written
                         return PeersIterState::WaitingAtCapacity;
                     }
                 }
 
                 PeerState::Unresponsive | PeerState::Failed => {
                     // Skip over unresponsive or failed peers.
+                    proof { assert(self.closest_peers@ == before); } // [port, K2] nothing was written
                 }
+            }
+        }
+        if let Some(k) = contacted {
+            match self.closest_peers.get(&k) {
+                Some(peer) => return PeersIterState::Waiting(Some(Cow::Borrowed(peer.key.preimage()))),
+                None => abort("the contacted peer is in the map"), // [port, K2] unreachable: the key was just written
             }
         }
 
@@ -396,6 +534,7 @@ impl ClosestPeersIter {
     }
 
     /// Consumes the iterator, returning the closest peers.
+    #[verifier::external] // [port, K2] returns `impl Iterator`; not called from verified code yet
     pub fn into_result(self) -> impl Iterator<Item = PeerId> {
         self.closest_peers
             .into_values()
@@ -415,7 +554,11 @@ impl ClosestPeersIter {
     /// are allowed. This is a slightly more permissive variant of the
     /// requirement that the initiator "resends the FIND_NODE to all of the
     /// k closest nodes it has not already queried".
-    fn at_capacity(&self) -> bool {
+    fn at_capacity(&self) -> (r: bool)
+        ensures // [port, K2] contract
+            !r ==> self.state != State::Finished,
+            !r ==> self.num_waiting < usize::MAX,
+    {
         match self.state {
             State::Stalled => {
                 self.num_waiting
@@ -500,6 +643,61 @@ enum PeerState {
     ///
     /// This is a final state, reached as a result of a call to `on_success`.
     Succeeded,
+}
+
+} // verus! [port, K2]
+
+impl ClosestPeersIter { // [port, K2, T13-shell]
+    /// Creates a new iterator with a default configuration.
+    pub fn new<I>(target: KeyBytes, known_closest_peers: I) -> Self
+    where
+        I: IntoIterator<Item = Key<PeerId>>,
+    {
+        Self::with_config(
+            ClosestPeersIterConfig::default(),
+            target,
+            known_closest_peers,
+        )
+    }
+
+    /// Creates a new iterator with the given configuration.
+    pub fn with_config<I, T>(
+        config: ClosestPeersIterConfig,
+        target: T,
+        known_closest_peers: I,
+    ) -> Self
+    where
+        I: IntoIterator<Item = Key<PeerId>>,
+        T: Into<KeyBytes>,
+    {
+        let target = target.into();
+
+        // Initialise the closest peers to start the iterator with.
+        // [port, K2, T13-shell] the keys are taken here (the map to `(distance, Peer)` is pure, so it commutes
+        // with `take`) and the map is built by `with_config_collected`
+        let known = known_closest_peers.into_iter().take(K_VALUE.into()).collect::<Vec<_>>();
+
+        Self::with_config_collected(config, target, known)
+    }
+
+    /// Callback for delivering the result of a successful request to a peer.
+    pub fn on_success<I>(&mut self, peer: &PeerId, closer_peers: I) -> bool
+    where
+        I: IntoIterator<Item = PeerId>,
+    {
+        let closer_peers = closer_peers.into_iter().collect::<Vec<_>>();
+        self.on_success_collected(peer, closer_peers)
+    }
+}
+
+impl Default for ClosestPeersIterConfig {
+    fn default() -> Self {
+        ClosestPeersIterConfig {
+            parallelism: ALPHA_VALUE,
+            num_results: K_VALUE,
+            peer_timeout: Duration::from_secs(10),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -54,6 +54,11 @@ impl Instant {
 
 /// The length of a duration, in the same units as `ticks`.
 pub uninterp spec fn dur_ticks(d: Duration) -> nat;
+
+/// A reading of the clock: every bounded duration can be added to it (what `now()` ensures).
+pub open spec fn clock_reading(now: Instant) -> bool {
+    forall|d: Duration| bounded_dur(d) ==> #[trigger] instant_add_ok(now, d)
+}
 /// `i + d`, when representable.
 pub uninterp spec fn instant_add(i: Instant, d: Duration) -> Instant;
 /// `i + d` is representable (std panics otherwise: "overflow when adding duration to instant").

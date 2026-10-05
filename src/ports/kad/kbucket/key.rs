@@ -83,7 +83,7 @@ impl<T> Key<T> {
     }
 
     /// Computes the distance of the keys according to the XOR metric.
-    #[verifier::external] // [port, K2] not yet verified
+    #[verifier::external_body] // [port, K2] the XOR metric is computed outside the verifier (signature-level)
     pub fn distance<U>(&self, other: &U) -> Distance
     where
         U: AsRef<KeyBytes>,
@@ -122,12 +122,20 @@ impl<const S: usize> From<Multihash<S>> for Key<Multihash<S>> {
     }
 }
 
+verus! { // [port, K2]
+// [port, K2] vstd's `From` extension: this impl is specified by its own `ensures`
+impl vstd::std_specs::convert::FromSpecImpl<PeerId> for Key<PeerId> {
+    open spec fn obeys_from_spec() -> bool { false }
+    uninterp spec fn from_spec(p: PeerId) -> Key<PeerId>;
+}
 impl From<PeerId> for Key<PeerId> {
+    #[verifier::external_body] // [port, K2] hashes the peer id (SHA-256, a shim)
     fn from(p: PeerId) -> Self {
         let bytes = KeyBytes(Sha256::digest(p.to_bytes()));
         Key { preimage: p, bytes }
     }
 }
+} // verus! [port, K2]
 
 impl From<Vec<u8>> for Key<Vec<u8>> {
     fn from(b: Vec<u8>) -> Self {
@@ -168,6 +176,81 @@ verus! { // [port, K2]
 pub struct KeyBytes(Array<u8, U32>);
 } // verus! [port, K2]
 
+verus! { // [port, K2]
+impl KeyBytes {
+    /// Computes the distance of the keys according to the XOR metric.
+    #[verifier::external_body] // [port, K2] the XOR metric is computed outside the verifier (signature-level)
+    pub fn distance<U>(&self, other: &U) -> Distance
+    where
+        U: AsRef<KeyBytes>,
+    {
+        let a = U256::from_big_endian(self.0.as_slice());
+        let b = U256::from_big_endian(other.as_ref().0.as_slice());
+        Distance(a ^ b)
+    }
+}
+
+/// A distance between two keys in the DHT keyspace.
+// [port, K2, T9-derive] opaque to the verifier; `PartialEq`, `Eq`, `PartialOrd`, `Ord` are the derived
+// comparisons of the `U256`, written out with their specification (below); `Default` moves outside
+#[verifier::external_body]
+#[derive(Copy, Clone, Debug)]
+pub struct Distance(pub U256);
+
+/// [port, K2] The distance as an integer (the `U256`'s value).
+pub uninterp spec fn dist_val(d: Distance) -> nat;
+
+/// [port, K2] Trusted: a distance is its integer value.
+pub broadcast proof fn axiom_dist_val_injective(a: Distance, b: Distance)
+    ensures #[trigger] dist_val(a) == #[trigger] dist_val(b) ==> a == b,
+{ admit(); }
+
+/// [port, K2] The order of the integer values.
+pub open spec fn dist_cmp(a: Distance, b: Distance) -> std::cmp::Ordering {
+    if dist_val(a) < dist_val(b) { std::cmp::Ordering::Less }
+    else if dist_val(a) == dist_val(b) { std::cmp::Ordering::Equal }
+    else { std::cmp::Ordering::Greater }
+}
+
+impl vstd::std_specs::cmp::PartialEqSpecImpl for Distance {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &Distance) -> bool { dist_val(*self) == dist_val(*other) }
+}
+impl vstd::std_specs::cmp::PartialOrdSpecImpl for Distance {
+    open spec fn obeys_partial_cmp_spec() -> bool { true }
+    open spec fn partial_cmp_spec(&self, other: &Distance) -> Option<std::cmp::Ordering> {
+        Some(dist_cmp(*self, *other))
+    }
+}
+impl vstd::std_specs::cmp::OrdSpecImpl for Distance {
+    open spec fn obeys_cmp_spec() -> bool { true }
+    open spec fn cmp_spec(&self, other: &Distance) -> std::cmp::Ordering { dist_cmp(*self, *other) }
+}
+impl PartialEq for Distance {
+    #[verifier::external_body]
+    fn eq(&self, other: &Distance) -> (r: bool) { self.0 == other.0 }
+}
+impl Eq for Distance {}
+impl PartialOrd for Distance {
+    #[verifier::external_body]
+    fn partial_cmp(&self, other: &Distance) -> (r: Option<std::cmp::Ordering>) { self.0.partial_cmp(&other.0) }
+}
+impl Ord for Distance {
+    #[verifier::external_body]
+    fn cmp(&self, other: &Distance) -> (r: std::cmp::Ordering) { self.0.cmp(&other.0) }
+}
+
+/// [port, K2] Trusted: the comparisons above are a total order (the integer order), as vstd's laws ask
+/// of a `BTreeMap` key.
+pub broadcast proof fn axiom_distance_obeys_cmp()
+    ensures #[trigger] vstd::laws_cmp::obeys_cmp::<Distance>(),
+{ admit(); }
+} // verus! [port, K2]
+
+impl Default for Distance { // [port, K2, T9-derive]
+    fn default() -> Distance { Distance(U256::default()) }
+}
+
 impl KeyBytes {
     /// Creates a new key in the DHT keyspace by running the given
     /// value through a random oracle.
@@ -176,16 +259,6 @@ impl KeyBytes {
         T: Borrow<[u8]>,
     {
         KeyBytes(Sha256::digest(value.borrow()))
-    }
-
-    /// Computes the distance of the keys according to the XOR metric.
-    pub fn distance<U>(&self, other: &U) -> Distance
-    where
-        U: AsRef<KeyBytes>,
-    {
-        let a = U256::from_big_endian(self.0.as_slice());
-        let b = U256::from_big_endian(other.as_ref().0.as_slice());
-        Distance(a ^ b)
     }
 
     /// Returns the uniquely determined key with the given distance to `self`.
@@ -204,10 +277,6 @@ impl AsRef<KeyBytes> for KeyBytes {
         self
     }
 }
-
-/// A distance between two keys in the DHT keyspace.
-#[derive(Copy, Clone, PartialEq, Eq, Default, PartialOrd, Ord, Debug)]
-pub struct Distance(pub U256);
 
 impl Distance {
     /// Returns the integer part of the base 2 logarithm of the [`Distance`].
