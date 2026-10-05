@@ -159,7 +159,8 @@ question).
 | KAD-02 | `EndStep` cancels the step's requests | the late reply's `rpc` is no longer pending, yet the code changes the next step's state | caught if the code's stream identity is coupled to `rpc` |
 | KAD-07 | `StartProviding`: success means provided | the output coupling of `start_providing`'s result | likely caught |
 | KAD-03 | `ReportPut`: failure only below the quorum over distinct targets | the guard of the failure report | caught only if `put_record_to` is in the port |
-| KAD-08, KAD-09, KAD-10 | none at the abstract level (a set of peers, a set of addresses, query statistics) | at most a functional contract, or the later `Remove` of an address whose output differs | not expected; reported as functional-contract findings |
+| KAD-08 | `ServeFindNode` / `ServeGet`: the closer peers are distinct (`closest_reply`, added in K0b) | the emission of a reply that lists the same peer twice | caught at the abstract level, contrary to the first estimate; still unreachable in practice (synthetic hash geometry) |
+| KAD-09, KAD-10 | none at the abstract level (a set of addresses, query statistics) | at most a functional contract, or the later `Remove` of an address whose output differs | not expected; reported as functional-contract findings |
 
 ### 3.4 Theorems
 
