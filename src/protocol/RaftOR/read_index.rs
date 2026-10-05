@@ -48,10 +48,12 @@ verus! {
         choose |j: int| 0 <= j < reads.len() && (#[trigger] reads[j]).ctx == ctx
     }
 
-    /// `voter` acknowledged the read with context `ctx`.
-    pub open spec fn read_acked(reads: Seq<LReadReq>, ctx: int, voter: int) -> Seq<LReadReq> {
+    /// `voter` acknowledged the reads at positions `lo..=hi` ([S7, RaftOR] a
+    /// prefix of the queue up to the probed read: an acknowledgement sent
+    /// after the probed read was queued was sent after every earlier read too).
+    pub open spec fn read_acked_range(reads: Seq<LReadReq>, lo: int, hi: int, voter: int) -> Seq<LReadReq> {
         Seq::new(reads.len(), |j: int|
-            if reads[j].ctx == ctx { LReadReq { acks: reads[j].acks.insert(voter), ..reads[j] } } else { reads[j] })
+            if lo <= j <= hi { LReadReq { acks: reads[j].acks.insert(voter), ..reads[j] } } else { reads[j] })
     }
 
     /// The pending read with context `ctx` has a quorum of acknowledgements.
@@ -101,20 +103,36 @@ verus! {
         s.commit_index > 0 && s.log[s.commit_index - 1].term == s.current_term
     }
 
+    /// [S7, RaftOR] A read index: a position of the leader's log at or above
+    /// its commit index whose entry has the leader's term (openraft
+    /// `get_read_log_id`: the larger of the blank entry's id and the committed
+    /// id, possibly uncommitted; raft-rs: the commit index, after
+    /// `commit_to_current_term`, which is the `read_index == s.commit_index`
+    /// case).
+    pub open spec fn read_index_ok(s: LState, read_index: int) -> bool {
+        &&& 0 < read_index
+        &&& s.commit_index <= read_index <= s.log.len()
+        &&& s.log[read_index - 1].term == s.current_term
+    }
+
     /// A read request (raft-rs MsgReadIndex at the leader: local, or forwarded
-    /// by `origin`) is queued with the current commit index as its read index
-    /// and the leader's own acknowledgement. A context names one read per
-    /// leader term (raft-rs: the caller's contract).
+    /// by `origin`) is queued with its read index ([S7, RaftOR] any position
+    /// at or above the commit index holding an entry of the leader's term,
+    /// `read_index_ok`; a forwarded read keeps raft-rs's commit index, since
+    /// its answer is adopted as a commit position by the follower,
+    /// LLearnCommit) and the leader's own acknowledgement. A context names one
+    /// read per leader term (raft-rs: the caller's contract).
     pub open spec fn LReadRequest(
         s: LState, s_: LState, c: LConstants,
-        ctx: int, has_origin: bool, origin: int, sent_packets: Seq<LRaftMessage>,
+        ctx: int, read_index: int, has_origin: bool, origin: int, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         let req = LReadReq {
-            ctx: ctx, read_index: s.commit_index, has_origin: has_origin, origin: origin,
+            ctx: ctx, read_index: read_index, has_origin: has_origin, origin: origin,
             acks: Set::<int>::empty().insert(c.my_id),
         };
         &&& s.role is Leader
-        &&& committed_at_current_term(s)
+        &&& read_index_ok(s, read_index)
+        &&& (has_origin ==> read_index == s.commit_index)
         &&& ctx != 0   // 0 is "no context" on an append (raft-rs: an empty context)
         &&& !read_ctxs(s.pending_reads).contains(ctx)
         &&& !s.served_ctxs.contains(ctx)
@@ -124,16 +142,22 @@ verus! {
     }
 
     /// The leader counts an echo for a pending read at its term (raft-rs
-    /// ReadOnly::recv_ack; the echo rides an AppendResponse, `read_ctx`).
+    /// ReadOnly::recv_ack; the echo rides an AppendResponse, `read_ctx`), and
+    /// [S7, RaftOR] for any run of earlier pending reads ending at it
+    /// (positions `lo..=pos(ctx)`: openraft's leader clock records, per
+    /// follower, the sending time of the last acknowledged RPC, and a read is
+    /// satisfied by a quorum of acknowledgements of RPCs sent after it was
+    /// queued; raft-rs is `lo == pos(ctx)`).
     pub open spec fn LReadRecvAck(
         s: LState, s_: LState, c: LConstants,
-        ack_term: int, ctx: int, voter: int, sent_packets: Seq<LRaftMessage>,
+        ack_term: int, ctx: int, voter: int, lo: int, sent_packets: Seq<LRaftMessage>,
     ) -> bool {
         &&& s.role is Leader
         &&& ack_term == s.current_term
         &&& c.servers.contains(voter)
         &&& read_ctxs(s.pending_reads).contains(ctx)
-        &&& s_ == (LState { pending_reads: read_acked(s.pending_reads, ctx, voter), ..s })
+        &&& 0 <= lo <= read_pos(s.pending_reads, ctx)
+        &&& s_ == (LState { pending_reads: read_acked_range(s.pending_reads, lo, read_pos(s.pending_reads, ctx), voter), ..s })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
@@ -218,20 +242,20 @@ verus! {
     }
 
     /// Acknowledging keeps the queue's shape.
-    pub proof fn lemma_read_acked_shape(reads: Seq<LReadReq>, ctx: int, voter: int)
+    pub proof fn lemma_read_acked_shape(reads: Seq<LReadReq>, lo: int, hi: int, voter: int)
         ensures
-            read_acked(reads, ctx, voter).len() == reads.len(),
-            forall |j: int| #![trigger read_acked(reads, ctx, voter)[j]] 0 <= j < reads.len() ==> {
-                let r = read_acked(reads, ctx, voter)[j];
+            read_acked_range(reads, lo, hi, voter).len() == reads.len(),
+            forall |j: int| #![trigger read_acked_range(reads, lo, hi, voter)[j]] 0 <= j < reads.len() ==> {
+                let r = read_acked_range(reads, lo, hi, voter)[j];
                 &&& r.ctx == reads[j].ctx
                 &&& r.read_index == reads[j].read_index
                 &&& r.has_origin == reads[j].has_origin
                 &&& r.origin == reads[j].origin
-                &&& r.acks == (if reads[j].ctx == ctx { reads[j].acks.insert(voter) } else { reads[j].acks })
+                &&& r.acks == (if lo <= j <= hi { reads[j].acks.insert(voter) } else { reads[j].acks })
             },
-            read_ctxs(read_acked(reads, ctx, voter)) == read_ctxs(reads),
+            read_ctxs(read_acked_range(reads, lo, hi, voter)) == read_ctxs(reads),
     {
-        lemma_read_ctxs_same(reads, read_acked(reads, ctx, voter));
+        lemma_read_ctxs_same(reads, read_acked_range(reads, lo, hi, voter));
     }
 
     /// Queues with the same contexts position by position have the same context set.
@@ -362,35 +386,35 @@ verus! {
     }
 
     pub proof fn lemma_read_request_origin(
-        s: LState, s_: LState, c: LConstants, ctx: int, has_origin: bool, origin: int, sent: Seq<LRaftMessage>, x: int,
+        s: LState, s_: LState, c: LConstants, ctx: int, read_index: int, has_origin: bool, origin: int, sent: Seq<LRaftMessage>, x: int,
     )
-        requires LReadRequest(s, s_, c, ctx, has_origin, origin, sent), 0 <= x < sent.len(),
+        requires LReadRequest(s, s_, c, ctx, read_index, has_origin, origin, sent), 0 <= x < sent.len(),
         ensures sent[x] is ReadIndexResp, c.servers.contains(sent[x]->ReadIndexResp_origin),
     {
         // a request sends nothing
     }
 
     pub proof fn lemma_read_recv_ack_origin(
-        s: LState, s_: LState, c: LConstants, ack_term: int, ctx: int, voter: int, sent: Seq<LRaftMessage>, x: int,
+        s: LState, s_: LState, c: LConstants, ack_term: int, ctx: int, voter: int, lo: int, sent: Seq<LRaftMessage>, x: int,
     )
-        requires LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent), 0 <= x < sent.len(),
+        requires LReadRecvAck(s, s_, c, ack_term, ctx, voter, lo, sent), 0 <= x < sent.len(),
         ensures sent[x] is ReadIndexResp, c.servers.contains(sent[x]->ReadIndexResp_origin),
     {
         // an echo count sends nothing
     }
 
     pub proof fn lemma_read_request_sends(
-        s: LState, s_: LState, c: LConstants, ctx: int, has_origin: bool, origin: int, sent: Seq<LRaftMessage>, x: int,
+        s: LState, s_: LState, c: LConstants, ctx: int, read_index: int, has_origin: bool, origin: int, sent: Seq<LRaftMessage>, x: int,
     )
-        requires LReadRequest(s, s_, c, ctx, has_origin, origin, sent), 0 <= x < sent.len(),
+        requires LReadRequest(s, s_, c, ctx, read_index, has_origin, origin, sent), 0 <= x < sent.len(),
         ensures sent[x] is ReadIndexResp,
     {
     }
 
     pub proof fn lemma_read_recv_ack_sends(
-        s: LState, s_: LState, c: LConstants, ack_term: int, ctx: int, voter: int, sent: Seq<LRaftMessage>, x: int,
+        s: LState, s_: LState, c: LConstants, ack_term: int, ctx: int, voter: int, lo: int, sent: Seq<LRaftMessage>, x: int,
     )
-        requires LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent), 0 <= x < sent.len(),
+        requires LReadRecvAck(s, s_, c, ack_term, ctx, voter, lo, sent), 0 <= x < sent.len(),
         ensures sent[x] is ReadIndexResp,
     {
     }

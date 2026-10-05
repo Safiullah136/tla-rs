@@ -43,8 +43,8 @@ verus! {
         ShareCommit { commit: int, commit_term: int },
         /// [A8] ReadIndex: the request (spontaneous) and the leader's count of
         /// an echo (the AppendResponse carrying a read context).
-        ReadRequest { ctx: int, has_origin: bool, origin: int },
-        ReadRecvAck { pkt: LRaftPacket, term: int, ctx: int, voter: int },
+        ReadRequest { ctx: int, read_index: int, has_origin: bool, origin: int },
+        ReadRecvAck { pkt: LRaftPacket, term: int, ctx: int, voter: int, lo: int },
         /// The leader answers the reads up to `ctx` (spontaneous).
         ReadAnswer { ctx: int },
         /// [A13] A read answer taken by its addressee: no state change.
@@ -199,14 +199,14 @@ verus! {
                         follower as u64, new_next as u64, sent)
             },
             StepKind::ShareCommit { commit, commit_term } => LShareCommit(s, s_, c, commit, commit_term, sent),
-            StepKind::ReadRequest { ctx, has_origin, origin } => LReadRequest(s, s_, c, ctx, has_origin, origin, sent),
-            StepKind::ReadRecvAck { pkt, term, ctx, voter } => {
+            StepKind::ReadRequest { ctx, read_index, has_origin, origin } => LReadRequest(s, s_, c, ctx, read_index, has_origin, origin, sent),
+            StepKind::ReadRecvAck { pkt, term, ctx, voter, lo } => {
                 &&& pkt.msg is AppendResponse
                 &&& pkt.msg->AppendResponse_term == term
                 &&& pkt.msg->AppendResponse_follower == voter
                 &&& pkt.msg->AppendResponse_read_ctx == ctx
                 &&& ctx != 0
-                &&& LReadRecvAck(s, s_, c, term, ctx, voter, sent)
+                &&& LReadRecvAck(s, s_, c, term, ctx, voter, lo, sent)
             },
             StepKind::ReadAnswer { ctx } => LReadAnswer(s, s_, c, ctx, sent),
             StepKind::TakeReadAnswer { pkt } => {
@@ -328,9 +328,10 @@ verus! {
             LRaftMessage::AppendResponse { term, success, match_index, follower, read_ctx } => {
                 if LStepDown(s, s_, c, term, sent) {
                     StepKind::StepDown { pkt, new_term: term }
-                } else if LReadRecvAck(s, s_, c, term, read_ctx, follower, sent) && read_ctx != 0 {
+                } else if (exists |lo: int| LReadRecvAck(s, s_, c, term, read_ctx, follower, lo, sent)) && read_ctx != 0 {
                     // [A8] the echo the answer carries, counted by the leader
-                    StepKind::ReadRecvAck { pkt, term, ctx: read_ctx, voter: follower }
+                    let lo = choose |lo: int| LReadRecvAck(s, s_, c, term, read_ctx, follower, lo, sent);
+                    StepKind::ReadRecvAck { pkt, term, ctx: read_ctx, voter: follower, lo }
                 } else if exists |f: u64, nmi: u64|
                         LHandleAppendResponse(s, s_, c, term, success, match_index, follower, f, nmi, sent)
                         && f as int == follower && nmi as int == match_index
@@ -421,9 +422,9 @@ verus! {
                 let k = StepKind::ShareCommit { commit: cm, commit_term: ct };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
-            } else if exists |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent) {
-                let (ctx, ho, o) = choose |ctx: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ho, o, sent);
-                let k = StepKind::ReadRequest { ctx, has_origin: ho, origin: o };
+            } else if exists |ctx: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ri, ho, o, sent) {
+                let (ctx, ri, ho, o) = choose |ctx: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ri, ho, o, sent);
+                let k = StepKind::ReadRequest { ctx, read_index: ri, has_origin: ho, origin: o };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             } else if exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent) {

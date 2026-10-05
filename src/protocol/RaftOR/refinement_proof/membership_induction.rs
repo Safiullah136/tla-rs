@@ -709,11 +709,11 @@ verus! {
         let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
         match st.kind {
             StepKind::SendAppend { .. } => {},
-            StepKind::ReadRequest { ctx, has_origin, origin } => {
-                lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, i);
+            StepKind::ReadRequest { ctx, read_index, has_origin, origin } => {
+                lemma_read_request_sends(s, s_, c, ctx, read_index, has_origin, origin, st.sent, i);
             },
-            StepKind::ReadRecvAck { term, ctx, voter, .. } => {
-                lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, st.sent, i);
+            StepKind::ReadRecvAck { term, ctx, voter, lo, .. } => {
+                lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, lo, st.sent, i);
             },
             StepKind::ReadAnswer { ctx } => {
                 lemma_read_answer_sends(s, s_, c, ctx, st.sent, i);

@@ -123,11 +123,12 @@ verus! {
             let c = st_c(ds, st);
             let ctx = st.kind->ReadRequest_ctx;
             let req = LReadReq {
-                ctx: ctx, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
+                ctx: ctx, read_index: st.kind->ReadRequest_read_index, has_origin: st.kind->ReadRequest_has_origin,
                 origin: st.kind->ReadRequest_origin, acks: Set::<int>::empty().insert(st.server_id),
             };
             &&& s.role is Leader
-            &&& committed_at_current_term(s)
+            &&& read_index_ok(s, st.kind->ReadRequest_read_index)
+            &&& (st.kind->ReadRequest_has_origin ==> st.kind->ReadRequest_read_index == s.commit_index)
             &&& !read_ctxs(s.pending_reads).contains(ctx)
             &&& !s.served_ctxs.contains(ctx)
             &&& (forall |j: int| #![trigger s.pending_reads[j]] 0 <= j < s.pending_reads.len() ==> s.pending_reads[j].ctx != ctx)
@@ -142,10 +143,10 @@ verus! {
         let ctx = st.kind->ReadRequest_ctx;
         assert(c.my_id == sid);
         let req = LReadReq {
-            ctx: ctx, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
+            ctx: ctx, read_index: st.kind->ReadRequest_read_index, has_origin: st.kind->ReadRequest_has_origin,
             origin: st.kind->ReadRequest_origin, acks: Set::<int>::empty().insert(sid),
         };
-        assert(LReadRequest(s, s_, c, ctx, st.kind->ReadRequest_has_origin, st.kind->ReadRequest_origin, st.sent));
+        assert(LReadRequest(s, s_, c, ctx, st.kind->ReadRequest_read_index, st.kind->ReadRequest_has_origin, st.kind->ReadRequest_origin, st.sent));
         let reads = s.pending_reads.push(req);
         lemma_read_ctxs_contains(s.pending_reads, ctx);
         lemma_read_ctxs_push(s.pending_reads, req);
@@ -170,6 +171,8 @@ verus! {
             let c = st_c(ds, st);
             let ctx = st.kind->ReadRecvAck_ctx;
             let voter = st.kind->ReadRecvAck_voter;
+            let lo = st.kind->ReadRecvAck_lo;
+        let lo = st.kind->ReadRecvAck_lo;
             let pkt = st.kind->ReadRecvAck_pkt;
             &&& s.role is Leader
             &&& st.kind->ReadRecvAck_term == s.current_term
@@ -183,8 +186,8 @@ verus! {
             &&& pkt.msg->AppendResponse_term == s.current_term
             &&& pkt.msg->AppendResponse_read_ctx == ctx
             &&& pkt.msg->AppendResponse_follower == voter
-            &&& settle_facts(s, s_, c, read_acked(s.pending_reads, ctx, voter), ctx, st.sent, false)
-            &&& read_pos(read_acked(s.pending_reads, ctx, voter), ctx) == read_pos(s.pending_reads, ctx)
+            &&& settle_facts(s, s_, c, read_acked_range(s.pending_reads, lo, read_pos(s.pending_reads, ctx), voter), ctx, st.sent, false)
+            &&& read_pos(read_acked_range(s.pending_reads, lo, read_pos(s.pending_reads, ctx), voter), ctx) == read_pos(s.pending_reads, ctx)
         }),
     {
         let s = st_s(ds, st);
@@ -193,13 +196,14 @@ verus! {
         let sid = st.server_id;
         let ctx = st.kind->ReadRecvAck_ctx;
         let voter = st.kind->ReadRecvAck_voter;
-        assert(LReadRecvAck(s, s_, c, st.kind->ReadRecvAck_term, ctx, voter, st.sent));
+        let lo = st.kind->ReadRecvAck_lo;
+        assert(LReadRecvAck(s, s_, c, st.kind->ReadRecvAck_term, ctx, voter, lo, st.sent));
         vstd::set_lib::lemma_int_range(0, ds.num_servers);
         assert(c.servers.contains(voter));
         assert(0 <= voter < ds.num_servers);
         lemma_read_pos(s.pending_reads, ctx);
-        let reads = read_acked(s.pending_reads, ctx, voter);
-        lemma_read_acked_shape(s.pending_reads, ctx, voter);
+        let reads = read_acked_range(s.pending_reads, lo, read_pos(s.pending_reads, ctx), voter);
+        lemma_read_acked_shape(s.pending_reads, lo, read_pos(s.pending_reads, ctx), voter);
         assert forall |j: int, j2: int| #![trigger reads[j], reads[j2]]
             0 <= j < reads.len() && 0 <= j2 < reads.len() && j != j2 implies reads[j].ctx != reads[j2].ctx by {
             assert(pending_read_ok(ds, sid, s, j));
@@ -348,12 +352,12 @@ verus! {
                 assert(p.msg == LRaftMessage::AppendResponse { term: term, success: true, match_index: 0int, follower: c.my_id, read_ctx: read_ctx });
                 assert(c.my_id == sid);
             },
-            StepKind::ReadRequest { ctx, has_origin, origin } => {
-                lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, x);
+            StepKind::ReadRequest { ctx, read_index, has_origin, origin } => {
+                lemma_read_request_sends(s, s_, c, ctx, read_index, has_origin, origin, st.sent, x);
                 assert(false);
             },
-            StepKind::ReadRecvAck { term, ctx, voter, .. } => {
-                lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, st.sent, x);
+            StepKind::ReadRecvAck { term, ctx, voter, lo, .. } => {
+                lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, lo, st.sent, x);
                 assert(false);
             },
             StepKind::ReadAnswer { ctx } => {
@@ -508,12 +512,12 @@ verus! {
                 assert(x == 0);
                 assert(p.msg->AppendEntries_read_ctx == read_ctx);
             },
-            StepKind::ReadRequest { ctx, has_origin, origin } => {
-                lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, x);
+            StepKind::ReadRequest { ctx, read_index, has_origin, origin } => {
+                lemma_read_request_sends(s, s_, c, ctx, read_index, has_origin, origin, st.sent, x);
                 assert(false);
             },
-            StepKind::ReadRecvAck { term, ctx, voter, .. } => {
-                lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, st.sent, x);
+            StepKind::ReadRecvAck { term, ctx, voter, lo, .. } => {
+                lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, lo, st.sent, x);
                 assert(false);
             },
             StepKind::ReadAnswer { ctx } => {
@@ -572,14 +576,16 @@ verus! {
 
     /// When commit_log runs past such a leader's commit index, the term
     /// whose record reached commit_log's length is a later one.
-    pub proof fn lemma_blocker(ds: RaftDistributedState, i: int)
+    /// [S7, RaftOR] stated for a read index `r` (an entry of the leader's term at
+    /// or above its commit index): raft-rs's case is `r == commit_index`.
+    pub proof fn lemma_blocker(ds: RaftDistributedState, i: int, r: int)
         requires
             WellFormedRaftDistributed(ds), 0 <= i < ds.num_servers,
             ds.server_states[i].role is Leader,
-            committed_at_current_term(ds.server_states[i]),
+            read_index_ok(ds.server_states[i], r),
             LeadersOwnTermLogs(ds), TermLogsWellFormed(ds), ServerCommitPrefix(ds), LeaderCompletenessGhost(ds),
             CommitLogOk(ds),
-            ds.commit_log.len() > ds.server_states[i].commit_index,
+            ds.commit_log.len() > r,
         ensures ({
             let b = blocker_of(ds, ds.server_states[i]);
             &&& b > ds.server_states[i].current_term
@@ -590,19 +596,20 @@ verus! {
         let s = ds.server_states[i];
         let t = s.current_term;
         let ci = s.commit_index;
-        lemma_leader_commit_recorded(ds, i);
+        assert(ds.term_log.dom().contains(t) && ds.term_log[t] == s.log);
+        assert(ds.term_commit[t] <= ci);
+        assert(ds.commit_log.len() > ci);
         assert(ds.commit_log.len() > 0);
         assert(exists |t2: int| #![trigger ds.term_log.dom().contains(t2)]
             ds.term_log.dom().contains(t2) && ds.term_commit[t2] == ds.commit_log.len());
         let b = blocker_of(ds, s);
         assert(ds.term_log.dom().contains(b) && ds.term_commit[b] == ds.commit_log.len());
         if b == t {
-            assert(ds.term_commit[t] <= ci);
             assert(false);
         } else if b < t {
             assert(prefix_eq(ds.term_log[t], ds.term_log[b], ds.term_commit[b]));
-            assert(ds.term_log[t][ci - 1] == ds.term_log[b][ci - 1]);
-            assert(ds.term_log[b][ci - 1].term <= b);
+            assert(ds.term_log[t][r - 1] == ds.term_log[b][r - 1]);
+            assert(ds.term_log[b][r - 1].term <= b);
             assert(false);
         }
     }
@@ -922,11 +929,13 @@ verus! {
         let ctx = st.kind->ReadRequest_ctx;
         lemma_read_request_facts(ds, ds_, st);
         let req = LReadReq {
-            ctx: ctx, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
+            ctx: ctx, read_index: st.kind->ReadRequest_read_index, has_origin: st.kind->ReadRequest_has_origin,
             origin: st.kind->ReadRequest_origin, acks: Set::<int>::empty().insert(sid),
         };
         let reads = s.pending_reads.push(req);
-        lemma_leader_commit_recorded(ds, sid);
+        let ri = st.kind->ReadRequest_read_index;
+        assert(ds.term_log.dom().contains(t) && ds.term_log[t] == s.log);
+        if st.kind->ReadRequest_has_origin { lemma_leader_commit_recorded(ds, sid); }
         lemma_leader_term_records(ds, ds_, st, t);
         let n = s.pending_reads.len() as int;
         assert(s_.pending_reads == reads);
@@ -945,8 +954,9 @@ verus! {
             }
         } else {
             assert(s_.pending_reads[j] == req);
-            assert(ds_.term_log[t][s.commit_index - 1] == ds.term_log[t][s.commit_index - 1]);
-            assert(ds.term_log[t][s.commit_index - 1] == s.log[s.commit_index - 1]);
+            assert(read_index_ok(s, ri));
+            assert(ds_.term_log[t][ri - 1] == ds.term_log[t][ri - 1]);
+            assert(ds.term_log[t][ri - 1] == s.log[ri - 1]);
             assert forall |w: int| #[trigger] req.acks.contains(w) implies 0 <= w < ds.num_servers by {
                 assert(w == sid);
             }
@@ -967,9 +977,10 @@ verus! {
         let t = s.current_term;
         let ctx = st.kind->ReadRecvAck_ctx;
         let voter = st.kind->ReadRecvAck_voter;
+        let lo = st.kind->ReadRecvAck_lo;
         lemma_read_recv_ack_facts(ds, ds_, st);
-        let reads = read_acked(s.pending_reads, ctx, voter);
-        lemma_read_acked_shape(s.pending_reads, ctx, voter);
+        let reads = read_acked_range(s.pending_reads, lo, read_pos(s.pending_reads, ctx), voter);
+        lemma_read_acked_shape(s.pending_reads, lo, read_pos(s.pending_reads, ctx), voter);
         lemma_leader_term_records(ds, ds_, st, t);
         assert(queued_read(s, s_) is None);
         assert(ghost_step(ds, ds_, sid, s, s_, c, st.sent));
@@ -1158,11 +1169,12 @@ verus! {
             let s_ = ds_.server_states[st.server_id];
             let ctx = st.kind->ReadRequest_ctx;
             let req = LReadReq {
-                ctx: ctx, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
+                ctx: ctx, read_index: st.kind->ReadRequest_read_index, has_origin: st.kind->ReadRequest_has_origin,
                 origin: st.kind->ReadRequest_origin, acks: Set::<int>::empty().insert(st.server_id),
             };
             &&& s.role is Leader
-            &&& committed_at_current_term(s)
+            &&& read_index_ok(s, st.kind->ReadRequest_read_index)
+            &&& (st.kind->ReadRequest_has_origin ==> st.kind->ReadRequest_read_index == s.commit_index)
             &&& s_.current_term == s.current_term
             &&& s_.pending_reads == s.pending_reads.push(req)
             &&& s_.served_ctxs == s.served_ctxs
@@ -1182,7 +1194,7 @@ verus! {
         let ctx = st.kind->ReadRequest_ctx;
         lemma_read_request_facts(ds, ds_, st);
         let req = LReadReq {
-            ctx: ctx, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
+            ctx: ctx, read_index: st.kind->ReadRequest_read_index, has_origin: st.kind->ReadRequest_has_origin,
             origin: st.kind->ReadRequest_origin, acks: Set::<int>::empty().insert(sid),
         };
         let reads = s.pending_reads.push(req);
@@ -1289,13 +1301,14 @@ verus! {
         lemma_read_request_queued(ds, ds_, st);
         lemma_fresh_ctx_no_ack(ds, sid, ctx);
         let j = n;
+        let ri = st.kind->ReadRequest_read_index;
         assert(s_.pending_reads[j].ctx == ctx);
-        assert(s_.pending_reads[j].read_index == s.commit_index);
+        assert(s_.pending_reads[j].read_index == ri);
         assert(ds_.read_snaps[(sid, ctx)] == ds.commit_log.len());
         assert(ds_.read_blocker[(sid, ctx)] == blocker_of(ds, s));
-        if ds.commit_log.len() <= s.commit_index {
+        if ds.commit_log.len() <= ri {
         } else {
-            lemma_blocker(ds, sid);
+            lemma_blocker(ds, sid, ri);
             let b = blocker_of(ds, s);
             let snap = ds.commit_log.len() as int;
             lemma_leader_term_records(ds, ds_, st, b);
@@ -1371,7 +1384,9 @@ verus! {
             let c = st_c(ds, st);
             let ctx = st.kind->ReadRecvAck_ctx;
             let voter = st.kind->ReadRecvAck_voter;
-            let reads = read_acked(s.pending_reads, ctx, voter);
+            let lo = st.kind->ReadRecvAck_lo;
+        let lo = st.kind->ReadRecvAck_lo;
+            let reads = read_acked_range(s.pending_reads, lo, read_pos(s.pending_reads, ctx), voter);
             let shift: int = 0;
             &&& s.role is Leader
             &&& s_.current_term == s.current_term
@@ -1391,7 +1406,7 @@ verus! {
                     let r0 = s.pending_reads[m + shift];
                     &&& r.ctx == r0.ctx
                     &&& r.read_index == r0.read_index
-                    &&& r.acks == (if r0.ctx == ctx { r0.acks.insert(voter) } else { r0.acks })
+                    &&& r.acks == (if lo <= m + shift <= read_pos(s.pending_reads, ctx) { r0.acks.insert(voter) } else { r0.acks })
                 })
             &&& ds_.read_snaps == ds.read_snaps
             &&& ds_.read_blocker == ds.read_blocker
@@ -1406,15 +1421,16 @@ verus! {
         let t = s.current_term;
         let ctx = st.kind->ReadRecvAck_ctx;
         let voter = st.kind->ReadRecvAck_voter;
+        let lo = st.kind->ReadRecvAck_lo;
         lemma_read_recv_ack_facts(ds, ds_, st);
-        let reads = read_acked(s.pending_reads, ctx, voter);
-        lemma_read_acked_shape(s.pending_reads, ctx, voter);
+        let reads = read_acked_range(s.pending_reads, lo, read_pos(s.pending_reads, ctx), voter);
+        lemma_read_acked_shape(s.pending_reads, lo, read_pos(s.pending_reads, ctx), voter);
         assert(queued_read(s, s_) is None);
         assert(ghost_step(ds, ds_, sid, s, s_, c, st.sent));
         assert forall |p: LRaftPacket| #![trigger ds_.network.contains(p)]
             ds_.network.contains(p) && !ds.network.contains(p) implies p.msg is ReadIndexResp by {
             let x = choose |x: int| 0 <= x < st.sent.len() && p.msg == st.sent[x];
-            lemma_read_recv_ack_sends(s, s_, c, t, ctx, voter, st.sent, x);
+            lemma_read_recv_ack_sends(s, s_, c, t, ctx, voter, lo, st.sent, x);
         }
         let shift: int = 0;
         assert forall |m: int| #![trigger s_.pending_reads[m]] 0 <= m < s_.pending_reads.len() implies {
@@ -1422,7 +1438,7 @@ verus! {
             let r0 = s.pending_reads[m + shift];
             &&& r.ctx == r0.ctx
             &&& r.read_index == r0.read_index
-            &&& r.acks == (if r0.ctx == ctx { r0.acks.insert(voter) } else { r0.acks })
+            &&& r.acks == (if lo <= m + shift <= read_pos(s.pending_reads, ctx) { r0.acks.insert(voter) } else { r0.acks })
         } by {
             assert(s_.pending_reads[m] == reads[m + shift]);
         }
@@ -1446,9 +1462,10 @@ verus! {
         let sid = st.server_id;
         let ctx = st.kind->ReadRecvAck_ctx;
         let voter = st.kind->ReadRecvAck_voter;
+        let lo = st.kind->ReadRecvAck_lo;
         let pkt = st.kind->ReadRecvAck_pkt;
         lemma_read_recv_ack_shape(ds, ds_, st);
-        let reads = read_acked(s.pending_reads, ctx, voter);
+        let reads = read_acked_range(s.pending_reads, lo, read_pos(s.pending_reads, ctx), voter);
         let shift: int = 0;
         let jj = j + shift;
         let r0 = s.pending_reads[jj];
@@ -1468,11 +1485,14 @@ verus! {
                 if s.pending_reads[mm].acks.contains(w) {
                     assert(ack_ok(ds, s.current_term, snap, b, w));
                 } else {
-                    assert(s.pending_reads[mm].ctx == ctx);
+                    // [S7] the echo of the read at k acknowledges the reads lo..=k; it
+                    // is in the network, for a read (k) at or after jj
+                    let k = read_pos(s.pending_reads, ctx);
+                    assert(lo <= mm <= k);
                     assert(w == voter);
-                    // the consumed echo is in the network, for a read at or after jj
                     assert(ds.network.contains(pkt));
-                    assert(pkt.msg->AppendResponse_read_ctx == s.pending_reads[mm].ctx);
+                    assert(jj <= k < s.pending_reads.len());
+                    assert(pkt.msg->AppendResponse_read_ctx == s.pending_reads[k].ctx);
                     assert(ack_ok(ds, s.current_term, snap, b, voter));
                 }
                 lemma_ack_ok_persists(ds, ds_, st, s.current_term, snap, b, w);
@@ -1714,7 +1734,7 @@ verus! {
                             ==> read_ctxs(l.pending_reads).contains(ctx) || l.served_ctxs.contains(ctx));
                         assert(read_ctxs(l.pending_reads).contains(ctx) || l.served_ctxs.contains(ctx));
                         let req = LReadReq {
-                            ctx: st.kind->ReadRequest_ctx, read_index: s.commit_index, has_origin: st.kind->ReadRequest_has_origin,
+                            ctx: st.kind->ReadRequest_ctx, read_index: st.kind->ReadRequest_read_index, has_origin: st.kind->ReadRequest_has_origin,
                             origin: st.kind->ReadRequest_origin, acks: Set::<int>::empty().insert(sid),
                         };
                         let reads = s.pending_reads.push(req);
@@ -1730,8 +1750,8 @@ verus! {
                         assert(l.role is Leader && l.current_term == t
                             ==> read_ctxs(l.pending_reads).contains(ctx) || l.served_ctxs.contains(ctx));
                         assert(read_ctxs(l.pending_reads).contains(ctx) || l.served_ctxs.contains(ctx));
-                        let reads = read_acked(s.pending_reads, st.kind->ReadRecvAck_ctx, st.kind->ReadRecvAck_voter);
-                        lemma_read_acked_shape(s.pending_reads, st.kind->ReadRecvAck_ctx, st.kind->ReadRecvAck_voter);
+                        let reads = read_acked_range(s.pending_reads, st.kind->ReadRecvAck_lo, read_pos(s.pending_reads, st.kind->ReadRecvAck_ctx), st.kind->ReadRecvAck_voter);
+                        lemma_read_acked_shape(s.pending_reads, st.kind->ReadRecvAck_lo, read_pos(s.pending_reads, st.kind->ReadRecvAck_ctx), st.kind->ReadRecvAck_voter);
                         if read_ctxs(l.pending_reads).contains(ctx) {
                             lemma_settle_keeps_ctxs(s, s_, c, reads, st.kind->ReadRecvAck_ctx, st.sent, false, ctx);
                         } else {
@@ -1799,12 +1819,12 @@ verus! {
                         assert(pkt.msg is AppendEntries && pkt.msg->AppendEntries_term == term && pkt.msg->AppendEntries_read_ctx == read_ctx);
                         assert(ds_.network.contains(pkt));
                     },
-                    StepKind::ReadRequest { ctx, has_origin, origin } => {
-                        lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, x);
+                    StepKind::ReadRequest { ctx, read_index, has_origin, origin } => {
+                        lemma_read_request_sends(s, s_, c, ctx, read_index, has_origin, origin, st.sent, x);
                         assert(false);
                     },
-                    StepKind::ReadRecvAck { term, ctx, voter, .. } => {
-                        lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, st.sent, x);
+                    StepKind::ReadRecvAck { term, ctx, voter, lo, .. } => {
+                        lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, lo, st.sent, x);
                         assert(false);
                     },
                     StepKind::ReadAnswer { ctx } => {
@@ -1878,6 +1898,7 @@ verus! {
         &&& (forall |w: int| #[trigger] reads[k].acks.contains(w) ==> 0 <= w < ds.num_servers)
         &&& e.index == reads[y].read_index
         &&& e.snap == ds.read_snaps[(st.server_id, e.ctx)]
+        &&& e.forwarded == reads[y].has_origin
     }
 
     proof fn lemma_ready_shape(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, e: LReadyRead)
@@ -1944,50 +1965,58 @@ verus! {
         }
     }
 
-    /// A read the stepping leader answers now is linearizable and names a
-    /// committed entry of its term.
+    /// A read the stepping leader answers now is linearizable and names an
+    /// entry of its term ([S7] committed, for a forwarded read).
     proof fn lemma_new_ready_read(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, e: LReadyRead)
         requires
             step_facts(ds, ds_, st), LogInvariants(ds),
             ready_of(ds, st.server_id, st_s(ds, st), ds_.server_states[st.server_id]).contains(e),
         ensures
             e.snap <= e.index,
-            0 < e.index <= ds.commit_log.len(),
-            ds.commit_log[e.index - 1].term == e.term,
             ds.term_log.dom().contains(e.term),
-            e.index <= ds.term_commit[e.term],
+            0 < e.index <= ds.term_log[e.term].len(),
+            ds.term_log[e.term][e.index - 1].term == e.term,
+            e.forwarded ==> 0 < e.index <= ds.commit_log.len()
+                && ds.commit_log[e.index - 1].term == e.term
+                && e.index <= ds.term_commit[e.term],
     {
         lemma_ready_shape(ds, ds_, st, e);
         let (k, y) = choose |k: int, y: int| #[trigger] ready_shape(ds, ds_, st, e, k, y);
         lemma_ready_pending_covered(ds, ds_, st, e, k, y);
-        lemma_ready_read_committed(ds, ds_, st, e, k, y);
+        lemma_ready_read_of_term(ds, ds_, st, e, k, y);
     }
 
-    /// The answered read names a committed entry of the leader's term (split
-    /// out of `lemma_new_ready_read` for the rolling release's resource limit).
-    proof fn lemma_ready_read_committed(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, e: LReadyRead, k: int, y: int)
+    /// The answered read names an entry of the leader's term, committed for a
+    /// forwarded read (split out of `lemma_new_ready_read` for the rolling
+    /// release's resource limit).
+    proof fn lemma_ready_read_of_term(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step, e: LReadyRead, k: int, y: int)
         requires
             step_facts(ds, ds_, st), ReadsWellFormed(ds),
             LeadersOwnTermLogs(ds), TermLogsWellFormed(ds), ServerCommitPrefix(ds), LeaderCompletenessGhost(ds),
             ready_shape(ds, ds_, st, e, k, y),
         ensures
-            0 < e.index <= ds.commit_log.len(),
-            ds.commit_log[e.index - 1].term == e.term,
             ds.term_log.dom().contains(e.term),
-            e.index <= ds.term_commit[e.term],
+            0 < e.index <= ds.term_log[e.term].len(),
+            ds.term_log[e.term][e.index - 1].term == e.term,
+            e.forwarded ==> 0 < e.index <= ds.commit_log.len()
+                && ds.commit_log[e.index - 1].term == e.term
+                && e.index <= ds.term_commit[e.term],
     {
         let s = st_s(ds, st);
         let sid = st.server_id;
         let t = s.current_term;
-        lemma_leader_commit_recorded(ds, sid);
+        assert(ds.term_log.dom().contains(t) && ds.term_log[t] == s.log);
         let r = s.pending_reads[y];
         assert(pending_read_ok(ds, sid, s, y));
-        assert(0 < r.read_index <= ds.term_commit[t]);
-        assert(0 < e.index <= ds.term_commit[t]);
-        assert(ds.term_commit[t] <= ds.commit_log.len());
-        assert(prefix_eq(ds.commit_log, ds.term_log[t], ds.term_commit[t]));
-        assert(ds.commit_log[e.index - 1] == ds.term_log[t][e.index - 1]);
+        assert(0 < r.read_index <= ds.term_log[t].len());
         assert(ds.term_log[t][e.index - 1].term == t);
+        if e.forwarded {
+            assert(r.has_origin);
+            assert(0 < e.index <= ds.term_commit[t]);
+            assert(ds.term_commit[t] <= ds.commit_log.len());
+            assert(prefix_eq(ds.commit_log, ds.term_log[t], ds.term_commit[t]));
+            assert(ds.commit_log[e.index - 1] == ds.term_log[t][e.index - 1]);
+        }
     }
 
     pub proof fn lemma_ready_reads_ok_inductive(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
@@ -2004,17 +2033,22 @@ verus! {
         assert(ds_.ready_reads == ds.ready_reads.union(ready_of(ds, sid, s, s_)));
         assert forall |e: LReadyRead| #[trigger] ds_.ready_reads.contains(e) implies {
             &&& e.snap <= e.index
-            &&& 0 < e.index <= ds_.commit_log.len()
-            &&& ds_.commit_log[e.index - 1].term == e.term
             &&& ds_.term_log.dom().contains(e.term)
-            &&& e.index <= ds_.term_commit[e.term]
+            &&& 0 < e.index <= ds_.term_log[e.term].len()
+            &&& ds_.term_log[e.term][e.index - 1].term == e.term
+            &&& (e.forwarded ==> 0 < e.index <= ds_.commit_log.len()
+                    && ds_.commit_log[e.index - 1].term == e.term
+                    && e.index <= ds_.term_commit[e.term])
         } by {
             if !ds.ready_reads.contains(e) {
                 lemma_new_ready_read(ds, ds_, st, e);
             }
             lemma_leader_term_records(ds, ds_, st, e.term);
+            assert(ds_.term_log[e.term][e.index - 1] == ds.term_log[e.term][e.index - 1]);
             assert(prefix_eq(ds_.commit_log, ds.commit_log, ds.commit_log.len() as int));
-            assert(ds_.commit_log[e.index - 1] == ds.commit_log[e.index - 1]);
+            if e.forwarded {
+                assert(ds_.commit_log[e.index - 1] == ds.commit_log[e.index - 1]);
+            }
         }
     }
 
@@ -2035,13 +2069,15 @@ verus! {
                     ds_.ready_reads.contains(e)
                     && e.term == p.msg->ReadIndexResp_term
                     && e.ctx == p.msg->ReadIndexResp_ctx
-                    && e.index == p.msg->ReadIndexResp_index by {
+                    && e.index == p.msg->ReadIndexResp_index
+                    && e.forwarded by {
             if ds.network.contains(p) {
                 let e = choose |e: LReadyRead| #![trigger ds.ready_reads.contains(e)]
                     ds.ready_reads.contains(e)
                     && e.term == p.msg->ReadIndexResp_term
                     && e.ctx == p.msg->ReadIndexResp_ctx
-                    && e.index == p.msg->ReadIndexResp_index;
+                    && e.index == p.msg->ReadIndexResp_index
+                    && e.forwarded;
                 assert(ds_.ready_reads.contains(e));
             } else {
                 lemma_new_resp_kind(ds, ds_, st, p);
@@ -2069,7 +2105,7 @@ verus! {
                 lemma_ready_of_has(ds, sid, s, s_, r.ctx);
                 let e = ready_read_of(ds, sid, s, r.ctx);
                 assert(ds_.ready_reads.contains(e));
-                assert(e.term == t && e.ctx == r.ctx && e.index == r.read_index);
+                assert(e.term == t && e.ctx == r.ctx && e.index == r.read_index && e.forwarded);
             }
         }
     }

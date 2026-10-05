@@ -100,10 +100,10 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
     // [A8] ReadIndex: a request is queued, the leader counts an echo (the
     // probe rides an append, the echo its answer) and answers the reads a
     // quorum confirmed.
-    ||| exists |ctx: int, ho: bool, o: int, sent_packets: Seq<LRaftMessage>|
-            LReadRequest(s, s_, c, ctx, ho, o, sent_packets)
-    ||| exists |at: int, ctx: int, v: int, sent_packets: Seq<LRaftMessage>|
-            LReadRecvAck(s, s_, c, at, ctx, v, sent_packets)
+    ||| exists |ctx: int, ri: int, ho: bool, o: int, sent_packets: Seq<LRaftMessage>|
+            LReadRequest(s, s_, c, ctx, ri, ho, o, sent_packets)
+    ||| exists |at: int, ctx: int, v: int, lo: int, sent_packets: Seq<LRaftMessage>|
+            LReadRecvAck(s, s_, c, at, ctx, v, lo, sent_packets)
     ||| exists |ctx: int, sent_packets: Seq<LRaftMessage>|
             LReadAnswer(s, s_, c, ctx, sent_packets)
     // [A13] the addressee of a read answer takes it (no state change)

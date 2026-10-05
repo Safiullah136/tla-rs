@@ -37,9 +37,11 @@ verus! {
         &&& !s.served_ctxs.contains(r.ctx)
         &&& (forall |j2: int| #![trigger s.pending_reads[j2]]
                 0 <= j2 < s.pending_reads.len() && j2 != j ==> s.pending_reads[j2].ctx != r.ctx)
-        &&& 0 < r.read_index <= ds.term_commit[t]
-        &&& r.read_index <= ds.term_log[t].len()
+        // [S7, RaftOR] the read index is an entry of the leader's term, committed
+        // only for a forwarded read (its answer is adopted as a commit position)
+        &&& 0 < r.read_index <= ds.term_log[t].len()
         &&& ds.term_log[t][r.read_index - 1].term == t
+        &&& (r.has_origin ==> r.read_index <= ds.term_commit[t])
         &&& r.acks.finite()
         &&& (forall |w: int| #[trigger] r.acks.contains(w) ==> 0 <= w < ds.num_servers)
         &&& ds.read_snaps.dom().contains((i, r.ctx))
@@ -143,17 +145,22 @@ verus! {
                     && e.term == p.msg->ReadIndexResp_term
                     && e.ctx == p.msg->ReadIndexResp_ctx
                     && e.index == p.msg->ReadIndexResp_index
+                    && e.forwarded
     }
 
-    /// Every answered read is linearizable and names a committed entry of
-    /// its term (within that term's commit record).
+    /// Every answered read is linearizable and names an entry of its term in
+    /// that term's leader log; [S7, RaftOR] a forwarded read's is committed
+    /// (within that term's commit record), a local read's need not be yet
+    /// (openraft's client waits for it to be applied).
     pub open spec fn ReadyReadsOk(ds: RaftDistributedState) -> bool {
         forall |e: LReadyRead| #[trigger] ds.ready_reads.contains(e) ==> {
             &&& e.snap <= e.index
-            &&& 0 < e.index <= ds.commit_log.len()
-            &&& ds.commit_log[e.index - 1].term == e.term
             &&& ds.term_log.dom().contains(e.term)
-            &&& e.index <= ds.term_commit[e.term]
+            &&& 0 < e.index <= ds.term_log[e.term].len()
+            &&& ds.term_log[e.term][e.index - 1].term == e.term
+            &&& (e.forwarded ==> 0 < e.index <= ds.commit_log.len()
+                    && ds.commit_log[e.index - 1].term == e.term
+                    && e.index <= ds.term_commit[e.term])
         }
     }
 

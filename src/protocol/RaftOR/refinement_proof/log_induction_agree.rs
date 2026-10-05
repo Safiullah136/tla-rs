@@ -686,6 +686,15 @@ verus! {
         lemma_agree_after_install_setup_core(ds, s, s_, index, snap_term, t)
     }
 
+    /// A prefix taken from a sequence agrees with it (pure sequence fact; split
+    /// out 2026-10-05 for the rolling release's resource limit).
+    pub proof fn lemma_take_prefix_eq(a: Seq<LLogEntry>, n: int)
+        requires 0 <= n <= a.len(),
+        ensures a.take(n).len() == n, prefix_eq(a.take(n), a, n),
+    {
+        assert forall |k: int| #![trigger a.take(n)[k]] #![trigger a[k]] 0 <= k < n implies a.take(n)[k] == a[k] by {}
+    }
+
     /// [S6 split, 2026-10-05] The prefix argument of `lemma_agree_after_install_setup`,
     /// from explicit facts (the packet's SnapshotPrefixOk instance and the step's
     /// outcome): the step's context pushed the one-piece lemma over its resource
@@ -718,10 +727,7 @@ verus! {
             ds.term_log.dom().contains(ti) && ti <= s.current_term && index <= ds.term_commit[ti];
         assert(prefix_eq(cl, ds.term_log[ti], ds.term_commit[ti]));
         lemma_prefix_eq_shrink(cl, ds.term_log[ti], ds.term_commit[ti], index);
-        assert(s_.log.len() == index);
-        assert forall |k: int| #![trigger s_.log[k]] #![trigger cl[k]] 0 <= k < index implies s_.log[k] == cl[k] by {
-            assert(s_.log[k] == cl.take(index)[k]);
-        }
+        lemma_take_prefix_eq(cl, index); // [S7 split] the take's indexing, without the invariants in context
         assert(prefix_eq(s_.log, cl, index));
         lemma_prefix_eq_trans(s_.log, cl, ds.term_log[ti], index);
         assert(snap_term == cl[index - 1].term);

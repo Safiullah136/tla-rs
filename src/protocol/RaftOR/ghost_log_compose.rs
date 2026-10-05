@@ -625,8 +625,8 @@ pub proof fn lemma_seg_action(
         ActionLabel::StepAside => {
             assert(LStepAside(s, s_, c, sent));
         },
-        ActionLabel::ReadRequest { ctx, has_origin, origin } => {
-            assert(LReadRequest(s, s_, c, ctx, has_origin, origin, sent));
+        ActionLabel::ReadRequest { ctx, read_index, has_origin, origin } => {
+            assert(LReadRequest(s, s_, c, ctx, read_index, has_origin, origin, sent));
         },
         ActionLabel::LoadConfig => { assert(LLoadConfig(s, s_, c, sent)); },
         ActionLabel::ProposeConfChange { change } => { assert(LProposeConfChange(s, s_, c, change, sent)); },
@@ -687,8 +687,8 @@ pub proof fn lemma_seg_action(
                     ActionLabel::RejectAppendEntries { ae_term, ae_prev_index, ae_prev_term, ae_has_entry, ae_read_ctx, reply_ctx } => {
                         assert(LRejectAppendEntries(s, s_, c, ae_term, ae_prev_index, ae_prev_term, ae_has_entry, ae_read_ctx, reply_ctx, sent));
                     },
-                    ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
-                        assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
+                    ActionLabel::ReadRecvAck { ack_term, ctx, voter, lo } => {
+                        assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, lo, sent));
                     },
                     ActionLabel::TakeReadAnswer => {
                         assert(LTakeReadAnswer(s, s_, c, sent));
@@ -858,13 +858,13 @@ pub proof fn lemma_ds_step_next(logs: Seq<Seq<Entry>>, n: int, cfg0: Set<int>, s
                     vstd::set_lib::lemma_int_range(0, n);
                     assert(c.servers.contains(pkt.msg->ReadIndexResp_origin));
                 },
-                ActionLabel::ReadRequest { ctx, has_origin, origin } => {
-                    assert(LReadRequest(s, s_, c, ctx, has_origin, origin, sent));
+                ActionLabel::ReadRequest { ctx, read_index, has_origin, origin } => {
+                    assert(LReadRequest(s, s_, c, ctx, read_index, has_origin, origin, sent));
                     assert(sent == Seq::<LRaftMessage>::empty());
                     assert(false);
                 },
-                ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
-                    assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
+                ActionLabel::ReadRecvAck { ack_term, ctx, voter, lo } => {
+                    assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, lo, sent));
                     assert(sent == Seq::<LRaftMessage>::empty());
                     assert(false);
                 },

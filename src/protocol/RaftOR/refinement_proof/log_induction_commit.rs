@@ -194,14 +194,14 @@ verus! {
                 assert(st.sent =~= seq![st.sent[0]]);
             },
             // [A8] the read kinds send read messages only
-            StepKind::ReadRequest { ctx, has_origin, origin } => {
+            StepKind::ReadRequest { ctx, read_index, has_origin, origin } => {
                 assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
-                    lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, i);
+                    lemma_read_request_sends(s, s_, c, ctx, read_index, has_origin, origin, st.sent, i);
                 }
             },
-            StepKind::ReadRecvAck { term, ctx, voter, .. } => {
+            StepKind::ReadRecvAck { term, ctx, voter, lo, .. } => {
                 assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
-                    lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, st.sent, i);
+                    lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, lo, st.sent, i);
                 }
             },
             StepKind::ReadAnswer { ctx } => {
@@ -329,12 +329,12 @@ verus! {
                 assert(p.msg == LRaftMessage::CommitInfo { term: s.current_term, commit, commit_term });
             },
             // [A8] the read kinds send read messages only
-            StepKind::ReadRequest { ctx, has_origin, origin } => {
-                lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, i);
+            StepKind::ReadRequest { ctx, read_index, has_origin, origin } => {
+                lemma_read_request_sends(s, s_, c, ctx, read_index, has_origin, origin, st.sent, i);
                 assert(p.msg is ReadIndexResp);
             },
-            StepKind::ReadRecvAck { term, ctx, voter, .. } => {
-                lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, st.sent, i);
+            StepKind::ReadRecvAck { term, ctx, voter, lo, .. } => {
+                lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, lo, st.sent, i);
                 assert(p.msg is ReadIndexResp);
             },
             StepKind::ReadAnswer { ctx } => {
@@ -390,7 +390,8 @@ verus! {
                     ds_.ready_reads.contains(e)
                     && e.term == p.msg->ReadIndexResp_term
                     && e.ctx == p.msg->ReadIndexResp_ctx
-                    && e.index == p.msg->ReadIndexResp_index;
+                    && e.index == p.msg->ReadIndexResp_index
+                    && e.forwarded;
                 assert(ds_.term_log.dom().contains(e.term) && e.index <= ds_.term_commit[e.term]);
             } else if ds.network.contains(p) {
                 if p.msg is CommitInfo {

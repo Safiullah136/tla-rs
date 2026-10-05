@@ -56,14 +56,14 @@ verus! {
             StepKind::SendSnapshot { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is Snapshot); },
             StepKind::InstallSnapshot { .. } => { assert(st.sent.len() == 1); assert(st.sent[0] is AppendResponse); },
             // [A8] the read kinds send read messages only
-            StepKind::ReadRequest { ctx, has_origin, origin } => {
+            StepKind::ReadRequest { ctx, read_index, has_origin, origin } => {
                 assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
-                    lemma_read_request_sends(s, s_, c, ctx, has_origin, origin, st.sent, i);
+                    lemma_read_request_sends(s, s_, c, ctx, read_index, has_origin, origin, st.sent, i);
                 }
             },
-            StepKind::ReadRecvAck { term, ctx, voter, .. } => {
+            StepKind::ReadRecvAck { term, ctx, voter, lo, .. } => {
                 assert forall |i: int| 0 <= i < st.sent.len() implies #[trigger] st.sent[i] is ReadIndexResp by {
-                    lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, st.sent, i);
+                    lemma_read_recv_ack_sends(s, s_, c, term, ctx, voter, lo, st.sent, i);
                 }
             },
             StepKind::ReadAnswer { ctx } => {

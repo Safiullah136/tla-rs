@@ -184,7 +184,54 @@ raft-rs's; openraft couples to the atomic spec.
 **Model checking.** One bounded choice per follower accept (a value in the range).
 
 
-### S7 — reads: an uncommitted current-term read index, local answers, prefix acks (planned)
+### S7 — reads: an uncommitted current-term read index, prefix acknowledgements (2026-10-05)
+
+**Change.** `LReadRequest(s, s_, c, ctx, read_index, has_origin, origin, sent_packets)` takes the read index
+as a parameter, any position at or above the commit index whose entry has the leader's term
+(`read_index_ok`), in place of the commit index under `committed_at_current_term`; a forwarded read
+(`has_origin`) keeps `read_index == s.commit_index`, since its answer is adopted by the follower as a commit
+position (`LLearnCommit` on a `ReadIndexResp`). `LReadRecvAck(s, s_, c, ack_term, ctx, voter, lo,
+sent_packets)` counts the echo of `ctx` for every pending read at positions `lo..=pos(ctx)`, for any
+`0 <= lo <= pos(ctx)` (`read_acked_range`), in place of the one read at `pos(ctx)`. The step kinds and the
+ghost-log labels carry the two parameters; `LNextAtomic` and the distributed model quantify over them. Local
+answers need no change: a read without an origin already sends nothing.
+
+**Why openraft needs it.** The read index is `max(blank entry of this leader, committed)`
+(`leader_handler/mod.rs` `get_read_log_id`): an entry of the leader's term, uncommitted until the blank
+entry commits, and openraft takes reads before that; the client then waits until the state machine has
+applied it (`Linearizer`). The leader's clock (`proposer/leader.rs` `clock_progress`) records, per
+follower, the *sending time* of the last RPC it acknowledged (heartbeat replies only, `HeartbeatProgress`
+in `core/protocol.rs`); a read queued at time `t0` is satisfied once a quorum has acknowledged RPCs sent
+after `t0` (`process_pending_reads` → `drain_satisfied`, strict). One acknowledgement therefore counts for
+every read queued before the acknowledged RPC was sent: the probe of the newest pending read, in the
+spec's terms, acknowledges that read and all earlier ones. There are no forwarded reads (a follower answers
+`ForwardToLeader`).
+
+**Why it is a widening.** raft-rs's request is `read_index == s.commit_index` (and
+`committed_at_current_term` is `read_index_ok` at that index); raft-rs's echo is `lo == pos(ctx)`.
+
+**Why it is safe, and the proof impact.** The read-safety argument is unchanged: a read's blocker (a term
+led when the read was queued, with the commit log already past the read index) is a *later* term, because
+the entry at the read index has the leader's term and a term below it cannot have committed past it
+(`lemma_blocker`, now stated for the read index rather than the commit index; `committed_at_current_term`
+only served to make the commit index such an entry). An echo counted for an earlier read is the echo of a
+later read's probe, sent after the earlier read was queued: `read_blocked` already quantifies over the
+acknowledgements of this *and every later* pending read, so `lemma_blocked_read_recv_ack` reads the
+in-flight clause at the probed position. What weakens is the theorem's second half: an answered read names
+an entry of its term in that term's leader log (`ReadyReadsOk`), and a *committed* one only when forwarded
+(`LReadyRead.forwarded`, from the read's `has_origin`; `pending_read_ok` keeps the commit bound for
+forwarded reads, and `ReadRespsOk` records that every `ReadIndexResp` answers a forwarded read, which is what
+`CommitInfoOk` needs). `ReadsLinearizable` (`snap <= index`) is as before: every answered read's index
+covers everything committed anywhere when the read was requested; for openraft the client reads once the
+entry is applied, so the state read is at least that.
+
+**Outside the gate.** openraft's lease read (`ReadPolicy::LeaseRead`, a non-zero `max_quorum_ack_age`:
+a read answered on a *recent* quorum acknowledgement without a new round) rests on clock bounds the spec
+has no notion of; the coupling admits `ReadIndex` only (`max_quorum_ack_age == 0`, where the fast path
+`now < last_quorum_acked_at` is unreachable). To be recorded as a gate row in O4.
+
+**Model checking.** Two bounded choices: the read index in `[commit, len]`, `lo` in `[0, pos(ctx)]`.
+
 
 ### S8 — persistence, restart and leader restore (planned)
 
@@ -198,3 +245,4 @@ raft-rs's; openraft couples to the atomic spec.
 | 2026-10-05 | S4 | 447 | 0 | 1 min 47 s |
 | 2026-10-05 | S5 | 447 | 0 | 2 min 3 s |
 | 2026-10-05 | S6 | 455 | 0 | 1 min 48 s (rolling 0.2026.09.27: 2 min 11 s) |
+| 2026-10-05 | S7 | 456 | 0 | 1 min 55 s (rolling 0.2026.09.27: 1 min 52 s; one take-indexing fact split out of the install core for its limit) |

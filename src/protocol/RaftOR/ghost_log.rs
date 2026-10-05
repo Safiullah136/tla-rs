@@ -157,8 +157,8 @@ pub enum ActionLabel {
     /// coupling) and the leader's count of an echo (bound to the
     /// AppendResponse carrying it). The probe rides a SendAppendEntries, the
     /// echo a FollowerHeartbeat (2026-09-25).
-    ReadRequest { ctx: int, has_origin: bool, origin: int },
-    ReadRecvAck { ack_term: int, ctx: int, voter: int },
+    ReadRequest { ctx: int, read_index: int, has_origin: bool, origin: int },
+    ReadRecvAck { ack_term: int, ctx: int, voter: int, lo: int },
     /// The leader answers the reads up to `ctx` (a quorum of its current
     /// configuration acknowledged it): spontaneous, right after the count, the
     /// request (a single server) or the configuration change that made it so.
@@ -402,9 +402,9 @@ pub open spec fn action_holds(
         ActionLabel::ShareCommit { commit, commit_term } => LShareCommit(s, s_, c, commit, commit_term, sent),
         ActionLabel::LearnCommit { info_term, commit, commit_term } =>
             LLearnCommit(s, s_, c, info_term, commit, commit_term, sent),
-        ActionLabel::ReadRequest { ctx, has_origin, origin } =>
-            LReadRequest(s, s_, c, ctx, has_origin, origin, sent),
-        ActionLabel::ReadRecvAck { ack_term, ctx, voter } => LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent),
+        ActionLabel::ReadRequest { ctx, read_index, has_origin, origin } =>
+            LReadRequest(s, s_, c, ctx, read_index, has_origin, origin, sent),
+        ActionLabel::ReadRecvAck { ack_term, ctx, voter, lo } => LReadRecvAck(s, s_, c, ack_term, ctx, voter, lo, sent),
         ActionLabel::ReadAnswer { ctx } => LReadAnswer(s, s_, c, ctx, sent),
         ActionLabel::TakeReadAnswer => LTakeReadAnswer(s, s_, c, sent),
         ActionLabel::LoadConfig => LLoadConfig(s, s_, c, sent),
@@ -562,7 +562,7 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
                 _ => false,
             },
             // the echo rides the AppendResponse (a heartbeat's answer)
-            ActionLabel::ReadRecvAck { ack_term, ctx, voter } => match t {
+            ActionLabel::ReadRecvAck { ack_term, ctx, voter, .. } => match t {
                 Entry::Recv(_, LRaftMessage::AppendResponse { term, follower: v2, read_ctx: c2, .. }) =>
                     ack_term == term && ctx == c2 && voter == v2 && c2 != 0,
                 _ => false,
@@ -817,11 +817,11 @@ pub proof fn lemma_action_refines_atomic(
         ActionLabel::LearnCommit { info_term, commit, commit_term } => {
             assert(LLearnCommit(s, s_, c, info_term, commit, commit_term, sent));
         },
-        ActionLabel::ReadRequest { ctx, has_origin, origin } => {
-            assert(LReadRequest(s, s_, c, ctx, has_origin, origin, sent));
+        ActionLabel::ReadRequest { ctx, read_index, has_origin, origin } => {
+            assert(LReadRequest(s, s_, c, ctx, read_index, has_origin, origin, sent));
         },
-        ActionLabel::ReadRecvAck { ack_term, ctx, voter } => {
-            assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, sent));
+        ActionLabel::ReadRecvAck { ack_term, ctx, voter, lo } => {
+            assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, lo, sent));
         },
         ActionLabel::ReadAnswer { ctx } => { assert(LReadAnswer(s, s_, c, ctx, sent)); },
         ActionLabel::TakeReadAnswer => { assert(LTakeReadAnswer(s, s_, c, sent)); },
