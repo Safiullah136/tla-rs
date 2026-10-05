@@ -123,7 +123,7 @@ raft-rs reuse suggested.
 ## Popular-slot re-verdict: **No for this slot** (unchanged Optional overall)
 
 Best-in-class code shape among async Raft crates and a real production user base
-(Databend meta-service, GreptimeDB, CnosDB; 717,869 recent crates.io downloads
+(Databend meta-service, CnosDB; not GreptimeDB, see `openraft.md`; 717,869 recent crates.io downloads
 — `curl crates.io/api/v1/crates/openraft`, higher than raft-rs's 152,509). But it
 fails the popular slot's two tie-breakers at once: same protocol family as the
 case study we already have, and a result that reads as a duplicate of it. Keep it
