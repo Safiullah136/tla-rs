@@ -65,11 +65,29 @@ verus! {
 /// A multiaddress, held as its byte encoding (parsing into components is the crate's, KG7).
 /// [K2] Opaque to the verifier.
 #[verifier::external_body]
-#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(PartialOrd, Ord, Hash)]
 pub struct Multiaddr { bytes: Vec<u8> }
+
+/// The address's byte encoding; two addresses are equal exactly when their encodings are.
+pub uninterp spec fn addr_bytes(a: Multiaddr) -> Seq<u8>;
+
+impl vstd::std_specs::cmp::PartialEqSpecImpl for Multiaddr {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &Multiaddr) -> bool { addr_bytes(*self) == addr_bytes(*other) }
+}
+impl PartialEq for Multiaddr {
+    #[verifier::external_body]
+    fn eq(&self, other: &Multiaddr) -> (r: bool) { self.bytes == other.bytes }
+}
+impl Eq for Multiaddr {}
+impl Clone for Multiaddr {
+    #[verifier::external_body]
+    fn clone(&self) -> (r: Multiaddr)
+        ensures r == *self,
+    { Multiaddr { bytes: self.bytes.clone() } }
+}
 } // verus!
 impl Default for Multiaddr { fn default() -> Multiaddr { Multiaddr { bytes: Vec::new() } } }
-impl Clone for Multiaddr { fn clone(&self) -> Multiaddr { Multiaddr { bytes: self.bytes.clone() } } }
 impl Multiaddr {
     pub fn empty() -> Multiaddr { Multiaddr { bytes: Vec::new() } }
     pub fn to_vec(&self) -> Vec<u8> { self.bytes.clone() }

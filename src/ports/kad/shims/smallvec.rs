@@ -30,6 +30,35 @@ impl<A: Array> SmallVec<A> {
     pub fn into_vec(self) -> (r: Vec<A::Item>)
         ensures r@ == self@,
     { self.v }
+
+    // [K2] Inherent mutators, as the smallvec crate has them (method resolution picks them before
+    // `Deref`). `no_unwind` lets a struct with a type invariant call them on its own field.
+    #[verifier::external_body]
+    pub fn remove(&mut self, index: usize) -> (r: A::Item)
+        requires index < old(self)@.len(),
+        ensures r == old(self)@[index as int], self@ == old(self)@.remove(index as int),
+        no_unwind
+    { self.v.remove(index) }
+
+    #[verifier::external_body]
+    pub fn shrink_to_fit(&mut self)
+        ensures self@ == old(self)@,
+        no_unwind
+    { self.v.shrink_to_fit() }
+
+    #[verifier::external_body]
+    pub fn push(&mut self, value: A::Item)
+        ensures self@ == old(self)@.push(value),
+        no_unwind
+    { self.v.push(value) }
+
+    /// Writes slot `index` (the target of T3 rewrites of `*slot = value` found through `iter_mut`).
+    #[verifier::external_body]
+    pub fn set(&mut self, index: usize, value: A::Item)
+        requires index < old(self)@.len(),
+        ensures self@ == old(self)@.update(index as int, value),
+        no_unwind
+    { self.v[index] = value }
 }
 
 impl<A: Array> Deref for SmallVec<A> {
@@ -51,6 +80,11 @@ impl<T: Clone, const N: usize> Clone for SmallVec<[T; N]> {
             forall|i: int| 0 <= i < self@.len() ==> cloned::<T>(self@[i], #[trigger] r@[i]),
     { SmallVec { v: self.v.clone() } }
 }
+impl<T, const N: usize> SmallVec<[T; N]> {
+    /// The inline capacity `N` the crate would keep on the stack (signature-level).
+    #[verifier::external_body]
+    pub fn inline_size(&self) -> usize { N }
+}
 impl<A: Array> Default for SmallVec<A> {
     fn default() -> (r: Self)
         ensures r@ == Seq::<A::Item>::empty(),
@@ -59,13 +93,6 @@ impl<A: Array> Default for SmallVec<A> {
 
 } // verus!
 
-/// The inline capacity `N` (kept apart from `Array`: an associated constant stays outside `verus!`).
-pub trait Capacity { const CAPACITY: usize; }
-impl<T, const N: usize> Capacity for [T; N] { const CAPACITY: usize = N; }
-impl<A: Array + Capacity> SmallVec<A> {
-    /// The inline capacity `N` the crate would keep on the stack.
-    pub fn inline_size(&self) -> usize { A::CAPACITY }
-}
 impl<A: Array> std::fmt::Debug for SmallVec<A> where A::Item: std::fmt::Debug {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { self.v.fmt(f) }
 }

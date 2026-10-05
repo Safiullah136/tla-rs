@@ -27,6 +27,10 @@ pub assume_specification[ std::time::Duration::from_secs ](secs: u64) -> (r: std
 /// `Duration::as_secs` (signature-level in K2).
 pub assume_specification[ std::time::Duration::as_secs ](d: &std::time::Duration) -> u64;
 
+/// `Vec::shrink_to_fit` releases spare capacity; the contents are unchanged.
+pub assume_specification<T, A: core::alloc::Allocator>[ Vec::<T, A>::shrink_to_fit ](v: &mut Vec<T, A>)
+    ensures v@ == old(v)@;
+
 #[verifier::external_type_specification]
 #[verifier::external_body]
 pub struct ExIoError(std::io::Error);

@@ -189,6 +189,7 @@ a `[port, K2, ...]` comment at the site. Not-yet-verified functions inside a `ve
 | 2 | `shims/{sha2, smallvec, std_specs}.rs`, `kbucket/key.rs`, `record/store.rs`, `record/store/memory.rs` | the digest `Array`, `SmallVec`; `kbucket::Key<T>` (`preimage`, `into_preimage` verified; `new`, `distance`, `hashed_bytes`, `for_distance` external), `KeyBytes` (opaque); the store's `Result` and `Error`; `MemoryStore`, `MemoryStoreConfig` | T13-shell for `put`, `remove`, `add_provider`, `providers`, `remove_provider`; in `add_provider`, `for p in providers.iter_mut()` → an index loop (`*p = record` → `providers[i] = record`, `self.provided.remove(p)` → `remove(&providers[i])`); in `providers`, `map_or_else(Vec::new, \|ps\| ..)` → a `match`; in `remove_provider`, `iter().position(..)` → an index search with `break` | 9 (+7 shim) |
 | 3 | `shims/{web_time, futures_timer, std_specs}.rs`, `record/store.rs`, `jobs.rs` | `Instant + Duration` (`AddSpecImpl`: defined when `instant_add_ok`, result `instant_add`, `ticks` advance by `dur_ticks`, trusted axiom), `Delay` (opaque, `delay_fired`; a positive delay is not fired when created), `Context`, `Poll`, `Cow::into_owned` (signature-level), `abort`; the `RecordStore` trait; `PeriodicJob`, `PutRecordJob`, `AddProviderJob` (`check_ready` `external_body` under a contract, KG6) | both `assert!(!self.inner.check_ready(cx, now))` → `if .. { abort(..) }` (an abort, `requires false`); the snapshot chains `records().filter_map(..).collect().into_iter()` and `provided().map(..).collect().into_iter()` → `while let` loops over the same iterator into the same vector (T3); `for r in records` / `for r in keys` → `while let` (T3); `is_some_and`, `or_else`, `map` on options → `match` (T3); contracts: `new` requires a positive bounded interval, `poll` requires `wf` and a clock reading, ensures `wf` | 9 (+2 store) |
 | 4 | `shims/{bytes, web_time, std_specs, libp2p_identity}.rs`, `record.rs`, `generated/dht.pb.rs`, `protocol.rs` | `Bytes::from`, `Instant - Instant` (std and `web_time` saturate at zero: no precondition), `Duration::{from_secs, as_secs}`, `io::Error` (opaque), `PeerId::{from_bytes, to_bytes}` (`external_body`, by `peer_bytes`); `Key::to_vec` (`external_body`), `From<Vec<u8>> for Key`; the wire `proto::Record`; `record_from_proto`, `record_to_proto` (the TTL conversion, KG7's exception) | `.map(Some)` → `.map(\|p\| Some(p))` and `\|_\|` → `\|_e\|` (T3: Verus takes neither a constructor as a function value nor a pattern parameter); `invalid_data` stays outside `verus!` (its bound is a `dyn` of three traits) and the verified code calls it through `invalid_data_msg(&'static str)` (T9-call) | 2 |
+| 5 | `shims/{libp2p_core, smallvec, std_specs}.rs`, `addresses.rs` | `Multiaddr` equality (by `addr_bytes`) and `Clone` (`external_body`); `SmallVec`'s inherent `remove`, `shrink_to_fit`, `push`, `set` and `inline_size` (the `Capacity` trait is gone); `Vec::shrink_to_fit`; `Addresses` with the type invariant "never empty" | `iter().position(..)`, `iter().all(..)` and `iter_mut().find(..)` → index loops (T3; the found slot is written with `set`); `#[derive(Clone)]` → the same clone written out, reading the source's invariant (T9-derive); `iter` external (returns `impl Iterator`) | 3 (+5 shim) |
 
 Step 3 is the first K2 obligation that the unmodified code does not discharge on its own: the jobs' `abort`
 needs `dur_ticks(interval) > 0`, which the public `Config` setters do not ensure. Recorded as KAD-11 in
@@ -206,6 +207,15 @@ Step 4 discharges with no new precondition: `Instant::now() + Duration::from_sec
 waits for K3's contract on `record_to_proto`. Two `From` impls entered `verus!` here (`Bytes`, `Key`); vstd extends `From` with `FromSpecImpl`, so each says
 `obeys_from_spec() == false` and is specified by its own `ensures`. After step 4: 45 items over the K2 modules,
 0 errors.
+
+Step 5 proves the doc comment "a non-empty list" as a type invariant of `Addresses`, so `first`'s `self.addrs[0]` is
+in bounds for every caller without a precondition: `remove` refuses to drop the last address, and its search
+loop shows that when one address is left and it differs from the argument, nothing is removed. A type invariant
+forbids handing a `&mut` of the field to a function that may unwind, and a trait method cannot declare
+`no_unwind`, so `SmallVec` gets the inherent mutators the smallvec crate has (method resolution picks them before
+`Deref`, so the call sites stay verbatim), each `no_unwind` under its precondition. No new obligation on the
+callers; KAD-09 (a replacement that duplicates an address) is functional and waits for K3. After step 5: 56 items,
+0 errors; 97.5% verbatim.
 
 ### 4.4 The port's own files
 
