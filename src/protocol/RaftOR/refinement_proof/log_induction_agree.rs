@@ -493,12 +493,17 @@ verus! {
         let i = choose |i: int| 0 <= i < st.sent.len() && p.msg == st.sent[i];
         assert(f == sid);
         assert(term == s_.current_term && s_.current_term == s.current_term);
-        assert(mi == s_.commit_index);
+        // [S5] the reply claims the commit index or the snapshot's position within it
+        assert(0 <= s.commit_index);
+        assert(0 <= mi <= s_.commit_index);
         assert(ds_.term_log == ds.term_log);
         let cl = ds.commit_log;
+        assert(prefix_eq(s_.log, cl, s_.commit_index));
+        lemma_prefix_eq_shrink(s_.log, cl, s_.commit_index, mi);
         assert(prefix_eq(s_.log, cl, mi));
         let ti = choose |ti: int| #![trigger ds.term_log.dom().contains(ti)]
-            ds.term_log.dom().contains(ti) && ti <= term && mi <= ds.term_commit[ti];
+            ds.term_log.dom().contains(ti) && ti <= term && s_.commit_index <= ds.term_commit[ti];
+        assert(mi <= ds.term_commit[ti]);
         assert(prefix_eq(cl, ds.term_log[ti], ds.term_commit[ti]));
         lemma_prefix_eq_shrink(cl, ds.term_log[ti], ds.term_commit[ti], mi);
         if ti < term {

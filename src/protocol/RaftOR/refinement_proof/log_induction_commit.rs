@@ -141,7 +141,17 @@ verus! {
                 &&& (st.kind is InstallSnapshot ==> {
                         &&& s_.current_term == s.current_term
                         &&& s_.commit_index >= s.commit_index
-                        &&& st.sent == seq![LRaftMessage::AppendResponse { term: s_.current_term, success: s_.commit_index > 0, match_index: s_.commit_index, follower: st.server_id, read_ctx: 0int }]
+                        // [S5] the reply claims the commit index or the snapshot's position within it
+                        &&& st.sent.len() == 1
+                        &&& st.sent[0] is AppendResponse
+                        &&& st.sent[0]->AppendResponse_term == s_.current_term
+                        &&& st.sent[0]->AppendResponse_follower == st.server_id
+                        &&& st.sent[0]->AppendResponse_read_ctx == 0
+                        &&& st.sent[0]->AppendResponse_success == (st.sent[0]->AppendResponse_match_index > 0)
+                        &&& st.sent[0]->AppendResponse_match_index <= s_.commit_index
+                        &&& (st.sent[0]->AppendResponse_match_index == s_.commit_index
+                             || (1 <= st.kind->InstallSnapshot_index && st.sent[0]->AppendResponse_match_index == st.kind->InstallSnapshot_index))
+                        &&& st.sent == seq![LRaftMessage::AppendResponse { term: s_.current_term, success: st.sent[0]->AppendResponse_match_index > 0, match_index: st.sent[0]->AppendResponse_match_index, follower: st.server_id, read_ctx: 0int }]
                     })
                 &&& (st.kind is StaleAppend ==> {
                         &&& s_.log == s.log
@@ -176,8 +186,12 @@ verus! {
                 assert(LSendSnapshot(s, s_, c, follower, snap_index, st.sent));
             },
             StepKind::InstallSnapshot { pkt, term, index, snap_term, prefix } => {
-                assert(st.sent.len() == 1);
                 assert(LInstallSnapshot(s, s_, c, term, index, snap_term, prefix, st.sent));
+                assert(st.sent.len() == 1);
+                // [S5] the reply's match is read off the packet; rebuild the literal shape
+                let m = st.sent[0]->AppendResponse_match_index;
+                assert(st.sent[0] == LRaftMessage::AppendResponse { term: s.current_term, success: m > 0, match_index: m, follower: c.my_id, read_ctx: 0int });
+                assert(st.sent =~= seq![st.sent[0]]);
             },
             // [A8] the read kinds send read messages only
             StepKind::ReadRequest { ctx, has_origin, origin } => {

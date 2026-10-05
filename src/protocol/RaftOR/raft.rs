@@ -392,7 +392,10 @@ verus! {
     /// index, so the replacement is the same log, but the node cannot know
     /// that locally: the request stays outside the gate). The reply is an
     /// AppendResponse at the commit index after the step, claiming a match
-    /// there when it is a real position (at 0 it claims none).
+    /// there when it is a real position (at 0 it claims none); [S5, RaftOR] or,
+    /// when the snapshot's position lies within that commit index, at the
+    /// snapshot's position (openraft's leader records the snapshot's last log
+    /// id as the follower's match on the `{vote}` reply).
     pub open spec fn LInstallSnapshot(
         s: LState, s_: LState, c: LConstants,
         term: int, index: int, snap_term: int, prefix: Seq<LLogEntry>,
@@ -417,9 +420,14 @@ verus! {
                         ..s
                     }))
         })
-        &&& sent_packets == seq![LRaftMessage::AppendResponse {
-            term: s.current_term, success: s_.commit_index > 0, match_index: s_.commit_index, follower: c.my_id, read_ctx: 0int,
-        }]
+        &&& sent_packets.len() == 1
+        &&& ({
+            let m = sent_packets[0]->AppendResponse_match_index;
+            &&& (m == s_.commit_index || (index <= s_.commit_index && m == index))
+            &&& sent_packets[0] == LRaftMessage::AppendResponse {
+                term: s.current_term, success: m > 0, match_index: m, follower: c.my_id, read_ctx: 0int,
+            }
+        })
     }
 
     // ----------------------------------------------------------------------

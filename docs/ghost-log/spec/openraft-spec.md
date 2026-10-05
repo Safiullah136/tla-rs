@@ -104,7 +104,28 @@ anyway. That is `lemma_prev_below_commit_ok`, called in `lemma_accept_any` befor
 **Model checking.** No new choice.
 
 
-### S5 — the snapshot reply's match is a range (planned)
+### S5 — the install reply may claim the snapshot's position (2026-10-05)
+
+**Change.** `LInstallSnapshot`'s reply is an `AppendResponse` whose `match_index` `m` is the commit index
+after the step (as before) **or**, when the snapshot's position `index` lies within that commit index, `index`
+itself; `success` is `m > 0`. No new parameter: `m` is read off the single sent packet.
+
+**Why openraft needs it.** The install reply is `SnapshotResponse { vote }`, and the leader records the
+snapshot's last log id as the follower's match (`replication_handler`), whatever the follower's commit index.
+With the three outcomes of the action, the installed and matched cases already have `commit == index`; the
+declined case (openraft declines only a snapshot at or below its commit index) is the one that needed the
+claim at `index`.
+
+**Why it is a widening.** The old reply is the `m == commit` case.
+
+**Why it is safe, and the proof impact.** A claim below the commit index is a claim about the committed
+prefix, which every term log contains: `lemma_responses_agree_new_success_install` is generalized from
+`m == commit` to `m <= commit` (one `lemma_prefix_eq_shrink`), and `lemma_append_sends`'s install clause
+states the reply field by field (the sequence literal is rebuilt by extensionality in its arm). Nothing else
+inspects the reply.
+
+**Model checking.** One binary choice per install.
+
 
 ### S6 — the accepted prefix (planned)
 
@@ -120,3 +141,4 @@ anyway. That is `lemma_prev_below_commit_ok`, called in `lemma_accept_any` befor
 | 2026-10-05 | S2 | 442 | 0 | 1 min 46 s |
 | 2026-10-05 | S3 | 445 | 0 | 1 min 56 s |
 | 2026-10-05 | S4 | 447 | 0 | 1 min 47 s |
+| 2026-10-05 | S5 | 447 | 0 | 2 min 3 s |
