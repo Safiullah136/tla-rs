@@ -275,6 +275,95 @@ This is the one place the paper can say the spec grew to cover an implementation
 model lacks, and it is the obvious reviewer question ("the proof is for a flat graph; real dataflows are
 nested"). It is scheduled after the flat proof so that the flat result stands on its own if D7 overruns.
 
+#### 3.3.1 The D7 design, written before the work (2026-10-05)
+
+Read against the code once the gate is to be opened, the design above is right in outline and wrong in
+one place: the parent's frontier does **not** travel as a `PerformOp`. Four facts fix the shape.
+
+1. **The inner model already has child 0's locations.** The builder adds node 0 with `outputs` inputs
+   and `inputs` outputs, so the inner `Dataflow` numbers the scope's ports like any operator's, and
+   the Combined model's `glob` / `imp` / `work` are defined there. What is dead at the root is only
+   the code that acts on them. Child 0's *sources* are the scope inputs (where the parent's records
+   enter), its *targets* the scope outputs.
+2. **`accept_frontier` writes the parent's frontier straight into the tracker's `source_changes` at
+   `Source(0, i)`, per worker, never through `local_pointstamp` and never exchanged.** In the view this
+   is `glob(p)` at a child-0 source changing without a message. Each worker's parent reports its own
+   frontier (the parent-level `imp` on that worker), so the inner `glob(p)` at child-0 sources is a
+   per-worker quantity, not a share of a global record count. The exchange invariant
+   `records = glob(q) + incoming(q)` cannot hold there as stated.
+3. **The exchanged entries at child-0 locations are diverted to the parent, not applied.** `harvest_inputs`
+   puts `+δ` at every target of the edges from `Source(0, i)` and `−δ` at `Source(0, i)` into
+   `local_pointstamp`; these are exchanged; when any worker drains a `final_pointstamp` entry at a
+   node-0 location it reports it to its parent (`[XXX]` consumed at a source, `[YYY]` produced at a
+   target) instead of calling `Tracker::update`. So the inner tracker's `glob` at child-0 sources is
+   only ever the parent's frontier (fact 2), and the scope's consumed / produced reports to the parent
+   are exactly the exchanged child-0 entries. This ordering is the correctness argument of nested
+   scopes: worker `q`'s parent learns that record `t` was consumed at input `i` (and may advance its
+   frontier past `t`) in the same drain in which `q`'s inner tracker records `t` at the inner targets.
+4. **The outputs side is `summarize_outputs`'s tables.** `propagate_all` maps every pointstamp
+   frontier change at a location through `target_summaries` / `source_summaries` into
+   `output_changes[o]` (`results_in` of the summary, dropped on `None`: G3), and `propagate_pointstamps`
+   drains `output_changes[o]` through `to_outer` and the `output_capabilities[o]` antichain into
+   `shared_progress.internals[o]`: the scope's held capability at output `o` is the frontier of
+   `{results_in(x, s) : x a pointstamp, s a summary from x's location to o}`, in `TOuter`.
+
+**The model extension (spec, ours).** The inner instance is the Combined model plus an *environment*
+for child 0, in the inner timestamp type:
+
+- state: `ext[p][i]` (per worker, per scope input), the parent's frontier at input `i` as worker `p`
+  has accepted it, a multiset of `TInner`;
+- `AcceptFrontier(p, i, Δ)`: `ext[p][i] += Δ` and `glob[p](Source(0, i)) += Δ` together, with the
+  guard that `ext[p][i]` stays a frontier that only advances (`Δ = −old + new`, every `new ≥ some old`;
+  the parent's `imp` at its target only advances: the parent-level `SafeGlobMono`);
+- `Harvest(p, i, t, δ)`: a `PerformOp` by operator 0 on worker `p`: `mint_msg` of `δ` records at
+  `(Target(n, k), t)` for each edge `Source(0, i) → Target(n, k)`, and `neg = δ` at `(Source(0, i), t)`
+  **reported, not held**: the inner `caps[p]` never holds child-0 source capabilities, so `neg` is
+  not drawn from `caps`; the guard is the **environment premise** `ext[q][i] ≤ t` for every worker
+  `q`, which is the parent's `safe_combined` at its target `(scope, i)` for the record `t`, projected
+  through `to_inner`. The record is justified at `q` because `q`'s `imp` downstream derives from
+  `glob[q](Source(0, i)) = ext[q][i] ≤ t`; once `q` has exchanged the `+δ` at the targets the premise
+  is no longer needed there, and that is when the parent at `q` may advance (fact 3);
+- the exchanged child-0 entries do not enter `glob`; they are the scope's `consumed[i]` / `produced[o]`
+  reports (`to_outer`), a per-worker output of the model.
+
+The invariants change in one place: `InvRecordCount` and the justification invariants exclude the
+child-0 sources (there `glob[q] = ext[q]`), and `safe_combined`'s conclusion is kept for every
+location of nodes `≥ 1`, with the premise `ext[q][i] ≤ t` for the records that entered at `i`. The
+rest of the Isabelle proof is unchanged, which is the point: the environment is an assumption schema
+in the inner model, discharged by the outer instance's theorem in step 2.
+
+**Steps, with the acceptance for each.**
+
+1. *Inner instance with scope inputs (environment premise).* Spec: `ext`, `AcceptFrontier`, `Harvest`,
+   the two invariants restated, `theorem_combined_safe` reproved under the premise. Port: lift
+   `inputs == 0` from the gate; couple `accept_frontier` (AcceptFrontier, per port, per entry), the
+   node-0 arms of `propagate_pointstamps` (the diverted entries become the reports), `harvest_inputs`
+   (Harvest, one per `(input, time)` entry, the `+δ` / `−δ` pairs). The premise enters `certs_ok` as a
+   per-worker, per-input clause. **Acceptance: T-E3 runs** (remove the set-up `accept_frontier`: the
+   first Propagate's `outputs_ok` or `certs_ok`'s initial clause fails, #360).
+2. *Scope as an operator of its parent.* The scope's `consumed[i]` / `produced[o]` / `internals[o]`
+   reports satisfy G5 in `TOuter`: `neg` ≤ held (the parent's capability at the scope's input is the
+   record it delivered), `mint_msg` at the outputs justified by a held capability strictly below
+   (an inner record at `x` with a summary `s` to `o`, and `summarize(s)` sound), `mint_self` the
+   internals' frontier changes justified by the previous internals (the inner `imp`'s monotonicity
+   through `output_capabilities`). This needs the `Refines` laws as trait specs (`to_inner` /
+   `to_outer` monotone, `to_outer ∘ to_inner = id`, `summarize` an upper bound:
+   `to_outer(results_in(to_inner(t), s)) ≤ results_in(t, summarize(s))`) and the output tables'
+   contract (§4.5) read from the tracker: here the `allocate_from` glue closes. Lift `outputs == 0`.
+   **Acceptance: the scope-as-operator lemma; T-E1 / T-E2 rerun and fail at `outputs_ok` /
+   the G5 lemma, which makes them refinement findings.**
+3. *Composition of the two levels.* The parent's `safe_combined` at `(scope, i)` discharges the inner
+   premise; the inner theorem's output frontier is the parent's operator contract. End-to-end: an
+   inner operator's told frontier is safe against inner pointstamps and, through child 0, against
+   every outer pointstamp that could reach the scope's inputs. `Product<TOuter, TInner>` as the inner
+   type, `Refines` for `Product` proved. **Acceptance: `loopdemo` / `iterative` in the differential
+   harness; the WCC dataflow as the worked example.**
+
+What this is not: it does not model the parent's capability layer (D6); G5 stays a hypothesis at
+both levels; the exchanged child-0 entries are modelled as reports, not as pointstamps the parent
+receives (that is the parent's `harvest_inputs` / `extract_progress` on its own level, covered when
+the parent is itself an instance).
+
 ### 3.4 Trusted base (expected)
 
 Verus; the transport (G2); the trait laws (G4); the operator contract (G5, shrinking in D6); the
