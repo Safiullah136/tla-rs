@@ -1,0 +1,295 @@
+# The libp2p-kad line: claims, spec, scope, schedule
+
+> Started 2026-10-04 with the survey (`survey.md`) and Shuai's first proof on a corrected fork
+> (`first-cut.md`). This roadmap was written on 2026-10-05, on branch `libp2p-kad-spec`, after an
+> assessment of that first cut. Phases are the **K line** (K0–K8). Boundary rows are **KG1–KGn**, so that
+> nothing clashes with the raft-rs (A, B) or Timely (D, G) numbering (`../README.md` §6–§7). The status
+> table in §1 is the only record of progress.
+
+## 0. Claims and the structure of the artifacts
+
+**What the case study is for.** raft-rs shows the method on a consensus library, Timely on a dataflow
+progress protocol. libp2p-kad adds an overlay network: a routing table, iterative lookups and a
+replicated record and provider store, driven by timers and by replies from untrusted peers. It also
+brings the strongest industrial impact of the three (15.2M downloads; Forest, fuel-core, rust-ipfs,
+Substrate; `survey.md` §1) and ten findings in the current release (`findings.md`). The target claim has
+three parts:
+
+```
+③c:        [the port of the unmodified libp2p-kad protocol core] refines an abstract Kademlia node spec;
+           N nodes under any causal schedule satisfy the record-lifetime, response-binding and quorum
+           theorems, and the lookup theorem under its stated topology premise    ← full-strength proof
+detection: every finding that is a code/spec mismatch appears as a failed obligation of the unmodified
+           code against a spec committed before the port                         ← §6
+bridge:    port fidelity (diff-1 ledger + differential traces against the original crate)
+```
+
+**What is ours and what is not.** No code-level verification of any Kademlia implementation has been
+found (`survey.md` §2, criterion 8). The spec and its safety proof are ours, written from the Kademlia
+paper and the libp2p specification (route A, `../case-studies/selection.md` §1 criterion 3). The ten
+findings are ours (user, 2026-10-05); §6 is about recording *how* they surface in the proof, not about
+who found them.
+
+**Sources, pinned.**
+
+| Source | Version | Where |
+|---|---|---|
+| rust-libp2p, crate `libp2p-kad` 0.49.0 | `4c083786` (2026-10-04). `master` at `2e3407e8` (2026-10-05) has a byte-identical `protocols/kad`; the crates.io release differs only in a macro import (`findings.md` §2) | `third_party/libp2p-kad.lock`, `scripts/fetch_libp2p_kad.sh` |
+| libp2p Kademlia DHT specification | `libp2p/specs` `kad-dht/README.md`, last changed in `89582889` (2025-03-11) | https://github.com/libp2p/specs/blob/master/kad-dht/README.md |
+| Kademlia | Maymounkov and Mazières, IPTPS 2002; §2.3 lookups, §2.4 routing table, §2.5 storing and expiry | |
+| The first cut | commits `03cd90bf` … `e0f13d14` | `first-cut.md` |
+
+**Size of the target.** 5,017 non-test lines without the wire codec and the connection handler
+(`behaviour.rs` 2,400, `query.rs` 364, `kbucket.rs` 361, `query/peers/closest.rs` 280,
+`closest/disjoint.rs` 262, `kbucket/bucket.rs` 261, `jobs.rs` 202, the memory store 139). No `unsafe`, no
+atomics, no shared state; `async` only in the handler (`survey.md` §1).
+
+## 1. Progress
+
+| Phase | Content | Status |
+|---|---|---|
+| First cut | Shuai's proof on a corrected fork: standalone ports of the lookup iterators, query phases, response correlation, routing, records, providers and maintenance, each against its own model; conditional composition; ten findings with witnesses | **Done 2026-10-04/05** (`first-cut.md`). 456 items verified, 0 errors, no `assume` / `admit` / `external_body` (re-run 2026-10-05, 26 s). Assessed in §2: it verifies the corrected fork against code-shaped models, so it does not yet support the detection claim |
+| K0 | The abstract Kademlia node spec, the distributed model and their safety proofs (records, providers, RPCs and queries first; the routing table and lookups re-homed from the first cut second); model-checkability review by inspection; blind review; committed before any K1 port | **Design written 2026-10-05** (§3); no code yet |
+| K1 | Port of the unmodified upstream core, in the crate, with a diff-1 ledger | not started |
+| K2 | Exec obligations and panic-freedom (every abort `requires false`) | not started |
+| K3 | Instrumentation and coupling; every failed obligation logged before any fix or witness (§6) | not started |
+| K4 | Composition: N node certificates, the stream transport contract and a causal schedule ⇒ the distributed theorems of §3.4 | not started |
+| K5 | Fidelity and performance: differential traces port vs. original, benchmarks, a version option in `integration/prepare.py`, a fork with the verified core under the real `Swarm` | not started (the first cut's harness is reusable) |
+| K6 | The detection record: each failed obligation of K3 mapped to its finding and witness; `findings.md` §4 rewritten from it | not started |
+| K7 | Widening: disjoint paths, bootstrap, caching, client/server mode, provider address retention | not started |
+| K8 | Evaluation: the fork inside a real user, interoperability with go-libp2p-kad-dht, the bug link | not started |
+
+## 2. What the first cut established, and why the spec is redone
+
+**What it established.** The ghost-log machinery works on this code: write logs, segments that close
+only when an action holds, replay to a model state. The ports cover far more than the survey planned. The
+spec-level theorems on the routing table (bucket placement, connected entries never displaced by
+automatic replacement, pending-entry timing) and on lookups (no peer contacted twice, discovery only from
+accepted replies, exact global results under the `k_navigable` cut premise) are real and are kept in K0.
+The differential harness (68,228 scan snapshots; lifecycle traces for the closest, fixed, disjoint and
+bucket surfaces) and the ten witnesses are reused as they are.
+
+**Why it does not support the detection claim.** A spec that can expose a bug has to be written without
+knowledge of the fix, has to be violated by the original code, and has to be satisfiable by a different
+correct implementation. The first cut's models fall short in four ways:
+
+1. **Spec functions copy the fixed code.** `encoded_ttl`, `clamp_expiry`, `classify_spec` and
+   `replaced` spell out the corrected formula or case split. Any other correct implementation would
+   fail them as surely as the original does.
+2. **Where the bugs are, the spec is too weak.** The record store's `Remove` and the maintenance job's
+   `TakeRecord` are unguarded, and the provider `Ignored` step does not distinguish a local provider, so
+   KAD-04 and KAD-07 are legal sequences of spec steps. What rejects them are function postconditions
+   added with the fix.
+3. **The models carry implementation detail.** The lookup model holds the `stalled` flag, the
+   `no_progress` counter, the α capacity, the progress-range heuristic and the seed truncation to 20; the
+   bucket model holds the code's vector order and split index. This is the code's scheduling and
+   representation, which the method keeps in the coupling (`../method/design.md` §5, and the rule that the
+   spec stays abstract and model-checkable).
+4. **The verified code is the corrected fork, in standalone ports.** The ports change data structures
+   (ordered maps and hash maps to vectors, `PeerId` to a precomputed distance, `Instant` to `u64`) and have
+   no diff-1 ledger, so the bridge to the crate is differential testing only; and the original code was
+   never verified against any model.
+
+The re-injection experiment of `findings.md` §4 shows the consequence: six findings can be re-injected,
+each makes exactly one function fail, and in three of them only a clause that restates the fix fails.
+
+## 3. The spec (K0)
+
+### 3.1 Shape
+
+One node is an abstract state machine; the distributed model holds N of them, a global clock and a
+grow-only set of packets, as for Raft. The spec describes what the protocol allows, not how
+libp2p-kad schedules it: no α, no stalled mode, no snapshot jobs, no vectors.
+
+| State (per node) | Meaning |
+|---|---|
+| `store: Map<Key, Record>` | at most one record per key; a record is key, value, publisher, deadline (`None` = never expires) and two ghost fields, the deadline of its original publication and its hop count |
+| `providers: Map<Key, Map<PeerId, ProviderEntry>>` | provider entries this node serves, each with a deadline and an address set |
+| `provided: Map<Key, Set<Addr>>` | this node's own intent to provide, with the addresses it advertises |
+| `table` | the routing table as a set of peers per bucket with a connected/disconnected status and at most one pending candidate per bucket (K0b) |
+| `pending: Map<RpcId, Request>` and `issued` (ghost, never shrinks) | outstanding requests: peer, kind, key, value, owning query and step |
+| `queries: Map<QueryId, Query>` | kind, key, value, quorum, step, the peers that answered in the current step, the distinct peers whose echoes were accepted, the records found |
+| `outputs: Seq<Output>` (ghost) | what the node reported to its application, in order |
+
+A packet is `{src, dst, rpc, body, sent_at}`; `rpc` names the stream the request opened, and a response
+travels on the request's stream. `sent_at` is ghost.
+
+### 3.2 Actions and their sources
+
+| Group | Action | Guard and effect | Source |
+|---|---|---|---|
+| Records | `PublishLocal(key, value, d)` | the record is stored with deadline `d`; its origin deadline is `d`, hops 0 | paper §2.5 |
+| | `RemoveLocal(key)` | the application removes a record | the `RecordStore` interface |
+| | `Expire(key)` | **the record currently stored under `key` has a deadline at or before now**; it is removed | paper §2.5 ("expire 24 hours after the original publishing") |
+| | `RecvPut(pkt)` | a received record may be stored, with a deadline **no later than the one it arrived with** and not yet expired; the node echoes the request on the same stream, and may echo without storing (application filtering) | spec, `PUT_VALUE`: "stores it … and as a response echoes the request"; paper §2.5 on cached copies expiring earlier |
+| | `SendPut(q, peer, record)` | the record is the one **currently stored**, or one found by query `q`, and not expired; the wire deadline is `None` exactly when the record's is `None`, and otherwise at most the remaining lifetime plus the wire granularity `G` | spec, value storage; the TTL field is a rust-libp2p extension (#1189) |
+| | `ServeGet(pkt)` | the reply carries the stored record for the **requested key** if present and unexpired | spec, `GET_VALUE` |
+| Providers | `StartProviding(key)` / `RejectProviding(key)` | success adds `key` to `provided` and reports success; rejection changes nothing and reports an error | the API; spec, provider advertisement |
+| | `StopProviding(key)` | `key` leaves `provided` | spec: providers republish only what they "want to provide" |
+| | `SendAddProvider(q, peer, key)` | **`key` is in `provided` now, with the addresses sent** | same |
+| | `RecvAddProvider(pkt)` | only a provider entry naming the sender is recorded, with a finite deadline; or it is ignored | spec, `ADD_PROVIDER` |
+| | `ExpireProvider`, `ServeGetProviders` | expired entries are removed; replies carry only unexpired entries | spec, provider record expiration |
+| RPCs and queries | `SendRequest(q, peer, body)` | a fresh `rpc` joins `pending` under `q`'s current step | spec, RPC messages |
+| | `RecvResponse(pkt)` | **`pkt.rpc` is pending, from that peer, of the matching kind; a GET reply's record has the requested key; a PUT reply echoes the requested key and value**; the request leaves `pending` and its query records the answer | spec, RPC messages, `GET_VALUE`, `PUT_VALUE` |
+| | `RecvMismatch(pkt)` | a pending request answered with the wrong kind or content counts as a failure | same |
+| | `EndStep(q)` | the step ends and **all its pending requests are cancelled**; the query either finishes or starts its next step | spec, value retrieval step 1: "we cancel outstanding requests" |
+| | `ReportPut(q)` | success is reported **only if the distinct accepted echoes reach the quorum over the distinct targets**, failure only if they do not | spec, value retrieval ("Q responses from distinct nodes") |
+| Routing (K0b) | `Insert`, `Update`, `Remove`, `ApplyPending` | the bucket rules of paper §2.4 and the survey's R1–R4 | paper §2.4, `survey.md` §3 |
+| Lookup (K0b) | contact, reply, timeout, finish | a lookup finishes normally only when every known peer closer than the k-th answered one has answered, failed or timed out | paper §2.3, spec, peer routing |
+| Time | `Tick(t)` | the global clock advances | |
+
+Declared widenings, each safe and each a choice to be checked in the blind review: a receiver may
+shorten any deadline (local policy); a node may echo a PUT without storing it; a node may reject
+`StartProviding` and any inbound record or provider entry (resource limits); the wire granularity `G` is
+a parameter. There is deliberately no action that drops an unexpired record on its own (§9, first open
+question).
+
+### 3.3 What each finding is expected to violate
+
+| Finding | Spec clause | Obligation where the unmodified code should fail | Expected |
+|---|---|---|---|
+| KAD-04 | `Expire`: the current record is expired; `SendAddProvider`: the key is provided now, with these addresses | the guard at the close of the maintenance segment, which the code checks against its snapshot rather than the store | caught: the deferred-effect window of `../method/failure-patterns.md` Pattern 1 |
+| KAD-05 | `SendPut`: a finite deadline stays finite on the wire | the emission rule: the semantic message has a finite deadline, the wire message decodes as never expiring | caught |
+| KAD-06 | `RecvPut`: the stored deadline is no later than the received one | the update at the close of the receive segment | caught |
+| KAD-01 | `RecvResponse`: binding to the pending request's key, value and kind | the receive segment cannot close with a label of the request it answers | caught; the upstream TODO is cited |
+| KAD-02 | `EndStep` cancels the step's requests | the late reply's `rpc` is no longer pending, yet the code changes the next step's state | caught if the code's stream identity is coupled to `rpc` |
+| KAD-07 | `StartProviding`: success means provided | the output coupling of `start_providing`'s result | likely caught |
+| KAD-03 | `ReportPut`: failure only below the quorum over distinct targets | the guard of the failure report | caught only if `put_record_to` is in the port |
+| KAD-08, KAD-09, KAD-10 | none at the abstract level (a set of peers, a set of addresses, query statistics) | at most a functional contract, or the later `Remove` of an address whose output differs | not expected; reported as functional-contract findings |
+
+### 3.4 Theorems
+
+Proved on the spec, before any code:
+
+- **Lifetime, unconditional:** a record whose original publication had a finite deadline never has an
+  unbounded deadline anywhere: in any store, in any packet in flight, in any query's found set, or in any
+  output.
+- **Lifetime, bounded:** if every packet is received within Δ of being sent, a copy that travelled `h`
+  hops expires no later than the original deadline plus `h·(G + Δ)`.
+- **Response binding:** every record a node reports for a query has the query's key and came from a peer
+  that this query's current or earlier step asked, on the stream of that request.
+- **Quorum:** a reported PUT success is backed by at least the quorum of distinct peers, each of which
+  sent an echo of exactly this key and value on a request of this query. (An echo is not proof of storage,
+  and the theorem does not say it is.)
+- **Provider intent:** after `StopProviding(key)`, the node sends no further `ADD_PROVIDER` for `key`.
+- **Routing and lookup (K0b):** the first cut's routing-table and lookup theorems, restated over the
+  abstract table and lookup state.
+
+The model-checkability review follows the Timely spec review (`spec/timely-spec.md`, on branch `timely-1`): finite peers, keys, values and a time
+horizon; every guard a finite local predicate; the ghost history fields dropped for model checking.
+
+## 4. The correspondence: spec ↔ code (sketch, to be rewritten after K3)
+
+| Spec action | Code site |
+|---|---|
+| `RecvPut`, `PublishLocal` | `Behaviour::record_received`, `Behaviour::put_record`, `MemoryStore::put` |
+| `Expire`, `SendPut` from maintenance | `PutRecordJob::poll` (`jobs.rs`), with the snapshot as debt inside an open segment |
+| `SendAddProvider`, `StopProviding` | `AddProviderJob::poll`, `Behaviour::start_providing` / `stop_providing` |
+| `RecvResponse`, `RecvMismatch` | `process_kad_response` (`handler.rs`) then the `HandlerEvent` arms of `Behaviour::on_connection_handler_event` |
+| `EndStep`, `ReportPut` | `Behaviour::query_finished`, `query_timeout`, the `QueryPool` |
+| the TTL clause of `SendPut` / `RecvPut` | `record_to_proto` / `record_from_proto` (`protocol.rs`), the one piece of the codec inside the verified region |
+| routing actions | `KBucketsTable`, `KBucket::insert` / `apply_pending` / `update`, `Addresses` |
+| lookup actions | `ClosestPeersIter`, `FixedPeersIter`, `ClosestDisjointPeersIter` |
+
+The same ghost-log idioms as raft-rs apply: a maintenance pass is one segment per emitted or removed
+entry; one inbound response is one `Recv` segment; a batch of closer peers is a BR2-style decomposition
+into insertions.
+
+## 5. Scope: the gate and the boundary rows
+
+**Inside the gate at K3:** one `Behaviour` with the `MemoryStore`, server mode, the closest and fixed
+iterators, ordinary and custom-destination PUT, GET, provider advertisement and discovery, both
+maintenance jobs, record filtering as a nondeterministic application choice.
+
+**Boundary rows (KG1–KG9, provisional).**
+
+| # | Type | Issue | Resolution |
+|---|---|---|---|
+| KG1 | trusted | `PeerId` and record keys enter the spec through SHA-256; distinct identities have distinct keys | hash injectivity is assumed, as the first cut does |
+| KG2 | transport contract | a request stream carries at most one response, and the response reaches the request that opened the stream; the `Swarm` authenticates the source | the handler's substream bookkeeping and libp2p's security layer are mechanisms under a written contract |
+| KG3 | trusted | `Instant` is monotonic and every node reads the global clock of the model | clock skew is outside the spec |
+| KG4 | environment | record filtering, `Validator`-style selection, the application's own PUTs and removals | nondeterministic choices of the spec |
+| KG5 | trusted | `RecordStore` implementations other than `MemoryStore` | a trait contract, as raft-rs's `Storage` |
+| KG6 | not a constraint | the `Swarm`'s polling order, the handler's async I/O, the job and query scheduling | scheduling, unmarked |
+| KG7 | trusted | the protobuf codec, except the record TTL conversion | a mechanism |
+| KG8 | spec widening | resource limits (records, providers, queries, streams) | the spec allows rejection |
+| KG9 | premise | the bounded-lifetime theorem needs delivery within Δ | stated on the theorem, not on the node |
+
+Rows for code that violates the spec are added in K3 as they appear, one per finding, so that the rest of
+the proof can proceed without fixing the code first.
+
+## 6. The evidence protocol for detection
+
+The ten findings are already known, so the order of the work is the evidence:
+
+1. The K0 spec is committed, with its source table, before the first K1 commit. It does not read the
+   correction patch.
+2. Someone who has not read `findings.md` reviews it and records, clause by clause, that each guard traces
+   to a source in §3.2 rather than to a fix.
+3. K1 ports the unmodified upstream code; K5's differential test runs against the original crate, not the
+   fork.
+4. In K3, every failed obligation is logged as it happens: file, function, clause, spec action, the Verus
+   output, the commit. It is then classified: the spec was too strict (the spec is widened, with the
+   reason recorded) or the code violates the spec (a KG row, or a finding).
+5. Only then is a witness attached: the existing one for KAD-01 to KAD-10, a new one for anything else.
+6. K6 rewrites `findings.md` §4 from that log: finding → failed obligation → commit.
+
+In the paper, the ten are described as a detection experiment of the same kind as raft-rs's historical
+re-injections (`../raftrs/historical-bugs.md`): a spec written independently, failing where expected.
+Anything the verifier flags beyond the ten is a discovery in the strict sense, and the larger the
+unmodified surface, the more chances there are for one.
+
+## 7. Schedule
+
+Ordering as for raft-rs and Timely: the spec first, since everything after it depends on it; the port
+starts only after the spec commit, because of §6.
+
+| Phase | Estimate | Acceptance |
+|---|---|---|
+| K0a: records, providers, RPCs, queries | 1–2 weeks | the lifetime, binding, quorum and provider theorems verified on pinned and rolling Verus, zero trigger notes; the blind review recorded |
+| K0b: routing table and lookups | 1 week | the first cut's theorems restated over the abstract state |
+| K1 | 1–2 weeks | the inside-the-gate files compile in the crate, diff-1 ledger complete, verbatim share measured (raft-rs 98%, Timely 97.8%) |
+| K2 | 1 week | every abort proved unreachable or flagged |
+| K3 | 3–4 weeks | every inside-the-gate path closes its segments or has a KG row; the failure log complete |
+| K4 | 1–2 weeks | `theorem_compose` and the distributed theorems for the port |
+| K5 | 1–2 weeks | identical traces on the first cut's surfaces and the integration witnesses; benchmark table |
+| K6 | alongside K3 | `findings.md` §4 rewritten |
+| K7 | 2–3 weeks | each widening deletes a gate row |
+| K8 | 2–3 weeks | the fork runs a real user's tests; interoperability run against go-libp2p-kad-dht |
+
+## 8. End state
+
+A fork of rust-libp2p at the pinned commit whose `libp2p-kad` protocol core is the verified port, usable
+without source changes by the crate's users, with: the abstract spec and its proofs (K0), the refinement
+and composition proofs (K1–K4), fidelity and performance evidence (K5), the detection record (K6) and the
+findings with their replay on the newest upstream (`findings.md`).
+
+## 9. Non-goals
+
+- Liveness: buckets refilling, lookups completing, records surviving churn. Kademlia's resilience is
+  mostly here, and the method does not reach it (`survey.md` §6).
+- Byzantine peers beyond what the response-binding theorem covers; Sybil and eclipse attacks.
+- The transport, the security handshake, the `Swarm` and the async handler.
+- Conflict resolution between record versions, which the specification leaves to the application.
+
+## 10. Risks
+
+| Risk | Where it bites | Mitigation |
+|---|---|---|
+| `behaviour.rs` is 2,400 lines with large event matches | K1, K3 | port only the record, provider and response arms first; split lemmas by arm (the raft-rs `step` lesson) |
+| The spec turns out too strict for correct code | K3 | widen the general action with the reason recorded, never add an implementation-specific action (`../spec/raft-spec.md` §1, simplification rule) |
+| The spec turns out too abstract to expose some findings | §3.3 | already expected for KAD-08 to -10; reported as functional-contract findings, not hidden |
+| Parallel work on the same files on Shuai's branch | all | this line lives on `libp2p-kad-spec`; merges are coordinated, never forced |
+| The headline property is weaker than Raft's | the paper | lead with the lifetime and binding theorems and the ten findings in the current release |
+
+## 11. Open questions for K0
+
+- May a node forget an unexpired record on its own (eviction, crash)? With such an action, KAD-04's
+  deletion becomes an availability bug rather than a safety violation. The design above says no, following
+  paper §2.5; the blind review should challenge it.
+- What is `G`: one second, as the wire format suggests, or zero with the receiver absorbing rounding?
+- Is echoing a PUT without storing it a widening we accept, or should filtered records not be echoed?
+- One record per key, as the memory store keeps, or a set of versions, as the specification's
+  `Validator.Select` suggests?
+- The querier forwards found records to cache candidates without storing them; does that need its own
+  action, or is it `SendPut` from a query's found set, as written above?

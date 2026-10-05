@@ -1,0 +1,198 @@
+# The first cut: a proof on a corrected fork (Shuai, 2026-10-04)
+
+> Recorded with commits `03cd90bf`, `09c0694b`, `09b1ea65` and `e0f13d14` on branch
+> `work/libp2p-kad-log-refinement`; moved here from the survey on 2026-10-05 and kept as written. The
+> findings log that used to sit in this section is now `findings.md`. What this cut establishes, what it
+> does not, and why the spec is being rewritten before the next proof: `roadmap.md` §2.
+
+Baseline: private `raft-rs` at `bb315f505aba78e57fd9a8a30109a11c5087895d`.
+Work branch: `work/libp2p-kad-log-refinement`. Upstream:
+[`libp2p/rust-libp2p` at `4c08378612b6d410a22d141a0fe9df3e114b8755`](https://github.com/libp2p/rust-libp2p/tree/4c08378612b6d410a22d141a0fe9df3e114b8755/protocols/kad),
+crate `libp2p-kad` 0.49.0.
+
+The immutable checkout in `third_party/rust-libp2p` retains the original counterexamples.
+`third_party/libp2p-kad-correctness.patch` is the complete production-source correction;
+`third_party/libp2p-kad-corrected.lock` binds it to the base commit and its SHA-256.
+The corrected checkout and generated integration crates are ignored build artifacts, not a second
+untracked source of truth. `integration/prepare.py` checks the original checkout and the patch hash
+before constructing the two whole-crate witnesses. Their dependencies use the tracked integration
+`Cargo.lock` and `--locked`.
+
+
+## Local contracts
+
+The Verus ports are in `src/ports/libp2p_kad/`. These are explicit ports with ghost instrumentation,
+not a proof of every line of the production crate or a mechanically proved source translation.
+They use the same code-to-write-log-to-model structure as the private raft case study.
+
+| Area | Concrete obligations |
+|---|---|
+| `model.rs`, `ghost_log.rs`, `closest.rs`, `ordered.rs` | Constructor truncation before sorted deduplication; full-width stable distance identities; dynamic discovery; success, failure, timeout and late callbacks; progress/stalled decisions; exact waiting accounting; no repeated contact; normal completion versus cancellation; ordered successful result extraction |
+| `fixed.rs` | Deduplicated finite backlog, cursor/contact correspondence, capacity and timeout accounting, accepted callbacks, completion and successful result membership |
+| `disjoint.rs` | Round-robin child scheduling, one owner per contacted peer, cached outcomes, owner-only referrals, actual child-delivery certificates, aggregate callback acceptance, and the sorted deduplicated union of child results |
+| `correlation.rs`, `phases.rs`, `responses.rs` | Fresh internal phase generations with stable public query identity; request kind/key/value correlation; stale-token rejection; exact finish/timeout phase transitions; distinct accepted PUT acknowledgements coupled to actual successful fixed-iterator callbacks |
+| `routing*.rs` | Full 256-bit XOR geometry and bucket indexing; resident uniqueness/capacity and connected partition; pending admission, cancellation, application and replacement; lazy maintenance; nearest enumeration; address-set replacement; the concrete population estimator |
+| `records.rs`, `records_store.rs` | Custom-destination deduplication and quorum accounting; inbound filtering and publisher handling; bounded record/provider storage; local-provider index coherence; local provider saturation and remote drop semantics; exact accepted store transitions |
+| `records_time.rs`, `records_expiry.rs`, `records_jobs.rs` | Local expiry, finite wire TTL encoding/decoding, distance-based TTL policy, one-way provider dispatch accounting, maintenance scheduling, snapshot revalidation, stopped providers and replacement/expiry races |
+
+The closest-iterator replay logs the actual write order. A timeout updates the waiting count before
+the peer state; contact updates the peer state before the count. Only a closed segment must satisfy
+the atomic action, so an intermediate counter/state mismatch is allowed. Dynamic insertions preserve
+old identities and states rather than treating a shifted rank as the same peer.
+
+Normal completion requires a resolved prefix containing `k` successes, or exhaustion of all known
+candidates. Cancellation is a separate action. Public child cancellation can still advance the outer
+query phase according to the source lifecycle; it is not a normal-completion certificate.
+Disjoint results are the source's untruncated union, not an invented global `k`-element truncation.
+The callback boolean is the disjunction of *actual* child acceptances, including a nonowner child
+when the owner has already finished.
+
+The routing population function retains its source semantics: it scans selected set-bit buckets,
+filters the first selected bucket, sums later selected buckets, excludes bucket zero, and does not
+apply pending replacements. It is an estimator, **not** an exact count of all closer peers.
+The TTL policy first floors a duration to whole seconds, then performs the checked right shift.
+The source's `usize`-to-`u32` exponent narrowing is retained, including wrap; monotonicity is stated
+only before that narrowing wraps.
+
+Quorum means distinct accepted acknowledgements, not evidence that the remote peer stored anything.
+Provider advertisement completion means local dispatch through the source's one-way path, not remote
+receipt or provider availability. Application-filtered inbound records are not silently promoted to
+accepted store writes.
+
+## Production correction changelog
+
+These changes are applied only to the private corrected fork:
+
+1. Allocate a fresh internal generation for every query phase while preserving the public query ID.
+   Counter exhaustion fails rather than reusing a live or historical identity.
+2. Carry phase identity through handler request contexts. Before consuming a response, check its
+   active phase, kind, GET key, and PUT key/value. Reject stale or mismatched responses.
+3. Gate discovered addresses, record/provider payloads and PUT votes on actual iterator acceptance.
+   In disjoint mode, return acceptance from any accepting child and cache the first accepted outcome
+   once; only the owner receives referrals. A finished owner must not discard a valid nonowner reply.
+4. Sort/deduplicate custom PUT destinations before computing the quorum denominator, then reuse that
+   destination buffer.
+5. Preserve a finite inbound deadline when local TTL is unbounded.
+6. Emit routing bucket zero once during nearest enumeration, not twice.
+7. Replacing address A with an already-present B removes A without duplicating B.
+8. Encode finite TTL using ceiling seconds, clamped to `u32::MAX`; only an unbounded TTL encodes zero.
+9. Revalidate the complete current record/provider snapshot before maintenance emits or removes it.
+   A stopped provider or replaced record invalidates stale work. Keep a publication deadline separate
+   from the original stored expiry so an expired outgoing default does not delete unbounded storage.
+10. Reject local-provider insertion into a saturated per-key list with `MaxProvidersPerKey`, without
+    evicting remote providers or creating an empty zero-capacity entry. Preserve existing-local update
+    and remote accepted-but-dropped behavior.
+
+The existing provider integration test now waits for its matching terminal `StartProviding` event,
+rather than treating the first unrelated `ModeChanged` event as completion.
+
+The disjoint payload regression was exercised through the actual codec, handler and `Behaviour`:
+with a finished owning path and another path still awaiting the same peer, the guarded pre-fix fork
+discarded a matching GET record; the corrected fork delivers it. Immutable-upstream witnesses retain
+the other original failures instead of silently testing only the corrected implementation.
+
+## Conditional distributed composition
+
+`composition_lookup.rs` proves exact global nearest results for a normally completed actual lookup
+log under a **finite, stable, live ordered peer universe**, truthful complete responses, timely
+delivery, and `k_navigable`. The latter is an explicit cut property: every seed-containing known set
+that still misses a globally nearest peer has an outgoing referral from its locally nearest prefix.
+Connectivity, bucket capacity, and random hashes alone do not establish it.
+
+`composition_progress.rs` counts contacts and responses from the actual ghost log: at most `N`
+contacts, no more successful callbacks than contacts, and at most `2N + 1` closed segments. Its
+bounded-progress premise requires every `B`-step unfinished host window to advance that semantic log.
+Stuttering polls are included. Under this premise, completion takes at most `B(2N + 1)` host steps;
+combining it with the lookup premises gives the exact global result. This is stronger than weak
+fairness and is **not** a proof of scheduler/network fairness from the Swarm.
+
+`composition_storage.rs` composes actual lookup logs and actual replica store traces:
+
+- **Retrieval:** nearest-replica overlap, a source record live at send time, honest complete reply
+  delivery, and application acceptance of the delivered value imply a corresponding accepted stream
+  result. Content equality is key/payload/publisher equality, **not expiry equality**.
+- **Wire time:** a per-peer send/receive clock and the real TTL transform relate source and delivered
+  records. Finite deadlines remain finite and live at receipt, but may be rebased by transit and
+  ceiling rounding. The bound allows `max(source expiry, send time) + transit + one second`;
+  unbounded remains unbounded. Representability is an explicit premise.
+- **Repair:** finite coverage by actual accepted store writes yields content convergence on lookup
+  destinations while preserving unrelated records, provider state and store limits. Destination
+  deadlines may differ; each accepted winner write must remain live through the stated interval.
+  Non-destination replicas are framed by empty repair logs.
+
+The executable composition smoke uses the real TTL functions, a finite source deadline rebased on
+receipt, conflicting records, content-based winner selection, and different receiver-clamped repair
+deadlines. Neither an ACK nor an assumed final state substitutes for the accepted-write trace.
+
+These theorems do not establish automatic conflict resolution, durable replication, linearizability,
+unconditional recovery under churn, Byzantine discovery, provider availability, or eventual repair
+without the stated application/environment actions.
+
+## Fidelity boundary and reproduction
+
+- Ordered maps and stores use explicit vector representations in the ports. The full 256-bit XOR
+  ordering is covered, but hashing, `PeerId`, raw record-key identity and address decoding remain at
+  the boundary. Participating raw identities must inject into the modeled identities; provider
+  addresses use a lossless canonical byte encoding.
+- Time uses `u64` nanosecond ticks and explicit representability conditions. Source adapters use real
+  `Instant`/`Duration`, hashing, peer IDs, codec messages and handler/behaviour paths.
+- Entry-time cached capacity decisions and concrete branch/write order are retained. A poll may
+  expire peers and still return the entry-time capacity result.
+- Ghost logs erase. The standalone ports are verification artifacts, not production replacements.
+  Finite differential traces support source fidelity; they do not themselves prove translation
+  equivalence, hash injectivity, arbitrary network behavior, or the external runtime.
+- No `assume`, `admit`, `external_body`, or `--no-verify` escape is used in the proof modules or gate.
+  Verus, SMT and vstd remain the trusted verification base.
+
+The retained historical witness executes the actual parent and fix sources for
+[#4932](https://github.com/libp2p/rust-libp2p/pull/4932):
+parent `c1925e5e612bd609e57d6ac50a7b28cf16a1aa2c`,
+fix `d8d548250092752958a96ae7fd83b8ab553839be`.
+For `[near, far]`, the parent spuriously enters `Stalled`, admitting two waiting requests where the
+fix/current code admit one. It uses current dependency/key types, not the historical dependency graph.
+This is a progress/capacity counterexample, **not unsafe normal completion**.
+
+With Verus `0.2026.08.02.b677dd5` and its Rust `1.97.1` toolchain:
+
+```bash
+VERUS=/path/to/verus bash scripts/verify_libp2p_kad.sh
+```
+
+The gate verifies and compiles all ports; runs executable phase, response, lookup-progress, record,
+expiry and storage-composition smokes; builds both whole-source variants with locked dependencies;
+executes original/corrected witnesses and the corrected crate's existing tests; compares lifecycle,
+routing and TTL traces; and requires three isolated semantic mutants to fail logical obligations.
+The mutants ignore a nearer waiting peer, lose timeout accounting, or certify cancellation as normal
+completion. Temporary mutant sources are removed automatically.
+
+Python 3, Cargo, Git and access to pinned dependencies are required. Generated crates, source
+checkouts and Cargo/Verus outputs stay in ignored directories. This is not a whole-repository or
+deployed-network verification.
+
+## Observed integrated gate
+
+The complete command above passed:
+
+- **Verus: 456 verified, 0 errors**, with compiled executable smokes. Four `inconsistent_fields`
+  warnings concern enum-field projection syntax; the proof does not use the unavailable projections.
+- **75 corrected whole-crate tests passed**, with zero failures or ignored tests.
+- Both whole-source variants ran the codec/handler/behaviour, routing, and record/provider witnesses.
+  Original counterexamples remain observable; corrected witnesses satisfy the revised contracts.
+- **68,228 scan snapshots** matched poll/result rank, all peer states/deadlines, waiting count,
+  finished flag and progress mode.
+- Every lifecycle trace below matched every recorded state/result observation. Closest and fixed
+  compare with the immutable source; disjoint and routing compare with the corrected source.
+
+| Differential surface | Complete traces | Exact observations |
+|---|---:|---:|
+| Closest lifecycle | 1,348 | 119,080 |
+| Fixed lifecycle | 520 | 45,940 |
+| Disjoint lifecycle | 743 | 69,619 |
+| Bucket lifecycle | 705 | 71,432 |
+| Full-width geometry, nearest order and population | 408 | 408 |
+| Distance-based expiry policy | 64 | 64 |
+
+The global-progress smoke completed a real multi-hop port lookup with exact nearest results `[5,10]`,
+seven contacts, six accepted responses, fourteen polls, twenty host steps, six waits, and four
+rank-shifting callbacks. Record/provider and finite-TTL retrieval/repair composition smokes passed.
+All three semantic negative controls were rejected by logical proof obligations, not parsing errors.

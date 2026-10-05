@@ -37,7 +37,7 @@ benchmarked, and no candidate is claimed to meet all nine required criteria befo
 |---|---|---|---|
 | 1. Verify a mature system | tikv/raft-rs | Raft (ours, proved) | done (A0–A12) |
 | 1. Verify a mature system | Timely dataflow progress tracking (§4.1) | Timely progress (new; port the authors' Isabelle/TLAPS proofs) | to start: phase 1 |
-| 1. Verify a mature system | rust-libp2p Kademlia DHT (§4.10, `survey/libp2p-kad.md`) | Kademlia routing table, lookup and records (new; from the paper and the libp2p spec) | to start: pilot |
+| 1. Verify a mature system | rust-libp2p Kademlia DHT (§4.10, `../libp2p/survey.md`) | Kademlia routing table, lookup and records (new; from the paper and the libp2p spec) | to start: pilot |
 | 2. Verify an immature system, find bugs | sile/noraft (§5b) | Raft (ours), widened three ways | to start |
 | 2. Verify an immature system, find bugs | omnipaxos (§5b) | Multi-Paxos (new), widened for Sequence Paxos's trim, snapshots and log synchronisation | after the Paxos spec |
 | 3. From a spec to a verified, performant implementation | Multi-Paxos (§5c) | Multi-Paxos (new; proof shape from Chand, Liu, Stoller, FM 2016) | after the Paxos spec |
@@ -51,7 +51,7 @@ maturity.
 **Three mature systems from three protocol families** (user, 2026-10-04): raft-rs (consensus), Timely (dataflow
 progress tracking) and libp2p-kad (overlay routing) are kept together to show the method's generality. libp2p-kad
 has the strongest industrial footprint of the three and a bug story on lookup termination and routing-table
-admission, but its safety properties are local to one node (`survey/libp2p-kad.md` §3, §6).
+admission, but its safety properties are local to one node (`../libp2p/survey.md` §3, §6).
 
 **Order.**
 1. **Multi-Paxos spec and its safety proof.** It is the critical path, since it unblocks two case studies.
@@ -61,7 +61,7 @@ admission, but its safety properties are local to one node (`survey/libp2p-kad.m
    integration route first (§3).
 4. **omnipaxos and the performant Multi-Paxos,** both on the Paxos spec. The performant one is benchmarked
    against Summerset MultiPaxos, with Compartmentalized MultiPaxos as the stretch target.
-5. **libp2p-kad pilot** (`survey/libp2p-kad.md` §7): the routing-table and lookup spec with its invariants, then
+5. **libp2p-kad pilot** (`../libp2p/survey.md` §7): the routing-table and lookup spec with its invariants, then
    the re-injection of PR #4932's pre-fix iterator against the termination invariant. One to two weeks; it decides
    whether the study's bug story holds.
 
@@ -567,7 +567,7 @@ removed). Commits are the pinned versions the surveys read.
 
 ### 4.10 rust-libp2p Kademlia (`libp2p-kad`) — added 2026-10-04
 
-Surveyed in `survey/libp2p-kad.md` against the criteria of §1. In short: sequential core of 5,017 non-test lines
+Surveyed in `../libp2p/survey.md` against the criteria of §1. In short: sequential core of 5,017 non-test lines
 with the per-connection handler as host (criterion 1 passes); the spec must be written from the Kademlia paper
 and the libp2p document, whose routing and lookup rules are non-normative (criterion 3 partial); the safety
 properties are routing-table admission and eviction, lookup termination and result correctness, and record

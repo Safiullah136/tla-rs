@@ -1,7 +1,7 @@
 //! Executable Kademlia ghost-log ports and conditional distributed composition.
 //! Source target: immutable 4c083786 plus the pinned private correctness patch.
 //! This is not an unconditional whole-DHT or transport/application proof.
-//! See docs/ghost-log/case-studies/survey/libp2p-kad.md for the exact boundary.
+//! See docs/ghost-log/libp2p/first-cut.md for the exact boundary.
 pub mod model;
 pub mod ghost_log;
 pub mod closest;
