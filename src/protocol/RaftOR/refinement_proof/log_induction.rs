@@ -760,8 +760,58 @@ verus! {
         } else {
             assert(step_down_if_needed(s, t) == s);
         }
-        // [S6] the accepted prefix: the payload's end, or the old prefix when
-        // that is longer (then the payload sits inside it and the log is unchanged)
+        // [S6] the accepted prefix and the commit range ([S8 split, 2026-10-05]: its
+        // own lemma, for the rolling release's limit)
+        lemma_accept_any_accepted(ds, s, s_, c, pkt, sent);
+    }
+
+    /// [S6] The accepted prefix after an accept, from the log facts: the payload's
+    /// end, or the old prefix when that is longer (then the payload sits inside it
+    /// and the log is unchanged); the commit index moves within the range.
+    proof fn lemma_accept_any_accepted(
+        ds: RaftDistributedState, s: LState, s_: LState, c: LConstants, pkt: LRaftPacket, sent: Seq<LRaftMessage>,
+    )
+        requires
+            AppendEntriesFromTermLog(ds),
+            0 <= s.accepted <= s.log.len(),
+            s.accepted > 0 ==> ds.term_log.dom().contains(s.current_term) && prefix_eq(s.log, ds.term_log[s.current_term], s.accepted),
+            ds.network.contains(pkt),
+            pkt.msg is AppendEntries,
+            ({
+                let m = pkt.msg;
+                LFollowerAppendEntries(s, s_, c, m->AppendEntries_term, m->AppendEntries_leader, m->AppendEntries_prev_index, m->AppendEntries_prev_term, m->AppendEntries_entry_term, m->AppendEntries_value, m->AppendEntries_entry_change, m->AppendEntries_has_entry, m->AppendEntries_leader_commit, sent)
+            }),
+            ({
+                let m = pkt.msg;
+                let t = m->AppendEntries_term;
+                let prev = m->AppendEntries_prev_index;
+                let last_new = prev + ae_entry_count(m->AppendEntries_has_entry);
+                &&& 0 <= prev <= s.log.len()
+                &&& ds.term_log.dom().contains(t)
+                &&& prefix_eq(s_.log, ds.term_log[t], last_new)
+                &&& s_.log.len() >= last_new
+                &&& (!m->AppendEntries_has_entry ==> s_.log == s.log)
+                &&& (m->AppendEntries_has_entry && prev < s.log.len() && s.log[prev].term == m->AppendEntries_entry_term ==> s_.log == s.log)
+            }),
+        ensures
+            ({
+                let m = pkt.msg;
+                let t = m->AppendEntries_term;
+                let prev = m->AppendEntries_prev_index;
+                let last_new = prev + ae_entry_count(m->AppendEntries_has_entry);
+                &&& s_.accepted == ae_accepted_after(s, t, last_new)
+                &&& 0 <= s_.accepted <= s_.log.len()
+                &&& prefix_eq(s_.log, ds.term_log[t], s_.accepted)
+                &&& follower_commit_ok(s, s_.commit_index, m->AppendEntries_leader_commit, last_new, s_.accepted)
+            }),
+    {
+        lemma_ae_packet_facts(ds, pkt);
+        let m = pkt.msg;
+        let t = m->AppendEntries_term;
+        let tl = ds.term_log[t];
+        let prev = m->AppendEntries_prev_index;
+        let has_e = m->AppendEntries_has_entry;
+        let et = m->AppendEntries_entry_term;
         let last_new = prev + ae_entry_count(has_e);
         let a = accepted_after_step_down(s, t);
         assert(s_.accepted == ae_accepted_after(s, t, last_new));

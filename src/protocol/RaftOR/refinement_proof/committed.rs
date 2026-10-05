@@ -232,6 +232,40 @@ verus! {
         ensures
             IsPrefix(GetCommittedLog(ds), GetCommittedLog(ds_))
     {
+        // [S8 split, 2026-10-05] the body runs with the invariant folded for ds and
+        // only the three clauses it reads of ds_ (its limit, once the bundle grew)
+        assert(safety_folded(ds)) by { reveal(safety_folded); }
+        lemma_committed_log_monotone_light(ds, ds_);
+    }
+
+    /// The committed log grows across a step (the ghost record, from the log bundle).
+    proof fn lemma_commit_log_grows_folded(ds: RaftDistributedState, ds_: RaftDistributedState)
+        requires safety_folded(ds), RaftDistributedNext(ds, ds_),
+        ensures prefix_eq(ds_.commit_log, ds.commit_log, ds.commit_log.len() as int),
+    {
+        reveal(safety_folded);
+        let st = extract_step(ds, ds_);
+        lemma_election_inv_from_safety(ds);
+        lemma_commit_log_extends(ds, ds_, st);
+    }
+
+    proof fn lemma_committed_log_monotone_light(
+        ds: RaftDistributedState, ds_: RaftDistributedState
+    )
+        requires
+            safety_folded(ds),
+            WellFormedRaftDistributed(ds),
+            CommitIndexBounded(ds),
+            StateMachineSafety(ds),
+            RaftDistributedNext(ds, ds_),
+            WellFormedRaftDistributed(ds_),
+            CommitIndexBounded(ds_),
+            StateMachineSafety(ds_),
+            ServerCommitPrefix(ds),
+            ServerCommitPrefix(ds_),
+        ensures
+            IsPrefix(GetCommittedLog(ds), GetCommittedLog(ds_))
+    {
         // Extract step parameters first (in this function where RaftDistributedNext is available)
         lemma_distributed_next_implies_legacy(ds, ds_);
         let server_id = choose |sid: int| #![trigger ds.server_states[sid]] #![trigger ds_.server_states[sid]] #![trigger ds.server_constants[sid]] {
@@ -249,9 +283,7 @@ verus! {
         lemma_committed_log_len(ds_);
 
         // [A10] the committed log only grows (for the installed-snapshot case of the core lemma)
-        let st = extract_step(ds, ds_);
-        lemma_election_inv_from_safety(ds);
-        lemma_commit_log_extends(ds, ds_, st);
+        lemma_commit_log_grows_folded(ds, ds_);
         assert(prefix_eq(ds_.commit_log, ds.commit_log, ds.commit_log.len() as int));
 
         // Prefix preservation: delegate to core with minimal invariants

@@ -11,6 +11,7 @@ pub mod log_induction_votes;
 pub mod log_induction_commit;
 pub mod log_induction_agree;
 pub mod log_induction_accepted; // [S6, RaftOR]
+pub mod durable_induction; // [S8, RaftOR]
 pub mod induction;
 pub mod committed;
 pub mod refinement;

@@ -44,6 +44,7 @@ use crate::protocol::RaftOR::refinement_proof::read_invariants::*;
 use crate::protocol::RaftOR::refinement_proof::read_induction::*;
 use crate::protocol::RaftOR::refinement_proof::log_induction_agree::*;
 use crate::protocol::RaftOR::refinement_proof::log_induction_accepted::*; // [S6, RaftOR]
+use crate::protocol::RaftOR::refinement_proof::durable_induction::*; // [S8, RaftOR]
 use vstd::prelude::*;
 use vstd::{map::*, seq::*, set::*};
 
@@ -558,6 +559,64 @@ verus! {
         }
     }
 
+    /// [S8, RaftOR] The durable prefix lies within the log; a candidate's log is
+    /// durable (LTimeout's guard, kept while its log is frozen); the sent prefix
+    /// is a leader's (0 otherwise) and lies within its log.
+    pub open spec fn DurableOk(ds: RaftDistributedState) -> bool {
+        forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers ==> {
+            let s = ds.server_states[i];
+            &&& 0 <= s.durable_len <= s.log.len()
+            &&& (s.role is Candidate ==> s.durable_len == s.log.len())
+            &&& (!(s.role is Leader) ==> s.sent_len == 0)
+            &&& 0 <= s.sent_len <= s.log.len()
+        }
+    }
+
+    /// [S8, RaftOR] The entries of a term's leader log beyond its election log have
+    /// that term (a leader appends entries of its own term only).
+    pub open spec fn LeaderTailOwnTerm(ds: RaftDistributedState) -> bool {
+        forall |t: int, k: int| #![trigger ds.term_log[t][k]]
+            ds.term_log.dom().contains(t)
+            && ds.vote_log[(ds.term_leader[t], t)].len() <= k < ds.term_log[t].len()
+            ==> ds.term_log[t][k].term == t
+    }
+
+    /// [S8, RaftOR] While a term's leader leads it, everything anyone else refers
+    /// to in the leader's log lies within the leader's sent prefix: the appends
+    /// and snapshots of the term, the entries of the term in other servers' logs,
+    /// in the vote records and in other terms' leader logs; and the election log
+    /// is durable. What a lossy resume (LRestart) may drop, the unflushed tail
+    /// beyond the sent prefix, is then referred to by nobody.
+    pub open spec fn sent_prefix_ok_at(ds: RaftDistributedState, t: int) -> bool {
+        let li = ds.term_leader[t];
+        let l = ds.server_states[li];
+        &&& ds.vote_log.dom().contains((li, t))
+        &&& ds.vote_log[(li, t)].len() <= l.durable_len
+        &&& (forall |p: LRaftPacket| #![trigger ds.network.contains(p)] ds.network.contains(p) ==> match p.msg {
+                LRaftMessage::AppendEntries { term, prev_index, has_entry, .. } =>
+                    term == t ==> prev_index + ae_entry_count(has_entry) <= l.sent_len,
+                LRaftMessage::Snapshot { term, index, .. } => term == t ==> index <= l.sent_len,
+                _ => true,
+            })
+        &&& (forall |i: int, k: int| #![trigger ds.server_states[i].log[k]]
+                0 <= i < ds.num_servers && i != li && 0 <= k < ds.server_states[i].log.len()
+                && ds.server_states[i].log[k].term == t ==> k < l.sent_len)
+        &&& (forall |u: int, k: int| #![trigger ds.term_log[u][k]]
+                ds.term_log.dom().contains(u) && u != t && 0 <= k < ds.term_log[u].len()
+                && ds.term_log[u][k].term == t ==> k < l.sent_len)
+        &&& (forall |v: int, u: int, k: int| #![trigger ds.vote_log[(v, u)][k]]
+                ds.vote_log.dom().contains((v, u)) && 0 <= k < ds.vote_log[(v, u)].len()
+                && ds.vote_log[(v, u)][k].term == t ==> k < l.sent_len)
+    }
+
+    pub open spec fn SentPrefixOk(ds: RaftDistributedState) -> bool {
+        forall |t: int| #![trigger ds.term_log.dom().contains(t)]
+            ds.term_log.dom().contains(t)
+            && ds.server_states[ds.term_leader[t]].current_term == t
+            && ds.server_states[ds.term_leader[t]].role is Leader
+            ==> sent_prefix_ok_at(ds, t)
+    }
+
     pub open spec fn ServerLogsFromLeaders(ds: RaftDistributedState) -> bool {
         forall |i: int| #![trigger ds.server_states[i]] 0 <= i < ds.num_servers ==>
             log_from_leaders(ds, ds.server_states[i].log)
@@ -594,6 +653,10 @@ verus! {
         &&& SnapshotPrefixOk(ds)
         // [S6, RaftOR] the accepted prefix is a prefix of its term's leader log
         &&& AcceptedAgrees(ds)
+        // [S8, RaftOR] the durable and sent prefixes
+        &&& DurableOk(ds)
+        &&& LeaderTailOwnTerm(ds)
+        &&& SentPrefixOk(ds)
         // [A8] the read queue, the read messages, and the answered reads
         &&& ReadInvariants(ds)
         // [A9] the configuration chain, the lag facts, the certificates
@@ -701,6 +764,8 @@ verus! {
             log_from_leaders(ds, ds.server_states[i].log)
             && prefix_eq(ds.server_states[i].log, ds.commit_log, ds.server_states[i].commit_index)
             && 0 <= ds.server_states[i].accepted <= ds.server_states[i].log.len() // [S6]
+            && ds.server_states[i].durable_len == 0 && ds.server_states[i].sent_len == 0 && ds.server_states[i].log.len() == 0 // [S8]
+            && ds.server_states[i].role is Follower
         by {
             assert(LInit(ds.server_states[i], ds.server_constants[i]));
         }
@@ -758,6 +823,9 @@ verus! {
         lemma_commit_info_inductive(ds, ds_, st);
         lemma_snapshot_prefix_ok_inductive(ds, ds_, st); // [A10]
         lemma_accepted_agrees_inductive(ds, ds_, st); // [S6, RaftOR]
+        lemma_durable_ok_inductive(ds, ds_, st); // [S8, RaftOR]
+        lemma_leader_tail_own_term_inductive(ds, ds_, st);
+        lemma_sent_prefix_ok_inductive(ds, ds_, st);
         lemma_match_index_from_responses_inductive(ds, ds_, st);
         lemma_commit_quorums_ok_inductive(ds, ds_, st);
         lemma_commit_log_ok_inductive(ds, ds_, st);

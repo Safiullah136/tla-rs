@@ -233,7 +233,50 @@ has no notion of; the coupling admits `ReadIndex` only (`max_quorum_ack_age == 0
 **Model checking.** Two bounded choices: the read index in `[commit, len]`, `lo` in `[0, pos(ctx)]`.
 
 
-### S8 — persistence, restart and leader restore (planned)
+### S8 — persistence, restart and leader restore
+
+#### S8-1 — the durable and sent prefixes (2026-10-05)
+
+**Change.** `LState` gains `durable_len`, the length of the durable prefix of the log, and `sent_len`, the
+longest prefix the node has sent as the leader of its current term (a history variable). A non-leader's log
+changes are durable with the step that makes them (`LFollowerAppendEntries`, the installed case of
+`LInstallSnapshot`; a cut, S3, is durable too: `durable_after_cut`), a leader's own entries become durable by
+the new action `LFlush(s, s_, c, new_len, sent_packets)`, which moves the durable prefix to any longer prefix
+of the log. `sent_len` grows with `LSendAppendEntries` (to the payload's end) and `LSendSnapshot` (to the
+snapshot's position) and is 0 at any other role or term. `LTimeout` requires `durable_len == log.len()`: a
+candidate campaigns with a durable log. `replicator_set` counts the leader itself only up to `durable_len`.
+The step kinds and the ghost-log labels gain `Flush`.
+
+**Why openraft needs it.** The replication task sends entries that are submitted but not yet flushed
+(`replication/stream_state.rs`, `io_submitted`); the leader's own vote in a commit quorum is its flushed
+position (`leader_handler`, `update_local_progress` on a `LocalIO` notification); a follower answers an
+append after the IO (`Command::Respond { when: IOFlushed }`), and a vote is saved before the next command
+runs (K11). S8-2 (`LRestart`) reads these fields: a crash keeps the durable prefix, and a leader resumes only
+if `sent_len <= durable_len`.
+
+**Why it is a widening.** raft-rs's log is durable with every change: `durable_len == log.len()` always,
+`LFlush` is never enabled, the self-count is unchanged, and `LTimeout`'s guard holds. `sent_len` is a history
+variable of raft-rs's sends (O9 defines it).
+
+**Proof impact (invariants for S8-2).** `DurableOk` (the durable prefix lies within the log; a candidate's
+log is durable; the sent prefix is a leader's and lies within its log), `LeaderTailOwnTerm` (a term's leader
+log beyond its election log holds that term's entries only) and `SentPrefixOk`: while a term's leader leads
+it, every reference to its log by anyone else, the appends and snapshots of the term, the term's entries in
+other servers' logs, in the vote records and in other terms' leader logs, lies within `sent_len`, and the
+election log lies within `durable_len`. These are what makes a lossy resume safe: the entries beyond the sent
+prefix are referred to by nobody. `durable_induction.rs` holds the three inductions. The `Flush` kind is a
+no-op for every existing invariant (the frames gain an arm); the send frames carry `sent_len`. Two
+resource-limit cliffs were split: the common commit-advanced lemma (now step facts + a core on them) and the
+committed-log monotonicity theorem (its body runs with the invariant folded for the pre-state).
+
+**Host contract.** K12: a truncate's IO completes before the node's next reply (the cut is durable with the
+step; otherwise a crash could leave the durable log longer than the in-memory one, which `log.take(durable_len)`
+cannot express). To be recorded as a boundary row in O4.
+
+**Model checking.** One bounded choice per flush (the new length).
+
+#### S8-2 — LRestart and leader restore (planned)
+
 
 ## 2. Verification status
 
@@ -246,3 +289,4 @@ has no notion of; the coupling admits `ReadIndex` only (`max_quorum_ack_age == 0
 | 2026-10-05 | S5 | 447 | 0 | 2 min 3 s |
 | 2026-10-05 | S6 | 455 | 0 | 1 min 48 s (rolling 0.2026.09.27: 2 min 11 s) |
 | 2026-10-05 | S7 | 456 | 0 | 1 min 55 s (rolling 0.2026.09.27: 1 min 52 s; one take-indexing fact split out of the install core for its limit) |
+| 2026-10-05 | S8-1 | 475 | 0 | 1 min 43 s (rolling 0.2026.09.27: 1 min 47 s) |
