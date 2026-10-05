@@ -842,6 +842,26 @@ an `if let` is reasoned about in the following proof block by matching on the sa
 D4 is complete: `theorem_compose`, `theorem_compose_safety`, `theorem_frontier_output`, and the
 scope-side lemmas that feed them (`lemma_worker_cert`, `lemma_frontier_told`).
 
+### 4.6 The findings, assessed against the proof (2026-10-05)
+
+No code-level bug against the protocol was found inside the gate: every step of the progress core
+refines the spec. Four places where the code and the model disagree were recorded along the way
+(D2-1, D3-1, G1, G3). Asked whether each is certainly harmless, the honest answers differ, and they are
+recorded here so that the evaluation does not overstate them.
+
+| Finding | What the code does | Harmless? | Status of the argument | What would close it |
+|---|---|---|---|---|
+| D3-1 | `is_empty` is one-sided (a lone zero entry survives `compact`), so an empty progress message can be sent, and a child can be activated once more than needed | **yes, proved** | the spec was widened at D4 (no non-emptiness guards) and the D0 safety proof re-verified unchanged: an empty message is a legal action that changes nothing; the extra activation is performance only | closed |
+| D2-1 | `compact` accumulates `i64` deltas with no bound; on overflow the batch's multiset, and everything downstream, is wrong | **in practice yes, not proved** | the net change at one pointstamp is bounded by the records produced meanwhile; 2^63 is out of reach. The proof is conditional on the `exact` flags (the headroom assumption) and does not bound anything | a host assumption "the records produced between two sends are bounded" and a lemma that it keeps `exact` set; not done |
+| G3 | when `results_in` has no headroom (`None`) the tracker drops the implication, so a downstream frontier may stand further than the model's | **argued yes, not proved** | a dropped implication concerns a time beyond the timestamp type's range; no representable record can arrive along that path, so the frontier is right for every representable time. The port marks exactness lost on that path: the proof says nothing there | a partial `results_in` in the spec (roadmap G3, the option not taken at D0) and a proof that the dropped implication is sound; not done |
+| G1 | a cycle of zero summaries only prints a warning in `Builder::build`; the graph is built and run | **open** | Timely itself documents the liveness failure (frontiers may never advance). Safety is not established either way: the proof needs `no_zero_cycle` (antisymmetry of could-result-in) and does not apply without it; `is_acyclic` is still trusted (`external_body`), so the port does not even check the condition in verified code | the gated constructor of roadmap G1: verify that `is_acyclic` decides `no_zero_cycle` for the finite graph and refuse the graph when it fails; not done |
+
+Reading: one closed, two "not proved but a concrete host assumption or spec change would close them",
+one genuinely open and buildable by a user. The last is the first thing to do after D4 if the
+evaluation is to claim that the port enforces the protocol's assumptions; the two middle ones are the
+headroom story of the paper (the proof is exact while the flags hold; what keeps them holding is the
+host's business, stated, not proved).
+
 ## 5. Compile status (D1 acceptance)
 
 - `verus --crate-type=dylib src/lib.rs --no-verify` (pinned 0.2026.08.02): compiles, 0 errors, 0

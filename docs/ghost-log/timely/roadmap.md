@@ -498,7 +498,15 @@ lazy compaction, demand-driven sending and nesting.
 
 ## 9. Open questions to settle in D0 / D3
 
-- G3: partial `results_in` in the spec, or headroom as a precondition?
+- **The four code-vs-model findings, assessed (2026-10-05; `port-audit.md` §4.6).** D3-1 (empty
+  progress messages) is closed by the D4 widening. D2-1 (the `i64` accumulation) and G3 (the dropped
+  implication on `results_in == None`) are harmless by a host argument, not by proof: each needs a stated
+  host assumption or the partial-`results_in` spec to be closed. G1 (a zero-summary cycle is only warned
+  about) is open: Timely documents the liveness failure, safety is not established either way, and
+  `is_acyclic` is still trusted. **Next after D4:** the gated constructor (verify `is_acyclic` decides
+  `no_zero_cycle`, refuse the graph otherwise), then D5.
+- G3: partial `results_in` in the spec, or headroom as a precondition? (At D0: headroom; the port marks
+  exactness lost on the `None` path. See the row above.)
 - Does the Demand-mode rule (`is_global ∧ diff < 0 ∨ node == 0`) ever send a strict subset of
   `local_pointstamp`? Reading of `send_progress` at the pinned commit: no, it sends all or nothing. If a
   later version sends subsets, `justified(caps, temp − γ)` becomes a real guard and the operator-side
