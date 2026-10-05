@@ -1,10 +1,29 @@
 //! `bytes`: `Bytes` and `BytesMut` as owned byte vectors (the crate's reference counting is a
-//! representation choice; the contents and comparisons are the same).
+//! representation choice; the contents and comparisons are the same). [K2] `Bytes` is inside `verus!`
+//! with its contents as its view.
+use vstd::prelude::*;
+
+verus! {
+
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Bytes(Vec<u8>);
+
+impl View for Bytes {
+    type V = Seq<u8>;
+    closed spec fn view(&self) -> Seq<u8> { self.0@ }
+}
+
+impl Bytes {
+    #[verifier::external_body]
+    pub fn copy_from_slice(data: &[u8]) -> (r: Bytes)
+        ensures r@ == data@,
+    { Bytes(data.to_vec()) }
+}
+
+} // verus!
+
 impl Bytes {
     pub fn new() -> Bytes { Bytes(Vec::new()) }
-    pub fn copy_from_slice(data: &[u8]) -> Bytes { Bytes(data.to_vec()) }
     pub fn to_vec(&self) -> Vec<u8> { self.0.clone() }
     pub fn len(&self) -> usize { self.0.len() }
     pub fn is_empty(&self) -> bool { self.0.is_empty() }
@@ -23,7 +42,7 @@ pub struct BytesMut(Vec<u8>);
 impl BytesMut {
     pub fn new() -> BytesMut { BytesMut(Vec::new()) }
     pub fn with_capacity(n: usize) -> BytesMut { BytesMut(Vec::with_capacity(n)) }
-    pub fn freeze(self) -> Bytes { Bytes(self.0) }
+    pub fn freeze(self) -> Bytes { Bytes::from(self.0) }
     pub fn extend_from_slice(&mut self, data: &[u8]) { self.0.extend_from_slice(data) }
     pub fn len(&self) -> usize { self.0.len() }
 }

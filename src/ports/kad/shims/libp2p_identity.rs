@@ -1,9 +1,30 @@
 //! `libp2p_identity::PeerId`: a peer identity as the multihash of its public key (byte representation
 //! as in the crate: the multihash's code, length and digest).
 use super::libp2p_core::multihash::Multihash;
+use vstd::prelude::*;
+use vstd::std_specs::cmp::PartialEqSpecImpl;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+verus! {
+
+/// [K2] Opaque to the verifier; two peer ids are equal exactly when their byte encodings are.
+#[verifier::external_body]
+#[derive(Clone, Copy, PartialOrd, Ord, Hash)]
 pub struct PeerId { multihash: Multihash<64> }
+
+/// The peer id's byte encoding (what `to_bytes` returns).
+pub uninterp spec fn peer_bytes(p: PeerId) -> Seq<u8>;
+
+impl PartialEqSpecImpl for PeerId {
+    open spec fn obeys_eq_spec() -> bool { true }
+    open spec fn eq_spec(&self, other: &PeerId) -> bool { peer_bytes(*self) == peer_bytes(*other) }
+}
+impl PartialEq for PeerId {
+    #[verifier::external_body]
+    fn eq(&self, other: &PeerId) -> (r: bool) { self.multihash == other.multihash }
+}
+impl Eq for PeerId {}
+
+} // verus!
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError;

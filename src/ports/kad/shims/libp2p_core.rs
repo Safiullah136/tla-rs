@@ -3,9 +3,14 @@
 pub use super::libp2p_identity::PeerId;
 
 pub mod multihash {
+    use vstd::prelude::*;
+    verus! {
     /// A multihash with at most `S` digest bytes: code, size, digest (`multihash::Multihash<S>`).
+    /// [K2] Opaque to the verifier.
+    #[verifier::external_body]
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
     pub struct Multihash<const S: usize> { code: u64, size: u8, digest: [u8; 64] }
+    } // verus!
     #[derive(Debug)]
     pub struct Error;
     impl<const S: usize> Multihash<S> {
@@ -55,9 +60,16 @@ pub mod multiaddr {
     pub enum Protocol { P2p(super::PeerId), Other(Vec<u8>) }
 }
 
+use vstd::prelude::*;
+verus! {
 /// A multiaddress, held as its byte encoding (parsing into components is the crate's, KG7).
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+/// [K2] Opaque to the verifier.
+#[verifier::external_body]
+#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Multiaddr { bytes: Vec<u8> }
+} // verus!
+impl Default for Multiaddr { fn default() -> Multiaddr { Multiaddr { bytes: Vec::new() } } }
+impl Clone for Multiaddr { fn clone(&self) -> Multiaddr { Multiaddr { bytes: self.bytes.clone() } } }
 impl Multiaddr {
     pub fn empty() -> Multiaddr { Multiaddr { bytes: Vec::new() } }
     pub fn to_vec(&self) -> Vec<u8> { self.bytes.clone() }

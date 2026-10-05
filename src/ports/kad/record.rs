@@ -37,11 +37,22 @@ use crate::ports::kad::shims::libp2p_identity::PeerId;
 #[cfg(feature = "serde")]
 use crate::ports::kad::shims::serde::{Deserialize, Serialize};
 use crate::ports::kad::shims::web_time::Instant;
+use vstd::prelude::*; // [port, K2] the verifier's prelude
+
+verus! { // [port, K2] the record types are visible to the verifier
 
 /// The (opaque) key of a record.
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Key(Bytes);
+
+// [port, K2] a key's view is its bytes
+impl View for Key {
+    type V = Seq<u8>;
+    closed spec fn view(&self) -> Seq<u8> { self.0@ }
+}
+
+} // verus! [port, K2]
 
 impl Key {
     /// Creates a new key from the bytes of the input.
@@ -79,6 +90,7 @@ impl<const S: usize> From<Multihash<S>> for Key {
     }
 }
 
+verus! { // [port, K2]
 /// A record stored in the DHT.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Record {
@@ -91,6 +103,7 @@ pub struct Record {
     /// The expiration time as measured by a local, monotonic clock.
     pub expires: Option<Instant>,
 }
+} // verus! [port, K2]
 
 impl Record {
     /// Creates a new record for insertion into the DHT.
@@ -105,10 +118,24 @@ impl Record {
             expires: None,
         }
     }
+}
 
+verus! { // [port, K2]
+impl Record {
     /// Checks whether the record is expired w.r.t. the given `Instant`.
-    pub fn is_expired(&self, now: Instant) -> bool {
-        self.expires.is_some_and(|t| now >= t)
+    pub fn is_expired(&self, now: Instant) -> (r: bool)
+        ensures r == expired_at(self.expires, now), // [port, K2] contract
+    {
+        // [port, K2, T3] `self.expires.is_some_and(|t| now >= t)` -> the same test as a `match`
+        match self.expires { Some(t) => now >= t, None => false }
+    }
+}
+
+/// [port, K2] An optional deadline has passed at `now` (`None`: never).
+pub open spec fn expired_at(expires: Option<Instant>, now: Instant) -> bool {
+    match expires {
+        Some(t) => crate::ports::kad::shims::web_time::ticks(now) >= crate::ports::kad::shims::web_time::ticks(t),
+        None => false,
     }
 }
 
@@ -129,6 +156,7 @@ pub struct ProviderRecord {
     /// The known addresses that the provider may be listening on.
     pub addresses: Vec<Multiaddr>,
 }
+} // verus! [port, K2]
 
 impl Hash for ProviderRecord {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -158,12 +186,19 @@ impl ProviderRecord {
             addresses,
         }
     }
+}
 
+verus! { // [port, K2]
+impl ProviderRecord {
     /// Checks whether the provider record is expired w.r.t. the given `Instant`.
-    pub fn is_expired(&self, now: Instant) -> bool {
-        self.expires.is_some_and(|t| now >= t)
+    pub fn is_expired(&self, now: Instant) -> (r: bool)
+        ensures r == expired_at(self.expires, now), // [port, K2] contract
+    {
+        // [port, K2, T3] `self.expires.is_some_and(|t| now >= t)` -> the same test as a `match`
+        match self.expires { Some(t) => now >= t, None => false }
     }
 }
+} // verus! [port, K2]
 
 #[cfg(test)]
 mod tests {
