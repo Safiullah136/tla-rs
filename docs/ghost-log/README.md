@@ -200,9 +200,12 @@ replies from untrusted peers.
   and the models follow the code's structure (`libp2p/first-cut.md`).
 - **Findings.** Ten defects, KAD-01 to KAD-10, each with a witness on the unmodified crate; all ten still
   reproduce on upstream `master` and on the crates.io release as of 2026-10-05 (`libp2p/findings.md`).
-- **Next.** An abstract Kademlia node spec written from the paper and the libp2p specification, proved
-  first and committed before a port of the unmodified code, so that the findings appear as failed
-  obligations of the original code (`libp2p/roadmap.md`, K line).
+- **The abstract spec (K line).** A Kademlia node spec written from the paper and the libp2p
+  specification, proved first and committed before a port of the unmodified code, so that the findings
+  appear as failed obligations of the original code (`libp2p/roadmap.md`). Its first part, records,
+  providers, requests and queries with the lifetime, response-binding, quorum and provider-intent
+  theorems, is verified (`libp2p/spec.md`, `src/protocol/Kademlia/`); the routing table and lookups are
+  next.
 
 Further case-study candidates, and the reasons for choosing them, are in `case-studies/selection.md`.
 
@@ -227,6 +230,7 @@ Further case-study candidates, and the reasons for choosing them, are in `case-s
 | `timely/` | [timely/roadmap.md](timely/roadmap.md) | The Timely line (started 2026-10-01): claims, the spec ↔ code correspondence for `timely/src/progress/`, the gate and boundary rows G1–G8, the D0–D8 schedule, phase-1 deliverables and stop condition | Before working on the Timely case study |
 | | [timely/port-audit.md](timely/port-audit.md) | The Timely port ledger: discipline, transformations T1–T14 with the pre-port probe, what is ported and what is a shim, the diff-1 ledger, compile status, the harness with the differential test and the benchmark baseline (T10 attributed) | To look up what the port changed and what it costs |
 | `libp2p/` | [libp2p/roadmap.md](libp2p/roadmap.md) | The libp2p-kad line (2026-10-05): claims, what the first cut established and why the spec is redone, the abstract Kademlia node spec with its sources and theorems, the finding-to-clause table, the boundary rows KG1–KG9, the evidence protocol for detection, the K0–K8 schedule | Before working on the libp2p case study |
+| | [libp2p/spec.md](libp2p/spec.md) | The abstract Kademlia node spec as built (K0a, 2026-10-05): files, every action as built, the five theorems with their Verus names, the model-checkability review by inspection | Before reading `src/protocol/Kademlia/` |
 | | [libp2p/findings.md](libp2p/findings.md) | KAD-01 to KAD-10 with witnesses, their replay on the newest upstream, their weight, and what the current proof shows about how they were found | For outside readers and the bug evaluation |
 | | [libp2p/first-cut.md](libp2p/first-cut.md) | Shuai's first proof on a corrected fork (2026-10-04): local contracts, the correction changelog, conditional composition, the fidelity gate | To look up what the first cut proved |
 | | [libp2p/survey.md](libp2p/survey.md) | The selection survey (2026-10-04): measurements, criteria, candidate safety properties R1–R4 / L1–L3 / P1–P3, the bug history | For the case for choosing libp2p-kad |

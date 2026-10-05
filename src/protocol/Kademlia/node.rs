@@ -1,0 +1,324 @@
+//! [K0] One Kademlia node as an abstract state machine (docs/ghost-log/libp2p/roadmap.md §3.1–§3.2):
+//! the record store, provider entries, the node's own intent to provide, outstanding requests and
+//! queries. Routing and lookups are K0b; here the peers a request goes to are a free choice.
+//!
+//! Each action is one guarded transition. A step that consumes a packet names it in `recv`; the
+//! packets a step sends are exactly `sent`. The spec says what the protocol allows, not how an
+//! implementation schedules it: there is no concurrency limit, no snapshot, no job.
+use vstd::prelude::*;
+use super::types::*;
+
+verus! {
+
+pub struct Node {
+    pub id: PeerId,
+    pub store: Map<Key, Record>,
+    pub providers: Map<(Key, PeerId), ProviderEntry>,
+    pub provided: Map<Key, Set<Addr>>,
+    pub next_seq: nat,
+    pub pending: Map<nat, Request>,
+    /// Ghost: every request this node ever issued, by sequence number.
+    pub issued: Map<nat, Request>,
+    pub next_query: nat,
+    pub queries: Map<QueryId, Query>,
+    pub outputs: Seq<Output>,
+}
+
+pub open spec fn init_node(id: PeerId) -> Node {
+    Node {
+        id,
+        store: Map::empty(),
+        providers: Map::empty(),
+        provided: Map::empty(),
+        next_seq: 0,
+        pending: Map::empty(),
+        issued: Map::empty(),
+        next_query: 0,
+        queries: Map::empty(),
+        outputs: Seq::empty(),
+    }
+}
+
+#[allow(inconsistent_fields)]
+pub enum Step {
+    PublishLocal { key: Key, value: Value, expires: Option<nat> },
+    RemoveLocal { key: Key },
+    Expire { key: Key },
+    RecvPut { stored: bool, expires: Option<nat> },
+    ServeGet { ttl: Option<nat> },
+    StartQuery { kind: QueryKind, required: nat },
+    SendRequest { query: QueryId, peer: PeerId, ttl: Option<nat> },
+    RecvResponse,
+    RecvMismatch,
+    EndStep { query: QueryId, finish: bool },
+    ReportPut { query: QueryId, success: bool },
+    StartProviding { key: Key, addrs: Set<Addr> },
+    RejectProviding { key: Key },
+    StopProviding { key: Key },
+    SendAddProvider { peer: PeerId, key: Key },
+    RecvAddProvider { accept: bool, expires: nat },
+    ExpireProvider { key: Key, peer: PeerId },
+    ServeGetProviders { providers: Set<PeerId> },
+}
+
+pub open spec fn consumes(step: Step) -> bool {
+    matches!(step, Step::RecvPut { .. } | Step::ServeGet { .. } | Step::RecvResponse | Step::RecvMismatch
+        | Step::RecvAddProvider { .. } | Step::ServeGetProviders { .. })
+}
+
+/// A response to `pkt`, on the stream `pkt` opened.
+pub open spec fn reply(s: Node, pkt: Packet, body: Body, now: nat) -> Packet {
+    Packet { src: s.id, dst: pkt.src, rpc: pkt.rpc, body, sent_at: now }
+}
+
+/// A new request from `s`, on a fresh stream.
+pub open spec fn request(s: Node, peer: PeerId, body: Body, now: nat) -> Packet {
+    Packet { src: s.id, dst: peer, rpc: RpcId { requester: s.id, seq: s.next_seq }, body, sent_at: now }
+}
+
+pub open spec fn wire_of(r: Record, ttl: Option<nat>) -> WireRecord {
+    WireRecord { key: r.key, value: r.value, publisher: r.publisher, ttl, origin: r.origin, hops: r.hops }
+}
+
+/// The outstanding requests that survive the end of `q`'s current step: none of `q`'s.
+pub open spec fn cancel(pending: Map<nat, Request>, q: QueryId) -> Map<nat, Request> {
+    Map::new(pending.dom().filter(|k: nat| pending[k].query != q), |k: nat| pending[k])
+}
+
+pub open spec fn query_record_source(s: Node, record: Record) -> bool {
+    (s.store.contains_key(record.key) && s.store[record.key] == record)
+    || exists|q: QueryId| #[trigger] s.queries.contains_key(q) && s.queries[q].found.contains(record)
+}
+
+pub open spec fn request_for(s: Node, q: QueryId, peer: PeerId, ttl: Option<nat>, c: Config, now: nat)
+    -> (Request, Body)
+{
+    let query = s.queries[q];
+    match query.kind {
+        QueryKind::Get { key } => (Request { peer, query: q, step: query.step, kind: RequestKind::Get { key } },
+            Body::GetValue { key }),
+        QueryKind::Put { record, .. } => (Request { peer, query: q, step: query.step,
+            kind: RequestKind::Put { key: record.key, value: record.value } },
+            Body::PutValue { record: wire_of(record, ttl) }),
+        QueryKind::GetProviders { key } => (Request { peer, query: q, step: query.step,
+            kind: RequestKind::GetProviders { key } }, Body::GetProviders { key }),
+    }
+}
+
+pub open spec fn send_request_ok(c: Config, now: nat, s: Node, q: QueryId, peer: PeerId, ttl: Option<nat>) -> bool {
+    &&& s.queries.contains_key(q) && s.queries[q].active
+    &&& match s.queries[q].kind {
+        QueryKind::Put { record, targets } => {
+            &&& encodes(c, record, wire_of(record, ttl), now)
+            &&& match targets { Some(t) => t.contains(peer), None => true }
+        },
+        _ => ttl.is_none(),
+    }
+}
+
+/// The effect of an accepted response `pkt` answering request `seq` of query `q`.
+pub open spec fn answered(s: Node, pkt: Packet, now: nat) -> Node {
+    let seq = pkt.rpc.seq;
+    let q = s.pending[seq].query;
+    let query = s.queries[q];
+    let s1 = Node { pending: s.pending.remove(seq), ..s };
+    match pkt.body {
+        Body::GetValueResp { record } => match record {
+            None => s1,
+            Some(w) => Node {
+                queries: s1.queries.insert(q, Query { found: query.found.push(decode(w, now)), ..query }),
+                outputs: s1.outputs.push(Output::Found { query: q, from: pkt.src, seq, record: decode(w, now) }),
+                ..s1
+            },
+        },
+        Body::PutValueResp { .. } => Node {
+            queries: s1.queries.insert(q, Query { acks: query.acks.insert(pkt.src), ..query }),
+            ..s1
+        },
+        Body::GetProvidersResp { providers } => Node {
+            outputs: s1.outputs.push(Output::Providers { query: q, from: pkt.src, seq, providers }),
+            ..s1
+        },
+        _ => s1,
+    }
+}
+
+pub open spec fn accepted_response(s: Node, pkt: Packet) -> bool {
+    let seq = pkt.rpc.seq;
+    &&& pkt.rpc.requester == s.id
+    &&& s.pending.contains_key(seq)
+    &&& s.pending[seq].peer == pkt.src
+    &&& s.queries.contains_key(s.pending[seq].query)
+    &&& s.queries[s.pending[seq].query].active
+    &&& s.pending[seq].step == s.queries[s.pending[seq].query].step
+    &&& request_matches(s.pending[seq].kind, pkt.body)
+}
+
+pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<Packet>, sent: Set<Packet>,
+    step: Step) -> bool
+{
+    &&& consumes(step) == recv.is_some()
+    &&& match recv { Some(pkt) => pkt.dst == s.id, None => true }
+    &&& match step {
+        // ---- records
+        Step::PublishLocal { key, value, expires } => {
+            &&& live(expires, now)
+            &&& s2 == Node { store: s.store.insert(key,
+                    Record { key, value, publisher: s.id, expires, origin: expires, hops: 0 }), ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        Step::RemoveLocal { key } => s2 == Node { store: s.store.remove(key), ..s } && sent == Set::<Packet>::empty(),
+        Step::Expire { key } => {
+            &&& s.store.contains_key(key) && !live(s.store[key].expires, now)
+            &&& s2 == Node { store: s.store.remove(key), ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        Step::RecvPut { stored, expires } => {
+            let pkt = recv.unwrap();
+            match pkt.body {
+                Body::PutValue { record: w } => {
+                    &&& if stored {
+                            &&& live(expires, now) && no_later(expires, decode(w, now).expires)
+                            &&& s2 == Node { store: s.store.insert(w.key, Record { expires, ..decode(w, now) }), ..s }
+                        } else { s2 == s }
+                    &&& sent == set![reply(s, pkt, Body::PutValueResp { key: w.key, value: w.value }, now)]
+                },
+                _ => false,
+            }
+        },
+        Step::ServeGet { ttl } => {
+            let pkt = recv.unwrap();
+            match pkt.body {
+                Body::GetValue { key } => {
+                    &&& s2 == s
+                    &&& if s.store.contains_key(key) && live(s.store[key].expires, now) {
+                            &&& encodes(c, s.store[key], wire_of(s.store[key], ttl), now)
+                            &&& sent == set![reply(s, pkt, Body::GetValueResp { record: Some(wire_of(s.store[key], ttl)) }, now)]
+                        } else {
+                            &&& ttl.is_none()
+                            &&& sent == set![reply(s, pkt, Body::GetValueResp { record: None }, now)]
+                        }
+                },
+                _ => false,
+            }
+        },
+        // ---- requests and queries
+        Step::StartQuery { kind, required } => {
+            &&& match kind {
+                QueryKind::Put { record, targets } => quorum_ok(c, targets, required)
+                    && live(record.expires, now) && query_record_source(s, record),
+                _ => required == 0,
+            }
+            &&& s2 == Node {
+                    queries: s.queries.insert(s.next_query,
+                        Query { kind, step: 0, active: true, required, acks: Set::empty(), found: Seq::empty() }),
+                    next_query: s.next_query + 1,
+                    ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        Step::SendRequest { query, peer, ttl } => {
+            let (req, body) = request_for(s, query, peer, ttl, c, now);
+            &&& send_request_ok(c, now, s, query, peer, ttl)
+            &&& s2 == Node {
+                    pending: s.pending.insert(s.next_seq, req),
+                    issued: s.issued.insert(s.next_seq, req),
+                    next_seq: s.next_seq + 1,
+                    ..s }
+            &&& sent == set![request(s, peer, body, now)]
+        },
+        Step::RecvResponse => {
+            let pkt = recv.unwrap();
+            &&& accepted_response(s, pkt)
+            &&& s2 == answered(s, pkt, now)
+            &&& sent == Set::<Packet>::empty()
+        },
+        Step::RecvMismatch => {
+            let pkt = recv.unwrap();
+            let seq = pkt.rpc.seq;
+            &&& pkt.rpc.requester == s.id && s.pending.contains_key(seq) && s.pending[seq].peer == pkt.src
+            &&& is_response(pkt.body) && !request_matches(s.pending[seq].kind, pkt.body)
+            &&& s2 == Node { pending: s.pending.remove(seq), ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        Step::EndStep { query, finish } => {
+            &&& s.queries.contains_key(query) && s.queries[query].active
+            &&& s2 == Node {
+                    pending: cancel(s.pending, query),
+                    queries: s.queries.insert(query, if finish { Query { active: false, ..s.queries[query] } }
+                        else { Query { step: s.queries[query].step + 1, ..s.queries[query] } }),
+                    ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        Step::ReportPut { query, success } => {
+            &&& s.queries.contains_key(query) && s.queries[query].active
+            &&& match s.queries[query].kind {
+                QueryKind::Put { record, .. } => {
+                let qr = s.queries[query];
+                &&& success == (qr.acks.len() >= qr.required)
+                &&& s2 == Node {
+                        pending: cancel(s.pending, query),
+                        queries: s.queries.insert(query, Query { active: false, ..qr }),
+                        outputs: s.outputs.push(if success {
+                            Output::PutOk { query, key: record.key, value: record.value, required: qr.required, acks: qr.acks }
+                        } else {
+                            Output::PutErr { query, key: record.key, value: record.value, required: qr.required, acks: qr.acks }
+                        }),
+                        ..s }
+                },
+                _ => false,
+            }
+            &&& sent == Set::<Packet>::empty()
+        },
+        // ---- providers
+        Step::StartProviding { key, addrs } => {
+            &&& s2 == Node {
+                    provided: s.provided.insert(key, addrs),
+                    providers: s.providers.insert((key, s.id), ProviderEntry { expires: None, addrs }),
+                    outputs: s.outputs.push(Output::ProvideOk { key }),
+                    ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        Step::RejectProviding { key } => {
+            &&& s2 == Node { outputs: s.outputs.push(Output::ProvideErr { key }), ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        Step::StopProviding { key } => {
+            &&& s2 == Node { provided: s.provided.remove(key), providers: s.providers.remove((key, s.id)), ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        Step::SendAddProvider { peer, key } => {
+            &&& s.provided.contains_key(key)
+            &&& s2 == Node { next_seq: s.next_seq + 1, ..s }
+            &&& sent == set![request(s, peer, Body::AddProvider { key, provider: s.id, addrs: s.provided[key] }, now)]
+        },
+        Step::RecvAddProvider { accept, expires } => {
+            let pkt = recv.unwrap();
+            &&& match pkt.body {
+                Body::AddProvider { key, provider, addrs } => if accept {
+                        &&& provider == pkt.src && now < expires
+                        &&& s2 == Node { providers: s.providers.insert((key, pkt.src),
+                                ProviderEntry { expires: Some(expires), addrs }), ..s }
+                    } else { s2 == s },
+                _ => false,
+            }
+            &&& sent == Set::<Packet>::empty()
+        },
+        Step::ExpireProvider { key, peer } => {
+            &&& s.providers.contains_key((key, peer)) && !live(s.providers[(key, peer)].expires, now)
+            &&& s2 == Node { providers: s.providers.remove((key, peer)), ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        Step::ServeGetProviders { providers } => {
+            let pkt = recv.unwrap();
+            &&& match pkt.body {
+                Body::GetProviders { key } => forall|p: PeerId| #[trigger] providers.contains(p) ==>
+                    s.providers.contains_key((key, p)) && live(s.providers[(key, p)].expires, now),
+                _ => false,
+            }
+            &&& s2 == s
+            &&& sent == set![reply(s, pkt, Body::GetProvidersResp { providers }, now)]
+        },
+    }
+}
+
+} // verus!

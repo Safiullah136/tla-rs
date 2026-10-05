@@ -49,7 +49,7 @@ atomics, no shared state; `async` only in the handler (`survey.md` §1).
 | Phase | Content | Status |
 |---|---|---|
 | First cut | Shuai's proof on a corrected fork: standalone ports of the lookup iterators, query phases, response correlation, routing, records, providers and maintenance, each against its own model; conditional composition; ten findings with witnesses | **Done 2026-10-04/05** (`first-cut.md`). 456 items verified, 0 errors, no `assume` / `admit` / `external_body` (re-run 2026-10-05, 26 s). Assessed in §2: it verifies the corrected fork against code-shaped models, so it does not yet support the detection claim |
-| K0 | The abstract Kademlia node spec, the distributed model and their safety proofs (records, providers, RPCs and queries first; the routing table and lookups re-homed from the first cut second); model-checkability review by inspection; blind review; committed before any K1 port | **Design written 2026-10-05** (§3); no code yet |
+| K0 | The abstract Kademlia node spec, the distributed model and their safety proofs (records, providers, RPCs and queries first; the routing table and lookups re-homed from the first cut second); model-checkability review by inspection; blind review; committed before any K1 port | **K0a done 2026-10-05** (`spec.md`): `src/protocol/Kademlia/`, about 1,500 lines, 34 items, 0 errors, no automatically chosen triggers; the lifetime (finite stays finite; bounded under timely delivery), response-binding, PUT-quorum and provider-intent theorems; model-checkability review by inspection in `spec.md` §4. K0b (routing table, lookups) and the blind review not started |
 | K1 | Port of the unmodified upstream core, in the crate, with a diff-1 ledger | not started |
 | K2 | Exec obligations and panic-freedom (every abort `requires false`) | not started |
 | K3 | Instrumentation and coupling; every failed obligation logged before any fix or witness (§6) | not started |
@@ -96,6 +96,10 @@ each makes exactly one function fail, and in three of them only a clause that re
 ## 3. The spec (K0)
 
 ### 3.1 Shape
+
+This section is the design; what K0a built from it, and where it fixed what the design left open, is
+`spec.md`.
+
 
 One node is an abstract state machine; the distributed model holds N of them, a global clock and a
 grow-only set of packets, as for Raft. The spec describes what the protocol allows, not how
@@ -284,9 +288,10 @@ findings with their replay on the newest upstream (`findings.md`).
 
 ## 11. Open questions for K0
 
-- May a node forget an unexpired record on its own (eviction, crash)? With such an action, KAD-04's
-  deletion becomes an availability bug rather than a safety violation. The design above says no, following
-  paper §2.5; the blind review should challenge it.
+- ~~May a node forget an unexpired record on its own (eviction, crash)?~~ **Decided 2026-10-05 (user): no.**
+  Records leave a store only by expiry or by an application request (paper §2.5). With such an action,
+  KAD-04's deletion would be an availability bug rather than a safety violation; the blind review may still
+  record an objection.
 - What is `G`: one second, as the wire format suggests, or zero with the receiver absorbing rounding?
 - Is echoing a PUT without storing it a widening we accept, or should filtered records not be echoed?
 - One record per key, as the memory store keeps, or a set of versions, as the specification's
