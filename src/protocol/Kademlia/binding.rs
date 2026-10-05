@@ -12,6 +12,7 @@ use vstd::prelude::*;
 use super::types::*;
 use super::node::*;
 use super::dist::*;
+use super::lookup_defs::*;
 
 verus! {
 
@@ -19,6 +20,8 @@ verus! {
 
 pub open spec fn issue_consistent(qr: Query, req: Request) -> bool {
     match (qr.kind, req.kind) {
+        (QueryKind::FindNode { key }, RequestKind::FindNode { key: k }) => k == key,
+        (QueryKind::Put { record, targets }, RequestKind::FindNode { key }) => key == record.key && targets.is_none(),
         (QueryKind::Get { key }, RequestKind::Get { key: k }) => k == key,
         (QueryKind::Put { record, targets }, RequestKind::Put { key, value }) =>
             key == record.key && value == record.value
@@ -60,8 +63,8 @@ pub open spec fn echo_backed(net: Set<Packet>, s: Node, q: QueryId, key: Key, va
 }
 
 pub open spec fn reply_in(net: Set<Packet>, n: PeerId, seq: nat, from: PeerId, w: WireRecord) -> bool {
-    exists|t: nat| #[trigger] net.contains(Packet { src: from, dst: n, rpc: RpcId { requester: n, seq },
-        body: Body::GetValueResp { record: Some(w) }, sent_at: t })
+    exists|t: nat, cl: Seq<PeerId>| #[trigger] net.contains(Packet { src: from, dst: n, rpc: RpcId { requester: n, seq },
+        body: Body::GetValueResp { record: Some(w), closer: cl }, sent_at: t })
 }
 
 pub open spec fn output_net_ok(net: Set<Packet>, s: Node, o: Output) -> bool {
@@ -145,10 +148,10 @@ pub proof fn lemma_output_mono(net: Set<Packet>, net2: Set<Packet>, s: Node, s2:
         Output::Found { query, from, seq, record } => {
             let w = choose|w: WireRecord| #[trigger] reply_in(net, s.id, seq, from, w)
                 && w.key == record.key && w.value == record.value && w.publisher == record.publisher;
-            let t = choose|t: nat| #[trigger] net.contains(Packet { src: from, dst: s.id,
-                rpc: RpcId { requester: s.id, seq }, body: Body::GetValueResp { record: Some(w) }, sent_at: t });
+            let (t, cl) = choose|t: nat, cl: Seq<PeerId>| #[trigger] net.contains(Packet { src: from, dst: s.id,
+                rpc: RpcId { requester: s.id, seq }, body: Body::GetValueResp { record: Some(w), closer: cl }, sent_at: t });
             assert(net2.contains(Packet { src: from, dst: s2.id,
-                rpc: RpcId { requester: s2.id, seq }, body: Body::GetValueResp { record: Some(w) }, sent_at: t }));
+                rpc: RpcId { requester: s2.id, seq }, body: Body::GetValueResp { record: Some(w), closer: cl }, sent_at: t }));
             assert(reply_in(net2, s2.id, seq, from, w));
         },
         Output::PutOk { query, key, value, required, acks } => {
@@ -215,6 +218,31 @@ proof fn lemma_query_set(s: Node, s2: Node, q: QueryId, net: Set<Packet>, net2: 
     lemma_outputs_mono(net, net2, s, s2);
 }
 
+/// A query changed only outside its kind, quorum and acknowledgements (its candidates, step,
+/// activity or found records): the structure and the evidence stay.
+proof fn lemma_query_change(s: Node, s2: Node, q: QueryId, qr2: Query, net: Set<Packet>, net2: Set<Packet>)
+    requires
+        node_struct_ok(s), node_net_ok(net, s), net.subset_of(net2),
+        s.queries.contains_key(q),
+        qr2.kind == s.queries[q].kind, qr2.required == s.queries[q].required, qr2.acks == s.queries[q].acks,
+        s2.queries == s.queries.insert(q, qr2),
+        s2.id == s.id, s2.issued == s.issued, s2.next_seq == s.next_seq, s2.next_query == s.next_query,
+        s2.outputs == s.outputs,
+        forall|seq: nat| #[trigger] s2.pending.contains_key(seq) ==> s.pending.contains_key(seq) && s2.pending[seq] == s.pending[seq],
+    ensures node_struct_ok(s2), node_net_ok(net2, s2), grows(s, s2),
+{
+    assert(s2.queries.dom() =~= s.queries.dom());
+    assert(query_struct_ok(qr2)) by { assert(query_struct_ok(s.queries[q])); }
+    assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq) implies seq < s2.next_seq
+        && s2.queries.contains_key(s2.issued[seq].query)
+        && issue_consistent(s2.queries[s2.issued[seq].query], s2.issued[seq]) by {
+        assert(s.issued.contains_key(seq));
+    }
+    assert(grows(s, s2));
+    lemma_acks_mono_kind(net, net2, s, s2, q);
+    lemma_query_set(s, s2, q, net, net2);
+}
+
 proof fn lemma_send_request(c: Config, now: nat, s: Node, s2: Node, sent: Set<Packet>, q: QueryId, peer: PeerId,
     ttl: Option<nat>, net: Set<Packet>)
     requires node_struct_ok(s), node_net_ok(net, s),
@@ -234,7 +262,15 @@ proof fn lemma_send_request(c: Config, now: nat, s: Node, s2: Node, sent: Set<Pa
             assert(seq < s.next_seq);
         }
     }
-    lemma_net_ok_frame(net, net + sent, s, s2);
+    if is_lookup(s.queries[q]) {
+        let qr2 = contact(s.queries[q], peer);
+        assert(s2.queries.dom() =~= s.queries.dom());
+        assert(query_struct_ok(qr2)) by { assert(query_struct_ok(s.queries[q])); }
+        lemma_acks_mono_kind(net, net + sent, s, s2, q);
+        lemma_query_set(s, s2, q, net, net + sent);
+    } else {
+        lemma_net_ok_frame(net, net + sent, s, s2);
+    }
 }
 
 proof fn lemma_start_query(c: Config, now: nat, s: Node, s2: Node, sent: Set<Packet>, kind: QueryKind,
@@ -244,7 +280,8 @@ proof fn lemma_start_query(c: Config, now: nat, s: Node, s2: Node, sent: Set<Pac
     ensures node_struct_ok(s2), node_net_ok(net + sent, s2), grows(s, s2),
 {
     let qn = s.next_query;
-    let qr = Query { kind, step: 0, active: true, required, acks: Set::empty(), found: Seq::empty() };
+    let qr = Query { kind, step: 0, active: true, required, acks: Set::empty(), found: Seq::empty(),
+            cands: Map::empty(), referrer: Map::empty() };
     assert(!s.queries.contains_key(qn));
     assert(query_struct_ok(qr));
     assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq) implies seq < s2.next_seq
@@ -349,11 +386,11 @@ proof fn lemma_answered(c: Config, now: nat, s: Node, s2: Node, sent: Set<Packet
     assert(grows(s, s2));
     assert(s2.queries.dom() =~= s.queries.dom());
     match pkt.body {
-        Body::GetValueResp { record } => {
+        Body::GetValueResp { record, closer } => {
             if let Some(w) = record {
                 let r = decode(w, now);
                 assert(pkt == (Packet { src: pkt.src, dst: s.id, rpc: RpcId { requester: s.id, seq },
-                    body: Body::GetValueResp { record: Some(w) }, sent_at: pkt.sent_at }));
+                    body: Body::GetValueResp { record: Some(w), closer }, sent_at: pkt.sent_at }));
                 assert(net2.contains(pkt));
                 assert(reply_in(net2, s2.id, seq, pkt.src, w));
                 let o = Output::Found { query: q, from: pkt.src, seq, record: r };
@@ -381,10 +418,14 @@ proof fn lemma_answered(c: Config, now: nat, s: Node, s2: Node, sent: Set<Packet
                 lemma_query_set(s, s2, q, net, net2);
             }
         },
-        Body::GetProvidersResp { providers } => {
+        Body::GetProvidersResp { providers, closer } => {
             lemma_acks_mono_kind(net, net2, s, s2, q);
             let o = Output::Providers { query: q, from: pkt.src, seq, providers };
             lemma_query_set_outputs(s, s2, q, net, net2, o);
+        },
+        Body::FindNodeResp { closer } => {
+            lemma_acks_mono_kind(net, net2, s, s2, q);
+            lemma_query_set(s, s2, q, net, net2);
         },
         _ => {},
     }
@@ -438,13 +479,36 @@ pub proof fn lemma_node_binding(c: Config, now: nat, s: Node, s2: Node, recv: Op
         Step::ReportPut { query, success } => lemma_report_put(c, now, s, s2, sent, query, success, net),
         Step::RecvResponse => lemma_answered(c, now, s, s2, sent, recv.unwrap(), net),
         Step::RecvMismatch => {
-            let seq = recv.unwrap().rpc.seq;
+            let pkt = recv.unwrap();
+            let seq = pkt.rpc.seq;
+            let q = s.pending[seq].query;
             assert forall|seq2: nat| #[trigger] s2.pending.contains_key(seq2)
                 implies s2.issued.contains_key(seq2) && s2.issued[seq2] == s2.pending[seq2] by {
                 assert(s.pending.contains_key(seq2));
             }
+            if s.queries.contains_key(q) && lookup_kind(s.pending[seq].kind) {
+                lemma_query_change(s, s2, q, failed(s.queries[q], pkt.src), net, net2);
+            } else {
+                assert(grows(s, s2));
+                lemma_net_ok_frame(net, net2, s, s2);
+            }
+        },
+        Step::Seed { query, peer } => {
+            let qr = s.queries[query];
+            lemma_query_change(s, s2, query, Query { cands: qr.cands.insert(peer, Cand::NotContacted),
+                referrer: qr.referrer.insert(peer, None), ..qr }, net, net2);
+        },
+        Step::Timeout { query, peer } => {
+            let qr = s.queries[query];
+            lemma_query_change(s, s2, query, Query { cands: qr.cands.insert(peer, Cand::Unresponsive), ..qr }, net, net2);
+        },
+        Step::ReportClosest { query, peers } => {
+            let qr = s.queries[query];
+            let mid = Node { pending: cancel(s.pending, query), queries: s.queries.insert(query, Query { active: false, ..qr }), ..s };
+            lemma_query_change(s, mid, query, Query { active: false, ..qr }, net, net2);
             assert(grows(s, s2));
-            lemma_net_ok_frame(net, net2, s, s2);
+            lemma_push_output_frame(mid, s2, net2, net2, Output::Closest { query, peers });
+            assert(node_struct_ok(s2));
         },
         Step::SendAddProvider { peer, key } => {
             assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq) implies seq < s2.next_seq
@@ -535,8 +599,9 @@ pub proof fn theorem_response_binding(c: Config, b: Seq<DState>, steps: Seq<DSte
             Output::Found { query, from, seq, record } => {
                 &&& s.queries.contains_key(query) && s.queries[query].kind == (QueryKind::Get { key: record.key })
                 &&& s.issued.contains_key(seq) && s.issued[seq].query == query && s.issued[seq].peer == from
-                &&& exists|w: WireRecord, t: nat| #[trigger] b[i].net.contains(Packet { src: from, dst: n as nat,
-                        rpc: RpcId { requester: n as nat, seq }, body: Body::GetValueResp { record: Some(w) }, sent_at: t })
+                &&& exists|w: WireRecord, cl: Seq<PeerId>, t: nat| #[trigger] b[i].net.contains(Packet { src: from,
+                        dst: n as nat, rpc: RpcId { requester: n as nat, seq },
+                        body: Body::GetValueResp { record: Some(w), closer: cl }, sent_at: t })
                         && w.key == record.key && w.value == record.value
             },
             _ => false,
@@ -551,10 +616,10 @@ pub proof fn theorem_response_binding(c: Config, b: Seq<DState>, steps: Seq<DSte
     if let Output::Found { query, from, seq, record } = s.outputs[j] {
         let w = choose|w: WireRecord| #[trigger] reply_in(b[i].net, s.id, seq, from, w)
             && w.key == record.key && w.value == record.value && w.publisher == record.publisher;
-        let t = choose|t: nat| #[trigger] b[i].net.contains(Packet { src: from, dst: s.id,
-            rpc: RpcId { requester: s.id, seq }, body: Body::GetValueResp { record: Some(w) }, sent_at: t });
+        let (t, cl) = choose|t: nat, cl: Seq<PeerId>| #[trigger] b[i].net.contains(Packet { src: from, dst: s.id,
+            rpc: RpcId { requester: s.id, seq }, body: Body::GetValueResp { record: Some(w), closer: cl }, sent_at: t });
         assert(b[i].net.contains(Packet { src: from, dst: n as nat,
-            rpc: RpcId { requester: n as nat, seq }, body: Body::GetValueResp { record: Some(w) }, sent_at: t }));
+            rpc: RpcId { requester: n as nat, seq }, body: Body::GetValueResp { record: Some(w), closer: cl }, sent_at: t }));
     }
 }
 

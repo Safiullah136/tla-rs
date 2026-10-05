@@ -11,6 +11,7 @@ use vstd::prelude::*;
 use super::types::*;
 use super::node::*;
 use super::dist::*;
+use super::lookup_defs::*;
 
 verus! {
 
@@ -33,7 +34,7 @@ pub open spec fn wire_ok(c: Config, w: WireRecord, sent_at: nat) -> bool {
 pub open spec fn packet_ok(c: Config, pkt: Packet) -> bool {
     match pkt.body {
         Body::PutValue { record } => wire_ok(c, record, pkt.sent_at),
-        Body::GetValueResp { record } => match record { Some(w) => wire_ok(c, w, pkt.sent_at), None => true },
+        Body::GetValueResp { record, .. } => match record { Some(w) => wire_ok(c, w, pkt.sent_at), None => true },
         _ => true,
     }
 }
@@ -102,6 +103,13 @@ proof fn lemma_output_push(c: Config, outs: Seq<Output>, o: Output)
     }
 }
 
+/// Only a query's record and found records matter for lifetime.
+proof fn lemma_query_same(c: Config, q1: Query, q2: Query)
+    requires query_life_ok(c, q1), q2.kind == q1.kind, q2.found == q1.found,
+    ensures query_life_ok(c, q2),
+{
+}
+
 proof fn lemma_query_update(c: Config, s: Node, q: QueryId, qr: Query)
     requires node_life_ok(c, s), query_life_ok(c, qr),
     ensures forall|k: QueryId| #[trigger] s.queries.insert(q, qr).contains_key(k)
@@ -117,22 +125,35 @@ proof fn lemma_answered_life(c: Config, now: nat, s: Node, pkt: Packet)
     let seq = pkt.rpc.seq;
     let q = s.pending[seq].query;
     let query = s.queries[q];
+    assert(query_life_ok(c, query));
     match pkt.body {
-        Body::GetValueResp { record } => {
+        Body::GetValueResp { record, closer } => {
+            let q1 = learn(query, pkt.src, closer, s.id);
+            lemma_query_same(c, query, q1);
             if let Some(w) = record {
                 lemma_receive_bound(c, w, pkt.sent_at, now, decode(w, now).expires);
                 assert(Record { expires: decode(w, now).expires, ..decode(w, now) } == decode(w, now));
-                lemma_found_push(c, query, decode(w, now));
-                lemma_query_update(c, s, q, Query { found: query.found.push(decode(w, now)), ..query });
+                lemma_found_push(c, q1, decode(w, now));
+                lemma_query_update(c, s, q, Query { found: q1.found.push(decode(w, now)), ..q1 });
                 lemma_output_push(c, s.outputs,
                     Output::Found { query: q, from: pkt.src, seq, record: decode(w, now) });
+            } else {
+                lemma_query_update(c, s, q, q1);
             }
         },
         Body::PutValueResp { .. } => {
             lemma_query_update(c, s, q, Query { acks: query.acks.insert(pkt.src), ..query });
         },
-        Body::GetProvidersResp { providers } => {
+        Body::GetProvidersResp { providers, closer } => {
+            let q1 = learn(query, pkt.src, closer, s.id);
+            lemma_query_same(c, query, q1);
+            lemma_query_update(c, s, q, q1);
             lemma_output_push(c, s.outputs, Output::Providers { query: q, from: pkt.src, seq, providers });
+        },
+        Body::FindNodeResp { closer } => {
+            let q1 = learn(query, pkt.src, closer, s.id);
+            lemma_query_same(c, query, q1);
+            lemma_query_update(c, s, q, q1);
         },
         _ => {},
     }
@@ -162,7 +183,7 @@ pub proof fn lemma_node_life(c: Config, now: nat, s: Node, s2: Node, recv: Optio
                 }
             }
         },
-        Step::ServeGet { ttl } => {
+        Step::ServeGet { ttl, .. } => {
             let pkt = recv.unwrap();
             if let Body::GetValue { key } = pkt.body {
                 if s.store.contains_key(key) && live(s.store[key].expires, now) {
@@ -179,14 +200,49 @@ pub proof fn lemma_node_life(c: Config, now: nat, s: Node, s2: Node, recv: Optio
                     assert(rec_ok(c, s.queries[q0].found[i]));
                 }
             }
-            let qr = Query { kind, step: 0, active: true, required, acks: Set::empty(), found: Seq::empty() };
+            let qr = Query { kind, step: 0, active: true, required, acks: Set::empty(), found: Seq::empty(),
+            cands: Map::empty(), referrer: Map::empty() };
             assert(query_life_ok(c, qr));
             lemma_query_update(c, s, s.next_query, qr);
         },
         Step::SendRequest { query, peer, ttl } => {
-            if let QueryKind::Put { record, .. } = s.queries[query].kind {
-                lemma_send_bound(c, record, wire_of(record, ttl), now);
+            let qr = s.queries[query];
+            if let QueryKind::Put { record, .. } = qr.kind {
+                if !is_lookup(qr) { lemma_send_bound(c, record, wire_of(record, ttl), now); }
             }
+            if is_lookup(qr) {
+                lemma_query_same(c, qr, contact(qr, peer));
+                lemma_query_update(c, s, query, contact(qr, peer));
+            }
+            assert forall|p: Packet| #[trigger] sent.contains(p) implies packet_ok(c, p) by {}
+        },
+        Step::RecvMismatch => {
+            let pkt = recv.unwrap();
+            let q = s.pending[pkt.rpc.seq].query;
+            if s.queries.contains_key(q) && lookup_kind(s.pending[pkt.rpc.seq].kind) {
+                lemma_query_same(c, s.queries[q], failed(s.queries[q], pkt.src));
+                lemma_query_update(c, s, q, failed(s.queries[q], pkt.src));
+            }
+        },
+        Step::Seed { query, peer } => {
+            let qr = s.queries[query];
+            let q2 = Query { cands: qr.cands.insert(peer, Cand::NotContacted), referrer: qr.referrer.insert(peer, None), ..qr };
+            lemma_query_same(c, qr, q2);
+            lemma_query_update(c, s, query, q2);
+        },
+        Step::Timeout { query, peer } => {
+            let qr = s.queries[query];
+            let q2 = Query { cands: qr.cands.insert(peer, Cand::Unresponsive), ..qr };
+            lemma_query_same(c, qr, q2);
+            lemma_query_update(c, s, query, q2);
+        },
+        Step::ReportClosest { query, peers } => {
+            let qr = s.queries[query];
+            lemma_query_same(c, qr, Query { active: false, ..qr });
+            lemma_query_update(c, s, query, Query { active: false, ..qr });
+            lemma_output_push(c, s.outputs, Output::Closest { query, peers });
+        },
+        Step::ServeFindNode { .. } => {
             assert forall|p: Packet| #[trigger] sent.contains(p) implies packet_ok(c, p) by {}
         },
         Step::RecvResponse => {
@@ -220,7 +276,7 @@ pub proof fn lemma_node_life(c: Config, now: nat, s: Node, s2: Node, recv: Optio
         Step::SendAddProvider { peer, key } => {
             assert forall|p: Packet| #[trigger] sent.contains(p) implies packet_ok(c, p) by {}
         },
-        Step::ServeGetProviders { providers } => {
+        Step::ServeGetProviders { .. } => {
             assert forall|p: Packet| #[trigger] sent.contains(p) implies packet_ok(c, p) by {}
         },
         _ => {},
@@ -278,7 +334,7 @@ pub proof fn theorem_finite_stays_finite(c: Config, b: Seq<DState>, steps: Seq<D
             && b[i].nodes[n].store[k].origin.is_some() ==> b[i].nodes[n].store[k].expires.is_some(),
         forall|pkt: Packet| #[trigger] b[i].net.contains(pkt) ==> match pkt.body {
             Body::PutValue { record } => record.origin.is_some() ==> record.ttl.is_some(),
-            Body::GetValueResp { record } => match record {
+            Body::GetValueResp { record, .. } => match record {
                 Some(w) => w.origin.is_some() ==> w.ttl.is_some(), None => true },
             _ => true,
         },

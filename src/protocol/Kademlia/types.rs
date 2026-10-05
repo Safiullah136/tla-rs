@@ -22,6 +22,32 @@ pub struct Config {
     pub replication: nat,
     pub granularity: nat,
     pub delta: Option<nat>,
+    /// The peers that run in server mode; only they may enter a routing table (spec, "Client and
+    /// server mode"), unless the application adds a peer itself.
+    pub servers: Set<PeerId>,
+}
+
+/// The routing-table bucket of `p` at node `me`: the length of the prefix their keys share
+/// (spec, "Kademlia routing table": `k` peers per shared prefix length). Left uninterpreted: the
+/// routing theorems hold for any assignment of peers to buckets.
+pub uninterp spec fn bucket_of(me: PeerId, p: PeerId) -> nat;
+
+/// The XOR distance from key `target` to peer `p`'s key, as a number (spec, "Distance").
+/// Left uninterpreted; the lookup theorems state what they need of it as premises.
+pub uninterp spec fn dist(target: Key, p: PeerId) -> nat;
+
+/// A candidate waiting to replace a disconnected entry of a full bucket (paper §2.4: the newcomer
+/// waits while the least-recently-seen entry is given the chance to answer).
+pub struct PendingEntry {
+    pub peer: PeerId,
+    pub connected: bool,
+    pub deadline: nat,
+}
+
+/// A bucket: its entries with their connection status, and at most one pending candidate.
+pub struct Bucket {
+    pub entries: Map<PeerId, bool>,
+    pub pending: Option<PendingEntry>,
 }
 
 /// `a` ends no later than `b`.
@@ -69,12 +95,14 @@ pub struct RpcId {
 #[allow(inconsistent_fields)]
 pub enum Body {
     GetValue { key: Key },
-    GetValueResp { record: Option<WireRecord> },
+    GetValueResp { record: Option<WireRecord>, closer: Seq<PeerId> },
     PutValue { record: WireRecord },
     PutValueResp { key: Key, value: Value },
     AddProvider { key: Key, provider: PeerId, addrs: Set<Addr> },
     GetProviders { key: Key },
-    GetProvidersResp { providers: Set<PeerId> },
+    GetProvidersResp { providers: Set<PeerId>, closer: Seq<PeerId> },
+    FindNode { key: Key },
+    FindNodeResp { closer: Seq<PeerId> },
 }
 
 pub struct Packet {
@@ -87,6 +115,7 @@ pub struct Packet {
 }
 
 pub enum RequestKind {
+    FindNode { key: Key },
     Get { key: Key },
     Put { key: Key, value: Value },
     GetProviders { key: Key },
@@ -100,12 +129,16 @@ pub struct Request {
 }
 
 pub enum QueryKind {
+    FindNode { key: Key },
     Get { key: Key },
     /// `targets` is `None` for an ordinary publication (to the closest peers, quorum over the
     /// replication factor) and `Some` for a publication to chosen destinations.
     Put { record: Record, targets: Option<Set<PeerId>> },
     GetProviders { key: Key },
 }
+
+/// The state of a lookup candidate (spec, "Peer routing": queried peers, next candidates).
+pub enum Cand { NotContacted, Waiting, Succeeded, Failed, Unresponsive }
 
 pub struct Query {
     pub kind: QueryKind,
@@ -114,6 +147,10 @@ pub struct Query {
     pub required: nat,
     pub acks: Set<PeerId>,
     pub found: Seq<Record>,
+    /// The lookup's candidates and their state.
+    pub cands: Map<PeerId, Cand>,
+    /// Ghost: how each candidate was learned, `None` from the routing table, `Some(r)` from `r`'s reply.
+    pub referrer: Map<PeerId, Option<PeerId>>,
 }
 
 pub struct ProviderEntry {
@@ -129,6 +166,7 @@ pub enum Output {
     Providers { query: QueryId, from: PeerId, seq: nat, providers: Set<PeerId> },
     ProvideOk { key: Key },
     ProvideErr { key: Key },
+    Closest { query: QueryId, peers: Set<PeerId> },
 }
 
 /// The record a wire record decodes to at time `now`: the relative lifetime becomes a deadline,
@@ -167,7 +205,8 @@ pub open spec fn quorum_ok(c: Config, targets: Option<Set<PeerId>>, required: na
 
 pub open spec fn request_matches(kind: RequestKind, body: Body) -> bool {
     match (kind, body) {
-        (RequestKind::Get { key }, Body::GetValueResp { record }) => match record {
+        (RequestKind::FindNode { .. }, Body::FindNodeResp { .. }) => true,
+        (RequestKind::Get { key }, Body::GetValueResp { record, .. }) => match record {
             None => true,
             Some(w) => w.key == key,
         },
@@ -178,7 +217,8 @@ pub open spec fn request_matches(kind: RequestKind, body: Body) -> bool {
 }
 
 pub open spec fn is_response(body: Body) -> bool {
-    matches!(body, Body::GetValueResp { .. } | Body::PutValueResp { .. } | Body::GetProvidersResp { .. })
+    matches!(body, Body::GetValueResp { .. } | Body::PutValueResp { .. } | Body::GetProvidersResp { .. }
+        | Body::FindNodeResp { .. })
 }
 
 } // verus!
