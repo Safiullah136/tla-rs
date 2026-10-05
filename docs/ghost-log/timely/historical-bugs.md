@@ -100,3 +100,11 @@ Classes: **N** nested scopes (D7), **C** capability / counter layer (D6), **L** 
 The write-up rule is raft-rs's: the verifier first (which obligation fails, on which line), the executable
 witness second (#654's validator panic reproduced on `d0ea86fb`, absent on `b43381b1`), and the result
 reported as "the proof obligation rejects the historical version", never as a finding of ours.
+
+**Status of T-E1 / T-E2 (2026-10-05).** Both are contract findings, not refinement findings: the
+output-summary contract is a premise the abstract model takes as given, stated and proved against the
+refinement's spec graph, and the root scope's composition theorem does not read the tables it
+constrains. T-E1 rejects the historical line itself; T-E2 rejects a synthetic analogue (#383's shape is
+gone since #651's rewrite). They become refinement findings with D7 (nested scopes: the parent's
+`propagate` consumes the child's summaries, and `outputs_ok` fails on a wrong one). Wording for the
+paper in `port-audit.md` §4.5.

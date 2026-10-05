@@ -911,6 +911,23 @@ of `lemma_insert_provenance` (`inserted ⟹ todo' == todo.push((key, element))`)
 predecessors are never walked, so some path's summary is no longer dominated. The original passes
 (19 items).
 
+*What kind of finding this is (2026-10-05).* Not, as it stands, a refinement finding. A refinement
+finding has the shape "a step of the code, mapped through the coupling, is not a step of the spec, or
+the ghost log does not prove the property". `summarize_outputs` is construction-time code whose tables
+the abstract model takes as given (the Isabelle `graph` locale's `summary` relation is a premise), so
+it implements no spec action, and the root scope's composition theorem never reads these tables. What
+is proved is a correctness contract stated in the refinement's vocabulary: the table agrees with the
+spec's graph `builder_dataflow` (every listed summary is a path sum, every path sum is dominated). It
+sits on the coupling side, with `tables_of` and the constructors' contracts, and it is a premise the
+refinement needs. T-E1 is the stronger of the two runs (the historical line itself is rejected); T-E2
+rejects a synthetic analogue of #383, since the 2021 shape no longer exists after #651's rewrite. It
+becomes a refinement finding once D7 brings nested scopes into the model: the parent's `propagate`
+then consumes a child's reported summaries, a wrong one shifts the frontier told to an operator away
+from `frontier(imp)`, and `outputs_ok` / `theorem_frontier_output` fail; that is where Materialize's
+validator caught #654. The paper may say the contract is a premise of the refinement, stated and proved
+against the refinement's spec objects, and that both historical bugs fail it; it should not say the
+refinement theorem caught them. D7 before that claim.
+
 Mechanism notes: the function's `requires` have to be restated in every loop invariant (18 loops:
 `builder_pre`), as every `let ghost` does; an outer quantifier whose trigger term appears only inside
 an inner `exists` never fires after skolemization, so inner existentials are their own spec functions

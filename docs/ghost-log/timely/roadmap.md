@@ -508,8 +508,11 @@ lazy compaction, demand-driven sending and nesting.
   completeness (2026-10-05)**, completeness under `single_source`, `node0_blank` and the ghost `exact` flag
   (G3); **T-E1 run** (the #651 bug fails the proof at its composition step) and **T-E2 run** (the synthetic
   dropped proposal fails the provenance obligation); `port-audit.md` §4.5. The `allocate_from` link (the
-  frozen rows are the tracker's tables) is still trusted glue. Next: the gated constructor (a verified
-  zero-cycle check plus the strict-advance law), then D5.
+  frozen rows are the tracker's tables) is still trusted glue. These are contract findings in the
+  refinement's vocabulary, not refinement findings: the tables are a premise of the model, read by no
+  root-scope theorem; they become refinement findings with D7 (the parent consumes the child's
+  summaries). Next: the gated constructor (a verified zero-cycle check plus the strict-advance law),
+  then D5.
 - G3: partial `results_in` in the spec, or headroom as a precondition? (At D0: headroom; the port marks
   exactness lost on the `None` path. See the row above.)
 - Does the Demand-mode rule (`is_global ∧ diff < 0 ∨ node == 0`) ever send a strict subset of
