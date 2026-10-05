@@ -130,7 +130,7 @@ verus! {
                         && st.sent[i]->AppendResponse_term == s_.current_term)
                 // [A10] a snapshot send is the leader's committed prefix; an install answers at its commit index
                 &&& (forall |i: int| 0 <= i < st.sent.len() && #[trigger] st.sent[i] is Snapshot ==>
-                        st.kind is SendSnapshot && s.role is Leader && s_ == s
+                        st.kind is SendSnapshot && s.role is Leader && s_ == (LState { sent_len: s_.sent_len, ..s }) // [S8] the sent prefix moves
                         && 0 < st.kind->SendSnapshot_snap_index <= s.commit_index
                         && st.kind->SendSnapshot_snap_index <= s.log.len()
                         && st.sent[i] == LRaftMessage::Snapshot {
@@ -1078,6 +1078,7 @@ verus! {
                 StepKind::ReadAnswer { .. } => {},
                 StepKind::TakeReadAnswer { .. } => {}, // [A13] no change
                 StepKind::SendSnapshot { .. } => {},
+                StepKind::Flush { .. } => {}, // [S8]
                 _ => { assert(false); },
             }
         }
@@ -1192,7 +1193,9 @@ verus! {
     // [A8] the kind analysis behind `step_facts` grew by the four read kinds;
     // [A9] and by the three membership kinds; the CommitInfo kinds (2026-09-24)
     // moved it past 60 on the pinned release
-    #[verifier::rlimit(150)]
+    // [S8 split, 2026-10-05] the step's facts are read once (lemma_accept_step_facts), the
+    // argument runs on them (lemma_follower_commit_prefix_advanced_core): the step's
+    // context passed the limit once the state carried the durable and sent prefixes
     proof fn lemma_follower_commit_prefix_advanced_common(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_facts(ds, ds_, st),
@@ -1230,6 +1233,75 @@ verus! {
                 })
             }),
     {
+        lemma_accept_step_facts(ds, ds_, st);
+        lemma_follower_commit_prefix_advanced_core(ds, ds_, st);
+    }
+
+    /// The accept's facts, read off the step (log_change's accept disjunct, the
+    /// records' extension).
+    proof fn lemma_accept_step_facts(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            step_facts(ds, ds_, st),
+            st.kind is FollowerHeartbeat || st.kind is FollowerAppend,
+        ensures
+            kind_pkt(st.kind) is Some,
+            ds.network.contains(kind_pkt(st.kind).unwrap()),
+            kind_pkt(st.kind).unwrap().msg is AppendEntries,
+            accept_post(ds, st_s(ds, st), ds_.server_states[st.server_id], st_c(ds, st), kind_pkt(st.kind).unwrap().msg, st.sent, st.kind is FollowerHeartbeat),
+            ds_.commit_log == ds.commit_log,
+            term_records_ext(ds, ds_, st),
+            st.kind is FollowerHeartbeat ==> !kind_pkt(st.kind).unwrap().msg->AppendEntries_has_entry,
+    {
+        let s = st_s(ds, st);
+        let s_ = ds_.server_states[st.server_id];
+        assert(!(s_.role is Leader));
+        assert(ds_.commit_log == ds.commit_log);
+    }
+
+    /// The common facts from the accept's facts alone.
+    proof fn lemma_follower_commit_prefix_advanced_core(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
+        requires
+            TermLogsWellFormed(ds),
+            ServerCommitPrefix(ds),
+            AppendEntriesFromTermLog(ds),
+            CommitLogOk(ds),
+            LeaderCompletenessGhost(ds),
+            0 <= st.server_id < ds.num_servers,
+            st.kind is FollowerHeartbeat || st.kind is FollowerAppend,
+            kind_pkt(st.kind) is Some,
+            ds.network.contains(kind_pkt(st.kind).unwrap()),
+            kind_pkt(st.kind).unwrap().msg is AppendEntries,
+            accept_post(ds, st_s(ds, st), ds_.server_states[st.server_id], st_c(ds, st), kind_pkt(st.kind).unwrap().msg, st.sent, st.kind is FollowerHeartbeat),
+            ds_.commit_log == ds.commit_log,
+            term_records_ext(ds, ds_, st),
+            st.kind is FollowerHeartbeat ==> !kind_pkt(st.kind).unwrap().msg->AppendEntries_has_entry,
+            ds_.server_states[st.server_id].commit_index != st_s(ds, st).commit_index,
+        ensures
+            ({
+                let s = st_s(ds, st);
+                let s_ = ds_.server_states[st.server_id];
+                let m = kind_pkt(st.kind).unwrap().msg;
+                let t = m->AppendEntries_term;
+                let lc = m->AppendEntries_leader_commit;
+                &&& ds.network.contains(kind_pkt(st.kind).unwrap())
+                &&& m is AppendEntries
+                &&& ds.term_log.dom().contains(t)
+                &&& ds_.commit_log == ds.commit_log
+                &&& 0 <= s.commit_index <= ds.commit_log.len()
+                &&& s_.commit_index <= lc
+                &&& s_.commit_index > s.commit_index >= 0
+                &&& 0 < lc <= ds.commit_log.len()
+                &&& prefix_eq(ds.term_log[t], ds.commit_log, lc)
+                &&& exists |t2: int| #![trigger ds_.term_log.dom().contains(t2)]
+                        ds_.term_log.dom().contains(t2) && t2 <= s_.current_term && s_.commit_index <= ds_.term_commit[t2]
+                &&& (st.kind is FollowerHeartbeat ==> {
+                    &&& !m->AppendEntries_has_entry
+                    &&& m->AppendEntries_prev_index == 0
+                    &&& s_.log == s.log
+                    &&& s.current_term <= t
+                })
+            }),
+    {
         let s = st_s(ds, st);
         let s_ = ds_.server_states[st.server_id];
         let c = st_c(ds, st);
@@ -1237,12 +1309,11 @@ verus! {
         let pkt = kind_pkt(st.kind).unwrap();
         let m = pkt.msg;
         let heartbeat = st.kind is FollowerHeartbeat;
-        assert(accept_post(ds, s, s_, c, m, st.sent, heartbeat));
         lemma_ae_packet_facts(ds, pkt);
         let t = m->AppendEntries_term;
         let tl = ds.term_log[t];
         let lc = m->AppendEntries_leader_commit;
-        assert(ds_.commit_log == cl);
+        assert(ds.server_states[st.server_id] == s);
         assert(0 <= s.commit_index <= cl.len());
         let ci_ = s_.commit_index;
         assert(ci_ <= lc);
@@ -1252,6 +1323,7 @@ verus! {
         assert(prefix_eq(tl, cl, lc));
         let t2 = choose |t2: int| #![trigger ds.term_log.dom().contains(t2)]
             ds.term_log.dom().contains(t2) && t2 <= t && lc <= ds.term_commit[t2];
+        assert(ds.term_log.dom().contains(t2));
         assert(ds_.term_log.dom().contains(t2) && ci_ <= ds_.term_commit[t2] && t2 <= s_.current_term);
     }
 

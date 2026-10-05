@@ -48,6 +48,9 @@ pub enum LogField {
     Outgoing,
     /// [S6, RaftOR] the accepted prefix
     Accepted,
+    /// [S8, RaftOR] the durable prefix and the sent prefix
+    DurableLen,
+    SentLen,
 }
 
 /// The concrete new value carried by a `Set` entry. A `Set` records the
@@ -159,6 +162,8 @@ pub enum ActionLabel {
     /// echo a FollowerHeartbeat (2026-09-25).
     ReadRequest { ctx: int, read_index: int, has_origin: bool, origin: int },
     ReadRecvAck { ack_term: int, ctx: int, voter: int, lo: int },
+    /// [S8, RaftOR] storage flushed the log up to `new_len`
+    Flush { new_len: int },
     /// The leader answers the reads up to `ctx` (a quorum of its current
     /// configuration acknowledged it): spontaneous, right after the count, the
     /// request (a single server) or the configuration change that made it so.
@@ -231,6 +236,8 @@ pub open spec fn init_state() -> LState {
         outgoing: Set::<int>::empty(),
         conf_index: 0int,
         accepted: 0int,
+        durable_len: 0int,
+        sent_len: 0int,
     }
 }
 
@@ -254,6 +261,8 @@ pub open spec fn apply_set(s: LState, f: LogField, v: LogValue) -> LState {
         (LogField::ConfIndex, LogValue::VInt(i)) => LState { conf_index: i, ..s },
         (LogField::Outgoing, LogValue::VIntSet(o)) => LState { outgoing: o, ..s },
         (LogField::Accepted, LogValue::VInt(a)) => LState { accepted: a, ..s },
+        (LogField::DurableLen, LogValue::VInt(d)) => LState { durable_len: d, ..s },
+        (LogField::SentLen, LogValue::VInt(n)) => LState { sent_len: n, ..s },
         _ => s,
     }
 }
@@ -406,6 +415,7 @@ pub open spec fn action_holds(
             LReadRequest(s, s_, c, ctx, read_index, has_origin, origin, sent),
         ActionLabel::ReadRecvAck { ack_term, ctx, voter, lo } => LReadRecvAck(s, s_, c, ack_term, ctx, voter, lo, sent),
         ActionLabel::ReadAnswer { ctx } => LReadAnswer(s, s_, c, ctx, sent),
+        ActionLabel::Flush { new_len } => LFlush(s, s_, c, new_len, sent),   // [S8]
         ActionLabel::TakeReadAnswer => LTakeReadAnswer(s, s_, c, sent),
         ActionLabel::LoadConfig => LLoadConfig(s, s_, c, sent),
         ActionLabel::ProposeConfChange { change } => LProposeConfChange(s, s_, c, change, sent),
@@ -542,6 +552,8 @@ pub open spec fn label_compatible(label: ActionLabel, trigger: Option<Entry>) ->
             // not see (like a client request); the probe rides an append
             ActionLabel::ReadRequest { .. } => !read_answer_trigger(t),
             ActionLabel::ReadAnswer { .. } => !read_answer_trigger(t),
+            // [S8] a flush is spontaneous (a storage completion the model does not see)
+            ActionLabel::Flush { .. } => !read_answer_trigger(t),
             // [A9] the three membership actions are spontaneous: a load at
             // construction, a proposal (a local message the model does not
             // see), an apply by the host
@@ -824,6 +836,7 @@ pub proof fn lemma_action_refines_atomic(
             assert(LReadRecvAck(s, s_, c, ack_term, ctx, voter, lo, sent));
         },
         ActionLabel::ReadAnswer { ctx } => { assert(LReadAnswer(s, s_, c, ctx, sent)); },
+        ActionLabel::Flush { new_len } => { assert(LFlush(s, s_, c, new_len, sent)); },
         ActionLabel::TakeReadAnswer => { assert(LTakeReadAnswer(s, s_, c, sent)); },
         ActionLabel::LoadConfig => { assert(LLoadConfig(s, s_, c, sent)); },
         ActionLabel::ProposeConfChange { change } => { assert(LProposeConfChange(s, s_, c, change, sent)); },
@@ -1762,6 +1775,7 @@ pub open spec fn dst_ok(label: ActionLabel, trigger: Option<Entry>, dst: int) ->
         ActionLabel::ReadRequest { .. } => true,
         ActionLabel::ReadRecvAck { .. } => true,
         ActionLabel::ReadAnswer { .. } => true,
+        ActionLabel::Flush { .. } => true, // [S8] no sends
         // [A9] no sends
         ActionLabel::LoadConfig => true,
         ActionLabel::ProposeConfChange { .. } => true,

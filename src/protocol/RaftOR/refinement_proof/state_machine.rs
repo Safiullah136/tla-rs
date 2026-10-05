@@ -272,6 +272,8 @@ verus! {
             ||| (received_from is None && target is None && (exists |ctx: int, ri: int, ho: bool, o: int|
                     LReadRequest(s, s_, c, ctx, ri, ho, o, sent_packets)))
             ||| (received_from is None && target is None && (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent_packets)))
+            // [S8] a flush: spontaneous, no message
+            ||| (received_from is None && target is None && (exists |nl: int| LFlush(s, s_, c, nl, sent_packets)))
             // [A9] membership: load at construction, one proposed change, one applied change
             ||| (received_from is None && target is None && LLoadConfig(s, s_, c, sent_packets))
             ||| (received_from is None && target is None && (exists |ch: LConfChange| LProposeConfChange(s, s_, c, ch, sent_packets)))
@@ -309,6 +311,7 @@ verus! {
             ||| (received_from is None && (exists |cm: int, ct: int| LShareCommit(s, s_, c, cm, ct, sent_packets)))
             ||| (received_from is None && (exists |ctx: int, ri: int, ho: bool, o: int| LReadRequest(s, s_, c, ctx, ri, ho, o, sent_packets))) // [A8]
             ||| (received_from is None && (exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent_packets)))
+            ||| (received_from is None && (exists |nl: int| LFlush(s, s_, c, nl, sent_packets))) // [S8]
             ||| (received_from is None && LLoadConfig(s, s_, c, sent_packets)) // [A9]
             ||| (received_from is None && (exists |follower: int, si: int| LSendSnapshot(s, s_, c, follower, si, sent_packets))) // [A10]
             ||| (received_from is None && (exists |ch: LConfChange| LProposeConfChange(s, s_, c, ch, sent_packets)))
@@ -405,7 +408,7 @@ verus! {
     /// set `replicator_count` measures.
     pub open spec fn replicators(s: LState, c: LConstants, idx: int) -> Set<int> {
         voters_of(s).filter(|v: int|
-            v == c.my_id
+            (v == c.my_id && idx <= s.durable_len)   // [S8] the leader counts itself only up to its durable prefix
             || (s.match_index.contains_key(v as u64)
                 && s.match_index[v as u64] as int >= idx))
     }

@@ -52,6 +52,8 @@ verus! {
         &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
         &&& s_.accepted == s.accepted
+        &&& s_.durable_len == s.durable_len   // [S8]
+        &&& s_.sent_len == sent_after(s, prev_log_index + ae_entry_count(has_entry))
         &&& sent_packets == seq![LRaftMessage::AppendEntries {
             term: s.current_term,
             leader: c.my_id,
@@ -102,6 +104,9 @@ verus! {
         // [S6] the accepted prefix: the entry's position (max with the current
         // one), or, for a heartbeat, the current one (reset by a step-down)
         &&& s_.accepted == (if ae_has_entry { ae_accepted_after(s, ae_term, s.log.len() as int + 1) } else { accepted_after_step_down(s, ae_term) })
+        // [S8] the appended entry is durable when the reply is sent; a follower sends nothing
+        &&& s_.durable_len == (if ae_has_entry { s.log.len() as int + 1 } else { s.durable_len })
+        &&& s_.sent_len == 0int
         &&& sent_packets == seq![LRaftMessage::AppendResponse {
             term: ae_term,
             success: true,
@@ -144,6 +149,8 @@ verus! {
         &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
         &&& s_.accepted == s.accepted
+        &&& s_.durable_len == s.durable_len   // [S8]
+        &&& s_.sent_len == s.sent_len
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
@@ -263,6 +270,8 @@ verus! {
         &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
         &&& s_.accepted == s.log.len() as int   // [S6]
+        &&& s_.durable_len == s.durable_len   // [S8]
+        &&& s_.sent_len == 0int
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 

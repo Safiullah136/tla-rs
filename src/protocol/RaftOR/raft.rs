@@ -54,6 +54,8 @@ verus! {
         &&& s.outgoing == Set::<int>::empty()   // [A9-2] stable
         &&& s.conf_index == 0int
         &&& s.accepted == 0int   // [S6] nothing accepted yet
+        &&& s.durable_len == 0int   // [S8] an empty log is durable
+        &&& s.sent_len == 0int
     }
 
     /// [A9] The node loads its initial configuration from its store (raft-rs
@@ -76,6 +78,9 @@ verus! {
     pub open spec fn LTimeout(s: LState, s_: LState, c: LConstants, new_term: int, sent_packets: Seq<LRaftMessage>) -> bool {
         &&& s.role is Follower || s.role is Candidate
         &&& new_term > s.current_term
+        // [S8, RaftOR] a candidate campaigns with a durable log: the log it offers
+        // (and takes to its term as leader) must survive a crash
+        &&& s.durable_len == s.log.len()
         &&& s_ == (LState {
             current_term: new_term,
             role: LServerRole::Candidate,
@@ -92,6 +97,8 @@ verus! {
             outgoing: s.outgoing,
             conf_index: s.conf_index,
             accepted: 0int,   // [S6] a new term: nothing accepted from its leader yet
+            durable_len: s.durable_len,
+            sent_len: 0int,   // [S8]
         })
         &&& sent_packets == seq![LRaftMessage::RequestVote {
             term: new_term,
@@ -131,6 +138,8 @@ verus! {
             outgoing: s.outgoing,
             conf_index: s.conf_index,
             accepted: accepted_after_step_down(s, candidate_term),   // [S6]
+            durable_len: s.durable_len,
+            sent_len: 0int,   // [S8]
         })
         &&& sent_packets == seq![LRaftMessage::VoteResponse {
             term: candidate_term,
@@ -190,6 +199,8 @@ verus! {
             outgoing: s.outgoing,
             conf_index: s.conf_index,
             accepted: s.accepted,
+            durable_len: s.durable_len,
+            sent_len: s.sent_len,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -216,6 +227,8 @@ verus! {
             outgoing: s.outgoing,
             conf_index: s.conf_index,
             accepted: s.log.len() as int,   // [S6] a leader's own log is its accepted prefix
+            durable_len: s.durable_len,   // [S8] a candidate's log is durable (LTimeout)
+            sent_len: 0int,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -242,6 +255,7 @@ verus! {
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
             accepted: 0int,   // [S6] openraft: the vote changes to the leader's
+            sent_len: 0int,   // [S8]
             ..s
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
@@ -269,6 +283,8 @@ verus! {
             outgoing: s.outgoing,
             conf_index: s.conf_index,
             accepted: 0int,   // [S6]
+            durable_len: s.durable_len,
+            sent_len: 0int,   // [S8]
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -346,7 +362,7 @@ verus! {
         &&& follower != c.my_id
         &&& 0 < snap_index <= s.commit_index
         &&& snap_index <= s.log.len()
-        &&& s_ == s
+        &&& s_ == (LState { sent_len: sent_after(s, snap_index), ..s })   // [S8] the prefix sent
         &&& sent_packets == seq![LRaftMessage::Snapshot {
             term: s.current_term, index: snap_index, snap_term: s.log[snap_index - 1].term,
             prefix: s.log.take(snap_index),
@@ -425,6 +441,7 @@ verus! {
                         outgoing: prefix_config(c, prefix).1,
                         conf_index: last_conf_index(prefix),
                         accepted: install_accepted_after(s, index),   // [S6]
+                        durable_len: index,   // [S8] installed, and durable when the reply is sent
                         ..s
                     }))
         })
@@ -464,6 +481,8 @@ verus! {
             outgoing: s.outgoing,
             conf_index: s.conf_index,
             accepted: s.log.len() as int + 1,   // [S6] the leader accepts its own entry
+            durable_len: s.durable_len,   // [S8] not yet durable (LFlush)
+            sent_len: s.sent_len,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -500,7 +519,7 @@ verus! {
         // the follower bounds what it commits by its accepted prefix instead
         // (follower_commit_ok). raft-rs's bound, heartbeat_commit_ok, stays as
         // the composite layer's domain assumption.
-        &&& s_ == s
+        &&& s_ == (LState { sent_len: sent_after(s, prev_log_index + ae_entry_count(has_entry)), ..s })   // [S8] the prefix sent
         &&& sent_packets == seq![LRaftMessage::AppendEntries {
             term: s.current_term,
             leader: c.my_id,
@@ -546,6 +565,8 @@ verus! {
         &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
         &&& s_.accepted == s.accepted   // [S6]
+        &&& s_.durable_len == s.durable_len   // [S8]
+        &&& s_.sent_len == s.sent_len
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
@@ -605,6 +626,8 @@ verus! {
             outgoing: s.outgoing,
             conf_index: s.conf_index,
             accepted: s.accepted,
+            durable_len: s.durable_len,
+            sent_len: s.sent_len,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -647,6 +670,8 @@ verus! {
             log: ae_log_after(s, ae_prev_index, ae_entry_term, ae_value, ae_change, ae_has_entry),
             commit_index: s_.commit_index,   // [S6] within follower_commit_ok below
             accepted: ae_accepted_after(s, ae_term, last_new_index),   // [S6]
+            durable_len: ae_log_after(s, ae_prev_index, ae_entry_term, ae_value, ae_change, ae_has_entry).len() as int,   // [S8] durable when the reply is sent
+            sent_len: 0int,
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
             ..s
@@ -690,6 +715,7 @@ verus! {
             votes_granted: s_mid.votes_granted,
             commit_index: s_.commit_index,   // [S6] within follower_commit_ok below
             accepted: accepted_after_step_down(s, ae_term),   // [S6]
+            sent_len: 0int,   // [S8]
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
             ..s
@@ -727,6 +753,7 @@ verus! {
             voted_for: s_mid.voted_for,
             votes_granted: s_mid.votes_granted,
             accepted: accepted_after_step_down(s, ae_term),   // [S6]
+            sent_len: 0int,   // [S8]
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
             ..s
@@ -767,7 +794,7 @@ verus! {
         })
         // [S3, RaftOR] the follower may drop the suffix that conflicts at prev
         &&& reject_truncates_ok(s, s_, ae_term, ae_prev_index, ae_prev_term)
-        &&& s_ == (LState { log: s_.log, ..s })
+        &&& s_ == (LState { log: s_.log, durable_len: (if s_.log == s.log { s.durable_len } else { durable_after_cut(s, s_.log.len() as int) }), ..s })   // [S8] a cut is durable
         // [S3, RaftOR] the refusal may echo the request's read context when the
         // refusing node is at the request's term (openraft's heartbeat worker
         // acknowledges the read clock on the vote match, not on success)
@@ -895,6 +922,7 @@ verus! {
                 pending_reads: Seq::<LReadReq>::empty(),
                 served_ctxs: Set::<int>::empty(),
                 accepted: 0int,   // [S6]
+                sent_len: 0int,   // [S8]
                 ..s
             }
         } else {
@@ -981,6 +1009,30 @@ verus! {
         if index >= s.accepted { index } else { s.accepted }
     }
 
+    /// [S8, RaftOR] The sent prefix after a send reaching `end`.
+    pub open spec fn sent_after(s: LState, end: int) -> int {
+        if end >= s.sent_len { end } else { s.sent_len }
+    }
+
+    /// [S8, RaftOR] The durable prefix after the log is cut to `n` entries
+    /// (a cut is durable with the step: a follower's reply follows its IO).
+    pub open spec fn durable_after_cut(s: LState, n: int) -> int {
+        if s.durable_len <= n { s.durable_len } else { n }
+    }
+
+    /// [S8, RaftOR] Storage flushes more of the log: the durable prefix grows to
+    /// any longer prefix (openraft: a `LocalIO` notification for a submitted
+    /// log IO; raft-rs never takes this step, its log being durable with every
+    /// change). No message, no other change.
+    // Refinement-target only (not transpiled).
+    pub open spec fn LFlush(
+        s: LState, s_: LState, c: LConstants, new_len: int, sent_packets: Seq<LRaftMessage>,
+    ) -> bool {
+        &&& s.durable_len < new_len <= s.log.len()
+        &&& s_ == (LState { durable_len: new_len, ..s })
+        &&& sent_packets == Seq::<LRaftMessage>::empty()
+    }
+
     /// Spec helper: the term of the entry at the commit position (0 when
     /// nothing is committed) -- raft-rs `RaftLog::commit_info().1`.
     pub open spec fn commit_term_of(s: LState) -> int {
@@ -998,7 +1050,7 @@ verus! {
     /// are tracked via match_index.
     pub open spec fn replicator_set(s: LState, c: LConstants, idx: int) -> Set<int> {
         voters_of(s).filter(|v: int|
-            v == c.my_id
+            (v == c.my_id && idx <= s.durable_len)   // [S8] the leader counts itself only up to its durable prefix
             || (s.match_index.contains_key(v as u64)
                 && s.match_index[v as u64] as int >= idx)
         )

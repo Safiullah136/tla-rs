@@ -84,6 +84,7 @@ verus! {
             StepKind::ReadRecvAck { .. } => {},
             StepKind::ReadAnswer { .. } => {},
             StepKind::TakeReadAnswer { .. } => { assert(read_kept(s, s_)); }, // [A13] no change
+            StepKind::Flush { .. } => { assert(read_kept(s, s_)); }, // [S8] the durable prefix only
         }
     }
 
@@ -500,7 +501,7 @@ verus! {
             &&& p.msg->AppendEntries_term == s.current_term
             &&& read_ctxs(s.pending_reads).contains(p.msg->AppendEntries_read_ctx)
             // an append step moves at most the leader's next_index
-            &&& ds_.server_states[st.server_id] == (LState { next_index: ds_.server_states[st.server_id].next_index, ..s })
+            &&& ds_.server_states[st.server_id] == (LState { next_index: ds_.server_states[st.server_id].next_index, sent_len: ds_.server_states[st.server_id].sent_len, ..s })
         }),
     {
         let s = st_s(ds, st);

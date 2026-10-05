@@ -122,6 +122,14 @@ verus! {
         // current term (0 when none; a leader's own log end). A follower commits
         // at most up to it (LFollowerAppendEntries / LFollowerHeartbeat).
         pub accepted: int,
+        // [S8, RaftOR] Persistence: the durable prefix of the log (`log.take(durable_len)`
+        // survives a crash; a non-leader's log changes are durable when its
+        // reply is sent, a leader's own entries become durable by LFlush), and
+        // the longest prefix this node has sent as the leader of its current
+        // term (a history variable; 0 when not leading). A crash keeps the
+        // durable prefix (LRestart); a leader resumes only if sent_len <= durable_len.
+        pub durable_len: int,
+        pub sent_len: int,
 
         // [A8] Leader read state (raft-rs `ReadOnly`), in request order; the
         // contexts already answered at this term (a context identifies one

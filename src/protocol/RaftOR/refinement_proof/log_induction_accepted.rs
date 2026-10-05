@@ -182,6 +182,7 @@ verus! {
                 StepKind::ReadAnswer { .. } => {},
                 StepKind::TakeReadAnswer { .. } => {},
                 StepKind::SendSnapshot { .. } => {},
+                StepKind::Flush { .. } => {}, // [S8]
                 _ => { assert(false); },
             }
         }
@@ -325,7 +326,7 @@ verus! {
         assert(LRejectAppendEntries(s, s_, c, m->AppendEntries_term, m->AppendEntries_prev_index,
             m->AppendEntries_prev_term, m->AppendEntries_has_entry, m->AppendEntries_read_ctx,
             st.kind->RejectAppend_reply_ctx, st.sent));
-        assert(s_ == (LState { log: s_.log, ..s }));
+        assert(s_ == (LState { log: s_.log, durable_len: s_.durable_len, ..s }));
         if s_.log == s.log {
             lemma_accepted_carry(ds, ds_, st);
         } else {

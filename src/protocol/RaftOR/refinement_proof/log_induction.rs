@@ -825,7 +825,7 @@ verus! {
                  && s.log[kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1].term
                         != kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_term
                  && kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1 >= s.commit_index
-                 && s_ == (LState { log: s.log.take(kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1), ..s }))
+                 && s_ == (LState { log: s.log.take(kind_pkt(st.kind).unwrap().msg->AppendEntries_prev_index - 1), durable_len: s_.durable_len, ..s }))
             // [A10] an installed snapshot: the follower's log becomes the prefix the
             // packet carries (a committed prefix, SnapshotPrefixOk), committed whole
             ||| (st.kind is InstallSnapshot && s_.log != s.log
@@ -838,7 +838,7 @@ verus! {
                         snap_term: st.kind->InstallSnapshot_snap_term, prefix: s_.log }
                  && s_.commit_index == s_.log.len()
                  && s_ == (LState { log: s_.log, commit_index: s_.commit_index, config: s_.config,
-                        outgoing: s_.outgoing, conf_index: s_.conf_index, accepted: s_.accepted, ..s }))
+                        outgoing: s_.outgoing, conf_index: s_.conf_index, accepted: s_.accepted, durable_len: s_.durable_len, ..s }))
         })
     }
 
@@ -933,6 +933,7 @@ verus! {
                 StepKind::ReadAnswer { .. } => {},
                 StepKind::TakeReadAnswer { .. } => {}, // [A13] no change
                 StepKind::SendSnapshot { .. } => {},
+                StepKind::Flush { .. } => {}, // [S8]
                 _ => { assert(false); },
             }
         }
@@ -979,7 +980,7 @@ verus! {
             &&& 0 <= k < s.log.len()
             &&& s.log[k].term != m->AppendEntries_prev_term
             &&& k >= s.commit_index
-            &&& s_ == (LState { log: s.log.take(k), ..s })
+            &&& s_ == (LState { log: s.log.take(k), durable_len: s_.durable_len, ..s })
             &&& s_.log.len() == k
             &&& forall |j: int| #![trigger s_.log[j]] 0 <= j < s_.log.len() ==> s_.log[j] == s.log[j]
         }),
@@ -988,7 +989,7 @@ verus! {
         let s_ = ds_.server_states[st.server_id];
         let m = kind_pkt(st.kind).unwrap().msg;
         let k = m->AppendEntries_prev_index - 1;
-        assert(s_ == (LState { log: s.log.take(k), ..s }));
+        assert(s_ == (LState { log: s.log.take(k), durable_len: s_.durable_len, ..s }));
         assert forall |j: int| #![trigger s_.log[j]] 0 <= j < s_.log.len() implies s_.log[j] == s.log[j] by {
             assert(s_.log[j] == s.log.take(k)[j]);
         }

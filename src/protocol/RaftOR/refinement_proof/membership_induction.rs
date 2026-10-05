@@ -120,6 +120,7 @@ verus! {
             StepKind::TakeReadAnswer { .. } => {}, // [A13]
             StepKind::SendSnapshot { .. } => {},
             StepKind::InstallSnapshot { .. } => {},
+            StepKind::Flush { .. } => {}, // [S8]
         }
     }
 
@@ -796,6 +797,7 @@ verus! {
                         StepKind::TakeReadAnswer { .. } => {}, // [A13]
                         StepKind::SendSnapshot { .. } => {},
                         StepKind::InstallSnapshot { .. } => { assert(false); }, // [A10] a follower's step
+                        StepKind::Flush { .. } => {}, // [S8]
                     }
                 }
                 assert(conf_lag_log(s.log, s.conf_index));

@@ -47,6 +47,7 @@ verus! {
         ReadRecvAck { pkt: LRaftPacket, term: int, ctx: int, voter: int, lo: int },
         /// The leader answers the reads up to `ctx` (spontaneous).
         ReadAnswer { ctx: int },
+        Flush { new_len: int }, // [S8]
         /// [A13] A read answer taken by its addressee: no state change.
         TakeReadAnswer { pkt: LRaftPacket },
         /// [A9] membership: the load at construction, a proposed change (one
@@ -114,7 +115,8 @@ verus! {
                 &&& leader_commit <= s.commit_index
                 &&& (leader_commit == s.commit_index || 0 <= leader_commit)
                 &&& (has_entry ==> leader_commit == s.commit_index) // [A9]
-                &&& s_ == (LState { next_index: s_.next_index, ..s })
+                &&& s_.sent_len == sent_after(s, prev + ae_entry_count(has_entry)) // [S8]
+                &&& s_ == (LState { next_index: s_.next_index, sent_len: s_.sent_len, ..s })
                 &&& sent == seq![LRaftMessage::AppendEntries {
                     term: s.current_term, leader: c.my_id, prev_index: prev, prev_term: prev_term,
                     entry_term: entry_term, value: value, entry_change: entry_change, has_entry: has_entry, leader_commit: leader_commit,
@@ -209,6 +211,7 @@ verus! {
                 &&& LReadRecvAck(s, s_, c, term, ctx, voter, lo, sent)
             },
             StepKind::ReadAnswer { ctx } => LReadAnswer(s, s_, c, ctx, sent),
+            StepKind::Flush { new_len } => LFlush(s, s_, c, new_len, sent), // [S8]
             StepKind::TakeReadAnswer { pkt } => {
                 &&& pkt.msg is ReadIndexResp
                 &&& LTakeReadAnswer(s, s_, c, sent)
@@ -383,7 +386,7 @@ verus! {
                     let (follower, et, ev, ec, pli, plt, he, lc, rc) = choose |follower: int, et: int, ev: int, ec: LConfChange, pli: int, plt: int, he: bool, lc: int, rc: int|
                         LSendAppendEntries(s, s_, c, follower, et, ev, ec, pli, plt, he, lc, rc, sent)
                         && target == Some(follower);
-                    assert(s_ == (LState { next_index: s_.next_index, ..s }));
+                    assert(s_ == (LState { next_index: s_.next_index, sent_len: s_.sent_len, ..s }));
                     let k = StepKind::SendAppend { follower, entry_term: et, value: ev, entry_change: ec, prev: pli, prev_term: plt, has_entry: he, leader_commit: lc, read_ctx: rc };
                     assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                     k
@@ -430,6 +433,11 @@ verus! {
             } else if exists |ctx: int| LReadAnswer(s, s_, c, ctx, sent) {
                 let ctx = choose |ctx: int| LReadAnswer(s, s_, c, ctx, sent);
                 let k = StepKind::ReadAnswer { ctx };
+                assert(kind_holds(k, ds, server_id, s, s_, c, sent));
+                k
+            } else if exists |nl: int| LFlush(s, s_, c, nl, sent) {
+                let nl = choose |nl: int| LFlush(s, s_, c, nl, sent);
+                let k = StepKind::Flush { new_len: nl };
                 assert(kind_holds(k, ds, server_id, s, s_, c, sent));
                 k
             } else if LLoadConfig(s, s_, c, sent) {

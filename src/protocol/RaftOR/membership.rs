@@ -62,6 +62,7 @@ verus! {
         &&& s_ == (LState {
             log: s.log.push(LLogEntry { term: s.current_term, value: 0int, change: change }),
             accepted: s.log.len() as int + 1,   // [S6] the leader accepts its own entry
+            durable_len: s.durable_len,   // [S8] not yet durable (LFlush)
             ..s
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()

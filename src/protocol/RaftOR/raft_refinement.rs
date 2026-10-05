@@ -106,6 +106,9 @@ pub open spec fn LNextAtomic(s: LState, s_: LState, c: LConstants) -> bool {
             LReadRecvAck(s, s_, c, at, ctx, v, lo, sent_packets)
     ||| exists |ctx: int, sent_packets: Seq<LRaftMessage>|
             LReadAnswer(s, s_, c, ctx, sent_packets)
+    // [S8, RaftOR] storage flushes the log
+    ||| exists |new_len: int, sent_packets: Seq<LRaftMessage>|
+            LFlush(s, s_, c, new_len, sent_packets)
     // [A13] the addressee of a read answer takes it (no state change)
     ||| exists |sent_packets: Seq<LRaftMessage>|
             LTakeReadAnswer(s, s_, c, sent_packets)
@@ -518,7 +521,7 @@ ensures
         assert(LSendAppendEntriesStrict(s, s_, c, follower, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, sent_packets));
         assert(has_entry || prev_log_index > 0 || heartbeat_commit_ok(s, follower, s.commit_index));
         assert(ae_payload_ok(s, s.current_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry));
-        assert(s_ == s);
+        assert(s_ == (LState { sent_len: sent_after(s, prev_log_index + ae_entry_count(has_entry)), ..s }));   // [S8]
         assert(LSendAppendEntries(s, s_, c, follower, s.current_term, entry_value, entry_change, prev_log_index, prev_log_term, has_entry, s.commit_index, 0int, sent_packets));
         assert(LNextAtomic(s, s_, c));
     } else if exists |msg: LRaftMessage, sent_packets: Seq<LRaftMessage>|

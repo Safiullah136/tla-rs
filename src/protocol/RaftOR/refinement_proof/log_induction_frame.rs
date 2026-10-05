@@ -127,7 +127,7 @@ verus! {
             StepKind::RejectVote { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             StepKind::ShareCommit { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             // [A10] a snapshot send changes nothing; an install is a follower's step
-            StepKind::SendSnapshot { .. } => { assert(s_ == s); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
+            StepKind::SendSnapshot { .. } => { assert(s_.log == s.log); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); }, // [S8] the sent prefix moves
             StepKind::InstallSnapshot { .. } => { assert(false); },
             StepKind::LearnCommit { .. } => { assert(false); },
             StepKind::Timeout => { assert(false); },
@@ -147,6 +147,8 @@ verus! {
             StepKind::LoadConfig => { assert(s_.log == s.log); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             StepKind::ApplyConfChange { .. } => { assert(s_.log == s.log); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
             StepKind::ProposeConfChange { .. } => { assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
+            // [S8] a flush moves the durable prefix only
+            StepKind::Flush { .. } => { assert(s_.log == s.log); assert(prefix_eq(s_.log, s.log, s.log.len() as int)); },
         }
     }
 
