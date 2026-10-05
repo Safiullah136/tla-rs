@@ -43,6 +43,8 @@ use crate::ports::timely::refine::lemma_prefix_trans;
 use crate::ports::timely::progress::broadcast::Progcaster;
 use crate::ports::timely::progress::reachability;
 use crate::ports::timely::progress::reachability::Tracker;
+use crate::ports::timely::alpha::init_pconfig;
+use crate::ports::timely::compose::init_view;
 use crate::ports::timely::alpha::{builder_dataflow, builder_shape, tables_of, stash_edges, lemma_builder_dataflow};
 use crate::ports::timely::progress::timestamp::Refines;
 
@@ -313,6 +315,9 @@ where
     // [D3] Ghost, sticky: every buffer the view read was exact (captured before a buffer is
     // cleared, since a fresh buffer is exact again).
     exact: Ghost<bool>,
+    // [D4] Ghost: the initial records, the pointstamps `initialize` injected (G15: every worker's
+    // initial capabilities); the log's first view is the initial view with them.
+    records: Ghost<ZMset<(int, TInner)>>,
 }
 
 /// [D2] The number of `true` flags (the meaning of `incomplete_count`).
@@ -389,6 +394,8 @@ where
     pub closed spec fn spec_views(&self) -> Seq<LView<TInner>> { self.views@ }
     pub closed spec fn spec_seg_ends(&self) -> Seq<int> { self.seg_ends@ }
     pub closed spec fn spec_exact(&self) -> bool { self.exact@ }
+    /// [D4] The initial records (what `initialize` injected), for contracts.
+    pub closed spec fn spec_records(&self) -> ZMset<(int, TInner)> { self.records@ }
 
     /// [D3] The spec's dataflow of this scope (its tracker's).
     pub closed spec fn dataflow(&self) -> crate::protocol::Timely::graph::Dataflow<TInner, TInner::Summary> {
@@ -426,10 +433,31 @@ where
     /// lawful type, inside the gate, while exact) and end at the current view.
     pub open spec fn logs(&self) -> bool {
         &&& self.spec_views().len() >= 1
+        &&& self.spec_views()[0] == init_view(self.dataflow(), self.spec_records())
         &&& laws_hold::<TInner>() && self.gate() && self.view_exact() ==> {
             &&& local_run(self.dataflow(), self.spec_views(), self.spec_log())
             &&& self.spec_views().last() == self.lview()
         }
+    }
+
+    /// [D4] Ready for `initialize`'s injection: nothing sent, nothing tracked, no action logged
+    /// (what `assemble` delivers, G13).
+    pub closed spec fn init_ready(&self) -> bool {
+        &&& self.lview().temp == ZMset::<(int, TInner)>::empty()
+        &&& pconfig_of(self.pointstamp_tracker) == init_pconfig(self.dataflow())
+        &&& self.log@.len() == 0
+    }
+
+    /// [D4] The worker's certificate, as the composition takes it (`compose::certs_ok`): inside
+    /// the gate, for a lawful type and while exact, the views run along the log from the initial
+    /// view with the injected records.
+    pub proof fn lemma_worker_cert(&self)
+        requires self.wf(), self.logs(), laws_hold::<TInner>(), self.gate(), self.view_exact(),
+        ensures
+            local_run(self.dataflow(), self.spec_views(), self.spec_log()),
+            self.spec_views()[0] == init_view(self.dataflow(), self.spec_records()),
+            self.spec_views().last() == self.lview(),
+    {
     }
 
     /// [D3] What the methods that touch neither buffer nor the tracker's per-operator state,
@@ -441,7 +469,7 @@ where
         &&& b.pointstamp_tracker.pending_exact() == a.pointstamp_tracker.pending_exact()
         &&& b.local_pointstamp == a.local_pointstamp && b.final_pointstamp == a.final_pointstamp
         &&& b.children == a.children && b.inputs == a.inputs && b.outputs == a.outputs
-        &&& b.log == a.log && b.views == a.views && b.seg_ends == a.seg_ends && b.exact == a.exact
+        &&& b.log == a.log && b.views == a.views && b.seg_ends == a.seg_ends && b.exact == a.exact && b.records == a.records
     }
 
     proof fn lemma_view_frame_trans(a: Self, b: Self, c: Self)
@@ -503,6 +531,9 @@ where
             r.logs(), r.spec_log().len() == 0, r.spec_views().len() == 1, r.spec_seg_ends().len() == 0, r.spec_exact(),
             // [D3] the scope's dataflow is its tracker's (the field is stored as given)
             r.dataflow() == dataflow_of(pointstamp_tracker),
+            // [D4, G13] trusted: no records yet (`build` passes fresh buffers and a fresh tracker,
+            // G11), so the log's first view is the initial view with no records
+            r.spec_records() == ZMset::<(int, TInner)>::empty(), r.init_ready(),
     {
         Subgraph {
             name,
@@ -529,6 +560,7 @@ where
             views: Ghost::assume_new(),
             seg_ends: Ghost::assume_new(),
             exact: Ghost::assume_new(),
+            records: Ghost::assume_new(),
         }
     }
 }
@@ -955,6 +987,52 @@ where
 
     /// Commits pointstamps in `self.final_pointstamp`.
     ///
+    /// [port, D4, T18] `initialize`'s injection of the children's initial capabilities into the
+    /// post-exchange buffer, as a method so that it carries the ghost log's start (G15): with no
+    /// action logged yet, the log's one view becomes the initial view with the records injected
+    /// (the tracker is untouched and fresh, G11, so the view's configuration is the spec's
+    /// `cm_all` of the records over the empty configuration).
+    fn inject_initial(&mut self)
+        requires old(self).wf(), old(self).init_ready(),
+        ensures self.wf(), self.logs(), self.init_ready(),
+            self.spec_log().len() == 0, self.spec_views().len() == 1, self.spec_seg_ends() == old(self).spec_seg_ends(),
+            self.spec_views()[0] == init_view(self.dataflow(), self.spec_records()),
+    {
+        let ghost s0 = *self;
+        let ghost shape = self.pointstamp_tracker.shape();
+        let n = self.children.len();
+        let mut index: usize = 0;
+        while index < n
+            invariant
+                self.wf(), index <= n, n == self.children@.len(),
+                shape == self.pointstamp_tracker.shape(),
+                self.pointstamp_tracker == s0.pointstamp_tracker,
+                self.local_pointstamp == s0.local_pointstamp,
+                self.log == s0.log, self.views == s0.views, self.seg_ends == s0.seg_ends, self.exact == s0.exact, self.records == s0.records,
+                self.inputs == s0.inputs && self.outputs == s0.outputs,
+            decreases n - index,
+        {
+            let child = &mut self.children[index];
+            let ghost before = self.final_pointstamp@;
+            let ghost queued = self.temp_active@;
+            child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active);
+            proof { Self::lemma_extract_keeps_range(*child, index as int, shape, before, self.final_pointstamp@, queued, self.temp_active@); }
+            index += 1;
+        }
+        let ghost tr = self.pointstamp_tracker;
+        let ghost m = pending_view(tr).add(batch_msg(shape, self.final_pointstamp@));
+        let ghost v0 = self.lview();
+        let ghost views1: Seq<LView<TInner>> = Seq::empty().push(v0);
+        self.records = Ghost(m);
+        self.views = Ghost(views1);
+        proof {
+            assert(self.lview().temp == s0.lview().temp);
+            assert(self.lview().prop == cm_all(self.dataflow(), pconfig_of(tr), m));
+            assert(self.lview() == init_view(self.dataflow(), m));
+            assert(local_run(self.dataflow(), self.views@, self.log@));
+        }
+    }
+
     /// This method performs several steps that for reasons of correctness must
     /// be performed atomically, before control is returned. These are:
     ///
@@ -1376,9 +1454,10 @@ where
         // Each child has expressed initial capabilities (their `shared_progress.internals`).
         // We introduce these into the progress tracker to determine the scope's initial
         // internal capabilities.
-        for child in self.children.iter_mut() {
-            child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active);
-        }
+        // [port, D4, T18] `for child in self.children.iter_mut() { child.extract_progress(&mut
+        // self.final_pointstamp, &mut self.temp_active); }` as the method `inject_initial`
+        // (inside `verus!`): the same loop, plus the ghost log's start (G15).
+        self.inject_initial();
 
         self.propagate_pointstamps();  // Propagate expressed capabilities to output frontiers.
 

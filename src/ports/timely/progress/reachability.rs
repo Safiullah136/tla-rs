@@ -112,7 +112,7 @@ use crate::protocol::Timely::propagate_safety::all_work_empty;
 use crate::protocol::Timely::image::image;
 use crate::ports::timely::shims::collections::once_remaining;
 use crate::ports::timely::shims::ghost::clone_of;
-use crate::ports::timely::alpha::tables_of;
+use crate::ports::timely::alpha::{tables_of, init_pconfig};
 use crate::protocol::Timely::propagate::{PConfig, next, next_propagate, frontier_changes};
 use crate::protocol::Timely::propagate_safety::propagate_behavior;
 use crate::protocol::Timely::zmset::{ZMset, lemma_add_comm, lemma_add_assoc, lemma_add_empty, lemma_sub_wf, lemma_single_wf};
@@ -333,6 +333,7 @@ impl<T: Timestamp> Builder<T> {
         ensures r.0.wf(),
             r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(), r.0.spec_trace().len() == 1,
             tables_of(r.0, self),
+            pconfig_of(r.0) == init_pconfig(dataflow_of(r.0)),
     {
 
         if !self.is_acyclic() {
@@ -1231,6 +1232,8 @@ impl<T:Timestamp> Tracker<T> {
             // [D3, G11] trusted: the tables are the builder's (`per_operator` from `shape`,
             // `nodes` the connectivities flattened by the `flat_map` below, `edges` copied)
             tables_of(r.0, builder),
+            // [D4, G11] trusted: nothing is tracked yet (fresh antichains, an empty worklist)
+            pconfig_of(r.0) == init_pconfig(dataflow_of(r.0)),
     {
 
         // Allocate buffer space for each input and input port.

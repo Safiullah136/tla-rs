@@ -229,9 +229,8 @@ verus! {
         &&& mint_self.nonneg()
         // the receivers named are workers
         &&& forall|x: (int, P)| #[trigger] mint_msg.zcount(x) > 0 ==> 0 <= x.0 < c0.n
-        // the change is not empty
-        &&& (exists|x: (int, P)| #[trigger] mint_msg.zcount(x) > 0)
-            || (exists|t: P| #[trigger] mint_self.zcount(t) != neg.zcount(t))
+        // (Isabelle also requires the change to be non-empty; dropped 2026-10-04, D4: the code
+        // logs a `PerformOp` for a child that reported nothing, and the proofs never use the guard)
         // only held capabilities may be dropped
         &&& forall|t: P| #[trigger] neg.zcount(t) <= c0.caps[p].zcount(t)
         &&& minting_self(po, c0.caps[p], mint_self)
@@ -261,7 +260,8 @@ verus! {
     pub open spec fn next_sendupd<P>(po: PO<P>, c0: EConfig<P>, c1: EConfig<P>, p: int, tt: Set<P>) -> bool {
         let gamma = restrict(c0.temp[p], tt);
         &&& 0 <= p < c0.n
-        &&& exists|t: P| #[trigger] gamma.zcount(t) != 0
+        // (Isabelle also requires `gamma` to be non-empty; dropped 2026-10-04, D4: the code can send an
+        // empty batch (finding D3-1: `is_empty` is one-sided), and the proofs never use the guard)
         &&& justified(po, c0.caps[p], c0.temp[p].sub(gamma))
         &&& c1 == (EConfig {
             msg: c0.msg.update(p, Seq::new(c0.n as nat, |q: int| c0.msg[p][q].push(gamma))),

@@ -67,6 +67,7 @@ pub mod order;
 pub mod progress;
 pub mod alpha;
 pub mod refine;
+pub mod compose;
 
 pub use shims::{Bincode, ExchangeData};
 pub use order::PartialOrder;

@@ -65,6 +65,7 @@ modules enter `verus!` and the subset restrictions bite (as T3–T6 did for raft
 | peekable iteration | T14 | `itertools::peeking_take_while` in `propagate_all` step 1 → `shims::itertools::Itertools` (the same method on `Peekable`) at D1; index loops at D2 | 1 site, 2 uses | 0 (shim) | equivalent |
 | types Verus cannot see as `Clone` | T15 | `()` → `Root` as the root timestamp; `Duration` timestamp impls external; no tuple `Timestamp` impl | 3 impl groups | D2 (2026-10-04) | the same values and orders; §4.3 |
 | a generic `.clone()` the spec needs | T16 | `t.clone()` on a `T: Clone` whose result a proof must name → `shims::ghost::clone_of(&t)` (the same call inside; trusted: the clone is the value, G10). Verus's `Clone` has no contract for a generic `T` | 3 sites (`MutableAntichain::rebuild` ×2, `from_elem`) | D3 (2026-10-04) | the same call, `#[inline]`; §4.4 |
+| `initialize`'s injection loop | T18 | `for child in self.children.iter_mut() { child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active); }` → the method `inject_initial` (an index loop inside `verus!`), which also starts the ghost log (G15) | 1 site (`initialize`) | D4 (2026-10-05) | the same loop; `initialize` stays plain Rust (T13) and calls it; §4.5 |
 | the builder-filling lines of `SubgraphBuilder::build` | T17 | the statements that create the reachability builder, add child 0 and the children's summaries, push the stashed edges into the children and the builder, and call `builder.build` → one function `build_tracker` inside `verus!` (the `(0..outputs).map(..).collect()` as a push loop, `iter_mut().enumerate().skip(1)` as an index loop, `mem::take` as a swap with a fresh list; the reachability logger is created before the call instead of after the loops, no dependence either way) | 1 site (`build`) | D3 (2026-10-04) | the same statements in the same order; the function carries the constructors' contract (§4.4); its preconditions are G14 |
 
 **Pre-port probe (2026-10-03, `scripts/raftrs_compat_probe.py third_party/timely/timely/src/progress`,
@@ -270,9 +271,9 @@ indentation changed):
 | `progress/frontier.rs` | 90.5% | 82 of 867 lines changed, 650 added (D3: `tracks`, the `update_iter` / `rebuild` / `requires_rebuild` contracts and proofs, the `any_*` helpers; the 19 changed lines are the `while let` → `loop`, the `break` → guard, the five `any` sites, the split `iter()`, three `clone_of`) |
 | `progress/stamp.rs` | 85.9% | 26 of 184 lines changed, 93 added |
 | `progress/operate.rs` | 88.7% | 23 of 204 lines changed, 155 added |
-| `progress/reachability.rs` | 87.8% | 127 of 1040 lines changed, 1823 added (`propagate_all` rewritten around the in-place runs and index loops, then as three refined passes; D3's ghost trace and flags, `refines`, the frame lemmas, the proofs and the Combined-model view are some 1,200 of the added lines) |
+| `progress/reachability.rs` | 87.8% | 127 of 1040 lines changed, 1826 added (`propagate_all` rewritten around the in-place runs and index loops, then as three refined passes; D3's ghost trace and flags, `refines`, the frame lemmas, the proofs and the Combined-model view are some 1,200 of the added lines) |
 | `progress/broadcast.rs` | 32.5% | 102 of 151 lines changed, 300 added (the two logging closures moved verbatim into the trusted logger's methods, at a different indentation; the channel and logger shims are 90 of the added lines; D3: `recv` returns the ghost records of the messages received) |
-| `progress/subgraph.rs` | 66.4% | 275 of 818 lines changed, 1422 added (the iterator-chain sites became index loops; `Subgraph::wf`, `PerOperatorState::wf_at` and the four lemmas are 180 of the added lines; `assemble` repeats the 20-field literal; D3: the ghost log, the view, the gate and the bookkeeping of `step` and its helpers are 430 of the added lines; the builder-filling lines moved into `build_tracker` (T17, 16 lines moved, some 200 lines of contract and proof added)) |
+| `progress/subgraph.rs` | 66.0% | 278 of 818 lines changed, 1504 added (D4: `inject_initial` (T18) and the initial view in `logs`; the iterator-chain sites became index loops; `Subgraph::wf`, `PerOperatorState::wf_at` and the four lemmas are 180 of the added lines; `assemble` repeats the 20-field literal; D3: the ghost log, the view, the gate and the bookkeeping of `step` and its helpers are 430 of the added lines; the builder-filling lines moved into `build_tracker` (T17, 16 lines moved, some 200 lines of contract and proof added)) |
 | **All ten files** | **81.3%** (83.2% at the end of D2; D3's trait specs and `Product` impls in `order.rs` / `timestamp.rs`, the `frontier.rs` loop rewrites, the pass split of `propagate_all` and the `build_tracker` extraction (T17) are the difference) | |
 
 raft-rs's A2 ended at 91% on the same measure; the Timely port's last two files are the child interface
@@ -726,6 +727,75 @@ of the view (`glob` as the sum of the pointstamps, `caps` under G5); `Progcaster
 the messages sent (the labels carry them already); a ghost field on the `Subgraph` for the built
 graph, if the composition wants `dataflow()` tied to the builder inside the invariant rather than
 at the call site.
+
+### 4.5 D4: the composition (started 2026-10-05)
+
+`src/ports/timely/compose.rs` (port-owned, no original). The composition theorem for `N` workers,
+in the shape of raft-rs's (`../raftrs/composition.md`): certificates in, a schedule in, a spec
+behavior out.
+
+**The inputs** (`Comp<T>`): the dataflow `g`, the worker count `n`, each worker's `views` and
+`log` (what `Subgraph::logs` delivers), the initial capabilities `caps0[p]`, the schedule (a sequence
+of events: `Local { p }`, worker `p` performs its next logged action; `RecvCap { p, x }`, the
+capability `x` carried by a data message arrives at `p`: the host's event, which the progress core
+never sees), and the decompositions `decomp(k)` of the `PerformOp`s (G5: dropped / minted into
+messages with receivers / minted for itself).
+
+**The global configuration after `k` events** (`cconfig_at`): `pos(p, k)` counts `p`'s local events
+and indexes its views and log; `temp[p]` and `prop[p]` are `p`'s view at that position; the queue
+from `p` to `q` is what `p` has sent (the `SendUpd` entries of its prefix) with what `q` has received
+from `p` (its `RecvUpd { from: p }` entries) dropped from the front (`drop_seq`); `glob[p]`, `caps[p]`
+and the data pool are replayed along the schedule (the initial records plus the messages received;
+`caps0` plus mints minus drops plus arrivals; mints into messages minus arrivals); `init[p]` is
+"`p` has performed an action". The dormant parts of the view are thus not carried by the port's
+certificate but defined by the composition from what the certificate and the schedule say, which is
+where the spec has them.
+
+**The hypotheses.** `certs_ok`: `n > 0`, the dataflow lawful and without zero cycles, each worker's
+views a `local_run` along its log, its first action `initialize`'s Propagate, its first view the
+initial view with the records `Σ_q caps0[q]` (**G15**), `caps0` non-negative. `fifo` (**G2**): what
+`q` received from `p` is a prefix of what `p` sent. `sched_ok`: every event names a worker with an
+action left; a `RecvUpd` from `p` happens after `p`'s corresponding `SendUpd` (causality: the
+received count is below the sent count); a `PerformOp` is `legal_performop` (**G5**: the decomposition
+is non-negative, names workers as receivers, drops only held capabilities, mints at or above / strictly
+above a held one in the could-result-in order, and sums to the change logged); a `RecvCap` finds its
+capability in the pool. The `seq` field of `RecvUpd` is not used (G2 says the channel is FIFO; the
+counter is the sender's bookkeeping).
+
+**The theorems.** `lemma_init`: `cconfig_at(0)` is `c_init` (the exchange's initial configuration,
+each worker's propagation `init_config`, `pts = glob`); `lemma_step`: event `k` is a `c_next`, one lemma
+per action (`PerformOp` ⇒ `c_next_performop` with the decomposition, the `temp` update by two
+associativity steps; `SendUpd` ⇒ `c_next_sendupd` with `tt` the buffer's support, `γ = temp`, the
+remainder `justified` vacuously, every outgoing queue gains the message (`lemma_drop_seq_push` under
+the received-count ≤ sent-count invariant `lemma_counts`); `RecvUpd` ⇒ `c_next_recvupd`, the head of
+the queue is the message received (prefix of the sends, FIFO, prefix of the receives), the queue drops
+its head, `glob` and `prop` gain the message; `Propagate` ⇒ `c_next_propagate`; `RecvCap` ⇒
+`c_next_recvcap`). `theorem_compose`: `c_behavior(g, behavior_of(c))`. `theorem_compose_safety`:
+`safe_combined(g, cconfig_at(k))` after every event, through `theorem_combined_safe`. 36 items.
+
+**Port side.** `Subgraph::logs` gains the clause `views[0] == init_view(dataflow, records)`, with
+`records` a new ghost field (the pointstamps `initialize` injected); every method keeps it (the views
+only grow). `initialize`'s injection loop is the verified `inject_initial` (**T18**): with no action
+logged yet it resets the one view to the initial view with the records now in the post-exchange
+buffer (the tracker is untouched and fresh: `pconfig_of(tracker) == init_pconfig(dataflow)`, stated by
+G11 for `allocate_from`; the pre-exchange buffer is empty: `init_ready`, stated by G13 for `assemble`).
+`lemma_worker_cert` hands the per-worker clauses of `certs_ok` over (inside the gate, lawful type,
+exact). What remains host-level and is **not** discharged by the port: that every worker injects the
+same records and that they are the sum of the workers' initial capabilities (G15, `builder_raw`), the
+decompositions and their legality (G5), the arrivals of data messages (`RecvCap`), the transport (G2),
+and the schedule itself (a linearization of the workers' actions, which the host observes).
+
+**Spec widening.** `next_performop` no longer requires a non-empty change and `next_sendupd` no
+longer requires `γ ≠ 0`: the code logs a `PerformOp` for a child that reported nothing and can send an
+empty batch (D3-1), and the composition would otherwise have had to filter both out of the queues.
+No proof used either guard (`spec/timely-spec.md` §5 row 9); the D0 proof re-verified unchanged.
+
+Mechanism notes: `Set::full()` is an `Option` in this vstd (sets are finite), so the send set is the
+buffer's support (`restrict(m, m.support()) == m` for canonical `m`); nested sequences compare with
+`=~~=`; a `seq![..]` cannot be written inside `Ghost(..)` (bind it with `let ghost` first);
+`is_prefix_of` needs the `subrange` index spelled out to transfer an element.
+
+Open in D4: `theorem_frontier_output` (§2.4 of the roadmap).
 
 ## 5. Compile status (D1 acceptance)
 

@@ -1114,6 +1114,16 @@ pub open spec fn work_at<T: Timestamp>(tr: Tracker<T>, l: Location) -> ZMset<T> 
     worklist_at(tr.spec_worklist(), l)
 }
 
+/// The propagation configuration with nothing tracked (a fresh tracker's: G11).
+pub open spec fn init_pconfig<T, S>(g: Dataflow<T, S>) -> PConfig<T> {
+    PConfig {
+        nl: g.nl,
+        pts: Seq::new(g.nl as nat, |l: int| ZMset::<T>::empty()),
+        imp: Seq::new(g.nl as nat, |l: int| ZMset::<T>::empty()),
+        work: Seq::new(g.nl as nat, |l: int| ZMset::<T>::empty()),
+    }
+}
+
 /// A tracker, as the spec's propagation configuration.
 pub open spec fn pconfig_of<T: Timestamp>(tr: Tracker<T>) -> PConfig<T> {
     let shape = tr.shape();

@@ -67,8 +67,8 @@ the combined protocol, could-result-in on `Locations × TT`, §4.5).
 | Action | Parameters and their range | Guard | Update | Verdict |
 |---|---|---|---|---|
 | `next_recvcap(p, t)` | `p ∈ Workers`, `t ∈ TT` | `data_msg[(p, t)] > 0` | `caps[p] += t`; `data_msg −= (p, t)` | finite, local |
-| `next_performop(p, neg, mint_msg, mint_self)` | `p`; three multisets `[TT -> 0..K]` (`mint_msg` over `Workers × TT`) | all three non-negative; receivers in `Workers`; the change non-empty; `neg ≤ caps[p]` pointwise; `minting_self`: each self-minted `t` has a held capability `≤ t`; each message-minted `t` has a held capability `< t` | `caps[p] += mint_self − neg`; `data_msg += mint_msg`; `temp[p] += timestamps(mint_msg) + mint_self − neg` | finite; the parameter space is large (§6) |
-| `next_sendupd(p, tt)` | `p`; `tt ⊆ TT` | `γ = temp[p] ↾ tt` non-zero; `justified(caps[p], temp[p] − γ)` | push `γ` on every `msg[p][q]`; `temp[p] −= γ` | finite: `2^#TT` choices of `tt`; `justified` is three bounded quantifiers (§4.3) |
+| `next_performop(p, neg, mint_msg, mint_self)` | `p`; three multisets `[TT -> 0..K]` (`mint_msg` over `Workers × TT`) | all three non-negative; receivers in `Workers`; `neg ≤ caps[p]` pointwise; `minting_self`: each self-minted `t` has a held capability `≤ t`; each message-minted `t` has a held capability `< t` | `caps[p] += mint_self − neg`; `data_msg += mint_msg`; `temp[p] += timestamps(mint_msg) + mint_self − neg` | finite; the parameter space is large (§6) |
+| `next_sendupd(p, tt)` | `p`; `tt ⊆ TT` | `γ = temp[p] ↾ tt`; `justified(caps[p], temp[p] − γ)` | push `γ` on every `msg[p][q]`; `temp[p] −= γ` | finite: `2^#TT` choices of `tt`; `justified` is three bounded quantifiers (§4.3) |
 | `next_recvupd(p, q)` | `p, q ∈ Workers` | `msg[p][q]` non-empty | pop the head `M`; `glob[q] += M` | finite, local |
 | stutter | | | `c1 == c0` | |
 
@@ -215,7 +215,7 @@ is checked here for direction.
 | 6 | `find_witness_from_frontier` and the `implied_frontier` results not ported | proof device | Not needed for `safe`; no action mentions them. |
 | 7 | Binary `justified_add`/`justified_with_add` inductions replaced by one minimal-entry argument each | proof device | `justified` itself (§4.3) is the Isabelle definition; Isabelle's `justified_alt` consequence is `lemma_justified_strong` in `justified.rs`. |
 | 8 | D3: `cm_result`/`propagate_result` split out of `next_cm`/`next_propagate` | **equal** | The relations are `guard ∧ c1 == result`, unchanged. |
-| 9 | `next_performop` requires a non-empty change; `next_sendupd` requires `γ ≠ 0` | **as in Isabelle** | Both guards are in the Isabelle actions (roadmap §2.1 table). The empty cases are stutters of the state (`c1 == c0` is a branch of `next`), and the port never sends an empty progress batch (`Progcaster::send` is guarded by `is_empty`, and `Subgraph::step` only calls `send_progress` with a non-empty `final_pointstamp`), so the ghost log's `SendUpd` is only appended for non-empty messages. |
+| 9 | `next_performop` no longer requires a non-empty change; `next_sendupd` no longer requires `γ ≠ 0` (both dropped 2026-10-05, at D4) | **widening** | Both guards are in the Isabelle actions (roadmap §2.1 table) and were kept until D4. The code logs a `PerformOp` for a child that reported nothing, and can send an empty batch (`Progcaster::send` is guarded by `is_empty`, which is one-sided: finding D3-1), so the composition would have had to filter both out of the queues; instead the spec admits them. No proof used either guard (they serve liveness in Isabelle): the D0 proof re-verified unchanged. An empty `PerformOp` or `SendUpd` is now an action whose effect is a stutter of the state (an empty message does travel through the queues). |
 | 10 | `c_next_recvupd` requires `init[q]` | **as in Isabelle** | Isabelle `RecvUpd'` has the `init` guard; an uninitialized worker in the code has not yet run `propagate_all` once, which is what D4's composition has to show for the first `schedule()` of each worker (the log's first segment ends with `Propagate`). |
 
 No departure narrows an action relative to the Isabelle model; three (1 as a theorem, 2, 3) widen or
@@ -261,8 +261,9 @@ The spec is **model-checkable by inspection**, with one qualification.
   operator (one chain; under-approximate unless confluence is assumed) or as a finer per-step machine
   (all chains; more states). The spec itself needs no change for either.
 - Nothing was over-tightened against the Isabelle model (§5): the departures are equalities, widenings or
-  proof devices. The two guards that look like tightenings (`non-empty change`, `init` before receive)
-  are Isabelle's and are matched by the code.
+  proof devices. The one guard that looks like a tightening (`init` before receive) is Isabelle's and is
+  matched by the code (every worker's first action is `initialize`'s Propagate); the two non-emptiness
+  guards were dropped at D4 (§5, departure 9).
 
 Items this review hands on:
 
