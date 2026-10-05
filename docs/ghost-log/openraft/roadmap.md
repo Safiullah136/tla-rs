@@ -38,7 +38,7 @@ raft-rs's caller is. Two complications that raft-rs did not have:
   `engine.state`). They must be lifted into the verified region.
 - AppendEntries contents are not built in the Engine. `Command::Replicate` carries only a `LogIdRange`; the
   async replication task (1,372 lines) reads the entries from the log store and sends them. E1 must therefore
-  be stated at that task, either by porting the payload construction or by a host contract (K5).
+  be stated at that task; for the first cut it is a host contract (K5, user's decision 2026-10-05).
 
 **Sources, pinned.**
 
@@ -159,7 +159,7 @@ host contract, as raft-rs's B rows):
 | K2 | Exactly one node calls `initialize` | caller contract |
 | K3 | Command executor: a completion is reported only after the IO is durable; commands run in order except for postponement on `when`; entries in (applied, upto] stay readable until applied (the open #2116 breaks this last clause) | host contract, until the executor is ported |
 | K4 | `handle_local_io` receives a flush only after the storage callback | host contract |
-| K5 | The replication task sends, for a `LogIdRange`, exactly the leader's log entries under the same vote | host contract, until the payload construction is ported |
+| K5 | The replication task (`replication/stream_state.rs`, async) sends, for each request, the leader's vote, a `prev_log_id` immediately before the first entry, exactly the leader's log entries in (prev, last], and a `leader_commit` no larger than the leader's committed index; in pipeline mode it also picks the next range itself from the submitted log id | host contract for the whole first cut (user, 2026-10-05); #1795 lives here, so it stays outside the claim |
 | K6 | The leader's clock is monotonic (read-queue clock progress) | host assumption |
 | K7 | `enable_leader_restore = false`; restart reads as `LStepAside` | gate. Under restore (on by default) a restarted leader keeps the same committed leader id with a shorter log and could reissue log ids followers hold with different payloads: a **candidate finding**, to be settled in O8 |
 | K8 | `allow_log_reversion = false` | gate |
@@ -230,9 +230,9 @@ and `../spec/raft-spec.md` records each change with its reason.
 - Views: `enc` for leader ids; the ghost grant record for `voted_for`; V1/V2 (role-frozen votes, leader-frozen
   matches) carried over; the `accepted` prefix (S6); the read queue to `pending_reads` (S7).
 - E1 at the output: messages in `Command::SendVote` / `SendPreVote` / `BroadcastTransferLeader` are covered
-  directly. For `Replicate`, either port the replication task's payload construction (a few hundred of its
-  1,372 lines) into the verified region, or keep K5. Decide at the start of O4; porting it removes the weakest
-  host contract.
+  directly. For `Replicate`, E1 is stated at the Engine's command (the range and the leader's vote) and K5 maps
+  it to the wire message. Porting the payload construction is deferred (user, 2026-10-05): it is mechanism
+  around the protocol, though not free of safety consequences (#1795), and it is async.
 - Every Engine entry point closes its actions; the lifted `raft_core` decisions close theirs.
 - Exit: `inv` holds at every entry point; every action of §2's table closes.
 
@@ -259,7 +259,7 @@ and #1808.
 | `cecb5de8d` (stale pipelined acks advanced `matching`) | V2's match monotonicity; harmful only under log reversion | O4, with K8 relaxed |
 | #1892 (higher-term snapshot at a lower index kept a conflicting tail) | no `LInstallSnapshot` outcome fits; the fixed code's asserts become panic obligations | O3 / O4 |
 | #2120 (out-of-order acks regress matching; fixed on main) | V2's match monotonicity, and the debug assert at `progress/entry/update.rs:144` | O3 / O4 |
-| #1795 (`prev_log_id = None` gap) | AppendEntries contiguity; in the replication task | only if K5's payload construction is ported |
+| #1795 (`prev_log_id = None` gap) | AppendEntries contiguity; in the replication task | outside the first cut (K5) |
 | #2118 (unflushed IO marked flushed) | the flush certificate (K3/K4) | O8 (S8) |
 | #2116 (open: `unwrap` on a purge/apply race) | K3's readability clause | host; in the proof only if the executor is ported |
 | #2095, #2117 | client semantics, liveness | outside the method |
@@ -277,7 +277,7 @@ static-voter gate; then K7 (leader restore, with the candidate finding) and K8 (
 | Risk | Mitigation / stop condition |
 |---|---|
 | The `&mut` handler idiom does not verify | TO3, a registered borrow rewrite; if it changes the call graph, stop and re-plan the cut |
-| The AppendEntries payload is built in async code | O4 decision: port the payload construction, or keep K5 and say so in the claim |
+| The AppendEntries payload is built in async code | kept outside as K5 and stated in the claim; porting it is a later option |
 | S9 (membership) proves more expensive than 8 weeks | the first cut stands on static voters; S9 is reported as future work, as raft-rs's A9 was scheduled late |
 | A spec change that raft-rs no longer refines | the change is wrong: rework it; never fork the spec per implementation |
 | Churn on `main` | exact pin; re-pinning is a separate, recorded step |
@@ -289,10 +289,9 @@ static-voter gate; then K7 (leader restore, with the candidate finding) and K8 (
 Taken 2026-10-05: pin `main` at `49488dd5`; adv mode; 0.9.24 for re-injection; spec work in parallel with
 porting; the first-cut gate of §3.
 
+Taken by the user, 2026-10-05: openraft replaces noraft in `../case-studies/selection.md` §0 (direction 2,
+noraft the fallback); the replication task's payload construction stays outside for the first cut (K5).
+
 Open, for the user:
-- Where openraft sits among the case studies of `../case-studies/selection.md` §0 (it is not in the six); it
-  shares the Raft spec with raft-rs and noraft, so it competes with noraft for the "same spec, another
-  implementation" slot.
-- Whether O4 ports the replication task's payload construction (removes K5, adds async-adjacent code).
 - Whether to report the leader-restore candidate (K7) and the K11 assumption upstream once witnessed (so far no
   upstream reports, by decision).
