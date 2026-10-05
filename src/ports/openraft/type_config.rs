@@ -9,6 +9,7 @@
 //! [`NodeId`]: `RaftTypeConfig::NodeId`
 //! [`Entry`]: `RaftTypeConfig::Entry`
 
+use crate::ports::openraft::type_config_impl::C;
 pub mod async_runtime;
 pub(crate) mod util;
 
@@ -144,7 +145,7 @@ pub trait RaftTypeConfig:
     /// to Raft APIs that need to send asynchronous responses.
     ///
     /// [`Raft::client_write`]: `crate::ports::openraft::raft::Raft::client_write`
-    type Responder<T>: Responder<Self, T>
+    type Responder<T>: Responder<T>
     where T: OptionalSend + 'static;
 
     type Batch<T>: Batch<T>
@@ -172,6 +173,7 @@ pub trait RaftTypeConfig:
 ///
 /// [`type-alias`]: crate::ports::openraft::docs::feature_flags#feature-flag-type-alias
 pub mod alias {
+    use crate::ports::openraft::type_config_impl::C;
 
     use crate::ports::openraft::EntryPayload;
     use crate::ports::openraft::LogId;
@@ -184,68 +186,68 @@ pub mod alias {
     use crate::ports::openraft::type_config::AsyncRuntime;
     use crate::ports::openraft::vote::RaftLeaderId;
 
-    pub type DOf<C> = <C as RaftTypeConfig>::D;
-    pub type ROf<C> = <C as RaftTypeConfig>::R;
-    pub type AppDataOf<C> = <C as RaftTypeConfig>::D;
-    pub type AppResponseOf<C> = <C as RaftTypeConfig>::R;
-    pub type NodeIdOf<C> = <C as RaftTypeConfig>::NodeId;
-    pub type NodeOf<C> = <C as RaftTypeConfig>::Node;
-    pub type TermOf<C> = <C as RaftTypeConfig>::Term;
-    pub type LeaderIdOf<C> = <C as RaftTypeConfig>::LeaderId;
-    pub type VoteOf<C> = <C as RaftTypeConfig>::Vote;
-    pub type PayloadOf<C> = <C as RaftTypeConfig>::Payload;
-    pub type EntryOf<C> = <C as RaftTypeConfig>::Entry;
-    pub type SnapshotDataOf<C, SM> = <SM as RaftStateMachine<C>>::SnapshotData;
-    pub type AsyncRuntimeOf<C> = <C as RaftTypeConfig>::AsyncRuntime;
-    pub type ResponderOf<C, T> = <C as RaftTypeConfig>::Responder<T>;
-    pub type BatchOf<C, T> = <C as RaftTypeConfig>::Batch<T>;
-    pub type ErrorSourceOf<C> = <C as RaftTypeConfig>::ErrorSource;
-    pub type WriteResponderOf<C> = ResponderOf<C, ClientWriteResult<C>>;
+    pub type DOf = <C as RaftTypeConfig>::D;
+    pub type ROf = <C as RaftTypeConfig>::R;
+    pub type AppDataOf = <C as RaftTypeConfig>::D;
+    pub type AppResponseOf = <C as RaftTypeConfig>::R;
+    pub type NodeIdOf = <C as RaftTypeConfig>::NodeId;
+    pub type NodeOf = <C as RaftTypeConfig>::Node;
+    pub type TermOf = <C as RaftTypeConfig>::Term;
+    pub type LeaderIdOf = <C as RaftTypeConfig>::LeaderId;
+    pub type VoteOf = <C as RaftTypeConfig>::Vote;
+    pub type PayloadOf = <C as RaftTypeConfig>::Payload;
+    pub type EntryOf = <C as RaftTypeConfig>::Entry;
+    pub type SnapshotDataOf<SM> = <SM as RaftStateMachine>::SnapshotData;
+    pub type AsyncRuntimeOf = <C as RaftTypeConfig>::AsyncRuntime;
+    pub type ResponderOf<T> = <C as RaftTypeConfig>::Responder<T>;
+    pub type BatchOf<T> = <C as RaftTypeConfig>::Batch<T>;
+    pub type ErrorSourceOf = <C as RaftTypeConfig>::ErrorSource;
+    pub type WriteResponderOf = ResponderOf<ClientWriteResult>;
 
-    type Rt<C> = AsyncRuntimeOf<C>;
+    type Rt = AsyncRuntimeOf;
 
-    pub type JoinErrorOf<C> = <Rt<C> as AsyncRuntime>::JoinError;
-    pub type JoinHandleOf<C, T> = <Rt<C> as AsyncRuntime>::JoinHandle<T>;
-    pub type SleepOf<C> = <Rt<C> as AsyncRuntime>::Sleep;
-    pub type InstantOf<C> = <Rt<C> as AsyncRuntime>::Instant;
-    pub type TimeoutErrorOf<C> = <Rt<C> as AsyncRuntime>::TimeoutError;
-    pub type TimeoutOf<C, R, F> = <Rt<C> as AsyncRuntime>::Timeout<R, F>;
+    pub type JoinErrorOf = <Rt as AsyncRuntime>::JoinError;
+    pub type JoinHandleOf<T> = <Rt as AsyncRuntime>::JoinHandle<T>;
+    pub type SleepOf = <Rt as AsyncRuntime>::Sleep;
+    pub type InstantOf = <Rt as AsyncRuntime>::Instant;
+    pub type TimeoutErrorOf = <Rt as AsyncRuntime>::TimeoutError;
+    pub type TimeoutOf<R, F> = <Rt as AsyncRuntime>::Timeout<R, F>;
 
-    pub type OneshotOf<C> = <Rt<C> as AsyncRuntime>::Oneshot;
-    pub type OneshotSenderOf<C, T> = <OneshotOf<C> as Oneshot>::Sender<T>;
-    pub type OneshotReceiverErrorOf<C> = <OneshotOf<C> as Oneshot>::ReceiverError;
-    pub type OneshotReceiverOf<C, T> = <OneshotOf<C> as Oneshot>::Receiver<T>;
+    pub type OneshotOf = <Rt as AsyncRuntime>::Oneshot;
+    pub type OneshotSenderOf<T> = <OneshotOf as Oneshot>::Sender<T>;
+    pub type OneshotReceiverErrorOf = <OneshotOf as Oneshot>::ReceiverError;
+    pub type OneshotReceiverOf<T> = <OneshotOf as Oneshot>::Receiver<T>;
 
-    pub type MpscOf<C> = <Rt<C> as AsyncRuntime>::Mpsc;
+    pub type MpscOf = <Rt as AsyncRuntime>::Mpsc;
 
     // MPSC bounded
-    type MpscB<C> = MpscOf<C>;
+    type MpscB = MpscOf;
 
-    pub type MpscSenderOf<C, T> = <MpscB<C> as Mpsc>::Sender<T>;
-    pub type MpscReceiverOf<C, T> = <MpscB<C> as Mpsc>::Receiver<T>;
-    pub type MpscWeakSenderOf<C, T> = <MpscB<C> as Mpsc>::WeakSender<T>;
+    pub type MpscSenderOf<T> = <MpscB as Mpsc>::Sender<T>;
+    pub type MpscReceiverOf<T> = <MpscB as Mpsc>::Receiver<T>;
+    pub type MpscWeakSenderOf<T> = <MpscB as Mpsc>::WeakSender<T>;
 
-    pub type WatchOf<C> = <Rt<C> as AsyncRuntime>::Watch;
-    pub type WatchSenderOf<C, T> = <WatchOf<C> as watch::Watch>::Sender<T>;
-    pub type WatchReceiverOf<C, T> = <WatchOf<C> as watch::Watch>::Receiver<T>;
+    pub type WatchOf = <Rt as AsyncRuntime>::Watch;
+    pub type WatchSenderOf<T> = <WatchOf as watch::Watch>::Sender<T>;
+    pub type WatchReceiverOf<T> = <WatchOf as watch::Watch>::Receiver<T>;
 
-    pub type MutexOf<C, T> = <Rt<C> as AsyncRuntime>::Mutex<T>;
+    pub type MutexOf<T> = <Rt as AsyncRuntime>::Mutex<T>;
 
     // Usually used types
-    pub type LogIdOf<C> = LogId<CommittedLeaderIdOf<C>>;
-    pub type CommittedLeaderIdOf<C> = <LeaderIdOf<C> as RaftLeaderId>::Committed;
-    pub(crate) type RefLogIdOf<'a, C> = crate::ports::openraft::log_id::ref_log_id::RefLogId<'a, CommittedLeaderIdOf<C>>;
-    pub type EntryPayloadOf<C> = EntryPayload<DOf<C>, NodeIdOf<C>, NodeOf<C>>;
-    pub type DefaultEntryOf<C> = crate::ports::openraft::Entry<CommittedLeaderIdOf<C>, PayloadOf<C>>;
-    pub type StoredMembershipOf<C> = crate::ports::openraft::StoredMembership<CommittedLeaderIdOf<C>, NodeIdOf<C>, NodeOf<C>>;
-    pub type SnapshotSignatureOf<C> = crate::ports::openraft::storage::SnapshotSignature<CommittedLeaderIdOf<C>>;
-    pub type SnapshotMetaOf<C> = crate::ports::openraft::storage::SnapshotMeta<CommittedLeaderIdOf<C>, NodeIdOf<C>, NodeOf<C>>;
-    pub type SnapshotOf<C, SD> = crate::ports::openraft::storage::Snapshot<CommittedLeaderIdOf<C>, NodeIdOf<C>, NodeOf<C>, SD>;
-    pub type SmSnapshotOf<C, SM> = SnapshotOf<C, SnapshotDataOf<C, SM>>;
-    pub type MembershipStateOf<C> = crate::ports::openraft::MembershipState<CommittedLeaderIdOf<C>, NodeIdOf<C>, NodeOf<C>>;
-    pub type ChangeMembershipErrorOf<C> = crate::ports::openraft::errors::ChangeMembershipError<CommittedLeaderIdOf<C>, NodeIdOf<C>>;
-    pub type InProgressOf<C> = crate::ports::openraft::errors::InProgress<CommittedLeaderIdOf<C>>;
-    pub type SerdeInstantOf<C> = crate::ports::openraft::metrics::SerdeInstant<InstantOf<C>>;
+    pub type LogIdOf = LogId<CommittedLeaderIdOf>;
+    pub type CommittedLeaderIdOf = <LeaderIdOf as RaftLeaderId>::Committed;
+    pub(crate) type RefLogIdOf<'a> = crate::ports::openraft::log_id::ref_log_id::RefLogId<'a, CommittedLeaderIdOf>;
+    pub type EntryPayloadOf = EntryPayload<DOf, NodeIdOf, NodeOf>;
+    pub type DefaultEntryOf = crate::ports::openraft::Entry<CommittedLeaderIdOf, PayloadOf>;
+    pub type StoredMembershipOf = crate::ports::openraft::StoredMembership<CommittedLeaderIdOf, NodeIdOf, NodeOf>;
+    pub type SnapshotSignatureOf = crate::ports::openraft::storage::SnapshotSignature<CommittedLeaderIdOf>;
+    pub type SnapshotMetaOf = crate::ports::openraft::storage::SnapshotMeta<CommittedLeaderIdOf, NodeIdOf, NodeOf>;
+    pub type SnapshotOf<SD> = crate::ports::openraft::storage::Snapshot<CommittedLeaderIdOf, NodeIdOf, NodeOf, SD>;
+    pub type SmSnapshotOf<SM> = SnapshotOf<SnapshotDataOf<SM>>;
+    pub type MembershipStateOf = crate::ports::openraft::MembershipState<CommittedLeaderIdOf, NodeIdOf, NodeOf>;
+    pub type ChangeMembershipErrorOf = crate::ports::openraft::errors::ChangeMembershipError<CommittedLeaderIdOf, NodeIdOf>;
+    pub type InProgressOf = crate::ports::openraft::errors::InProgress<CommittedLeaderIdOf>;
+    pub type SerdeInstantOf = crate::ports::openraft::metrics::SerdeInstant<InstantOf>;
 
     // Projections from a LeaderId type (LID: RaftLeaderId)
     pub(crate) type LeaderTerm<LID> = <LID as RaftLeaderId>::Term;
@@ -253,8 +255,8 @@ pub mod alias {
     pub(crate) type LeaderCommitted<LID> = <LID as RaftLeaderId>::Committed;
 
     // Internal vote types parameterized by C
-    pub(crate) type CommittedVoteOf<C> = crate::ports::openraft::vote::committed::CommittedVote<LeaderIdOf<C>>;
-    pub(crate) type UncommittedVoteOf<C> = crate::ports::openraft::vote::non_committed::UncommittedVote<LeaderIdOf<C>>;
+    pub(crate) type CommittedVoteOf = crate::ports::openraft::vote::committed::CommittedVote<LeaderIdOf>;
+    pub(crate) type UncommittedVoteOf = crate::ports::openraft::vote::non_committed::UncommittedVote<LeaderIdOf>;
 
-    pub type LogIdListOf<C> = crate::ports::openraft::engine::log_id_list::LogIdList<CommittedLeaderIdOf<C>>;
+    pub type LogIdListOf = crate::ports::openraft::engine::log_id_list::LogIdList<CommittedLeaderIdOf>;
 }

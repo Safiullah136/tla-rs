@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::fmt;
 
 use crate::ports::openraft::shims::display_more::DisplayOptionExt;
@@ -27,17 +28,15 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 ///
 /// [`Linearizer::try_await_ready()`]: crate::ports::openraft::raft::linearizable_read::Linearizer::try_await_ready
 #[derive(Debug, Clone)]
-pub struct LinearizeState<C>
-where C: RaftTypeConfig
+pub struct LinearizeState
 {
     /// The node from which this Linearizer collects the applied log ID.
-    node_id: C::NodeId,
-    read_log_id: ReadLogId<C>,
-    applied: Option<LogIdOf<C>>,
+    node_id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
+    read_log_id: ReadLogId,
+    applied: Option<LogIdOf>,
 }
 
-impl<C> fmt::Display for LinearizeState<C>
-where C: RaftTypeConfig
+impl fmt::Display for LinearizeState
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "LinearizeState[id={}]", self.node_id)?;
@@ -51,10 +50,9 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> LinearizeState<C>
-where C: RaftTypeConfig
+impl LinearizeState
 {
-    pub(crate) fn new(node_id: C::NodeId, read_log_id: ReadLogId<C>, applied: Option<LogIdOf<C>>) -> Self {
+    pub(crate) fn new(node_id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, read_log_id: ReadLogId, applied: Option<LogIdOf>) -> Self {
         Self {
             node_id,
             read_log_id,
@@ -63,7 +61,7 @@ where C: RaftTypeConfig
     }
 
     /// Updates the applied log ID and returns the modified state.
-    pub(crate) fn with_applied(mut self, node_id: C::NodeId, applied: Option<LogIdOf<C>>) -> Self {
+    pub(crate) fn with_applied(mut self, node_id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, applied: Option<LogIdOf>) -> Self {
         self.node_id = node_id;
         self.applied = applied;
         self
@@ -77,12 +75,12 @@ where C: RaftTypeConfig
     /// can be safely performed.
     ///
     /// If the local_node_id is different, the `applied` is unknown.
-    pub(crate) fn is_ready_on_node(&self, node_id: &C::NodeId) -> bool {
+    pub(crate) fn is_ready_on_node(&self, node_id: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> bool {
         self.node_id == *node_id && self.applied.as_ref() >= Some(self.read_log_id.log_id())
     }
 
     /// Return the node id on which the linearizer is created.
-    pub fn node_id(&self) -> &C::NodeId {
+    pub fn node_id(&self) -> &<C as crate::ports::openraft::RaftTypeConfig>::NodeId {
         &self.node_id
     }
 
@@ -90,12 +88,12 @@ where C: RaftTypeConfig
     ///
     /// It is the max of the current leader noop-log-id and the last committed log id.
     /// See: [`read` docs](crate::ports::openraft::docs::protocol::read).
-    pub fn read_log_id(&self) -> &ReadLogId<C> {
+    pub fn read_log_id(&self) -> &ReadLogId {
         &self.read_log_id
     }
 
     /// The last applied log ID.
-    pub fn applied(&self) -> Option<&LogIdOf<C>> {
+    pub fn applied(&self) -> Option<&LogIdOf> {
         self.applied.as_ref()
     }
 }

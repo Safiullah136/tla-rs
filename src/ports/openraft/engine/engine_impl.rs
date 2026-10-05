@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -74,15 +75,14 @@ use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 /// Fields are crate-visible because `RaftCore` executes this engine's output and advances its
 /// I/O progress. Protocol state transitions should still go through `Engine` or its handlers.
 #[derive(Debug)]
-pub(crate) struct Engine<C, SM = ()>
+pub(crate) struct Engine<SM = ()>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
-    pub(crate) config: EngineConfig<C>,
+    pub(crate) config: EngineConfig,
 
     /// The state of this raft node.
-    pub(crate) state: Valid<RaftState<C>>,
+    pub(crate) state: Valid<RaftState>,
 
     // TODO: add a Voting state as a container.
     /// The greatest last-log-id reported by a peer that rejected a (pre-)vote.
@@ -90,17 +90,17 @@ where
     /// Extra election delay applies only while this node's last log is still smaller than this
     /// id. Following a leader long enough to catch up clears the delay without an explicit
     /// reset. `None` means no such log has been seen, or it was cleared when starting an election.
-    pub(crate) seen_greater_log: Option<LogIdOf<C>>,
+    pub(crate) seen_greater_log: Option<LogIdOf>,
 
     /// Represents the Leader state.
-    pub(crate) leader: LeaderState<C>,
+    pub(crate) leader: LeaderState,
 
     /// Represents the Candidate state within Openraft.
     ///
     /// A Candidate can coexist with a Leader in the system.
     /// This scenario is typically used to transition the Leader to a higher term (vote)
     /// without losing leadership status.
-    pub(crate) candidate: CandidateState<C>,
+    pub(crate) candidate: CandidateState,
 
     /// Represents the Pre-Vote state.
     ///
@@ -108,18 +108,17 @@ where
     /// committing to a real election. Unlike [`candidate`](Self::candidate), entering this state
     /// does not change `vote`: no term bump, no persisted vote. It is only populated when
     /// [`Config::enable_pre_vote`](crate::ports::openraft::Config::enable_pre_vote) is set.
-    pub(crate) pre_candidate: CandidateState<C>,
+    pub(crate) pre_candidate: CandidateState,
 
     /// Output entry for the runtime.
-    pub(crate) output: EngineOutput<C, SM>,
+    pub(crate) output: EngineOutput<SM>,
 }
 
-impl<C, SM> Engine<C, SM>
+impl<SM> Engine<SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
-    pub(crate) fn new(init_state: RaftState<C>, config: EngineConfig<C>) -> Self {
+    pub(crate) fn new(init_state: RaftState, config: EngineConfig) -> Self {
         Self {
             config,
             state: Valid::new(init_state),
@@ -135,7 +134,7 @@ where
     ///
     /// The candidate `last_log_id` is initialized with the attributes of Acceptor part:
     /// [`RaftState`]
-    pub(crate) fn new_candidate(&mut self, vote: VoteOf<C>) -> &mut Candidate<C, LeaderQuorumSet<C>> {
+    pub(crate) fn new_candidate(&mut self, vote: VoteOf) -> &mut Candidate<LeaderQuorumSet> {
         let now = C::now();
         let last_log_id = self.state.last_log_id().cloned();
 
@@ -158,7 +157,7 @@ where
     /// Like [`new_candidate`](Self::new_candidate), but for the Pre-Vote round: the resulting
     /// quorum tracker lives in [`pre_candidate`](Self::pre_candidate) and `vote` is only a
     /// hypothetical next-term vote that is never persisted.
-    pub(crate) fn new_pre_candidate(&mut self, vote: VoteOf<C>) -> &mut Candidate<C, LeaderQuorumSet<C>> {
+    pub(crate) fn new_pre_candidate(&mut self, vote: VoteOf) -> &mut Candidate<LeaderQuorumSet> {
         let now = C::now();
         let last_log_id = self.state.last_log_id().cloned();
 
@@ -203,7 +202,7 @@ where
                 // such that `(term, node, non-committed) < x < (term, node, committed)`,
                 // so any vote accepted later is also greater than the stored one and
                 // the next `SaveVote` automatically heals the divergence.
-                let uncommitted: VoteOf<C> = self.state.vote.to_non_committed().into_vote();
+                let uncommitted: VoteOf = self.state.vote.to_non_committed().into_vote();
                 self.state.vote.update(C::now(), Duration::default(), uncommitted);
                 debug_assert!(!self.state.is_leader(&self.config.id))
             }
@@ -236,20 +235,20 @@ where
     /// differently.
     ///
     /// [precondition]: crate::ports::openraft::docs::cluster_control::cluster_formation#preconditions-for-initialization
-    pub(crate) fn initialize(&mut self, membership: Membership<C::NodeId, C::Node>) -> Result<(), InitializeError<C>> {
+    pub(crate) fn initialize(&mut self, membership: Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>) -> Result<(), InitializeError> {
         self.check_initialize()?;
 
         self.check_members_contain_me(&membership)?;
 
         // FollowingHandler requires vote to be committed.
-        let leader_id = LeaderIdOf::<C>::new(TermOf::<C>::default(), self.config.id.clone());
-        let vote = <VoteOf<C> as RaftVote>::from_leader_id(leader_id.clone(), true);
+        let leader_id = LeaderIdOf::new(TermOf::default(), self.config.id.clone());
+        let vote = <VoteOf as RaftVote>::from_leader_id(leader_id.clone(), true);
         self.state.vote.update(C::now(), Duration::default(), vote);
 
         // The very first log id
-        let log_id = LogIdOf::<C>::new(leader_id.to_committed(), 0);
-        let payload = C::Payload::membership(membership);
-        let entry = C::Entry::new(log_id, payload);
+        let log_id = LogIdOf::new(leader_id.to_committed(), 0);
+        let payload = <C as crate::ports::openraft::RaftTypeConfig>::Payload::membership(membership);
+        let entry = <C as crate::ports::openraft::RaftTypeConfig>::Entry::new(log_id, payload);
         self.following_handler().do_append_entries(vec![entry]);
 
         Ok(())
@@ -282,8 +281,8 @@ where
         self.config.resample_election_timeout();
 
         let new_term = self.state.vote.term().next();
-        let leader_id = LeaderIdOf::<C>::new(new_term, self.config.id.clone());
-        let new_vote = VoteOf::<C>::from_leader_id(leader_id, false);
+        let leader_id = LeaderIdOf::new(new_term, self.config.id.clone());
+        let new_vote = VoteOf::from_leader_id(leader_id, false);
 
         let candidate = self.new_candidate(new_vote.clone());
 
@@ -335,8 +334,8 @@ where
         self.config.resample_election_timeout();
 
         let new_term = self.state.vote.term().next();
-        let leader_id = LeaderIdOf::<C>::new(new_term, self.config.id.clone());
-        let pre_vote = VoteOf::<C>::from_leader_id(leader_id, false);
+        let leader_id = LeaderIdOf::new(new_term, self.config.id.clone());
+        let pre_vote = VoteOf::from_leader_id(leader_id, false);
 
         let pre_candidate = self.new_pre_candidate(pre_vote.clone());
         crate::ports::openraft::shims::tracing::info!("{}: new pre-candidate: {}", func_name!(), pre_candidate);
@@ -359,32 +358,32 @@ where
         });
     }
 
-    pub(crate) fn leader_ref(&self) -> Option<&Leader<C, LeaderQuorumSet<C>>> {
+    pub(crate) fn leader_ref(&self) -> Option<&Leader<LeaderQuorumSet>> {
         self.leader.as_deref()
     }
 
-    pub(crate) fn leader_mut(&mut self) -> Option<&mut Leader<C, LeaderQuorumSet<C>>> {
+    pub(crate) fn leader_mut(&mut self) -> Option<&mut Leader<LeaderQuorumSet>> {
         self.leader.as_deref_mut()
     }
 
-    pub(crate) fn candidate_ref(&self) -> Option<&Candidate<C, LeaderQuorumSet<C>>> {
+    pub(crate) fn candidate_ref(&self) -> Option<&Candidate<LeaderQuorumSet>> {
         self.candidate.as_ref()
     }
 
-    pub(crate) fn candidate_mut(&mut self) -> Option<&mut Candidate<C, LeaderQuorumSet<C>>> {
+    pub(crate) fn candidate_mut(&mut self) -> Option<&mut Candidate<LeaderQuorumSet>> {
         self.candidate.as_mut()
     }
 
-    pub(crate) fn pre_candidate_ref(&self) -> Option<&Candidate<C, LeaderQuorumSet<C>>> {
+    pub(crate) fn pre_candidate_ref(&self) -> Option<&Candidate<LeaderQuorumSet>> {
         self.pre_candidate.as_ref()
     }
 
     #[cfg(test)]
-    pub(crate) fn pre_candidate_mut(&mut self) -> Option<&mut Candidate<C, LeaderQuorumSet<C>>> {
+    pub(crate) fn pre_candidate_mut(&mut self) -> Option<&mut Candidate<LeaderQuorumSet>> {
         self.pre_candidate.as_mut()
     }
 
-    pub(crate) fn handle_vote_req(&mut self, req: VoteRequest<C>) -> VoteResponse<C> {
+    pub(crate) fn handle_vote_req(&mut self, req: VoteRequest) -> VoteResponse {
         let now = C::now();
         let local_leased_vote = &self.state.vote;
 
@@ -460,7 +459,7 @@ where
     /// state is left untouched and no command is emitted. Unlike
     /// [`handle_vote_req`](Self::handle_vote_req), a Pre-Vote is never a leadership transfer, so
     /// the leader lease is always honored.
-    pub(crate) fn handle_pre_vote_req(&mut self, req: VoteRequest<C>) -> VoteResponse<C> {
+    pub(crate) fn handle_pre_vote_req(&mut self, req: VoteRequest) -> VoteResponse {
         let now = C::now();
         let local_leased_vote = &self.state.vote;
 
@@ -504,7 +503,7 @@ where
         VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), granted)
     }
 
-    pub(crate) fn handle_vote_resp(&mut self, target: C::NodeId, resp: VoteResponse<C>) {
+    pub(crate) fn handle_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse) {
         crate::ports::openraft::shims::tracing::info!(
             "{}: resp: {}, target: {}, my_vote: {}, my_last_log_id: {}",
             func_name!(),
@@ -576,7 +575,7 @@ where
     /// (mirroring `handle_vote_resp` and etcd's term-propagation on message receipt).
     /// Without it, a lower-term cohort can never discover a higher term via Pre-Vote,
     /// causing a permanent election deadlock during membership changes (issue #1796).
-    pub(crate) fn handle_pre_vote_resp(&mut self, target: C::NodeId, resp: VoteResponse<C>) {
+    pub(crate) fn handle_pre_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse) {
         crate::ports::openraft::shims::tracing::info!(
             "{}: target: {}, resp: {}, my_vote: {}, my_last_log_id: {}",
             func_name!(),
@@ -627,7 +626,7 @@ where
     /// Append entries to follower/learner.
     ///
     /// Also clean conflicting entries and update membership state.
-    pub(crate) fn handle_append_entries(&mut self, vote: &VoteOf<C>, segment: LogSegment<C>, tx: AppendEntriesTx<C>) {
+    pub(crate) fn handle_append_entries(&mut self, vote: &VoteOf, segment: LogSegment, tx: AppendEntriesTx) {
         crate::ports::openraft::shims::tracing::debug!(
             "{}: vote: {}, segment: {}, my_vote: {}, my_last_log_id: {}",
             func_name!(),
@@ -637,7 +636,7 @@ where
             self.state.last_log_id().display()
         );
 
-        let stream_result: StreamAppendResult<C> = self.append_entries(vote, segment).map_err(Into::into);
+        let stream_result: StreamAppendResult = self.append_entries(vote, segment).map_err(Into::into);
 
         let condition = if stream_result.is_ok() {
             Some(Condition::IOFlushed {
@@ -655,9 +654,9 @@ where
 
     pub(crate) fn append_entries(
         &mut self,
-        vote: &VoteOf<C>,
-        segment: LogSegment<C>,
-    ) -> Result<Option<LogIdOf<C>>, RejectAppendEntries<C>> {
+        vote: &VoteOf,
+        segment: LogSegment,
+    ) -> Result<Option<LogIdOf>, RejectAppendEntries> {
         self.vote_handler().update_vote(vote)?;
 
         // Vote is legal.
@@ -674,9 +673,9 @@ where
     /// Install a completely received snapshot on a follower.
     pub(crate) fn handle_install_full_snapshot(
         &mut self,
-        vote: VoteOf<C>,
-        snapshot: SmSnapshotOf<C, SM>,
-        tx: OneshotSenderOf<C, SnapshotResponse<C>>,
+        vote: VoteOf,
+        snapshot: SmSnapshotOf<SM>,
+        tx: OneshotSenderOf<SnapshotResponse>,
     ) {
         crate::ports::openraft::shims::tracing::info!("{}: vote: {}, snapshot: {}", func_name!(), vote, snapshot);
 
@@ -747,7 +746,7 @@ where
     ///
     /// To handle this, we use `try_update_all()` which only updates progress if still behind,
     /// preventing regression of the snapshot cursor.
-    pub(crate) fn on_building_snapshot_done(&mut self, meta: Option<SnapshotMetaOf<C>>) {
+    pub(crate) fn on_building_snapshot_done(&mut self, meta: Option<SnapshotMetaOf>) {
         crate::ports::openraft::shims::tracing::info!("{}: snapshot_meta: {}", func_name!(), meta.display());
 
         self.state.io_state_mut().set_building_snapshot(false);
@@ -835,7 +834,7 @@ where
         self.try_purge_log();
     }
 
-    pub(crate) fn trigger_transfer_leader(&mut self, to: C::NodeId) {
+    pub(crate) fn trigger_transfer_leader(&mut self, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId) {
         crate::ports::openraft::shims::tracing::info!("{}: to: {}", func_name!(), to);
 
         let Some(mut lh) = self.try_leader_handler().ok() else {
@@ -861,7 +860,7 @@ where
     ///
     /// Requirements:
     /// - Commands must update their corresponding progress when executed to prevent duplicates
-    pub(crate) fn next_progress_driven_command(&self) -> Option<Command<C, SM>> {
+    pub(crate) fn next_progress_driven_command(&self) -> Option<Command<SM>> {
         let apply_progress = &self.state.io_state.apply_progress;
         let log_progress = &self.state.io_state.log_progress;
 
@@ -904,10 +903,9 @@ where
 }
 
 /// Supporting util
-impl<C, SM> Engine<C, SM>
+impl<SM> Engine<SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     /// Vote is granted by a quorum, leader established.
     fn establish_leader(&mut self) {
@@ -939,14 +937,14 @@ where
         // No need to submit UpdateIOProgress command,
         // IO progress is updated by the new blank log
 
-        self.try_leader_handler().unwrap().leader_append_entries([C::Payload::blank()]);
+        self.try_leader_handler().unwrap().leader_append_entries([<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);
     }
 
     /// Check if a raft node is in a state that allows to initialize.
     ///
     /// It is allowed to initialize only when `last_log_id.is_none()` and `vote==(term=0,
     /// node_id=0)`. See: [Conditions for initialization](https://databendlabs.github.io/openraft/cluster-formation.html#conditions-for-initialization)
-    fn check_initialize(&self) -> Result<(), NotAllowed<C>> {
+    fn check_initialize(&self) -> Result<(), NotAllowed> {
         if !self.state.is_initialized() {
             return Ok(());
         }
@@ -965,7 +963,7 @@ where
 
     /// When initialized, the node that accept initialize request has to be a member of the initial
     /// config.
-    fn check_members_contain_me(&self, m: &Membership<C::NodeId, C::Node>) -> Result<(), NotInMembers<C>> {
+    fn check_members_contain_me(&self, m: &Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>) -> Result<(), NotInMembers> {
         if !m.is_voter(&self.config.id) {
             let e = NotInMembers {
                 node_id: self.config.id.clone(),
@@ -990,7 +988,7 @@ where
     ///
     /// Keeps the maximum id seen so far. This node should not try to elect aggressively until
     /// its last log is no longer smaller than that id.
-    pub(crate) fn set_greater_log(&mut self, log_id: Option<LogIdOf<C>>) {
+    pub(crate) fn set_greater_log(&mut self, log_id: Option<LogIdOf>) {
         if log_id.as_ref() > self.seen_greater_log.as_ref() {
             self.seen_greater_log = log_id;
         }
@@ -1009,7 +1007,7 @@ where
 
     // --- handlers ---
 
-    pub(crate) fn vote_handler(&mut self) -> VoteHandler<'_, C, SM> {
+    pub(crate) fn vote_handler(&mut self) -> VoteHandler<'_, SM> {
         VoteHandler {
             config: &mut self.config,
             state: &mut self.state,
@@ -1020,15 +1018,15 @@ where
         }
     }
 
-    pub(crate) fn log_handler(&mut self) -> LogHandler<'_, C, SM> {
+    pub(crate) fn log_handler(&mut self) -> LogHandler<'_, SM> {
         LogHandler::new(&mut self.config, &mut self.state, &mut self.output)
     }
 
-    pub(crate) fn snapshot_handler(&mut self) -> SnapshotHandler<'_, '_, C, SM> {
+    pub(crate) fn snapshot_handler(&mut self) -> SnapshotHandler<'_, '_, SM> {
         SnapshotHandler::new(&mut self.state, &mut self.output)
     }
 
-    pub(crate) fn try_leader_handler(&mut self) -> Result<LeaderHandler<'_, C, SM>, ForwardToLeader<C>> {
+    pub(crate) fn try_leader_handler(&mut self) -> Result<LeaderHandler<'_, SM>, ForwardToLeader> {
         let leader = match self.leader.as_mut() {
             None => {
                 crate::ports::openraft::shims::tracing::debug!("not a leader, server_state: {:?}", self.state.server_state);
@@ -1053,7 +1051,7 @@ where
     }
 
     /// Return ReplicationHandler if it is Leader.
-    pub(crate) fn try_replication_handler(&mut self) -> Option<ReplicationHandler<'_, C, SM>> {
+    pub(crate) fn try_replication_handler(&mut self) -> Option<ReplicationHandler<'_, SM>> {
         let leader = self.leader.as_mut()?;
 
         let rh = ReplicationHandler::new(&mut self.config, leader, &mut self.state, &mut self.output);
@@ -1061,7 +1059,7 @@ where
         Some(rh)
     }
 
-    pub(crate) fn replication_handler(&mut self) -> ReplicationHandler<'_, C, SM> {
+    pub(crate) fn replication_handler(&mut self) -> ReplicationHandler<'_, SM> {
         let leader = match self.leader.as_mut() {
             None => {
                 unreachable!("There is no leader, cannot handle replication");
@@ -1072,7 +1070,7 @@ where
         ReplicationHandler::new(&mut self.config, leader, &mut self.state, &mut self.output)
     }
 
-    pub(crate) fn following_handler(&mut self) -> FollowingHandler<'_, C, SM> {
+    pub(crate) fn following_handler(&mut self) -> FollowingHandler<'_, SM> {
         debug_assert!(self.leader.is_none());
 
         let leader_vote = self.state.vote_ref().clone();
@@ -1090,10 +1088,10 @@ where
         }
     }
 
-    pub(crate) fn server_state_handler(&mut self) -> ServerStateHandler<'_, C> {
+    pub(crate) fn server_state_handler(&mut self) -> ServerStateHandler<'_> {
         ServerStateHandler::new(&self.config, &mut self.state)
     }
-    pub(crate) fn establish_handler(&mut self) -> EstablishHandler<'_, C> {
+    pub(crate) fn establish_handler(&mut self) -> EstablishHandler<'_> {
         EstablishHandler {
             config: &mut self.config,
             leader: &mut self.leader,
@@ -1104,32 +1102,31 @@ where
 /// Supporting utilities for unit test
 #[cfg(any(test, feature = "bench"))]
 mod engine_testing {
+    use crate::ports::openraft::type_config_impl::C;
     use crate::ports::openraft::RaftTypeConfig;
     use crate::ports::openraft::engine::Engine;
     use crate::ports::openraft::engine::EngineConfig;
     use crate::ports::openraft::proposer::LeaderQuorumSet;
     use crate::ports::openraft::raft_state::RaftState;
 
-    impl<C, SM> Engine<C, SM>
+    impl<SM> Engine<SM>
     where
-        C: RaftTypeConfig,
-        SM: crate::ports::openraft::storage::RaftStateMachine<C>,
+        SM: crate::ports::openraft::storage::RaftStateMachine,
     {
         /// Create a Leader state just for testing purpose only,
         /// without initializing related resource,
         /// such as setting up replication, propose blank log.
-        pub(crate) fn testing_new_leader(&mut self) -> &mut crate::ports::openraft::proposer::Leader<C, LeaderQuorumSet<C>> {
+        pub(crate) fn testing_new_leader(&mut self) -> &mut crate::ports::openraft::proposer::Leader<LeaderQuorumSet> {
             let leader = self.state.new_leader();
             self.leader = Some(Box::new(leader));
             self.leader.as_mut().unwrap()
         }
     }
 
-    impl<C> Engine<C, ()>
-    where C: RaftTypeConfig
+    impl Engine<()>
     {
         /// Create a default Engine for testing, with SM pinned to ().
-        pub(crate) fn testing_default(id: C::NodeId) -> Self {
+        pub(crate) fn testing_default(id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> Self {
             let config = EngineConfig::new_default(id.clone());
             let state = RaftState::new(id);
             Self::new(state, config)

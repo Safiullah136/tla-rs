@@ -23,25 +23,23 @@ mod calc_purge_upto_test;
 mod purge_log_test;
 
 /// Handle raft-log related operations
-pub(crate) struct LogHandler<'x, C, SM = ()>
+pub(crate) struct LogHandler<'x, SM = ()>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
-    pub(crate) config: &'x mut EngineConfig<C>,
-    pub(crate) state: &'x mut RaftState<C>,
-    pub(crate) output: &'x mut EngineOutput<C, SM>,
+    pub(crate) config: &'x mut EngineConfig,
+    pub(crate) state: &'x mut RaftState,
+    pub(crate) output: &'x mut EngineOutput<SM>,
 }
 
-impl<'x, C, SM> LogHandler<'x, C, SM>
+impl<'x, SM> LogHandler<'x, SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     pub(crate) fn new(
-        config: &'x mut EngineConfig<C>,
-        state: &'x mut RaftState<C>,
-        output: &'x mut EngineOutput<C, SM>,
+        config: &'x mut EngineConfig,
+        state: &'x mut RaftState,
+        output: &'x mut EngineOutput<SM>,
     ) -> Self {
         Self { config, state, output }
     }
@@ -79,7 +77,7 @@ where
     }
 
     /// Update the log id it expects to purge up to. It won't trigger the purge immediately.
-    pub(crate) fn update_purge_upto(&mut self, purge_upto: LogIdOf<C>) {
+    pub(crate) fn update_purge_upto(&mut self, purge_upto: LogIdOf) {
         debug_assert!(self.state.purge_upto() <= Some(&purge_upto));
         self.state.purge_upto = Some(purge_upto);
     }
@@ -91,7 +89,7 @@ where
     ///
     /// `max_keep` specifies the number of applied logs to keep.
     /// `max_keep==0` means every applied log can be purged.
-    pub(crate) fn calc_purge_upto(&self) -> Option<LogIdOf<C>> {
+    pub(crate) fn calc_purge_upto(&self) -> Option<LogIdOf> {
         let st = &self.state;
         let max_keep = self.config.max_in_snapshot_log_to_keep;
         let batch_size = self.config.purge_batch_size;

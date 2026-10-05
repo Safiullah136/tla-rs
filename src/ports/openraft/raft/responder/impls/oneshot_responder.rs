@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use crate::ports::openraft::OptionalSend;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::async_runtime::OneshotSender;
@@ -17,23 +18,21 @@ use crate::ports::openraft::type_config::alias::OneshotSenderOf;
 /// This could be used when the [`Raft::client_write`] caller wants to wait for the response.
 ///
 /// [`Raft::client_write`]: `crate::ports::openraft::raft::Raft::client_write`
-pub struct OneshotResponder<C, T>
+pub struct OneshotResponder<T>
 where
-    C: RaftTypeConfig,
     T: OptionalSend,
 {
-    tx: OneshotSenderOf<C, T>,
+    tx: OneshotSenderOf<T>,
 }
 
-impl<C, T> OneshotResponder<C, T>
+impl<T> OneshotResponder<T>
 where
-    C: RaftTypeConfig,
     T: OptionalSend,
 {
     /// Create a new instance from a [`AsyncRuntime::Oneshot::Sender`].
     ///
     /// [`AsyncRuntime::Oneshot::Sender`]: `crate::ports::openraft::async_runtime::Oneshot::Sender`
-    pub fn new(tx: OneshotSenderOf<C, T>) -> Self {
+    pub fn new(tx: OneshotSenderOf<T>) -> Self {
         Self { tx }
     }
 
@@ -47,15 +46,14 @@ where
     /// A tuple containing:
     /// - The [`OneshotResponder`] that can be used to send a response
     /// - The receiver that can be used to wait for the response
-    pub fn new_pair() -> (Self, OneshotReceiverOf<C, T>) {
+    pub fn new_pair() -> (Self, OneshotReceiverOf<T>) {
         let (tx, rx) = C::oneshot();
         (Self::new(tx), rx)
     }
 }
 
-impl<C, T> Responder<C, T> for OneshotResponder<C, T>
+impl<T> Responder<T> for OneshotResponder<T>
 where
-    C: RaftTypeConfig,
     T: OptionalSend + 'static,
 {
     fn on_complete(self, res: T) {

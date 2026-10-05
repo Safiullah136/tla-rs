@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::storage::v2::apply_responder_inner::ApplyResponderInner;
 
@@ -54,17 +55,17 @@ use crate::ports::openraft::storage::v2::apply_responder_inner::ApplyResponderIn
 ///     Ok(())
 /// }
 /// ```
-pub struct ApplyResponder<C: RaftTypeConfig> {
-    pub(crate) inner: ApplyResponderInner<C>,
+pub struct ApplyResponder {
+    pub(crate) inner: ApplyResponderInner,
 }
 
-impl<C: RaftTypeConfig> ApplyResponder<C> {
+impl ApplyResponder {
     /// Send the response after applying an entry.
     ///
     /// The response will be returned by [`Raft::client_write`](crate::ports::openraft::Raft::client_write).
     /// This method must be called by [`RaftStateMachine::apply`](super::RaftStateMachine::apply),
     /// otherwise [`Raft::client_write`](crate::ports::openraft::Raft::client_write) will never return.
-    pub fn send(self, response: C::R) {
+    pub fn send(self, response: <C as crate::ports::openraft::RaftTypeConfig>::R) {
         self.inner.send(response)
     }
 }

@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::fmt::Debug;
 use std::time::Duration;
 
@@ -47,23 +48,21 @@ mod handle_message_vote_test;
 ///
 /// A `vote` defines the state of an openraft node.
 /// See [`RaftState::calc_server_state`].
-pub(crate) struct VoteHandler<'st, C, SM = ()>
+pub(crate) struct VoteHandler<'st, SM = ()>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
-    pub(crate) config: &'st mut EngineConfig<C>,
-    pub(crate) state: &'st mut RaftState<C>,
-    pub(crate) output: &'st mut EngineOutput<C, SM>,
-    pub(crate) leader: &'st mut LeaderState<C>,
-    pub(crate) candidate: &'st mut CandidateState<C>,
-    pub(crate) pre_candidate: &'st mut CandidateState<C>,
+    pub(crate) config: &'st mut EngineConfig,
+    pub(crate) state: &'st mut RaftState,
+    pub(crate) output: &'st mut EngineOutput<SM>,
+    pub(crate) leader: &'st mut LeaderState,
+    pub(crate) candidate: &'st mut CandidateState,
+    pub(crate) pre_candidate: &'st mut CandidateState,
 }
 
-impl<C, SM> VoteHandler<'_, C, SM>
+impl<SM> VoteHandler<'_, SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     /// Validate and accept the input `vote` and send the result via `tx`.
     ///
@@ -75,14 +74,14 @@ where
     /// The `f` is used to create the error response.
     pub(crate) fn accept_vote<T, F>(
         &mut self,
-        vote: &VoteOf<C>,
-        tx: OneshotSenderOf<C, T>,
+        vote: &VoteOf,
+        tx: OneshotSenderOf<T>,
         f: F,
-    ) -> Option<OneshotSenderOf<C, T>>
+    ) -> Option<OneshotSenderOf<T>>
     where
         T: Debug + Eq + OptionalSend,
-        Respond<C>: From<ValueSender<C, T>>,
-        F: Fn(&RaftState<C>, RejectVote<C>) -> T,
+        Respond: From<ValueSender<T>>,
+        F: Fn(&RaftState, RejectVote) -> T,
     {
         let vote_res = self.update_vote(vote);
 
@@ -112,7 +111,7 @@ where
     ///
     /// Note: This method does not check last-log-id. handle-vote-request has to deal with
     /// last-log-id itself.
-    pub(crate) fn update_vote(&mut self, vote: &VoteOf<C>) -> Result<(), RejectVote<C>> {
+    pub(crate) fn update_vote(&mut self, vote: &VoteOf) -> Result<(), RejectVote> {
         // Partial ord compare:
         // Vote does not have to be total ord.
         // `!(a >= b)` does not imply `a < b`.
@@ -234,7 +233,7 @@ where
         // If the leader has not yet proposed any log, propose a blank log and initiate replication;
         // Otherwise, just initiate replication.
         if last_log_id.as_ref() < Some(&noop_log_id) {
-            self.leader_handler().leader_append_entries([C::Payload::blank()]);
+            self.leader_handler().leader_append_entries([<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);
         } else {
             self.replication_handler().initiate_replication();
         }
@@ -264,17 +263,17 @@ where
         self.server_state_handler().update_server_state_if_changed();
     }
 
-    pub(crate) fn server_state_handler(&mut self) -> ServerStateHandler<'_, C> {
+    pub(crate) fn server_state_handler(&mut self) -> ServerStateHandler<'_> {
         ServerStateHandler::new(self.config, self.state)
     }
 
-    pub(crate) fn replication_handler(&mut self) -> ReplicationHandler<'_, C, SM> {
+    pub(crate) fn replication_handler(&mut self) -> ReplicationHandler<'_, SM> {
         let leader = self.leader.as_mut().unwrap();
 
         ReplicationHandler::new(self.config, leader, self.state, self.output)
     }
 
-    pub(crate) fn leader_handler(&mut self) -> LeaderHandler<'_, C, SM> {
+    pub(crate) fn leader_handler(&mut self) -> LeaderHandler<'_, SM> {
         let leader = self.leader.as_mut().unwrap();
 
         LeaderHandler::new(self.config, leader, self.state, self.output)

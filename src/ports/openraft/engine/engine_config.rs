@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::time::Duration;
 
 use crate::ports::openraft::shims::rand::RngExt;
@@ -17,9 +18,9 @@ use crate::ports::openraft::type_config::alias::AsyncRuntimeOf;
 /// Config for Engine
 #[derive(Clone, Debug)]
 #[derive(PartialEq, Eq)]
-pub(crate) struct EngineConfig<C: RaftTypeConfig> {
+pub(crate) struct EngineConfig {
     /// The id of this node.
-    pub(crate) id: C::NodeId,
+    pub(crate) id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
 
     /// The maximum number of applied logs to keep before purging.
     pub(crate) max_in_snapshot_log_to_keep: u64,
@@ -46,10 +47,9 @@ pub(crate) struct EngineConfig<C: RaftTypeConfig> {
     pub(crate) quorum_loss_probe_interval: Option<Duration>,
 }
 
-impl<C> EngineConfig<C>
-where C: RaftTypeConfig
+impl EngineConfig
 {
-    pub(crate) fn new(id: C::NodeId, config: &Config) -> Self {
+    pub(crate) fn new(id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, config: &Config) -> Self {
         let mut this = Self {
             id,
             max_in_snapshot_log_to_keep: config.max_in_snapshot_log_to_keep,
@@ -73,7 +73,7 @@ where C: RaftTypeConfig
     }
 
     #[allow(dead_code)]
-    pub(crate) fn new_default(id: C::NodeId) -> Self {
+    pub(crate) fn new_default(id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> Self {
         Self {
             id,
             max_in_snapshot_log_to_keep: 1000,
@@ -91,7 +91,7 @@ where C: RaftTypeConfig
     /// Sample the timeout that gates the next election campaign.
     pub(crate) fn resample_election_timeout(&mut self) {
         let election_timeout =
-            AsyncRuntimeOf::<C>::thread_rng().random_range(self.election_timeout_min..self.election_timeout_max);
+            AsyncRuntimeOf::thread_rng().random_range(self.election_timeout_min..self.election_timeout_max);
         self.timer_config.election_timeout = Duration::from_millis(election_timeout);
     }
 }

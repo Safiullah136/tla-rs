@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::time::Duration;
@@ -42,8 +43,7 @@ use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 /// a higher `leader_id`(roughly the `term` in original raft) is seen.
 /// But instead it will be able to upgrade its `leader_id` without losing leadership.
 #[derive(Clone, Debug)]
-pub(crate) struct Leader<C, QS: QuorumSet<Id = C::NodeId>>
-where C: RaftTypeConfig
+pub(crate) struct Leader<QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTypeConfig>::NodeId>>
 {
     /// Whether this Leader is marked as transferring to another node.
     ///
@@ -52,26 +52,26 @@ where C: RaftTypeConfig
     /// node.
     ///
     /// Leadership transfers disable proposing new logs.
-    pub(crate) transfer_to: Option<C::NodeId>,
+    pub(crate) transfer_to: Option<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
 
     /// The vote this leader works in.
     ///
     /// `self.voting` may be in progress requesting vote for a higher vote.
-    pub(crate) committed_vote: CommittedVoteOf<C>,
+    pub(crate) committed_vote: CommittedVoteOf,
 
     /// The time to send next heartbeat.
-    pub(crate) next_heartbeat: InstantOf<C>,
+    pub(crate) next_heartbeat: InstantOf,
 
-    last_log_id: Option<LogIdOf<C>>,
+    last_log_id: Option<LogIdOf>,
 
     /// The log id of the first log entry proposed by this leader,
     /// i.e., the `noop` log(AKA blank log) after leader established.
     ///
     /// It is set when leader established.
-    pub(crate) noop_log_id: LogIdOf<C>,
+    pub(crate) noop_log_id: LogIdOf,
 
     /// Tracks the replication progress and committed index
-    pub(crate) progress: Valid<VecProgress<ProgressEntry<C>, QS>>,
+    pub(crate) progress: Valid<VecProgress<ProgressEntry, QS>>,
 
     /// Tracks the clock time acknowledged by other nodes.
     ///
@@ -86,13 +86,12 @@ where C: RaftTypeConfig
     /// See [`docs::leader_lease`] for more details.
     ///
     /// [`docs::leader_lease`]: `crate::ports::openraft::docs::protocol::replication::leader_lease`
-    pub(crate) clock_progress: Valid<VecProgress<IdVal<C::NodeId, Option<InstantOf<C>>>, QS>>,
+    pub(crate) clock_progress: Valid<VecProgress<IdVal<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, Option<InstantOf>>, QS>>,
 }
 
-impl<C, QS> Leader<C, QS>
+impl<QS> Leader<QS>
 where
-    C: RaftTypeConfig,
-    QS: QuorumSet<Id = C::NodeId> + Clone + fmt::Debug + 'static,
+    QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTypeConfig>::NodeId> + Clone + fmt::Debug + 'static,
 {
     /// Create a new Leader.
     ///
@@ -100,10 +99,10 @@ where
     // leader_id: Copy is feature gated
     #[allow(clippy::clone_on_copy)]
     pub(crate) fn new(
-        vote: CommittedVoteOf<C>,
+        vote: CommittedVoteOf,
         quorum_set: QS,
-        learner_ids: impl IntoIterator<Item = C::NodeId>,
-        last_leader_log_ids: Option<LeaderLogIds<CommittedLeaderIdOf<C>>>,
+        learner_ids: impl IntoIterator<Item = <C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
+        last_leader_log_ids: Option<LeaderLogIds<CommittedLeaderIdOf>>,
         id_gen: SharedIdGenerator,
     ) -> Self {
         let cl_id = vote.committed_leader_id();
@@ -138,7 +137,7 @@ where
             first_ref.unwrap().into_log_id()
         } else {
             // Set to a log id that will be proposed.
-            LogIdOf::<C>::new(cl_id, last_ref.next_index())
+            LogIdOf::new(cl_id, last_ref.next_index())
         };
 
         let last_log_id = last_ref.map(|r| r.into_log_id());
@@ -164,7 +163,7 @@ where
         }
     }
 
-    pub(crate) fn noop_log_id(&self) -> &LogIdOf<C> {
+    pub(crate) fn noop_log_id(&self) -> &LogIdOf {
         &self.noop_log_id
     }
 
@@ -172,19 +171,19 @@ where
     ///
     /// The leader's last log id may be different from the local RaftState.last_log_id.
     /// The later is used by the `Acceptor` part of a Raft node.
-    pub(crate) fn last_log_id(&self) -> Option<&LogIdOf<C>> {
+    pub(crate) fn last_log_id(&self) -> Option<&LogIdOf> {
         self.last_log_id.as_ref()
     }
 
-    pub(crate) fn committed_vote_ref(&self) -> &CommittedVoteOf<C> {
+    pub(crate) fn committed_vote_ref(&self) -> &CommittedVoteOf {
         &self.committed_vote
     }
 
-    pub(crate) fn mark_transfer(&mut self, to: C::NodeId) {
+    pub(crate) fn mark_transfer(&mut self, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId) {
         self.transfer_to = Some(to);
     }
 
-    pub(crate) fn get_transfer_to(&self) -> Option<&C::NodeId> {
+    pub(crate) fn get_transfer_to(&self) -> Option<&<C as crate::ports::openraft::RaftTypeConfig>::NodeId> {
         self.transfer_to.as_ref()
     }
 
@@ -194,7 +193,7 @@ where
     /// Updates `self.last_log_id` to the last allocated log ID.
     ///
     /// The caller is responsible for assigning the log IDs to entries.
-    pub(crate) fn assign_log_ids(&mut self, count: usize) -> Option<LeaderLogIds<CommittedLeaderIdOf<C>>> {
+    pub(crate) fn assign_log_ids(&mut self, count: usize) -> Option<LeaderLogIds<CommittedLeaderIdOf>> {
         debug_assert!(self.transfer_to.is_none(), "leader is disabled to propose new log");
 
         if count == 0 {
@@ -205,13 +204,13 @@ where
         let first = self.last_log_id().next_index();
         let last = first + count as u64 - 1;
 
-        self.last_log_id = Some(LogIdOf::<C>::new(committed_leader_id.clone(), last));
+        self.last_log_id = Some(LogIdOf::new(committed_leader_id.clone(), last));
 
         Some(LeaderLogIds::new(committed_leader_id, first, last))
     }
 
     /// Update the clock acknowledged by `target` and return the time acknowledged by a quorum.
-    pub(crate) fn update_clock(&mut self, target: &C::NodeId, sending_time: InstantOf<C>) -> Option<InstantOf<C>> {
+    pub(crate) fn update_clock(&mut self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId, sending_time: InstantOf) -> Option<InstantOf> {
         let leader_node_id = self.committed_vote.to_leader_node_id();
         self.clock_progress.increase_to(&leader_node_id, Some(sending_time));
 
@@ -222,7 +221,7 @@ where
     }
 
     /// Get the last timestamp acknowledged by a quorum.
-    pub(crate) fn last_quorum_acked_time(&self) -> Option<InstantOf<C>> {
+    pub(crate) fn last_quorum_acked_time(&self) -> Option<InstantOf> {
         *self.clock_progress.quorum_accepted()
     }
 
@@ -233,11 +232,11 @@ where
     /// out because they never grant a value. This leader is always included when it is a voter: it
     /// grants its own RPCs, while [`Self::update_clock`] records that grant only once a follower
     /// responds.
-    pub(crate) fn clock_quorum_not_enough(&self, min_acked_at: InstantOf<C>) -> QuorumNotEnough<C>
+    pub(crate) fn clock_quorum_not_enough(&self, min_acked_at: InstantOf) -> QuorumNotEnough
     where QS: fmt::Display {
         let voter_count = self.clock_progress.voter_count();
 
-        let mut got: BTreeSet<C::NodeId> = self
+        let mut got: BTreeSet<<C as crate::ports::openraft::RaftTypeConfig>::NodeId> = self
             .clock_progress
             .iter()
             .take(voter_count)
@@ -287,12 +286,12 @@ where
     /// a heartbeat is always sent.
     ///
     /// [`Config::heartbeat_min_interval`]: `crate::ports::openraft::Config::heartbeat_min_interval`
-    pub(crate) fn need_heartbeat(&self, target: &C::NodeId, now: InstantOf<C>, min_interval: Duration) -> bool {
+    pub(crate) fn need_heartbeat(&self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId, now: InstantOf, min_interval: Duration) -> bool {
         let acked = self.clock_progress.try_get(target).and_then(|entry| entry.val);
         acked.is_none_or(|sending_time| now >= sending_time + min_interval)
     }
 
-    pub(crate) fn is_replication_stream_valid(&self, target: &C::NodeId, stream_id: StreamId) -> bool {
+    pub(crate) fn is_replication_stream_valid(&self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId, stream_id: StreamId) -> bool {
         if let Some(entry) = self.progress.try_get(target) {
         if entry.data.stream_id == stream_id {
             return true;

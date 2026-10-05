@@ -13,19 +13,19 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 /// leader is not present in its local log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub struct ConflictingLogId<C: RaftTypeConfig> {
-    pub expect: LogIdOf<C>,
-    pub local: Option<LogIdOf<C>>,
+pub struct ConflictingLogId {
+    pub expect: LogIdOf,
+    pub local: Option<LogIdOf>,
 }
 
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
-impl<C: RaftTypeConfig> std::fmt::Display for ConflictingLogId<C> {
+impl std::fmt::Display for ConflictingLogId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // conflicting_log_id.rs:10
         write!(f, "conflicting log-id: local={:?} should be: {:?}", self.local, self.expect)
     }
 }
 
-impl<C: RaftTypeConfig> std::error::Error for ConflictingLogId<C> {}
+impl std::error::Error for ConflictingLogId {}

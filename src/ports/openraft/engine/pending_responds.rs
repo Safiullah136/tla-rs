@@ -16,24 +16,22 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 
 /// Queues of pending responds waiting for IO conditions to be satisfied.
 #[derive(Debug, Default)]
-pub(crate) struct PendingResponds<C>
-where C: RaftTypeConfig
+pub(crate) struct PendingResponds
 {
     /// Responds waiting for log IO to be flushed to storage.
-    pub(crate) on_log_io: VecDeque<PendingRespond<C, IOId<C>>>,
+    pub(crate) on_log_io: VecDeque<PendingRespond<IOId>>,
 
     /// Responds waiting for log entries to be flushed to storage.
-    pub(crate) on_log_flush: VecDeque<PendingRespond<C, LogIdOf<C>>>,
+    pub(crate) on_log_flush: VecDeque<PendingRespond<LogIdOf>>,
 
     /// Responds waiting for log entries to be applied to state machine.
-    pub(crate) on_apply: VecDeque<PendingRespond<C, LogIdOf<C>>>,
+    pub(crate) on_apply: VecDeque<PendingRespond<LogIdOf>>,
 
     /// Responds waiting for snapshot to be built.
-    pub(crate) on_snapshot: VecDeque<PendingRespond<C, LogIdOf<C>>>,
+    pub(crate) on_snapshot: VecDeque<PendingRespond<LogIdOf>>,
 }
 
-impl<C> PendingResponds<C>
-where C: RaftTypeConfig
+impl PendingResponds
 {
     pub(crate) fn new(capacity: usize) -> Self {
         Self {
@@ -48,7 +46,7 @@ where C: RaftTypeConfig
     ///
     /// Returns an iterator that yields all responds whose conditions are met by the provided
     /// IO state. The responds are removed from their respective queues as they are yielded.
-    pub(crate) fn drain_satisfied<'a>(&'a mut self, io_state: &'a IOState<C>) -> DrainSatisfied<'a, C> {
+    pub(crate) fn drain_satisfied<'a>(&'a mut self, io_state: &'a IOState) -> DrainSatisfied<'a> {
         DrainSatisfied {
             pending_responds: self,
             io_state,
@@ -58,9 +56,8 @@ where C: RaftTypeConfig
 }
 
 /// Pop the first respond from the queue if the actual value satisfies the pending condition.
-pub(crate) fn pop_if_satisfied<C, V>(queue: &mut VecDeque<PendingRespond<C, V>>, actual: &V) -> Option<Respond<C>>
+pub(crate) fn pop_if_satisfied<V>(queue: &mut VecDeque<PendingRespond<V>>, actual: &V) -> Option<Respond>
 where
-    C: RaftTypeConfig,
     V: PartialOrd,
 {
     let front_item = queue.front()?;
@@ -75,11 +72,10 @@ where
 ///
 /// Iterates through all phases (LogIO, LogFlush, Apply, Snapshot) and yields responds
 /// whose waiting conditions are satisfied by the current IO state.
-pub(crate) struct DrainSatisfied<'a, C>
-where C: RaftTypeConfig
+pub(crate) struct DrainSatisfied<'a>
 {
-    pending_responds: &'a mut PendingResponds<C>,
-    io_state: &'a IOState<C>,
+    pending_responds: &'a mut PendingResponds,
+    io_state: &'a IOState,
     phase: DrainPhase,
 }
 
@@ -110,10 +106,9 @@ impl fmt::Display for DrainPhase {
     }
 }
 
-impl<'a, C> Iterator for DrainSatisfied<'a, C>
-where C: RaftTypeConfig
+impl<'a> Iterator for DrainSatisfied<'a>
 {
-    type Item = (DrainPhase, Respond<C>);
+    type Item = (DrainPhase, Respond);
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {

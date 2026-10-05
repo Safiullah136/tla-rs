@@ -23,21 +23,19 @@ mod trigger_snapshot_test;
 mod update_snapshot_test;
 
 /// Handle raft vote related operations
-pub(crate) struct SnapshotHandler<'st, 'out, C, SM = ()>
+pub(crate) struct SnapshotHandler<'st, 'out, SM = ()>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
-    pub(crate) state: &'st mut RaftState<C>,
-    pub(crate) output: &'out mut EngineOutput<C, SM>,
+    pub(crate) state: &'st mut RaftState,
+    pub(crate) output: &'out mut EngineOutput<SM>,
 }
 
-impl<'st, 'out, C, SM> SnapshotHandler<'st, 'out, C, SM>
+impl<'st, 'out, SM> SnapshotHandler<'st, 'out, SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
-    pub(crate) fn new(state: &'st mut RaftState<C>, output: &'out mut EngineOutput<C, SM>) -> Self {
+    pub(crate) fn new(state: &'st mut RaftState, output: &'out mut EngineOutput<SM>) -> Self {
         Self { state, output }
     }
 
@@ -64,7 +62,7 @@ where
     /// [`RaftStateMachine`] implementation.
     ///
     /// [`RaftStateMachine`]: crate::ports::openraft::storage::RaftStateMachine
-    pub(crate) fn update_snapshot(&mut self, meta: SnapshotMetaOf<C>) -> bool {
+    pub(crate) fn update_snapshot(&mut self, meta: SnapshotMetaOf) -> bool {
         crate::ports::openraft::shims::tracing::info!("update_snapshot: {:?}", meta);
 
         if meta.last_log_id.as_ref() <= self.state.snapshot_last_log_id() {

@@ -10,18 +10,18 @@ use crate::ports::openraft::type_config::alias::VoteOf;
 /// The local vote is greater than the received vote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub struct RejectVote<C: RaftTypeConfig> {
-    pub higher: VoteOf<C>,
+pub struct RejectVote {
+    pub higher: VoteOf,
 }
 
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
-impl<C: RaftTypeConfig> std::fmt::Display for RejectVote<C> {
+impl std::fmt::Display for RejectVote {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // reject_vote.rs:7
         write!(f, "reject vote: local vote {} is >= the received vote", self.higher)
     }
 }
 
-impl<C: RaftTypeConfig> std::error::Error for RejectVote<C> {}
+impl std::error::Error for RejectVote {}

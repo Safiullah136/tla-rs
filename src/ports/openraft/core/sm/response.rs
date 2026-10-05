@@ -18,26 +18,24 @@ use crate::ports::openraft::type_config::alias::SnapshotMetaOf;
 
 /// The Ok part of a state machine command result.
 #[derive(Debug)]
-pub(crate) enum Response<C>
-where C: RaftTypeConfig
+pub(crate) enum Response
 {
     /// Snapshot building completed or was deferred.
     ///
     /// - `Some(meta)`: Snapshot was successfully built with the given metadata.
     /// - `None`: State machine deferred snapshot creation via `try_create_snapshot_builder()`.
-    BuildSnapshotDone(Option<SnapshotMetaOf<C>>),
+    BuildSnapshotDone(Option<SnapshotMetaOf>),
 
     /// When finishing installing a snapshot.
     ///
     /// It does not return any value to RaftCore.
-    InstallSnapshot((LogIOId<C>, Option<SnapshotMetaOf<C>>)),
+    InstallSnapshot((LogIOId, Option<SnapshotMetaOf>)),
 
     /// Send back applied result to RaftCore.
-    Apply(ApplyResult<C>),
+    Apply(ApplyResult),
 }
 
-impl<C> fmt::Display for Response<C>
-where C: RaftTypeConfig
+impl fmt::Display for Response
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
@@ -56,24 +54,21 @@ where C: RaftTypeConfig
 
 /// Container of result of a command.
 #[derive(Debug)]
-pub(crate) struct CommandResult<C>
-where C: RaftTypeConfig
+pub(crate) struct CommandResult
 {
-    pub(crate) result: Result<Response<C>, StorageError<C>>,
+    pub(crate) result: Result<Response, StorageError>,
 }
 
-impl<C> fmt::Display for CommandResult<C>
-where C: RaftTypeConfig
+impl fmt::Display for CommandResult
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "sm::Result({})", self.result.display())
     }
 }
 
-impl<C> CommandResult<C>
-where C: RaftTypeConfig
+impl CommandResult
 {
-    pub(crate) fn new(result: Result<Response<C>, StorageError<C>>) -> Self {
+    pub(crate) fn new(result: Result<Response, StorageError>) -> Self {
         Self { result }
     }
 }

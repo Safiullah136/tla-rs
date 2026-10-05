@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::time::Duration;
 
 use crate::ports::openraft::RaftState;
@@ -42,27 +43,25 @@ mod transfer_leader_test;
 /// - Append new logs;
 /// - Change membership;
 /// - etc.
-pub(crate) struct LeaderHandler<'x, C, SM = ()>
+pub(crate) struct LeaderHandler<'x, SM = ()>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
-    pub(crate) config: &'x mut EngineConfig<C>,
-    pub(crate) leader: &'x mut Leader<C, LeaderQuorumSet<C>>,
-    pub(crate) state: &'x mut RaftState<C>,
-    pub(crate) output: &'x mut EngineOutput<C, SM>,
+    pub(crate) config: &'x mut EngineConfig,
+    pub(crate) leader: &'x mut Leader<LeaderQuorumSet>,
+    pub(crate) state: &'x mut RaftState,
+    pub(crate) output: &'x mut EngineOutput<SM>,
 }
 
-impl<'x, C, SM> LeaderHandler<'x, C, SM>
+impl<'x, SM> LeaderHandler<'x, SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     pub(crate) fn new(
-        config: &'x mut EngineConfig<C>,
-        leader: &'x mut Leader<C, LeaderQuorumSet<C>>,
-        state: &'x mut RaftState<C>,
-        output: &'x mut EngineOutput<C, SM>,
+        config: &'x mut EngineConfig,
+        leader: &'x mut Leader<LeaderQuorumSet>,
+        state: &'x mut RaftState,
+        output: &'x mut EngineOutput<SM>,
     ) -> Self {
         Self {
             config,
@@ -86,19 +85,19 @@ where
     /// committed.
     ///
     /// TODO(xp): if vote indicates this node is not the leader, refuse append
-    pub(crate) fn leader_append_entries<I>(&mut self, payloads: I) -> Option<LeaderLogIds<CommittedLeaderIdOf<C>>>
-    where I: IntoIterator<Item = PayloadOf<C>> + AsRef<[PayloadOf<C>]> {
+    pub(crate) fn leader_append_entries<I>(&mut self, payloads: I) -> Option<LeaderLogIds<CommittedLeaderIdOf>>
+    where I: IntoIterator<Item = PayloadOf> + AsRef<[PayloadOf]> {
         let log_ids = self.leader.assign_log_ids(payloads.as_ref().len())?;
 
         self.state.extend_log_ids_from_same_leader(log_ids.clone());
 
         let mut membership_entry = None;
-        let entries: BatchOf<C, _> = payloads
+        let entries: BatchOf<_> = payloads
             .into_iter()
             .zip(log_ids.clone())
             .map(|(payload, log_id)| {
                 crate::ports::openraft::shims::tracing::debug!("assign log id: {}", log_id);
-                let entry = C::Entry::new(log_id, payload);
+                let entry = <C as crate::ports::openraft::RaftTypeConfig>::Entry::new(log_id, payload);
                 if let Some(m) = entry.get_membership() {
                     debug_assert!(
                         membership_entry.is_none(),
@@ -151,7 +150,7 @@ where
         true
     }
 
-    fn heartbeat_is_allowed(&self, now: InstantOf<C>) -> bool {
+    fn heartbeat_is_allowed(&self, now: InstantOf) -> bool {
         let Some(period) = self.config.quorum_loss_probe_interval else {
             return true;
         };
@@ -169,7 +168,7 @@ where
         slot % 2 == 1
     }
 
-    fn quorum_activity_age(&self, now: InstantOf<C>) -> Option<Duration> {
+    fn quorum_activity_age(&self, now: InstantOf) -> Option<Duration> {
         if self.leader.is_self_quorum() {
             return None;
         }
@@ -182,12 +181,12 @@ where
     /// Get the log id for a linearizable read.
     ///
     /// See: [Read Operation](crate::ports::openraft::docs::protocol::read)
-    pub(crate) fn get_read_log_id(&self) -> ReadLogId<C> {
+    pub(crate) fn get_read_log_id(&self) -> ReadLogId {
         ReadLogId::new(self.leader.noop_log_id.clone(), self.state.local_committed().cloned())
     }
 
     /// Disable proposing new logs for this Leader and transfer Leader to another node
-    pub(crate) fn transfer_leader(&mut self, to: C::NodeId) {
+    pub(crate) fn transfer_leader(&mut self, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId) {
         self.leader.mark_transfer(to.clone());
         self.state.vote.disable_lease();
 
@@ -202,13 +201,13 @@ where
 
     /// Return a replication session id
     #[allow(dead_code)]
-    pub(crate) fn replication_session_id(&self) -> ReplicationSessionId<C> {
+    pub(crate) fn replication_session_id(&self) -> ReplicationSessionId {
         let committed_vote = self.leader.committed_vote.clone();
         let membership_log_id = self.state.membership_state.effective().log_id();
         ReplicationSessionId::new(committed_vote, membership_log_id.clone())
     }
 
-    pub(crate) fn replication_handler(&mut self) -> ReplicationHandler<'_, C, SM> {
+    pub(crate) fn replication_handler(&mut self) -> ReplicationHandler<'_, SM> {
         ReplicationHandler::new(self.config, self.leader, self.state, self.output)
     }
 }

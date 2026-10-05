@@ -13,17 +13,15 @@ use crate::ports::openraft::engine::EngineConfig;
 mod update_server_state_test;
 
 /// Handle raft server-state related operations
-pub(crate) struct ServerStateHandler<'st, C>
-where C: RaftTypeConfig
+pub(crate) struct ServerStateHandler<'st>
 {
-    pub(crate) config: &'st EngineConfig<C>,
-    pub(crate) state: &'st mut RaftState<C>,
+    pub(crate) config: &'st EngineConfig,
+    pub(crate) state: &'st mut RaftState,
 }
 
-impl<'st, C> ServerStateHandler<'st, C>
-where C: RaftTypeConfig
+impl<'st> ServerStateHandler<'st>
 {
-    pub(crate) fn new(config: &'st EngineConfig<C>, state: &'st mut RaftState<C>) -> Self {
+    pub(crate) fn new(config: &'st EngineConfig, state: &'st mut RaftState) -> Self {
         Self { config, state }
     }
 

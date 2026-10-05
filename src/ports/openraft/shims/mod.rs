@@ -33,6 +33,7 @@ pub mod openraft_rt;
 /// openraft names the runtime crate `rt` in its Cargo manifest (`use rt::..` in a few files).
 pub use openraft_rt as rt;
 pub mod validit;
+pub mod host_runtime; // [O2, T4] the runtime of the one type configuration
 pub mod display_more;
 
 pub mod tracing {
@@ -184,20 +185,20 @@ pub mod metrics {
     use crate::ports::openraft::core::stage::Stage;
     use crate::ports::openraft::type_config::alias::InstantOf;
 
-    pub struct RuntimeStats<C: RaftTypeConfig>(PhantomData<C>);
+    pub struct RuntimeStats(PhantomData<()>);
 
-    impl<C: RaftTypeConfig> Default for RuntimeStats<C> {
+    impl Default for RuntimeStats {
         fn default() -> Self {
             Self(PhantomData)
         }
     }
 
-    impl<C: RaftTypeConfig> RuntimeStats<C> {
+    impl RuntimeStats {
         pub fn record_notification(&mut self, _name: NotificationName) {}
 
         pub fn record_log_stage_now(&mut self, _stage: Stage, _index: u64) {}
 
-        pub fn record_log_stage(&mut self, _stage: Stage, _index: u64, _now: InstantOf<C>) {}
+        pub fn record_log_stage(&mut self, _stage: Stage, _index: u64, _now: InstantOf) {}
     }
 
     pub trait MetricsRecorder: Send + Sync {

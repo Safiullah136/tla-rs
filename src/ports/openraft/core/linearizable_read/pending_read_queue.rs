@@ -17,26 +17,24 @@ use crate::ports::openraft::type_config::alias::InstantOf;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 
 #[derive(Default)]
-pub(crate) struct PendingReadQueue<C>
-where C: RaftTypeConfig
+pub(crate) struct PendingReadQueue
 {
     next_sequence: u64,
 
     /// The pending reads, ordered by the quorum-acknowledgement instant each one requires.
-    reads: BTreeMap<PendingReadKey<InstantOf<C>>, PendingRead<C>>,
+    reads: BTreeMap<PendingReadKey<InstantOf>, PendingRead>,
 
     /// A secondary index over the same reads, ordered by deadline.
     ///
     /// Each entry points at the primary key of the read it describes. A per-request
     /// `wait_timeout` makes deadline order differ from `reads` order, so expiry needs its own
     /// ordering to answer the earliest deadline first.
-    deadlines: BTreeMap<PendingReadDeadlineKey<InstantOf<C>>, PendingReadKey<InstantOf<C>>>,
+    deadlines: BTreeMap<PendingReadDeadlineKey<InstantOf>, PendingReadKey<InstantOf>>,
 }
 
-impl<C> PendingReadQueue<C>
-where C: RaftTypeConfig
+impl PendingReadQueue
 {
-    pub(crate) fn push(&mut self, min_quorum_acked_at: InstantOf<C>, pending_read: PendingRead<C>) {
+    pub(crate) fn push(&mut self, min_quorum_acked_at: InstantOf, pending_read: PendingRead) {
         let sequence = self.next_sequence;
         self.next_sequence = sequence.checked_add(1).expect("pending read sequence overflow");
 
@@ -55,8 +53,8 @@ where C: RaftTypeConfig
 
     pub(crate) fn drain_expired(
         &mut self,
-        now: InstantOf<C>,
-        mut make_error: impl FnMut(InstantOf<C>) -> LinearizableReadError<C>,
+        now: InstantOf,
+        mut make_error: impl FnMut(InstantOf) -> LinearizableReadError,
     ) {
         while let Some((deadline_key, key)) = self.deadlines.first_key_value() {
             if deadline_key.deadline > now {
@@ -74,7 +72,7 @@ where C: RaftTypeConfig
 
     /// Answer every read whose threshold is exceeded, reporting `applied` as the log id applied by
     /// the state machine now rather than when each read was queued.
-    pub(crate) fn drain_satisfied(&mut self, quorum_acked_at: InstantOf<C>, applied: Option<LogIdOf<C>>) {
+    pub(crate) fn drain_satisfied(&mut self, quorum_acked_at: InstantOf, applied: Option<LogIdOf>) {
         while let Some((key, _)) = self.reads.first_key_value() {
             if key.min_quorum_acked_at >= quorum_acked_at {
                 break;
@@ -94,7 +92,7 @@ where C: RaftTypeConfig
         self.debug_assert_indexes_agree();
     }
 
-    pub(crate) fn drain_all_with_error(&mut self, err: LinearizableReadError<C>) {
+    pub(crate) fn drain_all_with_error(&mut self, err: LinearizableReadError) {
         self.deadlines.clear();
         let pending_reads = std::mem::take(&mut self.reads);
         for pending_read in pending_reads.into_values() {
@@ -102,7 +100,7 @@ where C: RaftTypeConfig
         }
     }
 
-    pub(crate) fn earliest_deadline(&self) -> Option<InstantOf<C>> {
+    pub(crate) fn earliest_deadline(&self) -> Option<InstantOf> {
         let (deadline_key, _) = self.deadlines.first_key_value()?;
         Some(deadline_key.deadline)
     }

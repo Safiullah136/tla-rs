@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::error::Error;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -62,20 +63,19 @@ use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 /// A struct used to represent the raft state which a Raft node needs.
 #[derive(Clone, Debug)]
 #[derive(PartialEq, Eq)]
-pub struct RaftState<C>
-where C: RaftTypeConfig
+pub struct RaftState
 {
     /// The vote state of this node.
-    pub(crate) vote: Leased<VoteOf<C>, InstantOf<C>>,
+    pub(crate) vote: Leased<VoteOf, InstantOf>,
 
     /// All log ids this node has.
-    pub log_ids: LogIdList<CommittedLeaderIdOf<C>>,
+    pub log_ids: LogIdList<CommittedLeaderIdOf>,
 
     /// The latest cluster membership configuration found, in log or in state machine.
-    pub membership_state: MembershipStateOf<C>,
+    pub membership_state: MembershipStateOf,
 
     /// The metadata of the last snapshot.
-    pub snapshot_meta: SnapshotMetaOf<C>,
+    pub snapshot_meta: SnapshotMetaOf,
 
     // --
     // -- volatile fields: they are not persisted.
@@ -85,70 +85,67 @@ where C: RaftTypeConfig
     /// The state of a Raft node, such as Leader or Follower.
     pub server_state: ServerState,
 
-    pub(crate) io_state: Valid<IOState<C>>,
+    pub(crate) io_state: Valid<IOState>,
 
     /// The log id up to which the next time it purges.
     ///
     /// If a log is in use by a replication task, the purge is postponed and is stored in this
     /// field.
-    pub(crate) purge_upto: Option<LogIdOf<C>>,
+    pub(crate) purge_upto: Option<LogIdOf>,
 
     pub(crate) progress_id_gen: SharedIdGenerator,
 }
 
 /// This impl is only for testing, require in the test NodeId has default value.
-impl<C> Default for RaftState<C>
+impl Default for RaftState
 where
-    C: RaftTypeConfig,
-    C::NodeId: Default,
+    <C as crate::ports::openraft::RaftTypeConfig>::NodeId: Default,
 {
     fn default() -> Self {
-        Self::new(C::NodeId::default())
+        Self::new(<C as crate::ports::openraft::RaftTypeConfig>::NodeId::default())
     }
 }
 
-impl<C> LogStateReader<CommittedLeaderIdOf<C>> for RaftState<C>
-where C: RaftTypeConfig
+impl LogStateReader<CommittedLeaderIdOf> for RaftState
 {
-    fn ref_log_id(&self, index: u64) -> Option<RefLogIdOf<'_, C>> {
+    fn ref_log_id(&self, index: u64) -> Option<RefLogIdOf<'_>> {
         self.log_ids.ref_at(index)
     }
 
-    fn last_log_id(&self) -> Option<&LogIdOf<C>> {
+    fn last_log_id(&self) -> Option<&LogIdOf> {
         self.log_ids.last()
     }
 
-    fn committed(&self) -> Option<&LogIdOf<C>> {
+    fn committed(&self) -> Option<&LogIdOf> {
         self.apply_progress().accepted()
     }
 
-    fn io_applied(&self) -> Option<&LogIdOf<C>> {
+    fn io_applied(&self) -> Option<&LogIdOf> {
         self.io_state.applied()
     }
 
-    fn io_snapshot_last_log_id(&self) -> Option<&LogIdOf<C>> {
+    fn io_snapshot_last_log_id(&self) -> Option<&LogIdOf> {
         self.io_state.snapshot()
     }
 
-    fn io_purged(&self) -> Option<&LogIdOf<C>> {
+    fn io_purged(&self) -> Option<&LogIdOf> {
         self.io_state.purged()
     }
 
-    fn snapshot_last_log_id(&self) -> Option<&LogIdOf<C>> {
+    fn snapshot_last_log_id(&self) -> Option<&LogIdOf> {
         self.snapshot_meta.last_log_id.as_ref()
     }
 
-    fn purge_upto(&self) -> Option<&LogIdOf<C>> {
+    fn purge_upto(&self) -> Option<&LogIdOf> {
         self.purge_upto.as_ref()
     }
 
-    fn last_purged_log_id(&self) -> Option<&LogIdOf<C>> {
+    fn last_purged_log_id(&self) -> Option<&LogIdOf> {
         self.log_ids.purged()
     }
 }
 
-impl<C> Validate for RaftState<C>
-where C: RaftTypeConfig
+impl Validate for RaftState
 {
     fn validate(&self) -> Result<(), Box<dyn Error>> {
         if self.log_ids.purged().is_none() {
@@ -175,17 +172,16 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> RaftState<C>
-where C: RaftTypeConfig
+impl RaftState
 {
-    pub(crate) fn new(node_id: C::NodeId) -> Self {
-        let vote = VoteOf::<C>::new_with_default_term(node_id);
+    pub(crate) fn new(node_id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> Self {
+        let vote = VoteOf::new_with_default_term(node_id);
 
         Self {
             vote: Leased::without_last_update(vote),
             log_ids: LogIdList::default(),
             membership_state: MembershipState::default(),
-            snapshot_meta: SnapshotMetaOf::<C>::default(),
+            snapshot_meta: SnapshotMetaOf::default(),
             last_inflight_id: 0,
             server_state: ServerState::default(),
             io_state: Valid::new(IOState::default()),
@@ -195,12 +191,12 @@ where C: RaftTypeConfig
     }
 
     /// Get a reference to the current vote.
-    pub fn vote_ref(&self) -> &VoteOf<C> {
+    pub fn vote_ref(&self) -> &VoteOf {
         self.vote.deref()
     }
 
     /// Return the last updated time of the vote.
-    pub fn vote_last_modified(&self) -> Option<InstantOf<C>> {
+    pub fn vote_last_modified(&self) -> Option<InstantOf> {
         self.vote.last_update()
     }
 
@@ -209,7 +205,7 @@ where C: RaftTypeConfig
     ///
     /// On a node that has not yet received and accepted all committed entries (e.g. a follower
     /// catching up, or just after restart), this may lag [`Self::cluster_committed`].
-    pub fn local_committed(&self) -> Option<&LogIdOf<C>> {
+    pub fn local_committed(&self) -> Option<&LogIdOf> {
         self.apply_progress().accepted()
     }
 
@@ -218,7 +214,7 @@ where C: RaftTypeConfig
     ///
     /// This is the cluster-wide commit, visible to all future leaders. It may be ahead of
     /// [`Self::local_committed`] on a node that has not yet received the corresponding entries.
-    pub fn cluster_committed(&self) -> Option<&LogIdOf<C>> {
+    pub fn cluster_committed(&self) -> Option<&LogIdOf> {
         self.io_state().cluster_committed.value().and_then(|io_id| io_id.last_log_id())
     }
 
@@ -227,7 +223,7 @@ where C: RaftTypeConfig
         since = "0.10.0",
         note = "use `local_committed()` instead, or `cluster_committed()` for the quorum-granted commit"
     )]
-    pub fn committed(&self) -> Option<&LogIdOf<C>> {
+    pub fn committed(&self) -> Option<&LogIdOf> {
         self.local_committed()
     }
 
@@ -239,7 +235,7 @@ where C: RaftTypeConfig
         }
 
         // If it received a request-vote from other node, it is already initialized.
-        if self.vote_ref().leader_id().term() != TermOf::<C>::default() {
+        if self.vote_ref().leader_id().term() != TermOf::default() {
             return true;
         }
 
@@ -249,14 +245,14 @@ where C: RaftTypeConfig
     /// Return the accepted IO request(which are going to be submitted and flushed).
     ///
     /// Such as SaveVote or AppendEntries
-    pub(crate) fn accepted_log_io(&self) -> Option<&IOId<C>> {
+    pub(crate) fn accepted_log_io(&self) -> Option<&IOId> {
         self.log_progress().accepted()
     }
 
     /// Updates the accepted IO, including Vote change or AppendEntries IO.
     ///
     /// Returns the previously accepted value.
-    pub(crate) fn accept_log_io(&mut self, accepted: IOId<C>) -> Option<IOId<C>> {
+    pub(crate) fn accept_log_io(&mut self, accepted: IOId) -> Option<IOId> {
         let curr_accepted = self.log_progress().accepted().cloned();
 
         crate::ports::openraft::shims::tracing::debug!(
@@ -289,7 +285,7 @@ where C: RaftTypeConfig
     /// The log ids in the input has to be continuous.
     pub(crate) fn extend_log_ids_from_same_leader<LID, I>(&mut self, new_log_ids: I)
     where
-        LID: RaftLogId<CommittedLeaderId = CommittedLeaderIdOf<C>>,
+        LID: RaftLogId<CommittedLeaderId = CommittedLeaderIdOf>,
         I: IntoIterator<Item = LID>,
         <I as IntoIterator>::IntoIter: DoubleEndedIterator,
     {
@@ -298,7 +294,7 @@ where C: RaftTypeConfig
 
     pub(crate) fn extend_log_ids<LID, I>(&mut self, new_log_id: I)
     where
-        LID: RaftLogId<CommittedLeaderId = CommittedLeaderIdOf<C>>,
+        LID: RaftLogId<CommittedLeaderId = CommittedLeaderIdOf>,
         I: IntoIterator<Item = LID>,
         <I as IntoIterator>::IntoIter: ExactSizeIterator,
     {
@@ -307,7 +303,7 @@ where C: RaftTypeConfig
 
     /// This method first updates the cluster committed log ID, then uses it to calculate and
     /// update the local committed log ID.
-    pub(crate) fn update_committed(&mut self, cluster_committed: LogIOId<C>) {
+    pub(crate) fn update_committed(&mut self, cluster_committed: LogIOId) {
         crate::ports::openraft::shims::tracing::debug!(
             "{}: leader_committed: {}, my_accepted: {}, my_committed: {}",
             func_name!(),
@@ -331,7 +327,7 @@ where C: RaftTypeConfig
     ///
     /// This method updates the committed log id only if the input is greater than the current
     /// value.
-    pub(crate) fn update_local_committed(&mut self, committed: &Option<LogIdOf<C>>) {
+    pub(crate) fn update_local_committed(&mut self, committed: &Option<LogIdOf>) {
         if committed.as_ref() > self.local_committed() {
             // Safe unwrap(): committed > self.committed(), implies it cannot be None
             self.apply_progress_mut().accept(committed.clone().unwrap());
@@ -339,27 +335,27 @@ where C: RaftTypeConfig
         }
     }
 
-    pub(crate) fn log_progress(&self) -> &IOProgress<IOId<C>> {
+    pub(crate) fn log_progress(&self) -> &IOProgress<IOId> {
         &self.io_state().log_progress
     }
 
-    pub(crate) fn log_progress_mut(&mut self) -> &mut IOProgress<IOId<C>> {
+    pub(crate) fn log_progress_mut(&mut self) -> &mut IOProgress<IOId> {
         &mut self.io_state_mut().log_progress
     }
 
-    pub(crate) fn apply_progress(&self) -> &IOProgress<LogIdOf<C>> {
+    pub(crate) fn apply_progress(&self) -> &IOProgress<LogIdOf> {
         &self.io_state().apply_progress
     }
 
-    pub(crate) fn apply_progress_mut(&mut self) -> &mut IOProgress<LogIdOf<C>> {
+    pub(crate) fn apply_progress_mut(&mut self) -> &mut IOProgress<LogIdOf> {
         &mut self.io_state_mut().apply_progress
     }
 
-    pub(crate) fn snapshot_progress_mut(&mut self) -> &mut IOProgress<LogIdOf<C>> {
+    pub(crate) fn snapshot_progress_mut(&mut self) -> &mut IOProgress<LogIdOf> {
         &mut self.io_state_mut().snapshot
     }
 
-    pub(crate) fn io_state_mut(&mut self) -> &mut IOState<C> {
+    pub(crate) fn io_state_mut(&mut self) -> &mut IOState {
         &mut self.io_state
     }
 
@@ -373,14 +369,14 @@ where C: RaftTypeConfig
     ///
     /// Usually, when a client request is handled, [`RaftState`] is updated and several IO command
     /// is enqueued. And when the IO commands are completed, [`IOState`] is updated.
-    pub(crate) fn io_state(&self) -> &IOState<C> {
+    pub(crate) fn io_state(&self) -> &IOState {
         &self.io_state
     }
 
     /// Find the first entry in the input that does not exist on local raft-log,
     /// by comparing the log id.
     pub(crate) fn first_conflicting_index<Ent>(&self, entries: &[Ent]) -> usize
-    where Ent: RaftEntry<CommittedLeaderId = CommittedLeaderIdOf<C>> {
+    where Ent: RaftEntry<CommittedLeaderId = CommittedLeaderIdOf> {
         let l = entries.len();
 
         for (i, ent) in entries.iter().enumerate() {
@@ -396,7 +392,7 @@ where C: RaftTypeConfig
         l
     }
 
-    pub(crate) fn purge_log(&mut self, upto: &LogIdOf<C>) {
+    pub(crate) fn purge_log(&mut self, upto: &LogIdOf) {
         self.log_ids.purge(upto);
     }
 
@@ -405,7 +401,7 @@ where C: RaftTypeConfig
     /// See [Determine Server State][] for more details about determining the server state.
     ///
     /// [Determine Server State]: crate::ports::openraft::docs::data::vote#vote-and-membership-define-the-server-state
-    pub(crate) fn calc_server_state(&self, id: &C::NodeId) -> ServerState {
+    pub(crate) fn calc_server_state(&self, id: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> ServerState {
         crate::ports::openraft::shims::tracing::debug!(
             "states: contains: {}, is_voter: {}, is_leader: {}, is_leading: {}",
             self.membership_state.contains(id),
@@ -430,7 +426,7 @@ where C: RaftTypeConfig
         }
     }
 
-    pub(crate) fn is_voter(&self, id: &C::NodeId) -> bool {
+    pub(crate) fn is_voter(&self, id: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> bool {
         self.membership_state.is_voter(id)
     }
 
@@ -441,7 +437,7 @@ where C: RaftTypeConfig
     /// more details about determining the server state.
     ///
     /// [Determine Server State]: crate::ports::openraft::docs::data::vote#vote-and-membership-define-the-server-state
-    pub(crate) fn is_leading(&self, id: &C::NodeId) -> bool {
+    pub(crate) fn is_leading(&self, id: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> bool {
         (self.membership_state.contains(id) || self.membership_state.committed().is_voter(id))
             && self.vote.leader_node_id() == id
     }
@@ -454,7 +450,7 @@ where C: RaftTypeConfig
     /// more details about determining the server state.
     ///
     /// [Determine Server State]: crate::ports::openraft::docs::data::vote#vote-and-membership-define-the-server-state
-    pub(crate) fn is_leader(&self, id: &C::NodeId) -> bool {
+    pub(crate) fn is_leader(&self, id: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> bool {
         self.is_leading(id) && self.vote.is_committed()
     }
 
@@ -464,7 +460,7 @@ where C: RaftTypeConfig
     /// for example, node-1 elects node-2 as a Leader, node-2 will become a Leader when receives the
     /// vote.
     /// A Leader established with election using the state in `Engine.candidate`.
-    pub(crate) fn new_leader(&mut self) -> Leader<C, LeaderQuorumSet<C>> {
+    pub(crate) fn new_leader(&mut self) -> Leader<LeaderQuorumSet> {
         let em = self.membership_state.effective().membership();
 
         let last_leader_log_ids = self.log_ids.by_last_leader();
@@ -479,7 +475,7 @@ where C: RaftTypeConfig
     }
 
     /// Build a ForwardToLeader error that contains the leader id and node it knows.
-    pub(crate) fn forward_to_leader(&self) -> ForwardToLeader<C> {
+    pub(crate) fn forward_to_leader(&self) -> ForwardToLeader {
         let vote = self.vote_ref();
 
         if vote.is_committed() {
@@ -491,7 +487,7 @@ where C: RaftTypeConfig
         ForwardToLeader::empty()
     }
 
-    pub(crate) fn new_forward_to_leader(&self, to: C::NodeId) -> ForwardToLeader<C> {
+    pub(crate) fn new_forward_to_leader(&self, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> ForwardToLeader {
         // leader may not step down after being removed from `voters`.
         // It does not have to be a voter, being in membership is just enough
         let node = self.membership_state.effective().get_node(&to);

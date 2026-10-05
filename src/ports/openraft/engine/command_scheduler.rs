@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::batch::Batch;
 use crate::ports::openraft::config::Config;
@@ -15,21 +16,19 @@ use crate::ports::openraft::storage::RaftStateMachine;
 ///
 /// This scheduler optimizes the command queue by batching related operations together,
 /// reducing the number of I/O operations and improving throughput.
-pub(crate) struct CommandScheduler<'a, C, SM = ()>
+pub(crate) struct CommandScheduler<'a, SM = ()>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     config: &'a Config,
-    output: &'a mut EngineOutput<C, SM>,
+    output: &'a mut EngineOutput<SM>,
 }
 
-impl<'a, C, SM> CommandScheduler<'a, C, SM>
+impl<'a, SM> CommandScheduler<'a, SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
-    pub(crate) fn new(config: &'a Config, output: &'a mut EngineOutput<C, SM>) -> Self {
+    pub(crate) fn new(config: &'a Config, output: &'a mut EngineOutput<SM>) -> Self {
         Self { config, output }
     }
 
@@ -94,6 +93,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::ports::openraft::type_config_impl::C;
     use super::CommandScheduler;
     use crate::ports::openraft::batch::Batch;
     use crate::ports::openraft::config::Config;
@@ -121,7 +121,7 @@ mod tests {
     #[test]
     fn test_merge_empty_queue() {
         let config = Config::default();
-        let mut output: EngineOutput<C> = EngineOutput::new(8);
+        let mut output: EngineOutput = EngineOutput::new(8);
         let mut scheduler = CommandScheduler::new(&config, &mut output);
         scheduler.merge_front_append_entries();
         assert!(output.commands.is_empty());
@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn test_merge_single_command() {
         let config = Config::default();
-        let mut output: EngineOutput<C> = EngineOutput::new(8);
+        let mut output: EngineOutput = EngineOutput::new(8);
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
             entries: Batch::of([blank_ent::<UTConfig>(1, 0, 1)]),
@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn test_merge_front_not_append_entries() {
         let config = Config::default();
-        let mut output: EngineOutput<C> = EngineOutput::new(8);
+        let mut output: EngineOutput = EngineOutput::new(8);
         output.push_command(Command::SaveVote { vote: Vote::new(1, 0) });
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn test_merge_consecutive_same_vote() {
         let config = Config::default();
-        let mut output: EngineOutput<C> = EngineOutput::new(8);
+        let mut output: EngineOutput = EngineOutput::new(8);
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
             entries: Batch::of([blank_ent::<UTConfig>(1, 0, 1)]),
@@ -185,7 +185,7 @@ mod tests {
     #[test]
     fn test_merge_stops_at_different_vote() {
         let config = Config::default();
-        let mut output: EngineOutput<C> = EngineOutput::new(8);
+        let mut output: EngineOutput = EngineOutput::new(8);
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
             entries: Batch::of([blank_ent::<UTConfig>(1, 0, 1)]),
@@ -204,7 +204,7 @@ mod tests {
     #[test]
     fn test_merge_stops_at_non_append_entries() {
         let config = Config::default();
-        let mut output: EngineOutput<C> = EngineOutput::new(8);
+        let mut output: EngineOutput = EngineOutput::new(8);
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
             entries: Batch::of([blank_ent::<UTConfig>(1, 0, 1)]),
@@ -235,7 +235,7 @@ mod tests {
     fn test_merge_stops_at_max_entries() {
         // Limit to 3 entries: first command has 2, second has 1, third would exceed
         let config = config_with_max_append(3);
-        let mut output: EngineOutput<C> = EngineOutput::new(8);
+        let mut output: EngineOutput = EngineOutput::new(8);
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
             entries: Batch::of([blank_ent::<UTConfig>(1, 0, 1), blank_ent::<UTConfig>(1, 0, 2)]),

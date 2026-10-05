@@ -13,7 +13,7 @@ use crate::ports::openraft::type_config::alias::NodeIdOf;
 use crate::ports::openraft::type_config::alias::NodeOf;
 
 /// The quorum set type used by `Leader`.
-pub(crate) type LeaderQuorumSet<C> = Arc<Membership<NodeIdOf<C>, NodeOf<C>>>;
+pub(crate) type LeaderQuorumSet = Arc<Membership<NodeIdOf, NodeOf>>;
 
-pub(crate) type LeaderState<C> = Option<Box<Leader<C, LeaderQuorumSet<C>>>>;
-pub(crate) type CandidateState<C> = Option<Candidate<C, LeaderQuorumSet<C>>>;
+pub(crate) type LeaderState = Option<Box<Leader<LeaderQuorumSet>>>;
+pub(crate) type CandidateState = Option<Candidate<LeaderQuorumSet>>;

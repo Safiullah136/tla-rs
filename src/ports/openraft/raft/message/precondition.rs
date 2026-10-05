@@ -23,15 +23,14 @@ use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 /// and the operation fails with [`PreconditionFailed`].
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
-pub enum Precondition<C>
-where C: RaftTypeConfig
+pub enum Precondition
 {
     /// Require `committed_leader_id` to still be the established leader.
     ///
     /// Satisfied only when this node's vote is committed and elects exactly `committed_leader_id`.
     /// A node whose vote is not yet committed has no established leader and never satisfies it.
     CommittedLeaderId {
-        committed_leader_id: CommittedLeaderIdOf<C>,
+        committed_leader_id: CommittedLeaderIdOf,
     },
 
     /// Require the last log id to be exactly `last_log_id`, where `None` means an empty log.
@@ -39,7 +38,7 @@ where C: RaftTypeConfig
     /// The last log entry may be uncommitted, and an uncommitted tail is reverted when a new
     /// leader is elected without having seen it. Satisfying this condition therefore does not
     /// guarantee the matched entry survives.
-    LastLogId { last_log_id: Option<LogIdOf<C>> },
+    LastLogId { last_log_id: Option<LogIdOf> },
 
     /// Require the effective membership to be the one stored at `last_membership_log_id`, where
     /// `None` means no membership log has been appended.
@@ -51,14 +50,13 @@ where C: RaftTypeConfig
     /// The effective membership may itself be uncommitted, and an uncommitted membership log is
     /// reverted when a new leader is elected without having seen it. Satisfying this condition
     /// therefore does not guarantee the matched membership survives.
-    LastMembershipLogId { last_membership_log_id: Option<LogIdOf<C>> },
+    LastMembershipLogId { last_membership_log_id: Option<LogIdOf> },
 }
 
-impl<C> Precondition<C>
-where C: RaftTypeConfig
+impl Precondition
 {
     /// Return `Ok(())` if `state` satisfies this condition, otherwise the mismatch it found.
-    pub fn ensure_satisfied(&self, state: &RaftState<C>) -> Result<(), PreconditionFailed<C>> {
+    pub fn ensure_satisfied(&self, state: &RaftState) -> Result<(), PreconditionFailed> {
         match self {
             Precondition::CommittedLeaderId { committed_leader_id } => {
                 let actual = state.vote_ref().try_to_committed_leader_id();
@@ -97,8 +95,7 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> fmt::Display for Precondition<C>
-where C: RaftTypeConfig
+impl fmt::Display for Precondition
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

@@ -25,8 +25,7 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 /// inflight data.
 #[derive(Clone, Debug)]
 #[derive(PartialEq, Eq)]
-pub(crate) enum Inflight<C>
-where C: RaftTypeConfig
+pub(crate) enum Inflight
 {
     None,
 
@@ -36,7 +35,7 @@ where C: RaftTypeConfig
     /// probes and the leader's local progress update, which acknowledges the entire range
     /// immediately.
     Probe {
-        log_id_range: LogIdRange<C>,
+        log_id_range: LogIdRange,
         inflight_id: InflightId,
     },
 
@@ -46,7 +45,7 @@ where C: RaftTypeConfig
     /// open-ended streaming replication. The `prev` advances as logs are
     /// acknowledged by the follower.
     LogsSince {
-        prev: Option<LogIdOf<C>>,
+        prev: Option<LogIdOf>,
         inflight_id: InflightId,
     },
 
@@ -56,15 +55,13 @@ where C: RaftTypeConfig
     },
 }
 
-impl<C> Copy for Inflight<C>
+impl Copy for Inflight
 where
-    C: RaftTypeConfig,
-    LogIdOf<C>: Copy,
+    LogIdOf: Copy,
 {
 }
 
-impl<C> Validate for Inflight<C>
-where C: RaftTypeConfig
+impl Validate for Inflight
 {
     fn validate(&self) -> Result<(), Box<dyn Error>> {
         match self {
@@ -76,8 +73,7 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> Display for Inflight<C>
-where C: RaftTypeConfig
+impl Display for Inflight
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -94,11 +90,10 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> Inflight<C>
-where C: RaftTypeConfig
+impl Inflight
 {
     /// Create inflight state for probing a matching log id.
-    pub(crate) fn probe(prev: Option<LogIdOf<C>>, last: Option<LogIdOf<C>>, inflight_id: InflightId) -> Self {
+    pub(crate) fn probe(prev: Option<LogIdOf>, last: Option<LogIdOf>, inflight_id: InflightId) -> Self {
         #![allow(clippy::nonminimal_bool)]
         if !(prev < last) {
             Self::None
@@ -117,7 +112,7 @@ where C: RaftTypeConfig
 
     /// Create inflight state for streaming logs after a given log id.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn logs_since(prev: Option<LogIdOf<C>>, inflight_id: InflightId) -> Self {
+    pub(crate) fn logs_since(prev: Option<LogIdOf>, inflight_id: InflightId) -> Self {
         Self::LogsSince { prev, inflight_id }
     }
 
@@ -174,7 +169,7 @@ where C: RaftTypeConfig
     /// reports no longer holds.
     ///
     /// [`Updater::update_conflicting`]: crate::ports::openraft::progress::entry::update::Updater::update_conflicting
-    pub(crate) fn ack(&mut self, upto: Option<LogIdOf<C>>, from_inflight_id: InflightId) -> bool {
+    pub(crate) fn ack(&mut self, upto: Option<LogIdOf>, from_inflight_id: InflightId) -> bool {
         match self {
             Inflight::None => false,
             Inflight::Probe {

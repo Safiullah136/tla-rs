@@ -6,6 +6,7 @@
 
 //! Callbacks used by Storage API
 
+use crate::ports::openraft::type_config_impl::C;
 use std::io;
 
 use crate::ports::openraft::RaftTypeConfig;
@@ -19,13 +20,12 @@ use crate::ports::openraft::type_config::async_runtime::watch::WatchSender;
 
 /// Type alias for log flush callback (deprecated).
 #[deprecated(since = "0.10.0", note = "Use `IOFlushed` instead")]
-pub type LogFlushed<C> = IOFlushed<C>;
+pub type LogFlushed = IOFlushed;
 
 /// A callback for completion of io operation to [`RaftLogStorage`].
 ///
 /// [`RaftLogStorage`]: `crate::ports::openraft::storage::RaftLogStorage`
-pub enum IOFlushed<C>
-where C: RaftTypeConfig
+pub enum IOFlushed
 {
     /// A placeholder that does nothing when `io_completed` is called.
     ///
@@ -33,30 +33,28 @@ where C: RaftTypeConfig
     Noop,
 
     /// A callback that sends a notification through a channel when IO completes.
-    Notify(IOFlushedNotify<C>),
+    Notify(IOFlushedNotify),
 
     /// A simple signal that notifies completion with just the result status.
     ///
     /// This is used when only completion notification is needed without log ID
     /// or other detailed information. It propagates the IO result (success or error).
-    Signal(OneshotSenderOf<C, Result<(), io::Error>>),
+    Signal(OneshotSenderOf<Result<(), io::Error>>),
 }
 
 /// Inner struct holding the notification data for [`IOFlushed::Notify`].
 ///
 /// This struct is public but has private fields, preventing external construction.
-pub struct IOFlushedNotify<C>
-where C: RaftTypeConfig
+pub struct IOFlushedNotify
 {
     /// The IO ID to send when the IO completes.
-    io_id: IOId<C>,
+    io_id: IOId,
 
     /// The channel to send the IO completion result through.
-    tx: WatchSenderOf<C, Result<IOId<C>, StorageError<C>>>,
+    tx: WatchSenderOf<Result<IOId, StorageError>>,
 }
 
-impl<C> IOFlushed<C>
-where C: RaftTypeConfig
+impl IOFlushed
 {
     /// Create a no-op callback that does nothing when `io_completed` is called.
     pub fn noop() -> Self {
@@ -66,11 +64,11 @@ where C: RaftTypeConfig
     /// Create a signal callback that sends the IO result when complete.
     ///
     /// This is used for simpler use cases where only success/failure is needed.
-    pub fn signal(tx: OneshotSenderOf<C, Result<(), io::Error>>) -> Self {
+    pub fn signal(tx: OneshotSenderOf<Result<(), io::Error>>) -> Self {
         Self::Signal(tx)
     }
 
-    pub(crate) fn new(io_id: IOId<C>, tx: WatchSenderOf<C, Result<IOId<C>, StorageError<C>>>) -> Self {
+    pub(crate) fn new(io_id: IOId, tx: WatchSenderOf<Result<IOId, StorageError>>) -> Self {
         Self::Notify(IOFlushedNotify { io_id, tx })
     }
 
@@ -139,7 +137,7 @@ where C: RaftTypeConfig
     }
 
     /// Figure out the error subject and verb from the IO ID.
-    fn make_storage_error(io_id: &IOId<C>, e: io::Error) -> StorageError<C> {
+    fn make_storage_error(io_id: &IOId, e: io::Error) -> StorageError {
         crate::ports::openraft::shims::tracing::error!("io_completed: IOFlushed error: {}, while flushing IO: {}", e, io_id);
 
         let subject = io_id.subject();
@@ -149,20 +147,18 @@ where C: RaftTypeConfig
 }
 
 /// A oneshot callback for completion of applying logs to the state machine.
-pub struct LogApplied<C>
-where C: RaftTypeConfig
+pub struct LogApplied
 {
-    last_log_id: LogIdOf<C>,
-    tx: OneshotSenderOf<C, Result<(LogIdOf<C>, Vec<C::R>), StorageError<C>>>,
+    last_log_id: LogIdOf,
+    tx: OneshotSenderOf<Result<(LogIdOf, Vec<<C as crate::ports::openraft::RaftTypeConfig>::R>), StorageError>>,
 }
 
-impl<C> LogApplied<C>
-where C: RaftTypeConfig
+impl LogApplied
 {
     #[allow(dead_code)]
     pub(crate) fn new(
-        last_log_id: LogIdOf<C>,
-        tx: OneshotSenderOf<C, Result<(LogIdOf<C>, Vec<C::R>), StorageError<C>>>,
+        last_log_id: LogIdOf,
+        tx: OneshotSenderOf<Result<(LogIdOf, Vec<<C as crate::ports::openraft::RaftTypeConfig>::R>), StorageError>>,
     ) -> Self {
         Self { last_log_id, tx }
     }
@@ -171,7 +167,7 @@ where C: RaftTypeConfig
     ///
     /// It will be called when the log is successfully applied to the state machine or an error
     /// occurs.
-    pub fn completed(self, result: Result<Vec<C::R>, StorageError<C>>) {
+    pub fn completed(self, result: Result<Vec<<C as crate::ports::openraft::RaftTypeConfig>::R>, StorageError>) {
         let res = match result {
             Ok(x) => {
                 crate::ports::openraft::shims::tracing::debug!("LogApplied up to {}", self.last_log_id);

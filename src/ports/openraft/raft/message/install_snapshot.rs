@@ -31,10 +31,9 @@ use crate::ports::openraft::type_config::alias::VoteOf;
             Add `openraft-legacy` to your dependencies and use \
             `openraft_legacy::network_v1::InstallSnapshotRequest` instead."
 )]
-pub struct InstallSnapshotRequest<C>
-where C: RaftTypeConfig
+pub struct InstallSnapshotRequest
 {
-    _p: PhantomData<C>,
+    _p: PhantomData<()>,
 }
 
 /// **REMOVED**: Use `openraft_legacy::network_v1::InstallSnapshotResponse` instead.
@@ -59,24 +58,23 @@ where C: RaftTypeConfig
             Add `openraft-legacy` to your dependencies and use \
             `openraft_legacy::network_v1::InstallSnapshotResponse` instead."
 )]
-pub struct InstallSnapshotResponse<C>
-where C: RaftTypeConfig
+pub struct InstallSnapshotResponse
 {
-    _p: PhantomData<C>,
+    _p: PhantomData<()>,
 }
 
 /// The response to `Raft::install_full_snapshot` API.
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub struct SnapshotResponse<C: RaftTypeConfig> {
+pub struct SnapshotResponse {
     /// The responder's current vote.
-    pub vote: VoteOf<C>,
+    pub vote: VoteOf,
 }
 
-impl<C: RaftTypeConfig> SnapshotResponse<C> {
+impl SnapshotResponse {
     /// Create a new snapshot response with the given vote.
-    pub fn new(vote: VoteOf<C>) -> Self {
+    pub fn new(vote: VoteOf) -> Self {
         Self { vote }
     }
 }
@@ -84,7 +82,7 @@ impl<C: RaftTypeConfig> SnapshotResponse<C> {
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
-impl<C: RaftTypeConfig> std::fmt::Display for SnapshotResponse<C> {
+impl std::fmt::Display for SnapshotResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // install_snapshot.rs:66
         write!(f, "SnapshotResponse{{vote:{}}}", self.vote)

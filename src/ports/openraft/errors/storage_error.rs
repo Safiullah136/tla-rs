@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::fmt;
 
 use crate::ports::openraft::RaftTypeConfig;
@@ -12,21 +13,19 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::type_config::alias::SnapshotSignatureOf;
 
 /// Convert error to StorageError::IO();
-pub trait ToStorageResult<C, T>
-where C: RaftTypeConfig
+pub trait ToStorageResult<T>
 {
     /// Convert `Result<T, E>` to `Result<T, StorageError>`
     ///
     /// `f` provides error context for building the StorageError.
-    fn sto_res<F>(self, f: F) -> Result<T, StorageError<C>>
-    where F: FnOnce() -> (ErrorSubject<C>, ErrorVerb);
+    fn sto_res<F>(self, f: F) -> Result<T, StorageError>
+    where F: FnOnce() -> (ErrorSubject, ErrorVerb);
 }
 
-impl<C, T> ToStorageResult<C, T> for Result<T, std::io::Error>
-where C: RaftTypeConfig
+impl<T> ToStorageResult<T> for Result<T, std::io::Error>
 {
-    fn sto_res<F>(self, f: F) -> Result<T, StorageError<C>>
-    where F: FnOnce() -> (ErrorSubject<C>, ErrorVerb) {
+    fn sto_res<F>(self, f: F) -> Result<T, StorageError>
+    where F: FnOnce() -> (ErrorSubject, ErrorVerb) {
         match self {
             Ok(x) => Ok(x),
             Err(e) => {
@@ -41,8 +40,7 @@ where C: RaftTypeConfig
 /// The subject of a storage error, indicating what operation or component failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub enum ErrorSubject<C>
-where C: RaftTypeConfig
+pub enum ErrorSubject
 {
     /// A general storage error
     Store,
@@ -54,19 +52,19 @@ where C: RaftTypeConfig
     Logs,
 
     /// Error about a single log entry
-    Log(LogIdOf<C>),
+    Log(LogIdOf),
 
     /// Error about a single log entry without knowing the log term.
     LogIndex(u64),
 
     /// Error happened when applying a log entry
-    Apply(LogIdOf<C>),
+    Apply(LogIdOf),
 
     /// Error that happened when operating state machine.
     StateMachine,
 
     /// Error that happened when operating snapshots.
-    Snapshot(Option<SnapshotSignatureOf<C>>),
+    Snapshot(Option<SnapshotSignatureOf>),
 
     /// No specific subject for this error.
     None,
@@ -96,27 +94,25 @@ impl fmt::Display for ErrorVerb {
 
 /// Backward compatible with old application using `StorageIOError`
 #[deprecated(note = "use StorageError instead", since = "0.10.0")]
-pub type StorageIOError<C> = StorageError<C>;
+pub type StorageIOError = StorageError;
 
-impl<C> StorageError<C>
-where C: RaftTypeConfig
+impl StorageError
 {
     /// Backward compatible with old form `StorageError::IO{ source: StorageError }`
     #[deprecated(note = "no need to call this method", since = "0.10.0")]
-    pub fn into_io(self) -> Option<StorageError<C>> {
+    pub fn into_io(self) -> Option<StorageError> {
         Some(self)
     }
 
     /// Create a StorageError from a std::io::Error.
-    pub fn from_io_error(subject: ErrorSubject<C>, verb: ErrorVerb, io_error: std::io::Error) -> Self {
+    pub fn from_io_error(subject: ErrorSubject, verb: ErrorVerb, io_error: std::io::Error) -> Self {
         StorageError::new(subject, verb, C::err_from_error(&io_error))
     }
 }
 
-impl<C> From<StorageError<C>> for std::io::Error
-where C: RaftTypeConfig
+impl From<StorageError> for std::io::Error
 {
-    fn from(e: StorageError<C>) -> Self {
+    fn from(e: StorageError) -> Self {
         std::io::Error::other(e.to_string())
     }
 }
@@ -128,97 +124,94 @@ where C: RaftTypeConfig
 /// further damage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub struct StorageError<C>
-where C: RaftTypeConfig
+pub struct StorageError
 {
-    subject: ErrorSubject<C>,
+    subject: ErrorSubject,
     verb: ErrorVerb,
-    source: C::ErrorSource,
+    source: <C as crate::ports::openraft::RaftTypeConfig>::ErrorSource,
 }
 
-impl<C> fmt::Display for StorageError<C>
-where C: RaftTypeConfig
+impl fmt::Display for StorageError
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "when {:?} {:?}: {}", self.verb, self.subject, self.source)
     }
 }
 
-impl<C> StorageError<C>
-where C: RaftTypeConfig
+impl StorageError
 {
     /// Create a new StorageError.
-    pub fn new(subject: ErrorSubject<C>, verb: ErrorVerb, source: C::ErrorSource) -> Self {
+    pub fn new(subject: ErrorSubject, verb: ErrorVerb, source: <C as crate::ports::openraft::RaftTypeConfig>::ErrorSource) -> Self {
         Self { subject, verb, source }
     }
 
     /// Create an error for writing a log entry.
-    pub fn write_log_entry(log_id: LogIdOf<C>, source: C::ErrorSource) -> Self {
+    pub fn write_log_entry(log_id: LogIdOf, source: <C as crate::ports::openraft::RaftTypeConfig>::ErrorSource) -> Self {
         Self::new(ErrorSubject::Log(log_id), ErrorVerb::Write, source)
     }
 
     /// Create an error for reading a log entry at an index.
-    pub fn read_log_at_index(log_index: u64, source: C::ErrorSource) -> Self {
+    pub fn read_log_at_index(log_index: u64, source: <C as crate::ports::openraft::RaftTypeConfig>::ErrorSource) -> Self {
         Self::new(ErrorSubject::LogIndex(log_index), ErrorVerb::Read, source)
     }
 
     /// Create an error for reading a log entry.
-    pub fn read_log_entry(log_id: LogIdOf<C>, source: C::ErrorSource) -> Self {
+    pub fn read_log_entry(log_id: LogIdOf, source: <C as crate::ports::openraft::RaftTypeConfig>::ErrorSource) -> Self {
         Self::new(ErrorSubject::Log(log_id), ErrorVerb::Read, source)
     }
 
     /// Create an error for writing multiple log entries.
-    pub fn write_logs(source: C::ErrorSource) -> Self {
+    pub fn write_logs(source: <C as crate::ports::openraft::RaftTypeConfig>::ErrorSource) -> Self {
         Self::new(ErrorSubject::Logs, ErrorVerb::Write, source)
     }
 
     /// Create an error for reading multiple log entries.
-    pub fn read_logs(source: C::ErrorSource) -> Self {
+    pub fn read_logs(source: <C as crate::ports::openraft::RaftTypeConfig>::ErrorSource) -> Self {
         Self::new(ErrorSubject::Logs, ErrorVerb::Read, source)
     }
 
     /// Create an error for writing vote state.
-    pub fn write_vote(source: C::ErrorSource) -> Self {
+    pub fn write_vote(source: <C as crate::ports::openraft::RaftTypeConfig>::ErrorSource) -> Self {
         Self::new(ErrorSubject::Vote, ErrorVerb::Write, source)
     }
 
     /// Create an error for reading vote state.
-    pub fn read_vote(source: C::ErrorSource) -> Self {
+    pub fn read_vote(source: <C as crate::ports::openraft::RaftTypeConfig>::ErrorSource) -> Self {
         Self::new(ErrorSubject::Vote, ErrorVerb::Read, source)
     }
 
     /// Create an error for applying a log entry to the state machine.
-    pub fn apply(log_id: LogIdOf<C>, source: C::ErrorSource) -> Self {
+    pub fn apply(log_id: LogIdOf, source: <C as crate::ports::openraft::RaftTypeConfig>::ErrorSource) -> Self {
         Self::new(ErrorSubject::Apply(log_id), ErrorVerb::Write, source)
     }
 
     /// Create an error for writing to the state machine.
-    pub fn write_state_machine(source: C::ErrorSource) -> Self {
+    pub fn write_state_machine(source: <C as crate::ports::openraft::RaftTypeConfig>::ErrorSource) -> Self {
         Self::new(ErrorSubject::StateMachine, ErrorVerb::Write, source)
     }
 
     /// Create an error for reading from the state machine.
-    pub fn read_state_machine(source: C::ErrorSource) -> Self {
+    pub fn read_state_machine(source: <C as crate::ports::openraft::RaftTypeConfig>::ErrorSource) -> Self {
         Self::new(ErrorSubject::StateMachine, ErrorVerb::Read, source)
     }
 
     /// Create an error for writing a snapshot.
-    pub fn write_snapshot(signature: Option<SnapshotSignatureOf<C>>, source: C::ErrorSource) -> Self {
+    pub fn write_snapshot(signature: Option<SnapshotSignatureOf>, source: <C as crate::ports::openraft::RaftTypeConfig>::ErrorSource) -> Self {
         Self::new(ErrorSubject::Snapshot(signature), ErrorVerb::Write, source)
     }
 
     /// Create an error for reading a snapshot.
-    pub fn read_snapshot(signature: Option<SnapshotSignatureOf<C>>, source: C::ErrorSource) -> Self {
+    pub fn read_snapshot(signature: Option<SnapshotSignatureOf>, source: <C as crate::ports::openraft::RaftTypeConfig>::ErrorSource) -> Self {
         Self::new(ErrorSubject::Snapshot(signature), ErrorVerb::Read, source)
     }
 
     /// General read error
-    pub fn read(source: C::ErrorSource) -> Self {
+    pub fn read(source: <C as crate::ports::openraft::RaftTypeConfig>::ErrorSource) -> Self {
         Self::new(ErrorSubject::Store, ErrorVerb::Read, source)
     }
 
     /// General write error
-    pub fn write(source: C::ErrorSource) -> Self {
+    pub fn write(source: <C as crate::ports::openraft::RaftTypeConfig>::ErrorSource) -> Self {
         Self::new(ErrorSubject::Store, ErrorVerb::Write, source)
     }
 }
@@ -292,4 +285,4 @@ mod tests {
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
-impl<C> std::error::Error for StorageError<C> where C: RaftTypeConfig {}
+impl std::error::Error for StorageError{}

@@ -64,6 +64,7 @@ pub mod membership;
 pub mod raft;
 pub mod storage;
 pub mod type_config;
+pub mod type_config_impl; // [O2, T4] the one type configuration
 pub mod vote;
 
 pub mod batch;

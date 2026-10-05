@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::sync::Arc;
 
 use crate::ports::openraft::shims::display_more::DisplayOptionExt;
@@ -49,28 +50,26 @@ mod update_committed_membership_test;
 /// Receive replication request and deal with them.
 ///
 /// It mainly implements the logic of a follower/learner
-pub(crate) struct FollowingHandler<'x, C, SM = ()>
+pub(crate) struct FollowingHandler<'x, SM = ()>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     /// The Leader this Acceptor (Follower/Leaner) currently following.
-    pub(crate) leader_vote: CommittedVoteOf<C>,
+    pub(crate) leader_vote: CommittedVoteOf,
 
-    pub(crate) config: &'x mut EngineConfig<C>,
-    pub(crate) state: &'x mut RaftState<C>,
-    pub(crate) output: &'x mut EngineOutput<C, SM>,
+    pub(crate) config: &'x mut EngineConfig,
+    pub(crate) state: &'x mut RaftState,
+    pub(crate) output: &'x mut EngineOutput<SM>,
 }
 
-impl<C, SM> FollowingHandler<'_, C, SM>
+impl<SM> FollowingHandler<'_, SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     /// Append entries to follower/learner.
     ///
     /// Also clean conflicting entries and update membership state.
-    pub(crate) fn append_entries(&mut self, prev_log_id: Option<LogIdOf<C>>, mut entries: Vec<C::Entry>) {
+    pub(crate) fn append_entries(&mut self, prev_log_id: Option<LogIdOf>, mut entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>) {
         crate::ports::openraft::shims::tracing::debug!(
             "{}: local last_log_id: {}, request: prev_log_id: {}, entries: {}",
             func_name!(),
@@ -124,8 +123,8 @@ where
     /// If not, truncate the local log and return an error.
     pub(crate) fn ensure_log_consecutive(
         &mut self,
-        prev_log_id: Option<&LogIdOf<C>>,
-    ) -> Result<(), RejectAppendEntries<C>> {
+        prev_log_id: Option<&LogIdOf>,
+    ) -> Result<(), RejectAppendEntries> {
         if let Some(prev) = prev_log_id {
         if !self.state.has_log_id(prev) {
             let local = self.state.get_log_id(prev.index());
@@ -151,7 +150,7 @@ where
     /// - conflicting entries are deleted.
     ///
     /// Membership config changes are also detected and applied here.
-    pub(crate) fn do_append_entries(&mut self, entries: Vec<C::Entry>) {
+    pub(crate) fn do_append_entries(&mut self, entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>) {
         debug_assert!(!entries.is_empty());
         debug_assert_eq!(entries[0].index(), self.state.log_ids.last().next_index(),);
         debug_assert!(Some(entries[0].ref_log_id()) > self.state.log_ids.last_ref());
@@ -193,8 +192,8 @@ where
 
     /// Append membership log if membership config entries are found, after appending entries to
     /// log.
-    fn append_membership<'a>(&mut self, entries: impl DoubleEndedIterator<Item = &'a C::Entry>)
-    where C::Entry: 'a {
+    fn append_membership<'a>(&mut self, entries: impl DoubleEndedIterator<Item = &'a <C as crate::ports::openraft::RaftTypeConfig>::Entry>)
+    where <C as crate::ports::openraft::RaftTypeConfig>::Entry: 'a {
         let memberships = Self::last_two_memberships(entries);
         if memberships.is_empty() {
             return;
@@ -213,7 +212,7 @@ where
     }
 
     /// Install into the membership state the membership config carried by a snapshot.
-    fn membership_install_snapshot(&mut self, membership: StoredMembershipOf<C>, snapshot_last_log_index: u64) {
+    fn membership_install_snapshot(&mut self, membership: StoredMembershipOf, snapshot_last_log_index: u64) {
         crate::ports::openraft::shims::tracing::debug!("install membership from snapshot: {}", membership);
 
         let m = Arc::new(membership);
@@ -241,7 +240,7 @@ where
     ///   until the condition is satisfied (`RaftCore` receives a `Notification`).
     /// - Otherwise `None` if the snapshot will not be installed (e.g., if it is not newer than the
     ///   current state).
-    pub(crate) fn install_full_snapshot(&mut self, snapshot: SmSnapshotOf<C, SM>) -> Option<Condition<C>> {
+    pub(crate) fn install_full_snapshot(&mut self, snapshot: SmSnapshotOf<SM>) -> Option<Condition> {
         let meta = &snapshot.meta;
         crate::ports::openraft::shims::tracing::info!("install full snapshot, meta: {:?}", meta);
 
@@ -324,14 +323,14 @@ where
     ///
     /// A follower/learner reverts the effective membership to the previous one
     /// when conflicting logs are found.
-    fn last_two_memberships<'a>(entries: impl DoubleEndedIterator<Item = &'a C::Entry>) -> Vec<StoredMembershipOf<C>>
-    where C::Entry: 'a {
+    fn last_two_memberships<'a>(entries: impl DoubleEndedIterator<Item = &'a <C as crate::ports::openraft::RaftTypeConfig>::Entry>) -> Vec<StoredMembershipOf>
+    where <C as crate::ports::openraft::RaftTypeConfig>::Entry: 'a {
         let mut memberships = vec![];
 
         // Find the last 2 membership config entries: the committed and the effective.
         for ent in entries.rev() {
             if let Some(m) = ent.get_membership() {
-                memberships.insert(0, StoredMembershipOf::<C>::new(Some(ent.log_id()), m));
+                memberships.insert(0, StoredMembershipOf::new(Some(ent.log_id()), m));
                 if memberships.len() == 2 {
                     break;
                 }
@@ -341,15 +340,15 @@ where
         memberships
     }
 
-    fn log_handler(&mut self) -> LogHandler<'_, C, SM> {
+    fn log_handler(&mut self) -> LogHandler<'_, SM> {
         LogHandler::new(self.config, self.state, self.output)
     }
 
-    fn snapshot_handler(&mut self) -> SnapshotHandler<'_, '_, C, SM> {
+    fn snapshot_handler(&mut self) -> SnapshotHandler<'_, '_, SM> {
         SnapshotHandler::new(self.state, self.output)
     }
 
-    fn server_state_handler(&mut self) -> ServerStateHandler<'_, C> {
+    fn server_state_handler(&mut self) -> ServerStateHandler<'_> {
         ServerStateHandler::new(self.config, self.state)
     }
 }

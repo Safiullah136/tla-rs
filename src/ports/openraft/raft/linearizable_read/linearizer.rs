@@ -5,6 +5,7 @@
 //! read admission constructs it (`Linearizer::new`) and the read queue completes
 //! it (`with_applied`); those are copied verbatim from `linearizer.rs:33-70`
 //! (`#[since]` attributes dropped).
+use crate::ports::openraft::type_config_impl::C;
 use std::ops::Deref;
 
 use crate::ports::openraft::RaftTypeConfig;
@@ -14,32 +15,29 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 
 #[must_use = "call `try_await_ready()` to ensure linearizability"]
 #[derive(Debug, Clone)]
-pub struct Linearizer<C>
-where C: RaftTypeConfig
+pub struct Linearizer
 {
-    state: LinearizeState<C>,
+    state: LinearizeState,
 }
 
-impl<C> Deref for Linearizer<C>
-where C: RaftTypeConfig
+impl Deref for Linearizer
 {
-    type Target = LinearizeState<C>;
+    type Target = LinearizeState;
 
     fn deref(&self) -> &Self::Target {
         &self.state
     }
 }
 
-impl<C> Linearizer<C>
-where C: RaftTypeConfig
+impl Linearizer
 {
-    pub fn new(node_id: C::NodeId, read_log_id: ReadLogId<C>, applied: Option<LogIdOf<C>>) -> Self {
+    pub fn new(node_id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, read_log_id: ReadLogId, applied: Option<LogIdOf>) -> Self {
         Self {
             state: LinearizeState::new(node_id, read_log_id, applied),
         }
     }
 
-    pub(crate) fn with_applied(self, applied: Option<LogIdOf<C>>) -> Self {
+    pub(crate) fn with_applied(self, applied: Option<LogIdOf>) -> Self {
         let node_id = self.state.node_id().clone();
         let state = self.state.with_applied(node_id, applied);
         Self { state }

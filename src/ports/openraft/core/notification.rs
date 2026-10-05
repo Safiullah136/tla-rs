@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::fmt;
 
 use crate::ports::openraft::shims::display_more::DisplayOptionExt;
@@ -24,17 +25,16 @@ use crate::ports::openraft::type_config::alias::UncommittedVoteOf;
 use crate::ports::openraft::type_config::alias::VoteOf;
 
 /// A message coming from the internal components.
-pub(crate) enum Notification<C>
-where C: RaftTypeConfig
+pub(crate) enum Notification
 {
     VoteResponse {
-        target: C::NodeId,
-        resp: VoteResponse<C>,
+        target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
+        resp: VoteResponse,
 
         /// The candidate that sent the vote request.
         ///
         /// A vote identifies a unique server state.
-        candidate_vote: UncommittedVoteOf<C>,
+        candidate_vote: UncommittedVoteOf,
     },
 
     /// Response to a Pre-Vote request sent by a pre-candidate.
@@ -42,38 +42,38 @@ where C: RaftTypeConfig
     /// Unlike [`VoteResponse`](Self::VoteResponse), receiving this does not change any persistent
     /// state; it only advances the pre-vote tally that decides whether to start a real election.
     PreVoteResponse {
-        target: C::NodeId,
-        resp: VoteResponse<C>,
+        target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
+        resp: VoteResponse,
 
         /// The pre-candidate vote (the hypothetical next-term vote) this response answers.
-        candidate_vote: UncommittedVoteOf<C>,
+        candidate_vote: UncommittedVoteOf,
     },
 
     /// A Leader sees a higher `vote` when replicating.
     HigherVote {
         /// The ID of the target node from which the new term was observed.
-        target: C::NodeId,
+        target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
 
         /// The higher vote observed.
-        higher: VoteOf<C>,
+        higher: VoteOf,
 
         /// The Leader that sent the replication request.
-        leader_vote: CommittedVoteOf<C>,
+        leader_vote: CommittedVoteOf,
     },
 
     /// [`StorageError`] error has taken place locally(not on remote node),
     /// and [`RaftCore`](`crate::ports::openraft::core::RaftCore`) needs to shutdown.
-    StorageError { error: StorageError<C> },
+    StorageError { error: StorageError },
 
     /// Completion of an IO operation to local store.
-    LocalIO { io_id: IOId<C> },
+    LocalIO { io_id: IOId },
 
     /// Result of executing a command sent from network worker.
     ReplicationProgress {
         /// Identifies the replication stream that produced this progress.
         stream_id: StreamId,
 
-        progress: replication::Progress<C>,
+        progress: replication::Progress,
 
         /// The `InflightId` of the replication request that produced this response.
         ///
@@ -89,12 +89,12 @@ where C: RaftTypeConfig
 
     HeartbeatProgress {
         stream_id: StreamId,
-        sending_time: InstantOf<C>,
-        target: C::NodeId,
+        sending_time: InstantOf,
+        target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
     },
 
     /// Result of executing a command sent from a state machine worker.
-    StateMachine { command_result: sm::CommandResult<C> },
+    StateMachine { command_result: sm::CommandResult },
 
     /// A tick event to wake up RaftCore to check timeout etc.
     Tick {
@@ -106,10 +106,9 @@ where C: RaftTypeConfig
     PendingReadDeadlineReached,
 }
 
-impl<C> Notification<C>
-where C: RaftTypeConfig
+impl Notification
 {
-    pub(crate) fn sm(command_result: sm::CommandResult<C>) -> Self {
+    pub(crate) fn sm(command_result: sm::CommandResult) -> Self {
         Self::StateMachine { command_result }
     }
 
@@ -130,8 +129,7 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> fmt::Display for Notification<C>
-where C: RaftTypeConfig
+impl fmt::Display for Notification
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

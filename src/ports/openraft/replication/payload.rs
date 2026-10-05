@@ -14,24 +14,22 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 
 /// The payload specifying which logs to replicate.
 #[derive(PartialEq, Eq, Clone, Debug)]
-pub(crate) enum Payload<C>
-where C: RaftTypeConfig
+pub(crate) enum Payload
 {
     /// Probe the matching point with logs from the candidate range `(prev, last]`.
     ///
     /// A non-empty range sends one entry-carrying request. An empty range sends one entry-less
     /// request to deliver an updated commit index.
-    Probe { log_id_range: LogIdRange<C> },
+    Probe { log_id_range: LogIdRange },
 
     /// Replicate logs after `prev` with no upper bound.
     ///
     /// Used for streaming replication where the leader continuously sends new logs.
     /// The `prev` is updated as logs are acknowledged.
-    LogsSince { prev: Option<LogIdOf<C>> },
+    LogsSince { prev: Option<LogIdOf> },
 }
 
-impl<C> fmt::Display for Payload<C>
-where C: RaftTypeConfig
+impl fmt::Display for Payload
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self {
@@ -45,15 +43,14 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> Payload<C>
-where C: RaftTypeConfig
+impl Payload
 {
     /// Advance after generating a request and return the remaining payload.
     ///
     /// A probe completes after generating its only request. An open-ended stream advances to the
     /// last sent log id.
     #[must_use]
-    pub(crate) fn update_sent(self, sent: Option<LogIdOf<C>>) -> Option<Self> {
+    pub(crate) fn update_sent(self, sent: Option<LogIdOf>) -> Option<Self> {
         match self {
             Payload::Probe { .. } => None,
             Payload::LogsSince { .. } => Some(Payload::LogsSince { prev: sent }),
@@ -65,7 +62,7 @@ where C: RaftTypeConfig
     /// A probe keeps its candidate range unchanged for retries and completes once a response
     /// confirms `prev`. An open-ended stream never completes here.
     #[must_use]
-    pub(crate) fn update_matching(self, matching: Option<LogIdOf<C>>) -> Option<Self> {
+    pub(crate) fn update_matching(self, matching: Option<LogIdOf>) -> Option<Self> {
         match self {
             Payload::Probe { log_id_range } => {
                 if matching >= log_id_range.prev {

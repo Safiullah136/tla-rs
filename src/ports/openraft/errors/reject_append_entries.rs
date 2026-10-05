@@ -12,20 +12,20 @@ use crate::ports::openraft::errors::RejectVote;
 use crate::ports::openraft::raft::StreamAppendError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum RejectAppendEntries<C: RaftTypeConfig> {
-    RejectVote(RejectVote<C>),
+pub(crate) enum RejectAppendEntries {
+    RejectVote(RejectVote),
 
-    ConflictingLogId(ConflictingLogId<C>),
+    ConflictingLogId(ConflictingLogId),
 }
 
-impl<C: RaftTypeConfig> From<RejectVote<C>> for RejectAppendEntries<C> {
-    fn from(r: RejectVote<C>) -> Self {
+impl From<RejectVote> for RejectAppendEntries {
+    fn from(r: RejectVote) -> Self {
         RejectAppendEntries::RejectVote(r)
     }
 }
 
-impl<C: RaftTypeConfig> From<RejectAppendEntries<C>> for StreamAppendError<C> {
-    fn from(e: RejectAppendEntries<C>) -> Self {
+impl From<RejectAppendEntries> for StreamAppendError {
+    fn from(e: RejectAppendEntries) -> Self {
         match e {
             RejectAppendEntries::RejectVote(r) => StreamAppendError::HigherVote(r.higher),
             RejectAppendEntries::ConflictingLogId(c) => StreamAppendError::Conflict(c.expect),
@@ -34,11 +34,11 @@ impl<C: RaftTypeConfig> From<RejectAppendEntries<C>> for StreamAppendError<C> {
 }
 
 /// Peel off `RejectVote`, leaving `ConflictingLogId` as the residual.
-impl<C: RaftTypeConfig> Peel for RejectAppendEntries<C> {
-    type Peeled = RejectVote<C>;
-    type Residual = ConflictingLogId<C>;
+impl Peel for RejectAppendEntries {
+    type Peeled = RejectVote;
+    type Residual = ConflictingLogId;
 
-    fn peel(self) -> Result<ConflictingLogId<C>, RejectVote<C>> {
+    fn peel(self) -> Result<ConflictingLogId, RejectVote> {
         match self {
             RejectAppendEntries::RejectVote(e) => Err(e),
             RejectAppendEntries::ConflictingLogId(e) => Ok(e),
@@ -49,7 +49,7 @@ impl<C: RaftTypeConfig> Peel for RejectAppendEntries<C> {
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
-impl<C: RaftTypeConfig> std::fmt::Display for RejectAppendEntries<C> {
+impl std::fmt::Display for RejectAppendEntries {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             // reject_append_entries.rs:10
@@ -60,4 +60,4 @@ impl<C: RaftTypeConfig> std::fmt::Display for RejectAppendEntries<C> {
     }
 }
 
-impl<C: RaftTypeConfig> std::error::Error for RejectAppendEntries<C> {}
+impl std::error::Error for RejectAppendEntries {}

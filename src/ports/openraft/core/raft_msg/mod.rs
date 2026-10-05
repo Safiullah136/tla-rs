@@ -11,8 +11,8 @@ use crate::ports::openraft::raft::linearizable_read::Linearizer;
 use crate::ports::openraft::raft::stream_append::StreamAppendResult;
 use crate::ports::openraft::type_config::alias::OneshotSenderOf;
 
-pub(crate) type AppendEntriesTx<C> = OneshotSenderOf<C, StreamAppendResult<C>>;
+pub(crate) type AppendEntriesTx = OneshotSenderOf<StreamAppendResult>;
 
-pub(crate) type ResultSender<C, T, E = Infallible> = OneshotSenderOf<C, Result<T, E>>;
+pub(crate) type ResultSender<T, E = Infallible> = OneshotSenderOf<Result<T, E>>;
 
-pub(crate) type ClientReadTx<C> = ResultSender<C, Linearizer<C>, LinearizableReadError<C>>;
+pub(crate) type ClientReadTx = ResultSender<Linearizer, LinearizableReadError>;

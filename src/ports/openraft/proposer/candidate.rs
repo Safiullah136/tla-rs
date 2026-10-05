@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::fmt;
 
 use crate::ports::openraft::shims::display_more::DisplayOptionExt;
@@ -25,33 +26,31 @@ use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 
 /// Candidate: voting state.
 #[derive(Clone, Debug)]
-pub(crate) struct Candidate<C, QS>
+pub(crate) struct Candidate<QS>
 where
-    C: RaftTypeConfig,
-    QS: QuorumSet<Id = C::NodeId>,
+    QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
 {
     /// When the voting is started.
-    starting_time: InstantOf<C>,
+    starting_time: InstantOf,
 
     /// The vote.
-    vote: VoteOf<C>,
+    vote: VoteOf,
 
-    last_log_id: Option<LogIdOf<C>>,
+    last_log_id: Option<LogIdOf>,
 
     /// Which nodes have granted the vote at certain time point.
-    progress: Valid<VecProgress<IdVal<C::NodeId, bool>, QS>>,
+    progress: Valid<VecProgress<IdVal<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, bool>, QS>>,
 
     quorum_set: QS,
 
-    learner_ids: Vec<C::NodeId>,
+    learner_ids: Vec<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
 
     progress_id_gen: SharedIdGenerator,
 }
 
-impl<C, QS> fmt::Display for Candidate<C, QS>
+impl<QS> fmt::Display for Candidate<QS>
 where
-    C: RaftTypeConfig,
-    QS: QuorumSet<Id = C::NodeId> + fmt::Debug + 'static,
+    QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTypeConfig>::NodeId> + fmt::Debug + 'static,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -65,17 +64,16 @@ where
     }
 }
 
-impl<C, QS> Candidate<C, QS>
+impl<QS> Candidate<QS>
 where
-    C: RaftTypeConfig,
-    QS: QuorumSet<Id = C::NodeId> + fmt::Debug + Clone + 'static,
+    QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTypeConfig>::NodeId> + fmt::Debug + Clone + 'static,
 {
     pub(crate) fn new(
-        starting_time: InstantOf<C>,
-        vote: VoteOf<C>,
-        last_log_id: Option<LogIdOf<C>>,
+        starting_time: InstantOf,
+        vote: VoteOf,
+        last_log_id: Option<LogIdOf>,
         quorum_set: QS,
-        learner_ids: impl IntoIterator<Item = C::NodeId>,
+        learner_ids: impl IntoIterator<Item = <C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
         progress_id_gen: SharedIdGenerator,
     ) -> Self {
         Self {
@@ -89,11 +87,11 @@ where
         }
     }
 
-    pub(crate) fn vote_ref(&self) -> &VoteOf<C> {
+    pub(crate) fn vote_ref(&self) -> &VoteOf {
         &self.vote
     }
 
-    pub(crate) fn last_log_id(&self) -> Option<&LogIdOf<C>> {
+    pub(crate) fn last_log_id(&self) -> Option<&LogIdOf> {
         self.last_log_id.as_ref()
     }
 
@@ -101,16 +99,16 @@ where
     ///
     /// Used to rate-limit Pre-Vote retries: a fresh round already in flight should not be restarted
     /// on every tick.
-    pub(crate) fn starting_time(&self) -> InstantOf<C> {
+    pub(crate) fn starting_time(&self) -> InstantOf {
         self.starting_time
     }
 
-    pub(crate) fn progress(&self) -> &VecProgress<IdVal<C::NodeId, bool>, QS> {
+    pub(crate) fn progress(&self) -> &VecProgress<IdVal<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, bool>, QS> {
         &self.progress
     }
 
     /// Grant the vote by a node.
-    pub(crate) fn grant_by(&mut self, target: &C::NodeId) -> bool {
+    pub(crate) fn grant_by(&mut self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> bool {
         let Some(granted) = self.progress.update_progress(target, true) else {
             crate::ports::openraft::shims::tracing::warn_!(
                 "{}: ignore vote from target not in quorum set: {}",
@@ -128,11 +126,11 @@ where
 
     /// Return the node ids that have granted this vote.
     #[allow(dead_code)]
-    pub(crate) fn granters(&self) -> impl Iterator<Item = C::NodeId> + '_ {
+    pub(crate) fn granters(&self) -> impl Iterator<Item = <C as crate::ports::openraft::RaftTypeConfig>::NodeId> + '_ {
         self.progress().iter().filter(|item| item.val).map(|item| item.id.clone())
     }
 
-    pub(crate) fn into_leader(self) -> Leader<C, QS> {
+    pub(crate) fn into_leader(self) -> Leader<QS> {
         // Mark the vote as committed, i.e., being granted and saved by a quorum.
         let vote = {
             let vote = self.vote_ref().clone();

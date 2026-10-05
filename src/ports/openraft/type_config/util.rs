@@ -44,14 +44,14 @@ pub trait TypeConfigExt: RaftTypeConfig {
 
     /// Returns the current time.
     #[track_caller]
-    fn now() -> InstantOf<Self> {
-        InstantOf::<Self>::now()
+    fn now() -> InstantOf {
+        InstantOf::now()
     }
 
     /// Wait until `duration` has elapsed.
     #[track_caller]
-    fn sleep(duration: Duration) -> SleepOf<Self> {
-        AsyncRuntimeOf::<Self>::sleep(duration)
+    fn sleep(duration: Duration) -> SleepOf {
+        AsyncRuntimeOf::sleep(duration)
     }
 
     /// Yield control back to the async runtime, allowing other tasks to run.
@@ -61,29 +61,29 @@ pub trait TypeConfigExt: RaftTypeConfig {
     /// to ensure the runtime actually yields (some runtimes may optimize
     /// zero-duration sleep as a no-op).
     #[track_caller]
-    fn yield_now() -> SleepOf<Self> {
-        AsyncRuntimeOf::<Self>::sleep(Duration::from_nanos(1))
+    fn yield_now() -> SleepOf {
+        AsyncRuntimeOf::sleep(Duration::from_nanos(1))
     }
 
     /// Wait until `deadline` is reached.
     #[track_caller]
-    fn sleep_until(deadline: InstantOf<Self>) -> SleepOf<Self> {
-        AsyncRuntimeOf::<Self>::sleep_until(deadline)
+    fn sleep_until(deadline: InstantOf) -> SleepOf {
+        AsyncRuntimeOf::sleep_until(deadline)
     }
 
     /// Require a [`Future`] to complete before the specified duration has elapsed.
     #[track_caller]
-    fn timeout<R, F: Future<Output = R> + OptionalSend>(duration: Duration, future: F) -> TimeoutOf<Self, R, F> {
-        AsyncRuntimeOf::<Self>::timeout(duration, future)
+    fn timeout<R, F: Future<Output = R> + OptionalSend>(duration: Duration, future: F) -> TimeoutOf<R, F> {
+        AsyncRuntimeOf::timeout(duration, future)
     }
 
     /// Require a [`Future`] to complete before the specified instant in time.
     #[track_caller]
     fn timeout_at<R, F: Future<Output = R> + OptionalSend>(
-        deadline: InstantOf<Self>,
+        deadline: InstantOf,
         future: F,
-    ) -> TimeoutOf<Self, R, F> {
-        AsyncRuntimeOf::<Self>::timeout_at(deadline, future)
+    ) -> TimeoutOf<R, F> {
+        AsyncRuntimeOf::timeout_at(deadline, future)
     }
 
     // Synchronization methods
@@ -93,9 +93,9 @@ pub trait TypeConfigExt: RaftTypeConfig {
     /// This is just a wrapper of
     /// [`AsyncRuntime::Oneshot::channel()`](`crate::ports::openraft::async_runtime::Oneshot::channel`).
     #[track_caller]
-    fn oneshot<T>() -> (OneshotSenderOf<Self, T>, OneshotReceiverOf<Self, T>)
+    fn oneshot<T>() -> (OneshotSenderOf<T>, OneshotReceiverOf<T>)
     where T: OptionalSend {
-        OneshotOf::<Self>::channel()
+        OneshotOf::channel()
     }
 
     /// Creates a mpsc channel for communicating between asynchronous
@@ -104,16 +104,16 @@ pub trait TypeConfigExt: RaftTypeConfig {
     /// This is just a wrapper of
     /// [`AsyncRuntime::Mpsc::channel()`](`crate::ports::openraft::async_runtime::Mpsc::channel`).
     #[track_caller]
-    fn mpsc<T>(buffer: usize) -> (MpscSenderOf<Self, T>, MpscReceiverOf<Self, T>)
+    fn mpsc<T>(buffer: usize) -> (MpscSenderOf<T>, MpscReceiverOf<T>)
     where T: OptionalSend {
-        MpscOf::<Self>::channel(buffer)
+        MpscOf::channel(buffer)
     }
 
     /// Converts an mpsc receiver into a [`Stream`].
     ///
     /// This is useful for passing receiver data to streaming APIs
     /// in a runtime-agnostic way.
-    fn mpsc_to_stream<T>(rx: MpscReceiverOf<Self, T>) -> impl Stream<Item = T>
+    fn mpsc_to_stream<T>(rx: MpscReceiverOf<T>) -> impl Stream<Item = T>
     where T: OptionalSend {
         crate::ports::openraft::shims::futures_util::stream::unfold(rx, |mut rx| async move {
             let item = MpscReceiver::recv(&mut rx).await?;
@@ -127,9 +127,9 @@ pub trait TypeConfigExt: RaftTypeConfig {
     /// This is just a wrapper of
     /// [`AsyncRuntime::Watch::channel()`](`crate::ports::openraft::async_runtime::Watch::channel`).
     #[track_caller]
-    fn watch_channel<T>(init: T) -> (WatchSenderOf<Self, T>, WatchReceiverOf<Self, T>)
+    fn watch_channel<T>(init: T) -> (WatchSenderOf<T>, WatchReceiverOf<T>)
     where T: OptionalSend + OptionalSync {
-        WatchOf::<Self>::channel(init)
+        WatchOf::channel(init)
     }
 
     /// Creates a Mutex lock.
@@ -137,21 +137,21 @@ pub trait TypeConfigExt: RaftTypeConfig {
     /// This is just a wrapper of
     /// [`AsyncRuntime::Mutex::new()`](`crate::ports::openraft::async_runtime::Mutex::new`).
     #[track_caller]
-    fn mutex<T>(value: T) -> MutexOf<Self, T>
-    where T: OptionalSend {
-        MutexOf::<Self, T>::new(value)
+    fn mutex<T>(value: T) -> MutexOf<T>
+    where T: OptionalSend + 'static {
+        MutexOf::<T>::new(value)
     }
 
     // Task methods
 
     /// Spawn a new task.
     #[track_caller]
-    fn spawn<T>(future: T) -> JoinHandleOf<Self, T::Output>
+    fn spawn<T>(future: T) -> JoinHandleOf<T::Output>
     where
         T: Future + OptionalSend + 'static,
         T::Output: OptionalSend + 'static,
     {
-        AsyncRuntimeOf::<Self>::spawn(future)
+        AsyncRuntimeOf::spawn(future)
     }
 
     /// Create a runtime and run the given future to completion.
@@ -166,7 +166,7 @@ pub trait TypeConfigExt: RaftTypeConfig {
         F: Future<Output = T>,
         T: OptionalSend,
     {
-        <AsyncRuntimeOf<Self> as AsyncRuntime>::run(future)
+        <AsyncRuntimeOf as AsyncRuntime>::run(future)
     }
 
     /// Run a blocking function on a separate thread.
@@ -179,7 +179,7 @@ pub trait TypeConfigExt: RaftTypeConfig {
         F: FnOnce() -> T + Send + 'static,
         T: Send + 'static,
     {
-        AsyncRuntimeOf::<Self>::spawn_blocking(f)
+        AsyncRuntimeOf::spawn_blocking(f)
     }
 
     // Error methods
@@ -187,15 +187,15 @@ pub trait TypeConfigExt: RaftTypeConfig {
     /// Create an error source from a string message.
     ///
     /// This is a convenience wrapper for [`ErrorSource::from_string`].
-    fn err_from_string(msg: impl ToString) -> ErrorSourceOf<Self> {
-        ErrorSourceOf::<Self>::from_string(msg)
+    fn err_from_string(msg: impl ToString) -> ErrorSourceOf {
+        ErrorSourceOf::from_string(msg)
     }
 
     /// Create an error source from an error reference.
     ///
     /// This is a convenience wrapper for [`ErrorSource::from_error`].
-    fn err_from_error<E: std::error::Error + 'static>(e: &E) -> ErrorSourceOf<Self> {
-        ErrorSourceOf::<Self>::from_error(e)
+    fn err_from_error<E: std::error::Error + 'static>(e: &E) -> ErrorSourceOf {
+        ErrorSourceOf::from_error(e)
     }
 }
 
@@ -227,7 +227,7 @@ mod tests {
         type Entry = crate::ports::openraft::Entry<<Self::LeaderId as crate::ports::openraft::vote::RaftLeaderId>::Committed, Self::Payload>;
         type AsyncRuntime = TokioRuntime;
         type Responder<T>
-            = crate::ports::openraft::impls::OneshotResponder<Self, T>
+            = crate::ports::openraft::impls::OneshotResponder<T>
         where T: OptionalSend + 'static;
         type Batch<T>
             = crate::ports::openraft::impls::InlineBatch<T>

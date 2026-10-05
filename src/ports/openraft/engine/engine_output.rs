@@ -17,22 +17,20 @@ use crate::ports::openraft::storage::RaftStateMachine;
 
 /// The entry of output from Engine to the runtime.
 #[derive(Debug)]
-pub(crate) struct EngineOutput<C, SM = ()>
+pub(crate) struct EngineOutput<SM = ()>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     /// Command queue that needs to be executed by `RaftRuntime`.
-    pub(crate) commands: VecDeque<Command<C, SM>>,
+    pub(crate) commands: VecDeque<Command<SM>>,
 
     /// Pending responds waiting for IO conditions to be met before sending.
-    pub(crate) pending_responds: PendingResponds<C>,
+    pub(crate) pending_responds: PendingResponds,
 }
 
-impl<C, SM> Default for EngineOutput<C, SM>
+impl<SM> Default for EngineOutput<SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     fn default() -> Self {
         Self {
@@ -42,10 +40,9 @@ where
     }
 }
 
-impl<C, SM> EngineOutput<C, SM>
+impl<SM> EngineOutput<SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     pub(crate) fn new(command_buffer_size: usize) -> Self {
         let pending_capacity = 1024;
@@ -60,12 +57,12 @@ where
     }
 
     /// Push a command to the queue.
-    pub(crate) fn push_command(&mut self, cmd: Command<C, SM>) {
+    pub(crate) fn push_command(&mut self, cmd: Command<SM>) {
         crate::ports::openraft::shims::tracing::debug!("push command: {:?}", cmd);
         self.commands.push_back(cmd)
     }
 
-    pub(crate) fn prepend_command(&mut self, cmd: Command<C, SM>) {
+    pub(crate) fn prepend_command(&mut self, cmd: Command<SM>) {
         crate::ports::openraft::shims::tracing::debug!("push front command: {:?}", cmd);
         self.commands.push_front(cmd)
     }
@@ -76,7 +73,7 @@ where
     ///
     /// Returns Ok if the cmd is put to a pending queue, means it is not put back, and other
     /// commands in the main queue can still be processed.
-    pub(crate) fn postpone_command(&mut self, cmd: Command<C, SM>) -> Result<(), &'static str> {
+    pub(crate) fn postpone_command(&mut self, cmd: Command<SM>) -> Result<(), &'static str> {
         crate::ports::openraft::shims::tracing::debug!("postpone command: {:?}", cmd);
 
         // For Respond command, put them to separate queue in order not to block other commands.
@@ -112,18 +109,18 @@ where
     }
 
     /// Pop the first command to run from the queue.
-    pub(crate) fn pop_command(&mut self) -> Option<Command<C, SM>> {
+    pub(crate) fn pop_command(&mut self) -> Option<Command<SM>> {
         self.commands.pop_front()
     }
 
     /// Iterate all queued commands.
-    pub(crate) fn iter_commands(&self) -> impl Iterator<Item = &Command<C, SM>> {
+    pub(crate) fn iter_commands(&self) -> impl Iterator<Item = &Command<SM>> {
         self.commands.iter()
     }
 
     /// Take all queued commands and clear the queue.
     #[cfg(test)]
-    pub(crate) fn take_commands(&mut self) -> Vec<Command<C, SM>> {
+    pub(crate) fn take_commands(&mut self) -> Vec<Command<SM>> {
         self.commands.drain(..).collect()
     }
 

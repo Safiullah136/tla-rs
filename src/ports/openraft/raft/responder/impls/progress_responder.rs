@@ -5,6 +5,7 @@
 //! scripts/port_diff_openraft.sh.
 
 
+use crate::ports::openraft::type_config_impl::C;
 use crate::ports::openraft::OptionalSend;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::async_runtime::OneshotSender;
@@ -42,18 +43,16 @@ use crate::ports::openraft::type_config::alias::OneshotSenderOf;
 /// let result = complete_rx.await.unwrap();
 /// // Now have the final result
 /// ```
-pub struct ProgressResponder<C, T>
+pub struct ProgressResponder<T>
 where
-    C: RaftTypeConfig,
     T: OptionalSend,
 {
-    commit_tx: Option<OneshotSenderOf<C, LogIdOf<C>>>,
-    complete_tx: OneshotSenderOf<C, T>,
+    commit_tx: Option<OneshotSenderOf<LogIdOf>>,
+    complete_tx: OneshotSenderOf<T>,
 }
 
-impl<C, T> ProgressResponder<C, T>
+impl<T> ProgressResponder<T>
 where
-    C: RaftTypeConfig,
     T: OptionalSend,
 {
     /// Create a new responder with commit and complete receivers.
@@ -67,7 +66,7 @@ where
     /// - The [`ProgressResponder`] that can send both commit and complete notifications
     /// - The commit receiver for receiving the committed log ID
     /// - The complete receiver for receiving the final result
-    pub fn new() -> (Self, OneshotReceiverOf<C, LogIdOf<C>>, OneshotReceiverOf<C, T>) {
+    pub fn new() -> (Self, OneshotReceiverOf<LogIdOf>, OneshotReceiverOf<T>) {
         let (commit_tx, commit_rx) = C::oneshot();
         let (complete_tx, complete_rx) = C::oneshot();
 
@@ -83,7 +82,7 @@ where
     ///
     /// Commit notifications are ignored. Use this when callers only wait for
     /// the final result and intentionally do not need commit progress.
-    pub fn complete_only() -> (Self, OneshotReceiverOf<C, T>) {
+    pub fn complete_only() -> (Self, OneshotReceiverOf<T>) {
         let (complete_tx, complete_rx) = C::oneshot();
 
         let responder = Self {
@@ -95,12 +94,11 @@ where
     }
 }
 
-impl<C, T> Responder<C, T> for ProgressResponder<C, T>
+impl<T> Responder<T> for ProgressResponder<T>
 where
-    C: RaftTypeConfig,
     T: OptionalSend + 'static,
 {
-    fn on_commit(&mut self, log_id: LogIdOf<C>) {
+    fn on_commit(&mut self, log_id: LogIdOf) {
         if let Some(tx) = self.commit_tx.take() {
             let res = tx.send(log_id);
 

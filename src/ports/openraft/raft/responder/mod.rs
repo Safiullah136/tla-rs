@@ -28,10 +28,9 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 /// # Type Parameters
 ///
 /// - `T`: The type of value to send through this responder
-pub trait Responder<C, T>
+pub trait Responder<T>
 where
     Self: OptionalSend + Sized + 'static,
-    C: RaftTypeConfig,
 {
     /// Called when the log entry is locally committed (safe to read).
     ///
@@ -43,7 +42,7 @@ where
     /// - `log_id`: The log ID assigned by the proposing leader.
     ///
     /// Default implementation does nothing.
-    fn on_commit(&mut self, _log_id: LogIdOf<C>) {}
+    fn on_commit(&mut self, _log_id: LogIdOf) {}
 
     /// Called when the request completes (applied; previously it is `send`).
     /// Send the final result to the client.

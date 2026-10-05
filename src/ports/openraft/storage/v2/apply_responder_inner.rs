@@ -4,30 +4,31 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use crate::ports::openraft::Membership;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::raft::responder::core_responder::CoreResponder;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 
 /// Internal implementation of [`ApplyResponder`](super::ApplyResponder).
-pub(crate) enum ApplyResponderInner<C: RaftTypeConfig> {
+pub(crate) enum ApplyResponderInner {
     /// Normal entry response without membership change.
     Normal {
-        log_id: LogIdOf<C>,
-        responder: CoreResponder<C>,
+        log_id: LogIdOf,
+        responder: CoreResponder,
     },
 
     /// Entry response with membership change.
     Membership {
-        log_id: LogIdOf<C>,
-        membership: Membership<C::NodeId, C::Node>,
-        responder: CoreResponder<C>,
+        log_id: LogIdOf,
+        membership: Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>,
+        responder: CoreResponder,
     },
 }
 
-impl<C: RaftTypeConfig> ApplyResponderInner<C> {
+impl ApplyResponderInner {
     /// Send the response after applying an entry.
-    pub(crate) fn send(self, response: C::R) {
+    pub(crate) fn send(self, response: <C as crate::ports::openraft::RaftTypeConfig>::R) {
         use crate::ports::openraft::raft::ClientWriteResponse;
         use crate::ports::openraft::raft::responder::Responder as ResponderTrait;
 

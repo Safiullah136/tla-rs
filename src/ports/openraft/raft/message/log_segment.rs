@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::fmt;
 
 use crate::ports::openraft::shims::display_more::DisplayOptionExt;
@@ -18,24 +19,24 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 /// - `prev_log_id`: the log id of the entry just before this segment; `None` means the segment
 ///   starts at the very beginning of the log.
 /// - `entries`: the entries in this segment, each consecutive to the previous.
-pub struct LogSegment<C: RaftTypeConfig> {
-    pub prev_log_id: Option<LogIdOf<C>>,
-    pub entries: Vec<C::Entry>,
+pub struct LogSegment {
+    pub prev_log_id: Option<LogIdOf>,
+    pub entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>,
 }
 
-impl<C: RaftTypeConfig> LogSegment<C> {
-    pub fn new(prev_log_id: Option<LogIdOf<C>>, entries: Vec<C::Entry>) -> Self {
+impl LogSegment {
+    pub fn new(prev_log_id: Option<LogIdOf>, entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>) -> Self {
         Self { prev_log_id, entries }
     }
 
     /// Returns the log id of the last entry in this segment, or `prev_log_id` if empty.
-    pub fn last(&self) -> Option<LogIdOf<C>> {
+    pub fn last(&self) -> Option<LogIdOf> {
         self.entries.last().map(|e| e.log_id()).or_else(|| self.prev_log_id.clone())
     }
 }
 
-impl<C: RaftTypeConfig> fmt::Display for LogSegment<C>
-where C::Entry: fmt::Display
+impl fmt::Display for LogSegment
+where <C as crate::ports::openraft::RaftTypeConfig>::Entry: fmt::Display
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(

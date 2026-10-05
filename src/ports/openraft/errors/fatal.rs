@@ -21,11 +21,10 @@ use crate::ports::openraft::StorageError;
 /// [`Raft::shutdown`]: crate::ports::openraft::Raft::shutdown
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub enum Fatal<C>
-where C: RaftTypeConfig
+pub enum Fatal
 {
     /// Storage error that caused the Raft node to stop.
-    StorageError(StorageError<C>),
+    StorageError(StorageError),
 
     /// Raft node panicked and stopped.
     Panicked,
@@ -37,8 +36,7 @@ where C: RaftTypeConfig
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
-impl<C> std::fmt::Display for Fatal<C>
-where C: RaftTypeConfig
+impl std::fmt::Display for Fatal
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -51,12 +49,11 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> std::error::Error for Fatal<C> where C: RaftTypeConfig {}
+impl std::error::Error for Fatal{}
 
-impl<C> From<StorageError<C>> for Fatal<C>
-where C: RaftTypeConfig
+impl From<StorageError> for Fatal
 {
-    fn from(e: StorageError<C>) -> Self {
+    fn from(e: StorageError) -> Self {
         Self::StorageError(e)
     }
 }

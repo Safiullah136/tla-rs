@@ -8,6 +8,7 @@
 //! hand in docs/ghost-log/openraft/port-audit.md (the item list and the line
 //! ranges), since scripts/port_diff_openraft.sh only compares whole files.
 
+use crate::ports::openraft::type_config_impl::C;
 mod conflicting_log_id;
 mod error_source;
 mod fatal;
@@ -57,22 +58,20 @@ use crate::ports::openraft::vote::RaftCommittedLeaderId;
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub enum ClientWriteError<C>
-where C: RaftTypeConfig
+pub enum ClientWriteError
 {
-    ForwardToLeader(ForwardToLeader<C>),
+    ForwardToLeader(ForwardToLeader),
 
-    LogEntryDiscarded(ForwardToLeader<C>),
+    LogEntryDiscarded(ForwardToLeader),
 
-    ChangeMembershipError(ChangeMembershipError<CommittedLeaderIdOf<C>, C::NodeId>),
+    ChangeMembershipError(ChangeMembershipError<CommittedLeaderIdOf, <C as crate::ports::openraft::RaftTypeConfig>::NodeId>),
 
-    PreconditionFailed(PreconditionFailed<C>),
+    PreconditionFailed(PreconditionFailed),
 }
 
-impl<C> TryAsRef<ForwardToLeader<C>> for ClientWriteError<C>
-where C: RaftTypeConfig
+impl TryAsRef<ForwardToLeader> for ClientWriteError
 {
-    fn try_as_ref(&self) -> Option<&ForwardToLeader<C>> {
+    fn try_as_ref(&self) -> Option<&ForwardToLeader> {
         match self {
             Self::ForwardToLeader(f) | Self::LogEntryDiscarded(f) => Some(f),
             _ => None,
@@ -104,12 +103,11 @@ where
 // errors/mod.rs:186-198
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub enum InitializeError<C>
-where C: RaftTypeConfig
+pub enum InitializeError
 {
-    NotAllowed(NotAllowed<C>),
+    NotAllowed(NotAllowed),
 
-    NotInMembers(NotInMembers<C>),
+    NotInMembers(NotInMembers),
 }
 
 // errors/mod.rs:400-475
@@ -126,17 +124,15 @@ pub enum ForwardReason {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub struct ForwardToLeader<C>
-where C: RaftTypeConfig
+pub struct ForwardToLeader
 {
-    pub leader_id: Option<C::NodeId>,
-    pub leader_node: Option<C::Node>,
+    pub leader_id: Option<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
+    pub leader_node: Option<<C as crate::ports::openraft::RaftTypeConfig>::Node>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub reason: ForwardReason,
 }
 
-impl<C> ForwardToLeader<C>
-where C: RaftTypeConfig
+impl ForwardToLeader
 {
     pub const fn empty() -> Self {
         Self {
@@ -146,7 +142,7 @@ where C: RaftTypeConfig
         }
     }
 
-    pub fn new(leader_id: C::NodeId, node: C::Node) -> Self {
+    pub fn new(leader_id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, node: <C as crate::ports::openraft::RaftTypeConfig>::Node) -> Self {
         Self {
             leader_id: Some(leader_id),
             leader_node: Some(node),
@@ -164,9 +160,9 @@ where C: RaftTypeConfig
 // errors/mod.rs:505-583
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub struct QuorumNotEnough<C: RaftTypeConfig> {
+pub struct QuorumNotEnough {
     pub cluster: String,
-    pub got: BTreeSet<C::NodeId>,
+    pub got: BTreeSet<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,18 +184,17 @@ where NID: NodeId
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub struct NotAllowed<C: RaftTypeConfig> {
-    pub last_log_id: Option<LogIdOf<C>>,
-    pub vote: VoteOf<C>,
+pub struct NotAllowed {
+    pub last_log_id: Option<LogIdOf>,
+    pub vote: VoteOf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub struct NotInMembers<C>
-where C: RaftTypeConfig
+pub struct NotInMembers
 {
-    pub node_id: C::NodeId,
-    pub membership: Membership<C::NodeId, C::Node>,
+    pub node_id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
+    pub membership: Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,8 +209,7 @@ pub enum Infallible {}
 // `Display` / `Error` / `From`); the format strings are those of the dropped `#[error(..)]` attributes,
 // cited by line of the original errors/mod.rs.
 
-impl<C> std::fmt::Display for ClientWriteError<C>
-where C: RaftTypeConfig
+impl std::fmt::Display for ClientWriteError
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -232,28 +226,25 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> std::error::Error for ClientWriteError<C> where C: RaftTypeConfig {}
+impl std::error::Error for ClientWriteError{}
 
-impl<C> From<ForwardToLeader<C>> for ClientWriteError<C>
-where C: RaftTypeConfig
+impl From<ForwardToLeader> for ClientWriteError
 {
-    fn from(e: ForwardToLeader<C>) -> Self {
+    fn from(e: ForwardToLeader) -> Self {
         Self::ForwardToLeader(e)
     }
 }
 
-impl<C> From<ChangeMembershipError<CommittedLeaderIdOf<C>, C::NodeId>> for ClientWriteError<C>
-where C: RaftTypeConfig
+impl From<ChangeMembershipError<CommittedLeaderIdOf, <C as crate::ports::openraft::RaftTypeConfig>::NodeId>> for ClientWriteError
 {
-    fn from(e: ChangeMembershipError<CommittedLeaderIdOf<C>, C::NodeId>) -> Self {
+    fn from(e: ChangeMembershipError<CommittedLeaderIdOf, <C as crate::ports::openraft::RaftTypeConfig>::NodeId>) -> Self {
         Self::ChangeMembershipError(e)
     }
 }
 
-impl<C> From<PreconditionFailed<C>> for ClientWriteError<C>
-where C: RaftTypeConfig
+impl From<PreconditionFailed> for ClientWriteError
 {
-    fn from(e: PreconditionFailed<C>) -> Self {
+    fn from(e: PreconditionFailed) -> Self {
         Self::PreconditionFailed(e)
     }
 }
@@ -302,8 +293,7 @@ change_membership_error_from!(UnsupportedMembershipTransition, UnsupportedMember
 change_membership_error_from!(UncommittedLeaderLog, UncommittedLeaderLog<CLID>);
 change_membership_error_from!(NodeMetadataChanged, NodeMetadataChanged<NID>);
 
-impl<C> std::fmt::Display for InitializeError<C>
-where C: RaftTypeConfig
+impl std::fmt::Display for InitializeError
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -313,26 +303,23 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> std::error::Error for InitializeError<C> where C: RaftTypeConfig {}
+impl std::error::Error for InitializeError{}
 
-impl<C> From<NotAllowed<C>> for InitializeError<C>
-where C: RaftTypeConfig
+impl From<NotAllowed> for InitializeError
 {
-    fn from(e: NotAllowed<C>) -> Self {
+    fn from(e: NotAllowed) -> Self {
         Self::NotAllowed(e)
     }
 }
 
-impl<C> From<NotInMembers<C>> for InitializeError<C>
-where C: RaftTypeConfig
+impl From<NotInMembers> for InitializeError
 {
-    fn from(e: NotInMembers<C>) -> Self {
+    fn from(e: NotInMembers) -> Self {
         Self::NotInMembers(e)
     }
 }
 
-impl<C> std::fmt::Display for ForwardToLeader<C>
-where C: RaftTypeConfig
+impl std::fmt::Display for ForwardToLeader
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // errors/mod.rs:429
@@ -340,16 +327,16 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> std::error::Error for ForwardToLeader<C> where C: RaftTypeConfig {}
+impl std::error::Error for ForwardToLeader{}
 
-impl<C: RaftTypeConfig> std::fmt::Display for QuorumNotEnough<C> {
+impl std::fmt::Display for QuorumNotEnough {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // errors/mod.rs:507
         write!(f, "not enough for a quorum, cluster: {}, got: {:?}", self.cluster, self.got)
     }
 }
 
-impl<C: RaftTypeConfig> std::error::Error for QuorumNotEnough<C> {}
+impl std::error::Error for QuorumNotEnough {}
 
 impl<CLID> std::fmt::Display for InProgress<CLID>
 where CLID: RaftCommittedLeaderId
@@ -377,7 +364,7 @@ where NID: NodeId
 
 impl<NID> std::error::Error for LearnerNotFound<NID> where NID: NodeId {}
 
-impl<C: RaftTypeConfig> std::fmt::Display for NotAllowed<C> {
+impl std::fmt::Display for NotAllowed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // errors/mod.rs:546
         write!(
@@ -388,10 +375,9 @@ impl<C: RaftTypeConfig> std::fmt::Display for NotAllowed<C> {
     }
 }
 
-impl<C: RaftTypeConfig> std::error::Error for NotAllowed<C> {}
+impl std::error::Error for NotAllowed {}
 
-impl<C> std::fmt::Display for NotInMembers<C>
-where C: RaftTypeConfig
+impl std::fmt::Display for NotInMembers
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // errors/mod.rs:557
@@ -399,7 +385,7 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> std::error::Error for NotInMembers<C> where C: RaftTypeConfig {}
+impl std::error::Error for NotInMembers{}
 
 impl std::fmt::Display for EmptyMembership {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

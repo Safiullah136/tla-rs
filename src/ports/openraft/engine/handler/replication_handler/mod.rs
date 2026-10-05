@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::sync::Arc;
 
 use crate::ports::openraft::shims::display_more::DisplayOptionExt;
@@ -64,27 +65,25 @@ const MAX_ENTRIES_PER_PROBE: u64 = 8;
 /// - Tracking replication progress and commit;
 /// - Purging in-snapshot logs;
 /// - etc.
-pub(crate) struct ReplicationHandler<'x, C, SM = ()>
+pub(crate) struct ReplicationHandler<'x, SM = ()>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
-    pub(crate) config: &'x mut EngineConfig<C>,
-    pub(crate) leader: &'x mut Leader<C, LeaderQuorumSet<C>>,
-    pub(crate) state: &'x mut RaftState<C>,
-    pub(crate) output: &'x mut EngineOutput<C, SM>,
+    pub(crate) config: &'x mut EngineConfig,
+    pub(crate) leader: &'x mut Leader<LeaderQuorumSet>,
+    pub(crate) state: &'x mut RaftState,
+    pub(crate) output: &'x mut EngineOutput<SM>,
 }
 
-impl<'x, C, SM> ReplicationHandler<'x, C, SM>
+impl<'x, SM> ReplicationHandler<'x, SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     pub(crate) fn new(
-        config: &'x mut EngineConfig<C>,
-        leader: &'x mut Leader<C, LeaderQuorumSet<C>>,
-        state: &'x mut RaftState<C>,
-        output: &'x mut EngineOutput<C, SM>,
+        config: &'x mut EngineConfig,
+        leader: &'x mut Leader<LeaderQuorumSet>,
+        state: &'x mut RaftState,
+        output: &'x mut EngineOutput<SM>,
     ) -> Self {
         Self {
             config,
@@ -97,7 +96,7 @@ where
     /// Append a new membership and update related state such as replication streams.
     ///
     /// It is called by the leader when a new membership log is appended to the log store.
-    pub(crate) fn append_membership(&mut self, log_id: &LogIdOf<C>, m: &Membership<C::NodeId, C::Node>) {
+    pub(crate) fn append_membership(&mut self, log_id: &LogIdOf, m: &Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>) {
         crate::ports::openraft::shims::tracing::debug!("update effective membership: log_id:{} {}", log_id, m);
 
         debug_assert!(
@@ -111,7 +110,7 @@ where
 
         self.state
             .membership_state
-            .append(StoredMembershipOf::<C>::new_arc(Some(log_id.clone()), m.clone()));
+            .append(StoredMembershipOf::new_arc(Some(log_id.clone()), m.clone()));
 
         // TODO(9): currently only a leader has replication setup.
         //       It's better to setup replication for both leader and candidate.
@@ -169,8 +168,8 @@ where
     pub(crate) fn try_update_leader_clock(
         &mut self,
         stream_id: StreamId,
-        target: C::NodeId,
-        sending_time: InstantOf<C>,
+        target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
+        sending_time: InstantOf,
     ) {
         // clock_progress and progress has the same structure but clock_progress does not store stream_id.
         // Thus we need to check stream_id in progress to ensure the stream is correct.
@@ -207,8 +206,8 @@ where
     /// accepted.
     pub(crate) fn update_matching(
         &mut self,
-        node_id: C::NodeId,
-        log_id: Option<LogIdOf<C>>,
+        node_id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
+        log_id: Option<LogIdOf>,
         inflight_id: Option<InflightId>,
     ) {
         crate::ports::openraft::shims::tracing::debug!("{}: node_id: {}, log_id: {}", func_name!(), node_id, log_id.display());
@@ -235,7 +234,7 @@ where
     /// Commit the log id that is granted(accepted) by a quorum of voters.
     ///
     /// In raft a log that is granted and in the leader term is committed.
-    pub(crate) fn try_commit_quorum_accepted(&mut self, granted: Option<LogIdOf<C>>) {
+    pub(crate) fn try_commit_quorum_accepted(&mut self, granted: Option<LogIdOf>) {
         // Only when the log id is proposed by the current leader, it is committed.
         if let Some(ref c) = granted {
         if !self.state.vote_ref().is_same_leader(c.committed_leader_id()) {
@@ -276,8 +275,8 @@ where
     /// quorum-accepted value: a value accepted by a quorum must never be withdrawn.
     pub(crate) fn update_conflicting(
         &mut self,
-        target: C::NodeId,
-        conflict: LogIdOf<C>,
+        target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
+        conflict: LogIdOf,
         inflight_id: Option<InflightId>,
     ) {
         self.leader.progress.reset_entry_with(&target, |entry| {
@@ -299,7 +298,7 @@ where
     /// - This flag will be consumed upon the next log reversion detection, allowing for a one-time
     ///   reset.
     /// - If the node is not found in the progress tracker, this method ignore it.
-    pub(crate) fn allow_next_revert(&mut self, target: C::NodeId, allow: bool) -> Result<(), NodeNotFound<C::NodeId>> {
+    pub(crate) fn allow_next_revert(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, allow: bool) -> Result<(), NodeNotFound<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>> {
         let res = self.leader.progress.update_data_with(&target, |data| data.allow_log_reversion = allow);
 
         if res.is_none() {
@@ -317,9 +316,9 @@ where
     /// Update replication progress when a response is received.
     pub(crate) fn update_progress(
         &mut self,
-        target: C::NodeId,
+        target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
         stream_id: StreamId,
-        repl_res: Result<ReplicationResult<C>, String>,
+        repl_res: Result<ReplicationResult, String>,
         inflight_id: Option<InflightId>,
     ) {
         crate::ports::openraft::shims::tracing::debug!(
@@ -416,10 +415,10 @@ where
     }
 
     pub(crate) fn send_to_target(
-        output: &mut EngineOutput<C, SM>,
-        leader_vote: CommittedVoteOf<C>,
-        target: &C::NodeId,
-        inflight: &Inflight<C>,
+        output: &mut EngineOutput<SM>,
+        leader_vote: CommittedVoteOf,
+        target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId,
+        inflight: &Inflight,
     ) {
         match inflight {
             Inflight::None => unreachable!("no data to send"),
@@ -493,7 +492,7 @@ where
     ///
     /// Writing to local log store does not have to wait for a replication response from remote
     /// nodes. Thus, it can just be done in a fast-path.
-    pub(crate) fn update_local_progress(&mut self, upto: Option<LogIdOf<C>>) {
+    pub(crate) fn update_local_progress(&mut self, upto: Option<LogIdOf>) {
         crate::ports::openraft::shims::tracing::debug!("{}: upto: {}", func_name!(), upto.display());
 
         if upto.is_none() {
@@ -526,7 +525,7 @@ where
         }
     }
 
-    pub(crate) fn log_handler(&mut self) -> LogHandler<'_, C, SM> {
+    pub(crate) fn log_handler(&mut self) -> LogHandler<'_, SM> {
         LogHandler::new(self.config, self.state, self.output)
     }
 }

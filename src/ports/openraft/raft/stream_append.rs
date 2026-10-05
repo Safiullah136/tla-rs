@@ -5,4 +5,4 @@
 use crate::ports::openraft::raft::StreamAppendError;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 
-pub type StreamAppendResult<C> = Result<Option<LogIdOf<C>>, StreamAppendError<C>>;
+pub type StreamAppendResult = Result<Option<LogIdOf>, StreamAppendError>;

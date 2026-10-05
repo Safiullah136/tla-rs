@@ -15,8 +15,7 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 /// [`Precondition`]: `crate::ports::openraft::raft::Precondition`
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub enum PreconditionFailed<C>
-where C: RaftTypeConfig
+pub enum PreconditionFailed
 {
     /// The established leader is not the one [`Precondition::CommittedLeaderId`] required.
     ///
@@ -25,16 +24,16 @@ where C: RaftTypeConfig
     ///
     /// [`Precondition::CommittedLeaderId`]: `crate::ports::openraft::raft::Precondition::CommittedLeaderId`
     CommittedLeaderIdMismatch {
-        expected: CommittedLeaderIdOf<C>,
-        actual: Option<CommittedLeaderIdOf<C>>,
+        expected: CommittedLeaderIdOf,
+        actual: Option<CommittedLeaderIdOf>,
     },
 
     /// The last log id is not the one [`Precondition::LastLogId`] required.
     ///
     /// [`Precondition::LastLogId`]: `crate::ports::openraft::raft::Precondition::LastLogId`
     LastLogIdMismatch {
-        expected: Option<LogIdOf<C>>,
-        actual: Option<LogIdOf<C>>,
+        expected: Option<LogIdOf>,
+        actual: Option<LogIdOf>,
     },
 
     /// The effective membership is not the one [`Precondition::LastMembershipLogId`] required,
@@ -42,16 +41,15 @@ where C: RaftTypeConfig
     ///
     /// [`Precondition::LastMembershipLogId`]: `crate::ports::openraft::raft::Precondition::LastMembershipLogId`
     LastMembershipLogIdMismatch {
-        expected: Option<LogIdOf<C>>,
-        actual: Option<LogIdOf<C>>,
+        expected: Option<LogIdOf>,
+        actual: Option<LogIdOf>,
     },
 }
 
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
-impl<C> std::fmt::Display for PreconditionFailed<C>
-where C: RaftTypeConfig
+impl std::fmt::Display for PreconditionFailed
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -74,4 +72,4 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> std::error::Error for PreconditionFailed<C> where C: RaftTypeConfig {}
+impl std::error::Error for PreconditionFailed{}

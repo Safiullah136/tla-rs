@@ -10,23 +10,21 @@ use crate::ports::openraft::raft::linearizable_read::Linearizer;
 use crate::ports::openraft::type_config::alias::InstantOf;
 
 /// A linearizable read waiting for the quorum-acknowledgement clock to satisfy its threshold.
-pub(crate) struct PendingRead<C>
-where C: RaftTypeConfig
+pub(crate) struct PendingRead
 {
     /// The deadline for responding to this read request.
-    pub(super) deadline: InstantOf<C>,
+    pub(super) deadline: InstantOf,
 
     /// The Linearizer to send back to the client.
-    pub(super) linearizer: Linearizer<C>,
+    pub(super) linearizer: Linearizer,
 
     /// The channel to send the linearizer back to the client.
-    pub(super) response_tx: ClientReadTx<C>,
+    pub(super) response_tx: ClientReadTx,
 }
 
-impl<C> PendingRead<C>
-where C: RaftTypeConfig
+impl PendingRead
 {
-    pub(crate) fn new(deadline: InstantOf<C>, linearizer: Linearizer<C>, response_tx: ClientReadTx<C>) -> Self {
+    pub(crate) fn new(deadline: InstantOf, linearizer: Linearizer, response_tx: ClientReadTx) -> Self {
         Self {
             deadline,
             linearizer,

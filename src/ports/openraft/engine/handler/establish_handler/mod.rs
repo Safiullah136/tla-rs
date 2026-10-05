@@ -13,21 +13,19 @@ use crate::ports::openraft::proposer::LeaderState;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 
 /// Establish a leader for the Engine, when Candidate finishes voting stage.
-pub(crate) struct EstablishHandler<'x, C>
-where C: RaftTypeConfig
+pub(crate) struct EstablishHandler<'x>
 {
-    pub(crate) config: &'x mut EngineConfig<C>,
-    pub(crate) leader: &'x mut LeaderState<C>,
+    pub(crate) config: &'x mut EngineConfig,
+    pub(crate) leader: &'x mut LeaderState,
 }
 
-impl<'x, C> EstablishHandler<'x, C>
-where C: RaftTypeConfig
+impl<'x> EstablishHandler<'x>
 {
     /// Consume the `candidate` state and establish a leader.
     pub(crate) fn establish(
         self,
-        candidate: Candidate<C, LeaderQuorumSet<C>>,
-    ) -> Option<&'x mut Leader<C, LeaderQuorumSet<C>>> {
+        candidate: Candidate<LeaderQuorumSet>,
+    ) -> Option<&'x mut Leader<LeaderQuorumSet>> {
         let vote = candidate.vote_ref().clone();
 
         debug_assert_eq!(

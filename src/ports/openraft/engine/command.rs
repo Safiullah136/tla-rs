@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::fmt;
 use std::fmt::Debug;
 
@@ -37,10 +38,9 @@ use crate::ports::openraft::type_config::alias::OneshotSenderOf;
 use crate::ports::openraft::type_config::alias::VoteOf;
 
 /// Commands to send to `RaftRuntime` to execute, to update the application state.
-pub(crate) enum Command<C, SM = ()>
+pub(crate) enum Command<SM = ()>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     /// No actual IO is submitted but need to update io progress.
     ///
@@ -54,8 +54,8 @@ where
         /// Usually the condition is when the previous log is flushed to disk.
         ///
         /// [`RaftLogStorage`]: crate::ports::openraft::storage::RaftLogStorage
-        when: Option<Condition<C>>,
-        io_id: IOId<C>,
+        when: Option<Condition>,
+        io_id: IOId,
     },
 
     /// Append a `range` of entries.
@@ -69,17 +69,17 @@ where
         /// Where [`LogIOId`] is `(leader_id, log_id)`.
         ///
         /// [`LogIOId`]: crate::ports::openraft::raft_state::io_state::io_id::IOId
-        committed_vote: CommittedVoteOf<C>,
+        committed_vote: CommittedVoteOf,
 
-        entries: BatchOf<C, C::Entry>,
+        entries: BatchOf<<C as crate::ports::openraft::RaftTypeConfig>::Entry>,
     },
 
     /// Replicate the committed log id to other nodes
-    ReplicateCommitted { committed: Option<LogIdOf<C>> },
+    ReplicateCommitted { committed: Option<LogIdOf> },
 
     /// Broadcast heartbeat to all other nodes.
     BroadcastHeartbeat {
-        session_id: ReplicationSessionId<C>,
+        session_id: ReplicationSessionId,
         bypass_min_interval: bool,
     },
 
@@ -101,22 +101,22 @@ where
     /// [`RaftLogStorage::save_committed()`]: crate::ports::openraft::storage::RaftLogStorage::save_committed
     /// [`RaftStateMachine::apply()`]: crate::ports::openraft::storage::RaftStateMachine::apply
     SaveCommittedAndApply {
-        already_applied: Option<LogIdOf<C>>,
-        upto: LogIdOf<C>,
+        already_applied: Option<LogIdOf>,
+        upto: LogIdOf,
     },
 
     /// Replicate log entries to a target.
-    Replicate { target: C::NodeId, req: Replicate<C> },
+    Replicate { target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, req: Replicate },
 
     /// Replicate snapshot to a target.
     ReplicateSnapshot {
-        leader_vote: CommittedVoteOf<C>,
-        target: C::NodeId,
+        leader_vote: CommittedVoteOf,
+        target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
         inflight_id: InflightId,
     },
 
     /// Broadcast transfer Leader message to all other nodes.
-    BroadcastTransferLeader { req: TransferLeaderRequest<C> },
+    BroadcastTransferLeader { req: TransferLeaderRequest },
 
     /// Close replication streams and heartbeat streams.
     CloseReplicationStreams,
@@ -130,10 +130,10 @@ where
     /// When membership config changes, the membership log id stored in ReplicationCore has to be
     /// updated.
     RebuildReplicationStreams {
-        leader_vote: CommittedVoteOf<C>,
+        leader_vote: CommittedVoteOf,
 
         /// Targets to replicate to.
-        targets: Vec<TargetProgress<C>>,
+        targets: Vec<TargetProgress>,
 
         /// Whether close old replication before spawn new ones.
         ///
@@ -143,51 +143,49 @@ where
     },
 
     /// Save vote to storage
-    SaveVote { vote: VoteOf<C> },
+    SaveVote { vote: VoteOf },
 
     /// Send vote to all other members
-    SendVote { vote_req: VoteRequest<C> },
+    SendVote { vote_req: VoteRequest },
 
     /// Send a Pre-Vote request to all other members.
     ///
     /// Unlike [`SendVote`](Command::SendVote), this does not persist a vote or bump the term; it
     /// only probes whether a quorum would grant a vote at the hypothetical next term.
-    SendPreVote { vote_req: VoteRequest<C> },
+    SendPreVote { vote_req: VoteRequest },
 
     /// Purge log from the beginning to `upto`, inclusive.
-    PurgeLog { upto: LogIdOf<C> },
+    PurgeLog { upto: LogIdOf },
 
     /// Delete logs that have conflicted with the leader from a follower/learner after log id
     /// `after`, exclusive.
-    TruncateLog { after: Option<LogIdOf<C>> },
+    TruncateLog { after: Option<LogIdOf> },
 
     /// A command sent to state machine worker [`sm::worker::Worker`].
     ///
     /// The runtime(`RaftCore`) will just forward this command to [`sm::worker::Worker`].
     /// The response will be sent back in a `RaftMsg::StateMachine` message to `RaftCore`.
-    StateMachine { command: sm::Command<C, SM> },
+    StateMachine { command: sm::Command<SM> },
 
     /// Send result to caller
     Respond {
-        when: Option<Condition<C>>,
-        resp: Respond<C>,
+        when: Option<Condition>,
+        resp: Respond,
     },
 }
 
-impl<C, SM> Debug for Command<C, SM>
+impl<SM> Debug for Command<SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
     }
 }
 
-impl<C, SM> fmt::Display for Command<C, SM>
+impl<SM> fmt::Display for Command<SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -202,7 +200,7 @@ where
                     f,
                     "AppendEntries: vote: {}, entries: {}",
                     vote,
-                    entries.as_ref().display()
+                    entries.as_slice().display()
                 )
             }
             Command::ReplicateCommitted { committed } => {
@@ -263,23 +261,21 @@ where
     }
 }
 
-impl<C, SM> From<sm::Command<C, SM>> for Command<C, SM>
+impl<SM> From<sm::Command<SM>> for Command<SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
-    fn from(cmd: sm::Command<C, SM>) -> Self {
+    fn from(cmd: sm::Command<SM>) -> Self {
         Self::StateMachine { command: cmd }
     }
 }
 
 /// For unit testing
-impl<C, SM> PartialEq for Command<C, SM>
+impl<SM> PartialEq for Command<SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
-    C::Entry: PartialEq,
-    BatchOf<C, C::Entry>: PartialEq,
+    SM: RaftStateMachine,
+    <C as crate::ports::openraft::RaftTypeConfig>::Entry: PartialEq,
+    BatchOf<<C as crate::ports::openraft::RaftTypeConfig>::Entry>: PartialEq,
 {
     #[rustfmt::skip]
     fn eq(&self, other: &Self) -> bool {
@@ -329,10 +325,9 @@ where
     }
 }
 
-impl<C, SM> Command<C, SM>
+impl<SM> Command<SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     #[allow(dead_code)]
     #[rustfmt::skip]
@@ -392,7 +387,7 @@ where
 
     /// Return the condition the command waits for if any.
     #[rustfmt::skip]
-    pub(crate) fn condition(&self) -> Option<Condition<C>> {
+    pub(crate) fn condition(&self) -> Option<Condition> {
         match self {
             Command::CloseReplicationStreams          => None,
             Command::FailPendingReads                 => None,
@@ -423,29 +418,27 @@ where
 /// A condition to wait for before executing a command or sending a respond.
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
-pub(crate) enum Condition<C>
-where C: RaftTypeConfig
+pub(crate) enum Condition
 {
     /// Wait for log IO to be flushed to storage.
     ///
     /// A log IO is uniquely identified by `(leader_id, log_id)`, not just `log_id`,
     /// since the same log index can be written multiple times by different leaders.
-    IOFlushed { io_id: IOId<C> },
+    IOFlushed { io_id: IOId },
 
     /// Wait for log entry to be flushed to storage (without specific leader).
     #[allow(dead_code)]
-    LogFlushed { log_id: LogIdOf<C> },
+    LogFlushed { log_id: LogIdOf },
 
     /// Wait for log entry to be applied to state machine.
     #[allow(dead_code)]
-    Applied { log_id: LogIdOf<C> },
+    Applied { log_id: LogIdOf },
 
     /// Wait for snapshot to be built that includes this log entry.
-    Snapshot { log_id: LogIdOf<C> },
+    Snapshot { log_id: LogIdOf },
 }
 
-impl<C> fmt::Display for Condition<C>
-where C: RaftTypeConfig
+impl fmt::Display for Condition
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -461,11 +454,10 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> Condition<C>
-where C: RaftTypeConfig
+impl Condition
 {
     /// Check if the condition is satisfied by the current IO state.
-    pub(crate) fn is_met(&self, io_state: &IOState<C>) -> bool {
+    pub(crate) fn is_met(&self, io_state: &IOState) -> bool {
         match self {
             Condition::IOFlushed { io_id } => self.is_satisfied_by(io_id, io_state.log_progress.flushed()),
             Condition::LogFlushed { log_id } => self.is_satisfied_by(
@@ -497,17 +489,15 @@ where C: RaftTypeConfig
 
 /// A command to send return value to the caller via a `oneshot::Sender`.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Respond<C>
-where C: RaftTypeConfig
+pub(crate) enum Respond
 {
-    Vote(ValueSender<C, VoteResponse<C>>),
-    AppendEntries(ValueSender<C, StreamAppendResult<C>>),
-    InstallFullSnapshot(ValueSender<C, SnapshotResponse<C>>),
-    Initialize(ValueSender<C, Result<(), InitializeError<C>>>),
+    Vote(ValueSender<VoteResponse>),
+    AppendEntries(ValueSender<StreamAppendResult>),
+    InstallFullSnapshot(ValueSender<SnapshotResponse>),
+    Initialize(ValueSender<Result<(), InitializeError>>),
 }
 
-impl<C> fmt::Display for Respond<C>
-where C: RaftTypeConfig
+impl fmt::Display for Respond
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -522,13 +512,12 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> Respond<C>
-where C: RaftTypeConfig
+impl Respond
 {
-    pub(crate) fn new<T>(res: T, tx: OneshotSenderOf<C, T>) -> Self
+    pub(crate) fn new<T>(res: T, tx: OneshotSenderOf<T>) -> Self
     where
         T: Debug + PartialEq + Eq + OptionalSend,
-        Self: From<ValueSender<C, T>>,
+        Self: From<ValueSender<T>>,
     {
         Respond::from(ValueSender::new(res, tx))
     }
@@ -543,48 +532,43 @@ where C: RaftTypeConfig
     }
 }
 
-pub(crate) struct ValueSender<C, T>
+pub(crate) struct ValueSender<T>
 where
     T: Debug + PartialEq + Eq + OptionalSend,
-    C: RaftTypeConfig,
 {
     value: T,
-    tx: OneshotSenderOf<C, T>,
+    tx: OneshotSenderOf<T>,
 }
 
-impl<C, T> Debug for ValueSender<C, T>
+impl<T> Debug for ValueSender<T>
 where
     T: Debug + PartialEq + Eq + OptionalSend,
-    C: RaftTypeConfig,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ValueSender").field("value", &self.value).finish()
     }
 }
 
-impl<C, T> PartialEq for ValueSender<C, T>
+impl<T> PartialEq for ValueSender<T>
 where
     T: Debug + PartialEq + Eq + OptionalSend,
-    C: RaftTypeConfig,
 {
     fn eq(&self, other: &Self) -> bool {
         self.value == other.value
     }
 }
 
-impl<C, T> Eq for ValueSender<C, T>
+impl<T> Eq for ValueSender<T>
 where
     T: Debug + PartialEq + Eq + OptionalSend,
-    C: RaftTypeConfig,
 {
 }
 
-impl<C, T> ValueSender<C, T>
+impl<T> ValueSender<T>
 where
     T: Debug + PartialEq + Eq + OptionalSend,
-    C: RaftTypeConfig,
 {
-    pub(crate) fn new(res: T, tx: OneshotSenderOf<C, T>) -> Self {
+    pub(crate) fn new(res: T, tx: OneshotSenderOf<T>) -> Self {
         Self { value: res, tx }
     }
 
@@ -600,34 +584,30 @@ where
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
-impl<C> From<ValueSender<C, VoteResponse<C>>> for Respond<C>
-where C: RaftTypeConfig
+impl From<ValueSender<VoteResponse>> for Respond
 {
-    fn from(v: ValueSender<C, VoteResponse<C>>) -> Self {
+    fn from(v: ValueSender<VoteResponse>) -> Self {
         Respond::Vote(v)
     }
 }
 
-impl<C> From<ValueSender<C, StreamAppendResult<C>>> for Respond<C>
-where C: RaftTypeConfig
+impl From<ValueSender<StreamAppendResult>> for Respond
 {
-    fn from(v: ValueSender<C, StreamAppendResult<C>>) -> Self {
+    fn from(v: ValueSender<StreamAppendResult>) -> Self {
         Respond::AppendEntries(v)
     }
 }
 
-impl<C> From<ValueSender<C, SnapshotResponse<C>>> for Respond<C>
-where C: RaftTypeConfig
+impl From<ValueSender<SnapshotResponse>> for Respond
 {
-    fn from(v: ValueSender<C, SnapshotResponse<C>>) -> Self {
+    fn from(v: ValueSender<SnapshotResponse>) -> Self {
         Respond::InstallFullSnapshot(v)
     }
 }
 
-impl<C> From<ValueSender<C, Result<(), InitializeError<C>>>> for Respond<C>
-where C: RaftTypeConfig
+impl From<ValueSender<Result<(), InitializeError>>> for Respond
 {
-    fn from(v: ValueSender<C, Result<(), InitializeError<C>>>) -> Self {
+    fn from(v: ValueSender<Result<(), InitializeError>>) -> Self {
         Respond::Initialize(v)
     }
 }

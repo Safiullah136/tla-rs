@@ -15,24 +15,22 @@ use crate::ports::openraft::type_config::alias::WriteResponderOf;
 ///
 /// RaftCore use this responder to send response to the caller.
 /// It is either a progress responder or a user-defined responder.
-pub(crate) enum CoreResponder<C>
-where C: RaftTypeConfig
+pub(crate) enum CoreResponder
 {
-    Progress(ProgressResponder<C, ClientWriteResult<C>>),
-    UserDefined(WriteResponderOf<C>),
+    Progress(ProgressResponder<ClientWriteResult>),
+    UserDefined(WriteResponderOf),
 }
 
-impl<C> Responder<C, ClientWriteResult<C>> for CoreResponder<C>
-where C: RaftTypeConfig
+impl Responder<ClientWriteResult> for CoreResponder
 {
-    fn on_commit(&mut self, log_id: LogIdOf<C>) {
+    fn on_commit(&mut self, log_id: LogIdOf) {
         match self {
             Self::Progress(responder) => responder.on_commit(log_id),
             Self::UserDefined(responder) => responder.on_commit(log_id),
         }
     }
 
-    fn on_complete(self, res: ClientWriteResult<C>) {
+    fn on_complete(self, res: ClientWriteResult) {
         match self {
             Self::Progress(responder) => responder.on_complete(res),
             Self::UserDefined(responder) => responder.on_complete(res),

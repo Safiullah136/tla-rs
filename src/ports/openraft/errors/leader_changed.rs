@@ -18,18 +18,16 @@ use crate::ports::openraft::type_config::alias::VoteOf;
 /// This error occurs when expecting a specific established leader but finding
 /// that the cluster has moved to a different leader or candidate (indicated by a newer vote).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LeaderChanged<C>
-where C: RaftTypeConfig
+pub struct LeaderChanged
 {
     /// The expected established leader ID.
-    pub expected_leader: LeaderIdOf<C>,
+    pub expected_leader: LeaderIdOf,
 
     /// The current vote, indicating a new established leader or a candidate.
-    pub current_vote: Option<VoteOf<C>>,
+    pub current_vote: Option<VoteOf>,
 }
 
-impl<C> fmt::Display for LeaderChanged<C>
-where C: RaftTypeConfig
+impl fmt::Display for LeaderChanged
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(
@@ -41,11 +39,10 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> LeaderChanged<C>
-where C: RaftTypeConfig
+impl LeaderChanged
 {
     /// Create a new LeaderChanged error.
-    pub fn new(expected_leader: LeaderIdOf<C>, current_vote: Option<VoteOf<C>>) -> Self {
+    pub fn new(expected_leader: LeaderIdOf, current_vote: Option<VoteOf>) -> Self {
         Self {
             expected_leader,
             current_vote,
@@ -56,4 +53,4 @@ where C: RaftTypeConfig
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
-impl<C> std::error::Error for LeaderChanged<C> where C: RaftTypeConfig {}
+impl std::error::Error for LeaderChanged{}

@@ -26,50 +26,47 @@ use crate::ports::openraft::vote::RaftVote;
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
 #[derive(PartialOrd, Ord)]
-pub(crate) struct LogIOId<C>
-where C: RaftTypeConfig
+pub(crate) struct LogIOId
 {
     /// The id of the leader that performs the log io operation.
-    pub(crate) committed_vote: CommittedVoteOf<C>,
+    pub(crate) committed_vote: CommittedVoteOf,
 
     /// The last log id that has been flushed to storage.
-    pub(crate) log_id: Option<LogIdOf<C>>,
+    pub(crate) log_id: Option<LogIdOf>,
 }
 
-impl<C> fmt::Display for LogIOId<C>
-where C: RaftTypeConfig
+impl fmt::Display for LogIOId
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "by:{}, {}", self.committed_vote, self.log_id.display())
     }
 }
 
-impl<C> LogIOId<C>
-where C: RaftTypeConfig
+impl LogIOId
 {
-    pub(crate) fn new(committed_vote: CommittedVoteOf<C>, log_id: Option<LogIdOf<C>>) -> Self {
+    pub(crate) fn new(committed_vote: CommittedVoteOf, log_id: Option<LogIdOf>) -> Self {
         Self { committed_vote, log_id }
     }
 
     #[allow(dead_code)]
-    pub(crate) fn committed_vote(&self) -> &CommittedVoteOf<C> {
+    pub(crate) fn committed_vote(&self) -> &CommittedVoteOf {
         &self.committed_vote
     }
 
-    pub(crate) fn to_committed_vote(&self) -> CommittedVoteOf<C> {
+    pub(crate) fn to_committed_vote(&self) -> CommittedVoteOf {
         self.committed_vote.clone()
     }
 
-    pub(crate) fn leader_id(&self) -> &LeaderIdOf<C> {
+    pub(crate) fn leader_id(&self) -> &LeaderIdOf {
         self.committed_vote.leader_id()
     }
 
     /// Return the last log id included in this io operation.
-    pub(crate) fn last_log_id(&self) -> Option<&LogIdOf<C>> {
+    pub(crate) fn last_log_id(&self) -> Option<&LogIdOf> {
         self.log_id.as_ref()
     }
 
-    pub(crate) fn to_io_id(&self) -> IOId<C> {
+    pub(crate) fn to_io_id(&self) -> IOId {
         IOId::Log(self.clone())
     }
 }

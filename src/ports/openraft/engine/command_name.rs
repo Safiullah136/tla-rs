@@ -5,6 +5,7 @@
 //! scripts/port_diff_openraft.sh.
 
 
+use crate::ports::openraft::type_config_impl::C;
 /// Enum representing the name of each `sm::Command` variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SMCommandName {
@@ -43,6 +44,7 @@ pub enum CommandName {
 
 #[cfg(test)]
 mod tests {
+    use crate::ports::openraft::type_config_impl::C;
     use super::CommandName;
     use super::SMCommandName;
     use crate::ports::openraft::batch::Batch;
@@ -75,39 +77,39 @@ mod tests {
         let cv = committed_vote(1, 0);
 
         // UpdateIOProgress
-        let cmd: Command<C> = Command::UpdateIOProgress {
+        let cmd: Command = Command::UpdateIOProgress {
             when: None,
             io_id: IOId::new_log_io(cv.clone(), Some(log_id(1, 0, 1))),
         };
         assert_eq!(cmd.name(), CommandName::UpdateIOProgress);
 
         // AppendEntries
-        let cmd: Command<C> = Command::AppendEntries {
+        let cmd: Command = Command::AppendEntries {
             committed_vote: cv.clone(),
             entries: Batch::of([]),
         };
         assert_eq!(cmd.name(), CommandName::AppendEntries);
 
         // ReplicateCommitted
-        let cmd: Command<C> = Command::ReplicateCommitted { committed: None };
+        let cmd: Command = Command::ReplicateCommitted { committed: None };
         assert_eq!(cmd.name(), CommandName::ReplicateCommitted);
 
         // BroadcastHeartbeat
-        let cmd: Command<C> = Command::BroadcastHeartbeat {
+        let cmd: Command = Command::BroadcastHeartbeat {
             session_id: ReplicationSessionId::new(cv.clone(), None),
             bypass_min_interval: false,
         };
         assert_eq!(cmd.name(), CommandName::BroadcastHeartbeat);
 
         // SaveCommittedAndApply
-        let cmd: Command<C> = Command::SaveCommittedAndApply {
+        let cmd: Command = Command::SaveCommittedAndApply {
             already_applied: None,
             upto: log_id(1, 0, 1),
         };
         assert_eq!(cmd.name(), CommandName::SaveCommittedAndApply);
 
         // Replicate
-        let cmd: Command<C> = Command::Replicate {
+        let cmd: Command = Command::Replicate {
             target: 1,
             req: Replicate::new_probe(
                 crate::ports::openraft::log_id_range::LogIdRange::new(None, Some(log_id(1, 0, 1))),
@@ -117,7 +119,7 @@ mod tests {
         assert_eq!(cmd.name(), CommandName::Replicate);
 
         // ReplicateSnapshot
-        let cmd: Command<C> = Command::ReplicateSnapshot {
+        let cmd: Command = Command::ReplicateSnapshot {
             leader_vote: cv.clone(),
             target: 1,
             inflight_id: InflightId::new(1),
@@ -125,21 +127,21 @@ mod tests {
         assert_eq!(cmd.name(), CommandName::ReplicateSnapshot);
 
         // BroadcastTransferLeader
-        let cmd: Command<C> = Command::BroadcastTransferLeader {
+        let cmd: Command = Command::BroadcastTransferLeader {
             req: TransferLeaderRequest::new(Vote::new(1, 0), 1, None),
         };
         assert_eq!(cmd.name(), CommandName::BroadcastTransferLeader);
 
         // CloseReplicationStreams
-        let cmd: Command<C> = Command::CloseReplicationStreams;
+        let cmd: Command = Command::CloseReplicationStreams;
         assert_eq!(cmd.name(), CommandName::CloseReplicationStreams);
 
         // FailPendingReads
-        let cmd: Command<C> = Command::FailPendingReads;
+        let cmd: Command = Command::FailPendingReads;
         assert_eq!(cmd.name(), CommandName::FailPendingReads);
 
         // RebuildReplicationStreams
-        let cmd: Command<C> = Command::RebuildReplicationStreams {
+        let cmd: Command = Command::RebuildReplicationStreams {
             leader_vote: cv.clone(),
             targets: vec![TargetProgress {
                 target: 1,
@@ -151,21 +153,21 @@ mod tests {
         assert_eq!(cmd.name(), CommandName::RebuildReplicationStreams);
 
         // SaveVote
-        let cmd: Command<C> = Command::SaveVote { vote: Vote::new(1, 0) };
+        let cmd: Command = Command::SaveVote { vote: Vote::new(1, 0) };
         assert_eq!(cmd.name(), CommandName::SaveVote);
 
         // SendVote
-        let cmd: Command<C> = Command::SendVote {
+        let cmd: Command = Command::SendVote {
             vote_req: VoteRequest::new(Vote::new(1, 0), None),
         };
         assert_eq!(cmd.name(), CommandName::SendVote);
 
         // PurgeLog
-        let cmd: Command<C> = Command::PurgeLog { upto: log_id(1, 0, 1) };
+        let cmd: Command = Command::PurgeLog { upto: log_id(1, 0, 1) };
         assert_eq!(cmd.name(), CommandName::PurgeLog);
 
         // TruncateLog
-        let cmd: Command<C> = Command::TruncateLog {
+        let cmd: Command = Command::TruncateLog {
             after: Some(log_id(1, 0, 1)),
         };
         assert_eq!(cmd.name(), CommandName::TruncateLog);
@@ -176,21 +178,21 @@ mod tests {
     #[test]
     fn test_sm_command_name() {
         // BuildSnapshot
-        let cmd: sm::Command<C> = sm::Command::build_snapshot();
+        let cmd: sm::Command = sm::Command::build_snapshot();
         assert_eq!(cmd.name(), SMCommandName::BuildSnapshot);
 
         // Apply
-        let cmd: sm::Command<C> = sm::Command::apply(log_id(1, 0, 1), log_id(1, 0, 2), vec![]);
+        let cmd: sm::Command = sm::Command::apply(log_id(1, 0, 1), log_id(1, 0, 2), vec![]);
         assert_eq!(cmd.name(), SMCommandName::Apply);
 
         // GetSnapshot and InstallFullSnapshot require channels/data
         // Test via StateMachine command wrapper
-        let cmd: Command<C> = Command::StateMachine {
+        let cmd: Command = Command::StateMachine {
             command: sm::Command::build_snapshot(),
         };
         assert_eq!(cmd.name(), CommandName::StateMachine(SMCommandName::BuildSnapshot));
 
-        let cmd: Command<C> = Command::StateMachine {
+        let cmd: Command = Command::StateMachine {
             command: sm::Command::apply(log_id(1, 0, 1), log_id(1, 0, 2), vec![]),
         };
         assert_eq!(cmd.name(), CommandName::StateMachine(SMCommandName::Apply));

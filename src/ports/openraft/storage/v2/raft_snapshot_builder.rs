@@ -21,8 +21,7 @@ use crate::ports::openraft::type_config::alias::SnapshotOf;
 /// underlying state machine is anyway synchronized.
 ///
 /// [`RaftStateMachine`]: crate::ports::openraft::storage::RaftStateMachine
-pub trait RaftSnapshotBuilder<C>: OptionalSend + OptionalSync + 'static
-where C: RaftTypeConfig
+pub trait RaftSnapshotBuilder: OptionalSend + OptionalSync + 'static
 {
     /// Snapshot data this builder produces.
     type SnapshotData: OptionalSend + 'static;
@@ -36,7 +35,7 @@ where C: RaftTypeConfig
     /// - Performing log compaction, e.g., merge log entries that operate on the same key, like an
     ///   LSM-tree does,
     /// - or by fetching a snapshot from the state machine.
-    async fn build_snapshot(&mut self) -> Result<SnapshotOf<C, Self::SnapshotData>, io::Error>;
+    async fn build_snapshot(&mut self) -> Result<SnapshotOf<Self::SnapshotData>, io::Error>;
 
     // NOTES:
     // This interface is geared toward small file-based snapshots. However, not all snapshots can

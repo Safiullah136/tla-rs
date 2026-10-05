@@ -30,8 +30,7 @@ use crate::ports::openraft::type_config::alias::StoredMembershipOf;
 /// - [`Config`](crate::ports::openraft::config::Config) - For configuration options
 ///
 /// See: [`StateMachine`](crate::ports::openraft::docs::components::state_machine)
-pub trait RaftStateMachine<C>: OptionalSend + OptionalSync + 'static
-where C: RaftTypeConfig
+pub trait RaftStateMachine: OptionalSend + OptionalSync + 'static
 {
     /// Snapshot data for exposing a snapshot for reading & writing.
     ///
@@ -41,7 +40,7 @@ where C: RaftTypeConfig
     type SnapshotData: OptionalSend + 'static;
 
     /// Snapshot builder type.
-    type SnapshotBuilder: RaftSnapshotBuilder<C, SnapshotData = Self::SnapshotData>;
+    type SnapshotBuilder: RaftSnapshotBuilder<SnapshotData = Self::SnapshotData>;
 
     // TODO: This can be made into sync, provided all state machines will use atomic read or the
     //       like.
@@ -55,7 +54,7 @@ where C: RaftTypeConfig
     /// last-applied-log-id.
     /// Because upon startup, the last membership will be loaded by scanning logs from the
     /// `last-applied-log-id`.
-    async fn applied_state(&mut self) -> Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>), io::Error>;
+    async fn applied_state(&mut self) -> Result<(Option<LogIdOf>, StoredMembershipOf), io::Error>;
 
     /// Apply the given payload of entries to the state machine.
     ///
@@ -96,7 +95,7 @@ where C: RaftTypeConfig
     ///
     /// [`RaftLogStorage::save_committed()`]: crate::ports::openraft::storage::RaftLogStorage::save_committed
     async fn apply<Strm>(&mut self, entries: Strm) -> Result<(), io::Error>
-    where Strm: Stream<Item = Result<EntryResponder<C>, io::Error>> + Unpin + OptionalSend;
+    where Strm: Stream<Item = Result<EntryResponder, io::Error>> + Unpin + OptionalSend;
 
     /// Try to create a snapshot builder for the state machine.
     ///
@@ -152,7 +151,7 @@ where C: RaftTypeConfig
     /// [`Raft`]: crate::ports::openraft::Raft
     async fn install_snapshot(
         &mut self,
-        meta: &SnapshotMetaOf<C>,
+        meta: &SnapshotMetaOf,
         snapshot: Self::SnapshotData,
     ) -> Result<(), io::Error>;
 
@@ -169,12 +168,11 @@ where C: RaftTypeConfig
     /// A proper snapshot implementation will store last-applied-log-id and the
     /// last-applied-membership config as part of the snapshot, which should be decoded for
     /// creating this method's response data.
-    async fn get_current_snapshot(&mut self) -> Result<Option<SnapshotOf<C, Self::SnapshotData>>, io::Error>;
+    async fn get_current_snapshot(&mut self) -> Result<Option<SnapshotOf<Self::SnapshotData>>, io::Error>;
 }
 
 // Test-only: an unconditional impl would downgrade a missing-state-machine mistake from a compile
 // error to a runtime `Fatal`.
-#[cfg(any(test, feature = "bench"))]
 fn unit_state_machine_error() -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
@@ -182,31 +180,27 @@ fn unit_state_machine_error() -> io::Error {
     )
 }
 
-#[cfg(any(test, feature = "bench"))]
-impl<C> RaftSnapshotBuilder<C> for ()
-where C: RaftTypeConfig
+impl RaftSnapshotBuilder for ()
 {
     type SnapshotData = ();
 
-    async fn build_snapshot(&mut self) -> Result<SnapshotOf<C, ()>, io::Error> {
+    async fn build_snapshot(&mut self) -> Result<SnapshotOf<()>, io::Error> {
         Err(unit_state_machine_error())
     }
 }
 
-#[cfg(any(test, feature = "bench"))]
-impl<C> RaftStateMachine<C> for ()
-where C: RaftTypeConfig
+impl RaftStateMachine for ()
 {
     type SnapshotData = ();
 
     type SnapshotBuilder = ();
 
-    async fn applied_state(&mut self) -> Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>), io::Error> {
+    async fn applied_state(&mut self) -> Result<(Option<LogIdOf>, StoredMembershipOf), io::Error> {
         Err(unit_state_machine_error())
     }
 
     async fn apply<Strm>(&mut self, _entries: Strm) -> Result<(), io::Error>
-    where Strm: Stream<Item = Result<EntryResponder<C>, io::Error>> + Unpin + OptionalSend {
+    where Strm: Stream<Item = Result<EntryResponder, io::Error>> + Unpin + OptionalSend {
         Err(unit_state_machine_error())
     }
 
@@ -214,13 +208,13 @@ where C: RaftTypeConfig
 
     async fn install_snapshot(
         &mut self,
-        _meta: &SnapshotMetaOf<C>,
+        _meta: &SnapshotMetaOf,
         _snapshot: Self::SnapshotData,
     ) -> Result<(), io::Error> {
         Err(unit_state_machine_error())
     }
 
-    async fn get_current_snapshot(&mut self) -> Result<Option<SnapshotOf<C, Self::SnapshotData>>, io::Error> {
+    async fn get_current_snapshot(&mut self) -> Result<Option<SnapshotOf<Self::SnapshotData>>, io::Error> {
         Err(unit_state_machine_error())
     }
 }

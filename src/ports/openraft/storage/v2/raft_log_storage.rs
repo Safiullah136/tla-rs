@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::io;
 
 
@@ -34,14 +35,13 @@ use crate::ports::openraft::type_config::alias::VoteOf;
 /// - All write-IO must be serialized, i.e., the internal implementation must **NOT** apply a latter
 ///   write request before a former write request is completed. This rule applies to both `vote` and
 ///   `log` IO. E.g., Saving a vote and appending a log entry must be serialized too.
-pub trait RaftLogStorage<C>: OptionalSend + OptionalSync + 'static
-where C: RaftTypeConfig
+pub trait RaftLogStorage: OptionalSend + OptionalSync + 'static
 {
     /// Log reader type.
     ///
     /// Log reader is used by multiple replication tasks, which read logs and send them to remote
     /// nodes.
-    type LogReader: RaftLogReader<C>;
+    type LogReader: RaftLogReader;
 
     /// Returns the last deleted log id and the last log id.
     ///
@@ -50,7 +50,7 @@ where C: RaftTypeConfig
     /// `last_purged_log_id` if there is no entry at all.
     // NOTE: This can be made into sync, provided all state machines will use atomic read or the
     // like.
-    async fn get_log_state(&mut self) -> Result<LogState<C>, io::Error>;
+    async fn get_log_state(&mut self) -> Result<LogState, io::Error>;
 
     /// Get the log reader.
     ///
@@ -63,7 +63,7 @@ where C: RaftTypeConfig
     /// ### To ensure correctness:
     ///
     /// The vote must be persisted on disk before returning.
-    async fn save_vote(&mut self, vote: &VoteOf<C>) -> Result<(), io::Error>;
+    async fn save_vote(&mut self, vote: &VoteOf) -> Result<(), io::Error>;
 
     /// Saves the last committed log id to storage.
     ///
@@ -99,13 +99,13 @@ where C: RaftTypeConfig
     /// [`docs::protocol::read`]: `crate::ports::openraft::docs::protocol::read`
     /// [`docs::protocol::commit`]: `crate::ports::openraft::docs::protocol::commit`
     /// [`Raft::wait_for_recovery`]: `crate::ports::openraft::Raft::wait_for_recovery`
-    async fn save_committed(&mut self, _committed: Option<LogIdOf<C>>) -> Result<(), io::Error> {
+    async fn save_committed(&mut self, _committed: Option<LogIdOf>) -> Result<(), io::Error> {
         // By default `committed` log id is not saved
         Ok(())
     }
 
     /// Return the last saved committed log id by [`Self::save_committed`].
-    async fn read_committed(&mut self) -> Result<Option<LogIdOf<C>>, io::Error> {
+    async fn read_committed(&mut self) -> Result<Option<LogIdOf>, io::Error> {
         // By default `committed` log id is not saved and this method just returns None.
         Ok(None)
     }
@@ -128,9 +128,9 @@ where C: RaftTypeConfig
     ///
     /// - There must not be a **hole** in logs. Because Raft only examines the last log id to ensure
     ///   correctness.
-    async fn append<I>(&mut self, entries: I, callback: IOFlushed<C>) -> Result<(), io::Error>
+    async fn append<I>(&mut self, entries: I, callback: IOFlushed) -> Result<(), io::Error>
     where
-        I: IntoIterator<Item = C::Entry> + OptionalSend,
+        I: IntoIterator<Item = <C as crate::ports::openraft::RaftTypeConfig>::Entry> + OptionalSend,
         I::IntoIter: OptionalSend;
 
     /// Truncate logs after `last_log_id`, exclusive
@@ -140,12 +140,12 @@ where C: RaftTypeConfig
     /// - It must not leave a **hole** in logs: It is OK if the truncation is not done in
     ///   transaction, but it must not leave a **hole** in logs. In other words, a non-transactional
     ///   truncation removes log entries from the end backward to this `last_log_id`.
-    async fn truncate_after(&mut self, last_log_id: Option<LogIdOf<C>>) -> Result<(), io::Error>;
+    async fn truncate_after(&mut self, last_log_id: Option<LogIdOf>) -> Result<(), io::Error>;
 
     /// Purge logs up to `log_id`, inclusive
     ///
     /// ### To ensure correctness:
     ///
     /// - It must not leave a **hole** in logs.
-    async fn purge(&mut self, log_id: LogIdOf<C>) -> Result<(), io::Error>;
+    async fn purge(&mut self, log_id: LogIdOf) -> Result<(), io::Error>;
 }

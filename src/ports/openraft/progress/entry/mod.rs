@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 pub(crate) mod update;
 
 use std::error::Error;
@@ -29,29 +30,27 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 /// State of replication to a target node.
 #[derive(Clone, Debug)]
 #[derive(PartialEq, Eq)]
-pub(crate) struct ProgressEntry<C>
-where C: RaftTypeConfig
+pub(crate) struct ProgressEntry
 {
-    pub(crate) id: C::NodeId,
+    pub(crate) id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
 
     /// The id of the last matching log on the target following node.
-    pub(crate) matching: Option<LogIdOf<C>>,
+    pub(crate) matching: Option<LogIdOf>,
 
-    pub(crate) data: ProgressData<C>,
+    pub(crate) data: ProgressData,
 }
 
 /// Application-owned replication state that is not used for quorum calculation.
 #[derive(Clone, Debug)]
 #[derive(PartialEq, Eq)]
-pub(crate) struct ProgressData<C>
-where C: RaftTypeConfig
+pub(crate) struct ProgressData
 {
     pub(crate) stream_id: StreamId,
 
     /// The data being transmitted in flight.
     ///
     /// A non-none inflight expects a response when the data was successfully sent or failed.
-    pub(crate) inflight: Inflight<C>,
+    pub(crate) inflight: Inflight,
 
     /// One plus the max log index on the following node that might match the leader log.
     pub(crate) searching_end: u64,
@@ -66,11 +65,10 @@ where C: RaftTypeConfig
     pub(crate) allow_log_reversion: bool,
 }
 
-impl<C> ProgressEntry<C>
-where C: RaftTypeConfig
+impl ProgressEntry
 {
     #[allow(dead_code)]
-    pub(crate) fn testing_new(id: C::NodeId, matching: Option<LogIdOf<C>>) -> Self {
+    pub(crate) fn testing_new(id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, matching: Option<LogIdOf>) -> Self {
         Self {
             id,
             matching: matching.clone(),
@@ -81,7 +79,7 @@ where C: RaftTypeConfig
     /// Create a progress entry that does not have any matching log id.
     ///
     /// It's going to initiate a binary search to find the minimal matching log id.
-    pub(crate) fn empty(id: C::NodeId, stream_id: StreamId, end: u64) -> Self {
+    pub(crate) fn empty(id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, stream_id: StreamId, end: u64) -> Self {
         Self {
             id,
             matching: None,
@@ -89,26 +87,25 @@ where C: RaftTypeConfig
         }
     }
 
-    pub(crate) fn matching(&self) -> Option<&LogIdOf<C>> {
+    pub(crate) fn matching(&self) -> Option<&LogIdOf> {
         self.matching.as_ref()
     }
 
     // This method is only used by tests.
     #[allow(dead_code)]
-    pub(crate) fn with_inflight(mut self, inflight: Inflight<C>) -> Self {
+    pub(crate) fn with_inflight(mut self, inflight: Inflight) -> Self {
         debug_assert_eq!(self.data.inflight, Inflight::None);
 
         self.data.inflight = inflight;
         self
     }
 
-    pub(crate) fn new_updater<'a>(&'a mut self, engine_config: &'a EngineConfig<C>) -> Updater<'a, C> {
+    pub(crate) fn new_updater<'a>(&'a mut self, engine_config: &'a EngineConfig) -> Updater<'a> {
         Updater::new(engine_config, self)
     }
 }
 
-impl<C> ProgressData<C>
-where C: RaftTypeConfig
+impl ProgressData
 {
     pub(crate) fn new(stream_id: StreamId, searching_end: u64) -> Self {
         Self {
@@ -120,11 +117,10 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> VecProgressEntry for ProgressEntry<C>
-where C: RaftTypeConfig
+impl VecProgressEntry for ProgressEntry
 {
-    type Id = C::NodeId;
-    type Progress = Option<LogIdOf<C>>;
+    type Id = <C as crate::ports::openraft::RaftTypeConfig>::NodeId;
+    type Progress = Option<LogIdOf>;
 
     fn id(&self) -> &Self::Id {
         &self.id
@@ -139,10 +135,9 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> VecProgressEntryData for ProgressEntry<C>
-where C: RaftTypeConfig
+impl VecProgressEntryData for ProgressEntry
 {
-    type Data = ProgressData<C>;
+    type Data = ProgressData;
 
     fn data(&self) -> &Self::Data {
         &self.data
@@ -153,13 +148,12 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> ProgressEntry<C>
-where C: RaftTypeConfig
+impl ProgressEntry
 {
     /// Return if a range of log id `..=log_id` is inflight sending.
     ///
     /// `prev_log_id` is never inflight.
-    pub(crate) fn is_log_range_inflight(&self, upto: &LogIdOf<C>) -> bool {
+    pub(crate) fn is_log_range_inflight(&self, upto: &LogIdOf) -> bool {
         match &self.data.inflight {
             Inflight::None => false,
             Inflight::Probe { log_id_range, .. } => {
@@ -219,9 +213,9 @@ where C: RaftTypeConfig
     /// [`Updater::update_conflicting`]: crate::ports::openraft::progress::entry::update::Updater::update_conflicting
     pub(crate) fn next_send(
         &mut self,
-        log_state: &mut RaftState<C>,
+        log_state: &mut RaftState,
         max_entries: u64,
-    ) -> Result<&Inflight<C>, &Inflight<C>> {
+    ) -> Result<&Inflight, &Inflight> {
         if !self.data.inflight.is_none() {
             return Err(&self.data.inflight);
         }
@@ -293,8 +287,7 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> Display for ProgressEntry<C>
-where C: RaftTypeConfig
+impl Display for ProgressEntry
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -308,8 +301,7 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> Validate for ProgressEntry<C>
-where C: RaftTypeConfig
+impl Validate for ProgressEntry
 {
     fn validate(&self) -> Result<(), Box<dyn Error>> {
         crate::ports::openraft::shims::validit::less_equal!(self.matching().next_index(), self.data.searching_end);

@@ -12,6 +12,7 @@
 //! methods touch; the runtime's remaining fields (channels, replication handles,
 //! the network factory, storage) are the host's (boundary rows K3-K5).
 
+use crate::ports::openraft::type_config_impl::C;
 use std::fmt;
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -78,31 +79,30 @@ use crate::ports::openraft::vote::RaftVote;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 
 /// The `RaftCore` fields the lifted methods touch (`core/raft_core.rs:189-285`, same names and types).
-pub(crate) struct CoreProtocol<C, SM>
+pub(crate) struct CoreProtocol<SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
-    pub(crate) id: C::NodeId,
+    pub(crate) id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
     pub(crate) config: Arc<Config>,
     pub(crate) runtime_config: Arc<RuntimeConfig>,
-    pub(crate) engine: Engine<C, SM>,
-    pub(crate) client_responders: ClientResponderQueue<CoreResponder<C>>,
-    pub(crate) pending_reads: PendingReadQueue<C>,
-    pub(crate) pending_read_deadline_notifier: PendingReadDeadlineNotifier<C>,
-    pub(crate) runtime_stats: RuntimeStats<C>,
+    pub(crate) engine: Engine<SM>,
+    pub(crate) client_responders: ClientResponderQueue<CoreResponder>,
+    pub(crate) pending_reads: PendingReadQueue,
+    pub(crate) pending_read_deadline_notifier: PendingReadDeadlineNotifier,
+    pub(crate) runtime_stats: RuntimeStats,
     pub(crate) metrics_recorder: Option<Arc<dyn MetricsRecorder>>,
 }
 
 // The free items below and the methods of the `impl` are verbatim from `core/raft_core.rs`.
 
-pub(crate) struct ApplyResult<C: RaftTypeConfig> {
+pub(crate) struct ApplyResult {
     pub(crate) since: u64,
     pub(crate) end: u64,
-    pub(crate) last_applied: LogIdOf<C>,
+    pub(crate) last_applied: LogIdOf,
 }
 
-impl<C: RaftTypeConfig> Debug for ApplyResult<C> {
+impl Debug for ApplyResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ApplyResult")
             .field("since", &self.since)
@@ -112,7 +112,7 @@ impl<C: RaftTypeConfig> Debug for ApplyResult<C> {
     }
 }
 
-impl<C: RaftTypeConfig> fmt::Display for ApplyResult<C> {
+impl fmt::Display for ApplyResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
@@ -122,29 +122,26 @@ impl<C: RaftTypeConfig> fmt::Display for ApplyResult<C> {
     }
 }
 
-fn apply_membership_to_payload<C>(
-    membership_state: &MembershipStateOf<C>,
-    changes: ChangeMembers<C::NodeId, C::Node>,
+fn apply_membership_to_payload(
+    membership_state: &MembershipStateOf,
+    changes: ChangeMembers<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>,
     retain: bool,
-    payloads: MembershipPayloads<C>,
-) -> Result<C::Payload, ChangeMembershipErrorOf<C>>
-where
-    C: RaftTypeConfig,
+    payloads: MembershipPayloads,
+) -> Result<<C as crate::ports::openraft::RaftTypeConfig>::Payload, ChangeMembershipErrorOf>
 {
     let membership = membership_state.next_membership(changes, retain)?;
     let payload = payloads.select(membership);
     Ok(payload)
 }
 
-impl<C, SM> CoreProtocol<C, SM>
+impl<SM> CoreProtocol<SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     fn ensure_preconditions_satisfied(
         &self,
-        preconditions: BatchOf<C, Precondition<C>>,
-    ) -> Result<(), PreconditionFailed<C>> {
+        preconditions: BatchOf<Precondition>,
+    ) -> Result<(), PreconditionFailed> {
         for c in preconditions {
             c.ensure_satisfied(&self.engine.state)?;
         }
@@ -168,7 +165,7 @@ where
     /// Broadcasting a heartbeat per read does not amplify RPCs: heartbeat events reach each target
     /// through a watch channel, so a burst coalesces to the latest event, and a heartbeat sent
     /// later also satisfies the thresholds of the reads queued before it.
-    pub(super) fn handle_get_linearizer(&mut self, linearizer_option: LinearizerOption, tx: ClientReadTx<C>) {
+    pub(super) fn handle_get_linearizer(&mut self, linearizer_option: LinearizerOption, tx: ClientReadTx) {
         // Setup sentinel values to track when we've received majority confirmation of leadership.
 
         let now = C::now();
@@ -228,11 +225,11 @@ where
 
     pub(super) fn change_membership(
         &mut self,
-        changes: ChangeMembers<C::NodeId, C::Node>,
+        changes: ChangeMembers<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>,
         retain: bool,
-        preconditions: BatchOf<C, Precondition<C>>,
-        payloads: MembershipPayloads<C>,
-        tx: ProgressResponder<C, ClientWriteResult<C>>,
+        preconditions: BatchOf<Precondition>,
+        payloads: MembershipPayloads,
+        tx: ProgressResponder<ClientWriteResult>,
     ) {
         if let Err(e) = self.ensure_leader_handler() {
             tx.on_complete(Err(ClientWriteError::ForwardToLeader(e)));
@@ -244,7 +241,7 @@ where
             return;
         }
 
-        let res = apply_membership_to_payload::<C>(&self.engine.state.membership_state, changes, retain, payloads);
+        let res = apply_membership_to_payload(&self.engine.state.membership_state, changes, retain, payloads);
         let payload = match res {
             Ok(x) => x,
             Err(e) => {
@@ -271,9 +268,9 @@ where
     /// [`RaftPayload::with_membership()`]: crate::ports::openraft::entry::RaftPayload::with_membership
     pub(super) fn append_membership(
         &mut self,
-        payload: C::Payload,
-        preconditions: BatchOf<C, Precondition<C>>,
-        tx: ProgressResponder<C, ClientWriteResult<C>>,
+        payload: <C as crate::ports::openraft::RaftTypeConfig>::Payload,
+        preconditions: BatchOf<Precondition>,
+        tx: ProgressResponder<ClientWriteResult>,
     ) {
         let lh = match self.ensure_writable_leader_handler() {
             Ok(lh) => lh,
@@ -334,9 +331,9 @@ where
     ///
     /// [`Raft::change_membership()`]: crate::ports::openraft::raft::Raft::change_membership
     fn ensure_leader_log_committed(
-        state: &RaftState<C>,
-        leader: &Leader<C, LeaderQuorumSet<C>>,
-    ) -> Result<(), UncommittedLeaderLog<CommittedLeaderIdOf<C>>> {
+        state: &RaftState,
+        leader: &Leader<LeaderQuorumSet>,
+    ) -> Result<(), UncommittedLeaderLog<CommittedLeaderIdOf>> {
         let noop_log_id = leader.noop_log_id();
         let cluster_committed = state.cluster_committed();
 
@@ -355,7 +352,7 @@ where
     /// Returns `Err(ForwardToLeader)` if:
     /// - This node is not the leader
     /// - The leader is transferring leadership to another node
-    fn ensure_leader_handler(&mut self) -> Result<LeaderHandler<'_, C, SM>, ForwardToLeader<C>> {
+    fn ensure_leader_handler(&mut self) -> Result<LeaderHandler<'_, SM>, ForwardToLeader> {
         let lh = self.engine.try_leader_handler()?;
 
         // If the leader is transferring leadership, forward requests to the new leader.
@@ -368,7 +365,7 @@ where
     }
 
     /// Ensure this node has a valid leader lease and may accept new writes.
-    fn ensure_writable_leader_handler(&mut self) -> Result<LeaderHandler<'_, C, SM>, ForwardToLeader<C>> {
+    fn ensure_writable_leader_handler(&mut self) -> Result<LeaderHandler<'_, SM>, ForwardToLeader> {
         let lh = self.ensure_leader_handler()?;
 
         if !lh.is_lease_valid() {
@@ -395,10 +392,10 @@ where
     /// changes.
     pub fn write_entries(
         &mut self,
-        payloads: BatchOf<C, PayloadOf<C>>,
-        responders: BatchOf<C, Option<CoreResponder<C>>>,
-        #[cfg(feature = "runtime-stats")] proposed_at: InstantOf<C>,
-    ) -> Option<LeaderLogIds<CommittedLeaderIdOf<C>>> {
+        payloads: BatchOf<PayloadOf>,
+        responders: BatchOf<Option<CoreResponder>>,
+        #[cfg(feature = "runtime-stats")] proposed_at: InstantOf,
+    ) -> Option<LeaderLogIds<CommittedLeaderIdOf>> {
         debug_assert_eq!(
             payloads.len(),
             responders.len(),
@@ -521,7 +518,7 @@ where
         self.pending_read_deadline_notifier.set_deadline(deadline);
     }
 
-    pub(super) fn handle_append_entries_request(&mut self, req: AppendEntriesRequest<C>, tx: AppendEntriesTx<C>) {
+    pub(super) fn handle_append_entries_request(&mut self, req: AppendEntriesRequest, tx: AppendEntriesTx) {
         crate::ports::openraft::shims::tracing::debug!("{}: req: {}", func_name!(), req);
 
         let segment = LogSegment::new(req.prev_log_id, req.entries);
@@ -536,7 +533,7 @@ where
         self.engine.state.update_committed(committed);
     }
 
-    pub(crate) fn handle_notification(&mut self, notify: Notification<C>) -> Result<(), Fatal<C>> {
+    pub(crate) fn handle_notification(&mut self, notify: Notification) -> Result<(), Fatal> {
         crate::ports::openraft::shims::tracing::debug!("RAFT_event id={:<2} notify: {}", self.id, notify);
 
         self.runtime_stats.record_notification(notify.name());
@@ -641,7 +638,7 @@ where
     }
 
     /// Handle [`Notification::LocalIO`]: a local log or vote write reached the disk.
-    fn handle_local_io(&mut self, io_id: IOId<C>) {
+    fn handle_local_io(&mut self, io_id: IOId) {
         self.engine.state.log_progress_mut().try_flush(io_id.clone());
 
         match io_id {
@@ -668,7 +665,7 @@ where
     }
 
     /// Handle [`Notification::StateMachine`]: the state machine worker finished a command.
-    fn handle_state_machine_result(&mut self, command_result: sm::CommandResult<C>) -> Result<(), Fatal<C>> {
+    fn handle_state_machine_result(&mut self, command_result: sm::CommandResult) -> Result<(), Fatal> {
         crate::ports::openraft::shims::tracing::debug!("sm::StateMachine command result: {:?}", command_result);
 
         let res = command_result.result?;

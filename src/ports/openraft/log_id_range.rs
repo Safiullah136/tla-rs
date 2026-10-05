@@ -21,33 +21,29 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 /// The range of log to send is left open right close: `(prev, last]`.
 #[derive(Clone, Debug)]
 #[derive(PartialEq, Eq)]
-pub(crate) struct LogIdRange<C>
-where C: RaftTypeConfig
+pub(crate) struct LogIdRange
 {
     /// The prev log id before the first to send, exclusive.
-    pub(crate) prev: Option<LogIdOf<C>>,
+    pub(crate) prev: Option<LogIdOf>,
 
     /// The last log id to send, inclusive.
-    pub(crate) last: Option<LogIdOf<C>>,
+    pub(crate) last: Option<LogIdOf>,
 }
 
-impl<C> Copy for LogIdRange<C>
+impl Copy for LogIdRange
 where
-    C: RaftTypeConfig,
-    LogIdOf<C>: Copy,
+    LogIdOf: Copy,
 {
 }
 
-impl<C> Display for LogIdRange<C>
-where C: RaftTypeConfig
+impl Display for LogIdRange
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "({}, {}]", self.prev.display(), self.last.display())
     }
 }
 
-impl<C> Validate for LogIdRange<C>
-where C: RaftTypeConfig
+impl Validate for LogIdRange
 {
     fn validate(&self) -> Result<(), Box<dyn Error>> {
         crate::ports::openraft::shims::validit::less_equal!(&self.prev, &self.last);
@@ -55,10 +51,9 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> LogIdRange<C>
-where C: RaftTypeConfig
+impl LogIdRange
 {
-    pub(crate) fn new(prev: Option<LogIdOf<C>>, last: Option<LogIdOf<C>>) -> Self {
+    pub(crate) fn new(prev: Option<LogIdOf>, last: Option<LogIdOf>) -> Self {
         Self { prev, last }
     }
 }

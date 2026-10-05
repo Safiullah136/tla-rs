@@ -20,17 +20,16 @@ use crate::ports::openraft::type_config::alias::OneshotSenderOf;
 use crate::ports::openraft::type_config::alias::SmSnapshotOf;
 
 /// The payload of a state machine command.
-pub(crate) enum Command<C, SM = ()>
+pub(crate) enum Command<SM = ()>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     /// Instruct the state machine to create a snapshot based on its most recent view.
     BuildSnapshot,
 
     /// Get the latest built snapshot.
     GetSnapshot {
-        tx: OneshotSenderOf<C, Option<SmSnapshotOf<C, SM>>>,
+        tx: OneshotSenderOf<Option<SmSnapshotOf<SM>>>,
     },
 
     InstallFullSnapshot {
@@ -38,21 +37,21 @@ where
         ///
         /// Installing a snapshot is considered as an IO of AppendEntries `[0,
         /// snapshot.last_log_id]`
-        log_io_id: LogIOId<C>,
-        snapshot: SmSnapshotOf<C, SM>,
+        log_io_id: LogIOId,
+        snapshot: SmSnapshotOf<SM>,
     },
 
     /// Apply the log entries to the state machine.
     Apply {
         /// The first log id to apply, inclusive.
-        first: LogIdOf<C>,
+        first: LogIdOf,
 
         /// The last log id to apply, inclusive.
-        last: LogIdOf<C>,
+        last: LogIdOf,
 
         /// Client responders as a vector of (log_index, responder) pairs.
         /// The vector is sorted by log_index in ascending order.
-        client_resp_channels: Vec<(u64, CoreResponder<C>)>,
+        client_resp_channels: Vec<(u64, CoreResponder)>,
     },
 
     /// Apply a typed function to the state machine.
@@ -61,10 +60,9 @@ where
     ExternalFunc { func: BoxAsyncOnceMut<'static, SM> },
 }
 
-impl<C, SM> Command<C, SM>
+impl<SM> Command<SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     #[allow(dead_code)]
     pub(crate) fn name(&self) -> SMCommandName {
@@ -81,19 +79,19 @@ where
         Command::BuildSnapshot
     }
 
-    pub(crate) fn get_snapshot(tx: OneshotSenderOf<C, Option<SmSnapshotOf<C, SM>>>) -> Self {
+    pub(crate) fn get_snapshot(tx: OneshotSenderOf<Option<SmSnapshotOf<SM>>>) -> Self {
         Command::GetSnapshot { tx }
     }
 
-    pub(crate) fn install_full_snapshot(snapshot: SmSnapshotOf<C, SM>, log_io_id: LogIOId<C>) -> Self {
+    pub(crate) fn install_full_snapshot(snapshot: SmSnapshotOf<SM>, log_io_id: LogIOId) -> Self {
         Command::InstallFullSnapshot { log_io_id, snapshot }
     }
 
     /// Applies log ids within the inclusive range `[first, last]`.
     pub(crate) fn apply(
-        first: LogIdOf<C>,
-        last: LogIdOf<C>,
-        client_resp_channels: Vec<(u64, CoreResponder<C>)>,
+        first: LogIdOf,
+        last: LogIdOf,
+        client_resp_channels: Vec<(u64, CoreResponder)>,
     ) -> Self {
         Command::Apply {
             first,
@@ -106,7 +104,7 @@ where
     /// log I/O.
     ///
     /// Log-related I/O progress includes both Vote and AppendEntries operations.
-    pub(crate) fn get_log_progress(&self) -> Option<IOId<C>> {
+    pub(crate) fn get_log_progress(&self) -> Option<IOId> {
         match self {
             Command::BuildSnapshot => None,
             Command::GetSnapshot { .. } => None,
@@ -121,7 +119,7 @@ where
     ///
     /// The caller can use this information to update the `apply_progress.submitted()` in `IOState`,
     /// which tracks the highest log id that has been submitted to be applied to the state machine.
-    pub(crate) fn get_apply_progress(&self) -> Option<LogIdOf<C>> {
+    pub(crate) fn get_apply_progress(&self) -> Option<LogIdOf> {
         match self {
             Command::BuildSnapshot => None,
             Command::GetSnapshot { .. } => None,
@@ -138,7 +136,7 @@ where
     ///
     /// Only `InstallFullSnapshot` returns the snapshot's last_log_id, as it's the only command
     /// that directly updates the persisted snapshot state.
-    pub(crate) fn get_snapshot_progress(&self) -> Option<LogIdOf<C>> {
+    pub(crate) fn get_snapshot_progress(&self) -> Option<LogIdOf> {
         match self {
             Command::BuildSnapshot => None,
             Command::GetSnapshot { .. } => None,
@@ -149,10 +147,9 @@ where
     }
 }
 
-impl<C, SM> Debug for Command<C, SM>
+impl<SM> Debug for Command<SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
@@ -170,10 +167,9 @@ where
     }
 }
 
-impl<C, SM> fmt::Display for Command<C, SM>
+impl<SM> fmt::Display for Command<SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
@@ -192,10 +188,9 @@ where
 }
 
 // `PartialEq` is only used for testing
-impl<C, SM> PartialEq for Command<C, SM>
+impl<SM> PartialEq for Command<SM>
 where
-    C: RaftTypeConfig,
-    SM: RaftStateMachine<C>,
+    SM: RaftStateMachine,
 {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {

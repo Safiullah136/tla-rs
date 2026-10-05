@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::fmt;
 
 use crate::ports::openraft::shims::display_more::DisplayOptionExt;
@@ -24,27 +25,27 @@ use crate::ports::openraft::type_config::alias::VoteOf;
 /// previous log entries.
 #[derive(Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub struct AppendEntriesRequest<C: RaftTypeConfig> {
+pub struct AppendEntriesRequest {
     /// The leader's current vote.
-    pub vote: VoteOf<C>,
+    pub vote: VoteOf,
 
     /// The log id immediately preceding the new entries.
-    pub prev_log_id: Option<LogIdOf<C>>,
+    pub prev_log_id: Option<LogIdOf>,
 
     /// The new log entries to store.
     ///
     /// This may be empty when the leader is sending heartbeats. Entries
     /// are batched for efficiency.
-    pub entries: Vec<C::Entry>,
+    pub entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>,
 
     /// The leader's cluster-committed log id: the quorum-granted commit frontier.
     ///
     /// The receiver records this as its own cluster-committed value and applies up to it (gated by
     /// the locally persisted logs).
-    pub leader_commit: Option<LogIdOf<C>>,
+    pub leader_commit: Option<LogIdOf>,
 }
 
-impl<C: RaftTypeConfig> fmt::Debug for AppendEntriesRequest<C> {
+impl fmt::Debug for AppendEntriesRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AppendEntriesRequest")
             .field("vote", &self.vote)
@@ -55,8 +56,7 @@ impl<C: RaftTypeConfig> fmt::Debug for AppendEntriesRequest<C> {
     }
 }
 
-impl<C> fmt::Display for AppendEntriesRequest<C>
-where C: RaftTypeConfig
+impl fmt::Display for AppendEntriesRequest
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -70,13 +70,12 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> AppendEntriesRequest<C>
-where C: RaftTypeConfig
+impl AppendEntriesRequest
 {
     /// Returns the last log id in this request.
     ///
     /// This is the log id of the last entry, or `prev_log_id` if entries is empty.
-    pub(crate) fn last_log_id(&self) -> Option<LogIdOf<C>> {
+    pub(crate) fn last_log_id(&self) -> Option<LogIdOf> {
         self.entries.last().map(|e| e.log_id()).or(self.prev_log_id.clone())
     }
 
@@ -84,7 +83,7 @@ where C: RaftTypeConfig
     ///
     /// The range is `(prev_log_id, last_log_id]` where `last_log_id` is the log id
     /// of the last entry, or `prev_log_id` if entries is empty.
-    pub(crate) fn log_id_range(&self) -> LogIdRange<C> {
+    pub(crate) fn log_id_range(&self) -> LogIdRange {
         LogIdRange::new(self.prev_log_id.clone(), self.last_log_id())
     }
 }

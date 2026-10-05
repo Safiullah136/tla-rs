@@ -19,18 +19,17 @@ use crate::ports::openraft::type_config::alias::VoteOf;
 /// When this error is returned, the stream is terminated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub enum StreamAppendError<C: RaftTypeConfig> {
+pub enum StreamAppendError {
     /// Log conflict at the given prev_log_id.
     ///
     /// The follower's log at this position does not match the leader's.
-    Conflict(LogIdOf<C>),
+    Conflict(LogIdOf),
 
     /// The follower has a higher vote than the sender's.
-    HigherVote(VoteOf<C>),
+    HigherVote(VoteOf),
 }
 
-impl<C> fmt::Display for StreamAppendError<C>
-where C: RaftTypeConfig
+impl fmt::Display for StreamAppendError
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -45,11 +44,11 @@ where C: RaftTypeConfig
 }
 
 /// Peel off `RejectVote`, leaving `ConflictingLogId` as the residual.
-impl<C: RaftTypeConfig> Peel for StreamAppendError<C> {
-    type Peeled = RejectVote<C>;
-    type Residual = ConflictingLogId<C>;
+impl Peel for StreamAppendError {
+    type Peeled = RejectVote;
+    type Residual = ConflictingLogId;
 
-    fn peel(self) -> Result<ConflictingLogId<C>, RejectVote<C>> {
+    fn peel(self) -> Result<ConflictingLogId, RejectVote> {
         match self {
             StreamAppendError::HigherVote(vote) => Err(RejectVote { higher: vote }),
             StreamAppendError::Conflict(log_id) => Ok(ConflictingLogId {

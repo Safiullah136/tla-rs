@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::fmt;
 use std::fmt::Debug;
 
@@ -15,31 +16,30 @@ use crate::ports::openraft::errors::ClientWriteError;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 
 /// The result of a write request to Raft.
-pub type ClientWriteResult<C> = Result<ClientWriteResponse<C>, ClientWriteError<C>>;
+pub type ClientWriteResult = Result<ClientWriteResponse, ClientWriteError>;
 
 /// The response to a client-request.
 #[cfg_attr(
     feature = "serde",
     derive(serde::Deserialize, serde::Serialize),
-    serde(bound = "C::R: crate::ports::openraft::AppDataResponse")
+    serde(bound = "<C as crate::ports::openraft::RaftTypeConfig>::R: crate::ports::openraft::AppDataResponse")
 )]
-pub struct ClientWriteResponse<C: RaftTypeConfig> {
+pub struct ClientWriteResponse {
     /// The id of the log that is applied.
-    pub log_id: LogIdOf<C>,
+    pub log_id: LogIdOf,
 
     /// Application specific response data.
-    pub data: C::R,
+    pub data: <C as crate::ports::openraft::RaftTypeConfig>::R,
 
     /// If the log entry is a change-membership entry.
-    pub membership: Option<Membership<C::NodeId, C::Node>>,
+    pub membership: Option<Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>>,
 }
 
-impl<C> ClientWriteResponse<C>
-where C: RaftTypeConfig
+impl ClientWriteResponse
 {
     /// Create a new instance of `ClientWriteResponse`.
     #[allow(dead_code)]
-    pub(crate) fn new_app_response(log_id: LogIdOf<C>, data: C::R) -> Self {
+    pub(crate) fn new_app_response(log_id: LogIdOf, data: <C as crate::ports::openraft::RaftTypeConfig>::R) -> Self {
         Self {
             log_id,
             data,
@@ -47,22 +47,22 @@ where C: RaftTypeConfig
         }
     }
 
-    pub fn log_id(&self) -> &LogIdOf<C> {
+    pub fn log_id(&self) -> &LogIdOf {
         &self.log_id
     }
 
-    pub fn response(&self) -> &C::R {
+    pub fn response(&self) -> &<C as crate::ports::openraft::RaftTypeConfig>::R {
         &self.data
     }
 
     /// Return membership config if the log entry is a change-membership entry.
-    pub fn membership(&self) -> &Option<Membership<C::NodeId, C::Node>> {
+    pub fn membership(&self) -> &Option<Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>> {
         &self.membership
     }
 }
 
-impl<C: RaftTypeConfig> Debug for ClientWriteResponse<C>
-where C::R: Debug
+impl Debug for ClientWriteResponse
+where <C as crate::ports::openraft::RaftTypeConfig>::R: Debug
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientWriteResponse")
@@ -73,8 +73,7 @@ where C::R: Debug
     }
 }
 
-impl<C> fmt::Display for ClientWriteResponse<C>
-where C: RaftTypeConfig
+impl fmt::Display for ClientWriteResponse
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(

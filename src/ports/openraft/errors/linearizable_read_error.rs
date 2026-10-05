@@ -12,20 +12,18 @@ use crate::ports::openraft::errors::QuorumNotEnough;
 /// An error related to an is_leader request.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub enum LinearizableReadError<C>
-where C: RaftTypeConfig
+pub enum LinearizableReadError
 {
     /// This node is not the leader; request should be forwarded to the leader.
-    ForwardToLeader(ForwardToLeader<C>),
+    ForwardToLeader(ForwardToLeader),
 
     /// Cannot finish a request, such as elect or replicate, because a quorum is not available.
-    QuorumNotEnough(QuorumNotEnough<C>),
+    QuorumNotEnough(QuorumNotEnough),
 }
 
-impl<C> TryAsRef<ForwardToLeader<C>> for LinearizableReadError<C>
-where C: RaftTypeConfig
+impl TryAsRef<ForwardToLeader> for LinearizableReadError
 {
-    fn try_as_ref(&self) -> Option<&ForwardToLeader<C>> {
+    fn try_as_ref(&self) -> Option<&ForwardToLeader> {
         match self {
             Self::ForwardToLeader(f) => Some(f),
             _ => None,
@@ -36,8 +34,7 @@ where C: RaftTypeConfig
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
-impl<C> std::fmt::Display for LinearizableReadError<C>
-where C: RaftTypeConfig
+impl std::fmt::Display for LinearizableReadError
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -47,20 +44,18 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> std::error::Error for LinearizableReadError<C> where C: RaftTypeConfig {}
+impl std::error::Error for LinearizableReadError{}
 
-impl<C> From<ForwardToLeader<C>> for LinearizableReadError<C>
-where C: RaftTypeConfig
+impl From<ForwardToLeader> for LinearizableReadError
 {
-    fn from(e: ForwardToLeader<C>) -> Self {
+    fn from(e: ForwardToLeader) -> Self {
         Self::ForwardToLeader(e)
     }
 }
 
-impl<C> From<QuorumNotEnough<C>> for LinearizableReadError<C>
-where C: RaftTypeConfig
+impl From<QuorumNotEnough> for LinearizableReadError
 {
-    fn from(e: QuorumNotEnough<C>) -> Self {
+    fn from(e: QuorumNotEnough) -> Self {
         Self::QuorumNotEnough(e)
     }
 }

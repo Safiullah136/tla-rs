@@ -11,18 +11,16 @@ use crate::ports::openraft::engine::Respond;
 ///
 /// Stores the expected progress value that must be reached before sending the respond.
 #[derive(Debug)]
-pub(crate) struct PendingRespond<C, V>
-where C: RaftTypeConfig
+pub(crate) struct PendingRespond<V>
 {
     /// The expected progress value that must be reached before sending the respond.
     wait_for: V,
-    respond: Respond<C>,
+    respond: Respond,
 }
 
-impl<C, V> PendingRespond<C, V>
-where C: RaftTypeConfig
+impl<V> PendingRespond<V>
 {
-    pub(crate) fn new(wait_for: V, respond: Respond<C>) -> Self {
+    pub(crate) fn new(wait_for: V, respond: Respond) -> Self {
         Self { wait_for, respond }
     }
 
@@ -30,7 +28,7 @@ where C: RaftTypeConfig
         &self.wait_for
     }
 
-    pub(crate) fn into_respond(self) -> Respond<C> {
+    pub(crate) fn into_respond(self) -> Respond {
         self.respond
     }
 }

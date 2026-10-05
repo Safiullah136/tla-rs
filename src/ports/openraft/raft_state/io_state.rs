@@ -77,8 +77,7 @@ pub(crate) mod monotonic;
 /// ```
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
-pub(crate) struct IOState<C>
-where C: RaftTypeConfig
+pub(crate) struct IOState
 {
     /// Whether it is building a snapshot
     building_snapshot: bool,
@@ -87,7 +86,7 @@ where C: RaftTypeConfig
     ///
     /// Uses `IOProgress<IOId>` to track both non-committed vote I/O and log I/O.
     /// See: [`IOId`](crate::ports::openraft::docs::data::io_id)
-    pub(crate) log_progress: Valid<IOProgress<IOId<C>>>,
+    pub(crate) log_progress: Valid<IOProgress<IOId>>,
 
     /// Tracks applying committed logs to state machine.
     ///
@@ -96,7 +95,7 @@ where C: RaftTypeConfig
     /// - `flushed`: Already applied to state machine
     ///
     /// Uses `IOProgress<LogId>` since only committed logs are applied.
-    pub(crate) apply_progress: Valid<IOProgress<LogIdOf<C>>>,
+    pub(crate) apply_progress: Valid<IOProgress<LogIdOf>>,
 
     /// Tracks snapshot persistence progress.
     ///
@@ -105,7 +104,7 @@ where C: RaftTypeConfig
     /// - `flushed`: Snapshot successfully persisted
     ///
     /// Tracks both locally built snapshots and snapshots installed from the leader.
-    pub(crate) snapshot: Valid<IOProgress<LogIdOf<C>>>,
+    pub(crate) snapshot: Valid<IOProgress<LogIdOf>>,
 
     /// The highest log id committed by the cluster (replicated to a quorum).
     ///
@@ -137,21 +136,20 @@ where C: RaftTypeConfig
     ///    committed log id (vote-first protocol). Upon receiving the leader's committed log id, the
     ///    follower updates this value, then computes its local committed using
     ///    [`calculate_local_committed()`](Self::calculate_local_committed).
-    pub(crate) cluster_committed: MonotonicIncrease<LogIOId<C>>,
+    pub(crate) cluster_committed: MonotonicIncrease<LogIOId>,
 
     /// Last log id purged from storage.
     ///
     /// Unlike `RaftState::last_purged_log_id()` (which is the queued purge target),
     /// this reflects the actually purged log id.
-    pub(crate) purged: Option<LogIdOf<C>>,
+    pub(crate) purged: Option<LogIdOf>,
 }
 
 const LOG_PROGRESS_NAME: &str = "LogIO";
 const APPLY_PROGRESS_NAME: &str = "Apply";
 const SNAPSHOT_PROGRESS_NAME: &str = "Snapshot";
 
-impl<C> Default for IOState<C>
-where C: RaftTypeConfig
+impl Default for IOState
 {
     fn default() -> Self {
         Self {
@@ -165,8 +163,7 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> Validate for IOState<C>
-where C: RaftTypeConfig
+impl Validate for IOState
 {
     fn validate(&self) -> Result<(), Box<dyn Error>> {
         self.log_progress.validate()?;
@@ -189,16 +186,15 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> IOState<C>
-where C: RaftTypeConfig
+impl IOState
 {
     /// Creates a new `IOState` with initial values.
     pub(crate) fn new(
         id: &str,
-        vote: &VoteOf<C>,
-        applied: Option<LogIdOf<C>>,
-        snapshot: Option<LogIdOf<C>>,
-        purged: Option<LogIdOf<C>>,
+        vote: &VoteOf,
+        applied: Option<LogIdOf>,
+        snapshot: Option<LogIdOf>,
+        purged: Option<LogIdOf>,
     ) -> Self {
         Self {
             building_snapshot: false,
@@ -210,11 +206,11 @@ where C: RaftTypeConfig
         }
     }
 
-    pub(crate) fn applied(&self) -> Option<&LogIdOf<C>> {
+    pub(crate) fn applied(&self) -> Option<&LogIdOf> {
         self.apply_progress.flushed()
     }
 
-    pub(crate) fn snapshot(&self) -> Option<&LogIdOf<C>> {
+    pub(crate) fn snapshot(&self) -> Option<&LogIdOf> {
         self.snapshot.flushed()
     }
 
@@ -226,11 +222,11 @@ where C: RaftTypeConfig
         self.building_snapshot
     }
 
-    pub(crate) fn update_purged(&mut self, log_id: Option<LogIdOf<C>>) {
+    pub(crate) fn update_purged(&mut self, log_id: Option<LogIdOf>) {
         self.purged = log_id;
     }
 
-    pub(crate) fn purged(&self) -> Option<&LogIdOf<C>> {
+    pub(crate) fn purged(&self) -> Option<&LogIdOf> {
         self.purged.as_ref()
     }
 
@@ -246,7 +242,7 @@ where C: RaftTypeConfig
     ///
     /// **For detailed explanation** with timeline examples, see:
     /// [Cluster-Committed vs Local Committed](crate::ports::openraft::docs::protocol::commit)
-    pub(crate) fn calculate_local_committed(&mut self) -> Option<LogIdOf<C>> {
+    pub(crate) fn calculate_local_committed(&mut self) -> Option<LogIdOf> {
         let local_committed = self.do_calculate_local_committed();
 
         crate::ports::openraft::shims::tracing::debug!(
@@ -260,7 +256,7 @@ where C: RaftTypeConfig
         local_committed
     }
 
-    pub(crate) fn do_calculate_local_committed(&mut self) -> Option<LogIdOf<C>> {
+    pub(crate) fn do_calculate_local_committed(&mut self) -> Option<LogIdOf> {
         let cluster_committed = self.cluster_committed.value()?.clone();
         let accepted = self.log_progress.accepted()?.clone();
 

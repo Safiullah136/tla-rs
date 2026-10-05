@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::fmt::Debug;
 use std::io;
 use std::ops::RangeBounds;
@@ -30,21 +31,20 @@ use crate::ports::openraft::vote::RaftVote;
 /// - The leader has changed ([`LeaderChanged`])
 /// - An I/O error occurred during log reading
 #[derive(Debug)]
-pub enum LeaderBoundedStreamError<C>
-where C: RaftTypeConfig
+pub enum LeaderBoundedStreamError
 {
     /// The leader has changed, making the stream invalid.
-    LeaderChanged(LeaderChanged<C>),
+    LeaderChanged(LeaderChanged),
 
     /// An I/O error occurred while reading log entries.
     IoError(io::Error),
 }
 
 /// Result type for [`RaftLogReader::leader_bounded_stream`] stream items.
-pub type LeaderBoundedStreamResult<C> = Result<EntryOf<C>, LeaderBoundedStreamError<C>>;
+pub type LeaderBoundedStreamResult = Result<EntryOf, LeaderBoundedStreamError>;
 
 /// Result type for [`RaftLogReader::entries_stream`] stream items.
-pub type EntriesStreamResult<C> = Result<EntryOf<C>, io::Error>;
+pub type EntriesStreamResult = Result<EntryOf, io::Error>;
 
 /// A trait defining the interface for a Raft log subsystem.
 ///
@@ -59,8 +59,7 @@ pub type EntriesStreamResult<C> = Result<EntryOf<C>, io::Error>;
 ///
 /// [`RaftLogStorage`]: crate::ports::openraft::storage::RaftLogStorage
 /// [`RaftLogStorage::save_vote`]: crate::ports::openraft::storage::RaftLogStorage::save_vote
-pub trait RaftLogReader<C>: OptionalSend + OptionalSync + 'static
-where C: RaftTypeConfig
+pub trait RaftLogReader: OptionalSend + OptionalSync + 'static
 {
     /// Read log entries as a stream, conditional on vote state.
     ///
@@ -99,9 +98,9 @@ where C: RaftTypeConfig
     ///    returns entries as stream
     async fn leader_bounded_stream<RB>(
         &mut self,
-        leader: LeaderIdOf<C>,
+        leader: LeaderIdOf,
         range: RB,
-    ) -> impl Stream<Item = LeaderBoundedStreamResult<C>> + OptionalSend
+    ) -> impl Stream<Item = LeaderBoundedStreamResult> + OptionalSend
     where
         RB: RangeBounds<u64> + Clone + Debug + OptionalSend,
     {
@@ -169,7 +168,7 @@ where C: RaftTypeConfig
     /// The default implementation calls [`Self::try_get_log_entries`] to get all entries and
     /// converts them to a stream. Applications may implement this for better performance, such as
     /// streaming entries incrementally.
-    async fn entries_stream<RB>(&mut self, range: RB) -> impl Stream<Item = EntriesStreamResult<C>> + OptionalSend
+    async fn entries_stream<RB>(&mut self, range: RB) -> impl Stream<Item = EntriesStreamResult> + OptionalSend
     where RB: RangeBounds<u64> + Clone + Debug + OptionalSend {
         use crate::ports::openraft::shims::futures_util::stream;
 
@@ -222,7 +221,7 @@ where C: RaftTypeConfig
     async fn try_get_log_entries<RB: RangeBounds<u64> + Clone + Debug + OptionalSend>(
         &mut self,
         range: RB,
-    ) -> Result<Vec<C::Entry>, io::Error>;
+    ) -> Result<Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>, io::Error>;
 
     /// Return the last saved vote by [`RaftLogStorage::save_vote`].
     ///
@@ -230,7 +229,7 @@ where C: RaftTypeConfig
     /// See: [log-stream](`crate::ports::openraft::docs::protocol::replication::log_stream`)
     ///
     /// [`RaftLogStorage::save_vote`]: crate::ports::openraft::storage::RaftLogStorage::save_vote
-    async fn read_vote(&mut self) -> Result<Option<VoteOf<C>>, io::Error>;
+    async fn read_vote(&mut self) -> Result<Option<VoteOf>, io::Error>;
 
     /// Returns log entries within range `[start, end)`, `end` is exclusive,
     /// potentially limited by implementation-defined constraints.
@@ -241,52 +240,10 @@ where C: RaftTypeConfig
     /// It must not return an empty result if the input range is not empty.
     ///
     /// The default implementation just returns the full range of log entries.
-    async fn limited_get_log_entries(&mut self, start: u64, end: u64) -> Result<Vec<C::Entry>, io::Error> {
+    async fn limited_get_log_entries(&mut self, start: u64, end: u64) -> Result<Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>, io::Error> {
         self.try_get_log_entries(start..end).await
     }
 
-    /// Retrieves a list of key log ids that mark the beginning of each Leader.
-    ///
-    /// This method returns log entries that represent leadership transitions in the log history,
-    /// including
-    /// - The first log entry in the storage (regardless of Leader);
-    /// - The first log entry from each Leader;
-    /// - The last log entry in the storage (regardless of Leader);
-    ///
-    /// # Example
-    ///
-    /// Given:
-    /// Log entries: `[(2,2), (2,3), (5,4), (5,5)]` (format: `(term, index)`)
-    ///
-    /// Returns: `[(2,2), (5,4), (5,5)]`
-    ///
-    /// # Usage
-    ///
-    /// This method is called only during node startup to build an initial log index.
-    ///
-    /// # Implementation Notes
-    ///
-    /// - Optional method: If your [`RaftLogStorage`] implementation doesn't maintain this
-    ///   information, do not implement it and use the default implementation.
-    /// - Default implementation: Uses a binary search algorithm to find key log entries
-    /// - Time complexity: `O(k * log(n))` where:
-    ///   - `k` = average number of unique Leaders
-    ///   - `n` = average number of logs per Leader
-    ///
-    /// # Arguments
-    ///
-    /// - `range`: range of the log id to return, inclusive. Such as `(1, 10)..=(2, 20)`.
-    ///
-    /// # Returns
-    ///
-    /// Returns a vector of log entries marking leadership transitions and boundaries.
-    ///
-    /// [`RaftLogStorage`]: crate::ports::openraft::storage::RaftLogStorage
-    async fn get_key_log_ids(&mut self, range: RangeInclusive<LogIdOf<C>>) -> Result<Vec<LogIdOf<C>>, io::Error> {
-        LogIdList::<CommittedLeaderIdOf<C>>::get_key_log_ids(range, self)
-            .await
-            .map_err(|e| io::Error::other(e.to_string()))
-    }
 }
 
 #[cfg(test)]
@@ -360,8 +317,7 @@ mod tests {
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
-impl<C> std::fmt::Display for LeaderBoundedStreamError<C>
-where C: RaftTypeConfig
+impl std::fmt::Display for LeaderBoundedStreamError
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -371,18 +327,16 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> std::error::Error for LeaderBoundedStreamError<C> where C: RaftTypeConfig {}
+impl std::error::Error for LeaderBoundedStreamError{}
 
-impl<C> From<LeaderChanged<C>> for LeaderBoundedStreamError<C>
-where C: RaftTypeConfig
+impl From<LeaderChanged> for LeaderBoundedStreamError
 {
-    fn from(e: LeaderChanged<C>) -> Self {
+    fn from(e: LeaderChanged) -> Self {
         Self::LeaderChanged(e)
     }
 }
 
-impl<C> From<io::Error> for LeaderBoundedStreamError<C>
-where C: RaftTypeConfig
+impl From<io::Error> for LeaderBoundedStreamError
 {
     fn from(e: io::Error) -> Self {
         Self::IoError(e)

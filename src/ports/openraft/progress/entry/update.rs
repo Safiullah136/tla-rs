@@ -15,17 +15,15 @@ use crate::ports::openraft::progress::inflight_id::InflightId;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 
 /// It implements updating operations for a [`ProgressEntry`]
-pub(crate) struct Updater<'a, C>
-where C: RaftTypeConfig
+pub(crate) struct Updater<'a>
 {
-    engine_config: &'a EngineConfig<C>,
-    entry: &'a mut ProgressEntry<C>,
+    engine_config: &'a EngineConfig,
+    entry: &'a mut ProgressEntry,
 }
 
-impl<'a, C> Updater<'a, C>
-where C: RaftTypeConfig
+impl<'a> Updater<'a>
 {
-    pub(crate) fn new(engine_config: &'a EngineConfig<C>, entry: &'a mut ProgressEntry<C>) -> Self {
+    pub(crate) fn new(engine_config: &'a EngineConfig, entry: &'a mut ProgressEntry) -> Self {
         Self { engine_config, entry }
     }
 
@@ -123,7 +121,7 @@ where C: RaftTypeConfig
     /// If `inflight_id` is `Some`, the inflight state is acknowledged because the response
     /// corresponds to a replication request with log payload. If `None`, the response is from
     /// an RPC without payload (e.g., heartbeat), and inflight state is not modified.
-    pub(crate) fn update_matching(&mut self, matching: Option<LogIdOf<C>>, inflight_id: Option<InflightId>) {
+    pub(crate) fn update_matching(&mut self, matching: Option<LogIdOf>, inflight_id: Option<InflightId>) {
         crate::ports::openraft::shims::tracing::debug!(
             "update_matching: current progress_entry: {}; matching: {}",
             self.entry,

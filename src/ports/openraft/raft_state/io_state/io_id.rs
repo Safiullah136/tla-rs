@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::cmp::Ordering;
 use std::fmt;
 
@@ -38,18 +39,16 @@ use crate::ports::openraft::vote::ref_vote::RefVote;
 /// [`LogIOId`]: crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
-pub(crate) enum IOId<C>
-where C: RaftTypeConfig
+pub(crate) enum IOId
 {
     /// Saving a non-committed vote, this kind of IO is not related to any log entries.
-    Vote(UncommittedVoteOf<C>),
+    Vote(UncommittedVoteOf),
 
     /// Saving log entries by a Leader, which is identified by a committed vote.
-    Log(LogIOId<C>),
+    Log(LogIOId),
 }
 
-impl<C> fmt::Display for IOId<C>
-where C: RaftTypeConfig
+impl fmt::Display for IOId
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -62,8 +61,7 @@ where C: RaftTypeConfig
 /// Implement `PartialOrd` for `IOId`
 ///
 /// Compare the `vote` first, if votes are equal, compare the `last_log_id`.
-impl<C> PartialOrd for IOId<C>
-where C: RaftTypeConfig
+impl PartialOrd for IOId
 {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         let res = self.as_ref_vote().partial_cmp(&other.as_ref_vote())?;
@@ -75,10 +73,9 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> IOId<C>
-where C: RaftTypeConfig
+impl IOId
 {
-    pub(crate) fn new(vote: &VoteOf<C>) -> Self {
+    pub(crate) fn new(vote: &VoteOf) -> Self {
         if vote.is_committed() {
             Self::new_log_io(vote.to_committed(), None)
         } else {
@@ -86,11 +83,11 @@ where C: RaftTypeConfig
         }
     }
 
-    pub(crate) fn new_vote_io(vote: UncommittedVoteOf<C>) -> Self {
+    pub(crate) fn new_vote_io(vote: UncommittedVoteOf) -> Self {
         Self::Vote(vote)
     }
 
-    pub(crate) fn new_log_io(committed_vote: CommittedVoteOf<C>, last_log_id: Option<LogIdOf<C>>) -> Self {
+    pub(crate) fn new_log_io(committed_vote: CommittedVoteOf, last_log_id: Option<LogIdOf>) -> Self {
         Self::Log(LogIOId::new(committed_vote, last_log_id))
     }
 
@@ -100,7 +97,7 @@ where C: RaftTypeConfig
     /// For existing metrics and application state APIs.
     #[allow(clippy::wrong_self_convention)]
     // The above lint is disabled because in future Vote may not be `Copy`
-    pub(crate) fn to_app_vote(&self) -> VoteOf<C> {
+    pub(crate) fn to_app_vote(&self) -> VoteOf {
         match self {
             Self::Vote(non_committed_vote) => non_committed_vote.clone().into_vote(),
             Self::Log(log_io_id) => log_io_id.committed_vote.clone().into_vote(),
@@ -112,7 +109,7 @@ where C: RaftTypeConfig
     /// Returns the concrete `Vote<C::LeaderId>` type (not trait `VoteOf<C>`) because
     /// progress tracking requires `PartialOrd`, which user-defined `VoteOf<C>`
     /// may not implement.
-    pub(crate) fn to_vote_and_log_id(&self) -> (Vote<C::LeaderId>, Option<LogIdOf<C>>) {
+    pub(crate) fn to_vote_and_log_id(&self) -> (Vote<<C as crate::ports::openraft::RaftTypeConfig>::LeaderId>, Option<LogIdOf>) {
         match self {
             Self::Vote(non_committed_vote) => (non_committed_vote.clone().into_internal_vote(), None),
             Self::Log(log_io_id) => (
@@ -122,14 +119,14 @@ where C: RaftTypeConfig
         }
     }
 
-    pub(crate) fn as_ref_vote(&self) -> RefVote<'_, C::LeaderId> {
+    pub(crate) fn as_ref_vote(&self) -> RefVote<'_, <C as crate::ports::openraft::RaftTypeConfig>::LeaderId> {
         match self {
             Self::Vote(non_committed_vote) => non_committed_vote.as_ref_vote(),
             Self::Log(log_io_id) => log_io_id.committed_vote.as_ref_vote(),
         }
     }
 
-    pub(crate) fn leader_id(&self) -> &LeaderIdOf<C> {
+    pub(crate) fn leader_id(&self) -> &LeaderIdOf {
         match self {
             Self::Vote(uncommitted_vote) => uncommitted_vote.leader_id(),
             Self::Log(log_io_id) => log_io_id.leader_id(),
@@ -137,7 +134,7 @@ where C: RaftTypeConfig
     }
 
     /// Return the CommittedVote that represent a leader, if it contains.
-    pub(crate) fn to_committed_vote(&self) -> Option<CommittedVoteOf<C>> {
+    pub(crate) fn to_committed_vote(&self) -> Option<CommittedVoteOf> {
         match self {
             Self::Vote(_) => None,
             Self::Log(log_io_id) => Some(log_io_id.to_committed_vote()),
@@ -147,14 +144,14 @@ where C: RaftTypeConfig
     /// Return the `CommittedLeaderId` if the io progress is submitted by a committed(established)
     /// leader.
     #[allow(dead_code)]
-    pub(crate) fn committed_leader_id(&self) -> Option<CommittedLeaderIdOf<C>> {
+    pub(crate) fn committed_leader_id(&self) -> Option<CommittedLeaderIdOf> {
         match self {
             Self::Vote(_) => None,
             Self::Log(log_io_id) => Some(log_io_id.committed_vote.committed_leader_id()),
         }
     }
 
-    pub(crate) fn last_log_id(&self) -> Option<&LogIdOf<C>> {
+    pub(crate) fn last_log_id(&self) -> Option<&LogIdOf> {
         match self {
             Self::Vote(_) => None,
             Self::Log(log_io_id) => log_io_id.log_id.as_ref(),
@@ -162,7 +159,7 @@ where C: RaftTypeConfig
     }
 
     /// Return the `subject` of this io operation, such as `Log` or `Vote`.
-    pub(crate) fn subject(&self) -> ErrorSubject<C> {
+    pub(crate) fn subject(&self) -> ErrorSubject {
         match self {
             Self::Vote(_vote) => ErrorSubject::Vote,
             Self::Log(log_io_id) => {

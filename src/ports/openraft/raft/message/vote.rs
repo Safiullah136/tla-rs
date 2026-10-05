@@ -16,11 +16,11 @@ use crate::ports::openraft::type_config::alias::VoteOf;
 /// An RPC sent by candidates to gather votes (§5.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub struct VoteRequest<C: RaftTypeConfig> {
+pub struct VoteRequest {
     /// The candidate's vote requesting support.
-    pub vote: VoteOf<C>,
+    pub vote: VoteOf,
     /// The candidate's last log id.
-    pub last_log_id: Option<LogIdOf<C>>,
+    pub last_log_id: Option<LogIdOf>,
 
     /// True if the election is part of a leadership transfer authorized by the current Leader.
     ///
@@ -32,8 +32,7 @@ pub struct VoteRequest<C: RaftTypeConfig> {
     pub leadership_transfer: bool,
 }
 
-impl<C> fmt::Display for VoteRequest<C>
-where C: RaftTypeConfig
+impl fmt::Display for VoteRequest
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -46,11 +45,10 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C> VoteRequest<C>
-where C: RaftTypeConfig
+impl VoteRequest
 {
     /// Create a new vote request.
-    pub fn new(vote: VoteOf<C>, last_log_id: Option<LogIdOf<C>>) -> Self {
+    pub fn new(vote: VoteOf, last_log_id: Option<LogIdOf>) -> Self {
         Self {
             vote,
             last_log_id,
@@ -62,26 +60,25 @@ where C: RaftTypeConfig
 /// The response to a `VoteRequest`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub struct VoteResponse<C: RaftTypeConfig> {
+pub struct VoteResponse {
     /// vote after a node handling vote-request.
     /// Thus, `resp.vote >= req.vote` always holds.
     ///
     /// `vote` that equals the candidate.vote does not mean the vote is granted.
     /// The `vote` may be updated when a previous Leader sees a higher vote.
-    pub vote: VoteOf<C>,
+    pub vote: VoteOf,
 
     /// It is true if a node accepted and saved the VoteRequest.
     pub vote_granted: bool,
 
     /// The last log id stored on the remote voter.
-    pub last_log_id: Option<LogIdOf<C>>,
+    pub last_log_id: Option<LogIdOf>,
 }
 
-impl<C> VoteResponse<C>
-where C: RaftTypeConfig
+impl VoteResponse
 {
     /// Create a new vote response.
-    pub fn new(vote: impl Borrow<VoteOf<C>>, last_log_id: Option<LogIdOf<C>>, granted: bool) -> Self {
+    pub fn new(vote: impl Borrow<VoteOf>, last_log_id: Option<LogIdOf>, granted: bool) -> Self {
         Self {
             vote: vote.borrow().clone(),
             vote_granted: granted,
@@ -91,13 +88,12 @@ where C: RaftTypeConfig
 
     /// Returns `true` if the response indicates that the target node has granted a vote to the
     /// candidate.
-    pub fn is_granted_to(&self, candidate_vote: &VoteOf<C>) -> bool {
+    pub fn is_granted_to(&self, candidate_vote: &VoteOf) -> bool {
         &self.vote == candidate_vote
     }
 }
 
-impl<C> fmt::Display for VoteResponse<C>
-where C: RaftTypeConfig
+impl fmt::Display for VoteResponse
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(

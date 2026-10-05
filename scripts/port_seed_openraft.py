@@ -97,7 +97,24 @@ APPEND = {("validit", "macros.rs"): "\npub(crate) use {be_true, equal, greater, 
 # T9 removals: (origin, rel) -> list of (start marker, end marker, inclusive) or exact lines to delete.
 REMOVE_LINES = {("quorum-set", "quorum/quorum_set_impl.rs"): ["use crate::Node;", "use crate::QuorumTree;"]}
 REMOVE_BLOCKS = {("quorum-set", "quorum/quorum_set_impl.rs"):
-                 [("/// Hierarchical quorum implementation for [`QuorumTree`].", "fn collect_tree_ids<ID>")]}
+                 [("/// Hierarchical quorum implementation for [`QuorumTree`].", "fn collect_tree_ids<ID>")],
+                 # [O2, T9] the startup key-log-id scan is host code (storage/helper.rs, not ported); its
+                 # engine half ties the generic `CLID` to the type config, which T4 cannot express
+                 ("openraft", "engine/log_id_list.rs"):
+                 [('/// Load the last log id of each leader from storage.', "pub(crate) async fn get_key_log_ids")],
+                 ("openraft", "storage/v2/raft_log_reader.rs"):
+                 [('/// Retrieves a list of key log ids that mark the beginning of each Leader.', "async fn get_key_log_ids")]}
+
+# [O2, T4] per-file substitutions the monomorphization needs beside the generic erasure.
+T4_EXTRA = {
+    # the unit state machine is the default `SM` of the engine types; with the trait monomorphic
+    # rustc checks that default at the declaration, so the impl cannot stay test-only
+    ("openraft", "storage/v2/raft_state_machine.rs"): [("#[cfg(any(test, feature = \"bench\"))]\n", "")],
+    # the runtime's `Mutex<T>` asks `T: 'static`, which the generic projection used to defer
+    ("openraft", "type_config/util.rs"): [("    fn mutex<T>(value: T) -> MutexOf<T>\n    where T: OptionalSend {", "    fn mutex<T>(value: T) -> MutexOf<T>\n    where T: OptionalSend + 'static {")],
+    # `Vec<T>` has two `AsRef` impls; the batch trait used to pick `[T]`
+    ("openraft", "engine/command.rs"): [("entries.as_ref().display()", "entries.as_slice().display()")],
+}
 
 IF_HEAD = re.compile(r"^(\s*)if (.*)$")
 
@@ -199,11 +216,13 @@ def seed(origin, rel, force):
     for start, end_fn in REMOVE_BLOCKS.get((origin, rel), []):
         si = next(i for i, l in enumerate(lines) if l.strip() == start)
         ei = next(i for i, l in enumerate(lines) if l.strip().startswith(end_fn))
-        depth = 0; k = ei
+        k = ei
+        while "{" not in lines[k]:
+            k += 1
+        depth = 0
         while True:
             depth += lines[k].count("{") - lines[k].count("}")
-            if depth == 0 and lines[k].count("{"): break
-            if depth == 0 and k > ei: break
+            if depth == 0: break
             k += 1
         # k is the closing line of the helper fn; drop trailing blank line too
         cut = k + 1
@@ -211,6 +230,14 @@ def seed(origin, rel, force):
         counts["dead code removed (T9)"] = counts.get("dead code removed (T9)", 0) + (cut - si)
         lines = lines[:si] + lines[cut:]
     out = transform(lines, origin, counts)
+    if (origin, rel) in T4_EXTRA:
+        text = "\n".join(out)
+        for a, b in T4_EXTRA[(origin, rel)]:
+            n = text.count(a)
+            if n:
+                text = text.replace(a, b)
+                counts["T4 monomorphization (lines)"] = counts.get("T4 monomorphization (lines)", 0) + n * max(1, a.count("\n"))
+        out = text.split("\n")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     with open(dst, "w") as f:
         f.write(header(origin, rel))
@@ -221,11 +248,166 @@ def seed(origin, rel, force):
             f.write(APPEND[(origin, rel)])
             counts["macro re-export appended"] = counts.get("macro re-export appended", 0) + 1
         if (origin, rel) in EXPANSIONS:
-            f.write(EXPANSIONS[(origin, rel)])
-            counts["proc-macro expansion appended (lines)"] = EXPANSIONS[(origin, rel)].count("\n")
+            exp = EXPANSIONS[(origin, rel)]
+            if origin == "openraft":
+                exp = "\n".join(monomorphize(exp.split("\n"), counts))
+            f.write(exp)
+            counts["proc-macro expansion appended (lines)"] = exp.count("\n")
     total = sum(counts.values())
     detail = ", ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
     print(f"{origin}:{rel}: {len(out)} lines, {total} rewrites ({detail})")
+
+
+# ---------------------------------------------------------------------------------------------------
+# T4 (O2): monomorphization to the one type configuration. Verus rejects the generic associated
+# types of `RaftTypeConfig` (`Responder<T>`, `Batch<T>`, the runtime's), so every seeded openraft
+# file is monomorphized: the generic parameter `C` becomes the concrete type `C` of
+# src/ports/openraft/type_config_impl.rs. Textually: the parameter `C` (and its bound
+# `C: RaftTypeConfig`) is removed from every generic list (declarations and uses alike, so that
+# `Engine<C>` and `LogIdOf<C>` read `Engine` and `LogIdOf`), `where C: RaftTypeConfig` bounds are
+# dropped, `PhantomData<C>` becomes `PhantomData<()>`, and a file that still names `C` imports the
+# concrete type. `C::NodeId` and `<C as RaftTypeConfig>::X` stay as they are: `C` is a type.
+# Counted per file as "T4 monomorphization".
+C_BOUND_LINE = re.compile(r"^\s*(where\s+)?C\s*:\s*RaftTypeConfig(<[^>]*>)?\s*,?\s*$")
+C_BOUND_INLINE = re.compile(r"\s*\bwhere\s+C\s*:\s*RaftTypeConfig(<[^>]*>)?\s*,\s*")
+C_BOUND_INLINE_END = re.compile(r"\s*\bwhere\s+C\s*:\s*RaftTypeConfig(<[^>]*>)?\s*(?=[{;]|$)")
+C_ELEM = re.compile(r"^\s*C\s*(:\s*RaftTypeConfig\b.*)?$")
+C_NAME = re.compile(r"(?<![\w:])C\b(?!\w)")
+# `C::NodeId` on a concrete type is ambiguous to rustc: the trait must be named
+C_ASSOC = re.compile(r"(?<![\w:])C::(NodeId|Node|Term|D|R|LeaderId|Vote|Payload|Entry|AsyncRuntime|ErrorSource|Responder|Batch)\b")
+IMPORT_C = "use crate::ports::openraft::type_config_impl::C;"
+
+def _matching_gt(s, i):
+    depth = 0; j = i
+    while j < len(s):
+        c = s[j]
+        if c == '"':
+            return -1
+        if c == "<":
+            depth += 1
+        elif c == ">" and not (j > 0 and s[j - 1] == "-"):
+            depth -= 1
+            if depth == 0:
+                return j
+        j += 1
+    return -1
+
+def _split_top(s):
+    parts = []; depth = 0; cur = ""
+    for c in s:
+        if c in "<([":
+            depth += 1
+        elif c in ">)]":
+            depth -= 1
+        if c == "," and depth == 0:
+            parts.append(cur); cur = ""
+        else:
+            cur += c
+    parts.append(cur)
+    return parts
+
+def mono_str(s, counter):
+    out = s; i = 0
+    while True:
+        k = out.find("<", i)
+        if k < 0:
+            break
+        prev = out[k - 1] if k > 0 else " "
+        if not (prev.isalnum() or prev == "_" or out[max(0, k - 2):k] == "::"):
+            i = k + 1; continue
+        j = _matching_gt(out, k)
+        if j < 0:
+            i = k + 1; continue
+        inner = out[k + 1:j]
+        inner2 = mono_str(inner, counter)
+        parts = _split_top(inner2)
+        head_is_alias = re.search(r"[A-Za-z]Of(::)?$", out[:k]) is not None
+        kept = [q for q in parts if not C_ELEM.match(q) and not (head_is_alias and q.strip() == "Self")]
+        if len(kept) != len(parts):
+            counter[0] += 1
+            if not kept and out[:k].endswith("PhantomData"):
+                kept = ["()"]
+            if not kept:
+                pre = out[:k]
+                if pre.endswith("::"):
+                    pre = pre[:-2]
+                out = pre + out[j + 1:]
+                i = len(pre)
+            else:
+                new_inner = ", ".join(q.strip() for q in kept)
+                out = out[:k + 1] + new_inner + out[j:]
+                i = k + 1 + len(new_inner) + 1
+        else:
+            if inner2 != inner:
+                out = out[:k + 1] + inner2 + out[j:]
+            i = k + 1 + len(inner2) + 1
+    return out
+
+def monomorphize(lines, counts):
+    out = []
+    n_lines = 0
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        s = line.strip()
+        if s.startswith("//"):
+            out.append(line); i += 1; continue
+        if C_BOUND_LINE.match(line):
+            n_lines += 1
+            nxt = lines[i + 1].strip() if i + 1 < len(lines) else ""
+            if out and out[-1].strip() == "where" and (nxt == "" or nxt[0] in "{;=}" or not re.match(r"^[A-Za-z_'(<]", nxt)):
+                out.pop()
+            i += 1
+            continue
+        new = C_BOUND_INLINE.sub(" where ", line)
+        new = C_BOUND_INLINE_END.sub("", new)
+        new = C_ASSOC.sub(r"<C as crate::ports::openraft::RaftTypeConfig>::\1", new)
+        new = new.replace("Responder<Self, T>", "Responder<T>")
+        counter = [0]
+        new = mono_str(new, counter)
+        if new != line:
+            n_lines += 1
+        out.append(new)
+        i += 1
+    if n_lines:
+        counts["T4 monomorphization (lines)"] = counts.get("T4 monomorphization (lines)", 0) + n_lines
+    return out
+
+INLINE_MOD = re.compile(r"^(\s*)(pub(\([a-z]+\))? )?mod \w+ \{\s*$")
+
+def _names_c(lines):
+    return any(C_NAME.search(l) for l in lines if not l.strip().startswith("//"))
+
+def add_c_import(lines, counts):
+    """`use` the concrete type where the file names it (after leading inner attributes), and
+    inside each inline module that names it (an inline module has its own scope)."""
+    if not _names_c(lines):
+        return lines
+    out = []
+    n = 0
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        m = INLINE_MOD.match(line)
+        if m:
+            # the module's body: up to the matching brace
+            depth = 0; j = i
+            while j < len(lines):
+                depth += lines[j].count("{") - lines[j].count("}")
+                if depth == 0:
+                    break
+                j += 1
+            if _names_c(lines[i + 1:j]):
+                out.append(m.group(1) + "    " + IMPORT_C)
+                n += 1
+        i += 1
+    k = 0
+    while k < len(out) and (out[k].startswith("//!") or out[k].startswith("#![") or out[k].strip() == ""):
+        k += 1
+    out = out[:k] + [IMPORT_C] + out[k:]
+    counts["T4 monomorphization (lines)"] = counts.get("T4 monomorphization (lines)", 0) + 1 + n
+    return out
 
 def transform(lines, origin, counts):
     """The per-line rules (attribute drops, derive drops, re-anchoring) and the let-chain split."""
@@ -268,7 +450,10 @@ def transform(lines, origin, counts):
                 counts[tag] = counts.get(tag, 0) + n
         out.append(new)
         i += 1
-    return split_let_chains(out, counts)
+    out = split_let_chains(out, counts)
+    if origin == "openraft":
+        out = add_c_import(monomorphize(out, counts), counts)
+    return out
 
 METHOD_HEAD = r"^    (pub(\([a-z]+\))? )?(async )?fn %s\b"
 

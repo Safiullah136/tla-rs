@@ -20,18 +20,16 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 /// `InflightId`. The follower's response carries the same `InflightId` so the leader can
 /// match the response to the correct inflight state.
 #[derive(PartialEq, Eq, Clone, Debug)]
-pub(crate) struct Replicate<C>
-where C: RaftTypeConfig
+pub(crate) struct Replicate
 {
     /// Identifies this inflight request for matching with responses.
     pub(crate) inflight_id: InflightId,
 
     /// Specifies which logs to replicate.
-    pub(crate) payload: Payload<C>,
+    pub(crate) payload: Payload,
 }
 
-impl<C> Default for Replicate<C>
-where C: RaftTypeConfig
+impl Default for Replicate
 {
     fn default() -> Self {
         Replicate {
@@ -43,7 +41,7 @@ where C: RaftTypeConfig
     }
 }
 
-impl<C: RaftTypeConfig> fmt::Display for Replicate<C> {
+impl fmt::Display for Replicate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.payload {
             Payload::Probe { log_id_range } => {
@@ -65,11 +63,10 @@ impl<C: RaftTypeConfig> fmt::Display for Replicate<C> {
     }
 }
 
-impl<C> Replicate<C>
-where C: RaftTypeConfig
+impl Replicate
 {
     /// Creates a request to probe the matching point with logs from a candidate range.
-    pub(crate) fn new_probe(log_id_range: LogIdRange<C>, inflight_id: InflightId) -> Self {
+    pub(crate) fn new_probe(log_id_range: LogIdRange, inflight_id: InflightId) -> Self {
         Self {
             inflight_id,
             payload: Payload::Probe { log_id_range },
@@ -77,7 +74,7 @@ where C: RaftTypeConfig
     }
 
     /// Creates a request to replicate logs after `prev` with no upper bound.
-    pub(crate) fn new_logs_since(prev: Option<LogIdOf<C>>, inflight_id: InflightId) -> Self {
+    pub(crate) fn new_logs_since(prev: Option<LogIdOf>, inflight_id: InflightId) -> Self {
         Self {
             inflight_id,
             payload: Payload::LogsSince { prev },

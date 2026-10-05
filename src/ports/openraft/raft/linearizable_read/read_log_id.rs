@@ -24,31 +24,27 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
     derive(serde::Deserialize, serde::Serialize),
     serde(bound = "", transparent)
 )]
-pub struct ReadLogId<C>
-where C: RaftTypeConfig
+pub struct ReadLogId
 {
-    log_id: LogIdOf<C>,
+    log_id: LogIdOf,
 }
 
-impl<C> Copy for ReadLogId<C>
+impl Copy for ReadLogId
 where
-    C: RaftTypeConfig,
-    LogIdOf<C>: Copy,
+    LogIdOf: Copy,
 {
 }
 
-impl<C> fmt::Display for ReadLogId<C>
-where C: RaftTypeConfig
+impl fmt::Display for ReadLogId
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.log_id.fmt(f)
     }
 }
 
-impl<C> ReadLogId<C>
-where C: RaftTypeConfig
+impl ReadLogId
 {
-    pub(crate) fn new(noop_log_id: LogIdOf<C>, committed: Option<LogIdOf<C>>) -> Self {
+    pub(crate) fn new(noop_log_id: LogIdOf, committed: Option<LogIdOf>) -> Self {
         let log_id = match committed {
             Some(committed) => std::cmp::max(noop_log_id.clone(), committed),
             None => noop_log_id.clone(),
@@ -71,17 +67,17 @@ where C: RaftTypeConfig
     /// [`LinearizeState::read_log_id()`]; this method does not verify it.
     ///
     /// [`LinearizeState::read_log_id()`]: crate::ports::openraft::raft::linearizable_read::LinearizeState::read_log_id
-    pub fn from_log_id(log_id: LogIdOf<C>) -> Self {
+    pub fn from_log_id(log_id: LogIdOf) -> Self {
         Self { log_id }
     }
 
     /// Return the underlying log ID.
-    pub fn log_id(&self) -> &LogIdOf<C> {
+    pub fn log_id(&self) -> &LogIdOf {
         &self.log_id
     }
 
     /// Return the ID of the leadership that produced this read log ID.
-    pub fn committed_leader_id(&self) -> &CommittedLeaderIdOf<C> {
+    pub fn committed_leader_id(&self) -> &CommittedLeaderIdOf {
         self.log_id.committed_leader_id()
     }
 

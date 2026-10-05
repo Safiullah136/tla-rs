@@ -9,24 +9,22 @@ use std::cell::Cell;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::type_config::alias::InstantOf;
 
-pub(crate) struct PendingReadDeadlineNotifier<C>
-where C: RaftTypeConfig
+pub(crate) struct PendingReadDeadlineNotifier
 {
-    deadline: Cell<Option<InstantOf<C>>>,
+    deadline: Cell<Option<InstantOf>>,
 }
 
-impl<C> PendingReadDeadlineNotifier<C>
-where C: RaftTypeConfig
+impl PendingReadDeadlineNotifier
 {
     pub(crate) fn new() -> Self {
         Self { deadline: Cell::new(None) }
     }
 
-    pub(crate) fn set_deadline(&self, deadline: Option<InstantOf<C>>) {
+    pub(crate) fn set_deadline(&self, deadline: Option<InstantOf>) {
         self.deadline.set(deadline);
     }
 
-    pub(crate) fn deadline(&self) -> Option<InstantOf<C>> {
+    pub(crate) fn deadline(&self) -> Option<InstantOf> {
         self.deadline.get()
     }
 }

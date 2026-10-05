@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::entry::RaftEntry;
 use crate::ports::openraft::raft::responder::core_responder::CoreResponder;
@@ -11,7 +12,7 @@ use crate::ports::openraft::storage::v2::apply_responder::ApplyResponder;
 use crate::ports::openraft::storage::v2::apply_responder_inner::ApplyResponderInner;
 use crate::ports::openraft::type_config::alias::EntryOf;
 
-pub type EntryResponder<C> = (EntryOf<C>, Option<ApplyResponder<C>>);
+pub type EntryResponder = (EntryOf, Option<ApplyResponder>);
 
 /// Internal builder for constructing [`EntryResponder`] tuples.
 ///
@@ -22,12 +23,12 @@ pub type EntryResponder<C> = (EntryOf<C>, Option<ApplyResponder<C>>);
 ///
 /// This is an internal implementation detail. User code works with the public
 /// [`EntryResponder`] type alias directly.
-pub(crate) struct EntryResponderBuilder<C: RaftTypeConfig> {
-    pub(crate) entry: C::Entry,
-    pub(crate) responder: Option<CoreResponder<C>>,
+pub(crate) struct EntryResponderBuilder {
+    pub(crate) entry: <C as crate::ports::openraft::RaftTypeConfig>::Entry,
+    pub(crate) responder: Option<CoreResponder>,
 }
 
-impl<C: RaftTypeConfig> EntryResponderBuilder<C> {
+impl EntryResponderBuilder {
     /// Consume this item and return the entry and optional responder.
     ///
     /// Returns `None` for the responder when this entry has no client waiting for a response
@@ -35,7 +36,7 @@ impl<C: RaftTypeConfig> EntryResponderBuilder<C> {
     ///
     /// This method extracts the log_id and membership from the entry to construct
     /// the appropriate [`ApplyResponder`] wrapper when a responder is present.
-    pub(crate) fn into_parts(self) -> (C::Entry, Option<ApplyResponder<C>>) {
+    pub(crate) fn into_parts(self) -> (<C as crate::ports::openraft::RaftTypeConfig>::Entry, Option<ApplyResponder>) {
         let responder = match self.responder {
             None => return (self.entry, None),
             Some(r) => r,
@@ -57,7 +58,7 @@ impl<C: RaftTypeConfig> EntryResponderBuilder<C> {
     }
 }
 
-impl<C: RaftTypeConfig> std::fmt::Display for EntryResponderBuilder<C> {
+impl std::fmt::Display for EntryResponderBuilder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
