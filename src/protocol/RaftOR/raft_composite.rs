@@ -51,6 +51,7 @@ verus! {
         &&& s_.config == s.config
         &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
+        &&& s_.accepted == s.accepted
         &&& sent_packets == seq![LRaftMessage::AppendEntries {
             term: s.current_term,
             leader: c.my_id,
@@ -98,6 +99,9 @@ verus! {
         &&& s_.config == s.config
         &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
+        // [S6] the accepted prefix: the entry's position (max with the current
+        // one), or, for a heartbeat, the current one (reset by a step-down)
+        &&& s_.accepted == (if ae_has_entry { ae_accepted_after(s, ae_term, s.log.len() as int + 1) } else { accepted_after_step_down(s, ae_term) })
         &&& sent_packets == seq![LRaftMessage::AppendResponse {
             term: ae_term,
             success: true,
@@ -139,6 +143,7 @@ verus! {
         &&& s_.config == s.config
         &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
+        &&& s_.accepted == s.accepted
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 
@@ -257,6 +262,7 @@ verus! {
         &&& s_.config == s.config
         &&& s_.outgoing == s.outgoing
         &&& s_.conf_index == s.conf_index
+        &&& s_.accepted == s.log.len() as int   // [S6]
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
 

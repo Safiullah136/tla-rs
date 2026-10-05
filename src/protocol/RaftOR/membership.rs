@@ -61,6 +61,7 @@ verus! {
         // entry is applied, hence committed), so the spec asks no more.
         &&& s_ == (LState {
             log: s.log.push(LLogEntry { term: s.current_term, value: 0int, change: change }),
+            accepted: s.log.len() as int + 1,   // [S6] the leader accepts its own entry
             ..s
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()

@@ -46,6 +46,8 @@ pub enum LogField {
     ConfIndex,
     /// [A9-2] the outgoing half of a joint configuration
     Outgoing,
+    /// [S6, RaftOR] the accepted prefix
+    Accepted,
 }
 
 /// The concrete new value carried by a `Set` entry. A `Set` records the
@@ -227,6 +229,7 @@ pub open spec fn init_state() -> LState {
         config: Set::<int>::empty(),
         outgoing: Set::<int>::empty(),
         conf_index: 0int,
+        accepted: 0int,
     }
 }
 
@@ -249,6 +252,7 @@ pub open spec fn apply_set(s: LState, f: LogField, v: LogValue) -> LState {
         (LogField::Config, LogValue::VIntSet(cfg)) => LState { config: cfg, ..s },
         (LogField::ConfIndex, LogValue::VInt(i)) => LState { conf_index: i, ..s },
         (LogField::Outgoing, LogValue::VIntSet(o)) => LState { outgoing: o, ..s },
+        (LogField::Accepted, LogValue::VInt(a)) => LState { accepted: a, ..s },
         _ => s,
     }
 }

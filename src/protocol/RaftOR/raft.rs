@@ -53,6 +53,7 @@ verus! {
         &&& s.config == Set::<int>::empty()   // [A9] no configuration loaded yet (LLoadConfig)
         &&& s.outgoing == Set::<int>::empty()   // [A9-2] stable
         &&& s.conf_index == 0int
+        &&& s.accepted == 0int   // [S6] nothing accepted yet
     }
 
     /// [A9] The node loads its initial configuration from its store (raft-rs
@@ -90,6 +91,7 @@ verus! {
             config: s.config,
             outgoing: s.outgoing,
             conf_index: s.conf_index,
+            accepted: 0int,   // [S6] a new term: nothing accepted from its leader yet
         })
         &&& sent_packets == seq![LRaftMessage::RequestVote {
             term: new_term,
@@ -128,6 +130,7 @@ verus! {
             config: s.config,
             outgoing: s.outgoing,
             conf_index: s.conf_index,
+            accepted: accepted_after_step_down(s, candidate_term),   // [S6]
         })
         &&& sent_packets == seq![LRaftMessage::VoteResponse {
             term: candidate_term,
@@ -186,6 +189,7 @@ verus! {
             config: s.config,
             outgoing: s.outgoing,
             conf_index: s.conf_index,
+            accepted: s.accepted,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -211,6 +215,7 @@ verus! {
             config: s.config,
             outgoing: s.outgoing,
             conf_index: s.conf_index,
+            accepted: s.log.len() as int,   // [S6] a leader's own log is its accepted prefix
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -236,6 +241,7 @@ verus! {
             votes_granted: Set::<int>::empty(),
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
+            accepted: 0int,   // [S6] openraft: the vote changes to the leader's
             ..s
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
@@ -262,6 +268,7 @@ verus! {
             config: s.config,
             outgoing: s.outgoing,
             conf_index: s.conf_index,
+            accepted: 0int,   // [S6]
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -409,7 +416,7 @@ verus! {
         &&& ({
             ||| s_ == s
             ||| (s.commit_index <= index <= s.log.len() && s.log[index - 1].term == snap_term
-                    && s_ == (LState { commit_index: index, ..s }))
+                    && s_ == (LState { commit_index: index, accepted: install_accepted_after(s, index), ..s }))
             ||| (s.commit_index <= index && !(index <= s.log.len() && s.log[index - 1].term == snap_term)
                     && s_ == (LState {
                         log: prefix,
@@ -417,6 +424,7 @@ verus! {
                         config: prefix_config(c, prefix).0,
                         outgoing: prefix_config(c, prefix).1,
                         conf_index: last_conf_index(prefix),
+                        accepted: install_accepted_after(s, index),   // [S6]
                         ..s
                     }))
         })
@@ -455,6 +463,7 @@ verus! {
             config: s.config,
             outgoing: s.outgoing,
             conf_index: s.conf_index,
+            accepted: s.log.len() as int + 1,   // [S6] the leader accepts its own entry
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -590,6 +599,7 @@ verus! {
             config: s.config,
             outgoing: s.outgoing,
             conf_index: s.conf_index,
+            accepted: s.accepted,
         })
         &&& sent_packets == Seq::<LRaftMessage>::empty()
     }
@@ -631,6 +641,7 @@ verus! {
             votes_granted: s_mid.votes_granted,
             log: ae_log_after(s, ae_prev_index, ae_entry_term, ae_value, ae_change, ae_has_entry),
             commit_index: ae_commit_after(s, ae_leader_commit, last_new_index),
+            accepted: ae_accepted_after(s, ae_term, last_new_index),   // [S6]
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
             ..s
@@ -669,6 +680,7 @@ verus! {
             voted_for: s_mid.voted_for,
             votes_granted: s_mid.votes_granted,
             commit_index: heartbeat_commit_after(s, ae_leader_commit),
+            accepted: accepted_after_step_down(s, ae_term),   // [S6]
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
             ..s
@@ -702,6 +714,7 @@ verus! {
             has_voted: s_mid.has_voted,
             voted_for: s_mid.voted_for,
             votes_granted: s_mid.votes_granted,
+            accepted: accepted_after_step_down(s, ae_term),   // [S6]
             pending_reads: Seq::<LReadReq>::empty(),
             served_ctxs: Set::<int>::empty(),
             ..s
@@ -870,6 +883,7 @@ verus! {
                 votes_granted: Set::<int>::empty(),
                 pending_reads: Seq::<LReadReq>::empty(),
                 served_ctxs: Set::<int>::empty(),
+                accepted: 0int,   // [S6]
                 ..s
             }
         } else {
@@ -919,6 +933,29 @@ verus! {
     /// follower's own log end.
     pub open spec fn heartbeat_commit_after(s: LState, ae_leader_commit: int) -> int {
         ae_commit_after(s, ae_leader_commit, s.log.len() as int)
+    }
+
+    /// [S6, RaftOR] The accepted prefix once a message at `term` has been
+    /// handled: a higher term starts from nothing (openraft `accept_log_io`
+    /// on a vote change records the new vote with no log position), else it
+    /// is kept.
+    pub open spec fn accepted_after_step_down(s: LState, term: int) -> int {
+        if term > s.current_term { 0int } else { s.accepted }
+    }
+
+    /// [S6, RaftOR] The accepted prefix after accepting a payload that ends at
+    /// `last_new_index` from the leader of `ae_term` (openraft `accept_log_io`:
+    /// the larger of the current and the new position).
+    pub open spec fn ae_accepted_after(s: LState, ae_term: int, last_new_index: int) -> int {
+        let a = accepted_after_step_down(s, ae_term);
+        if last_new_index >= a { last_new_index } else { a }
+    }
+
+    /// [S6, RaftOR] The accepted prefix after a snapshot at `index` has been
+    /// matched or installed: the snapshot's position, if beyond the current one
+    /// (openraft `install_full_snapshot`, the same `accept_log_io`).
+    pub open spec fn install_accepted_after(s: LState, index: int) -> int {
+        if index >= s.accepted { index } else { s.accepted }
     }
 
     /// Spec helper: the term of the entry at the commit position (0 when

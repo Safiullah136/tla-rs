@@ -117,6 +117,11 @@ verus! {
         // must hold a majority of `config` and, when this is non-empty, of it too.
         pub outgoing: Set<int>,
         pub conf_index: int,
+        // [S6, RaftOR] The accepted prefix (openraft `log_progress.accepted`): the
+        // length of the prefix this node has accepted from the leader of its
+        // current term (0 when none; a leader's own log end). A follower commits
+        // at most up to it (LFollowerAppendEntries / LFollowerHeartbeat).
+        pub accepted: int,
 
         // [A8] Leader read state (raft-rs `ReadOnly`), in request order; the
         // contexts already answered at this term (a context identifies one

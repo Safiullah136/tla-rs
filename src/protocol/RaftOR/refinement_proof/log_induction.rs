@@ -808,7 +808,7 @@ verus! {
                         snap_term: st.kind->InstallSnapshot_snap_term, prefix: s_.log }
                  && s_.commit_index == s_.log.len()
                  && s_ == (LState { log: s_.log, commit_index: s_.commit_index, config: s_.config,
-                        outgoing: s_.outgoing, conf_index: s_.conf_index, ..s }))
+                        outgoing: s_.outgoing, conf_index: s_.conf_index, accepted: s_.accepted, ..s }))
         })
     }
 
