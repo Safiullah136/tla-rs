@@ -1,0 +1,183 @@
+# libp2p-kad port audit (diff-1 ledger)
+
+> Started 2026-10-05 at K1 (`roadmap.md` §1, §7). Subject: rust-libp2p `protocols/kad/src` at
+> `4c08378612b6d410a22d141a0fe9df3e114b8755` (`libp2p-kad` 0.49.0), pinned in `third_party/libp2p-kad.lock`;
+> `scripts/fetch_libp2p_kad.sh` fetches the reference copy, `scripts/port_seed_kad.py` seeds the port from it,
+> and `scripts/port_diff_kad.sh` measures every entry of this ledger file by file. The port is
+> `src/ports/kad/`. It is a new port of the **unmodified** upstream code, made after the abstract spec was
+> committed (`roadmap.md` §6); the first cut's ports of the corrected fork (`src/ports/libp2p_kad/`,
+> `first-cut.md`) are separate and untouched.
+
+This document is the static chain of evidence for the claim "the port = the original". As for raft-rs and
+Timely, the two diffs are recorded in separate ledgers: **diff-1**, the port diff (original source →
+compilable version, no ghost code; this document), and **diff-2**, the instrumentation diff (pure additions;
+from K3 on).
+
+## 1. Porting discipline
+
+The rules are raft-rs's and Timely's (`../raftrs/port-audit.md` §1, `../timely/port-audit.md` §1): change the
+original as little as possible; never change code logic, only rewrite constructs the toolchain rejects into
+supported ones; record every change; analyze consistency with the original afterwards, including performance.
+Two rules are specific to this port:
+
+1. **The original, not the fork.** The port starts from the pinned upstream source, not from the corrected
+   fork of the first cut, and no finding is fixed in it. A defect the proof meets becomes a KG row or a finding
+   (`roadmap.md` §5, §6); fixing comes later and separately.
+2. **Mechanisms are shims, not rewrites.** The crate links no external crates, so the twenty crates the kad crate
+   depends on are supplied by `src/ports/kad/shims/` with the smallest surface the ported sources touch, and every
+   call site stays verbatim. In the K5 fork the port is compiled against the real crates instead.
+
+## 2. Allowed transformations (diff-1 categories, with measurements)
+
+T1–T9 are raft-rs's categories and keep their numbers; T10 is Timely's (SmallVec), reused. The "applied at K1"
+column is what the seed and the hand edits changed; everything else waits for K2, when files enter `verus!` and
+the subset restrictions bite.
+
+| Category | No. | Transformation | Measured (probe) | Applied at K1 | Performance argument |
+|---|---|---|---|---|---|
+| logging | T1 | the `tracing` macros stay in the source; the shim macros expand to nothing, `enabled!` to `false` | 37 macro paths | 0 lines changed (shim) | zero cost: tracing is compiled out unless a subscriber is installed |
+| combinators | T3 | iterator chains → explicit loops; closures inlined | 213 chain hits / 118 closures | 0 | equivalent |
+| edition | T3-edition | a `let` chain (edition 2024; the crate compiles as 2021) → a nested `if` with the same evaluation order; none of the seven has an `else` | 7 sites | 7 sites (§4.2) | identical code after desugaring |
+| generics / traits | T4 | the swarm traits stay generic; `Box<dyn ..>` in the handler | 44 generic sites, 2 `dyn` | 0 | — |
+| unsafe removal | T5 | — | 0 | 0 | — |
+| sorting | T6 | sort / search with a specification | 3 sites | 0 | equivalent |
+| collection types | T7 | `HashMap` / `HashSet` / `VecDeque` / `BTreeMap` | 27 / 17 sites | 0 | — |
+| strings / formatting | T8 | `format!`, `Display` | 5 sites | 0 | not on the hot path |
+| other | T9 | one-off rewrites (`mem::take` ×3, …) | — | 0 | recorded item by item |
+| T9-import | | import re-anchoring: `crate::` → `crate::ports::kad::`, and the external crates → `crate::ports::kad::shims::`; one `pub(crate) mod shims;` declaration in `mod.rs` | — | 175 paths + 1 declaration (§4.1) | none |
+| T9-derive | | proc-macro attributes no shim can supply, dropped: `thiserror::Error` (7 derives, 11 `#[error(..)]`), `#[tracing::instrument(..)]` (2), prost's derives (3 `Message` → `Default, Debug`, the two traits it implemented that the crate uses; 2 `Enumeration`, whose `TryFrom<i32>` and `Default` the `prost` shim provides) and 14 `#[prost(..)]` field attributes; two multi-line derive lists joined to one line first | — | 37 (§4.1) | none: the derives generate `Display` text, tracing spans and protobuf encoding, none of which the protocol logic reads |
+| SmallVec | T10 | `SmallVec<[T; N]>` → the shim's `SmallVec<A>`, a `Vec<A::Item>` behind SmallVec's name (as in the Timely port) | 13 sites | 0 lines of ported code changed (shim) | the inline storage for ≤ N elements is lost; measured in K5 |
+
+**Pre-port probe (2026-10-05, `scripts/raftrs_compat_probe.py third_party/rust-libp2p/protocols/kad/src`, test
+modules excluded):** 6,404 code lines in 21 files. Iterator chains 213, closures 118, generic sites 44, `dyn` 2,
+`unwrap` / `panic` / `assert` 55, sort / search 3, `VecDeque` / `BTree*` 17, `HashMap` / `HashSet` 27, `mem::` 3,
+`format!` / `String` 5, `unsafe` 0, `SmallVec` 13. The incompatible constructs sit inside the core functions
+(`behaviour.rs` alone has 83 chain hits), so, as for raft-rs and Timely, "mark it external wholesale" is not an
+option at K2, and the transformations will be statement by statement.
+
+**K1 measurements (2026-10-05):** getting the port to compile needed T9-import, T9-derive and T3-edition only.
+Every other category stays at zero lines changed: the external crates are behind shims, and code outside
+`verus!` is compiled by rustc as it is.
+
+## 3. What is ported, what is a shim, what is left out
+
+### 3.1 File-level disposition
+
+| upstream file | Lines (physical) | Disposition |
+|---|---|---|
+| `lib.rs` → `mod.rs`, `addresses.rs`, `behaviour.rs`, `bootstrap.rs`, `handler.rs`, `jobs.rs`, `kbucket.rs`, `kbucket/{bucket,entry,key}.rs`, `protocol.rs`, `query.rs`, `query/peers.rs`, `query/peers/closest.rs`, `query/peers/closest/disjoint.rs`, `query/peers/fixed.rs`, `record.rs`, `record/store.rs`, `record/store/memory.rs` | 11,642 | ported, file by file |
+| `generated/{mod,dht.pb}.rs` | 164 | ported; the prost derives and attributes dropped (T9-derive) |
+| `behaviour/test.rs` | 1,690 | carried because `behaviour.rs` declares it unconditionally; `#![cfg(test)]`, never compiled, not measured |
+| the twenty external crates | — | **shims** (`src/ports/kad/shims/`, §3.2) |
+
+At K1 everything compiles; the gate of `roadmap.md` §5 (one `Behaviour` with the `MemoryStore`, server mode, the
+closest and fixed iterators, …) is K3's, stated as the coupling's `gate` predicate.
+
+### 3.2 The shims
+
+Two kinds. A **faithful** shim computes what the crate computes, so code running inside this crate behaves as the
+original. A **signature-level** shim has the crate's types and method shapes and panics if its body is reached;
+it stands for machinery the protocol core does not run inside this crate (the connection handler's I/O, the
+protobuf codec, upgrade negotiation). In the K5 fork both kinds are replaced by the real crates.
+
+| Shim | Stands for | Kind | Notes |
+|---|---|---|---|
+| `tracing` | the logging macros, `Level`, `enabled!` | faithful (no-op) | outside the proof |
+| `thiserror` | the `Error` derive | macro-namespace placeholder | the derive is dropped (T9-derive); the name exists so `use thiserror::Error` resolves |
+| `serde` | `Serialize`, `Deserialize` | marker traits | used only under the crate's optional `serde` feature |
+| `uint` | `construct_uint!` | faithful | the one type declared, `U256`: little-endian limbs, `from_big_endian` / `to_big_endian`, `bit`, `leading_zeros`, `overflowing_add`, `checked_pow` / `pow`, panicking `+` / `-`, `^`, the order |
+| `sha2` | `Sha256::digest`, `Array<u8, U32>` | faithful | SHA-256 per FIPS 180-4; the digest is a 32-byte array behind the crate's type names |
+| `bytes` | `Bytes`, `BytesMut` | faithful | owned byte vectors; reference counting is representation |
+| `smallvec` | `SmallVec<[T; N]>` | faithful (T10) | a `Vec`; `inline_size` reports `N` |
+| `fnv` | `FnvHashMap`, `FnvHashSet` | faithful | FNV-1a 64, so iteration orders match the crate's |
+| `either` | `Either` | faithful | |
+| `web_time` | `Instant` | faithful | `std::time::Instant`, which is what `web_time` re-exports on native targets |
+| `rand` | `rng`, `random`, `random_range`, `Rng`, `RngExt`, `SeedableRng`, `StdRng` | faithful in shape | xorshift64*; the kad crate uses randomness for refresh targets, random peer ids and tests only |
+| `futures` | `Stream`, `Sink`, the `*Ext` traits, `future::{ok, ready, Either, BoxFuture, poll_fn}`, `SelectAll`, `oneshot`, `AsyncRead`, `AsyncWrite` | faithful in shape | the traits are the crate's; `SelectAll` and `oneshot` are small implementations; `executor::block_on` panics (tests only) |
+| `futures_timer` | `Delay` | faithful in shape | a deadline polled against the clock; no waker is registered (KG6) |
+| `futures_bounded` | `FuturesTupleSet`, `Delay`, `Timeout` | faithful in shape | the capacity bound is kept; timeouts are not enforced inside this crate |
+| `asynchronous_codec` | `Encoder`, `Decoder`, `Framed` | signature level | the byte stream (KG7) |
+| `prost`, `prost_codec` | the `alloc` paths, `TryFrom<i32>` / `Default` for the two generated enums, `Codec` | `prost`: faithful; `prost_codec`: signature level | encoding is KG7 |
+| `libp2p_identity` | `PeerId` | faithful | a multihash under the identity or SHA-256 code, byte encoding as the crate's |
+| `libp2p_core` | `Multiaddr`, `multihash::Multihash`, `ConnectedPoint`, `Endpoint`, `PortUse`, the upgrade traits, `DeniedUpgrade`, `util::unreachable` | mostly faithful | `Multiaddr` is held as its byte encoding; `with_p2p` appends the `/p2p` component unless the address already ends with this peer's (it does not detect a different peer's trailing `/p2p`, which needs the component parser); `iter` and `with` are signature level |
+| `libp2p_swarm` | `NetworkBehaviour`, `ConnectionHandler`, the swarm and handler events, `ToSwarm`, `DialOpts`, `DialError`, `StreamProtocol`, `ConnectionId`, `ExternalAddresses`, `ListenAddresses`, `SupportedProtocols`, `SubstreamProtocol`, `StreamUpgradeError` | faithful in shape | the two traits have the crate's method signatures, so the ported `impl` blocks are verbatim; `ConnectionHandler`'s protocol bounds are the upgrade traits over `Stream` directly instead of the crate's `*UpgradeSend` aliases |
+
+## 4. diff-1 ledger
+
+### 4.1 Seed: import re-anchoring and proc-macro attributes (2026-10-05)
+
+`scripts/port_seed_kad.py`, per file (the counts the script prints; `behaviour/test.rs` included):
+
+| File | Rewrites | Of which |
+|---|---:|---|
+| `mod.rs` (`lib.rs`) | 3 | 2 re-anchored paths, 1 `shims` declaration |
+| `addresses.rs` | 2 | re-anchored paths |
+| `behaviour.rs` | 53 | 39 re-anchored paths (26 of them `tracing`), 8 `#[error]`, 6 `Error` derives dropped, 1 `#[tracing::instrument]` |
+| `behaviour/test.rs` | 11 | re-anchored paths |
+| `bootstrap.rs` | 4 | re-anchored paths |
+| `handler.rs` | 22 | 21 re-anchored paths, 1 `#[tracing::instrument]` |
+| `jobs.rs` | 10 | re-anchored paths |
+| `kbucket.rs` | 8 | re-anchored paths |
+| `kbucket/bucket.rs` | 2 | re-anchored paths |
+| `kbucket/entry.rs` | 0 | |
+| `kbucket/key.rs` | 6 | re-anchored paths |
+| `protocol.rs` | 13 | re-anchored paths |
+| `query.rs` | 11 | re-anchored paths |
+| `query/peers.rs` | 1 | re-anchored path |
+| `query/peers/closest.rs` | 5 | re-anchored paths |
+| `query/peers/closest/disjoint.rs` | 3 | re-anchored paths |
+| `query/peers/fixed.rs` | 1 | re-anchored path |
+| `record.rs` | 6 | re-anchored paths |
+| `record/store.rs` | 6 | 2 re-anchored paths, 3 `#[error]`, 1 `Error` derive dropped |
+| `record/store/memory.rs` | 4 | re-anchored paths |
+| `generated/mod.rs` | 0 | |
+| `generated/dht.pb.rs` | 31 | 10 re-anchored paths, 14 `#[prost]`, 5 derives (3 `Message` → `Default, Debug`, 2 `Enumeration` dropped), 2 multi-line derives joined |
+| **total** | **202** | 175 re-anchored paths (27 `crate::`, 148 external crates), 1 declaration, 26 attributes dropped |
+
+### 4.2 Hand edits: let chains (T3-edition, 2026-10-05)
+
+Each is marked `// [port, T3-edition]` in the source. `if A && let P = e { B }` becomes `if A { if let P = e { B } }`;
+`e` is evaluated only when `A` holds, as before, and none of the seven has an `else` branch.
+
+| File | Function | Condition |
+|---|---|---|
+| `behaviour.rs` | `Behaviour::remove_record` | the stored record's publisher is the local peer |
+| `behaviour.rs` | `Behaviour::connection_updated`, `Entry::Present` arm | an address was given and is newly inserted |
+| `behaviour.rs` | `NetworkBehaviour::poll` | the bootstrap timer fired and starting a bootstrap failed |
+| `handler.rs` | `ConnectionHandler::poll` | below the stream limit and a pending message exists |
+| `jobs.rs` | `PeriodicJob::check_ready` | the job is waiting and its deadline passed or its delay fired |
+| `query/peers/fixed.rs` | `FixedPeersIter::on_success` | the iterator is waiting and the peer is waiting |
+| `query/peers/fixed.rs` | `FixedPeersIter::on_failure` | the iterator is waiting and the peer is waiting |
+
+### 4.3 The port's own files
+
+`src/ports/kad/shims.rs` and `src/ports/kad/shims/*.rs` (twenty modules, §3.2); `scripts/port_seed_kad.py`;
+`scripts/port_diff_kad.sh`.
+
+## 5. Compile status (K1 acceptance)
+
+2026-10-05: the whole crate builds with the port (`verus --crate-type=dylib src/lib.rs --no-verify`), 0 errors and
+no warnings from `src/ports/kad/`. `scripts/port_diff_kad.sh`:
+
+| Measure | Value |
+|---|---|
+| Upstream lines (physical, 21 files, tests included) | 11,906 |
+| Kept verbatim | 98.1% |
+| Lowest file | `generated/dht.pb.rs`, 70.2% (the prost attributes) |
+| Next lowest | `record/store.rs`, 94.0% (the `thiserror` attributes) |
+| Highest | `kbucket/entry.rs` and `generated/mod.rs`, 100% |
+
+For comparison: raft-rs 98% at A1, Timely 97.8% at D1.
+
+## 6. Fidelity and performance (planned, K5)
+
+1. **Differential testing against the original crate.** The first cut's harness (`scripts/bench/libp2p-kad/`,
+   `first-cut.md`) compares its standalone ports with upstream on the closest, fixed, disjoint and bucket
+   surfaces; it is to be pointed at this port, which, unlike the first cut's, is the unmodified code. The
+   witnesses of `findings.md` are to run against it too: they should all still show the original behaviour.
+2. **Shim fidelity.** The faithful shims (`sha2`, `fnv`, `uint`, `PeerId`, `Multihash`) get known-answer tests
+   against the real crates' outputs. The one known approximation, `Multiaddr::with_p2p` on an address that ends
+   with another peer's `/p2p`, is listed in §3.2.
+3. **The fork.** The port replaces `protocols/kad/src` in a fork of rust-libp2p at the pin, compiled against the
+   real crates, and runs the crate's own test suite (75 tests on the corrected fork in the first cut).
+4. **Benchmarks.** Lookups and record operations, port vs. original, ghost code erased; T10 measured separately.

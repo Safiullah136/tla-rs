@@ -1,0 +1,44 @@
+//! `libp2p_identity::PeerId`: a peer identity as the multihash of its public key (byte representation
+//! as in the crate: the multihash's code, length and digest).
+use super::libp2p_core::multihash::Multihash;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PeerId { multihash: Multihash<64> }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError;
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "invalid peer id") }
+}
+impl std::error::Error for ParseError {}
+
+const MULTIHASH_IDENTITY_CODE: u64 = 0;
+const MULTIHASH_SHA256_CODE: u64 = 0x12;
+
+impl PeerId {
+    pub fn from_multihash(multihash: Multihash<64>) -> Result<PeerId, Multihash<64>> {
+        match multihash.code() {
+            MULTIHASH_SHA256_CODE => Ok(PeerId { multihash }),
+            MULTIHASH_IDENTITY_CODE if multihash.digest().len() <= 42 => Ok(PeerId { multihash }),
+            _ => Err(multihash),
+        }
+    }
+    pub fn from_bytes(data: &[u8]) -> Result<PeerId, ParseError> {
+        PeerId::from_multihash(Multihash::from_bytes(data).map_err(|_| ParseError)?).map_err(|_| ParseError)
+    }
+    pub fn to_bytes(self) -> Vec<u8> { self.multihash.to_bytes() }
+    /// A peer id from 32 random bytes under the identity hash, as the crate's `PeerId::random` does.
+    pub fn random() -> PeerId {
+        let peer_id = super::rand::random::<[u8; 32]>();
+        PeerId { multihash: Multihash::wrap(MULTIHASH_IDENTITY_CODE, &peer_id).expect("The digest size is never too large") }
+    }
+    pub fn to_base58(self) -> String { self.to_bytes().iter().map(|b| format!("{b:02x}")).collect() }
+}
+impl From<PeerId> for Multihash<64> { fn from(p: PeerId) -> Multihash<64> { p.multihash } }
+impl AsRef<Multihash<64>> for PeerId { fn as_ref(&self) -> &Multihash<64> { &self.multihash } }
+impl std::fmt::Debug for PeerId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_tuple("PeerId").field(&self.to_base58()).finish() }
+}
+impl std::fmt::Display for PeerId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { self.to_base58().fmt(f) }
+}

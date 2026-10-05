@@ -1,0 +1,313 @@
+//! `libp2p_swarm`: the `NetworkBehaviour` and `ConnectionHandler` traits with the crate's method
+//! signatures, the events the swarm hands them, dialing options, and the address sets the kad
+//! behaviour keeps. The swarm itself (the event loop, connections, transports) is the host (KG6).
+use super::libp2p_core::upgrade::{InboundUpgrade, OutboundUpgrade};
+use super::libp2p_core::{transport::PortUse, ConnectedPoint, Endpoint, Multiaddr, PeerId};
+use std::collections::HashSet;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+// ---------------------------------------------------------------- identities and protocols
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ConnectionId(usize);
+impl ConnectionId {
+    pub fn new_unchecked(id: usize) -> ConnectionId { ConnectionId(id) }
+}
+
+/// A protocol name (`StreamProtocol`); the crate accepts only names starting with `/`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StreamProtocol { inner: std::borrow::Cow<'static, str> }
+impl StreamProtocol {
+    pub const fn new(s: &'static str) -> StreamProtocol {
+        match s.as_bytes() {
+            [b'/', ..] => {}
+            _ => panic!("Protocols should start with a /"),
+        }
+        StreamProtocol { inner: std::borrow::Cow::Borrowed(s) }
+    }
+    pub fn try_from_owned(s: String) -> Result<StreamProtocol, InvalidProtocol> {
+        if !s.starts_with('/') { return Err(InvalidProtocol); }
+        Ok(StreamProtocol { inner: std::borrow::Cow::Owned(s) })
+    }
+}
+#[derive(Debug)]
+pub struct InvalidProtocol;
+impl AsRef<str> for StreamProtocol { fn as_ref(&self) -> &str { &self.inner } }
+impl std::fmt::Display for StreamProtocol {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { self.inner.fmt(f) }
+}
+
+/// A negotiated substream; opaque.
+#[derive(Debug)]
+pub struct Stream { _private: () }
+impl super::futures::AsyncRead for Stream {}
+impl super::futures::AsyncWrite for Stream {}
+impl Unpin for Stream {}
+
+#[derive(Debug)]
+pub struct ConnectionDenied { inner: Box<dyn std::error::Error + Send + Sync + 'static> }
+impl ConnectionDenied {
+    pub fn new(cause: impl Into<Box<dyn std::error::Error + Send + Sync + 'static>>) -> Self { ConnectionDenied { inner: cause.into() } }
+}
+#[derive(Debug)]
+pub struct ConnectionError { _private: () }
+#[derive(Debug)]
+pub struct TransportError<E>(pub E);
+
+#[derive(Debug)]
+pub enum DialError {
+    LocalPeerId { address: Multiaddr },
+    NoAddresses,
+    DialPeerConditionFalse(dial_opts::PeerCondition),
+    Aborted,
+    WrongPeerId { obtained: PeerId, address: Multiaddr },
+    Denied { cause: ConnectionDenied },
+    Transport(Vec<(Multiaddr, TransportError<std::io::Error>)>),
+}
+
+pub mod dial_opts {
+    use super::{Multiaddr, PeerId};
+    #[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+    pub enum PeerCondition { Disconnected, NotDialing, #[default] DisconnectedAndNotDialing, Always }
+    #[derive(Debug)]
+    pub struct DialOpts { peer_id: Option<PeerId>, condition: PeerCondition, addresses: Vec<Multiaddr>, extend_addresses_through_behaviour: bool }
+    impl DialOpts {
+        pub fn peer_id(peer_id: PeerId) -> WithPeerId {
+            WithPeerId { peer_id, condition: PeerCondition::default(), addresses: Vec::new(), extend: true }
+        }
+        pub fn get_peer_id(&self) -> Option<PeerId> { self.peer_id }
+    }
+    pub struct WithPeerId { peer_id: PeerId, condition: PeerCondition, addresses: Vec<Multiaddr>, extend: bool }
+    impl WithPeerId {
+        pub fn condition(mut self, condition: PeerCondition) -> Self { self.condition = condition; self }
+        pub fn addresses(mut self, addresses: Vec<Multiaddr>) -> Self { self.addresses = addresses; self.extend = false; self }
+        pub fn build(self) -> DialOpts {
+            DialOpts { peer_id: Some(self.peer_id), condition: self.condition, addresses: self.addresses, extend_addresses_through_behaviour: self.extend }
+        }
+    }
+}
+#[derive(Debug)]
+pub struct ListenOpts { _private: () }
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub struct ListenerId(u64);
+
+// ---------------------------------------------------------------- the behaviour side
+
+#[derive(Debug, Clone)]
+pub enum NotifyHandler { One(ConnectionId), Any }
+#[derive(Debug, Clone, Default)]
+pub enum CloseConnection { One(ConnectionId), #[default] All }
+
+#[derive(Debug)]
+pub enum ToSwarm<TOutEvent, TInEvent> {
+    GenerateEvent(TOutEvent),
+    Dial { opts: dial_opts::DialOpts },
+    ListenOn { opts: ListenOpts },
+    RemoveListener { id: ListenerId },
+    NotifyHandler { peer_id: PeerId, handler: NotifyHandler, event: TInEvent },
+    NewExternalAddrCandidate(Multiaddr),
+    ExternalAddrConfirmed(Multiaddr),
+    ExternalAddrExpired(Multiaddr),
+    CloseConnection { peer_id: PeerId, connection: CloseConnection },
+    NewExternalAddrOfPeer { peer_id: PeerId, address: Multiaddr },
+}
+
+pub type THandler<B> = <B as NetworkBehaviour>::ConnectionHandler;
+pub type THandlerInEvent<B> = <THandler<B> as ConnectionHandler>::FromBehaviour;
+pub type THandlerOutEvent<B> = <THandler<B> as ConnectionHandler>::ToBehaviour;
+
+pub trait NetworkBehaviour: 'static {
+    type ConnectionHandler: ConnectionHandler;
+    type ToSwarm: Send + 'static;
+    fn handle_pending_inbound_connection(&mut self, _connection_id: ConnectionId, _local_addr: &Multiaddr,
+        _remote_addr: &Multiaddr) -> Result<(), ConnectionDenied> { Ok(()) }
+    fn handle_established_inbound_connection(&mut self, _connection_id: ConnectionId, peer: PeerId,
+        local_addr: &Multiaddr, remote_addr: &Multiaddr) -> Result<THandler<Self>, ConnectionDenied>;
+    fn handle_pending_outbound_connection(&mut self, _connection_id: ConnectionId, _maybe_peer: Option<PeerId>,
+        _addresses: &[Multiaddr], _effective_role: Endpoint) -> Result<Vec<Multiaddr>, ConnectionDenied> { Ok(vec![]) }
+    fn handle_established_outbound_connection(&mut self, _connection_id: ConnectionId, peer: PeerId,
+        addr: &Multiaddr, role_override: Endpoint, port_use: PortUse) -> Result<THandler<Self>, ConnectionDenied>;
+    fn on_swarm_event(&mut self, event: FromSwarm);
+    fn on_connection_handler_event(&mut self, _peer_id: PeerId, _connection_id: ConnectionId, _event: THandlerOutEvent<Self>);
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<ToSwarm<Self::ToSwarm, THandlerInEvent<Self>>>;
+}
+
+pub mod behaviour {
+    pub use super::{FromSwarm, ConnectionEstablished, ConnectionClosed, AddressChange, DialFailure};
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum FromSwarm<'a> {
+    ConnectionEstablished(ConnectionEstablished<'a>),
+    ConnectionClosed(ConnectionClosed<'a>),
+    AddressChange(AddressChange<'a>),
+    DialFailure(DialFailure<'a>),
+    ListenFailure(ListenFailure<'a>),
+    NewListener(NewListener),
+    NewListenAddr(NewListenAddr<'a>),
+    ExpiredListenAddr(ExpiredListenAddr<'a>),
+    ListenerError(ListenerError<'a>),
+    ListenerClosed(ListenerClosed<'a>),
+    NewExternalAddrCandidate(NewExternalAddrCandidate<'a>),
+    ExternalAddrConfirmed(ExternalAddrConfirmed<'a>),
+    ExternalAddrExpired(ExternalAddrExpired<'a>),
+    NewExternalAddrOfPeer(NewExternalAddrOfPeer<'a>),
+}
+#[derive(Debug, Clone, Copy)]
+pub struct ConnectionEstablished<'a> { pub peer_id: PeerId, pub connection_id: ConnectionId, pub endpoint: &'a ConnectedPoint, pub failed_addresses: &'a [Multiaddr], pub other_established: usize }
+#[derive(Debug, Clone, Copy)]
+pub struct ConnectionClosed<'a> { pub peer_id: PeerId, pub connection_id: ConnectionId, pub endpoint: &'a ConnectedPoint, pub cause: Option<&'a ConnectionError>, pub remaining_established: usize }
+#[derive(Debug, Clone, Copy)]
+pub struct AddressChange<'a> { pub peer_id: PeerId, pub connection_id: ConnectionId, pub old: &'a ConnectedPoint, pub new: &'a ConnectedPoint }
+#[derive(Debug, Clone, Copy)]
+pub struct DialFailure<'a> { pub peer_id: Option<PeerId>, pub error: &'a DialError, pub connection_id: ConnectionId }
+#[derive(Debug, Clone, Copy)]
+pub struct ListenFailure<'a> { pub local_addr: &'a Multiaddr, pub send_back_addr: &'a Multiaddr, pub connection_id: ConnectionId }
+#[derive(Debug, Clone, Copy)]
+pub struct NewListener { pub listener_id: ListenerId }
+#[derive(Debug, Clone, Copy)]
+pub struct NewListenAddr<'a> { pub listener_id: ListenerId, pub addr: &'a Multiaddr }
+#[derive(Debug, Clone, Copy)]
+pub struct ExpiredListenAddr<'a> { pub listener_id: ListenerId, pub addr: &'a Multiaddr }
+#[derive(Debug, Clone, Copy)]
+pub struct ListenerError<'a> { pub listener_id: ListenerId, pub err: &'a (dyn std::error::Error + 'static) }
+#[derive(Debug, Clone, Copy)]
+pub struct ListenerClosed<'a> { pub listener_id: ListenerId, pub reason: Result<(), &'a std::io::Error> }
+#[derive(Debug, Clone, Copy)]
+pub struct NewExternalAddrCandidate<'a> { pub addr: &'a Multiaddr }
+#[derive(Debug, Clone, Copy)]
+pub struct ExternalAddrConfirmed<'a> { pub addr: &'a Multiaddr }
+#[derive(Debug, Clone, Copy)]
+pub struct ExternalAddrExpired<'a> { pub addr: &'a Multiaddr }
+#[derive(Debug, Clone, Copy)]
+pub struct NewExternalAddrOfPeer<'a> { pub peer_id: PeerId, pub addr: &'a Multiaddr }
+
+/// The node's confirmed external addresses, newest first (the crate's `ExternalAddresses`).
+#[derive(Debug, Clone, Default)]
+pub struct ExternalAddresses { addresses: Vec<Multiaddr> }
+impl ExternalAddresses {
+    pub fn iter(&self) -> std::slice::Iter<'_, Multiaddr> { self.addresses.iter() }
+    pub fn as_slice(&self) -> &[Multiaddr] { &self.addresses }
+    pub fn on_swarm_event(&mut self, event: &FromSwarm) -> bool {
+        match event {
+            FromSwarm::ExternalAddrConfirmed(ExternalAddrConfirmed { addr }) => {
+                if let Some(pos) = self.addresses.iter().position(|a| a == *addr) {
+                    self.addresses.remove(pos);
+                    self.addresses.insert(0, (*addr).clone());
+                    return false;
+                }
+                self.addresses.insert(0, (*addr).clone());
+                if self.addresses.len() > 20 { self.addresses.pop(); }
+                true
+            }
+            FromSwarm::ExternalAddrExpired(ExternalAddrExpired { addr }) => {
+                if let Some(pos) = self.addresses.iter().position(|a| a == *addr) {
+                    self.addresses.remove(pos);
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+}
+/// The node's listen addresses (the crate's `ListenAddresses`).
+#[derive(Debug, Clone, Default)]
+pub struct ListenAddresses { addresses: HashSet<Multiaddr> }
+impl ListenAddresses {
+    pub fn iter(&self) -> std::collections::hash_set::Iter<'_, Multiaddr> { self.addresses.iter() }
+    pub fn on_swarm_event(&mut self, event: &FromSwarm) -> bool {
+        match event {
+            FromSwarm::NewListenAddr(NewListenAddr { addr, .. }) => self.addresses.insert((*addr).clone()),
+            FromSwarm::ExpiredListenAddr(ExpiredListenAddr { addr, .. }) => self.addresses.remove(*addr),
+            _ => false,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the connection-handler side
+
+#[derive(Debug, Clone)]
+pub struct SubstreamProtocol<TUpgrade, TInfo = ()> { upgrade: TUpgrade, info: TInfo, timeout: Duration }
+impl<TUpgrade, TInfo> SubstreamProtocol<TUpgrade, TInfo> {
+    pub fn new(upgrade: TUpgrade, info: TInfo) -> Self { SubstreamProtocol { upgrade, info, timeout: Duration::from_secs(10) } }
+    pub fn with_timeout(mut self, timeout: Duration) -> Self { self.timeout = timeout; self }
+    pub fn upgrade(&self) -> &TUpgrade { &self.upgrade }
+}
+
+#[derive(Debug)]
+pub enum StreamUpgradeError<TUpgrErr> { Timeout, Apply(TUpgrErr), NegotiationFailed, Io(std::io::Error) }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProtocolSupport { Added(HashSet<StreamProtocol>), Removed(HashSet<StreamProtocol>) }
+
+#[derive(Debug)]
+pub enum ConnectionHandlerEvent<TConnectionUpgrade, TOutboundOpenInfo, TCustom> {
+    OutboundSubstreamRequest { protocol: SubstreamProtocol<TConnectionUpgrade, TOutboundOpenInfo> },
+    ReportRemoteProtocols(ProtocolSupport),
+    NotifyBehaviour(TCustom),
+}
+
+pub trait ConnectionHandler: Send + 'static {
+    type FromBehaviour: std::fmt::Debug + Send + 'static;
+    type ToBehaviour: std::fmt::Debug + Send + 'static;
+    type InboundProtocol: InboundUpgrade<Stream>;
+    type OutboundProtocol: OutboundUpgrade<Stream>;
+    type InboundOpenInfo: Send + 'static;
+    type OutboundOpenInfo: Send + 'static;
+    fn listen_protocol(&self) -> SubstreamProtocol<Self::InboundProtocol, Self::InboundOpenInfo>;
+    fn connection_keep_alive(&self) -> bool { false }
+    fn poll(&mut self, cx: &mut Context<'_>)
+        -> Poll<ConnectionHandlerEvent<Self::OutboundProtocol, Self::OutboundOpenInfo, Self::ToBehaviour>>;
+    fn poll_close(&mut self, _: &mut Context<'_>) -> Poll<Option<Self::ToBehaviour>> { Poll::Ready(None) }
+    fn on_behaviour_event(&mut self, _event: Self::FromBehaviour);
+    fn on_connection_event(&mut self, event: handler::ConnectionEvent<Self::InboundProtocol, Self::OutboundProtocol,
+        Self::InboundOpenInfo, Self::OutboundOpenInfo>);
+}
+
+pub mod handler {
+    use super::*;
+    pub enum ConnectionEvent<'a, IP: InboundUpgrade<Stream>, OP: OutboundUpgrade<Stream>, IOI = (), OOI = ()> {
+        FullyNegotiatedInbound(FullyNegotiatedInbound<IP, IOI>),
+        FullyNegotiatedOutbound(FullyNegotiatedOutbound<OP, OOI>),
+        AddressChange(AddressChange<'a>),
+        DialUpgradeError(DialUpgradeError<OOI, OP>),
+        ListenUpgradeError(ListenUpgradeError<IOI, IP>),
+        LocalProtocolsChange(ProtocolsChange<'a>),
+        RemoteProtocolsChange(ProtocolsChange<'a>),
+    }
+    pub struct FullyNegotiatedInbound<IP: InboundUpgrade<Stream>, IOI = ()> { pub protocol: IP::Output, pub info: IOI }
+    pub struct FullyNegotiatedOutbound<OP: OutboundUpgrade<Stream>, OOI = ()> { pub protocol: OP::Output, pub info: OOI }
+    pub struct AddressChange<'a> { pub new_address: &'a Multiaddr }
+    pub struct DialUpgradeError<OOI, OP: OutboundUpgrade<Stream>> { pub info: OOI, pub error: StreamUpgradeError<OP::Error> }
+    pub struct ListenUpgradeError<IOI, IP: InboundUpgrade<Stream>> { pub info: IOI, pub error: IP::Error }
+    #[derive(Debug, Clone)]
+    pub enum ProtocolsChange<'a> { Added(ProtocolsAdded<'a>), Removed(ProtocolsRemoved<'a>) }
+    #[derive(Debug, Clone)]
+    pub struct ProtocolsAdded<'a> { pub(crate) protocols: &'a HashSet<StreamProtocol> }
+    #[derive(Debug, Clone)]
+    pub struct ProtocolsRemoved<'a> { pub(crate) protocols: &'a HashSet<StreamProtocol> }
+}
+pub use handler::ProtocolsChange;
+
+/// The remote's supported protocols, as the swarm reports them.
+#[derive(Debug, Clone, Default)]
+pub struct SupportedProtocols { protocols: HashSet<StreamProtocol> }
+impl SupportedProtocols {
+    pub fn on_protocols_change(&mut self, change: ProtocolsChange) -> bool {
+        match change {
+            ProtocolsChange::Added(added) => {
+                let mut changed = false;
+                for p in added.protocols.iter() { changed |= self.protocols.insert(p.clone()); }
+                changed
+            }
+            ProtocolsChange::Removed(removed) => {
+                let mut changed = false;
+                for p in removed.protocols.iter() { changed |= self.protocols.remove(p); }
+                changed
+            }
+        }
+    }
+    pub fn iter(&self) -> std::collections::hash_set::Iter<'_, StreamProtocol> { self.protocols.iter() }
+}
