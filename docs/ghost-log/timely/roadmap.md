@@ -64,7 +64,7 @@ is worker-local.
 | D4 | Composition: N worker certificates + FIFO progress channels + a causal schedule ⇒ `FullSpec` ⇒ frontier safety | **Done 2026-10-05** (started the same day). **Core DONE 2026-10-05:** `src/ports/timely/compose.rs`: the inputs (`Comp`: the dataflow, `n`, each worker's views and log, the initial capabilities, a schedule of `Local { p }` / `RecvCap { p, x }` events, the `PerformOp` decompositions), the global configuration after `k` events (`cconfig_at`: `temp` / `prop` from the views, the FIFO queues from the logs' send/receive entries, `glob` / `caps` / the data pool replayed), the hypotheses (`certs_ok` incl. G15, `fifo` = G2, `sched_ok` incl. causality and G5's `legal_performop`), `theorem_compose` (⇒ `c_behavior`) and `theorem_compose_safety` (⇒ `safe_combined` after every event); 36 items. Port side: `Subgraph::logs` also fixes the first view (`init_view` with the injected `records`), `initialize`'s injection is the verified `inject_initial` (T18, the ghost log's start), `lemma_worker_cert` hands `certs_ok`'s per-worker clauses over; G11 states the fresh tracker's configuration, G13 `init_ready`. Spec widened: the two non-emptiness guards dropped (`spec/timely-spec.md` §5 row 9). **Output coupling DONE (2026-10-05):** the tracker's pushed changes are the implications' frontier changes (`pushes_since`), the scope's ghost `told` per input equals `frontier_mset(imp)` (`outputs_ok`, in `logs`), and `theorem_frontier_output` states where that frontier stands. **D4 complete**; the host-level reading of the hypotheses is `port-audit.md` §4.5 |
 | D5 | Fidelity: differential testing on timely's examples, benchmarks, a runnable host | harness and module-level baseline done 2026-10-04 (D1 row; `port-audit.md` §6); the fork, timely's examples and the real worker not started |
 | D6 | The capability discipline verified (`capability.rs`, the counters, `builder_rc`), discharging the operator contract for operators built through it | not started |
-| D7 | Nested scopes: the spec extension (a verified scope is an operator of its parent), `Refines`, child 0 | **started 2026-10-05** (design §3.3.1). **Step 1, spec half DONE 2026-10-05:** `src/protocol/Timely/exchange_ext.rs` (the nested exchange: external classes `src` / `tgt`, `Deliver` / `Accept` with the environment premises, `RecvUpd` applying the inner part, `InvRecordCount` for inner pointstamps, `inv_ext_dom`, the vacancy chain with the external cases, `inv_msg_in_glob_ext`; 21 items) and `combined_ext.rs` (`c_next_ext`, `c_invs_ext`, `theorem_combined_safe_ext` for every record not at a scope output; 8 items); `exchange.rs`'s four record-count proofs factored into per-pointstamp count lemmas (the flat statements unchanged). Next: the port half (lift `inputs == 0`, couple `accept_frontier` / `harvest_inputs` / the node-0 arms, the premises into `compose::sched_ok`) |
+| D7 | Nested scopes: the spec extension (a verified scope is an operator of its parent), `Refines`, child 0 | **started 2026-10-05** (design §3.3.1). **Step 1, spec half DONE 2026-10-05:** `src/protocol/Timely/exchange_ext.rs` (the nested exchange: external classes `src` / `tgt`, `Deliver` / `Accept` with the environment premises, `RecvUpd` applying the inner part, `InvRecordCount` for inner pointstamps, `inv_ext_dom`, the vacancy chain with the external cases, `inv_msg_in_glob_ext`; 21 items) and `combined_ext.rs` (`c_next_ext`, `c_invs_ext`, `theorem_combined_safe_ext` for every record not at a scope output; 8 items); `exchange.rs`'s four record-count proofs factored into per-pointstamp count lemmas (the flat statements unchanged). Next: the port half (lift `inputs == 0`, couple `accept_frontier` / `harvest_inputs` / the node-0 arms, the premises into `compose::sched_ok`); the port-half work order is §3.3.2 (2026-10-05) |
 | D8 | Evaluation and the bug link: #654 replayed, Differential's examples and Materialize on the verified core | not started. The bug survey is done (2026-10-05, `historical-bugs.md`): no historical bug in the root-scope core; the replay candidates are #654 and #383 (one `summarize_outputs` contract, T-E1/T-E2, feasible before D7), #360 (after D7's scope inputs), #186 (after D6) |
 
 Phase 1 of the pilot (`../case-studies/selection.md` §3, time-boxed to one or two weeks) is §5 below; it
@@ -380,6 +380,48 @@ What this is not: it does not model the parent's capability layer (D6); G5 stays
 both levels; the exchanged child-0 entries are modelled as reports, not as pointstamps the parent
 receives (that is the parent's `harvest_inputs` / `extract_progress` on its own level, covered when
 the parent is itself an instance).
+
+#### 3.3.2 D7 step 1, the port half: the work order (2026-10-05)
+
+The spec half is in (`exchange_ext.rs`, `combined_ext.rs`; the D7 row). This is the code-side work
+order, written against the port at `edd3c597` before the work, as §3.3.1 was; line numbers are that
+revision's.
+
+**What is already there.** `accept_frontier` (`src/ports/timely/progress/subgraph.rs:992`) and
+`harvest_inputs` (`:1032`) are instrumented but frame-only: `self.inputs == 0 ==> *self ==
+*old(self)` and `self.log == old(self).log`; the gate `gate()` (`:435`) is `inputs == 0 &&
+outputs == 0 && all children local`. `propagate_pointstamps` (`:1140`) logs its `Propagate` and,
+inside the gate, its drain loop cannot see a node-0 entry, so the `[XXX]` / `[YYY]` arms are dead
+there. The log's segments close per `schedule()` (`:689`, `:809`); the per-worker certificates are
+`certs_ok` and `sched_ok` (`src/ports/timely/compose.rs:222`, `:257`), whose clauses carry no
+per-input premise yet.
+
+**Work items.**
+
+1. `gate()`: drop `inputs == 0`; keep `outputs == 0` and local children for this step (the outputs
+   side is §3.3.1 step 2).
+2. New log entries, one segment's worth each: `Accept` — the spec's `Accept(q, d)` (per port, per
+   drained entry of `accept_frontier`; guard: the view stays non-negative and only advances); and
+   `Harvest` — the spec's `RecvCap × δ` + one `PerformOp` of operator 0 with `neg` the delivered
+   capability and `mint_msg` δ at each edge target (per `(input, time, δ)` entry of
+   `harvest_inputs`, justified by `supported`).
+3. The node-0 arms of `propagate_pointstamps` become the *reports*: a drained entry at a node-0
+   source is `[XXX]` (consumed), at a node-0 target `[YYY]` (produced). The coupling states both
+   that no tracker update happens for them (the code already diverts them) and that the values are
+   the view's reports to the parent.
+4. The environment premises into `sched_ok`: on `Accept`, the new view dominates every `src` record
+   still unseen by `q` (the shape of `inv_ext_dom`); on `Deliver`, every worker's view dominates the
+   delivered record. Both are hypotheses at this step; step 3 discharges them from the parent's
+   `safe_combined` at `(scope, i)`.
+5. Statement: the inner instance derives the extended theorem (`theorem_combined_safe_ext`: every
+   record not at a scope output); with `inputs == 0` the flat D4 theorem stays a corollary (the
+   `no_ext` instance).
+
+**Acceptance.** Local gate green with the new obligations (baseline at `edd3c597`: 3251 verified,
+0 errors, 0 trigger notes); the three paths coupled; `scripts/port_diff_timely.sh` unchanged on the
+code diff (the instrumentation is the port's own files, diff-2). T-E3 (#360) stays a step-3
+experiment: only the composition of the two levels can fail when the set-up accepts the frontier
+too late.
 
 ### 3.4 Trusted base (expected)
 
