@@ -437,3 +437,23 @@ transactions' start timestamps. The direct native trace bypasses that coordinato
 lifecycle. Production reachability would additionally require a client/transport retirement
 argument for in-flight or replayed requests; that argument is not proved here. No server-side
 validation or behavior change was added to suppress the counterexample.
+
+### Candidate production bugs (not yet reproduced)
+
+Read against the pinned source; none is a confirmed issue:
+
+1. Compaction-filter GC keeps no protected-rollback notion, unlike literal GC:
+   `WriteCompactionFilter::do_filter`
+   (`server/gc_worker/compaction_filter.rs:493-565`; enabled by
+   `server/gc_worker/config.rs:128`) removes every pre-safe-point Rollback/Lock record with
+   no regard to the write's `protected` flag. Physical replay-fence removal therefore also
+   happens without explicit key GC, whenever compaction is used as GC.
+2. The compaction filter defers CF_DEFAULT deletion through `mvcc_deletions`/GcKeys
+   (`compaction_filter.rs:429-441`), so the write record that pointed to it must remain
+   interpretable through `last_change`. The proof in this section covers literal GC's
+   immediate delete, not the deferred route.
+3. `get_estimated_discardable_entries` and the `check_need_gc` unit balance
+   (`num_rollback_and_locks` versus `num_puts`,
+   `compaction_filter.rs:836-844`) influence only whether some filter runs early enough,
+   not which versions it may remove. Attaching a confirmed bug still needs a live
+   TiKV trace or a reproduction against the pinned commit.
