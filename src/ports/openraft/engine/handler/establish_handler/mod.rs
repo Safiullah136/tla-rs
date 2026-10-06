@@ -38,6 +38,7 @@ impl<'x> EstablishHandler<'x>
         ensures
             r ==> ((*leader) matches Some(l) && (*l).wf() && (*l).transfer_to is None && (*l).committed_vote.leader_id == candidate.vote.leader_id && (*l).last_log_id == candidate.last_log_id),
             !r ==> *leader == *old(leader),
+            *config == *old(config),
     {
         let vote = candidate.vote_ref().clone();
 

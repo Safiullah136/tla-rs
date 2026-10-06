@@ -719,8 +719,9 @@ impl Engine
         &mut self,
         vote: &VoteOf,
         segment: LogSegment,
-    ) -> Result<Option<LogIdOf>, RejectAppendEntries>
+    ) -> (r: Result<Option<LogIdOf>, RejectAppendEntries>)
         requires self.wf(), self.state.has_room(), Self::append_request_ok(self.state, segment), vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != self.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
+        ensures r is Ok ==> self.state.io_state.log_progress.accepted is Some
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, vote)?;
@@ -731,6 +732,7 @@ impl Engine
 
         let leader_vote = self.following_leader_vote();
         FollowingHandler::ensure_log_consecutive(&leader_vote, &mut self.config, &mut self.state, &mut self.output, segment.prev_log_id.as_ref())?;
+        proof { assert(self.state.accept_vote_ok(leader_vote)) by { reveal(RaftState::wf); } }   // [O3] the accepted io is at most the (committed) vote
         FollowingHandler::append_entries(&leader_vote, &mut self.config, &mut self.state, &mut self.output, segment.prev_log_id, segment.entries);
 
         Ok(last)
@@ -1198,7 +1200,7 @@ impl Engine
 
     pub(crate) fn following_leader_vote(&mut self) -> (r: crate::ports::openraft::type_config::alias::CommittedVoteOf)
         requires self.leader is None, self.state.vote.data.committed,   // [O3] the following state's leader vote is the committed current vote
-        ensures r.leader_id == self.state.vote.data.leader_id,
+        ensures r.leader_id == self.state.vote.data.leader_id, *self == *old(self),
     {
         crate::ports::openraft::shims::verus_glue::debug_assert!(self.leader.is_none());
 

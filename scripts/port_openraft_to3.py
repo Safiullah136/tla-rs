@@ -181,7 +181,7 @@ ENGINE_SITES = [
     ("self.vote_handler().update_vote(&vote).ok();\n", f"VoteHandler::update_vote({E('VoteHandler')}, &vote).ok();\n", 2),
     ("self.vote_handler().update_vote(vote)?;\n", f"VoteHandler::update_vote({E('VoteHandler')}, vote)?;\n", 1),
     ("let mut fh = self.following_handler();\nfh.ensure_log_consecutive(segment.prev_log_id.as_ref())?;\nfh.append_entries(segment.prev_log_id, segment.entries);\n",
-     f"let leader_vote = self.following_leader_vote();\nFollowingHandler::ensure_log_consecutive({E('FollowingHandler')}, segment.prev_log_id.as_ref())?;\nFollowingHandler::append_entries({E('FollowingHandler')}, segment.prev_log_id, segment.entries);\n", 1),
+     f"let leader_vote = self.following_leader_vote();\nFollowingHandler::ensure_log_consecutive({E('FollowingHandler')}, segment.prev_log_id.as_ref())?;\nproof {{ assert(self.state.accept_vote_ok(leader_vote)) by {{ reveal(RaftState::wf); }} }}   // [O3] the accepted io is at most the (committed) vote\nFollowingHandler::append_entries({E('FollowingHandler')}, segment.prev_log_id, segment.entries);\n", 1),
     ("let vote_res = self.vote_handler().accept_vote(&vote, tx, |state, _rejected| {\n", f"let vote_res = VoteHandler::accept_vote({E('VoteHandler')}, &vote, tx, |state, _rejected| {{\n", 1),
     ("let mut fh = self.following_handler();\n", "let leader_vote = self.following_leader_vote();\n", 1),
     ("let cond = fh.install_full_snapshot(snapshot);\n", f"let cond = FollowingHandler::install_full_snapshot({E('FollowingHandler')}, snapshot);\n", 1),
@@ -198,7 +198,7 @@ ENGINE_SITES = [
     ("self.try_leader_handler().unwrap_glue().leader_append_entries(vec![<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);\n",
      LEADER_OR_ABORT + f"LeaderHandler::leader_append_entries({E('LeaderHandler')}, vec![<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);\n", 1),
     # the following handler's constructor becomes the computation of its vote (the fields are the Engine's)
-    ("pub(crate) fn following_handler(&mut self) -> FollowingHandler<'_> {\n", "pub(crate) fn following_leader_vote(&mut self) -> (r: crate::ports::openraft::type_config::alias::CommittedVoteOf)\n    requires self.leader is None, self.state.vote.data.committed,   // [O3] the following state's leader vote is the committed current vote\n    ensures r.leader_id == self.state.vote.data.leader_id,\n{\n", 1),
+    ("pub(crate) fn following_handler(&mut self) -> FollowingHandler<'_> {\n", "pub(crate) fn following_leader_vote(&mut self) -> (r: crate::ports::openraft::type_config::alias::CommittedVoteOf)\n    requires self.leader is None, self.state.vote.data.committed,   // [O3] the following state's leader vote is the committed current vote\n    ensures r.leader_id == self.state.vote.data.leader_id, *self == *old(self),\n{\n", 1),
     ("FollowingHandler {\n    leader_vote: leader_vote.to_committed(),\n    config: &mut self.config,\n    state: &mut self.state,\n    output: &mut self.output,\n}\n",
      "leader_vote.to_committed()\n", 1),
 ]

@@ -104,7 +104,7 @@ impl<'x> ReplicationHandler<'x>
 
         proof { assert(vstd::laws_cmp::obeys_cmp::<crate::ports::openraft::type_config::alias::NodeIdOf>()) by { broadcast use vstd::laws_cmp::group_laws_cmp; } crate::ports::openraft::shims::verus_glue::boundary_row(9, state.server_state == ServerState::Leader && state.is_leader_spec(config.id)); }   // [O3, B row 9]
         crate::ports::openraft::shims::verus_glue::debug_assert!(
-            state.server_state == ServerState::Leader,
+            matches!(state.server_state, ServerState::Leader),   // [O3, T3] a structural match (the derived `==` has no specification)
             "Only leader is allowed to call update_effective_membership()"
         );
         crate::ports::openraft::shims::verus_glue::debug_assert!(

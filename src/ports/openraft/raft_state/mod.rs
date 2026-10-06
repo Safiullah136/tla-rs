@@ -301,6 +301,7 @@ impl RaftState
     pub(crate) fn accept_log_io(&mut self, accepted: IOId) -> Option<IOId>
         requires crate::ports::openraft::shims::verus_glue::io_vote_le(self.io_state.log_progress.accepted, accepted),
         ensures
+            self.io_state.log_progress.accepted is Some,
             self.io_state.log_progress.accepted == Some(accepted) || self.io_state.log_progress.accepted == old(self).io_state.log_progress.accepted,
             self.log_ids == old(self).log_ids, self.vote == old(self).vote, self.membership_state == old(self).membership_state,
             self.io_state.apply_progress == old(self).io_state.apply_progress, self.io_state.snapshot == old(self).io_state.snapshot,

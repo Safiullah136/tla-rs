@@ -88,7 +88,7 @@ impl VoteHandler<'_>
         Respond: From<ValueSender<T>>,
         F: Fn(&RaftState, RejectVote) -> T,
         requires forall|s: &RaftState, e: RejectVote| f.requires((s, e)), state.wf(), state.has_room(), crate::ports::openraft::engine::Engine::leader_shape(*leader, *state),   // [O3 contract]
-        ensures r is Some ==> (state.vote.data == *vote && state.wf()), (r is Some && crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != config.id) ==> ((*leader) is None && state.log_ids == old(state).log_ids && state.membership_state == old(state).membership_state && state.io_state.apply_progress == old(state).io_state.apply_progress && state.io_state.snapshot == old(state).io_state.snapshot),   // [O3 contract]
+        ensures *config == *old(config), r is Some ==> (state.vote.data == *vote && state.wf()), (r is Some && crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != config.id) ==> ((*leader) is None && state.log_ids == old(state).log_ids && state.membership_state == old(state).membership_state && state.io_state.apply_progress == old(state).io_state.apply_progress && state.io_state.snapshot == old(state).io_state.snapshot),   // [O3 contract]
     {
         let vote_res = Self::update_vote(config, state, output, leader, candidate, pre_candidate, vote);
 
