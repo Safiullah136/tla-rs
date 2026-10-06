@@ -50,6 +50,12 @@ pub open spec fn model_config(replication: nat) -> spec::Config {
     spec::Config { n: model_n(), replication, granularity: ticks_per_sec(), delta: None, servers: model_servers() }
 }
 
+/// Trusted (KG1): the spec's distance from a key to a peer is the XOR distance of their hashed keys.
+pub broadcast proof fn axiom_dist_coupling(b: Seq<u8>, p: PeerId)
+    ensures #[trigger] crate::ports::kad::kbucket::kb_dist(crate::ports::kad::kbucket::kb_of(b),
+        crate::ports::kad::kbucket::kb_of(peer_bytes(p))) == spec::dist(key_of(b), rank_of(peer_bytes(p))),
+{ admit(); }
+
 pub open spec fn key_view(k: record::Key) -> spec::Key { key_of(k@) }
 pub open spec fn peer_rank(p: PeerId) -> spec::PeerId { rank_of(peer_bytes(p)) }
 pub open spec fn time_of(i: Instant) -> nat { ticks(i) as nat }

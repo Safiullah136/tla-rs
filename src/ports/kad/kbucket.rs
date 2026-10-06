@@ -82,6 +82,8 @@ use bucket::KBucket;
 pub use bucket::NodeStatus;
 pub use entry::*;
 pub(crate) use key::{axiom_dist_val_injective, axiom_distance_obeys_cmp, dist_val}; // [port, K2, T9-import] the distance's order axioms
+pub(crate) use key::{kb_of, kb_dist, borrow_bytes, asref_kb, axiom_borrow_record_key, axiom_borrow_vec, axiom_asref_key,
+    axiom_asref_key_bytes, axiom_kb_dist_symmetric, axiom_kb_dist_injective, axiom_kb_of_injective}; // [port, K3, T9-import] key specs
 use crate::ports::kad::shims::rand::RngExt;
 use crate::ports::kad::shims::smallvec::SmallVec;
 use crate::ports::kad::shims::web_time::Instant;

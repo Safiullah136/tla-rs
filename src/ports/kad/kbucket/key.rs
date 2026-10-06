@@ -37,6 +37,7 @@ use crate::ports::kad::shims::sha2::{
 
 use crate::ports::kad::record;
 use vstd::prelude::*; // [port, K2]
+use crate::ports::kad::shims::libp2p_identity::peer_bytes; // [port, K3]
 
 crate::ports::kad::shims::uint::construct_uint! {
     /// 256-bit unsigned integer.
@@ -64,9 +65,12 @@ impl<T> Key<T> {
     /// The preimage of type `T` is preserved. See [`Key::preimage`] and
     /// [`Key::into_preimage`].
     #[verifier::external_body] // [port, K2] hashes the preimage (SHA-256, a shim); signature-level
-    pub fn new(preimage: T) -> Key<T>
+    pub fn new(preimage: T) -> (r: Key<T>)
     where
         T: Borrow<[u8]>,
+        ensures // [port, K3] contract
+            r.spec_preimage() == preimage,
+            r.spec_bytes() == kb_of(borrow_bytes(preimage)),
     {
         let bytes = KeyBytes::new(preimage.borrow());
         Key { preimage, bytes }
@@ -74,6 +78,9 @@ impl<T> Key<T> {
 
     /// [port, K3] The preimage, for contracts.
     pub closed spec fn spec_preimage(&self) -> T { self.preimage }
+
+    /// [port, K3] The hashed bytes, for contracts.
+    pub closed spec fn spec_bytes(&self) -> KeyBytes { self.bytes }
 
     /// Borrows the preimage of the key.
     pub fn preimage(&self) -> (r: &T)
@@ -89,9 +96,10 @@ impl<T> Key<T> {
 
     /// Computes the distance of the keys according to the XOR metric.
     #[verifier::external_body] // [port, K2] the XOR metric is computed outside the verifier (signature-level)
-    pub fn distance<U>(&self, other: &U) -> Distance
+    pub fn distance<U>(&self, other: &U) -> (r: Distance)
     where
         U: AsRef<KeyBytes>,
+        ensures dist_val(r) == kb_dist(self.spec_bytes(), asref_kb(other)), // [port, K3] contract
     {
         self.bytes.distance(other)
     }
@@ -136,7 +144,7 @@ impl vstd::std_specs::convert::FromSpecImpl<PeerId> for Key<PeerId> {
 impl From<PeerId> for Key<PeerId> {
     #[verifier::external_body] // [port, K2] hashes the peer id (SHA-256, a shim)
     fn from(p: PeerId) -> (r: Self)
-        ensures r.spec_preimage() == p, // [port, K3] contract
+        ensures r.spec_preimage() == p, r.spec_bytes() == kb_of(peer_bytes(p)), // [port, K3] contract
     {
         let bytes = KeyBytes(Sha256::digest(p.to_bytes()));
         Key { preimage: p, bytes }
@@ -187,9 +195,10 @@ verus! { // [port, K2]
 impl KeyBytes {
     /// Computes the distance of the keys according to the XOR metric.
     #[verifier::external_body] // [port, K2] the XOR metric is computed outside the verifier (signature-level)
-    pub fn distance<U>(&self, other: &U) -> Distance
+    pub fn distance<U>(&self, other: &U) -> (r: Distance)
     where
         U: AsRef<KeyBytes>,
+        ensures dist_val(r) == kb_dist(*self, asref_kb(other)), // [port, K3] contract
     {
         let a = U256::from_big_endian(self.0.as_slice());
         let b = U256::from_big_endian(other.as_ref().0.as_slice());
@@ -203,6 +212,44 @@ impl KeyBytes {
 #[verifier::external_body]
 #[derive(Copy, Clone, Debug)]
 pub struct Distance(pub U256);
+
+/// [port, K3] The hashed bytes of a byte string (SHA-256 into the key space; trusted injective, KG1).
+pub uninterp spec fn kb_of(b: Seq<u8>) -> KeyBytes;
+
+/// [port, K3] The bytes a preimage hashes (its `Borrow<[u8]>`); pinned for the preimages the port uses.
+pub uninterp spec fn borrow_bytes<T>(t: T) -> Seq<u8>;
+
+/// [port, K3] The key bytes a value lends (its `AsRef<KeyBytes>`); pinned for keys and key bytes.
+pub uninterp spec fn asref_kb<U>(u: &U) -> KeyBytes;
+
+/// [port, K3] The XOR distance of two keys, as an integer.
+pub uninterp spec fn kb_dist(a: KeyBytes, b: KeyBytes) -> nat;
+
+/// [port, K3] Trusted: the borrowed and lent bytes are the ones the types hold.
+pub broadcast proof fn axiom_borrow_record_key(k: record::Key)
+    ensures #[trigger] borrow_bytes(k) == k@,
+{ admit(); }
+pub broadcast proof fn axiom_borrow_vec(v: Vec<u8>)
+    ensures #[trigger] borrow_bytes(v) == v@,
+{ admit(); }
+pub broadcast proof fn axiom_asref_key<T>(k: &Key<T>)
+    ensures #[trigger] asref_kb(k) == k.spec_bytes(),
+{ admit(); }
+pub broadcast proof fn axiom_asref_key_bytes(k: &KeyBytes)
+    ensures #[trigger] asref_kb(k) == *k,
+{ admit(); }
+
+/// [port, K3] Trusted (KG1, XOR): the distance is symmetric, and from one target distinct keys are at
+/// distinct distances; hashing is injective.
+pub broadcast proof fn axiom_kb_dist_symmetric(a: KeyBytes, b: KeyBytes)
+    ensures #[trigger] kb_dist(a, b) == kb_dist(b, a),
+{ admit(); }
+pub broadcast proof fn axiom_kb_dist_injective(a: KeyBytes, b: KeyBytes, c: KeyBytes)
+    ensures #![trigger kb_dist(a, b), kb_dist(a, c)] kb_dist(a, b) == kb_dist(a, c) ==> b == c,
+{ admit(); }
+pub broadcast proof fn axiom_kb_of_injective(a: Seq<u8>, b: Seq<u8>)
+    ensures #![trigger kb_of(a), kb_of(b)] kb_of(a) == kb_of(b) ==> a == b,
+{ admit(); }
 
 /// [port, K2] The distance as an integer (the `U256`'s value).
 pub uninterp spec fn dist_val(d: Distance) -> nat;
