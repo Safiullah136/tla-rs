@@ -201,4 +201,57 @@ pub proof fn lemma_buckets_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::E
     }
 }
 
+/// The node after bucket `b` becomes `nb` and the application's peers become `man`: unchanged if both already are.
+pub open spec fn with_op(s: snode::Node, b: nat, nb: spec::Bucket, man: Set<spec::PeerId>) -> snode::Node {
+    if nb == sr::bkt(s, b) && man == s.manual { s } else { snode::Node { manual: man, ..sr::set_bkt(s, b, nb) } }
+}
+
+/// The log after an entry's change at `now`: bucket `b` becomes `nb` and the application's peers `man`, as `step`;
+/// no segment if nothing changes.
+pub open spec fn op_log(id: spec::PeerId, log: Seq<gl::Entry>, b: nat, nb: spec::Bucket, man: Set<spec::PeerId>, now: nat,
+    step: snode::Step) -> Seq<gl::Entry>
+{
+    let s = gl::replay(id, log);
+    if nb == sr::bkt(s, b) && man == s.manual { log }
+    else { gl::local_seg(log, now, seq![gl::Field::Table(s.table.insert(b, nb)), gl::Field::Manual(man)], step) }
+}
+
+/// An entry's change that is one step of the spec, logged.
+pub proof fn lemma_op_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, b: nat, nb: spec::Bucket,
+    man: Set<spec::PeerId>, now: nat, step: snode::Step)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        !(nb == sr::bkt(gl::replay(id, log), b) && man == gl::replay(id, log).manual) ==> snode::node_step(c, now,
+            gl::replay(id, log), snode::Node { manual: man, ..sr::set_bkt(gl::replay(id, log), b, nb) }, None,
+            Set::<spec::Packet>::empty(), step),
+    ensures
+        gl::log_inv(c, id, op_log(id, log, b, nb, man, now, step)),
+        gl::fully_closed(op_log(id, log, b, nb, man, now, step)),
+        gl::replay(id, op_log(id, log, b, nb, man, now, step)) == with_op(gl::replay(id, log), b, nb, man),
+{
+    let s = gl::replay(id, log);
+    if !(nb == sr::bkt(s, b) && man == s.manual) {
+        let fs = seq![gl::Field::Table(s.table.insert(b, nb)), gl::Field::Manual(man)];
+        assert(fs.drop_last().drop_last() =~= Seq::<gl::Field>::empty());
+        assert(fs.drop_last() =~= seq![fs[0]]);
+        assert(gl::apply_sets(s, fs.drop_last().drop_last()) == s);
+        assert(gl::apply_sets(s, fs.drop_last()) == gl::apply_set(s, fs[0]));
+        assert(gl::apply_sets(s, fs) == gl::apply_set(gl::apply_set(s, fs[0]), fs[1]));
+        gl::lemma_local_seg(c, id, log, now, fs, step);
+    }
+}
+
+/// What `with_op` does to the table.
+pub proof fn lemma_with_op(s: snode::Node, b: nat, nb: spec::Bucket, man: Set<spec::PeerId>)
+    ensures
+        with_op(s, b, nb, man) == (snode::Node { table: with_op(s, b, nb, man).table, manual: man, ..s }),
+        sr::bkt(with_op(s, b, nb, man), b) == nb,
+        forall|b2: nat| b2 != b ==> #[trigger] sr::bkt(with_op(s, b, nb, man), b2) == sr::bkt(s, b2),
+        forall|b2: nat| #[trigger] with_op(s, b, nb, man).table.contains_key(b2)
+            ==> (s.table.contains_key(b2) || b2 == b),
+        forall|b2: nat| #[trigger] s.table.contains_key(b2) ==> with_op(s, b, nb, man).table.contains_key(b2),
+        !with_op(s, b, nb, man).table.contains_key(b) ==> nb == sr::bkt(s, b),
+{
+}
+
 } // verus!

@@ -206,8 +206,11 @@ impl<TKey, TVal> KBucket<TKey, TVal> {
     /// [port, K3] The spec rank of each entry, in bucket order.
     pub(crate) closed spec fn ranks(&self) -> Seq<nat> { ranks_of(self.nodes@) }
 
-    /// [port, K3] The clock reading of the last `apply_pending`, for contracts.
+    /// [port, K3] The clock reading of the last `apply_pending` or of the insertion that set the candidate.
     pub(crate) closed spec fn spec_gnow(&self) -> nat { self.gnow.v@ }
+
+    /// [port, K3] The pending timeout, for contracts.
+    pub(crate) closed spec fn spec_pending_timeout(&self) -> Duration { self.pending_timeout }
 
     /// [port, K3] The node at a position, for contracts.
     pub(crate) closed spec fn node_at(&self, i: int) -> Node<TKey, TVal> { self.nodes@[i] }
@@ -570,6 +573,7 @@ where
                     let inserted = pending.node.clone();
                     match self.insert(pending.node, pending.status) {
                         InsertResult::Inserted => {
+                            proof { assert(self.spec_gnow() == crate::ports::kad::view::time_of(now_r)); } // [port, K3]
                             return Some(AppliedPending {
                                 inserted,
                                 evicted: None,
@@ -688,13 +692,16 @@ where
             r is Inserted ==> self.view_b() == (crate::protocol::Kademlia::types::Bucket {
                 entries: old(self).view_b().entries.insert(key_rank(node.key), status == NodeStatus::Connected),
                 ..old(self).view_b() }),
+            r is Inserted ==> old(self).num_nodes() < old(self).cap(),
             r is Full ==> self.view_b() == old(self).view_b(),
-            self.spec_gnow() == old(self).spec_gnow(),
+            !(r is Pending) ==> self.spec_gnow() == old(self).spec_gnow(),
             r is Pending ==> {
                 &&& status == NodeStatus::Connected && old(self).num_nodes() >= old(self).cap()
                 &&& old(self).view_b().pending is None
                 &&& self.view_b().entries == old(self).view_b().entries
-                &&& (self.view_b().pending matches Some(pe) && pe.peer == key_rank(node.key) && pe.connected)
+                &&& (self.view_b().pending matches Some(pe) && pe.peer == key_rank(node.key) && pe.connected
+                    // the candidate's deadline: the insertion's clock reading plus the pending timeout
+                    && pe.deadline == self.spec_gnow() + crate::ports::kad::shims::web_time::dur_ticks(self.spec_pending_timeout()))
             },
     {
         let ghost rs0 = self.ranks(); // [port, K3]
@@ -708,11 +715,15 @@ where
                     if self.first_connected_pos == Some(0) || self.pending.is_some() {
                         return InsertResult::Full;
                     } else {
+                        // [port, K3, I] the reading is bound so that ghost code can name it (same evaluation order)
+                        let now_r = Instant::now();
+                        self.gnow = crate::ports::kad::view::GhostNat { v: Ghost(crate::ports::kad::view::time_of(now_r)) };
                         self.pending = Some(PendingNode {
                             node,
                             status: NodeStatus::Connected,
-                            replace: Instant::now() + self.pending_timeout,
+                            replace: now_r + self.pending_timeout,
                         });
+                        proof { crate::ports::kad::shims::web_time::axiom_instant_add(now_r, self.pending_timeout); } // [port, K3]
                         return InsertResult::Pending {
                             disconnected: self.nodes[0].key.clone(),
                         };

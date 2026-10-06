@@ -85,20 +85,28 @@ pub mod dial_opts {
     #[verifier::external_body]
     #[derive(Debug)]
     pub struct DialOpts { peer_id: Option<PeerId>, condition: PeerCondition, addresses: Vec<Multiaddr>, extend_addresses_through_behaviour: bool }
-    } // verus!
+    /// [K3] Opaque to the verifier.
+    #[verifier::external_body]
+    pub struct WithPeerId { peer_id: PeerId, condition: PeerCondition, addresses: Vec<Multiaddr>, extend: bool }
     impl DialOpts {
+        #[verifier::external_body] // [K3]
         pub fn peer_id(peer_id: PeerId) -> WithPeerId {
             WithPeerId { peer_id, condition: PeerCondition::default(), addresses: Vec::new(), extend: true }
         }
-        pub fn get_peer_id(&self) -> Option<PeerId> { self.peer_id }
     }
-    pub struct WithPeerId { peer_id: PeerId, condition: PeerCondition, addresses: Vec<Multiaddr>, extend: bool }
     impl WithPeerId {
-        pub fn condition(mut self, condition: PeerCondition) -> Self { self.condition = condition; self }
-        pub fn addresses(mut self, addresses: Vec<Multiaddr>) -> Self { self.addresses = addresses; self.extend = false; self }
+        #[verifier::external_body] // [K3]
         pub fn build(self) -> DialOpts {
             DialOpts { peer_id: Some(self.peer_id), condition: self.condition, addresses: self.addresses, extend_addresses_through_behaviour: self.extend }
         }
+    }
+    } // verus!
+    impl DialOpts {
+        pub fn get_peer_id(&self) -> Option<PeerId> { self.peer_id }
+    }
+    impl WithPeerId {
+        pub fn condition(mut self, condition: PeerCondition) -> Self { self.condition = condition; self }
+        pub fn addresses(mut self, addresses: Vec<Multiaddr>) -> Self { self.addresses = addresses; self.extend = false; self }
     }
 }
 verus! {

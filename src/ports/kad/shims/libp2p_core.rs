@@ -86,6 +86,27 @@ impl Clone for Multiaddr {
         ensures r == *self,
     { Multiaddr { bytes: self.bytes.clone() } }
 }
+impl Multiaddr {
+    /// Appends `/p2p/<peer>` unless the address already ends with it. (The crate also refuses an
+    /// address that ends with a different peer's `/p2p`; detecting that needs the component parser,
+    /// which is not in the port: such an address gets a second `/p2p` here.)
+    #[verifier::external_body] // [K3] the encoding is not specified; callers read only `Ok`/`Err`
+    pub fn with_p2p(self, peer: PeerId) -> Result<Multiaddr, Multiaddr> {
+        let mut this = self;
+        let mut component = vec![0xa5, 0x03]; // the varint of protocol code 421 (`p2p`)
+        let id = peer.to_bytes();
+        let mut len = id.len() as u64;
+        loop {
+            let b = (len & 0x7f) as u8;
+            len >>= 7;
+            if len == 0 { component.push(b); break; } else { component.push(b | 0x80); }
+        }
+        component.extend_from_slice(&id);
+        if this.bytes.ends_with(&component) { return Ok(this); }
+        this.bytes.extend_from_slice(&component);
+        Ok(this)
+    }
+}
 } // verus!
 impl Default for Multiaddr { fn default() -> Multiaddr { Multiaddr { bytes: Vec::new() } } }
 impl Multiaddr {
@@ -97,23 +118,6 @@ impl Multiaddr {
     }
     pub fn with(mut self, p: multiaddr::Protocol) -> Multiaddr {
         unimplemented!("shim: multiaddr component encoding is not in the port")
-    }
-    /// Appends `/p2p/<peer>` unless the address already ends with it. (The crate also refuses an
-    /// address that ends with a different peer's `/p2p`; detecting that needs the component parser,
-    /// which is not in the port: such an address gets a second `/p2p` here.)
-    pub fn with_p2p(mut self, peer: PeerId) -> Result<Multiaddr, Multiaddr> {
-        let mut component = vec![0xa5, 0x03]; // the varint of protocol code 421 (`p2p`)
-        let id = peer.to_bytes();
-        let mut len = id.len() as u64;
-        loop {
-            let b = (len & 0x7f) as u8;
-            len >>= 7;
-            if len == 0 { component.push(b); break; } else { component.push(b | 0x80); }
-        }
-        component.extend_from_slice(&id);
-        if self.bytes.ends_with(&component) { return Ok(self); }
-        self.bytes.extend_from_slice(&component);
-        Ok(self)
     }
 }
 impl TryFrom<Vec<u8>> for Multiaddr {

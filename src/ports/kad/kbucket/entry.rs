@@ -367,7 +367,8 @@ where
             final(self.0.bucket).wf(),
             old(self.0.bucket).num_nodes() < old(self.0.bucket).cap() ==> r is Inserted,
             final(self.0.bucket).cap() == old(self.0.bucket).cap(),
-            final(self.0.bucket).spec_gnow() == old(self.0.bucket).spec_gnow(),
+            !(r is Pending) ==> final(self.0.bucket).spec_gnow() == old(self.0.bucket).spec_gnow(),
+            r is Inserted ==> old(self.0.bucket).num_nodes() < old(self.0.bucket).cap(),
             r is Inserted ==> final(self.0.bucket).view_b() == (crate::protocol::Kademlia::types::Bucket {
                 entries: old(self.0.bucket).view_b().entries.insert(key_rank(*self.0.key), status == NodeStatus::Connected),
                 ..old(self.0.bucket).view_b() }),
@@ -376,7 +377,9 @@ where
                 &&& status == NodeStatus::Connected && old(self.0.bucket).num_nodes() >= old(self.0.bucket).cap()
                 &&& old(self.0.bucket).view_b().pending is None
                 &&& final(self.0.bucket).view_b().entries == old(self.0.bucket).view_b().entries
-                &&& (final(self.0.bucket).view_b().pending matches Some(pe) && pe.peer == key_rank(*self.0.key) && pe.connected)
+                &&& (final(self.0.bucket).view_b().pending matches Some(pe) && pe.peer == key_rank(*self.0.key) && pe.connected
+                    && pe.deadline == final(self.0.bucket).spec_gnow()
+                        + crate::ports::kad::shims::web_time::dur_ticks(final(self.0.bucket).spec_pending_timeout()))
             },
     {
         self.0.bucket.insert(

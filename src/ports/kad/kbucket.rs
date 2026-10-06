@@ -85,7 +85,7 @@ pub(crate) use key::{axiom_dist_val_injective, axiom_distance_obeys_cmp, dist_va
 pub(crate) use key::{kb_of, kb_dist, borrow_bytes, asref_kb, axiom_borrow_record_key, axiom_borrow_vec, axiom_asref_key,
     axiom_asref_key_bytes, axiom_kb_dist_symmetric, axiom_kb_dist_injective, axiom_kb_of_injective,
     rank_of_kb, axiom_rank_of_kb_injective, log2, axiom_kb_dist_zero, kb_ref}; // [port, K3, T9-import] key specs
-use bucket::{key_rank, pending_applied}; // [port, K3, T9-import]
+pub(crate) use bucket::{key_rank, pending_applied}; // [port, K3, T9-import]
 use crate::ports::kad::shims::rand::RngExt;
 use crate::ports::kad::shims::smallvec::SmallVec;
 use crate::ports::kad::shims::web_time::Instant;
@@ -372,7 +372,7 @@ where
     pub(crate) closed spec fn spec_applied(&self) -> Seq<AppliedPending<TKey, TVal>> { self.applied_pending@ }
 
     /// [port, K3] Bucket `i` as the spec's.
-    pub(crate) closed spec fn bucket_view(&self, i: int) -> crate::protocol::Kademlia::types::Bucket { self.buckets@[i].view_b() }
+    pub(crate) open spec fn bucket_view(&self, i: int) -> crate::protocol::Kademlia::types::Bucket { self.bucket_at(i).view_b() }
 
     /// [port, K3] The bucket capacity, for contracts.
     pub(crate) closed spec fn spec_bucket_size(&self) -> nat { self.bucket_size as nat }
@@ -398,6 +398,7 @@ where
             r is None ==> *final(self) == *old(self),
             final(self).spec_local_key() == old(self).spec_local_key(),
             final(self).spec_bucket_size() == old(self).spec_bucket_size(),
+            final(self).local_rank() == old(self).local_rank(),
             // the key's bucket `i` first applies its pending candidate (`mid`), then is lent to the entry; the
             // other buckets stay, and the table is well formed again once the lent bucket is
             r matches Some(en) ==> ({
@@ -405,6 +406,8 @@ where
                 let mid = en.lent();
                 &&& i < 256
                 &&& mid.wf() && placed(mid.view_b(), old(self).local_rank(), i) && mid.cap() == old(self).spec_bucket_size()
+                &&& crate::ports::kad::table_log::maint(old(self).bucket_view(i as int), mid.view_b(), mid.spec_gnow(),
+                        old(self).spec_bucket_size())
                 &&& en.place_of(mid.view_b(), *key)
                 &&& final(self).spec_applied() == old(self).spec_applied()
                     || final(self).spec_applied() == old(self).spec_applied().push(final(self).spec_applied().last())
@@ -439,10 +442,67 @@ where
         let ghost i = index.0 as int;
 
         let bucket = &mut self.buckets[index.get()];
+        let ghost ob = *bucket; // [port, K3]
         if let Some(applied) = bucket.apply_pending() {
+            proof { lemma_applied_maint(ob, *bucket, Some(applied)); } // [port, K3]
             self.applied_pending.push_back(applied)
+        } else {
+            proof { lemma_applied_maint(ob, *bucket, None); } // [port, K3]
         }
         Some(Entry::new(bucket, key))
+    }
+
+    /// Returns an iterator over all buckets. [port, K3] moved into `verus!` with its contract
+    ///
+    /// The buckets are ordered by proximity to the `local_key`, i.e. the first
+    /// bucket is the closest bucket (containing at most one key).
+    #[verifier::external_body] // [port, K3] an iterator adapter over the buckets; trusted as `iter_mut`
+    #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, K3]
+    pub(crate) fn iter(&mut self) -> impl Iterator<Item = KBucketRef<'_, TKey, TVal>> + '_
+        ensures // [port, K3] each bucket the iterator reaches applies its pending candidate (`KBucketRef` lends
+                // the bucket read-only), nothing else changes
+            final(self).spec_local_key() == old(self).spec_local_key(),
+            final(self).spec_bucket_size() == old(self).spec_bucket_size(),
+            final(self).num_buckets() == old(self).num_buckets(),
+            forall|j: int| 0 <= j < 256 ==> #[trigger] bucket_maint(old(self).bucket_at(j), final(self).bucket_at(j)),
+    {
+        let applied_pending = &mut self.applied_pending;
+        self.buckets.iter_mut().enumerate().map(move |(i, b)| {
+            if let Some(applied) = b.apply_pending() {
+                applied_pending.push_back(applied)
+            }
+            KBucketRef {
+                index: BucketIndex(i),
+                bucket: b,
+            }
+        })
+    }
+
+    /// Returns the bucket for the distance to the given key. [port, K3] moved into `verus!` with its contract
+    ///
+    /// Returns `None` if the given key refers to the local key.
+    #[verifier::external_body] // [port, K3] as `entry` up to the lent bucket (`KBucketRef` has no mutator)
+    #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, K3]
+    pub(crate) fn bucket<K>(&mut self, key: &K) -> (r: Option<KBucketRef<'_, TKey, TVal>>)
+    where
+        K: AsRef<KeyBytes>,
+        ensures // [port, K3] the key's bucket applies its pending candidate, nothing else changes
+            r is None <==> rank_of_kb(asref_kb(key)) == old(self).local_rank(),
+            final(self).spec_local_key() == old(self).spec_local_key(),
+            final(self).spec_bucket_size() == old(self).spec_bucket_size(),
+            final(self).num_buckets() == old(self).num_buckets(),
+            forall|j: int| 0 <= j < 256 ==> #[trigger] bucket_maint(old(self).bucket_at(j), final(self).bucket_at(j)),
+    {
+        let d = self.local_key.as_ref().distance(key);
+        if let Some(index) = BucketIndex::new(&d) {
+            let bucket = &mut self.buckets[index.0];
+            if let Some(applied) = bucket.apply_pending() {
+                self.applied_pending.push_back(applied)
+            }
+            Some(KBucketRef { bucket, index })
+        } else {
+            None
+        }
     }
 
     /// Returns the local key.
@@ -513,42 +573,6 @@ where
     TKey: Clone + AsRef<KeyBytes>,
     TVal: Clone,
 {
-
-    /// Returns an iterator over all buckets.
-    ///
-    /// The buckets are ordered by proximity to the `local_key`, i.e. the first
-    /// bucket is the closest bucket (containing at most one key).
-    pub(crate) fn iter(&mut self) -> impl Iterator<Item = KBucketRef<'_, TKey, TVal>> + '_ {
-        let applied_pending = &mut self.applied_pending;
-        self.buckets.iter_mut().enumerate().map(move |(i, b)| {
-            if let Some(applied) = b.apply_pending() {
-                applied_pending.push_back(applied)
-            }
-            KBucketRef {
-                index: BucketIndex(i),
-                bucket: b,
-            }
-        })
-    }
-
-    /// Returns the bucket for the distance to the given key.
-    ///
-    /// Returns `None` if the given key refers to the local key.
-    pub(crate) fn bucket<K>(&mut self, key: &K) -> Option<KBucketRef<'_, TKey, TVal>>
-    where
-        K: AsRef<KeyBytes>,
-    {
-        let d = self.local_key.as_ref().distance(key);
-        if let Some(index) = BucketIndex::new(&d) {
-            let bucket = &mut self.buckets[index.0];
-            if let Some(applied) = bucket.apply_pending() {
-                self.applied_pending.push_back(applied)
-            }
-            Some(KBucketRef { bucket, index })
-        } else {
-            None
-        }
-    }
 
     /// Consumes the next applied pending entry, if any.
     ///
@@ -789,6 +813,7 @@ impl<TOut> Iterator for ClosestIterBuffer<TOut> {
     }
 }
 
+verus! { // [port, K3]
 /// A reference to a bucket.
 pub struct KBucketRef<'a, TKey, TVal> {
     index: BucketIndex,
@@ -802,10 +827,18 @@ where
 {
     /// Returns the minimum inclusive and maximum inclusive distance for
     /// this bucket.
+    #[verifier::external_body] // [port, K3] the `U256` arithmetic of `BucketIndex::range`; no obligation read
     pub fn range(&self) -> (Distance, Distance) {
         self.index.range()
     }
+}
+} // verus! [port, K3]
 
+impl<'a, TKey, TVal> KBucketRef<'a, TKey, TVal>
+where
+    TKey: Clone + AsRef<KeyBytes>,
+    TVal: Clone,
+{
     /// Checks whether the bucket is empty.
     pub fn is_empty(&self) -> bool {
         self.num_entries() == 0

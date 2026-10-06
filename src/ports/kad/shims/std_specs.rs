@@ -19,6 +19,10 @@ pub assume_specification<'a, 'b, B: ?Sized + ToOwned>[ <std::borrow::Cow<'a, B> 
 pub assume_specification<'a, B: ?Sized + ToOwned>[ std::borrow::Cow::<'a, B>::into_owned ](
     c: std::borrow::Cow<'a, B>) -> <B as ToOwned>::Owned;
 
+/// `x.to_owned()` on a `Clone` type: std's blanket `impl<T: Clone> ToOwned for T` is `x.clone()`. [K3]
+pub assume_specification<T: Clone>[ <T as ToOwned>::to_owned ](t: &T) -> (r: T)
+    ensures call_ensures(T::clone, (t,), r);
+
 /// `Duration::from_secs`: a duration of exactly `secs` whole seconds. (With `axiom_max_dur_secs`, at most
 /// `u32::MAX` seconds can be added to a clock reading.)
 pub assume_specification[ std::time::Duration::from_secs ](secs: u64) -> (r: std::time::Duration)
