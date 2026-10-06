@@ -1,0 +1,186 @@
+# Coupling design for libp2p-kad (K3): the ghost log, the views, the request identity, sites and work order
+
+> Written against the code before the K3 work (2026-10-06), as the raft-rs coupling design (`../raftrs/coupling.md`)
+> and the Timely D7 design were. It fixes the shape of the ghost log, how the port's state and messages read as
+> the K0 spec's, where each spec action happens in the code, what each known finding is expected to violate, and
+> the order of the work. §8 lists the questions the design leaves to the work, each with the default taken.
+> The roadmap's §4 sketch is superseded by §3–§4 here.
+
+## 0. Conclusion
+
+- **One ghost log per node, spec side proved once.** A new module `src/protocol/Kademlia/ghost_log.rs` defines
+  the entries, `replay` into the spec's `Node`, and `log_inv`: every closed segment is one `node_step`. Its lemmas
+  (open, set, send, close) are proved once, blind to the port, as `src/protocol/Raft/ghost_log.rs` is for Raft.
+- **The port is instrumented, not changed.** Ghost fields on `Behaviour` (the view state the code does not keep:
+  request numbers, the pending and issued maps, record ghost fields, the output history) and ghost operations next
+  to the port's statements. Every handler-boundary function gets `requires old(self).inv() ensures self.inv()`.
+- **The network boundary of the model is the behaviour/handler boundary.** A request leaves the node when the
+  behaviour queues `ToSwarm::NotifyHandler` with a request `HandlerIn`; a response arrives when the handler
+  delivers a response `HandlerEvent`. The handler, its streams and the codec are KG2/KG7 mechanisms under a
+  written contract; the one piece of the codec in the verified region is the TTL conversion (`protocol.rs`).
+- **The request identity is made explicit as a ghost field.** The spec's `rpc` (the stream a request opened)
+  travels as a `Ghost<RpcId>` on the request `HandlerIn` variants and comes back on the matching `HandlerEvent`
+  responses and errors. That the handler returns on a response the identity of the request whose stream carried
+  it is the KG2 contract, stated on the handler's interface. This is what lets KAD-01 and KAD-02 surface: the
+  behaviour receives the identity but does not check the response against the request it names.
+- **Order of the work (§7):** the log layer first, then the local API (stores and providers), the inbound request
+  handlers, the request identity and responses, the query lifecycle, the maintenance jobs, the routing table.
+  Each step logs every failed obligation before any fix or witness (roadmap §6, `failure-log.md`).
+
+## 1. The ghost log (spec side)
+
+```
+enum Entry {
+    Open { now: nat, recv: Option<Packet> },   // start of an action; the clock reading and the consumed packet
+    Set(Field),                                 // one field of `Node` replaced by its new value
+    Send(Packet),                               // one packet the action sends
+    Close(Step),                                // end of the action, labelled with the spec step it takes
+}
+```
+
+- `replay(log)` folds the `Set`s over `init_node(id)`. A `Field` carries a whole field value (`Store(Map<Key,
+  Record>)`, `Pending(Map<nat, Request>)`, ...): the port's maps are large, but the values are ghost and a whole-
+  field `Set` keeps `replay` trivial.
+- A segment is `Open … Close`. `log_inv(c, log)`: for every closed segment, `node_step(c, now, replay(start),
+  replay(end), recv, sends, step)` where `now` and `recv` come from its `Open`, `sends` is the set of its `Send`s.
+  Only closed segments are constrained; the open one is the action in progress.
+- **One clock reading per segment.** `node_step` has one `now`. Code that reads the clock twice inside one action
+  (the GET arm reads it for the expiry check; `put_record` inside its TTL `match`) is coupled with the first
+  reading, and the later one is shown not to change a guard (time is monotonic, KG3: every guard involving `now`
+  is `live(..)`, which is antitone, or a deadline computation, which the spec lets the node shorten). Where that
+  fails, the action is split into two segments.
+- **Code steps that change no spec state record nothing.** A `QueryError` for a publication request, a statistics
+  update, a dial: no segment. Only steps that change a coupled field or send a packet open one.
+- The theorem the module proves: a log with `log_inv` is a sequence of `node_step`s from `init_node`. K4 composes
+  N such logs with the network into the global model of `global.rs`.
+
+## 2. State view: how a `Behaviour` reads as a `Node`
+
+| `Node` field | Code | View |
+|---|---|---|
+| `id` | `local_peer_id` | `peer_rank(id)`: an injective uninterpreted map from `PeerId` to the spec's ranks (KG1) |
+| `store` | `MemoryStore::records` | key: `key_view(record::Key)` (injective, KG1); value: `value_view(Vec<u8>)`; publisher by `peer_rank`; `expires: Option<Instant>` read by `ticks` (KG3); `origin` and `hops` from the ghost map `rec_ghost: Map<Key, (Option<nat>, nat)>` on `Behaviour`, set where a record is stored |
+| `providers` | `MemoryStore::providers` (per key, a vector) | `(key, peer) ↦ { expires by ticks, addrs: addr_view(multiaddrs) }`; the local node's own entries included |
+| `provided` | `MemoryStore::provided` (the local node's records) | `key ↦ addrs`; see §8 Q2 for the addresses |
+| `next_seq`, `pending`, `issued` | none: ghost fields of `Behaviour` | maintained at each request send (§3.1), response and step end |
+| `next_query`, `queries` | `QueryPool` (`queries`, `next_id`) and each `Query`'s `QueryInfo` and peer iterator | `kind` from `QueryInfo`; `step`: a ghost counter per query, advanced where the spec ends a step; `active`: in the pool and the iterator not finished; `required`: the quorum; `acks`: `PutRecordPhase::PutRecord::success` as a set; `found`: ghost; `cands`: the closest or fixed iterator's peer states, keyed by `peer_rank` of the key's preimage; `referrer`, `replies`: ghost |
+| `outputs` | the `GenerateEvent`s pushed to `queued_events` and the results of the API calls | a ghost `Seq<Output>` appended next to each such push |
+| `table`, `manual` | `KBucketsTable` (K0b) | bucket index from the code's `BucketIndex`, coupled to the spec's uninterpreted `bucket_of` by an axiom of the view (KG1); `manual`: ghost, set by `add_address` |
+
+The view is a spec function `node_view(&Behaviour) -> Node`; the coupling clause of `inv` is `node_view(self) ==
+replay(self.log@)`. The `QueryPool`, now opaque, is opened in step K3-6 (§7); the K2 leftovers there and in
+`entry.rs` are discharged as part of that step.
+
+## 3. Message views
+
+### 3.1 Outbound requests and their responses
+
+| Code (behaviour) | Spec packet | Spec step |
+|---|---|---|
+| `NotifyHandler { peer, event: HandlerIn::FindNodeReq { key, query_id, rpc } }` | `FindNode { key }` on `rpc` | `SendRequest` |
+| `HandlerIn::GetRecord { key, query_id, rpc }` | `GetValue { key }` | `SendRequest` |
+| `HandlerIn::GetProvidersReq { key, query_id, rpc }` | `GetProviders { key }` | `SendRequest` |
+| `HandlerIn::PutRecord { record, query_id, rpc }` | `PutValue { record: wire_of(r, ttl) }`, `ttl` = what `record_to_proto` computes from `r.expires` at the send (§3.3) | `SendRequest` |
+| `HandlerIn::AddProvider { key, provider, query_id }` | `AddProvider { key, provider, addrs }` | `SendAddProvider` (no response, no pending entry) |
+| `HandlerEvent::{FindNodeRes, GetRecordRes, GetProvidersRes, PutRecordRes} { .., query_id, rpc }` | the matching response body on `rpc` | `RecvResponse` or `RecvMismatch` |
+| `HandlerEvent::QueryError { query_id, rpc }` | none (a transport failure) | a lookup candidate fails (`Timeout`); for a publication, no segment |
+
+`rpc` is the added `Ghost<RpcId>`. A request queued in `Query::pending_rpcs` because the peer is not connected is
+sent, in the spec's sense, when the behaviour hands it to the handler after the dial (`on_connection_established`
+drains `pending_rpcs`), so the `SendRequest` segment closes there. The emission rule: every request `HandlerIn`
+queued for the handler is a copy of a `Send` in the log (`wire_ok`, as raft-rs's E1).
+
+### 3.2 Inbound requests and their replies
+
+`HandlerEvent::{FindNodeReq, GetRecord, GetProvidersReq, PutRecord, AddProvider}` carry the remote's request; their
+`request_id` stands for the remote's `rpc` (the handler's inbound-stream bookkeeping, KG2), and the reply
+`HandlerIn::*Res { request_id }` is the spec's `reply(s, pkt, ..)` on the same stream. One handler event is one
+`Recv` segment, except the GET arm, which first removes an expired record (`Expire`) and then serves (`ServeGet`):
+two segments in one call.
+
+### 3.3 Wire records and the TTL
+
+The handler encodes a record with `record_to_proto` and decodes one with `record_from_proto`, both in the verified
+region (K2 step 4). K3 gives them functional contracts: `record_to_proto` returns `ttl_of(expires, now)`, the
+whole seconds of the remaining lifetime, `0` for none and `1` for an expired record; `record_from_proto` returns
+`decode`. The `Send` of a PUT_VALUE or a GET_VALUE reply carries `wire_of(r, ttl_of(r.expires, now))`, evaluated
+at the send's clock reading (KG2: encoding happens in the same handler poll that writes the stream, and KG3 keeps
+the readings in order). `encodes(c, r, w, now)` is then an obligation at the send, which is where KAD-05 is
+expected to fail.
+
+## 4. Sites: where each action happens, and what each finding should violate
+
+| Code site | Segments (spec steps) | Expected |
+|---|---|---|
+| `put_record` | `PublishLocal` (the store write), then `StartQuery(Put, targets: None)` | discharges; note that the code stores with the record's own deadline and attaches the configured TTL only to the copy it publishes, which `query_record_source` must admit (§8 Q3) |
+| `put_record_to` | `StartQuery(Put, targets: Some(..))` | KAD-03: `quorum_ok` counts distinct targets, the code counts the iterator's length |
+| `get_record` | `Expire` if the local copy is expired; `StartQuery(Get)`; a local hit is reported at once (§8 Q1) | open: the spec has no local-hit output |
+| `start_providing` / `stop_providing` | `StartProviding` or `RejectProviding` / `StopProviding` | KAD-07: the store can drop a full provider list's newcomer and still return `Ok` |
+| `remove_record` | `RemoveLocal` | discharges |
+| `QueryPool::poll` → `Waiting(Some(peer))` → `NotifyHandler` or `pending_rpcs` | `SendRequest` (for a lookup also the candidate's `contact`) | KAD-05 on a PUT_VALUE with a sub-second lifetime |
+| the iterator's timeout in `next` | `Timeout` | discharges (K2 already proves the counters) |
+| `query_finished` / `query_timeout` | `EndStep` (a PUT's lookup phase ending, a GET's end), `ReportPut`, `ReportClosest` | KAD-03 (`ReportPut`'s quorum); `EndStep` must cancel the step's pending requests, which the code does not do (§8 Q4) |
+| `HandlerEvent::*Res` arms, `discovered` | `RecvResponse` / `RecvMismatch` | KAD-01: no binding of a GET reply's key or a PUT echo's key and value to the request; KAD-02: a late reply whose `rpc` was cancelled with its step is still applied to the query |
+| `record_received` | `RecvPut` | KAD-06: with `record_ttl = None`, `expires.or(None).min(None)` is `None`, later than a finite received deadline |
+| `provider_received` | `RecvAddProvider` | discharges (the sender check is in the arm) |
+| GET / GET_PROVIDERS / FIND_NODE request arms | `ServeGet` (after `Expire`), `ServeGetProviders`, `ServeFindNode` | KAD-08 at the `closest_reply` clause (distinct peers), unreachable in practice |
+| `PutRecordJob::poll` | per emitted record `SendPut` (as a request of a republish query), per removed record `Expire` | KAD-04: the expiry test runs on the snapshot copy, `Expire`'s guard is on the current record |
+| `AddProviderJob::poll` | per emitted record `SendAddProvider` | KAD-04: the record may have been stopped or replaced since the snapshot |
+| `connection_updated`, `add_address`, `address_failed`, `on_dial_failure`, `on_connection_closed`, `KBucketsTable::entry` | the routing steps of `routing.rs` | KAD-09 at most as a functional contract (the spec's addresses are a set) |
+
+The maintenance passes are the deferred-effect window of `../method/failure-patterns.md` Pattern 1: one segment
+per emitted or removed entry, with the snapshot as debt inside an open segment, as raft-rs's batch idioms.
+
+## 5. Instrumentation rules
+
+- No port statement changes. Instrumentation adds ghost fields (`Ghost<..>` on `Behaviour`, `Query`, the request
+  and response messages), ghost operations (`open`, `ghost_set`, `ghost_send`, `close`) and proof blocks. The
+  ledger gets a new class, **I** (instrumentation), one row per ghost field and per message variant touched;
+  ghost code is erased and does not count against the verbatim share, which `port_diff_kad.sh` measures over
+  executable lines only.
+- Each handler-boundary function (the `NetworkBehaviour` methods, the public API) carries `requires old(self).inv()
+  ensures self.inv()`; `inv` = coupling ∧ `log_inv` ∧ the log fully closed ∧ `wire_ok` ∧ the K2 `wf`s.
+- Contracts that restate a fix are not allowed (the lesson of the first cut, `findings.md` §4): an obligation that
+  fails is logged as it fails, against the spec clause it violates.
+
+## 6. Boundary rows
+
+The rows of roadmap §5 stand. K3 adds one row per code-violates-spec failure as it appears (so that the rest of
+the proof proceeds without fixing the code), and makes KG2's contract concrete: (i) a response `HandlerEvent`
+carries the `rpc` of the request whose stream delivered it; (ii) an inbound request's `request_id` identifies the
+remote's stream, and a reply sent with it travels on that stream; (iii) the handler delivers each response at
+most once. KG10 (the configuration's durations, K2) stays.
+
+## 7. Work order
+
+| Step | Content | Acceptance |
+|---|---|---|
+| K3-1 | `ghost_log.rs`: entries, `replay`, `log_inv`, the four lemmas, the base case (`init_node`) | verified on pinned and rolling Verus, no automatically chosen triggers |
+| K3-2 | the view of the store and the providers; the local API: `put_record` (store half), `remove_record`, `start_providing`, `stop_providing` | each closes its segment or has a failure-log entry (KAD-07 expected) |
+| K3-3 | the inbound request arms: `record_received`, `provider_received`, GET, GET_PROVIDERS, FIND_NODE; the contracts of `record_from_proto` / `record_to_proto` | KAD-06 and KAD-08 logged as they fail |
+| K3-4 | the request identity: `Ghost<RpcId>` on the messages, `next_seq`/`pending`/`issued`, `SendRequest` from `poll` and from `pending_rpcs` | KAD-05 logged at the PUT emission |
+| K3-5 | the response arms and `process_kad_response`: `RecvResponse` / `RecvMismatch` | KAD-01 and KAD-02 logged |
+| K3-6 | the query lifecycle: `QueryPool` and `Query` opened; `StartQuery`, `EndStep`, `ReportPut`, `ReportClosest`, `Seed`, `Timeout` over the closest and fixed iterators; the K2 leftovers of `query.rs` and `ProgressStep` | KAD-03 logged |
+| K3-7 | the maintenance jobs with their snapshot segments | KAD-04 logged |
+| K3-8 | the routing table (K0b actions) through `KBucketsTable` and `entry.rs`; the K2 leftovers of `entry.rs` and `kbucket.rs` | KAD-09 classified |
+| K3-9 | the failure log closed; `findings.md` §4 rewritten from it (K6) | every gate path closes or has a boundary row |
+
+## 8. Questions left to the work, with the default taken
+
+- **Q1. `get_record`'s local hit.** The code reports a locally stored record as the query's first result
+  (`peer: None`). The spec's `Output::Found` names a remote peer and a request. Default: widen the spec with a
+  local-hit output, guarded by the record being stored and live (a general action, as `feedback-abstract-spec`
+  asks), and record the widening and its reason in the failure log.
+- **Q2. The addresses of the local provider.** The store keeps the local node's provider record without
+  addresses; the ADD_PROVIDER request carries the external addresses captured when the publication's lookup ended.
+  The spec sends `provided[key]`, fixed at `StartProviding`. Default: the view of `provided[key]` is the address set
+  the node currently advertises, and `StartProviding` / a new `UpdateProvided` step lets it change; whether the
+  stale addresses of KAD-04's third case then violate `SendAddProvider` is decided when K3-7 runs.
+- **Q3. The record a publication sends.** `put_record` stores the record with its own deadline and publishes a copy
+  whose deadline may be the configured TTL. `query_record_source` asks the published record to be the stored one or
+  one found by a query. Default: widen `StartQuery(Put)` to admit the stored record with a deadline no later than
+  the stored one (the receiver may shorten anyway); logged as a widening.
+- **Q4. Ending a step without cancelling.** The code ends a PUT's lookup phase by replacing the iterator; requests
+  still in flight are not cancelled, and their replies are matched by `query_id` alone. The spec's `EndStep` cancels
+  them. This is KAD-02's mechanism, and no widening is taken: the failure is logged at the late reply's arm.
+- **Q5. One clock reading per segment** (§1). Default as stated there; any split is recorded.
