@@ -84,7 +84,7 @@ pub use entry::*;
 pub(crate) use key::{axiom_dist_val_injective, axiom_distance_obeys_cmp, dist_val}; // [port, K2, T9-import] the distance's order axioms
 pub(crate) use key::{kb_of, kb_dist, borrow_bytes, asref_kb, axiom_borrow_record_key, axiom_borrow_vec, axiom_asref_key,
     axiom_asref_key_bytes, axiom_kb_dist_symmetric, axiom_kb_dist_injective, axiom_kb_of_injective,
-    rank_of_kb, axiom_rank_of_kb_injective, log2, axiom_kb_dist_zero, kb_ref}; // [port, K3, T9-import] key specs
+    rank_of_kb, axiom_rank_of_kb_injective, log2, axiom_kb_dist_zero, kb_ref, dist_bit, distance_bit, axiom_top_bit}; // [port, K3, T9-import] key specs
 pub(crate) use bucket::{key_rank, pending_applied, lemma_key_clone_keeps_rank}; // [port, K3, T9-import]
 use crate::ports::kad::shims::rand::RngExt;
 use crate::ports::kad::shims::smallvec::SmallVec;
@@ -229,6 +229,10 @@ verus! { // [port, K3]
 struct BucketIndex(usize);
 
 impl BucketIndex {
+    /// [port, K3] A bucket index names one of the table's buckets.
+    #[verifier::type_invariant]
+    closed spec fn in_range(&self) -> bool { self.0 < NUM_BUCKETS }
+
     /// Creates a new `BucketIndex` for a `Distance`.
     ///
     /// The given distance is interpreted as the distance from a `local_key` of
@@ -244,6 +248,9 @@ impl BucketIndex {
         // [port, K3, T3] `d.ilog2().map(|i| BucketIndex(i as usize))` -> a `match`
         match d.ilog2() { Some(i) => Some(BucketIndex(i as usize)), None => None }
     }
+
+    /// [port, K3] The index, for contracts.
+    pub closed spec fn idx(&self) -> nat { self.0 as nat }
 
     /// Gets the index value as an unsigned integer.
     fn get(&self) -> (r: usize)
@@ -640,6 +647,7 @@ struct ClosestIter<'a, TTarget, TKey, TVal, TMap, TOut> {
     bucket_size: usize,
 }
 
+verus! { // [port, K3] the bucket schedule of the closest-peers walk, with what it has yielded
 /// An iterator over the bucket indices, in the order determined by the `Distance` of
 /// a target from the `local_key`, such that the entries in the buckets are incrementally
 /// further away from the target, starting with the bucket covering the target.
@@ -648,6 +656,8 @@ struct ClosestBucketsIter {
     distance: Distance,
     /// The current state of the iterator.
     state: ClosestBucketsIterState,
+    /// [port, K3, I] The bucket indices yielded so far.
+    gyielded: Ghost<Seq<nat>>,
 }
 
 /// Operating states of a `ClosestBucketsIter`.
@@ -672,57 +682,122 @@ enum ClosestBucketsIterState {
 }
 
 impl ClosestBucketsIter {
-    fn new(distance: Distance) -> Self {
+    /// [port, K3] What the schedule has yielded: distinct indices but for bucket 0 (KAD-08, failure-log #11: when the
+    /// zoom-in reaches bucket 0, the switch to zooming out yields it again); while zooming in, at least the current index and
+    /// each a set bit of the distance (or the start at zero distance); while zooming out, a set bit or at most the
+    /// current index.
+    pub closed spec fn sched_inv(&self) -> bool {
+        let y = self.gyielded@;
+        &&& forall|k1: int, k2: int| 0 <= k1 < k2 < y.len() && #[trigger] y[k1] == #[trigger] y[k2] ==> y[k1] == 0
+        &&& forall|k: int| 0 <= k < y.len() ==> #[trigger] y[k] < 256
+        &&& match self.state {
+            ClosestBucketsIterState::Start(i) => y.len() == 0 && i.0 < 256
+                && (dist_bit(self.distance, i.0 as nat) || i.0 == 0),
+            ClosestBucketsIterState::ZoomIn(i) => i.0 < 256 && y.len() > 0 && y.last() == i.0 as nat
+                && forall|k: int| 0 <= k < y.len() ==> #[trigger] y[k] >= i.0 && (dist_bit(self.distance, y[k]) || y[k] == 0),
+            ClosestBucketsIterState::ZoomOut(i) => i.0 < 256
+                && forall|k: int| 0 <= k < y.len() ==> #[trigger] y[k] <= i.0 || dist_bit(self.distance, y[k]),
+            ClosestBucketsIterState::Done => true,
+        }
+    }
+
+    /// [port, K3] The bucket indices yielded so far.
+    pub closed spec fn yielded(&self) -> Seq<nat> { self.gyielded@ }
+
+    fn new(distance: Distance) -> (r: Self)
+        ensures r.sched_inv(), r.yielded() == Seq::<nat>::empty(), // [port, K3] contract
+    {
         let state = match BucketIndex::new(&distance) {
             Some(i) => ClosestBucketsIterState::Start(i),
             None => ClosestBucketsIterState::Start(BucketIndex(0)),
         };
-        Self { distance, state }
+        proof { if dist_val(distance) != 0 { axiom_top_bit(distance); } } // [port, K3]
+        Self { distance, state, gyielded: Ghost(Seq::empty()) }
     }
 
-    fn next_in(&self, i: BucketIndex) -> Option<BucketIndex> {
-        (0..i.get()).rev().find_map(|i| {
-            if self.distance.0.bit(i) {
-                Some(BucketIndex(i))
-            } else {
-                None
+    fn next_in(&self, i: BucketIndex) -> (r: Option<BucketIndex>)
+        ensures r matches Some(b) ==> b.0 < i.0 && dist_bit(self.distance, b.0 as nat), // [port, K3] contract
+    {
+        // [port, K3, T3] `(0..i.get()).rev().find_map(|i| ..)` -> the same downward search as a loop; `self.distance.0.bit(i)`
+        // -> the forwarder `distance_bit` (T9-call)
+        proof { use_type_invariant(&i); }
+        let mut j = i.get();
+        while j > 0
+            invariant j <= i.0, i.0 < 256,
+            decreases j,
+        {
+            j -= 1;
+            if distance_bit(&self.distance, j) {
+                return Some(BucketIndex(j));
             }
-        })
+        }
+        None
     }
 
-    fn next_out(&self, i: BucketIndex) -> Option<BucketIndex> {
-        (i.get() + 1..NUM_BUCKETS).find_map(|i| {
-            if !self.distance.0.bit(i) {
-                Some(BucketIndex(i))
-            } else {
-                None
+    fn next_out(&self, i: BucketIndex) -> (r: Option<BucketIndex>)
+        ensures r matches Some(b) ==> i.0 < b.0 < 256 && !dist_bit(self.distance, b.0 as nat), // [port, K3] contract
+    {
+        proof { use_type_invariant(&i); }
+        // [port, K3, T3] `(i.get() + 1..NUM_BUCKETS).find_map(|i| ..)` -> the same upward search as a loop;
+        // `self.distance.0.bit(i)` -> the forwarder `distance_bit` (T9-call)
+        let mut j = i.get() + 1;
+        while j < NUM_BUCKETS
+            invariant i.0 < j,
+            decreases NUM_BUCKETS - j,
+        {
+            if !distance_bit(&self.distance, j) {
+                return Some(BucketIndex(j));
             }
-        })
+            j += 1;
+        }
+        None
     }
+}
+
+impl vstd::std_specs::iter::IteratorSpecImpl for ClosestBucketsIter { // [port, K3] not a prophetic iterator
+    open spec fn obeys_prophetic_iter_laws(&self) -> bool { false }
+    #[verifier::prophetic]
+    open spec fn remaining(&self) -> Seq<BucketIndex> { Seq::empty() }
+    #[verifier::prophetic]
+    open spec fn will_return_none(&self) -> bool { false }
+    open spec fn decrease(&self) -> Option<nat> { None }
+    open spec fn peek(&self, index: int) -> Option<BucketIndex> { None }
 }
 
 impl Iterator for ClosestBucketsIter {
     type Item = BucketIndex;
 
-    fn next(&mut self) -> Option<Self::Item> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, K3]
+    fn next(&mut self) -> (r: Option<Self::Item>)
+        ensures // [port, K3] contract: a bucket not yielded before, but for bucket 0 (KAD-08)
+            old(self).sched_inv() ==> final(self).sched_inv(),
+            old(self).sched_inv() ==> (r matches Some(b) ==> (!old(self).yielded().contains(b.idx()) || b.idx() == 0)
+                && final(self).yielded() == old(self).yielded().push(b.idx())),
+            r is None ==> final(self).yielded() == old(self).yielded(),
+    {
         match self.state {
             ClosestBucketsIterState::Start(i) => {
                 self.state = ClosestBucketsIterState::ZoomIn(i);
+                self.gyielded = Ghost(self.gyielded@.push(i.0 as nat)); // [port, K3, I]
+                proof { if old(self).sched_inv() { assert(self.gyielded@ =~= seq![i.0 as nat]); } }
                 Some(i)
             }
             ClosestBucketsIterState::ZoomIn(i) => {
                 if let Some(i) = self.next_in(i) {
                     self.state = ClosestBucketsIterState::ZoomIn(i);
+                    self.gyielded = Ghost(self.gyielded@.push(i.0 as nat)); // [port, K3, I]
                     Some(i)
                 } else {
                     let i = BucketIndex(0);
                     self.state = ClosestBucketsIterState::ZoomOut(i);
+                    self.gyielded = Ghost(self.gyielded@.push(0)); // [port, K3, I]
                     Some(i)
                 }
             }
             ClosestBucketsIterState::ZoomOut(i) => {
                 if let Some(i) = self.next_out(i) {
                     self.state = ClosestBucketsIterState::ZoomOut(i);
+                    self.gyielded = Ghost(self.gyielded@.push(i.0 as nat)); // [port, K3, I]
                     Some(i)
                 } else {
                     self.state = ClosestBucketsIterState::Done;
@@ -733,6 +808,7 @@ impl Iterator for ClosestBucketsIter {
         }
     }
 }
+} // verus! [port, K3]
 
 impl<TTarget, TKey, TVal, TMap, TOut> Iterator for ClosestIter<'_, TTarget, TKey, TVal, TMap, TOut>
 where

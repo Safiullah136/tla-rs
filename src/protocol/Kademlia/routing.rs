@@ -354,6 +354,25 @@ pub proof fn theorem_connected_retained(c: Config, now: nat, s: Node, s2: Node, 
     }
 }
 
+/// Reply size (spec, `FIND_NODE`: "the `k` closest Peers"): a valid list of closer peers names as many distinct
+/// peers as it is long, and these are either `k` of them or the whole routing table. [K3-3, failure-log #11]
+pub proof fn theorem_reply_size(c: Config, s: Node, key: Key, closer: Seq<PeerId>)
+    requires closest_reply(c, s, key, closer),
+    ensures
+        closer.to_set().len() == closer.len(),
+        closer.len() == c.replication || forall|q: PeerId| #[trigger] in_table(s, q) <==> closer.contains(q),
+{
+    closer.unique_seq_to_set();
+    if closer.len() != c.replication {
+        assert forall|q: PeerId| #[trigger] in_table(s, q) <==> closer.contains(q) by {
+            if closer.contains(q) {
+                let i = choose|i: int| 0 <= i < closer.len() && closer[i] == q;
+                assert(in_table(s, closer[i]));
+            }
+        }
+    }
+}
+
 /// Locality: demoting a peer changes that peer's status and nothing else in the table.
 pub proof fn theorem_demotion_local(c: Config, now: nat, s: Node, s2: Node, recv: Option<Packet>,
     sent: Set<Packet>, peer: PeerId, q: PeerId, b: nat)

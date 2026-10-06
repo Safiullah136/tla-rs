@@ -143,6 +143,7 @@ mean the defect is absent.
 - **Private fix / observed result:** preserve the inbound deadline when there is no local cap;
   otherwise use the earlier deadline. The same witness stores `finite=true`.
   Filtered records remain offered to the application rather than automatically stored.
+- **Verifier confirmation (K3):** the refinement proof of `record_received` fails on `RecvPut`'s `no_later` clause with `record_ttl = None` ([failure-log](failure-log.md) #4); gate KG13.
 
 ### KAD-07 — Local provider registration succeeds without retaining publication intent
 
@@ -159,6 +160,7 @@ mean the defect is absent.
   deliberately keeps old providers and drops newcomers. That policy is known and remains intact
   for remote announcements. The finding is the local success/intent mismatch, not newcomer dropping
   in general; upstream agreement on that API interpretation has not been obtained.
+- **Verifier confirmation (K3):** the refinement proof of `start_providing` fails on the outcome where the store returns `Ok` without keeping the own provider record ([failure-log](failure-log.md) #2); gate KG12.
 
 ### KAD-08 — Nearest enumeration visits bucket zero twice
 
@@ -172,6 +174,7 @@ mean the defect is absent.
   The schedule has 256 entries and the witness prints `count=1 bucket0_visits=1`.
 - **Reachability qualification:** this uses synthetic `KeyBytes` hash geometry, not a found pair of
   naturally SHA-256-hashed peer IDs at distance one. A practical network trigger was not established.
+- **Verifier confirmation (K3):** `ClosestBucketsIter::next` fails its contract "a bucket not yielded before" in exactly one arm, when the zoom-in has reached bucket 0 ([failure-log](failure-log.md) #11); the spec property it breaks is the distinct closer-peers list that `theorem_reply_size` needs. Gate KG15 (no peer at XOR distance one from the local key).
 
 ### KAD-09 — Replacing an address can introduce duplicates
 

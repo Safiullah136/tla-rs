@@ -284,6 +284,23 @@ pub broadcast proof fn axiom_kb_of_injective(a: Seq<u8>, b: Seq<u8>)
 /// [port, K2] The distance as an integer (the `U256`'s value).
 pub uninterp spec fn dist_val(d: Distance) -> nat;
 
+/// [port, K3] Bit `i` of a distance (the `U256`'s `bit(i)`).
+pub uninterp spec fn dist_bit(d: Distance, i: nat) -> bool;
+
+/// [port, K3, T9-call] `d.0.bit(i)`: the field of the opaque `Distance` is read through this forwarder.
+#[verifier::external_body]
+pub fn distance_bit(d: &Distance, i: usize) -> (r: bool)
+    ensures r == dist_bit(*d, i as nat),
+{
+    d.0.bit(i)
+}
+
+/// [port, K3] Trusted (the `U256` arithmetic): the integer part of the logarithm of a non-zero distance is a set bit.
+pub proof fn axiom_top_bit(d: Distance)
+    requires dist_val(d) != 0,
+    ensures dist_bit(d, log2(dist_val(d))),
+{ admit(); }
+
 /// [port, K2] Trusted: a distance is its integer value.
 pub broadcast proof fn axiom_dist_val_injective(a: Distance, b: Distance)
     ensures #[trigger] dist_val(a) == #[trigger] dist_val(b) ==> a == b,
