@@ -73,8 +73,10 @@ pub(crate) enum QueryPoolState<'a> {
     Timeout(Query),
 }
 
+verus! { // [port, K2]
 impl QueryPool {
     /// Creates a new `QueryPool` with the given configuration.
+    #[verifier::external_body] // [port, K2] builds the opaque pool
     pub(crate) fn new(config: QueryConfig) -> Self {
         QueryPool {
             next_id: 0,
@@ -84,6 +86,7 @@ impl QueryPool {
     }
 
 }
+} // verus! [port, K2]
 
 verus! { // [port, K2]
 impl QueryPool {

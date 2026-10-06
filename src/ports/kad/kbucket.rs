@@ -88,7 +88,9 @@ use crate::ports::kad::shims::web_time::Instant;
 use vstd::prelude::*; // [port, K2]
 
 /// Maximum number of k-buckets.
+verus! { // [port, K2]
 const NUM_BUCKETS: usize = 256;
+} // verus! [port, K2]
 
 verus! { // [port, K2]
 /// The configuration for `KBucketsTable`.
@@ -202,16 +204,6 @@ where
     TKey: Clone + AsRef<KeyBytes>,
     TVal: Clone,
 {
-    /// Creates a new, empty Kademlia routing table with entries partitioned
-    /// into buckets as per the Kademlia protocol using the provided config.
-    pub(crate) fn new(local_key: TKey, config: KBucketConfig) -> Self {
-        KBucketsTable {
-            local_key,
-            buckets: (0..NUM_BUCKETS).map(|_| KBucket::new(config)).collect(),
-            bucket_size: config.bucket_size,
-            applied_pending: VecDeque::new(),
-        }
-    }
 
 }
 
@@ -222,6 +214,29 @@ where
     TVal: Clone,
 {
     /// Returns the local key.
+    /// Creates a new, empty Kademlia routing table with entries partitioned
+    /// into buckets as per the Kademlia protocol using the provided config.
+    pub(crate) fn new(local_key: TKey, config: KBucketConfig) -> Self
+        requires config.wf(), // [port, K2] contract: every bucket is built from it
+    {
+        // [port, K2, T3] `(0..NUM_BUCKETS).map(|_| KBucket::new(config)).collect()` -> the same buckets, in a loop
+        let mut buckets: Vec<KBucket<TKey, TVal>> = Vec::new();
+        let mut i: usize = 0;
+        while i < NUM_BUCKETS
+            invariant i <= NUM_BUCKETS, config.wf(),
+            decreases NUM_BUCKETS - i,
+        {
+            buckets.push(KBucket::new(config));
+            i += 1;
+        }
+        KBucketsTable {
+            local_key,
+            buckets,
+            bucket_size: config.bucket_size,
+            applied_pending: VecDeque::new(),
+        }
+    }
+
     pub(crate) fn local_key(&self) -> &TKey {
         &self.local_key
     }

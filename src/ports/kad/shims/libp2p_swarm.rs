@@ -140,12 +140,18 @@ pub struct ExternalAddresses { addresses: Vec<Multiaddr> }
 #[verifier::external_body]
 #[derive(Debug)]
 pub struct ListenAddresses { addresses: HashSet<Multiaddr> }
+impl Default for ExternalAddresses {
+    #[verifier::external_body]
+    fn default() -> Self { ExternalAddresses { addresses: Vec::new() } }
+}
+impl Default for ListenAddresses {
+    #[verifier::external_body]
+    fn default() -> Self { ListenAddresses { addresses: HashSet::new() } }
+}
 } // verus!
 impl Default for CloseConnection { fn default() -> CloseConnection { CloseConnection::All } }
 impl Clone for ExternalAddresses { fn clone(&self) -> Self { ExternalAddresses { addresses: self.addresses.clone() } } }
-impl Default for ExternalAddresses { fn default() -> Self { ExternalAddresses { addresses: Vec::new() } } }
 impl Clone for ListenAddresses { fn clone(&self) -> Self { ListenAddresses { addresses: self.addresses.clone() } } }
-impl Default for ListenAddresses { fn default() -> Self { ListenAddresses { addresses: HashSet::new() } } }
 
 pub type THandler<B> = <B as NetworkBehaviour>::ConnectionHandler;
 pub type THandlerInEvent<B> = <THandler<B> as ConnectionHandler>::FromBehaviour;

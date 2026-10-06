@@ -355,8 +355,16 @@ obligation first and the witness second, in the order they happened.
   `bounded_dur`, is the precondition of `Instant + Duration` (std panics on overflow), needed by `new`'s
   `now + interval`.
 - **Who violates it.** The three setters store any `Option<Duration>`, and `with_config` passes it to the
-  constructors. No caller establishes the precondition; when `behaviour.rs` enters `verus!`, `with_config`
-  is where the verifier will report it.
+  constructors. With `with_config` in `verus!` and no precondition (K2 step 10), the verifier rejects both
+  constructor calls ("precondition not satisfied", [evidence/k2-step10-raw.txt](evidence/k2-step10-raw.txt));
+  `with_config` now carries `requires config.wf()`, a precondition on the caller of the public API that the
+  setters do not ensure (boundary row KG10).
+- **Also on this family: the periodic bootstrap interval.** The same run rejects `bootstrap::Status::new`,
+  whose `Delay::new(interval)` needs a bounded interval; `Config::set_periodic_bootstrap_interval` does not
+  ensure it. Whether this panics depends on the timer crate: futures-timer 3.0.3, which upstream's own lock
+  pins, computes `Instant::now() + dur` and panics in `with_config` (`futures-timer-3.0.3/src/native/delay.rs:37`);
+  3.0.4 saturates to a far-future deadline instead. Witness:
+  `bash scripts/bench/libp2p-kad/bootstrap_interval/run.sh 3.0.3` (panics) and `... 3.0.4` (does not).
 - **Failure (witnessed).** `Duration::ZERO` for any of the three intervals: the job is ready at once, the
   snapshot drains (an empty store suffices), the job re-arms with `deadline = now`, and the assertion fails
   on the first `Behaviour::poll`: `assertion failed: !self.inner.check_ready(cx, now)` at `jobs.rs:251`
@@ -390,9 +398,10 @@ obligation first and the witness second, in the order they happened.
 - **The obligation (K2 step 8).** `Instant + Duration` panics on overflow, so the addition needs
   `bounded_dur(pending_timeout)`. The bucket invariant carries it and `KBucket::new` requires it of its
   configuration (`KBucketConfig::wf`); with the clause removed from the invariant, the addition fails
-  ("precondition not satisfied", `kbucket/bucket.rs` line 388 of the port). The setter stores any `Duration`;
-  `KBucketsTable::new` and `Behaviour::with_config` are where the verifier will report the caller's side
-  once they enter `verus!`.
+  ("precondition not satisfied", `kbucket/bucket.rs` line 388 of the port). The setter stores any `Duration`.
+  The caller's side is reported too: `KBucketsTable::new` requires the configuration's bound for every
+  bucket, and with `with_config` in `verus!` and no precondition, the verifier rejects that call
+  ([evidence/k2-step10-raw.txt](evidence/k2-step10-raw.txt); boundary row KG10).
 - **Failure (witnessed).** Two in-memory swarms (libp2p-swarm-test) with identify and Kademlia. Node X has
   bucket size 1 and pending timeout `Duration::MAX`, and knows one disconnected peer A in the bucket of peer B.
   X dials B; identify confirms that B speaks Kademlia; X inserts B as connected; the bucket is full and its
@@ -424,8 +433,9 @@ obligation first and the witness second, in the order they happened.
   satisfied" at `now + exp_decrease(ttl, num_beyond_k)` and at `Instant::now() + ttl` (`Instant + Duration`
   panics on overflow). Giving `Behaviour` the invariant that both configured TTLs are bounded, and
   `exp_decrease` the contract that it never lengthens its argument, both functions verify. The setters store any
-  `Duration`, so `Behaviour::with_config` cannot establish the invariant; that call site is where the verifier
-  will report the caller's side once it enters `verus!`.
+  `Duration`, so `Behaviour::with_config` cannot establish the invariant: with `with_config` in `verus!` and
+  no precondition, the verifier rejects its postcondition `r.wf()`
+  ([evidence/k2-step10-raw.txt](evidence/k2-step10-raw.txt); boundary row KG10).
 - **Failure (witnessed).** Two in-memory swarms (libp2p-swarm-test) with identify and Kademlia. B dials X and
   adds X to its routing table, then calls `put_record` (or `start_providing`) for some key: X, B's only peer,
   receives a PUT_VALUE (or ADD_PROVIDER) request. With X's record TTL (or provider TTL) set to `Duration::MAX`,

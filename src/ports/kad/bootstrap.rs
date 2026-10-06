@@ -14,8 +14,7 @@ use vstd::prelude::*; // [port, K2]
 /// Default value chosen at `<https://github.com/libp2p/rust-libp2p/pull/4838#discussion_r1490184754>`.
 pub(crate) const DEFAULT_AUTOMATIC_THROTTLE: Duration = Duration::from_millis(500);
 
-verus! { // [port, K2] opaque to the verifier (a field of `Behaviour`)
-#[verifier::external_body]
+verus! { // [port, K2]
 #[derive(Debug)]
 pub(crate) struct Status {
     /// If the user did not disable periodic bootstrap (by providing `None` for
@@ -38,21 +37,27 @@ pub(crate) struct Status {
     /// Waker to wake up the `poll` method if progress is ready to be made.
     waker: Option<Waker>,
 }
-} // verus! [port, K2]
 
 impl Status {
     pub(crate) fn new(
         periodic_interval: Option<Duration>,
         automatic_throttle: Option<Duration>,
-    ) -> Self {
+    ) -> Self
+        requires crate::ports::kad::jobs::bounded_opt(periodic_interval), // [port, K2] contract
+    {
         Self {
-            interval_and_delay: periodic_interval.map(|interval| (interval, Delay::new(interval))),
+            // [port, K2, T3] `periodic_interval.map(|interval| (interval, Delay::new(interval)))` -> a `match`
+            interval_and_delay: match periodic_interval { Some(interval) => Some((interval, Delay::new(interval))), None => None },
             waker: None,
             automatic_throttle,
             throttle_timer: None,
             current_bootstrap_requests: 0,
         }
     }
+}
+} // verus! [port, K2]
+
+impl Status {
 
     /// Trigger a bootstrap now or after the configured `automatic_throttle` if configured.
     pub(crate) fn trigger(&mut self) {
@@ -160,11 +165,13 @@ impl Status {
 /// A dedicated `Immediate` variant is necessary because creating
 /// `Delay::new(Duration::ZERO)` does not always actually resolve
 /// immediately.
+verus! { // [port, K2]
 #[derive(Debug)]
 enum ThrottleTimer {
     Immediate,
     Delay(Delay),
 }
+} // verus! [port, K2]
 
 impl From<Duration> for ThrottleTimer {
     fn from(value: Duration) -> Self {

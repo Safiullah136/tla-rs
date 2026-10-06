@@ -219,6 +219,7 @@ maintenance jobs, record filtering as a nondeterministic application choice.
 | KG7 | trusted | the protobuf codec, except the record TTL conversion | a mechanism |
 | KG8 | spec widening | resource limits (records, providers, queries, streams) | the spec allows rejection |
 | KG9 | premise | the bounded-lifetime theorem needs delivery within Δ | stated on the theorem, not on the node |
+| KG10 | code violates (K2) | `Behaviour::with_config` needs bounded TTLs, positive bounded job intervals, a bounded bucket pending timeout and a bounded periodic bootstrap interval; `Config`'s setters accept any `Duration` (KAD-11, KAD-12, KAD-13) | a precondition `config.wf()` on `with_config`, the caller's obligation, until the setters validate |
 
 Rows for code that violates the spec are added in K3 as they appear, one per finding, so that the rest of
 the proof can proceed without fixing the code first.

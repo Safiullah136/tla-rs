@@ -133,7 +133,7 @@ pub struct Behaviour<TStore> {
 
 impl<TStore> Behaviour<TStore> {
     /// [port, K2] The configured lifetimes can be added to a clock reading.
-    pub(crate) closed spec fn wf(&self) -> bool {
+    pub closed spec fn wf(&self) -> bool {
         bounded_opt(self.record_ttl) && bounded_opt(self.provider_record_ttl)
     }
 }
@@ -191,6 +191,7 @@ pub enum StoreInserts {
 }
 } // verus! [port, K2]
 
+verus! { // [port, K2]
 /// The configuration for the `Kademlia` behaviour.
 ///
 /// The configuration is consumed by [`Behaviour::new`].
@@ -210,6 +211,24 @@ pub struct Config {
     periodic_bootstrap_interval: Option<Duration>,
     automatic_bootstrap_throttle: Option<Duration>,
 }
+
+/// [port, K2] An interval that a periodic job can run on: positive and bounded.
+pub open spec fn job_interval_ok(d: Option<Duration>) -> bool {
+    match d { Some(x) => bounded_dur(x) && crate::ports::kad::shims::web_time::dur_ticks(x) > 0, None => true }
+}
+
+impl Config {
+    /// [port, K2] What `Behaviour::with_config` needs of its configuration. The setters do not ensure it
+    /// (KAD-11, KAD-12, KAD-13): this is a precondition on the caller of the public API.
+    pub closed spec fn wf(&self) -> bool {
+        &&& self.kbucket_config.wf()
+        &&& bounded_opt(self.record_ttl) && bounded_opt(self.provider_record_ttl)
+        &&& job_interval_ok(self.record_replication_interval) && job_interval_ok(self.record_publication_interval)
+        &&& job_interval_ok(self.provider_publication_interval)
+        &&& bounded_opt(self.periodic_bootstrap_interval)
+    }
+}
+} // verus! [port, K2]
 
 impl Default for Config {
     /// Returns the default configuration.
@@ -496,25 +515,30 @@ where
     }
 
     /// Creates a new `Kademlia` network behaviour with the given configuration.
-    #[verifier::external] // [port, K2] not yet verified
-    pub fn with_config(id: PeerId, store: TStore, config: Config) -> Self {
+    pub fn with_config(id: PeerId, store: TStore, config: Config) -> (r: Self)
+        requires config.wf(), // [port, K2] contract: not ensured by `Config`'s setters (KAD-11, -12, -13)
+        ensures r.wf(),
+    {
         let local_key = kbucket::Key::from(id);
 
-        let put_record_job = config
+        // [port, K2, T3] `.map(|interval| PutRecordJob::new(..))` -> a `match`
+        let put_record_job = match config
             .record_replication_interval
-            .or(config.record_publication_interval)
-            .map(|interval| {
-                PutRecordJob::new(
+            .or(config.record_publication_interval) {
+            Some(interval) => Some(PutRecordJob::new(
                     id,
                     interval,
                     config.record_publication_interval,
                     config.record_ttl,
-                )
-            });
+                )),
+            None => None,
+        };
 
-        let add_provider_job = config
-            .provider_publication_interval
-            .map(AddProviderJob::new);
+        // [port, K2, T3] `.map(AddProviderJob::new)` (a function as a value) -> a `match`
+        let add_provider_job = match config.provider_publication_interval {
+            Some(interval) => Some(AddProviderJob::new(interval)),
+            None => None,
+        };
 
         Behaviour {
             store,
