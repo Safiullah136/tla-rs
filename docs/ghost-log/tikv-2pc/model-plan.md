@@ -162,7 +162,7 @@ model and real original/port execution for fidelity. Neither substitutes for the
 `src/protocol/TiKV/{model,safety}.rs` remains an independent atomic protocol, not an encoding
 of TiKV function calls. `src/ports/tikv` now contains executable classic actions, command loops,
 SI point reads, a physical representation, source-derived certificates and ghost-log composition.
-The crate registers both. The combined proof passes: **307 verified, 0 errors**, under the
+The crate registers both. The combined proof passes: **373 verified, 0 errors**, under the
 primitive, client and host contracts below. Native conformance is separate fidelity evidence,
 not a proof of the unmodified native system.
 
@@ -193,6 +193,7 @@ are retained within this decoded boundary.
 | `commands/commit.rs`, `commands/rollback.rs`, `commands/cleanup.rs`, `commands/check_txn_status.rs` | `commands.rs` | command timestamp validation; shared CM effects independent of discard; whole-batch publication; release/cache/reply fields distinct from authenticated primary outcome |
 | `commands/resolve_lock{,_lite}.rs` | `commands.rs` | heterogeneous transaction IDs/status slots; processed prefix; continuation; size-cut branch at source threshold 32768; errors discard the whole staged batch |
 | `mvcc/reader/{reader,point_getter}.rs`, `txn_types::Lock::check_ts_conflict` | `reader.rs` | lock check before access; bypass/access distinction; load-commit-ts disables read-through; newest eligible Put/Delete; neutral records; LastChange shortcut; GC-fence checks; missing-default error |
+| `actions/gc.rs:26-122` | `gc.rs` | key-mode immutable-snapshot scan; fetch/count before the 32768-byte cutoff; deferred Delete flushed only at EOF; exact delete order, write sizes and completion result |
 | `mvcc/txn.rs`, native engine/CM primitives | `storage.rs` | literal append-only modifications and atomic publication; finite shared fetch-max and MAX no-op; no trusted protocol transition or safety postcondition |
 
 Commit uses an equivalent unguarded `if let` instead of a guarded match: with the pinned
@@ -216,8 +217,9 @@ ordering/size calculations and native range acquisition remain explicit adapter 
 `representation.rs` relates literal lock/write/default CF maps to fixed intent and model
 history. It retains every installed version and LastChange target in the admitted epoch,
 binds payloads and lower bounds, and derives protected primary fences after rollback collapse.
-Background GC/retirement is not implemented by this port: crossing an epoch requires an
-external retirement/recovery argument. An arbitrary post-GC image does not satisfy this relation.
+Key-mode GC has a separate source-derived read relation (§8); the collected physical image
+need not satisfy this retained-history relation. Full post-GC command lifecycles and old-RPC
+retirement still require a separate client/host argument.
 
 `ghost_log.rs` projects actual CF edits and observations. Stage is not Apply, Discard cannot
 undo an applied record, and Close checks an independently justified model path rather than
@@ -239,14 +241,15 @@ Explicit external owners:
 
 - **TiDB/client and PD:** immutable intent/primary; fresh ordered finite timestamps; all
   participants prepared before a commit ticket; aggregate initial minima; irreversible
-  cancellation; fenced retry discipline; genuine applied-primary resolver/bypass evidence.
+  cancellation; fenced retry discipline; authentic applied-primary outcomes or sent pushed-floor receipts.
   `client.rs` names these inputs; it is not a port or proof of TiDB/PD.
 - **Scheduler/region host:** relevant CM and peer pessimistic tables empty initially and
   preserved by excluding every conflicting producer, including outstanding nonclassic/raw
   work; epoch/term/snapshot validity; local latch exclusion; no unlogged effects.
 - **Storage/codec:** exact decoded CF observations, native byte ordering/metadata decoding,
   atomic multi-CF publication, apply-before-success, and replicated recovery. The in-memory
-  executable adapter and Rocks reference do not prove crashes, fsync, RaftKv or garbage collection.
+  executable adapter and Rocks reference do not prove crashes, fsync, RaftKv, compaction-filter
+  GC, or the distributed retirement protocol; key-mode GC point-read preservation is in §8.
 
 Finite-timestamp SI point Get is included; MAX/latest, read-committed, stale/follower,
 coprocessor/range enumeration and arbitrary access/bypass lists are not covered. There is no
@@ -273,9 +276,10 @@ relies on it and can otherwise cross to the next user key. This was a reference-
 incompatibility, not a reproduced production TiKV bug.
 
 ```sh
-verus --no-verify --compile scripts/bench/tikv-2pc/commands.rs -o /tmp/tikv-commands-smoke
-/tmp/tikv-commands-smoke
-# PASS 7 adversarial command histories through actual decoded handlers/application
+verus scripts/bench/tikv-2pc/commands.rs --edition=2021 --compile --no-verify \
+  -C opt-level=2 -o /tmp/tikv-commands-final
+/tmp/tikv-commands-final
+# PASS 8 adversarial command histories through actual decoded handlers/application
 ```
 
 These exercise partial-prewrite discard with surviving shared CM updates; assertion/error
@@ -283,6 +287,8 @@ precedence, old values and committed retry; primary-last atomic application and 
 echo; a pushed primary minimum rejecting an earlier staged secondary; cancellation/long-data
 cleanup/protected primary rollback; heterogeneous resolution plus zero-min/MAX/TTL branches;
 and a lost primary reply recovered by actual status, with Delete read-through and lazy installation.
+The eighth history executes certified GC publication followed by certified post-GC point Gets:
+the collected Delete returns absence, while a retained long Put keeps its own default-CF payload.
 The runtime driver erases proof arguments and does not establish client-trace admissibility.
 
 The pinned native `storage::txn::actions::commit::tests::test_commit_ok` also passed (one test,
@@ -312,7 +318,7 @@ capture before semantic comparison.
 ```sh
 VERUS=/home/users/shuai/.local/verus/current/verus \
   bash scripts/verify_tikv_2pc.sh --multiple-errors 4
-# verification results:: 307 verified, 0 errors
+# verification results:: 373 verified, 0 errors
 ```
 
 The entrypoint targets `refinement.rs`: all TiKV model, executable port, coupling,
@@ -324,3 +330,110 @@ not by strengthening admission contracts or increasing the global resource limit
 The earlier 19-proof model-only result and seven model-only guard mutations are historical
 evidence, not the current implementation theorem. No #16620 mixed-history replay is claimed.
 
+## 8. Adversarial reply and GC boundaries
+
+The selected suspected failures were delayed pushed-floor replies and physical GC invalidating
+read shortcuts or replay fences. No production TiKV bug is confirmed by these experiments.
+The retirement sequence below is a native handler-level counterexample to unrestricted old-RPC
+replay, not a proof that TiDB can issue that sequence under its GC policy.
+
+### Delayed CheckTxnStatus pushed-floor replies
+
+`receipt.rs::from_status` constructs ghost provenance from the actual source-derived status
+reply and its send-state lock. `step_preserves` and `path_preserves` retain it across every
+enabled model transition and arbitrary finite suffixes. `delayed_admission` and `authorize_read`
+derive the client/model bypass guard and the reader's singleton bypass authority at delivery.
+They do **not** assume a fresh pending-primary observation at delivery.
+
+The returned minimum is a durable lower bound: later commits cannot fall below it, even when
+the primary has committed, aborted, or replaced a min-fenced ticket. Snapshots must be strictly
+below that returned minimum. `wrong_snapshot_rejected` rejects equality and later snapshots.
+Witnesses cover delayed delivery after commit, abort/secondary rollback collapse and
+re-preparation, and reticketing. The model keeps its existing persistent `lower` map; no
+response queue or extra protocol-state field was added.
+
+### Key-mode GC and point-read epochs
+
+`gc.rs::collect` ports `storage/txn/actions/gc.rs:26-122`, using the original immutable
+snapshot while appending actual `MvccTxn` deletions. The native encoded key length and initial
+write size are inputs, not fabricated estimates. Its contract gives the exact appended suffix,
+found/deleted counts, completion flag and final byte count; representability assumptions are
+explicit. No runtime snapshot copy is introduced.
+
+`gc_coupling.rs::collect_preserves` proves exact `reader::get_result` equality at every
+snapshot **at or above** the safe point, including returned errors, short/default values,
+omit-value and load-commit-ts modes. `passes_preserve` composes repeated complete/incomplete
+passes and different keys. The proof derives the retained-prefix image from the actual scan,
+instead of assuming the desired retained version. It permits collected LastChange targets,
+but requires well-formed metadata, unfenced writes and unique Put/default-CF ownership.
+
+`commit_collected_delete_target` additionally proves the source neutral-Lock commit and
+subsequent absent point Get when GC has removed its Delete shortcut target. Both the direct
+Get and adjacent-scan LastChange branches are covered, with arbitrary valid estimated distances.
+The native cases also exercise an active long Put whose payload must survive deletion of an
+older committed long Put.
+
+`read_relation` retains the pre-GC fully represented image as a logical reference and relates
+the current CF image through source-derived point-read equality above the epoch floor.
+`certified::run_gc` calls the executable collector, publishes its exact deletions and closes
+a logical stutter certificate. Physical collection never erases logical commit/rollback
+history. `certified::run_get_after_gc` runs the actual current-image reader and derives its
+logical read action through `read_closes_after_gc`. These certificates use the existing
+linked-history composition theorem; they do not assert full transaction correspondence for
+the collected image or certify every subsequent mutation command.
+
+### Native/port adversarial execution
+
+```sh
+CMAKE=/usr/bin/cmake CXXFLAGS='-include cstdint' \
+  VERUS=/home/users/shuai/.local/verus/current/verus \
+  bash scripts/bench/tikv-2pc/compare.sh --adversarial \
+    --out /tmp/tikv-adversarial-final -- --offline
+# PASS: 47 actions, 19505 ordered semantic lines identical
+```
+
+The native driver invokes upstream prewrite/commit/cleanup/GC and the public
+`CheckTxnStatus::process_write`, applies real CF edits, and reads with RocksDB PointGetter.
+The port independently executes its decoded handlers. No upstream algorithm was edited.
+In addition to delayed replies after commit and abort, the trace covers:
+
+- Delete GC plus a surviving neutral lock, its subsequent commit and missing-target read.
+- Old long-value deletion without deleting an active long Put's default-CF data.
+- A genuine size cutoff from 1600 source-created Put versions: the first pass finds 1492,
+  deletes 1490, stops incomplete at 32780 bytes and retains the deferred Delete. The next pass
+  finds/deletes 111 and completes at 2442 bytes. Reads remain absent across both applications.
+- EOF after crossing the size threshold, from 1490 source-created Puts and a latest Delete:
+  EOF still flushes the deferred Delete; found/deleted are 1491 and the completed size is 32802.
+
+The unchanged baseline also passes against the native capture: 29 actions, 442 ordered
+semantic lines. Eight runtime command histories pass, including the actual certified GC/read
+wrappers. These are execution/fidelity evidence; erased ghost inputs do not establish client
+trace admissibility. Raw-byte codecs and crash recovery are not proved by these comparisons.
+
+### Collected rollback: an explicit retirement counterexample
+
+The native trace is:
+
+1. Roll back primary transaction 30, producing its protected rollback record.
+2. GC the key at safe point 40; the rollback record is removed.
+3. Directly deliver old Prewrite(30); the native handler accepts it.
+4. Commit it at 50; a point Get at 60 returns the newly committed value.
+
+`collected_primary_rollback_loses_local_replay_fence` proves the matching physical boundary:
+the represented aborted state initially has a concrete primary fence; actual GC removes it,
+leaving an empty CF image with no version-conflict rejection. The logical model still records
+the abort and forbids primary re-preparation. Read preservation alone therefore cannot justify
+unrestricted delayed command admission after retirement.
+
+The inspected native ingress converts Prewrite requests and schedules them without a safe-point
+check (`server/service/kv.rs:2352-2390`, `storage/txn/commands/mod.rs:164-211`,
+`storage/mod.rs:1810-1885`). The command deadline is created relative to local receipt time
+(`storage/txn/commands/macros.rs:55-60`); it is not an old-transaction safe-point check. This is
+a statement about the inspected path, not a proof about every client, proxy or network policy.
+
+[TiDB's release-8.5 GC documentation](https://docs.pingcap.com/tidb/stable/garbage-collection-overview/)
+requires resolving locks before GC and preventing the safe point from exceeding ongoing
+transactions' start timestamps. The direct native trace bypasses that coordinator/client
+lifecycle. Production reachability would additionally require a client/transport retirement
+argument for in-flight or replayed requests; that argument is not proved here. No server-side
+validation or behavior change was added to suppress the counterexample.

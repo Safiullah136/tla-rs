@@ -7,6 +7,7 @@ use super::storage::{self, Store, Physical, MvccTxn, ConcurrencyManager};
 use super::types::*;
 use super::{commands, coupling, abort_coupling, abort_image, read_coupling, reader};
 use super::{batch_coupling, decision_batch, resolve_batch, certificate};
+use super::{gc, gc_coupling};
 use super::representation::{Values, corresponds};
 use super::ghost_log::{self as log, Request, RequestKind, Reply, Outcome};
 use super::certificate::Closed;
@@ -372,6 +373,118 @@ pub fn run_resolve(store: &mut Store, cm: ConcurrencyManager,
     let ghost closed = resolve_batch::resolve_certificate(c,s,p,values,0,items@,status@,
         scan_end,cut_after,cut,measured_sizes,limit,txn.start_ts,txn.trace@,result);
     publish(store,&txn,result.publish);
+    (result,Ghost(closed))
+}
+
+/// Publish key-mode GC without pretending its retired CF image still satisfies
+/// the full transaction relation. The source-derived read epoch is preserved.
+pub fn run_gc(store: &mut Store, cm: ConcurrencyManager, key: u64, safe: u64,
+    encoded_key_len: usize, Ghost(old_safe): Ghost<u64>,
+    Ghost(c): Ghost<m::Config>, Ghost(s): Ghost<m::State>, Ghost(values): Ghost<Values>,
+    Ghost(reference): Ghost<Physical>) -> (out: (gc::GcInfo,Ghost<Closed>))
+    requires m::config_ok(c), m::inv(c,s),
+        gc::admitted(old(store).view(),key,encoded_key_len,0),
+        gc_coupling::read_relation(c,s,reference,old(store).view(),values,old_safe),
+    ensures certificate::valid(c,out.1@), out.1@.before == s, out.1@.after == s,
+        out.1@.physical_before == old(store).view(), out.1@.physical_after == final(store).view(),
+        out.1@.applied, m::inv(c,out.1@.after),
+        gc_coupling::read_relation(c,s,reference,final(store).view(),values,
+            if old_safe > safe { old_safe } else { safe }),
+        ({ let run = gc::execution(old(store).view(),key,encoded_key_len,u64::MAX,
+                gc::State::Rewind(safe),0);
+            &&& out.1@.staged == run.modifies
+            &&& out.0.found_versions as nat == run.found
+            &&& out.0.deleted_versions as nat == run.deleted
+            &&& out.0.is_completed == run.completed
+            &&& out.0.write_size as nat == run.size }),
+{
+    hide(m::inv);
+    hide(gc::execution);
+    hide(log::project_modifies);
+    hide(gc_coupling::collected);
+    hide(reader::get_result);
+    hide(corresponds);
+    hide(gc_coupling::read_relation);
+    hide(gc::admitted);
+    hide(certificate::valid);
+    let ghost p = store.view();
+    let ghost floor = if old_safe > safe { old_safe } else { safe };
+    let mut txn = MvccTxn::new(0,cm);
+    let result = gc::collect(&mut txn,store,key,safe,encoded_key_len,0);
+    proof {
+        gc_coupling::projection_stutters(c,s,p,key,encoded_key_len,u64::MAX,
+            gc::State::Rewind(safe),0);
+        gc_coupling::relation_collect(c,s,reference,p,values,old_safe,key,safe,encoded_key_len,0,floor);
+        assert(gc_coupling::collected(p,key,safe,encoded_key_len,0)
+            == storage::edits(p,txn.trace@)) by { reveal(gc_coupling::collected); }
+        reveal_with_fuel(certificate::add_reads,1);
+        reveal_with_fuel(certificate::add_evidence,1);
+    }
+    publish(store,&txn,true);
+    let ghost request = Request { kind: RequestKind::Gc, txn: 0,
+        keys: Set::empty().insert(key as int), timestamp: safe as int };
+    let ghost closed = certificate::command(c,request,s,p,txn.trace@,true,
+        Seq::empty(),Seq::empty(),Some(Reply::Done),seq![s,s],seq![m::Action::Stutter]);
+    (result,Ghost(closed))
+}
+
+/// Point Get after actual GC. The old full image remains a logical reference,
+/// not the current engine image; the source reader still runs on current CFs.
+pub fn run_get_after_gc(store: &Store, key: u64, snapshot: u64,
+    bypass: &Vec<u64>, access: &Vec<u64>, load_commit_ts: bool, omit_value: bool,
+    Ghost(c): Ghost<m::Config>, Ghost(s): Ghost<m::State>, Ghost(values): Ghost<Values>,
+    Ghost(reference): Ghost<Physical>, Ghost(safe): Ghost<u64>)
+    -> (out: (Result<Option<ValueEntry>,Error>,Ghost<Closed>))
+    requires m::config_ok(c), m::inv(c,s),
+        gc_coupling::read_relation(c,s,reference,store.view(),values,safe),
+        safe <= snapshot < u64::MAX, s.snapshots.contains(snapshot as int),
+        read_coupling::reader_authority(s,snapshot,bypass@,access@),
+    ensures certificate::valid(c,out.1@), out.1@.before == s,
+        out.1@.physical_before == store.view(), out.1@.physical_after == store.view(),
+        m::inv(c,out.1@.after),
+        gc_coupling::read_relation(c,out.1@.after,reference,store.view(),values,safe),
+        out.0 == reader::get_result(store.view(),key,snapshot,bypass@,access@,load_commit_ts,omit_value),
+        match out.0 { Ok(value) => out.1@.read.len() == 1
+            && read_coupling::output_matches(s,values,out.1@.read[0],load_commit_ts,omit_value,value),
+            Err(_) => out.1@.read.len() == 0 },
+{
+    hide(m::inv);
+    hide(gc_coupling::read_relation);
+    hide(reader::get_result);
+    hide(read_coupling::output_matches);
+    proof {
+        assert(reader::records_ok(store.view()) && reader::metadata_ok(store.view())) by {
+            reveal(gc_coupling::read_relation);
+            reveal(gc_coupling::valid_history);
+        }
+        if store.view().locks.contains_key(key)
+            && reader::lock_conflicts(store.view().locks[key],snapshot,bypass@)
+            && !load_commit_ts && access@.contains(store.view().locks[key].start_ts) {
+            let t = store.view().locks[key].start_ts as int;
+            assert(s.commit_auth.dom().contains(t));
+            assert(t < s.commits[t] && s.commits[t] <= snapshot as int) by { reveal(m::inv); }
+        }
+    }
+    let result = reader::get(store,key,snapshot,bypass,access,load_commit_ts,omit_value);
+    let ghost (action,read) = gc_coupling::read_closes_after_gc(c,s,reference,store.view(),values,
+        safe,key,snapshot,bypass@,access@,load_commit_ts,omit_value,result);
+    let ghost reads = match read { Some(r) => seq![r], None => Seq::empty() };
+    let ghost after = m::apply(c,s,action);
+    proof {
+        reveal_with_fuel(certificate::add_reads,2);
+        reveal_with_fuel(certificate::add_evidence,1);
+        assert(after == certificate::add_reads(s,reads));
+        gc_coupling::read_relation_frame(c,s,after,reference,store.view(),values,safe);
+    }
+    let ghost reply = match result {
+        Ok(value) => Reply::Value { snapshot: snapshot as int, key: key as int,
+            value: match value { Some(entry) => Some(entry.value as int), None => None } },
+        Err(_) => Reply::Failed,
+    };
+    let ghost request = Request { kind: RequestKind::Read, txn: 0,
+        keys: Set::empty().insert(key as int), timestamp: snapshot as int };
+    let ghost closed = certificate::command(c,request,s,store.view(),Seq::empty(),false,
+        reads,Seq::empty(),Some(reply),seq![s,after],seq![action]);
     (result,Ghost(closed))
 }
 

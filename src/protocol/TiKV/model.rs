@@ -163,7 +163,9 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
             s.snapshots.contains(r) && s.lower.dom().contains(t) && (
                 s.abort_auth.contains(t)
                 || (s.commit_auth.dom().contains(t) && s.commit_auth[t] > r)
-                || (pending(s, t) && owns(s, t, c[t].primary) && s.lower[t] > r)),
+                // A sent pushed-floor reply remains usable after the primary
+                // decides. The lower bound never decreases or disappears.
+                || s.lower[t] > r),
         Action::ReadKey { read } => s.snapshots.contains(read.ts)
             && readable(c, s, read) && local_latest(c, s, read),
         Action::ReadThrough { read } => s.snapshots.contains(read.ts)

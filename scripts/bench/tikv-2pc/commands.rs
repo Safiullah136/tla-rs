@@ -198,6 +198,33 @@ fn lost_reply_and_delete_read_through() {
     println!("ok lost primary reply, authentic status, Delete read-through and lazy installation");
 }
 
+fn collected_epoch_point_reads() {
+    let mut store = Store::new();
+    let cm = ConcurrencyManager::new(0);
+    assert!(prepare(&mut store,&cm,props(5,1,0),vec![put(1,100,false),put(2,101,false)]).publish);
+    assert!(commit(&mut store,&cm,5,vec![1,2],10).publish);
+    let deletion = Mutation { key: 1, kind: MutationKind::Delete,
+        value: 0, short: true, assertion: Assertion::None };
+    assert!(prepare(&mut store,&cm,props(15,1,0),vec![deletion,put(2,200,false)]).publish);
+    assert!(commit(&mut store,&cm,15,vec![1,2],20).publish);
+    let removed = certified::run_gc(&mut store,cm.clone_handle(),1,20,9,
+        g(),g(),g(),g(),g()).0;
+    assert!(removed.is_completed && removed.found_versions == 2 && removed.deleted_versions == 2);
+    assert!(store.get_write(1,10).is_none() && store.get_write(1,20).is_none());
+    assert!(store.get_value(1,5).is_none());
+    let kept = certified::run_gc(&mut store,cm.clone_handle(),2,20,9,
+        g(),g(),g(),g(),g()).0;
+    assert!(kept.is_completed && kept.found_versions == 2 && kept.deleted_versions == 1);
+    assert!(store.get_value(2,5).is_none() && store.get_value(2,15) == Some(200));
+    let absent = certified::run_get_after_gc(&store,1,20,&vec![],&vec![],false,false,
+        g(),g(),g(),g(),g()).0;
+    assert!(matches!(absent,Ok(None)));
+    let present = certified::run_get_after_gc(&store,2,20,&vec![],&vec![],true,false,
+        g(),g(),g(),g(),g()).0;
+    assert!(matches!(present,Ok(Some(entry)) if entry.value == 200 && entry.commit_ts == Some(20)));
+    println!("ok certified GC publication, collected Delete, long-value ownership and post-GC reads");
+}
+
 fn main() {
     discarded_prewrite_and_shared_cm();
     error_precedence_and_old_values();
@@ -206,5 +233,6 @@ fn main() {
     cancellation_and_rollback_cleanup();
     heterogeneous_resolve_and_status_edges();
     lost_reply_and_delete_read_through();
-    println!("PASS 7 adversarial command histories through actual decoded handlers/application");
+    collected_epoch_point_reads();
+    println!("PASS 8 adversarial command histories through actual decoded handlers/application");
 }

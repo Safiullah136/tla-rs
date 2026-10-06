@@ -8,7 +8,7 @@ use super::storage::{Physical, Modify, Kind, empty, edit};
 
 verus! {
 
-pub enum RequestKind { Prewrite, Commit, Cleanup, Rollback, CheckStatus, Resolve, Read }
+pub enum RequestKind { Prewrite, Commit, Cleanup, Rollback, CheckStatus, Resolve, Read, Gc }
 pub struct Request {
     pub kind: RequestKind,
     pub txn: int,

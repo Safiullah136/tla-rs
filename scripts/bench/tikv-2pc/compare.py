@@ -18,6 +18,18 @@ prewrite-after-rollback commit-after-rollback min-commit min-future-read
 min-expired min-valid neutral-lock neutral-pending neutral-commit
 neutral-committed empty-value empty-commit empty-read max-short max-short-commit
 max-short-read'''.split()
+ADVERSARIAL_ACTIONS = '''receipt-old receipt-old-commit receipt-primary receipt-secondary
+receipt-push receipt-primary-decided delayed-reply-after-commit wrong-snapshot-still-locked
+wrong-snapshot-authentic-access receipt-secondary-decided abort-receipt-primary
+abort-receipt-secondary abort-receipt-push abort-receipt-decided delayed-reply-after-abort
+abort-receipt-secondary-clean gc-old-long gc-old-commit gc-delete gc-delete-commit
+gc-live-neutral gc-target-collected gc-neutral-after-target-removal gc-missing-target-read
+gc-active-old-long gc-active-old-commit gc-active-delete gc-active-delete-commit
+gc-active-long gc-active-payload-preserved gc-active-commit gc-active-value-read
+gc-cutoff-delete gc-cutoff-delete-commit gc-cutoff-first gc-cutoff-tombstone-read
+gc-cutoff-second gc-cutoff-completed-read gc-eof-limit-delete gc-eof-limit-delete-commit
+gc-eof-limit-complete gc-eof-limit-read retired-primary-rollback retired-primary-gc
+retired-primary-late-prewrite retired-primary-late-commit retired-primary-visible'''.split()
 KINDS = {ord('P'): 'Put', ord('D'): 'Delete', ord('L'): 'Lock', ord('R'): 'Rollback'}
 
 
@@ -118,7 +130,7 @@ def native_record(cf, encoded_key, encoded_value):
             f' last-change={change} gc-fence={fence} txn-source={source}')
 
 
-def normalize(path, native):
+def normalize(path, native, actions):
     lines = pathlib.Path(path).read_text().splitlines()
     prefix = 'reference ' if native else 'port '
     headers = [i for i, line in enumerate(lines) if line.startswith(prefix)]
@@ -174,11 +186,11 @@ def normalize(path, native):
                     f'{path}: unexpected trace line {line!r}')
             result.append(line)
     require(pending_record is None, 'native decoded record missing at EOF')
-    validate(result, str(path))
+    validate(result, str(path), actions)
     return result, legacy
 
 
-def validate(lines, label):
+def validate(lines, label, actions):
     """Reject empty, truncated, duplicated or structurally reordered captures."""
     pos = 0
 
@@ -199,7 +211,7 @@ def validate(lines, label):
             for _ in range(count):
                 take(f'decoded-{cf} ')
 
-    for name in ACTIONS:
+    for name in actions:
         action = take(f'action {name} ')
         take('result ')
         if ' si-read ' in action:
@@ -228,9 +240,11 @@ def main():
     parser.add_argument('native', help='captured native reference stdout')
     parser.add_argument('port', help='captured executable port stdout')
     parser.add_argument('--decoded-dir', type=pathlib.Path, help='save canonical traces for inspection')
+    parser.add_argument('--suite', choices=('classic', 'adversarial'), default='classic')
     args = parser.parse_args()
-    native, legacy = normalize(args.native, True)
-    port, _ = normalize(args.port, False)
+    actions = ADVERSARIAL_ACTIONS if args.suite == 'adversarial' else ACTIONS
+    native, legacy = normalize(args.native, True, actions)
+    port, _ = normalize(args.port, False, actions)
     if args.decoded_dir:
         args.decoded_dir.mkdir(parents=True, exist_ok=True)
         (args.decoded_dir / 'native.decoded').write_text('\n'.join(native) + '\n')
@@ -243,7 +257,7 @@ def main():
             native, port, fromfile='native decoded', tofile='port decoded', lineterm=''))
         print('FAIL: native/port semantic trace mismatch', file=sys.stderr)
         return 1
-    print(f'PASS: {len(ACTIONS)} actions, {len(native)} ordered semantic lines identical; native raw bytes retained only in native capture.')
+    print(f'PASS: {len(actions)} actions, {len(native)} ordered semantic lines identical; native raw bytes retained only in native capture.')
     return 0
 
 

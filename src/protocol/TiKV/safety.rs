@@ -345,6 +345,33 @@ pub proof fn step_reads(c: Config, s: State, a: Action)
     }
 }
 
+/// Begin cannot reuse a started transaction, and PushMin only raises its bound.
+/// Every other action (including decision, reticketing and rollback-history
+/// collapse represented by late secondary prewrite) retains the bound verbatim.
+pub proof fn step_lower_bound(c: Config, s: State, a: Action, t: int)
+    requires config_ok(c), inv(c, s), enabled(c, s, a), s.lower.dom().contains(t),
+    ensures apply(c, s, a).lower.dom().contains(t),
+        apply(c, s, a).lower[t] >= s.lower[t],
+{
+    match a {
+        Action::Begin { txn } => {
+            assert(t <= s.clock < txn);
+            assert(t != txn);
+        },
+        Action::PushMin { txn, lower } => {
+            if txn == t { assert(lower >= s.lower[t]); }
+        },
+        _ => {},
+    }
+}
+
+/// A durable floor excludes a visible commit even after the primary disappears.
+pub proof fn lower_bound_excludes(c: Config, s: State, t: int, snapshot: int)
+    requires config_ok(c), inv(c, s), s.lower.dom().contains(t), s.lower[t] > snapshot,
+    ensures s.commits.dom().contains(t) ==> s.commits[t] > snapshot,
+        forall|key: int| !visible(c, s, snapshot, key, t),
+{}
+
 pub proof fn step_authority(c: Config, s: State, a: Action)
     requires config_ok(c), inv(c, s), enabled(c, s, a),
     ensures authority_sound(apply(c, s, a)),
@@ -356,6 +383,7 @@ pub proof fn step_authority(c: Config, s: State, a: Action)
         if s.bypass.contains(p) {
             assert(s.lower.dom().contains(p.0));
             assert(p.0 <= s.clock);
+            step_lower_bound(c, s, a, p.0);
         }
     }
 }

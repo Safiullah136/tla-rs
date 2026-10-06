@@ -10,6 +10,13 @@ use tikv::storage::txn::{self, cleanup, commit, prewrite, CommitKind,
     SnapshotStore, Store, TransactionKind, TransactionProperties};
 use tikv_kv::{Engine, Iterator, Modify, RocksEngine, Snapshot, Statistics, WriteData};
 use txn_types::{Key, Lock, Mutation, TimeStamp, TsSet, WriteRef, WriteType};
+use tikv::storage::txn::commands::{CheckTxnStatus, WriteCommand, WriteContext};
+use tikv::storage::txn::txn_status_cache::TxnStatusCache;
+use tikv::storage::lock_manager::MockLockManager;
+use tikv::storage::{ProcessResult, TxnStatus};
+use tikv_util::deadline::Deadline;
+use std::sync::Arc;
+use std::time::Duration;
 
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -78,7 +85,9 @@ fn state(engine: &mut RocksEngine, phase: &str) {
     }
 }
 fn apply(engine: &mut RocksEngine, txn: MvccTxn, ok: bool) {
-    let modifies = txn.into_modifies();
+    apply_modifies(engine, txn.into_modifies(), ok);
+}
+fn apply_modifies(engine: &mut RocksEngine, modifies: Vec<Modify>, ok: bool) {
     println!("staged count={}", modifies.len());
     for (i, m) in modifies.iter().enumerate() {
         match m {
@@ -113,15 +122,21 @@ fn apply(engine: &mut RocksEngine, txn: MvccTxn, ok: bool) {
 }
 fn prepare(engine: &mut RocksEngine, label: &str, raw: &[u8], primary: &[u8],
            start: u64, min: u64, value: Option<&[u8]>) {
+    prepare_kind(engine,label,raw,primary,start,min,value,false);
+}
+fn prepare_kind(engine: &mut RocksEngine, label: &str, raw: &[u8], primary: &[u8],
+                start: u64, min: u64, value: Option<&[u8]>, delete: bool) {
     println!("action {label} prewrite key={} primary={} start={start} min={min} value={}",
         hex(raw), hex(primary), opt_hex(value));
     let ts = TimeStamp::new(start);
     let snapshot = engine.snapshot(Default::default()).unwrap();
     let mut reader = SnapshotReader::new(ts, snapshot, true);
     let mut txn = MvccTxn::new(ts, ConcurrencyManager::new(ts));
-    let mutation = match value {
-        Some(v) => Mutation::Put((Key::from_raw(raw), v.to_vec()), Assertion::None),
-        None => Mutation::Lock(Key::from_raw(raw), Assertion::None),
+    let mutation = if delete { Mutation::Delete(Key::from_raw(raw), Assertion::None) } else {
+        match value {
+            Some(v) => Mutation::Put((Key::from_raw(raw), v.to_vec()), Assertion::None),
+            None => Mutation::Lock(Key::from_raw(raw), Assertion::None),
+        }
     };
     let res = prewrite(&mut txn, &mut reader, &TransactionProperties {
         start_ts: ts, kind: TransactionKind::Optimistic(false), commit_kind: CommitKind::TwoPc,
@@ -156,10 +171,18 @@ fn decide(engine: &mut RocksEngine, label: &str, raw: &[u8], start: u64, end: Op
     apply(engine, txn, res.is_ok());
 }
 fn read_si(engine: &mut RocksEngine, label: &str, raw: &[u8], ts: u64, access: Vec<u64>) {
-    println!("action {label} si-read key={} ts={ts} access={access:?}", hex(raw));
+    read_bypass(engine,label,raw,ts,vec![],access);
+}
+fn read_bypass(engine: &mut RocksEngine, label: &str, raw: &[u8], ts: u64,
+               bypass: Vec<u64>, access: Vec<u64>) {
+    if bypass.is_empty() {
+        println!("action {label} si-read key={} ts={ts} access={access:?}", hex(raw));
+    } else {
+        println!("action {label} si-read key={} ts={ts} access={access:?} bypass={bypass:?}", hex(raw));
+    }
     let snapshot = engine.snapshot(Default::default()).unwrap();
     let store = SnapshotStore::new(snapshot, ts.into(), IsolationLevel::Si, true,
-        TsSet::default(), TsSet::from_u64s(access), false);
+        TsSet::from_u64s(bypass), TsSet::from_u64s(access), false);
     match store.get(&Key::from_raw(raw), &mut Statistics::default()) {
         Ok(Some(v)) => println!("result value={}", hex(&v)),
         Ok(None) => println!("result absent"),
@@ -171,6 +194,7 @@ fn read_si(engine: &mut RocksEngine, label: &str, raw: &[u8], ts: u64, access: V
 }
 fn main() {
     println!("reference pin=a1fdd6a59bb9c8a282c15677e1894501a52425cf engine=upstream-rocksdb durability=applied-engine bytes=upstream-exact decoded=projection");
+    if std::env::args().any(|arg| arg == "--adversarial") { return adversarial(); }
     // Uses pinned DbConfig CF options, including the write-CF timestamp-suffix
     // prefix extractor required by PointGetter's prefix seeks.
     let mut e = TestEngineBuilder::new().build().unwrap();
@@ -215,4 +239,139 @@ fn main() {
     prepare(&mut e, "max-short", b"h", b"h", 100, 0, Some(&[b'y'; 255]));
     decide(&mut e, "max-short-commit", b"h", 100, Some(110));
     read_si(&mut e, "max-short-read", b"h", 110, vec![]);
+}
+
+fn collect(engine: &mut RocksEngine, label: &str, raw: &[u8], safe: u64) -> mvcc::GcInfo {
+    println!("action {label} gc key={} safe={safe}", hex(raw));
+    let snapshot = engine.snapshot(Default::default()).unwrap();
+    let mut reader = mvcc::MvccReader::new(snapshot, None, true);
+    let mut txn = MvccTxn::new(TimeStamp::zero(), ConcurrencyManager::new(safe.into()));
+    let info = txn::gc(&mut txn, &mut reader, Key::from_raw(raw), safe.into()).unwrap();
+    println!("result gc found={} deleted={} completed={} bytes={}",
+        info.found_versions, info.deleted_versions, info.is_completed, txn.write_size());
+    drop(reader);
+    apply(engine, txn, true);
+    info
+}
+
+fn push_status(engine: &mut RocksEngine, label: &str, raw: &[u8],
+               start: u64, caller: u64) -> u64 {
+    println!("action {label} status key={} start={start} caller={caller}", hex(raw));
+    let snapshot = engine.snapshot(Default::default()).unwrap();
+    let command = CheckTxnStatus {
+        ctx: Context::default(), primary_key: Key::from_raw(raw), lock_ts: start.into(),
+        caller_start_ts: caller.into(), current_ts: caller.into(),
+        rollback_if_not_exist: false, force_sync_commit: false,
+        resolving_pessimistic_lock: false, verify_is_primary: true,
+        deadline: Deadline::from_now(Duration::from_secs(60)),
+    };
+    let result = command.process_write(snapshot, WriteContext {
+        lock_mgr: &MockLockManager::new(), concurrency_manager: ConcurrencyManager::new(caller.into()),
+        extra_op: Default::default(), statistics: &mut Statistics::default(),
+        async_apply_prewrite: false, raw_ext: None,
+        txn_status_cache: Arc::new(TxnStatusCache::new_for_test()),
+    }).unwrap();
+    let floor = match result.pr {
+        ProcessResult::TxnStatus { txn_status: TxnStatus::Uncommitted { lock, min_commit_ts_pushed } } => {
+            assert!(min_commit_ts_pushed);
+            assert_eq!(lock.ts.into_inner(), start);
+            println!("result uncommitted start={} minimum={} pushed={min_commit_ts_pushed}",
+                lock.ts.into_inner(), lock.min_commit_ts.into_inner());
+            lock.min_commit_ts.into_inner()
+        },
+        other => panic!("expected pushed primary reply: {other:?}"),
+    };
+    apply_modifies(engine, result.to_be_write.modifies, true);
+    floor
+}
+
+// Build the cutoff history through the original actions, not injected CF bytes.
+fn seed_put(engine: &mut RocksEngine, raw: &[u8], start: u64, end: u64) {
+    let ts = TimeStamp::new(start);
+    let snapshot = engine.snapshot(Default::default()).unwrap();
+    let mut reader = SnapshotReader::new(ts, snapshot, true);
+    let mut txn = MvccTxn::new(ts, ConcurrencyManager::new(ts));
+    prewrite(&mut txn, &mut reader, &TransactionProperties {
+        start_ts: ts, kind: TransactionKind::Optimistic(false), commit_kind: CommitKind::TwoPc,
+        primary: raw, txn_size: 2, lock_ttl: 0, min_commit_ts: TimeStamp::zero(),
+        need_old_value: false, is_retry_request: false, assertion_level: AssertionLevel::Off,
+        txn_source: 0,
+    }, Mutation::Put((Key::from_raw(raw), b"v".to_vec()), Assertion::None),
+       &None, SkipPessimisticCheck, None).unwrap();
+    drop(reader);
+    engine.write(&Context::default(), WriteData::from_modifies(txn.into_modifies())).unwrap();
+    let snapshot = engine.snapshot(Default::default()).unwrap();
+    let mut reader = SnapshotReader::new(ts, snapshot, true);
+    let mut txn = MvccTxn::new(ts, ConcurrencyManager::new(ts));
+    commit(&mut txn, &mut reader, Key::from_raw(raw), end.into()).unwrap();
+    drop(reader);
+    engine.write(&Context::default(), WriteData::from_modifies(txn.into_modifies())).unwrap();
+}
+
+fn adversarial() {
+    let mut e = TestEngineBuilder::new().build().unwrap();
+    prepare(&mut e,"receipt-old",b"s",b"s",10,0,Some(b"v"));
+    decide(&mut e,"receipt-old-commit",b"s",10,Some(20));
+    prepare(&mut e,"receipt-primary",b"p",b"p",120,130,Some(b"m"));
+    prepare(&mut e,"receipt-secondary",b"s",b"p",120,130,Some(&[b'x';256]));
+    let floor = push_status(&mut e,"receipt-push",b"p",120,140);
+    assert_eq!(floor,141);
+    decide(&mut e,"receipt-primary-decided",b"p",120,Some(200));
+    read_bypass(&mut e,"delayed-reply-after-commit",b"s",140,vec![120],vec![]);
+    read_si(&mut e,"wrong-snapshot-still-locked",b"s",210,vec![]);
+    read_si(&mut e,"wrong-snapshot-authentic-access",b"s",210,vec![120]);
+    decide(&mut e,"receipt-secondary-decided",b"s",120,Some(200));
+    prepare(&mut e,"abort-receipt-primary",b"p",b"p",220,230,Some(b"m"));
+    prepare(&mut e,"abort-receipt-secondary",b"s",b"p",220,230,Some(b"m"));
+    assert_eq!(push_status(&mut e,"abort-receipt-push",b"p",220,240),241);
+    decide(&mut e,"abort-receipt-decided",b"p",220,None);
+    read_bypass(&mut e,"delayed-reply-after-abort",b"s",240,vec![220],vec![]);
+    decide(&mut e,"abort-receipt-secondary-clean",b"s",220,None);
+
+    let mut e = TestEngineBuilder::new().build().unwrap();
+    prepare(&mut e,"gc-old-long",b"d",b"d",5,0,Some(&[b'x';256]));
+    decide(&mut e,"gc-old-commit",b"d",5,Some(10));
+    prepare_kind(&mut e,"gc-delete",b"d",b"d",15,0,None,true);
+    decide(&mut e,"gc-delete-commit",b"d",15,Some(20));
+    prepare(&mut e,"gc-live-neutral",b"d",b"d",25,0,None);
+    let info = collect(&mut e,"gc-target-collected",b"d",20);
+    assert!(info.is_completed && info.deleted_versions == 2);
+    decide(&mut e,"gc-neutral-after-target-removal",b"d",25,Some(30));
+    read_si(&mut e,"gc-missing-target-read",b"d",35,vec![]);
+
+    prepare(&mut e,"gc-active-old-long",b"g",b"g",5,0,Some(&[b'x';256]));
+    decide(&mut e,"gc-active-old-commit",b"g",5,Some(10));
+    prepare_kind(&mut e,"gc-active-delete",b"g",b"g",15,0,None,true);
+    decide(&mut e,"gc-active-delete-commit",b"g",15,Some(20));
+    prepare(&mut e,"gc-active-long",b"g",b"g",25,0,Some(&[b'x';256]));
+    collect(&mut e,"gc-active-payload-preserved",b"g",20);
+    decide(&mut e,"gc-active-commit",b"g",25,Some(40));
+    read_si(&mut e,"gc-active-value-read",b"g",45,vec![]);
+
+    let mut e = TestEngineBuilder::new().build().unwrap();
+    for i in 0..1600 { seed_put(&mut e,b"g",2*i+1,2*i+2); }
+    prepare_kind(&mut e,"gc-cutoff-delete",b"g",b"g",3201,0,None,true);
+    decide(&mut e,"gc-cutoff-delete-commit",b"g",3201,Some(3202));
+    let first = collect(&mut e,"gc-cutoff-first",b"g",3202);
+    assert!(!first.is_completed && first.found_versions == 1492 && first.deleted_versions == 1490);
+    read_si(&mut e,"gc-cutoff-tombstone-read",b"g",3500,vec![]);
+    let second = collect(&mut e,"gc-cutoff-second",b"g",3202);
+    assert!(second.is_completed && second.found_versions == 111 && second.deleted_versions == 111);
+    read_si(&mut e,"gc-cutoff-completed-read",b"g",3500,vec![]);
+
+    let mut e = TestEngineBuilder::new().build().unwrap();
+    for i in 0..1490 { seed_put(&mut e,b"g",2*i+1,2*i+2); }
+    prepare_kind(&mut e,"gc-eof-limit-delete",b"g",b"g",2981,0,None,true);
+    decide(&mut e,"gc-eof-limit-delete-commit",b"g",2981,Some(2982));
+    let info = collect(&mut e,"gc-eof-limit-complete",b"g",2982);
+    assert!(info.is_completed && info.found_versions == 1491 && info.deleted_versions == 1491);
+    read_si(&mut e,"gc-eof-limit-read",b"g",3500,vec![]);
+
+    // Local retirement counterexample; not claimed admissible in deployed TiDB.
+    let mut e = TestEngineBuilder::new().build().unwrap();
+    decide(&mut e,"retired-primary-rollback",b"r",30,None);
+    collect(&mut e,"retired-primary-gc",b"r",40);
+    prepare(&mut e,"retired-primary-late-prewrite",b"r",b"r",30,0,Some(b"r"));
+    decide(&mut e,"retired-primary-late-commit",b"r",30,Some(50));
+    read_si(&mut e,"retired-primary-visible",b"r",60,vec![]);
 }

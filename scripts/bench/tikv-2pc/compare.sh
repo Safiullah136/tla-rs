@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run exact decoded conformance, not byte-codec verification or a Verus proof.
 # Usage: compare.sh [--native captured-native.txt] [--port captured-port.txt]
-#                   [--out directory] [-- reference.sh/cargo-run arguments]
+#                   [--out directory] [--adversarial] [-- reference.sh/cargo-run arguments]
 # Example: CMAKE=/usr/bin/cmake CXXFLAGS='-include cstdint' \
 #          ./compare.sh -- --offline
 # VERUS selects the port compiler; all native CMAKE/CXXFLAGS/CARGO_TARGET_DIR,
@@ -12,8 +12,10 @@ verus=${VERUS:-verus}
 out="$here/out/compare"
 native=''
 port=''
+suite=classic
+run_args=()
 usage() {
-    printf '%s\n' 'Usage: compare.sh [--native FILE] [--port FILE] [--out DIR] [-- reference.sh/cargo-run arguments]'
+    printf '%s\n' 'Usage: compare.sh [--native FILE] [--port FILE] [--out DIR] [--adversarial] [-- reference.sh/cargo-run arguments]'
 }
 while (($#)); do
     case "$1" in
@@ -25,6 +27,7 @@ while (($#)); do
                 --out) out=$2 ;;
             esac
             shift 2 ;;
+        --adversarial) suite=adversarial; run_args=(--adversarial); shift ;;
         --) shift; break ;;
         --help|-h) usage; exit 0 ;;
         *) printf 'Unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
@@ -33,7 +36,11 @@ done
 mkdir -p -- "$out"
 if [[ -z "$native" ]]; then
     native="$out/native.txt"
-    bash "$here/reference.sh" "$@" > "$native"
+    if [[ $suite == adversarial ]]; then
+        bash "$here/reference.sh" "$@" -- "${run_args[@]}" > "$native"
+    else
+        bash "$here/reference.sh" "$@" > "$native"
+    fi
 elif (($#)); then
     echo 'Native output supplied: trailing reference arguments would be ignored; refusing.' >&2
     exit 2
@@ -41,6 +48,6 @@ fi
 if [[ -z "$port" ]]; then
     port="$out/port.txt"
     "$verus" "$here/port.rs" --edition=2021 --compile --no-verify -C opt-level=2 -o "$out/port"
-    "$out/port" > "$port"
+    "$out/port" "${run_args[@]}" > "$port"
 fi
-python3 "$here/compare.py" "$native" "$port" --decoded-dir "$out"
+python3 "$here/compare.py" "$native" "$port" --decoded-dir "$out" --suite "$suite"

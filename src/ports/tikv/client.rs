@@ -37,7 +37,9 @@ pub open spec fn admitted(c: m::Config, s: m::State, input: Input) -> bool {
             &&& s.snapshots.contains(r) && s.lower.dom().contains(t)
             &&& s.abort_auth.contains(t)
                 || (s.commit_auth.dom().contains(t) && s.commit_auth[t] > r)
-                || (m::pending(s,t) && m::owns(s,t,c[t].primary) && s.lower[t] > r)
+                // receipt::delayed_admission derives this durable branch from
+                // the original reply, not a fresh pending-primary observation.
+                || s.lower[t] > r
         },
     }
 }

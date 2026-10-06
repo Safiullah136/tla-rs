@@ -160,7 +160,9 @@ not automatically a proof of this TiKV storage integration.
   Do not label this all TiDB reads. Liveness and serializability are not the target.
 - Retention: protected primary rollback survives ordinary collapse, **not GC**
   (`actions/gc.rs:99-119`). Retain logical outcome history and prove concrete conflict fences,
-  plus admission/retirement rules for old snapshots and delayed RPCs.
+  plus admission/retirement rules for old snapshots and delayed RPCs. `model-plan.md` §8 proves
+  key-mode GC point-read preservation and records a native old-RPC replay after rollback GC;
+  the latter bypasses TiDB's retirement lifecycle and is not a confirmed production bug.
 
 The source-only TLA model also needs hardening: it folds responses into server actions, contains
 `commiting` versus `committing` in its retry stage, and has optimistic resolution coverage gaps.

@@ -190,6 +190,10 @@ pub proof fn strip_prepare(p: Physical, props: TransactionProperties, mutation: 
                 && prewrite::success_effect(p,Seq::empty(),delta,props,mutation,value),
         },
 {
+    hide(prewrite::versions_conflict_free);
+    hide(prewrite::observed_constraint);
+    hide(prewrite::success_observation);
+    hide(prewrite::preparation_change);
     if result.is_err() || p.locks.contains_key(mutation.key) { Seq::empty() }
     else { prewrite::fresh_mods(props,mutation,prewrite::preparation_change(p,props,mutation.key)) }
 }

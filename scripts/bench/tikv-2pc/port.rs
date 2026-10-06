@@ -7,9 +7,9 @@ pub mod tikv_port;
 pub mod protocol { pub use crate::tikv_protocol as TiKV; }
 pub mod ports { pub use crate::tikv_port as tikv; }
 
-use ports::tikv::{decision, prewrite, reader};
+use ports::tikv::{commands, decision, gc, prewrite, reader};
 use ports::tikv::storage::{ConcurrencyManager, Kind, LastChange, Lock, Modify, MvccTxn, Store, Write};
-use ports::tikv::types::{Assertion, AssertionLevel, Error, Mutation, MutationKind, TransactionProperties};
+use ports::tikv::types::{Assertion, AssertionLevel, Error, Mutation, MutationKind, TransactionProperties, TxnStatus};
 
 // Exact injective fixture table: these are decoded identities, not encodings.
 // 0 is empty, 1 is the protected-rollback marker b"p".
@@ -70,8 +70,8 @@ fn category(e: Error) -> &'static str {
 }
 // Every stage is checked against this finite observation domain. Keys ascend;
 // timestamps descend, matching TiKV's memcomparable key + descending timestamp.
-const KEYS: &[u64] = &[b'e' as u64, b'h' as u64, b'm' as u64, b'p' as u64, b'r' as u64, b's' as u64];
-const TIMES: &[u64] = &[110, 100, 90, 80, 70, 60, 50, 45, 40, 30, 21, 20, 10];
+const KEYS: &[u64] = &[b'd' as u64, b'e' as u64, b'g' as u64, b'h' as u64, b'm' as u64, b'p' as u64, b'r' as u64, b's' as u64];
+const MAX_FIXTURE_TS: u64 = 4000;
 fn state(store: &Store, phase: &str) {
     println!("state {phase}");
     let mut values = Vec::new();
@@ -79,7 +79,7 @@ fn state(store: &Store, phase: &str) {
     let mut writes = Vec::new();
     for &key in KEYS {
         if let Some(lock) = store.get_lock(key) { locks.push((key, lock)); }
-        for &ts in TIMES {
+        for ts in (1..=MAX_FIXTURE_TS).rev() {
             if let Some(value) = store.get_value(key, ts) { values.push((key, ts, value)); }
             if let Some(write) = store.get_write(key, ts) { writes.push((key, ts, write)); }
         }
@@ -98,7 +98,7 @@ fn stage(index: usize, m: Modify) {
         | Modify::PutValue { key, ts, .. } | Modify::DeleteValue { key, ts } => (key, Some(ts)),
     };
     assert!(KEYS.contains(&key));
-    if let Some(ts) = ts { assert!(TIMES.contains(&ts), "timestamp outside fixture observation domain"); }
+    if let Some(ts) = ts { assert!((1..=MAX_FIXTURE_TS).contains(&ts), "timestamp outside fixture observation domain"); }
     match m {
         Modify::PutLock { key, lock } => {
             println!("decoded-modify index={index} op=put cf=lock"); lock_record(key, lock);
@@ -127,6 +127,10 @@ fn apply(store: &mut Store, txn: MvccTxn, ok: bool) {
     state(store, "after-apply");
 }
 fn prepare(store: &mut Store, label: &str, key: u64, primary: u64, start: u64, min: u64, value: Option<u64>) {
+    prepare_kind(store,label,key,primary,start,min,value,false);
+}
+fn prepare_kind(store: &mut Store, label: &str, key: u64, primary: u64,
+                start: u64, min: u64, value: Option<u64>, delete: bool) {
     println!("action {label} prewrite key={} primary={} start={start} min={min} value={}", key_hex(key), key_hex(primary), opt_hex(value));
     let mut txn = MvccTxn::new(start, ConcurrencyManager::new(start));
     let props = TransactionProperties {
@@ -135,7 +139,7 @@ fn prepare(store: &mut Store, label: &str, key: u64, primary: u64, start: u64, m
         txn_source: 0, skip_constraint_check: false, last_change_enabled: true,
     };
     let mutation = Mutation {
-        key, kind: if value.is_some() { MutationKind::Put } else { MutationKind::Lock },
+        key, kind: if delete { MutationKind::Delete } else if value.is_some() { MutationKind::Put } else { MutationKind::Lock },
         value: value.unwrap_or(0), short: value.map(|v| payload(v).len() <= 255).unwrap_or(false),
         assertion: Assertion::None,
     };
@@ -158,8 +162,16 @@ fn decide(store: &mut Store, label: &str, key: u64, start: u64, end: Option<u64>
     apply(store, txn, res.is_ok());
 }
 fn read_si(store: &Store, label: &str, key: u64, ts: u64, access: Vec<u64>) {
-    println!("action {label} si-read key={} ts={ts} access={access:?}", key_hex(key));
-    match reader::get(store, key, ts, &vec![], &access, false, false) {
+    read_bypass(store,label,key,ts,vec![],access);
+}
+fn read_bypass(store: &Store, label: &str, key: u64, ts: u64,
+               bypass: Vec<u64>, access: Vec<u64>) {
+    if bypass.is_empty() {
+        println!("action {label} si-read key={} ts={ts} access={access:?}", key_hex(key));
+    } else {
+        println!("action {label} si-read key={} ts={ts} access={access:?} bypass={bypass:?}", key_hex(key));
+    }
+    match reader::get(store, key, ts, &bypass, &access, false, false) {
         Ok(Some(v)) => println!("result value={}", value_hex(v.value)),
         Ok(None) => println!("result absent"),
         Err(e) => println!("result {}", category(e)),
@@ -167,6 +179,7 @@ fn read_si(store: &Store, label: &str, key: u64, ts: u64, access: Vec<u64>) {
 }
 fn main() {
     println!("port pin=a1fdd6a59bb9c8a282c15677e1894501a52425cf engine=decoded-store durability=applied-memory bytes=not-implemented decoded=fixture-identities");
+    if std::env::args().any(|arg| arg == "--adversarial") { return adversarial(); }
     let mut e = Store::new();
     prepare(&mut e, "primary", 112, 112, 10, 0, Some(2));
     prepare(&mut e, "secondary-long", 115, 112, 10, 0, Some(3));
@@ -201,4 +214,118 @@ fn main() {
     prepare(&mut e, "max-short", 104, 104, 100, 0, Some(6));
     decide(&mut e, "max-short-commit", 104, 100, Some(110));
     read_si(&e, "max-short-read", 104, 110, vec![]);
+}
+
+fn collect(store: &mut Store, label: &str, key: u64, safe: u64) -> gc::GcInfo {
+    println!("action {label} gc key={} safe={safe}", key_hex(key));
+    let mut txn = MvccTxn::new(0,ConcurrencyManager::new(safe));
+    // Every fixture key is one byte: native memcomparable encoding is nine bytes.
+    let info = gc::collect(&mut txn,store,key,safe,9,0);
+    println!("result gc found={} deleted={} completed={} bytes={}",
+        info.found_versions,info.deleted_versions,info.is_completed,info.write_size);
+    apply(store,txn,true);
+    info
+}
+
+fn push_status(store: &mut Store, label: &str, key: u64, start: u64, caller: u64) -> u64 {
+    println!("action {label} status key={} start={start} caller={caller}", key_hex(key));
+    let mut txn = MvccTxn::new(start,ConcurrencyManager::new(caller));
+    let out = commands::command_check_txn_status(&mut txn,store,key,caller,caller,true,false);
+    let floor = match out.result {
+        Ok((TxnStatus::Uncommitted { lock, min_commit_ts_pushed },_)) => {
+            assert!(min_commit_ts_pushed);
+            assert_eq!(lock.start_ts,start);
+            println!("result uncommitted start={} minimum={} pushed={min_commit_ts_pushed}",
+                lock.start_ts,lock.min_commit_ts);
+            lock.min_commit_ts
+        },
+        _ => panic!("expected pushed primary reply"),
+    };
+    apply(store,txn,out.publish);
+    floor
+}
+
+fn seed_put(store: &mut Store, key: u64, start: u64, end: u64) {
+    let props = TransactionProperties {
+        start_ts: start, primary: key, txn_size: 2, lock_ttl: 0, min_commit_ts: 0,
+        need_old_value: false, is_retry_request: false, assertion_level: AssertionLevel::Off,
+        txn_source: 0, skip_constraint_check: false, last_change_enabled: true,
+    };
+    let mutation = Mutation { key, kind: MutationKind::Put, value: 2, short: true, assertion: Assertion::None };
+    let mut txn = MvccTxn::new(start,ConcurrencyManager::new(start));
+    prewrite::prewrite(&mut txn,store,props,mutation)
+        .unwrap_or_else(|error| panic!("seed prewrite: {}", category(error)));
+    store.apply_atomically(&txn.modifies);
+    let mut txn = MvccTxn::new(start,ConcurrencyManager::new(start));
+    decision::commit(&mut txn,store,key,end)
+        .unwrap_or_else(|error| panic!("seed commit: {}", category(error)));
+    store.apply_atomically(&txn.modifies);
+}
+
+fn adversarial() {
+    let mut e = Store::new();
+    prepare(&mut e,"receipt-old",115,115,10,0,Some(2));
+    decide(&mut e,"receipt-old-commit",115,10,Some(20));
+    prepare(&mut e,"receipt-primary",112,112,120,130,Some(5));
+    prepare(&mut e,"receipt-secondary",115,112,120,130,Some(3));
+    assert_eq!(push_status(&mut e,"receipt-push",112,120,140),141);
+    decide(&mut e,"receipt-primary-decided",112,120,Some(200));
+    read_bypass(&e,"delayed-reply-after-commit",115,140,vec![120],vec![]);
+    read_si(&e,"wrong-snapshot-still-locked",115,210,vec![]);
+    read_si(&e,"wrong-snapshot-authentic-access",115,210,vec![120]);
+    decide(&mut e,"receipt-secondary-decided",115,120,Some(200));
+    prepare(&mut e,"abort-receipt-primary",112,112,220,230,Some(5));
+    prepare(&mut e,"abort-receipt-secondary",115,112,220,230,Some(5));
+    assert_eq!(push_status(&mut e,"abort-receipt-push",112,220,240),241);
+    decide(&mut e,"abort-receipt-decided",112,220,None);
+    read_bypass(&e,"delayed-reply-after-abort",115,240,vec![220],vec![]);
+    decide(&mut e,"abort-receipt-secondary-clean",115,220,None);
+
+    let mut e = Store::new();
+    prepare(&mut e,"gc-old-long",100,100,5,0,Some(3));
+    decide(&mut e,"gc-old-commit",100,5,Some(10));
+    prepare_kind(&mut e,"gc-delete",100,100,15,0,None,true);
+    decide(&mut e,"gc-delete-commit",100,15,Some(20));
+    prepare(&mut e,"gc-live-neutral",100,100,25,0,None);
+    let info = collect(&mut e,"gc-target-collected",100,20);
+    assert!(info.is_completed && info.deleted_versions == 2);
+    decide(&mut e,"gc-neutral-after-target-removal",100,25,Some(30));
+    read_si(&e,"gc-missing-target-read",100,35,vec![]);
+
+    prepare(&mut e,"gc-active-old-long",103,103,5,0,Some(3));
+    decide(&mut e,"gc-active-old-commit",103,5,Some(10));
+    prepare_kind(&mut e,"gc-active-delete",103,103,15,0,None,true);
+    decide(&mut e,"gc-active-delete-commit",103,15,Some(20));
+    prepare(&mut e,"gc-active-long",103,103,25,0,Some(3));
+    collect(&mut e,"gc-active-payload-preserved",103,20);
+    decide(&mut e,"gc-active-commit",103,25,Some(40));
+    read_si(&e,"gc-active-value-read",103,45,vec![]);
+
+    let mut e = Store::new();
+    for i in 0..1600 { seed_put(&mut e,103,2*i+1,2*i+2); }
+    prepare_kind(&mut e,"gc-cutoff-delete",103,103,3201,0,None,true);
+    decide(&mut e,"gc-cutoff-delete-commit",103,3201,Some(3202));
+    let first = collect(&mut e,"gc-cutoff-first",103,3202);
+    assert!(!first.is_completed && first.found_versions == 1492 && first.deleted_versions == 1490);
+    read_si(&e,"gc-cutoff-tombstone-read",103,3500,vec![]);
+    let second = collect(&mut e,"gc-cutoff-second",103,3202);
+    assert!(second.is_completed && second.found_versions == 111 && second.deleted_versions == 111);
+    read_si(&e,"gc-cutoff-completed-read",103,3500,vec![]);
+
+    let mut e = Store::new();
+    for i in 0..1490 { seed_put(&mut e,103,2*i+1,2*i+2); }
+    prepare_kind(&mut e,"gc-eof-limit-delete",103,103,2981,0,None,true);
+    decide(&mut e,"gc-eof-limit-delete-commit",103,2981,Some(2982));
+    let info = collect(&mut e,"gc-eof-limit-complete",103,2982);
+    assert!(info.is_completed && info.found_versions == 1491 && info.deleted_versions == 1491);
+    assert_eq!(info.write_size,32802);
+    read_si(&e,"gc-eof-limit-read",103,3500,vec![]);
+
+    // Local retirement counterexample; this intentionally bypasses client expiry.
+    let mut e = Store::new();
+    decide(&mut e,"retired-primary-rollback",114,30,None);
+    collect(&mut e,"retired-primary-gc",114,40);
+    prepare(&mut e,"retired-primary-late-prewrite",114,114,30,0,Some(4));
+    decide(&mut e,"retired-primary-late-commit",114,30,Some(50));
+    read_si(&e,"retired-primary-visible",114,60,vec![]);
 }
