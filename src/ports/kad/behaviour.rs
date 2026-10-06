@@ -446,6 +446,9 @@ impl Config {
     /// as "never expires" (KAD-06, failure-log #4).
     pub closed spec fn kg13(&self) -> bool { self.record_ttl is Some }
 
+    /// [port, K3, KG14] The gate excludes a zero pending timeout (failure-log #10).
+    pub closed spec fn kg14(&self) -> bool { self.kbucket_config.kg14() }
+
     /// [port, K2] What `Behaviour::with_config` needs of its configuration. The setters do not ensure it
     /// (KAD-11, KAD-12, KAD-13): this is a precondition on the caller of the public API.
     pub closed spec fn wf(&self) -> bool {
@@ -750,6 +753,7 @@ where
             store.providers_view() == Map::<(spec::Key, spec::PeerId), ProviderRecord>::empty(),
             store.owner_rank() == peer_rank(id), // [port, K3] the store is the local node's
             config.kg13(), // [port, K3] gate: a local record TTL is configured (KG13, KAD-06)
+            config.kg14(), // [port, K3] gate: a positive pending timeout (KG14, failure-log #10)
         ensures r.wf(), r.inv(),
     {
         let local_key = kbucket::Key::from(id);
@@ -876,6 +880,92 @@ where
         })
     }
 
+    /// [port, K3, I] Logs a lookup through the entry API since the log replayed to `v0` over the table `t0`: bucket
+    /// `i`'s maintenance (it became `mid` at the reading `g`), then the entry's change as `step` (the bucket became
+    /// what it now is, the application's peers `man`). Ghost state only; restores the invariant.
+    fn log_lookup(&mut self, Ghost(log0): Ghost<Seq<gl::Entry>>, Ghost(t0): Ghost<KBucketsTable<kbucket::Key<PeerId>, Addresses>>,
+        Ghost(v0): Ghost<snode::Node>, Ghost(i): Ghost<nat>, Ghost(mid): Ghost<spec::Bucket>, Ghost(g): Ghost<nat>,
+        Ghost(man): Ghost<Set<spec::PeerId>>, Ghost(step): Ghost<snode::Step>)
+        requires
+            // the invariant when the lookup started
+            gl::log_inv(old(self).gcfg@, old(self).gid(), log0), gl::fully_closed(log0),
+            gl::replay(old(self).gid(), log0) == v0,
+            v0.table == table_of(old(self).gtouched@, t0), v0.manual == old(self).gmanual@,
+            table_inv(t0, old(self).gtouched@, old(self).gid(), old(self).gcfg@),
+            old(self).node_view() == (snode::Node { table: table_of(old(self).gtouched@, old(self).kbuckets), ..v0 }),
+            old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
+            old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
+            // the lookup and the entry's change
+            i < 256,
+            crate::ports::kad::table_log::maint(t0.bucket_view(i as int), mid, g, t0.spec_bucket_size()),
+            old(self).kbuckets.bucket_at(i as int).wf(),
+            kbucket::placed(old(self).kbuckets.bucket_view(i as int), old(self).gid(), i),
+            old(self).kbuckets.bucket_at(i as int).cap() == t0.spec_bucket_size(),
+            (old(self).kbuckets.bucket_at(i as int).wf()
+                && kbucket::placed(old(self).kbuckets.bucket_view(i as int), t0.local_rank(), i)
+                && old(self).kbuckets.bucket_at(i as int).cap() == t0.spec_bucket_size()) ==> old(self).kbuckets.table_wf(),
+            old(self).kbuckets.local_rank() == t0.local_rank(),
+            old(self).kbuckets.spec_bucket_size() == t0.spec_bucket_size(),
+            old(self).kbuckets.spec_local_key() == t0.spec_local_key(),
+            forall|j: int| 0 <= j < 256 && j != i ==> #[trigger] old(self).kbuckets.bucket_view(j) == t0.bucket_view(j),
+            !(old(self).kbuckets.bucket_view(i as int) == mid && man == v0.manual) ==> snode::node_step(old(self).gcfg@,
+                old(self).gnow@, crate::ports::kad::table_log::with_bucket(v0, i, mid),
+                snode::Node { manual: man, ..crate::protocol::Kademlia::routing::set_bkt(
+                    crate::ports::kad::table_log::with_bucket(v0, i, mid), i, old(self).kbuckets.bucket_view(i as int)) },
+                None, Set::<spec::Packet>::empty(), step),
+        ensures
+            self.inv(),
+            *self == (Behaviour { glog: self.glog, gtouched: self.gtouched, gmanual: self.gmanual, ..*old(self) }),
+    {
+        let ghost fin = self.kbuckets.bucket_view(i as int);
+        proof {
+            reveal(table_inv);
+            lemma_entry_log(self.gcfg@, self.gid(), log0, self.gtouched@, t0, self.kbuckets, i, mid, g, fin, man, self.gnow@, step);
+        }
+        self.glog = Ghost(entry_log(self.gid(), log0, i, mid, g, fin, man, self.gnow@, step));
+        self.gtouched = Ghost(gl::replay(self.gid(), self.glog@).table.dom());
+        self.gmanual = Ghost(man);
+        proof {
+            reveal(table_inv);
+            assert(table_inv(self.kbuckets, self.gtouched@, self.gid(), self.gcfg@));
+            assert(self.node_view() == (snode::Node { table: table_of(self.gtouched@, self.kbuckets), manual: man, ..v0 }));
+        }
+    }
+
+    /// [port, K3, I] Logs what a walk over the buckets did since the log replayed to `v0` over the table `t0` (each
+    /// bucket applied its pending candidate at most): one maintenance segment per changed bucket. Ghost state only;
+    /// restores the invariant.
+    fn log_maint(&mut self, Ghost(log0): Ghost<Seq<gl::Entry>>, Ghost(t0): Ghost<KBucketsTable<kbucket::Key<PeerId>, Addresses>>,
+        Ghost(v0): Ghost<snode::Node>)
+        requires
+            gl::log_inv(old(self).gcfg@, old(self).gid(), log0), gl::fully_closed(log0),
+            gl::replay(old(self).gid(), log0) == v0,
+            v0.table == table_of(old(self).gtouched@, t0),
+            table_inv(t0, old(self).gtouched@, old(self).gid(), old(self).gcfg@),
+            old(self).node_view() == (snode::Node { table: table_of(old(self).gtouched@, old(self).kbuckets), ..v0 }),
+            old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
+            old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
+            old(self).kbuckets.spec_local_key() == t0.spec_local_key(),
+            old(self).kbuckets.spec_bucket_size() == t0.spec_bucket_size(),
+            old(self).kbuckets.num_buckets() == t0.num_buckets(),
+            forall|j: int| 0 <= j < 256 ==> #[trigger] kbucket::bucket_maint(t0.bucket_at(j), old(self).kbuckets.bucket_at(j)),
+        ensures
+            self.inv(),
+            *self == (Behaviour { glog: self.glog, gtouched: self.gtouched, ..*old(self) }),
+    {
+        proof {
+            reveal(table_inv);
+            lemma_closest_log(self.gcfg@, self.gid(), log0, self.gtouched@, t0, self.kbuckets);
+        }
+        self.glog = Ghost(closest_log(self.gid(), log0, self.kbuckets));
+        self.gtouched = Ghost(closest_touched(self.gid(), log0, self.kbuckets));
+        proof {
+            reveal(table_inv);
+            assert(table_inv(self.kbuckets, self.gtouched@, self.gid(), self.gcfg@));
+            assert(self.node_view() == (snode::Node { table: table_of(self.gtouched@, self.kbuckets), ..v0 }));
+        }
+    }
+
     /// Adds a known listen address of a peer participating in the DHT to the
     /// routing table.
     ///
@@ -891,36 +981,69 @@ where
     ///
     /// If the routing table has been updated as a result of this operation,
     /// a [`Event::RoutingUpdated`] event is emitted.
-    #[verifier::external] // [port, K2] not yet verified
-    pub fn add_address(&mut self, peer: &PeerId, address: Multiaddr) -> RoutingUpdate {
+    pub fn add_address(&mut self, peer: &PeerId, address: Multiaddr) -> RoutingUpdate
+        requires old(self).inv(), // [port, K3] contract
+        ensures self.inv(),
+    {
         // ensuring address is a fully-qualified /p2p multiaddr
         let Ok(address) = address.with_p2p(*peer) else {
             return RoutingUpdate::Failed;
         };
         let key = kbucket::Key::from(*peer);
+        let ghost log0 = self.glog@; // [port, K3, I]
+        let ghost t0 = self.kbuckets;
+        let ghost v0 = self.node_view();
+        let ghost man0 = self.gmanual@;
+        let ghost rk = kbucket::key_rank(key);
+        let ghost i = spec::bucket_of(self.gid(), rk);
+        proof { reveal(table_inv); kbucket::lemma_key_clone_keeps_rank::<PeerId>(); }
         match self.kbuckets.entry(&key) {
             Some(kbucket::Entry::Present(mut entry, _)) => {
+                let ghost mid = *entry.0.bucket; // [port, K3, I]
                 if entry.value().insert(address) {
+                    let ghost b1 = *entry.0.bucket; // [port, K3, I]
+                    proof { b1.lemma_keeps_keys(&mid); }
+                    // [port, K3, I] the event's fields are bound in order, so that the table's segments can be logged
+                    // between the two lookups
+                    let addresses = entry.value().clone();
+                    proof { entry.0.bucket.lemma_keeps_keys(&b1); }
+                    self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                        Ghost(man0), Ghost(snode::Step::DropPending { bucket: i }));
+                    let ghost log1 = self.glog@;
+                    let ghost t1 = self.kbuckets;
+                    let ghost v1 = self.node_view();
+                    proof { reveal(table_inv); }
+                    let bucket_range = self
+                        .kbuckets
+                        .bucket(&key)
+                        .map(|b| b.range())
+                        .expect("Not kbucket::Entry::SelfEntry.");
+                    self.log_maint(Ghost(log1), Ghost(t1), Ghost(v1));
                     self.queued_events
                         .push_back(ToSwarm::GenerateEvent(Event::RoutingUpdated {
                             peer: *peer,
                             is_new_peer: false,
-                            addresses: entry.value().clone(),
+                            addresses,
                             old_peer: None,
-                            bucket_range: self
-                                .kbuckets
-                                .bucket(&key)
-                                .map(|b| b.range())
-                                .expect("Not kbucket::Entry::SelfEntry."),
+                            bucket_range,
                         }))
+                } else {
+                    proof { entry.0.bucket.lemma_keeps_keys(&mid); }
+                    self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                        Ghost(man0), Ghost(snode::Step::DropPending { bucket: i }));
                 }
                 RoutingUpdate::Success
             }
             Some(kbucket::Entry::Pending(mut entry, _)) => {
+                let ghost mid = *entry.0.bucket; // [port, K3, I]
                 entry.value().insert(address);
+                proof { entry.0.bucket.lemma_keeps_keys(&mid); }
+                self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                    Ghost(man0), Ghost(snode::Step::DropPending { bucket: i }));
                 RoutingUpdate::Pending
             }
             Some(kbucket::Entry::Absent(entry)) => {
+                let ghost mid = *entry.0.bucket; // [port, K3, I]
                 let addresses = Addresses::new(address);
                 let status = if self.connected_peers.contains(peer) {
                     NodeStatus::Connected
@@ -929,7 +1052,28 @@ where
                 };
                 match entry.insert(addresses.clone(), status) {
                     kbucket::InsertResult::Inserted => {
+                        // [port, K3, I] one segment: the application adds the peer
+                        proof { mid.lemma_view_len(); }
+                        self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                            Ghost(man0.insert(rk)),
+                            Ghost(snode::Step::ManualInsert { peer: rk, connected: status == NodeStatus::Connected }));
+                        let ghost log1 = self.glog@;
+                        let ghost t1 = self.kbuckets;
+                        let ghost v1 = self.node_view();
+                        proof { reveal(table_inv); }
                         self.bootstrap_on_low_peers();
+                        self.log_maint(Ghost(log1), Ghost(t1), Ghost(v1));
+                        let ghost log2 = self.glog@;
+                        let ghost t2 = self.kbuckets;
+                        let ghost v2 = self.node_view();
+                        proof { reveal(table_inv); }
+                        // [port, K3, I] the event's last field is bound before the push, so that its lookup can be logged
+                        let bucket_range = self
+                            .kbuckets
+                            .bucket(&key)
+                            .map(|b| b.range())
+                            .expect("Not kbucket::Entry::SelfEntry.");
+                        self.log_maint(Ghost(log2), Ghost(t2), Ghost(v2));
 
                         self.queued_events.push_back(ToSwarm::GenerateEvent(
                             Event::RoutingUpdated {
@@ -937,20 +1081,26 @@ where
                                 is_new_peer: true,
                                 addresses,
                                 old_peer: None,
-                                bucket_range: self
-                                    .kbuckets
-                                    .bucket(&key)
-                                    .map(|b| b.range())
-                                    .expect("Not kbucket::Entry::SelfEntry."),
+                                bucket_range,
                             },
                         ));
                         RoutingUpdate::Success
                     }
                     kbucket::InsertResult::Full => {
                         crate::ports::kad::shims::tracing::debug!(%peer, "Bucket full. Peer not added to routing table");
+                        self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                            Ghost(man0), Ghost(snode::Step::DropPending { bucket: i })); // [port, K3, I]
                         RoutingUpdate::Failed
                     }
                     kbucket::InsertResult::Pending { disconnected } => {
+                        // [port, K3, I] one segment at the insertion's clock reading: the peer becomes the candidate
+                        let ghost cand = self.kbuckets.bucket_view(i as int).pending.unwrap();
+                        self.gnow = Ghost(self.kbuckets.bucket_at(i as int).spec_gnow());
+                        proof { mid.lemma_view_len(); }
+                        proof { self.kbuckets.bucket_at(i as int).lemma_timeout_pos(); } // KG14
+                        self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                            Ghost(man0.insert(rk)),
+                            Ghost(snode::Step::SetPending { peer: rk, connected: cand.connected, deadline: cand.deadline, manual: true }));
                         self.queued_events.push_back(ToSwarm::Dial {
                             opts: DialOpts::peer_id(disconnected.into_preimage()).build(),
                         });
@@ -2025,8 +2175,15 @@ where
     /// A new peer has been inserted in the routing table but we check if the routing
     /// table is currently small (less that `K_VALUE` peers are present) and only
     /// trigger a bootstrap in that case
-    #[verifier::external] // [port, K2] not yet verified
-    fn bootstrap_on_low_peers(&mut self) {
+    #[verifier::external_body] // [port, K3] sums the bucket sizes through iterator adapters; trusted for what it states
+    fn bootstrap_on_low_peers(&mut self)
+        ensures // [port, K3] the walk over the buckets applies their pending candidates; only the bootstrap status changes besides
+            *self == (Behaviour { kbuckets: self.kbuckets, bootstrap_status: self.bootstrap_status, ..*old(self) }),
+            self.kbuckets.spec_local_key() == old(self).kbuckets.spec_local_key(),
+            self.kbuckets.spec_bucket_size() == old(self).kbuckets.spec_bucket_size(),
+            self.kbuckets.num_buckets() == old(self).kbuckets.num_buckets(),
+            forall|j: int| 0 <= j < 256 ==> #[trigger] kbucket::bucket_maint(old(self).kbuckets.bucket_at(j), self.kbuckets.bucket_at(j)),
+    {
         if self
             .kbuckets()
             .map(|kbucket| kbucket.num_entries())

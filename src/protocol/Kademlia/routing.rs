@@ -71,12 +71,15 @@ pub open spec fn routing_step(c: Config, now: nat, s: Node, s2: Node, step: Step
             c.servers.contains(peer) && insert_ok(c, s, peer) && s2 == with_entry(s, peer, connected),
         Step::ManualInsert { peer, connected } =>
             insert_ok(c, s, peer) && s2 == Node { manual: s.manual.insert(peer), ..with_entry(s, peer, connected) },
-        Step::SetPending { peer, connected, deadline } => {
+        // [K3-8, failure-log #9] `manual`: the application proposes the candidate (as `ManualInsert` adds an entry),
+        // which then need not run in server mode and joins the application's peers
+        Step::SetPending { peer, connected, deadline, manual } => {
             let b = bucket_of(s.id, peer);
-            &&& peer != s.id && c.servers.contains(peer) && !known(s, peer)
+            &&& peer != s.id && (manual || c.servers.contains(peer)) && !known(s, peer)
             &&& bkt(s, b).entries.dom().len() >= c.bucket_size && bkt(s, b).pending.is_none()
             &&& now < deadline
-            &&& s2 == set_bkt(s, b, Bucket { pending: Some(PendingEntry { peer, connected, deadline }), ..bkt(s, b) })
+            &&& s2 == Node { manual: if manual { s.manual.insert(peer) } else { s.manual },
+                    ..set_bkt(s, b, Bucket { pending: Some(PendingEntry { peer, connected, deadline }), ..bkt(s, b) }) }
         },
         Step::ApplyPending { bucket, victim } => {
             let bk = bkt(s, bucket);
@@ -125,8 +128,8 @@ pub open spec fn bucket_ok(c: Config, s: Node, b: nat, bk: Bucket) -> bool {
             && (c.servers.contains(p) || s.manual.contains(p))
     &&& bk.entries.dom().len() <= c.bucket_size
     &&& match bk.pending {
-            Some(pd) => bucket_of(s.id, pd.peer) == b && pd.peer != s.id && c.servers.contains(pd.peer)
-                && !bk.entries.contains_key(pd.peer),
+            Some(pd) => bucket_of(s.id, pd.peer) == b && pd.peer != s.id
+                && (c.servers.contains(pd.peer) || s.manual.contains(pd.peer)) && !bk.entries.contains_key(pd.peer),
             None => true,
         }
 }
@@ -173,9 +176,13 @@ pub proof fn lemma_node_routing(c: Config, now: nat, s: Node, s2: Node, recv: Op
     match step {
         Step::Insert { peer, connected } => lemma_insert_ok(c, s, s2, peer, connected, false),
         Step::ManualInsert { peer, connected } => lemma_insert_ok(c, s, s2, peer, connected, true),
-        Step::SetPending { peer, connected, deadline } => {
+        Step::SetPending { peer, connected, deadline, manual } => {
             let b = bucket_of(s.id, peer);
             lemma_bkt_ok(c, s, b);
+            let bk = bkt(s, b);
+            assert forall|p: PeerId| #[trigger] bk.entries.contains_key(p) implies bucket_of(s2.id, p) == b
+                && p != s2.id && (c.servers.contains(p) || s2.manual.contains(p)) by {}
+            assert(bucket_ok(c, s2, b, s2.table[b]));
             lemma_set_bkt_ok(c, s, s2, b, s2.table[b]);
         },
         Step::ApplyPending { bucket, victim } => {
@@ -287,8 +294,8 @@ pub proof fn theorem_table_placement(c: Config, b: Seq<DState>, steps: Seq<DStep
                 && (c.servers.contains(p) || s.manual.contains(p))
         &&& t.entries.dom().len() <= c.bucket_size
         &&& match t.pending {
-                Some(pd) => bucket_of(s.id, pd.peer) == bk && pd.peer != s.id && c.servers.contains(pd.peer)
-                    && !t.entries.contains_key(pd.peer),
+                Some(pd) => bucket_of(s.id, pd.peer) == bk && pd.peer != s.id
+                    && (c.servers.contains(pd.peer) || s.manual.contains(pd.peer)) && !t.entries.contains_key(pd.peer),
                 None => true,
             }
     }),

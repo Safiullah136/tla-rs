@@ -85,7 +85,7 @@ pub(crate) use key::{axiom_dist_val_injective, axiom_distance_obeys_cmp, dist_va
 pub(crate) use key::{kb_of, kb_dist, borrow_bytes, asref_kb, axiom_borrow_record_key, axiom_borrow_vec, axiom_asref_key,
     axiom_asref_key_bytes, axiom_kb_dist_symmetric, axiom_kb_dist_injective, axiom_kb_of_injective,
     rank_of_kb, axiom_rank_of_kb_injective, log2, axiom_kb_dist_zero, kb_ref}; // [port, K3, T9-import] key specs
-pub(crate) use bucket::{key_rank, pending_applied}; // [port, K3, T9-import]
+pub(crate) use bucket::{key_rank, pending_applied, lemma_key_clone_keeps_rank}; // [port, K3, T9-import]
 use crate::ports::kad::shims::rand::RngExt;
 use crate::ports::kad::shims::smallvec::SmallVec;
 use crate::ports::kad::shims::web_time::Instant;
@@ -113,6 +113,12 @@ impl KBucketConfig {
     /// added to a clock reading.
     pub(crate) closed spec fn wf(&self) -> bool {
         self.bucket_size >= 1 && crate::ports::kad::shims::web_time::bounded_dur(self.pending_timeout)
+    }
+
+    /// [port, K3, KG14] The gate excludes a zero pending timeout: with it, a candidate is due the moment it is set,
+    /// and the disconnected entry it would replace gets no time to answer (failure-log #10).
+    pub(crate) closed spec fn kg14(&self) -> bool {
+        crate::ports::kad::shims::web_time::dur_ticks(self.pending_timeout) > 0
     }
 
     /// [port, K3] The bucket capacity, for contracts.
@@ -300,7 +306,9 @@ where
     /// Creates a new, empty Kademlia routing table with entries partitioned
     /// into buckets as per the Kademlia protocol using the provided config.
     pub(crate) fn new(local_key: TKey, config: KBucketConfig) -> (r: Self)
-        requires config.wf(), // [port, K2] contract: every bucket is built from it
+        requires
+            config.wf(), // [port, K2] contract: every bucket is built from it
+            config.kg14(), // [port, K3] gate: a positive pending timeout (KG14, failure-log #10)
         ensures
             r.spec_local_key() == local_key, // [port, K3] contract
             r.local_rank() == key_rank(local_key),
@@ -318,6 +326,7 @@ where
                 forall|j: int| 0 <= j < i ==> (#[trigger] buckets@[j]).wf()
                     && buckets@[j].view_b() == crate::protocol::Kademlia::routing::empty_bucket()
                     && buckets@[j].cap() == config.spec_bucket_size(),
+                config.kg14(),
             decreases NUM_BUCKETS - i,
         {
             buckets.push(KBucket::new(config));

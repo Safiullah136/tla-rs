@@ -75,7 +75,7 @@ pub enum Step {
     // routing table (routing.rs)
     Insert { peer: PeerId, connected: bool },
     ManualInsert { peer: PeerId, connected: bool },
-    SetPending { peer: PeerId, connected: bool, deadline: nat },
+    SetPending { peer: PeerId, connected: bool, deadline: nat, manual: bool },
     ApplyPending { bucket: nat, victim: PeerId },
     JoinPending { bucket: nat },
     DropPending { bucket: nat },
