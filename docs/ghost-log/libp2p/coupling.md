@@ -184,3 +184,50 @@ most once. KG10 (the configuration's durations, K2) stays.
   still in flight are not cancelled, and their replies are matched by `query_id` alone. The spec's `EndStep` cancels
   them. This is KAD-02's mechanism, and no widening is taken: the failure is logged at the late reply's arm.
 - **Q5. One clock reading per segment** (§1). Default as stated there; any split is recorded.
+
+## 9. K3-6 design: the query view (written against the code before the work, 2026-10-06)
+
+The closest and fixed iterators are coupled (K3-6a): the closest iterator reads as the spec's candidates and
+its `next`, `on_success`, `on_failure` and result are the spec's `contact`/`Timeout`, `learn`, `failed`, `ready`
+and `closest_set`; the fixed iterator emits only the peers it was built with. This section fixes how the pool
+and the queries above them read, before the work.
+
+**D1. Where the query ghost state lives.** On `Behaviour`, keyed by `QueryId`, not in `Query`: a step counter,
+the records found, the referrers and the replies, the candidates of a finished lookup step, and the queries the
+pool has removed. `Query::new` and the pool's `continue_*` stay as they are; the ghost maps change where the
+behaviour starts, advances and ends queries.
+
+**D2. `queries`.** The spec's `queries` is the union of the pool's queries (active) and the removed ones (a ghost
+map, inactive). A pool query reads as: `kind` from its `QueryInfo` (D3); `step` the ghost counter; `active`
+true; `required` the PUT quorum; `acks` the PUT phase's `success` as a set of ranks; `found` ghost; `cands` the
+closest iterator's candidates while the query looks up, otherwise the ghost copy taken when the lookup ended
+(D4); `referrer`, `replies` ghost. `next_query` is the pool's `next_id`.
+
+**D3. Kinds.** `GetClosestPeers` and `Bootstrap` read as `FindNode { key }`; `GetRecord` as `Get`; `GetProviders`
+as `GetProviders`; `PutRecord` as `Put { record, targets }` (`targets: Some` for `put_record_to`); `AddProvider`
+as `FindNode { key }` for its lookup, after which its ADD_PROVIDER sends are the spec's `SendAddProvider`, which
+belongs to no query. Bootstrap is outside the gate (roadmap K7); it reads as above so that the view is total, and
+its sites are not coupled yet.
+
+**D4. The PUT's second step.** The code replaces the lookup's closest iterator by a fixed iterator over the
+lookup's result (`continue_fixed`); the spec keeps the lookup's candidates and asks each publication target to be
+`among_closest` of them. The ghost copy of the candidates is taken where the code takes the result; the fixed
+iterator's members are the result (K3-6a), which `lemma_result` proves is `closest_set`, i.e. `among_closest`.
+
+**D5. Gates.** `disjoint_query_paths = false` (the disjoint iterator is K7); the view reads a `ClosestDisjoint`
+iterator as no query and the gate keeps the pool free of them.
+
+**D6. Exec obligations not met in K2.** `Query` and `QueryPool` were opaque in K2. Entering `verus!` they bring
+the counters of `QueryStats` (`u32 += 1`) and the identifier `next_id.wrapping_add(1)`; whatever the verifier
+reports is logged (K2-class, in `port-audit.md`), not hidden by a contract.
+
+**D7. Expected failures.** `get_n_closest_peers` lets the application choose the number of results; the spec's
+`ReportClosest` uses the replication parameter (spec too strict, or a gate). `EndStep` cancels the step's pending
+requests, which the code does not do (§8 Q4: KAD-02, at the late reply's arm, K3-5). `ReportPut`'s quorum and
+`put_record_to`'s duplicate targets (KAD-03).
+
+**D8. Order.** 6b: `QueryPool`, `Query`, `QueryPeers` into `verus!` (exec safety, the views of D2–D4, the gate of
+D5). 6c: the behaviour's query view replaces the stand-ins `gqueries`/`gnext_query`; the API that starts queries
+(`get_record`, `put_record`, `put_record_to`, `get_closest_peers`, `get_providers`, `start_providing`) closes
+`StartQuery` and `Seed`. 6d: `QueryPool::poll` and the behaviour's `poll` (`SendRequest`, with K3-4's request
+identity), `query_finished`/`query_timeout` (`EndStep`, `ReportPut`, `ReportClosest`); the response arms are K3-5.
