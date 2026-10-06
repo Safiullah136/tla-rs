@@ -164,7 +164,7 @@ VEC_PROGRESS = [
             // [O3] the entry's progress has not grown past `prev_progress` (the reset moved it back)
             <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
             <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&old(self).entries[index as int].progress_spec(), &prev_progress) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),
-        ensures self.entries.len() == old(self).entries.len(), r < self.entries.len(),
+        ensures self.entries.len() == old(self).entries.len(), r < self.entries.len(), self.voter_count == old(self).voter_count,
     {
         """ + GLUE + """debug_assert!(self.entries[index].progress() <= &prev_progress);
 
@@ -197,7 +197,7 @@ VEC_PROGRESS = [
             // [O3] the entry's progress did not go backwards from `prev_progress`
             <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
             <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&old(self).entries[index as int].progress_spec(), &prev_progress) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal),
-        ensures self.entries.len() == old(self).entries.len(),
+        ensures self.entries.len() == old(self).entries.len(), self.voter_count == old(self).voter_count,
     {
         """ + GLUE + """debug_assert!(self.entries[index].progress() >= &prev_progress,);
 
@@ -271,7 +271,9 @@ VEC_PROGRESS = [
             crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>(),
             forall|i: int| 0 <= i < self.entries.len() && #[trigger] self.entries[i].id_spec() == *id
                 ==> <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&value, &self.entries[i].progress_spec()) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal),
-        ensures r is None ==> forall|i: int| 0 <= i < old(self).entries.len() ==> #[trigger] old(self).entries[i].id_spec() != *id,
+        ensures
+            r is None ==> forall|i: int| 0 <= i < old(self).entries.len() ==> #[trigger] old(self).entries[i].id_spec() != *id,
+            self.voter_count == old(self).voter_count, self.entries.len() == old(self).entries.len(),
     {
         // [O2, T3] `update_progress_with(id, |x| *x = value)` written out
         self.count_update();
@@ -292,7 +294,9 @@ VEC_PROGRESS = [
             <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
             crate::ports::openraft::shims::verus_glue::order_reflexive::<Entry::Progress>(),
             crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>(),
-        ensures r is None ==> forall|i: int| 0 <= i < old(self).entries.len() ==> #[trigger] old(self).entries[i].id_spec() != *id,
+        ensures
+            r is None ==> forall|i: int| 0 <= i < old(self).entries.len() ==> #[trigger] old(self).entries[i].id_spec() != *id,
+            self.voter_count == old(self).voter_count, self.entries.len() == old(self).entries.len(),
     {
         // [O2, T3] `update_progress_with(id, |x| if value > *x { *x = value })` written out
         self.count_update();

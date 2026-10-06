@@ -204,7 +204,10 @@ impl RaftState
     }
 
     /// Get a reference to the current vote.
-    pub fn vote_ref(&self) -> &VoteOf {
+    pub fn vote_ref(&self) -> (r: &VoteOf)
+        ensures *r == self.vote.data,
+    {
+        return &self.vote.data;   // [O3, T3] the `Deref` impl is external to Verus
         self.vote.deref()
     }
 
@@ -271,6 +274,10 @@ impl RaftState
     /// Returns the previously accepted value.
     pub(crate) fn accept_log_io(&mut self, accepted: IOId) -> Option<IOId>
         requires crate::ports::openraft::shims::verus_glue::io_vote_le(self.io_state.log_progress.accepted, accepted),
+        ensures
+            self.io_state.log_progress.accepted == Some(accepted) || self.io_state.log_progress.accepted == old(self).io_state.log_progress.accepted,
+            self.log_ids == old(self).log_ids, self.vote == old(self).vote, self.membership_state == old(self).membership_state,
+            self.io_state.apply_progress == old(self).io_state.apply_progress, self.io_state.snapshot == old(self).io_state.snapshot,
     {
         let curr_accepted = self.log_progress().accepted().cloned();
 
@@ -548,9 +555,33 @@ impl RaftState
     }
 }
 
-// [O3] the membership state's commit rule, in the state's terms (the precondition of `MembershipState::commit`)
+// [O3] the state's rules in specifications: the commit rule (the precondition of `MembershipState::commit`),
+// the accepted-IO rule, the append rule, and well-formedness (the log ids well formed, the accepted IO's
+// vote at most the current vote, the log's last leader id at most the current vote's)
 impl RaftState
 {
+    pub open spec fn accept_ok(&self, io: IOId) -> bool {
+        crate::ports::openraft::shims::verus_glue::io_vote_le(self.io_state.log_progress.accepted, io)
+    }
+
+    pub open spec fn accept_vote_ok(&self, v: crate::ports::openraft::type_config::alias::CommittedVoteOf) -> bool {
+        crate::ports::openraft::shims::verus_glue::io_vote_le(self.io_state.log_progress.accepted, IOId::Log(LogIOId { committed_vote: v, log_id: None }))
+    }
+
+    pub open spec fn append_ok(&self, first: LogIdOf) -> bool {
+        match self.log_ids.last_spec() { None => true, Some(l) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&first, &l) == Some(core::cmp::Ordering::Greater) }
+    }
+
+    pub open spec fn log_below_vote(&self) -> bool {
+        match self.log_ids.last_spec() { None => true, Some(l) => <CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.vote.data.leader_id), &l.leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) }
+    }
+
+    pub open spec fn wf(&self) -> bool {
+        &&& self.log_ids.wf()
+        &&& crate::ports::openraft::shims::verus_glue::io_vote_le(self.io_state.log_progress.accepted, IOId::of_vote_spec(self.vote.data))
+        &&& self.log_below_vote()
+    }
+
     pub open spec fn commit_ok(&self, committed: Option<LogIdOf>) -> bool {
         let effective = (*self.membership_state.effective).log_id;
         let current = (*self.membership_state.committed).log_id;

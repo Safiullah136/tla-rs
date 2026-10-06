@@ -112,8 +112,9 @@ where
         learner_ids: Vec<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
         last_leader_log_ids: Option<LeaderLogIds<CommittedLeaderIdOf>>,
         id_gen: SharedIdGenerator,
-    ) -> Self
+    ) -> (r: Self)
         requires match last_leader_log_ids { None => true, Some(l) => <CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id), &l.committed_leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },
+        ensures r.transfer_to is None, r.committed_vote == vote, r.wf(), r.last_log_id == (match last_leader_log_ids { None => None, Some(l) => Some(crate::ports::openraft::log_id::LogId { leader_id: l.committed_leader_id, index: l.last }) }),
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         let cl_id = vote.committed_leader_id();
@@ -149,7 +150,7 @@ where
             LogIdOf::new(cl_id, last_ref.next_index())
         };
 
-        let last_log_id = last_ref.map(|r| r.into_log_id());
+        let last_log_id = match last_ref { Some(r) => Some(r.into_log_id()), None => None };
 
         let progress = VecProgress::new(quorum_set.clone(), learner_ids.clone(), |id| {
             let stream_id = StreamId::new(id_gen.next_id());
@@ -181,11 +182,15 @@ where
     ///
     /// The leader's last log id may be different from the local RaftState.last_log_id.
     /// The later is used by the `Acceptor` part of a Raft node.
-    pub(crate) fn last_log_id(&self) -> Option<&LogIdOf> {
+    pub(crate) fn last_log_id(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.last_log_id == Some(*x), None => self.last_log_id is None },
+    {
         self.last_log_id.as_ref()
     }
 
-    pub(crate) fn committed_vote_ref(&self) -> &CommittedVoteOf {
+    pub(crate) fn committed_vote_ref(&self) -> (r: &CommittedVoteOf)
+        ensures *r == self.committed_vote,
+    {
         &self.committed_vote
     }
 
@@ -193,7 +198,9 @@ where
         self.transfer_to = Some(to);
     }
 
-    pub(crate) fn get_transfer_to(&self) -> Option<&<C as crate::ports::openraft::RaftTypeConfig>::NodeId> {
+    pub(crate) fn get_transfer_to(&self) -> (r: Option<&<C as crate::ports::openraft::RaftTypeConfig>::NodeId>)
+        ensures r is Some == self.transfer_to is Some,
+    {
         self.transfer_to.as_ref()
     }
 
@@ -203,8 +210,14 @@ where
     /// Updates `self.last_log_id` to the last allocated log ID.
     ///
     /// The caller is responsible for assigning the log IDs to entries.
-    pub(crate) fn assign_log_ids(&mut self, count: usize) -> Option<LeaderLogIds<CommittedLeaderIdOf>>
+    pub(crate) fn assign_log_ids(&mut self, count: usize) -> (r: Option<LeaderLogIds<CommittedLeaderIdOf>>)
         requires self.transfer_to is None,
+        ensures
+            r is None ==> count == 0 && *self == *old(self),
+            r is Some ==> r.unwrap().committed_leader_id == crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.committed_vote.leader_id)
+                && r.unwrap().first == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&old(self).last_log_id) && r.unwrap().first <= r.unwrap().last
+                && self.last_log_id == Some(crate::ports::openraft::log_id::LogId { leader_id: r.unwrap().committed_leader_id, index: r.unwrap().last }),
+            self.committed_vote == old(self).committed_vote, self.transfer_to == old(self).transfer_to, self.progress == old(self).progress, self.clock_progress == old(self).clock_progress, self.noop_log_id == old(self).noop_log_id,
     {
         crate::ports::openraft::shims::verus_glue::debug_assert!(self.transfer_to.is_none(), "leader is disabled to propose new log");
 

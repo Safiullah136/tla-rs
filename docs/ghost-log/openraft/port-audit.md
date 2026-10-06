@@ -333,16 +333,27 @@ checks are stated invariants the code relies on, so they are obligations in ever
 `scripts/port_openraft_fns.py` (the progress vector's contracts) and `shims/verus_glue.rs`.
 
 **The inventory.** Flipping the glue produced **84 obligations** in the region (26 `unwrap`/`expect`, 46
-`assert`/`debug_assert`, 12 `unreachable`/`panic`, by site). After step 0 and the first contracts the run
-stands at **661 verified, 80 obligations** (74 preconditions, 5 postconditions, 1 rlimit in
-`LogIdList::by_last_leader`), by layer: engine and handlers 57, `raft_state` 12, `proposer` 6, the carrier
-3, `read_log_id` 1, `membership` 1. The lower layers (`log_id/`, `vote/`, `progress/`,
-`io_progress`, `log_id_list` internals, `vec_progress`) are discharged or carry explicit preconditions;
-what remains is the cascade of those preconditions into `RaftState`, the handlers and the Engine, which is
-the structural-invariant work proper (`RaftState::wf`, `Leader::wf`, `Candidate::wf`, an Engine-level
-`wf` carried by every entry point, and the protocol-level facts that become B/K rows or O4 obligations:
-the log-id order of a snapshot against the local log, a prev below commit, the committed membership's
-index, the accepted vote's monotonicity).
+`assert`/`debug_assert`, 12 `unreachable`/`panic`, by site). The run now stands at **670 verified, 77
+obligations** (2026-10-06, end of the first day): 27 at the Engine's entry points and 10 in the carrier (the
+boundary rows the handlers' preconditions reached: every one is a `requires` to be stated on the entry point as a
+B/K row, by the user's decision of 2026-10-06), 36 inside the handlers (preconditions of the
+state's and the leader's operations that follow from the Engine invariants `wf` to be stated: the leader's last id
+continues the log, its vote is the state's, the progress vectors are well formed), 4 in
+`proposer`/`raft_state`/the output (the clock-progress reorder, `update_committed`'s commit rule, two rlimit
+splits in the following handler, `Leader::new`'s `wf` postcondition). The lower layers (`log_id/`, `vote/`,
+`progress/`, `io_progress`, `log_id_list`, `vec_progress`, `membership_state`, `read_log_id`,
+`log_state_reader`) are discharged or carry explicit preconditions.
+
+**Contracts stated so far** (188 ledger lines, pure additions) include, beyond step 0: the state's rules
+as spec functions (`RaftState::{wf, accept_ok, accept_vote_ok, append_ok, commit_ok, log_below_vote}`), the IO
+cursor rule (`cursor_le`), `LogIdList::wf` with `append`/`extend`/`purge`/`by_last_leader` contracts, the
+membership state's four preconditions (committed id's index, a new membership above the effective one, no
+truncation of the committed membership, same id ⇒ same membership: B rows), the following handler's rows
+(entries consecutive after `prev` and ascending, S4's prev-below-commit, the snapshot's id against the leader's
+vote and the local commit, the cursors), the leader handler's rows (`leader.wf()`, no transfer, the next id
+continues the log, the leader's vote at least the accepted io's), the vote handler's (`state.wf()`; the
+`become_following` check), and the voter predicate `Membership::is_voter_spec` (BTreeSet views, vstd's
+`laws_cmp`). 26 T3 rewrites, 21 T16 lines, 5 host-contract checks, 2 trusted residues, 7 debug checks made unconditional.
 
 **Step 0: the orders, equalities and clones are specified.** Nothing about a vote, leader id or log id
 could be proved while their comparisons were unspecified (O2's `obeys = false` stubs). Found and recorded:

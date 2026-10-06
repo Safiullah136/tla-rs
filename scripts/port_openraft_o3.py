@@ -219,6 +219,9 @@ O3 = {
          "                // [O3, K5] host contract: a snapshot request draws no conflict reply\n                crate::ports::openraft::shims::verus_glue::unreachable_host!(\"sending snapshot should not conflict\");\n", L_HOST),
     ],
     ("openraft", "utime.rs"): [
+        ("    pub(crate) fn update(&mut self, now: I, lease: Duration, data: T) {\n", "    pub(crate) fn update(&mut self, now: I, lease: Duration, data: T)\n        ensures self.data == data,\n    {\n", L_SPEC),
+        ("    pub(crate) fn touch(&mut self, now: I, lease: Duration) {\n", "    pub(crate) fn touch(&mut self, now: I, lease: Duration)\n        ensures self.data == old(self).data,\n    {\n", L_SPEC),
+        ("    pub(crate) fn disable_lease(&mut self) {\n", "    pub(crate) fn disable_lease(&mut self)\n        ensures self.data == old(self).data,\n    {\n", L_SPEC),
         ("        crate::ports::openraft::shims::verus_glue::debug_assert!(\n            Some(now) >= self.last_update,\n",
          "        // [O3, K6] host contract: the clock is monotonic (openraft's own run-time check)\n        crate::ports::openraft::shims::verus_glue::debug_assert_host!(\n            Some(now) >= self.last_update,\n", L_HOST),
     ],
@@ -260,6 +263,10 @@ O3 = {
          "    fn advance(cursor: &mut Option<T>, stage: &str, new_value: T)\n        requires " + G + "cursor_le::<T>(*old(cursor), new_value),\n        ensures *cursor == Some(new_value),\n    {\n        if true {\n            crate::ports::openraft::shims::verus_glue::assert!(\n                match cursor.as_ref() { None => true, Some(current) => current <= &new_value },\n", L_SPEC),
     ],
     ("openraft", "proposer/leader.rs"): [
+        ("        let last_log_id = last_ref.map(|r| r.into_log_id());\n", "        let last_log_id = match last_ref { Some(r) => Some(r.into_log_id()), None => None };\n", L_T3),
+        ("    pub(crate) fn last_log_id(&self) -> Option<&LogIdOf> {\n        self.last_log_id.as_ref()\n", "    pub(crate) fn last_log_id(&self) -> (r: Option<&LogIdOf>)\n        ensures match r { Some(x) => self.last_log_id == Some(*x), None => self.last_log_id is None },\n    {\n        self.last_log_id.as_ref()\n", L_SPEC),
+        ("    pub(crate) fn committed_vote_ref(&self) -> &CommittedVoteOf {\n", "    pub(crate) fn committed_vote_ref(&self) -> (r: &CommittedVoteOf)\n        ensures *r == self.committed_vote,\n    {\n", L_SPEC),
+        ("    pub(crate) fn get_transfer_to(&self) -> Option<&<C as crate::ports::openraft::RaftTypeConfig>::NodeId> {\n", "    pub(crate) fn get_transfer_to(&self) -> (r: Option<&<C as crate::ports::openraft::RaftTypeConfig>::NodeId>)\n        ensures r is Some == self.transfer_to is Some,\n    {\n", L_SPEC),
         ("        if let Some(ref log_ids) = last_leader_log_ids {\n", "        if let Some(log_ids) = &last_leader_log_ids {\n", L_T3),
         ("        self.clock_progress.iter().next().unwrap_glue().id == leader_node_id\n", "        self.clock_progress.entries[0].id == leader_node_id   // [O3, T3] the first entry (`iter().next()`)\n", L_T3),
         ("        clock_progress.increase_to(&leader_node_id, Some(now));\n",
@@ -268,11 +275,11 @@ O3 = {
          "    pub(crate) fn update_clock(&mut self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId, sending_time: InstantOf) -> Option<InstantOf>\n        requires exists|i: int| 0 <= i < self.clock_progress.entries.len() && #[trigger] crate::ports::openraft::quorum_set::VecProgressEntry::id_spec(&self.clock_progress.entries[i]) == *target,\n    {\n        proof { " + G + "lemma_progress_facts_instant(); " + G + "lemma_eq_structural_u64(); }\n        let leader_node_id = self.committed_vote.to_leader_node_id();\n", L_SPEC),
         ("    pub(crate) fn is_lease_valid(&self, leader_lease: Duration) -> bool {\n", "    pub(crate) fn is_lease_valid(&self, leader_lease: Duration) -> bool\n        requires self.clock_progress.voter_count <= self.clock_progress.entries.len(),\n    {\n", L_SPEC),
         ("        id_gen: SharedIdGenerator,\n    ) -> Self {\n        let cl_id = vote.committed_leader_id();\n",
-         "        id_gen: SharedIdGenerator,\n    ) -> Self\n        requires match last_leader_log_ids { None => true, Some(l) => <CommittedLeaderIdOf as " + PS + ">::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id), &l.committed_leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },\n    {\n        proof { " + G + "lemma_clid_ok_adv(); }\n        let cl_id = vote.committed_leader_id();\n", L_SPEC),
+         "        id_gen: SharedIdGenerator,\n    ) -> (r: Self)\n        requires match last_leader_log_ids { None => true, Some(l) => <CommittedLeaderIdOf as " + PS + ">::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id), &l.committed_leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },\n        ensures r.transfer_to is None, r.committed_vote == vote, r.wf(), r.last_log_id == (match last_leader_log_ids { None => None, Some(l) => Some(crate::ports::openraft::log_id::LogId { leader_id: l.committed_leader_id, index: l.last }) }),\n    {\n        proof { " + G + "lemma_clid_ok_adv(); }\n        let cl_id = vote.committed_leader_id();\n", L_SPEC),
         ("        let noop_log_id = if first_ref.as_ref().map(|x| x.committed_leader_id()) == Some(&cl_id) {\n",
          "        let noop_log_id = if (match first_ref.as_ref() { Some(x) => x.committed_leader_id() == &cl_id, None => false }) {\n", L_T3),
         ("    pub(crate) fn assign_log_ids(&mut self, count: usize) -> Option<LeaderLogIds<CommittedLeaderIdOf>> {\n",
-         "    pub(crate) fn assign_log_ids(&mut self, count: usize) -> Option<LeaderLogIds<CommittedLeaderIdOf>>\n        requires self.transfer_to is None,\n    {\n", L_SPEC),
+         "    pub(crate) fn assign_log_ids(&mut self, count: usize) -> (r: Option<LeaderLogIds<CommittedLeaderIdOf>>)\n        requires self.transfer_to is None,\n        ensures\n            r is None ==> count == 0 && *self == *old(self),\n            r is Some ==> r.unwrap().committed_leader_id == crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.committed_vote.leader_id)\n                && r.unwrap().first == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&old(self).last_log_id) && r.unwrap().first <= r.unwrap().last\n                && self.last_log_id == Some(crate::ports::openraft::log_id::LogId { leader_id: r.unwrap().committed_leader_id, index: r.unwrap().last }),\n            self.committed_vote == old(self).committed_vote, self.transfer_to == old(self).transfer_to, self.progress == old(self).progress, self.clock_progress == old(self).clock_progress, self.noop_log_id == old(self).noop_log_id,\n    {\n", L_SPEC),
         ("    pub(crate) fn is_self_quorum(&self) -> bool {\n",
          "    pub(crate) fn is_self_quorum(&self) -> bool\n        requires self.clock_progress.voter_count <= self.clock_progress.entries.len(),\n    {\n", L_SPEC),
     ],
@@ -358,6 +365,8 @@ O3 = {
          "impl<T> RaftCommittedLeaderId for T where T: OptionalFeatures + Ord + Clone + Copy + Debug + Display + 'static {}\n", L_T16),
     ],
     ("openraft", "raft_state/io_state/log_io_id.rs"): [
+        ("    pub(crate) fn new(committed_vote: CommittedVoteOf, log_id: Option<LogIdOf>) -> Self {\n", "    pub(crate) fn new(committed_vote: CommittedVoteOf, log_id: Option<LogIdOf>) -> (r: Self)\n        ensures r.committed_vote == committed_vote, r.log_id == log_id,\n    {\n", L_SPEC),
+        ("    pub(crate) fn to_io_id(&self) -> IOId {\n", "    pub(crate) fn to_io_id(&self) -> (r: IOId)\n        ensures r == IOId::Log(*self),\n    {\n", L_SPEC),
         ("#[derive(Debug, Clone)]\n#[derive(PartialEq, Eq)]\n#[derive(PartialOrd, Ord)]\npub struct LogIOId\n",
          "#[derive(Debug, Clone, Copy)]\n#[derive(PartialEq, Eq)]\n#[derive(PartialOrd, Ord)]\npub struct LogIOId\n", L_T16),
     ],
@@ -366,6 +375,7 @@ O3 = {
         ("#[derive(Clone, Debug)]\n#[derive(PartialEq, Eq)]\npub struct LogIdRange\n", "#[derive(Clone, Copy, Debug)]\n#[derive(PartialEq, Eq)]\npub struct LogIdRange\n", L_T16),
     ],
     ("openraft", "raft_state/mod.rs"): [
+        ("    pub fn vote_ref(&self) -> &VoteOf {\n", "    pub fn vote_ref(&self) -> (r: &VoteOf)\n        ensures *r == self.vote.data,\n    {\n        return &self.vote.data;   // [O3, T3] the `Deref` impl is external to Verus\n", L_SPEC),
         ("    pub(crate) fn update_local_committed(&mut self, committed: &Option<LogIdOf>) {\n",
          "    pub(crate) fn update_local_committed(&mut self, committed: &Option<LogIdOf>)\n        requires self.commit_ok(*committed),\n    {\n        proof { " + G + "lemma_clid_ok_adv(); }\n", L_SPEC),
         ("            let current_vote = curr_accepted.clone().map(|io_id| io_id.to_app_vote());\n",
@@ -390,7 +400,7 @@ O3 = {
         ("        self.io_state_mut().cluster_committed.try_update(cluster_committed.clone()).ok();\n", "        self.io_state.cluster_committed.try_update(cluster_committed.clone()).ok();\n", L_T3),
         # the accepted-IO monotonicity (the original's run-time check): a precondition
         ("    pub(crate) fn accept_log_io(&mut self, accepted: IOId) -> Option<IOId> {\n",
-         "    pub(crate) fn accept_log_io(&mut self, accepted: IOId) -> Option<IOId>\n        requires " + G + "io_vote_le(self.io_state.log_progress.accepted, accepted),\n    {\n", L_SPEC),
+         "    pub(crate) fn accept_log_io(&mut self, accepted: IOId) -> Option<IOId>\n        requires " + G + "io_vote_le(self.io_state.log_progress.accepted, accepted),\n        ensures\n            self.io_state.log_progress.accepted == Some(accepted) || self.io_state.log_progress.accepted == old(self).io_state.log_progress.accepted,\n            self.log_ids == old(self).log_ids, self.vote == old(self).vote, self.membership_state == old(self).membership_state,\n            self.io_state.apply_progress == old(self).io_state.apply_progress, self.io_state.snapshot == old(self).io_state.snapshot,\n    {\n", L_SPEC),
         ("            crate::ports::openraft::shims::verus_glue::assert!(\n                Some(new_vote.as_ref_vote()) >= current_vote.as_ref().map(|x| x.as_ref_vote()),\n",
          "            crate::ports::openraft::shims::verus_glue::assert!(\n                (match current_vote.as_ref() { None => true, Some(x) => new_vote.as_ref_vote() >= x.as_ref_vote() }),\n", L_T3),
         ("        if Some(&accepted) > curr_accepted.as_ref() {\n",
@@ -430,12 +440,20 @@ O3 = {
          "    pub(crate) fn new(noop_log_id: LogIdOf, committed: Option<LogIdOf>) -> Self\n        requires match committed { None => true, Some(c) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&c, &noop_log_id) == Some(core::cmp::Ordering::Greater) ==> c.leader_id == noop_log_id.leader_id },\n    {\n        proof { if let Some(c) = committed { " + G + "lemma_log_id_order(c, noop_log_id); } }\n", L_SPEC),
     ],
     ("openraft", "engine/handler/leader_handler/mod.rs"): [
+        ("    pub(crate) fn is_lease_valid(&self) -> bool {\n", "    pub(crate) fn is_lease_valid(&self) -> bool\n        requires self.leader.wf(),\n    {\n", L_SPEC),
+        ("    pub(crate) fn leader_append_entries(&mut self, payloads: Vec<PayloadOf>) -> Option<LeaderLogIds<CommittedLeaderIdOf>> {\n",
+         "    pub(crate) fn leader_append_entries(&mut self, payloads: Vec<PayloadOf>) -> Option<LeaderLogIds<CommittedLeaderIdOf>>\n        requires\n            self.leader.wf(), self.leader.transfer_to is None,\n            // [Engine invariant] the leader's next id continues the log; its vote is at least the accepted io's\n            self.state.append_ok(crate::ports::openraft::log_id::LogId { leader_id: crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.leader.committed_vote.leader_id), index: <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.leader.last_log_id) }),\n            self.state.accept_vote_ok(self.leader.committed_vote),\n    {\n        proof { " + G + "lemma_clid_ok_adv(); }\n", L_SPEC),
+        ("    pub(crate) fn send_heartbeat(&mut self, bypass_min_interval: bool) -> bool {\n", "    pub(crate) fn send_heartbeat(&mut self, bypass_min_interval: bool) -> bool\n        requires self.leader.wf(),\n    {\n", L_SPEC),
+        ("    fn heartbeat_is_allowed(&self, now: InstantOf) -> bool {\n", "    fn heartbeat_is_allowed(&self, now: InstantOf) -> bool\n        requires self.leader.wf(),\n    {\n", L_SPEC),
+        ("    fn quorum_activity_age(&self, now: InstantOf) -> Option<Duration> {\n", "    fn quorum_activity_age(&self, now: InstantOf) -> Option<Duration>\n        requires self.leader.wf(),\n    {\n", L_SPEC),
         # [B row] the committed id, when above the leader's noop id, is one of this leader's own entries
         # (the handler text is still in its `&mut self` form here: TO3 rewrites the fields afterwards)
         ("    pub(crate) fn get_read_log_id(&self) -> ReadLogId {\n",
          "    pub(crate) fn get_read_log_id(&self) -> ReadLogId\n        requires match self.state.io_state.apply_progress.accepted { None => true, Some(c) => <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&c, &self.leader.noop_log_id) == Some(core::cmp::Ordering::Greater) ==> c.leader_id == self.leader.noop_log_id.leader_id },\n    {\n", L_SPEC),
     ],
     ("openraft", "membership/membership.rs"): [
+        ("    pub(crate) fn is_voter(&self, node_id: &NID) -> bool {\n        for c in self.configs.iter() {\n            if c.contains(node_id) {\n                return true;\n            }\n        }\n        false\n",
+         "    pub(crate) fn is_voter(&self, node_id: &NID) -> (r: bool)\n        ensures vstd::laws_cmp::obeys_cmp::<NID>() ==> r == self.is_voter_spec(*node_id),\n    {\n        proof { broadcast use vstd::std_specs::btree::group_btree_axioms; }\n        // [O3, T3] the iterator loop as an index loop, so that the position carries the invariant\n        for i in 0..self.configs.len()\n            invariant vstd::laws_cmp::obeys_cmp::<NID>() ==> forall|j: int| 0 <= j < i ==> !(#[trigger] self.configs[j]@.contains(*node_id)),\n        {\n            if self.configs[i].contains(node_id) {\n                return true;\n            }\n        }\n        false\n", L_T3),
         ("    pub(crate) fn change(self, change: ChangeMembers<NID, N>, retain: bool) -> Result<Self, MembershipError<NID>> {\n",
          "    pub(crate) fn change(self, change: ChangeMembers<NID, N>, retain: bool) -> Result<Self, MembershipError<NID>>\n        requires self.configs.len() > 0,   // [K row] a membership has at least one configuration (openraft's `Validate`)\n    {\n", L_SPEC),
         ("    fn compute_target_membership(self, change: ChangeMembers<NID, N>) -> Membership<NID, N> {\n",
@@ -479,7 +497,34 @@ O3 = {
         ("    fn log_id_parts(&self) -> (&CLID, u64) {\n        (&self.log_id.leader_id, self.log_id.index)\n",
          "    fn log_id_parts(&self) -> (r: (&CLID, u64))\n        ensures *r.0 == self.log_id_spec().leader_id, r.1 == self.log_id_spec().index,\n    {\n        (&self.log_id.leader_id, self.log_id.index)\n", L_SPEC),
     ],
+    ("openraft", "engine/handler/following_handler/mod.rs"): [
+        ("    pub(crate) fn do_append_entries(&mut self, entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>)\n        requires entries.len() > 0,\n    {\n",
+         "    #[verifier::spinoff_prover]\n    pub(crate) fn do_append_entries(&mut self, entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>)\n        requires\n            entries.len() > 0,\n            // [B row] the batch continues the local log: consecutive after it, ascending, every entry above the effective membership entry\n            entries[0].log_id_spec().index == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.state.log_ids.last_spec()),\n            self.state.append_ok(entries[0].log_id_spec()),\n            forall|i: int| 0 < i < entries.len() ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(#[trigger] entries[i]).log_id_spec(), &entries[i - 1].log_id_spec()) == Some(core::cmp::Ordering::Greater),\n            forall|i: int| 0 <= i < entries.len() ==> <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some((#[trigger] entries[i]).log_id_spec()), &(*self.state.membership_state.effective).log_id) == Some(core::cmp::Ordering::Greater)\n                && <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(entries[i].log_id_spec().index), &<Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*self.state.membership_state.effective).log_id)) == Some(core::cmp::Ordering::Greater),\n    {\n        proof { " + G + "lemma_clid_ok_adv(); }\n", L_SPEC),
+        ("        let mut ref_log_ids = Vec::new();\n        for ent in entries.iter() {\n            ref_log_ids.push(ent.ref_log_id());\n        }\n",
+         "        let mut ref_log_ids = Vec::new();\n        for i in 0..entries.len()\n            invariant ref_log_ids.len() == i, forall|j: int| 0 <= j < i ==> crate::ports::openraft::log_id::log_id_of(#[trigger] ref_log_ids[j]) == entries[j].log_id_spec(),\n        {\n            ref_log_ids.push(entries[i].ref_log_id());\n        }\n", L_T3),
+        ("    fn truncate_logs(&mut self, since: u64) {\n",
+         "    fn truncate_logs(&mut self, since: u64)\n        requires\n            // [B row] a truncation point lies above the purged prefix and above the committed membership entry\n            since >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.state.log_ids.purged),\n            since >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*self.state.membership_state.committed).log_id),\n    {\n        proof { " + G + "lemma_clid_ok_adv(); }\n", L_SPEC),
+        ("        prev_log_id: Option<&LogIdOf>,\n    ) -> Result<(), RejectAppendEntries> {\n",
+         "        prev_log_id: Option<&LogIdOf>,\n    ) -> Result<(), RejectAppendEntries>\n        requires match prev_log_id {\n            None => true,\n            // [B row, S4] a prev below the local commit index is at most the committed id; a conflicting prev lies above the purged prefix and the committed membership\n            Some(p) => (p.index < <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.state.io_state.apply_progress.accepted) ==> <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(*p), &self.state.io_state.apply_progress.accepted) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal))\n                && p.index >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.state.log_ids.purged)\n                && p.index >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*self.state.membership_state.committed).log_id),\n        },\n    {\n        proof { " + G + "lemma_clid_ok_adv(); }\n", L_SPEC),
+        ("    pub(crate) fn append_entries(&mut self, prev_log_id: Option<LogIdOf>, mut entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>) {\n",
+         "    #[verifier::spinoff_prover]\n    pub(crate) fn append_entries(&mut self, prev_log_id: Option<LogIdOf>, mut entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>)\n        requires\n            // [B row] the entries follow `prev` consecutively and ascend; the leader's vote is at least the accepted io's; a prev below the commit is at most the committed id (S4)\n            entries.len() > 0 ==> entries[0].log_id_spec().index == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&prev_log_id),\n            forall|i: int| 0 < i < entries.len() ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(#[trigger] entries[i]).log_id_spec(), &entries[i - 1].log_id_spec()) == Some(core::cmp::Ordering::Greater),\n            self.state.accept_vote_ok(*self.leader_vote),\n            forall|i: int| 0 <= i < entries.len() && (#[trigger] entries[i]).log_id_spec().index < <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.state.io_state.apply_progress.accepted) ==> <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(entries[i].log_id_spec()), &self.state.io_state.apply_progress.accepted) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),\n    {\n        proof { " + G + "lemma_clid_ok_adv(); }\n", L_SPEC),
+        ("    pub(crate) fn install_full_snapshot(&mut self, snapshot: SmSnapshotOf) -> Option<Condition> {\n",
+         "    pub(crate) fn install_full_snapshot(&mut self, snapshot: SmSnapshotOf) -> Option<Condition>\n        requires\n            // [B rows] the snapshot's last id is not beyond the installing leader's vote and lies above the local commit's index; the leader's vote is at least the accepted io's; the cursors do not go backwards; the same log id carries the same membership\n            match snapshot.meta.last_log_id { None => true, Some(s) =>\n                <crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&s.leader_id, &crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.leader_vote.leader_id)) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)\n                && (match self.state.io_state.apply_progress.accepted { None => true, Some(c) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&s, &c) == Some(core::cmp::Ordering::Greater) ==> s.index > c.index })\n                && " + G + "cursor_le::<LogIdOf>(self.state.io_state.apply_progress.accepted, s)\n                && " + G + "cursor_le::<LogIdOf>(self.state.io_state.snapshot.accepted, s) },\n            self.state.accept_vote_ok(*self.leader_vote),\n            snapshot.meta.last_membership.log_id == (*self.state.membership_state.committed).log_id ==> snapshot.meta.last_membership.membership == (*self.state.membership_state.committed).membership,\n    {\n        proof { " + G + "lemma_clid_ok_adv(); }\n", L_SPEC),
+        ("    fn append_membership(&mut self, entries: &[<C as crate::ports::openraft::RaftTypeConfig>::Entry]) {\n",
+         "    fn append_membership(&mut self, entries: &[<C as crate::ports::openraft::RaftTypeConfig>::Entry])\n        requires\n            forall|i: int| 0 < i < entries.len() ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(#[trigger] entries[i]).log_id_spec(), &entries[i - 1].log_id_spec()) == Some(core::cmp::Ordering::Greater),\n            forall|i: int| 0 <= i < entries.len() ==> <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some((#[trigger] entries[i]).log_id_spec()), &(*self.state.membership_state.effective).log_id) == Some(core::cmp::Ordering::Greater)\n                && <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(entries[i].log_id_spec().index), &<Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*self.state.membership_state.effective).log_id)) == Some(core::cmp::Ordering::Greater),\n    {\n        proof { " + G + "lemma_clid_ok_adv(); }\n", L_SPEC),
+        ("    fn membership_install_snapshot(&mut self, membership: StoredMembershipOf, snapshot_last_log_index: u64) {\n",
+         "    fn membership_install_snapshot(&mut self, membership: StoredMembershipOf, snapshot_last_log_index: u64)\n        requires membership.log_id == (*self.state.membership_state.committed).log_id ==> membership.membership == (*self.state.membership_state.committed).membership,\n    {\n        proof { " + G + "lemma_clid_ok_adv(); }\n", L_SPEC),
+    ],
+    ("openraft", "engine/handler/vote_handler/mod.rs"): [
+        ("    pub(crate) fn update_vote(&mut self, vote: &VoteOf) -> Result<(), RejectVote> {\n",
+         "    pub(crate) fn update_vote(&mut self, vote: &VoteOf) -> Result<(), RejectVote>\n        requires self.state.wf(),\n    {\n        proof { " + G + "lemma_clid_ok_adv(); }\n", L_SPEC),
+        ("    pub(crate) fn become_following(&mut self) {\n",
+         "    pub(crate) fn become_following(&mut self)\n        requires\n            // [B row] the vote is not this node's, or this node is not a voter (openraft's own check)\n            crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.state.vote.data.leader_id) != self.config.id || !(*self.state.membership_state.effective).membership.is_voter_spec(self.config.id),\n    {\n        proof { broadcast use vstd::laws_cmp::group_laws_cmp; }\n", L_SPEC),
+    ],
     ("openraft", "raft_state/io_state/io_id.rs"): [
+        ("    pub(crate) fn new(vote: &VoteOf) -> Self {\n", "    pub(crate) fn new(vote: &VoteOf) -> (r: Self)\n        ensures r == IOId::of_vote_spec(*vote),\n    {\n", L_SPEC),
+        ("    pub(crate) fn new_vote_io(vote: UncommittedVoteOf) -> Self {\n", "    pub(crate) fn new_vote_io(vote: UncommittedVoteOf) -> (r: Self)\n        ensures r == IOId::Vote(vote),\n    {\n", L_SPEC),
+        ("    pub(crate) fn new_log_io(committed_vote: CommittedVoteOf, last_log_id: Option<LogIdOf>) -> Self {\n", "    pub(crate) fn new_log_io(committed_vote: CommittedVoteOf, last_log_id: Option<LogIdOf>) -> (r: Self)\n        ensures r == IOId::Log(LogIOId { committed_vote, log_id: last_log_id }),\n    {\n", L_SPEC),
         ("            Self::Vote(non_committed_vote) => non_committed_vote.clone().into_vote(),\n            Self::Log(log_io_id) => log_io_id.committed_vote.clone().into_vote(),\n",
          "            Self::Vote(non_committed_vote) => non_committed_vote.clone().into_internal_vote(),\n            Self::Log(log_io_id) => log_io_id.committed_vote.clone().into_internal_vote(),\n", L_T3),
         ("    pub(crate) fn to_app_vote(&self) -> VoteOf {\n", "    pub(crate) fn to_app_vote(&self) -> (r: VoteOf)\n        ensures r.leader_id == self.io_vote_parts().0, r.committed == self.io_vote_parts().1,\n    {\n", L_SPEC),
@@ -587,6 +632,15 @@ impl IOId
             IOId::Log(l) => l.log_id,
         }}
     }}
+
+    /// [O3] `IOId::new(vote)` in specifications: a vote io for an uncommitted vote, a log io (no position) for a committed one
+    pub open spec fn of_vote_spec(v: VoteOf) -> IOId {{
+        if v.committed {{
+            IOId::Log(LogIOId {{ committed_vote: crate::ports::openraft::vote::committed::CommittedVote {{ leader_id: v.leader_id }}, log_id: None }})
+        }} else {{
+            IOId::Vote(crate::ports::openraft::vote::non_committed::UncommittedVote {{ leader_id: v.leader_id }})
+        }}
+    }}
 }}
 
 impl vstd::std_specs::cmp::PartialOrdSpecImpl<IOId> for IOId
@@ -650,9 +704,33 @@ where CLID: RaftCommittedLeaderId
 }
 """
 RS_SPEC = """
-// [O3] the membership state's commit rule, in the state's terms (the precondition of `MembershipState::commit`)
+// [O3] the state's rules in specifications: the commit rule (the precondition of `MembershipState::commit`),
+// the accepted-IO rule, the append rule, and well-formedness (the log ids well formed, the accepted IO's
+// vote at most the current vote, the log's last leader id at most the current vote's)
 impl RaftState
 {
+    pub open spec fn accept_ok(&self, io: IOId) -> bool {
+        crate::ports::openraft::shims::verus_glue::io_vote_le(self.io_state.log_progress.accepted, io)
+    }
+
+    pub open spec fn accept_vote_ok(&self, v: crate::ports::openraft::type_config::alias::CommittedVoteOf) -> bool {
+        crate::ports::openraft::shims::verus_glue::io_vote_le(self.io_state.log_progress.accepted, IOId::Log(LogIOId { committed_vote: v, log_id: None }))
+    }
+
+    pub open spec fn append_ok(&self, first: LogIdOf) -> bool {
+        match self.log_ids.last_spec() { None => true, Some(l) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&first, &l) == Some(core::cmp::Ordering::Greater) }
+    }
+
+    pub open spec fn log_below_vote(&self) -> bool {
+        match self.log_ids.last_spec() { None => true, Some(l) => <CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.vote.data.leader_id), &l.leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) }
+    }
+
+    pub open spec fn wf(&self) -> bool {
+        &&& self.log_ids.wf()
+        &&& crate::ports::openraft::shims::verus_glue::io_vote_le(self.io_state.log_progress.accepted, IOId::of_vote_spec(self.vote.data))
+        &&& self.log_below_vote()
+    }
+
     pub open spec fn commit_ok(&self, committed: Option<LogIdOf>) -> bool {
         let effective = (*self.membership_state.effective).log_id;
         let current = (*self.membership_state.committed).log_id;
@@ -704,6 +782,17 @@ where
         ensures r.configs.len() == self.configs.len(),
     {
         Membership { configs: self.configs.clone(), nodes: self.nodes.clone() }
+    }
+}
+
+// [O3] voter membership in specifications (a node is a voter when some configuration contains it)
+impl<NID, N> Membership<NID, N>
+where
+    NID: NodeId,
+    N: Node,
+{
+    pub open spec fn is_voter_spec(&self, id: NID) -> bool {
+        exists|i: int| 0 <= i < self.configs.len() && #[trigger] self.configs[i]@.contains(id)
     }
 }
 """,

@@ -71,7 +71,9 @@ impl<'x> LeaderHandler<'x>
     }
 
     /// Return whether the leader's lease is valid.
-    pub(crate) fn is_lease_valid(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput) -> bool {
+    pub(crate) fn is_lease_valid(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput) -> bool
+        requires leader.wf(),
+    {
         leader.is_lease_valid(config.timer_config.leader_lease)
     }
 
@@ -85,7 +87,14 @@ impl<'x> LeaderHandler<'x>
     ///
     /// TODO(xp): if vote indicates this node is not the leader, refuse append
     #[verifier::loop_isolation(false)]
-    pub(crate) fn leader_append_entries(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, payloads: Vec<PayloadOf>) -> Option<LeaderLogIds<CommittedLeaderIdOf>> {
+    pub(crate) fn leader_append_entries(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, payloads: Vec<PayloadOf>) -> Option<LeaderLogIds<CommittedLeaderIdOf>>
+        requires
+            leader.wf(), leader.transfer_to is None,
+            // [Engine invariant] the leader's next id continues the log; its vote is at least the accepted io's
+            state.append_ok(crate::ports::openraft::log_id::LogId { leader_id: crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&leader.committed_vote.leader_id), index: <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&leader.last_log_id) }),
+            state.accept_vote_ok(leader.committed_vote),
+    {
+        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         let log_ids = leader.assign_log_ids(payloads.len())?;
 
         state.extend_log_ids_from_same_leader(log_ids.clone());
@@ -134,7 +143,9 @@ impl<'x> LeaderHandler<'x>
         Some(log_ids)
     }
 
-    pub(crate) fn send_heartbeat(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, bypass_min_interval: bool) -> bool {
+    pub(crate) fn send_heartbeat(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, bypass_min_interval: bool) -> bool
+        requires leader.wf(),
+    {
         if !Self::heartbeat_is_allowed(config, leader, state, output, crate::ports::openraft::shims::verus_glue::now()) {
             return false;
         }
@@ -149,7 +160,9 @@ impl<'x> LeaderHandler<'x>
         true
     }
 
-    fn heartbeat_is_allowed(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, now: InstantOf) -> bool {
+    fn heartbeat_is_allowed(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, now: InstantOf) -> bool
+        requires leader.wf(),
+    {
         let Some(period) = config.quorum_loss_probe_interval else {
             return true;
         };
@@ -167,7 +180,9 @@ impl<'x> LeaderHandler<'x>
         slot % 2 == 1
     }
 
-    fn quorum_activity_age(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, now: InstantOf) -> Option<Duration> {
+    fn quorum_activity_age(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, now: InstantOf) -> Option<Duration>
+        requires leader.wf(),
+    {
         if leader.is_self_quorum() {
             return None;
         }

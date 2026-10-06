@@ -48,7 +48,9 @@ impl fmt::Display for LogIOId
 
 impl LogIOId
 {
-    pub(crate) fn new(committed_vote: CommittedVoteOf, log_id: Option<LogIdOf>) -> Self {
+    pub(crate) fn new(committed_vote: CommittedVoteOf, log_id: Option<LogIdOf>) -> (r: Self)
+        ensures r.committed_vote == committed_vote, r.log_id == log_id,
+    {
         Self { committed_vote, log_id }
     }
 
@@ -70,7 +72,9 @@ impl LogIOId
         self.log_id.as_ref()
     }
 
-    pub(crate) fn to_io_id(&self) -> IOId {
+    pub(crate) fn to_io_id(&self) -> (r: IOId)
+        ensures r == IOId::Log(*self),
+    {
         IOId::Log(self.clone())
     }
 }

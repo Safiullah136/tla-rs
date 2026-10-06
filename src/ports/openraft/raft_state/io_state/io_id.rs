@@ -79,7 +79,9 @@ impl PartialOrd for IOId
 
 impl IOId
 {
-    pub(crate) fn new(vote: &VoteOf) -> Self {
+    pub(crate) fn new(vote: &VoteOf) -> (r: Self)
+        ensures r == IOId::of_vote_spec(*vote),
+    {
         if vote.is_committed() {
             Self::new_log_io(vote.to_committed(), None)
         } else {
@@ -87,11 +89,15 @@ impl IOId
         }
     }
 
-    pub(crate) fn new_vote_io(vote: UncommittedVoteOf) -> Self {
+    pub(crate) fn new_vote_io(vote: UncommittedVoteOf) -> (r: Self)
+        ensures r == IOId::Vote(vote),
+    {
         Self::Vote(vote)
     }
 
-    pub(crate) fn new_log_io(committed_vote: CommittedVoteOf, last_log_id: Option<LogIdOf>) -> Self {
+    pub(crate) fn new_log_io(committed_vote: CommittedVoteOf, last_log_id: Option<LogIdOf>) -> (r: Self)
+        ensures r == IOId::Log(LogIOId { committed_vote, log_id: last_log_id }),
+    {
         Self::Log(LogIOId::new(committed_vote, last_log_id))
     }
 
@@ -205,6 +211,15 @@ impl IOId
         match self {
             IOId::Vote(_) => None,
             IOId::Log(l) => l.log_id,
+        }
+    }
+
+    /// [O3] `IOId::new(vote)` in specifications: a vote io for an uncommitted vote, a log io (no position) for a committed one
+    pub open spec fn of_vote_spec(v: VoteOf) -> IOId {
+        if v.committed {
+            IOId::Log(LogIOId { committed_vote: crate::ports::openraft::vote::committed::CommittedVote { leader_id: v.leader_id }, log_id: None })
+        } else {
+            IOId::Vote(crate::ports::openraft::vote::non_committed::UncommittedVote { leader_id: v.leader_id })
         }
     }
 }

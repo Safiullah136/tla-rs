@@ -117,7 +117,10 @@ impl VoteHandler<'_>
     ///
     /// Note: This method does not check last-log-id. handle-vote-request has to deal with
     /// last-log-id itself.
-    pub(crate) fn update_vote(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, leader: &mut LeaderState, candidate: &mut CandidateState, pre_candidate: &mut CandidateState, vote: &VoteOf) -> Result<(), RejectVote> {
+    pub(crate) fn update_vote(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, leader: &mut LeaderState, candidate: &mut CandidateState, pre_candidate: &mut CandidateState, vote: &VoteOf) -> Result<(), RejectVote>
+        requires state.wf(),
+    {
+        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         // Partial ord compare:
         // Vote does not have to be total ord.
         // `!(a >= b)` does not imply `a < b`.
@@ -246,7 +249,12 @@ impl VoteHandler<'_>
     /// Enter following state (vote.node_id != self.id or self is not a voter).
     ///
     /// This node then becomes raft-follower or raft-learner.
-    pub(crate) fn become_following(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, leader: &mut LeaderState, candidate: &mut CandidateState, pre_candidate: &mut CandidateState) {
+    pub(crate) fn become_following(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, leader: &mut LeaderState, candidate: &mut CandidateState, pre_candidate: &mut CandidateState)
+        requires
+            // [B row] the vote is not this node's, or this node is not a voter (openraft's own check)
+            crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&state.vote.data.leader_id) != config.id || !(*state.membership_state.effective).membership.is_voter_spec(config.id),
+    {
+        proof { broadcast use vstd::laws_cmp::group_laws_cmp; }
         crate::ports::openraft::shims::verus_glue::debug_assert!(
             state.vote_ref().to_leader_id().node_id() != &config.id
                 || !state.membership_state.effective().membership().is_voter(&config.id),

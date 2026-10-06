@@ -143,7 +143,9 @@ impl<T, I: Instant> Leased<T, I> {
     }
 
     /// Update the content of the object and the last updated time.
-    pub(crate) fn update(&mut self, now: I, lease: Duration, data: T) {
+    pub(crate) fn update(&mut self, now: I, lease: Duration, data: T)
+        ensures self.data == data,
+    {
         self.data = data;
         self.last_update = Some(now);
         self.lease = lease;
@@ -152,7 +154,9 @@ impl<T, I: Instant> Leased<T, I> {
 
     /// Reset the lease duration so that the object expires at once.
     /// And until the next `update()`, [`Self::touch()`] won't update the lease.
-    pub(crate) fn disable_lease(&mut self) {
+    pub(crate) fn disable_lease(&mut self)
+        ensures self.data == old(self).data,
+    {
         self.lease = Duration::default();
         self.lease_enabled = false;
     }
@@ -167,7 +171,9 @@ impl<T, I: Instant> Leased<T, I> {
     }
 
     /// Update the last updated time.
-    pub(crate) fn touch(&mut self, now: I, lease: Duration) {
+    pub(crate) fn touch(&mut self, now: I, lease: Duration)
+        ensures self.data == old(self).data,
+    {
         // [O3, K6] host contract: the clock is monotonic (openraft's own run-time check)
         crate::ports::openraft::shims::verus_glue::debug_assert_host!(
             Some(now) >= self.last_update,

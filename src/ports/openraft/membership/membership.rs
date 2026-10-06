@@ -256,9 +256,15 @@ where
 
     /// Check if the given `NodeId` exists and is a voter.
     #[verifier::loop_isolation(false)]
-    pub(crate) fn is_voter(&self, node_id: &NID) -> bool {
-        for c in self.configs.iter() {
-            if c.contains(node_id) {
+    pub(crate) fn is_voter(&self, node_id: &NID) -> (r: bool)
+        ensures vstd::laws_cmp::obeys_cmp::<NID>() ==> r == self.is_voter_spec(*node_id),
+    {
+        proof { broadcast use vstd::std_specs::btree::group_btree_axioms; }
+        // [O3, T3] the iterator loop as an index loop, so that the position carries the invariant
+        for i in 0..self.configs.len()
+            invariant vstd::laws_cmp::obeys_cmp::<NID>() ==> forall|j: int| 0 <= j < i ==> !(#[trigger] self.configs[j]@.contains(*node_id)),
+        {
+            if self.configs[i].contains(node_id) {
                 return true;
             }
         }
@@ -896,6 +902,17 @@ where
         ensures r.configs.len() == self.configs.len(),
     {
         Membership { configs: self.configs.clone(), nodes: self.nodes.clone() }
+    }
+}
+
+// [O3] voter membership in specifications (a node is a voter when some configuration contains it)
+impl<NID, N> Membership<NID, N>
+where
+    NID: NodeId,
+    N: Node,
+{
+    pub open spec fn is_voter_spec(&self, id: NID) -> bool {
+        exists|i: int| 0 <= i < self.configs.len() && #[trigger] self.configs[i]@.contains(id)
     }
 }
 
