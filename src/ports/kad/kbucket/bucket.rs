@@ -67,11 +67,25 @@ pub enum NodeStatus {
 }
 
 impl<TKey, TVal> PendingNode<TKey, TVal> {
-    pub(crate) fn status(&self) -> NodeStatus {
+    /// [port, K3] The status and the node, for contracts.
+    pub(crate) closed spec fn spec_status(&self) -> NodeStatus { self.status }
+    pub(crate) closed spec fn spec_node(&self) -> Node<TKey, TVal> { self.node }
+
+    /// [port, K3] `o` is `self` with at most the node's value changed.
+    pub(crate) closed spec fn keeps_key(&self, o: &Self) -> bool {
+        self.node.key == o.node.key && self.status == o.status && self.replace == o.replace
+    }
+
+    pub(crate) fn status(&self) -> (r: NodeStatus)
+        ensures r == self.spec_status(), // [port, K3] contract
+    {
         self.status
     }
 
-    pub(crate) fn value_mut(&mut self) -> &mut TVal {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, K3] contract on the lent value
+    pub(crate) fn value_mut(&mut self) -> (r: &mut TVal)
+        ensures final(self).keeps_key(old(self)),
+    {
         &mut self.node.value
     }
 
@@ -84,7 +98,9 @@ impl<TKey, TVal> PendingNode<TKey, TVal> {
         self.replace = t;
     }
 
-    pub(crate) fn into_node(self) -> Node<TKey, TVal> {
+    pub(crate) fn into_node(self) -> (r: Node<TKey, TVal>)
+        ensures r == self.spec_node(), // [port, K3] contract
+    {
         self.node
     }
 }
@@ -218,6 +234,75 @@ impl<TKey, TVal> KBucket<TKey, TVal> {
     pub(crate) closed spec fn status_at(&self, pos: Position) -> NodeStatus {
         if (self.first_connected_pos matches Some(i) && pos.0 >= i) { NodeStatus::Connected } else { NodeStatus::Disconnected }
     }
+
+    /// [port, K3] `o` is `self` with at most the nodes' values changed (what a lent `&mut TVal` can do).
+    pub(crate) closed spec fn keeps_keys(&self, o: &Self) -> bool {
+        &&& self.nodes@.len() == o.nodes@.len()
+        &&& forall|i: int| 0 <= i < self.nodes@.len() ==> (#[trigger] self.nodes@[i]).key == o.nodes@[i].key
+        &&& self.capacity == o.capacity && self.first_connected_pos == o.first_connected_pos
+        &&& self.pending_timeout == o.pending_timeout && self.gnow == o.gnow
+        &&& match (self.pending, o.pending) { (Some(a), Some(b)) => a.keeps_key(&b), (None, None) => true, _ => false }
+    }
+
+    /// [port, K3] Changing values changes nothing the spec sees.
+    pub(crate) proof fn lemma_keeps_keys(&self, o: &Self)
+        requires self.keeps_keys(o),
+        ensures
+            self.ranks() == o.ranks(), self.wf() == o.wf(), self.view_b() == o.view_b(),
+            self.cap() == o.cap(), self.num_nodes() == o.num_nodes(), self.spec_gnow() == o.spec_gnow(),
+    {
+        assert(self.ranks() =~= o.ranks());
+    }
+
+    /// [port, K3] An entry's status in the spec's bucket is its position's status.
+    pub(crate) proof fn lemma_status_view(&self, pos: Position)
+        requires self.wf(), pos.index() < self.num_nodes(),
+        ensures
+            self.view_b().entries.contains_key(key_rank(self.node_at(pos.index() as int).key)),
+            self.view_b().entries[key_rank(self.node_at(pos.index() as int).key)] == (self.status_at(pos) == NodeStatus::Connected),
+    {
+        lemma_entries_at(self.ranks(), self.first_connected_pos, pos.index() as int);
+    }
+
+    /// [port, K3] The spec's bucket has exactly the bucket's entries.
+    pub(crate) proof fn lemma_view_dom(&self, r: nat)
+        ensures self.view_b().entries.contains_key(r) <==> self.ranks().contains(r),
+    {
+    }
+}
+
+/// [port, K3] What `apply_pending` does to the spec's bucket (`roomy`: the bucket had room): unchanged; or the
+/// pending candidate, due at the reading `gnow`, is dropped (a full bucket of connected entries), replaces the
+/// least-recently connected entry (which is disconnected), or, with room in the bucket, joins it.
+pub(crate) open spec fn pending_applied<TKey, TVal>(ob: crate::protocol::Kademlia::types::Bucket,
+    nb: crate::protocol::Kademlia::types::Bucket, gnow: nat, roomy: bool, r: Option<AppliedPending<TKey, TVal>>) -> bool
+{
+    ||| r is None && nb == ob
+    ||| (ob.pending matches Some(pe) && pe.deadline <= gnow && {
+            &&& nb.pending is None
+            &&& match r {
+                None => nb.entries == ob.entries,
+                Some(ap) => match ap.evicted {
+                    Some(v) => ob.entries.contains_key(key_rank(v.key)) && !ob.entries[key_rank(v.key)]
+                        && nb.entries == ob.entries.remove(key_rank(v.key)).insert(pe.peer, pe.connected),
+                    None => nb.entries == ob.entries.insert(pe.peer, pe.connected) && roomy,
+                },
+            }
+        })
+}
+
+/// [port, K3] A key type whose `clone` keeps the key's bytes (`Key<T>` is one: `lemma_key_clone_keeps_rank`).
+pub open spec fn clone_keeps_rank<TKey: Clone>() -> bool {
+    forall|k: TKey, c: TKey| #[trigger] call_ensures(TKey::clone, (&k,), c) ==> key_rank(c) == key_rank(k)
+}
+
+pub proof fn lemma_key_clone_keeps_rank<T: Clone>()
+    ensures clone_keeps_rank::<Key<T>>(),
+{
+    assert forall|k: Key<T>, c: Key<T>| #[trigger] call_ensures(Key::<T>::clone, (&k,), c) implies key_rank(c) == key_rank(k) by {
+        crate::ports::kad::kbucket::axiom_asref_key(&k);
+        crate::ports::kad::kbucket::axiom_asref_key(&c);
+    }
 }
 
 /// [port, K3] The spec rank of a key (the peer its bytes belong to).
@@ -297,14 +382,26 @@ where
     }
 
     /// Returns a mutable reference to the pending node of the bucket, if there is any.
-    pub(crate) fn pending_mut(&mut self) -> Option<&mut PendingNode<TKey, TVal>> {
-        self.pending.as_mut()
+    #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, K3] contract on the lent node
+    pub(crate) fn pending_mut(&mut self) -> (r: Option<&mut PendingNode<TKey, TVal>>)
+        ensures
+            r is Some <==> old(self).view_b().pending is Some,
+            r matches Some(p) ==> (final(p).keeps_key(p) ==> final(self).keeps_keys(old(self))),
+            r is None ==> *final(self) == *old(self),
+    {
+        // [port, K3, T3] `self.pending.as_mut()` -> the same as a `match`
+        match &mut self.pending { Some(p) => Some(p), None => None }
     }
 
     /// Returns a reference to the pending node of the bucket, if there is any
     /// with a matching key.
-    #[verifier::external_body] // [port, K2] compares through the generic `AsRef`; no exec obligation
-    pub(crate) fn as_pending(&self, key: &TKey) -> Option<&PendingNode<TKey, TVal>> {
+    #[verifier::external_body] // [port, K2] compares through the generic `AsRef`; trusted as std's `filter`
+    pub(crate) fn as_pending(&self, key: &TKey) -> (r: Option<&PendingNode<TKey, TVal>>)
+        ensures // [port, K3] the same key bytes (KG1: ranks are injective in the bytes)
+            r matches Some(p) ==> (self.view_b().pending matches Some(pe) && pe.peer == key_rank(*key)
+                && pe.connected == (p.spec_status() == NodeStatus::Connected)),
+            r is None ==> !(self.view_b().pending matches Some(pe) && pe.peer == key_rank(*key)),
+    {
         self.pending()
             .filter(|p| p.node.key.as_ref() == key.as_ref())
     }
@@ -328,26 +425,8 @@ where
         requires old(self).wf(), // [port, K2] contract
         ensures
             self.wf(),
-            // [port, K3] contract: unchanged; or the pending candidate, due at the reading `gnow`, is dropped
-            // (a full bucket of connected entries), replaces the least-recently connected entry (which is
-            // disconnected), or, with room in the bucket, joins it
-            ({
-                let ob = old(self).view_b();
-                let nb = self.view_b();
-                ||| r is None && nb == ob
-                ||| (ob.pending matches Some(pe) && pe.deadline <= self.spec_gnow() && {
-                        &&& nb.pending is None
-                        &&& match r {
-                            None => nb.entries == ob.entries,
-                            Some(ap) => match ap.evicted {
-                                Some(v) => ob.entries.contains_key(key_rank(v.key)) && !ob.entries[key_rank(v.key)]
-                                    && nb.entries == ob.entries.remove(key_rank(v.key)).insert(pe.peer, pe.connected),
-                                None => nb.entries == ob.entries.insert(pe.peer, pe.connected)
-                                    && old(self).num_nodes() < old(self).cap(),
-                            },
-                        }
-                    })
-            }),
+            // [port, K3] contract: the effect on the spec's bucket
+            pending_applied(old(self).view_b(), self.view_b(), self.spec_gnow(), old(self).num_nodes() < old(self).cap(), r),
     {
         let ghost rs0 = self.ranks(); // [port, K3]
         let ghost f0 = self.first_connected_pos;
@@ -512,6 +591,8 @@ where
             self.wf(),
             self.view_b() == (crate::protocol::Kademlia::types::Bucket { pending: None, ..old(self).view_b() }), // [port, K3]
             r is Some <==> old(self).view_b().pending is Some,
+            r matches Some(p) ==> (old(self).view_b().pending matches Some(pe) && key_rank(p.spec_node().key) == pe.peer
+                && (p.spec_status() == NodeStatus::Connected) == pe.connected),
     {
         self.pending.take()
     }
@@ -826,8 +907,15 @@ where
     ///
     /// Returns `None` if the given key does not refer to a node in the
     /// bucket.
-    #[verifier::external_body] // [port, K2] compares through the generic `AsRef`; no exec obligation
-    pub(crate) fn get_mut(&mut self, key: &TKey) -> Option<&mut Node<TKey, TVal>> {
+    #[verifier::external_body] // [port, K2] compares through the generic `AsRef`; trusted as std's `find`
+    #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, K3] contract on the lent node
+    pub(crate) fn get_mut(&mut self, key: &TKey) -> (r: Option<&mut Node<TKey, TVal>>)
+        ensures // [port, K3] the node with the same key bytes (KG1: ranks are injective in the bytes)
+            old(self).ranks().contains(key_rank(*key)) ==> r is Some,
+            r matches Some(n) ==> key_rank(n.key) == key_rank(*key)
+                && (final(n).key == n.key ==> final(self).keeps_keys(old(self))),
+            r is None ==> *final(self) == *old(self),
+    {
         self.nodes
             .iter_mut()
             .find(move |p| p.key.as_ref() == key.as_ref())

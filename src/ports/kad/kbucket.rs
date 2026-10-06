@@ -84,7 +84,8 @@ pub use entry::*;
 pub(crate) use key::{axiom_dist_val_injective, axiom_distance_obeys_cmp, dist_val}; // [port, K2, T9-import] the distance's order axioms
 pub(crate) use key::{kb_of, kb_dist, borrow_bytes, asref_kb, axiom_borrow_record_key, axiom_borrow_vec, axiom_asref_key,
     axiom_asref_key_bytes, axiom_kb_dist_symmetric, axiom_kb_dist_injective, axiom_kb_of_injective,
-    rank_of_kb, axiom_rank_of_kb_injective, log2, axiom_kb_dist_zero}; // [port, K3, T9-import] key specs
+    rank_of_kb, axiom_rank_of_kb_injective, log2, axiom_kb_dist_zero, kb_ref}; // [port, K3, T9-import] key specs
+use bucket::{key_rank, pending_applied}; // [port, K3, T9-import]
 use crate::ports::kad::shims::rand::RngExt;
 use crate::ports::kad::shims::smallvec::SmallVec;
 use crate::ports::kad::shims::web_time::Instant;
@@ -158,6 +159,11 @@ verus! { // [port, K3]
 pub open spec fn placed(bk: crate::protocol::Kademlia::types::Bucket, me: nat, i: nat) -> bool {
     &&& forall|r: nat| #[trigger] bk.entries.contains_key(r) ==> crate::protocol::Kademlia::types::bucket_of(me, r) == i && r != me
     &&& bk.pending matches Some(pe) ==> crate::protocol::Kademlia::types::bucket_of(me, pe.peer) == i && pe.peer != me
+}
+
+/// [port, K3] The entry a queue gained, if it gained one.
+pub open spec fn applied_tail<A>(o: Seq<A>, n: Seq<A>) -> Option<A> {
+    if n.len() == o.len() + 1 { Some(n.last()) } else { None }
 }
 } // verus! [port, K3]
 
@@ -278,6 +284,10 @@ where
     /// [port, K3] The local node's rank.
     pub(crate) closed spec fn local_rank(&self) -> nat { crate::ports::kad::kbucket::bucket::key_rank(self.local_key) }
 
+    /// [port, K3] Bucket `i`, and the applied-pending queue, for contracts.
+    pub(crate) closed spec fn bucket_at(&self, i: int) -> KBucket<TKey, TVal> { self.buckets@[i] }
+    pub(crate) closed spec fn spec_applied(&self) -> Seq<AppliedPending<TKey, TVal>> { self.applied_pending@ }
+
     /// [port, K3] Bucket `i` as the spec's.
     pub(crate) closed spec fn bucket_view(&self, i: int) -> crate::protocol::Kademlia::types::Bucket { self.buckets@[i].view_b() }
 
@@ -287,6 +297,64 @@ where
         &&& self.buckets@.len() == NUM_BUCKETS
         &&& forall|i: int| 0 <= i < NUM_BUCKETS ==> (#[trigger] self.buckets@[i]).wf()
                 && placed(self.buckets@[i].view_b(), self.local_rank(), i as nat)
+    }
+
+    /// Returns an `Entry` for the given key, representing the state of the entry
+    /// in the routing table.
+    ///
+    /// Returns `None` in case the key points to the local node.
+    #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, K3]
+    pub(crate) fn entry<'a>(&'a mut self, key: &'a TKey) -> (r: Option<Entry<'a, TKey, TVal>>)
+        requires old(self).table_wf(),
+        ensures // [port, K3] contract
+            r is None <==> key_rank(*key) == old(self).local_rank(),
+            r is None ==> *final(self) == *old(self),
+            final(self).spec_local_key() == old(self).spec_local_key(),
+            // the key's bucket `i` first applies its pending candidate (`mid`), then is lent to the entry; the
+            // other buckets stay, and the table is well formed again once the lent bucket is
+            r matches Some(en) ==> ({
+                let i = crate::protocol::Kademlia::types::bucket_of(old(self).local_rank(), key_rank(*key));
+                let mid = en.lent();
+                &&& i < 256
+                &&& mid.wf() && placed(mid.view_b(), old(self).local_rank(), i)
+                &&& en.place_of(mid.view_b(), *key)
+                &&& final(self).spec_applied() == old(self).spec_applied()
+                    || final(self).spec_applied() == old(self).spec_applied().push(final(self).spec_applied().last())
+                &&& pending_applied(old(self).bucket_view(i as int), mid.view_b(), mid.spec_gnow(),
+                        old(self).bucket_at(i as int).num_nodes() < old(self).bucket_at(i as int).cap(),
+                        applied_tail(old(self).spec_applied(), final(self).spec_applied()))
+                &&& forall|j: int| 0 <= j < 256 && j != i ==> #[trigger] final(self).bucket_at(j) == old(self).bucket_at(j)
+                &&& (final(self).bucket_at(i as int).wf() && placed(final(self).bucket_view(i as int), old(self).local_rank(), i))
+                        ==> final(self).table_wf()
+            }),
+            match r {
+                Some(Entry::Present(e, _)) => final(self).bucket_at(
+                    crate::protocol::Kademlia::types::bucket_of(old(self).local_rank(), key_rank(*key)) as int) == *final(e.0.bucket),
+                Some(Entry::Pending(e, _)) => final(self).bucket_at(
+                    crate::protocol::Kademlia::types::bucket_of(old(self).local_rank(), key_rank(*key)) as int) == *final(e.0.bucket),
+                Some(Entry::Absent(e)) => final(self).bucket_at(
+                    crate::protocol::Kademlia::types::bucket_of(old(self).local_rank(), key_rank(*key)) as int) == *final(e.0.bucket),
+                None => true,
+            },
+    {
+        proof {
+            broadcast use crate::ports::kad::kbucket::axiom_kb_dist_zero, crate::ports::kad::kbucket::axiom_rank_of_kb_injective;
+        }
+        let ghost a = asref_kb(&self.local_key);
+        let ghost b = asref_kb(key);
+        // [port, K3, T9-call] `self.local_key.as_ref()` -> the forwarder `kb_ref`
+        let index = BucketIndex::new(&kb_ref(&self.local_key).distance(key))?;
+        proof {
+            crate::ports::kad::view::axiom_bucket_coupling(a, b);
+            assert(rank_of_kb(a) != rank_of_kb(b));
+        }
+        let ghost i = index.0 as int;
+
+        let bucket = &mut self.buckets[index.get()];
+        if let Some(applied) = bucket.apply_pending() {
+            self.applied_pending.push_back(applied)
+        }
+        Some(Entry::new(bucket, key))
     }
 
     /// Returns the local key.
@@ -352,20 +420,6 @@ where
     TKey: Clone + AsRef<KeyBytes>,
     TVal: Clone,
 {
-
-    /// Returns an `Entry` for the given key, representing the state of the entry
-    /// in the routing table.
-    ///
-    /// Returns `None` in case the key points to the local node.
-    pub(crate) fn entry<'a>(&'a mut self, key: &'a TKey) -> Option<Entry<'a, TKey, TVal>> {
-        let index = BucketIndex::new(&self.local_key.as_ref().distance(key))?;
-
-        let bucket = &mut self.buckets[index.get()];
-        if let Some(applied) = bucket.apply_pending() {
-            self.applied_pending.push_back(applied)
-        }
-        Some(Entry::new(bucket, key))
-    }
 
     /// Returns an iterator over all buckets.
     ///

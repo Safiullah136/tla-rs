@@ -52,10 +52,19 @@ crate::ports::kad::shims::uint::construct_uint! {
 /// `Key`s have an XOR metric as defined in the Kademlia paper, i.e. the bitwise XOR of
 /// the hash digests, interpreted as an integer. See [`Key::distance`].
 verus! { // [port, K2] the key types are visible to the verifier
-#[derive(Clone, Copy, Debug)]
+// [port, K3, T9-derive] `#[derive(Clone)]` -> the same clone, written out below with its contract
+#[derive(Copy, Debug)]
 pub struct Key<T> {
     preimage: T,
     bytes: KeyBytes,
+}
+
+impl<T: Clone> Clone for Key<T> { // [port, K3, T9-derive] the derived clone: field by field
+    fn clone(&self) -> (r: Self)
+        ensures r.spec_bytes() == self.spec_bytes(),
+    {
+        Key { preimage: self.preimage.clone(), bytes: self.bytes.clone() }
+    }
 }
 
 impl<T> Key<T> {
@@ -243,6 +252,15 @@ pub broadcast proof fn axiom_borrow_vec(v: Vec<u8>)
 pub broadcast proof fn axiom_asref_key<T>(k: &Key<T>)
     ensures #[trigger] asref_kb(k) == k.spec_bytes(),
 { admit(); }
+/// [port, K3, T9-call] A generic `x.as_ref()` with `x: U: AsRef<KeyBytes>`, through a forwarder that states which
+/// bytes it lends (vstd has no specification of `AsRef`).
+#[verifier::external_body]
+pub fn kb_ref<U: AsRef<KeyBytes>>(u: &U) -> (r: &KeyBytes)
+    ensures *r == asref_kb(u),
+{
+    u.as_ref()
+}
+
 pub broadcast proof fn axiom_asref_key_bytes(k: &KeyBytes)
     ensures #[trigger] asref_kb(k) == *k,
 { admit(); }
