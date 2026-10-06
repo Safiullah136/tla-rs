@@ -350,9 +350,9 @@ impl RaftState
     where LID: RaftLogId<CommittedLeaderId = CommittedLeaderIdOf>
         requires
             self.log_ids.wf(), new_log_id.len() > 0 ==> match self.log_ids.last_spec() { None => true, Some(l) => l.index < crate::ports::openraft::log_id::log_id_of(new_log_id[0]).index },
-            forall|i: int| 0 < i < new_log_id.len() ==> crate::ports::openraft::log_id::log_id_of(#[trigger] new_log_id[i - 1]).index < crate::ports::openraft::log_id::log_id_of(new_log_id[i]).index,
+            forall|i: int, j: int| #![trigger new_log_id[i], new_log_id[j]] 0 < i < new_log_id.len() && j == i - 1 ==> crate::ports::openraft::log_id::log_id_of(new_log_id[j]).index < crate::ports::openraft::log_id::log_id_of(new_log_id[i]).index,
             new_log_id.len() > 0 ==> match self.log_ids.last_spec() { None => true, Some(l) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::log_id_of(new_log_id[0]), &l) == Some(core::cmp::Ordering::Greater) },
-            forall|i: int| 0 < i < new_log_id.len() ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::log_id_of(#[trigger] new_log_id[i]), &crate::ports::openraft::log_id::log_id_of(new_log_id[i - 1])) == Some(core::cmp::Ordering::Greater),
+            forall|i: int, j: int| #![trigger new_log_id[i], new_log_id[j]] 0 < i < new_log_id.len() && j == i - 1 ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::log_id_of(new_log_id[i]), &crate::ports::openraft::log_id::log_id_of(new_log_id[j])) == Some(core::cmp::Ordering::Greater),
         ensures self.log_ids.wf(), self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.purge_upto == old(self).purge_upto, self.snapshot_meta == old(self).snapshot_meta
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }

@@ -72,9 +72,10 @@ impl FollowingHandler<'_>
     #[verifier::spinoff_prover]
     pub(crate) fn append_entries(leader_vote: &CommittedVoteOf, config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, prev_log_id: Option<LogIdOf>, mut entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>)
         requires
+            state.wf(), leader_vote.leader_id == state.vote.data.leader_id, state.vote.data.committed,
             // [B row] the entries follow `prev` consecutively and ascend; the leader's vote is at least the accepted io's; a prev below the commit is at most the committed id (S4)
             entries.len() > 0 ==> entries[0].log_id_spec().index == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&prev_log_id),
-            forall|i: int| 0 < i < entries.len() ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(#[trigger] entries[i]).log_id_spec(), &entries[i - 1].log_id_spec()) == Some(core::cmp::Ordering::Greater),
+            forall|i: int, j: int| #![trigger entries[i], entries[j]] 0 < i < entries.len() && j == i - 1 ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(entries[i]).log_id_spec(), &entries[j].log_id_spec()) == Some(core::cmp::Ordering::Greater),
             state.accept_vote_ok(*leader_vote),
             forall|i: int| 0 <= i < entries.len() && (#[trigger] entries[i]).log_id_spec().index < <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&state.io_state.apply_progress.accepted) ==> <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(entries[i].log_id_spec()), &state.io_state.apply_progress.accepted) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),
         ensures state.io_state.log_progress.accepted is Some,
@@ -96,6 +97,7 @@ impl FollowingHandler<'_>
         let last_log_id = std::cmp::max(prev_log_id, last_log_id);
 
         let prev_accepted = state.accept_log_io(IOId::new_log_io(leader_vote.clone(), last_log_id.clone()));
+        proof { assert(state.wf()) by { reveal(RaftState::wf); crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(state.vote.data.leader_id, true); } }   // [O3] the accepted io is the leader's (the current committed vote)
 
         let l = entries.len();
         let since = state.first_conflicting_index(&entries);
@@ -108,7 +110,7 @@ impl FollowingHandler<'_>
             Self::truncate_logs(leader_vote, config, state, output, entries[since].index());
 
             let entries = entries.split_off(since);
-            proof { crate::ports::openraft::shims::verus_glue::boundary_row(26, entries.len() > 0 && entries[0].log_id_spec().index == <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&state.log_ids.last_spec()) && state.append_ok(entries[0].log_id_spec()) && (forall|i: int| 0 < i < entries.len() ==> <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(#[trigger] entries[i]).log_id_spec(), &entries[i - 1].log_id_spec()) == Some(core::cmp::Ordering::Greater)) && (forall|i: int| 0 < i < entries.len() ==> (#[trigger] entries[i]).log_id_spec().index == entries[i - 1].log_id_spec().index + 1) && (forall|i: int| 0 <= i < entries.len() ==> <Option<crate::ports::openraft::type_config::alias::LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some((#[trigger] entries[i]).log_id_spec()), &(*state.membership_state.effective).log_id) == Some(core::cmp::Ordering::Greater) && <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(entries[i].log_id_spec().index), &<Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*state.membership_state.effective).log_id)) == Some(core::cmp::Ordering::Greater))); }   // [O3, B row 26] the batch after the conflict point continues the truncated log
+            proof { crate::ports::openraft::shims::verus_glue::boundary_row(26, entries.len() > 0 && entries[0].log_id_spec().index < u64::MAX && entries[0].log_id_spec().index == <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&state.log_ids.last_spec()) && state.append_ok(entries[0].log_id_spec()) && (forall|i: int, j: int| #![trigger entries[i], entries[j]] 0 < i < entries.len() && j == i - 1 ==> <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(entries[i]).log_id_spec(), &entries[j].log_id_spec()) == Some(core::cmp::Ordering::Greater)) && (forall|i: int, j: int| #![trigger entries[i], entries[j]] 0 < i < entries.len() && j == i - 1 ==> (entries[i]).log_id_spec().index == entries[j].log_id_spec().index + 1) && (forall|i: int| 0 <= i < entries.len() ==> <Option<crate::ports::openraft::type_config::alias::LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some((#[trigger] entries[i]).log_id_spec()), &(*state.membership_state.effective).log_id) == Some(core::cmp::Ordering::Greater) && <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(entries[i].log_id_spec().index), &<Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*state.membership_state.effective).log_id)) == Some(core::cmp::Ordering::Greater))); }   // [O3, B row 26] the batch after the conflict point continues the truncated log
             Self::do_append_entries(leader_vote, config, state, output, entries);
         } else {
             // No actual IO is needed, but just need to update I/O state,
@@ -140,7 +142,7 @@ impl FollowingHandler<'_>
         output: &mut EngineOutput,
         prev_log_id: Option<&LogIdOf>,
     ) -> (r: Result<(), RejectAppendEntries>)
-        requires match prev_log_id {
+        requires state.wf(), match prev_log_id {
             None => true,
             // [B row, S4] a prev below the local commit index is at most the committed id; a conflicting prev lies above the purged prefix and the committed membership
             Some(p) => (p.index < <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&state.io_state.apply_progress.accepted) ==> <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(*p), &state.io_state.apply_progress.accepted) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal))
@@ -179,12 +181,12 @@ impl FollowingHandler<'_>
     #[verifier::loop_isolation(false)]
     pub(crate) fn do_append_entries(leader_vote: &CommittedVoteOf, config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>)
         requires
-            entries.len() > 0, state.wf(),
+            entries.len() > 0, state.wf(), entries[0].log_id_spec().index < u64::MAX,   // [K row] the log index does not saturate (the request's row)
             // [B row] the batch continues the local log: consecutive after it, ascending, every entry above the effective membership entry
-            forall|i: int| 0 < i < entries.len() ==> (#[trigger] entries[i]).log_id_spec().index == entries[i - 1].log_id_spec().index + 1,
+            forall|i: int, j: int| #![trigger entries[i], entries[j]] 0 < i < entries.len() && j == i - 1 ==> (entries[i]).log_id_spec().index == entries[j].log_id_spec().index + 1,
             entries[0].log_id_spec().index == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&state.log_ids.last_spec()),
             state.append_ok(entries[0].log_id_spec()),
-            forall|i: int| 0 < i < entries.len() ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(#[trigger] entries[i]).log_id_spec(), &entries[i - 1].log_id_spec()) == Some(core::cmp::Ordering::Greater),
+            forall|i: int, j: int| #![trigger entries[i], entries[j]] 0 < i < entries.len() && j == i - 1 ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(entries[i]).log_id_spec(), &entries[j].log_id_spec()) == Some(core::cmp::Ordering::Greater),
             forall|i: int| 0 <= i < entries.len() ==> <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some((#[trigger] entries[i]).log_id_spec()), &(*state.membership_state.effective).log_id) == Some(core::cmp::Ordering::Greater)
                 && <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(entries[i].log_id_spec().index), &<Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*state.membership_state.effective).log_id)) == Some(core::cmp::Ordering::Greater),
         ensures state.io_state == old(state).io_state, state.vote == old(state).vote, *config == *old(config),
@@ -200,6 +202,7 @@ impl FollowingHandler<'_>
         {
             ref_log_ids.push(entries[i].ref_log_id());
         }
+        proof { assert(state.log_ids.wf()) by { reveal(RaftState::wf); } }   // [O3] the list part of the state's invariant
         state.extend_log_ids(ref_log_ids);
         Self::append_membership(leader_vote, config, state, output, &entries);
 
@@ -216,10 +219,11 @@ impl FollowingHandler<'_>
     /// And revert effective membership to the last committed if it is from the conflicting logs.
     fn truncate_logs(leader_vote: &CommittedVoteOf, config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, since: u64)
         requires
+            state.wf(),
             // [B row] a truncation point lies above the purged prefix and above the committed membership entry
             since >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&state.log_ids.purged),
             since >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*state.membership_state.committed).log_id),
-        ensures state.vote == old(state).vote, state.io_state == old(state).io_state, *config == *old(config),
+        ensures state.vote == old(state).vote, state.io_state == old(state).io_state, *config == *old(config), state.wf(),
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         crate::ports::openraft::shims::tracing::debug!("truncate logs since index {}", since);
@@ -238,6 +242,7 @@ impl FollowingHandler<'_>
         output.push_command(Command::TruncateLog { after });
 
         let changed = state.membership_state.truncate(since);
+        proof { assert(state.wf()) by { reveal(RaftState::wf); } }   // [O3] the membership is not part of the state's invariant
         if let Some(_c) = changed {
             ServerStateHandler::update_server_state_if_changed(&*config, state);
         }
@@ -248,7 +253,7 @@ impl FollowingHandler<'_>
     #[verifier::loop_isolation(false)]
     fn append_membership(leader_vote: &CommittedVoteOf, config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, entries: &[<C as crate::ports::openraft::RaftTypeConfig>::Entry])
         requires
-            forall|i: int| 0 < i < entries.len() ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(#[trigger] entries[i]).log_id_spec(), &entries[i - 1].log_id_spec()) == Some(core::cmp::Ordering::Greater),
+            forall|i: int, j: int| #![trigger entries[i], entries[j]] 0 < i < entries.len() && j == i - 1 ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(entries[i]).log_id_spec(), &entries[j].log_id_spec()) == Some(core::cmp::Ordering::Greater),
             forall|i: int| 0 <= i < entries.len() ==> <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some((#[trigger] entries[i]).log_id_spec()), &(*state.membership_state.effective).log_id) == Some(core::cmp::Ordering::Greater)
                 && <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(entries[i].log_id_spec().index), &<Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*state.membership_state.effective).log_id)) == Some(core::cmp::Ordering::Greater),
         ensures state.io_state == old(state).io_state, state.vote == old(state).vote, *config == *old(config),
@@ -306,6 +311,7 @@ impl FollowingHandler<'_>
     ///   current state).
     pub(crate) fn install_full_snapshot(leader_vote: &CommittedVoteOf, config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, snapshot: SmSnapshotOf) -> Option<Condition>
         requires
+            state.wf(),
             // [B rows] the snapshot's last id is not beyond the installing leader's vote and lies above the local commit's index; the leader's vote is at least the accepted io's; the cursors do not go backwards; the same log id carries the same membership
             match snapshot.meta.last_log_id { None => true, Some(s) =>
                 <crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&s.leader_id, &crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&leader_vote.leader_id)) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)

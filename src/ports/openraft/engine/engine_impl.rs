@@ -1332,10 +1332,10 @@ impl Engine
     /// at most the committed id; a conflicting prev lies above the purged prefix and the committed membership.
     pub(crate) open spec fn append_request_ok(state: RaftState, segment: LogSegment) -> bool {
         let committed = state.io_state.apply_progress.accepted;
-        &&& forall|i: int| 0 < i < segment.entries.len() ==> (#[trigger] segment.entries[i]).log_id_spec().index == segment.entries[i - 1].log_id_spec().index + 1
+        &&& forall|i: int, j: int| #![trigger segment.entries[i], segment.entries[j]] 0 < i < segment.entries.len() && j == i - 1 ==> (segment.entries[i]).log_id_spec().index == segment.entries[j].log_id_spec().index + 1
         &&& forall|i: int| 0 <= i < segment.entries.len() ==> (#[trigger] segment.entries[i]).log_id_spec().index < u64::MAX   // [K row] the log index does not saturate
         &&& segment.entries.len() > 0 ==> segment.entries[0].log_id_spec().index == <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&segment.prev_log_id)
-        &&& forall|i: int| 0 < i < segment.entries.len() ==> <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(#[trigger] segment.entries[i]).log_id_spec(), &segment.entries[i - 1].log_id_spec()) == Some(core::cmp::Ordering::Greater)
+        &&& forall|i: int, j: int| #![trigger segment.entries[i], segment.entries[j]] 0 < i < segment.entries.len() && j == i - 1 ==> <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(segment.entries[i]).log_id_spec(), &segment.entries[j].log_id_spec()) == Some(core::cmp::Ordering::Greater)
         &&& forall|i: int| 0 <= i < segment.entries.len() && (#[trigger] segment.entries[i]).log_id_spec().index < <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&committed) ==> crate::ports::openraft::shims::verus_glue::is_le(<Option<crate::ports::openraft::type_config::alias::LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(segment.entries[i].log_id_spec()), &committed))
         &&& match segment.prev_log_id {
             None => true,
