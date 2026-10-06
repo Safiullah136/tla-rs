@@ -49,6 +49,8 @@ use crate::ports::kad::shims::thiserror::Error;
 use crate::ports::kad::shims::tracing::Level;
 use crate::ports::kad::shims::web_time::Instant;
 use vstd::prelude::*; // [port, K2]
+#[allow(unused_imports)]
+use vstd::std_specs::iter::IteratorSpec; // [port, K3] the closest-peers iterator's contract
 use crate::ports::kad::shims::web_time::bounded_dur; // [port, K2]
 use crate::protocol::Kademlia::{types as spec, node as snode, ghost_log as gl}; // [port, K3]
 use crate::ports::kad::view::{peer_rank, record_view, provider_view, model_config}; // [port, K3]
@@ -181,6 +183,52 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         }
     }
 
+    /// [port, K3] The reply `find_closest_local_peers` gives from this table for a target with hashed bytes `kb`: the
+    /// schedule's walk (`kbucket::sched`, verified), each bucket sorted by distance (`ClosestIter`), without the requester
+    /// `src`, its first `n` (`reply.rs`). The schedule follows the target's distance from the node (KG1) and a table
+    /// key's bytes are its peer's hash, so the ranks of the replied peer ids are the walked entries.
+    pub closed spec fn closest_of(&self, kb: kbucket::KeyBytes, src: spec::PeerId, n: nat) -> Seq<spec::PeerId> {
+        let key = crate::ports::kad::view::key_of_kb(kb);
+        crate::ports::kad::reply::reply(kbucket::sched(crate::ports::kad::reply::sched_dist(self.gid(), key)),
+            |b: nat| self.kbuckets.bucket_view(b as int), key, src, n)
+    }
+
+    /// [port, K3] The model instance's constants.
+    pub closed spec fn model_cfg(&self) -> spec::Config { self.gcfg@ }
+
+    /// [port, K3] The logged table is the live one (after `catch_up`, `log_lookup`, `log_maint`).
+    pub closed spec fn caught_up(&self) -> bool { self.gtab@ == self.kbuckets }
+
+    /// [port, K3] The serving arms' obligation, at the node: once the live table is logged, the reply
+    /// `find_closest_local_peers` gives is a valid list of closer peers for the spec's node (KG15, KG16).
+    pub proof fn lemma_serves_closest(&self, kb: kbucket::KeyBytes, src: spec::PeerId)
+        requires self.inv(), self.caught_up(),
+        ensures crate::protocol::Kademlia::routing::closest_reply(self.model_cfg(), self.node_view(),
+            crate::ports::kad::view::key_of_kb(kb), self.closest_of(kb, src, 20), src),
+    {
+        reveal(table_inv);
+        let key = crate::ports::kad::view::key_of_kb(kb);
+        let s = self.node_view();
+        let tv = |b: nat| self.kbuckets.bucket_view(b as int);
+        assert forall|b: nat| b < 256 implies #[trigger] crate::protocol::Kademlia::routing::bkt(s, b) == tv(b) by {
+            lemma_bkt_table_of(s, self.gtouched@, self.gtab@, b);
+        }
+        assert forall|b: nat| b >= 256 implies #[trigger] crate::protocol::Kademlia::routing::bkt(s, b)
+            == crate::protocol::Kademlia::routing::empty_bucket() by {
+            assert(!self.gtouched@.contains(b));
+        }
+        assert forall|b: nat| b < 256 implies kbucket::placed(#[trigger] tv(b), s.id, b) by {
+            self.kbuckets.lemma_placed(b as int);
+        }
+        assert(tv(0).entries =~= Map::<spec::PeerId, bool>::empty()) by {
+            self.kbuckets.lemma_placed(0);
+            assert forall|p: spec::PeerId| !#[trigger] tv(0).entries.contains_key(p) by {
+                if tv(0).entries.contains_key(p) { crate::ports::kad::view::axiom_no_unit_distance(s.id, p); }
+            }
+        }
+        crate::ports::kad::reply::lemma_code_reply(self.gcfg@, s, key, src, tv);
+    }
+
     /// [port, K3] `new` is `self` after a walk over its buckets in which each applied its pending candidate at most (what
     /// the application's `kbuckets()`/`kbucket()` do to the table, after they return).
     pub closed spec fn walked(&self, new: &Self) -> bool {
@@ -276,6 +324,7 @@ pub(crate) open spec fn table_inv(kb: KBucketsTable<kbucket::Key<PeerId>, Addres
     &&& kb.local_rank() == id
     &&& kb.spec_bucket_size() == c.bucket_size
     &&& touched_ok(touched, kb)
+    &&& c.replication == 20 // KG16: the closer-peers replies' length (failure-log #13)
 }
 
 /// [port, K3] The spec's table that the touched buckets of `kb` make.
@@ -553,6 +602,11 @@ impl Config {
     /// [port, K3, KG13] The gate excludes `record_ttl = None`: with it, a received finite deadline is stored
     /// as "never expires" (KAD-06, failure-log #4).
     pub closed spec fn kg13(&self) -> bool { self.record_ttl is Some }
+
+    /// [port, K3, KG16] The gate fixes the replication factor at `K_VALUE` (20): the closer-peers replies have
+    /// `K_VALUE` entries whatever the configured factor, contrary to `find_closest_local_peers`' documentation
+    /// (failure-log #13).
+    pub closed spec fn kg16(&self) -> bool { self.query_config.replication_factor.get() == 20 }
 
     /// [port, K2] What `Behaviour::with_config` needs of its configuration. The setters do not ensure it
     /// (KAD-11, KAD-12, KAD-13): this is a precondition on the caller of the public API.
@@ -858,6 +912,7 @@ where
             store.providers_view() == Map::<(spec::Key, spec::PeerId), ProviderRecord>::empty(),
             store.owner_rank() == peer_rank(id), // [port, K3] the store is the local node's
             config.kg13(), // [port, K3] gate: a local record TTL is configured (KG13, KAD-06)
+            config.kg16(), // [port, K3] gate: the replication factor is `K_VALUE` (KG16, failure-log #13)
         ensures r.wf(), r.inv(),
     {
         let local_key = kbucket::Key::from(id);
@@ -1464,12 +1519,20 @@ where
     ///
     /// Takes peers from local routing table only. Only returns number of peers equal to configured
     /// replication factor.
-    #[verifier::external] // [port, K2] not yet verified
+    #[verifier::external_body] // [port, K3] iterator adapters over `KBucketsTable::closest`; trusted for what it states
+    #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, K3]
     pub fn find_closest_local_peers<'a, K: Clone>(
         &'a mut self,
         key: &'a kbucket::Key<K>,
         source: &'a PeerId,
-    ) -> impl Iterator<Item = KadPeer> + 'a {
+    ) -> (r: impl Iterator<Item = KadPeer> + 'a)
+        ensures // [port, K3] the walk applies pending candidates; the peers are the reply of `reply.rs` over the table
+                // it leaves, cut at `K_VALUE`
+            old(self).walked(&*final(self)),
+            r.obeys_prophetic_iter_laws(), r.will_return_none(),
+            r.remaining().map_values(|p: KadPeer| peer_rank(p.node_id))
+                == final(self).closest_of(key.spec_bytes(), peer_rank(*source), 20),
+    {
         self.kbuckets
             .closest(key)
             .filter(move |e| e.node.key.preimage() != source)

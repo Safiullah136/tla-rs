@@ -242,7 +242,7 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
             match pkt.body {
                 Body::GetValue { key } => {
                     &&& s2 == s
-                    &&& closest_reply(c, s, key, closer)
+                    &&& closest_reply(c, s, key, closer, pkt.src)
                     &&& if s.store.contains_key(key) && live(s.store[key].expires, now) {
                             &&& encodes(c, s.store[key], wire_of(s.store[key], ttl), now)
                             &&& sent == set![reply(s, pkt,
@@ -376,7 +376,7 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
         Step::ServeGetProviders { providers, closer } => {
             let pkt = recv.unwrap();
             &&& match pkt.body {
-                Body::GetProviders { key } => closest_reply(c, s, key, closer)
+                Body::GetProviders { key } => closest_reply(c, s, key, closer, pkt.src)
                     && forall|p: PeerId| #[trigger] providers.contains(p) ==>
                         s.providers.contains_key((key, p)) && live(s.providers[(key, p)].expires, now),
                 _ => false,
@@ -387,7 +387,7 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
         // ---- lookups
         Step::ServeFindNode { closer } => {
             let pkt = recv.unwrap();
-            &&& match pkt.body { Body::FindNode { key } => closest_reply(c, s, key, closer), _ => false }
+            &&& match pkt.body { Body::FindNode { key } => closest_reply(c, s, key, closer, pkt.src), _ => false }
             &&& s2 == s
             &&& sent == set![reply(s, pkt, Body::FindNodeResp { closer }, now)]
         },

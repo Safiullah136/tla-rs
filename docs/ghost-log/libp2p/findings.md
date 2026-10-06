@@ -474,6 +474,28 @@ obligation first and the witness second, in the order they happened.
   obligation (K2), not a spec violation. Order of events, for the record: the sites were first seen in a scan
   for duration arithmetic while choosing the next file.
 
+### KAD-14 — Closer-peer replies ignore the configured replication factor
+
+- **Source:** `behaviour.rs::find_closest_local_peers`, `.take(K_VALUE.get())`. Its documentation says the
+  function "only returns number of peers equal to configured replication factor"; the code takes the
+  constant `K_VALUE` (20) whatever `Config::set_replication_factor` set. It serves the closer peers of every
+  inbound `FIND_NODE`, `GET_VALUE` and `GET_PROVIDERS` request.
+- **The obligation (K3-3), verifier first.** The serving arms must answer with a valid list of closer peers
+  (the spec's `closest_reply`: at most `k` peers, and nothing nearer left out unless the list holds `k`,
+  where `k` is the replication parameter). With the walk's schedule verified (`ClosestBucketsIter`) and the
+  reply's order and distinctness proved (`reply.rs`), the obligation fails on exactly the conjuncts that
+  compare the reply's length with the replication parameter: `r.len() <= c.replication` and, for a peer left
+  out, `c.replication == 20` ([failure-log](failure-log.md) #13,
+  [evidence/k3-3-f12-f13-raw.txt](evidence/k3-3-f12-f13-raw.txt)). Under the gate KG16 (the factor is 20)
+  it verifies.
+- **Failure.** With a replication factor above 20, a node's reply omits nearer peers it knows of, so each
+  lookup step learns at most 20 candidates although the lookup aims at the factor's number of closest peers;
+  with a factor below 20, replies are longer than the protocol parameter. A witness is not written yet.
+- **Weight.** Minor: correctness of lookups is preserved by iteration; the defect is a documented contract
+  the code does not keep, observable only with a non-default factor.
+- **Prior record.** Not checked yet.
+- **How it was found.** Through verification (the verifier confirms it; user's criterion, 2026-10-06).
+
 [kad-job-interval-witness]: ../../../scripts/bench/libp2p-kad/job_interval/main.rs
 [kad-remote-ttl-witness]: ../../../scripts/bench/libp2p-kad/remote_ttl/main.rs
 [kad-pending-timeout-witness]: ../../../scripts/bench/libp2p-kad/pending_timeout/main.rs

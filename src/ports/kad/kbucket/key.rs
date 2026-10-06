@@ -301,6 +301,18 @@ pub proof fn axiom_top_bit(d: Distance)
     ensures dist_bit(d, log2(dist_val(d))),
 { admit(); }
 
+/// [port, K3] Trusted (the `U256` arithmetic): the bits above the integer logarithm are clear, and all bits of a zero
+/// distance are.
+pub proof fn axiom_high_bits_clear(d: Distance, j: nat)
+    requires j < 256, dist_val(d) == 0 || j > log2(dist_val(d)),
+    ensures !dist_bit(d, j),
+{ admit(); }
+
+/// [port, K3] Trusted (a `U256` is below 2^256): the integer logarithm of a distance is below 256.
+pub proof fn axiom_log2_bound(d: Distance)
+    ensures log2(dist_val(d)) < 256,
+{ admit(); }
+
 /// [port, K2] Trusted: a distance is its integer value.
 pub broadcast proof fn axiom_dist_val_injective(a: Distance, b: Distance)
     ensures #[trigger] dist_val(a) == #[trigger] dist_val(b) ==> a == b,

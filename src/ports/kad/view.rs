@@ -63,6 +63,13 @@ pub broadcast proof fn axiom_bucket_coupling(a: crate::ports::kad::kbucket::KeyB
         == crate::ports::kad::kbucket::log2(crate::ports::kad::kbucket::kb_dist(a, b)),
 { admit(); }
 
+/// Trusted (KG15, SHA-256 keys): no two peers are at XOR distance one, so no peer sits in another's bucket 0
+/// (KAD-08, failure-log #11).
+pub proof fn axiom_no_unit_distance(me: spec::PeerId, p: spec::PeerId)
+    requires p != me,
+    ensures spec::bucket_of(me, p) != 0,
+{ admit(); }
+
 /// Trusted (KG1): the spec's distance from a key to a peer is the XOR distance of their hashed keys.
 pub broadcast proof fn axiom_dist_coupling(b: Seq<u8>, p: PeerId)
     ensures #[trigger] crate::ports::kad::kbucket::kb_dist(crate::ports::kad::kbucket::kb_of(b),
@@ -70,6 +77,9 @@ pub broadcast proof fn axiom_dist_coupling(b: Seq<u8>, p: PeerId)
 { admit(); }
 
 pub open spec fn key_view(k: record::Key) -> spec::Key { key_of(k@) }
+
+/// [port, K3] The spec's key a target's hashed bytes stand for (the walk's target).
+pub uninterp spec fn key_of_kb(kb: crate::ports::kad::kbucket::KeyBytes) -> spec::Key;
 pub open spec fn peer_rank(p: PeerId) -> spec::PeerId { rank_of(peer_bytes(p)) }
 pub open spec fn time_of(i: Instant) -> nat { ticks(i) as nat }
 

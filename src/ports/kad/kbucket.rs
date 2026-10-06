@@ -84,7 +84,7 @@ pub use entry::*;
 pub(crate) use key::{axiom_dist_val_injective, axiom_distance_obeys_cmp, dist_val}; // [port, K2, T9-import] the distance's order axioms
 pub(crate) use key::{kb_of, kb_dist, borrow_bytes, asref_kb, axiom_borrow_record_key, axiom_borrow_vec, axiom_asref_key,
     axiom_asref_key_bytes, axiom_kb_dist_symmetric, axiom_kb_dist_injective, axiom_kb_of_injective,
-    rank_of_kb, axiom_rank_of_kb_injective, log2, axiom_kb_dist_zero, kb_ref, dist_bit, distance_bit, axiom_top_bit}; // [port, K3, T9-import] key specs
+    rank_of_kb, axiom_rank_of_kb_injective, log2, axiom_kb_dist_zero, kb_ref, dist_bit, distance_bit, axiom_top_bit, axiom_high_bits_clear, axiom_log2_bound}; // [port, K3, T9-import] key specs
 pub(crate) use bucket::{key_rank, pending_applied, lemma_key_clone_keeps_rank}; // [port, K3, T9-import]
 use crate::ports::kad::shims::rand::RngExt;
 use crate::ports::kad::shims::smallvec::SmallVec;
@@ -348,6 +348,14 @@ where
 
     /// [port, K3] The local node's rank.
     pub(crate) closed spec fn local_rank(&self) -> nat { crate::ports::kad::kbucket::bucket::key_rank(self.local_key) }
+
+    /// [port, K3] A well-formed table's buckets hold their own peers.
+    pub(crate) proof fn lemma_placed(&self, i: int)
+        requires self.table_wf(), 0 <= i < 256,
+        ensures placed(self.bucket_view(i), self.local_rank(), i as nat),
+    {
+        assert(self.buckets@[i].wf() && placed(self.buckets@[i].view_b(), self.local_rank(), i as nat));
+    }
 
     /// [port, K3] The number of buckets, for contracts.
     pub(crate) closed spec fn num_buckets(&self) -> nat { self.buckets@.len() }
@@ -648,6 +656,222 @@ struct ClosestIter<'a, TTarget, TKey, TVal, TMap, TOut> {
 }
 
 verus! { // [port, K3] the bucket schedule of the closest-peers walk, with what it has yielded
+
+/// [port, K3] The schedule's first bucket: the integer logarithm of the distance (bucket 0 at distance zero).
+pub open spec fn sched_start(d: Distance) -> nat { if dist_val(d) == 0 { 0 } else { log2(dist_val(d)) } }
+
+/// [port, K3] Zooming in from bucket `i`: the set bits of the distance below `i`, downwards.
+pub open spec fn zin(d: Distance, i: nat) -> Seq<nat>
+    decreases i,
+{
+    if i == 0 { Seq::empty() }
+    else if dist_bit(d, (i - 1) as nat) { seq![(i - 1) as nat] + zin(d, (i - 1) as nat) }
+    else { zin(d, (i - 1) as nat) }
+}
+
+/// [port, K3] Zooming out from bucket `i`: the clear bits of the distance above `i`, upwards, up to bucket 255.
+pub open spec fn zout(d: Distance, i: nat) -> Seq<nat>
+    decreases 256 - i,
+{
+    if i + 1 >= 256 { Seq::empty() }
+    else if !dist_bit(d, i + 1) { seq![i + 1] + zout(d, i + 1) }
+    else { zout(d, i + 1) }
+}
+
+/// [port, K3] The whole schedule, as `ClosestBucketsIter` yields it (bucket 0 twice when the zoom-in reaches it: KAD-08).
+pub open spec fn sched(d: Distance) -> Seq<nat> {
+    seq![sched_start(d)] + zin(d, sched_start(d)) + seq![0nat] + zout(d, 0)
+}
+
+proof fn lemma_zin_step(d: Distance, i: nat)
+    requires zin(d, i).len() > 0,
+    ensures zin(d, i)[0] < i, dist_bit(d, zin(d, i)[0]), zin(d, zin(d, i)[0]) == zin(d, i).drop_first(),
+    decreases i,
+{
+    if dist_bit(d, (i - 1) as nat) {
+        assert((seq![(i - 1) as nat] + zin(d, (i - 1) as nat)).drop_first() =~= zin(d, (i - 1) as nat));
+    } else {
+        lemma_zin_step(d, (i - 1) as nat);
+    }
+}
+
+proof fn lemma_zin_contains(d: Distance, i: nat, b: nat)
+    ensures zin(d, i).contains(b) <==> (b < i && dist_bit(d, b)),
+    decreases i,
+{
+    if i > 0 {
+        lemma_zin_contains(d, (i - 1) as nat, b);
+        if dist_bit(d, (i - 1) as nat) {
+            let z = seq![(i - 1) as nat] + zin(d, (i - 1) as nat);
+            if b == i - 1 { assert(z[0] == b); }
+            if zin(d, (i - 1) as nat).contains(b) {
+                let k = choose|k: int| 0 <= k < zin(d, (i - 1) as nat).len() && #[trigger] zin(d, (i - 1) as nat)[k] == b;
+                assert(z[k + 1] == b);
+            }
+            if z.contains(b) && b != i - 1 {
+                let k = choose|k: int| 0 <= k < z.len() && #[trigger] z[k] == b;
+                assert(zin(d, (i - 1) as nat)[k - 1] == b);
+            }
+        }
+    }
+}
+
+proof fn lemma_zout_contains(d: Distance, i: nat, b: nat)
+    ensures zout(d, i).contains(b) <==> (i < b < 256 && !dist_bit(d, b)),
+    decreases 256 - i,
+{
+    if i + 1 < 256 {
+        lemma_zout_contains(d, i + 1, b);
+        if !dist_bit(d, i + 1) {
+            let z = seq![i + 1] + zout(d, i + 1);
+            if b == i + 1 { assert(z[0] == b); }
+            if zout(d, i + 1).contains(b) {
+                let k = choose|k: int| 0 <= k < zout(d, i + 1).len() && #[trigger] zout(d, i + 1)[k] == b;
+                assert(z[k + 1] == b);
+            }
+            if z.contains(b) && b != i + 1 {
+                let k = choose|k: int| 0 <= k < z.len() && #[trigger] z[k] == b;
+                assert(zout(d, i + 1)[k - 1] == b);
+            }
+        }
+    }
+}
+
+/// [port, K3] The schedule reaches every bucket.
+pub proof fn lemma_sched_covers(d: Distance, b: nat)
+    requires b < 256,
+    ensures sched(d).contains(b),
+{
+    let st = sched_start(d);
+    let s0 = seq![st] + zin(d, st);
+    let s1 = s0 + seq![0nat];
+    lemma_zin_contains(d, st, b);
+    lemma_zout_contains(d, 0, b);
+    if b == st {
+        assert(sched(d)[0] == b);
+    } else if b == 0 {
+        assert(sched(d)[s0.len() as int] == b);
+    } else if b < st && dist_bit(d, b) {
+        let k = choose|k: int| 0 <= k < zin(d, st).len() && #[trigger] zin(d, st)[k] == b;
+        assert(sched(d)[k + 1] == b);
+    } else {
+        if b > st { axiom_high_bits_clear(d, b); }
+        if dist_val(d) == 0 { axiom_high_bits_clear(d, b); }
+        assert(!dist_bit(d, b));
+        let k = choose|k: int| 0 <= k < zout(d, 0).len() && #[trigger] zout(d, 0)[k] == b;
+        assert(sched(d)[s1.len() + k] == b);
+    }
+}
+
+/// [port, K3] The zoom-in descends, the zoom-out ascends.
+proof fn lemma_zin_desc(d: Distance, i: nat)
+    ensures
+        forall|a: int, b: int| 0 <= a < b < zin(d, i).len() ==> #[trigger] zin(d, i)[a] > #[trigger] zin(d, i)[b],
+        forall|a: int| 0 <= a < zin(d, i).len() ==> #[trigger] zin(d, i)[a] < i && dist_bit(d, zin(d, i)[a]),
+    decreases i,
+{
+    if i > 0 {
+        let j = (i - 1) as nat;
+        lemma_zin_desc(d, j);
+        if dist_bit(d, j) {
+            let z = seq![j] + zin(d, j);
+            assert forall|a: int| 0 <= a < z.len() implies #[trigger] z[a] < i && dist_bit(d, z[a]) by {
+                if a > 0 { assert(z[a] == zin(d, j)[a - 1]); }
+            }
+            assert forall|a: int, b: int| 0 <= a < b < z.len() implies #[trigger] z[a] > #[trigger] z[b] by {
+                assert(z[b] == zin(d, j)[b - 1]);
+                if a > 0 { assert(z[a] == zin(d, j)[a - 1]); }
+            }
+        }
+    }
+}
+
+proof fn lemma_zout_asc(d: Distance, i: nat)
+    ensures
+        forall|a: int, b: int| 0 <= a < b < zout(d, i).len() ==> #[trigger] zout(d, i)[a] < #[trigger] zout(d, i)[b],
+        forall|a: int| 0 <= a < zout(d, i).len() ==> #[trigger] zout(d, i)[a] > i && !dist_bit(d, zout(d, i)[a]),
+    decreases 256 - i,
+{
+    if i + 1 < 256 {
+        let j = i + 1;
+        lemma_zout_asc(d, j);
+        if !dist_bit(d, j) {
+            let z = seq![j] + zout(d, j);
+            assert forall|a: int| 0 <= a < z.len() implies #[trigger] z[a] > i && !dist_bit(d, z[a]) by {
+                if a > 0 { assert(z[a] == zout(d, j)[a - 1]); }
+            }
+            assert forall|a: int, b: int| 0 <= a < b < z.len() implies #[trigger] z[a] < #[trigger] z[b] by {
+                assert(z[b] == zout(d, j)[b - 1]);
+                if a > 0 { assert(z[a] == zout(d, j)[a - 1]); }
+            }
+        }
+    }
+}
+
+/// [port, K3] The schedule names buckets of the table.
+pub proof fn lemma_sched_range(d: Distance)
+    ensures forall|a: int| 0 <= a < sched(d).len() ==> #[trigger] sched(d)[a] < 256,
+{
+    let st = sched_start(d);
+    let zi = zin(d, st);
+    let zo = zout(d, 0);
+    lemma_zin_desc(d, st);
+    lemma_zout_asc(d, 0);
+    axiom_log2_bound(d);
+    let sc = sched(d);
+    let n1 = 1 + zi.len();
+    assert forall|a: int| 0 <= a < sc.len() implies #[trigger] sc[a] < 256 by {
+        if 1 <= a < n1 { assert(sc[a] == zi[a - 1]); }
+        else if a > n1 {
+            assert(sc[a] == zo[a - n1 - 1]);
+            lemma_zout_contains(d, 0, sc[a]);
+            assert(zo.contains(sc[a]));
+        }
+    }
+}
+
+/// [port, K3] The schedule names a bucket twice only if it is bucket 0 (KAD-08).
+pub proof fn lemma_sched_repeats(d: Distance)
+    ensures forall|a: int, b: int| 0 <= a < b < sched(d).len() && #[trigger] sched(d)[a] == #[trigger] sched(d)[b]
+        ==> sched(d)[a] == 0,
+{
+    let st = sched_start(d);
+    let zi = zin(d, st);
+    let zo = zout(d, 0);
+    lemma_zin_desc(d, st);
+    lemma_zout_asc(d, 0);
+    if dist_val(d) != 0 { axiom_top_bit(d); }
+    let sc = sched(d);
+    let n1 = 1 + zi.len();
+    assert forall|a: int, b: int| 0 <= a < b < sc.len() && #[trigger] sc[a] == #[trigger] sc[b] implies sc[a] == 0 by {
+        // positions: 0 = start, [1, n1) = zoom-in, n1 = bucket 0, (n1, len) = zoom-out
+        if a == 0 {
+            if 1 <= b < n1 { assert(sc[b] == zi[b - 1]); }
+            else if b > n1 { assert(sc[b] == zo[b - n1 - 1]); }
+        } else if a < n1 {
+            assert(sc[a] == zi[a - 1]);
+            if b < n1 { assert(sc[b] == zi[b - 1]); }
+            else if b > n1 { assert(sc[b] == zo[b - n1 - 1]); }
+        } else if a == n1 {
+            if b > n1 { assert(sc[b] == zo[b - n1 - 1]); }
+        } else {
+            assert(sc[a] == zo[a - n1 - 1]);
+            assert(sc[b] == zo[b - n1 - 1]);
+        }
+    }
+}
+
+proof fn lemma_zout_step(d: Distance, i: nat)
+    requires zout(d, i).len() > 0,
+    ensures i < zout(d, i)[0] < 256, !dist_bit(d, zout(d, i)[0]), zout(d, zout(d, i)[0]) == zout(d, i).drop_first(),
+    decreases 256 - i,
+{
+    if !dist_bit(d, i + 1) {
+        assert((seq![i + 1] + zout(d, i + 1)).drop_first() =~= zout(d, i + 1));
+    } else {
+        lemma_zout_step(d, i + 1);
+    }
+}
 /// An iterator over the bucket indices, in the order determined by the `Distance` of
 /// a target from the `local_key`, such that the entries in the buckets are incrementally
 /// further away from the target, starting with the bucket covering the target.
@@ -699,13 +923,24 @@ impl ClosestBucketsIter {
                 && forall|k: int| 0 <= k < y.len() ==> #[trigger] y[k] <= i.0 || dist_bit(self.distance, y[k]),
             ClosestBucketsIterState::Done => true,
         }
+        // [port, K3] exactly the schedule's prefix, and what remains of it
+        &&& match self.state {
+            ClosestBucketsIterState::Start(i) => i.0 as nat == sched_start(self.distance),
+            ClosestBucketsIterState::ZoomIn(i) =>
+                y + zin(self.distance, i.0 as nat) + seq![0nat] + zout(self.distance, 0) == sched(self.distance),
+            ClosestBucketsIterState::ZoomOut(i) => y + zout(self.distance, i.0 as nat) == sched(self.distance),
+            ClosestBucketsIterState::Done => y == sched(self.distance),
+        }
     }
+
+    /// [port, K3] The distance the schedule follows.
+    pub closed spec fn spec_distance(&self) -> Distance { self.distance }
 
     /// [port, K3] The bucket indices yielded so far.
     pub closed spec fn yielded(&self) -> Seq<nat> { self.gyielded@ }
 
     fn new(distance: Distance) -> (r: Self)
-        ensures r.sched_inv(), r.yielded() == Seq::<nat>::empty(), // [port, K3] contract
+        ensures r.sched_inv(), r.yielded() == Seq::<nat>::empty(), r.spec_distance() == distance, // [port, K3] contract
     {
         let state = match BucketIndex::new(&distance) {
             Some(i) => ClosestBucketsIterState::Start(i),
@@ -716,14 +951,17 @@ impl ClosestBucketsIter {
     }
 
     fn next_in(&self, i: BucketIndex) -> (r: Option<BucketIndex>)
-        ensures r matches Some(b) ==> b.0 < i.0 && dist_bit(self.distance, b.0 as nat), // [port, K3] contract
+        ensures // [port, K3] contract: the next set bit below `i`, the first of the zoom-in from `i`
+            r matches Some(b) ==> b.0 < i.0 && dist_bit(self.distance, b.0 as nat),
+            r is Some <==> zin(self.distance, i.0 as nat).len() > 0,
+            r matches Some(b) ==> b.0 as nat == zin(self.distance, i.0 as nat)[0],
     {
         // [port, K3, T3] `(0..i.get()).rev().find_map(|i| ..)` -> the same downward search as a loop; `self.distance.0.bit(i)`
         // -> the forwarder `distance_bit` (T9-call)
         proof { use_type_invariant(&i); }
         let mut j = i.get();
         while j > 0
-            invariant j <= i.0, i.0 < 256,
+            invariant j <= i.0, i.0 < 256, zin(self.distance, i.0 as nat) == zin(self.distance, j as nat),
             decreases j,
         {
             j -= 1;
@@ -735,14 +973,17 @@ impl ClosestBucketsIter {
     }
 
     fn next_out(&self, i: BucketIndex) -> (r: Option<BucketIndex>)
-        ensures r matches Some(b) ==> i.0 < b.0 < 256 && !dist_bit(self.distance, b.0 as nat), // [port, K3] contract
+        ensures // [port, K3] contract: the next clear bit above `i`, the first of the zoom-out from `i`
+            r matches Some(b) ==> i.0 < b.0 < 256 && !dist_bit(self.distance, b.0 as nat),
+            r is Some <==> zout(self.distance, i.0 as nat).len() > 0,
+            r matches Some(b) ==> b.0 as nat == zout(self.distance, i.0 as nat)[0],
     {
         proof { use_type_invariant(&i); }
         // [port, K3, T3] `(i.get() + 1..NUM_BUCKETS).find_map(|i| ..)` -> the same upward search as a loop;
         // `self.distance.0.bit(i)` -> the forwarder `distance_bit` (T9-call)
         let mut j = i.get() + 1;
         while j < NUM_BUCKETS
-            invariant i.0 < j,
+            invariant i.0 < j, j <= 256, zout(self.distance, i.0 as nat) == zout(self.distance, (j - 1) as nat),
             decreases NUM_BUCKETS - j,
         {
             if !distance_bit(&self.distance, j) {
@@ -775,6 +1016,8 @@ impl Iterator for ClosestBucketsIter {
                 && final(self).yielded() == old(self).yielded().push(b.idx())),
             r is None ==> final(self).yielded() == old(self).yielded(),
     {
+        let ghost y0 = self.gyielded@; // [port, K3]
+        let ghost d = self.distance;
         match self.state {
             ClosestBucketsIterState::Start(i) => {
                 self.state = ClosestBucketsIterState::ZoomIn(i);
@@ -783,24 +1026,43 @@ impl Iterator for ClosestBucketsIter {
                 Some(i)
             }
             ClosestBucketsIterState::ZoomIn(i) => {
+                let ghost i0 = i.0 as nat; // [port, K3]
                 if let Some(i) = self.next_in(i) {
                     self.state = ClosestBucketsIterState::ZoomIn(i);
                     self.gyielded = Ghost(self.gyielded@.push(i.0 as nat)); // [port, K3, I]
+                    proof { if old(self).sched_inv() { // [port, K3]
+                        lemma_zin_step(d, i0);
+                        assert(zin(d, i0) =~= seq![i.0 as nat] + zin(d, i.0 as nat));
+                        assert(self.gyielded@ + zin(d, i.0 as nat) =~= y0 + zin(d, i0));
+                        assert(self.gyielded@ + zin(d, i.0 as nat) + seq![0nat] + zout(d, 0)
+                            =~= y0 + zin(d, i0) + seq![0nat] + zout(d, 0));
+                    } }
                     Some(i)
                 } else {
                     let i = BucketIndex(0);
                     self.state = ClosestBucketsIterState::ZoomOut(i);
                     self.gyielded = Ghost(self.gyielded@.push(0)); // [port, K3, I]
+                    proof { if old(self).sched_inv() { // [port, K3]
+                        assert(zin(d, i0) =~= Seq::<nat>::empty());
+                        assert(self.gyielded@ + zout(d, 0) =~= y0 + zin(d, i0) + seq![0nat] + zout(d, 0));
+                    } }
                     Some(i)
                 }
             }
             ClosestBucketsIterState::ZoomOut(i) => {
+                let ghost i0 = i.0 as nat; // [port, K3]
                 if let Some(i) = self.next_out(i) {
                     self.state = ClosestBucketsIterState::ZoomOut(i);
                     self.gyielded = Ghost(self.gyielded@.push(i.0 as nat)); // [port, K3, I]
+                    proof { if old(self).sched_inv() { // [port, K3]
+                        lemma_zout_step(d, i0);
+                        assert(zout(d, i0) =~= seq![i.0 as nat] + zout(d, i.0 as nat));
+                        assert(self.gyielded@ + zout(d, i.0 as nat) =~= y0 + zout(d, i0));
+                    } }
                     Some(i)
                 } else {
                     self.state = ClosestBucketsIterState::Done;
+                    proof { if old(self).sched_inv() { assert(y0 + zout(d, i0) =~= y0); } } // [port, K3]
                     None
                 }
             }

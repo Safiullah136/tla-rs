@@ -45,12 +45,13 @@ pub open spec fn in_table(s: Node, p: PeerId) -> bool {
 
 /// `closer` is a valid list of closer peers for `key` (spec, `FIND_NODE`: "closerPeers is set to the `k`
 /// closest Peers"): distinct routing-table entries, at most `k`, and nothing left out unless the list is
-/// full of entries no farther from `key` than the one left out.
-pub open spec fn closest_reply(c: Config, s: Node, key: Key, closer: Seq<PeerId>) -> bool {
+/// full of entries no farther from `key` than the one left out. [K3-3, failure-log #12] The requester `req` may be
+/// left out regardless (it knows itself).
+pub open spec fn closest_reply(c: Config, s: Node, key: Key, closer: Seq<PeerId>, req: PeerId) -> bool {
     &&& closer.no_duplicates()
     &&& closer.len() <= c.replication
     &&& forall|i: int| 0 <= i < closer.len() ==> in_table(s, #[trigger] closer[i])
-    &&& forall|q: PeerId| #[trigger] in_table(s, q) && !closer.contains(q) ==> closer.len() == c.replication
+    &&& forall|q: PeerId| #[trigger] in_table(s, q) && !closer.contains(q) && q != req ==> closer.len() == c.replication
             && forall|i: int| 0 <= i < closer.len() ==> dist(key, #[trigger] closer[i]) <= dist(key, q)
 }
 
@@ -355,16 +356,18 @@ pub proof fn theorem_connected_retained(c: Config, now: nat, s: Node, s2: Node, 
 }
 
 /// Reply size (spec, `FIND_NODE`: "the `k` closest Peers"): a valid list of closer peers names as many distinct
-/// peers as it is long, and these are either `k` of them or the whole routing table. [K3-3, failure-log #11]
-pub proof fn theorem_reply_size(c: Config, s: Node, key: Key, closer: Seq<PeerId>)
-    requires closest_reply(c, s, key, closer),
+/// peers as it is long, and these are either `k` of them or the whole routing table but perhaps the requester.
+/// [K3-3, failure-log #11, #12]
+pub proof fn theorem_reply_size(c: Config, s: Node, key: Key, closer: Seq<PeerId>, req: PeerId)
+    requires closest_reply(c, s, key, closer, req),
     ensures
         closer.to_set().len() == closer.len(),
-        closer.len() == c.replication || forall|q: PeerId| #[trigger] in_table(s, q) <==> closer.contains(q),
+        closer.len() == c.replication
+            || forall|q: PeerId| q != req ==> (#[trigger] in_table(s, q) <==> closer.contains(q)),
 {
     closer.unique_seq_to_set();
     if closer.len() != c.replication {
-        assert forall|q: PeerId| #[trigger] in_table(s, q) <==> closer.contains(q) by {
+        assert forall|q: PeerId| q != req implies (#[trigger] in_table(s, q) <==> closer.contains(q)) by {
             if closer.contains(q) {
                 let i = choose|i: int| 0 <= i < closer.len() && closer[i] == q;
                 assert(in_table(s, closer[i]));
