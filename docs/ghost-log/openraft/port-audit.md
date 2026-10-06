@@ -523,3 +523,79 @@ Open now (34): the Engine's `ensures self.wf()` (re-entries: `elect` from `pre_e
 log handler's purge rows (3), `update_clock`, the lease interval, `last_two_memberships`, `initialize`'s state invariant,
 `ensure_log_consecutive`'s row, and six resource limits (`LogIdList::append`/`extend`, `leader_append_entries`,
 `Engine::append_entries`, the following handler's two) to split.
+
+### 10.2 The fast path to zero errors (2026-10-07): boundary rows, triggers, the follower path
+
+**State: 724 verified, 0 errors on the pinned Verus (0.2026.08.02) and on the rolling release (verus-0927), zero
+auto-chosen triggers; branch `openraft-o3`, commit a0d78f4e.** By the user's decision of 2026-10-07 the protocol-level
+facts left inside the handlers became boundary rows instead of being proved in O3: O4's coupling invariant gives them,
+and proving them here without the ghost log would duplicate O4. O3 closes the structural part: the panic sites, the
+Engine invariant at every entry point, its preservation along the election and leader-establishment paths, and the
+resource limits.
+
+**The mechanism.** `verus_glue::boundary_row(row: int, b: bool)` is a trusted proof function (`external_body`,
+`ensures b`). Each call sits at the site that needs the fact, names its row, and is the only trusted step there; where
+the fact is about a value computed in the call's arguments, the argument is first bound to a local (T3, recorded). The
+rows are of three kinds: **B** (a protocol fact the abstract protocol guarantees; O4 discharges it from the coupling),
+**K** (a property of the inputs or the configuration the host must guarantee), **S** (a structural fact left for O4
+because its proof needs the log view or a construct Verus cannot follow here).
+
+| Row | Kind | Site | Fact |
+|---|---|---|---|
+| 1 | B | `LogHandler::purge_log` | a purge target past the log's last index lies above the last id (the snapshot's id) |
+| 2 | B | `LogHandler::schedule_policy_based_purge` | the policy's purge target is at or above the scheduled one |
+| 3 | B | `LogHandler::calc_purge_upto` | the log has an id at `purge_end - 1` |
+| 4 | B | `FollowingHandler::append_membership` | a membership entry from the leader lies above the effective one |
+| 5 | B | `FollowingHandler::install_full_snapshot` | a conflict's truncation point lies above the purged prefix and the committed membership |
+| 6 | B | `FollowingHandler::install_full_snapshot` | the snapshot's log io is at least the accepted io |
+| 7 | B | `FollowingHandler::install_full_snapshot` | the snapshot's id is at least the apply and snapshot cursors |
+| 8 | B | `FollowingHandler::install_full_snapshot` | a snapshot membership with the committed id is the committed membership |
+| 9 | B | `ReplicationHandler::append_membership` | it is called by the leader (`server_state == Leader`, `is_leader`) |
+| 10 | B | `ReplicationHandler::append_membership` | the leader's new membership entry lies above the effective one |
+| 11 | S | `update_matching`, `update_conflicting` sites | the progress updater keeps the entry's id (the updater is a returned `&mut` handle, §10.1) |
+| 12 | B | `ReplicationHandler::try_commit_quorum_accepted` | the quorum-accepted id obeys the commit rule (`commit_ok`) |
+| 13 | K | `ReplicationHandler::rebuild_replication_streams` | every progress target is a node of the effective membership |
+| 14 | B | `ReplicationHandler::initiate_replication` | a progress entry's `searching_end` is at most the log's next index |
+| 15 | B | `ReplicationHandler::initiate_replication` | `next_send` hands out a non-empty inflight (the probe range is non-empty) |
+| 16 | B | `update_at`, `reset_at` sites | the matching progress moves in the direction the vector's order expects |
+| 17 | K | `LeaderHandler::leader_append_entries` | a client batch holds at most one membership entry |
+| 18 | K | `LeaderHandler::heartbeat_is_allowed` | the quorum-loss probe interval is non-zero (a host check, `debug_assert_host!`) |
+| 19 | B | `Engine::trigger_purge_log` | the log has an id at the purge index |
+| 20 | B | `Engine::trigger_purge_log` | the requested purge target is at or above the scheduled one |
+| 21 | B | `RaftState::update_committed` | the cluster-committed id obeys the commit rule |
+| 22 | S | `Leader::update_clock` | the clock progress keeps its ids when it reorders |
+| 23 | K | the carrier's election, `VoteHandler::update_internal_server_state` | a voter is a node of the membership (openraft's membership validation) |
+| 24 | B | `Engine::handle_pre_vote_resp` | a node that reaches a pre-vote quorum is a member |
+| 25 | B | `FollowingHandler::append_entries` | a conflicting entry lies above the purged prefix and the committed membership (S4) |
+| 26 | B | `FollowingHandler::append_entries` | the batch after the conflict point continues the truncated log (indices, order, membership, below `u64::MAX`) |
+| 27 | S | `FollowingHandler::truncate_logs` | truncating the log keeps `RaftState::wf` (the new last id is an earlier key's leader at a lower index) |
+
+Entry-level rows stated as `requires` (from §10.1 and since): the log index does not saturate (`RaftState::has_room`,
+every Engine entry point and carrier method; a leader batch fits below `u64::MAX`); the term does not saturate (the
+election entry points, `handle_pre_vote_resp`, the carrier's tick and notification); AppendEntries and
+InstallSnapshot carry the leader's committed vote, never this node's own; `initialize` runs on a fresh store (no
+accepted io, no membership entry); a campaigner is a member; the establish rows; one responder per payload; a
+membership payload; a membership has a configuration; a postponed `Respond` has a condition; the read path's apply
+ceiling (`handle_get_linearizer`).
+
+**Matching loops.** The last resource limits (`LogIdList::append`/`extend`, the follower's `append_entries` and
+`do_append_entries`, which failed even at six times the limit) were quantifier matching loops: contracts of the form
+`forall|i| 0 < i < n ==> P((#[trigger] x[i]), x[i - 1])` create the term `x[k - 1]` at every instantiation, which
+triggers the next one. All fifteen such quantifiers were rewritten to the two-variable form
+`forall|i, j| #![trigger x[i], x[j]] 0 < i < n && j == i - 1 ==> P(x[i], x[j])` (no new terms), found by bisecting
+with `assume(false)` (`--profile` exhausts memory on this crate).
+
+**Other changes of this stretch.** `LogIdList::wf` is index-only (strictly ascending key indices above the purged
+index); the leader-monotone half returns with O4's log view and row 27. The leader invariant was split into
+`Engine::leader_shape` (vote-independent) and `leader_wf`; `update_vote` requires the shape and re-establishes the
+invariant when the node leads. `establish` and `accept_vote` gained frames on the configuration (the node id was lost
+through them). `following_leader_vote` leaves the Engine. The state invariant is carried along the follower path
+(`append_entries`, `ensure_log_consecutive`, `truncate_logs`, `install_full_snapshot`). TO3's leader extraction derefs
+the box explicitly (`Some(x) => &mut **x`).
+
+**What O3 does not yet state.** `Engine::wf` is required at every entry point and proved preserved by the election
+entry points (`elect`, `elect_by_leadership_transfer`, `pre_elect`) and through leader establishment; the other entry
+points (`handle_append_entries`, `handle_install_full_snapshot`, the vote request/response handlers, the purge and
+transfer triggers, `startup`, `initialize`, `refresh_server_state`, the carrier's direct handler calls) do not yet
+`ensure self.wf()`. Their callers outside the region (the async runtime) are where the invariant would be needed, and
+O4's per-step proof of the coupling invariant includes it.
