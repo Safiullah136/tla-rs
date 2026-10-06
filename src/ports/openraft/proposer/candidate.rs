@@ -83,7 +83,9 @@ where
         quorum_set: QS,
         learner_ids: Vec<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
         progress_id_gen: SharedIdGenerator,
-    ) -> Self {
+    ) -> (r: Self)
+        ensures r.vote == vote, r.last_log_id == last_log_id, r.wf(),
+    {
         Self {
             starting_time,
             vote,
@@ -120,7 +122,10 @@ where
     }
 
     /// Grant the vote by a node.
-    pub(crate) fn grant_by(&mut self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> bool {
+    pub(crate) fn grant_by(&mut self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> bool
+        requires self.wf(),
+        ensures self.vote == old(self).vote, self.last_log_id == old(self).last_log_id, self.wf(),
+    {
         proof { crate::ports::openraft::shims::verus_glue::lemma_progress_facts_bool(); crate::ports::openraft::shims::verus_glue::lemma_bool_order(); crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64(); }
         let Some(granted) = self.progress.update_progress(target, true) else {
             crate::ports::openraft::shims::tracing::warn_!(

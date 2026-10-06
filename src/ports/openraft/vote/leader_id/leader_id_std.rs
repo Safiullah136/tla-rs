@@ -174,14 +174,20 @@ where
     type NodeId = NID;
     type Committed = CommittedLeaderId<Term>;
 
-    fn new(term: Term, node_id: NID) -> Self {
+    fn new(term: Term, node_id: NID) -> (r: Self)
+        ensures r.term_spec() == term, r.node_id_spec() == node_id,
+    {
         Self {
             term,
             voted_for: node_id,
         }
     }
 
-    fn term(&self) -> Term {
+    open spec fn term_spec(&self) -> Term { self.term }
+
+    fn term(&self) -> (r: Term)
+        ensures r == self.term_spec(),
+    {
         self.term
     }
 

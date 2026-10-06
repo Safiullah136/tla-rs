@@ -54,10 +54,15 @@ where
     type Committed: RaftCommittedLeaderId;
 
     /// Create a new leader ID for the given term and node.
-    fn new(term: Self::Term, node_id: Self::NodeId) -> Self;
+    fn new(term: Self::Term, node_id: Self::NodeId) -> (r: Self)
+        ensures <Self as RaftLeaderId>::term_spec(&r) == term, <Self as RaftLeaderId>::node_id_spec(&r) == node_id;
 
     /// Get the term number of this leader
-    fn term(&self) -> Self::Term;
+    /// [O3] the term in specifications
+    spec fn term_spec(&self) -> Self::Term;
+
+    fn term(&self) -> (r: Self::Term)
+        ensures r == <Self as RaftLeaderId>::term_spec(self);
 
     /// Get the node ID of this leader
     /// [O3] the node id in specifications

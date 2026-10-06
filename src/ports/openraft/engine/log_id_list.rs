@@ -322,8 +322,10 @@ where CLID: RaftCommittedLeaderId
         self.key_log_ids.last().or(self.purged.as_ref())
     }
 
-    pub(crate) fn last_ref(&self) -> Option<RefLogId<'_, CLID>> {
-        self.last().map(|x| x.to_ref())
+    pub(crate) fn last_ref(&self) -> (r: Option<RefLogId<'_, CLID>>)
+        ensures r is Some == self.last_spec() is Some, r is Some ==> crate::ports::openraft::log_id::log_id_of(r.unwrap()) == self.last_spec().unwrap(),
+    {
+        match self.last() { Some(x) => Some(x.to_ref()), None => None }   // [O3, T3] `Option::map` with a closure (no postcondition)
     }
 
     #[allow(dead_code)]

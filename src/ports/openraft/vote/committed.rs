@@ -85,8 +85,9 @@ where LID: RaftLeaderId
     }
 
     /// Convert to the user-facing vote type.
-    pub(crate) fn into_vote<V: RaftVote<LeaderId = LID>>(self) -> V
+    pub(crate) fn into_vote<V: RaftVote<LeaderId = LID>>(self) -> (r: V)
         requires V::constructible(),
+        ensures r.leader_id_spec() == self.leader_id, r.committed_spec(),
     {
         V::from_leader_id(self.leader_id, true)
     }

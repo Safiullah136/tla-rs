@@ -367,8 +367,8 @@ impl FollowingHandler<'_>
         let log_io_id = LogIOId::new(leader_vote.to_committed(), Some(snap_last_log_id.clone()));
         state.accept_log_io(log_io_id.to_io_id());
 
-        state.apply_progress_mut().accept(snap_last_log_id.clone());
-        state.snapshot_progress_mut().accept(snap_last_log_id.clone());
+        state.io_state.apply_progress.accept(snap_last_log_id.clone());   // [O3, T3] a `&mut` accessor has no contract: the field is named
+        state.io_state.snapshot.accept(snap_last_log_id.clone());
 
         Self::membership_install_snapshot(leader_vote, config, state, output, meta.last_membership.clone(), snap_last_log_id.index());
 

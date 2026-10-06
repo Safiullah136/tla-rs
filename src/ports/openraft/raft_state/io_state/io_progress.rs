@@ -205,6 +205,7 @@ where
     /// Conditionally update the `flush` cursor if the new value is greater.
     pub(crate) fn try_flush(&mut self, new_flushed: T)
         requires <T as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
+        ensures self.accepted == old(self).accepted, self.submitted == old(self).submitted,
     {
         if self.flushed.as_ref() < Some(&new_flushed) {
             self.flush(new_flushed);

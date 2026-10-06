@@ -70,7 +70,9 @@ impl EngineOutput
     ///
     /// Returns Ok if the cmd is put to a pending queue, means it is not put back, and other
     /// commands in the main queue can still be processed.
-    pub(crate) fn postpone_command(&mut self, cmd: Command) -> Result<(), &'static str> {
+    pub(crate) fn postpone_command(&mut self, cmd: Command) -> Result<(), &'static str>
+        requires match cmd { Command::Respond { when, .. } => when is Some, _ => true },   // [B row] a Respond command is postponed only with a condition
+    {
         crate::ports::openraft::shims::tracing::debug!("postpone command: {:?}", cmd);
 
         // For Respond command, put them to separate queue in order not to block other commands.

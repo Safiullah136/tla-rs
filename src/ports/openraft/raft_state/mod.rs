@@ -132,28 +132,52 @@ impl LogStateReader<CommittedLeaderIdOf> for RaftState
         self.apply_progress().accepted()
     }
 
-    fn io_applied(&self) -> Option<&LogIdOf> {
+    open spec fn io_applied_spec(&self) -> Option<LogIdOf> { self.io_state.apply_progress.flushed }
+
+    fn io_applied(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.io_applied_spec() == Some(*x), None => self.io_applied_spec() is None },
+    {
         self.io_state.applied()
     }
 
-    fn io_snapshot_last_log_id(&self) -> Option<&LogIdOf> {
+    open spec fn io_snapshot_last_log_id_spec(&self) -> Option<LogIdOf> { self.io_state.snapshot.flushed }
+
+    fn io_snapshot_last_log_id(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.io_snapshot_last_log_id_spec() == Some(*x), None => self.io_snapshot_last_log_id_spec() is None },
+    {
         self.io_state.snapshot()
     }
 
-    fn io_purged(&self) -> Option<&LogIdOf> {
+    open spec fn io_purged_spec(&self) -> Option<LogIdOf> { self.io_state.purged }
+
+    fn io_purged(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.io_purged_spec() == Some(*x), None => self.io_purged_spec() is None },
+    {
         self.io_state.purged()
     }
 
-    fn snapshot_last_log_id(&self) -> Option<&LogIdOf> {
+    open spec fn snapshot_last_log_id_spec(&self) -> Option<LogIdOf> { self.snapshot_meta.last_log_id }
+
+    fn snapshot_last_log_id(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.snapshot_last_log_id_spec() == Some(*x), None => self.snapshot_last_log_id_spec() is None },
+    {
         self.snapshot_meta.last_log_id.as_ref()
     }
 
-    fn purge_upto(&self) -> Option<&LogIdOf> {
+    open spec fn purge_upto_spec(&self) -> Option<LogIdOf> { self.purge_upto }
+
+    fn purge_upto(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.purge_upto_spec() == Some(*x), None => self.purge_upto_spec() is None },
+    {
         self.purge_upto.as_ref()
     }
 
-    fn last_purged_log_id(&self) -> Option<&LogIdOf> {
-        self.log_ids.purged()
+    open spec fn last_purged_log_id_spec(&self) -> Option<LogIdOf> { self.log_ids.purged }
+
+    fn last_purged_log_id(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.last_purged_log_id_spec() == Some(*x), None => self.last_purged_log_id_spec() is None },
+    {
+        self.log_ids.purged.as_ref()   // [O3, T3] the accessor has no contract: the field is named
     }
 }
 
@@ -439,6 +463,7 @@ impl RaftState
 
     pub(crate) fn purge_log(&mut self, upto: &LogIdOf)
         requires upto.index >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.log_ids.last_spec()) ==> match self.log_ids.last_spec() { None => true, Some(l) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(upto, &l) == Some(core::cmp::Ordering::Greater) },
+        ensures self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto,
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         self.log_ids.purge(upto);
@@ -485,7 +510,9 @@ impl RaftState
     /// more details about determining the server state.
     ///
     /// [Determine Server State]: crate::ports::openraft::docs::data::vote#vote-and-membership-define-the-server-state
-    pub(crate) fn is_leading(&self, id: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> bool {
+    pub(crate) fn is_leading(&self, id: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> (r: bool)
+        ensures r ==> crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.vote.data.leader_id) == *id,
+    {
         (self.membership_state.contains(id) || self.membership_state.committed().is_voter(id))
             && self.vote.data.leader_node_id() == id   // [O3, T3] `Deref` is external
     }
@@ -499,7 +526,7 @@ impl RaftState
     ///
     /// [Determine Server State]: crate::ports::openraft::docs::data::vote#vote-and-membership-define-the-server-state
     pub(crate) fn is_leader(&self, id: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> (r: bool)
-        ensures r ==> self.vote.data.committed,
+        ensures r ==> self.vote.data.committed, r ==> crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.vote.data.leader_id) == *id,
     {
         self.is_leading(id) && self.vote.data.is_committed()   // [O3, T3] `Deref` is external
     }
@@ -584,6 +611,7 @@ impl RaftState
         match self.log_ids.last_spec() { None => true, Some(l) => <CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.vote.data.leader_id), &l.leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) }
     }
 
+    #[verifier::opaque]
     pub open spec fn wf(&self) -> bool {
         &&& self.log_ids.wf()
         &&& crate::ports::openraft::shims::verus_glue::io_vote_le(self.io_state.log_progress.accepted, IOId::of_vote_spec(self.vote.data))

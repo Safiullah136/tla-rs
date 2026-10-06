@@ -29,7 +29,14 @@ impl<'x> EstablishHandler<'x>
         config: &mut EngineConfig,
         leader: &'x mut LeaderState,
         candidate: Candidate<LeaderQuorumSet>,
-    ) -> Option<&'x mut Leader<LeaderQuorumSet>> {
+    ) -> (r: Option<&'x mut Leader<LeaderQuorumSet>>)
+        requires
+            // [B row] the candidate holds this node's own uncommitted vote, at least its last log id's leader
+            crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&candidate.vote.leader_id) == config.id,
+            !candidate.vote.committed,
+            match candidate.last_log_id { None => true, Some(l) => crate::ports::openraft::shims::verus_glue::is_ge(<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&candidate.vote.leader_id), &l.leader_id)) },
+        ensures r is Some ==> (*leader) is Some,
+    {
         let vote = candidate.vote_ref().clone();
 
         crate::ports::openraft::shims::verus_glue::debug_assert_eq!(

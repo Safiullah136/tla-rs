@@ -44,7 +44,9 @@ macro_rules! impl_raft_term_fallible {
 }
 
 impl RaftTerm for u64 {
-    fn next(&self) -> Self {
+    fn next(&self) -> (r: Self)
+        ensures r == crate::ports::openraft::shims::verus_glue::succ_spec(*self),
+    {
         crate::ports::openraft::shims::verus_glue::succ(*self)
     }
 

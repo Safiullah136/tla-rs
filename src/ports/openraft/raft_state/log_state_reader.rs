@@ -79,25 +79,40 @@ where CLID: RaftCommittedLeaderId
     /// The last known applied log id, i.e., the id of the log that is applied to state machine.
     ///
     /// This is actually happened io-state which might fall behind committed log id.
-    fn io_applied(&self) -> Option<&LogId<CLID>>;
+    spec fn io_applied_spec(&self) -> Option<LogId<CLID>>;
+
+    fn io_applied(&self) -> (r: Option<&LogId<CLID>>)
+        ensures match r { Some(x) => self.io_applied_spec() == Some(*x), None => self.io_applied_spec() is None };
 
     /// The last log id in the last persisted snapshot.
     ///
     /// This is actually happened io-state which might fall behind `Self::snapshot_last_log_id()`.
-    fn io_snapshot_last_log_id(&self) -> Option<&LogId<CLID>>;
+    spec fn io_snapshot_last_log_id_spec(&self) -> Option<LogId<CLID>>;
+
+    fn io_snapshot_last_log_id(&self) -> (r: Option<&LogId<CLID>>)
+        ensures match r { Some(x) => self.io_snapshot_last_log_id_spec() == Some(*x), None => self.io_snapshot_last_log_id_spec() is None };
 
     /// The last known purged log id, inclusive.
     ///
     /// This is actually purged log id from storage.
-    fn io_purged(&self) -> Option<&LogId<CLID>>;
+    spec fn io_purged_spec(&self) -> Option<LogId<CLID>>;
+
+    fn io_purged(&self) -> (r: Option<&LogId<CLID>>)
+        ensures match r { Some(x) => self.io_purged_spec() == Some(*x), None => self.io_purged_spec() is None };
 
     /// Return the last log id the snapshot includes.
-    fn snapshot_last_log_id(&self) -> Option<&LogId<CLID>>;
+    spec fn snapshot_last_log_id_spec(&self) -> Option<LogId<CLID>>;
+
+    fn snapshot_last_log_id(&self) -> (r: Option<&LogId<CLID>>)
+        ensures match r { Some(x) => self.snapshot_last_log_id_spec() == Some(*x), None => self.snapshot_last_log_id_spec() is None };
 
     /// Return the log id it wants to purge up to.
     ///
     /// Logs may not be able to be purged at once because they are in use by replication tasks.
-    fn purge_upto(&self) -> Option<&LogId<CLID>>;
+    spec fn purge_upto_spec(&self) -> Option<LogId<CLID>>;
+
+    fn purge_upto(&self) -> (r: Option<&LogId<CLID>>)
+        ensures match r { Some(x) => self.purge_upto_spec() == Some(*x), None => self.purge_upto_spec() is None };
 
     /// The greatest log id that has been purged after being applied to state machine, i.e., the
     /// oldest known log id.
@@ -106,7 +121,10 @@ where CLID: RaftCommittedLeaderId
     /// left open and right close.
     ///
     /// `last_purged_log_id == last_log_id` means there is no log entry in the storage.
-    fn last_purged_log_id(&self) -> Option<&LogId<CLID>>;
+    spec fn last_purged_log_id_spec(&self) -> Option<LogId<CLID>>;
+
+    fn last_purged_log_id(&self) -> (r: Option<&LogId<CLID>>)
+        ensures match r { Some(x) => self.last_purged_log_id_spec() == Some(*x), None => self.last_purged_log_id_spec() is None };
 }
 
 } // verus!

@@ -209,27 +209,39 @@ impl IOState
         }
     }
 
-    pub(crate) fn applied(&self) -> Option<&LogIdOf> {
+    pub(crate) fn applied(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.apply_progress.flushed == Some(*x), None => self.apply_progress.flushed is None },
+    {
         self.apply_progress.flushed()
     }
 
-    pub(crate) fn snapshot(&self) -> Option<&LogIdOf> {
+    pub(crate) fn snapshot(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.snapshot.flushed == Some(*x), None => self.snapshot.flushed is None },
+    {
         self.snapshot.flushed()
     }
 
-    pub(crate) fn set_building_snapshot(&mut self, building: bool) {
+    pub(crate) fn set_building_snapshot(&mut self, building: bool)
+        ensures self.building_snapshot == building, self.log_progress == old(self).log_progress, self.apply_progress == old(self).apply_progress, self.snapshot == old(self).snapshot, self.cluster_committed == old(self).cluster_committed, self.purged == old(self).purged,
+    {
         self.building_snapshot = building;
     }
 
-    pub(crate) fn building_snapshot(&self) -> bool {
+    pub(crate) fn building_snapshot(&self) -> (r: bool)
+        ensures r == self.building_snapshot,
+    {
         self.building_snapshot
     }
 
-    pub(crate) fn update_purged(&mut self, log_id: Option<LogIdOf>) {
+    pub(crate) fn update_purged(&mut self, log_id: Option<LogIdOf>)
+        ensures self.purged == log_id, self.log_progress == old(self).log_progress, self.apply_progress == old(self).apply_progress, self.snapshot == old(self).snapshot, self.cluster_committed == old(self).cluster_committed, self.building_snapshot == old(self).building_snapshot,
+    {
         self.purged = log_id;
     }
 
-    pub(crate) fn purged(&self) -> Option<&LogIdOf> {
+    pub(crate) fn purged(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.purged == Some(*x), None => self.purged is None },
+    {
         self.purged.as_ref()
     }
 

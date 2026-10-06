@@ -28,7 +28,9 @@ pub struct LogSegment {
 }
 
 impl LogSegment {
-    pub fn new(prev_log_id: Option<LogIdOf>, entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>) -> Self {
+    pub fn new(prev_log_id: Option<LogIdOf>, entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>) -> (r: Self)
+        ensures r.prev_log_id == prev_log_id, r.entries == entries,
+    {
         Self { prev_log_id, entries }
     }
 

@@ -47,7 +47,7 @@ where Self: OptionalFeatures + Eq + Clone + Debug + Display + 'static
 
     fn from_leader_id(leader_id: Self::LeaderId, committed: bool) -> (r: Self)
         requires Self::constructible(),
-        ensures r.leader_id_spec() == leader_id;
+        ensures r.leader_id_spec() == leader_id, r.committed_spec() == committed;
 
     /// Get a reference to this vote's LeaderId([`RaftLeaderId`] implementation).
     fn leader_id(&self) -> (r: &Self::LeaderId)
@@ -109,7 +109,9 @@ pub trait RaftVoteExt: RaftVote {
         Self::from_leader_id(leader_id, committed)
     }
 
-    fn term(&self) -> LeaderTerm<Self::LeaderId> {
+    fn term(&self) -> (r: LeaderTerm<Self::LeaderId>)
+        ensures r == crate::ports::openraft::vote::RaftLeaderId::term_spec(&self.leader_id_spec()),
+    {
         self.leader_id().term()
     }
 

@@ -23,7 +23,7 @@ verus! {
 /// The range is `[first, last]` (both inclusive).
 /// This struct always represents a non-empty range; use `Option<LeaderLogIds>`
 /// when an empty range is needed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, PartialEq, Eq)]
 pub struct LeaderLogIds<CLID>
 where CLID: RaftCommittedLeaderId
 {
@@ -286,6 +286,18 @@ mod tests {
         crate::ports::openraft::shims::verus_glue::assert_eq!(range.ref_at(5).into_log_id(), log_id(1, 2, 5));
         crate::ports::openraft::shims::verus_glue::assert_eq!(range.ref_at(7).into_log_id(), log_id(1, 2, 7));
         crate::ports::openraft::shims::verus_glue::assert_eq!(range.ref_at(10).into_log_id(), log_id(1, 2, 10));
+    }
+}
+
+// [O3, T16] the derived `Clone` written out as the copy it is, with its specification (Verus specifies
+// no derived `Clone` of a generic type)
+impl<CLID> Clone for LeaderLogIds<CLID>
+where CLID: RaftCommittedLeaderId
+{
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        *self
     }
 }
 

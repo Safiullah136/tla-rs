@@ -144,8 +144,8 @@ HANDLER_FIXUPS = {
         "        let leader = candidate.into_leader();\n        *leader = Some(Box::new(leader));\n",
         "        let new_leader = candidate.into_leader();\n        *leader = Some(Box::new(new_leader));\n"),
         # the returned borrow comes from the `leader` field; its lifetime is the struct's
-        ("        leader: &mut LeaderState,\n        candidate: Candidate<LeaderQuorumSet>,\n    ) -> Option<&'x mut Leader<LeaderQuorumSet>> {\n",
-         "        leader: &'x mut LeaderState,\n        candidate: Candidate<LeaderQuorumSet>,\n    ) -> Option<&'x mut Leader<LeaderQuorumSet>> {\n")],
+        ("        leader: &mut LeaderState,\n        candidate: Candidate<LeaderQuorumSet>,\n    ) -> (r: Option<&'x mut Leader<LeaderQuorumSet>>)\n",
+         "        leader: &'x mut LeaderState,\n        candidate: Candidate<LeaderQuorumSet>,\n    ) -> (r: Option<&'x mut Leader<LeaderQuorumSet>>)\n")],
     "VoteHandler": [(
         "        let leader = state.new_leader();\n        let leader_vote = leader.committed_vote_ref().clone();\n        *leader = Some(Box::new(leader));\n",
         "        let new_leader = state.new_leader();\n        let leader_vote = new_leader.committed_vote_ref().clone();\n        *leader = Some(Box::new(new_leader));\n")],

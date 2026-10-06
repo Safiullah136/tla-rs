@@ -50,8 +50,9 @@ where LID: RaftLeaderId
     }
 
     /// Convert to the user-facing vote type.
-    pub(crate) fn into_vote<V: RaftVote<LeaderId = LID>>(self) -> V
+    pub(crate) fn into_vote<V: RaftVote<LeaderId = LID>>(self) -> (r: V)
         requires V::constructible(),
+        ensures r.leader_id_spec() == self.leader_id, !r.committed_spec(),
     {
         V::from_leader_id(self.leader_id, false)
     }
@@ -68,15 +69,16 @@ where LID: RaftLeaderId
 {
     type LeaderId = LID;
 
-    open spec fn constructible() -> bool { true }
+    open spec fn constructible() -> bool { false }   // [O3] `from_leader_id` ignores `committed`: not built through the generic path (as `CommittedVote`)
 
     open spec fn leader_id_spec(&self) -> LID { self.leader_id }
 
     open spec fn committed_spec(&self) -> bool { false }
 
     fn from_leader_id(leader_id: LID, _committed: bool) -> (r: Self)
-        ensures r.leader_id_spec() == leader_id,
+        ensures r.leader_id_spec() == leader_id, r.committed_spec() == _committed,
     {
+        proof { assert(Self::constructible()); }   // [O3] the precondition is false: unreachable
         Self { leader_id }
     }
 
