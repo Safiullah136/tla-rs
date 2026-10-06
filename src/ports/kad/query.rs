@@ -38,6 +38,8 @@ use peers::{
 use crate::ports::kad::shims::smallvec::SmallVec;
 use crate::ports::kad::shims::web_time::Instant;
 use vstd::prelude::*; // [port, K2]
+use crate::protocol::Kademlia::types as spec; // [port, K3]
+use crate::ports::kad::view::peer_rank; // [port, K3]
 
 use crate::ports::kad::{
     ALPHA_VALUE, K_VALUE, QueryInfo,
@@ -306,6 +308,7 @@ impl Default for QueryConfig {
     }
 }
 
+verus! { // [port, K3] the query and its peers, visible to the verifier
 /// A query in a `QueryPool`.
 pub(crate) struct Query {
     /// The unique ID of the query.
@@ -330,6 +333,8 @@ pub(crate) struct QueryPeers {
     /// The peer iterator that drives the query state.
     peer_iter: QueryPeerIter,
 }
+
+} // verus! [port, K3]
 
 impl QueryPeers {
     /// Consumes the peers iterator, producing a final `Iterator` over the discovered `PeerId`s.
@@ -356,16 +361,77 @@ impl QueryPeers {
     }
 }
 
+verus! { // [port, K3]
 /// The peer selection strategies that can be used by queries.
 enum QueryPeerIter {
     Closest(ClosestPeersIter),
     ClosestDisjoint(ClosestDisjointPeersIter),
     Fixed(FixedPeersIter),
 }
+} // verus! [port, K3]
+
+verus! { // [port, K3] the query: its views and the contracts of its peer iterator, lifted
+/// [port, K3, KG17] Trusted (environment): a query is bounded by its timeout, so its counters stay below `u32::MAX`.
+proof fn axiom_query_stats_bounded(s: QueryStats)
+    ensures s.requests < u32::MAX, s.success < u32::MAX, s.failure < u32::MAX,
+{ admit(); }
 
 impl Query {
+    /// [port, K3] The query's invariant: its iterator's, and no disjoint paths (the gate, D5).
+    #[verifier::prophetic]
+    pub(crate) closed spec fn wf(&self) -> bool {
+        match self.peers.peer_iter {
+            QueryPeerIter::Closest(i) => i.wf(),
+            QueryPeerIter::Fixed(i) => i.wf(),
+            QueryPeerIter::ClosestDisjoint(_) => false,
+        }
+    }
+
+    /// [port, K3] The query looks up (a closest iterator) rather than publishes (a fixed one).
+    pub(crate) closed spec fn looks_up(&self) -> bool { self.peers.peer_iter matches QueryPeerIter::Closest(_) }
+
+    /// [port, K3] The lookup's candidates (none for a publication).
+    pub(crate) closed spec fn cands(&self) -> Map<spec::PeerId, spec::Cand> {
+        match self.peers.peer_iter { QueryPeerIter::Closest(i) => i.cands(), _ => Map::empty() }
+    }
+
+    /// [port, K3] The publication's targets (none for a lookup).
+    pub(crate) closed spec fn members(&self) -> Set<PeerId> {
+        match self.peers.peer_iter { QueryPeerIter::Fixed(i) => i.members(), _ => Set::empty() }
+    }
+
+    /// [port, K3] The iterator has finished.
+    pub(crate) closed spec fn spec_finished(&self) -> bool {
+        match self.peers.peer_iter {
+            QueryPeerIter::Closest(i) => i.spec_finished(),
+            QueryPeerIter::Fixed(i) => i.spec_finished(),
+            QueryPeerIter::ClosestDisjoint(_) => true,
+        }
+    }
+
+    /// [port, K3] The lookup's target and the number of results it aims at.
+    pub(crate) closed spec fn spec_target(&self) -> KeyBytes {
+        match self.peers.peer_iter { QueryPeerIter::Closest(i) => i.spec_target(), _ => arbitrary() }
+    }
+    pub(crate) closed spec fn spec_num_results(&self) -> nat {
+        match self.peers.peer_iter { QueryPeerIter::Closest(i) => i.spec_num_results(), _ => 0 }
+    }
+
+    /// [port, K3] The identifier and the query-specific state.
+    pub(crate) closed spec fn spec_id(&self) -> QueryId { self.id }
+    pub(crate) closed spec fn spec_info(&self) -> QueryInfo { self.info }
+
+    /// [port, K3] What a call that informs the iterator keeps.
+    pub(crate) open spec fn keeps(&self, o: &Self) -> bool {
+        &&& self.spec_id() == o.spec_id() && self.spec_info() == o.spec_info()
+        &&& self.looks_up() == o.looks_up() && self.members() == o.members()
+        &&& self.spec_target() == o.spec_target() && self.spec_num_results() == o.spec_num_results()
+    }
+
     /// Creates a new query without starting it.
-    fn new(id: QueryId, peer_iter: QueryPeerIter, info: QueryInfo) -> Self {
+    fn new(id: QueryId, peer_iter: QueryPeerIter, info: QueryInfo) -> (r: Self)
+        ensures r.spec_id() == id, r.spec_info() == info, r.peers.peer_iter == peer_iter, // [port, K3] contract
+    {
         Query {
             id,
             info,
@@ -379,7 +445,9 @@ impl Query {
     }
 
     /// Gets the unique ID of the query.
-    pub(crate) fn id(&self) -> QueryId {
+    pub(crate) fn id(&self) -> (r: QueryId)
+        ensures r == self.spec_id(), // [port, K3] contract
+    {
         self.id
     }
 
@@ -389,13 +457,23 @@ impl Query {
     }
 
     /// Informs the query that the attempt to contact `peer` failed.
-    pub(crate) fn on_failure(&mut self, peer: &PeerId) {
+    pub(crate) fn on_failure(&mut self, peer: &PeerId)
+        requires old(self).wf(), // [port, K3] contract: the candidate, waited for or timed out, fails
+        ensures
+            self.wf(), self.keeps(old(self)), self.spec_finished() == old(self).spec_finished(),
+            self.cands() == old(self).cands()
+                || (old(self).cands().contains_key(peer_rank(*peer))
+                    && (old(self).cands()[peer_rank(*peer)] == spec::Cand::Waiting
+                        || old(self).cands()[peer_rank(*peer)] == spec::Cand::Unresponsive)
+                    && self.cands() == old(self).cands().insert(peer_rank(*peer), spec::Cand::Failed)),
+    {
         let updated = match &mut self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => iter.on_failure(peer),
-            QueryPeerIter::ClosestDisjoint(iter) => iter.on_failure(peer),
+            QueryPeerIter::ClosestDisjoint(iter) => iter.on_failure_k3(peer), // [port, K3, T9-call]
             QueryPeerIter::Fixed(iter) => iter.on_failure(peer),
         };
         if updated {
+            proof { axiom_query_stats_bounded(self.stats); } // [port, K3, KG17]
             self.stats.failure += 1;
         }
     }
@@ -403,33 +481,107 @@ impl Query {
     /// Informs the query that the attempt to contact `peer` succeeded,
     /// possibly resulting in new peers that should be incorporated into
     /// the query, if applicable.
-    pub(crate) fn on_success<I>(&mut self, peer: &PeerId, new_peers: I)
-    where
-        I: IntoIterator<Item = PeerId>,
+    // [port, K3, T13-shell] the body over the collected `new_peers` (the generic shell is below, outside `verus!`)
+    pub(crate) fn on_success_collected(&mut self, peer: &PeerId, new_peers: Vec<PeerId>)
+        requires old(self).wf(), // [port, K3] contract: a lookup learns from the reply of a candidate it waited for
+        ensures
+            self.wf(), self.keeps(old(self)), self.spec_finished() == old(self).spec_finished(),
+            self.cands() == old(self).cands()
+                || (old(self).cands().contains_key(peer_rank(*peer))
+                    && (old(self).cands()[peer_rank(*peer)] == spec::Cand::Waiting
+                        || old(self).cands()[peer_rank(*peer)] == spec::Cand::Unresponsive)
+                    && self.cands() == crate::ports::kad::query::peers::closest::learn_cands(old(self).cands(),
+                        peer_rank(*peer), new_peers@.map_values(|p: PeerId| peer_rank(p)))),
     {
         let updated = match &mut self.peers.peer_iter {
-            QueryPeerIter::Closest(iter) => iter.on_success(peer, new_peers),
-            QueryPeerIter::ClosestDisjoint(iter) => iter.on_success(peer, new_peers),
+            QueryPeerIter::Closest(iter) => iter.on_success_collected(peer, new_peers), // [port, K3, T13-shell]
+            QueryPeerIter::ClosestDisjoint(iter) => iter.on_success_k3(peer, new_peers), // [port, K3, T9-call]
             QueryPeerIter::Fixed(iter) => iter.on_success(peer),
         };
         if updated {
+            proof { axiom_query_stats_bounded(self.stats); } // [port, K3, KG17]
             self.stats.success += 1;
         }
     }
 
     /// Advances the state of the underlying peer iterator.
-    fn next(&mut self, now: Instant) -> PeersIterState<'_> {
+    fn next(&mut self, now: Instant) -> (r: PeersIterState<'_>)
+        requires old(self).wf(), crate::ports::kad::shims::web_time::clock_reading(now), // [port, K3] contract
+        ensures
+            self.wf(), self.keeps(old(self)),
+            (r is Finished) == self.spec_finished(),
+            // a lookup: the closest iterator's `next`
+            self.cands().dom() == old(self).cands().dom(),
+            forall|x: spec::PeerId| #[trigger] self.cands().contains_key(x) ==> self.cands()[x] == old(self).cands()[x]
+                || (old(self).cands()[x] == spec::Cand::Waiting && self.cands()[x] == spec::Cand::Unresponsive)
+                || (r matches PeersIterState::Waiting(Some(std::borrow::Cow::Borrowed(p))) && x == peer_rank(*p)),
+            self.looks_up() ==> (r matches PeersIterState::Waiting(Some(c)) ==> (c matches std::borrow::Cow::Borrowed(p)
+                && old(self).cands().contains_key(peer_rank(*p))
+                && old(self).cands()[peer_rank(*p)] == spec::Cand::NotContacted
+                && self.cands()[peer_rank(*p)] == spec::Cand::Waiting)),
+            self.looks_up() && (r is Finished) && !old(self).spec_finished() ==>
+                crate::protocol::Kademlia::lookup_defs::ready(self.cands(), self.spec_num_results(),
+                    crate::ports::kad::view::key_of_kb(self.spec_target())),
+            // a publication: a target it was built with
+            !self.looks_up() ==> (r matches PeersIterState::Waiting(Some(c)) ==> (c matches std::borrow::Cow::Owned(p)
+                && self.members().contains(p))),
+    {
         let state = match &mut self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => iter.next(now),
-            QueryPeerIter::ClosestDisjoint(iter) => iter.next(now),
+            QueryPeerIter::ClosestDisjoint(iter) => iter.next_k3(now), // [port, K3, T9-call]
             QueryPeerIter::Fixed(iter) => iter.next(),
         };
 
         if let PeersIterState::Waiting(Some(_)) = state {
+            proof { axiom_query_stats_bounded(self.stats); } // [port, K3, KG17]
             self.stats.requests += 1;
         }
 
         state
+    }
+
+    /// Finishes the query prematurely.
+    ///
+    /// A finished query immediately stops yielding new peers to contact and will be
+    /// reported by [`QueryPool::poll`] via [`QueryPoolState::Finished`].
+    pub(crate) fn finish(&mut self)
+        requires old(self).wf(), // [port, K3] contract
+        ensures self.wf(), self.keeps(old(self)), self.spec_finished(), self.cands() == old(self).cands(),
+    {
+        match &mut self.peers.peer_iter {
+            QueryPeerIter::Closest(iter) => iter.finish(),
+            QueryPeerIter::ClosestDisjoint(iter) => iter.finish_k3(), // [port, K3, T9-call]
+            QueryPeerIter::Fixed(iter) => iter.finish(),
+        }
+    }
+
+    /// Checks whether the query has finished.
+    ///
+    /// A finished query is eventually reported by `QueryPool::next()` and
+    /// removed from the pool.
+    pub(crate) fn is_finished(&self) -> (r: bool)
+        requires self.wf(), // [port, K3] contract
+        ensures r == self.spec_finished(),
+    {
+        match &self.peers.peer_iter {
+            QueryPeerIter::Closest(iter) => iter.is_finished(),
+            QueryPeerIter::ClosestDisjoint(iter) => iter.is_finished_k3(), // [port, K3, T9-call]
+            QueryPeerIter::Fixed(iter) => iter.is_finished(),
+        }
+    }
+}
+} // verus! [port, K3]
+
+impl Query { // [port, K3, T13-shell]
+    /// Informs the query that the attempt to contact `peer` succeeded,
+    /// possibly resulting in new peers that should be incorporated into
+    /// the query, if applicable.
+    pub(crate) fn on_success<I>(&mut self, peer: &PeerId, new_peers: I)
+    where
+        I: IntoIterator<Item = PeerId>,
+    {
+        let new_peers = new_peers.into_iter().collect::<Vec<_>>();
+        self.on_success_collected(peer, new_peers)
     }
 
     /// Tries to (gracefully) finish the query prematurely, providing the peers
@@ -463,30 +615,6 @@ impl Query {
                 iter.finish();
                 true
             }
-        }
-    }
-
-    /// Finishes the query prematurely.
-    ///
-    /// A finished query immediately stops yielding new peers to contact and will be
-    /// reported by [`QueryPool::poll`] via [`QueryPoolState::Finished`].
-    pub(crate) fn finish(&mut self) {
-        match &mut self.peers.peer_iter {
-            QueryPeerIter::Closest(iter) => iter.finish(),
-            QueryPeerIter::ClosestDisjoint(iter) => iter.finish(),
-            QueryPeerIter::Fixed(iter) => iter.finish(),
-        }
-    }
-
-    /// Checks whether the query has finished.
-    ///
-    /// A finished query is eventually reported by `QueryPool::next()` and
-    /// removed from the pool.
-    pub(crate) fn is_finished(&self) -> bool {
-        match &self.peers.peer_iter {
-            QueryPeerIter::Closest(iter) => iter.is_finished(),
-            QueryPeerIter::ClosestDisjoint(iter) => iter.is_finished(),
-            QueryPeerIter::Fixed(iter) => iter.is_finished(),
         }
     }
 }

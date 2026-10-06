@@ -733,6 +733,7 @@ impl ClosestPeersIter {
                     closer_peers@.map_values(|p: PeerId| peer_rank(p))),
             !r ==> self.cands() == old(self).cands(),
             self.spec_finished() == old(self).spec_finished(),
+            self.spec_target() == old(self).spec_target(), self.spec_num_results() == old(self).spec_num_results(),
     {
         if let State::Finished = self.state {
             return false;
@@ -920,6 +921,7 @@ impl ClosestPeersIter {
                 && self.cands() == old(self).cands().insert(peer_rank(*peer), spec::Cand::Failed),
             !r ==> self.cands() == old(self).cands(),
             self.spec_finished() == old(self).spec_finished(),
+            self.spec_target() == old(self).spec_target(), self.spec_num_results() == old(self).spec_num_results(),
     {
         if let State::Finished = self.state {
             return false;
@@ -1247,12 +1249,19 @@ impl ClosestPeersIter {
     }
 
     /// Immediately transitions the iterator to [`PeersIterState::Finished`].
-    pub fn finish(&mut self) {
+    pub fn finish(&mut self)
+        requires old(self).wf(), // [port, K3] contract
+        ensures
+            self.wf(), self.spec_finished(), self.cands() == old(self).cands(),
+            self.spec_target() == old(self).spec_target(), self.spec_num_results() == old(self).spec_num_results(),
+    {
         self.state = State::Finished
     }
 
     /// Checks whether the iterator has finished.
-    pub fn is_finished(&self) -> bool {
+    pub fn is_finished(&self) -> (r: bool)
+        ensures r == self.spec_finished(), // [port, K3] contract
+    {
         self.state == State::Finished
     }
 
@@ -1301,7 +1310,7 @@ impl ClosestPeersIter {
 // Private state
 
 /// Internal state of the iterator.
-#[derive(Debug, PartialEq, Eq, Copy, Clone)]
+#[derive(Debug, PartialEq, Eq, Copy, Clone, Structural)] // [port, K3, T9-derive] Structural: exec `==` visible to specs
 enum State {
     /// The iterator is making progress by iterating towards `num_results` closest
     /// peers to the target with a maximum of `parallelism` peers for which the

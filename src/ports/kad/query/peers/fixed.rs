@@ -57,7 +57,7 @@ pub(crate) struct FixedPeersIter {
     gmembers: Ghost<Set<PeerId>>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Structural)] // [port, K3, T9-derive] Structural: exec `==` visible to specs
 enum State {
     Waiting { num_waiting: usize },
     Finished,
@@ -115,6 +115,9 @@ impl FixedPeersIter {
     /// [port, K3] The peers the iterator was built with.
     pub(crate) closed spec fn members(&self) -> Set<PeerId> { self.gmembers@ }
 
+    /// [port, K3] The iterator has finished.
+    pub(crate) closed spec fn spec_finished(&self) -> bool { self.state == State::Finished }
+
     // [port, K2, T13-shell] the rest of `new`, after its `collect` (the generic shell is below, outside
     // `verus!`: Verus cannot translate the bound `I: IntoIterator<Item = PeerId>`)
     pub(crate) fn new_collected(peers: Vec<PeerId>, parallelism: NonZeroUsize) -> (r: Self)
@@ -151,7 +154,7 @@ impl FixedPeersIter {
     /// calling this function has no effect and `false` is returned.
     pub(crate) fn on_success(&mut self, peer: &PeerId) -> bool
         requires old(self).wf(), // [port, K2] contract
-        ensures self.wf(), self.members() == old(self).members(), // [port, K3]
+        ensures self.wf(), self.members() == old(self).members(), self.spec_finished() == old(self).spec_finished(), // [port, K3]
     {
         let ghost before = self.peers@; // [port, K2]
         // [port, T3-edition] let chain (edition 2024) -> nested `if`, same evaluation order
@@ -179,7 +182,7 @@ impl FixedPeersIter {
     /// calling this function has no effect and `false` is returned.
     pub(crate) fn on_failure(&mut self, peer: &PeerId) -> bool
         requires old(self).wf(), // [port, K2] contract
-        ensures self.wf(), self.members() == old(self).members(), // [port, K3]
+        ensures self.wf(), self.members() == old(self).members(), self.spec_finished() == old(self).spec_finished(), // [port, K3]
     {
         let ghost before = self.peers@; // [port, K2]
         // [port, T3-edition] let chain (edition 2024) -> nested `if`, same evaluation order
@@ -195,14 +198,19 @@ impl FixedPeersIter {
         false
     }
 
-    pub(crate) fn finish(&mut self) {
+    pub(crate) fn finish(&mut self)
+        requires old(self).wf(), // [port, K3] contract
+        ensures self.wf(), self.spec_finished(), self.members() == old(self).members(),
+    {
         if let State::Waiting { .. } = self.state {
             self.state = State::Finished
         }
     }
 
     /// Checks whether the iterator has finished.
-    pub(crate) fn is_finished(&self) -> bool {
+    pub(crate) fn is_finished(&self) -> (r: bool)
+        ensures r == self.spec_finished(), // [port, K3] contract
+    {
         self.state == State::Finished
     }
 
@@ -213,6 +221,7 @@ impl FixedPeersIter {
             self.wf(),
             // [port, K3] contract: a peer emitted is one the iterator was built with
             self.members() == old(self).members(),
+            (r is Finished) == self.spec_finished(),
             r matches PeersIterState::Waiting(Some(c)) ==> (c matches std::borrow::Cow::Owned(p) && self.members().contains(p)),
     {
         let ghost before = self.peers@; // [port, K2]

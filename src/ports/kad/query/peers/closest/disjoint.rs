@@ -30,6 +30,8 @@ use std::{
 
 use super::*;
 
+verus! { // [port, K3] visible to the verifier, opaque: the disjoint iterator is outside the gate (K7)
+#[verifier::external_body]
 /// Wraps around a set of [`ClosestPeersIter`], enforcing a disjoint discovery
 /// path per configured parallelism according to the S/Kademlia paper.
 pub(crate) struct ClosestDisjointPeersIter {
@@ -49,6 +51,7 @@ pub(crate) struct ClosestDisjointPeersIter {
     /// for details.
     contacted_peers: HashMap<PeerId, PeerState>,
 }
+} // verus! [port, K3]
 
 impl ClosestDisjointPeersIter {
     /// Creates a new iterator with a default configuration.
@@ -329,6 +332,21 @@ impl ClosestDisjointPeersIter {
         ResultIter::new(self.target, result_per_path).map(Key::into_preimage)
     }
 }
+
+verus! { // [port, K3] the methods a `Query` calls, as signature-level forwards: the disjoint iterator is outside the gate (K7)
+impl ClosestDisjointPeersIter {
+    #[verifier::external_body]
+    pub(crate) fn on_failure_k3(&mut self, peer: &PeerId) -> bool { self.on_failure(peer) }
+    #[verifier::external_body]
+    pub(crate) fn on_success_k3(&mut self, peer: &PeerId, closer_peers: Vec<PeerId>) -> bool { self.on_success(peer, closer_peers) }
+    #[verifier::external_body]
+    pub(crate) fn next_k3(&mut self, now: Instant) -> PeersIterState<'_> { self.next(now) }
+    #[verifier::external_body]
+    pub(crate) fn finish_k3(&mut self) { self.finish() }
+    #[verifier::external_body]
+    pub(crate) fn is_finished_k3(&self) -> bool { self.is_finished() }
+}
+} // verus! [port, K3]
 
 /// Index into the [`ClosestDisjointPeersIter`] `iters` vector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
