@@ -51,6 +51,7 @@ mod protocol;
 mod query;
 mod record;
 pub(crate) mod view; // [port, K3] how the port's values read as the spec's (port-owned)
+pub(crate) mod transport; // [port, K3] the handler boundary's trusted contract, KG2/KG3 (port-owned)
 
 mod proto {
     #![allow(unreachable_pub)]

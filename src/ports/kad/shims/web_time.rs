@@ -28,13 +28,26 @@ impl PartialEq for Instant {
     fn eq(&self, other: &Instant) -> (r: bool) { self.0 == other.0 }
 }
 impl Eq for Instant {}
+/// The order of the tick counts.
+pub open spec fn instant_cmp(a: Instant, b: Instant) -> std::cmp::Ordering {
+    if ticks(a) < ticks(b) { std::cmp::Ordering::Less }
+    else if ticks(a) == ticks(b) { std::cmp::Ordering::Equal }
+    else { std::cmp::Ordering::Greater }
+}
 impl PartialOrdSpecImpl for Instant {
     open spec fn obeys_partial_cmp_spec() -> bool { true }
     open spec fn partial_cmp_spec(&self, other: &Instant) -> Option<std::cmp::Ordering> {
-        Some(if ticks(*self) < ticks(*other) { std::cmp::Ordering::Less }
-            else if ticks(*self) == ticks(*other) { std::cmp::Ordering::Equal }
-            else { std::cmp::Ordering::Greater })
+        Some(instant_cmp(*self, *other))
     }
+}
+/// [K3] `Ord` by the same tick order (so that `Option<Instant>::min` has its specification).
+impl vstd::std_specs::cmp::OrdSpecImpl for Instant {
+    open spec fn obeys_cmp_spec() -> bool { true }
+    open spec fn cmp_spec(&self, other: &Instant) -> std::cmp::Ordering { instant_cmp(*self, *other) }
+}
+impl Ord for Instant {
+    #[verifier::external_body]
+    fn cmp(&self, other: &Instant) -> (r: std::cmp::Ordering) { self.0.cmp(&other.0) }
 }
 impl PartialOrd for Instant {
     #[verifier::external_body]
@@ -108,9 +121,6 @@ impl std::ops::Sub<Instant> for Instant {
 
 } // verus!
 
-impl Ord for Instant {
-    fn cmp(&self, other: &Instant) -> std::cmp::Ordering { self.0.cmp(&other.0) }
-}
 impl Instant {
     pub fn checked_add(&self, d: Duration) -> Option<Instant> { self.0.checked_add(d).map(Instant) }
     pub fn checked_sub(&self, d: Duration) -> Option<Instant> { self.0.checked_sub(d).map(Instant) }

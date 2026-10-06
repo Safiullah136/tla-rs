@@ -364,4 +364,75 @@ pub proof fn lemma_local_seg(c: Config, id: PeerId, log: Seq<Entry>, now: nat, f
     lemma_push_close(c, id, l2, i, step);
 }
 
+// ---------------------------------------------------------------------------------------------------
+// General segments: an optional consumed packet, field changes, then sends
+// ---------------------------------------------------------------------------------------------------
+
+pub open spec fn push_sends(log: Seq<Entry>, ps: Seq<Packet>) -> Seq<Entry>
+    decreases ps.len(),
+{
+    if ps.len() == 0 { log } else { push_sends(log, ps.drop_last()).push(Entry::Send(ps.last())) }
+}
+
+/// The log after one segment: open at `now` consuming `recv`, the field changes `fs`, the sends `ps`,
+/// close as `step`.
+pub open spec fn full_seg(log: Seq<Entry>, now: nat, recv: Option<Packet>, fs: Seq<Field>, ps: Seq<Packet>, step: Step)
+    -> Seq<Entry>
+{
+    push_sends(push_sets(log.push(Entry::Open { now, recv }), fs), ps).push(Entry::Close(step))
+}
+
+proof fn lemma_push_sends(c: Config, id: PeerId, log: Seq<Entry>, i: int, ps: Seq<Packet>)
+    requires log_inv(c, id, log), open_at(log, i),
+    ensures
+        log_inv(c, id, push_sends(log, ps)),
+        open_at(push_sends(log, ps), i),
+        push_sends(log, ps).len() == log.len() + ps.len(),
+        push_sends(log, ps).take(i) == log.take(i),
+        push_sends(log, ps)[i] == log[i],
+        sends(push_sends(log, ps), i, push_sends(log, ps).len() as int) == sends(log, i, log.len() as int) + ps.to_set(),
+        replay(id, push_sends(log, ps)) == replay(id, log),
+    decreases ps.len(),
+{
+    if ps.len() == 0 {
+        assert(ps.to_set() =~= Set::<Packet>::empty());
+        assert(sends(log, i, log.len() as int) + ps.to_set() =~= sends(log, i, log.len() as int));
+    } else {
+        let l1 = push_sends(log, ps.drop_last());
+        lemma_push_sends(c, id, log, i, ps.drop_last());
+        let e = Entry::Send(ps.last());
+        lemma_push_inner(c, id, l1, i, e);
+        lemma_sends_push_entry(l1, i, e);
+        lemma_take_push(l1, e, i);
+        assert(ps =~= ps.drop_last().push(ps.last()));
+        ps.drop_last().lemma_push_to_set_commute(ps.last());
+        assert(sends(log, i, log.len() as int) + ps.to_set()
+            =~= (sends(log, i, log.len() as int) + ps.drop_last().to_set()).insert(ps.last()));
+    }
+}
+
+pub proof fn lemma_full_seg(c: Config, id: PeerId, log: Seq<Entry>, now: nat, recv: Option<Packet>, fs: Seq<Field>,
+    ps: Seq<Packet>, step: Step)
+    requires
+        log_inv(c, id, log),
+        fully_closed(log),
+        node_step(c, now, replay(id, log), apply_sets(replay(id, log), fs), recv, ps.to_set(), step),
+    ensures
+        log_inv(c, id, full_seg(log, now, recv, fs, ps, step)),
+        fully_closed(full_seg(log, now, recv, fs, ps, step)),
+        replay(id, full_seg(log, now, recv, fs, ps, step)) == apply_sets(replay(id, log), fs),
+{
+    let i = log.len() as int;
+    let l1 = log.push(Entry::Open { now, recv });
+    lemma_push_open(c, id, log, now, recv);
+    lemma_sends_open(l1, i);
+    lemma_push_sets(c, id, l1, i, fs);
+    let l2 = push_sets(l1, fs);
+    lemma_push_sends(c, id, l2, i, ps);
+    let l3 = push_sends(l2, ps);
+    assert(Set::<Packet>::empty() + ps.to_set() =~= ps.to_set());
+    assert(l1.take(i) =~= log);
+    lemma_push_close(c, id, l3, i, step);
+}
+
 } // verus!

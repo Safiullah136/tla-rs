@@ -64,7 +64,7 @@ pub enum Step {
     RejectProviding { key: Key },
     StopProviding { key: Key },
     SendAddProvider { peer: PeerId, key: Key },
-    RecvAddProvider { accept: bool, expires: nat },
+    RecvAddProvider { accept: bool, expires: Option<nat> },
     ExpireProvider { key: Key, peer: PeerId },
     ServeGetProviders { providers: Set<PeerId>, closer: Seq<PeerId> },
     // lookups (lookup_defs.rs)
@@ -228,7 +228,10 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
                             &&& live(expires, now) && no_later(expires, decode(w, now).expires)
                             &&& s2 == Node { store: s.store.insert(w.key, Record { expires, ..decode(w, now) }), ..s }
                         } else { s2 == s }
+                    // [K3-3, failure-log #3] a record that is not stored may also be refused without an echo (the
+                    // stream is reset): the declared widening "a node may reject any inbound record" (roadmap §3.2)
                     &&& sent == set![reply(s, pkt, Body::PutValueResp { key: w.key, value: w.value }, now)]
+                        || (!stored && sent == Set::<Packet>::empty())
                 },
                 _ => false,
             }
@@ -352,10 +355,13 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
         Step::RecvAddProvider { accept, expires } => {
             let pkt = recv.unwrap();
             &&& match pkt.body {
+                // [K3-3, failure-log #5, #6] any deadline the receiver chooses, `None` included: how long a
+                // node keeps a provider entry is local retention policy (an expired entry is removed by
+                // `ExpireProvider` and never served by `ServeGetProviders`)
                 Body::AddProvider { key, provider, addrs } => if accept {
-                        &&& provider == pkt.src && now < expires
+                        &&& provider == pkt.src
                         &&& s2 == Node { providers: s.providers.insert((key, pkt.src),
-                                ProviderEntry { expires: Some(expires), addrs }), ..s }
+                                ProviderEntry { expires, addrs }), ..s }
                     } else { s2 == s },
                 _ => false,
             }

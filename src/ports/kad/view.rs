@@ -25,7 +25,11 @@ pub uninterp spec fn anon_rank() -> spec::PeerId;
 /// Trusted (KG1): distinct byte strings are distinct keys, values, peers and addresses.
 pub broadcast proof fn axiom_views_injective(a: Seq<u8>, b: Seq<u8>)
     ensures
-        #[trigger] key_of(a) == #[trigger] key_of(b) ==> a == b,
+        #![trigger key_of(a), key_of(b)]
+        #![trigger value_of(a), value_of(b)]
+        #![trigger rank_of(a), rank_of(b)]
+        #![trigger addr_of(a), addr_of(b)]
+        key_of(a) == key_of(b) ==> a == b,
         value_of(a) == value_of(b) ==> a == b,
         rank_of(a) == rank_of(b) ==> a == b,
         addr_of(a) == addr_of(b) ==> a == b,

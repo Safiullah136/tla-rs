@@ -149,6 +149,11 @@ pub struct Behaviour<TStore> {
     gmanual: Ghost<Set<spec::PeerId>>,
 }
 
+broadcast use { // [port, K3]
+    crate::ports::kad::view::axiom_ticks_nonneg, crate::ports::kad::shims::web_time::axiom_instant_add,
+    crate::ports::kad::view::axiom_views_injective,
+};
+
 impl<TStore: RecordStore> Behaviour<TStore> {
     /// [port, K3] The node's rank.
     pub closed spec fn gid(&self) -> spec::PeerId { peer_rank(self.local_peer_id) }
@@ -184,6 +189,7 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         &&& gl::replay(self.gid(), self.glog@) == self.node_view()
         &&& self.kbuckets.spec_local_key().spec_preimage() == self.local_peer_id
         &&& self.store.owner_rank() == self.gid()
+        &&& self.record_ttl is Some // KG13 (KAD-06, failure-log #4)
     }
 }
 
@@ -274,6 +280,10 @@ pub open spec fn job_interval_ok(d: Option<Duration>) -> bool {
 }
 
 impl Config {
+    /// [port, K3, KG13] The gate excludes `record_ttl = None`: with it, a received finite deadline is stored
+    /// as "never expires" (KAD-06, failure-log #4).
+    pub closed spec fn kg13(&self) -> bool { self.record_ttl is Some }
+
     /// [port, K2] What `Behaviour::with_config` needs of its configuration. The setters do not ensure it
     /// (KAD-11, KAD-12, KAD-13): this is a precondition on the caller of the public API.
     pub closed spec fn wf(&self) -> bool {
@@ -577,6 +587,7 @@ where
             store.records_view() == Map::<spec::Key, Record>::empty(), // [port, K3] gate: a fresh store (KG11)
             store.providers_view() == Map::<(spec::Key, spec::PeerId), ProviderRecord>::empty(),
             store.owner_rank() == peer_rank(id), // [port, K3] the store is the local node's
+            config.kg13(), // [port, K3] gate: a local record TTL is configured (KG13, KAD-06)
         ensures r.wf(), r.inv(),
     {
         let local_key = kbucket::Key::from(id);
@@ -2148,9 +2159,15 @@ where
         request_id: RequestId,
         mut record: Record,
     )
-        requires old(self).wf(), // [port, K2] contract
-        ensures self.wf(),
+        requires old(self).inv(), // [port, K3] contract
+        ensures self.inv(),
     {
+        // [port, K3, I] the PUT_VALUE packet the handler delivered (KG2), and the wire record it carries
+        let ghost log0 = self.glog@;
+        let ghost v0 = self.node_view();
+        let ghost mut pkt: spec::Packet = arbitrary();
+        proof { pkt = crate::ports::kad::transport::axiom_inbound_put(source, self.gid(), record); }
+        let ghost w = match pkt.body { spec::Body::PutValue { record: w } => w, _ => arbitrary() };
         if record.publisher.as_ref() == Some(self.kbuckets.local_key().preimage()) {
             // If the (alleged) publisher is the local node, do nothing. The record of
             // the original publisher should never change as a result of replication
@@ -2164,10 +2181,22 @@ where
                     request_id,
                 },
             });
+            // [port, K3, I] one segment: RecvPut, not stored, echoed
+            let ghost ps = seq![snode::reply(v0, pkt, spec::Body::PutValueResp { key: w.key, value: w.value }, self.gnow@)];
+            let ghost step = snode::Step::RecvPut { stored: false, expires: None };
+            proof {
+                assert(ps.to_set() =~= set![ps[0]]);
+                assert(gl::apply_sets(v0, Seq::<gl::Field>::empty()) == v0);
+                gl::lemma_full_seg(self.gcfg@, self.gid(), log0, self.gnow@, Some(pkt), Seq::empty(), ps, step);
+            }
+            self.glog = Ghost(gl::full_seg(log0, self.gnow@, Some(pkt), Seq::empty(), ps, step));
             return;
         }
 
         let now = Instant::now();
+        proof { crate::ports::kad::transport::axiom_handled_after(pkt, now); } // [port, K3, I] KG3
+        let ghost tnow = crate::ports::kad::view::time_of(now);
+        let ghost mut stored = false;
 
         // Calculate the expiration exponentially inversely proportional to the
         // number of nodes between the local node and the closest node to the key
@@ -2211,6 +2240,8 @@ where
             match self.record_filtering {
                 StoreInserts::Unfiltered => match self.store.put(record.clone()) {
                     Ok(()) => {
+                        proof { stored = true; } // [port, K3, I]
+                        self.grec = Ghost(self.grec@.insert(w.key, (w.origin, w.hops + 1)));
                         crate::ports::kad::shims::tracing::debug!(
                             record=?record.key,
                             "Record stored: {} bytes",
@@ -2233,7 +2264,17 @@ where
                             handler: NotifyHandler::One(connection),
                             event: HandlerIn::Reset(request_id),
                         });
-
+                        // [port, K3, I] one segment: RecvPut, not stored, and no echo (the stream is reset)
+                        let ghost ps = Seq::<spec::Packet>::empty();
+                        let ghost step = snode::Step::RecvPut { stored: false, expires: None };
+                        proof {
+                            assert(ps.to_set() =~= Set::<spec::Packet>::empty());
+                            assert(gl::apply_sets(v0, Seq::<gl::Field>::empty()) == v0);
+                            assert(self.node_view() == v0);
+                            gl::lemma_full_seg(self.gcfg@, self.gid(), log0, tnow, Some(pkt), Seq::empty(), ps, step);
+                        }
+                        self.glog = Ghost(gl::full_seg(log0, tnow, Some(pkt), Seq::empty(), ps, step));
+                        self.gnow = Ghost(tnow);
                         return;
                     }
                 },
@@ -2257,6 +2298,32 @@ where
         // closest nodes to the target. In addition returning
         // [`HandlerIn::PutRecordRes`] does not reveal any internal
         // information to a possibly malicious remote node.
+        // [port, K3, I] one segment: RecvPut, stored or not, echoed
+        let ghost ps = seq![snode::reply(v0, pkt, spec::Body::PutValueResp { key: w.key, value: w.value }, tnow)];
+        let ghost dl = crate::ports::kad::view::deadline_view(record.expires);
+        let ghost fs = if stored { seq![gl::Field::Store(self.node_view().store)] } else { Seq::<gl::Field>::empty() };
+        let ghost step = snode::Step::RecvPut { stored, expires: if stored { dl } else { None } };
+        proof {
+            assert(ps.to_set() =~= set![ps[0]]);
+            if stored {
+                assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
+                assert(gl::apply_sets(v0, fs.drop_last()) == v0);
+                assert(self.node_view().providers =~= v0.providers);
+                assert(self.node_view().provided =~= v0.provided);
+                assert(self.node_view().store =~= v0.store.insert(w.key, spec::Record { expires: dl, ..spec::decode(w, tnow) }));
+                assert(self.node_view() == gl::apply_sets(v0, fs));
+                assert(spec::live(dl, tnow));
+                assert(spec::no_later(dl, spec::decode(w, tnow).expires)); // with KG13
+            } else {
+                assert(self.node_view().store =~= v0.store);
+                assert(self.node_view().providers =~= v0.providers);
+                assert(self.node_view().provided =~= v0.provided);
+                assert(self.node_view() == gl::apply_sets(v0, fs));
+            }
+            gl::lemma_full_seg(self.gcfg@, self.gid(), log0, tnow, Some(pkt), fs, ps, step);
+        }
+        self.glog = Ghost(gl::full_seg(log0, tnow, Some(pkt), fs, ps, step));
+        self.gnow = Ghost(tnow);
         self.queued_events.push_back(ToSwarm::NotifyHandler {
             peer_id: source,
             handler: NotifyHandler::One(connection),
@@ -2270,9 +2337,24 @@ where
 
     /// Processes a provider record received from a peer.
     fn provider_received(&mut self, key: record::Key, provider: KadPeer)
-        requires old(self).wf(), // [port, K2] contract
-        ensures self.wf(),
+        requires old(self).inv(), // [port, K3] contract
+        ensures self.inv(),
     {
+        // [port, K3, I] the ADD_PROVIDER packet the handler delivered (KG2). Its source is taken to be the
+        // provider it names: the caller's arm returns before calling here unless `provider.node_id == source`
+        // (that arm is not yet in the verified region)
+        let ghost log0 = self.glog@;
+        let ghost v0 = self.node_view();
+        let ghost mut pkt: spec::Packet = arbitrary();
+        proof {
+            pkt = crate::ports::kad::transport::axiom_inbound_add_provider(provider.node_id, self.gid(), key,
+                provider.node_id, provider.multiaddrs@);
+        }
+        let ghost kv = crate::ports::kad::view::key_view(key);
+        let ghost src = peer_rank(provider.node_id);
+        let ghost addrs = crate::ports::kad::view::addrs_view(provider.multiaddrs@);
+        let ghost no_ps = Seq::<spec::Packet>::empty();
+        proof { assert(no_ps.to_set() =~= Set::<spec::Packet>::empty()); }
         if &provider.node_id != self.kbuckets.local_key().preimage() {
             let record = ProviderRecord {
                 key,
@@ -2281,10 +2363,28 @@ where
                 expires: match self.provider_record_ttl { Some(ttl) => Some(Instant::now() + ttl), None => None },
                 addresses: provider.multiaddrs,
             };
+            // [port, K3, I] the segment's clock reading: the one the deadline was computed from, if any
+            let ghost tnow: nat = match (record.expires, self.provider_record_ttl) {
+                (Some(e), Some(ttl)) => (crate::ports::kad::view::time_of(e) - crate::ports::kad::shims::web_time::dur_ticks(ttl)) as nat,
+                _ => self.gnow@,
+            };
+            let ghost dl = crate::ports::kad::view::deadline_view(record.expires);
+            let ghost pv0 = self.store.providers_view();
+            let ghost rec = record;
             match self.record_filtering {
                 StoreInserts::Unfiltered => {
                     if let Err(e) = self.store.add_provider(record) {
                         crate::ports::kad::shims::tracing::info!("Provider record not stored: {:?}", e);
+                        // [port, K3, I] one segment: RecvAddProvider, not accepted (the store refused)
+                        let ghost step = snode::Step::RecvAddProvider { accept: false, expires: None };
+                        proof {
+                            assert(self.node_view().store =~= v0.store);
+                            assert(self.node_view().providers =~= v0.providers);
+                            assert(self.node_view().provided =~= v0.provided);
+                            assert(gl::apply_sets(v0, Seq::<gl::Field>::empty()) == v0);
+                            gl::lemma_full_seg(self.gcfg@, self.gid(), log0, tnow, Some(pkt), Seq::empty(), no_ps, step);
+                        }
+                        self.glog = Ghost(gl::full_seg(log0, tnow, Some(pkt), Seq::empty(), no_ps, step));
                         return;
                     }
 
@@ -2302,6 +2402,45 @@ where
                         }));
                 }
             }
+            // [port, K3, I] one segment: RecvAddProvider, accepted exactly when the store kept the entry
+            let ghost accept = self.store.providers_view() != pv0;
+            let ghost fs = if accept { seq![gl::Field::Providers(self.node_view().providers)] } else { Seq::<gl::Field>::empty() };
+            let ghost step = snode::Step::RecvAddProvider { accept, expires: dl };
+            proof {
+                assert(self.node_view().store =~= v0.store);
+                if accept {
+                    assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
+                    assert(gl::apply_sets(v0, fs.drop_last()) == v0);
+                    assert(self.store.providers_view() == pv0.insert((kv, src), rec));
+                    assert(self.node_view().providers =~= v0.providers.insert((kv, src),
+                        spec::ProviderEntry { expires: dl, addrs }));
+                    assert(src != self.gid());
+                    assert(self.node_view().provided =~= v0.provided) by {
+                        let id = self.gid();
+                        let pv1 = self.store.providers_view();
+                        assert forall|k: spec::Key| #[trigger] self.node_view().provided.contains_key(k) <==> v0.provided.contains_key(k) by {
+                            if pv1.contains_key((k, id)) { assert(pv1.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).contains((k, id))); }
+                            if pv0.contains_key((k, id)) { assert(pv0.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).contains((k, id)));
+                                assert(pv1.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).contains((k, id))); }
+                        }
+                    }
+                    assert(self.node_view() == gl::apply_sets(v0, fs));
+                } else {
+                    assert(self.node_view().providers =~= v0.providers);
+                    assert(self.node_view().provided =~= v0.provided);
+                    assert(gl::apply_sets(v0, fs) == v0);
+                }
+                gl::lemma_full_seg(self.gcfg@, self.gid(), log0, tnow, Some(pkt), fs, no_ps, step);
+            }
+            self.glog = Ghost(gl::full_seg(log0, tnow, Some(pkt), fs, no_ps, step));
+        } else {
+            // [port, K3, I] one segment: RecvAddProvider, not accepted (the record names this node)
+            let ghost step = snode::Step::RecvAddProvider { accept: false, expires: None };
+            proof {
+                assert(gl::apply_sets(v0, Seq::<gl::Field>::empty()) == v0);
+                gl::lemma_full_seg(self.gcfg@, self.gid(), log0, self.gnow@, Some(pkt), Seq::empty(), no_ps, step);
+            }
+            self.glog = Ghost(gl::full_seg(log0, self.gnow@, Some(pkt), Seq::empty(), no_ps, step));
         }
     }
 
