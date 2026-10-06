@@ -77,7 +77,8 @@ pub open spec fn routing_step(c: Config, now: nat, s: Node, s2: Node, step: Step
             let b = bucket_of(s.id, peer);
             &&& peer != s.id && (manual || c.servers.contains(peer)) && !known(s, peer)
             &&& bkt(s, b).entries.dom().len() >= c.bucket_size && bkt(s, b).pending.is_none()
-            &&& now < deadline
+            // [K3-8, failure-log #10] not before the reading that sets it; a zero timeout makes it due at once
+            &&& now <= deadline
             &&& s2 == Node { manual: if manual { s.manual.insert(peer) } else { s.manual },
                     ..set_bkt(s, b, Bucket { pending: Some(PendingEntry { peer, connected, deadline }), ..bkt(s, b) }) }
         },

@@ -454,9 +454,6 @@ impl Config {
     /// as "never expires" (KAD-06, failure-log #4).
     pub closed spec fn kg13(&self) -> bool { self.record_ttl is Some }
 
-    /// [port, K3, KG14] The gate excludes a zero pending timeout (failure-log #10).
-    pub closed spec fn kg14(&self) -> bool { self.kbucket_config.kg14() }
-
     /// [port, K2] What `Behaviour::with_config` needs of its configuration. The setters do not ensure it
     /// (KAD-11, KAD-12, KAD-13): this is a precondition on the caller of the public API.
     pub closed spec fn wf(&self) -> bool {
@@ -761,7 +758,6 @@ where
             store.providers_view() == Map::<(spec::Key, spec::PeerId), ProviderRecord>::empty(),
             store.owner_rank() == peer_rank(id), // [port, K3] the store is the local node's
             config.kg13(), // [port, K3] gate: a local record TTL is configured (KG13, KAD-06)
-            config.kg14(), // [port, K3] gate: a positive pending timeout (KG14, failure-log #10)
         ensures r.wf(), r.inv(),
     {
         let local_key = kbucket::Key::from(id);
@@ -1108,7 +1104,6 @@ where
                         let ghost cand = self.kbuckets.bucket_view(i as int).pending.unwrap();
                         self.gnow = Ghost(self.kbuckets.bucket_at(i as int).spec_gnow());
                         proof { mid.lemma_view_len(); }
-                        proof { self.kbuckets.bucket_at(i as int).lemma_timeout_pos(); } // KG14
                         self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
                             Ghost(self.kbuckets.bucket_view(i as int)), Ghost(man0.insert(rk)),
                             Ghost(snode::Step::SetPending { peer: rk, connected: cand.connected, deadline: cand.deadline, manual: true }));
@@ -2241,7 +2236,7 @@ where
                                 // [port, K3, I] one segment at the insertion's clock reading: the peer becomes the candidate
                                 let ghost cand = self.kbuckets.bucket_view(i as int).pending.unwrap();
                                 self.gnow = Ghost(self.kbuckets.bucket_at(i as int).spec_gnow());
-                                proof { mid.lemma_view_len(); self.kbuckets.bucket_at(i as int).lemma_timeout_pos(); }
+                                proof { mid.lemma_view_len(); }
                                 self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()),
                                     Ghost(mid.spec_gnow()), Ghost(self.kbuckets.bucket_view(i as int)), Ghost(man0),
                                     Ghost(snode::Step::SetPending { peer: rk, connected: cand.connected, deadline: cand.deadline,

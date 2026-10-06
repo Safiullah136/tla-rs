@@ -201,8 +201,6 @@ impl<TKey, TVal> KBucket<TKey, TVal> {
         // [port, K3] the entries are distinct peers, and the pending candidate is not one of them
         &&& self.ranks().no_duplicates()
         &&& self.pending matches Some(pd) ==> !self.ranks().contains(key_rank(pd.node.key))
-        // [port, K3, KG14] a positive pending timeout
-        &&& crate::ports::kad::shims::web_time::dur_ticks(self.pending_timeout) > 0
     }
 
     /// [port, K3] The spec rank of each entry, in bucket order.
@@ -274,13 +272,6 @@ impl<TKey, TVal> KBucket<TKey, TVal> {
     /// [port, K3] The spec's bucket has exactly the bucket's entries.
     pub(crate) proof fn lemma_view_dom(&self, r: nat)
         ensures self.view_b().entries.contains_key(r) <==> self.ranks().contains(r),
-    {
-    }
-
-    /// [port, K3] A candidate's deadline is after the reading that set it (KG14).
-    pub(crate) proof fn lemma_timeout_pos(&self)
-        requires self.wf(),
-        ensures crate::ports::kad::shims::web_time::dur_ticks(self.spec_pending_timeout()) > 0,
     {
     }
 
@@ -390,9 +381,7 @@ where
 {
     /// Creates a new `KBucket` with the given configuration.
     pub(crate) fn new(config: KBucketConfig) -> (r: Self)
-        requires
-            config.wf(), // [port, K2] contract
-            config.kg14(), // [port, K3] gate (KG14)
+        requires config.wf(), // [port, K2] contract
         ensures r.wf(), r.view_b() == crate::protocol::Kademlia::routing::empty_bucket(), r.cap() == config.spec_bucket_size(), // [port, K3]
     {
         // [port, K3, I] the value is bound so that the proof below can follow it

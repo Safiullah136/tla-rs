@@ -115,12 +115,6 @@ impl KBucketConfig {
         self.bucket_size >= 1 && crate::ports::kad::shims::web_time::bounded_dur(self.pending_timeout)
     }
 
-    /// [port, K3, KG14] The gate excludes a zero pending timeout: with it, a candidate is due the moment it is set,
-    /// and the disconnected entry it would replace gets no time to answer (failure-log #10).
-    pub(crate) closed spec fn kg14(&self) -> bool {
-        crate::ports::kad::shims::web_time::dur_ticks(self.pending_timeout) > 0
-    }
-
     /// [port, K3] The bucket capacity, for contracts.
     pub(crate) closed spec fn spec_bucket_size(&self) -> nat { self.bucket_size as nat }
 
@@ -306,9 +300,7 @@ where
     /// Creates a new, empty Kademlia routing table with entries partitioned
     /// into buckets as per the Kademlia protocol using the provided config.
     pub(crate) fn new(local_key: TKey, config: KBucketConfig) -> (r: Self)
-        requires
-            config.wf(), // [port, K2] contract: every bucket is built from it
-            config.kg14(), // [port, K3] gate: a positive pending timeout (KG14, failure-log #10)
+        requires config.wf(), // [port, K2] contract: every bucket is built from it
         ensures
             r.spec_local_key() == local_key, // [port, K3] contract
             r.local_rank() == key_rank(local_key),
@@ -326,7 +318,6 @@ where
                 forall|j: int| 0 <= j < i ==> (#[trigger] buckets@[j]).wf()
                     && buckets@[j].view_b() == crate::protocol::Kademlia::routing::empty_bucket()
                     && buckets@[j].cap() == config.spec_bucket_size(),
-                config.kg14(),
             decreases NUM_BUCKETS - i,
         {
             buckets.push(KBucket::new(config));
