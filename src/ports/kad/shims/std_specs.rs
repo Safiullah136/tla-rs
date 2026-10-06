@@ -2,6 +2,8 @@
 //! the std function itself; the contract is the weakest the exec obligations need (K2 proves no
 //! functional property of these calls).
 use vstd::prelude::*;
+#[allow(unused_imports)]
+use vstd::std_specs::cmp::OrdSpec; // [K3]
 
 verus! {
 
@@ -34,6 +36,22 @@ pub assume_specification[ std::time::Duration::as_secs ](d: &std::time::Duration
 
 // `HashMap::get_mut` is specified once for the crate, in `ports::raftrs::shims` (an
 // `assume_specification` is global); the kad port uses that one and its `axiom_key_of`.
+
+/// [K3] The keys of a `BTreeMap`, collected in order (`let mut it = m.keys(); while let Some(k) = it.next() {
+/// out.push(*k) }`): std's `keys` yields each key once, increasing (the call sites use this forward, T9-call).
+#[verifier::external_body]
+pub fn btree_keys<Key: Ord + Copy, Value>(m: &std::collections::BTreeMap<Key, Value>) -> (out: Vec<Key>)
+    ensures
+        out@.to_set() == m@.dom(), out@.no_duplicates(),
+        forall|i: int, j: int| 0 <= i < j < out@.len() ==> (#[trigger] out@[i]).cmp_spec(#[trigger] &out@[j]) is Less,
+{
+    let mut out = Vec::new();
+    let mut it = m.keys();
+    while let Some(k) = it.next() {
+        out.push(*k);
+    }
+    out
+}
 
 /// `m.get_mut(k)` on a `BTreeMap`, which the pinned vstd does not specify (the rolling one does, so an
 /// `assume_specification` here would clash there); the call sites use this forward (T9-call).

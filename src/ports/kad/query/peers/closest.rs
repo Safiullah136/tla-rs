@@ -244,6 +244,32 @@ proof fn lemma_peer_at(m: Map<Distance, Peer>, t: KeyBytes, peer: PeerId, d: Dis
     }
 }
 
+/// [port, K3] An entry's candidate is its peer, in its state; the candidates are the entries' peers.
+proof fn lemma_cands_at(m: Map<Distance, Peer>, t: KeyBytes, d: Distance)
+    requires forall|e: Distance| #[trigger] m.contains_key(e) ==> entry_ok(e, m[e], t), m.contains_key(d),
+    ensures
+        cands_of(m).contains_key(rank_of_entry(m[d])),
+        cands_of(m)[rank_of_entry(m[d])] == cand_of(m[d].state),
+{
+    assert(m.dom().map(|d: Distance| rank_of_entry(m[d])).contains(rank_of_entry(m[d])));
+    let e = choose|e: Distance| #[trigger] m.contains_key(e) && rank_of_entry(m[e]) == rank_of_entry(m[d]);
+    lemma_entry_inj(e, m[e], d, m[d], t);
+}
+
+proof fn lemma_cands_dom(m: Map<Distance, Peer>, r: spec::PeerId)
+    requires cands_of(m).contains_key(r),
+    ensures exists|e: Distance| #[trigger] m.contains_key(e) && rank_of_entry(m[e]) == r,
+{
+}
+
+/// [port, K3] An entry's spec distance to the target is its distance key.
+proof fn lemma_entry_dist(d: Distance, p: Peer, t: KeyBytes)
+    requires entry_ok(d, p, t),
+    ensures spec::dist(crate::ports::kad::view::key_of_kb(t), rank_of_entry(p)) == dist_val(d),
+{
+    crate::ports::kad::view::axiom_dist_kb(t, p.key.spec_preimage());
+}
+
 /// [port, K3] What a reply from `src` with closer peers `cl` teaches the candidates (the spec's `learn`, its
 /// candidates part): `src` answered, every new peer becomes a candidate not yet contacted.
 pub open spec fn learn_cands(c: Map<spec::PeerId, spec::Cand>, src: spec::PeerId, cl: Seq<spec::PeerId>)
@@ -268,6 +294,10 @@ impl ClosestPeersIter {
 
     /// [port, K3] The iterator has finished.
     pub closed spec fn spec_finished(&self) -> bool { self.state == State::Finished }
+
+    /// [port, K3] The target's hashed bytes, and the number of results the lookup aims at.
+    pub closed spec fn spec_target(&self) -> KeyBytes { self.target }
+    pub closed spec fn spec_num_results(&self) -> nat { self.config.num_results.get() as nat }
 
     // [port, K2, T13-shell] the rest of `with_config` after its generic conversions (the shell is below,
     // outside `verus!`); the `BTreeMap::from_iter` over the mapped keys becomes the same inserts, in
@@ -625,7 +655,20 @@ impl ClosestPeersIter {
     #[verifier::exec_allows_no_decreases_clause] // [port, K2] the key iterator is unmeasured here
     pub fn next(&mut self, now: Instant) -> (r: PeersIterState<'_>)
         requires old(self).wf(), crate::ports::kad::shims::web_time::clock_reading(now), // [port, K2] contract
-        ensures self.wf(),
+        ensures
+            self.wf(),
+            // [port, K3] contract: the same candidates; each keeps its state, or a waited-for one times out, or the
+            // one returned, not contacted before, is now waited for
+            self.cands().dom() == old(self).cands().dom(),
+            forall|x: spec::PeerId| #[trigger] self.cands().contains_key(x) ==> self.cands()[x] == old(self).cands()[x]
+                || (old(self).cands()[x] == spec::Cand::Waiting && self.cands()[x] == spec::Cand::Unresponsive)
+                || (r matches PeersIterState::Waiting(Some(std::borrow::Cow::Borrowed(p))) && x == peer_rank(*p)),
+            r matches PeersIterState::Waiting(Some(c)) ==> (c matches std::borrow::Cow::Borrowed(p)
+                && old(self).cands().contains_key(peer_rank(*p))
+                && old(self).cands()[peer_rank(*p)] == spec::Cand::NotContacted
+                && self.cands()[peer_rank(*p)] == spec::Cand::Waiting),
+            (r is Finished) == self.spec_finished(),
+            self.spec_target() == old(self).spec_target(),
     {
         if let State::Finished = self.state {
             return PeersIterState::Finished;
@@ -647,11 +690,10 @@ impl ClosestPeersIter {
         // visits the same values in the same order. The one branch that returns a borrow of the value
         // records its key and leaves the loop, and the borrow is taken again below (a borrow returned
         // from inside a `get_mut` loop is rejected by the borrow checker).
-        let mut keys: Vec<Distance> = Vec::new();
-        let mut key_iter = self.closest_peers.keys();
-        while let Some(k) = key_iter.next() {
-            keys.push(*k);
-        }
+        let ghost orig = self.closest_peers@; // [port, K3]
+        // [port, K3, T9-call] the collection loop over `self.closest_peers.keys()` -> the forward `btree_keys` (the same
+        // loop, with the order of `keys` as its contract)
+        let mut keys: Vec<Distance> = crate::ports::kad::shims::std_specs::btree_keys(&self.closest_peers);
         let mut contacted: Option<Distance> = None;
         let mut ki: usize = 0;
         while ki < keys.len()
@@ -667,6 +709,14 @@ impl ClosestPeersIter {
                 self.state == old(self).state, self.config == old(self).config,
                 result_counter matches Some(c) ==> c < self.config.num_results.get(),
                 contacted matches Some(k) ==> self.closest_peers@.contains_key(k),
+                // [port, K3] the entries keep their keys; a state changes only by a timeout, or by the contact
+                self.target == old(self).target, orig == old(self).closest_peers@,
+                self.closest_peers@.dom() == orig.dom(),
+                forall|d: Distance| #[trigger] self.closest_peers@.contains_key(d) ==> self.closest_peers@[d].key == orig[d].key
+                    && (cand_of(self.closest_peers@[d].state) == cand_of(orig[d].state)
+                        || (orig[d].state is Waiting && self.closest_peers@[d].state is Unresponsive)
+                        || (contacted == Some(d) && orig[d].state is NotContacted && self.closest_peers@[d].state is Waiting)),
+                contacted matches Some(k) ==> orig[k].state is NotContacted && self.closest_peers@[k].state is Waiting,
             decreases keys@.len() - ki,
         {
             let ghost before = self.closest_peers@;
@@ -695,6 +745,7 @@ impl ClosestPeersIter {
                         // The iterator is still waiting for a result from a peer and is
                         // at capacity w.r.t. the maximum number of peers being waited on.
                         proof { assert(self.closest_peers@ == before); } // [port, K2] nothing was written
+                        proof { self.lemma_next_cands(orig, None); } // [port, K3]
                         return PeersIterState::WaitingAtCapacity;
                     } else {
                         // The iterator is still waiting for a result from a peer and the
@@ -714,6 +765,7 @@ impl ClosestPeersIter {
                         // closest peers, the iterator is done.
                         if *cnt >= self.config.num_results.get() {
                             self.state = State::Finished;
+                            proof { self.lemma_next_cands(orig, None); } // [port, K3]
                             return PeersIterState::Finished;
                         }
                     }
@@ -732,6 +784,7 @@ impl ClosestPeersIter {
                         break;
                     } else {
                         proof { assert(self.closest_peers@ == before); } // [port, K2] nothing was written
+                        proof { self.lemma_next_cands(orig, None); } // [port, K3]
                         return PeersIterState::WaitingAtCapacity;
                     }
                 }
@@ -744,10 +797,14 @@ impl ClosestPeersIter {
         }
         if let Some(k) = contacted {
             match self.closest_peers.get(&k) {
-                Some(peer) => return PeersIterState::Waiting(Some(Cow::Borrowed(peer.key.preimage()))),
+                Some(peer) => {
+                    proof { self.lemma_next_cands(orig, Some(k)); } // [port, K3]
+                    return PeersIterState::Waiting(Some(Cow::Borrowed(peer.key.preimage())))
+                }
                 None => abort("the contacted peer is in the map"), // [port, K2] unreachable: the key was just written
             }
         }
+        proof { self.lemma_next_cands(orig, None); } // [port, K3]
 
         if self.num_waiting > 0 {
             // The iterator is still waiting for results and not at capacity w.r.t.
@@ -759,6 +816,58 @@ impl ClosestPeersIter {
             // and the iterator is not waiting for any more results.
             self.state = State::Finished;
             PeersIterState::Finished
+        }
+    }
+
+    /// [port, K3] What `next`'s walk did to the candidates: the same peers, each in its old state, timed out, or (the
+    /// one contacted) waited for.
+    proof fn lemma_next_cands(&self, orig: Map<Distance, Peer>, contacted: Option<Distance>)
+        requires
+            self.wf(),
+            forall|d: Distance| #[trigger] orig.contains_key(d) ==> entry_ok(d, orig[d], self.target),
+            self.closest_peers@.dom() == orig.dom(),
+            forall|d: Distance| #[trigger] self.closest_peers@.contains_key(d) ==> self.closest_peers@[d].key == orig[d].key
+                && (cand_of(self.closest_peers@[d].state) == cand_of(orig[d].state)
+                    || (orig[d].state is Waiting && self.closest_peers@[d].state is Unresponsive)
+                    || (contacted == Some(d) && orig[d].state is NotContacted && self.closest_peers@[d].state is Waiting)),
+            contacted matches Some(k) ==> self.closest_peers@.contains_key(k),
+            contacted matches Some(k) ==> orig[k].state is NotContacted && self.closest_peers@[k].state is Waiting,
+        ensures
+            self.cands().dom() == cands_of(orig).dom(),
+            forall|x: spec::PeerId| #[trigger] self.cands().contains_key(x) ==> self.cands()[x] == cands_of(orig)[x]
+                || (cands_of(orig)[x] == spec::Cand::Waiting && self.cands()[x] == spec::Cand::Unresponsive)
+                || (contacted matches Some(k) && x == rank_of_entry(self.closest_peers@[k])),
+            contacted matches Some(k) ==> cands_of(orig).contains_key(rank_of_entry(self.closest_peers@[k]))
+                && cands_of(orig)[rank_of_entry(self.closest_peers@[k])] == spec::Cand::NotContacted
+                && self.cands()[rank_of_entry(self.closest_peers@[k])] == spec::Cand::Waiting,
+    {
+        let m = self.closest_peers@;
+        let t = self.target;
+        assert forall|x: spec::PeerId| #[trigger] self.cands().contains_key(x) <==> cands_of(orig).contains_key(x) by {
+            if self.cands().contains_key(x) {
+                lemma_cands_dom(m, x);
+                let e = choose|e: Distance| #[trigger] m.contains_key(e) && rank_of_entry(m[e]) == x;
+                lemma_cands_at(orig, t, e);
+            }
+            if cands_of(orig).contains_key(x) {
+                lemma_cands_dom(orig, x);
+                let e = choose|e: Distance| #[trigger] orig.contains_key(e) && rank_of_entry(orig[e]) == x;
+                lemma_cands_at(m, t, e);
+            }
+        }
+        assert(self.cands().dom() =~= cands_of(orig).dom());
+        assert forall|x: spec::PeerId| #[trigger] self.cands().contains_key(x) implies self.cands()[x] == cands_of(orig)[x]
+            || (cands_of(orig)[x] == spec::Cand::Waiting && self.cands()[x] == spec::Cand::Unresponsive)
+            || (contacted matches Some(k) && x == rank_of_entry(self.closest_peers@[k])) by {
+            lemma_cands_dom(m, x);
+            let e = choose|e: Distance| #[trigger] m.contains_key(e) && rank_of_entry(m[e]) == x;
+            lemma_cands_at(m, t, e);
+            lemma_cands_at(orig, t, e);
+        }
+        if let Some(k) = contacted {
+            lemma_cands_at(m, t, k);
+            lemma_cands_at(orig, t, k);
+            assert(rank_of_entry(m[k]) == rank_of_entry(orig[k]));
         }
     }
 

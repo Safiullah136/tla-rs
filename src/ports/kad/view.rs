@@ -70,6 +70,13 @@ pub proof fn axiom_no_unit_distance(me: spec::PeerId, p: spec::PeerId)
     ensures spec::bucket_of(me, p) != 0,
 { admit(); }
 
+/// Trusted (KG1): the spec's distance from a target to a peer is the XOR distance of the target's hashed bytes to
+/// the peer's hash (`axiom_dist_coupling` for a target given by its hashed bytes).
+pub proof fn axiom_dist_kb(t: crate::ports::kad::kbucket::KeyBytes, p: PeerId)
+    ensures spec::dist(key_of_kb(t), peer_rank(p)) == crate::ports::kad::kbucket::kb_dist(t,
+        crate::ports::kad::kbucket::kb_of(peer_bytes(p))),
+{ admit(); }
+
 /// Trusted (KG1): the spec's distance from a key to a peer is the XOR distance of their hashed keys.
 pub broadcast proof fn axiom_dist_coupling(b: Seq<u8>, p: PeerId)
     ensures #[trigger] crate::ports::kad::kbucket::kb_dist(crate::ports::kad::kbucket::kb_of(b),
