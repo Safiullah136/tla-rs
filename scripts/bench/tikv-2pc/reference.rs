@@ -14,6 +14,11 @@ use tikv::storage::txn::commands::{CheckTxnStatus, WriteCommand, WriteContext};
 use tikv::storage::txn::txn_status_cache::TxnStatusCache;
 use tikv::storage::lock_manager::MockLockManager;
 use tikv::storage::{ProcessResult, TxnStatus};
+// Test-only utility from server/gc_worker/compaction_filter.rs; runs the real
+// WriteCompactionFilter over a manual write-CF compaction.
+#[cfg(feature = "failpoints")]
+use tikv::server::gc_worker::compaction_filter::test_utils::{TestGcRunner, gc_by_compact};
+use engine_traits::{MiscExt, SyncMutable};
 use tikv_util::deadline::Deadline;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,6 +43,23 @@ fn category(e: &mvcc::Error) -> &'static str {
         _ => panic!("unexpected native error: {e:?}"),
     }
 }
+// Labeled counters from `server/gc_worker/compaction_filter.rs`; these are
+// process-cumulative so deltas between two compactions identify which pass ran.
+fn report_gc_metrics() {
+    use tikv::server::gc_worker::compaction_filter::{
+        GC_COMPACTION_FILTERED, GC_COMPACTION_FILTER_MVCC_DELETION_MET,
+        GC_COMPACTION_FILTER_MVCC_DELETION_WASTED, GC_COMPACTION_FILTER_PERFORM,
+        GC_COMPACTION_FILTER_SKIP, GC_COMPACTION_MVCC_ROLLBACK,
+    };
+    println!("compaction-metric performed={} skipped={} filtered={} rollback={} deletion-met={} deletion-wasted={}",
+        GC_COMPACTION_FILTER_PERFORM.with_label_values(&["txn"]).get(),
+        GC_COMPACTION_FILTER_SKIP.with_label_values(&["txn"]).get(),
+        GC_COMPACTION_FILTERED.with_label_values(&["txn"]).get(),
+        GC_COMPACTION_MVCC_ROLLBACK.with_label_values(&["txn"]).get(),
+        GC_COMPACTION_FILTER_MVCC_DELETION_MET.with_label_values(&["txn"]).get(),
+        GC_COMPACTION_FILTER_MVCC_DELETION_WASTED.with_label_values(&["txn"]).get());
+}
+
 fn record(cf: &str, key: &Key, value: &[u8]) {
     println!("raw-record cf={cf} key={} value={}", hex(key.as_encoded()), hex(value));
     if cf == CF_LOCK {
@@ -193,6 +215,9 @@ fn read_bypass(engine: &mut RocksEngine, label: &str, raw: &[u8], ts: u64,
     }
 }
 fn main() {
+    tikv_util::logger::init_log(
+        tikv_util::logger::text_format(std::io::stderr(), true),
+        slog::Level::Debug, true, true, vec![], 0).unwrap();
     println!("reference pin=a1fdd6a59bb9c8a282c15677e1894501a52425cf engine=upstream-rocksdb durability=applied-engine bytes=upstream-exact decoded=projection");
     if std::env::args().any(|arg| arg == "--adversarial") { return adversarial(); }
     // Uses pinned DbConfig CF options, including the write-CF timestamp-suffix
@@ -308,6 +333,41 @@ fn seed_put(engine: &mut RocksEngine, raw: &[u8], start: u64, end: u64) {
     engine.write(&Context::default(), WriteData::from_modifies(txn.into_modifies())).unwrap();
 }
 
+fn compact_gc(engine: &mut RocksEngine, label: &str, raw: &[u8], safe: u64) -> Option<()> {
+    #[cfg(feature = "failpoints")]
+    {
+        println!("action {label} compaction-gc key={} safe={safe}", hex(raw));
+        // The upstream fixtures flush first so the filter sees real SST input;
+        // a memtable-only compact range can skip the compaction entirely.
+        engine
+            .get_rocksdb()
+            .flush_cf(CF_WRITE, true)
+            .expect("flush write cf");
+        // The filter mutates write/default CF directly; no staged MvccTxn batch.
+        println!("staged count=0");
+        // Deterministic filter creation: a sub-1.0 ratio satisfies the
+        // `check_need_gc` entry branch unconditionally, so a sparse fixture
+        // still gets a WriteCompactionFilter instead of being skipped.
+        let mut runner = TestGcRunner::new(safe);
+        runner.ratio_threshold = Some(0.9);
+        let db = engine.get_rocksdb();
+        // NB: no `delete_cf("write", ..)` insert here, unlike the upstream
+        // `gc_by_compact` helper: that synthetic tombstone lacks a MVCC
+        // suffix, poisons `MvccPropertiesCollector` (min_ts stays MAX), and
+        // `check_need_gc` then wrongly skips the whole compaction.
+        runner.gc(&db);
+        report_gc_metrics();
+        println!("apply written");
+        state(engine, "after-apply");
+        Some(())
+    }
+    #[cfg(not(feature = "failpoints"))]
+    {
+        let _ = (engine, label, raw, safe);
+        None
+    }
+}
+
 fn adversarial() {
     let mut e = TestEngineBuilder::new().build().unwrap();
     prepare(&mut e,"receipt-old",b"s",b"s",10,0,Some(b"v"));
@@ -369,9 +429,35 @@ fn adversarial() {
 
     // Local retirement counterexample; not claimed admissible in deployed TiDB.
     let mut e = TestEngineBuilder::new().build().unwrap();
-    decide(&mut e,"retired-primary-rollback",b"r",30,None);
-    collect(&mut e,"retired-primary-gc",b"r",40);
-    prepare(&mut e,"retired-primary-late-prewrite",b"r",b"r",30,0,Some(b"r"));
-    decide(&mut e,"retired-primary-late-commit",b"r",30,Some(50));
-    read_si(&mut e,"retired-primary-visible",b"r",60,vec![]);
+    decide(&mut e, "retired-primary-rollback", b"r", 30, None);
+    collect(&mut e, "retired-primary-gc", b"r", 40);
+    prepare(&mut e, "retired-primary-late-prewrite", b"r", b"r", 30, 0, Some(b"r"));
+    decide(&mut e, "retired-primary-late-commit", b"r", 30, Some(50));
+    read_si(&mut e, "retired-primary-visible", b"r", 60, vec![]);
+
+    // Same boundary through the production-compaction-filter GC path. Requires
+    // `--features failpoints`; compaction fixtures live behind that gate.
+    // Keys must start with the MVCC data prefix byte `z` (upstream test
+    // convention `keys::validate_data_key`); otherwise the table-properties
+    // collector counts errors and `check_need_gc` never sees a real minimum.
+    let mut e2 = TestEngineBuilder::new().build().unwrap();
+    decide(&mut e2, "compact-only-primary-rollback", b"zr", 30, None);
+    if compact_gc(&mut e2, "compact-only-primary-removal", b"zr", 40).is_none() {
+        eprintln!("--adversarial compaction stage requires the failpoints feature");
+        return;
+    }
+    prepare(&mut e2, "compact-only-late-prewrite", b"zr", b"zr", 30, 0, Some(b"r"));
+    decide(&mut e2, "compact-only-late-commit", b"zr", 30, Some(50));
+    read_si(&mut e2, "compact-only-visible", b"zr", 60, vec![]);
+
+    // A committed long value has no short payload; the filter must deliver the
+    // default-CF delete itself, before any deferred ReadKeys path can react.
+    let mut e3 = TestEngineBuilder::new().build().unwrap();
+    prepare(&mut e3, "compact-old-long", b"zl", b"zl", 5, 0, Some(&[b'x'; 256]));
+    decide(&mut e3, "compact-old-commit", b"zl", 5, Some(10));
+    if compact_gc(&mut e3, "compact-old-removal", b"zl", 20).is_none() {
+        eprintln!("--adversarial compaction stage requires the failpoints feature");
+        return;
+    }
+    read_si(&mut e3, "compact-old-absence", b"zl", 25, vec![]);
 }

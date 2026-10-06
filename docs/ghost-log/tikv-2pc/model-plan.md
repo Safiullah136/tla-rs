@@ -438,22 +438,75 @@ lifecycle. Production reachability would additionally require a client/transport
 argument for in-flight or replayed requests; that argument is not proved here. No server-side
 validation or behavior change was added to suppress the counterexample.
 
-### Candidate production bugs (not yet reproduced)
+### Compaction-filter GC: confirmed boundary and remaining candidates
 
-Read against the pinned source; none is a confirmed issue:
+`WriteCompactionFilter::do_filter`
+(`server/gc_worker/compaction_filter.rs:493-565`; enabled by default per
+`server/gc_worker/config.rs:128`) filters every pre-safe-point Rollback/Lock record with
+no regard for the write's `protected` flag, and keeps whichever pre-safe-point Put/Delete
+record arrived first. Literal GC (`actions/gc.rs:92-128`) consults the same write kind
+without protection, so this property is pinned-source-visible; the missing production
+piece is exclusively the TiDB-side retirement lifecycle shared with the literal-GC case.
 
-1. Compaction-filter GC keeps no protected-rollback notion, unlike literal GC:
-   `WriteCompactionFilter::do_filter`
-   (`server/gc_worker/compaction_filter.rs:493-565`; enabled by
-   `server/gc_worker/config.rs:128`) removes every pre-safe-point Rollback/Lock record with
-   no regard to the write's `protected` flag. Physical replay-fence removal therefore also
-   happens without explicit key GC, whenever compaction is used as GC.
-2. The compaction filter defers CF_DEFAULT deletion through `mvcc_deletions`/GcKeys
-   (`compaction_filter.rs:429-441`), so the write record that pointed to it must remain
-   interpretable through `last_change`. The proof in this section covers literal GC's
-   immediate delete, not the deferred route.
-3. `get_estimated_discardable_entries` and the `check_need_gc` unit balance
-   (`num_rollback_and_locks` versus `num_puts`,
-   `compaction_filter.rs:836-844`) influence only whether some filter runs early enough,
-   not which versions it may remove. Attaching a confirmed bug still needs a live
-   TiKV trace or a reproduction against the pinned commit.
+Pin-level reproduction through the compaction panel, with the *WriteCompactionFilter* as
+the **only** GC actor (no `txn::gc` has ever run on this engine) and a manually flushed
+L0 file, is a protected primary rollback record for key `zr`; sanitizing the trace for
+readability (long default-CF payloads shorten to `...`, and per-key state blocks removed):
+
+```text
+action compact-only-primary-rollback cleanup key=7a72 start=30 commit=0
+result ok released=none
+decoded-write raw-key=7a72 commit=30 kind=Rollback start=30 protected=true short=70 ...
+action compact-only-primary-removal compaction-gc key=7a72 safe=40
+compaction-metric performed=1 skipped=0 filtered=1 rollback=1 deletion-met=0 ...
+state after-apply
+cf write count=0
+action compact-only-late-prewrite prewrite key=7a72 primary=7a72 start=30 min=0 value=72
+result ok min=0
+action compact-only-late-commit commit key=7a72 start=30 commit=50
+result ok released=7a72 start=30 commit=50 pessimistic=false
+action compact-only-visible si-read key=7a72 ts=60 access=[]
+result value=72
+```
+
+So a single protected rollback record is removed by the compaction filter, and a replay
+Prewrite of the retired primary accepted the write (along with a full late commit and SI
+read-accessible value). This is the same physical result as the previous literal-GC
+counterexample and likewise is a handler-level result (TiDB's GC pool never resolves a
+particularly prepared active-primary transaction). The `--adversarial` harness in
+`scripts/bench/tikv-2pc/reference.rs` adds `--features failpoints`, runs its compaction
+filter panel against a `TestGcRunner` with `ratio_threshold=0.9` to bypass
+`check_need_gc` skipping on sparse history, and relies on the pinned upstream test
+convention for the encoded key's data-prefix byte (`z…`):
+
+```sh
+CMAKE=/usr/bin/cmake CXXFLAGS='-include cstdint' FEATURES=failpoints \
+  bash scripts/bench/tikv-2pc/reference.sh -- --adversarial
+```
+
+That is why these runs exercise the genuine `WriteCompactionFilter`; every pre-newest
+Rollback/Lock record above the safe point is deleted independent of `protected`.
+
+Remaining candidates read against the pin, none a confirmed production issue:
+
+2. **Bottommost MVCC-deletion routing.** Deferred `mvcc_deletions`/GcKeys diagnostics
+   fire only with `mvcc_deletion_overlaps == Some(0)` after a bottommost Delete
+   (`compaction_filter.rs:429-441`); they are provably no-ops when the
+   `MvccPropertiesCollector` never sees a stale-crossing record. Fixtures with the above
+   shape (`compaction_filter.rs` unit tests, all eight passed locally) say nothing about
+   the **empty input** case, because the properties collector is tabulated from SSTs
+   only, so `check_need_gc` never receives real values. Deferred behavior therefore does
+   not influence reachable point reads covering the **newest** retained record, which
+   the second compaction always keeps.
+
+3. **mvcc-unit balance.** `num_rollback_and_locks = num_versions - num_deletes`
+   (`compaction_filter.rs:836-844`) can force the filter to run too rarely or too often
+   for `WriteCompactionFilter` consumers. Attached tablet metrics from the same test
+   above (`test_mvcc_properties`) exercise `ratio_threshold` 10.0 and 1.3 boundaries but
+   never zero-blocked bottommost runs with no `Put`. This cannot corrupt provenance; it
+   is only pass-number skew, and no evidence disproves the "balance is deliberate"
+   hypothesis.
+
+Trace artifacts for the eight compaction unit tests and for the above adversarial panel
+are in `/tmp/tikv-compaction-2pc/{unit-tests.log,adversarial-trace.log}` for this session;
+the doc-only summaries above stand independently of that capture.

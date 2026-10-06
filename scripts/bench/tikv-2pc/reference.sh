@@ -48,4 +48,7 @@ source = str(pathlib.Path(sys.argv[1]).resolve())
 pathlib.Path(sys.argv[2]).write_text('include!(' + json.dumps(source) + ');\n')
 PY
 cd -- "$checkout"
-cargo +nightly-2026-01-30 run --locked -p tikv --example "$example" "$@"
+# FEATURES accumulates e.g. failpoints for compaction-filter fixtures; the
+# earlier captures ran with default features only.
+cargo +nightly-2026-01-30 run --locked ${FEATURES:+--features "$FEATURES"} \
+    -p tikv --example "$example" "$@"
