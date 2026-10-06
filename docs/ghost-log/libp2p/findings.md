@@ -8,7 +8,9 @@
 > §1 is the log as recorded with the first cut. §2 replays every witness on the newest upstream code,
 > §3 weighs each finding, and §4 states what the current proof does and does not show about how they
 > were found. §5 records the findings made since on the unmodified port (`port-audit.md`): KAD-11 to
-> KAD-13 (K2, 2026-10-05).
+> KAD-13 (K2, 2026-10-05). Criterion (user, 2026-10-06): a finding counts as found through verification when
+> the verifier confirms it; KAD-11 to KAD-13 meet it. They are exec-safety findings, counted apart from the
+> refinement findings that K3 is to produce.
 
 ## 1. The findings log, as recorded with the first cut
 
@@ -384,9 +386,11 @@ obligation first and the witness second, in the order they happened.
   obligation of the unmodified code. The overflow belongs to the class of
   [CVE-2026-34219](https://cvefeed.io/vuln/detail/CVE-2026-34219) (gossipsub, `Instant` + remote backoff), but
   here the duration is local configuration.
-- **Detection boundary.** This is an exec-safety obligation (K2), not a violation of the abstract spec. The
-  obligation was expected while writing the contract of `check_ready`; the witness was written after the
-  verifier confirmed it, including the check with the positivity clause removed.
+- **How it was found.** Through verification: a finding counts as found by the method when the verifier
+  confirms it (user, 2026-10-06). The verifier required the positivity clause, rejecting both `abort` calls
+  without it, and the witness was written after. The obligation is one of exec safety (K2), not a violation of
+  the abstract spec. Order of events, for the record: the clause was expected while writing the contract of
+  `check_ready`.
 
 ### KAD-12 — An overflowing bucket pending timeout panics on a peer's arrival
 
@@ -417,9 +421,10 @@ obligation first and the witness second, in the order they happened.
 - **Prior record.** A targeted search found no report. The class is that of KAD-11 (configured durations used
   unchecked) and of [CVE-2026-34219](https://cvefeed.io/vuln/detail/CVE-2026-34219) (`Instant` overflow), but the
   site and the setter are different.
-- **Detection boundary.** An exec-safety obligation (K2). The addition was noticed while planning the bucket
-  invariant, before the verifier ran; the verifier then required the clause, the negative check confirmed it,
-  and the witness was written last.
+- **How it was found.** Through verification (the verifier confirms it; user's criterion, 2026-10-06): the
+  verifier requires the bound, rejects the addition without it, and rejects `with_config`'s call without a
+  precondition; the witness was written last. An exec-safety obligation (K2), not a spec violation. Order of
+  events, for the record: the addition was noticed while planning the bucket invariant.
 
 ### KAD-13 — An overflowing record or provider TTL lets any peer panic the node
 
@@ -457,9 +462,12 @@ obligation first and the witness second, in the order they happened.
 - **Also on this setter.** `put_record` and `put_record_to` compute `Instant::now() + ttl` from the same record
   TTL on a local API call. They are not in `verus!` yet (their iterator arguments need the T13-shell treatment),
   so they are not counted here until the verifier has flagged them.
-- **Detection boundary.** An exec-safety obligation (K2). The sites were found by a scan for duration
-  arithmetic while choosing the next file; the verifier was then run on the unchanged functions, and its raw
-  output ([evidence/k2-step9-raw.txt](evidence/k2-step9-raw.txt)) named exactly these two expressions; the witness was written after.
+- **How it was found.** Through verification (the verifier confirms it; user's criterion, 2026-10-06): run on
+  the unchanged functions, the verifier named exactly these two expressions
+  ([evidence/k2-step9-raw.txt](evidence/k2-step9-raw.txt)), and rejected `with_config`'s postcondition
+  ([evidence/k2-step10-raw.txt](evidence/k2-step10-raw.txt)); the witness was written after. An exec-safety
+  obligation (K2), not a spec violation. Order of events, for the record: the sites were first seen in a scan
+  for duration arithmetic while choosing the next file.
 
 [kad-job-interval-witness]: ../../../scripts/bench/libp2p-kad/job_interval/main.rs
 [kad-remote-ttl-witness]: ../../../scripts/bench/libp2p-kad/remote_ttl/main.rs
