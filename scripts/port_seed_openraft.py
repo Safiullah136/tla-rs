@@ -676,6 +676,7 @@ where NID: NodeId
 from port_openraft_t3 import T3_EXTRA, T3_LATE, T3_LATE2, T3_LATE3  # noqa: E402  (the per-site iterator rewrites, O2)
 from port_openraft_o2 import SPEC_STUBS, LABEL as STUB_LABEL  # noqa: E402  (the vstd spec stubs, O2 step 3)
 from port_openraft_fns import FN_REPLACE, LABEL as FN_LABEL  # noqa: E402  (whole-function rewrites, O2 step 3)
+import port_openraft_to3 as to3  # noqa: E402  (the handler borrow rewrite, TO3)
 
 IF_HEAD = re.compile(r"^(\s*)if (.*)$")
 
@@ -844,6 +845,10 @@ def seed(origin, rel, force):
             exp = None
     if (origin, rel) in FN_REPLACE:
         out = replace_fns(out, FN_REPLACE[(origin, rel)], counts)
+    if origin == "openraft" and rel in to3.FILE_TO_HANDLER:
+        out = to3.transform_handler(out, to3.FILE_TO_HANDLER[rel], counts)
+    if origin == "openraft" and rel == "engine/engine_impl.rs":
+        out = to3.transform_engine(out, counts)
     if in_tier(origin, rel):
         out = mark_loop_fns(out, counts)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -1132,6 +1137,7 @@ def lift(origin, rel, spec, force):
         out = replace_fns(out, FN_REPLACE[(origin, rel)], counts)
     if in_tier(origin, rel):
         out = mark_loop_fns(out, counts)
+    out = to3.transform_carrier(out, counts)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     with open(dst, "w") as f:
         f.write(spec["header"])

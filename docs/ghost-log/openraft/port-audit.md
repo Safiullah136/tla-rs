@@ -55,7 +55,11 @@ Categories added at O2 step 2 (2026-10-05, §8; the counts are the seed ledger's
 
 The region's trusted glue (`shims/verus_glue.rs`): the panic macros routed to `check*`/`abort` (556 sites, O3); `external_type_specification` for the host types the region holds (`HostInstant`, `HostOneshotSender<T>`, `SharedIdGenerator`, `Config`, `sm::Command`, `StorageError`, `CoreResponder`); `external_trait_specification` for the external traits in its bounds (`OptionalSend/Sync/Serde/Features`, `AppData`, the runtime's `Instant`); `assume_specification` for the std and host functions without a vstd spec (`cmp::max/min`, `mem::replace`, `Option::or/or_else/is_some_and/is_none_or`, `VecDeque::front`, `Arc::as_ref`, `Duration::{from_millis,is_zero,as_nanos,sub}`, `Config::max_append_entries`, `SharedIdGenerator::{new,next_id,clone}`, `OneshotSender::send`, the four `sm::Command` constructors and `name`). Each is a trusted assumption of O2, listed here so that O3/O4 can give the ones they rely on an `ensures`.
 
-Not used: TO3 (the handler borrow rewrite): the handlers' `&'x mut` fields verified as they are.
+Category added at O2 step 4 (2026-10-06, §9.2):
+
+| Category | Meaning | Count |
+|---|---|---|
+| **TO3** | **the handler borrow rewrite**: every method of the eight engine handlers with a `self` receiver becomes an associated function whose parameters are the handler's fields in the struct's order; the body names the fields directly; a call to another handler passes the fields on (the handler-internal constructor getters, 8 functions, are gone); the Engine calls the functions with its own fields, extracting the leader in place where a getter did; the lifted carrier keeps the handler values the Engine's constructors give it and calls the functions with their fields. The structs and their `new` constructors stay. Logic, statement order and the call graph are unchanged (`scripts/port_openraft_to3.py`) | 336 ledger lines (10 files) |
 
 ## 3. Sources and the module list
 
@@ -202,7 +206,12 @@ obligations) is the next step; its inventory is in §9.
   `to_committed`, … of `RaftVoteExt`; found by verifying each function of a module alone in parallel
   copies of the tree, then reproduced on a two-module probe) → the region's seven `pub(crate)` traits are
   `pub` (T13);
-- `Valid<T>`'s auto-deref (T10).
+- `Valid<T>`'s auto-deref (T10);
+- a specification cannot relate a handler's `&'x mut` field to the Engine field it borrows (a `requires` on
+  `self.leader.wf()` inside a handler is unprovable at the Engine, and `ensures` on the returned handler
+  cannot mention the Engine's fields; probes 2026-10-06), while a `&mut` field passed directly as a function
+  argument (`&mut **self.leader.as_mut().unwrap()`, or the `match`/`if let` forms) carries its facts both ways
+  (6/6 probe variants) → TO3 (§9.2).
 
 **Seed-script mechanics.** O2 rules are tables of exact (text → text, label) rewrites applied to the transformed
 text of a file (`O2_EXTRA`, `T3_EXTRA`; a mismatch aborts the seed with the file's context), plus line rules in
@@ -242,4 +251,37 @@ and the same on the rolling Verus (`verus-0927`). How each kind of §9 went, in 
 | the closure-parameter and clock contracts | `requires forall|id| default_entry.requires((id,))` (and the same as a loop invariant where the closure is called in a loop); `requires forall|s, e| f.requires((s, e))` on `accept_vote`; `Instant + Duration`, `Duration - Duration` and the nanosecond division through glue functions (`instant_add`, `duration_sub`, `nanos_div`) | 3 + 4 |
 
 The trusted base of O2 is therefore: the glue (`shims/verus_glue.rs`: 2 external types more, `UnwrapGlue`, the clock arithmetic, the snapshot helpers, `sort_by`, `binary_search_by_index`, `succ`/`add_sat`/`sub_sat` — the last three are verified, not trusted), the 594 routed panic sites, the 30 `obeys = false` stubs, the 2 contract-assumed impls, the 5 unproved terminations, and the saturating arithmetic. O3 starts from this list.
+
+### 9.2 O2 step 4, TO3 (2026-10-06): the handler borrow rewrite
+
+openraft's handlers (`engine/handler/*`) are structs of `&'x mut` references into the Engine, built by an Engine
+getter for one call (`self.vote_handler().update_vote(..)`). §9.1 proved the progress bounds locally because no
+Engine-level fact can cross that construction (§8, last limitation): the step after O2 (O3's structural
+invariants, O4's coupling) needs facts about the Engine's `leader`, `state` and `config` inside the handlers, and
+the probes show that Verus carries them only through direct function arguments.
+
+TO3 is the registered rewrite the roadmap reserved for this. Each handler method with a `self` receiver
+becomes an associated function over the handler's fields (`fn update_vote(config: &mut EngineConfig, state:
+&mut RaftState, output: &mut EngineOutput, leader: &mut LeaderState, candidate: &mut CandidateState,
+pre_candidate: &mut CandidateState, vote: &VoteOf) -> ..`); `self.f` becomes `f`; `self.m(..)` becomes
+`Self::m(fields.., ..)`; a call through a handler-internal getter (`self.log_handler().m(..)`, or a bound
+`let mut rh = self.replication_handler();`) becomes `Callee::m(mapped fields.., ..)` with the getter's field
+mapping (`VoteHandler::replication_handler` passed `leader.as_mut().unwrap()`: that expression is the
+argument now). The 8 handler-internal getters are deleted (they built one handler from another's fields; the
+mapping lives in the calls). The structs and their `new` constructors stay: the lifted carrier and the
+upstream tests build handlers. In the Engine, the 25 call sites pass the Engine's fields (`&mut self.config,
+&mut self.state, ..`); the three sites that went through `try_leader_handler()`/`replication_handler()`
+extract the leader in place with the getter's own failure branch (`match self.leader.as_mut() { Some(x) => x,
+None => unreachable!/return }`); `following_handler()` becomes `following_leader_vote()` (its body was the
+computation of the committed vote plus the struct literal). In the carrier, `lh.m(..)` becomes
+`LeaderHandler::m(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output, ..)` over the handler
+value the Engine's constructors still return. Two renames where a local shadowed the field it is stored into
+(`let leader = candidate.into_leader(); *leader = Some(..)` → `new_leader`), one lifetime
+(`EstablishHandler::establish` returns a borrow of its `leader` parameter: `&'x mut`). Nothing else changes:
+statement order, the call graph and every expression are the original's.
+
+Result: **675 verified, 0 errors, 0 automatically chosen triggers** on the pinned and the rolling Verus (683 −
+the 8 getters); the ledger is 81.3% verbatim (23,854 lines; TO3 is 336 of them). The §9.1 local bound proofs stay;
+TO3 makes an Engine-level requirement expressible for O3/O4.
+
 

@@ -71,8 +71,8 @@ impl<'x> LeaderHandler<'x>
     }
 
     /// Return whether the leader's lease is valid.
-    pub(crate) fn is_lease_valid(&self) -> bool {
-        self.leader.is_lease_valid(self.config.timer_config.leader_lease)
+    pub(crate) fn is_lease_valid(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput) -> bool {
+        leader.is_lease_valid(config.timer_config.leader_lease)
     }
 
     /// Append new log entries by a leader.
@@ -85,10 +85,10 @@ impl<'x> LeaderHandler<'x>
     ///
     /// TODO(xp): if vote indicates this node is not the leader, refuse append
     #[verifier::loop_isolation(false)]
-    pub(crate) fn leader_append_entries(&mut self, payloads: Vec<PayloadOf>) -> Option<LeaderLogIds<CommittedLeaderIdOf>> {
-        let log_ids = self.leader.assign_log_ids(payloads.len())?;
+    pub(crate) fn leader_append_entries(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, payloads: Vec<PayloadOf>) -> Option<LeaderLogIds<CommittedLeaderIdOf>> {
+        let log_ids = leader.assign_log_ids(payloads.len())?;
 
-        self.state.extend_log_ids_from_same_leader(log_ids.clone());
+        state.extend_log_ids_from_same_leader(log_ids.clone());
 
         let mut membership_entry = None;
         let mut entries: BatchOf<<C as crate::ports::openraft::RaftTypeConfig>::Entry> = Vec::new();
@@ -110,55 +110,53 @@ impl<'x> LeaderHandler<'x>
             entries.push(entry);
         }
 
-        self.state.accept_log_io(IOId::new_log_io(
-            self.leader.committed_vote.clone(),
-            self.leader.last_log_id().cloned(),
+        state.accept_log_io(IOId::new_log_io(
+            leader.committed_vote.clone(),
+            leader.last_log_id().cloned(),
         ));
 
-        self.output.push_command(Command::AppendEntries {
+        output.push_command(Command::AppendEntries {
             // A leader should always use the leader's vote.
             // It is allowed to be different from local vote.
-            committed_vote: self.leader.committed_vote.clone(),
+            committed_vote: leader.committed_vote.clone(),
             entries,
         });
-
-        let mut rh = self.replication_handler();
 
         // Since this entry, the condition to commit has been changed.
         // But we only need to commit in the new membership config.
         // Because any quorum in the new one intersects with one in the previous membership config.
         if let Some((log_id, m)) = membership_entry {
-            rh.append_membership(&log_id, &m);
+            ReplicationHandler::append_membership(config, leader, state, output, &log_id, &m);
         }
 
-        rh.initiate_replication();
+        ReplicationHandler::initiate_replication(config, leader, state, output);
 
         Some(log_ids)
     }
 
-    pub(crate) fn send_heartbeat(&mut self, bypass_min_interval: bool) -> bool {
-        if !self.heartbeat_is_allowed(crate::ports::openraft::shims::verus_glue::now()) {
+    pub(crate) fn send_heartbeat(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, bypass_min_interval: bool) -> bool {
+        if !Self::heartbeat_is_allowed(config, leader, state, output, crate::ports::openraft::shims::verus_glue::now()) {
             return false;
         }
 
-        let membership_log_id = self.state.membership_state.effective().log_id();
-        let session_id = ReplicationSessionId::new(self.leader.committed_vote.clone(), membership_log_id.clone());
+        let membership_log_id = state.membership_state.effective().log_id();
+        let session_id = ReplicationSessionId::new(leader.committed_vote.clone(), membership_log_id.clone());
 
-        self.output.push_command(Command::BroadcastHeartbeat {
+        output.push_command(Command::BroadcastHeartbeat {
             session_id,
             bypass_min_interval,
         });
         true
     }
 
-    fn heartbeat_is_allowed(&self, now: InstantOf) -> bool {
-        let Some(period) = self.config.quorum_loss_probe_interval else {
+    fn heartbeat_is_allowed(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, now: InstantOf) -> bool {
+        let Some(period) = config.quorum_loss_probe_interval else {
             return true;
         };
-        let Some(age) = self.quorum_activity_age(now) else {
+        let Some(age) = Self::quorum_activity_age(config, leader, state, output, now) else {
             return true;
         };
-        let leader_lease = self.config.timer_config.leader_lease;
+        let leader_lease = config.timer_config.leader_lease;
         if age < leader_lease {
             return true;
         }
@@ -169,48 +167,45 @@ impl<'x> LeaderHandler<'x>
         slot % 2 == 1
     }
 
-    fn quorum_activity_age(&self, now: InstantOf) -> Option<Duration> {
-        if self.leader.is_self_quorum() {
+    fn quorum_activity_age(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, now: InstantOf) -> Option<Duration> {
+        if leader.is_self_quorum() {
             return None;
         }
 
-        let quorum_acked_at = self.leader.last_quorum_acked_time();
-        let activity_at = quorum_acked_at.or(self.state.vote_last_modified())?;
+        let quorum_acked_at = leader.last_quorum_acked_time();
+        let activity_at = quorum_acked_at.or(state.vote_last_modified())?;
         Some(crate::ports::openraft::shims::verus_glue::saturating_duration_since(now, activity_at))
     }
 
     /// Get the log id for a linearizable read.
     ///
     /// See: [Read Operation](crate::ports::openraft::docs::protocol::read)
-    pub(crate) fn get_read_log_id(&self) -> ReadLogId {
-        ReadLogId::new(self.leader.noop_log_id.clone(), self.state.local_committed().cloned())
+    pub(crate) fn get_read_log_id(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput) -> ReadLogId {
+        ReadLogId::new(leader.noop_log_id.clone(), state.local_committed().cloned())
     }
 
     /// Disable proposing new logs for this Leader and transfer Leader to another node
-    pub(crate) fn transfer_leader(&mut self, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId) {
-        self.leader.mark_transfer(to.clone());
-        self.state.vote.disable_lease();
+    pub(crate) fn transfer_leader(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId) {
+        leader.mark_transfer(to.clone());
+        state.vote.disable_lease();
 
-        self.output.push_command(Command::BroadcastTransferLeader {
+        output.push_command(Command::BroadcastTransferLeader {
             req: TransferLeaderRequest::new(
-                self.leader.committed_vote.clone().into_vote(),
+                leader.committed_vote.clone().into_vote(),
                 to,
-                self.leader.last_log_id().cloned(),
+                leader.last_log_id().cloned(),
             ),
         });
     }
 
     /// Return a replication session id
     #[allow(dead_code)]
-    pub(crate) fn replication_session_id(&self) -> ReplicationSessionId {
-        let committed_vote = self.leader.committed_vote.clone();
-        let membership_log_id = self.state.membership_state.effective().log_id();
+    pub(crate) fn replication_session_id(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput) -> ReplicationSessionId {
+        let committed_vote = leader.committed_vote.clone();
+        let membership_log_id = state.membership_state.effective().log_id();
         ReplicationSessionId::new(committed_vote, membership_log_id.clone())
     }
 
-    pub(crate) fn replication_handler(&mut self) -> ReplicationHandler<'_> {
-        ReplicationHandler::new(self.config, self.leader, self.state, self.output)
-    }
 }
 
 } // verus!

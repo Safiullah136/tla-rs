@@ -30,32 +30,32 @@ impl<'st> ServerStateHandler<'st>
 
     /// Re-calculate the server-state if it changed, update the `server_state` field and dispatch
     /// commands to inform a runtime.
-    pub(crate) fn update_server_state_if_changed(&mut self) {
-        let server_state = self.state.calc_server_state(&self.config.id);
+    pub(crate) fn update_server_state_if_changed(config: &EngineConfig, state: &mut RaftState) {
+        let server_state = state.calc_server_state(&config.id);
 
         crate::ports::openraft::shims::tracing::debug!(
             "check server state: id: {}, prev: {:?}, curr: {:?}",
-            self.config.id,
-            self.state.server_state,
+            config.id,
+            state.server_state,
             server_state
         );
 
-        if self.state.server_state == server_state {
+        if state.server_state == server_state {
             return;
         }
 
-        let was_leader = self.state.server_state == ServerState::Leader;
+        let was_leader = state.server_state == ServerState::Leader;
         let is_leader = server_state == ServerState::Leader;
 
         if !was_leader && is_leader {
-            crate::ports::openraft::shims::tracing::info!("id={} becomes leader", &self.config.id);
+            crate::ports::openraft::shims::tracing::info!("id={} becomes leader", &config.id);
         } else if was_leader && !is_leader {
-            crate::ports::openraft::shims::tracing::info!("id={} steps down from leader", &self.config.id);
+            crate::ports::openraft::shims::tracing::info!("id={} steps down from leader", &config.id);
         } else {
             // nothing to do
         }
 
-        self.state.server_state = server_state;
+        state.server_state = server_state;
     }
 }
 

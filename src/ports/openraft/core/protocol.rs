@@ -40,6 +40,8 @@ use crate::ports::openraft::core::stage::Stage;
 use crate::ports::openraft::display_ext::DisplayInstantExt;
 use crate::ports::openraft::engine::Engine;
 use crate::ports::openraft::engine::handler::leader_handler::LeaderHandler;
+use crate::ports::openraft::engine::handler::replication_handler::ReplicationHandler;
+use crate::ports::openraft::engine::handler::vote_handler::VoteHandler;
 use crate::ports::openraft::engine::leader_log_ids::LeaderLogIds;
 use crate::ports::openraft::entry::RaftPayload;
 use crate::ports::openraft::errors::ClientWriteError;
@@ -178,7 +180,7 @@ impl CoreProtocol
             }
         };
 
-        let read_log_id = lh.get_read_log_id();
+        let read_log_id = LeaderHandler::get_read_log_id(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output);
 
         let linearizer = Linearizer::new(id, read_log_id, applied);
 
@@ -210,7 +212,7 @@ impl CoreProtocol
         }
 
         if linearizer_option.heartbeat_if_quorum_ack_stale {
-            lh.send_heartbeat(true);
+            LeaderHandler::send_heartbeat(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output, true);
         }
 
         let deadline = now + wait_timeout;
@@ -349,7 +351,7 @@ impl CoreProtocol
     /// - This node is not the leader
     /// - The leader is transferring leadership to another node
     fn ensure_leader_handler(&mut self) -> Result<LeaderHandler<'_>, ForwardToLeader> {
-        let lh = self.engine.try_leader_handler()?;
+        let mut lh = self.engine.try_leader_handler()?;
 
         // If the leader is transferring leadership, forward requests to the new leader.
         if let Some(to) = lh.leader.get_transfer_to() {
@@ -362,9 +364,9 @@ impl CoreProtocol
 
     /// Ensure this node has a valid leader lease and may accept new writes.
     fn ensure_writable_leader_handler(&mut self) -> Result<LeaderHandler<'_>, ForwardToLeader> {
-        let lh = self.ensure_leader_handler()?;
+        let mut lh = self.ensure_leader_handler()?;
 
-        if !lh.is_lease_valid() {
+        if !LeaderHandler::is_lease_valid(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output) {
             return Err(ForwardToLeader::empty().with_reason(ForwardReason::LeaseExpired));
         }
 
@@ -412,7 +414,7 @@ impl CoreProtocol
         };
 
         let entry_count = payloads.len() as u64;
-        let log_ids = lh.leader_append_entries(payloads)?;
+        let log_ids = LeaderHandler::leader_append_entries(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output, payloads)?;
 
         #[cfg(feature = "runtime-stats")]
         {
@@ -459,7 +461,7 @@ impl CoreProtocol
             return false;
         }
 
-        if !lh.send_heartbeat(false) {
+        if !LeaderHandler::send_heartbeat(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output, false) {
             return false;
         }
 
@@ -594,7 +596,7 @@ impl CoreProtocol
                 let my_vote = self.engine.leader.as_ref().map(|x| &x.committed_vote);
                 if Self::does_vote_match("Leader", &leader_vote, my_vote, "HigherVote") {
                     // Rejected vote change is ok.
-                    self.engine.vote_handler().update_vote(&higher).ok();
+                    VoteHandler::update_vote(&mut self.engine.config, &mut self.engine.state, &mut self.engine.output, &mut self.engine.leader, &mut self.engine.candidate, &mut self.engine.pre_candidate, &higher).ok();
                 }
             }
 
@@ -613,7 +615,7 @@ impl CoreProtocol
                 crate::ports::openraft::shims::tracing::debug!("recv Notification::ReplicationProgress: progress: {}", progress);
 
                 if let Some(mut rh) = self.engine.try_replication_handler() {
-                    rh.update_progress(progress.target, stream_id, progress.result, inflight_id);
+                    ReplicationHandler::update_progress(&mut *rh.config, &mut *rh.leader, &mut *rh.state, &mut *rh.output, progress.target, stream_id, progress.result, inflight_id);
                 }
             }
 
@@ -623,7 +625,7 @@ impl CoreProtocol
                 target,
             } => {
                 if let Some(mut rh) = self.engine.try_replication_handler() {
-                    rh.try_update_leader_clock(stream_id, target, sending_time);
+                    ReplicationHandler::try_update_leader_clock(&mut *rh.config, &mut *rh.leader, &mut *rh.state, &mut *rh.output, stream_id, target, sending_time);
                 }
             }
 
@@ -650,7 +652,7 @@ impl CoreProtocol
                 if self.engine.leader.is_some() {
                     let my_vote = self.engine.leader.as_ref().map(|x| &x.committed_vote);
                     if Self::does_vote_match("Leader", &log_io_id.committed_vote, my_vote, "LocalIO Notification") {
-                        self.engine.replication_handler().update_local_progress(log_io_id.log_id);
+                        { let mut rh = self.engine.replication_handler(); ReplicationHandler::update_local_progress(&mut *rh.config, &mut *rh.leader, &mut *rh.state, &mut *rh.output, log_io_id.log_id); }
                     }
                 }
             }

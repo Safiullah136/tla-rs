@@ -26,18 +26,19 @@ impl<'x> EstablishHandler<'x>
 {
     /// Consume the `candidate` state and establish a leader.
     pub(crate) fn establish(
-        self,
+        config: &mut EngineConfig,
+        leader: &'x mut LeaderState,
         candidate: Candidate<LeaderQuorumSet>,
     ) -> Option<&'x mut Leader<LeaderQuorumSet>> {
         let vote = candidate.vote_ref().clone();
 
         crate::ports::openraft::shims::verus_glue::debug_assert_eq!(
             vote.leader_node_id(),
-            &self.config.id,
+            &config.id,
             "it can only commit its own vote"
         );
 
-        if let Some(l) = self.leader.as_ref() {
+        if let Some(l) = leader.as_ref() {
             #[allow(clippy::neg_cmp_op_on_partial_ord)]
             if !(vote.as_ref_vote() > l.committed_vote_ref().as_ref_vote()) {
                 crate::ports::openraft::shims::tracing::warn_!(
@@ -47,10 +48,10 @@ impl<'x> EstablishHandler<'x>
             }
         }
 
-        let leader = candidate.into_leader();
-        *self.leader = Some(Box::new(leader));
+        let new_leader = candidate.into_leader();
+        *leader = Some(Box::new(new_leader));
 
-        match self.leader.as_mut() {
+        match leader.as_mut() {
             Some(x) => Some(&mut **x),
             None => None,
         }

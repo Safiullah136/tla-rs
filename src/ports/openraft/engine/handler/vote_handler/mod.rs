@@ -73,7 +73,12 @@ impl VoteHandler<'_>
     ///
     /// The `f` is used to create the error response.
     pub(crate) fn accept_vote<T, F>(
-        &mut self,
+        config: &mut EngineConfig,
+        state: &mut RaftState,
+        output: &mut EngineOutput,
+        leader: &mut LeaderState,
+        candidate: &mut CandidateState,
+        pre_candidate: &mut CandidateState,
         vote: &VoteOf,
         tx: OneshotSenderOf<T>,
         f: F,
@@ -84,16 +89,16 @@ impl VoteHandler<'_>
         F: Fn(&RaftState, RejectVote) -> T,
         requires forall|s: &RaftState, e: RejectVote| f.requires((s, e)),
     {
-        let vote_res = self.update_vote(vote);
+        let vote_res = Self::update_vote(config, state, output, leader, candidate, pre_candidate, vote);
 
         if let Err(e) = vote_res {
-            let res = f(self.state, e);
+            let res = f(state, e);
 
             let condition = Some(Condition::IOFlushed {
-                io_id: IOId::new(self.state.vote_ref()),
+                io_id: IOId::new(state.vote_ref()),
             });
 
-            self.output.push_command(Command::Respond {
+            output.push_command(Command::Respond {
                 when: condition,
                 resp: Respond::new(res, tx),
             });
@@ -112,16 +117,16 @@ impl VoteHandler<'_>
     ///
     /// Note: This method does not check last-log-id. handle-vote-request has to deal with
     /// last-log-id itself.
-    pub(crate) fn update_vote(&mut self, vote: &VoteOf) -> Result<(), RejectVote> {
+    pub(crate) fn update_vote(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, leader: &mut LeaderState, candidate: &mut CandidateState, pre_candidate: &mut CandidateState, vote: &VoteOf) -> Result<(), RejectVote> {
         // Partial ord compare:
         // Vote does not have to be total ord.
         // `!(a >= b)` does not imply `a < b`.
-        if vote.as_ref_vote() >= self.state.vote_ref().as_ref_vote() {
+        if vote.as_ref_vote() >= state.vote_ref().as_ref_vote() {
             // Ok
         } else {
-            crate::ports::openraft::shims::tracing::info!("vote {} is rejected by local vote: {}", vote, self.state.vote_ref());
+            crate::ports::openraft::shims::tracing::info!("vote {} is rejected by local vote: {}", vote, state.vote_ref());
             return Err(RejectVote {
-                higher: self.state.vote_ref().clone(),
+                higher: state.vote_ref().clone(),
             });
         }
         crate::ports::openraft::shims::tracing::debug!(%vote, "vote is changing to" );
@@ -133,40 +138,40 @@ impl VoteHandler<'_>
         // If the vote is committed, it's an established Leader.
         // Otherwise, it's a Candidate and does not have Leader lease.
         let leader_lease = if vote.is_committed() {
-            self.config.timer_config.leader_lease
+            config.timer_config.leader_lease
         } else {
             Duration::default()
         };
 
-        if vote.as_ref_vote() > self.state.vote_ref().as_ref_vote() {
-            crate::ports::openraft::shims::tracing::info!("vote is changing from {} to {}", self.state.vote_ref(), vote);
+        if vote.as_ref_vote() > state.vote_ref().as_ref_vote() {
+            crate::ports::openraft::shims::tracing::info!("vote is changing from {} to {}", state.vote_ref(), vote);
 
-            self.state.vote.update(crate::ports::openraft::shims::verus_glue::now(), leader_lease, vote.clone());
-            self.state.accept_log_io(IOId::new(vote));
-            self.output.push_command(Command::SaveVote { vote: vote.clone() });
+            state.vote.update(crate::ports::openraft::shims::verus_glue::now(), leader_lease, vote.clone());
+            state.accept_log_io(IOId::new(vote));
+            output.push_command(Command::SaveVote { vote: vote.clone() });
         } else {
             let now = crate::ports::openraft::shims::verus_glue::now();
-            self.state.vote.touch(now, leader_lease);
+            state.vote.touch(now, leader_lease);
             crate::ports::openraft::shims::tracing::debug!(
                 "vote does not change, just update lease, updated: {}; now: {}",
-                self.state.vote,
+                state.vote,
                 now.display()
             );
         }
 
-        self.update_internal_server_state();
+        Self::update_internal_server_state(config, state, output, leader, candidate, pre_candidate);
 
         Ok(())
     }
 
     /// Update to Leader or following state depending on `Engine.state.vote`.
-    pub(crate) fn update_internal_server_state(&mut self) {
-        if self.state.is_leader(&self.config.id) {
-            self.become_leader();
-        } else if self.state.is_leading(&self.config.id) {
+    pub(crate) fn update_internal_server_state(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, leader: &mut LeaderState, candidate: &mut CandidateState, pre_candidate: &mut CandidateState) {
+        if state.is_leader(&config.id) {
+            Self::become_leader(config, state, output, leader, candidate, pre_candidate);
+        } else if state.is_leading(&config.id) {
             // candidate, nothing to do
         } else {
-            self.become_following();
+            Self::become_following(config, state, output, leader, candidate, pre_candidate);
         }
     }
 
@@ -178,28 +183,28 @@ impl VoteHandler<'_>
     ///
     /// An example use of this mechanism is when node-a electing for node-b,
     /// which can be used for Leader-a to transfer leadership to Follower-b.
-    pub(crate) fn become_leader(&mut self) {
+    pub(crate) fn become_leader(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, leader: &mut LeaderState, candidate: &mut CandidateState, pre_candidate: &mut CandidateState) {
         crate::ports::openraft::shims::tracing::debug!(
             "become leader: node-{}, my vote: {}, last-log-id: {}",
-            self.config.id,
-            self.state.vote_ref(),
-            self.state.last_log_id().display()
+            config.id,
+            state.vote_ref(),
+            state.last_log_id().display()
         );
 
-        if let Some(l) = self.leader.as_mut() {
+        if let Some(l) = leader.as_mut() {
             crate::ports::openraft::shims::tracing::debug!("leading vote: {}", l.committed_vote,);
 
-            if l.committed_vote.leader_id() == self.state.vote_ref().leader_id() {
+            if l.committed_vote.leader_id() == state.vote_ref().leader_id() {
                 crate::ports::openraft::shims::tracing::debug!(
                     "vote still belongs to the same leader. Just updating vote is enough: node-{}, {}",
-                    self.config.id,
-                    self.state.vote_ref()
+                    config.id,
+                    state.vote_ref()
                 );
                 // TODO: this is not gonna happen,
-                //       because `self.leader`(previous `internal_server_state`)
+                //       because `leader`(previous `internal_server_state`)
                 //       does not include Candidate any more.
-                l.committed_vote = self.state.vote_ref().to_committed();
-                self.server_state_handler().update_server_state_if_changed();
+                l.committed_vote = state.vote_ref().to_committed();
+                ServerStateHandler::update_server_state_if_changed(&*config, state);
                 return;
             }
         }
@@ -207,78 +212,61 @@ impl VoteHandler<'_>
         // It's a different leader that creates this vote.
         // Re-create a new Leader instance.
 
-        let leader = self.state.new_leader();
-        let leader_vote = leader.committed_vote_ref().clone();
-        *self.leader = Some(Box::new(leader));
+        let new_leader = state.new_leader();
+        let leader_vote = new_leader.committed_vote_ref().clone();
+        *leader = Some(Box::new(new_leader));
 
         let (last_log_id, noop_log_id) = {
-            let leader = self.leader.as_ref().unwrap_glue();
+            let leader = leader.as_ref().unwrap_glue();
             (leader.last_log_id().cloned(), leader.noop_log_id().clone())
         };
 
-        let prev_accepted = self.state.accept_log_io(IOId::new_log_io(leader_vote.clone(), last_log_id.clone()));
+        let prev_accepted = state.accept_log_io(IOId::new_log_io(leader_vote.clone(), last_log_id.clone()));
         // SaveVote currently finishes its I/O before the next command runs.
         // Keep this dependency explicit if vote persistence becomes non-blocking.
         let condition = prev_accepted.map(|io_id| Condition::IOFlushed { io_id });
 
-        self.output.push_command(Command::UpdateIOProgress {
+        output.push_command(Command::UpdateIOProgress {
             when: condition,
             io_id: IOId::new_log_io(leader_vote, last_log_id.clone()),
         });
 
-        self.server_state_handler().update_server_state_if_changed();
-
-        let mut rh = self.replication_handler();
-        rh.rebuild_replication_streams(true);
+        ServerStateHandler::update_server_state_if_changed(&*config, state);
+        ReplicationHandler::rebuild_replication_streams(config, leader.as_mut().unwrap_glue(), state, output, true);
 
         // If the leader has not yet proposed any log, propose a blank log and initiate replication;
         // Otherwise, just initiate replication.
         if last_log_id.as_ref() < Some(&noop_log_id) {
-            self.leader_handler().leader_append_entries(vec![<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);
+            LeaderHandler::leader_append_entries(config, leader.as_mut().unwrap_glue(), state, output, vec![<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);
         } else {
-            self.replication_handler().initiate_replication();
+            ReplicationHandler::initiate_replication(config, leader.as_mut().unwrap_glue(), state, output);
         }
     }
 
     /// Enter following state (vote.node_id != self.id or self is not a voter).
     ///
     /// This node then becomes raft-follower or raft-learner.
-    pub(crate) fn become_following(&mut self) {
+    pub(crate) fn become_following(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, leader: &mut LeaderState, candidate: &mut CandidateState, pre_candidate: &mut CandidateState) {
         crate::ports::openraft::shims::verus_glue::debug_assert!(
-            self.state.vote_ref().to_leader_id().node_id() != &self.config.id
-                || !self.state.membership_state.effective().membership().is_voter(&self.config.id),
+            state.vote_ref().to_leader_id().node_id() != &config.id
+                || !state.membership_state.effective().membership().is_voter(&config.id),
             "It must hold: vote is not mine, or I am not a voter(leader just left the cluster)"
         );
 
-        let had_leading_state = self.leader.is_some() || self.candidate.is_some() || self.pre_candidate.is_some();
+        let had_leading_state = leader.is_some() || candidate.is_some() || pre_candidate.is_some();
 
-        *self.leader = None;
-        *self.candidate = None;
-        *self.pre_candidate = None;
+        *leader = None;
+        *candidate = None;
+        *pre_candidate = None;
 
-        self.output.prepend_command(Command::FailPendingReads);
+        output.prepend_command(Command::FailPendingReads);
         if had_leading_state {
-            self.output.push_command(Command::CloseReplicationStreams);
+            output.push_command(Command::CloseReplicationStreams);
         }
 
-        self.server_state_handler().update_server_state_if_changed();
+        ServerStateHandler::update_server_state_if_changed(&*config, state);
     }
 
-    pub(crate) fn server_state_handler(&mut self) -> ServerStateHandler<'_> {
-        ServerStateHandler::new(self.config, self.state)
-    }
-
-    pub(crate) fn replication_handler(&mut self) -> ReplicationHandler<'_> {
-        let leader = self.leader.as_mut().unwrap_glue();
-
-        ReplicationHandler::new(self.config, leader, self.state, self.output)
-    }
-
-    pub(crate) fn leader_handler(&mut self) -> LeaderHandler<'_> {
-        let leader = self.leader.as_mut().unwrap_glue();
-
-        LeaderHandler::new(self.config, leader, self.state, self.output)
-    }
 }
 
 } // verus!

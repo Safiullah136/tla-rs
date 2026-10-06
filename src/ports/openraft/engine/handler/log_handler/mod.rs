@@ -45,8 +45,8 @@ impl<'x> LogHandler<'x>
     }
 
     /// Purge log entries up to `RaftState.purge_upto()`, inclusive.
-    pub(crate) fn purge_log(&mut self) {
-        let st = &mut self.state;
+    pub(crate) fn purge_log(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput) {
+        let st = &mut *state;
         let purge_upto = st.purge_upto();
 
         crate::ports::openraft::shims::tracing::info!(
@@ -62,7 +62,7 @@ impl<'x> LogHandler<'x>
         let upto = purge_upto.unwrap_glue().clone();
 
         st.purge_log(&upto);
-        self.output.push_command(Command::PurgeLog { upto });
+        output.push_command(Command::PurgeLog { upto });
     }
 
     /// Update the next log id to purge up to, if more logs can be purged, according to the
@@ -70,16 +70,16 @@ impl<'x> LogHandler<'x>
     ///
     /// This method is called after building a snapshot because openraft only purges logs that are
     /// already included in the snapshot.
-    pub(crate) fn schedule_policy_based_purge(&mut self) {
-        if let Some(purge_upto) = self.calc_purge_upto() {
-            self.update_purge_upto(purge_upto);
+    pub(crate) fn schedule_policy_based_purge(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput) {
+        if let Some(purge_upto) = Self::calc_purge_upto(config, state, output) {
+            Self::update_purge_upto(config, state, output, purge_upto);
         }
     }
 
     /// Update the log id it expects to purge up to. It won't trigger the purge immediately.
-    pub(crate) fn update_purge_upto(&mut self, purge_upto: LogIdOf) {
-        crate::ports::openraft::shims::verus_glue::debug_assert!(self.state.purge_upto() <= Some(&purge_upto));
-        self.state.purge_upto = Some(purge_upto);
+    pub(crate) fn update_purge_upto(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, purge_upto: LogIdOf) {
+        crate::ports::openraft::shims::verus_glue::debug_assert!(state.purge_upto() <= Some(&purge_upto));
+        state.purge_upto = Some(purge_upto);
     }
 
     /// Calculate the log id up to which to purge, inclusive.
@@ -89,24 +89,24 @@ impl<'x> LogHandler<'x>
     ///
     /// `max_keep` specifies the number of applied logs to keep.
     /// `max_keep==0` means every applied log can be purged.
-    pub(crate) fn calc_purge_upto(&self) -> Option<LogIdOf> {
-        let st = &self.state;
-        let max_keep = self.config.max_in_snapshot_log_to_keep;
-        let batch_size = self.config.purge_batch_size;
+    pub(crate) fn calc_purge_upto(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput) -> Option<LogIdOf> {
+        let st = &*state;
+        let max_keep = config.max_in_snapshot_log_to_keep;
+        let batch_size = config.purge_batch_size;
 
-        let purge_end = self.state.snapshot_meta.last_log_id.next_index().saturating_sub(max_keep);
+        let purge_end = state.snapshot_meta.last_log_id.next_index().saturating_sub(max_keep);
 
         crate::ports::openraft::shims::tracing::debug!(
             "calculate purge range: up to index {}, snapshot_last_log_id: {:?}, max_keep: {}",
             purge_end,
-            self.state.snapshot_meta.last_log_id,
+            state.snapshot_meta.last_log_id,
             max_keep
         );
 
         if crate::ports::openraft::shims::verus_glue::add_sat(st.last_purged_log_id().next_index(), batch_size) > purge_end {
             crate::ports::openraft::shims::tracing::debug!(
                 "skip purge: batch not full, snapshot_last_log_id: {:?}, max_keep: {}, last_purged: {}, batch_size: {}, purge_end: {}",
-                self.state.snapshot_meta.last_log_id,
+                state.snapshot_meta.last_log_id,
                 max_keep,
                 st.last_purged_log_id().display(),
                 batch_size,
@@ -115,7 +115,7 @@ impl<'x> LogHandler<'x>
             return None;
         }
 
-        let log_id = self.state.log_ids.ref_at(crate::ports::openraft::shims::verus_glue::sub_sat(purge_end, 1));
+        let log_id = state.log_ids.ref_at(crate::ports::openraft::shims::verus_glue::sub_sat(purge_end, 1));
         crate::ports::openraft::shims::verus_glue::debug_assert!(
             log_id.is_some(),
             "log id not found at {}, engine.state:{:?}",

@@ -95,19 +95,19 @@ impl<'x> ReplicationHandler<'x>
     /// Append a new membership and update related state such as replication streams.
     ///
     /// It is called by the leader when a new membership log is appended to the log store.
-    pub(crate) fn append_membership(&mut self, log_id: &LogIdOf, m: &Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>) {
+    pub(crate) fn append_membership(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, log_id: &LogIdOf, m: &Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>) {
         crate::ports::openraft::shims::tracing::debug!("update effective membership: log_id:{} {}", log_id, m);
 
         crate::ports::openraft::shims::verus_glue::debug_assert!(
-            self.state.server_state == ServerState::Leader,
+            state.server_state == ServerState::Leader,
             "Only leader is allowed to call update_effective_membership()"
         );
         crate::ports::openraft::shims::verus_glue::debug_assert!(
-            self.state.is_leader(&self.config.id),
+            state.is_leader(&config.id),
             "Only leader is allowed to call update_effective_membership()"
         );
 
-        self.state
+        state
             .membership_state
             .append(StoredMembershipOf::new_arc(Some(log_id.clone()), m.clone()));
 
@@ -120,31 +120,31 @@ impl<'x> ReplicationHandler<'x>
         // A leader that is removed will shut down replications when this membership log is
         // committed.
 
-        self.rebuild_progresses();
-        self.rebuild_replication_streams(false);
-        self.initiate_replication();
+        Self::rebuild_progresses(config, leader, state, output);
+        Self::rebuild_replication_streams(config, leader, state, output, false);
+        Self::initiate_replication(config, leader, state, output);
     }
 
     /// Rebuild leader's replication progress to reflect replication changes.
     ///
     /// E.g., when adding/removing a follower/learner.
-    pub(crate) fn rebuild_progresses(&mut self) {
-        let em = self.state.membership_state.effective();
+    pub(crate) fn rebuild_progresses(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput) {
+        let em = state.membership_state.effective();
 
         let learner_ids = em.learner_ids();
 
         {
-            let end = self.state.last_log_id().next_index();
+            let end = state.last_log_id().next_index();
 
-            let old_progress = self.leader.progress.clone();
+            let old_progress = leader.progress.clone();
 
-            let id_gen = self.state.progress_id_gen.clone();
+            let id_gen = state.progress_id_gen.clone();
             let default_entry = |id| {
                 let progress_id = StreamId::new(id_gen.next_id());
                 ProgressEntry::empty(id, progress_id, end)
             };
 
-            self.leader.progress = (old_progress.upgrade_quorum_set(
+            leader.progress = (old_progress.upgrade_quorum_set(
                 Arc::new((*em.membership()).clone()),
                 learner_ids.clone(),
                 default_entry,
@@ -152,9 +152,9 @@ impl<'x> ReplicationHandler<'x>
         }
 
         {
-            let old_progress = self.leader.clock_progress.clone();
+            let old_progress = leader.clock_progress.clone();
 
-            self.leader.clock_progress = (old_progress.upgrade_quorum_set(
+            leader.clock_progress = (old_progress.upgrade_quorum_set(
                 Arc::new((*em.membership()).clone()),
                 learner_ids,
                 IdVal::new_default,
@@ -166,7 +166,10 @@ impl<'x> ReplicationHandler<'x>
     /// accepted.
     #[verifier::external_body]
     pub(crate) fn try_update_leader_clock(
-        &mut self,
+        config: &mut EngineConfig,
+        leader: &mut Leader<LeaderQuorumSet>,
+        state: &mut RaftState,
+        output: &mut EngineOutput,
         stream_id: StreamId,
         target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
         sending_time: InstantOf,
@@ -176,16 +179,16 @@ impl<'x> ReplicationHandler<'x>
 
         crate::ports::openraft::shims::tracing::debug!("{}: target: {}, t: {}", func_name!(), &target, sending_time.display());
 
-        if !self.leader.is_replication_stream_valid(&target, stream_id) {
+        if !leader.is_replication_stream_valid(&target, stream_id) {
             return;
         }
 
-        let granted = self.leader.update_clock(&target, sending_time);
+        let granted = leader.update_clock(&target, sending_time);
 
         crate::ports::openraft::shims::tracing::debug!(
             "granted leader vote clock after updating: granted: {}; clock_progress: {}",
             granted.as_ref().map(|x| x.display()).display(),
-            self.leader.clock_progress.display_with(|f, item| {
+            leader.clock_progress.display_with(|f, item| {
                 write!(f, "{}: {}", item.id, item.val.as_ref().map(|x| x.display()).display())
             })
         );
@@ -205,7 +208,10 @@ impl<'x> ReplicationHandler<'x>
     /// Update progress when replicated data(logs or snapshot) matches on follower/learner and is
     /// accepted.
     pub(crate) fn update_matching(
-        &mut self,
+        config: &mut EngineConfig,
+        leader: &mut Leader<LeaderQuorumSet>,
+        state: &mut RaftState,
+        output: &mut EngineOutput,
         node_id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
         log_id: Option<LogIdOf>,
         inflight_id: Option<InflightId>,
@@ -215,18 +221,18 @@ impl<'x> ReplicationHandler<'x>
         // The value granted by a quorum may not yet be a committed.
         // A committed is **granted** and also is in the current term.
         // [O2, T3] `update_entry_with(&node_id, |entry| ..)` written out (no contract for a `&mut` closure)
-        self.leader.progress.count_update();
-        let index = match self.leader.progress.index(&node_id) {
+        leader.progress.count_update();
+        let index = match leader.progress.index(&node_id) {
             Some(index) => index,
             None => {
                 // the node does not exist anymore
                 return;
             }
         };
-        let prev_progress = self.leader.progress.entries[index].matching.clone();
-        self.leader.progress.entries[index].new_updater(&*self.config).update_matching(log_id, inflight_id);
-        crate::ports::openraft::shims::verus_glue::debug_assert!(self.leader.progress.entries[index].id == node_id);
-        let quorum_accepted = self.leader.progress.update_at(index, prev_progress);
+        let prev_progress = leader.progress.entries[index].matching.clone();
+        leader.progress.entries[index].new_updater(&*config).update_matching(log_id, inflight_id);
+        crate::ports::openraft::shims::verus_glue::debug_assert!(leader.progress.entries[index].id == node_id);
+        let quorum_accepted = leader.progress.update_at(index, prev_progress);
 
         let quorum_accepted = quorum_accepted.clone();
 
@@ -235,34 +241,34 @@ impl<'x> ReplicationHandler<'x>
             quorum_accepted.display()
         );
 
-        self.try_commit_quorum_accepted(quorum_accepted);
+        Self::try_commit_quorum_accepted(config, leader, state, output, quorum_accepted);
     }
 
     /// Commit the log id that is granted(accepted) by a quorum of voters.
     ///
     /// In raft a log that is granted and in the leader term is committed.
-    pub(crate) fn try_commit_quorum_accepted(&mut self, granted: Option<LogIdOf>) {
+    pub(crate) fn try_commit_quorum_accepted(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, granted: Option<LogIdOf>) {
         // Only when the log id is proposed by the current leader, it is committed.
         if let Some(ref c) = granted {
-        if !self.state.vote_ref().is_same_leader(c.committed_leader_id()) {
+        if !state.vote_ref().is_same_leader(c.committed_leader_id()) {
             return;
         }
         }
 
-        let prev_cluster_committed = self.state.cluster_committed().cloned();
+        let prev_cluster_committed = state.cluster_committed().cloned();
 
-        let committed = LogIOId::new(self.state.vote_ref().to_committed(), granted.clone());
-        self.state.io_state_mut().cluster_committed.try_update(committed).ok();
+        let committed = LogIOId::new(state.vote_ref().to_committed(), granted.clone());
+        state.io_state_mut().cluster_committed.try_update(committed).ok();
 
         // Advance the local apply ceiling regardless; it is a no-op when nothing changed.
-        self.state.update_local_committed(&granted);
+        state.update_local_committed(&granted);
 
         // Notify replication only when the cluster-committed log id advanced. The vote component of
         // `cluster_committed` can bump on its own at leadership start with no new committed log id,
         // which must not trigger a broadcast.
-        if self.state.cluster_committed() > prev_cluster_committed.as_ref() {
-            self.output.push_command(Command::ReplicateCommitted {
-                committed: self.state.cluster_committed().cloned(),
+        if state.cluster_committed() > prev_cluster_committed.as_ref() {
+            output.push_command(Command::ReplicateCommitted {
+                committed: state.cluster_committed().cloned(),
             });
         }
     }
@@ -281,25 +287,28 @@ impl<'x> ReplicationHandler<'x>
     /// keep the progress ordering, but deliberately does not lower the recorded
     /// quorum-accepted value: a value accepted by a quorum must never be withdrawn.
     pub(crate) fn update_conflicting(
-        &mut self,
+        config: &mut EngineConfig,
+        leader: &mut Leader<LeaderQuorumSet>,
+        state: &mut RaftState,
+        output: &mut EngineOutput,
         target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
         conflict: LogIdOf,
         inflight_id: Option<InflightId>,
     ) {
         // [O2, T3] `reset_entry_with(&target, |entry| ..)` written out
-        let index = match self.leader.progress.index(&target) {
+        let index = match leader.progress.index(&target) {
             Some(index) => index,
             None => {
                 return;
             }
         };
-        let prev_progress = self.leader.progress.entries[index].matching.clone();
+        let prev_progress = leader.progress.entries[index].matching.clone();
         {
-            let mut updater = Updater::new(&*self.config, &mut self.leader.progress.entries[index]);
+            let mut updater = Updater::new(&*config, &mut leader.progress.entries[index]);
             updater.update_conflicting(conflict.index(), inflight_id);
         }
-        crate::ports::openraft::shims::verus_glue::debug_assert!(self.leader.progress.entries[index].id == target);
-        self.leader.progress.reset_at(index, prev_progress);
+        crate::ports::openraft::shims::verus_glue::debug_assert!(leader.progress.entries[index].id == target);
+        leader.progress.reset_at(index, prev_progress);
     }
 
     /// Enable one-time replication reset for a specific node upon log reversion detection.
@@ -315,12 +324,12 @@ impl<'x> ReplicationHandler<'x>
     /// - This flag will be consumed upon the next log reversion detection, allowing for a one-time
     ///   reset.
     /// - If the node is not found in the progress tracker, this method ignore it.
-    pub(crate) fn allow_next_revert(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, allow: bool) -> Result<(), NodeNotFound<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>> {
+    pub(crate) fn allow_next_revert(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, allow: bool) -> Result<(), NodeNotFound<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>> {
         // [O2, T3] `update_data_with(&target, |data| ..)` written out
-        let index = self.leader.progress.index(&target);
+        let index = leader.progress.index(&target);
 
         if let Some(index) = index {
-            self.leader.progress.entries[index].data.allow_log_reversion = allow;
+            leader.progress.entries[index].data.allow_log_reversion = allow;
         }
 
         if index.is_none() {
@@ -337,7 +346,10 @@ impl<'x> ReplicationHandler<'x>
 
     /// Update replication progress when a response is received.
     pub(crate) fn update_progress(
-        &mut self,
+        config: &mut EngineConfig,
+        leader: &mut Leader<LeaderQuorumSet>,
+        state: &mut RaftState,
+        output: &mut EngineOutput,
         target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
         stream_id: StreamId,
         repl_res: Result<ReplicationResult, String>,
@@ -350,50 +362,50 @@ impl<'x> ReplicationHandler<'x>
             stream_id,
             repl_res.display(),
             inflight_id.display(),
-            self.leader.progress
+            leader.progress
         );
 
-        if !self.leader.is_replication_stream_valid(&target, stream_id) {
+        if !leader.is_replication_stream_valid(&target, stream_id) {
             return;
         }
 
         match repl_res {
             Ok(p) => match p.0 {
                 Ok(matching) => {
-                    self.update_matching(target, matching, inflight_id);
+                    Self::update_matching(config, leader, state, output, target, matching, inflight_id);
                 }
                 Err(conflict) => {
-                    self.update_conflicting(target, conflict, inflight_id);
+                    Self::update_conflicting(config, leader, state, output, target, conflict, inflight_id);
                 }
             },
             Err(err_str) => {
                 crate::ports::openraft::shims::tracing::warn_!("update progress error: {}", err_str);
 
                 // Reset inflight state and it will retry.
-                if let Some(index) = self.leader.progress.index(&target) {
-                    self.leader.progress.entries[index].data.inflight = Inflight::None;
+                if let Some(index) = leader.progress.index(&target) {
+                    leader.progress.entries[index].data.inflight = Inflight::None;
                 }
             }
         };
 
         // The purge job may be postponed because a replication task is using them.
         // Thus, we just try again to purge when progress is updated.
-        self.try_purge_log();
+        Self::try_purge_log(config, leader, state, output);
     }
 
     /// Update replication streams to reflect replication progress change.
     #[verifier::loop_isolation(false)]
-    pub(crate) fn rebuild_replication_streams(&mut self, close_old: bool) {
+    pub(crate) fn rebuild_replication_streams(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, close_old: bool) {
         let mut targets = vec![];
 
-        let membership = self.state.membership_state.effective();
+        let membership = state.membership_state.effective();
 
-        let n = self.leader.progress.entries.len();
+        let n = leader.progress.entries.len();
         for idx in 0..n
-            invariant self.leader.progress.entries.len() == n,
+            invariant leader.progress.entries.len() == n,
         {
-            let item = &mut self.leader.progress.entries[idx];
-            if item.id != self.config.id {
+            let item = &mut leader.progress.entries[idx];
+            if item.id != config.id {
                 if close_old {
                     item.data.inflight = Inflight::None;
                 }
@@ -407,8 +419,8 @@ impl<'x> ReplicationHandler<'x>
                 });
             }
         }
-        self.output.push_command(Command::RebuildReplicationStreams {
-            leader_vote: self.leader.committed_vote.clone(),
+        output.push_command(Command::RebuildReplicationStreams {
+            leader_vote: leader.committed_vote.clone(),
             targets,
             close_old_streams: close_old,
         });
@@ -418,26 +430,26 @@ impl<'x> ReplicationHandler<'x>
     ///
     /// `send_none` specifies whether to force to send a message even when there is no data to send.
     #[verifier::loop_isolation(false)]
-    pub(crate) fn initiate_replication(&mut self) {
-        crate::ports::openraft::shims::tracing::debug!("{}: progress: {:?}", func_name!(), self.leader.progress);
+    pub(crate) fn initiate_replication(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput) {
+        crate::ports::openraft::shims::tracing::debug!("{}: progress: {:?}", func_name!(), leader.progress);
 
-        let n = self.leader.progress.entries.len();
+        let n = leader.progress.entries.len();
         for idx in 0..n
-            invariant self.leader.progress.entries.len() == n,
+            invariant leader.progress.entries.len() == n,
         {
-            let item = &mut self.leader.progress.entries[idx];
+            let item = &mut leader.progress.entries[idx];
             // TODO: update matching should be done here for leader
             //       or updating matching should be queued in commands?
             // [O2, T3] `continue` in a `for` loop (Verus): the rest of the body under the condition
-            if item.id != self.config.id {
+            if item.id != config.id {
                 let target = item.id.clone();
-                let t = item.next_send(self.state, MAX_ENTRIES_PER_PROBE);
+                let t = item.next_send(state, MAX_ENTRIES_PER_PROBE);
                 crate::ports::openraft::shims::tracing::debug!("next send: target: {}, send: {:?}", target, t);
 
                 match t {
                     Ok(inflight) => {
-                        let leader_vote = self.leader.committed_vote.clone();
-                        Self::send_to_target(self.output, leader_vote, &target, inflight);
+                        let leader_vote = leader.committed_vote.clone();
+                        Self::send_to_target(output, leader_vote, &target, inflight);
                     }
                     Err(e) => {
                         crate::ports::openraft::shims::tracing::debug!("no data to replicate for node-{}: current inflight: {:?}", target, e,);
@@ -487,24 +499,24 @@ impl<'x> ReplicationHandler<'x>
     /// Purging logs involves concurrent log accesses by replication tasks and purging tasks.
     /// Therefore, it is a method of ReplicationHandler.
     #[verifier::loop_isolation(false)]
-    pub(crate) fn try_purge_log(&mut self) {
+    pub(crate) fn try_purge_log(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput) {
         crate::ports::openraft::shims::tracing::debug!(
             "try_purge_log: last_purged_log_id: {}, purge_upto: {}",
-            self.state.last_purged_log_id().display(),
-            self.state.purge_upto().display()
+            state.last_purged_log_id().display(),
+            state.purge_upto().display()
         );
 
-        if self.state.purge_upto() <= self.state.last_purged_log_id() {
+        if state.purge_upto() <= state.last_purged_log_id() {
             crate::ports::openraft::shims::tracing::debug!("no need to purge, return");
             return;
         }
 
         // Safe unwrap(): it greater than an Option thus it must be a Some()
-        let purge_upto = self.state.purge_upto().unwrap_glue().clone();
+        let purge_upto = state.purge_upto().unwrap_glue().clone();
 
         // Check if any replication task is going to use the log that is going to purge.
         let mut in_use = false;
-        for item in self.leader.progress.entries.iter() {
+        for item in leader.progress.entries.iter() {
             if item.is_log_range_inflight(&purge_upto) {
                 crate::ports::openraft::shims::tracing::debug!("log {} is in use by {}", purge_upto, item.id);
                 in_use = true;
@@ -517,7 +529,7 @@ impl<'x> ReplicationHandler<'x>
             return;
         }
 
-        self.log_handler().purge_log();
+        LogHandler::purge_log(config, state, output);
     }
 
     // TODO: replication handler should provide the same API for both locally and remotely log
@@ -526,17 +538,17 @@ impl<'x> ReplicationHandler<'x>
     ///
     /// Writing to local log store does not have to wait for a replication response from remote
     /// nodes. Thus, it can just be done in a fast-path.
-    pub(crate) fn update_local_progress(&mut self, upto: Option<LogIdOf>) {
+    pub(crate) fn update_local_progress(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, upto: Option<LogIdOf>) {
         crate::ports::openraft::shims::tracing::debug!("{}: upto: {}", func_name!(), upto.display());
 
         if upto.is_none() {
             return;
         }
 
-        let id = self.config.id.clone();
+        let id = config.id.clone();
 
         // The leader may not be in membership anymore
-        if let Some(entry) = self.leader.progress.try_get(&id) {
+        if let Some(entry) = leader.progress.try_get(&id) {
             crate::ports::openraft::shims::tracing::debug!("update progress: self_matching: {}", entry.matching().display());
 
             if entry.matching() >= upto.as_ref() {
@@ -547,16 +559,13 @@ impl<'x> ReplicationHandler<'x>
         let inflight_id = InflightId::new(0);
 
         // [O2, T3] `update_data_with(&id, |data| ..).is_some()` written out
-        if let Some(index) = self.leader.progress.index(&id) {
-            // TODO: It should be self.state.last_log_id() but None is ok.
-            self.leader.progress.entries[index].data.inflight = Inflight::probe(None, upto.clone(), inflight_id);
-            self.update_matching(id, upto, Some(inflight_id));
+        if let Some(index) = leader.progress.index(&id) {
+            // TODO: It should be state.last_log_id() but None is ok.
+            leader.progress.entries[index].data.inflight = Inflight::probe(None, upto.clone(), inflight_id);
+            Self::update_matching(config, leader, state, output, id, upto, Some(inflight_id));
         }
     }
 
-    pub(crate) fn log_handler(&mut self) -> LogHandler<'_> {
-        LogHandler::new(self.config, self.state, self.output)
-    }
 }
 
 } // verus!

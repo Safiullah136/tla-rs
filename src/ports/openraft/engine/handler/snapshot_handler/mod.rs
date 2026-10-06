@@ -39,19 +39,19 @@ impl<'st, 'out> SnapshotHandler<'st, 'out>
     }
 
     /// Trigger building a snapshot if there is no pending building job.
-    pub(crate) fn trigger_snapshot(&mut self) -> bool {
+    pub(crate) fn trigger_snapshot(state: &mut RaftState, output: &mut EngineOutput) -> bool {
         crate::ports::openraft::shims::tracing::debug!("{}", func_name!());
 
-        if self.state.io_state_mut().building_snapshot() {
+        if state.io_state_mut().building_snapshot() {
             crate::ports::openraft::shims::tracing::debug!("snapshot building is in progress, do not trigger snapshot");
             return false;
         }
 
         crate::ports::openraft::shims::tracing::info!("push snapshot building command");
 
-        self.state.io_state.set_building_snapshot(true);
+        state.io_state.set_building_snapshot(true);
 
-        self.output.push_command(Command::from(sm::Command::build_snapshot()));
+        output.push_command(Command::from(sm::Command::build_snapshot()));
         true
     }
 
@@ -61,19 +61,19 @@ impl<'st, 'out> SnapshotHandler<'st, 'out>
     /// [`RaftStateMachine`] implementation.
     ///
     /// [`RaftStateMachine`]: crate::ports::openraft::storage::RaftStateMachine
-    pub(crate) fn update_snapshot(&mut self, meta: SnapshotMetaOf) -> bool {
+    pub(crate) fn update_snapshot(state: &mut RaftState, output: &mut EngineOutput, meta: SnapshotMetaOf) -> bool {
         crate::ports::openraft::shims::tracing::info!("update_snapshot: {:?}", meta);
 
-        if meta.last_log_id.as_ref() <= self.state.snapshot_last_log_id() {
+        if meta.last_log_id.as_ref() <= state.snapshot_last_log_id() {
             crate::ports::openraft::shims::tracing::info!(
                 "No need to install a smaller snapshot: current snapshot last_log_id({}), new snapshot last_log_id({})",
-                self.state.snapshot_last_log_id().display(),
+                state.snapshot_last_log_id().display(),
                 meta.last_log_id.display()
             );
             return false;
         }
 
-        self.state.snapshot_meta = meta;
+        state.snapshot_meta = meta;
 
         true
     }
