@@ -95,11 +95,15 @@ where
         }
     }
 
-    pub(crate) fn vote_ref(&self) -> &VoteOf {
+    pub(crate) fn vote_ref(&self) -> (r: &VoteOf)
+        ensures *r == self.vote,
+    {
         &self.vote
     }
 
-    pub(crate) fn last_log_id(&self) -> Option<&LogIdOf> {
+    pub(crate) fn last_log_id(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.last_log_id == Some(*x), None => self.last_log_id is None },
+    {
         self.last_log_id.as_ref()
     }
 
@@ -141,7 +145,7 @@ where
     }
 
     pub(crate) fn into_leader(self) -> Leader<QS>
-        requires !self.vote.committed_spec(),
+        requires !self.vote.committed_spec(), match self.last_log_id { None => true, Some(l) => <crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.vote.leader_id), &l.leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },
     {
         // Mark the vote as committed, i.e., being granted and saved by a quorum.
         let vote = {

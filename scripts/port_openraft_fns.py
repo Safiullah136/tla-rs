@@ -262,7 +262,7 @@ VEC_PROGRESS = [
         &mut self,
         id: &Entry::Id,
         value: Entry::Progress,
-    ) -> Option<&Entry::Progress>
+    ) -> (r: Option<&Entry::Progress>)
         requires
             // [O3] the new value does not go backwards for the entry of `id`; the progress type's order is
             // specified and its clone is the identity (the previous value is cloned for the reorder)
@@ -271,6 +271,7 @@ VEC_PROGRESS = [
             crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>(),
             forall|i: int| 0 <= i < self.entries.len() && #[trigger] self.entries[i].id_spec() == *id
                 ==> <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&value, &self.entries[i].progress_spec()) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal),
+        ensures r is None ==> forall|i: int| 0 <= i < old(self).entries.len() ==> #[trigger] old(self).entries[i].id_spec() != *id,
     {
         // [O2, T3] `update_progress_with(id, |x| *x = value)` written out
         self.count_update();
@@ -284,13 +285,14 @@ VEC_PROGRESS = [
         &mut self,
         id: &Entry::Id,
         value: Entry::Progress,
-    ) -> Option<&Entry::Progress>
+    ) -> (r: Option<&Entry::Progress>)
         requires
             // [O3] the progress type's order is specified and reflexive, its clone the identity
             crate::ports::openraft::shims::verus_glue::eq_is_structural::<Entry::Id>(),
             <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
             crate::ports::openraft::shims::verus_glue::order_reflexive::<Entry::Progress>(),
             crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>(),
+        ensures r is None ==> forall|i: int| 0 <= i < old(self).entries.len() ==> #[trigger] old(self).entries[i].id_spec() != *id,
     {
         // [O2, T3] `update_progress_with(id, |x| if value > *x { *x = value })` written out
         self.count_update();

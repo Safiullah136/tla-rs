@@ -41,7 +41,11 @@ where Self: OptionalFeatures + Debug + Display
     /// Note: Although these components constitute a `LogId`, this method returns them separately
     /// rather than as a reference to `LogId`. This allows implementations to store these
     /// components directly without requiring a `LogId` field in their data structure.
-    fn log_id_parts(&self) -> (&Self::CommittedLeaderId, u64);
+    /// [O3] the entry's log id in specifications
+    spec fn log_id_spec(&self) -> LogId<Self::CommittedLeaderId>;
+
+    fn log_id_parts(&self) -> (r: (&Self::CommittedLeaderId, u64))
+        ensures *r.0 == <Self as RaftEntry>::log_id_spec(self).leader_id, r.1 == <Self as RaftEntry>::log_id_spec(self).index;
 
     /// Set the log ID of this entry.
     fn set_log_id(&mut self, new: LogId<Self::CommittedLeaderId>);
@@ -77,15 +81,19 @@ where Self: OptionalFeatures + Debug + Display
     }
 
     /// Returns the `LogId` of this entry.
-    fn log_id(&self) -> LogId<Self::CommittedLeaderId>
-    where Self: Final {
+    fn log_id(&self) -> (r: LogId<Self::CommittedLeaderId>)
+    where Self: Final
+        ensures r == <Self as RaftEntry>::log_id_spec(self),
+    {
         let (leader_id, index) = self.log_id_parts();
-        LogId::new(leader_id.clone(), index)
+        LogId::new(*leader_id, index)
     }
 
     /// Returns the index of this log entry.
-    fn index(&self) -> u64
-    where Self: Final {
+    fn index(&self) -> (r: u64)
+    where Self: Final
+        ensures r == <Self as RaftEntry>::log_id_spec(self).index,
+    {
         self.log_id_parts().1
     }
 }

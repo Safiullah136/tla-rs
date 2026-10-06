@@ -67,8 +67,10 @@ where T: RaftLogId
         self.as_ref().map(|x| x.committed_leader_id())
     }
 
-    fn to_ref(&self) -> Option<RefLogId<'_, T::CommittedLeaderId>> {
-        self.as_ref().map(|x| x.to_ref())
+    fn to_ref(&self) -> (r: Option<RefLogId<'_, T::CommittedLeaderId>>)
+        ensures r is Some == self is Some, r is Some ==> crate::ports::openraft::log_id::log_id_of(r.unwrap()) == crate::ports::openraft::log_id::log_id_of(self.unwrap()),
+    {
+        match self.as_ref() { None => None, Some(x) => Some(x.to_ref()) }
     }
 }
 

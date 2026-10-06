@@ -35,12 +35,16 @@ where CLID: RaftCommittedLeaderId
     }
 
     /// Return the committed leader ID of this log id, which is `term` in standard Raft.
-    pub(crate) fn committed_leader_id(&self) -> &'l CLID {
+    pub(crate) fn committed_leader_id(&self) -> (r: &'l CLID)
+        ensures r == self.leader_id,
+    {
         self.leader_id
     }
 
     /// Return the index of this log id.
-    pub(crate) fn index(&self) -> u64 {
+    pub(crate) fn index(&self) -> (r: u64)
+        ensures r == self.index,
+    {
         self.index
     }
 

@@ -60,7 +60,11 @@ where
     fn term(&self) -> Self::Term;
 
     /// Get the node ID of this leader
-    fn node_id(&self) -> &Self::NodeId;
+    /// [O3] the node id in specifications
+    spec fn node_id_spec(&self) -> Self::NodeId;
+
+    fn node_id(&self) -> (r: &Self::NodeId)
+        ensures *r == <Self as RaftLeaderId>::node_id_spec(self);
 
     /// Convert this leader ID to a committed leader ID.
     ///

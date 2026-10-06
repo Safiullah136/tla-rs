@@ -269,7 +269,10 @@ pub assume_specification[ sm::Command::name ](c: &sm::Command) -> SMCommandName;
 // ---- std operations without a vstd specification -------------------------------------------------
 
 pub assume_specification<T: Ord>[ core::cmp::max::<T> ](a: T, b: T) -> (r: T)
-    ensures r == a || r == b;
+    ensures
+        r == a || r == b,
+        // [O3] std: `max(a, b)` is `a` when `a > b`, else `b`
+        <T as vstd::std_specs::cmp::OrdSpec>::obeys_cmp_spec() ==> (if <T as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&a, &b) == core::cmp::Ordering::Greater { r == a } else { r == b });
 
 pub assume_specification<T: Ord>[ core::cmp::min::<T> ](a: T, b: T) -> (r: T)
     ensures r == a || r == b;
@@ -495,6 +498,19 @@ pub proof fn lemma_log_id_order(a: LogIdOf, b: LogIdOf)
         (<LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Greater))
             == (<LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &a) == Some(core::cmp::Ordering::Less)),
         (<LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Equal)) == (a == b),
+        <LogIdOf as vstd::std_specs::cmp::OrdSpec>::obeys_cmp_spec(),
+        <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(<LogIdOf as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&a, &b)),
+{
+}
+
+/// The vote order is total and antisymmetric at the type configuration (the leader ids are totally ordered).
+pub proof fn lemma_ref_vote_order(a: LeaderIdOf, ac: bool, b: LeaderIdOf, bc: bool)
+    ensures
+        crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(a, ac, b, bc) is Some,
+        (crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(a, ac, b, bc) == Some(core::cmp::Ordering::Less))
+            == (crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(b, bc, a, ac) == Some(core::cmp::Ordering::Greater)),
+        (crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(a, ac, b, bc) == Some(core::cmp::Ordering::Equal))
+            == (crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(b, bc, a, ac) == Some(core::cmp::Ordering::Equal)),
 {
 }
 

@@ -28,7 +28,7 @@ verus! {
 ///
 /// It could be a joint of one, two or more configs, i.e., a quorum is a node set that is superset
 /// of a majority of every config.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
 pub struct Membership<NID, N>
 where
@@ -491,7 +491,9 @@ where
     ///
     /// `retain` specifies whether to retain the removed voters as learners, i.e., nodes that
     /// continue to receive log replication from the leader.
-    pub(crate) fn change(self, change: ChangeMembers<NID, N>, retain: bool) -> Result<Self, MembershipError<NID>> {
+    pub(crate) fn change(self, change: ChangeMembers<NID, N>, retain: bool) -> Result<Self, MembershipError<NID>>
+        requires self.configs.len() > 0,   // [K row] a membership has at least one configuration (openraft's `Validate`)
+    {
         let mut this = self;
         crate::ports::openraft::shims::tracing::debug!("{}: change: {:?}", func_name!(), change);
 
@@ -523,7 +525,10 @@ where
     /// transformed into a coherent configuration before being applied.
     #[verifier::exec_allows_no_decreases_clause]
     #[verifier::loop_isolation(false)]
-    fn compute_target_membership(self, change: ChangeMembers<NID, N>) -> Membership<NID, N> {
+    fn compute_target_membership(self, change: ChangeMembers<NID, N>) -> (r: Membership<NID, N>)
+        requires self.configs.len() > 0,
+        ensures r.configs.len() > 0,
+    {
         let mut this = self;
         let last = this.get_joint_config().last().cloned().unwrap_or_default();
 
@@ -593,7 +598,9 @@ where
             }
             ChangeMembers::Batch(batch) => {
                 // Each nested change already updated `configs` as needed.
-                for change in batch {
+                for change in batch
+                    invariant this.configs.len() > 0,
+                {
                     this = this.compute_target_membership(change);
                 }
                 None
@@ -876,6 +883,20 @@ where
 {
     open spec fn obeys_from_spec() -> bool { false }
     open spec fn from_spec(v: BTreeMap<NID, N>) -> Self { arbitrary() }
+}
+
+// [O3, T16] `Membership`'s `Clone` written out, with what the proofs use of it: the configuration count
+// (the sets' clones have no specification)
+impl<NID, N> Clone for Membership<NID, N>
+where
+    NID: NodeId,
+    N: Node,
+{
+    fn clone(&self) -> (r: Self)
+        ensures r.configs.len() == self.configs.len(),
+    {
+        Membership { configs: self.configs.clone(), nodes: self.nodes.clone() }
+    }
 }
 
 } // verus!

@@ -29,7 +29,12 @@ where CLID: RaftCommittedLeaderId
     /// Return if a log id exists.
     ///
     /// It assumes a committed log will always get positive return value, according to raft spec.
-    fn has_log_id(&self, log_id: impl RaftLogId<CommittedLeaderId = CLID>) -> bool {
+    fn has_log_id(&self, log_id: impl RaftLogId<CommittedLeaderId = CLID>) -> bool
+        requires
+            crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(),
+            // [B row, S4] an id below the local commit index is at most the committed id (the committed prefix is in every log)
+            log_id.index_spec() < <Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.committed_spec()) ==> <Option<LogId<CLID>> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(crate::ports::openraft::log_id::log_id_of(log_id)), &self.committed_spec()) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),
+    {
         if log_id.index() < self.committed().next_index() {
             crate::ports::openraft::shims::verus_glue::debug_assert!(Some(log_id.to_ref()) <= self.committed().to_ref());
             return true;
@@ -66,7 +71,10 @@ where CLID: RaftCommittedLeaderId
 
     /// The last known committed log id, i.e., the id of the log that is accepted by a quorum of
     /// voters.
-    fn committed(&self) -> Option<&LogId<CLID>>;
+    spec fn committed_spec(&self) -> Option<LogId<CLID>>;
+
+    fn committed(&self) -> (r: Option<&LogId<CLID>>)
+        ensures match r { Some(x) => self.committed_spec() == Some(*x), None => self.committed_spec() is None };
 
     /// The last known applied log id, i.e., the id of the log that is applied to state machine.
     ///

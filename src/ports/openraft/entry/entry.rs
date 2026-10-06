@@ -93,11 +93,15 @@ where
     type CommittedLeaderId = CLID;
     type Payload = P;
 
+    open spec fn log_id_spec(&self) -> LogId<CLID> { self.log_id }
+
     fn new(log_id: LogId<CLID>, payload: P) -> Self {
         Self { log_id, payload }
     }
 
-    fn log_id_parts(&self) -> (&CLID, u64) {
+    fn log_id_parts(&self) -> (r: (&CLID, u64))
+        ensures *r.0 == self.log_id_spec().leader_id, r.1 == self.log_id_spec().index,
+    {
         (&self.log_id.leader_id, self.log_id.index)
     }
 

@@ -12,7 +12,9 @@ verus! {
 
 pub trait RaftEntryExt: RaftEntry {
     /// Returns a lightweight [`RefLogId`] that contains the log id information.
-    fn ref_log_id(&self) -> RefLogId<'_, Self::CommittedLeaderId> {
+    fn ref_log_id(&self) -> (r: RefLogId<'_, Self::CommittedLeaderId>)
+        ensures *r.leader_id == self.log_id_spec().leader_id, r.index == self.log_id_spec().index,
+    {
         let (leader_id, index) = self.log_id_parts();
         RefLogId::new(leader_id, index)
     }

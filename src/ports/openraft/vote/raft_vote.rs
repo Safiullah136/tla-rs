@@ -64,8 +64,10 @@ pub trait RaftVoteExt: RaftVote {
     /// This creates an owned [`Vote<LID>`] from any vote implementation.
     /// [`Vote`] is openraft's standard vote representation, which differs from
     /// user-defined vote types that may be optimized for storage.
-    fn to_owned_vote(&self) -> Vote<Self::LeaderId> {
-        Vote::from_leader_id(self.leader_id().clone(), self.is_committed())
+    fn to_owned_vote(&self) -> (r: Vote<Self::LeaderId>)
+        ensures r.leader_id == self.leader_id_spec(), r.committed == self.committed_spec(),
+    {
+        Vote::from_leader_id(*self.leader_id(), self.is_committed())
     }
 
     /// Compare this vote with another vote by partial order.
@@ -112,18 +114,24 @@ pub trait RaftVoteExt: RaftVote {
     }
 
     /// Gets the node ID of the leader this vote is for.
-    fn to_leader_node_id(&self) -> LeaderNodeId<Self::LeaderId> {
-        self.leader_node_id().clone()
+    fn to_leader_node_id(&self) -> (r: LeaderNodeId<Self::LeaderId>)
+        ensures r == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.leader_id_spec()),
+    {
+        *self.leader_node_id()
     }
 
     /// Gets a reference to the node ID of the leader this vote is for.
-    fn leader_node_id(&self) -> &LeaderNodeId<Self::LeaderId> {
+    fn leader_node_id(&self) -> (r: &LeaderNodeId<Self::LeaderId>)
+        ensures *r == crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.leader_id_spec()),
+    {
         self.leader_id().node_id()
     }
 
     /// Gets the leader ID this vote is associated with.
-    fn to_leader_id(&self) -> Self::LeaderId {
-        self.leader_id().clone()
+    fn to_leader_id(&self) -> (r: Self::LeaderId)
+        ensures r == self.leader_id_spec(),
+    {
+        *self.leader_id()
     }
 
     /// Creates a reference view of this vote.
@@ -136,12 +144,16 @@ pub trait RaftVoteExt: RaftVote {
     }
 
     /// Create a [`CommittedVote`] with the same leader id.
-    fn to_committed(&self) -> CommittedVote<Self::LeaderId> {
+    fn to_committed(&self) -> (r: CommittedVote<Self::LeaderId>)
+        ensures r.leader_id == self.leader_id_spec(),
+    {
         CommittedVote::new(self.to_leader_id())
     }
 
     /// Create a [`UncommittedVote`] with the same leader id.
-    fn to_non_committed(&self) -> UncommittedVote<Self::LeaderId> {
+    fn to_non_committed(&self) -> (r: UncommittedVote<Self::LeaderId>)
+        ensures r.leader_id == self.leader_id_spec(),
+    {
         UncommittedVote::new(self.to_leader_id())
     }
 

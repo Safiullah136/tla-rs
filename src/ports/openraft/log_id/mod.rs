@@ -118,12 +118,16 @@ impl<CLID> LogId<CLID>
 where CLID: RaftCommittedLeaderId
 {
     /// Creates a log id proposed by a committed leader with `leader_id` at the given index.
-    pub fn new(leader_id: CLID, index: u64) -> Self {
-        RaftLogId::new(leader_id, index)
+    pub fn new(leader_id: CLID, index: u64) -> (r: Self)
+        ensures r.leader_id == leader_id, r.index == index,
+    {
+        LogId { leader_id, index }
     }
 
     /// Returns the leader id that proposed this log.
-    pub fn committed_leader_id(&self) -> &CLID {
+    pub fn committed_leader_id(&self) -> (r: &CLID)
+        ensures *r == self.leader_id,
+    {
         RaftLogId::committed_leader_id(self)
     }
 
@@ -134,7 +138,9 @@ where CLID: RaftCommittedLeaderId
     }
 
     /// Get the log index.
-    pub fn index(&self) -> u64 {
+    pub fn index(&self) -> (r: u64)
+        ensures r == self.index,
+    {
         RaftLogId::index(self)
     }
 }

@@ -149,7 +149,9 @@ where
         &self,
         change: ChangeMembers<NID, N>,
         retain: bool,
-    ) -> Result<Membership<NID, N>, ChangeMembershipError<CLID, NID>> {
+    ) -> Result<Membership<NID, N>, ChangeMembershipError<CLID, NID>>
+        requires (*self.effective).membership.configs.len() > 0,   // [K row] a membership has at least one configuration
+    {
         self.ensure_committed()?;
 
         let effective = self.effective();
@@ -222,7 +224,14 @@ where
     ///
     /// Committing replaces `self.committed`(the membership state machine) with
     /// `self.effective`(the last membership log).
-    pub(crate) fn commit(&mut self, committed_log_id: &Option<LogId<CLID>>) {
+    pub(crate) fn commit(&mut self, committed_log_id: &Option<LogId<CLID>>)
+        requires
+            crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(),
+            // [B row] a committed id at or above the effective membership's id is at or above its index (the log is term-monotone)
+            <Option<LogId<CLID>> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(committed_log_id, &(*self.effective).log_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal)
+                && <Option<LogId<CLID>> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(*self.committed).log_id, &(*self.effective).log_id) == Some(core::cmp::Ordering::Less)
+                ==> <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(committed_log_id), &<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*self.effective).log_id)) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal),
+    {
         let current = self.committed.log_id().clone();
         let last = self.effective().log_id().clone();
 
@@ -243,7 +252,12 @@ where
         &mut self,
         membership_snapshot: Arc<StoredMembership<CLID, NID, N>>,
         snapshot_last_log_index: u64,
-    ) {
+    )
+        requires
+            crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(),
+            // [B row] the same log id carries the same membership (log matching)
+            (*membership_snapshot).log_id == (*self.committed).log_id ==> (*membership_snapshot).membership == (*self.committed).membership,
+    {
         // Snapshot install purges every log entry up to snapshot_last_log_index.
         let effective_is_purged = self.effective.log_id().index() <= Some(snapshot_last_log_index);
 
@@ -281,7 +295,13 @@ where
     /// - Leader appends a new membership,
     /// - Or a follower has confirmed preceding logs matches the leaders' and appends membership
     ///   received from the leader.
-    pub(crate) fn append(&mut self, m: Arc<StoredMembership<CLID, NID, N>>) {
+    pub(crate) fn append(&mut self, m: Arc<StoredMembership<CLID, NID, N>>)
+        requires
+            crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(),
+            // [B row] a new membership entry lies above the effective one (in the log-id order and by index)
+            <Option<LogId<CLID>> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(*m).log_id, &(*self.effective).log_id) == Some(core::cmp::Ordering::Greater),
+            <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*m).log_id), &<Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*self.effective).log_id)) == Some(core::cmp::Ordering::Greater),
+    {
         crate::ports::openraft::shims::verus_glue::debug_assert!(
             m.log_id() > self.effective.log_id(),
             "new membership has to have a greater log_id"
@@ -315,7 +335,12 @@ where
     /// |                                    last membership      // before deleting since..
     /// last membership                                           // after  deleting since..
     /// ```
-    pub(crate) fn truncate(&mut self, since: u64) -> Option<Arc<StoredMembership<CLID, NID, N>>> {
+    pub(crate) fn truncate(&mut self, since: u64) -> Option<Arc<StoredMembership<CLID, NID, N>>>
+        requires
+            crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(),
+            // [B row] the committed membership is never truncated
+            since >= <Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*self.committed).log_id),
+    {
         crate::ports::openraft::shims::verus_glue::debug_assert!(
             since >= self.committed().log_id().next_index(),
             "committed log should never be truncated: committed membership cannot conflict with the leader"
@@ -343,7 +368,9 @@ where
     /// Returns a reference to the last committed membership config.
     ///
     /// A committed membership config may or may not be the same as the effective one.
-    pub fn committed(&self) -> &Arc<StoredMembership<CLID, NID, N>> {
+    pub fn committed(&self) -> (r: &Arc<StoredMembership<CLID, NID, N>>)
+        ensures **r == *self.committed,
+    {
         &self.committed
     }
 
@@ -353,7 +380,9 @@ where
     /// one.
     ///
     /// A committed membership config may or may not be the same as the effective one.
-    pub fn effective(&self) -> &Arc<StoredMembership<CLID, NID, N>> {
+    pub fn effective(&self) -> (r: &Arc<StoredMembership<CLID, NID, N>>)
+        ensures **r == *self.effective,
+    {
         &self.effective
     }
 }

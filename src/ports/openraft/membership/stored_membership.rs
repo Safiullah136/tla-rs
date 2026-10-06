@@ -75,12 +75,16 @@ where
     }
 
     /// Get the log ID at which this membership was stored.
-    pub fn log_id(&self) -> &Option<LogId<CLID>> {
+    pub fn log_id(&self) -> (r: &Option<LogId<CLID>>)
+        ensures *r == self.log_id,
+    {
         &self.log_id
     }
 
     /// Get the membership configuration.
-    pub fn membership(&self) -> &Membership<NID, N> {
+    pub fn membership(&self) -> (r: &Membership<NID, N>)
+        ensures *r == self.membership,
+    {
         &self.membership
     }
 

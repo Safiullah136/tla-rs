@@ -67,16 +67,17 @@ where CLID: RaftCommittedLeaderId
         requires crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), res.len() > 0 ==> <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&log_id, &res[res.len() - 1]) == Some(core::cmp::Ordering::Greater),
         ensures res.len() > 0, res[res.len() - 1] == log_id,
     {
-        if let Some(last_ent) = res.last_mut() {
-        if last_ent.committed_leader_id() == log_id.committed_leader_id() {
+        let n = res.len();
+        if n > 0 {
+        if res[n - 1].committed_leader_id() == log_id.committed_leader_id() {
             // Same leader: replace with the newer entry (which has greater or equal index)
             crate::ports::openraft::shims::verus_glue::debug_assert!(
-                log_id.index() >= last_ent.index(),
+                log_id.index() >= res[n - 1].index(),
                 "Binary search invariant violated: expected log_id.index({}) >= last_ent.index({})",
                 log_id.index(),
-                last_ent.index()
+                res[n - 1].index()
             );
-            *last_ent = log_id;
+            res.set(n - 1, log_id);
             return;
         }
         }
@@ -346,8 +347,9 @@ where CLID: RaftCommittedLeaderId
     ///
     /// Note that the 0-th log does not belong to any leader (but a membership log to initialize a
     /// cluster), but this method does not differentiate between them.
-    pub(crate) fn by_last_leader(&self) -> Option<LeaderLogIds<CLID>>
+    pub(crate) fn by_last_leader(&self) -> (r: Option<LeaderLogIds<CLID>>)
         requires crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), self.wf(),
+        ensures match r { None => self.last_spec() is None, Some(l) => self.last_spec() is Some && l.committed_leader_id == self.last_spec().unwrap().leader_id && l.last == self.last_spec().unwrap().index && l.first <= l.last },
     {
         let last = self.last()?;
         let l = self.key_log_ids.len();
@@ -363,8 +365,12 @@ where CLID: RaftCommittedLeaderId
             crate::ports::openraft::shims::verus_glue::succ(self.key_log_ids[l - 2].index())
         };
 
+        proof {   // [O3] the list is well formed: the previous key id lies below the last, the purged id below the first
+            if l >= 2 { assert(self.key_log_ids[l - 2].index < self.key_log_ids[l - 1].index); }
+            if l == 1 { if let Some(p) = self.purged { assert(p.index < self.key_log_ids[0].index); } }
+        }
         Some(LeaderLogIds::new(
-            last.committed_leader_id().clone(),
+            *last.committed_leader_id(),
             first_index,
             last.index(),
         ))

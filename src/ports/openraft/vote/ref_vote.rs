@@ -39,7 +39,7 @@ where LID: RaftLeaderId
 
     #[allow(dead_code)]
     pub(crate) fn to_owned(&self) -> Vote<LID> {
-        Vote::from_leader_id(self.leader_id.clone(), self.committed)
+        Vote::from_leader_id(*self.leader_id, self.committed)
     }
 }
 

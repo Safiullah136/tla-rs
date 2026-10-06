@@ -101,14 +101,18 @@ where LID: RaftLeaderId
     }
 
     /// Check if this vote has been committed.
-    pub fn is_committed(&self) -> bool {
+    pub fn is_committed(&self) -> (r: bool)
+        ensures r == self.committed,
+    {
         self.committed
     }
 
     /// Return the `LeaderId` this vote represents for.
     ///
     /// The leader may or may not be granted by a quorum.
-    pub fn leader_id(&self) -> &LID {
+    pub fn leader_id(&self) -> (r: &LID)
+        ensures *r == self.leader_id,
+    {
         &self.leader_id
     }
 }

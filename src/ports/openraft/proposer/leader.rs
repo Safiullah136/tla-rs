@@ -115,9 +115,10 @@ where
     ) -> Self
         requires match last_leader_log_ids { None => true, Some(l) => <CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id), &l.committed_leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },
     {
+        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         let cl_id = vote.committed_leader_id();
 
-        if let Some(ref log_ids) = last_leader_log_ids {
+        if let Some(log_ids) = &last_leader_log_ids {
             crate::ports::openraft::shims::verus_glue::debug_assert!(
                 Some(&cl_id) >= Some(log_ids.last_ref().committed_leader_id()),
                 "vote {} must GE last_leader_log_ids.last_log_id() {:?}",
@@ -299,7 +300,7 @@ where
         }
 
         let leader_node_id = self.committed_vote.to_leader_node_id();
-        self.clock_progress.iter().next().unwrap_glue().id == leader_node_id
+        self.clock_progress.entries[0].id == leader_node_id   // [O3, T3] the first entry (`iter().next()`)
     }
 
     /// Decide whether a heartbeat needs to be sent to `target` at time `now`.

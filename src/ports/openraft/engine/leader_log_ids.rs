@@ -61,7 +61,9 @@ where CLID: RaftCommittedLeaderId
         }
     }
 
-    pub(crate) fn new_single(log_id: LogId<CLID>) -> Self {
+    pub(crate) fn new_single(log_id: LogId<CLID>) -> (r: Self)
+        ensures r.committed_leader_id == log_id.leader_id, r.first == log_id.index, r.last == log_id.index,
+    {
         let index = log_id.index();
         Self {
             committed_leader_id: *log_id.committed_leader_id(),

@@ -185,7 +185,11 @@ where
         self.term
     }
 
-    fn node_id(&self) -> &NID {
+    open spec fn node_id_spec(&self) -> NID { self.voted_for }
+
+    fn node_id(&self) -> (r: &NID)
+        ensures *r == self.node_id_spec(),
+    {
         &self.voted_for
     }
 

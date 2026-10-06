@@ -180,7 +180,9 @@ impl<'x> LeaderHandler<'x>
     /// Get the log id for a linearizable read.
     ///
     /// See: [Read Operation](crate::ports::openraft::docs::protocol::read)
-    pub(crate) fn get_read_log_id(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput) -> ReadLogId {
+    pub(crate) fn get_read_log_id(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput) -> ReadLogId
+        requires match state.io_state.apply_progress.accepted { None => true, Some(c) => <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&c, &leader.noop_log_id) == Some(core::cmp::Ordering::Greater) ==> c.leader_id == leader.noop_log_id.leader_id },
+    {
         ReadLogId::new(leader.noop_log_id.clone(), state.local_committed().cloned())
     }
 
