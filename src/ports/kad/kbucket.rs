@@ -84,12 +84,15 @@ pub use entry::*;
 pub(crate) use key::{axiom_dist_val_injective, axiom_distance_obeys_cmp, dist_val}; // [port, K2, T9-import] the distance's order axioms
 pub(crate) use key::{kb_of, kb_dist, borrow_bytes, asref_kb, axiom_borrow_record_key, axiom_borrow_vec, axiom_asref_key,
     axiom_asref_key_bytes, axiom_kb_dist_symmetric, axiom_kb_dist_injective, axiom_kb_of_injective,
-    rank_of_kb, axiom_rank_of_kb_injective, log2, axiom_kb_dist_zero, kb_ref, dist_bit, distance_bit, axiom_top_bit, axiom_high_bits_clear, axiom_log2_bound}; // [port, K3, T9-import] key specs
+    rank_of_kb, axiom_rank_of_kb_injective, log2, axiom_kb_dist_zero, kb_ref, dist_bit, distance_bit, axiom_top_bit, axiom_high_bits_clear, axiom_log2_bound, honest_key, axiom_honest_key, into_kb,
+    axiom_into_kb_key}; // [port, K3, T9-import] key specs
 pub(crate) use bucket::{key_rank, pending_applied, lemma_key_clone_keeps_rank}; // [port, K3, T9-import]
 use crate::ports::kad::shims::rand::RngExt;
 use crate::ports::kad::shims::smallvec::SmallVec;
 use crate::ports::kad::shims::web_time::Instant;
 use vstd::prelude::*; // [port, K2]
+#[allow(unused_imports)]
+use vstd::std_specs::iter::IteratorSpec; // [port, K3]
 
 /// Maximum number of k-buckets.
 verus! { // [port, K2]
@@ -357,6 +360,11 @@ where
         assert(self.buckets@[i].wf() && placed(self.buckets@[i].view_b(), self.local_rank(), i as nat));
     }
 
+    /// [port, K3] Some bucket holds the peer `r`.
+    pub(crate) open spec fn holds(&self, r: nat) -> bool {
+        exists|b: int| 0 <= b < 256 && #[trigger] self.bucket_view(b).entries.contains_key(r)
+    }
+
     /// [port, K3] The number of buckets, for contracts.
     pub(crate) closed spec fn num_buckets(&self) -> nat { self.buckets@.len() }
 
@@ -534,7 +542,7 @@ where
     pub(crate) fn closest_keys<'a, T>(
         &'a mut self,
         target: &'a T,
-    ) -> impl Iterator<Item = TKey> + 'a
+    ) -> (r: impl Iterator<Item = TKey> + 'a)
     where
         T: AsRef<KeyBytes>,
         ensures // [port, K3] each bucket the iterator reaches applies its pending candidate, nothing else changes
@@ -542,6 +550,12 @@ where
             final(self).spec_bucket_size() == old(self).spec_bucket_size(),
             final(self).num_buckets() == old(self).num_buckets(),
             forall|j: int| 0 <= j < 256 ==> #[trigger] bucket_maint(old(self).bucket_at(j), final(self).bucket_at(j)),
+            // [port, K3] it yields keys of the table it leaves, each once (KG15), each its peer's hash (the behaviour
+            // inserts `Key::from(peer)` only)
+            r.obeys_prophetic_iter_laws(),
+            forall|i: int| 0 <= i < r.remaining().len() ==> honest_key(#[trigger] r.remaining()[i])
+                && final(self).holds(key_rank(r.remaining()[i])),
+            r.remaining().map_values(|k: TKey| key_rank(k)).no_duplicates(),
     {
         let distance = self.local_key.as_ref().distance(target);
         let bucket_size = self.bucket_size;

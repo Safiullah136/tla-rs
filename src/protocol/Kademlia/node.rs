@@ -108,9 +108,15 @@ pub open spec fn cancel(pending: Map<nat, Request>, q: QueryId) -> Map<nat, Requ
     Map::new(pending.dom().filter(|k: nat| pending[k].query != q), |k: nat| pending[k])
 }
 
+/// A record a node may publish: its stored record, perhaps with an earlier deadline (the publisher may shorten a
+/// lifetime, as a receiver may; [K3-6, failure-log #15]), one a query found, or a record it originates, as
+/// `PublishLocal` does but without storing it: its deadline is its origin and it has made no transfer
+/// ([K3-6, failure-log #17]).
 pub open spec fn query_record_source(s: Node, record: Record) -> bool {
-    (s.store.contains_key(record.key) && s.store[record.key] == record)
-    || exists|q: QueryId| #[trigger] s.queries.contains_key(q) && s.queries[q].found.contains(record)
+    (s.store.contains_key(record.key) && record == (Record { expires: record.expires, ..s.store[record.key] })
+        && no_later(record.expires, s.store[record.key].expires))
+    || (exists|q: QueryId| #[trigger] s.queries.contains_key(q) && s.queries[q].found.contains(record))
+    || (record.origin == record.expires && record.hops == 0)
 }
 
 pub open spec fn request_for(s: Node, q: QueryId, peer: PeerId, ttl: Option<nat>, c: Config, now: nat)
@@ -210,7 +216,7 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
         Step::PublishLocal { key, value, expires } => {
             // [K3-2, failure-log #1] no `live(expires, now)` guard: storing a record the application chose,
             // whatever its deadline, is a local write; an expired one is removed by `Expire` and is never
-            // served (`ServeGet`) or published (`StartQuery`), which keep their guards
+            // served (`ServeGet`) or sent in a publication (`SendRequest`'s `encodes`), which keep their guards
             &&& s2 == Node { store: s.store.insert(key,
                     Record { key, value, publisher: s.id, expires, origin: expires, hops: 0 }), ..s }
             &&& sent == Set::<Packet>::empty()
@@ -258,8 +264,10 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
         // ---- requests and queries
         Step::StartQuery { kind, required } => {
             &&& match kind {
+                // [K3-6, failure-log #14] no `live(record.expires, now)` guard: a publication may start with a record
+                // whose deadline has passed; no request carries it unless `SendRequest`'s `encodes` finds it live
                 QueryKind::Put { record, targets } => quorum_ok(c, targets, required)
-                    && live(record.expires, now) && query_record_source(s, record),
+                    && query_record_source(s, record),
                 _ => required == 0,
             }
             &&& s2 == Node {

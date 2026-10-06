@@ -108,6 +108,20 @@ pub fn exact_size_len<I: ExactSizeIterator>(i: &I) -> (r: usize)
     i.len()
 }
 
+/// [K3] `NonZeroUsize::min(a, b)`: the smaller of the two (vstd specifies no `Ord` for `NonZero`); the call sites
+/// use this forward (T9-call).
+#[verifier::external_body]
+pub fn nonzero_min(a: core::num::NonZeroUsize, b: core::num::NonZeroUsize) -> (r: core::num::NonZeroUsize)
+    ensures r.get() == if a.get() <= b.get() { a.get() } else { b.get() },
+{
+    core::num::NonZeroUsize::min(a, b)
+}
+
+/// [K3] Trusted (`ExactSizeIterator`'s contract): `len()` is the number of items the iterator yields.
+pub proof fn axiom_exact_len<I: ExactSizeIterator>(i: I)
+    ensures exact_len(&i) == vstd::std_specs::iter::into_iter_remaining::<<I as Iterator>::Item, I>(i).len(),
+{ admit(); }
+
 /// `u64::checked_shr`: `None` exactly when the shift is 64 or more; a right shift never grows the value.
 pub assume_specification[ u64::checked_shr ](x: u64, rhs: u32) -> (r: Option<u64>)
     ensures r is Some <==> rhs < 64, r matches Some(v) ==> v <= x;

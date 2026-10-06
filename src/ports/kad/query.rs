@@ -90,6 +90,58 @@ impl QueryPool {
     /// [port, K3] The pool's configuration.
     pub(crate) closed spec fn spec_config(&self) -> QueryConfig { self.config }
 
+    /// [port, K3] The pool's query numbered `m`, if any.
+    pub(crate) closed spec fn at(&self, m: nat) -> Option<Query> {
+        if exists|q: QueryId| #[trigger] self.queries@.contains_key(q) && q.0 == m {
+            Some(self.queries@[choose|q: QueryId| #[trigger] self.queries@.contains_key(q) && q.0 == m])
+        } else { None }
+    }
+
+    /// [port, K3] A query of the pool is found by its number; a number of none is found empty.
+    pub(crate) proof fn lemma_at(&self, q: QueryId)
+        ensures
+            self.pool().contains_key(q) ==> self.at(q.idx()) == Some(self.pool()[q]),
+            !self.pool().contains_key(q) ==> self.at(q.idx()) is None,
+    {
+        if self.pool().contains_key(q) {
+            let q2 = choose|q2: QueryId| #[trigger] self.queries@.contains_key(q2) && q2.0 == q.0;
+            assert(q2 == q);
+        } else if exists|q2: QueryId| #[trigger] self.queries@.contains_key(q2) && q2.0 == q.0 {
+            let q2 = choose|q2: QueryId| #[trigger] self.queries@.contains_key(q2) && q2.0 == q.0;
+            assert(q2 == q);
+        }
+    }
+
+    /// [port, K3] Numbers that no query of the pool has are found empty.
+    pub(crate) proof fn lemma_at_none(&self, m: nat)
+        requires forall|q: QueryId| #[trigger] self.pool().contains_key(q) ==> q.idx() != m,
+        ensures self.at(m) is None,
+    {
+        if exists|q: QueryId| #[trigger] self.queries@.contains_key(q) && q.0 == m {
+            let q = choose|q: QueryId| #[trigger] self.queries@.contains_key(q) && q.0 == m;
+            assert(self.pool().contains_key(q));
+        }
+    }
+
+    /// [port, K3] A pool that holds one more query, the others unchanged, finds the others as before.
+    pub(crate) proof fn lemma_at_insert(&self, o: &Self, r: QueryId, m: nat)
+        requires
+            self.pool().dom() == o.pool().dom().insert(r),
+            forall|q: QueryId| q != r && #[trigger] o.pool().contains_key(q) ==> self.pool()[q] == o.pool()[q],
+            m != r.idx(),
+        ensures self.at(m) == o.at(m),
+    {
+        if exists|q: QueryId| #[trigger] o.queries@.contains_key(q) && q.0 == m {
+            let q = choose|q: QueryId| #[trigger] o.queries@.contains_key(q) && q.0 == m;
+            o.lemma_at(q);
+            self.lemma_at(q);
+        } else {
+            assert forall|q: QueryId| #[trigger] self.pool().contains_key(q) implies q.idx() != m by {
+                if q != r { assert(o.pool().contains_key(q)); }
+            }
+        }
+    }
+
     /// [port, K3] The pool's invariant: every query is well formed, filed under its own identifier, and older
     /// than the next identifier.
     #[verifier::prophetic]
@@ -117,7 +169,7 @@ verus! { // [port, K2]
 impl QueryPool {
     /// Creates a new `QueryPool` with the given configuration.
     pub(crate) fn new(config: QueryConfig) -> (r: Self)
-        ensures r.wf(), r.pool() == Map::<QueryId, Query>::empty(), r.spec_next_id() == 0, // [port, K3] contract
+        ensures r.wf(), r.pool() == Map::<QueryId, Query>::empty(), r.spec_next_id() == 0, r.spec_config() == config, // [port, K3] contract
     {
         QueryPool {
             next_id: 0,
@@ -133,10 +185,20 @@ verus! { // [port, K2]
 impl QueryPool {
     /// Gets a reference to the `QueryConfig` used by the pool.
     /// Adds a query to the pool that contacts a fixed set of peers.
-    #[verifier::external_body] // [port, K2] the pool is opaque; signature-level
-    pub(crate) fn add_fixed<I>(&mut self, peers: I, info: QueryInfo) -> QueryId
+    #[verifier::external_body] // [port, K2] the pool is opaque; signature-level; [port, K3] the next identifier, then
+                                // `continue_fixed` (whose body is verified): trusted for that glue
+    pub(crate) fn add_fixed<I>(&mut self, peers: I, info: QueryInfo) -> (r: QueryId)
     where
         I: IntoIterator<Item = PeerId>,
+        requires old(self).wf(), // [port, K3] contract
+        ensures
+            r.idx() == old(self).spec_next_id(), self.spec_next_id() == old(self).spec_next_id() + 1,
+            self.wf(), self.spec_config() == old(self).spec_config(),
+            self.pool().dom() == old(self).pool().dom().insert(r),
+            forall|q: QueryId| q != r && #[trigger] old(self).pool().contains_key(q) ==> self.pool()[q] == old(self).pool()[q],
+            self.pool()[r].spec_id() == r && self.pool()[r].spec_info() == info && !self.pool()[r].looks_up()
+                && !self.pool()[r].spec_finished()
+                && self.pool()[r].members() == vstd::std_specs::iter::into_iter_remaining::<PeerId, I>(peers).to_set(),
     {
         let id = self.next_query_id();
         self.continue_fixed(id, peers, info);
@@ -144,18 +206,38 @@ impl QueryPool {
     }
 
     /// Adds a query to the pool that iterates towards the closest peers to the target.
-    #[verifier::external_body] // [port, K2] the pool is opaque; signature-level
-    pub(crate) fn add_iter_closest<T, I>(&mut self, target: T, peers: I, info: QueryInfo) -> QueryId
+    #[verifier::external_body] // [port, K2] the pool is opaque; signature-level; [port, K3] the next identifier, then
+                                // `continue_iter_closest` (whose body is verified): trusted for that glue
+    pub(crate) fn add_iter_closest<T, I>(&mut self, target: T, peers: I, info: QueryInfo) -> (r: QueryId)
     where
         T: Into<KeyBytes> + Clone,
         I: IntoIterator<Item = Key<PeerId>>,
+        requires // [port, K3] contract
+            old(self).wf(), !old(self).spec_config().disjoint_query_paths,
+            forall|i: int| 0 <= i < vstd::std_specs::iter::into_iter_remaining::<Key<PeerId>, I>(peers).len() ==>
+                crate::ports::kad::kbucket::honest_key(#[trigger] vstd::std_specs::iter::into_iter_remaining::<Key<PeerId>, I>(peers)[i]),
+        ensures
+            r.idx() == old(self).spec_next_id(), self.spec_next_id() == old(self).spec_next_id() + 1,
+            self.wf(), self.spec_config() == old(self).spec_config(),
+            self.pool().dom() == old(self).pool().dom().insert(r),
+            forall|q: QueryId| q != r && #[trigger] old(self).pool().contains_key(q) ==> self.pool()[q] == old(self).pool()[q],
+            self.pool()[r].spec_id() == r && self.pool()[r].spec_info() == info && self.pool()[r].looks_up()
+                && !self.pool()[r].spec_finished() && self.pool()[r].spec_target() == crate::ports::kad::kbucket::into_kb(target),
+            // the lookup starts from the first `K_VALUE` peers given, none contacted
+            forall|x: spec::PeerId| #[trigger] self.pool()[r].cands().contains_key(x) <==> exists|j: int|
+                0 <= j < vstd::std_specs::iter::into_iter_remaining::<Key<PeerId>, I>(peers).len() && j < 20
+                && peer_rank((#[trigger] vstd::std_specs::iter::into_iter_remaining::<Key<PeerId>, I>(peers)[j]).spec_preimage()) == x,
+            forall|x: spec::PeerId| #[trigger] self.pool()[r].cands().contains_key(x)
+                ==> self.pool()[r].cands()[x] == spec::Cand::NotContacted,
     {
         let id = self.next_query_id();
         self.continue_iter_closest(id, target, peers, info);
         id
     }
 
-    pub(crate) fn config(&self) -> &QueryConfig {
+    pub(crate) fn config(&self) -> (r: &QueryConfig)
+        ensures *r == self.spec_config(), // [port, K3] contract
+    {
         &self.config
     }
 }

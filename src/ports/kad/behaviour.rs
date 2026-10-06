@@ -144,7 +144,6 @@ pub struct Behaviour<TStore> {
     gnext_seq: Ghost<nat>,
     gpending: Ghost<Map<nat, spec::Request>>,
     gissued: Ghost<Map<nat, spec::Request>>,
-    gnext_query: Ghost<nat>,
     gqueries: Ghost<Map<spec::QueryId, spec::Query>>,
     goutputs: Ghost<Seq<spec::Output>>,
     gtouched: Ghost<Set<nat>>,
@@ -154,7 +153,7 @@ pub struct Behaviour<TStore> {
 
 broadcast use { // [port, K3]
     crate::ports::kad::view::axiom_ticks_nonneg, crate::ports::kad::shims::web_time::axiom_instant_add,
-    crate::ports::kad::view::axiom_views_injective,
+    crate::ports::kad::view::axiom_views_injective, vstd::std_specs::iter::axiom_from_iterator_ensures,
 };
 
 impl<TStore: RecordStore> Behaviour<TStore> {
@@ -175,8 +174,8 @@ impl<TStore: RecordStore> Behaviour<TStore> {
             next_seq: self.gnext_seq@,
             pending: self.gpending@,
             issued: self.gissued@,
-            next_query: self.gnext_query@,
-            queries: self.gqueries@,
+            next_query: self.queries.spec_next_id(),
+            queries: queries_view(self.queries, self.gqueries@),
             outputs: self.goutputs@,
             table: table_of(self.gtouched@, self.gtab@),
             manual: self.gmanual@,
@@ -250,6 +249,7 @@ impl<TStore: RecordStore> Behaviour<TStore> {
 
     /// [port, K3] The handler-boundary invariant: the K2 bounds, the log refines the spec and is closed,
     /// it replays to the view, and the routing table's local key is the node's.
+    #[verifier::prophetic] // [port, K3] the pool's invariant reads its fixed iterators' backlogs
     pub closed spec fn inv(&self) -> bool {
         &&& self.wf()
         &&& gl::log_inv(self.gcfg@, self.gid(), self.glog@)
@@ -259,9 +259,221 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         &&& self.store.owner_rank() == self.gid()
         &&& self.record_ttl is Some // KG13 (KAD-06, failure-log #4)
         &&& table_inv(self.gtab@, self.gtouched@, self.gid(), self.gcfg@)
+        &&& query_inv(self.queries, self.gqueries@, self.gcfg@)
         // the live table may be ahead of the logged one by the maintenance the application's walks did (`kbuckets`,
         // `kbucket`): the next entry point that touches the table logs it first (`catch_up`)
         &&& live_ok(self.gtab@, self.kbuckets)
+    }
+}
+
+/// [port, K3] The acknowledgements of a query: the peers a PUT's second phase has stored the record at.
+pub(crate) open spec fn acks_of(info: QueryInfo) -> Set<spec::PeerId> {
+    match info {
+        QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { success, .. }, .. } =>
+            success@.map_values(|p: PeerId| peer_rank(p)).to_set(),
+        _ => Set::empty(),
+    }
+}
+
+/// [port, K3] A query of the pool as the spec's (coupling.md §9 D2): its candidates while it looks up, its
+/// acknowledgements, active; the rest is ghost.
+pub(crate) open spec fn query_view(pq: Query, mq: spec::Query) -> spec::Query {
+    spec::Query { cands: if pq.looks_up() { pq.cands() } else { mq.cands }, acks: acks_of(pq.spec_info()), active: true, ..mq }
+}
+
+/// [port, K3] The spec's queries: the pool's, and the ghost record of those the pool has removed.
+pub(crate) open spec fn queries_view(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>) -> Map<spec::QueryId, spec::Query> {
+    Map::new(meta.dom(), |m: spec::QueryId| match pool.at(m) { Some(pq) => query_view(pq, meta[m]), None => meta[m] })
+}
+
+/// [port, K3] The queries (K3-6): the pool is well formed and without disjoint paths (KG18); every query the spec
+/// knows is older than the next identifier, and active exactly when the pool holds it. Opaque.
+#[verifier::opaque]
+#[verifier::prophetic]
+pub(crate) open spec fn query_inv(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>, c: spec::Config) -> bool {
+    &&& pool.wf() && !pool.spec_config().disjoint_query_paths
+    &&& c.replication == pool.spec_config().replication_factor.get() as nat
+    &&& forall|m: spec::QueryId| #[trigger] meta.contains_key(m) ==> m < pool.spec_next_id()
+            && (pool.at(m) is Some <==> meta[m].active)
+    &&& forall|m: spec::QueryId| #[trigger] pool.at(m) is Some ==> meta.contains_key(m)
+}
+
+/// [port, K3] The peers a lookup starts from (`add_iter_closest`): the first `K_VALUE` keys the walk gave, as peers.
+pub(crate) open spec fn seeds_of(rem: Seq<kbucket::Key<PeerId>>) -> Seq<spec::PeerId> {
+    rem.take(if rem.len() < 20 { rem.len() as int } else { 20 }).map_values(|k: kbucket::Key<PeerId>| peer_rank(k.spec_preimage()))
+}
+
+/// [port, K3] The queries' configuration: the pool is well formed, without disjoint paths (KG18), and its replication
+/// factor is the spec's.
+pub(crate) proof fn lemma_query_cfg(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>, c: spec::Config)
+    requires query_inv(pool, meta, c),
+    ensures pool.wf(), !pool.spec_config().disjoint_query_paths, c.replication == pool.spec_config().replication_factor.get() as nat,
+{
+    reveal(query_inv);
+}
+
+/// [port, K3] `put_record`'s publication (`StartQuery(Put, None)`): the record stored with deadline `d0` (`PublishLocal`)
+/// is published as `rv`, with its own deadline (the code reads no clock; the time of the action `now` is unknown) or,
+/// without one, the configured lifetime `ttl` from the TTL `match`'s reading `now`. The start's guard on the record:
+/// the stored record, its deadline perhaps shortened (failure-log #15). Its liveness is not a guard of the start
+/// (failure-log #14, evidence/k3-6-f14-f15-raw.txt): it holds with a positive lifetime only.
+pub(crate) proof fn lemma_publish_guard(v: snode::Node, rv: spec::Record, d0: Option<nat>, now: nat, ttl: nat)
+    requires
+        v.store.contains_key(rv.key), v.store[rv.key] == (spec::Record { expires: d0, ..rv }),
+        match d0 { Some(t) => rv.expires == Some(t), None => rv.expires == Some(now + ttl) },
+    ensures
+        snode::query_record_source(v, rv),
+        d0 is None && ttl > 0 ==> spec::live(rv.expires, now),
+{
+}
+
+/// [port, K3] Distinct destinations are as many distinct peers.
+pub(crate) proof fn lemma_targets_len(ps: Seq<PeerId>)
+    requires ps.no_duplicates(),
+    ensures ps.map_values(|p: PeerId| peer_rank(p)).to_set().len() == ps.len(),
+{
+    let rs = ps.map_values(|p: PeerId| peer_rank(p));
+    assert(rs.no_duplicates()) by {
+        assert forall|a: int, b: int| 0 <= a < rs.len() && 0 <= b < rs.len() && a != b implies rs[a] != rs[b] by {
+            crate::ports::kad::view::axiom_views_injective(crate::ports::kad::shims::libp2p_identity::peer_bytes(ps[a]),
+                crate::ports::kad::shims::libp2p_identity::peer_bytes(ps[b]));
+            crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective(ps[a], ps[b]);
+        }
+    }
+    rs.unique_seq_to_set();
+}
+
+/// [port, K3] The time of an action that reads no clock (§1): some time, unknown to the proof.
+pub(crate) uninterp spec fn unread_now(log: Seq<gl::Entry>) -> nat;
+
+/// [port, K3] A sequence of seeds for a lookup whose candidates are `cs`: distinct peers the table holds, exactly the
+/// candidates. (The walk's own sequence is prophetic; a sequence with its properties is chosen instead, the order of
+/// the `Seed` steps being immaterial.)
+pub(crate) open spec fn seeds_ok(sq: Seq<spec::PeerId>, cs: Map<spec::PeerId, spec::Cand>,
+    kb: KBucketsTable<kbucket::Key<PeerId>, Addresses>) -> bool {
+    &&& sq.no_duplicates()
+    &&& forall|i: int| 0 <= i < sq.len() ==> kb.holds(#[trigger] sq[i])
+    &&& forall|x: spec::PeerId| #[trigger] cs.contains_key(x) <==> sq.contains(x)
+}
+
+/// [port, K3] An honest key's rank is its peer's.
+pub(crate) proof fn lemma_honest_rank(k: kbucket::Key<PeerId>)
+    requires kbucket::honest_key(k),
+    ensures kbucket::key_rank(k) == peer_rank(k.spec_preimage()),
+{
+    kbucket::axiom_asref_key(&k);
+    kbucket::axiom_honest_key(k);
+    crate::ports::kad::view::axiom_rank_of_peer_kb(k.spec_preimage());
+}
+
+/// [port, K3] The seeds of a walk over the table (`closest_keys`): distinct peers the table holds, and exactly the
+/// peers of the walk's first `K_VALUE` keys.
+pub(crate) proof fn lemma_seeds_of(rem: Seq<kbucket::Key<PeerId>>, kb: KBucketsTable<kbucket::Key<PeerId>, Addresses>)
+    requires
+        forall|i: int| 0 <= i < rem.len() ==> kbucket::honest_key(#[trigger] rem[i]) && kb.holds(kbucket::key_rank(rem[i])),
+        rem.map_values(|k: kbucket::Key<PeerId>| kbucket::key_rank(k)).no_duplicates(),
+    ensures
+        seeds_of(rem).no_duplicates(),
+        forall|i: int| 0 <= i < seeds_of(rem).len() ==> kb.holds(#[trigger] seeds_of(rem)[i]),
+        forall|x: spec::PeerId| seeds_of(rem).contains(x) <==> exists|j: int| 0 <= j < rem.len() && j < 20
+            && peer_rank((#[trigger] rem[j]).spec_preimage()) == x,
+{
+    let sd = seeds_of(rem);
+    let n = if rem.len() < 20 { rem.len() as int } else { 20 };
+    assert forall|i: int| 0 <= i < sd.len() implies #[trigger] sd[i] == kbucket::key_rank(rem[i]) && kb.holds(sd[i]) by {
+        lemma_honest_rank(rem[i]);
+    }
+    assert(sd.no_duplicates()) by {
+        assert forall|a: int, b: int| 0 <= a < sd.len() && 0 <= b < sd.len() && a != b implies sd[a] != sd[b] by {
+            assert(sd[a] == kbucket::key_rank(rem[a]) && sd[b] == kbucket::key_rank(rem[b]));
+            assert(rem.map_values(|k: kbucket::Key<PeerId>| kbucket::key_rank(k))[a] == kbucket::key_rank(rem[a]));
+            assert(rem.map_values(|k: kbucket::Key<PeerId>| kbucket::key_rank(k))[b] == kbucket::key_rank(rem[b]));
+        }
+    }
+    assert forall|x: spec::PeerId| sd.contains(x) <==> exists|j: int| 0 <= j < rem.len() && j < 20
+        && peer_rank((#[trigger] rem[j]).spec_preimage()) == x by {
+        if sd.contains(x) {
+            let i = choose|i: int| 0 <= i < sd.len() && sd[i] == x;
+            assert(peer_rank(rem[i].spec_preimage()) == x);
+        }
+        if exists|j: int| 0 <= j < rem.len() && j < 20 && peer_rank((#[trigger] rem[j]).spec_preimage()) == x {
+            let j = choose|j: int| 0 <= j < rem.len() && j < 20 && peer_rank((#[trigger] rem[j]).spec_preimage()) == x;
+            assert(sd[j] == x);
+        }
+    }
+}
+
+/// [port, K3] The peers a walk over the table gave are in the spec's table and are not the node.
+pub(crate) proof fn lemma_seeds_in_table(kb: KBucketsTable<kbucket::Key<PeerId>, Addresses>, nt: Set<nat>, s: snode::Node,
+    seeds: Seq<spec::PeerId>)
+    requires
+        kb.table_wf(), kb.local_rank() == s.id, s.table == table_of(nt, kb), touched_ok(nt, kb),
+        forall|i: int| 0 <= i < seeds.len() ==> kb.holds(#[trigger] seeds[i]),
+    ensures
+        forall|i: int| 0 <= i < seeds.len() ==> #[trigger] seeds[i] != s.id && crate::protocol::Kademlia::routing::in_table(s, seeds[i]),
+{
+    assert forall|i: int| 0 <= i < seeds.len() implies #[trigger] seeds[i] != s.id
+        && crate::protocol::Kademlia::routing::in_table(s, seeds[i]) by {
+        let p = seeds[i];
+        assert(kb.holds(p));
+        let b = choose|b: int| 0 <= b < 256 && #[trigger] kb.bucket_view(b).entries.contains_key(p);
+        kb.lemma_placed(b);
+        lemma_bkt_table_of(s, nt, kb, b as nat);
+    }
+}
+
+/// [port, K3] A query just filed under the next identifier: the invariant holds with its ghost record `mq` (the
+/// seeded fresh query), and the spec's queries gain it.
+pub(crate) proof fn lemma_new_query_view(pool: QueryPool, p0: QueryPool, r: QueryId, meta0: Map<spec::QueryId, spec::Query>,
+    c: spec::Config, kind: spec::QueryKind, required: nat, seeds: Seq<spec::PeerId>)
+    requires
+        query_inv(p0, meta0, c),
+        r.idx() == p0.spec_next_id(), pool.spec_next_id() == p0.spec_next_id() + 1,
+        pool.wf(), pool.spec_config() == p0.spec_config(),
+        pool.pool().dom() == p0.pool().dom().insert(r),
+        forall|q: QueryId| q != r && #[trigger] p0.pool().contains_key(q) ==> pool.pool()[q] == p0.pool()[q],
+        acks_of(pool.pool()[r].spec_info()) == Set::<spec::PeerId>::empty(),
+        pool.pool()[r].looks_up() ==> (forall|x: spec::PeerId| #[trigger] pool.pool()[r].cands().contains_key(x) <==> seeds.contains(x)),
+        pool.pool()[r].looks_up() ==> (forall|x: spec::PeerId| #[trigger] pool.pool()[r].cands().contains_key(x)
+            ==> pool.pool()[r].cands()[x] == spec::Cand::NotContacted),
+        !pool.pool()[r].looks_up() ==> seeds.len() == 0,
+    ensures ({
+        let mq = crate::ports::kad::query_log::seeded_all(crate::ports::kad::query_log::fresh_query(kind, required), seeds);
+        &&& query_inv(pool, meta0.insert(r.idx(), mq), c)
+        &&& queries_view(pool, meta0.insert(r.idx(), mq)) == queries_view(p0, meta0).insert(r.idx(), mq)
+    }),
+{
+    reveal(query_inv);
+    let q = r.idx();
+    let f = crate::ports::kad::query_log::fresh_query(kind, required);
+    let mq = crate::ports::kad::query_log::seeded_all(f, seeds);
+    let meta = meta0.insert(q, mq);
+    pool.lemma_at(r);
+    p0.lemma_at(r);
+    assert forall|m: spec::QueryId| m != q implies #[trigger] pool.at(m) == p0.at(m) by {
+        pool.lemma_at_insert(&p0, r, m);
+    }
+    crate::ports::kad::query_log::lemma_seeded_all(f, seeds, 0);
+    assert(!meta0.contains_key(q));
+    assert(query_inv(pool, meta, c));
+    assert(query_view(pool.pool()[r], mq) == mq) by {
+        assert forall|x: spec::PeerId| #[trigger] mq.cands.contains_key(x) <==> seeds.contains(x) by {
+            crate::ports::kad::query_log::lemma_seeded_all(f, seeds, x);
+        }
+        if pool.pool()[r].looks_up() {
+            assert forall|x: spec::PeerId| #[trigger] mq.cands.contains_key(x) implies mq.cands[x] == spec::Cand::NotContacted by {
+                crate::ports::kad::query_log::lemma_seeded_all(f, seeds, x);
+            }
+            assert(pool.pool()[r].cands() =~= mq.cands);
+        } else {
+            assert(seeds =~= Seq::<spec::PeerId>::empty());
+        }
+    }
+    assert(queries_view(pool, meta) =~= queries_view(p0, meta0).insert(q, mq)) by {
+        assert forall|m: spec::QueryId| #[trigger] queries_view(pool, meta).contains_key(m)
+            implies queries_view(pool, meta)[m] == queries_view(p0, meta0).insert(q, mq)[m] by {
+            if m != q { assert(pool.at(m) == p0.at(m)); }
+        }
     }
 }
 
@@ -603,6 +815,9 @@ impl Config {
     /// as "never expires" (KAD-06, failure-log #4).
     pub closed spec fn kg13(&self) -> bool { self.record_ttl is Some }
 
+    /// [port, K3, KG18] The gate excludes disjoint query paths (roadmap K7).
+    pub closed spec fn kg18(&self) -> bool { !self.query_config.disjoint_query_paths }
+
     /// [port, K3, KG16] The gate fixes the replication factor at `K_VALUE` (20): the closer-peers replies have
     /// `K_VALUE` entries whatever the configured factor, contrary to `find_closest_local_peers`' documentation
     /// (failure-log #13).
@@ -913,6 +1128,7 @@ where
             store.owner_rank() == peer_rank(id), // [port, K3] the store is the local node's
             config.kg13(), // [port, K3] gate: a local record TTL is configured (KG13, KAD-06)
             config.kg16(), // [port, K3] gate: the replication factor is `K_VALUE` (KG16, failure-log #13)
+            config.kg18(), // [port, K3] gate: no disjoint query paths (KG18)
         ensures r.wf(), r.inv(),
     {
         let local_key = kbucket::Key::from(id);
@@ -970,7 +1186,6 @@ where
             gnext_seq: Ghost(0),
             gpending: Ghost(Map::empty()),
             gissued: Ghost(Map::empty()),
-            gnext_query: Ghost(0),
             gqueries: Ghost(Map::empty()),
             goutputs: Ghost(Seq::empty()),
             gtouched: Ghost(Set::empty()),
@@ -985,11 +1200,15 @@ where
             assert(r.node_view().providers =~= Map::empty());
             assert(r.node_view().provided =~= Map::empty());
             assert(r.node_view().table =~= Map::empty());
+            assert(r.node_view().queries =~= Map::empty());
             assert(r.node_view() == snode::init_node(r.gid()));
             crate::ports::kad::kbucket::axiom_asref_key(&local_key);
             crate::ports::kad::view::axiom_rank_of_peer_kb(id);
             reveal(table_inv);
             assert(table_inv(r.gtab@, r.gtouched@, r.gid(), r.gcfg@));
+            reveal(query_inv);
+            assert forall|m: spec::QueryId| !(#[trigger] r.queries.at(m) is Some) by { r.queries.lemma_at_none(m); }
+            assert(query_inv(r.queries, r.gqueries@, r.gcfg@));
         }
         r
     }
@@ -1089,6 +1308,7 @@ where
             gl::log_inv(old(self).gcfg@, old(self).gid(), log0), gl::fully_closed(log0),
             gl::replay(old(self).gid(), log0) == v0, old(self).node_view() == v0, old(self).gtab@ == t0,
             table_inv(t0, old(self).gtouched@, old(self).gid(), old(self).gcfg@),
+            query_inv(old(self).queries, old(self).gqueries@, old(self).gcfg@),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
             // the lookup and the entry's change
@@ -1142,6 +1362,7 @@ where
             gl::log_inv(old(self).gcfg@, old(self).gid(), log0), gl::fully_closed(log0),
             gl::replay(old(self).gid(), log0) == v0, old(self).node_view() == v0, old(self).gtab@ == t0,
             table_inv(t0, old(self).gtouched@, old(self).gid(), old(self).gcfg@),
+            query_inv(old(self).queries, old(self).gqueries@, old(self).gcfg@),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
             old(self).kbuckets.spec_local_key() == t0.spec_local_key(),
@@ -1164,6 +1385,94 @@ where
             lemma_live_refl(self.kbuckets);
             assert(table_inv(self.gtab@, self.gtouched@, self.gid(), self.gcfg@));
             assert(self.node_view() == (snode::Node { table: table_of(self.gtouched@, self.gtab@), ..v0 }));
+        }
+    }
+
+    /// [port, K3, I] Logs a query the behaviour has just started (`add_iter_closest`, `add_fixed`), since the log
+    /// replayed to `v1` over the table `t0` and the pool `p0`: the maintenance the walk over the table did (none for
+    /// `add_fixed`), `StartQuery { kind, required }`, and one `Seed` per peer the lookup starts from. Ghost state only;
+    /// restores the invariant.
+    fn log_new_query(&mut self, Ghost(log1): Ghost<Seq<gl::Entry>>, Ghost(t0): Ghost<KBucketsTable<kbucket::Key<PeerId>, Addresses>>,
+        Ghost(v1): Ghost<snode::Node>, Ghost(p0): Ghost<QueryPool>, Ghost(r): Ghost<QueryId>, Ghost(kind): Ghost<spec::QueryKind>,
+        Ghost(required): Ghost<nat>, Ghost(seeds): Ghost<Seq<spec::PeerId>>)
+        requires
+            // the invariant when the query started (caught up)
+            gl::log_inv(old(self).gcfg@, old(self).gid(), log1), gl::fully_closed(log1),
+            gl::replay(old(self).gid(), log1) == v1, old(self).gtab@ == t0,
+            table_inv(t0, old(self).gtouched@, old(self).gid(), old(self).gcfg@),
+            query_inv(p0, old(self).gqueries@, old(self).gcfg@),
+            v1 == (snode::Node { queries: queries_view(p0, old(self).gqueries@), next_query: p0.spec_next_id(), ..old(self).node_view() }),
+            old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
+            old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
+            // the walk over the table
+            old(self).kbuckets.spec_local_key() == t0.spec_local_key(),
+            old(self).kbuckets.spec_bucket_size() == t0.spec_bucket_size(),
+            old(self).kbuckets.num_buckets() == t0.num_buckets(),
+            forall|j: int| 0 <= j < 256 ==> #[trigger] kbucket::bucket_maint(t0.bucket_at(j), old(self).kbuckets.bucket_at(j)),
+            // the new query, filed under the next identifier
+            r.idx() == p0.spec_next_id(), old(self).queries.spec_next_id() == p0.spec_next_id() + 1,
+            old(self).queries.wf(), old(self).queries.spec_config() == p0.spec_config(),
+            old(self).queries.pool().dom() == p0.pool().dom().insert(r),
+            forall|q: QueryId| q != r && #[trigger] p0.pool().contains_key(q) ==> old(self).queries.pool()[q] == p0.pool()[q],
+            acks_of(old(self).queries.pool()[r].spec_info()) == Set::<spec::PeerId>::empty(),
+            old(self).queries.pool()[r].looks_up() ==> (forall|x: spec::PeerId| #[trigger] old(self).queries.pool()[r].cands().contains_key(x)
+                <==> seeds.contains(x)),
+            old(self).queries.pool()[r].looks_up() ==> (forall|x: spec::PeerId| #[trigger] old(self).queries.pool()[r].cands().contains_key(x)
+                ==> old(self).queries.pool()[r].cands()[x] == spec::Cand::NotContacted),
+            !old(self).queries.pool()[r].looks_up() ==> seeds.len() == 0,
+            // the start's guard
+            match kind {
+                spec::QueryKind::Put { record, targets } => spec::quorum_ok(old(self).gcfg@, targets, required)
+                    && snode::query_record_source(v1, record),
+                _ => required == 0,
+            },
+            // the seeds: distinct peers of the walked table
+            seeds.no_duplicates(),
+            forall|i: int| 0 <= i < seeds.len() ==> old(self).kbuckets.holds(#[trigger] seeds[i]),
+        ensures
+            self.inv(), self.gtab@ == self.kbuckets,
+            *self == (Behaviour { glog: self.glog, gtouched: self.gtouched, gtab: self.gtab, gqueries: self.gqueries, ..*old(self) }),
+    {
+        let ghost id = self.gid();
+        let ghost c = self.gcfg@;
+        let ghost now = self.gnow@;
+        proof {
+            reveal(table_inv);
+            lemma_closest_log(c, id, log1, self.gtouched@, t0, self.kbuckets);
+        }
+        let ghost l2 = closest_log(id, log1, self.kbuckets);
+        let ghost nt = closest_touched(id, log1, self.kbuckets);
+        let ghost s2 = gl::replay(id, l2);
+        proof { crate::ports::kad::query_log::lemma_start_log(c, id, l2, kind, required, now); }
+        let ghost l3 = crate::ports::kad::query_log::start_log(id, l2, kind, required, now);
+        let ghost q = s2.next_query;
+        let ghost s3 = gl::replay(id, l3);
+        proof {
+            reveal(table_inv);
+            lemma_seeds_in_table(self.kbuckets, nt, s3, seeds);
+            assert(s3.queries[q] == crate::ports::kad::query_log::fresh_query(kind, required));
+            crate::ports::kad::query_log::lemma_seeds_log(c, id, l3, q, seeds, now);
+        }
+        self.glog = Ghost(crate::ports::kad::query_log::seeds_log(id, l3, q, seeds, now));
+        self.gtouched = Ghost(nt);
+        self.gtab = Ghost(self.kbuckets);
+        let ghost mq = crate::ports::kad::query_log::seeded_all(crate::ports::kad::query_log::fresh_query(kind, required), seeds);
+        self.gqueries = Ghost(self.gqueries@.insert(q, mq));
+        proof {
+            lemma_live_refl(self.kbuckets);
+            assert(table_inv(self.gtab@, self.gtouched@, self.gid(), self.gcfg@)) by { reveal(table_inv); }
+            lemma_new_query_view(self.queries, p0, r, old(self).gqueries@, c, kind, required, seeds);
+            let s4 = gl::replay(id, self.glog@);
+            assert(s2.queries == queries_view(p0, old(self).gqueries@));
+            assert(s3.queries[q] == crate::ports::kad::query_log::fresh_query(kind, required));
+            assert(s4.queries == s2.queries.insert(q, mq)) by {
+                assert(s3.queries.insert(q, mq) =~= s2.queries.insert(q, mq));
+            }
+            assert(s4.next_query == q + 1);
+            assert(s4.table == table_of(nt, self.kbuckets));
+            assert(self.node_view().queries == s4.queries);
+            assert(self.node_view().table == s4.table);
+            assert(self.node_view() == s4);
         }
     }
 
@@ -1648,6 +1957,7 @@ where
             gl::lemma_local_seg(self.gcfg@, self.gid(), log0, self.gnow@, fs, step);
         }
         self.glog = Ghost(gl::local_seg(log0, self.gnow@, fs, step));
+        let ghost old_exp = record.expires; // [port, K3, I]
         // [port, K2, T3] `record.expires.or_else(|| self.record_ttl.map(|ttl| Instant::now() + ttl))` -> a `match`
         record.expires = match record.expires {
             Some(t) => Some(t),
@@ -1658,7 +1968,16 @@ where
         let ghost log1 = self.glog@; // [port, K3, I]
         let ghost t0 = self.kbuckets;
         let ghost v1 = self.node_view();
+        let ghost p0 = self.queries;
+        // [port, K3, I] the publication's clock reading (§1): the one the TTL `match` took, or, when the record has
+        // its own deadline and the code reads no clock, the time of the action, unknown (`unread_now`)
+        let ghost tq: nat = match (old_exp, self.record_ttl) {
+            (None, Some(ttl)) => (crate::ports::kad::view::time_of(record.expires.unwrap()) - crate::ports::kad::shims::web_time::dur_ticks(ttl)) as nat,
+            _ => unread_now(log1),
+        };
+        let ghost rv = spec::Record { expires: crate::ports::kad::view::deadline_view(record.expires), ..v1.store[kv] };
         let peers = self.kbuckets.closest_keys(&target);
+        let ghost rem = peers.remaining();
         let context = PutRecordContext::Publish;
         let info = QueryInfo::PutRecord {
             context,
@@ -1666,9 +1985,28 @@ where
             quorum,
             phase: PutRecordPhase::GetClosestPeers,
         };
+        proof {
+            lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+            assert(vstd::std_specs::iter::into_iter_remaining::<kbucket::Key<PeerId>, _>(peers) == rem);
+            assert(forall|i: int| 0 <= i < rem.len() ==> kbucket::honest_key(#[trigger] rem[i]));
+        }
         // [port, K3, I] the result is bound so that the iterator's segments can be logged before returning
         let id = self.queries.add_iter_closest(target.clone(), peers, info);
-        self.log_maint(Ghost(log1), Ghost(t0), Ghost(v1)); // [port, K3, I]
+        self.gnow = Ghost(tq); // [port, K3, I]
+        let ghost cs = self.queries.pool()[id].cands();
+        proof {
+            lemma_seeds_of(rem, self.kbuckets);
+            assert(seeds_ok(seeds_of(rem), cs, self.kbuckets));
+        }
+        let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
+        proof {
+            lemma_query_cfg(p0, self.gqueries@, self.gcfg@);
+            // the start's guard, conjunct by conjunct
+            assert(spec::quorum_ok(self.gcfg@, None, quorum.get() as nat));
+            lemma_publish_guard(v1, rv, dl, tq, match self.record_ttl { Some(ttl) => crate::ports::kad::shims::web_time::dur_ticks(ttl), None => 0 });
+        }
+        self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
+            Ghost(spec::QueryKind::Put { record: rv, targets: None }), Ghost(quorum.get() as nat), Ghost(seeds)); // [port, K3, I]
         Ok(id)
     }
 
@@ -1692,9 +2030,15 @@ where
     pub fn put_record_to<I>(&mut self, mut record: Record, peers: I, quorum: Quorum) -> (r: QueryId)
     where
         I: ExactSizeIterator<Item = PeerId>,
-        requires old(self).wf(), // [port, K2] contract
-        ensures self.wf(),
+        requires // [port, K3] contract
+            old(self).inv(),
+            // KG21 (KAD-03, failure-log #16): the destinations are distinct peers
+            vstd::std_specs::iter::into_iter_remaining::<PeerId, I>(peers).no_duplicates(),
+        ensures self.inv(),
     {
+        self.catch_up(); // [port, K3, I]
+        let ghost ps = vstd::std_specs::iter::into_iter_remaining::<PeerId, I>(peers);
+        proof { crate::ports::kad::shims::std_specs::axiom_exact_len(peers); }
         // [port, K2, T9-call] `peers.len()` -> `exact_size_len(&peers)`, twice
         let quorum = if crate::ports::kad::shims::std_specs::exact_size_len(&peers) > 0 {
             quorum.eval(NonZeroUsize::new(crate::ports::kad::shims::std_specs::exact_size_len(&peers)).expect("> 0"))
@@ -1710,6 +2054,14 @@ where
             None => match self.record_ttl { Some(ttl) => Some(Instant::now() + ttl), None => None },
         };
         let context = PutRecordContext::Custom;
+        // [port, K3, I] the record as the spec's: a record the application hands over, which the node originates
+        // (failure-log #17)
+        let ghost rv = record_view(record, (crate::ports::kad::view::deadline_view(record.expires), 0nat));
+        let ghost targets = ps.map_values(|p: PeerId| peer_rank(p)).to_set();
+        let ghost log1 = self.glog@;
+        let ghost t0 = self.kbuckets;
+        let ghost v1 = self.node_view();
+        let ghost p0 = self.queries;
         let info = QueryInfo::PutRecord {
             context,
             record,
@@ -1719,7 +2071,17 @@ where
                 get_closest_peers_stats: QueryStats::empty(),
             },
         };
-        self.queries.add_fixed(peers, info)
+        proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); }
+        // [port, K3, I] the result is bound so that the start can be logged before returning
+        let id = self.queries.add_fixed(peers, info);
+        proof {
+            assert(acks_of(self.queries.pool()[id].spec_info()) =~= Set::<spec::PeerId>::empty());
+            lemma_targets_len(ps); // KG21
+        }
+        self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
+            Ghost(spec::QueryKind::Put { record: rv, targets: Some(targets) }), Ghost(quorum.get() as nat),
+            Ghost(Seq::<spec::PeerId>::empty())); // [port, K3, I]
+        id
     }
 
     /// Removes the record with the given key from _local_ storage,
@@ -1918,15 +2280,30 @@ where
         let ghost log1 = self.glog@; // [port, K3, I]
         let ghost t0 = self.kbuckets;
         let ghost v1 = self.node_view();
+        let ghost p0 = self.queries;
         let peers = self.kbuckets.closest_keys(&target);
+        let ghost rem = peers.remaining();
         let context = AddProviderContext::Publish;
         let info = QueryInfo::AddProvider {
             context,
             key,
             phase: AddProviderPhase::GetClosestPeers,
         };
+        proof {
+            lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+            assert(vstd::std_specs::iter::into_iter_remaining::<kbucket::Key<PeerId>, _>(peers) == rem);
+            assert(forall|i: int| 0 <= i < rem.len() ==> kbucket::honest_key(#[trigger] rem[i]));
+        }
         let id = self.queries.add_iter_closest(target.clone(), peers, info);
-        self.log_maint(Ghost(log1), Ghost(t0), Ghost(v1)); // [port, K3, I]
+        // [port, K3, I] the publication's lookup: `StartQuery(FindNode)` and its seeds
+        let ghost cs = self.queries.pool()[id].cands();
+        proof {
+            lemma_seeds_of(rem, self.kbuckets);
+            assert(seeds_ok(seeds_of(rem), cs, self.kbuckets));
+        }
+        let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
+        self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
+            Ghost(spec::QueryKind::FindNode { key: kv }), Ghost(0), Ghost(seeds));
         Ok(id)
     }
 
@@ -3904,12 +4281,17 @@ pub enum Quorum {
 
 impl Quorum {
     /// Evaluate the quorum w.r.t a given total (number of peers).
-    fn eval(&self, total: NonZeroUsize) -> NonZeroUsize {
+    fn eval(&self, total: NonZeroUsize) -> (r: NonZeroUsize)
+        ensures 1 <= r.get() <= total.get(), // [port, K3] contract
+    {
+        proof { vstd::std_specs::nonzero::axiom_nonzero_is_not_zero(total); }
         match self {
             Quorum::One => NonZeroUsize::new(1).expect("1 != 0"),
             Quorum::Majority => NonZeroUsize::new(total.get() / 2 + 1).expect("n + 1 != 0"),
             Quorum::All => total,
-            Quorum::N(n) => NonZeroUsize::min(total, *n),
+            // [port, K3, T9-call] `NonZeroUsize::min(total, *n)` -> `nonzero_min(total, *n)` (vstd specifies no `Ord` for
+            // `NonZero`)
+            Quorum::N(n) => crate::ports::kad::shims::std_specs::nonzero_min(total, *n),
         }
     }
 }

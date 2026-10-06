@@ -308,6 +308,22 @@ pub proof fn axiom_high_bits_clear(d: Distance, j: nat)
     ensures !dist_bit(d, j),
 { admit(); }
 
+/// [port, K3] A key whose bytes are its peer's hash (every key the behaviour builds from a peer is `Key::from(peer)`).
+pub uninterp spec fn honest_key<TKey>(k: TKey) -> bool;
+
+/// [port, K3] For peer keys, honesty is the hash of the preimage.
+pub broadcast proof fn axiom_honest_key(k: Key<PeerId>)
+    ensures #[trigger] honest_key(k) <==> k.spec_bytes() == kb_of(peer_bytes(k.spec_preimage())),
+{ admit(); }
+
+/// [port, K3] The hashed bytes a target converts into (`Into<KeyBytes>`).
+pub uninterp spec fn into_kb<T>(t: T) -> KeyBytes;
+
+/// [port, K3] A key converts into its hashed bytes (`From<Key<T>> for KeyBytes`).
+pub broadcast proof fn axiom_into_kb_key<T>(k: Key<T>)
+    ensures #[trigger] into_kb(k) == k.spec_bytes(),
+{ admit(); }
+
 /// [port, K3] Trusted (a `U256` is below 2^256): the integer logarithm of a distance is below 256.
 pub proof fn axiom_log2_bound(d: Distance)
     ensures log2(dist_val(d)) < 256,

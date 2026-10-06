@@ -91,6 +91,9 @@ mean the defect is absent.
 - **Private fix / observed result:** deduplicate destinations before computing quorum and reuse that
   buffer for the iterator. The witness has `required=1` and `quorum_all_succeeded=true`.
   Ordinary replication-factor quorum semantics are intentionally unchanged.
+- **Verifier confirmation (K3):** the refinement proof of `put_record_to` fails on `StartQuery(Put)`'s
+  `quorum_ok` (the required count over the distinct targets), and closes when the destinations are distinct
+  ([failure-log](failure-log.md) #16); gate KG21.
 
 ### KAD-04 — Maintenance acts on obsolete record/provider snapshots
 

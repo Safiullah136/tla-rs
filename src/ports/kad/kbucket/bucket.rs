@@ -442,6 +442,7 @@ where
     /// If a pending node has been inserted, its key is returned together with
     /// the node that was replaced. `None` indicates that the nodes in the
     /// bucket remained unchanged.
+    #[verifier::spinoff_prover] // [port, K3] a separate solver: the proof is near the limit in the module's shared one
     pub(crate) fn apply_pending(&mut self) -> (r: Option<AppliedPending<TKey, TVal>>)
         requires old(self).wf(), // [port, K2] contract
         ensures

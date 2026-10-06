@@ -194,7 +194,10 @@ pub proof fn lemma_node_life(c: Config, now: nat, s: Node, s2: Node, recv: Optio
         },
         Step::StartQuery { kind, required } => {
             if let QueryKind::Put { record, .. } = kind {
-                if !(s.store.contains_key(record.key) && s.store[record.key] == record) {
+                if s.store.contains_key(record.key) && record == (Record { expires: record.expires, ..s.store[record.key] })
+                    && no_later(record.expires, s.store[record.key].expires) {
+                    assert(rec_ok(c, s.store[record.key]));
+                } else if !(record.origin == record.expires && record.hops == 0) {
                     let q0 = choose|q0: QueryId| #[trigger] s.queries.contains_key(q0) && s.queries[q0].found.contains(record);
                     let i = choose|i: int| 0 <= i < s.queries[q0].found.len() && s.queries[q0].found[i] == record;
                     assert(rec_ok(c, s.queries[q0].found[i]));
