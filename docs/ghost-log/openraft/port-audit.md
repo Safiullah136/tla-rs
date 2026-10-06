@@ -409,7 +409,7 @@ region verifies with 0 errors again.
 
 ### 10.1 The Engine invariant and the boundary rows (2026-10-06, later)
 
-**State: 680 verified, 40 obligations at 63 sites** (branch `openraft-o3`, WIP commits). The ledger's
+**State: 690 verified, 34 obligations at 49 sites** (after TO4 and the first preservation proofs, below; the figures at the end of the first pass were 680 / 40 / 63) (branch `openraft-o3`, WIP commits). The ledger's
 O3 lines: 265+ contract lines (`requires`/`ensures`/spec fns), 44+ T3 rewrites for the proofs, 22 T16 lines, 7 debug
 checks made unconditional, 5 host-contract checks, 2 trusted residues.
 
@@ -489,3 +489,37 @@ permutation of ids (1); (f) three resource limits (`Engine::append_entries`, the
 **Next.** TO4 for the carrier handles; `ensures self.wf()` on the Engine's entry points with the preservation proofs
 (the become-leader chain first); `Membership::wf` (voters ⊆ nodes, one configuration) as a `RaftState::wf` clause with
 the payload K row; `LogIdList::at_spec` and `purge`'s postconditions; the rlimit splits.
+
+**TO4 (2026-10-06, later): the carrier's handles built at the use site.** `scripts/port_openraft_carrier.py` (label `TO4`):
+`Engine::try_leader_handler` and the carrier's `ensure_leader_handler`/`ensure_writable_leader_handler` return the *check*
+(`Result<(), ForwardToLeader>`, with `ensures self.engine == old(self).engine, r is Ok ==> leader is Some && no transfer`),
+and every former `let mut lh = …?` site builds `LeaderHandler { config: &mut self.engine.config, leader: match
+self.engine.leader.as_mut() { Some(x) => &mut **x, None => unreachable }, state: …, output: … }` as a literal (the
+replication handler likewise); `append_membership` reads the barrier through shared references. The handler functions the
+carrier calls carry frames (`is_lease_valid`, `get_read_log_id`, `send_heartbeat`, `heartbeat_is_allowed`,
+`quorum_activity_age`). All seven carrier handle sites are discharged. In the TO3 getter arguments the leader is passed as
+`&mut **x` through the box (an implicit `Box` deref lost the contract).
+
+**Preservation, first proofs.** `update_vote` ensures `r is Ok ==> state.wf()`: the accepted IO's vote stays at most the
+new vote (`lemma_ref_vote_le_trans`), reflexivity for the freshly accepted IO (`lemma_ref_vote_refl`), the log's last
+leader at most the new vote (`lemma_ref_vote_ge_leader` + `lemma_leader_id_ge_trans`); all three lemmas are *proved* from
+the lexicographic specifications (`group_laws_cmp`), not trusted. `update_internal_server_state`, `become_leader`,
+`become_following` ensure `state.wf()`; `leader_append_entries` ensures `state.wf()` and `leader.last_log_id ==
+state.log_ids.last_spec()`; `Engine::lemma_leader_append_ok` gives the leader's append preconditions from the invariants
+(used by the carrier's `write_entries` and by `become_leader`). `LogIdList::append`/`extend`/`extend_from_same_leader` and
+`RaftState::extend_log_ids*` now require and ensure `wf` with strictly ascending indices (`push_key_log_id`'s ensures:
+the key ids stay ascending; `clid_ok` gained `order_antisym` and `order_eq_is_eq`, proved for the adv mode).
+`new_leader` says what it builds; `assign_log_ids` gives the last index when the range fits.
+
+**K row: the log index does not saturate.** `next_index_spec` saturates at `u64::MAX`, so a leader's append cannot be
+shown to continue the log at the top of the index range. `RaftState::has_room` (two indices of room) is required at every
+Engine entry point and carrier method; the leader's append requires that the batch fits
+(`next_index + payloads.len() <= u64::MAX`; the carrier's `write_entries` states it); the AppendEntries request spec
+`append_request_ok` requires consecutive indices below `u64::MAX`.
+
+Open now (34): the Engine's `ensures self.wf()` (re-entries: `elect` from `pre_elect`/`handle_pre_vote_resp`,
+`establish_leader` from `handle_vote_resp` — a member B row to add there, `try_purge_log`, the carrier's
+`handle_tick`), the install-snapshot chain (5), the replication handler's progress-order and membership rows (8), the
+log handler's purge rows (3), `update_clock`, the lease interval, `last_two_memberships`, `initialize`'s state invariant,
+`ensure_log_consecutive`'s row, and six resource limits (`LogIdList::append`/`extend`, `leader_append_entries`,
+`Engine::append_entries`, the following handler's two) to split.

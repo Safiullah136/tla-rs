@@ -38,8 +38,8 @@ GETTERS = {
     "LeaderHandler": {"replication_handler": ("ReplicationHandler", ["config", "leader", "state", "output"])},
     "ReplicationHandler": {"log_handler": ("LogHandler", ["config", "state", "output"])},
     "VoteHandler": {"server_state_handler": ("ServerStateHandler", ["&*config", "state"]),
-                    "replication_handler": ("ReplicationHandler", ["config", "leader.as_mut().unwrap_glue()", "state", "output"]),
-                    "leader_handler": ("LeaderHandler", ["config", "leader.as_mut().unwrap_glue()", "state", "output"])},
+                    "replication_handler": ("ReplicationHandler", ["config", "(match leader.as_mut() { Some(x) => &mut **x, None => { crate::ports::openraft::shims::verus_glue::unreachable!(\"There is no leader\"); } })", "state", "output"]),
+                    "leader_handler": ("LeaderHandler", ["config", "(match leader.as_mut() { Some(x) => &mut **x, None => { crate::ports::openraft::shims::verus_glue::unreachable!(\"There is no leader\"); } })", "state", "output"])},
 }
 
 LABEL = "TO3 (handler borrow: method -> associated function over the Engine's fields)"
@@ -237,7 +237,7 @@ CARRIER_RULES = [
     (re.compile(r"self\.engine\.vote_handler\(\)\.update_vote\("),
      lambda m: "VoteHandler::update_vote(&mut self.engine.config, &mut self.engine.state, &mut self.engine.output, &mut self.engine.leader, &mut self.engine.candidate, &mut self.engine.pre_candidate, "),
     (re.compile(r"self\.engine\.replication_handler\(\)\.update_local_progress\("),
-     lambda m: "{ let mut rh = self.engine.replication_handler(); ReplicationHandler::update_local_progress(" + carrier_args('rh', 'ReplicationHandler') + ", "),
+     lambda m: "{ let mut rh = ReplicationHandler { config: &mut self.engine.config, leader: match self.engine.leader.as_mut() { Some(x) => &mut **x, None => { crate::ports::openraft::shims::verus_glue::unreachable!(\"There is no leader\"); } }, state: &mut self.engine.state, output: &mut self.engine.output }; ReplicationHandler::update_local_progress(" + carrier_args('rh', 'ReplicationHandler') + ", "),   # [TO4]
     (re.compile(r"^(\s*)let lh = (self\.engine\.try_leader_handler\(\)\?|self\.ensure_leader_handler\(\)\?);", re.M), lambda m: f"{m.group(1)}let mut lh = {m.group(2)};"),
 ]
 

@@ -462,6 +462,18 @@ pub open spec fn clid_ok<CLID: crate::ports::openraft::vote::RaftCommittedLeader
     &&& <CLID as vstd::std_specs::cmp::OrdSpec>::obeys_cmp_spec()
     &&& eq_is_structural::<CLID>()
     &&& order_reflexive::<CLID>()
+    &&& order_antisym::<CLID>()
+    &&& order_eq_is_eq::<CLID>()
+}
+
+/// A greater-than one way is a less-than the other way.
+pub open spec fn order_antisym<T: PartialOrd>() -> bool {
+    forall|a: T, b: T| (#[trigger] <T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Greater)) == (<T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &a) == Some(core::cmp::Ordering::Less))
+}
+
+/// Comparing equal is being equal.
+pub open spec fn order_eq_is_eq<T: PartialOrd>() -> bool {
+    forall|a: T, b: T| (#[trigger] <T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Equal)) == (a == b)
 }
 
 /// The accepted IO's vote does not go backwards (`RaftState::accept_log_io`'s run-time check).
@@ -487,6 +499,8 @@ pub proof fn lemma_clid_ok_adv()
 {
     assert forall|a: LeaderIdOf, b: LeaderIdOf| #[trigger] <LeaderIdOf as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&a, &b) == (a == b) by {}
     assert forall|a: LeaderIdOf| #[trigger] <LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &a) == Some(core::cmp::Ordering::Equal) by {}
+    assert forall|a: LeaderIdOf, b: LeaderIdOf| (#[trigger] <LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Greater)) == (<LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &a) == Some(core::cmp::Ordering::Less)) by { broadcast use vstd::laws_cmp::group_laws_cmp; }
+    assert forall|a: LeaderIdOf, b: LeaderIdOf| (#[trigger] <LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Equal)) == (a == b) by { broadcast use vstd::laws_cmp::group_laws_cmp; }
     assert forall|a: LogIdOf, b: LogIdOf| #[trigger] <LogIdOf as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&a, &b) == (a == b) by {}
     assert forall|a: Option<LogIdOf>, b: Option<LogIdOf>| #[trigger] <Option<LogIdOf> as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&a, &b) == (a == b) by {}
 }
@@ -521,6 +535,28 @@ pub proof fn lemma_ref_vote_ge_leader(a: LeaderIdOf, ac: bool, b: LeaderIdOf, bc
         crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(a, ac, b, bc) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal)
             ==> <LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal),
 {
+}
+
+/// The vote order is transitive through a greater-or-equal step, and reflexive (the type configuration's
+/// lexicographic order over u64; proved from the specifications).
+pub proof fn lemma_ref_vote_le_trans(a: LeaderIdOf, ac: bool, b: LeaderIdOf, bc: bool, c: LeaderIdOf, cc: bool)
+    ensures is_le(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(a, ac, b, bc)) && is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(c, cc, b, bc)) ==> is_le(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(a, ac, c, cc)),
+{
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+}
+
+pub proof fn lemma_ref_vote_refl(a: LeaderIdOf, ac: bool)
+    ensures crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(a, ac, a, ac) == Some(core::cmp::Ordering::Equal),
+{
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+}
+
+/// The leader-id order is transitive through greater-or-equal steps.
+pub proof fn lemma_leader_id_ge_trans(a: LeaderIdOf, b: LeaderIdOf, c: LeaderIdOf)
+    ensures is_ge(<LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b)) && is_ge(<LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &c))
+        ==> is_ge(<LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &c)),
+{
+    broadcast use vstd::laws_cmp::group_laws_cmp;
 }
 
 /// Shorthands over a comparison result.

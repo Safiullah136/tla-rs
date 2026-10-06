@@ -338,8 +338,8 @@ impl RaftState
     ///
     /// The log ids in the input has to be continuous.
     pub(crate) fn extend_log_ids_from_same_leader(&mut self, new_log_ids: LeaderLogIds<CommittedLeaderIdOf>)
-        requires new_log_ids.first <= new_log_ids.last, match self.log_ids.last_spec() { None => true, Some(l) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::LogId { leader_id: new_log_ids.committed_leader_id, index: new_log_ids.first }, &l) == Some(core::cmp::Ordering::Greater) },
-        ensures self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state,
+        requires self.log_ids.wf(), match self.log_ids.last_spec() { None => true, Some(l) => l.index < new_log_ids.first }, new_log_ids.first <= new_log_ids.last, match self.log_ids.last_spec() { None => true, Some(l) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::LogId { leader_id: new_log_ids.committed_leader_id, index: new_log_ids.first }, &l) == Some(core::cmp::Ordering::Greater) },
+        ensures self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.log_ids.wf(), self.log_ids.last_spec() == Some(crate::ports::openraft::log_id::LogId { leader_id: new_log_ids.committed_leader_id, index: new_log_ids.last })
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         self.log_ids.extend_from_same_leader(new_log_ids)
@@ -348,8 +348,11 @@ impl RaftState
     pub(crate) fn extend_log_ids<LID>(&mut self, new_log_id: Vec<LID>)
     where LID: RaftLogId<CommittedLeaderId = CommittedLeaderIdOf>
         requires
+            self.log_ids.wf(), new_log_id.len() > 0 ==> match self.log_ids.last_spec() { None => true, Some(l) => l.index < crate::ports::openraft::log_id::log_id_of(new_log_id[0]).index },
+            forall|i: int| 0 < i < new_log_id.len() ==> crate::ports::openraft::log_id::log_id_of(#[trigger] new_log_id[i - 1]).index < crate::ports::openraft::log_id::log_id_of(new_log_id[i]).index,
             new_log_id.len() > 0 ==> match self.log_ids.last_spec() { None => true, Some(l) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::log_id_of(new_log_id[0]), &l) == Some(core::cmp::Ordering::Greater) },
             forall|i: int| 0 < i < new_log_id.len() ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::log_id_of(#[trigger] new_log_id[i]), &crate::ports::openraft::log_id::log_id_of(new_log_id[i - 1])) == Some(core::cmp::Ordering::Greater),
+        ensures self.log_ids.wf(), self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.purge_upto == old(self).purge_upto, self.snapshot_meta == old(self).snapshot_meta
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         self.log_ids.extend(new_log_id)
@@ -538,9 +541,9 @@ impl RaftState
     /// vote.
     /// A Leader established with election using the state in `Engine.candidate`.
     #[verifier::spinoff_prover]
-    pub(crate) fn new_leader(&mut self) -> Leader<LeaderQuorumSet>
+    pub(crate) fn new_leader(&mut self) -> (r: Leader<LeaderQuorumSet>)
         requires self.log_ids.wf(), match self.log_ids.last_spec() { None => true, Some(l) => <CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.vote.data.leader_id), &l.leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },
-        ensures *self == *old(self),
+        ensures *self == *old(self), r.wf(), r.transfer_to is None, r.committed_vote.leader_id == self.vote.data.leader_id, r.last_log_id == self.log_ids.last_spec()
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         let em = self.membership_state.effective().membership();
@@ -625,6 +628,11 @@ impl RaftState
 
     pub open spec fn is_leader_spec(&self, id: crate::ports::openraft::type_config::alias::NodeIdOf) -> bool {
         self.is_leading_spec(id) && self.vote.data.committed
+    }
+
+    /// [K row] the log index does not saturate: two indices of room before `u64::MAX` (an appended batch is bounded separately)
+    pub open spec fn has_room(&self) -> bool {
+        match self.log_ids.last_spec() { None => true, Some(l) => l.index as int + 2 <= u64::MAX as int }
     }
 
     pub open spec fn commit_ok(&self, committed: Option<LogIdOf>) -> bool {

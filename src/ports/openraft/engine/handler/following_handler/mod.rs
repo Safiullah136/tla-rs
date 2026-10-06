@@ -175,8 +175,9 @@ impl FollowingHandler<'_>
     #[verifier::loop_isolation(false)]
     pub(crate) fn do_append_entries(leader_vote: &CommittedVoteOf, config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>)
         requires
-            entries.len() > 0,
+            entries.len() > 0, state.wf(),
             // [B row] the batch continues the local log: consecutive after it, ascending, every entry above the effective membership entry
+            forall|i: int| 0 < i < entries.len() ==> (#[trigger] entries[i]).log_id_spec().index == entries[i - 1].log_id_spec().index + 1,
             entries[0].log_id_spec().index == <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&state.log_ids.last_spec()),
             state.append_ok(entries[0].log_id_spec()),
             forall|i: int| 0 < i < entries.len() ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(#[trigger] entries[i]).log_id_spec(), &entries[i - 1].log_id_spec()) == Some(core::cmp::Ordering::Greater),

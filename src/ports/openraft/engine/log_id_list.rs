@@ -64,8 +64,9 @@ where CLID: RaftCommittedLeaderId
     /// The binary search guarantees logs are processed in non-decreasing index order,
     /// so we can simply replace when we see the same leader again.
     fn push_key_log_id(res: &mut Vec<LogId<CLID>>, log_id: LogId<CLID>)
-        requires crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), res.len() > 0 ==> <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&log_id, &res[res.len() - 1]) == Some(core::cmp::Ordering::Greater),
+        requires forall|i: int| 0 <= i < res.len() - 1 ==> <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&res[i], &res[i + 1]) == Some(core::cmp::Ordering::Less) && #[trigger] res[i].index < res[i + 1].index, res.len() > 0 ==> res[res.len() - 1].index < log_id.index, crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), res.len() > 0 ==> <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&log_id, &res[res.len() - 1]) == Some(core::cmp::Ordering::Greater),
         ensures res.len() > 0, res[res.len() - 1] == log_id,
+            forall|i: int| 0 <= i < res.len() - 1 ==> <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&res[i], &res[i + 1]) == Some(core::cmp::Ordering::Less) && #[trigger] res[i].index < res[i + 1].index,
     {
         let n = res.len();
         if n > 0 {
@@ -77,6 +78,7 @@ where CLID: RaftCommittedLeaderId
                 log_id.index(),
                 res[n - 1].index()
             );
+            proof { if n >= 2 { assert(<LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&res[n - 2], &log_id) == Some(core::cmp::Ordering::Less)); } }   // [O3] the previous key stays below the replaced last
             res.set(n - 1, log_id);
             return;
         }
@@ -115,7 +117,8 @@ where CLID: RaftCommittedLeaderId
     ///
     /// The log ids in the input have to be continuous.
     pub(crate) fn extend_from_same_leader(&mut self, new_ids: LeaderLogIds<CLID>)
-        requires crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), new_ids.first <= new_ids.last, match self.last_spec() { None => true, Some(l) => <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&LogId { leader_id: new_ids.committed_leader_id, index: new_ids.first }, &l) == Some(core::cmp::Ordering::Greater) },
+        requires self.wf(), match self.last_spec() { None => true, Some(l) => l.index < new_ids.first }, crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), new_ids.first <= new_ids.last, match self.last_spec() { None => true, Some(l) => <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&LogId { leader_id: new_ids.committed_leader_id, index: new_ids.first }, &l) == Some(core::cmp::Ordering::Greater) },
+        ensures self.wf(), self.last_spec() == Some(LogId { leader_id: new_ids.committed_leader_id, index: new_ids.last }), self.purged == old(self).purged
     {
         // [O2, T4] the ids of one leader are a range `[first, last]`: its first and last elements
         // (the original walked them as a double-ended iterator; empty when `first > last`)
@@ -136,14 +139,18 @@ where CLID: RaftCommittedLeaderId
     where LID: RaftLogId<CommittedLeaderId = CLID>
         requires
             crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(),
+            self.wf(), new_ids.len() > 0 ==> match self.last_spec() { None => true, Some(l) => l.index < crate::ports::openraft::log_id::log_id_of(new_ids[0]).index },
+            forall|i: int| 0 < i < new_ids.len() ==> crate::ports::openraft::log_id::log_id_of(#[trigger] new_ids[i - 1]).index < crate::ports::openraft::log_id::log_id_of(new_ids[i]).index,
             new_ids.len() > 0 ==> match self.last_spec() { None => true, Some(l) => <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::log_id_of(new_ids[0]), &l) == Some(core::cmp::Ordering::Greater) },
             forall|i: int| 0 < i < new_ids.len() ==> <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::log_id_of(#[trigger] new_ids[i]), &crate::ports::openraft::log_id::log_id_of(new_ids[i - 1])) == Some(core::cmp::Ordering::Greater),
+        ensures self.wf(), self.purged == old(self).purged, new_ids.len() > 0 ==> self.last_spec() == Some(crate::ports::openraft::log_id::log_id_of(new_ids[new_ids.len() - 1])), new_ids.len() == 0 ==> *self == *old(self)
     {
         // [O3, T3] the by-value `for` written as an index loop, so that the position carries the invariant
         for i in 0..new_ids.len()
             invariant
                 i == 0 ==> self.last_spec() == old(self).last_spec(),
                 i > 0 ==> self.last_spec() == Some(crate::ports::openraft::log_id::log_id_of(new_ids[i - 1])),
+                self.wf(), self.purged == old(self).purged,
         {
             self.append(new_ids[i].to_log_id());
         }
@@ -154,9 +161,10 @@ where CLID: RaftCommittedLeaderId
     /// With last-per-leader storage:
     /// - If same leader as the last entry, replace the last entry
     /// - If different leader, push a new entry
+    #[verifier::spinoff_prover]
     pub(crate) fn append(&mut self, new_log_id: LogId<CLID>)
-        requires crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), match self.last_spec() { None => true, Some(l) => <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&new_log_id, &l) == Some(core::cmp::Ordering::Greater) },
-        ensures self.last_spec() == Some(new_log_id), self.purged == old(self).purged, self.key_log_ids.len() > 0,
+        requires self.wf(), match self.last_spec() { None => true, Some(l) => l.index < new_log_id.index }, crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), match self.last_spec() { None => true, Some(l) => <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&new_log_id, &l) == Some(core::cmp::Ordering::Greater) },
+        ensures self.last_spec() == Some(new_log_id), self.purged == old(self).purged, self.key_log_ids.len() > 0, self.wf(),
     {
         if let Some(last) = self.last() {
             crate::ports::openraft::shims::verus_glue::debug_assert!(new_log_id > *last, "new_log_id: {}, last: {}", new_log_id, last);
