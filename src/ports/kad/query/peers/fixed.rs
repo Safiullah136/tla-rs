@@ -28,6 +28,8 @@ use crate::ports::kad::shims::fnv::FnvHashMap;
 
 use super::*;
 use vstd::prelude::*; // [port, K2]
+#[allow(unused_imports)]
+use vstd::std_specs::iter::IteratorSpec; // [port, K3]
 
 verus! { // [port, K2] the waiting counter: `-= 1` must not underflow, `+= 1` must not overflow
 
@@ -50,6 +52,9 @@ pub(crate) struct FixedPeersIter {
 
     /// The internal state of the iterator.
     state: State,
+
+    /// [port, K3, I] The peers the iterator was built with.
+    gmembers: Ghost<Set<PeerId>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -96,25 +101,41 @@ proof fn lemma_emitted(m: Map<PeerId, PeerState>, k: PeerId)
 
 impl FixedPeersIter {
     /// [port, K2] The counter of a waiting iterator is the number of peers it waits for.
+    #[verifier::prophetic] // [port, K3] the backlog is read through its prophecy
     pub(crate) closed spec fn wf(&self) -> bool {
-        match self.state {
+        &&& match self.state {
             State::Waiting { num_waiting } => num_waiting == waiting_set(self.peers@).len(),
             State::Finished => true,
         }
+        // [port, K3] every peer emitted or still in the backlog is one the iterator was built with
+        &&& forall|p: PeerId| #[trigger] self.peers@.contains_key(p) ==> self.gmembers@.contains(p)
+        &&& forall|i: int| 0 <= i < self.iter.remaining().len() ==> self.gmembers@.contains(#[trigger] self.iter.remaining()[i])
     }
+
+    /// [port, K3] The peers the iterator was built with.
+    pub(crate) closed spec fn members(&self) -> Set<PeerId> { self.gmembers@ }
 
     // [port, K2, T13-shell] the rest of `new`, after its `collect` (the generic shell is below, outside
     // `verus!`: Verus cannot translate the bound `I: IntoIterator<Item = PeerId>`)
     pub(crate) fn new_collected(peers: Vec<PeerId>, parallelism: NonZeroUsize) -> (r: Self)
-        ensures r.wf(), // [port, K2] contract
+        ensures r.wf(), r.members() == peers@.to_set(), // [port, K2] contract; [port, K3] the members
     {
         proof { assert(waiting_set(Map::<PeerId, PeerState>::empty()) =~= Set::empty()); }
+        let ghost m = peers@.to_set(); // [port, K3]
+        // [port, K3, I] the backlog is bound so that its elements can be followed into the ghost members
+        let iter = peers.into_iter();
+        proof {
+            assert forall|i: int| 0 <= i < iter.remaining().len() implies m.contains(#[trigger] iter.remaining()[i]) by {
+                assert(iter.remaining()[i] == peers@[i]);
+            }
+        }
 
         Self {
             parallelism,
             peers: FnvHashMap::default(),
-            iter: peers.into_iter(),
+            iter,
             state: State::Waiting { num_waiting: 0 },
+            gmembers: Ghost(m), // [port, K3, I]
         }
     }
 
@@ -130,7 +151,7 @@ impl FixedPeersIter {
     /// calling this function has no effect and `false` is returned.
     pub(crate) fn on_success(&mut self, peer: &PeerId) -> bool
         requires old(self).wf(), // [port, K2] contract
-        ensures self.wf(),
+        ensures self.wf(), self.members() == old(self).members(), // [port, K3]
     {
         let ghost before = self.peers@; // [port, K2]
         // [port, T3-edition] let chain (edition 2024) -> nested `if`, same evaluation order
@@ -158,7 +179,7 @@ impl FixedPeersIter {
     /// calling this function has no effect and `false` is returned.
     pub(crate) fn on_failure(&mut self, peer: &PeerId) -> bool
         requires old(self).wf(), // [port, K2] contract
-        ensures self.wf(),
+        ensures self.wf(), self.members() == old(self).members(), // [port, K3]
     {
         let ghost before = self.peers@; // [port, K2]
         // [port, T3-edition] let chain (edition 2024) -> nested `if`, same evaluation order
@@ -188,7 +209,11 @@ impl FixedPeersIter {
     #[verifier::exec_allows_no_decreases_clause] // [port, K2] the backlog shrinks, unmeasured here
     pub(crate) fn next(&mut self) -> (r: PeersIterState<'_>)
         requires old(self).wf(), // [port, K2] contract
-        ensures self.wf(),
+        ensures
+            self.wf(),
+            // [port, K3] contract: a peer emitted is one the iterator was built with
+            self.members() == old(self).members(),
+            r matches PeersIterState::Waiting(Some(c)) ==> (c matches std::borrow::Cow::Owned(p) && self.members().contains(p)),
     {
         let ghost before = self.peers@; // [port, K2]
         match &mut self.state {
@@ -203,7 +228,12 @@ impl FixedPeersIter {
                         *num_waiting < self.parallelism.get(),
                         *num_waiting == waiting_set(before).len(),
                         self.peers@ == before,
+                        // [port, K3]
+                        self.gmembers == old(self).gmembers,
+                        forall|p: PeerId| #[trigger] self.peers@.contains_key(p) ==> self.gmembers@.contains(p),
+                        forall|i: int| 0 <= i < self.iter.remaining().len() ==> self.gmembers@.contains(#[trigger] self.iter.remaining()[i]),
                 {
+                    let ghost rem = self.iter.remaining(); // [port, K3]
                     match self.iter.next() {
                         // [port, K2, T3] the exit arm's body moves below the loop, reached by `break`
                         // (same path; the loop no longer assigns `self.state`, which it borrows)
