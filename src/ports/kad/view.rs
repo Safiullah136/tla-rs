@@ -46,8 +46,8 @@ pub uninterp spec fn model_n() -> nat;
 pub uninterp spec fn model_servers() -> Set<spec::PeerId>;
 pub uninterp spec fn ticks_per_sec() -> nat;
 
-pub open spec fn model_config(replication: nat) -> spec::Config {
-    spec::Config { n: model_n(), replication, granularity: ticks_per_sec(), delta: None, servers: model_servers() }
+pub open spec fn model_config(replication: nat, bucket_size: nat) -> spec::Config {
+    spec::Config { n: model_n(), replication, bucket_size, granularity: ticks_per_sec(), delta: None, servers: model_servers() }
 }
 
 /// Trusted (KG1): a peer's key bytes belong to that peer.

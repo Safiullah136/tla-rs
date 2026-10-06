@@ -235,7 +235,7 @@ where
             old(self).0.bucket.view_b().entries.contains_key(key_rank(*old(self).0.key)),
         ensures
             *final(self).0.key == *old(self).0.key,
-            final(self).0.bucket.wf(),
+            final(self).0.bucket.wf(), final(self).0.bucket.cap() == old(self).0.bucket.cap(),
             final(self).0.bucket.view_b().entries
                 == old(self).0.bucket.view_b().entries.insert(key_rank(*old(self).0.key), status == NodeStatus::Connected),
             final(self).0.bucket.view_b().pending == (if old(self).0.bucket.ranks()[0] == key_rank(*old(self).0.key)
@@ -252,7 +252,7 @@ where
             self.0.bucket.wf(),
             self.0.bucket.view_b().entries.contains_key(key_rank(*self.0.key)),
         ensures
-            final(self.0.bucket).wf(),
+            final(self.0.bucket).wf(), final(self.0.bucket).cap() == old(self.0.bucket).cap(),
             final(self.0.bucket).view_b() == (crate::protocol::Kademlia::types::Bucket {
                 entries: old(self.0.bucket).view_b().entries.remove(key_rank(*self.0.key)), ..old(self.0.bucket).view_b() }),
             key_rank(r.node.key) == key_rank(*self.0.key),
@@ -306,7 +306,7 @@ where
         requires self.0.bucket.wf(), // [port, K3] contract
         ensures
             *r.0.key == *self.0.key,
-            r.0.bucket.wf(),
+            r.0.bucket.wf(), r.0.bucket.cap() == old(self.0.bucket).cap(),
             r.0.bucket.view_b() == (crate::protocol::Kademlia::types::Bucket {
                 pending: match old(self.0.bucket).view_b().pending {
                     Some(pe) => Some(crate::protocol::Kademlia::types::PendingEntry { connected: status == NodeStatus::Connected, ..pe }),
@@ -325,7 +325,7 @@ where
             self.0.bucket.wf(),
             self.0.bucket.view_b().pending matches Some(pe) && pe.peer == key_rank(*self.0.key),
         ensures
-            final(self.0.bucket).wf(),
+            final(self.0.bucket).wf(), final(self.0.bucket).cap() == old(self.0.bucket).cap(),
             final(self.0.bucket).view_b() == (crate::protocol::Kademlia::types::Bucket { pending: None, ..old(self.0.bucket).view_b() }),
             key_rank(r.node.key) == key_rank(*self.0.key),
             old(self.0.bucket).view_b().pending matches Some(pe) && (r.status == NodeStatus::Connected) == pe.connected,

@@ -231,6 +231,8 @@ impl<TKey, TVal> KBucket<TKey, TVal> {
     /// [port, K2] The number of nodes, the capacity, and the status of a position, for contracts.
     pub(crate) closed spec fn num_nodes(&self) -> nat { self.nodes@.len() }
     pub(crate) closed spec fn cap(&self) -> nat { self.capacity as nat }
+    /// [port, K3] The bucket has room for another node.
+    pub(crate) open spec fn has_room(&self) -> bool { self.num_nodes() < self.cap() }
     pub(crate) closed spec fn status_at(&self, pos: Position) -> NodeStatus {
         if (self.first_connected_pos matches Some(i) && pos.0 >= i) { NodeStatus::Connected } else { NodeStatus::Disconnected }
     }
@@ -268,6 +270,22 @@ impl<TKey, TVal> KBucket<TKey, TVal> {
     pub(crate) proof fn lemma_view_dom(&self, r: nat)
         ensures self.view_b().entries.contains_key(r) <==> self.ranks().contains(r),
     {
+    }
+
+    /// [port, K3] The pending candidate is not an entry.
+    pub(crate) proof fn lemma_pending_fresh(&self)
+        requires self.wf(),
+        ensures self.view_b().pending matches Some(pe) ==> !self.view_b().entries.contains_key(pe.peer),
+    {
+    }
+
+    /// [port, K3] The spec's bucket has as many entries as the bucket.
+    pub(crate) proof fn lemma_view_len(&self)
+        requires self.wf(),
+        ensures self.view_b().entries.dom().len() == self.num_nodes(),
+    {
+        self.ranks().unique_seq_to_set();
+        assert(self.view_b().entries.dom() =~= self.ranks().to_set());
     }
 }
 
@@ -361,7 +379,7 @@ where
     /// Creates a new `KBucket` with the given configuration.
     pub(crate) fn new(config: KBucketConfig) -> (r: Self)
         requires config.wf(), // [port, K2] contract
-        ensures r.wf(), r.view_b() == crate::protocol::Kademlia::routing::empty_bucket(), // [port, K3]
+        ensures r.wf(), r.view_b() == crate::protocol::Kademlia::routing::empty_bucket(), r.cap() == config.spec_bucket_size(), // [port, K3]
     {
         // [port, K3, I] the value is bound so that the proof below can follow it
         let r = KBucket {
@@ -424,7 +442,7 @@ where
     pub(crate) fn apply_pending(&mut self) -> (r: Option<AppliedPending<TKey, TVal>>)
         requires old(self).wf(), // [port, K2] contract
         ensures
-            self.wf(),
+            self.wf(), self.cap() == old(self).cap(), // [port, K3]
             // [port, K3] contract: the effect on the spec's bucket
             pending_applied(old(self).view_b(), self.view_b(), self.spec_gnow(), old(self).num_nodes() < old(self).cap(), r),
     {
@@ -572,7 +590,7 @@ where
     pub(crate) fn update_pending(&mut self, status: NodeStatus)
         requires old(self).wf(), // [port, K2] contract
         ensures
-            self.wf(),
+            self.wf(), self.cap() == old(self).cap(), // [port, K3]
             self.view_b() == (crate::protocol::Kademlia::types::Bucket { // [port, K3] contract
                 pending: match old(self).view_b().pending {
                     Some(pe) => Some(crate::protocol::Kademlia::types::PendingEntry { connected: status == NodeStatus::Connected, ..pe }),
@@ -588,7 +606,7 @@ where
     pub(crate) fn remove_pending(&mut self) -> (r: Option<PendingNode<TKey, TVal>>)
         requires old(self).wf(), // [port, K2] contract
         ensures
-            self.wf(),
+            self.wf(), self.cap() == old(self).cap(), // [port, K3]
             self.view_b() == (crate::protocol::Kademlia::types::Bucket { pending: None, ..old(self).view_b() }), // [port, K3]
             r is Some <==> old(self).view_b().pending is Some,
             r matches Some(p) ==> (old(self).view_b().pending matches Some(pe) && key_rank(p.spec_node().key) == pe.peer
@@ -602,7 +620,7 @@ where
     pub(crate) fn update(&mut self, key: &TKey, status: NodeStatus)
         requires old(self).wf(), // [port, K2] contract
         ensures
-            self.wf(),
+            self.wf(), self.cap() == old(self).cap(), // [port, K3]
             // [port, K3] contract: the entry takes the new status; the pending candidate is dropped when the
             // least-recently connected entry reconnects
             old(self).view_b().entries.contains_key(key_rank(*key)) ==> {

@@ -1,6 +1,6 @@
 //! [K0b] The routing table (docs/ghost-log/libp2p/roadmap.md §3.2, `survey.md` §3 R1–R4).
 //!
-//! A bucket holds at most `k` entries (the replication parameter) with their connection status,
+//! A bucket holds at most `k` entries (`bucket_size`, failure-log #8) with their connection status,
 //! and at most one pending candidate. Sources: the libp2p specification ("Kademlia routing table":
 //! `k` peers per shared prefix length, the local node shares the full prefix only with itself;
 //! "Client and server mode": a node is added to a routing table iff it runs in server mode) and the
@@ -57,7 +57,7 @@ pub open spec fn closest_reply(c: Config, s: Node, key: Key, closer: Seq<PeerId>
 pub open spec fn insert_ok(c: Config, s: Node, peer: PeerId) -> bool {
     &&& peer != s.id
     &&& !known(s, peer)
-    &&& bkt(s, bucket_of(s.id, peer)).entries.dom().len() < c.replication
+    &&& bkt(s, bucket_of(s.id, peer)).entries.dom().len() < c.bucket_size
 }
 
 pub open spec fn with_entry(s: Node, peer: PeerId, connected: bool) -> Node {
@@ -74,7 +74,7 @@ pub open spec fn routing_step(c: Config, now: nat, s: Node, s2: Node, step: Step
         Step::SetPending { peer, connected, deadline } => {
             let b = bucket_of(s.id, peer);
             &&& peer != s.id && c.servers.contains(peer) && !known(s, peer)
-            &&& bkt(s, b).entries.dom().len() >= c.replication && bkt(s, b).pending.is_none()
+            &&& bkt(s, b).entries.dom().len() >= c.bucket_size && bkt(s, b).pending.is_none()
             &&& now < deadline
             &&& s2 == set_bkt(s, b, Bucket { pending: Some(PendingEntry { peer, connected, deadline }), ..bkt(s, b) })
         },
@@ -86,6 +86,18 @@ pub open spec fn routing_step(c: Config, now: nat, s: Node, s2: Node, step: Step
                     &&& bk.entries.contains_key(victim) && !bk.entries[victim]
                     &&& s2 == set_bkt(s, bucket,
                             Bucket { entries: bk.entries.remove(victim).insert(pd.peer, pd.connected), pending: None })
+                },
+                None => false,
+            }
+        },
+        // [K3-8, failure-log #7] the pending candidate takes a free slot: a bucket that lost an entry after the
+        // candidate was set has room for it, and no entry is replaced
+        Step::JoinPending { bucket } => {
+            let bk = bkt(s, bucket);
+            match bk.pending {
+                Some(pd) => {
+                    &&& bk.entries.dom().len() < c.bucket_size
+                    &&& s2 == set_bkt(s, bucket, Bucket { entries: bk.entries.insert(pd.peer, pd.connected), pending: None })
                 },
                 None => false,
             }
@@ -111,7 +123,7 @@ pub open spec fn routing_step(c: Config, now: nat, s: Node, s2: Node, step: Step
 pub open spec fn bucket_ok(c: Config, s: Node, b: nat, bk: Bucket) -> bool {
     &&& forall|p: PeerId| #[trigger] bk.entries.contains_key(p) ==> bucket_of(s.id, p) == b && p != s.id
             && (c.servers.contains(p) || s.manual.contains(p))
-    &&& bk.entries.dom().len() <= c.replication
+    &&& bk.entries.dom().len() <= c.bucket_size
     &&& match bk.pending {
             Some(pd) => bucket_of(s.id, pd.peer) == b && pd.peer != s.id && c.servers.contains(pd.peer)
                 && !bk.entries.contains_key(pd.peer),
@@ -174,6 +186,14 @@ pub proof fn lemma_node_routing(c: Config, now: nat, s: Node, s2: Node, recv: Op
             assert(bk.entries.remove(victim).dom() =~= bk.entries.dom().remove(victim));
             assert(e2.dom() =~= bk.entries.dom().remove(victim).insert(pd.peer));
             assert(!bk.entries.dom().remove(victim).contains(pd.peer));
+            assert(bucket_ok(c, s2, bucket, s2.table[bucket]));
+            lemma_set_bkt_ok(c, s, s2, bucket, s2.table[bucket]);
+        },
+        Step::JoinPending { bucket } => {
+            let bk = bkt(s, bucket);
+            lemma_bkt_ok(c, s, bucket);
+            let pd = bk.pending.unwrap();
+            assert(bk.entries.insert(pd.peer, pd.connected).dom() =~= bk.entries.dom().insert(pd.peer));
             assert(bucket_ok(c, s2, bucket, s2.table[bucket]));
             lemma_set_bkt_ok(c, s, s2, bucket, s2.table[bucket]);
         },
@@ -265,7 +285,7 @@ pub proof fn theorem_table_placement(c: Config, b: Seq<DState>, steps: Seq<DStep
         let t = s.table[bk];
         &&& forall|p: PeerId| #[trigger] t.entries.contains_key(p) ==> bucket_of(s.id, p) == bk && p != s.id
                 && (c.servers.contains(p) || s.manual.contains(p))
-        &&& t.entries.dom().len() <= c.replication
+        &&& t.entries.dom().len() <= c.bucket_size
         &&& match t.pending {
                 Some(pd) => bucket_of(s.id, pd.peer) == bk && pd.peer != s.id && c.servers.contains(pd.peer)
                     && !t.entries.contains_key(pd.peer),
@@ -306,6 +326,12 @@ pub proof fn theorem_connected_retained(c: Config, now: nat, s: Node, s2: Node, 
                 assert(victim != p);
                 assert(pd.peer != p);
                 assert(bk.entries.remove(victim).insert(pd.peer, pd.connected)[p] == bk.entries[p]);
+            }
+        },
+        Step::JoinPending { bucket } => {
+            if bucket == bp {
+                let pd = bkt(s, bucket).pending.unwrap();
+                assert(pd.peer != p);
             }
         },
         Step::Insert { peer, connected } => {

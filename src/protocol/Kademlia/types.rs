@@ -20,6 +20,9 @@ pub type QueryId = nat;
 pub struct Config {
     pub n: nat,
     pub replication: nat,
+    /// [K3-8, failure-log #8] The capacity of a bucket, a parameter of its own: the libp2p specification
+    /// names both `k`, and an implementation may size its buckets apart from its replication factor.
+    pub bucket_size: nat,
     pub granularity: nat,
     pub delta: Option<nat>,
     /// The peers that run in server mode; only they may enter a routing table (spec, "Client and

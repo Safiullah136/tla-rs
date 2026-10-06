@@ -133,8 +133,8 @@ pub struct Behaviour<TStore> {
     bootstrap_status: bootstrap::Status,
 
     // [port, K3, I] the ghost log and the view state the code does not keep (coupling.md §2, §5); the
-    // fields after `gnow` stand in for views that later K3 steps tie to the code (requests, queries,
-    // outputs, the routing table)
+    // fields from `gnext_seq` to `goutputs` stand in for views that later K3 steps tie to the code (requests,
+    // queries, outputs); `gtouched`: the buckets the log has changed (the spec's table has only those)
     glog: Ghost<Seq<gl::Entry>>,
     gcfg: Ghost<spec::Config>,
     grec: Ghost<Map<spec::Key, (Option<nat>, nat)>>,
@@ -145,7 +145,7 @@ pub struct Behaviour<TStore> {
     gnext_query: Ghost<nat>,
     gqueries: Ghost<Map<spec::QueryId, spec::Query>>,
     goutputs: Ghost<Seq<spec::Output>>,
-    gtable: Ghost<Map<nat, spec::Bucket>>,
+    gtouched: Ghost<Set<nat>>,
     gmanual: Ghost<Set<spec::PeerId>>,
 }
 
@@ -175,7 +175,7 @@ impl<TStore: RecordStore> Behaviour<TStore> {
             next_query: self.gnext_query@,
             queries: self.gqueries@,
             outputs: self.goutputs@,
-            table: self.gtable@,
+            table: table_of(self.gtouched@, self.kbuckets),
             manual: self.gmanual@,
         }
     }
@@ -190,6 +190,104 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         &&& self.kbuckets.spec_local_key().spec_preimage() == self.local_peer_id
         &&& self.store.owner_rank() == self.gid()
         &&& self.record_ttl is Some // KG13 (KAD-06, failure-log #4)
+        &&& table_inv(self.kbuckets, self.gtouched@, self.gid(), self.gcfg@)
+    }
+}
+
+/// [port, K3] The routing table (K3-8): well formed, the node's, of the model's capacity, untouched buckets empty.
+/// Opaque: only the table's call sites look inside.
+#[verifier::opaque]
+pub(crate) open spec fn table_inv(kb: KBucketsTable<kbucket::Key<PeerId>, Addresses>, touched: Set<nat>, id: spec::PeerId,
+    c: spec::Config) -> bool
+{
+    &&& kb.table_wf()
+    &&& kb.local_rank() == id
+    &&& kb.spec_bucket_size() == c.bucket_size
+    &&& touched_ok(touched, kb)
+}
+
+/// [port, K3] The spec's table that the touched buckets of `kb` make.
+pub(crate) open spec fn table_of(touched: Set<nat>, kb: KBucketsTable<kbucket::Key<PeerId>, Addresses>) -> Map<nat, spec::Bucket> {
+    Map::new(touched, |b: nat| kb.bucket_view(b as int))
+}
+
+/// [port, K3] Only buckets of the table are touched, and an untouched bucket is empty.
+pub(crate) open spec fn touched_ok(touched: Set<nat>, kb: KBucketsTable<kbucket::Key<PeerId>, Addresses>) -> bool {
+    &&& forall|b: nat| #[trigger] touched.contains(b) ==> b < 256
+    &&& forall|b: nat| b < 256 && !touched.contains(b) ==> #[trigger] kb.bucket_view(b as int) == crate::protocol::Kademlia::routing::empty_bucket()
+}
+
+/// [port, K3] With the touched buckets in order, the spec's bucket `b` is the code's.
+pub(crate) proof fn lemma_bkt_table_of(s: snode::Node, touched: Set<nat>, kb: KBucketsTable<kbucket::Key<PeerId>, Addresses>, b: nat)
+    requires s.table == table_of(touched, kb), touched_ok(touched, kb), b < 256,
+    ensures crate::protocol::Kademlia::routing::bkt(s, b) == kb.bucket_view(b as int),
+{
+}
+
+/// The buckets of `kb` as a sequence, and their last `apply_pending` readings.
+pub(crate) open spec fn bucket_views(kb: KBucketsTable<kbucket::Key<PeerId>, Addresses>) -> Seq<spec::Bucket> {
+    Seq::new(256, |j: int| kb.bucket_view(j))
+}
+pub(crate) open spec fn bucket_gnows(kb: KBucketsTable<kbucket::Key<PeerId>, Addresses>) -> Seq<nat> {
+    Seq::new(256, |j: int| kb.bucket_at(j).spec_gnow())
+}
+
+/// [port, K3] The log after the closest-keys iterator turned table `t0` into `t1`, and the touched buckets then.
+pub(crate) open spec fn closest_log(id: spec::PeerId, log: Seq<gl::Entry>, t1: KBucketsTable<kbucket::Key<PeerId>, Addresses>)
+    -> Seq<gl::Entry>
+{
+    crate::ports::kad::table_log::buckets_log(id, log, bucket_views(t1), bucket_gnows(t1), 256)
+}
+pub(crate) open spec fn closest_touched(id: spec::PeerId, log: Seq<gl::Entry>, t1: KBucketsTable<kbucket::Key<PeerId>, Addresses>)
+    -> Set<nat>
+{
+    crate::ports::kad::table_log::with_buckets(gl::replay(id, log), bucket_views(t1), 256).table.dom()
+}
+
+/// [port, K3] What the closest-keys iterator did to the table, logged: one maintenance segment per changed bucket.
+pub(crate) proof fn lemma_closest_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, touched: Set<nat>,
+    t0: KBucketsTable<kbucket::Key<PeerId>, Addresses>, t1: KBucketsTable<kbucket::Key<PeerId>, Addresses>)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        gl::replay(id, log).table == table_of(touched, t0), touched_ok(touched, t0),
+        t0.table_wf(), t0.spec_bucket_size() == c.bucket_size,
+        t1.spec_local_key() == t0.spec_local_key(), t1.spec_bucket_size() == t0.spec_bucket_size(),
+        t1.num_buckets() == t0.num_buckets(),
+        forall|j: int| 0 <= j < 256 ==> #[trigger] kbucket::bucket_maint(t0.bucket_at(j), t1.bucket_at(j)),
+    ensures
+        gl::log_inv(c, id, closest_log(id, log, t1)), gl::fully_closed(closest_log(id, log, t1)),
+        gl::replay(id, closest_log(id, log, t1))
+            == (snode::Node { table: table_of(closest_touched(id, log, t1), t1), ..gl::replay(id, log) }),
+        touched_ok(closest_touched(id, log, t1), t1),
+        t1.table_wf(), t1.local_rank() == t0.local_rank(),
+{
+    let s = gl::replay(id, log);
+    let nbs = bucket_views(t1);
+    let gs = bucket_gnows(t1);
+    t0.lemma_table_maint(&t1);
+    assert forall|j: int| 0 <= j < 256 implies #[trigger] crate::ports::kad::table_log::maint(
+        crate::protocol::Kademlia::routing::bkt(s, j as nat), nbs[j], gs[j], c.bucket_size) by {
+        lemma_bkt_table_of(s, touched, t0, j as nat);
+        assert(crate::ports::kad::table_log::maint(t0.bucket_view(j), t1.bucket_view(j), t1.bucket_at(j).spec_gnow(),
+            t0.spec_bucket_size()));
+    }
+    crate::ports::kad::table_log::lemma_buckets_log(c, id, log, nbs, gs, 256);
+    crate::ports::kad::table_log::lemma_with_buckets(s, nbs, 256);
+    let w = crate::ports::kad::table_log::with_buckets(s, nbs, 256);
+    let nt = w.table.dom();
+    assert forall|b: nat| #[trigger] nt.contains(b) implies b < 256 by {
+        if !s.table.contains_key(b) { assert(b < 256); }
+    }
+    assert(w.table =~= table_of(nt, t1)) by {
+        assert forall|b: nat| #[trigger] w.table.contains_key(b) implies w.table[b] == t1.bucket_view(b as int) by {
+            assert(nt.contains(b));
+            assert(crate::protocol::Kademlia::routing::bkt(w, b) == nbs[b as int]);
+        }
+    }
+    assert forall|b: nat| b < 256 && !nt.contains(b) implies #[trigger] t1.bucket_view(b as int)
+        == crate::protocol::Kademlia::routing::empty_bucket() by {
+        lemma_bkt_table_of(s, touched, t0, b);
+        assert(crate::protocol::Kademlia::routing::bkt(w, b) == nbs[b as int]);
     }
 }
 
@@ -639,7 +737,7 @@ where
             ),
             // [port, K3, I] the ghost state starts empty: the log replays to `init_node`
             glog: Ghost(Seq::empty()),
-            gcfg: Ghost(model_config(config.query_config.replication_factor.get() as nat)),
+            gcfg: Ghost(model_config(config.query_config.replication_factor.get() as nat, config.kbucket_config.spec_bucket_size())),
             grec: Ghost(Map::empty()),
             gnow: Ghost(0),
             gnext_seq: Ghost(0),
@@ -648,7 +746,7 @@ where
             gnext_query: Ghost(0),
             gqueries: Ghost(Map::empty()),
             goutputs: Ghost(Seq::empty()),
-            gtable: Ghost(Map::empty()),
+            gtouched: Ghost(Set::empty()),
             gmanual: Ghost(Set::empty()),
         };
         proof {
@@ -656,7 +754,12 @@ where
             assert(r.node_view().store =~= Map::empty());
             assert(r.node_view().providers =~= Map::empty());
             assert(r.node_view().provided =~= Map::empty());
+            assert(r.node_view().table =~= Map::empty());
             assert(r.node_view() == snode::init_node(r.gid()));
+            crate::ports::kad::kbucket::axiom_asref_key(&local_key);
+            crate::ports::kad::view::axiom_rank_of_peer_kb(id);
+            reveal(table_inv);
+            assert(table_inv(r.kbuckets, r.gtouched@, r.gid(), r.gcfg@));
         }
         r
     }
@@ -1060,6 +1163,10 @@ where
         };
         let quorum = quorum.eval(self.queries.config().replication_factor);
         let target = kbucket::Key::new(record.key.clone());
+        let ghost log1 = self.glog@; // [port, K3, I]
+        let ghost t0 = self.kbuckets;
+        let ghost v1 = self.node_view();
+        proof { reveal(table_inv); assert(table_inv(self.kbuckets, self.gtouched@, self.gid(), self.gcfg@)); }
         let peers = self.kbuckets.closest_keys(&target);
         let context = PutRecordContext::Publish;
         let info = QueryInfo::PutRecord {
@@ -1068,7 +1175,17 @@ where
             quorum,
             phase: PutRecordPhase::GetClosestPeers,
         };
-        Ok(self.queries.add_iter_closest(target.clone(), peers, info))
+        // [port, K3, I] the result is bound so that the iterator's segments can be logged before returning
+        let id = self.queries.add_iter_closest(target.clone(), peers, info);
+        proof { lemma_closest_log(self.gcfg@, self.gid(), log1, self.gtouched@, t0, self.kbuckets); }
+        self.glog = Ghost(closest_log(self.gid(), log1, self.kbuckets));
+        self.gtouched = Ghost(closest_touched(self.gid(), log1, self.kbuckets));
+        proof {
+            reveal(table_inv);
+            assert(table_inv(self.kbuckets, self.gtouched@, self.gid(), self.gcfg@));
+            assert(self.node_view() == (snode::Node { table: table_of(self.gtouched@, self.kbuckets), ..v1 }));
+        }
+        Ok(id)
     }
 
     /// Stores a record at specific peers, without storing it locally.
@@ -1313,6 +1430,10 @@ where
         }
         self.glog = Ghost(gl::local_seg(log0, self.gnow@, fs, step));
         let target = kbucket::Key::new(key.clone());
+        let ghost log1 = self.glog@; // [port, K3, I]
+        let ghost t0 = self.kbuckets;
+        let ghost v1 = self.node_view();
+        proof { reveal(table_inv); assert(table_inv(self.kbuckets, self.gtouched@, self.gid(), self.gcfg@)); }
         let peers = self.kbuckets.closest_keys(&target);
         let context = AddProviderContext::Publish;
         let info = QueryInfo::AddProvider {
@@ -1321,6 +1442,14 @@ where
             phase: AddProviderPhase::GetClosestPeers,
         };
         let id = self.queries.add_iter_closest(target.clone(), peers, info);
+        proof { lemma_closest_log(self.gcfg@, self.gid(), log1, self.gtouched@, t0, self.kbuckets); } // [port, K3, I]
+        self.glog = Ghost(closest_log(self.gid(), log1, self.kbuckets));
+        self.gtouched = Ghost(closest_touched(self.gid(), log1, self.kbuckets));
+        proof {
+            reveal(table_inv);
+            assert(table_inv(self.kbuckets, self.gtouched@, self.gid(), self.gcfg@));
+            assert(self.node_view() == (snode::Node { table: table_of(self.gtouched@, self.kbuckets), ..v1 }));
+        }
         Ok(id)
     }
 

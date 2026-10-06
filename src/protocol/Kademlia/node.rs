@@ -77,6 +77,7 @@ pub enum Step {
     ManualInsert { peer: PeerId, connected: bool },
     SetPending { peer: PeerId, connected: bool, deadline: nat },
     ApplyPending { bucket: nat, victim: PeerId },
+    JoinPending { bucket: nat },
     DropPending { bucket: nat },
     UpdateStatus { peer: PeerId, connected: bool },
     UpdatePendingStatus { bucket: nat, connected: bool },

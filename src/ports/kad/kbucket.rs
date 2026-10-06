@@ -115,6 +115,9 @@ impl KBucketConfig {
         self.bucket_size >= 1 && crate::ports::kad::shims::web_time::bounded_dur(self.pending_timeout)
     }
 
+    /// [port, K3] The bucket capacity, for contracts.
+    pub(crate) closed spec fn spec_bucket_size(&self) -> nat { self.bucket_size as nat }
+
     /// Modifies the maximal number of nodes that a bucket can contain.
     pub(crate) fn set_bucket_size(&mut self, bucket_size: NonZeroUsize) {
         self.bucket_size = bucket_size.get();
@@ -159,6 +162,58 @@ verus! { // [port, K3]
 pub open spec fn placed(bk: crate::protocol::Kademlia::types::Bucket, me: nat, i: nat) -> bool {
     &&& forall|r: nat| #[trigger] bk.entries.contains_key(r) ==> crate::protocol::Kademlia::types::bucket_of(me, r) == i && r != me
     &&& bk.pending matches Some(pe) ==> crate::protocol::Kademlia::types::bucket_of(me, pe.peer) == i && pe.peer != me
+}
+
+/// [port, K3] Bucket `nb` is `ob`, or `ob` after `apply_pending` (what the closest-keys iterator does to a bucket).
+pub(crate) open spec fn bucket_maint<TKey, TVal>(ob: KBucket<TKey, TVal>, nb: KBucket<TKey, TVal>) -> bool {
+    ||| nb == ob
+    ||| (nb.wf() && nb.cap() == ob.cap() && exists|r: Option<AppliedPending<TKey, TVal>>|
+            #[trigger] pending_applied(ob.view_b(), nb.view_b(), nb.spec_gnow(), ob.has_room(), r))
+}
+
+/// [port, K3] `apply_pending`'s effect, read in the spec's terms.
+pub(crate) proof fn lemma_applied_maint<TKey, TVal>(ob: KBucket<TKey, TVal>, nb: KBucket<TKey, TVal>, r: Option<AppliedPending<TKey, TVal>>)
+    requires ob.wf(), pending_applied(ob.view_b(), nb.view_b(), nb.spec_gnow(), ob.has_room(), r),
+    ensures crate::ports::kad::table_log::maint(ob.view_b(), nb.view_b(), nb.spec_gnow(), ob.cap()),
+{
+    ob.lemma_view_len();
+    ob.lemma_pending_fresh();
+    if let Some(pe) = ob.view_b().pending {
+        ob.lemma_view_dom(pe.peer);
+        if let Some(ap) = r {
+            if let Some(v) = ap.evicted {
+                let rv = key_rank(v.key);
+                assert(ob.view_b().entries.contains_key(rv));
+            }
+        }
+    }
+}
+
+pub(crate) proof fn lemma_bucket_maint<TKey, TVal>(ob: KBucket<TKey, TVal>, nb: KBucket<TKey, TVal>)
+    requires ob.wf(), bucket_maint(ob, nb),
+    ensures nb.wf(), nb.cap() == ob.cap(),
+        crate::ports::kad::table_log::maint(ob.view_b(), nb.view_b(), nb.spec_gnow(), ob.cap()),
+{
+    if nb != ob {
+        let r = choose|r: Option<AppliedPending<TKey, TVal>>|
+            #[trigger] pending_applied(ob.view_b(), nb.view_b(), nb.spec_gnow(), ob.has_room(), r);
+        lemma_applied_maint(ob, nb, r);
+    }
+}
+
+/// [port, K3] Maintenance keeps every entry and candidate in its bucket.
+pub proof fn lemma_maint_placed(ob: crate::protocol::Kademlia::types::Bucket, nb: crate::protocol::Kademlia::types::Bucket,
+    g: nat, cap: nat, me: nat, i: nat)
+    requires crate::ports::kad::table_log::maint(ob, nb, g, cap), placed(ob, me, i),
+    ensures placed(nb, me, i),
+{
+    if nb != ob {
+        let pe = ob.pending.unwrap();
+        assert forall|r: nat| #[trigger] nb.entries.contains_key(r) implies
+            crate::protocol::Kademlia::types::bucket_of(me, r) == i && r != me by {
+            if r != pe.peer { assert(ob.entries.contains_key(r)); }
+        }
+    }
 }
 
 /// [port, K3] The entry a queue gained, if it gained one.
@@ -248,6 +303,8 @@ where
         requires config.wf(), // [port, K2] contract: every bucket is built from it
         ensures
             r.spec_local_key() == local_key, // [port, K3] contract
+            r.local_rank() == key_rank(local_key),
+            r.spec_bucket_size() == config.spec_bucket_size(),
             r.table_wf(),
             forall|i: int| 0 <= i < 256 ==> #[trigger] r.bucket_view(i) == crate::protocol::Kademlia::routing::empty_bucket(),
     {
@@ -259,7 +316,8 @@ where
                 i <= NUM_BUCKETS, config.wf(),
                 buckets@.len() == i, // [port, K3]
                 forall|j: int| 0 <= j < i ==> (#[trigger] buckets@[j]).wf()
-                    && buckets@[j].view_b() == crate::protocol::Kademlia::routing::empty_bucket(),
+                    && buckets@[j].view_b() == crate::protocol::Kademlia::routing::empty_bucket()
+                    && buckets@[j].cap() == config.spec_bucket_size(),
             decreases NUM_BUCKETS - i,
         {
             buckets.push(KBucket::new(config));
@@ -284,6 +342,31 @@ where
     /// [port, K3] The local node's rank.
     pub(crate) closed spec fn local_rank(&self) -> nat { crate::ports::kad::kbucket::bucket::key_rank(self.local_key) }
 
+    /// [port, K3] The number of buckets, for contracts.
+    pub(crate) closed spec fn num_buckets(&self) -> nat { self.buckets@.len() }
+
+    /// [port, K3] A table whose buckets each are the old one or the old one after `apply_pending` is well formed.
+    pub(crate) proof fn lemma_table_maint(&self, t: &Self)
+        requires
+            self.table_wf(), t.spec_local_key() == self.spec_local_key(), t.spec_bucket_size() == self.spec_bucket_size(),
+            t.num_buckets() == self.num_buckets(),
+            forall|j: int| 0 <= j < 256 ==> #[trigger] bucket_maint(self.bucket_at(j), t.bucket_at(j)),
+        ensures
+            t.table_wf(), t.local_rank() == self.local_rank(),
+            forall|j: int| 0 <= j < 256 ==> #[trigger] crate::ports::kad::table_log::maint(self.bucket_view(j), t.bucket_view(j),
+                t.bucket_at(j).spec_gnow(), self.spec_bucket_size()),
+    {
+        assert forall|j: int| 0 <= j < 256 implies (#[trigger] t.buckets@[j]).wf()
+            && placed(t.buckets@[j].view_b(), t.local_rank(), j as nat) && t.buckets@[j].cap() == t.bucket_size
+            && crate::ports::kad::table_log::maint(self.bucket_view(j), t.bucket_view(j), t.bucket_at(j).spec_gnow(), self.spec_bucket_size())
+        by {
+            assert(bucket_maint(self.bucket_at(j), t.bucket_at(j)));
+            lemma_bucket_maint(self.buckets@[j], t.buckets@[j]);
+            lemma_maint_placed(self.buckets@[j].view_b(), t.buckets@[j].view_b(), t.buckets@[j].spec_gnow(),
+                self.buckets@[j].cap(), self.local_rank(), j as nat);
+        }
+    }
+
     /// [port, K3] Bucket `i`, and the applied-pending queue, for contracts.
     pub(crate) closed spec fn bucket_at(&self, i: int) -> KBucket<TKey, TVal> { self.buckets@[i] }
     pub(crate) closed spec fn spec_applied(&self) -> Seq<AppliedPending<TKey, TVal>> { self.applied_pending@ }
@@ -291,12 +374,16 @@ where
     /// [port, K3] Bucket `i` as the spec's.
     pub(crate) closed spec fn bucket_view(&self, i: int) -> crate::protocol::Kademlia::types::Bucket { self.buckets@[i].view_b() }
 
-    /// [port, K3] The table's invariant: 256 well-formed buckets, every entry and pending candidate in the
-    /// bucket the spec's `bucket_of` gives it, and none of them the local node.
+    /// [port, K3] The bucket capacity, for contracts.
+    pub(crate) closed spec fn spec_bucket_size(&self) -> nat { self.bucket_size as nat }
+
+    /// [port, K3] The table's invariant: 256 well-formed buckets of the configured capacity, every entry and
+    /// pending candidate in the bucket the spec's `bucket_of` gives it, and none of them the local node.
     pub(crate) closed spec fn table_wf(&self) -> bool {
         &&& self.buckets@.len() == NUM_BUCKETS
         &&& forall|i: int| 0 <= i < NUM_BUCKETS ==> (#[trigger] self.buckets@[i]).wf()
                 && placed(self.buckets@[i].view_b(), self.local_rank(), i as nat)
+                && self.buckets@[i].cap() == self.bucket_size
     }
 
     /// Returns an `Entry` for the given key, representing the state of the entry
@@ -310,13 +397,14 @@ where
             r is None <==> key_rank(*key) == old(self).local_rank(),
             r is None ==> *final(self) == *old(self),
             final(self).spec_local_key() == old(self).spec_local_key(),
+            final(self).spec_bucket_size() == old(self).spec_bucket_size(),
             // the key's bucket `i` first applies its pending candidate (`mid`), then is lent to the entry; the
             // other buckets stay, and the table is well formed again once the lent bucket is
             r matches Some(en) ==> ({
                 let i = crate::protocol::Kademlia::types::bucket_of(old(self).local_rank(), key_rank(*key));
                 let mid = en.lent();
                 &&& i < 256
-                &&& mid.wf() && placed(mid.view_b(), old(self).local_rank(), i)
+                &&& mid.wf() && placed(mid.view_b(), old(self).local_rank(), i) && mid.cap() == old(self).spec_bucket_size()
                 &&& en.place_of(mid.view_b(), *key)
                 &&& final(self).spec_applied() == old(self).spec_applied()
                     || final(self).spec_applied() == old(self).spec_applied().push(final(self).spec_applied().last())
@@ -324,8 +412,8 @@ where
                         old(self).bucket_at(i as int).num_nodes() < old(self).bucket_at(i as int).cap(),
                         applied_tail(old(self).spec_applied(), final(self).spec_applied()))
                 &&& forall|j: int| 0 <= j < 256 && j != i ==> #[trigger] final(self).bucket_at(j) == old(self).bucket_at(j)
-                &&& (final(self).bucket_at(i as int).wf() && placed(final(self).bucket_view(i as int), old(self).local_rank(), i))
-                        ==> final(self).table_wf()
+                &&& (final(self).bucket_at(i as int).wf() && placed(final(self).bucket_view(i as int), old(self).local_rank(), i)
+                        && final(self).bucket_at(i as int).cap() == old(self).spec_bucket_size()) ==> final(self).table_wf()
             }),
             match r {
                 Some(Entry::Present(e, _)) => final(self).bucket_at(
@@ -367,13 +455,18 @@ where
     /// Returns an iterator over the keys closest to `target`, ordered by
     /// increasing distance.
     #[verifier::external_body] // [port, K2] the closest-keys iterator; signature-level
+    #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, K3]
     pub(crate) fn closest_keys<'a, T>(
         &'a mut self,
         target: &'a T,
     ) -> impl Iterator<Item = TKey> + 'a
     where
         T: AsRef<KeyBytes>,
-        ensures self.spec_local_key() == old(self).spec_local_key(), // [port, K3] the local key stays
+        ensures // [port, K3] each bucket the iterator reaches applies its pending candidate, nothing else changes
+            final(self).spec_local_key() == old(self).spec_local_key(),
+            final(self).spec_bucket_size() == old(self).spec_bucket_size(),
+            final(self).num_buckets() == old(self).num_buckets(),
+            forall|j: int| 0 <= j < 256 ==> #[trigger] bucket_maint(old(self).bucket_at(j), final(self).bucket_at(j)),
     {
         let distance = self.local_key.as_ref().distance(target);
         let bucket_size = self.bucket_size;
@@ -396,7 +489,7 @@ where
     pub(crate) fn count_nodes_between<T>(&mut self, target: &T) -> usize
     where
         T: AsRef<KeyBytes>,
-        ensures self.spec_local_key() == old(self).spec_local_key(), // [port, K3] the local key stays
+        ensures *self == *old(self), // [port, K3] reads the buckets only (`KBucket::iter`, `num_entries`)
     {
         let local_key = self.local_key.clone();
         let distance = target.as_ref().distance(&local_key);
