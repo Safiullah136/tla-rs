@@ -222,6 +222,14 @@ pub uninterp spec fn borrow_bytes<T>(t: T) -> Seq<u8>;
 /// [port, K3] The key bytes a value lends (its `AsRef<KeyBytes>`); pinned for keys and key bytes.
 pub uninterp spec fn asref_kb<U>(u: &U) -> KeyBytes;
 
+/// [port, K3] The peer a key's bytes belong to, as the spec's rank (trusted injective, KG1; pinned to
+/// `peer_rank` for peer keys in `view.rs`).
+pub uninterp spec fn rank_of_kb(kb: KeyBytes) -> nat;
+
+pub broadcast proof fn axiom_rank_of_kb_injective(a: KeyBytes, b: KeyBytes)
+    ensures #![trigger rank_of_kb(a), rank_of_kb(b)] rank_of_kb(a) == rank_of_kb(b) ==> a == b,
+{ admit(); }
+
 /// [port, K3] The XOR distance of two keys, as an integer.
 pub uninterp spec fn kb_dist(a: KeyBytes, b: KeyBytes) -> nat;
 

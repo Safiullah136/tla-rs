@@ -50,6 +50,11 @@ pub open spec fn model_config(replication: nat) -> spec::Config {
     spec::Config { n: model_n(), replication, granularity: ticks_per_sec(), delta: None, servers: model_servers() }
 }
 
+/// Trusted (KG1): a peer's key bytes belong to that peer.
+pub broadcast proof fn axiom_rank_of_peer_kb(p: PeerId)
+    ensures #[trigger] crate::ports::kad::kbucket::rank_of_kb(crate::ports::kad::kbucket::kb_of(peer_bytes(p))) == peer_rank(p),
+{ admit(); }
+
 /// Trusted (KG1): the spec's distance from a key to a peer is the XOR distance of their hashed keys.
 pub broadcast proof fn axiom_dist_coupling(b: Seq<u8>, p: PeerId)
     ensures #[trigger] crate::ports::kad::kbucket::kb_dist(crate::ports::kad::kbucket::kb_of(b),
@@ -84,4 +89,12 @@ pub open spec fn provider_view(r: ProviderRecord) -> spec::ProviderEntry {
     spec::ProviderEntry { expires: deadline_view(r.expires), addrs: addrs_view(r.addresses@) }
 }
 
+/// A ghost natural number as a field of a type that derives `Debug` (instrumentation of such types).
+#[derive(Clone, Copy)]
+pub struct GhostNat { pub v: Ghost<nat> }
+
 } // verus!
+
+impl std::fmt::Debug for GhostNat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("_") }
+}
