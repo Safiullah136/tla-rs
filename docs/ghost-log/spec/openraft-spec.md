@@ -328,14 +328,17 @@ sent prefix or its commit, and its election log within its durable prefix) and `
 S8-1's `SentPrefixOk`; `term_log_extension.rs` carries the transfer bundle across a publication.
 `ResponsesAgree` is measured on the follower's durable prefix (`durable_log`), which is exactly what a
 restart keeps; its producers make the claimed position durable (above). The T1 tightening (no append or
-snapshot to oneself, S8-1) enters `AppendEntriesFromTermLog`, `SnapshotPrefixOk` (`dst != leader`) and
+snapshot to oneself, S8-1; the copy's one tightening, accepted by the user 2026-10-06: raft-rs never
+addresses itself, which O9 shows) enters `AppendEntriesFromTermLog`, `SnapshotPrefixOk` (`dst != leader`) and
 `ResponsesAgree` (`follower != leader`): a leader never handles an append of its own term, so an accept at
 a leader is an accept of a later term, which publishes its log (`pre_published`). A forwarded read records
 its committed index's position in the committed log (`pending_read_ok`), since the leader's own log may
 lose it. The record step of a resume reads `PublishedBound` (the bundle `election_inv` carries it and
 `DurableOk`).
 
-**Host contract.** K13: the saved committed index a node restarts with covers every superseded
+**Host contract.** K13 (user decision 2026-10-06: kept as a boundary row, `LRestart` unchanged; the
+alternative, a restart configuration read off the durable log's own membership entries, is left for O8): the
+saved committed index a node restarts with covers every superseded
 configuration entry of its durable log (`superseded_conf_committed`), and a resuming leader's saved
 committed index is its current one. openraft takes the last two membership entries of its log as the
 committed and the effective membership on startup, whichever its saved committed index says; the model
