@@ -41,6 +41,8 @@ use crate::ports::kad::kbucket::{axiom_distance_obeys_cmp, axiom_dist_val_inject
 use crate::ports::kad::shims::std_specs::abort; // [port, K2]
 use crate::ports::kad::shims::web_time::{bounded_dur, instant_add_ok}; // [port, K2]
 use vstd::prelude::*; // [port, K2]
+#[allow(unused_imports)]
+use vstd::std_specs::iter::IteratorSpec; // [port, K3]
 use crate::protocol::Kademlia::types as spec; // [port, K3]
 use crate::ports::kad::kbucket::{kb_of, kb_dist, dist_val}; // [port, K3]
 use crate::ports::kad::shims::libp2p_identity::peer_bytes; // [port, K3]
@@ -318,6 +320,201 @@ proof fn lemma_answered_step(m0: Map<Distance, Peer>, m1: Map<Distance, Peer>, k
     assert(a1 =~= (if m1[ks[i]].state is Succeeded { a0.insert(ks[i]) } else { a0 }));
 }
 
+/// [port, K3] The answered entries of `ks`, in order.
+spec fn answered_seq(m: Map<Distance, Peer>, ks: Seq<Distance>) -> Seq<Distance>
+    decreases ks.len(),
+{
+    if ks.len() == 0 { Seq::empty() }
+    else if m[ks.last()].state is Succeeded { answered_seq(m, ks.drop_last()).push(ks.last()) }
+    else { answered_seq(m, ks.drop_last()) }
+}
+
+proof fn lemma_answered_seq(m: Map<Distance, Peer>, ks: Seq<Distance>)
+    requires ks.no_duplicates(), forall|a: int, b: int| 0 <= a < b < ks.len() ==> dist_val(#[trigger] ks[a]) < dist_val(#[trigger] ks[b]),
+    ensures
+        answered_seq(m, ks).no_duplicates(),
+        forall|a: int, b: int| 0 <= a < b < answered_seq(m, ks).len() ==>
+            dist_val(#[trigger] answered_seq(m, ks)[a]) < dist_val(#[trigger] answered_seq(m, ks)[b]),
+        forall|e: Distance| #[trigger] answered_seq(m, ks).contains(e) <==> (ks.contains(e) && m[e].state is Succeeded),
+    decreases ks.len(),
+{
+    if ks.len() > 0 {
+        let k2 = ks.drop_last();
+        assert forall|a: int, b: int| 0 <= a < b < k2.len() implies dist_val(#[trigger] k2[a]) < dist_val(#[trigger] k2[b]) by {
+            assert(k2[a] == ks[a] && k2[b] == ks[b]);
+        }
+        assert(k2.no_duplicates()) by {
+            assert forall|a: int, b: int| 0 <= a < k2.len() && 0 <= b < k2.len() && a != b implies k2[a] != k2[b] by {
+                assert(k2[a] == ks[a] && k2[b] == ks[b]);
+            }
+        }
+        lemma_answered_seq(m, k2);
+        let w = answered_seq(m, k2);
+        let l = ks.last();
+        assert forall|e: Distance| #[trigger] k2.contains(e) implies ks.contains(e) && dist_val(e) < dist_val(l) by {
+            let j = choose|j: int| 0 <= j < k2.len() && #[trigger] k2[j] == e;
+            assert(ks[j] == e);
+        }
+        assert forall|e: Distance| #[trigger] ks.contains(e) && e != l implies k2.contains(e) by {
+            let j = choose|j: int| 0 <= j < ks.len() && #[trigger] ks[j] == e;
+            assert(j != ks.len() - 1);
+            assert(k2[j] == e);
+        }
+        if m[l].state is Succeeded {
+            let wp = w.push(l);
+            assert forall|e: Distance| #[trigger] w.contains(e) implies dist_val(e) < dist_val(l) by { assert(k2.contains(e)); }
+            assert forall|a: int, b: int| 0 <= a < b < wp.len() implies dist_val(#[trigger] wp[a]) < dist_val(#[trigger] wp[b]) by {
+                if b < w.len() { assert(wp[a] == w[a] && wp[b] == w[b]); }
+                else { assert(wp[a] == w[a]); assert(w.contains(w[a])); }
+            }
+            assert(wp.no_duplicates()) by {
+                assert forall|a: int, b: int| 0 <= a < wp.len() && 0 <= b < wp.len() && a != b implies wp[a] != wp[b] by {
+                    if a < w.len() && b < w.len() { assert(wp[a] == w[a] && wp[b] == w[b]); }
+                    else if a < w.len() { assert(w.contains(wp[a])); }
+                    else { assert(w.contains(wp[b])); }
+                }
+            }
+            assert forall|e: Distance| #[trigger] wp.contains(e) <==> (ks.contains(e) && m[e].state is Succeeded) by {
+                if wp.contains(e) && e != l {
+                    let j = choose|j: int| 0 <= j < wp.len() && #[trigger] wp[j] == e;
+                    assert(w[j] == e); assert(w.contains(e));
+                }
+                if ks.contains(e) && m[e].state is Succeeded && e != l {
+                    assert(k2.contains(e)); assert(w.contains(e));
+                    let j = choose|j: int| 0 <= j < w.len() && #[trigger] w[j] == e;
+                    assert(wp[j] == e);
+                }
+                if e == l { assert(wp[w.len() as int] == l); assert(ks[ks.len() - 1] == l); }
+            }
+        } else {
+            assert forall|e: Distance| #[trigger] w.contains(e) <==> (ks.contains(e) && m[e].state is Succeeded) by {
+                if ks.contains(e) && e != l { assert(k2.contains(e)); }
+                if w.contains(e) { assert(k2.contains(e)); }
+            }
+        }
+    }
+}
+
+/// [port, K3] The lookup's result (`into_result`): the first `n` answered entries in distance order, read as peers.
+spec fn result_of(m: Map<Distance, Peer>, ks: Seq<Distance>, n: nat) -> Seq<spec::PeerId> {
+    let a = answered_seq(m, ks);
+    (if a.len() <= n { a } else { a.take(n as int) }).map_values(|e: Distance| rank_of_entry(m[e]))
+}
+
+/// [port, K3] Among the answered candidates, the `i`-th in distance order has exactly `i` nearer.
+proof fn lemma_rank_answered(m: Map<Distance, Peer>, t: KeyBytes, a: Seq<Distance>, succ: Set<spec::PeerId>, i: int)
+    requires
+        forall|e: Distance| #[trigger] m.contains_key(e) ==> entry_ok(e, m[e], t),
+        forall|e: Distance| #[trigger] a.contains(e) ==> m.contains_key(e),
+        forall|x: int, y: int| 0 <= x < y < a.len() ==> dist_val(#[trigger] a[x]) < dist_val(#[trigger] a[y]),
+        forall|x: spec::PeerId| #[trigger] succ.contains(x) <==> exists|j: int| 0 <= j < a.len() && #[trigger] rank_of_entry(m[a[j]]) == x,
+        0 <= i < a.len(),
+    ensures crate::protocol::Kademlia::lookup_defs::rank(succ, crate::ports::kad::view::key_of_kb(t), rank_of_entry(m[a[i]])) == i,
+{
+    let key = crate::ports::kad::view::key_of_kb(t);
+    let f = |e: Distance| rank_of_entry(m[e]);
+    let nearer = succ.filter(|q: spec::PeerId| spec::dist(key, q) < spec::dist(key, f(a[i])));
+    let first = a.take(i).map_values(f);
+    assert(a.contains(a[i]));
+    lemma_entry_dist(a[i], m[a[i]], t);
+    assert forall|q: spec::PeerId| #[trigger] nearer.contains(q) <==> first.to_set().contains(q) by {
+        if nearer.contains(q) {
+            let j = choose|j: int| 0 <= j < a.len() && #[trigger] rank_of_entry(m[a[j]]) == q;
+            assert(a.contains(a[j]));
+            lemma_entry_dist(a[j], m[a[j]], t);
+            if j > i { assert(dist_val(a[i]) < dist_val(a[j])); }
+            assert(first[j] == q);
+        }
+        if first.to_set().contains(q) {
+            let j = choose|j: int| 0 <= j < first.len() && #[trigger] first[j] == q;
+            assert(f(a[j]) == q);
+            assert(a.contains(a[j]));
+            lemma_entry_dist(a[j], m[a[j]], t);
+            assert(dist_val(a[j]) < dist_val(a[i]));
+            assert(succ.contains(q));
+        }
+    }
+    assert(nearer =~= first.to_set());
+    assert(first.no_duplicates()) by {
+        assert forall|x: int, y: int| 0 <= x < first.len() && 0 <= y < first.len() && x != y implies first[x] != first[y] by {
+            assert(first[x] == f(a[x]) && first[y] == f(a[y]));
+            assert(a.contains(a[x]) && a.contains(a[y]));
+            if f(a[x]) == f(a[y]) { lemma_entry_inj(a[x], m[a[x]], a[y], m[a[y]], t); }
+            if x < y { assert(dist_val(a[x]) < dist_val(a[y])); } else { assert(dist_val(a[y]) < dist_val(a[x])); }
+        }
+    }
+    first.unique_seq_to_set();
+}
+
+/// [port, K3] The lookup's result is the spec's `closest_set`: the answered peers with fewer than `n` answered
+/// peers nearer.
+proof fn lemma_result_closest(m: Map<Distance, Peer>, t: KeyBytes, ks: Seq<Distance>, n: nat)
+    requires
+        forall|e: Distance| #[trigger] m.contains_key(e) ==> entry_ok(e, m[e], t),
+        key_order(m, ks),
+    ensures
+        result_of(m, ks, n).no_duplicates(),
+        crate::protocol::Kademlia::lookup_defs::closest_set(cands_of(m), n, crate::ports::kad::view::key_of_kb(t),
+            result_of(m, ks, n).to_set()),
+{
+    use crate::protocol::Kademlia::lookup_defs::{succeeded, rank};
+    let key = crate::ports::kad::view::key_of_kb(t);
+    let c = cands_of(m);
+    let a = answered_seq(m, ks);
+    lemma_answered_seq(m, ks);
+    let f = |e: Distance| rank_of_entry(m[e]);
+    let pre = if a.len() <= n { a } else { a.take(n as int) };
+    let res = result_of(m, ks, n);
+    let succ = succeeded(c);
+    assert forall|e: Distance| #[trigger] a.contains(e) implies m.contains_key(e) && m[e].state is Succeeded by {
+        assert(ks.to_set().contains(e));
+    }
+    // the ranks of answered entries are distinct, and they are the answered candidates
+    assert forall|i: int, j: int| 0 <= i < a.len() && 0 <= j < a.len() && #[trigger] f(a[i]) == #[trigger] f(a[j]) implies i == j by {
+        assert(a.contains(a[i]) && a.contains(a[j]));
+        lemma_entry_inj(a[i], m[a[i]], a[j], m[a[j]], t);
+    }
+    assert forall|x: spec::PeerId| #[trigger] succ.contains(x) <==> exists|i: int| 0 <= i < a.len() && #[trigger] rank_of_entry(m[a[i]]) == x by {
+        if succ.contains(x) {
+            lemma_cands_dom(m, x);
+            let e = choose|e: Distance| #[trigger] m.contains_key(e) && rank_of_entry(m[e]) == x;
+            lemma_cands_at(m, t, e);
+            assert(ks.to_set().contains(e));
+            assert(a.contains(e));
+            let i = choose|i: int| 0 <= i < a.len() && a[i] == e;
+            assert(rank_of_entry(m[a[i]]) == x);
+        }
+        if exists|i: int| 0 <= i < a.len() && #[trigger] rank_of_entry(m[a[i]]) == x {
+            let i = choose|i: int| 0 <= i < a.len() && #[trigger] rank_of_entry(m[a[i]]) == x;
+            assert(a.contains(a[i]));
+            lemma_cands_at(m, t, a[i]);
+        }
+    }
+    // the answered candidates nearer than the `i`-th answered one are the first `i`
+    assert forall|i: int| 0 <= i < a.len() implies #[trigger] rank(succ, key, f(a[i])) == i by {
+        lemma_rank_answered(m, t, a, succ, i);
+    }
+    assert(res.no_duplicates()) by {
+        assert forall|x: int, y: int| 0 <= x < res.len() && 0 <= y < res.len() && x != y implies res[x] != res[y] by {
+            assert(res[x] == f(a[x]) && res[y] == f(a[y]));
+        }
+    }
+    let target = succ.filter(|p: spec::PeerId| rank(succ, key, p) < n);
+    assert forall|x: spec::PeerId| #[trigger] res.to_set().contains(x) <==> target.contains(x) by {
+        if res.to_set().contains(x) {
+            let j = choose|j: int| 0 <= j < res.len() && #[trigger] res[j] == x;
+            assert(res[j] == f(a[j]));
+            assert(rank(succ, key, f(a[j])) == j);
+        }
+        if target.contains(x) {
+            let j = choose|j: int| 0 <= j < a.len() && #[trigger] rank_of_entry(m[a[j]]) == x;
+            assert(rank(succ, key, f(a[j])) == j);
+            assert(res[j] == x);
+        }
+    }
+    assert(res.to_set() =~= target);
+}
+
 /// [port, K3] `next` finished by counting: up to the `i`-th entry in distance order every entry is resolved, and at
 /// least `n` of them answered. The lookup may finish (the spec's `ready`, its second case).
 proof fn lemma_ready_counted(m: Map<Distance, Peer>, t: KeyBytes, ks: Seq<Distance>, i: int, n: nat)
@@ -411,6 +608,25 @@ impl ClosestPeersIter {
 
     /// [port, K3] The iterator has finished.
     pub closed spec fn spec_finished(&self) -> bool { self.state == State::Finished }
+
+    /// [port, K3] `rs` is the lookup's result: the first `num_results` answered peers, in distance order.
+    pub closed spec fn result_is(&self, rs: Seq<spec::PeerId>) -> bool {
+        exists|ks: Seq<Distance>| #[trigger] key_order(self.closest_peers@, ks)
+            && rs == result_of(self.closest_peers@, ks, self.config.num_results.get() as nat)
+    }
+
+    /// [port, K3] The lookup's result is the spec's `closest_set`.
+    pub proof fn lemma_result(&self, rs: Seq<spec::PeerId>)
+        requires self.wf(), self.result_is(rs),
+        ensures
+            rs.no_duplicates(),
+            crate::protocol::Kademlia::lookup_defs::closest_set(self.cands(), self.spec_num_results(),
+                crate::ports::kad::view::key_of_kb(self.spec_target()), rs.to_set()),
+    {
+        let ks = choose|ks: Seq<Distance>| #[trigger] key_order(self.closest_peers@, ks)
+            && rs == result_of(self.closest_peers@, ks, self.config.num_results.get() as nat);
+        lemma_result_closest(self.closest_peers@, self.target, ks, self.config.num_results.get() as nat);
+    }
 
     /// [port, K3] The target's hashed bytes, and the number of results the lookup aims at.
     pub closed spec fn spec_target(&self) -> KeyBytes { self.target }
@@ -1041,8 +1257,12 @@ impl ClosestPeersIter {
     }
 
     /// Consumes the iterator, returning the closest peers.
-    #[verifier::external] // [port, K2] returns `impl Iterator`; not called from verified code yet
-    pub fn into_result(self) -> impl Iterator<Item = PeerId> {
+    #[verifier::external_body] // [port, K3] iterator adapters over the map's values; trusted for what it states
+    pub fn into_result(self) -> (r: impl Iterator<Item = PeerId>)
+        ensures // [port, K3] the first `num_results` answered peers, in distance order
+            r.obeys_prophetic_iter_laws(), r.will_return_none(),
+            self.result_is(r.remaining().map_values(|p: PeerId| peer_rank(p))),
+    {
         self.closest_peers
             .into_values()
             .filter_map(|peer| {
