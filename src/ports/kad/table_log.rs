@@ -254,4 +254,21 @@ pub proof fn lemma_with_op(s: snode::Node, b: nat, nb: spec::Bucket, man: Set<sp
 {
 }
 
+/// Two maintenances are one: once a bucket has applied or dropped its candidate, it has none left to apply.
+pub proof fn lemma_maint_compose(a: spec::Bucket, b: spec::Bucket, c: spec::Bucket, g1: nat, g2: nat, cap: nat)
+    requires maint(a, b, g1, cap), maint(b, c, g2, cap),
+    ensures maint(a, c, if b == a { g2 } else { g1 }, cap),
+{
+    if b != a {
+        assert(b.pending is None);
+        assert(c == b);
+    }
+}
+
+/// A bucket is its own maintenance.
+pub proof fn lemma_maint_refl(a: spec::Bucket, g: nat, cap: nat)
+    ensures maint(a, a, g, cap),
+{
+}
+
 } // verus!

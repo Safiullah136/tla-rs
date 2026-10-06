@@ -146,6 +146,7 @@ pub struct Behaviour<TStore> {
     gqueries: Ghost<Map<spec::QueryId, spec::Query>>,
     goutputs: Ghost<Seq<spec::Output>>,
     gtouched: Ghost<Set<nat>>,
+    gtab: Ghost<KBucketsTable<kbucket::Key<PeerId>, Addresses>>, // [port, K3, I] the table the log has reached
     gmanual: Ghost<Set<spec::PeerId>>,
 }
 
@@ -175,9 +176,28 @@ impl<TStore: RecordStore> Behaviour<TStore> {
             next_query: self.gnext_query@,
             queries: self.gqueries@,
             outputs: self.goutputs@,
-            table: table_of(self.gtouched@, self.kbuckets),
+            table: table_of(self.gtouched@, self.gtab@),
             manual: self.gmanual@,
         }
+    }
+
+    /// [port, K3] `new` is `self` after a walk over its buckets in which each applied its pending candidate at most (what
+    /// the application's `kbuckets()`/`kbucket()` do to the table, after they return).
+    pub closed spec fn walked(&self, new: &Self) -> bool {
+        &&& *new == (Behaviour { kbuckets: new.kbuckets, ..*self })
+        &&& new.kbuckets.spec_local_key() == self.kbuckets.spec_local_key()
+        &&& new.kbuckets.spec_bucket_size() == self.kbuckets.spec_bucket_size()
+        &&& new.kbuckets.num_buckets() == self.kbuckets.num_buckets()
+        &&& forall|j: int| 0 <= j < 256 ==> #[trigger] kbucket::bucket_maint(self.kbuckets.bucket_at(j), new.kbuckets.bucket_at(j))
+    }
+
+    /// [port, K3] The application's walks keep the invariant: the next entry point that touches the table logs them.
+    pub proof fn lemma_walked_inv(&self, new: &Self)
+        requires self.inv(), self.walked(new),
+        ensures new.inv(),
+    {
+        lemma_live_walk(self.gtab@, self.kbuckets, new.kbuckets);
+        assert(new.node_view() == self.node_view());
     }
 
     /// [port, K3] The handler-boundary invariant: the K2 bounds, the log refines the spec and is closed,
@@ -190,7 +210,59 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         &&& self.kbuckets.spec_local_key().spec_preimage() == self.local_peer_id
         &&& self.store.owner_rank() == self.gid()
         &&& self.record_ttl is Some // KG13 (KAD-06, failure-log #4)
-        &&& table_inv(self.kbuckets, self.gtouched@, self.gid(), self.gcfg@)
+        &&& table_inv(self.gtab@, self.gtouched@, self.gid(), self.gcfg@)
+        // the live table may be ahead of the logged one by the maintenance the application's walks did (`kbuckets`,
+        // `kbucket`): the next entry point that touches the table logs it first (`catch_up`)
+        &&& live_ok(self.gtab@, self.kbuckets)
+    }
+}
+
+/// [port, K3] The live table `k` is the logged table `t` with each bucket maintained at most once. Opaque.
+#[verifier::opaque]
+pub(crate) open spec fn live_ok(t: KBucketsTable<kbucket::Key<PeerId>, Addresses>, k: KBucketsTable<kbucket::Key<PeerId>, Addresses>)
+    -> bool
+{
+    &&& k.table_wf()
+    &&& k.spec_local_key() == t.spec_local_key()
+    &&& k.local_rank() == t.local_rank()
+    &&& k.spec_bucket_size() == t.spec_bucket_size()
+    &&& k.num_buckets() == t.num_buckets()
+    &&& forall|j: int| #![trigger k.bucket_view(j)] 0 <= j < 256 ==> exists|g: nat|
+            #[trigger] crate::ports::kad::table_log::maint(t.bucket_view(j), k.bucket_view(j), g, t.spec_bucket_size())
+}
+
+/// [port, K3] A well-formed table is its own live table.
+pub(crate) proof fn lemma_live_refl(k: KBucketsTable<kbucket::Key<PeerId>, Addresses>)
+    requires k.table_wf(),
+    ensures live_ok(k, k),
+{
+    reveal(live_ok);
+    assert forall|j: int| #![trigger k.bucket_view(j)] 0 <= j < 256 implies exists|g: nat|
+        #[trigger] crate::ports::kad::table_log::maint(k.bucket_view(j), k.bucket_view(j), g, k.spec_bucket_size()) by {
+        crate::ports::kad::table_log::lemma_maint_refl(k.bucket_view(j), 0, k.spec_bucket_size());
+    }
+}
+
+/// [port, K3] A walk over the buckets after the live table (each bucket applies its candidate at most) keeps it live:
+/// what the application's `kbuckets()`/`kbucket()` iterators do once it drops them.
+pub(crate) proof fn lemma_live_walk(t: KBucketsTable<kbucket::Key<PeerId>, Addresses>,
+    k: KBucketsTable<kbucket::Key<PeerId>, Addresses>, k2: KBucketsTable<kbucket::Key<PeerId>, Addresses>)
+    requires
+        live_ok(t, k),
+        k2.spec_local_key() == k.spec_local_key(), k2.spec_bucket_size() == k.spec_bucket_size(),
+        k2.num_buckets() == k.num_buckets(),
+        forall|j: int| 0 <= j < 256 ==> #[trigger] kbucket::bucket_maint(k.bucket_at(j), k2.bucket_at(j)),
+    ensures live_ok(t, k2),
+{
+    reveal(live_ok);
+    k.lemma_table_maint(&k2);
+    assert forall|j: int| #![trigger k2.bucket_view(j)] 0 <= j < 256 implies exists|g: nat|
+        #[trigger] crate::ports::kad::table_log::maint(t.bucket_view(j), k2.bucket_view(j), g, t.spec_bucket_size()) by {
+        assert(k.bucket_view(j) == k.bucket_view(j));
+        let g1 = choose|g: nat| #[trigger] crate::ports::kad::table_log::maint(t.bucket_view(j), k.bucket_view(j), g, t.spec_bucket_size());
+        assert(crate::ports::kad::table_log::maint(k.bucket_view(j), k2.bucket_view(j), k2.bucket_at(j).spec_gnow(), k.spec_bucket_size()));
+        crate::ports::kad::table_log::lemma_maint_compose(t.bucket_view(j), k.bucket_view(j), k2.bucket_view(j), g1,
+            k2.bucket_at(j).spec_gnow(), t.spec_bucket_size());
     }
 }
 
@@ -304,6 +376,54 @@ pub(crate) open spec fn bucket_gnows(kb: KBucketsTable<kbucket::Key<PeerId>, Add
     Seq::new(256, |j: int| kb.bucket_at(j).spec_gnow())
 }
 
+/// [port, K3] The log after each bucket of `t0` was maintained into `t1`'s at the reading `gs[j]`, and the touched buckets then.
+pub(crate) open spec fn walk_log(id: spec::PeerId, log: Seq<gl::Entry>, t1: KBucketsTable<kbucket::Key<PeerId>, Addresses>,
+    gs: Seq<nat>) -> Seq<gl::Entry>
+{
+    crate::ports::kad::table_log::buckets_log(id, log, bucket_views(t1), gs, 256)
+}
+
+/// [port, K3] Each bucket's maintenance, logged.
+pub(crate) proof fn lemma_walk_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, touched: Set<nat>,
+    t0: KBucketsTable<kbucket::Key<PeerId>, Addresses>, t1: KBucketsTable<kbucket::Key<PeerId>, Addresses>, gs: Seq<nat>)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        gl::replay(id, log).table == table_of(touched, t0), touched_ok(touched, t0), gs.len() == 256,
+        forall|j: int| 0 <= j < 256 ==> #[trigger] crate::ports::kad::table_log::maint(t0.bucket_view(j), t1.bucket_view(j), gs[j],
+            c.bucket_size),
+    ensures
+        gl::log_inv(c, id, walk_log(id, log, t1, gs)), gl::fully_closed(walk_log(id, log, t1, gs)),
+        gl::replay(id, walk_log(id, log, t1, gs))
+            == (snode::Node { table: table_of(closest_touched(id, log, t1), t1), ..gl::replay(id, log) }),
+        touched_ok(closest_touched(id, log, t1), t1),
+{
+    let s = gl::replay(id, log);
+    let nbs = bucket_views(t1);
+    assert forall|j: int| 0 <= j < 256 implies #[trigger] crate::ports::kad::table_log::maint(
+        crate::protocol::Kademlia::routing::bkt(s, j as nat), nbs[j], gs[j], c.bucket_size) by {
+        lemma_bkt_table_of(s, touched, t0, j as nat);
+        assert(crate::ports::kad::table_log::maint(t0.bucket_view(j), t1.bucket_view(j), gs[j], c.bucket_size));
+    }
+    crate::ports::kad::table_log::lemma_buckets_log(c, id, log, nbs, gs, 256);
+    crate::ports::kad::table_log::lemma_with_buckets(s, nbs, 256);
+    let w = crate::ports::kad::table_log::with_buckets(s, nbs, 256);
+    let nt = w.table.dom();
+    assert forall|b: nat| #[trigger] nt.contains(b) implies b < 256 by {
+        if !s.table.contains_key(b) { assert(b < 256); }
+    }
+    assert(w.table =~= table_of(nt, t1)) by {
+        assert forall|b: nat| #[trigger] w.table.contains_key(b) implies w.table[b] == t1.bucket_view(b as int) by {
+            assert(nt.contains(b));
+            assert(crate::protocol::Kademlia::routing::bkt(w, b) == nbs[b as int]);
+        }
+    }
+    assert forall|b: nat| b < 256 && !nt.contains(b) implies #[trigger] t1.bucket_view(b as int)
+        == crate::protocol::Kademlia::routing::empty_bucket() by {
+        lemma_bkt_table_of(s, touched, t0, b);
+        assert(crate::protocol::Kademlia::routing::bkt(w, b) == nbs[b as int]);
+    }
+}
+
 /// [port, K3] The log after the closest-keys iterator turned table `t0` into `t1`, and the touched buckets then.
 pub(crate) open spec fn closest_log(id: spec::PeerId, log: Seq<gl::Entry>, t1: KBucketsTable<kbucket::Key<PeerId>, Addresses>)
     -> Seq<gl::Entry>
@@ -333,34 +453,14 @@ pub(crate) proof fn lemma_closest_log(c: spec::Config, id: spec::PeerId, log: Se
         touched_ok(closest_touched(id, log, t1), t1),
         t1.table_wf(), t1.local_rank() == t0.local_rank(),
 {
-    let s = gl::replay(id, log);
-    let nbs = bucket_views(t1);
-    let gs = bucket_gnows(t1);
     t0.lemma_table_maint(&t1);
-    assert forall|j: int| 0 <= j < 256 implies #[trigger] crate::ports::kad::table_log::maint(
-        crate::protocol::Kademlia::routing::bkt(s, j as nat), nbs[j], gs[j], c.bucket_size) by {
-        lemma_bkt_table_of(s, touched, t0, j as nat);
+    let gs = bucket_gnows(t1);
+    assert forall|j: int| 0 <= j < 256 implies #[trigger] crate::ports::kad::table_log::maint(t0.bucket_view(j), t1.bucket_view(j),
+        gs[j], c.bucket_size) by {
         assert(crate::ports::kad::table_log::maint(t0.bucket_view(j), t1.bucket_view(j), t1.bucket_at(j).spec_gnow(),
             t0.spec_bucket_size()));
     }
-    crate::ports::kad::table_log::lemma_buckets_log(c, id, log, nbs, gs, 256);
-    crate::ports::kad::table_log::lemma_with_buckets(s, nbs, 256);
-    let w = crate::ports::kad::table_log::with_buckets(s, nbs, 256);
-    let nt = w.table.dom();
-    assert forall|b: nat| #[trigger] nt.contains(b) implies b < 256 by {
-        if !s.table.contains_key(b) { assert(b < 256); }
-    }
-    assert(w.table =~= table_of(nt, t1)) by {
-        assert forall|b: nat| #[trigger] w.table.contains_key(b) implies w.table[b] == t1.bucket_view(b as int) by {
-            assert(nt.contains(b));
-            assert(crate::protocol::Kademlia::routing::bkt(w, b) == nbs[b as int]);
-        }
-    }
-    assert forall|b: nat| b < 256 && !nt.contains(b) implies #[trigger] t1.bucket_view(b as int)
-        == crate::protocol::Kademlia::routing::empty_bucket() by {
-        lemma_bkt_table_of(s, touched, t0, b);
-        assert(crate::protocol::Kademlia::routing::bkt(w, b) == nbs[b as int]);
-    }
+    lemma_walk_log(c, id, log, touched, t0, t1, gs);
 }
 
 impl<TStore> Behaviour<TStore> {
@@ -782,7 +882,7 @@ where
         };
 
         // [port, K3, I] the value is bound so that the proof below can follow it
-        let r = Behaviour {
+        let mut r = Behaviour {
             store,
             caching: config.caching,
             kbuckets: KBucketsTable::new(local_key, config.kbucket_config),
@@ -819,9 +919,12 @@ where
             gqueries: Ghost(Map::empty()),
             goutputs: Ghost(Seq::empty()),
             gtouched: Ghost(Set::empty()),
+            gtab: Ghost(arbitrary()),
             gmanual: Ghost(Set::empty()),
         };
+        r.gtab = Ghost(r.kbuckets); // [port, K3, I] the log starts at the initial table
         proof {
+            lemma_live_refl(r.kbuckets);
             gl::lemma_empty_log(r.gcfg@, r.gid());
             assert(r.node_view().store =~= Map::empty());
             assert(r.node_view().providers =~= Map::empty());
@@ -831,7 +934,7 @@ where
             crate::ports::kad::kbucket::axiom_asref_key(&local_key);
             crate::ports::kad::view::axiom_rank_of_peer_kb(id);
             reveal(table_inv);
-            assert(table_inv(r.kbuckets, r.gtouched@, r.gid(), r.gcfg@));
+            assert(table_inv(r.gtab@, r.gtouched@, r.gid(), r.gcfg@));
         }
         r
     }
@@ -884,19 +987,53 @@ where
         })
     }
 
-    /// [port, K3, I] Logs a lookup through the entry API since the log replayed to `v0` over the table `t0`: bucket
-    /// `i`'s maintenance (it became `mid` at the reading `g`), then the entry's change as `step` (the bucket became
-    /// what it now is, the application's peers `man`). Ghost state only; restores the invariant.
+    /// [port, K3, I] Logs the maintenance the live table is ahead of the logged one by (what the application's walks
+    /// did), one segment per changed bucket; afterwards the logged table is the live one. Ghost state only.
+    fn catch_up(&mut self)
+        requires old(self).inv(),
+        ensures
+            self.inv(), self.gtab@ == self.kbuckets,
+            *self == (Behaviour { glog: self.glog, gtouched: self.gtouched, gtab: self.gtab, ..*old(self) }),
+    {
+        let ghost log0 = self.glog@;
+        let ghost t0 = self.gtab@;
+        let ghost k = self.kbuckets;
+        let ghost v0 = self.node_view();
+        let ghost gs = Seq::new(256, |j: int| choose|g: nat|
+            #[trigger] crate::ports::kad::table_log::maint(t0.bucket_view(j), k.bucket_view(j), g, t0.spec_bucket_size()));
+        proof {
+            reveal(table_inv);
+            reveal(live_ok);
+            assert forall|j: int| 0 <= j < 256 implies #[trigger] crate::ports::kad::table_log::maint(t0.bucket_view(j),
+                k.bucket_view(j), gs[j], self.gcfg@.bucket_size) by {
+                assert(k.bucket_view(j) == k.bucket_view(j));
+            }
+            lemma_walk_log(self.gcfg@, self.gid(), log0, self.gtouched@, t0, k, gs);
+        }
+        self.glog = Ghost(walk_log(self.gid(), log0, k, gs));
+        self.gtouched = Ghost(closest_touched(self.gid(), log0, k));
+        self.gtab = Ghost(self.kbuckets);
+        proof {
+            reveal(table_inv);
+            reveal(live_ok);
+            lemma_live_refl(k);
+            assert(table_inv(self.gtab@, self.gtouched@, self.gid(), self.gcfg@));
+            assert(self.node_view() == (snode::Node { table: table_of(self.gtouched@, self.gtab@), ..v0 }));
+        }
+    }
+
+    /// [port, K3, I] Logs a lookup through the entry API since the log replayed to `v0` over the table `t0` (the live
+    /// one then): bucket `i`'s maintenance (it became `mid` at the reading `g`), then the entry's change as `step` (the
+    /// bucket became `op`, the application's peers `man`), then the candidate's drop if the change also dropped it.
+    /// Ghost state only; afterwards the logged table is the live one.
     fn log_lookup(&mut self, Ghost(log0): Ghost<Seq<gl::Entry>>, Ghost(t0): Ghost<KBucketsTable<kbucket::Key<PeerId>, Addresses>>,
         Ghost(v0): Ghost<snode::Node>, Ghost(i): Ghost<nat>, Ghost(mid): Ghost<spec::Bucket>, Ghost(g): Ghost<nat>,
         Ghost(op): Ghost<spec::Bucket>, Ghost(man): Ghost<Set<spec::PeerId>>, Ghost(step): Ghost<snode::Step>)
         requires
-            // the invariant when the lookup started
+            // the invariant when the lookup started, caught up
             gl::log_inv(old(self).gcfg@, old(self).gid(), log0), gl::fully_closed(log0),
-            gl::replay(old(self).gid(), log0) == v0,
-            v0.table == table_of(old(self).gtouched@, t0), v0.manual == old(self).gmanual@,
+            gl::replay(old(self).gid(), log0) == v0, old(self).node_view() == v0, old(self).gtab@ == t0,
             table_inv(t0, old(self).gtouched@, old(self).gid(), old(self).gcfg@),
-            old(self).node_view() == (snode::Node { table: table_of(old(self).gtouched@, old(self).kbuckets), ..v0 }),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
             // the lookup and the entry's change
@@ -921,8 +1058,8 @@ where
             old(self).kbuckets.bucket_view(i as int) == op
                 || old(self).kbuckets.bucket_view(i as int) == (spec::Bucket { pending: None, ..op }),
         ensures
-            self.inv(),
-            *self == (Behaviour { glog: self.glog, gtouched: self.gtouched, gmanual: self.gmanual, ..*old(self) }),
+            self.inv(), self.gtab@ == self.kbuckets,
+            *self == (Behaviour { glog: self.glog, gtouched: self.gtouched, gmanual: self.gmanual, gtab: self.gtab, ..*old(self) }),
     {
         let ghost fin = self.kbuckets.bucket_view(i as int);
         proof {
@@ -932,24 +1069,24 @@ where
         self.glog = Ghost(entry_log(self.gid(), log0, i, mid, g, op, fin, man, self.gnow@, step));
         self.gtouched = Ghost(gl::replay(self.gid(), self.glog@).table.dom());
         self.gmanual = Ghost(man);
+        self.gtab = Ghost(self.kbuckets);
         proof {
             reveal(table_inv);
-            assert(table_inv(self.kbuckets, self.gtouched@, self.gid(), self.gcfg@));
-            assert(self.node_view() == (snode::Node { table: table_of(self.gtouched@, self.kbuckets), manual: man, ..v0 }));
+            lemma_live_refl(self.kbuckets);
+            assert(table_inv(self.gtab@, self.gtouched@, self.gid(), self.gcfg@));
+            assert(self.node_view() == (snode::Node { table: table_of(self.gtouched@, self.gtab@), manual: man, ..v0 }));
         }
     }
 
-    /// [port, K3, I] Logs what a walk over the buckets did since the log replayed to `v0` over the table `t0` (each
-    /// bucket applied its pending candidate at most): one maintenance segment per changed bucket. Ghost state only;
-    /// restores the invariant.
+    /// [port, K3, I] Logs what a walk over the buckets did since the log replayed to `v0` over the table `t0` (the live
+    /// one then; each bucket applied its pending candidate at most): one maintenance segment per changed bucket. Ghost
+    /// state only; afterwards the logged table is the live one.
     fn log_maint(&mut self, Ghost(log0): Ghost<Seq<gl::Entry>>, Ghost(t0): Ghost<KBucketsTable<kbucket::Key<PeerId>, Addresses>>,
         Ghost(v0): Ghost<snode::Node>)
         requires
             gl::log_inv(old(self).gcfg@, old(self).gid(), log0), gl::fully_closed(log0),
-            gl::replay(old(self).gid(), log0) == v0,
-            v0.table == table_of(old(self).gtouched@, t0),
+            gl::replay(old(self).gid(), log0) == v0, old(self).node_view() == v0, old(self).gtab@ == t0,
             table_inv(t0, old(self).gtouched@, old(self).gid(), old(self).gcfg@),
-            old(self).node_view() == (snode::Node { table: table_of(old(self).gtouched@, old(self).kbuckets), ..v0 }),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
             old(self).kbuckets.spec_local_key() == t0.spec_local_key(),
@@ -957,8 +1094,8 @@ where
             old(self).kbuckets.num_buckets() == t0.num_buckets(),
             forall|j: int| 0 <= j < 256 ==> #[trigger] kbucket::bucket_maint(t0.bucket_at(j), old(self).kbuckets.bucket_at(j)),
         ensures
-            self.inv(),
-            *self == (Behaviour { glog: self.glog, gtouched: self.gtouched, ..*old(self) }),
+            self.inv(), self.gtab@ == self.kbuckets,
+            *self == (Behaviour { glog: self.glog, gtouched: self.gtouched, gtab: self.gtab, ..*old(self) }),
     {
         proof {
             reveal(table_inv);
@@ -966,10 +1103,12 @@ where
         }
         self.glog = Ghost(closest_log(self.gid(), log0, self.kbuckets));
         self.gtouched = Ghost(closest_touched(self.gid(), log0, self.kbuckets));
+        self.gtab = Ghost(self.kbuckets);
         proof {
             reveal(table_inv);
-            assert(table_inv(self.kbuckets, self.gtouched@, self.gid(), self.gcfg@));
-            assert(self.node_view() == (snode::Node { table: table_of(self.gtouched@, self.kbuckets), ..v0 }));
+            lemma_live_refl(self.kbuckets);
+            assert(table_inv(self.gtab@, self.gtouched@, self.gid(), self.gcfg@));
+            assert(self.node_view() == (snode::Node { table: table_of(self.gtouched@, self.gtab@), ..v0 }));
         }
     }
 
@@ -997,7 +1136,8 @@ where
             return RoutingUpdate::Failed;
         };
         let key = kbucket::Key::from(*peer);
-        let ghost log0 = self.glog@; // [port, K3, I]
+        self.catch_up(); // [port, K3, I]
+        let ghost log0 = self.glog@;
         let ghost t0 = self.kbuckets;
         let ghost v0 = self.node_view();
         let ghost man0 = self.gmanual@;
@@ -1138,9 +1278,11 @@ where
     {
         let address = &address.to_owned().with_p2p(*peer).ok()?;
         let key = kbucket::Key::from(*peer);
-        let ghost log0 = self.glog@; // [port, K3, I]
+        self.catch_up(); // [port, K3, I]
+        let ghost log0 = self.glog@;
         let ghost t0 = self.kbuckets;
         let ghost v0 = self.node_view();
+        let ghost man0 = self.gmanual@;
         proof { reveal(table_inv); }
         // [port, K3, I] the entry and the result are bound so that the segments can be logged before returning
         let e = self.kbuckets.entry(&key)?;
@@ -1181,17 +1323,10 @@ where
             let s1 = crate::ports::kad::table_log::with_bucket(gl::replay(self.gid(), log0), i, mid.view_b());
             crate::ports::kad::table_log::lemma_with_bucket(gl::replay(self.gid(), log0), i, mid.view_b());
             assert(crate::protocol::Kademlia::types::bucket_of(s1.id, rk) == i);
-            lemma_entry_log(self.gcfg@, self.gid(), log0, self.gtouched@, t0, self.kbuckets, i, mid.view_b(), mid.spec_gnow(),
-                fin, fin, self.gmanual@, self.gnow@, step);
-        }
-        self.glog = Ghost(entry_log(self.gid(), log0, i, mid.view_b(), mid.spec_gnow(), fin, fin, self.gmanual@, self.gnow@, step));
-        self.gtouched = Ghost(gl::replay(self.gid(), self.glog@).table.dom());
-        proof {
-            reveal(table_inv);
             assert(kbucket::placed(fin, self.gid(), i));
-            assert(table_inv(self.kbuckets, self.gtouched@, self.gid(), self.gcfg@));
-            assert(self.node_view() == (snode::Node { table: table_of(self.gtouched@, self.kbuckets), ..v0 }));
         }
+        self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()), Ghost(fin),
+            Ghost(man0), Ghost(step));
         r
     }
 
@@ -1207,9 +1342,11 @@ where
         ensures self.inv(),
     {
         let key = kbucket::Key::from(*peer);
-        let ghost log0 = self.glog@; // [port, K3, I]
+        self.catch_up(); // [port, K3, I]
+        let ghost log0 = self.glog@;
         let ghost t0 = self.kbuckets;
         let ghost v0 = self.node_view();
+        let ghost man0 = self.gmanual@;
         proof { reveal(table_inv); }
         // [port, K3, I] the entry and the result are bound so that the segments can be logged before returning
         let e = self.kbuckets.entry(&key)?;
@@ -1231,38 +1368,36 @@ where
             let s1 = crate::ports::kad::table_log::with_bucket(gl::replay(self.gid(), log0), i, mid.view_b());
             crate::ports::kad::table_log::lemma_with_bucket(gl::replay(self.gid(), log0), i, mid.view_b());
             assert(crate::protocol::Kademlia::types::bucket_of(s1.id, rk) == i);
-            lemma_entry_log(self.gcfg@, self.gid(), log0, self.gtouched@, t0, self.kbuckets, i, mid.view_b(), mid.spec_gnow(),
-                fin, fin, self.gmanual@, self.gnow@, step);
-        }
-        self.glog = Ghost(entry_log(self.gid(), log0, i, mid.view_b(), mid.spec_gnow(), fin, fin, self.gmanual@, self.gnow@, step));
-        self.gtouched = Ghost(gl::replay(self.gid(), self.glog@).table.dom());
-        proof {
-            reveal(table_inv);
             assert(kbucket::placed(fin, self.gid(), i));
-            assert(table_inv(self.kbuckets, self.gtouched@, self.gid(), self.gcfg@));
-            assert(self.node_view() == (snode::Node { table: table_of(self.gtouched@, self.kbuckets), ..v0 }));
         }
+        self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()), Ghost(fin),
+            Ghost(man0), Ghost(step));
         r
     }
 
     /// Returns an iterator over all non-empty buckets in the routing table.
-    #[verifier::external] // [port, K2] not yet verified
+    #[verifier::external_body] // [port, K3] iterator adapters over `KBucketsTable::iter`; trusted for what it states
+    #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, K3]
     pub fn kbuckets(
         &mut self,
-    ) -> impl Iterator<Item = kbucket::KBucketRef<'_, kbucket::Key<PeerId>, Addresses>> {
+    ) -> impl Iterator<Item = kbucket::KBucketRef<'_, kbucket::Key<PeerId>, Addresses>>
+        ensures old(self).walked(&*final(self)), // [port, K3] once the iterator is dropped (`lemma_walked_inv`)
+    {
         self.kbuckets.iter().filter(|b| !b.is_empty())
     }
 
     /// Returns the k-bucket for the distance to the given key.
     ///
     /// Returns `None` if the given key refers to the local key.
-    #[verifier::external] // [port, K2] not yet verified
+    #[verifier::external_body] // [port, K3] `KBucketsTable::bucket` through a generic `Into`; trusted for what it states
+    #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, K3]
     pub fn kbucket<K>(
         &mut self,
         key: K,
     ) -> Option<kbucket::KBucketRef<'_, kbucket::Key<PeerId>, Addresses>>
     where
         K: Into<kbucket::Key<K>> + Clone,
+        ensures old(self).walked(&*final(self)), // [port, K3] once the bucket is dropped (`lemma_walked_inv`)
     {
         self.kbuckets.bucket(&key.into())
     }
@@ -1425,7 +1560,8 @@ where
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(),
     {
-        let ghost log0 = self.glog@; // [port, K3, I]
+        self.catch_up(); // [port, K3, I]
+        let ghost log0 = self.glog@;
         let ghost v0 = self.node_view();
         record.publisher = Some(*self.kbuckets.local_key().preimage());
         self.store.put(record.clone())?;
@@ -1459,7 +1595,6 @@ where
         let ghost log1 = self.glog@; // [port, K3, I]
         let ghost t0 = self.kbuckets;
         let ghost v1 = self.node_view();
-        proof { reveal(table_inv); assert(table_inv(self.kbuckets, self.gtouched@, self.gid(), self.gcfg@)); }
         let peers = self.kbuckets.closest_keys(&target);
         let context = PutRecordContext::Publish;
         let info = QueryInfo::PutRecord {
@@ -1470,14 +1605,7 @@ where
         };
         // [port, K3, I] the result is bound so that the iterator's segments can be logged before returning
         let id = self.queries.add_iter_closest(target.clone(), peers, info);
-        proof { lemma_closest_log(self.gcfg@, self.gid(), log1, self.gtouched@, t0, self.kbuckets); }
-        self.glog = Ghost(closest_log(self.gid(), log1, self.kbuckets));
-        self.gtouched = Ghost(closest_touched(self.gid(), log1, self.kbuckets));
-        proof {
-            reveal(table_inv);
-            assert(table_inv(self.kbuckets, self.gtouched@, self.gid(), self.gcfg@));
-            assert(self.node_view() == (snode::Node { table: table_of(self.gtouched@, self.kbuckets), ..v1 }));
-        }
+        self.log_maint(Ghost(log1), Ghost(t0), Ghost(v1)); // [port, K3, I]
         Ok(id)
     }
 
@@ -1646,7 +1774,8 @@ where
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(),
     {
-        let ghost log0 = self.glog@; // [port, K3, I]
+        self.catch_up(); // [port, K3, I]
+        let ghost log0 = self.glog@;
         let ghost v0 = self.node_view();
         // Note: We store our own provider records locally without local addresses
         // to avoid redundant storage and outdated addresses. Instead these are
@@ -1726,7 +1855,6 @@ where
         let ghost log1 = self.glog@; // [port, K3, I]
         let ghost t0 = self.kbuckets;
         let ghost v1 = self.node_view();
-        proof { reveal(table_inv); assert(table_inv(self.kbuckets, self.gtouched@, self.gid(), self.gcfg@)); }
         let peers = self.kbuckets.closest_keys(&target);
         let context = AddProviderContext::Publish;
         let info = QueryInfo::AddProvider {
@@ -1735,14 +1863,7 @@ where
             phase: AddProviderPhase::GetClosestPeers,
         };
         let id = self.queries.add_iter_closest(target.clone(), peers, info);
-        proof { lemma_closest_log(self.gcfg@, self.gid(), log1, self.gtouched@, t0, self.kbuckets); } // [port, K3, I]
-        self.glog = Ghost(closest_log(self.gid(), log1, self.kbuckets));
-        self.gtouched = Ghost(closest_touched(self.gid(), log1, self.kbuckets));
-        proof {
-            reveal(table_inv);
-            assert(table_inv(self.kbuckets, self.gtouched@, self.gid(), self.gcfg@));
-            assert(self.node_view() == (snode::Node { table: table_of(self.gtouched@, self.kbuckets), ..v1 }));
-        }
+        self.log_maint(Ghost(log1), Ghost(t0), Ghost(v1)); // [port, K3, I]
         Ok(id)
     }
 
@@ -2078,7 +2199,8 @@ where
         ensures self.inv(),
     {
         let key = kbucket::Key::from(peer);
-        let ghost log0 = self.glog@; // [port, K3, I]
+        self.catch_up(); // [port, K3, I]
+        let ghost log0 = self.glog@;
         let ghost t0 = self.kbuckets;
         let ghost v0 = self.node_view();
         let ghost man0 = self.gmanual@;
