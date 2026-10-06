@@ -11,3 +11,4 @@ pub mod routing;
 pub mod lookup_defs;
 pub mod lookup;
 pub mod global;
+pub mod ghost_log;
