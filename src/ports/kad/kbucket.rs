@@ -213,11 +213,11 @@ where
     TKey: Clone + AsRef<KeyBytes>,
     TVal: Clone,
 {
-    /// Returns the local key.
     /// Creates a new, empty Kademlia routing table with entries partitioned
     /// into buckets as per the Kademlia protocol using the provided config.
-    pub(crate) fn new(local_key: TKey, config: KBucketConfig) -> Self
+    pub(crate) fn new(local_key: TKey, config: KBucketConfig) -> (r: Self)
         requires config.wf(), // [port, K2] contract: every bucket is built from it
+        ensures r.spec_local_key() == local_key, // [port, K3] contract
     {
         // [port, K2, T3] `(0..NUM_BUCKETS).map(|_| KBucket::new(config)).collect()` -> the same buckets, in a loop
         let mut buckets: Vec<KBucket<TKey, TVal>> = Vec::new();
@@ -237,7 +237,13 @@ where
         }
     }
 
-    pub(crate) fn local_key(&self) -> &TKey {
+    /// [port, K3] The local key, for contracts.
+    pub(crate) closed spec fn spec_local_key(&self) -> TKey { self.local_key }
+
+    /// Returns the local key.
+    pub(crate) fn local_key(&self) -> (r: &TKey)
+        ensures *r == self.spec_local_key(), // [port, K3] contract
+    {
         &self.local_key
     }
 
@@ -250,6 +256,7 @@ where
     ) -> impl Iterator<Item = TKey> + 'a
     where
         T: AsRef<KeyBytes>,
+        ensures self.spec_local_key() == old(self).spec_local_key(), // [port, K3] the local key stays
     {
         let distance = self.local_key.as_ref().distance(target);
         let bucket_size = self.bucket_size;
@@ -272,6 +279,7 @@ where
     pub(crate) fn count_nodes_between<T>(&mut self, target: &T) -> usize
     where
         T: AsRef<KeyBytes>,
+        ensures self.spec_local_key() == old(self).spec_local_key(), // [port, K3] the local key stays
     {
         let local_key = self.local_key.clone();
         let distance = target.as_ref().distance(&local_key);

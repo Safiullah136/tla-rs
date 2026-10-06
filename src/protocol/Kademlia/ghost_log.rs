@@ -300,4 +300,68 @@ pub proof fn lemma_push_close(c: Config, id: PeerId, log: Seq<Entry>, i: int, st
     }
 }
 
+// ---------------------------------------------------------------------------------------------------
+// Local segments: no packet consumed or sent, a sequence of field changes (the shape of the local API's
+// actions and of most maintenance steps)
+// ---------------------------------------------------------------------------------------------------
+
+pub open spec fn apply_sets(s: Node, fs: Seq<Field>) -> Node
+    decreases fs.len(),
+{
+    if fs.len() == 0 { s } else { apply_set(apply_sets(s, fs.drop_last()), fs.last()) }
+}
+
+pub open spec fn push_sets(log: Seq<Entry>, fs: Seq<Field>) -> Seq<Entry>
+    decreases fs.len(),
+{
+    if fs.len() == 0 { log } else { push_sets(log, fs.drop_last()).push(Entry::Set(fs.last())) }
+}
+
+/// The log after one local segment: open at `now`, the field changes `fs`, close as `step`.
+pub open spec fn local_seg(log: Seq<Entry>, now: nat, fs: Seq<Field>, step: Step) -> Seq<Entry> {
+    push_sets(log.push(Entry::Open { now, recv: None }), fs).push(Entry::Close(step))
+}
+
+proof fn lemma_push_sets(c: Config, id: PeerId, log: Seq<Entry>, i: int, fs: Seq<Field>)
+    requires log_inv(c, id, log), open_at(log, i), sends(log, i, log.len() as int) == Set::<Packet>::empty(),
+    ensures
+        log_inv(c, id, push_sets(log, fs)),
+        open_at(push_sets(log, fs), i),
+        push_sets(log, fs).len() == log.len() + fs.len(),
+        push_sets(log, fs).take(i) == log.take(i),
+        push_sets(log, fs)[i] == log[i],
+        sends(push_sets(log, fs), i, push_sets(log, fs).len() as int) == Set::<Packet>::empty(),
+        replay(id, push_sets(log, fs)) == apply_sets(replay(id, log), fs),
+    decreases fs.len(),
+{
+    if fs.len() > 0 {
+        let l1 = push_sets(log, fs.drop_last());
+        lemma_push_sets(c, id, log, i, fs.drop_last());
+        let e = Entry::Set(fs.last());
+        lemma_push_inner(c, id, l1, i, e);
+        lemma_sends_push_entry(l1, i, e);
+        lemma_take_push(l1, e, i);
+    }
+}
+
+pub proof fn lemma_local_seg(c: Config, id: PeerId, log: Seq<Entry>, now: nat, fs: Seq<Field>, step: Step)
+    requires
+        log_inv(c, id, log),
+        fully_closed(log),
+        node_step(c, now, replay(id, log), apply_sets(replay(id, log), fs), None, Set::<Packet>::empty(), step),
+    ensures
+        log_inv(c, id, local_seg(log, now, fs, step)),
+        fully_closed(local_seg(log, now, fs, step)),
+        replay(id, local_seg(log, now, fs, step)) == apply_sets(replay(id, log), fs),
+{
+    let i = log.len() as int;
+    let l1 = log.push(Entry::Open { now, recv: None });
+    lemma_push_open(c, id, log, now, None);
+    lemma_sends_open(l1, i);
+    lemma_push_sets(c, id, l1, i, fs);
+    let l2 = push_sets(l1, fs);
+    assert(l1.take(i) =~= log);
+    lemma_push_close(c, id, l2, i, step);
+}
+
 } // verus!

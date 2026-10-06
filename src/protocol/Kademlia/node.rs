@@ -207,7 +207,9 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
     &&& match step {
         // ---- records
         Step::PublishLocal { key, value, expires } => {
-            &&& live(expires, now)
+            // [K3-2, failure-log #1] no `live(expires, now)` guard: storing a record the application chose,
+            // whatever its deadline, is a local write; an expired one is removed by `Expire` and is never
+            // served (`ServeGet`) or published (`StartQuery`), which keep their guards
             &&& s2 == Node { store: s.store.insert(key,
                     Record { key, value, publisher: s.id, expires, origin: expires, hops: 0 }), ..s }
             &&& sent == Set::<Packet>::empty()

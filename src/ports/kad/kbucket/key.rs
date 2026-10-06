@@ -72,8 +72,13 @@ impl<T> Key<T> {
         Key { preimage, bytes }
     }
 
+    /// [port, K3] The preimage, for contracts.
+    pub closed spec fn spec_preimage(&self) -> T { self.preimage }
+
     /// Borrows the preimage of the key.
-    pub fn preimage(&self) -> &T {
+    pub fn preimage(&self) -> (r: &T)
+        ensures *r == self.spec_preimage(), // [port, K3] contract
+    {
         &self.preimage
     }
 
@@ -130,7 +135,9 @@ impl vstd::std_specs::convert::FromSpecImpl<PeerId> for Key<PeerId> {
 }
 impl From<PeerId> for Key<PeerId> {
     #[verifier::external_body] // [port, K2] hashes the peer id (SHA-256, a shim)
-    fn from(p: PeerId) -> Self {
+    fn from(p: PeerId) -> (r: Self)
+        ensures r.spec_preimage() == p, // [port, K3] contract
+    {
         let bytes = KeyBytes(Sha256::digest(p.to_bytes()));
         Key { preimage: p, bytes }
     }

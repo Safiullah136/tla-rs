@@ -78,11 +78,29 @@ pub trait RecordStore {
     /// Gets a record from the store, given its key.
     fn get(&self, k: &Key) -> Option<Cow<'_, Record>>;
 
+    /// [port, K3] The stored records, by the spec's key (KG5: the trait's contract).
+    spec fn records_view(&self) -> Map<crate::protocol::Kademlia::types::Key, Record>;
+
+    /// [port, K3] The rank of the node that owns the store (the local node).
+    spec fn owner_rank(&self) -> crate::protocol::Kademlia::types::PeerId;
+
+    /// [port, K3] The stored provider records, by the spec's key and the provider's rank.
+    spec fn providers_view(&self) -> Map<(crate::protocol::Kademlia::types::Key, crate::protocol::Kademlia::types::PeerId), ProviderRecord>;
+
     /// Puts a record into the store.
-    fn put(&mut self, r: Record) -> Result<()>;
+    fn put(&mut self, r: Record) -> (res: Result<()>)
+        ensures // [port, K3] contract (KG5): stored on success, unchanged on an error
+            res is Ok ==> self.records_view() == old(self).records_view().insert(crate::ports::kad::view::key_view(r.key), r),
+            res is Err ==> self.records_view() == old(self).records_view(),
+            self.providers_view() == old(self).providers_view(),
+            self.owner_rank() == old(self).owner_rank();
 
     /// Removes the record with the given key from the store.
-    fn remove(&mut self, k: &Key);
+    fn remove(&mut self, k: &Key)
+        ensures // [port, K3] contract (KG5)
+            self.records_view() == old(self).records_view().remove(crate::ports::kad::view::key_view(*k)),
+            self.providers_view() == old(self).providers_view(),
+            self.owner_rank() == old(self).owner_rank();
 
     /// Gets an iterator over all (value-) records currently stored.
     fn records(&self) -> Self::RecordsIter<'_>;
@@ -92,7 +110,20 @@ pub trait RecordStore {
     /// A record store only needs to store a number of provider records
     /// for a key corresponding to the replication factor and should
     /// store those records whose providers are closest to the key.
-    fn add_provider(&mut self, record: ProviderRecord) -> Result<()>;
+    fn add_provider(&mut self, record: ProviderRecord) -> (res: Result<()>)
+        ensures // [port, K3] contract (KG5): on success the record is stored, or (as the doc comment above
+                // allows) ignored; on an error nothing changes
+            self.records_view() == old(self).records_view(),
+            res is Err ==> self.providers_view() == old(self).providers_view(),
+            res is Ok ==> self.providers_view() == old(self).providers_view()
+                || self.providers_view() == old(self).providers_view().insert(
+                    (crate::ports::kad::view::key_view(record.key), crate::ports::kad::view::peer_rank(record.provider)), record),
+            // [port, K3, KG12] gate: the owner's own record is kept on success (MemoryStore drops it when the
+            // key's provider list is full: KAD-07, failure-log #2)
+            res is Ok && crate::ports::kad::view::peer_rank(record.provider) == self.owner_rank() ==>
+                self.providers_view() == old(self).providers_view().insert(
+                    (crate::ports::kad::view::key_view(record.key), crate::ports::kad::view::peer_rank(record.provider)), record),
+            self.owner_rank() == old(self).owner_rank();
 
     /// Gets a copy of the stored provider records for the given key.
     fn providers(&self, key: &Key) -> Vec<ProviderRecord>;
@@ -102,6 +133,11 @@ pub trait RecordStore {
     fn provided(&self) -> Self::ProvidedIter<'_>;
 
     /// Removes a provider record from the store.
-    fn remove_provider(&mut self, k: &Key, p: &PeerId);
+    fn remove_provider(&mut self, k: &Key, p: &PeerId)
+        ensures // [port, K3] contract (KG5)
+            self.records_view() == old(self).records_view(),
+            self.providers_view() == old(self).providers_view().remove(
+                (crate::ports::kad::view::key_view(*k), crate::ports::kad::view::peer_rank(*p))),
+            self.owner_rank() == old(self).owner_rank();
 }
 } // verus! [port, K2]

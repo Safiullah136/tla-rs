@@ -221,6 +221,8 @@ maintenance jobs, record filtering as a nondeterministic application choice.
 | KG7 | trusted | the protobuf codec, except the record TTL conversion | a mechanism |
 | KG8 | spec widening | resource limits (records, providers, queries, streams) | the spec allows rejection |
 | KG9 | premise | the bounded-lifetime theorem needs delivery within Δ | stated on the theorem, not on the node |
+| KG11 | scope (K3) | the behaviour starts from an empty store owned by the local node (`with_config` requires it); a store persisted across restarts is outside the gate | a precondition of `with_config` |
+| KG12 | code violates (K3) | `start_providing` reports success although the store may drop the node's own provider record (KAD-07, failure-log #2) | a clause of the `RecordStore` contract: the owner's own record is kept on success; `MemoryStore` violates it when a key's provider list is full |
 | KG10 | code violates (K2) | `Behaviour::with_config` needs bounded TTLs, positive bounded job intervals, a bounded bucket pending timeout and a bounded periodic bootstrap interval; `Config`'s setters accept any `Duration` (KAD-11, KAD-12, KAD-13) | a precondition `config.wf()` on `with_config`, the caller's obligation, until the setters validate |
 
 Rows for code that violates the spec are added in K3 as they appear, one per finding, so that the rest of

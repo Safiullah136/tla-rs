@@ -275,6 +275,16 @@ record-TTL additions ([evidence/k2-step11-raw.txt](evidence/k2-step11-raw.txt)),
 stand. No T13-shell was needed after all: the iterator-taking pool and table functions are signature-level
 `external_body`, and Verus accepts their bounds there.
 
+### 4.5 K3: instrumentation (class I) and the edits it needed (started 2026-10-06)
+
+K3 adds ghost state and proof only (`coupling.md` §5); these rows record what it touched.
+
+| Step | File | Ghost additions (I) | Other edits |
+|---|---|---|---|
+| K3-2a | `behaviour.rs` | twelve `Ghost` fields on `Behaviour` (the log, the model constants, the records' ghost fields, the last clock reading, and stand-ins for the views later steps tie to the code); `node_view`, `inv`; segments in `with_config` (the empty log), `remove_record`, `stop_providing`, `put_record` (store half), `start_providing` | `with_config` binds its result to prove the base case; `start_providing`'s `add_provider(record)?` → the same call and early return as a `match`, so that the error path can close its segment |
+| K3-2a | `record/store.rs`, `record/store/memory.rs` | the `RecordStore` views (`records_view`, `providers_view`, `owner_rank`) and the contracts of `put`, `remove`, `add_provider`, `remove_provider` (KG5, with KG12's clause); `MemoryStore`'s trait impl enters `verus!` as `external` to define the views | none |
+| K3-2a | `record.rs`, `kbucket/key.rs`, `kbucket.rs`, `view.rs` (new) | `spec_preimage`, `spec_local_key` and the contracts that expose them; `view.rs`, the value views (KG1, KG3) | `Record` and `record::Key`: `#[derive(Clone)]` → the same clone written out with `ensures r == *self` (T9-derive); `ProviderRecord::new` signature-level (`Into<Key>`) |
+
 ### 4.4 The port's own files
 
 `src/ports/kad/shims.rs` and `src/ports/kad/shims/*.rs` (twenty modules, §3.2); `scripts/port_seed_kad.py`;

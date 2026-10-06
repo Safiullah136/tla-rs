@@ -156,7 +156,7 @@ most once. KG10 (the configuration's durations, K2) stays.
 | Step | Content | Acceptance |
 |---|---|---|
 | K3-1 | `ghost_log.rs`: entries, `replay`, `log_inv`, the four lemmas, the base case (`init_node`) | verified on pinned and rolling Verus, no automatically chosen triggers. **Done 2026-10-06**: 12 items (the empty log, open, set/send, close, and the bookkeeping of what the open segment has sent) |
-| K3-2 | the view of the store and the providers; the local API: `put_record` (store half), `remove_record`, `start_providing`, `stop_providing` | each closes its segment or has a failure-log entry (KAD-07 expected) |
+| K3-2 | the view of the store and the providers; the local API: `put_record` (store half), `remove_record`, `start_providing`, `stop_providing` | each closes its segment or has a failure-log entry (KAD-07 expected). **K3-2a done 2026-10-06**: the four close their segments; failure-log #1 (spec widened: `PublishLocal`) and #2 (KAD-07, KG12); the store's view is the `RecordStore` contract (KG5), `with_config` establishes `inv` from a fresh store (KG11). K3-2b, `MemoryStore`'s conformance to the contract, next |
 | K3-3 | the inbound request arms: `record_received`, `provider_received`, GET, GET_PROVIDERS, FIND_NODE; the contracts of `record_from_proto` / `record_to_proto` | KAD-06 and KAD-08 logged as they fail |
 | K3-4 | the request identity: `Ghost<RpcId>` on the messages, `next_seq`/`pending`/`issued`, `SendRequest` from `poll` and from `pending_rpcs` | KAD-05 logged at the PUT emission |
 | K3-5 | the response arms and `process_kad_response`: `RecvResponse` / `RecvMismatch` | KAD-01 and KAD-02 logged |

@@ -1,0 +1,77 @@
+//! [port, K3] How the port's values read as the K0 spec's (docs/ghost-log/libp2p/coupling.md §2).
+//! Port-owned file, no upstream counterpart.
+//!
+//! Keys, values, peers and addresses are byte strings in the code and opaque integers in the spec; each
+//! is read through an uninterpreted map that is trusted to be injective (KG1: distinct byte strings are
+//! distinct protocol objects; for peers this is the injectivity of the identity hash). A deadline is read
+//! through the clock's tick count (KG3).
+use vstd::prelude::*;
+use crate::protocol::Kademlia::types as spec;
+use crate::ports::kad::shims::libp2p_identity::{PeerId, peer_bytes};
+use crate::ports::kad::shims::libp2p_core::{Multiaddr, addr_bytes};
+use crate::ports::kad::shims::web_time::{Instant, ticks};
+use crate::ports::kad::record::{self, Record, ProviderRecord};
+
+verus! {
+
+pub uninterp spec fn key_of(b: Seq<u8>) -> spec::Key;
+pub uninterp spec fn value_of(b: Seq<u8>) -> spec::Value;
+pub uninterp spec fn rank_of(b: Seq<u8>) -> spec::PeerId;
+pub uninterp spec fn addr_of(b: Seq<u8>) -> spec::Addr;
+
+/// The publisher a record without one is read as (the spec's records always name a publisher).
+pub uninterp spec fn anon_rank() -> spec::PeerId;
+
+/// Trusted (KG1): distinct byte strings are distinct keys, values, peers and addresses.
+pub broadcast proof fn axiom_views_injective(a: Seq<u8>, b: Seq<u8>)
+    ensures
+        #[trigger] key_of(a) == #[trigger] key_of(b) ==> a == b,
+        value_of(a) == value_of(b) ==> a == b,
+        rank_of(a) == rank_of(b) ==> a == b,
+        addr_of(a) == addr_of(b) ==> a == b,
+{ admit(); }
+
+/// Trusted (KG3): clock readings are non-negative tick counts from a common epoch.
+pub broadcast proof fn axiom_ticks_nonneg(i: Instant)
+    ensures #[trigger] ticks(i) >= 0,
+{ admit(); }
+
+/// The model instance's constants that a node does not know (K4 fixes them): the number of peers, the
+/// servers, and the clock ticks per second (the wire TTL's granularity).
+pub uninterp spec fn model_n() -> nat;
+pub uninterp spec fn model_servers() -> Set<spec::PeerId>;
+pub uninterp spec fn ticks_per_sec() -> nat;
+
+pub open spec fn model_config(replication: nat) -> spec::Config {
+    spec::Config { n: model_n(), replication, granularity: ticks_per_sec(), delta: None, servers: model_servers() }
+}
+
+pub open spec fn key_view(k: record::Key) -> spec::Key { key_of(k@) }
+pub open spec fn peer_rank(p: PeerId) -> spec::PeerId { rank_of(peer_bytes(p)) }
+pub open spec fn time_of(i: Instant) -> nat { ticks(i) as nat }
+
+pub open spec fn deadline_view(d: Option<Instant>) -> Option<nat> {
+    match d { Some(i) => Some(time_of(i)), None => None }
+}
+
+pub open spec fn addrs_view(a: Seq<Multiaddr>) -> Set<spec::Addr> {
+    a.map_values(|m: Multiaddr| addr_of(addr_bytes(m))).to_set()
+}
+
+/// A stored record, with the ghost fields the code does not keep (`origin`, `hops`).
+pub open spec fn record_view(r: Record, g: (Option<nat>, nat)) -> spec::Record {
+    spec::Record {
+        key: key_view(r.key),
+        value: value_of(r.value@),
+        publisher: match r.publisher { Some(p) => peer_rank(p), None => anon_rank() },
+        expires: deadline_view(r.expires),
+        origin: g.0,
+        hops: g.1,
+    }
+}
+
+pub open spec fn provider_view(r: ProviderRecord) -> spec::ProviderEntry {
+    spec::ProviderEntry { expires: deadline_view(r.expires), addrs: addrs_view(r.addresses@) }
+}
+
+} // verus!

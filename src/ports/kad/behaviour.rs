@@ -50,6 +50,8 @@ use crate::ports::kad::shims::tracing::Level;
 use crate::ports::kad::shims::web_time::Instant;
 use vstd::prelude::*; // [port, K2]
 use crate::ports::kad::shims::web_time::bounded_dur; // [port, K2]
+use crate::protocol::Kademlia::{types as spec, node as snode, ghost_log as gl}; // [port, K3]
+use crate::ports::kad::view::{peer_rank, record_view, provider_view, model_config}; // [port, K3]
 
 pub use crate::ports::kad::query::QueryStats;
 use crate::ports::kad::{
@@ -129,6 +131,60 @@ pub struct Behaviour<TStore> {
 
     /// Tracks the status of the current bootstrap.
     bootstrap_status: bootstrap::Status,
+
+    // [port, K3, I] the ghost log and the view state the code does not keep (coupling.md §2, §5); the
+    // fields after `gnow` stand in for views that later K3 steps tie to the code (requests, queries,
+    // outputs, the routing table)
+    glog: Ghost<Seq<gl::Entry>>,
+    gcfg: Ghost<spec::Config>,
+    grec: Ghost<Map<spec::Key, (Option<nat>, nat)>>,
+    gnow: Ghost<nat>,
+    gnext_seq: Ghost<nat>,
+    gpending: Ghost<Map<nat, spec::Request>>,
+    gissued: Ghost<Map<nat, spec::Request>>,
+    gnext_query: Ghost<nat>,
+    gqueries: Ghost<Map<spec::QueryId, spec::Query>>,
+    goutputs: Ghost<Seq<spec::Output>>,
+    gtable: Ghost<Map<nat, spec::Bucket>>,
+    gmanual: Ghost<Set<spec::PeerId>>,
+}
+
+impl<TStore: RecordStore> Behaviour<TStore> {
+    /// [port, K3] The node's rank.
+    pub closed spec fn gid(&self) -> spec::PeerId { peer_rank(self.local_peer_id) }
+
+    /// [port, K3] How the behaviour reads as the spec's node (coupling.md §2).
+    pub closed spec fn node_view(&self) -> snode::Node {
+        let id = self.gid();
+        let st = self.store.records_view();
+        let pv = self.store.providers_view();
+        snode::Node {
+            id,
+            store: Map::new(st.dom(), |k: spec::Key| record_view(st[k], self.grec@[k])),
+            providers: Map::new(pv.dom(), |kp: (spec::Key, spec::PeerId)| provider_view(pv[kp])),
+            provided: Map::new(pv.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).map(|kp: (spec::Key, spec::PeerId)| kp.0),
+                |k: spec::Key| provider_view(pv[(k, id)]).addrs),
+            next_seq: self.gnext_seq@,
+            pending: self.gpending@,
+            issued: self.gissued@,
+            next_query: self.gnext_query@,
+            queries: self.gqueries@,
+            outputs: self.goutputs@,
+            table: self.gtable@,
+            manual: self.gmanual@,
+        }
+    }
+
+    /// [port, K3] The handler-boundary invariant: the K2 bounds, the log refines the spec and is closed,
+    /// it replays to the view, and the routing table's local key is the node's.
+    pub closed spec fn inv(&self) -> bool {
+        &&& self.wf()
+        &&& gl::log_inv(self.gcfg@, self.gid(), self.glog@)
+        &&& gl::fully_closed(self.glog@)
+        &&& gl::replay(self.gid(), self.glog@) == self.node_view()
+        &&& self.kbuckets.spec_local_key().spec_preimage() == self.local_peer_id
+        &&& self.store.owner_rank() == self.gid()
+    }
 }
 
 impl<TStore> Behaviour<TStore> {
@@ -516,8 +572,12 @@ where
 
     /// Creates a new `Kademlia` network behaviour with the given configuration.
     pub fn with_config(id: PeerId, store: TStore, config: Config) -> (r: Self)
-        requires config.wf(), // [port, K2] contract: not ensured by `Config`'s setters (KAD-11, -12, -13)
-        ensures r.wf(),
+        requires
+            config.wf(), // [port, K2] contract: not ensured by `Config`'s setters (KAD-11, -12, -13)
+            store.records_view() == Map::<spec::Key, Record>::empty(), // [port, K3] gate: a fresh store (KG11)
+            store.providers_view() == Map::<(spec::Key, spec::PeerId), ProviderRecord>::empty(),
+            store.owner_rank() == peer_rank(id), // [port, K3] the store is the local node's
+        ensures r.wf(), r.inv(),
     {
         let local_key = kbucket::Key::from(id);
 
@@ -540,7 +600,8 @@ where
             None => None,
         };
 
-        Behaviour {
+        // [port, K3, I] the value is bound so that the proof below can follow it
+        let r = Behaviour {
             store,
             caching: config.caching,
             kbuckets: KBucketsTable::new(local_key, config.kbucket_config),
@@ -565,7 +626,28 @@ where
                 config.periodic_bootstrap_interval,
                 config.automatic_bootstrap_throttle,
             ),
+            // [port, K3, I] the ghost state starts empty: the log replays to `init_node`
+            glog: Ghost(Seq::empty()),
+            gcfg: Ghost(model_config(config.query_config.replication_factor.get() as nat)),
+            grec: Ghost(Map::empty()),
+            gnow: Ghost(0),
+            gnext_seq: Ghost(0),
+            gpending: Ghost(Map::empty()),
+            gissued: Ghost(Map::empty()),
+            gnext_query: Ghost(0),
+            gqueries: Ghost(Map::empty()),
+            goutputs: Ghost(Seq::empty()),
+            gtable: Ghost(Map::empty()),
+            gmanual: Ghost(Set::empty()),
+        };
+        proof {
+            gl::lemma_empty_log(r.gcfg@, r.gid());
+            assert(r.node_view().store =~= Map::empty());
+            assert(r.node_view().providers =~= Map::empty());
+            assert(r.node_view().provided =~= Map::empty());
+            assert(r.node_view() == snode::init_node(r.gid()));
         }
+        r
     }
 
     /// Gets an iterator over immutable references to all running queries.
@@ -933,11 +1015,33 @@ where
         mut record: Record,
         quorum: Quorum,
     ) -> (r: Result<QueryId, store::Error>)
-        requires old(self).wf(), // [port, K2] contract
-        ensures self.wf(),
+        requires old(self).inv(), // [port, K3] contract
+        ensures self.inv(),
     {
+        let ghost log0 = self.glog@; // [port, K3, I]
+        let ghost v0 = self.node_view();
         record.publisher = Some(*self.kbuckets.local_key().preimage());
         self.store.put(record.clone())?;
+        // [port, K3, I] one segment: PublishLocal (the store half; the publication query is K3-6's)
+        let ghost kv = crate::ports::kad::view::key_view(record.key);
+        let ghost dl = crate::ports::kad::view::deadline_view(record.expires);
+        self.grec = Ghost(self.grec@.insert(kv, (dl, 0nat)));
+        let ghost fs = seq![gl::Field::Store(self.node_view().store)];
+        let ghost step = snode::Step::PublishLocal {
+            key: kv, value: crate::ports::kad::view::value_of(record.value@), expires: dl };
+        proof {
+            assert(self.node_view().store =~= v0.store.insert(kv,
+                spec::Record { key: kv, value: crate::ports::kad::view::value_of(record.value@), publisher: v0.id,
+                    expires: dl, origin: dl, hops: 0 }));
+            assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
+            assert(gl::apply_sets(v0, fs.drop_last()) == v0);
+            assert(gl::apply_sets(v0, fs) == gl::apply_set(v0, fs.last()));
+            assert(self.node_view().providers =~= v0.providers);
+            assert(self.node_view().provided =~= v0.provided);
+            assert(self.node_view() == gl::apply_sets(v0, fs));
+            gl::lemma_local_seg(self.gcfg@, self.gid(), log0, self.gnow@, fs, step);
+        }
+        self.glog = Ghost(gl::local_seg(log0, self.gnow@, fs, step));
         // [port, K2, T3] `record.expires.or_else(|| self.record_ttl.map(|ttl| Instant::now() + ttl))` -> a `match`
         record.expires = match record.expires {
             Some(t) => Some(t),
@@ -1015,12 +1119,30 @@ where
     /// This is a _local_ operation. However, it also has the effect that
     /// the record will no longer be periodically re-published, allowing the
     /// record to eventually expire throughout the DHT.
-    #[verifier::external] // [port, K2] not yet verified
-    pub fn remove_record(&mut self, key: &record::Key) {
+    pub fn remove_record(&mut self, key: &record::Key)
+        requires old(self).inv(), // [port, K3] contract
+        ensures self.inv(),
+    {
+        let ghost log0 = self.glog@; // [port, K3, I]
+        let ghost v0 = self.node_view();
         // [port, T3-edition] let chain (edition 2024) -> nested `if`, same evaluation order
         if let Some(r) = self.store.get(key) {
             if r.publisher.as_ref() == Some(self.kbuckets.local_key().preimage()) {
-            self.store.remove(key)
+            self.store.remove(key);
+            // [port, K3, I] one segment: RemoveLocal
+            let ghost fs = seq![gl::Field::Store(self.node_view().store)];
+            let ghost step = snode::Step::RemoveLocal { key: crate::ports::kad::view::key_view(*key) };
+            proof {
+                assert(self.node_view().store =~= v0.store.remove(crate::ports::kad::view::key_view(*key)));
+                assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
+                assert(gl::apply_sets(v0, fs.drop_last()) == v0);
+                assert(gl::apply_sets(v0, fs) == gl::apply_set(v0, fs.last()));
+                assert(self.node_view().providers =~= v0.providers);
+                assert(self.node_view().provided =~= v0.provided);
+                assert(self.node_view() == gl::apply_sets(v0, fs));
+                gl::lemma_local_seg(self.gcfg@, self.gid(), log0, self.gnow@, fs, step);
+            }
+            self.glog = Ghost(gl::local_seg(log0, self.gnow@, fs, step));
             }
         }
     }
@@ -1099,8 +1221,12 @@ where
     /// The results of the (repeated) provider announcements sent by this node are
     /// reported via [`Event::OutboundQueryProgressed`] with `result`
     /// [`QueryResult::StartProviding`].
-    #[verifier::external] // [port, K2] not yet verified
-    pub fn start_providing(&mut self, key: record::Key) -> Result<QueryId, store::Error> {
+    pub fn start_providing(&mut self, key: record::Key) -> (res: Result<QueryId, store::Error>)
+        requires old(self).inv(), // [port, K3] contract
+        ensures self.inv(),
+    {
+        let ghost log0 = self.glog@; // [port, K3, I]
+        let ghost v0 = self.node_view();
         // Note: We store our own provider records locally without local addresses
         // to avoid redundant storage and outdated addresses. Instead these are
         // acquired on demand when returning a `ProviderRecord` for the local node.
@@ -1110,7 +1236,71 @@ where
             *self.kbuckets.local_key().preimage(),
             local_addrs,
         );
-        self.store.add_provider(record)?;
+        let ghost rec = record;
+        let ghost kv = crate::ports::kad::view::key_view(rec.key);
+        let ghost pv0 = self.store.providers_view();
+        // [port, K3, I] `self.store.add_provider(record)?` -> the same call and early return as a `match`,
+        // so that the error path can close its segment (RejectProviding)
+        match self.store.add_provider(record) {
+            Ok(()) => {}
+            Err(e) => {
+                self.goutputs = Ghost(self.goutputs@.push(spec::Output::ProvideErr { key: kv }));
+                let ghost fs = seq![gl::Field::Outputs(self.goutputs@)];
+                let ghost step = snode::Step::RejectProviding { key: kv };
+                proof {
+                    assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
+                    assert(gl::apply_sets(v0, fs.drop_last()) == v0);
+                    assert(gl::apply_sets(v0, fs) == gl::apply_set(v0, fs.last()));
+                    assert(self.node_view().store =~= v0.store);
+                    assert(self.node_view().providers =~= v0.providers);
+                    assert(self.node_view().provided =~= v0.provided);
+                    assert(self.node_view() == gl::apply_sets(v0, fs));
+                    gl::lemma_local_seg(self.gcfg@, self.gid(), log0, self.gnow@, fs, step);
+                }
+                self.glog = Ghost(gl::local_seg(log0, self.gnow@, fs, step));
+                return Err(e);
+            }
+        }
+        // [port, K3, I] one segment: StartProviding (the publication's lookup is K3-6's)
+        self.goutputs = Ghost(self.goutputs@.push(spec::Output::ProvideOk { key: kv }));
+        let ghost addrs = crate::ports::kad::view::addrs_view(rec.addresses@);
+        let ghost fs = seq![gl::Field::Provided(self.node_view().provided), gl::Field::Providers(self.node_view().providers),
+            gl::Field::Outputs(self.goutputs@)];
+        let ghost step = snode::Step::StartProviding { key: kv, addrs };
+        proof {
+            assert(fs.drop_last().drop_last().drop_last() =~= Seq::<gl::Field>::empty());
+            assert(self.node_view().store =~= v0.store);
+            // the store's contract under KG12: the own record is kept (failure-log #2, KAD-07)
+            assert(self.store.providers_view() == pv0.insert((kv, self.gid()), rec));
+            {
+                let id = self.gid();
+                let pv1 = self.store.providers_view();
+                let ent = spec::ProviderEntry { expires: None, addrs };
+                assert(crate::ports::kad::view::provider_view(rec) == ent);
+                assert(self.node_view().providers =~= v0.providers.insert((kv, id), ent));
+                assert(self.node_view().provided =~= v0.provided.insert(kv, addrs)) by {
+                    assert forall|k: spec::Key| #[trigger] self.node_view().provided.contains_key(k) <==> v0.provided.insert(kv, addrs).contains_key(k) by {
+                        if pv1.contains_key((k, id)) { assert(pv1.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).contains((k, id))); }
+                        if pv0.contains_key((k, id)) { assert(pv0.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).contains((k, id)));
+                            assert(pv1.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).contains((k, id))); }
+                        if k == kv { assert(pv1.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).contains((kv, id))); }
+                    }
+                }
+                let s1 = gl::apply_set(v0, fs[0]);
+                let s2 = gl::apply_set(s1, fs[1]);
+                assert(fs.drop_last().drop_last() =~= seq![fs[0]]);
+                assert(fs.drop_last() =~= seq![fs[0], fs[1]]);
+                assert(seq![fs[0]].drop_last() =~= Seq::<gl::Field>::empty());
+                assert(gl::apply_sets(v0, seq![fs[0]].drop_last()) == v0);
+                assert(gl::apply_sets(v0, seq![fs[0]]) == s1);
+                assert(gl::apply_sets(v0, fs.drop_last().drop_last()) == s1);
+                assert(gl::apply_sets(v0, fs.drop_last()) == s2);
+                assert(gl::apply_sets(v0, fs) == gl::apply_set(s2, fs[2]));
+                assert(snode::node_step(self.gcfg@, self.gnow@, v0, gl::apply_sets(v0, fs), None, Set::<spec::Packet>::empty(), step));
+            }
+            gl::lemma_local_seg(self.gcfg@, self.gid(), log0, self.gnow@, fs, step);
+        }
+        self.glog = Ghost(gl::local_seg(log0, self.gnow@, fs, step));
         let target = kbucket::Key::new(key.clone());
         let peers = self.kbuckets.closest_keys(&target);
         let context = AddProviderContext::Publish;
@@ -1127,10 +1317,39 @@ where
     ///
     /// This is a local operation. The local node will still be considered as a
     /// provider for the key by other nodes until these provider records expire.
-    #[verifier::external] // [port, K2] not yet verified
-    pub fn stop_providing(&mut self, key: &record::Key) {
+    pub fn stop_providing(&mut self, key: &record::Key)
+        requires old(self).inv(), // [port, K3] contract
+        ensures self.inv(),
+    {
+        let ghost log0 = self.glog@; // [port, K3, I]
+        let ghost v0 = self.node_view();
         self.store
             .remove_provider(key, self.kbuckets.local_key().preimage());
+        // [port, K3, I] one segment: StopProviding
+        let ghost kv = crate::ports::kad::view::key_view(*key);
+        let ghost fs = seq![gl::Field::Provided(self.node_view().provided), gl::Field::Providers(self.node_view().providers)];
+        let ghost step = snode::Step::StopProviding { key: kv };
+        proof {
+            let id = self.gid();
+            assert(self.node_view().providers =~= v0.providers.remove((kv, id)));
+            assert(self.node_view().provided =~= v0.provided.remove(kv)) by {
+                let pv0 = old(self).store.providers_view();
+                let pv1 = self.store.providers_view();
+                assert forall|k: spec::Key| #[trigger] self.node_view().provided.contains_key(k) <==> v0.provided.remove(kv).contains_key(k) by {
+                    if pv1.contains_key((k, id)) { assert(pv1.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).contains((k, id))); }
+                    if pv0.contains_key((k, id)) && k != kv { assert(pv1.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).contains((k, id))); }
+                    if pv0.contains_key((k, id)) { assert(pv0.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).contains((k, id))); }
+                }
+            }
+            assert(fs.drop_last().drop_last() =~= Seq::<gl::Field>::empty());
+            assert(gl::apply_sets(v0, fs.drop_last().drop_last()) == v0);
+            assert(gl::apply_sets(v0, fs.drop_last()) == gl::apply_set(v0, fs.drop_last().last()));
+            assert(gl::apply_sets(v0, fs) == gl::apply_set(gl::apply_sets(v0, fs.drop_last()), fs.last()));
+            assert(self.node_view().store =~= v0.store);
+            assert(self.node_view() == gl::apply_sets(v0, fs));
+            gl::lemma_local_seg(self.gcfg@, self.gid(), log0, self.gnow@, fs, step);
+        }
+        self.glog = Ghost(gl::local_seg(log0, self.gnow@, fs, step));
     }
 
     /// Performs a lookup for providers of a value to the given key.

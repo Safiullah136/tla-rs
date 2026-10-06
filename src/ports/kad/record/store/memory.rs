@@ -104,7 +104,24 @@ impl MemoryStore {
     }
 }
 
+verus! { // [port, K3] the trait shell enters `verus!` so that it can define the trait's views; it stays
+         // unverified (`external`: its associated types name std iterator types), its methods forward
+#[verifier::external]
 impl RecordStore for MemoryStore {
+    /// [port, K3] The stored records by the spec's key (KG1: `key_view` is injective on the stored keys).
+    open spec fn records_view(&self) -> Map<crate::protocol::Kademlia::types::Key, Record> {
+        Map::new(self.records@.dom().map(|k: Key| crate::ports::kad::view::key_view(k)),
+            |sk: crate::protocol::Kademlia::types::Key| self.records@[choose|k: Key| self.records@.contains_key(k) && crate::ports::kad::view::key_view(k) == sk])
+    }
+
+    /// [port, K3] The local node.
+    open spec fn owner_rank(&self) -> crate::protocol::Kademlia::types::PeerId {
+        crate::ports::kad::view::peer_rank(self.local_key.spec_preimage())
+    }
+
+    /// [port, K3] Not yet stated for `MemoryStore` (its conformance to the trait's contract is K3-2's last item).
+    uninterp spec fn providers_view(&self) -> Map<(crate::protocol::Kademlia::types::Key, crate::protocol::Kademlia::types::PeerId), ProviderRecord>;
+
     type RecordsIter<'a> =
         iter::Map<hash_map::Values<'a, Key, Record>, fn(&'a Record) -> Cow<'a, Record>>;
 
@@ -150,6 +167,7 @@ impl RecordStore for MemoryStore {
         MemoryStore::remove_provider(self, key, provider)
     }
 }
+} // verus! [port, K3]
 
 verus! { // [port, K2, T13-shell] the trait's method bodies, verbatim but for the T3 rewrites marked
 impl MemoryStore {

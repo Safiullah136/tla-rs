@@ -50,6 +50,7 @@ mod kbucket;
 mod protocol;
 mod query;
 mod record;
+pub(crate) mod view; // [port, K3] how the port's values read as the spec's (port-owned)
 
 mod proto {
     #![allow(unreachable_pub)]

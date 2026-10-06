@@ -43,8 +43,18 @@ verus! { // [port, K2] the record types are visible to the verifier
 
 /// The (opaque) key of a record.
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+// [port, K3, T9-derive] `#[derive(Clone)]` -> the same clone, written out below with its contract
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Key(Bytes);
+
+impl Clone for Key { // [port, K3, T9-derive]
+    #[verifier::external_body]
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        Key(self.0.clone())
+    }
+}
 
 // [port, K2] a key's view is its bytes
 impl View for Key {
@@ -105,7 +115,9 @@ impl<const S: usize> From<Multihash<S>> for Key {
 
 verus! { // [port, K2]
 /// A record stored in the DHT.
-#[derive(Clone, Debug, Eq, PartialEq)]
+// [port, K3, T9-derive] `#[derive(Clone)]` -> the same field-wise clone, written out below with the
+// contract that it copies the record (the derived one carries no specification)
+#[derive(Debug, Eq, PartialEq)]
 pub struct Record {
     /// Key of the record.
     pub key: Key,
@@ -115,6 +127,15 @@ pub struct Record {
     pub publisher: Option<PeerId>,
     /// The expiration time as measured by a local, monotonic clock.
     pub expires: Option<Instant>,
+}
+
+impl Clone for Record { // [port, K3, T9-derive]
+    #[verifier::external_body]
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        Record { key: self.key.clone(), value: self.value.clone(), publisher: self.publisher, expires: self.expires }
+    }
 }
 } // verus! [port, K2]
 
@@ -186,11 +207,14 @@ impl PartialEq for ProviderRecord {
 
 impl Eq for ProviderRecord {}
 
+verus! { // [port, K3]
 impl ProviderRecord {
     /// Creates a new provider record for insertion into a `RecordStore`.
-    pub fn new<K>(key: K, provider: PeerId, addresses: Vec<Multiaddr>) -> Self
+    #[verifier::external_body] // [port, K3] generic over `Into<Key>`; signature-level for the key
+    pub fn new<K>(key: K, provider: PeerId, addresses: Vec<Multiaddr>) -> (r: Self)
     where
         K: Into<Key>,
+        ensures r.provider == provider, r.expires is None, r.addresses == addresses,
     {
         ProviderRecord {
             key: key.into(),
@@ -200,6 +224,7 @@ impl ProviderRecord {
         }
     }
 }
+} // verus! [port, K3]
 
 verus! { // [port, K2]
 impl ProviderRecord {
