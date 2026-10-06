@@ -93,6 +93,7 @@ impl<'x> LeaderHandler<'x>
             // [Engine invariant] the leader's next id continues the log; its vote is at least the accepted io's
             state.append_ok(crate::ports::openraft::log_id::LogId { leader_id: crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&leader.committed_vote.leader_id), index: <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&leader.last_log_id) }),
             state.accept_vote_ok(leader.committed_vote),
+        ensures state.vote == old(state).vote,
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         let log_ids = leader.assign_log_ids(payloads.len())?;

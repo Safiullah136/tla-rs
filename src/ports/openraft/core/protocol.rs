@@ -169,7 +169,9 @@ impl CoreProtocol
     /// Broadcasting a heartbeat per read does not amplify RPCs: heartbeat events reach each target
     /// through a watch channel, so a burst coalesces to the latest event, and a heartbeat sent
     /// later also satisfies the thresholds of the reads queued before it.
-    pub(super) fn handle_get_linearizer(&mut self, linearizer_option: LinearizerOption, tx: ClientReadTx) {
+    pub(super) fn handle_get_linearizer(&mut self, linearizer_option: LinearizerOption, tx: ClientReadTx)
+        requires self.engine.wf(),
+    {
         // Setup sentinel values to track when we've received majority confirmation of leadership.
 
         let now = crate::ports::openraft::shims::verus_glue::now();
@@ -234,7 +236,9 @@ impl CoreProtocol
         preconditions: BatchOf<Precondition>,
         payloads: MembershipPayloads,
         tx: ProgressResponder<ClientWriteResult>,
-    ) {
+    )
+        requires self.engine.wf(), (*self.engine.state.membership_state.effective).membership.configs.len() > 0,   // [K row] a membership has a configuration
+    {
         if let Err(e) = self.ensure_leader_handler() {
             crate::ports::openraft::shims::verus_glue::progress_respond(tx, Err(ClientWriteError::ForwardToLeader(e)));
             return;
@@ -273,7 +277,9 @@ impl CoreProtocol
         payload: <C as crate::ports::openraft::RaftTypeConfig>::Payload,
         preconditions: BatchOf<Precondition>,
         tx: ProgressResponder<ClientWriteResult>,
-    ) {
+    )
+        requires self.engine.wf(), payload is Membership,   // [K row] the caller bound a membership into the payload (`RaftPayload::with_membership`)
+    {
         let lh = match self.ensure_writable_leader_handler() {
             Ok(lh) => lh,
             Err(forward) => {
@@ -352,7 +358,9 @@ impl CoreProtocol
     /// Returns `Err(ForwardToLeader)` if:
     /// - This node is not the leader
     /// - The leader is transferring leadership to another node
-    fn ensure_leader_handler(&mut self) -> Result<LeaderHandler<'_>, ForwardToLeader> {
+    fn ensure_leader_handler(&mut self) -> Result<LeaderHandler<'_>, ForwardToLeader>
+        requires self.engine.wf(),
+    {
         let mut lh = self.engine.try_leader_handler()?;
 
         // If the leader is transferring leadership, forward requests to the new leader.
@@ -365,7 +373,9 @@ impl CoreProtocol
     }
 
     /// Ensure this node has a valid leader lease and may accept new writes.
-    fn ensure_writable_leader_handler(&mut self) -> Result<LeaderHandler<'_>, ForwardToLeader> {
+    fn ensure_writable_leader_handler(&mut self) -> Result<LeaderHandler<'_>, ForwardToLeader>
+        requires self.engine.wf(),
+    {
         let mut lh = self.ensure_leader_handler()?;
 
         if !LeaderHandler::is_lease_valid(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output) {
@@ -391,11 +401,13 @@ impl CoreProtocol
     /// application-defined entries like user data, the latter is for membership configuration
     /// changes.
     #[verifier::loop_isolation(false)]
-    pub fn write_entries(
+    pub(crate) fn write_entries(   // [T13] `pub` on a `pub(crate)` type is `pub(crate)`; Verus rejects a `pub` fn whose contract names a `pub(crate)` spec
         &mut self,
         payloads: BatchOf<PayloadOf>,
         responders: BatchOf<Option<CoreResponder>>,
-    ) -> Option<LeaderLogIds<CommittedLeaderIdOf>> {
+    ) -> Option<LeaderLogIds<CommittedLeaderIdOf>>
+        requires self.engine.wf(), payloads.len() == responders.len(),   // [K row] one responder per payload (the original's `debug_assert_eq`)
+    {
         crate::ports::openraft::shims::verus_glue::debug_assert_eq!(
             payloads.len(),
             responders.len(),
@@ -442,7 +454,9 @@ impl CoreProtocol
     }
 
     /// Send a heartbeat message to every follower/learners.
-    pub(crate) fn send_heartbeat(&mut self, emitter: &str) -> bool {
+    pub(crate) fn send_heartbeat(&mut self, emitter: &str) -> bool
+        requires self.engine.wf(),   // [O3 contract]
+    {
         crate::ports::openraft::shims::tracing::debug!("send heartbeat, now: {}", crate::ports::openraft::shims::verus_glue::now().display());
 
         let Some(mut lh) = self.engine.try_leader_handler().ok() else {
@@ -476,7 +490,9 @@ impl CoreProtocol
         true
     }
 
-    fn process_pending_reads(&mut self) {
+    fn process_pending_reads(&mut self)
+        requires self.engine.wf(),
+    {
         let now = crate::ports::openraft::shims::verus_glue::now();
         let applied = self.engine.state.io_applied().cloned();
 
@@ -506,7 +522,9 @@ impl CoreProtocol
         self.reschedule_pending_read_check();
     }
 
-    fn fail_pending_reads(&mut self) {
+    fn fail_pending_reads(&mut self)
+        requires self.engine.wf(),
+    {
         let forward = self.engine.state.forward_to_leader();
         let err = LinearizableReadError::ForwardToLeader(forward);
         self.pending_reads.drain_all_with_error(err);
@@ -518,7 +536,9 @@ impl CoreProtocol
         self.pending_read_deadline_notifier.set_deadline(deadline);
     }
 
-    pub(super) fn handle_append_entries_request(&mut self, req: AppendEntriesRequest, tx: AppendEntriesTx) {
+    pub(super) fn handle_append_entries_request(&mut self, req: AppendEntriesRequest, tx: AppendEntriesTx)
+        requires self.engine.wf(), Engine::append_request_ok(self.engine.state, LogSegment { prev_log_id: req.prev_log_id, entries: req.entries }),
+    {
         crate::ports::openraft::shims::tracing::debug!("{}: req: {}", func_name!(), req);
 
         let segment = LogSegment::new(req.prev_log_id, req.entries);
@@ -533,7 +553,9 @@ impl CoreProtocol
         self.engine.state.update_committed(committed);
     }
 
-    pub(crate) fn handle_notification(&mut self, notify: Notification) -> Result<(), Fatal> {
+    pub(crate) fn handle_notification(&mut self, notify: Notification) -> Result<(), Fatal>
+        requires self.engine.wf(),
+    {
         crate::ports::openraft::shims::tracing::debug!("RAFT_event id={:<2} notify: {}", self.id, notify);
 
         self.runtime_stats.record_notification(notify.name());
@@ -638,7 +660,9 @@ impl CoreProtocol
     }
 
     /// Handle [`Notification::LocalIO`]: a local log or vote write reached the disk.
-    fn handle_local_io(&mut self, io_id: IOId) {
+    fn handle_local_io(&mut self, io_id: IOId)
+        requires self.engine.wf(),
+    {
         self.engine.state.log_progress_mut().try_flush(io_id.clone());
 
         match io_id {
@@ -665,7 +689,9 @@ impl CoreProtocol
     }
 
     /// Handle [`Notification::StateMachine`]: the state machine worker finished a command.
-    fn handle_state_machine_result(&mut self, command_result: sm::CommandResult) -> Result<(), Fatal> {
+    fn handle_state_machine_result(&mut self, command_result: sm::CommandResult) -> Result<(), Fatal>
+        requires self.engine.wf(),
+    {
         crate::ports::openraft::shims::tracing::debug!("sm::StateMachine command result: {:?}", command_result);
 
         let res = command_result.result?;
@@ -709,7 +735,9 @@ impl CoreProtocol
 
     /// Handle [`Notification::Tick`]: check the election timer and, if leading, the heartbeat
     /// timer.
-    fn handle_tick(&mut self, i: u64) {
+    fn handle_tick(&mut self, i: u64)
+        requires self.engine.wf(),
+    {
         // check every timer
 
         let now = crate::ports::openraft::shims::verus_glue::now();
@@ -733,7 +761,9 @@ impl CoreProtocol
         }
     }
 
-    fn handle_tick_election(&mut self) {
+    fn handle_tick_election(&mut self)
+        requires self.engine.wf(),
+    {
         let now = crate::ports::openraft::shims::verus_glue::now();
 
         crate::ports::openraft::shims::tracing::debug!("try to trigger election, now: {}", now.display());

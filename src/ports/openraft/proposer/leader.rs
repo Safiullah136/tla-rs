@@ -134,8 +134,8 @@ where
             );
         }
 
-        let first_ref = last_leader_log_ids.as_ref().map(|x| x.first_ref());
-        let last_ref = last_leader_log_ids.as_ref().map(|x| x.last_ref());
+        let first_ref = match last_leader_log_ids.as_ref() { Some(x) => Some(x.first_ref()), None => None };   // [O3, T3] `Option::map` with a closure (no postcondition)
+        let last_ref = match last_leader_log_ids.as_ref() { Some(x) => Some(x.last_ref()), None => None };
 
         let noop_log_id = if (match first_ref.as_ref() { Some(x) => x.committed_leader_id() == &cl_id, None => false }) {
             // There is already log id proposed by this leader.

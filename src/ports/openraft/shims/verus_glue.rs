@@ -511,8 +511,21 @@ pub proof fn lemma_ref_vote_order(a: LeaderIdOf, ac: bool, b: LeaderIdOf, bc: bo
             == (crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(b, bc, a, ac) == Some(core::cmp::Ordering::Greater)),
         (crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(a, ac, b, bc) == Some(core::cmp::Ordering::Equal))
             == (crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(b, bc, a, ac) == Some(core::cmp::Ordering::Equal)),
+        crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(a, ac, b, bc) == Some(core::cmp::Ordering::Equal) ==> a == b && ac == bc,
 {
 }
+
+/// A vote at least another has a leader id at least the other's (the type configuration's total order).
+pub proof fn lemma_ref_vote_ge_leader(a: LeaderIdOf, ac: bool, b: LeaderIdOf, bc: bool)
+    ensures
+        crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(a, ac, b, bc) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal)
+            ==> <LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal),
+{
+}
+
+/// Shorthands over a comparison result.
+pub open spec fn is_le(o: Option<core::cmp::Ordering>) -> bool { o matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal) }
+pub open spec fn is_ge(o: Option<core::cmp::Ordering>) -> bool { o matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) }
 
 /// The IO id's order is total and antisymmetric at the type configuration (the vote part is a total
 /// order of integers with the committed flag; the log part is the log-id order).

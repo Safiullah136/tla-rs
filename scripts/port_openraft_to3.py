@@ -200,7 +200,7 @@ ENGINE_SITES = [
     ("self.try_leader_handler().unwrap_glue().leader_append_entries(vec![<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);\n",
      LEADER_OR_ABORT + f"LeaderHandler::leader_append_entries({E('LeaderHandler')}, vec![<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);\n", 1),
     # the following handler's constructor becomes the computation of its vote (the fields are the Engine's)
-    ("pub(crate) fn following_handler(&mut self) -> FollowingHandler<'_> {\n", "pub(crate) fn following_leader_vote(&mut self) -> crate::ports::openraft::type_config::alias::CommittedVoteOf {\n", 1),
+    ("pub(crate) fn following_handler(&mut self) -> FollowingHandler<'_> {\n", "pub(crate) fn following_leader_vote(&mut self) -> (r: crate::ports::openraft::type_config::alias::CommittedVoteOf)\n    requires self.leader is None, self.state.vote.data.committed,   // [O3] the following state's leader vote is the committed current vote\n    ensures r.leader_id == self.state.vote.data.leader_id,\n{\n", 1),
     ("FollowingHandler {\n    leader_vote: leader_vote.to_committed(),\n    config: &mut self.config,\n    state: &mut self.state,\n    output: &mut self.output,\n}\n",
      "leader_vote.to_committed()\n", 1),
 ]

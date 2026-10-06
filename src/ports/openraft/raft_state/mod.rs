@@ -245,7 +245,9 @@ impl RaftState
         self.local_committed()
     }
 
-    pub(crate) fn is_initialized(&self) -> bool {
+    pub(crate) fn is_initialized(&self) -> (r: bool)
+        ensures !r ==> self.log_ids.last_spec() is None,
+    {
         // initialize() writes a membership config log entry.
         // If there are logs, it is already initialized.
         if self.last_log_id().is_some() {
@@ -313,6 +315,7 @@ impl RaftState
     /// The log ids in the input has to be continuous.
     pub(crate) fn extend_log_ids_from_same_leader(&mut self, new_log_ids: LeaderLogIds<CommittedLeaderIdOf>)
         requires new_log_ids.first <= new_log_ids.last, match self.log_ids.last_spec() { None => true, Some(l) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::LogId { leader_id: new_log_ids.committed_leader_id, index: new_log_ids.first }, &l) == Some(core::cmp::Ordering::Greater) },
+        ensures self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state,
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         self.log_ids.extend_from_same_leader(new_log_ids)
@@ -484,7 +487,7 @@ impl RaftState
     /// [Determine Server State]: crate::ports::openraft::docs::data::vote#vote-and-membership-define-the-server-state
     pub(crate) fn is_leading(&self, id: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> bool {
         (self.membership_state.contains(id) || self.membership_state.committed().is_voter(id))
-            && self.vote.leader_node_id() == id
+            && self.vote.data.leader_node_id() == id   // [O3, T3] `Deref` is external
     }
 
     /// The node is leader
@@ -495,8 +498,10 @@ impl RaftState
     /// more details about determining the server state.
     ///
     /// [Determine Server State]: crate::ports::openraft::docs::data::vote#vote-and-membership-define-the-server-state
-    pub(crate) fn is_leader(&self, id: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> bool {
-        self.is_leading(id) && self.vote.is_committed()
+    pub(crate) fn is_leader(&self, id: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> (r: bool)
+        ensures r ==> self.vote.data.committed,
+    {
+        self.is_leading(id) && self.vote.data.is_committed()   // [O3, T3] `Deref` is external
     }
 
     /// Create a Leader using the state of the local `Acceptor`: `Engine.state`.
@@ -508,6 +513,7 @@ impl RaftState
     #[verifier::spinoff_prover]
     pub(crate) fn new_leader(&mut self) -> Leader<LeaderQuorumSet>
         requires self.log_ids.wf(), match self.log_ids.last_spec() { None => true, Some(l) => <CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.vote.data.leader_id), &l.leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },
+        ensures *self == *old(self),
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         let em = self.membership_state.effective().membership();
@@ -549,7 +555,9 @@ impl RaftState
         }
     }
 
-    pub(crate) fn new_inflight_id(&mut self) -> InflightId {
+    pub(crate) fn new_inflight_id(&mut self) -> InflightId
+        ensures self.vote == old(self).vote, self.log_ids == old(self).log_ids, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state,
+    {
         self.last_inflight_id = crate::ports::openraft::shims::verus_glue::succ(self.last_inflight_id);
         InflightId::new(self.last_inflight_id)
     }

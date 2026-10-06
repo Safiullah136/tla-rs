@@ -174,7 +174,10 @@ impl Engine
         self.pre_candidate.as_mut().unwrap_glue()
     }
 
-    pub(crate) fn startup(&mut self) {
+    pub(crate) fn startup(&mut self)
+        requires self.wf(),
+    {
+        proof { reveal(Engine::wf); }
         // Allows starting up as a leader.
 
         crate::ports::openraft::shims::tracing::info!(
@@ -234,7 +237,10 @@ impl Engine
     /// differently.
     ///
     /// [precondition]: crate::ports::openraft::docs::cluster_control::cluster_formation#preconditions-for-initialization
-    pub(crate) fn initialize(&mut self, membership: Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>) -> Result<(), InitializeError> {
+    pub(crate) fn initialize(&mut self, membership: Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>) -> Result<(), InitializeError>
+        requires self.wf(), self.leader is None,   // [K2] one node initializes, before any leader
+    {
+        proof { reveal(Engine::wf); }
         self.check_initialize()?;
 
         self.check_members_contain_me(&membership)?;
@@ -255,7 +261,10 @@ impl Engine
     }
 
     /// Start to elect this node as leader
-    pub(crate) fn elect(&mut self) {
+    pub(crate) fn elect(&mut self)
+        requires self.wf(),
+    {
+        proof { reveal(Engine::wf); }
         self.do_elect(false);
     }
 
@@ -263,11 +272,18 @@ impl Engine
     ///
     /// The emitted vote request is marked so that voters grant it even when the leader lease
     /// has not expired. See: Raft dissertation, section 4.2.3.
-    pub(crate) fn elect_by_leadership_transfer(&mut self) {
+    pub(crate) fn elect_by_leadership_transfer(&mut self)
+        requires self.wf(),
+    {
+        proof { reveal(Engine::wf); }
         self.do_elect(true);
     }
 
-    fn do_elect(&mut self, leadership_transfer: bool) {
+    #[verifier::spinoff_prover]
+    fn do_elect(&mut self, leadership_transfer: bool)
+        requires self.wf(),
+    {
+        proof { reveal(Engine::wf); }
         // An election attempt supersedes any in-flight Pre-Vote round.
         self.pre_candidate = None;
 
@@ -315,7 +331,10 @@ impl Engine
     /// While this node's own leader lease is still valid, the round is refused as a complete
     /// no-op: a live Leader is serving this node, and every peer applying the same lease rule
     /// would reject. [`elect`](Self::elect) remains the forced override.
-    pub(crate) fn pre_elect(&mut self) {
+    pub(crate) fn pre_elect(&mut self)
+        requires self.wf(),
+    {
+        proof { reveal(Engine::wf); }
         let now = crate::ports::openraft::shims::verus_glue::now();
         let leased_vote = &self.state.vote;
 
@@ -358,7 +377,9 @@ impl Engine
         });
     }
 
-    pub(crate) fn leader_ref(&self) -> Option<&Leader<LeaderQuorumSet>> {
+    pub(crate) fn leader_ref(&self) -> (r: Option<&Leader<LeaderQuorumSet>>)
+        ensures r is Some == self.leader is Some, r is Some ==> *r.unwrap() == *self.leader.unwrap(),
+    {
         match &self.leader {
             Some(leader) => Some(&**leader),
             None => None,
@@ -389,7 +410,10 @@ impl Engine
         self.pre_candidate.as_mut()
     }
 
-    pub(crate) fn handle_vote_req(&mut self, req: VoteRequest) -> VoteResponse {
+    pub(crate) fn handle_vote_req(&mut self, req: VoteRequest) -> VoteResponse
+        requires self.wf(),
+    {
+        proof { reveal(Engine::wf); }
         let now = crate::ports::openraft::shims::verus_glue::now();
         let local_leased_vote = &self.state.vote;
 
@@ -465,7 +489,10 @@ impl Engine
     /// state is left untouched and no command is emitted. Unlike
     /// [`handle_vote_req`](Self::handle_vote_req), a Pre-Vote is never a leadership transfer, so
     /// the leader lease is always honored.
-    pub(crate) fn handle_pre_vote_req(&mut self, req: VoteRequest) -> VoteResponse {
+    pub(crate) fn handle_pre_vote_req(&mut self, req: VoteRequest) -> VoteResponse
+        requires self.wf(),
+    {
+        proof { reveal(Engine::wf); }
         let now = crate::ports::openraft::shims::verus_glue::now();
         let local_leased_vote = &self.state.vote;
 
@@ -509,7 +536,11 @@ impl Engine
         VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), granted)
     }
 
-    pub(crate) fn handle_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse) {
+    #[verifier::spinoff_prover]
+    pub(crate) fn handle_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse)
+        requires self.wf(),
+    {
+        proof { reveal(Engine::wf); }
         crate::ports::openraft::shims::tracing::info!(
             "{}: resp: {}, target: {}, my_vote: {}, my_last_log_id: {}",
             func_name!(),
@@ -519,7 +550,7 @@ impl Engine
             self.state.last_log_id().display()
         );
 
-        let Some(candidate) = self.candidate_mut() else {
+        let Some(candidate) = self.candidate.as_mut() else {   // [O3, T3] the accessor named as its field (a `&mut` accessor has no contract)
             // If the voting process has finished or canceled,
             // just ignore the delayed vote_resp.
             return;
@@ -581,7 +612,11 @@ impl Engine
     /// (mirroring `handle_vote_resp` and etcd's term-propagation on message receipt).
     /// Without it, a lower-term cohort can never discover a higher term via Pre-Vote,
     /// causing a permanent election deadlock during membership changes (issue #1796).
-    pub(crate) fn handle_pre_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse) {
+    #[verifier::spinoff_prover]
+    pub(crate) fn handle_pre_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse)
+        requires self.wf(),
+    {
+        proof { reveal(Engine::wf); }
         crate::ports::openraft::shims::tracing::info!(
             "{}: target: {}, resp: {}, my_vote: {}, my_last_log_id: {}",
             func_name!(),
@@ -632,7 +667,11 @@ impl Engine
     /// Append entries to follower/learner.
     ///
     /// Also clean conflicting entries and update membership state.
-    pub(crate) fn handle_append_entries(&mut self, vote: &VoteOf, segment: LogSegment, tx: AppendEntriesTx) {
+    #[verifier::spinoff_prover]
+    pub(crate) fn handle_append_entries(&mut self, vote: &VoteOf, segment: LogSegment, tx: AppendEntriesTx)
+        requires self.wf(), Self::append_request_ok(self.state, segment),
+    {
+        proof { reveal(Engine::wf); }
         crate::ports::openraft::shims::tracing::debug!(
             "{}: vote: {}, segment: {}, my_vote: {}, my_last_log_id: {}",
             func_name!(),
@@ -658,11 +697,15 @@ impl Engine
         });
     }
 
+    #[verifier::spinoff_prover]
     pub(crate) fn append_entries(
         &mut self,
         vote: &VoteOf,
         segment: LogSegment,
-    ) -> Result<Option<LogIdOf>, RejectAppendEntries> {
+    ) -> Result<Option<LogIdOf>, RejectAppendEntries>
+        requires self.wf(), Self::append_request_ok(self.state, segment),
+    {
+        proof { reveal(Engine::wf); }
         VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, vote)?;
 
         // Vote is legal.
@@ -682,7 +725,10 @@ impl Engine
         vote: VoteOf,
         snapshot: SmSnapshotOf,
         tx: OneshotSenderOf<SnapshotResponse>,
-    ) {
+    )
+        requires self.wf(), Self::snapshot_request_ok(self.state, vote, snapshot),
+    {
+        proof { reveal(Engine::wf); }
         crate::ports::openraft::shims::tracing::info!("{}: vote: {}, snapshot: {}", func_name!(), vote, snapshot);
 
         let vote_res = VoteHandler::accept_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote, tx, |state, _rejected| {
@@ -722,7 +768,10 @@ impl Engine
     /// A Leader demoted to a learner that is still in the membership config is not affected:
     /// openraft allows a learner to act as Leader. See: [Determine Server
     /// State](crate::ports::openraft::docs::data::vote#vote-and-membership-define-the-server-state).
-    pub(crate) fn refresh_server_state(&mut self) {
+    pub(crate) fn refresh_server_state(&mut self)
+        requires self.wf(),
+    {
+        proof { reveal(Engine::wf); }
         crate::ports::openraft::shims::tracing::debug!("{}: node_id: {}", func_name!(), self.config.id);
 
         let em = &self.state.membership_state.effective();
@@ -752,7 +801,10 @@ impl Engine
     ///
     /// To handle this, we use `try_update_all()` which only updates progress if still behind,
     /// preventing regression of the snapshot cursor.
-    pub(crate) fn on_building_snapshot_done(&mut self, meta: Option<SnapshotMetaOf>) {
+    pub(crate) fn on_building_snapshot_done(&mut self, meta: Option<SnapshotMetaOf>)
+        requires self.wf(),
+    {
+        proof { reveal(Engine::wf); }
         crate::ports::openraft::shims::tracing::info!("{}: snapshot_meta: {}", func_name!(), meta.display());
 
         self.state.io_state_mut().set_building_snapshot(false);
@@ -785,7 +837,10 @@ impl Engine
     ///
     /// If the node is a follower or learner, it will always purge the logs immediately since no
     /// other tasks are using the logs.
-    pub(crate) fn try_purge_log(&mut self) {
+    pub(crate) fn try_purge_log(&mut self)
+        requires self.wf(),
+    {
+        proof { reveal(Engine::wf); }
         crate::ports::openraft::shims::tracing::debug!("{}: purge_upto: {}", func_name!(), self.state.purge_upto().display());
 
         if self.leader.is_some() {
@@ -804,7 +859,10 @@ impl Engine
     }
 
     /// This is a to user API that triggers log purging up to `index`, inclusive.
-    pub(crate) fn trigger_purge_log(&mut self, mut index: u64) {
+    pub(crate) fn trigger_purge_log(&mut self, mut index: u64)
+        requires self.wf(),
+    {
+        proof { reveal(Engine::wf); }
         crate::ports::openraft::shims::tracing::info!("{}: index: {}", func_name!(), index);
 
         let snapshot_last_log_id = self.state.snapshot_last_log_id();
@@ -844,7 +902,10 @@ impl Engine
         self.try_purge_log();
     }
 
-    pub(crate) fn trigger_transfer_leader(&mut self, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId) {
+    pub(crate) fn trigger_transfer_leader(&mut self, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId)
+        requires self.wf(),
+    {
+        proof { reveal(Engine::wf); }
         crate::ports::openraft::shims::tracing::info!("{}: to: {}", func_name!(), to);
 
         let leader = match self.leader.as_mut() {
@@ -919,7 +980,11 @@ impl Engine
 impl Engine
 {
     /// Vote is granted by a quorum, leader established.
-    fn establish_leader(&mut self) {
+    #[verifier::spinoff_prover]
+    fn establish_leader(&mut self)
+        requires self.wf(), self.candidate is Some,
+    {
+        proof { reveal(Engine::wf); }
         crate::ports::openraft::shims::tracing::info!("{}", func_name!());
 
         let candidate = self.candidate.take().unwrap_glue();
@@ -967,7 +1032,9 @@ impl Engine
     ///
     /// It is allowed to initialize only when `last_log_id.is_none()` and `vote==(term=0,
     /// node_id=0)`. See: [Conditions for initialization](https://databendlabs.github.io/openraft/cluster-formation.html#conditions-for-initialization)
-    fn check_initialize(&self) -> Result<(), NotAllowed> {
+    fn check_initialize(&self) -> (r: Result<(), NotAllowed>)
+        ensures r is Ok ==> self.state.log_ids.last_spec() is None,
+    {
         if !self.state.is_initialized() {
             return Ok(());
         }
@@ -1049,7 +1116,9 @@ impl Engine
         SnapshotHandler::new(&mut self.state, &mut self.output)
     }
 
-    pub(crate) fn try_leader_handler(&mut self) -> Result<LeaderHandler<'_>, ForwardToLeader> {
+    pub(crate) fn try_leader_handler(&mut self) -> Result<LeaderHandler<'_>, ForwardToLeader>
+        requires self.leader_wf(),
+    {
         let leader = match self.leader.as_mut() {
             None => {
                 crate::ports::openraft::shims::tracing::debug!("not a leader, server_state: {:?}", self.state.server_state);
@@ -1082,7 +1151,9 @@ impl Engine
         Some(rh)
     }
 
-    pub(crate) fn replication_handler(&mut self) -> ReplicationHandler<'_> {
+    pub(crate) fn replication_handler(&mut self) -> ReplicationHandler<'_>
+        requires self.leader is Some,
+    {
         let leader = match self.leader.as_mut() {
             None => {
                 crate::ports::openraft::shims::verus_glue::unreachable!("There is no leader, cannot handle replication");
@@ -1093,7 +1164,10 @@ impl Engine
         ReplicationHandler::new(&mut self.config, leader, &mut self.state, &mut self.output)
     }
 
-    pub(crate) fn following_leader_vote(&mut self) -> crate::ports::openraft::type_config::alias::CommittedVoteOf {
+    pub(crate) fn following_leader_vote(&mut self) -> (r: crate::ports::openraft::type_config::alias::CommittedVoteOf)
+        requires self.leader is None, self.state.vote.data.committed,   // [O3] the following state's leader vote is the committed current vote
+        ensures r.leader_id == self.state.vote.data.leader_id,
+    {
         crate::ports::openraft::shims::verus_glue::debug_assert!(self.leader.is_none());
 
         let leader_vote = self.state.vote_ref().clone();
@@ -1149,6 +1223,77 @@ mod engine_testing {
             let state = RaftState::new(id);
             Self::new(state, config)
         }
+    }
+}
+
+// [O3] The Engine's well-formedness: the state is well formed; a leader, when there is one, is well formed,
+// its last log id is the log's, its vote is the state's (committed), and a committed id above its noop id
+// is one of its own entries; a candidate (pre-candidate), when there is one, is well formed, its vote is
+// uncommitted and the state's, and its last log id is the log's, whose last leader id it dominates.
+impl Engine
+{
+    pub(crate) open spec fn leader_wf(&self) -> bool {
+        match self.leader {
+            None => true,
+            Some(l) => {
+                &&& (*l).wf()
+                &&& (*l).transfer_to is None || true
+                &&& (*l).last_log_id == self.state.log_ids.last_spec()
+                &&& (*l).committed_vote.leader_id == self.state.vote.data.leader_id
+                &&& self.state.vote.data.committed
+                &&& match self.state.io_state.apply_progress.accepted { None => true, Some(c) => <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&c, &(*l).noop_log_id) == Some(core::cmp::Ordering::Greater) ==> c.leader_id == (*l).noop_log_id.leader_id }
+            }
+        }
+    }
+
+    pub(crate) open spec fn candidate_wf(c: Option<Candidate<LeaderQuorumSet>>, state: RaftState) -> bool {
+        match c {
+            None => true,
+            Some(c) => {
+                &&& c.wf()
+                &&& !c.vote.committed
+                &&& c.vote.leader_id == state.vote.data.leader_id
+                &&& c.last_log_id == state.log_ids.last_spec()
+                &&& crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&c.vote.leader_id) == state.vote.data.leader_id.node_id
+                &&& match state.log_ids.last_spec() { None => true, Some(l) => crate::ports::openraft::shims::verus_glue::is_ge(<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&c.vote.leader_id), &l.leader_id)) }
+            }
+        }
+    }
+
+    #[verifier::opaque]
+    pub(crate) open spec fn wf(&self) -> bool {
+        &&& self.state.wf()
+        &&& self.leader_wf()
+        &&& Self::candidate_wf(self.candidate, self.state)
+        &&& Self::candidate_wf(self.pre_candidate, self.state)
+    }
+
+    /// [B rows] what an AppendEntries request's segment is assumed to satisfy against this state (S4 and the
+    /// shape of the batch): the entries follow `prev` consecutively and ascend; an id below the local commit is
+    /// at most the committed id; a conflicting prev lies above the purged prefix and the committed membership.
+    pub(crate) open spec fn append_request_ok(state: RaftState, segment: LogSegment) -> bool {
+        let committed = state.io_state.apply_progress.accepted;
+        &&& segment.entries.len() > 0 ==> segment.entries[0].log_id_spec().index == <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&segment.prev_log_id)
+        &&& forall|i: int| 0 < i < segment.entries.len() ==> <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(#[trigger] segment.entries[i]).log_id_spec(), &segment.entries[i - 1].log_id_spec()) == Some(core::cmp::Ordering::Greater)
+        &&& forall|i: int| 0 <= i < segment.entries.len() && (#[trigger] segment.entries[i]).log_id_spec().index < <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&committed) ==> crate::ports::openraft::shims::verus_glue::is_le(<Option<crate::ports::openraft::type_config::alias::LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(segment.entries[i].log_id_spec()), &committed))
+        &&& match segment.prev_log_id {
+            None => true,
+            Some(p) => (p.index < <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&committed) ==> crate::ports::openraft::shims::verus_glue::is_le(<Option<crate::ports::openraft::type_config::alias::LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(p), &committed)))
+                && p.index >= <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&state.log_ids.purged)
+                && p.index >= <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*state.membership_state.committed).log_id),
+        }
+    }
+
+    /// [B rows] what a snapshot request is assumed to satisfy: its last id is not beyond the sender's vote and lies
+    /// above the local commit's index when above the committed id; the apply and snapshot cursors do not go
+    /// backwards; the same membership log id carries the same membership.
+    pub(crate) open spec fn snapshot_request_ok(state: RaftState, vote: VoteOf, snapshot: SmSnapshotOf) -> bool {
+        &&& match snapshot.meta.last_log_id { None => true, Some(s) =>
+                crate::ports::openraft::shims::verus_glue::is_le(<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&s.leader_id, &crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id)))
+                && (match state.io_state.apply_progress.accepted { None => true, Some(c) => <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&s, &c) == Some(core::cmp::Ordering::Greater) ==> s.index > c.index })
+                && crate::ports::openraft::shims::verus_glue::cursor_le::<crate::ports::openraft::type_config::alias::LogIdOf>(state.io_state.apply_progress.accepted, s)
+                && crate::ports::openraft::shims::verus_glue::cursor_le::<crate::ports::openraft::type_config::alias::LogIdOf>(state.io_state.snapshot.accepted, s) }
+        &&& snapshot.meta.last_membership.log_id == (*state.membership_state.committed).log_id ==> snapshot.meta.last_membership.membership == (*state.membership_state.committed).membership
     }
 }
 

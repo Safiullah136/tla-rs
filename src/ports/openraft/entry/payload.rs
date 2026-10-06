@@ -129,7 +129,9 @@ where
         EntryPayload::Membership(membership)
     }
 
-    fn get_membership(&self) -> Option<Membership<NID, N>> {
+    fn get_membership(&self) -> (r: Option<Membership<NID, N>>)
+        ensures r is Some == self is Membership,
+    {
         if let EntryPayload::Membership(m) = self {
             Some(m.clone())
         } else {
