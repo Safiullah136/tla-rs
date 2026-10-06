@@ -16,7 +16,7 @@ verus! {
 /// When `start == end`, the iterator is exhausted.
 /// Implements `DoubleEndedIterator` and `ExactSizeIterator`.
 #[derive(Debug, Clone)]
-pub(crate) struct LeaderLogIdsIter<CLID>
+pub struct LeaderLogIdsIter<CLID>
 where CLID: RaftCommittedLeaderId
 {
     pub committed_leader_id: CLID,

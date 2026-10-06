@@ -258,7 +258,7 @@ where
         }
 
         #[allow(clippy::collapsible_if)]
-        if cfg!(debug_assertions) {
+        if true {
             if membership_snapshot.log_id() == self.committed.log_id() {
                 crate::ports::openraft::shims::verus_glue::debug_assert_eq!(
                     membership_snapshot.membership(),

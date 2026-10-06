@@ -31,32 +31,32 @@ use vstd::prelude::*;
 verus! {
 
 /// State of replication to a target node.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 #[derive(PartialEq, Eq)]
-pub(crate) struct ProgressEntry
+pub struct ProgressEntry
 {
-    pub(crate) id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
+    pub id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
 
     /// The id of the last matching log on the target following node.
-    pub(crate) matching: Option<LogIdOf>,
+    pub matching: Option<LogIdOf>,
 
-    pub(crate) data: ProgressData,
+    pub data: ProgressData,
 }
 
 /// Application-owned replication state that is not used for quorum calculation.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 #[derive(PartialEq, Eq)]
-pub(crate) struct ProgressData
+pub struct ProgressData
 {
-    pub(crate) stream_id: StreamId,
+    pub stream_id: StreamId,
 
     /// The data being transmitted in flight.
     ///
     /// A non-none inflight expects a response when the data was successfully sent or failed.
-    pub(crate) inflight: Inflight,
+    pub inflight: Inflight,
 
     /// One plus the max log index on the following node that might match the leader log.
-    pub(crate) searching_end: u64,
+    pub searching_end: u64,
 
     /// If true, reset the progress by setting matching to `None` when the follower's
     /// log is found reverted to an early state.
@@ -65,7 +65,7 @@ pub(crate) struct ProgressData
     /// to it.
     ///
     /// This flag will be cleared after the progress entry is reset.
-    pub(crate) allow_log_reversion: bool,
+    pub allow_log_reversion: bool,
 }
 
 impl ProgressEntry
@@ -90,13 +90,17 @@ impl ProgressEntry
         }
     }
 
-    pub(crate) fn matching(&self) -> Option<&LogIdOf> {
+    pub(crate) fn matching(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.matching == Some(*x), None => self.matching is None },
+    {
         self.matching.as_ref()
     }
 
     // This method is only used by tests.
     #[allow(dead_code)]
-    pub(crate) fn with_inflight(self, inflight: Inflight) -> Self {
+    pub(crate) fn with_inflight(self, inflight: Inflight) -> Self
+        requires self.data.inflight == Inflight::None,
+    {
         let mut this = self;
         crate::ports::openraft::shims::verus_glue::debug_assert_eq!(this.data.inflight, Inflight::None);
 
@@ -126,11 +130,19 @@ impl VecProgressEntry for ProgressEntry
     type Id = <C as crate::ports::openraft::RaftTypeConfig>::NodeId;
     type Progress = Option<LogIdOf>;
 
-    fn id(&self) -> &Self::Id {
+    open spec fn id_spec(&self) -> Self::Id { self.id }
+
+    open spec fn progress_spec(&self) -> Option<LogIdOf> { self.matching }
+
+    fn id(&self) -> (r: &Self::Id)
+        ensures *r == self.id_spec(),
+    {
         &self.id
     }
 
-    fn progress(&self) -> &Self::Progress {
+    fn progress(&self) -> (r: &Self::Progress)
+        ensures *r == self.progress_spec(),
+    {
         &self.matching
     }
 
@@ -138,7 +150,9 @@ impl VecProgressEntry for ProgressEntry
         &mut self.matching
     }
 
-    fn set_progress(&mut self, progress: Self::Progress) {
+    fn set_progress(&mut self, progress: Self::Progress)
+        ensures self.progress_spec() == progress, self.id_spec() == old(self).id_spec(),
+    {
         self.matching = progress;
     }
 }
@@ -223,7 +237,9 @@ impl ProgressEntry
         &mut self,
         log_state: &mut RaftState,
         max_entries: u64,
-    ) -> Result<&Inflight, &Inflight> {
+    ) -> Result<&Inflight, &Inflight>
+        requires self.data.searching_end <= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&log_state.log_ids.last_spec()),
+    {
         if !self.data.inflight.is_none() {
             return Err(&self.data.inflight);
         }
@@ -282,12 +298,16 @@ impl ProgressEntry
     ///
     /// The returned range is left close and right close.
     #[allow(dead_code)]
-    pub(crate) fn sending_start(&self) -> (u64, u64) {
+    pub(crate) fn sending_start(&self) -> (u64, u64)
+        requires <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.matching) <= self.data.searching_end,
+    {
         let mid = Self::calc_mid(self.matching().next_index(), self.data.searching_end);
         (mid, self.data.searching_end)
     }
 
-    fn calc_mid(matching_next: u64, end: u64) -> u64 {
+    fn calc_mid(matching_next: u64, end: u64) -> u64
+        requires matching_next <= end,
+    {
         crate::ports::openraft::shims::verus_glue::debug_assert!(matching_next <= end);
         let d = crate::ports::openraft::shims::verus_glue::sub_sat(end, matching_next);
         let offset = d / 16 * 8;

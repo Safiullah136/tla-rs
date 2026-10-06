@@ -47,10 +47,10 @@ verus! {
 ///
 /// [`RaftLeaderId`]: crate::ports::openraft::vote::RaftLeaderId
 pub trait RaftCommittedLeaderId
-where Self: OptionalFeatures + Ord + Clone + Debug + Display + 'static
+where Self: OptionalFeatures + Ord + Clone + Copy + Debug + Display + 'static
 {
 }
 
-impl<T> RaftCommittedLeaderId for T where T: OptionalFeatures + Ord + Clone + Debug + Display + 'static {}
+impl<T> RaftCommittedLeaderId for T where T: OptionalFeatures + Ord + Clone + Copy + Debug + Display + 'static {}
 
 } // verus!

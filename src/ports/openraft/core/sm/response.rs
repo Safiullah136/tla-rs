@@ -21,7 +21,7 @@ verus! {
 
 /// The Ok part of a state machine command result.
 #[derive(Debug)]
-pub(crate) enum Response
+pub enum Response
 {
     /// Snapshot building completed or was deferred.
     ///
@@ -58,9 +58,9 @@ impl fmt::Display for Response
 
 /// Container of result of a command.
 #[derive(Debug)]
-pub(crate) struct CommandResult
+pub struct CommandResult
 {
-    pub(crate) result: Result<Response, StorageError>,
+    pub result: Result<Response, StorageError>,
 }
 
 #[verifier::external]

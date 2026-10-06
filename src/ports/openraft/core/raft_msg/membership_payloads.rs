@@ -19,7 +19,7 @@ verus! {
 /// A change proposes one entry, and `RaftCore` decides the shape of its membership. The caller
 /// therefore cannot know in advance which entry its payload lands on, so it hands over one
 /// payload per shape and lets `RaftCore` select.
-pub(crate) enum MembershipPayloads
+pub enum MembershipPayloads
 {
     /// The change cannot compute a joint membership, so one payload covers its only entry.
     ///

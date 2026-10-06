@@ -26,7 +26,7 @@ verus! {
 /// [`LogIOId`]: crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
-pub(crate) struct IOProgress<T>
+pub struct IOProgress<T>
 where T: PartialOrd + fmt::Debug
 {
     /// The highest I/O operation accepted by RaftCore for execution.
@@ -104,7 +104,10 @@ where
     /// Update the `accept` cursor of the I/O progress.
     ///
     /// Enforces strict monotonicity - panics in debug mode if updates arrive out of order.
-    pub(crate) fn accept(&mut self, new_accepted: T) {
+    pub(crate) fn accept(&mut self, new_accepted: T)
+        requires crate::ports::openraft::shims::verus_glue::cursor_le::<T>(old(self).accepted, new_accepted),
+        ensures self.accepted == Some(new_accepted), self.submitted == old(self).submitted, self.flushed == old(self).flushed,
+    {
         crate::ports::openraft::shims::tracing::debug!("RAFT_io    {}; new_accepted: {}", self, new_accepted);
         Self::advance(&mut self.accepted, "accepted", new_accepted);
         crate::ports::openraft::shims::tracing::debug!("RAFT_io    {}", self);
@@ -113,7 +116,10 @@ where
     /// Update the `submit` cursor of the I/O progress.
     ///
     /// Enforces strict monotonicity - panics in debug mode if updates arrive out of order.
-    pub(crate) fn submit(&mut self, new_submitted: T) {
+    pub(crate) fn submit(&mut self, new_submitted: T)
+        requires crate::ports::openraft::shims::verus_glue::cursor_le::<T>(old(self).submitted, new_submitted),
+        ensures self.submitted == Some(new_submitted), self.accepted == old(self).accepted, self.flushed == old(self).flushed,
+    {
         crate::ports::openraft::shims::tracing::debug!("RAFT_io    {}; new_submitted: {}", self, new_submitted);
         Self::advance(&mut self.submitted, "submitted", new_submitted);
         crate::ports::openraft::shims::tracing::debug!("RAFT_io    {}", self);
@@ -123,7 +129,10 @@ where
     ///
     /// Enforces strict monotonicity - panics in debug mode if updates arrive out of order.
     /// Use [`Self::try_flush`] to tolerate out-of-order I/O completion notifications.
-    pub(crate) fn flush(&mut self, new_flushed: T) {
+    pub(crate) fn flush(&mut self, new_flushed: T)
+        requires crate::ports::openraft::shims::verus_glue::cursor_le::<T>(old(self).flushed, new_flushed),
+        ensures self.flushed == Some(new_flushed), self.accepted == old(self).accepted, self.submitted == old(self).submitted,
+    {
         crate::ports::openraft::shims::tracing::debug!("RAFT_io    {}; new_flushed: {}", self, new_flushed);
         Self::advance(&mut self.flushed, "flushed", new_flushed);
         crate::ports::openraft::shims::tracing::debug!("RAFT_io    {}", self);
@@ -132,10 +141,13 @@ where
     /// Move one cursor forward to `new_value`.
     ///
     /// `stage` names the cursor in the assertion message, e.g. `"accepted"`.
-    fn advance(cursor: &mut Option<T>, stage: &str, new_value: T) {
-        if cfg!(debug_assertions) {
+    fn advance(cursor: &mut Option<T>, stage: &str, new_value: T)
+        requires crate::ports::openraft::shims::verus_glue::cursor_le::<T>(*old(cursor), new_value),
+        ensures *cursor == Some(new_value),
+    {
+        if true {
             crate::ports::openraft::shims::verus_glue::assert!(
-                cursor.as_ref().is_none_or(|current| current <= &new_value),
+                match cursor.as_ref() { None => true, Some(current) => current <= &new_value },
                 "expect {}:{} < new_{}:{}",
                 stage,
                 cursor.display(),
@@ -154,7 +166,9 @@ where
     /// progress may have already advanced through normal operations while the snapshot was being
     /// built, so we only update cursors that are actually behind.
     pub(crate) fn try_update_all(&mut self, value: T)
-    where T: Clone {
+    where T: Clone
+        requires <T as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(), crate::ports::openraft::shims::verus_glue::clone_is_identity::<T>(),
+    {
         if self.accepted.as_ref() < Some(&value) {
             self.accept(value.clone());
         }
@@ -170,7 +184,9 @@ where
 
     /// Conditionally update the `accept` cursor if the new value is greater.
     #[allow(dead_code)]
-    pub(crate) fn try_accept(&mut self, new_accepted: T) {
+    pub(crate) fn try_accept(&mut self, new_accepted: T)
+        requires <T as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
+    {
         if self.accepted.as_ref() < Some(&new_accepted) {
             self.accept(new_accepted);
         }
@@ -178,30 +194,40 @@ where
 
     /// Conditionally update the `submit` cursor if the new value is greater.
     #[allow(dead_code)]
-    pub(crate) fn try_submit(&mut self, new_submitted: T) {
+    pub(crate) fn try_submit(&mut self, new_submitted: T)
+        requires <T as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
+    {
         if self.submitted.as_ref() < Some(&new_submitted) {
             self.submit(new_submitted);
         }
     }
 
     /// Conditionally update the `flush` cursor if the new value is greater.
-    pub(crate) fn try_flush(&mut self, new_flushed: T) {
+    pub(crate) fn try_flush(&mut self, new_flushed: T)
+        requires <T as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
+    {
         if self.flushed.as_ref() < Some(&new_flushed) {
             self.flush(new_flushed);
         }
     }
 
-    pub(crate) fn accepted(&self) -> Option<&T> {
+    pub(crate) fn accepted(&self) -> (r: Option<&T>)
+        ensures match r { Some(x) => self.accepted == Some(*x), None => self.accepted is None },
+    {
         self.accepted.as_ref()
     }
 
     // Not used until Command reorder is implemented.
     #[allow(dead_code)]
-    pub(crate) fn submitted(&self) -> Option<&T> {
+    pub(crate) fn submitted(&self) -> (r: Option<&T>)
+        ensures match r { Some(x) => self.submitted == Some(*x), None => self.submitted is None },
+    {
         self.submitted.as_ref()
     }
 
-    pub(crate) fn flushed(&self) -> Option<&T> {
+    pub(crate) fn flushed(&self) -> (r: Option<&T>)
+        ensures match r { Some(x) => self.flushed == Some(*x), None => self.flushed is None },
+    {
         self.flushed.as_ref()
     }
 }
@@ -227,7 +253,6 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "expect accepted:11 < new_accepted:10")]
-    #[cfg(debug_assertions)]
     fn test_accept_enforces_strict_monotonicity() {
         let mut progress = IOProgress::new_synchronized(Some(10), 1, "test");
         progress.accept(11);
@@ -236,7 +261,6 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "expect submitted:11 < new_submitted:10")]
-    #[cfg(debug_assertions)]
     fn test_submit_enforces_strict_monotonicity() {
         let mut progress = IOProgress::new_synchronized(Some(10), 1, "test");
         progress.submit(11);

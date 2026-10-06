@@ -28,7 +28,7 @@ use vstd::prelude::*;
 verus! {
 
 /// A message coming from the internal components.
-pub(crate) enum Notification
+pub enum Notification
 {
     VoteResponse {
         target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,

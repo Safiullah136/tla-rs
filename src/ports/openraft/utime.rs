@@ -20,7 +20,7 @@ verus! {
 /// The lease duration specifies how long the object remains valid.
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
-pub(crate) struct Leased<T, I: Instant> {
+pub struct Leased<T, I: Instant> {
     pub data: T,
     pub last_update: Option<I>,
     pub lease: Duration,
@@ -168,7 +168,8 @@ impl<T, I: Instant> Leased<T, I> {
 
     /// Update the last updated time.
     pub(crate) fn touch(&mut self, now: I, lease: Duration) {
-        crate::ports::openraft::shims::verus_glue::debug_assert!(
+        // [O3, K6] host contract: the clock is monotonic (openraft's own run-time check)
+        crate::ports::openraft::shims::verus_glue::debug_assert_host!(
             Some(now) >= self.last_update,
             "expect now: {}, must >= self.utime: {}, {:?}",
             now.display(),

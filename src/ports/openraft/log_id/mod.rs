@@ -56,7 +56,7 @@ verus! {
 ///
 /// The log id serves as a unique identifier for a log entry across the system. It is composed of
 /// two parts: a leader id, which refers to the leader that proposed this log, and an integer index.
-#[derive(Debug, Clone, PartialOrd, Ord, PartialEq, Eq)]
+#[derive(Debug, Copy, PartialOrd, Ord, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
 pub struct LogId<CLID>
 where CLID: RaftCommittedLeaderId
@@ -69,22 +69,33 @@ where CLID: RaftCommittedLeaderId
     pub index: u64,
 }
 
-impl<CLID> Copy for LogId<CLID> where CLID: RaftCommittedLeaderId + Copy {}
 
 impl<CLID> RaftLogId for LogId<CLID>
 where CLID: RaftCommittedLeaderId
 {
     type CommittedLeaderId = CLID;
 
-    fn new(leader_id: CLID, index: u64) -> Self {
+    open spec fn constructible() -> bool { true }
+
+    open spec fn leader_id_spec(&self) -> CLID { self.leader_id }
+
+    open spec fn index_spec(&self) -> u64 { self.index }
+
+    fn new(leader_id: CLID, index: u64) -> (r: Self)
+        ensures r.leader_id_spec() == leader_id, r.index_spec() == index,
+    {
         LogId { leader_id, index }
     }
 
-    fn committed_leader_id(&self) -> &CLID {
+    fn committed_leader_id(&self) -> (r: &CLID)
+        ensures *r == self.leader_id_spec(),
+    {
         &self.leader_id
     }
 
-    fn index(&self) -> u64 {
+    fn index(&self) -> (r: u64)
+        ensures r == self.index_spec(),
+    {
         self.index
     }
 }
@@ -198,6 +209,53 @@ mod tests {
         let (leader_id, index) = log_id.log_id_parts();
         crate::ports::openraft::shims::verus_glue::assert_eq!(5, **leader_id);
         crate::ports::openraft::shims::verus_glue::assert_eq!(100, index);
+    }
+}
+
+// [O3] a log id's value, for any form of a log id (owned, borrowed, reference form)
+pub open spec fn log_id_of<LID: RaftLogId>(x: LID) -> LogId<LID::CommittedLeaderId> {
+    LogId { leader_id: x.leader_id_spec(), index: x.index_spec() }
+}
+
+// [O3] The derived order (std's `derive(PartialOrd)`: lexicographic over the fields; trusted)
+impl<CLID> vstd::std_specs::cmp::PartialOrdSpecImpl<LogId<CLID>> for LogId<CLID>
+where CLID: RaftCommittedLeaderId
+{
+    open spec fn obeys_partial_cmp_spec() -> bool { <CLID as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec() }
+    open spec fn partial_cmp_spec(&self, other: &LogId<CLID>) -> Option<core::cmp::Ordering> {
+        match <CLID as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&self.leader_id, &other.leader_id) { Some(core::cmp::Ordering::Equal) => <u64 as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&self.index, &other.index), o => o }
+    }
+}
+
+// [O3] The derived total order (std's `derive(Ord)`: lexicographic over the fields; trusted)
+impl<CLID> vstd::std_specs::cmp::OrdSpecImpl for LogId<CLID>
+where CLID: RaftCommittedLeaderId
+{
+    open spec fn obeys_cmp_spec() -> bool { <CLID as vstd::std_specs::cmp::OrdSpec>::obeys_cmp_spec() }
+    open spec fn cmp_spec(&self, other: &LogId<CLID>) -> core::cmp::Ordering {
+        match <CLID as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&self.leader_id, &other.leader_id) { core::cmp::Ordering::Equal => <u64 as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&self.index, &other.index), o => o }
+    }
+}
+
+// [O3, T16] the derived `Clone` written out as the copy it is, with its specification (Verus specifies
+// no derived `Clone` of a generic type)
+impl<CLID> Clone for LogId<CLID>
+where CLID: RaftCommittedLeaderId
+{
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        *self
+    }
+}
+
+// [O3] The derived equality (std's `derive(PartialEq)`: field-wise; trusted)
+impl<CLID> vstd::std_specs::cmp::PartialEqSpecImpl<LogId<CLID>> for LogId<CLID>
+where CLID: RaftCommittedLeaderId
+{
+    open spec fn obeys_eq_spec() -> bool { <CLID as vstd::std_specs::cmp::PartialEqSpec>::obeys_eq_spec() }
+    open spec fn eq_spec(&self, other: &LogId<CLID>) -> bool {
+        <CLID as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&self.leader_id, &other.leader_id) && <u64 as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&self.index, &other.index)
     }
 }
 

@@ -19,7 +19,7 @@ verus! {
 ///
 /// This scheduler optimizes the command queue by batching related operations together,
 /// reducing the number of I/O operations and improving throughput.
-pub(crate) struct CommandScheduler<'a>
+pub struct CommandScheduler<'a>
 {
     pub config: &'a Config,
     pub output: &'a mut EngineOutput,

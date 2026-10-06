@@ -40,9 +40,9 @@ verus! {
 /// [`truncate_after()`]: `crate::ports::openraft::storage::RaftLogStorage::truncate_after()`
 /// [`purge()`]: `crate::ports::openraft::storage::RaftLogStorage::purge()`
 /// [`LogIOId`]: crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 #[derive(PartialEq, Eq)]
-pub(crate) enum IOId
+pub enum IOId
 {
     /// Saving a non-committed vote, this kind of IO is not related to any log entries.
     Vote(UncommittedVoteOf),
@@ -101,10 +101,12 @@ impl IOId
     /// For existing metrics and application state APIs.
     #[allow(clippy::wrong_self_convention)]
     // The above lint is disabled because in future Vote may not be `Copy`
-    pub(crate) fn to_app_vote(&self) -> VoteOf {
+    pub(crate) fn to_app_vote(&self) -> (r: VoteOf)
+        ensures r.leader_id == self.io_vote_parts().0, r.committed == self.io_vote_parts().1,
+    {
         match self {
-            Self::Vote(non_committed_vote) => non_committed_vote.clone().into_vote(),
-            Self::Log(log_io_id) => log_io_id.committed_vote.clone().into_vote(),
+            Self::Vote(non_committed_vote) => non_committed_vote.clone().into_internal_vote(),
+            Self::Log(log_io_id) => log_io_id.committed_vote.clone().into_internal_vote(),
         }
     }
 
@@ -123,7 +125,9 @@ impl IOId
         }
     }
 
-    pub(crate) fn as_ref_vote(&self) -> RefVote<'_, <C as crate::ports::openraft::RaftTypeConfig>::LeaderId> {
+    pub(crate) fn as_ref_vote(&self) -> (r: RefVote<'_, <C as crate::ports::openraft::RaftTypeConfig>::LeaderId>)
+        ensures *r.leader_id == self.io_vote_parts().0, r.committed == self.io_vote_parts().1,
+    {
         match self {
             Self::Vote(non_committed_vote) => non_committed_vote.as_ref_vote(),
             Self::Log(log_io_id) => log_io_id.committed_vote.as_ref_vote(),
@@ -155,7 +159,9 @@ impl IOId
         }
     }
 
-    pub(crate) fn last_log_id(&self) -> Option<&LogIdOf> {
+    pub(crate) fn last_log_id(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.last_log_id_spec() == Some(*x), None => self.last_log_id_spec() is None },
+    {
         match self {
             Self::Vote(_) => None,
             Self::Log(log_io_id) => log_io_id.log_id.as_ref(),
@@ -184,11 +190,38 @@ impl IOId
     }
 }
 
-// [O2] order spec deferred (O4): `obeys_partial_cmp_spec` is false, the exec result unconstrained in proofs
+// [O3] `IOId`'s order (hand-written `partial_cmp`): the vote order on the io's vote (a vote io is
+// uncommitted, a log io committed), then the log position; verified.
+impl IOId
+{
+    pub open spec fn io_vote_parts(&self) -> (LeaderIdOf, bool) {
+        match self {
+            IOId::Vote(v) => (v.leader_id, false),
+            IOId::Log(l) => (l.committed_vote.leader_id, true),
+        }
+    }
+
+    pub open spec fn last_log_id_spec(&self) -> Option<LogIdOf> {
+        match self {
+            IOId::Vote(_) => None,
+            IOId::Log(l) => l.log_id,
+        }
+    }
+}
+
 impl vstd::std_specs::cmp::PartialOrdSpecImpl<IOId> for IOId
 {
-    open spec fn obeys_partial_cmp_spec() -> bool { false }
-    open spec fn partial_cmp_spec(&self, other: &IOId) -> Option<Ordering> { arbitrary() }
+    open spec fn obeys_partial_cmp_spec() -> bool { <LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec() }
+    open spec fn partial_cmp_spec(&self, other: &IOId) -> Option<core::cmp::Ordering> {
+        let (a, ac) = self.io_vote_parts();
+        let (b, bc) = other.io_vote_parts();
+        match crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(a, ac, b, bc) {
+            Some(core::cmp::Ordering::Less) => Some(core::cmp::Ordering::Less),
+            Some(core::cmp::Ordering::Greater) => Some(core::cmp::Ordering::Greater),
+            Some(core::cmp::Ordering::Equal) => <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&self.last_log_id_spec(), &other.last_log_id_spec()),
+            None => None,
+        }
+    }
 }
 
 } // verus!

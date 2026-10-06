@@ -50,11 +50,11 @@ verus! {
 ///
 /// [node-id-reuse]: crate::ports::openraft::docs::cluster_control::dynamic_membership#node-ids-must-not-be-reused
 pub trait NodeId
-where Self: Sized + OptionalFeatures + Eq + PartialEq + Ord + PartialOrd + Debug + Display + Hash + Clone + 'static
+where Self: Sized + OptionalFeatures + Eq + PartialEq + Ord + PartialOrd + Debug + Display + Hash + Clone + Copy + 'static
 {
 }
 
-impl<T> NodeId for T where T: Sized + OptionalFeatures + Eq + PartialEq + Ord + PartialOrd + Debug + Display + Hash + Clone + 'static
+impl<T> NodeId for T where T: Sized + OptionalFeatures + Eq + PartialEq + Ord + PartialOrd + Debug + Display + Hash + Clone + Copy + 'static
 {}
 
 /// A Raft `Node`, this trait holds all relevant node information.

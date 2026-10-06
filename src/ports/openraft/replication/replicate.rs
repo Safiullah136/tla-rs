@@ -23,13 +23,13 @@ verus! {
 /// `InflightId`. The follower's response carries the same `InflightId` so the leader can
 /// match the response to the correct inflight state.
 #[derive(PartialEq, Eq, Clone, Debug)]
-pub(crate) struct Replicate
+pub struct Replicate
 {
     /// Identifies this inflight request for matching with responses.
-    pub(crate) inflight_id: InflightId,
+    pub inflight_id: InflightId,
 
     /// Specifies which logs to replicate.
-    pub(crate) payload: Payload,
+    pub payload: Payload,
 }
 
 impl Default for Replicate

@@ -16,19 +16,21 @@ verus! {
 
 /// A reference to a log id, combining a reference to a committed leader ID and an index.
 /// Committed leader ID is the `term` in standard Raft.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct RefLogId<'k, CLID>
+#[derive(Debug, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RefLogId<'k, CLID>
 where CLID: RaftCommittedLeaderId
 {
-    pub(crate) leader_id: &'k CLID,
-    pub(crate) index: u64,
+    pub leader_id: &'k CLID,
+    pub index: u64,
 }
 
 impl<'l, CLID> RefLogId<'l, CLID>
 where CLID: RaftCommittedLeaderId
 {
     /// Create a new reference log id.
-    pub(crate) fn new(leader_id: &'l CLID, index: u64) -> Self {
+    pub(crate) fn new(leader_id: &'l CLID, index: u64) -> (r: Self)
+        ensures r.leader_id == leader_id, r.index == index,
+    {
         RefLogId { leader_id, index }
     }
 
@@ -43,8 +45,10 @@ where CLID: RaftCommittedLeaderId
     }
 
     /// Convert this reference type to an owned log id.
-    pub(crate) fn into_log_id(self) -> LogId<CLID> {
-        LogId::<CLID>::new(self.leader_id.clone(), self.index)
+    pub(crate) fn into_log_id(self) -> (r: LogId<CLID>)
+        ensures r.leader_id == *self.leader_id, r.index == self.index,
+    {
+        LogId { leader_id: *self.leader_id, index: self.index }
     }
 }
 
@@ -62,16 +66,69 @@ where CLID: RaftCommittedLeaderId
 {
     type CommittedLeaderId = CLID;
 
+    open spec fn constructible() -> bool { false }
+
+    open spec fn leader_id_spec(&self) -> CLID { *self.leader_id }
+
+    open spec fn index_spec(&self) -> u64 { self.index }
+
     fn new(_leader_id: CLID, _index: u64) -> Self {
+        proof { assert(Self::constructible()); }   // [O3] the precondition is false: unreachable
         crate::ports::openraft::shims::verus_glue::unreachable!("RefLogId does not own the leader id, so it cannot be created from it.")
     }
 
-    fn committed_leader_id(&self) -> &CLID {
+    fn committed_leader_id(&self) -> (r: &CLID)
+        ensures *r == self.leader_id_spec(),
+    {
         self.leader_id
     }
 
-    fn index(&self) -> u64 {
+    fn index(&self) -> (r: u64)
+        ensures r == self.index_spec(),
+    {
         self.index
+    }
+}
+
+// [O3] The derived order (std's `derive(PartialOrd)`: lexicographic over the fields; trusted)
+impl<'k, CLID> vstd::std_specs::cmp::PartialOrdSpecImpl<RefLogId<'k, CLID>> for RefLogId<'k, CLID>
+where CLID: RaftCommittedLeaderId
+{
+    open spec fn obeys_partial_cmp_spec() -> bool { <CLID as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec() }
+    open spec fn partial_cmp_spec(&self, other: &RefLogId<'k, CLID>) -> Option<core::cmp::Ordering> {
+        match <CLID as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(self.leader_id, other.leader_id) { Some(core::cmp::Ordering::Equal) => <u64 as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&self.index, &other.index), o => o }
+    }
+}
+
+// [O3] The derived total order (std's `derive(Ord)`: lexicographic over the fields; trusted)
+impl<'k, CLID> vstd::std_specs::cmp::OrdSpecImpl for RefLogId<'k, CLID>
+where CLID: RaftCommittedLeaderId
+{
+    open spec fn obeys_cmp_spec() -> bool { <CLID as vstd::std_specs::cmp::OrdSpec>::obeys_cmp_spec() }
+    open spec fn cmp_spec(&self, other: &RefLogId<'k, CLID>) -> core::cmp::Ordering {
+        match <CLID as vstd::std_specs::cmp::OrdSpec>::cmp_spec(self.leader_id, other.leader_id) { core::cmp::Ordering::Equal => <u64 as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&self.index, &other.index), o => o }
+    }
+}
+
+// [O3, T16] the derived `Clone` written out as the copy it is, with its specification (Verus specifies
+// no derived `Clone` of a generic type)
+impl<'k, CLID> Clone for RefLogId<'k, CLID>
+where CLID: RaftCommittedLeaderId
+{
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        *self
+    }
+}
+
+// [O3] The derived equality (std's `derive(PartialEq)`: field-wise; trusted)
+impl<'k, CLID> vstd::std_specs::cmp::PartialEqSpecImpl<RefLogId<'k, CLID>> for RefLogId<'k, CLID>
+where CLID: RaftCommittedLeaderId
+{
+    open spec fn obeys_eq_spec() -> bool { <CLID as vstd::std_specs::cmp::PartialEqSpec>::obeys_eq_spec() }
+    open spec fn eq_spec(&self, other: &RefLogId<'k, CLID>) -> bool {
+        <CLID as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(self.leader_id, other.leader_id) && <u64 as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&self.index, &other.index)
     }
 }
 

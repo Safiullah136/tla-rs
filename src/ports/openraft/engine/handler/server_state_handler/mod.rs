@@ -16,10 +16,10 @@ verus! {
 mod update_server_state_test;
 
 /// Handle raft server-state related operations
-pub(crate) struct ServerStateHandler<'st>
+pub struct ServerStateHandler<'st>
 {
-    pub(crate) config: &'st EngineConfig,
-    pub(crate) state: &'st mut RaftState,
+    pub config: &'st EngineConfig,
+    pub state: &'st mut RaftState,
 }
 
 impl<'st> ServerStateHandler<'st>

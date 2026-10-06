@@ -26,9 +26,9 @@ verus! {
 /// If inflight data is non-None, it's waiting for responses from a follower/learner.
 /// The follower/learner responds with either `ack()` or `conflict()` to update the state of
 /// inflight data.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 #[derive(PartialEq, Eq)]
-pub(crate) enum Inflight
+pub enum Inflight
 {
     None,
 
@@ -58,11 +58,6 @@ pub(crate) enum Inflight
     },
 }
 
-impl Copy for Inflight
-where
-    LogIdOf: Copy,
-{
-}
 
 #[verifier::external]
 impl Validate for Inflight
@@ -185,8 +180,9 @@ impl Inflight
                     return false;
                 }
 
-                crate::ports::openraft::shims::verus_glue::debug_assert!(upto >= log_id_range.prev);
-                crate::ports::openraft::shims::verus_glue::debug_assert!(upto <= log_id_range.last);
+                // [O3, K5] host contract: a payload acknowledgement reports a position within the request's range
+                crate::ports::openraft::shims::verus_glue::debug_assert_host!(upto >= log_id_range.prev);
+                crate::ports::openraft::shims::verus_glue::debug_assert_host!(upto <= log_id_range.last);
 
                 if upto >= log_id_range.prev {
                     *self = Inflight::None;
@@ -206,7 +202,8 @@ impl Inflight
                     return false;
                 }
 
-                crate::ports::openraft::shims::verus_glue::debug_assert!(&upto >= prev);
+                // [O3, K5] host contract: a pipelined acknowledgement does not go backwards
+                crate::ports::openraft::shims::verus_glue::debug_assert_host!(&upto >= prev);
 
                 *prev = upto;
                 true
@@ -237,7 +234,8 @@ impl Inflight
                     return false;
                 }
 
-                crate::ports::openraft::shims::verus_glue::unreachable!("sending snapshot should not conflict");
+                // [O3, K5] host contract: a snapshot request draws no conflict reply
+                crate::ports::openraft::shims::verus_glue::unreachable_host!("sending snapshot should not conflict");
             }
             Inflight::LogsSince { prev: _, inflight_id } => {
                 if *inflight_id != from_inflight_id {

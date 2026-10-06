@@ -52,14 +52,14 @@ mod handle_message_vote_test;
 ///
 /// A `vote` defines the state of an openraft node.
 /// See [`RaftState::calc_server_state`].
-pub(crate) struct VoteHandler<'st>
+pub struct VoteHandler<'st>
 {
-    pub(crate) config: &'st mut EngineConfig,
-    pub(crate) state: &'st mut RaftState,
-    pub(crate) output: &'st mut EngineOutput,
-    pub(crate) leader: &'st mut LeaderState,
-    pub(crate) candidate: &'st mut CandidateState,
-    pub(crate) pre_candidate: &'st mut CandidateState,
+    pub config: &'st mut EngineConfig,
+    pub state: &'st mut RaftState,
+    pub output: &'st mut EngineOutput,
+    pub leader: &'st mut LeaderState,
+    pub candidate: &'st mut CandidateState,
+    pub pre_candidate: &'st mut CandidateState,
 }
 
 impl VoteHandler<'_>

@@ -78,12 +78,12 @@ verus! {
 /// Fields are crate-visible because `RaftCore` executes this engine's output and advances its
 /// I/O progress. Protocol state transitions should still go through `Engine` or its handlers.
 #[derive(Debug)]
-pub(crate) struct Engine
+pub struct Engine
 {
-    pub(crate) config: EngineConfig,
+    pub config: EngineConfig,
 
     /// The state of this raft node.
-    pub(crate) state: RaftState,
+    pub state: RaftState,
 
     // TODO: add a Voting state as a container.
     /// The greatest last-log-id reported by a peer that rejected a (pre-)vote.
@@ -91,17 +91,17 @@ pub(crate) struct Engine
     /// Extra election delay applies only while this node's last log is still smaller than this
     /// id. Following a leader long enough to catch up clears the delay without an explicit
     /// reset. `None` means no such log has been seen, or it was cleared when starting an election.
-    pub(crate) seen_greater_log: Option<LogIdOf>,
+    pub seen_greater_log: Option<LogIdOf>,
 
     /// Represents the Leader state.
-    pub(crate) leader: LeaderState,
+    pub leader: LeaderState,
 
     /// Represents the Candidate state within Openraft.
     ///
     /// A Candidate can coexist with a Leader in the system.
     /// This scenario is typically used to transition the Leader to a higher term (vote)
     /// without losing leadership status.
-    pub(crate) candidate: CandidateState,
+    pub candidate: CandidateState,
 
     /// Represents the Pre-Vote state.
     ///
@@ -109,10 +109,10 @@ pub(crate) struct Engine
     /// committing to a real election. Unlike [`candidate`](Self::candidate), entering this state
     /// does not change `vote`: no term bump, no persisted vote. It is only populated when
     /// [`Config::enable_pre_vote`](crate::ports::openraft::Config::enable_pre_vote) is set.
-    pub(crate) pre_candidate: CandidateState,
+    pub pre_candidate: CandidateState,
 
     /// Output entry for the runtime.
-    pub(crate) output: EngineOutput,
+    pub output: EngineOutput,
 }
 
 impl Engine

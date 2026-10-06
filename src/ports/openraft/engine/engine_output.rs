@@ -20,13 +20,13 @@ verus! {
 
 /// The entry of output from Engine to the runtime.
 #[derive(Debug)]
-pub(crate) struct EngineOutput
+pub struct EngineOutput
 {
     /// Command queue that needs to be executed by `RaftRuntime`.
-    pub(crate) commands: VecDeque<Command>,
+    pub commands: VecDeque<Command>,
 
     /// Pending responds waiting for IO conditions to be met before sending.
-    pub(crate) pending_responds: PendingResponds,
+    pub pending_responds: PendingResponds,
 }
 
 impl Default for EngineOutput

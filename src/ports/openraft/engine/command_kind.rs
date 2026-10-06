@@ -13,7 +13,7 @@ verus! {
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 #[derive(PartialEq, Eq)]
-pub(crate) enum CommandKind {
+pub enum CommandKind {
     /// Log IO command
     Log,
     /// Network IO command

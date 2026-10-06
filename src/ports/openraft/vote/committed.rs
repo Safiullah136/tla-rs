@@ -21,11 +21,11 @@ verus! {
 /// Represents a committed Vote that has been accepted by a quorum.
 ///
 /// The inner `Vote`'s attribute `committed` is always set to `true`
-#[derive(Debug, Clone)]
+#[derive(Debug, Copy)]
 #[derive(PartialEq, Eq)]
 #[derive(PartialOrd)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
-pub(crate) struct CommittedVote<LID>
+pub struct CommittedVote<LID>
 where LID: RaftLeaderId
 {
     pub leader_id: LID,
@@ -53,6 +53,10 @@ where
 impl<LID> Ord for CommittedVote<LID>
 where LID: RaftLeaderId
 {
+    // [O3] trusted: total only when the leader-id order is total (openraft's own assumption, stated in
+    // the comment above; the adv leader id of this type configuration is totally ordered), which the
+    // generic `unwrap` cannot show for a partial `LID`
+    #[verifier::external_body]
     fn cmp(&self, other: &Self) -> Ordering {
         let self_ref = RefVote::new(&self.leader_id, true);
         let other_ref = RefVote::new(&other.leader_id, true);
@@ -63,11 +67,15 @@ where LID: RaftLeaderId
 impl<LID> CommittedVote<LID>
 where LID: RaftLeaderId
 {
-    pub(crate) fn new(leader_id: LID) -> Self {
+    pub(crate) fn new(leader_id: LID) -> (r: Self)
+        ensures r.leader_id == leader_id,
+    {
         Self { leader_id }
     }
 
-    pub(crate) fn committed_leader_id(&self) -> LID::Committed {
+    pub(crate) fn committed_leader_id(&self) -> (r: LID::Committed)
+        ensures r == self.leader_id.to_committed_spec(),
+    {
         self.leader_id().to_committed()
     }
 
@@ -77,11 +85,15 @@ where LID: RaftLeaderId
     }
 
     /// Convert to the user-facing vote type.
-    pub(crate) fn into_vote<V: RaftVote<LeaderId = LID>>(self) -> V {
+    pub(crate) fn into_vote<V: RaftVote<LeaderId = LID>>(self) -> V
+        requires V::constructible(),
+    {
         V::from_leader_id(self.leader_id, true)
     }
 
-    pub(crate) fn into_internal_vote(self) -> Vote<LID> {
+    pub(crate) fn into_internal_vote(self) -> (r: Vote<LID>)
+        ensures r.leader_id == self.leader_id, r.committed == true,
+    {
         Vote::from_leader_id(self.leader_id, true)
     }
 }
@@ -101,7 +113,14 @@ where LID: RaftLeaderId
 {
     type LeaderId = LID;
 
+    open spec fn constructible() -> bool { false }
+
+    open spec fn leader_id_spec(&self) -> LID { self.leader_id }
+
+    open spec fn committed_spec(&self) -> bool { true }
+
     fn from_leader_id(_leader_id: LID, _committed: bool) -> Self {
+        proof { assert(Self::constructible()); }   // [O3] the precondition is false: unreachable
         crate::ports::openraft::shims::verus_glue::unreachable!("CommittedVote should only be built from a Vote")
     }
 
@@ -120,6 +139,38 @@ where LID: RaftLeaderId
 {
     open spec fn obeys_cmp_spec() -> bool { false }
     open spec fn cmp_spec(&self, other: &Self) -> Ordering { arbitrary() }
+}
+
+// [O3] The derived order (std's `derive(PartialOrd)`: lexicographic over the fields; trusted)
+impl<LID> vstd::std_specs::cmp::PartialOrdSpecImpl<CommittedVote<LID>> for CommittedVote<LID>
+where LID: RaftLeaderId
+{
+    open spec fn obeys_partial_cmp_spec() -> bool { <LID as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec() }
+    open spec fn partial_cmp_spec(&self, other: &CommittedVote<LID>) -> Option<core::cmp::Ordering> {
+        <LID as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&self.leader_id, &other.leader_id)
+    }
+}
+
+// [O3, T16] the derived `Clone` written out as the copy it is, with its specification (Verus specifies
+// no derived `Clone` of a generic type)
+impl<LID> Clone for CommittedVote<LID>
+where LID: RaftLeaderId
+{
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        *self
+    }
+}
+
+// [O3] The derived equality (std's `derive(PartialEq)`: field-wise; trusted)
+impl<LID> vstd::std_specs::cmp::PartialEqSpecImpl<CommittedVote<LID>> for CommittedVote<LID>
+where LID: RaftLeaderId
+{
+    open spec fn obeys_eq_spec() -> bool { <LID as vstd::std_specs::cmp::PartialEqSpec>::obeys_eq_spec() }
+    open spec fn eq_spec(&self, other: &CommittedVote<LID>) -> bool {
+        <LID as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&self.leader_id, &other.leader_id)
+    }
 }
 
 } // verus!

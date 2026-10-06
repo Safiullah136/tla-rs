@@ -13,7 +13,7 @@ verus! {
 ///
 /// Updates are rejected if the new value is not greater than the current value.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd)]
-pub(crate) struct MonotonicIncrease<T>
+pub struct MonotonicIncrease<T>
 where T: PartialOrd + fmt::Debug
 {
     pub value: Option<T>,

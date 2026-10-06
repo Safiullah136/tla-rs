@@ -28,13 +28,13 @@ verus! {
 /// See: [ReplicationSession](crate::ports::openraft::docs::data::replication_session)
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
-pub(crate) struct ReplicationSessionId
+pub struct ReplicationSessionId
 {
     /// The Leader or Candidate this replication belongs to.
-    pub(crate) leader_vote: CommittedVoteOf,
+    pub leader_vote: CommittedVoteOf,
 
     /// The log id of the membership log this replication works for.
-    pub(crate) membership_log_id: Option<LogIdOf>,
+    pub membership_log_id: Option<LogIdOf>,
 }
 
 #[verifier::external]

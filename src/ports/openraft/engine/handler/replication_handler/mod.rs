@@ -68,12 +68,12 @@ const MAX_ENTRIES_PER_PROBE: u64 = 8;
 /// - Tracking replication progress and commit;
 /// - Purging in-snapshot logs;
 /// - etc.
-pub(crate) struct ReplicationHandler<'x>
+pub struct ReplicationHandler<'x>
 {
-    pub(crate) config: &'x mut EngineConfig,
-    pub(crate) leader: &'x mut Leader<LeaderQuorumSet>,
-    pub(crate) state: &'x mut RaftState,
-    pub(crate) output: &'x mut EngineOutput,
+    pub config: &'x mut EngineConfig,
+    pub leader: &'x mut Leader<LeaderQuorumSet>,
+    pub state: &'x mut RaftState,
+    pub output: &'x mut EngineOutput,
 }
 
 impl<'x> ReplicationHandler<'x>

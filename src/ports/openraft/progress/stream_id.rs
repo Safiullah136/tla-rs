@@ -21,7 +21,7 @@ verus! {
 /// if a slow response from a previous request arrives after a new request has been sent,
 /// the mismatched `InflightId` causes the stale response to be ignored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StreamId {
+pub struct StreamId {
     pub id: u64,
 }
 

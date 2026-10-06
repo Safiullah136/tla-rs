@@ -37,13 +37,25 @@ where Self: OptionalFeatures + Eq + Clone + Debug + Display + 'static
     type LeaderId: RaftLeaderId;
 
     /// Create a new vote for the specified leader with optional quorum commitment.
-    fn from_leader_id(leader_id: Self::LeaderId, committed: bool) -> Self;
+    /// [O3] The vote's parts, in specifications: what `leader_id()` and `is_committed()` return;
+    /// `constructible`: whether `from_leader_id` is available (not for `CommittedVote`, which aborts).
+    spec fn constructible() -> bool;
+
+    spec fn leader_id_spec(&self) -> Self::LeaderId;
+
+    spec fn committed_spec(&self) -> bool;
+
+    fn from_leader_id(leader_id: Self::LeaderId, committed: bool) -> (r: Self)
+        requires Self::constructible(),
+        ensures r.leader_id_spec() == leader_id;
 
     /// Get a reference to this vote's LeaderId([`RaftLeaderId`] implementation).
-    fn leader_id(&self) -> &Self::LeaderId;
+    fn leader_id(&self) -> (r: &Self::LeaderId)
+        ensures *r == self.leader_id_spec();
 
     /// Whether this vote has been committed by a quorum.
-    fn is_committed(&self) -> bool;
+    fn is_committed(&self) -> (r: bool)
+        ensures r == self.committed_spec();
 }
 
 pub trait RaftVoteExt: RaftVote {
@@ -69,13 +81,17 @@ pub trait RaftVoteExt: RaftVote {
         PartialOrd::partial_cmp(&self_ref, &other_ref)
     }
 
-    fn new_with_default_term(node_id: LeaderNodeId<Self::LeaderId>) -> Self {
+    fn new_with_default_term(node_id: LeaderNodeId<Self::LeaderId>) -> Self
+        requires Self::constructible(),
+    {
         let leader_id = Self::LeaderId::new_with_default_term(node_id);
         Self::from_leader_id(leader_id, false)
     }
 
     /// Creates a new vote for a node in a specific term, with uncommitted status.
-    fn from_term_node_id(term: LeaderTerm<Self::LeaderId>, node_id: LeaderNodeId<Self::LeaderId>) -> Self {
+    fn from_term_node_id(term: LeaderTerm<Self::LeaderId>, node_id: LeaderNodeId<Self::LeaderId>) -> Self
+        requires Self::constructible(),
+    {
         let leader_id = Self::LeaderId::new(term, node_id);
         Self::from_leader_id(leader_id, false)
     }
@@ -84,7 +100,9 @@ pub trait RaftVoteExt: RaftVote {
         term: LeaderTerm<Self::LeaderId>,
         node_id: LeaderNodeId<Self::LeaderId>,
         committed: bool,
-    ) -> Self {
+    ) -> Self
+        requires Self::constructible(),
+    {
         let leader_id = Self::LeaderId::new(term, node_id);
         Self::from_leader_id(leader_id, committed)
     }
@@ -111,7 +129,9 @@ pub trait RaftVoteExt: RaftVote {
     /// Creates a reference view of this vote.
     ///
     /// Returns a lightweight `RefVote` that borrows the data from this vote.
-    fn as_ref_vote(&self) -> RefVote<'_, Self::LeaderId> {
+    fn as_ref_vote(&self) -> (r: RefVote<'_, Self::LeaderId>)
+        ensures *r.leader_id == self.leader_id_spec(), r.committed == self.committed_spec(),
+    {
         RefVote::new(self.leader_id(), self.is_committed())
     }
 

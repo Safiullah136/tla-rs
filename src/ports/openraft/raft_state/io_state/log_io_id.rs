@@ -26,16 +26,16 @@ verus! {
 /// For a comprehensive explanation, see: [`LogIOId` documentation](crate::ports::openraft::docs::data::log_io_id).
 ///
 /// [`LogId`]: crate::ports::openraft::log_id::LogId
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 #[derive(PartialEq, Eq)]
 #[derive(PartialOrd, Ord)]
-pub(crate) struct LogIOId
+pub struct LogIOId
 {
     /// The id of the leader that performs the log io operation.
-    pub(crate) committed_vote: CommittedVoteOf,
+    pub committed_vote: CommittedVoteOf,
 
     /// The last log id that has been flushed to storage.
-    pub(crate) log_id: Option<LogIdOf>,
+    pub log_id: Option<LogIdOf>,
 }
 
 #[verifier::external]
@@ -72,6 +72,15 @@ impl LogIOId
 
     pub(crate) fn to_io_id(&self) -> IOId {
         IOId::Log(self.clone())
+    }
+}
+
+// [O3] The derived order (std's `derive(PartialOrd)`: lexicographic over the fields; trusted)
+impl vstd::std_specs::cmp::PartialOrdSpecImpl<LogIOId> for LogIOId
+{
+    open spec fn obeys_partial_cmp_spec() -> bool { <CommittedVoteOf as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec() && <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec() }
+    open spec fn partial_cmp_spec(&self, other: &LogIOId) -> Option<core::cmp::Ordering> {
+        match <CommittedVoteOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&self.committed_vote, &other.committed_vote) { Some(core::cmp::Ordering::Equal) => <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&self.log_id, &other.log_id), o => o }
     }
 }
 

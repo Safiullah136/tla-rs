@@ -70,7 +70,7 @@ verus! {
 pub struct RaftState
 {
     /// The vote state of this node.
-    pub(crate) vote: Leased<VoteOf, InstantOf>,
+    pub vote: Leased<VoteOf, InstantOf>,
 
     /// All log ids this node has.
     pub log_ids: LogIdList<CommittedLeaderIdOf>,
@@ -84,20 +84,20 @@ pub struct RaftState
     // --
     // -- volatile fields: they are not persisted.
     // --
-    pub(crate) last_inflight_id: u64,
+    pub last_inflight_id: u64,
 
     /// The state of a Raft node, such as Leader or Follower.
     pub server_state: ServerState,
 
-    pub(crate) io_state: IOState,
+    pub io_state: IOState,
 
     /// The log id up to which the next time it purges.
     ///
     /// If a log is in use by a replication task, the purge is postponed and is stored in this
     /// field.
-    pub(crate) purge_upto: Option<LogIdOf>,
+    pub purge_upto: Option<LogIdOf>,
 
-    pub(crate) progress_id_gen: SharedIdGenerator,
+    pub progress_id_gen: SharedIdGenerator,
 }
 
 /// This impl is only for testing, require in the test NodeId has default value.
@@ -116,7 +116,11 @@ impl LogStateReader<CommittedLeaderIdOf> for RaftState
         self.log_ids.ref_at(index)
     }
 
-    fn last_log_id(&self) -> Option<&LogIdOf> {
+    open spec fn last_log_id_spec(&self) -> Option<LogIdOf> { self.log_ids.last_spec() }
+
+    fn last_log_id(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.last_log_id_spec() == Some(*x), None => self.last_log_id_spec() is None },
+    {
         self.log_ids.last()
     }
 
@@ -210,7 +214,9 @@ impl RaftState
     ///
     /// On a node that has not yet received and accepted all committed entries (e.g. a follower
     /// catching up, or just after restart), this may lag [`Self::cluster_committed`].
-    pub fn local_committed(&self) -> Option<&LogIdOf> {
+    pub fn local_committed(&self) -> (r: Option<&LogIdOf>)
+        ensures match r { Some(x) => self.io_state.apply_progress.accepted == Some(*x), None => self.io_state.apply_progress.accepted is None },
+    {
         self.apply_progress().accepted()
     }
 
@@ -250,14 +256,18 @@ impl RaftState
     /// Return the accepted IO request(which are going to be submitted and flushed).
     ///
     /// Such as SaveVote or AppendEntries
-    pub(crate) fn accepted_log_io(&self) -> Option<&IOId> {
+    pub(crate) fn accepted_log_io(&self) -> (r: Option<&IOId>)
+        ensures match r { Some(x) => self.io_state.log_progress.accepted == Some(*x), None => self.io_state.log_progress.accepted is None },
+    {
         self.log_progress().accepted()
     }
 
     /// Updates the accepted IO, including Vote change or AppendEntries IO.
     ///
     /// Returns the previously accepted value.
-    pub(crate) fn accept_log_io(&mut self, accepted: IOId) -> Option<IOId> {
+    pub(crate) fn accept_log_io(&mut self, accepted: IOId) -> Option<IOId>
+        requires crate::ports::openraft::shims::verus_glue::io_vote_le(self.io_state.log_progress.accepted, accepted),
+    {
         let curr_accepted = self.log_progress().accepted().cloned();
 
         crate::ports::openraft::shims::tracing::debug!(
@@ -267,19 +277,20 @@ impl RaftState
             accepted
         );
 
-        if cfg!(debug_assertions) {
+        if true {
             let new_vote = accepted.to_app_vote();
             let current_vote = curr_accepted.clone().map(|io_id| io_id.to_app_vote());
             crate::ports::openraft::shims::verus_glue::assert!(
-                Some(new_vote.as_ref_vote()) >= current_vote.as_ref().map(|x| x.as_ref_vote()),
+                (match current_vote.as_ref() { None => true, Some(x) => new_vote.as_ref_vote() >= x.as_ref_vote() }),
                 "new accepted.committed_vote {} must be >= current accepted.committed_vote: {}",
                 new_vote,
                 current_vote.display(),
             );
         }
 
+        proof { if let Some(c) = curr_accepted { crate::ports::openraft::shims::verus_glue::lemma_io_id_order(c, accepted); } }   // [O3] `>` gives the cursor rule
         if Some(&accepted) > curr_accepted.as_ref() {
-            self.log_progress_mut().accept(accepted);
+            self.io_state.log_progress.accept(accepted);
         }
 
         curr_accepted
@@ -309,7 +320,7 @@ impl RaftState
             self.local_committed().display()
         );
 
-        self.io_state_mut().cluster_committed.try_update(cluster_committed.clone()).ok();
+        self.io_state.cluster_committed.try_update(cluster_committed.clone()).ok();
 
         let local_committed = self.io_state.calculate_local_committed();
 
@@ -325,14 +336,17 @@ impl RaftState
     /// This method updates the committed log id only if the input is greater than the current
     /// value.
     pub(crate) fn update_local_committed(&mut self, committed: &Option<LogIdOf>) {
+        proof { if let (Some(a), Some(c)) = (self.io_state.apply_progress.accepted, *committed) { crate::ports::openraft::shims::verus_glue::lemma_log_id_order(a, c); } }   // [O3]
         if committed.as_ref() > self.local_committed() {
             // Safe unwrap(): committed > self.committed(), implies it cannot be None
-            self.apply_progress_mut().accept(committed.clone().unwrap_glue());
+            self.io_state.apply_progress.accept(committed.clone().unwrap_glue());
             self.membership_state.commit(committed);
         }
     }
 
-    pub(crate) fn log_progress(&self) -> &IOProgress<IOId> {
+    pub(crate) fn log_progress(&self) -> (r: &IOProgress<IOId>)
+        ensures *r == self.io_state.log_progress,
+    {
         &self.io_state().log_progress
     }
 
@@ -340,7 +354,9 @@ impl RaftState
         &mut self.io_state_mut().log_progress
     }
 
-    pub(crate) fn apply_progress(&self) -> &IOProgress<LogIdOf> {
+    pub(crate) fn apply_progress(&self) -> (r: &IOProgress<LogIdOf>)
+        ensures *r == self.io_state.apply_progress,
+    {
         &self.io_state().apply_progress
     }
 
@@ -366,7 +382,9 @@ impl RaftState
     ///
     /// Usually, when a client request is handled, [`RaftState`] is updated and several IO command
     /// is enqueued. And when the IO commands are completed, [`IOState`] is updated.
-    pub(crate) fn io_state(&self) -> &IOState {
+    pub(crate) fn io_state(&self) -> (r: &IOState)
+        ensures *r == self.io_state,
+    {
         &self.io_state
     }
 

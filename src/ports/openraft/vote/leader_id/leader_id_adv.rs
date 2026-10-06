@@ -20,7 +20,7 @@ verus! {
 /// It includes the `term` and the `node_id`.
 ///
 /// This is totally ordered to enable multiple leaders per term.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Copy, PartialEq, Eq)]
 #[derive(PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
 pub struct LeaderId<Term, NID>
@@ -80,7 +80,11 @@ where
         &self.node_id
     }
 
-    fn to_committed(&self) -> Self::Committed {
+    open spec fn to_committed_spec(&self) -> Self { *self }
+
+    fn to_committed(&self) -> (r: Self::Committed)
+        ensures r == self.to_committed_spec(),
+    {
         self.clone()
     }
 }
@@ -124,6 +128,56 @@ mod tests {
         crate::ports::openraft::shims::verus_glue::assert!(lid(2, 2) <= lid(2, 2));
 
         Ok(())
+    }
+}
+
+// [O3] The derived order (std's `derive(PartialOrd)`: lexicographic over the fields; trusted)
+impl<Term, NID> vstd::std_specs::cmp::PartialOrdSpecImpl<LeaderId<Term, NID>> for LeaderId<Term, NID>
+where
+    Term: RaftTerm,
+    NID: NodeId,
+{
+    open spec fn obeys_partial_cmp_spec() -> bool { <Term as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec() && <NID as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec() }
+    open spec fn partial_cmp_spec(&self, other: &LeaderId<Term, NID>) -> Option<core::cmp::Ordering> {
+        match <Term as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&self.term, &other.term) { Some(core::cmp::Ordering::Equal) => <NID as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&self.node_id, &other.node_id), o => o }
+    }
+}
+
+// [O3] The derived total order (std's `derive(Ord)`: lexicographic over the fields; trusted)
+impl<Term, NID> vstd::std_specs::cmp::OrdSpecImpl for LeaderId<Term, NID>
+where
+    Term: RaftTerm,
+    NID: NodeId,
+{
+    open spec fn obeys_cmp_spec() -> bool { <Term as vstd::std_specs::cmp::OrdSpec>::obeys_cmp_spec() && <NID as vstd::std_specs::cmp::OrdSpec>::obeys_cmp_spec() }
+    open spec fn cmp_spec(&self, other: &LeaderId<Term, NID>) -> core::cmp::Ordering {
+        match <Term as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&self.term, &other.term) { core::cmp::Ordering::Equal => <NID as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&self.node_id, &other.node_id), o => o }
+    }
+}
+
+// [O3, T16] the derived `Clone` written out as the copy it is, with its specification (Verus specifies
+// no derived `Clone` of a generic type)
+impl<Term, NID> Clone for LeaderId<Term, NID>
+where
+    Term: RaftTerm,
+    NID: NodeId,
+{
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        *self
+    }
+}
+
+// [O3] The derived equality (std's `derive(PartialEq)`: field-wise; trusted)
+impl<Term, NID> vstd::std_specs::cmp::PartialEqSpecImpl<LeaderId<Term, NID>> for LeaderId<Term, NID>
+where
+    Term: RaftTerm,
+    NID: NodeId,
+{
+    open spec fn obeys_eq_spec() -> bool { <Term as vstd::std_specs::cmp::PartialEqSpec>::obeys_eq_spec() && <NID as vstd::std_specs::cmp::PartialEqSpec>::obeys_eq_spec() }
+    open spec fn eq_spec(&self, other: &LeaderId<Term, NID>) -> bool {
+        <Term as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&self.term, &other.term) && <NID as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&self.node_id, &other.node_id)
     }
 }
 

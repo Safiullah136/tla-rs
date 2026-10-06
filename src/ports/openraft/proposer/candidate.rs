@@ -28,7 +28,7 @@ verus! {
 
 /// Candidate: voting state.
 #[derive(Clone, Debug)]
-pub(crate) struct Candidate<QS>
+pub struct Candidate<QS>
 where
     QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
 {
@@ -117,6 +117,7 @@ where
 
     /// Grant the vote by a node.
     pub(crate) fn grant_by(&mut self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> bool {
+        proof { crate::ports::openraft::shims::verus_glue::lemma_progress_facts_bool(); crate::ports::openraft::shims::verus_glue::lemma_bool_order(); crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64(); }
         let Some(granted) = self.progress.update_progress(target, true) else {
             crate::ports::openraft::shims::tracing::warn_!(
                 "{}: ignore vote from target not in quorum set: {}",
@@ -139,7 +140,9 @@ where
         self.progress().iter().filter(move |item| item.val).map(move |item| item.id.clone())
     }
 
-    pub(crate) fn into_leader(self) -> Leader<QS> {
+    pub(crate) fn into_leader(self) -> Leader<QS>
+        requires !self.vote.committed_spec(),
+    {
         // Mark the vote as committed, i.e., being granted and saved by a quorum.
         let vote = {
             let vote = self.vote_ref().clone();

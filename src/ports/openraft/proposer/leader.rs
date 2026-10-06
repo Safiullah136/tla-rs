@@ -46,7 +46,7 @@ verus! {
 /// a higher `leader_id`(roughly the `term` in original raft) is seen.
 /// But instead it will be able to upgrade its `leader_id` without losing leadership.
 #[derive(Clone, Debug)]
-pub(crate) struct Leader<QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTypeConfig>::NodeId>>
+pub struct Leader<QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTypeConfig>::NodeId>>
 {
     /// Whether this Leader is marked as transferring to another node.
     ///
@@ -55,15 +55,15 @@ pub(crate) struct Leader<QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTy
     /// node.
     ///
     /// Leadership transfers disable proposing new logs.
-    pub(crate) transfer_to: Option<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
+    pub transfer_to: Option<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
 
     /// The vote this leader works in.
     ///
     /// `self.voting` may be in progress requesting vote for a higher vote.
-    pub(crate) committed_vote: CommittedVoteOf,
+    pub committed_vote: CommittedVoteOf,
 
     /// The time to send next heartbeat.
-    pub(crate) next_heartbeat: InstantOf,
+    pub next_heartbeat: InstantOf,
 
     pub last_log_id: Option<LogIdOf>,
 
@@ -71,10 +71,10 @@ pub(crate) struct Leader<QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTy
     /// i.e., the `noop` log(AKA blank log) after leader established.
     ///
     /// It is set when leader established.
-    pub(crate) noop_log_id: LogIdOf,
+    pub noop_log_id: LogIdOf,
 
     /// Tracks the replication progress and committed index
-    pub(crate) progress: VecProgress<ProgressEntry, QS>,
+    pub progress: VecProgress<ProgressEntry, QS>,
 
     /// Tracks the clock time acknowledged by other nodes.
     ///
@@ -89,7 +89,7 @@ pub(crate) struct Leader<QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTy
     /// See [`docs::leader_lease`] for more details.
     ///
     /// [`docs::leader_lease`]: `crate::ports::openraft::docs::protocol::replication::leader_lease`
-    pub(crate) clock_progress: VecProgress<IdVal<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, Option<InstantOf>>, QS>,
+    pub clock_progress: VecProgress<IdVal<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, Option<InstantOf>>, QS>,
 }
 
 impl<QS> Leader<QS>
@@ -112,7 +112,9 @@ where
         learner_ids: Vec<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
         last_leader_log_ids: Option<LeaderLogIds<CommittedLeaderIdOf>>,
         id_gen: SharedIdGenerator,
-    ) -> Self {
+    ) -> Self
+        requires match last_leader_log_ids { None => true, Some(l) => <CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id), &l.committed_leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },
+    {
         let cl_id = vote.committed_leader_id();
 
         if let Some(ref log_ids) = last_leader_log_ids {
@@ -133,7 +135,7 @@ where
         let first_ref = last_leader_log_ids.as_ref().map(|x| x.first_ref());
         let last_ref = last_leader_log_ids.as_ref().map(|x| x.last_ref());
 
-        let noop_log_id = if first_ref.as_ref().map(|x| x.committed_leader_id()) == Some(&cl_id) {
+        let noop_log_id = if (match first_ref.as_ref() { Some(x) => x.committed_leader_id() == &cl_id, None => false }) {
             // There is already log id proposed by this leader.
             // E.g. the Leader is restarted without losing leadership.
             //
@@ -156,6 +158,7 @@ where
         let now = crate::ports::openraft::shims::verus_glue::now();
         let mut clock_progress = VecProgress::new(quorum_set, learner_ids, IdVal::new_default);
         let leader_node_id = vote.to_leader_node_id();
+        proof { crate::ports::openraft::shims::verus_glue::lemma_progress_facts_instant(); crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64(); }
         clock_progress.increase_to(&leader_node_id, Some(now));
 
         Self {
@@ -199,7 +202,9 @@ where
     /// Updates `self.last_log_id` to the last allocated log ID.
     ///
     /// The caller is responsible for assigning the log IDs to entries.
-    pub(crate) fn assign_log_ids(&mut self, count: usize) -> Option<LeaderLogIds<CommittedLeaderIdOf>> {
+    pub(crate) fn assign_log_ids(&mut self, count: usize) -> Option<LeaderLogIds<CommittedLeaderIdOf>>
+        requires self.transfer_to is None,
+    {
         crate::ports::openraft::shims::verus_glue::debug_assert!(self.transfer_to.is_none(), "leader is disabled to propose new log");
 
         if count == 0 {
@@ -216,7 +221,10 @@ where
     }
 
     /// Update the clock acknowledged by `target` and return the time acknowledged by a quorum.
-    pub(crate) fn update_clock(&mut self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId, sending_time: InstantOf) -> Option<InstantOf> {
+    pub(crate) fn update_clock(&mut self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId, sending_time: InstantOf) -> Option<InstantOf>
+        requires exists|i: int| 0 <= i < self.clock_progress.entries.len() && #[trigger] crate::ports::openraft::quorum_set::VecProgressEntry::id_spec(&self.clock_progress.entries[i]) == *target,
+    {
+        proof { crate::ports::openraft::shims::verus_glue::lemma_progress_facts_instant(); crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64(); }
         let leader_node_id = self.committed_vote.to_leader_node_id();
         self.clock_progress.increase_to(&leader_node_id, Some(sending_time));
 
@@ -271,7 +279,9 @@ where
     }
 
     /// Return whether this leader's lease is valid.
-    pub(crate) fn is_lease_valid(&self, leader_lease: Duration) -> bool {
+    pub(crate) fn is_lease_valid(&self, leader_lease: Duration) -> bool
+        requires self.clock_progress.voter_count <= self.clock_progress.entries.len(),
+    {
         if self.is_self_quorum() {
             return true;
         }
@@ -281,7 +291,9 @@ where
     }
 
     /// Return whether this leader alone constitutes a quorum.
-    pub(crate) fn is_self_quorum(&self) -> bool {
+    pub(crate) fn is_self_quorum(&self) -> bool
+        requires self.clock_progress.voter_count <= self.clock_progress.entries.len(),
+    {
         if self.clock_progress.voter_count() != 1 {
             return false;
         }

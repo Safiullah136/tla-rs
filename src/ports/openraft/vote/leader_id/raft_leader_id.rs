@@ -39,7 +39,7 @@ verus! {
 /// [`Vote`]: crate::ports::openraft::vote::Vote
 pub trait RaftLeaderId
 where
-    Self: OptionalFeatures + PartialOrd + Eq + Clone + Debug + Display + 'static,
+    Self: OptionalFeatures + PartialOrd + Eq + Clone + Copy + Debug + Display + 'static,
     Self: PartialOrd<Self::Committed>,
 {
     /// The term type used by this leader ID.
@@ -65,7 +65,11 @@ where
     /// Convert this leader ID to a committed leader ID.
     ///
     /// This is used when it has been granted by a quorum.
-    fn to_committed(&self) -> Self::Committed;
+    /// [O3] `to_committed` in specifications
+    spec fn to_committed_spec(&self) -> Self::Committed;
+
+    fn to_committed(&self) -> (r: Self::Committed)
+        ensures r == <Self as RaftLeaderId>::to_committed_spec(self);
 }
 
 /// Extension methods for [`RaftLeaderId`].

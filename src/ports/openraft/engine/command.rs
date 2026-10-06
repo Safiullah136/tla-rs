@@ -41,7 +41,7 @@ use vstd::prelude::*;
 verus! {
 
 /// Commands to send to `RaftRuntime` to execute, to update the application state.
-pub(crate) enum Command
+pub enum Command
 {
     /// No actual IO is submitted but need to update io progress.
     ///
@@ -412,7 +412,7 @@ impl Command
 /// A condition to wait for before executing a command or sending a respond.
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
-pub(crate) enum Condition
+pub enum Condition
 {
     /// Wait for log IO to be flushed to storage.
     ///
@@ -484,7 +484,7 @@ impl Condition
 
 /// A command to send return value to the caller via a `oneshot::Sender`.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Respond
+pub enum Respond
 {
     Vote(ValueSender<VoteResponse>),
     AppendEntries(ValueSender<StreamAppendResult>),
@@ -528,7 +528,7 @@ impl Respond
     }
 }
 
-pub(crate) struct ValueSender<T>
+pub struct ValueSender<T>
 where
     T: Debug + PartialEq + Eq + OptionalSend,
 {

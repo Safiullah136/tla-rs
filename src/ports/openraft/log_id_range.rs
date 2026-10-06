@@ -22,22 +22,17 @@ verus! {
 /// A log id range of continuous series of log entries.
 ///
 /// The range of log to send is left open right close: `(prev, last]`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 #[derive(PartialEq, Eq)]
-pub(crate) struct LogIdRange
+pub struct LogIdRange
 {
     /// The prev log id before the first to send, exclusive.
-    pub(crate) prev: Option<LogIdOf>,
+    pub prev: Option<LogIdOf>,
 
     /// The last log id to send, inclusive.
-    pub(crate) last: Option<LogIdOf>,
+    pub last: Option<LogIdOf>,
 }
 
-impl Copy for LogIdRange
-where
-    LogIdOf: Copy,
-{
-}
 
 #[verifier::external]
 impl Display for LogIdRange

@@ -21,10 +21,10 @@ verus! {
 /// Update the `matched` log id of a replication target.
 /// Sent by a replication task `ReplicationCore`.
 #[derive(Debug, Clone)]
-pub(crate) struct Progress
+pub struct Progress
 {
     /// The ID of the target node for which the match index is to be updated.
-    pub(crate) target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
+    pub target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
 
     /// The request by this leader has been successfully handled by the target node
     /// or an error in string.
@@ -34,7 +34,7 @@ pub(crate) struct Progress
     /// the target node.
     ///
     /// The result also tracks the time when this request is sent.
-    pub(crate) result: Result<ReplicationResult, String>,
+    pub result: Result<ReplicationResult, String>,
 }
 
 #[verifier::external]
@@ -54,7 +54,7 @@ impl fmt::Display for Progress
 ///
 /// Ok for matching, Err for conflict.
 #[derive(Clone, Debug)]
-pub(crate) struct ReplicationResult(pub(crate) Result<Option<LogIdOf>, LogIdOf>);
+pub struct ReplicationResult(pub(crate) Result<Option<LogIdOf>, LogIdOf>);
 
 #[verifier::external]
 impl fmt::Display for ReplicationResult

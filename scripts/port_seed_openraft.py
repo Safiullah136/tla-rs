@@ -176,6 +176,11 @@ def open_fields(lines, counts):
                         # function may name the field only if it is as visible as the function
                         out[m] = f.group(1) + "pub " + out[m][len(f.group(1)):]
                         n += 1
+                    elif re.match(r"^\s*pub\(crate\) [a-z_][a-z_0-9]*\s*:", out[m]):
+                        # [O3] the same for a `pub(crate)` field (the order specifications are `open`)
+                        ind = out[m][: len(out[m]) - len(out[m].lstrip())]
+                        out[m] = ind + "pub " + out[m].lstrip()[len("pub(crate) "):]
+                        n += 1
                 depth += brace_delta(out[m])
             i = k + 1
             continue
@@ -358,6 +363,20 @@ def wrap_verus(lines, counts, stubs=""):
             if line.startswith("pub(crate) trait "):
                 line = "pub trait " + line[len("pub(crate) trait "):]
                 counts["T13 (trait made pub: Verus default-method context)"] = counts.get("T13 (trait made pub: Verus default-method context)", 0) + 1
+            # [T13, O3] a crate-private datatype cannot appear in an `open spec fn` of a `pub` trait impl
+            # (the order specifications of O3: "field expression for a non-visible datatype")
+            for kw in ("struct", "enum"):
+                if line.startswith(f"pub(crate) {kw} "):
+                    line = f"pub {kw} " + line[len(f"pub(crate) {kw} "):]
+                    counts["T13 (datatype made pub: open spec visibility)"] = counts.get("T13 (datatype made pub: open spec visibility)", 0) + 1
+            # [O3] a debug-only check is a stated invariant the code relies on: it is an obligation in every
+            # build (`cfg(debug_assertions)` attributes dropped, `cfg!(debug_assertions)` read as true)
+            if line.strip() == "#[cfg(debug_assertions)]":
+                counts["O3 debug check made unconditional"] = counts.get("O3 debug check made unconditional", 0) + 1
+                continue
+            if "cfg!(debug_assertions)" in line:
+                line = line.replace("cfg!(debug_assertions)", "true")
+                counts["O3 debug check made unconditional"] = counts.get("O3 debug check made unconditional", 0) + 1
             # the panic family is O3's: `unwrap`/`expect` go through the glue trait (trusted for now)
             new, n = UNWRAP_RE.subn(r".\1_glue(", line)
             if n:
@@ -492,7 +511,7 @@ O2_EXTRA = {
         ("            self.entries.swap(i, i + 1);\n", "            crate::ports::openraft::shims::verus_glue::vec_swap(&mut self.entries, i, i + 1);\n",
          "T11 (host operation through a glue function)", 2),
         # the debug-build self-check (O3 restates it as the type invariant)
-        ('        #[cfg(debug_assertions)]\n        self.validate().expect_glue("VecProgress progress invariant violation");\n', "",
+        ('        self.validate().expect_glue("VecProgress progress invariant violation");\n', "",
          "validit check dropped in the port (O3 obligation)")],
     # [O2, T3] A trait method whose type parameter is bounded by the trait itself is rejected by Verus
     # (a default body: internal panic in `inherit_default_bodies`; a required method: "cyclic
@@ -683,6 +702,7 @@ from port_openraft_o2 import SPEC_STUBS, LABEL as STUB_LABEL  # noqa: E402  (the
 from port_openraft_fns import FN_REPLACE, LABEL as FN_LABEL  # noqa: E402  (whole-function rewrites, O2 step 3)
 import port_openraft_to3 as to3  # noqa: E402  (the handler borrow rewrite, TO3)
 from port_openraft_carrier import CARRIER  # noqa: E402  (the carrier inside verus!, O2 step 5)
+from port_openraft_o3 import O3  # noqa: E402  (panic-freedom: contracts and the orders)
 
 IF_HEAD = re.compile(r"^(\s*)if (.*)$")
 
@@ -812,7 +832,7 @@ def seed(origin, rel, force):
                 text = text.replace(a, b)
                 counts["T4 monomorphization (lines)"] = counts.get("T4 monomorphization (lines)", 0) + n * max(1, a.count("\n"))
         out = text.split("\n")
-    for table in (O2_EXTRA, T3_EXTRA, T3_LATE, T3_LATE2, T3_LATE3, CARRIER):
+    for table in (O2_EXTRA, T3_EXTRA, T3_LATE, T3_LATE2, T3_LATE3, CARRIER, O3):
         if (origin, rel) not in table:
             continue
         text = "\n".join(out)
@@ -1125,7 +1145,7 @@ def lift(origin, rel, spec, force):
         out = erase_valid(out, counts)
     if in_tier(origin, rel):
         out = wrap_verus(out, counts, "")
-    for table in (O2_EXTRA, T3_EXTRA, T3_LATE, T3_LATE2, T3_LATE3, CARRIER):
+    for table in (O2_EXTRA, T3_EXTRA, T3_LATE, T3_LATE2, T3_LATE3, CARRIER, O3):
         if (origin, rel) not in table:
             continue
         text = "\n".join(out)

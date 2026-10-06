@@ -46,11 +46,11 @@ pub struct LinearizerOption {
     /// `None` uses the configured leader lease. `Some(duration)` overrides that value for this read
     /// and is capped at the configured leader lease. `Some(Duration::ZERO)` requires a quorum
     /// acknowledgement for an RPC sent after `requested_at`.
-    pub(crate) max_quorum_ack_age: Option<Duration>,
+    pub max_quorum_ack_age: Option<Duration>,
 
     /// Whether to broadcast heartbeats immediately when the latest quorum acknowledgement is
     /// missing or reaches the effective maximum age.
-    pub(crate) heartbeat_if_quorum_ack_stale: bool,
+    pub heartbeat_if_quorum_ack_stale: bool,
 
     /// The maximum time this read waits for a qualifying quorum acknowledgement.
     ///
@@ -63,7 +63,7 @@ pub struct LinearizerOption {
     /// until it elapses.
     ///
     /// [`RaftCore`]: crate::ports::openraft::core::RaftCore
-    pub(crate) wait_timeout: Option<Duration>,
+    pub wait_timeout: Option<Duration>,
 }
 
 #[verifier::external]

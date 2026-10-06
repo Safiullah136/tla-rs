@@ -21,33 +21,33 @@ verus! {
 /// Config for Engine
 #[derive(Clone, Debug)]
 #[derive(PartialEq, Eq)]
-pub(crate) struct EngineConfig {
+pub struct EngineConfig {
     /// The id of this node.
-    pub(crate) id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
+    pub id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
 
     /// The maximum number of applied logs to keep before purging.
-    pub(crate) max_in_snapshot_log_to_keep: u64,
+    pub max_in_snapshot_log_to_keep: u64,
 
     /// The minimal number of applied logs to purge in a batch.
-    pub(crate) purge_batch_size: u64,
+    pub purge_batch_size: u64,
 
     /// The maximum number of entries per payload allowed to be transmitted during replication
-    pub(crate) max_payload_entries: u64,
+    pub max_payload_entries: u64,
 
-    pub(crate) allow_log_reversion: bool,
+    pub allow_log_reversion: bool,
 
     /// Inclusive lower bound for a sampled election timeout, in milliseconds.
-    pub(crate) election_timeout_min: u64,
+    pub election_timeout_min: u64,
 
     /// Exclusive upper bound for a sampled election timeout, in milliseconds.
-    pub(crate) election_timeout_max: u64,
+    pub election_timeout_max: u64,
 
-    pub(crate) timer_config: time_state::Config,
+    pub timer_config: time_state::Config,
 
-    pub(crate) enable_leader_restore: bool,
+    pub enable_leader_restore: bool,
 
     /// Duration of each alternating heartbeat phase after the Leader lease expires.
-    pub(crate) quorum_loss_probe_interval: Option<Duration>,
+    pub quorum_loss_probe_interval: Option<Duration>,
 }
 
 impl EngineConfig

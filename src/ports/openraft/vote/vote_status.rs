@@ -12,7 +12,7 @@ use vstd::prelude::*;
 verus! {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum VoteStatus<LID>
+pub enum VoteStatus<LID>
 where LID: RaftLeaderId
 {
     Committed(CommittedVote<LID>),

@@ -27,11 +27,11 @@ mod calc_purge_upto_test;
 mod purge_log_test;
 
 /// Handle raft-log related operations
-pub(crate) struct LogHandler<'x>
+pub struct LogHandler<'x>
 {
-    pub(crate) config: &'x mut EngineConfig,
-    pub(crate) state: &'x mut RaftState,
-    pub(crate) output: &'x mut EngineOutput,
+    pub config: &'x mut EngineConfig,
+    pub state: &'x mut RaftState,
+    pub output: &'x mut EngineOutput,
 }
 
 impl<'x> LogHandler<'x>

@@ -83,10 +83,7 @@ SPEC_STUBS = {
         + from_stub("", "", "ValueSender<VoteResponse>", "Respond")
         + from_stub("", "", "ValueSender<SnapshotResponse>", "Respond")
         + from_stub("", "", "ValueSender<Result<(), InitializeError>>", "Respond"),
-    ("openraft", "raft_state/io_state/io_id.rs"): pord_stub("", "", "IOId", "IOId"),
-    ("openraft", "vote/vote.rs"): pord_stub("<LID>", W_LID, "Vote<LID>", "Vote<LID>"),
     ("openraft", "vote/committed.rs"): ord_stub("<LID>", W_LID, "CommittedVote<LID>"),
-    ("openraft", "vote/ref_vote.rs"): pord_stub("<'a, LID>", W_LID, "RefVote<'a, LID>", "RefVote<'a, LID>"),
     ("openraft", "vote/leader_id/leader_id_std.rs"):
         pord_stub("<Term, NID>", W_TN, "LeaderId<Term, NID>", "LeaderId<Term, NID>")
         + eq_stub("<Term, NID>", W_TN, "CommittedLeaderId<Term>", "LeaderId<Term, NID>")
@@ -122,3 +119,8 @@ ERRORS_MOD_STUBS = (
     + from_stub("", "", "NotAllowed", "InitializeError")
     + from_stub("", "", "NotInMembers", "InitializeError")
 )
+
+# [O3] the real order specifications (scripts/port_openraft_o3.py) join the stubs that stay
+from port_openraft_o3 import ORDER_SPECS  # noqa: E402
+for _k, _v in ORDER_SPECS.items():
+    SPEC_STUBS[_k] = SPEC_STUBS.get(_k, "") + _v

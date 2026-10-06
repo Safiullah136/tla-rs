@@ -15,12 +15,16 @@ pub trait RaftLogIdExt: RaftLogId {
     /// Creates a new owned [`LogId`] from this log ID implementation.
     ///
     /// [`LogId`]: crate::ports::openraft::log_id::LogId
-    fn to_log_id(&self) -> LogId<Self::CommittedLeaderId> {
+    fn to_log_id(&self) -> (r: LogId<Self::CommittedLeaderId>)
+        ensures r == crate::ports::openraft::log_id::log_id_of(*self),
+    {
         self.to_ref().into_log_id()
     }
 
     /// Creates a reference view of this log ID implementation via a [`RefLogId`].
-    fn to_ref(&self) -> RefLogId<'_, Self::CommittedLeaderId> {
+    fn to_ref(&self) -> (r: RefLogId<'_, Self::CommittedLeaderId>)
+        ensures *r.leader_id == self.leader_id_spec(), r.index == self.index_spec(),
+    {
         RefLogId {
             leader_id: self.committed_leader_id(),
             index: self.index(),

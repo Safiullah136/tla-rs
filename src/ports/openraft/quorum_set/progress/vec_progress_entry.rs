@@ -22,16 +22,24 @@ pub trait VecProgressEntry {
     type Progress: Clone + Default + Ord;
 
     /// Return the ID this entry belongs to.
-    fn id(&self) -> &Self::Id;
+    /// [O3] The entry's parts in specifications
+    spec fn id_spec(&self) -> Self::Id;
+
+    spec fn progress_spec(&self) -> Self::Progress;
+
+    fn id(&self) -> (r: &Self::Id)
+        ensures *r == <Self as VecProgressEntry>::id_spec(self);
 
     /// Return the progress value used to calculate quorum acceptance.
-    fn progress(&self) -> &Self::Progress;
+    fn progress(&self) -> (r: &Self::Progress)
+        ensures *r == <Self as VecProgressEntry>::progress_spec(self);
 
     /// Return the mutable progress value.
     fn progress_mut(&mut self) -> &mut Self::Progress;
 
     /// [O2, T3] Set the progress value (the closure-free form of `*progress_mut() = v`).
-    fn set_progress(&mut self, progress: Self::Progress);
+    fn set_progress(&mut self, progress: Self::Progress)
+        ensures <Self as VecProgressEntry>::progress_spec(self) == progress, <Self as VecProgressEntry>::id_spec(self) == <Self as VecProgressEntry>::id_spec(old(self));
 
     /// Return the ID and progress value as references.
     fn id_progress(&self) -> (&Self::Id, &Self::Progress) {
@@ -66,11 +74,19 @@ where
     type Id = ID;
     type Progress = Progress;
 
-    fn id(&self) -> &Self::Id {
+    open spec fn id_spec(&self) -> ID { self.0 }
+
+    open spec fn progress_spec(&self) -> Progress { self.1 }
+
+    fn id(&self) -> (r: &Self::Id)
+        ensures *r == self.id_spec(),
+    {
         &self.0
     }
 
-    fn progress(&self) -> &Self::Progress {
+    fn progress(&self) -> (r: &Self::Progress)
+        ensures *r == self.progress_spec(),
+    {
         &self.1
     }
 
@@ -78,7 +94,9 @@ where
         &mut self.1
     }
 
-    fn set_progress(&mut self, progress: Self::Progress) {
+    fn set_progress(&mut self, progress: Self::Progress)
+        ensures self.progress_spec() == progress, self.id_spec() == old(self).id_spec(),
+    {
         self.1 = progress;
     }
 }

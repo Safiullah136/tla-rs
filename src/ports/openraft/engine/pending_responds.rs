@@ -19,19 +19,19 @@ verus! {
 
 /// Queues of pending responds waiting for IO conditions to be satisfied.
 #[derive(Debug, Default)]
-pub(crate) struct PendingResponds
+pub struct PendingResponds
 {
     /// Responds waiting for log IO to be flushed to storage.
-    pub(crate) on_log_io: VecDeque<PendingRespond<IOId>>,
+    pub on_log_io: VecDeque<PendingRespond<IOId>>,
 
     /// Responds waiting for log entries to be flushed to storage.
-    pub(crate) on_log_flush: VecDeque<PendingRespond<LogIdOf>>,
+    pub on_log_flush: VecDeque<PendingRespond<LogIdOf>>,
 
     /// Responds waiting for log entries to be applied to state machine.
-    pub(crate) on_apply: VecDeque<PendingRespond<LogIdOf>>,
+    pub on_apply: VecDeque<PendingRespond<LogIdOf>>,
 
     /// Responds waiting for snapshot to be built.
-    pub(crate) on_snapshot: VecDeque<PendingRespond<LogIdOf>>,
+    pub on_snapshot: VecDeque<PendingRespond<LogIdOf>>,
 }
 
 impl PendingResponds
@@ -75,7 +75,7 @@ where
 ///
 /// Iterates through all phases (LogIO, LogFlush, Apply, Snapshot) and yields responds
 /// whose waiting conditions are satisfied by the current IO state.
-pub(crate) struct DrainSatisfied<'a>
+pub struct DrainSatisfied<'a>
 {
     pub pending_responds: &'a mut PendingResponds,
     pub io_state: &'a IOState,
@@ -84,7 +84,7 @@ pub(crate) struct DrainSatisfied<'a>
 
 /// Phases for draining satisfied responds from pending queues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DrainPhase {
+pub enum DrainPhase {
     /// Draining responds waiting for log IO to be flushed.
     LogIO,
     /// Draining responds waiting for log entries to be flushed.

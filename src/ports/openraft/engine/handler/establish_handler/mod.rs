@@ -16,10 +16,10 @@ use vstd::prelude::*;
 verus! {
 
 /// Establish a leader for the Engine, when Candidate finishes voting stage.
-pub(crate) struct EstablishHandler<'x>
+pub struct EstablishHandler<'x>
 {
-    pub(crate) config: &'x mut EngineConfig,
-    pub(crate) leader: &'x mut LeaderState,
+    pub config: &'x mut EngineConfig,
+    pub leader: &'x mut LeaderState,
 }
 
 impl<'x> EstablishHandler<'x>

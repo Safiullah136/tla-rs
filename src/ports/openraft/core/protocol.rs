@@ -84,25 +84,25 @@ use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 verus! {
 
 /// The `RaftCore` fields the lifted methods touch (`core/raft_core.rs:189-285`, same names and types).
-pub(crate) struct CoreProtocol
+pub struct CoreProtocol
 {
-    pub(crate) id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
-    pub(crate) config: Arc<Config>,
-    pub(crate) runtime_config: Arc<RuntimeConfig>,
-    pub(crate) engine: Engine,
-    pub(crate) client_responders: ClientResponderQueue<CoreResponder>,
-    pub(crate) pending_reads: PendingReadQueue,
-    pub(crate) pending_read_deadline_notifier: PendingReadDeadlineNotifier,
-    pub(crate) runtime_stats: RuntimeStats,
-    pub(crate) metrics_recorder: Option<HostMetricsRecorder>,
+    pub id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
+    pub config: Arc<Config>,
+    pub runtime_config: Arc<RuntimeConfig>,
+    pub engine: Engine,
+    pub client_responders: ClientResponderQueue<CoreResponder>,
+    pub pending_reads: PendingReadQueue,
+    pub pending_read_deadline_notifier: PendingReadDeadlineNotifier,
+    pub runtime_stats: RuntimeStats,
+    pub metrics_recorder: Option<HostMetricsRecorder>,
 }
 
 // The free items below and the methods of the `impl` are verbatim from `core/raft_core.rs`.
 
-pub(crate) struct ApplyResult {
-    pub(crate) since: u64,
-    pub(crate) end: u64,
-    pub(crate) last_applied: LogIdOf,
+pub struct ApplyResult {
+    pub since: u64,
+    pub end: u64,
+    pub last_applied: LogIdOf,
 }
 
 #[verifier::external]

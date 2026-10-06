@@ -54,14 +54,14 @@ mod update_committed_membership_test;
 /// Receive replication request and deal with them.
 ///
 /// It mainly implements the logic of a follower/learner
-pub(crate) struct FollowingHandler<'x>
+pub struct FollowingHandler<'x>
 {
     /// The Leader this Acceptor (Follower/Leaner) currently following.
-    pub(crate) leader_vote: CommittedVoteOf,
+    pub leader_vote: CommittedVoteOf,
 
-    pub(crate) config: &'x mut EngineConfig,
-    pub(crate) state: &'x mut RaftState,
-    pub(crate) output: &'x mut EngineOutput,
+    pub config: &'x mut EngineConfig,
+    pub state: &'x mut RaftState,
+    pub output: &'x mut EngineOutput,
 }
 
 impl FollowingHandler<'_>

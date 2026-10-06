@@ -46,12 +46,12 @@ mod transfer_leader_test;
 /// - Append new logs;
 /// - Change membership;
 /// - etc.
-pub(crate) struct LeaderHandler<'x>
+pub struct LeaderHandler<'x>
 {
-    pub(crate) config: &'x mut EngineConfig,
-    pub(crate) leader: &'x mut Leader<LeaderQuorumSet>,
-    pub(crate) state: &'x mut RaftState,
-    pub(crate) output: &'x mut EngineOutput,
+    pub config: &'x mut EngineConfig,
+    pub leader: &'x mut Leader<LeaderQuorumSet>,
+    pub state: &'x mut RaftState,
+    pub output: &'x mut EngineOutput,
 }
 
 impl<'x> LeaderHandler<'x>

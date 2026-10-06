@@ -24,7 +24,7 @@ verus! {
 /// This struct always represents a non-empty range; use `Option<LeaderLogIds>`
 /// when an empty range is needed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LeaderLogIds<CLID>
+pub struct LeaderLogIds<CLID>
 where CLID: RaftCommittedLeaderId
 {
     pub committed_leader_id: CLID,
@@ -49,7 +49,10 @@ impl<CLID> LeaderLogIds<CLID>
 where CLID: RaftCommittedLeaderId
 {
     /// Create a new log ID range `[first, last]`.
-    pub(crate) fn new(committed_leader_id: CLID, first: u64, last: u64) -> Self {
+    pub(crate) fn new(committed_leader_id: CLID, first: u64, last: u64) -> (r: Self)
+        requires first <= last,
+        ensures r.committed_leader_id == committed_leader_id, r.first == first, r.last == last,
+    {
         crate::ports::openraft::shims::verus_glue::debug_assert!(first <= last, "first {} must be <= last {}", first, last);
         Self {
             committed_leader_id,
@@ -61,7 +64,7 @@ where CLID: RaftCommittedLeaderId
     pub(crate) fn new_single(log_id: LogId<CLID>) -> Self {
         let index = log_id.index();
         Self {
-            committed_leader_id: log_id.committed_leader_id().clone(),
+            committed_leader_id: *log_id.committed_leader_id(),
             first: index,
             last: index,
         }
@@ -69,23 +72,31 @@ where CLID: RaftCommittedLeaderId
 
     /// Returns the first log ID in the range.
     #[allow(dead_code)]
-    pub(crate) fn first_log_id(&self) -> LogId<CLID> {
-        LogId::<CLID>::new(self.committed_leader_id.clone(), self.first)
+    pub(crate) fn first_log_id(&self) -> (r: LogId<CLID>)
+        ensures r.leader_id == self.committed_leader_id, r.index == self.first,
+    {
+        LogId::<CLID>::new(self.committed_leader_id, self.first)
     }
 
     /// Returns a reference to the first log ID in the range.
-    pub(crate) fn first_ref(&self) -> RefLogId<'_, CLID> {
+    pub(crate) fn first_ref(&self) -> (r: RefLogId<'_, CLID>)
+        ensures *r.leader_id == self.committed_leader_id, r.index == self.first,
+    {
         RefLogId::new(&self.committed_leader_id, self.first)
     }
 
     /// Returns the last log ID in the range.
     #[allow(dead_code)]
-    pub(crate) fn last_log_id(&self) -> LogId<CLID> {
-        LogId::<CLID>::new(self.committed_leader_id.clone(), self.last)
+    pub(crate) fn last_log_id(&self) -> (r: LogId<CLID>)
+        ensures r.leader_id == self.committed_leader_id, r.index == self.last,
+    {
+        LogId::<CLID>::new(self.committed_leader_id, self.last)
     }
 
     /// Returns a reference to the last log ID in the range.
-    pub(crate) fn last_ref(&self) -> RefLogId<'_, CLID> {
+    pub(crate) fn last_ref(&self) -> (r: RefLogId<'_, CLID>)
+        ensures *r.leader_id == self.committed_leader_id, r.index == self.last,
+    {
         RefLogId::new(&self.committed_leader_id, self.last)
     }
 
@@ -94,7 +105,9 @@ where CLID: RaftCommittedLeaderId
     /// # Panics
     /// Panics if `index` is out of range `[first, last]`.
     #[allow(dead_code)]
-    pub(crate) fn get(&self, index: u64) -> LogId<CLID> {
+    pub(crate) fn get(&self, index: u64) -> LogId<CLID>
+        requires self.first <= index <= self.last,
+    {
         crate::ports::openraft::shims::verus_glue::debug_assert!(
             index >= self.first && index <= self.last,
             "index {} out of range [{}, {}]",
@@ -102,7 +115,7 @@ where CLID: RaftCommittedLeaderId
             self.first,
             self.last
         );
-        LogId::<CLID>::new(self.committed_leader_id.clone(), index)
+        LogId::<CLID>::new(self.committed_leader_id, index)
     }
 
     /// Returns a reference to the log ID at the specified index.
@@ -110,7 +123,9 @@ where CLID: RaftCommittedLeaderId
     /// # Panics
     /// Panics if `index` is out of range `[first, last]`.
     #[allow(dead_code)]
-    pub(crate) fn ref_at(&self, index: u64) -> RefLogId<'_, CLID> {
+    pub(crate) fn ref_at(&self, index: u64) -> RefLogId<'_, CLID>
+        requires self.first <= index <= self.last,
+    {
         crate::ports::openraft::shims::verus_glue::debug_assert!(
             index >= self.first && index <= self.last,
             "index {} out of range [{}, {}]",

@@ -26,10 +26,10 @@ mod trigger_snapshot_test;
 mod update_snapshot_test;
 
 /// Handle raft vote related operations
-pub(crate) struct SnapshotHandler<'st, 'out>
+pub struct SnapshotHandler<'st, 'out>
 {
-    pub(crate) state: &'st mut RaftState,
-    pub(crate) output: &'out mut EngineOutput,
+    pub state: &'st mut RaftState,
+    pub output: &'out mut EngineOutput,
 }
 
 impl<'st, 'out> SnapshotHandler<'st, 'out>

@@ -18,7 +18,7 @@ verus! {
 
 /// The payload specifying which logs to replicate.
 #[derive(PartialEq, Eq, Clone, Debug)]
-pub(crate) enum Payload
+pub enum Payload
 {
     /// Probe the matching point with logs from the candidate range `(prev, last]`.
     ///

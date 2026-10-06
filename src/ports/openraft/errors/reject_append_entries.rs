@@ -15,7 +15,7 @@ use vstd::prelude::*;
 verus! {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum RejectAppendEntries {
+pub enum RejectAppendEntries {
     RejectVote(RejectVote),
 
     ConflictingLogId(ConflictingLogId),

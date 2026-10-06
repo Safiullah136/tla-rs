@@ -16,7 +16,7 @@ use vstd::prelude::*;
 verus! {
 
 /// `Vote` represent the privilege of a node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
 pub struct Vote<LID>
 where LID: RaftLeaderId
@@ -54,7 +54,15 @@ where LID: RaftLeaderId
 {
     type LeaderId = LID;
 
-    fn from_leader_id(leader_id: LID, committed: bool) -> Self {
+    open spec fn constructible() -> bool { true }
+
+    open spec fn leader_id_spec(&self) -> LID { self.leader_id }
+
+    open spec fn committed_spec(&self) -> bool { self.committed }
+
+    fn from_leader_id(leader_id: LID, committed: bool) -> (r: Self)
+        ensures r.leader_id_spec() == leader_id, r.committed_spec() == committed,
+    {
         Self { leader_id, committed }
     }
 
@@ -263,12 +271,36 @@ mod tests {
     }
 }
 
-// [O2] order spec deferred (O4): `obeys_partial_cmp_spec` is false, the exec result unconstrained in proofs
+// [O3] `Vote`'s order is the vote order (its `partial_cmp` goes through `RefVote`), verified.
 impl<LID> vstd::std_specs::cmp::PartialOrdSpecImpl<Vote<LID>> for Vote<LID>
 where LID: RaftLeaderId
 {
-    open spec fn obeys_partial_cmp_spec() -> bool { false }
-    open spec fn partial_cmp_spec(&self, other: &Vote<LID>) -> Option<Ordering> { arbitrary() }
+    open spec fn obeys_partial_cmp_spec() -> bool { <LID as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec() }
+    open spec fn partial_cmp_spec(&self, other: &Vote<LID>) -> Option<core::cmp::Ordering> {
+        crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(self.leader_id, self.committed, other.leader_id, other.committed)
+    }
+}
+
+// [O3, T16] the derived `Clone` written out as the copy it is, with its specification (Verus specifies
+// no derived `Clone` of a generic type)
+impl<LID> Clone for Vote<LID>
+where LID: RaftLeaderId
+{
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        *self
+    }
+}
+
+// [O3] The derived equality (std's `derive(PartialEq)`: field-wise; trusted)
+impl<LID> vstd::std_specs::cmp::PartialEqSpecImpl<Vote<LID>> for Vote<LID>
+where LID: RaftLeaderId
+{
+    open spec fn obeys_eq_spec() -> bool { <LID as vstd::std_specs::cmp::PartialEqSpec>::obeys_eq_spec() }
+    open spec fn eq_spec(&self, other: &Vote<LID>) -> bool {
+        <LID as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&self.leader_id, &other.leader_id) && <bool as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&self.committed, &other.committed)
+    }
 }
 
 } // verus!

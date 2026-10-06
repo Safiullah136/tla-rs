@@ -17,17 +17,19 @@ verus! {
 /// Similar to [`Vote`] but with a reference to the `LeaderId`,
 /// and provide ordering and display implementation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RefVote<'a, LID>
+pub struct RefVote<'a, LID>
 where LID: RaftLeaderId
 {
-    pub(crate) leader_id: &'a LID,
-    pub(crate) committed: bool,
+    pub leader_id: &'a LID,
+    pub committed: bool,
 }
 
 impl<'a, LID> RefVote<'a, LID>
 where LID: RaftLeaderId
 {
-    pub(crate) fn new(leader_id: &'a LID, committed: bool) -> Self {
+    pub(crate) fn new(leader_id: &'a LID, committed: bool) -> (r: Self)
+        ensures r.leader_id == leader_id, r.committed == committed,
+    {
         Self { leader_id, committed }
     }
 
@@ -46,8 +48,10 @@ impl<'a, LID> PartialOrd for RefVote<'a, LID>
 where LID: RaftLeaderId
 {
     #[inline]
-    // [O2] trusted with vstd's contract assumed: the spec stub over the lifetime-carrying type is not
-    // matched to this impl by Verus (its `obeys` stays unknown)
+    // [O3] trusted residue: the 15-line body below is transcribed into `ref_vote_cmp_spec` (the order every
+    // caller sees through `PartialOrdSpecImpl`); Verus does not connect this impl's inherited postcondition
+    // to the specification for the lifetime-carrying type (probes 2026-10-06; the same body verifies in a
+    // standalone file), while callers do see it (probe var13)
     #[verifier::external_body]
     fn partial_cmp(&self, other: &RefVote<'a, LID>) -> Option<Ordering> {
         match PartialOrd::partial_cmp(&self.leader_id, &other.leader_id) {
@@ -82,12 +86,39 @@ where LID: RaftLeaderId
     }
 }
 
-// [O2] order spec deferred (O4): `obeys_partial_cmp_spec` is false, the exec result unconstrained in proofs
+// [O3] The vote order (`RefVote::partial_cmp`): leader ids first; two incomparable leader ids are
+// ordered by the committed flag (a committed vote above an uncommitted one); two committed or two
+// uncommitted votes with incomparable leader ids are incomparable.
+pub open spec fn ref_vote_cmp_spec<LID: RaftLeaderId>(a: LID, ac: bool, b: LID, bc: bool) -> Option<core::cmp::Ordering> {
+    match <LID as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) {
+        Some(core::cmp::Ordering::Equal) => if ac == bc { Some(core::cmp::Ordering::Equal) } else if ac { Some(core::cmp::Ordering::Greater) } else { Some(core::cmp::Ordering::Less) },
+        None => match (ac, bc) {
+            (false, false) => None,
+            (true, false) => Some(core::cmp::Ordering::Greater),
+            (false, true) => Some(core::cmp::Ordering::Less),
+            (true, true) => None,
+        },
+        o => o,
+    }
+}
+
 impl<'a, LID> vstd::std_specs::cmp::PartialOrdSpecImpl<RefVote<'a, LID>> for RefVote<'a, LID>
 where LID: RaftLeaderId
 {
-    open spec fn obeys_partial_cmp_spec() -> bool { false }
-    open spec fn partial_cmp_spec(&self, other: &RefVote<'a, LID>) -> Option<Ordering> { arbitrary() }
+    open spec fn obeys_partial_cmp_spec() -> bool { <LID as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec() }
+    open spec fn partial_cmp_spec(&self, other: &RefVote<'a, LID>) -> Option<core::cmp::Ordering> {
+        ref_vote_cmp_spec(*self.leader_id, self.committed, *other.leader_id, other.committed)
+    }
+}
+
+// [O3] The derived equality (std's `derive(PartialEq)`: field-wise; trusted)
+impl<'a, LID> vstd::std_specs::cmp::PartialEqSpecImpl<RefVote<'a, LID>> for RefVote<'a, LID>
+where LID: RaftLeaderId
+{
+    open spec fn obeys_eq_spec() -> bool { <LID as vstd::std_specs::cmp::PartialEqSpec>::obeys_eq_spec() }
+    open spec fn eq_spec(&self, other: &RefVote<'a, LID>) -> bool {
+        <LID as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(self.leader_id, other.leader_id) && <bool as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&self.committed, &other.committed)
+    }
 }
 
 } // verus!

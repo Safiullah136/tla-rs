@@ -58,7 +58,11 @@ where CLID: RaftCommittedLeaderId
     ///
     /// The range of all stored log ids are `(last_purged_log_id(), last_log_id()]`, left open right
     /// close.
-    fn last_log_id(&self) -> Option<&LogId<CLID>>;
+    /// [O3] the last log id in specifications
+    spec fn last_log_id_spec(&self) -> Option<LogId<CLID>>;
+
+    fn last_log_id(&self) -> (r: Option<&LogId<CLID>>)
+        ensures match r { Some(x) => self.last_log_id_spec() == Some(*x), None => self.last_log_id_spec() is None };
 
     /// The last known committed log id, i.e., the id of the log that is accepted by a quorum of
     /// voters.

@@ -189,7 +189,11 @@ where
         &self.voted_for
     }
 
-    fn to_committed(&self) -> Self::Committed {
+    open spec fn to_committed_spec(&self) -> Self::Committed { CommittedLeaderId { term: self.term } }
+
+    fn to_committed(&self) -> (r: Self::Committed)
+        ensures r == self.to_committed_spec(),
+    {
         CommittedLeaderId::new(self.term)
     }
 }
@@ -223,7 +227,9 @@ impl<Term> CommittedLeaderId<Term>
 where Term: RaftTerm
 {
     /// Create a new committed leader ID for the given term.
-    pub fn new(term: Term) -> Self {
+    pub fn new(term: Term) -> (r: Self)
+        ensures r.term == term,
+    {
         Self { term }
     }
 }

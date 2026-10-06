@@ -16,15 +16,15 @@ verus! {
 /// Replication progress state for a single target node.
 #[derive(Debug)]
 #[derive(PartialEq, Eq)]
-pub(crate) struct TargetProgress {
+pub struct TargetProgress {
     /// The node ID of the replication target.
-    pub(crate) target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
+    pub target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
 
     /// The node info of the replication target.
-    pub(crate) target_node: <C as crate::ports::openraft::RaftTypeConfig>::Node,
+    pub target_node: <C as crate::ports::openraft::RaftTypeConfig>::Node,
 
     /// The current replication progress to this target.
-    pub(crate) progress: ProgressEntry,
+    pub progress: ProgressEntry,
 }
 
 #[verifier::external]

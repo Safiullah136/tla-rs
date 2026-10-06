@@ -56,11 +56,19 @@ where
     type Id = ID;
     type Progress = Val;
 
-    fn id(&self) -> &Self::Id {
+    open spec fn id_spec(&self) -> ID { self.id }
+
+    open spec fn progress_spec(&self) -> Val { self.val }
+
+    fn id(&self) -> (r: &Self::Id)
+        ensures *r == self.id_spec(),
+    {
         &self.id
     }
 
-    fn progress(&self) -> &Self::Progress {
+    fn progress(&self) -> (r: &Self::Progress)
+        ensures *r == self.progress_spec(),
+    {
         &self.val
     }
 
@@ -68,7 +76,9 @@ where
         &mut self.val
     }
 
-    fn set_progress(&mut self, progress: Self::Progress) {
+    fn set_progress(&mut self, progress: Self::Progress)
+        ensures self.progress_spec() == progress, self.id_spec() == old(self).id_spec(),
+    {
         self.val = progress;
     }
 }

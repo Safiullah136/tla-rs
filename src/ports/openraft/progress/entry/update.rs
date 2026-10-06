@@ -18,7 +18,7 @@ use vstd::prelude::*;
 verus! {
 
 /// It implements updating operations for a [`ProgressEntry`]
-pub(crate) struct Updater<'a>
+pub struct Updater<'a>
 {
     pub engine_config: &'a EngineConfig,
     pub entry: &'a mut ProgressEntry,
@@ -108,7 +108,9 @@ impl<'a> Updater<'a>
                 }
             }
         } else {
-            crate::ports::openraft::shims::verus_glue::debug_assert!(
+            // [O3, K8] host contract: without `allow_log_reversion` a follower never reports a conflict below
+            // the position it acknowledged (openraft's own run-time check; the gate K8 keeps the flag off)
+            crate::ports::openraft::shims::verus_glue::debug_assert_host!(
                 conflict >= self.entry.matching().next_index(),
                 "follower log reversion is not allowed \
                 without `allow_log_reversion` enabled; \
@@ -147,6 +149,9 @@ impl<'a> Updater<'a>
             return;
         }
 
+        proof {   // [O3] `!(matching <= old)` gives `matching >= old`: the log-id order is total
+            if let (Some(a), Some(b)) = (matching, self.entry.matching) { crate::ports::openraft::shims::verus_glue::lemma_log_id_order_total(a, b); }
+        }
         crate::ports::openraft::shims::verus_glue::debug_assert!(matching.is_some(), "a valid update can never set matching to None");
         crate::ports::openraft::shims::verus_glue::debug_assert!(matching.as_ref() >= self.entry.matching());
         self.entry.matching = matching;

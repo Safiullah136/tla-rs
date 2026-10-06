@@ -79,7 +79,7 @@ pub(crate) mod monotonic;
 /// ```
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
-pub(crate) struct IOState
+pub struct IOState
 {
     /// Whether it is building a snapshot
     pub building_snapshot: bool,
@@ -88,7 +88,7 @@ pub(crate) struct IOState
     ///
     /// Uses `IOProgress<IOId>` to track both non-committed vote I/O and log I/O.
     /// See: [`IOId`](crate::ports::openraft::docs::data::io_id)
-    pub(crate) log_progress: IOProgress<IOId>,
+    pub log_progress: IOProgress<IOId>,
 
     /// Tracks applying committed logs to state machine.
     ///
@@ -97,7 +97,7 @@ pub(crate) struct IOState
     /// - `flushed`: Already applied to state machine
     ///
     /// Uses `IOProgress<LogId>` since only committed logs are applied.
-    pub(crate) apply_progress: IOProgress<LogIdOf>,
+    pub apply_progress: IOProgress<LogIdOf>,
 
     /// Tracks snapshot persistence progress.
     ///
@@ -106,7 +106,7 @@ pub(crate) struct IOState
     /// - `flushed`: Snapshot successfully persisted
     ///
     /// Tracks both locally built snapshots and snapshots installed from the leader.
-    pub(crate) snapshot: IOProgress<LogIdOf>,
+    pub snapshot: IOProgress<LogIdOf>,
 
     /// The highest log id committed by the cluster (replicated to a quorum).
     ///
@@ -138,13 +138,13 @@ pub(crate) struct IOState
     ///    committed log id (vote-first protocol). Upon receiving the leader's committed log id, the
     ///    follower updates this value, then computes its local committed using
     ///    [`calculate_local_committed()`](Self::calculate_local_committed).
-    pub(crate) cluster_committed: MonotonicIncrease<LogIOId>,
+    pub cluster_committed: MonotonicIncrease<LogIOId>,
 
     /// Last log id purged from storage.
     ///
     /// Unlike `RaftState::last_purged_log_id()` (which is the queued purge target),
     /// this reflects the actually purged log id.
-    pub(crate) purged: Option<LogIdOf>,
+    pub purged: Option<LogIdOf>,
 }
 
 const LOG_PROGRESS_NAME: &'static str = "LogIO";

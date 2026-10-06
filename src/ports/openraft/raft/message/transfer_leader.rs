@@ -23,13 +23,13 @@ verus! {
 pub struct TransferLeaderRequest
 {
     /// The vote of the Leader that is transferring the leadership.
-    pub(crate) from_leader: VoteOf,
+    pub from_leader: VoteOf,
 
     /// The assigned node to be the next Leader.
-    pub(crate) to_node_id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
+    pub to_node_id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
 
     /// The last log id the `to_node_id` node should at least have to become Leader.
-    pub(crate) last_log_id: Option<LogIdOf>,
+    pub last_log_id: Option<LogIdOf>,
 }
 
 impl TransferLeaderRequest

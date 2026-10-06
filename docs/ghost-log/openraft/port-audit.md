@@ -322,4 +322,76 @@ Result: **708 verified, 0 errors, 0 automatically chosen triggers** on the pinne
 (675 + 33); the ledger stays at 81.3% verbatim (the carrier has no whole-file original and is not in the
 table). The whole verified region of roadmap §3 is now inside `verus!`; O2 is complete.
 
+## 10. O3: panic-freedom and the structural invariants (in progress, started 2026-10-06)
 
+The rule is raft-rs's A5: every routed panic site is a proof obligation. `check(b)` requires `b`,
+`check_eq`/`check_ne` require the (structural) equality or inequality, `abort` requires `false`, and the
+glue's `unwrap_glue`/`expect_glue` carry vstd's contract (`present()`: the value is there). Debug-only
+checks are stated invariants the code relies on, so they are obligations in every build (the seed drops
+`#[cfg(debug_assertions)]` and reads `cfg!(debug_assertions)` as true; 7 sites). The work is in
+`scripts/port_openraft_o3.py` (the `O3` table and the specification texts appended to the files),
+`scripts/port_openraft_fns.py` (the progress vector's contracts) and `shims/verus_glue.rs`.
+
+**The inventory.** Flipping the glue produced **84 obligations** in the region (26 `unwrap`/`expect`, 46
+`assert`/`debug_assert`, 12 `unreachable`/`panic`, by site). After step 0 and the first contracts the run
+stands at **661 verified, 80 obligations** (74 preconditions, 5 postconditions, 1 rlimit in
+`LogIdList::by_last_leader`), by layer: engine and handlers 57, `raft_state` 12, `proposer` 6, the carrier
+3, `read_log_id` 1, `membership` 1. The lower layers (`log_id/`, `vote/`, `progress/`,
+`io_progress`, `log_id_list` internals, `vec_progress`) are discharged or carry explicit preconditions;
+what remains is the cascade of those preconditions into `RaftState`, the handlers and the Engine, which is
+the structural-invariant work proper (`RaftState::wf`, `Leader::wf`, `Candidate::wf`, an Engine-level
+`wf` carried by every entry point, and the protocol-level facts that become B/K rows or O4 obligations:
+the log-id order of a snapshot against the local log, a prev below commit, the committed membership's
+index, the accepted vote's monotonicity).
+
+**Step 0: the orders, equalities and clones are specified.** Nothing about a vote, leader id or log id
+could be proved while their comparisons were unspecified (O2's `obeys = false` stubs). Found and recorded:
+Verus (0.2026.08.02, and the rolling release) gives *no* specification to a derived `PartialOrd`,
+`PartialEq` or `Clone` of a **generic** type (probes), and `assume_specification` on an in-crate derived
+impl is an internal panic (`vir/traits.rs:586`); a `broadcast` lemma in the glue used by every module makes
+the definition graph cyclic; the orphan rule forbids a `PartialOrdSpecImpl for bool`. What was done:
+
+- the derived orders and equalities get trusted specification impls (`PartialOrdSpecImpl`,
+  `OrdSpecImpl`, `PartialEqSpecImpl`: lexicographic / field-wise, by UFCS over the parameters'
+  specifications): adv `LeaderId<Term, NID>`, `LogId<CLID>`, `RefLogId`, `Vote`, `UncommittedVote`,
+  `CommittedVote`, `RefVote`, `LogIOId`; the hand-written `Vote::partial_cmp` and `IOId::partial_cmp` are
+  verified against their specifications (`ref_vote_cmp_spec`, `IOId::io_vote_parts`/`last_log_id_spec`);
+- **T16**: the leader-id traits (`NodeId`, `RaftLeaderId`, `RaftCommittedLeaderId`) require `Copy`, which
+  both leader-id modes have, and the derived `Clone` of the generic log-id and vote types is written out as
+  the copy it is with `ensures r == *self` (`Copy` derived on the non-generic `LogIOId`, `IOId`,
+  `Inflight`, `LogIdRange`, `ProgressEntry`, `ProgressData`, which Verus then specifies itself); 20 lines;
+- the vote and log-id traits gain spec functions (`leader_id_spec`, `committed_spec`, `constructible`,
+  `index_spec`, `to_committed_spec`, `next_index_spec`, `has_prev`, `last_log_id_spec`, the progress
+  entry's `id_spec`/`progress_spec`) with `ensures` on the accessors; Verus does not connect a
+  trait-declared postcondition to a struct-literal tail expression at the impl, so the impls repeat it;
+- `bool`'s order and the host clock's order (`std::time::Instant`, opaque) are stated as trusted facts
+  (`lemma_bool_order`, an uninterpreted `instant_cmp` with the laws of a total order); the type
+  configuration's facts the generic code requires (`clid_ok`, `eq_is_structural`, `clone_is_identity`,
+  `order_reflexive`) are proved once in the glue (`lemma_clid_ok_adv`, `lemma_progress_facts_*`).
+
+**Contracts so far** (ledger, pure additions): 116 lines of `requires`/`ensures`/spec fns, among them
+`LeaderLogIds::new` (`first <= last`), `IOProgress::{accept,submit,flush}` (`cursor_le`: the cursor does not
+go backwards), `VecProgress::{index,reset_at,update_at,update_progress,increase_to}` (the entry found has
+the id; the progress does not go backwards for the entry), `LogIdList::{append,push_key_log_id,extend,
+extend_from_same_leader,purge,by_last_leader}` (strictly ascending; `wf`), `Leader::{assign_log_ids,
+update_clock,is_lease_valid,new}`, `Candidate::into_leader`, `RaftState::accept_log_io` (`io_vote_le`),
+`ProgressEntry::{next_send,calc_mid,sending_start,with_inflight}`. 11 T3 rewrites (`Option::map` →
+`match`, a `&mut` accessor named as its field, a by-value `for` as an index loop, a generic `clone` of a
+`Copy` leader id as the copy).
+
+**Host-contract checks** (`debug_assert_host!`/`unreachable_host!` → `check_host`/`abort_host`, trusted,
+5 sites): the follower's acknowledgement lies within the request's range and does not go backwards, and a
+snapshot request draws no conflict reply (K5, `inflight/mod.rs`); the clock is monotonic (K6,
+`utime.rs`); without `allow_log_reversion` a conflict never lies below the acknowledged match (K8,
+`progress/entry/update.rs`).
+
+**Trusted residues** (2): `RefVote::partial_cmp` (15 lines, transcribed into `ref_vote_cmp_spec`; Verus
+does not connect the impl's inherited postcondition for the lifetime-carrying type while callers see the
+specification) and `CommittedVote::cmp` (total only for a total leader-id order, openraft's own
+assumption). The glue's `unwrap_glue`/`expect_glue` bodies are `unwrap`/`expect` themselves (trusted; every
+caller proves `present()`).
+
+**Next.** The cascade: `RaftState::wf` (log ids well formed, IO cursors monotone, accepted vote), the
+`Leader`/`Candidate` invariants, the Engine `wf` at every entry point, and the protocol-level
+preconditions pushed to the Engine boundary as B/K rows. The work is on branch `openraft-o3` until the
+region verifies with 0 errors again.

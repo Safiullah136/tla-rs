@@ -11,11 +11,11 @@ verus! {
 
 #[derive(Clone, Debug)]
 #[derive(PartialEq, Eq)]
-pub(crate) struct Config {
+pub struct Config {
     /// The sampled time interval after which the next election will be initiated once the current
     /// lease has expired. A new interval is sampled whenever a Pre-Vote or election campaign
     /// begins.
-    pub(crate) election_timeout: Duration,
+    pub election_timeout: Duration,
 
     /// If this node has a smaller last-log-id than others, it will be less likely to be elected as
     /// a leader. In this case, it is necessary to sleep for a longer period of time
@@ -23,7 +23,7 @@ pub(crate) struct Config {
     /// themselves.
     ///
     /// Note that this value should be greater than the `election_timeout` of every other node.
-    pub(crate) smaller_log_timeout: Duration,
+    pub smaller_log_timeout: Duration,
 
     /// The duration of an active leader's lease for a follower.
     ///
@@ -35,7 +35,7 @@ pub(crate) struct Config {
     /// The leader uses this value to determine how long it can safely assume leadership without
     /// sending heartbeats. A leader tracks the clock time acknowledged by followers to establish
     /// a quorum-acknowledged time, ensuring no new leader can be elected before this lease expires.
-    pub(crate) leader_lease: Duration,
+    pub leader_lease: Duration,
 }
 
 impl Default for Config {

@@ -38,12 +38,12 @@ where
     /// Multi configs of members.
     ///
     /// AKA a joint config in original raft paper.
-    pub(crate) configs: Vec<BTreeSet<NID>>,
+    pub configs: Vec<BTreeSet<NID>>,
 
     /// Additional info of all nodes, e.g., the connecting host and port.
     ///
     /// A node-id key that is in `nodes` but is not in `configs` is a **learner**.
-    pub(crate) nodes: BTreeMap<NID, N>,
+    pub nodes: BTreeMap<NID, N>,
 }
 
 impl<NID, N> Default for Membership<NID, N>

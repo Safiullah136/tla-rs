@@ -14,7 +14,7 @@ verus! {
 ///
 /// Stores the expected progress value that must be reached before sending the respond.
 #[derive(Debug)]
-pub(crate) struct PendingRespond<V>
+pub struct PendingRespond<V>
 {
     /// The expected progress value that must be reached before sending the respond.
     pub wait_for: V,

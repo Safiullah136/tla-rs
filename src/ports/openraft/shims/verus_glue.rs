@@ -23,6 +23,8 @@ use crate::ports::openraft::shims::openraft_rt::instant::Instant;
 use crate::ports::openraft::shims::openraft_rt::oneshot::OneshotSender;
 use crate::ports::openraft::raft::responder::core_responder::CoreResponder;
 use crate::ports::openraft::type_config::alias::InstantOf;
+use crate::ports::openraft::type_config::alias::LeaderIdOf;
+use crate::ports::openraft::raft_state::io_state::io_id::IOId;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::type_config::alias::SmSnapshotOf;
 use crate::ports::openraft::type_config::TypeConfigExt;
@@ -105,8 +107,11 @@ pub fn binary_search_by_index<T: RaftLogId>(v: &Vec<T>, at: u64) -> (r: Result<u
 // ---- index arithmetic (T9: saturating at the type bound, which no reachable state approaches; the
 // specification says exactly what the function returns) ---------------------------------------------
 
+/// [O3] `succ` in specifications (the saturating successor)
+pub open spec fn succ_spec(i: u64) -> u64 { if i < u64::MAX { (i + 1) as u64 } else { u64::MAX } }
+
 pub fn succ(i: u64) -> (r: u64)
-    ensures r == if i < u64::MAX { i + 1 } else { u64::MAX as int },
+    ensures r == succ_spec(i),
 {
     i.saturating_add(1)
 }
@@ -128,24 +133,37 @@ pub fn sub_sat(a: u64, b: u64) -> (r: u64)
 // each site into a proof obligation (vstd's `unwrap` requires `is_some()`).
 pub trait UnwrapGlue {
     type Out;
-    fn unwrap_glue(self) -> Self::Out;
-    fn expect_glue(self, msg: &str) -> Self::Out;
+    /// [O3] the value is there (`is Some` / `is Ok`): the precondition of `unwrap`/`expect`
+    spec fn present(&self) -> bool;
+    spec fn value(&self) -> Self::Out;
+    fn unwrap_glue(self) -> (r: Self::Out)
+        requires self.present(),
+        ensures r == self.value();
+    fn expect_glue(self, msg: &str) -> (r: Self::Out)
+        requires self.present(),
+        ensures r == self.value();
 }
 
 impl<T> UnwrapGlue for Option<T> {
     type Out = T;
+    open spec fn present(&self) -> bool { self is Some }
+    open spec fn value(&self) -> T { self->Some_0 }
+    // the bodies are `unwrap` itself; trusted, since Verus does not connect the trait-declared
+    // precondition to these impls (probe 2026-10-06), while every caller proves `present()`
     #[verifier::external_body]
-    fn unwrap_glue(self) -> T { self.unwrap() }
+    fn unwrap_glue(self) -> (r: T) { self.unwrap() }
     #[verifier::external_body]
-    fn expect_glue(self, msg: &str) -> T { self.expect(msg) }
+    fn expect_glue(self, msg: &str) -> (r: T) { self.expect(msg) }
 }
 
 impl<T, E: core::fmt::Debug> UnwrapGlue for Result<T, E> {
     type Out = T;
+    open spec fn present(&self) -> bool { self is Ok }
+    open spec fn value(&self) -> T { self->Ok_0 }
     #[verifier::external_body]
-    fn unwrap_glue(self) -> T { self.unwrap() }
+    fn unwrap_glue(self) -> (r: T) { self.unwrap() }
     #[verifier::external_body]
-    fn expect_glue(self, msg: &str) -> T { self.expect(msg) }
+    fn expect_glue(self, msg: &str) -> (r: T) { self.expect(msg) }
 }
 
 // ---- clock arithmetic (T11; the host clock is opaque, its arithmetic trusted) ---------------------
@@ -280,6 +298,11 @@ pub assume_specification<T, A: core::alloc::Allocator>[ VecDeque::<T, A>::front 
 
 pub assume_specification<T: ?Sized, A: core::alloc::Allocator>[ <Arc<T, A> as AsRef<T>>::as_ref ](a: &Arc<T, A>) -> &T;
 
+// [O3] `bool`'s order (`false < true`; vstd has no specification for it): `RefVote::partial_cmp` orders two
+// votes with equal leader ids by their committed flags
+pub assume_specification[ <bool as PartialOrd<bool>>::partial_cmp ](a: &bool, b: &bool) -> (r: Option<core::cmp::Ordering>)
+    ensures r == (if *a == *b { Some(core::cmp::Ordering::Equal) } else if *a { Some(core::cmp::Ordering::Greater) } else { Some(core::cmp::Ordering::Less) });
+
 // ---- [O2 step 5] the carrier's host fields (opaque) and the operations it calls on them -----------
 // The read queue, the responder queue, the deadline notifier, the runtime flags and the stats recorders
 // are host bookkeeping (the lease-read completion is boundary row K in O4); the carrier holds them and
@@ -367,20 +390,202 @@ pub fn respond(tx: CoreResponder, res: ClientWriteResult) { tx.on_complete(res) 
 pub fn progress_respond(tx: ProgressResponder<ClientWriteResult>, res: ClientWriteResult) { tx.on_complete(res) }
 
 
-#[verifier::external_body]
-pub fn check(_b: bool) {}
+// ---- [O3] the panic family as proof obligations (A5's rule) ----------------------------------------
+// A routed `assert!`/`debug_assert!` requires its condition; `assert_eq!`/`assert_ne!` require the
+// (structural) equality or inequality; a routed `panic!`/`unreachable!` requires `false`. Each site is
+// therefore proved unreachable from the surrounding logic, or forces the precondition that makes it so.
+pub fn check(b: bool)
+    requires b,
+{}
 
-#[verifier::external_body]
-pub fn check_eq<T: PartialEq>(_a: &T, _b: &T) {}
+pub fn check_eq<T: PartialEq>(a: &T, b: &T)
+    requires a == b,
+{}
 
-#[verifier::external_body]
-pub fn check_ne<T: PartialEq>(_a: &T, _b: &T) {}
+pub fn check_ne<T: PartialEq>(a: &T, b: &T)
+    requires a != b,
+{}
 
 /// Diverges, so that a routed `panic!`/`unreachable!` keeps the original's type `!`
 /// (a statement, or the last expression of a match arm of any type).
 #[verifier::external_body]
-pub fn abort() -> ! {
+pub fn abort() -> !
+    requires false,
+{
     panic!("abort: an unreachable site of the port (O3 obligation)")
+}
+
+// ---- [O3] host contract checks (K rows) ------------------------------------------------------------
+// A run-time check of the original whose condition is a property of the host or the network (the
+// replication task's acknowledgements, the clock, the storage), not of the Engine's logic: assumed here,
+// each site labelled with its K row and listed in the ledger (`check_host`/`abort_host` stay trusted).
+#[verifier::external_body]
+pub fn check_host(_b: bool) {}
+
+#[verifier::external_body]
+pub fn abort_host() -> ! {
+    panic!("abort: a host contract (K row) does not hold")
+}
+
+// ---- [O3] generic order and clone facts the progress vectors require of their progress type -------
+/// Every result of `T::clone` equals its argument.
+pub open spec fn clone_is_identity<T: Clone>() -> bool {
+    forall|a: &T, b: T| #[trigger] call_ensures(<T as Clone>::clone, (a,), b) ==> b == *a
+}
+
+/// The order's specification is reflexive.
+pub open spec fn order_reflexive<T: PartialOrd>() -> bool {
+    forall|a: T| #[trigger] <T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &a) == Some(core::cmp::Ordering::Equal)
+}
+
+/// An IO cursor may move to `new_value`: it is unset, or at most `new_value` (the order specified).
+pub open spec fn cursor_le<T: PartialOrd>(cursor: Option<T>, new_value: T) -> bool {
+    &&& <T as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec()
+    &&& match cursor {
+        None => true,
+        Some(c) => <T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&c, &new_value) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),
+    }
+}
+
+/// The equality's specification is the structural one.
+pub open spec fn eq_is_structural<T: PartialEq>() -> bool {
+    &&& <T as vstd::std_specs::cmp::PartialEqSpec>::obeys_eq_spec()
+    &&& forall|a: T, b: T| #[trigger] <T as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&a, &b) == (a == b)
+}
+
+/// What the generic log-id code asks of a committed leader id type: its orders and equality are specified.
+pub open spec fn clid_ok<CLID: crate::ports::openraft::vote::RaftCommittedLeaderId>() -> bool {
+    &&& <CLID as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec()
+    &&& <CLID as vstd::std_specs::cmp::OrdSpec>::obeys_cmp_spec()
+    &&& eq_is_structural::<CLID>()
+    &&& order_reflexive::<CLID>()
+}
+
+/// The accepted IO's vote does not go backwards (`RaftState::accept_log_io`'s run-time check).
+pub open spec fn io_vote_le(cur: Option<IOId>, new: IOId) -> bool {
+    match cur {
+        None => true,
+        Some(c) => {
+            let (a, ac) = c.io_vote_parts();
+            let (b, bc) = new.io_vote_parts();
+            crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(a, ac, b, bc) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
+        }
+    }
+}
+
+pub proof fn lemma_eq_structural_u64()
+    ensures eq_is_structural::<u64>(),
+{
+}
+
+/// The type configuration's leader id (`LeaderId<u64, u64>`) satisfies `clid_ok`; its equality is structural.
+pub proof fn lemma_clid_ok_adv()
+    ensures clid_ok::<LeaderIdOf>(), eq_is_structural::<LeaderIdOf>(), eq_is_structural::<LogIdOf>(), eq_is_structural::<Option<LogIdOf>>(),
+{
+    assert forall|a: LeaderIdOf, b: LeaderIdOf| #[trigger] <LeaderIdOf as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&a, &b) == (a == b) by {}
+    assert forall|a: LeaderIdOf| #[trigger] <LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &a) == Some(core::cmp::Ordering::Equal) by {}
+    assert forall|a: LogIdOf, b: LogIdOf| #[trigger] <LogIdOf as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&a, &b) == (a == b) by {}
+    assert forall|a: Option<LogIdOf>, b: Option<LogIdOf>| #[trigger] <Option<LogIdOf> as vstd::std_specs::cmp::PartialEqSpec>::eq_spec(&a, &b) == (a == b) by {}
+}
+
+/// The log-id order is total and antisymmetric (lexicographic over integers).
+pub proof fn lemma_log_id_order(a: LogIdOf, b: LogIdOf)
+    ensures
+        <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) is Some,
+        (<LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Greater))
+            == (<LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &a) == Some(core::cmp::Ordering::Less)),
+        (<LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Equal)) == (a == b),
+{
+}
+
+/// The IO id's order is total and antisymmetric at the type configuration (the vote part is a total
+/// order of integers with the committed flag; the log part is the log-id order).
+pub proof fn lemma_io_id_order(a: IOId, b: IOId)
+    ensures
+        <IOId as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) is Some,
+        (<IOId as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Greater))
+            == (<IOId as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &a) == Some(core::cmp::Ordering::Less)),
+        <IOId as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal) ==> io_vote_le(Some(a), b),
+{
+    if let (Some(x), Some(y)) = (a.last_log_id_spec(), b.last_log_id_spec()) { lemma_log_id_order(x, y); }
+}
+
+// ---- [O3] the orders of `bool` and of the host clock -----------------------------------------------
+// vstd specifies neither. `bool`: `false < true`. The host clock (`std::time::Instant`, opaque here) is
+// totally ordered: an uninterpreted comparison with the laws of a total order (trusted).
+/// `bool`'s order (`false < true`): vstd has no specification impl, and the orphan rule forbids one here,
+/// so the facts are stated as a trusted lemma about the (otherwise uninterpreted) specification.
+#[verifier::external_body]
+pub proof fn lemma_bool_order()
+    ensures
+        <bool as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
+        forall|a: bool, b: bool| #[trigger] <bool as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b)
+            == Some(if a == b { core::cmp::Ordering::Equal } else if a { core::cmp::Ordering::Greater } else { core::cmp::Ordering::Less }),
+{
+}
+
+pub uninterp spec fn instant_cmp(a: HostInstant, b: HostInstant) -> core::cmp::Ordering;
+
+impl vstd::std_specs::cmp::PartialOrdSpecImpl for HostInstant {
+    open spec fn obeys_partial_cmp_spec() -> bool { true }
+    open spec fn partial_cmp_spec(&self, other: &HostInstant) -> Option<core::cmp::Ordering> { Some(instant_cmp(*self, *other)) }
+}
+impl vstd::std_specs::cmp::OrdSpecImpl for HostInstant {
+    open spec fn obeys_cmp_spec() -> bool { true }
+    open spec fn cmp_spec(&self, other: &HostInstant) -> core::cmp::Ordering { instant_cmp(*self, *other) }
+}
+
+/// The host clock's order is a total order (trusted: `std::time::Instant: Ord`).
+#[verifier::external_body]
+pub proof fn lemma_instant_order(a: HostInstant, b: HostInstant, c: HostInstant)
+    ensures
+        instant_cmp(a, a) == core::cmp::Ordering::Equal,
+        (instant_cmp(a, b) == core::cmp::Ordering::Less) == (instant_cmp(b, a) == core::cmp::Ordering::Greater),
+        (instant_cmp(a, b) == core::cmp::Ordering::Equal) == (instant_cmp(b, a) == core::cmp::Ordering::Equal),
+        instant_cmp(a, b) == core::cmp::Ordering::Equal ==> a == b,
+        instant_cmp(a, b) != core::cmp::Ordering::Greater && instant_cmp(b, c) != core::cmp::Ordering::Greater ==> instant_cmp(a, c) != core::cmp::Ordering::Greater,
+{
+}
+
+/// The host clock's clone is the identity (trusted: `Instant: Copy`).
+pub assume_specification[ <HostInstant as Clone>::clone ](a: &HostInstant) -> (r: HostInstant)
+    ensures r == *a;
+
+// the three progress types' clones are identities and their orders reflexive (what the progress
+// vectors require; proved from the specifications above)
+pub proof fn lemma_progress_facts_log_id()
+    ensures clone_is_identity::<Option<LogIdOf>>(), order_reflexive::<Option<LogIdOf>>(),
+{
+    assert forall|a: &Option<LogIdOf>, b: Option<LogIdOf>| #[trigger] call_ensures(<Option<LogIdOf> as Clone>::clone, (a,), b) implies b == *a by {
+        if a is Some { assert(vstd::pervasive::cloned::<LogIdOf>(a.unwrap(), b.unwrap())); }
+    }
+    assert forall|a: Option<LogIdOf>| #[trigger] <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &a) == Some(core::cmp::Ordering::Equal) by {}
+}
+
+pub proof fn lemma_progress_facts_instant()
+    ensures clone_is_identity::<Option<HostInstant>>(), order_reflexive::<Option<HostInstant>>(),
+{
+    assert forall|a: &Option<HostInstant>, b: Option<HostInstant>| #[trigger] call_ensures(<Option<HostInstant> as Clone>::clone, (a,), b) implies b == *a by {
+        if a is Some { assert(vstd::pervasive::cloned::<HostInstant>(a.unwrap(), b.unwrap())); }
+    }
+    assert forall|a: Option<HostInstant>| #[trigger] <Option<HostInstant> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &a) == Some(core::cmp::Ordering::Equal) by {
+        if a is Some { lemma_instant_order(a.unwrap(), a.unwrap(), a.unwrap()); }
+    }
+}
+
+pub proof fn lemma_progress_facts_bool()
+    ensures clone_is_identity::<bool>(), order_reflexive::<bool>(), <bool as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
+{
+    lemma_bool_order();
+}
+
+// ---- [O3] the order of the type configuration's log ids is total ----------------------------------
+// (`LogIdOf` = `LogId<LeaderId<u64, u64>>`: lexicographic over integers; the derived order's
+// specification unfolds to it). Called where a proof needs it (a broadcast into every module of the
+// region makes Verus's definition graph cyclic through the glue).
+pub proof fn lemma_log_id_order_total(a: LogIdOf, b: LogIdOf)
+    ensures <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) is Some,
+{
 }
 
 // ---- external traits in the bounds of verified items ---------------------------------------------
@@ -461,7 +666,15 @@ macro_rules! assert_ne {
 macro_rules! unreachable {
     ($($arg:tt)*) => { $crate::ports::openraft::shims::verus_glue::abort() };
 }
+// [O3] the host-contract forms (K rows)
+macro_rules! debug_assert_host {
+    ($c:expr $(,)?) => { $crate::ports::openraft::shims::verus_glue::check_host($c) };
+    ($c:expr, $($arg:tt)*) => { $crate::ports::openraft::shims::verus_glue::check_host($c) };
+}
+macro_rules! unreachable_host {
+    ($($arg:tt)*) => { $crate::ports::openraft::shims::verus_glue::abort_host() };
+}
 macro_rules! panic {
     ($($arg:tt)*) => { $crate::ports::openraft::shims::verus_glue::abort() };
 }
-pub(crate) use {assert, assert_eq, assert_ne, debug_assert, debug_assert_eq, debug_assert_ne, panic, unreachable};
+pub(crate) use {assert, assert_eq, assert_ne, debug_assert, debug_assert_eq, debug_assert_host, debug_assert_ne, panic, unreachable, unreachable_host};

@@ -195,9 +195,14 @@ where
     #[inline(always)]
     #[verifier::loop_isolation(false)]
     pub fn index(&self, target: &Entry::Id) -> (r: Option<usize>)
-        ensures r is Some ==> r.unwrap() < self.entries.len(),
+        requires crate::ports::openraft::shims::verus_glue::eq_is_structural::<Entry::Id>(),
+        ensures
+            r is Some ==> r.unwrap() < self.entries.len() && self.entries[r.unwrap() as int].id_spec() == *target,
+            r is None ==> forall|i: int| 0 <= i < self.entries.len() ==> #[trigger] self.entries[i].id_spec() != *target,
     {
-        for i in 0..self.entries.len() {
+        for i in 0..self.entries.len()
+            invariant forall|j: int| 0 <= j < i ==> #[trigger] self.entries[j].id_spec() != *target,
+        {
             if self.entries[i].id() == target {
                 return Some(i);
             }
@@ -420,7 +425,11 @@ where
     /// [O2, T3] The tail of `reset_entry_with` after the caller's own update of the entry (the closure
     /// argument is written out at the call sites, Verus having no contract for a `&mut` closure).
     pub fn reset_at(&mut self, index: usize, prev_progress: Entry::Progress) -> (r: usize)
-        requires index < old(self).entries.len(),
+        requires
+            index < old(self).entries.len(),
+            // [O3] the entry's progress has not grown past `prev_progress` (the reset moved it back)
+            <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
+            <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&old(self).entries[index as int].progress_spec(), &prev_progress) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),
         ensures self.entries.len() == old(self).entries.len(), r < self.entries.len(),
     {
         crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].progress() <= &prev_progress);
@@ -450,7 +459,11 @@ where
 
     #[verifier::loop_isolation(false)]
     pub fn update_at(&mut self, index: usize, prev_progress: Entry::Progress) -> &Entry::Progress
-        requires index < old(self).entries.len(),
+        requires
+            index < old(self).entries.len(),
+            // [O3] the entry's progress did not go backwards from `prev_progress`
+            <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
+            <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&old(self).entries[index as int].progress_spec(), &prev_progress) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal),
         ensures self.entries.len() == old(self).entries.len(),
     {
         crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].progress() >= &prev_progress,);
@@ -524,7 +537,16 @@ where
         &mut self,
         id: &Entry::Id,
         value: Entry::Progress,
-    ) -> Option<&Entry::Progress> {
+    ) -> Option<&Entry::Progress>
+        requires
+            // [O3] the new value does not go backwards for the entry of `id`; the progress type's order is
+            // specified and its clone is the identity (the previous value is cloned for the reorder)
+            crate::ports::openraft::shims::verus_glue::eq_is_structural::<Entry::Id>(),
+            <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
+            crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>(),
+            forall|i: int| 0 <= i < self.entries.len() && #[trigger] self.entries[i].id_spec() == *id
+                ==> <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&value, &self.entries[i].progress_spec()) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal),
+    {
         // [O2, T3] `update_progress_with(id, |x| *x = value)` written out
         self.count_update();
         let index = self.index(id)?;
@@ -542,7 +564,14 @@ where
         &mut self,
         id: &Entry::Id,
         value: Entry::Progress,
-    ) -> Option<&Entry::Progress> {
+    ) -> Option<&Entry::Progress>
+        requires
+            // [O3] the progress type's order is specified and reflexive, its clone the identity
+            crate::ports::openraft::shims::verus_glue::eq_is_structural::<Entry::Id>(),
+            <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
+            crate::ports::openraft::shims::verus_glue::order_reflexive::<Entry::Progress>(),
+            crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>(),
+    {
         // [O2, T3] `update_progress_with(id, |x| if value > *x { *x = value })` written out
         self.count_update();
         let index = self.index(id)?;
@@ -555,7 +584,9 @@ where
     }
 
     /// Return the tracked entry for `id`.
-    pub fn try_get(&self, id: &Entry::Id) -> Option<&Entry> {
+    pub fn try_get(&self, id: &Entry::Id) -> Option<&Entry>
+        requires crate::ports::openraft::shims::verus_glue::eq_is_structural::<Entry::Id>(),
+    {
         let index = self.index(id)?;
         Some(&self.entries[index])
     }
@@ -631,7 +662,9 @@ where
     /// A learner's progress is also tracked, but it will never grant a value.
     ///
     /// If the given id is not in this [`VecProgress`], it returns `None`.
-    pub fn is_voter(&self, id: &Entry::Id) -> Option<bool> {
+    pub fn is_voter(&self, id: &Entry::Id) -> Option<bool>
+        requires crate::ports::openraft::shims::verus_glue::eq_is_structural::<Entry::Id>(),
+    {
         let index = self.index(id)?;
         Some(index < self.voter_count)
     }
