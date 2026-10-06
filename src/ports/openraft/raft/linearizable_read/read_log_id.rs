@@ -10,6 +10,9 @@ use std::fmt;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::type_config::alias::CommittedLeaderIdOf;
 use crate::ports::openraft::type_config::alias::LogIdOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// The least log ID through which a state machine must apply before linearizing a read.
 ///
@@ -26,7 +29,7 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 )]
 pub struct ReadLogId
 {
-    log_id: LogIdOf,
+    pub(crate) log_id: LogIdOf,
 }
 
 impl Copy for ReadLogId
@@ -35,6 +38,7 @@ where
 {
 }
 
+#[verifier::external]
 impl fmt::Display for ReadLogId
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -50,7 +54,7 @@ impl ReadLogId
             None => noop_log_id.clone(),
         };
 
-        debug_assert_eq!(
+        crate::ports::openraft::shims::verus_glue::debug_assert_eq!(
             log_id.committed_leader_id(),
             noop_log_id.committed_leader_id(),
             "read log ID must belong to the producing leadership"
@@ -98,21 +102,21 @@ mod tests {
         let noop = log_id(2, 1, 2);
 
         let got = ReadLogId::<UTConfig>::new(noop, None);
-        assert_eq!(ReadLogId { log_id: noop }, got);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(ReadLogId { log_id: noop }, got);
 
         let got = ReadLogId::<UTConfig>::new(noop, Some(log_id(1, 1, 3)));
-        assert_eq!(ReadLogId { log_id: noop }, got);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(ReadLogId { log_id: noop }, got);
 
         let committed = log_id(2, 1, 4);
         let got = ReadLogId::<UTConfig>::new(noop, Some(committed));
-        assert_eq!(ReadLogId { log_id: committed }, got);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(ReadLogId { log_id: committed }, got);
     }
 
     #[test]
     fn test_from_log_id() {
         let log_id = log_id(2, 1, 3);
         let got = ReadLogId::<UTConfig>::from_log_id(log_id);
-        assert_eq!(ReadLogId { log_id }, got);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(ReadLogId { log_id }, got);
     }
 
     #[test]
@@ -120,8 +124,10 @@ mod tests {
         let log_id = log_id(2, 1, 3);
         let read_log_id = ReadLogId::<UTConfig>::new(log_id, None);
 
-        assert_eq!(&log_id, read_log_id.log_id());
-        assert_eq!(log_id.committed_leader_id(), read_log_id.committed_leader_id());
-        assert_eq!(log_id.index(), read_log_id.index());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(&log_id, read_log_id.log_id());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(log_id.committed_leader_id(), read_log_id.committed_leader_id());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(log_id.index(), read_log_id.index());
     }
 }
+
+} // verus!

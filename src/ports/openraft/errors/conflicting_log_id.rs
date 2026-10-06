@@ -6,6 +6,9 @@
 
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::type_config::alias::LogIdOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// The follower's log does not match the leader's at the given index.
 ///
@@ -18,9 +21,12 @@ pub struct ConflictingLogId {
     pub local: Option<LogIdOf>,
 }
 
+} // verus!
+
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
+#[verifier::external]
 impl std::fmt::Display for ConflictingLogId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // conflicting_log_id.rs:10

@@ -36,6 +36,9 @@ use crate::ports::openraft::type_config::alias::VoteOf;
 use crate::ports::openraft::vote::RaftLeaderId;
 use crate::ports::openraft::vote::RaftVote;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
+use vstd::prelude::*;
+
+verus! {
 
 #[cfg(test)]
 mod accept_vote_test;
@@ -48,21 +51,17 @@ mod handle_message_vote_test;
 ///
 /// A `vote` defines the state of an openraft node.
 /// See [`RaftState::calc_server_state`].
-pub(crate) struct VoteHandler<'st, SM = ()>
-where
-    SM: RaftStateMachine,
+pub(crate) struct VoteHandler<'st>
 {
     pub(crate) config: &'st mut EngineConfig,
     pub(crate) state: &'st mut RaftState,
-    pub(crate) output: &'st mut EngineOutput<SM>,
+    pub(crate) output: &'st mut EngineOutput,
     pub(crate) leader: &'st mut LeaderState,
     pub(crate) candidate: &'st mut CandidateState,
     pub(crate) pre_candidate: &'st mut CandidateState,
 }
 
-impl<SM> VoteHandler<'_, SM>
-where
-    SM: RaftStateMachine,
+impl VoteHandler<'_>
 {
     /// Validate and accept the input `vote` and send the result via `tx`.
     ///
@@ -140,11 +139,11 @@ where
         if vote.as_ref_vote() > self.state.vote_ref().as_ref_vote() {
             crate::ports::openraft::shims::tracing::info!("vote is changing from {} to {}", self.state.vote_ref(), vote);
 
-            self.state.vote.update(C::now(), leader_lease, vote.clone());
+            self.state.vote.update(crate::ports::openraft::shims::verus_glue::now(), leader_lease, vote.clone());
             self.state.accept_log_io(IOId::new(vote));
             self.output.push_command(Command::SaveVote { vote: vote.clone() });
         } else {
-            let now = C::now();
+            let now = crate::ports::openraft::shims::verus_glue::now();
             self.state.vote.touch(now, leader_lease);
             crate::ports::openraft::shims::tracing::debug!(
                 "vote does not change, just update lease, updated: {}; now: {}",
@@ -233,7 +232,7 @@ where
         // If the leader has not yet proposed any log, propose a blank log and initiate replication;
         // Otherwise, just initiate replication.
         if last_log_id.as_ref() < Some(&noop_log_id) {
-            self.leader_handler().leader_append_entries([<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);
+            self.leader_handler().leader_append_entries(vec![<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);
         } else {
             self.replication_handler().initiate_replication();
         }
@@ -243,7 +242,7 @@ where
     ///
     /// This node then becomes raft-follower or raft-learner.
     pub(crate) fn become_following(&mut self) {
-        debug_assert!(
+        crate::ports::openraft::shims::verus_glue::debug_assert!(
             self.state.vote_ref().to_leader_id().node_id() != &self.config.id
                 || !self.state.membership_state.effective().membership().is_voter(&self.config.id),
             "It must hold: vote is not mine, or I am not a voter(leader just left the cluster)"
@@ -267,15 +266,17 @@ where
         ServerStateHandler::new(self.config, self.state)
     }
 
-    pub(crate) fn replication_handler(&mut self) -> ReplicationHandler<'_, SM> {
+    pub(crate) fn replication_handler(&mut self) -> ReplicationHandler<'_> {
         let leader = self.leader.as_mut().unwrap();
 
         ReplicationHandler::new(self.config, leader, self.state, self.output)
     }
 
-    pub(crate) fn leader_handler(&mut self) -> LeaderHandler<'_, SM> {
+    pub(crate) fn leader_handler(&mut self) -> LeaderHandler<'_> {
         let leader = self.leader.as_mut().unwrap();
 
         LeaderHandler::new(self.config, leader, self.state, self.output)
     }
 }
+
+} // verus!

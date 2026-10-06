@@ -10,6 +10,9 @@ use std::fmt::Formatter;
 use crate::ports::openraft::LogId;
 use crate::ports::openraft::log_id::raft_log_id::RaftLogId;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
+use vstd::prelude::*;
+
+verus! {
 
 /// A reference to a log id, combining a reference to a committed leader ID and an index.
 /// Committed leader ID is the `term` in standard Raft.
@@ -45,6 +48,7 @@ where CLID: RaftCommittedLeaderId
     }
 }
 
+#[verifier::external]
 impl<CLID> Display for RefLogId<'_, CLID>
 where CLID: RaftCommittedLeaderId
 {
@@ -59,7 +63,7 @@ where CLID: RaftCommittedLeaderId
     type CommittedLeaderId = CLID;
 
     fn new(_leader_id: CLID, _index: u64) -> Self {
-        unreachable!("RefLogId does not own the leader id, so it cannot be created from it.")
+        crate::ports::openraft::shims::verus_glue::unreachable!("RefLogId does not own the leader id, so it cannot be created from it.")
     }
 
     fn committed_leader_id(&self) -> &CLID {
@@ -70,3 +74,5 @@ where CLID: RaftCommittedLeaderId
         self.index
     }
 }
+
+} // verus!

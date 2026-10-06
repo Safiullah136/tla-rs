@@ -8,6 +8,9 @@ use std::collections::BTreeSet;
 
 use crate::ports::openraft::quorum_set::quorum::QuorumBridge;
 use crate::ports::openraft::quorum_set::quorum::QuorumIntersection;
+use vstd::prelude::*;
+
+verus! {
 
 /// Two joint configs are treated as having quorum intersection when they share at least one
 /// config: every quorum of one then intersects every quorum of the other. Sharing a config is
@@ -57,3 +60,5 @@ where ID: Ord + Clone
         }
     }
 }
+
+} // verus!

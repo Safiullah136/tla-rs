@@ -11,24 +11,23 @@ use crate::ports::openraft::config::Config;
 use crate::ports::openraft::engine::Command;
 use crate::ports::openraft::engine::engine_output::EngineOutput;
 use crate::ports::openraft::storage::RaftStateMachine;
+use vstd::prelude::*;
+
+verus! {
 
 /// Scheduler for reorganizing commands to improve I/O performance.
 ///
 /// This scheduler optimizes the command queue by batching related operations together,
 /// reducing the number of I/O operations and improving throughput.
-pub(crate) struct CommandScheduler<'a, SM = ()>
-where
-    SM: RaftStateMachine,
+pub(crate) struct CommandScheduler<'a>
 {
-    config: &'a Config,
-    output: &'a mut EngineOutput<SM>,
+    pub(crate) config: &'a Config,
+    pub(crate) output: &'a mut EngineOutput,
 }
 
-impl<'a, SM> CommandScheduler<'a, SM>
-where
-    SM: RaftStateMachine,
+impl<'a> CommandScheduler<'a>
 {
-    pub(crate) fn new(config: &'a Config, output: &'a mut EngineOutput<SM>) -> Self {
+    pub(crate) fn new(config: &'a Config, output: &'a mut EngineOutput) -> Self {
         Self { config, output }
     }
 
@@ -69,7 +68,9 @@ where
                     entries: next_entries,
                 } if next_vote == committed_vote && entries.len() as u64 + next_entries.len() as u64 <= max_entries => {
                     n += 1;
-                    entries.extend(next_entries);
+                    for entry in next_entries.into_iter() {
+                        entries.push(entry);
+                    }
                 }
                 _ => {
                     commands.push_front(next);
@@ -124,7 +125,7 @@ mod tests {
         let mut output: EngineOutput = EngineOutput::new(8);
         let mut scheduler = CommandScheduler::new(&config, &mut output);
         scheduler.merge_front_append_entries();
-        assert!(output.commands.is_empty());
+        crate::ports::openraft::shims::verus_glue::assert!(output.commands.is_empty());
     }
 
     #[test]
@@ -137,7 +138,7 @@ mod tests {
         });
         let mut scheduler = CommandScheduler::new(&config, &mut output);
         scheduler.merge_front_append_entries();
-        assert_eq!(output.commands.len(), 1);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(output.commands.len(), 1);
     }
 
     #[test]
@@ -151,7 +152,7 @@ mod tests {
         });
         let mut scheduler = CommandScheduler::new(&config, &mut output);
         scheduler.merge_front_append_entries();
-        assert_eq!(output.commands.len(), 2);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(output.commands.len(), 2);
     }
 
     #[test]
@@ -174,11 +175,11 @@ mod tests {
         let mut scheduler = CommandScheduler::new(&config, &mut output);
         scheduler.merge_front_append_entries();
 
-        assert_eq!(output.commands.len(), 1);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(output.commands.len(), 1);
         if let Command::AppendEntries { entries, .. } = &output.commands[0] {
-            assert_eq!(entries.len(), 3);
+            crate::ports::openraft::shims::verus_glue::assert_eq!(entries.len(), 3);
         } else {
-            panic!("Expected AppendEntries");
+            crate::ports::openraft::shims::verus_glue::panic!("Expected AppendEntries");
         }
     }
 
@@ -198,7 +199,7 @@ mod tests {
         let mut scheduler = CommandScheduler::new(&config, &mut output);
         scheduler.merge_front_append_entries();
 
-        assert_eq!(output.commands.len(), 2);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(output.commands.len(), 2);
     }
 
     #[test]
@@ -223,11 +224,11 @@ mod tests {
         scheduler.merge_front_append_entries();
 
         // First two AppendEntries merged, SaveVote and last AppendEntries remain
-        assert_eq!(output.commands.len(), 3);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(output.commands.len(), 3);
         if let Command::AppendEntries { entries, .. } = &output.commands[0] {
-            assert_eq!(entries.len(), 2);
+            crate::ports::openraft::shims::verus_glue::assert_eq!(entries.len(), 2);
         } else {
-            panic!("Expected AppendEntries");
+            crate::ports::openraft::shims::verus_glue::panic!("Expected AppendEntries");
         }
     }
 
@@ -253,11 +254,13 @@ mod tests {
         scheduler.merge_front_append_entries();
 
         // First two merged (3 entries), third remains separate
-        assert_eq!(output.commands.len(), 2);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(output.commands.len(), 2);
         if let Command::AppendEntries { entries, .. } = &output.commands[0] {
-            assert_eq!(entries.len(), 3);
+            crate::ports::openraft::shims::verus_glue::assert_eq!(entries.len(), 3);
         } else {
-            panic!("Expected AppendEntries");
+            crate::ports::openraft::shims::verus_glue::panic!("Expected AppendEntries");
         }
     }
 }
+
+} // verus!

@@ -6,6 +6,9 @@
 
 
 use crate::ports::openraft::node::NodeId;
+use vstd::prelude::*;
+
+verus! {
 
 /// The proposed membership changes the `Node` of a node id that the cluster already knows.
 ///
@@ -25,9 +28,12 @@ where NID: NodeId
     pub node_id: NID,
 }
 
+} // verus!
+
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
+#[verifier::external]
 impl<NID> std::fmt::Display for NodeMetadataChanged<NID>
 where NID: NodeId
 {

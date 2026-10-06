@@ -11,9 +11,14 @@ use crate::ports::openraft::proposer::Candidate;
 use crate::ports::openraft::proposer::Leader;
 use crate::ports::openraft::type_config::alias::NodeIdOf;
 use crate::ports::openraft::type_config::alias::NodeOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// The quorum set type used by `Leader`.
 pub(crate) type LeaderQuorumSet = Arc<Membership<NodeIdOf, NodeOf>>;
 
 pub(crate) type LeaderState = Option<Box<Leader<LeaderQuorumSet>>>;
 pub(crate) type CandidateState = Option<Candidate<LeaderQuorumSet>>;
+
+} // verus!

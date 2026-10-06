@@ -22,6 +22,9 @@ use crate::ports::openraft::type_config::alias::VoteOf;
 use crate::ports::openraft::vote::RaftVote;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 use crate::ports::openraft::vote::ref_vote::RefVote;
+use vstd::prelude::*;
+
+verus! {
 
 /// Uniquely identifies a monotonic increasing I/O operation to [`RaftLogStorage`].
 ///
@@ -48,6 +51,7 @@ pub(crate) enum IOId
     Log(LogIOId),
 }
 
+#[verifier::external]
 impl fmt::Display for IOId
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -159,6 +163,7 @@ impl IOId
     }
 
     /// Return the `subject` of this io operation, such as `Log` or `Vote`.
+    #[verifier::external]
     pub(crate) fn subject(&self) -> ErrorSubject {
         match self {
             Self::Vote(_vote) => ErrorSubject::Vote,
@@ -173,7 +178,10 @@ impl IOId
     }
 
     /// Return the `verb` of this io operation, such as `Write` or `Read`.
+    #[verifier::external]
     pub(crate) fn verb(&self) -> ErrorVerb {
         ErrorVerb::Write
     }
 }
+
+} // verus!

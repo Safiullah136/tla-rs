@@ -50,3 +50,8 @@ pub use self::leader_id::leader_id_adv;
 pub use self::leader_id::leader_id_cmp::LeaderIdCompare;
 pub use self::leader_id::leader_id_std;
 pub use self::vote::Vote;
+use vstd::prelude::*;
+
+verus! {
+
+} // verus!

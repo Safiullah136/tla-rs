@@ -11,6 +11,9 @@ use crate::ports::openraft::shims::display_more::DisplayOptionExt;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::log_id_range::LogIdRange;
 use crate::ports::openraft::type_config::alias::LogIdOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// The payload specifying which logs to replicate.
 #[derive(PartialEq, Eq, Clone, Debug)]
@@ -29,6 +32,7 @@ pub(crate) enum Payload
     LogsSince { prev: Option<LogIdOf> },
 }
 
+#[verifier::external]
 impl fmt::Display for Payload
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -89,11 +93,11 @@ mod tests {
         let payload = Payload::Probe { log_id_range: range };
 
         let updated = payload.update_sent(range.prev);
-        assert_eq!(None, updated);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(None, updated);
 
         let payload = Payload::Probe { log_id_range: range };
         let updated = payload.update_sent(Some(log_id(1, 1, 53)));
-        assert_eq!(None, updated);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(None, updated);
     }
 
     #[test]
@@ -102,11 +106,11 @@ mod tests {
         let payload = Payload::Probe { log_id_range: range };
 
         let updated = payload.update_matching(Some(log_id(1, 1, 51)));
-        assert_eq!(Some(Payload::Probe { log_id_range: range }), updated);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(Payload::Probe { log_id_range: range }), updated);
 
         let payload = updated.unwrap();
         let updated = payload.update_matching(range.prev);
-        assert_eq!(None, updated);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(None, updated);
     }
 
     #[test]
@@ -115,7 +119,7 @@ mod tests {
         let payload = Payload::Probe { log_id_range: range };
 
         let updated = payload.update_matching(None);
-        assert_eq!(None, updated);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(None, updated);
     }
 
     #[test]
@@ -125,11 +129,11 @@ mod tests {
         let payload = Payload::Probe { log_id_range: range };
 
         let updated = payload.update_sent(matching);
-        assert_eq!(None, updated);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(None, updated);
 
         let payload = Payload::Probe { log_id_range: range };
         let updated = payload.update_matching(matching);
-        assert_eq!(None, updated);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(None, updated);
     }
 
     #[test]
@@ -139,6 +143,8 @@ mod tests {
         let pipeline = Payload::<UTConfig>::LogsSince { prev };
 
         let updated = pipeline.update_matching(matching);
-        assert_eq!(Some(Payload::LogsSince { prev: matching }), updated);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(Payload::LogsSince { prev: matching }), updated);
     }
 }
+
+} // verus!

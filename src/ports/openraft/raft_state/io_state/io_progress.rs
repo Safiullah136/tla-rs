@@ -10,6 +10,9 @@ use std::fmt;
 use crate::ports::openraft::shims::display_more::DisplayOptionExt;
 use crate::ports::openraft::shims::validit::Validate;
 use crate::ports::openraft::shims::validit::less_equal;
+use vstd::prelude::*;
+
+verus! {
 
 /// Tracks the progress of I/O operations through three stages: accepted, submitted, and flushed.
 ///
@@ -29,22 +32,23 @@ where T: PartialOrd + fmt::Debug
     /// The highest I/O operation accepted by RaftCore for execution.
     ///
     /// An accepted I/O will eventually be submitted and flushed.
-    accepted: Option<T>,
+    pub(crate) accepted: Option<T>,
 
     /// The highest I/O operation submitted to the storage layer.
     ///
     /// Set before submitting an I/O in RaftCore. Within the same task, seeing this
     /// set to `v` guarantees I/O `v` has been submitted; no such guarantee exists
     /// for other tasks due to potential reordering.
-    submitted: Option<T>,
+    pub(crate) submitted: Option<T>,
 
     /// The highest I/O operation confirmed as durably persisted.
-    flushed: Option<T>,
+    pub(crate) flushed: Option<T>,
 
-    id: String,
-    name: &'static str,
+    pub(crate) id: String,
+    pub(crate) name: &'static str,
 }
 
+#[verifier::external]
 impl<T> Validate for IOProgress<T>
 where T: PartialOrd + fmt::Debug
 {
@@ -55,6 +59,7 @@ where T: PartialOrd + fmt::Debug
     }
 }
 
+#[verifier::external]
 impl<T> fmt::Display for IOProgress<T>
 where
     T: PartialOrd + fmt::Debug,
@@ -81,19 +86,19 @@ where
     /// Create a new IOProgress with all cursors synchronized to the same value.
     ///
     /// Used for initialization or snapshot installation to align all IO tracking.
-    pub(crate) fn new_synchronized(v: Option<T>, id: impl ToString, name: &'static str) -> Self
+    pub(crate) fn new_synchronized(v: Option<T>, id: String, name: &'static str) -> Self
     where T: Clone {
         Self {
             accepted: v.clone(),
             submitted: v.clone(),
             flushed: v.clone(),
-            id: id.to_string(),
+            id,
             name,
         }
     }
 
-    pub(crate) fn set_id(&mut self, id: impl ToString) {
-        self.id = id.to_string();
+    pub(crate) fn set_id(&mut self, id: String) {
+        self.id = id;
     }
 
     /// Update the `accept` cursor of the I/O progress.
@@ -129,7 +134,7 @@ where
     /// `stage` names the cursor in the assertion message, e.g. `"accepted"`.
     fn advance(cursor: &mut Option<T>, stage: &str, new_value: T) {
         if cfg!(debug_assertions) {
-            assert!(
+            crate::ports::openraft::shims::verus_glue::assert!(
                 cursor.as_ref().is_none_or(|current| current <= &new_value),
                 "expect {}:{} < new_{}:{}",
                 stage,
@@ -211,13 +216,13 @@ mod tests {
 
         // Monotonic updates should work
         progress.accept(11);
-        assert_eq!(Some(&11), progress.accepted());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&11), progress.accepted());
 
         progress.submit(11);
-        assert_eq!(Some(&11), progress.submitted());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&11), progress.submitted());
 
         progress.try_flush(11);
-        assert_eq!(Some(&11), progress.flushed());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&11), progress.flushed());
     }
 
     #[test]
@@ -244,26 +249,26 @@ mod tests {
 
         // Flush uses conditional update logic
         progress.try_flush(11);
-        assert_eq!(Some(&11), progress.flushed());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&11), progress.flushed());
 
         // Out-of-order flush is ignored
         progress.try_flush(7);
-        assert_eq!(Some(&11), progress.flushed()); // Remains 11, doesn't revert to 7
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&11), progress.flushed()); // Remains 11, doesn't revert to 7
     }
 
     #[test]
     fn test_try_update_all() {
         let mut progress = IOProgress::new_synchronized(Some(10), 1, "test");
         progress.try_update_all(15);
-        assert_eq!(Some(&15), progress.accepted());
-        assert_eq!(Some(&15), progress.submitted());
-        assert_eq!(Some(&15), progress.flushed());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.accepted());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.submitted());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.flushed());
 
         // Try update with smaller value - should not update
         progress.try_update_all(12);
-        assert_eq!(Some(&15), progress.accepted());
-        assert_eq!(Some(&15), progress.submitted());
-        assert_eq!(Some(&15), progress.flushed());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.accepted());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.submitted());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.flushed());
     }
 
     #[test]
@@ -272,19 +277,19 @@ mod tests {
 
         // Update with greater value - should update
         progress.try_accept(15);
-        assert_eq!(Some(&15), progress.accepted());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.accepted());
 
         // Update with smaller value - should not update
         progress.try_accept(12);
-        assert_eq!(Some(&15), progress.accepted());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.accepted());
 
         // Update with equal value - should not update
         progress.try_accept(15);
-        assert_eq!(Some(&15), progress.accepted());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.accepted());
 
         // Update with greater value again - should update
         progress.try_accept(20);
-        assert_eq!(Some(&20), progress.accepted());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&20), progress.accepted());
     }
 
     #[test]
@@ -293,19 +298,19 @@ mod tests {
 
         // Update with greater value - should update
         progress.try_submit(15);
-        assert_eq!(Some(&15), progress.submitted());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.submitted());
 
         // Update with smaller value - should not update
         progress.try_submit(12);
-        assert_eq!(Some(&15), progress.submitted());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.submitted());
 
         // Update with equal value - should not update
         progress.try_submit(15);
-        assert_eq!(Some(&15), progress.submitted());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.submitted());
 
         // Update with greater value again - should update
         progress.try_submit(20);
-        assert_eq!(Some(&20), progress.submitted());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&20), progress.submitted());
     }
 
     #[test]
@@ -314,18 +319,20 @@ mod tests {
 
         // Update with greater value - should update
         progress.try_flush(15);
-        assert_eq!(Some(&15), progress.flushed());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.flushed());
 
         // Update with smaller value - should not update
         progress.try_flush(12);
-        assert_eq!(Some(&15), progress.flushed());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.flushed());
 
         // Update with equal value - should not update
         progress.try_flush(15);
-        assert_eq!(Some(&15), progress.flushed());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.flushed());
 
         // Update with greater value again - should update
         progress.try_flush(20);
-        assert_eq!(Some(&20), progress.flushed());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&20), progress.flushed());
     }
 }
+
+} // verus!

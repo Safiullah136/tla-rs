@@ -16,6 +16,9 @@ use crate::ports::openraft::engine::EngineOutput;
 use crate::ports::openraft::raft_state::LogStateReader;
 use crate::ports::openraft::storage::RaftStateMachine;
 use crate::ports::openraft::type_config::alias::SnapshotMetaOf;
+use vstd::prelude::*;
+
+verus! {
 
 #[cfg(test)]
 mod trigger_snapshot_test;
@@ -23,19 +26,15 @@ mod trigger_snapshot_test;
 mod update_snapshot_test;
 
 /// Handle raft vote related operations
-pub(crate) struct SnapshotHandler<'st, 'out, SM = ()>
-where
-    SM: RaftStateMachine,
+pub(crate) struct SnapshotHandler<'st, 'out>
 {
     pub(crate) state: &'st mut RaftState,
-    pub(crate) output: &'out mut EngineOutput<SM>,
+    pub(crate) output: &'out mut EngineOutput,
 }
 
-impl<'st, 'out, SM> SnapshotHandler<'st, 'out, SM>
-where
-    SM: RaftStateMachine,
+impl<'st, 'out> SnapshotHandler<'st, 'out>
 {
-    pub(crate) fn new(state: &'st mut RaftState, output: &'out mut EngineOutput<SM>) -> Self {
+    pub(crate) fn new(state: &'st mut RaftState, output: &'out mut EngineOutput) -> Self {
         Self { state, output }
     }
 
@@ -79,3 +78,5 @@ where
         true
     }
 }
+
+} // verus!

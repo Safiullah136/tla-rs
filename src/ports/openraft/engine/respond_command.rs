@@ -6,6 +6,9 @@
 
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::engine::Respond;
+use vstd::prelude::*;
+
+verus! {
 
 /// A respond waiting for an IO condition to be satisfied.
 ///
@@ -14,8 +17,8 @@ use crate::ports::openraft::engine::Respond;
 pub(crate) struct PendingRespond<V>
 {
     /// The expected progress value that must be reached before sending the respond.
-    wait_for: V,
-    respond: Respond,
+    pub(crate) wait_for: V,
+    pub(crate) respond: Respond,
 }
 
 impl<V> PendingRespond<V>
@@ -32,3 +35,5 @@ impl<V> PendingRespond<V>
         self.respond
     }
 }
+
+} // verus!

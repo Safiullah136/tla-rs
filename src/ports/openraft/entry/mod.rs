@@ -45,3 +45,8 @@ pub use entry::Entry;
 pub use payload::EntryPayload;
 pub use raft_entry::RaftEntry;
 pub use raft_payload::RaftPayload;
+use vstd::prelude::*;
+
+verus! {
+
+} // verus!

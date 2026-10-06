@@ -11,6 +11,9 @@ use std::fmt;
 use crate::ports::openraft::NodeId;
 use crate::ports::openraft::vote::RaftLeaderId;
 use crate::ports::openraft::vote::RaftTerm;
+use vstd::prelude::*;
+
+verus! {
 
 /// ID of a `leader`, allowing multiple leaders per term.
 ///
@@ -31,6 +34,7 @@ where
     pub node_id: NID,
 }
 
+#[verifier::external]
 impl<Term, NID> fmt::Display for LeaderId<Term, NID>
 where
     Term: RaftTerm,
@@ -93,10 +97,10 @@ mod tests {
 
         let c = LeaderId::<u64, u64>::new_committed(5, 10);
         let s = serde_json::to_string(&c)?;
-        assert_eq!(r#"{"term":5,"node_id":10}"#, s);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(r#"{"term":5,"node_id":10}"#, s);
 
         let c2: LeaderId<u64, u64> = serde_json::from_str(&s)?;
-        assert_eq!(LeaderId::<u64, u64>::new_committed(5, 10), c2);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(LeaderId::<u64, u64>::new_committed(5, 10), c2);
 
         Ok(())
     }
@@ -107,18 +111,20 @@ mod tests {
         let lid = |term, node_id| LeaderId::<u64, u64>::new(term, node_id);
 
         // Compare term first
-        assert!(lid(2, 2) > lid(1, 2));
-        assert!(lid(1, 2) < lid(2, 2));
+        crate::ports::openraft::shims::verus_glue::assert!(lid(2, 2) > lid(1, 2));
+        crate::ports::openraft::shims::verus_glue::assert!(lid(1, 2) < lid(2, 2));
 
         // Equal term
-        assert!(lid(2, 2) > lid(2, 1));
-        assert!(lid(2, 1) < lid(2, 2));
+        crate::ports::openraft::shims::verus_glue::assert!(lid(2, 2) > lid(2, 1));
+        crate::ports::openraft::shims::verus_glue::assert!(lid(2, 1) < lid(2, 2));
 
         // Equal term, node_id
-        assert!(lid(2, 2) == lid(2, 2));
-        assert!(lid(2, 2) >= lid(2, 2));
-        assert!(lid(2, 2) <= lid(2, 2));
+        crate::ports::openraft::shims::verus_glue::assert!(lid(2, 2) == lid(2, 2));
+        crate::ports::openraft::shims::verus_glue::assert!(lid(2, 2) >= lid(2, 2));
+        crate::ports::openraft::shims::verus_glue::assert!(lid(2, 2) <= lid(2, 2));
 
         Ok(())
     }
 }
+
+} // verus!

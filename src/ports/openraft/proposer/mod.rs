@@ -15,3 +15,8 @@ pub(crate) use leader::Leader;
 pub(crate) use leader_state::CandidateState;
 pub(crate) use leader_state::LeaderQuorumSet;
 pub(crate) use leader_state::LeaderState;
+use vstd::prelude::*;
+
+verus! {
+
+} // verus!

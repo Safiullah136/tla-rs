@@ -15,6 +15,9 @@ use crate::ports::openraft::entry::RaftEntry;
 use crate::ports::openraft::log_id_range::LogIdRange;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::type_config::alias::VoteOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// An RPC sent by a cluster leader to replicate log entries (§5.3), and as a heartbeat (§5.2).
 ///
@@ -45,6 +48,7 @@ pub struct AppendEntriesRequest {
     pub leader_commit: Option<LogIdOf>,
 }
 
+#[verifier::external]
 impl fmt::Debug for AppendEntriesRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AppendEntriesRequest")
@@ -56,6 +60,7 @@ impl fmt::Debug for AppendEntriesRequest {
     }
 }
 
+#[verifier::external]
 impl fmt::Display for AppendEntriesRequest
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -107,24 +112,26 @@ mod tests {
 
     #[test]
     fn test_last_log_id() {
-        assert_eq!(req(None, vec![]).last_log_id(), None);
-        assert_eq!(req(Some(5), vec![]).last_log_id(), Some(log_id(1, 1, 5)));
-        assert_eq!(req(None, vec![1, 2]).last_log_id(), Some(log_id(1, 1, 2)));
-        assert_eq!(req(Some(5), vec![6, 7]).last_log_id(), Some(log_id(1, 1, 7)));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(req(None, vec![]).last_log_id(), None);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(req(Some(5), vec![]).last_log_id(), Some(log_id(1, 1, 5)));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(req(None, vec![1, 2]).last_log_id(), Some(log_id(1, 1, 2)));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(req(Some(5), vec![6, 7]).last_log_id(), Some(log_id(1, 1, 7)));
     }
 
     #[test]
     fn test_log_id_range() {
         let r = req(None, vec![]).log_id_range();
-        assert_eq!((r.prev, r.last), (None, None));
+        crate::ports::openraft::shims::verus_glue::assert_eq!((r.prev, r.last), (None, None));
 
         let r = req(Some(5), vec![]).log_id_range();
-        assert_eq!((r.prev, r.last), (Some(log_id(1, 1, 5)), Some(log_id(1, 1, 5))));
+        crate::ports::openraft::shims::verus_glue::assert_eq!((r.prev, r.last), (Some(log_id(1, 1, 5)), Some(log_id(1, 1, 5))));
 
         let r = req(None, vec![1, 2]).log_id_range();
-        assert_eq!((r.prev, r.last), (None, Some(log_id(1, 1, 2))));
+        crate::ports::openraft::shims::verus_glue::assert_eq!((r.prev, r.last), (None, Some(log_id(1, 1, 2))));
 
         let r = req(Some(5), vec![6, 7]).log_id_range();
-        assert_eq!((r.prev, r.last), (Some(log_id(1, 1, 5)), Some(log_id(1, 1, 7))));
+        crate::ports::openraft::shims::verus_glue::assert_eq!((r.prev, r.last), (Some(log_id(1, 1, 5)), Some(log_id(1, 1, 7))));
     }
 }
+
+} // verus!

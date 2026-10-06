@@ -9,6 +9,9 @@ use std::fmt;
 
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::progress::entry::ProgressEntry;
+use vstd::prelude::*;
+
+verus! {
 
 /// Replication progress state for a single target node.
 #[derive(Debug)]
@@ -24,9 +27,12 @@ pub(crate) struct TargetProgress {
     pub(crate) progress: ProgressEntry,
 }
 
+#[verifier::external]
 impl fmt::Display for TargetProgress
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "TargetProgress({}={})", self.target, self.progress)
     }
 }
+
+} // verus!

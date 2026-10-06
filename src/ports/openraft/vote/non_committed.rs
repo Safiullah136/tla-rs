@@ -11,6 +11,9 @@ use crate::ports::openraft::vote::RaftVote;
 use crate::ports::openraft::vote::Vote;
 use crate::ports::openraft::vote::leader_id::raft_leader_id::RaftLeaderIdExt;
 use crate::ports::openraft::vote::ref_vote::RefVote;
+use vstd::prelude::*;
+
+verus! {
 
 /// Represents a non-committed Vote that has **NOT** been granted by a quorum.
 ///
@@ -22,7 +25,7 @@ use crate::ports::openraft::vote::ref_vote::RefVote;
 pub(crate) struct UncommittedVote<LID>
 where LID: RaftLeaderId
 {
-    leader_id: LID,
+    pub(crate) leader_id: LID,
 }
 
 impl<LID> Default for UncommittedVote<LID>
@@ -72,6 +75,7 @@ where LID: RaftLeaderId
     }
 }
 
+#[verifier::external]
 impl<LID> fmt::Display for UncommittedVote<LID>
 where LID: RaftLeaderId
 {
@@ -80,3 +84,5 @@ where LID: RaftLeaderId
         ref_vote.fmt(f)
     }
 }
+
+} // verus!

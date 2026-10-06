@@ -28,6 +28,9 @@ use crate::ports::openraft::type_config::alias::BatchOf;
 use crate::ports::openraft::type_config::alias::CommittedLeaderIdOf;
 use crate::ports::openraft::type_config::alias::InstantOf;
 use crate::ports::openraft::type_config::alias::PayloadOf;
+use vstd::prelude::*;
+
+verus! {
 
 #[cfg(test)]
 mod append_entries_test;
@@ -43,25 +46,21 @@ mod transfer_leader_test;
 /// - Append new logs;
 /// - Change membership;
 /// - etc.
-pub(crate) struct LeaderHandler<'x, SM = ()>
-where
-    SM: RaftStateMachine,
+pub(crate) struct LeaderHandler<'x>
 {
     pub(crate) config: &'x mut EngineConfig,
     pub(crate) leader: &'x mut Leader<LeaderQuorumSet>,
     pub(crate) state: &'x mut RaftState,
-    pub(crate) output: &'x mut EngineOutput<SM>,
+    pub(crate) output: &'x mut EngineOutput,
 }
 
-impl<'x, SM> LeaderHandler<'x, SM>
-where
-    SM: RaftStateMachine,
+impl<'x> LeaderHandler<'x>
 {
     pub(crate) fn new(
         config: &'x mut EngineConfig,
         leader: &'x mut Leader<LeaderQuorumSet>,
         state: &'x mut RaftState,
-        output: &'x mut EngineOutput<SM>,
+        output: &'x mut EngineOutput,
     ) -> Self {
         Self {
             config,
@@ -85,29 +84,30 @@ where
     /// committed.
     ///
     /// TODO(xp): if vote indicates this node is not the leader, refuse append
-    pub(crate) fn leader_append_entries<I>(&mut self, payloads: I) -> Option<LeaderLogIds<CommittedLeaderIdOf>>
-    where I: IntoIterator<Item = PayloadOf> + AsRef<[PayloadOf]> {
-        let log_ids = self.leader.assign_log_ids(payloads.as_ref().len())?;
+    pub(crate) fn leader_append_entries(&mut self, payloads: Vec<PayloadOf>) -> Option<LeaderLogIds<CommittedLeaderIdOf>> {
+        let log_ids = self.leader.assign_log_ids(payloads.len())?;
 
         self.state.extend_log_ids_from_same_leader(log_ids.clone());
 
         let mut membership_entry = None;
-        let entries: BatchOf<_> = payloads
-            .into_iter()
-            .zip(log_ids.clone())
-            .map(|(payload, log_id)| {
-                crate::ports::openraft::shims::tracing::debug!("assign log id: {}", log_id);
-                let entry = <C as crate::ports::openraft::RaftTypeConfig>::Entry::new(log_id, payload);
-                if let Some(m) = entry.get_membership() {
-                    debug_assert!(
-                        membership_entry.is_none(),
-                        "only one membership entry is allowed in a batch"
-                    );
-                    membership_entry = Some((entry.log_id(), m));
-                }
-                entry
-            })
-            .collect();
+        let mut entries: BatchOf<<C as crate::ports::openraft::RaftTypeConfig>::Entry> = Vec::new();
+        let mut log_id_it = log_ids.clone().into_iter();
+        for payload in payloads.into_iter() {
+            let log_id = match log_id_it.next() {
+                Some(log_id) => log_id,
+                None => break,
+            };
+            crate::ports::openraft::shims::tracing::debug!("assign log id: {}", log_id);
+            let entry = <C as crate::ports::openraft::RaftTypeConfig>::Entry::new(log_id, payload);
+            if let Some(m) = entry.get_membership() {
+                crate::ports::openraft::shims::verus_glue::debug_assert!(
+                    membership_entry.is_none(),
+                    "only one membership entry is allowed in a batch"
+                );
+                membership_entry = Some((entry.log_id(), m));
+            }
+            entries.push(entry);
+        }
 
         self.state.accept_log_io(IOId::new_log_io(
             self.leader.committed_vote.clone(),
@@ -136,7 +136,7 @@ where
     }
 
     pub(crate) fn send_heartbeat(&mut self, bypass_min_interval: bool) -> bool {
-        if !self.heartbeat_is_allowed(C::now()) {
+        if !self.heartbeat_is_allowed(crate::ports::openraft::shims::verus_glue::now()) {
             return false;
         }
 
@@ -162,7 +162,7 @@ where
             return true;
         }
 
-        debug_assert!(!period.is_zero());
+        crate::ports::openraft::shims::verus_glue::debug_assert!(!period.is_zero());
         let elapsed = age - leader_lease;
         let slot = elapsed.as_nanos() / period.as_nanos();
         slot % 2 == 1
@@ -175,7 +175,7 @@ where
 
         let quorum_acked_at = self.leader.last_quorum_acked_time();
         let activity_at = quorum_acked_at.or(self.state.vote_last_modified())?;
-        Some(now.saturating_duration_since(activity_at))
+        Some(crate::ports::openraft::shims::verus_glue::saturating_duration_since(now, activity_at))
     }
 
     /// Get the log id for a linearizable read.
@@ -207,7 +207,9 @@ where
         ReplicationSessionId::new(committed_vote, membership_log_id.clone())
     }
 
-    pub(crate) fn replication_handler(&mut self) -> ReplicationHandler<'_, SM> {
+    pub(crate) fn replication_handler(&mut self) -> ReplicationHandler<'_> {
         ReplicationHandler::new(self.config, self.leader, self.state, self.output)
     }
 }
+
+} // verus!

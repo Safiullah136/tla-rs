@@ -62,7 +62,6 @@ openraft:log_id/raft_log_id_ext.rs
 openraft:log_id/raft_log_id.rs
 openraft:log_id_range.rs
 openraft:log_id/ref_log_id.rs
-openraft:log_id/std_log_id.rs
 openraft:membership/into_nodes.rs
 openraft:membership/membership_impl_quorum_set.rs
 openraft:membership/membership.rs

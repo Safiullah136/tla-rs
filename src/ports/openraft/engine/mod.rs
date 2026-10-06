@@ -82,3 +82,8 @@ pub(crate) use engine_impl::Engine;
 pub(crate) use engine_output::EngineOutput;
 pub use log_id_list::LogIdList;
 pub(crate) use replication_progress::TargetProgress;
+use vstd::prelude::*;
+
+verus! {
+
+} // verus!

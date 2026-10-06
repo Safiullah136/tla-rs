@@ -36,11 +36,12 @@ use crate::ports::openraft::type_config::alias::CommittedVoteOf;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::type_config::alias::OneshotSenderOf;
 use crate::ports::openraft::type_config::alias::VoteOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// Commands to send to `RaftRuntime` to execute, to update the application state.
-pub(crate) enum Command<SM = ()>
-where
-    SM: RaftStateMachine,
+pub(crate) enum Command
 {
     /// No actual IO is submitted but need to update io progress.
     ///
@@ -165,7 +166,7 @@ where
     ///
     /// The runtime(`RaftCore`) will just forward this command to [`sm::worker::Worker`].
     /// The response will be sent back in a `RaftMsg::StateMachine` message to `RaftCore`.
-    StateMachine { command: sm::Command<SM> },
+    StateMachine { command: sm::Command },
 
     /// Send result to caller
     Respond {
@@ -174,18 +175,16 @@ where
     },
 }
 
-impl<SM> Debug for Command<SM>
-where
-    SM: RaftStateMachine,
+#[verifier::external]
+impl Debug for Command
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
     }
 }
 
-impl<SM> fmt::Display for Command<SM>
-where
-    SM: RaftStateMachine,
+#[verifier::external]
+impl fmt::Display for Command
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -261,19 +260,16 @@ where
     }
 }
 
-impl<SM> From<sm::Command<SM>> for Command<SM>
-where
-    SM: RaftStateMachine,
+impl From<sm::Command> for Command
 {
-    fn from(cmd: sm::Command<SM>) -> Self {
+    fn from(cmd: sm::Command) -> Self {
         Self::StateMachine { command: cmd }
     }
 }
 
 /// For unit testing
-impl<SM> PartialEq for Command<SM>
+impl PartialEq for Command
 where
-    SM: RaftStateMachine,
     <C as crate::ports::openraft::RaftTypeConfig>::Entry: PartialEq,
     BatchOf<<C as crate::ports::openraft::RaftTypeConfig>::Entry>: PartialEq,
 {
@@ -325,9 +321,7 @@ where
     }
 }
 
-impl<SM> Command<SM>
-where
-    SM: RaftStateMachine,
+impl Command
 {
     #[allow(dead_code)]
     #[rustfmt::skip]
@@ -438,6 +432,7 @@ pub(crate) enum Condition
     Snapshot { log_id: LogIdOf },
 }
 
+#[verifier::external]
 impl fmt::Display for Condition
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -497,6 +492,7 @@ pub(crate) enum Respond
     Initialize(ValueSender<Result<(), InitializeError>>),
 }
 
+#[verifier::external]
 impl fmt::Display for Respond
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -536,10 +532,11 @@ pub(crate) struct ValueSender<T>
 where
     T: Debug + PartialEq + Eq + OptionalSend,
 {
-    value: T,
-    tx: OneshotSenderOf<T>,
+    pub(crate) value: T,
+    pub(crate) tx: OneshotSenderOf<T>,
 }
 
+#[verifier::external]
 impl<T> Debug for ValueSender<T>
 where
     T: Debug + PartialEq + Eq + OptionalSend,
@@ -580,6 +577,8 @@ where
         self.tx.send(self.value).ok();
     }
 }
+
+} // verus!
 
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.

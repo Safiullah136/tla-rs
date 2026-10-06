@@ -12,6 +12,9 @@ use crate::ports::openraft::shims::display_more::DisplayOptionExt;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::type_config::alias::LeaderIdOf;
 use crate::ports::openraft::type_config::alias::VoteOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// Error indicating that the established leader has changed.
 ///
@@ -27,6 +30,7 @@ pub struct LeaderChanged
     pub current_vote: Option<VoteOf>,
 }
 
+#[verifier::external]
 impl fmt::Display for LeaderChanged
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -49,6 +53,8 @@ impl LeaderChanged
         }
     }
 }
+
+} // verus!
 
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.

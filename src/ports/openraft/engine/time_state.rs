@@ -5,6 +5,9 @@
 //! scripts/port_diff_openraft.sh.
 
 use std::time::Duration;
+use vstd::prelude::*;
+
+verus! {
 
 #[derive(Clone, Debug)]
 #[derive(PartialEq, Eq)]
@@ -44,3 +47,5 @@ impl Default for Config {
         }
     }
 }
+
+} // verus!

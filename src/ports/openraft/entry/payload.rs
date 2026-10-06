@@ -14,6 +14,9 @@ use crate::ports::openraft::AppData;
 use crate::ports::openraft::Membership;
 use crate::ports::openraft::node::Node;
 use crate::ports::openraft::node::NodeId;
+use vstd::prelude::*;
+
+verus! {
 
 /// Log entry payload variants.
 #[derive(PartialEq)]
@@ -49,6 +52,7 @@ where
     }
 }
 
+#[verifier::external]
 impl<D, NID, N> fmt::Debug for EntryPayload<D, NID, N>
 where
     D: AppData,
@@ -68,6 +72,7 @@ where
     }
 }
 
+#[verifier::external]
 impl<D, NID, N> fmt::Display for EntryPayload<D, NID, N>
 where
     D: AppData,
@@ -143,14 +148,14 @@ mod tests {
     #[test]
     fn test_constructors() {
         let actual = EntryPayload::<u64, u64, ()>::blank();
-        assert_eq!(actual, EntryPayload::Blank);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(actual, EntryPayload::Blank);
 
         let actual = EntryPayload::<u64, u64, ()>::normal(3);
-        assert_eq!(actual, EntryPayload::Normal(3));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(actual, EntryPayload::Normal(3));
 
         let membership = crate::ports::openraft::Membership::new_with_defaults(vec![BTreeSet::from([1, 2])], []);
         let actual = EntryPayload::<u64, u64, ()>::membership(membership.clone());
-        assert_eq!(actual, EntryPayload::Membership(membership));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(actual, EntryPayload::Membership(membership));
     }
 
     #[test]
@@ -161,7 +166,7 @@ mod tests {
         let actual = payload.with_membership(membership.clone());
 
         let expected = EntryPayload::<u64, u64, ()>::Membership(membership);
-        assert_eq!(actual, expected);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(actual, expected);
     }
 
     #[test]
@@ -172,42 +177,46 @@ mod tests {
         let actual = payload.with_normal(3);
 
         let expected = EntryPayload::<u64, u64, ()>::Normal(3);
-        assert_eq!(actual, expected);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(actual, expected);
     }
 
     #[test]
+    #[verifier::external_body]
     fn test_debug() {
         let blank = EntryPayload::<u64, u64, ()>::Blank;
-        assert_eq!(format!("{:?}", blank), "blank");
+        crate::ports::openraft::shims::verus_glue::assert_eq!(format!("{:?}", blank), "blank");
 
         let normal = EntryPayload::<u64, u64, ()>::Normal(3);
-        assert_eq!(format!("{:?}", normal), "normal:3");
+        crate::ports::openraft::shims::verus_glue::assert_eq!(format!("{:?}", normal), "normal:3");
 
         let membership = EntryPayload::<u64, u64, ()>::Membership(crate::ports::openraft::Membership::new_with_defaults(
             vec![BTreeSet::from([1, 2])],
             [],
         ));
-        assert_eq!(
+        crate::ports::openraft::shims::verus_glue::assert_eq!(
             format!("{:?}", membership),
             "membership:Membership { configs: [{1, 2}], nodes: {1: (), 2: ()} }"
         );
     }
 
     #[test]
+    #[verifier::external_body]
     fn test_display() {
         let blank = EntryPayload::<u64, u64, ()>::Blank;
-        assert_eq!(format!("{}", blank), "blank");
+        crate::ports::openraft::shims::verus_glue::assert_eq!(format!("{}", blank), "blank");
 
         let normal = EntryPayload::<u64, u64, ()>::Normal(3);
-        assert_eq!(format!("{}", normal), "normal:3");
+        crate::ports::openraft::shims::verus_glue::assert_eq!(format!("{}", normal), "normal:3");
 
         let membership = EntryPayload::<u64, u64, ()>::Membership(crate::ports::openraft::Membership::new_with_defaults(
             vec![BTreeSet::from([1, 2])],
             [],
         ));
-        assert_eq!(
+        crate::ports::openraft::shims::verus_glue::assert_eq!(
             format!("{}", membership),
             "membership:{voters:[{1:(),2:()}], learners:[]}"
         );
     }
 }
+
+} // verus!

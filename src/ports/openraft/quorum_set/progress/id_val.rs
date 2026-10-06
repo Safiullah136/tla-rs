@@ -7,6 +7,9 @@
 use std::fmt;
 
 use crate::ports::openraft::quorum_set::progress::VecProgressEntry;
+use vstd::prelude::*;
+
+verus! {
 
 /// An ID and its associated value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,6 +21,7 @@ pub struct IdVal<ID, Val> {
     pub val: Val,
 }
 
+#[verifier::external]
 impl<ID, Val> fmt::Display for IdVal<ID, Val>
 where
     ID: fmt::Display,
@@ -72,29 +76,31 @@ mod tests {
 
     #[test]
     fn test_new_and_new_default() {
-        assert_eq!(
+        crate::ports::openraft::shims::verus_glue::assert_eq!(
             IdVal {
                 id: 3u64,
                 val: 7u64
             },
             IdVal::new(3, 7)
         );
-        assert_eq!(IdVal::new(2u64, 0u64), IdVal::new_default(2));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(IdVal::new(2u64, 0u64), IdVal::new_default(2));
     }
 
     #[test]
     fn test_display() {
-        assert_eq!("3: 7", IdVal::new(3u64, 7u64).to_string());
+        crate::ports::openraft::shims::verus_glue::assert_eq!("3: 7", IdVal::new(3u64, 7u64).to_string());
     }
 
     #[test]
     fn test_vec_progress_entry_accessors() {
         let mut id_val = IdVal::new(3u64, 7u64);
 
-        assert_eq!(&3, id_val.id());
-        assert_eq!(&7, id_val.progress());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(&3, id_val.id());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(&7, id_val.progress());
 
         *id_val.progress_mut() = 9;
-        assert_eq!(IdVal::new(3, 9), id_val);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(IdVal::new(3, 9), id_val);
     }
 }
+
+} // verus!

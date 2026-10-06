@@ -13,6 +13,9 @@ use crate::ports::openraft::errors::ConflictingLogId;
 use crate::ports::openraft::errors::RejectVote;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::type_config::alias::VoteOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// Error type for stream append entries.
 ///
@@ -29,6 +32,7 @@ pub enum StreamAppendError {
     HigherVote(VoteOf),
 }
 
+#[verifier::external]
 impl fmt::Display for StreamAppendError
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -58,3 +62,5 @@ impl Peel for StreamAppendError {
         }
     }
 }
+
+} // verus!

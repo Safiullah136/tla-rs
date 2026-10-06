@@ -9,6 +9,9 @@ use crate::ports::openraft::shims::display_more::DisplayOptionExt;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::type_config::alias::CommittedLeaderIdOf;
 use crate::ports::openraft::type_config::alias::LogIdOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// A [`Precondition`] is not satisfied by the current Raft state.
 ///
@@ -46,9 +49,12 @@ pub enum PreconditionFailed
     },
 }
 
+} // verus!
+
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
+#[verifier::external]
 impl std::fmt::Display for PreconditionFailed
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

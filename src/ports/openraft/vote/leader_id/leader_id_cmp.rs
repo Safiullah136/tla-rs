@@ -7,6 +7,9 @@
 use std::cmp::Ordering;
 
 use crate::ports::openraft::vote::RaftLeaderId;
+use vstd::prelude::*;
+
+verus! {
 
 /// Provide comparison functions for [`RaftLeaderId`] implementations.
 pub struct LeaderIdCompare;
@@ -93,16 +96,16 @@ mod tests {
         let lid = |term, node_id| LeaderId(term, node_id);
 
         // Compare term first
-        assert_eq!(Cmp::std(&lid(2, 2), &lid(1, 2)), Some(Greater));
-        assert_eq!(Cmp::std(&lid(1, 2), &lid(2, 2)), Some(Less));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Cmp::std(&lid(2, 2), &lid(1, 2)), Some(Greater));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Cmp::std(&lid(1, 2), &lid(2, 2)), Some(Less));
 
         // Equal
-        assert_eq!(Cmp::std(&lid(2, 2), &lid(2, 2)), Some(Equal));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Cmp::std(&lid(2, 2), &lid(2, 2)), Some(Equal));
 
         // Incomparable
-        assert_eq!(Cmp::std(&lid(2, 2), &lid(2, 1)), None);
-        assert_eq!(Cmp::std(&lid(2, 1), &lid(2, 2)), None);
-        assert_eq!(Cmp::std(&lid(2, 2), &lid(2, 3)), None);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Cmp::std(&lid(2, 2), &lid(2, 1)), None);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Cmp::std(&lid(2, 1), &lid(2, 2)), None);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Cmp::std(&lid(2, 2), &lid(2, 3)), None);
     }
 
     #[test]
@@ -114,14 +117,16 @@ mod tests {
         let lid = |term, node_id| LeaderId(term, node_id);
 
         // Compare term first
-        assert_eq!(Cmp::adv(&lid(2, 2), &lid(1, 2)), Some(Greater));
-        assert_eq!(Cmp::adv(&lid(1, 2), &lid(2, 2)), Some(Less));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Cmp::adv(&lid(2, 2), &lid(1, 2)), Some(Greater));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Cmp::adv(&lid(1, 2), &lid(2, 2)), Some(Less));
 
         // Equal term
-        assert_eq!(Cmp::adv(&lid(2, 2), &lid(2, 1)), Some(Greater));
-        assert_eq!(Cmp::adv(&lid(2, 1), &lid(2, 2)), Some(Less));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Cmp::adv(&lid(2, 2), &lid(2, 1)), Some(Greater));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Cmp::adv(&lid(2, 1), &lid(2, 2)), Some(Less));
 
         // Equal term, node_id
-        assert_eq!(Cmp::adv(&lid(2, 2), &lid(2, 2)), Some(Equal));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Cmp::adv(&lid(2, 2), &lid(2, 2)), Some(Equal));
     }
 }
+
+} // verus!

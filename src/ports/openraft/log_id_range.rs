@@ -13,6 +13,9 @@ use crate::ports::openraft::shims::validit::Validate;
 
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::type_config::alias::LogIdOf;
+use vstd::prelude::*;
+
+verus! {
 
 // TODO: I need just a range, but not a log id range.
 
@@ -36,6 +39,7 @@ where
 {
 }
 
+#[verifier::external]
 impl Display for LogIdRange
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
@@ -43,6 +47,7 @@ impl Display for LogIdRange
     }
 }
 
+#[verifier::external]
 impl Validate for LogIdRange
 {
     fn validate(&self) -> Result<(), Box<dyn Error>> {
@@ -60,7 +65,6 @@ impl LogIdRange
 
 #[cfg(test)]
 mod tests {
-    use crate::ports::openraft::shims::validit::Valid;
 
     use crate::ports::openraft::engine::testing::UTConfig;
     use crate::ports::openraft::log_id_range::LogIdRange;
@@ -73,19 +77,21 @@ mod tests {
     #[test]
     fn test_log_id_range_validate() -> anyhow::Result<()> {
         let res = std::panic::catch_unwind(|| {
-            let r = Valid::new(LogIdRange::<UTConfig>::new(Some(log_id(5)), None));
+            let r = (LogIdRange::<UTConfig>::new(Some(log_id(5)), None));
             let _x = &r.last;
         });
         crate::ports::openraft::shims::tracing::info!("res: {:?}", res);
-        assert!(res.is_err(), "prev(5) > last(None)");
+        crate::ports::openraft::shims::verus_glue::assert!(res.is_err(), "prev(5) > last(None)");
 
         let res = std::panic::catch_unwind(|| {
-            let r = Valid::new(LogIdRange::<UTConfig>::new(Some(log_id(5)), Some(log_id(4))));
+            let r = (LogIdRange::<UTConfig>::new(Some(log_id(5)), Some(log_id(4))));
             let _x = &r.last;
         });
         crate::ports::openraft::shims::tracing::info!("res: {:?}", res);
-        assert!(res.is_err(), "prev(5) > last(4)");
+        crate::ports::openraft::shims::verus_glue::assert!(res.is_err(), "prev(5) > last(4)");
 
         Ok(())
     }
 }
+
+} // verus!

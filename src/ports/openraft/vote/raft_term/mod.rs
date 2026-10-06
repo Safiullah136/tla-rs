@@ -11,6 +11,9 @@ use std::fmt::Display;
 
 
 use crate::ports::openraft::base::OptionalFeatures;
+use vstd::prelude::*;
+
+verus! {
 
 /// Type representing a Raft term number.
 ///
@@ -33,3 +36,5 @@ where Self: OptionalFeatures + Ord + Debug + Display + Copy + Default + 'static
     /// can be converted to u64 for metrics purposes.
     fn as_u64(&self) -> Option<u64>;
 }
+
+} // verus!

@@ -15,6 +15,9 @@ use crate::ports::openraft::raft_state::LogStateReader;
 use crate::ports::openraft::type_config::alias::CommittedLeaderIdOf;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
+use vstd::prelude::*;
+
+verus! {
 
 /// A condition on the Raft state that must hold before an operation is proposed.
 ///
@@ -95,6 +98,7 @@ impl Precondition
     }
 }
 
+#[verifier::external]
 impl fmt::Display for Precondition
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -114,3 +118,5 @@ impl fmt::Display for Precondition
 
 #[cfg(test)]
 mod precondition_test;
+
+} // verus!

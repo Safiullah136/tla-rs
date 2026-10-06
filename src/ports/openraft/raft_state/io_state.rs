@@ -8,7 +8,6 @@ use std::error::Error;
 use std::fmt;
 
 use crate::ports::openraft::shims::display_more::DisplayOptionExt;
-use crate::ports::openraft::shims::validit::Valid;
 use crate::ports::openraft::shims::validit::Validate;
 use crate::ports::openraft::shims::validit::less_equal;
 
@@ -19,6 +18,9 @@ use crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId;
 use crate::ports::openraft::raft_state::io_state::monotonic::MonotonicIncrease;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::type_config::alias::VoteOf;
+use vstd::prelude::*;
+
+verus! {
 
 pub(crate) mod io_id;
 pub(crate) mod io_progress;
@@ -80,13 +82,13 @@ pub(crate) mod monotonic;
 pub(crate) struct IOState
 {
     /// Whether it is building a snapshot
-    building_snapshot: bool,
+    pub(crate) building_snapshot: bool,
 
     /// Tracks log I/O progress to local storage (vote + log entries).
     ///
     /// Uses `IOProgress<IOId>` to track both non-committed vote I/O and log I/O.
     /// See: [`IOId`](crate::ports::openraft::docs::data::io_id)
-    pub(crate) log_progress: Valid<IOProgress<IOId>>,
+    pub(crate) log_progress: IOProgress<IOId>,
 
     /// Tracks applying committed logs to state machine.
     ///
@@ -95,7 +97,7 @@ pub(crate) struct IOState
     /// - `flushed`: Already applied to state machine
     ///
     /// Uses `IOProgress<LogId>` since only committed logs are applied.
-    pub(crate) apply_progress: Valid<IOProgress<LogIdOf>>,
+    pub(crate) apply_progress: IOProgress<LogIdOf>,
 
     /// Tracks snapshot persistence progress.
     ///
@@ -104,7 +106,7 @@ pub(crate) struct IOState
     /// - `flushed`: Snapshot successfully persisted
     ///
     /// Tracks both locally built snapshots and snapshots installed from the leader.
-    pub(crate) snapshot: Valid<IOProgress<LogIdOf>>,
+    pub(crate) snapshot: IOProgress<LogIdOf>,
 
     /// The highest log id committed by the cluster (replicated to a quorum).
     ///
@@ -145,24 +147,25 @@ pub(crate) struct IOState
     pub(crate) purged: Option<LogIdOf>,
 }
 
-const LOG_PROGRESS_NAME: &str = "LogIO";
-const APPLY_PROGRESS_NAME: &str = "Apply";
-const SNAPSHOT_PROGRESS_NAME: &str = "Snapshot";
+const LOG_PROGRESS_NAME: &'static str = "LogIO";
+const APPLY_PROGRESS_NAME: &'static str = "Apply";
+const SNAPSHOT_PROGRESS_NAME: &'static str = "Snapshot";
 
 impl Default for IOState
 {
     fn default() -> Self {
         Self {
             building_snapshot: false,
-            log_progress: new_progress(None, "xx", LOG_PROGRESS_NAME),
-            apply_progress: new_progress(None, "xx", APPLY_PROGRESS_NAME),
-            snapshot: new_progress(None, "xx", SNAPSHOT_PROGRESS_NAME),
+            log_progress: new_progress(None, crate::ports::openraft::shims::verus_glue::text("xx"), LOG_PROGRESS_NAME),
+            apply_progress: new_progress(None, crate::ports::openraft::shims::verus_glue::text("xx"), APPLY_PROGRESS_NAME),
+            snapshot: new_progress(None, crate::ports::openraft::shims::verus_glue::text("xx"), SNAPSHOT_PROGRESS_NAME),
             cluster_committed: MonotonicIncrease::default(),
             purged: None,
         }
     }
 }
 
+#[verifier::external]
 impl Validate for IOState
 {
     fn validate(&self) -> Result<(), Box<dyn Error>> {
@@ -198,9 +201,9 @@ impl IOState
     ) -> Self {
         Self {
             building_snapshot: false,
-            log_progress: new_progress(Some(IOId::new(vote)), id, LOG_PROGRESS_NAME),
-            apply_progress: new_progress(applied, id, APPLY_PROGRESS_NAME),
-            snapshot: new_progress(snapshot, id, SNAPSHOT_PROGRESS_NAME),
+            log_progress: new_progress(Some(IOId::new(vote)), crate::ports::openraft::shims::verus_glue::text(id), LOG_PROGRESS_NAME),
+            apply_progress: new_progress(applied, crate::ports::openraft::shims::verus_glue::text(id), APPLY_PROGRESS_NAME),
+            snapshot: new_progress(snapshot, crate::ports::openraft::shims::verus_glue::text(id), SNAPSHOT_PROGRESS_NAME),
             cluster_committed: MonotonicIncrease::default(),
             purged,
         }
@@ -286,7 +289,9 @@ impl IOState
 /// Creates a new `IOProgress` wrapped in `Valid`.
 ///
 /// All three stages (accepted, submitted, flushed) are initialized to `initial_value`.
-fn new_progress<T>(initial_value: Option<T>, id: impl ToString, name: &'static str) -> Valid<IOProgress<T>>
+fn new_progress<T>(initial_value: Option<T>, id: String, name: &'static str) -> IOProgress<T>
 where T: PartialOrd + fmt::Debug + fmt::Display + Clone {
-    Valid::new(IOProgress::new_synchronized(initial_value, id, name))
+    (IOProgress::new_synchronized(initial_value, id, name))
 }
+
+} // verus!

@@ -53,6 +53,9 @@ use crate::ports::openraft::type_config::alias::CommittedLeaderIdOf;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::type_config::alias::VoteOf;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
+use vstd::prelude::*;
+
+verus! {
 
 // errors/mod.rs:96-135
 #[derive(Debug, Clone)]
@@ -151,9 +154,11 @@ impl ForwardToLeader
     }
 
     #[must_use]
-    pub const fn with_reason(mut self, reason: ForwardReason) -> Self {
-        self.reason = reason;
-        self
+    // [O2, T3] `mut self` receiver: `let mut this = self` (Verus)
+    pub const fn with_reason(self, reason: ForwardReason) -> Self {
+        let mut this = self;
+        this.reason = reason;
+        this
     }
 }
 
@@ -201,14 +206,12 @@ pub struct NotInMembers
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 pub struct EmptyMembership {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
-pub enum Infallible {}
 
 // [O1 TO2] Hand-written expansion of the proc-macro derives dropped from the items above (thiserror's
 // `Display` / `Error` / `From`); the format strings are those of the dropped `#[error(..)]` attributes,
 // cited by line of the original errors/mod.rs.
 
+#[verifier::external]
 impl std::fmt::Display for ClientWriteError
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -226,6 +229,7 @@ impl std::fmt::Display for ClientWriteError
     }
 }
 
+#[verifier::external]
 impl std::error::Error for ClientWriteError{}
 
 impl From<ForwardToLeader> for ClientWriteError
@@ -249,6 +253,7 @@ impl From<PreconditionFailed> for ClientWriteError
     }
 }
 
+#[verifier::external]
 impl<CLID, NID> std::fmt::Display for ChangeMembershipError<CLID, NID>
 where
     CLID: RaftCommittedLeaderId,
@@ -266,6 +271,7 @@ where
     }
 }
 
+#[verifier::external]
 impl<CLID, NID> std::error::Error for ChangeMembershipError<CLID, NID>
 where
     CLID: RaftCommittedLeaderId,
@@ -293,6 +299,7 @@ change_membership_error_from!(UnsupportedMembershipTransition, UnsupportedMember
 change_membership_error_from!(UncommittedLeaderLog, UncommittedLeaderLog<CLID>);
 change_membership_error_from!(NodeMetadataChanged, NodeMetadataChanged<NID>);
 
+#[verifier::external]
 impl std::fmt::Display for InitializeError
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -303,6 +310,7 @@ impl std::fmt::Display for InitializeError
     }
 }
 
+#[verifier::external]
 impl std::error::Error for InitializeError{}
 
 impl From<NotAllowed> for InitializeError
@@ -319,6 +327,7 @@ impl From<NotInMembers> for InitializeError
     }
 }
 
+#[verifier::external]
 impl std::fmt::Display for ForwardToLeader
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -327,8 +336,10 @@ impl std::fmt::Display for ForwardToLeader
     }
 }
 
+#[verifier::external]
 impl std::error::Error for ForwardToLeader{}
 
+#[verifier::external]
 impl std::fmt::Display for QuorumNotEnough {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // errors/mod.rs:507
@@ -336,8 +347,10 @@ impl std::fmt::Display for QuorumNotEnough {
     }
 }
 
+#[verifier::external]
 impl std::error::Error for QuorumNotEnough {}
 
+#[verifier::external]
 impl<CLID> std::fmt::Display for InProgress<CLID>
 where CLID: RaftCommittedLeaderId
 {
@@ -351,8 +364,10 @@ where CLID: RaftCommittedLeaderId
     }
 }
 
+#[verifier::external]
 impl<CLID> std::error::Error for InProgress<CLID> where CLID: RaftCommittedLeaderId {}
 
+#[verifier::external]
 impl<NID> std::fmt::Display for LearnerNotFound<NID>
 where NID: NodeId
 {
@@ -362,8 +377,10 @@ where NID: NodeId
     }
 }
 
+#[verifier::external]
 impl<NID> std::error::Error for LearnerNotFound<NID> where NID: NodeId {}
 
+#[verifier::external]
 impl std::fmt::Display for NotAllowed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // errors/mod.rs:546
@@ -375,8 +392,10 @@ impl std::fmt::Display for NotAllowed {
     }
 }
 
+#[verifier::external]
 impl std::error::Error for NotAllowed {}
 
+#[verifier::external]
 impl std::fmt::Display for NotInMembers
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -385,8 +404,10 @@ impl std::fmt::Display for NotInMembers
     }
 }
 
+#[verifier::external]
 impl std::error::Error for NotInMembers{}
 
+#[verifier::external]
 impl std::fmt::Display for EmptyMembership {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // errors/mod.rs:570
@@ -394,7 +415,17 @@ impl std::fmt::Display for EmptyMembership {
     }
 }
 
+#[verifier::external]
 impl std::error::Error for EmptyMembership {}
+
+
+} // verus!
+
+// [O2] Uninhabited (Verus takes no enum without a variant): outside the verified region, host side
+// (the default error type of `core::raft_msg::ResultSender`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+pub enum Infallible {}
 
 impl std::fmt::Display for Infallible {
     fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

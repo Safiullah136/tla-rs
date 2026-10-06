@@ -33,7 +33,8 @@ pub mod openraft_rt;
 /// openraft names the runtime crate `rt` in its Cargo manifest (`use rt::..` in a few files).
 pub use openraft_rt as rt;
 pub mod validit;
-pub mod host_runtime; // [O2, T4] the runtime of the one type configuration
+pub mod host_runtime;
+pub mod verus_glue; // [O2] the panic macros of the originals, routed for verus! // [O2, T4] the runtime of the one type configuration
 pub mod display_more;
 
 pub mod tracing {

@@ -17,6 +17,9 @@ use crate::ports::openraft::NodeId;
 use crate::ports::openraft::vote::LeaderIdCompare;
 use crate::ports::openraft::vote::RaftLeaderId;
 use crate::ports::openraft::vote::RaftTerm;
+use vstd::prelude::*;
+
+verus! {
 
 /// ID of a `leader`, enforcing a single leader per term.
 ///
@@ -82,10 +85,20 @@ where
 {
     #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        LeaderIdCompare::std(self, other)
+        match self.term.cmp(&other.term) {
+            Ordering::Equal => {
+                if self.voted_for == other.voted_for {
+                    Some(Ordering::Equal)
+                } else {
+                    None
+                }
+            }
+            cmp => Some(cmp),
+        }
     }
 }
 
+#[verifier::external]
 impl<Term, NID> fmt::Display for LeaderId<Term, NID>
 where
     Term: RaftTerm,
@@ -215,6 +228,7 @@ where Term: RaftTerm
     }
 }
 
+#[verifier::external]
 impl<Term> Deref for CommittedLeaderId<Term>
 where Term: RaftTerm
 {
@@ -225,6 +239,7 @@ where Term: RaftTerm
     }
 }
 
+#[verifier::external]
 impl<Term> DerefMut for CommittedLeaderId<Term>
 where Term: RaftTerm
 {
@@ -238,13 +253,6 @@ mod impl_from_int {
     use crate::ports::openraft::vote::leader_id_std::CommittedLeaderId;
 
     impl From<u64> for CommittedLeaderId<u64> {fn from(term: u64) -> Self {Self {term}}}
-    impl From<u32> for CommittedLeaderId<u32> {fn from(term: u32) -> Self {Self {term}}}
-    impl From<u16> for CommittedLeaderId<u16> {fn from(term: u16) -> Self {Self {term}}}
-    impl From<u8>  for CommittedLeaderId<u8>  {fn from(term: u8)  -> Self {Self {term}}}
-    impl From<i64> for CommittedLeaderId<i64> {fn from(term: i64) -> Self {Self {term}}}
-    impl From<i32> for CommittedLeaderId<i32> {fn from(term: i32) -> Self {Self {term}}}
-    impl From<i16> for CommittedLeaderId<i16> {fn from(term: i16) -> Self {Self {term}}}
-    impl From<i8>  for CommittedLeaderId<i8>  {fn from(term: i8)  -> Self {Self {term}}}
 }
 
 #[cfg(test)]
@@ -260,10 +268,10 @@ mod tests {
 
         let c = CommittedLeaderId::<u64>::new(5);
         let s = serde_json::to_string(&c)?;
-        assert_eq!(r#"5"#, s);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(r#"5"#, s);
 
         let c2: CommittedLeaderId<u64> = serde_json::from_str(&s)?;
-        assert_eq!(CommittedLeaderId::new(5), c2);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(CommittedLeaderId::new(5), c2);
 
         Ok(())
     }
@@ -278,8 +286,8 @@ mod tests {
         /// `LeaderId` as defined by openraft-0.9 and earlier.
         #[derive(serde::Deserialize, serde::Serialize)]
         struct LegacyLeaderId {
-            term: u64,
-            voted_for: Option<u64>,
+            pub(crate) term: u64,
+            pub(crate) voted_for: Option<u64>,
         }
 
         let legacy = LegacyLeaderId {
@@ -289,14 +297,14 @@ mod tests {
         let lid = LeaderId::<u64, u64>::new(5, 3);
 
         let legacy_json = serde_json::to_string(&legacy)?;
-        assert_eq!(legacy_json, serde_json::to_string(&lid)?);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(legacy_json, serde_json::to_string(&lid)?);
         let decoded: LeaderId<u64, u64> = serde_json::from_str(&legacy_json)?;
-        assert_eq!(lid, decoded);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(lid, decoded);
 
         let legacy_bin = bincode::serialize(&legacy)?;
-        assert_eq!(legacy_bin, bincode::serialize(&lid)?);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(legacy_bin, bincode::serialize(&lid)?);
         let decoded: LeaderId<u64, u64> = bincode::deserialize(&legacy_bin)?;
-        assert_eq!(lid, decoded);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(lid, decoded);
 
         Ok(())
     }
@@ -307,14 +315,14 @@ mod tests {
     #[test]
     fn test_leader_id_serde_reject_none() -> anyhow::Result<()> {
         let res = serde_json::from_str::<LeaderId<u64, u64>>(r#"{"term":5,"voted_for":null}"#);
-        assert_eq!(
+        crate::ports::openraft::shims::verus_glue::assert_eq!(
             "LeaderId.voted_for must not be null at line 1 column 27",
             res.unwrap_err().to_string()
         );
 
         let legacy_none = bincode::serialize(&(5u64, None::<u64>))?;
         let res = bincode::deserialize::<LeaderId<u64, u64>>(&legacy_none);
-        assert_eq!("LeaderId.voted_for must not be null", res.unwrap_err().to_string());
+        crate::ports::openraft::shims::verus_glue::assert_eq!("LeaderId.voted_for must not be null", res.unwrap_err().to_string());
 
         Ok(())
     }
@@ -326,18 +334,18 @@ mod tests {
         let lid = |term, node_id| LeaderId::<u64, u64>::new(term, node_id);
 
         // Compare term first
-        assert!(lid(2, 2) > lid(1, 2));
-        assert!(lid(1, 2) < lid(2, 2));
+        crate::ports::openraft::shims::verus_glue::assert!(lid(2, 2) > lid(1, 2));
+        crate::ports::openraft::shims::verus_glue::assert!(lid(1, 2) < lid(2, 2));
 
         // Equal
-        assert!(lid(2, 2) == lid(2, 2));
-        assert!(lid(2, 2) >= lid(2, 2));
-        assert!(lid(2, 2) <= lid(2, 2));
+        crate::ports::openraft::shims::verus_glue::assert!(lid(2, 2) == lid(2, 2));
+        crate::ports::openraft::shims::verus_glue::assert!(lid(2, 2) >= lid(2, 2));
+        crate::ports::openraft::shims::verus_glue::assert!(lid(2, 2) <= lid(2, 2));
 
         // Incomparable
-        assert!(!(lid(2, 2) > lid(2, 3)));
-        assert!(!(lid(2, 2) < lid(2, 3)));
-        assert!(!(lid(2, 2) == lid(2, 3)));
+        crate::ports::openraft::shims::verus_glue::assert!(!(lid(2, 2) > lid(2, 3)));
+        crate::ports::openraft::shims::verus_glue::assert!(!(lid(2, 2) < lid(2, 3)));
+        crate::ports::openraft::shims::verus_glue::assert!(!(lid(2, 2) == lid(2, 3)));
 
         Ok(())
     }
@@ -351,15 +359,15 @@ mod tests {
         let clid = |term| CommittedLeaderId::<u64>::new(term);
 
         // PartialEq: LeaderId and CommittedLeaderId are never equal
-        assert!(lid(2, 2) != clid(2));
+        crate::ports::openraft::shims::verus_glue::assert!(lid(2, 2) != clid(2));
 
         // Same term: CommittedLeaderId > LeaderId
-        assert!(lid(2, 2) < clid(2));
-        assert!(!(lid(2, 2) > clid(2)));
+        crate::ports::openraft::shims::verus_glue::assert!(lid(2, 2) < clid(2));
+        crate::ports::openraft::shims::verus_glue::assert!(!(lid(2, 2) > clid(2)));
 
         // Different terms: compare by term
-        assert!(lid(1, 2) < clid(2));
-        assert!(lid(3, 2) > clid(2));
+        crate::ports::openraft::shims::verus_glue::assert!(lid(1, 2) < clid(2));
+        crate::ports::openraft::shims::verus_glue::assert!(lid(3, 2) > clid(2));
 
         Ok(())
     }
@@ -373,19 +381,19 @@ mod tests {
         let clid = |term| CommittedLeaderId::<u64>::new(term);
 
         // PartialEq: CommittedLeaderId and LeaderId are never equal (symmetric)
-        assert!(clid(2) != lid(2, 2));
-        assert!(clid(2) != lid(2, 5));
+        crate::ports::openraft::shims::verus_glue::assert!(clid(2) != lid(2, 2));
+        crate::ports::openraft::shims::verus_glue::assert!(clid(2) != lid(2, 5));
 
         // Same term: CommittedLeaderId > LeaderId (symmetric)
-        assert!(clid(2) > lid(2, 2));
-        assert!(!(clid(2) < lid(2, 2)));
-        assert!(!(clid(2) == lid(2, 2)));
+        crate::ports::openraft::shims::verus_glue::assert!(clid(2) > lid(2, 2));
+        crate::ports::openraft::shims::verus_glue::assert!(!(clid(2) < lid(2, 2)));
+        crate::ports::openraft::shims::verus_glue::assert!(!(clid(2) == lid(2, 2)));
 
         // Different terms: compare by term (symmetric)
-        assert!(clid(2) > lid(1, 2));
-        assert!(clid(2) < lid(3, 2));
-        assert!(!(clid(2) > lid(3, 2)));
-        assert!(!(clid(2) == lid(1, 2)));
+        crate::ports::openraft::shims::verus_glue::assert!(clid(2) > lid(1, 2));
+        crate::ports::openraft::shims::verus_glue::assert!(clid(2) < lid(3, 2));
+        crate::ports::openraft::shims::verus_glue::assert!(!(clid(2) > lid(3, 2)));
+        crate::ports::openraft::shims::verus_glue::assert!(!(clid(2) == lid(1, 2)));
 
         Ok(())
     }
@@ -395,10 +403,10 @@ mod tests {
         use super::CommittedLeaderId;
 
         let clid = CommittedLeaderId::<u64>::new(5);
-        assert_eq!(5, *clid);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(5, *clid);
 
         let term_ref: &u64 = &clid;
-        assert_eq!(&5, term_ref);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(&5, term_ref);
 
         Ok(())
     }
@@ -409,8 +417,8 @@ mod tests {
 
         let mut clid = CommittedLeaderId::<u64>::new(5);
         *clid = 10;
-        assert_eq!(10, *clid);
-        assert_eq!(CommittedLeaderId::new(10), clid);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(10, *clid);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(CommittedLeaderId::new(10), clid);
 
         Ok(())
     }
@@ -422,10 +430,10 @@ mod tests {
         macro_rules! test_from {
             ($term_type:ty, $value:expr) => {{
                 let clid: CommittedLeaderId<$term_type> = $value.into();
-                assert_eq!(CommittedLeaderId::new($value), clid);
+                crate::ports::openraft::shims::verus_glue::assert_eq!(CommittedLeaderId::new($value), clid);
 
                 let clid = CommittedLeaderId::<$term_type>::from($value);
-                assert_eq!(CommittedLeaderId::new($value), clid);
+                crate::ports::openraft::shims::verus_glue::assert_eq!(CommittedLeaderId::new($value), clid);
             }};
         }
 
@@ -442,9 +450,12 @@ mod tests {
     }
 }
 
+} // verus!
+
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
+#[verifier::external]
 impl<Term> std::fmt::Display for CommittedLeaderId<Term>
 where Term: RaftTerm
 {

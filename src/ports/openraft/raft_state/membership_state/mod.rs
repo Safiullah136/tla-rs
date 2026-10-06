@@ -28,6 +28,9 @@ use crate::ports::openraft::membership::StoredMembership;
 use crate::ports::openraft::node::Node;
 use crate::ports::openraft::node::NodeId;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
+use vstd::prelude::*;
+
+verus! {
 
 /// The state of membership configs a raft node needs to know.
 ///
@@ -64,10 +67,10 @@ where
     NID: NodeId,
     N: Node,
 {
-    committed: Arc<StoredMembership<CLID, NID, N>>,
+    pub(crate) committed: Arc<StoredMembership<CLID, NID, N>>,
 
     // Using `Arc` because the effective membership will be copied to RaftMetrics frequently.
-    effective: Arc<StoredMembership<CLID, NID, N>>,
+    pub(crate) effective: Arc<StoredMembership<CLID, NID, N>>,
 }
 
 impl<CLID, NID, N> Default for MembershipState<CLID, NID, N>
@@ -84,6 +87,7 @@ where
     }
 }
 
+#[verifier::external]
 impl<CLID, NID, N> fmt::Display for MembershipState<CLID, NID, N>
 where
     CLID: RaftCommittedLeaderId,
@@ -224,7 +228,7 @@ where
 
         // `current == last` means the effective membership is already committed.
         if committed_log_id >= &last && current < last {
-            debug_assert!(committed_log_id.index() >= last.index());
+            crate::ports::openraft::shims::verus_glue::debug_assert!(committed_log_id.index() >= last.index());
             self.committed = self.effective.clone();
         }
     }
@@ -256,7 +260,7 @@ where
         #[allow(clippy::collapsible_if)]
         if cfg!(debug_assertions) {
             if membership_snapshot.log_id() == self.committed.log_id() {
-                debug_assert_eq!(
+                crate::ports::openraft::shims::verus_glue::debug_assert_eq!(
                     membership_snapshot.membership(),
                     self.committed.membership(),
                     "the same log id implies the same membership"
@@ -278,11 +282,11 @@ where
     /// - Or a follower has confirmed preceding logs matches the leaders' and appends membership
     ///   received from the leader.
     pub(crate) fn append(&mut self, m: Arc<StoredMembership<CLID, NID, N>>) {
-        debug_assert!(
+        crate::ports::openraft::shims::verus_glue::debug_assert!(
             m.log_id() > self.effective.log_id(),
             "new membership has to have a greater log_id"
         );
-        debug_assert!(
+        crate::ports::openraft::shims::verus_glue::debug_assert!(
             m.log_id().index() > self.effective.log_id().index(),
             "new membership has to have a greater index"
         );
@@ -312,7 +316,7 @@ where
     /// last membership                                           // after  deleting since..
     /// ```
     pub(crate) fn truncate(&mut self, since: u64) -> Option<Arc<StoredMembership<CLID, NID, N>>> {
-        debug_assert!(
+        crate::ports::openraft::shims::verus_glue::debug_assert!(
             since >= self.committed().log_id().next_index(),
             "committed log should never be truncated: committed membership cannot conflict with the leader"
         );
@@ -354,6 +358,7 @@ where
     }
 }
 
+#[verifier::external]
 impl<CLID, NID, N> Validate for MembershipState<CLID, NID, N>
 where
     CLID: RaftCommittedLeaderId,
@@ -366,3 +371,5 @@ where
         Ok(())
     }
 }
+
+} // verus!

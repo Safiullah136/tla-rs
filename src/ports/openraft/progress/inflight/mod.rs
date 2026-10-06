@@ -17,6 +17,9 @@ use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::log_id_range::LogIdRange;
 use crate::ports::openraft::progress::inflight_id::InflightId;
 use crate::ports::openraft::type_config::alias::LogIdOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// The inflight data being transmitting from leader to a follower/learner.
 ///
@@ -61,6 +64,7 @@ where
 {
 }
 
+#[verifier::external]
 impl Validate for Inflight
 {
     fn validate(&self) -> Result<(), Box<dyn Error>> {
@@ -73,6 +77,7 @@ impl Validate for Inflight
     }
 }
 
+#[verifier::external]
 impl Display for Inflight
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
@@ -180,8 +185,8 @@ impl Inflight
                     return false;
                 }
 
-                debug_assert!(upto >= log_id_range.prev);
-                debug_assert!(upto <= log_id_range.last);
+                crate::ports::openraft::shims::verus_glue::debug_assert!(upto >= log_id_range.prev);
+                crate::ports::openraft::shims::verus_glue::debug_assert!(upto <= log_id_range.last);
 
                 if upto >= log_id_range.prev {
                     *self = Inflight::None;
@@ -201,7 +206,7 @@ impl Inflight
                     return false;
                 }
 
-                debug_assert!(&upto >= prev);
+                crate::ports::openraft::shims::verus_glue::debug_assert!(&upto >= prev);
 
                 *prev = upto;
                 true
@@ -232,7 +237,7 @@ impl Inflight
                     return false;
                 }
 
-                unreachable!("sending snapshot should not conflict");
+                crate::ports::openraft::shims::verus_glue::unreachable!("sending snapshot should not conflict");
             }
             Inflight::LogsSince { prev: _, inflight_id } => {
                 if *inflight_id != from_inflight_id {
@@ -245,3 +250,5 @@ impl Inflight
         }
     }
 }
+
+} // verus!

@@ -6,8 +6,11 @@
 
 use crate::ports::openraft::entry::RaftEntry;
 use crate::ports::openraft::log_id::ref_log_id::RefLogId;
+use vstd::prelude::*;
 
-pub(crate) trait RaftEntryExt: RaftEntry {
+verus! {
+
+pub trait RaftEntryExt: RaftEntry {
     /// Returns a lightweight [`RefLogId`] that contains the log id information.
     fn ref_log_id(&self) -> RefLogId<'_, Self::CommittedLeaderId> {
         let (leader_id, index) = self.log_id_parts();
@@ -16,3 +19,5 @@ pub(crate) trait RaftEntryExt: RaftEntry {
 }
 
 impl<T> RaftEntryExt for T where T: RaftEntry {}
+
+} // verus!

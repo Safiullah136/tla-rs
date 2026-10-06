@@ -7,8 +7,11 @@
 use crate::ports::openraft::LogId;
 use crate::ports::openraft::log_id::raft_log_id::RaftLogId;
 use crate::ports::openraft::log_id::ref_log_id::RefLogId;
+use vstd::prelude::*;
 
-pub(crate) trait RaftLogIdExt: RaftLogId {
+verus! {
+
+pub trait RaftLogIdExt: RaftLogId {
     /// Creates a new owned [`LogId`] from this log ID implementation.
     ///
     /// [`LogId`]: crate::ports::openraft::log_id::LogId
@@ -26,3 +29,5 @@ pub(crate) trait RaftLogIdExt: RaftLogId {
 }
 
 impl<T> RaftLogIdExt for T where T: RaftLogId {}
+
+} // verus!

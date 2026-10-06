@@ -12,6 +12,9 @@ use crate::ports::openraft::shims::display_more::DisplayOptionExt;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::type_config::alias::CommittedVoteOf;
 use crate::ports::openraft::type_config::alias::LogIdOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// Uniquely identifies a replication session.
 ///
@@ -34,6 +37,7 @@ pub(crate) struct ReplicationSessionId
     pub(crate) membership_log_id: Option<LogIdOf>,
 }
 
+#[verifier::external]
 impl Display for ReplicationSessionId
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
@@ -55,3 +59,5 @@ impl ReplicationSessionId
         }
     }
 }
+
+} // verus!

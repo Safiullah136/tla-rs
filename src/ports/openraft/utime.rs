@@ -11,18 +11,22 @@ use std::time::Duration;
 
 use crate::ports::openraft::Instant;
 use crate::ports::openraft::display_ext::DisplayInstantExt;
+use vstd::prelude::*;
+
+verus! {
 
 /// Stores an object along with its last update time and lease duration.
 /// The lease duration specifies how long the object remains valid.
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
 pub(crate) struct Leased<T, I: Instant> {
-    data: T,
-    last_update: Option<I>,
-    lease: Duration,
-    lease_enabled: bool,
+    pub(crate) data: T,
+    pub(crate) last_update: Option<I>,
+    pub(crate) lease: Duration,
+    pub(crate) lease_enabled: bool,
 }
 
+#[verifier::external]
 impl<T: fmt::Display, I: Instant> fmt::Display for Leased<T, I> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let enabled = if self.lease_enabled { "enabled" } else { "disabled" };
@@ -45,6 +49,7 @@ impl<T: Default, I: Instant> Default for Leased<T, I> {
     }
 }
 
+#[verifier::external]
 impl<T, I: Instant> Deref for Leased<T, I> {
     type Target = T;
 
@@ -53,6 +58,7 @@ impl<T, I: Instant> Deref for Leased<T, I> {
     }
 }
 
+#[verifier::external]
 impl<T, I: Instant> DerefMut for Leased<T, I> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.data
@@ -94,10 +100,11 @@ impl<T, I: Instant> Leased<T, I> {
 
     /// Return a Display instance that shows the last updated time and lease duration relative to
     /// `now`.
+    #[verifier::external_body]
     pub(crate) fn display_lease_info(&self, now: I) -> impl fmt::Display + '_ {
         struct DisplayLeaseInfo<'a, T, I: Instant> {
-            now: I,
-            leased: &'a Leased<T, I>,
+            pub(crate) now: I,
+            pub(crate) leased: &'a Leased<T, I>,
         }
 
         impl<T, I> fmt::Display for DisplayLeaseInfo<'_, T, I>
@@ -160,7 +167,7 @@ impl<T, I: Instant> Leased<T, I> {
 
     /// Update the last updated time.
     pub(crate) fn touch(&mut self, now: I, lease: Duration) {
-        debug_assert!(
+        crate::ports::openraft::shims::verus_glue::debug_assert!(
             Some(now) >= self.last_update,
             "expect now: {}, must >= self.utime: {}, {:?}",
             now.display(),
@@ -173,3 +180,5 @@ impl<T, I: Instant> Leased<T, I> {
         }
     }
 }
+
+} // verus!

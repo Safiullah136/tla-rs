@@ -12,6 +12,9 @@ use crate::ports::openraft::shims::display_more::DisplayOptionExt;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::type_config::alias::VoteOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// An RPC sent by candidates to gather votes (§5.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +35,7 @@ pub struct VoteRequest {
     pub leadership_transfer: bool,
 }
 
+#[verifier::external]
 impl fmt::Display for VoteRequest
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -78,11 +82,11 @@ pub struct VoteResponse {
 impl VoteResponse
 {
     /// Create a new vote response.
-    pub fn new(vote: impl Borrow<VoteOf>, last_log_id: Option<LogIdOf>, granted: bool) -> Self {
+    pub fn new(vote: &VoteOf, last_log_id: Option<LogIdOf>, granted: bool) -> Self {
         Self {
-            vote: vote.borrow().clone(),
+            vote: vote.clone(),
             vote_granted: granted,
-            last_log_id: last_log_id.map(|x| x.borrow().clone()),
+            last_log_id,
         }
     }
 
@@ -93,6 +97,7 @@ impl VoteResponse
     }
 }
 
+#[verifier::external]
 impl fmt::Display for VoteResponse
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -104,3 +109,5 @@ impl fmt::Display for VoteResponse
         )
     }
 }
+
+} // verus!

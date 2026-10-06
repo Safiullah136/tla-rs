@@ -32,3 +32,8 @@ pub use id_val::IdVal;
 pub use vec_progress::VecProgress;
 pub use vec_progress_entry::VecProgressEntry;
 pub use vec_progress_entry::VecProgressEntryData;
+use vstd::prelude::*;
+
+verus! {
+
+} // verus!

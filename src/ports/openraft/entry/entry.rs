@@ -12,6 +12,9 @@ use crate::ports::openraft::entry::RaftEntry;
 use crate::ports::openraft::entry::RaftPayload;
 use crate::ports::openraft::log_id::LogId;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
+use vstd::prelude::*;
+
+verus! {
 
 /// A Raft log entry.
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
@@ -40,6 +43,7 @@ where
     }
 }
 
+#[verifier::external]
 impl<CLID, P> fmt::Debug for Entry<CLID, P>
 where
     CLID: RaftCommittedLeaderId,
@@ -70,6 +74,7 @@ where
     }
 }
 
+#[verifier::external]
 impl<CLID, P> fmt::Display for Entry<CLID, P>
 where
     CLID: RaftCommittedLeaderId,
@@ -104,3 +109,5 @@ where
         self.payload.get_membership()
     }
 }
+
+} // verus!

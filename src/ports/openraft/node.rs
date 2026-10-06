@@ -34,6 +34,9 @@ use std::fmt::Formatter;
 use std::hash::Hash;
 
 use crate::ports::openraft::base::OptionalFeatures;
+use vstd::prelude::*;
+
+verus! {
 
 /// A Raft node's ID.
 ///
@@ -86,6 +89,7 @@ impl EmptyNode {
     }
 }
 
+#[verifier::external]
 impl Display for EmptyNode {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "{{}}")
@@ -119,11 +123,13 @@ impl Default for BasicNode {
 
 impl BasicNode {
     /// Creates as [`BasicNode`].
+    #[verifier::external]
     pub fn new(addr: impl ToString) -> Self {
         Self { addr: addr.to_string() }
     }
 }
 
+#[verifier::external]
 impl Display for BasicNode {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.addr)
@@ -156,6 +162,7 @@ impl Default for NodeInfo {
 
 impl NodeInfo {
     /// Creates a [`NodeInfo`].
+    #[verifier::external]
     pub fn new(raft_addr: impl ToString, data: impl ToString) -> Self {
         Self {
             raft_addr: raft_addr.to_string(),
@@ -164,6 +171,7 @@ impl NodeInfo {
     }
 }
 
+#[verifier::external]
 impl Display for NodeInfo {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "raft_addr: {}, data: {}", self.raft_addr, self.data)
@@ -177,6 +185,7 @@ mod tests {
     use crate::ports::openraft::NodeId;
 
     #[test]
+    #[verifier::external_body]
     fn node_id_default_impl() {
         /// Automatically implemented trait [`NodeId`] for this struct.
         #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
@@ -195,3 +204,5 @@ mod tests {
         assert_node_id(&AutoNodeId);
     }
 }
+
+} // verus!

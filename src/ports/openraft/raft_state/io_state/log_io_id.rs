@@ -14,6 +14,9 @@ use crate::ports::openraft::type_config::alias::CommittedVoteOf;
 use crate::ports::openraft::type_config::alias::LeaderIdOf;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::vote::RaftVote;
+use vstd::prelude::*;
+
+verus! {
 
 /// Monotonic increasing identifier for log append I/O operations.
 ///
@@ -35,6 +38,7 @@ pub(crate) struct LogIOId
     pub(crate) log_id: Option<LogIdOf>,
 }
 
+#[verifier::external]
 impl fmt::Display for LogIOId
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -70,3 +74,5 @@ impl LogIOId
         IOId::Log(self.clone())
     }
 }
+
+} // verus!

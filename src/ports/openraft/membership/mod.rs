@@ -40,3 +40,8 @@ mod stored_membership_test;
 pub use into_nodes::IntoNodes;
 pub use membership::Membership;
 pub use stored_membership::StoredMembership;
+use vstd::prelude::*;
+
+verus! {
+
+} // verus!

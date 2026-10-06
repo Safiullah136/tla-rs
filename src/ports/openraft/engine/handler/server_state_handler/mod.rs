@@ -8,6 +8,9 @@ use crate::ports::openraft::RaftState;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::ServerState;
 use crate::ports::openraft::engine::EngineConfig;
+use vstd::prelude::*;
+
+verus! {
 
 #[cfg(test)]
 mod update_server_state_test;
@@ -55,3 +58,5 @@ impl<'st> ServerStateHandler<'st>
         self.state.server_state = server_state;
     }
 }
+
+} // verus!

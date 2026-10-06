@@ -8,6 +8,9 @@ use std::fmt;
 
 
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
+use vstd::prelude::*;
+
+verus! {
 
 /// Log id is the globally unique identifier of a log entry.
 ///
@@ -34,12 +37,6 @@ where Self: Eq + Clone + fmt::Debug
     /// Returns the index of the log id.
     fn index(&self) -> u64;
 
-    /// Converts this log ID into another type that implements [`RaftLogId`].
-    fn to_type<T>(&self) -> T
-    where T: RaftLogId<CommittedLeaderId = Self::CommittedLeaderId> {
-        T::new(self.committed_leader_id().clone(), self.index())
-    }
-
     /// Returns the parts of this log ID as a tuple of (committed_leader_id, index).
     fn log_id_parts(&self) -> (&Self::CommittedLeaderId, u64) {
         (self.committed_leader_id(), self.index())
@@ -52,7 +49,7 @@ where T: RaftLogId
     type CommittedLeaderId = T::CommittedLeaderId;
 
     fn new(_leader_id: Self::CommittedLeaderId, _index: u64) -> Self {
-        unreachable!("This method should not be called on a reference.")
+        crate::ports::openraft::shims::verus_glue::unreachable!("This method should not be called on a reference.")
     }
 
     fn committed_leader_id(&self) -> &Self::CommittedLeaderId {
@@ -63,3 +60,5 @@ where T: RaftLogId
         T::index(self)
     }
 }
+
+} // verus!

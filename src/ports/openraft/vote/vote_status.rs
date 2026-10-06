@@ -7,6 +7,9 @@
 use crate::ports::openraft::vote::RaftLeaderId;
 use crate::ports::openraft::vote::committed::CommittedVote;
 use crate::ports::openraft::vote::non_committed::UncommittedVote;
+use vstd::prelude::*;
+
+verus! {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum VoteStatus<LID>
@@ -15,3 +18,5 @@ where LID: RaftLeaderId
     Committed(CommittedVote<LID>),
     Pending(UncommittedVote<LID>),
 }
+
+} // verus!

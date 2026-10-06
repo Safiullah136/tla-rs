@@ -10,7 +10,6 @@ use std::sync::Arc;
 use crate::ports::openraft::shims::display_more::DisplayOptionExt;
 use crate::ports::openraft::shims::display_more::DisplayResultExt;
 use progress::entry::update::Updater;
-use crate::ports::openraft::shims::validit::Valid;
 
 use crate::ports::openraft::LogIdOptionExt;
 use crate::ports::openraft::Membership;
@@ -43,6 +42,9 @@ use crate::ports::openraft::type_config::alias::InstantOf;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::type_config::alias::StoredMembershipOf;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
+use vstd::prelude::*;
+
+verus! {
 
 #[cfg(test)]
 mod append_membership_test;
@@ -65,25 +67,21 @@ const MAX_ENTRIES_PER_PROBE: u64 = 8;
 /// - Tracking replication progress and commit;
 /// - Purging in-snapshot logs;
 /// - etc.
-pub(crate) struct ReplicationHandler<'x, SM = ()>
-where
-    SM: RaftStateMachine,
+pub(crate) struct ReplicationHandler<'x>
 {
     pub(crate) config: &'x mut EngineConfig,
     pub(crate) leader: &'x mut Leader<LeaderQuorumSet>,
     pub(crate) state: &'x mut RaftState,
-    pub(crate) output: &'x mut EngineOutput<SM>,
+    pub(crate) output: &'x mut EngineOutput,
 }
 
-impl<'x, SM> ReplicationHandler<'x, SM>
-where
-    SM: RaftStateMachine,
+impl<'x> ReplicationHandler<'x>
 {
     pub(crate) fn new(
         config: &'x mut EngineConfig,
         leader: &'x mut Leader<LeaderQuorumSet>,
         state: &'x mut RaftState,
-        output: &'x mut EngineOutput<SM>,
+        output: &'x mut EngineOutput,
     ) -> Self {
         Self {
             config,
@@ -99,11 +97,11 @@ where
     pub(crate) fn append_membership(&mut self, log_id: &LogIdOf, m: &Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>) {
         crate::ports::openraft::shims::tracing::debug!("update effective membership: log_id:{} {}", log_id, m);
 
-        debug_assert!(
+        crate::ports::openraft::shims::verus_glue::debug_assert!(
             self.state.server_state == ServerState::Leader,
             "Only leader is allowed to call update_effective_membership()"
         );
-        debug_assert!(
+        crate::ports::openraft::shims::verus_glue::debug_assert!(
             self.state.is_leader(&self.config.id),
             "Only leader is allowed to call update_effective_membership()"
         );
@@ -132,7 +130,7 @@ where
     pub(crate) fn rebuild_progresses(&mut self) {
         let em = self.state.membership_state.effective();
 
-        let learner_ids = em.learner_ids().collect::<Vec<_>>();
+        let learner_ids = em.learner_ids();
 
         {
             let end = self.state.last_log_id().next_index();
@@ -145,7 +143,7 @@ where
                 ProgressEntry::empty(id, progress_id, end)
             };
 
-            self.leader.progress = Valid::new(old_progress.into_inner().upgrade_quorum_set(
+            self.leader.progress = (old_progress.upgrade_quorum_set(
                 Arc::new((*em.membership()).clone()),
                 learner_ids.clone(),
                 default_entry,
@@ -155,7 +153,7 @@ where
         {
             let old_progress = self.leader.clock_progress.clone();
 
-            self.leader.clock_progress = Valid::new(old_progress.into_inner().upgrade_quorum_set(
+            self.leader.clock_progress = (old_progress.upgrade_quorum_set(
                 Arc::new((*em.membership()).clone()),
                 learner_ids,
                 IdVal::new_default,
@@ -165,6 +163,7 @@ where
 
     /// Update progress when replicated data(logs or snapshot) matches on follower/learner and is
     /// accepted.
+    #[verifier::external_body]
     pub(crate) fn try_update_leader_clock(
         &mut self,
         stream_id: StreamId,
@@ -363,7 +362,9 @@ where
 
         let membership = self.state.membership_state.effective();
 
-        for item in self.leader.progress.iter_mut_without_reorder() {
+        let n = self.leader.progress.entries.len();
+        for idx in 0..n {
+            let item = &mut self.leader.progress.entries[idx];
             if item.id != self.config.id {
                 if close_old {
                     item.data.inflight = Inflight::None;
@@ -391,7 +392,9 @@ where
     pub(crate) fn initiate_replication(&mut self) {
         crate::ports::openraft::shims::tracing::debug!("{}: progress: {:?}", func_name!(), self.leader.progress);
 
-        for item in self.leader.progress.iter_mut_without_reorder() {
+        let n = self.leader.progress.entries.len();
+        for idx in 0..n {
+            let item = &mut self.leader.progress.entries[idx];
             // TODO: update matching should be done here for leader
             //       or updating matching should be queued in commands?
             if item.id == self.config.id {
@@ -415,13 +418,13 @@ where
     }
 
     pub(crate) fn send_to_target(
-        output: &mut EngineOutput<SM>,
+        output: &mut EngineOutput,
         leader_vote: CommittedVoteOf,
         target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId,
         inflight: &Inflight,
     ) {
         match inflight {
-            Inflight::None => unreachable!("no data to send"),
+            Inflight::None => crate::ports::openraft::shims::verus_glue::unreachable!("no data to send"),
             Inflight::Probe {
                 log_id_range,
                 inflight_id,
@@ -525,7 +528,9 @@ where
         }
     }
 
-    pub(crate) fn log_handler(&mut self) -> LogHandler<'_, SM> {
+    pub(crate) fn log_handler(&mut self) -> LogHandler<'_> {
         LogHandler::new(self.config, self.state, self.output)
     }
 }
+
+} // verus!

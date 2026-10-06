@@ -6,6 +6,9 @@
 
 
 use crate::ports::openraft::log_id::raft_log_id::RaftLogId;
+use vstd::prelude::*;
+
+verus! {
 
 /// This helper trait extracts information from an `Option<LogId>`.
 pub trait LogIdOptionExt {
@@ -32,3 +35,5 @@ where T: RaftLogId
         }
     }
 }
+
+} // verus!

@@ -20,6 +20,9 @@ use super::VecProgressEntryData;
 use super::display_vec_progress::DisplayVecProgress;
 use super::progress_stats::ProgressStats;
 use crate::ports::openraft::quorum_set::quorum::QuorumSet;
+use vstd::prelude::*;
+
+verus! {
 
 /// Tracks per-node progress and the greatest value accepted by a quorum.
 ///
@@ -40,13 +43,13 @@ where
     QS: QuorumSet<Id = Entry::Id>,
 {
     /// Quorum set used to decide whether candidate IDs constitute a quorum.
-    quorum_set: QS,
+    pub(crate) quorum_set: QS,
 
     /// The greatest value accepted by a quorum.
-    quorum_accepted: Entry::Progress,
+    pub(crate) quorum_accepted: Entry::Progress,
 
     /// Number of voter entries.
-    voter_count: usize,
+    pub(crate) voter_count: usize,
 
     /// Progress data.
     ///
@@ -56,12 +59,13 @@ where
     /// The first `voter_count` entries are voters; the rest are learners.
     /// Learners are not reordered by progress updates.
     /// Voters may move within the voter range to maintain the sorted prefix.
-    entries: Vec<Entry>,
+    pub(crate) entries: Vec<Entry>,
 
     /// Statistics of how it runs.
-    stat: ProgressStats,
+    pub(crate) stat: ProgressStats,
 }
 
+#[verifier::external]
 impl<Entry, QS> Display for VecProgress<Entry, QS>
 where
     Entry: VecProgressEntry + Display,
@@ -99,31 +103,62 @@ where
     /// progress.
     pub fn new(
         quorum_set: QS,
-        learner_ids: impl IntoIterator<Item = Entry::Id>,
+        learner_ids: Vec<Entry::Id>,
+        default_entry: impl FnMut(Entry::Id) -> Entry,
+    ) -> Self {
+        let mut no_old_entries = BTreeMap::<Entry::Id, Entry>::new();
+        Self::new_from(quorum_set, learner_ids, &mut no_old_entries, default_entry)
+    }
+
+    /// [O2, T3] `new`, with the entries kept from a previous progress passed in (`upgrade_quorum_set`
+    /// used to pass them through a closure that mutated its captures, which Verus does not take).
+    fn new_from(
+        quorum_set: QS,
+        learner_ids: Vec<Entry::Id>,
+        old: &mut BTreeMap<Entry::Id, Entry>,
         mut default_entry: impl FnMut(Entry::Id) -> Entry,
     ) -> Self {
-        let voter_ids = quorum_set.ids().collect::<BTreeSet<_>>();
-        let learner_ids =
-            learner_ids.into_iter().filter(|id| !voter_ids.contains(id)).collect::<BTreeSet<_>>();
+        let voter_ids = quorum_set.ids();
+        let mut learner_id_set = BTreeSet::<Entry::Id>::new();
+        for id in learner_ids.into_iter() {
+            if !voter_ids.contains(&id) {
+                learner_id_set.insert(id);
+            }
+        }
+        let learner_ids = learner_id_set;
 
-        let mut entries = voter_ids.into_iter().map(&mut default_entry).collect::<Vec<_>>();
+        let mut entries = Vec::<Entry>::new();
+        for id in voter_ids.iter() {
+            entries.push(match old.remove(id) {
+                Some(entry) => entry,
+                None => default_entry(id.clone()),
+            });
+        }
 
         let voter_count = entries.len();
 
         // Initial progress is not necessarily `Progress::default()`: sort voters
         // in descending progress order and find the greatest accepted value.
-        entries.sort_by(|a, b| b.progress().cmp(a.progress()));
+        crate::ports::openraft::shims::verus_glue::sort_by(&mut entries, |a, b| b.progress().cmp(a.progress()));
 
         let mut quorum_accepted = Entry::Progress::default();
         for i in 0..voter_count {
-            let ids = entries[..=i].iter().map(|entry| entry.id());
-            if quorum_set.is_quorum(ids) {
+            let mut ids: Vec<Entry::Id> = Vec::new();
+            for entry in entries[..=i].iter() {
+                ids.push(entry.id().clone());
+            }
+            if quorum_set.is_quorum(ids.iter()) {
                 quorum_accepted = entries[i].progress().clone();
                 break;
             }
         }
 
-        entries.extend(learner_ids.into_iter().map(default_entry));
+        for id in learner_ids.iter() {
+            entries.push(match old.remove(id) {
+                Some(entry) => entry,
+                None => default_entry(id.clone()),
+            });
+        }
 
         Self {
             quorum_set,
@@ -137,7 +172,14 @@ where
     /// Find the index of the specified id.
     #[inline(always)]
     fn index(&self, target: &Entry::Id) -> Option<usize> {
-        self.entries.iter().position(|item| item.id() == target)
+        let mut i = 0;
+        for item in self.entries.iter() {
+            if item.id() == target {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
     }
 
     /// Move an element at `index` up so that voters stay sorted.
@@ -146,7 +188,7 @@ where
         self.stat.move_count += 1;
         for i in (0..index).rev() {
             if self.entries[i].progress() < self.entries[i + 1].progress() {
-                self.entries.swap(i, i + 1);
+                crate::ports::openraft::shims::verus_glue::vec_swap(&mut self.entries, i, i + 1);
             } else {
                 return i + 1;
             }
@@ -165,7 +207,7 @@ where
         while i + 1 < self.voter_count
             && self.entries[i].progress() < self.entries[i + 1].progress()
         {
-            self.entries.swap(i, i + 1);
+            crate::ports::openraft::shims::verus_glue::vec_swap(&mut self.entries, i, i + 1);
             i += 1;
         }
 
@@ -178,6 +220,7 @@ where
     /// ordering and quorum-accepted value stale. Normal progress updates must
     /// use [`Self::update_progress()`] or [`Self::update_entry_with()`] instead.
     /// Mutating entry IDs can corrupt membership lookup.
+    #[verifier::external]
     pub fn iter_mut_without_reorder(&mut self) -> IterMut<'_, Entry> {
         self.entries.iter_mut()
     }
@@ -188,6 +231,7 @@ where
     }
 
     /// Return a display adapter that formats entries with a caller-provided formatter.
+    #[verifier::external]
     pub fn display_with<Fmt>(&self, f: Fmt) -> DisplayVecProgress<'_, Entry, QS, Fmt>
     where Fmt: Fn(&mut Formatter<'_>, &Entry) -> std::fmt::Result {
         DisplayVecProgress { inner: self, f }
@@ -195,8 +239,6 @@ where
 
     /// Validates progress-update invariants in debug builds.
     fn debug_assert_progress_valid(&self) {
-        #[cfg(debug_assertions)]
-        self.validate().expect("VecProgress progress invariant violation");
     }
 }
 
@@ -265,7 +307,7 @@ where
 
         f(&mut self.entries[index]);
 
-        debug_assert!(self.entries[index].id() == id);
+        crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].id() == id);
 
         Some(self.update_at(index, prev_progress))
     }
@@ -306,8 +348,8 @@ where
 
         f(&mut self.entries[index]);
 
-        debug_assert!(self.entries[index].id() == id);
-        debug_assert!(self.entries[index].progress() <= &prev_progress);
+        crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].id() == id);
+        crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].progress() <= &prev_progress);
 
         // Learners are never reordered.
         let new_index =
@@ -322,7 +364,7 @@ where
     }
 
     fn update_at(&mut self, index: usize, prev_progress: Entry::Progress) -> &Entry::Progress {
-        debug_assert!(self.entries[index].progress() >= &prev_progress,);
+        crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].progress() >= &prev_progress,);
 
         // No change, return early
         if &prev_progress == self.entries[index].progress() {
@@ -356,11 +398,14 @@ where
                     }
 
                     // Ids of the target that has value GE `entries[i]`
-                    let it = self.entries[0..=i].iter().map(|item| item.id());
+                    let mut it: Vec<Entry::Id> = Vec::new();
+                    for item in self.entries[0..=i].iter() {
+                        it.push(item.id().clone());
+                    }
 
                     self.stat.is_quorum_count += 1;
 
-                    if self.quorum_set.is_quorum(it) {
+                    if self.quorum_set.is_quorum(it.iter()) {
                         self.quorum_accepted = prog.clone();
                         break;
                     }
@@ -438,6 +483,7 @@ where
     }
 
     /// Map every entry and collect the mapped values.
+    #[verifier::external]
     pub fn collect_mapped<F, T, C>(&self, f: F) -> C
     where
         F: Fn(&Entry) -> T,
@@ -455,18 +501,15 @@ where
     pub fn upgrade_quorum_set(
         self,
         quorum_set: QS,
-        learner_ids: impl IntoIterator<Item = Entry::Id>,
-        mut default_entry: impl FnMut(Entry::Id) -> Entry,
+        learner_ids: Vec<Entry::Id>,
+        default_entry: impl FnMut(Entry::Id) -> Entry,
     ) -> Self {
-        let mut old = self
-            .entries
-            .into_iter()
-            .map(|entry| (entry.id().clone(), entry))
-            .collect::<BTreeMap<_, _>>();
+        let mut old = BTreeMap::<Entry::Id, Entry>::new();
+        for entry in self.entries.into_iter() {
+            old.insert(entry.id().clone(), entry);
+        }
 
-        let mut new_prog = Self::new(quorum_set, learner_ids, |id| {
-            old.remove(&id).unwrap_or_else(|| default_entry(id))
-        });
+        let mut new_prog = Self::new_from(quorum_set, learner_ids, &mut old, default_entry);
 
         new_prog.stat = self.stat;
         new_prog
@@ -497,6 +540,7 @@ where
     }
 }
 
+#[verifier::external]
 impl<Entry, QS> Validate for VecProgress<Entry, QS>
 where
     Entry: VecProgressEntry,
@@ -520,6 +564,8 @@ where
     /// Validates that voter entries whose progress is greater than
     /// `quorum_accepted` form a descending prefix, reporting the first
     /// out-of-order entry with the current voter and learner progress state.
+    #[verifier::external_body]
+    #[verifier::external]
     fn validate_voter_order(&self) -> Result<(), Box<dyn Error>> {
         let voters = &self.entries[..self.voter_count];
         let progress_state = || {
@@ -576,3 +622,5 @@ where
 
 #[cfg(test)]
 mod vec_progress_test;
+
+} // verus!

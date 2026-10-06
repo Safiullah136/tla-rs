@@ -13,6 +13,9 @@ use crate::ports::openraft::engine::respond_command::PendingRespond;
 use crate::ports::openraft::raft_state::IOId;
 use crate::ports::openraft::raft_state::io_state::IOState;
 use crate::ports::openraft::type_config::alias::LogIdOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// Queues of pending responds waiting for IO conditions to be satisfied.
 #[derive(Debug, Default)]
@@ -74,9 +77,9 @@ where
 /// whose waiting conditions are satisfied by the current IO state.
 pub(crate) struct DrainSatisfied<'a>
 {
-    pending_responds: &'a mut PendingResponds,
-    io_state: &'a IOState,
-    phase: DrainPhase,
+    pub(crate) pending_responds: &'a mut PendingResponds,
+    pub(crate) io_state: &'a IOState,
+    pub(crate) phase: DrainPhase,
 }
 
 /// Phases for draining satisfied responds from pending queues.
@@ -94,6 +97,7 @@ pub(crate) enum DrainPhase {
     Done,
 }
 
+#[verifier::external]
 impl fmt::Display for DrainPhase {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -158,7 +162,6 @@ impl<'a> Iterator for DrainSatisfied<'a>
 #[cfg(test)]
 mod tests {
     use openraft_rt_tokio::TokioRuntime;
-    use crate::ports::openraft::shims::validit::Valid;
 
     use super::*;
     use crate::ports::openraft::AsyncRuntime;
@@ -189,7 +192,7 @@ mod tests {
         let vote = Vote::new(1, 1);
         let mut io_state = IOState::new("xx", &vote, applied, snapshot, None);
         if let Some(id) = log_io {
-            io_state.log_progress = Valid::new(IOProgress::new_synchronized(Some(id), "xx", "log"));
+            io_state.log_progress = (IOProgress::new_synchronized(Some(id), "xx", "log"));
         }
         io_state
     }
@@ -200,16 +203,16 @@ mod tests {
         queue.push_back(PendingRespond::new(log_id(1, 1, 3), new_respond()));
         queue.push_back(PendingRespond::new(log_id(1, 1, 5), new_respond()));
 
-        assert!(pop_if_satisfied(&mut queue, &log_id(1, 1, 2)).is_none());
-        assert_eq!(queue.len(), 2);
+        crate::ports::openraft::shims::verus_glue::assert!(pop_if_satisfied(&mut queue, &log_id(1, 1, 2)).is_none());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(queue.len(), 2);
 
-        assert!(pop_if_satisfied(&mut queue, &log_id(1, 1, 3)).is_some());
-        assert_eq!(queue.len(), 1);
+        crate::ports::openraft::shims::verus_glue::assert!(pop_if_satisfied(&mut queue, &log_id(1, 1, 3)).is_some());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(queue.len(), 1);
 
-        assert!(pop_if_satisfied(&mut queue, &log_id(1, 1, 10)).is_some());
-        assert_eq!(queue.len(), 0);
+        crate::ports::openraft::shims::verus_glue::assert!(pop_if_satisfied(&mut queue, &log_id(1, 1, 10)).is_some());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(queue.len(), 0);
 
-        assert!(pop_if_satisfied(&mut queue, &log_id(1, 1, 10)).is_none());
+        crate::ports::openraft::shims::verus_glue::assert!(pop_if_satisfied(&mut queue, &log_id(1, 1, 10)).is_none());
     }
 
     #[test]
@@ -218,7 +221,7 @@ mod tests {
         let io_state = new_io_state(None, None, None);
 
         let collected: Vec<_> = pending.drain_satisfied(&io_state).collect();
-        assert_eq!(collected.len(), 0);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected.len(), 0);
     }
 
     #[test]
@@ -230,9 +233,9 @@ mod tests {
         let io_state = new_io_state(None, None, None);
 
         let collected: Vec<_> = pending.drain_satisfied(&io_state).collect();
-        assert_eq!(collected.len(), 0);
-        assert_eq!(pending.on_log_flush.len(), 1);
-        assert_eq!(pending.on_apply.len(), 1);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected.len(), 0);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(pending.on_log_flush.len(), 1);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(pending.on_apply.len(), 1);
     }
 
     #[test]
@@ -245,9 +248,9 @@ mod tests {
         let io_state = new_io_state(Some(flushed_io_id), None, None);
 
         let collected: Vec<_> = pending.drain_satisfied(&io_state).collect();
-        assert_eq!(collected.len(), 1);
-        assert_eq!(collected[0].0, DrainPhase::LogIO);
-        assert_eq!(pending.on_log_io.len(), 0);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected.len(), 1);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected[0].0, DrainPhase::LogIO);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(pending.on_log_io.len(), 0);
     }
 
     #[test]
@@ -259,9 +262,9 @@ mod tests {
         let io_state = new_io_state(Some(flushed_io_id), None, None);
 
         let collected: Vec<_> = pending.drain_satisfied(&io_state).collect();
-        assert_eq!(collected.len(), 1);
-        assert_eq!(collected[0].0, DrainPhase::LogFlush);
-        assert_eq!(pending.on_log_flush.len(), 0);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected.len(), 1);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected[0].0, DrainPhase::LogFlush);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(pending.on_log_flush.len(), 0);
     }
 
     #[test]
@@ -272,9 +275,9 @@ mod tests {
         let io_state = new_io_state(None, Some(log_id(1, 1, 5)), None);
 
         let collected: Vec<_> = pending.drain_satisfied(&io_state).collect();
-        assert_eq!(collected.len(), 1);
-        assert_eq!(collected[0].0, DrainPhase::Apply);
-        assert_eq!(pending.on_apply.len(), 0);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected.len(), 1);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected[0].0, DrainPhase::Apply);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(pending.on_apply.len(), 0);
     }
 
     #[test]
@@ -285,9 +288,9 @@ mod tests {
         let io_state = new_io_state(None, None, Some(log_id(1, 1, 5)));
 
         let collected: Vec<_> = pending.drain_satisfied(&io_state).collect();
-        assert_eq!(collected.len(), 1);
-        assert_eq!(collected[0].0, DrainPhase::Snapshot);
-        assert_eq!(pending.on_snapshot.len(), 0);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected.len(), 1);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected[0].0, DrainPhase::Snapshot);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(pending.on_snapshot.len(), 0);
     }
 
     #[test]
@@ -303,11 +306,11 @@ mod tests {
         let io_state = new_io_state(Some(flushed_io_id), Some(log_id(1, 1, 5)), Some(log_id(1, 1, 5)));
 
         let collected: Vec<_> = pending.drain_satisfied(&io_state).collect();
-        assert_eq!(collected.len(), 4);
-        assert_eq!(collected[0].0, DrainPhase::LogIO);
-        assert_eq!(collected[1].0, DrainPhase::LogFlush);
-        assert_eq!(collected[2].0, DrainPhase::Apply);
-        assert_eq!(collected[3].0, DrainPhase::Snapshot);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected.len(), 4);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected[0].0, DrainPhase::LogIO);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected[1].0, DrainPhase::LogFlush);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected[2].0, DrainPhase::Apply);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected[3].0, DrainPhase::Snapshot);
     }
 
     #[test]
@@ -321,8 +324,8 @@ mod tests {
         let io_state = new_io_state(Some(flushed_io_id), None, None);
 
         let collected: Vec<_> = pending.drain_satisfied(&io_state).collect();
-        assert_eq!(collected.len(), 2);
-        assert_eq!(pending.on_log_flush.len(), 1);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected.len(), 2);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(pending.on_log_flush.len(), 1);
     }
 
     #[test]
@@ -352,29 +355,32 @@ mod tests {
         let io_state = new_io_state(Some(flushed_io_id), Some(log_id(1, 1, 5)), Some(log_id(1, 1, 5)));
 
         let collected: Vec<_> = pending.drain_satisfied(&io_state).collect();
-        assert_eq!(collected.len(), 8);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected.len(), 8);
 
-        assert_eq!(collected[0].0, DrainPhase::LogIO);
-        assert_eq!(collected[1].0, DrainPhase::LogIO);
-        assert_eq!(collected[2].0, DrainPhase::LogFlush);
-        assert_eq!(collected[3].0, DrainPhase::LogFlush);
-        assert_eq!(collected[4].0, DrainPhase::LogFlush);
-        assert_eq!(collected[5].0, DrainPhase::Apply);
-        assert_eq!(collected[6].0, DrainPhase::Apply);
-        assert_eq!(collected[7].0, DrainPhase::Snapshot);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected[0].0, DrainPhase::LogIO);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected[1].0, DrainPhase::LogIO);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected[2].0, DrainPhase::LogFlush);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected[3].0, DrainPhase::LogFlush);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected[4].0, DrainPhase::LogFlush);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected[5].0, DrainPhase::Apply);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected[6].0, DrainPhase::Apply);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(collected[7].0, DrainPhase::Snapshot);
 
-        assert_eq!(pending.on_log_io.len(), 1);
-        assert_eq!(pending.on_log_flush.len(), 1);
-        assert_eq!(pending.on_apply.len(), 1);
-        assert_eq!(pending.on_snapshot.len(), 1);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(pending.on_log_io.len(), 1);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(pending.on_log_flush.len(), 1);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(pending.on_apply.len(), 1);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(pending.on_snapshot.len(), 1);
     }
 
     #[test]
+    #[verifier::external_body]
     fn test_drain_phase_display() {
-        assert_eq!(format!("{}", DrainPhase::LogIO), "log_io");
-        assert_eq!(format!("{}", DrainPhase::LogFlush), "log_flush");
-        assert_eq!(format!("{}", DrainPhase::Apply), "apply");
-        assert_eq!(format!("{}", DrainPhase::Snapshot), "snapshot");
-        assert_eq!(format!("{}", DrainPhase::Done), "done");
+        crate::ports::openraft::shims::verus_glue::assert_eq!(format!("{}", DrainPhase::LogIO), "log_io");
+        crate::ports::openraft::shims::verus_glue::assert_eq!(format!("{}", DrainPhase::LogFlush), "log_flush");
+        crate::ports::openraft::shims::verus_glue::assert_eq!(format!("{}", DrainPhase::Apply), "apply");
+        crate::ports::openraft::shims::verus_glue::assert_eq!(format!("{}", DrainPhase::Snapshot), "snapshot");
+        crate::ports::openraft::shims::verus_glue::assert_eq!(format!("{}", DrainPhase::Done), "done");
     }
 }
+
+} // verus!

@@ -35,6 +35,9 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::type_config::alias::SmSnapshotOf;
 use crate::ports::openraft::type_config::alias::StoredMembershipOf;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
+use vstd::prelude::*;
+
+verus! {
 
 #[cfg(test)]
 mod append_entries_test;
@@ -50,21 +53,17 @@ mod update_committed_membership_test;
 /// Receive replication request and deal with them.
 ///
 /// It mainly implements the logic of a follower/learner
-pub(crate) struct FollowingHandler<'x, SM = ()>
-where
-    SM: RaftStateMachine,
+pub(crate) struct FollowingHandler<'x>
 {
     /// The Leader this Acceptor (Follower/Leaner) currently following.
     pub(crate) leader_vote: CommittedVoteOf,
 
     pub(crate) config: &'x mut EngineConfig,
     pub(crate) state: &'x mut RaftState,
-    pub(crate) output: &'x mut EngineOutput<SM>,
+    pub(crate) output: &'x mut EngineOutput,
 }
 
-impl<SM> FollowingHandler<'_, SM>
-where
-    SM: RaftStateMachine,
+impl FollowingHandler<'_>
 {
     /// Append entries to follower/learner.
     ///
@@ -79,10 +78,10 @@ where
         );
 
         if let Some(first_ent) = entries.first() {
-            debug_assert!(first_ent.index() == prev_log_id.next_index());
+            crate::ports::openraft::shims::verus_glue::debug_assert!(first_ent.index() == prev_log_id.next_index());
         }
 
-        let last_log_id = entries.last().map(|ent| ent.log_id());
+        let last_log_id = entries.as_slice().last().map(|ent| ent.log_id());
         let last_log_id = std::cmp::max(prev_log_id, last_log_id);
 
         let prev_accepted = self.state.accept_log_io(IOId::new_log_io(self.leader_vote.clone(), last_log_id.clone()));
@@ -151,17 +150,21 @@ where
     ///
     /// Membership config changes are also detected and applied here.
     pub(crate) fn do_append_entries(&mut self, entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>) {
-        debug_assert!(!entries.is_empty());
-        debug_assert_eq!(entries[0].index(), self.state.log_ids.last().next_index(),);
-        debug_assert!(Some(entries[0].ref_log_id()) > self.state.log_ids.last_ref());
+        crate::ports::openraft::shims::verus_glue::debug_assert!(!entries.is_empty());
+        crate::ports::openraft::shims::verus_glue::debug_assert_eq!(entries[0].index(), self.state.log_ids.last().next_index(),);
+        crate::ports::openraft::shims::verus_glue::debug_assert!(Some(entries[0].ref_log_id()) > self.state.log_ids.last_ref());
 
-        self.state.extend_log_ids(entries.iter().map(|ent| ent.ref_log_id()));
+        let mut ref_log_ids = Vec::new();
+        for ent in entries.iter() {
+            ref_log_ids.push(ent.ref_log_id());
+        }
+        self.state.extend_log_ids(ref_log_ids);
         self.append_membership(entries.iter());
 
         self.output.push_command(Command::AppendEntries {
             // A follower should always use the node's vote.
             committed_vote: self.leader_vote.clone(),
-            entries: Batch::of(entries),
+            entries,
         });
     }
 
@@ -172,7 +175,7 @@ where
     fn truncate_logs(&mut self, since: u64) {
         crate::ports::openraft::shims::tracing::debug!("truncate logs since index {}", since);
 
-        debug_assert!(since >= self.state.last_purged_log_id().next_index());
+        crate::ports::openraft::shims::verus_glue::debug_assert!(since >= self.state.last_purged_log_id().next_index());
 
         if self.state.get_log_id(since).is_none() {
             crate::ports::openraft::shims::tracing::debug!("skip truncating absent log at index {}", since);
@@ -201,9 +204,11 @@ where
 
         // Update membership state with the last 2 membership configs found in new log entries.
         // Other membership log can be just ignored.
-        for (i, m) in memberships.into_iter().enumerate() {
+        let mut i = 0;
+        for m in memberships.into_iter() {
             crate::ports::openraft::shims::tracing::debug!("apply membership config #{} from leader: {}", i, m);
             self.state.membership_state.append(Arc::new(m));
+            i += 1;
         }
 
         crate::ports::openraft::shims::tracing::debug!("membership state updated: {}", self.state.membership_state);
@@ -240,7 +245,7 @@ where
     ///   until the condition is satisfied (`RaftCore` receives a `Notification`).
     /// - Otherwise `None` if the snapshot will not be installed (e.g., if it is not newer than the
     ///   current state).
-    pub(crate) fn install_full_snapshot(&mut self, snapshot: SmSnapshotOf<SM>) -> Option<Condition> {
+    pub(crate) fn install_full_snapshot(&mut self, snapshot: SmSnapshotOf) -> Option<Condition> {
         let meta = &snapshot.meta;
         crate::ports::openraft::shims::tracing::info!("install full snapshot, meta: {:?}", meta);
 
@@ -260,7 +265,7 @@ where
 
         // A snapshot never contains a log id beyond its leader's vote: such a pair cannot be
         // produced by a protocol-following cluster and would corrupt the log id order.
-        assert!(
+        crate::ports::openraft::shims::verus_glue::assert!(
             snap_last_log_id.committed_leader_id() <= &self.leader_vote.committed_leader_id(),
             "snapshot last log id {} can not be owned by the installing leader with vote {}: \
              a snapshot never contains a log id beyond its leader's vote; \
@@ -273,7 +278,7 @@ where
         // strictly greater index. An equal index means two different committed entries occupy the
         // same slot; a smaller index contradicts a committed suffix.
         if let Some(committed) = self.state.local_committed() {
-            assert!(
+            crate::ports::openraft::shims::verus_glue::assert!(
                 snap_last_log_id.index() > committed.index(),
                 "snapshot last log id {} is greater than the locally committed log id {} but not at a greater index: \
                  the snapshot contradicts locally committed logs; \
@@ -340,11 +345,11 @@ where
         memberships
     }
 
-    fn log_handler(&mut self) -> LogHandler<'_, SM> {
+    fn log_handler(&mut self) -> LogHandler<'_> {
         LogHandler::new(self.config, self.state, self.output)
     }
 
-    fn snapshot_handler(&mut self) -> SnapshotHandler<'_, '_, SM> {
+    fn snapshot_handler(&mut self) -> SnapshotHandler<'_, '_> {
         SnapshotHandler::new(self.state, self.output)
     }
 
@@ -352,3 +357,5 @@ where
         ServerStateHandler::new(self.config, self.state)
     }
 }
+
+} // verus!

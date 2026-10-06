@@ -7,8 +7,11 @@
 use crate::ports::openraft::LogId;
 use crate::ports::openraft::log_id::ref_log_id::RefLogId;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
+use vstd::prelude::*;
 
-pub(crate) trait OptionRefLogIdExt<CLID>
+verus! {
+
+pub trait OptionRefLogIdExt<CLID>
 where CLID: RaftCommittedLeaderId
 {
     /// Creates a new owned [`LogId`] from the reference log ID.
@@ -24,3 +27,5 @@ where CLID: RaftCommittedLeaderId
         self.as_ref().map(|r| LogId::new(r.leader_id.clone(), r.index))
     }
 }
+
+} // verus!

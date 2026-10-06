@@ -39,7 +39,23 @@ New categories of this port:
 | **TO1** | **slice**: a port-own file carrying verbatim copies of the items the tier reaches from an original file that is otherwise host code, each item citing its original line range; and the **lift** (§7): the protocol decisions of `core/raft_core.rs` extracted by item name into the carrier `core/protocol.rs` by the seed script | slices: `errors/mod.rs` (12 items), `config/mod.rs` (`Config`: 13 fields, 4 accessors), `core/raft_msg/mod.rs` (3 aliases), `raft/stream_append.rs` (1 alias), `raft/mod.rs` (`ReadPolicy`), `raft/linearizable_read/linearizer.rs` (the state half of `Linearizer`), `metrics/mod.rs` (1 struct), `impls/mod.rs` (1 re-export), `base/mod.rs` (`OptionalFeatures`, `OptionalSerde`'s non-serde arm); lift: 23 items, 742 original lines |
 | **TO2** | **proc-macro attribute dropped**, with the expansion the tier needs written by hand and appended to the file | 278 attribute lines (`#[since]`, `#[tracing::instrument]`, `#[add_async_trait]`, `#[error(..)]`, `#[display(..)]`, `#[variant_name]`, inline `#[from]`), 24 derives (`thiserror::Error`, `derive_more::{Display,From,TryInto}`, `VariantName`), 54 `use openraft_macros::..` lines, 6 `#[macro_export]` (validit); 352 lines of expansions appended to 19 files (`Display`/`Error`/`From` impls whose format strings are the dropped attributes', cited by line) plus the expansions written directly in the `errors/mod.rs` and `raft/mod.rs` slices |
 
-Not yet used: TO3 (the handler borrow rewrite, if O2 needs it; the probe of 2026-10-05 verified a handler holding `&'x mut` fields with by-value and `&mut self` receivers, so it may not).
+Categories added at O2 step 2 (2026-10-05, §8; the counts are the seed ledger's, over the regenerated port):
+
+| Category | Meaning | Count |
+|---|---|---|
+| **T3** (extended) | iterator chains → explicit loops (25 sites); `mut self` receivers → `let mut this = self` (3 functions, 21 lines); `Option` combinators with closures → `match` (5); a trait method whose type parameter is bounded by its own trait → moved to the extension trait (`RaftVote::partial_cmp`, `to_owned_vote`; Verus panics on the default body and rejects the required form as a self-cycle); a trait method returning `Self` → `where Self: Sized` (3); a returned closure → `move` (1); `const X: &str` → `&'static str` (3); a trait-impl dependency cycle (`PartialOrd for LeaderId` through `LeaderIdCompare::std<LID: RaftLeaderId>`) → the comparison written in place (1); the derived `Clone` of the recursive `ChangeMembers` written out, `external_body` with the derive's meaning (`r == *self`); three auto-trait bounds (`RefUnwindSafe`, `Unpin`, `UnwindSafe`) dropped from the runtime shim's `Instant` | 66 lines |
+| **T4** (extended) | the state-machine parameter `SM` (default `()`) monomorphized like `C` (the engine only forwards state-machine commands); generic iterator arguments (`impl IntoIterator`, `I: IntoIterator`, `impl Borrow`) → the concrete collection the callers pass (`Vec`, `LeaderLogIds`, a reference; 16); `impl Iterator` returns → `Vec` (`voter_ids`, `learner_ids`; 6); quorum-set's `ids()` → a `BTreeSet` (its `Iter` associated type was `btree_set::IntoIter`, no Verus form; 14); the `(Term, u64)` std log ids and the non-`u64` term impls removed (dead at the adv/u64 config; their macro-generated impls are invisible inside `verus!`) | 1,318 + 37 lines |
+| **T6** (extended) | `impl Trait`-returning functions trusted (`external_body`, 9: the membership iterators now replaced, `granters`, `display_lease_info`); `Vec::sort_by` and `binary_search_by` through glue functions (specification with O3) | 9 + 4 |
+| **T8** (extended) | functions whose body formats text or whose signature names `Formatter`/`fmt::Result` are `external_body`/`external` (11 + 2); the IO-progress labels are `String`s built by the glue (`text`, 6) | 19 |
+| **T9** (extended) | API conversions outside the region (`From<_> for ChangeMembers` made concrete, `IntoNodes` for `BTreeSet`/`HashMap`, `VecProgress::collect_mapped`, `verify_intersection`, the IO id's storage-error subject/verb, `validate_voter_order`; 8); a test-only trait method (`RaftLogId::to_type`) and the unit-node `IntoNodes` impl removed | 10 |
+| **T10** | the `validit::Valid<T>` wrapper erased: it validates only under `cfg(debug_assertions)` and is otherwise the identity, and Verus has no auto-deref through a user `Deref`; O3 restates the `Validate` checks as the type invariants (the one explicit debug self-check, `VecProgress::debug_assert_progress_valid`, dropped and counted as an O3 obligation) | 28 lines |
+| **T11** | a host operation with no Verus form goes through a function of `shims/verus_glue.rs`: a provided method of an external trait (`C::now()`, `Instant::saturating_duration_since`, `Rng::random_range`), an associated constant (`Duration::ZERO`), `Vec::swap`, `binary_search_by`, `sort_by` | 20 |
+| **T12** | a boundary constructor trusted (`EngineConfig::new`: field reads off the host `Config`, opaque to Verus) | 1 |
+| **T13** | visibility only: every struct field of the region made `pub(crate)` (Verus reads a datatype with any private field as opaque outside its module, which forbids the handlers' field expressions on the engine state); the region's `pub(crate)` traits made `pub` (a crate-private trait's default methods are missing from other modules' context: Verus internal panic, §8) | 7 traits |
+
+The region's trusted glue (`shims/verus_glue.rs`): the panic macros routed to `check*`/`abort` (556 sites, O3); `external_type_specification` for the host types the region holds (`HostInstant`, `HostOneshotSender<T>`, `SharedIdGenerator`, `Config`, `sm::Command`, `StorageError`, `CoreResponder`); `external_trait_specification` for the external traits in its bounds (`OptionalSend/Sync/Serde/Features`, `AppData`, the runtime's `Instant`); `assume_specification` for the std and host functions without a vstd spec (`cmp::max/min`, `mem::replace`, `Option::or/or_else/is_some_and/is_none_or`, `VecDeque::front`, `Arc::as_ref`, `Duration::{from_millis,is_zero,as_nanos,sub}`, `Config::max_append_entries`, `SharedIdGenerator::{new,next_id,clone}`, `OneshotSender::send`, the four `sm::Command` constructors and `name`). Each is a trusted assumption of O2, listed here so that O3/O4 can give the ones they rely on an `ensures`.
+
+Not used: TO3 (the handler borrow rewrite): the handlers' `&'x mut` fields verified as they are.
 
 ## 3. Sources and the module list
 
@@ -143,3 +159,70 @@ methods resolve to lifted methods only; nothing else of `RaftCore` is referenced
 (The "what it decides" column is filled in O4, when each item is mapped to the spec actions it closes.) The
 read queue the lifted read admission uses (`core/linearizable_read/`, `raft/linearizable_read/`) is seeded
 whole, except the timer notifier (T1) and the `Linearizer` handle (TO1 slice, its await half is host).
+
+## 8. O2 step 2 (2026-10-05): the tier inside `verus!`
+
+**Region.** Inside `verus!` (wrapped by the seed script after each file's leading `use` lines): every seeded file
+under `engine/`, `raft_state/`, `vote/`, `progress/`, `membership/`, `proposer/`, `log_id/`, `entry/`, `quorum/`,
+`errors/`, `raft/message/`, plus `log_id_range.rs`, `change_members.rs`, `node.rs`, `utime.rs`,
+`replication/{response,replicate,replication_session_id,payload}.rs`, `core/server_state.rs`,
+`storage/{snapshot,snapshot_meta,snapshot_signature}.rs`, `raft/linearizable_read/read_log_id.rs`, all of quorum-set
+except its `Display` adaptor (`progress/display_vec_progress.rs`), and the hand-written `errors/mod.rs` slice (wrapped
+by hand, 22 `Display`/`Debug`/`Error` impls external). Excluded although named: `errors/{error_source,storage_error,
+storage_io_result}.rs` (`AnyError`, `std::io`), declared opaque where the region names their types. The `Display`,
+`Debug`, `Validate`, `Deref` and `DerefMut` impls of the region are `#[verifier::external]` (87). The lifted carrier
+`core/protocol.rs` stays outside for now (its host-typed fields: O2 step 3).
+
+**Result.** Verus's front end (type checking, the erasure and lifetime pass, VIR construction, the recursive-type and
+trait-conflict checks) accepts the whole region: 0 errors before verification. Verification itself (the exec
+obligations) is the next step; its inventory is in §9.
+
+**Verus limitations met, and the rule each became** (all in `scripts/port_seed_openraft.py` /
+`scripts/port_openraft_t3.py`; one-off probes in the session's scratch files):
+
+- no `assume_specification` for a *provided* trait method (`Iterator::map/filter/collect`, `TypeConfigExt::now`,
+  `Instant::saturating_duration_since`, `Rng::random_range`, `Batch::of/last`) → T3 loops and T11 glue;
+- no `impl Trait` in return position (internal panic in the erasure, `VerusErasureCtxt`) → T4 `Vec` returns or T6;
+- a default method whose type parameter is bounded by its own trait → internal panic (`vir/traits.rs:487`);
+  the required form → "cyclic self-reference" → T3 extension-trait move;
+- a projection on an external trait Verus has not declared (`<T as Deref>::Target`, `IntoIterator::Item` in an impl
+  header the trait-conflict checker reads) → internal panic (`vir/recursive_types.rs:257`) or an error → the
+  `Option::as_deref` sites as `match`, the generic `From<I: IntoIterator>` as three concrete impls;
+- a datatype with any private field is opaque outside its module → T13;
+- `mut self`, closure tuple parameters, closures that mutate their captures (`upgrade_quorum_set`'s
+  `default_entry`, now `new_from(.., old: &mut BTreeMap, ..)`), `const X: &str`, `where Self: Sized` on
+  `-> Self` trait methods, `Formatter` in any signature, an uninhabited `enum` (`Infallible`, moved out), a
+  recursive enum's derived `Clone`, `()` without `Clone` (`Node = EmptyNode` in the type config), auto-trait
+  bounds (`RefUnwindSafe`, `Unpin`), macro-generated impls inside `verus!` (not seen by the macro: the std
+  log ids and the integer term impls);
+- external traits in the bounds of verified items must be declared with their exact supertrait chain
+  (`external_trait_specification` mirrors: `OptionalFeatures`, `AppData`, `Instant`);
+- a `pub(crate)` trait's default methods are missing from the other modules' verification context
+  (internal panic in `vir/sst_to_air.rs:1991` on every function that calls one — `as_ref_vote`,
+  `to_committed`, … of `RaftVoteExt`; found by verifying each function of a module alone in parallel
+  copies of the tree, then reproduced on a two-module probe) → the region's seven `pub(crate)` traits are
+  `pub` (T13);
+- `Valid<T>`'s auto-deref (T10).
+
+**Seed-script mechanics.** O2 rules are tables of exact (text → text, label) rewrites applied to the transformed
+text of a file (`O2_EXTRA`, `T3_EXTRA`; a mismatch aborts the seed with the file's context), plus line rules in
+`wrap_verus` (panic-macro routing, `C::now()`, external impls, formatting functions, T13) and the `erase_valid`,
+`demut_self`, `monomorphize` (now also `SM`) passes. The lifted carrier goes through the same tables.
+
+## 9. O2 step 3: the exec-obligation inventory (2026-10-06, before any discharge)
+
+One run over the 113 modules of the region (`--verify-module` once per module; the module-only files are not
+modules; Verus's `--verify-module m` includes the submodules of `m`): **103 errors, 0 internal panics.**
+
+| Kind | Count | Where | Plan |
+|---|---|---|---|
+| postcondition not satisfied (vstd contract) | 37 | `PartialOrd`/`Ord`/`PartialEq` impls against `vstd/std_specs/cmp.rs` (the hand-written orders of `leader_id_std.rs` ×5, `vote.rs`, `ref_vote.rs`, `committed.rs`, `io_id.rs` ×2; the hand-written `PartialEq` of `Command`, `ValueSender`, `Entry`); `Iterator::next`/`next_back` of `LeaderLogIdsIter` against `std_specs/iter.rs` (14); 10 without a port location (to be read off the single-module runs) | the roadmap's O2 item "spec impls for the hand-written orders": `obeys_*` specs; the leader-log-id iterator is consumed by one loop (`leader_append_entries`) — index arithmetic or Verus's ghost-iterator protocol |
+| precondition: `unwrap`/`expect` | 17 (of 32 sites) | engine handlers, `log_id_list`, `leader.rs` | the panic family is O3's (roadmap §4): routed through the glue like `assert!` (`verus_glue::unwrap`, `expect`), each site counted |
+| precondition (other) | 15 | `Vec` indexing and `split_off` bounds in `log_id_list.rs` (7), `following_handler` (`entries[0]`, 2), the progress index loop (1); `Instant + Duration` and `Duration - Duration` (`utime.rs`, `leader.rs`, `leader_handler`: the glue/vstd specs have no `requires` yet) ; `Option::is_some_and`/`is_none_or` closure contracts (2); `*self` on a `Copy` leader id (1) | bounds from the list's invariants (sorted, non-empty where indexed); clock arithmetic trusted through glue specs |
+| arithmetic underflow/overflow | 18 | `index + 1`/`- 1` on log indexes and counters (`log_id_list` ×4, `leader_log_ids` ×2, the three `next_index` helpers, `leader.rs:205`, `progress/entry` ×2, `log_handler` ×2, counters `i += 1` ×2, `last_inflight_id += 1`, `RaftTerm::next`) | preconditions (`index < u64::MAX`) and the log-id-list invariants, as raft-rs A2 did |
+| loops | 13 | decreases missing on 4 `while`/`loop`s + 1 recursive fn (`compute_target_membership` over `Batch`); for-loop invariants not inferred (7: `for ent in entries.rev()` in `last_two_memberships`, the quorum loops); `continue` in a `for` (1, `initiate_replication`) | `decreases` from the collection lengths; the `rev()` loop and `continue` rewritten (T3) |
+| division by zero | 1 | `elapsed.as_nanos() / period.as_nanos()` (`leader_handler`) | `requires` from the config (the `debug_assert!(!period.is_zero())` just above it is the O3 check) |
+| closure call contract | 1 | `f(self.state, e)` in `vote_handler::update_vote`-style helper taking `F: FnOnce` | `requires f.requires(..)` on the caller (raft-rs A2's rule for closure parameters) |
+
+The 32 `unwrap`/`expect` sites and the 556 routed panic macros are O3's inventory; the rest is O2 step 3.
+

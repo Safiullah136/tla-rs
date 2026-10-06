@@ -14,6 +14,9 @@ use crate::ports::openraft::Membership;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::errors::ClientWriteError;
 use crate::ports::openraft::type_config::alias::LogIdOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// The result of a write request to Raft.
 pub type ClientWriteResult = Result<ClientWriteResponse, ClientWriteError>;
@@ -61,6 +64,7 @@ impl ClientWriteResponse
     }
 }
 
+#[verifier::external]
 impl Debug for ClientWriteResponse
 where <C as crate::ports::openraft::RaftTypeConfig>::R: Debug
 {
@@ -73,6 +77,7 @@ where <C as crate::ports::openraft::RaftTypeConfig>::R: Debug
     }
 }
 
+#[verifier::external]
 impl fmt::Display for ClientWriteResponse
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -84,3 +89,5 @@ impl fmt::Display for ClientWriteResponse
         )
     }
 }
+
+} // verus!

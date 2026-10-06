@@ -13,6 +13,9 @@ use crate::ports::openraft::log_id_range::LogIdRange;
 use crate::ports::openraft::progress::inflight_id::InflightId;
 use crate::ports::openraft::replication::payload::Payload;
 use crate::ports::openraft::type_config::alias::LogIdOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// A replication data request containing log entries to send.
 ///
@@ -41,6 +44,7 @@ impl Default for Replicate
     }
 }
 
+#[verifier::external]
 impl fmt::Display for Replicate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.payload {
@@ -81,3 +85,5 @@ impl Replicate
         }
     }
 }
+
+} // verus!

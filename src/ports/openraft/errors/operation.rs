@@ -5,6 +5,9 @@
 //! scripts/port_diff_openraft.sh.
 
 use std::fmt;
+use vstd::prelude::*;
+
+verus! {
 
 /// API level operation that can be executed on a Raft node.
 ///
@@ -42,6 +45,7 @@ pub enum Operation {
     Elect,
 }
 
+#[verifier::external]
 impl fmt::Display for Operation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -57,6 +61,8 @@ impl fmt::Display for Operation {
         }
     }
 }
+
+} // verus!
 
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.

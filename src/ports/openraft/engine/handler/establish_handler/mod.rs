@@ -11,6 +11,9 @@ use crate::ports::openraft::proposer::Leader;
 use crate::ports::openraft::proposer::LeaderQuorumSet;
 use crate::ports::openraft::proposer::LeaderState;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
+use vstd::prelude::*;
+
+verus! {
 
 /// Establish a leader for the Engine, when Candidate finishes voting stage.
 pub(crate) struct EstablishHandler<'x>
@@ -28,7 +31,7 @@ impl<'x> EstablishHandler<'x>
     ) -> Option<&'x mut Leader<LeaderQuorumSet>> {
         let vote = candidate.vote_ref().clone();
 
-        debug_assert_eq!(
+        crate::ports::openraft::shims::verus_glue::debug_assert_eq!(
             vote.leader_node_id(),
             &self.config.id,
             "it can only commit its own vote"
@@ -47,6 +50,11 @@ impl<'x> EstablishHandler<'x>
         let leader = candidate.into_leader();
         *self.leader = Some(Box::new(leader));
 
-        self.leader.as_mut().map(|x| x.as_mut())
+        match self.leader.as_mut() {
+            Some(x) => Some(&mut **x),
+            None => None,
+        }
     }
 }
+
+} // verus!

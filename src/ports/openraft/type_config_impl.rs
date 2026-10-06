@@ -6,6 +6,7 @@
 
 use crate::ports::openraft::entry::Entry;
 use crate::ports::openraft::entry::EntryPayload;
+use crate::ports::openraft::node::EmptyNode;
 use crate::ports::openraft::raft::responder::OneshotResponder;
 use crate::ports::openraft::shims::anyerror::AnyError;
 use crate::ports::openraft::shims::host_runtime::HostRuntime;
@@ -22,11 +23,11 @@ impl RaftTypeConfig for C {
     type D = u64;
     type R = ();
     type NodeId = u64;
-    type Node = ();
+    type Node = EmptyNode; // `()` has no `Clone` Verus knows; the empty node is a plain struct
     type Term = u64;
     type LeaderId = leader_id_adv::LeaderId<u64, u64>;
     type Vote = Vote<Self::LeaderId>;
-    type Payload = EntryPayload<u64, u64, ()>;
+    type Payload = EntryPayload<u64, u64, EmptyNode>;
     type Entry = Entry<<Self::LeaderId as RaftLeaderId>::Committed, Self::Payload>;
     type AsyncRuntime = HostRuntime;
     type Responder<T>

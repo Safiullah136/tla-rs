@@ -12,6 +12,9 @@ use crate::ports::openraft::shims::display_more::DisplayResultExt;
 
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::type_config::alias::LogIdOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// The response of replication command.
 ///
@@ -34,6 +37,7 @@ pub(crate) struct Progress
     pub(crate) result: Result<ReplicationResult, String>,
 }
 
+#[verifier::external]
 impl fmt::Display for Progress
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -52,6 +56,7 @@ impl fmt::Display for Progress
 #[derive(Clone, Debug)]
 pub(crate) struct ReplicationResult(pub(crate) Result<Option<LogIdOf>, LogIdOf>);
 
+#[verifier::external]
 impl fmt::Display for ReplicationResult
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -69,13 +74,16 @@ mod tests {
     use crate::ports::openraft::replication::response::ReplicationResult;
 
     #[test]
+    #[verifier::external_body]
     fn test_replication_result_display() {
         let result = ReplicationResult::<UTConfig>(Ok(Some(log_id(1, 2, 3))));
         let want = format!("(Match:{})", log_id(1, 2, 3));
-        assert!(result.to_string().ends_with(&want), "{}", result.to_string());
+        crate::ports::openraft::shims::verus_glue::assert!(result.to_string().ends_with(&want), "{}", result.to_string());
 
         let result = ReplicationResult::<UTConfig>(Err(log_id(1, 2, 3)));
         let want = format!("(Conflict:{})", log_id(1, 2, 3));
-        assert!(result.to_string().ends_with(&want), "{}", result.to_string());
+        crate::ports::openraft::shims::verus_glue::assert!(result.to_string().ends_with(&want), "{}", result.to_string());
     }
 }
+
+} // verus!

@@ -4,6 +4,9 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use vstd::prelude::*;
+
+verus! {
 /// All possible states of a Raft node.
 #[derive(Debug, Clone, Copy, Default)]
 #[derive(PartialEq, Eq)]
@@ -43,3 +46,5 @@ impl ServerState {
         matches!(self, Self::Leader)
     }
 }
+
+} // verus!

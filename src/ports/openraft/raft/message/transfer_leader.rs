@@ -12,6 +12,9 @@ use crate::ports::openraft::shims::display_more::DisplayOptionExt;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::type_config::alias::VoteOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// A request to transfer leadership from the current leader to another node.
 #[derive(Clone, Debug)]
@@ -84,6 +87,7 @@ pub enum TransferLeaderError
     },
 }
 
+#[verifier::external]
 impl fmt::Display for TransferLeaderRequest
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -97,9 +101,12 @@ impl fmt::Display for TransferLeaderRequest
     }
 }
 
+} // verus!
+
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
+#[verifier::external]
 impl fmt::Display for TransferLeaderError
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

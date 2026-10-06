@@ -89,13 +89,261 @@ RULES = {
     ],
 }
 
+
+# ---------------------------------------------------------------------------------------------------
+# O2: the verified region inside `verus!`. A tier file (roadmap §0: the Engine and its state) gets
+# `use vstd::prelude::*;` and a `verus! { ... }` around its items (after its `use` lines); its
+# `Display`/`Debug`/`Validate` impls are `#[verifier::external]` (formatting and the validit checks
+# are host-side; O3 turns the latter into type invariants); the panic macros are routed to
+# shims/verus_glue.rs (deferred obligations, O3). Each edit is counted.
+TIER_PREFIXES = ("engine/", "raft_state/", "vote/", "progress/", "membership/", "proposer/", "log_id/", "entry/", "quorum/",
+                 # the plain data the engine constructs and reads: the errors, the wire messages, the
+                 # replication records, the snapshot records
+                 "errors/", "raft/message/")
+TIER_FILES = {"log_id_range.rs", "change_members.rs", "node.rs", "utime.rs",
+              "replication/response.rs", "replication/replicate.rs", "replication/replication_session_id.rs",
+              "replication/payload.rs", "core/server_state.rs", "storage/snapshot.rs", "storage/snapshot_meta.rs",
+              "raft/linearizable_read/read_log_id.rs", "storage/snapshot_signature.rs"}
+# host-side error plumbing (`AnyError`, `std::io`): declared opaque where the tier names its types
+TIER_EXCLUDE = {("openraft", "errors/error_source.rs"), ("openraft", "errors/storage_error.rs"),
+                ("openraft", "errors/storage_io_result.rs"),
+                # a `Display` adaptor over a formatting closure
+                ("quorum-set", "progress/display_vec_progress.rs")}
+GLUE = "crate::ports::openraft::shims::verus_glue::"
+PANIC_MACROS = re.compile(r"(?<![\w:])(debug_assert_eq|debug_assert_ne|debug_assert|assert_eq|assert_ne|assert|unreachable|panic)!\(")
+# `Deref`/`DerefMut` impls (newtype sugar): Verus has no auto-deref through a user `Deref`, and the
+# `Self::Target` projection of the undeclared trait is an internal panic (vir/recursive_types.rs:257)
+EXTERNAL_IMPL = re.compile(r"^impl\b.*\b(Display|Debug|Validate|Deref|DerefMut)\b.*\bfor\b")
+TOP_USE = re.compile(r"^(pub(\([a-z]+\))? )?use ")
+CONST_STR = re.compile(r"^(\s*(pub(\([a-z]+\))? )?const [A-Z_0-9]+: )&str\b")
+# A function returning `impl Trait` (iterators over the membership maps, a lease display) is host-side
+# glue over std collections: Verus's erasure has no representation for the opaque type (an internal
+# panic at `membership::nodes`), so the function is trusted (`external_body`) and its callers reason
+# about it through its signature only (T6; the raft-rs port keeps the same functions outside `verus!`).
+IMPL_RET = re.compile(r"^\s*(pub(\([a-z]+\))? )?fn \w+.*-> impl ")
+
+STR_LIT = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)\'')
+
+def brace_delta(line):
+    """`{` minus `}` on a line, ignoring string and char literals and a trailing `//` comment."""
+    s = STR_LIT.sub("", line)
+    s = s.split("//")[0]
+    return s.count("{") - s.count("}")
+
+def block_end(lines, i):
+    """Index of the line closing the block whose header starts at line `i` (the header may span lines)."""
+    j = i
+    while brace_delta(lines[j]) == 0 and not lines[j].rstrip().endswith("{"):
+        j += 1
+    depth = 0
+    while True:
+        depth += brace_delta(lines[j])
+        if depth <= 0:
+            return j
+        j += 1
+
+FN_LINE = re.compile(r"^(\s*)(pub(\([a-z]+\))? )?(const )?(async )?fn \w+")
+FMT_MACRO = re.compile(r"(?<![\w:])(write|writeln|format)!\(")
+
+STRUCT_LINE = re.compile(r"^(\s*)(pub(\([a-z]+\))? )?struct \w+")
+FIELD_LINE = re.compile(r"^(\s+)([a-z_][a-z_0-9]*)\s*:")
+
+def open_fields(lines, counts):
+    """[O2, T13] Verus reads a datatype with any private field as opaque outside its module, which
+    forbids the field expressions the handlers use on the engine's state; every struct field of the
+    tier is `pub(crate)` (a visibility change only)."""
+    out = list(lines); i = 0; n = 0
+    while i < len(out):
+        l = out[i]
+        if STRUCT_LINE.match(l) and not l.strip().startswith("//") and not l.rstrip().endswith(";"):
+            j = i
+            while not out[j].rstrip().endswith("{") and not out[j].rstrip().endswith(";"):
+                j += 1
+            if out[j].rstrip().endswith(";"):
+                i = j + 1
+                continue
+            k = block_end(out, j)
+            depth = 0
+            for m in range(j, k + 1):
+                if m > j and depth == 1:
+                    f = FIELD_LINE.match(out[m])
+                    if f and not out[m].strip().startswith("//"):
+                        out[m] = f.group(1) + "pub(crate) " + out[m][len(f.group(1)):]
+                        n += 1
+                depth += brace_delta(out[m])
+            i = k + 1
+            continue
+        i += 1
+    if n:
+        counts["T13 (struct field made pub(crate): Verus datatype transparency)"] = counts.get("T13 (struct field made pub(crate): Verus datatype transparency)", 0) + n
+    return out
+
+def mark_fmt_fns(lines, counts):
+    """A function (outside the external impls) whose body formats text is host-side glue: `external_body`
+    (T8 in the raft-rs ledger; here the body stays in place, trusted)."""
+    out = list(lines); i = 0; n = 0
+    while i < len(out):
+        l = out[i]
+        if l.strip() == "#[verifier::external]" and i + 1 < len(out) and out[i + 1].lstrip().startswith("impl"):
+            i = block_end(out, i + 1) + 1
+            continue
+        if FN_LINE.match(l) and not l.strip().startswith("//"):
+            j = i
+            while not out[j].rstrip().endswith("{") and not out[j].rstrip().endswith(";"):
+                j += 1
+            if out[j].rstrip().endswith(";"):
+                i = j + 1
+                continue
+            k = block_end(out, j)
+            sig0 = " ".join(out[i:j + 1])
+            if ("Formatter" in sig0 or "fmt::Result" in sig0) or any(FMT_MACRO.search(b) for b in out[j:k + 1] if not b.strip().startswith("//")):
+                a = i - 1; marked = False
+                while a >= 0 and out[a].strip().startswith("#["):
+                    if "verifier::external" in out[a]:
+                        marked = True
+                    a -= 1
+                if not marked:
+                    sig = " ".join(out[i:j + 1])
+                    attr = "#[verifier::external]" if ("Formatter" in sig or "fmt::Result" in sig) else "#[verifier::external_body]"
+                    out.insert(i, FN_LINE.match(l).group(1) + attr)
+                    n += 1; k += 1
+            i = k + 1
+            continue
+        i += 1
+    if n:
+        counts["T8 (formatting body trusted: external_body)"] = counts.get("T8 (formatting body trusted: external_body)", 0) + n
+    return out
+
+# [O2, T3] Verus rejects a `mut` by-value receiver: the body binds `let mut this = self` instead.
+DEMUT_SELF = {("openraft", "progress/entry/mod.rs"): ["with_inflight"],
+              ("openraft", "membership/membership.rs"): ["change", "compute_target_membership"]}
+
+def demut_self(lines, names, counts):
+    out = list(lines)
+    for name in names:
+        idx = [i for i, l in enumerate(out) if re.match(r"^\s*(pub(\([a-z]+\))? )?fn " + name + r"\(mut self\b", l)]
+        assert len(idx) == 1, (name, idx)
+        i = idx[0]
+        out[i] = out[i].replace("(mut self", "(self", 1)
+        j = i
+        while not out[j].rstrip().endswith("{"):
+            j += 1
+        k = block_end(out, j)
+        indent = re.match(r"^\s*", out[i]).group(0)
+        assert out[k] == indent + "}", (name, out[k])
+        changed = 0
+        for m in range(j + 1, k):
+            new = re.sub(r"\bself\b", "this", out[m])
+            if new != out[m]:
+                changed += 1; out[m] = new
+        out.insert(j + 1, indent + "    let mut this = self;")
+        counts["T3 (`mut self` receiver: `let mut this = self`)"] = counts.get("T3 (`mut self` receiver: `let mut this = self`)", 0) + changed + 2
+    return out
+
+def in_tier(origin, rel):
+    if (origin, rel) in TIER_EXCLUDE:
+        return False
+    return origin == "quorum-set" or (origin == "openraft" and (rel.startswith(TIER_PREFIXES) or rel in TIER_FILES))
+
+# [O2, T10] The `validit::Valid<T>` wrapper is erased: it validates only under `cfg(debug_assertions)`
+# and is otherwise the identity, and Verus has no auto-deref through a user `Deref`. O3 restates the
+# `Validate` checks as the type invariants.
+VALID_NEW = re.compile(r"(?<![\w:])Valid::new\(")
+VALID_USE = "use crate::ports::openraft::shims::validit::Valid;"
+
+def erase_valid(lines, counts):
+    out = []; n = 0
+    for line in lines:
+        if line.strip() == VALID_USE:
+            n += 1; continue
+        if line.strip().startswith("//"):
+            out.append(line); continue
+        s = line; changed = False
+        while True:
+            k = s.find("Valid<")
+            while k > 0 and (s[k - 1].isalnum() or s[k - 1] == "_" or s[k - 1] == ":"):
+                k = s.find("Valid<", k + 1)
+            if k < 0:
+                break
+            j = _matching_gt(s, k + 5)
+            assert j > 0, line
+            s = s[:k] + s[k + 6:j] + s[j + 1:]; changed = True
+        s2 = VALID_NEW.sub("(", s)
+        s2 = s2.replace("old_progress.into_inner().", "old_progress.")
+        if s2 != s:
+            s = s2; changed = True
+        if changed:
+            n += 1
+        out.append(s)
+    if n:
+        counts["T10 (validit wrapper erased)"] = counts.get("T10 (validit wrapper erased)", 0) + n
+    return out
+
+# [O2, T11] A host operation whose Rust form Verus cannot take (a provided method of an external
+# trait, an associated constant) goes through a function of shims/verus_glue.rs.
+HOST_NOW = re.compile(r"(?<![\w:])C::now\(\)")
+
+def wrap_verus(lines, counts):
+    out = []
+    n_glue = 0; n_ext = 0
+    for line in lines:
+        s = line.strip()
+        if not s.startswith("//"):
+            new, n = PANIC_MACROS.subn(GLUE + r"\1!(", line)
+            if n:
+                n_glue += n; line = new
+            if EXTERNAL_IMPL.match(line):
+                out.append("#[verifier::external]")
+                n_ext += 1
+            # [T13] a crate-private trait's default methods are missing from the other modules' context
+            # (Verus internal panic, vir/sst_to_air.rs:1991, reproduced on a two-module probe)
+            if line.startswith("pub(crate) trait "):
+                line = "pub trait " + line[len("pub(crate) trait "):]
+                counts["T13 (trait made pub: Verus default-method context)"] = counts.get("T13 (trait made pub: Verus default-method context)", 0) + 1
+            new, n = HOST_NOW.subn(GLUE + "now()", line)
+            if n:
+                counts["T11 (host operation through a glue function)"] = counts.get("T11 (host operation through a glue function)", 0) + n; line = new
+            if IMPL_RET.match(line):
+                out.append(line[:len(line) - len(line.lstrip())] + "#[verifier::external_body]")
+                counts["T6 (impl-Trait return: external_body)"] = counts.get("T6 (impl-Trait return: external_body)", 0) + 1
+            # verus! treats a `const` like a function: a borrowed constant needs its lifetime (T3)
+            new, n = CONST_STR.subn(r"\1&'static str", line)
+            if n:
+                counts["T3 (const &str lifetime)"] = counts.get("T3 (const &str lifetime)", 0) + n; line = new
+        out.append(line)
+    out = mark_fmt_fns(out, counts)
+    out = open_fields(out, counts)
+    last = -1
+    for i, l in enumerate(out):
+        if TOP_USE.match(l):
+            last = i
+    if last < 0:
+        last = 0
+        while last < len(out) and (out[last].startswith("//!") or out[last].startswith("#![") or out[last].strip() == ""):
+            last += 1
+        last -= 1
+    out = out[:last + 1] + ["use vstd::prelude::*;", "", "verus! {"] + out[last + 1:]
+    while out and out[-1].strip() == "":
+        out.pop()
+    out.append("")
+    out.append("} // verus!")
+    if n_glue:
+        counts["panic site routed to glue (O3 obligation)"] = counts.get("panic site routed to glue (O3 obligation)", 0) + n_glue
+    if n_ext:
+        counts["impl marked external (formatting, validit)"] = counts.get("impl marked external (formatting, validit)", 0) + n_ext
+    counts["verus! wrapper (lines)"] = counts.get("verus! wrapper (lines)", 0) + 5
+    return out
+
 # A macro_rules! in a vendored crate is exported there with #[macro_export] (crate root); inside this
 # crate it is reached by path instead, which needs a `pub(crate) use` after the definitions (T1).
 MACRO_EXPORT = re.compile(r"^\s*#\[macro_export\]\s*$")
 APPEND = {("validit", "macros.rs"): "\npub(crate) use {be_true, equal, greater, greater_equal, less, less_equal};\n"}
 
 # T9 removals: (origin, rel) -> list of (start marker, end marker, inclusive) or exact lines to delete.
-REMOVE_LINES = {("quorum-set", "quorum/quorum_set_impl.rs"): ["use crate::Node;", "use crate::QuorumTree;"]}
+REMOVE_LINES = {("quorum-set", "quorum/quorum_set_impl.rs"): ["use crate::Node;", "use crate::QuorumTree;"],
+                # [O2, T9] the `(Term, u64)` log ids of the std leader id: dead at the adv configuration, and
+                # their macro-generated impls cannot be placed inside `verus!` (the module is not ported)
+                ("openraft", "log_id/mod.rs"): ["mod std_log_id;"]}
 REMOVE_BLOCKS = {("quorum-set", "quorum/quorum_set_impl.rs"):
                  [("/// Hierarchical quorum implementation for [`QuorumTree`].", "fn collect_tree_ids<ID>")],
                  # [O2, T9] the startup key-log-id scan is host code (storage/helper.rs, not ported); its
@@ -115,6 +363,254 @@ T4_EXTRA = {
     # `Vec<T>` has two `AsRef` impls; the batch trait used to pick `[T]`
     ("openraft", "engine/command.rs"): [("entries.as_ref().display()", "entries.as_slice().display()")],
 }
+
+# [O2, T3] per-file substitutions for syntax Verus's erasure rejects, each a (old, new, ledger label):
+# a trait method returning `Self` needs `where Self: Sized` (the erased signature is type-checked
+# without the trait's implicit bound); a closure returned inside an `impl Iterator` must take its
+# captured `&self` by `move` (the erasure routes captures through a local the closure would outlive).
+PC_DOC = ("    /// Compare this vote with another vote by partial order.\n    ///\n"
+          "    /// Returns `Some(Ordering)` if the votes are comparable, `None` if incomparable.\n"
+          "    /// Votes are compared first by leader_id, then by committed status.\n"
+          "    /// When leader IDs are incomparable, committed votes are considered greater\n"
+          "    /// than uncommitted ones to minimize election conflicts.\n")
+TOV = ("    /// Convert to the openraft-provided [`Vote`] struct.\n    ///\n"
+       "    /// This creates an owned [`Vote<LID>`] from any vote implementation.\n"
+       "    /// [`Vote`] is openraft's standard vote representation, which differs from\n"
+       "    /// user-defined vote types that may be optimized for storage.\n"
+       "    fn to_owned_vote(&self) -> Vote<Self::LeaderId> {\n"
+       "        Vote::from_leader_id(self.leader_id().clone(), self.is_committed())\n    }\n")
+PC_SIG = "    fn partial_cmp<V>(&self, other: &V) -> Option<std::cmp::Ordering>\n    where V: RaftVote<LeaderId = Self::LeaderId> {\n"
+PC_BODY = ("        let self_ref: RefVote<'_, Self::LeaderId> = RefVote::new(self.leader_id(), self.is_committed());\n"
+           "        let other_ref: RefVote<'_, Self::LeaderId> = RefVote::new(other.leader_id(), other.is_committed());\n"
+           "        PartialOrd::partial_cmp(&self_ref, &other_ref)\n    }\n")
+TT_FN = ("    fn to_type<T>(&self) -> T\n    where T: RaftLogId<CommittedLeaderId = Self::CommittedLeaderId> {\n"
+         "        T::new(self.committed_leader_id().clone(), self.index())\n    }\n")
+O2_EXTRA = {
+    ("openraft", "entry/raft_entry.rs"): [
+        ("fn new(log_id: LogId<Self::CommittedLeaderId>, payload: Self::Payload) -> Self;",
+         "fn new(log_id: LogId<Self::CommittedLeaderId>, payload: Self::Payload) -> Self where Self: Sized;",
+         "T3 (trait method returning Self: `where Self: Sized`)")],
+    ("openraft", "log_id/log_index_option_ext.rs"): [
+        ("    fn prev_index(&self) -> Self;", "    fn prev_index(&self) -> Self where Self: Sized;",
+         "T3 (trait method returning Self: `where Self: Sized`)")],
+    ("openraft", "proposer/candidate.rs"): [
+        ("self.progress().iter().filter(|item| item.val).map(|item| item.id.clone())",
+         "self.progress().iter().filter(move |item| item.val).map(move |item| item.id.clone())",
+         "T3 (returned closure: `move`)")],
+    # `verify_intersection` is quorum-set's self-check over all 2^n candidate sets (tests and docs;
+    # no engine path calls it): outside the verified region
+    ("quorum-set", "quorum/quorum_intersection.rs"): [
+        ("    fn bridge_to(&self, other: Other) -> Self;", "    fn bridge_to(&self, other: Other) -> Self where Self: Sized;",
+         "T3 (trait method returning Self: `where Self: Sized`)"),
+        ("pub fn verify_intersection<A, B>(a: &A, b: &B) -> bool\n", "#[verifier::external]\npub fn verify_intersection<A, B>(a: &A, b: &B) -> bool\n",
+         "T9 (quorum-set self-check outside the verified region: external)")],
+    # the validity check reports through `Box<dyn Error>` (no Verus representation); O3 restates it as
+    # the type invariant
+    ("quorum-set", "progress/vec_progress.rs"): [
+        ("    fn validate_voter_order(&self) -> Result<(), Box<dyn Error>> {\n",
+         "    #[verifier::external]\n    fn validate_voter_order(&self) -> Result<(), Box<dyn Error>> {\n",
+         "T9 (validit check outside the verified region: external)"),
+        # the candidate ids go through a `Vec<Id>` (ids are `Copy`-sized integers at the one type
+        # configuration): Verus has no representation for `Map<slice::Iter, closure>`, and `is_quorum`
+        # asks for a `Clone` iterator, which `slice::Iter` is
+        ("            let ids = entries[..=i].iter().map(|entry| entry.id());\n            if quorum_set.is_quorum(ids) {\n",
+         "            let mut ids: Vec<Entry::Id> = Vec::new();\n            for entry in entries[..=i].iter() {\n                ids.push(entry.id().clone());\n            }\n            if quorum_set.is_quorum(ids.iter()) {\n",
+         "T3 (iterator chain: explicit loop)"),
+        ("                    let it = self.entries[0..=i].iter().map(|item| item.id());\n",
+         "                    let mut it: Vec<Entry::Id> = Vec::new();\n                    for item in self.entries[0..=i].iter() {\n                        it.push(item.id().clone());\n                    }\n",
+         "T3 (iterator chain: explicit loop)"),
+        ("                    if self.quorum_set.is_quorum(it) {\n", "                    if self.quorum_set.is_quorum(it.iter()) {\n",
+         "T3 (iterator chain: explicit loop)"),
+        ("            self.entries.swap(i, i + 1);\n", "            crate::ports::openraft::shims::verus_glue::vec_swap(&mut self.entries, i, i + 1);\n",
+         "T11 (host operation through a glue function)", 2),
+        # the debug-build self-check (O3 restates it as the type invariant)
+        ('        #[cfg(debug_assertions)]\n        self.validate().expect("VecProgress progress invariant violation");\n', "",
+         "validit check dropped in the port (O3 obligation)")],
+    # [O2, T3] A trait method whose type parameter is bounded by the trait itself is rejected by Verus
+    # (a default body: internal panic in `inherit_default_bodies`; a required method: "cyclic
+    # self-reference"). `RaftVote::partial_cmp` moves, body and all, to the extension trait
+    # `RaftVoteExt` (its bound names the supertrait); `RaftLogId::to_type` is used by tests only and
+    # is removed (T9).
+    ("openraft", "vote/raft_vote.rs"): [
+        ("\n" + PC_DOC + "    fn partial_cmp<V>(&self, other: &V) -> Option<Ordering>\n    where V: RaftVote<LeaderId = Self::LeaderId> {\n" + PC_BODY, "",
+         "T3 (trait method bounded by its own trait: moved to the extension trait)"),
+        # `to_owned_vote` builds a `Vote<_>: RaftVote` in its default body: the same self-reference
+        ("\n" + TOV, "", "T3 (trait method bounded by its own trait: moved to the extension trait)"),
+        ("pub trait RaftVoteExt: RaftVote {\n",
+         "pub trait RaftVoteExt: RaftVote {\n" + TOV + "\n" + PC_DOC + "    fn partial_cmp<V>(&self, other: &V) -> Option<Ordering>\n    where V: RaftVote<LeaderId = Self::LeaderId> {\n" + PC_BODY + "\n",
+         "T3 (trait method bounded by its own trait: moved to the extension trait)")],
+    ("openraft", "vote/committed.rs"): [
+        ("use crate::ports::openraft::vote::RaftVote;\n", "use crate::ports::openraft::vote::RaftVote;\nuse crate::ports::openraft::vote::raft_vote::RaftVoteExt;\n",
+         "T3 (trait method bounded by its own trait: moved to the extension trait)")],
+    ("openraft", "log_id/raft_log_id.rs"): [
+        ("    /// Converts this log ID into another type that implements [`RaftLogId`].\n    fn to_type<T>(&self) -> T\n    where T: RaftLogId<CommittedLeaderId = Self::CommittedLeaderId> {\n        T::new(self.committed_leader_id().clone(), self.index())\n    }\n\n", "",
+         "T9 (test-only trait method removed)")],
+    ("openraft", "engine/handler/leader_handler/mod.rs"): [
+        ("        Some(now.saturating_duration_since(activity_at))\n",
+         "        Some(crate::ports::openraft::shims::verus_glue::saturating_duration_since(now, activity_at))\n",
+         "T11 (host operation through a glue function)")],
+    ("openraft", "engine/engine_config.rs"): [
+        ("            AsyncRuntimeOf::thread_rng().random_range(self.election_timeout_min..self.election_timeout_max);\n",
+         "            crate::ports::openraft::shims::verus_glue::random_range(self.election_timeout_min, self.election_timeout_max);\n",
+         "T11 (host operation through a glue function)"),
+        ("                election_timeout: Duration::ZERO, // sampled below\n",
+         "                election_timeout: crate::ports::openraft::shims::verus_glue::duration_zero(), // sampled below\n",
+         "T11 (host operation through a glue function)"),
+        # the engine configuration is read off the host `Config` (field reads of an opaque type)
+        ("    pub(crate) fn new(id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, config: &Config) -> Self {\n",
+         "    #[verifier::external_body]\n    pub(crate) fn new(id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, config: &Config) -> Self {\n",
+         "T12 (boundary constructor trusted: external_body)")],
+    ("openraft", "engine/handler/establish_handler/mod.rs"): [
+        ("        self.leader.as_mut().map(|x| x.as_mut())\n",
+         "        match self.leader.as_mut() {\n            Some(x) => Some(&mut **x),\n            None => None,\n        }\n",
+         "T3 (Option combinator with a closure: match)")],
+    # the generic `From<I: IntoIterator>` is the API's sugar; Verus's trait-conflict checker reads the
+    # header of an external impl too and has no `IntoIterator::Item`, so the port offers the three
+    # concrete conversions the hosts use (a set, a vector, an array), outside the region
+    ("openraft", "change_members.rs"): [
+        # the derived `Clone` of the recursive enum (`Batch(Vec<Self>)`) is a dependency cycle for
+        # Verus; a hand-written clone carries the derive's meaning, trusted (T3)
+        ("#[derive(Debug, Clone)]\n#[derive(PartialEq, Eq)]\n#[cfg_attr(feature = \"serde\", derive(serde::Deserialize, serde::Serialize), serde(bound = \"\"))]\npub enum ChangeMembers<NID, N>\n",
+         "#[derive(Debug)]\n#[derive(PartialEq, Eq)]\n#[cfg_attr(feature = \"serde\", derive(serde::Deserialize, serde::Serialize), serde(bound = \"\"))]\npub enum ChangeMembers<NID, N>\n",
+         "T3 (derived Clone of a recursive enum written out, trusted)"),
+        ("    Batch(Vec<ChangeMembers<NID, N>>),\n}\n", """    Batch(Vec<ChangeMembers<NID, N>>),
+}
+
+impl<NID, N> Clone for ChangeMembers<NID, N>
+where
+    NID: NodeId,
+    N: Node,
+{
+    // [O2, T3] the derived clone of a recursive enum is a dependency cycle for Verus; the
+    // hand-written clone is trusted with the derive's meaning
+    #[verifier::external_body]
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        match self {
+            Self::AddVoterIds(v) => Self::AddVoterIds(v.clone()),
+            Self::AddVoters(v) => Self::AddVoters(v.clone()),
+            Self::RemoveVoters(v) => Self::RemoveVoters(v.clone()),
+            Self::ReplaceAllVoters(v) => Self::ReplaceAllVoters(v.clone()),
+            Self::AddNodes(v) => Self::AddNodes(v.clone()),
+            Self::SetNodes(v) => Self::SetNodes(v.clone()),
+            Self::RemoveNodes(v) => Self::RemoveNodes(v.clone()),
+            Self::ReplaceAllNodes(v) => Self::ReplaceAllNodes(v.clone()),
+            Self::Batch(v) => Self::Batch(v.clone()),
+        }
+    }
+}
+""", "T3 (derived Clone of a recursive enum written out, trusted)"),
+        ("""impl<NID, N, I> From<I> for ChangeMembers<NID, N>
+where
+    NID: NodeId,
+    N: Node,
+    I: IntoIterator<Item = NID>,
+{
+    fn from(r: I) -> Self {
+        let ids = r.into_iter().collect::<BTreeSet<NID>>();
+        ChangeMembers::ReplaceAllVoters(ids)
+    }
+}
+""", """#[verifier::external]
+impl<NID, N> From<BTreeSet<NID>> for ChangeMembers<NID, N>
+where
+    NID: NodeId,
+    N: Node,
+{
+    fn from(r: BTreeSet<NID>) -> Self {
+        let ids = r.into_iter().collect::<BTreeSet<NID>>();
+        ChangeMembers::ReplaceAllVoters(ids)
+    }
+}
+
+#[verifier::external]
+impl<NID, N> From<Vec<NID>> for ChangeMembers<NID, N>
+where
+    NID: NodeId,
+    N: Node,
+{
+    fn from(r: Vec<NID>) -> Self {
+        let ids = r.into_iter().collect::<BTreeSet<NID>>();
+        ChangeMembers::ReplaceAllVoters(ids)
+    }
+}
+
+#[verifier::external]
+impl<NID, N, const K: usize> From<[NID; K]> for ChangeMembers<NID, N>
+where
+    NID: NodeId,
+    N: Node,
+{
+    fn from(r: [NID; K]) -> Self {
+        let ids = r.into_iter().collect::<BTreeSet<NID>>();
+        ChangeMembers::ReplaceAllVoters(ids)
+    }
+}
+""", "T9 (API conversion outside the verified region: external)")],
+    ("openraft", "membership/into_nodes.rs"): [
+        # the `()` node is not the config's node type, and `(): Clone` is unknown to Verus's conflict checker
+        ("""impl<NID> IntoNodes<NID, ()> for BTreeSet<NID>
+where NID: NodeId
+{
+    fn into_nodes(self) -> BTreeMap<NID, ()> {
+        self.into_iter().map(|node_id| (node_id, ())).collect()
+    }
+}
+""", "", "T9 (API conversion for another node type removed)"),
+        ("impl<NID> IntoNodes<NID, EmptyNode> for BTreeSet<NID>\n", "#[verifier::external]\nimpl<NID> IntoNodes<NID, EmptyNode> for BTreeSet<NID>\n",
+         "T9 (API conversion outside the verified region: external)"),
+        ("impl<NID, N> IntoNodes<NID, N> for HashMap<NID, N>\n", "#[verifier::external]\nimpl<NID, N> IntoNodes<NID, N> for HashMap<NID, N>\n",
+         "T9 (API conversion outside the verified region: external)")],
+    # the progress labels are display strings (T8: formatting out of the verified region)
+    ("openraft", "raft_state/io_state.rs"): [
+        ("fn new_progress<T>(initial_value: Option<T>, id: impl ToString, name: &'static str) -> IOProgress<T>\n",
+         "fn new_progress<T>(initial_value: Option<T>, id: String, name: &'static str) -> IOProgress<T>\n", "T8 (display label as a String)"),
+        ('            log_progress: new_progress(None, "xx", LOG_PROGRESS_NAME),\n            apply_progress: new_progress(None, "xx", APPLY_PROGRESS_NAME),\n            snapshot: new_progress(None, "xx", SNAPSHOT_PROGRESS_NAME),\n',
+         '            log_progress: new_progress(None, crate::ports::openraft::shims::verus_glue::text("xx"), LOG_PROGRESS_NAME),\n            apply_progress: new_progress(None, crate::ports::openraft::shims::verus_glue::text("xx"), APPLY_PROGRESS_NAME),\n            snapshot: new_progress(None, crate::ports::openraft::shims::verus_glue::text("xx"), SNAPSHOT_PROGRESS_NAME),\n',
+         "T8 (display label as a String)"),
+        ("            log_progress: new_progress(Some(IOId::new(vote)), id, LOG_PROGRESS_NAME),\n            apply_progress: new_progress(applied, id, APPLY_PROGRESS_NAME),\n            snapshot: new_progress(snapshot, id, SNAPSHOT_PROGRESS_NAME),\n",
+         "            log_progress: new_progress(Some(IOId::new(vote)), crate::ports::openraft::shims::verus_glue::text(id), LOG_PROGRESS_NAME),\n            apply_progress: new_progress(applied, crate::ports::openraft::shims::verus_glue::text(id), APPLY_PROGRESS_NAME),\n            snapshot: new_progress(snapshot, crate::ports::openraft::shims::verus_glue::text(id), SNAPSHOT_PROGRESS_NAME),\n",
+         "T8 (display label as a String)")],
+    ("openraft", "raft_state/io_state/io_progress.rs"): [
+        ("    pub(crate) fn new_synchronized(v: Option<T>, id: impl ToString, name: &'static str) -> Self\n",
+         "    pub(crate) fn new_synchronized(v: Option<T>, id: String, name: &'static str) -> Self\n", "T8 (display label as a String)"),
+        ("            id: id.to_string(),\n", "            id,\n", "T8 (display label as a String)"),
+        ("    pub(crate) fn set_id(&mut self, id: impl ToString) {\n        self.id = id.to_string();\n",
+         "    pub(crate) fn set_id(&mut self, id: String) {\n        self.id = id;\n", "T8 (display label as a String)")],
+    # the storage-error subject and verb of an IO id are read by the host callback only
+    ("openraft", "raft_state/io_state/io_id.rs"): [
+        ("    pub(crate) fn subject(&self) -> ErrorSubject {\n", "    #[verifier::external]\n    pub(crate) fn subject(&self) -> ErrorSubject {\n",
+         "T9 (host-side error plumbing: external)"),
+        ("    pub(crate) fn verb(&self) -> ErrorVerb {\n", "    #[verifier::external]\n    pub(crate) fn verb(&self) -> ErrorVerb {\n",
+         "T9 (host-side error plumbing: external)")],
+    # [T4] the term is `u64` at the type config; a macro-generated impl is invisible inside `verus!`
+    ("openraft", "vote/raft_term/raft_term_impls.rs"): [
+        ("impl_raft_term_infallible!(u8, u16, u32, u64);\nimpl_raft_term_fallible!(u128, i8, i16, i32, i64, i128, usize, isize);\n",
+         "impl RaftTerm for u64 {\n    fn next(&self) -> Self {\n        self + 1\n    }\n\n    fn as_u64(&self) -> Option<u64> {\n        Some((*self).into())\n    }\n}\n",
+         "T4 monomorphization (lines)")],
+    # `BasicNode` (an address string) and `NodeInfo` are not the node type of the config; their constructors format
+    ("openraft", "node.rs"): [
+        ("    pub fn new(addr: impl ToString) -> Self {\n", "    #[verifier::external]\n    pub fn new(addr: impl ToString) -> Self {\n",
+         "T8 (formatting body outside the verified region: external)"),
+        ("    pub fn new(raft_addr: impl ToString, data: impl ToString) -> Self {\n",
+         "    #[verifier::external]\n    pub fn new(raft_addr: impl ToString, data: impl ToString) -> Self {\n",
+         "T8 (formatting body outside the verified region: external)")],
+    ("openraft", "engine/handler/following_handler/mod.rs"): [
+        # `Batch<T>` is `Vec<T>` at the type config; the trait's `last` shadows the slice method
+        ("            entries: Batch::of(entries),\n", "            entries,\n", "T4 monomorphization (lines)"),
+        ("        let last_log_id = entries.last().map(|ent| ent.log_id());\n",
+         "        let last_log_id = entries.as_slice().last().map(|ent| ent.log_id());\n", "T4 monomorphization (lines)"),
+        ("        for (i, m) in memberships.into_iter().enumerate() {\n            crate::ports::openraft::shims::tracing::debug!(\"apply membership config #{} from leader: {}\", i, m);\n            self.state.membership_state.append(Arc::new(m));\n        }\n",
+         "        let mut i = 0;\n        for m in memberships.into_iter() {\n            crate::ports::openraft::shims::tracing::debug!(\"apply membership config #{} from leader: {}\", i, m);\n            self.state.membership_state.append(Arc::new(m));\n            i += 1;\n        }\n",
+         "T3 (iterator chain: explicit loop)")],
+    # `RefUnwindSafe` is an auto trait Verus does not model; the host clock type is a plain `Copy` struct
+    ("openraft-rt", "instant.rs"): [("    + RefUnwindSafe\n", "", "T3 (host-shim auto-trait bound dropped)"),
+                                    ("    + Unpin\n", "", "T3 (host-shim auto-trait bound dropped)"),
+                                    ("    + UnwindSafe\n", "", "T3 (host-shim auto-trait bound dropped)")],
+}
+
+from port_openraft_t3 import T3_EXTRA  # noqa: E402  (the per-site iterator rewrites, O2)
 
 IF_HEAD = re.compile(r"^(\s*)if (.*)$")
 
@@ -230,6 +726,12 @@ def seed(origin, rel, force):
         counts["dead code removed (T9)"] = counts.get("dead code removed (T9)", 0) + (cut - si)
         lines = lines[:si] + lines[cut:]
     out = transform(lines, origin, counts)
+    if origin == "openraft":
+        out = erase_valid(out, counts)
+    if (origin, rel) in DEMUT_SELF:
+        out = demut_self(out, DEMUT_SELF[(origin, rel)], counts)
+    if in_tier(origin, rel):
+        out = wrap_verus(out, counts)
     if (origin, rel) in T4_EXTRA:
         text = "\n".join(out)
         for a, b in T4_EXTRA[(origin, rel)]:
@@ -237,6 +739,22 @@ def seed(origin, rel, force):
             if n:
                 text = text.replace(a, b)
                 counts["T4 monomorphization (lines)"] = counts.get("T4 monomorphization (lines)", 0) + n * max(1, a.count("\n"))
+        out = text.split("\n")
+    for table in (O2_EXTRA, T3_EXTRA):
+        if (origin, rel) not in table:
+            continue
+        text = "\n".join(out)
+        for entry in table[(origin, rel)]:
+            a, b, label = entry[:3]
+            want = entry[3] if len(entry) > 3 else 1
+            n = text.count(a)
+            if n != want:
+                first = a.split("\n")[0].strip()
+                k = text.find(first)
+                ctx = text[max(0, k - 300):k + 600] if k >= 0 else "(first line not found)"
+                raise AssertionError(f"{origin}:{rel}: expected {want} match(es), found {n}:\n{a}\n--- context ---\n{ctx}")
+            text = text.replace(a, b)
+            counts[label] = counts.get(label, 0) + n
         out = text.split("\n")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     with open(dst, "w") as f:
@@ -251,6 +769,15 @@ def seed(origin, rel, force):
             exp = EXPANSIONS[(origin, rel)]
             if origin == "openraft":
                 exp = "\n".join(monomorphize(exp.split("\n"), counts))
+            if in_tier(origin, rel):
+                # a trait impl for a type inside `verus!` is checked even outside the block
+                exp_lines = []
+                for l in exp.split("\n"):
+                    if EXTERNAL_IMPL.match(l):
+                        exp_lines.append("#[verifier::external]")
+                        counts["impl marked external (formatting, validit)"] = counts.get("impl marked external (formatting, validit)", 0) + 1
+                    exp_lines.append(l)
+                exp = "\n".join(exp_lines)
             f.write(exp)
             counts["proc-macro expansion appended (lines)"] = exp.count("\n")
     total = sum(counts.values())
@@ -268,10 +795,13 @@ def seed(origin, rel, force):
 # dropped, `PhantomData<C>` becomes `PhantomData<()>`, and a file that still names `C` imports the
 # concrete type. `C::NodeId` and `<C as RaftTypeConfig>::X` stay as they are: `C` is a type.
 # Counted per file as "T4 monomorphization".
-C_BOUND_LINE = re.compile(r"^\s*(where\s+)?C\s*:\s*RaftTypeConfig(<[^>]*>)?\s*,?\s*$")
-C_BOUND_INLINE = re.compile(r"\s*\bwhere\s+C\s*:\s*RaftTypeConfig(<[^>]*>)?\s*,\s*")
-C_BOUND_INLINE_END = re.compile(r"\s*\bwhere\s+C\s*:\s*RaftTypeConfig(<[^>]*>)?\s*(?=[{;]|$)")
-C_ELEM = re.compile(r"^\s*C\s*(:\s*RaftTypeConfig\b.*)?$")
+# [O2, T4] the state-machine parameter `SM` (default `()`) is monomorphized the same way: the engine
+# only forwards state-machine commands, and the unit state machine is the one of the type config
+C_BOUND_LINE = re.compile(r"^\s*(where\s+)?(C\s*:\s*RaftTypeConfig(<[^>]*>)?|SM\s*:\s*RaftStateMachine(<[^>]*>)?)\s*,?\s*$")
+C_BOUND_INLINE = re.compile(r"\s*\bwhere\s+(C\s*:\s*RaftTypeConfig(<[^>]*>)?|SM\s*:\s*RaftStateMachine(<[^>]*>)?)\s*,\s*")
+C_BOUND_INLINE_END = re.compile(r"\s*\bwhere\s+(C\s*:\s*RaftTypeConfig(<[^>]*>)?|SM\s*:\s*RaftStateMachine(<[^>]*>)?)\s*(?=[{;]|$)")
+C_ELEM = re.compile(r"^\s*(C\s*(:\s*RaftTypeConfig\b.*)?|SM\s*(=\s*\(\)|:\s*RaftStateMachine\b.*)?)$")
+SM_NAME = re.compile(r"(?<![\w:])SM\b(?!\w|::)")
 C_NAME = re.compile(r"(?<![\w:])C\b(?!\w)")
 # `C::NodeId` on a concrete type is ambiguous to rustc: the trait must be named
 C_ASSOC = re.compile(r"(?<![\w:])C::(NodeId|Node|Term|D|R|LeaderId|Vote|Payload|Entry|AsyncRuntime|ErrorSource|Responder|Batch)\b")
@@ -363,8 +893,11 @@ def monomorphize(lines, counts):
         new = C_BOUND_INLINE_END.sub("", new)
         new = C_ASSOC.sub(r"<C as crate::ports::openraft::RaftTypeConfig>::\1", new)
         new = new.replace("Responder<Self, T>", "Responder<T>")
+        new = new.replace("BoxAsyncOnceMut<'static, SM>", "BoxAsyncOnceMut<'static, ()>")
         counter = [0]
         new = mono_str(new, counter)
+        if '"' not in new:
+            new = SM_NAME.sub("()", new)
         if new != line:
             n_lines += 1
         out.append(new)
@@ -499,6 +1032,24 @@ def lift(origin, rel, spec, force):
             ranges.append((name, si + 1, ei))
     body.append("}")
     out = transform(body, origin, counts)
+    if origin == "openraft":
+        out = erase_valid(out, counts)
+    for table in (O2_EXTRA, T3_EXTRA):
+        if (origin, rel) not in table:
+            continue
+        text = "\n".join(out)
+        for entry in table[(origin, rel)]:
+            a, b, label = entry[:3]
+            want = entry[3] if len(entry) > 3 else 1
+            n = text.count(a)
+            if n != want:
+                first = a.split("\n")[0].strip()
+                k = text.find(first)
+                ctx = text[max(0, k - 300):k + 600] if k >= 0 else "(first line not found)"
+                raise AssertionError(f"{origin}:{rel}: expected {want} match(es), found {n}:\n{a}\n--- context ---\n{ctx}")
+            text = text.replace(a, b)
+            counts[label] = counts.get(label, 0) + n
+        out = text.split("\n")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     with open(dst, "w") as f:
         f.write(spec["header"])

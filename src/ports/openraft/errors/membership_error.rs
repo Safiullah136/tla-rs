@@ -11,6 +11,9 @@ use crate::ports::openraft::errors::LearnerNotFound;
 use crate::ports::openraft::errors::NodeNotFound;
 use crate::ports::openraft::node::NodeId;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
+use vstd::prelude::*;
+
+verus! {
 
 /// Errors occur when building a [`Membership`].
 ///
@@ -54,9 +57,12 @@ where
     }
 }
 
+} // verus!
+
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
+#[verifier::external]
 impl<NID> std::fmt::Display for MembershipError<NID>
 where NID: NodeId
 {

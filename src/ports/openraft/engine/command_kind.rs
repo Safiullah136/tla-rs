@@ -4,6 +4,9 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use vstd::prelude::*;
+
+verus! {
 /// Command kind is used to categorize commands.
 ///
 /// Commands of different kinds can be parallelized.
@@ -22,3 +25,5 @@ pub(crate) enum CommandKind {
     /// Respond to caller. Can be executed in parallel with other commands.
     Respond,
 }
+
+} // verus!

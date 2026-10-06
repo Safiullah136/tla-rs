@@ -13,6 +13,9 @@ use crate::ports::openraft::Membership;
 use crate::ports::openraft::base::OptionalFeatures;
 use crate::ports::openraft::node::Node;
 use crate::ports::openraft::node::NodeId;
+use vstd::prelude::*;
+
+verus! {
 
 /// Defines operations for constructing and inspecting an entry payload.
 pub trait RaftPayload
@@ -57,3 +60,5 @@ where Self: OptionalFeatures + Debug + Display + Sized + 'static
         payload.with_membership(membership)
     }
 }
+
+} // verus!

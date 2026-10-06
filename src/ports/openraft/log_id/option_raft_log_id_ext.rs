@@ -7,9 +7,12 @@
 use crate::ports::openraft::log_id::raft_log_id::RaftLogId;
 use crate::ports::openraft::log_id::raft_log_id_ext::RaftLogIdExt;
 use crate::ports::openraft::log_id::ref_log_id::RefLogId;
+use vstd::prelude::*;
+
+verus! {
 
 /// This helper trait extracts information from an `Option<T>` where T impls [`RaftLogId`].
-pub(crate) trait OptionRaftLogIdExt<T>
+pub trait OptionRaftLogIdExt<T>
 where T: RaftLogId
 {
     /// Returns the log index if it is not a `None`.
@@ -54,3 +57,5 @@ where T: RaftLogId
         self.as_ref().map(|x| x.to_ref())
     }
 }
+
+} // verus!

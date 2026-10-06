@@ -16,6 +16,9 @@ use crate::ports::openraft::log_id::option_ref_log_id_ext::OptionRefLogIdExt;
 use crate::ports::openraft::raft_state::LogStateReader;
 use crate::ports::openraft::storage::RaftStateMachine;
 use crate::ports::openraft::type_config::alias::LogIdOf;
+use vstd::prelude::*;
+
+verus! {
 
 #[cfg(test)]
 mod calc_purge_upto_test;
@@ -23,23 +26,19 @@ mod calc_purge_upto_test;
 mod purge_log_test;
 
 /// Handle raft-log related operations
-pub(crate) struct LogHandler<'x, SM = ()>
-where
-    SM: RaftStateMachine,
+pub(crate) struct LogHandler<'x>
 {
     pub(crate) config: &'x mut EngineConfig,
     pub(crate) state: &'x mut RaftState,
-    pub(crate) output: &'x mut EngineOutput<SM>,
+    pub(crate) output: &'x mut EngineOutput,
 }
 
-impl<'x, SM> LogHandler<'x, SM>
-where
-    SM: RaftStateMachine,
+impl<'x> LogHandler<'x>
 {
     pub(crate) fn new(
         config: &'x mut EngineConfig,
         state: &'x mut RaftState,
-        output: &'x mut EngineOutput<SM>,
+        output: &'x mut EngineOutput,
     ) -> Self {
         Self { config, state, output }
     }
@@ -78,7 +77,7 @@ where
 
     /// Update the log id it expects to purge up to. It won't trigger the purge immediately.
     pub(crate) fn update_purge_upto(&mut self, purge_upto: LogIdOf) {
-        debug_assert!(self.state.purge_upto() <= Some(&purge_upto));
+        crate::ports::openraft::shims::verus_glue::debug_assert!(self.state.purge_upto() <= Some(&purge_upto));
         self.state.purge_upto = Some(purge_upto);
     }
 
@@ -116,7 +115,7 @@ where
         }
 
         let log_id = self.state.log_ids.ref_at(purge_end - 1);
-        debug_assert!(
+        crate::ports::openraft::shims::verus_glue::debug_assert!(
             log_id.is_some(),
             "log id not found at {}, engine.state:{:?}",
             purge_end - 1,
@@ -126,3 +125,5 @@ where
         log_id.to_log_id()
     }
 }
+
+} // verus!

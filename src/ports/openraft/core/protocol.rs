@@ -79,14 +79,12 @@ use crate::ports::openraft::vote::RaftVote;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 
 /// The `RaftCore` fields the lifted methods touch (`core/raft_core.rs:189-285`, same names and types).
-pub(crate) struct CoreProtocol<SM>
-where
-    SM: RaftStateMachine,
+pub(crate) struct CoreProtocol
 {
     pub(crate) id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId,
     pub(crate) config: Arc<Config>,
     pub(crate) runtime_config: Arc<RuntimeConfig>,
-    pub(crate) engine: Engine<SM>,
+    pub(crate) engine: Engine,
     pub(crate) client_responders: ClientResponderQueue<CoreResponder>,
     pub(crate) pending_reads: PendingReadQueue,
     pub(crate) pending_read_deadline_notifier: PendingReadDeadlineNotifier,
@@ -134,9 +132,7 @@ fn apply_membership_to_payload(
     Ok(payload)
 }
 
-impl<SM> CoreProtocol<SM>
-where
-    SM: RaftStateMachine,
+impl CoreProtocol
 {
     fn ensure_preconditions_satisfied(
         &self,
@@ -352,7 +348,7 @@ where
     /// Returns `Err(ForwardToLeader)` if:
     /// - This node is not the leader
     /// - The leader is transferring leadership to another node
-    fn ensure_leader_handler(&mut self) -> Result<LeaderHandler<'_, SM>, ForwardToLeader> {
+    fn ensure_leader_handler(&mut self) -> Result<LeaderHandler<'_>, ForwardToLeader> {
         let lh = self.engine.try_leader_handler()?;
 
         // If the leader is transferring leadership, forward requests to the new leader.
@@ -365,7 +361,7 @@ where
     }
 
     /// Ensure this node has a valid leader lease and may accept new writes.
-    fn ensure_writable_leader_handler(&mut self) -> Result<LeaderHandler<'_, SM>, ForwardToLeader> {
+    fn ensure_writable_leader_handler(&mut self) -> Result<LeaderHandler<'_>, ForwardToLeader> {
         let lh = self.ensure_leader_handler()?;
 
         if !lh.is_lease_valid() {
@@ -763,7 +759,7 @@ where
         // There is no need to check `committed` membership.
         // Because there won't be a leader established without contacting this node, if effective membership
         // contains only this node.
-        let is_single_campaigner = effective.is_voter(&self.id) && effective.voter_ids().count() == 1;
+        let is_single_campaigner = effective.is_voter(&self.id) && effective.voter_ids().len() == 1;
 
         if is_single_campaigner {
             // When a node restart, it may stay in any state but the in progress election(engine.candidate) is

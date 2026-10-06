@@ -8,6 +8,9 @@ use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::TryAsRef;
 use crate::ports::openraft::errors::ForwardToLeader;
 use crate::ports::openraft::errors::QuorumNotEnough;
+use vstd::prelude::*;
+
+verus! {
 
 /// An error related to an is_leader request.
 #[derive(Debug, Clone)]
@@ -31,9 +34,12 @@ impl TryAsRef<ForwardToLeader> for LinearizableReadError
     }
 }
 
+} // verus!
+
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
+#[verifier::external]
 impl std::fmt::Display for LinearizableReadError
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

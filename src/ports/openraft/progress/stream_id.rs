@@ -7,6 +7,9 @@
 use std::fmt;
 use std::fmt::Formatter;
 use std::ops::Deref;
+use vstd::prelude::*;
+
+verus! {
 
 /// Unique identifier for an inflight replication request.
 ///
@@ -19,7 +22,7 @@ use std::ops::Deref;
 /// the mismatched `InflightId` causes the stale response to be ignored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StreamId {
-    id: u64,
+    pub(crate) id: u64,
 }
 
 impl StreamId {
@@ -28,6 +31,7 @@ impl StreamId {
     }
 }
 
+#[verifier::external]
 impl Deref for StreamId {
     type Target = u64;
 
@@ -36,8 +40,11 @@ impl Deref for StreamId {
     }
 }
 
+#[verifier::external]
 impl fmt::Display for StreamId {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "StreamId({})", self.id)
     }
 }
+
+} // verus!

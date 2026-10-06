@@ -19,10 +19,13 @@ use crate::ports::openraft::shims::display_more::DisplaySliceExt;
 use crate::ports::openraft::display_ext::DisplayBTreeMapDebugValueExt;
 use crate::ports::openraft::node::Node;
 use crate::ports::openraft::node::NodeId;
+use vstd::prelude::*;
+
+verus! {
 
 /// Defines various actions to change the membership, including adding or removing learners or
 /// voters.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 #[derive(PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize), serde(bound = ""))]
 pub enum ChangeMembers<NID, N>
@@ -82,19 +85,69 @@ where
     Batch(Vec<ChangeMembers<NID, N>>),
 }
 
-/// Convert a series of ids to a `Replace` operation.
-impl<NID, N, I> From<I> for ChangeMembers<NID, N>
+impl<NID, N> Clone for ChangeMembers<NID, N>
 where
     NID: NodeId,
     N: Node,
-    I: IntoIterator<Item = NID>,
 {
-    fn from(r: I) -> Self {
+    // [O2, T3] the derived clone of a recursive enum is a dependency cycle for Verus; the
+    // hand-written clone is trusted with the derive's meaning
+    #[verifier::external_body]
+    fn clone(&self) -> (r: Self)
+        ensures r == *self,
+    {
+        match self {
+            Self::AddVoterIds(v) => Self::AddVoterIds(v.clone()),
+            Self::AddVoters(v) => Self::AddVoters(v.clone()),
+            Self::RemoveVoters(v) => Self::RemoveVoters(v.clone()),
+            Self::ReplaceAllVoters(v) => Self::ReplaceAllVoters(v.clone()),
+            Self::AddNodes(v) => Self::AddNodes(v.clone()),
+            Self::SetNodes(v) => Self::SetNodes(v.clone()),
+            Self::RemoveNodes(v) => Self::RemoveNodes(v.clone()),
+            Self::ReplaceAllNodes(v) => Self::ReplaceAllNodes(v.clone()),
+            Self::Batch(v) => Self::Batch(v.clone()),
+        }
+    }
+}
+
+/// Convert a series of ids to a `Replace` operation.
+#[verifier::external]
+impl<NID, N> From<BTreeSet<NID>> for ChangeMembers<NID, N>
+where
+    NID: NodeId,
+    N: Node,
+{
+    fn from(r: BTreeSet<NID>) -> Self {
         let ids = r.into_iter().collect::<BTreeSet<NID>>();
         ChangeMembers::ReplaceAllVoters(ids)
     }
 }
 
+#[verifier::external]
+impl<NID, N> From<Vec<NID>> for ChangeMembers<NID, N>
+where
+    NID: NodeId,
+    N: Node,
+{
+    fn from(r: Vec<NID>) -> Self {
+        let ids = r.into_iter().collect::<BTreeSet<NID>>();
+        ChangeMembers::ReplaceAllVoters(ids)
+    }
+}
+
+#[verifier::external]
+impl<NID, N, const K: usize> From<[NID; K]> for ChangeMembers<NID, N>
+where
+    NID: NodeId,
+    N: Node,
+{
+    fn from(r: [NID; K]) -> Self {
+        let ids = r.into_iter().collect::<BTreeSet<NID>>();
+        ChangeMembers::ReplaceAllVoters(ids)
+    }
+}
+
+#[verifier::external]
 impl<NID, N> fmt::Display for ChangeMembers<NID, N>
 where
     NID: NodeId,
@@ -132,3 +185,5 @@ where
         }
     }
 }
+
+} // verus!

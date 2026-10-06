@@ -29,14 +29,11 @@ pub trait Instant:
     + Ord
     + PartialEq
     + PartialOrd
-    + RefUnwindSafe
     + OptionalSend
     + Sub<Duration, Output = Self>
     + Sub<Self, Output = Duration>
     + SubAssign<Duration>
     + OptionalSync
-    + Unpin
-    + UnwindSafe
     + 'static
 {
     /// Return the current instant.

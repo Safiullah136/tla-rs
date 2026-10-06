@@ -19,6 +19,9 @@ use crate::ports::openraft::node::Node;
 use crate::ports::openraft::node::NodeId;
 use crate::ports::openraft::quorum::QuorumBridge;
 use crate::ports::openraft::quorum::QuorumIntersection;
+use vstd::prelude::*;
+
+verus! {
 
 /// The membership configuration of the cluster.
 ///
@@ -61,11 +64,15 @@ where
     N: Node,
 {
     fn from(b: BTreeMap<NID, N>) -> Self {
-        let member_ids = b.keys().cloned().collect::<BTreeSet<NID>>();
+        let mut member_ids = BTreeSet::<NID>::new();
+        for k in b.keys() {
+            member_ids.insert(k.clone());
+        }
         Membership::new_unchecked(vec![member_ids], b)
     }
 }
 
+#[verifier::external]
 impl<NID, N> fmt::Display for Membership<NID, N>
 where
     NID: NodeId,
@@ -91,7 +98,7 @@ where
         write!(f, "]")?;
 
         let all_node_ids = self.nodes.keys().cloned().collect::<BTreeSet<_>>();
-        let members = self.voter_ids().collect::<BTreeSet<_>>();
+        let members = self.voter_ids().into_iter().collect::<BTreeSet<_>>();
 
         write!(f, ", learners:[")?;
 
@@ -142,14 +149,21 @@ where
     ///
     /// - `config`: Joint configuration containing sets of voter node IDs
     /// - `nodes`: Iterator of all node IDs in the cluster
-    pub fn new_with_defaults<T>(config: Vec<BTreeSet<NID>>, nodes: T) -> Self
-    where
-        T: IntoIterator<Item = NID>,
-        N: Default,
+    pub fn new_with_defaults(config: Vec<BTreeSet<NID>>, nodes: Vec<NID>) -> Self
+    where N: Default
     {
-        let voter_nodes = config.iter().flatten().cloned().map(|x| (x, N::default())).collect::<BTreeMap<_, _>>();
+        let mut voter_nodes = BTreeMap::<NID, N>::new();
+        for c in config.iter() {
+            for x in c.iter() {
+                voter_nodes.insert(x.clone(), N::default());
+            }
+        }
 
-        let nodes = Self::extend_nodes(nodes.into_iter().map(|x| (x, N::default())).collect(), &voter_nodes);
+        let mut node_map = BTreeMap::<NID, N>::new();
+        for x in nodes.into_iter() {
+            node_map.insert(x, N::default());
+        }
+        let nodes = Self::extend_nodes(node_map, &voter_nodes);
 
         Membership { configs: config, nodes }
     }
@@ -171,6 +185,7 @@ where
     }
 
     /// Returns an Iterator of all nodes(voters and learners).
+    #[verifier::external_body]
     pub fn nodes(&self) -> impl Iterator<Item = (&NID, &N)> {
         self.nodes.iter()
     }
@@ -181,13 +196,29 @@ where
     }
 
     /// Returns an Iterator of all voter node ids. Learners are not included.
-    pub fn voter_ids(&self) -> impl Iterator<Item = NID> {
-        self.configs.iter().flatten().cloned().collect::<BTreeSet<_>>().into_iter()
+    pub fn voter_ids(&self) -> Vec<NID> {
+        let mut ids = BTreeSet::<NID>::new();
+        for c in self.configs.iter() {
+            for id in c.iter() {
+                ids.insert(id.clone());
+            }
+        }
+        let mut v = Vec::<NID>::new();
+        for id in ids.iter() {
+            v.push(id.clone());
+        }
+        v
     }
 
     /// Returns an Iterator of all learner node ids. Voters are not included.
-    pub fn learner_ids(&self) -> impl Iterator<Item = NID> + '_ {
-        self.nodes.keys().filter(|x| !self.is_voter(x)).cloned()
+    pub fn learner_ids(&self) -> Vec<NID> {
+        let mut v = Vec::<NID>::new();
+        for x in self.nodes.keys() {
+            if !self.is_voter(x) {
+                v.push(x.clone());
+            }
+        }
+        v
     }
 }
 
@@ -198,6 +229,7 @@ where
 {
     /// Format one node as `<node_id>:<node>`, or `<node_id>:None` if this membership has no such
     /// node.
+    #[verifier::external]
     fn fmt_node(&self, f: &mut fmt::Formatter<'_>, node_id: &NID) -> fmt::Result {
         write!(f, "{node_id}:")?;
         match self.get_node(node_id) {
@@ -348,7 +380,17 @@ where
         let both_uniform = self.configs.len() == 1 && other.configs.len() == 1;
 
         if both_uniform {
-            let differing = self.configs[0].symmetric_difference(&other.configs[0]).count();
+            let mut differing = 0usize;
+            for id in self.configs[0].iter() {
+                if !other.configs[0].contains(id) {
+                    differing += 1;
+                }
+            }
+            for id in other.configs[0].iter() {
+                if !self.configs[0].contains(id) {
+                    differing += 1;
+                }
+            }
             return differing <= 1;
         }
 
@@ -383,11 +425,23 @@ where
         let mut nodes = self.nodes.clone();
 
         if !retain {
-            let old_voter_ids = self.configs.iter().flatten().cloned().collect::<BTreeSet<_>>();
-            let new_voter_ids = config.iter().flatten().cloned().collect::<BTreeSet<_>>();
+            let mut old_voter_ids = BTreeSet::<NID>::new();
+            for c in self.configs.iter() {
+                for id in c.iter() {
+                    old_voter_ids.insert(id.clone());
+                }
+            }
+            let mut new_voter_ids = BTreeSet::<NID>::new();
+            for c in config.iter() {
+                for id in c.iter() {
+                    new_voter_ids.insert(id.clone());
+                }
+            }
 
-            for node_id in old_voter_ids.difference(&new_voter_ids) {
-                nodes.remove(node_id);
+            for node_id in old_voter_ids.iter() {
+                if !new_voter_ids.contains(node_id) {
+                    nodes.remove(node_id);
+                }
             }
         };
 
@@ -400,16 +454,17 @@ where
     ///
     /// `retain` specifies whether to retain the removed voters as learners, i.e., nodes that
     /// continue to receive log replication from the leader.
-    pub(crate) fn change(mut self, change: ChangeMembers<NID, N>, retain: bool) -> Result<Self, MembershipError<NID>> {
+    pub(crate) fn change(self, change: ChangeMembers<NID, N>, retain: bool) -> Result<Self, MembershipError<NID>> {
+        let mut this = self;
         crate::ports::openraft::shims::tracing::debug!("{}: change: {:?}", func_name!(), change);
 
-        let Membership { mut configs, nodes } = self.clone().compute_target_membership(change);
+        let Membership { mut configs, nodes } = this.clone().compute_target_membership(change);
 
         // Safe unwrap(): membership changes are only evaluated on an initialized leader.
         let target_voter_ids = configs.pop().unwrap();
 
-        self.nodes = nodes;
-        let new_membership = self.next_coherent(target_voter_ids, retain);
+        this.nodes = nodes;
+        let new_membership = this.next_coherent(target_voter_ids, retain);
 
         crate::ports::openraft::shims::tracing::debug!("new membership: {}", new_membership);
 
@@ -429,60 +484,78 @@ where
     ///
     /// Note: This is an intermediate step in membership changes. The result may need to be
     /// transformed into a coherent configuration before being applied.
-    fn compute_target_membership(mut self, change: ChangeMembers<NID, N>) -> Membership<NID, N> {
-        let last = self.get_joint_config().last().cloned().unwrap_or_default();
+    fn compute_target_membership(self, change: ChangeMembers<NID, N>) -> Membership<NID, N> {
+        let mut this = self;
+        let last = this.get_joint_config().last().cloned().unwrap_or_default();
 
         // `None` means the change does not touch the voter set, only `nodes`.
         let new_voter_ids: Option<BTreeSet<NID>> = match change {
-            ChangeMembers::AddVoterIds(add_voter_ids) => Some(last.union(&add_voter_ids).cloned().collect()),
+            ChangeMembers::AddVoterIds(add_voter_ids) => {
+                let mut ids = last.clone();
+                for id in add_voter_ids.iter() {
+                    ids.insert(id.clone());
+                }
+                Some(ids)
+            }
             ChangeMembers::AddVoters(add_voters) => {
                 // Add nodes without overriding existent
-                self.nodes = Self::extend_nodes(self.nodes, &add_voters);
+                this.nodes = Self::extend_nodes(this.nodes, &add_voters);
 
-                let add_voter_ids = add_voters.keys().cloned().collect::<BTreeSet<_>>();
-                Some(last.union(&add_voter_ids).cloned().collect())
+                let mut ids = last.clone();
+                for id in add_voters.keys() {
+                    ids.insert(id.clone());
+                }
+                Some(ids)
             }
             ChangeMembers::RemoveVoters(remove_voter_ids) => {
-                Some(last.difference(&remove_voter_ids).cloned().collect())
+                let mut ids = BTreeSet::<NID>::new();
+                for id in last.iter() {
+                    if !remove_voter_ids.contains(id) {
+                        ids.insert(id.clone());
+                    }
+                }
+                Some(ids)
             }
             ChangeMembers::ReplaceAllVoters(all_voter_ids) => Some(all_voter_ids),
             ChangeMembers::AddNodes(add_nodes) => {
                 // When adding nodes, do not override existing node
-                for (node_id, node) in add_nodes.into_iter() {
-                    self.nodes.entry(node_id).or_insert(node);
+                for (node_id, node) in add_nodes.iter() {
+                    if !this.nodes.contains_key(node_id) {
+                        this.nodes.insert(node_id.clone(), node.clone());
+                    }
                 }
                 None
             }
             ChangeMembers::SetNodes(set_nodes) => {
-                for (node_id, node) in set_nodes.into_iter() {
-                    self.nodes.insert(node_id, node);
+                for (node_id, node) in set_nodes.iter() {
+                    this.nodes.insert(node_id.clone(), node.clone());
                 }
                 None
             }
             ChangeMembers::RemoveNodes(remove_node_ids) => {
                 for node_id in remove_node_ids.iter() {
-                    self.nodes.remove(node_id);
+                    this.nodes.remove(node_id);
                 }
                 None
             }
             ChangeMembers::ReplaceAllNodes(all_nodes) => {
-                self.nodes = all_nodes;
+                this.nodes = all_nodes;
                 None
             }
             ChangeMembers::Batch(batch) => {
                 // Each nested change already updated `configs` as needed.
                 for change in batch {
-                    self = self.compute_target_membership(change);
+                    this = this.compute_target_membership(change);
                 }
                 None
             }
         };
 
         if let Some(voter_ids) = new_voter_ids {
-            self.configs = vec![voter_ids];
+            this.configs = vec![voter_ids];
         }
 
-        self
+        this
     }
 }
 
@@ -505,7 +578,7 @@ mod tests {
             configs: vec![btreeset! {1,2}],
             nodes: btreemap! {1=>()},
         };
-        assert_eq!(Err(2), m.ensure_voter_nodes());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Err(2), m.ensure_voter_nodes());
         Ok(())
     }
 
@@ -520,7 +593,7 @@ mod tests {
         {
             let res = m().change(ChangeMembers::AddVoterIds(btreeset! {4}), true);
             let err: ChangeMembershipErrorOf<crate::ports::openraft::engine::testing::UTConfig> = res.unwrap_err().into();
-            assert_eq!(
+            crate::ports::openraft::shims::verus_glue::assert_eq!(
                 ChangeMembershipError::LearnerNotFound(LearnerNotFound { node_id: 4 }),
                 err
             );
@@ -529,7 +602,7 @@ mod tests {
         // Add: ok
         {
             let res = m().change(ChangeMembers::AddVoterIds(btreeset! {3}), true);
-            assert_eq!(
+            crate::ports::openraft::shims::verus_glue::assert_eq!(
                 Ok(Membership::<u64, ()> {
                     configs: vec![btreeset! {1,2}, btreeset! {1,2,3}],
                     nodes: btreemap! {1=>(),2=>(),3=>()}
@@ -541,7 +614,7 @@ mod tests {
         // AddVoters
         {
             let res = m().change(ChangeMembers::AddVoters(btreemap! {5=>()}), true);
-            assert_eq!(
+            crate::ports::openraft::shims::verus_glue::assert_eq!(
                 Ok(Membership::<u64, ()> {
                     configs: vec![btreeset! {1,2}, btreeset! {1,2,5}],
                     nodes: btreemap! {1=>(),2=>(),3=>(),5=>()}
@@ -553,7 +626,7 @@ mod tests {
         // Remove: no such voter
         {
             let res = m().change(ChangeMembers::RemoveVoters(btreeset! {5}), true);
-            assert_eq!(
+            crate::ports::openraft::shims::verus_glue::assert_eq!(
                 Ok(Membership::<u64, ()> {
                     configs: vec![btreeset! {1,2}],
                     nodes: btreemap! {1=>(),2=>(),3=>()}
@@ -565,13 +638,13 @@ mod tests {
         // Remove: become empty
         {
             let res = m().change(ChangeMembers::RemoveVoters(btreeset! {1,2}), true);
-            assert_eq!(Err(MembershipError::EmptyMembership(EmptyMembership {})), res);
+            crate::ports::openraft::shims::verus_glue::assert_eq!(Err(MembershipError::EmptyMembership(EmptyMembership {})), res);
         }
 
         // Remove: OK retain
         {
             let res = m().change(ChangeMembers::RemoveVoters(btreeset! {1}), true);
-            assert_eq!(
+            crate::ports::openraft::shims::verus_glue::assert_eq!(
                 Ok(Membership::<u64, ()> {
                     configs: vec![btreeset! {1,2}, btreeset! {2}],
                     nodes: btreemap! {1=>(),2=>(),3=>()}
@@ -583,7 +656,7 @@ mod tests {
         // Remove: OK, not retain; learner not removed
         {
             let res = m().change(ChangeMembers::RemoveVoters(btreeset! {1}), false);
-            assert_eq!(
+            crate::ports::openraft::shims::verus_glue::assert_eq!(
                 Ok(Membership::<u64, ()> {
                     configs: vec![btreeset! {1,2}, btreeset! {2}],
                     nodes: btreemap! {1=>(),2=>(),3=>()}
@@ -599,7 +672,7 @@ mod tests {
                 nodes: btreemap! {1=>(),2=>(),3=>()},
             };
             let res = mem.change(ChangeMembers::RemoveVoters(btreeset! {1}), false);
-            assert_eq!(
+            crate::ports::openraft::shims::verus_glue::assert_eq!(
                 Ok(Membership::<u64, ()> {
                     configs: vec![btreeset! {2}],
                     nodes: btreemap! {2=>(),3=>()}
@@ -611,7 +684,7 @@ mod tests {
         // Replace:
         {
             let res = m().change(ChangeMembers::ReplaceAllVoters(btreeset! {2}), false);
-            assert_eq!(
+            crate::ports::openraft::shims::verus_glue::assert_eq!(
                 Ok(Membership::<u64, ()> {
                     configs: vec![btreeset! {1,2}, btreeset! {2}],
                     nodes: btreemap! {1=>(),2=>(),3=>()}
@@ -623,7 +696,7 @@ mod tests {
         // AddNodes: existent voter
         {
             let res = m().change(ChangeMembers::AddNodes(btreemap! {2=>()}), false);
-            assert_eq!(
+            crate::ports::openraft::shims::verus_glue::assert_eq!(
                 Ok(Membership::<u64, ()> {
                     configs: vec![btreeset! {1,2}],
                     nodes: btreemap! {1=>(),2=>(),3=>()}
@@ -635,7 +708,7 @@ mod tests {
         // AddNodes: existent learner
         {
             let res = m().change(ChangeMembers::AddNodes(btreemap! {3=>()}), false);
-            assert_eq!(
+            crate::ports::openraft::shims::verus_glue::assert_eq!(
                 Ok(Membership::<u64, ()> {
                     configs: vec![btreeset! {1,2}],
                     nodes: btreemap! {1=>(),2=>(),3=>()}
@@ -647,7 +720,7 @@ mod tests {
         // AddNodes: Ok
         {
             let res = m().change(ChangeMembers::AddNodes(btreemap! {4=>()}), false);
-            assert_eq!(
+            crate::ports::openraft::shims::verus_glue::assert_eq!(
                 Ok(Membership::<u64, ()> {
                     configs: vec![btreeset! {1,2}],
                     nodes: btreemap! {1=>(),2=>(),3=>(), 4=>()}
@@ -664,7 +737,7 @@ mod tests {
             };
 
             let res = m().change(ChangeMembers::SetNodes(btreemap! {3=>30, 4=>40}), false);
-            assert_eq!(
+            crate::ports::openraft::shims::verus_glue::assert_eq!(
                 Ok(Membership::<u64, u64> {
                     configs: vec![btreeset! {1,2}],
                     nodes: btreemap! {1=>1,2=>2,3=>30, 4=>40}
@@ -677,7 +750,7 @@ mod tests {
         {
             let res = m().change(ChangeMembers::RemoveNodes(btreeset! {2}), false);
             let err: ChangeMembershipErrorOf<crate::ports::openraft::engine::testing::UTConfig> = res.unwrap_err().into();
-            assert_eq!(
+            crate::ports::openraft::shims::verus_glue::assert_eq!(
                 ChangeMembershipError::LearnerNotFound(LearnerNotFound { node_id: 2 }),
                 err
             );
@@ -686,7 +759,7 @@ mod tests {
         // RemoveNodes: Ok
         {
             let res = m().change(ChangeMembers::RemoveNodes(btreeset! {3}), false);
-            assert_eq!(
+            crate::ports::openraft::shims::verus_glue::assert_eq!(
                 Ok(Membership::<u64, ()> {
                     configs: vec![btreeset! {1,2}],
                     nodes: btreemap! {1=>(),2=>()}
@@ -698,7 +771,7 @@ mod tests {
         // ReplaceAllNodes: Ok
         {
             let res = m().change(ChangeMembers::ReplaceAllNodes(btreemap! {1=>(),2=>(),4=>()}), false);
-            assert_eq!(
+            crate::ports::openraft::shims::verus_glue::assert_eq!(
                 Ok(Membership::<u64, ()> {
                     configs: vec![btreeset! {1,2}],
                     nodes: btreemap! {1=>(),2=>(),4=>()}
@@ -730,14 +803,14 @@ mod tests {
 
         let step1 = m().change(rm_2_add_5(), false)?;
 
-        assert_eq!(step1, Membership::<u64, ()> {
+        crate::ports::openraft::shims::verus_glue::assert_eq!(step1, Membership::<u64, ()> {
             configs: vec![btreeset! {1,2}, btreeset! {1,5}],
             nodes: btreemap! {1=>(),2=>(),3=>(),5=>()}
         });
 
         let step2 = step1.change(rm_2_add_5(), false)?;
 
-        assert_eq!(step2, Membership::<u64, ()> {
+        crate::ports::openraft::shims::verus_glue::assert_eq!(step2, Membership::<u64, ()> {
             configs: vec![btreeset! {1,5}],
             nodes: btreemap! {1=>(),3=>(), 5=>()}
         });
@@ -745,3 +818,5 @@ mod tests {
         Ok(())
     }
 }
+
+} // verus!

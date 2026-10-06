@@ -12,3 +12,8 @@
 pub(crate) use crate::ports::openraft::quorum_set::QuorumBridge;
 pub(crate) use crate::ports::openraft::quorum_set::QuorumIntersection;
 pub use crate::ports::openraft::quorum_set::QuorumSet;
+use vstd::prelude::*;
+
+verus! {
+
+} // verus!

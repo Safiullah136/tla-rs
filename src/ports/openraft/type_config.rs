@@ -197,7 +197,7 @@ pub mod alias {
     pub type VoteOf = <C as RaftTypeConfig>::Vote;
     pub type PayloadOf = <C as RaftTypeConfig>::Payload;
     pub type EntryOf = <C as RaftTypeConfig>::Entry;
-    pub type SnapshotDataOf<SM> = <SM as RaftStateMachine>::SnapshotData;
+    pub type SnapshotDataOf = <() as RaftStateMachine>::SnapshotData;
     pub type AsyncRuntimeOf = <C as RaftTypeConfig>::AsyncRuntime;
     pub type ResponderOf<T> = <C as RaftTypeConfig>::Responder<T>;
     pub type BatchOf<T> = <C as RaftTypeConfig>::Batch<T>;
@@ -243,7 +243,7 @@ pub mod alias {
     pub type SnapshotSignatureOf = crate::ports::openraft::storage::SnapshotSignature<CommittedLeaderIdOf>;
     pub type SnapshotMetaOf = crate::ports::openraft::storage::SnapshotMeta<CommittedLeaderIdOf, NodeIdOf, NodeOf>;
     pub type SnapshotOf<SD> = crate::ports::openraft::storage::Snapshot<CommittedLeaderIdOf, NodeIdOf, NodeOf, SD>;
-    pub type SmSnapshotOf<SM> = SnapshotOf<SnapshotDataOf<SM>>;
+    pub type SmSnapshotOf = SnapshotOf<SnapshotDataOf>;
     pub type MembershipStateOf = crate::ports::openraft::MembershipState<CommittedLeaderIdOf, NodeIdOf, NodeOf>;
     pub type ChangeMembershipErrorOf = crate::ports::openraft::errors::ChangeMembershipError<CommittedLeaderIdOf, NodeIdOf>;
     pub type InProgressOf = crate::ports::openraft::errors::InProgress<CommittedLeaderIdOf>;

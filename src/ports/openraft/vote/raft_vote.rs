@@ -20,6 +20,9 @@ use crate::ports::openraft::vote::leader_id::raft_leader_id::RaftLeaderIdExt;
 use crate::ports::openraft::vote::non_committed::UncommittedVote;
 use crate::ports::openraft::vote::ref_vote::RefVote;
 use crate::ports::openraft::vote::vote_status::VoteStatus;
+use vstd::prelude::*;
+
+verus! {
 
 /// Represents a vote in Raft consensus, including both votes for leader candidates
 /// and committed leader (a leader granted by a quorum).
@@ -41,7 +44,9 @@ where Self: OptionalFeatures + Eq + Clone + Debug + Display + 'static
 
     /// Whether this vote has been committed by a quorum.
     fn is_committed(&self) -> bool;
+}
 
+pub trait RaftVoteExt: RaftVote {
     /// Convert to the openraft-provided [`Vote`] struct.
     ///
     /// This creates an owned [`Vote<LID>`] from any vote implementation.
@@ -63,9 +68,7 @@ where Self: OptionalFeatures + Eq + Clone + Debug + Display + 'static
         let other_ref: RefVote<'_, Self::LeaderId> = RefVote::new(other.leader_id(), other.is_committed());
         PartialOrd::partial_cmp(&self_ref, &other_ref)
     }
-}
 
-pub(crate) trait RaftVoteExt: RaftVote {
     fn new_with_default_term(node_id: LeaderNodeId<Self::LeaderId>) -> Self {
         let leader_id = Self::LeaderId::new_with_default_term(node_id);
         Self::from_leader_id(leader_id, false)
@@ -175,11 +178,12 @@ mod tests {
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
     struct UserVote {
-        leader_id: UTLeaderId,
-        committed: bool,
+        pub(crate) leader_id: UTLeaderId,
+        pub(crate) committed: bool,
     }
 
     impl fmt::Display for UserVote {
+        #[verifier::external]
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             write!(f, "<{}:{}>", self.leader_id, if self.committed { "Q" } else { "-" })
         }
@@ -206,31 +210,31 @@ mod tests {
         // Same vote: Equal
         let v1 = Vote::<UTLeaderId>::new(1, 2);
         let v2 = Vote::<UTLeaderId>::new(1, 2);
-        assert_eq!(RaftVote::partial_cmp(&v1, &v2), Some(Ordering::Equal));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(RaftVote::partial_cmp(&v1, &v2), Some(Ordering::Equal));
 
         // Different terms: comparable
         let v_lower = Vote::<UTLeaderId>::new(1, 2);
         let v_higher = Vote::<UTLeaderId>::new(2, 2);
-        assert_eq!(RaftVote::partial_cmp(&v_lower, &v_higher), Some(Ordering::Less));
-        assert_eq!(RaftVote::partial_cmp(&v_higher, &v_lower), Some(Ordering::Greater));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(RaftVote::partial_cmp(&v_lower, &v_higher), Some(Ordering::Less));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(RaftVote::partial_cmp(&v_higher, &v_lower), Some(Ordering::Greater));
 
         // Same leader_id, committed > uncommitted
         let uncommitted = Vote::<UTLeaderId>::new(1, 2);
         let committed = Vote::<UTLeaderId>::new_committed(1, 2);
-        assert_eq!(RaftVote::partial_cmp(&uncommitted, &committed), Some(Ordering::Less));
-        assert_eq!(RaftVote::partial_cmp(&committed, &uncommitted), Some(Ordering::Greater));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(RaftVote::partial_cmp(&uncommitted, &committed), Some(Ordering::Less));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(RaftVote::partial_cmp(&committed, &uncommitted), Some(Ordering::Greater));
 
         // Compare Vote with CommittedVote type
         let vote = Vote::<UTLeaderId>::new(1, 2);
         let committed_vote = vote.to_committed();
-        assert_eq!(RaftVote::partial_cmp(&vote, &committed_vote), Some(Ordering::Less));
-        assert_eq!(RaftVote::partial_cmp(&committed_vote, &vote), Some(Ordering::Greater));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(RaftVote::partial_cmp(&vote, &committed_vote), Some(Ordering::Less));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(RaftVote::partial_cmp(&committed_vote, &vote), Some(Ordering::Greater));
 
         // Compare Vote with UncommittedVote type
         let vote = Vote::<UTLeaderId>::new(1, 2);
         let uncommitted_vote = vote.to_non_committed();
-        assert_eq!(RaftVote::partial_cmp(&vote, &uncommitted_vote), Some(Ordering::Equal));
-        assert_eq!(RaftVote::partial_cmp(&uncommitted_vote, &vote), Some(Ordering::Equal));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(RaftVote::partial_cmp(&vote, &uncommitted_vote), Some(Ordering::Equal));
+        crate::ports::openraft::shims::verus_glue::assert_eq!(RaftVote::partial_cmp(&uncommitted_vote, &vote), Some(Ordering::Equal));
     }
 
     #[test]
@@ -238,35 +242,37 @@ mod tests {
         // From Vote
         let vote = Vote::<UTLeaderId>::new(1, 2);
         let owned = vote.to_owned_vote();
-        assert_eq!(owned, vote);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(owned, vote);
 
         let committed_vote = Vote::<UTLeaderId>::new_committed(3, 4);
         let owned = committed_vote.to_owned_vote();
-        assert_eq!(owned, committed_vote);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(owned, committed_vote);
 
         // From CommittedVote
         let committed = vote.to_committed();
         let owned = committed.to_owned_vote();
-        assert_eq!(owned.leader_id, vote.leader_id);
-        assert!(owned.is_committed());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(owned.leader_id, vote.leader_id);
+        crate::ports::openraft::shims::verus_glue::assert!(owned.is_committed());
 
         // From UncommittedVote
         let uncommitted = committed_vote.to_non_committed();
         let owned = uncommitted.to_owned_vote();
-        assert_eq!(owned.leader_id, committed_vote.leader_id);
-        assert!(!owned.is_committed());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(owned.leader_id, committed_vote.leader_id);
+        crate::ports::openraft::shims::verus_glue::assert!(!owned.is_committed());
     }
 
     #[test]
     fn test_into_vote_generic() {
         let committed = Vote::<UTLeaderId>::new_committed(7, 9).to_committed();
         let committed_user: UserVote = committed.into_vote();
-        assert!(committed_user.committed);
-        assert_eq!(committed_user.leader_id, Vote::<UTLeaderId>::new(7, 9).leader_id);
+        crate::ports::openraft::shims::verus_glue::assert!(committed_user.committed);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(committed_user.leader_id, Vote::<UTLeaderId>::new(7, 9).leader_id);
 
         let uncommitted = Vote::<UTLeaderId>::new(8, 10).to_non_committed();
         let uncommitted_user: UserVote = uncommitted.into_vote();
-        assert!(!uncommitted_user.committed);
-        assert_eq!(uncommitted_user.leader_id, Vote::<UTLeaderId>::new(8, 10).leader_id);
+        crate::ports::openraft::shims::verus_glue::assert!(!uncommitted_user.committed);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(uncommitted_user.leader_id, Vote::<UTLeaderId>::new(8, 10).leader_id);
     }
 }
+
+} // verus!

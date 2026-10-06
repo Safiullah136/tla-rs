@@ -37,7 +37,6 @@ pub(crate) mod option_ref_log_id_ext;
 pub(crate) mod raft_log_id;
 pub(crate) mod raft_log_id_ext;
 pub(crate) mod ref_log_id;
-mod std_log_id;
 
 use std::fmt::Display;
 use std::fmt::Formatter;
@@ -49,6 +48,9 @@ pub use self::raft_log_id::RaftLogId;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
 use crate::ports::openraft::vote::RaftTerm;
 use crate::ports::openraft::vote::leader_id_std;
+use vstd::prelude::*;
+
+verus! {
 
 /// The identity of a raft log.
 ///
@@ -87,6 +89,7 @@ where CLID: RaftCommittedLeaderId
     }
 }
 
+#[verifier::external]
 impl<CLID> Display for LogId<CLID>
 where CLID: RaftCommittedLeaderId
 {
@@ -162,38 +165,40 @@ mod tests {
     #[test]
     fn test_new_term_index() {
         let log_id = super::LogId::<TestCLID>::new_term_index(5, 100);
-        assert_eq!(100, log_id.index());
-        assert_eq!(5u64, **log_id.committed_leader_id());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(100, log_id.index());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(5u64, **log_id.committed_leader_id());
     }
 
     #[test]
     fn test_new_term_index_equivalence() {
         let log_id1 = super::LogId::<TestCLID>::new_term_index(5, 100);
         let log_id2 = super::LogId::<TestCLID>::new(TestCLID::new(5), 100);
-        assert_eq!(log_id1.index(), log_id2.index());
-        assert_eq!(**log_id1.committed_leader_id(), **log_id2.committed_leader_id());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(log_id1.index(), log_id2.index());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(**log_id1.committed_leader_id(), **log_id2.committed_leader_id());
     }
 
     #[test]
     fn test_to_type_log_id_to_tuple() {
         let log_id = super::LogId::<TestCLID>::new_term_index(5, 100);
         let tuple: (u64, u64) = log_id.to_type();
-        assert_eq!((5, 100), tuple);
+        crate::ports::openraft::shims::verus_glue::assert_eq!((5, 100), tuple);
     }
 
     #[test]
     fn test_to_type_tuple_to_log_id() {
         let tuple: (u64, u64) = (5, 100);
         let log_id: super::LogId<TestCLID> = tuple.to_type();
-        assert_eq!(100, log_id.index());
-        assert_eq!(5, **log_id.committed_leader_id());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(100, log_id.index());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(5, **log_id.committed_leader_id());
     }
 
     #[test]
     fn test_log_id_parts() {
         let log_id = super::LogId::<TestCLID>::new_term_index(5, 100);
         let (leader_id, index) = log_id.log_id_parts();
-        assert_eq!(5, **leader_id);
-        assert_eq!(100, index);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(5, **leader_id);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(100, index);
     }
 }
+
+} // verus!

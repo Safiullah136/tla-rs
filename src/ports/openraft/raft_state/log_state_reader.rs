@@ -11,11 +11,14 @@ use crate::ports::openraft::log_id::raft_log_id::RaftLogId;
 use crate::ports::openraft::log_id::raft_log_id_ext::RaftLogIdExt;
 use crate::ports::openraft::log_id::ref_log_id::RefLogId;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
+use vstd::prelude::*;
+
+verus! {
 
 /// APIs to get significant log ids reflecting the raft state.
 ///
 /// See: [`log_pointers`](`crate::ports::openraft::docs::data::log_pointers`).
-pub(crate) trait LogStateReader<CLID>
+pub trait LogStateReader<CLID>
 where CLID: RaftCommittedLeaderId
 {
     /// Get previous log id, i.e., the log id at index - 1
@@ -28,7 +31,7 @@ where CLID: RaftCommittedLeaderId
     /// It assumes a committed log will always get positive return value, according to raft spec.
     fn has_log_id(&self, log_id: impl RaftLogId<CommittedLeaderId = CLID>) -> bool {
         if log_id.index() < self.committed().next_index() {
-            debug_assert!(Some(log_id.to_ref()) <= self.committed().to_ref());
+            crate::ports::openraft::shims::verus_glue::debug_assert!(Some(log_id.to_ref()) <= self.committed().to_ref());
             return true;
         }
 
@@ -93,3 +96,5 @@ where CLID: RaftCommittedLeaderId
     /// `last_purged_log_id == last_log_id` means there is no log entry in the storage.
     fn last_purged_log_id(&self) -> Option<&LogId<CLID>>;
 }
+
+} // verus!

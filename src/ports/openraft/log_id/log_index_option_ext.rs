@@ -5,6 +5,9 @@
 //! scripts/port_diff_openraft.sh.
 
 
+use vstd::prelude::*;
+
+verus! {
 /// This helper trait extracts information from an `Option<LogIndex>`.
 ///
 /// In openraft, `LogIndex` is a `u64`.
@@ -17,7 +20,7 @@ pub trait LogIndexOptionExt {
     /// Return the previous log index.
     ///
     /// If self is `None`, it panics.
-    fn prev_index(&self) -> Self;
+    fn prev_index(&self) -> Self where Self: Sized;
 }
 
 impl LogIndexOptionExt for Option<u64> {
@@ -31,7 +34,7 @@ impl LogIndexOptionExt for Option<u64> {
     fn prev_index(&self) -> Self {
         match self {
             None => {
-                panic!("None has no previous value");
+                crate::ports::openraft::shims::verus_glue::panic!("None has no previous value");
             }
             Some(v) => {
                 if *v == 0 {
@@ -43,3 +46,5 @@ impl LogIndexOptionExt for Option<u64> {
         }
     }
 }
+
+} // verus!

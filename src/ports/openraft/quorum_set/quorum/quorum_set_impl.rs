@@ -7,6 +7,9 @@
 use std::collections::BTreeSet;
 
 use crate::ports::openraft::quorum_set::quorum::quorum_set::QuorumSet;
+use vstd::prelude::*;
+
+verus! {
 
 /// Majority quorum implementation for a flat voter set.
 ///
@@ -18,8 +21,6 @@ impl<ID> QuorumSet for BTreeSet<ID>
 where ID: Ord + Clone
 {
     type Id = ID;
-    type Iter = std::collections::btree_set::IntoIter<ID>;
-
     fn is_quorum<'a, I>(&self, ids: I) -> bool
     where
         ID: 'a,
@@ -27,8 +28,21 @@ where ID: Ord + Clone
     {
         let mut count = 0;
         let limit = self.len();
-        for id in self {
-            if ids.clone().any(|candidate| candidate == id) {
+        for id in self.iter() {
+            let mut found = false;
+            let mut candidates = ids.clone();
+            loop {
+                match candidates.next() {
+                    Some(candidate) => {
+                        if candidate == id {
+                            found = true;
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            if found {
                 count += 2;
                 if count > limit {
                     return true;
@@ -38,8 +52,8 @@ where ID: Ord + Clone
         false
     }
 
-    fn ids(&self) -> Self::Iter {
-        self.clone().into_iter()
+    fn ids(&self) -> BTreeSet<ID> {
+        self.clone()
     }
 }
 
@@ -53,8 +67,6 @@ impl<ID> QuorumSet for Vec<BTreeSet<ID>>
 where ID: Ord + Clone
 {
     type Id = ID;
-    type Iter = std::collections::btree_set::IntoIter<ID>;
-
     fn is_quorum<'a, I>(&self, ids: I) -> bool
     where
         ID: 'a,
@@ -68,11 +80,15 @@ where ID: Ord + Clone
         true
     }
 
-    fn ids(&self) -> Self::Iter {
+    fn ids(&self) -> BTreeSet<ID> {
         let mut ids = BTreeSet::new();
-        for config in self {
-            ids.extend(config.iter().cloned());
+        for config in self.iter() {
+            for id in config.iter() {
+                ids.insert(id.clone());
+            }
         }
-        ids.into_iter()
+        ids
     }
 }
+
+} // verus!

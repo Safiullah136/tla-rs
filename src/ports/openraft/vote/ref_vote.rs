@@ -10,6 +10,9 @@ use std::fmt;
 use crate::ports::openraft::vote::RaftLeaderId;
 use crate::ports::openraft::vote::Vote;
 use crate::ports::openraft::vote::raft_vote::RaftVote;
+use vstd::prelude::*;
+
+verus! {
 
 /// Similar to [`Vote`] but with a reference to the `LeaderId`,
 /// and provide ordering and display implementation.
@@ -62,6 +65,7 @@ where LID: RaftLeaderId
     }
 }
 
+#[verifier::external]
 impl<LID> fmt::Display for RefVote<'_, LID>
 where LID: RaftLeaderId
 {
@@ -74,3 +78,5 @@ where LID: RaftLeaderId
         )
     }
 }
+
+} // verus!

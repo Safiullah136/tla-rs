@@ -14,6 +14,9 @@ use crate::ports::openraft::Config;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::engine::time_state;
 use crate::ports::openraft::type_config::alias::AsyncRuntimeOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// Config for Engine
 #[derive(Clone, Debug)]
@@ -49,6 +52,7 @@ pub(crate) struct EngineConfig {
 
 impl EngineConfig
 {
+    #[verifier::external_body]
     pub(crate) fn new(id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, config: &Config) -> Self {
         let mut this = Self {
             id,
@@ -60,7 +64,7 @@ impl EngineConfig
             election_timeout_max: config.election_timeout_max,
 
             timer_config: time_state::Config {
-                election_timeout: Duration::ZERO, // sampled below
+                election_timeout: crate::ports::openraft::shims::verus_glue::duration_zero(), // sampled below
                 smaller_log_timeout: Duration::from_millis(config.election_timeout_max * 2),
                 leader_lease: Duration::from_millis(config.election_timeout_max),
             },
@@ -91,7 +95,9 @@ impl EngineConfig
     /// Sample the timeout that gates the next election campaign.
     pub(crate) fn resample_election_timeout(&mut self) {
         let election_timeout =
-            AsyncRuntimeOf::thread_rng().random_range(self.election_timeout_min..self.election_timeout_max);
+            crate::ports::openraft::shims::verus_glue::random_range(self.election_timeout_min, self.election_timeout_max);
         self.timer_config.election_timeout = Duration::from_millis(election_timeout);
     }
 }
+
+} // verus!

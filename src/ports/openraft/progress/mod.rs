@@ -21,3 +21,8 @@ pub(crate) use crate::ports::openraft::quorum_set::IdVal;
 pub(crate) use crate::ports::openraft::quorum_set::VecProgress;
 pub(crate) use crate::ports::openraft::quorum_set::VecProgressEntry;
 pub(crate) use crate::ports::openraft::quorum_set::VecProgressEntryData;
+use vstd::prelude::*;
+
+verus! {
+
+} // verus!

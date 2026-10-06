@@ -16,6 +16,9 @@ use crate::ports::openraft::node::Node;
 use crate::ports::openraft::node::NodeId;
 use crate::ports::openraft::quorum::QuorumSet;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
+use vstd::prelude::*;
+
+verus! {
 
 /// This struct represents information about a membership config that has already been stored in the
 /// raft logs.
@@ -36,10 +39,10 @@ where
     N: Node,
 {
     /// The id of the log that stores this membership config
-    log_id: Option<LogId<CLID>>,
+    pub(crate) log_id: Option<LogId<CLID>>,
 
     /// Membership config
-    membership: Membership<NID, N>,
+    pub(crate) membership: Membership<NID, N>,
 }
 
 impl<CLID, NID, N> Default for StoredMembership<CLID, NID, N>
@@ -87,12 +90,12 @@ where
     }
 
     /// Get an iterator over the voter node IDs.
-    pub fn voter_ids(&self) -> impl Iterator<Item = NID> {
+    pub fn voter_ids(&self) -> Vec<NID> {
         self.membership.voter_ids()
     }
 
     /// Returns an Iterator of all learner node ids. Voters are not included.
-    pub(crate) fn learner_ids(&self) -> impl Iterator<Item = NID> + '_ {
+    pub(crate) fn learner_ids(&self) -> Vec<NID> {
         self.membership.learner_ids()
     }
 
@@ -102,6 +105,7 @@ where
     }
 
     /// Get an iterator over all nodes (ID and node information).
+    #[verifier::external_body]
     pub fn nodes(&self) -> impl Iterator<Item = (&NID, &N)> {
         self.membership.nodes()
     }
@@ -115,6 +119,7 @@ where
     }
 }
 
+#[verifier::external]
 impl<CLID, NID, N> fmt::Display for StoredMembership<CLID, NID, N>
 where
     CLID: RaftCommittedLeaderId,
@@ -134,13 +139,13 @@ where
     N: Node,
 {
     type Id = NID;
-    type Iter = std::collections::btree_set::IntoIter<NID>;
-
     fn is_quorum<'a, I: Iterator<Item = &'a NID> + Clone>(&self, ids: I) -> bool {
         self.membership.is_quorum(ids)
     }
 
-    fn ids(&self) -> Self::Iter {
+    fn ids(&self) -> BTreeSet<NID> {
         self.membership.ids()
     }
 }
+
+} // verus!

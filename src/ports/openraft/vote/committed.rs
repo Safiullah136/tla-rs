@@ -9,9 +9,13 @@ use std::fmt;
 
 use crate::ports::openraft::vote::RaftLeaderId;
 use crate::ports::openraft::vote::RaftVote;
+use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 use crate::ports::openraft::vote::Vote;
 use crate::ports::openraft::vote::leader_id::raft_leader_id::RaftLeaderIdExt;
 use crate::ports::openraft::vote::ref_vote::RefVote;
+use vstd::prelude::*;
+
+verus! {
 
 /// Represents a committed Vote that has been accepted by a quorum.
 ///
@@ -23,7 +27,7 @@ use crate::ports::openraft::vote::ref_vote::RefVote;
 pub(crate) struct CommittedVote<LID>
 where LID: RaftLeaderId
 {
-    leader_id: LID,
+    pub(crate) leader_id: LID,
 }
 
 impl<LID> Default for CommittedVote<LID>
@@ -81,6 +85,7 @@ where LID: RaftLeaderId
     }
 }
 
+#[verifier::external]
 impl<LID> fmt::Display for CommittedVote<LID>
 where LID: RaftLeaderId
 {
@@ -96,7 +101,7 @@ where LID: RaftLeaderId
     type LeaderId = LID;
 
     fn from_leader_id(_leader_id: LID, _committed: bool) -> Self {
-        unreachable!("CommittedVote should only be built from a Vote")
+        crate::ports::openraft::shims::verus_glue::unreachable!("CommittedVote should only be built from a Vote")
     }
 
     fn leader_id(&self) -> &LID {
@@ -107,3 +112,5 @@ where LID: RaftLeaderId
         true
     }
 }
+
+} // verus!

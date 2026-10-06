@@ -13,6 +13,9 @@ use crate::ports::openraft::shims::maplit::btreemap;
 use crate::ports::openraft::EmptyNode;
 use crate::ports::openraft::Node;
 use crate::ports::openraft::NodeId;
+use vstd::prelude::*;
+
+verus! {
 
 /// Convert into a map of `Node`.
 ///
@@ -37,14 +40,8 @@ where
     }
 }
 
-impl<NID> IntoNodes<NID, ()> for BTreeSet<NID>
-where NID: NodeId
-{
-    fn into_nodes(self) -> BTreeMap<NID, ()> {
-        self.into_iter().map(|node_id| (node_id, ())).collect()
-    }
-}
 
+#[verifier::external]
 impl<NID> IntoNodes<NID, EmptyNode> for BTreeSet<NID>
 where NID: NodeId
 {
@@ -63,6 +60,7 @@ where
     }
 }
 
+#[verifier::external]
 impl<NID, N> IntoNodes<NID, N> for HashMap<NID, N>
 where
     N: Node,
@@ -72,3 +70,5 @@ where
         self.into_iter().collect()
     }
 }
+
+} // verus!

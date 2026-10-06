@@ -8,6 +8,9 @@ use crate::ports::openraft::shims::display_more::DisplayOptionExt;
 
 use crate::ports::openraft::LogId;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
+use vstd::prelude::*;
+
+verus! {
 
 /// The leader has not yet committed a log entry proposed in its own term.
 ///
@@ -63,9 +66,12 @@ where CLID: RaftCommittedLeaderId
     pub leader_log_id: LogId<CLID>,
 }
 
+} // verus!
+
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
+#[verifier::external]
 impl<CLID> std::fmt::Display for UncommittedLeaderLog<CLID>
 where CLID: RaftCommittedLeaderId
 {

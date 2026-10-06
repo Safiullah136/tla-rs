@@ -17,6 +17,9 @@ use crate::ports::openraft::log_id::raft_log_id_ext::RaftLogIdExt;
 use crate::ports::openraft::log_id::ref_log_id::RefLogId;
 use crate::ports::openraft::storage::RaftLogReaderExt;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
+use vstd::prelude::*;
+
+verus! {
 
 /// Efficient storage for log ids.
 ///
@@ -32,10 +35,10 @@ pub struct LogIdList<CLID>
 where CLID: RaftCommittedLeaderId
 {
     /// The last purged log id, if any logs have been purged.
-    purged: Option<LogId<CLID>>,
+    pub(crate) purged: Option<LogId<CLID>>,
 
     /// The last log id of each leader. Each leader has exactly one entry.
-    key_log_ids: Vec<LogId<CLID>>,
+    pub(crate) key_log_ids: Vec<LogId<CLID>>,
 }
 
 impl<CLID> Default for LogIdList<CLID>
@@ -63,7 +66,7 @@ where CLID: RaftCommittedLeaderId
         if let Some(last_ent) = res.last_mut() {
         if last_ent.committed_leader_id() == log_id.committed_leader_id() {
             // Same leader: replace with the newer entry (which has greater or equal index)
-            debug_assert!(
+            crate::ports::openraft::shims::verus_glue::debug_assert!(
                 log_id.index() >= last_ent.index(),
                 "Binary search invariant violated: expected log_id.index({}) >= last_ent.index({})",
                 log_id.index(),
@@ -84,10 +87,10 @@ where CLID: RaftCommittedLeaderId
     ///
     /// - `purged`: The last purged log id, if any logs have been purged.
     /// - `key_log_ids`: The last log id of each leader. Each leader has exactly one entry.
-    pub fn new(purged: Option<LogId<CLID>>, key_log_ids: impl IntoIterator<Item = LogId<CLID>>) -> Self {
+    pub fn new(purged: Option<LogId<CLID>>, key_log_ids: Vec<LogId<CLID>>) -> Self {
         Self {
             purged,
-            key_log_ids: key_log_ids.into_iter().collect(),
+            key_log_ids,
         }
     }
 
@@ -104,31 +107,23 @@ where CLID: RaftCommittedLeaderId
     /// Extends a list of `log_id` that are proposed by the same leader.
     ///
     /// The log ids in the input have to be continuous.
-    pub(crate) fn extend_from_same_leader<LID, I>(&mut self, new_ids: I)
-    where
-        LID: RaftLogId<CommittedLeaderId = CLID>,
-        I: IntoIterator<Item = LID>,
-        <I as IntoIterator>::IntoIter: DoubleEndedIterator,
-    {
-        let mut it = new_ids.into_iter();
-        if let Some(first) = it.next() {
-            self.append(first.to_log_id());
+    pub(crate) fn extend_from_same_leader(&mut self, new_ids: LeaderLogIds<CLID>) {
+        // [O2, T4] the ids of one leader are a range `[first, last]`: its first and last elements
+        // (the original walked them as a double-ended iterator; empty when `first > last`)
+        let first = new_ids.first_log_id();
+        let last = new_ids.last_log_id();
+        if first.index() <= last.index() {
+            self.append(first.clone());
 
-            if let Some(last) = it.next_back() {
-                debug_assert_eq!(last.committed_leader_id(), first.committed_leader_id());
-
-                if last != first {
-                    self.append(last.to_log_id());
-                }
+            if last != first {
+                self.append(last);
             }
         }
     }
 
     /// Extends with a list of `log_id`.
-    pub(crate) fn extend<LID, I>(&mut self, new_ids: I)
-    where
-        LID: RaftLogId<CommittedLeaderId = CLID>,
-        I: IntoIterator<Item = LID>,
+    pub(crate) fn extend<LID>(&mut self, new_ids: Vec<LID>)
+    where LID: RaftLogId<CommittedLeaderId = CLID>
     {
         for log_id in new_ids {
             self.append(log_id.to_log_id());
@@ -143,7 +138,7 @@ where CLID: RaftCommittedLeaderId
     pub(crate) fn append(&mut self, new_log_id: LogId<CLID>) {
         #[cfg(debug_assertions)]
         if let Some(last) = self.last() {
-            debug_assert!(new_log_id > *last, "new_log_id: {}, last: {}", new_log_id, last);
+            crate::ports::openraft::shims::verus_glue::debug_assert!(new_log_id > *last, "new_log_id: {}, last: {}", new_log_id, last);
         }
         Self::push_key_log_id(&mut self.key_log_ids, new_log_id);
     }
@@ -162,7 +157,7 @@ where CLID: RaftCommittedLeaderId
             return;
         }
 
-        let res = self.key_log_ids.binary_search_by(|log_id| log_id.index().cmp(&at));
+        let res = crate::ports::openraft::shims::verus_glue::binary_search_by_index(&self.key_log_ids, at);
 
         let i = match res {
             Ok(i) => i, // Exact match at entry i
@@ -205,7 +200,7 @@ where CLID: RaftCommittedLeaderId
 
         // When installing snapshot it may need to purge across the `last_log_id`.
         if upto_index >= self.last().next_index() {
-            debug_assert!(Some(upto) > self.last());
+            crate::ports::openraft::shims::verus_glue::debug_assert!(Some(upto) > self.last());
             self.purged = Some(upto.clone());
             self.key_log_ids.clear();
             return;
@@ -217,7 +212,7 @@ where CLID: RaftCommittedLeaderId
         }
 
         // Find entries that are completely purged (last_index <= upto.index)
-        let res = self.key_log_ids.binary_search_by(|log_id| log_id.index().cmp(&upto_index));
+        let res = crate::ports::openraft::shims::verus_glue::binary_search_by_index(&self.key_log_ids, upto_index);
 
         match res {
             Ok(i) => {
@@ -258,7 +253,7 @@ where CLID: RaftCommittedLeaderId
             };
         }
 
-        let res = self.key_log_ids.binary_search_by(|log_id| log_id.index().cmp(&index));
+        let res = crate::ports::openraft::shims::verus_glue::binary_search_by_index(&self.key_log_ids, index);
 
         // With last-per-leader, find the entry whose range contains the index
         let i = match res {
@@ -349,3 +344,5 @@ where CLID: RaftCommittedLeaderId
         ))
     }
 }
+
+} // verus!

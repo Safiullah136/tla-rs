@@ -9,6 +9,9 @@ use std::collections::BTreeSet;
 #[cfg(doc)]
 use crate::ports::openraft::quorum_set::QuorumTree;
 use crate::ports::openraft::quorum_set::quorum::QuorumSet;
+use vstd::prelude::*;
+
+verus! {
 
 /// Relation between quorum sets whose quorums always intersect.
 ///
@@ -69,7 +72,7 @@ where
     /// - `c₁c₂.bridge_to(c₂)` returns `c₂`
     /// - `c₁c₂.bridge_to(c₁)` returns `c₁`
     /// - `c₁c₂.bridge_to(c₃)` returns `c₂c₃`
-    fn bridge_to(&self, other: Other) -> Self;
+    fn bridge_to(&self, other: Other) -> Self where Self: Sized;
 }
 
 /// Exhaustively check the [`QuorumIntersection`] relation between two quorum
@@ -110,16 +113,17 @@ where
 /// // Majorities of disjoint voter sets never intersect.
 /// assert!(!verify_intersection(&abc, &de));
 /// ```
+#[verifier::external]
 pub fn verify_intersection<A, B>(a: &A, b: &B) -> bool
 where
     A: QuorumSet,
     B: QuorumSet<Id = A::Id>,
     A::Id: Ord,
 {
-    let universe: BTreeSet<A::Id> = a.ids().chain(b.ids()).collect();
+    let universe: BTreeSet<A::Id> = a.ids().into_iter().chain(b.ids().into_iter()).collect();
     let universe: Vec<A::Id> = universe.into_iter().collect();
     let n = universe.len();
-    assert!(
+    crate::ports::openraft::shims::verus_glue::assert!(
         n < 64,
         "verify_intersection enumerates 2^n subsets; {n} distinct ids do not fit a u64 mask"
     );
@@ -141,3 +145,5 @@ where
     }
     true
 }
+
+} // verus!

@@ -9,7 +9,6 @@ use std::error::Error;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use crate::ports::openraft::shims::validit::Valid;
 use crate::ports::openraft::shims::validit::Validate;
 
 use crate::ports::openraft::RaftTypeConfig;
@@ -46,6 +45,7 @@ pub use membership_state::MembershipState;
 use crate::ports::openraft::base::shared_id_generator::SharedIdGenerator;
 use crate::ports::openraft::entry::RaftEntry;
 use crate::ports::openraft::entry::raft_entry_ext::RaftEntryExt;
+use crate::ports::openraft::engine::leader_log_ids::LeaderLogIds;
 use crate::ports::openraft::progress::inflight_id::InflightId;
 use crate::ports::openraft::proposer::Leader;
 use crate::ports::openraft::proposer::LeaderQuorumSet;
@@ -59,6 +59,9 @@ use crate::ports::openraft::type_config::alias::VoteOf;
 use crate::ports::openraft::vote::RaftLeaderId;
 use crate::ports::openraft::vote::RaftVote;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
+use vstd::prelude::*;
+
+verus! {
 
 /// A struct used to represent the raft state which a Raft node needs.
 #[derive(Clone, Debug)]
@@ -85,7 +88,7 @@ pub struct RaftState
     /// The state of a Raft node, such as Leader or Follower.
     pub server_state: ServerState,
 
-    pub(crate) io_state: Valid<IOState>,
+    pub(crate) io_state: IOState,
 
     /// The log id up to which the next time it purges.
     ///
@@ -145,6 +148,7 @@ impl LogStateReader<CommittedLeaderIdOf> for RaftState
     }
 }
 
+#[verifier::external]
 impl Validate for RaftState
 {
     fn validate(&self) -> Result<(), Box<dyn Error>> {
@@ -184,7 +188,7 @@ impl RaftState
             snapshot_meta: SnapshotMetaOf::default(),
             last_inflight_id: 0,
             server_state: ServerState::default(),
-            io_state: Valid::new(IOState::default()),
+            io_state: (IOState::default()),
             purge_upto: None,
             progress_id_gen: Default::default(),
         }
@@ -265,7 +269,7 @@ impl RaftState
         if cfg!(debug_assertions) {
             let new_vote = accepted.to_app_vote();
             let current_vote = curr_accepted.clone().map(|io_id| io_id.to_app_vote());
-            assert!(
+            crate::ports::openraft::shims::verus_glue::assert!(
                 Some(new_vote.as_ref_vote()) >= current_vote.as_ref().map(|x| x.as_ref_vote()),
                 "new accepted.committed_vote {} must be >= current accepted.committed_vote: {}",
                 new_vote,
@@ -283,20 +287,12 @@ impl RaftState
     /// Append a list of `log_id`.
     ///
     /// The log ids in the input has to be continuous.
-    pub(crate) fn extend_log_ids_from_same_leader<LID, I>(&mut self, new_log_ids: I)
-    where
-        LID: RaftLogId<CommittedLeaderId = CommittedLeaderIdOf>,
-        I: IntoIterator<Item = LID>,
-        <I as IntoIterator>::IntoIter: DoubleEndedIterator,
-    {
+    pub(crate) fn extend_log_ids_from_same_leader(&mut self, new_log_ids: LeaderLogIds<CommittedLeaderIdOf>) {
         self.log_ids.extend_from_same_leader(new_log_ids)
     }
 
-    pub(crate) fn extend_log_ids<LID, I>(&mut self, new_log_id: I)
-    where
-        LID: RaftLogId<CommittedLeaderId = CommittedLeaderIdOf>,
-        I: IntoIterator<Item = LID>,
-        <I as IntoIterator>::IntoIter: ExactSizeIterator,
+    pub(crate) fn extend_log_ids<LID>(&mut self, new_log_id: Vec<LID>)
+    where LID: RaftLogId<CommittedLeaderId = CommittedLeaderIdOf>
     {
         self.log_ids.extend(new_log_id)
     }
@@ -379,13 +375,15 @@ impl RaftState
     where Ent: RaftEntry<CommittedLeaderId = CommittedLeaderIdOf> {
         let l = entries.len();
 
-        for (i, ent) in entries.iter().enumerate() {
+        let mut i = 0;
+        for ent in entries.iter() {
             let ref_log_id = ent.ref_log_id();
 
             if !self.has_log_id(ref_log_id.clone()) {
                 crate::ports::openraft::shims::tracing::debug!("found conflicting log id at index {}: {}", i, ref_log_id);
                 return i;
             }
+            i += 1;
         }
 
         crate::ports::openraft::shims::tracing::debug!("no conflicting log id found");
@@ -505,3 +503,5 @@ impl RaftState
         InflightId::new(self.last_inflight_id)
     }
 }
+
+} // verus!

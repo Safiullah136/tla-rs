@@ -13,12 +13,15 @@ use crate::ports::openraft::progress::Inflight;
 use crate::ports::openraft::progress::entry::ProgressEntry;
 use crate::ports::openraft::progress::inflight_id::InflightId;
 use crate::ports::openraft::type_config::alias::LogIdOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// It implements updating operations for a [`ProgressEntry`]
 pub(crate) struct Updater<'a>
 {
-    engine_config: &'a EngineConfig,
-    entry: &'a mut ProgressEntry,
+    pub(crate) engine_config: &'a EngineConfig,
+    pub(crate) entry: &'a mut ProgressEntry,
 }
 
 impl<'a> Updater<'a>
@@ -105,7 +108,7 @@ impl<'a> Updater<'a>
                 }
             }
         } else {
-            debug_assert!(
+            crate::ports::openraft::shims::verus_glue::debug_assert!(
                 conflict >= self.entry.matching().next_index(),
                 "follower log reversion is not allowed \
                 without `allow_log_reversion` enabled; \
@@ -144,11 +147,13 @@ impl<'a> Updater<'a>
             return;
         }
 
-        debug_assert!(matching.is_some(), "a valid update can never set matching to None");
-        debug_assert!(matching.as_ref() >= self.entry.matching());
+        crate::ports::openraft::shims::verus_glue::debug_assert!(matching.is_some(), "a valid update can never set matching to None");
+        crate::ports::openraft::shims::verus_glue::debug_assert!(matching.as_ref() >= self.entry.matching());
         self.entry.matching = matching;
 
         let matching_next = self.entry.matching().next_index();
         self.entry.data.searching_end = std::cmp::max(self.entry.data.searching_end, matching_next);
     }
 }
+
+} // verus!

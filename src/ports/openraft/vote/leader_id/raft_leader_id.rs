@@ -11,6 +11,9 @@ use crate::ports::openraft::NodeId;
 use crate::ports::openraft::base::OptionalFeatures;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
 use crate::ports::openraft::vote::RaftTerm;
+use vstd::prelude::*;
+
+verus! {
 
 /// A Leader identifier in an OpenRaft cluster.
 ///
@@ -86,3 +89,5 @@ pub trait RaftLeaderIdExt: RaftLeaderId {
 }
 
 impl<T> RaftLeaderIdExt for T where T: RaftLeaderId {}
+
+} // verus!

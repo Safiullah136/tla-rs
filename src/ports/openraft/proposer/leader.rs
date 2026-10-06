@@ -9,7 +9,6 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::time::Duration;
 
-use crate::ports::openraft::shims::validit::Valid;
 
 use crate::ports::openraft::LogIdOptionExt;
 use crate::ports::openraft::RaftTypeConfig;
@@ -27,6 +26,9 @@ use crate::ports::openraft::type_config::alias::CommittedVoteOf;
 use crate::ports::openraft::type_config::alias::InstantOf;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
+use vstd::prelude::*;
+
+verus! {
 
 /// Leading state data.
 ///
@@ -62,7 +64,7 @@ pub(crate) struct Leader<QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTy
     /// The time to send next heartbeat.
     pub(crate) next_heartbeat: InstantOf,
 
-    last_log_id: Option<LogIdOf>,
+    pub(crate) last_log_id: Option<LogIdOf>,
 
     /// The log id of the first log entry proposed by this leader,
     /// i.e., the `noop` log(AKA blank log) after leader established.
@@ -71,7 +73,7 @@ pub(crate) struct Leader<QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTy
     pub(crate) noop_log_id: LogIdOf,
 
     /// Tracks the replication progress and committed index
-    pub(crate) progress: Valid<VecProgress<ProgressEntry, QS>>,
+    pub(crate) progress: VecProgress<ProgressEntry, QS>,
 
     /// Tracks the clock time acknowledged by other nodes.
     ///
@@ -86,7 +88,7 @@ pub(crate) struct Leader<QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTy
     /// See [`docs::leader_lease`] for more details.
     ///
     /// [`docs::leader_lease`]: `crate::ports::openraft::docs::protocol::replication::leader_lease`
-    pub(crate) clock_progress: Valid<VecProgress<IdVal<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, Option<InstantOf>>, QS>>,
+    pub(crate) clock_progress: VecProgress<IdVal<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, Option<InstantOf>>, QS>,
 }
 
 impl<QS> Leader<QS>
@@ -101,28 +103,26 @@ where
     pub(crate) fn new(
         vote: CommittedVoteOf,
         quorum_set: QS,
-        learner_ids: impl IntoIterator<Item = <C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
+        learner_ids: Vec<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
         last_leader_log_ids: Option<LeaderLogIds<CommittedLeaderIdOf>>,
         id_gen: SharedIdGenerator,
     ) -> Self {
         let cl_id = vote.committed_leader_id();
 
         if let Some(ref log_ids) = last_leader_log_ids {
-            debug_assert!(
+            crate::ports::openraft::shims::verus_glue::debug_assert!(
                 Some(&cl_id) >= Some(log_ids.last_ref().committed_leader_id()),
                 "vote {} must GE last_leader_log_ids.last_log_id() {:?}",
                 vote,
                 last_leader_log_ids
             );
-            debug_assert!(
+            crate::ports::openraft::shims::verus_glue::debug_assert!(
                 Some(&cl_id) >= Some(log_ids.first_ref().committed_leader_id()),
                 "vote {} must GE last_leader_log_ids.first_log_id() {:?}",
                 vote,
                 last_leader_log_ids
             );
         }
-
-        let learner_ids = learner_ids.into_iter().collect::<Vec<_>>();
 
         let first_ref = last_leader_log_ids.as_ref().map(|x| x.first_ref());
         let last_ref = last_leader_log_ids.as_ref().map(|x| x.last_ref());
@@ -142,12 +142,12 @@ where
 
         let last_log_id = last_ref.map(|r| r.into_log_id());
 
-        let progress = VecProgress::new(quorum_set.clone(), learner_ids.iter().cloned(), |id| {
+        let progress = VecProgress::new(quorum_set.clone(), learner_ids.clone(), |id| {
             let stream_id = StreamId::new(id_gen.next_id());
             ProgressEntry::empty(id, stream_id, last_log_id.next_index())
         });
 
-        let now = C::now();
+        let now = crate::ports::openraft::shims::verus_glue::now();
         let mut clock_progress = VecProgress::new(quorum_set, learner_ids, IdVal::new_default);
         let leader_node_id = vote.to_leader_node_id();
         clock_progress.increase_to(&leader_node_id, Some(now));
@@ -158,8 +158,8 @@ where
             next_heartbeat: now,
             last_log_id: last_log_id.clone(),
             noop_log_id,
-            progress: Valid::new(progress),
-            clock_progress: Valid::new(clock_progress),
+            progress: (progress),
+            clock_progress: (clock_progress),
         }
     }
 
@@ -194,7 +194,7 @@ where
     ///
     /// The caller is responsible for assigning the log IDs to entries.
     pub(crate) fn assign_log_ids(&mut self, count: usize) -> Option<LeaderLogIds<CommittedLeaderIdOf>> {
-        debug_assert!(self.transfer_to.is_none(), "leader is disabled to propose new log");
+        crate::ports::openraft::shims::verus_glue::debug_assert!(self.transfer_to.is_none(), "leader is disabled to propose new log");
 
         if count == 0 {
             return None;
@@ -236,13 +236,21 @@ where
     where QS: fmt::Display {
         let voter_count = self.clock_progress.voter_count();
 
-        let mut got: BTreeSet<<C as crate::ports::openraft::RaftTypeConfig>::NodeId> = self
-            .clock_progress
-            .iter()
-            .take(voter_count)
-            .filter(|entry| entry.val.is_some_and(|acked_at| acked_at > min_acked_at))
-            .map(|entry| entry.id.clone())
-            .collect();
+        let mut got: BTreeSet<<C as crate::ports::openraft::RaftTypeConfig>::NodeId> = BTreeSet::new();
+        let mut taken = 0;
+        for entry in self.clock_progress.iter() {
+            if taken >= voter_count {
+                break;
+            }
+            taken += 1;
+            let acked_in_time = match entry.val {
+                Some(acked_at) => acked_at > min_acked_at,
+                None => false,
+            };
+            if acked_in_time {
+                got.insert(entry.id.clone());
+            }
+        }
 
         let leader_node_id = self.committed_vote.to_leader_node_id();
         if self.clock_progress.is_voter(&leader_node_id) == Some(true) {
@@ -261,7 +269,7 @@ where
             return true;
         }
 
-        let now = C::now();
+        let now = crate::ports::openraft::shims::verus_glue::now();
         self.last_quorum_acked_time().is_some_and(|acked| now < acked + leader_lease)
     }
 
@@ -340,8 +348,8 @@ mod tests {
                 SharedIdGenerator::new(),
             );
 
-            assert_eq!(leader.noop_log_id(), &log_id(2, 2, 4));
-            assert_eq!(leader.last_log_id(), Some(&log_id(1, 2, 3)));
+            crate::ports::openraft::shims::verus_glue::assert_eq!(leader.noop_log_id(), &log_id(2, 2, 4));
+            crate::ports::openraft::shims::verus_glue::assert_eq!(leader.last_log_id(), Some(&log_id(1, 2, 3)));
         }
 
         crate::ports::openraft::shims::tracing::info!("--- vote equals last log id, reuse noop_log_id");
@@ -355,8 +363,8 @@ mod tests {
                 SharedIdGenerator::new(),
             );
 
-            assert_eq!(leader.noop_log_id(), &log_id(1, 2, 1));
-            assert_eq!(leader.last_log_id(), Some(&log_id(1, 2, 3)));
+            crate::ports::openraft::shims::verus_glue::assert_eq!(leader.noop_log_id(), &log_id(1, 2, 1));
+            crate::ports::openraft::shims::verus_glue::assert_eq!(leader.last_log_id(), Some(&log_id(1, 2, 3)));
         }
 
         crate::ports::openraft::shims::tracing::info!("--- vote equals last log id, reuse noop_log_id, last_leader_log_id.len()==1");
@@ -370,8 +378,8 @@ mod tests {
                 SharedIdGenerator::new(),
             );
 
-            assert_eq!(leader.noop_log_id(), &log_id(1, 2, 3));
-            assert_eq!(leader.last_log_id(), Some(&log_id(1, 2, 3)));
+            crate::ports::openraft::shims::verus_glue::assert_eq!(leader.noop_log_id(), &log_id(1, 2, 3));
+            crate::ports::openraft::shims::verus_glue::assert_eq!(leader.last_log_id(), Some(&log_id(1, 2, 3)));
         }
 
         crate::ports::openraft::shims::tracing::info!("--- no last log ids, create new noop_log_id, last_leader_log_id.len()==0");
@@ -380,8 +388,8 @@ mod tests {
             let leader =
                 Leader::<UTConfig, _>::new(vote, vec![btreeset! {1, 2, 3}], vec![], None, SharedIdGenerator::new());
 
-            assert_eq!(leader.noop_log_id(), &log_id(1, 2, 0));
-            assert_eq!(leader.last_log_id(), None);
+            crate::ports::openraft::shims::verus_glue::assert_eq!(leader.noop_log_id(), &log_id(1, 2, 0));
+            crate::ports::openraft::shims::verus_glue::assert_eq!(leader.last_log_id(), None);
         }
     }
 
@@ -398,12 +406,12 @@ mod tests {
 
         let log_ids: Vec<_> = leader.assign_log_ids(1).unwrap().into_iter().collect();
 
-        assert_eq!(
+        crate::ports::openraft::shims::verus_glue::assert_eq!(
             log_ids,
             vec![log_id(2, 2, 4)],
             "entry log id assigned following last-log-id"
         );
-        assert_eq!(Some(log_id(2, 2, 4)), leader.last_log_id);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(log_id(2, 2, 4)), leader.last_log_id);
     }
 
     #[test]
@@ -414,8 +422,8 @@ mod tests {
 
         let log_ids: Vec<_> = leading.assign_log_ids(1).unwrap().into_iter().collect();
 
-        assert_eq!(log_ids, vec![log_id(0, 0, 0)]);
-        assert_eq!(Some(log_id(0, 0, 0)), leading.last_log_id);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(log_ids, vec![log_id(0, 0, 0)]);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(log_id(0, 0, 0)), leading.last_log_id);
     }
 
     #[test]
@@ -430,8 +438,8 @@ mod tests {
         );
 
         let log_ids = leading.assign_log_ids(0);
-        assert_eq!(log_ids, None);
-        assert_eq!(Some(log_id(1, 1, 8)), leading.last_log_id);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(log_ids, None);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(log_id(1, 1, 8)), leading.last_log_id);
     }
 
     #[test]
@@ -446,8 +454,8 @@ mod tests {
         );
 
         let log_ids: Vec<_> = leading.assign_log_ids(3).unwrap().into_iter().collect();
-        assert_eq!(log_ids, vec![log_id(2, 2, 9), log_id(2, 2, 10), log_id(2, 2, 11)]);
-        assert_eq!(Some(log_id(2, 2, 11)), leading.last_log_id);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(log_ids, vec![log_id(2, 2, 9), log_id(2, 2, 10), log_id(2, 2, 11)]);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(log_id(2, 2, 11)), leading.last_log_id);
     }
 
     #[test]
@@ -464,7 +472,7 @@ mod tests {
 
         leading.update_clock(&2, now1);
         let t1 = leading.last_quorum_acked_time();
-        assert_eq!(Some(now1), t1, "n1(leader) and n2 acked, t1 > t2");
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(now1), t1, "n1(leader) and n2 acked, t1 > t2");
     }
 
     #[test]
@@ -480,12 +488,12 @@ mod tests {
         let t2 = UTConfig::<()>::now();
         leading.update_clock(&2, t2);
         let t = leading.last_quorum_acked_time();
-        assert!(t.is_none(), "n1(leader+learner) does not count in quorum");
+        crate::ports::openraft::shims::verus_glue::assert!(t.is_none(), "n1(leader+learner) does not count in quorum");
 
         let t3 = UTConfig::<()>::now();
         leading.update_clock(&3, t3);
         let t = leading.last_quorum_acked_time();
-        assert_eq!(Some(t2), t, "n2 and n3 acked");
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(t2), t, "n2 and n3 acked");
     }
 
     #[test]
@@ -501,12 +509,12 @@ mod tests {
         let t2 = UTConfig::<()>::now();
         leading.update_clock(&2, t2);
         let t = leading.last_quorum_acked_time();
-        assert!(t.is_none(), "n1(leader+learner) does not count in quorum");
+        crate::ports::openraft::shims::verus_glue::assert!(t.is_none(), "n1(leader+learner) does not count in quorum");
 
         let t3 = UTConfig::<()>::now();
         leading.update_clock(&3, t3);
         let t = leading.last_quorum_acked_time();
-        assert_eq!(Some(t2), t, "n2 and n3 acked");
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(t2), t, "n2 and n3 acked");
     }
 
     #[test]
@@ -526,24 +534,24 @@ mod tests {
         let t2 = t1 + Duration::from_millis(10);
 
         let err = leading.clock_quorum_not_enough(t1);
-        assert_eq!(
+        crate::ports::openraft::shims::verus_glue::assert_eq!(
             btreeset! {1},
             err.got,
             "the leader grants its own RPCs before any response"
         );
-        assert_eq!(quorum_set.to_string(), err.cluster);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(quorum_set.to_string(), err.cluster);
 
         leading.update_clock(&2, t1);
         let err = leading.clock_quorum_not_enough(t1);
-        assert_eq!(btreeset! {1}, err.got, "an RPC sent at t1 is not newer than t1");
+        crate::ports::openraft::shims::verus_glue::assert_eq!(btreeset! {1}, err.got, "an RPC sent at t1 is not newer than t1");
 
         leading.update_clock(&2, t2);
         let err = leading.clock_quorum_not_enough(t1);
-        assert_eq!(btreeset! {1, 2}, err.got, "n2 acked an RPC sent after t1");
+        crate::ports::openraft::shims::verus_glue::assert_eq!(btreeset! {1, 2}, err.got, "n2 acked an RPC sent after t1");
 
         leading.update_clock(&4, t2);
         let err = leading.clock_quorum_not_enough(t2);
-        assert_eq!(
+        crate::ports::openraft::shims::verus_glue::assert_eq!(
             btreeset! {1},
             err.got,
             "learner n4 is not counted, and n2's ack is too old"
@@ -563,32 +571,34 @@ mod tests {
         let min_interval = Duration::from_millis(100);
         let t0 = UTConfig::<()>::now();
 
-        assert!(
+        crate::ports::openraft::shims::verus_glue::assert!(
             leading.need_heartbeat(&2, t0, min_interval),
             "never acknowledged: must send"
         );
-        assert!(
+        crate::ports::openraft::shims::verus_glue::assert!(
             leading.need_heartbeat(&9, t0, min_interval),
             "unknown target: must send"
         );
 
         leading.clock_progress.increase_to(&2, Some(t0));
 
-        assert!(
+        crate::ports::openraft::shims::verus_glue::assert!(
             !leading.need_heartbeat(&2, t0 + Duration::from_millis(99), min_interval),
             "acked RPC sent within min_interval: suppressed"
         );
-        assert!(
+        crate::ports::openraft::shims::verus_glue::assert!(
             leading.need_heartbeat(&2, t0 + Duration::from_millis(100), min_interval),
             "acked RPC sending time is min_interval old: must send"
         );
-        assert!(
+        crate::ports::openraft::shims::verus_glue::assert!(
             leading.need_heartbeat(&2, t0, Duration::ZERO),
             "zero min_interval disables suppression"
         );
-        assert!(
+        crate::ports::openraft::shims::verus_glue::assert!(
             leading.need_heartbeat(&3, t0 + Duration::from_millis(99), min_interval),
             "only the acked follower is suppressed"
         );
     }
 }
+
+} // verus!

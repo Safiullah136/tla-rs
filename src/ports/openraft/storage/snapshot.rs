@@ -12,6 +12,9 @@ use crate::ports::openraft::node::Node;
 use crate::ports::openraft::node::NodeId;
 use crate::ports::openraft::storage::SnapshotMeta;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
+use vstd::prelude::*;
+
+verus! {
 
 /// The data associated with the current snapshot.
 #[derive(Debug, Clone)]
@@ -42,6 +45,7 @@ where
     }
 }
 
+#[verifier::external]
 impl<CLID, NID, N, SD> fmt::Display for Snapshot<CLID, NID, N, SD>
 where
     CLID: RaftCommittedLeaderId,
@@ -53,3 +57,5 @@ where
         write!(f, "Snapshot{{meta: {}}}", self.meta)
     }
 }
+
+} // verus!

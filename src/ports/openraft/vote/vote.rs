@@ -11,6 +11,9 @@ use std::fmt::Formatter;
 use crate::ports::openraft::vote::RaftLeaderId;
 use crate::ports::openraft::vote::RaftVote;
 use crate::ports::openraft::vote::ref_vote::RefVote;
+use vstd::prelude::*;
+
+verus! {
 
 /// `Vote` represent the privilege of a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +39,7 @@ where LID: RaftLeaderId
     }
 }
 
+#[verifier::external]
 impl<LID> std::fmt::Display for Vote<LID>
 where LID: RaftLeaderId
 {
@@ -117,10 +121,10 @@ mod tests {
         fn test_vote_serde() -> anyhow::Result<()> {
             let v = Vote::new(1, 2);
             let s = serde_json::to_string(&v)?;
-            assert_eq!(r#"{"leader_id":{"term":1,"node_id":2},"committed":false}"#, s);
+            crate::ports::openraft::shims::verus_glue::assert_eq!(r#"{"leader_id":{"term":1,"node_id":2},"committed":false}"#, s);
 
             let v2: Vote<UTLeaderId> = serde_json::from_str(&s)?;
-            assert_eq!(v, v2);
+            crate::ports::openraft::shims::verus_glue::assert_eq!(v, v2);
 
             Ok(())
         }
@@ -134,20 +138,20 @@ mod tests {
             let committed = |term, node_id| Vote::<UTLeaderId>::new_committed(term, node_id);
 
             // Compare term first
-            assert!(vote(2, 2) > vote(1, 2));
-            assert!(vote(1, 2) < vote(2, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(vote(2, 2) > vote(1, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(vote(1, 2) < vote(2, 2));
 
             // Equal term
-            assert!(vote(2, 2) > vote(2, 1));
-            assert!(vote(2, 1) < vote(2, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(vote(2, 2) > vote(2, 1));
+            crate::ports::openraft::shims::verus_glue::assert!(vote(2, 1) < vote(2, 2));
 
             // Equal term, node_id
-            assert!(vote(2, 2) == vote(2, 2));
-            assert!(vote(2, 2) >= vote(2, 2));
-            assert!(vote(2, 2) <= vote(2, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(vote(2, 2) == vote(2, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(vote(2, 2) >= vote(2, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(vote(2, 2) <= vote(2, 2));
 
-            assert!(committed(2, 2) > vote(2, 2));
-            assert!(vote(2, 2) < committed(2, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(committed(2, 2) > vote(2, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(vote(2, 2) < committed(2, 2));
             Ok(())
         }
 
@@ -158,12 +162,12 @@ mod tests {
             use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 
             let vote = Vote::<UTLeaderId>::new(1, 2);
-            assert_eq!(None, vote.try_to_committed_leader_id());
+            crate::ports::openraft::shims::verus_glue::assert_eq!(None, vote.try_to_committed_leader_id());
 
             let committed = Vote::<UTLeaderId>::new_committed(1, 2);
             let leader_id = committed.try_to_committed_leader_id();
             let expected = LeaderIdOf::<UTConfig>::new(1, 2).to_committed();
-            assert_eq!(Some(expected), leader_id);
+            crate::ports::openraft::shims::verus_glue::assert_eq!(Some(expected), leader_id);
 
             Ok(())
         }
@@ -180,10 +184,10 @@ mod tests {
         fn test_vote_serde() -> anyhow::Result<()> {
             let v = Vote::<TCLeaderId>::new(1, 2);
             let s = serde_json::to_string(&v)?;
-            assert_eq!(r#"{"leader_id":{"term":1,"voted_for":2},"committed":false}"#, s);
+            crate::ports::openraft::shims::verus_glue::assert_eq!(r#"{"leader_id":{"term":1,"voted_for":2},"committed":false}"#, s);
 
             let v2: Vote<TCLeaderId> = serde_json::from_str(&s)?;
-            assert_eq!(v, v2);
+            crate::ports::openraft::shims::verus_glue::assert_eq!(v, v2);
 
             Ok(())
         }
@@ -198,45 +202,45 @@ mod tests {
             let committed = |term, node_id| Vote::<TCLeaderId>::new_committed(term, node_id);
 
             // Compare term first
-            assert!(vote(2, 2) > vote(1, 2));
-            assert!(vote(2, 2) >= vote(1, 2));
-            assert!(vote(1, 2) < vote(2, 2));
-            assert!(vote(1, 2) <= vote(2, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(vote(2, 2) > vote(1, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(vote(2, 2) >= vote(1, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(vote(1, 2) < vote(2, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(vote(1, 2) <= vote(2, 2));
 
             // Committed greater than non-committed if leader_id is incomparable
-            assert!(committed(2, 2) > vote(2, 2));
-            assert!(committed(2, 2) >= vote(2, 2));
-            assert!(committed(2, 1) > vote(2, 2));
-            assert!(committed(2, 1) >= vote(2, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(committed(2, 2) > vote(2, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(committed(2, 2) >= vote(2, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(committed(2, 1) > vote(2, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(committed(2, 1) >= vote(2, 2));
 
             // Lower term committed is not greater
-            assert!(!(committed(1, 1) > vote(2, 1)));
-            assert!(!(committed(1, 1) >= vote(2, 1)));
+            crate::ports::openraft::shims::verus_glue::assert!(!(committed(1, 1) > vote(2, 1)));
+            crate::ports::openraft::shims::verus_glue::assert!(!(committed(1, 1) >= vote(2, 1)));
 
             // Compare to itself
-            assert!(committed(1, 1) >= committed(1, 1));
-            assert!(committed(1, 1) <= committed(1, 1));
-            assert!(committed(1, 1) == committed(1, 1));
+            crate::ports::openraft::shims::verus_glue::assert!(committed(1, 1) >= committed(1, 1));
+            crate::ports::openraft::shims::verus_glue::assert!(committed(1, 1) <= committed(1, 1));
+            crate::ports::openraft::shims::verus_glue::assert!(committed(1, 1) == committed(1, 1));
 
             // Equal
-            assert!(vote(2, 2) == vote(2, 2));
-            assert!(vote(2, 2) >= vote(2, 2));
-            assert!(vote(2, 2) <= vote(2, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(vote(2, 2) == vote(2, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(vote(2, 2) >= vote(2, 2));
+            crate::ports::openraft::shims::verus_glue::assert!(vote(2, 2) <= vote(2, 2));
 
             // Incomparable
-            assert!(!(vote(2, 2) > vote(2, 3)));
-            assert!(!(vote(2, 2) >= vote(2, 3)));
-            assert!(!(vote(2, 2) < vote(2, 3)));
-            assert!(!(vote(2, 2) <= vote(2, 3)));
-            assert!(!(vote(2, 2) == vote(2, 3)));
+            crate::ports::openraft::shims::verus_glue::assert!(!(vote(2, 2) > vote(2, 3)));
+            crate::ports::openraft::shims::verus_glue::assert!(!(vote(2, 2) >= vote(2, 3)));
+            crate::ports::openraft::shims::verus_glue::assert!(!(vote(2, 2) < vote(2, 3)));
+            crate::ports::openraft::shims::verus_glue::assert!(!(vote(2, 2) <= vote(2, 3)));
+            crate::ports::openraft::shims::verus_glue::assert!(!(vote(2, 2) == vote(2, 3)));
 
             // Incomparable committed: returns None, not panic
-            assert!(!(committed(2, 2) > committed(2, 3)));
-            assert!(!(committed(2, 2) >= committed(2, 3)));
-            assert!(!(committed(2, 2) < committed(2, 3)));
-            assert!(!(committed(2, 2) <= committed(2, 3)));
-            assert!(!(committed(2, 2) == committed(2, 3)));
-            assert_eq!(committed(2, 2).partial_cmp(&committed(2, 3)), None);
+            crate::ports::openraft::shims::verus_glue::assert!(!(committed(2, 2) > committed(2, 3)));
+            crate::ports::openraft::shims::verus_glue::assert!(!(committed(2, 2) >= committed(2, 3)));
+            crate::ports::openraft::shims::verus_glue::assert!(!(committed(2, 2) < committed(2, 3)));
+            crate::ports::openraft::shims::verus_glue::assert!(!(committed(2, 2) <= committed(2, 3)));
+            crate::ports::openraft::shims::verus_glue::assert!(!(committed(2, 2) == committed(2, 3)));
+            crate::ports::openraft::shims::verus_glue::assert_eq!(committed(2, 2).partial_cmp(&committed(2, 3)), None);
 
             Ok(())
         }
@@ -247,14 +251,16 @@ mod tests {
             use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 
             let vote = Vote::<TCLeaderId>::new(1, 2);
-            assert_eq!(None, vote.try_to_committed_leader_id());
+            crate::ports::openraft::shims::verus_glue::assert_eq!(None, vote.try_to_committed_leader_id());
 
             let committed = Vote::<TCLeaderId>::new_committed(1, 2);
             let leader_id = committed.try_to_committed_leader_id();
             let expected = LeaderId { term: 1, voted_for: 2 }.to_committed();
-            assert_eq!(Some(expected), leader_id);
+            crate::ports::openraft::shims::verus_glue::assert_eq!(Some(expected), leader_id);
 
             Ok(())
         }
     }
 }
+
+} // verus!

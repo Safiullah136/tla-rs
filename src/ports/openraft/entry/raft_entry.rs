@@ -14,6 +14,9 @@ use crate::ports::openraft::base::finalized::Final;
 use crate::ports::openraft::entry::RaftPayload;
 use crate::ports::openraft::log_id::LogId;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
+use vstd::prelude::*;
+
+verus! {
 
 /// Defines operations on an entry.
 pub trait RaftEntry
@@ -26,7 +29,7 @@ where Self: OptionalFeatures + Debug + Display
     type Payload: RaftPayload;
 
     /// Create a new log entry with a log ID and configured payload.
-    fn new(log_id: LogId<Self::CommittedLeaderId>, payload: Self::Payload) -> Self;
+    fn new(log_id: LogId<Self::CommittedLeaderId>, payload: Self::Payload) -> Self where Self: Sized;
 
     /// Returns references to the components of this entry's log ID: the committed leader ID and
     /// index.
@@ -86,3 +89,5 @@ where Self: OptionalFeatures + Debug + Display
         self.log_id_parts().1
     }
 }
+
+} // verus!

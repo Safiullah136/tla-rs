@@ -6,6 +6,9 @@
 
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::type_config::alias::VoteOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// The local vote is greater than the received vote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,9 +17,12 @@ pub struct RejectVote {
     pub higher: VoteOf,
 }
 
+} // verus!
+
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
+#[verifier::external]
 impl std::fmt::Display for RejectVote {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // reject_vote.rs:7

@@ -4,6 +4,9 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use vstd::prelude::*;
+
+verus! {
 #[derive(Clone, Debug, Default)]
 #[derive(PartialEq, Eq)]
 pub(crate) struct ProgressStats {
@@ -11,3 +14,5 @@ pub(crate) struct ProgressStats {
     pub(crate) move_count: u64,
     pub(crate) is_quorum_count: u64,
 }
+
+} // verus!

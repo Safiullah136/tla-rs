@@ -10,6 +10,9 @@ use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::errors::ConflictingLogId;
 use crate::ports::openraft::errors::RejectVote;
 use crate::ports::openraft::raft::StreamAppendError;
+use vstd::prelude::*;
+
+verus! {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RejectAppendEntries {
@@ -46,9 +49,12 @@ impl Peel for RejectAppendEntries {
     }
 }
 
+} // verus!
+
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
 
+#[verifier::external]
 impl std::fmt::Display for RejectAppendEntries {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

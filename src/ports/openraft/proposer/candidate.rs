@@ -8,7 +8,6 @@ use crate::ports::openraft::type_config_impl::C;
 use std::fmt;
 
 use crate::ports::openraft::shims::display_more::DisplayOptionExt;
-use crate::ports::openraft::shims::validit::Valid;
 
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::base::shared_id_generator::SharedIdGenerator;
@@ -23,6 +22,9 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::type_config::alias::VoteOf;
 use crate::ports::openraft::vote::RaftVote;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
+use vstd::prelude::*;
+
+verus! {
 
 /// Candidate: voting state.
 #[derive(Clone, Debug)]
@@ -31,23 +33,24 @@ where
     QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
 {
     /// When the voting is started.
-    starting_time: InstantOf,
+    pub(crate) starting_time: InstantOf,
 
     /// The vote.
-    vote: VoteOf,
+    pub(crate) vote: VoteOf,
 
-    last_log_id: Option<LogIdOf>,
+    pub(crate) last_log_id: Option<LogIdOf>,
 
     /// Which nodes have granted the vote at certain time point.
-    progress: Valid<VecProgress<IdVal<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, bool>, QS>>,
+    pub(crate) progress: VecProgress<IdVal<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, bool>, QS>,
 
-    quorum_set: QS,
+    pub(crate) quorum_set: QS,
 
-    learner_ids: Vec<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
+    pub(crate) learner_ids: Vec<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
 
-    progress_id_gen: SharedIdGenerator,
+    pub(crate) progress_id_gen: SharedIdGenerator,
 }
 
+#[verifier::external]
 impl<QS> fmt::Display for Candidate<QS>
 where
     QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTypeConfig>::NodeId> + fmt::Debug + 'static,
@@ -73,16 +76,16 @@ where
         vote: VoteOf,
         last_log_id: Option<LogIdOf>,
         quorum_set: QS,
-        learner_ids: impl IntoIterator<Item = <C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
+        learner_ids: Vec<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
         progress_id_gen: SharedIdGenerator,
     ) -> Self {
         Self {
             starting_time,
             vote,
             last_log_id,
-            progress: Valid::new(VecProgress::new(quorum_set.clone(), [], IdVal::new_default)),
+            progress: (VecProgress::new(quorum_set.clone(), Vec::new(), IdVal::new_default)),
             quorum_set,
-            learner_ids: learner_ids.into_iter().collect::<Vec<_>>(),
+            learner_ids,
             progress_id_gen,
         }
     }
@@ -126,15 +129,16 @@ where
 
     /// Return the node ids that have granted this vote.
     #[allow(dead_code)]
+    #[verifier::external_body]
     pub(crate) fn granters(&self) -> impl Iterator<Item = <C as crate::ports::openraft::RaftTypeConfig>::NodeId> + '_ {
-        self.progress().iter().filter(|item| item.val).map(|item| item.id.clone())
+        self.progress().iter().filter(move |item| item.val).map(move |item| item.id.clone())
     }
 
     pub(crate) fn into_leader(self) -> Leader<QS> {
         // Mark the vote as committed, i.e., being granted and saved by a quorum.
         let vote = {
             let vote = self.vote_ref().clone();
-            debug_assert!(!vote.is_committed());
+            crate::ports::openraft::shims::verus_glue::debug_assert!(!vote.is_committed());
             vote.to_committed()
         };
 
@@ -154,3 +158,5 @@ where
         )
     }
 }
+
+} // verus!

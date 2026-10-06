@@ -26,6 +26,9 @@ use crate::ports::openraft::progress::inflight::Inflight;
 use crate::ports::openraft::progress::stream_id::StreamId;
 use crate::ports::openraft::raft_state::LogStateReader;
 use crate::ports::openraft::type_config::alias::LogIdOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// State of replication to a target node.
 #[derive(Clone, Debug)]
@@ -93,11 +96,12 @@ impl ProgressEntry
 
     // This method is only used by tests.
     #[allow(dead_code)]
-    pub(crate) fn with_inflight(mut self, inflight: Inflight) -> Self {
-        debug_assert_eq!(self.data.inflight, Inflight::None);
+    pub(crate) fn with_inflight(self, inflight: Inflight) -> Self {
+        let mut this = self;
+        crate::ports::openraft::shims::verus_glue::debug_assert_eq!(this.data.inflight, Inflight::None);
 
-        self.data.inflight = inflight;
-        self
+        this.data.inflight = inflight;
+        this
     }
 
     pub(crate) fn new_updater<'a>(&'a mut self, engine_config: &'a EngineConfig) -> Updater<'a> {
@@ -221,7 +225,7 @@ impl ProgressEntry
         }
 
         let last_next = log_state.last_log_id().next_index();
-        debug_assert!(
+        crate::ports::openraft::shims::verus_glue::debug_assert!(
             self.data.searching_end <= last_next,
             "expect: searching_end: {} <= last_log_id.next_index: {}",
             self.data.searching_end,
@@ -280,13 +284,14 @@ impl ProgressEntry
     }
 
     fn calc_mid(matching_next: u64, end: u64) -> u64 {
-        debug_assert!(matching_next <= end);
+        crate::ports::openraft::shims::verus_glue::debug_assert!(matching_next <= end);
         let d = end - matching_next;
         let offset = d / 16 * 8;
         matching_next + offset
     }
 }
 
+#[verifier::external]
 impl Display for ProgressEntry
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
@@ -301,6 +306,7 @@ impl Display for ProgressEntry
     }
 }
 
+#[verifier::external]
 impl Validate for ProgressEntry
 {
     fn validate(&self) -> Result<(), Box<dyn Error>> {
@@ -325,3 +331,5 @@ impl Validate for ProgressEntry
 
 #[cfg(test)]
 mod tests;
+
+} // verus!

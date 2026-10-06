@@ -20,16 +20,14 @@ use crate::ports::openraft::type_config::alias::OneshotSenderOf;
 use crate::ports::openraft::type_config::alias::SmSnapshotOf;
 
 /// The payload of a state machine command.
-pub(crate) enum Command<SM = ()>
-where
-    SM: RaftStateMachine,
+pub(crate) enum Command
 {
     /// Instruct the state machine to create a snapshot based on its most recent view.
     BuildSnapshot,
 
     /// Get the latest built snapshot.
     GetSnapshot {
-        tx: OneshotSenderOf<Option<SmSnapshotOf<SM>>>,
+        tx: OneshotSenderOf<Option<SmSnapshotOf>>,
     },
 
     InstallFullSnapshot {
@@ -38,7 +36,7 @@ where
         /// Installing a snapshot is considered as an IO of AppendEntries `[0,
         /// snapshot.last_log_id]`
         log_io_id: LogIOId,
-        snapshot: SmSnapshotOf<SM>,
+        snapshot: SmSnapshotOf,
     },
 
     /// Apply the log entries to the state machine.
@@ -57,12 +55,10 @@ where
     /// Apply a typed function to the state machine.
     ///
     /// The function receives a mutable reference to the concrete state machine type `SM`.
-    ExternalFunc { func: BoxAsyncOnceMut<'static, SM> },
+    ExternalFunc { func: BoxAsyncOnceMut<'static, ()> },
 }
 
-impl<SM> Command<SM>
-where
-    SM: RaftStateMachine,
+impl Command
 {
     #[allow(dead_code)]
     pub(crate) fn name(&self) -> SMCommandName {
@@ -79,11 +75,11 @@ where
         Command::BuildSnapshot
     }
 
-    pub(crate) fn get_snapshot(tx: OneshotSenderOf<Option<SmSnapshotOf<SM>>>) -> Self {
+    pub(crate) fn get_snapshot(tx: OneshotSenderOf<Option<SmSnapshotOf>>) -> Self {
         Command::GetSnapshot { tx }
     }
 
-    pub(crate) fn install_full_snapshot(snapshot: SmSnapshotOf<SM>, log_io_id: LogIOId) -> Self {
+    pub(crate) fn install_full_snapshot(snapshot: SmSnapshotOf, log_io_id: LogIOId) -> Self {
         Command::InstallFullSnapshot { log_io_id, snapshot }
     }
 
@@ -147,9 +143,7 @@ where
     }
 }
 
-impl<SM> Debug for Command<SM>
-where
-    SM: RaftStateMachine,
+impl Debug for Command
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
@@ -167,9 +161,7 @@ where
     }
 }
 
-impl<SM> fmt::Display for Command<SM>
-where
-    SM: RaftStateMachine,
+impl fmt::Display for Command
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
@@ -188,9 +180,7 @@ where
 }
 
 // `PartialEq` is only used for testing
-impl<SM> PartialEq for Command<SM>
-where
-    SM: RaftStateMachine,
+impl PartialEq for Command
 {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {

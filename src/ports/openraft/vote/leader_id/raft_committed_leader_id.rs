@@ -9,6 +9,9 @@ use std::fmt::Display;
 
 
 use crate::ports::openraft::base::OptionalFeatures;
+use vstd::prelude::*;
+
+verus! {
 
 /// A Leader identifier that has been granted and committed by a quorum of the cluster.
 ///
@@ -49,3 +52,5 @@ where Self: OptionalFeatures + Ord + Clone + Debug + Display + 'static
 }
 
 impl<T> RaftCommittedLeaderId for T where T: OptionalFeatures + Ord + Clone + Debug + Display + 'static {}
+
+} // verus!
