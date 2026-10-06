@@ -161,7 +161,7 @@ ENGINE_ARGS = {
     "LeaderHandler": "&mut self.config, leader, &mut self.state, &mut self.output",
 }
 LEADER_OR_ABORT = """let leader = match self.leader.as_mut() {
-    Some(x) => x,
+    Some(x) => &mut **x,
     None => {
         crate::ports::openraft::shims::verus_glue::unreachable!("There is no leader, cannot handle replication");
     }

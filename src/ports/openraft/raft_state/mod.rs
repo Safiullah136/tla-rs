@@ -373,6 +373,7 @@ impl RaftState
 
         let local_committed = self.io_state.calculate_local_committed();
 
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(21, self.commit_ok(local_committed)); }   // [O3, B row 21]
         self.update_local_committed(&local_committed);
     }
 

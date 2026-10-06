@@ -255,6 +255,7 @@ impl FollowingHandler<'_>
         // Other membership log can be just ignored.
         for m in memberships.into_iter() {
             crate::ports::openraft::shims::tracing::debug!("apply membership config from leader: {}", m);
+            proof { crate::ports::openraft::shims::verus_glue::boundary_row(4, <Option<crate::ports::openraft::type_config::alias::LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&m.log_id, &(*state.membership_state.effective).log_id) == Some(core::cmp::Ordering::Greater) && <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&<Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&m.log_id), &<Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*state.membership_state.effective).log_id)) == Some(core::cmp::Ordering::Greater)); }   // [O3, B row 4]
             state.membership_state.append(Arc::new(m));
         }
 
@@ -361,17 +362,24 @@ impl FollowingHandler<'_>
         if let Some(local) = local {
         if local != snap_last_log_id {
             // Conflict, delete all non-committed logs.
-            Self::truncate_logs(leader_vote, config, state, output, state.local_committed().next_index());
+            let since = state.local_committed().next_index();   // [O3, T3] the argument named for the boundary row
+            proof { crate::ports::openraft::shims::verus_glue::boundary_row(5, since >= <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&state.log_ids.purged) && since >= <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*state.membership_state.committed).log_id)); }   // [O3, B row 5]
+            Self::truncate_logs(leader_vote, config, state, output, since);
         }
         }
 
         let log_io_id = LogIOId::new(leader_vote.to_committed(), Some(snap_last_log_id.clone()));
-        state.accept_log_io(log_io_id.to_io_id());
+        let io_id = log_io_id.to_io_id();   // [O3, T3] the argument named for the boundary row
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(6, crate::ports::openraft::shims::verus_glue::io_vote_le(state.io_state.log_progress.accepted, io_id)); }   // [O3, B row 6]
+        state.accept_log_io(io_id);
 
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(7, crate::ports::openraft::shims::verus_glue::cursor_le::<crate::ports::openraft::type_config::alias::LogIdOf>(state.io_state.apply_progress.accepted, snap_last_log_id) && crate::ports::openraft::shims::verus_glue::cursor_le::<crate::ports::openraft::type_config::alias::LogIdOf>(state.io_state.snapshot.accepted, snap_last_log_id)); }   // [O3, B row 7]
         state.io_state.apply_progress.accept(snap_last_log_id.clone());   // [O3, T3] a `&mut` accessor has no contract: the field is named
         state.io_state.snapshot.accept(snap_last_log_id.clone());
 
-        Self::membership_install_snapshot(leader_vote, config, state, output, meta.last_membership.clone(), snap_last_log_id.index());
+        let last_membership = meta.last_membership.clone();   // [O3, T3] the argument named for the boundary row
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(8, last_membership.log_id == (&*state.membership_state.committed).log_id ==> &last_membership.membership == &(&*state.membership_state.committed).membership); }   // [O3, B row 8]
+        Self::membership_install_snapshot(leader_vote, config, state, output, last_membership, snap_last_log_id.index());
 
         output.push_command(Command::from(sm::Command::install_full_snapshot(snapshot, log_io_id)));
 

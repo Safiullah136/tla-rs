@@ -559,6 +559,15 @@ pub proof fn lemma_leader_id_ge_trans(a: LeaderIdOf, b: LeaderIdOf, c: LeaderIdO
     broadcast use vstd::laws_cmp::group_laws_cmp;
 }
 
+/// [O3] A boundary row: a protocol-level fact the code relies on at this site, trusted here and discharged by O4's
+/// coupling invariant. `row` is the row's number in `docs/ghost-log/openraft/port-audit.md` §10.2; every call is
+/// listed there.
+#[verifier::external_body]
+pub proof fn boundary_row(row: int, b: bool)
+    ensures b,
+{
+}
+
 /// Shorthands over a comparison result.
 pub open spec fn is_le(o: Option<core::cmp::Ordering>) -> bool { o matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal) }
 pub open spec fn is_ge(o: Option<core::cmp::Ordering>) -> bool { o matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) }

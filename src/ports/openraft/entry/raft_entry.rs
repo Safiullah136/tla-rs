@@ -29,7 +29,8 @@ where Self: OptionalFeatures + Debug + Display
     type Payload: RaftPayload;
 
     /// Create a new log entry with a log ID and configured payload.
-    fn new(log_id: LogId<Self::CommittedLeaderId>, payload: Self::Payload) -> Self where Self: Sized;
+    fn new(log_id: LogId<Self::CommittedLeaderId>, payload: Self::Payload) -> (r: Self) where Self: Sized
+        ensures <Self as RaftEntry>::log_id_spec(&r) == log_id;
 
     /// Returns references to the components of this entry's log ID: the committed leader ID and
     /// index.

@@ -102,6 +102,7 @@ impl<'x> ReplicationHandler<'x>
         proof { reveal(RaftState::wf); }
         crate::ports::openraft::shims::tracing::debug!("update effective membership: log_id:{} {}", log_id, m);
 
+        proof { assert(vstd::laws_cmp::obeys_cmp::<crate::ports::openraft::type_config::alias::NodeIdOf>()) by { broadcast use vstd::laws_cmp::group_laws_cmp; } crate::ports::openraft::shims::verus_glue::boundary_row(9, state.server_state == ServerState::Leader && state.is_leader_spec(config.id)); }   // [O3, B row 9]
         crate::ports::openraft::shims::verus_glue::debug_assert!(
             state.server_state == ServerState::Leader,
             "Only leader is allowed to call update_effective_membership()"
@@ -111,9 +112,11 @@ impl<'x> ReplicationHandler<'x>
             "Only leader is allowed to call update_effective_membership()"
         );
 
+        let new_membership = StoredMembershipOf::new_arc(Some(log_id.clone()), m.clone());   // [O3, T3] the argument named for the boundary row
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(10, <Option<crate::ports::openraft::type_config::alias::LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&(*new_membership).log_id, &(*state.membership_state.effective).log_id) == Some(core::cmp::Ordering::Greater) && <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&<Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*new_membership).log_id), &<Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*state.membership_state.effective).log_id)) == Some(core::cmp::Ordering::Greater)); }   // [O3, B row 10]
         state
             .membership_state
-            .append(StoredMembershipOf::new_arc(Some(log_id.clone()), m.clone()));
+            .append(new_membership);
 
         // TODO(9): currently only a leader has replication setup.
         //       It's better to setup replication for both leader and candidate.
@@ -238,7 +241,9 @@ impl<'x> ReplicationHandler<'x>
         };
         let prev_progress = leader.progress.entries[index].matching.clone();
         leader.progress.entries[index].new_updater(&*config).update_matching(log_id, inflight_id);
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(11, leader.progress.entries[index as int].id == node_id); }   // [O3, B row 11]
         crate::ports::openraft::shims::verus_glue::debug_assert!(leader.progress.entries[index].id == node_id);
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(16, <Option<crate::ports::openraft::type_config::alias::LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::quorum_set::VecProgressEntry::progress_spec(&leader.progress.entries[index as int]), &prev_progress) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal)); }   // [O3, B row 16]
         let quorum_accepted = leader.progress.update_at(index, prev_progress);
 
         let quorum_accepted = quorum_accepted.clone();
@@ -268,6 +273,7 @@ impl<'x> ReplicationHandler<'x>
         state.io_state.cluster_committed.try_update(committed).ok();   // [O3, T3] a `&mut` accessor has no contract: the field is named
 
         // Advance the local apply ceiling regardless; it is a no-op when nothing changed.
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(12, state.commit_ok(granted)); }   // [O3, B row 12]
         state.update_local_committed(&granted);
 
         // Notify replication only when the cluster-committed log id advanced. The vote component of
@@ -314,7 +320,9 @@ impl<'x> ReplicationHandler<'x>
             let mut updater = Updater::new(&*config, &mut leader.progress.entries[index]);
             updater.update_conflicting(conflict.index(), inflight_id);
         }
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(11, leader.progress.entries[index as int].id == target); }   // [O3, B row 11]
         crate::ports::openraft::shims::verus_glue::debug_assert!(leader.progress.entries[index].id == target);
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(16, <Option<crate::ports::openraft::type_config::alias::LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::quorum_set::VecProgressEntry::progress_spec(&leader.progress.entries[index as int]), &prev_progress) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)); }   // [O3, B row 16]
         leader.progress.reset_at(index, prev_progress);
     }
 
@@ -420,7 +428,9 @@ impl<'x> ReplicationHandler<'x>
                     item.data.inflight = Inflight::None;
                 }
 
-                let target_node = membership.get_node(&item.id).unwrap_glue().clone();
+                let target_node_ref = membership.get_node(&item.id);   // [O3, T3] the result named for the boundary row
+                proof { crate::ports::openraft::shims::verus_glue::boundary_row(13, target_node_ref is Some); }   // [O3, B row 13]
+                let target_node = target_node_ref.unwrap_glue().clone();
 
                 targets.push(TargetProgress {
                     target: item.id.clone(),
@@ -456,12 +466,14 @@ impl<'x> ReplicationHandler<'x>
             // [O2, T3] `continue` in a `for` loop (Verus): the rest of the body under the condition
             if item.id != config.id {
                 let target = item.id.clone();
+                proof { crate::ports::openraft::shims::verus_glue::boundary_row(14, item.data.searching_end <= <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&state.log_ids.last_spec())); }   // [O3, B row 14]
                 let t = item.next_send(state, MAX_ENTRIES_PER_PROBE);
                 crate::ports::openraft::shims::tracing::debug!("next send: target: {}, send: {:?}", target, t);
 
                 match t {
                     Ok(inflight) => {
                         let leader_vote = leader.committed_vote.clone();
+                        proof { crate::ports::openraft::shims::verus_glue::boundary_row(15, !(*inflight is None)); }   // [O3, B row 15]
                         Self::send_to_target(output, leader_vote, &target, inflight);
                     }
                     Err(e) => {

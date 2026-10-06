@@ -63,6 +63,7 @@ impl<'x> LogHandler<'x>
 
         let upto = purge_upto.unwrap_glue().clone();
 
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(1, upto.index >= <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&st.log_ids.last_spec()) ==> match st.log_ids.last_spec() { None => true, Some(l) => <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&upto, &l) == Some(core::cmp::Ordering::Greater) }); }   // [O3, B row 1]
         st.purge_log(&upto);
         output.push_command(Command::PurgeLog { upto });
     }
@@ -77,6 +78,7 @@ impl<'x> LogHandler<'x>
     {
         proof { reveal(RaftState::wf); }
         if let Some(purge_upto) = Self::calc_purge_upto(config, state, output) {
+            proof { crate::ports::openraft::shims::verus_glue::boundary_row(2, <Option<crate::ports::openraft::type_config::alias::LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&state.purge_upto, &Some(purge_upto)) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)); }   // [O3, B row 2]
             Self::update_purge_upto(config, state, output, purge_upto);
         }
     }
@@ -127,6 +129,7 @@ impl<'x> LogHandler<'x>
         }
 
         let log_id = state.log_ids.ref_at(crate::ports::openraft::shims::verus_glue::sub_sat(purge_end, 1));
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(3, log_id is Some); }   // [O3, B row 3]
         crate::ports::openraft::shims::verus_glue::debug_assert!(
             log_id.is_some(),
             "log id not found at {}, engine.state:{:?}",

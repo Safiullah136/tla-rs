@@ -116,6 +116,7 @@ impl<'x> LeaderHandler<'x>
             crate::ports::openraft::shims::tracing::debug!("assign log id: {}", log_id);
             let entry = <C as crate::ports::openraft::RaftTypeConfig>::Entry::new(log_id, payload);
             if let Some(m) = entry.get_membership() {
+                proof { crate::ports::openraft::shims::verus_glue::boundary_row(17, membership_entry is None); }   // [O3, B row 17]
                 crate::ports::openraft::shims::verus_glue::debug_assert!(
                     membership_entry.is_none(),
                     "only one membership entry is allowed in a batch"
@@ -182,7 +183,7 @@ impl<'x> LeaderHandler<'x>
             return true;
         }
 
-        crate::ports::openraft::shims::verus_glue::debug_assert!(!period.is_zero());
+        crate::ports::openraft::shims::verus_glue::debug_assert_host!(!period.is_zero());   // [O3, K row 18] the probe interval is non-zero (configuration validation)
         let elapsed = crate::ports::openraft::shims::verus_glue::duration_sub(age, leader_lease);
         let slot = crate::ports::openraft::shims::verus_glue::nanos_div(elapsed, period);
         slot % 2 == 1

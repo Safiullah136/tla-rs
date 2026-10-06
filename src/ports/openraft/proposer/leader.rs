@@ -242,6 +242,7 @@ where
         let leader_node_id = self.committed_vote.to_leader_node_id();
         self.clock_progress.increase_to(&leader_node_id, Some(sending_time));
 
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(22, exists|i: int| 0 <= i < self.clock_progress.entries.len() && #[trigger] crate::ports::openraft::quorum_set::VecProgressEntry::id_spec(&self.clock_progress.entries[i]) == *target); }   // [O3, B row 22]
         *self
             .clock_progress
             .increase_to(target, Some(sending_time))
