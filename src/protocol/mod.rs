@@ -9,6 +9,7 @@ pub mod PrimaryBackup;
 pub mod RSL;
 pub mod Raft;
 pub mod Timely; // [D0] Timely progress tracking (docs/ghost-log/timely/roadmap.md)
+pub mod TiKV; // Independent classic 2PC model; code coupling is tracked separately.
 pub mod TwoPhase;
 pub mod VerticalPaxos;
 pub mod common;
