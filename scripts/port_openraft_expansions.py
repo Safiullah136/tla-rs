@@ -279,6 +279,9 @@ where C: RaftTypeConfig
 impl<C> From<ValueSender<C, StreamAppendResult<C>>> for Respond<C>
 where C: RaftTypeConfig
 {
+    // [O2] trusted with vstd's `From` contract assumed: the trait-conflict checker cannot name this
+    // bound for a spec stub (the alias is a `Result`)
+    #[verifier::external_body]
     fn from(v: ValueSender<C, StreamAppendResult<C>>) -> Self {
         Respond::AppendEntries(v)
     }

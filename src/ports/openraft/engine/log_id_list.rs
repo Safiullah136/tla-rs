@@ -18,6 +18,7 @@ use crate::ports::openraft::log_id::ref_log_id::RefLogId;
 use crate::ports::openraft::storage::RaftLogReaderExt;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
 use vstd::prelude::*;
+use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
@@ -35,10 +36,10 @@ pub struct LogIdList<CLID>
 where CLID: RaftCommittedLeaderId
 {
     /// The last purged log id, if any logs have been purged.
-    pub(crate) purged: Option<LogId<CLID>>,
+    pub purged: Option<LogId<CLID>>,
 
     /// The last log id of each leader. Each leader has exactly one entry.
-    pub(crate) key_log_ids: Vec<LogId<CLID>>,
+    pub key_log_ids: Vec<LogId<CLID>>,
 }
 
 impl<CLID> Default for LogIdList<CLID>
@@ -122,6 +123,7 @@ where CLID: RaftCommittedLeaderId
     }
 
     /// Extends with a list of `log_id`.
+    #[verifier::loop_isolation(false)]
     pub(crate) fn extend<LID>(&mut self, new_ids: Vec<LID>)
     where LID: RaftLogId<CommittedLeaderId = CLID>
     {
@@ -176,7 +178,7 @@ where CLID: RaftCommittedLeaderId
         let end_after_truncate = if i == 0 {
             self.first_index()
         } else {
-            self.key_log_ids[i - 1].index() + 1
+            crate::ports::openraft::shims::verus_glue::succ(self.key_log_ids[i - 1].index())
         };
 
         // If (at-1) is within entry i's range, keep a truncated version
@@ -245,7 +247,7 @@ where CLID: RaftCommittedLeaderId
         // Handle purged range
         // index < next_index() implies purged is Some (otherwise next_index() returns 0)
         if index < self.first_index() {
-            let purged = self.purged.as_ref().unwrap();
+            let purged = self.purged.as_ref().unwrap_glue();
             return if index == purged.index() {
                 Some(purged.to_ref())
             } else {
@@ -272,7 +274,7 @@ where CLID: RaftCommittedLeaderId
         let range_start = if i == 0 {
             self.first_index()
         } else {
-            self.key_log_ids[i - 1].index() + 1
+            crate::ports::openraft::shims::verus_glue::succ(self.key_log_ids[i - 1].index())
         };
 
         if index < range_start {
@@ -334,7 +336,7 @@ where CLID: RaftCommittedLeaderId
             self.first_index()
         } else {
             // Previous entry's index + 1
-            self.key_log_ids[l - 2].index() + 1
+            crate::ports::openraft::shims::verus_glue::succ(self.key_log_ids[l - 2].index())
         };
 
         Some(LeaderLogIds::new(

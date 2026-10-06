@@ -84,6 +84,7 @@ impl<'x> LeaderHandler<'x>
     /// committed.
     ///
     /// TODO(xp): if vote indicates this node is not the leader, refuse append
+    #[verifier::loop_isolation(false)]
     pub(crate) fn leader_append_entries(&mut self, payloads: Vec<PayloadOf>) -> Option<LeaderLogIds<CommittedLeaderIdOf>> {
         let log_ids = self.leader.assign_log_ids(payloads.len())?;
 
@@ -163,8 +164,8 @@ impl<'x> LeaderHandler<'x>
         }
 
         crate::ports::openraft::shims::verus_glue::debug_assert!(!period.is_zero());
-        let elapsed = age - leader_lease;
-        let slot = elapsed.as_nanos() / period.as_nanos();
+        let elapsed = crate::ports::openraft::shims::verus_glue::duration_sub(age, leader_lease);
+        let slot = crate::ports::openraft::shims::verus_glue::nanos_div(elapsed, period);
         slot % 2 == 1
     }
 

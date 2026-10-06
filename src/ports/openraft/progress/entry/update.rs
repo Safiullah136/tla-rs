@@ -20,8 +20,8 @@ verus! {
 /// It implements updating operations for a [`ProgressEntry`]
 pub(crate) struct Updater<'a>
 {
-    pub(crate) engine_config: &'a EngineConfig,
-    pub(crate) entry: &'a mut ProgressEntry,
+    pub engine_config: &'a EngineConfig,
+    pub entry: &'a mut ProgressEntry,
 }
 
 impl<'a> Updater<'a>

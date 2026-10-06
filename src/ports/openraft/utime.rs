@@ -12,6 +12,7 @@ use std::time::Duration;
 use crate::ports::openraft::Instant;
 use crate::ports::openraft::display_ext::DisplayInstantExt;
 use vstd::prelude::*;
+use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
@@ -20,10 +21,10 @@ verus! {
 #[derive(Debug, Clone)]
 #[derive(PartialEq, Eq)]
 pub(crate) struct Leased<T, I: Instant> {
-    pub(crate) data: T,
-    pub(crate) last_update: Option<I>,
-    pub(crate) lease: Duration,
-    pub(crate) lease_enabled: bool,
+    pub data: T,
+    pub last_update: Option<I>,
+    pub lease: Duration,
+    pub lease_enabled: bool,
 }
 
 #[verifier::external]
@@ -103,8 +104,8 @@ impl<T, I: Instant> Leased<T, I> {
     #[verifier::external_body]
     pub(crate) fn display_lease_info(&self, now: I) -> impl fmt::Display + '_ {
         struct DisplayLeaseInfo<'a, T, I: Instant> {
-            pub(crate) now: I,
-            pub(crate) leased: &'a Leased<T, I>,
+            pub now: I,
+            pub leased: &'a Leased<T, I>,
         }
 
         impl<T, I> fmt::Display for DisplayLeaseInfo<'_, T, I>
@@ -160,7 +161,7 @@ impl<T, I: Instant> Leased<T, I> {
     /// An additional `timeout` parameter can be used to extend the lease under various situations.
     pub(crate) fn is_expired(&self, now: I, timeout: Duration) -> bool {
         match self.last_update {
-            Some(utime) => now > utime + self.lease + timeout,
+            Some(utime) => now > crate::ports::openraft::shims::verus_glue::instant_add(crate::ports::openraft::shims::verus_glue::instant_add(utime, self.lease), timeout),
             None => true,
         }
     }
@@ -171,8 +172,8 @@ impl<T, I: Instant> Leased<T, I> {
             Some(now) >= self.last_update,
             "expect now: {}, must >= self.utime: {}, {:?}",
             now.display(),
-            self.last_update.unwrap().display(),
-            self.last_update.unwrap() - now,
+            self.last_update.unwrap_glue().display(),
+            self.last_update.unwrap_glue() - now,
         );
         self.last_update = Some(now);
         if self.lease_enabled {

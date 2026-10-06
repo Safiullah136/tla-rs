@@ -27,13 +27,13 @@ verus! {
 pub(crate) struct LeaderLogIds<CLID>
 where CLID: RaftCommittedLeaderId
 {
-    pub(crate) committed_leader_id: CLID,
+    pub committed_leader_id: CLID,
 
     /// First index (inclusive).
-    pub(crate) first: u64,
+    pub first: u64,
 
     /// Last index (inclusive).
-    pub(crate) last: u64,
+    pub last: u64,
 }
 
 #[verifier::external]
@@ -127,7 +127,7 @@ where CLID: RaftCommittedLeaderId
         if self.first > self.last {
             0
         } else {
-            (self.last - self.first + 1) as usize
+            crate::ports::openraft::shims::verus_glue::succ(self.last - self.first) as usize
         }
     }
 }
@@ -142,7 +142,7 @@ where CLID: RaftCommittedLeaderId
         LeaderLogIdsIter::new(
             self.committed_leader_id,
             self.first,
-            self.last + 1, // half-open: [start, end)
+            crate::ports::openraft::shims::verus_glue::succ(self.last), // half-open: [start, end)
         )
     }
 }

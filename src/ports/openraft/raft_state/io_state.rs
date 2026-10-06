@@ -82,7 +82,7 @@ pub(crate) mod monotonic;
 pub(crate) struct IOState
 {
     /// Whether it is building a snapshot
-    pub(crate) building_snapshot: bool,
+    pub building_snapshot: bool,
 
     /// Tracks log I/O progress to local storage (vote + log entries).
     ///

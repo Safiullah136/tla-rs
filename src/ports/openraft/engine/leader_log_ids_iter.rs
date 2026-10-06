@@ -19,13 +19,13 @@ verus! {
 pub(crate) struct LeaderLogIdsIter<CLID>
 where CLID: RaftCommittedLeaderId
 {
-    pub(crate) committed_leader_id: CLID,
+    pub committed_leader_id: CLID,
 
     /// Next index to yield from the front (inclusive).
-    pub(crate) start: u64,
+    pub start: u64,
 
     /// One past the last index to yield (exclusive).
-    pub(crate) end: u64,
+    pub end: u64,
 }
 
 impl<CLID> LeaderLogIdsIter<CLID>
@@ -189,6 +189,26 @@ mod tests {
         let ids2: Vec<_> = iter2.collect();
         crate::ports::openraft::shims::verus_glue::assert_eq!(ids1, ids2);
     }
+}
+
+// [O2] iterator spec deferred: `obeys_prophetic_iter_laws` is false (the iterator is driven by hand, not by
+// a `for` loop)
+impl<CLID> vstd::std_specs::iter::IteratorSpecImpl for LeaderLogIdsIter<CLID>
+where CLID: RaftCommittedLeaderId
+{
+    open spec fn obeys_prophetic_iter_laws(&self) -> bool { false }
+    #[verifier::prophetic]
+    open spec fn remaining(&self) -> Seq<LogId<CLID>> { Seq::empty() }
+    #[verifier::prophetic]
+    open spec fn will_return_none(&self) -> bool { false }
+    open spec fn decrease(&self) -> Option<nat> { None }
+    open spec fn peek(&self, index: int) -> Option<LogId<CLID>> { None }
+}
+
+impl<CLID> vstd::std_specs::iter::DoubleEndedIteratorSpecImpl for LeaderLogIdsIter<CLID>
+where CLID: RaftCommittedLeaderId
+{
+    open spec fn peek_back(&self, index: int) -> Option<LogId<CLID>> { None }
 }
 
 } // verus!

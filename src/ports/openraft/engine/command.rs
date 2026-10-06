@@ -532,8 +532,8 @@ pub(crate) struct ValueSender<T>
 where
     T: Debug + PartialEq + Eq + OptionalSend,
 {
-    pub(crate) value: T,
-    pub(crate) tx: OneshotSenderOf<T>,
+    pub value: T,
+    pub tx: OneshotSenderOf<T>,
 }
 
 #[verifier::external]
@@ -578,7 +578,53 @@ where
     }
 }
 
-} // verus!
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl vstd::std_specs::convert::FromSpecImpl<sm::Command> for Command
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: sm::Command) -> Self { arbitrary() }
+}
+
+// [O2] equality spec deferred (O4): `obeys_eq_spec` is false, the exec result unconstrained in proofs
+impl vstd::std_specs::cmp::PartialEqSpecImpl<Command> for Command
+where
+    <C as crate::ports::openraft::RaftTypeConfig>::Entry: PartialEq,
+    BatchOf<<C as crate::ports::openraft::RaftTypeConfig>::Entry>: PartialEq,
+{
+    open spec fn obeys_eq_spec() -> bool { false }
+    open spec fn eq_spec(&self, other: &Command) -> bool { arbitrary() }
+}
+
+// [O2] equality spec deferred (O4): `obeys_eq_spec` is false, the exec result unconstrained in proofs
+impl<T> vstd::std_specs::cmp::PartialEqSpecImpl<ValueSender<T>> for ValueSender<T>
+where
+    T: Debug + PartialEq + Eq + OptionalSend,
+{
+    open spec fn obeys_eq_spec() -> bool { false }
+    open spec fn eq_spec(&self, other: &ValueSender<T>) -> bool { arbitrary() }
+}
+
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl vstd::std_specs::convert::FromSpecImpl<ValueSender<VoteResponse>> for Respond
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: ValueSender<VoteResponse>) -> Self { arbitrary() }
+}
+
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl vstd::std_specs::convert::FromSpecImpl<ValueSender<SnapshotResponse>> for Respond
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: ValueSender<SnapshotResponse>) -> Self { arbitrary() }
+}
+
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl vstd::std_specs::convert::FromSpecImpl<ValueSender<Result<(), InitializeError>>> for Respond
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: ValueSender<Result<(), InitializeError>>) -> Self { arbitrary() }
+}
+
 
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
@@ -592,6 +638,9 @@ impl From<ValueSender<VoteResponse>> for Respond
 
 impl From<ValueSender<StreamAppendResult>> for Respond
 {
+    // [O2] trusted with vstd's `From` contract assumed: the trait-conflict checker cannot name this
+    // bound for a spec stub (the alias is a `Result`)
+    #[verifier::external_body]
     fn from(v: ValueSender<StreamAppendResult>) -> Self {
         Respond::AppendEntries(v)
     }
@@ -610,3 +659,5 @@ impl From<ValueSender<Result<(), InitializeError>>> for Respond
         Respond::Initialize(v)
     }
 }
+
+} // verus!

@@ -21,8 +21,8 @@ verus! {
 /// reducing the number of I/O operations and improving throughput.
 pub(crate) struct CommandScheduler<'a>
 {
-    pub(crate) config: &'a Config,
-    pub(crate) output: &'a mut EngineOutput,
+    pub config: &'a Config,
+    pub output: &'a mut EngineOutput,
 }
 
 impl<'a> CommandScheduler<'a>
@@ -42,6 +42,8 @@ impl<'a> CommandScheduler<'a>
     ///
     /// The entry limit prevents creating excessively large batches that could cause
     /// high latency in storage operations.
+    #[verifier::exec_allows_no_decreases_clause]
+    #[verifier::loop_isolation(false)]
     pub(crate) fn merge_front_append_entries(&mut self) {
         let max_entries = self.config.max_append_entries();
         let commands = &mut self.output.commands;
@@ -59,15 +61,15 @@ impl<'a> CommandScheduler<'a>
             return;
         };
 
-        let mut n = 0;
+        let mut n: u64 = 0;
 
         while let Some(next) = commands.pop_front() {
             match next {
                 Command::AppendEntries {
                     committed_vote: next_vote,
                     entries: next_entries,
-                } if next_vote == committed_vote && entries.len() as u64 + next_entries.len() as u64 <= max_entries => {
-                    n += 1;
+                } if next_vote == committed_vote && entries.len() as u128 + next_entries.len() as u128 <= max_entries as u128 => {
+                    n = n.wrapping_add(1);
                     for entry in next_entries.into_iter() {
                         entries.push(entry);
                     }

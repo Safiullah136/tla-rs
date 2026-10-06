@@ -5,6 +5,8 @@
 //! O3 turns `check*` into proof obligations and `abort` into `requires false`
 //! (roadmap §4, O3). Each routed site is counted in the ledger.
 
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
@@ -67,14 +69,113 @@ pub fn vec_swap<T>(v: &mut Vec<T>, i: usize, j: usize)
 
 /// [T6] `Vec::sort_by` (quorum-set sorts the voter progress; the specification comes with O3)
 #[verifier::external_body]
-pub fn sort_by<T, F: Fn(&T, &T) -> core::cmp::Ordering>(v: &mut Vec<T>, cmp: F) {
+pub fn sort_by<T, F: Fn(&T, &T) -> core::cmp::Ordering>(v: &mut Vec<T>, cmp: F)
+    ensures v@.len() == old(v)@.len(),
+{
     v.sort_by(|a, b| cmp(a, b))
 }
 
-/// [T11] `binary_search_by` on the index of a sorted log-id list
+/// [T11] `binary_search_by` on the index of a sorted log-id list (the bounds of the result; the
+/// order facts come with the list's invariant in O3)
 #[verifier::external_body]
-pub fn binary_search_by_index<T: RaftLogId>(v: &Vec<T>, at: u64) -> Result<usize, usize> {
+pub fn binary_search_by_index<T: RaftLogId>(v: &Vec<T>, at: u64) -> (r: Result<usize, usize>)
+    ensures match r { Ok(i) => i < v@.len() && i < usize::MAX, Err(i) => i <= v@.len() },
+{
     v.binary_search_by(|log_id| log_id.index().cmp(&at))
+}
+
+// ---- index arithmetic (T9: saturating at the type bound, which no reachable state approaches; the
+// specification says exactly what the function returns) ---------------------------------------------
+
+pub fn succ(i: u64) -> (r: u64)
+    ensures r == if i < u64::MAX { i + 1 } else { u64::MAX as int },
+{
+    i.saturating_add(1)
+}
+
+pub fn add_sat(a: u64, b: u64) -> (r: u64)
+    ensures r == if a + b <= u64::MAX { a + b } else { u64::MAX as int },
+{
+    a.saturating_add(b)
+}
+
+pub fn sub_sat(a: u64, b: u64) -> (r: u64)
+    ensures r == if a >= b { a - b } else { 0int },
+{
+    a.saturating_sub(b)
+}
+
+// ---- the panic family's `unwrap`/`expect` (O3) --------------------------------------------------
+// Routed like the macros: trusted here, so that the exec obligations can be discharged first; O3 turns
+// each site into a proof obligation (vstd's `unwrap` requires `is_some()`).
+pub trait UnwrapGlue {
+    type Out;
+    fn unwrap_glue(self) -> Self::Out;
+    fn expect_glue(self, msg: &str) -> Self::Out;
+}
+
+impl<T> UnwrapGlue for Option<T> {
+    type Out = T;
+    #[verifier::external_body]
+    fn unwrap_glue(self) -> T { self.unwrap() }
+    #[verifier::external_body]
+    fn expect_glue(self, msg: &str) -> T { self.expect(msg) }
+}
+
+impl<T, E: core::fmt::Debug> UnwrapGlue for Result<T, E> {
+    type Out = T;
+    #[verifier::external_body]
+    fn unwrap_glue(self) -> T { self.unwrap() }
+    #[verifier::external_body]
+    fn expect_glue(self, msg: &str) -> T { self.expect(msg) }
+}
+
+// ---- clock arithmetic (T11; the host clock is opaque, its arithmetic trusted) ---------------------
+
+#[verifier::external_body]
+pub fn instant_add<I: Instant>(i: I, d: Duration) -> I { i + d }
+
+#[verifier::external_body]
+pub fn duration_sub(a: Duration, b: Duration) -> Duration { a - b }
+
+#[verifier::external_body]
+pub fn nanos_div(a: Duration, b: Duration) -> u128 { a.as_nanos() / b.as_nanos() }
+
+// ---- set and map iteration (T11) ----------------------------------------------------------------
+// Verus's `for` loops over a `BTreeSet`/`BTreeMap` iterator need a concrete key type (the ghost
+// iterator of vstd); the region's keys are generic (`NID`), so a loop reads the elements off a
+// vector snapshot. The order is the set's (ascending); the specification says what the proofs need.
+
+#[verifier::external_body]
+pub fn set_to_vec<T: Clone>(s: &BTreeSet<T>) -> (v: Vec<T>)
+    ensures
+        v@.len() == s@.len(),
+        forall|i: int| 0 <= i < v@.len() ==> s@.contains(#[trigger] v@[i]),
+        forall|x: T| s@.contains(x) ==> #[trigger] v@.contains(x),
+        v@.no_duplicates(),
+{
+    s.iter().cloned().collect()
+}
+
+#[verifier::external_body]
+pub fn map_keys_vec<K: Clone, V>(m: &BTreeMap<K, V>) -> (v: Vec<K>)
+    ensures
+        v@.len() == m@.dom().len(),
+        forall|i: int| 0 <= i < v@.len() ==> m@.dom().contains(#[trigger] v@[i]),
+        forall|k: K| m@.dom().contains(k) ==> #[trigger] v@.contains(k),
+        v@.no_duplicates(),
+{
+    m.keys().cloned().collect()
+}
+
+#[verifier::external_body]
+pub fn map_entries_vec<K: Clone, V: Clone>(m: &BTreeMap<K, V>) -> (v: Vec<(K, V)>)
+    ensures
+        v@.len() == m@.dom().len(),
+        forall|i: int| 0 <= i < v@.len() ==> m@.dom().contains(#[trigger] v@[i].0) && m@[v@[i].0] == v@[i].1,
+        forall|k: K| m@.dom().contains(k) ==> exists|i: int| 0 <= i < v@.len() && #[trigger] v@[i].0 == k,
+{
+    m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
 }
 
 // ---- display labels (T8) ------------------------------------------------------------------------

@@ -60,6 +60,7 @@ use crate::ports::openraft::vote::RaftLeaderId;
 use crate::ports::openraft::vote::RaftVote;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 use vstd::prelude::*;
+use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
@@ -326,7 +327,7 @@ impl RaftState
     pub(crate) fn update_local_committed(&mut self, committed: &Option<LogIdOf>) {
         if committed.as_ref() > self.local_committed() {
             // Safe unwrap(): committed > self.committed(), implies it cannot be None
-            self.apply_progress_mut().accept(committed.clone().unwrap());
+            self.apply_progress_mut().accept(committed.clone().unwrap_glue());
             self.membership_state.commit(committed);
         }
     }
@@ -371,19 +372,19 @@ impl RaftState
 
     /// Find the first entry in the input that does not exist on local raft-log,
     /// by comparing the log id.
+    #[verifier::loop_isolation(false)]
     pub(crate) fn first_conflicting_index<Ent>(&self, entries: &[Ent]) -> usize
     where Ent: RaftEntry<CommittedLeaderId = CommittedLeaderIdOf> {
         let l = entries.len();
 
-        let mut i = 0;
-        for ent in entries.iter() {
+        for i in 0..entries.len() {
+            let ent = &entries[i];
             let ref_log_id = ent.ref_log_id();
 
             if !self.has_log_id(ref_log_id.clone()) {
                 crate::ports::openraft::shims::tracing::debug!("found conflicting log id at index {}: {}", i, ref_log_id);
                 return i;
             }
-            i += 1;
         }
 
         crate::ports::openraft::shims::tracing::debug!("no conflicting log id found");
@@ -499,7 +500,7 @@ impl RaftState
     }
 
     pub(crate) fn new_inflight_id(&mut self) -> InflightId {
-        self.last_inflight_id += 1;
+        self.last_inflight_id = crate::ports::openraft::shims::verus_glue::succ(self.last_inflight_id);
         InflightId::new(self.last_inflight_id)
     }
 }

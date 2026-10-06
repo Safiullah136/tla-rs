@@ -21,6 +21,7 @@ use super::display_vec_progress::DisplayVecProgress;
 use super::progress_stats::ProgressStats;
 use crate::ports::openraft::quorum_set::quorum::QuorumSet;
 use vstd::prelude::*;
+use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
@@ -43,13 +44,13 @@ where
     QS: QuorumSet<Id = Entry::Id>,
 {
     /// Quorum set used to decide whether candidate IDs constitute a quorum.
-    pub(crate) quorum_set: QS,
+    pub quorum_set: QS,
 
     /// The greatest value accepted by a quorum.
-    pub(crate) quorum_accepted: Entry::Progress,
+    pub quorum_accepted: Entry::Progress,
 
     /// Number of voter entries.
-    pub(crate) voter_count: usize,
+    pub voter_count: usize,
 
     /// Progress data.
     ///
@@ -59,10 +60,10 @@ where
     /// The first `voter_count` entries are voters; the rest are learners.
     /// Learners are not reordered by progress updates.
     /// Voters may move within the voter range to maintain the sorted prefix.
-    pub(crate) entries: Vec<Entry>,
+    pub entries: Vec<Entry>,
 
     /// Statistics of how it runs.
-    pub(crate) stat: ProgressStats,
+    pub stat: ProgressStats,
 }
 
 #[verifier::external]
@@ -71,6 +72,7 @@ where
     Entry: VecProgressEntry + Display,
     QS: QuorumSet<Id = Entry::Id>,
 {
+    #[verifier::loop_isolation(false)]
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "{{")?;
         for (i, item) in self.entries.iter().enumerate() {
@@ -101,23 +103,35 @@ where
     /// every voter and learner ID; entries may start at any progress value, and
     /// the initial quorum-accepted value is computed from the initial voter
     /// progress.
+    /// [O2] The voters are a prefix of `entries`.
+    pub open spec fn wf(&self) -> bool {
+        self.voter_count <= self.entries.len()
+    }
+
     pub fn new(
         quorum_set: QS,
         learner_ids: Vec<Entry::Id>,
         default_entry: impl FnMut(Entry::Id) -> Entry,
-    ) -> Self {
+    ) -> (r: Self)
+        requires forall|id: Entry::Id| default_entry.requires((id,)),
+        ensures r.wf(),
+    {
         let mut no_old_entries = BTreeMap::<Entry::Id, Entry>::new();
         Self::new_from(quorum_set, learner_ids, &mut no_old_entries, default_entry)
     }
 
     /// [O2, T3] `new`, with the entries kept from a previous progress passed in (`upgrade_quorum_set`
     /// used to pass them through a closure that mutated its captures, which Verus does not take).
+    #[verifier::loop_isolation(false)]
     fn new_from(
         quorum_set: QS,
         learner_ids: Vec<Entry::Id>,
         old: &mut BTreeMap<Entry::Id, Entry>,
         mut default_entry: impl FnMut(Entry::Id) -> Entry,
-    ) -> Self {
+    ) -> (r: Self)
+        requires forall|id: Entry::Id| default_entry.requires((id,)),
+        ensures r.wf(),
+    {
         let voter_ids = quorum_set.ids();
         let mut learner_id_set = BTreeSet::<Entry::Id>::new();
         for id in learner_ids.into_iter() {
@@ -128,7 +142,10 @@ where
         let learner_ids = learner_id_set;
 
         let mut entries = Vec::<Entry>::new();
-        for id in voter_ids.iter() {
+        let voter_ids_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(&voter_ids);
+        for id in voter_ids_snap.iter()
+            invariant forall|id: Entry::Id| default_entry.requires((id,)),
+        {
             entries.push(match old.remove(id) {
                 Some(entry) => entry,
                 None => default_entry(id.clone()),
@@ -144,8 +161,8 @@ where
         let mut quorum_accepted = Entry::Progress::default();
         for i in 0..voter_count {
             let mut ids: Vec<Entry::Id> = Vec::new();
-            for entry in entries[..=i].iter() {
-                ids.push(entry.id().clone());
+            for j in 0..i + 1 {
+                ids.push(entries[j].id().clone());
             }
             if quorum_set.is_quorum(ids.iter()) {
                 quorum_accepted = entries[i].progress().clone();
@@ -153,7 +170,12 @@ where
             }
         }
 
-        for id in learner_ids.iter() {
+        let learner_ids_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(&learner_ids);
+        for id in learner_ids_snap.iter()
+            invariant
+                entries.len() >= voter_count,
+                forall|id: Entry::Id| default_entry.requires((id,)),
+        {
             entries.push(match old.remove(id) {
                 Some(entry) => entry,
                 None => default_entry(id.clone()),
@@ -171,22 +193,34 @@ where
 
     /// Find the index of the specified id.
     #[inline(always)]
-    fn index(&self, target: &Entry::Id) -> Option<usize> {
-        let mut i = 0;
-        for item in self.entries.iter() {
-            if item.id() == target {
+    #[verifier::loop_isolation(false)]
+    pub fn index(&self, target: &Entry::Id) -> (r: Option<usize>)
+        ensures r is Some ==> r.unwrap() < self.entries.len(),
+    {
+        for i in 0..self.entries.len() {
+            if self.entries[i].id() == target {
                 return Some(i);
             }
-            i += 1;
         }
         None
     }
 
     /// Move an element at `index` up so that voters stay sorted.
     #[inline(always)]
-    fn move_up(&mut self, index: usize) -> usize {
-        self.stat.move_count += 1;
-        for i in (0..index).rev() {
+    #[verifier::loop_isolation(false)]
+    fn move_up(&mut self, index: usize) -> (r: usize)
+        requires index < old(self).entries.len(),
+        ensures
+            self.entries.len() == old(self).entries.len(),
+            self.voter_count == old(self).voter_count,
+            r <= index,
+    {
+        self.stat.move_count = self.stat.move_count.wrapping_add(1);
+        for i in (0..index).rev()
+            invariant
+                self.entries.len() == old(self).entries.len(),
+                self.voter_count == old(self).voter_count,
+        {
             if self.entries[i].progress() < self.entries[i + 1].progress() {
                 crate::ports::openraft::shims::verus_glue::vec_swap(&mut self.entries, i, i + 1);
             } else {
@@ -201,11 +235,26 @@ where
     /// after its progress value is lowered.
     ///
     /// It is the counterpart of [`Self::move_up`], used by [`Self::reset_entry_with()`].
-    fn move_down(&mut self, index: usize) -> usize {
-        self.stat.move_count += 1;
+    #[verifier::loop_isolation(false)]
+    fn move_down(&mut self, index: usize) -> (r: usize)
+        requires index < old(self).entries.len(),
+        ensures
+            self.entries.len() == old(self).entries.len(),
+            self.voter_count == old(self).voter_count,
+            r < self.entries.len(),
+    {
+        self.stat.move_count = self.stat.move_count.wrapping_add(1);
         let mut i = index;
+        // [O2, T3] `i + 1 < self.entries.len()` holds whenever `i + 1 < self.voter_count` (the voters are a
+        // prefix of the entries, kept by construction); the conjunct lets the bound be proved locally
         while i + 1 < self.voter_count
+            && i + 1 < self.entries.len()
             && self.entries[i].progress() < self.entries[i + 1].progress()
+            invariant
+                self.entries.len() == old(self).entries.len(),
+                self.voter_count == old(self).voter_count,
+                i < self.entries.len(),
+            decreases self.entries.len() - i,
         {
             crate::ports::openraft::shims::verus_glue::vec_swap(&mut self.entries, i, i + 1);
             i += 1;
@@ -284,6 +333,8 @@ where
     /// - update_progress(c, 3): nothing to do: quorum-accepted is still 3;
     /// - update_progress(c, 4): re-calc:       quorum-accepted becomes 4;
     /// - update_progress(c, 6): re-calc:       quorum-accepted becomes 5;
+    // [O2] the closure-taking updates are kept for the tests; the engine's call sites are written out
+    #[verifier::external]
     fn update_progress_with<F>(&mut self, id: &Entry::Id, f: F) -> Option<&Entry::Progress>
     where F: FnOnce(&mut Entry::Progress) {
         self.update_entry_with(id, |entry| f(entry.progress_mut()))
@@ -297,6 +348,7 @@ where
     ///
     /// It returns `None` if the `id` is not found.
     /// Otherwise, it returns the current quorum-accepted value.
+    #[verifier::external]
     pub fn update_entry_with<F>(&mut self, id: &Entry::Id, f: F) -> Option<&Entry::Progress>
     where F: FnOnce(&mut Entry) {
         self.stat.update_count += 1;
@@ -318,6 +370,7 @@ where
     /// change progress or invalidate the ordering maintained by [`VecProgress`].
     ///
     /// Returns the updated data when `id` is found, otherwise returns `None`.
+    #[verifier::external]
     pub fn update_data_with<F>(&mut self, id: &Entry::Id, f: F) -> Option<&Entry::Data>
     where
         Entry: VecProgressEntryData,
@@ -340,6 +393,7 @@ where
     /// The entry ID must not be changed.
     ///
     /// It returns the updated entry if the `id` is found, otherwise returns `None`.
+    #[verifier::external]
     pub fn reset_entry_with<F>(&mut self, id: &Entry::Id, f: F) -> Option<&Entry>
     where F: FnOnce(&mut Entry) {
         let index = self.index(id)?;
@@ -363,7 +417,42 @@ where
         Some(&self.entries[new_index])
     }
 
-    fn update_at(&mut self, index: usize, prev_progress: Entry::Progress) -> &Entry::Progress {
+    /// [O2, T3] The tail of `reset_entry_with` after the caller's own update of the entry (the closure
+    /// argument is written out at the call sites, Verus having no contract for a `&mut` closure).
+    pub fn reset_at(&mut self, index: usize, prev_progress: Entry::Progress) -> (r: usize)
+        requires index < old(self).entries.len(),
+        ensures self.entries.len() == old(self).entries.len(), r < self.entries.len(),
+    {
+        crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].progress() <= &prev_progress);
+
+        // Learners are never reordered.
+        let new_index =
+            if index < self.voter_count && self.entries[index].progress() < &prev_progress {
+                self.move_down(index)
+            } else {
+                index
+            };
+
+        self.debug_assert_progress_valid();
+        new_index
+    }
+
+    /// [O2, T3] The update counter of `update_entry_with`.
+    pub fn count_update(&mut self)
+        ensures
+            self.entries == old(self).entries,
+            self.voter_count == old(self).voter_count,
+            self.quorum_accepted == old(self).quorum_accepted,
+            self.quorum_set == old(self).quorum_set,
+    {
+        self.stat.update_count = self.stat.update_count.wrapping_add(1);
+    }
+
+    #[verifier::loop_isolation(false)]
+    pub fn update_at(&mut self, index: usize, prev_progress: Entry::Progress) -> &Entry::Progress
+        requires index < old(self).entries.len(),
+        ensures self.entries.len() == old(self).entries.len(),
+    {
         crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].progress() >= &prev_progress,);
 
         // No change, return early
@@ -389,7 +478,14 @@ where
 
             if prev_le_qa {
                 // From high to low, find the max value that has constituted a quorum.
-                for i in new_index..self.voter_count {
+                // [O2, T3] the bound `min(voter_count, entries.len())` equals `voter_count` (the voters are
+                // a prefix of the entries, kept by construction); it lets the index be proved locally
+                let voter_end = if self.voter_count < self.entries.len() { self.voter_count } else { self.entries.len() };
+                for i in new_index..voter_end
+                    invariant
+                        self.entries.len() == old(self).entries.len(),
+                        self.voter_count == old(self).voter_count,
+                {
                     let prog = self.entries[i].progress();
 
                     // No need to recalculate an already quorum-accepted value.
@@ -399,11 +495,11 @@ where
 
                     // Ids of the target that has value GE `entries[i]`
                     let mut it: Vec<Entry::Id> = Vec::new();
-                    for item in self.entries[0..=i].iter() {
-                        it.push(item.id().clone());
+                    for j in 0..i + 1 {
+                        it.push(self.entries[j].id().clone());
                     }
 
-                    self.stat.is_quorum_count += 1;
+                    self.stat.is_quorum_count = self.stat.is_quorum_count.wrapping_add(1);
 
                     if self.quorum_set.is_quorum(it.iter()) {
                         self.quorum_accepted = prog.clone();
@@ -429,7 +525,13 @@ where
         id: &Entry::Id,
         value: Entry::Progress,
     ) -> Option<&Entry::Progress> {
-        self.update_progress_with(id, |x| *x = value)
+        // [O2, T3] `update_progress_with(id, |x| *x = value)` written out
+        self.count_update();
+        let index = self.index(id)?;
+        let prev_progress = self.entries[index].progress().clone();
+        self.entries[index].set_progress(value);
+        crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].id() == id);
+        Some(self.update_at(index, prev_progress))
     }
 
     /// Increase one node's progress if `value` is greater than its current value.
@@ -441,11 +543,15 @@ where
         id: &Entry::Id,
         value: Entry::Progress,
     ) -> Option<&Entry::Progress> {
-        self.update_progress_with(id, |x| {
-            if value > *x {
-                *x = value;
-            }
-        })
+        // [O2, T3] `update_progress_with(id, |x| if value > *x { *x = value })` written out
+        self.count_update();
+        let index = self.index(id)?;
+        let prev_progress = self.entries[index].progress().clone();
+        if value > *self.entries[index].progress() {
+            self.entries[index].set_progress(value);
+        }
+        crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].id() == id);
+        Some(self.update_at(index, prev_progress))
     }
 
     /// Return the tracked entry for `id`.
@@ -498,12 +604,16 @@ where
     /// previous progress and application data. New IDs are initialized through
     /// `default_entry`. The quorum-accepted value is recomputed for the new
     /// quorum set, so it may be lower than before the upgrade.
+    #[verifier::loop_isolation(false)]
     pub fn upgrade_quorum_set(
         self,
         quorum_set: QS,
         learner_ids: Vec<Entry::Id>,
         default_entry: impl FnMut(Entry::Id) -> Entry,
-    ) -> Self {
+    ) -> (r: Self)
+        requires forall|id: Entry::Id| default_entry.requires((id,)),
+        ensures r.wf(),
+    {
         let mut old = BTreeMap::<Entry::Id, Entry>::new();
         for entry in self.entries.into_iter() {
             old.insert(entry.id().clone(), entry);

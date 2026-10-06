@@ -14,6 +14,7 @@ use crate::ports::openraft::vote::Vote;
 use crate::ports::openraft::vote::leader_id::raft_leader_id::RaftLeaderIdExt;
 use crate::ports::openraft::vote::ref_vote::RefVote;
 use vstd::prelude::*;
+use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
@@ -27,7 +28,7 @@ verus! {
 pub(crate) struct CommittedVote<LID>
 where LID: RaftLeaderId
 {
-    pub(crate) leader_id: LID,
+    pub leader_id: LID,
 }
 
 impl<LID> Default for CommittedVote<LID>
@@ -55,7 +56,7 @@ where LID: RaftLeaderId
     fn cmp(&self, other: &Self) -> Ordering {
         let self_ref = RefVote::new(&self.leader_id, true);
         let other_ref = RefVote::new(&other.leader_id, true);
-        self_ref.partial_cmp(&other_ref).unwrap()
+        self_ref.partial_cmp(&other_ref).unwrap_glue()
     }
 }
 
@@ -111,6 +112,14 @@ where LID: RaftLeaderId
     fn is_committed(&self) -> bool {
         true
     }
+}
+
+// [O2] order spec deferred (O4): `obeys_cmp_spec` is false, the exec result unconstrained in proofs
+impl<LID> vstd::std_specs::cmp::OrdSpecImpl for CommittedVote<LID>
+where LID: RaftLeaderId
+{
+    open spec fn obeys_cmp_spec() -> bool { false }
+    open spec fn cmp_spec(&self, other: &Self) -> Ordering { arbitrary() }
 }
 
 } // verus!

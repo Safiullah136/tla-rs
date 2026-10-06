@@ -22,7 +22,7 @@ verus! {
 /// the mismatched `InflightId` causes the stale response to be ignored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InflightId {
-    pub(crate) id: u64,
+    pub id: u64,
 }
 
 impl InflightId {

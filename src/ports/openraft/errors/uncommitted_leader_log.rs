@@ -66,7 +66,6 @@ where CLID: RaftCommittedLeaderId
     pub leader_log_id: LogId<CLID>,
 }
 
-} // verus!
 
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
@@ -88,3 +87,5 @@ where CLID: RaftCommittedLeaderId
 }
 
 impl<CLID> std::error::Error for UncommittedLeaderLog<CLID> where CLID: RaftCommittedLeaderId {}
+
+} // verus!

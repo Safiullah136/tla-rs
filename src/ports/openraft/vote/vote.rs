@@ -263,4 +263,12 @@ mod tests {
     }
 }
 
+// [O2] order spec deferred (O4): `obeys_partial_cmp_spec` is false, the exec result unconstrained in proofs
+impl<LID> vstd::std_specs::cmp::PartialOrdSpecImpl<Vote<LID>> for Vote<LID>
+where LID: RaftLeaderId
+{
+    open spec fn obeys_partial_cmp_spec() -> bool { false }
+    open spec fn partial_cmp_spec(&self, other: &Vote<LID>) -> Option<Ordering> { arbitrary() }
+}
+
 } // verus!

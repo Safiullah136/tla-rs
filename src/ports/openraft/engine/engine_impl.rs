@@ -62,6 +62,7 @@ use crate::ports::openraft::vote::RaftTerm;
 use crate::ports::openraft::vote::RaftVote;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 use vstd::prelude::*;
+use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
@@ -147,7 +148,7 @@ impl Engine
             self.state.progress_id_gen.clone(),
         ));
 
-        self.candidate.as_mut().unwrap()
+        self.candidate.as_mut().unwrap_glue()
     }
 
     /// Create a new pre-candidate state and return the mutable reference to it.
@@ -170,7 +171,7 @@ impl Engine
             self.state.progress_id_gen.clone(),
         ));
 
-        self.pre_candidate.as_mut().unwrap()
+        self.pre_candidate.as_mut().unwrap_glue()
     }
 
     pub(crate) fn startup(&mut self) {
@@ -290,7 +291,7 @@ impl Engine
 
         // Simulate sending RequestVote RPC to local node.
         // Safe unwrap(): it won't reject itself ˙–˙
-        self.vote_handler().update_vote(&new_vote).unwrap();
+        self.vote_handler().update_vote(&new_vote).unwrap_glue();
 
         self.output.push_command(Command::SendVote {
             vote_req: VoteRequest {
@@ -343,7 +344,7 @@ impl Engine
         // Grant the Pre-Vote to itself. A single-voter cluster reaches a quorum at once and proceeds
         // directly to a real election, without an unnecessary network round-trip.
         let id = self.config.id.clone();
-        let quorum_granted = self.pre_candidate.as_mut().unwrap().grant_by(&id);
+        let quorum_granted = self.pre_candidate.as_mut().unwrap_glue().grant_by(&id);
         if quorum_granted {
             self.elect();
             return;
@@ -598,7 +599,7 @@ impl Engine
         // response, the responder does not adopt the candidate's vote, so the grant is read from
         // `vote_granted` rather than by comparing votes.
         if resp.vote_granted {
-            let quorum_granted = self.pre_candidate.as_mut().unwrap().grant_by(&target);
+            let quorum_granted = self.pre_candidate.as_mut().unwrap_glue().grant_by(&target);
             if quorum_granted {
                 crate::ports::openraft::shims::tracing::info!("a quorum would grant the vote; starting a real election");
                 self.elect();
@@ -644,7 +645,7 @@ impl Engine
 
         let condition = if stream_result.is_ok() {
             Some(Condition::IOFlushed {
-                io_id: self.state.accepted_log_io().unwrap().clone(),
+                io_id: self.state.accepted_log_io().unwrap_glue().clone(),
             })
         } else {
             None
@@ -830,7 +831,7 @@ impl Engine
         }
 
         // Safe unwrap: `index` is ensured to be present in the above code.
-        let log_id = self.state.get_log_id(index).unwrap();
+        let log_id = self.state.get_log_id(index).unwrap_glue();
 
         crate::ports::openraft::shims::tracing::info!("{}: purge_upto: {}", func_name!(), log_id);
 
@@ -893,7 +894,7 @@ impl Engine
             let applicable_upto = log_submitted.min(apply_accepted);
 
             if apply_submitted.next_index() < applicable_upto.next_index() {
-                let apply_upto = applicable_upto.cloned().unwrap();
+                let apply_upto = applicable_upto.cloned().unwrap_glue();
 
                 return Some(Command::SaveCommittedAndApply {
                     already_applied: apply_submitted.cloned(),
@@ -913,7 +914,7 @@ impl Engine
     fn establish_leader(&mut self) {
         crate::ports::openraft::shims::tracing::info!("{}", func_name!());
 
-        let candidate = self.candidate.take().unwrap();
+        let candidate = self.candidate.take().unwrap_glue();
         let leader = self.establish_handler().establish(candidate);
 
         // There may already be a Leader with higher vote
@@ -939,7 +940,7 @@ impl Engine
         // No need to submit UpdateIOProgress command,
         // IO progress is updated by the new blank log
 
-        self.try_leader_handler().unwrap().leader_append_entries(vec![<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);
+        self.try_leader_handler().unwrap_glue().leader_append_entries(vec![<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);
     }
 
     /// Check if a raft node is in a state that allows to initialize.
@@ -1121,7 +1122,7 @@ mod engine_testing {
         pub(crate) fn testing_new_leader(&mut self) -> &mut crate::ports::openraft::proposer::Leader<LeaderQuorumSet> {
             let leader = self.state.new_leader();
             self.leader = Some(Box::new(leader));
-            self.leader.as_mut().unwrap()
+            self.leader.as_mut().unwrap_glue()
         }
     }
 

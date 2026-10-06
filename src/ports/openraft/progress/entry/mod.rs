@@ -137,6 +137,10 @@ impl VecProgressEntry for ProgressEntry
     fn progress_mut(&mut self) -> &mut Self::Progress {
         &mut self.matching
     }
+
+    fn set_progress(&mut self, progress: Self::Progress) {
+        self.matching = progress;
+    }
 }
 
 impl VecProgressEntryData for ProgressEntry
@@ -250,7 +254,7 @@ impl ProgressEntry
             // and `purge_upto_next <= searching_end` by snapshot condition 1 above.
             let mid = Self::calc_mid(matching_next, self.data.searching_end);
             let start = std::cmp::max(mid, purge_upto_next);
-            let end = std::cmp::min(start + max_entries, last_next);
+            let end = std::cmp::min(crate::ports::openraft::shims::verus_glue::add_sat(start, max_entries), last_next);
 
             // Snapshot condition 2: the leader log is fully purged; there is no entry
             // for the probe to carry.
@@ -285,7 +289,7 @@ impl ProgressEntry
 
     fn calc_mid(matching_next: u64, end: u64) -> u64 {
         crate::ports::openraft::shims::verus_glue::debug_assert!(matching_next <= end);
-        let d = end - matching_next;
+        let d = crate::ports::openraft::shims::verus_glue::sub_sat(end, matching_next);
         let offset = d / 16 * 8;
         matching_next + offset
     }

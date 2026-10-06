@@ -110,4 +110,14 @@ where
     }
 }
 
+// [O2] equality spec deferred (O4): `obeys_eq_spec` is false, the exec result unconstrained in proofs
+impl<CLID, P> vstd::std_specs::cmp::PartialEqSpecImpl<Entry<CLID, P>> for Entry<CLID, P>
+where
+    CLID: RaftCommittedLeaderId,
+    P: RaftPayload + PartialEq,
+{
+    open spec fn obeys_eq_spec() -> bool { false }
+    open spec fn eq_spec(&self, other: &Entry<CLID, P>) -> bool { arbitrary() }
+}
+
 } // verus!

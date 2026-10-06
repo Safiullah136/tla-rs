@@ -25,7 +25,7 @@ verus! {
 pub(crate) struct UncommittedVote<LID>
 where LID: RaftLeaderId
 {
-    pub(crate) leader_id: LID,
+    pub leader_id: LID,
 }
 
 impl<LID> Default for UncommittedVote<LID>

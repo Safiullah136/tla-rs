@@ -178,8 +178,8 @@ mod tests {
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
     struct UserVote {
-        pub(crate) leader_id: UTLeaderId,
-        pub(crate) committed: bool,
+        pub leader_id: UTLeaderId,
+        pub committed: bool,
     }
 
     impl fmt::Display for UserVote {

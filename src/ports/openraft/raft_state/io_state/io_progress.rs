@@ -32,20 +32,20 @@ where T: PartialOrd + fmt::Debug
     /// The highest I/O operation accepted by RaftCore for execution.
     ///
     /// An accepted I/O will eventually be submitted and flushed.
-    pub(crate) accepted: Option<T>,
+    pub accepted: Option<T>,
 
     /// The highest I/O operation submitted to the storage layer.
     ///
     /// Set before submitting an I/O in RaftCore. Within the same task, seeing this
     /// set to `v` guarantees I/O `v` has been submitted; no such guarantee exists
     /// for other tasks due to potential reordering.
-    pub(crate) submitted: Option<T>,
+    pub submitted: Option<T>,
 
     /// The highest I/O operation confirmed as durably persisted.
-    pub(crate) flushed: Option<T>,
+    pub flushed: Option<T>,
 
-    pub(crate) id: String,
-    pub(crate) name: &'static str,
+    pub id: String,
+    pub name: &'static str,
 }
 
 #[verifier::external]

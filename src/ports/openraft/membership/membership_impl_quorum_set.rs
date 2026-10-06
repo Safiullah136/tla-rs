@@ -20,9 +20,10 @@ where
     N: Node,
 {
     type Id = NID;
+    #[verifier::loop_isolation(false)]
     fn is_quorum<'a, I>(&self, ids: I) -> bool
     where I: Iterator<Item = &'a NID> + Clone {
-        for config in &self.configs {
+        for config in self.configs.iter() {
             if !config.is_quorum(ids.clone()) {
                 return false;
             }
@@ -30,10 +31,12 @@ where
         true
     }
 
+    #[verifier::loop_isolation(false)]
     fn ids(&self) -> BTreeSet<NID> {
         let mut ids = BTreeSet::new();
-        for config in &self.configs {
-            for id in config.iter() {
+        for config in self.configs.iter() {
+            let config_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(config);
+            for id in config_snap.iter() {
                 ids.insert(id.clone());
             }
         }

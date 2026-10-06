@@ -21,14 +21,22 @@ impl<ID> QuorumSet for BTreeSet<ID>
 where ID: Ord + Clone
 {
     type Id = ID;
+    #[verifier::exec_allows_no_decreases_clause]
+    #[verifier::loop_isolation(false)]
     fn is_quorum<'a, I>(&self, ids: I) -> bool
     where
         ID: 'a,
         I: Iterator<Item = &'a ID> + Clone,
     {
-        let mut count = 0;
+        // [O2, T3] `count` counts the matched voters (the original counted twice and compared with the
+        // size; `2c > n` is `c > n / 2`), overflow-free with its loop invariant
+        let mut count: usize = 0;
         let limit = self.len();
-        for id in self.iter() {
+        let self_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(self);
+        for k in 0..self_snap.len()
+            invariant count <= k,
+        {
+            let id = &self_snap[k];
             let mut found = false;
             let mut candidates = ids.clone();
             loop {
@@ -43,8 +51,8 @@ where ID: Ord + Clone
                 }
             }
             if found {
-                count += 2;
-                if count > limit {
+                count += 1;
+                if count > limit / 2 {
                     return true;
                 }
             }
@@ -67,6 +75,7 @@ impl<ID> QuorumSet for Vec<BTreeSet<ID>>
 where ID: Ord + Clone
 {
     type Id = ID;
+    #[verifier::loop_isolation(false)]
     fn is_quorum<'a, I>(&self, ids: I) -> bool
     where
         ID: 'a,
@@ -80,10 +89,12 @@ where ID: Ord + Clone
         true
     }
 
+    #[verifier::loop_isolation(false)]
     fn ids(&self) -> BTreeSet<ID> {
         let mut ids = BTreeSet::new();
         for config in self.iter() {
-            for id in config.iter() {
+            let config_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(config);
+            for id in config_snap.iter() {
                 ids.insert(id.clone());
             }
         }

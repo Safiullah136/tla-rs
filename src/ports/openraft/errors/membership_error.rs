@@ -57,7 +57,32 @@ where
     }
 }
 
-} // verus!
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl<CLID, NID> vstd::std_specs::convert::FromSpecImpl<MembershipError<NID>> for ChangeMembershipError<CLID, NID>
+where
+    CLID: RaftCommittedLeaderId,
+    NID: NodeId,
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: MembershipError<NID>) -> Self { arbitrary() }
+}
+
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl<NID> vstd::std_specs::convert::FromSpecImpl<EmptyMembership> for MembershipError<NID>
+where NID: NodeId
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: EmptyMembership) -> Self { arbitrary() }
+}
+
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl<NID> vstd::std_specs::convert::FromSpecImpl<NodeNotFound<NID>> for MembershipError<NID>
+where NID: NodeId
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: NodeNotFound<NID>) -> Self { arbitrary() }
+}
+
 
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
@@ -91,3 +116,5 @@ where NID: NodeId
         Self::NodeNotFound(e)
     }
 }
+
+} // verus!

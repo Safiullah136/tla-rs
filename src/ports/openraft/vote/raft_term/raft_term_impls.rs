@@ -45,7 +45,7 @@ macro_rules! impl_raft_term_fallible {
 
 impl RaftTerm for u64 {
     fn next(&self) -> Self {
-        self + 1
+        crate::ports::openraft::shims::verus_glue::succ(*self)
     }
 
     fn as_u64(&self) -> Option<u64> {

@@ -28,6 +28,7 @@ where ID: Ord + Clone
     ///
     /// Read more about extended membership change in OpenRaft:
     /// <https://docs.rs/openraft/latest/openraft/docs/data/extended_membership/index.html>
+    #[verifier::loop_isolation(false)]
     fn intersects_with(&self, other: &Vec<BTreeSet<ID>>) -> Option<bool> {
         let either_is_empty = self.is_empty() || other.is_empty();
         if either_is_empty {

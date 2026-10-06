@@ -45,7 +45,7 @@ where T: RaftLogId
     fn next_index(&self) -> u64 {
         match self {
             None => 0,
-            Some(log_id) => log_id.index() + 1,
+            Some(log_id) => crate::ports::openraft::shims::verus_glue::succ(log_id.index()),
         }
     }
 

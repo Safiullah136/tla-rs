@@ -8,6 +8,7 @@
 use crate::ports::openraft::log_id::LogId;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
 use vstd::prelude::*;
+use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
@@ -62,15 +63,15 @@ where CLID: RaftCommittedLeaderId
 struct SnapshotSignatureWire<CLID>
 where CLID: RaftCommittedLeaderId
 {
-    pub(crate) last_log_id: Option<LogId<CLID>>,
+    pub last_log_id: Option<LogId<CLID>>,
 
-    pub(crate) last_membership_log_id: Option<Box<LogId<CLID>>>,
+    pub last_membership_log_id: Option<Box<LogId<CLID>>>,
 
     /// Reserved. Cannot be [`serde::de::IgnoredAny`]: that requires `deserialize_any`, which a
     /// positional format cannot provide.
     #[serde(default)]
     #[allow(dead_code)]
-    pub(crate) snapshot_id: crate::ports::openraft::SnapshotId,
+    pub snapshot_id: crate::ports::openraft::SnapshotId,
 }
 
 #[cfg(feature = "serde")]
@@ -124,14 +125,14 @@ mod tests {
         // assertion is what keeps errors readable to 0.9 peers there too.
         let want = r#"{"last_log_id":{"leader_id":{"term":1,"node_id":2},"index":3},"last_membership_log_id":{"leader_id":{"term":4,"node_id":5},"index":6},"snapshot_id":""}"#;
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(want, serde_json::to_string(&sig).unwrap());
-        crate::ports::openraft::shims::verus_glue::assert_eq!(sig, serde_json::from_str::<SnapshotSignature<UtClid>>(want).unwrap());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(want, serde_json::to_string(&sig).unwrap_glue());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(sig, serde_json::from_str::<SnapshotSignature<UtClid>>(want).unwrap_glue());
 
         // Data written by openraft 0.9, when `snapshot_id` was still a field, deserializes to
         // the same value; the id is ignored.
         let v09 = r#"{"last_log_id":{"leader_id":{"term":1,"node_id":2},"index":3},"last_membership_log_id":{"leader_id":{"term":4,"node_id":5},"index":6},"snapshot_id":"1-2-3-4"}"#;
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(sig, serde_json::from_str::<SnapshotSignature<UtClid>>(v09).unwrap());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(sig, serde_json::from_str::<SnapshotSignature<UtClid>>(v09).unwrap_glue());
     }
 }
 

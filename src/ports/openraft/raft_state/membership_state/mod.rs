@@ -67,10 +67,10 @@ where
     NID: NodeId,
     N: Node,
 {
-    pub(crate) committed: Arc<StoredMembership<CLID, NID, N>>,
+    pub committed: Arc<StoredMembership<CLID, NID, N>>,
 
     // Using `Arc` because the effective membership will be copied to RaftMetrics frequently.
-    pub(crate) effective: Arc<StoredMembership<CLID, NID, N>>,
+    pub effective: Arc<StoredMembership<CLID, NID, N>>,
 }
 
 impl<CLID, NID, N> Default for MembershipState<CLID, NID, N>

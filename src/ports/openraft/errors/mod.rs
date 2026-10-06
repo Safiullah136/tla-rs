@@ -418,6 +418,40 @@ impl std::fmt::Display for EmptyMembership {
 #[verifier::external]
 impl std::error::Error for EmptyMembership {}
 
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl vstd::std_specs::convert::FromSpecImpl<ForwardToLeader> for ClientWriteError
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: ForwardToLeader) -> Self { arbitrary() }
+}
+
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl vstd::std_specs::convert::FromSpecImpl<ChangeMembershipError<CommittedLeaderIdOf, <C as crate::ports::openraft::RaftTypeConfig>::NodeId>> for ClientWriteError
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: ChangeMembershipError<CommittedLeaderIdOf, <C as crate::ports::openraft::RaftTypeConfig>::NodeId>) -> Self { arbitrary() }
+}
+
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl vstd::std_specs::convert::FromSpecImpl<PreconditionFailed> for ClientWriteError
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: PreconditionFailed) -> Self { arbitrary() }
+}
+
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl vstd::std_specs::convert::FromSpecImpl<NotAllowed> for InitializeError
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: NotAllowed) -> Self { arbitrary() }
+}
+
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl vstd::std_specs::convert::FromSpecImpl<NotInMembers> for InitializeError
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: NotInMembers) -> Self { arbitrary() }
+}
 
 } // verus!
 

@@ -46,6 +46,9 @@ impl<'a, LID> PartialOrd for RefVote<'a, LID>
 where LID: RaftLeaderId
 {
     #[inline]
+    // [O2] trusted with vstd's contract assumed: the spec stub over the lifetime-carrying type is not
+    // matched to this impl by Verus (its `obeys` stays unknown)
+    #[verifier::external_body]
     fn partial_cmp(&self, other: &RefVote<'a, LID>) -> Option<Ordering> {
         match PartialOrd::partial_cmp(&self.leader_id, &other.leader_id) {
             Some(Ordering::Equal) => PartialOrd::partial_cmp(&self.committed, &other.committed),
@@ -77,6 +80,14 @@ where LID: RaftLeaderId
             if self.is_committed() { "Q" } else { "-" }
         )
     }
+}
+
+// [O2] order spec deferred (O4): `obeys_partial_cmp_spec` is false, the exec result unconstrained in proofs
+impl<'a, LID> vstd::std_specs::cmp::PartialOrdSpecImpl<RefVote<'a, LID>> for RefVote<'a, LID>
+where LID: RaftLeaderId
+{
+    open spec fn obeys_partial_cmp_spec() -> bool { false }
+    open spec fn partial_cmp_spec(&self, other: &RefVote<'a, LID>) -> Option<Ordering> { arbitrary() }
 }
 
 } // verus!

@@ -27,6 +27,7 @@ use crate::ports::openraft::type_config::alias::InstantOf;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 use vstd::prelude::*;
+use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
@@ -64,7 +65,7 @@ pub(crate) struct Leader<QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTy
     /// The time to send next heartbeat.
     pub(crate) next_heartbeat: InstantOf,
 
-    pub(crate) last_log_id: Option<LogIdOf>,
+    pub last_log_id: Option<LogIdOf>,
 
     /// The log id of the first log entry proposed by this leader,
     /// i.e., the `noop` log(AKA blank log) after leader established.
@@ -98,6 +99,11 @@ where
     /// Create a new Leader.
     ///
     /// `last_leader_log_ids` is the first and last log id proposed by the last leader.
+    /// [O2] The two progress vectors are well formed (their voters are a prefix).
+    pub(crate) open spec fn wf(&self) -> bool {
+        self.progress.wf() && self.clock_progress.wf()
+    }
+
     // leader_id: Copy is feature gated
     #[allow(clippy::clone_on_copy)]
     pub(crate) fn new(
@@ -134,7 +140,7 @@ where
             // Set to the first log id proposed by this Leader.
             //
             // Safe unwrap: first.map() == Some() is checked above.
-            first_ref.unwrap().into_log_id()
+            first_ref.unwrap_glue().into_log_id()
         } else {
             // Set to a log id that will be proposed.
             LogIdOf::new(cl_id, last_ref.next_index())
@@ -202,7 +208,7 @@ where
 
         let committed_leader_id = self.committed_vote.committed_leader_id();
         let first = self.last_log_id().next_index();
-        let last = first + count as u64 - 1;
+        let last = crate::ports::openraft::shims::verus_glue::add_sat(first, count as u64 - 1);
 
         self.last_log_id = Some(LogIdOf::new(committed_leader_id.clone(), last));
 
@@ -217,7 +223,7 @@ where
         *self
             .clock_progress
             .increase_to(target, Some(sending_time))
-            .expect("the target must exist in clock progress")
+            .expect_glue("the target must exist in clock progress")
     }
 
     /// Get the last timestamp acknowledged by a quorum.
@@ -232,13 +238,14 @@ where
     /// out because they never grant a value. This leader is always included when it is a voter: it
     /// grants its own RPCs, while [`Self::update_clock`] records that grant only once a follower
     /// responds.
+    #[verifier::loop_isolation(false)]
     pub(crate) fn clock_quorum_not_enough(&self, min_acked_at: InstantOf) -> QuorumNotEnough
     where QS: fmt::Display {
         let voter_count = self.clock_progress.voter_count();
 
         let mut got: BTreeSet<<C as crate::ports::openraft::RaftTypeConfig>::NodeId> = BTreeSet::new();
         let mut taken = 0;
-        for entry in self.clock_progress.iter() {
+        for entry in self.clock_progress.entries.iter() {
             if taken >= voter_count {
                 break;
             }
@@ -270,7 +277,7 @@ where
         }
 
         let now = crate::ports::openraft::shims::verus_glue::now();
-        self.last_quorum_acked_time().is_some_and(|acked| now < acked + leader_lease)
+        self.last_quorum_acked_time().is_some_and(|acked| now < crate::ports::openraft::shims::verus_glue::instant_add(acked, leader_lease))
     }
 
     /// Return whether this leader alone constitutes a quorum.
@@ -280,7 +287,7 @@ where
         }
 
         let leader_node_id = self.committed_vote.to_leader_node_id();
-        self.clock_progress.iter().next().unwrap().id == leader_node_id
+        self.clock_progress.iter().next().unwrap_glue().id == leader_node_id
     }
 
     /// Decide whether a heartbeat needs to be sent to `target` at time `now`.
@@ -296,7 +303,7 @@ where
     /// [`Config::heartbeat_min_interval`]: `crate::ports::openraft::Config::heartbeat_min_interval`
     pub(crate) fn need_heartbeat(&self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId, now: InstantOf, min_interval: Duration) -> bool {
         let acked = self.clock_progress.try_get(target).and_then(|entry| entry.val);
-        acked.is_none_or(|sending_time| now >= sending_time + min_interval)
+        acked.is_none_or(|sending_time| now >= crate::ports::openraft::shims::verus_glue::instant_add(sending_time, min_interval))
     }
 
     pub(crate) fn is_replication_stream_valid(&self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId, stream_id: StreamId) -> bool {
@@ -404,7 +411,7 @@ mod tests {
             SharedIdGenerator::new(),
         );
 
-        let log_ids: Vec<_> = leader.assign_log_ids(1).unwrap().into_iter().collect();
+        let log_ids: Vec<_> = leader.assign_log_ids(1).unwrap_glue().into_iter().collect();
 
         crate::ports::openraft::shims::verus_glue::assert_eq!(
             log_ids,
@@ -420,7 +427,7 @@ mod tests {
         let mut leading =
             Leader::<UTConfig, _>::new(vote, vec![btreeset! {1, 2, 3}], vec![], None, SharedIdGenerator::new());
 
-        let log_ids: Vec<_> = leading.assign_log_ids(1).unwrap().into_iter().collect();
+        let log_ids: Vec<_> = leading.assign_log_ids(1).unwrap_glue().into_iter().collect();
 
         crate::ports::openraft::shims::verus_glue::assert_eq!(log_ids, vec![log_id(0, 0, 0)]);
         crate::ports::openraft::shims::verus_glue::assert_eq!(Some(log_id(0, 0, 0)), leading.last_log_id);
@@ -453,7 +460,7 @@ mod tests {
             SharedIdGenerator::new(),
         );
 
-        let log_ids: Vec<_> = leading.assign_log_ids(3).unwrap().into_iter().collect();
+        let log_ids: Vec<_> = leading.assign_log_ids(3).unwrap_glue().into_iter().collect();
         crate::ports::openraft::shims::verus_glue::assert_eq!(log_ids, vec![log_id(2, 2, 9), log_id(2, 2, 10), log_id(2, 2, 11)]);
         crate::ports::openraft::shims::verus_glue::assert_eq!(Some(log_id(2, 2, 11)), leading.last_log_id);
     }

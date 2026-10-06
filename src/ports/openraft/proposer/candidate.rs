@@ -33,21 +33,21 @@ where
     QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
 {
     /// When the voting is started.
-    pub(crate) starting_time: InstantOf,
+    pub starting_time: InstantOf,
 
     /// The vote.
-    pub(crate) vote: VoteOf,
+    pub vote: VoteOf,
 
-    pub(crate) last_log_id: Option<LogIdOf>,
+    pub last_log_id: Option<LogIdOf>,
 
     /// Which nodes have granted the vote at certain time point.
-    pub(crate) progress: VecProgress<IdVal<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, bool>, QS>,
+    pub progress: VecProgress<IdVal<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, bool>, QS>,
 
-    pub(crate) quorum_set: QS,
+    pub quorum_set: QS,
 
-    pub(crate) learner_ids: Vec<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
+    pub learner_ids: Vec<<C as crate::ports::openraft::RaftTypeConfig>::NodeId>,
 
-    pub(crate) progress_id_gen: SharedIdGenerator,
+    pub progress_id_gen: SharedIdGenerator,
 }
 
 #[verifier::external]
@@ -71,6 +71,11 @@ impl<QS> Candidate<QS>
 where
     QS: QuorumSet<Id = <C as crate::ports::openraft::RaftTypeConfig>::NodeId> + fmt::Debug + Clone + 'static,
 {
+    /// [O2] The progress vector is well formed (its voters are a prefix).
+    pub(crate) open spec fn wf(&self) -> bool {
+        self.progress.wf()
+    }
+
     pub(crate) fn new(
         starting_time: InstantOf,
         vote: VoteOf,

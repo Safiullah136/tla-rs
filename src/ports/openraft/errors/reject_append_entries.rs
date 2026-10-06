@@ -49,7 +49,20 @@ impl Peel for RejectAppendEntries {
     }
 }
 
-} // verus!
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl vstd::std_specs::convert::FromSpecImpl<RejectVote> for RejectAppendEntries
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: RejectVote) -> Self { arbitrary() }
+}
+
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl vstd::std_specs::convert::FromSpecImpl<RejectAppendEntries> for StreamAppendError
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: RejectAppendEntries) -> Self { arbitrary() }
+}
+
 
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
@@ -67,3 +80,5 @@ impl std::fmt::Display for RejectAppendEntries {
 }
 
 impl std::error::Error for RejectAppendEntries {}
+
+} // verus!

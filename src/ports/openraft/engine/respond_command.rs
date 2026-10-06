@@ -17,8 +17,8 @@ verus! {
 pub(crate) struct PendingRespond<V>
 {
     /// The expected progress value that must be reached before sending the respond.
-    pub(crate) wait_for: V,
-    pub(crate) respond: Respond,
+    pub wait_for: V,
+    pub respond: Respond,
 }
 
 impl<V> PendingRespond<V>

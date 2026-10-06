@@ -74,7 +74,6 @@ where NID: NodeId
     pub proposed: Vec<BTreeSet<NID>>,
 }
 
-} // verus!
 
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
@@ -90,3 +89,5 @@ where NID: NodeId
 }
 
 impl<NID> std::error::Error for UnsupportedMembershipTransition<NID> where NID: NodeId {}
+
+} // verus!

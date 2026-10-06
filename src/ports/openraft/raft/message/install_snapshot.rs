@@ -36,7 +36,7 @@ verus! {
 )]
 pub struct InstallSnapshotRequest
 {
-    pub(crate) _p: PhantomData<()>,
+    pub _p: PhantomData<()>,
 }
 
 /// **REMOVED**: Use `openraft_legacy::network_v1::InstallSnapshotResponse` instead.
@@ -63,7 +63,7 @@ pub struct InstallSnapshotRequest
 )]
 pub struct InstallSnapshotResponse
 {
-    pub(crate) _p: PhantomData<()>,
+    pub _p: PhantomData<()>,
 }
 
 /// The response to `Raft::install_full_snapshot` API.
@@ -82,7 +82,6 @@ impl SnapshotResponse {
     }
 }
 
-} // verus!
 
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
@@ -94,3 +93,5 @@ impl std::fmt::Display for SnapshotResponse {
         write!(f, "SnapshotResponse{{vote:{}}}", self.vote)
     }
 }
+
+} // verus!

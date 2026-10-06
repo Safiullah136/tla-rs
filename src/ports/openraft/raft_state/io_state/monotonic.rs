@@ -16,7 +16,7 @@ verus! {
 pub(crate) struct MonotonicIncrease<T>
 where T: PartialOrd + fmt::Debug
 {
-    pub(crate) value: Option<T>,
+    pub value: Option<T>,
 }
 
 impl<T> MonotonicIncrease<T>

@@ -15,6 +15,7 @@ use crate::ports::openraft::node::NodeId;
 use crate::ports::openraft::storage::SnapshotSignature;
 use crate::ports::openraft::vote::RaftCommittedLeaderId;
 use vstd::prelude::*;
+use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
@@ -71,15 +72,15 @@ where
     NID: NodeId,
     N: Node,
 {
-    pub(crate) last_log_id: Option<LogId<CLID>>,
+    pub last_log_id: Option<LogId<CLID>>,
 
-    pub(crate) last_membership: StoredMembership<CLID, NID, N>,
+    pub last_membership: StoredMembership<CLID, NID, N>,
 
     /// Reserved. Cannot be [`serde::de::IgnoredAny`]: that requires `deserialize_any`, which a
     /// positional format cannot provide.
     #[serde(default)]
     #[allow(dead_code)]
-    pub(crate) snapshot_id: crate::ports::openraft::SnapshotId,
+    pub snapshot_id: crate::ports::openraft::SnapshotId,
 }
 
 #[cfg(feature = "serde")]
@@ -197,14 +198,14 @@ mod tests {
         // assertion is what keeps 0.9 data readable there too.
         let want = r#"{"last_log_id":{"leader_id":{"term":1,"node_id":2},"index":3},"last_membership":{"log_id":{"leader_id":{"term":4,"node_id":5},"index":6},"membership":{"configs":[[1,2]],"nodes":{"1":null,"2":null}}},"snapshot_id":""}"#;
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(want, serde_json::to_string(&meta).unwrap());
-        crate::ports::openraft::shims::verus_glue::assert_eq!(meta, serde_json::from_str::<SnapshotMetaOf<UTConfig>>(want).unwrap());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(want, serde_json::to_string(&meta).unwrap_glue());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(meta, serde_json::from_str::<SnapshotMetaOf<UTConfig>>(want).unwrap_glue());
 
         // Data written by openraft 0.9, when `snapshot_id` was still a field of `SnapshotMeta`,
         // deserializes to the same value; the id is ignored.
         let v09 = r#"{"last_log_id":{"leader_id":{"term":1,"node_id":2},"index":3},"last_membership":{"log_id":{"leader_id":{"term":4,"node_id":5},"index":6},"membership":{"configs":[[1,2]],"nodes":{"1":null,"2":null}}},"snapshot_id":"1-2-3-4"}"#;
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(meta, serde_json::from_str::<SnapshotMetaOf<UTConfig>>(v09).unwrap());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(meta, serde_json::from_str::<SnapshotMetaOf<UTConfig>>(v09).unwrap_glue());
     }
 }
 

@@ -36,7 +36,13 @@ pub enum Fatal
     Stopped,
 }
 
-} // verus!
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl vstd::std_specs::convert::FromSpecImpl<StorageError> for Fatal
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: StorageError) -> Self { arbitrary() }
+}
+
 
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
@@ -63,3 +69,5 @@ impl From<StorageError> for Fatal
         Self::StorageError(e)
     }
 }
+
+} // verus!

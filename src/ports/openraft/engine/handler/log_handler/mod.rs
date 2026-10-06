@@ -17,6 +17,7 @@ use crate::ports::openraft::raft_state::LogStateReader;
 use crate::ports::openraft::storage::RaftStateMachine;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 use vstd::prelude::*;
+use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
@@ -58,7 +59,7 @@ impl<'x> LogHandler<'x>
             return;
         }
 
-        let upto = purge_upto.unwrap().clone();
+        let upto = purge_upto.unwrap_glue().clone();
 
         st.purge_log(&upto);
         self.output.push_command(Command::PurgeLog { upto });
@@ -102,7 +103,7 @@ impl<'x> LogHandler<'x>
             max_keep
         );
 
-        if st.last_purged_log_id().next_index() + batch_size > purge_end {
+        if crate::ports::openraft::shims::verus_glue::add_sat(st.last_purged_log_id().next_index(), batch_size) > purge_end {
             crate::ports::openraft::shims::tracing::debug!(
                 "skip purge: batch not full, snapshot_last_log_id: {:?}, max_keep: {}, last_purged: {}, batch_size: {}, purge_end: {}",
                 self.state.snapshot_meta.last_log_id,
@@ -114,7 +115,7 @@ impl<'x> LogHandler<'x>
             return None;
         }
 
-        let log_id = self.state.log_ids.ref_at(purge_end - 1);
+        let log_id = self.state.log_ids.ref_at(crate::ports::openraft::shims::verus_glue::sub_sat(purge_end, 1));
         crate::ports::openraft::shims::verus_glue::debug_assert!(
             log_id.is_some(),
             "log id not found at {}, engine.state:{:?}",

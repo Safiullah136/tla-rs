@@ -37,6 +37,7 @@ use crate::ports::openraft::vote::RaftLeaderId;
 use crate::ports::openraft::vote::RaftVote;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 use vstd::prelude::*;
+use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
@@ -81,6 +82,7 @@ impl VoteHandler<'_>
         T: Debug + Eq + OptionalSend,
         Respond: From<ValueSender<T>>,
         F: Fn(&RaftState, RejectVote) -> T,
+        requires forall|s: &RaftState, e: RejectVote| f.requires((s, e)),
     {
         let vote_res = self.update_vote(vote);
 
@@ -210,7 +212,7 @@ impl VoteHandler<'_>
         *self.leader = Some(Box::new(leader));
 
         let (last_log_id, noop_log_id) = {
-            let leader = self.leader.as_ref().unwrap();
+            let leader = self.leader.as_ref().unwrap_glue();
             (leader.last_log_id().cloned(), leader.noop_log_id().clone())
         };
 
@@ -267,13 +269,13 @@ impl VoteHandler<'_>
     }
 
     pub(crate) fn replication_handler(&mut self) -> ReplicationHandler<'_> {
-        let leader = self.leader.as_mut().unwrap();
+        let leader = self.leader.as_mut().unwrap_glue();
 
         ReplicationHandler::new(self.config, leader, self.state, self.output)
     }
 
     pub(crate) fn leader_handler(&mut self) -> LeaderHandler<'_> {
-        let leader = self.leader.as_mut().unwrap();
+        let leader = self.leader.as_mut().unwrap_glue();
 
         LeaderHandler::new(self.config, leader, self.state, self.output)
     }

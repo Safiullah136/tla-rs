@@ -168,14 +168,66 @@ def open_fields(lines, counts):
                 if m > j and depth == 1:
                     f = FIELD_LINE.match(out[m])
                     if f and not out[m].strip().startswith("//"):
-                        out[m] = f.group(1) + "pub(crate) " + out[m][len(f.group(1)):]
+                        # `pub` (not `pub(crate)`): an `open spec fn` or a `requires`/`ensures` of a `pub`
+                        # function may name the field only if it is as visible as the function
+                        out[m] = f.group(1) + "pub " + out[m][len(f.group(1)):]
                         n += 1
                 depth += brace_delta(out[m])
             i = k + 1
             continue
         i += 1
     if n:
-        counts["T13 (struct field made pub(crate): Verus datatype transparency)"] = counts.get("T13 (struct field made pub(crate): Verus datatype transparency)", 0) + n
+        counts["T13 (struct field made pub: Verus datatype transparency)"] = counts.get("T13 (struct field made pub: Verus datatype transparency)", 0) + n
+    return out
+
+LOOP_KW = re.compile(r"^\s*(for |while |loop\b|while let )")
+
+def replace_fns(lines, mapping, counts):
+    """Replace whole functions by name (attributes, signature, body; the doc comment above stays)."""
+    out = list(lines)
+    for name, new_text in mapping:
+        hits = [i for i, l in enumerate(out) if FN_LINE.match(l) and re.search(r"\bfn " + re.escape(name) + r"[<(]", l)]
+        assert len(hits) == 1, (name, hits)
+        i = hits[0]
+        start = i
+        while start > 0 and out[start - 1].strip().startswith("#["):
+            start -= 1
+        j = i
+        while not out[j].rstrip().endswith("{"):
+            j += 1
+        k = block_end(out, j)
+        out[start:k + 1] = new_text.rstrip("\n").split("\n")
+        counts[FN_LABEL] = counts.get(FN_LABEL, 0) + 1
+    return out
+
+def mark_loop_fns(lines, counts):
+    """A function with a loop gets `#[verifier::loop_isolation(false)]`: its loops read the lengths and
+    bounds established before them (Verus isolates loop bodies by default; the file-level form of the
+    attribute is not read in a module file)."""
+    out = list(lines); i = 0; n = 0
+    while i < len(out):
+        l = out[i]
+        if FN_LINE.match(l) and not l.strip().startswith("//"):
+            j = i
+            while not out[j].rstrip().endswith("{") and not out[j].rstrip().endswith(";"):
+                j += 1
+            if out[j].rstrip().endswith(";"):
+                i = j + 1
+                continue
+            k = block_end(out, j)
+            a = i - 1; external = False
+            while a >= 0 and out[a].strip().startswith("#["):
+                if "verifier::external" in out[a]:
+                    external = True
+                a -= 1
+            if not external and any(LOOP_KW.match(b) for b in out[j + 1:k]):
+                out.insert(i, FN_LINE.match(l).group(1) + "#[verifier::loop_isolation(false)]")
+                n += 1; k += 1
+            i = k + 1
+            continue
+        i += 1
+    if n:
+        counts["loop_isolation(false) on a function with a loop"] = counts.get("loop_isolation(false) on a function with a loop", 0) + n
     return out
 
 def mark_fmt_fns(lines, counts):
@@ -282,8 +334,9 @@ def erase_valid(lines, counts):
 # [O2, T11] A host operation whose Rust form Verus cannot take (a provided method of an external
 # trait, an associated constant) goes through a function of shims/verus_glue.rs.
 HOST_NOW = re.compile(r"(?<![\w:])C::now\(\)")
+UNWRAP_RE = re.compile(r"\.(unwrap|expect)\(")
 
-def wrap_verus(lines, counts):
+def wrap_verus(lines, counts, stubs=""):
     out = []
     n_glue = 0; n_ext = 0
     for line in lines:
@@ -300,6 +353,10 @@ def wrap_verus(lines, counts):
             if line.startswith("pub(crate) trait "):
                 line = "pub trait " + line[len("pub(crate) trait "):]
                 counts["T13 (trait made pub: Verus default-method context)"] = counts.get("T13 (trait made pub: Verus default-method context)", 0) + 1
+            # the panic family is O3's: `unwrap`/`expect` go through the glue trait (trusted for now)
+            new, n = UNWRAP_RE.subn(r".\1_glue(", line)
+            if n:
+                counts["panic site routed to glue (O3 obligation)"] = counts.get("panic site routed to glue (O3 obligation)", 0) + n; line = new
             new, n = HOST_NOW.subn(GLUE + "now()", line)
             if n:
                 counts["T11 (host operation through a glue function)"] = counts.get("T11 (host operation through a glue function)", 0) + n; line = new
@@ -322,9 +379,15 @@ def wrap_verus(lines, counts):
         while last < len(out) and (out[last].startswith("//!") or out[last].startswith("#![") or out[last].strip() == ""):
             last += 1
         last -= 1
-    out = out[:last + 1] + ["use vstd::prelude::*;", "", "verus! {"] + out[last + 1:]
+    uses = ["use vstd::prelude::*;"]
+    if any(("unwrap_glue(" in l or "expect_glue(" in l) for l in out):
+        uses.append("use crate::ports::openraft::shims::verus_glue::UnwrapGlue;")
+    out = out[:last + 1] + uses + ["", "verus! {"] + out[last + 1:]
     while out and out[-1].strip() == "":
         out.pop()
+    if stubs:
+        out.extend(stubs.rstrip("\n").split("\n"))
+        counts[STUB_LABEL] = counts.get(STUB_LABEL, 0) + stubs.count("impl")
     out.append("")
     out.append("} // verus!")
     if n_glue:
@@ -424,7 +487,7 @@ O2_EXTRA = {
         ("            self.entries.swap(i, i + 1);\n", "            crate::ports::openraft::shims::verus_glue::vec_swap(&mut self.entries, i, i + 1);\n",
          "T11 (host operation through a glue function)", 2),
         # the debug-build self-check (O3 restates it as the type invariant)
-        ('        #[cfg(debug_assertions)]\n        self.validate().expect("VecProgress progress invariant violation");\n', "",
+        ('        #[cfg(debug_assertions)]\n        self.validate().expect_glue("VecProgress progress invariant violation");\n', "",
          "validit check dropped in the port (O3 obligation)")],
     # [O2, T3] A trait method whose type parameter is bounded by the trait itself is rejected by Verus
     # (a default body: internal panic in `inherit_default_bodies`; a required method: "cyclic
@@ -610,7 +673,9 @@ where NID: NodeId
                                     ("    + UnwindSafe\n", "", "T3 (host-shim auto-trait bound dropped)")],
 }
 
-from port_openraft_t3 import T3_EXTRA  # noqa: E402  (the per-site iterator rewrites, O2)
+from port_openraft_t3 import T3_EXTRA, T3_LATE, T3_LATE2, T3_LATE3  # noqa: E402  (the per-site iterator rewrites, O2)
+from port_openraft_o2 import SPEC_STUBS, LABEL as STUB_LABEL  # noqa: E402  (the vstd spec stubs, O2 step 3)
+from port_openraft_fns import FN_REPLACE, LABEL as FN_LABEL  # noqa: E402  (whole-function rewrites, O2 step 3)
 
 IF_HEAD = re.compile(r"^(\s*)if (.*)$")
 
@@ -731,7 +796,7 @@ def seed(origin, rel, force):
     if (origin, rel) in DEMUT_SELF:
         out = demut_self(out, DEMUT_SELF[(origin, rel)], counts)
     if in_tier(origin, rel):
-        out = wrap_verus(out, counts)
+        out = wrap_verus(out, counts, SPEC_STUBS.get((origin, rel), ""))
     if (origin, rel) in T4_EXTRA:
         text = "\n".join(out)
         for a, b in T4_EXTRA[(origin, rel)]:
@@ -740,7 +805,7 @@ def seed(origin, rel, force):
                 text = text.replace(a, b)
                 counts["T4 monomorphization (lines)"] = counts.get("T4 monomorphization (lines)", 0) + n * max(1, a.count("\n"))
         out = text.split("\n")
-    for table in (O2_EXTRA, T3_EXTRA):
+    for table in (O2_EXTRA, T3_EXTRA, T3_LATE, T3_LATE2, T3_LATE3):
         if (origin, rel) not in table:
             continue
         text = "\n".join(out)
@@ -756,6 +821,31 @@ def seed(origin, rel, force):
             text = text.replace(a, b)
             counts[label] = counts.get(label, 0) + n
         out = text.split("\n")
+    exp = None
+    if (origin, rel) in EXPANSIONS:
+        exp = EXPANSIONS[(origin, rel)]
+        if origin == "openraft":
+            exp = "\n".join(monomorphize(exp.split("\n"), counts))
+        if in_tier(origin, rel):
+            # the expansions of a region file go inside its `verus!` block (a trait impl for a type of
+            # the block is checked there anyway, and an attribute on one of its methods needs the block)
+            exp_lines = []
+            for l in exp.split("\n"):
+                if EXTERNAL_IMPL.match(l):
+                    exp_lines.append("#[verifier::external]")
+                    counts["impl marked external (formatting, validit)"] = counts.get("impl marked external (formatting, validit)", 0) + 1
+                exp_lines.append(l)
+            exp = "\n".join(exp_lines)
+            k = len(out) - 1
+            while out[k] != "} // verus!":
+                k -= 1
+            out = out[:k] + exp.rstrip("\n").split("\n") + [""] + out[k:]
+            counts["proc-macro expansion appended (lines)"] = exp.count("\n")
+            exp = None
+    if (origin, rel) in FN_REPLACE:
+        out = replace_fns(out, FN_REPLACE[(origin, rel)], counts)
+    if in_tier(origin, rel):
+        out = mark_loop_fns(out, counts)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     with open(dst, "w") as f:
         f.write(header(origin, rel))
@@ -765,19 +855,7 @@ def seed(origin, rel, force):
         if (origin, rel) in APPEND:
             f.write(APPEND[(origin, rel)])
             counts["macro re-export appended"] = counts.get("macro re-export appended", 0) + 1
-        if (origin, rel) in EXPANSIONS:
-            exp = EXPANSIONS[(origin, rel)]
-            if origin == "openraft":
-                exp = "\n".join(monomorphize(exp.split("\n"), counts))
-            if in_tier(origin, rel):
-                # a trait impl for a type inside `verus!` is checked even outside the block
-                exp_lines = []
-                for l in exp.split("\n"):
-                    if EXTERNAL_IMPL.match(l):
-                        exp_lines.append("#[verifier::external]")
-                        counts["impl marked external (formatting, validit)"] = counts.get("impl marked external (formatting, validit)", 0) + 1
-                    exp_lines.append(l)
-                exp = "\n".join(exp_lines)
+        if exp is not None:
             f.write(exp)
             counts["proc-macro expansion appended (lines)"] = exp.count("\n")
     total = sum(counts.values())
@@ -1034,7 +1112,7 @@ def lift(origin, rel, spec, force):
     out = transform(body, origin, counts)
     if origin == "openraft":
         out = erase_valid(out, counts)
-    for table in (O2_EXTRA, T3_EXTRA):
+    for table in (O2_EXTRA, T3_EXTRA, T3_LATE, T3_LATE2, T3_LATE3):
         if (origin, rel) not in table:
             continue
         text = "\n".join(out)
@@ -1050,6 +1128,10 @@ def lift(origin, rel, spec, force):
             text = text.replace(a, b)
             counts[label] = counts.get(label, 0) + n
         out = text.split("\n")
+    if (origin, rel) in FN_REPLACE:
+        out = replace_fns(out, FN_REPLACE[(origin, rel)], counts)
+    if in_tier(origin, rel):
+        out = mark_loop_fns(out, counts)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     with open(dst, "w") as f:
         f.write(spec["header"])

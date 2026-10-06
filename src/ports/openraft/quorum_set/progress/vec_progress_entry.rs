@@ -30,6 +30,9 @@ pub trait VecProgressEntry {
     /// Return the mutable progress value.
     fn progress_mut(&mut self) -> &mut Self::Progress;
 
+    /// [O2, T3] Set the progress value (the closure-free form of `*progress_mut() = v`).
+    fn set_progress(&mut self, progress: Self::Progress);
+
     /// Return the ID and progress value as references.
     fn id_progress(&self) -> (&Self::Id, &Self::Progress) {
         (self.id(), self.progress())
@@ -73,6 +76,10 @@ where
 
     fn progress_mut(&mut self) -> &mut Self::Progress {
         &mut self.1
+    }
+
+    fn set_progress(&mut self, progress: Self::Progress) {
+        self.1 = progress;
     }
 }
 

@@ -77,9 +77,9 @@ where
 /// whose waiting conditions are satisfied by the current IO state.
 pub(crate) struct DrainSatisfied<'a>
 {
-    pub(crate) pending_responds: &'a mut PendingResponds,
-    pub(crate) io_state: &'a IOState,
-    pub(crate) phase: DrainPhase,
+    pub pending_responds: &'a mut PendingResponds,
+    pub io_state: &'a IOState,
+    pub phase: DrainPhase,
 }
 
 /// Phases for draining satisfied responds from pending queues.
@@ -114,6 +114,8 @@ impl<'a> Iterator for DrainSatisfied<'a>
 {
     type Item = (DrainPhase, Respond);
 
+    #[verifier::exec_allows_no_decreases_clause]
+    #[verifier::loop_isolation(false)]
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             match self.phase {
@@ -381,6 +383,19 @@ mod tests {
         crate::ports::openraft::shims::verus_glue::assert_eq!(format!("{}", DrainPhase::Snapshot), "snapshot");
         crate::ports::openraft::shims::verus_glue::assert_eq!(format!("{}", DrainPhase::Done), "done");
     }
+}
+
+// [O2] iterator spec deferred: `obeys_prophetic_iter_laws` is false (the iterator is driven by hand, not by
+// a `for` loop)
+impl<'a> vstd::std_specs::iter::IteratorSpecImpl for DrainSatisfied<'a>
+{
+    open spec fn obeys_prophetic_iter_laws(&self) -> bool { false }
+    #[verifier::prophetic]
+    open spec fn remaining(&self) -> Seq<(DrainPhase, Respond)> { Seq::empty() }
+    #[verifier::prophetic]
+    open spec fn will_return_none(&self) -> bool { false }
+    open spec fn decrease(&self) -> Option<nat> { None }
+    open spec fn peek(&self, index: int) -> Option<(DrainPhase, Respond)> { None }
 }
 
 } // verus!

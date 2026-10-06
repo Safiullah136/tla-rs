@@ -20,6 +20,7 @@ use crate::ports::openraft::node::NodeId;
 use crate::ports::openraft::quorum::QuorumBridge;
 use crate::ports::openraft::quorum::QuorumIntersection;
 use vstd::prelude::*;
+use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
@@ -63,9 +64,11 @@ where
     NID: NodeId,
     N: Node,
 {
+    #[verifier::loop_isolation(false)]
     fn from(b: BTreeMap<NID, N>) -> Self {
         let mut member_ids = BTreeSet::<NID>::new();
-        for k in b.keys() {
+        let b_keys = crate::ports::openraft::shims::verus_glue::map_keys_vec(&b);
+        for k in b_keys.iter() {
             member_ids.insert(k.clone());
         }
         Membership::new_unchecked(vec![member_ids], b)
@@ -78,6 +81,7 @@ where
     NID: NodeId,
     N: Node,
 {
+    #[verifier::loop_isolation(false)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{{voters:[",)?;
 
@@ -149,12 +153,14 @@ where
     ///
     /// - `config`: Joint configuration containing sets of voter node IDs
     /// - `nodes`: Iterator of all node IDs in the cluster
+    #[verifier::loop_isolation(false)]
     pub fn new_with_defaults(config: Vec<BTreeSet<NID>>, nodes: Vec<NID>) -> Self
     where N: Default
     {
         let mut voter_nodes = BTreeMap::<NID, N>::new();
         for c in config.iter() {
-            for x in c.iter() {
+            let c_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(c);
+            for x in c_snap.iter() {
                 voter_nodes.insert(x.clone(), N::default());
             }
         }
@@ -196,24 +202,29 @@ where
     }
 
     /// Returns an Iterator of all voter node ids. Learners are not included.
+    #[verifier::loop_isolation(false)]
     pub fn voter_ids(&self) -> Vec<NID> {
         let mut ids = BTreeSet::<NID>::new();
         for c in self.configs.iter() {
-            for id in c.iter() {
+            let c_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(c);
+            for id in c_snap.iter() {
                 ids.insert(id.clone());
             }
         }
         let mut v = Vec::<NID>::new();
-        for id in ids.iter() {
+        let ids_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(&ids);
+        for id in ids_snap.iter() {
             v.push(id.clone());
         }
         v
     }
 
     /// Returns an Iterator of all learner node ids. Voters are not included.
+    #[verifier::loop_isolation(false)]
     pub fn learner_ids(&self) -> Vec<NID> {
         let mut v = Vec::<NID>::new();
-        for x in self.nodes.keys() {
+        let node_keys = crate::ports::openraft::shims::verus_glue::map_keys_vec(&self.nodes);
+        for x in node_keys.iter() {
             if !self.is_voter(x) {
                 v.push(x.clone());
             }
@@ -244,6 +255,7 @@ where
     }
 
     /// Check if the given `NodeId` exists and is a voter.
+    #[verifier::loop_isolation(false)]
     pub(crate) fn is_voter(&self, node_id: &NID) -> bool {
         for c in self.configs.iter() {
             if c.contains(node_id) {
@@ -266,14 +278,17 @@ where
     ///
     /// Node that present in `old` will **NOT** be replaced because changing the address of a node
     /// potentially breaks consensus guarantees.
+    #[verifier::loop_isolation(false)]
     pub(crate) fn extend_nodes(old: BTreeMap<NID, N>, new: &BTreeMap<NID, N>) -> BTreeMap<NID, N> {
         let mut res = old;
 
-        for (k, v) in new.iter() {
-            if res.contains_key(k) {
-                continue;
+        let new_entries = crate::ports::openraft::shims::verus_glue::map_entries_vec(new);
+        for kv in new_entries.iter() {
+            let k = &kv.0;
+            let v = &kv.1;
+            if !res.contains_key(k) {
+                res.insert(k.clone(), v.clone());
             }
-            res.insert(k.clone(), v.clone());
         }
 
         res
@@ -289,6 +304,7 @@ where
     }
 
     /// Ensures that no sub-config in this joint config is empty.
+    #[verifier::loop_isolation(false)]
     pub(crate) fn ensure_non_empty_config(&self) -> Result<(), EmptyMembership> {
         for c in self.get_joint_config().iter() {
             if c.is_empty() {
@@ -322,6 +338,7 @@ where
     /// Ensures that every vote has a corresponding Node.
     ///
     /// If a voter is found not having a Node, it returns the voter node id in an `Err()`
+    #[verifier::loop_isolation(false)]
     pub(crate) fn ensure_voter_nodes(&self) -> Result<(), NID> {
         for voter_id in self.voter_ids() {
             if !self.nodes.contains_key(&voter_id) {
@@ -336,14 +353,16 @@ where
     ///
     /// A node id that only one of the two memberships knows is skipped: adding a node and removing
     /// a node are not metadata changes.
+    #[verifier::loop_isolation(false)]
     pub(crate) fn find_changed_node_metadata(&self, other: &Self) -> Option<NID> {
-        for (node_id, node) in self.nodes.iter() {
-            let Some(other_node) = other.nodes.get(node_id) else {
-                continue;
-            };
-
-            if other_node != node {
-                return Some(node_id.clone());
+        let node_entries = crate::ports::openraft::shims::verus_glue::map_entries_vec(&self.nodes);
+        for kv in node_entries.iter() {
+            let node_id = &kv.0;
+            let node = &kv.1;
+            if let Some(other_node) = other.nodes.get(node_id) {
+                if other_node != node {
+                    return Some(node_id.clone());
+                }
             }
         }
 
@@ -369,6 +388,7 @@ where
     /// [`UnsupportedMembershipTransition`] for examples.
     ///
     /// [`UnsupportedMembershipTransition`]: crate::ports::openraft::errors::UnsupportedMembershipTransition
+    #[verifier::loop_isolation(false)]
     pub(crate) fn is_direct_append_compatible_with(&self, other: &Self) -> bool {
         if self.ensure_quorum_defined().is_err() {
             return false;
@@ -380,15 +400,28 @@ where
         let both_uniform = self.configs.len() == 1 && other.configs.len() == 1;
 
         if both_uniform {
+            // [O2, T3] the count stops at two (the result is `differing <= 1`): overflow-free
             let mut differing = 0usize;
-            for id in self.configs[0].iter() {
+            let self_config_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(&self.configs[0]);
+            for id in self_config_snap.iter()
+                invariant differing <= 1,
+            {
                 if !other.configs[0].contains(id) {
                     differing += 1;
+                    if differing > 1 {
+                        return false;
+                    }
                 }
             }
-            for id in other.configs[0].iter() {
+            let other_config_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(&other.configs[0]);
+            for id in other_config_snap.iter()
+                invariant differing <= 1,
+            {
                 if !self.configs[0].contains(id) {
                     differing += 1;
+                    if differing > 1 {
+                        return false;
+                    }
                 }
             }
             return differing <= 1;
@@ -419,6 +452,7 @@ where
     ///     curr = next;
     /// }
     /// ```
+    #[verifier::loop_isolation(false)]
     pub(crate) fn next_coherent(&self, goal: BTreeSet<NID>, retain: bool) -> Self {
         let config = self.configs.bridge_to(goal);
 
@@ -427,18 +461,21 @@ where
         if !retain {
             let mut old_voter_ids = BTreeSet::<NID>::new();
             for c in self.configs.iter() {
-                for id in c.iter() {
+                let c_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(c);
+            for id in c_snap.iter() {
                     old_voter_ids.insert(id.clone());
                 }
             }
             let mut new_voter_ids = BTreeSet::<NID>::new();
             for c in config.iter() {
-                for id in c.iter() {
+                let c_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(c);
+            for id in c_snap.iter() {
                     new_voter_ids.insert(id.clone());
                 }
             }
 
-            for node_id in old_voter_ids.iter() {
+            let old_voter_ids_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(&old_voter_ids);
+            for node_id in old_voter_ids_snap.iter() {
                 if !new_voter_ids.contains(node_id) {
                     nodes.remove(node_id);
                 }
@@ -461,7 +498,7 @@ where
         let Membership { mut configs, nodes } = this.clone().compute_target_membership(change);
 
         // Safe unwrap(): membership changes are only evaluated on an initialized leader.
-        let target_voter_ids = configs.pop().unwrap();
+        let target_voter_ids = configs.pop().unwrap_glue();
 
         this.nodes = nodes;
         let new_membership = this.next_coherent(target_voter_ids, retain);
@@ -484,6 +521,8 @@ where
     ///
     /// Note: This is an intermediate step in membership changes. The result may need to be
     /// transformed into a coherent configuration before being applied.
+    #[verifier::exec_allows_no_decreases_clause]
+    #[verifier::loop_isolation(false)]
     fn compute_target_membership(self, change: ChangeMembers<NID, N>) -> Membership<NID, N> {
         let mut this = self;
         let last = this.get_joint_config().last().cloned().unwrap_or_default();
@@ -492,7 +531,8 @@ where
         let new_voter_ids: Option<BTreeSet<NID>> = match change {
             ChangeMembers::AddVoterIds(add_voter_ids) => {
                 let mut ids = last.clone();
-                for id in add_voter_ids.iter() {
+                let add_voter_ids_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(&add_voter_ids);
+                for id in add_voter_ids_snap.iter() {
                     ids.insert(id.clone());
                 }
                 Some(ids)
@@ -502,14 +542,16 @@ where
                 this.nodes = Self::extend_nodes(this.nodes, &add_voters);
 
                 let mut ids = last.clone();
-                for id in add_voters.keys() {
+                let add_voter_keys = crate::ports::openraft::shims::verus_glue::map_keys_vec(&add_voters);
+                for id in add_voter_keys.iter() {
                     ids.insert(id.clone());
                 }
                 Some(ids)
             }
             ChangeMembers::RemoveVoters(remove_voter_ids) => {
                 let mut ids = BTreeSet::<NID>::new();
-                for id in last.iter() {
+                let last_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(&last);
+                for id in last_snap.iter() {
                     if !remove_voter_ids.contains(id) {
                         ids.insert(id.clone());
                     }
@@ -519,7 +561,10 @@ where
             ChangeMembers::ReplaceAllVoters(all_voter_ids) => Some(all_voter_ids),
             ChangeMembers::AddNodes(add_nodes) => {
                 // When adding nodes, do not override existing node
-                for (node_id, node) in add_nodes.iter() {
+                let add_node_entries = crate::ports::openraft::shims::verus_glue::map_entries_vec(&add_nodes);
+                for kv in add_node_entries.iter() {
+                    let node_id = &kv.0;
+                    let node = &kv.1;
                     if !this.nodes.contains_key(node_id) {
                         this.nodes.insert(node_id.clone(), node.clone());
                     }
@@ -527,13 +572,17 @@ where
                 None
             }
             ChangeMembers::SetNodes(set_nodes) => {
-                for (node_id, node) in set_nodes.iter() {
+                let set_node_entries = crate::ports::openraft::shims::verus_glue::map_entries_vec(&set_nodes);
+                for kv in set_node_entries.iter() {
+                    let node_id = &kv.0;
+                    let node = &kv.1;
                     this.nodes.insert(node_id.clone(), node.clone());
                 }
                 None
             }
             ChangeMembers::RemoveNodes(remove_node_ids) => {
-                for node_id in remove_node_ids.iter() {
+                let remove_node_ids_snap = crate::ports::openraft::shims::verus_glue::set_to_vec(&remove_node_ids);
+                for node_id in remove_node_ids_snap.iter() {
                     this.nodes.remove(node_id);
                 }
                 None
@@ -817,6 +866,16 @@ mod tests {
 
         Ok(())
     }
+}
+
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl<NID, N> vstd::std_specs::convert::FromSpecImpl<BTreeMap<NID, N>> for Membership<NID, N>
+where
+    NID: NodeId,
+    N: Node,
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: BTreeMap<NID, N>) -> Self { arbitrary() }
 }
 
 } // verus!

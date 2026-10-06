@@ -39,10 +39,10 @@ where
     N: Node,
 {
     /// The id of the log that stores this membership config
-    pub(crate) log_id: Option<LogId<CLID>>,
+    pub log_id: Option<LogId<CLID>>,
 
     /// Membership config
-    pub(crate) membership: Membership<NID, N>,
+    pub membership: Membership<NID, N>,
 }
 
 impl<CLID, NID, N> Default for StoredMembership<CLID, NID, N>

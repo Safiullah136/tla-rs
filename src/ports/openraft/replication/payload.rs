@@ -12,6 +12,7 @@ use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::log_id_range::LogIdRange;
 use crate::ports::openraft::type_config::alias::LogIdOf;
 use vstd::prelude::*;
+use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
@@ -108,7 +109,7 @@ mod tests {
         let updated = payload.update_matching(Some(log_id(1, 1, 51)));
         crate::ports::openraft::shims::verus_glue::assert_eq!(Some(Payload::Probe { log_id_range: range }), updated);
 
-        let payload = updated.unwrap();
+        let payload = updated.unwrap_glue();
         let updated = payload.update_matching(range.prev);
         crate::ports::openraft::shims::verus_glue::assert_eq!(None, updated);
     }

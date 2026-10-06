@@ -286,8 +286,8 @@ mod tests {
         /// `LeaderId` as defined by openraft-0.9 and earlier.
         #[derive(serde::Deserialize, serde::Serialize)]
         struct LegacyLeaderId {
-            pub(crate) term: u64,
-            pub(crate) voted_for: Option<u64>,
+            pub term: u64,
+            pub voted_for: Option<u64>,
         }
 
         let legacy = LegacyLeaderId {
@@ -450,7 +450,63 @@ mod tests {
     }
 }
 
-} // verus!
+// [O2] order spec deferred (O4): `obeys_partial_cmp_spec` is false, the exec result unconstrained in proofs
+impl<Term, NID> vstd::std_specs::cmp::PartialOrdSpecImpl<LeaderId<Term, NID>> for LeaderId<Term, NID>
+where
+    Term: RaftTerm,
+    NID: NodeId,
+{
+    open spec fn obeys_partial_cmp_spec() -> bool { false }
+    open spec fn partial_cmp_spec(&self, other: &LeaderId<Term, NID>) -> Option<Ordering> { arbitrary() }
+}
+
+// [O2] equality spec deferred (O4): `obeys_eq_spec` is false, the exec result unconstrained in proofs
+impl<Term, NID> vstd::std_specs::cmp::PartialEqSpecImpl<CommittedLeaderId<Term>> for LeaderId<Term, NID>
+where
+    Term: RaftTerm,
+    NID: NodeId,
+{
+    open spec fn obeys_eq_spec() -> bool { false }
+    open spec fn eq_spec(&self, other: &CommittedLeaderId<Term>) -> bool { arbitrary() }
+}
+
+// [O2] order spec deferred (O4): `obeys_partial_cmp_spec` is false, the exec result unconstrained in proofs
+impl<Term, NID> vstd::std_specs::cmp::PartialOrdSpecImpl<CommittedLeaderId<Term>> for LeaderId<Term, NID>
+where
+    Term: RaftTerm,
+    NID: NodeId,
+{
+    open spec fn obeys_partial_cmp_spec() -> bool { false }
+    open spec fn partial_cmp_spec(&self, other: &CommittedLeaderId<Term>) -> Option<Ordering> { arbitrary() }
+}
+
+// [O2] equality spec deferred (O4): `obeys_eq_spec` is false, the exec result unconstrained in proofs
+impl<Term, NID> vstd::std_specs::cmp::PartialEqSpecImpl<LeaderId<Term, NID>> for CommittedLeaderId<Term>
+where
+    Term: RaftTerm,
+    NID: NodeId,
+{
+    open spec fn obeys_eq_spec() -> bool { false }
+    open spec fn eq_spec(&self, other: &LeaderId<Term, NID>) -> bool { arbitrary() }
+}
+
+// [O2] order spec deferred (O4): `obeys_partial_cmp_spec` is false, the exec result unconstrained in proofs
+impl<Term, NID> vstd::std_specs::cmp::PartialOrdSpecImpl<LeaderId<Term, NID>> for CommittedLeaderId<Term>
+where
+    Term: RaftTerm,
+    NID: NodeId,
+{
+    open spec fn obeys_partial_cmp_spec() -> bool { false }
+    open spec fn partial_cmp_spec(&self, other: &LeaderId<Term, NID>) -> Option<Ordering> { arbitrary() }
+}
+
+// [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
+impl vstd::std_specs::convert::FromSpecImpl<u64> for CommittedLeaderId<u64>
+{
+    open spec fn obeys_from_spec() -> bool { false }
+    open spec fn from_spec(v: u64) -> Self { arbitrary() }
+}
+
 
 // [O1 TO2] Hand-written expansion of the proc-macro derives the seed script dropped (see
 // scripts/port_openraft_expansions.py); the format strings are those of the dropped attributes.
@@ -464,3 +520,5 @@ where Term: RaftTerm
         write!(f, "{}", self.term)
     }
 }
+
+} // verus!

@@ -29,7 +29,7 @@ verus! {
 )]
 pub struct ReadLogId
 {
-    pub(crate) log_id: LogIdOf,
+    pub log_id: LogIdOf,
 }
 
 impl Copy for ReadLogId

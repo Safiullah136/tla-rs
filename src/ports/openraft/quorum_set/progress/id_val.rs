@@ -67,6 +67,10 @@ where
     fn progress_mut(&mut self) -> &mut Self::Progress {
         &mut self.val
     }
+
+    fn set_progress(&mut self, progress: Self::Progress) {
+        self.val = progress;
+    }
 }
 
 #[cfg(test)]

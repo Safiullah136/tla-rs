@@ -241,6 +241,7 @@ mod tests {
     }
 
     #[test]
+    #[verifier::loop_isolation(false)]
     fn test_sm_command_name_index() {
         crate::ports::openraft::shims::verus_glue::assert_eq!(SMCommandName::COUNT, SMCommandName::ALL.len());
 
@@ -257,6 +258,7 @@ mod tests {
     }
 
     #[test]
+    #[verifier::loop_isolation(false)]
     fn test_command_name_index() {
         crate::ports::openraft::shims::verus_glue::assert_eq!(CommandName::COUNT, CommandName::ALL.len());
 

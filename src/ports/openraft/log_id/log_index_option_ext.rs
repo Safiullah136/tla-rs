@@ -27,7 +27,7 @@ impl LogIndexOptionExt for Option<u64> {
     fn next_index(&self) -> u64 {
         match self {
             None => 0,
-            Some(v) => v + 1,
+            Some(v) => crate::ports::openraft::shims::verus_glue::succ(*v),
         }
     }
 

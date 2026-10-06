@@ -36,6 +36,7 @@ use crate::ports::openraft::type_config::alias::SmSnapshotOf;
 use crate::ports::openraft::type_config::alias::StoredMembershipOf;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 use vstd::prelude::*;
+use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
 
 verus! {
 
@@ -149,7 +150,10 @@ impl FollowingHandler<'_>
     /// - conflicting entries are deleted.
     ///
     /// Membership config changes are also detected and applied here.
-    pub(crate) fn do_append_entries(&mut self, entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>) {
+    #[verifier::loop_isolation(false)]
+    pub(crate) fn do_append_entries(&mut self, entries: Vec<<C as crate::ports::openraft::RaftTypeConfig>::Entry>)
+        requires entries.len() > 0,
+    {
         crate::ports::openraft::shims::verus_glue::debug_assert!(!entries.is_empty());
         crate::ports::openraft::shims::verus_glue::debug_assert_eq!(entries[0].index(), self.state.log_ids.last().next_index(),);
         crate::ports::openraft::shims::verus_glue::debug_assert!(Some(entries[0].ref_log_id()) > self.state.log_ids.last_ref());
@@ -159,7 +163,7 @@ impl FollowingHandler<'_>
             ref_log_ids.push(ent.ref_log_id());
         }
         self.state.extend_log_ids(ref_log_ids);
-        self.append_membership(entries.iter());
+        self.append_membership(&entries);
 
         self.output.push_command(Command::AppendEntries {
             // A follower should always use the node's vote.
@@ -195,8 +199,8 @@ impl FollowingHandler<'_>
 
     /// Append membership log if membership config entries are found, after appending entries to
     /// log.
-    fn append_membership<'a>(&mut self, entries: impl DoubleEndedIterator<Item = &'a <C as crate::ports::openraft::RaftTypeConfig>::Entry>)
-    where <C as crate::ports::openraft::RaftTypeConfig>::Entry: 'a {
+    #[verifier::loop_isolation(false)]
+    fn append_membership(&mut self, entries: &[<C as crate::ports::openraft::RaftTypeConfig>::Entry]) {
         let memberships = Self::last_two_memberships(entries);
         if memberships.is_empty() {
             return;
@@ -204,11 +208,9 @@ impl FollowingHandler<'_>
 
         // Update membership state with the last 2 membership configs found in new log entries.
         // Other membership log can be just ignored.
-        let mut i = 0;
         for m in memberships.into_iter() {
-            crate::ports::openraft::shims::tracing::debug!("apply membership config #{} from leader: {}", i, m);
+            crate::ports::openraft::shims::tracing::debug!("apply membership config from leader: {}", m);
             self.state.membership_state.append(Arc::new(m));
-            i += 1;
         }
 
         crate::ports::openraft::shims::tracing::debug!("membership state updated: {}", self.state.membership_state);
@@ -261,7 +263,7 @@ impl FollowingHandler<'_>
         }
 
         // snapshot_last_log_id cannot be None
-        let snap_last_log_id = snap_last_log_id.unwrap();
+        let snap_last_log_id = snap_last_log_id.unwrap_glue();
 
         // A snapshot never contains a log id beyond its leader's vote: such a pair cannot be
         // produced by a protocol-following cluster and would corrupt the log id order.
@@ -328,12 +330,18 @@ impl FollowingHandler<'_>
     ///
     /// A follower/learner reverts the effective membership to the previous one
     /// when conflicting logs are found.
-    fn last_two_memberships<'a>(entries: impl DoubleEndedIterator<Item = &'a <C as crate::ports::openraft::RaftTypeConfig>::Entry>) -> Vec<StoredMembershipOf>
-    where <C as crate::ports::openraft::RaftTypeConfig>::Entry: 'a {
+    #[verifier::loop_isolation(false)]
+    fn last_two_memberships(entries: &[<C as crate::ports::openraft::RaftTypeConfig>::Entry]) -> Vec<StoredMembershipOf> {
         let mut memberships = vec![];
 
         // Find the last 2 membership config entries: the committed and the effective.
-        for ent in entries.rev() {
+        let mut i = entries.len();
+        while i > 0
+            invariant i <= entries.len(),
+            decreases i,
+        {
+            i -= 1;
+            let ent = &entries[i];
             if let Some(m) = ent.get_membership() {
                 memberships.insert(0, StoredMembershipOf::new(Some(ent.log_id()), m));
                 if memberships.len() == 2 {
