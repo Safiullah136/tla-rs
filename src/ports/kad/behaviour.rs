@@ -225,32 +225,35 @@ pub(crate) proof fn lemma_bkt_table_of(s: snode::Node, touched: Set<nat>, kb: KB
 }
 
 /// [port, K3] The log after a lookup through the entry API: bucket `i`'s maintenance at its reading `g` (it became
-/// `mid`), then the entry's change at `now` (it became `fin` and the application's peers `man`, as `step`).
-pub(crate) open spec fn entry_log(id: spec::PeerId, log: Seq<gl::Entry>, i: nat, mid: spec::Bucket, g: nat, fin: spec::Bucket,
-    man: Set<spec::PeerId>, now: nat, step: snode::Step) -> Seq<gl::Entry>
+/// `mid`), then the entry's change at `now` (it became `op` and the application's peers `man`, as `step`), then the
+/// candidate's drop if the change also dropped it (the bucket is `fin`).
+pub(crate) open spec fn entry_log(id: spec::PeerId, log: Seq<gl::Entry>, i: nat, mid: spec::Bucket, g: nat, op: spec::Bucket,
+    fin: spec::Bucket, man: Set<spec::PeerId>, now: nat, step: snode::Step) -> Seq<gl::Entry>
 {
     let l1 = crate::ports::kad::table_log::bucket_log(id, log, i, mid, g,
         crate::ports::kad::table_log::maint_step(crate::protocol::Kademlia::routing::bkt(gl::replay(id, log), i), mid, i));
-    crate::ports::kad::table_log::op_log(id, l1, i, fin, man, now, step)
+    let l2 = crate::ports::kad::table_log::op_log(id, l1, i, op, man, now, step);
+    crate::ports::kad::table_log::bucket_log(id, l2, i, fin, now, snode::Step::DropPending { bucket: i })
 }
 
 /// [port, K3] A lookup through the entry API, logged: the maintenance segment, then the entry's segment.
 pub(crate) proof fn lemma_entry_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, touched: Set<nat>,
     t0: KBucketsTable<kbucket::Key<PeerId>, Addresses>, t1: KBucketsTable<kbucket::Key<PeerId>, Addresses>,
-    i: nat, mid: spec::Bucket, g: nat, fin: spec::Bucket, man: Set<spec::PeerId>, now: nat, step: snode::Step)
+    i: nat, mid: spec::Bucket, g: nat, op: spec::Bucket, fin: spec::Bucket, man: Set<spec::PeerId>, now: nat, step: snode::Step)
     requires
         gl::log_inv(c, id, log), gl::fully_closed(log),
         gl::replay(id, log).table == table_of(touched, t0), touched_ok(touched, t0), i < 256,
         crate::ports::kad::table_log::maint(t0.bucket_view(i as int), mid, g, c.bucket_size),
-        !(fin == mid && man == gl::replay(id, log).manual) ==> snode::node_step(c, now,
+        !(op == mid && man == gl::replay(id, log).manual) ==> snode::node_step(c, now,
             crate::ports::kad::table_log::with_bucket(gl::replay(id, log), i, mid),
             snode::Node { manual: man, ..crate::protocol::Kademlia::routing::set_bkt(
-                crate::ports::kad::table_log::with_bucket(gl::replay(id, log), i, mid), i, fin) },
+                crate::ports::kad::table_log::with_bucket(gl::replay(id, log), i, mid), i, op) },
             None, Set::<spec::Packet>::empty(), step),
+        fin == op || fin == (spec::Bucket { pending: None, ..op }),
         t1.bucket_view(i as int) == fin,
         forall|j: int| 0 <= j < 256 && j != i ==> #[trigger] t1.bucket_view(j) == t0.bucket_view(j),
     ensures ({
-        let l = entry_log(id, log, i, mid, g, fin, man, now, step);
+        let l = entry_log(id, log, i, mid, g, op, fin, man, now, step);
         &&& gl::log_inv(c, id, l)
         &&& gl::fully_closed(l)
         &&& gl::replay(id, l) == (snode::Node { table: table_of(gl::replay(id, l).table.dom(), t1), manual: man,
@@ -265,16 +268,20 @@ pub(crate) proof fn lemma_entry_log(c: spec::Config, id: spec::PeerId, log: Seq<
     let l1 = crate::ports::kad::table_log::bucket_log(id, log, i, mid, g, step1);
     let s1 = crate::ports::kad::table_log::with_bucket(s, i, mid);
     crate::ports::kad::table_log::lemma_with_bucket(s, i, mid);
-    crate::ports::kad::table_log::lemma_op_log(c, id, l1, i, fin, man, now, step);
-    let s2 = crate::ports::kad::table_log::with_op(s1, i, fin, man);
-    crate::ports::kad::table_log::lemma_with_op(s1, i, fin, man);
-    let nt = s2.table.dom();
+    crate::ports::kad::table_log::lemma_op_log(c, id, l1, i, op, man, now, step);
+    let l2 = crate::ports::kad::table_log::op_log(id, l1, i, op, man, now, step);
+    let s2 = crate::ports::kad::table_log::with_op(s1, i, op, man);
+    crate::ports::kad::table_log::lemma_with_op(s1, i, op, man);
+    crate::ports::kad::table_log::lemma_bucket_log(c, id, l2, i, fin, now, snode::Step::DropPending { bucket: i });
+    let s3 = crate::ports::kad::table_log::with_bucket(s2, i, fin);
+    crate::ports::kad::table_log::lemma_with_bucket(s2, i, fin);
+    let nt = s3.table.dom();
     assert forall|b: nat| #[trigger] nt.contains(b) implies b < 256 by {
-        if b != i { assert(s1.table.contains_key(b)); assert(s.table.contains_key(b)); }
+        if b != i { assert(s2.table.contains_key(b)); assert(s1.table.contains_key(b)); assert(s.table.contains_key(b)); }
     }
-    assert(s2.table =~= table_of(nt, t1)) by {
-        assert forall|b: nat| #[trigger] s2.table.contains_key(b) implies s2.table[b] == t1.bucket_view(b as int) by {
-            assert(crate::protocol::Kademlia::routing::bkt(s2, b) == s2.table[b]);
+    assert(s3.table =~= table_of(nt, t1)) by {
+        assert forall|b: nat| #[trigger] s3.table.contains_key(b) implies s3.table[b] == t1.bucket_view(b as int) by {
+            assert(crate::protocol::Kademlia::routing::bkt(s3, b) == s3.table[b]);
             if b != i { lemma_bkt_table_of(s, touched, t0, b); }
         }
     }
@@ -282,6 +289,7 @@ pub(crate) proof fn lemma_entry_log(c: spec::Config, id: spec::PeerId, log: Seq<
         == crate::protocol::Kademlia::routing::empty_bucket() by {
         lemma_bkt_table_of(s, touched, t0, b);
         if b == i {
+            assert(!s2.table.contains_key(i));
             assert(!s1.table.contains_key(i));
             assert(!s.table.contains_key(i));
         }
@@ -885,7 +893,7 @@ where
     /// what it now is, the application's peers `man`). Ghost state only; restores the invariant.
     fn log_lookup(&mut self, Ghost(log0): Ghost<Seq<gl::Entry>>, Ghost(t0): Ghost<KBucketsTable<kbucket::Key<PeerId>, Addresses>>,
         Ghost(v0): Ghost<snode::Node>, Ghost(i): Ghost<nat>, Ghost(mid): Ghost<spec::Bucket>, Ghost(g): Ghost<nat>,
-        Ghost(man): Ghost<Set<spec::PeerId>>, Ghost(step): Ghost<snode::Step>)
+        Ghost(op): Ghost<spec::Bucket>, Ghost(man): Ghost<Set<spec::PeerId>>, Ghost(step): Ghost<snode::Step>)
         requires
             // the invariant when the lookup started
             gl::log_inv(old(self).gcfg@, old(self).gid(), log0), gl::fully_closed(log0),
@@ -908,11 +916,14 @@ where
             old(self).kbuckets.spec_bucket_size() == t0.spec_bucket_size(),
             old(self).kbuckets.spec_local_key() == t0.spec_local_key(),
             forall|j: int| 0 <= j < 256 && j != i ==> #[trigger] old(self).kbuckets.bucket_view(j) == t0.bucket_view(j),
-            !(old(self).kbuckets.bucket_view(i as int) == mid && man == v0.manual) ==> snode::node_step(old(self).gcfg@,
+            !(op == mid && man == v0.manual) ==> snode::node_step(old(self).gcfg@,
                 old(self).gnow@, crate::ports::kad::table_log::with_bucket(v0, i, mid),
                 snode::Node { manual: man, ..crate::protocol::Kademlia::routing::set_bkt(
-                    crate::ports::kad::table_log::with_bucket(v0, i, mid), i, old(self).kbuckets.bucket_view(i as int)) },
+                    crate::ports::kad::table_log::with_bucket(v0, i, mid), i, op) },
                 None, Set::<spec::Packet>::empty(), step),
+            // the change may also have dropped the candidate
+            old(self).kbuckets.bucket_view(i as int) == op
+                || old(self).kbuckets.bucket_view(i as int) == (spec::Bucket { pending: None, ..op }),
         ensures
             self.inv(),
             *self == (Behaviour { glog: self.glog, gtouched: self.gtouched, gmanual: self.gmanual, ..*old(self) }),
@@ -920,9 +931,9 @@ where
         let ghost fin = self.kbuckets.bucket_view(i as int);
         proof {
             reveal(table_inv);
-            lemma_entry_log(self.gcfg@, self.gid(), log0, self.gtouched@, t0, self.kbuckets, i, mid, g, fin, man, self.gnow@, step);
+            lemma_entry_log(self.gcfg@, self.gid(), log0, self.gtouched@, t0, self.kbuckets, i, mid, g, op, fin, man, self.gnow@, step);
         }
-        self.glog = Ghost(entry_log(self.gid(), log0, i, mid, g, fin, man, self.gnow@, step));
+        self.glog = Ghost(entry_log(self.gid(), log0, i, mid, g, op, fin, man, self.gnow@, step));
         self.gtouched = Ghost(gl::replay(self.gid(), self.glog@).table.dom());
         self.gmanual = Ghost(man);
         proof {
@@ -1008,7 +1019,7 @@ where
                     let addresses = entry.value().clone();
                     proof { entry.0.bucket.lemma_keeps_keys(&b1); }
                     self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
-                        Ghost(man0), Ghost(snode::Step::DropPending { bucket: i }));
+                        Ghost(self.kbuckets.bucket_view(i as int)), Ghost(man0), Ghost(snode::Step::DropPending { bucket: i }));
                     let ghost log1 = self.glog@;
                     let ghost t1 = self.kbuckets;
                     let ghost v1 = self.node_view();
@@ -1030,7 +1041,7 @@ where
                 } else {
                     proof { entry.0.bucket.lemma_keeps_keys(&mid); }
                     self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
-                        Ghost(man0), Ghost(snode::Step::DropPending { bucket: i }));
+                        Ghost(self.kbuckets.bucket_view(i as int)), Ghost(man0), Ghost(snode::Step::DropPending { bucket: i }));
                 }
                 RoutingUpdate::Success
             }
@@ -1039,7 +1050,7 @@ where
                 entry.value().insert(address);
                 proof { entry.0.bucket.lemma_keeps_keys(&mid); }
                 self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
-                    Ghost(man0), Ghost(snode::Step::DropPending { bucket: i }));
+                    Ghost(self.kbuckets.bucket_view(i as int)), Ghost(man0), Ghost(snode::Step::DropPending { bucket: i }));
                 RoutingUpdate::Pending
             }
             Some(kbucket::Entry::Absent(entry)) => {
@@ -1055,7 +1066,7 @@ where
                         // [port, K3, I] one segment: the application adds the peer
                         proof { mid.lemma_view_len(); }
                         self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
-                            Ghost(man0.insert(rk)),
+                            Ghost(self.kbuckets.bucket_view(i as int)), Ghost(man0.insert(rk)),
                             Ghost(snode::Step::ManualInsert { peer: rk, connected: status == NodeStatus::Connected }));
                         let ghost log1 = self.glog@;
                         let ghost t1 = self.kbuckets;
@@ -1089,7 +1100,7 @@ where
                     kbucket::InsertResult::Full => {
                         crate::ports::kad::shims::tracing::debug!(%peer, "Bucket full. Peer not added to routing table");
                         self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
-                            Ghost(man0), Ghost(snode::Step::DropPending { bucket: i })); // [port, K3, I]
+                            Ghost(self.kbuckets.bucket_view(i as int)), Ghost(man0), Ghost(snode::Step::DropPending { bucket: i })); // [port, K3, I]
                         RoutingUpdate::Failed
                     }
                     kbucket::InsertResult::Pending { disconnected } => {
@@ -1099,7 +1110,7 @@ where
                         proof { mid.lemma_view_len(); }
                         proof { self.kbuckets.bucket_at(i as int).lemma_timeout_pos(); } // KG14
                         self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
-                            Ghost(man0.insert(rk)),
+                            Ghost(self.kbuckets.bucket_view(i as int)), Ghost(man0.insert(rk)),
                             Ghost(snode::Step::SetPending { peer: rk, connected: cand.connected, deadline: cand.deadline, manual: true }));
                         self.queued_events.push_back(ToSwarm::Dial {
                             opts: DialOpts::peer_id(disconnected.into_preimage()).build(),
@@ -1176,9 +1187,9 @@ where
             crate::ports::kad::table_log::lemma_with_bucket(gl::replay(self.gid(), log0), i, mid.view_b());
             assert(crate::protocol::Kademlia::types::bucket_of(s1.id, rk) == i);
             lemma_entry_log(self.gcfg@, self.gid(), log0, self.gtouched@, t0, self.kbuckets, i, mid.view_b(), mid.spec_gnow(),
-                fin, self.gmanual@, self.gnow@, step);
+                fin, fin, self.gmanual@, self.gnow@, step);
         }
-        self.glog = Ghost(entry_log(self.gid(), log0, i, mid.view_b(), mid.spec_gnow(), fin, self.gmanual@, self.gnow@, step));
+        self.glog = Ghost(entry_log(self.gid(), log0, i, mid.view_b(), mid.spec_gnow(), fin, fin, self.gmanual@, self.gnow@, step));
         self.gtouched = Ghost(gl::replay(self.gid(), self.glog@).table.dom());
         proof {
             reveal(table_inv);
@@ -1226,9 +1237,9 @@ where
             crate::ports::kad::table_log::lemma_with_bucket(gl::replay(self.gid(), log0), i, mid.view_b());
             assert(crate::protocol::Kademlia::types::bucket_of(s1.id, rk) == i);
             lemma_entry_log(self.gcfg@, self.gid(), log0, self.gtouched@, t0, self.kbuckets, i, mid.view_b(), mid.spec_gnow(),
-                fin, self.gmanual@, self.gnow@, step);
+                fin, fin, self.gmanual@, self.gnow@, step);
         }
-        self.glog = Ghost(entry_log(self.gid(), log0, i, mid.view_b(), mid.spec_gnow(), fin, self.gmanual@, self.gnow@, step));
+        self.glog = Ghost(entry_log(self.gid(), log0, i, mid.view_b(), mid.spec_gnow(), fin, fin, self.gmanual@, self.gnow@, step));
         self.gtouched = Ghost(gl::replay(self.gid(), self.glog@).table.dom());
         proof {
             reveal(table_inv);
@@ -2058,58 +2069,120 @@ where
     }
 
     /// Updates the routing table with a new connection status and address of a peer.
-    #[verifier::external] // [port, K2] not yet verified
     fn connection_updated(
         &mut self,
         peer: PeerId,
         address: Option<Multiaddr>,
         new_status: NodeStatus,
-    ) {
+    )
+        requires
+            old(self).inv(), // [port, K3] contract
+            // [port, K3] the handler boundary, discharged at the call sites (KG2): a peer reported connected has confirmed
+            // the protocol, which a server-mode peer does
+            new_status == NodeStatus::Connected ==> old(self).gcfg@.servers.contains(peer_rank(peer)),
+        ensures self.inv(),
+    {
         let key = kbucket::Key::from(peer);
+        let ghost log0 = self.glog@; // [port, K3, I]
+        let ghost t0 = self.kbuckets;
+        let ghost v0 = self.node_view();
+        let ghost man0 = self.gmanual@;
+        let ghost rk = kbucket::key_rank(key);
+        let ghost i = spec::bucket_of(self.gid(), rk);
+        let ghost conn = new_status == NodeStatus::Connected;
+        proof {
+            reveal(table_inv);
+            kbucket::lemma_key_clone_keeps_rank::<PeerId>();
+            crate::ports::kad::kbucket::axiom_asref_key(&key);
+            crate::ports::kad::view::axiom_rank_of_peer_kb(peer);
+        }
         match self.kbuckets.entry(&key) {
             Some(kbucket::Entry::Present(mut entry, old_status)) => {
+                let ghost mid = *entry.0.bucket; // [port, K3, I]
+                // [port, K3, I] the entry's new status: one segment, `UpdateStatus` (and `DropPending` when the
+                // least-recently connected entry reconnects)
+                let ghost op = if old_status != new_status {
+                    spec::Bucket { entries: mid.view_b().entries.insert(rk, conn), ..mid.view_b() }
+                } else { mid.view_b() };
+                let ghost step = snode::Step::UpdateStatus { peer: rk, connected: conn };
                 if old_status != new_status {
                     entry.update(new_status)
                 }
+                let ghost b1 = *entry.0.bucket; // [port, K3, I]
                 // [port, T3-edition] let chain (edition 2024) -> nested `if`, same evaluation order
                 if let Some(address) = address {
                     if entry.value().insert(address) {
+                    let ghost b2 = *entry.0.bucket; // [port, K3, I]
+                    proof { b2.lemma_keeps_keys(&b1); }
+                    // [port, K3, I] the event's fields are bound in order, so that the table's segments can be logged
+                    // between the two lookups
+                    let addresses = entry.value().clone();
+                    proof { entry.0.bucket.lemma_keeps_keys(&b2); }
+                    self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                        Ghost(op), Ghost(man0), Ghost(step));
+                    let ghost log1 = self.glog@;
+                    let ghost t1 = self.kbuckets;
+                    let ghost v1 = self.node_view();
+                    proof { reveal(table_inv); }
+                    let bucket_range = self
+                        .kbuckets
+                        .bucket(&key)
+                        .map(|b| b.range())
+                        .expect("Not kbucket::Entry::SelfEntry.");
+                    self.log_maint(Ghost(log1), Ghost(t1), Ghost(v1));
                     self.queued_events
                         .push_back(ToSwarm::GenerateEvent(Event::RoutingUpdated {
                             peer,
                             is_new_peer: false,
-                            addresses: entry.value().clone(),
+                            addresses,
                             old_peer: None,
-                            bucket_range: self
-                                .kbuckets
-                                .bucket(&key)
-                                .map(|b| b.range())
-                                .expect("Not kbucket::Entry::SelfEntry."),
+                            bucket_range,
                         }))
+                    } else {
+                        proof { entry.0.bucket.lemma_keeps_keys(&b1); }
+                        self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                            Ghost(op), Ghost(man0), Ghost(step));
                     }
+                } else {
+                    self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                        Ghost(op), Ghost(man0), Ghost(step));
                 }
             }
 
             Some(kbucket::Entry::Pending(mut entry, old_status)) => {
+                let ghost mid = *entry.0.bucket; // [port, K3, I]
                 if let Some(address) = address {
                     entry.value().insert(address);
+                    proof { entry.0.bucket.lemma_keeps_keys(&mid); } // [port, K3, I]
                 }
                 if old_status != new_status {
                     entry.update(new_status);
                 }
+                // [port, K3, I] the candidate's new status: one segment, `UpdatePendingStatus`
+                self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                    Ghost(self.kbuckets.bucket_view(i as int)), Ghost(man0),
+                    Ghost(snode::Step::UpdatePendingStatus { bucket: i, connected: conn }));
             }
 
             Some(kbucket::Entry::Absent(entry)) => {
+                let ghost mid = *entry.0.bucket; // [port, K3, I]
+                let ghost nostep = snode::Step::DropPending { bucket: i };
                 // Only connected nodes with a known address are newly inserted.
                 if new_status != NodeStatus::Connected {
+                    self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                        Ghost(mid.view_b()), Ghost(man0), Ghost(nostep)); // [port, K3, I]
                     return;
                 }
                 match (address, self.kbucket_inserts) {
                     (None, _) => {
+                        self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                            Ghost(mid.view_b()), Ghost(man0), Ghost(nostep)); // [port, K3, I]
                         self.queued_events
                             .push_back(ToSwarm::GenerateEvent(Event::UnroutablePeer { peer }));
                     }
                     (Some(a), BucketInserts::Manual) => {
+                        self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                            Ghost(mid.view_b()), Ghost(man0), Ghost(nostep)); // [port, K3, I]
                         self.queued_events
                             .push_back(ToSwarm::GenerateEvent(Event::RoutablePeer {
                                 peer,
@@ -2120,22 +2193,41 @@ where
                         let addresses = Addresses::new(a);
                         match entry.insert(addresses.clone(), new_status) {
                             kbucket::InsertResult::Inserted => {
+                                // [port, K3, I] one segment: a server-mode peer joins
+                                proof { mid.lemma_view_len(); }
+                                self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()),
+                                    Ghost(mid.spec_gnow()), Ghost(self.kbuckets.bucket_view(i as int)), Ghost(man0),
+                                    Ghost(snode::Step::Insert { peer: rk, connected: conn }));
+                                let ghost log1 = self.glog@;
+                                let ghost t1 = self.kbuckets;
+                                let ghost v1 = self.node_view();
+                                proof { reveal(table_inv); }
                                 self.bootstrap_on_low_peers();
+                                self.log_maint(Ghost(log1), Ghost(t1), Ghost(v1));
+                                let ghost log2 = self.glog@;
+                                let ghost t2 = self.kbuckets;
+                                let ghost v2 = self.node_view();
+                                proof { reveal(table_inv); }
+                                // [port, K3, I] the event's last field is bound first, so that its lookup can be logged
+                                let bucket_range = self
+                                    .kbuckets
+                                    .bucket(&key)
+                                    .map(|b| b.range())
+                                    .expect("Not kbucket::Entry::SelfEntry.");
+                                self.log_maint(Ghost(log2), Ghost(t2), Ghost(v2));
 
                                 let event = Event::RoutingUpdated {
                                     peer,
                                     is_new_peer: true,
                                     addresses,
                                     old_peer: None,
-                                    bucket_range: self
-                                        .kbuckets
-                                        .bucket(&key)
-                                        .map(|b| b.range())
-                                        .expect("Not kbucket::Entry::SelfEntry."),
+                                    bucket_range,
                                 };
                                 self.queued_events.push_back(ToSwarm::GenerateEvent(event));
                             }
                             kbucket::InsertResult::Full => {
+                                self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()),
+                                    Ghost(mid.spec_gnow()), Ghost(mid.view_b()), Ghost(man0), Ghost(nostep)); // [port, K3, I]
                                 crate::ports::kad::shims::tracing::debug!(
                                     %peer,
                                     "Bucket full. Peer not added to routing table"
@@ -2146,6 +2238,14 @@ where
                                 ));
                             }
                             kbucket::InsertResult::Pending { disconnected } => {
+                                // [port, K3, I] one segment at the insertion's clock reading: the peer becomes the candidate
+                                let ghost cand = self.kbuckets.bucket_view(i as int).pending.unwrap();
+                                self.gnow = Ghost(self.kbuckets.bucket_at(i as int).spec_gnow());
+                                proof { mid.lemma_view_len(); self.kbuckets.bucket_at(i as int).lemma_timeout_pos(); }
+                                self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()),
+                                    Ghost(mid.spec_gnow()), Ghost(self.kbuckets.bucket_view(i as int)), Ghost(man0),
+                                    Ghost(snode::Step::SetPending { peer: rk, connected: cand.connected, deadline: cand.deadline,
+                                        manual: false }));
                                 let address = addresses.first().clone();
                                 self.queued_events.push_back(ToSwarm::GenerateEvent(
                                     Event::PendingRoutablePeer { peer, address },
