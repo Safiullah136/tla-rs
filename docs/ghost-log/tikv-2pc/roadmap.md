@@ -1,9 +1,10 @@
 # The TiKV line: classic two-phase commit, refined through a ghost log
 
-> Started 2026-10-05 on branch `work/tikv-2pc`. The independent model core and its
-> parameterized safety proof now exist; no TiKV implementation port/refinement is claimed.
-> [model-plan.md](model-plan.md) gives the derivation, invariant list, mapping and acceptance
-> gates. [boundary-study.md](boundary-study.md) replaces the earlier premature boundary sign-off.
+> Started 2026-10-05 on branch `work/tikv-2pc`. The independent model and decoded
+> classic command port now exist. The combined refinement proof passes: **307 verified,
+> 0 errors**; native RocksDB conformance also passes. [model-plan.md](model-plan.md) §7 records the implementation,
+> fidelity ledger, exercised evidence and explicit limits. [boundary-study.md](boundary-study.md)
+> retains the shared-state and storage obligations; it is not an unconditional sign-off.
 
 ## 0. Claims and the shape of the artifacts
 
@@ -23,7 +24,7 @@ bridge: port fidelity (diff-1 ledger + differential testing against the pinned o
 [`DistributedTransaction.tla`](https://github.com/pingcap/tla-plus/tree/master/DistributedTransaction)
 (891 lines, TLC, ten invariants, optimistic and pessimistic 2PC and `CheckTxnStatus`) is a
 **source**: we read it for the protocol's actions and invariants, and as supporting evidence, but the
-model under verification is a new Verus spec with a parameterised safety proof we write — the same
+model is an independent Verus spec with a verified parameterised safety proof — the same
 structure as `src/protocol/Raft/` against `raft.tla`, and `src/protocol/Timely/` against the
 authors' Isabelle/TLAPS models. A bounded TLC run of the TLA+ never substitutes for that proof
 (`case-studies/selection.md` §1 criterion 3).
@@ -54,13 +55,13 @@ inside trusted wrappers. Coverage is not TiKV's main path as deployed.
 
 | Phase | Content | Status |
 |---|---|---|
-| T0 | Reachable boundary and mechanism/client contracts | source audit complete; unconditional go withdrawn; implementation boundary obligations remain |
-| T1a | Independent Verus core: primary/secondary separation, timestamp issuance, status authorization, point snapshots, invariant/history proofs | verified; exact scope and evidence in `model-plan.md` §7 |
-| T1b | Full classic-surface model hardening: per-key minima, read-through/scans, response histories, collapse/GC | planned; not covered by T1a's proof |
-| T2 | Semantics-preserving TiKV port with diff-1 ledger | not started; boundary sign-off required |
-| T3 | Ghost instrumentation, alpha/replay, per-path guard proofs | not started |
-| T4 | Client/region/storage composition and original/port fidelity | not started |
-| T5 | Negative controls and in-scope historical replay | seven model negative controls exercised; no upstream regression replay claimed |
+| T0 | Reachable boundary and mechanism/client contracts | source audit complete; client/PD, scheduler/epoch, storage/codec and retained-history obligations have named owners |
+| T1a | Independent Verus core: primary/secondary separation, timestamp issuance, status authorization, point snapshots, invariant/history proofs | extended for the decoded implementation and verified with the entire refinement |
+| T1b | Model hardening: participant minima, neutral locks, read-through, cancellation, retry echoes, collapse | represented; arbitrary background GC and range enumeration remain external/outside the admitted point-read epoch |
+| T2 | Decoded TiKV port with fidelity ledger | implemented; 29 native RocksDB actions / 442 ordered semantic lines match; seven adversarial command histories pass |
+| T3 | Ghost instrumentation, physical representation, source-derived guard proofs | verified in the unfiltered combined root: 307 verified, 0 errors, default resource limit |
+| T4 | Client/region/storage composition and original/port fidelity | linked-certificate safety composition verified; external client/host/recovery premises remain explicit; no native crash proof |
+| T5 | Negative controls and in-scope historical replay | four executable source-guard mutations rejected after their unchanged baselines verified; BTree reference rejected; no mixed-history #16620 replay claim |
 
 ## 3. Sources and pins
 
@@ -70,9 +71,11 @@ inside trusted wrappers. Coverage is not TiKV's main path as deployed.
 | PingCAP `DistributedTransaction.tla` | source revision `8ae629ddf9f5ad8efc763bff93e3e43ce0a3585d` | source only; known modeling gaps recorded in the boundary study |
 | Bug story | 65 `type/bug` + `sig/transaction` issues, ~23 safety-typed by title; #16620 (atomicity, 2024, critical) | `case-studies/selection.md` §3.1, §4.3 |
 
-## 4. Trusted base (expected)
+## 4. Trusted base and claim boundary
 
-The candidate mechanism contracts are enumerated in `boundary-study.md`, including both
-shared lock tables, immutable region snapshots, atomic multi-CF publication and replicated
-recovery. Client preparation/primary-first/status-certificate rules and TSO/retirement policy
-have separate owners. None is discharged by the model-only theorem.
+`model-plan.md` §7 maps each primitive and external obligation to its owner. The formal target
+is the decoded port under explicit contracts, not unmodified native TiKV plus TiDB/PD/RaftKv.
+Both shared lock tables require whole-keyspace producer exclusion and valid snapshots/epochs.
+Client all-prepared/fresh-timestamp rules, initial minima, cancellation, authentic status and
+fenced retries are not server-side checks. CF codecs, atomic application, retained-history
+retirement and replicated recovery are separate obligations. Runtime conformance cannot prove them.

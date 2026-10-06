@@ -3,6 +3,8 @@
 pub mod raftrs;
 /// [D1] The Timely progress-tracking port (docs/ghost-log/timely/roadmap.md).
 pub mod timely;
+/// Classic optimistic TiKV transaction commands and independent-model coupling.
+pub mod tikv;
 /// [A4] raft-rs port -> composition-theorem certificate (verification-only; see file).
 #[path = "raftrs/compose_bridge.rs"]
 pub mod raftrs_compose_bridge;

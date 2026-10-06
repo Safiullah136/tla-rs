@@ -11,11 +11,13 @@ pub proof fn init_safe(c: Config)
 
 /// All logical versions eligible for a successful read are physically installed.
 pub proof fn read_correspondence(c: Config, s: State, r: Read)
-    requires config_ok(c), inv(c, s), readable(s, r), local_latest(s, r),
+    requires config_ok(c), inv(c, s), readable(c, s, r), local_latest(c, s, r),
     ensures latest(c, s, r),
 {
     assert forall|t: int| visible(c, s, r.ts, r.key, t)
         implies s.installed.contains((t, r.key)) by {
+        assert(c.dom().contains(t));
+        assert(c[t].keys.contains(r.key));
         if !s.installed.contains((t, r.key)) {
             assert(owns(s, t, r.key));
             assert(s.lower[t] <= s.commits[t]);
@@ -25,6 +27,32 @@ pub proof fn read_correspondence(c: Config, s: State, r: Read)
     assert forall|t: int| visible(c, s, r.ts, r.key, t)
         implies r.writer != 0 && s.commits[t] <= s.commits[r.writer] by {
         assert(s.installed.contains((t, r.key)));
+    }
+}
+
+/// A retained committed lock is newer than every other logical version on the
+/// key: other committed participants must already be installed, and lock_order
+/// places their commit before this owner's start. No physical installation of
+/// the selected writer and no latest-version guard are needed.
+pub proof fn read_through_correspondence(c: Config, s: State, r: Read)
+    requires config_ok(c), inv(c, s), enabled(c, s, Action::ReadThrough { read: r }),
+    ensures latest(c, s, r),
+{
+    assert(s.commits.dom().contains(r.writer));
+    assert(s.commit_auth[r.writer] == s.commits[r.writer]);
+    assert(s.lower.dom().contains(r.writer));
+    assert(0 < r.writer < s.commits[r.writer]);
+    assert(visible(c, s, r.ts, r.key, r.writer));
+    assert forall|t: int| #[trigger] visible(c, s, r.ts, r.key, t)
+        implies r.writer != 0 && s.commits[t] <= s.commits[r.writer] by {
+        if t != r.writer {
+            assert(c.dom().contains(t));
+            assert(c[t].keys.contains(r.key));
+            assert(s.installed.contains((t, r.key)) || owns(s, t, r.key));
+            assert(!owns(s, t, r.key));
+            assert(s.installed.contains((t, r.key)));
+            assert(s.commits[t] < r.writer);
+        }
     }
 }
 
@@ -47,9 +75,43 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
     assert(wf(c, s));
     let n = apply(c, s, a);
     assert forall|t: int| n.lower.dom().contains(t)
-        implies 0 < t <= n.clock && n.lower[t] > t by {
+        implies 0 < t <= n.clock && n.lower[t] >= c[t].initial_floor && n.lower[t] > t by {
         if s.lower.dom().contains(t) {
-            assert(0 < t <= s.clock && s.lower[t] > t);
+            assert(0 < t <= s.clock && s.lower[t] >= c[t].initial_floor && s.lower[t] > t);
+        }
+    }
+    assert forall|t: int, u: int| n.tickets.dom().contains(t) && n.lower.dom().contains(u)
+        implies n.tickets[t] != u by {
+        match a {
+            Action::IssueCommit { txn, ts } if txn == t => {
+                assert(s.lower.dom().contains(u));
+                assert(u <= s.clock < ts);
+            },
+            Action::Begin { txn } if txn == u => {
+                assert(s.tickets.dom().contains(t));
+                assert(s.tickets[t] <= s.clock < txn);
+            },
+            _ => {
+                assert(s.tickets.dom().contains(t) && s.lower.dom().contains(u));
+                assert(s.tickets[t] != u);
+            },
+        }
+    }
+    assert forall|t: int, u: int| n.tickets.dom().contains(t) && n.tickets.dom().contains(u)
+        && t != u implies n.tickets[t] != n.tickets[u] by {
+        match a {
+            Action::IssueCommit { txn, ts } if txn == t => {
+                assert(s.tickets.dom().contains(u));
+                assert(s.tickets[u] <= s.clock < ts);
+            },
+            Action::IssueCommit { txn, ts } if txn == u => {
+                assert(s.tickets.dom().contains(t));
+                assert(s.tickets[t] <= s.clock < ts);
+            },
+            _ => {
+                assert(s.tickets.dom().contains(t) && s.tickets.dom().contains(u));
+                assert(s.tickets[t] != s.tickets[u]);
+            },
         }
     }
     assert forall|t: int| n.commits.dom().contains(t) implies
@@ -61,6 +123,46 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
             assert(t <= s.clock);
         }
     }
+    assert forall|t: int| n.cancelled.contains(t) implies n.lower.dom().contains(t)
+        && !n.tickets.dom().contains(t) && !n.commits.dom().contains(t) by {
+        match a {
+            Action::Cancel { txn } if txn == t => {
+                assert(pending(s, t));
+                assert(!s.tickets.dom().contains(t));
+            },
+            _ => {
+                assert(s.cancelled.contains(t));
+                assert(s.lower.dom().contains(t));
+                assert(!s.tickets.dom().contains(t) && !s.commits.dom().contains(t));
+            },
+        }
+    }
+    assert forall|t: int| n.commits.dom().contains(t)
+        implies n.installed.contains((t, c[t].primary)) by {
+        if s.commits.dom().contains(t) {
+            assert(s.installed.contains((t, c[t].primary)));
+        } else {
+            assert(a == Action::CommitPrimary { txn: t });
+        }
+    }
+    assert forall|p: (int, int)| n.rollback.contains(p) && p.1 == c[p.0].primary
+        implies n.aborted.contains(p.0) by {
+        if s.rollback.contains(p) {
+            assert(s.aborted.contains(p.0));
+        } else {
+            match a {
+                Action::AbortPrimary { txn } => {
+                    assert(p == (txn, c[txn].primary));
+                },
+                Action::ResolveAbort { txn, key } => {
+                    assert(p == (txn, key));
+                    assert(key == c[txn].primary);
+                    assert(s.aborted.contains(txn));
+                },
+                _ => { assert(false); },
+            }
+        }
+    }
     match a {
         Action::Begin { txn } => {},
         Action::Snapshot { ts } => {},
@@ -70,12 +172,14 @@ pub proof fn step_wf(c: Config, s: State, a: Action)
             assert(all_locked(c, s, txn));
         },
         Action::AbortPrimary { txn } => {},
+        Action::Cancel { txn } => {},
         Action::ResolveCommit { txn, key } => {},
         Action::ResolveAbort { txn, key } => {},
         Action::PushMin { txn, lower } => {},
         Action::ObserveStatus { txn } => {},
         Action::AuthorizeBypass { txn, snapshot } => {},
         Action::ReadKey { read } => {},
+        Action::ReadThrough { read } => {},
         Action::Stutter => {},
     }
 }
@@ -173,13 +277,20 @@ pub proof fn step_reads(c: Config, s: State, a: Action)
                     assert(visible(c, s, r.ts, r.key, u));
                 }
             },
+            Action::ReadThrough { read } if read == r => {
+                read_through_correspondence(c, s, r);
+                assert forall|u: int| #[trigger] visible(c, n, r.ts, r.key, u)
+                    implies r.writer != 0 && n.commits[u] <= n.commits[r.writer] by {
+                    assert(visible(c, s, r.ts, r.key, u));
+                }
+            },
             _ => {
                 assert(s.reads.contains(r));
                 assert(latest(c, s, r));
                 match a {
                     Action::CommitPrimary { txn: t } => {
                         assert(!s.commits.dom().contains(t));
-                        if c[t].keys.contains(r.key) && s.tickets[t] <= r.ts {
+                        if c[t].data_keys.contains(r.key) && s.tickets[t] <= r.ts {
                             assert(s.lower[t] > r.ts);
                             assert(false);
                         }
@@ -197,14 +308,27 @@ pub proof fn step_reads(c: Config, s: State, a: Action)
         }
     }
     assert forall|r: Read, t: int| n.reads.contains(r) && n.tickets.dom().contains(t)
-        && pending(n, t) && c[t].keys.contains(r.key) && n.tickets[t] <= r.ts
+        && pending(n, t) && c[t].data_keys.contains(r.key) && n.tickets[t] <= r.ts
         implies n.lower[t] > r.ts by {
         match a {
             Action::ReadKey { read } if read == r => {
                 assert(pending(s, t));
+                assert(c.dom().contains(t));
+                assert(c[t].keys.contains(r.key));
                 assert(all_locked(c, s, t));
                 assert(owns(s, t, r.key));
                 assert(t < s.tickets[t]);
+            },
+            Action::ReadThrough { read } if read == r => {
+                assert(pending(s, t));
+                assert(c.dom().contains(t));
+                assert(c[t].keys.contains(r.key));
+                assert(all_locked(c, s, t));
+                assert(owns(s, t, r.key));
+                assert(owns(s, r.writer, r.key));
+                assert(t == r.writer);
+                assert(s.commits.dom().contains(r.writer));
+                assert(false);
             },
             Action::IssueCommit { txn, ts } if txn == t => {
                 assert(s.reads.contains(r));
@@ -269,6 +393,7 @@ pub proof fn step_monotone(c: Config, s: State, a: Action)
     ensures
         s.commits.submap_of(apply(c, s, a).commits),
         s.aborted.subset_of(apply(c, s, a).aborted),
+        s.cancelled.subset_of(apply(c, s, a).cancelled),
         s.installed.subset_of(apply(c, s, a).installed),
         s.rollback.subset_of(apply(c, s, a).rollback),
         s.reads.subset_of(apply(c, s, a).reads),
@@ -279,9 +404,11 @@ pub proof fn atomicity(c: Config, s: State, t: int, k: int)
     requires config_ok(c), inv(c, s),
     ensures
         s.commits.dom().contains(t) ==> !s.aborted.contains(t),
+        s.commits.dom().contains(t) ==> !s.cancelled.contains(t),
         s.installed.contains((t, k)) ==> s.commits.dom().contains(t)
             && !s.rollback.contains((t, k)) && !owns(s, t, k),
         s.aborted.contains(t) ==> !s.installed.contains((t, k)),
+        s.cancelled.contains(t) ==> !s.installed.contains((t, k)),
         s.commits.dom().contains(t) && c[t].keys.contains(k) ==>
             s.installed.contains((t, k)) || owns(s, t, k),
 {}
@@ -290,6 +417,7 @@ pub proof fn theorem_no_reversal(c: Config, states: Seq<State>, actions: Seq<Act
     requires config_ok(c), behavior(c, states, actions), 0 <= i <= j < states.len(),
     ensures states[i].commits.submap_of(states[j].commits),
         states[i].aborted.subset_of(states[j].aborted),
+        states[i].cancelled.subset_of(states[j].cancelled),
         states[i].reads.subset_of(states[j].reads),
     decreases j - i,
 {
@@ -313,9 +441,13 @@ pub proof fn repeatable_snapshot(c: Config, s: State, a: Read, b: Read)
 {
     assert(latest(c, s, a) && latest(c, s, b));
     if a.writer != 0 {
+        assert(c.dom().contains(a.writer));
+        assert(c[a.writer].keys.contains(a.key));
         assert(visible(c, s, b.ts, b.key, a.writer));
     }
     if b.writer != 0 {
+        assert(c.dom().contains(b.writer));
+        assert(c[b.writer].keys.contains(b.key));
         assert(visible(c, s, a.ts, a.key, b.writer));
     }
     if a.writer != b.writer {

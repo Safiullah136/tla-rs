@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Verify the independent 2PC model, its unbounded proofs and reachable witnesses.
-# This does not build/verify TiKV or a port. VERUS selects the installed verifier.
+# Verify the independent model, decoded source port, coupling and history theorem.
+# Native TiKV/codec fidelity is exercised separately by the comparison runner.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERUS="${VERUS:-verus}"
-exec "$VERUS" --triggers-mode silent "$@" "$ROOT/scripts/bench/tikv-2pc/verify.rs"
+exec "$VERUS" --triggers-mode silent "$@" "$ROOT/scripts/bench/tikv-2pc/refinement.rs"

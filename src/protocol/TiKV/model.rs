@@ -9,12 +9,17 @@ verus! {
 pub struct Intent {
     pub primary: int,
     pub keys: Set<int>,
+    /// Participants carrying Put/Delete/Insert, excluding neutral Lock mutations.
+    pub data_keys: Set<int>,
+    /// Immutable client aggregate of the participants' initial commit minima.
+    pub initial_floor: int,
 }
 
 pub type Config = Map<int, Intent>;
 
 pub open spec fn config_ok(c: Config) -> bool {
     forall|t: int| c.dom().contains(t) ==> t > 0 && c[t].keys.contains(c[t].primary)
+        && c[t].data_keys.subset_of(c[t].keys) && c[t].initial_floor > t
 }
 
 pub struct Read {
@@ -26,7 +31,7 @@ pub struct Read {
 
 pub struct State {
     pub clock: int,
-    /// Issued transactions and their primary's monotone commit lower bound.
+    /// Aggregate initial floor, raised monotonically by primary min-ts pushes.
     pub lower: Map<int, int>,
     pub snapshots: Set<int>,
     pub locks: Map<int, int>,
@@ -34,6 +39,9 @@ pub struct State {
     pub tickets: Map<int, int>,
     pub commits: Map<int, int>,
     pub aborted: Set<int>,
+    /// Irrevocable client cancellation before any commit request is issued.
+    /// This permits secondary cleanup without inventing a primary observation.
+    pub cancelled: Set<int>,
     /// Append-only sent status evidence, independently replayable by resolvers.
     pub commit_auth: Map<int, int>,
     pub abort_auth: Set<int>,
@@ -51,12 +59,15 @@ pub enum Action {
     IssueCommit { txn: int, ts: int },
     CommitPrimary { txn: int },
     AbortPrimary { txn: int },
+    Cancel { txn: int },
     ResolveCommit { txn: int, key: int },
     ResolveAbort { txn: int, key: int },
     PushMin { txn: int, lower: int },
     ObserveStatus { txn: int },
     AuthorizeBypass { txn: int, snapshot: int },
     ReadKey { read: Read },
+    /// An authenticated committed lock supplies data before secondary installation.
+    ReadThrough { read: Read },
     /// Retries with no new effect, loss, and errors without durable effects.
     Stutter,
 }
@@ -64,7 +75,7 @@ pub enum Action {
 pub open spec fn initial() -> State {
     State {
         clock: 0, lower: Map::empty(), snapshots: Set::empty(), locks: Map::empty(),
-        tickets: Map::empty(), commits: Map::empty(), aborted: Set::empty(),
+        tickets: Map::empty(), commits: Map::empty(), aborted: Set::empty(), cancelled: Set::empty(),
         installed: Set::empty(), rollback: Set::empty(), reads: Set::empty(),
         commit_auth: Map::empty(), abort_auth: Set::empty(), bypass: Set::empty(),
     }
@@ -84,7 +95,7 @@ pub open spec fn all_locked(c: Config, s: State, t: int) -> bool {
 
 /// A logical version exists as soon as its primary commits.
 pub open spec fn visible(c: Config, s: State, r: int, k: int, t: int) -> bool {
-    s.commits.dom().contains(t) && c[t].keys.contains(k) && s.commits[t] <= r
+    s.commits.dom().contains(t) && c[t].data_keys.contains(k) && s.commits[t] <= r
 }
 
 pub open spec fn latest(c: Config, s: State, r: Read) -> bool {
@@ -94,17 +105,20 @@ pub open spec fn latest(c: Config, s: State, r: Read) -> bool {
 }
 
 /// The executable reader searches installed CF_WRITE versions, not a global oracle.
-pub open spec fn local_latest(s: State, r: Read) -> bool {
+pub open spec fn local_latest(c: Config, s: State, r: Read) -> bool {
     &&& (r.writer == 0 || (s.installed.contains((r.writer, r.key))
+        && c[r.writer].data_keys.contains(r.key)
         && s.commits.dom().contains(r.writer) && s.commits[r.writer] <= r.ts))
-    &&& forall|t: int| s.installed.contains((t, r.key)) && s.commits[t] <= r.ts ==>
+    &&& forall|t: int| s.installed.contains((t, r.key))
+        && c[t].data_keys.contains(r.key) && s.commits[t] <= r.ts ==>
         r.writer != 0 && s.commits[t] <= s.commits[r.writer]
 }
 
-/// Bypassing a lock needs an authentic primary status/min-ts certificate.
-/// Its transport/provenance is a composition obligation, not trusted server logic.
-pub open spec fn readable(s: State, r: Read) -> bool {
+/// Neutral locks do not hide data. A local min-ts check or authentic primary
+/// evidence can justify the logical bound bypass; coupling proves its provenance.
+pub open spec fn readable(c: Config, s: State, r: Read) -> bool {
     !s.locks.dom().contains(r.key) || s.locks[r.key] > r.ts
+        || !c[s.locks[r.key]].data_keys.contains(r.key) || s.lower[s.locks[r.key]] > r.ts
         || s.abort_auth.contains(s.locks[r.key]) || s.bypass.contains((s.locks[r.key], r.ts))
 }
 
@@ -117,11 +131,16 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
             &&& c[t].keys.contains(k)
             &&& !s.locks.dom().contains(k)
             &&& !s.installed.contains((t, k))
-            &&& !s.rollback.contains((t, k))
+            &&& (!s.rollback.contains((t, k))
+                || ((s.aborted.contains(t) || s.cancelled.contains(t)) && k != c[t].primary))
             &&& forall|u: int| s.installed.contains((u, k)) ==> s.commits[u] < t
         },
         Action::IssueCommit { txn: t, ts } => {
             &&& pending(s, t)
+            &&& !s.cancelled.contains(t)
+            // Only a permanently min-fenced attempt may be replaced. A still
+            // valid or uncertain request must retain its original ticket.
+            &&& (!s.tickets.dom().contains(t) || s.tickets[t] < s.lower[t])
             &&& all_locked(c, s, t)
             &&& ts > s.clock
             &&& ts >= s.lower[t]
@@ -131,10 +150,12 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
             && s.tickets[t] >= s.lower[t],
         Action::AbortPrimary { txn: t } => s.lower.dom().contains(t)
             && !s.commits.dom().contains(t),
+        Action::Cancel { txn: t } => pending(s, t) && !s.tickets.dom().contains(t),
         Action::ResolveCommit { txn: t, key: k } => s.commit_auth.dom().contains(t)
             && c[t].keys.contains(k) && owns(s, t, k),
-        Action::ResolveAbort { txn: t, key: k } => s.abort_auth.contains(t)
-            && c[t].keys.contains(k),
+        Action::ResolveAbort { txn: t, key: k } =>
+            (s.abort_auth.contains(t) || s.cancelled.contains(t))
+                && c[t].keys.contains(k) && (k != c[t].primary || s.aborted.contains(t)),
         Action::PushMin { txn: t, lower } => pending(s, t)
             && owns(s, t, c[t].primary) && lower >= s.lower[t],
         Action::ObserveStatus { txn: t } => s.lower.dom().contains(t),
@@ -144,7 +165,10 @@ pub open spec fn enabled(c: Config, s: State, a: Action) -> bool {
                 || (s.commit_auth.dom().contains(t) && s.commit_auth[t] > r)
                 || (pending(s, t) && owns(s, t, c[t].primary) && s.lower[t] > r)),
         Action::ReadKey { read } => s.snapshots.contains(read.ts)
-            && readable(s, read) && local_latest(s, read),
+            && readable(c, s, read) && local_latest(c, s, read),
+        Action::ReadThrough { read } => s.snapshots.contains(read.ts)
+            && owns(s, read.writer, read.key) && s.commit_auth.dom().contains(read.writer)
+            && c[read.writer].data_keys.contains(read.key) && s.commit_auth[read.writer] <= read.ts,
         Action::Stutter => true,
     }
 }
@@ -157,7 +181,7 @@ pub open spec fn unlock(s: State, t: int, k: int) -> Map<int, int> {
 pub open spec fn apply(c: Config, s: State, a: Action) -> State {
     match a {
         Action::Begin { txn: t } => State { clock: t,
-            lower: s.lower.insert(t, t + 1), snapshots: s.snapshots.insert(t), ..s },
+            lower: s.lower.insert(t, c[t].initial_floor), snapshots: s.snapshots.insert(t), ..s },
         Action::Snapshot { ts } => State { clock: ts, snapshots: s.snapshots.insert(ts), ..s },
         Action::Prewrite { txn: t, key: k } => State { locks: s.locks.insert(k, t), ..s },
         Action::IssueCommit { txn: t, ts } => State { clock: ts, tickets: s.tickets.insert(t, ts), ..s },
@@ -168,6 +192,7 @@ pub open spec fn apply(c: Config, s: State, a: Action) -> State {
         Action::AbortPrimary { txn: t } => State {
             aborted: s.aborted.insert(t), locks: unlock(s, t, c[t].primary),
             rollback: s.rollback.insert((t, c[t].primary)), ..s },
+        Action::Cancel { txn: t } => State { cancelled: s.cancelled.insert(t), ..s },
         Action::ResolveCommit { txn: t, key: k } => State {
             locks: s.locks.remove(k), installed: s.installed.insert((t, k)), ..s },
         Action::ResolveAbort { txn: t, key: k } => State {
@@ -183,6 +208,7 @@ pub open spec fn apply(c: Config, s: State, a: Action) -> State {
         Action::AuthorizeBypass { txn: t, snapshot: r } =>
             State { bypass: s.bypass.insert((t, r)), ..s },
         Action::ReadKey { read } => State { reads: s.reads.insert(read), ..s },
+        Action::ReadThrough { read } => State { reads: s.reads.insert(read), ..s },
         Action::Stutter => s,
     }
 }
@@ -194,22 +220,34 @@ pub open spec fn step(c: Config, s: State, n: State, a: Action) -> bool {
 pub open spec fn wf(c: Config, s: State) -> bool {
     &&& s.clock >= 0
     &&& s.lower.dom().subset_of(c.dom())
-    &&& forall|t: int| #[trigger] s.lower.dom().contains(t) ==> 0 < t <= s.clock && s.lower[t] > t
+    &&& forall|t: int| #[trigger] s.lower.dom().contains(t) ==>
+        0 < t <= s.clock && s.lower[t] >= c[t].initial_floor && s.lower[t] > t
     &&& forall|r: int| #[trigger] s.snapshots.contains(r) ==> 0 < r <= s.clock
     &&& forall|t: int| #[trigger] s.tickets.dom().contains(t) ==>
         s.lower.dom().contains(t) && t < s.tickets[t] <= s.clock
+    &&& forall|t: int, u: int| s.tickets.dom().contains(t) && s.lower.dom().contains(u) ==>
+        s.tickets[t] != u
+    &&& forall|t: int, u: int| s.tickets.dom().contains(t) && s.tickets.dom().contains(u)
+        && t != u ==> s.tickets[t] != s.tickets[u]
     &&& forall|t: int| #[trigger] s.commits.dom().contains(t) ==>
         s.tickets.dom().contains(t) && s.commits[t] == s.tickets[t]
             && s.commits[t] >= s.lower[t] && !s.aborted.contains(t)
+            && s.installed.contains((t, c[t].primary))
     &&& forall|t: int| #[trigger] s.aborted.contains(t) ==> s.lower.dom().contains(t)
         && s.rollback.contains((t, c[t].primary))
+    &&& forall|t: int| #[trigger] s.cancelled.contains(t) ==> s.lower.dom().contains(t)
+        && !s.tickets.dom().contains(t) && !s.commits.dom().contains(t)
     &&& forall|p: (int, int)| #[trigger] s.installed.contains(p) ==>
         s.commits.dom().contains(p.0) && c[p.0].keys.contains(p.1)
     &&& forall|p: (int, int)| #[trigger] s.rollback.contains(p) ==>
-        s.aborted.contains(p.0) && c[p.0].keys.contains(p.1)
+        (s.aborted.contains(p.0) || s.cancelled.contains(p.0)) && c[p.0].keys.contains(p.1)
+            && (p.1 == c[p.0].primary ==> s.aborted.contains(p.0))
     &&& forall|k: int| #[trigger] s.locks.dom().contains(k) ==>
         s.lower.dom().contains(s.locks[k]) && c[s.locks[k]].keys.contains(k)
-            && !s.installed.contains((s.locks[k], k)) && !s.rollback.contains((s.locks[k], k))
+            && !s.installed.contains((s.locks[k], k))
+            && (!s.rollback.contains((s.locks[k], k))
+                || ((s.aborted.contains(s.locks[k]) || s.cancelled.contains(s.locks[k]))
+                    && k != c[s.locks[k]].primary))
 }
 
 /// These are invariants to prove, never action guards.
@@ -238,7 +276,7 @@ pub open spec fn snapshot_safe(c: Config, s: State) -> bool {
 /// push or an abort. Future requests get a timestamp greater than the snapshot.
 pub open spec fn read_fences(c: Config, s: State) -> bool {
     forall|r: Read, t: int| s.reads.contains(r) && s.tickets.dom().contains(t)
-        && pending(s, t) && c[t].keys.contains(r.key) && s.tickets[t] <= r.ts ==>
+        && pending(s, t) && c[t].data_keys.contains(r.key) && s.tickets[t] <= r.ts ==>
         s.lower[t] > r.ts
 }
 

@@ -80,7 +80,7 @@ proof or a justification to undo a committed decision.
 | I7 | First-committer-wins: two committed transactions with a common write key do not have overlapping start-to-commit intervals | write conflict check plus retained locks and I5; not merely per-key mutual exclusion |
 | I8 | A successful snapshot read returns the newest logically committed version at or before its snapshot, or absence; uncommitted values never leak | physical/logical version correspondence; unresolved locks block or a justified min-ts/status certificate permits bypass |
 | I9 | Earlier successful reads stay correct after subsequent commits/resolutions; same snapshot gives one consistent database cut | TSO ordering; commit requests issued after all prepares; retained lock protects any delayed commit at/before snapshot; min-ts pushes reject stale requests |
-| I10 | Successful commit/abort/status replies agree with durable outcome and cannot be contradicted by a later reply | response provenance; do not classify transport/storage errors as rollback; durable-before-success rule |
+| I10 | Outcome-bearing status replies agree with the applied primary decision; lost replies do not undo application | distinguish authentic status from Commit's request-timestamp echo; bind resolver/read authority to actual primary records |
 
 Prove `Init ⇒ Inv`, each `Inv ∧ Action ⇒ Inv'`, `Inv ⇒ safety`, and induction over arbitrary
 finite prefixes. I2 alone is **not** transaction atomicity; I4/I5 and the read theorem are essential.
@@ -157,83 +157,170 @@ write/write conflict; two-key snapshot across lazy resolution; read-only write s
 after some keys staged; storage apply with a lost response. Use proof witnesses for the abstract
 model and real original/port execution for fidelity. Neither substitutes for the other.
 
-## 7. Executed: independent core, not TiKV refinement
+## 7. Decoded implementation and exercised fidelity
 
-Implemented in `src/protocol/TiKV/{model,safety}.rs`, registered in `src/protocol/mod.rs`.
-`scripts/bench/tikv-2pc/witnesses.rs` exercises the actual spec functions from reachable initial
-states. No `src/ports/tikv` or code-coupling certificate exists yet.
+`src/protocol/TiKV/{model,safety}.rs` remains an independent atomic protocol, not an encoding
+of TiKV function calls. `src/ports/tikv` now contains executable classic actions, command loops,
+SI point reads, a physical representation, source-derived certificates and ghost-log composition.
+The crate registers both. The combined proof passes: **307 verified, 0 errors**, under the
+primitive, client and host contracts below. Native conformance is separate fidelity evidence,
+not a proof of the unmodified native system.
 
-The core has thirteen action variants: Begin, Snapshot, Prewrite, IssueCommit, CommitPrimary,
-AbortPrimary, ResolveCommit, ResolveAbort, PushMin, ObserveStatus, AuthorizeBypass, ReadKey,
-and Stutter. ObserveStatus distinguishes committed, aborted and undecided primary outcomes.
-The model uses separate sent `commit_auth`, `abort_auth` and per-snapshot `bypass` evidence;
-secondary transitions consume it instead of reading a remote primary by fiat. Evidence is
-append-only/replayable and its soundness is an invariant proved from its production rules.
-`IssueCommit` models the client's all-prepared/fresh-timestamp rule, not a check in TiKV's
-server Commit handler. Primary application can be delayed independently.
+The model now separates data-changing keys from value-neutral Lock mutations, supports
+committed-lock read-through without physical installation, and permits irreversible client
+cancellation before commit issuance. A transaction's immutable `initial_floor` bounds all
+participant-supplied initial minima; primary pushes raise the logical aggregate. Raw zero
+minima remain zero in physical locks. A ticket below a raised primary minimum can be replaced
+while older requests remain in flight. The refinement admits the older primary-last batch:
+its primary rejects the fenced timestamp and the whole batch is discarded. A reachable
+min-push/reticket witness failed under the former exact-current-ticket batch contract and
+passes under this admission rule. An ambiguous successful commit cannot be retimestamped by
+trusting an echoed request timestamp. Logical rollback history survives physical collapse
+and delayed secondary re-preparation.
 
-Proved:
-- `init_safe`, `step_safe`, `theorem_safety`: the invariant at every prefix of every admitted
-  execution, over arbitrary integer keys, positive timestamps and transaction sets.
-- `atomicity`: exclusive primary decision, secondary-to-primary agreement, no committed
-  key for an aborted transaction, and committed-or-still-locked coverage for every participant.
-- `write_conflict_free`: conflicting committed transactions have nonoverlapping start/commit
-  intervals; lock exclusion alone would not establish this.
-- `read_correspondence`, `snapshot_safe`, `read_fences`: normal successful reads select the
-  latest **logical** version, despite lazy physical installation; a future delayed primary
-  commit cannot invalidate a recorded observation.
-- `theorem_no_reversal`: primary outcomes and observations persist across arbitrary later
-  prefixes. `repeatable_snapshot`: two completed reads of one key at one snapshot select
-  the same writer.
+### Source/port fidelity ledger
 
-**Exact abstraction limits (T1b remains necessary).** Values are writer identities; absence is
-writer zero. No concrete CF_DEFAULT/short-value/encoding proof is supplied. Per-key records and
-rollback evidence are retained logical history, not a claim that physical records never GC or
-collapse. Each transaction starts with a logical lower bound `start_ts+1`, later pushable at
-its primary; arbitrary independently supplied per-key initial minima are not yet represented.
-Ordinary TTL/heartbeat/error/retry effects without durable model changes may stutter; the model
-does not verify their response contents or real-time guards. Snapshots use finite globally
-issued timestamps. Reads cover installed versions after resolution, later-lock starts and
-sound abort/min-ts/commit-above-snapshot bypass, not committed-lock read-through, local-min
-bypass, lock-only mutations, range enumeration, own-prewrite reads, or special read modes.
-The last issued primary ticket is retained; superseded commit attempts and their delayed reply
-provenance require an explicit request/response history before a full-API refinement claim.
-There are no crashes, staging buffers, GC retirement or physical rollback-overlap actions in
-this core. These are enumerated model-hardening/coupling obligations, not dropped final goals.
+All source paths are relative to the pinned checkout. The port uses decoded `u64` identities
+for opaque keys/values; it does not prove the byte codec. Source control flow and write order
+are retained within this decoded boundary.
 
-The model's certificate-production rules are protocol rules proved inside this model; the
-claim that a real TiDB/client emits only those requests is **not proved**. In particular the
-server does not authenticate user-supplied resolver/bypass lists. No invariant assumes a safe
-post-state, and the proof has no `assume`, trusted proof body or bounded transaction count.
+| Pinned source | Port | Preserved decisions and effects |
+|---|---|---|
+| `storage/txn/actions/prewrite.rs` | `prewrite.rs` | Put/Delete/Lock/Insert/CheckNotExists; duplicate early return; conflict/rollback checks; deferred assertion observations; old values; short/default value distinction; raw min-ts and LastChange metadata |
+| `actions/commit.rs`, `actions/common.rs` | `decision.rs`, `reader.rs` | pending-lock precedence; min-ts rejection; CF_WRITE before unlock; missing-lock record search; duplicate success keeps the original record even for a different requested timestamp |
+| `actions/cleanup.rs`, `actions/check_txn_status.rs` | `decision.rs` | physical-time TTL; primary verification; protected primary rollback; long-data deletion; snapshot rollback collapse; preserve other owners; zero-min and MAX caller branches |
+| `commands/prewrite.rs` | `commands.rs` | ordered mutation loop; collected lock errors; deferred assertion precedence; immediate other errors; exact old-value map; committed-retry clear; classic response minimum zero |
+| `commands/commit.rs`, `commands/rollback.rs`, `commands/cleanup.rs`, `commands/check_txn_status.rs` | `commands.rs` | command timestamp validation; shared CM effects independent of discard; whole-batch publication; release/cache/reply fields distinct from authenticated primary outcome |
+| `commands/resolve_lock{,_lite}.rs` | `commands.rs` | heterogeneous transaction IDs/status slots; processed prefix; continuation; size-cut branch at source threshold 32768; errors discard the whole staged batch |
+| `mvcc/reader/{reader,point_getter}.rs`, `txn_types::Lock::check_ts_conflict` | `reader.rs` | lock check before access; bypass/access distinction; load-commit-ts disables read-through; newest eligible Put/Delete; neutral records; LastChange shortcut; GC-fence checks; missing-default error |
+| `mvcc/txn.rs`, native engine/CM primitives | `storage.rs` | literal append-only modifications and atomic publication; finite shared fetch-max and MAX no-op; no trusted protocol transition or safety postcondition |
 
-Verification exercised on 2026-10-05:
+Commit uses an equivalent unguarded `if let` instead of a guarded match: with the pinned
+verifier, the guarded form failed to close mutable-reference postconditions even when
+the current-state frame assertions passed. Handler calls, rejection conditions and CF
+append order are unchanged; both the leaf proof and native conformance exercise the rewrite.
+
+The executable CF adapter supplies successful primitive reads and atomic application; it
+does not inject native engine I/O failures. Definite nonapplication versus possibly-applied
+failure remains an external host/storage obligation. An ambiguous timeout cannot be encoded
+as Discard, and the runtime loss history drops only the reply after actual application.
+
+The command-range optimization receives the decoded, source-sorted request and an engine
+empty-range fact covering the entire first-to-last-key range, including gaps; a request's
+`skip_constraint_check` bit alone is insufficient. Resolve byte-cut evidence is the native
+codec's measured cumulative write sizes, not a guessed cost for scalar identities. Codec
+ordering/size calculations and native range acquisition remain explicit adapter obligations.
+
+### Coupling and composition interfaces
+
+`representation.rs` relates literal lock/write/default CF maps to fixed intent and model
+history. It retains every installed version and LastChange target in the admitted epoch,
+binds payloads and lower bounds, and derives protected primary fences after rollback collapse.
+Background GC/retirement is not implemented by this port: crossing an epoch requires an
+external retirement/recovery argument. An arbitrary post-GC image does not satisfy this relation.
+
+`ghost_log.rs` projects actual CF edits and observations. Stage is not Apply, Discard cannot
+undo an applied record, and Close checks an independently justified model path rather than
+calling `model::apply` to invent the physical endpoint. `framing.rs` supplies disjoint-key
+frames. The batch proofs reorder a same-region secondary-first commit to a ghost primary-first
+path only after proving that the physical/raw projections commute.
+
+`certified.rs` calls the real command loops, derives a `certificate::Closed`, then applies
+exactly the command's accepted batch. It does not require the desired model action to be
+enabled as a caller premise. `certificate::implementation_safety` composes linked certified
+segments from the initial image; `append_closed` constructs the corresponding canonical log.
+The log orders linearization segments, not raw RPC arrival times. The composition interface
+requires full before/after adjacency of the supplied certificates. This is not a proof that
+arbitrary asynchronous native scheduler traces admit that linearization. Same-key snapshot
+exclusion and absence of unlogged writers remain necessary host obligations; the native
+runtime comparison does not establish that host theorem.
+
+Explicit external owners:
+
+- **TiDB/client and PD:** immutable intent/primary; fresh ordered finite timestamps; all
+  participants prepared before a commit ticket; aggregate initial minima; irreversible
+  cancellation; fenced retry discipline; genuine applied-primary resolver/bypass evidence.
+  `client.rs` names these inputs; it is not a port or proof of TiDB/PD.
+- **Scheduler/region host:** relevant CM and peer pessimistic tables empty initially and
+  preserved by excluding every conflicting producer, including outstanding nonclassic/raw
+  work; epoch/term/snapshot validity; local latch exclusion; no unlogged effects.
+- **Storage/codec:** exact decoded CF observations, native byte ordering/metadata decoding,
+  atomic multi-CF publication, apply-before-success, and replicated recovery. The in-memory
+  executable adapter and Rocks reference do not prove crashes, fsync, RaftKv or garbage collection.
+
+Finite-timestamp SI point Get is included; MAX/latest, read-committed, stale/follower,
+coprocessor/range enumeration and arbitrary access/bypass lists are not covered. There is no
+claim about serializability, liveness, mixed async history or all of deployed TiKV.
+
+### Executed runtime evidence
+
+Using the pinned upstream algorithms and **TiKV's RocksDB TestEngineBuilder**, not an
+emulation of those algorithms:
 
 ```sh
-VERUS=/home/users/shuai/.local/verus/current/verus scripts/verify_tikv_2pc.sh
-# Verus 0.2026.08.30.b432e82, rustc toolchain 1.97.1
-# verification results:: 19 verified, 0 errors
+CMAKE=/usr/bin/cmake CXXFLAGS='-include cstdint' \
+  VERUS=/home/users/shuai/.local/verus/current/verus \
+  bash scripts/bench/tikv-2pc/compare.sh --out /tmp/tikv-rocks-conformance -- --offline
+# PASS: 29 actions, 442 ordered semantic lines identical
 ```
 
-The 19 are fourteen core proof functions plus a proof-step helper and four reachable-history
-witnesses: lazy secondaries/delayed commit/partial preparation, min-ts push with stale commit
-and stable earlier read, rollback before late prewrite, and concurrent write conflict before
-and after unlock. Verification executes the proof surface; it is not a TiKV runtime smoke run.
+Equality covers exact decoded fields/replies, modification append order, before/after
+applied images and read-through without application. Native raw bytes are retained in the
+capture but are **not** compared to a proved port codec. The header identifies
+`engine=upstream-rocksdb durability=applied-engine`; this is not a crash-durability result.
+The earlier BTree reference was rejected: BTreeEngine ignores prefix seek, whereas PointGetter
+relies on it and can otherwise cross to the next user key. This was a reference-harness
+incompatibility, not a reproduced production TiKV bug.
 
-Seven throwaway mutations were run against **the core induction proofs without witnesses**:
-remove rollback fence, write-conflict check, all-prepared condition, primary min-ts check,
-secondary authorization, read-lock check, or fresh timestamp issuance. Every variant reached
-verification and failed one or two proof obligations (no parse/type failure counted). The
-temporary copies were removed. These controls show the safety proof depends on the guards;
-they do not identify a bug in unmodified TiKV. No TLC, upstream TiKV build, differential test
-or #16620 replay was run.
+```sh
+verus --no-verify --compile scripts/bench/tikv-2pc/commands.rs -o /tmp/tikv-commands-smoke
+/tmp/tikv-commands-smoke
+# PASS 7 adversarial command histories through actual decoded handlers/application
+```
 
-**Next acceptance gate:** T1b, using the precise discrepancies above and `boundary-study.md`.
-In parallel with that design work, the eventual port requires a noninterference contract for
-both shared tables and explicit ownership of the client/TSO/storage premises. The historical
-#16620 collision involves an older async write and is outside this globally fresh all-classic
-core; broadening that history precedes claiming its replay.
+These exercise partial-prewrite discard with surviving shared CM updates; assertion/error
+precedence, old values and committed retry; primary-last atomic application and divergent retry
+echo; a pushed primary minimum rejecting an earlier staged secondary; cancellation/long-data
+cleanup/protected primary rollback; heterogeneous resolution plus zero-min/MAX/TTL branches;
+and a lost primary reply recovered by actual status, with Delete read-through and lazy installation.
+The runtime driver erases proof arguments and does not establish client-trace admissibility.
 
-Crate integration also passed with
-`verus --crate-type=lib --no-verify --triggers-mode silent src/lib.rs` using the same verifier.
-It emitted warnings in the existing Raft/Timely code. This is a type/integration check,
-**not** full-crate proof verification.
+The pinned native `storage::txn::actions::commit::tests::test_commit_ok` also passed (one test,
+670 filtered) using `cargo +nightly-2026-01-30 test --locked -p tikv --lib ... -- --exact --nocapture`.
+The GCC14 native build required `CXXFLAGS='-include cstdint'`; system CMake 3.31.6 was selected
+because CMake 4 rejects an older dependency's compatibility level. No upstream source was changed.
+
+Root-crate integration passed with `verus --crate-type=lib --no-verify --triggers-mode silent
+src/lib.rs`, with existing Raft/Timely warnings. The TiKV module explicitly selects modern
+`final(...)` mutable-reference contracts instead of inheriting the parent crate's legacy mode.
+This is a type/integration check, **not** full-crate proof verification.
+
+```sh
+VERUS=/home/users/shuai/.local/verus/current/verus \
+  python3 scripts/bench/tikv-2pc/negative.py
+# PASS 4 source guard controls; temporary copies removed
+```
+
+Each unchanged leaf module verified first. Disabling the executable rollback fence,
+newer-version conflict check, commit minimum, or SI lock rejection then produced a semantic
+proof failure. Parse/type errors and resource exhaustion do not count. These synthetic
+controls are not bugs in the unmodified pin. The comparator also rejects the obsolete BTree
+capture before semantic comparison.
+
+### Executed proof verification
+
+```sh
+VERUS=/home/users/shuai/.local/verus/current/verus \
+  bash scripts/verify_tikv_2pc.sh --multiple-errors 4
+# verification results:: 307 verified, 0 errors
+```
+
+The entrypoint targets `refinement.rs`: all TiKV model, executable port, coupling,
+composition and witness modules, with no `--verify-*` filter and the default resource limit.
+Verifier: `0.2026.08.30.b432e82`, Rust toolchain `1.97.1`. The remaining proof-resource
+failures were resolved by isolating recursive source folds and quantified image predicates,
+not by strengthening admission contracts or increasing the global resource limit.
+
+The earlier 19-proof model-only result and seven model-only guard mutations are historical
+evidence, not the current implementation theorem. No #16620 mixed-history replay is claimed.
+

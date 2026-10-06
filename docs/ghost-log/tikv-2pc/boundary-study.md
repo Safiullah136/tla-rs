@@ -2,20 +2,20 @@
 
 Reference: TiKV `v8.5.8`, `a1fdd6a59bb9c8a282c15677e1894501a52425cf`, pinned in
 `third_party/tikv.lock`. Paths/line numbers below refer to that checkout. Revised 2026-10-05.
-This is source evidence, not an upstream execution or a code-refinement proof.
+This file records source evidence. Subsequent decoded-port/native RocksDB execution and
+refinement status are recorded separately in `model-plan.md` §7.
 
 ## Verdict and correction
 
 **The earlier unconditional “write path clean” sign-off is withdrawn.** Name-only callbacks
 and absence of a `lock_table` identifier in an action do not establish boundary closure.
 
-**Proceed with the independent Verus model, retaining both atomic commit and snapshot isolation.
-Do not sign off the implementation port yet.** It needs explicit client, shared-state
-noninterference, snapshot/epoch and region-application contracts. In particular, the reachable
-path is NOT literally free of shared-state reads even with the two pessimistic options disabled.
-Under the selection study's literal no-shared-state criterion, that gate has failed; an
-end-to-end proof needs the more precise contracts below, not a silent narrowing to write safety.
-The model proof does not discharge these contracts.
+**The decoded port proceeds under explicit client, shared-state noninterference,
+snapshot/epoch and region-application contracts; there is no unconditional native sign-off.**
+The reachable path is NOT literally free of shared-state reads even with the two pessimistic
+options disabled. Under the selection study's literal no-shared-state criterion, that gate
+failed. The port's conditional boundary names these owners rather than silently dropping SI.
+Neither the independent model nor decoded-source proof discharges native host/client contracts.
 
 ## 1. Two lock tables, not one
 
@@ -140,12 +140,15 @@ not automatically a proof of this TiKV storage integration.
   Flush/pipelined DML, excluded lock RPCs, flashback/import/raw writes to the modeled keyspace.
   `use_async_commit=true` with empty secondaries is still async. `enable-async-apply-prewrite`
   is a response timing option, not an async-commit disable switch.
-- Require caller `skip_constraint_check=false`. Separately prove TiKV's empty-CF_WRITE-range
-  optimization (`commands/prewrite.rs:840-866`); it cannot be replaced by trusting a caller bit.
+- Caller `skip_constraint_check` cannot be trusted alone. The decoded command takes source
+  sorting and full empty-CF_WRITE-range evidence (`commands/prewrite.rs:840-866`), including
+  range gaps. Native byte ordering/range acquisition belongs to the codec/engine boundary.
 - Finite ordered timestamps, fixed primary/mutations per start timestamp, no ID reuse; prepare
   every participant successfully before issuing a fresh commit timestamp.
-- Commit primary first. Secondary commit/rollback and read-bypass metadata require genuine
-  primary evidence. `Commit`/`ResolveLock` do **not** enforce those distributed rules themselves.
+- Primary application precedes remote secondary resolution, or the same atomic local batch
+  contains the authorized primary and commutes to a primary-first ghost path. Secondary
+  resolution and read-bypass metadata require genuine primary evidence. Commit/ResolveLock
+  do not themselves authenticate the distributed client/resolver rules.
 - Honor every participant's initial minimum timestamp, not just the primary's later pushed
   bound. Classic secondary locks can carry nonzero request-supplied minima.
 - Preserve commit timestamp across ambiguous retries, or obtain authoritative status and
