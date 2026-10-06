@@ -73,8 +73,9 @@ impl<'x> LogHandler<'x>
     /// This method is called after building a snapshot because openraft only purges logs that are
     /// already included in the snapshot.
     pub(crate) fn schedule_policy_based_purge(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput)
-        ensures state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.snapshot_meta == old(state).snapshot_meta, *config == *old(config),
+        ensures state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.snapshot_meta == old(state).snapshot_meta, *config == *old(config), old(state).wf() ==> state.wf()
     {
+        proof { reveal(RaftState::wf); }
         if let Some(purge_upto) = Self::calc_purge_upto(config, state, output) {
             Self::update_purge_upto(config, state, output, purge_upto);
         }
@@ -83,8 +84,9 @@ impl<'x> LogHandler<'x>
     /// Update the log id it expects to purge up to. It won't trigger the purge immediately.
     pub(crate) fn update_purge_upto(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, purge_upto: LogIdOf)
         requires <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&state.purge_upto, &Some(purge_upto)) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),   // [B row] the purge target never moves back (openraft's own check)
-        ensures state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == Some(purge_upto), *config == *old(config),
+        ensures state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == Some(purge_upto), *config == *old(config), old(state).wf() ==> state.wf()
     {
+        proof { reveal(RaftState::wf); }
         crate::ports::openraft::shims::verus_glue::debug_assert!(state.purge_upto() <= Some(&purge_upto));
         state.purge_upto = Some(purge_upto);
     }

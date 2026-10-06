@@ -179,7 +179,7 @@ impl Engine
     pub(crate) fn startup(&mut self)
         requires self.wf(),
     {
-        proof { reveal(Engine::wf); }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         // Allows starting up as a leader.
 
         crate::ports::openraft::shims::tracing::info!(
@@ -242,7 +242,7 @@ impl Engine
     pub(crate) fn initialize(&mut self, membership: Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>) -> Result<(), InitializeError>
         requires self.wf(), self.leader is None,   // [K2] one node initializes, before any leader
     {
-        proof { reveal(Engine::wf); }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         self.check_initialize()?;
 
         self.check_members_contain_me(&membership)?;
@@ -266,7 +266,7 @@ impl Engine
     pub(crate) fn elect(&mut self)
         requires self.wf(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (`RaftTerm::next` saturates at u64::MAX, where this node would reject its own vote)
     {
-        proof { reveal(Engine::wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         self.do_elect(false);
     }
 
@@ -277,7 +277,7 @@ impl Engine
     pub(crate) fn elect_by_leadership_transfer(&mut self)
         requires self.wf(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (`RaftTerm::next` saturates at u64::MAX, where this node would reject its own vote)
     {
-        proof { reveal(Engine::wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         self.do_elect(true);
     }
 
@@ -285,7 +285,7 @@ impl Engine
     fn do_elect(&mut self, leadership_transfer: bool)
         requires self.wf(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (`RaftTerm::next` saturates at u64::MAX, where this node would reject its own vote)
     {
-        proof { reveal(Engine::wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         // An election attempt supersedes any in-flight Pre-Vote round.
         self.pre_candidate = None;
 
@@ -337,7 +337,7 @@ impl Engine
     pub(crate) fn pre_elect(&mut self)
         requires self.wf(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (`RaftTerm::next` saturates at u64::MAX, where this node would reject its own vote)
     {
-        proof { reveal(Engine::wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         let now = crate::ports::openraft::shims::verus_glue::now();
         let leased_vote = &self.state.vote;
 
@@ -417,7 +417,7 @@ impl Engine
     pub(crate) fn handle_vote_req(&mut self, req: VoteRequest) -> VoteResponse
         requires self.wf(),
     {
-        proof { reveal(Engine::wf); }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         let now = crate::ports::openraft::shims::verus_glue::now();
         let local_leased_vote = &self.state.vote;
 
@@ -496,7 +496,7 @@ impl Engine
     pub(crate) fn handle_pre_vote_req(&mut self, req: VoteRequest) -> VoteResponse
         requires self.wf(),
     {
-        proof { reveal(Engine::wf); }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         let now = crate::ports::openraft::shims::verus_glue::now();
         let local_leased_vote = &self.state.vote;
 
@@ -544,7 +544,7 @@ impl Engine
     pub(crate) fn handle_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse)
         requires self.wf(),
     {
-        proof { reveal(Engine::wf); }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::info!(
             "{}: resp: {}, target: {}, my_vote: {}, my_last_log_id: {}",
             func_name!(),
@@ -620,7 +620,7 @@ impl Engine
     pub(crate) fn handle_pre_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse)
         requires self.wf(),
     {
-        proof { reveal(Engine::wf); }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::info!(
             "{}: target: {}, resp: {}, my_vote: {}, my_last_log_id: {}",
             func_name!(),
@@ -675,7 +675,7 @@ impl Engine
     pub(crate) fn handle_append_entries(&mut self, vote: &VoteOf, segment: LogSegment, tx: AppendEntriesTx)
         requires self.wf(), Self::append_request_ok(self.state, segment), vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != self.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
     {
-        proof { reveal(Engine::wf); }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::debug!(
             "{}: vote: {}, segment: {}, my_vote: {}, my_last_log_id: {}",
             func_name!(),
@@ -709,7 +709,7 @@ impl Engine
     ) -> Result<Option<LogIdOf>, RejectAppendEntries>
         requires self.wf(), Self::append_request_ok(self.state, segment), vote.committed, crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != self.config.id,   // [K row] an AppendEntries request carries the leader's committed vote, never this node's own
     {
-        proof { reveal(Engine::wf); }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, vote)?;
 
         // Vote is legal.
@@ -732,7 +732,7 @@ impl Engine
     )
         requires self.wf(), Self::snapshot_request_ok(self.state, vote, snapshot),
     {
-        proof { reveal(Engine::wf); }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::info!("{}: vote: {}, snapshot: {}", func_name!(), vote, snapshot);
 
         let vote_res = VoteHandler::accept_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote, tx, |state, _rejected| {
@@ -775,7 +775,7 @@ impl Engine
     pub(crate) fn refresh_server_state(&mut self)
         requires self.wf(),
     {
-        proof { reveal(Engine::wf); }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::debug!("{}: node_id: {}", func_name!(), self.config.id);
 
         let em = &self.state.membership_state.effective();
@@ -808,7 +808,7 @@ impl Engine
     pub(crate) fn on_building_snapshot_done(&mut self, meta: Option<SnapshotMetaOf>)
         requires self.wf(),
     {
-        proof { reveal(Engine::wf); }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::info!("{}: snapshot_meta: {}", func_name!(), meta.display());
 
         self.state.io_state.set_building_snapshot(false);   // [O3, T3] a `&mut` accessor has no contract: the field is named
@@ -844,7 +844,7 @@ impl Engine
     pub(crate) fn try_purge_log(&mut self)
         requires self.wf(),
     {
-        proof { reveal(Engine::wf); }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::debug!("{}: purge_upto: {}", func_name!(), self.state.purge_upto().display());
 
         if self.leader.is_some() {
@@ -866,7 +866,7 @@ impl Engine
     pub(crate) fn trigger_purge_log(&mut self, mut index: u64)
         requires self.wf(),
     {
-        proof { reveal(Engine::wf); }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::info!("{}: index: {}", func_name!(), index);
 
         let snapshot_last_log_id = self.state.snapshot_last_log_id();
@@ -909,7 +909,7 @@ impl Engine
     pub(crate) fn trigger_transfer_leader(&mut self, to: <C as crate::ports::openraft::RaftTypeConfig>::NodeId)
         requires self.wf(),
     {
-        proof { reveal(Engine::wf); }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::info!("{}: to: {}", func_name!(), to);
 
         let leader = match self.leader.as_mut() {
@@ -986,19 +986,22 @@ impl Engine
     /// Vote is granted by a quorum, leader established.
     #[verifier::spinoff_prover]
     fn establish_leader(&mut self)
-        requires self.wf(), self.candidate is Some,
+        requires self.wf(), self.candidate is Some, self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),   // [B row] the node establishing leadership is a member (it campaigned as one)
     {
-        proof { reveal(Engine::wf); reveal(Engine::candidate_wf); }
+        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::info!("{}", func_name!());
 
         let candidate = self.candidate.take().unwrap_glue();
-        let leader = EstablishHandler::establish(&mut self.config, &mut self.leader, candidate);
+        let established = EstablishHandler::establish(&mut self.config, &mut self.leader, candidate);
 
         // There may already be a Leader with higher vote
-        let Some(leader) = leader else { return };
+        if !established { return }
 
-        let vote = leader.committed_vote_ref().clone();
-        let last_log_id = leader.last_log_id().cloned();
+        // [O3, T3] the leader is read from the field (a returned `&mut` handle carries no contract in Verus)
+        let (vote, last_log_id) = match self.leader.as_ref() {
+            Some(l) => (l.committed_vote_ref().clone(), l.last_log_id().cloned()),
+            None => { crate::ports::openraft::shims::verus_glue::unreachable!("There is no leader, cannot handle replication"); }
+        };
 
         // The winning campaign may overlap a later Pre-Vote round. Cancel it so delayed responses
         // cannot trigger another election after becoming Leader.
@@ -1263,7 +1266,7 @@ impl Engine
             Some(c) => {
                 &&& c.wf()
                 &&& !c.vote.committed
-                &&& c.vote.leader_id == state.vote.data.leader_id
+                &&& c.vote == state.vote.data
                 &&& c.last_log_id == state.log_ids.last_spec()
                 &&& crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&c.vote.leader_id) == id
                 &&& match state.log_ids.last_spec() { None => true, Some(l) => crate::ports::openraft::shims::verus_glue::is_ge(<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&c.vote.leader_id), &l.leader_id)) }

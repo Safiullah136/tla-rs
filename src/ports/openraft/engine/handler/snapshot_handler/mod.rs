@@ -40,8 +40,9 @@ impl<'st, 'out> SnapshotHandler<'st, 'out>
 
     /// Trigger building a snapshot if there is no pending building job.
     pub(crate) fn trigger_snapshot(state: &mut RaftState, output: &mut EngineOutput) -> bool
-        ensures state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state.log_progress == old(state).io_state.log_progress, state.io_state.apply_progress == old(state).io_state.apply_progress, state.io_state.snapshot == old(state).io_state.snapshot, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto,
+        ensures state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state.log_progress == old(state).io_state.log_progress, state.io_state.apply_progress == old(state).io_state.apply_progress, state.io_state.snapshot == old(state).io_state.snapshot, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, old(state).wf() ==> state.wf()
     {
+        proof { reveal(RaftState::wf); }
         crate::ports::openraft::shims::tracing::debug!("{}", func_name!());
 
         if state.io_state.building_snapshot() {   // [O3, T3] a `&mut` accessor has no contract: the field is named
@@ -64,8 +65,9 @@ impl<'st, 'out> SnapshotHandler<'st, 'out>
     ///
     /// [`RaftStateMachine`]: crate::ports::openraft::storage::RaftStateMachine
     pub(crate) fn update_snapshot(state: &mut RaftState, output: &mut EngineOutput, meta: SnapshotMetaOf) -> (r: bool)
-        ensures state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.purge_upto == old(state).purge_upto, r ==> state.snapshot_meta == meta, !r ==> *state == *old(state),
+        ensures state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.purge_upto == old(state).purge_upto, r ==> state.snapshot_meta == meta, !r ==> *state == *old(state), old(state).wf() ==> state.wf()
     {
+        proof { reveal(RaftState::wf); }
         crate::ports::openraft::shims::tracing::info!("update_snapshot: {:?}", meta);
 
         if meta.last_log_id.as_ref() <= state.snapshot_last_log_id() {

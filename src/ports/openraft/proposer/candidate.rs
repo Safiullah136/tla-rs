@@ -149,8 +149,9 @@ where
         self.progress().iter().filter(move |item| item.val).map(move |item| item.id.clone())
     }
 
-    pub(crate) fn into_leader(self) -> Leader<QS>
+    pub(crate) fn into_leader(self) -> (r: Leader<QS>)
         requires !self.vote.committed_spec(), match self.last_log_id { None => true, Some(l) => <crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.vote.leader_id), &l.leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },
+        ensures r.wf(), r.transfer_to is None, r.committed_vote.leader_id == self.vote.leader_id, r.last_log_id == self.last_log_id,
     {
         // Mark the vote as committed, i.e., being granted and saved by a quorum.
         let vote = {
@@ -164,7 +165,7 @@ where
         //       Thus the first() is ignored.
         //       But we should not fake the first() there.
         let last = self.last_log_id();
-        let last_leader_log_ids = last.cloned().map(LeaderLogIds::new_single);
+        let last_leader_log_ids = match last.cloned() { Some(l) => Some(LeaderLogIds::new_single(l)), None => None };   // [O3, T3] `Option::map` (no postcondition)
 
         Leader::new(
             vote,

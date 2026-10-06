@@ -117,7 +117,11 @@ where
     }
 
     /// Return true if the given node id is either a voter or a learner.
-    pub(crate) fn contains(&self, id: &NID) -> bool {
+    pub open spec fn contains_spec(&self, id: NID) -> bool { (*self.effective).membership.contains_spec(id) }
+
+    pub(crate) fn contains(&self, id: &NID) -> (r: bool)
+        ensures vstd::laws_cmp::obeys_cmp::<NID>() ==> r == self.contains_spec(*id),
+    {
         self.effective.membership().contains(id)
     }
 

@@ -511,7 +511,7 @@ impl RaftState
     ///
     /// [Determine Server State]: crate::ports::openraft::docs::data::vote#vote-and-membership-define-the-server-state
     pub(crate) fn is_leading(&self, id: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> (r: bool)
-        ensures r ==> crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.vote.data.leader_id) == *id,
+        ensures r ==> crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.vote.data.leader_id) == *id, vstd::laws_cmp::obeys_cmp::<crate::ports::openraft::type_config::alias::NodeIdOf>() ==> r == self.is_leading_spec(*id),
     {
         (self.membership_state.contains(id) || self.membership_state.committed().is_voter(id))
             && self.vote.data.leader_node_id() == id   // [O3, T3] `Deref` is external
@@ -526,7 +526,7 @@ impl RaftState
     ///
     /// [Determine Server State]: crate::ports::openraft::docs::data::vote#vote-and-membership-define-the-server-state
     pub(crate) fn is_leader(&self, id: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> (r: bool)
-        ensures r ==> self.vote.data.committed, r ==> crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.vote.data.leader_id) == *id,
+        ensures r ==> self.vote.data.committed, r ==> crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.vote.data.leader_id) == *id, vstd::laws_cmp::obeys_cmp::<crate::ports::openraft::type_config::alias::NodeIdOf>() ==> r == self.is_leader_spec(*id),
     {
         self.is_leading(id) && self.vote.data.is_committed()   // [O3, T3] `Deref` is external
     }
@@ -616,6 +616,15 @@ impl RaftState
         &&& self.log_ids.wf()
         &&& crate::ports::openraft::shims::verus_glue::io_vote_le(self.io_state.log_progress.accepted, IOId::of_vote_spec(self.vote.data))
         &&& self.log_below_vote()
+    }
+
+    /// [O3] `is_leading`/`is_leader` in specifications (the node is in the effective membership or a committed voter, and holds the vote)
+    pub open spec fn is_leading_spec(&self, id: crate::ports::openraft::type_config::alias::NodeIdOf) -> bool {
+        (self.membership_state.contains_spec(id) || (*self.membership_state.committed).membership.is_voter_spec(id)) && crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&self.vote.data.leader_id) == id
+    }
+
+    pub open spec fn is_leader_spec(&self, id: crate::ports::openraft::type_config::alias::NodeIdOf) -> bool {
+        self.is_leading_spec(id) && self.vote.data.committed
     }
 
     pub open spec fn commit_ok(&self, committed: Option<LogIdOf>) -> bool {

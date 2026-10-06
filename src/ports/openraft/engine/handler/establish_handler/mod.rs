@@ -27,15 +27,17 @@ impl<'x> EstablishHandler<'x>
     /// Consume the `candidate` state and establish a leader.
     pub(crate) fn establish(
         config: &mut EngineConfig,
-        leader: &'x mut LeaderState,
+        leader: &mut LeaderState,
         candidate: Candidate<LeaderQuorumSet>,
-    ) -> (r: Option<&'x mut Leader<LeaderQuorumSet>>)
+    ) -> (r: bool)   // [O3, T3] a returned `&mut` handle carries no contract (Verus): the caller re-fetches the leader from the field
         requires
             // [B row] the candidate holds this node's own uncommitted vote, at least its last log id's leader
             crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&candidate.vote.leader_id) == config.id,
             !candidate.vote.committed,
             match candidate.last_log_id { None => true, Some(l) => crate::ports::openraft::shims::verus_glue::is_ge(<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&candidate.vote.leader_id), &l.leader_id)) },
-        ensures r is Some ==> (*leader) is Some,
+        ensures
+            r ==> ((*leader) matches Some(l) && (*l).wf() && (*l).transfer_to is None && (*l).committed_vote.leader_id == candidate.vote.leader_id && (*l).last_log_id == candidate.last_log_id),
+            !r ==> *leader == *old(leader),
     {
         let vote = candidate.vote_ref().clone();
 
@@ -51,17 +53,14 @@ impl<'x> EstablishHandler<'x>
                 crate::ports::openraft::shims::tracing::warn_!(
                     "vote is not greater than current existing leader vote. Do not establish new leader and quit"
                 );
-                return None;
+                return false;
             }
         }
 
         let new_leader = candidate.into_leader();
         *leader = Some(Box::new(new_leader));
 
-        match leader.as_mut() {
-            Some(x) => Some(&mut **x),
-            None => None,
-        }
+        true
     }
 }
 

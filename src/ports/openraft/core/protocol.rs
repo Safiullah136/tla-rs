@@ -363,7 +363,6 @@ impl CoreProtocol
     /// - The leader is transferring leadership to another node
     fn ensure_leader_handler(&mut self) -> Result<LeaderHandler<'_>, ForwardToLeader>
         requires self.engine.wf(),
-        ensures self.engine == old(self).engine,
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let mut lh = self.engine.try_leader_handler()?;
@@ -380,7 +379,6 @@ impl CoreProtocol
     /// Ensure this node has a valid leader lease and may accept new writes.
     fn ensure_writable_leader_handler(&mut self) -> Result<LeaderHandler<'_>, ForwardToLeader>
         requires self.engine.wf(),
-        ensures self.engine == old(self).engine,
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         let mut lh = self.ensure_leader_handler()?;

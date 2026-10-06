@@ -250,7 +250,13 @@ where
     }
 
     /// Return true if the given node id is either a voter or a learner.
-    pub(crate) fn contains(&self, node_id: &NID) -> bool {
+    /// [O3] membership in specifications
+    pub open spec fn contains_spec(&self, id: NID) -> bool { self.nodes@.contains_key(id) }
+
+    pub(crate) fn contains(&self, node_id: &NID) -> (r: bool)
+        ensures vstd::laws_cmp::obeys_cmp::<NID>() ==> r == self.contains_spec(*node_id),
+    {
+        proof { broadcast use vstd::std_specs::btree::group_btree_axioms; }
         self.nodes.contains_key(node_id)
     }
 

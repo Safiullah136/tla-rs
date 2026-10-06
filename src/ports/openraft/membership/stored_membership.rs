@@ -89,7 +89,9 @@ where
     }
 
     #[allow(dead_code)]
-    pub(crate) fn is_voter(&self, nid: &NID) -> bool {
+    pub(crate) fn is_voter(&self, nid: &NID) -> (r: bool)
+        ensures vstd::laws_cmp::obeys_cmp::<NID>() ==> r == self.membership.is_voter_spec(*nid),
+    {
         self.membership.is_voter(nid)
     }
 

@@ -143,9 +143,7 @@ HANDLER_FIXUPS = {
     "EstablishHandler": [(
         "        let leader = candidate.into_leader();\n        *leader = Some(Box::new(leader));\n",
         "        let new_leader = candidate.into_leader();\n        *leader = Some(Box::new(new_leader));\n"),
-        # the returned borrow comes from the `leader` field; its lifetime is the struct's
-        ("        leader: &mut LeaderState,\n        candidate: Candidate<LeaderQuorumSet>,\n    ) -> (r: Option<&'x mut Leader<LeaderQuorumSet>>)\n",
-         "        leader: &'x mut LeaderState,\n        candidate: Candidate<LeaderQuorumSet>,\n    ) -> (r: Option<&'x mut Leader<LeaderQuorumSet>>)\n")],
+        ],
     "VoteHandler": [(
         "        let leader = state.new_leader();\n        let leader_vote = leader.committed_vote_ref().clone();\n        *leader = Some(Box::new(leader));\n",
         "        let new_leader = state.new_leader();\n        let leader_vote = new_leader.committed_vote_ref().clone();\n        *leader = Some(Box::new(new_leader));\n")],
@@ -194,7 +192,7 @@ ENGINE_SITES = [
     ("self.log_handler().update_purge_upto(log_id);\n", f"LogHandler::update_purge_upto({E('LogHandler')}, log_id);\n", 1),
     ('let Some(mut lh) = self.try_leader_handler().ok() else {\n    crate::ports::openraft::shims::tracing::info!(\n        "{}: this node is not a Leader, ignore transfer Leader: to: {}",\n        func_name!(),\n        to\n    );\n    return;\n};\n\nlh.transfer_leader(to);\n',
      'let leader = match self.leader.as_mut() {\n    Some(x) => x,\n    None => {\n        crate::ports::openraft::shims::tracing::info!(\n            "{}: this node is not a Leader, ignore transfer Leader: to: {}",\n            func_name!(),\n            to\n        );\n        return;\n    }\n};\n\n' + f"LeaderHandler::transfer_leader({E('LeaderHandler')}, to);\n", 1),
-    ("let leader = self.establish_handler().establish(candidate);\n", f"let leader = EstablishHandler::establish({E('EstablishHandler')}, candidate);\n", 1),
+    ("let established = self.establish_handler().establish(candidate);\n", f"let established = EstablishHandler::establish({E('EstablishHandler')}, candidate);\n", 1),
     ("self.replication_handler().rebuild_replication_streams(true);\n", LEADER_OR_ABORT + f"ReplicationHandler::rebuild_replication_streams({E('ReplicationHandler')}, true);\n", 1),
     ("let _res = self.vote_handler().update_vote(&vote.clone().into_vote());\n", f"let _res = VoteHandler::update_vote({E('VoteHandler')}, &vote.clone().into_vote());\n", 1),
     ("self.try_leader_handler().unwrap_glue().leader_append_entries(vec![<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);\n",

@@ -406,3 +406,86 @@ caller proves `present()`).
 `Leader`/`Candidate` invariants, the Engine `wf` at every entry point, and the protocol-level
 preconditions pushed to the Engine boundary as B/K rows. The work is on branch `openraft-o3` until the
 region verifies with 0 errors again.
+
+### 10.1 The Engine invariant and the boundary rows (2026-10-06, later)
+
+**State: 680 verified, 40 obligations at 63 sites** (branch `openraft-o3`, WIP commits). The ledger's
+O3 lines: 265+ contract lines (`requires`/`ensures`/spec fns), 44+ T3 rewrites for the proofs, 22 T16 lines, 7 debug
+checks made unconditional, 5 host-contract checks, 2 trusted residues.
+
+**The Engine invariant.** `Engine::wf` = `state.wf()` ∧ `leader_wf()` ∧ `candidate_wf(candidate, state, id)` ∧
+`pre_candidate_wf(pre_candidate)`:
+
+- `RaftState::wf`: the log ids well formed, the accepted IO's vote at most the current vote (`io_vote_le`), the
+  log's last leader id at most the current vote's (`log_below_vote`);
+- `leader_wf`: the leader's two progress vectors well formed, its last log id *is* the state's last, its vote is the
+  state's committed vote, the local commit's leader id is the leader's once past the noop id;
+- `candidate_wf`: the candidate holds the state's (uncommitted) vote, which is this node's; its last log id is the
+  state's and lies at or below the vote; `pre_candidate_wf`: only the progress vector's shape (a Pre-Vote round's vote is
+  hypothetical and its last log id a snapshot).
+
+Every Engine entry point `requires self.wf()`; the carrier's methods `requires self.engine.wf()`. All five predicates
+are `#[verifier::opaque]`, revealed per function: a function-wide `reveal` of the *open* conjunction drove seven carrier
+methods and eight Engine functions over the resource limit (the carrier only passes the invariant on; the Engine reveals
+the parts it uses, the handlers `RaftState::wf` where they rebuild it).
+
+**Boundary rows added** (A5 style, by the user's decision; each a `requires` with its `// [B row]`/`// [K row]`
+comment): one responder per payload (`write_entries`); a membership has a configuration (`change_membership`,
+`next_membership`, `Membership::change`); the payload carries a membership (`append_membership`); an AppendEntries
+request carries the leader's *committed* vote and never this node's own (`handle_append_entries`, `append_entries`, the
+carrier's `handle_append_entries_request`); the term does not saturate (`elect`/`pre_elect`/`do_elect`/
+`elect_by_leadership_transfer`, the carrier's `handle_tick_election`; `RaftTerm::next` saturates at `u64::MAX`, where
+a node would reject its own vote); the candidate establishing leadership holds this node's uncommitted vote at or above
+its last log id (`EstablishHandler::establish`) and the node is a member (`establish_leader`); `next_send` never hands out
+an empty inflight (`send_to_target`); a `Respond` command is postponed only with a condition (`postpone_command`); the
+purge target never moves back (`update_purge_upto`); a committed id obeys the commit rule (`try_commit_quorum_accepted`,
+pending). The initialize row (K2) and the lease row are from the first day.
+
+**Contracts of the day.** Frames: the vote, the log ids, the membership state and the IO state across the
+become-leader chain (`update_vote`, `update_internal_server_state`, `become_leader`, `become_following`,
+`leader_append_entries`, `new_leader`, `extend_log_ids_from_same_leader`, `next_send`, `new_inflight_id`, the
+replication handler's `append_membership`/`rebuild_progresses`/`rebuild_replication_streams`/`initiate_replication`/
+`try_purge_log`, the log handler's four functions, the snapshot handler's two, `update_server_state_if_changed`); the
+`&mut EngineConfig` frame (`*config == *old(config)`: only `resample_election_timeout` writes it); `old(state).wf()
+==> state.wf()` on the functions that leave the invariant's fields. Meaning: `update_vote` says when it grants
+(`r is Ok == is_ge(ref_vote_cmp_spec(..))`), what it leaves (the vote, the log ids when the vote is uncommitted, no
+leader when the vote is another node's, a leader when `is_leader_spec` holds); `is_leading`/`is_leader` have spec
+twins over `MembershipState::contains_spec`/`Membership::is_voter_spec`; the vote constructors say what they build
+(`from_leader_id`: leader id *and* committed flag; `UncommittedVote::constructible` is false, since its constructor
+ignores the flag — closed like `CommittedVote`); the leader id's `term_spec`/`new`; the u64 term's `next`
+(`succ_spec`); `Candidate::new`/`grant_by`/`into_leader`; `Leader::new`'s `last_log_id`; `LogSegment::new`;
+`LogIdList::last_ref`; the log-state readers (`purge_upto`, `last_purged_log_id`, `snapshot_last_log_id`, `io_*`) and
+the IO state's setters/readers; `EntryPayload::get_membership` (`r is Some == self is Membership`).
+
+**Verus finding: a returned handle of `&mut` borrows carries no contract.** Probes (`scratchpad/probe/mutret*.rs`,
+`handle*.rs`): a function returning `Result<H<'_>, _>` with `H { leader: &mut L, .. }` cannot state anything the caller
+keeps — neither about `*h.leader` (the postcondition is accepted but gives the caller nothing) nor about `self` after
+the borrow ends; a handle *constructed through a function* (`H::new(..)`) loses the link to the owner's field too, even
+with `ensures *r.leader == *old(leader)`; a handle built as a **struct literal at the use site** keeps everything
+(reads and writes flow back to the owner), and `Option::as_mut()`/`as_ref()` on a field work. Consequences, all T3:
+`EstablishHandler::establish` returns `bool` and `establish_leader` re-reads the leader from `self.leader`;
+`new_candidate`/`new_pre_candidate` return nothing and the callers read the field; the carrier's `let mut lh =
+self.engine.try_leader_handler()?` sites (`handle_get_linearizer`, `send_heartbeat`, `write_entries`,
+`process_pending_reads`, `ensure_*_leader_handler`) remain obligations until a registered transformation (TO4: a
+leader check, then the handle as a struct literal over `self.engine`'s fields) replaces the handle-returning helpers.
+
+**Open obligations (40), by class.** (a) The carrier's handle sites above (7) and the carrier-level invariant
+preservation (`handle_tick` after `handle_tick_election`: 2); (b) `ensures self.wf()` on the Engine's entry points — the
+preservation proofs proper — not yet written: every Engine function that re-enters another (`elect` from
+`handle_vote_resp`/`handle_pre_vote_resp`/`pre_elect`, `establish_leader`, `try_purge_log` after a snapshot or a purge
+schedule, `update_vote` after `set_greater_log`) shows the gap (9); (c) the become-leader chain under
+`RaftState::wf` revealed: `accept_log_io`'s `io_vote_le` after the vote update, `update_internal_server_state`'s
+`state.wf()`, `new_leader`'s order, `leader_append_entries`'s `append_ok` (6); (d) protocol-level rows inside the
+handlers, each a candidate B/K row or an invariant clause: `last_two_memberships` ⇒ `membership_state.append`'s order
+(1), the snapshot install chain (`truncate_logs`, the cursors, `membership_install_snapshot`: 5), a single membership
+payload per batch (1), the lease probe interval is non-zero (1, `Duration` has no Verus spec), the replication
+handler's `is_leader` checks and `append_membership` order (3), `update_matching`/`update_conflicting`'s progress
+order (4), `rebuild_replication_streams`'s node lookup and `next_send`'s `searching_end` bound (2: `leader_wf` clauses
+to add), the commit rule at `try_commit_quorum_accepted`/`update_committed` (2); (e) the log-id list: `purge`'s
+`wf`/`last` postconditions and `ref_at`'s "within the log" (3: `LogIdList::at_spec` to define), `update_clock`'s
+permutation of ids (1); (f) three resource limits (`Engine::append_entries`, the following handler's
+`append_entries`/`do_append_entries`, with `spinoff_prover`): to split.
+
+**Next.** TO4 for the carrier handles; `ensures self.wf()` on the Engine's entry points with the preservation proofs
+(the become-leader chain first); `Membership::wf` (voters ⊆ nodes, one configuration) as a `RaftState::wf` clause with
+the payload K row; `LogIdList::at_spec` and `purge`'s postconditions; the rlimit splits.
