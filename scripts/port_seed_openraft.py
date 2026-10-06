@@ -103,7 +103,11 @@ TIER_PREFIXES = ("engine/", "raft_state/", "vote/", "progress/", "membership/", 
 TIER_FILES = {"log_id_range.rs", "change_members.rs", "node.rs", "utime.rs",
               "replication/response.rs", "replication/replicate.rs", "replication/replication_session_id.rs",
               "replication/payload.rs", "core/server_state.rs", "storage/snapshot.rs", "storage/snapshot_meta.rs",
-              "raft/linearizable_read/read_log_id.rs", "storage/snapshot_signature.rs"}
+              "raft/linearizable_read/read_log_id.rs", "storage/snapshot_signature.rs",
+              # [O2 step 5] the carrier and the plain data it matches on
+              "core/raft_core.rs", "core/notification.rs", "core/notification_name.rs", "core/stage.rs",
+              "core/sm/response.rs", "core/raft_msg/membership_payloads.rs",
+              "raft/linearizable_read/linearizer_option.rs"}
 # host-side error plumbing (`AnyError`, `std::io`): declared opaque where the tier names its types
 TIER_EXCLUDE = {("openraft", "errors/error_source.rs"), ("openraft", "errors/storage_error.rs"),
                 ("openraft", "errors/storage_io_result.rs"),
@@ -268,6 +272,7 @@ def mark_fmt_fns(lines, counts):
 
 # [O2, T3] Verus rejects a `mut` by-value receiver: the body binds `let mut this = self` instead.
 DEMUT_SELF = {("openraft", "progress/entry/mod.rs"): ["with_inflight"],
+              ("openraft", "raft/linearizable_read/linearizer_option.rs"): ["with_wait_timeout"],
               ("openraft", "membership/membership.rs"): ["change", "compute_target_membership"]}
 
 def demut_self(lines, names, counts):
@@ -677,6 +682,7 @@ from port_openraft_t3 import T3_EXTRA, T3_LATE, T3_LATE2, T3_LATE3  # noqa: E402
 from port_openraft_o2 import SPEC_STUBS, LABEL as STUB_LABEL  # noqa: E402  (the vstd spec stubs, O2 step 3)
 from port_openraft_fns import FN_REPLACE, LABEL as FN_LABEL  # noqa: E402  (whole-function rewrites, O2 step 3)
 import port_openraft_to3 as to3  # noqa: E402  (the handler borrow rewrite, TO3)
+from port_openraft_carrier import CARRIER  # noqa: E402  (the carrier inside verus!, O2 step 5)
 
 IF_HEAD = re.compile(r"^(\s*)if (.*)$")
 
@@ -806,7 +812,7 @@ def seed(origin, rel, force):
                 text = text.replace(a, b)
                 counts["T4 monomorphization (lines)"] = counts.get("T4 monomorphization (lines)", 0) + n * max(1, a.count("\n"))
         out = text.split("\n")
-    for table in (O2_EXTRA, T3_EXTRA, T3_LATE, T3_LATE2, T3_LATE3):
+    for table in (O2_EXTRA, T3_EXTRA, T3_LATE, T3_LATE2, T3_LATE3, CARRIER):
         if (origin, rel) not in table:
             continue
         text = "\n".join(out)
@@ -1117,7 +1123,9 @@ def lift(origin, rel, spec, force):
     out = transform(body, origin, counts)
     if origin == "openraft":
         out = erase_valid(out, counts)
-    for table in (O2_EXTRA, T3_EXTRA, T3_LATE, T3_LATE2, T3_LATE3):
+    if in_tier(origin, rel):
+        out = wrap_verus(out, counts, "")
+    for table in (O2_EXTRA, T3_EXTRA, T3_LATE, T3_LATE2, T3_LATE3, CARRIER):
         if (origin, rel) not in table:
             continue
         text = "\n".join(out)

@@ -16,7 +16,6 @@ use crate::ports::openraft::type_config_impl::C;
 use std::fmt;
 use std::fmt::Debug;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::ports::openraft::ChangeMembers;
@@ -66,7 +65,7 @@ use crate::ports::openraft::raft_state::LogStateReader;
 use crate::ports::openraft::raft_state::io_state::io_id::IOId;
 use crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId;
 use crate::ports::openraft::shims::display_more::DisplayOptionExt;
-use crate::ports::openraft::shims::metrics::MetricsRecorder;
+use crate::ports::openraft::shims::metrics::HostMetricsRecorder;
 use crate::ports::openraft::shims::metrics::RuntimeStats;
 use crate::ports::openraft::storage::RaftStateMachine;
 use crate::ports::openraft::type_config::TypeConfigExt;
@@ -79,6 +78,10 @@ use crate::ports::openraft::type_config::alias::MembershipStateOf;
 use crate::ports::openraft::type_config::alias::PayloadOf;
 use crate::ports::openraft::vote::RaftVote;
 use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
+use vstd::prelude::*;
+use crate::ports::openraft::shims::verus_glue::UnwrapGlue;
+
+verus! {
 
 /// The `RaftCore` fields the lifted methods touch (`core/raft_core.rs:189-285`, same names and types).
 pub(crate) struct CoreProtocol
@@ -91,7 +94,7 @@ pub(crate) struct CoreProtocol
     pub(crate) pending_reads: PendingReadQueue,
     pub(crate) pending_read_deadline_notifier: PendingReadDeadlineNotifier,
     pub(crate) runtime_stats: RuntimeStats,
-    pub(crate) metrics_recorder: Option<Arc<dyn MetricsRecorder>>,
+    pub(crate) metrics_recorder: Option<HostMetricsRecorder>,
 }
 
 // The free items below and the methods of the `impl` are verbatim from `core/raft_core.rs`.
@@ -102,6 +105,7 @@ pub(crate) struct ApplyResult {
     pub(crate) last_applied: LogIdOf,
 }
 
+#[verifier::external]
 impl Debug for ApplyResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ApplyResult")
@@ -112,6 +116,7 @@ impl Debug for ApplyResult {
     }
 }
 
+#[verifier::external]
 impl fmt::Display for ApplyResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -136,11 +141,12 @@ fn apply_membership_to_payload(
 
 impl CoreProtocol
 {
+    #[verifier::loop_isolation(false)]
     fn ensure_preconditions_satisfied(
         &self,
         preconditions: BatchOf<Precondition>,
     ) -> Result<(), PreconditionFailed> {
-        for c in preconditions {
+        for c in preconditions.iter() {
             c.ensure_satisfied(&self.engine.state)?;
         }
 
@@ -166,7 +172,7 @@ impl CoreProtocol
     pub(super) fn handle_get_linearizer(&mut self, linearizer_option: LinearizerOption, tx: ClientReadTx) {
         // Setup sentinel values to track when we've received majority confirmation of leadership.
 
-        let now = C::now();
+        let now = crate::ports::openraft::shims::verus_glue::now();
         let leader_lease = self.engine.config.timer_config.leader_lease;
         let max_quorum_ack_age = linearizer_option.effective_max_quorum_ack_age(leader_lease);
         let applied = self.engine.state.io_applied().cloned();
@@ -195,12 +201,12 @@ impl CoreProtocol
         // which requires a fresh heartbeat round to be acknowledged by a quorum. It must not reuse
         // a recorded acknowledgement, even when its timestamp equals `now`; using `<=` would take
         // this fast path and skip the new quorum confirmation.
-        if last_quorum_acked_at.is_some_and(|last_quorum_acked_at| now < last_quorum_acked_at + max_quorum_ack_age) {
+        if last_quorum_acked_at.is_some_and(|last_quorum_acked_at: InstantOf| now < crate::ports::openraft::shims::verus_glue::instant_add(last_quorum_acked_at, max_quorum_ack_age)) {
             tx.send(Ok(linearizer)).ok();
             return;
         }
 
-        let min_quorum_acked_at = now - max_quorum_ack_age;
+        let min_quorum_acked_at = crate::ports::openraft::shims::verus_glue::instant_sub(now, max_quorum_ack_age);
         let wait_timeout = linearizer_option.effective_wait_timeout(leader_lease);
 
         // A read that will not wait cannot benefit from a newer quorum acknowledgement.
@@ -215,7 +221,7 @@ impl CoreProtocol
             LeaderHandler::send_heartbeat(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output, true);
         }
 
-        let deadline = now + wait_timeout;
+        let deadline = crate::ports::openraft::shims::verus_glue::instant_add(now, wait_timeout);
         let pending_read = PendingRead::new(deadline, linearizer, tx);
         self.pending_reads.push(min_quorum_acked_at, pending_read);
         self.reschedule_pending_read_check();
@@ -230,12 +236,12 @@ impl CoreProtocol
         tx: ProgressResponder<ClientWriteResult>,
     ) {
         if let Err(e) = self.ensure_leader_handler() {
-            tx.on_complete(Err(ClientWriteError::ForwardToLeader(e)));
+            crate::ports::openraft::shims::verus_glue::progress_respond(tx, Err(ClientWriteError::ForwardToLeader(e)));
             return;
         }
 
         if let Err(e) = self.ensure_preconditions_satisfied(preconditions) {
-            tx.on_complete(Err(e.into()));
+            crate::ports::openraft::shims::verus_glue::progress_respond(tx, Err(e.into()));
             return;
         }
 
@@ -243,16 +249,14 @@ impl CoreProtocol
         let payload = match res {
             Ok(x) => x,
             Err(e) => {
-                tx.on_complete(Err(ClientWriteError::ChangeMembershipError(e)));
+                crate::ports::openraft::shims::verus_glue::progress_respond(tx, Err(ClientWriteError::ChangeMembershipError(e)));
                 return;
             }
         };
 
         self.write_entries(
-            Batch::of([payload]),
-            Batch::of([Some(CoreResponder::Progress(tx))]),
-            #[cfg(feature = "runtime-stats")]
-            C::now(),
+            vec![payload],
+            vec![Some(crate::ports::openraft::shims::verus_glue::core_responder_progress(tx))],
         );
     }
 
@@ -273,7 +277,7 @@ impl CoreProtocol
         let lh = match self.ensure_writable_leader_handler() {
             Ok(lh) => lh,
             Err(forward) => {
-                tx.on_complete(Err(ClientWriteError::ForwardToLeader(forward)));
+                crate::ports::openraft::shims::verus_glue::progress_respond(tx, Err(ClientWriteError::ForwardToLeader(forward)));
                 return;
             }
         };
@@ -282,33 +286,31 @@ impl CoreProtocol
         // the preconditions: every `Precondition` is checked before anything else is validated,
         // so a caller holding a stale membership log id learns that instead of being told to
         // retry.
-        let leader_log_committed = Self::ensure_leader_log_committed(lh.state, lh.leader);
+        let leader_log_committed = Self::ensure_leader_log_committed(&*lh.state, &*lh.leader);
 
         if let Err(e) = self.ensure_preconditions_satisfied(preconditions) {
-            tx.on_complete(Err(e.into()));
+            crate::ports::openraft::shims::verus_glue::progress_respond(tx, Err(e.into()));
             return;
         }
 
         if let Err(e) = leader_log_committed {
-            tx.on_complete(Err(ClientWriteError::ChangeMembershipError(e.into())));
+            crate::ports::openraft::shims::verus_glue::progress_respond(tx, Err(ClientWriteError::ChangeMembershipError(e.into())));
             return;
         }
 
         // Safe unwrap(): the caller bound `membership` into this payload with
         // `RaftPayload::with_membership()`, whose contract is that `get_membership()` returns it.
-        let membership = payload.get_membership().unwrap();
+        let membership = payload.get_membership().unwrap_glue();
 
         let membership_state = &self.engine.state.membership_state;
         if let Err(e) = membership_state.validate_append_membership(&membership) {
-            tx.on_complete(Err(ClientWriteError::ChangeMembershipError(e)));
+            crate::ports::openraft::shims::verus_glue::progress_respond(tx, Err(ClientWriteError::ChangeMembershipError(e)));
             return;
         }
 
         self.write_entries(
-            Batch::of([payload]),
-            Batch::of([Some(CoreResponder::Progress(tx))]),
-            #[cfg(feature = "runtime-stats")]
-            C::now(),
+            vec![payload],
+            vec![Some(crate::ports::openraft::shims::verus_glue::core_responder_progress(tx))],
         );
     }
 
@@ -335,7 +337,7 @@ impl CoreProtocol
         let noop_log_id = leader.noop_log_id();
         let cluster_committed = state.cluster_committed();
 
-        if cluster_committed >= Some(noop_log_id) {
+        if match cluster_committed { Some(c) => *c >= *noop_log_id, None => false } {
             return Ok(());
         }
 
@@ -388,13 +390,13 @@ impl CoreProtocol
     /// (application-defined) or [`ProgressResponder`] (general-purpose); the former is for
     /// application-defined entries like user data, the latter is for membership configuration
     /// changes.
+    #[verifier::loop_isolation(false)]
     pub fn write_entries(
         &mut self,
         payloads: BatchOf<PayloadOf>,
         responders: BatchOf<Option<CoreResponder>>,
-        #[cfg(feature = "runtime-stats")] proposed_at: InstantOf,
     ) -> Option<LeaderLogIds<CommittedLeaderIdOf>> {
-        debug_assert_eq!(
+        crate::ports::openraft::shims::verus_glue::debug_assert_eq!(
             payloads.len(),
             responders.len(),
             "payloads and responders must have same length"
@@ -406,8 +408,10 @@ impl CoreProtocol
             Ok(lh) => lh,
             Err(forward_err) => {
                 let err = ClientWriteError::ForwardToLeader(forward_err);
-                for tx in responders.into_iter().flatten() {
-                    tx.on_complete(Err(err.clone()))
+                for resp_tx in responders.into_iter() {
+                    if let Some(tx) = resp_tx {
+                        crate::ports::openraft::shims::verus_glue::respond(tx, Err(err.clone()));
+                    }
                 }
                 return None;
             }
@@ -416,19 +420,17 @@ impl CoreProtocol
         let entry_count = payloads.len() as u64;
         let log_ids = LeaderHandler::leader_append_entries(&mut *lh.config, &mut *lh.leader, &mut *lh.state, &mut *lh.output, payloads)?;
 
-        #[cfg(feature = "runtime-stats")]
-        {
-            let right = log_ids.last_ref().index() + 1;
-            self.runtime_stats.record_log_stage(Stage::Proposed, right, proposed_at);
-            self.runtime_stats.record_log_stage_now(Stage::Received, right);
-        }
-
         // Record write batch size to external metrics recorder
         if let Some(r) = &self.metrics_recorder {
             r.record_write_batch(entry_count);
         }
 
-        for (log_id, resp_tx) in log_ids.clone().into_iter().zip(responders) {
+        let mut log_id_it = log_ids.clone().into_iter();
+        for resp_tx in responders.into_iter() {
+            let log_id = match log_id_it.next() {
+                Some(log_id) => log_id,
+                None => break,
+            };
             if let Some(tx) = resp_tx {
                 let index = log_id.index();
                 crate::ports::openraft::shims::tracing::debug!("write entries: push tx to responders, log_id: {}", log_id);
@@ -440,14 +442,14 @@ impl CoreProtocol
     }
 
     /// Send a heartbeat message to every follower/learners.
-    pub(crate) fn send_heartbeat(&mut self, emitter: impl fmt::Display) -> bool {
-        crate::ports::openraft::shims::tracing::debug!("send heartbeat, now: {}", C::now().display());
+    pub(crate) fn send_heartbeat(&mut self, emitter: &str) -> bool {
+        crate::ports::openraft::shims::tracing::debug!("send heartbeat, now: {}", crate::ports::openraft::shims::verus_glue::now().display());
 
         let Some(mut lh) = self.engine.try_leader_handler().ok() else {
             crate::ports::openraft::shims::tracing::debug!(
                 "{} failed to send heartbeat, not a Leader: now: {}",
                 emitter,
-                C::now().display()
+                crate::ports::openraft::shims::verus_glue::now().display()
             );
             return false;
         };
@@ -456,7 +458,7 @@ impl CoreProtocol
             crate::ports::openraft::shims::tracing::debug!(
                 "{} is transferring leadership, skip sending heartbeat: now: {}",
                 emitter,
-                C::now().display()
+                crate::ports::openraft::shims::verus_glue::now().display()
             );
             return false;
         }
@@ -475,7 +477,7 @@ impl CoreProtocol
     }
 
     fn process_pending_reads(&mut self) {
-        let now = C::now();
+        let now = crate::ports::openraft::shims::verus_glue::now();
         let applied = self.engine.state.io_applied().cloned();
 
         let lh_res = self.engine.try_leader_handler();
@@ -488,7 +490,7 @@ impl CoreProtocol
                 }
 
                 let leader = &*lh.leader;
-                let make_error = |min_quorum_acked_at| {
+                let make_error = |min_quorum_acked_at: InstantOf| {
                     let quorum_not_enough = leader.clock_quorum_not_enough(min_quorum_acked_at);
                     LinearizableReadError::QuorumNotEnough(quorum_not_enough)
                 };
@@ -542,7 +544,7 @@ impl CoreProtocol
                 resp,
                 candidate_vote,
             } => {
-                let now = C::now();
+                let now = crate::ports::openraft::shims::verus_glue::now();
 
                 crate::ports::openraft::shims::tracing::info!(
                     "received Notification::VoteResponse: {}, now: {}, resp: {}",
@@ -553,7 +555,7 @@ impl CoreProtocol
 
                 #[allow(clippy::collapsible_if)]
                 if self.engine.candidate.is_some() {
-                    let my_vote = self.engine.candidate_ref().map(|x| x.vote_ref());
+                    let my_vote = match self.engine.candidate_ref() { Some(x) => Some(x.vote_ref()), None => None };
                     if Self::does_vote_match("Candidate", &candidate_vote, my_vote, "VoteResponse") {
                         self.engine.handle_vote_resp(target, resp);
                     }
@@ -573,7 +575,7 @@ impl CoreProtocol
 
                 #[allow(clippy::collapsible_if)]
                 if self.engine.pre_candidate.is_some() {
-                    let my_vote = self.engine.pre_candidate_ref().map(|x| x.vote_ref());
+                    let my_vote = match self.engine.pre_candidate_ref() { Some(x) => Some(x.vote_ref()), None => None };
                     if Self::does_vote_match("Pre-Candidate", &candidate_vote, my_vote, "PreVoteResponse") {
                         self.engine.handle_pre_vote_resp(target, resp);
                     }
@@ -593,7 +595,7 @@ impl CoreProtocol
                     leader_vote
                 );
 
-                let my_vote = self.engine.leader.as_ref().map(|x| &x.committed_vote);
+                let my_vote = match self.engine.leader.as_ref() { Some(x) => Some(&x.committed_vote), None => None };
                 if Self::does_vote_match("Leader", &leader_vote, my_vote, "HigherVote") {
                     // Rejected vote change is ok.
                     VoteHandler::update_vote(&mut self.engine.config, &mut self.engine.state, &mut self.engine.output, &mut self.engine.leader, &mut self.engine.candidate, &mut self.engine.pre_candidate, &higher).ok();
@@ -641,8 +643,8 @@ impl CoreProtocol
 
         match io_id {
             IOId::Log(log_io_id) => {
-                if let Some(ref log_id) = log_io_id.log_id {
-                    self.runtime_stats.record_log_stage_now(Stage::Persisted, log_id.index() + 1);
+                if let Some(log_id) = &log_io_id.log_id {
+                    self.runtime_stats.record_log_stage_now(Stage::Persisted, crate::ports::openraft::shims::verus_glue::succ(log_id.index()));
                 }
 
                 // No need to check against membership change,
@@ -650,7 +652,7 @@ impl CoreProtocol
                 // local log wont revert when membership changes.
                 #[allow(clippy::collapsible_if)]
                 if self.engine.leader.is_some() {
-                    let my_vote = self.engine.leader.as_ref().map(|x| &x.committed_vote);
+                    let my_vote = match self.engine.leader.as_ref() { Some(x) => Some(&x.committed_vote), None => None };
                     if Self::does_vote_match("Leader", &log_io_id.committed_vote, my_vote, "LocalIO Notification") {
                         { let mut rh = self.engine.replication_handler(); ReplicationHandler::update_local_progress(&mut *rh.config, &mut *rh.leader, &mut *rh.state, &mut *rh.output, log_io_id.log_id); }
                     }
@@ -697,7 +699,7 @@ impl CoreProtocol
                 }
             }
             sm::Response::Apply(res) => {
-                self.runtime_stats.record_log_stage_now(Stage::Applied, res.last_applied.index() + 1);
+                self.runtime_stats.record_log_stage_now(Stage::Applied, crate::ports::openraft::shims::verus_glue::succ(res.last_applied.index()));
                 self.engine.state.apply_progress_mut().try_flush(res.last_applied);
             }
         }
@@ -710,29 +712,29 @@ impl CoreProtocol
     fn handle_tick(&mut self, i: u64) {
         // check every timer
 
-        let now = C::now();
+        let now = crate::ports::openraft::shims::verus_glue::now();
         crate::ports::openraft::shims::tracing::debug!("received tick: {}, now: {}", i, now.display());
 
         self.handle_tick_election();
 
         // Leader send heartbeat
-        let heartbeat_at = self.engine.leader_ref().map(|l| l.next_heartbeat);
+        let heartbeat_at = match self.engine.leader_ref() { Some(l) => Some(l.next_heartbeat), None => None };
         if let Some(t) = heartbeat_at {
         if now >= t {
-            if self.runtime_config.enable_heartbeat.load(Ordering::Relaxed) {
+            if crate::ports::openraft::shims::verus_glue::enable_heartbeat(self.runtime_config.as_ref()) {
                 self.send_heartbeat("tick");
             }
 
             // Install next heartbeat
             if let Some(l) = self.engine.leader_mut() {
-                l.next_heartbeat = C::now() + Duration::from_millis(self.config.heartbeat_interval);
+                l.next_heartbeat = crate::ports::openraft::shims::verus_glue::instant_add(crate::ports::openraft::shims::verus_glue::now(), Duration::from_millis(crate::ports::openraft::shims::verus_glue::heartbeat_interval(self.config.as_ref())));
             }
         }
         }
     }
 
     fn handle_tick_election(&mut self) {
-        let now = C::now();
+        let now = crate::ports::openraft::shims::verus_glue::now();
 
         crate::ports::openraft::shims::tracing::debug!("try to trigger election, now: {}", now.display());
 
@@ -746,14 +748,14 @@ impl CoreProtocol
             return;
         }
 
-        if !self.runtime_config.enable_elect.load(Ordering::Relaxed) {
+        if !crate::ports::openraft::shims::verus_glue::enable_elect(self.runtime_config.as_ref()) {
             crate::ports::openraft::shims::tracing::debug!("skip election, election disabled");
             return;
         }
 
         let mut election_timeout = self.engine.config.timer_config.election_timeout;
         if self.engine.is_there_greater_log() {
-            election_timeout += self.engine.config.timer_config.smaller_log_timeout;
+            election_timeout = crate::ports::openraft::shims::verus_glue::duration_add(election_timeout, self.engine.config.timer_config.smaller_log_timeout);
         }
 
         let effective = self.engine.state.membership_state.effective();
@@ -787,14 +789,14 @@ impl CoreProtocol
 
         // Only a node that is itself the sole effective voter can skip Pre-Vote. A removed
         // committed voter still needs a remote quorum, even if there is only one effective voter.
-        let pre_vote = self.runtime_config.enable_pre_vote.load(Ordering::Relaxed) && !is_single_campaigner;
+        let pre_vote = crate::ports::openraft::shims::verus_glue::enable_pre_vote(self.runtime_config.as_ref()) && !is_single_campaigner;
 
         if pre_vote {
             // A Pre-Vote does not advance `vote.last_update_time`, so without this guard a node
             // would re-issue a Pre-Vote on every tick. Skip while a fresh round is still in flight;
             // restart once it has been pending longer than `election_timeout`.
-            if let Some(started) = self.engine.pre_candidate_ref().map(|pc| pc.starting_time()) {
-            if now < started + election_timeout {
+            if let Some(started) = (match self.engine.pre_candidate_ref() { Some(pc) => Some(pc.starting_time()), None => None }) {
+            if now < crate::ports::openraft::shims::verus_glue::instant_add(started, election_timeout) {
                 crate::ports::openraft::shims::tracing::debug!("skip pre-vote, a pre-vote round is already in flight");
                 return;
             }
@@ -823,7 +825,7 @@ impl CoreProtocol
     /// The two votes may have different types: the vote a message was sent under is an
     /// `UncommittedVote`/`CommittedVote`, while the vote this node holds may be the
     /// application's `C::Vote`. They are therefore compared by leader id.
-    fn does_vote_match<V, W>(role: &str, sent_vote: &V, my_vote: Option<&W>, msg: impl fmt::Display) -> bool
+    fn does_vote_match<V, W>(role: &str, sent_vote: &V, my_vote: Option<&W>, msg: &str) -> bool
     where
         V: RaftVote,
         W: RaftVote<LeaderId = V::LeaderId>,
@@ -855,3 +857,5 @@ impl CoreProtocol
     }
 
 }
+
+} // verus!

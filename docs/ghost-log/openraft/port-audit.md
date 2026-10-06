@@ -175,7 +175,7 @@ except its `Display` adaptor (`progress/display_vec_progress.rs`), and the hand-
 by hand, 22 `Display`/`Debug`/`Error` impls external). Excluded although named: `errors/{error_source,storage_error,
 storage_io_result}.rs` (`AnyError`, `std::io`), declared opaque where the region names their types. The `Display`,
 `Debug`, `Validate`, `Deref` and `DerefMut` impls of the region are `#[verifier::external]` (87). The lifted carrier
-`core/protocol.rs` stays outside for now (its host-typed fields: O2 step 3).
+`core/protocol.rs` stayed outside at this step (its host-typed fields); it is inside since step 5 (§9.3).
 
 **Result.** Verus's front end (type checking, the erasure and lifetime pass, VIR construction, the recursive-type and
 trait-conflict checks) accepts the whole region: 0 errors before verification. Verification itself (the exec
@@ -283,5 +283,43 @@ statement order, the call graph and every expression are the original's.
 Result: **675 verified, 0 errors, 0 automatically chosen triggers** on the pinned and the rolling Verus (683 −
 the 8 getters); the ledger is 81.3% verbatim (23,854 lines; TO3 is 336 of them). The §9.1 local bound proofs stay;
 TO3 makes an Engine-level requirement expressible for O3/O4.
+
+### 9.3 O2 step 5 (2026-10-06): the carrier inside `verus!`
+
+The lifted carrier `core/protocol.rs` (§7) was the last file of the region outside `verus!`, because of its
+host-typed fields. It is now inside and verifies, with the plain data it matches on brought into the tier and
+its host bookkeeping declared opaque:
+
+- **Into the tier** (`TIER_FILES`): `core/notification.rs` (the event enum the carrier dispatches on),
+  `core/notification_name.rs`, `core/stage.rs`, `core/sm/response.rs` (the state-machine results it
+  matches on), `core/raft_msg/membership_payloads.rs` (selected by the lifted `apply_membership_to_payload`),
+  `raft/linearizable_read/linearizer_option.rs` (the read options; its two conversions from the host
+  `ReadPolicy` are `external`, T6; `with_wait_timeout(mut self)` demuted, T3). 7 modules, 33 items.
+- **Opaque host fields** (`external_type_specification` in `shims/verus_glue.rs`): `RuntimeConfig` (atomics),
+  `ClientResponderQueue<T>`, `PendingReadQueue`, `PendingRead`, `PendingReadDeadlineNotifier`, `RuntimeStats`,
+  `Linearizer`, `ProgressResponder<T>`, and `HostMetricsRecorder`: a host newtype over the carrier's
+  `Arc<dyn MetricsRecorder>` (Verus has no trait objects; the field's type in the port-own preamble changed
+  to it). Their operations are `assume_specification`s with no contract (16: the read queue's five, the
+  responder queue's `push`, the notifier's `set_deadline`, the two stats recorders' five, `Linearizer::new`);
+  the read queue's `drain_expired` took a named closure parameter `F` in place of `impl FnMut` so that it
+  can be specified (T4, host file). The lease-read completion these implement is boundary row K material
+  for O4 (the carrier decides admission; the queue decides when a pending read is answered).
+- **Glue functions** (T11, `external_body`): the host config's `heartbeat_interval`, the three runtime flags
+  (`enable_heartbeat/elect/pre_vote`: atomic loads), `instant_sub`, `duration_add`, and the responders'
+  completion (`respond`, `progress_respond`, `core_responder_progress`: `on_complete` of an external trait
+  on an opaque type, and the `CoreResponder::Progress` constructor).
+- **Carrier rewrites** (`scripts/port_openraft_carrier.py`, applied by the lift after `wrap_verus`): `for c in
+  preconditions` → `.iter()`; `Batch::of([x])` → `vec![x]` (a provided trait method; the batch is a `Vec` at
+  this type config); `into_iter().flatten()` and `zip(responders)` written as loops (the log-id iterator as
+  `leader_append_entries` already does); `Option::map` with a closure → `match` (7); `Option<&LogId> >=
+  Some(..)` written out (`None < Some`); `Some(ref x)` → `Some(x) = &..`; `index + 1` → `succ` (2, as the
+  tier); clock arithmetic through the glue (6); `impl fmt::Display` arguments of `send_heartbeat` and
+  `does_vote_match` → `&str` (T4: they are only formatted into compiled-out log lines, and the callers pass
+  literals); the `runtime-stats` feature's parameter and block removed (T9: the feature is not defined in
+  this crate, the code was never compiled). 45 ledger lines in the carrier.
+
+Result: **708 verified, 0 errors, 0 automatically chosen triggers** on the pinned and the rolling Verus
+(675 + 33); the ledger stays at 81.3% verbatim (the carrier has no whole-file original and is not in the
+table). The whole verified region of roadmap §3 is now inside `verus!`; O2 is complete.
 
 

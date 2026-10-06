@@ -51,10 +51,10 @@ impl PendingReadQueue
         self.debug_assert_indexes_agree();
     }
 
-    pub(crate) fn drain_expired(
+    pub(crate) fn drain_expired<F: FnMut(InstantOf) -> LinearizableReadError>(
         &mut self,
         now: InstantOf,
-        mut make_error: impl FnMut(InstantOf) -> LinearizableReadError,
+        mut make_error: F,
     ) {
         while let Some((deadline_key, key)) = self.deadlines.first_key_value() {
             if deadline_key.deadline > now {

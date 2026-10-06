@@ -6,6 +6,9 @@
 
 //! Lifecycle stages of a log entry, from proposal to apply completion.
 
+use vstd::prelude::*;
+
+verus! {
 /// A lifecycle stage of a log entry.
 ///
 /// Each variant corresponds to a timestamp recorded as the entry
@@ -65,3 +68,5 @@ impl Stage {
         self as usize
     }
 }
+
+} // verus!

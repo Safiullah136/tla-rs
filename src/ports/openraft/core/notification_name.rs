@@ -5,6 +5,9 @@
 //! scripts/port_diff_openraft.sh.
 
 
+use vstd::prelude::*;
+
+verus! {
 /// Enum representing the name of each `Notification` variant.
 ///
 /// This provides an efficient way to identify notification types without
@@ -28,11 +31,12 @@ mod tests {
     use super::*;
 
     #[test]
+    #[verifier::loop_isolation(false)]
     fn test_notification_name_index() {
-        assert_eq!(NotificationName::COUNT, NotificationName::ALL.len());
+        crate::ports::openraft::shims::verus_glue::assert_eq!(NotificationName::COUNT, NotificationName::ALL.len());
 
         for (i, name) in NotificationName::ALL.iter().enumerate() {
-            assert_eq!(
+            crate::ports::openraft::shims::verus_glue::assert_eq!(
                 name.index(),
                 i,
                 "NotificationName::{:?} index mismatch: expected {}, got {}",
@@ -43,3 +47,5 @@ mod tests {
         }
     }
 }
+
+} // verus!

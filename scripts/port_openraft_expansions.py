@@ -353,7 +353,6 @@ LIFTS = {
         "preamble": """use std::fmt;
 use std::fmt::Debug;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crate::ports::openraft::ChangeMembers;
@@ -401,7 +400,7 @@ use crate::ports::openraft::raft_state::LogStateReader;
 use crate::ports::openraft::raft_state::io_state::io_id::IOId;
 use crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId;
 use crate::ports::openraft::shims::display_more::DisplayOptionExt;
-use crate::ports::openraft::shims::metrics::MetricsRecorder;
+use crate::ports::openraft::shims::metrics::HostMetricsRecorder;
 use crate::ports::openraft::shims::metrics::RuntimeStats;
 use crate::ports::openraft::storage::RaftStateMachine;
 use crate::ports::openraft::type_config::TypeConfigExt;
@@ -429,7 +428,7 @@ where
     pub(crate) pending_reads: PendingReadQueue<C>,
     pub(crate) pending_read_deadline_notifier: PendingReadDeadlineNotifier<C>,
     pub(crate) runtime_stats: RuntimeStats<C>,
-    pub(crate) metrics_recorder: Option<Arc<dyn MetricsRecorder>>,
+    pub(crate) metrics_recorder: Option<HostMetricsRecorder>,
 }
 
 // The free items below and the methods of the `impl` are verbatim from `core/raft_core.rs`.

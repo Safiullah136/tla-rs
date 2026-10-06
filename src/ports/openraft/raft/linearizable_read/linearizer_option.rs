@@ -9,6 +9,9 @@ use std::time::Duration;
 
 
 use crate::ports::openraft::raft::ReadPolicy;
+use vstd::prelude::*;
+
+verus! {
 
 /// Configures the quorum-acknowledgement requirement used to obtain a [`Linearizer`].
 ///
@@ -63,6 +66,7 @@ pub struct LinearizerOption {
     pub(crate) wait_timeout: Option<Duration>,
 }
 
+#[verifier::external]
 impl fmt::Display for LinearizerOption {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -97,9 +101,10 @@ impl LinearizerOption {
     /// the default wait of one leader lease. `Duration::ZERO` fails such a read at once instead of
     /// queueing it. The value is not capped, so a long wait keeps the read in memory on the leader
     /// until it elapses or the leader steps down.
-    pub fn with_wait_timeout(mut self, wait_timeout: Duration) -> Self {
-        self.wait_timeout = Some(wait_timeout);
-        self
+    pub fn with_wait_timeout(self, wait_timeout: Duration) -> Self {
+        let mut this = self;
+        this.wait_timeout = Some(wait_timeout);
+        this
     }
 
     pub(crate) fn effective_max_quorum_ack_age(&self, leader_lease: Duration) -> Duration {
@@ -111,6 +116,7 @@ impl LinearizerOption {
         self.wait_timeout.unwrap_or(leader_lease)
     }
 
+    #[verifier::external]
     pub(crate) fn from_read_policy(read_policy: ReadPolicy) -> Self {
         match read_policy {
             ReadPolicy::LeaseRead => Self::new(None, false).with_wait_timeout(Duration::ZERO),
@@ -119,6 +125,7 @@ impl LinearizerOption {
     }
 }
 
+#[verifier::external]
 impl From<ReadPolicy> for LinearizerOption {
     fn from(read_policy: ReadPolicy) -> Self {
         Self::from_read_policy(read_policy)
@@ -130,6 +137,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[verifier::loop_isolation(false)]
     fn test_effective_max_quorum_ack_age() {
         let leader_lease = Duration::from_millis(500);
         let cases = [
@@ -143,12 +151,13 @@ mod tests {
         for (max_quorum_ack_age, want) in cases {
             let linearizer_option = LinearizerOption::new(max_quorum_ack_age, false);
             let got = linearizer_option.effective_max_quorum_ack_age(leader_lease);
-            assert_eq!(want, got);
+            crate::ports::openraft::shims::verus_glue::assert_eq!(want, got);
         }
     }
 
     /// Unlike the acknowledgement age, the wait timeout is not capped at the leader lease.
     #[test]
+    #[verifier::loop_isolation(false)]
     fn test_effective_wait_timeout() {
         let leader_lease = Duration::from_millis(500);
         let cases = [
@@ -164,20 +173,22 @@ mod tests {
                 linearizer_option = linearizer_option.with_wait_timeout(wait_timeout);
             }
             let got = linearizer_option.effective_wait_timeout(leader_lease);
-            assert_eq!(want, got);
+            crate::ports::openraft::shims::verus_glue::assert_eq!(want, got);
         }
     }
 
     #[test]
     fn test_from_read_policy() {
         let lease_read = LinearizerOption::from_read_policy(ReadPolicy::LeaseRead);
-        assert_eq!(None, lease_read.max_quorum_ack_age);
-        assert!(!lease_read.heartbeat_if_quorum_ack_stale);
-        assert_eq!(Some(Duration::ZERO), lease_read.wait_timeout);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(None, lease_read.max_quorum_ack_age);
+        crate::ports::openraft::shims::verus_glue::assert!(!lease_read.heartbeat_if_quorum_ack_stale);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(Duration::ZERO), lease_read.wait_timeout);
 
         let read_index = LinearizerOption::from_read_policy(ReadPolicy::ReadIndex);
-        assert_eq!(Some(Duration::ZERO), read_index.max_quorum_ack_age);
-        assert!(read_index.heartbeat_if_quorum_ack_stale);
-        assert_eq!(None, read_index.wait_timeout);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(Duration::ZERO), read_index.max_quorum_ack_age);
+        crate::ports::openraft::shims::verus_glue::assert!(read_index.heartbeat_if_quorum_ack_stale);
+        crate::ports::openraft::shims::verus_glue::assert_eq!(None, read_index.wait_timeout);
     }
 }
+
+} // verus!

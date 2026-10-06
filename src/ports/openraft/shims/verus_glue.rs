@@ -27,6 +27,24 @@ use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::type_config::alias::SmSnapshotOf;
 use crate::ports::openraft::type_config::TypeConfigExt;
 use crate::ports::openraft::type_config_impl::C;
+// [O2 step 5] the carrier's host fields and the operations it calls on them
+use std::sync::atomic::Ordering;
+use crate::ports::openraft::config::RuntimeConfig;
+use crate::ports::openraft::core::ClientResponderQueue;
+use crate::ports::openraft::core::NotificationName;
+use crate::ports::openraft::core::PendingRead;
+use crate::ports::openraft::core::PendingReadDeadlineNotifier;
+use crate::ports::openraft::core::PendingReadQueue;
+use crate::ports::openraft::core::raft_msg::ClientReadTx;
+use crate::ports::openraft::core::stage::Stage;
+use crate::ports::openraft::errors::LinearizableReadError;
+use crate::ports::openraft::raft::ClientWriteResult;
+use crate::ports::openraft::raft::linearizable_read::Linearizer;
+use crate::ports::openraft::raft::linearizable_read::ReadLogId;
+use crate::ports::openraft::raft::responder::Responder;
+use crate::ports::openraft::raft::responder::impls::ProgressResponder;
+use crate::ports::openraft::shims::metrics::HostMetricsRecorder;
+use crate::ports::openraft::shims::metrics::RuntimeStats;
 use vstd::prelude::*;
 
 verus! {
@@ -261,6 +279,92 @@ pub assume_specification<T, A: core::alloc::Allocator>[ VecDeque::<T, A>::front 
         d@.len() > 0 ==> r is Some && *r.unwrap() == d@[0];
 
 pub assume_specification<T: ?Sized, A: core::alloc::Allocator>[ <Arc<T, A> as AsRef<T>>::as_ref ](a: &Arc<T, A>) -> &T;
+
+// ---- [O2 step 5] the carrier's host fields (opaque) and the operations it calls on them -----------
+// The read queue, the responder queue, the deadline notifier, the runtime flags and the stats recorders
+// are host bookkeeping (the lease-read completion is boundary row K in O4); the carrier holds them and
+// calls these operations, trusted here.
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExRuntimeConfig(RuntimeConfig);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::accept_recursive_types(T)]
+pub struct ExClientResponderQueue<T>(ClientResponderQueue<T>);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExPendingReadQueue(PendingReadQueue);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExPendingRead(PendingRead);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExPendingReadDeadlineNotifier(PendingReadDeadlineNotifier);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExRuntimeStats(RuntimeStats);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExHostMetricsRecorder(HostMetricsRecorder);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExLinearizer(Linearizer);
+
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[verifier::accept_recursive_types(T)]
+pub struct ExProgressResponder<T: crate::ports::openraft::base::OptionalSend>(ProgressResponder<T>);
+
+pub assume_specification[ PendingReadQueue::push ](q: &mut PendingReadQueue, min_quorum_acked_at: InstantOf, pending_read: PendingRead);
+pub assume_specification<F: FnMut(InstantOf) -> LinearizableReadError>[ PendingReadQueue::drain_expired::<F> ](q: &mut PendingReadQueue, now: InstantOf, make_error: F);
+pub assume_specification[ PendingReadQueue::drain_satisfied ](q: &mut PendingReadQueue, quorum_acked_at: InstantOf, applied: Option<LogIdOf>);
+pub assume_specification[ PendingReadQueue::drain_all_with_error ](q: &mut PendingReadQueue, err: LinearizableReadError);
+pub assume_specification[ PendingReadQueue::earliest_deadline ](q: &PendingReadQueue) -> Option<InstantOf>;
+pub assume_specification[ PendingRead::new ](deadline: InstantOf, linearizer: Linearizer, response_tx: ClientReadTx) -> PendingRead;
+pub assume_specification[ PendingReadDeadlineNotifier::set_deadline ](n: &PendingReadDeadlineNotifier, deadline: Option<InstantOf>);
+pub assume_specification<T>[ ClientResponderQueue::<T>::push ](q: &mut ClientResponderQueue<T>, index: u64, responder: T);
+pub assume_specification[ RuntimeStats::record_notification ](s: &mut RuntimeStats, name: NotificationName);
+pub assume_specification[ RuntimeStats::record_log_stage_now ](s: &mut RuntimeStats, stage: Stage, index: u64);
+pub assume_specification[ HostMetricsRecorder::record_write_batch ](r: &HostMetricsRecorder, entry_count: u64);
+pub assume_specification[ HostMetricsRecorder::increment_append ](r: &HostMetricsRecorder);
+pub assume_specification[ HostMetricsRecorder::increment_heartbeat ](r: &HostMetricsRecorder);
+pub assume_specification[ Linearizer::new ](node_id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, read_log_id: ReadLogId, applied: Option<LogIdOf>) -> Linearizer;
+
+// the host config's field, the runtime flags (atomics), more clock arithmetic, the responders (T11)
+#[verifier::external_body]
+pub fn heartbeat_interval(c: &Config) -> u64 { c.heartbeat_interval }
+
+#[verifier::external_body]
+pub fn enable_heartbeat(r: &RuntimeConfig) -> bool { r.enable_heartbeat.load(Ordering::Relaxed) }
+
+#[verifier::external_body]
+pub fn enable_elect(r: &RuntimeConfig) -> bool { r.enable_elect.load(Ordering::Relaxed) }
+
+#[verifier::external_body]
+pub fn enable_pre_vote(r: &RuntimeConfig) -> bool { r.enable_pre_vote.load(Ordering::Relaxed) }
+
+#[verifier::external_body]
+pub fn instant_sub<I: Instant>(i: I, d: Duration) -> I { i - d }
+
+#[verifier::external_body]
+pub fn duration_add(a: Duration, b: Duration) -> Duration { a + b }
+
+#[verifier::external_body]
+pub fn core_responder_progress(tx: ProgressResponder<ClientWriteResult>) -> CoreResponder { CoreResponder::Progress(tx) }
+
+#[verifier::external_body]
+pub fn respond(tx: CoreResponder, res: ClientWriteResult) { tx.on_complete(res) }
+
+#[verifier::external_body]
+pub fn progress_respond(tx: ProgressResponder<ClientWriteResult>, res: ClientWriteResult) { tx.on_complete(res) }
 
 
 #[verifier::external_body]

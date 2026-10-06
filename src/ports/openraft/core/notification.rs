@@ -23,6 +23,9 @@ use crate::ports::openraft::type_config::alias::CommittedVoteOf;
 use crate::ports::openraft::type_config::alias::InstantOf;
 use crate::ports::openraft::type_config::alias::UncommittedVoteOf;
 use crate::ports::openraft::type_config::alias::VoteOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// A message coming from the internal components.
 pub(crate) enum Notification
@@ -129,6 +132,7 @@ impl Notification
     }
 }
 
+#[verifier::external]
 impl fmt::Display for Notification
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -206,3 +210,5 @@ impl fmt::Display for Notification
         }
     }
 }
+
+} // verus!

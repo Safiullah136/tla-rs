@@ -10,6 +10,9 @@ use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::async_runtime::OneshotSender;
 use crate::ports::openraft::entry::RaftPayload;
 use crate::ports::openraft::type_config::alias::OneshotSenderOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// The base payloads a membership change offers for the entry `RaftCore` computes.
 ///
@@ -62,3 +65,5 @@ impl MembershipPayloads
         payload.with_membership(membership)
     }
 }
+
+} // verus!

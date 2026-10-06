@@ -15,6 +15,9 @@ use crate::ports::openraft::StorageError;
 use crate::ports::openraft::core::ApplyResult;
 use crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId;
 use crate::ports::openraft::type_config::alias::SnapshotMetaOf;
+use vstd::prelude::*;
+
+verus! {
 
 /// The Ok part of a state machine command result.
 #[derive(Debug)]
@@ -35,6 +38,7 @@ pub(crate) enum Response
     Apply(ApplyResult),
 }
 
+#[verifier::external]
 impl fmt::Display for Response
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -59,6 +63,7 @@ pub(crate) struct CommandResult
     pub(crate) result: Result<Response, StorageError>,
 }
 
+#[verifier::external]
 impl fmt::Display for CommandResult
 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -72,3 +77,5 @@ impl CommandResult
         Self { result }
     }
 }
+
+} // verus!

@@ -207,6 +207,17 @@ pub mod metrics {
         fn increment_append(&self) {}
         fn increment_heartbeat(&self) {}
     }
+
+    /// [O2 step 5] The carrier's `Option<Arc<dyn MetricsRecorder>>` behind a host newtype: Verus has no
+    /// trait objects, so the carrier holds this type (opaque to Verus) and calls its three methods
+    /// through `verus_glue` specifications.
+    pub struct HostMetricsRecorder(pub std::sync::Arc<dyn MetricsRecorder>);
+
+    impl HostMetricsRecorder {
+        pub fn record_write_batch(&self, entry_count: u64) { self.0.record_write_batch(entry_count) }
+        pub fn increment_append(&self) { self.0.increment_append() }
+        pub fn increment_heartbeat(&self) { self.0.increment_heartbeat() }
+    }
 }
 
 pub mod peel_off {
