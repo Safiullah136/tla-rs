@@ -270,6 +270,123 @@ proof fn lemma_entry_dist(d: Distance, p: Peer, t: KeyBytes)
     crate::ports::kad::view::axiom_dist_kb(t, p.key.spec_preimage());
 }
 
+/// [port, K3] A peer that answered, failed or timed out.
+spec fn resolved_state(s: PeerState) -> bool { s is Succeeded || s is Failed || s is Unresponsive }
+
+/// [port, K3] `ks` lists the entries' distances, each once, increasing.
+spec fn key_order(m: Map<Distance, Peer>, ks: Seq<Distance>) -> bool {
+    &&& ks.to_set() == m.dom()
+    &&& ks.no_duplicates()
+    &&& forall|a: int, b: int| 0 <= a < b < ks.len() ==> dist_val(#[trigger] ks[a]) < dist_val(#[trigger] ks[b])
+}
+
+/// [port, K3] The answered entries among the first `i` in distance order.
+spec fn answered_upto(m: Map<Distance, Peer>, ks: Seq<Distance>, i: int) -> Set<Distance> {
+    ks.take(i).to_set().filter(|e: Distance| m[e].state is Succeeded)
+}
+
+/// [port, K3] One more entry in distance order: the answered set grows by it if it answered.
+proof fn lemma_answered_step(m0: Map<Distance, Peer>, m1: Map<Distance, Peer>, ks: Seq<Distance>, i: int)
+    requires
+        ks.no_duplicates(), 0 <= i < ks.len(),
+        forall|j: int| 0 <= j < i ==> m1[#[trigger] ks[j]] == m0[ks[j]],
+    ensures
+        answered_upto(m1, ks, i + 1) == (if m1[ks[i]].state is Succeeded { answered_upto(m0, ks, i).insert(ks[i]) }
+            else { answered_upto(m0, ks, i) }),
+        !answered_upto(m0, ks, i).contains(ks[i]),
+{
+    assert(ks.take(i + 1) =~= ks.take(i).push(ks[i]));
+    assert forall|e: Distance| #[trigger] ks.take(i).to_set().contains(e) implies m1[e] == m0[e] && e != ks[i] by {
+        let j = choose|j: int| 0 <= j < ks.take(i).len() && #[trigger] ks.take(i)[j] == e;
+        assert(ks[j] == e);
+    }
+    let a1 = answered_upto(m1, ks, i + 1);
+    let a0 = answered_upto(m0, ks, i);
+    assert forall|e: Distance| #[trigger] a1.contains(e) <==> (if m1[ks[i]].state is Succeeded { a0.insert(ks[i]) } else { a0 }).contains(e) by {
+        assert(ks.take(i + 1).to_set().contains(e) <==> (ks.take(i).to_set().contains(e) || e == ks[i])) by {
+            if ks.take(i + 1).to_set().contains(e) {
+                let j = choose|j: int| 0 <= j < ks.take(i + 1).len() && #[trigger] ks.take(i + 1)[j] == e;
+                if j < i { assert(ks.take(i)[j] == e); }
+            }
+            if ks.take(i).to_set().contains(e) {
+                let j = choose|j: int| 0 <= j < ks.take(i).len() && #[trigger] ks.take(i)[j] == e;
+                assert(ks.take(i + 1)[j] == e);
+            }
+            if e == ks[i] { assert(ks.take(i + 1)[i] == e); }
+        }
+    }
+    assert(a1 =~= (if m1[ks[i]].state is Succeeded { a0.insert(ks[i]) } else { a0 }));
+}
+
+/// [port, K3] `next` finished by counting: up to the `i`-th entry in distance order every entry is resolved, and at
+/// least `n` of them answered. The lookup may finish (the spec's `ready`, its second case).
+proof fn lemma_ready_counted(m: Map<Distance, Peer>, t: KeyBytes, ks: Seq<Distance>, i: int, n: nat)
+    requires
+        forall|e: Distance| #[trigger] m.contains_key(e) ==> entry_ok(e, m[e], t),
+        key_order(m, ks), 0 <= i < ks.len(),
+        forall|j: int| 0 <= j <= i ==> resolved_state(m[#[trigger] ks[j]].state),
+        answered_upto(m, ks, i + 1).len() >= n,
+    ensures crate::protocol::Kademlia::lookup_defs::ready(cands_of(m), n, crate::ports::kad::view::key_of_kb(t)),
+{
+    let key = crate::ports::kad::view::key_of_kb(t);
+    let c = cands_of(m);
+    let d0 = dist_val(ks[i]);
+    let vs = answered_upto(m, ks, i + 1);
+    let f = |e: Distance| rank_of_entry(m[e]);
+    let rs = vs.map(f);
+    assert forall|e: Distance| #[trigger] vs.contains(e) implies m.contains_key(e)
+        && exists|j: int| 0 <= j <= i && #[trigger] ks[j] == e by {
+        assert(ks.take(i + 1).to_set().contains(e));
+        let j = choose|j: int| 0 <= j < ks.take(i + 1).len() && #[trigger] ks.take(i + 1)[j] == e;
+        assert(ks[j] == e);
+        assert(ks.to_set().contains(e));
+    }
+    assert(vs.injective_on(f)) by {
+        assert forall|e1: Distance, e2: Distance| vs.contains(e1) && vs.contains(e2) && #[trigger] f(e1) == #[trigger] f(e2)
+            implies e1 == e2 by {
+            lemma_entry_inj(e1, m[e1], e2, m[e2], t);
+        }
+    }
+    vstd::set_lib::lemma_map_size(vs, rs, f);
+    let sw = crate::protocol::Kademlia::lookup_defs::succeeded_within(c, key, d0);
+    assert(rs.subset_of(sw)) by {
+        assert forall|x: spec::PeerId| #[trigger] rs.contains(x) implies sw.contains(x) by {
+            let e = choose|e: Distance| #[trigger] vs.contains(e) && f(e) == x;
+            let j = choose|j: int| 0 <= j <= i && #[trigger] ks[j] == e;
+            lemma_cands_at(m, t, e);
+            lemma_entry_dist(e, m[e], t);
+            if j < i { assert(dist_val(ks[j]) < dist_val(ks[i])); }
+        }
+    }
+    vstd::set_lib::lemma_len_subset(rs, sw);
+    assert forall|p: spec::PeerId| #[trigger] c.contains_key(p) && spec::dist(key, p) <= d0
+        implies crate::protocol::Kademlia::lookup_defs::resolved(c[p]) by {
+        lemma_cands_dom(m, p);
+        let e = choose|e: Distance| #[trigger] m.contains_key(e) && rank_of_entry(m[e]) == p;
+        lemma_cands_at(m, t, e);
+        lemma_entry_dist(e, m[e], t);
+        assert(ks.to_set().contains(e));
+        let j = choose|j: int| 0 <= j < ks.len() && #[trigger] ks[j] == e;
+        if j > i { assert(dist_val(ks[i]) < dist_val(ks[j])); }
+        assert(resolved_state(m[ks[j]].state));
+    }
+    assert(sw.len() >= n);
+}
+
+/// [port, K3] `next` finished with every entry resolved: the lookup may finish (the spec's `ready`, its first case).
+proof fn lemma_ready_all(m: Map<Distance, Peer>, t: KeyBytes, n: nat)
+    requires
+        forall|e: Distance| #[trigger] m.contains_key(e) ==> entry_ok(e, m[e], t) && resolved_state(m[e].state),
+    ensures crate::protocol::Kademlia::lookup_defs::ready(cands_of(m), n, crate::ports::kad::view::key_of_kb(t)),
+{
+    let c = cands_of(m);
+    assert forall|p: spec::PeerId| #[trigger] c.contains_key(p) implies crate::protocol::Kademlia::lookup_defs::resolved(c[p]) by {
+        lemma_cands_dom(m, p);
+        let e = choose|e: Distance| #[trigger] m.contains_key(e) && rank_of_entry(m[e]) == p;
+        lemma_cands_at(m, t, e);
+    }
+}
+
 /// [port, K3] What a reply from `src` with closer peers `cl` teaches the candidates (the spec's `learn`, its
 /// candidates part): `src` answered, every new peer becomes a candidate not yet contacted.
 pub open spec fn learn_cands(c: Map<spec::PeerId, spec::Cand>, src: spec::PeerId, cl: Seq<spec::PeerId>)
@@ -669,6 +786,10 @@ impl ClosestPeersIter {
                 && self.cands()[peer_rank(*p)] == spec::Cand::Waiting),
             (r is Finished) == self.spec_finished(),
             self.spec_target() == old(self).spec_target(),
+            self.spec_num_results() == old(self).spec_num_results(),
+            // [port, K3] the lookup finishes only when the spec lets it (`ready`)
+            (r is Finished && !old(self).spec_finished()) ==> crate::protocol::Kademlia::lookup_defs::ready(self.cands(),
+                self.spec_num_results(), crate::ports::kad::view::key_of_kb(self.spec_target())),
     {
         if let State::Finished = self.state {
             return PeersIterState::Finished;
@@ -694,12 +815,23 @@ impl ClosestPeersIter {
         // [port, K3, T9-call] the collection loop over `self.closest_peers.keys()` -> the forward `btree_keys` (the same
         // loop, with the order of `keys` as its contract)
         let mut keys: Vec<Distance> = crate::ports::kad::shims::std_specs::btree_keys(&self.closest_peers);
+        proof { // [port, K3]
+            assert(key_order(orig, keys@));
+            assert(answered_upto(orig, keys@, 0) =~= Set::<Distance>::empty()) by {
+                assert(keys@.take(0) =~= Seq::<Distance>::empty());
+            }
+        }
         let mut contacted: Option<Distance> = None;
         let mut ki: usize = 0;
         while ki < keys.len()
             invariant_except_break
                 contacted is None,
                 self.num_waiting <= old(self).num_waiting,
+                // [port, K3] no entry visited is left not contacted; while counting, every entry visited is resolved,
+                // and the counter is the answered ones
+                forall|j: int| 0 <= j < ki ==> !(self.closest_peers@[#[trigger] keys@[j]].state is NotContacted),
+                result_counter matches Some(c) ==> (forall|j: int| 0 <= j < ki ==> resolved_state(self.closest_peers@[#[trigger] keys@[j]].state))
+                    && answered_upto(self.closest_peers@, keys@, ki as int).len() == c,
             invariant
                 ki <= keys@.len(),
                 self.wf(),
@@ -717,11 +849,20 @@ impl ClosestPeersIter {
                         || (orig[d].state is Waiting && self.closest_peers@[d].state is Unresponsive)
                         || (contacted == Some(d) && orig[d].state is NotContacted && self.closest_peers@[d].state is Waiting)),
                 contacted matches Some(k) ==> orig[k].state is NotContacted && self.closest_peers@[k].state is Waiting,
+                key_order(orig, keys@),
+            ensures // [port, K3] leaving without a contact, every entry was visited and none is left not contacted
+                contacted is None ==> ki == keys@.len()
+                    && forall|j: int| 0 <= j < keys@.len() ==> !(self.closest_peers@[#[trigger] keys@[j]].state is NotContacted),
             decreases keys@.len() - ki,
         {
             let ghost before = self.closest_peers@;
+            let ghost i0 = ki as int; // [port, K3]
             let k = keys[ki];
             ki += 1;
+            proof { // [port, K3] the visited entries before this one are untouched by this iteration's write
+                assert(keys@.to_set().contains(keys@[i0]));
+                assert forall|j: int| 0 <= j < i0 implies #[trigger] keys@[j] != keys@[i0] by {}
+            }
             let peer = match crate::ports::kad::shims::std_specs::btree_get_mut(&mut self.closest_peers, &k) { // [port, K2, T9-call]
                 Some(peer) => peer,
                 None => {
@@ -741,6 +882,7 @@ impl ClosestPeersIter {
                         self.num_waiting -= 1;
                         peer.state = PeerState::Unresponsive;
                         proof { assert(self.closest_peers@ == before.insert(k, Peer { key: before[k].key, state: PeerState::Unresponsive })); } // [port, K2]
+                        proof { lemma_answered_step(before, self.closest_peers@, keys@, i0); } // [port, K3]
                     } else if at_capacity {
                         // The iterator is still waiting for a result from a peer and is
                         // at capacity w.r.t. the maximum number of peers being waited on.
@@ -759,13 +901,17 @@ impl ClosestPeersIter {
 
                 PeerState::Succeeded => {
                     proof { assert(self.closest_peers@ == before); } // [port, K2] nothing was written
+                    proof { lemma_answered_step(before, self.closest_peers@, keys@, i0); } // [port, K3]
                     if let Some(ref mut cnt) = result_counter {
                         *cnt += 1;
                         // If `num_results` successful results have been delivered for the
                         // closest peers, the iterator is done.
                         if *cnt >= self.config.num_results.get() {
                             self.state = State::Finished;
-                            proof { self.lemma_next_cands(orig, None); } // [port, K3]
+                            proof { // [port, K3]
+                                self.lemma_next_cands(orig, None);
+                                lemma_ready_counted(self.closest_peers@, self.target, keys@, i0, self.config.num_results.get() as nat);
+                            }
                             return PeersIterState::Finished;
                         }
                     }
@@ -792,6 +938,7 @@ impl ClosestPeersIter {
                 PeerState::Unresponsive | PeerState::Failed => {
                     // Skip over unresponsive or failed peers.
                     proof { assert(self.closest_peers@ == before); } // [port, K2] nothing was written
+                    proof { lemma_answered_step(before, self.closest_peers@, keys@, i0); } // [port, K3]
                 }
             }
         }
@@ -815,6 +962,18 @@ impl ClosestPeersIter {
             // The iterator is finished because all available peers have been contacted
             // and the iterator is not waiting for any more results.
             self.state = State::Finished;
+            proof { // [port, K3] every entry was visited, none is left not contacted, none is waited for
+                let m = self.closest_peers@;
+                vstd::set_lib::lemma_set_empty_equivalency_len(waiting_set(m));
+                assert forall|e: Distance| #[trigger] m.contains_key(e) implies entry_ok(e, m[e], self.target)
+                    && resolved_state(m[e].state) by {
+                    assert(keys@.to_set().contains(e));
+                    let j = choose|j: int| 0 <= j < keys@.len() && #[trigger] keys@[j] == e;
+                    assert(!(m[keys@[j]].state is NotContacted));
+                    if m[e].state is Waiting { assert(waiting_set(m).contains(e)); }
+                }
+                lemma_ready_all(m, self.target, self.config.num_results.get() as nat);
+            }
             PeersIterState::Finished
         }
     }
