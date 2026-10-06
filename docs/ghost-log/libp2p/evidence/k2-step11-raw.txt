@@ -1,0 +1,26 @@
+# K2 step 11: Verus on the unchanged put_record / put_record_to, no contract
+# pinned Verus 0.2026.08.02, 2026-10-06; command: verus --crate-type=dylib src/lib.rs --verify-module ports::kad::behaviour --verify-module ports::kad::query
+error: precondition not satisfied
+   --> src/ports/kad/behaviour.rs:940:51
+    |
+940 |             .or_else(|| self.record_ttl.map(|ttl| Instant::now() + ttl));
+    |                                                   ^^^^^^^^^^^^^^^^^^^^
+    |
+   --> vstd/std_specs/ops.rs:68:24
+    |
+    = note: failed precondition
+
+error: precondition not satisfied
+   --> src/ports/kad/behaviour.rs:985:51
+    |
+985 |             .or_else(|| self.record_ttl.map(|ttl| Instant::now() + ttl));
+    |                                                   ^^^^^^^^^^^^^^^^^^^^
+    |
+   --> vstd/std_specs/ops.rs:68:24
+    |
+    = note: failed precondition
+
+verification results:: 78 verified, 2 errors (partial verification with `--verify-*`)
+error: aborting due to 2 previous errors; 120 warnings emitted
+
+verification results:: 78 verified, 2 errors (partial verification with `--verify-*`)

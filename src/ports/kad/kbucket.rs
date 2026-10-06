@@ -241,6 +241,28 @@ where
         &self.local_key
     }
 
+    /// Returns an iterator over the keys closest to `target`, ordered by
+    /// increasing distance.
+    #[verifier::external_body] // [port, K2] the closest-keys iterator; signature-level
+    pub(crate) fn closest_keys<'a, T>(
+        &'a mut self,
+        target: &'a T,
+    ) -> impl Iterator<Item = TKey> + 'a
+    where
+        T: AsRef<KeyBytes>,
+    {
+        let distance = self.local_key.as_ref().distance(target);
+        let bucket_size = self.bucket_size;
+        ClosestIter {
+            target,
+            iter: None,
+            table: self,
+            buckets_iter: ClosestBucketsIter::new(distance),
+            fmap: |(n, _status): (&Node<TKey, TVal>, NodeStatus)| n.key.clone(),
+            bucket_size,
+        }
+    }
+
     /// Counts the number of nodes between the local node and the node
     /// closest to `target`.
     ///
@@ -340,26 +362,6 @@ where
         self.applied_pending.pop_front()
     }
 
-    /// Returns an iterator over the keys closest to `target`, ordered by
-    /// increasing distance.
-    pub(crate) fn closest_keys<'a, T>(
-        &'a mut self,
-        target: &'a T,
-    ) -> impl Iterator<Item = TKey> + 'a
-    where
-        T: AsRef<KeyBytes>,
-    {
-        let distance = self.local_key.as_ref().distance(target);
-        let bucket_size = self.bucket_size;
-        ClosestIter {
-            target,
-            iter: None,
-            table: self,
-            buckets_iter: ClosestBucketsIter::new(distance),
-            fmap: |(n, _status): (&Node<TKey, TVal>, NodeStatus)| n.key.clone(),
-            bucket_size,
-        }
-    }
 
     /// Returns an iterator over the nodes closest to the `target` key, ordered by
     /// increasing distance.

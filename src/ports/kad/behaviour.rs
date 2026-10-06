@@ -928,17 +928,21 @@ where
     /// does not update the record's expiration in local storage, thus a given record
     /// with an explicit expiration will always expire at that instant and until then
     /// is subject to regular (re-)replication and (re-)publication.
-    #[verifier::external] // [port, K2] not yet verified
     pub fn put_record(
         &mut self,
         mut record: Record,
         quorum: Quorum,
-    ) -> Result<QueryId, store::Error> {
+    ) -> (r: Result<QueryId, store::Error>)
+        requires old(self).wf(), // [port, K2] contract
+        ensures self.wf(),
+    {
         record.publisher = Some(*self.kbuckets.local_key().preimage());
         self.store.put(record.clone())?;
-        record.expires = record
-            .expires
-            .or_else(|| self.record_ttl.map(|ttl| Instant::now() + ttl));
+        // [port, K2, T3] `record.expires.or_else(|| self.record_ttl.map(|ttl| Instant::now() + ttl))` -> a `match`
+        record.expires = match record.expires {
+            Some(t) => Some(t),
+            None => match self.record_ttl { Some(ttl) => Some(Instant::now() + ttl), None => None },
+        };
         let quorum = quorum.eval(self.queries.config().replication_factor);
         let target = kbucket::Key::new(record.key.clone());
         let peers = self.kbuckets.closest_keys(&target);
@@ -969,22 +973,26 @@ where
     /// > method must be used to ensure the standard Kademlia
     /// > procedure of "caching" (i.e. storing) a found record at the closest
     /// > node to the key that _did not_ return it.
-    #[verifier::external] // [port, K2] not yet verified
-    pub fn put_record_to<I>(&mut self, mut record: Record, peers: I, quorum: Quorum) -> QueryId
+    pub fn put_record_to<I>(&mut self, mut record: Record, peers: I, quorum: Quorum) -> (r: QueryId)
     where
         I: ExactSizeIterator<Item = PeerId>,
+        requires old(self).wf(), // [port, K2] contract
+        ensures self.wf(),
     {
-        let quorum = if peers.len() > 0 {
-            quorum.eval(NonZeroUsize::new(peers.len()).expect("> 0"))
+        // [port, K2, T9-call] `peers.len()` -> `exact_size_len(&peers)`, twice
+        let quorum = if crate::ports::kad::shims::std_specs::exact_size_len(&peers) > 0 {
+            quorum.eval(NonZeroUsize::new(crate::ports::kad::shims::std_specs::exact_size_len(&peers)).expect("> 0"))
         } else {
             // If no peers are given, we just let the query fail immediately
             // due to the fact that the quorum must be at least one, instead of
             // introducing a new kind of error.
             NonZeroUsize::new(1).expect("1 > 0")
         };
-        record.expires = record
-            .expires
-            .or_else(|| self.record_ttl.map(|ttl| Instant::now() + ttl));
+        // [port, K2, T3] `record.expires.or_else(|| self.record_ttl.map(|ttl| Instant::now() + ttl))` -> a `match`
+        record.expires = match record.expires {
+            Some(t) => Some(t),
+            None => match self.record_ttl { Some(ttl) => Some(Instant::now() + ttl), None => None },
+        };
         let context = PutRecordContext::Custom;
         let info = QueryInfo::PutRecord {
             context,
@@ -2835,7 +2843,6 @@ pub enum Quorum {
 
 impl Quorum {
     /// Evaluate the quorum w.r.t a given total (number of peers).
-    #[verifier::external] // [port, K2] not yet verified
     fn eval(&self, total: NonZeroUsize) -> NonZeroUsize {
         match self {
             Quorum::One => NonZeroUsize::new(1).expect("1 != 0"),
@@ -3272,6 +3279,7 @@ impl From<kbucket::EntryView<kbucket::Key<PeerId>, Addresses>> for KadPeer {
     }
 }
 
+verus! { // [port, K2] the query information
 /// The context of a [`QueryInfo::AddProvider`] query.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum AddProviderContext {
@@ -3373,6 +3381,7 @@ pub enum QueryInfo {
 impl QueryInfo {
     /// Creates an event for a handler to issue an outgoing request in the
     /// context of a query.
+    #[verifier::external] // [port, K2] not yet verified
     fn to_request(&self, query_id: QueryId) -> HandlerIn {
         match &self {
             QueryInfo::Bootstrap { peer, .. } => HandlerIn::FindNodeReq {
@@ -3456,6 +3465,7 @@ pub enum PutRecordPhase {
         get_closest_peers_stats: QueryStats,
     },
 }
+} // verus! [port, K2]
 
 /// A mutable reference to a running query.
 pub struct QueryMut<'a> {

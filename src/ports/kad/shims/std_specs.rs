@@ -63,6 +63,23 @@ pub struct ExIoError(std::io::Error);
 pub assume_specification<T>[ Option::<T>::or ](option: Option<T>, optb: Option<T>) -> (r: Option<T>)
     ensures r == (match option { Some(x) => Some(x), None => optb });
 
+/// `Option::or_else`: the option itself if it is `Some`, otherwise what `f` returns.
+pub assume_specification<T, F: FnOnce() -> Option<T>>[ Option::<T>::or_else ](option: Option<T>, f: F) -> (r: Option<T>)
+    requires option is None ==> f.requires(()),
+    ensures option is Some ==> r == option, option is None ==> f.ensures((), r);
+
+/// `ExactSizeIterator::len`: the number of items left, a function of the iterator.
+pub uninterp spec fn exact_len<I: ?Sized>(i: &I) -> nat;
+
+/// `i.len()` for an `ExactSizeIterator` (the rolling vstd declares the trait and the pinned one does not,
+/// so a trait specification here would clash there); the call sites use this forward (T9-call).
+#[verifier::external_body]
+pub fn exact_size_len<I: ExactSizeIterator>(i: &I) -> (r: usize)
+    ensures r == exact_len(i),
+{
+    i.len()
+}
+
 /// `u64::checked_shr`: `None` exactly when the shift is 64 or more; a right shift never grows the value.
 pub assume_specification[ u64::checked_shr ](x: u64, rhs: u32) -> (r: Option<u64>)
     ensures r is Some <==> rhs < 64, r matches Some(v) ==> v <= x;

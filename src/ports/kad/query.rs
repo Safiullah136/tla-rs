@@ -91,6 +91,29 @@ impl QueryPool {
 verus! { // [port, K2]
 impl QueryPool {
     /// Gets a reference to the `QueryConfig` used by the pool.
+    /// Adds a query to the pool that contacts a fixed set of peers.
+    #[verifier::external_body] // [port, K2] the pool is opaque; signature-level
+    pub(crate) fn add_fixed<I>(&mut self, peers: I, info: QueryInfo) -> QueryId
+    where
+        I: IntoIterator<Item = PeerId>,
+    {
+        let id = self.next_query_id();
+        self.continue_fixed(id, peers, info);
+        id
+    }
+
+    /// Adds a query to the pool that iterates towards the closest peers to the target.
+    #[verifier::external_body] // [port, K2] the pool is opaque; signature-level
+    pub(crate) fn add_iter_closest<T, I>(&mut self, target: T, peers: I, info: QueryInfo) -> QueryId
+    where
+        T: Into<KeyBytes> + Clone,
+        I: IntoIterator<Item = Key<PeerId>>,
+    {
+        let id = self.next_query_id();
+        self.continue_iter_closest(id, target, peers, info);
+        id
+    }
+
     #[verifier::external_body] // [port, K2] reads the opaque pool
     pub(crate) fn config(&self) -> &QueryConfig {
         &self.config
@@ -115,15 +138,6 @@ impl QueryPool {
         self.queries.values_mut()
     }
 
-    /// Adds a query to the pool that contacts a fixed set of peers.
-    pub(crate) fn add_fixed<I>(&mut self, peers: I, info: QueryInfo) -> QueryId
-    where
-        I: IntoIterator<Item = PeerId>,
-    {
-        let id = self.next_query_id();
-        self.continue_fixed(id, peers, info);
-        id
-    }
 
     /// Continues an earlier query with a fixed set of peers, reusing
     /// the given query ID, which must be from a query that finished
@@ -139,16 +153,6 @@ impl QueryPool {
         self.queries.insert(id, query);
     }
 
-    /// Adds a query to the pool that iterates towards the closest peers to the target.
-    pub(crate) fn add_iter_closest<T, I>(&mut self, target: T, peers: I, info: QueryInfo) -> QueryId
-    where
-        T: Into<KeyBytes> + Clone,
-        I: IntoIterator<Item = Key<PeerId>>,
-    {
-        let id = self.next_query_id();
-        self.continue_iter_closest(id, target, peers, info);
-        id
-    }
 
     /// Adds a query to the pool that iterates towards the closest peers to the target.
     pub(crate) fn continue_iter_closest<T, I>(
@@ -499,6 +503,7 @@ pub struct QueryStats {
 }
 } // verus! [port, K2]
 
+verus! { // [port, K2]
 impl QueryStats {
     pub fn empty() -> Self {
         QueryStats {
@@ -509,6 +514,10 @@ impl QueryStats {
             end: None,
         }
     }
+}
+} // verus! [port, K2]
+
+impl QueryStats {
 
     /// Gets the total number of requests initiated by the query.
     pub fn num_requests(&self) -> u32 {

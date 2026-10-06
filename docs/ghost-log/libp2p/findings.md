@@ -459,9 +459,11 @@ obligation first and the witness second, in the order they happened.
   ([#6619](https://github.com/libp2p/rust-libp2p/pull/6619)), and gossipsub's remote backoff overflow is
   [CVE-2026-34219](https://cvefeed.io/vuln/detail/CVE-2026-34219). Here the duration is local configuration and
   the moment is chosen by any remote peer.
-- **Also on this setter.** `put_record` and `put_record_to` compute `Instant::now() + ttl` from the same record
-  TTL on a local API call. They are not in `verus!` yet (their iterator arguments need the T13-shell treatment),
-  so they are not counted here until the verifier has flagged them.
+- **Also on this setter: the local API.** `put_record` and `put_record_to` compute `Instant::now() + ttl` from
+  the same record TTL. Run on the unchanged functions with no contract (K2 step 11), the verifier rejects
+  exactly these two additions ([evidence/k2-step11-raw.txt](evidence/k2-step11-raw.txt)); both verify under
+  `Behaviour::wf`. The witness's `local_*` cases call them without a swarm: `Duration::MAX` panics at
+  `behaviour.rs:876` and `:921`.
 - **How it was found.** Through verification (the verifier confirms it; user's criterion, 2026-10-06): run on
   the unchanged functions, the verifier named exactly these two expressions
   ([evidence/k2-step9-raw.txt](evidence/k2-step9-raw.txt)), and rejected `with_config`'s postcondition

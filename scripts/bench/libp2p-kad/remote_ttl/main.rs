@@ -2,7 +2,8 @@
 // `Config::set_provider_record_ttl` lets any remote peer panic the node with an ordinary PUT_VALUE or
 // ADD_PROVIDER request (behaviour.rs `record_received`: `now + exp_decrease(ttl, ..)`; `provider_received`:
 // `Instant::now() + ttl`). Unmodified upstream crate, public API only, two in-memory swarms; see
-// docs/ghost-log/libp2p/findings.md, KAD-13.
+// docs/ghost-log/libp2p/findings.md, KAD-13. The `local_*` cases call `put_record` / `put_record_to` with the
+// same TTL, without a swarm.
 use std::time::Duration;
 
 use libp2p_identify as identify;
@@ -78,8 +79,26 @@ async fn run(case: &str, record_ttl: Option<Duration>, provider_ttl: Option<Dura
     }
 }
 
+/// The same record TTL on a local call: `put_record` and `put_record_to` compute `Instant::now() + ttl`.
+fn local(case: &str, record_ttl: Option<Duration>, to: bool) {
+    let k = Keypair::generate_ed25519();
+    let mut n = node(k, record_ttl, None);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let rec = Record::new(RecordKey::new(&b"witness-key"), b"v".to_vec());
+        if to {
+            n.kad.put_record_to(rec, std::iter::empty(), Quorum::One);
+        } else {
+            n.kad.put_record(rec, Quorum::One).unwrap();
+        }
+    }));
+    println!("REMOTE_TTL {case}: panicked={}", r.is_err());
+}
+
 #[tokio::main]
 async fn main() {
+    local("local_put_record_default", None, false);
+    local("local_put_record_ttl_max", Some(Duration::MAX), false);
+    local("local_put_record_to_ttl_max", Some(Duration::MAX), true);
     run("record_control_default", None, None, false).await;
     run("record_ttl_max", Some(Duration::MAX), None, false).await;
     run("provider_control_default", None, None, true).await;
