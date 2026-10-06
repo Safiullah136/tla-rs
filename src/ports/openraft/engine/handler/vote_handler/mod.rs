@@ -196,7 +196,7 @@ impl VoteHandler<'_>
             !state.vote.data.committed ==> state.log_ids == old(state).log_ids,
             crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&state.vote.data.leader_id) != config.id ==> (*leader) is None, *config == *old(config), state.is_leader_spec(config.id) ==> (*leader) is Some, state.wf(), (state.is_leader_spec(config.id) || !state.is_leading_spec(config.id)) ==> crate::ports::openraft::engine::Engine::leader_wf(*leader, *state), ((*leader) matches Some(l) ==> ((*l).transfer_to is None || (*old(leader) matches Some(o) && (*l).transfer_to == (*o).transfer_to))), crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&state.vote.data.leader_id) != config.id ==> state.log_ids == old(state).log_ids
     {
-        proof { broadcast use vstd::laws_cmp::group_laws_cmp; }
+        proof { reveal(crate::ports::openraft::engine::Engine::leader_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         if state.is_leader(&config.id) {
             Self::become_leader(config, state, output, leader, candidate, pre_candidate);
         } else if state.is_leading(&config.id) {
@@ -218,7 +218,7 @@ impl VoteHandler<'_>
         requires state.wf(), state.has_room(), state.vote.data.committed, crate::ports::openraft::engine::Engine::leader_shape(*leader, *state),
         ensures state.vote == old(state).vote, *config == *old(config), (*leader) is Some, state.wf(), crate::ports::openraft::engine::Engine::leader_wf(*leader, *state), ((*leader) matches Some(l) ==> ((*l).transfer_to is None || (*old(leader) matches Some(o) && (*l).transfer_to == (*o).transfer_to)))
     {
-        proof { reveal(RaftState::wf); broadcast use vstd::laws_cmp::group_laws_cmp; crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(state.vote.data.leader_id, state.vote.data.committed); }
+        proof { reveal(RaftState::wf); reveal(crate::ports::openraft::engine::Engine::leader_wf); broadcast use vstd::laws_cmp::group_laws_cmp; crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(state.vote.data.leader_id, state.vote.data.committed); }
         proof { reveal(RaftState::wf); }
         crate::ports::openraft::shims::tracing::debug!(
             "become leader: node-{}, my vote: {}, last-log-id: {}",

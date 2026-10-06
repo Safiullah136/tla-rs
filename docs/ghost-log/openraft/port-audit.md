@@ -409,7 +409,7 @@ region verifies with 0 errors again.
 
 ### 10.1 The Engine invariant and the boundary rows (2026-10-06, later)
 
-**State: 690 verified, 34 obligations at 49 sites** (after TO4 and the first preservation proofs, below; the figures at the end of the first pass were 680 / 40 / 63) (branch `openraft-o3`, WIP commits). The ledger's
+**State: 693 verified, 31 obligations at 47 sites** (after TO4 and the first preservation proofs, below; the figures at the end of the first pass were 680 / 40 / 63) (branch `openraft-o3`, WIP commits). The ledger's
 O3 lines: 265+ contract lines (`requires`/`ensures`/spec fns), 44+ T3 rewrites for the proofs, 22 T16 lines, 7 debug
 checks made unconditional, 5 host-contract checks, 2 trusted residues.
 
