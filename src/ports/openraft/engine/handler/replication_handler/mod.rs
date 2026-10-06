@@ -96,7 +96,8 @@ impl<'x> ReplicationHandler<'x>
     ///
     /// It is called by the leader when a new membership log is appended to the log store.
     pub(crate) fn append_membership(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, log_id: &LogIdOf, m: &Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>)
-        ensures state.vote == old(state).vote, *config == *old(config), old(state).wf() ==> state.wf()
+        requires leader.wf(),
+        ensures state.io_state == old(state).io_state, state.log_ids == old(state).log_ids, leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.vote == old(state).vote, *config == *old(config), old(state).wf() ==> state.wf()
     {
         proof { reveal(RaftState::wf); }
         crate::ports::openraft::shims::tracing::debug!("update effective membership: log_id:{} {}", log_id, m);
@@ -132,7 +133,7 @@ impl<'x> ReplicationHandler<'x>
     ///
     /// E.g., when adding/removing a follower/learner.
     pub(crate) fn rebuild_progresses(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput)
-        ensures state.vote == old(state).vote, *config == *old(config), old(state).wf() ==> state.wf()
+        ensures leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, *state == *old(state), *config == *old(config)
     {
         proof { reveal(RaftState::wf); }
         let em = state.membership_state.effective();
@@ -402,7 +403,8 @@ impl<'x> ReplicationHandler<'x>
     /// Update replication streams to reflect replication progress change.
     #[verifier::loop_isolation(false)]
     pub(crate) fn rebuild_replication_streams(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, close_old: bool)
-        ensures *state == *old(state), *config == *old(config),
+        requires leader.wf(),
+        ensures *state == *old(state), *config == *old(config), leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id,
     {
         let mut targets = vec![];
 
@@ -410,7 +412,7 @@ impl<'x> ReplicationHandler<'x>
 
         let n = leader.progress.entries.len();
         for idx in 0..n
-            invariant leader.progress.entries.len() == n, state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, *config == *old(config),
+            invariant leader.progress.entries.len() == n, leader.progress.voter_count == old(leader).progress.voter_count, leader.clock_progress == old(leader).clock_progress, leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, *config == *old(config),
         {
             let item = &mut leader.progress.entries[idx];
             if item.id != config.id {
@@ -439,13 +441,14 @@ impl<'x> ReplicationHandler<'x>
     /// `send_none` specifies whether to force to send a message even when there is no data to send.
     #[verifier::loop_isolation(false)]
     pub(crate) fn initiate_replication(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput)
-        ensures state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, *config == *old(config),
+        requires leader.wf(),
+        ensures leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, *config == *old(config),
     {
         crate::ports::openraft::shims::tracing::debug!("{}: progress: {:?}", func_name!(), leader.progress);
 
         let n = leader.progress.entries.len();
         for idx in 0..n
-            invariant leader.progress.entries.len() == n, state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, *config == *old(config),
+            invariant leader.progress.entries.len() == n, leader.progress.voter_count == old(leader).progress.voter_count, leader.clock_progress == old(leader).clock_progress, leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, *config == *old(config),
         {
             let item = &mut leader.progress.entries[idx];
             // TODO: update matching should be done here for leader

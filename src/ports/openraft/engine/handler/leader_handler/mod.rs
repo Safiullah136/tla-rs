@@ -87,6 +87,7 @@ impl<'x> LeaderHandler<'x>
     /// committed.
     ///
     /// TODO(xp): if vote indicates this node is not the leader, refuse append
+    #[verifier::spinoff_prover]
     #[verifier::loop_isolation(false)]
     pub(crate) fn leader_append_entries(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, payloads: Vec<PayloadOf>) -> Option<LeaderLogIds<CommittedLeaderIdOf>>
         requires
@@ -94,9 +95,9 @@ impl<'x> LeaderHandler<'x>
             // [Engine invariant] the leader's next id continues the log; its vote is at least the accepted io's
             state.append_ok(crate::ports::openraft::log_id::LogId { leader_id: crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&leader.committed_vote.leader_id), index: <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&leader.last_log_id) }),
             state.accept_vote_ok(leader.committed_vote),
-            state.wf(), leader.last_log_id == state.log_ids.last_spec(),
+            state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote.leader_id == state.vote.data.leader_id, state.vote.data.committed,
             <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&leader.last_log_id) as int + payloads.len() as int <= u64::MAX as int,   // [K row] the appended batch fits below u64::MAX
-        ensures state.vote == old(state).vote, *config == *old(config), state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote == old(leader).committed_vote
+        ensures state.vote == old(state).vote, *config == *old(config), state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote == old(leader).committed_vote, leader.wf(), leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.io_state.apply_progress == old(state).io_state.apply_progress
     {
         proof { reveal(RaftState::wf); broadcast use vstd::laws_cmp::group_laws_cmp; crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(leader.committed_vote.leader_id, true); }
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }

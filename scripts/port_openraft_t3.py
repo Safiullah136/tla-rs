@@ -84,7 +84,7 @@ T3_EXTRA = {
          "leader_append_entries(vec![<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);", ARG)],
     ("openraft", "engine/handler/vote_handler/mod.rs"): [
         ('        F: Fn(&RaftState, RejectVote) -> T,\n    {\n',
-         '        F: Fn(&RaftState, RejectVote) -> T,\n        requires forall|s: &RaftState, e: RejectVote| f.requires((s, e)), self.state.wf(),   // [O3 contract]\n    {\n',
+         '        F: Fn(&RaftState, RejectVote) -> T,\n        requires forall|s: &RaftState, e: RejectVote| f.requires((s, e)), self.state.wf(), self.state.has_room(), crate::ports::openraft::engine::Engine::leader_wf(*self.leader, *self.state),   // [O3 contract]\n    {\n',
          'closure parameter contract: `requires f.requires(..)` (raft-rs A2 rule)'),
         ("leader_append_entries([<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);",
          "leader_append_entries(vec![<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);", ARG)],

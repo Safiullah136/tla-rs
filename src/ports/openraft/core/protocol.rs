@@ -171,7 +171,7 @@ impl CoreProtocol
     /// through a watch channel, so a burst coalesces to the latest event, and a heartbeat sent
     /// later also satisfies the thresholds of the reads queued before it.
     pub(super) fn handle_get_linearizer(&mut self, linearizer_option: LinearizerOption, tx: ClientReadTx)
-        requires self.engine.wf(), self.engine.state.has_room(),
+        requires self.engine.wf(), self.engine.state.has_room(), match self.engine.leader { None => true, Some(l) => match self.engine.state.io_state.apply_progress.accepted { None => true, Some(c) => <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&c, &(*l).noop_log_id) == Some(core::cmp::Ordering::Greater) ==> c.leader_id == (*l).noop_log_id.leader_id } },   // [B row] a committed entry beyond the leader's noop id is the leader's own (the read index is sound)
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); }
         // Setup sentinel values to track when we've received majority confirmation of leadership.

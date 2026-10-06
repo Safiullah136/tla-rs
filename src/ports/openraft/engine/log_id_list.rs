@@ -120,6 +120,7 @@ where CLID: RaftCommittedLeaderId
         requires self.wf(), match self.last_spec() { None => true, Some(l) => l.index < new_ids.first }, crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), new_ids.first <= new_ids.last, match self.last_spec() { None => true, Some(l) => <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&LogId { leader_id: new_ids.committed_leader_id, index: new_ids.first }, &l) == Some(core::cmp::Ordering::Greater) },
         ensures self.wf(), self.last_spec() == Some(LogId { leader_id: new_ids.committed_leader_id, index: new_ids.last }), self.purged == old(self).purged
     {
+        proof { reveal(LogIdList::wf); }
         // [O2, T4] the ids of one leader are a range `[first, last]`: its first and last elements
         // (the original walked them as a double-ended iterator; empty when `first > last`)
         let first = new_ids.first_log_id();
@@ -134,6 +135,7 @@ where CLID: RaftCommittedLeaderId
     }
 
     /// Extends with a list of `log_id`.
+    #[verifier::spinoff_prover]
     #[verifier::loop_isolation(false)]
     pub(crate) fn extend<LID>(&mut self, new_ids: Vec<LID>)
     where LID: RaftLogId<CommittedLeaderId = CLID>
@@ -145,6 +147,7 @@ where CLID: RaftCommittedLeaderId
             forall|i: int| 0 < i < new_ids.len() ==> <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::log_id_of(#[trigger] new_ids[i]), &crate::ports::openraft::log_id::log_id_of(new_ids[i - 1])) == Some(core::cmp::Ordering::Greater),
         ensures self.wf(), self.purged == old(self).purged, new_ids.len() > 0 ==> self.last_spec() == Some(crate::ports::openraft::log_id::log_id_of(new_ids[new_ids.len() - 1])), new_ids.len() == 0 ==> *self == *old(self)
     {
+        proof { reveal(LogIdList::wf); }
         // [O3, T3] the by-value `for` written as an index loop, so that the position carries the invariant
         for i in 0..new_ids.len()
             invariant
@@ -166,6 +169,7 @@ where CLID: RaftCommittedLeaderId
         requires self.wf(), match self.last_spec() { None => true, Some(l) => l.index < new_log_id.index }, crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), match self.last_spec() { None => true, Some(l) => <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&new_log_id, &l) == Some(core::cmp::Ordering::Greater) },
         ensures self.last_spec() == Some(new_log_id), self.purged == old(self).purged, self.key_log_ids.len() > 0, self.wf(),
     {
+        proof { reveal(LogIdList::wf); }
         if let Some(last) = self.last() {
             crate::ports::openraft::shims::verus_glue::debug_assert!(new_log_id > *last, "new_log_id: {}, last: {}", new_log_id, last);
         }
@@ -227,6 +231,7 @@ where CLID: RaftCommittedLeaderId
     pub(crate) fn purge(&mut self, upto: &LogId<CLID>)
         requires crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), upto.index >= <Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.last_spec()) ==> match self.last_spec() { None => true, Some(l) => <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(upto, &l) == Some(core::cmp::Ordering::Greater) },
     {
+        proof { reveal(LogIdList::wf); }
         let upto_index = upto.index();
 
         // When installing snapshot it may need to purge across the `last_log_id`.
@@ -361,6 +366,7 @@ where CLID: RaftCommittedLeaderId
         requires crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), self.wf(),
         ensures match r { None => self.last_spec() is None, Some(l) => self.last_spec() is Some && l.committed_leader_id == self.last_spec().unwrap().leader_id && l.last == self.last_spec().unwrap().index && l.first <= l.last },
     {
+        proof { reveal(LogIdList::wf); }
         let last = self.last()?;
         let l = self.key_log_ids.len();
 
@@ -398,6 +404,7 @@ where CLID: RaftCommittedLeaderId
 
     /// [O3] Well formed: the key log ids are strictly ascending, in the log-id order and by index, and
     /// lie above the purged id.
+    #[verifier::opaque]
     pub open spec fn wf(&self) -> bool {
         &&& forall|i: int| 0 <= i < self.key_log_ids.len() - 1 ==>
                 <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&self.key_log_ids[i], &self.key_log_ids[i + 1]) == Some(core::cmp::Ordering::Less)

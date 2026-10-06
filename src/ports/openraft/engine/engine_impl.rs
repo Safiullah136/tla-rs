@@ -240,7 +240,7 @@ impl Engine
     ///
     /// [precondition]: crate::ports::openraft::docs::cluster_control::cluster_formation#preconditions-for-initialization
     pub(crate) fn initialize(&mut self, membership: Membership<<C as crate::ports::openraft::RaftTypeConfig>::NodeId, <C as crate::ports::openraft::RaftTypeConfig>::Node>) -> Result<(), InitializeError>
-        requires self.wf(), self.state.has_room(), self.leader is None,   // [K2] one node initializes, before any leader
+        requires self.wf(), self.state.has_room(), self.leader is None, self.state.io_state.log_progress.accepted is None,   // [K2] one node initializes, before any leader, on a fresh store (no accepted io)
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         self.check_initialize()?;
@@ -256,6 +256,7 @@ impl Engine
         let log_id = LogIdOf::new(leader_id.to_committed(), 0);
         let payload = <C as crate::ports::openraft::RaftTypeConfig>::Payload::membership(membership);
         let entry = <C as crate::ports::openraft::RaftTypeConfig>::Entry::new(log_id, payload);
+        proof { assert(self.state.wf()) by { reveal(RaftState::wf); } }   // [O3] a fresh node: no accepted io, no log
         let leader_vote = self.following_leader_vote();
         FollowingHandler::do_append_entries(&leader_vote, &mut self.config, &mut self.state, &mut self.output, vec![entry]);
 
@@ -265,6 +266,7 @@ impl Engine
     /// Start to elect this node as leader
     pub(crate) fn elect(&mut self)
         requires self.wf(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (`RaftTerm::next` saturates at u64::MAX, where this node would reject its own vote)
+            self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),   // [B row] a campaigner is a member (openraft checks the membership before electing)
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         self.do_elect(false);
@@ -276,6 +278,7 @@ impl Engine
     /// has not expired. See: Raft dissertation, section 4.2.3.
     pub(crate) fn elect_by_leadership_transfer(&mut self)
         requires self.wf(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (`RaftTerm::next` saturates at u64::MAX, where this node would reject its own vote)
+            self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),   // [B row] a campaigner is a member (openraft checks the membership before electing)
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         self.do_elect(true);
@@ -284,6 +287,7 @@ impl Engine
     #[verifier::spinoff_prover]
     fn do_elect(&mut self, leadership_transfer: bool)
         requires self.wf(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (`RaftTerm::next` saturates at u64::MAX, where this node would reject its own vote)
+            self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),   // [B row] a campaigner is a member (openraft checks the membership before electing)
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         // An election attempt supersedes any in-flight Pre-Vote round.
@@ -336,6 +340,7 @@ impl Engine
     /// would reject. [`elect`](Self::elect) remains the forced override.
     pub(crate) fn pre_elect(&mut self)
         requires self.wf(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate (`RaftTerm::next` saturates at u64::MAX, where this node would reject its own vote)
+            self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),   // [B row] a campaigner is a member (openraft checks the membership before electing)
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); broadcast use vstd::laws_cmp::group_laws_cmp; }
         let now = crate::ports::openraft::shims::verus_glue::now();
@@ -986,7 +991,7 @@ impl Engine
     /// Vote is granted by a quorum, leader established.
     #[verifier::spinoff_prover]
     fn establish_leader(&mut self)
-        requires self.wf(), self.state.has_room(), self.candidate is Some, self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id),   // [B row] the node establishing leadership is a member (it campaigned as one)
+        requires self.wf(), self.state.has_room(), self.candidate is Some,
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
         crate::ports::openraft::shims::tracing::info!("{}", func_name!());
@@ -1021,6 +1026,7 @@ impl Engine
         let _res = VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote.clone().into_vote());
         crate::ports::openraft::shims::verus_glue::debug_assert!(_res.is_ok(), "commit vote cannot fail but: {:?}", _res);
 
+        proof { assert(crate::ports::openraft::shims::verus_glue::io_vote_le(self.state.io_state.log_progress.accepted, IOId::Log(crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId { committed_vote: vote, log_id: last_log_id }))) by { reveal(RaftState::wf); } }   // [O3] from the state's invariant after the committed vote
         self.state.accept_log_io(IOId::new_log_io(vote, last_log_id));
 
         // No need to submit UpdateIOProgress command,
@@ -1239,6 +1245,11 @@ mod engine_testing {
 // uncommitted and the state's, and its last log id is the log's, whose last leader id it dominates.
 impl Engine
 {
+    /// [O3] The leader's shape (the vote-independent part of `leader_wf`): well formed, its last id the log's last.
+    pub(crate) open spec fn leader_shape(leader: Option<Box<Leader<LeaderQuorumSet>>>, state: RaftState) -> bool {
+        match leader { None => true, Some(l) => (*l).wf() && (*l).last_log_id == state.log_ids.last_spec() }
+    }
+
     #[verifier::opaque]
     pub(crate) open spec fn leader_wf(leader: Option<Box<Leader<LeaderQuorumSet>>>, state: RaftState) -> bool {
         match leader {
@@ -1249,7 +1260,6 @@ impl Engine
                 &&& (*l).last_log_id == state.log_ids.last_spec()
                 &&& (*l).committed_vote.leader_id == state.vote.data.leader_id
                 &&& state.vote.data.committed
-                &&& match state.io_state.apply_progress.accepted { None => true, Some(c) => <crate::ports::openraft::type_config::alias::LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&c, &(*l).noop_log_id) == Some(core::cmp::Ordering::Greater) ==> c.leader_id == (*l).noop_log_id.leader_id }
             }
         }
     }
@@ -1282,6 +1292,7 @@ impl Engine
                 &&& c.vote == state.vote.data
                 &&& c.last_log_id == state.log_ids.last_spec()
                 &&& crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&c.vote.leader_id) == id
+                &&& (state.membership_state.contains_spec(id) || (*state.membership_state.committed).membership.is_voter_spec(id))   // the campaigner is a member (openraft elects only a voter of the effective or committed membership)
                 &&& match state.log_ids.last_spec() { None => true, Some(l) => crate::ports::openraft::shims::verus_glue::is_ge(<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&c.vote.leader_id), &l.leader_id)) }
             }
         }

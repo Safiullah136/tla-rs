@@ -93,7 +93,9 @@ impl EngineConfig
     }
 
     /// Sample the timeout that gates the next election campaign.
-    pub(crate) fn resample_election_timeout(&mut self) {
+    pub(crate) fn resample_election_timeout(&mut self)
+        ensures self.id == old(self).id, self.timer_config.leader_lease == old(self).timer_config.leader_lease, self.quorum_loss_probe_interval == old(self).quorum_loss_probe_interval, self.max_in_snapshot_log_to_keep == old(self).max_in_snapshot_log_to_keep, self.purge_batch_size == old(self).purge_batch_size, self.allow_log_reversion == old(self).allow_log_reversion,
+    {
         let election_timeout =
             crate::ports::openraft::shims::verus_glue::random_range(self.election_timeout_min, self.election_timeout_max);
         self.timer_config.election_timeout = Duration::from_millis(election_timeout);

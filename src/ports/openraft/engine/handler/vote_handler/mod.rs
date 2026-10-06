@@ -87,7 +87,7 @@ impl VoteHandler<'_>
         T: Debug + Eq + OptionalSend,
         Respond: From<ValueSender<T>>,
         F: Fn(&RaftState, RejectVote) -> T,
-        requires forall|s: &RaftState, e: RejectVote| f.requires((s, e)), state.wf(),   // [O3 contract]
+        requires forall|s: &RaftState, e: RejectVote| f.requires((s, e)), state.wf(), state.has_room(), crate::ports::openraft::engine::Engine::leader_wf(*leader, *state),   // [O3 contract]
     {
         let vote_res = Self::update_vote(config, state, output, leader, candidate, pre_candidate, vote);
 
@@ -117,16 +117,17 @@ impl VoteHandler<'_>
     ///
     /// Note: This method does not check last-log-id. handle-vote-request has to deal with
     /// last-log-id itself.
+    #[verifier::spinoff_prover]
     pub(crate) fn update_vote(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, leader: &mut LeaderState, candidate: &mut CandidateState, pre_candidate: &mut CandidateState, vote: &VoteOf) -> (r: Result<(), RejectVote>)
-        requires state.wf(), state.has_room(),   // [K row] the log index does not saturate
+        requires state.wf(), state.has_room(), crate::ports::openraft::engine::Engine::leader_wf(*leader, *state),   // [K row] the log index does not saturate
         ensures
             r is Ok ==> state.vote.data == *vote,
             r is Err ==> *state == *old(state),
             r is Ok == crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(vote.leader_id, vote.committed, old(state).vote.data.leader_id, old(state).vote.data.committed)),
             r is Ok && !vote.committed ==> state.log_ids == old(state).log_ids,
-            r is Ok && crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != config.id ==> (*leader) is None, *config == *old(config), r is Ok && state.is_leader_spec(config.id) ==> (*leader) is Some, r is Ok ==> state.wf()
+            r is Ok && crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != config.id ==> (*leader) is None, *config == *old(config), r is Ok && state.is_leader_spec(config.id) ==> (*leader) is Some, r is Ok ==> state.wf(), r is Ok && crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != config.id ==> state.log_ids == old(state).log_ids, r is Ok && (state.is_leader_spec(config.id) || !state.is_leading_spec(config.id)) ==> crate::ports::openraft::engine::Engine::leader_wf(*leader, *state) && ((*leader) matches Some(l) ==> ((*l).transfer_to is None || (*old(leader) matches Some(o) && (*l).transfer_to == (*o).transfer_to))), r is Err ==> *leader == *old(leader)
     {
-        proof { reveal(RaftState::wf); broadcast use vstd::laws_cmp::group_laws_cmp; crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(vote.leader_id, vote.committed, state.vote.data.leader_id, state.vote.data.committed); }
+        proof { reveal(crate::ports::openraft::engine::Engine::leader_wf); broadcast use vstd::laws_cmp::group_laws_cmp; crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(vote.leader_id, vote.committed, state.vote.data.leader_id, state.vote.data.committed); }
         // Partial ord compare:
         // Vote does not have to be total ord.
         // `!(a >= b)` does not imply `a < b`.
@@ -157,7 +158,10 @@ impl VoteHandler<'_>
 
             state.vote.update(crate::ports::openraft::shims::verus_glue::now(), leader_lease, vote.clone());
             proof {   // [O3] the accepted IO's vote stays at most the (greater) new vote
-                if let Some(acc) = state.io_state.log_progress.accepted { crate::ports::openraft::shims::verus_glue::lemma_ref_vote_le_trans(acc.io_vote_parts().0, acc.io_vote_parts().1, old(state).vote.data.leader_id, old(state).vote.data.committed, vote.leader_id, vote.committed); }
+                assert(crate::ports::openraft::shims::verus_glue::io_vote_le(state.io_state.log_progress.accepted, IOId::of_vote_spec(*vote))) by {
+                    reveal(RaftState::wf);
+                    if let Some(acc) = state.io_state.log_progress.accepted { crate::ports::openraft::shims::verus_glue::lemma_ref_vote_le_trans(acc.io_vote_parts().0, acc.io_vote_parts().1, old(state).vote.data.leader_id, old(state).vote.data.committed, vote.leader_id, vote.committed); }
+                }
             }
             state.accept_log_io(IOId::new(vote));
             output.push_command(Command::SaveVote { vote: vote.clone() });
@@ -172,9 +176,12 @@ impl VoteHandler<'_>
         }
 
         proof {   // [O3] the invariant after the vote update: the accepted IO at most the vote (reflexive or carried), the log's last leader at most the vote (transitive)
-            crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(vote.leader_id, vote.committed);
-            crate::ports::openraft::shims::verus_glue::lemma_ref_vote_ge_leader(vote.leader_id, vote.committed, old(state).vote.data.leader_id, old(state).vote.data.committed);
-            if let Some(l) = state.log_ids.last_spec() { crate::ports::openraft::shims::verus_glue::lemma_leader_id_ge_trans(vote.leader_id, old(state).vote.data.leader_id, l.leader_id); }
+            assert(state.wf()) by {
+                reveal(RaftState::wf);
+                crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(vote.leader_id, vote.committed);
+                crate::ports::openraft::shims::verus_glue::lemma_ref_vote_ge_leader(vote.leader_id, vote.committed, old(state).vote.data.leader_id, old(state).vote.data.committed);
+                if let Some(l) = state.log_ids.last_spec() { crate::ports::openraft::shims::verus_glue::lemma_leader_id_ge_trans(vote.leader_id, old(state).vote.data.leader_id, l.leader_id); }
+            }
         }
         Self::update_internal_server_state(config, state, output, leader, candidate, pre_candidate);
 
@@ -183,11 +190,11 @@ impl VoteHandler<'_>
 
     /// Update to Leader or following state depending on `Engine.state.vote`.
     pub(crate) fn update_internal_server_state(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, leader: &mut LeaderState, candidate: &mut CandidateState, pre_candidate: &mut CandidateState)
-        requires state.wf(), state.has_room(),
+        requires state.wf(), state.has_room(), crate::ports::openraft::engine::Engine::leader_shape(*leader, *state),
         ensures
             state.vote == old(state).vote,
             !state.vote.data.committed ==> state.log_ids == old(state).log_ids,
-            crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&state.vote.data.leader_id) != config.id ==> (*leader) is None, *config == *old(config), state.is_leader_spec(config.id) ==> (*leader) is Some, state.wf()
+            crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&state.vote.data.leader_id) != config.id ==> (*leader) is None, *config == *old(config), state.is_leader_spec(config.id) ==> (*leader) is Some, state.wf(), (state.is_leader_spec(config.id) || !state.is_leading_spec(config.id)) ==> crate::ports::openraft::engine::Engine::leader_wf(*leader, *state), ((*leader) matches Some(l) ==> ((*l).transfer_to is None || (*old(leader) matches Some(o) && (*l).transfer_to == (*o).transfer_to))), crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&state.vote.data.leader_id) != config.id ==> state.log_ids == old(state).log_ids
     {
         proof { broadcast use vstd::laws_cmp::group_laws_cmp; }
         if state.is_leader(&config.id) {
@@ -208,8 +215,8 @@ impl VoteHandler<'_>
     /// An example use of this mechanism is when node-a electing for node-b,
     /// which can be used for Leader-a to transfer leadership to Follower-b.
     pub(crate) fn become_leader(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, leader: &mut LeaderState, candidate: &mut CandidateState, pre_candidate: &mut CandidateState)
-        requires state.wf(), state.has_room(), state.vote.data.committed,
-        ensures state.vote == old(state).vote, *config == *old(config), (*leader) is Some, state.wf()
+        requires state.wf(), state.has_room(), state.vote.data.committed, crate::ports::openraft::engine::Engine::leader_shape(*leader, *state),
+        ensures state.vote == old(state).vote, *config == *old(config), (*leader) is Some, state.wf(), crate::ports::openraft::engine::Engine::leader_wf(*leader, *state), ((*leader) matches Some(l) ==> ((*l).transfer_to is None || (*old(leader) matches Some(o) && (*l).transfer_to == (*o).transfer_to)))
     {
         proof { reveal(RaftState::wf); broadcast use vstd::laws_cmp::group_laws_cmp; crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(state.vote.data.leader_id, state.vote.data.committed); }
         proof { reveal(RaftState::wf); }
