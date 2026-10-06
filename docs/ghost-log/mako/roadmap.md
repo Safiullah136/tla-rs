@@ -7,7 +7,7 @@ runs, not a port of it. The work was done in the Mako repository (branch
 `verus-raft`; its plan, ledger and reports are in `docs/verus/` there) and is
 copied here at commit `459c87c83`.
 
-Documents: this roadmap; [findings.md](findings.md) (what the proof found);
+Documents: this roadmap; [findings.md](findings.md) (every bug found);
 [host-contract.md](host-contract.md) (what the certificate assumes of Mako).
 
 ## 0. Claims
@@ -41,8 +41,9 @@ Documents: this roadmap; [findings.md](findings.md) (what the proof found);
   benchmark runs, 31,792, 41,361 and 108,318 steps) replay byte for byte
   through the core, and its performance checkpoint against the
   pre-verification build passes on all seven points.
-- **Findings.** The proof flagged two defects in Mako's Raft, a safety race
-  (latent in production) and a liveness one ([findings.md](findings.md)).
+- **Findings.** The work found 19 defects in Mako's Raft, 7 of them in the
+  protocol. The proof itself flagged two: a safety race (latent in
+  production) and a liveness one ([findings.md](findings.md)).
 
 ## 1. The artifacts
 
