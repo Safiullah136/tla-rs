@@ -252,6 +252,10 @@ pub broadcast proof fn axiom_asref_key_bytes(k: &KeyBytes)
 pub broadcast proof fn axiom_kb_dist_symmetric(a: KeyBytes, b: KeyBytes)
     ensures #[trigger] kb_dist(a, b) == kb_dist(b, a),
 { admit(); }
+/// [port, K3] Trusted (XOR): a key is at distance zero only from itself.
+pub broadcast proof fn axiom_kb_dist_zero(a: KeyBytes, b: KeyBytes)
+    ensures #[trigger] kb_dist(a, b) == 0 <==> a == b,
+{ admit(); }
 pub broadcast proof fn axiom_kb_dist_injective(a: KeyBytes, b: KeyBytes, c: KeyBytes)
     ensures #![trigger kb_dist(a, b), kb_dist(a, c)] kb_dist(a, b) == kb_dist(a, c) ==> b == c,
 { admit(); }
@@ -340,14 +344,28 @@ impl AsRef<KeyBytes> for KeyBytes {
     }
 }
 
+verus! { // [port, K3]
+/// [port, K3] The integer part of the base-2 logarithm.
+pub open spec fn log2(n: nat) -> nat
+    decreases n,
+{
+    if n <= 1 { 0 } else { 1 + log2(n / 2) }
+}
+
 impl Distance {
     /// Returns the integer part of the base 2 logarithm of the [`Distance`].
     ///
     /// Returns `None` if the distance is zero.
-    pub fn ilog2(&self) -> Option<u32> {
+    #[verifier::external_body] // [port, K3] the `U256` is opaque; trusted for the arithmetic it states
+    pub fn ilog2(&self) -> (r: Option<u32>)
+        ensures
+            dist_val(*self) == 0 ==> r is None,
+            dist_val(*self) != 0 ==> r == Some(log2(dist_val(*self)) as u32) && log2(dist_val(*self)) < 256,
+    {
         (256 - self.0.leading_zeros()).checked_sub(1)
     }
 }
+} // verus! [port, K3]
 
 #[cfg(test)]
 mod tests {

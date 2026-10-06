@@ -84,7 +84,7 @@ pub use entry::*;
 pub(crate) use key::{axiom_dist_val_injective, axiom_distance_obeys_cmp, dist_val}; // [port, K2, T9-import] the distance's order axioms
 pub(crate) use key::{kb_of, kb_dist, borrow_bytes, asref_kb, axiom_borrow_record_key, axiom_borrow_vec, axiom_asref_key,
     axiom_asref_key_bytes, axiom_kb_dist_symmetric, axiom_kb_dist_injective, axiom_kb_of_injective,
-    rank_of_kb, axiom_rank_of_kb_injective}; // [port, K3, T9-import] key specs
+    rank_of_kb, axiom_rank_of_kb_injective, log2, axiom_kb_dist_zero}; // [port, K3, T9-import] key specs
 use crate::ports::kad::shims::rand::RngExt;
 use crate::ports::kad::shims::smallvec::SmallVec;
 use crate::ports::kad::shims::web_time::Instant;
@@ -153,6 +153,15 @@ pub(crate) struct KBucketsTable<TKey, TVal> {
 }
 } // verus! [port, K2]
 
+verus! { // [port, K3]
+/// [port, K3] Every entry and the pending candidate of `bk` sit in bucket `i` of the node `me`, and none is `me`.
+pub open spec fn placed(bk: crate::protocol::Kademlia::types::Bucket, me: nat, i: nat) -> bool {
+    &&& forall|r: nat| #[trigger] bk.entries.contains_key(r) ==> crate::protocol::Kademlia::types::bucket_of(me, r) == i && r != me
+    &&& bk.pending matches Some(pe) ==> crate::protocol::Kademlia::types::bucket_of(me, pe.peer) == i && pe.peer != me
+}
+} // verus! [port, K3]
+
+verus! { // [port, K3]
 /// A (type-safe) index into a `KBucketsTable`, i.e. a non-negative integer in the
 /// interval `[0, NUM_BUCKETS)`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -166,14 +175,25 @@ impl BucketIndex {
     /// recognition of the fact that the only key with distance `0` to a
     /// `local_key` is the `local_key` itself, which does not belong in any
     /// bucket.
-    fn new(d: &Distance) -> Option<BucketIndex> {
-        d.ilog2().map(|i| BucketIndex(i as usize))
+    fn new(d: &Distance) -> (r: Option<BucketIndex>)
+        ensures // [port, K3] contract
+            dist_val(*d) == 0 ==> r is None,
+            dist_val(*d) != 0 ==> (r matches Some(b) && b.0 == log2(dist_val(*d)) && b.0 < NUM_BUCKETS),
+    {
+        // [port, K3, T3] `d.ilog2().map(|i| BucketIndex(i as usize))` -> a `match`
+        match d.ilog2() { Some(i) => Some(BucketIndex(i as usize)), None => None }
     }
 
     /// Gets the index value as an unsigned integer.
-    fn get(&self) -> usize {
+    fn get(&self) -> (r: usize)
+        ensures r == self.0, // [port, K3] contract
+    {
         self.0
     }
+}
+} // verus! [port, K3]
+
+impl BucketIndex {
 
     /// Returns the minimum inclusive and maximum inclusive [`Distance`]
     /// included in the bucket for this index.
@@ -220,17 +240,29 @@ where
     /// into buckets as per the Kademlia protocol using the provided config.
     pub(crate) fn new(local_key: TKey, config: KBucketConfig) -> (r: Self)
         requires config.wf(), // [port, K2] contract: every bucket is built from it
-        ensures r.spec_local_key() == local_key, // [port, K3] contract
+        ensures
+            r.spec_local_key() == local_key, // [port, K3] contract
+            r.table_wf(),
+            forall|i: int| 0 <= i < 256 ==> #[trigger] r.bucket_view(i) == crate::protocol::Kademlia::routing::empty_bucket(),
     {
         // [port, K2, T3] `(0..NUM_BUCKETS).map(|_| KBucket::new(config)).collect()` -> the same buckets, in a loop
         let mut buckets: Vec<KBucket<TKey, TVal>> = Vec::new();
         let mut i: usize = 0;
         while i < NUM_BUCKETS
-            invariant i <= NUM_BUCKETS, config.wf(),
+            invariant
+                i <= NUM_BUCKETS, config.wf(),
+                buckets@.len() == i, // [port, K3]
+                forall|j: int| 0 <= j < i ==> (#[trigger] buckets@[j]).wf()
+                    && buckets@[j].view_b() == crate::protocol::Kademlia::routing::empty_bucket(),
             decreases NUM_BUCKETS - i,
         {
             buckets.push(KBucket::new(config));
             i += 1;
+        }
+        proof { // [port, K3] empty buckets are placed anywhere
+            assert forall|j: int| 0 <= j < NUM_BUCKETS implies placed(#[trigger] buckets@[j].view_b(), crate::ports::kad::kbucket::bucket::key_rank(local_key), j as nat) by {
+                assert(buckets@[j].view_b().entries =~= Map::<nat, bool>::empty());
+            }
         }
         KBucketsTable {
             local_key,
@@ -242,6 +274,20 @@ where
 
     /// [port, K3] The local key, for contracts.
     pub(crate) closed spec fn spec_local_key(&self) -> TKey { self.local_key }
+
+    /// [port, K3] The local node's rank.
+    pub(crate) closed spec fn local_rank(&self) -> nat { crate::ports::kad::kbucket::bucket::key_rank(self.local_key) }
+
+    /// [port, K3] Bucket `i` as the spec's.
+    pub(crate) closed spec fn bucket_view(&self, i: int) -> crate::protocol::Kademlia::types::Bucket { self.buckets@[i].view_b() }
+
+    /// [port, K3] The table's invariant: 256 well-formed buckets, every entry and pending candidate in the
+    /// bucket the spec's `bucket_of` gives it, and none of them the local node.
+    pub(crate) closed spec fn table_wf(&self) -> bool {
+        &&& self.buckets@.len() == NUM_BUCKETS
+        &&& forall|i: int| 0 <= i < NUM_BUCKETS ==> (#[trigger] self.buckets@[i]).wf()
+                && placed(self.buckets@[i].view_b(), self.local_rank(), i as nat)
+    }
 
     /// Returns the local key.
     pub(crate) fn local_key(&self) -> (r: &TKey)

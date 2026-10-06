@@ -55,6 +55,14 @@ pub broadcast proof fn axiom_rank_of_peer_kb(p: PeerId)
     ensures #[trigger] crate::ports::kad::kbucket::rank_of_kb(crate::ports::kad::kbucket::kb_of(peer_bytes(p))) == peer_rank(p),
 { admit(); }
 
+/// Trusted (KG1): the spec's bucket of a peer at a node is the integer logarithm of the XOR distance of
+/// their key bytes (the bucket the code computes); defined for distinct keys.
+pub broadcast proof fn axiom_bucket_coupling(a: crate::ports::kad::kbucket::KeyBytes, b: crate::ports::kad::kbucket::KeyBytes)
+    requires a != b,
+    ensures #[trigger] spec::bucket_of(crate::ports::kad::kbucket::rank_of_kb(a), crate::ports::kad::kbucket::rank_of_kb(b))
+        == crate::ports::kad::kbucket::log2(crate::ports::kad::kbucket::kb_dist(a, b)),
+{ admit(); }
+
 /// Trusted (KG1): the spec's distance from a key to a peer is the XOR distance of their hashed keys.
 pub broadcast proof fn axiom_dist_coupling(b: Seq<u8>, p: PeerId)
     ensures #[trigger] crate::ports::kad::kbucket::kb_dist(crate::ports::kad::kbucket::kb_of(b),
