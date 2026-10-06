@@ -231,3 +231,15 @@ D5). 6c: the behaviour's query view replaces the stand-ins `gqueries`/`gnext_que
 (`get_record`, `put_record`, `put_record_to`, `get_closest_peers`, `get_providers`, `start_providing`) closes
 `StartQuery` and `Seed`. 6d: `QueryPool::poll` and the behaviour's `poll` (`SendRequest`, with K3-4's request
 identity), `query_finished`/`query_timeout` (`EndStep`, `ReportPut`, `ReportClosest`); the response arms are K3-5.
+
+**D9. The transport is trusted, not coupled (user's decision, 2026-10-06).** Dialing, holding a request in
+`Query::pending_rpcs` until the connection is up, draining it in `on_connection_established`, and the handler's
+streams and encoding are transport, not protocol logic, and are not coupled step by step. A request's
+`SendRequest` closes where `QueryPool::poll` hands the peer to the behaviour (the request is in flight from then
+on; the spec's network delays and loses packets); a trusted contract (boundary row KG20) states that what the
+behaviour hands to the handler, directly or after the dial, leaves as that request's packet or is lost, and KG2
+keeps stating that a response event carries the identity of the request whose stream delivered it. No ghost
+`RpcId` is threaded through `HandlerIn`/`HandlerEvent`/`pending_rpcs`. Two things stay coupled: the encoding of a
+published record (`record_to_proto`, where KAD-05 lives: the contract says the handler encodes at the send, with a
+reading no earlier than the poll's), and the effect of a transport failure on the query (`on_dial_failure`,
+`QueryError`, a closed connection: the candidate fails), for which the spec gets a general step.

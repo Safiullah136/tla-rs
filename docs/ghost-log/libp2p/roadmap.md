@@ -229,6 +229,7 @@ maintenance jobs, record filtering as a nondeterministic application choice.
 | KG17 | environment (K3) | a query's `QueryStats` counters (`u32`, incremented per request, success and failure) could overflow after 2^32 events; a query is bounded by its timeout (60 s by default) | `query.rs::axiom_query_stats_bounded`, used before each increment |
 | KG18 | gate (K3) | the disjoint-paths iterator is outside the gate (K7) | `disjoint_query_paths = false`; a `Query`'s `wf` excludes the disjoint iterator |
 | KG19 | environment (K3) | the pool's query identifier is `next_id.wrapping_add(1)`; after `usize::MAX` queries an identifier could repeat and `continue_*`'s `assert!` fire | `query.rs::axiom_query_ids_bounded` |
+| KG20 | trusted boundary (K3) | the transport: dialing, `pending_rpcs` and its drain, the handler's streams (coupling.md §9 D9, user's decision 2026-10-06) | a request handed to the behaviour by `QueryPool::poll` leaves as that request's packet or is lost; the record it carries is encoded by `record_to_proto` at the send |
 | KG10 | code violates (K2) | `Behaviour::with_config` needs bounded TTLs, positive bounded job intervals, a bounded bucket pending timeout and a bounded periodic bootstrap interval; `Config`'s setters accept any `Duration` (KAD-11, KAD-12, KAD-13) | a precondition `config.wf()` on `with_config`, the caller's obligation, until the setters validate |
 
 Rows for code that violates the spec are added in K3 as they appear, one per finding, so that the rest of
