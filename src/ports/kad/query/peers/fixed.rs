@@ -121,7 +121,7 @@ impl FixedPeersIter {
     // [port, K2, T13-shell] the rest of `new`, after its `collect` (the generic shell is below, outside
     // `verus!`: Verus cannot translate the bound `I: IntoIterator<Item = PeerId>`)
     pub(crate) fn new_collected(peers: Vec<PeerId>, parallelism: NonZeroUsize) -> (r: Self)
-        ensures r.wf(), r.members() == peers@.to_set(), // [port, K2] contract; [port, K3] the members
+        ensures r.wf(), r.members() == peers@.to_set(), !r.spec_finished(), // [port, K2] contract; [port, K3] the members
     {
         proof { assert(waiting_set(Map::<PeerId, PeerState>::empty()) =~= Set::empty()); }
         let ghost m = peers@.to_set(); // [port, K3]

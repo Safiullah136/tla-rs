@@ -38,6 +38,7 @@ use peers::{
 use crate::ports::kad::shims::smallvec::SmallVec;
 use crate::ports::kad::shims::web_time::Instant;
 use vstd::prelude::*; // [port, K2]
+use crate::ports::kad::shims::std_specs::abort; // [port, K3]
 use crate::protocol::Kademlia::types as spec; // [port, K3]
 use crate::ports::kad::view::peer_rank; // [port, K3]
 
@@ -66,6 +67,14 @@ broadcast use { // [port, K3] the pool's hash map: its key model and its hasher
     crate::ports::kad::shims::std_specs::axiom_query_id_key_model,
 };
 
+/// [port, K3, T9-call] `K_VALUE`, a constant outside `verus!`.
+#[verifier::external_body]
+fn k_value() -> (r: NonZeroUsize)
+    ensures r.get() == 20,
+{
+    K_VALUE
+}
+
 /// [port, K3, KG19] Trusted (environment): fewer than `usize::MAX` queries are started, so the identifier never wraps.
 proof fn axiom_query_ids_bounded(n: usize)
     ensures n < usize::MAX,
@@ -77,6 +86,9 @@ impl QueryPool {
 
     /// [port, K3] The next identifier.
     pub(crate) closed spec fn spec_next_id(&self) -> nat { self.next_id as nat }
+
+    /// [port, K3] The pool's configuration.
+    pub(crate) closed spec fn spec_config(&self) -> QueryConfig { self.config }
 
     /// [port, K3] The pool's invariant: every query is well formed, filed under its own identifier, and older
     /// than the next identifier.
@@ -170,19 +182,19 @@ impl QueryPool {
     /// Continues an earlier query with a fixed set of peers, reusing
     /// the given query ID, which must be from a query that finished
     /// earlier.
+    // [port, K3, T13-shell] the peers are collected here (`FixedPeersIter::new` collects them) and the body is
+    // `continue_fixed_collected`, in `verus!`
     pub(crate) fn continue_fixed<I>(&mut self, id: QueryId, peers: I, info: QueryInfo)
     where
         I: IntoIterator<Item = PeerId>,
     {
-        assert!(!self.queries.contains_key(&id));
-        let parallelism = self.config.replication_factor;
-        let peer_iter = QueryPeerIter::Fixed(FixedPeersIter::new(peers, parallelism));
-        let query = Query::new(id, peer_iter, info);
-        self.queries.insert(id, query);
+        let peers = peers.into_iter().collect::<Vec<_>>();
+        self.continue_fixed_collected(id, peers, info)
     }
 
-
     /// Adds a query to the pool that iterates towards the closest peers to the target.
+    // [port, K3, T13-shell] the target and the known peers are taken as the iterators' `with_config` take them
+    // (`into`, the first `K_VALUE`) and the body is `continue_iter_closest_collected`, in `verus!`
     pub(crate) fn continue_iter_closest<T, I>(
         &mut self,
         id: QueryId,
@@ -193,11 +205,62 @@ impl QueryPool {
         T: Into<KeyBytes> + Clone,
         I: IntoIterator<Item = Key<PeerId>>,
     {
+        let target = target.into();
+        let known = peers.into_iter().take(K_VALUE.get()).collect::<Vec<_>>();
+        self.continue_iter_closest_collected(id, target, known, info)
+    }
+
+}
+
+verus! { // [port, K3]
+impl QueryPool {
+    /// Continues an earlier query with a fixed set of peers, reusing the given query ID (the body of
+    /// `continue_fixed` over the collected peers).
+    pub(crate) fn continue_fixed_collected(&mut self, id: QueryId, peers: Vec<PeerId>, info: QueryInfo)
+        requires
+            old(self).wf(), !old(self).pool().contains_key(id), id.idx() < old(self).spec_next_id(), // [port, K3] contract
+        ensures
+            self.wf(), self.spec_next_id() == old(self).spec_next_id(), self.spec_config() == old(self).spec_config(),
+            self.pool().dom() == old(self).pool().dom().insert(id),
+            forall|q: QueryId| q != id && #[trigger] old(self).pool().contains_key(q) ==> self.pool()[q] == old(self).pool()[q],
+            // the new query publishes to the given peers
+            self.pool()[id].spec_id() == id && self.pool()[id].spec_info() == info && !self.pool()[id].looks_up()
+                && self.pool()[id].members() == peers@.to_set() && !self.pool()[id].spec_finished(),
+    {
+        // [port, K2] `assert!` -> `abort` (requires false)
+        if self.queries.contains_key(&id) { abort("assertion failed: !self.queries.contains_key(&id)"); }
+        let parallelism = self.config.replication_factor;
+        let peer_iter = QueryPeerIter::Fixed(FixedPeersIter::new_collected(peers, parallelism)); // [port, K3, T13-shell]
+        let query = Query::new(id, peer_iter, info);
+        self.queries.insert(id, query);
+    }
+
+    /// Adds a query to the pool that iterates towards the closest peers to the target (the body of
+    /// `continue_iter_closest` over the collected target and known peers).
+    pub(crate) fn continue_iter_closest_collected(&mut self, id: QueryId, target: KeyBytes, known: Vec<Key<PeerId>>,
+        info: QueryInfo)
+        requires
+            old(self).wf(), !old(self).pool().contains_key(id), id.idx() < old(self).spec_next_id(), // [port, K3] contract
+            !old(self).spec_config().disjoint_query_paths, // KG18
+            forall|j: int| 0 <= j < known@.len() ==> (#[trigger] known@[j]).spec_bytes()
+                == crate::ports::kad::kbucket::kb_of(crate::ports::kad::shims::libp2p_identity::peer_bytes(known@[j].spec_preimage())),
+        ensures
+            self.wf(), self.spec_next_id() == old(self).spec_next_id(), self.spec_config() == old(self).spec_config(),
+            self.pool().dom() == old(self).pool().dom().insert(id),
+            forall|q: QueryId| q != id && #[trigger] old(self).pool().contains_key(q) ==> self.pool()[q] == old(self).pool()[q],
+            // the new query looks up from the known peers, none contacted
+            self.pool()[id].spec_id() == id && self.pool()[id].spec_info() == info && self.pool()[id].looks_up()
+                && !self.pool()[id].spec_finished() && self.pool()[id].spec_target() == target,
+            forall|x: spec::PeerId| #[trigger] self.pool()[id].cands().contains_key(x)
+                <==> exists|j: int| 0 <= j < known@.len() && peer_rank((#[trigger] known@[j]).spec_preimage()) == x,
+            forall|x: spec::PeerId| #[trigger] self.pool()[id].cands().contains_key(x)
+                ==> self.pool()[id].cands()[x] == spec::Cand::NotContacted,
+    {
         let num_results = match info {
             QueryInfo::GetClosestPeers {
                 num_results: val, ..
             } => val,
-            QueryInfo::Bootstrap { .. } => K_VALUE,
+            QueryInfo::Bootstrap { .. } => k_value(), // [port, K3, T9-call] `K_VALUE`
             _ => self.config.replication_factor,
         };
 
@@ -208,21 +271,17 @@ impl QueryPool {
         };
 
         let peer_iter = if self.config.disjoint_query_paths {
-            QueryPeerIter::ClosestDisjoint(ClosestDisjointPeersIter::with_config(
-                cfg, target, peers,
+            QueryPeerIter::ClosestDisjoint(ClosestDisjointPeersIter::with_config_k3( // [port, K3, T9-call]
+                cfg, target, known,
             ))
         } else {
-            QueryPeerIter::Closest(ClosestPeersIter::with_config(cfg, target, peers))
+            QueryPeerIter::Closest(ClosestPeersIter::with_config_collected(cfg, target, known)) // [port, K3, T13-shell]
         };
 
         let query = Query::new(id, peer_iter, info);
         self.queries.insert(id, query);
     }
 
-}
-
-verus! { // [port, K3]
-impl QueryPool {
     fn next_query_id(&mut self) -> (r: QueryId)
         ensures // [port, K3] contract: the next identifier, then one more
             r.0 == old(self).next_id, self.next_id == old(self).next_id + 1,
@@ -316,6 +375,11 @@ impl QueryPool {
 verus! { // [port, K2]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Structural)] // [port, K3, T9-derive] Structural: exec `==` visible to specs
 pub struct QueryId(usize);
+
+impl QueryId {
+    /// [port, K3] The identifier as a number.
+    pub closed spec fn idx(&self) -> nat { self.0 as nat }
+}
 } // verus! [port, K2]
 
 impl std::fmt::Display for QueryId {

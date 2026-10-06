@@ -345,6 +345,10 @@ impl ClosestDisjointPeersIter {
     pub(crate) fn finish_k3(&mut self) { self.finish() }
     #[verifier::external_body]
     pub(crate) fn is_finished_k3(&self) -> bool { self.is_finished() }
+    #[verifier::external_body]
+    pub(crate) fn with_config_k3(config: ClosestPeersIterConfig, target: KeyBytes, known: Vec<Key<PeerId>>) -> Self {
+        Self::with_config(config, target, known)
+    }
 }
 } // verus! [port, K3]
 

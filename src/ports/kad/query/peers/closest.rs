@@ -641,7 +641,7 @@ impl ClosestPeersIter {
             // [port, K3] the known keys are their peers' hashes (table keys are)
             forall|j: int| 0 <= j < known@.len() ==> (#[trigger] known@[j]).spec_bytes() == kb_of(peer_bytes(known@[j].spec_preimage())),
         ensures
-            r.wf(), !r.spec_finished(),
+            r.wf(), !r.spec_finished(), r.spec_target() == target, r.spec_num_results() == config.num_results.get(),
             // [port, K3] contract: the known peers, none contacted yet
             forall|x: spec::PeerId| #[trigger] r.cands().contains_key(x)
                 <==> exists|j: int| 0 <= j < known@.len() && peer_rank((#[trigger] known@[j]).spec_preimage()) == x,
@@ -1426,8 +1426,12 @@ impl ClosestPeersIter { // [port, K2, T13-shell]
     }
 }
 
+verus! { // [port, K3]
 impl Default for ClosestPeersIterConfig {
-    fn default() -> Self {
+    #[verifier::external_body] // [port, K3] reads `ALPHA_VALUE`/`K_VALUE` (constants outside `verus!`); 10 s is bounded
+    fn default() -> (r: Self)
+        ensures bounded_dur(r.peer_timeout), // [port, K3] contract
+    {
         ClosestPeersIterConfig {
             parallelism: ALPHA_VALUE,
             num_results: K_VALUE,
@@ -1435,6 +1439,7 @@ impl Default for ClosestPeersIterConfig {
         }
     }
 }
+} // verus! [port, K3]
 
 #[cfg(test)]
 mod tests {
