@@ -53,6 +53,12 @@ pub fn btree_keys<Key: Ord + Copy, Value>(m: &std::collections::BTreeMap<Key, Va
     out
 }
 
+/// [K3] Trusted: `QueryId`'s `Eq` and `Hash` are those of the `usize` it wraps (derived), so it obeys vstd's key
+/// model for hash maps.
+pub broadcast proof fn axiom_query_id_key_model()
+    ensures #[trigger] vstd::std_specs::hash::obeys_key_model::<crate::ports::kad::QueryId>(),
+{ admit(); }
+
 /// `m.get_mut(k)` on a `BTreeMap`, which the pinned vstd does not specify (the rolling one does, so an
 /// `assume_specification` here would clash there); the call sites use this forward (T9-call).
 #[verifier::external_body]

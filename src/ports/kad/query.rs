@@ -53,12 +53,38 @@ use crate::ports::kad::{
 /// Internally, a `Query` is in turn driven by an underlying `QueryPeerIter`
 /// that determines the peer selection strategy, i.e. the order in which the
 /// peers involved in the query should be contacted.
-verus! { // [port, K2] opaque to the verifier (a field of `Behaviour`)
-#[verifier::external_body]
+verus! { // [port, K2] opaque to the verifier (a field of `Behaviour`); [port, K3] opened
 pub(crate) struct QueryPool {
     next_id: usize,
     config: QueryConfig,
     queries: FnvHashMap<QueryId, Query>,
+}
+
+broadcast use { // [port, K3] the pool's hash map: its key model and its hasher
+    crate::ports::kad::shims::fnv::axiom_fnv_builds_valid_hashers,
+    crate::ports::raftrs::shims::axiom_key_of,
+    crate::ports::kad::shims::std_specs::axiom_query_id_key_model,
+};
+
+/// [port, K3, KG19] Trusted (environment): fewer than `usize::MAX` queries are started, so the identifier never wraps.
+proof fn axiom_query_ids_bounded(n: usize)
+    ensures n < usize::MAX,
+{ admit(); }
+
+impl QueryPool {
+    /// [port, K3] The pool's queries, by identifier.
+    pub(crate) closed spec fn pool(&self) -> Map<QueryId, Query> { self.queries@ }
+
+    /// [port, K3] The next identifier.
+    pub(crate) closed spec fn spec_next_id(&self) -> nat { self.next_id as nat }
+
+    /// [port, K3] The pool's invariant: every query is well formed, filed under its own identifier, and older
+    /// than the next identifier.
+    #[verifier::prophetic]
+    pub(crate) closed spec fn wf(&self) -> bool {
+        forall|q: QueryId| #[trigger] self.queries@.contains_key(q) ==> self.queries@[q].wf()
+            && self.queries@[q].spec_id() == q && q.0 < self.next_id
+    }
 }
 } // verus! [port, K2]
 
@@ -78,8 +104,9 @@ pub(crate) enum QueryPoolState<'a> {
 verus! { // [port, K2]
 impl QueryPool {
     /// Creates a new `QueryPool` with the given configuration.
-    #[verifier::external_body] // [port, K2] builds the opaque pool
-    pub(crate) fn new(config: QueryConfig) -> Self {
+    pub(crate) fn new(config: QueryConfig) -> (r: Self)
+        ensures r.wf(), r.pool() == Map::<QueryId, Query>::empty(), r.spec_next_id() == 0, // [port, K3] contract
+    {
         QueryPool {
             next_id: 0,
             config,
@@ -116,7 +143,6 @@ impl QueryPool {
         id
     }
 
-    #[verifier::external_body] // [port, K2] reads the opaque pool
     pub(crate) fn config(&self) -> &QueryConfig {
         &self.config
     }
@@ -193,22 +219,46 @@ impl QueryPool {
         self.queries.insert(id, query);
     }
 
-    fn next_query_id(&mut self) -> QueryId {
+}
+
+verus! { // [port, K3]
+impl QueryPool {
+    fn next_query_id(&mut self) -> (r: QueryId)
+        ensures // [port, K3] contract: the next identifier, then one more
+            r.0 == old(self).next_id, self.next_id == old(self).next_id + 1,
+            self.queries == old(self).queries, self.config == old(self).config,
+    {
+        proof { axiom_query_ids_bounded(self.next_id); } // [port, K3, KG19]
         let id = QueryId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
         id
     }
 
     /// Returns a reference to a query with the given ID, if it is in the pool.
-    pub(crate) fn get(&self, id: &QueryId) -> Option<&Query> {
+    pub(crate) fn get(&self, id: &QueryId) -> (r: Option<&Query>)
+        ensures // [port, K3] contract
+            r matches Some(q) ==> self.pool().contains_key(*id) && *q == self.pool()[*id],
+            r is None ==> !self.pool().contains_key(*id),
+    {
         self.queries.get(id)
     }
 
     /// Returns a mutablereference to a query with the given ID, if it is in the pool.
-    pub(crate) fn get_mut(&mut self, id: &QueryId) -> Option<&mut Query> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, K3]
+    pub(crate) fn get_mut(&mut self, id: &QueryId) -> (r: Option<&mut Query>)
+        ensures // [port, K3] contract: the query, and the pool holds what the caller leaves in it
+            r matches Some(q) ==> old(self).pool().contains_key(*id) && *q == old(self).pool()[*id]
+                && final(self).pool() == old(self).pool().insert(*id, *final(q)),
+            r is None ==> !old(self).pool().contains_key(*id) && final(self).pool() == old(self).pool(),
+            final(self).spec_next_id() == old(self).spec_next_id(),
+    {
         self.queries.get_mut(id)
     }
 
+}
+} // verus! [port, K3]
+
+impl QueryPool {
     /// Polls the pool to advance the queries.
     pub(crate) fn poll(&mut self, now: Instant) -> QueryPoolState<'_> {
         let mut finished = None;
@@ -264,7 +314,7 @@ impl QueryPool {
 
 /// Unique identifier for an active query.
 verus! { // [port, K2]
-#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Structural)] // [port, K3, T9-derive] Structural: exec `==` visible to specs
 pub struct QueryId(usize);
 } // verus! [port, K2]
 
