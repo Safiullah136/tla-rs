@@ -64,7 +64,7 @@ is worker-local.
 | D4 | Composition: N worker certificates + FIFO progress channels + a causal schedule ⇒ `FullSpec` ⇒ frontier safety | **Done 2026-10-05** (started the same day). **Core DONE 2026-10-05:** `src/ports/timely/compose.rs`: the inputs (`Comp`: the dataflow, `n`, each worker's views and log, the initial capabilities, a schedule of `Local { p }` / `RecvCap { p, x }` events, the `PerformOp` decompositions), the global configuration after `k` events (`cconfig_at`: `temp` / `prop` from the views, the FIFO queues from the logs' send/receive entries, `glob` / `caps` / the data pool replayed), the hypotheses (`certs_ok` incl. G15, `fifo` = G2, `sched_ok` incl. causality and G5's `legal_performop`), `theorem_compose` (⇒ `c_behavior`) and `theorem_compose_safety` (⇒ `safe_combined` after every event); 36 items. Port side: `Subgraph::logs` also fixes the first view (`init_view` with the injected `records`), `initialize`'s injection is the verified `inject_initial` (T18, the ghost log's start), `lemma_worker_cert` hands `certs_ok`'s per-worker clauses over; G11 states the fresh tracker's configuration, G13 `init_ready`. Spec widened: the two non-emptiness guards dropped (`spec/timely-spec.md` §5 row 9). **Output coupling DONE (2026-10-05):** the tracker's pushed changes are the implications' frontier changes (`pushes_since`), the scope's ghost `told` per input equals `frontier_mset(imp)` (`outputs_ok`, in `logs`), and `theorem_frontier_output` states where that frontier stands. **D4 complete**; the host-level reading of the hypotheses is `port-audit.md` §4.5 |
 | D5 | Fidelity: differential testing on timely's examples, benchmarks, a runnable host | harness and module-level baseline done 2026-10-04 (D1 row; `port-audit.md` §6); the fork, timely's examples and the real worker not started |
 | D6 | The capability discipline verified (`capability.rs`, the counters, `builder_rc`), discharging the operator contract for operators built through it | not started |
-| D7 | Nested scopes: the spec extension (a verified scope is an operator of its parent), `Refines`, child 0 | **started 2026-10-05** (design §3.3.1). **Step 1, spec half DONE 2026-10-05:** `src/protocol/Timely/exchange_ext.rs` (the nested exchange: external classes `src` / `tgt`, `Deliver` / `Accept` with the environment premises, `RecvUpd` applying the inner part, `InvRecordCount` for inner pointstamps, `inv_ext_dom`, the vacancy chain with the external cases, `inv_msg_in_glob_ext`; 21 items) and `combined_ext.rs` (`c_next_ext`, `c_invs_ext`, `theorem_combined_safe_ext` for every record not at a scope output; 8 items); `exchange.rs`'s four record-count proofs factored into per-pointstamp count lemmas (the flat statements unchanged). The port-half work order is §3.3.2 (2026-10-05). **Port half, scope side DONE 2026-10-05** (`port-audit.md` §4.8): `Accept` in the ghost log, `local_step` over the external classes, the view's inner part, the gate lifted to scope inputs, `accept_frontier` / `harvest_inputs` / the node-0 drain arms coupled (a harvest is operator 0's `PerformOp`, so no separate `Harvest` action); the flat composition instantiated with no external pointstamps. **Composition over the nested model DONE 2026-10-07** (`port-audit.md` §4.9): `Comp.e`, the `Deliver` event, `accept_ok` / `deliver_ok` and the scope guards in `sched_ok` (G16, G17), `theorem_compose` ⟹ `c_behavior_ext`, `theorem_compose_safety` ⟹ `safe_combined_ext`, the D4 statement as the root-scope corollary; the instance lemma `lemma_ext_of_wf` (node 0 blank ⟹ `Ext::wf`), carried by `Subgraph::wf` from `build_tracker`. **Step 1 complete.** Next: step 2, the scope as an operator of its parent (§3.3.1) |
+| D7 | Nested scopes: the spec extension (a verified scope is an operator of its parent), `Refines`, child 0 | **started 2026-10-05** (design §3.3.1). **Step 1, spec half DONE 2026-10-05:** `src/protocol/Timely/exchange_ext.rs` (the nested exchange: external classes `src` / `tgt`, `Deliver` / `Accept` with the environment premises, `RecvUpd` applying the inner part, `InvRecordCount` for inner pointstamps, `inv_ext_dom`, the vacancy chain with the external cases, `inv_msg_in_glob_ext`; 21 items) and `combined_ext.rs` (`c_next_ext`, `c_invs_ext`, `theorem_combined_safe_ext` for every record not at a scope output; 8 items); `exchange.rs`'s four record-count proofs factored into per-pointstamp count lemmas (the flat statements unchanged). The port-half work order is §3.3.2 (2026-10-05). **Port half, scope side DONE 2026-10-05** (`port-audit.md` §4.8): `Accept` in the ghost log, `local_step` over the external classes, the view's inner part, the gate lifted to scope inputs, `accept_frontier` / `harvest_inputs` / the node-0 drain arms coupled (a harvest is operator 0's `PerformOp`, so no separate `Harvest` action); the flat composition instantiated with no external pointstamps. **Composition over the nested model DONE 2026-10-07** (`port-audit.md` §4.9): `Comp.e`, the `Deliver` event, `accept_ok` / `deliver_ok` and the scope guards in `sched_ok` (G16, G17), `theorem_compose` ⟹ `c_behavior_ext`, `theorem_compose_safety` ⟹ `safe_combined_ext`, the D4 statement as the root-scope corollary; the instance lemma `lemma_ext_of_wf` (node 0 blank ⟹ `Ext::wf`), carried by `Subgraph::wf` from `build_tracker`. **Step 1 complete.** Step 2 re-read against the code (§3.3.3, 2026-10-07): a scope is a non-local child, so step 2 is the safety of its output report (`internals`), not G5 in `TOuter` |
 | D8 | Evaluation and the bug link: #654 replayed, Differential's examples and Materialize on the verified core | not started. The bug survey is done (2026-10-05, `historical-bugs.md`): no historical bug in the root-scope core; the replay candidates are #654 and #383 (one `summarize_outputs` contract, T-E1/T-E2, feasible before D7), #360 (after D7's scope inputs), #186 (after D6) |
 
 Phase 1 of the pilot (`../case-studies/selection.md` §3, time-boxed to one or two weeks) is §5 below; it
@@ -424,6 +424,77 @@ per-input premise yet.
 code diff (the instrumentation is the port's own files, diff-2). T-E3 (#360) stays a step-3
 experiment: only the composition of the two levels can fail when the set-up accepts the frontier
 too late.
+
+#### 3.3.3 D7 step 2, re-read against the code: the scope's output report (2026-10-07)
+
+Step 1 is complete (the D7 row). Read against the code before the work, as §3.3.1 and §3.3.2 were,
+the step-2 plan of §3.3.1 is wrong in its framing and right in its ingredients. Three facts fix it.
+
+1. **A scope is not a `PerformOp` of its parent's exchange.** `Subgraph::local()` is `false`, and
+   the parent extracts a non-local child's progress into its *post*-exchange buffer
+   (`final_pointstamp`, `subgraph.rs` `step`, the `if child.local { .. } else { .. }` arm). Each
+   worker applies its own scope's reports to its own view; the parent never exchanges them. So the
+   parent's view at a scope's ports is per worker and supplied by the scope, the mirror image of
+   child 0 inside the scope (§3.3.1 fact 2). "G5 in `TOuter`" has no object: there is no parent-level
+   decomposition to check.
+2. **Two of the three reports are already the inner model's reports.** `consumeds[i]` and
+   `produceds[o]` are the external parts of the inner exchange's messages, reported by each worker
+   when its inner `RecvUpd` drains them (`[XXX]` / `[YYY]`, §4.8 of the audit). At the parent level
+   they travel on the scope's own channel, the inner exchange, not on the parent's. Their meaning for
+   the parent is step 3's business.
+3. **The third report, `internals[o]`, is outside the model and is where the tables act.** In
+   `propagate_all`'s drains, every frontier change `(t, d)` of a location's pointstamps is mapped
+   through that location's table entries `(o, s)` into `output_changes[o]` at `results_in(t, s)`
+   (dropped on `None`, G3). `propagate_pointstamps` then drains `output_changes[o]` through
+   `to_outer` into the `MutableAntichain` `output_capabilities[o]`, and the frontier changes
+   `filter_through` returns are `internals[o]`. The tables are `allocate_from`'s flattening of
+   `summarize_outputs`'s result, the contract proved in §4.5 of the audit.
+
+**Step 2, restated: the scope's output report is safe.** For every worker `q`, after its
+`Propagate`, the frontier of `output_capabilities[o]` lies at or below `to_outer(results_in(u, s))`
+for every inner record `(l, u)` not at a scope output and every path summary `s` from `l` to the
+scope output `o`. This is what the parent needs from a non-local child (the counterpart of the inner
+premise G16, discharged the other way round in step 3), and it is where a wrong table shows.
+
+The proof chain:
+
+- *Model (inner).* `out_mset(g, sum_to, pts, o)`, the multiset `Σ_l Σ_{s ∈ sum_to(l, o)}` of
+  `results_in(·, s)` images of `frontier_mset(pts[l])`. Lemma: under `c_invs_ext`, for an
+  initialized worker, every record `(l, u)` not at a scope output, and every path summary `s` from
+  `l` to output `o`, a *complete* `sum_to` (every path summary dominated by a listed one) gives a
+  positive element of `out_mset(.., o)` at or below `results_in(u, s)`. The steps: the vacancy chain
+  gives a positive `glob[q]` entry `y ≤ (l, u)` in could-result-in; `pts[y.0]` holds `y.1`, so its
+  frontier holds some `u'' ≤ y.1`; the path `y → l → o` has a listed summary `s*` below its sum;
+  `results_in` is monotone in both arguments and composes (`Dataflow::wf`).
+- *Tracker.* A ghost coupling for the output side, as `pushes_since` is for the pushed changes:
+  what `output_changes` holds plus what was drained equals `out_mset` over the tracker's pointstamps
+  with the tracker's tables (`target_summaries` / `source_summaries`), per output. Every frontier
+  change in the drains already passes through the code that updates `output_changes`.
+- *Tables.* `allocate_from` (G11) states that the tracker's output tables are the builder's table
+  flattened, as `tables_of` does for `nodes`; `summarize_outputs`'s `table_complete` (proved,
+  §4.5) then holds for them. The flattening stays trusted glue (the iterator chain), but the link it
+  asserts becomes explicit and checked at the use.
+- *Scope.* `output_capabilities[o]` tracks `to_outer` of the drained output changes; after the
+  drain loop it is `to_outer`'s image of `out_mset(.., o)`. `internals[o]` are its frontier changes.
+- *`Refines` laws as trait specs.* `to_outer` is monotone (proved for the identity instance and for
+  `Product`'s outer projection). `to_inner` and `summarize` are not needed for this statement; they
+  enter at step 3.
+- *The gate.* `outputs == 0` is lifted (the inner theorem already excludes scope-output records);
+  local children stay required (a non-local grandchild is step 3).
+
+**Acceptance.** `theorem_scope_output` at the composition (every worker, after every `Propagate`);
+the local gate green; the harness unchanged. T-E1 and T-E2 rerun with the bug in and
+`summarize_outputs`'s completeness clause taken off its contract: `theorem_scope_output` fails, at
+the table step. That makes them refinement findings in the sense of §4.6 of the audit: the bug breaks
+a fact the end-to-end statement needs, not only a local contract.
+
+**Step 3, restated.** The parent's model gains non-local children: their ports carry per-worker
+views (`internals`, like child 0's `src` class inside) and their `consumeds` / `produceds` travel on
+the child's channel. The parent's safety then holds under the premise that each worker's view at a
+non-local child's outputs lower-bounds where the child's records can surface, which
+`theorem_scope_output` discharges; the inner premise G16 is discharged from the parent's safety at
+the scope's inputs. The two levels are one interleaved behavior, so the discharge is an induction
+over a joint schedule, not a fixed point. T-E3 (#360, the frontier accepted too late) is run there.
 
 ### 3.4 Trusted base (expected)
 
