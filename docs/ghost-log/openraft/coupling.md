@@ -1,0 +1,184 @@
+# openraft: the ghost log and the coupling (O4 design)
+
+Written 2026-10-07, before the work, against the port at `0de40df5` (O3 done, O6 first item done). The method is
+raft-rs's A3 (`../raftrs/coupling.md`, `src/ports/raftrs/coupling.rs`); this note records what carries over,
+what openraft forces to change, and the order of the work. Roadmap: `roadmap.md` §4 O4; the action table this
+design implements is `roadmap.md` §2.
+
+## 0. What carries over unchanged
+
+The spec side is the RaftOR copy and is used as it is: the ghost log entry type (`Recv`, `Tick`, `Set`, `Send`,
+`Close`), `LogField`/`LogValue`, `ActionLabel` (including `Flush` and `Restart`), `replay`, `action_holds`,
+`log_inv`, `lemma_action_refines_atomic`, `theorem_log_refines` (`src/protocol/RaftOR/ghost_log.rs`) and the
+composition (`ghost_log_compose.rs`, `theorem_compose_safety`). Nothing in `src/protocol/RaftOR/` changes in O4,
+except where an action turns out to need a widening; such a change follows the roadmap's rule (a widening of the
+raft-rs spec, recorded in `../spec/openraft-spec.md`, checked by O9).
+
+The port side follows raft-rs's shape: a ghost log on the executable state; ghost operations `open_recv`,
+`open_tick`, `ghost_set`, `ghost_send`, `close_seg` next to the code's statements; a state view `α` with
+`coupled: replay(log) == α(exec)`; frozen views for the state the spec keeps and the code does not; E1 for every
+message the code outputs; certificates for the durable state; every entry point `requires inv` and
+`ensures inv`. All instrumentation is a pure addition (diff-2, §6).
+
+## 1. Where the ghost state lives
+
+On `Engine`, added through the seed (an `O4` table, pure additions):
+
+| Ghost field | Content |
+|---|---|
+| `log: Ghost<Seq<Entry>>` | the ghost log (spec entries) |
+| `c: Ghost<LConstants>` | `my_id = rank(config.id)`, `servers` = the rank space, `init_config` = the initial voters' ranks |
+| `universe: Ghost<Seq<u64>>` | the static node set in rank order (K1); `rank(n)` is the position |
+| `log_g: Ghost<Seq<LLogEntry>>` | the shadow log: the spec entries (term, value, change) of every index the node holds (§2.1) |
+| `grant_g: Ghost<Option<int>>` | the vote granted at the current term, if any (`has_voted`/`voted_for`, §2.3) |
+| `next_g: Ghost<Map<u64, u64>>` | the spec's `next_index` while leading (V3; openraft keeps `searching_end` and an inflight range instead) |
+| `sent_g: Ghost<int>` | S8's `sent_len`: the longest prefix sent under the current leader id |
+| `reads_g`, `served_g` | S7's read queue and retired contexts (the carrier's `pending_reads`, §2.6) |
+| `durable`, `pending` | the persistence certificates (§4) |
+
+`Engine::new` is a trusted boundary constructor (T12); the coupling is established by `initialize` (LInit +
+LLoadConfig) and by `startup` (LRestart from a certificate), the two ways a node enters the model.
+
+## 2. The state view α
+
+`α(eng)`: the spec state `LState` read off the Engine and the ghost fields.
+
+| `LState` field | openraft | Note |
+|---|---|---|
+| `current_term` | `enc(state.vote.leader_id)`, `enc(T, N) = T·|U| + rank(N)` | adv mode (gate); an order embedding of the leader-id order (`roadmap.md` §2), so every vote and log-id comparison is an integer comparison |
+| `role` | `Leader` iff `leader is Some`; `Candidate` iff `candidate is Some`; else `Follower` | a pre-candidate is a follower (Pre-Vote is invisible, S1) |
+| `has_voted`, `voted_for` | `grant_g` | §2.3 |
+| `log` | `log_g` | §2.1 |
+| `commit_index` | the index of `io_state.apply_progress.accepted` (the local committed id) | §2.4 |
+| `votes_granted` | the ids whose candidate progress is `true` | a view of `Candidate.progress`, no ghost (V1 holds by construction) |
+| `match_index` | per progress entry, the index of `matching` (`-1` → 0 when none) | V2: a view of `Leader.progress` |
+| `next_index` | `next_g` | V3 |
+| `config`, `outgoing`, `conf_index` | the initial voters' ranks, `∅`, 0 | static voters (gate, S9 outside) |
+| `accepted` | the index of `io_state.log_progress.accepted`'s log id when it is a log IO of the current vote, else 0 | S6 |
+| `durable_len`, `sent_len` | the index of `io_state.log_progress.flushed`; `sent_g` | S8 |
+| `pending_reads`, `served_ctxs` | `reads_g`, `served_g` | S7 |
+
+### 2.1 The shadow log
+
+The Engine holds only log ids (`state.log_ids`, one key id per leader); the entries are in the host's storage,
+written by the `AppendEntries` command. The spec's log is a sequence of entries with values. `log_g` is the ghost
+copy of the entries the node holds:
+
+- the coupling clause **log ids agree**: `|log_g| == next_index(state.log_ids.last)` and, at every index `i`
+  above the purged id, `log_g[i].term == enc(log_ids.at(i).leader_id)` (`LogIdList::at_spec`, to be written;
+  O3 left it open);
+- the purged prefix is kept in `log_g` (raft-rs A10's device: purge and snapshot are invisible to the view);
+- `log_g` changes only where the log ids change: `leader_append_entries` and `do_append_entries` extend it with
+  the entries' views (`payload_view`, an injective view of `EntryPayload` to `(value, change)`; a membership
+  payload outside the gate reads as `NoChange` with a learner-only body, as the roadmap's table says),
+  `truncate_logs` and the snapshot install cut it;
+- the storage holds exactly `log_g`'s values: a host contract (K3 gains the clause; the executor is not ported).
+
+### 2.2 Terms through `enc`
+
+`enc` needs the static universe (K1): `rank(N)` is `N`'s position in `universe`. The vote order and `enc` agree:
+`lemma_enc_order` (a leader-id comparison is the integer comparison of the encodings) is proved once, from the
+lexicographic specification O3 gave the leader id. A log id `(leader, index)` views as the spec term
+`enc(leader)` at `index`. The S2 widening (`LTimeout` to any higher term) is what lets `elect` jump from
+`enc(T, M)` to `enc(T + 1, self)`.
+
+### 2.3 The vote and the grant record
+
+openraft's `vote` is the one field for "the leader I follow", "my candidacy" and "the vote I granted": it is
+overwritten by an adopted higher vote in a response and by AppendEntries. The spec's `has_voted`/`voted_for` is
+"granted at this term". `grant_g` is set when `handle_vote_req` grants, cleared when the term changes; the
+coupling clause is: if `grant_g == Some(c)` then `enc(vote.leader_id)`'s term is the current term and `vote`
+names `c` (or the node has since committed that vote). A committed vote makes the node a follower of that leader
+(or the leader), which the spec reads as `LStepDown` into the same term.
+
+### 2.4 Two committed indexes
+
+openraft keeps the cluster's committed id (`io_state.cluster_committed`, what a quorum accepted) and the local
+one (`apply_progress.accepted`, capped by what this node has accepted and may apply). The spec has one
+`commit_index`. It is the local one: the leader's `LAdvanceCommitIndex` closes where the local id advances. When
+the cluster id advances first (the leader has not flushed its own entries yet), no spec step happens; the step
+closes later, when the flush lets the local id catch up (`handle_local_io` → `update_local_progress`). This is
+S8's "the leader counts itself only up to its durable index", and it is where B rows 12 and 21 (the commit rule)
+are discharged.
+
+### 2.5 Messages and E1
+
+The Engine does not send: it returns a `VoteResponse` from `handle_vote_req`, and it outputs commands. E1 is
+stated on the commands, at the Engine boundary:
+
+| Output | Spec message components |
+|---|---|
+| `SendVote { vote_req }` | one `RequestVote` per voter but self (`enc` term, rank, last log index and term) |
+| `SendPreVote` | `CommitInfo` with commit 0/0 (S1: Pre-Vote is invisible), or nothing |
+| the returned `VoteResponse` | `VoteResponse` (grant or refusal); a refusal carrying a higher vote also reads as `CommitInfo` |
+| `Respond` to an AppendEntries | `AppendResponse` |
+| `Replicate { target, req }` | the range `(prev, last]` of the leader's log: `last - prev` `AppendEntries` components (one entry each, raft-rs's k-component rule); K5 says the replication task sends exactly these |
+| `BroadcastHeartbeat` | per target, an `AppendEntries` with no entry at the target's match (K5) |
+| `ReplicateSnapshot` | the snapshot message (`LSendSnapshot`) |
+| `BroadcastTransferLeader` | none (a zero-component message, S1) |
+
+Inputs: `handle_vote_req`, `handle_vote_resp`, `handle_pre_vote_*`, `handle_append_entries`,
+`handle_install_full_snapshot`, and, through the carrier, the replication progress notifications
+(`update_matching`, `update_conflicting`: the `AppendResponse` received). Each opens a `Recv` group for the
+message it handles; a k-entry segment is k components, as in raft-rs.
+
+### 2.6 What lives in the carrier
+
+`core/protocol.rs` (the lifted `RaftCore` decisions) holds the read queue (`pending_reads`), the tick, and the
+notification dispatch. Its methods are entry points too: `handle_tick_election` (`LTimeout` via `elect`), the read
+path (`LReadRequest`, `LReadRecvAck`, `LReadAnswer`, S7), `handle_local_io` (`LFlush`, and the deferred
+`LAdvanceCommitIndex` of §2.4), `handle_notification` (dispatch). The carrier's ghost fields are the read ones;
+the rest stay on the Engine.
+
+## 3. The invariant
+
+`inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:
+`wf` is O3's `Engine::wf`; `gate` the first cut's configuration (adv, static voters, K1, K8); `coupled` is
+`replay(log) == α(eng)`; `role_ok` the frozen views' agreement; `wire_ok` E1 over the output queue; `log_inv` the
+spec's (every closed segment refines); `certs_ok` §4. Every Engine entry point and carrier method
+`requires inv ∧ its B/K rows` and `ensures inv`. This also takes over O3's open item: `wf` preserved at every
+entry point (it is a conjunct of `inv`).
+
+The 27 boundary rows of O3 (`port-audit.md` §10.2) are discharged here, each from the coupling: the B rows from
+`coupled` and the spec invariants the composition gives, the S rows from the shadow log and the log-id
+agreement; the K rows stay host contracts. A row that cannot be discharged is recorded with its reason.
+
+## 4. Persistence (S8)
+
+raft-rs A11's certificates carry over: a certificate is a closed, refining ghost log whose replay is the durable
+state. openraft's IO cursors give the points: `log_progress.flushed` (the durable log and vote), the vote's
+`SaveVote` (K11: done before the next command), the storage callback (K3/K4). `LFlush` closes in
+`handle_local_io` when `flushed` advances. `startup` resumes from the durable certificate and closes `LRestart`:
+its resume-as-leader guard (`sent_len <= durable_len`) is the obligation where the candidate finding of
+`roadmap.md` §2.1 is expected to show. If it does, the path is flagged (not hidden behind a row) and a witness is
+written on upstream before anything is reported.
+
+## 5. Order of the work
+
+| Step | Content | Estimate |
+|---|---|---|
+| O4-1 | Scaffolding: the ghost fields, `rank`/`enc` and `lemma_enc_order`, `LogIdList::at_spec`, `α`, `inv`'s skeleton, the ghost operations (from raft-rs `coupling.rs`), the diff-2 lint for openraft; `initialize` closes `LInit`/`LLoadConfig` | 4–5 days |
+| O4-2 | The vote path: `handle_vote_req` (`LGrantVote`/`LRejectVote`), `elect`/`do_elect` (`LTimeout`, S2), `handle_vote_resp` (`LReceiveVoteGranted`/`LStepDown`), Pre-Vote (S1), `establish_leader` (`LBecomeLeader` + `LClientRequest`) | 4–5 days |
+| O4-3 | The leader path: `leader_append_entries` (`LClientRequest` ×k), `Replicate`/heartbeat (`LSendAppendEntries`, E1 with K5), `update_matching` (`LHandleAppendResponse`, `LAdvanceCommitIndex`), `update_conflicting` (`LHandleAppendReject`); rows 9–16 | 5 days |
+| O4-4 | The follower path: `handle_append_entries` (`LFollowerAppendEntries`/`Heartbeat`/`StaleAppend`, `LRejectAppendEntries`; S3, S4, S6); rows 4, 25–27 | 5 days |
+| O4-5 | Snapshots and purge: `install_full_snapshot` (`LInstallSnapshot`, S5), `ReplicateSnapshot` (`LSendSnapshot`), purge (a view); rows 1–3, 5–8, 19–20 | 3–4 days |
+| O4-6 | Persistence and restart: certificates, `LFlush`, `startup` (`LRestart` and the resume guard), the deferred commit of §2.4; rows 12, 21 | 4–5 days |
+| O4-7 | Reads (S7) in the carrier; transfer leader; `refresh_server_state` (`LStepAside`); the remaining rows | 3–4 days |
+
+About five weeks, against the roadmap's 3–4: the shadow log and the carrier's read path are work raft-rs did not
+have. Each step ends at 0 errors on pinned and rolling, with no auto-chosen trigger, and is committed on its own.
+
+## 6. Pure additions (diff-2)
+
+`scripts/port_diff2_lint.py` is generalized to take the port directory and base: for openraft the base is
+`0de40df5`, and the exempt files are the new coupling module (`src/ports/openraft/coupling/`) and the shims. Every
+line added to a seeded file must classify as ghost (proof block, `Ghost(..)`, requires/ensures, spec/proof fn,
+ghost op call); exec changes need a registered T tag. Since the port is seeded, the instrumentation lives in a
+seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated files.
+
+## 7. Open points (decided as the work reaches them, recorded here)
+
+- K10 (a transfer-induced election skips the voter check): a row or a run-time check.
+- Whether `next_g` can be a view of `searching_end`/`inflight` instead of a ghost (V3).
+- Whether the read queue's ghost fields stay in the carrier or move to the Engine (the carrier is in `verus!`
+  since O2, so either works).
