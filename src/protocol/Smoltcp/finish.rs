@@ -4,13 +4,16 @@
 //! from the TiKV line: isolate, don't raise the global limit).
 use vstd::prelude::*;
 
-use super::safety::sock_ok;
+use super::safety::{allocated_contiguous, fin_shape, owned_octets, phase_locked, sock_ok};
 use super::socket::Socket;
-use super::trans::{ack_of_fin, ack_raw_len, control_len, snd_ack_max, snd_ack_min, tx_buf_len};
+use super::trans::{
+    ack_len, ack_of_fin, ack_raw_len, control_len, rx_unread, snd_ack_max, snd_ack_min, sent_syn,
+    tx_buf_len,
+};
 use super::socket::seq_signed;
-use super::types::SEQ_HALF;
+use super::types::{SEQ_HALF, SEQ_SPACE};
 
-verus! {
+verus!{
 
 /// `finish`'s tail for **zero trimmed payload** (or a drop): snd-side ack
 /// processing only. The required ack must be in-window (the gate
@@ -25,10 +28,13 @@ pub open spec fn snd_in_window(s: Socket, ack: u64) -> bool {
     && seq_signed(snd_ack_max(s), ack) < SEQ_HALF as int
 }
 
+/// (tcp.rs:2151-2262 / trans.rs `finish`) The snd-side step: dequeue the
+/// acknowledged octets from `tx_all` (`advance == ack_len`, which folds the
+/// FIN adjustment), dial `snd_una` to the ack, and clamp `snd_nxt` down to
+/// the ack when the ack rewound it (the `remote_last_seq < local_seq_no`
+/// source edge). rx fields are untouched.
 pub open spec fn acknowledge(s: Socket, ack: u64) -> Socket {
-    let raw = ack_raw_len(s, ack);
-    let fin_of = ack_of_fin(s, ack);
-    let advance = if raw < 0 { 0int } else if fin_of { raw - 1 } else { raw };
+    let advance = ack_len(s, ack);
     let s1 = if advance > 0 {
         Socket { tx_buf_start: (s.tx_buf_start + advance as nat) as nat, ..s }
     } else {
@@ -39,15 +45,170 @@ pub open spec fn acknowledge(s: Socket, ack: u64) -> Socket {
     if clamped { Socket { snd_nxt: ack, ..s2 } } else { s2 }
 }
 
+/// A signed difference that is already principal in `[0, HALF)` *is* the
+/// unscaled remainder `(x - y) % SPACE` — the one normalization rule every
+/// window-identities proof needs (Verus int `%` is Euclidean; RUST-mod
+/// would need the negative branch too).
+pub proof fn signed_principal(x: u64, y: u64, d: int)
+   requires
+       d == seq_signed(x, y),
+       0 <= d && d < SEQ_HALF as int,
+   ensures
+       ((x as int) - (y as int)) % (SEQ_SPACE as int) == d,
+{
+   let SP = SEQ_SPACE as int;
+   let HM = SEQ_HALF as int;
+   let q = ((x as int) - (y as int)) % SP;
+   assert(0 <= q && q < SP);
+   seq_signed(x, y);
+   if q <= HM {
+       assert(d == q);
+   } else {
+       assert(d == q - SP);
+       assert(false);
+   }
+}
+
+/// The rx-side identity: `acknowledge` leaves all rx-listed fields
+/// untouched, so each invariant transfers verbatim.
+pub proof fn acknowledge_rx_ok(s: Socket, ack: u64, peer: Seq<u8>)
+    requires
+        rx_unread(s) <= s.rcv_capacity,
+        allocated_contiguous(s),
+        owned_octets(s, peer),
+        fin_shape(s, peer),
+    ensures
+        rx_unread(acknowledge(s, ack)) <= acknowledge(s, ack).rcv_capacity,
+        allocated_contiguous(acknowledge(s, ack)),
+        owned_octets(acknowledge(s, ack), peer),
+        fin_shape(acknowledge(s, ack), peer),
+{
+    let s1 = acknowledge(s, ack);
+    assert(s1.rcv_data == s.rcv_data);
+    assert(s1.rx_len == s.rx_len);
+    assert(s1.rcv_read == s.rcv_read);
+    assert(s1.rcv_end == s.rcv_end);
+    assert(s1.rcv_fin == s.rcv_fin);
+    assert(s1.rcv_holes == s.rcv_holes);
+    assert(s1.rcv_capacity == s.rcv_capacity);
+    assert(allocated_contiguous(s1));
+    assert(owned_octets(s1, peer));
+    assert(fin_shape(s1, peer));
+}
+
+/// The window arithmetic backbone: from the two one-sided window facts and
+/// the tx bookkeeping bound, no wrap term survives — the ack's offset from
+/// una is exactly `syn + f`, and the una-side offset toward ack_max is
+/// exactly `w`, so `t == syn + f + w` with `m = syn + f ∈ [0, HALF)`.
+pub proof fn ack_window_arith(s: Socket, ack: u64)
+    requires
+        snd_in_window(s, ack),
+        0 <= tx_buf_len(s) && tx_buf_len(s) + control_len(s) < SEQ_HALF as int,
+    ensures
+        // The ack's offset from una, read *mod-correct*: syn + f.
+        seq_signed(ack, s.snd_una)
+        == (if sent_syn(s) { 1int } else { 0int }) + seq_signed(ack, snd_ack_min(s)),
+        // The ack_max's offset from una, in flight, exactly equals the
+        // window extents: t == syn + f + w.
+        tx_buf_len(s) + control_len(s)
+        == (if sent_syn(s) { 1int } else { 0int }) + seq_signed(ack, snd_ack_min(s))
+            + seq_signed(snd_ack_max(s), ack),
+{
+    let SP = SEQ_SPACE as int;
+    let HM = SEQ_HALF as int;
+    let u = s.snd_una as int;
+    let ap = (ack as int) % SP; // the ack's principal (mod_space value)
+    let syn = if sent_syn(s) { 1int } else { 0int };
+    let t = tx_buf_len(s) + control_len(s);
+    let f = seq_signed(ack, snd_ack_min(s));  // ∈ [0, HALF): snd_in_window
+    let w = seq_signed(snd_ack_max(s), ack);  // ∈ [0, HALF): snd_in_window
+
+    assert(0 <= f && f < HM);
+    assert(0 <= w && w < HM);
+    assert(0 <= t && t < HM);
+    assert(0 <= syn && syn <= 1);
+    assert(snd_ack_min(s) as int == (u + syn) % SP);
+    assert(snd_ack_max(s) as int == (u + t) % SP);
+    signed_principal(ack, snd_ack_min(s), f);
+    signed_principal(ack, s.snd_una, seq_signed(ack, s.snd_una));
+    signed_principal(snd_ack_max(s), ack, w);
+
+    // Every dial difference here is principal in [0, HALF) or the SP-part
+    // wraps out (Euclid); the two-sided window bounds pin the *sum*:
+    // `t - syn - f - w ≡ 0 (mod SP)` and `t - syn - f - w ∈ [1 - SP, HM)`
+    // — a single multiple of SP — so it must be 0.
+    assert((t - syn - f - w) % SP == 0);
+    assert(1 - SP <= t - syn - f - w && t - syn - f - w < HM);
+    // Consequences for the principal parts modulo SP (the wrap-agnostic
+    // channel facts the phase lemma rides on):
+    assert((ack as int - u) % SP == (syn + f) % SP);
+    assert(syn + f >= 0 && syn + f < HM);
+}
+
+/// Phase through the ack step: una moves to ack; snd_nxt only via the
+/// clamp. `signed(nxt, ack) = n - m` (both congruent in (-HALF, HALF] so
+/// no SP correction applies), `m` being the ack's principal offset from
+/// una (the window arithmetic lemma). In-flight extent `< HALF` keeps
+/// `m < HALF`; the dequeued remainder `>= 0` keeps `m >= 0`.
+pub proof fn acknowledge_phase_ok(s: Socket, ack: u64)
+    requires
+        phase_locked(s),
+        snd_in_window(s, ack),
+        0 <= tx_buf_len(s) && tx_buf_len(s) + control_len(s) < SEQ_HALF as int,
+    ensures
+        phase_locked(acknowledge(s, ack)),
+{
+    let HM = SEQ_HALF as int;
+    let syn = if sent_syn(s) { 1int } else { 0int };
+
+    ack_window_arith(s, ack);
+    let n = seq_signed(s.snd_nxt, s.snd_una);
+    let m = syn + seq_signed(ack, snd_ack_min(s)); // == signed(ack, una)
+    let w = seq_signed(snd_ack_max(s), ack);
+    assert(0 <= n && n < HM);
+    assert(m + w == tx_buf_len(s) + control_len(s)); // from the arith lemma
+    assert(0 <= m && m < HM);                        // m ≤ t < HALF, w ≥ 0
+    let l0 = seq_signed(s.snd_nxt, ack);
+    assert(m == seq_signed(ack, s.snd_una));         // the mod-correct channel
+    assert(-HM < n - m && n - m < HM);
+    assert(l0 == n - m);
+    assert(acknowledge(s, ack).snd_una == ack);
+    if l0 < 0 {
+        assert(acknowledge(s, ack).snd_nxt == ack);
+        assert(seq_signed(acknowledge(s, ack).snd_nxt, acknowledge(s, ack).snd_una) == 0);
+    } else {
+        assert(acknowledge(s, ack).snd_nxt == s.snd_nxt);
+        assert(0 <= l0 && l0 < HM);
+    }
+}
+
 pub proof fn acknowledge_ok(s: Socket, ack: u64, peer: Seq<u8>)
     requires
         sock_ok(s, peer),
         snd_in_window(s, ack),
         ack_raw_len(s, ack) >= 0,
         ack_raw_len(s, ack) <= tx_buf_len(s) + control_len(s),
+        // tx-buffer bookkeeping: the dequeued remainder is inside the
+        // buffer, and the in-flight extent cannot reach the sequence
+        // space's half-turn (RFC 9293's practical bound; upstream enforces
+        // it with byte-range buffers).
+        0 <= tx_buf_len(s) && tx_buf_len(s) + control_len(s) < SEQ_HALF as int,
     ensures
         sock_ok(acknowledge(s, ack), peer),
 {
+    let s1 = acknowledge(s, ack);
+
+    // Composition of the three bounded transfer cells; the assembly
+    // asserts re-tie the conjuncts to s1 for the postcondition.
+    acknowledge_rx_ok(s, ack, peer);
+    acknowledge_phase_ok(s, ack);
+    assert(0 <= rx_unread(s1) && rx_unread(s1) <= s1.rcv_capacity);
+    assert(allocated_contiguous(s1));
+    assert(owned_octets(s1, peer));
+    assert(fin_shape(s1, peer));
+    assert(phase_locked(s1));
+    assert(sock_ok(s1, peer));
 }
+
 
 } // verus!
