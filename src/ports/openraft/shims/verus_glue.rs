@@ -671,6 +671,71 @@ pub proof fn lemma_log_id_order_total(a: LogIdOf, b: LogIdOf)
 {
 }
 
+// ---- [O4-Q] the progress orders are total orders ---------------------------------------------------
+// The law bundle `VecProgress`'s quorum proof needs from its progress type (defined, total, antisymmetric,
+// equality is identity, strict order transitive), with the three instances the port uses.
+pub open spec fn total_order<T: PartialOrd>() -> bool {
+    &&& <T as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec()
+    &&& forall|a: T, b: T| #[trigger] <T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) is Some
+    &&& forall|a: T, b: T| (#[trigger] <T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Greater))
+            == (<T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &a) == Some(core::cmp::Ordering::Less))
+    &&& forall|a: T, b: T| (#[trigger] <T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Equal)) == (a == b)
+    &&& forall|a: T, b: T, c: T| #![trigger <T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b), <T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &c)]
+            <T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Greater)
+            && <T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &c) == Some(core::cmp::Ordering::Greater)
+            ==> <T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &c) == Some(core::cmp::Ordering::Greater)
+}
+
+pub proof fn lemma_total_order_bool()
+    ensures total_order::<bool>(),
+{
+    lemma_bool_order();
+}
+
+pub proof fn lemma_total_order_log_id()
+    ensures total_order::<Option<LogIdOf>>(),
+{
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+    assert forall|a: Option<LogIdOf>, b: Option<LogIdOf>| #[trigger] <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) is Some by {
+        if let (Some(x), Some(y)) = (a, b) { lemma_log_id_order(x, y); }
+    }
+    assert forall|a: Option<LogIdOf>, b: Option<LogIdOf>| (#[trigger] <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Greater))
+        == (<Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &a) == Some(core::cmp::Ordering::Less)) by {
+        if let (Some(x), Some(y)) = (a, b) { lemma_log_id_order(x, y); }
+    }
+    assert forall|a: Option<LogIdOf>, b: Option<LogIdOf>| (#[trigger] <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Equal)) == (a == b) by {
+        if let (Some(x), Some(y)) = (a, b) { lemma_log_id_order(x, y); }
+    }
+    assert forall|a: Option<LogIdOf>, b: Option<LogIdOf>, c: Option<LogIdOf>|
+        #![trigger <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b), <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &c)]
+        <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Greater)
+        && <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &c) == Some(core::cmp::Ordering::Greater)
+        implies <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &c) == Some(core::cmp::Ordering::Greater) by {
+        if let (Some(x), Some(y), Some(z)) = (a, b, c) { lemma_log_id_order(x, y); lemma_log_id_order(y, z); lemma_log_id_order(x, z); }
+    }
+}
+
+pub proof fn lemma_total_order_instant()
+    ensures total_order::<Option<HostInstant>>(),
+{
+    assert forall|a: Option<HostInstant>, b: Option<HostInstant>| (#[trigger] <Option<HostInstant> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Greater))
+        == (<Option<HostInstant> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &a) == Some(core::cmp::Ordering::Less)) by {
+        if let (Some(x), Some(y)) = (a, b) { lemma_instant_order(x, y, x); }
+    }
+    assert forall|a: Option<HostInstant>, b: Option<HostInstant>| (#[trigger] <Option<HostInstant> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Equal)) == (a == b) by {
+        if let (Some(x), Some(y)) = (a, b) { lemma_instant_order(x, y, x); }
+    }
+    assert forall|a: Option<HostInstant>, b: Option<HostInstant>, c: Option<HostInstant>|
+        #![trigger <Option<HostInstant> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b), <Option<HostInstant> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &c)]
+        <Option<HostInstant> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Greater)
+        && <Option<HostInstant> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &c) == Some(core::cmp::Ordering::Greater)
+        implies <Option<HostInstant> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &c) == Some(core::cmp::Ordering::Greater) by {
+        if let (Some(x), Some(y), Some(z)) = (a, b, c) {
+            lemma_instant_order(z, y, x); lemma_instant_order(x, y, z); lemma_instant_order(x, z, x); lemma_instant_order(y, z, y); lemma_instant_order(x, y, x);
+        }
+    }
+}
+
 // ---- external traits in the bounds of verified items ---------------------------------------------
 // `AppData` (`D: AppData` of the payload types) and the runtime's `Instant` (`I: Instant` of the
 // leased vote); the mirror repeats each trait's own supertrait list.

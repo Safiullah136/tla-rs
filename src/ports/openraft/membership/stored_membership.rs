@@ -145,6 +145,11 @@ where
     N: Node,
 {
     type Id = NID;
+
+    open spec fn is_quorum_spec(&self, ids: Set<NID>) -> bool { self.membership.is_quorum_spec(ids) }   // [O4-Q]
+
+    proof fn lemma_quorum_monotone(&self, a: Set<NID>, b: Set<NID>) { self.membership.lemma_quorum_monotone(a, b); }   // [O4-Q]
+
     fn is_quorum<'a, I: Iterator<Item = &'a NID> + Clone>(&self, ids: I) -> bool {
         self.membership.is_quorum(ids)
     }

@@ -219,15 +219,27 @@ where
             self.entries.len() == old(self).entries.len(),
             self.voter_count == old(self).voter_count,
             r <= index,
+            // [O4-Q] the entry at `index` moved to `r`, past entries below it, stopping at one not below it
+            self.entries@ == crate::ports::openraft::coupling::quorum::rotated(old(self).entries@, r as int, index as int),
+            self.quorum_accepted == old(self).quorum_accepted, self.quorum_set == old(self).quorum_set,
+            <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec() ==> forall|t: int| #![trigger old(self).entries[t]] r <= t < index ==> <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&old(self).entries[t].progress_spec(), &old(self).entries[index as int].progress_spec()) == Some(core::cmp::Ordering::Less),
+            <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec() && r > 0 ==> !(<Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&old(self).entries[r - 1].progress_spec(), &old(self).entries[index as int].progress_spec()) == Some(core::cmp::Ordering::Less)),
     {
+        let ghost mut m: int = index as int;   // [O4-Q] where the moving entry is
+        proof { assert(self.entries@ =~= crate::ports::openraft::coupling::quorum::rotated(self.entries@, index as int, index as int)); }
         self.stat.move_count = self.stat.move_count.wrapping_add(1);
-        for i in (0..index).rev()
+        for i in it: (0..index).rev()
             invariant
                 self.entries.len() == old(self).entries.len(),
                 self.voter_count == old(self).voter_count,
+                m == index - it.index@, 0 <= m <= index,   // [O4-Q]
+                self.entries@ == crate::ports::openraft::coupling::quorum::rotated(old(self).entries@, m, index as int),
+                self.quorum_accepted == old(self).quorum_accepted, self.quorum_set == old(self).quorum_set,
+                <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec() ==> forall|t: int| #![trigger old(self).entries[t]] m <= t < index ==> <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&old(self).entries[t].progress_spec(), &old(self).entries[index as int].progress_spec()) == Some(core::cmp::Ordering::Less),
         {
             if self.entries[i].progress() < self.entries[i + 1].progress() {
                 crate::ports::openraft::shims::verus_glue::vec_swap(&mut self.entries, i, i + 1);
+                proof { assert(self.entries@ =~= crate::ports::openraft::coupling::quorum::rotated(old(self).entries@, i as int, index as int)); m = i as int; }   // [O4-Q]
             } else {
                 return i + 1;
             }
@@ -459,19 +471,25 @@ where
     }
 
     #[verifier::loop_isolation(false)]
-    pub fn update_at(&mut self, index: usize, prev_progress: Entry::Progress) -> &Entry::Progress
+    pub fn update_at(&mut self, index: usize, prev_progress: Entry::Progress) -> (r: &Entry::Progress)
         requires
             index < old(self).entries.len(),
             // [O3] the entry's progress did not go backwards from `prev_progress`
             <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
             <Entry::Progress as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&old(self).entries[index as int].progress_spec(), &prev_progress) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal),
         ensures self.entries.len() == old(self).entries.len(), self.voter_count == old(self).voter_count,
+            // [O4-Q] the invariant, given it held with the updated entry read at its previous progress
+            (old(self).inv_with(index as int, prev_progress) && crate::ports::openraft::shims::verus_glue::total_order::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::eq_is_structural::<Entry::Progress>()) ==> self.inv(),
+            *r == self.quorum_accepted, self.quorum_set == old(self).quorum_set,
     {
+        let ghost pre = *self;   // [O4-Q]
+        let ghost cond = pre.inv_with(index as int, prev_progress) && crate::ports::openraft::shims::verus_glue::total_order::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::eq_is_structural::<Entry::Progress>();
         crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].progress() >= &prev_progress,);
 
         // No change, return early
         if &prev_progress == self.entries[index].progress() {
             self.debug_assert_progress_valid();
+            proof { if cond { crate::ports::openraft::coupling::quorum::lemma_inv_same(pre, index as int); } }   // [O4-Q]
             return &self.quorum_accepted;
         }
 
@@ -479,6 +497,7 @@ where
         // And it won't be moved up to adjust the order.
         if index >= self.voter_count {
             self.debug_assert_progress_valid();
+            proof { if cond { crate::ports::openraft::coupling::quorum::lemma_raise_in_place(pre, index as int, prev_progress); } }   // [O4-Q]
             return &self.quorum_accepted;
         }
 
@@ -489,6 +508,7 @@ where
 
         if new_gt_qa {
             let new_index = self.move_up(index);
+            proof { if cond { crate::ports::openraft::coupling::quorum::lemma_move_up_inv(pre, *self, index as int, prev_progress, new_index as int); } }   // [O4-Q]
 
             if prev_le_qa {
                 // From high to low, find the max value that has constituted a quorum.
@@ -499,6 +519,7 @@ where
                     invariant
                         self.entries.len() == old(self).entries.len(),
                         self.voter_count == old(self).voter_count,
+                        cond ==> self.inv(), self.quorum_set == old(self).quorum_set, voter_end <= self.voter_count,   // [O4-Q]
                 {
                     let prog = self.entries[i].progress();
 
@@ -509,20 +530,27 @@ where
 
                     // Ids of the target that has value GE `entries[i]`
                     let mut it: Vec<Entry::Id> = Vec::new();
-                    for j in 0..i + 1 {
+                    for j in 0..i + 1
+                        invariant cond ==> it@.len() == j && forall|t: int| 0 <= t < j ==> #[trigger] it@[t] == self.entries[t].id_spec(),   // [O4-Q]
+                    {
                         it.push(self.entries[j].id().clone());
                     }
 
+                    let ghost b0 = *self;   // [O4-Q]
                     self.stat.is_quorum_count = self.stat.is_quorum_count.wrapping_add(1);
 
+                    let ghost before = *self;   // [O4-Q]
+                    proof { if cond { crate::ports::openraft::coupling::quorum::lemma_inv_frame(b0, before, -1, b0.quorum_accepted); } }   // [O4-Q]
                     if self.quorum_set.is_quorum(it.iter()) {
                         self.quorum_accepted = prog.clone();
+                        proof { if cond { crate::ports::openraft::coupling::quorum::lemma_prefix_ids_of(before, it@, i as int); crate::ports::openraft::coupling::quorum::lemma_scan_quorum(before, *self, i as int); } }   // [O4-Q]
                         break;
                     }
                 }
             }
         }
 
+        proof { if cond && !new_gt_qa { crate::ports::openraft::coupling::quorum::lemma_raise_in_place(pre, index as int, prev_progress); } }   // [O4-Q]
         self.debug_assert_progress_valid();
         &self.quorum_accepted
     }

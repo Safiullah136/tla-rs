@@ -20,6 +20,15 @@ where
     N: Node,
 {
     type Id = NID;
+
+    /// [O4-Q] A joint quorum over the membership's configs.
+    open spec fn is_quorum_spec(&self, ids: Set<NID>) -> bool { forall|i: int| 0 <= i < self.configs.len() ==> (#[trigger] self.configs[i]).is_quorum_spec(ids) }
+
+    proof fn lemma_quorum_monotone(&self, a: Set<NID>, b: Set<NID>) {
+        assert forall|i: int| 0 <= i < self.configs.len() implies (#[trigger] self.configs[i]).is_quorum_spec(b) by { self.configs[i].lemma_quorum_monotone(a, b); }
+    }
+
+    #[verifier::external_body]   // [O4-Q, trusted] asks every config over a cloned generic iterator
     #[verifier::loop_isolation(false)]
     fn is_quorum<'a, I>(&self, ids: I) -> bool
     where I: Iterator<Item = &'a NID> + Clone {

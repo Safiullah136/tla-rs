@@ -44,10 +44,20 @@ pub trait QuorumSet {
     /// Return `true` if the candidate IDs satisfy this quorum rule.
     ///
     /// Repeated IDs count once, and IDs that [`ids()`](Self::ids) does not yield are ignored.
-    fn is_quorum<'a, I>(&self, ids: I) -> bool
+    /// [O4-Q] Whether the ids form a quorum, in specifications.
+    spec fn is_quorum_spec(&self, ids: Set<Self::Id>) -> bool;
+
+    /// [O4-Q] A superset of a quorum is a quorum.
+    proof fn lemma_quorum_monotone(&self, a: Set<Self::Id>, b: Set<Self::Id>)
+        requires self.is_quorum_spec(a), a.subset_of(b),
+        ensures self.is_quorum_spec(b);
+
+    fn is_quorum<'a, I>(&self, ids: I) -> (r: bool)
     where
         Self::Id: 'a,
-        I: Iterator<Item = &'a Self::Id> + Clone;
+        I: Iterator<Item = &'a Self::Id> + Clone,
+        ensures r == self.is_quorum_spec(vstd::std_specs::iter::IteratorSpec::remaining(&ids).unref().to_set()),
+    ;
 
     /// Return all voter IDs in this quorum set.
     fn ids(&self) -> BTreeSet<Self::Id>;
@@ -58,12 +68,16 @@ where T: QuorumSet
 {
     type Id = T::Id;
 
+    open spec fn is_quorum_spec(&self, ids: Set<Self::Id>) -> bool { (**self).is_quorum_spec(ids) }   // [O4-Q]
+
+    proof fn lemma_quorum_monotone(&self, a: Set<Self::Id>, b: Set<Self::Id>) { (**self).lemma_quorum_monotone(a, b); }   // [O4-Q]
+
     fn is_quorum<'a, I>(&self, ids: I) -> bool
     where
         Self::Id: 'a,
         I: Iterator<Item = &'a Self::Id> + Clone,
     {
-        self.as_ref().is_quorum(ids)
+        (**self).is_quorum(ids)   // [O4, T3] `Arc::as_ref` has no specification in Verus; the deref is the same reference
     }
 
     fn ids(&self) -> BTreeSet<Self::Id> {

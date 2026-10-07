@@ -185,7 +185,8 @@ def strip_ghost_args(text):
 def strip_named_return(text):
     """`-> (r: T)` reads as `-> T` (return naming for a contract); trailing `{` dropped."""
     t = re.sub(r"->\s*\((\w+):\s*([^()]*(\([^()]*\))?[^()]*)\)", r"-> \2", text)
-    return t.rstrip().rstrip("{").rstrip(";").rstrip()
+    t = re.sub(r"\bfor (\w+) in \w+: ", r"for \1 in ", t)   # [O4] a named for-loop iterator is ghost
+    return t.rstrip().rstrip("{").rstrip(";").rstrip(",").rstrip()
 
 
 def classify_hunk(lines3, regions=frozenset(), state=None):

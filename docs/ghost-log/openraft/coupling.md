@@ -305,6 +305,22 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   this node makes and commits such votes), which is what shows that a strictly greater reply names another node.
   790 verified, 0 errors, 0 auto-chosen triggers, pinned and rolling; unit tests unchanged; diff-2 lint 0.
 
+- **O4-Q, first part: the quorum test and `update_at` (2026-10-07).** The quorum set's test is specified:
+  `QuorumSet::is_quorum_spec` (a majority of a voter set; a joint set: a majority of every config) with
+  `lemma_quorum_monotone` (a superset of a quorum is a quorum), proved for every impl. The three counting bodies
+  (`BTreeSet`, `Vec<BTreeSet>`, `Membership`) are trusted against it (`external_body`: they count over a cloned
+  generic iterator, which Verus cannot specify; the contract reads the iterator's elements through
+  `IteratorSpec::remaining`). `VecProgress`'s invariant (`coupling/quorum.rs`): the voters above `quorum_accepted`
+  form a descending prefix, and the voters at or above it form a quorum (or it is the bottom of the order).
+  `move_up` states the rotation it performs and what it passed (its reversed loop is named, `for i in it: ..`, so the
+  moving entry's position is known); `update_at` keeps the invariant under the condition that it held with the
+  updated entry read at its previous progress (and the progress order is a total order: `total_order`, proved for
+  bool, `Option<LogId>` and `Option<Instant>`), its scan setting a new value only for a prefix the quorum set
+  accepts. This is where openraft #1802 was (a skipped `move_up`). The `Arc` delegation of `is_quorum` reads `**self`
+  for `as_ref()` (an equivalent rewrite, T3: Verus has no specification of `Arc::as_ref`). 802 verified, pinned and
+  rolling. Open: construction (`new_from`, which needs the sort's specification), the reset path, threading the
+  invariant through the candidate's and the leader's `wf`, and the candidate's tally (boundary row 30).
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that

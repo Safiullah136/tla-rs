@@ -21,6 +21,17 @@ impl<ID> QuorumSet for BTreeSet<ID>
 where ID: Ord + Clone
 {
     type Id = ID;
+
+    /// [O4-Q] A majority: more than half of this set's ids are among `ids`.
+    open spec fn is_quorum_spec(&self, ids: Set<ID>) -> bool { 2 * ids.intersect(self@).len() > self@.len() }
+
+    proof fn lemma_quorum_monotone(&self, a: Set<ID>, b: Set<ID>) {
+        vstd::set_lib::lemma_len_intersect::<ID>(self@, b);
+        assert(a.intersect(self@).subset_of(b.intersect(self@)));
+        vstd::set_lib::lemma_len_subset(a.intersect(self@), b.intersect(self@));
+    }
+
+    #[verifier::external_body]   // [O4-Q, trusted] counts over a cloned generic iterator
     #[verifier::exec_allows_no_decreases_clause]
     #[verifier::loop_isolation(false)]
     fn is_quorum<'a, I>(&self, ids: I) -> bool
@@ -75,6 +86,15 @@ impl<ID> QuorumSet for Vec<BTreeSet<ID>>
 where ID: Ord + Clone
 {
     type Id = ID;
+
+    /// [O4-Q] A joint quorum: a majority of every config.
+    open spec fn is_quorum_spec(&self, ids: Set<ID>) -> bool { forall|i: int| 0 <= i < self.len() ==> (#[trigger] self[i]).is_quorum_spec(ids) }
+
+    proof fn lemma_quorum_monotone(&self, a: Set<ID>, b: Set<ID>) {
+        assert forall|i: int| 0 <= i < self.len() implies (#[trigger] self[i]).is_quorum_spec(b) by { self[i].lemma_quorum_monotone(a, b); }
+    }
+
+    #[verifier::external_body]   // [O4-Q, trusted] asks every config over a cloned generic iterator
     #[verifier::loop_isolation(false)]
     fn is_quorum<'a, I>(&self, ids: I) -> bool
     where
