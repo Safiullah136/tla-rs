@@ -60,6 +60,17 @@ O4 = {
          "            self.log_ids.purged == old(self).log_ids.purged,   // [O4-4]\n"
          "            crate::ports::openraft::coupling::view::consecutive_after(old(self).log_ids, new_log_id@.map_values(|x: LID| crate::ports::openraft::log_id::log_id_of(x))) ==> crate::ports::openraft::coupling::view::extended_view(old(self).log_ids, self.log_ids, new_log_id@.map_values(|x: LID| crate::ports::openraft::log_id::log_id_of(x))),\n"
          "    {\n        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }\n        self.log_ids.extend(new_log_id)\n", L_Q),
+        # [O4-4] the first entry whose id is not present
+        ("    pub(crate) fn first_conflicting_index<Ent>(&self, entries: &[Ent]) -> usize\n",
+         "    pub(crate) fn first_conflicting_index<Ent>(&self, entries: &[Ent]) -> (r: usize)\n", L_Q),
+        ("    {\n        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }\n        let l = entries.len();\n",
+         "        ensures r <= entries.len(),   // [O4-4] the first entry whose id is not present\n"
+         "            self.reader_ok() ==> forall|j: int| 0 <= j < r ==> crate::ports::openraft::coupling::follow::present_at(*self, (#[trigger] entries@[j]).log_id_spec()),\n"
+         "            (self.reader_ok() && r < entries.len()) ==> !crate::ports::openraft::coupling::follow::present_at(*self, entries@[r as int].log_id_spec()),\n"
+         "    {\n        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }\n        let l = entries.len();\n", L_Q),
+        ("        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }\n        let l = entries.len();\n\n        for i in 0..entries.len() {\n",
+         "        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }\n        let l = entries.len();\n\n"
+         "        for i in 0..entries.len()\n            invariant self.reader_ok() ==> forall|j: int| 0 <= j < i ==> crate::ports::openraft::coupling::follow::present_at(*self, (#[trigger] entries@[j]).log_id_spec()),   // [O4-4]\n        {\n", L_Q),
     ],
     ("openraft", "engine/engine_impl.rs"): [
         ("self.candidate matches Some(c) && c.vote == vote && c.last_log_id == self.state.log_ids.last_spec() && c.wf(),\n    {\n        let now",
@@ -200,13 +211,65 @@ O4 = {
          "            old(state).log_ids.last_index_view() < u64::MAX ==> (state.log_ids.purged == old(state).log_ids.purged\n"
          "                && (forall|j: int| #![trigger state.log_ids.at_view(j)] j < since ==> state.log_ids.at_view(j) == old(state).log_ids.at_view(j))\n"
          "                && (forall|j: int| #![trigger state.log_ids.at_view(j)] j >= since ==> state.log_ids.at_view(j) is None)\n"
-         "                && (since as int <= old(state).log_ids.last_index_view() ==> (state.log_ids.last_index_view() == since - 1 || (state.log_ids.key_log_ids.len() == 0 && state.log_ids.purged is None)))),   // [O4-4]\n"
+         "                && (since as int <= old(state).log_ids.last_index_view() ==> (state.log_ids.last_index_view() == since - 1 || (state.log_ids.key_log_ids.len() == 0 && state.log_ids.purged is None)))\n"
+         "                && ((since >= 1 && since as int <= old(state).log_ids.last_index_view()) ==> state.log_ids.last_index_view() == since - 1)\n"
+         "                && (old(state).log_ids.at_view(since as int) is None ==> state.log_ids == old(state).log_ids)),   // [O4-4]\n"
          "    {\n        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }\n        proof { crate::ports::openraft::coupling::quorum::lemma_clone_clid(); reveal(RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf); }   // [O4-4]\n"
          "        crate::ports::openraft::shims::tracing::debug!(\"truncate logs since index {}\", since);\n", L_Q),
         ("            crate::ports::openraft::shims::tracing::debug!(\"skip truncating absent log at index {}\", since);\n            return;\n",
          "            crate::ports::openraft::shims::tracing::debug!(\"skip truncating absent log at index {}\", since);\n"
          "            proof { crate::ports::openraft::coupling::view::lemma_at_view_beyond(state.log_ids); }   // [O4-4] nothing at `since`: it lies past the last\n"
          "            return;\n", L_Q),
+        ("        ensures r is Ok ==> (*state == *old(state) && *config == *old(config))\n    {\n",
+         "        ensures r is Ok ==> (*state == *old(state) && *config == *old(config)),\n"
+         "            r is Ok ==> match prev_log_id { Some(p) => old(state).reader_ok() ==> (p.index < <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&old(state).io_state.apply_progress.accepted) || old(state).log_ids.at_view(p.index as int) == Some(*p)), None => true },   // [O4-4] the prev matches\n"
+         "            r is Err ==> match prev_log_id {   // [O4-4] the prev conflicts; the log is cut at it\n"
+         "                Some(p) => {\n"
+         "                    &&& (old(state).reader_ok() ==> (p.index >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&old(state).io_state.apply_progress.accepted) && old(state).log_ids.at_view(p.index as int) != Some(*p)))\n"
+         "                    &&& state.vote == old(state).vote && state.io_state == old(state).io_state && state.gs == old(state).gs && *config == *old(config)\n"
+         "                    &&& old(state).log_ids.last_index_view() < u64::MAX ==> (state.log_ids.purged == old(state).log_ids.purged\n"
+         "                        && (forall|j: int| #![trigger state.log_ids.at_view(j)] j < p.index ==> state.log_ids.at_view(j) == old(state).log_ids.at_view(j))\n"
+         "                        && (forall|j: int| #![trigger state.log_ids.at_view(j)] j >= p.index ==> state.log_ids.at_view(j) is None)\n"
+         "                        && (p.index as int <= old(state).log_ids.last_index_view() ==> (state.log_ids.last_index_view() == p.index - 1 || (state.log_ids.key_log_ids.len() == 0 && state.log_ids.purged is None)))\n"
+         "                        && ((p.index >= 1 && p.index as int <= old(state).log_ids.last_index_view()) ==> state.log_ids.last_index_view() == p.index - 1)\n"
+         "                        && (old(state).log_ids.at_view(p.index as int) is None ==> state.log_ids == old(state).log_ids))\n"
+         "                },\n"
+         "                None => false,\n"
+         "            },\n"
+         "    {\n", L_Q),
+        # [O4-4] a membership append leaves the log ids; an append of consecutive entries extends them
+        ("        ensures state.io_state == old(state).io_state, state.vote == old(state).vote, *config == *old(config),\n    {\n        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }\n        let memberships = Self::last_two_memberships(entries);\n",
+         "        ensures state.io_state == old(state).io_state, state.vote == old(state).vote, *config == *old(config),\n            state.log_ids == old(state).log_ids,   // [O4-4]\n"
+         "    {\n        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }\n        let memberships = Self::last_two_memberships(entries);\n", L_Q),
+        ("        ensures state.io_state == old(state).io_state, state.vote == old(state).vote, *config == *old(config),\n    {\n        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }\n        crate::ports::openraft::shims::verus_glue::debug_assert!(!entries.is_empty());\n",
+         "        ensures state.io_state == old(state).io_state, state.vote == old(state).vote, *config == *old(config),\n"
+         "            state.log_ids.purged == old(state).log_ids.purged,   // [O4-4]\n"
+         "            crate::ports::openraft::coupling::view::consecutive_after(old(state).log_ids, entries@.map_values(|e: <C as crate::ports::openraft::RaftTypeConfig>::Entry| e.log_id)) ==> crate::ports::openraft::coupling::view::extended_view(old(state).log_ids, state.log_ids, entries@.map_values(|e: <C as crate::ports::openraft::RaftTypeConfig>::Entry| e.log_id)),\n"
+         "    {\n        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }\n        crate::ports::openraft::shims::verus_glue::debug_assert!(!entries.is_empty());\n", L_Q),
+        ("        state.extend_log_ids(ref_log_ids);\n        Self::append_membership(leader_vote, config, state, output, &entries);\n",
+         "        proof { assert(ref_log_ids@.map_values(|x: crate::ports::openraft::type_config::alias::RefLogIdOf<'_>| crate::ports::openraft::log_id::log_id_of(x)) =~= entries@.map_values(|e: <C as crate::ports::openraft::RaftTypeConfig>::Entry| e.log_id)) by { assert forall|j: int| 0 <= j < ref_log_ids.len() implies #[trigger] crate::ports::openraft::log_id::log_id_of(ref_log_ids@[j]) == entries@[j].log_id by {} } }   // [O4-4]\n"
+         "        state.extend_log_ids(ref_log_ids);\n        Self::append_membership(leader_vote, config, state, output, &entries);\n", L_Q),
+        # [O4-4] the accept: the log ids after the conflict point (`first_conflict`)
+        ("        ensures state.io_state.log_progress.accepted is Some,\n",
+         "        ensures state.io_state.log_progress.accepted is Some,\n"
+         "            state.vote == old(state).vote, state.io_state.apply_progress == old(state).io_state.apply_progress,   // [O4-4]\n"
+         "            (old(state).reader_ok() && old(state).log_ids.last_index_view() < u64::MAX) ==> (state.log_ids.purged == old(state).log_ids.purged\n"
+         "                && (crate::ports::openraft::coupling::follow::first_conflict(*old(state), entries@, 0) == entries.len() ==> state.log_ids == old(state).log_ids)\n"
+         "                && (crate::ports::openraft::coupling::follow::first_conflict(*old(state), entries@, 0) < entries.len() ==> crate::ports::openraft::coupling::follow::accepted_ids(old(state).log_ids, state.log_ids, entries@, crate::ports::openraft::coupling::follow::first_conflict(*old(state), entries@, 0)))),\n", L_Q),
+        ("        let since = state.first_conflicting_index(&entries);\n",
+         "        let ghost es = entries@;   // [O4-4]\n"
+         "        let since = state.first_conflicting_index(&entries);\n"
+         "        proof { if old(state).reader_ok() { crate::ports::openraft::coupling::follow::lemma_first_conflict_eq(*old(state), es, since as int, 0); } }   // [O4-4] the state's log ids and commit are as they were\n", L_Q),
+        ("            Self::do_append_entries(leader_vote, config, state, output, entries);\n",
+         "            let ghost mid = state.log_ids;   // [O4-4]\n"
+         "            Self::do_append_entries(leader_vote, config, state, output, entries);\n"
+         "            proof {   // [O4-4]\n"
+         "                if old(state).reader_ok() && old(state).log_ids.last_index_view() < u64::MAX {\n"
+         "                    assert(entries@ =~= es.subrange(since as int, es.len() as int));\n"
+         "                    assert(crate::ports::openraft::coupling::view::consecutive_after(mid, entries@.map_values(|e: <C as crate::ports::openraft::RaftTypeConfig>::Entry| e.log_id))) by { reveal(crate::ports::openraft::coupling::view::consecutive_after); }\n"
+         "                    crate::ports::openraft::coupling::follow::lemma_accepted_ids(old(state).log_ids, mid, state.log_ids, es, since as int);\n"
+         "                }\n"
+         "            }\n", L_Q),
     ],
     ("openraft", "engine/command.rs"): [
         # E1: a state-machine command is not a message (the conversion's specification, deferred by O2)
@@ -473,7 +536,8 @@ O4 = {
          "        ensures (old(self).wf() && old(self).last_index_view() < u64::MAX && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() && match old(self).purged { Some(p) => p.index < at, None => true }) ==> (self.wf() && self.purged == old(self).purged\n"
          "            && (forall|j: int| #![trigger self.at_view(j)] j < at ==> self.at_view(j) == old(self).at_view(j))\n"
          "            && (forall|j: int| #![trigger self.at_view(j)] j >= at ==> self.at_view(j) is None)\n"
-         "            && (at as int <= old(self).last_index_view() ==> (self.last_index_view() == at - 1 || (self.key_log_ids.len() == 0 && self.purged is None)))),   // [O4-4]\n"
+         "            && (at as int <= old(self).last_index_view() ==> (self.last_index_view() == at - 1 || (self.key_log_ids.len() == 0 && self.purged is None)))\n"
+         "            && ((at >= 1 && at as int <= old(self).last_index_view()) ==> self.last_index_view() == at - 1)),   // [O4-4]\n"
          "    {\n        proof { reveal(LogIdList::wf); }   // [O4-4]\n        let ghost pre = *self;   // [O4-4]\n"
          "        // Special case: truncate everything from index 0\n        if at == 0 {\n            self.key_log_ids.clear();\n            return;\n        }\n", L_Q),
         ("                if i == self.key_log_ids.len() {\n                    return; // Beyond all entries, nothing to truncate\n",

@@ -466,14 +466,19 @@ impl RaftState
     /// Find the first entry in the input that does not exist on local raft-log,
     /// by comparing the log id.
     #[verifier::loop_isolation(false)]
-    pub(crate) fn first_conflicting_index<Ent>(&self, entries: &[Ent]) -> usize
+    pub(crate) fn first_conflicting_index<Ent>(&self, entries: &[Ent]) -> (r: usize)
     where Ent: RaftEntry<CommittedLeaderId = CommittedLeaderIdOf>
         requires forall|i: int| 0 <= i < entries.len() && #[trigger] entries[i].log_id_spec().index < <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.io_state.apply_progress.accepted) ==> <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(entries[i].log_id_spec()), &self.io_state.apply_progress.accepted) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),
+        ensures r <= entries.len(),   // [O4-4] the first entry whose id is not present
+            self.reader_ok() ==> forall|j: int| 0 <= j < r ==> crate::ports::openraft::coupling::follow::present_at(*self, (#[trigger] entries@[j]).log_id_spec()),
+            (self.reader_ok() && r < entries.len()) ==> !crate::ports::openraft::coupling::follow::present_at(*self, entries@[r as int].log_id_spec()),
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         let l = entries.len();
 
-        for i in 0..entries.len() {
+        for i in 0..entries.len()
+            invariant self.reader_ok() ==> forall|j: int| 0 <= j < i ==> crate::ports::openraft::coupling::follow::present_at(*self, (#[trigger] entries@[j]).log_id_spec()),   // [O4-4]
+        {
             let ent = &entries[i];
             let ref_log_id = ent.ref_log_id();
 

@@ -561,6 +561,18 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   the last id (`lemma_at_view_last`); truncation states the new last index. Not wired into `append_entries` yet.
   860 verified.
 
+- **O4-4, fifth part: the refusal at a conflicting prev, and the accept's effect on the log ids (2026-10-07).**
+  `ghost_ae_conflict` records `LRejectAppendEntries` with S3's cut at the prev (the guard: another log id at the
+  prev's index has another leader, so another spec term). K row 36 gains K2 (index 0 holds the one initialization
+  entry) and B row 37 (what a request says at or below this node's commit is this node's log: the committed prefix is
+  in every leader's log), `ids_agree_at`. `log_ids_agree` gains "a held entry's leader is a node of the universe, above
+  term 0". The code side of the accept is specified in `at_view` terms: `ensure_log_consecutive` (match or conflict, and
+  the cut), `first_conflicting_index` (the first id not present: `present_at`, `first_conflict`),
+  `FollowingHandler::append_entries` (`accepted_ids`: kept below the conflicting entry, the request's ids from there,
+  none beyond), `do_append_entries` and the follower's `append_membership` (the log ids untouched). The spec side has
+  one accepted component (`fae_seg`, `lemma_fae_seg`) and the components' specification (`comps_log`, `log_upto`,
+  `comps_ok`); the induction over the components and the wiring into `append_entries` are next. 866 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that

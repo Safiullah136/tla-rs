@@ -192,7 +192,8 @@ impl Engine {
         let n = g.len() as int;
         assert(g2.len() == n + es.len());
         assert forall|p: int| #![trigger g2[p]] 0 <= p < g2.len() && post.state.log_ids.holds_index(p + 1) implies
-            g2[p].term == enc(u, post.state.log_ids.leader_at(p + 1).term, post.state.log_ids.leader_at(p + 1).node_id) by {
+            g2[p].term == enc(u, post.state.log_ids.leader_at(p + 1).term, post.state.log_ids.leader_at(p + 1).node_id)
+            && u.contains(post.state.log_ids.leader_at(p + 1).node_id) && post.state.log_ids.leader_at(p + 1).term > 0 by {
             if p < n {
                 assert(g2[p] == g[p]);
                 assert(self.state.log_ids.holds_index(p + 1));

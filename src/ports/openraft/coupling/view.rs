@@ -163,6 +163,7 @@ pub proof fn lemma_truncate_view<CLID: RaftCommittedLeaderId>(pre: LogIdList<CLI
         forall|j: int| #![trigger post.at_view(j)] j < at ==> post.at_view(j) == pre.at_view(j),
         forall|j: int| #![trigger post.at_view(j)] j >= at ==> post.at_view(j) is None,
         post.last_index_view() == at - 1 || (post.key_log_ids.len() == 0 && post.purged is None),
+        at >= 1 ==> post.last_index_view() == at - 1,
 {
     let ks = pre.key_log_ids@;
     let nk = post.key_log_ids@;
@@ -682,6 +683,7 @@ impl RaftState {
         &&& g.len() == l.last_index_view()
         &&& forall|p: int| #![trigger g[p]] 0 <= p < g.len() && l.holds_index(p + 1) ==>
                 g[p].term == enc(self.universe(), l.leader_at(p + 1).term, l.leader_at(p + 1).node_id)
+                && self.universe().contains(l.leader_at(p + 1).node_id) && l.leader_at(p + 1).term > 0   // [O4-4] a held entry's leader is a node of the universe, above term 0
     }
 }
 

@@ -216,7 +216,8 @@ where CLID: RaftCommittedLeaderId
         ensures (old(self).wf() && old(self).last_index_view() < u64::MAX && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() && match old(self).purged { Some(p) => p.index < at, None => true }) ==> (self.wf() && self.purged == old(self).purged
             && (forall|j: int| #![trigger self.at_view(j)] j < at ==> self.at_view(j) == old(self).at_view(j))
             && (forall|j: int| #![trigger self.at_view(j)] j >= at ==> self.at_view(j) is None)
-            && (at as int <= old(self).last_index_view() ==> (self.last_index_view() == at - 1 || (self.key_log_ids.len() == 0 && self.purged is None)))),   // [O4-4]
+            && (at as int <= old(self).last_index_view() ==> (self.last_index_view() == at - 1 || (self.key_log_ids.len() == 0 && self.purged is None)))
+            && ((at >= 1 && at as int <= old(self).last_index_view()) ==> self.last_index_view() == at - 1)),   // [O4-4]
     {
         proof { reveal(LogIdList::wf); }   // [O4-4]
         let ghost pre = *self;   // [O4-4]
