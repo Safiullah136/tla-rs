@@ -202,6 +202,21 @@ impl Engine {
         assert forall|p: int| #![trigger g2[p]] 0 <= p < g2.len() implies g2[p].change is NoChange && g2[p].term >= 1 by {
             if p < n { assert(g2[p] == g[p]); } else { assert(g2[p] == es[p - n]); }
         }
+        // [O4-3] the batch is at the current term: the log's terms do not decrease; the committed id stays in the log
+        assert(self.state.term_view() == replay(self.state.glog()).current_term);
+        assert forall|i: int, j: int| #![trigger g2[i], g2[j]] 0 <= i < j < g2.len() implies g2[i].term <= g2[j].term by {
+            if j < n { assert(g2[i] == g[i]); assert(g2[j] == g[j]); }
+            else {
+                assert(g2[j] == es[j - n]);
+                if i < n { assert(g2[i] == g[i]); } else { assert(g2[i] == es[i - n]); }
+            }
+        }
+        assert forall|i: int| #![trigger g2[i]] 0 <= i < g2.len() implies g2[i].term <= post.state.term_view() by {
+            if i < n { assert(g2[i] == g[i]); } else { assert(g2[i] == es[i - n]); }
+        }
+        if let Some(c) = post.state.io_state.apply_progress.accepted {
+            crate::ports::openraft::coupling::commit::lemma_lid_in_grow(self.state, post.state, c);
+        }
         assert(post.alpha() == replay(post.state.glog()));
         Engine::lemma_wire_ok_frame(*self, post);
     }

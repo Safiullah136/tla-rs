@@ -229,9 +229,16 @@ impl<'x> ReplicationHandler<'x>
         log_id: Option<LogIdOf>,
         inflight_id: Option<InflightId>,
     )
-        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output),
+        requires
+            crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(),   // [O4-3]
+            log_id matches Some(m) ==> old(state).lid_in(m),   // [K row 34] the acknowledged id is one this leader sent
+            (node_id == old(config).id && log_id is Some) ==> log_id.unwrap().index as int <= old(state).gs.durable_g@,   // this node's own: flushed (LFlush)
+            node_id != old(config).id ==> old(state).universe().contains(node_id),   // [K row 34]
+        ensures crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(),
     {
         crate::ports::openraft::shims::tracing::debug!("{}: node_id: {}, log_id: {}", func_name!(), node_id, log_id.display());
+        let ghost e0 = crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output));   // [O4-3]
+        proof { crate::ports::openraft::coupling::quorum::lemma_vp_facts_log_id(); crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
 
         // The value granted by a quorum may not yet be a committed.
         // A committed is **granted** and also is in the current term.
@@ -241,17 +248,25 @@ impl<'x> ReplicationHandler<'x>
             Some(index) => index,
             None => {
                 // the node does not exist anymore
+                proof { crate::ports::openraft::coupling::segment::lemma_prefix_refl(state.glog()); crate::ports::openraft::engine::Engine::lemma_after_flush(e0, crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output), 0); }   // [O4-3] only the statistics moved
                 return;
             }
         };
         let prev_progress = leader.progress.entries[index].matching.clone();
         leader.progress.entries[index].new_updater(&*config).update_matching(log_id, inflight_id);
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(11, leader.progress.entries[index as int].id == node_id); }   // [O3, B row 11]
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(34, leader.progress.entries@[index as int].id == node_id && (leader.progress.entries@[index as int].matching == prev_progress || (leader.progress.entries@[index as int].matching == log_id && crate::ports::openraft::coupling::quorum::p_gt(log_id, prev_progress)))); }   // [O4-3, S row 34] the updater (a returned `&mut` handle) keeps the id and moves matching up to `log_id`, or leaves it
+        let ghost mid_l = *leader;   // [O4-3]
+        // [O4-3] (ghost) the acknowledgement: LHandleAppendResponse, where the spec's match index is below it
+        let ghost u = state.universe();
+        let ghost rec = leader.progress.entries@[index as int].matching != prev_progress && node_id != config.id && (!state.gs.match_g@.contains_key(crate::ports::openraft::coupling::rank::rank(u, node_id) as u64) || (state.gs.match_g@[crate::ports::openraft::coupling::rank::rank(u, node_id) as u64] as int) < (log_id.unwrap().index as int));
+        proof { if rec { crate::ports::openraft::coupling::rank::lemma_rank_bounds(u, node_id); assert(e0.alpha() == crate::protocol::RaftOR::ghost_log::replay(state.glog())); } }
+        state.ghost_append_resp(Ghost(rec), Ghost(crate::ports::openraft::coupling::rank::rank(u, node_id)), Ghost(if log_id is Some { log_id.unwrap().index as int } else { 0 }));
         crate::ports::openraft::shims::verus_glue::debug_assert!(leader.progress.entries[index].id == node_id);
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(16, <Option<crate::ports::openraft::type_config::alias::LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::quorum_set::VecProgressEntry::progress_spec(&leader.progress.entries[index as int]), &prev_progress) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal)); }   // [O3, B row 16]
+        proof { reveal(crate::ports::openraft::engine::Engine::wf); reveal(crate::ports::openraft::engine::Engine::leader_wf); crate::ports::openraft::coupling::quorum::lemma_inv_with_update(e0.leader.unwrap().progress, leader.progress, index as int); }   // [O4-3] B row 16 follows from S row 34
         let quorum_accepted = leader.progress.update_at(index, prev_progress);
 
         let quorum_accepted = quorum_accepted.clone();
+        proof { crate::ports::openraft::engine::Engine::lemma_after_ack(e0, mid_l, crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output), index as int, node_id, log_id, rec); }   // [O4-3]
 
         crate::ports::openraft::shims::tracing::debug!(
             "after updating progress: quorum_accepted: {}",
@@ -265,8 +280,11 @@ impl<'x> ReplicationHandler<'x>
     ///
     /// In raft a log that is granted and in the leader term is committed.
     pub(crate) fn try_commit_quorum_accepted(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, granted: Option<LogIdOf>)
-        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output),
+        requires crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(), granted == old(leader).progress.quorum_accepted,   // [O4-3]
+        ensures crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(),
     {
+        let ghost e0 = crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output));   // [O4-3]
+        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         // Only when the log id is proposed by the current leader, it is committed.
         if let Some(ref c) = granted {
         if !state.vote_ref().is_same_leader(c.committed_leader_id()) {
@@ -282,6 +300,17 @@ impl<'x> ReplicationHandler<'x>
         // Advance the local apply ceiling regardless; it is a no-op when nothing changed.
         proof { crate::ports::openraft::shims::verus_glue::boundary_row(12, state.commit_ok(granted)); }   // [O3, B row 12]
         state.update_local_committed(&granted);
+        // [O4-3] (ghost) the commit: LAdvanceCommitIndex, then the streams' messages again (§2.7)
+        let ghost adv = crate::ports::openraft::coupling::quorum::p_gt(granted, e0.state.io_state.apply_progress.accepted);
+        proof {
+            if adv { e0.lemma_commit_guard(granted.unwrap()); assert(e0.alpha() == crate::protocol::RaftOR::ghost_log::replay(e0.state.glog())); }
+            crate::ports::openraft::coupling::rank::lemma_rank_bounds(state.universe(), config.id);
+            assert(state.wf()) by { reveal(crate::ports::openraft::engine::Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); }
+        }
+        let ghost st_mid = *state;
+        state.ghost_advance_commit(Ghost(adv), Ghost(if adv { granted.unwrap().index as int } else { 0 }));
+        state.ghost_send_all();
+        let ghost o1 = *output;
 
         // Notify replication only when the cluster-committed log id advanced. The vote component of
         // `cluster_committed` can bump on its own at leadership start with no new committed log id,
@@ -291,6 +320,7 @@ impl<'x> ReplicationHandler<'x>
                 committed: state.cluster_committed().cloned(),
             });
         }
+        proof { RaftState::lemma_wf_gs(&st_mid, &*state); crate::ports::openraft::engine::Engine::lemma_after_commit(e0, crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output), if adv { granted.unwrap() } else { arbitrary() }, adv); }   // [O4-3]
     }
 
     /// Update progress when replicated data(logs or snapshot) does not match the follower/learner
@@ -381,7 +411,7 @@ impl<'x> ReplicationHandler<'x>
         repl_res: Result<ReplicationResult, String>,
         inflight_id: Option<InflightId>,
     )
-        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output),
+        requires crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(), old(state).ack_ok(old(config).id, target, repl_res),   // [O4-3; K row 34]
     {
         crate::ports::openraft::shims::tracing::debug!(
             "{}: target: {}, stream_id: {}, result: {}, inflight_id: {}, current progresses: {}",
@@ -586,7 +616,8 @@ impl<'x> ReplicationHandler<'x>
     /// Writing to local log store does not have to wait for a replication response from remote
     /// nodes. Thus, it can just be done in a fast-path.
     pub(crate) fn update_local_progress(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, upto: Option<LogIdOf>)
-        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output),
+        requires crate::ports::openraft::engine::Engine::of_leader(*old(config), *old(leader), *old(state), *old(output)).inv(), old(state).has_room(), upto matches Some(m) ==> old(state).lid_in(m),   // [O4-3; K row 35] a flushed io of this leader names a log id of its log
+        ensures crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output).inv(),
     {
         crate::ports::openraft::shims::tracing::debug!("{}: upto: {}", func_name!(), upto.display());
 
@@ -610,7 +641,11 @@ impl<'x> ReplicationHandler<'x>
         // [O2, T3] `update_data_with(&id, |data| ..).is_some()` written out
         if let Some(index) = leader.progress.index(&id) {
             // TODO: It should be state.last_log_id() but None is ok.
+            let ghost e0 = crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output);   // [O4-3]
+            proof { assert(e0.alpha() == crate::protocol::RaftOR::ghost_log::replay(state.glog())); assert(state.log_ids_agree()); }
+            state.ghost_flush_to(Ghost(upto.unwrap().index as int));   // [O4-3] LFlush: this node's log is durable up to `upto`
             leader.progress.entries[index].data.inflight = Inflight::probe(None, upto.clone(), inflight_id);
+            proof { crate::ports::openraft::engine::Engine::lemma_after_flush(e0, crate::ports::openraft::engine::Engine::of_leader(*config, *leader, *state, *output), upto.unwrap().index as int); }   // [O4-3]
             Self::update_matching(config, leader, state, output, id, upto, Some(inflight_id));
         }
     }

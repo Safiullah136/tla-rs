@@ -63,6 +63,11 @@ impl<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::Id>> VecProgress<Entry, 
         &&& self.quorum_set == pre.quorum_set
     }
 
+    /// [O4-3] The accepted value is one of the voters' progress values.
+    pub open spec fn qa_of_voter(&self) -> bool {
+        exists|t: int| 0 <= t < self.voter_count && t < self.entries.len() && #[trigger] self.entries@[t].progress_spec() == self.quorum_accepted
+    }
+
     /// The progress at `j`, with entry `index`'s read as `prev` (`index == -1`: none overridden).
     pub open spec fn pw(&self, index: int, prev: Entry::Progress, j: int) -> Entry::Progress {
         if j == index { prev } else { self.entries[j].progress_spec() }
@@ -213,6 +218,48 @@ pub proof fn lemma_inv_values<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry:
         0 <= j < k < post.voter_count && p_gt(post.pw(-1, qa, k), post.quorum_accepted) implies p_ge(post.pw(-1, qa, j), post.pw(-1, qa, k)) by {
         assert(post.pw(-1, qa, j) == pre.pw(-1, qa, j));
         assert(post.pw(-1, qa, k) == pre.pw(-1, qa, k));
+    }
+}
+
+/// [O4-3] One entry changed in place (its id kept): the invariant reads the entry at its previous progress
+/// (`update_at`'s precondition).
+pub proof fn lemma_inv_with_update<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::Id>>(pre: VecProgress<Entry, QS>, post: VecProgress<Entry, QS>, index: int)
+    requires
+        pre.inv(),
+        0 <= index < pre.entries.len(),
+        post.entries.len() == pre.entries.len(),
+        forall|j: int| #![trigger post.entries@[j]] 0 <= j < post.entries.len() && j != index ==> post.entries@[j] == pre.entries@[j],
+        post.entries@[index].id_spec() == pre.entries@[index].id_spec(),
+        post.voter_count == pre.voter_count,
+        post.quorum_accepted == pre.quorum_accepted, post.quorum_set == pre.quorum_set,
+    ensures
+        post.inv_with(index, pre.entries@[index].progress_spec()),
+{
+    let qa = pre.quorum_accepted;
+    let prev = pre.entries@[index].progress_spec();
+    assert forall|j: int| 0 <= j < post.entries.len() implies #[trigger] post.pw(index, prev, j) == pre.pw(-1, qa, j) by {
+        if j != index { assert(post.entries@[j] == pre.entries@[j]); }
+    }
+    assert(Set::<int>::range(0, pre.voter_count as int).filter(|j: int| p_ge(post.pw(index, prev, j), qa))
+        =~= Set::<int>::range(0, pre.voter_count as int).filter(|j: int| p_ge(pre.pw(-1, qa, j), qa)));
+    assert(post.voters_ge_with(index, prev, qa) =~= pre.voters_ge_with(-1, qa, qa)) by {
+        broadcast use vstd::set::Set::lemma_map_contains, vstd::set::lemma_set_filter;
+        let fs = Set::<int>::range(0, pre.voter_count as int).filter(|j: int| p_ge(pre.pw(-1, qa, j), qa));
+        assert forall|id: Entry::Id| #[trigger] post.voters_ge_with(index, prev, qa).contains(id) == pre.voters_ge_with(-1, qa, qa).contains(id) by {
+            if post.voters_ge_with(index, prev, qa).contains(id) {
+                let t = choose|t: int| #[trigger] fs.contains(t) && post.entries[t].id_spec() == id;
+                if t != index { assert(post.entries@[t] == pre.entries@[t]); }
+            }
+            if pre.voters_ge_with(-1, qa, qa).contains(id) {
+                let t = choose|t: int| #[trigger] fs.contains(t) && pre.entries[t].id_spec() == id;
+                if t != index { assert(post.entries@[t] == pre.entries@[t]); }
+            }
+        }
+    }
+    assert forall|j: int, k: int| #![trigger post.pw(index, prev, j), post.pw(index, prev, k)]
+        0 <= j < k < post.voter_count && p_gt(post.pw(index, prev, k), post.quorum_accepted) implies p_ge(post.pw(index, prev, j), post.pw(index, prev, k)) by {
+        assert(post.pw(index, prev, j) == pre.pw(-1, qa, j));
+        assert(post.pw(index, prev, k) == pre.pw(-1, qa, k));
     }
 }
 
@@ -619,6 +666,25 @@ pub proof fn lemma_vp_facts_log_id()
 /// trigger term never being ground in the negated goal.)
 pub open spec fn members_of<E>(s2: Seq<E>, s1: Seq<E>) -> bool {
     forall|t: int| #![trigger s2[t]] 0 <= t < s2.len() ==> s1.contains(s2[t])
+}
+
+/// [O4-3] A rotation within the voter prefix keeps the voters (as values).
+pub proof fn lemma_rotated_members<E>(s: Seq<E>, m: int, index: int, vc: int)
+    requires 0 <= m <= index < vc <= s.len(),
+    ensures members_of(rotated(s, m, index).take(vc), s.take(vc)),
+{
+    let r = rotated(s, m, index);
+    assert forall|t: int| #![trigger r.take(vc)[t]] 0 <= t < vc implies s.take(vc).contains(r.take(vc)[t]) by {
+        let k = if t < m || t > index { t } else if t == m { index } else { t - 1 };
+        assert(r[t] == s[k]);
+        assert(s.take(vc)[k] == s[k]);
+    }
+}
+
+pub proof fn lemma_members_refl<E>(s: Seq<E>)
+    ensures members_of(s, s),
+{
+    assert forall|t: int| #![trigger s[t]] 0 <= t < s.len() implies s.contains(s[t]) by {}
 }
 
 /// `e` is a result of `f`.

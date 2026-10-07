@@ -192,7 +192,9 @@ pub trait RaftVoteExt: RaftVote {
     }
 
     /// Checks if this vote is for the same leader as specified by the given committed leader ID.
-    fn is_same_leader(&self, leader_id: &LeaderCommitted<Self::LeaderId>) -> bool {
+    fn is_same_leader(&self, leader_id: &LeaderCommitted<Self::LeaderId>) -> (r: bool)
+        ensures crate::ports::openraft::shims::verus_glue::eq_is_structural::<LeaderCommitted<Self::LeaderId>>() ==> r == (<Self::LeaderId as crate::ports::openraft::vote::RaftLeaderId>::to_committed_spec(&self.leader_id_spec()) == *leader_id),   // [O4-3]
+    {
         self.leader_id().to_committed() == *leader_id
     }
 }

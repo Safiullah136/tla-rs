@@ -516,6 +516,8 @@ where
             (old(self).inv_with(index as int, prev_progress) && crate::ports::openraft::shims::verus_glue::total_order::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::eq_is_structural::<Entry::Progress>()) ==> self.inv(),
             *r == self.quorum_accepted, self.quorum_set == old(self).quorum_set,
             old(self).wf() ==> forall|q: Entry::Progress| #[trigger] self.at_least(q) == old(self).at_least(q),   // it only reorders
+            crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>() ==> (self.quorum_accepted == old(self).quorum_accepted || self.qa_of_voter()),   // [O4-3] a new accepted value is a voter's
+            old(self).wf() ==> crate::ports::openraft::coupling::quorum::members_of(self.entries@.take(self.voter_count as int), old(self).entries@.take(old(self).voter_count as int)),   // [O4-3] the voters are the old ones, reordered
     {
         let ghost pre = *self;   // [O4-Q]
         let ghost cond = pre.inv_with(index as int, prev_progress) && crate::ports::openraft::shims::verus_glue::total_order::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::eq_is_structural::<Entry::Progress>();
@@ -524,7 +526,7 @@ where
         // No change, return early
         if &prev_progress == self.entries[index].progress() {
             self.debug_assert_progress_valid();
-            proof { if cond { crate::ports::openraft::coupling::quorum::lemma_inv_same(pre, index as int); } }   // [O4-Q]
+            proof { if cond { crate::ports::openraft::coupling::quorum::lemma_inv_same(pre, index as int); } crate::ports::openraft::coupling::quorum::lemma_members_refl(pre.entries@.take(pre.voter_count as int)); }   // [O4-Q]
             return &self.quorum_accepted;
         }
 
@@ -532,7 +534,7 @@ where
         // And it won't be moved up to adjust the order.
         if index >= self.voter_count {
             self.debug_assert_progress_valid();
-            proof { if cond { crate::ports::openraft::coupling::quorum::lemma_raise_in_place(pre, index as int, prev_progress); } }   // [O4-Q]
+            proof { if cond { crate::ports::openraft::coupling::quorum::lemma_raise_in_place(pre, index as int, prev_progress); } crate::ports::openraft::coupling::quorum::lemma_members_refl(pre.entries@.take(pre.voter_count as int)); }   // [O4-Q]
             return &self.quorum_accepted;
         }
 
@@ -558,6 +560,7 @@ where
                         self.entries.len() == old(self).entries.len(),
                         self.voter_count == old(self).voter_count,
                         cond ==> self.inv(), self.quorum_set == old(self).quorum_set, voter_end <= self.voter_count,   // [O4-Q]
+                        self.quorum_accepted == old(self).quorum_accepted,   // [O4-3]
                         self.entries@ == mid.entries@,
                 {
                     let prog = self.entries[i].progress();
@@ -582,6 +585,7 @@ where
                     proof { if cond { crate::ports::openraft::coupling::quorum::lemma_inv_frame(b0, before, -1, b0.quorum_accepted); } }   // [O4-Q]
                     if self.quorum_set.is_quorum(it.iter()) {
                         self.quorum_accepted = prog.clone();
+                        proof { if crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>() { assert(self.entries@[i as int].progress_spec() == self.quorum_accepted); } }   // [O4-3]
                         proof { if cond { crate::ports::openraft::coupling::quorum::lemma_prefix_ids_of(before, it@, i as int); crate::ports::openraft::coupling::quorum::lemma_scan_quorum(before, *self, i as int); } }   // [O4-Q]
                         break;
                     }
@@ -590,6 +594,7 @@ where
         }
 
         proof { if cond && !new_gt_qa { crate::ports::openraft::coupling::quorum::lemma_raise_in_place(pre, index as int, prev_progress); } if new_gt_qa { if pre.wf() { crate::ports::openraft::coupling::quorum::lemma_rotate_at_least(pre, mid, r_g, index as int); } crate::ports::openraft::coupling::quorum::lemma_at_least_frame(*self, mid); } else { crate::ports::openraft::coupling::quorum::lemma_at_least_frame(*self, pre); } }   // [O4-Q]
+        proof { if new_gt_qa && pre.wf() { crate::ports::openraft::coupling::quorum::lemma_rotated_members(pre.entries@, r_g, index as int, pre.voter_count as int); } else { crate::ports::openraft::coupling::quorum::lemma_members_refl(pre.entries@.take(pre.voter_count as int)); } }   // [O4-3]
         self.debug_assert_progress_valid();
         &self.quorum_accepted
     }

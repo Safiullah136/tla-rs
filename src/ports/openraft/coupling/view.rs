@@ -254,6 +254,26 @@ impl RaftState {
         &&& m.index as int <= self.log_ids.last_index_view()
         &&& self.log_ids.holds_index(m.index as int) ==> self.log_ids.leader_at(m.index as int) == m.leader_id
         &&& enc(self.universe(), m.leader_id.term, m.leader_id.node_id) <= self.term_view()
+        &&& self.universe().contains(m.leader_id.node_id)
+        &&& (m.index == 0 ==> m.leader_id.term == 0)
+        // below the purged id, a leader at most the purged id's (the leaders of a log do not decrease)
+        &&& match self.log_ids.purged {
+                Some(p) => (m.index as int) < (p.index as int) ==> enc(self.universe(), m.leader_id.term, m.leader_id.node_id) <= enc(self.universe(), p.leader_id.term, p.leader_id.node_id),
+                None => true,
+            }
+    }
+
+    /// [O4-3] The shadow log's terms do not decrease, and stay at most the current term.
+    pub open spec fn log_mono(&self) -> bool {
+        &&& forall|i: int, j: int| #![trigger self.gs.log_g@[i], self.gs.log_g@[j]]
+                0 <= i < j < self.gs.log_g@.len() ==> self.gs.log_g@[i].term <= self.gs.log_g@[j].term
+        &&& forall|i: int| #![trigger self.gs.log_g@[i]] 0 <= i < self.gs.log_g@.len() ==> self.gs.log_g@[i].term <= self.term_view()
+    }
+
+    /// [O4-3] The committed id is a log id of the log, and the purged prefix lies within it.
+    pub open spec fn commit_in(&self) -> bool {
+        &&& match self.io_state.apply_progress.accepted { Some(c) => self.lid_in(c), None => true }
+        &&& match self.log_ids.purged { Some(p) => p.index as int <= self.commit_view(), None => true }
     }
 
     pub open spec fn commit_view(&self) -> int {
@@ -333,6 +353,7 @@ impl Engine {
         let u = self.state.universe();
         let c = self.state.gc();
         &&& u.finite()
+        &&& u.len() <= u64::MAX   // [O4-3] (K1) a rank fits a u64 (the spec's `match_index` keys)
         &&& u.contains(self.config.id)
         &&& c.servers == Set::<int>::range(0, u.len() as int)
         &&& c.init_config == c.servers
@@ -381,6 +402,8 @@ impl Engine {
         &&& self.tally_ok()
         &&& self.static_ok()
         &&& self.leader_ok()
+        &&& self.state.log_mono()
+        &&& self.state.commit_in()
     }
 
     /// [O4-3] V2: what the leader's progress says a voter matches is a log id of the leader's log, and the spec
@@ -510,6 +533,7 @@ impl Engine {
             old(self).wf(),
             old(self).state.gs.fresh(),
             u.finite(),
+            u.len() <= u64::MAX,   // [K1] a rank fits a u64
             u.contains(old(self).config.id),
             // [K row] a fresh node: no role, the initial vote, no log, nothing committed or written
             old(self).leader is None,

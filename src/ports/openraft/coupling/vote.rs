@@ -97,6 +97,11 @@ impl Engine {
         let u = self.state.universe();
         let c = self.state.gc();
         let s1 = LState { durable_len: replay(self.state.glog()).log.len() as int, ..replay(self.state.glog()) };
+        // [O4-3] the term only grows: the log's terms and the committed id stay below it
+        self.lemma_campaign_guards(t_new);
+        assert(post.state.term_view() > self.state.term_view());
+        assert(post.state.log_mono());
+        assert(post.state.commit_in());
         // the request's view is the recorded one
         assert(self.state.log_ids.wf()) by { reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); }
         if self.state.log_ids.last_spec() is Some && self.state.log_ids.last_spec().unwrap().index > 0 { self.state.log_ids.lemma_last_leader(); }

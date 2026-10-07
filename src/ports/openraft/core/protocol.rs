@@ -701,6 +701,8 @@ impl CoreProtocol
                 crate::ports::openraft::shims::tracing::debug!("recv Notification::ReplicationProgress: progress: {}", progress);
 
                 if self.engine.leader.is_some() {
+                    proof { crate::ports::openraft::shims::verus_glue::o4_pending(6, self.engine.inv()); self.engine.lemma_inv_of_leader(); }   // [O4, pending row 6]
+                    proof { crate::ports::openraft::shims::verus_glue::boundary_row(34, self.engine.state.ack_ok(self.engine.config.id, progress.target, progress.result)); }   // [O4-3, K row 34] a progress from another node of the universe; a success names a log id this leader sent
                     let mut rh = ReplicationHandler {
                         config: &mut self.engine.config,
                         leader: match self.engine.leader.as_mut() { Some(x) => &mut **x, None => { crate::ports::openraft::shims::verus_glue::unreachable!("There is no leader"); } },
@@ -753,6 +755,8 @@ impl CoreProtocol
                 if self.engine.leader.is_some() {
                     let my_vote = match self.engine.leader.as_ref() { Some(x) => Some(&x.committed_vote), None => None };
                     if Self::does_vote_match("Leader", &log_io_id.committed_vote, my_vote, "LocalIO Notification") {
+                        proof { crate::ports::openraft::shims::verus_glue::o4_pending(7, self.engine.inv()); self.engine.lemma_inv_of_leader(); }   // [O4, pending row 7]
+                        proof { crate::ports::openraft::shims::verus_glue::boundary_row(35, match log_io_id.log_id { Some(m) => self.engine.state.lid_in(m), None => true }); }   // [O4-3, K row 35] a flushed log io of this leader names a log id of its log
                         { let mut rh = ReplicationHandler { config: &mut self.engine.config, leader: match self.engine.leader.as_mut() { Some(x) => &mut **x, None => { crate::ports::openraft::shims::verus_glue::unreachable!("There is no leader"); } }, state: &mut self.engine.state, output: &mut self.engine.output }; ReplicationHandler::update_local_progress(&mut *rh.config, &mut *rh.leader, &mut *rh.state, &mut *rh.output, log_io_id.log_id); }
                     }
                 }

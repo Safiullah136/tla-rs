@@ -397,7 +397,10 @@ impl RaftState
     /// value.
     pub(crate) fn update_local_committed(&mut self, committed: &Option<LogIdOf>)
         requires self.commit_ok(*committed),
-        ensures self.gs == old(self).gs,
+        ensures self.gs == old(self).gs, // [O4-3] the local committed id moves up to `committed`, if greater; the log and the vote stay
+            self.io_state.apply_progress.accepted == (if crate::ports::openraft::coupling::quorum::p_gt(*committed, old(self).io_state.apply_progress.accepted) { *committed } else { old(self).io_state.apply_progress.accepted }),
+            self.log_ids == old(self).log_ids, self.vote == old(self).vote, self.io_state.log_progress == old(self).io_state.log_progress,
+            self.io_state.cluster_committed == old(self).io_state.cluster_committed, self.progress_id_gen == old(self).progress_id_gen,
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         proof { if let (Some(a), Some(c)) = (self.io_state.apply_progress.accepted, *committed) { crate::ports::openraft::shims::verus_glue::lemma_log_id_order(a, c); } }   // [O3]

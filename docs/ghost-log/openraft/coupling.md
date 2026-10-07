@@ -444,6 +444,35 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   nobody). A batch keeps V2 (`lemma_lid_in_grow`; the streams keep the progress values, `same_values`). The vote
   path's `update_vote` states that the same leader keeps its progress. 829 verified, 0 errors.
 
+- **O4-3, second part (third piece): the commit rule (2026-10-07).** The leader's acknowledgements and commits are
+  recorded where the code makes them, in the replication handler (`coupling/commit.rs`). The handlers receive the
+  Engine's fields one by one, so their contracts state the invariant of `Engine::of_leader(config, leader, state,
+  output)` (no candidate); `lemma_inv_of_leader`/`lemma_inv_from_leader` move between it and the real Engine.
+  - `update_matching` records `LHandleAppendResponse` (`ghost_append_resp`: the target's success at the leader's
+    term, `ack_msg`) when the updater moved the voter's matching and the spec's `match_index` for it is lower; an
+    acknowledgement the spec already counts is a stutter (so V2 needs no uniqueness of the progress ids). The updater
+    is a returned `&mut` handle, so what it does is S row 34 (it keeps the id and moves matching up to `log_id`, or
+    leaves it); B row 16 at this site now follows from it, and `update_at`'s precondition is proved
+    (`lemma_inv_with_update`). `update_at` now states that the voters are the old ones reordered (`members_of`) and
+    that a new accepted value is a voter's (`qa_of_voter`); `lemma_after_ack` restores the invariant.
+  - `try_commit_quorum_accepted` records `LAdvanceCommitIndex` when the local committed id moves
+    (`ghost_advance_commit`), then the streams' messages again. **`lemma_commit_guard` is the commit rule:** the value
+    a quorum of the progress accepted, of the current vote and above the local committed id, is above the spec's
+    commit index, held in the log at the current term, and replicated on a majority of the universe (the voters at or
+    above it: this node up to its durable prefix, the others up to their `match_index`; `lemma_ge_index` reads the
+    log-id order through `enc`). It needs three new clauses of `inv`: `log_mono` (the shadow log's terms do not
+    decrease and stay at most the current term), `commit_in` (the committed id is a log id of the log, the purged
+    prefix within it), and a stronger `lid_in` (the leader's node in the universe, index 0 exactly at term 0, an id
+    below the purged one has a leader at most the purged one's). `update_local_committed` and `is_same_leader` now
+    state their results. B row 12 (the membership half of the commit rule, `commit_ok`) stays a row.
+  - `update_local_progress` (this node's own flush) records `LFlush` up to the flushed id (`ghost_flush_to`) before
+    it counts itself (`lemma_after_flush`).
+  - At the carrier: pending rows 6 (`ReplicationProgress`) and 7 (`LocalIO`), and K rows 34 (a replication progress
+    comes from another node of the universe; a success names a log id this leader sent) and 35 (a flushed log io of
+    this leader names a log id of its log). The universe's size fits a u64 (K1, `universe_ok`).
+  No place where the code fails to refine the spec turned up on this path. 842 verified, 0 errors, 0 auto-chosen
+  triggers, pinned and rolling; unit tests unchanged; diff-2 lint 0.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -456,6 +485,8 @@ requires it. O4 ends with none.
 | 3 | carrier `handle_tick_election`, before `engine.pre_elect` | the carrier is instrumented (O4-7) |
 | 4 | carrier `handle_notification` (`VoteResponse`), before `engine.handle_vote_resp` | the carrier is instrumented (O4-7) |
 | 5 | carrier `handle_notification` (`PreVoteResponse`), before `engine.handle_pre_vote_resp` | the carrier is instrumented (O4-7) |
+| 6 | carrier `handle_notification` (`ReplicationProgress`), before `update_progress` | the carrier is instrumented (O4-7) |
+| 7 | carrier `handle_local_io`, before `update_local_progress` | the carrier is instrumented (O4-7) |
 
 ## 10. Host rows added in O4
 
@@ -467,6 +498,9 @@ requires it. O4 ends with none.
 | boundary row 30 | static voters: the effective membership has a configuration that is the universe (narrowed by O4-Q from "the tally is a quorum of the voters"; moved by O4-3 to the copy's source and carried by `static_ok`) | `new_candidate`; discharged by the membership coupling (the effective membership under the static gate is the universe's single config) |
 | boundary row 33 | static voters: a client batch holds no membership entry (the gate; `change_membership` and `append_membership` are outside it) | `leader_append_entries`; widened with the membership gate (O8) |
 | trusted std spec | `Arc::clone` returns a handle to the same value (Verus views an `Arc<T>` as its `T`) | `shims/verus_glue.rs` |
+| S row 34 | the progress updater (a returned `&mut` handle Verus cannot follow) keeps the entry's id and moves its matching up to the acknowledged id, or leaves it | `update_matching`; removed by a T3 rewrite of the updater into a method on the entry |
+| K row 34 | a replication progress comes from another node of the universe; a success names a log id this leader sent (the target answered the AppendEntries carrying it, at the leader's term) | carrier `ReplicationProgress` dispatch, `update_progress` |
+| K row 35 | a flushed log io of this leader names a log id of its log | carrier `handle_local_io`, `update_local_progress` |
 | boundary row 31 | the winner of an election holds a log (its membership came from one) | `establish_leader`; discharged by a `RaftState` invariant relating the membership's log id to the log ids |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |
 
