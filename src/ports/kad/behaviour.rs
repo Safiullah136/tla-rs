@@ -1252,6 +1252,24 @@ fn entry_addrs_k3<'a>(e: &'a mut kbucket::Entry<'a, kbucket::Key<PeerId>, Addres
     e.view().map(|e| e.node.value.clone().into_vec())
 }
 
+/// [port, K3-4b, T9-call] `addrs.retain(|a| a != address)` on a query's address book (the transport's, D9): not
+/// specified.
+#[verifier::external_body]
+fn retain_ne_k3(addrs: &mut crate::ports::kad::shims::smallvec::SmallVec<[Multiaddr; 8]>, address: &Multiaddr) {
+    addrs.retain(|a| a != address)
+}
+
+/// [port, K3-4b, T9-call] `for addr in addrs.iter_mut() { if addr == old { *addr = new.clone(); } }` on a query's address
+/// book (the transport's, D9): not specified.
+#[verifier::external_body]
+fn replace_eq_k3(addrs: &mut crate::ports::kad::shims::smallvec::SmallVec<[Multiaddr; 8]>, old: &Multiaddr, new: &Multiaddr) {
+    for addr in addrs.iter_mut() {
+        if addr == old {
+            *addr = new.clone();
+        }
+    }
+}
+
 /// [port, K3-5] The peers a reply reports, other than the node, as the spec's peers (`discovered`'s filter).
 pub(crate) open spec fn reported(peers: Seq<&KadPeer>, me: PeerId) -> Set<spec::PeerId> {
     peers.map_values(|p: &KadPeer| peer_rank(p.node_id)).to_set().remove(peer_rank(me))
@@ -4287,8 +4305,10 @@ where
             );
     }
 
-    #[verifier::external] // [port, K2] not yet verified
-    fn determine_mode_from_external_addresses(&mut self) {
+    #[verifier::external_body] // [port, K3-4b] trusted for what it states: the node's own mode and the events announcing it
+    fn determine_mode_from_external_addresses(&mut self)
+        ensures *self == (Behaviour { mode: self.mode, queued_events: self.queued_events, ..*old(self) }),
+    {
         let old_mode = self.mode;
 
         self.mode = match (self.external_addresses.as_slice(), self.mode) {
@@ -5932,7 +5952,10 @@ where
     /// [port, K3-5, I] Logs a request's failure (`QueryError`) about query `qid` from `src`, since the state `b0`, after
     /// the pool informed the query (if it holds it): when the lookup failed the candidate, `RequestFailed` for the
     /// request the error is about (KG2); otherwise nothing. Ghost state only; restores the invariant.
-    fn log_request_failed(&mut self, Ghost(b0): Ghost<Self>, Ghost(qid): Ghost<QueryId>, Ghost(src): Ghost<PeerId>)
+    /// [port, K3-4b] With `conn`, the failure is the connection's (a dial failure, the last connection closed) and names
+    /// no request: the request is the lookup's pending one to `src` (`waits_ok`).
+    fn log_request_failed(&mut self, Ghost(b0): Ghost<Self>, Ghost(qid): Ghost<QueryId>, Ghost(src): Ghost<PeerId>,
+        Ghost(conn): Ghost<bool>)
         requires
             b0.inv(),
             *old(self) == (Behaviour { queries: old(self).queries, ..b0 }),
@@ -5941,7 +5964,7 @@ where
             self.inv(),
             *self == (Behaviour { glog: self.glog, gpending: self.gpending, ..*old(self) }),
     {
-        let ghost r = Self::lemma_request_failed(b0, self.queries, qid, src);
+        let ghost r = Self::lemma_request_failed(b0, self.queries, qid, src, conn);
         self.glog = Ghost(r.0);
         self.gpending = Ghost(r.1);
         proof {
@@ -5964,6 +5987,7 @@ where
                 let q1 = p1.pool()[qid];
                 &&& p1.pool() == p0.pool().insert(qid, q1)
                 &&& q1.wf() && q1.keeps(&q0) && q1.spec_finished() == q0.spec_finished() && q1.emitted() == q0.emitted()
+                &&& q1.cands() != q0.cands() ==> !q0.spec_finished() // [port, K3-4b]
                 &&& q1.cands() == q0.cands()
                     || (q0.cands().contains_key(peer_rank(src))
                         && (q0.cands()[peer_rank(src)] == spec::Cand::Waiting || q0.cands()[peer_rank(src)] == spec::Cand::Unresponsive)
@@ -5992,7 +6016,7 @@ where
 
     /// [port, K3-5] What `log_request_failed` logs: the log and the pending requests it leaves.
     #[verifier::spinoff_prover] // [port, K3-5] a separate solver
-    proof fn lemma_request_failed(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId) -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>))
+    proof fn lemma_request_failed(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId, conn: bool) -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>))
         requires b0.inv(), Self::informed(b0.queries, p1, qid, src),
         ensures
             query_inv(p1, b0.gqueries@, b0.gcfg@),
@@ -6030,7 +6054,15 @@ where
                 crate::protocol::Kademlia::node_inv::lemma_log_node_ok(c, id, b0.glog@);
                 q0.lemma_cands_lookup();
                 reveal(query_inv);
-                let seq = crate::ports::kad::transport::axiom_request_outcome(v0, src, m);
+                let seq = if conn {
+                    // [port, K3-4b] the connection's failure: the lookup's pending request to `src` (`waits_ok`)
+                    reveal(waits_ok);
+                    assert(q0.looks_up() && !q0.spec_finished());
+                    assert(waits_q(q0, m, v0.pending));
+                    assert(q0.cands().contains_key(rk) && crate::protocol::Kademlia::lookup::awaiting(q0.cands()[rk]));
+                    choose|seq: nat| #[trigger] v0.pending.contains_key(seq) && v0.pending[seq].query == m
+                        && v0.pending[seq].peer == rk && crate::protocol::Kademlia::lookup_defs::lookup_kind(v0.pending[seq].kind)
+                } else { crate::ports::kad::transport::axiom_request_outcome(v0, src, m) };
                 let v1 = snode::Node {
                     pending: v0.pending.remove(seq),
                     queries: v0.queries.insert(m, crate::protocol::Kademlia::lookup_defs::failed(v0.queries[m], rk)),
@@ -6862,7 +6894,7 @@ where
                 if let Some(query) = self.queries.get_mut(&query_id) {
                     query.on_failure(&source)
                 }
-                self.log_request_failed(Ghost(b0), Ghost(query_id), Ghost(source)); // [port, K3-5, I]
+                self.log_request_failed(Ghost(b0), Ghost(query_id), Ghost(source), Ghost(false)); // [port, K3-5, I]
             }
 
             HandlerEvent::AddProvider { key, provider } => {
@@ -7108,59 +7140,213 @@ where
 
 
 
-    #[verifier::external] // [port, K2] not yet verified
-    fn address_failed(&mut self, peer_id: PeerId, address: &Multiaddr) {
-        let key = kbucket::Key::from(peer_id);
+    /// [port, K3-4b, T13-shell] `NetworkBehaviour::on_swarm_event`'s body: the swarm's connection events (coupling.md §12).
+    #[verifier::spinoff_prover] // [port, K3-4b] a separate solver
+    fn on_swarm_event_k3(&mut self, event: FromSwarm)
+        requires old(self).inv(), // [port, K3-4b] contract
+        ensures self.inv(),
+    {
+        let ghost b0 = *self; // [port, K3-4b, I]
+        self.listen_addresses.on_swarm_event(&event);
+        let external_addresses_changed = self.external_addresses.on_swarm_event(&event);
+        proof { assert(self.node_view() == b0.node_view()); } // [port, K3-4b] the address sets are not in the view
 
-        if let Some(addrs) = self.kbuckets.entry(&key).as_mut().and_then(|e| e.value()) {
-            // TODO: Ideally, the address should only be removed if the error can
-            // be classified as "permanent" but since `err` is currently a borrowed
-            // trait object without a `'static` bound, even downcasting for inspection
-            // of the error is not possible (and also not truly desirable or ergonomic).
-            // The error passed in should rather be a dedicated enum.
-            if addrs.remove(address).is_ok() {
-                crate::ports::kad::shims::tracing::debug!(
-                    peer=%peer_id,
-                    %address,
-                    "Address removed from peer due to error."
-                );
-            } else {
-                // Despite apparently having no reachable address (any longer),
-                // the peer is kept in the routing table with the last address to avoid
-                // (temporary) loss of network connectivity to "flush" the routing
-                // table. Once in, a peer is only removed from the routing table
-                // if it is the least recently connected peer, currently disconnected
-                // and is unreachable in the context of another peer pending insertion
-                // into the same bucket. This is handled transparently by the
-                // `KBucketsTable` and takes effect through `KBucketsTable::take_applied_pending`
-                // within `Behaviour::poll`.
-                crate::ports::kad::shims::tracing::debug!(
-                    peer=%peer_id,
-                    %address,
-                    "Last remaining address of peer is unreachable."
-                );
-            }
+        if self.auto_mode && external_addresses_changed {
+            self.determine_mode_from_external_addresses();
         }
 
-        for query in self.queries.iter_mut() {
-            if let Some(addrs) = query.peers.addresses.get_mut(&peer_id) {
-                addrs.retain(|a| a != address);
+        match event {
+            FromSwarm::ConnectionEstablished(connection_established) => {
+                self.on_connection_established(connection_established)
             }
+            FromSwarm::ConnectionClosed(connection_closed) => {
+                self.on_connection_closed(connection_closed)
+            }
+            FromSwarm::DialFailure(dial_failure) => self.on_dial_failure(dial_failure),
+            FromSwarm::AddressChange(address_change) => self.on_address_change(address_change),
+            // [port, K3-4b, T3] the arm's guard `if self.connected_peers.is_empty()` -> an `if` inside the arm (the
+            // remaining arm does nothing; a guard that calls a method of `self` loses the postcondition in this Verus)
+            FromSwarm::NewListenAddr(_) => {
+                if self.connected_peers.is_empty() {
+                    // A new listen addr was just discovered and we have no connected peers,
+                    // it can mean that our network interfaces were not up but they are now
+                    // so it might be a good idea to trigger a bootstrap.
+                    let ghost b1 = *self; // [port, K3-4b, I]
+                    self.bootstrap_status.trigger();
+                    proof { assert(self.node_view() == b1.node_view()); } // [port, K3-4b] the bootstrap is not in the view (KG22)
+                }
+            }
+            _ => {}
         }
     }
 
-    #[verifier::external] // [port, K2] not yet verified
+    /// [port, K3-4b, I] Restores the invariant after the pool changed query `qid` in its address book only (the
+    /// transport's, D9): nothing the spec sees changed. Ghost state only.
+    fn log_addresses(&mut self, Ghost(b0): Ghost<Self>, Ghost(qid): Ghost<QueryId>)
+        requires
+            b0.inv(),
+            *old(self) == (Behaviour { queries: old(self).queries, ..b0 }),
+            old(self).queries.spec_config() == b0.queries.spec_config(),
+            old(self).queries.spec_next_id() == b0.queries.spec_next_id(),
+            !b0.queries.pool().contains_key(qid) ==> old(self).queries.pool() == b0.queries.pool(),
+            b0.queries.pool().contains_key(qid) ==> old(self).queries.pool() == b0.queries.pool().insert(qid, old(self).queries.pool()[qid])
+                && old(self).queries.pool()[qid].peers.peer_iter == b0.queries.pool()[qid].peers.peer_iter
+                && old(self).queries.pool()[qid].info == b0.queries.pool()[qid].info
+                && old(self).queries.pool()[qid].id == b0.queries.pool()[qid].id,
+        ensures
+            self.inv(),
+            *self == *old(self),
+    {
+        proof {
+            let p0 = b0.queries;
+            let p1 = self.queries;
+            if p0.pool().contains_key(qid) {
+                reveal(query_inv);
+                p0.lemma_wf_ids();
+                QueryPool::lemma_views_frame(p1.pool()[qid], p0.pool()[qid]);
+                lemma_pool_updated(p0, p1, qid, b0.gqueries@, b0.gcfg@);
+                assert(query_view(p1.pool()[qid], b0.gqueries@[qid.idx()]) == query_view(p0.pool()[qid], b0.gqueries@[qid.idx()]));
+                reveal(query_inv);
+                assert(queries_view(p1, b0.gqueries@) =~= queries_view(p0, b0.gqueries@));
+            } else {
+                lemma_pool_same(p0, p1, b0.gqueries@, b0.gcfg@);
+            }
+            assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies p0.pool().contains_key(q)
+                && p1.pool()[q].spec_info() == p0.pool()[q].spec_info() && p1.pool()[q].emitted() == p0.pool()[q].emitted()
+                && shrinks(p0.pool()[q], p1.pool()[q]) by {
+                if q == qid { QueryPool::lemma_views_frame(p1.pool()[qid], p0.pool()[qid]); }
+            }
+            lemma_puts_frame(p0, p1, b0.gpending@, b0.gpending@, b0.gissued@);
+            lemma_waits(p0, p1, b0.gpending@, b0.gpending@);
+            lemma_announce_frame(p0, p1, self.local_peer_id);
+            lemma_providing_pool(p0, p1, self.store.providers_view(), b0.gid());
+            assert(self.node_view() == b0.node_view());
+        }
+    }
+
+    #[verifier::spinoff_prover] // [port, K3-4b] a separate solver
+    fn address_failed(&mut self, peer_id: PeerId, address: &Multiaddr)
+        requires old(self).inv(), // [port, K3-4b] contract
+        ensures self.inv(),
+    {
+        let key = kbucket::Key::from(peer_id);
+        self.catch_up(); // [port, K3-4b, I]
+        let ghost log0 = self.glog@;
+        let ghost t0 = self.kbuckets;
+        let ghost v0 = self.node_view();
+        let ghost man0 = self.gmanual@;
+        proof { reveal(table_inv); }
+
+        // [port, K3-4b, T3] `if let Some(addrs) = self.kbuckets.entry(&key).as_mut().and_then(|e| e.value())` -> a match on
+        // the entry, the body once for each kind of entry that has a value; the lookup's maintenance is logged
+        if let Some(e) = self.kbuckets.entry(&key) {
+            let ghost i = crate::protocol::Kademlia::types::bucket_of(t0.local_rank(), kbucket::key_rank(key));
+            let ghost mid = e.lent();
+            match e {
+                kbucket::Entry::Present(mut entry, _) => {
+                    let ghost b0 = *entry.0.bucket; // [port, K3-4b, I]
+                    let addrs = entry.value();
+                    // TODO: Ideally, the address should only be removed if the error can
+                    // be classified as "permanent" but since `err` is currently a borrowed
+                    // trait object without a `'static` bound, even downcasting for inspection
+                    // of the error is not possible (and also not truly desirable or ergonomic).
+                    // The error passed in should rather be a dedicated enum.
+                    if addrs.remove(address).is_ok() {
+                        crate::ports::kad::shims::tracing::debug!(
+                            peer=%peer_id,
+                            %address,
+                            "Address removed from peer due to error."
+                        );
+                    } else {
+                        // Despite apparently having no reachable address (any longer),
+                        // the peer is kept in the routing table with the last address to avoid
+                        // (temporary) loss of network connectivity to "flush" the routing
+                        // table. Once in, a peer is only removed from the routing table
+                        // if it is the least recently connected peer, currently disconnected
+                        // and is unreachable in the context of another peer pending insertion
+                        // into the same bucket. This is handled transparently by the
+                        // `KBucketsTable` and takes effect through `KBucketsTable::take_applied_pending`
+                        // within `Behaviour::poll`.
+                        crate::ports::kad::shims::tracing::debug!(
+                            peer=%peer_id,
+                            %address,
+                            "Last remaining address of peer is unreachable."
+                        );
+                    }
+                    proof { entry.0.bucket.lemma_keeps_keys(&b0); }
+                }
+                kbucket::Entry::Pending(mut entry, _) => {
+                    let ghost b0 = *entry.0.bucket; // [port, K3-4b, I]
+                    let addrs = entry.value();
+                    if addrs.remove(address).is_ok() {
+                        crate::ports::kad::shims::tracing::debug!(
+                            peer=%peer_id,
+                            %address,
+                            "Address removed from peer due to error."
+                        );
+                    } else {
+                        crate::ports::kad::shims::tracing::debug!(
+                            peer=%peer_id,
+                            %address,
+                            "Last remaining address of peer is unreachable."
+                        );
+                    }
+                    proof { entry.0.bucket.lemma_keeps_keys(&b0); }
+                }
+                kbucket::Entry::Absent(..) => {}
+            }
+            let ghost fin = self.kbuckets.bucket_view(i as int);
+            proof {
+                reveal(table_inv);
+                crate::ports::kad::table_log::lemma_with_bucket(gl::replay(self.gid(), log0), i, mid.view_b());
+                assert(kbucket::placed(fin, self.gid(), i));
+            }
+            self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                Ghost(fin), Ghost(man0), Ghost(snode::Step::RemoveEntry { peer: kbucket::key_rank(key) }));
+        }
+
+        // [port, K3-4b, T3] `for query in self.queries.iter_mut()` -> a loop over the pool's identifiers with `get_mut`
+        let ids = self.queries.ids_k3();
+        let mut k: usize = 0;
+        while k < ids.len()
+            invariant self.inv(), 0 <= k <= ids@.len(),
+            decreases ids@.len() - k,
+        {
+            let ghost bk = *self; // [port, K3-4b, I]
+            if let Some(query) = self.queries.get_mut(&ids[k]) {
+                if let Some(addrs) = query.peers.addresses.get_mut(&peer_id) {
+                    retain_ne_k3(addrs, address); // [port, K3-4b, T9-call] `addrs.retain(|a| a != address)`
+                }
+            }
+            self.log_addresses(Ghost(bk), Ghost(ids@[k as int])); // [port, K3-4b, I]
+            k += 1;
+        }
+    }
+
+    #[verifier::spinoff_prover] // [port, K3-4b] a separate solver
     fn on_connection_established(
         &mut self,
-        ConnectionEstablished {
+        ev: ConnectionEstablished,
+    )
+        requires old(self).inv(), // [port, K3-4b] contract
+        ensures self.inv(),
+    {
+        // [port, K3-4b, T3] the parameter's pattern -> a `let` (Verus takes plain identifiers as parameters)
+        let ConnectionEstablished {
             peer_id,
             failed_addresses,
             other_established,
             ..
-        }: ConnectionEstablished,
-    ) {
-        for addr in failed_addresses {
+        } = ev;
+        // [port, K3-4b, T3] `for addr in failed_addresses` -> an index loop
+        let mut j: usize = 0;
+        while j < failed_addresses.len()
+            invariant self.inv(), 0 <= j <= failed_addresses@.len(),
+            decreases failed_addresses@.len() - j,
+        {
+            let addr = &failed_addresses[j];
             self.address_failed(peer_id, addr);
+            j += 1;
         }
 
         // Peer's first connection.
@@ -7169,48 +7355,106 @@ where
         }
     }
 
-    #[verifier::external] // [port, K2] not yet verified
+    #[verifier::spinoff_prover] // [port, K3-4b] a separate solver
     fn on_address_change(
         &mut self,
-        AddressChange {
+        ev: AddressChange,
+    )
+        requires old(self).inv(), // [port, K3-4b] contract
+        ensures self.inv(),
+    {
+        // [port, K3-4b, T3] the parameter's pattern -> a `let` (Verus takes plain identifiers as parameters)
+        let AddressChange {
             peer_id: peer,
             old,
             new,
             ..
-        }: AddressChange,
-    ) {
+        } = ev;
         let (old, new) = (old.get_remote_address(), new.get_remote_address());
 
+        let key = kbucket::Key::from(peer); // [port, K3-4b, I] the entry's key, bound for the log
+        self.catch_up(); // [port, K3-4b, I]
+        let ghost log0 = self.glog@;
+        let ghost t0 = self.kbuckets;
+        let ghost v0 = self.node_view();
+        let ghost man0 = self.gmanual@;
+        proof { reveal(table_inv); }
         // Update routing table.
-        if let Some(addrs) = self
-            .kbuckets
-            .entry(&kbucket::Key::from(peer))
-            .as_mut()
-            .and_then(|e| e.value())
-        {
-            if addrs.replace(old, new) {
+        // [port, K3-4b, T3] `if let Some(addrs) = self.kbuckets.entry(&kbucket::Key::from(peer)).as_mut().and_then(|e|
+        // e.value()) { .. } else { .. }` -> a match on the entry, the body once for each kind of entry that has a value
+        match self.kbuckets.entry(&key) {
+            Some(e) => {
+                let ghost i = crate::protocol::Kademlia::types::bucket_of(t0.local_rank(), kbucket::key_rank(key));
+                let ghost mid = e.lent();
+                match e {
+                    kbucket::Entry::Present(mut entry, _) => {
+                        let ghost b0 = *entry.0.bucket; // [port, K3-4b, I]
+                        let addrs = entry.value();
+                        if addrs.replace(old, new) {
+                            crate::ports::kad::shims::tracing::debug!(
+                                %peer,
+                                old_address=%old,
+                                new_address=%new,
+                                "Old address replaced with new address for peer."
+                            );
+                        } else {
+                            crate::ports::kad::shims::tracing::debug!(
+                                %peer,
+                                old_address=%old,
+                                new_address=%new,
+                                "Old address not replaced with new address for peer as old address wasn't present.",
+                            );
+                        }
+                        proof { entry.0.bucket.lemma_keeps_keys(&b0); }
+                    }
+                    kbucket::Entry::Pending(mut entry, _) => {
+                        let ghost b0 = *entry.0.bucket; // [port, K3-4b, I]
+                        let addrs = entry.value();
+                        if addrs.replace(old, new) {
+                            crate::ports::kad::shims::tracing::debug!(
+                                %peer,
+                                old_address=%old,
+                                new_address=%new,
+                                "Old address replaced with new address for peer."
+                            );
+                        } else {
+                            crate::ports::kad::shims::tracing::debug!(
+                                %peer,
+                                old_address=%old,
+                                new_address=%new,
+                                "Old address not replaced with new address for peer as old address wasn't present.",
+                            );
+                        }
+                        proof { entry.0.bucket.lemma_keeps_keys(&b0); }
+                    }
+                    kbucket::Entry::Absent(..) => {
+                        crate::ports::kad::shims::tracing::debug!(
+                            %peer,
+                            old_address=%old,
+                            new_address=%new,
+                            "Old address not replaced with new address for peer as peer is not present in the \
+                             routing table."
+                        );
+                    }
+                }
+                let ghost fin = self.kbuckets.bucket_view(i as int);
+                proof {
+                    reveal(table_inv);
+                    crate::ports::kad::table_log::lemma_with_bucket(gl::replay(self.gid(), log0), i, mid.view_b());
+                    assert(kbucket::placed(fin, self.gid(), i));
+                }
+                self.log_lookup(Ghost(log0), Ghost(t0), Ghost(v0), Ghost(i), Ghost(mid.view_b()), Ghost(mid.spec_gnow()),
+                    Ghost(fin), Ghost(man0), Ghost(snode::Step::RemoveEntry { peer: kbucket::key_rank(key) }));
+            }
+            None => {
                 crate::ports::kad::shims::tracing::debug!(
                     %peer,
                     old_address=%old,
                     new_address=%new,
-                    "Old address replaced with new address for peer."
-                );
-            } else {
-                crate::ports::kad::shims::tracing::debug!(
-                    %peer,
-                    old_address=%old,
-                    new_address=%new,
-                    "Old address not replaced with new address for peer as old address wasn't present.",
+                    "Old address not replaced with new address for peer as peer is not present in the \
+                     routing table."
                 );
             }
-        } else {
-            crate::ports::kad::shims::tracing::debug!(
-                %peer,
-                old_address=%old,
-                new_address=%new,
-                "Old address not replaced with new address for peer as peer is not present in the \
-                 routing table."
-            );
         }
 
         // Update query address cache.
@@ -7227,19 +7471,32 @@ where
         // addresses of a peer in all currently ongoing queries might have a
         // large performance impact. If so, the code below might be worth
         // revisiting.
-        for query in self.queries.iter_mut() {
-            if let Some(addrs) = query.peers.addresses.get_mut(&peer) {
-                for addr in addrs.iter_mut() {
-                    if addr == old {
-                        *addr = new.clone();
-                    }
+        // [port, K3-4b, T3] `for query in self.queries.iter_mut()` -> a loop over the pool's identifiers with `get_mut`
+        let ids = self.queries.ids_k3();
+        let mut k: usize = 0;
+        while k < ids.len()
+            invariant self.inv(), 0 <= k <= ids@.len(),
+            decreases ids@.len() - k,
+        {
+            let ghost bk = *self; // [port, K3-4b, I]
+            if let Some(query) = self.queries.get_mut(&ids[k]) {
+                if let Some(addrs) = query.peers.addresses.get_mut(&peer) {
+                    // [port, K3-4b, T9-call] `for addr in addrs.iter_mut() { if addr == old { *addr = new.clone(); } }`
+                    replace_eq_k3(addrs, old, new);
                 }
             }
+            self.log_addresses(Ghost(bk), Ghost(ids@[k as int])); // [port, K3-4b, I]
+            k += 1;
         }
     }
 
-    #[verifier::external] // [port, K2] not yet verified
-    fn on_dial_failure(&mut self, DialFailure { peer_id, error, .. }: DialFailure) {
+    #[verifier::spinoff_prover] // [port, K3-4b] a separate solver
+    fn on_dial_failure(&mut self, ev: DialFailure)
+        requires old(self).inv(), // [port, K3-4b] contract
+        ensures self.inv(),
+    {
+        // [port, K3-4b, T3] the parameter's pattern -> a `let` (Verus takes plain identifiers as parameters)
+        let DialFailure { peer_id, error, .. } = ev;
         let Some(peer_id) = peer_id else { return };
 
         match error {
@@ -7250,13 +7507,33 @@ where
             | DialError::Transport(_)
             | DialError::NoAddresses => {
                 if let DialError::Transport(addresses) = error {
-                    for (addr, _) in addresses {
-                        self.address_failed(peer_id, addr)
+                    // [port, K3-4b, T3] `for (addr, _) in addresses` -> an index loop
+                    let mut j: usize = 0;
+                    while j < addresses.len()
+                        invariant self.inv(), 0 <= j <= addresses@.len(),
+                        decreases addresses@.len() - j,
+                    {
+                        let (addr, _) = &addresses[j];
+                        self.address_failed(peer_id, addr);
+                        j += 1;
                     }
                 }
 
-                for query in self.queries.iter_mut() {
-                    query.on_failure(&peer_id);
+                // [port, K3-4b, T3] `for query in self.queries.iter_mut()` -> a loop over the pool's identifiers with `get_mut`;
+                // each lookup that waited for the peer logs `RequestFailed` (`log_request_failed` with `conn`)
+                let ids = self.queries.ids_k3();
+                let mut k: usize = 0;
+                while k < ids.len()
+                    invariant self.inv(), 0 <= k <= ids@.len(),
+                    decreases ids@.len() - k,
+                {
+                    let ghost bk = *self; // [port, K3-4b, I]
+                    proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); self.queries.lemma_wf_ids(); }
+                    if let Some(query) = self.queries.get_mut(&ids[k]) {
+                        query.on_failure(&peer_id);
+                    }
+                    self.log_request_failed(Ghost(bk), Ghost(ids@[k as int]), Ghost(peer_id), Ghost(true)); // [port, K3-4b, I]
+                    k += 1;
                 }
             }
             DialError::DialPeerConditionFalse(
@@ -7268,26 +7545,47 @@ where
                 // failure to the queries.
             }
             DialError::DialPeerConditionFalse(dial_opts::PeerCondition::Always) => {
-                unreachable!("DialPeerCondition::Always can not trigger DialPeerConditionFalse.");
+                // [port, K3-4b, KG2] the behaviour dials only with the default condition (`DisconnectedAndNotDialing`)
+                proof { crate::ports::kad::transport::axiom_dial_condition(error); }
+                // [port, K3-4b, T9-call] `unreachable!(..)` -> `abort`
+                crate::ports::kad::shims::std_specs::abort("DialPeerCondition::Always can not trigger DialPeerConditionFalse.");
             }
         }
     }
 
-    #[verifier::external] // [port, K2] not yet verified
+    #[verifier::spinoff_prover] // [port, K3-4b] a separate solver
     fn on_connection_closed(
         &mut self,
-        ConnectionClosed {
+        ev: ConnectionClosed,
+    )
+        requires old(self).inv(), // [port, K3-4b] contract
+        ensures self.inv(),
+    {
+        // [port, K3-4b, T3] the parameter's pattern -> a `let` (Verus takes plain identifiers as parameters)
+        let ConnectionClosed {
             peer_id,
             remaining_established,
             connection_id,
             ..
-        }: ConnectionClosed,
-    ) {
+        } = ev;
         self.connections.remove(&connection_id);
 
         if remaining_established == 0 {
-            for query in self.queries.iter_mut() {
-                query.on_failure(&peer_id);
+            // [port, K3-4b, T3] `for query in self.queries.iter_mut()` -> a loop over the pool's identifiers with `get_mut`;
+            // each lookup that waited for the peer logs `RequestFailed` (`log_request_failed` with `conn`)
+            let ids = self.queries.ids_k3();
+            let mut k: usize = 0;
+            while k < ids.len()
+                invariant self.inv(), 0 <= k <= ids@.len(),
+                decreases ids@.len() - k,
+            {
+                let ghost bk = *self; // [port, K3-4b, I]
+                proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); self.queries.lemma_wf_ids(); }
+                if let Some(query) = self.queries.get_mut(&ids[k]) {
+                    query.on_failure(&peer_id);
+                }
+                self.log_request_failed(Ghost(bk), Ghost(ids@[k as int]), Ghost(peer_id), Ghost(true)); // [port, K3-4b, I]
+                k += 1;
             }
             self.connection_updated(peer_id, None, NodeStatus::Disconnected);
             self.connected_peers.remove(&peer_id);
@@ -7431,30 +7729,7 @@ where
         self.poll_k3(cx) // [port, K3, T13-shell] the body is `poll_k3`, in `verus!`
     }
     fn on_swarm_event(&mut self, event: FromSwarm) {
-        self.listen_addresses.on_swarm_event(&event);
-        let external_addresses_changed = self.external_addresses.on_swarm_event(&event);
-
-        if self.auto_mode && external_addresses_changed {
-            self.determine_mode_from_external_addresses();
-        }
-
-        match event {
-            FromSwarm::ConnectionEstablished(connection_established) => {
-                self.on_connection_established(connection_established)
-            }
-            FromSwarm::ConnectionClosed(connection_closed) => {
-                self.on_connection_closed(connection_closed)
-            }
-            FromSwarm::DialFailure(dial_failure) => self.on_dial_failure(dial_failure),
-            FromSwarm::AddressChange(address_change) => self.on_address_change(address_change),
-            FromSwarm::NewListenAddr(_) if self.connected_peers.is_empty() => {
-                // A new listen addr was just discovered and we have no connected peers,
-                // it can mean that our network interfaces were not up but they are now
-                // so it might be a good idea to trigger a bootstrap.
-                self.bootstrap_status.trigger();
-            }
-            _ => {}
-        }
+        self.on_swarm_event_k3(event) // [port, K3-4b, T13-shell] the body is `on_swarm_event_k3`, in `verus!`
     }
 }
 

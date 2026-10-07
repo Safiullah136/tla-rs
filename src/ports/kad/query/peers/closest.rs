@@ -919,6 +919,7 @@ impl ClosestPeersIter {
         ensures
             self.wf(),
             // [port, K3] contract: a peer waited for (or timed out) fails; otherwise nothing changes
+            r ==> !old(self).spec_finished(), // [port, K3-4b]
             r ==> old(self).cands().contains_key(peer_rank(*peer))
                 && (old(self).cands()[peer_rank(*peer)] == spec::Cand::Waiting
                     || old(self).cands()[peer_rank(*peer)] == spec::Cand::Unresponsive)

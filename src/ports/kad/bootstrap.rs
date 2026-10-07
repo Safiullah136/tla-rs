@@ -63,10 +63,13 @@ impl Status {
 }
 } // verus! [port, K2]
 
+verus! { // [port, K3-4b] the `NewListenAddr` arm of the verified `on_swarm_event_k3` calls it
 impl Status {
-
     /// Trigger a bootstrap now or after the configured `automatic_throttle` if configured.
-    pub(crate) fn trigger(&mut self) {
+    #[verifier::external_body] // [port, K3-4b] trusted for what it states: a disabled bootstrap stays disabled
+    pub(crate) fn trigger(&mut self)
+        ensures old(self).disabled() ==> self.disabled(),
+    {
         // Registering `self.throttle_timer` means scheduling a bootstrap.
         // A bootstrap will be triggered when `self.throttle_timer` finishes.
         // A `throttle_timer` is useful to not trigger a batch of bootstraps when a
@@ -82,6 +85,10 @@ impl Status {
             waker.wake()
         }
     }
+}
+} // verus! [port, K3-4b]
+
+impl Status {
 
     pub(crate) fn reset_timers(&mut self) {
         // Canceling the `throttle_timer` if any and resetting the `delay` if any.

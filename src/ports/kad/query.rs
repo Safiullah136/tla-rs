@@ -128,9 +128,10 @@ impl QueryPool {
     }
 
     /// [port, K3] A field other than the iterator, the info and the identifier changes none of the views (the requests
-    /// parked for a dial, `pending_rpcs`, and the statistics).
+    /// parked for a dial, `pending_rpcs`, the statistics, and [K3-4b] the address book).
     pub(crate) proof fn lemma_views_frame(a: Query, b: Query)
-        requires a.peers == b.peers, a.info == b.info, a.id == b.id,
+        requires a.peers.peer_iter == b.peers.peer_iter, a.info == b.info, a.id == b.id, // [port, K3-4b] the address book too
+
         ensures a.wf() == b.wf(), a.cands() == b.cands(), a.keeps(&b), a.spec_finished() == b.spec_finished(),
             a.looks_up() == b.looks_up(), a.members() == b.members(),
             a.emitted() == b.emitted(), // [port, K3-5]
@@ -444,6 +445,14 @@ impl QueryPool {
             r is None ==> !self.pool().contains_key(*id),
     {
         self.queries.get(id)
+    }
+
+    /// [port, K3-4b, T3] The pool's identifiers: the behaviour's `for query in self.queries.iter_mut()` becomes a loop
+    /// over them with `get_mut` (as in `poll`).
+    pub(crate) fn ids_k3(&self) -> (r: Vec<QueryId>)
+        ensures r@.to_set() == self.pool().dom(), r@.no_duplicates(),
+    {
+        crate::ports::kad::shims::std_specs::hash_keys(&self.queries)
     }
 
     /// Returns a mutablereference to a query with the given ID, if it is in the pool.
@@ -938,6 +947,7 @@ impl Query {
                         || old(self).cands()[peer_rank(*peer)] == spec::Cand::Unresponsive)
                     && self.cands() == old(self).cands().insert(peer_rank(*peer), spec::Cand::Failed)),
             self.emitted() == old(self).emitted(), // [port, K3-5]
+            self.cands() != old(self).cands() ==> !old(self).spec_finished(), // [port, K3-4b] a finished query stays
     {
         let updated = match &mut self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => iter.on_failure(peer),

@@ -149,10 +149,14 @@ pub enum ConnectedPoint {
     Listener { local_addr: Multiaddr, send_back_addr: Multiaddr },
 }
 } // verus!
+verus! { // [K3-4b] read by the verified `on_address_change`
 impl ConnectedPoint {
     pub fn get_remote_address(&self) -> &Multiaddr {
         match self { ConnectedPoint::Dialer { address, .. } => address, ConnectedPoint::Listener { send_back_addr, .. } => send_back_addr }
     }
+}
+} // verus! [K3-4b]
+impl ConnectedPoint {
     pub fn is_dialer(&self) -> bool { matches!(self, ConnectedPoint::Dialer { .. }) }
     pub fn is_listener(&self) -> bool { matches!(self, ConnectedPoint::Listener { .. }) }
 }

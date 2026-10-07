@@ -214,7 +214,7 @@ maintenance jobs, record filtering as a nondeterministic application choice.
 | # | Type | Issue | Resolution |
 |---|---|---|---|
 | KG1 | trusted | `PeerId` and record keys enter the spec through SHA-256; distinct identities have distinct keys | hash injectivity is assumed, as the first cut does |
-| KG2 | transport contract | a request stream carries at most one response, and the response reaches the request that opened the stream; the `Swarm` authenticates the source | the handler's substream bookkeeping and libp2p's security layer are mechanisms under a written contract |
+| KG2 | transport contract | a request stream carries at most one response, and the response reaches the request that opened the stream; the `Swarm` authenticates the source; [K3-4b] the swarm never refuses a dial whose condition is `Always` (`axiom_dial_condition`), the behaviour dialing with the default condition | the handler's substream bookkeeping and libp2p's security layer are mechanisms under a written contract |
 | KG3 | trusted | `Instant` is monotonic and every node reads the global clock of the model | clock skew is outside the spec |
 | KG4 | environment | record filtering, `Validator`-style selection, the application's own PUTs and removals | nondeterministic choices of the spec |
 | KG5 | trusted | `RecordStore` implementations other than `MemoryStore` | a trait contract, as raft-rs's `Storage` |

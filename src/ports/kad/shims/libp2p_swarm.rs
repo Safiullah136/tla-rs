@@ -54,11 +54,13 @@ impl super::futures::AsyncRead for Stream {}
 impl super::futures::AsyncWrite for Stream {}
 impl Unpin for Stream {}
 
+verus! {
+/// [K3-4b] Opaque to the verifier.
+#[verifier::external_body]
 #[derive(Debug)]
 pub struct ConnectionDenied { inner: Box<dyn std::error::Error + Send + Sync + 'static> }
-impl ConnectionDenied {
-    pub fn new(cause: impl Into<Box<dyn std::error::Error + Send + Sync + 'static>>) -> Self { ConnectionDenied { inner: cause.into() } }
-}
+/// [K3-4b] Opaque to the verifier.
+#[verifier::external_body]
 #[derive(Debug)]
 pub struct ConnectionError { _private: () }
 #[derive(Debug)]
@@ -74,13 +76,17 @@ pub enum DialError {
     Denied { cause: ConnectionDenied },
     Transport(Vec<(Multiaddr, TransportError<std::io::Error>)>),
 }
+} // verus! [K3-4b] the dial errors the behaviour matches on
+impl ConnectionDenied {
+    pub fn new(cause: impl Into<Box<dyn std::error::Error + Send + Sync + 'static>>) -> Self { ConnectionDenied { inner: cause.into() } }
+}
 
 pub mod dial_opts {
     use super::{Multiaddr, PeerId};
     use vstd::prelude::*;
+    verus! {
     #[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
     pub enum PeerCondition { Disconnected, NotDialing, #[default] DisconnectedAndNotDialing, Always }
-    verus! {
     /// [K2] Opaque to the verifier.
     #[verifier::external_body]
     #[derive(Debug)]
@@ -185,6 +191,7 @@ pub mod behaviour {
     pub use super::{FromSwarm, ConnectionEstablished, ConnectionClosed, AddressChange, DialFailure};
 }
 
+verus! { // [K3-4b] the swarm's events, which the behaviour's verified `on_swarm_event_k3` takes
 #[derive(Debug, Clone, Copy)]
 pub enum FromSwarm<'a> {
     ConnectionEstablished(ConnectionEstablished<'a>),
@@ -218,9 +225,11 @@ pub struct NewListener { pub listener_id: ListenerId }
 pub struct NewListenAddr<'a> { pub listener_id: ListenerId, pub addr: &'a Multiaddr }
 #[derive(Debug, Clone, Copy)]
 pub struct ExpiredListenAddr<'a> { pub listener_id: ListenerId, pub addr: &'a Multiaddr }
-#[derive(Debug, Clone, Copy)]
+/// [K3-4b] Opaque to the verifier (`Clone`, `Copy`, `Debug` are written out below the block).
+#[verifier::external_body]
 pub struct ListenerError<'a> { pub listener_id: ListenerId, pub err: &'a (dyn std::error::Error + 'static) }
-#[derive(Debug, Clone, Copy)]
+/// [K3-4b] Opaque to the verifier (`Clone`, `Copy`, `Debug` are written out below the block).
+#[verifier::external_body]
 pub struct ListenerClosed<'a> { pub listener_id: ListenerId, pub reason: Result<(), &'a std::io::Error> }
 #[derive(Debug, Clone, Copy)]
 pub struct NewExternalAddrCandidate<'a> { pub addr: &'a Multiaddr }
@@ -231,7 +240,6 @@ pub struct ExternalAddrExpired<'a> { pub addr: &'a Multiaddr }
 #[derive(Debug, Clone, Copy)]
 pub struct NewExternalAddrOfPeer<'a> { pub peer_id: PeerId, pub addr: &'a Multiaddr }
 
-verus! {
 /// [K3, T9-call] `addrs.iter().cloned().collect()`: the node's external addresses, as a vector.
 #[verifier::external_body]
 pub fn external_addrs_k3(addrs: &ExternalAddresses) -> Vec<Multiaddr> {
@@ -244,12 +252,35 @@ pub fn external_addrs_k3(addrs: &ExternalAddresses) -> Vec<Multiaddr> {
 pub fn listen_external_addrs_k3(listen: &ListenAddresses, external: &ExternalAddresses) -> Vec<Multiaddr> {
     listen.iter().chain(external.iter()).cloned().collect::<Vec<_>>()
 }
-} // verus!
+} // verus! [K3-4b]
+impl<'a> Clone for ListenerError<'a> { fn clone(&self) -> Self { *self } }
+impl<'a> Copy for ListenerError<'a> {}
+impl<'a> std::fmt::Debug for ListenerError<'a> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ListenerError").field("listener_id", &self.listener_id).field("err", &self.err).finish()
+    }
+}
+impl<'a> Clone for ListenerClosed<'a> { fn clone(&self) -> Self { *self } }
+impl<'a> Copy for ListenerClosed<'a> {}
+impl<'a> std::fmt::Debug for ListenerClosed<'a> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ListenerClosed").field("listener_id", &self.listener_id).field("reason", &self.reason).finish()
+    }
+}
 
 /// The node's confirmed external addresses, newest first (the crate's `ExternalAddresses`).
 impl ExternalAddresses {
     pub fn iter(&self) -> std::slice::Iter<'_, Multiaddr> { self.addresses.iter() }
     pub fn as_slice(&self) -> &[Multiaddr] { &self.addresses }
+}
+/// The node's listen addresses (the crate's `ListenAddresses`).
+impl ListenAddresses {
+    pub fn iter(&self) -> std::collections::hash_set::Iter<'_, Multiaddr> { self.addresses.iter() }
+}
+
+verus! {
+impl ExternalAddresses {
+    #[verifier::external_body] // [K3-4b] the address set's own update
     pub fn on_swarm_event(&mut self, event: &FromSwarm) -> bool {
         match event {
             FromSwarm::ExternalAddrConfirmed(ExternalAddrConfirmed { addr }) => {
@@ -273,9 +304,8 @@ impl ExternalAddresses {
         }
     }
 }
-/// The node's listen addresses (the crate's `ListenAddresses`).
 impl ListenAddresses {
-    pub fn iter(&self) -> std::collections::hash_set::Iter<'_, Multiaddr> { self.addresses.iter() }
+    #[verifier::external_body] // [K3-4b] the address set's own update
     pub fn on_swarm_event(&mut self, event: &FromSwarm) -> bool {
         match event {
             FromSwarm::NewListenAddr(NewListenAddr { addr, .. }) => self.addresses.insert((*addr).clone()),
@@ -284,6 +314,7 @@ impl ListenAddresses {
         }
     }
 }
+} // verus! [K3-4b]
 
 // ---------------------------------------------------------------- the connection-handler side
 

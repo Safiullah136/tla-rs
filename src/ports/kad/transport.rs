@@ -90,6 +90,14 @@ pub proof fn axiom_reply_encoded_after(pkt: spec::Packet, now: Instant)
     ensures time_of(now) <= reply_encoded_at(pkt),
 { admit(); }
 
+/// [K3-4b] Trusted (KG2): the swarm reports `DialPeerConditionFalse` only with the condition of a dial it refused; the
+/// behaviour dials with the default condition (`DisconnectedAndNotDialing`, `poll`), and a condition of `Always` is
+/// never refused, so the code's `unreachable!` arm is not reached.
+pub proof fn axiom_dial_condition(error: &crate::ports::kad::shims::libp2p_swarm::DialError)
+    ensures !(*error matches crate::ports::kad::shims::libp2p_swarm::DialError::DialPeerConditionFalse(
+        crate::ports::kad::shims::libp2p_swarm::dial_opts::PeerCondition::Always)),
+{ admit(); }
+
 /// [K3-5] Trusted (KG2): an outcome the handler reports for query `m` from `source` (a response, or a `QueryError`)
 /// concerns a request the node issued to `source` for `m` (the handler tags every outbound stream with the query's
 /// identifier) that has had no outcome before (a stream yields one): while `m`'s step is the one the request was
