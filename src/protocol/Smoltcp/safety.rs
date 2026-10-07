@@ -520,5 +520,55 @@ pub open spec fn process_spec_last_ack_socket(s: Socket, seg: Segment) -> Socket
     }
 }
 
+/// (tcp.rs:2040-2071) `(SynSent, Syn)`: simultaneous open. The peer's SYN
+/// supplies the receive stream base (IRS+1), our send window anchor becomes
+/// the peer's SYN, and the state flips to ESTABLISHED (SYN|ACK case) or
+/// SYN-RECEIVED (simultaneous-open SYN case). `snd_nxt` advances one slot
+/// for our (already-sent) SYN.
+pub open spec fn process_spec_synsent_syn_socket(s: Socket, seg: Segment) -> Socket {
+    Socket {
+        rcv_irs: Some(mod_space(seg.seq as int + 1)),
+        snd_nxt: mod_space(s.snd_iss as int + 1),
+        rcv_adv_anchor: Some(seg.seq),
+        rcv_adv_win: 0nat,
+        state: if seg.ack.is_some() { TcpState::Established }
+            else { TcpState::SynReceived },
+        ..s
+    }
+}
+
+pub proof fn step_synsent_syn_ok(s: Socket, seg: Segment, peer: Seq<u8>)
+    requires
+        rx_unread(s) <= s.rcv_capacity,
+        allocated_contiguous(s),
+        owned_octets(s, peer),
+        fin_shape(s, peer),
+        phase_locked(s),
+        s.state == TcpState::SynSent,
+        s.rx_len == 0,
+        s.rcv_read == 0,
+        s.rcv_end == 0,
+        s.rcv_fin == false,
+        s.rcv_holes == 0,
+        s.rcv_data.dom().is_empty(),
+        s.snd_fin_queued == false,
+        s.snd_una == s.snd_iss,
+        s.rcv_capacity >= 0,
+    ensures
+        sock_ok(process_spec_synsent_syn_socket(s, seg), peer),
+{
+    let s1 = process_spec_synsent_syn_socket(s, seg);
+    // rcv fields stay empty (fresh stream base); snd_* move but only *in
+    // phase*: snd_una unchanged, snd_nxt = iss+1 — behind the dial.
+    assert(s1.rcv_data == s.rcv_data);
+    assert(s1.rx_len == 0);
+    assert(s1.rcv_end == 0);
+    assert(s1.rcv_fin == false);
+    assert(s1.rcv_holes == 0);
+    assert(allocated_contiguous(s1));
+    assert(owned_octets(s1, peer));
+    assert(fin_shape(s1, peer));
+    assert(phase_locked(s1));
+}
 
 } // verus!
