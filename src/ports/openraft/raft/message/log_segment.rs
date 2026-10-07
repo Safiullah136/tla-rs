@@ -55,39 +55,39 @@ where <C as crate::ports::openraft::RaftTypeConfig>::Entry: fmt::Display
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use super::*;
-    use crate::ports::openraft::engine::testing::UTConfig;
     use crate::ports::openraft::engine::testing::log_id;
-    use crate::ports::openraft::testing::blank_ent;
+    use crate::ports::openraft::engine::testing::blank_ent;
 
-    type Seg = LogSegment<UTConfig>;
+    type Seg = LogSegment;
 
     #[test]
     fn test_last_empty_no_prev() {
         let seg = Seg::new(None, vec![]);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(None, seg.last());
+        assert_eq!(None, seg.last());
     }
 
     #[test]
     fn test_last_empty_with_prev() {
         let seg = Seg::new(Some(log_id(1, 1, 5)), vec![]);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(log_id(1, 1, 5)), seg.last());
+        assert_eq!(Some(log_id(1, 1, 5)), seg.last());
     }
 
     #[test]
     fn test_last_with_entries() {
         let seg = Seg::new(Some(log_id(1, 1, 5)), vec![
-            blank_ent::<UTConfig>(2, 1, 6),
-            blank_ent::<UTConfig>(2, 1, 7),
+            blank_ent(2, 1, 6),
+            blank_ent(2, 1, 7),
         ]);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(log_id(2, 1, 7)), seg.last());
+        assert_eq!(Some(log_id(2, 1, 7)), seg.last());
     }
 
     #[test]
     fn test_display() {
-        let seg = Seg::new(Some(log_id(1, 1, 5)), vec![blank_ent::<UTConfig>(2, 1, 6)]);
-        crate::ports::openraft::shims::verus_glue::assert_eq!("prev:T1-N1.5, entries:[T2-N1.6:blank]", seg.to_string());
+        let seg = Seg::new(Some(log_id(1, 1, 5)), vec![blank_ent(2, 1, 6)]);
+        assert_eq!("prev:T1-N1.5, entries:[T2-N1.6:blank]", seg.to_string());
     }
 }
 

@@ -102,6 +102,7 @@ where
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use super::VecProgressEntry;
 
@@ -109,13 +110,13 @@ mod tests {
     fn test_tuple_entry() {
         let mut entry = (3u64, 7u64);
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(&3, entry.id());
-        crate::ports::openraft::shims::verus_glue::assert_eq!(&7, entry.progress());
-        crate::ports::openraft::shims::verus_glue::assert_eq!((&3, &7), entry.id_progress());
-        crate::ports::openraft::shims::verus_glue::assert_eq!((3, 7), entry.id_progress_owned());
+        assert_eq!(&3, entry.id());
+        assert_eq!(&7, entry.progress());
+        assert_eq!((&3, &7), entry.id_progress());
+        assert_eq!((3, 7), entry.id_progress_owned());
 
         *entry.progress_mut() = 9;
-        crate::ports::openraft::shims::verus_glue::assert_eq!((3, 9), entry);
+        assert_eq!((3, 9), entry);
     }
 }
 

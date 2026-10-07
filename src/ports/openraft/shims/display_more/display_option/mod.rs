@@ -92,6 +92,7 @@ where T: fmt::Debug
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use super::*;
 

@@ -4,6 +4,7 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
+use crate::ports::openraft::type_config_impl::C;
 use std::future::Future;
 use std::io;
 use std::time::Duration;
@@ -201,11 +202,12 @@ pub trait TypeConfigExt: RaftTypeConfig {
 
 impl<T> TypeConfigExt for T where T: RaftTypeConfig {}
 
-#[cfg(test)]
+#[cfg(any())]   // [O6] upstream test not run in the port: needs the tokio runtime (`run`, `spawn`, channels)
 mod tests {
+    use crate::ports::openraft::type_config_impl::C;
 
     use crate::ports::openraft::shims::futures_util::StreamExt;
-    use openraft_rt_tokio::TokioRuntime;
+    use crate::ports::openraft::shims::host_runtime::HostRuntime as TokioRuntime;
 
     use crate::ports::openraft::OptionalSend;
     use crate::ports::openraft::RaftTypeConfig;
@@ -213,16 +215,16 @@ mod tests {
     use crate::ports::openraft::type_config::TypeConfigExt;
 
     #[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Ord, PartialOrd)]
-    pub(crate) struct UTConfig {}
+    pub(crate) struct C {}
 
-    impl RaftTypeConfig for UTConfig {
+    impl RaftTypeConfig for C {
         type D = u64;
         type R = ();
         type NodeId = u64;
         type Node = ();
         type Term = u64;
         type LeaderId = crate::ports::openraft::impls::leader_id_adv::LeaderId<u64, u64>;
-        type Vote = crate::ports::openraft::impls::Vote<Self::LeaderId>;
+        type Vote = crate::ports::openraft::Vote<Self::LeaderId>;
         type Payload = crate::ports::openraft::EntryPayload<Self::D, Self::NodeId, Self::Node>;
         type Entry = crate::ports::openraft::Entry<<Self::LeaderId as crate::ports::openraft::vote::RaftLeaderId>::Committed, Self::Payload>;
         type AsyncRuntime = TokioRuntime;
@@ -237,9 +239,9 @@ mod tests {
 
     #[test]
     fn test_mpsc_to_stream() {
-        UTConfig::run(async {
-            let (tx, rx) = UTConfig::mpsc::<u64>(16);
-            let stream = UTConfig::mpsc_to_stream(rx);
+        C::run(async {
+            let (tx, rx) = C::mpsc::<u64>(16);
+            let stream = C::mpsc_to_stream(rx);
             crate::ports::openraft::shims::futures_util::pin_mut!(stream);
 
             // Send items
@@ -260,9 +262,9 @@ mod tests {
 
     #[test]
     fn test_mpsc_to_stream_empty() {
-        UTConfig::run(async {
-            let (tx, rx) = UTConfig::mpsc::<u64>(16);
-            let stream = UTConfig::mpsc_to_stream(rx);
+        C::run(async {
+            let (tx, rx) = C::mpsc::<u64>(16);
+            let stream = C::mpsc_to_stream(rx);
             crate::ports::openraft::shims::futures_util::pin_mut!(stream);
 
             // Close sender immediately
@@ -279,8 +281,8 @@ mod tests {
 
     #[test]
     fn test_mpsc_to_stream_is_static() {
-        let (_, rx) = UTConfig::mpsc::<u64>(16);
-        let stream = UTConfig::mpsc_to_stream(rx);
+        let (_, rx) = C::mpsc::<u64>(16);
+        let stream = C::mpsc_to_stream(rx);
         _assert_static(stream);
     }
 }

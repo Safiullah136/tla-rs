@@ -43,6 +43,7 @@ where
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use super::*;
 

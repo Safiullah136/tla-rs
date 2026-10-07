@@ -234,28 +234,29 @@ where
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use super::*;
 
     #[test]
     fn test_monotonic_updates() {
-        let mut progress = IOProgress::new_synchronized(Some(10), 1, "test");
+        let mut progress = IOProgress::new_synchronized(Some(10), (1).to_string(), "test");
 
         // Monotonic updates should work
         progress.accept(11);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&11), progress.accepted());
+        assert_eq!(Some(&11), progress.accepted());
 
         progress.submit(11);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&11), progress.submitted());
+        assert_eq!(Some(&11), progress.submitted());
 
         progress.try_flush(11);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&11), progress.flushed());
+        assert_eq!(Some(&11), progress.flushed());
     }
 
     #[test]
     #[should_panic(expected = "expect accepted:11 < new_accepted:10")]
     fn test_accept_enforces_strict_monotonicity() {
-        let mut progress = IOProgress::new_synchronized(Some(10), 1, "test");
+        let mut progress = IOProgress::new_synchronized(Some(10), (1).to_string(), "test");
         progress.accept(11);
         progress.accept(10); // Should panic - out of order
     }
@@ -263,100 +264,100 @@ mod tests {
     #[test]
     #[should_panic(expected = "expect submitted:11 < new_submitted:10")]
     fn test_submit_enforces_strict_monotonicity() {
-        let mut progress = IOProgress::new_synchronized(Some(10), 1, "test");
+        let mut progress = IOProgress::new_synchronized(Some(10), (1).to_string(), "test");
         progress.submit(11);
         progress.submit(10); // Should panic - out of order
     }
 
     #[test]
     fn test_flush_tolerates_out_of_order() {
-        let mut progress = IOProgress::new_synchronized(Some(10), 1, "test");
+        let mut progress = IOProgress::new_synchronized(Some(10), (1).to_string(), "test");
 
         // Flush uses conditional update logic
         progress.try_flush(11);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&11), progress.flushed());
+        assert_eq!(Some(&11), progress.flushed());
 
         // Out-of-order flush is ignored
         progress.try_flush(7);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&11), progress.flushed()); // Remains 11, doesn't revert to 7
+        assert_eq!(Some(&11), progress.flushed()); // Remains 11, doesn't revert to 7
     }
 
     #[test]
     fn test_try_update_all() {
-        let mut progress = IOProgress::new_synchronized(Some(10), 1, "test");
+        let mut progress = IOProgress::new_synchronized(Some(10), (1).to_string(), "test");
         progress.try_update_all(15);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.accepted());
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.submitted());
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.flushed());
+        assert_eq!(Some(&15), progress.accepted());
+        assert_eq!(Some(&15), progress.submitted());
+        assert_eq!(Some(&15), progress.flushed());
 
         // Try update with smaller value - should not update
         progress.try_update_all(12);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.accepted());
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.submitted());
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.flushed());
+        assert_eq!(Some(&15), progress.accepted());
+        assert_eq!(Some(&15), progress.submitted());
+        assert_eq!(Some(&15), progress.flushed());
     }
 
     #[test]
     fn test_try_accept() {
-        let mut progress = IOProgress::new_synchronized(Some(10), 1, "test");
+        let mut progress = IOProgress::new_synchronized(Some(10), (1).to_string(), "test");
 
         // Update with greater value - should update
         progress.try_accept(15);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.accepted());
+        assert_eq!(Some(&15), progress.accepted());
 
         // Update with smaller value - should not update
         progress.try_accept(12);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.accepted());
+        assert_eq!(Some(&15), progress.accepted());
 
         // Update with equal value - should not update
         progress.try_accept(15);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.accepted());
+        assert_eq!(Some(&15), progress.accepted());
 
         // Update with greater value again - should update
         progress.try_accept(20);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&20), progress.accepted());
+        assert_eq!(Some(&20), progress.accepted());
     }
 
     #[test]
     fn test_try_submit() {
-        let mut progress = IOProgress::new_synchronized(Some(10), 1, "test");
+        let mut progress = IOProgress::new_synchronized(Some(10), (1).to_string(), "test");
 
         // Update with greater value - should update
         progress.try_submit(15);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.submitted());
+        assert_eq!(Some(&15), progress.submitted());
 
         // Update with smaller value - should not update
         progress.try_submit(12);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.submitted());
+        assert_eq!(Some(&15), progress.submitted());
 
         // Update with equal value - should not update
         progress.try_submit(15);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.submitted());
+        assert_eq!(Some(&15), progress.submitted());
 
         // Update with greater value again - should update
         progress.try_submit(20);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&20), progress.submitted());
+        assert_eq!(Some(&20), progress.submitted());
     }
 
     #[test]
     fn test_try_flush() {
-        let mut progress = IOProgress::new_synchronized(Some(10), 1, "test");
+        let mut progress = IOProgress::new_synchronized(Some(10), (1).to_string(), "test");
 
         // Update with greater value - should update
         progress.try_flush(15);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.flushed());
+        assert_eq!(Some(&15), progress.flushed());
 
         // Update with smaller value - should not update
         progress.try_flush(12);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.flushed());
+        assert_eq!(Some(&15), progress.flushed());
 
         // Update with equal value - should not update
         progress.try_flush(15);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&15), progress.flushed());
+        assert_eq!(Some(&15), progress.flushed());
 
         // Update with greater value again - should update
         progress.try_flush(20);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(&20), progress.flushed());
+        assert_eq!(Some(&20), progress.flushed());
     }
 }
 

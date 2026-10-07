@@ -112,6 +112,7 @@ where T: fmt::Display
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use std::collections::BTreeSet;
 

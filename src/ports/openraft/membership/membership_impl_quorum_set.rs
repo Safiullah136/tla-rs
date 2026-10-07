@@ -45,6 +45,7 @@ where
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use crate::ports::openraft::shims::maplit::btreemap;
     use crate::ports::openraft::shims::maplit::btreeset;
@@ -59,32 +60,32 @@ mod tests {
     fn test_membership_is_quorum() -> anyhow::Result<()> {
         // Single config: simple majority.
         {
-            let m12345 = Membership::<u64, ()> {
+            let m12345 = Membership::<u64, crate::ports::openraft::EmptyNode> {
                 configs: vec![btreeset! {1,2,3,4,5}],
                 nodes: btreemap! {},
             };
 
-            crate::ports::openraft::shims::verus_glue::assert!(!m12345.is_quorum([0].iter()));
-            crate::ports::openraft::shims::verus_glue::assert!(!m12345.is_quorum([0, 1, 2].iter()));
-            crate::ports::openraft::shims::verus_glue::assert!(!m12345.is_quorum([6, 7, 8].iter()));
-            crate::ports::openraft::shims::verus_glue::assert!(m12345.is_quorum([1, 2, 3].iter()));
-            crate::ports::openraft::shims::verus_glue::assert!(m12345.is_quorum([3, 4, 5].iter()));
-            crate::ports::openraft::shims::verus_glue::assert!(m12345.is_quorum([1, 3, 4, 5].iter()));
+            assert!(!m12345.is_quorum([0].iter()));
+            assert!(!m12345.is_quorum([0, 1, 2].iter()));
+            assert!(!m12345.is_quorum([6, 7, 8].iter()));
+            assert!(m12345.is_quorum([1, 2, 3].iter()));
+            assert!(m12345.is_quorum([3, 4, 5].iter()));
+            assert!(m12345.is_quorum([1, 3, 4, 5].iter()));
         }
 
         // Joint config: must be a majority in every config.
         {
-            let m12345_678 = Membership::<u64, ()> {
+            let m12345_678 = Membership::<u64, crate::ports::openraft::EmptyNode> {
                 configs: vec![btreeset! {1,2,3,4,5}, btreeset! {6,7,8}],
                 nodes: btreemap! {},
             };
 
-            crate::ports::openraft::shims::verus_glue::assert!(!m12345_678.is_quorum([0].iter()));
-            crate::ports::openraft::shims::verus_glue::assert!(!m12345_678.is_quorum([0, 1, 2].iter()));
-            crate::ports::openraft::shims::verus_glue::assert!(!m12345_678.is_quorum([6, 7, 8].iter()));
-            crate::ports::openraft::shims::verus_glue::assert!(!m12345_678.is_quorum([1, 2, 3].iter()));
-            crate::ports::openraft::shims::verus_glue::assert!(m12345_678.is_quorum([1, 2, 3, 6, 7].iter()));
-            crate::ports::openraft::shims::verus_glue::assert!(m12345_678.is_quorum([1, 2, 3, 4, 7, 8].iter()));
+            assert!(!m12345_678.is_quorum([0].iter()));
+            assert!(!m12345_678.is_quorum([0, 1, 2].iter()));
+            assert!(!m12345_678.is_quorum([6, 7, 8].iter()));
+            assert!(!m12345_678.is_quorum([1, 2, 3].iter()));
+            assert!(m12345_678.is_quorum([1, 2, 3, 6, 7].iter()));
+            assert!(m12345_678.is_quorum([1, 2, 3, 4, 7, 8].iter()));
         }
 
         Ok(())
@@ -92,12 +93,12 @@ mod tests {
 
     #[test]
     fn test_membership_ids() -> anyhow::Result<()> {
-        let m12345_678 = Membership::<u64, ()> {
+        let m12345_678 = Membership::<u64, crate::ports::openraft::EmptyNode> {
             configs: vec![btreeset! {1,2,3,4,5}, btreeset! {4,5,6,7,8}],
             nodes: btreemap! {},
         };
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(btreeset! {1,2,3,4,5,6,7,8}, m12345_678.ids().collect());
+        assert_eq!(btreeset! {1,2,3,4,5,6,7,8}, m12345_678.ids().into_iter().collect());
 
         Ok(())
     }

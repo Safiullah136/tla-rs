@@ -51,6 +51,7 @@ pub(crate) mod replication_progress;
 pub(crate) mod time_state;
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     mod append_entries_test;
     mod elect_test;

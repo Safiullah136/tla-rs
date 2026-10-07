@@ -133,6 +133,7 @@ impl From<ReadPolicy> for LinearizerOption {
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use super::*;
 
@@ -151,7 +152,7 @@ mod tests {
         for (max_quorum_ack_age, want) in cases {
             let linearizer_option = LinearizerOption::new(max_quorum_ack_age, false);
             let got = linearizer_option.effective_max_quorum_ack_age(leader_lease);
-            crate::ports::openraft::shims::verus_glue::assert_eq!(want, got);
+            assert_eq!(want, got);
         }
     }
 
@@ -173,21 +174,21 @@ mod tests {
                 linearizer_option = linearizer_option.with_wait_timeout(wait_timeout);
             }
             let got = linearizer_option.effective_wait_timeout(leader_lease);
-            crate::ports::openraft::shims::verus_glue::assert_eq!(want, got);
+            assert_eq!(want, got);
         }
     }
 
     #[test]
     fn test_from_read_policy() {
         let lease_read = LinearizerOption::from_read_policy(ReadPolicy::LeaseRead);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(None, lease_read.max_quorum_ack_age);
-        crate::ports::openraft::shims::verus_glue::assert!(!lease_read.heartbeat_if_quorum_ack_stale);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(Duration::ZERO), lease_read.wait_timeout);
+        assert_eq!(None, lease_read.max_quorum_ack_age);
+        assert!(!lease_read.heartbeat_if_quorum_ack_stale);
+        assert_eq!(Some(Duration::ZERO), lease_read.wait_timeout);
 
         let read_index = LinearizerOption::from_read_policy(ReadPolicy::ReadIndex);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(Duration::ZERO), read_index.max_quorum_ack_age);
-        crate::ports::openraft::shims::verus_glue::assert!(read_index.heartbeat_if_quorum_ack_stale);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(None, read_index.wait_timeout);
+        assert_eq!(Some(Duration::ZERO), read_index.max_quorum_ack_age);
+        assert!(read_index.heartbeat_if_quorum_ack_stale);
+        assert_eq!(None, read_index.wait_timeout);
     }
 }
 

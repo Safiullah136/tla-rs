@@ -30,6 +30,7 @@ pub(crate) use io_state::IOState;
 pub(crate) use io_state::io_id::IOId;
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     mod forward_to_leader_test;
     mod is_initialized_test;

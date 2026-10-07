@@ -740,6 +740,153 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from port_openraft_expansions import EXPANSIONS, LIFTS
 
 # Attributes dropped whole (multi-line aware): the line must start with one of these.
+# [O6] Test code (cfg(test) only): openraft's unit tests name their type configuration `UTConfig` (the
+# port's `C`), a few crate-level test helpers (`crate::testing`, moved to engine/testing.rs), and
+# `impls::Vote` (the port's `Vote`). These names occur in no other code; the verified region is unchanged.
+TEST_LABEL = "O6 test code: the unit tests' type configuration and helpers (cfg(test) only)"
+TEST_RULES = [
+    (re.compile(r"^\s*use crate::engine::testing::UTConfig( as C)?;\s*$"), ""),
+    (re.compile(r"^\s*type C = UTConfig;\s*$"), ""),
+    (re.compile(r"(?<![\w:])UTConfig::<[^<>]*>"), "C"),
+    (re.compile(r"(?<![\w:])UTConfig(<[^<>]*>)?(?!\w)"), "C"),
+    (re.compile(r"\bcrate::testing::"), "crate::engine::testing::"),
+    (re.compile(r"\bcrate::impls::Vote\b"), "crate::Vote"),
+    (re.compile(r"Membership<u64, \(\)>"), "Membership<u64, crate::EmptyNode>"),
+    # the node type is `EmptyNode` in the port (`()` has no `Clone` in Verus; O2)
+    (re.compile(r"(?<=<)((?:u64, )+)\(\)>"), r"\1crate::EmptyNode>"),
+    (re.compile(r"\btarget_node: \(\),"), "target_node: crate::EmptyNode {},"),
+    (re.compile(r"=>\s*\(\)(?=\s*[,}])"), "=> crate::EmptyNode {}"),
+    (re.compile(r"\(\*nid, \*n\)"), "(*nid, n.clone())"),   # `()` is `Copy`, `EmptyNode` is not
+    (re.compile(r"\bcrate::engine::testing::UTConfig\b"), "C"),
+    (re.compile(r"^(\s*)let (mut )?(\w+) = eng\.new_candidate\((.*)\);"), r"\1eng.new_candidate(\4); let \2\3 = eng.candidate.as_mut().unwrap();"),
+    (re.compile(r"^(\s*)let (mut )?(\w+) = eng\.new_pre_candidate\((.*)\);"), r"\1eng.new_pre_candidate(\4); let \2\3 = eng.pre_candidate.as_mut().unwrap();"),
+    (re.compile(r"\beng\.state\.deref_mut\(\)"), "&mut eng.state"),
+    (re.compile(r"\bForwardToLeader::new\(([^,()]+), \(\)\)"), r"ForwardToLeader::new(\1, crate::EmptyNode {})"),
+    (re.compile(r"^(\s*)impl<C> Engine<C, \(\)>"), r"\1impl<C> Engine<C>"),
+    # validation is erased in the port (T10): the tests' switch for it goes
+    (re.compile(r"^\s*[\w.]+\.enable_validation\((true|false)\);.*$"), ""),
+    (re.compile(r"^\s*use openraft_rt_tokio::TokioInstant;\s*$"), ""),
+    (re.compile(r"\bTokioInstant::now\(\)"), "crate::ports::openraft::shims::verus_glue::now()"),
+    (re.compile(r"\buse openraft_rt_tokio::TokioRuntime;"), "use crate::ports::openraft::shims::host_runtime::HostRuntime as TokioRuntime;"),
+]
+# [O6] Inline test modules of seeded files that need openraft's async runtime: not run.
+TEST_DISABLE = {
+    ("openraft", "type_config/util.rs"): "the tokio runtime (`run`, `spawn`, channels)",
+    ("openraft", "storage/v2/raft_log_reader.rs"): "futures streams over the tokio runtime",
+    ("openraft", "vote/raft_vote.rs"): "a user type implementing `RaftVote`, whose port trait carries the O3 specification functions",
+    ("openraft", "vote/leader_id/leader_id_std.rs"): "the std leader-id mode over several integer term types (the port is the adv mode over u64)",
+    ("openraft", "vote/raft_term/raft_term_impls.rs"): "`RaftTerm` over several integer types (the port keeps u64)",
+    ("openraft", "vote/leader_id/leader_id_cmp.rs"): "a user leader-id type, whose port trait carries the O3 specification functions",
+    ("openraft", "engine/command_name.rs"): "the `strum`-derived `as_str`/`ALL`/`COUNT` (the derive is dropped in the port)",
+    ("openraft", "core/notification_name.rs"): "the `strum`-derived `as_str`/`ALL`/`COUNT` (the derive is dropped in the port)",
+    ("openraft", "engine/command_scheduler.rs"): "`Config::default()` of the host configuration (a shim without `Default`)",
+    ("openraft", "node.rs"): "a user `NodeId` type (the port's node id is u64)",
+    ("openraft", "log_id/mod.rs"): "the generic `RaftLogId::to_type` (removed in the port, T4)",
+}
+
+# [O6] In test code the assertions and unwraps are the real ones: the seed routes them to the glue, whose
+# `check`/`unwrap_glue` are proof obligations with no run-time effect (O3), which would make every test pass.
+TEST_GLUE_MACRO = re.compile(r"crate::ports::openraft::shims::verus_glue::((?:debug_)?assert(?:_eq|_ne)?|panic|unreachable|unimplemented|todo)!")
+TEST_MOD_HEAD = re.compile(r"^(\s*)#\[cfg\((test|any\(test, feature = \"bench\"\))\)\]\s*$")
+
+def call_end(text, i):
+    """index just past the `)` closing the call whose `(` is at text[i]"""
+    d = 0
+    for k in range(i, len(text)):
+        if text[k] == "(": d += 1
+        elif text[k] == ")":
+            d -= 1
+            if d == 0: return k + 1
+    raise ValueError("unbalanced call")
+
+def split_args(s):
+    out, d, cur = [], 0, ""
+    for c in s:
+        if c in "([{": d += 1
+        elif c in ")]}": d -= 1
+        if c == "," and d == 0:
+            out.append(cur); cur = ""
+        else:
+            cur += c
+    if cur.strip(): out.append(cur)
+    return out
+
+# Calls whose port signature takes a `Vec` where openraft took `impl IntoIterator` (T4): an array or set
+# literal argument becomes a `Vec`; `VoteResponse::new` takes `&Vote` (openraft: `impl Borrow`);
+# `extend_from_same_leader` takes the range `LeaderLogIds` (openraft: the ids of one leader).
+VEC_ARG_CALLS = re.compile(r"(\bnew_with_defaults|\bLogIdList::new|\bLogIdList::<[^(]*>::new|\.extend|\bLeader::new|\bLeader::<[^(]*>::new|\bleader_append_entries)\(")
+def _rewrite_calls(text, rx, fix):
+    pos = 0; res = []
+    for m in rx.finditer(text):
+        if m.start() < pos: continue
+        o = m.end() - 1; e = call_end(text, o)
+        res.append(text[pos:o + 1]); res.append(",".join(fix(split_args(text[o + 1:e - 1])))); res.append(")")
+        pos = e
+    res.append(text[pos:])
+    return "".join(res)
+def test_call_forms(text, counts):
+    def vec_fix(args):
+        out = []
+        # `new_with_defaults`'s learner set may be any collection expression (a set, an `Option`)
+        if len(args) == 2 and args[1].strip() and not args[1].strip().startswith(("[", "btreeset!", "vec!")):
+            s = args[1].strip()
+            args = [args[0], args[1].replace(s, "crate::ports::openraft::engine::testing::to_vec(" + s + ")", 1)]
+        for a in args:
+            s = a.strip()
+            if s.startswith("["):
+                a = a.replace(s, "vec!" + s, 1); counts[TEST_LABEL] = counts.get(TEST_LABEL, 0) + 1
+            elif s.startswith("btreeset!"):
+                a = a.replace(s, s + ".into_iter().collect::<Vec<_>>()", 1); counts[TEST_LABEL] = counts.get(TEST_LABEL, 0) + 1
+            out.append(a)
+        return out
+    def ref_fix(args):
+        if args and not args[0].strip().startswith("&"):
+            args[0] = args[0].replace(args[0].strip(), "&" + args[0].strip(), 1); counts[TEST_LABEL] = counts.get(TEST_LABEL, 0) + 1
+        return args
+    def lli_fix(args):
+        if len(args) == 1 and args[0].strip().startswith("["):
+            args = [args[0].replace(args[0].strip(), "crate::ports::openraft::engine::testing::leader_log_ids_of(vec!" + args[0].strip() + ")", 1)]
+            counts[TEST_LABEL] = counts.get(TEST_LABEL, 0) + 1
+        return args
+    # the node type's name in expected strings (`()` in openraft's tests, `EmptyNode` in the port)
+    text = re.sub(r'"[^"\n]*"', lambda m: m.group(0).replace(": ()", ": EmptyNode").replace(":()", ":EmptyNode"), text)
+    # (test code only: these forms also occur in the port's own code, where the tables expect them)
+    text = re.sub(r"\.(voter_ids|learner_ids|ids)\(\)\.collect", r".\1().into_iter().collect", text)
+    text = re.sub(r"\bIOProgress::new_synchronized\(([^,]+), ([^,]+), ", r"IOProgress::new_synchronized(\1, (\2).to_string(), ", text)
+    text = _rewrite_calls(text, VEC_ARG_CALLS, vec_fix)
+    text = _rewrite_calls(text, re.compile(r"\bVoteResponse::new\("), ref_fix)
+    text = _rewrite_calls(text, re.compile(r"\.extend_from_same_leader\("), lli_fix)
+    return text
+
+def unroute_test_code(lines, counts):
+    """inside each `#[cfg(test)] mod` block: the std assertion macros and `unwrap`/`expect` again"""
+    out = list(lines); i = 0
+    while i < len(out):
+        if TEST_MOD_HEAD.match(out[i]):
+            j = i + 1
+            while j < len(out) and out[j].strip().startswith("#["):
+                j += 1
+            if j < len(out) and re.match(r"^\s*((pub(\([a-z]+\))? )?mod \w+|impl\b.*|(pub(\([a-z]+\))? )?fn \w+.*) \{\s*$", out[j]):
+                k = block_end(out, j)
+                span = "\n".join(out[j:k + 1])
+                new = TEST_GLUE_MACRO.sub(r"\1!", span).replace(".unwrap_glue()", ".unwrap()").replace(".expect_glue(", ".expect(")
+                new = test_call_forms(new, counts)
+                if new != span:
+                    counts[TEST_LABEL] = counts.get(TEST_LABEL, 0) + 1
+                    nl = new.split("\n")
+                    out[j:k + 1] = nl
+                    k = j + len(nl) - 1
+                # Verus does not erase `#[test]` functions inside `verus!`: the test code is external to it
+                if not any("verifier::external" in out[x] for x in range(i, j)):
+                    ind = out[i][:len(out[i]) - len(out[i].lstrip())]
+                    out.insert(i + 1, ind + "#[verifier::external]")
+                    k += 1
+                    counts[TEST_LABEL] = counts.get(TEST_LABEL, 0) + 1
+                i = k
+        i += 1
+    return out
+
+
 DROP_ATTR_PREFIXES = ("#[since(", "#[since]", "#[tracing::instrument(", "#[add_async_trait]", "#[error(",
                       "#[display(", "#[variant_name(")
 DROP_USE = re.compile(r"^\s*use openraft_macros::\w+;\s*$")
@@ -871,12 +1018,20 @@ def seed(origin, rel, force):
             exp = None
     if (origin, rel) in FN_REPLACE:
         out = replace_fns(out, FN_REPLACE[(origin, rel)], counts)
+    if (origin, rel) in TEST_DISABLE:
+        text = "\n".join(out)
+        k = len(re.findall(r"#\[cfg\(test\)\]\n((?:\s*#\[[^\n]*\]\n)*)(\s*)mod (\w+) \{", text))
+        assert k == 1, (origin, rel, k)
+        text = re.sub(r"#\[cfg\(test\)\]\n((?:\s*#\[[^\n]*\]\n)*)(\s*)mod (\w+) \{", lambda m: "#[cfg(any())]   // [O6] upstream test not run in the port: needs " + TEST_DISABLE[(origin, rel)] + "\n" + m.group(1) + m.group(2) + "mod " + m.group(3) + " {", text)
+        counts[TEST_LABEL] = counts.get(TEST_LABEL, 0) + 1
+        out = text.split("\n")
     if origin == "openraft" and rel in to3.FILE_TO_HANDLER:
         out = to3.transform_handler(out, to3.FILE_TO_HANDLER[rel], counts)
     if origin == "openraft" and rel == "engine/engine_impl.rs":
         out = to3.transform_engine(out, counts)
     if in_tier(origin, rel):
         out = mark_loop_fns(out, counts)
+    out = unroute_test_code(out, counts)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     with open(dst, "w") as f:
         f.write(header(origin, rel))
@@ -1078,6 +1233,11 @@ def transform(lines, origin, counts):
             i += 1
             continue
         new = strip_derives(line, counts)
+        for rx, rep in TEST_RULES:
+            n = len(rx.findall(new))
+            if n:
+                new = rx.sub(rep, new)
+                counts[TEST_LABEL] = counts.get(TEST_LABEL, 0) + n
         n_inline = len(INLINE_ATTR.findall(new))
         if n_inline:
             new = INLINE_ATTR.sub("", new)

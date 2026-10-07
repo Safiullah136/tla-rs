@@ -187,19 +187,20 @@ impl LogApplied
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
+    use crate::ports::openraft::type_config_impl::C;
     use super::*;
     use crate::ports::openraft::Vote;
     use crate::ports::openraft::async_runtime::watch::WatchReceiver;
-    use crate::ports::openraft::engine::testing::UTConfig;
     use crate::ports::openraft::engine::testing::log_id;
     use crate::ports::openraft::type_config::TypeConfigExt;
     use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 
     #[test]
     fn test_io_flushed_noop() {
-        UTConfig::<()>::run(async {
-            let callback = IOFlushed::<UTConfig>::noop();
+        C::run(async {
+            let callback = IOFlushed::noop();
             // Should not panic or do anything
             callback.io_completed(Ok(()));
         });
@@ -207,8 +208,8 @@ mod tests {
 
     #[test]
     fn test_io_flushed_noop_with_error() {
-        UTConfig::<()>::run(async {
-            let callback = IOFlushed::<UTConfig>::noop();
+        C::run(async {
+            let callback = IOFlushed::noop();
             // Should not panic even with error
             callback.io_completed(Err(io::Error::other("test error")));
         });
@@ -216,9 +217,9 @@ mod tests {
 
     #[test]
     fn test_io_flushed_signal_success() {
-        UTConfig::<()>::run(async {
-            let (tx, rx) = UTConfig::<()>::oneshot();
-            let callback = IOFlushed::<UTConfig>::signal(tx);
+        C::run(async {
+            let (tx, rx) = C::oneshot();
+            let callback = IOFlushed::signal(tx);
 
             callback.io_completed(Ok(()));
 
@@ -230,9 +231,9 @@ mod tests {
 
     #[test]
     fn test_io_flushed_signal_with_error() {
-        UTConfig::<()>::run(async {
-            let (tx, rx) = UTConfig::<()>::oneshot();
-            let callback = IOFlushed::<UTConfig>::signal(tx);
+        C::run(async {
+            let (tx, rx) = C::oneshot();
+            let callback = IOFlushed::signal(tx);
 
             // Signal sends the error result
             callback.io_completed(Err(io::Error::other("test error")));
@@ -249,11 +250,11 @@ mod tests {
     /// keeps no history, so an older `IOId` must not replace a newer one.
     #[test]
     fn test_io_flushed_notify_keeps_the_newest_io_id() {
-        UTConfig::<()>::run(async {
-            let term1 = IOId::<UTConfig>::new_log_io(Vote::new_committed(1, 1).to_committed(), Some(log_id(1, 1, 1)));
-            let term2 = IOId::<UTConfig>::new_log_io(Vote::new_committed(2, 1).to_committed(), Some(log_id(2, 1, 2)));
+        C::run(async {
+            let term1 = IOId::new_log_io(Vote::new_committed(1, 1).to_committed(), Some(log_id(1, 1, 1)));
+            let term2 = IOId::new_log_io(Vote::new_committed(2, 1).to_committed(), Some(log_id(2, 1, 2)));
 
-            let (tx, rx) = UTConfig::<()>::watch_channel(Ok(term1.clone()));
+            let (tx, rx) = C::watch_channel(Ok(term1.clone()));
 
             IOFlushed::new(term2.clone(), tx.clone()).io_completed(Ok(()));
             assert_eq!(Ok(term2.clone()), *rx.borrow_watched());
@@ -268,11 +269,11 @@ mod tests {
     /// never reports progress.
     #[test]
     fn test_io_flushed_notify_keeps_the_error() {
-        UTConfig::<()>::run(async {
-            let term1 = IOId::<UTConfig>::new_log_io(Vote::new_committed(1, 1).to_committed(), Some(log_id(1, 1, 1)));
-            let term2 = IOId::<UTConfig>::new_log_io(Vote::new_committed(2, 1).to_committed(), Some(log_id(2, 1, 2)));
+        C::run(async {
+            let term1 = IOId::new_log_io(Vote::new_committed(1, 1).to_committed(), Some(log_id(1, 1, 1)));
+            let term2 = IOId::new_log_io(Vote::new_committed(2, 1).to_committed(), Some(log_id(2, 1, 2)));
 
-            let (tx, rx) = UTConfig::<()>::watch_channel(Ok(term1.clone()));
+            let (tx, rx) = C::watch_channel(Ok(term1.clone()));
 
             IOFlushed::new(term1, tx.clone()).io_completed(Err(io::Error::other("test error")));
             assert!(rx.borrow_watched().is_err());
@@ -284,11 +285,11 @@ mod tests {
 
     #[test]
     fn test_io_flushed_signal_receiver_dropped() {
-        UTConfig::<()>::run(async {
-            let (tx, rx) = UTConfig::<()>::oneshot();
+        C::run(async {
+            let (tx, rx) = C::oneshot();
             drop(rx);
 
-            let callback = IOFlushed::<UTConfig>::signal(tx);
+            let callback = IOFlushed::signal(tx);
             // Should not panic when receiver is dropped
             callback.io_completed(Ok(()));
         });

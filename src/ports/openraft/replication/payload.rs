@@ -82,69 +82,69 @@ impl Payload
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use super::Payload;
-    use crate::ports::openraft::engine::testing::UTConfig;
     use crate::ports::openraft::engine::testing::log_id;
     use crate::ports::openraft::log_id_range::LogIdRange;
 
     #[test]
     fn probe_completes_after_any_request() {
-        let range = LogIdRange::<UTConfig>::new(Some(log_id(1, 1, 52)), Some(log_id(1, 1, 60)));
+        let range = LogIdRange::new(Some(log_id(1, 1, 52)), Some(log_id(1, 1, 60)));
         let payload = Payload::Probe { log_id_range: range };
 
         let updated = payload.update_sent(range.prev);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(None, updated);
+        assert_eq!(None, updated);
 
         let payload = Payload::Probe { log_id_range: range };
         let updated = payload.update_sent(Some(log_id(1, 1, 53)));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(None, updated);
+        assert_eq!(None, updated);
     }
 
     #[test]
     fn probe_completes_when_prev_is_acknowledged() {
-        let range = LogIdRange::<UTConfig>::new(Some(log_id(1, 1, 52)), Some(log_id(1, 1, 60)));
+        let range = LogIdRange::new(Some(log_id(1, 1, 52)), Some(log_id(1, 1, 60)));
         let payload = Payload::Probe { log_id_range: range };
 
         let updated = payload.update_matching(Some(log_id(1, 1, 51)));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(Payload::Probe { log_id_range: range }), updated);
+        assert_eq!(Some(Payload::Probe { log_id_range: range }), updated);
 
-        let payload = updated.unwrap_glue();
+        let payload = updated.unwrap();
         let updated = payload.update_matching(range.prev);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(None, updated);
+        assert_eq!(None, updated);
     }
 
     #[test]
     fn fresh_learner_probe_completes_on_empty_acknowledgement() {
-        let range = LogIdRange::<UTConfig>::new(None, Some(log_id(1, 1, 8)));
+        let range = LogIdRange::new(None, Some(log_id(1, 1, 8)));
         let payload = Payload::Probe { log_id_range: range };
 
         let updated = payload.update_matching(None);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(None, updated);
+        assert_eq!(None, updated);
     }
 
     #[test]
     fn empty_probe_sends_one_commit_only_request() {
         let matching = Some(log_id(1, 1, 52));
-        let range = LogIdRange::<UTConfig>::new(matching, matching);
+        let range = LogIdRange::new(matching, matching);
         let payload = Payload::Probe { log_id_range: range };
 
         let updated = payload.update_sent(matching);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(None, updated);
+        assert_eq!(None, updated);
 
         let payload = Payload::Probe { log_id_range: range };
         let updated = payload.update_matching(matching);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(None, updated);
+        assert_eq!(None, updated);
     }
 
     #[test]
     fn pipeline_stays_open() {
         let prev = Some(log_id(1, 1, 52));
         let matching = Some(log_id(1, 1, 60));
-        let pipeline = Payload::<UTConfig>::LogsSince { prev };
+        let pipeline = Payload::LogsSince { prev };
 
         let updated = pipeline.update_matching(matching);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Some(Payload::LogsSince { prev: matching }), updated);
+        assert_eq!(Some(Payload::LogsSince { prev: matching }), updated);
     }
 }
 

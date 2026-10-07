@@ -280,6 +280,7 @@ where
     }
 
     #[cfg(test)]
+    #[verifier::external]
     pub(crate) fn stat(&self) -> &ProgressStats {
         &self.stat
     }

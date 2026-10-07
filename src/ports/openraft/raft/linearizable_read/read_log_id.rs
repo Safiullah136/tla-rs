@@ -95,41 +95,41 @@ impl ReadLogId
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use super::*;
-    use crate::ports::openraft::engine::testing::UTConfig;
     use crate::ports::openraft::engine::testing::log_id;
 
     #[test]
     fn test_new() {
         let noop = log_id(2, 1, 2);
 
-        let got = ReadLogId::<UTConfig>::new(noop, None);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(ReadLogId { log_id: noop }, got);
+        let got = ReadLogId::new(noop, None);
+        assert_eq!(ReadLogId { log_id: noop }, got);
 
-        let got = ReadLogId::<UTConfig>::new(noop, Some(log_id(1, 1, 3)));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(ReadLogId { log_id: noop }, got);
+        let got = ReadLogId::new(noop, Some(log_id(1, 1, 3)));
+        assert_eq!(ReadLogId { log_id: noop }, got);
 
         let committed = log_id(2, 1, 4);
-        let got = ReadLogId::<UTConfig>::new(noop, Some(committed));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(ReadLogId { log_id: committed }, got);
+        let got = ReadLogId::new(noop, Some(committed));
+        assert_eq!(ReadLogId { log_id: committed }, got);
     }
 
     #[test]
     fn test_from_log_id() {
         let log_id = log_id(2, 1, 3);
-        let got = ReadLogId::<UTConfig>::from_log_id(log_id);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(ReadLogId { log_id }, got);
+        let got = ReadLogId::from_log_id(log_id);
+        assert_eq!(ReadLogId { log_id }, got);
     }
 
     #[test]
     fn test_accessors() {
         let log_id = log_id(2, 1, 3);
-        let read_log_id = ReadLogId::<UTConfig>::new(log_id, None);
+        let read_log_id = ReadLogId::new(log_id, None);
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(&log_id, read_log_id.log_id());
-        crate::ports::openraft::shims::verus_glue::assert_eq!(log_id.committed_leader_id(), read_log_id.committed_leader_id());
-        crate::ports::openraft::shims::verus_glue::assert_eq!(log_id.index(), read_log_id.index());
+        assert_eq!(&log_id, read_log_id.log_id());
+        assert_eq!(log_id.committed_leader_id(), read_log_id.committed_leader_id());
+        assert_eq!(log_id.index(), read_log_id.index());
     }
 }
 

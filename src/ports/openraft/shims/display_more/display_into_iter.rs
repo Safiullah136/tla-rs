@@ -142,6 +142,7 @@ where
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use std::collections::BTreeSet;
 

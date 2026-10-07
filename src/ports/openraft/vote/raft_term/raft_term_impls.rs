@@ -55,7 +55,7 @@ impl RaftTerm for u64 {
     }
 }
 
-#[cfg(test)]
+#[cfg(any())]   // [O6] upstream test not run in the port: needs `RaftTerm` over several integer types (the port keeps u64)
 mod tests {
     use super::*;
 

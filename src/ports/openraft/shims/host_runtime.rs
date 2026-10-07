@@ -270,6 +270,17 @@ impl<T: OptionalSend> OneshotSender<T> for HostOneshotSender<T> {
     }
 }
 
+/// [O6] Test support: tokio's `oneshot::Receiver::try_recv`, which openraft's unit tests use to poll a reply.
+#[cfg(test)]
+impl<T> HostOneshotReceiver<T> {
+    pub fn try_recv(&mut self) -> Result<T, std_mpsc::TryRecvError> {
+        match self.0.lock() {
+            Ok(g) => g.try_recv(),
+            Err(_) => Err(std_mpsc::TryRecvError::Disconnected),
+        }
+    }
+}
+
 impl<T> Future for HostOneshotReceiver<T> {
     type Output = Result<T, HostCanceled>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {

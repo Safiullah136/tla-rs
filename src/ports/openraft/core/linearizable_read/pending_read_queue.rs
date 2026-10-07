@@ -115,6 +115,7 @@ impl PendingReadQueue
     }
 
     #[cfg(test)]
+    #[verifier::external]
     pub(super) fn is_empty(&self) -> bool {
         self.debug_assert_indexes_agree();
         self.reads.is_empty()

@@ -62,6 +62,7 @@ impl<T: fmt::Display, E: fmt::Display> DisplayResultExt<'_, T, E> for Result<T, 
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use super::*;
 

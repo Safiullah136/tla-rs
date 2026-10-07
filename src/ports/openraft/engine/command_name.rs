@@ -5,7 +5,6 @@
 //! scripts/port_diff_openraft.sh.
 
 
-use crate::ports::openraft::type_config_impl::C;
 use vstd::prelude::*;
 
 verus! {
@@ -45,19 +44,17 @@ pub enum CommandName {
     Respond,
 }
 
-#[cfg(test)]
+#[cfg(any())]   // [O6] upstream test not run in the port: needs the `strum`-derived `as_str`/`ALL`/`COUNT` (the derive is dropped in the port)
 mod tests {
-    use crate::ports::openraft::type_config_impl::C;
     use super::CommandName;
     use super::SMCommandName;
     use crate::ports::openraft::batch::Batch;
     use crate::ports::openraft::core::sm;
     use crate::ports::openraft::engine::Command;
     use crate::ports::openraft::engine::TargetProgress;
-    use crate::ports::openraft::engine::testing::UTConfig;
     use crate::ports::openraft::engine::testing::UTLeaderId;
     use crate::ports::openraft::engine::testing::log_id;
-    use crate::ports::openraft::impls::Vote;
+    use crate::ports::openraft::Vote;
     use crate::ports::openraft::progress::entry::ProgressEntry;
     use crate::ports::openraft::progress::inflight_id::InflightId;
     use crate::ports::openraft::progress::stream_id::StreamId;
@@ -69,7 +66,6 @@ mod tests {
     use crate::ports::openraft::vote::committed::CommittedVote;
     use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 
-    type C = UTConfig;
 
     fn committed_vote(term: u64, node_id: u64) -> CommittedVote<UTLeaderId> {
         Vote::<UTLeaderId>::new(term, node_id).to_committed()
@@ -148,7 +144,7 @@ mod tests {
             leader_vote: cv.clone(),
             targets: vec![TargetProgress {
                 target: 1,
-                target_node: (),
+                target_node: crate::ports::openraft::EmptyNode {},
                 progress: ProgressEntry::empty(1, StreamId::new(1), 1),
             }],
             close_old_streams: false,

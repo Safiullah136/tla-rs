@@ -99,15 +99,15 @@ impl LinearizeState
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use super::*;
-    use crate::ports::openraft::engine::testing::UTConfig;
     use crate::ports::openraft::engine::testing::log_id;
 
     #[test]
     fn test_display() {
         let read_log_id = ReadLogId::new(log_id(1, 1, 1), None);
-        let state: LinearizeState<UTConfig> = LinearizeState::new(1, read_log_id, Some(log_id(1, 1, 0)));
+        let state: LinearizeState = LinearizeState::new(1, read_log_id, Some(log_id(1, 1, 0)));
         assert_eq!(
             format!("{}", state),
             "LinearizeState[id=1]{ read_log_id: T1-N1.1, applied: T1-N1.0 }"

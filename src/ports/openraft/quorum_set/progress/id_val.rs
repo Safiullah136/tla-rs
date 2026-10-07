@@ -84,36 +84,37 @@ where
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use super::IdVal;
     use crate::ports::openraft::quorum_set::progress::VecProgressEntry;
 
     #[test]
     fn test_new_and_new_default() {
-        crate::ports::openraft::shims::verus_glue::assert_eq!(
+        assert_eq!(
             IdVal {
                 id: 3u64,
                 val: 7u64
             },
             IdVal::new(3, 7)
         );
-        crate::ports::openraft::shims::verus_glue::assert_eq!(IdVal::new(2u64, 0u64), IdVal::new_default(2));
+        assert_eq!(IdVal::new(2u64, 0u64), IdVal::new_default(2));
     }
 
     #[test]
     fn test_display() {
-        crate::ports::openraft::shims::verus_glue::assert_eq!("3: 7", IdVal::new(3u64, 7u64).to_string());
+        assert_eq!("3: 7", IdVal::new(3u64, 7u64).to_string());
     }
 
     #[test]
     fn test_vec_progress_entry_accessors() {
         let mut id_val = IdVal::new(3u64, 7u64);
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(&3, id_val.id());
-        crate::ports::openraft::shims::verus_glue::assert_eq!(&7, id_val.progress());
+        assert_eq!(&3, id_val.id());
+        assert_eq!(&7, id_val.progress());
 
         *id_val.progress_mut() = 9;
-        crate::ports::openraft::shims::verus_glue::assert_eq!(IdVal::new(3, 9), id_val);
+        assert_eq!(IdVal::new(3, 9), id_val);
     }
 }
 

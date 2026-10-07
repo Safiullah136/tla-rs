@@ -365,6 +365,7 @@ where
 
     // This method is only used by tests
     #[cfg(test)]
+    #[verifier::external]
     pub(crate) fn set_effective(&mut self, e: Arc<StoredMembership<CLID, NID, N>>) {
         self.effective = e
     }

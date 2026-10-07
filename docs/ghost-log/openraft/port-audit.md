@@ -599,3 +599,60 @@ points (`handle_append_entries`, `handle_install_full_snapshot`, the vote reques
 transfer triggers, `startup`, `initialize`, `refresh_server_state`, the carrier's direct handler calls) do not yet
 `ensure self.wf()`. Their callers outside the region (the async runtime) are where the invariant would be needed, and
 O4's per-step proof of the coupling invariant includes it.
+
+## 11. O6, first item (2026-10-07): openraft's own unit tests against the port
+
+**Result: of openraft's 411 unit tests that belong to the verified region, 343 run against the port: 336 pass and 7
+fail by design; the other 68 cannot run against the port for the reasons below. No test fails unexpectedly.** On the
+pinned original all 608 tests of the openraft library pass (`cargo test -p openraft --lib`, the baseline). Of the
+Engine's own tests (`engine::`, 205), 180 run and 177 pass. The 28 unit tests of the quorum-set crate's ported modules
+also run and pass. The region still verifies after the changes below (724 verified, 0 errors, pinned and rolling).
+
+**How.** `scripts/openraft_tests/run.sh` (driver crate `scripts/openraft_tests/main.rs`):
+1. `scripts/port_openraft_tests.py` writes the 52 test files the port's `#[cfg(test)]` declarations name (engine/tests/*,
+   the handlers' `*_test` modules, raft_state/tests/*, membership, progress, ...) from the pinned original, through the
+   seed's own per-line rules (re-anchoring, monomorphization) plus test-side forms. These are the handler call form after
+   TO3/TO4: a getter call becomes the associated call over the Engine's fields, and a bound handler becomes the struct
+   literal. A test configuration helper replaces openraft's `engine/testing.rs`: `UTConfig` = the port's `C`, plus
+   `log_id`, `blank_ent`, `to_vec`, `leader_log_ids_of`.
+2. Verus builds the port with `--no-verify --compile --test` through the driver crate, which includes the port under
+   its own path (as the raft-rs bench driver does). `anyhow` and `pretty_assertions` are stub crates linked with
+   `--extern`.
+3. The run is compared with `scripts/openraft_tests/expected.txt`, the by-design differences with their reasons. The
+   script fails on any other failure, and on a listed failure that passes.
+
+**Changes to the seed (test code only, ledger label "O6 test code").** `TEST_RULES` map the tests' type
+configuration (`UTConfig` → `C`, `crate::testing` → `engine::testing`, `impls::Vote` → `Vote`). They also map the node
+type: `()` becomes `EmptyNode` in type arguments, values and expected strings. `unroute_test_code` restores, inside every
+`#[cfg(test)]` item, the std assertions, `unwrap` and `expect`. The seed routes these to the glue, whose `check` and
+`unwrap_glue` are proof obligations with no run-time effect (O3), so without this step every test would pass. The same
+function marks test items `#[verifier::external]`, because Verus does not erase `#[test]` functions inside `verus!`.
+It also rewrites literal arguments to the T4 signatures (`Vec` for `impl IntoIterator`, `&Vote` for `impl Borrow`,
+`LeaderLogIds` for a leader's id list). Six inline test modules are disabled (`#[cfg(any())]`, each with its reason).
+`shims/host_runtime.rs` gains a test-only `try_recv` on the oneshot receiver (tokio's).
+
+**The 7 by-design failures** each expect a run-time check to panic (`should_panic` or `catch_unwind`): three snapshot
+conflicts in `install_full_snapshot`, two non-monotone `IOProgress` updates, an invalid `LogIdRange` (validit, T10), and
+an out-of-range `Inflight::ack` (K5). In the port each such check is a proof obligation or a host contract, with no
+run-time effect, and the test drives the code outside its verified contract. **One test is skipped**: the two-shot
+responder ordering test waits on a future the port's host runtime never completes.
+
+**The 68 region tests that cannot run**, by reason:
+
+| Tests | Reason |
+|---|---|
+| 24 (`std_log_id`, `leader_id_std`, `raft_term_impls`) | the std leader-id mode and integer term types other than u64; the port is the adv mode over u64 |
+| 9 (`log_id_list_test::test_get_key_log_ids_*`) | the async storage helper `get_key_log_ids` and its mock reader, outside the port |
+| 13 (`command_name`, `command_scheduler`) | the strum-derived `as_str`/`ALL`/`COUNT` (the derive is dropped), and `Config::default` of the host configuration |
+| 4 (`core::raft_core`) | tests of the async `RaftCore`, of which only the decision methods are lifted (§7) |
+| 3 (`elect_test`) | a second type configuration over openraft's deterministic-RNG runtime (election-timeout resampling) |
+| 3 (`forward_to_leader_test`) | a second type configuration with u64 nodes |
+| 5 (`log_id::tests`) | the generic `RaftLogId::to_type`, removed in the port (T4) |
+| 5 (`raft_vote`, `leader_id_cmp`) | user vote and leader-id types; the port's traits carry the O3 specification functions |
+| 2 (`notification_name`, `node`) | the strum derive; a user `NodeId` type |
+
+**What this shows and does not show.** The 336 passing tests check, on the port, the behaviour openraft's authors
+specified for the Engine, its handlers, the state, the log-id list, the progress vectors and the membership. This
+covers most of the T3 rewrites recorded in this ledger (iterator chains as loops, `Option` combinators as matches,
+the handler call form TO3/TO4, returned handles, monomorphization). It does not compare the port with the original
+under random inputs (the raft-rs differential harness, port-audit of raft-rs §8). That is O6's second item.

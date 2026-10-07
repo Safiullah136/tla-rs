@@ -628,6 +628,7 @@ where
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use crate::ports::openraft::shims::maplit::btreemap;
     use crate::ports::openraft::shims::maplit::btreeset;
@@ -642,26 +643,26 @@ mod tests {
 
     #[test]
     fn test_membership_ensure_voter_nodes() -> anyhow::Result<()> {
-        let m = Membership::<u64, ()> {
+        let m = Membership::<u64, crate::ports::openraft::EmptyNode> {
             configs: vec![btreeset! {1,2}],
-            nodes: btreemap! {1=>()},
+            nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {}},
         };
-        crate::ports::openraft::shims::verus_glue::assert_eq!(Err(2), m.ensure_voter_nodes());
+        assert_eq!(Err(2), m.ensure_voter_nodes());
         Ok(())
     }
 
     #[test]
     fn test_membership_change() -> anyhow::Result<()> {
-        let m = || Membership::<u64, ()> {
+        let m = || Membership::<u64, crate::ports::openraft::EmptyNode> {
             configs: vec![btreeset! {1,2}],
-            nodes: btreemap! {1=>(),2=>(),3=>()},
+            nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {},2=> crate::ports::openraft::EmptyNode {},3=> crate::ports::openraft::EmptyNode {}},
         };
 
         // Add: no such learner
         {
             let res = m().change(ChangeMembers::AddVoterIds(btreeset! {4}), true);
-            let err: ChangeMembershipErrorOf<crate::ports::openraft::engine::testing::UTConfig> = res.unwrap_err().into();
-            crate::ports::openraft::shims::verus_glue::assert_eq!(
+            let err: ChangeMembershipErrorOf = res.unwrap_err().into();
+            assert_eq!(
                 ChangeMembershipError::LearnerNotFound(LearnerNotFound { node_id: 4 }),
                 err
             );
@@ -670,10 +671,10 @@ mod tests {
         // Add: ok
         {
             let res = m().change(ChangeMembers::AddVoterIds(btreeset! {3}), true);
-            crate::ports::openraft::shims::verus_glue::assert_eq!(
-                Ok(Membership::<u64, ()> {
+            assert_eq!(
+                Ok(Membership::<u64, crate::ports::openraft::EmptyNode> {
                     configs: vec![btreeset! {1,2}, btreeset! {1,2,3}],
-                    nodes: btreemap! {1=>(),2=>(),3=>()}
+                    nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {},2=> crate::ports::openraft::EmptyNode {},3=> crate::ports::openraft::EmptyNode {}}
                 }),
                 res
             );
@@ -681,11 +682,11 @@ mod tests {
 
         // AddVoters
         {
-            let res = m().change(ChangeMembers::AddVoters(btreemap! {5=>()}), true);
-            crate::ports::openraft::shims::verus_glue::assert_eq!(
-                Ok(Membership::<u64, ()> {
+            let res = m().change(ChangeMembers::AddVoters(btreemap! {5=> crate::ports::openraft::EmptyNode {}}), true);
+            assert_eq!(
+                Ok(Membership::<u64, crate::ports::openraft::EmptyNode> {
                     configs: vec![btreeset! {1,2}, btreeset! {1,2,5}],
-                    nodes: btreemap! {1=>(),2=>(),3=>(),5=>()}
+                    nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {},2=> crate::ports::openraft::EmptyNode {},3=> crate::ports::openraft::EmptyNode {},5=> crate::ports::openraft::EmptyNode {}}
                 }),
                 res
             );
@@ -694,10 +695,10 @@ mod tests {
         // Remove: no such voter
         {
             let res = m().change(ChangeMembers::RemoveVoters(btreeset! {5}), true);
-            crate::ports::openraft::shims::verus_glue::assert_eq!(
-                Ok(Membership::<u64, ()> {
+            assert_eq!(
+                Ok(Membership::<u64, crate::ports::openraft::EmptyNode> {
                     configs: vec![btreeset! {1,2}],
-                    nodes: btreemap! {1=>(),2=>(),3=>()}
+                    nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {},2=> crate::ports::openraft::EmptyNode {},3=> crate::ports::openraft::EmptyNode {}}
                 }),
                 res
             );
@@ -706,16 +707,16 @@ mod tests {
         // Remove: become empty
         {
             let res = m().change(ChangeMembers::RemoveVoters(btreeset! {1,2}), true);
-            crate::ports::openraft::shims::verus_glue::assert_eq!(Err(MembershipError::EmptyMembership(EmptyMembership {})), res);
+            assert_eq!(Err(MembershipError::EmptyMembership(EmptyMembership {})), res);
         }
 
         // Remove: OK retain
         {
             let res = m().change(ChangeMembers::RemoveVoters(btreeset! {1}), true);
-            crate::ports::openraft::shims::verus_glue::assert_eq!(
-                Ok(Membership::<u64, ()> {
+            assert_eq!(
+                Ok(Membership::<u64, crate::ports::openraft::EmptyNode> {
                     configs: vec![btreeset! {1,2}, btreeset! {2}],
-                    nodes: btreemap! {1=>(),2=>(),3=>()}
+                    nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {},2=> crate::ports::openraft::EmptyNode {},3=> crate::ports::openraft::EmptyNode {}}
                 }),
                 res
             );
@@ -724,10 +725,10 @@ mod tests {
         // Remove: OK, not retain; learner not removed
         {
             let res = m().change(ChangeMembers::RemoveVoters(btreeset! {1}), false);
-            crate::ports::openraft::shims::verus_glue::assert_eq!(
-                Ok(Membership::<u64, ()> {
+            assert_eq!(
+                Ok(Membership::<u64, crate::ports::openraft::EmptyNode> {
                     configs: vec![btreeset! {1,2}, btreeset! {2}],
-                    nodes: btreemap! {1=>(),2=>(),3=>()}
+                    nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {},2=> crate::ports::openraft::EmptyNode {},3=> crate::ports::openraft::EmptyNode {}}
                 }),
                 res
             );
@@ -735,15 +736,15 @@ mod tests {
 
         // Remove: OK, not retain; learner removed
         {
-            let mem = Membership::<u64, ()> {
+            let mem = Membership::<u64, crate::ports::openraft::EmptyNode> {
                 configs: vec![btreeset! {1,2}, btreeset! {2}],
-                nodes: btreemap! {1=>(),2=>(),3=>()},
+                nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {},2=> crate::ports::openraft::EmptyNode {},3=> crate::ports::openraft::EmptyNode {}},
             };
             let res = mem.change(ChangeMembers::RemoveVoters(btreeset! {1}), false);
-            crate::ports::openraft::shims::verus_glue::assert_eq!(
-                Ok(Membership::<u64, ()> {
+            assert_eq!(
+                Ok(Membership::<u64, crate::ports::openraft::EmptyNode> {
                     configs: vec![btreeset! {2}],
-                    nodes: btreemap! {2=>(),3=>()}
+                    nodes: btreemap! {2=> crate::ports::openraft::EmptyNode {},3=> crate::ports::openraft::EmptyNode {}}
                 }),
                 res
             );
@@ -752,10 +753,10 @@ mod tests {
         // Replace:
         {
             let res = m().change(ChangeMembers::ReplaceAllVoters(btreeset! {2}), false);
-            crate::ports::openraft::shims::verus_glue::assert_eq!(
-                Ok(Membership::<u64, ()> {
+            assert_eq!(
+                Ok(Membership::<u64, crate::ports::openraft::EmptyNode> {
                     configs: vec![btreeset! {1,2}, btreeset! {2}],
-                    nodes: btreemap! {1=>(),2=>(),3=>()}
+                    nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {},2=> crate::ports::openraft::EmptyNode {},3=> crate::ports::openraft::EmptyNode {}}
                 }),
                 res
             );
@@ -763,11 +764,11 @@ mod tests {
 
         // AddNodes: existent voter
         {
-            let res = m().change(ChangeMembers::AddNodes(btreemap! {2=>()}), false);
-            crate::ports::openraft::shims::verus_glue::assert_eq!(
-                Ok(Membership::<u64, ()> {
+            let res = m().change(ChangeMembers::AddNodes(btreemap! {2=> crate::ports::openraft::EmptyNode {}}), false);
+            assert_eq!(
+                Ok(Membership::<u64, crate::ports::openraft::EmptyNode> {
                     configs: vec![btreeset! {1,2}],
-                    nodes: btreemap! {1=>(),2=>(),3=>()}
+                    nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {},2=> crate::ports::openraft::EmptyNode {},3=> crate::ports::openraft::EmptyNode {}}
                 }),
                 res
             );
@@ -775,11 +776,11 @@ mod tests {
 
         // AddNodes: existent learner
         {
-            let res = m().change(ChangeMembers::AddNodes(btreemap! {3=>()}), false);
-            crate::ports::openraft::shims::verus_glue::assert_eq!(
-                Ok(Membership::<u64, ()> {
+            let res = m().change(ChangeMembers::AddNodes(btreemap! {3=> crate::ports::openraft::EmptyNode {}}), false);
+            assert_eq!(
+                Ok(Membership::<u64, crate::ports::openraft::EmptyNode> {
                     configs: vec![btreeset! {1,2}],
-                    nodes: btreemap! {1=>(),2=>(),3=>()}
+                    nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {},2=> crate::ports::openraft::EmptyNode {},3=> crate::ports::openraft::EmptyNode {}}
                 }),
                 res
             );
@@ -787,11 +788,11 @@ mod tests {
 
         // AddNodes: Ok
         {
-            let res = m().change(ChangeMembers::AddNodes(btreemap! {4=>()}), false);
-            crate::ports::openraft::shims::verus_glue::assert_eq!(
-                Ok(Membership::<u64, ()> {
+            let res = m().change(ChangeMembers::AddNodes(btreemap! {4=> crate::ports::openraft::EmptyNode {}}), false);
+            assert_eq!(
+                Ok(Membership::<u64, crate::ports::openraft::EmptyNode> {
                     configs: vec![btreeset! {1,2}],
-                    nodes: btreemap! {1=>(),2=>(),3=>(), 4=>()}
+                    nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {},2=> crate::ports::openraft::EmptyNode {},3=> crate::ports::openraft::EmptyNode {}, 4=> crate::ports::openraft::EmptyNode {}}
                 }),
                 res
             );
@@ -805,7 +806,7 @@ mod tests {
             };
 
             let res = m().change(ChangeMembers::SetNodes(btreemap! {3=>30, 4=>40}), false);
-            crate::ports::openraft::shims::verus_glue::assert_eq!(
+            assert_eq!(
                 Ok(Membership::<u64, u64> {
                     configs: vec![btreeset! {1,2}],
                     nodes: btreemap! {1=>1,2=>2,3=>30, 4=>40}
@@ -817,8 +818,8 @@ mod tests {
         // RemoveNodes: cannot remove node for voter
         {
             let res = m().change(ChangeMembers::RemoveNodes(btreeset! {2}), false);
-            let err: ChangeMembershipErrorOf<crate::ports::openraft::engine::testing::UTConfig> = res.unwrap_err().into();
-            crate::ports::openraft::shims::verus_glue::assert_eq!(
+            let err: ChangeMembershipErrorOf = res.unwrap_err().into();
+            assert_eq!(
                 ChangeMembershipError::LearnerNotFound(LearnerNotFound { node_id: 2 }),
                 err
             );
@@ -827,10 +828,10 @@ mod tests {
         // RemoveNodes: Ok
         {
             let res = m().change(ChangeMembers::RemoveNodes(btreeset! {3}), false);
-            crate::ports::openraft::shims::verus_glue::assert_eq!(
-                Ok(Membership::<u64, ()> {
+            assert_eq!(
+                Ok(Membership::<u64, crate::ports::openraft::EmptyNode> {
                     configs: vec![btreeset! {1,2}],
-                    nodes: btreemap! {1=>(),2=>()}
+                    nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {},2=> crate::ports::openraft::EmptyNode {}}
                 }),
                 res
             );
@@ -838,11 +839,11 @@ mod tests {
 
         // ReplaceAllNodes: Ok
         {
-            let res = m().change(ChangeMembers::ReplaceAllNodes(btreemap! {1=>(),2=>(),4=>()}), false);
-            crate::ports::openraft::shims::verus_glue::assert_eq!(
-                Ok(Membership::<u64, ()> {
+            let res = m().change(ChangeMembers::ReplaceAllNodes(btreemap! {1=> crate::ports::openraft::EmptyNode {},2=> crate::ports::openraft::EmptyNode {},4=> crate::ports::openraft::EmptyNode {}}), false);
+            assert_eq!(
+                Ok(Membership::<u64, crate::ports::openraft::EmptyNode> {
                     configs: vec![btreeset! {1,2}],
-                    nodes: btreemap! {1=>(),2=>(),4=>()}
+                    nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {},2=> crate::ports::openraft::EmptyNode {},4=> crate::ports::openraft::EmptyNode {}}
                 }),
                 res
             );
@@ -857,30 +858,30 @@ mod tests {
     /// It still finishes in a two-step joint config change.
     #[test]
     fn test_membership_change_batch() -> anyhow::Result<()> {
-        let m = || Membership::<u64, ()> {
+        let m = || Membership::<u64, crate::ports::openraft::EmptyNode> {
             configs: vec![btreeset! {1,2}],
-            nodes: btreemap! {1=>(),2=>(),3=>()},
+            nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {},2=> crate::ports::openraft::EmptyNode {},3=> crate::ports::openraft::EmptyNode {}},
         };
 
         let rm_2_add_5 = || {
             ChangeMembers::Batch(vec![
                 ChangeMembers::RemoveVoters(btreeset! {2}),
-                ChangeMembers::AddVoters(btreemap! {5=>()}),
+                ChangeMembers::AddVoters(btreemap! {5=> crate::ports::openraft::EmptyNode {}}),
             ])
         };
 
         let step1 = m().change(rm_2_add_5(), false)?;
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(step1, Membership::<u64, ()> {
+        assert_eq!(step1, Membership::<u64, crate::ports::openraft::EmptyNode> {
             configs: vec![btreeset! {1,2}, btreeset! {1,5}],
-            nodes: btreemap! {1=>(),2=>(),3=>(),5=>()}
+            nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {},2=> crate::ports::openraft::EmptyNode {},3=> crate::ports::openraft::EmptyNode {},5=> crate::ports::openraft::EmptyNode {}}
         });
 
         let step2 = step1.change(rm_2_add_5(), false)?;
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(step2, Membership::<u64, ()> {
+        assert_eq!(step2, Membership::<u64, crate::ports::openraft::EmptyNode> {
             configs: vec![btreeset! {1,5}],
-            nodes: btreemap! {1=>(),3=>(), 5=>()}
+            nodes: btreemap! {1=> crate::ports::openraft::EmptyNode {},3=> crate::ports::openraft::EmptyNode {}, 5=> crate::ports::openraft::EmptyNode {}}
         });
 
         Ok(())

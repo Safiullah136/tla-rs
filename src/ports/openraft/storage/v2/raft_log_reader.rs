@@ -246,15 +246,15 @@ pub trait RaftLogReader: OptionalSend + OptionalSync + 'static
 
 }
 
-#[cfg(test)]
+#[cfg(any())]   // [O6] upstream test not run in the port: needs futures streams over the tokio runtime
 mod tests {
+    use crate::ports::openraft::type_config_impl::C;
     use std::collections::VecDeque;
 
     use crate::ports::openraft::shims::futures_util::StreamExt;
 
     use super::LeaderBoundedStreamError;
     use super::RaftLogReader;
-    use crate::ports::openraft::engine::testing::UTConfig;
     use crate::ports::openraft::engine::testing::log_id;
     use crate::ports::openraft::entry::RaftEntry;
     use crate::ports::openraft::errors::LeaderChanged;
@@ -263,13 +263,13 @@ mod tests {
     use crate::ports::openraft::type_config::alias::VoteOf;
 
     struct ChangingVoteReader {
-        votes: VecDeque<Option<VoteOf<UTConfig>>>,
-        entries: Vec<EntryOf<UTConfig>>,
+        votes: VecDeque<Option<VoteOf>>,
+        entries: Vec<EntryOf>,
         calls: Vec<&'static str>,
     }
 
     impl ChangingVoteReader {
-        fn new(votes: [Option<VoteOf<UTConfig>>; 2], entries: Vec<EntryOf<UTConfig>>) -> Self {
+        fn new(votes: [Option<VoteOf>; 2], entries: Vec<EntryOf>) -> Self {
             Self {
                 votes: VecDeque::from(votes),
                 entries,
@@ -278,14 +278,14 @@ mod tests {
         }
     }
 
-    impl RaftLogReader<UTConfig> for ChangingVoteReader {
-        async fn try_get_log_entries<RB>(&mut self, _range: RB) -> Result<Vec<EntryOf<UTConfig>>, std::io::Error>
+    impl RaftLogReader for ChangingVoteReader {
+        async fn try_get_log_entries<RB>(&mut self, _range: RB) -> Result<Vec<EntryOf>, std::io::Error>
         where RB: std::ops::RangeBounds<u64> + Clone + std::fmt::Debug + crate::ports::openraft::OptionalSend {
             self.calls.push("read_entries");
             Ok(self.entries.clone())
         }
 
-        async fn read_vote(&mut self) -> Result<Option<VoteOf<UTConfig>>, std::io::Error> {
+        async fn read_vote(&mut self) -> Result<Option<VoteOf>, std::io::Error> {
             self.calls.push("read_vote");
             Ok(self.votes.pop_front().unwrap_or(None))
         }
@@ -293,11 +293,11 @@ mod tests {
 
     #[test]
     fn leader_bounded_stream_stops_when_vote_changes_between_reads() {
-        UTConfig::<()>::run(async {
-            let expected = VoteOf::<UTConfig>::new_committed(3, 1);
-            let changed = VoteOf::<UTConfig>::new(4, 2);
+        C::run(async {
+            let expected = VoteOf::new_committed(3, 1);
+            let changed = VoteOf::new(4, 2);
             let leader = *expected.leader_id();
-            let entry = EntryOf::<UTConfig>::new_blank(log_id(3, 1, 7));
+            let entry = EntryOf::new_blank(log_id(3, 1, 7));
 
             let mut reader = ChangingVoteReader::new([Some(expected), Some(changed)], vec![entry]);
 

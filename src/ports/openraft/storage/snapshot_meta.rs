@@ -172,6 +172,7 @@ where
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
 
     #[cfg(feature = "serde")]
@@ -181,15 +182,14 @@ mod tests {
 
         use crate::ports::openraft::Membership;
         use crate::ports::openraft::StoredMembership;
-        use crate::ports::openraft::engine::testing::UTConfig;
         use crate::ports::openraft::engine::testing::log_id;
         use crate::ports::openraft::type_config::alias::SnapshotMetaOf;
 
-        let meta = SnapshotMetaOf::<UTConfig> {
+        let meta = SnapshotMetaOf {
             last_log_id: Some(log_id(1, 2, 3)),
             last_membership: StoredMembership::new(
                 Some(log_id(4, 5, 6)),
-                Membership::new_with_defaults(vec![btreeset! {1,2}], []),
+                Membership::new_with_defaults(vec![btreeset! {1,2}], vec![]),
             ),
         };
 
@@ -198,14 +198,14 @@ mod tests {
         // assertion is what keeps 0.9 data readable there too.
         let want = r#"{"last_log_id":{"leader_id":{"term":1,"node_id":2},"index":3},"last_membership":{"log_id":{"leader_id":{"term":4,"node_id":5},"index":6},"membership":{"configs":[[1,2]],"nodes":{"1":null,"2":null}}},"snapshot_id":""}"#;
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(want, serde_json::to_string(&meta).unwrap_glue());
-        crate::ports::openraft::shims::verus_glue::assert_eq!(meta, serde_json::from_str::<SnapshotMetaOf<UTConfig>>(want).unwrap_glue());
+        assert_eq!(want, serde_json::to_string(&meta).unwrap());
+        assert_eq!(meta, serde_json::from_str::<SnapshotMetaOf>(want).unwrap());
 
         // Data written by openraft 0.9, when `snapshot_id` was still a field of `SnapshotMeta`,
         // deserializes to the same value; the id is ignored.
         let v09 = r#"{"last_log_id":{"leader_id":{"term":1,"node_id":2},"index":3},"last_membership":{"log_id":{"leader_id":{"term":4,"node_id":5},"index":6},"membership":{"configs":[[1,2]],"nodes":{"1":null,"2":null}}},"snapshot_id":"1-2-3-4"}"#;
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(meta, serde_json::from_str::<SnapshotMetaOf<UTConfig>>(v09).unwrap_glue());
+        assert_eq!(meta, serde_json::from_str::<SnapshotMetaOf>(v09).unwrap());
     }
 }
 

@@ -26,7 +26,7 @@ pub enum NotificationName {
     PendingReadDeadlineReached,
 }
 
-#[cfg(test)]
+#[cfg(any())]   // [O6] upstream test not run in the port: needs the `strum`-derived `as_str`/`ALL`/`COUNT` (the derive is dropped in the port)
 mod tests {
     use super::*;
 

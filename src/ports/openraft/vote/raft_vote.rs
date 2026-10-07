@@ -199,7 +199,7 @@ pub trait RaftVoteExt: RaftVote {
 
 impl<T> RaftVoteExt for T where T: RaftVote {}
 
-#[cfg(test)]
+#[cfg(any())]   // [O6] upstream test not run in the port: needs a user type implementing `RaftVote`, whose port trait carries the O3 specification functions
 mod tests {
     use std::cmp::Ordering;
     use std::fmt;

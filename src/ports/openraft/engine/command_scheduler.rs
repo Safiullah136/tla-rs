@@ -4,7 +4,6 @@
 //! docs/ghost-log/openraft/port-audit.md. Measure against the original with
 //! scripts/port_diff_openraft.sh.
 
-use crate::ports::openraft::type_config_impl::C;
 use crate::ports::openraft::RaftTypeConfig;
 use crate::ports::openraft::batch::Batch;
 use crate::ports::openraft::config::Config;
@@ -94,21 +93,18 @@ impl<'a> CommandScheduler<'a>
     }
 }
 
-#[cfg(test)]
+#[cfg(any())]   // [O6] upstream test not run in the port: needs `Config::default()` of the host configuration (a shim without `Default`)
 mod tests {
-    use crate::ports::openraft::type_config_impl::C;
     use super::CommandScheduler;
     use crate::ports::openraft::batch::Batch;
     use crate::ports::openraft::config::Config;
     use crate::ports::openraft::engine::Command;
     use crate::ports::openraft::engine::engine_output::EngineOutput;
-    use crate::ports::openraft::engine::testing::UTConfig;
     use crate::ports::openraft::engine::testing::UTLeaderId;
-    use crate::ports::openraft::impls::Vote;
-    use crate::ports::openraft::testing::blank_ent;
+    use crate::ports::openraft::Vote;
+    use crate::ports::openraft::engine::testing::blank_ent;
     use crate::ports::openraft::vote::raft_vote::RaftVoteExt;
 
-    type C = UTConfig;
 
     fn committed_vote(term: u64, node_id: u64) -> crate::ports::openraft::vote::committed::CommittedVote<UTLeaderId> {
         Vote::<UTLeaderId>::new(term, node_id).to_committed()
@@ -136,7 +132,7 @@ mod tests {
         let mut output: EngineOutput = EngineOutput::new(8);
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
-            entries: Batch::of([blank_ent::<UTConfig>(1, 0, 1)]),
+            entries: Batch::of([blank_ent(1, 0, 1)]),
         });
         let mut scheduler = CommandScheduler::new(&config, &mut output);
         scheduler.merge_front_append_entries();
@@ -150,7 +146,7 @@ mod tests {
         output.push_command(Command::SaveVote { vote: Vote::new(1, 0) });
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
-            entries: Batch::of([blank_ent::<UTConfig>(1, 0, 1)]),
+            entries: Batch::of([blank_ent(1, 0, 1)]),
         });
         let mut scheduler = CommandScheduler::new(&config, &mut output);
         scheduler.merge_front_append_entries();
@@ -163,15 +159,15 @@ mod tests {
         let mut output: EngineOutput = EngineOutput::new(8);
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
-            entries: Batch::of([blank_ent::<UTConfig>(1, 0, 1)]),
+            entries: Batch::of([blank_ent(1, 0, 1)]),
         });
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
-            entries: Batch::of([blank_ent::<UTConfig>(1, 0, 2)]),
+            entries: Batch::of([blank_ent(1, 0, 2)]),
         });
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
-            entries: Batch::of([blank_ent::<UTConfig>(1, 0, 3)]),
+            entries: Batch::of([blank_ent(1, 0, 3)]),
         });
 
         let mut scheduler = CommandScheduler::new(&config, &mut output);
@@ -191,11 +187,11 @@ mod tests {
         let mut output: EngineOutput = EngineOutput::new(8);
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
-            entries: Batch::of([blank_ent::<UTConfig>(1, 0, 1)]),
+            entries: Batch::of([blank_ent(1, 0, 1)]),
         });
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(2, 0), // Different vote
-            entries: Batch::of([blank_ent::<UTConfig>(2, 0, 2)]),
+            entries: Batch::of([blank_ent(2, 0, 2)]),
         });
 
         let mut scheduler = CommandScheduler::new(&config, &mut output);
@@ -210,16 +206,16 @@ mod tests {
         let mut output: EngineOutput = EngineOutput::new(8);
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
-            entries: Batch::of([blank_ent::<UTConfig>(1, 0, 1)]),
+            entries: Batch::of([blank_ent(1, 0, 1)]),
         });
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
-            entries: Batch::of([blank_ent::<UTConfig>(1, 0, 2)]),
+            entries: Batch::of([blank_ent(1, 0, 2)]),
         });
         output.push_command(Command::SaveVote { vote: Vote::new(1, 0) });
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
-            entries: Batch::of([blank_ent::<UTConfig>(1, 0, 3)]),
+            entries: Batch::of([blank_ent(1, 0, 3)]),
         });
 
         let mut scheduler = CommandScheduler::new(&config, &mut output);
@@ -241,15 +237,15 @@ mod tests {
         let mut output: EngineOutput = EngineOutput::new(8);
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
-            entries: Batch::of([blank_ent::<UTConfig>(1, 0, 1), blank_ent::<UTConfig>(1, 0, 2)]),
+            entries: Batch::of([blank_ent(1, 0, 1), blank_ent(1, 0, 2)]),
         });
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
-            entries: Batch::of([blank_ent::<UTConfig>(1, 0, 3)]),
+            entries: Batch::of([blank_ent(1, 0, 3)]),
         });
         output.push_command(Command::AppendEntries {
             committed_vote: committed_vote(1, 0),
-            entries: Batch::of([blank_ent::<UTConfig>(1, 0, 4)]),
+            entries: Batch::of([blank_ent(1, 0, 4)]),
         });
 
         let mut scheduler = CommandScheduler::new(&config, &mut output);

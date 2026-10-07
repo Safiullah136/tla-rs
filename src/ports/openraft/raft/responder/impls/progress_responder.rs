@@ -122,10 +122,11 @@ where
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
+    use crate::ports::openraft::type_config_impl::C;
     use std::time::Duration;
 
-    use crate::ports::openraft::engine::testing::UTConfig;
     use crate::ports::openraft::engine::testing::log_id;
     use crate::ports::openraft::raft::responder::ProgressResponder;
     use crate::ports::openraft::raft::responder::Responder;
@@ -133,8 +134,8 @@ mod tests {
 
     #[test]
     fn test_twoshot_responder_new() {
-        UTConfig::<()>::run(async {
-            let (_responder, mut commit_rx, mut complete_rx): (ProgressResponder<UTConfig, String>, _, _) =
+        C::run(async {
+            let (_responder, mut commit_rx, mut complete_rx): (ProgressResponder<String>, _, _) =
                 ProgressResponder::new();
 
             // Receivers should be created but not yet have values
@@ -145,8 +146,8 @@ mod tests {
 
     #[test]
     fn test_twoshot_responder_complete_only_new() {
-        UTConfig::<()>::run(async {
-            let (_responder, mut complete_rx): (ProgressResponder<UTConfig, String>, _) =
+        C::run(async {
+            let (_responder, mut complete_rx): (ProgressResponder<String>, _) =
                 ProgressResponder::complete_only();
 
             // Receiver should be created but not yet have a value.
@@ -156,8 +157,8 @@ mod tests {
 
     #[test]
     fn test_twoshot_responder_complete_only_ignores_commit() {
-        UTConfig::<()>::run(async {
-            let (mut responder, complete_rx): (ProgressResponder<UTConfig, String>, _) =
+        C::run(async {
+            let (mut responder, complete_rx): (ProgressResponder<String>, _) =
                 ProgressResponder::complete_only();
 
             let test_log_id = log_id(1, 2, 3);
@@ -174,8 +175,8 @@ mod tests {
 
     #[test]
     fn test_twoshot_responder_on_commit() {
-        UTConfig::<()>::run(async {
-            let (mut responder, commit_rx, _complete_rx): (ProgressResponder<UTConfig, String>, _, _) =
+        C::run(async {
+            let (mut responder, commit_rx, _complete_rx): (ProgressResponder<String>, _, _) =
                 ProgressResponder::new();
 
             let test_log_id = log_id(1, 2, 3);
@@ -191,8 +192,8 @@ mod tests {
 
     #[test]
     fn test_twoshot_responder_on_commit_multiple_calls() {
-        UTConfig::<()>::run(async {
-            let (mut responder, commit_rx, _complete_rx): (ProgressResponder<UTConfig, String>, _, _) =
+        C::run(async {
+            let (mut responder, commit_rx, _complete_rx): (ProgressResponder<String>, _, _) =
                 ProgressResponder::new();
 
             let test_log_id_1 = log_id(1, 2, 3);
@@ -212,8 +213,8 @@ mod tests {
 
     #[test]
     fn test_twoshot_responder_send() {
-        UTConfig::<()>::run(async {
-            let (responder, _commit_rx, complete_rx): (ProgressResponder<UTConfig, String>, _, _) =
+        C::run(async {
+            let (responder, _commit_rx, complete_rx): (ProgressResponder<String>, _, _) =
                 ProgressResponder::new();
 
             let test_result = "test_result".to_string();
@@ -229,8 +230,8 @@ mod tests {
 
     #[test]
     fn test_twoshot_responder_both_channels() {
-        UTConfig::<()>::run(async {
-            let (mut responder, commit_rx, complete_rx): (ProgressResponder<UTConfig, String>, _, _) =
+        C::run(async {
+            let (mut responder, commit_rx, complete_rx): (ProgressResponder<String>, _, _) =
                 ProgressResponder::new();
 
             let test_log_id = log_id(1, 2, 3);
@@ -254,8 +255,8 @@ mod tests {
 
     #[test]
     fn test_twoshot_responder_send_without_commit() {
-        UTConfig::<()>::run(async {
-            let (responder, mut commit_rx, complete_rx): (ProgressResponder<UTConfig, String>, _, _) =
+        C::run(async {
+            let (responder, mut commit_rx, complete_rx): (ProgressResponder<String>, _, _) =
                 ProgressResponder::new();
 
             let test_result = "test_result".to_string();
@@ -274,20 +275,20 @@ mod tests {
 
     #[test]
     fn test_twoshot_responder_ordering() {
-        UTConfig::<()>::run(async {
-            let (mut responder, commit_rx, complete_rx): (ProgressResponder<UTConfig, i32>, _, _) =
+        C::run(async {
+            let (mut responder, commit_rx, complete_rx): (ProgressResponder<i32>, _, _) =
                 ProgressResponder::new();
 
             let test_log_id = log_id(5, 10, 15);
             let test_result = 42;
 
             // Create tasks to receive in parallel
-            let commit_task = UTConfig::<()>::spawn(async move { commit_rx.await.unwrap() });
+            let commit_task = C::spawn(async move { commit_rx.await.unwrap() });
 
-            let complete_task = UTConfig::<()>::spawn(async move { complete_rx.await.unwrap() });
+            let complete_task = C::spawn(async move { complete_rx.await.unwrap() });
 
             // Small delay to ensure receivers are waiting
-            UTConfig::<()>::sleep(Duration::from_millis(10)).await;
+            C::sleep(Duration::from_millis(10)).await;
 
             // Send in order: commit first, then complete
             responder.on_commit(test_log_id);

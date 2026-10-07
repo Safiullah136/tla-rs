@@ -39,6 +39,7 @@ impl SharedIdGenerator {
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use super::*;
 

@@ -68,21 +68,21 @@ impl fmt::Display for ReplicationResult
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
-    use crate::ports::openraft::engine::testing::UTConfig;
     use crate::ports::openraft::engine::testing::log_id;
     use crate::ports::openraft::replication::response::ReplicationResult;
 
     #[test]
     #[verifier::external_body]
     fn test_replication_result_display() {
-        let result = ReplicationResult::<UTConfig>(Ok(Some(log_id(1, 2, 3))));
+        let result = ReplicationResult(Ok(Some(log_id(1, 2, 3))));
         let want = format!("(Match:{})", log_id(1, 2, 3));
-        crate::ports::openraft::shims::verus_glue::assert!(result.to_string().ends_with(&want), "{}", result.to_string());
+        assert!(result.to_string().ends_with(&want), "{}", result.to_string());
 
-        let result = ReplicationResult::<UTConfig>(Err(log_id(1, 2, 3)));
+        let result = ReplicationResult(Err(log_id(1, 2, 3)));
         let want = format!("(Conflict:{})", log_id(1, 2, 3));
-        crate::ports::openraft::shims::verus_glue::assert!(result.to_string().ends_with(&want), "{}", result.to_string());
+        assert!(result.to_string().ends_with(&want), "{}", result.to_string());
     }
 }
 

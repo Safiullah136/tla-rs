@@ -217,6 +217,7 @@ impl StorageError
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use crate::ports::openraft::shims::anyerror::AnyError;
 
@@ -225,7 +226,6 @@ mod tests {
     #[test]
     fn test_storage_error_serde() {
         use super::StorageError;
-        use crate::ports::openraft::engine::testing::UTConfig;
         use crate::ports::openraft::engine::testing::log_id;
 
         let err = StorageError::write_log_entry(log_id(1, 2, 3), AnyError::error("test"));
@@ -234,7 +234,7 @@ mod tests {
             s,
             r#"{"subject":{"Log":{"leader_id":{"term":1,"node_id":2},"index":3}},"verb":"Write","source":{"typ":null,"msg":"test","source":null,"context":[],"backtrace":null}}"#
         );
-        let err2: StorageError<UTConfig> = serde_json::from_str(&s).unwrap();
+        let err2: StorageError = serde_json::from_str(&s).unwrap();
         assert_eq!(err, err2);
     }
 
@@ -245,13 +245,12 @@ mod tests {
     #[test]
     fn test_storage_error_deserialize_old_format_with_backtrace() {
         use super::StorageError;
-        use crate::ports::openraft::engine::testing::UTConfig;
 
         // Old serialized format with the redundant `backtrace` field
         let old_format = r#"{"subject":{"Log":{"leader_id":{"term":1,"node_id":2},"index":3}},"verb":"Write","source":{"typ":null,"msg":"test","source":null,"context":[],"backtrace":null},"backtrace":"some backtrace"}"#;
 
         // Should deserialize successfully, ignoring the `backtrace` field
-        let err: StorageError<UTConfig> = serde_json::from_str(old_format).unwrap();
+        let err: StorageError = serde_json::from_str(old_format).unwrap();
         assert_eq!(
             err.to_string(),
             "when Write Log(LogId { leader_id: LeaderId { term: 1, node_id: 2 }, index: 3 }): test"
@@ -261,10 +260,9 @@ mod tests {
     #[test]
     fn test_storage_error_to_io_error() {
         use super::StorageError;
-        use crate::ports::openraft::engine::testing::UTConfig;
         use crate::ports::openraft::engine::testing::log_id;
 
-        let storage_err: StorageError<UTConfig> =
+        let storage_err: StorageError =
             StorageError::write_log_entry(log_id(1, 2, 3), AnyError::error("disk full"));
         let io_err: std::io::Error = storage_err.into();
 
@@ -272,7 +270,7 @@ mod tests {
         assert!(io_err.to_string().contains("Write"));
         assert!(io_err.to_string().contains("disk full"));
 
-        let storage_err: StorageError<UTConfig> = StorageError::read_vote(AnyError::error("permission denied"));
+        let storage_err: StorageError = StorageError::read_vote(AnyError::error("permission denied"));
         let io_err: std::io::Error = storage_err.into();
 
         assert_eq!(io_err.kind(), std::io::ErrorKind::Other);

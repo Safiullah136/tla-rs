@@ -178,7 +178,7 @@ impl Display for NodeInfo {
     }
 }
 
-#[cfg(test)]
+#[cfg(any())]   // [O6] upstream test not run in the port: needs a user `NodeId` type (the port's node id is u64)
 mod tests {
     use std::fmt;
 

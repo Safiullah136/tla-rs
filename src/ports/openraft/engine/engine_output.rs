@@ -120,12 +120,14 @@ impl EngineOutput
 
     /// Take all queued commands and clear the queue.
     #[cfg(test)]
+    #[verifier::external]
     pub(crate) fn take_commands(&mut self) -> Vec<Command> {
         self.commands.drain(..).collect()
     }
 
     /// Clear all queued commands.
     #[cfg(any(test, feature = "bench"))]
+    #[verifier::external]
     pub(crate) fn clear_commands(&mut self) {
         self.commands.clear()
     }

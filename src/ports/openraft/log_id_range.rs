@@ -59,31 +59,31 @@ impl LogIdRange
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
 
-    use crate::ports::openraft::engine::testing::UTConfig;
     use crate::ports::openraft::log_id_range::LogIdRange;
     use crate::ports::openraft::type_config::alias::LogIdOf;
 
-    fn log_id(index: u64) -> LogIdOf<UTConfig> {
+    fn log_id(index: u64) -> LogIdOf {
         crate::ports::openraft::engine::testing::log_id(1, 1, index)
     }
 
     #[test]
     fn test_log_id_range_validate() -> anyhow::Result<()> {
         let res = std::panic::catch_unwind(|| {
-            let r = (LogIdRange::<UTConfig>::new(Some(log_id(5)), None));
+            let r = (LogIdRange::new(Some(log_id(5)), None));
             let _x = &r.last;
         });
         crate::ports::openraft::shims::tracing::info!("res: {:?}", res);
-        crate::ports::openraft::shims::verus_glue::assert!(res.is_err(), "prev(5) > last(None)");
+        assert!(res.is_err(), "prev(5) > last(None)");
 
         let res = std::panic::catch_unwind(|| {
-            let r = (LogIdRange::<UTConfig>::new(Some(log_id(5)), Some(log_id(4))));
+            let r = (LogIdRange::new(Some(log_id(5)), Some(log_id(4))));
             let _x = &r.last;
         });
         crate::ports::openraft::shims::tracing::info!("res: {:?}", res);
-        crate::ports::openraft::shims::verus_glue::assert!(res.is_err(), "prev(5) > last(4)");
+        assert!(res.is_err(), "prev(5) > last(4)");
 
         Ok(())
     }

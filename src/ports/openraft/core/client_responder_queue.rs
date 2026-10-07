@@ -118,6 +118,7 @@ impl<T> Default for ClientResponderQueue<T> {
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use super::*;
 

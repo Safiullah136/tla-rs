@@ -106,6 +106,7 @@ where CLID: RaftCommittedLeaderId
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
 
     #[cfg(feature = "serde")]
@@ -125,14 +126,14 @@ mod tests {
         // assertion is what keeps errors readable to 0.9 peers there too.
         let want = r#"{"last_log_id":{"leader_id":{"term":1,"node_id":2},"index":3},"last_membership_log_id":{"leader_id":{"term":4,"node_id":5},"index":6},"snapshot_id":""}"#;
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(want, serde_json::to_string(&sig).unwrap_glue());
-        crate::ports::openraft::shims::verus_glue::assert_eq!(sig, serde_json::from_str::<SnapshotSignature<UtClid>>(want).unwrap_glue());
+        assert_eq!(want, serde_json::to_string(&sig).unwrap());
+        assert_eq!(sig, serde_json::from_str::<SnapshotSignature<UtClid>>(want).unwrap());
 
         // Data written by openraft 0.9, when `snapshot_id` was still a field, deserializes to
         // the same value; the id is ignored.
         let v09 = r#"{"last_log_id":{"leader_id":{"term":1,"node_id":2},"index":3},"last_membership_log_id":{"leader_id":{"term":4,"node_id":5},"index":6},"snapshot_id":"1-2-3-4"}"#;
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(sig, serde_json::from_str::<SnapshotSignature<UtClid>>(v09).unwrap_glue());
+        assert_eq!(sig, serde_json::from_str::<SnapshotSignature<UtClid>>(v09).unwrap());
     }
 }
 

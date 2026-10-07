@@ -94,43 +94,43 @@ impl AppendEntriesRequest
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use crate::ports::openraft::Vote;
-    use crate::ports::openraft::engine::testing::UTConfig;
     use crate::ports::openraft::engine::testing::log_id;
     use crate::ports::openraft::raft::AppendEntriesRequest;
-    use crate::ports::openraft::testing::blank_ent;
+    use crate::ports::openraft::engine::testing::blank_ent;
 
-    fn req(prev: Option<u64>, entries: Vec<u64>) -> AppendEntriesRequest<UTConfig> {
+    fn req(prev: Option<u64>, entries: Vec<u64>) -> AppendEntriesRequest {
         AppendEntriesRequest {
             vote: Vote::new_committed(1, 1),
             prev_log_id: prev.map(|i| log_id(1, 1, i)),
-            entries: entries.into_iter().map(|i| blank_ent::<UTConfig>(1, 1, i)).collect(),
+            entries: entries.into_iter().map(|i| blank_ent(1, 1, i)).collect(),
             leader_commit: None,
         }
     }
 
     #[test]
     fn test_last_log_id() {
-        crate::ports::openraft::shims::verus_glue::assert_eq!(req(None, vec![]).last_log_id(), None);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(req(Some(5), vec![]).last_log_id(), Some(log_id(1, 1, 5)));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(req(None, vec![1, 2]).last_log_id(), Some(log_id(1, 1, 2)));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(req(Some(5), vec![6, 7]).last_log_id(), Some(log_id(1, 1, 7)));
+        assert_eq!(req(None, vec![]).last_log_id(), None);
+        assert_eq!(req(Some(5), vec![]).last_log_id(), Some(log_id(1, 1, 5)));
+        assert_eq!(req(None, vec![1, 2]).last_log_id(), Some(log_id(1, 1, 2)));
+        assert_eq!(req(Some(5), vec![6, 7]).last_log_id(), Some(log_id(1, 1, 7)));
     }
 
     #[test]
     fn test_log_id_range() {
         let r = req(None, vec![]).log_id_range();
-        crate::ports::openraft::shims::verus_glue::assert_eq!((r.prev, r.last), (None, None));
+        assert_eq!((r.prev, r.last), (None, None));
 
         let r = req(Some(5), vec![]).log_id_range();
-        crate::ports::openraft::shims::verus_glue::assert_eq!((r.prev, r.last), (Some(log_id(1, 1, 5)), Some(log_id(1, 1, 5))));
+        assert_eq!((r.prev, r.last), (Some(log_id(1, 1, 5)), Some(log_id(1, 1, 5))));
 
         let r = req(None, vec![1, 2]).log_id_range();
-        crate::ports::openraft::shims::verus_glue::assert_eq!((r.prev, r.last), (None, Some(log_id(1, 1, 2))));
+        assert_eq!((r.prev, r.last), (None, Some(log_id(1, 1, 2))));
 
         let r = req(Some(5), vec![6, 7]).log_id_range();
-        crate::ports::openraft::shims::verus_glue::assert_eq!((r.prev, r.last), (Some(log_id(1, 1, 5)), Some(log_id(1, 1, 7))));
+        assert_eq!((r.prev, r.last), (Some(log_id(1, 1, 5)), Some(log_id(1, 1, 7))));
     }
 }
 

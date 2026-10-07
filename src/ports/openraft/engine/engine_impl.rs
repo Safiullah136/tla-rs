@@ -421,6 +421,7 @@ impl Engine
     }
 
     #[cfg(test)]
+    #[verifier::external]
     pub(crate) fn pre_candidate_mut(&mut self) -> Option<&mut Candidate<LeaderQuorumSet>> {
         self.pre_candidate.as_mut()
     }
@@ -1227,6 +1228,7 @@ impl Engine
 
 /// Supporting utilities for unit test
 #[cfg(any(test, feature = "bench"))]
+#[verifier::external]
 mod engine_testing {
     use crate::ports::openraft::type_config_impl::C;
     use crate::ports::openraft::RaftTypeConfig;
@@ -1245,11 +1247,11 @@ mod engine_testing {
         pub(crate) fn testing_new_leader(&mut self) -> &mut crate::ports::openraft::proposer::Leader<LeaderQuorumSet> {
             let leader = self.state.new_leader();
             self.leader = Some(Box::new(leader));
-            self.leader.as_mut().unwrap_glue()
+            self.leader.as_mut().unwrap()
         }
     }
 
-    impl Engine<()>
+    impl Engine
     {
         /// Create a default Engine for testing, with SM pinned to ().
         pub(crate) fn testing_default(id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> Self {

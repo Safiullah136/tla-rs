@@ -85,6 +85,7 @@ where CLID: RaftCommittedLeaderId
 impl<CLID> ExactSizeIterator for LeaderLogIdsIter<CLID> where CLID: RaftCommittedLeaderId {}
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use super::*;
     use crate::ports::openraft::engine::testing::UtClid;
@@ -98,86 +99,86 @@ mod tests {
     fn test_empty_range() {
         // start == end means empty
         let iter = LeaderLogIdsIter::<UtClid>::new(committed_leader_id(1, 1), 5, 5);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.len(), 0);
+        assert_eq!(iter.len(), 0);
         let ids: Vec<_> = iter.collect();
-        crate::ports::openraft::shims::verus_glue::assert!(ids.is_empty());
+        assert!(ids.is_empty());
     }
 
     #[test]
     fn test_single_element() {
         // [0, 1) is a single element at index 0
         let iter = LeaderLogIdsIter::<UtClid>::new(committed_leader_id(1, 2), 0, 1);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.len(), 1);
+        assert_eq!(iter.len(), 1);
         let ids: Vec<_> = iter.collect();
-        crate::ports::openraft::shims::verus_glue::assert_eq!(ids, vec![log_id(1, 2, 0)]);
+        assert_eq!(ids, vec![log_id(1, 2, 0)]);
     }
 
     #[test]
     fn test_forward_iteration() {
         let iter = LeaderLogIdsIter::<UtClid>::new(committed_leader_id(1, 2), 5, 8);
         let ids: Vec<_> = iter.collect();
-        crate::ports::openraft::shims::verus_glue::assert_eq!(ids, vec![log_id(1, 2, 5), log_id(1, 2, 6), log_id(1, 2, 7)]);
+        assert_eq!(ids, vec![log_id(1, 2, 5), log_id(1, 2, 6), log_id(1, 2, 7)]);
     }
 
     #[test]
     fn test_backward_iteration() {
         let mut iter = LeaderLogIdsIter::<UtClid>::new(committed_leader_id(1, 2), 5, 8);
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next_back(), Some(log_id(1, 2, 7)));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next_back(), Some(log_id(1, 2, 6)));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next_back(), Some(log_id(1, 2, 5)));
-        crate::ports::openraft::shims::verus_glue::assert!(iter.next_back().is_none());
+        assert_eq!(iter.next_back(), Some(log_id(1, 2, 7)));
+        assert_eq!(iter.next_back(), Some(log_id(1, 2, 6)));
+        assert_eq!(iter.next_back(), Some(log_id(1, 2, 5)));
+        assert!(iter.next_back().is_none());
     }
 
     #[test]
     fn test_mixed_iteration() {
         let mut iter = LeaderLogIdsIter::<UtClid>::new(committed_leader_id(1, 2), 5, 8);
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next(), Some(log_id(1, 2, 5)));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next_back(), Some(log_id(1, 2, 7)));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next(), Some(log_id(1, 2, 6)));
-        crate::ports::openraft::shims::verus_glue::assert!(iter.next().is_none());
-        crate::ports::openraft::shims::verus_glue::assert!(iter.next_back().is_none());
+        assert_eq!(iter.next(), Some(log_id(1, 2, 5)));
+        assert_eq!(iter.next_back(), Some(log_id(1, 2, 7)));
+        assert_eq!(iter.next(), Some(log_id(1, 2, 6)));
+        assert!(iter.next().is_none());
+        assert!(iter.next_back().is_none());
     }
 
     #[test]
     fn test_start_at_zero_forward() {
         let iter = LeaderLogIdsIter::<UtClid>::new(committed_leader_id(1, 2), 0, 3);
         let ids: Vec<_> = iter.collect();
-        crate::ports::openraft::shims::verus_glue::assert_eq!(ids, vec![log_id(1, 2, 0), log_id(1, 2, 1), log_id(1, 2, 2)]);
+        assert_eq!(ids, vec![log_id(1, 2, 0), log_id(1, 2, 1), log_id(1, 2, 2)]);
     }
 
     #[test]
     fn test_start_at_zero_backward() {
         let mut iter = LeaderLogIdsIter::<UtClid>::new(committed_leader_id(1, 2), 0, 3);
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next_back(), Some(log_id(1, 2, 2)));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next_back(), Some(log_id(1, 2, 1)));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next_back(), Some(log_id(1, 2, 0)));
-        crate::ports::openraft::shims::verus_glue::assert!(iter.next_back().is_none());
-        crate::ports::openraft::shims::verus_glue::assert!(iter.next().is_none());
+        assert_eq!(iter.next_back(), Some(log_id(1, 2, 2)));
+        assert_eq!(iter.next_back(), Some(log_id(1, 2, 1)));
+        assert_eq!(iter.next_back(), Some(log_id(1, 2, 0)));
+        assert!(iter.next_back().is_none());
+        assert!(iter.next().is_none());
     }
 
     #[test]
     fn test_single_element_at_zero() {
         let mut iter = LeaderLogIdsIter::<UtClid>::new(committed_leader_id(1, 2), 0, 1);
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next_back(), Some(log_id(1, 2, 0)));
-        crate::ports::openraft::shims::verus_glue::assert!(iter.next_back().is_none());
-        crate::ports::openraft::shims::verus_glue::assert!(iter.next().is_none());
+        assert_eq!(iter.next_back(), Some(log_id(1, 2, 0)));
+        assert!(iter.next_back().is_none());
+        assert!(iter.next().is_none());
     }
 
     #[test]
     fn test_exact_size() {
         let iter = LeaderLogIdsIter::<UtClid>::new(committed_leader_id(1, 1), 10, 15);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.len(), 5);
+        assert_eq!(iter.len(), 5);
 
         let mut iter = LeaderLogIdsIter::<UtClid>::new(committed_leader_id(1, 1), 10, 15);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.len(), 5);
+        assert_eq!(iter.len(), 5);
         iter.next();
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.len(), 4);
+        assert_eq!(iter.len(), 4);
         iter.next_back();
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.len(), 3);
+        assert_eq!(iter.len(), 3);
     }
 
     #[test]
@@ -187,7 +188,7 @@ mod tests {
 
         let ids1: Vec<_> = iter1.collect();
         let ids2: Vec<_> = iter2.collect();
-        crate::ports::openraft::shims::verus_glue::assert_eq!(ids1, ids2);
+        assert_eq!(ids1, ids2);
     }
 }
 

@@ -165,6 +165,7 @@ where CLID: RaftCommittedLeaderId
 }
 
 #[cfg(test)]
+#[verifier::external]
 mod tests {
     use super::*;
     use crate::ports::openraft::engine::testing::UtClid;
@@ -178,18 +179,18 @@ mod tests {
     fn test_single_element() {
         // [5, 5] is a single element range
         let range = LeaderLogIds::<UtClid>::new(committed_leader_id(1, 2), 5, 5);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(range.len(), 1);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(range.first_log_id(), log_id(1, 2, 5));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(range.last_log_id(), log_id(1, 2, 5));
+        assert_eq!(range.len(), 1);
+        assert_eq!(range.first_log_id(), log_id(1, 2, 5));
+        assert_eq!(range.last_log_id(), log_id(1, 2, 5));
     }
 
     #[test]
     fn test_multiple_elements() {
         // [10, 14] is 5 elements
         let range = LeaderLogIds::<UtClid>::new(committed_leader_id(2, 3), 10, 14);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(range.len(), 5);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(range.first_log_id(), log_id(2, 3, 10));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(range.last_log_id(), log_id(2, 3, 14));
+        assert_eq!(range.len(), 5);
+        assert_eq!(range.first_log_id(), log_id(2, 3, 10));
+        assert_eq!(range.last_log_id(), log_id(2, 3, 14));
     }
 
     #[test]
@@ -197,7 +198,7 @@ mod tests {
         // [5, 7] is 3 elements: 5, 6, 7
         let range = LeaderLogIds::<UtClid>::new(committed_leader_id(1, 2), 5, 7);
         let ids: Vec<_> = range.into_iter().collect();
-        crate::ports::openraft::shims::verus_glue::assert_eq!(ids, vec![log_id(1, 2, 5), log_id(1, 2, 6), log_id(1, 2, 7)]);
+        assert_eq!(ids, vec![log_id(1, 2, 5), log_id(1, 2, 6), log_id(1, 2, 7)]);
     }
 
     #[test]
@@ -206,11 +207,11 @@ mod tests {
         let range = LeaderLogIds::<UtClid>::new(committed_leader_id(1, 2), 5, 7);
         let mut iter = range.into_iter();
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next_back(), Some(log_id(1, 2, 7)));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next(), Some(log_id(1, 2, 5)));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next(), Some(log_id(1, 2, 6)));
-        crate::ports::openraft::shims::verus_glue::assert!(iter.next().is_none());
-        crate::ports::openraft::shims::verus_glue::assert!(iter.next_back().is_none());
+        assert_eq!(iter.next_back(), Some(log_id(1, 2, 7)));
+        assert_eq!(iter.next(), Some(log_id(1, 2, 5)));
+        assert_eq!(iter.next(), Some(log_id(1, 2, 6)));
+        assert!(iter.next().is_none());
+        assert!(iter.next_back().is_none());
     }
 
     #[test]
@@ -221,8 +222,8 @@ mod tests {
 
         let ids1: Vec<_> = iter1.collect();
         let ids2: Vec<_> = iter2.collect();
-        crate::ports::openraft::shims::verus_glue::assert_eq!(ids1, vec![log_id(1, 2, 5), log_id(1, 2, 6), log_id(1, 2, 7)]);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(ids1, ids2);
+        assert_eq!(ids1, vec![log_id(1, 2, 5), log_id(1, 2, 6), log_id(1, 2, 7)]);
+        assert_eq!(ids1, ids2);
     }
 
     #[test]
@@ -232,13 +233,13 @@ mod tests {
         let mut iter = range.into_iter();
 
         // Consume from back first to test the edge case
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next_back(), Some(log_id(1, 2, 2)));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next_back(), Some(log_id(1, 2, 1)));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next_back(), Some(log_id(1, 2, 0)));
+        assert_eq!(iter.next_back(), Some(log_id(1, 2, 2)));
+        assert_eq!(iter.next_back(), Some(log_id(1, 2, 1)));
+        assert_eq!(iter.next_back(), Some(log_id(1, 2, 0)));
 
         // Iterator should be exhausted
-        crate::ports::openraft::shims::verus_glue::assert!(iter.next_back().is_none());
-        crate::ports::openraft::shims::verus_glue::assert!(iter.next().is_none());
+        assert!(iter.next_back().is_none());
+        assert!(iter.next().is_none());
     }
 
     #[test]
@@ -247,45 +248,45 @@ mod tests {
         let range = LeaderLogIds::<UtClid>::new(committed_leader_id(1, 2), 0, 0);
         let mut iter = range.into_iter();
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(iter.next_back(), Some(log_id(1, 2, 0)));
-        crate::ports::openraft::shims::verus_glue::assert!(iter.next_back().is_none());
-        crate::ports::openraft::shims::verus_glue::assert!(iter.next().is_none());
+        assert_eq!(iter.next_back(), Some(log_id(1, 2, 0)));
+        assert!(iter.next_back().is_none());
+        assert!(iter.next().is_none());
     }
 
     #[test]
     fn test_new_single() {
         let range = LeaderLogIds::<UtClid>::new_single(log_id(1, 2, 5));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(range.len(), 1);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(range.first_log_id(), log_id(1, 2, 5));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(range.last_log_id(), log_id(1, 2, 5));
+        assert_eq!(range.len(), 1);
+        assert_eq!(range.first_log_id(), log_id(1, 2, 5));
+        assert_eq!(range.last_log_id(), log_id(1, 2, 5));
     }
 
     #[test]
     #[verifier::external_body]
     fn test_display() {
         let range = LeaderLogIds::<UtClid>::new(committed_leader_id(1, 1), 5, 7);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(format!("{}", range), "T1-N1:[5, 7]");
+        assert_eq!(format!("{}", range), "T1-N1:[5, 7]");
     }
 
     #[test]
     fn test_first_ref() {
         let range = LeaderLogIds::<UtClid>::new(committed_leader_id(1, 2), 5, 10);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(range.first_ref().into_log_id(), log_id(1, 2, 5));
+        assert_eq!(range.first_ref().into_log_id(), log_id(1, 2, 5));
     }
 
     #[test]
     fn test_last_ref() {
         let range = LeaderLogIds::<UtClid>::new(committed_leader_id(1, 2), 5, 10);
-        crate::ports::openraft::shims::verus_glue::assert_eq!(range.last_ref().into_log_id(), log_id(1, 2, 10));
+        assert_eq!(range.last_ref().into_log_id(), log_id(1, 2, 10));
     }
 
     #[test]
     fn test_ref_at() {
         let range = LeaderLogIds::<UtClid>::new(committed_leader_id(1, 2), 5, 10);
 
-        crate::ports::openraft::shims::verus_glue::assert_eq!(range.ref_at(5).into_log_id(), log_id(1, 2, 5));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(range.ref_at(7).into_log_id(), log_id(1, 2, 7));
-        crate::ports::openraft::shims::verus_glue::assert_eq!(range.ref_at(10).into_log_id(), log_id(1, 2, 10));
+        assert_eq!(range.ref_at(5).into_log_id(), log_id(1, 2, 5));
+        assert_eq!(range.ref_at(7).into_log_id(), log_id(1, 2, 7));
+        assert_eq!(range.ref_at(10).into_log_id(), log_id(1, 2, 10));
     }
 }
 
