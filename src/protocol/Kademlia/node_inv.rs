@@ -117,6 +117,7 @@ proof fn lemma_node_steps(c: Config, now: nat, s: Node, s2: Node, recv: Option<P
             lemma_step_frame(s, s2);
         },
         Step::RecvMismatch => lemma_step_frame(s, s2),
+        Step::RecvLate => lemma_step_frame(s, s2),
         Step::RequestFailed { seq } => lemma_step_frame(s, s2),
         Step::EndStep { query, finish } => {
             assert forall|seq: nat| #[trigger] s2.pending.contains_key(seq) implies s.pending.contains_key(seq)

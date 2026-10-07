@@ -1270,6 +1270,16 @@ fn replace_eq_k3(addrs: &mut crate::ports::kad::shims::smallvec::SmallVec<[Multi
     }
 }
 
+/// [port, K3-4b] A response arm pushes an application event (`OutboundQueryProgressed`) for query `qid` of pool `p0`: a
+/// GET_VALUE reply with a record, for a record query; a GET_PROVIDERS reply, for a providers query.
+pub(crate) open spec fn reports_output(p0: QueryPool, qid: QueryId, body: spec::Body, record: Option<Record>) -> bool {
+    p0.pool().contains_key(qid) && match (p0.pool()[qid].spec_info(), body) {
+        (QueryInfo::GetRecord { .. }, spec::Body::GetValueResp { .. }) => record is Some,
+        (QueryInfo::GetProviders { .. }, spec::Body::GetProvidersResp { .. }) => true,
+        _ => false,
+    }
+}
+
 /// [port, K3-5] The peers a reply reports, other than the node, as the spec's peers (`discovered`'s filter).
 pub(crate) open spec fn reported(peers: Seq<&KadPeer>, me: PeerId) -> Set<spec::PeerId> {
     peers.map_values(|p: &KadPeer| peer_rank(p.node_id)).to_set().remove(peer_rank(me))
@@ -5949,13 +5959,11 @@ where
     {
     }
 
-    /// [port, K3-5, I] Logs a request's failure (`QueryError`) about query `qid` from `src`, since the state `b0`, after
-    /// the pool informed the query (if it holds it): when the lookup failed the candidate, `RequestFailed` for the
-    /// request the error is about (KG2); otherwise nothing. Ghost state only; restores the invariant.
-    /// [port, K3-4b] With `conn`, the failure is the connection's (a dial failure, the last connection closed) and names
-    /// no request: the request is the lookup's pending one to `src` (`waits_ok`).
-    fn log_request_failed(&mut self, Ghost(b0): Ghost<Self>, Ghost(qid): Ghost<QueryId>, Ghost(src): Ghost<PeerId>,
-        Ghost(conn): Ghost<bool>)
+    /// [port, K3-5, I] Logs a request's failure about query `qid` to `src` (a `QueryError`; [K3-4b] a dial failure, the
+    /// last connection closed), since the state `b0`, after the pool informed the query (if it holds it): when the
+    /// lookup failed the candidate, `RequestFailed` for its request to `src`, which is pending (`waits_ok`; the only one,
+    /// no lookup contacting a peer twice); otherwise nothing. Ghost state only; restores the invariant.
+    fn log_request_failed(&mut self, Ghost(b0): Ghost<Self>, Ghost(qid): Ghost<QueryId>, Ghost(src): Ghost<PeerId>)
         requires
             b0.inv(),
             *old(self) == (Behaviour { queries: old(self).queries, ..b0 }),
@@ -5964,7 +5972,7 @@ where
             self.inv(),
             *self == (Behaviour { glog: self.glog, gpending: self.gpending, ..*old(self) }),
     {
-        let ghost r = Self::lemma_request_failed(b0, self.queries, qid, src, conn);
+        let ghost r = Self::lemma_request_failed(b0, self.queries, qid, src);
         self.glog = Ghost(r.0);
         self.gpending = Ghost(r.1);
         proof {
@@ -6016,7 +6024,7 @@ where
 
     /// [port, K3-5] What `log_request_failed` logs: the log and the pending requests it leaves.
     #[verifier::spinoff_prover] // [port, K3-5] a separate solver
-    proof fn lemma_request_failed(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId, conn: bool) -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>))
+    proof fn lemma_request_failed(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId) -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>))
         requires b0.inv(), Self::informed(b0.queries, p1, qid, src),
         ensures
             query_inv(p1, b0.gqueries@, b0.gcfg@),
@@ -6048,28 +6056,26 @@ where
                 assert(queries_view(p1, meta) =~= queries_view(p0, meta));
                 (b0.glog@, v0.pending)
             } else {
-                // one segment: `RequestFailed` for the request the error is about (KG2)
+                // one segment: `RequestFailed` for the lookup's request to `src`
                 let mq = meta[m];
                 let rk = peer_rank(src);
                 crate::protocol::Kademlia::node_inv::lemma_log_node_ok(c, id, b0.glog@);
                 q0.lemma_cands_lookup();
                 reveal(query_inv);
-                let seq = if conn {
-                    // [port, K3-4b] the connection's failure: the lookup's pending request to `src` (`waits_ok`)
-                    reveal(waits_ok);
-                    assert(q0.looks_up() && !q0.spec_finished());
-                    assert(waits_q(q0, m, v0.pending));
-                    assert(q0.cands().contains_key(rk) && crate::protocol::Kademlia::lookup::awaiting(q0.cands()[rk]));
-                    choose|seq: nat| #[trigger] v0.pending.contains_key(seq) && v0.pending[seq].query == m
-                        && v0.pending[seq].peer == rk && crate::protocol::Kademlia::lookup_defs::lookup_kind(v0.pending[seq].kind)
-                } else { crate::ports::kad::transport::axiom_request_outcome(v0, src, m) };
+                // [port, K3-4b] the lookup's pending request to `src` (`waits_ok`)
+                reveal(waits_ok);
+                assert(q0.looks_up() && !q0.spec_finished());
+                assert(waits_q(q0, m, v0.pending));
+                assert(q0.cands().contains_key(rk) && crate::protocol::Kademlia::lookup::awaiting(q0.cands()[rk]));
+                let seq = choose|seq: nat| #[trigger] v0.pending.contains_key(seq) && v0.pending[seq].query == m
+                    && v0.pending[seq].peer == rk && crate::protocol::Kademlia::lookup_defs::lookup_kind(v0.pending[seq].kind);
                 let v1 = snode::Node {
                     pending: v0.pending.remove(seq),
                     queries: v0.queries.insert(m, crate::protocol::Kademlia::lookup_defs::failed(v0.queries[m], rk)),
                     ..v0 };
                 let fs = seq![gl::Field::Pending(v1.pending), gl::Field::Queries(v1.queries)];
                 let step = snode::Step::RequestFailed { seq };
-                // the query looks up, at step 0 (`pq_ok`), and is active; the request is pending (KG2, `step_ok`)
+                // the query looks up, at step 0 (`pq_ok`), and is active; the request is pending (`waits_ok`)
                 assert(q0.looks_up());
                 assert(v0.queries[m] == query_view(q0, mq));
                 assert(mq.step == 0 && mq.active);
@@ -6157,6 +6163,10 @@ where
             forall|seq: nat| #[trigger] r.1.contains_key(seq) ==> b0.node_view().pending.contains_key(seq)
                 && r.1[seq] == b0.node_view().pending[seq], // [port, K3-5]
             waits_ok(p1, r.1), // [port, K3-4b]
+            // [port, K3-4b] the application events the arm pushes, one spec output each (coupling.md §2: an output next to
+            // each `GenerateEvent`)
+            r.3.len() == b0.node_view().outputs.len() + (if reports_output(b0.queries, qid, body, record) { 1int } else { 0int }),
+            r.3.subrange(0, b0.node_view().outputs.len() as int) == b0.node_view().outputs,
     {
         let c = b0.gcfg@;
         let id = b0.gid();
@@ -6164,21 +6174,32 @@ where
         let meta = b0.gqueries@;
         let v0 = b0.node_view();
         let m = qid.idx();
-        if p0.pool().contains_key(qid) && p0.pool()[qid].looks_up() {
+        let rk = peer_rank(src);
+        if p0.pool().contains_key(qid) && p0.pool()[qid].looks_up() && p0.pool()[qid].cands().contains_key(rk)
+            && crate::protocol::Kademlia::lookup::awaiting(p0.pool()[qid].cands()[rk]) {
             let q0 = p0.pool()[qid];
             let q1 = p1.pool()[qid];
             let mq = meta[m];
-            let rk = peer_rank(src);
             crate::protocol::Kademlia::node_inv::lemma_log_node_ok(c, id, b0.glog@);
             reveal(query_inv);
             p0.lemma_wf_ids();
             p0.lemma_at(qid);
             assert(pq_ok(q0, mq) && !q0.spec_finished());
             assert(v0.queries[m] == query_view(q0, mq));
-            // the response answers the pending lookup request to `src` (KG2: the query is active and in its first step)
+            // [port, K3-4b] the response answers a request the node issued to `src` for the lookup (KG2), a lookup
+            // request (its kind matches a lookup reply, KG28); the lookup waits for `src`, so its request to `src` is
+            // pending (`waits_ok`), and it is that one (no lookup contacts a peer twice)
             let pkt = crate::ports::kad::transport::axiom_response(v0, src, m, body, record);
             let seq = pkt.rpc.seq;
+            crate::ports::kad::transport::axiom_response_gate(v0, pkt);
             assert(mq.step == 0 && mq.active);
+            assert(crate::protocol::Kademlia::lookup_defs::lookup_kind(v0.issued[seq].kind));
+            reveal(waits_ok);
+            assert(waits_q(q0, m, v0.pending));
+            let s2 = choose|s2: nat| #[trigger] v0.pending.contains_key(s2) && v0.pending[s2].query == m
+                && v0.pending[s2].peer == rk && crate::protocol::Kademlia::lookup_defs::lookup_kind(v0.pending[s2].kind);
+            assert(v0.issued.contains_key(s2) && v0.issued[s2] == v0.pending[s2]);
+            assert(s2 == seq);
             assert(v0.pending.contains_key(seq));
             let req = v0.pending[seq];
             assert(req == v0.issued[seq]);
@@ -6197,7 +6218,6 @@ where
             };
             // the response matches its request (KG28, KAD-01: failure-log #27, #28); a GET_PROVIDERS reply's providers are
             // among its closer peers (KG29, KAD-16: failure-log #29)
-            crate::ports::kad::transport::axiom_response_gate(v0, pkt);
             assert(spec::request_matches(req.kind, pkt.body));
             match pkt.body {
                 spec::Body::GetProvidersResp { providers, .. } => {
@@ -6258,7 +6278,15 @@ where
                 }
             }
             lemma_waits(p0, p1, v0.pending, s2.pending);
+            // [port, K3-4b] the output the arm's event stands for
+            assert(s2.outputs.len() == v0.outputs.len() + (if reports_output(p0, qid, body, record) { 1int } else { 0int }));
+            assert(s2.outputs.subrange(0, v0.outputs.len() as int) =~= v0.outputs);
             (gl::full_seg(b0.glog@, t, Some(pkt), fs, ps, snode::Step::RecvResponse), s2.pending, meta1, s2.outputs)
+        } else if p0.pool().contains_key(qid) && p0.pool()[qid].looks_up() {
+            // [port, K3-4b] a lookup that no longer waits for `src` (it failed `src` at a connection's failure, and the
+            // request was answered on another connection or sent later from `pending_rpcs`): `RecvLate`
+            // (failure-log #31, spec widened)
+            Self::lemma_late_response(b0, p1, qid, src, body, record, cs)
         } else if p0.pool().contains_key(qid) {
             // a query that does not look up: the code changes nothing the spec sees
             let q0 = p0.pool()[qid];
@@ -6281,6 +6309,90 @@ where
             lemma_waits(p0, p1, v0.pending, v0.pending);
             (b0.glog@, v0.pending, meta, v0.outputs)
         }
+    }
+
+    /// [port, K3-4b] What a response logs for a lookup in the pool that no longer waits for `src` (`lemma_response`'s
+    /// third case): `RecvLate` for the response packet (KG2), which is not pending (a pending lookup request waits for
+    /// its peer); the record or the providers it reports are output, the candidates stay.
+    #[verifier::spinoff_prover] // [port, K3-4b] a separate solver
+    proof fn lemma_late_response(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId, body: spec::Body, record: Option<Record>,
+        cs: Set<spec::PeerId>) -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<spec::QueryId, spec::Query>, Seq<spec::Output>))
+        requires
+            b0.inv(), Self::responded(b0.queries, p1, qid, src, cs),
+            b0.queries.pool().contains_key(qid), b0.queries.pool()[qid].looks_up(),
+            !(b0.queries.pool()[qid].cands().contains_key(peer_rank(src))
+                && crate::protocol::Kademlia::lookup::awaiting(b0.queries.pool()[qid].cands()[peer_rank(src)])),
+        ensures
+            query_inv(p1, r.2, b0.gcfg@),
+            gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0),
+            gl::replay(b0.gid(), r.0) == (snode::Node { pending: r.1, queries: queries_view(p1, r.2), outputs: r.3, ..b0.node_view() }),
+            forall|seq: nat| #[trigger] r.1.contains_key(seq) ==> b0.node_view().pending.contains_key(seq)
+                && r.1[seq] == b0.node_view().pending[seq],
+            waits_ok(p1, r.1),
+            r.3.len() == b0.node_view().outputs.len() + (if reports_output(b0.queries, qid, body, record) { 1int } else { 0int }),
+            r.3.subrange(0, b0.node_view().outputs.len() as int) == b0.node_view().outputs,
+    {
+        let c = b0.gcfg@;
+        let id = b0.gid();
+        let p0 = b0.queries;
+        let meta = b0.gqueries@;
+        let v0 = b0.node_view();
+        let m = qid.idx();
+        let rk = peer_rank(src);
+        let q0 = p0.pool()[qid];
+        let q1 = p1.pool()[qid];
+        let mq = meta[m];
+        crate::protocol::Kademlia::node_inv::lemma_log_node_ok(c, id, b0.glog@);
+        reveal(query_inv);
+        p0.lemma_wf_ids();
+        p0.lemma_at(qid);
+        assert(pq_ok(q0, mq) && !q0.spec_finished());
+        assert(v0.queries[m] == query_view(q0, mq));
+        // the response answers a lookup request the node issued to `src` for the lookup (KG2, KG28)
+        let pkt = crate::ports::kad::transport::axiom_response(v0, src, m, body, record);
+        let seq = pkt.rpc.seq;
+        crate::ports::kad::transport::axiom_response_gate(v0, pkt);
+        assert(mq.step == 0 && mq.active);
+        let req = v0.issued[seq];
+        assert(crate::protocol::Kademlia::lookup_defs::is_lookup(mq));
+        assert(crate::protocol::Kademlia::lookup_defs::lookup_kind(req.kind));
+        // not pending: a pending lookup request waits for its peer (`pending_ok`), and the lookup does not wait for `src`
+        if v0.pending.contains_key(seq) {
+            assert(v0.pending[seq] == req);
+            assert(crate::protocol::Kademlia::lookup::pending_ok(v0, seq));
+            assert(v0.queries[m].cands =~= q0.cands());
+            assert(false);
+        }
+        assert(req.step == mq.step);
+        assert(snode::late_response(v0, pkt));
+        let t = crate::ports::kad::transport::decoded_at(pkt);
+        let s2 = snode::late_answered(v0, pkt, t);
+        let a = s2.queries[m];
+        assert(q1.cands() == q0.cands());
+        lemma_pq_ok_info(q0, q1, mq, a, c);
+        assert(query_view(q1, a) == a);
+        let meta1 = meta.insert(m, a);
+        lemma_pool_set(p0, p1, qid, meta, a, c);
+        assert(queries_view(p1, meta1) =~= s2.queries);
+        let fs = seq![gl::Field::Queries(s2.queries), gl::Field::Outputs(s2.outputs)];
+        assert(gl::apply_sets(v0, fs) == s2) by {
+            assert(fs.drop_last().drop_last() =~= Seq::<gl::Field>::empty());
+            assert(gl::apply_sets(v0, fs.drop_last().drop_last()) == v0);
+            assert(gl::apply_sets(v0, fs.drop_last()) == (snode::Node { queries: s2.queries, ..v0 }));
+        }
+        let ps = Seq::<spec::Packet>::empty();
+        assert(ps.to_set() =~= Set::<spec::Packet>::empty());
+        gl::lemma_full_seg(c, id, b0.glog@, t, Some(pkt), fs, ps, snode::Step::RecvLate);
+        // the pending requests stay, and the lookup waits for no new candidate
+        assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies p0.pool().contains_key(q)
+            && shrinks(p0.pool()[q], p1.pool()[q]) by {
+            if q != qid { assert(p1.pool()[q] == p0.pool()[q]); }
+        }
+        lemma_waits(p0, p1, v0.pending, v0.pending);
+        // the output the arm's event stands for
+        assert(s2.outputs.len() == v0.outputs.len() + (if reports_output(p0, qid, body, record) { 1int } else { 0int }));
+        assert(s2.outputs.subrange(0, v0.outputs.len() as int) =~= v0.outputs);
+        (gl::full_seg(b0.glog@, t, Some(pkt), fs, ps, snode::Step::RecvLate), v0.pending, meta1, s2.outputs)
     }
 
     /// [port, K3-5] The pool `p1` after query `qid`'s info changed in a lookup's progress only (`info_ok`).
@@ -6894,7 +7006,7 @@ where
                 if let Some(query) = self.queries.get_mut(&query_id) {
                     query.on_failure(&source)
                 }
-                self.log_request_failed(Ghost(b0), Ghost(query_id), Ghost(source), Ghost(false)); // [port, K3-5, I]
+                self.log_request_failed(Ghost(b0), Ghost(query_id), Ghost(source)); // [port, K3-5, I]
             }
 
             HandlerEvent::AddProvider { key, provider } => {
@@ -7520,7 +7632,7 @@ where
                 }
 
                 // [port, K3-4b, T3] `for query in self.queries.iter_mut()` -> a loop over the pool's identifiers with `get_mut`;
-                // each lookup that waited for the peer logs `RequestFailed` (`log_request_failed` with `conn`)
+                // each lookup that waited for the peer logs `RequestFailed` (`log_request_failed`)
                 let ids = self.queries.ids_k3();
                 let mut k: usize = 0;
                 while k < ids.len()
@@ -7532,7 +7644,7 @@ where
                     if let Some(query) = self.queries.get_mut(&ids[k]) {
                         query.on_failure(&peer_id);
                     }
-                    self.log_request_failed(Ghost(bk), Ghost(ids@[k as int]), Ghost(peer_id), Ghost(true)); // [port, K3-4b, I]
+                    self.log_request_failed(Ghost(bk), Ghost(ids@[k as int]), Ghost(peer_id)); // [port, K3-4b, I]
                     k += 1;
                 }
             }
@@ -7572,7 +7684,7 @@ where
 
         if remaining_established == 0 {
             // [port, K3-4b, T3] `for query in self.queries.iter_mut()` -> a loop over the pool's identifiers with `get_mut`;
-            // each lookup that waited for the peer logs `RequestFailed` (`log_request_failed` with `conn`)
+            // each lookup that waited for the peer logs `RequestFailed` (`log_request_failed`)
             let ids = self.queries.ids_k3();
             let mut k: usize = 0;
             while k < ids.len()
@@ -7584,7 +7696,7 @@ where
                 if let Some(query) = self.queries.get_mut(&ids[k]) {
                     query.on_failure(&peer_id);
                 }
-                self.log_request_failed(Ghost(bk), Ghost(ids@[k as int]), Ghost(peer_id), Ghost(true)); // [port, K3-4b, I]
+                self.log_request_failed(Ghost(bk), Ghost(ids@[k as int]), Ghost(peer_id)); // [port, K3-4b, I]
                 k += 1;
             }
             self.connection_updated(peer_id, None, NodeStatus::Disconnected);

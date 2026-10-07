@@ -98,16 +98,6 @@ pub proof fn axiom_dial_condition(error: &crate::ports::kad::shims::libp2p_swarm
         crate::ports::kad::shims::libp2p_swarm::dial_opts::PeerCondition::Always)),
 { admit(); }
 
-/// [K3-5] Trusted (KG2): an outcome the handler reports for query `m` from `source` (a response, or a `QueryError`)
-/// concerns a request the node issued to `source` for `m` (the handler tags every outbound stream with the query's
-/// identifier) that has had no outcome before (a stream yields one): while `m`'s step is the one the request was
-/// issued at and `m` is active, the request is still pending. Which request, the behaviour does not know.
-pub proof fn axiom_request_outcome(v: crate::protocol::Kademlia::node::Node, source: PeerId, m: nat) -> (seq: nat)
-    ensures
-        v.issued.contains_key(seq), v.issued[seq].peer == peer_rank(source), v.issued[seq].query == m,
-        v.pending.contains_key(seq) || v.issued[seq].step != v.queries[m].step || !v.queries[m].active,
-{ admit(); arbitrary() }
-
 /// [K3-5] A GET_VALUE reply's record, as the handler delivered it: none, or a wire record that decodes, at the handler's
 /// reading, to the record delivered (`record_from_proto`, as for an inbound PUT_VALUE).
 pub open spec fn delivers_reply_record(pkt: spec::Packet, rec: Option<spec::WireRecord>, record: Option<Record>) -> bool {
@@ -124,15 +114,20 @@ pub open spec fn delivers_reply_record(pkt: spec::Packet, rec: Option<spec::Wire
 }
 
 /// [K3-5] Trusted (KG2): a response event for query `m` from `source` is a response packet from `source` to this node on
-/// the stream of a request the node issued to `source` for `m` that has had no outcome before (as
-/// `axiom_request_outcome`), its body the event's content (`body`, given up to a GET_VALUE reply's record, which
-/// `delivers_reply_record` relates to the record delivered).
+/// the stream of a request the node issued to `source` for `m` (the handler tags every outbound stream with the query's
+/// identifier) that has had no outcome before (a stream yields one), its body the event's content (`body`, given up to
+/// a GET_VALUE reply's record, which `delivers_reply_record` relates to the record delivered). The spec removes a
+/// pending request at its outcome, at its query's step end, and [K3-4b] at a connection's failure (a dial failure, the
+/// last connection closed: `RequestFailed`, coupling.md §12 C4), which only lookup requests suffer; so a publication's
+/// request is pending while its step lasts, a lookup's need not be (in flight on another connection, or parked in
+/// `pending_rpcs` and sent on the next connection to the peer).
 pub proof fn axiom_response(v: crate::protocol::Kademlia::node::Node, source: PeerId, m: nat, body: spec::Body,
     record: Option<Record>) -> (pkt: spec::Packet)
     ensures
         pkt.src == peer_rank(source), pkt.dst == v.id, pkt.rpc.requester == v.id,
         v.issued.contains_key(pkt.rpc.seq), v.issued[pkt.rpc.seq].peer == pkt.src, v.issued[pkt.rpc.seq].query == m,
-        v.pending.contains_key(pkt.rpc.seq) || v.issued[pkt.rpc.seq].step != v.queries[m].step || !v.queries[m].active,
+        v.pending.contains_key(pkt.rpc.seq) || v.issued[pkt.rpc.seq].step != v.queries[m].step || !v.queries[m].active
+            || crate::protocol::Kademlia::lookup_defs::lookup_kind(v.issued[pkt.rpc.seq].kind), // [K3-4b]
         match body {
             spec::Body::GetValueResp { closer, .. } => pkt.body matches spec::Body::GetValueResp { record: rec, closer: cl }
                 && cl == closer && delivers_reply_record(pkt, rec, record),
