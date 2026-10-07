@@ -54,12 +54,16 @@ impl EngineOutput
     }
 
     /// Push a command to the queue.
-    pub(crate) fn push_command(&mut self, cmd: Command) {
+    pub(crate) fn push_command(&mut self, cmd: Command)
+        ensures self.commands@ == old(self).commands@.push(cmd), self.pending_responds == old(self).pending_responds,
+    {
         crate::ports::openraft::shims::tracing::debug!("push command: {:?}", cmd);
         self.commands.push_back(cmd)
     }
 
-    pub(crate) fn prepend_command(&mut self, cmd: Command) {
+    pub(crate) fn prepend_command(&mut self, cmd: Command)
+        ensures self.commands@ == seq![cmd] + old(self).commands@, self.pending_responds == old(self).pending_responds,
+    {
         crate::ports::openraft::shims::tracing::debug!("push front command: {:?}", cmd);
         self.commands.push_front(cmd)
     }
@@ -108,7 +112,10 @@ impl EngineOutput
     }
 
     /// Pop the first command to run from the queue.
-    pub(crate) fn pop_command(&mut self) -> Option<Command> {
+    pub(crate) fn pop_command(&mut self) -> (r: Option<Command>)
+        ensures self.pending_responds == old(self).pending_responds,
+            match r { Some(c) => old(self).commands@.len() > 0 && c == old(self).commands@[0] && self.commands@ == old(self).commands@.subrange(1, old(self).commands@.len() as int), None => self.commands@ == old(self).commands@ },
+    {
         self.commands.pop_front()
     }
 

@@ -9,9 +9,12 @@ use crate::protocol::RaftOR::ghost_log::{
     last_boundary, seg_dsts_ok, lemma_empty_log_refines, lemma_routed_empty, lemma_no_send_entries,
 };
 use crate::ports::openraft::coupling::rank::*;
-use crate::ports::openraft::coupling::gstate::GhostState;
+use crate::ports::openraft::coupling::gstate::{GhostState, recorded, lemma_recorded_prefix, last_term};
+use crate::ports::openraft::engine::EngineOutput;
+use crate::ports::openraft::engine::Command;
+use crate::ports::openraft::raft::message::VoteRequest;
+use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::raft_state::RaftState;
-use crate::ports::openraft::raft_state::IOId;
 use crate::ports::openraft::engine::Engine;
 use crate::ports::openraft::engine::LogIdList;
 use crate::ports::openraft::proposer::{LeaderState, CandidateState};
@@ -53,6 +56,86 @@ impl<CLID: RaftCommittedLeaderId> LogIdList<CLID> {
     }
 }
 
+impl<CLID: RaftCommittedLeaderId> LogIdList<CLID> {
+    /// The key log ids' indices ascend (from the adjacent ascent `wf` states).
+    pub proof fn lemma_keys_ascend(&self, i: int, j: int)
+        requires self.wf(), 0 <= i < j < self.key_log_ids.len(),
+        ensures self.key_log_ids[i].index < self.key_log_ids[j].index,
+        decreases j - i,
+    {
+        reveal(LogIdList::wf);
+        let jm = j - 1;
+        assert(self.key_log_ids[jm].index < self.key_log_ids[j].index);
+        if i < jm { self.lemma_keys_ascend(i, jm); }
+    }
+
+    /// The last log id is held, at its own leader.
+    pub proof fn lemma_last_leader(&self)
+        requires self.wf(), self.last_spec() is Some,
+        ensures
+            self.holds_index(self.last_index_view()),
+            self.leader_at(self.last_index_view()) == self.last_spec().unwrap().leader_id,
+    {
+        reveal(LogIdList::wf);
+        let n = self.key_log_ids.len();
+        let i = self.last_index_view();
+        if n > 0 {
+            if n > 1 { self.lemma_keys_ascend(0, n - 1); }
+            assert forall|j: int| 0 <= j < n - 1 implies (#[trigger] self.key_log_ids[j]).index < i by {
+                self.lemma_keys_ascend(j, n - 1);
+            }
+            let k = self.key_pos(i);
+            assert(0 <= n - 1 < n && i <= self.key_log_ids[n - 1].index as int
+                && forall|j: int| #![trigger self.key_log_ids[j]] 0 <= j < n - 1 ==> (self.key_log_ids[j].index as int) < i);
+            if k != n - 1 {
+                assert(self.key_log_ids[k].index < i);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------
+// E1: the messages the Engine outputs (coupling.md §2.5)
+// ---------------------------------------------------------------
+
+/// A log id's index and spec term (index 0, the initialization entry, is outside the view: term 0).
+pub open spec fn log_id_index(l: Option<LogIdOf>) -> int {
+    match l { Some(x) => x.index as int, None => 0 }
+}
+
+pub open spec fn log_id_term(u: Set<u64>, l: Option<LogIdOf>) -> int {
+    match l { Some(x) => if x.index > 0 { enc(u, x.leader_id.term, x.leader_id.node_id) } else { 0 }, None => 0 }
+}
+
+/// A vote request as the spec's `RequestVote`.
+pub open spec fn vote_req_view(u: Set<u64>, req: VoteRequest) -> LRaftMessage {
+    LRaftMessage::RequestVote {
+        term: enc(u, req.vote.leader_id.term, req.vote.leader_id.node_id),
+        candidate: rank(u, req.vote.leader_id.node_id),
+        last_log_index: log_id_index(req.last_log_id),
+        last_log_term: log_id_term(u, req.last_log_id),
+    }
+}
+
+/// The commands that carry a spec message (E1's coverage grows step by step: O4-2 the vote request).
+pub open spec fn is_msg_cmd(c: Command) -> bool {
+    c is SendVote
+}
+
+/// A command's messages are recorded in the ghost log.
+pub open spec fn cmd_ok(u: Set<u64>, log: Seq<Entry>, c: Command) -> bool {
+    match c {
+        Command::SendVote { vote_req } => recorded(log, vote_req_view(u, vote_req)),
+        _ => true,
+    }
+}
+
+/// A function that outputs no message: every message command in the queue was there before.
+pub open spec fn out_frame(pre: EngineOutput, post: EngineOutput) -> bool {
+    forall|i: int| #![trigger post.commands@[i]] 0 <= i < post.commands@.len() && is_msg_cmd(post.commands@[i]) ==>
+        exists|j: int| #![trigger pre.commands@[j]] 0 <= j < pre.commands@.len() && pre.commands@[j] == post.commands@[i]
+}
+
 // ---------------------------------------------------------------
 // The state view α
 // ---------------------------------------------------------------
@@ -75,23 +158,11 @@ impl RaftState {
         match self.io_state.apply_progress.accepted { Some(l) => l.index as int, None => 0 }
     }
 
-    /// S6: the prefix accepted from the current leader id.
-    pub open spec fn accepted_view(&self) -> int {
-        match self.io_state.log_progress.accepted {
-            Some(IOId::Log(l)) =>
-                if l.committed_vote.leader_id == self.vote.data.leader_id {
-                    match l.log_id { Some(x) => x.index as int, None => 0 }
-                } else { 0 },
-            _ => 0,
-        }
-    }
-
-    /// S8: the durable prefix (O4-6 revisits this with the certificates).
-    pub open spec fn durable_view(&self) -> int {
-        match self.io_state.log_progress.flushed {
-            Some(IOId::Log(l)) => match l.log_id { Some(x) => x.index as int, None => 0 },
-            _ => 0,
-        }
+    /// The gate on the shadow log: no entry carries a membership change (static voters; a membership payload
+    /// reads as `NoChange`, §2.1), and the durable prefix lies within the log.
+    pub open spec fn gate_log(&self) -> bool {
+        &&& forall|p: int| #![trigger self.gs.log_g@[p]] 0 <= p < self.gs.log_g@.len() ==> self.gs.log_g@[p].change is NoChange
+        &&& 0 <= self.gs.durable_g@ <= self.gs.log_g@.len()
     }
 
     /// The shadow log agrees with the log ids: as long as the held prefix, and the term of every held
@@ -123,8 +194,8 @@ pub open spec fn state_view(state: RaftState, leader: LeaderState, candidate: Ca
         config: state.gc().init_config,
         outgoing: Set::<int>::empty(),
         conf_index: 0int,
-        accepted: state.accepted_view(),
-        durable_len: state.durable_view(),
+        accepted: g.accepted_g@,
+        durable_len: g.durable_g@,
         sent_len: g.sent_g@,
     }
 }
@@ -144,6 +215,7 @@ impl Engine {
         &&& c.servers == Set::<int>::range(0, u.len() as int)
         &&& c.init_config == c.servers
         &&& c.my_id == rank(u, self.config.id)
+        &&& u.contains(self.state.vote.data.leader_id.node_id)
     }
 
     pub(crate) open spec fn alpha(&self) -> LState {
@@ -155,6 +227,12 @@ impl Engine {
         replay(self.state.glog()) == self.alpha()
     }
 
+    /// E1: every message command in the output queue is recorded in the ghost log.
+    pub(crate) open spec fn wire_ok(&self) -> bool {
+        forall|i: int| #![trigger self.output.commands@[i]] 0 <= i < self.output.commands@.len() ==>
+            cmd_ok(self.state.universe(), self.state.glog(), self.output.commands@[i])
+    }
+
     /// Every entry point requires and ensures it (§3; conjuncts are added step by step: O4-2 ..).
     pub(crate) open spec fn inv(&self) -> bool {
         &&& self.wf()
@@ -163,6 +241,8 @@ impl Engine {
         &&& fully_closed(self.state.glog())
         &&& self.coupled()
         &&& self.state.log_ids_agree()
+        &&& self.state.gate_log()
+        &&& self.wire_ok()
     }
 
     /// A change of the ghost state alone keeps the code's invariant.
@@ -191,10 +271,11 @@ impl Engine {
             old(self).leader is None,
             old(self).candidate is None,
             old(self).state.vote.data.leader_id.term == 0,
+            old(self).state.vote.data.leader_id.node_id == old(self).config.id,
             old(self).state.log_ids.last_spec() is None,
             old(self).state.io_state.apply_progress.accepted is None,
             old(self).state.io_state.log_progress.accepted is None,
-            old(self).state.io_state.log_progress.flushed is None,
+            old(self).output.commands@ == Seq::<Command>::empty(),
         ensures
             self.inv(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),

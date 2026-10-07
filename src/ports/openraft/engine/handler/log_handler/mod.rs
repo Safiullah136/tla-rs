@@ -46,7 +46,7 @@ impl<'x> LogHandler<'x>
 
     /// Purge log entries up to `RaftState.purge_upto()`, inclusive.
     pub(crate) fn purge_log(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput)
-        ensures state.vote == old(state).vote, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, *config == *old(config),
+        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == old(state).purge_upto, *config == *old(config),
     {
         let st = &mut *state;
         let purge_upto = st.purge_upto();
@@ -74,7 +74,7 @@ impl<'x> LogHandler<'x>
     /// This method is called after building a snapshot because openraft only purges logs that are
     /// already included in the snapshot.
     pub(crate) fn schedule_policy_based_purge(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput)
-        ensures state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.snapshot_meta == old(state).snapshot_meta, *config == *old(config), old(state).wf() ==> state.wf()
+        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.snapshot_meta == old(state).snapshot_meta, *config == *old(config), old(state).wf() ==> state.wf()
     {
         proof { reveal(RaftState::wf); }
         if let Some(purge_upto) = Self::calc_purge_upto(config, state, output) {
@@ -86,7 +86,7 @@ impl<'x> LogHandler<'x>
     /// Update the log id it expects to purge up to. It won't trigger the purge immediately.
     pub(crate) fn update_purge_upto(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput, purge_upto: LogIdOf)
         requires <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&state.purge_upto, &Some(purge_upto)) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),   // [B row] the purge target never moves back (openraft's own check)
-        ensures state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == Some(purge_upto), *config == *old(config), old(state).wf() ==> state.wf()
+        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, state.snapshot_meta == old(state).snapshot_meta, state.purge_upto == Some(purge_upto), *config == *old(config), old(state).wf() ==> state.wf()
     {
         proof { reveal(RaftState::wf); }
         crate::ports::openraft::shims::verus_glue::debug_assert!(state.purge_upto() <= Some(&purge_upto));
@@ -101,7 +101,7 @@ impl<'x> LogHandler<'x>
     /// `max_keep` specifies the number of applied logs to keep.
     /// `max_keep==0` means every applied log can be purged.
     pub(crate) fn calc_purge_upto(config: &mut EngineConfig, state: &mut RaftState, output: &mut EngineOutput) -> Option<LogIdOf>
-        ensures *state == *old(state), *config == *old(config),
+        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *state == *old(state), *config == *old(config),
     {
         let st = &*state;
         let max_keep = config.max_in_snapshot_log_to_keep;

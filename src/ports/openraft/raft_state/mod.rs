@@ -305,7 +305,7 @@ impl RaftState
     /// Returns the previously accepted value.
     pub(crate) fn accept_log_io(&mut self, accepted: IOId) -> Option<IOId>
         requires crate::ports::openraft::shims::verus_glue::io_vote_le(self.io_state.log_progress.accepted, accepted),
-        ensures
+        ensures self.gs == old(self).gs,
             self.io_state.log_progress.accepted is Some,
             self.io_state.log_progress.accepted == Some(accepted) || self.io_state.log_progress.accepted == old(self).io_state.log_progress.accepted,
             self.log_ids == old(self).log_ids, self.vote == old(self).vote, self.membership_state == old(self).membership_state,
@@ -345,7 +345,7 @@ impl RaftState
     /// The log ids in the input has to be continuous.
     pub(crate) fn extend_log_ids_from_same_leader(&mut self, new_log_ids: LeaderLogIds<CommittedLeaderIdOf>)
         requires self.log_ids.wf(), match self.log_ids.last_spec() { None => true, Some(l) => l.index < new_log_ids.first }, new_log_ids.first <= new_log_ids.last, match self.log_ids.last_spec() { None => true, Some(l) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::LogId { leader_id: new_log_ids.committed_leader_id, index: new_log_ids.first }, &l) == Some(core::cmp::Ordering::Greater) },
-        ensures self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.log_ids.wf(), self.log_ids.last_spec() == Some(crate::ports::openraft::log_id::LogId { leader_id: new_log_ids.committed_leader_id, index: new_log_ids.last })
+        ensures self.gs == old(self).gs, self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.log_ids.wf(), self.log_ids.last_spec() == Some(crate::ports::openraft::log_id::LogId { leader_id: new_log_ids.committed_leader_id, index: new_log_ids.last })
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         self.log_ids.extend_from_same_leader(new_log_ids)
@@ -358,7 +358,7 @@ impl RaftState
             forall|i: int, j: int| #![trigger new_log_id[i], new_log_id[j]] 0 < i < new_log_id.len() && j == i - 1 ==> crate::ports::openraft::log_id::log_id_of(new_log_id[j]).index < crate::ports::openraft::log_id::log_id_of(new_log_id[i]).index,
             new_log_id.len() > 0 ==> match self.log_ids.last_spec() { None => true, Some(l) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::log_id_of(new_log_id[0]), &l) == Some(core::cmp::Ordering::Greater) },
             forall|i: int, j: int| #![trigger new_log_id[i], new_log_id[j]] 0 < i < new_log_id.len() && j == i - 1 ==> <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::log_id_of(new_log_id[i]), &crate::ports::openraft::log_id::log_id_of(new_log_id[j])) == Some(core::cmp::Ordering::Greater),
-        ensures self.log_ids.wf(), self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.purge_upto == old(self).purge_upto, self.snapshot_meta == old(self).snapshot_meta
+        ensures self.gs == old(self).gs, self.log_ids.wf(), self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.purge_upto == old(self).purge_upto, self.snapshot_meta == old(self).snapshot_meta
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         self.log_ids.extend(new_log_id)
@@ -366,7 +366,9 @@ impl RaftState
 
     /// This method first updates the cluster committed log ID, then uses it to calculate and
     /// update the local committed log ID.
-    pub(crate) fn update_committed(&mut self, cluster_committed: LogIOId) {
+    pub(crate) fn update_committed(&mut self, cluster_committed: LogIOId)
+        ensures self.gs == old(self).gs,
+    {
         crate::ports::openraft::shims::tracing::debug!(
             "{}: leader_committed: {}, my_accepted: {}, my_committed: {}",
             func_name!(),
@@ -393,6 +395,7 @@ impl RaftState
     /// value.
     pub(crate) fn update_local_committed(&mut self, committed: &Option<LogIdOf>)
         requires self.commit_ok(*committed),
+        ensures self.gs == old(self).gs,
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         proof { if let (Some(a), Some(c)) = (self.io_state.apply_progress.accepted, *committed) { crate::ports::openraft::shims::verus_glue::lemma_log_id_order(a, c); } }   // [O3]
@@ -473,7 +476,7 @@ impl RaftState
 
     pub(crate) fn purge_log(&mut self, upto: &LogIdOf)
         requires upto.index >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.log_ids.last_spec()) ==> match self.log_ids.last_spec() { None => true, Some(l) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(upto, &l) == Some(core::cmp::Ordering::Greater) },
-        ensures self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto,
+        ensures self.gs == old(self).gs, self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.snapshot_meta == old(self).snapshot_meta, self.purge_upto == old(self).purge_upto,
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         self.log_ids.purge(upto);
@@ -550,7 +553,7 @@ impl RaftState
     #[verifier::spinoff_prover]
     pub(crate) fn new_leader(&mut self) -> (r: Leader<LeaderQuorumSet>)
         requires self.log_ids.wf(), match self.log_ids.last_spec() { None => true, Some(l) => <CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.vote.data.leader_id), &l.leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },
-        ensures *self == *old(self), r.wf(), r.transfer_to is None, r.committed_vote.leader_id == self.vote.data.leader_id, r.last_log_id == self.log_ids.last_spec()
+        ensures self.gs == old(self).gs, *self == *old(self), r.wf(), r.transfer_to is None, r.committed_vote.leader_id == self.vote.data.leader_id, r.last_log_id == self.log_ids.last_spec()
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         let em = self.membership_state.effective().membership();
@@ -593,7 +596,7 @@ impl RaftState
     }
 
     pub(crate) fn new_inflight_id(&mut self) -> InflightId
-        ensures self.vote == old(self).vote, self.log_ids == old(self).log_ids, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state,
+        ensures self.gs == old(self).gs, self.vote == old(self).vote, self.log_ids == old(self).log_ids, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state,
     {
         self.last_inflight_id = crate::ports::openraft::shims::verus_glue::succ(self.last_inflight_id);
         InflightId::new(self.last_inflight_id)

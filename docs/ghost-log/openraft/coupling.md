@@ -212,3 +212,51 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   `--port openraft` (base `0de40df5`): 0 unregistered changes. The test crate mounts `protocol::RaftOR` (the
   coupling names it); the unit tests are unchanged (409 run, 402 pass, the 7 expected failures). 742 verified
   (724 + 18), 0 errors, 0 auto-chosen triggers, pinned and rolling.
+- **O4-2, first part: the campaign (2026-10-07).** `elect`, `elect_by_leadership_transfer`, `do_elect` and `pre_elect`
+  require and ensure `inv`. `do_elect` closes two segments with the coupling module's segment-level recording helpers
+  (`gstate.rs`): `ghost_flush_all` (LFlush to the whole log, when not durable yet) and `ghost_campaign` (LTimeout at
+  `enc(T + 1, self)`, one `Send` of the `RequestVote`). The guards and the coupling after the step are
+  `coupling/vote.rs` (`lemma_campaign_guards`, `lemma_campaign_coupled`). Pre-Vote changes nothing in the view,
+  so `pre_elect` keeps `inv` without recording. Decisions taken on the way:
+  - **Durability at a campaign (K row 28).** LTimeout requires a durable log; `do_elect` does not wait for a flush.
+    openraft's storage contract does: every write IO is serialized (`RaftLogStorage`, "saving a vote and appending
+    a log entry must be serialized too"), `save_vote` persists before it returns, and the core runs `SendVote` after
+    `SaveVote` (`run_command`; K11). So the request leaves with a durable log; the ghost log closes the LFlush right
+    before the LTimeout. A crash between the two is O4-6's (the certificate is behind both).
+  - **More ghost fields.** `durable_len` and `accepted` are ghost (`durable_g`, `accepted_g`), like the per-role
+    records: the spec sets them at steps (`durable_len` with a non-leader's log change, `accepted` to 0 on a new
+    term), while the code's cursors move with the IO. Their ties to the code (`log_progress.flushed`,
+    `log_progress.accepted`) are added where a step needs them (O4-4, O4-6).
+  - **`inv` gains** `gate_log` (no shadow entry carries a membership change; `durable_g` within the shadow log), the
+    vote's node in the universe, and `wire_ok` (E1, below).
+  - **E1 on the output queue.** `wire_ok`: every message command in `output.commands` has its spec message recorded
+    as a `Send` in the ghost log (`cmd_ok`, `recorded`). The message commands grow step by step (`is_msg_cmd`: now
+    `SendVote`, viewed by `vote_req_view`); a log id at index 0 views as the empty log (term 0). `EngineOutput`'s
+    `push_command`/`prepend_command`/`pop_command` gained their queue contracts, and `From<sm::Command> for Command`
+    its specification (O2 had deferred it), so a state-machine command is provably not a message.
+  - **Frames, by a seed pass.** Every exec function that can change a `RaftState` (a `&mut RaftState` parameter, or
+    `&mut self` in an inherent impl of `RaftState` or `Engine`) ensures `gs == old(gs)`, and every one that can change
+    an `EngineOutput` ensures `out_frame` (no new message command); loops in them carry both as invariants. The
+    functions that record are excluded by name (`GS_SKIP`), as are the getters that return a handler handle (a
+    returned borrow carries no contract). `scripts/port_openraft_o4.py` `gs_frames`; 71 frame clauses.
+  - 749 verified, 0 errors, 0 auto-chosen triggers, pinned and rolling; the unit tests unchanged; the diff-2 lint 0
+    (its ghost-call pattern now accepts `self.state.ghost_*`).
+
+## 9. Pending rows
+
+`verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
+requires it. O4 ends with none.
+
+| Row | Site | Removed when |
+|---|---|---|
+| 1 | `Engine::handle_pre_vote_resp`, before `elect` | the Pre-Vote responses are coupled (O4-2) |
+| 2 | carrier `handle_tick_election`, before `engine.elect` | the carrier is instrumented (O4-7) |
+| 3 | carrier `handle_tick_election`, before `engine.pre_elect` | the carrier is instrumented (O4-7) |
+
+## 10. Host rows added in O4
+
+| Row | Contract | Where |
+|---|---|---|
+| K row 28 | a vote request leaves after the vote's IO, which completes after every earlier log IO (`RaftLogStorage`'s serialized write IO, `save_vote` persists before returning, `SendVote` runs after `SaveVote`) | `do_elect`: LFlush before LTimeout |
+| (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |
+

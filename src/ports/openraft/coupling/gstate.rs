@@ -19,6 +19,9 @@ use crate::protocol::RaftOR::ghost_log::{
     lemma_routed_push_close, lemma_fully_closed_props,
 };
 use crate::ports::openraft::raft_state::RaftState;
+use crate::protocol::RaftOR::raft::{LFlush, LTimeout};
+use crate::protocol::RaftOR::membership::timeout_ok;
+use crate::protocol::RaftOR::ghost_log::{lemma_no_send_entries};
 
 verus! {
 
@@ -40,8 +43,12 @@ pub struct GhostState {
     pub votes_g: Ghost<Set<int>>,
     pub match_g: Ghost<Map<u64, u64>>,
     pub next_g: Ghost<Map<u64, u64>>,
-    /// S8's sent prefix under the current leader id
+    /// S8's durable prefix and the sent prefix under the current leader id (ghost: a non-leader's log change is
+    /// durable with its step in the spec, while the code flushes later; the certificates of O4-6 tie them)
+    pub durable_g: Ghost<int>,
     pub sent_g: Ghost<int>,
+    /// S6's accepted prefix (tied to the code's accepted log IO on the follower path, O4-4)
+    pub accepted_g: Ghost<int>,
     /// S7's read queue and retired contexts
     pub reads_g: Ghost<Seq<LReadReq>>,
     pub served_g: Ghost<Set<int>>,
@@ -62,7 +69,9 @@ impl GhostState {
             votes_g: Ghost(Set::empty()),
             match_g: Ghost(Map::empty()),
             next_g: Ghost(Map::empty()),
+            durable_g: Ghost(0),
             sent_g: Ghost(0),
+            accepted_g: Ghost(0),
             reads_g: Ghost(Seq::empty()),
             served_g: Ghost(Set::empty()),
         }
@@ -76,7 +85,9 @@ impl GhostState {
         &&& self.votes_g@ == Set::<int>::empty()
         &&& self.match_g@ == Map::<u64, u64>::empty()
         &&& self.next_g@ == Map::<u64, u64>::empty()
+        &&& self.durable_g@ == 0
         &&& self.sent_g@ == 0
+        &&& self.accepted_g@ == 0
         &&& self.reads_g@ == Seq::<LReadReq>::empty()
         &&& self.served_g@ == Set::<int>::empty()
     }
@@ -220,6 +231,163 @@ impl RaftState {
             lemma_fully_closed_props(self.glog());
             lemma_routed_push_close(l, label);
         }
+    }
+
+    // -----------------------------------------------------------
+    // Segment-level recording: one closed segment per call (the spec step happens at once; its writes are
+    // the spec action's, not statement by statement), for the steps whose code is spread over several
+    // handlers. The caller proves the coupling before and after.
+    // -----------------------------------------------------------
+
+    /// The other fields are unchanged and the ghost state is `g` with the given log.
+    pub open spec fn gs_frame(&self, pre: &RaftState, g: GhostState) -> bool {
+        &&& *self == (RaftState { gs: self.gs, ..*pre })
+        &&& self.gs == (GhostState { log: self.gs.log, ..g })
+    }
+
+    /// [S8] LFlush to the whole log, if not durable yet: a closed `Tick, Set(DurableLen), Close(Flush)` segment,
+    /// or nothing.
+    pub fn ghost_flush_all(&mut self)
+        requires
+            old(self).log_ok(),
+            fully_closed(old(self).glog()),
+            replay(old(self).glog()).durable_len <= replay(old(self).glog()).log.len(),
+        ensures
+            self.log_ok(),
+            fully_closed(self.glog()),
+            replay(self.glog()) == (LState { durable_len: replay(old(self).glog()).log.len() as int, ..replay(old(self).glog()) }),
+            self.gs_frame(old(self), GhostState { durable_g: Ghost(replay(old(self).glog()).log.len() as int), ..old(self).gs }),
+            old(self).glog().is_prefix_of(self.glog()),
+    {
+        let ghost l = self.gs.log@;
+        let ghost s = replay(l);
+        let ghost n = s.log.len() as int;
+        let ghost label = ActionLabel::Flush { new_len: n };
+        let ghost l1 = l.push(Entry::Tick);
+        let ghost l2 = l1.push(Entry::Set(LogField::DurableLen, LogValue::VInt(n)));
+        let ghost l3 = l2.push(Entry::Close(label));
+        proof {
+            if s.durable_len < n {
+                lemma_seg_open(l, Entry::Tick, self.gc());
+                lemma_routed_push_non_close(l, Entry::Tick);
+                lemma_seg_set(l1, LogField::DurableLen, LogValue::VInt(n), self.gc());
+                lemma_routed_push_non_close(l1, Entry::Set(LogField::DurableLen, LogValue::VInt(n)));
+                crate::protocol::RaftOR::ghost_log::lemma_last_boundary_push_non_close(l1, Entry::Set(LogField::DurableLen, LogValue::VInt(n)));
+                assert(seg_sends(l2) == Seq::<LRaftMessage>::empty());
+                assert(replay(l2) == (LState { durable_len: n, ..s }));
+                assert(LFlush(seg_state(l2), replay(l2), self.gc(), n, seg_sends(l2)));
+                assert(seg_dsts_ok(l2, label)) by { lemma_no_send_entries(l2, last_boundary(l2), l2.len() as int); }
+                lemma_seg_close(l2, label, self.gc());
+                lemma_fully_closed_props(l3);
+                lemma_routed_push_close(l2, label);
+            } else {
+                assert(s == (LState { durable_len: n, ..s }));
+            }
+        }
+        proof { assert(l.is_prefix_of(l3)) by { assert(l3.take(l.len() as int) =~= l); } assert(l.is_prefix_of(l)) by { assert(l.take(l.len() as int) =~= l); } }
+        self.gs.log = Ghost(if s.durable_len < n { l3 } else { l });
+        self.gs.durable_g = Ghost(n);
+    }
+
+    /// [LTimeout] The campaign at the spec term `t`: a closed segment `Tick, Set(..)×9, Send(RequestVote),
+    /// Close(Timeout)`. The caller owes the action's guards on the replayed state.
+    pub fn ghost_campaign(&mut self, Ghost(t): Ghost<int>)
+        requires
+            old(self).log_ok(),
+            fully_closed(old(self).glog()),
+            replay(old(self).glog()).role is Follower || replay(old(self).glog()).role is Candidate,
+            t > replay(old(self).glog()).current_term,
+            replay(old(self).glog()).durable_len == replay(old(self).glog()).log.len(),
+            timeout_ok(replay(old(self).glog()), old(self).gc()),
+        ensures
+            self.log_ok(),
+            fully_closed(self.glog()),
+            replay(self.glog()) == timeout_post(replay(old(self).glog()), old(self).gc(), t),
+            self.gs_frame(old(self), GhostState {
+                voted_g: Ghost(true), voted_for_g: Ghost(old(self).gc().my_id), votes_g: Ghost(Set::<int>::empty().insert(old(self).gc().my_id)),
+                reads_g: Ghost(Seq::<LReadReq>::empty()), served_g: Ghost(Set::<int>::empty()), sent_g: Ghost(0int), accepted_g: Ghost(0int),
+                ..old(self).gs
+            }),
+            old(self).glog().is_prefix_of(self.glog()),
+            recorded(self.glog(), request_vote_of(replay(old(self).glog()), old(self).gc(), t)),
+    {
+        let ghost l0 = self.gs.log@;
+        let ghost s = replay(self.gs.log@);
+        let ghost c = self.gc();
+        let ghost me = c.my_id;
+        self.open_tick();
+        self.ghost_set(Ghost(LogField::CurrentTerm), Ghost(LogValue::VInt(t)));
+        self.ghost_set(Ghost(LogField::Role), Ghost(LogValue::VRole(LServerRole::Candidate)));
+        self.ghost_set(Ghost(LogField::HasVoted), Ghost(LogValue::VBool(true)));
+        self.ghost_set(Ghost(LogField::VotedFor), Ghost(LogValue::VInt(me)));
+        self.ghost_set(Ghost(LogField::VotesGranted), Ghost(LogValue::VIntSet(Set::<int>::empty().insert(me))));
+        self.ghost_set(Ghost(LogField::PendingReads), Ghost(LogValue::VReads(Seq::<LReadReq>::empty())));
+        self.ghost_set(Ghost(LogField::ServedCtxs), Ghost(LogValue::VIntSet(Set::<int>::empty())));
+        self.ghost_set(Ghost(LogField::Accepted), Ghost(LogValue::VInt(0)));
+        self.ghost_set(Ghost(LogField::SentLen), Ghost(LogValue::VInt(0)));
+        let ghost rv = request_vote_of(s, c, t);
+        self.ghost_send(Ghost(0int), Ghost(rv));
+        proof {
+            let l = self.gs.log@;
+            assert(replay(l) == timeout_post(s, c, t));
+            assert(seg_state(l) == s);
+            assert(seg_sends(l) =~= seq![rv]);
+            assert(LTimeout(s, replay(l), c, replay(l).current_term, seg_sends(l)));
+        }
+        let ghost k = self.gs.log@.len() - 1;
+        self.close_seg(Ghost(ActionLabel::Timeout));
+        proof {
+            let l = self.gs.log@;
+            assert(l[k] == Entry::Send(0int, rv));
+            assert(l0.is_prefix_of(l)) by { assert(l.take(l0.len() as int) =~= l0); }
+        }
+        self.gs.voted_g = Ghost(true);
+        self.gs.voted_for_g = Ghost(me);
+        self.gs.votes_g = Ghost(Set::<int>::empty().insert(me));
+        self.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
+        self.gs.served_g = Ghost(Set::<int>::empty());
+        self.gs.sent_g = Ghost(0int);
+        self.gs.accepted_g = Ghost(0int);
+    }
+}
+
+/// E1: a message is in the ghost log as a send.
+pub open spec fn recorded(log: Seq<Entry>, m: LRaftMessage) -> bool {
+    exists|k: int| #![trigger log[k]] 0 <= k < log.len() && log[k] is Send && log[k]->Send_1 == m
+}
+
+/// A recorded message stays recorded as the log grows.
+pub proof fn lemma_recorded_prefix(l1: Seq<Entry>, l2: Seq<Entry>, m: LRaftMessage)
+    requires recorded(l1, m), l1.is_prefix_of(l2),
+    ensures recorded(l2, m),
+{
+    let k = choose|k: int| #![trigger l1[k]] 0 <= k < l1.len() && l1[k] is Send && l1[k]->Send_1 == m;
+    assert(l2[k] == l1[k]);
+}
+
+/// The spec term of the last entry of a log (0 for the empty log).
+pub open spec fn last_term(log: Seq<LLogEntry>) -> int {
+    if log.len() == 0 { 0 } else { log[log.len() - 1].term }
+}
+
+/// LTimeout's request.
+pub open spec fn request_vote_of(s: LState, c: LConstants, t: int) -> LRaftMessage {
+    LRaftMessage::RequestVote { term: t, candidate: c.my_id, last_log_index: s.log.len() as int, last_log_term: last_term(s.log) }
+}
+
+/// LTimeout's post-state.
+pub open spec fn timeout_post(s: LState, c: LConstants, t: int) -> LState {
+    LState {
+        current_term: t,
+        role: LServerRole::Candidate,
+        has_voted: true,
+        voted_for: c.my_id,
+        votes_granted: Set::<int>::empty().insert(c.my_id),
+        pending_reads: Seq::<LReadReq>::empty(),
+        served_ctxs: Set::<int>::empty(),
+        accepted: 0int,
+        sent_len: 0int,
+        ..s
     }
 }
 

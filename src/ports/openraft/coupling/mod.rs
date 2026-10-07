@@ -4,7 +4,9 @@
 //!   rank   the static node set as the spec's index space (K1); the ballot encoding `enc`
 //!   gstate the ghost state on `RaftState` and the ghost operations (raft-rs A3's, over `RaftState`)
 //!   view   the state view `α`, the shadow log's agreement with the log ids, `inv`, and `ghost_init`
+//!   vote   the vote path's coupling proofs (O4-2)
 
 pub mod rank;
 pub mod gstate;
 pub mod view;
+pub mod vote;

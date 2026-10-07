@@ -892,10 +892,12 @@ impl CoreProtocol
         if pre_vote {
             crate::ports::openraft::shims::tracing::info!("trigger pre-vote");
             proof { crate::ports::openraft::shims::verus_glue::boundary_row(23, (self.engine.state.membership_state.contains_spec(self.engine.config.id) || (*self.engine.state.membership_state.committed).membership.is_voter_spec(self.engine.config.id))); }   // [O3, B row 23]
+            proof { crate::ports::openraft::shims::verus_glue::o4_pending(3, self.engine.inv()); }   // [O4, pending row 3]
             self.engine.pre_elect();
         } else {
             crate::ports::openraft::shims::tracing::info!("trigger election");
             proof { crate::ports::openraft::shims::verus_glue::boundary_row(23, (self.engine.state.membership_state.contains_spec(self.engine.config.id) || (*self.engine.state.membership_state.committed).membership.is_voter_spec(self.engine.config.id))); }   // [O3, B row 23]
+            proof { crate::ports::openraft::shims::verus_glue::o4_pending(2, self.engine.inv()); }   // [O4, pending row 2]
             self.engine.elect();
         }
     }

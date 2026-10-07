@@ -239,7 +239,7 @@ impl ProgressEntry
         max_entries: u64,
     ) -> Result<&Inflight, &Inflight>
         requires self.data.searching_end <= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&log_state.log_ids.last_spec()),
-        ensures log_state.vote == old(log_state).vote, log_state.log_ids == old(log_state).log_ids, log_state.membership_state == old(log_state).membership_state, log_state.io_state == old(log_state).io_state,
+        ensures log_state.gs == old(log_state).gs, log_state.vote == old(log_state).vote, log_state.log_ids == old(log_state).log_ids, log_state.membership_state == old(log_state).membership_state, log_state.io_state == old(log_state).io_state,
     {
         if !self.data.inflight.is_none() {
             return Err(&self.data.inflight);

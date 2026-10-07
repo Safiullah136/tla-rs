@@ -581,8 +581,8 @@ where
 // [O2] conversion spec deferred (O4): `obeys_from_spec` is false, the exec result unconstrained in proofs
 impl vstd::std_specs::convert::FromSpecImpl<sm::Command> for Command
 {
-    open spec fn obeys_from_spec() -> bool { false }
-    open spec fn from_spec(v: sm::Command) -> Self { arbitrary() }
+    open spec fn obeys_from_spec() -> bool { true }   // [O4] the conversion is the variant
+    open spec fn from_spec(v: sm::Command) -> Self { Command::StateMachine { command: v } }
 }
 
 // [O2] equality spec deferred (O4): `obeys_eq_spec` is false, the exec result unconstrained in proofs

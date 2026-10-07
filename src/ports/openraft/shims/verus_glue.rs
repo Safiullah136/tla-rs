@@ -559,6 +559,15 @@ pub proof fn lemma_leader_id_ge_trans(a: LeaderIdOf, b: LeaderIdOf, c: LeaderIdO
     broadcast use vstd::laws_cmp::group_laws_cmp;
 }
 
+/// [O4] A pending row: the coupling invariant `inv`, trusted at a call from code O4 has not instrumented yet into an
+/// entry point it has (the carrier until O4-7, the uninstrumented Engine entry points until their step). `row` is the
+/// row's number in `docs/ghost-log/openraft/coupling.md` §9; every call is listed there, and O4 ends with none.
+#[verifier::external_body]
+pub proof fn o4_pending(row: int, b: bool)
+    ensures b,
+{
+}
+
 /// [O3] A boundary row: a protocol-level fact the code relies on at this site, trusted here and discharged by O4's
 /// coupling invariant. `row` is the row's number in `docs/ghost-log/openraft/port-audit.md` §10.2; every call is
 /// listed there.
