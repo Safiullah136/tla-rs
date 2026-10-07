@@ -315,6 +315,7 @@ impl RaftState
             self.io_state.log_progress.accepted == Some(accepted) || self.io_state.log_progress.accepted == old(self).io_state.log_progress.accepted,
             self.log_ids == old(self).log_ids, self.vote == old(self).vote, self.membership_state == old(self).membership_state,
             self.io_state.apply_progress == old(self).io_state.apply_progress, self.io_state.snapshot == old(self).io_state.snapshot,
+            self.io_state.log_progress.accepted == (if <Option<IOId> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(accepted), &old(self).io_state.log_progress.accepted) == Some(core::cmp::Ordering::Greater) { Some(accepted) } else { old(self).io_state.log_progress.accepted }),   // [O4-4] the greater io
     {
         let curr_accepted = self.log_progress().accepted().cloned();
 

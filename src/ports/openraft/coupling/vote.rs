@@ -66,6 +66,7 @@ impl Engine {
             post.state.vote.data.leader_id.node_id == self.config.id,
             post.state.log_ids == self.state.log_ids,
             post.state.io_state.apply_progress == self.state.io_state.apply_progress,
+            post.state.io_state.log_progress.accepted == Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(post.state.vote.data)),   // [O4-4] the new vote's io
             post.state.log_ok(),
             fully_closed(post.state.glog()),
             post.state.gs == (GhostState {
@@ -271,6 +272,7 @@ impl Engine {
                 &&& old(self).state.io_state.apply_progress == pre.state.io_state.apply_progress
                 &&& crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(req.vote.leader_id, req.vote.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed))
                 &&& <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&req.last_log_id, &pre.state.log_ids.last_spec()) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal)
+                &&& old(self).state.io_state.log_progress.accepted == (if crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(req.vote.leader_id, req.vote.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed) == Some(core::cmp::Ordering::Greater) { Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(req.vote)) } else { pre.state.io_state.log_progress.accepted })   // [O4-4] `update_vote`'s reset
             },
         ensures
             self.inv(),
@@ -365,6 +367,19 @@ impl Engine {
             if !granted { crate::ports::openraft::coupling::sends::lemma_sends_frame(l0, self.state.glog(), c); }   // [O4-3]
             if granted {
                 lemma_recorded_prefix(l2, self.state.glog(), grant_resp);
+                // [O4-4] the accepted io: reset to the (uncommitted) vote with a greater vote, else kept at the same one
+                crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(req.vote.leader_id, req.vote.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed);
+                crate::ports::openraft::shims::verus_glue::lemma_ref_vote_ge_leader(req.vote.leader_id, req.vote.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed);
+                lemma_enc_order(u, req.vote.leader_id.term, req.vote.leader_id.node_id, pre.state.vote.data.leader_id.term, pre.state.vote.data.leader_id.node_id);
+                lemma_enc_order(u, pre.state.vote.data.leader_id.term, pre.state.vote.data.leader_id.node_id, req.vote.leader_id.term, req.vote.leader_id.node_id);
+                assert(s == pre.alpha());
+                if crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(req.vote.leader_id, req.vote.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed) == Some(core::cmp::Ordering::Greater) {
+                    assert(acc == 0);
+                } else {
+                    assert(req.vote == pre.state.vote.data);
+                    assert(!down && acc == s.accepted);
+                }
+                assert(self.state.acc_ok());
             }
         }
     }
@@ -554,10 +569,12 @@ impl Engine {
                 ==> old(self).state == pre.state && old(self).leader == pre.leader && old(self).candidate == pre.candidate,
             crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(resp.vote.leader_id, false, pre.state.vote.data.leader_id, pre.state.vote.data.committed)) ==> {
                 &&& old(self).state.vote.data.leader_id == resp.vote.leader_id
+                &&& !old(self).state.vote.data.committed   // [O4-4] the reply's vote, uncommitted
                 &&& old(self).state.log_ids == pre.state.log_ids
                 &&& old(self).state.io_state.apply_progress == pre.state.io_state.apply_progress
                 &&& resp.vote.leader_id.node_id != pre.config.id ==> old(self).leader is None && old(self).candidate is None
                 &&& resp.vote.leader_id.node_id == pre.config.id ==> old(self).leader == pre.leader && old(self).candidate == pre.candidate
+                &&& old(self).state.io_state.log_progress.accepted == (if crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(resp.vote.leader_id, false, pre.state.vote.data.leader_id, pre.state.vote.data.committed) == Some(core::cmp::Ordering::Greater) { Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(crate::ports::openraft::vote::Vote { leader_id: resp.vote.leader_id, committed: false })) } else { pre.state.io_state.log_progress.accepted })   // [O4-4] `update_vote`'s reset
             },
         ensures
             self.inv(),
@@ -670,6 +687,13 @@ impl Engine {
                 assert(a.sent_len == rp.sent_len);
             }
             assert(self.alpha() == replay(self.state.glog()));
+            // [O4-4] the accepted io: reset by a greater vote, kept by the same one
+            crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(r, false);
+            if ok && !down {
+                assert(self.state.vote.data == pre.state.vote.data);
+                assert(self.state.io_state.log_progress.accepted == pre.state.io_state.log_progress.accepted);
+            }
+            assert(self.acc_ok_e());
             Engine::lemma_wire_ok_frame(pre, *self);
         }
     }
@@ -727,10 +751,12 @@ impl Engine {
                 ==> old(self).state == pre.state && old(self).leader == pre.leader && old(self).candidate == pre.candidate,
             crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(resp.vote.leader_id, false, pre.state.vote.data.leader_id, pre.state.vote.data.committed)) ==> {
                 &&& old(self).state.vote.data.leader_id == resp.vote.leader_id
+                &&& !old(self).state.vote.data.committed   // [O4-4] the reply's vote, uncommitted
                 &&& old(self).state.log_ids == pre.state.log_ids
                 &&& old(self).state.io_state.apply_progress == pre.state.io_state.apply_progress
                 &&& resp.vote.leader_id.node_id != pre.config.id ==> old(self).leader is None && old(self).candidate is None
                 &&& resp.vote.leader_id.node_id == pre.config.id ==> old(self).leader == pre.leader && old(self).candidate == pre.candidate
+                &&& old(self).state.io_state.log_progress.accepted == (if crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(resp.vote.leader_id, false, pre.state.vote.data.leader_id, pre.state.vote.data.committed) == Some(core::cmp::Ordering::Greater) { Some(crate::ports::openraft::raft_state::IOId::of_vote_spec(crate::ports::openraft::vote::Vote { leader_id: resp.vote.leader_id, committed: false })) } else { pre.state.io_state.log_progress.accepted })   // [O4-4] `update_vote`'s reset
             },
         ensures
             self.inv(),
@@ -822,6 +848,27 @@ impl Engine {
                 assert(a.sent_len == rp.sent_len);
             }
             assert(self.alpha() == replay(self.state.glog()));
+            // [O4-4] the accepted io: reset by a greater vote, kept by the same one
+            crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(r, false);
+            if ok && !down {
+                if crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(r, false, v, pre.state.vote.data.committed) == Some(core::cmp::Ordering::Greater) {
+                    // the term-0 ballots: at term 0 nothing is accepted but the initialization entry (index 0)
+                    assert(r.term == 0 && v.term == 0);
+                    assert(pre.state.term_view() == 0);
+                    if let Some(io) = pre.state.io_state.log_progress.accepted {
+                        if let Some(a) = io.last_log_id_spec() {
+                            assert(pre.state.lid_in(a));
+                            lemma_enc_order(u, a.leader_id.term, a.leader_id.node_id, a.leader_id.term, a.leader_id.node_id);
+                            if a.index >= 1 { assert(pre.state.gs.log_g@[a.index - 1].term >= 1); }
+                        }
+                    }
+                    assert(pre.state.gs.accepted_g@ == 0);
+                } else {
+                    assert(self.state.vote.data == pre.state.vote.data);
+                    assert(self.state.io_state.log_progress.accepted == pre.state.io_state.log_progress.accepted);
+                }
+            }
+            assert(self.acc_ok_e());
             Engine::lemma_wire_ok_frame(pre, *self);
         }
     }

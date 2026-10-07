@@ -572,6 +572,14 @@ pub proof fn lemma_ref_vote_le_trans(a: LeaderIdOf, ac: bool, b: LeaderIdOf, bc:
     broadcast use vstd::laws_cmp::group_laws_cmp;
 }
 
+/// [O4-4] A vote greater than one at least another is greater than it.
+pub proof fn lemma_ref_vote_gt_trans(c: LeaderIdOf, cc: bool, b: LeaderIdOf, bc: bool, a: LeaderIdOf, ac: bool)
+    ensures crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(c, cc, b, bc) == Some(core::cmp::Ordering::Greater) && is_le(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(a, ac, b, bc))
+        ==> crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(c, cc, a, ac) == Some(core::cmp::Ordering::Greater),
+{
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+}
+
 pub proof fn lemma_ref_vote_refl(a: LeaderIdOf, ac: bool)
     ensures crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(a, ac, a, ac) == Some(core::cmp::Ordering::Equal),
 {

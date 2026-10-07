@@ -81,6 +81,7 @@ impl FollowingHandler<'_>
         ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.io_state.log_progress.accepted is Some,
             state.vote == old(state).vote, state.io_state.apply_progress == old(state).io_state.apply_progress,   // [O4-4]
             state.log_ids.wf(), crate::ports::openraft::shims::verus_glue::io_vote_le(state.io_state.log_progress.accepted, IOId::of_vote_spec(state.vote.data)), *config == *old(config),   // [O4-4] the log ids' and the io's parts of the state's invariant
+            state.io_state.log_progress.accepted == crate::ports::openraft::coupling::follow::acc_io_after(old(state).io_state.log_progress.accepted, *leader_vote, prev_log_id, entries@),   // [O4-4] the greater accepted io
             (old(state).reader_ok() && old(state).log_ids.last_index_view() < u64::MAX) ==> (state.log_ids.purged == old(state).log_ids.purged
                 && (crate::ports::openraft::coupling::follow::first_conflict(*old(state), entries@, 0) == entries.len() ==> state.log_ids == old(state).log_ids)
                 && (crate::ports::openraft::coupling::follow::first_conflict(*old(state), entries@, 0) < entries.len() ==> crate::ports::openraft::coupling::follow::accepted_ids(old(state).log_ids, state.log_ids, entries@, crate::ports::openraft::coupling::follow::first_conflict(*old(state), entries@, 0)))),
@@ -98,10 +99,15 @@ impl FollowingHandler<'_>
             crate::ports::openraft::shims::verus_glue::debug_assert!(first_ent.index() == prev_log_id.next_index());
         }
 
-        let last_log_id = entries.as_slice().last().map(|ent| ent.log_id());
+        let last_log_id = match entries.as_slice().last() { Some(ent) => Some(ent.log_id()), None => None };   // [O4-4, T3] `Option::map` with a closure written as a match
+        proof { assert(last_log_id == (if entries.len() > 0 { Some(entries@[entries.len() - 1].log_id) } else { None })); }   // [O4-4]
+        let ghost l0 = last_log_id;   // [O4-4]
         let last_log_id = std::cmp::max(prev_log_id, last_log_id);
+        proof { crate::ports::openraft::shims::verus_glue::lemma_cmp_agrees_log_id(); assert(last_log_id == crate::ports::openraft::coupling::follow::acc_last(prev_log_id, entries@)); }   // [O4-4]
 
+        let ghost acc0 = state.io_state.log_progress.accepted;   // [O4-4]
         let prev_accepted = state.accept_log_io(IOId::new_log_io(leader_vote.clone(), last_log_id.clone()));
+        proof { assert(state.io_state.log_progress.accepted == crate::ports::openraft::coupling::follow::acc_io_after(acc0, *leader_vote, prev_log_id, entries@)); }   // [O4-4] the greater accepted io
         proof { assert(state.wf()) by { reveal(RaftState::wf); crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(state.vote.data.leader_id, true); } }   // [O3] the accepted io is the leader's (the current committed vote)
 
         let l = entries.len();

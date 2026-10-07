@@ -249,6 +249,38 @@ keeps `wf`) are discharged here, and B row 21 (the commit rule at the follower) 
 **Order.** (a) Revise the eager sends (and `sends_ok`) to the shapes above; (b) the refusal paths (lower vote,
 conflicting prev); (c) the accept path, one component at a time; (d) the commit at the carrier.
 
+### 2.9 The follower's commit at the carrier (O4-4 (d))
+
+Written 2026-10-07, after the accepted io was coupled (part 7).
+
+**What the code does.** After every request, accepted or refused, the carrier calls
+`update_committed(LogIOId(V, c))` with the request's vote and commit. The cluster commit `C` becomes the greater of
+itself and `(V, c)` (vote first, then log id); the local commit `L` becomes the greater of itself and
+`min(a, C.log_id)` in log-id order, where `a` is the accepted io's log id, provided the accepted io's vote is at
+least `C`'s.
+
+**The spec step.** When `L` grows, `LFollowerHeartbeat` on the message `(0, no entry, C.log_id.index)` at the term of
+`C`'s vote: the commit moves within `[L, min(lc, accepted)]`. That needs three facts.
+
+- `C`'s vote is the current one when `L` grows. After an accept at the current vote `V`, the same carrier call
+  raises `C` to `V`, so a later commit step sees `C`'s vote below the accepted io's only when the accepted io
+  names nothing above the commit (it was reset, or an installed snapshot set both). As an invariant: `C`'s vote
+  below the accepted io's implies the accepted id is at most `L`. It fails between `Engine::append_entries` and the
+  carrier's `update_committed`, so `append_entries` ensures it only up to "or the accepted io's vote is the
+  request's", and the carrier's commit step restores it.
+- `min` in log-id order is `min` in index order. The cluster commit's and the accepted io's log ids lie in one
+  ascending log (a committed id is in every later leader's log, and the accepted prefix agrees with the current
+  leader's), as an invariant for a node that is not a leader. It is kept by a new B row: a request's commit, and its
+  entries, lie in one log with this node's accepted id and cluster commit.
+- The message was sent: K5's second half (a stream's commit at vote `V` is a commit `V`'s leader published).
+
+F-O1 breaks both the new B row and K5's second half: a stream at `V` that reads a later leader's commit can send a
+`c` outside `V`'s log.
+
+A leader keeps none of this: its cluster commit may still be an earlier leader's commit, which the leader's log
+contains by leader completeness, a fact the leader cannot check locally. A leader that steps down changes its vote,
+which resets the accepted io.
+
 ## 3. The invariant
 
 `inv(eng) = wf ∧ gate ∧ c_ok ∧ coupled ∧ log_ids_agree ∧ grant_ok ∧ role_ok ∧ wire_ok ∧ log_inv ∧ certs_ok`:
@@ -596,6 +628,26 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   `do_append_entries` keeps the log ids' `wf`, `FollowingHandler::append_entries` keeps the log ids' `wf`, the io's
   bound by the vote, and the config. The commit at the carrier (`update_committed`, part (d)) is next. 879 verified.
 
+- **O4-4, seventh part: the accepted io coupled (2026-10-07).** `inv` gains `acc_ok_e`: a leader's accepted prefix is
+  its log; another node's accepted io (`log_progress.accepted`) is an io of its current vote (a vote change resets
+  it) whose log id is a log id of its log, at the shadow log's term, at the spec's `accepted` (`acc_ok`; 0 when the
+  io names no log id). The code's contracts gain what this reads: `accept_log_io` keeps the greater io,
+  `update_vote` resets it on a greater vote (for another node's vote, or an uncommitted one),
+  `update_internal_server_state` leaves the io alone under an uncommitted vote, `FollowingHandler::append_entries`
+  states the io after an accept (`acc_io_after`; its `Option::map` with a closure written as a match, T3). The
+  accept's maximum is taken in log-id order by the code and in index order by the spec; they agree because the two
+  ids lie in one ascending log (`lemma_lid_gt`, `lemma_lid_here_le`): the request's ids at or below the accepted
+  one are this log's, above it of a leader at least its (B row 38, below). A refusal's cut lies above the accepted
+  id for the same reason (`lemma_conflict_acc`). At term 0 every ballot has spec term 0, so a reply's greater
+  term-0 ballot resets the io without a step-down; nothing but the initialization entry is accepted at term 0, so
+  the spec's `accepted` is already 0.
+
+  B row 37 was too strong and is restated: it said that a request's id at or below the commit is named by the log
+  ids, which is false below the purged id (the log ids name nothing there, and a request with no prev from a
+  leader whose search reached the start carries such ids). It now says the shadow log's term at the index is the
+  id's leader's, and the log ids name it where they hold the index (`id_here`); that is all the accept used.
+  886 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -628,6 +680,7 @@ requires it. O4 ends with none.
 | trusted std spec | `binary_search_by_index` (std's `binary_search_by` on the keys' indices): on a strictly ascending list, `Ok` at the index found, `Err` at the insertion point | `shims/verus_glue.rs`; `LogIdList::{ref_at, truncate, purge}` |
 | boundary row 31 | the winner of an election holds a log (its membership came from one) | `establish_leader`; discharged by a `RaftState` invariant relating the membership's log id to the log ids |
 | K row 36 | an AppendEntries request from the network is well formed: a committed vote above term 0 of another node of the universe; its log ids well formed (index 0 exactly at term 0, the leader in the universe), at most the vote's leader; no membership entry (the static gate); the entries not below the prev's leader (the leader's log ascends). K2 (the roadmap's caller contract: exactly one node calls `initialize`): a request's index-0 id is this node's when this node holds one | `Engine::append_entries`, `handle_append_entries`, the carrier's `handle_append_entries_request` |
-| B row 37 | what a request says at or below this node's commit is this node's log (the committed prefix is in every later leader's log) | with K row 36 (`ids_agree_at`) |
+| B row 37 | what a request says at or below this node's commit is this node's log: the shadow log's term at the index is the id's leader's, and the log ids name it where they hold the index (the committed prefix is in every later leader's log). Restated in O4-4 part 7: the first form required the log ids to name it below the purged id too | with K row 36 (`ids_agree_at`, `id_here`) |
+| B row 38 | what a request at the vote of this node's accepted io says at or below the accepted log id is this node's log; above it, its leaders are at least the accepted id's (the accepted prefix agrees with the leader's log, S6's `AcceptedAgrees`; the leader's log ascends) | with K row 36 (`acc_agree_at`) |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |
 

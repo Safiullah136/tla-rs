@@ -648,6 +648,26 @@ impl RaftState {
         &&& match self.log_ids.purged { Some(p) => p.index as int <= self.commit_view(), None => true }
     }
 
+    /// [O4-4] The accepted io is the spec's accepted prefix (S6): an io of the current vote (a vote change resets it),
+    /// whose log id is a log id of this log, at the shadow log's term, at the spec's accepted position; 0 when it
+    /// names no log id.
+    pub open spec fn acc_ok(&self) -> bool {
+        match self.io_state.log_progress.accepted {
+            None => self.gs.accepted_g@ == 0,
+            Some(io) => {
+                &&& io.io_vote_parts() == (self.vote.data.leader_id, self.vote.data.committed)
+                &&& match io.last_log_id_spec() {
+                        None => self.gs.accepted_g@ == 0,
+                        Some(a) => {
+                            &&& self.lid_in(a)
+                            &&& self.gs.accepted_g@ == a.index as int
+                            &&& a.index >= 1 ==> self.gs.log_g@[a.index - 1].term == enc(self.universe(), a.leader_id.term, a.leader_id.node_id)
+                        }
+                    }
+            }
+        }
+    }
+
     pub open spec fn commit_view(&self) -> int {
         match self.io_state.apply_progress.accepted { Some(l) => l.index as int, None => 0 }
     }
@@ -779,6 +799,13 @@ impl Engine {
         &&& self.leader_ok()
         &&& self.state.log_mono()
         &&& self.state.commit_in()
+        &&& self.acc_ok_e()   // [O4-4] the accepted io (S6)
+    }
+
+    /// [O4-4] A leader's accepted prefix is its log (`LBecomeLeader`, `LClientRequest`; its accepted io follows a step
+    /// later, once its vote is committed); another node's is its accepted io (`acc_ok`).
+    pub(crate) open spec fn acc_ok_e(&self) -> bool {
+        if self.leader is Some { self.state.gs.accepted_g@ == self.state.gs.log_g@.len() } else { self.state.acc_ok() }
     }
 
     /// [O4-3] V2: what the leader's progress says a voter matches is a log id of the leader's log, and the spec
