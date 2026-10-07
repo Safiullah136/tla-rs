@@ -13,7 +13,7 @@ use vstd::prelude::*;
 use super::socket::{Effect, Socket, accepts_spec, mod_space, rcv_nxt, seq_signed};
 use super::socket::ListenEndpoint;
 use super::types::{Segment, TcpState};
-use super::trans::{process_spec, rx_unread};
+use super::trans::{process_spec, rx_unread, gate_spec, Gate};
 use super::types::{SEQ_HALF, SEQ_SPACE};
 
 verus! {
@@ -212,5 +212,25 @@ pub proof fn recv_step_ok(s: Socket, n: nat, peer: Seq<u8>)
     assert(fin_shape(s1));
     assert(phase_locked(s1));
 }
-} // verus!
 
+
+/// (safety.rs) `process_spec` for the trivial gate arms preserves `sock_ok`:
+/// Drop and Rst return the socket unchanged; Challenge rewrites only the
+/// challenge latch and the advertised window/anchor.
+pub proof fn step_trivial_arm_ok(
+    s: Socket,
+    seg: Segment,
+    peer: Seq<u8>,
+    drop: bool,
+    contig_len: nat,
+    holes_after: nat,
+    new_iss: u64,
+)
+    requires sock_ok(s, peer),
+    ensures
+        gate_spec(s, seg) != Gate::Proceed
+            ==> sock_ok(process_spec(s, seg, drop, contig_len, holes_after, new_iss).socket, peer),
+{
+}
+
+} // verus!
