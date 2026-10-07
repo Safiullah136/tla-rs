@@ -31,6 +31,7 @@ use crate::ports::timely::shims::smallvec::SmallVec;
 
 use crate::ports::timely::order::{PartialOrder, TotalOrder};
 use vstd::prelude::*;
+use vstd::std_specs::iter::IteratorSpec;
 
 // [port, D2] Inside `verus!` (ledger: docs/ghost-log/timely/port-audit.md §4.3).
 verus! {
@@ -93,7 +94,10 @@ impl<T> Stamp<T> {
     /// An iterator over the elements of the stamp.
     // [port, D2, T3] `'_` in a return type is not accepted by Verus: the lifetime is named.
     #[inline]
-    pub fn iter<'a>(&'a self) -> std::slice::Iter<'a, T> {
+    // [D6] The iterator starts at the stamp's first element (what a `for` loop over it needs).
+    pub fn iter<'a>(&'a self) -> (r: std::slice::Iter<'a, T>)
+        ensures r.remaining() == self@.as_ref(), r.decrease() is Some,
+    {
         self.elements.iter()
     }
 

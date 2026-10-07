@@ -8,6 +8,7 @@
 
 use crate::ports::timely::shims::serde::{Deserialize, Serialize};
 use crate::ports::timely::shims::communication::Push;
+use vstd::prelude::*;
 
 /// A collection of types that may be pushed at.
 pub mod pushers;
@@ -18,6 +19,8 @@ pub mod pact;
 
 pub use crate::ports::timely::progress::Stamp;
 
+// [port, D6, T32] The struct declared inside `verus!`, for the verified counters.
+verus! {
 /// A serializable representation of timestamped data.
 #[derive(Clone)]
 pub struct Message<T, C> {
@@ -33,6 +36,7 @@ pub struct Message<T, C> {
     /// A sequence number for this worker-to-worker stream.
     pub seq: usize,
 }
+} // verus!
 
 impl<T, C> Message<T, C> {
     /// Default buffer size.

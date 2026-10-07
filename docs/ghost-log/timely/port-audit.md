@@ -78,6 +78,7 @@ modules enter `verus!` and the subset restrictions bite (as T3–T6 did for raft
 | `implement_timestamp!` written out | T29 | the macro's twelve `Timestamp` impls (integers) written out per type, each with the trait's new `spec fn spec_minimum` (a `macro_rules!` body cannot carry it); `minimum` gains `ensures r == spec_minimum()`; `Refines` gains `spec_to_inner` / `spec_summarize` / `obeys_refines_spec` (the identity and `Product` obey, the integers refining `Root` do not claim to) | 1 macro, 12 impls | D7 (2026-10-07) | the same impls; the `Refines` laws (`outview::refines_laws`) proved for the identity and `Product` |
 | the dataflow-construction surface and the D6 crates as shims | T30 | timely's `Scope` / `OperatorSlot` / `Stream` / pacts (`shims::dataflow`, the methods `builder_raw` calls, every body failing: not run in the crate), the `timely_container` crate copied whole (`shims::container`), the message encoding's crates (`shims::bytes` / `byteorder` / `bincode`, signatures only), `Bytesable`; the port's own module files for `dataflow/`, `dataflow/operators/`, `dataflow/operators/generic/` (the original's minus the operator library) and the not-ported `channels/pact.rs` (a re-export) | 4 module files, 6 shim modules | D6 (2026-10-07) | none on the ported code; §4.13 |
 | `Capability` declared inside `verus!` | T31 | the struct opaque (`external_body`) inside `verus!`, its `PartialOrder` impl inside `verus!` with the D3 trait's spec members (claiming nothing: `obeys_order_spec` false) and the default `less_than` copied in (T3) | 1 struct, 1 impl | D6 (2026-10-07) | the same order; §4.13 |
+| the push counter verified: its cell, its traits, its temporaries | T32 | `pushers::Counter`'s `Rc<RefCell<ChangeBatch<T>>>` as `shims::sharing::CountCell` (InvCell semantics: a ghost `pending` component and the invariant `count_inv`, a guard per borrow, `release` the guard's drop made explicit), constructed by `CountCell::from_batch(ChangeBatch::new())`; `produced()` outside `verus!` (`RefCell` in its signature); in `push`: the loop's iterator named, `update`'s two arguments named, the gate's temporary borrow named and `a \|\| { b }` written `if a { true } else { b }` (Verus rejects ghost code in that block); `Message` declared inside `verus!`; `Push` and `Accountable` inside `verus!` (`Accountable` gains `spec_record_count` and `record_count` ensures `r >= 0`); `Stamp::iter` states its iterator | 1 struct field, 1 constructor, 1 method moved, 5 temporaries / rewrites in `push`, 1 struct and 2 traits declared in `verus!` | D6 (2026-10-07) | the same calls in the same order; §4.15 |
 | `initialize`'s injection loop | T18 | `for child in self.children.iter_mut() { child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active); }` → the method `inject_initial` (an index loop inside `verus!`), which also starts the ghost log (G15) | 1 site (`initialize`) | D4 (2026-10-05) | the same loop; `initialize` stays plain Rust (T13) and calls it; §4.5 |
 | the builder-filling lines of `SubgraphBuilder::build` | T17 | the statements that create the reachability builder, add child 0 and the children's summaries, push the stashed edges into the children and the builder, and call `builder.build` → one function `build_tracker` inside `verus!` (the `(0..outputs).map(..).collect()` as a push loop, `iter_mut().enumerate().skip(1)` as an index loop, `mem::take` as a swap with a fresh list; the reachability logger is created before the call instead of after the loops, no dependence either way) | 1 site (`build`) | D3 (2026-10-04) | the same statements in the same order; the function carries the constructors' contract (§4.4); its preconditions are G14 |
 
@@ -1305,10 +1306,44 @@ premise held for every message before it.
 **How it was found.** While stating the counters' contracts for the D6 ledger (§4.13; roadmap, D6
 against the code, step 3): `Counter` is a counting wrapper, and its contract has to say when it forwards
 a flush. The premise above is the invariant that contract needs, and #813's empty stamp breaks it. Found
-by the specification work, then witnessed; the verifier has not yet been run on it. Step 3 states
-the flush obligation on the port's `Counter` / `ProgressSession` (a ghost "pushed since the last
-flush" flag, with `pushed ⟹ produced dirty` at the gate), where the obligation should fail at the
-empty-stamp push. A fix would gate on that flag instead of on `produced`. Not reported upstream.
+by the specification work, then witnessed, then **confirmed by the verifier** (§4.15): the port's
+`Counter::push`, verified against the invariant its own gate relies on, fails exactly one obligation,
+at the data push, and passes once every message is assumed to carry a time (the pre-#813 premise).
+A fix would gate on "records forwarded since the last flush" instead of on `produced`. Not reported
+upstream.
+
+### 4.15 D6 step 3a: the push counter verified; D6-1 confirmed by the verifier (2026-10-07)
+
+`pushers::Counter` is inside `verus!` (T32). Its `produced` cell is shared (the operator's
+bookkeeping drains it at `publish_progress`), so it is modelled as vstd's `InvCell` is: the cell has
+a ghost component `pending` (records forwarded since the last forwarded flush) and a fixed invariant
+that every borrow may assume and must restore, the premise the code states for its own gate ("only
+propagate `None` if dirty (indicates flush)"):
+
+```
+count_inv(b, pending) = b.wf() && b.wf_ord()
+    && (b.exact() && key_laws ==> zmset_of(b@).nonneg())
+    && (pending && b.exact() && key_laws ==> exists t. zmset_of(b@).zcount(t) > 0)
+```
+
+`push` instruments the two borrows the code already makes. At a data push the loop accounts the
+record count at each stamp element (the loop invariant keeps the counts non-negative and records
+whether a positive count was added), `pending` becomes "pending, or the message carries records" (it
+is forwarded below), and the borrow is released. At a flush the gate reads `is_empty`; when it drops
+the flush, `count_inv` gives "nothing pending" (proved: the `exists` meets `is_empty`'s "the multiset
+was empty"); when it forwards it, `pending` is cleared. `CountGuard::update` / `is_empty` forward to
+`ChangeBatch`'s verified methods and carry their contracts; `release` requires the invariant.
+
+**The verifier on #813's code** (`scripts/bench/timely/d6witness/verify_d6_1.sh`, raw output
+excerpt `verify_d6_1.expected`): **one error**, `precondition not satisfied` at the data push's
+`produced.release()`, the failed precondition `count_inv(self.batch(), self.pending())`: a message
+with records and an empty stamp leaves the counts unchanged, possibly all zero, while records await a
+flush. **Control:** with the premise "every message carries a time" (`stamp@.len() > 0`, true of
+every message before #813) `push` verifies (4 items, 0 errors). So the failing obligation is exactly
+the empty stamp, which is D6-1 (§4.14): found while stating this contract, witnessed, and now the
+verifier's. In the crate the case is excluded by the gate G18 (roadmap §3.2: "a message carrying
+records carries a time"), one tagged `assume` in `push` that the script removes; with it the counter
+and `stamp.rs` verify (23 items).
 
 ## 5. Compile status (D1 acceptance)
 

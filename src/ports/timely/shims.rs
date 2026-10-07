@@ -1520,6 +1520,10 @@ pub mod logging {
 // ---------------------------------------------------------------------
 
 pub mod communication {
+    use vstd::prelude::*;
+
+    // [D6] Inside `verus!`, so that a verified pusher (`pushers::Counter`) can implement it.
+    verus! {
     /// timely_communication's `Push`.
     pub trait Push<T> {
         /// Pushes `element` with the opportunity to take ownership.
@@ -1535,6 +1539,7 @@ pub mod communication {
             self.push(&mut None);
         }
     }
+    } // verus!
 
     /// [D6] timely_communication's `Bytesable` (the message encoding; T30).
     pub trait Bytesable {
@@ -1758,6 +1763,8 @@ pub mod sharing {
     use super::super::progress::ChangeBatch;
     use super::super::progress::operate::SharedProgress;
     use super::super::progress::Timestamp;
+    use super::super::alpha::{zmset_of, zmset_step, abs_sum, abs_i64, key_laws};
+    use crate::protocol::Timely::zmset::ZMset;
 
     verus! {
 
@@ -1883,7 +1890,105 @@ pub mod sharing {
         }
     }
 
+
+    /// [D6, T32] `Rc<RefCell<ChangeBatch<T>>>` as a push counter's `produced` cell
+    /// (`pushers::Counter`), with the semantics of vstd's `InvCell`: the cell carries a ghost
+    /// component, `pending` (records forwarded since the last forwarded flush), and a fixed
+    /// invariant, `count_inv`, that holds whenever the cell is not borrowed. A borrow yields a
+    /// guard satisfying it; `release` ends the borrow and requires it again. Trusted: that the
+    /// `RefCell`'s dynamic borrow discipline makes the guard the batch's only writer while it is
+    /// live (as for `SharedBatchCell`), and that every writer of the cell goes through a guard.
+    #[verifier::external_body]
+    #[verifier::reject_recursive_types(T)]
+    pub struct CountCell<T> {
+        inner: Rc<RefCell<ChangeBatch<T>>>,
+    }
+
+    #[verifier::external_body]
+    #[verifier::reject_recursive_types(T)]
+    pub struct CountGuard<'a, T> {
+        inner: RefMut<'a, ChangeBatch<T>>,
+    }
+
+    /// [D6] The counter's invariant, the premise of its flush gate ("only propagate `None` if
+    /// dirty (indicates flush)"): the counts are non-negative, and while forwarded records await
+    /// a flush, some count is positive. Stated under exactness and the key laws, as every
+    /// `ChangeBatch` contract is (the headroom story, D3).
+    pub open spec fn count_inv<T: Ord>(b: ChangeBatch<T>, pending: bool) -> bool {
+        &&& b.wf() && b.wf_ord()
+        &&& b.exact() && key_laws::<T>() ==> zmset_of(b@).nonneg()
+        &&& pending && b.exact() && key_laws::<T>() ==> exists|t: T| #[trigger] zmset_of(b@).zcount(t) > 0
+    }
+
+    impl<T: Ord> CountCell<T> {
+        /// A cell holding `batch`, nothing pending.
+        #[verifier::external_body]
+        pub fn from_batch(batch: ChangeBatch<T>) -> (r: Self)
+            requires count_inv(batch, false),
+        {
+            CountCell { inner: Rc::new(RefCell::new(batch)) }
+        }
+
+        /// `borrow_mut()`: the invariant holds of what the guard sees.
+        #[verifier::external_body]
+        pub fn borrow_mut<'a>(&'a self) -> (g: CountGuard<'a, T>)
+            ensures count_inv(g.batch(), g.pending()),
+        {
+            CountGuard { inner: self.inner.borrow_mut() }
+        }
+
+    }
+
+    impl<'a, T: Ord> CountGuard<'a, T> {
+        pub uninterp spec fn batch(&self) -> ChangeBatch<T>;
+        pub uninterp spec fn pending(&self) -> bool;
+
+        /// `ChangeBatch::update` through the guard (the contract is that method's).
+        #[verifier::external_body]
+        pub fn update(&mut self, item: T, value: i64)
+            requires old(self).batch().wf(), old(self).batch().wf_ord(),
+            ensures self.batch().wf(), self.batch().wf_ord(), self.pending() == old(self).pending(),
+                self.batch().exact() == (old(self).batch().exact() && abs_sum(old(self).batch()@) + abs_i64(value) <= i64::MAX),
+                self.batch().exact() && key_laws::<T>() ==> zmset_of(self.batch()@) == zmset_step(zmset_of(old(self).batch()@), (item, value)),
+        {
+            self.inner.update(item, value)
+        }
+
+        /// `ChangeBatch::is_empty` through the guard (the contract is that method's).
+        #[verifier::external_body]
+        pub fn is_empty(&mut self) -> (r: bool)
+            requires old(self).batch().wf(), old(self).batch().wf_ord(),
+            ensures self.batch().wf(), self.batch().wf_ord(), self.pending() == old(self).pending(),
+                self.batch().exact() == old(self).batch().exact(),
+                self.batch().exact() && key_laws::<T>() ==> zmset_of(self.batch()@) == zmset_of(old(self).batch()@),
+                r && self.batch().exact() && key_laws::<T>() ==> zmset_of(old(self).batch()@) == ZMset::<T>::empty(),
+        {
+            self.inner.is_empty()
+        }
+
+        /// [D6] Ghost: set the cell's `pending` component (no runtime effect).
+        #[verifier::external_body]
+        pub fn set_pending(&mut self, pending: Ghost<bool>)
+            ensures self.batch() == old(self).batch(), self.pending() == pending@,
+        {
+        }
+
+        /// Ends the borrow (the guard's drop, made explicit): the invariant must hold again.
+        #[verifier::external_body]
+        pub fn release(self)
+            requires count_inv(self.batch(), self.pending()),
+        {
+        }
+    }
     } // verus!
+
+    // [D6] `RefCell` in a signature: outside `verus!`.
+    impl<T: Ord> CountCell<T> {
+        /// The `Rc` itself, for the builders that clone it.
+        pub fn rc(&self) -> &Rc<RefCell<ChangeBatch<T>>> {
+            &self.inner
+        }
+    }
 
     // (plain Rust: conversions to and from the `Rc<RefCell<_>>` Verus does not know;
     // used by the trusted constructors and the child interface)
@@ -2035,25 +2140,34 @@ pub mod container {
 
 
     use std::collections::VecDeque;
+    use vstd::prelude::*;
 
     /// A type containing a number of records accounted for by progress tracking.
     ///
     /// The object stores a number of updates and thus is able to describe it count
     /// (`update_count()`) and whether it is empty (`is_empty()`). It is empty if the
     /// update count is zero.
+    // [D6] Inside `verus!` with a spec member: the counters account a message as its record
+    // count at each stamp element, and a count is never negative (an obligation on every impl).
+    verus! {
     pub trait Accountable {
+        /// [D6] What `record_count` returns.
+        spec fn spec_record_count(&self) -> int;
+
         /// The number of records
         ///
         /// This number is used in progress tracking to confirm the receipt of some number
         /// of outstanding records, and it is highly load bearing. The main restriction is
         /// imposed on the `LengthPreservingContainerBuilder` trait, whose implementors
         /// must preserve the number of records.
-        fn record_count(&self) -> i64;
+        fn record_count(&self) -> (r: i64)
+            ensures r as int == self.spec_record_count(), r >= 0;
 
         /// Determine if this contains any updates, corresponding to `update_count() == 0`.
         /// It is a correctness error for this to be anything other than `self.record_count() == 0`.
         #[inline] fn is_empty(&self) -> bool { self.record_count() == 0 }
     }
+    } // verus!
 
     /// A container that can drain itself.
     ///
@@ -2223,10 +2337,15 @@ pub mod container {
 
     impl<C: Accountable + SizableContainer + Default> LengthPreservingContainerBuilder for CapacityContainerBuilder<C> { }
 
+    verus! {
     impl<T> Accountable for Vec<T> {
+        open spec fn spec_record_count(&self) -> int { self@.len() as int }
+        #[verifier::external_body]
         #[inline] fn record_count(&self) -> i64 { i64::try_from(Vec::len(self)).unwrap() }
+        #[verifier::external_body]
         #[inline] fn is_empty(&self) -> bool { Vec::is_empty(self) }
     }
+    } // verus!
 
     impl<T> DrainContainer for Vec<T> {
         type Item<'a> = T where T: 'a;
@@ -2275,10 +2394,16 @@ pub mod container {
     }
 
     mod rc {
+        use vstd::prelude::*;
+        verus! {
         impl<T: super::Accountable> super::Accountable for std::rc::Rc<T> {
+            open spec fn spec_record_count(&self) -> int { (**self).spec_record_count() }
+            #[verifier::external_body]
             #[inline] fn record_count(&self) -> i64 { self.as_ref().record_count() }
+            #[verifier::external_body]
             #[inline] fn is_empty(&self) -> bool { self.as_ref().is_empty() }
         }
+        } // verus!
         impl<T> super::DrainContainer for std::rc::Rc<T>
         where
             for<'a> &'a T: IntoIterator
@@ -2290,10 +2415,16 @@ pub mod container {
     }
 
     mod arc {
+        use vstd::prelude::*;
+        verus! {
         impl<T: super::Accountable> super::Accountable for std::sync::Arc<T> {
+            open spec fn spec_record_count(&self) -> int { (**self).spec_record_count() }
+            #[verifier::external_body]
             #[inline] fn record_count(&self) -> i64 { self.as_ref().record_count() }
+            #[verifier::external_body]
             #[inline] fn is_empty(&self) -> bool { self.as_ref().is_empty() }
         }
+        } // verus!
         impl<T> super::DrainContainer for std::sync::Arc<T>
         where
             for<'a> &'a T: IntoIterator
@@ -2457,4 +2588,8 @@ pub mod dataflow {
             fn connect(self, worker: &Worker, identifier: usize, address: Rc<[usize]>, logging: Option<Logger>) -> (Self::Pusher, Self::Puller);
         }
     }
+}
+
+impl<T> std::fmt::Debug for sharing::CountCell<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("CountCell") }
 }
