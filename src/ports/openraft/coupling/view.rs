@@ -36,24 +36,55 @@ impl<CLID: RaftCommittedLeaderId> LogIdList<CLID> {
 
     /// The index is held: not purged below the purged id (the purged id itself is known).
     pub open spec fn holds_index(&self, i: int) -> bool {
-        &&& i <= self.last_index_view()
+        &&& 1 <= i <= self.last_index_view()
         &&& match self.purged { Some(p) => p.index as int <= i, None => true }
     }
 
-    /// The position of the key log id covering index `i`: the first key at or above it.
-    pub open spec fn key_pos(&self, i: int) -> int {
-        choose|k: int| #![trigger self.key_log_ids[k]]
-            0 <= k < self.key_log_ids.len() && i <= self.key_log_ids[k].index as int
-            && forall|j: int| #![trigger self.key_log_ids[j]] 0 <= j < k ==> (self.key_log_ids[j].index as int) < i
-    }
-
-    /// The leader id of the entry at a held index.
+    /// The leader id of the entry at a held index: the purged id's at the purged index, else the leader of the key
+    /// covering it (`leader_in`).
     pub open spec fn leader_at(&self, i: int) -> CLID {
         match self.purged {
             Some(p) if p.index as int == i => p.leader_id,
-            _ => self.key_log_ids[self.key_pos(i)].leader_id,
+            _ => leader_in(self.key_log_ids@, i),
         }
     }
+}
+
+/// The leader of the key covering index `i`, scanning from the end: the last key whose predecessor lies below `i`
+/// (with ascending keys, the first key at or above `i`). A push, or a replacement of the last key by one of the same
+/// leader, leaves every earlier index's leader as it was, by unfolding.
+pub open spec fn leader_in<CLID: RaftCommittedLeaderId>(keys: Seq<LogId<CLID>>, i: int) -> CLID
+    decreases keys.len(),
+{
+    if keys.len() <= 1 || (keys[keys.len() - 2].index as int) < i { keys.last().leader_id }
+    else { leader_in(keys.drop_last(), i) }
+}
+
+/// Pushing a key past `i`'s range, or replacing the last key by one of the same leader, keeps `i`'s leader.
+pub proof fn lemma_leader_in_push<CLID: RaftCommittedLeaderId>(keys: Seq<LogId<CLID>>, x: LogId<CLID>, i: int)
+    requires keys.len() > 0, i <= keys.last().index as int,
+    ensures leader_in(keys.push(x), i) == leader_in(keys, i),
+{
+    assert(keys.push(x).drop_last() =~= keys);
+}
+
+pub proof fn lemma_leader_in_replace<CLID: RaftCommittedLeaderId>(keys: Seq<LogId<CLID>>, x: LogId<CLID>, i: int)
+    requires keys.len() > 0, x.leader_id == keys.last().leader_id,
+    ensures leader_in(keys.update(keys.len() - 1, x), i) == leader_in(keys, i),
+{
+    let n = keys.len();
+    let k2 = keys.update(n - 1, x);
+    if n > 1 {
+        assert(k2.drop_last() =~= keys.drop_last());
+        assert(k2[n - 2] == keys[n - 2]);
+    }
+}
+
+/// After a push or a same-leader replacement of the last key, the indices up to the new key's are its leader's.
+pub proof fn lemma_leader_in_new<CLID: RaftCommittedLeaderId>(keys: Seq<LogId<CLID>>, x: LogId<CLID>, i: int)
+    requires keys.len() > 0, (keys.last().index as int) < i,
+    ensures leader_in(keys.push(x), i) == x.leader_id,
+{
 }
 
 impl<CLID: RaftCommittedLeaderId> LogIdList<CLID> {
@@ -69,27 +100,67 @@ impl<CLID: RaftCommittedLeaderId> LogIdList<CLID> {
         if i < jm { self.lemma_keys_ascend(i, jm); }
     }
 
+    /// Every index `pre` holds is held at the same leader.
+    pub open spec fn keeps_leaders(&self, pre: LogIdList<CLID>) -> bool {
+        forall|i: int| #[trigger] pre.holds_index(i) ==> self.holds_index(i) && self.leader_at(i) == pre.leader_at(i)
+    }
+
+    /// The indices `(from, to]` are held at `leader`.
+    pub open spec fn new_range_at(&self, from: int, to: int, leader: CLID) -> bool {
+        forall|i: int| from < i <= to && 1 <= i ==> self.holds_index(i) && #[trigger] self.leader_at(i) == leader
+    }
+
+    /// After an append of `x` (its key pushed, or the same leader's last key moved up to it): every index held
+    /// before is held at the same leader, and the indices past the old last up to `x` are `x`'s leader's.
+    pub proof fn lemma_append_leaders(&self, post: LogIdList<CLID>, x: LogId<CLID>)
+        requires
+            self.wf(),
+            post.purged == self.purged,
+            match self.last_spec() { None => true, Some(l) => l.index < x.index },
+            if self.key_log_ids.len() > 0 && self.key_log_ids@.last().leader_id == x.leader_id {
+                post.key_log_ids@ == self.key_log_ids@.update(self.key_log_ids.len() - 1, x)
+            } else { post.key_log_ids@ == self.key_log_ids@.push(x) },
+        ensures
+            post.last_spec() == Some(x),
+            post.keeps_leaders(*self),
+            post.new_range_at(self.last_index_view(), x.index as int, x.leader_id),
+    {
+        reveal(LogIdList::wf);
+        let k = self.key_log_ids@;
+        let n = k.len();
+        if n > 1 { self.lemma_keys_ascend(0, n - 1); }
+        assert(post.key_log_ids@.len() > 0 && post.key_log_ids@.last() == x);
+        assert forall|i: int| #[trigger] self.holds_index(i) implies post.holds_index(i) && post.leader_at(i) == self.leader_at(i) by {
+            if !(self.purged matches Some(p) && p.index as int == i) {
+                assert(n > 0);
+                if post.key_log_ids@ == k.push(x) { lemma_leader_in_push(k, x, i); } else { lemma_leader_in_replace(k, x, i); }
+            }
+        }
+        assert forall|i: int| self.last_index_view() < i <= x.index as int && 1 <= i implies post.holds_index(i) && #[trigger] post.leader_at(i) == x.leader_id by {
+            if n > 0 {
+                if post.key_log_ids@ == k.push(x) {
+                    lemma_leader_in_new(k, x, i);
+                } else if n > 1 {
+                    let k2 = k.update(n - 1, x);
+                    assert(k2[n - 2] == k[n - 2]);
+                    assert(k[n - 2].index < k[n - 1].index);
+                }
+            }
+        }
+    }
+
     /// The last log id is held, at its own leader.
     pub proof fn lemma_last_leader(&self)
-        requires self.wf(), self.last_spec() is Some,
+        requires self.wf(), self.last_spec() is Some, self.last_spec().unwrap().index > 0,
         ensures
             self.holds_index(self.last_index_view()),
             self.leader_at(self.last_index_view()) == self.last_spec().unwrap().leader_id,
     {
         reveal(LogIdList::wf);
         let n = self.key_log_ids.len();
-        let i = self.last_index_view();
-        if n > 0 {
-            if n > 1 { self.lemma_keys_ascend(0, n - 1); }
-            assert forall|j: int| 0 <= j < n - 1 implies (#[trigger] self.key_log_ids[j]).index < i by {
-                self.lemma_keys_ascend(j, n - 1);
-            }
-            let k = self.key_pos(i);
-            assert(0 <= n - 1 < n && i <= self.key_log_ids[n - 1].index as int
-                && forall|j: int| #![trigger self.key_log_ids[j]] 0 <= j < n - 1 ==> (self.key_log_ids[j].index as int) < i);
-            if k != n - 1 {
-                assert(self.key_log_ids[k].index < i);
-            }
+        if n > 1 {
+            self.lemma_keys_ascend(0, n - 1);
+            assert(self.key_log_ids[n - 2].index < self.key_log_ids[n - 1].index);
         }
     }
 }
@@ -169,6 +240,14 @@ impl RaftState {
         match self.io_state.apply_progress.accepted { Some(l) => l.index as int, None => 0 }
     }
 
+    /// A change of the ghost state alone keeps the state's invariant.
+    pub proof fn lemma_wf_gs(pre: &RaftState, post: &RaftState)
+        requires pre.wf(), *post == (RaftState { gs: post.gs, ..*pre }),
+        ensures post.wf(), post.has_room() == pre.has_room(),
+    {
+        reveal(RaftState::wf);
+    }
+
     /// The gate on the shadow log: no entry carries a membership change (static voters; a membership payload
     /// reads as `NoChange`, §2.1), and the durable prefix lies within the log.
     pub open spec fn gate_log(&self) -> bool {
@@ -196,10 +275,15 @@ impl RaftState {
 
 /// α: the spec state read off the code's state and the ghost fields (§2).
 pub open spec fn state_view(state: RaftState, leader: LeaderState, candidate: CandidateState) -> LState {
+    view_with_role(state, role_view(leader, candidate))
+}
+
+/// α at a given role (a handler sees the leader, not the Engine's role fields).
+pub open spec fn view_with_role(state: RaftState, role: LServerRole) -> LState {
     let g = state.gs;
     LState {
         current_term: state.term_view(),
-        role: role_view(leader, candidate),
+        role: role,
         has_voted: g.voted_g@,
         voted_for: g.voted_for_g@,
         log: g.log_g@,
@@ -254,6 +338,11 @@ impl Engine {
     /// Every entry point requires and ensures it (§3; conjuncts are added step by step: O4-2 ..).
     pub(crate) open spec fn inv(&self) -> bool {
         &&& self.wf()
+        &&& self.inv_g()
+    }
+
+    /// The invariant's ghost part (it also holds in the middle of a step whose code has not restored `wf` yet).
+    pub(crate) open spec fn inv_g(&self) -> bool {
         &&& self.universe_ok()
         &&& self.state.log_ok()
         &&& fully_closed(self.state.glog())
@@ -262,6 +351,14 @@ impl Engine {
         &&& self.state.gate_log()
         &&& self.state.grant_ok()
         &&& self.wire_ok()
+        &&& self.roles_ok()
+    }
+
+    /// A leader's or a candidate's ballot is above term 0 (a campaign is at `T + 1`), and a leader's log holds at
+    /// least the initialization entry (a member's membership comes from the log).
+    pub(crate) open spec fn roles_ok(&self) -> bool {
+        &&& (self.leader is Some || self.candidate is Some) ==> self.state.vote.data.leader_id.term > 0
+        &&& self.leader is Some ==> self.state.log_ids.last_spec() is Some
     }
 
     /// [K row 29] A vote request from the network is well formed: a candidate's (uncommitted) vote above term 0, from
@@ -273,6 +370,35 @@ impl Engine {
         &&& u.contains(req.vote.leader_id.node_id)
         &&& req.vote.leader_id.node_id != self.config.id
         &&& log_id_wf(u, req.last_log_id)
+    }
+
+    /// [K row 32] A vote response from the network is well formed: from another node of the universe, its vote's node
+    /// in the universe, and a vote naming this node at most this node's own (only this node makes such votes, and its
+    /// vote never decreases).
+    pub(crate) open spec fn vote_resp_ok(&self, target: u64, resp: VoteResponse) -> bool {
+        let u = self.state.universe();
+        &&& u.contains(target)
+        &&& target != self.config.id
+        &&& u.contains(resp.vote.leader_id.node_id)
+        &&& resp.vote.leader_id.node_id == self.config.id ==> crate::ports::openraft::shims::verus_glue::is_le(
+                <crate::ports::openraft::type_config::alias::LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&resp.vote.leader_id, &self.state.vote.data.leader_id))
+    }
+
+    /// No new message across two steps.
+    pub(crate) proof fn lemma_out_frame_trans(a: EngineOutput, b: EngineOutput, c: EngineOutput)
+        requires out_frame(a, b), out_frame(b, c),
+        ensures out_frame(a, c),
+    {
+        assert forall|i: int| #![trigger c.commands@[i]] 0 <= i < c.commands@.len() && is_msg_cmd(c.commands@[i]) implies
+            exists|j: int| #![trigger a.commands@[j]] 0 <= j < a.commands@.len() && a.commands@[j] == c.commands@[i] by {
+            let jb = choose|j: int| #![trigger b.commands@[j]] 0 <= j < b.commands@.len() && b.commands@[j] == c.commands@[i];
+            assert(is_msg_cmd(b.commands@[jb]));
+        }
+    }
+
+    pub(crate) proof fn lemma_out_frame_refl(a: EngineOutput)
+        ensures out_frame(a, a),
+    {
     }
 
     /// E1 survives a step that outputs no new message and only extends the ghost log.

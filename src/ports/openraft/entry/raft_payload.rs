@@ -34,7 +34,11 @@ where Self: OptionalFeatures + Debug + Display + Sized + 'static
     ///
     /// OpenRaft uses a new blank payload as the base of a membership-change entry when the
     /// application does not supply a payload.
-    fn blank() -> Self;
+    /// [O4] What `blank` returns, in specifications.
+    spec fn blank_spec() -> Self;
+
+    fn blank() -> (r: Self)
+        ensures r == Self::blank_spec();
 
     /// Replace the normal application data in this payload.
     fn with_normal(self, data: Self::D) -> Self;

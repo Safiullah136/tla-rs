@@ -93,7 +93,7 @@ impl Engine {
         let s1 = LState { durable_len: replay(self.state.glog()).log.len() as int, ..replay(self.state.glog()) };
         // the request's view is the recorded one
         assert(self.state.log_ids.wf()) by { reveal(Engine::wf); reveal(crate::ports::openraft::raft_state::RaftState::wf); }
-        if self.state.log_ids.last_spec() is Some { self.state.log_ids.lemma_last_leader(); }
+        if self.state.log_ids.last_spec() is Some && self.state.log_ids.last_spec().unwrap().index > 0 { self.state.log_ids.lemma_last_leader(); }
         let n = self.state.gs.log_g@.len();
         if n > 0 {
             assert(self.state.log_ids.holds_index(n as int));
@@ -354,6 +354,344 @@ impl Engine {
             if granted {
                 lemma_recorded_prefix(l2, self.state.glog(), grant_resp);
             }
+        }
+    }
+}
+
+
+/// LBecomeLeader's writes on a log of `n` entries.
+pub open spec fn sets_become_leader(n: int) -> Seq<(LogField, LogValue)> {
+    seq![
+        (LogField::Role, LogValue::VRole(LServerRole::Leader)),
+        (LogField::MatchIndex, LogValue::VU64Map(Map::<u64, u64>::empty())),
+        (LogField::NextIndex, LogValue::VU64Map(Map::<u64, u64>::empty())),
+        (LogField::PendingReads, LogValue::VReads(Seq::<LReadReq>::empty())),
+        (LogField::ServedCtxs, LogValue::VIntSet(Set::<int>::empty())),
+        (LogField::Accepted, LogValue::VInt(n)),
+        (LogField::SentLen, LogValue::VInt(0int)),
+    ]
+}
+
+pub proof fn lemma_sets_become_leader(s: LState, n: int)
+    ensures apply_sets(s, sets_become_leader(n)) == (LState {
+        role: LServerRole::Leader, match_index: Map::<u64, u64>::empty(), next_index: Map::<u64, u64>::empty(),
+        pending_reads: Seq::<LReadReq>::empty(), served_ctxs: Set::<int>::empty(), accepted: n, sent_len: 0int, ..s }),
+{
+    let q = sets_become_leader(n);
+    assert(q.take(7) =~= q);
+    lemma_apply_sets_seq(s, q, 0); lemma_apply_sets_seq(s, q, 1); lemma_apply_sets_seq(s, q, 2);
+    lemma_apply_sets_seq(s, q, 3); lemma_apply_sets_seq(s, q, 4); lemma_apply_sets_seq(s, q, 5);
+    lemma_apply_sets_seq(s, q, 6); lemma_apply_sets_seq(s, q, 7);
+}
+
+impl Engine {
+    /// [O4-2] The election is won: `LBecomeLeader`. Called by `establish_leader` once the candidate has become the
+    /// leader (its vote not committed yet: the invariant's ghost part holds, `wf` returns with the committed vote).
+    pub(crate) fn ghost_become_leader(&mut self, Ghost(pre): Ghost<Engine>)
+        requires
+            pre.inv(),
+            pre.candidate is Some,
+            pre.leader is None,
+            old(self).state == pre.state,
+            old(self).config.id == pre.config.id,
+            old(self).output == pre.output,
+            old(self).leader is Some,
+            old(self).candidate is None,
+            // [O4, boundary row 30] the candidate's tally is a quorum of the voters (`grant_by`'s answer; O4-Q)
+            crate::protocol::RaftOR::raft::election_quorum_ok(replay(pre.state.glog())),
+            // [O4, boundary row 31] the winner holds a log (its membership came from one)
+            pre.state.log_ids.last_spec() is Some,
+        ensures
+            self.inv_g(),
+            *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
+            pre.state.glog().is_prefix_of(self.state.glog()),
+    {
+        let ghost s = replay(pre.state.glog());
+        let ghost c = pre.state.gc();
+        let ghost n = s.log.len() as int;
+        let ghost sets = sets_become_leader(n);
+        let ghost no_sends = Seq::<(int, LRaftMessage)>::empty();
+        let ghost label = ActionLabel::BecomeLeader;
+        proof {
+            lemma_sets_become_leader(s, n);
+            lemma_apply_sets_empty(s);
+            assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
+        }
+        self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label));
+        self.state.gs.match_g = Ghost(Map::<u64, u64>::empty());
+        self.state.gs.next_g = Ghost(Map::<u64, u64>::empty());
+        self.state.gs.reads_g = Ghost(Seq::<LReadReq>::empty());
+        self.state.gs.served_g = Ghost(Set::<int>::empty());
+        self.state.gs.accepted_g = Ghost(n);
+        self.state.gs.sent_g = Ghost(0int);
+        proof {
+            assert(self.alpha() == replay(self.state.glog()));
+            Engine::lemma_out_frame_refl(pre.output);
+            Engine::lemma_wire_ok_frame(pre, *self);
+        }
+    }
+}
+
+
+impl Engine {
+    /// After the leader's blank entry is recorded (`LClientRequest`) and its vote committed, the node is coupled again.
+    pub(crate) proof fn lemma_establish_coupled(&self, post: Engine, es: Seq<LLogEntry>)
+        requires
+            self.inv_g(),
+            self.leader is Some,
+            self.candidate is None,
+            replay(self.state.glog()).role is Leader,
+            post.wf(),
+            post.leader is Some,
+            post.candidate is None,
+            post.config.id == self.config.id,
+            post.state.vote.data.leader_id == self.state.vote.data.leader_id,
+            post.state.io_state.apply_progress == self.state.io_state.apply_progress,
+            // the extension of the log ids (`leader_append_entries`)
+            post.state.log_ids.purged == self.state.log_ids.purged,
+            self.state.log_ids.last_spec() is Some,
+            post.state.log_ids.last_index_view() == self.state.log_ids.last_index_view() + 1,
+            post.state.log_ids.keeps_leaders(self.state.log_ids),
+            post.state.log_ids.new_range_at(self.state.log_ids.last_index_view(), post.state.log_ids.last_index_view(), self.state.vote.data.leader_id),
+            post.state.log_ids.last_spec() is Some && post.state.log_ids.last_spec().unwrap().leader_id == self.state.vote.data.leader_id,
+            // the recording
+            es.len() == 1,
+            es[0].term == replay(self.state.glog()).current_term,
+            es[0].change is NoChange,
+            post.state.log_ok(),
+            fully_closed(post.state.glog()),
+            replay(post.state.glog()) == crate::ports::openraft::coupling::leader::cr_post(replay(self.state.glog()), es),
+            self.state.glog().is_prefix_of(post.state.glog()),
+            post.state.gs == (GhostState { log: post.state.gs.log, log_g: Ghost(self.state.gs.log_g@ + es),
+                accepted_g: Ghost((self.state.gs.log_g@.len() + 1) as int), ..self.state.gs }),
+            out_frame(self.output, post.output),
+        ensures
+            post.inv(),
+    {
+        let u = self.state.universe();
+        let v = self.state.vote.data.leader_id;
+        lemma_enc_order(u, v.term, v.node_id, v.term, v.node_id);
+        let g = self.state.gs.log_g@;
+        let g2 = post.state.gs.log_g@;
+        let n = g.len() as int;
+        assert(g2.len() == n + 1);
+        assert forall|p: int| #![trigger g2[p]] 0 <= p < g2.len() && post.state.log_ids.holds_index(p + 1) implies
+            g2[p].term == enc(u, post.state.log_ids.leader_at(p + 1).term, post.state.log_ids.leader_at(p + 1).node_id) by {
+            if p < n {
+                assert(g2[p] == g[p]);
+                assert(self.state.log_ids.holds_index(p + 1));
+            } else {
+                assert(g2[p] == es[0]);
+            }
+        }
+        assert forall|p: int| #![trigger g2[p]] 0 <= p < g2.len() implies g2[p].change is NoChange && g2[p].term >= 1 by {
+            if p < n { assert(g2[p] == g[p]); } else { assert(g2[p] == es[0]); }
+        }
+        assert(post.alpha() == replay(post.state.glog()));
+        Engine::lemma_wire_ok_frame(*self, post);
+    }
+}
+
+
+impl Engine {
+    /// [O4-2] A granted vote for the current candidacy: `LReceiveVoteGranted` (the tally is `grant_by`'s).
+    pub(crate) fn ghost_vote_granted(&mut self, Ghost(pre): Ghost<Engine>, Ghost(target): Ghost<u64>, Ghost(resp): Ghost<VoteResponse>)
+        requires
+            pre.inv(),
+            pre.vote_resp_ok(target, resp),
+            pre.candidate is Some,
+            resp.vote_granted,
+            resp.vote == pre.candidate.unwrap().vote,
+            *old(self) == (Engine { candidate: old(self).candidate, ..pre }),
+            old(self).candidate is Some,
+            old(self).wf(),
+        ensures
+            self.inv(),
+            *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
+    {
+        let ghost u = pre.state.universe();
+        let ghost c = pre.state.gc();
+        let ghost s = replay(pre.state.glog());
+        let ghost src = rank(u, target);
+        let ghost t = enc(u, resp.vote.leader_id.term, resp.vote.leader_id.node_id);
+        let ghost m = LRaftMessage::VoteResponse { term: t, granted: true, voter: src };
+        let ghost opener = Entry::Recv(src, m);
+        let ghost votes = s.votes_granted.insert(src);
+        let ghost sets = seq![(LogField::VotesGranted, LogValue::VIntSet(votes))];
+        let ghost no_sends = Seq::<(int, LRaftMessage)>::empty();
+        let ghost label = ActionLabel::ReceiveVoteGranted { vote_term: t, vote_granted: true, voter: src };
+        let ghost old_self = *self;
+        proof {
+            reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf);
+            lemma_rank_bounds(u, target);
+            lemma_apply_sets_seq(s, sets, 0);
+            lemma_apply_sets_seq(s, sets, 1);
+            assert(sets.take(1) =~= sets);
+            lemma_apply_sets_empty(s);
+            assert(segment_ok(s, c, opener, sets, no_sends, label));
+        }
+        self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label));
+        self.state.gs.votes_g = Ghost(votes);
+        proof {
+            Engine::lemma_wf_ghost_only(&old_self, self);
+            let a = self.alpha();
+            let rp = replay(self.state.glog());
+            assert(rp == (LState { votes_granted: votes, ..s }));
+            assert(a.current_term == rp.current_term);
+            assert(a.role == rp.role);
+            assert(a.has_voted == rp.has_voted);
+            assert(a.voted_for == rp.voted_for);
+            assert(a.log == rp.log);
+            assert(a.commit_index == rp.commit_index);
+            assert(a.votes_granted == rp.votes_granted);
+            assert(a.match_index == rp.match_index);
+            assert(a.next_index == rp.next_index);
+            assert(a.pending_reads == rp.pending_reads);
+            assert(a.served_ctxs == rp.served_ctxs);
+            assert(a.config == rp.config);
+            assert(a.outgoing == rp.outgoing);
+            assert(a.conf_index == rp.conf_index);
+            assert(a.accepted == rp.accepted);
+            assert(a.durable_len == rp.durable_len);
+            assert(a.sent_len == rp.sent_len);
+            assert(self.alpha() == replay(self.state.glog()));
+            Engine::lemma_out_frame_refl(pre.output);
+            Engine::lemma_wire_ok_frame(pre, *self);
+        }
+    }
+
+    /// [O4-2] A vote response that is not a grant for the current candidacy: the code adopts the response's vote
+    /// (uncommitted) when it is greater, which the spec reads as `LStepDown` to its term; an equal or lower vote changes
+    /// nothing in the view.
+    pub(crate) fn ghost_vote_resp_reject(&mut self, Ghost(pre): Ghost<Engine>, Ghost(target): Ghost<u64>, Ghost(resp): Ghost<VoteResponse>)
+        requires
+            pre.inv(),
+            pre.vote_resp_ok(target, resp),
+            pre.candidate is Some,
+            old(self).wf(),
+            old(self).config.id == pre.config.id,
+            old(self).state.gs == pre.state.gs,
+            out_frame(pre.output, old(self).output),
+            // the vote update's outcome, by the vote order (`update_vote`'s contract)
+            !crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(resp.vote.leader_id, false, pre.state.vote.data.leader_id, pre.state.vote.data.committed))
+                ==> old(self).state == pre.state && old(self).leader == pre.leader && old(self).candidate == pre.candidate,
+            crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(resp.vote.leader_id, false, pre.state.vote.data.leader_id, pre.state.vote.data.committed)) ==> {
+                &&& old(self).state.vote.data.leader_id == resp.vote.leader_id
+                &&& old(self).state.log_ids == pre.state.log_ids
+                &&& old(self).state.io_state.apply_progress == pre.state.io_state.apply_progress
+                &&& resp.vote.leader_id.node_id != pre.config.id ==> old(self).leader is None && old(self).candidate is None
+                &&& resp.vote.leader_id.node_id == pre.config.id ==> old(self).leader == pre.leader && old(self).candidate == pre.candidate
+            },
+        ensures
+            self.inv(),
+            *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
+    {
+        let ghost u = pre.state.universe();
+        let ghost c = pre.state.gc();
+        let ghost s = replay(pre.state.glog());
+        let ghost v = pre.state.vote.data.leader_id;
+        let ghost r = resp.vote.leader_id;
+        let ghost ok = crate::ports::openraft::shims::verus_glue::is_ge(crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(r, false, v, pre.state.vote.data.committed));
+        let ghost src = rank(u, target);
+        let ghost t = enc(u, r.term, r.node_id);
+        let ghost down = ok && t > s.current_term;
+        let ghost m = vote_resp_view(u, resp, src);
+        let ghost opener = Entry::Recv(src, m);
+        let ghost down_sets = sets_step_down(t);
+        let ghost no_sends = Seq::<(int, LRaftMessage)>::empty();
+        let ghost label = ActionLabel::StepDown { new_term: t };
+        let ghost old_self = *self;
+        proof {
+            reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf);
+            lemma_sets_step_down(s, t);
+            lemma_apply_sets_empty(s);
+            crate::ports::openraft::shims::verus_glue::lemma_ref_vote_ge_leader(r, false, v, pre.state.vote.data.committed);
+            crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(r, false, v, pre.state.vote.data.committed);
+            lemma_enc_order(u, v.term, v.node_id, r.term, r.node_id);
+            lemma_enc_order(u, r.term, r.node_id, v.term, v.node_id);
+            if ok && !down {
+                // the same ballot: the code changed nothing the view reads
+                assert(t == s.current_term);
+                assert(r == v);
+            }
+            if down {
+                assert(r.node_id != pre.config.id);
+                assert(segment_ok(s, c, opener, down_sets, no_sends, label));
+            }
+        }
+        self.state.record_segment_if(Ghost(down), Ghost(opener), Ghost(down_sets), Ghost(no_sends), Ghost(label));
+        let ghost g0 = self.state.gs;
+        self.state.gs.voted_g = Ghost(if down { false } else { g0.voted_g@ });
+        self.state.gs.voted_for_g = Ghost(if down { 0int } else { g0.voted_for_g@ });
+        self.state.gs.votes_g = Ghost(if down { Set::<int>::empty() } else { g0.votes_g@ });
+        self.state.gs.reads_g = Ghost(if down { Seq::<LReadReq>::empty() } else { g0.reads_g@ });
+        self.state.gs.served_g = Ghost(if down { Set::<int>::empty() } else { g0.served_g@ });
+        self.state.gs.accepted_g = Ghost(if down { 0int } else { g0.accepted_g@ });
+        self.state.gs.sent_g = Ghost(if down { 0int } else { g0.sent_g@ });
+        proof {
+            Engine::lemma_wf_ghost_only(&old_self, self);
+            let a = self.alpha();
+            let rp = replay(self.state.glog());
+            if down {
+                assert(rp == step_down_post(s, t));
+                assert(a.current_term == rp.current_term);
+                assert(a.role == rp.role);
+                assert(a.has_voted == rp.has_voted);
+                assert(a.voted_for == rp.voted_for);
+                assert(a.log == rp.log);
+                assert(a.commit_index == rp.commit_index);
+                assert(a.votes_granted == rp.votes_granted);
+                assert(a.match_index == rp.match_index);
+                assert(a.next_index == rp.next_index);
+                assert(a.pending_reads == rp.pending_reads);
+                assert(a.served_ctxs == rp.served_ctxs);
+                assert(a.config == rp.config);
+                assert(a.outgoing == rp.outgoing);
+                assert(a.conf_index == rp.conf_index);
+                assert(a.accepted == rp.accepted);
+                assert(a.durable_len == rp.durable_len);
+                assert(a.sent_len == rp.sent_len);
+            } else if ok {
+                assert(rp == s);
+                assert(a.current_term == rp.current_term);
+                assert(a.role == rp.role);
+                assert(a.has_voted == rp.has_voted);
+                assert(a.voted_for == rp.voted_for);
+                assert(a.log == rp.log);
+                assert(a.commit_index == rp.commit_index);
+                assert(a.votes_granted == rp.votes_granted);
+                assert(a.match_index == rp.match_index);
+                assert(a.next_index == rp.next_index);
+                assert(a.pending_reads == rp.pending_reads);
+                assert(a.served_ctxs == rp.served_ctxs);
+                assert(a.config == rp.config);
+                assert(a.outgoing == rp.outgoing);
+                assert(a.conf_index == rp.conf_index);
+                assert(a.accepted == rp.accepted);
+                assert(a.durable_len == rp.durable_len);
+                assert(a.sent_len == rp.sent_len);
+            } else {
+                assert(rp == s);
+                assert(a.current_term == rp.current_term);
+                assert(a.role == rp.role);
+                assert(a.has_voted == rp.has_voted);
+                assert(a.voted_for == rp.voted_for);
+                assert(a.log == rp.log);
+                assert(a.commit_index == rp.commit_index);
+                assert(a.votes_granted == rp.votes_granted);
+                assert(a.match_index == rp.match_index);
+                assert(a.next_index == rp.next_index);
+                assert(a.pending_reads == rp.pending_reads);
+                assert(a.served_ctxs == rp.served_ctxs);
+                assert(a.config == rp.config);
+                assert(a.outgoing == rp.outgoing);
+                assert(a.conf_index == rp.conf_index);
+                assert(a.accepted == rp.accepted);
+                assert(a.durable_len == rp.durable_len);
+                assert(a.sent_len == rp.sent_len);
+            }
+            assert(self.alpha() == replay(self.state.glog()));
+            Engine::lemma_wire_ok_frame(pre, *self);
         }
     }
 }

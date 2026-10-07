@@ -573,10 +573,11 @@ impl Engine
 
     #[verifier::spinoff_prover]
     pub(crate) fn handle_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse)
-        requires self.wf(), self.state.has_room(),
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
+        requires self.inv(), self.state.has_room(), self.vote_resp_ok(target, resp),   // [K row 32] a well-formed vote response from another node
+        ensures self.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
+        let ghost pre = *self;   // [O4]
         crate::ports::openraft::shims::tracing::info!(
             "{}: resp: {}, target: {}, my_vote: {}, my_last_log_id: {}",
             func_name!(),
@@ -595,6 +596,7 @@ impl Engine
         // If resp.vote is different, it may be a delay response to previous voting.
         if resp.vote_granted && &resp.vote == candidate.vote_ref() {
             let quorum_granted = candidate.grant_by(&target);
+            self.ghost_vote_granted(Ghost(pre), Ghost(target), Ghost(resp));   // [O4] LReceiveVoteGranted
             if quorum_granted {
                 crate::ports::openraft::shims::tracing::info!("a quorum granted my vote");
                 self.establish_leader();
@@ -635,6 +637,7 @@ impl Engine
 
         // Update if resp.vote is greater.
         VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote).ok();
+        self.ghost_vote_resp_reject(Ghost(pre), Ghost(target), Ghost(resp));   // [O4] LStepDown on a higher vote, else nothing
     }
 
     /// Handle a Pre-Vote response.
@@ -1035,10 +1038,11 @@ impl Engine
     /// Vote is granted by a quorum, leader established.
     #[verifier::spinoff_prover]
     fn establish_leader(&mut self)
-        requires self.wf(), self.state.has_room(), self.candidate is Some,
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
+        requires self.inv(), self.state.has_room(), self.candidate is Some,
+        ensures self.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
+        let ghost pre = *self;   // [O4]
         crate::ports::openraft::shims::tracing::info!("{}", func_name!());
 
         let candidate = self.candidate.take().unwrap_glue();
@@ -1046,6 +1050,13 @@ impl Engine
 
         // There may already be a Leader with higher vote
         if !established { return }
+
+        // [O4] (ghost) the election is won: LBecomeLeader
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(30, crate::protocol::RaftOR::raft::election_quorum_ok(crate::protocol::RaftOR::ghost_log::replay(pre.state.glog()))); }   // [O4, boundary row 30] the tally is a quorum of the voters (O4-Q)
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(31, pre.state.log_ids.last_spec() is Some); }   // [O4, boundary row 31] the winner holds a log
+        self.ghost_become_leader(Ghost(pre));
+        proof { RaftState::lemma_wf_gs(&pre.state, &self.state); }   // [O4] a ghost-only change keeps the state's invariant
+        let ghost mid = *self;   // [O4]
 
         // [O3, T3] the leader is read from the field (a returned `&mut` handle carries no contract in Verus)
         let (vote, last_log_id) = match self.leader.as_ref() {
@@ -1064,6 +1075,7 @@ impl Engine
             }
         };
         ReplicationHandler::rebuild_replication_streams(&mut self.config, leader, &mut self.state, &mut self.output, true);
+        let ghost o1 = self.output;   // [O4]
 
         // Before sending any log, update the vote.
         // This could not fail because `internal_server_state` will be cleared
@@ -1071,6 +1083,7 @@ impl Engine
         proof { broadcast use vstd::laws_cmp::group_laws_cmp; crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }   // [O3] committing its own vote is granted
         let _res = VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote.clone().into_vote());
         crate::ports::openraft::shims::verus_glue::debug_assert!(_res.is_ok(), "commit vote cannot fail but: {:?}", _res);
+        let ghost o2 = self.output;   // [O4]
 
         proof { assert(crate::ports::openraft::shims::verus_glue::io_vote_le(self.state.io_state.log_progress.accepted, IOId::Log(crate::ports::openraft::raft_state::io_state::log_io_id::LogIOId { committed_vote: vote, log_id: last_log_id }))) by { reveal(RaftState::wf); } }   // [O3] from the state's invariant after the committed vote
         self.state.accept_log_io(IOId::new_log_io(vote, last_log_id));
@@ -1089,6 +1102,11 @@ impl Engine
             }
         };
         LeaderHandler::leader_append_entries(&mut self.config, leader, &mut self.state, &mut self.output, vec![<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);
+        // [O4] (ghost) the leader's blank entry: LClientRequest
+        let ghost es = seq![crate::protocol::RaftOR::types::LLogEntry { term: crate::protocol::RaftOR::ghost_log::replay(self.state.glog()).current_term, value: crate::ports::openraft::coupling::leader::payload_value(<crate::ports::openraft::type_config::alias::PayloadOf as crate::ports::openraft::entry::RaftPayload>::blank_spec()), change: crate::protocol::RaftOR::types::LConfChange::NoChange }];
+        let ghost pre_rec = *self;
+        self.state.record_client_requests(Ghost(es));
+        proof { Engine::lemma_wf_ghost_only(&pre_rec, self); Engine::lemma_out_frame_trans(mid.output, o1, o2); Engine::lemma_out_frame_trans(mid.output, o2, self.output); mid.lemma_establish_coupled(*self, es); }
     }
 
     /// Check if a raft node is in a state that allows to initialize.

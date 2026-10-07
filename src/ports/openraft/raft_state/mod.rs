@@ -345,7 +345,9 @@ impl RaftState
     /// The log ids in the input has to be continuous.
     pub(crate) fn extend_log_ids_from_same_leader(&mut self, new_log_ids: LeaderLogIds<CommittedLeaderIdOf>)
         requires self.log_ids.wf(), match self.log_ids.last_spec() { None => true, Some(l) => l.index < new_log_ids.first }, new_log_ids.first <= new_log_ids.last, match self.log_ids.last_spec() { None => true, Some(l) => <LogIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::LogId { leader_id: new_log_ids.committed_leader_id, index: new_log_ids.first }, &l) == Some(core::cmp::Ordering::Greater) },
-        ensures self.gs == old(self).gs, self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.log_ids.wf(), self.log_ids.last_spec() == Some(crate::ports::openraft::log_id::LogId { leader_id: new_log_ids.committed_leader_id, index: new_log_ids.last })
+        ensures self.gs == old(self).gs, self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.log_ids.wf(), self.log_ids.last_spec() == Some(crate::ports::openraft::log_id::LogId { leader_id: new_log_ids.committed_leader_id, index: new_log_ids.last }),
+            self.log_ids.purged == old(self).log_ids.purged,   // [O4] the leaders at the indices
+            self.log_ids.keeps_leaders(old(self).log_ids), self.log_ids.new_range_at(old(self).log_ids.last_index_view(), new_log_ids.last as int, new_log_ids.committed_leader_id),
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         self.log_ids.extend_from_same_leader(new_log_ids)

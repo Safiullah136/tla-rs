@@ -6,9 +6,11 @@
 //!   segment one closed segment at once (`record_segment_if`), for recordings under a ghost condition
 //!   view   the state view `α`, the shadow log's agreement with the log ids, `inv`, and `ghost_init`
 //!   vote   the vote path's coupling proofs (O4-2)
+//!   leader the leader path's recording (O4-3)
 
 pub mod rank;
 pub mod gstate;
 pub mod segment;
 pub mod view;
 pub mod vote;
+pub mod leader;

@@ -89,7 +89,7 @@ impl<'x> LeaderHandler<'x>
     /// TODO(xp): if vote indicates this node is not the leader, refuse append
     #[verifier::spinoff_prover]
     #[verifier::loop_isolation(false)]
-    pub(crate) fn leader_append_entries(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, payloads: Vec<PayloadOf>) -> Option<LeaderLogIds<CommittedLeaderIdOf>>
+    pub(crate) fn leader_append_entries(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, payloads: Vec<PayloadOf>) -> (r: Option<LeaderLogIds<CommittedLeaderIdOf>>)
         requires
             leader.wf(), leader.transfer_to is None,
             // [Engine invariant] the leader's next id continues the log; its vote is at least the accepted io's
@@ -97,7 +97,14 @@ impl<'x> LeaderHandler<'x>
             state.accept_vote_ok(leader.committed_vote),
             state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote.leader_id == state.vote.data.leader_id, state.vote.data.committed,
             <Option<crate::ports::openraft::type_config::alias::LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&leader.last_log_id) as int + payloads.len() as int <= u64::MAX as int,   // [K row] the appended batch fits below u64::MAX
-        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, *config == *old(config), state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote == old(leader).committed_vote, leader.wf(), leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.io_state.apply_progress == old(state).io_state.apply_progress
+        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, *config == *old(config), state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote == old(leader).committed_vote, leader.wf(), leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.io_state.apply_progress == old(state).io_state.apply_progress,
+            // [O4] what was appended: the held indices keep their leaders, the batch's indices are the leader's
+            r is None ==> payloads.len() == 0 && *state == *old(state),
+            (old(state).log_ids.last_spec() is Some && r is Some) ==> (state.log_ids.purged == old(state).log_ids.purged
+                && state.log_ids.last_index_view() == old(state).log_ids.last_index_view() + payloads.len()
+                && state.log_ids.keeps_leaders(old(state).log_ids)
+                && state.log_ids.new_range_at(old(state).log_ids.last_index_view(), state.log_ids.last_index_view(), leader.committed_vote.leader_id)
+                && state.log_ids.last_spec() is Some && state.log_ids.last_spec().unwrap().leader_id == leader.committed_vote.leader_id),
     {
         proof { reveal(RaftState::wf); broadcast use vstd::laws_cmp::group_laws_cmp; crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(leader.committed_vote.leader_id, true); }
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }

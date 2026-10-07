@@ -117,7 +117,11 @@ where
     type NodeId = NID;
     type Node = N;
 
-    fn blank() -> Self {
+    open spec fn blank_spec() -> Self { EntryPayload::Blank }   // [O4]
+
+    fn blank() -> (r: Self)
+        ensures r == Self::blank_spec(),   // [O4] the impl repeats the trait's ensures (a struct-literal tail)
+    {
         EntryPayload::Blank
     }
 

@@ -37,8 +37,46 @@ O4 = {
          f"    pub gs: {GS},\n}}\n", L_GHOST),
         ("            progress_id_gen: Default::default(),\n        }\n",
          f"            progress_id_gen: Default::default(),\n            gs: {GS}::new(),   // [O4]\n        }}\n", L_GHOST),
+        ("        ensures self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.log_ids.wf(), self.log_ids.last_spec() == Some(crate::ports::openraft::log_id::LogId { leader_id: new_log_ids.committed_leader_id, index: new_log_ids.last })\n",
+         "        ensures self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.log_ids.wf(), self.log_ids.last_spec() == Some(crate::ports::openraft::log_id::LogId { leader_id: new_log_ids.committed_leader_id, index: new_log_ids.last }),\n"
+         "            self.log_ids.purged == old(self).log_ids.purged,   // [O4] the leaders at the indices\n"
+         "            self.log_ids.keeps_leaders(old(self).log_ids), self.log_ids.new_range_at(old(self).log_ids.last_index_view(), new_log_ids.last as int, new_log_ids.committed_leader_id),\n", L_INV),
     ],
     ("openraft", "engine/engine_impl.rs"): [
+        # [O4-2] the vote response: LReceiveVoteGranted, or LStepDown on a higher vote
+        ("    pub(crate) fn handle_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse)\n        requires self.wf(), self.state.has_room(),\n    {\n        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }\n",
+         "    pub(crate) fn handle_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse)\n"
+         "        requires self.inv(), self.state.has_room(), self.vote_resp_ok(target, resp),   // [K row 32] a well-formed vote response from another node\n"
+         "        ensures self.inv(),\n    {\n        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }\n"
+         "        let ghost pre = *self;   // [O4]\n", L_INV),
+        ("            let quorum_granted = candidate.grant_by(&target);\n            if quorum_granted {\n                crate::ports::openraft::shims::tracing::info!(\"a quorum granted my vote\");\n",
+         "            let quorum_granted = candidate.grant_by(&target);\n            self.ghost_vote_granted(Ghost(pre), Ghost(target), Ghost(resp));   // [O4] LReceiveVoteGranted\n"
+         "            if quorum_granted {\n                crate::ports::openraft::shims::tracing::info!(\"a quorum granted my vote\");\n", L_REC),
+        ("        // Update if resp.vote is greater.\n        VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote).ok();\n    }\n",
+         "        // Update if resp.vote is greater.\n        VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote).ok();\n"
+         "        self.ghost_vote_resp_reject(Ghost(pre), Ghost(target), Ghost(resp));   // [O4] LStepDown on a higher vote, else nothing\n    }\n", L_REC),
+        # [O4-2] the election won: LBecomeLeader, then the blank entry (LClientRequest)
+        ("    fn establish_leader(&mut self)\n        requires self.wf(), self.state.has_room(), self.candidate is Some,\n    {\n        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }\n",
+         "    fn establish_leader(&mut self)\n        requires self.inv(), self.state.has_room(), self.candidate is Some,\n        ensures self.inv(),\n    {\n        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }\n"
+         "        let ghost pre = *self;   // [O4]\n", L_INV),
+        ("        // There may already be a Leader with higher vote\n        if !established { return }\n",
+         "        // There may already be a Leader with higher vote\n        if !established { return }\n\n"
+         "        // [O4] (ghost) the election is won: LBecomeLeader\n"
+         f"        proof {{ {G}boundary_row(30, crate::protocol::RaftOR::raft::election_quorum_ok(crate::protocol::RaftOR::ghost_log::replay(pre.state.glog()))); }}   // [O4, boundary row 30] the tally is a quorum of the voters (O4-Q)\n"
+         f"        proof {{ {G}boundary_row(31, pre.state.log_ids.last_spec() is Some); }}   // [O4, boundary row 31] the winner holds a log\n"
+         "        self.ghost_become_leader(Ghost(pre));\n        proof { RaftState::lemma_wf_gs(&pre.state, &self.state); }   // [O4] a ghost-only change keeps the state's invariant\n        let ghost mid = *self;   // [O4]\n", L_REC),
+        ("        ReplicationHandler::rebuild_replication_streams(&mut self.config, leader, &mut self.state, &mut self.output, true);\n\n        // Before sending any log, update the vote.\n",
+         "        ReplicationHandler::rebuild_replication_streams(&mut self.config, leader, &mut self.state, &mut self.output, true);\n        let ghost o1 = self.output;   // [O4]\n\n        // Before sending any log, update the vote.\n", L_REC),
+        ("        crate::ports::openraft::shims::verus_glue::debug_assert!(_res.is_ok(), \"commit vote cannot fail but: {:?}\", _res);\n",
+         "        crate::ports::openraft::shims::verus_glue::debug_assert!(_res.is_ok(), \"commit vote cannot fail but: {:?}\", _res);\n        let ghost o2 = self.output;   // [O4]\n", L_REC),
+        ("        LeaderHandler::leader_append_entries(&mut self.config, leader, &mut self.state, &mut self.output, vec![<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);\n    }\n",
+         "        LeaderHandler::leader_append_entries(&mut self.config, leader, &mut self.state, &mut self.output, vec![<C as crate::ports::openraft::RaftTypeConfig>::Payload::blank()]);\n"
+         "        // [O4] (ghost) the leader's blank entry: LClientRequest\n"
+         f"        let ghost es = seq![crate::protocol::RaftOR::types::LLogEntry {{ term: crate::protocol::RaftOR::ghost_log::replay(self.state.glog()).current_term, value: {CP}leader::payload_value(<crate::ports::openraft::type_config::alias::PayloadOf as crate::ports::openraft::entry::RaftPayload>::blank_spec()), change: crate::protocol::RaftOR::types::LConfChange::NoChange }}];\n"
+         "        let ghost pre_rec = *self;\n"
+         "        self.state.record_client_requests(Ghost(es));\n"
+         "        proof { Engine::lemma_wf_ghost_only(&pre_rec, self); Engine::lemma_out_frame_trans(mid.output, o1, o2); Engine::lemma_out_frame_trans(mid.output, o2, self.output); mid.lemma_establish_coupled(*self, es); }\n"
+         "    }\n", L_REC),
         # [O4-2] the campaign: elect / elect_by_leadership_transfer / do_elect close LFlush and LTimeout; pre_elect
         # is invisible (S1) and keeps the invariant up to its election
         inv_header("    pub(crate) fn elect(&mut self)"),
@@ -86,6 +124,12 @@ O4 = {
          "impl vstd::std_specs::convert::FromSpecImpl<sm::Command> for Command\n{\n    open spec fn obeys_from_spec() -> bool { true }   // [O4] the conversion is the variant\n    open spec fn from_spec(v: sm::Command) -> Self { Command::StateMachine { command: v } }\n}\n", L_INV),
     ],
     ("openraft", "engine/handler/vote_handler/mod.rs"): [
+        ("(*old(leader) matches Some(l) && l.committed_vote.leader_id == vote.leader_id)) ==> ((*leader) is Some && state.log_ids == old(state).log_ids && state.membership_state == old(state).membership_state && ",
+         "(*old(leader) matches Some(l) && l.committed_vote.leader_id == vote.leader_id)) ==> ((*leader) is Some && state.log_ids == old(state).log_ids && state.membership_state == old(state).membership_state && state.io_state.apply_progress == old(state).io_state.apply_progress && *candidate == *old(candidate) && *pre_candidate == *old(pre_candidate) && ", L_INV),
+        ("l.committed_vote.leader_id == old(state).vote.data.leader_id)) ==> ((*leader) is Some && state.log_ids == old(state).log_ids && state.membership_state == old(state).membership_state),",
+         "l.committed_vote.leader_id == old(state).vote.data.leader_id)) ==> ((*leader) is Some && state.log_ids == old(state).log_ids && state.membership_state == old(state).membership_state && state.io_state.apply_progress == old(state).io_state.apply_progress && *candidate == *old(candidate) && *pre_candidate == *old(pre_candidate)),", L_INV),
+        ("(*old(leader) matches Some(l) && l.committed_vote.leader_id == old(state).vote.data.leader_id) ==> (state.log_ids == old(state).log_ids && state.membership_state == old(state).membership_state)",
+         "(*old(leader) matches Some(l) && l.committed_vote.leader_id == old(state).vote.data.leader_id) ==> (state.log_ids == old(state).log_ids && state.membership_state == old(state).membership_state && state.io_state.apply_progress == old(state).io_state.apply_progress && *candidate == *old(candidate) && *pre_candidate == *old(pre_candidate))", L_INV),
         # the following state has no candidate either (the vote request's grant reads the role off them)
         ("(*leader) is None, *config == *old(config), state.wf(), state.io_state == old(state).io_state,",
          "(*leader) is None, (*candidate) is None, (*pre_candidate) is None, *config == *old(config), state.wf(), state.io_state == old(state).io_state,", L_INV),
@@ -97,6 +141,57 @@ O4 = {
     ("openraft", "raft/message/vote.rs"): [
         ("    pub fn new(vote: &VoteOf, last_log_id: Option<LogIdOf>, granted: bool) -> Self {\n",
          "    pub fn new(vote: &VoteOf, last_log_id: Option<LogIdOf>, granted: bool) -> (r: Self)\n        ensures r.vote == *vote, r.vote_granted == granted, r.last_log_id == last_log_id,\n    {\n", L_INV),
+    ],
+    ("openraft", "engine/log_id_list.rs"): [
+        # [O4-2] what an append does to the keys (a push, or the same leader's last key moved up), and to the leaders
+        ("            old(res).len() > 0 ==> res[0].index >= old(res)[0].index, old(res).len() == 0 ==> res[0] == log_id,\n",
+         "            old(res).len() > 0 ==> res[0].index >= old(res)[0].index, old(res).len() == 0 ==> res[0] == log_id,\n"
+         "            if old(res).len() > 0 && old(res)@.last().leader_id == log_id.leader_id { res@ == old(res)@.update(old(res).len() - 1, log_id) } else { res@ == old(res)@.push(log_id) },\n", L_INV),
+        ("        ensures self.last_spec() == Some(new_log_id), self.purged == old(self).purged, self.key_log_ids.len() > 0, self.wf(),\n",
+         "        ensures self.last_spec() == Some(new_log_id), self.purged == old(self).purged, self.key_log_ids.len() > 0, self.wf(),\n"
+         "            if old(self).key_log_ids.len() > 0 && old(self).key_log_ids@.last().leader_id == new_log_id.leader_id { self.key_log_ids@ == old(self).key_log_ids@.update(old(self).key_log_ids.len() - 1, new_log_id) } else { self.key_log_ids@ == old(self).key_log_ids@.push(new_log_id) },\n", L_INV),
+        ("        ensures self.wf(), self.last_spec() == Some(LogId { leader_id: new_ids.committed_leader_id, index: new_ids.last }), self.purged == old(self).purged\n",
+         "        ensures self.wf(), self.last_spec() == Some(LogId { leader_id: new_ids.committed_leader_id, index: new_ids.last }), self.purged == old(self).purged,\n"
+         "            self.keeps_leaders(*old(self)), self.new_range_at(old(self).last_index_view(), new_ids.last as int, new_ids.committed_leader_id),   // [O4] the leaders at the indices\n", L_INV),
+        ("        if first.index() <= last.index() {\n            self.append(first.clone());\n\n            if last != first {\n                self.append(last);\n            }\n        }\n",
+         "        let ghost s0 = *self;   // [O4]\n        let ghost lg = last;   // [O4]\n"
+         "        if first.index() <= last.index() {\n            self.append(first.clone());\n\n            if last != first {\n                self.append(last);\n            }\n"
+         "            proof {   // [O4] the two appends are one append of `last` (a leader keeps one key)\n"
+         "                let k0 = s0.key_log_ids@;\n"
+         "                if k0.len() > 0 && k0.last().leader_id == lg.leader_id { assert(self.key_log_ids@ =~= k0.update(k0.len() - 1, lg)); }\n"
+         "                else { assert(self.key_log_ids@ =~= k0.push(lg)); }\n"
+         "            }\n"
+         "        }\n"
+         "        proof {   // [O4]\n"
+         "            s0.lemma_append_leaders(*self, lg);\n"
+         "            assert(s0 == *old(self));\n"
+         "            assert(lg.index == new_ids.last && lg.leader_id == new_ids.committed_leader_id);\n"
+         "        }\n", L_REC),
+    ],
+    ("openraft", "entry/raft_payload.rs"): [
+        ("    fn blank() -> Self;\n",
+         "    /// [O4] What `blank` returns, in specifications.\n    spec fn blank_spec() -> Self;\n\n    fn blank() -> (r: Self)\n        ensures r == Self::blank_spec();\n", L_INV),
+    ],
+    ("openraft", "entry/payload.rs"): [
+        ("    fn blank() -> Self {\n        EntryPayload::Blank\n    }\n",
+         "    open spec fn blank_spec() -> Self { EntryPayload::Blank }   // [O4]\n\n    fn blank() -> (r: Self)\n        ensures r == Self::blank_spec(),   // [O4] the impl repeats the trait's ensures (a struct-literal tail)\n    {\n        EntryPayload::Blank\n    }\n", L_INV),
+    ],
+    ("openraft", "engine/handler/establish_handler/mod.rs"): [
+        ("        ensures\n            r ==> ((*leader) matches Some(l)",
+         "        ensures\n            *old(leader) is None ==> r,   // [O4]\n            r ==> ((*leader) matches Some(l)", L_INV),
+    ],
+    ("openraft", "engine/handler/leader_handler/mod.rs"): [
+        ("    pub(crate) fn leader_append_entries(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, payloads: Vec<PayloadOf>) -> Option<LeaderLogIds<CommittedLeaderIdOf>>\n",
+         "    pub(crate) fn leader_append_entries(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, payloads: Vec<PayloadOf>) -> (r: Option<LeaderLogIds<CommittedLeaderIdOf>>)\n", L_INV),
+        ("        ensures state.vote == old(state).vote, *config == *old(config), state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote == old(leader).committed_vote, leader.wf(), leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.io_state.apply_progress == old(state).io_state.apply_progress\n",
+         "        ensures state.vote == old(state).vote, *config == *old(config), state.wf(), leader.last_log_id == state.log_ids.last_spec(), leader.committed_vote == old(leader).committed_vote, leader.wf(), leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.io_state.apply_progress == old(state).io_state.apply_progress,\n"
+         "            // [O4] what was appended: the held indices keep their leaders, the batch's indices are the leader's\n"
+         "            r is None ==> payloads.len() == 0 && *state == *old(state),\n"
+         "            (old(state).log_ids.last_spec() is Some && r is Some) ==> (state.log_ids.purged == old(state).log_ids.purged\n"
+         "                && state.log_ids.last_index_view() == old(state).log_ids.last_index_view() + payloads.len()\n"
+         "                && state.log_ids.keeps_leaders(old(state).log_ids)\n"
+         "                && state.log_ids.new_range_at(old(state).log_ids.last_index_view(), state.log_ids.last_index_view(), leader.committed_vote.leader_id)\n"
+         "                && state.log_ids.last_spec() is Some && state.log_ids.last_spec().unwrap().leader_id == leader.committed_vote.leader_id),\n", L_INV),
     ],
     ("openraft", "engine/engine_output.rs"): [
         ("    pub(crate) fn push_command(&mut self, cmd: Command) {\n",
@@ -112,12 +207,16 @@ O4 = {
     ("openraft-lift", "core/protocol.rs"): [
         ("            self.engine.pre_elect();\n", pending(3, "self.engine.inv()", "            ") + "            self.engine.pre_elect();\n", L_PEND),
         ("            self.engine.elect();\n", pending(2, "self.engine.inv()", "            ") + "            self.engine.elect();\n", L_PEND),
+        ("                        self.engine.handle_vote_resp(target, resp);\n",
+         pending(4, "self.engine.inv()", "                        ")
+         + f"                        proof {{ {G}boundary_row(32, self.engine.vote_resp_ok(target, resp)); }}   // [O4, K row 32] the host hands in a well-formed vote response\n"
+         + "                        self.engine.handle_vote_resp(target, resp);\n", L_PEND),
     ],
 }
 
 # Functions that record (they change the ghost state): no frame. Keyed by file, the function names.
 GS_SKIP = {
-    ("openraft", "engine/engine_impl.rs"): {"elect", "elect_by_leadership_transfer", "do_elect", "pre_elect", "handle_pre_vote_resp", "handle_vote_req"},
+    ("openraft", "engine/engine_impl.rs"): {"elect", "elect_by_leadership_transfer", "do_elect", "pre_elect", "handle_pre_vote_resp", "handle_vote_req", "handle_vote_resp", "establish_leader"},
 }
 
 FN_HEAD = re.compile(r"^(\s*)(pub(\([^)]*\))?\s+)?(const\s+)?fn\s+(\w+)")

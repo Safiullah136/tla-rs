@@ -615,6 +615,8 @@ impl CoreProtocol
                 if self.engine.candidate.is_some() {
                     let my_vote = match self.engine.candidate_ref() { Some(x) => Some(x.vote_ref()), None => None };
                     if Self::does_vote_match("Candidate", &candidate_vote, my_vote, "VoteResponse") {
+                        proof { crate::ports::openraft::shims::verus_glue::o4_pending(4, self.engine.inv()); }   // [O4, pending row 4]
+                        proof { crate::ports::openraft::shims::verus_glue::boundary_row(32, self.engine.vote_resp_ok(target, resp)); }   // [O4, K row 32] the host hands in a well-formed vote response
                         self.engine.handle_vote_resp(target, resp);
                     }
                 }
