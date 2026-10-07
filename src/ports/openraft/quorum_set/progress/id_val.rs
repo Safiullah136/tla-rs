@@ -34,7 +34,9 @@ where
 
 impl<ID, Val> IdVal<ID, Val> {
     /// Create an [`IdVal`] with the provided ID and value.
-    pub fn new(id: ID, val: Val) -> Self {
+    pub fn new(id: ID, val: Val) -> (r: Self)
+        ensures r.id == id, r.val == val,   // [O4-Q]
+    {
         Self { id, val }
     }
 }
@@ -43,7 +45,9 @@ impl<ID, Val> IdVal<ID, Val>
 where Val: Default
 {
     /// Create an [`IdVal`] with the provided ID and `Val::default()`.
-    pub fn new_default(id: ID) -> Self {
+    pub fn new_default(id: ID) -> (r: Self)
+        ensures r.id == id, call_ensures(<Val as Default>::default, (), r.val),   // [O4-Q]
+    {
         Self::new(id, Default::default())
     }
 }

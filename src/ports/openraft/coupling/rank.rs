@@ -137,4 +137,20 @@ pub proof fn lemma_enc_order(u: Set<u64>, ta: u64, na: u64, tb: u64, nb: u64)
     assert(tb < ta ==> tb as int * n + n <= ta as int * n) by (nonlinear_arith) requires n >= 0;
 }
 
+
+/// The ranks of a subset of the universe keep its cardinality (ranks are injective on the universe).
+pub proof fn lemma_idx_view_len(u: Set<u64>, s: Set<u64>)
+    requires u.finite(), s.subset_of(u),
+    ensures idx_view(u, s).len() == s.len(),
+{
+    let f = |x: u64| rank(u, x);
+    assert(s.injective_on(f)) by {
+        assert forall|a: u64, b: u64| s.contains(a) && s.contains(b) && f(a) == f(b) implies a == b by {
+            if a < b { lemma_rank_lt(u, a, b); }
+            if b < a { lemma_rank_lt(u, b, a); }
+        }
+    }
+    vstd::set_lib::lemma_map_size(s, idx_view(u, s), f);
+}
+
 } // verus!

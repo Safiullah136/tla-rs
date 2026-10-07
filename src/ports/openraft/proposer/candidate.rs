@@ -74,6 +74,7 @@ where
     /// [O2] The progress vector is well formed (its voters are a prefix).
     pub(crate) open spec fn wf(&self) -> bool {
         self.progress.wf()
+            && self.progress.inv()   // [O4-Q] and the tally's quorum invariant
     }
 
     pub(crate) fn new(
@@ -85,12 +86,16 @@ where
         progress_id_gen: SharedIdGenerator,
     ) -> (r: Self)
         ensures r.vote == vote, r.last_log_id == last_log_id, r.wf(),
+            r.progress.at_least(true) == Set::<u64>::empty(),   // [O4-Q] a new tally is empty
     {
+        proof { crate::ports::openraft::coupling::quorum::lemma_vp_facts_bool(); }   // [O4-Q]
+        let progress = VecProgress::new(quorum_set.clone(), Vec::new(), IdVal::new_default);   // [O4-Q, T3] the tally named for its proof
+        proof { broadcast use vstd::laws_cmp::group_laws_cmp; assert(vstd::laws_cmp::obeys_cmp::<u64>()); crate::ports::openraft::coupling::quorum::lemma_fresh_tally_empty(progress); }   // [O4-Q]
         Self {
             starting_time,
             vote,
             last_log_id,
-            progress: (VecProgress::new(quorum_set.clone(), Vec::new(), IdVal::new_default)),
+            progress,   // [O4-Q, T3]
             quorum_set,
             learner_ids,
             progress_id_gen,
@@ -122,11 +127,15 @@ where
     }
 
     /// Grant the vote by a node.
-    pub(crate) fn grant_by(&mut self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> bool
+    pub(crate) fn grant_by(&mut self, target: &<C as crate::ports::openraft::RaftTypeConfig>::NodeId) -> (r: bool)
         requires self.wf(),
         ensures self.vote == old(self).vote, self.last_log_id == old(self).last_log_id, self.wf(),
+            // [O4-Q] the granted voters gain at most `target`; a granted quorum is the tally's value
+            self.progress.quorum_set == old(self).progress.quorum_set,
+            self.progress.at_least(true).subset_of(old(self).progress.at_least(true).insert(*target)),
+            r ==> self.progress.quorum_accepted == true,
     {
-        proof { crate::ports::openraft::shims::verus_glue::lemma_progress_facts_bool(); crate::ports::openraft::shims::verus_glue::lemma_bool_order(); crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64(); }
+        proof { crate::ports::openraft::shims::verus_glue::lemma_progress_facts_bool(); crate::ports::openraft::shims::verus_glue::lemma_bool_order(); crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64(); crate::ports::openraft::coupling::quorum::lemma_vp_facts_bool(); }
         let Some(granted) = self.progress.update_progress(target, true) else {
             crate::ports::openraft::shims::tracing::warn_!(
                 "{}: ignore vote from target not in quorum set: {}",

@@ -7,6 +7,8 @@ use crate::protocol::RaftOR::raft::{voters_of, conf_entry_at};
 use crate::protocol::RaftOR::membership::{timeout_ok, committed_confs_applied, no_conf_entry_in};
 use crate::protocol::RaftOR::ghost_log::{replay, fully_closed};
 use crate::ports::openraft::coupling::rank::*;
+use crate::ports::openraft::coupling::quorum::{p_ge, lemma_vp_facts_bool};
+use crate::ports::openraft::quorum_set::{VecProgressEntry, QuorumSet};
 use crate::ports::openraft::coupling::gstate::{GhostState, timeout_post, request_vote_of, recorded, lemma_recorded_prefix, last_term};
 use crate::ports::openraft::engine::{EngineOutput, Command};
 use crate::ports::openraft::raft::message::{VoteRequest, VoteResponse};
@@ -59,6 +61,7 @@ impl Engine {
             post.config.id == self.config.id,
             post.leader is None,
             post.candidate is Some,
+            post.candidate.unwrap().progress.at_least(true) == Set::<u64>::empty(),
             post.state.vote.data.leader_id.term == t_new,
             post.state.vote.data.leader_id.node_id == self.config.id,
             post.state.log_ids == self.state.log_ids,
@@ -494,7 +497,9 @@ impl Engine {
 
 
 impl Engine {
-    /// [O4-2] A granted vote for the current candidacy: `LReceiveVoteGranted` (the tally is `grant_by`'s).
+    /// [O4-2] A granted vote for the current candidacy: `LReceiveVoteGranted` (the tally is `grant_by`'s). The
+    /// candidate's own vote (a reply from itself, sent by the host once its vote is saved) is a stutter: the spec counted
+    /// it at the campaign (`LTimeout` sets `votes_granted` to `{my_id}`).
     pub(crate) fn ghost_vote_granted(&mut self, Ghost(pre): Ghost<Engine>, Ghost(target): Ghost<u64>, Ghost(resp): Ghost<VoteResponse>)
         requires
             pre.inv(),
@@ -504,6 +509,7 @@ impl Engine {
             resp.vote == pre.candidate.unwrap().vote,
             *old(self) == (Engine { candidate: old(self).candidate, ..pre }),
             old(self).candidate is Some,
+            old(self).candidate.unwrap().progress.at_least(true).subset_of(pre.candidate.unwrap().progress.at_least(true).insert(target)),
             old(self).wf(),
         ensures
             self.inv(),
@@ -530,13 +536,18 @@ impl Engine {
             lemma_apply_sets_empty(s);
             assert(segment_ok(s, c, opener, sets, no_sends, label));
         }
-        self.state.record_segment_if(Ghost(true), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label));
-        self.state.gs.votes_g = Ghost(votes);
+        let ghost own = target == pre.config.id;
+        self.state.record_segment_if(Ghost(!own), Ghost(opener), Ghost(sets), Ghost(no_sends), Ghost(label));
+        self.state.gs.votes_g = Ghost(if own { s.votes_granted } else { votes });
         proof {
             Engine::lemma_wf_ghost_only(&old_self, self);
+            assert forall|n: u64| #[trigger] self.candidate.unwrap().progress.at_least(true).contains(n)
+                implies self.state.universe().contains(n) && self.state.gs.votes_g@.contains(rank(self.state.universe(), n)) by {
+                if n != target { assert(pre.candidate.unwrap().progress.at_least(true).contains(n)); }
+            }
             let a = self.alpha();
             let rp = replay(self.state.glog());
-            assert(rp == (LState { votes_granted: votes, ..s }));
+            if own { assert(rp == s); } else { assert(rp == (LState { votes_granted: votes, ..s })); }
             assert(a.current_term == rp.current_term);
             assert(a.role == rp.role);
             assert(a.has_voted == rp.has_voted);
@@ -846,6 +857,58 @@ impl Engine {
             assert(self.alpha() == replay(self.state.glog()));
             Engine::lemma_wire_ok_frame(pre, *self);
         }
+    }
+}
+
+
+impl Engine {
+    /// [O4-Q] The tally's quorum is the spec's majority: the voters the candidate's progress marks granted form a quorum
+    /// of its membership (`VecProgress`'s invariant, the value being `true`), one of the membership's configs is the
+    /// universe (the static-voters gate: boundary row 30), and their ranks are in `votes_granted` (V1).
+    pub(crate) proof fn lemma_tally_quorum(&self)
+        requires
+            self.inv(),
+            self.candidate is Some,
+            self.candidate.unwrap().progress.quorum_accepted == true,
+            exists|i: int| 0 <= i < (*self.candidate.unwrap().progress.quorum_set).configs.len()
+                && (#[trigger] (*self.candidate.unwrap().progress.quorum_set).configs[i])@ == self.state.universe(),
+        ensures
+            crate::protocol::RaftOR::raft::election_quorum_ok(replay(self.state.glog())),
+    {
+        reveal(Engine::wf); reveal(Engine::candidate_wf);
+        broadcast use vstd::set::Set::lemma_map_contains, vstd::set::lemma_set_filter;
+        lemma_vp_facts_bool();
+        crate::ports::openraft::shims::verus_glue::lemma_bool_order();
+        let c = self.candidate.unwrap();
+        let vp = c.progress;
+        let u = self.state.universe();
+        let votes = self.state.gs.votes_g@;
+        let servers = self.state.gc().servers;
+        let a = vp.at_least(true);
+        assert(c.wf());
+        // sound, and `true` is not the bottom
+        assert(!p_ge(false, true));
+        assert(vp.voters_ge_with(-1, true, true) =~= a) by {
+            assert(Set::<int>::range(0, vp.voter_count as int).filter(|j: int| p_ge(vp.pw(-1, true, j), true))
+                =~= Set::<int>::range(0, vp.voter_count as int).filter(|j: int| p_ge(vp.entries[j].progress_spec(), true)));
+        }
+        assert(vp.quorum_set.is_quorum_spec(a));
+        let i = choose|i: int| 0 <= i < (*vp.quorum_set).configs.len() && (#[trigger] (*vp.quorum_set).configs[i])@ == u;
+        assert((*vp.quorum_set).configs[i].is_quorum_spec(a));
+        assert(2 * a.intersect(u).len() > u.len());
+        assert(a.subset_of(u));
+        assert(a.intersect(u) =~= a);
+        // the ranks of the granted voters are granted votes, and server indices
+        let iv = idx_view(u, a);
+        lemma_idx_view_len(u, a);
+        assert(iv.subset_of(votes.intersect(servers))) by {
+            assert forall|r: int| #[trigger] iv.contains(r) implies votes.intersect(servers).contains(r) by {
+                let n = choose|n: u64| #[trigger] a.contains(n) && r == rank(u, n);
+                lemma_rank_bounds(u, n);
+            }
+        }
+        vstd::set_lib::lemma_len_subset(iv, votes.intersect(servers));
+        vstd::set_lib::lemma_int_range(0, u.len() as int);
     }
 }
 

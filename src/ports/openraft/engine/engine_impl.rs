@@ -134,7 +134,7 @@ impl Engine
     /// The candidate `last_log_id` is initialized with the attributes of Acceptor part:
     /// [`RaftState`]
     pub(crate) fn new_candidate(&mut self, vote: VoteOf)   // [O3, T3] no `&mut` return (it has no contract): callers read `self.candidate`
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.state == old(self).state, self.config == old(self).config, self.output == old(self).output, self.leader == old(self).leader, self.pre_candidate == old(self).pre_candidate, self.candidate matches Some(c) && c.vote == vote && c.last_log_id == self.state.log_ids.last_spec() && c.wf(),
+        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.state == old(self).state, self.config == old(self).config, self.output == old(self).output, self.leader == old(self).leader, self.pre_candidate == old(self).pre_candidate, self.candidate matches Some(c) && c.vote == vote && c.last_log_id == self.state.log_ids.last_spec() && c.wf() && c.progress.at_least(true) == Set::<u64>::empty(),   // [O4-Q] an empty tally
     {
         let now = crate::ports::openraft::shims::verus_glue::now();
         let last_log_id = self.state.last_log_id().cloned();
@@ -1047,6 +1047,7 @@ impl Engine
     #[verifier::spinoff_prover]
     fn establish_leader(&mut self)
         requires self.inv(), self.state.has_room(), self.candidate is Some,
+            self.candidate.unwrap().progress.quorum_accepted == true,   // [O4-Q] called only once the tally's quorum value is `true`
         ensures self.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
@@ -1060,7 +1061,8 @@ impl Engine
         if !established { return }
 
         // [O4] (ghost) the election is won: LBecomeLeader
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(30, crate::protocol::RaftOR::raft::election_quorum_ok(crate::protocol::RaftOR::ghost_log::replay(pre.state.glog()))); }   // [O4, boundary row 30] the tally is a quorum of the voters (O4-Q)
+        proof { crate::ports::openraft::shims::verus_glue::boundary_row(30, exists|i: int| 0 <= i < (*pre.candidate.unwrap().progress.quorum_set).configs.len() && (#[trigger] (*pre.candidate.unwrap().progress.quorum_set).configs[i])@ == pre.state.universe()); }   // [O4, boundary row 30] static voters: one config of the candidate's membership is the universe
+        proof { pre.lemma_tally_quorum(); }   // [O4-Q] the tally's quorum is the spec's majority
         proof { crate::ports::openraft::shims::verus_glue::boundary_row(31, pre.state.log_ids.last_spec() is Some); }   // [O4, boundary row 31] the winner holds a log
         self.ghost_become_leader(Ghost(pre));
         proof { RaftState::lemma_wf_gs(&pre.state, &self.state); }   // [O4] a ghost-only change keeps the state's invariant

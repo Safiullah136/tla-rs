@@ -175,7 +175,7 @@ written on upstream before anything is reported.
 |---|---|---|
 | O4-1 ✅ | Scaffolding: the ghost fields, `rank`/`enc` and `lemma_enc_order`, `LogIdList::at_spec`, `α`, `inv`'s skeleton, the ghost operations (from raft-rs `coupling.rs`), the diff-2 lint for openraft; `initialize` closes `LInit`/`LLoadConfig` | 4–5 days |
 | O4-2 ✅ | The vote path: `handle_vote_req` (`LGrantVote`/`LRejectVote`), `elect`/`do_elect` (`LTimeout`, S2), `handle_vote_resp` (`LReceiveVoteGranted`/`LStepDown`), Pre-Vote (S1), `establish_leader` (`LBecomeLeader` + `LClientRequest`) | 4–5 days |
-| O4-Q | `VecProgress`'s quorum soundness: `grant_by` and the commit computation answer "a quorum of the voters" in the spec's sense (boundary row 30, rows 12/21's commit rule) | 2–3 days |
+| O4-Q (election ✅) | `VecProgress`'s quorum soundness: `grant_by` and the commit computation answer "a quorum of the voters" in the spec's sense (boundary row 30, rows 12/21's commit rule) | 2–3 days |
 | O4-3 | The leader path: `leader_append_entries` (`LClientRequest` ×k), `Replicate`/heartbeat (`LSendAppendEntries`, E1 with K5), `update_matching` (`LHandleAppendResponse`, `LAdvanceCommitIndex`), `update_conflicting` (`LHandleAppendReject`); rows 9–16 | 5 days |
 | O4-4 | The follower path: `handle_append_entries` (`LFollowerAppendEntries`/`Heartbeat`/`StaleAppend`, `LRejectAppendEntries`; S3, S4, S6); rows 4, 25–27 | 5 days |
 | O4-5 | Snapshots and purge: `install_full_snapshot` (`LInstallSnapshot`, S5), `ReplicateSnapshot` (`LSendSnapshot`), purge (a view); rows 1–3, 5–8, 19–20 | 3–4 days |
@@ -330,6 +330,21 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   trusted like bool's order (vstd has no `Ord` specification for bool and the orphan rule forbids one). The result
   is named for its proof (T3). 806 verified, pinned and rolling.
 
+- **O4-Q, third part: the candidate's tally is the spec's majority (2026-10-07).** The candidate's `wf` now carries
+  `VecProgress`'s invariant; `Candidate::new` states that a new tally grants nobody (`lemma_fresh_tally_empty`: the
+  entries `new_from` builds all hold the default value, `false`), and `grant_by` that the granted voters gain at most
+  `target` and that a `true` answer is the tally's quorum value. `inv` gains `tally_ok`: every voter the candidate's
+  progress marks granted is in the universe and its rank is in `votes_granted`, and so is the candidate's own rank.
+  The campaign establishes it (an empty tally; the candidate's own vote is in `votes_granted` from `LTimeout`), and a
+  grant keeps it (`ghost_vote_granted`; the candidate's own grant, which arrives as a `VoteResponse` from itself, is a
+  stutter). `establish_leader` now requires the tally's quorum value to be `true` (its only caller has just seen
+  `grant_by` answer `true`), and `lemma_tally_quorum` derives the spec's `election_quorum_ok`: the granted voters
+  form a quorum of every config of the candidate's membership, one of those configs is the universe, and their
+  ranks (as many as the voters, `lemma_idx_view_len`) are granted server indices. Boundary row 30 shrinks to the
+  static-voters gate (§10). No place where the code fails to refine the spec turned up. 815 verified, 0 errors, 0
+  auto-chosen triggers, pinned and rolling; unit tests unchanged; diff-2 lint 0. Open in O4-Q: the leader's `wf`
+  does not carry the invariant yet; it is threaded with the commit rule in O4-3.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -349,8 +364,8 @@ requires it. O4 ends with none.
 |---|---|---|
 | K row 28 | a vote request leaves after the vote's IO, which completes after every earlier log IO (`RaftLogStorage`'s serialized write IO, `save_vote` persists before returning, `SendVote` runs after `SaveVote`) | `do_elect`: LFlush before LTimeout |
 | K row 29 | a vote request from the network is well formed: an uncommitted vote above term 0, from another node of the universe, its last log id well formed (index 0 exactly at term 0, the leader in the universe) | `handle_vote_req` |
-| K row 32 | a vote or Pre-Vote reply is well formed: from another node of the universe, its vote's node in the universe, a vote naming this node at most this node's own vote (committed flag included) | `handle_vote_resp`, `handle_pre_vote_resp` (trusted at the carrier's notification dispatch, boundary row 32) |
-| boundary row 30 | the candidate's tally is a quorum of the voters (`grant_by`'s answer) | `establish_leader`; discharged by O4-Q (`VecProgress`'s quorum soundness, shared with the commit rule) |
+| K row 32 | a vote or Pre-Vote reply is well formed: from a node of the universe (this node included: its own grant arrives as a `VoteResponse` from itself, `run_save_vote`), its vote's node in the universe, a vote naming this node at most this node's own vote (committed flag included) | `handle_vote_resp`, `handle_pre_vote_resp` (trusted at the carrier's notification dispatch, boundary row 32) |
+| boundary row 30 | static voters: one config of the candidate's membership is the universe (narrowed by O4-Q from "the tally is a quorum of the voters", which `lemma_tally_quorum` now proves from it) | `establish_leader`; discharged by the membership coupling (the effective membership under the static gate is the universe's single config) |
 | boundary row 31 | the winner of an election holds a log (its membership came from one) | `establish_leader`; discharged by a `RaftState` invariant relating the membership's log id to the log ids |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |
 

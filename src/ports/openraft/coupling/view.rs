@@ -358,6 +358,17 @@ impl Engine {
         &&& self.state.grant_ok()
         &&& self.wire_ok()
         &&& self.roles_ok()
+        &&& self.tally_ok()
+    }
+
+    /// [O4-Q] V1: the candidate's tally is in the spec's: its own vote, and every voter its progress marks granted
+    /// (a node of the universe) at its rank.
+    pub(crate) open spec fn tally_ok(&self) -> bool {
+        self.candidate is Some ==> {
+            &&& self.state.gs.votes_g@.contains(rank(self.state.universe(), self.config.id))
+            &&& forall|n: u64| #[trigger] self.candidate.unwrap().progress.at_least(true).contains(n)
+                    ==> self.state.universe().contains(n) && self.state.gs.votes_g@.contains(rank(self.state.universe(), n))
+        }
     }
 
     /// A leader's or a candidate's ballot is above term 0 (a campaign is at `T + 1`), and a leader's log holds at
@@ -378,13 +389,12 @@ impl Engine {
         &&& log_id_wf(u, req.last_log_id)
     }
 
-    /// [K row 32] A vote response from the network is well formed: from another node of the universe, its vote's node
-    /// in the universe, and a vote naming this node at most this node's own vote, committed flag included (only this
+    /// [K row 32] A vote response is well formed: from a node of the universe (this node's own vote arrives as a reply
+    /// from itself, after its vote is saved: openraft's `run_save_vote`), its vote's node in the universe, and a vote naming this node at most this node's own vote, committed flag included (only this
     /// node makes and commits such votes, and its vote never decreases).
     pub(crate) open spec fn vote_resp_ok(&self, target: u64, resp: VoteResponse) -> bool {
         let u = self.state.universe();
         &&& u.contains(target)
-        &&& target != self.config.id
         &&& u.contains(resp.vote.leader_id.node_id)
         &&& resp.vote.leader_id.node_id == self.config.id ==> crate::ports::openraft::shims::verus_glue::is_le(
                 crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(resp.vote.leader_id, resp.vote.committed, self.state.vote.data.leader_id, self.state.vote.data.committed))

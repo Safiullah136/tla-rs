@@ -84,6 +84,11 @@ impl<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::Id>> VecProgress<Entry, 
         self.inv_with(-1, self.quorum_accepted)
     }
 
+    /// The ids of the voters whose progress is at least `q`.
+    pub open spec fn at_least(&self, q: Entry::Progress) -> Set<Entry::Id> {
+        Set::<int>::range(0, self.voter_count as int).filter(|j: int| p_ge(self.entries[j].progress_spec(), q)).map(|j: int| self.entries[j].id_spec())
+    }
+
     /// The ids of the first `n` entries.
     pub open spec fn prefix_ids(&self, n: int) -> Set<Entry::Id> {
         Set::<int>::range(0, n).map(|j: int| self.entries[j].id_spec())
@@ -395,6 +400,201 @@ pub proof fn lemma_ids_prefix_seq<Entry: VecProgressEntry>(es: Seq<Entry>, ids: 
         }
     }
     assert(ids.to_set() =~= target);
+}
+
+
+/// A rotation inside the voters keeps the voters at least `q`, for every `q`.
+pub proof fn lemma_rotate_at_least<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::Id>>(pre: VecProgress<Entry, QS>, post: VecProgress<Entry, QS>, r: int, index: int)
+    requires
+        post.entries@ == rotated(pre.entries@, r, index),
+        0 <= r <= index < pre.voter_count <= pre.entries.len(),
+        post.voter_count == pre.voter_count,
+    ensures
+        forall|q: Entry::Progress| #[trigger] post.at_least(q) == pre.at_least(q),
+{
+    broadcast use vstd::set::Set::lemma_map_contains, vstd::set::lemma_set_filter;
+    let vc = pre.voter_count as int;
+    let src = |t: int| if t < r || t > index { t } else if t == r { index } else { t - 1 };
+    let dst = |t: int| if t < r || t > index { t } else if t == index { r } else { t + 1 };
+    assert forall|t: int| 0 <= t < post.entries.len() implies #[trigger] post.entries[t] == pre.entries[src(t)] by {}
+    assert forall|q: Entry::Progress| #[trigger] post.at_least(q) == pre.at_least(q) by {
+        let fa = |j: int| p_ge(post.entries[j].progress_spec(), q);
+        let fb = |j: int| p_ge(pre.entries[j].progress_spec(), q);
+        let ga = |j: int| post.entries[j].id_spec();
+        let gb = |j: int| pre.entries[j].id_spec();
+        assert forall|id: Entry::Id| #[trigger] post.at_least(q).contains(id) == pre.at_least(q).contains(id) by {
+            if post.at_least(q).contains(id) {
+                let t = choose|t: int| #[trigger] Set::<int>::range(0, vc).filter(fa).contains(t) && ga(t) == id;
+                assert(Set::<int>::range(0, vc).filter(fb).contains(src(t)));
+            }
+            if pre.at_least(q).contains(id) {
+                let t = choose|t: int| #[trigger] Set::<int>::range(0, vc).filter(fb).contains(t) && gb(t) == id;
+                assert(src(dst(t)) == t);
+                assert(Set::<int>::range(0, vc).filter(fa).contains(dst(t)));
+            }
+        }
+        assert(post.at_least(q) =~= pre.at_least(q));
+    }
+}
+
+/// One entry's progress set (its id kept): the voters at least `q` gain at most that entry's id, and the old state's
+/// invariant is the new state's, with that entry read at its old progress.
+pub proof fn lemma_set_progress<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::Id>>(pre: VecProgress<Entry, QS>, mid: VecProgress<Entry, QS>, index: int)
+    requires
+        0 <= index < pre.entries.len(),
+        pre.voter_count <= pre.entries.len(),
+        mid.entries.len() == pre.entries.len(),
+        forall|j: int| 0 <= j < pre.entries.len() && j != index ==> #[trigger] mid.entries[j] == pre.entries[j],
+        mid.entries[index].id_spec() == pre.entries[index].id_spec(),
+        mid.voter_count == pre.voter_count, mid.quorum_accepted == pre.quorum_accepted, mid.quorum_set == pre.quorum_set,
+    ensures
+        forall|q: Entry::Progress| (#[trigger] mid.at_least(q)).subset_of(pre.at_least(q).insert(pre.entries[index].id_spec())),
+        pre.inv() ==> mid.inv_with(index, pre.entries[index].progress_spec()),
+{
+    broadcast use vstd::set::Set::lemma_map_contains, vstd::set::lemma_set_filter;
+    let vc = pre.voter_count as int;
+    let prev = pre.entries[index].progress_spec();
+    let qa = pre.quorum_accepted;
+    assert forall|q: Entry::Progress| (#[trigger] mid.at_least(q)).subset_of(pre.at_least(q).insert(pre.entries[index].id_spec())) by {
+        let fa = |j: int| p_ge(mid.entries[j].progress_spec(), q);
+        let fb = |j: int| p_ge(pre.entries[j].progress_spec(), q);
+        let ga = |j: int| mid.entries[j].id_spec();
+        assert forall|id: Entry::Id| #[trigger] mid.at_least(q).contains(id) implies pre.at_least(q).insert(pre.entries[index].id_spec()).contains(id) by {
+            let t = choose|t: int| #[trigger] Set::<int>::range(0, vc).filter(fa).contains(t) && ga(t) == id;
+            if t != index { assert(mid.entries[t] == pre.entries[t]); assert(Set::<int>::range(0, vc).filter(fb).contains(t)); }
+        }
+    }
+    assert forall|j: int| 0 <= j < pre.entries.len() implies #[trigger] mid.pw(index, prev, j) == pre.pw(-1, qa, j) by {}
+    if pre.inv() {
+        assert forall|j: int, k: int| #![trigger mid.pw(index, prev, j), mid.pw(index, prev, k)]
+            0 <= j < k < vc && p_gt(mid.pw(index, prev, k), qa) implies p_ge(mid.pw(index, prev, j), mid.pw(index, prev, k)) by {
+            assert(mid.pw(index, prev, j) == pre.pw(-1, qa, j));
+            assert(mid.pw(index, prev, k) == pre.pw(-1, qa, k));
+        }
+        assert(mid.voters_ge_with(index, prev, qa) =~= pre.voters_ge_with(-1, qa, qa)) by {
+            let fa = |j: int| p_ge(mid.pw(index, prev, j), qa);
+            let fb = |j: int| p_ge(pre.pw(-1, qa, j), qa);
+            assert(Set::<int>::range(0, vc).filter(fa) =~= Set::<int>::range(0, vc).filter(fb));
+            let ids = Set::<int>::range(0, vc).filter(fb);
+            assert forall|id: Entry::Id| #[trigger] mid.voters_ge_with(index, prev, qa).contains(id) == pre.voters_ge_with(-1, qa, qa).contains(id) by {
+                if mid.voters_ge_with(index, prev, qa).contains(id) {
+                    let t = choose|t: int| #[trigger] ids.contains(t) && mid.entries[t].id_spec() == id;
+                    assert(pre.entries[t].id_spec() == id);
+                }
+                if pre.voters_ge_with(-1, qa, qa).contains(id) {
+                    let t = choose|t: int| #[trigger] ids.contains(t) && pre.entries[t].id_spec() == id;
+                    assert(mid.entries[t].id_spec() == id);
+                }
+            }
+        }
+    }
+}
+
+
+/// The voters at least `q` read only the entries and the voter count.
+pub proof fn lemma_at_least_frame<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::Id>>(a: VecProgress<Entry, QS>, b: VecProgress<Entry, QS>)
+    requires a.entries@ == b.entries@, a.voter_count == b.voter_count,
+    ensures forall|q: Entry::Progress| #[trigger] a.at_least(q) == b.at_least(q),
+{
+    broadcast use vstd::set::Set::lemma_map_contains, vstd::set::lemma_set_filter;
+    assert forall|q: Entry::Progress| #[trigger] a.at_least(q) == b.at_least(q) by {
+        let vc = a.voter_count as int;
+        let fa = |j: int| p_ge(a.entries[j].progress_spec(), q);
+        let fb = |j: int| p_ge(b.entries[j].progress_spec(), q);
+        assert(Set::<int>::range(0, vc).filter(fa) =~= Set::<int>::range(0, vc).filter(fb));
+        let ix = Set::<int>::range(0, vc).filter(fa);
+        assert forall|id: Entry::Id| #[trigger] a.at_least(q).contains(id) == b.at_least(q).contains(id) by {
+            if a.at_least(q).contains(id) { let t = choose|t: int| #[trigger] ix.contains(t) && a.entries[t].id_spec() == id; assert(b.entries[t] == a.entries[t]); }
+            if b.at_least(q).contains(id) { let t = choose|t: int| #[trigger] ix.contains(t) && b.entries[t].id_spec() == id; assert(b.entries[t] == a.entries[t]); }
+        }
+        assert(a.at_least(q) =~= b.at_least(q));
+    }
+}
+
+
+/// The facts `VecProgress`'s proofs need of the candidate's progress type (`bool`, ids `u64`).
+pub proof fn lemma_vp_facts_bool()
+    ensures
+        total_order::<bool>(),
+        crate::ports::openraft::shims::verus_glue::cmp_agrees::<bool>(),
+        default_bottom::<bool>(),
+        crate::ports::openraft::shims::verus_glue::clone_is_identity::<u64>(),
+        crate::ports::openraft::shims::verus_glue::clone_is_identity::<bool>(),
+        crate::ports::openraft::shims::verus_glue::eq_is_structural::<bool>(),
+        crate::ports::openraft::shims::verus_glue::eq_is_structural::<u64>(),
+{
+    crate::ports::openraft::shims::verus_glue::lemma_total_order_bool();
+    crate::ports::openraft::shims::verus_glue::lemma_cmp_agrees_bool();
+    crate::ports::openraft::shims::verus_glue::lemma_progress_facts_bool();
+    crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64();
+    crate::ports::openraft::shims::verus_glue::lemma_bool_order();
+    assert forall|d: bool| #[trigger] call_ensures(<bool as Default>::default, (), d) implies forall|p: bool| #[trigger] p_ge(p, d) by {
+        assert(d == false);
+    }
+    assert forall|a: &u64, b: u64| #[trigger] call_ensures(<u64 as Clone>::clone, (a,), b) implies b == *a by {}
+}
+
+
+/// Every element of `s2` is one of `s1`'s. (The inner existential is wrapped in `contains`: a quantified
+/// postcondition whose inner `exists` mentions the outer variable is not matched by the same assertion, the outer
+/// trigger term never being ground in the negated goal.)
+pub open spec fn members_of<E>(s2: Seq<E>, s1: Seq<E>) -> bool {
+    forall|t: int| #![trigger s2[t]] 0 <= t < s2.len() ==> s1.contains(s2[t])
+}
+
+/// `e` is a result of `f`.
+pub open spec fn is_fresh<A, E, F: Fn(A) -> E>(f: F, e: E) -> bool {
+    exists|x: A| #[trigger] call_ensures(f, (x,), e)
+}
+
+/// The first `n` elements are results of `f` (fresh entries).
+pub open spec fn all_fresh<A, E, F: Fn(A) -> E>(f: F, es: Seq<E>, n: int) -> bool {
+    forall|t: int| #![trigger es[t]] 0 <= t < n ==> is_fresh(f, es[t])
+}
+
+/// A permutation keeps "every element is one of the old ones".
+pub proof fn lemma_perm_member<E>(s1: Seq<E>, s2: Seq<E>)
+    requires s2.to_multiset() == s1.to_multiset(),
+    ensures members_of(s2, s1),
+{
+    s1.to_multiset_ensures();
+    s2.to_multiset_ensures();
+    assert forall|t: int| #![trigger s2[t]] 0 <= t < s2.len() implies s1.contains(s2[t]) by {
+        let x = s2[t];
+        assert(s2.contains(x));
+        assert(s2.to_multiset().count(x) > 0);
+        assert(s1.to_multiset().count(x) > 0);
+    }
+}
+
+/// Fresh entries stay fresh through a permutation.
+pub proof fn lemma_fresh_perm<A, E, F: Fn(A) -> E>(f: F, s1: Seq<E>, s2: Seq<E>)
+    requires all_fresh(f, s1, s1.len() as int), members_of(s2, s1),
+    ensures all_fresh(f, s2, s2.len() as int),
+{
+    assert forall|t: int| #![trigger s2[t]] 0 <= t < s2.len() implies is_fresh(f, s2[t]) by {
+        assert(s1.contains(s2[t]));
+        let k = choose|k: int| 0 <= k < s1.len() && s1[k] == s2[t];
+        assert(is_fresh(f, s1[k]));
+    }
+}
+
+
+/// A candidate's tally built from `IdVal::new_default` starts empty: every voter's value is `bool`'s default, `false`.
+pub broadcast proof fn lemma_fresh_tally_empty<QS: QuorumSet<Id = u64>>(vp: VecProgress<crate::ports::openraft::quorum_set::IdVal<u64, bool>, QS>)
+    requires #[trigger] all_fresh(crate::ports::openraft::quorum_set::IdVal::<u64, bool>::new_default, vp.entries@, vp.voter_count as int),
+    ensures vp.at_least(true) == Set::<u64>::empty(),
+{
+    broadcast use vstd::set::Set::lemma_map_contains, vstd::set::lemma_set_filter;
+    crate::ports::openraft::shims::verus_glue::lemma_bool_order();
+    let f = |j: int| p_ge(vp.entries[j].progress_spec(), true);
+    assert forall|j: int| #[trigger] Set::<int>::range(0, vp.voter_count as int).contains(j) implies !f(j) by {
+        assert(is_fresh(crate::ports::openraft::quorum_set::IdVal::<u64, bool>::new_default, vp.entries@[j]));
+        let x = choose|x: u64| #[trigger] call_ensures(crate::ports::openraft::quorum_set::IdVal::<u64, bool>::new_default, (x,), vp.entries@[j]);
+        assert(vp.entries[j].val == false);
+    }
+    assert(Set::<int>::range(0, vp.voter_count as int).filter(f) =~= Set::<int>::empty());
+    assert(vp.at_least(true) =~= Set::<u64>::empty());
 }
 
 } // verus!
