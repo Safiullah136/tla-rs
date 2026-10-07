@@ -7,13 +7,138 @@ use vstd::prelude::*;
 use super::safety::{allocated_contiguous, fin_shape, owned_octets, phase_locked, sock_ok};
 use super::socket::Socket;
 use super::trans::{
-    ack_len, ack_of_fin, ack_raw_len, control_len, rx_unread, snd_ack_max, snd_ack_min, sent_syn,
-    tx_buf_len,
+    ack_all_gt, ack_all_lt, ack_len, ack_of_fin, ack_raw_len, control_len, gate_spec, rx_unread,
+    snd_ack_max, snd_ack_min, sent_syn, tx_buf_len, Gate,
 };
 use super::socket::seq_signed;
-use super::types::{SEQ_HALF, SEQ_SPACE};
+use super::types::{Control, Segment, TcpState, SEQ_HALF, SEQ_SPACE};
 
 verus!{
+
+/// Half-space case of `seq_signed` normalization: a principal `q` that is
+/// ≤ HALF *is* the signed value, and a value > HALF normalizes down by a
+/// whole space step. Both cases say exactly one of two remainder forms.
+pub proof fn signed_repr(x: u64, y: u64, d: int)
+    requires
+        d == seq_signed(x, y),
+        -(SEQ_HALF as int) <= d && d <= SEQ_HALF as int,
+    ensures
+        ((x as int) - (y as int)) % (SEQ_SPACE as int) == d
+            || ((x as int) - (y as int)) % (SEQ_SPACE as int) == d + (SEQ_SPACE as int),
+{
+    let SP = SEQ_SPACE as int;
+    let HM = SEQ_HALF as int;
+    let q = ((x as int) - (y as int)) % SP;
+    assert(q >= 0 && q < SP);
+    seq_signed(x, y);
+    if q <= HM {
+        assert(d == q);
+    } else {
+        assert(d == q - SP);
+    }
+}
+
+/// `seq_signed(x, y) == −seq_signed(y, x)` unless the pair sits at the
+/// half-space tie — a tied dial reads +HALF in *both* directions, the one
+/// corner this helper excludes via `d != HALF`.
+pub proof fn signed_neg_pair(x: u64, y: u64, d: int)
+    requires
+        d == seq_signed(x, y),
+        d != SEQ_HALF as int,
+    ensures
+        seq_signed(y, x) == -d,
+{
+    let SP = SEQ_SPACE as int;
+    let HM = SEQ_HALF as int;
+    let q = ((x as int) - (y as int)) % SP;
+    assert(q >= 0 && q < SP);
+    signed_repr(x, y, d);
+    if q <= HM {
+        if q == 0 {
+            assert(seq_signed(y, x) == 0);
+        } else {
+            assert(SP - q > HM);
+            assert(seq_signed(y, x) == SP - q - SP);
+        }
+    } else {
+        assert(SP - q <= HM);
+        assert(seq_signed(y, x) == SP - q);
+    }
+}
+
+/// The gate's tail case (what the ack-processing arms look at: non-RST,
+/// non-LISTEN/SYNSENT/SYNRECEIVED) discharges the two-sided ack window and
+/// the bookkeeping bounds. The fence's half-tie corners die on the raw
+/// window facts alone: a tied dial reads +HALF in *both* directions,
+/// which `ack_all_lt`/`ack_all_gt` forbids.
+pub proof fn gate_ack_window_ok(s: Socket, seg: Segment, ack: u64)
+    requires
+        seg.ack.is_some(),
+        seg.ack.unwrap() == ack,
+        seg.control != Control::Rst,
+        s.state != TcpState::Listen,
+        s.state != TcpState::SynSent,
+        s.state != TcpState::SynReceived,
+        gate_spec(s, seg) == Gate::Proceed,
+        // The tx bookkeeping contract (same abstract bound every arm
+        // carries; the dial-chain calibration needs the range).
+        0 <= tx_buf_len(s) && tx_buf_len(s) + control_len(s) < SEQ_HALF as int,
+    ensures
+        snd_in_window(s, ack),
+        ack_raw_len(s, ack) >= 0,
+        ack_raw_len(s, ack) <= tx_buf_len(s) + control_len(s),
+{
+    let HM = SEQ_HALF as int;
+    let SP = SEQ_SPACE as int;
+    // Proceed's tail (tcp.rs:1765-1780): not ack_all_lt, not ack_all_gt.
+    assert(!ack_all_lt(s, ack)); // signed(snd_ack_min, ack) ≤ 0
+    assert(!ack_all_gt(s, ack)); // signed(ack, snd_ack_max) ≤ 0
+    let d_lb = seq_signed(snd_ack_min(s), ack);
+    let d_ub = seq_signed(ack, snd_ack_max(s));
+    assert(d_lb <= 0 && d_ub <= 0);
+
+    // Both pairs are tie-free (a tie would read +HALF, contradicting the
+    // ≤ 0 window facts) ⇒ each window side is the signed negative.
+    signed_neg_pair(snd_ack_min(s), ack, d_lb);
+    signed_neg_pair(ack, snd_ack_max(s), d_ub);
+    assert(seq_signed(ack, snd_ack_min(s)) == -d_lb);
+    assert(seq_signed(snd_ack_max(s), ack) == -d_ub);
+    assert(0 <= seq_signed(ack, snd_ack_min(s)));
+    assert(seq_signed(ack, snd_ack_min(s)) < HM);
+    assert(0 <= seq_signed(snd_ack_max(s), ack));
+    assert(seq_signed(snd_ack_max(s), ack) < HM);
+    // (the conjunct pair is exactly `snd_in_window`)
+
+    // Bookkeeping: ack_raw_len == signed(ack, minv) (definitional alias:
+    // snd_ack_min == tx_data_base), ≥ 0 from the window, ≤ t + ctrl from
+    // the dial chain ack − minv = (ack − maxv) + (maxv − minv) pinned by
+    // the ranges to the exact integer identity d1 − d2 − d3 == 0.
+    let u = s.snd_una as int;
+    let syn = if sent_syn(s) { 1int } else { 0int };
+    let t = tx_buf_len(s) + control_len(s);
+    assert(0 <= t && t < HM);
+    assert(snd_ack_min(s) as int == (u + syn) % SP);
+    assert(snd_ack_max(s) as int == (u + t) % SP);
+
+    let d1 = seq_signed(ack, snd_ack_min(s));
+    let d2 = seq_signed(ack, snd_ack_max(s));
+    let d3 = seq_signed(snd_ack_max(s), snd_ack_min(s));
+    signed_repr(ack, snd_ack_min(s), d1);
+    signed_repr(ack, snd_ack_max(s), d2);
+    signed_repr(snd_ack_max(s), snd_ack_min(s), d3);
+    // maxv−minv ≡ t−syn modulo; in-entry ⇒ the signed value is t−syn.
+    assert((snd_ack_max(s) as int - snd_ack_min(s) as int) % SP == (t - syn) % SP);
+    assert(-HM < t - syn && t - syn < HM);
+    assert(d3 == t - syn);
+    assert(-HM < d2 && d2 <= 0);
+    assert((d1 - d2 - d3) % SP == 0);
+    assert(-HM < d1 - d2 - d3 && d1 - d2 - d3 < SP);
+    assert(d1 - d2 - d3 == 0);
+    assert(ack_raw_len(s, ack) == d1);
+    assert(control_len(s) >= 0);
+    assert(d1 <= t - syn);
+    assert(d1 <= t + control_len(s));
+}
 
 /// `finish`'s tail for **zero trimmed payload** (or a drop): snd-side ack
 /// processing only. The required ack must be in-window (the gate
@@ -23,9 +148,9 @@ verus!{
 pub open spec fn snd_in_window(s: Socket, ack: u64) -> bool {
     // The gate's two-sided window test with `snd_ack_min/max` inlined.
     0 <= seq_signed(ack, snd_ack_min(s))
-    && seq_signed(ack, snd_ack_min(s)) < SEQ_HALF as int
-    && 0 <= seq_signed(snd_ack_max(s), ack)
-    && seq_signed(snd_ack_max(s), ack) < SEQ_HALF as int
+        && seq_signed(ack, snd_ack_min(s)) < SEQ_HALF as int
+        && 0 <= seq_signed(snd_ack_max(s), ack)
+        && seq_signed(snd_ack_max(s), ack) < SEQ_HALF as int
 }
 
 /// (tcp.rs:2151-2262 / trans.rs `finish`) The snd-side step: dequeue the
@@ -43,30 +168,6 @@ pub open spec fn acknowledge(s: Socket, ack: u64) -> Socket {
     let s2 = Socket { snd_una: ack, ..s1 };
     let clamped = seq_signed(s2.snd_nxt, ack) < 0;
     if clamped { Socket { snd_nxt: ack, ..s2 } } else { s2 }
-}
-
-/// A signed difference that is already principal in `[0, HALF)` *is* the
-/// unscaled remainder `(x - y) % SPACE` — the one normalization rule every
-/// window-identities proof needs (Verus int `%` is Euclidean; RUST-mod
-/// would need the negative branch too).
-pub proof fn signed_principal(x: u64, y: u64, d: int)
-   requires
-       d == seq_signed(x, y),
-       0 <= d && d < SEQ_HALF as int,
-   ensures
-       ((x as int) - (y as int)) % (SEQ_SPACE as int) == d,
-{
-   let SP = SEQ_SPACE as int;
-   let HM = SEQ_HALF as int;
-   let q = ((x as int) - (y as int)) % SP;
-   assert(0 <= q && q < SP);
-   seq_signed(x, y);
-   if q <= HM {
-       assert(d == q);
-   } else {
-       assert(d == q - SP);
-       assert(false);
-   }
 }
 
 /// The rx-side identity: `acknowledge` leaves all rx-listed fields
@@ -107,12 +208,14 @@ pub proof fn ack_window_arith(s: Socket, ack: u64)
     ensures
         // The ack's offset from una, read *mod-correct*: syn + f.
         seq_signed(ack, s.snd_una)
-        == (if sent_syn(s) { 1int } else { 0int }) + seq_signed(ack, snd_ack_min(s)),
+            == (if sent_syn(s) { 1int } else { 0int })
+                + seq_signed(ack, snd_ack_min(s)),
         // The ack_max's offset from una, in flight, exactly equals the
         // window extents: t == syn + f + w.
         tx_buf_len(s) + control_len(s)
-        == (if sent_syn(s) { 1int } else { 0int }) + seq_signed(ack, snd_ack_min(s))
-            + seq_signed(snd_ack_max(s), ack),
+            == (if sent_syn(s) { 1int } else { 0int })
+                + seq_signed(ack, snd_ack_min(s))
+                + seq_signed(snd_ack_max(s), ack),
 {
     let SP = SEQ_SPACE as int;
     let HM = SEQ_HALF as int;
@@ -129,9 +232,9 @@ pub proof fn ack_window_arith(s: Socket, ack: u64)
     assert(0 <= syn && syn <= 1);
     assert(snd_ack_min(s) as int == (u + syn) % SP);
     assert(snd_ack_max(s) as int == (u + t) % SP);
-    signed_principal(ack, snd_ack_min(s), f);
-    signed_principal(ack, s.snd_una, seq_signed(ack, s.snd_una));
-    signed_principal(snd_ack_max(s), ack, w);
+    signed_repr(ack, snd_ack_min(s), f);
+    signed_repr(ack, s.snd_una, seq_signed(ack, s.snd_una));
+    signed_repr(snd_ack_max(s), ack, w);
 
     // Every dial difference here is principal in [0, HALF) or the SP-part
     // wraps out (Euclid); the two-sided window bounds pin the *sum*:
@@ -209,6 +312,5 @@ pub proof fn acknowledge_ok(s: Socket, ack: u64, peer: Seq<u8>)
     assert(phase_locked(s1));
     assert(sock_ok(s1, peer));
 }
-
 
 } // verus!
