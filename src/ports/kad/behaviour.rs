@@ -5488,7 +5488,11 @@ where
                 let ghost b1 = *self; // [port, K3-7, I]
                 proof { reveal(own_ok); }
                 if let Poll::Ready(r) = job.poll(cx, &mut self.store, now) {
-                    proof { Self::lemma_store_frame(b1, *self); } // [port, K3-7] the store's views stay
+                    proof {
+                        Self::lemma_store_frame(b1, *self); // [port, K3-7] the store's views stay
+                        // the key is still provided: KG32 (KAD-04 case B, failure-log #33)
+                        crate::ports::kad::jobs::axiom_job_provider_current(r, self.store.providers_view(), self.gid());
+                    }
                     self.start_add_provider(r.key, AddProviderContext::Republish)
                 } else {
                     proof { Self::lemma_store_frame(b1, *self); } // [port, K3-7]
@@ -5511,6 +5515,8 @@ where
                 let ghost b1 = *self; // [port, K3-7, I]
                 if let Poll::Ready(r) = job.poll(cx, &mut self.store, now) {
                     self.log_job_removals(Ghost(b1), Ghost(now)); // [port, K3-7, I] the snapshot copies it removed: `Expire`
+                    // [port, K3-7] the record is the stored one: KG33 (KAD-04 case D, failure-log #34)
+                    proof { crate::ports::kad::jobs::axiom_job_record_current(r, self.node_view(), self.grec@); }
                     let context =
                         if r.publisher.as_ref() == Some(self.kbuckets.local_key().preimage()) {
                             PutRecordContext::Republish
@@ -5564,13 +5570,21 @@ where
     }
 
     /// Starts an iterative `ADD_PROVIDER` query for the given key.
-    /// [port, K3-7, T13-shell] Until K3-7 part 2, trusted to keep the invariant.
-    #[verifier::external_body]
+    /// [port, K3-7] contract: as `start_providing`'s query, `StartQuery` (a lookup of the key) and the seeds
+    #[verifier::spinoff_prover] // [port, K3-7] a separate solver
     fn start_add_provider(&mut self, key: record::Key, context: AddProviderContext)
         requires old(self).inv(),
+            // [port, K3-7] the node provides the key (the job's call site: KG32, KAD-04 case B)
+            old(self).store.providers_view().contains_key((crate::ports::kad::view::key_view(key), old(self).gid())),
         ensures self.inv(), self.gnow == old(self).gnow, self.add_provider_job == old(self).add_provider_job,
             self.put_record_job == old(self).put_record_job,
     {
+        self.catch_up(); // [port, K3-7, I]
+        let ghost log1 = self.glog@;
+        let ghost t0 = self.kbuckets;
+        let ghost v1 = self.node_view();
+        let ghost p0 = self.queries;
+        let ghost kv = crate::ports::kad::view::key_view(key);
         let info = QueryInfo::AddProvider {
             context,
             key: key.clone(),
@@ -5578,27 +5592,74 @@ where
         };
         let target = kbucket::Key::new(key);
         let peers = self.kbuckets.closest_keys(&target);
-        self.queries.add_iter_closest(target.clone(), peers, info);
+        let ghost rem = peers.remaining();
+        proof {
+            lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+            assert(vstd::std_specs::iter::into_iter_remaining::<kbucket::Key<PeerId>, _>(peers) == rem);
+            assert(forall|i: int| 0 <= i < rem.len() ==> kbucket::honest_key(#[trigger] rem[i]));
+        }
+        // [port, K3-7, I] the result is bound so that the iterator's segments can be logged
+        let id = self.queries.add_iter_closest(target.clone(), peers, info);
+        let ghost cs = self.queries.pool()[id].cands();
+        proof {
+            lemma_seeds_of(rem, self.kbuckets);
+            assert(seeds_ok(seeds_of(rem), cs, self.kbuckets));
+        }
+        let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
+        self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
+            Ghost(spec::QueryKind::FindNode { key: kv, count: self.gcfg@.replication }), Ghost(0), Ghost(seeds)); // [port, K3-7, I]
     }
 
     /// Starts an iterative `PUT_VALUE` query for the given record.
-    /// [port, K3-7, T13-shell] Until K3-7 part 2, trusted to keep the invariant.
-    #[verifier::external_body]
+    /// [port, K3-7] contract: `StartQuery` for a publication of the stored record under the key (its provenance, `grec`)
+    /// with the record's deadline, and the seeds
+    #[verifier::spinoff_prover] // [port, K3-7] a separate solver
     fn start_put_record(&mut self, record: Record, quorum: Quorum, context: PutRecordContext)
         requires old(self).inv(),
+            // [port, K3-7] the record is the stored one under its key, with a deadline no later (the job's call site:
+            // KG33, KAD-04 case D)
+            snode::query_record_source(old(self).node_view(),
+                crate::ports::kad::view::record_view(record, old(self).grec@[crate::ports::kad::view::key_view(record.key)])),
         ensures self.inv(), self.gnow == old(self).gnow, self.add_provider_job == old(self).add_provider_job,
             self.put_record_job == old(self).put_record_job,
     {
+        self.catch_up(); // [port, K3-7, I]
+        let ghost log1 = self.glog@;
+        let ghost t0 = self.kbuckets;
+        let ghost v1 = self.node_view();
+        let ghost p0 = self.queries;
+        let ghost kv = crate::ports::kad::view::key_view(record.key);
+        let ghost rv = crate::ports::kad::view::record_view(record, self.grec@[kv]);
         let quorum = quorum.eval(self.queries.config().replication_factor);
         let target = kbucket::Key::new(record.key.clone());
         let peers = self.kbuckets.closest_keys(&target);
+        let ghost rem = peers.remaining();
         let info = QueryInfo::PutRecord {
             record,
             quorum,
             context,
             phase: PutRecordPhase::GetClosestPeers,
         };
-        self.queries.add_iter_closest(target.clone(), peers, info);
+        proof {
+            lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+            assert(vstd::std_specs::iter::into_iter_remaining::<kbucket::Key<PeerId>, _>(peers) == rem);
+            assert(forall|i: int| 0 <= i < rem.len() ==> kbucket::honest_key(#[trigger] rem[i]));
+        }
+        // [port, K3-7, I] the result is bound so that the iterator's segments can be logged
+        let id = self.queries.add_iter_closest(target.clone(), peers, info);
+        let ghost cs = self.queries.pool()[id].cands();
+        proof {
+            lemma_seeds_of(rem, self.kbuckets);
+            assert(seeds_ok(seeds_of(rem), cs, self.kbuckets));
+            lemma_query_cfg(p0, self.gqueries@, self.gcfg@);
+            assert(spec::quorum_ok(self.gcfg@, None, quorum.get() as nat));
+            // the start's guard: the record is the one stored under its key, with a deadline no later (the precondition)
+            assert(v1.store == old(self).node_view().store);
+            assert(snode::query_record_source(v1, rv));
+        }
+        let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
+        self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
+            Ghost(spec::QueryKind::Put { record: rv, targets: None }), Ghost(quorum.get() as nat), Ghost(seeds)); // [port, K3-7, I]
     }
 
     /// [port, K3, T13-shell] The applied-candidate arm of `NetworkBehaviour::poll`, verbatim: it reports a candidate the

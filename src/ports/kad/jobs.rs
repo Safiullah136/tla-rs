@@ -463,6 +463,24 @@ pub proof fn axiom_job_removes_expired(copy: Record,
         crate::ports::kad::view::time_of(now)),
 { admit(); }
 
+/// [port, K3-7] Gate of a code violation (KG32, KAD-04 case B; failure-log #33): the key of a provider record a provider
+/// job hands out is still provided by the node (`providers_view` holds the node's record under it). The code hands out
+/// the snapshot copy: a key the application stopped providing after the snapshot is announced again.
+pub proof fn axiom_job_provider_current(p: ProviderRecord,
+    pv: Map<(crate::protocol::Kademlia::types::Key, crate::protocol::Kademlia::types::PeerId), ProviderRecord>,
+    owner: crate::protocol::Kademlia::types::PeerId)
+    ensures pv.contains_key((crate::ports::kad::view::key_view(p.key), owner)),
+{ admit(); }
+
+/// [port, K3-7] Gate of a code violation (KG33, KAD-04 case D; failure-log #34): a record a record job hands out is the
+/// record stored under its key, with a deadline no later (`query_record_source`, with the stored record's provenance
+/// `g`). The code hands out the snapshot copy: a record replaced or removed after the snapshot is published again.
+pub proof fn axiom_job_record_current(r: Record, v: crate::protocol::Kademlia::node::Node,
+    g: Map<crate::protocol::Kademlia::types::Key, (Option<nat>, nat)>)
+    ensures crate::protocol::Kademlia::node::query_record_source(v,
+        crate::ports::kad::view::record_view(r, g[crate::ports::kad::view::key_view(r.key)])),
+{ admit(); }
+
 /// [port, K3-7] A job's removals: the store `n` is `o` without the keys of the snapshot copies `rm`, each of which had
 /// expired at `now`.
 pub(crate) open spec fn job_removed(o: Map<crate::protocol::Kademlia::types::Key, Record>,

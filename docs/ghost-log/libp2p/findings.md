@@ -125,6 +125,17 @@ mean the defect is absent.
   expired, since the job tested its snapshot copy ([failure-log](failure-log.md) #32,
   [evidence/k3-7-f32-raw.txt](evidence/k3-7-f32-raw.txt)); gate KG31. The provider half of case A is unreachable in
   the gate: the node's own provider records never expire (`own_ok`), so the provider job never removes one.
+  Case B: the refinement proof of the provider publication the job starts (`start_add_provider`) fails on the
+  invariant that every provider publication in the pool is for a key the node provides (`providing_ok`, KG26), since
+  the job hands out its snapshot copy ([failure-log](failure-log.md) #33,
+  [evidence/k3-7-f33-f34-raw.txt](evidence/k3-7-f33-f34-raw.txt)); gate KG32.
+- **Case D, found by the verifier (K3-7):** the record job also hands out its snapshot copy for publication
+  (`start_put_record`), and `StartQuery(Put)`'s guard, that a node publishes the record it stores (up to an earlier
+  deadline), one a query found, or an origination, fails ([failure-log](failure-log.md) #34, same evidence); gate KG33.
+  A record replaced or removed after the snapshot is published again with its old value, to the closest peers, which
+  store the incoming record under the key: the job pushes an outdated value back into the network. The private fix's
+  "compare the full current entry before emission" covers it; the logged witnesses do not exercise it (a witness is
+  not written yet; it needs more records than the job emits per poll, so that one is replaced between two polls).
 
 ### KAD-05 — Wire TTL conversion loses finite lifetime information
 
