@@ -1,0 +1,68 @@
+# Findings in openraft from the verified port
+
+Status as of 2026-10-07. Upstream reference: databendlabs/openraft `main` at `49488dd5` (2026-10-04,
+`v0.10.0-alpha.36-6`), the port's pin (`roadmap.md` §1). The method and what "found by verification" means are as
+for raft-rs (`../raftrs/findings.md`, first section): the verifier states what a step needs, and a place where the
+code cannot supply it is flagged; a witness on unmodified upstream then shows whether the failing case is reachable.
+
+Nothing here has been reported upstream. Each entry says how far it has got: **candidate** (the obligation is
+identified and the failing case is described, no witness yet), **witnessed** (a test on upstream reaches it),
+**not a defect** (the obligation failed because the spec or a contract was too strict).
+
+## F-O1 (candidate): a replication stream can pair an old term's entries with a newer term's commit
+
+**Status:** candidate, found while writing the coupling of the leader's sends (O4-3, `coupling.md` §2.7). No
+witness yet. Severity if confirmed: a follower commits an entry the cluster overwrote (a safety violation), through
+a race whose window is a few instructions wide.
+
+**Site.** `replication/stream_state.rs` `StreamState::next_request` (lines 85–98): the stream reads the accepted io
+and checks that its leader is still current (`leader_changed`, line 86), then reads the commit it sends from the
+shared watch channel `committed_rx` (line 98). Nothing synchronizes these two reads with the core.
+
+**What the commit channel holds.** `committed_rx` subscribes to the core's `io_broadcast.committed`, one channel for
+the node's lifetime, set by `ReplicateCommitted` with `send_if_greater` (`core/raft_core.rs:2667`). Its values are
+the node's cluster-committed log ids from every term it led, so a later term's commit is a greater value.
+
+**The run.** Node A leads at term `t`; its stream to follower F passes the check at line 86 and pauses before line
+98. A steps down; B leads at term `t + 1` without F and overwrites A's uncommitted term-`t` suffix on a quorum; A is
+elected again at term `t + 2` and commits an entry, publishing commit `c` (a term-`t + 2` log id). The stream
+resumes and sends F a request with vote `t`, term-`t` entries, and `leader_commit = c`. Closing A's term-`t` streams
+did not stop it: `close_replication` (`raft_core.rs:2327`) drops the senders and joins the task in a detached task,
+so nothing bounds how long the stream runs after its leader stepped down.
+
+**What F does.** F has not seen terms `t + 1` and `t + 2`, so it accepts the request (`raft_core.rs:1688` builds
+the cluster commit `LogIOId(vote t, c)`). Its local commit is `min(accepted.last_log_id, c)` in log-id order
+(`raft_state/io_state.rs`, `do_calculate_local_committed`, line 274), and the vote check above it passes (both are
+vote `t`). The log-id order compares the leader first, so the term-`t` id is the smaller one: F commits up to its
+accepted term-`t` entry, which the cluster overwrote, and may apply it.
+
+**How the proof meets it.** The spec's send carries the leader's own commit, and the follower may commit at most
+`min(leader_commit, accepted prefix)` of the message it received. The port records the leader's sends eagerly at
+each step of its leadership (`coupling.md` §2.7), so no recorded term-`t` message carries a term-`t + 2` commit; the
+follower's step (O4-4) will need the request it received to be one of them. That is K5, the host contract on what a
+stream sends, and K5 does not hold for this window. It is not stated for it: the window is recorded here instead of
+being assumed away.
+
+**Not affected.** The heartbeat worker (`core/heartbeat/worker.rs`): the core builds each heartbeat event under a
+session check, and the old workers' event channels close on step-down, so an old worker never sees a later term's
+commit.
+
+**Next.** A witness on upstream: pause the stream between lines 86 and 98 (an injected delay, the only change), drive
+the election sequence above with the test router, and observe F's committed and applied ids. A fix, if confirmed,
+is small: read the commit before the leader check, or drop a commit whose leader is newer than the stream's vote.
+
+## Not defects
+
+- **The commit a stream sends lags the leader's (benign).** At the start of a term `committed_rx` still holds the
+  commit this node published in an earlier term, while its commit index may be higher (it learned commits as a
+  follower). The spec copy requires an entry-carrying send to carry the leader's commit exactly, and a follower to
+  commit at least `min(leader_commit, payload end)` (raft-rs's rule, used by the membership argument, A9). Committing
+  less is safe; the RaftOR copy is to be widened for payloads without a configuration change at O4-4
+  (`coupling.md` §2.7).
+- **The candidate's own vote arrives as a vote response from itself** (`raft_core.rs` `run_save_vote`). K row 32 first
+  said "from another node"; the contract was wrong, not the code (O4-Q, `coupling.md` §10).
+
+## Open candidates from the plan
+
+- **Leader restore at term 0, and the resume-as-leader guard** (`roadmap.md` §2.1, K7; `coupling.md` §7): decided at
+  `startup` in O4-6.

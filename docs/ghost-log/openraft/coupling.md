@@ -189,7 +189,7 @@ step commits `min(accepted, c)`, possibly less than the spec's lower bound `min(
 which A9's membership argument uses). Relaxing that lower bound for a payload without a configuration change is a
 widening of the RaftOR copy, decided at O4-4 against the membership proof.
 
-**Gap in K5 (candidate F-O1, not confirmed).** The stream's last check that its leader is still current
+**Gap in K5 (candidate F-O1, not confirmed; `findings.md`).** The stream's last check that its leader is still current
 (`leader_changed`, on the accepted io) and its read of `committed_rx` are not synchronized with the core. If the
 stream is paused between them while this node steps down, its term-`t` log suffix is overwritten under another
 leader (`t + 1`), and it is elected again (`t + 2`) and commits, the stream reads a term-`t + 2` commit and sends it
