@@ -222,6 +222,7 @@ impl FixedPeersIter {
             // [port, K3] contract: a peer emitted is one the iterator was built with
             self.members() == old(self).members(),
             (r is Finished) == self.spec_finished(),
+            old(self).spec_finished() ==> r is Finished, // [port, K3] a finished iterator stays finished
             r matches PeersIterState::Waiting(Some(c)) ==> (c matches std::borrow::Cow::Owned(p) && self.members().contains(p)),
     {
         let ghost before = self.peers@; // [port, K2]

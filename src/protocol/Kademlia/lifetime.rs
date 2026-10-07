@@ -6,7 +6,9 @@
 //! a copy that went through `hops` transfers expires no later than the original deadline plus
 //! `hops * (granularity + delta)`; in flight, the deadline the receiver can derive is bounded the
 //! same way. Kademlia paper §2.5: records expire after their original publication; cached copies
-//! expire no later.
+//! expire no later. [K3-6d, failure-log #22] A publication that sends a record past its deadline
+//! re-originates it (origin the send, no transfer, a lifetime of at most a granularity): "original
+//! publication" is the latest such origination.
 use vstd::prelude::*;
 use super::types::*;
 use super::node::*;
@@ -211,7 +213,7 @@ pub proof fn lemma_node_life(c: Config, now: nat, s: Node, s2: Node, recv: Optio
         Step::SendRequest { query, peer, ttl } => {
             let qr = s.queries[query];
             if let QueryKind::Put { record, .. } = qr.kind {
-                if !is_lookup(qr) { lemma_send_bound(c, record, wire_of(record, ttl), now); }
+                if !is_lookup(qr) && live(record.expires, now) { lemma_send_bound(c, record, wire_of(record, ttl), now); }
             }
             if is_lookup(qr) {
                 lemma_query_same(c, qr, contact(qr, peer));
@@ -285,7 +287,7 @@ pub proof fn lemma_node_life(c: Config, now: nat, s: Node, s2: Node, recv: Optio
                 lemma_output_push(c, s.outputs, Output::FoundLocal { query, record: s.store[key] });
             }
         },
-        Step::SendAddProvider { peer, key } => {
+        Step::SendAddProvider { peer, key, addrs } => {
             assert forall|p: Packet| #[trigger] sent.contains(p) implies packet_ok(c, p) by {}
         },
         Step::ServeGetProviders { .. } => {

@@ -316,6 +316,26 @@ pub broadcast proof fn axiom_honest_key(k: Key<PeerId>)
     ensures #[trigger] honest_key(k) <==> k.spec_bytes() == kb_of(peer_bytes(k.spec_preimage())),
 { admit(); }
 
+/// [port, K3, KG23] The bytes an application's key stands for: the bytes it is hashed from and converted to.
+pub uninterp spec fn app_key_bytes<K>(k: K) -> Seq<u8>;
+
+/// [port, K3, T9-call, KG23] `key.clone().into()` into a `Key<K>`: trusted to hash the key's bytes (the application's
+/// key type converts to its hashed key and to its bytes consistently, as `PeerId` and `record::Key` do).
+#[verifier::external_body]
+pub fn into_kbucket_key_k3<K: Clone + Into<Key<K>>>(k: &K) -> (r: Key<K>)
+    ensures r.spec_bytes() == kb_of(app_key_bytes(*k)),
+{
+    k.clone().into()
+}
+
+/// [port, K3, T9-call, KG23] `key.into()` into a `Vec<u8>`: the key's bytes.
+#[verifier::external_body]
+pub fn into_vec_k3<K: Into<Vec<u8>>>(k: K) -> (r: Vec<u8>)
+    ensures r@ == app_key_bytes(k),
+{
+    k.into()
+}
+
 /// [port, K3] The hashed bytes a target converts into (`Into<KeyBytes>`).
 pub uninterp spec fn into_kb<T>(t: T) -> KeyBytes;
 

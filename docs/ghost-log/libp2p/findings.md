@@ -129,6 +129,9 @@ mean the defect is absent.
 - **Private fix / observed result:** ceil finite TTLs to seconds and saturate at `u32::MAX`.
   The subsecond witness produces `ttl=1 finite=true`; the large witness produces `4294967295`.
   Only an unbounded lifetime encodes zero.
+- **Verifier confirmation (K3):** the refinement proof of `Behaviour::poll` fails on `SendRequest`'s encoding
+  clause "a record with a deadline is sent with a lifetime" for a record with under a second left
+  ([failure-log](failure-log.md) #23); gate KG25.
 - **Prior public context:** [merged #1492](https://github.com/libp2p/rust-libp2p/pull/1492) fixed a
   different overflow in distance-based right shifting. TTL is a Rust-specific wire extension
   introduced by [#1189](https://github.com/libp2p/rust-libp2p/pull/1189); this finding concerns its
@@ -498,6 +501,24 @@ obligation first and the witness second, in the order they happened.
   the code does not keep, observable only with a non-default factor.
 - **Prior record.** Not checked yet.
 - **How it was found.** Through verification (the verifier confirms it; user's criterion, 2026-10-06).
+
+### KAD-15 — A publication keeps announcing the node after `stop_providing`
+
+- **Source:** `behaviour.rs::stop_providing` and the publication query `start_providing` starts
+  (`QueryInfo::AddProvider`, its second phase sent from `poll`).
+- **The obligation (K3-6d), verifier first.** Each ADD_PROVIDER the behaviour hands out must be one the spec
+  allows: `SendAddProvider` requires the node to provide the key, and `theorem_provider_intent` states that
+  after `StopProviding(key)` and until a new `StartProviding(key)` the node sends no ADD_PROVIDER for it. The
+  obligation fails on exactly that conjunct ([failure-log](failure-log.md) #24,
+  [evidence/k3-6-f24-f25-raw.txt](evidence/k3-6-f24-f25-raw.txt)). Under the gate KG26 (no publication of the
+  key runs when the application stops providing it) it verifies.
+- **Failure.** `stop_providing(key)` removes the own provider record but leaves the running publication of
+  `key` in the pool; once its lookup ends, it announces the node as a provider to the closest peers. KAD-04's
+  failure B is the same effect through the maintenance job's snapshot; this is the publication's own query.
+- **Weight.** Minor: the peers receive a provider record the node no longer backs, until it expires.
+- **Prior record.** Not checked yet. A witness is not written yet.
+- **How it was found.** Through verification (user's criterion, 2026-10-06; classification by the user,
+  2026-10-07).
 
 [kad-job-interval-witness]: ../../../scripts/bench/libp2p-kad/job_interval/main.rs
 [kad-remote-ttl-witness]: ../../../scripts/bench/libp2p-kad/remote_ttl/main.rs

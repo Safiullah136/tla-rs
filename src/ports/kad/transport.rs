@@ -65,4 +65,88 @@ pub proof fn axiom_handled_after(pkt: spec::Packet, now: Instant)
     admit();
 }
 
+/// [K3-6d, KG20] The clock reading at which the handler encodes the request the behaviour issued as number `seq`
+/// (`record_to_proto` reads the clock for a published record's lifetime).
+pub uninterp spec fn encoded_at(seq: nat) -> nat;
+
+/// Trusted (KG3, KG20): the handler encodes a request no earlier than the poll that handed it over.
+pub proof fn axiom_encoded_after(seq: nat, now: Instant)
+    ensures time_of(now) <= encoded_at(seq),
+{ admit(); }
+
+/// [K3-6d] The lifetime `record_to_proto` writes for a record with deadline `expires`, encoded at reading `t`, as the
+/// spec's relative lifetime in ticks: none for a record that does not expire; the whole seconds left, where zero
+/// means "does not expire" on the wire; one second for a record already due.
+pub open spec fn proto_ttl(expires: Option<Instant>, t: nat) -> Option<nat> {
+    match expires {
+        None => None,
+        Some(e) => if time_of(e) > t {
+                let secs = ((time_of(e) - t) as nat / crate::ports::kad::view::ticks_per_sec()) % 0x1_0000_0000;
+                if secs == 0 { None } else { Some(secs * crate::ports::kad::view::ticks_per_sec()) }
+            } else { Some(crate::ports::kad::view::ticks_per_sec()) },
+    }
+}
+
+/// [K3-6d, KG20] What a request the behaviour hands to the handler says on the wire: its body, a published record
+/// encoded at reading `t` (`origin`, `hops`: the record's ghost provenance). `None` for messages that are no request.
+pub open spec fn request_body(ev: crate::ports::kad::handler::HandlerIn, t: nat, origin: Option<nat>, hops: nat) -> Option<spec::Body> {
+    match ev {
+        crate::ports::kad::handler::HandlerIn::FindNodeReq { key, .. } =>
+            Some(spec::Body::FindNode { key: crate::ports::kad::view::key_of(key@) }),
+        crate::ports::kad::handler::HandlerIn::GetRecord { key, .. } => Some(spec::Body::GetValue { key: key_view(key) }),
+        crate::ports::kad::handler::HandlerIn::GetProvidersReq { key, .. } => Some(spec::Body::GetProviders { key: key_view(key) }),
+        crate::ports::kad::handler::HandlerIn::PutRecord { record, .. } => Some(spec::Body::PutValue { record: spec::WireRecord {
+            key: key_view(record.key), value: value_of(record.value@),
+            publisher: match record.publisher { Some(p) => peer_rank(p), None => anon_rank() },
+            ttl: proto_ttl(record.expires, t), origin, hops } }),
+        crate::ports::kad::handler::HandlerIn::AddProvider { key, provider, .. } => Some(spec::Body::AddProvider {
+            key: key_view(key), provider: peer_rank(provider.node_id), addrs: addrs_view(provider.multiaddrs@) }),
+        _ => None,
+    }
+}
+
+/// [K3-6d] The lifetime `record_to_proto` writes is no longer than the time left at a reading `t` no later than the
+/// encoding (when the record expires and the lifetime is written).
+pub proof fn lemma_proto_ttl_le(expires: Option<Instant>, t: nat, t_enc: nat)
+    requires t <= t_enc,
+    ensures match (deadline_view(expires), proto_ttl(expires, t_enc)) {
+        (Some(e), Some(d)) => e > t ==> d <= (e - t) + crate::ports::kad::view::ticks_per_sec(),
+        _ => true,
+    },
+{
+    let tps = crate::ports::kad::view::ticks_per_sec();
+    if let Some(i) = expires {
+        let e = time_of(i);
+        if e > t_enc && tps > 0 {
+            let diff = (e - t_enc) as nat;
+            let q = diff / tps;
+            let secs = q % 0x1_0000_0000;
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(diff as int, tps as int);
+            assert(secs <= q) by {
+                vstd::arithmetic::div_mod::lemma_fundamental_div_mod(q as int, 0x1_0000_0000);
+                vstd::arithmetic::div_mod::lemma_mod_pos_bound(q as int, 0x1_0000_0000);
+                assert(q as int / 0x1_0000_0000 >= 0) by { vstd::arithmetic::div_mod::lemma_div_pos_is_pos(q as int, 0x1_0000_0000); }
+                assert(0x1_0000_0000 * (q as int / 0x1_0000_0000) >= 0) by(nonlinear_arith)
+                    requires q as int / 0x1_0000_0000 >= 0 {}
+            }
+            vstd::arithmetic::mul::lemma_mul_inequality(secs as int, q as int, tps as int);
+            assert(secs * tps <= q * tps);
+            assert(q * tps <= diff) by(nonlinear_arith) requires diff == tps * q + diff % tps, diff % tps >= 0 {}
+        }
+    }
+}
+
+/// Trusted (KG25, KAD-05; failure-log #23): a published record whose deadline is still ahead when the handler encodes
+/// it is encoded with a lifetime: it has at least a second left (the whole seconds do not round to zero, which the wire
+/// reads as "does not expire"), and its whole seconds are not a multiple of 2^32. A timing assumption the code does
+/// not ensure.
+pub proof fn axiom_encoded_with_lifetime(expires: Option<Instant>, t_enc: nat)
+    ensures (expires matches Some(e) && time_of(e) > t_enc) ==> proto_ttl(expires, t_enc) is Some,
+{ admit(); }
+
+/// [K3-6d] The addresses an ADD_PROVIDER request announces.
+pub open spec fn announced_addrs(ev: crate::ports::kad::handler::HandlerIn) -> Set<spec::Addr> {
+    match ev { crate::ports::kad::handler::HandlerIn::AddProvider { provider, .. } => addrs_view(provider.multiaddrs@), _ => Set::empty() }
+}
+
 } // verus!

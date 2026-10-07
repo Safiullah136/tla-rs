@@ -182,6 +182,21 @@ pub fn cow_peer_owned<'a>(c: std::borrow::Cow<'a, crate::ports::kad::shims::libp
     c.into_owned()
 }
 
+/// [K3] `q.is_empty()` on a `VecDeque` (vstd does not specify it; a global `assume_specification` is avoided, see
+/// `cow_rec`); the call sites use this forward (T9-call).
+#[verifier::external_body]
+pub fn vec_deque_is_empty<T>(q: &std::collections::VecDeque<T>) -> (r: bool)
+    ensures r == (q@.len() == 0),
+{
+    q.is_empty()
+}
+
+/// [K3] `cx.waker().clone()`: the task's waker; the call sites use this forward (T9-call).
+#[verifier::external_body]
+pub fn waker_k3(cx: &std::task::Context<'_>) -> std::task::Waker {
+    cx.waker().clone()
+}
+
 /// `u64::checked_shr`: `None` exactly when the shift is 64 or more; a right shift never grows the value.
 pub assume_specification[ u64::checked_shr ](x: u64, rhs: u32) -> (r: Option<u64>)
     ensures r is Some <==> rhs < 64, r matches Some(v) ==> v <= x;

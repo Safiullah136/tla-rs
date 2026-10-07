@@ -240,6 +240,30 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         &&& forall|j: int| 0 <= j < 256 ==> #[trigger] kbucket::bucket_maint(self.kbuckets.bucket_at(j), new.kbuckets.bucket_at(j))
     }
 
+    /// [port, K3, KG26] A publication of key `kv` (a provider publication's lookup or announcement) is in the pool.
+    pub closed spec fn publishing(&self, kv: spec::Key) -> bool {
+        exists|q: QueryId| #[trigger] self.queries.pool().contains_key(q) && match self.queries.pool()[q].spec_info() {
+            QueryInfo::AddProvider { key, .. } => crate::ports::kad::view::key_view(key) == kv,
+            _ => false,
+        }
+    }
+
+    /// [port, K3] A provider publication of the pool is for a key the node view provides (KG26).
+    proof fn lemma_provided_of(&self, q: QueryId)
+        requires self.inv(), self.queries.pool().contains_key(q),
+        ensures match self.queries.pool()[q].spec_info() { QueryInfo::AddProvider { key, .. } =>
+            self.node_view().provided.contains_key(crate::ports::kad::view::key_view(key)), _ => true },
+    {
+        reveal(providing_ok);
+        if let QueryInfo::AddProvider { key, .. } = self.queries.pool()[q].spec_info() {
+            let kv = crate::ports::kad::view::key_view(key);
+            let id = self.gid();
+            let pv = self.store.providers_view();
+            assert(pv.contains_key((kv, id)));
+            assert(pv.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).contains((kv, id)));
+        }
+    }
+
     /// [port, K3] The application's walks keep the invariant: the next entry point that touches the table logs them.
     pub proof fn lemma_walked_inv(&self, new: &Self)
         requires self.inv(), self.walked(new),
@@ -266,6 +290,12 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         // `kbucket`): the next entry point that touches the table logs it first (`catch_up`)
         &&& live_ok(self.gtab@, self.kbuckets)
         &&& own_ok(self.store.providers_view(), self.gid())
+        // KG24: no periodic jobs (until K3-7); KG22: no automatic bootstrap (until K7)
+        &&& self.add_provider_job is None && self.put_record_job is None
+        &&& self.bootstrap_status.disabled()
+        &&& announce_ok(self.queries, self.local_peer_id)
+        &&& providing_ok(self.queries, self.store.providers_view(), self.gid())
+        &&& self.gcfg@.granularity == crate::ports::kad::view::ticks_per_sec() // the model's clock (`with_config`)
     }
 }
 
@@ -321,6 +351,8 @@ pub(crate) open spec fn pq_ok(pq: Query, mq: spec::Query) -> bool {
     &&& (pq.spec_info() matches QueryInfo::GetClosestPeers { num_results, .. } ==> mq.kind == (spec::QueryKind::FindNode {
             key: crate::ports::kad::view::key_of_kb(pq.spec_target()), count: num_results.get() as nat })
             && pq.looks_up() && pq.spec_num_results() == num_results.get() as nat)
+    &&& (pq.spec_info() matches QueryInfo::GetClosestPeers { key, .. }
+            ==> crate::ports::kad::view::key_of(key@) == crate::ports::kad::view::key_of_kb(pq.spec_target()))
     &&& match pq.spec_info() {
             QueryInfo::PutRecord { record, quorum, .. } => mq.required == quorum.get() as nat
                 && (mq.kind matches spec::QueryKind::Put { record: r, .. }
@@ -345,6 +377,93 @@ pub(crate) open spec fn pq_ok(pq: Query, mq: spec::Query) -> bool {
     &&& (pq.spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::GetClosestPeers, .. }
             ==> pq.looks_up() && (mq.kind matches spec::QueryKind::Put { targets: None, .. }))
     &&& (pq.spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { .. }, .. } ==> !pq.looks_up())
+    &&& (pq.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. } ==> !pq.looks_up())
+    // the keys of the infos are the spec queries'
+    &&& (pq.spec_info() matches QueryInfo::GetRecord { key, .. } ==> mq.kind == (spec::QueryKind::Get { key: crate::ports::kad::view::key_view(key) }))
+    &&& (pq.spec_info() matches QueryInfo::GetProviders { key, .. }
+            ==> mq.kind == (spec::QueryKind::GetProviders { key: crate::ports::kad::view::key_view(key) }))
+    &&& (pq.spec_info() matches QueryInfo::AddProvider { key, .. }
+            ==> (mq.kind matches spec::QueryKind::FindNode { key: k, .. } && k == crate::ports::kad::view::key_view(key)))
+}
+
+/// [port, K3] Every provider announcement in the pool names the node itself (`query_finished` takes the local peer
+/// as the provider). Opaque.
+#[verifier::opaque]
+pub(crate) open spec fn announce_ok(pool: QueryPool, me: PeerId) -> bool {
+    forall|q: QueryId| #[trigger] pool.pool().contains_key(q) ==> match pool.pool()[q].spec_info() {
+        QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { provider_id, .. }, .. } => provider_id == me,
+        _ => true,
+    }
+}
+
+/// [port, K3, KG26] Every provider publication in the pool is for a key the node still provides (its own provider
+/// record is stored): the application stops providing a key only once its publication has ended
+/// (`stop_providing`'s precondition; failure-log #24). Opaque.
+#[verifier::opaque]
+pub(crate) open spec fn providing_ok(pool: QueryPool, pv: Map<(spec::Key, spec::PeerId), ProviderRecord>, id: spec::PeerId) -> bool {
+    forall|q: QueryId| #[trigger] pool.pool().contains_key(q) ==> match pool.pool()[q].spec_info() {
+        QueryInfo::AddProvider { key, .. } => pv.contains_key((crate::ports::kad::view::key_view(key), id)),
+        _ => true,
+    }
+}
+
+/// [port, K3] `providing_ok` carried over to a pool whose queries keep their infos, or are new and backed.
+pub(crate) proof fn lemma_providing_pool(p0: QueryPool, p1: QueryPool, pv: Map<(spec::Key, spec::PeerId), ProviderRecord>,
+    id: spec::PeerId)
+    requires
+        providing_ok(p0, pv, id),
+        forall|q: QueryId| #[trigger] p1.pool().contains_key(q) ==> (p0.pool().contains_key(q) && p1.pool()[q].spec_info() == p0.pool()[q].spec_info())
+            || match p1.pool()[q].spec_info() {
+                QueryInfo::AddProvider { key, .. } => pv.contains_key((crate::ports::kad::view::key_view(key), id)),
+                _ => true,
+            },
+    ensures providing_ok(p1, pv, id),
+{
+    reveal(providing_ok);
+    assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies match p1.pool()[q].spec_info() {
+        QueryInfo::AddProvider { key, .. } => pv.contains_key((crate::ports::kad::view::key_view(key), id)),
+        _ => true,
+    } by {
+        if p0.pool().contains_key(q) && p1.pool()[q].spec_info() == p0.pool()[q].spec_info() { assert(p0.pool().contains_key(q)); }
+    }
+}
+
+/// [port, K3] `providing_ok` carried over to provider records that keep every own record a publication needs.
+pub(crate) proof fn lemma_providing_store(pool: QueryPool, pv0: Map<(spec::Key, spec::PeerId), ProviderRecord>,
+    pv1: Map<(spec::Key, spec::PeerId), ProviderRecord>, id: spec::PeerId)
+    requires
+        providing_ok(pool, pv0, id),
+        forall|q: QueryId| #[trigger] pool.pool().contains_key(q) ==> match pool.pool()[q].spec_info() {
+            QueryInfo::AddProvider { key, .. } => pv0.contains_key((crate::ports::kad::view::key_view(key), id))
+                ==> pv1.contains_key((crate::ports::kad::view::key_view(key), id)),
+            _ => true,
+        },
+    ensures providing_ok(pool, pv1, id),
+{
+    reveal(providing_ok);
+}
+
+/// [port, K3] `announce_ok` carried over to a pool whose queries keep their infos, or are new and announce nothing
+/// else than the node.
+pub(crate) proof fn lemma_announce_frame(p0: QueryPool, p1: QueryPool, me: PeerId)
+    requires
+        announce_ok(p0, me),
+        forall|q: QueryId| #[trigger] p1.pool().contains_key(q) ==> (p0.pool().contains_key(q) && p1.pool()[q].spec_info() == p0.pool()[q].spec_info())
+            || match p1.pool()[q].spec_info() {
+                QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { provider_id, .. }, .. } => provider_id == me,
+                _ => true,
+            },
+    ensures announce_ok(p1, me),
+{
+    reveal(announce_ok);
+    assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies match p1.pool()[q].spec_info() {
+        QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { provider_id, .. }, .. } => provider_id == me,
+        _ => true,
+    } by {
+        if p0.pool().contains_key(q) && p1.pool()[q].spec_info() == p0.pool()[q].spec_info() {
+            assert(p0.pool().contains_key(q));
+        }
+    }
 }
 
 /// [port, K3] The spec's queries: the pool's, and the ghost record of those the pool has removed.
@@ -468,6 +587,319 @@ pub(crate) proof fn lemma_put_targets(q: Query, mq: spec::Query, mq2: spec::Quer
     }
 }
 
+/// [port, K3] The pool after `QueryPool::poll` advanced every query (`Waiting(None)`, `Idle`): the invariant holds and
+/// the spec's queries differ by timed-out candidates only.
+pub(crate) proof fn lemma_pool_advanced(p0: QueryPool, p1: QueryPool, meta: Map<spec::QueryId, spec::Query>, c: spec::Config)
+    requires
+        query_inv(p0, meta, c),
+        p1.wf(), p1.spec_config() == p0.spec_config(), p1.spec_next_id() == p0.spec_next_id(),
+        p1.pool().dom() == p0.pool().dom(),
+        forall|id: QueryId| #[trigger] p0.pool().contains_key(id) ==> crate::ports::kad::query::advanced(p0.pool()[id], p1.pool()[id]),
+    ensures
+        query_inv(p1, meta, c),
+        crate::ports::kad::query_log::queries_timed_out(queries_view(p0, meta), queries_view(p1, meta)),
+{
+    reveal(query_inv);
+    p0.lemma_wf_ids();
+    p1.lemma_wf_ids();
+    assert forall|m: spec::QueryId| #[trigger] p1.at(m) == (match p0.at(m) { Some(pq) => Some(p1.pool()[pq.spec_id()]), None => None })
+        && (p0.at(m) matches Some(pq) ==> p0.pool().contains_key(pq.spec_id()) && pq == p0.pool()[pq.spec_id()]) by {
+        if exists|id: QueryId| #[trigger] p0.pool().contains_key(id) && id.idx() == m {
+            let id = choose|id: QueryId| #[trigger] p0.pool().contains_key(id) && id.idx() == m;
+            p0.lemma_at(id);
+            p1.lemma_at(id);
+        } else {
+            p0.lemma_at_none(m);
+            p1.lemma_at_none(m);
+        }
+    }
+    assert(query_inv(p1, meta, c));
+    let v0 = queries_view(p0, meta);
+    let v1 = queries_view(p1, meta);
+    assert(v1.dom() =~= v0.dom());
+    assert forall|m: spec::QueryId| #[trigger] v1.contains_key(m) implies v1[m] == (spec::Query { cands: v1[m].cands, ..v0[m] })
+        && crate::ports::kad::query_log::timed_out(v0[m].cands, v1[m].cands) && (v1[m] != v0[m] ==> v0[m].active) by {
+        if let Some(pq0) = p0.at(m) {
+            let pq1 = p1.pool()[pq0.spec_id()];
+            if !pq0.looks_up() {
+                assert(v1[m] == v0[m]);
+            }
+        }
+    }
+}
+
+/// [port, K3] The pool after `QueryPool::poll` removed query `q` (`Finished`, `Timeout`) and advanced the others: with
+/// `q`'s view frozen in its ghost record, the invariant holds, the spec's queries differ by timed-out candidates
+/// only, and `q` reads as its ghost record.
+pub(crate) proof fn lemma_pool_removed(p0: QueryPool, p1: QueryPool, q: Query, meta: Map<spec::QueryId, spec::Query>,
+    c: spec::Config)
+    requires
+        query_inv(p0, meta, c),
+        p1.wf(), p1.spec_config() == p0.spec_config(), p1.spec_next_id() == p0.spec_next_id(),
+        p0.pool().contains_key(q.spec_id()), p1.pool().dom() == p0.pool().dom().remove(q.spec_id()),
+        forall|id: QueryId| #[trigger] p1.pool().contains_key(id) ==> crate::ports::kad::query::advanced(p0.pool()[id], p1.pool()[id]),
+        crate::ports::kad::query::stepped(p0.pool()[q.spec_id()], q),
+        q.spec_finished() || crate::ports::kad::query::advanced(p0.pool()[q.spec_id()], q),
+    ensures ({
+        let m = q.spec_id().idx();
+        let meta2 = meta.insert(m, query_view(q, meta[m]));
+        &&& query_inv(p1, meta2, c)
+        &&& crate::ports::kad::query_log::queries_timed_out(queries_view(p0, meta), queries_view(p1, meta2))
+        &&& p1.at(m) is None && meta.contains_key(m) && pq_ok(q, meta2[m]) && query_view(q, meta2[m]) == meta2[m]
+        &&& (q.looks_up() && !(q.spec_info() is GetClosestPeers) ==> q.spec_num_results() == c.replication)
+        &&& (q.spec_info() is GetClosestPeers ==> !p0.pool()[q.spec_id()].spec_finished())
+    }),
+{
+    reveal(query_inv);
+    let rid = q.spec_id();
+    let m = rid.idx();
+    let meta2 = meta.insert(m, query_view(q, meta[m]));
+    p0.lemma_wf_ids();
+    p1.lemma_wf_ids();
+    p0.lemma_at(rid);
+    p1.lemma_at(rid);
+    assert forall|m2: spec::QueryId| m2 != m implies #[trigger] p1.at(m2) == (match p0.at(m2) { Some(pq) => Some(p1.pool()[pq.spec_id()]), None => None })
+        && (p0.at(m2) matches Some(pq) ==> p0.pool().contains_key(pq.spec_id()) && pq == p0.pool()[pq.spec_id()] && pq.spec_id() != rid) by {
+        if exists|id: QueryId| #[trigger] p0.pool().contains_key(id) && id.idx() == m2 {
+            let id = choose|id: QueryId| #[trigger] p0.pool().contains_key(id) && id.idx() == m2;
+            p0.lemma_at(id);
+            p1.lemma_at(id);
+        } else {
+            p0.lemma_at_none(m2);
+            assert forall|id: QueryId| #[trigger] p1.pool().contains_key(id) implies id.idx() != m2 by {}
+            p1.lemma_at_none(m2);
+        }
+    }
+    assert(p1.at(m) is None);
+    assert(query_inv(p1, meta2, c));
+    let v0 = queries_view(p0, meta);
+    let v1 = queries_view(p1, meta2);
+    assert(v1.dom() =~= v0.dom());
+    assert forall|m2: spec::QueryId| #[trigger] v1.contains_key(m2) implies v1[m2] == (spec::Query { cands: v1[m2].cands, ..v0[m2] })
+        && crate::ports::kad::query_log::timed_out(v0[m2].cands, v1[m2].cands) && (v1[m2] != v0[m2] ==> v0[m2].active) by {
+        if m2 == m {
+            if !q.looks_up() { assert(v1[m2] == v0[m2]); }
+        } else if let Some(pq0) = p0.at(m2) {
+            if !pq0.looks_up() { assert(v1[m2] == v0[m2]); }
+        }
+    }
+}
+
+/// [port, K3] The spec's queries just before `SendRequest` contacts `peer` for query `m`: the pool's view, with the
+/// contacted lookup candidate not contacted yet.
+pub(crate) open spec fn before_contact(v1: Map<spec::QueryId, spec::Query>, m: spec::QueryId, peer: spec::PeerId, lookup: bool)
+    -> Map<spec::QueryId, spec::Query>
+{
+    if lookup { v1.insert(m, spec::Query { cands: v1[m].cands.insert(peer, spec::Cand::NotContacted), ..v1[m] }) } else { v1 }
+}
+
+/// [port, K3] The pool after `QueryPool::poll` handed out query `qid` (now `p1`'s, reading as `qv`) to contact `peer` and
+/// advanced the others: the invariant holds; before the contact, the spec's queries differ by timed-out candidates
+/// only; the contact gives the pool's view.
+pub(crate) proof fn lemma_pool_contacted(p0: QueryPool, p1: QueryPool, qid: QueryId, qv: Query, peer: PeerId,
+    meta: Map<spec::QueryId, spec::Query>, c: spec::Config)
+    requires
+        query_inv(p0, meta, c),
+        p1.wf(), p1.spec_config() == p0.spec_config(), p1.spec_next_id() == p0.spec_next_id(),
+        p1.pool().dom() == p0.pool().dom(), p0.pool().contains_key(qid),
+        forall|id: QueryId| #[trigger] p0.pool().contains_key(id) && id != qid
+            ==> crate::ports::kad::query::advanced(p0.pool()[id], p1.pool()[id]),
+        crate::ports::kad::query::contacted(p0.pool()[qid], qv, peer),
+        p1.pool()[qid].wf(), p1.pool()[qid].keeps(&qv), p1.pool()[qid].cands() == qv.cands(),
+        p1.pool()[qid].spec_finished() == qv.spec_finished()
+            || (qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
+    ensures ({
+        let m = qid.idx();
+        let v1 = queries_view(p1, meta);
+        let q2 = before_contact(v1, m, peer_rank(peer), qv.looks_up());
+        &&& query_inv(p1, meta, c)
+        &&& crate::ports::kad::query_log::queries_timed_out(queries_view(p0, meta), q2)
+        &&& meta.contains_key(m) && p1.at(m) == Some(p1.pool()[qid]) && pq_ok(qv, meta[m])
+        &&& qv.looks_up() ==> q2[m].cands.contains_key(peer_rank(peer)) && q2[m].cands[peer_rank(peer)] == spec::Cand::NotContacted
+            && v1 == q2.insert(m, crate::protocol::Kademlia::lookup_defs::contact(q2[m], peer_rank(peer)))
+        &&& !qv.looks_up() ==> v1 == q2
+        &&& q2.contains_key(m) && q2[m].kind == meta[m].kind && q2[m].step == meta[m].step && q2[m].active == meta[m].active
+        &&& publishes_among_closest(p0.pool()[qid], meta[m], c) && q2[m].cands == meta[m].cands || qv.looks_up()
+    }),
+{
+    reveal(query_inv);
+    p0.lemma_wf_ids();
+    p1.lemma_wf_ids();
+    let m = qid.idx();
+    let rank = peer_rank(peer);
+    p0.lemma_at(qid);
+    p1.lemma_at(qid);
+    assert forall|m2: spec::QueryId| #[trigger] p1.at(m2) == (match p0.at(m2) { Some(pq) => Some(p1.pool()[pq.spec_id()]), None => None })
+        && (p0.at(m2) matches Some(pq) ==> p0.pool().contains_key(pq.spec_id()) && pq == p0.pool()[pq.spec_id()]) by {
+        if exists|id: QueryId| #[trigger] p0.pool().contains_key(id) && id.idx() == m2 {
+            let id = choose|id: QueryId| #[trigger] p0.pool().contains_key(id) && id.idx() == m2;
+            p0.lemma_at(id);
+            p1.lemma_at(id);
+        } else {
+            p0.lemma_at_none(m2);
+            p1.lemma_at_none(m2);
+        }
+    }
+    assert(query_inv(p1, meta, c));
+    let v0 = queries_view(p0, meta);
+    let v1 = queries_view(p1, meta);
+    let q2 = before_contact(v1, m, rank, qv.looks_up());
+    assert(q2.dom() =~= v0.dom());
+    let pq0 = p0.pool()[qid];
+    let pq1 = p1.pool()[qid];
+    assert(p0.at(m) == Some(pq0) && p1.at(m) == Some(pq1));
+    assert(v0[m] == query_view(pq0, meta[m]) && v1[m] == query_view(pq1, meta[m]));
+    assert(pq1.spec_info() == pq0.spec_info() && pq1.looks_up() == pq0.looks_up() && qv.looks_up() == pq0.looks_up());
+    assert forall|m2: spec::QueryId| #[trigger] q2.contains_key(m2) implies q2[m2] == (spec::Query { cands: q2[m2].cands, ..v0[m2] })
+        && crate::ports::kad::query_log::timed_out(v0[m2].cands, q2[m2].cands) && (q2[m2] != v0[m2] ==> v0[m2].active) by {
+        if m2 == m {
+            if !qv.looks_up() { assert(q2[m2] == v0[m2]); }
+            else {
+                assert(q2[m].cands.dom() =~= v0[m].cands.dom());
+                assert forall|x: spec::PeerId| #[trigger] q2[m].cands.contains_key(x) implies q2[m].cands[x] == v0[m].cands[x]
+                    || (v0[m].cands[x] == spec::Cand::Waiting && q2[m].cands[x] == spec::Cand::Unresponsive) by {
+                    if x == rank { assert(q2[m].cands[x] == spec::Cand::NotContacted); }
+                    else { assert(q2[m].cands[x] == pq1.cands()[x]); }
+                }
+                assert(q2[m] == (spec::Query { cands: q2[m].cands, ..v0[m] }));
+                assert(pq_ok(pq0, meta[m]));
+                assert(v0[m].active);
+            }
+        } else if let Some(pqa) = p0.at(m2) {
+            p0.lemma_at_idx(m2);
+            assert(pqa.spec_id().idx() == m2);
+            assert(pqa.spec_id() != qid);
+            assert(q2[m2] == v1[m2]);
+            if !pqa.looks_up() { assert(q2[m2] == v0[m2]); }
+        } else {
+            assert(q2[m2] == v1[m2]);
+        }
+    }
+    if qv.looks_up() {
+        assert(v1 =~= q2.insert(m, crate::protocol::Kademlia::lookup_defs::contact(q2[m], rank))) by {
+            assert(v1[m].cands =~= q2[m].cands.insert(rank, spec::Cand::Waiting));
+        }
+    }
+}
+
+/// [port, K3] The request the behaviour hands out for query `m` to `peer` is one the spec allows (`SendRequest`), and says
+/// on the wire what the spec sends.
+pub(crate) proof fn lemma_request_ok(c: spec::Config, t: nat, s1: snode::Node, m: spec::QueryId, peer: PeerId, qv: Query,
+    mq: spec::Query, qid: QueryId, ev: HandlerIn, t_enc: nat, ttl: Option<nat>, pq0: Query)
+    requires
+        s1.queries.contains_key(m), s1.queries[m].kind == mq.kind, s1.queries[m].active == mq.active,
+        s1.queries[m].step == mq.step,
+        pq_ok(qv, mq), request_of(qv.spec_info(), qid, ev), qid.idx() == m,
+        !(qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
+        qv.looks_up() ==> s1.queries[m].cands.contains_key(peer_rank(peer))
+            && s1.queries[m].cands[peer_rank(peer)] == spec::Cand::NotContacted,
+        !qv.looks_up() ==> qv.members().contains(peer) && s1.queries[m].cands == mq.cands
+            && pq0.members() == qv.members() && publishes_among_closest(pq0, mq, c) && !pq0.looks_up(),
+        ttl == (if qv.looks_up() { None } else { match qv.spec_info() {
+            QueryInfo::PutRecord { record, .. } => crate::ports::kad::transport::proto_ttl(record.expires, t_enc), _ => None } }),
+        t <= t_enc, c.granularity == crate::ports::kad::view::ticks_per_sec(),
+    ensures ({
+        let (origin, hops) = match mq.kind { spec::QueryKind::Put { record, .. } =>
+            if spec::live(record.expires, t) { (record.origin, record.hops) } else { (Some(t), 0nat) }, _ => (None, 0nat) };
+        &&& snode::send_request_ok(c, t, s1, m, peer_rank(peer), ttl)
+        &&& crate::ports::kad::transport::request_body(ev, t_enc, origin, hops) == Some(snode::request_for(s1, m, peer_rank(peer), ttl, c, t).1)
+    }),
+{
+    let rank = peer_rank(peer);
+    if !qv.looks_up() {
+        if let spec::QueryKind::Put { record, targets } = mq.kind {
+            if let QueryInfo::PutRecord { record: cr, .. } = qv.spec_info() {
+                crate::ports::kad::transport::lemma_proto_ttl_le(cr.expires, t, t_enc);
+                crate::ports::kad::transport::axiom_encoded_with_lifetime(cr.expires, t_enc); // KG25 (KAD-05)
+            }
+            assert(match targets { Some(tg) => tg.contains(rank), None => crate::protocol::Kademlia::lookup_defs::among_closest(
+                s1.queries[m].cands, c.replication, record.key, rank) }); // the peer is a target
+            assert(snode::publishes(c, record, ttl, t)); // a faithful encoding (a record past its deadline: failure-log #22)
+        }
+    }
+}
+
+/// [port, K3] The announcement the behaviour hands out for a provider publication is one the spec allows
+/// (`SendAddProvider`), and says on the wire what the spec sends.
+pub(crate) proof fn lemma_announce_ok(s1: snode::Node, kv: spec::Key, qv: Query, mq: spec::Query, qid: QueryId, ev: HandlerIn,
+    t_enc: nat, me: PeerId)
+    requires
+        pq_ok(qv, mq), request_of(qv.spec_info(), qid, ev),
+        qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { provider_id, .. }, .. },
+        match qv.spec_info() { QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { provider_id, .. }, key, .. } =>
+            provider_id == me && kv == crate::ports::kad::view::key_view(key), _ => true },
+        s1.id == peer_rank(me),
+        s1.provided.contains_key(kv), // KG26: the node still provides the key (failure-log #24)
+    ensures
+        crate::ports::kad::transport::request_body(ev, t_enc, None, 0) == Some(spec::Body::AddProvider { key: kv, provider: s1.id,
+            addrs: crate::ports::kad::transport::announced_addrs(ev) }),
+{
+    if let HandlerIn::AddProvider { key: k, provider: p, .. } = ev {
+        assert(crate::ports::kad::view::key_view(k) == kv); // the key
+        assert(peer_rank(p.node_id) == s1.id); // the provider is the node
+    }
+}
+
+/// [port, K3] The send `poll` logs after the timeouts (the log `l1`): `SendRequest`, or `SendAddProvider` for a provider
+/// publication's announcement; the log, the pending and issued requests and the next request number it leaves.
+pub(crate) proof fn lemma_send_step(c: spec::Config, id: spec::PeerId, l1: Seq<gl::Entry>, t: nat, m: spec::QueryId, peer: PeerId,
+    qv: Query, mq: spec::Query, qid: QueryId, ev: HandlerIn, now: Instant, pq0: Query, me: PeerId)
+    -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<nat, spec::Request>, nat))
+    requires
+        gl::log_inv(c, id, l1), gl::fully_closed(l1),
+        t == crate::ports::kad::view::time_of(now), c.granularity == crate::ports::kad::view::ticks_per_sec(),
+        id == peer_rank(me), qid.idx() == m, gl::replay(id, l1).id == id,
+        gl::replay(id, l1).queries.contains_key(m), gl::replay(id, l1).queries[m].kind == mq.kind,
+        gl::replay(id, l1).queries[m].active == mq.active, gl::replay(id, l1).queries[m].step == mq.step,
+        pq_ok(qv, mq), request_of(qv.spec_info(), qid, ev),
+        qv.looks_up() ==> gl::replay(id, l1).queries[m].cands.contains_key(peer_rank(peer))
+            && gl::replay(id, l1).queries[m].cands[peer_rank(peer)] == spec::Cand::NotContacted,
+        !qv.looks_up() ==> qv.members().contains(peer) && gl::replay(id, l1).queries[m].cands == mq.cands
+            && pq0.members() == qv.members() && publishes_among_closest(pq0, mq, c) && !pq0.looks_up(),
+        match qv.spec_info() { QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { provider_id, .. }, .. } => provider_id == me,
+            _ => true },
+        match qv.spec_info() { QueryInfo::AddProvider { key, .. } =>
+            gl::replay(id, l1).provided.contains_key(crate::ports::kad::view::key_view(key)), _ => true },
+    ensures ({
+        let s1 = gl::replay(id, l1);
+        &&& gl::log_inv(c, id, r.0) && gl::fully_closed(r.0)
+        &&& gl::replay(id, r.0) == (snode::Node {
+                queries: if qv.looks_up() { s1.queries.insert(m, crate::protocol::Kademlia::lookup_defs::contact(s1.queries[m], peer_rank(peer))) }
+                    else { s1.queries },
+                pending: r.1, issued: r.2, next_seq: r.3, ..s1 })
+    }),
+{
+    let s1 = gl::replay(id, l1);
+    let rank = peer_rank(peer);
+    crate::ports::kad::transport::axiom_encoded_after(s1.next_seq, now);
+    let t_enc = crate::ports::kad::transport::encoded_at(s1.next_seq);
+    if qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. } {
+        let kv = match qv.spec_info() { QueryInfo::AddProvider { key, .. } => crate::ports::kad::view::key_view(key), _ => arbitrary() };
+        lemma_announce_ok(s1, kv, qv, mq, qid, ev, t_enc, me);
+        let addrs = crate::ports::kad::transport::announced_addrs(ev);
+        crate::ports::kad::query_log::lemma_send_add_provider_log(c, id, l1, rank, kv, addrs, t);
+        assert(!qv.looks_up());
+        (crate::ports::kad::query_log::send_add_provider_log(id, l1, rank, kv, addrs, t), s1.pending, s1.issued, s1.next_seq + 1)
+    } else {
+        let ttl: Option<nat> = if qv.looks_up() { None } else {
+            match qv.spec_info() { QueryInfo::PutRecord { record, .. } => crate::ports::kad::transport::proto_ttl(record.expires, t_enc), _ => None } };
+        lemma_request_ok(c, t, s1, m, peer, qv, mq, qid, ev, t_enc, ttl, pq0);
+        crate::ports::kad::query_log::lemma_send_request_log(c, id, l1, m, rank, ttl, t);
+        let s2 = crate::ports::kad::query_log::after_send(c, s1, m, rank, ttl, t);
+        assert(crate::protocol::Kademlia::lookup_defs::is_lookup(s1.queries[m]) == qv.looks_up());
+        (crate::ports::kad::query_log::send_request_log(c, id, l1, m, rank, ttl, t), s2.pending, s2.issued, s2.next_seq)
+    }
+}
+
+/// [port, K3] What `pq_ok` says of a query of the pool, read through its identifier.
+pub(crate) proof fn lemma_pool_pq_ok(pool: QueryPool, meta: Map<spec::QueryId, spec::Query>, c: spec::Config, id: QueryId)
+    requires query_inv(pool, meta, c), pool.pool().contains_key(id),
+    ensures meta.contains_key(id.idx()) && pq_ok(pool.pool()[id], meta[id.idx()]),
+{
+    reveal(query_inv);
+    pool.lemma_at(id);
+}
+
 /// [port, K3] A query filed again under its identifier (`continue_fixed` after a step's end): the invariant holds and
 /// the spec's queries are unchanged, the query reading as its ghost record.
 pub(crate) proof fn lemma_refile(pool: QueryPool, p0: QueryPool, id: QueryId, meta: Map<spec::QueryId, spec::Query>,
@@ -516,6 +948,28 @@ pub(crate) proof fn lemma_meta_update(pool: QueryPool, meta: Map<spec::QueryId, 
         assert(m2 != m);
     }
     assert(queries_view(pool, meta2) =~= queries_view(pool, meta).insert(m, nq));
+}
+
+/// [port, K3] The request `to_request` builds for a query with info `info` and identifier `query_id`.
+pub(crate) open spec fn request_of(info: QueryInfo, query_id: QueryId, r: HandlerIn) -> bool {
+    match info {
+        QueryInfo::GetClosestPeers { key, .. } => r matches HandlerIn::FindNodeReq { key: k, query_id: id }
+            && k@ == key@ && id == query_id,
+        QueryInfo::GetProviders { key, .. } => r matches HandlerIn::GetProvidersReq { key: k, query_id: id }
+            && k@ == key@ && id == query_id,
+        QueryInfo::AddProvider { key, phase: AddProviderPhase::GetClosestPeers, .. } =>
+            r matches HandlerIn::FindNodeReq { key: k, query_id: id } && k@ == key@ && id == query_id,
+        QueryInfo::AddProvider { key, phase: AddProviderPhase::AddProvider { provider_id, external_addresses, .. }, .. } =>
+            r matches HandlerIn::AddProvider { key: k, provider: p, query_id: id } && k@ == key@ && id == query_id
+            && p.node_id == provider_id && p.multiaddrs@ == external_addresses@,
+        QueryInfo::GetRecord { key, .. } => r matches HandlerIn::GetRecord { key: k, query_id: id }
+            && k@ == key@ && id == query_id,
+        QueryInfo::PutRecord { record, phase: PutRecordPhase::GetClosestPeers, .. } =>
+            r matches HandlerIn::FindNodeReq { key: k, query_id: id } && k@ == record.key@ && id == query_id,
+        QueryInfo::PutRecord { record, phase: PutRecordPhase::PutRecord { .. }, .. } =>
+            r matches HandlerIn::PutRecord { record: rr, query_id: id } && rr == record && id == query_id,
+        QueryInfo::Bootstrap { .. } => true,
+    }
 }
 
 /// [port, K3] The time of an action that reads no clock (§1): some time, unknown to the proof.
@@ -1005,6 +1459,14 @@ impl Config {
     /// [port, K3, KG18] The gate excludes disjoint query paths (roadmap K7).
     pub closed spec fn kg18(&self) -> bool { !self.query_config.disjoint_query_paths }
 
+    /// [port, K3, KG24, KG22] The gate runs no periodic jobs (record replication and publication, provider
+    /// publication: K3-7) and no automatic bootstrap (periodic or throttled: K7).
+    pub closed spec fn kg24(&self) -> bool {
+        &&& self.record_replication_interval is None && self.record_publication_interval is None
+        &&& self.provider_publication_interval is None
+        &&& self.periodic_bootstrap_interval is None && self.automatic_bootstrap_throttle is None
+    }
+
     /// [port, K3, KG16] The gate fixes the replication factor at `K_VALUE` (20): the closer-peers replies have
     /// `K_VALUE` entries whatever the configured factor, contrary to `find_closest_local_peers`' documentation
     /// (failure-log #13).
@@ -1316,6 +1778,7 @@ where
             config.kg13(), // [port, K3] gate: a local record TTL is configured (KG13, KAD-06)
             config.kg16(), // [port, K3] gate: the replication factor is `K_VALUE` (KG16, failure-log #13)
             config.kg18(), // [port, K3] gate: no disjoint query paths (KG18)
+            config.kg24(), // [port, K3] gate: no periodic jobs, no automatic bootstrap (KG24, KG22)
         ensures r.wf(), r.inv(),
     {
         let local_key = kbucket::Key::from(id);
@@ -1395,6 +1858,8 @@ where
             assert(table_inv(r.gtab@, r.gtouched@, r.gid(), r.gcfg@));
             reveal(query_inv);
             reveal(own_ok);
+            reveal(announce_ok);
+            reveal(providing_ok);
             assert forall|m: spec::QueryId| !(#[trigger] r.queries.at(m) is Some) by { r.queries.lemma_at_none(m); }
             assert(query_inv(r.queries, r.gqueries@, r.gcfg@));
         }
@@ -1500,6 +1965,10 @@ where
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
             own_ok(old(self).store.providers_view(), old(self).gid()),
+            announce_ok(old(self).queries, old(self).local_peer_id),
+            old(self).add_provider_job is None && old(self).put_record_job is None && old(self).bootstrap_status.disabled(),
+            old(self).gcfg@.granularity == crate::ports::kad::view::ticks_per_sec(),
+            providing_ok(old(self).queries, old(self).store.providers_view(), old(self).gid()),
             // the lookup and the entry's change
             i < 256,
             crate::ports::kad::table_log::maint(t0.bucket_view(i as int), mid, g, t0.spec_bucket_size()),
@@ -1555,6 +2024,10 @@ where
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
             own_ok(old(self).store.providers_view(), old(self).gid()),
+            announce_ok(old(self).queries, old(self).local_peer_id),
+            old(self).add_provider_job is None && old(self).put_record_job is None && old(self).bootstrap_status.disabled(),
+            old(self).gcfg@.granularity == crate::ports::kad::view::ticks_per_sec(),
+            providing_ok(old(self).queries, old(self).store.providers_view(), old(self).gid()),
             old(self).kbuckets.spec_local_key() == t0.spec_local_key(),
             old(self).kbuckets.spec_bucket_size() == t0.spec_bucket_size(),
             old(self).kbuckets.num_buckets() == t0.num_buckets(),
@@ -1596,6 +2069,12 @@ where
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
             own_ok(old(self).store.providers_view(), old(self).gid()),
+            announce_ok(p0, old(self).local_peer_id),
+            old(self).add_provider_job is None && old(self).put_record_job is None && old(self).bootstrap_status.disabled(),
+            old(self).gcfg@.granularity == crate::ports::kad::view::ticks_per_sec(),
+            providing_ok(p0, old(self).store.providers_view(), old(self).gid()),
+            match old(self).queries.pool()[r].spec_info() { QueryInfo::AddProvider { key, .. } =>
+                old(self).store.providers_view().contains_key((crate::ports::kad::view::key_view(key), old(self).gid())), _ => true },
             // the walk over the table
             old(self).kbuckets.spec_local_key() == t0.spec_local_key(),
             old(self).kbuckets.spec_bucket_size() == t0.spec_bucket_size(),
@@ -1618,6 +2097,7 @@ where
             old(self).queries.pool()[r].looks_up() || !(kind matches spec::QueryKind::Put { targets: None, .. }),
             old(self).queries.pool()[r].looks_up() && !(old(self).queries.pool()[r].spec_info() is GetClosestPeers)
                 ==> old(self).queries.pool()[r].spec_num_results() == old(self).gcfg@.replication,
+            !(old(self).queries.pool()[r].spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
             // the start's guard
             match kind {
                 spec::QueryKind::Put { record, targets } => spec::quorum_ok(old(self).gcfg@, targets, required)
@@ -1643,6 +2123,8 @@ where
         proof {
             reveal(table_inv);
             lemma_closest_log(c, id, log1, self.gtouched@, t0, self.kbuckets);
+            lemma_announce_frame(p0, self.queries, self.local_peer_id);
+            lemma_providing_pool(p0, self.queries, self.store.providers_view(), self.gid());
         }
         let ghost l2 = closest_log(id, log1, self.kbuckets);
         let ghost nt = closest_touched(id, log1, self.kbuckets);
@@ -1679,6 +2161,209 @@ where
             assert(self.node_view() == s4);
             crate::ports::kad::query_log::lemma_seeded_all(crate::ports::kad::query_log::fresh_query(kind, required), seeds, 0);
         }
+    }
+
+    /// [port, K3, I] Logs what `QueryPool::poll` did when it reported nothing (`Waiting(None)`, `Idle`) since the state
+    /// `b0`: each candidate it timed out, a `Timeout`. Ghost state only; restores the invariant.
+    fn log_advanced(&mut self, Ghost(b0): Ghost<Self>)
+        requires
+            b0.inv(),
+            *old(self) == (Behaviour { queries: old(self).queries, ..b0 }),
+            old(self).queries.wf(), old(self).queries.spec_config() == b0.queries.spec_config(),
+            old(self).queries.spec_next_id() == b0.queries.spec_next_id(),
+            old(self).queries.pool().dom() == b0.queries.pool().dom(),
+            forall|id: QueryId| #[trigger] b0.queries.pool().contains_key(id)
+                ==> crate::ports::kad::query::advanced(b0.queries.pool()[id], old(self).queries.pool()[id]),
+        ensures
+            self.inv(),
+            *self == (Behaviour { glog: self.glog, ..*old(self) }),
+    {
+        let ghost id = b0.gid();
+        let ghost c = b0.gcfg@;
+        let ghost log0 = b0.glog@;
+        let ghost q2 = queries_view(self.queries, self.gqueries@);
+        proof {
+            lemma_pool_advanced(b0.queries, self.queries, self.gqueries@, c);
+            lemma_announce_frame(b0.queries, self.queries, self.local_peer_id);
+            lemma_providing_pool(b0.queries, self.queries, self.store.providers_view(), id);
+            crate::ports::kad::query_log::lemma_timeouts(c, id, log0, q2, self.gnow@);
+        }
+        let ghost l = choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
+            && #[trigger] gl::replay(id, l) == (snode::Node { queries: q2, ..gl::replay(id, log0) });
+        self.glog = Ghost(l);
+    }
+
+    /// [port, K3, I] Logs what `QueryPool::poll` did when it removed query `q` (`Finished`, `Timeout`) since the state
+    /// `b0`: each candidate it timed out, a `Timeout`; `q`'s view is frozen in its ghost record, its end to be logged
+    /// by `query_finished` / `query_timeout`. Ghost state only; restores the invariant.
+    #[verifier::spinoff_prover] // [port, K3] a separate solver
+    fn log_removed(&mut self, Ghost(b0): Ghost<Self>, Ghost(q): Ghost<Query>)
+        requires
+            b0.inv(),
+            *old(self) == (Behaviour { queries: old(self).queries, ..b0 }),
+            old(self).queries.wf(), old(self).queries.spec_config() == b0.queries.spec_config(),
+            old(self).queries.spec_next_id() == b0.queries.spec_next_id(),
+            b0.queries.pool().contains_key(q.spec_id()),
+            old(self).queries.pool().dom() == b0.queries.pool().dom().remove(q.spec_id()),
+            forall|id: QueryId| #[trigger] old(self).queries.pool().contains_key(id)
+                ==> crate::ports::kad::query::advanced(b0.queries.pool()[id], old(self).queries.pool()[id]),
+            crate::ports::kad::query::stepped(b0.queries.pool()[q.spec_id()], q),
+            q.spec_finished() || crate::ports::kad::query::advanced(b0.queries.pool()[q.spec_id()], q),
+        ensures
+            self.inv(),
+            *self == (Behaviour { glog: self.glog, gqueries: self.gqueries, ..*old(self) }),
+            self.gqueries@.contains_key(q.spec_id().idx()), self.queries.at(q.spec_id().idx()) is None,
+            pq_ok(q, self.gqueries@[q.spec_id().idx()]),
+            query_view(q, self.gqueries@[q.spec_id().idx()]) == self.gqueries@[q.spec_id().idx()],
+            q.looks_up() && !(q.spec_info() is GetClosestPeers) ==> q.spec_num_results() == self.gcfg@.replication,
+            q.spec_info() is GetClosestPeers ==> !b0.queries.pool()[q.spec_id()].spec_finished(),
+            match q.spec_info() { QueryInfo::AddProvider { key, .. } =>
+                self.store.providers_view().contains_key((crate::ports::kad::view::key_view(key), self.gid())), _ => true },
+    {
+        let ghost id = b0.gid();
+        let ghost c = b0.gcfg@;
+        let ghost log0 = b0.glog@;
+        let ghost m = q.spec_id().idx();
+        let ghost meta2 = self.gqueries@.insert(m, query_view(q, self.gqueries@[m]));
+        let ghost q2 = queries_view(self.queries, meta2);
+        proof {
+            lemma_pool_removed(b0.queries, self.queries, q, self.gqueries@, c);
+            lemma_announce_frame(b0.queries, self.queries, self.local_peer_id);
+            lemma_providing_pool(b0.queries, self.queries, self.store.providers_view(), id);
+            reveal(providing_ok);
+            assert(b0.queries.pool().contains_key(q.spec_id()));
+            crate::ports::kad::query_log::lemma_timeouts(c, id, log0, q2, self.gnow@);
+        }
+        let ghost l = choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
+            && #[trigger] gl::replay(id, l) == (snode::Node { queries: q2, ..gl::replay(id, log0) });
+        self.glog = Ghost(l);
+        self.gqueries = Ghost(meta2);
+    }
+
+    /// [port, K3, I] Logs what `QueryPool::poll` did when it handed out query `qid` (reading `qv`) to contact `peer`, since
+    /// the state `b0` (at the poll's reading `now`): each candidate it timed out, a `Timeout`; then the request `ev`
+    /// the behaviour hands to the handler: `SendRequest` (a lookup's or a publication's request), or `SendAddProvider`
+    /// (a provider publication's announcement, D3). Ghost state only; restores the invariant.
+    #[verifier::spinoff_prover] // [port, K3] a separate solver
+    fn log_sent(&mut self, Ghost(b0): Ghost<Self>, Ghost(qid): Ghost<QueryId>, Ghost(qv): Ghost<Query>, Ghost(peer): Ghost<PeerId>,
+        Ghost(ev): Ghost<HandlerIn>, Ghost(now): Ghost<Instant>)
+        requires
+            b0.inv(), b0.gnow@ == crate::ports::kad::view::time_of(now),
+            *old(self) == (Behaviour { queries: old(self).queries, queued_events: old(self).queued_events, ..b0 }),
+            old(self).queries.wf(), old(self).queries.spec_config() == b0.queries.spec_config(),
+            old(self).queries.spec_next_id() == b0.queries.spec_next_id(),
+            old(self).queries.pool().dom() == b0.queries.pool().dom(), b0.queries.pool().contains_key(qid),
+            forall|id: QueryId| #[trigger] b0.queries.pool().contains_key(id) && id != qid
+                ==> crate::ports::kad::query::advanced(b0.queries.pool()[id], old(self).queries.pool()[id]),
+            crate::ports::kad::query::contacted(b0.queries.pool()[qid], qv, peer),
+            old(self).queries.pool()[qid].wf(), old(self).queries.pool()[qid].keeps(&qv),
+            old(self).queries.pool()[qid].cands() == qv.cands(),
+            old(self).queries.pool()[qid].spec_finished() == qv.spec_finished()
+                || (qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
+            request_of(qv.spec_info(), qid, ev),
+        ensures
+            self.inv(),
+            *self == (Behaviour { glog: self.glog, gpending: self.gpending, gissued: self.gissued, gnext_seq: self.gnext_seq, ..*old(self) }),
+    {
+        let ghost r = Self::lemma_sent(b0, self.queries, qid, qv, peer, ev, now);
+        self.glog = Ghost(r.0);
+        self.gpending = Ghost(r.1);
+        self.gissued = Ghost(r.2);
+        self.gnext_seq = Ghost(r.3);
+    }
+
+    /// [port, K3] What `log_sent` logs: the timeouts, then `SendRequest` or `SendAddProvider`; the log, and the pending
+    /// and issued requests and the next request number it leaves.
+    /// [port, K3] The timeouts `QueryPool::poll` caused before it handed out query `qid` to contact `peer`, logged: the log
+    /// it leaves, and what the send needs of it.
+    #[verifier::spinoff_prover] // [port, K3] a separate solver
+    proof fn lemma_contact_log(b0: Self, p1: QueryPool, qid: QueryId, qv: Query, peer: PeerId, ev: HandlerIn, now: Instant)
+        -> (l1: Seq<gl::Entry>)
+        requires
+            b0.inv(), b0.gnow@ == crate::ports::kad::view::time_of(now),
+            p1.wf(), p1.spec_config() == b0.queries.spec_config(),
+            p1.spec_next_id() == b0.queries.spec_next_id(),
+            p1.pool().dom() == b0.queries.pool().dom(), b0.queries.pool().contains_key(qid),
+            forall|id: QueryId| #[trigger] b0.queries.pool().contains_key(id) && id != qid
+                ==> crate::ports::kad::query::advanced(b0.queries.pool()[id], p1.pool()[id]),
+            crate::ports::kad::query::contacted(b0.queries.pool()[qid], qv, peer),
+            p1.pool()[qid].wf(), p1.pool()[qid].keeps(&qv),
+            p1.pool()[qid].cands() == qv.cands(),
+            p1.pool()[qid].spec_finished() == qv.spec_finished()
+                || (qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
+            request_of(qv.spec_info(), qid, ev),
+        ensures ({
+            let m = qid.idx();
+            let v1 = queries_view(p1, b0.gqueries@);
+            let q2 = before_contact(v1, m, peer_rank(peer), qv.looks_up());
+            let s1 = gl::replay(b0.gid(), l1);
+            &&& query_inv(p1, b0.gqueries@, b0.gcfg@) && announce_ok(p1, b0.local_peer_id)
+            &&& gl::log_inv(b0.gcfg@, b0.gid(), l1) && gl::fully_closed(l1)
+            &&& s1 == (snode::Node { queries: q2, ..b0.node_view() })
+            &&& s1.id == b0.gid() && b0.gid() == peer_rank(b0.local_peer_id)
+            &&& b0.gcfg@.granularity == crate::ports::kad::view::ticks_per_sec()
+            &&& s1.queries.contains_key(m) && s1.queries[m].kind == b0.gqueries@[m].kind
+            &&& s1.queries[m].active == b0.gqueries@[m].active && s1.queries[m].step == b0.gqueries@[m].step
+            &&& pq_ok(qv, b0.gqueries@[m])
+            &&& qv.looks_up() ==> s1.queries[m].cands.contains_key(peer_rank(peer))
+                    && s1.queries[m].cands[peer_rank(peer)] == spec::Cand::NotContacted
+                    && v1 == q2.insert(m, crate::protocol::Kademlia::lookup_defs::contact(q2[m], peer_rank(peer)))
+            &&& !qv.looks_up() ==> qv.members().contains(peer) && s1.queries[m].cands == b0.gqueries@[m].cands
+                    && b0.queries.pool()[qid].members() == qv.members()
+                    && publishes_among_closest(b0.queries.pool()[qid], b0.gqueries@[m], b0.gcfg@)
+                    && !b0.queries.pool()[qid].looks_up() && v1 == q2
+            &&& match qv.spec_info() { QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { provider_id, .. }, .. } =>
+                    provider_id == b0.local_peer_id, _ => true }
+            &&& match qv.spec_info() { QueryInfo::AddProvider { key, .. } =>
+                    s1.provided.contains_key(crate::ports::kad::view::key_view(key)), _ => true }
+            &&& providing_ok(p1, b0.store.providers_view(), b0.gid())
+        }),
+    {
+        let id = b0.gid();
+        let c = b0.gcfg@;
+        let m = qid.idx();
+        let meta = b0.gqueries@;
+        let v1 = queries_view(p1, meta);
+        let q2 = before_contact(v1, m, peer_rank(peer), qv.looks_up());
+        lemma_pool_contacted(b0.queries, p1, qid, qv, peer, meta, c);
+        lemma_announce_frame(b0.queries, p1, b0.local_peer_id);
+        crate::ports::kad::query_log::lemma_timeouts(c, id, b0.glog@, q2, b0.gnow@);
+        lemma_query_cfg(b0.queries, meta, c);
+        b0.queries.lemma_wf_ids();
+        reveal(announce_ok);
+        lemma_providing_pool(b0.queries, p1, b0.store.providers_view(), id);
+        b0.lemma_provided_of(qid);
+        choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
+            && #[trigger] gl::replay(id, l) == (snode::Node { queries: q2, ..gl::replay(id, b0.glog@) })
+    }
+
+    #[verifier::spinoff_prover] // [port, K3] a separate solver
+    proof fn lemma_sent(b0: Self, p1: QueryPool, qid: QueryId, qv: Query, peer: PeerId, ev: HandlerIn, now: Instant)
+        -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<nat, spec::Request>, nat))
+        requires
+            b0.inv(), b0.gnow@ == crate::ports::kad::view::time_of(now),
+            p1.wf(), p1.spec_config() == b0.queries.spec_config(),
+            p1.spec_next_id() == b0.queries.spec_next_id(),
+            p1.pool().dom() == b0.queries.pool().dom(), b0.queries.pool().contains_key(qid),
+            forall|id: QueryId| #[trigger] b0.queries.pool().contains_key(id) && id != qid
+                ==> crate::ports::kad::query::advanced(b0.queries.pool()[id], p1.pool()[id]),
+            crate::ports::kad::query::contacted(b0.queries.pool()[qid], qv, peer),
+            p1.pool()[qid].wf(), p1.pool()[qid].keeps(&qv),
+            p1.pool()[qid].cands() == qv.cands(),
+            p1.pool()[qid].spec_finished() == qv.spec_finished()
+                || (qv.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
+            request_of(qv.spec_info(), qid, ev),
+        ensures
+            query_inv(p1, b0.gqueries@, b0.gcfg@), announce_ok(p1, b0.local_peer_id),
+            providing_ok(p1, b0.store.providers_view(), b0.gid()),
+            gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0),
+            gl::replay(b0.gid(), r.0) == (snode::Node { queries: queries_view(p1, b0.gqueries@), pending: r.1, issued: r.2,
+                next_seq: r.3, ..b0.node_view() }),
+    {
+        let id = b0.gid();
+        let m = qid.idx();
+        let l1 = Self::lemma_contact_log(b0, p1, qid, qv, peer, ev, now);
+        lemma_send_step(b0.gcfg@, id, l1, b0.gnow@, m, peer, qv, b0.gqueries@[m], qid, ev, now, b0.queries.pool()[qid], b0.local_peer_id)
     }
 
     /// [port, K3, I] Logs the end of query `m`'s step (`EndStep { finish }`), the pool not holding the query. Ghost
@@ -1798,6 +2483,7 @@ where
                 }
             }
             lemma_own_remove(pv0, id, (kv, pr));
+            lemma_providing_store(self.queries, pv0, self.store.providers_view(), id);
         }
         self.glog = Ghost(crate::ports::kad::query_log::expire_provider_log(id, b0.glog@, kv, pr, t));
         self.gnow = Ghost(t);
@@ -2136,8 +2822,9 @@ where
         ensures self.inv(),
     {
         self.catch_up(); // [port, K3, I]
-        let target: kbucket::Key<K> = key.clone().into();
-        let key: Vec<u8> = key.into();
+        // [port, K3, T9-call, KG23] the two conversions of the application's key, through forwards that state them
+        let target: kbucket::Key<K> = kbucket::into_kbucket_key_k3(&key);
+        let key: Vec<u8> = kbucket::into_vec_k3(key);
         let info = QueryInfo::GetClosestPeers {
             key,
             step: ProgressStep::first(),
@@ -2570,8 +3257,11 @@ where
     /// > when a new peer is inserted in the routing table.
     /// > This parameter is used to call [`Behaviour::bootstrap`] periodically and automatically
     /// > to ensure a healthy routing table.
-    #[verifier::external] // [port, K2] not yet verified
-    pub fn bootstrap(&mut self) -> Result<QueryId, NoKnownPeers> {
+    #[verifier::external_body] // [port, K3, KG22] outside the gate (K7): unreachable from verified code (`poll` reaches it
+                                // only when automatic bootstrap is on)
+    pub fn bootstrap(&mut self) -> Result<QueryId, NoKnownPeers>
+        requires false,
+    {
         let local_key = *self.kbuckets.local_key();
         let info = QueryInfo::Bootstrap {
             peer: *local_key.preimage(),
@@ -2665,6 +3355,7 @@ where
             // the store's contract under KG12: the own record is kept (failure-log #2, KAD-07)
             assert(self.store.providers_view() == pv0.insert((kv, self.gid()), rec));
             lemma_own_insert(pv0, self.gid(), kv, self.gid(), rec);
+            lemma_providing_store(self.queries, pv0, self.store.providers_view(), self.gid());
             {
                 let id = self.gid();
                 let pv1 = self.store.providers_view();
@@ -2730,7 +3421,10 @@ where
     /// This is a local operation. The local node will still be considered as a
     /// provider for the key by other nodes until these provider records expire.
     pub fn stop_providing(&mut self, key: &record::Key)
-        requires old(self).inv(), // [port, K3] contract
+        requires // [port, K3] contract
+            old(self).inv(),
+            // KG26 (failure-log #24): no publication of the key is running (else it keeps announcing the node)
+            !old(self).publishing(crate::ports::kad::view::key_view(*key)),
         ensures self.inv(),
     {
         let ghost log0 = self.glog@; // [port, K3, I]
@@ -2761,6 +3455,16 @@ where
             assert(self.node_view() == gl::apply_sets(v0, fs));
             gl::lemma_local_seg(self.gcfg@, self.gid(), log0, self.gnow@, fs, step);
             lemma_own_remove(old(self).store.providers_view(), id, (kv, id));
+            assert forall|q: QueryId| #[trigger] self.queries.pool().contains_key(q) implies match self.queries.pool()[q].spec_info() {
+                QueryInfo::AddProvider { key: k, .. } => old(self).store.providers_view().contains_key((crate::ports::kad::view::key_view(k), id))
+                    ==> self.store.providers_view().contains_key((crate::ports::kad::view::key_view(k), id)),
+                _ => true,
+            } by {
+                if let QueryInfo::AddProvider { key: k, .. } = self.queries.pool()[q].spec_info() {
+                    assert(crate::ports::kad::view::key_view(k) != kv);
+                }
+            }
+            lemma_providing_store(self.queries, old(self).store.providers_view(), self.store.providers_view(), id);
         }
         self.glog = Ghost(gl::local_seg(log0, self.gnow@, fs, step));
     }
@@ -3334,6 +4038,8 @@ where
     fn bootstrap_on_low_peers(&mut self)
         ensures // [port, K3] the walk over the buckets applies their pending candidates; only the bootstrap status changes besides
             *self == (Behaviour { kbuckets: self.kbuckets, bootstrap_status: self.bootstrap_status, ..*old(self) }),
+            // `trigger` sets a throttle timer only when a throttle is configured
+            old(self).bootstrap_status.disabled() ==> self.bootstrap_status.disabled(),
             self.kbuckets.spec_local_key() == old(self).kbuckets.spec_local_key(),
             self.kbuckets.spec_bucket_size() == old(self).kbuckets.spec_bucket_size(),
             self.kbuckets.num_buckets() == old(self).kbuckets.num_buckets(),
@@ -3434,6 +4140,8 @@ where
             q.spec_info() is GetClosestPeers ==> crate::protocol::Kademlia::lookup_defs::ready(q.cands(), q.spec_num_results(),
                 crate::ports::kad::view::key_of_kb(q.spec_target())),
             q.looks_up() && !(q.spec_info() is GetClosestPeers) ==> q.spec_num_results() == old(self).gcfg@.replication,
+            match q.spec_info() { QueryInfo::AddProvider { key, .. } =>
+                old(self).store.providers_view().contains_key((crate::ports::kad::view::key_view(key), old(self).gid())), _ => true },
         ensures self.inv(),
     {
         let query_id = q.id();
@@ -3510,7 +4218,11 @@ where
                 proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); self.lemma_refile_pre(m, query_id); }
                 self.queries
                     .continue_fixed(query_id, q.peers.into_peerids_iter(), info);
-                proof { lemma_refile(self.queries, p0, query_id, self.gqueries@, self.gcfg@); }
+                proof {
+                    lemma_refile(self.queries, p0, query_id, self.gqueries@, self.gcfg@);
+                    lemma_announce_frame(p0, self.queries, self.local_peer_id);
+                    lemma_providing_pool(p0, self.queries, self.store.providers_view(), self.gid());
+                }
                 None
             }
 
@@ -3594,7 +4306,11 @@ where
                 proof { lemma_put_targets(qv, mq, self.gqueries@[m], prem, self.gcfg@); }
                 self.queries
                     .continue_fixed(query_id, result, info);
-                proof { lemma_refile(self.queries, p0, query_id, self.gqueries@, self.gcfg@); }
+                proof {
+                    lemma_refile(self.queries, p0, query_id, self.gqueries@, self.gcfg@);
+                    lemma_announce_frame(p0, self.queries, self.local_peer_id);
+                    lemma_providing_pool(p0, self.queries, self.store.providers_view(), self.gid());
+                }
                 None
             }
 
@@ -3868,6 +4584,204 @@ where
         }
     }
 
+    /// [port, K3, T13-shell] The periodic jobs of `NetworkBehaviour::poll`, verbatim; gated off (KG24): with no job,
+    /// nothing changes.
+    #[verifier::external_body]
+    fn run_jobs_k3(&mut self, cx: &mut Context<'_>, now: Instant)
+        requires old(self).add_provider_job is None && old(self).put_record_job is None,
+        ensures *self == *old(self),
+    {
+        // Calculate the available capacity for queries triggered by background jobs.
+        let mut jobs_query_capacity = JOBS_MAX_QUERIES.saturating_sub(self.queries.size());
+
+        // Run the periodic provider announcement job.
+        if let Some(mut job) = self.add_provider_job.take() {
+            let num = usize::min(JOBS_MAX_NEW_QUERIES, jobs_query_capacity);
+            for i in 0..num {
+                if let Poll::Ready(r) = job.poll(cx, &mut self.store, now) {
+                    self.start_add_provider(r.key, AddProviderContext::Republish)
+                } else {
+                    jobs_query_capacity -= i;
+                    break;
+                }
+            }
+            self.add_provider_job = Some(job);
+        }
+
+        // Run the periodic record replication / publication job.
+        if let Some(mut job) = self.put_record_job.take() {
+            let num = usize::min(JOBS_MAX_NEW_QUERIES, jobs_query_capacity);
+            for _ in 0..num {
+                if let Poll::Ready(r) = job.poll(cx, &mut self.store, now) {
+                    let context =
+                        if r.publisher.as_ref() == Some(self.kbuckets.local_key().preimage()) {
+                            PutRecordContext::Republish
+                        } else {
+                            PutRecordContext::Replicate
+                        };
+                    self.start_put_record(r, Quorum::All, context)
+                } else {
+                    break;
+                }
+            }
+            self.put_record_job = Some(job);
+        }
+
+    }
+
+    /// [port, K3, T13-shell] The applied-candidate arm of `NetworkBehaviour::poll`, verbatim: it reports a candidate the
+    /// table applied, walking to its bucket (which applies that bucket's candidate in turn). Trusted for what it
+    /// states, including that `expect("Self to never be applied from pending.")` never fires: an applied candidate was
+    /// a table entry, and the table never holds the local key (`table_wf`).
+    #[verifier::external_body]
+    fn applied_event_k3(&mut self, entry: kbucket::AppliedPending<kbucket::Key<PeerId>, Addresses>) -> Poll<ToSwarm<Event, HandlerIn>>
+        ensures old(self).walked(&Behaviour { queued_events: old(self).queued_events, ..*self }),
+    {
+        let kbucket::Node { key, value } = entry.inserted;
+        let peer_id = key.into_preimage();
+        self.queued_events
+            .push_back(ToSwarm::NewExternalAddrOfPeer {
+                peer_id,
+                address: value.first().clone(),
+            });
+        let event = Event::RoutingUpdated {
+            bucket_range: self
+                .kbuckets
+                .bucket(&key)
+                .map(|b| b.range())
+                .expect("Self to never be applied from pending."),
+            peer: peer_id,
+            is_new_peer: true,
+            addresses: value,
+            old_peer: entry.evicted.map(|n| n.key.into_preimage()),
+        };
+        return Poll::Ready(ToSwarm::GenerateEvent(event));
+    }
+
+    /// [port, K3, T13-shell] The body of `NetworkBehaviour::poll` (a trait method takes no precondition; the invariant
+    /// holds whenever the swarm calls in, every entry point's verified body keeping it).
+    #[verifier::exec_allows_no_decreases_clause]
+    #[verifier::spinoff_prover]
+    fn poll_k3(&mut self, cx: &mut Context<'_>) -> (r: Poll<ToSwarm<Event, HandlerIn>>)
+        requires old(self).inv(),
+        ensures self.inv(),
+    {
+        let now = Instant::now();
+        self.gnow = Ghost(crate::ports::kad::view::time_of(now)); // [port, K3, I] the poll's reading
+
+        self.run_jobs_k3(cx, now); // [port, K3, T13-shell] the periodic jobs (KG24)
+
+        // Poll bootstrap periodically and automatically.
+        // [port, T3-edition] let chain (edition 2024) -> nested `if`, same evaluation order
+        if let Poll::Ready(()) = self.bootstrap_status.poll_next_bootstrap(cx) {
+            if let Err(e) = self.bootstrap() {
+            crate::ports::kad::shims::tracing::warn!("Failed to trigger bootstrap: {e}");
+            }
+        }
+
+        loop
+            invariant self.inv(), crate::ports::kad::shims::web_time::clock_reading(now),
+        {
+            // Drain queued events first.
+            if let Some(event) = self.queued_events.pop_front() {
+                return Poll::Ready(event);
+            }
+
+            // Drain applied pending entries from the routing table.
+            let ghost bt = *self; // [port, K3, I]
+            if let Some(entry) = self.kbuckets.take_applied_pending() {
+                proof { bt.lemma_walked_inv(self); }
+                let ghost b1 = *self; // [port, K3, I]
+                let r = self.applied_event_k3(entry); // [port, K3, T13-shell]
+                proof { b1.lemma_walked_inv(&Behaviour { queued_events: b1.queued_events, ..*self }); }
+                return r;
+            }
+
+            proof { bt.lemma_walked_inv(self); }
+
+            // Look for a finished query.
+            loop
+                invariant self.inv(), crate::ports::kad::shims::web_time::clock_reading(now),
+            {
+                self.gnow = Ghost(crate::ports::kad::view::time_of(now)); // [port, K3, I] the poll's reading
+                proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); self.queries.lemma_wf_ids(); }
+                let ghost b0 = *self; // [port, K3, I]
+                match self.queries.poll(now) {
+                    QueryPoolState::Finished(q) => {
+                        self.log_removed(Ghost(b0), Ghost(q)); // [port, K3, I]
+                        if let Some(event) = self.query_finished(q) {
+                            return Poll::Ready(ToSwarm::GenerateEvent(event));
+                        }
+                    }
+                    QueryPoolState::Timeout(q) => {
+                        self.log_removed(Ghost(b0), Ghost(q)); // [port, K3, I]
+                        if let Some(event) = self.query_timeout(q) {
+                            return Poll::Ready(ToSwarm::GenerateEvent(event));
+                        }
+                    }
+                    QueryPoolState::Waiting(Some((query, peer_id))) => {
+                        let ghost qv = *query; // [port, K3, I]
+                        let ghost pid = peer_id;
+                        proof { lemma_pool_pq_ok(b0.queries, b0.gqueries@, b0.gcfg@, qv.spec_id()); }
+                        let event = query.info.to_request(query.id());
+                        let ghost ev = event;
+                        // TODO: AddProvider requests yield no response, so the query completes
+                        // as soon as all requests have been sent. However, the handler should
+                        // better emit an event when the request has been sent (and report
+                        // an error if sending fails), instead of immediately reporting
+                        // "success" somewhat prematurely here.
+                        if let QueryInfo::AddProvider {
+                            phase: AddProviderPhase::AddProvider { .. },
+                            ..
+                        } = &query.info
+                        {
+                            query.on_success_collected(&peer_id, vec![]) // [port, K3, T13-shell] `on_success` over no peers
+                        }
+                        let ghost q1 = *query; // [port, K3, I]
+
+                        if self.connected_peers.contains(&peer_id) {
+                            self.queued_events.push_back(ToSwarm::NotifyHandler {
+                                peer_id,
+                                event,
+                                handler: NotifyHandler::Any,
+                            });
+                        } else if &peer_id != self.kbuckets.local_key().preimage() {
+                            query.pending_rpcs.push((peer_id, event));
+                            self.queued_events.push_back(ToSwarm::Dial {
+                                opts: DialOpts::peer_id(peer_id).build(),
+                            });
+                        }
+                        let ghost q2 = *query; // [port, K3, I]
+                        proof {
+                            QueryPool::lemma_views_frame(q2, q1);
+                            assert forall|id: QueryId| #[trigger] self.queries.pool().contains_key(id) implies self.queries.pool()[id].wf()
+                                && self.queries.pool()[id].spec_id() == id && id.idx() < self.queries.spec_next_id() by {
+                                assert(b0.queries.pool().contains_key(id));
+                            }
+                            self.queries.lemma_wf_of();
+                        }
+                        self.log_sent(Ghost(b0), Ghost(qv.spec_id()), Ghost(qv), Ghost(pid), Ghost(ev), Ghost(now)); // [port, K3, I]
+                    }
+                    QueryPoolState::Waiting(None) | QueryPoolState::Idle => {
+                        self.log_advanced(Ghost(b0)); // [port, K3, I]
+                        break
+                    }
+                }
+            }
+
+            // No immediate event was produced as a result of a finished query.
+            // If no new events have been queued either, signal `NotReady` to
+            // be polled again later.
+            // [port, K3, T9-call] `self.queued_events.is_empty()` -> the forward `vec_deque_is_empty`
+            if crate::ports::kad::shims::std_specs::vec_deque_is_empty(&self.queued_events) {
+                // [port, K3, T9-call] `cx.waker().clone()` -> the forward `waker_k3`
+                self.no_events_waker = Some(crate::ports::kad::shims::std_specs::waker_k3(cx));
+
+                return Poll::Pending;
+            }
+        }
+    }
+
     /// Processes a record received from a peer.
     fn record_received(
         &mut self,
@@ -4131,6 +5045,7 @@ where
                     assert(self.store.providers_view() == pv0.insert((kv, src), rec));
                     assert(src != self.gid());
                     lemma_own_insert(pv0, self.gid(), kv, src, rec);
+                    lemma_providing_store(self.queries, pv0, self.store.providers_view(), self.gid());
                     assert(self.node_view().providers =~= v0.providers.insert((kv, src),
                         spec::ProviderEntry { expires: dl, addrs }));
                     assert(src != self.gid());
@@ -4740,137 +5655,8 @@ where
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<ToSwarm<Self::ToSwarm, THandlerInEvent<Self>>> {
-        let now = Instant::now();
-
-        // Calculate the available capacity for queries triggered by background jobs.
-        let mut jobs_query_capacity = JOBS_MAX_QUERIES.saturating_sub(self.queries.size());
-
-        // Run the periodic provider announcement job.
-        if let Some(mut job) = self.add_provider_job.take() {
-            let num = usize::min(JOBS_MAX_NEW_QUERIES, jobs_query_capacity);
-            for i in 0..num {
-                if let Poll::Ready(r) = job.poll(cx, &mut self.store, now) {
-                    self.start_add_provider(r.key, AddProviderContext::Republish)
-                } else {
-                    jobs_query_capacity -= i;
-                    break;
-                }
-            }
-            self.add_provider_job = Some(job);
-        }
-
-        // Run the periodic record replication / publication job.
-        if let Some(mut job) = self.put_record_job.take() {
-            let num = usize::min(JOBS_MAX_NEW_QUERIES, jobs_query_capacity);
-            for _ in 0..num {
-                if let Poll::Ready(r) = job.poll(cx, &mut self.store, now) {
-                    let context =
-                        if r.publisher.as_ref() == Some(self.kbuckets.local_key().preimage()) {
-                            PutRecordContext::Republish
-                        } else {
-                            PutRecordContext::Replicate
-                        };
-                    self.start_put_record(r, Quorum::All, context)
-                } else {
-                    break;
-                }
-            }
-            self.put_record_job = Some(job);
-        }
-
-        // Poll bootstrap periodically and automatically.
-        // [port, T3-edition] let chain (edition 2024) -> nested `if`, same evaluation order
-        if let Poll::Ready(()) = self.bootstrap_status.poll_next_bootstrap(cx) {
-            if let Err(e) = self.bootstrap() {
-            crate::ports::kad::shims::tracing::warn!("Failed to trigger bootstrap: {e}");
-            }
-        }
-
-        loop {
-            // Drain queued events first.
-            if let Some(event) = self.queued_events.pop_front() {
-                return Poll::Ready(event);
-            }
-
-            // Drain applied pending entries from the routing table.
-            if let Some(entry) = self.kbuckets.take_applied_pending() {
-                let kbucket::Node { key, value } = entry.inserted;
-                let peer_id = key.into_preimage();
-                self.queued_events
-                    .push_back(ToSwarm::NewExternalAddrOfPeer {
-                        peer_id,
-                        address: value.first().clone(),
-                    });
-                let event = Event::RoutingUpdated {
-                    bucket_range: self
-                        .kbuckets
-                        .bucket(&key)
-                        .map(|b| b.range())
-                        .expect("Self to never be applied from pending."),
-                    peer: peer_id,
-                    is_new_peer: true,
-                    addresses: value,
-                    old_peer: entry.evicted.map(|n| n.key.into_preimage()),
-                };
-                return Poll::Ready(ToSwarm::GenerateEvent(event));
-            }
-
-            // Look for a finished query.
-            loop {
-                match self.queries.poll(now) {
-                    QueryPoolState::Finished(q) => {
-                        if let Some(event) = self.query_finished(q) {
-                            return Poll::Ready(ToSwarm::GenerateEvent(event));
-                        }
-                    }
-                    QueryPoolState::Timeout(q) => {
-                        if let Some(event) = self.query_timeout(q) {
-                            return Poll::Ready(ToSwarm::GenerateEvent(event));
-                        }
-                    }
-                    QueryPoolState::Waiting(Some((query, peer_id))) => {
-                        let event = query.info.to_request(query.id());
-                        // TODO: AddProvider requests yield no response, so the query completes
-                        // as soon as all requests have been sent. However, the handler should
-                        // better emit an event when the request has been sent (and report
-                        // an error if sending fails), instead of immediately reporting
-                        // "success" somewhat prematurely here.
-                        if let QueryInfo::AddProvider {
-                            phase: AddProviderPhase::AddProvider { .. },
-                            ..
-                        } = &query.info
-                        {
-                            query.on_success(&peer_id, vec![])
-                        }
-
-                        if self.connected_peers.contains(&peer_id) {
-                            self.queued_events.push_back(ToSwarm::NotifyHandler {
-                                peer_id,
-                                event,
-                                handler: NotifyHandler::Any,
-                            });
-                        } else if &peer_id != self.kbuckets.local_key().preimage() {
-                            query.pending_rpcs.push((peer_id, event));
-                            self.queued_events.push_back(ToSwarm::Dial {
-                                opts: DialOpts::peer_id(peer_id).build(),
-                            });
-                        }
-                    }
-                    QueryPoolState::Waiting(None) | QueryPoolState::Idle => break,
-                }
-            }
-
-            // No immediate event was produced as a result of a finished query.
-            // If no new events have been queued either, signal `NotReady` to
-            // be polled again later.
-            if self.queued_events.is_empty() {
-                self.no_events_waker = Some(cx.waker().clone());
-
-                return Poll::Pending;
-            }
-        }
+        self.poll_k3(cx) // [port, K3, T13-shell] the body is `poll_k3`, in `verus!`
     }
-
     fn on_swarm_event(&mut self, event: FromSwarm) {
         self.listen_addresses.on_swarm_event(&event);
         let external_addresses_changed = self.external_addresses.on_swarm_event(&event);
@@ -5469,25 +6255,7 @@ impl QueryInfo {
     /// Creates an event for a handler to issue an outgoing request in the
     /// context of a query.
     fn to_request(&self, query_id: QueryId) -> (r: HandlerIn)
-        ensures // [port, K3] contract: the request a query's peer is sent (coupling.md §10 E2)
-            match *self {
-                QueryInfo::GetClosestPeers { key, .. } => r matches HandlerIn::FindNodeReq { key: k, query_id: id }
-                    && k@ == key@ && id == query_id,
-                QueryInfo::GetProviders { key, .. } => r matches HandlerIn::GetProvidersReq { key: k, query_id: id }
-                    && k@ == key@ && id == query_id,
-                QueryInfo::AddProvider { key, phase: AddProviderPhase::GetClosestPeers, .. } =>
-                    r matches HandlerIn::FindNodeReq { key: k, query_id: id } && k@ == key@ && id == query_id,
-                QueryInfo::AddProvider { key, phase: AddProviderPhase::AddProvider { provider_id, external_addresses, .. }, .. } =>
-                    r matches HandlerIn::AddProvider { key: k, provider: p, query_id: id } && k@ == key@ && id == query_id
-                    && p.node_id == provider_id && p.multiaddrs@ == external_addresses@,
-                QueryInfo::GetRecord { key, .. } => r matches HandlerIn::GetRecord { key: k, query_id: id }
-                    && k@ == key@ && id == query_id,
-                QueryInfo::PutRecord { record, phase: PutRecordPhase::GetClosestPeers, .. } =>
-                    r matches HandlerIn::FindNodeReq { key: k, query_id: id } && k@ == record.key@ && id == query_id,
-                QueryInfo::PutRecord { record, phase: PutRecordPhase::PutRecord { .. }, .. } =>
-                    r matches HandlerIn::PutRecord { record: rr, query_id: id } && rr == record && id == query_id,
-                QueryInfo::Bootstrap { .. } => true,
-            },
+        ensures request_of(*self, query_id, r), // [port, K3] contract: the request a query's peer is sent (§10 E2)
     {
         match &self {
             QueryInfo::Bootstrap { peer, .. } => HandlerIn::FindNodeReq {
@@ -5627,9 +6395,11 @@ impl QueryRef<'_> {
     }
 }
 
+verus! { // [port, K3] the type of `bootstrap`'s error, visible to the verifier
 /// An operation failed to due no known peers in the routing table.
 #[derive(Debug, Clone)]
 pub struct NoKnownPeers();
+} // verus! [port, K3]
 
 impl fmt::Display for NoKnownPeers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -65,7 +65,7 @@ pub enum Step {
     StartProviding { key: Key, addrs: Set<Addr> },
     RejectProviding { key: Key },
     StopProviding { key: Key },
-    SendAddProvider { peer: PeerId, key: Key },
+    SendAddProvider { peer: PeerId, key: Key, addrs: Set<Addr> },
     RecvAddProvider { accept: bool, expires: Option<nat> },
     ExpireProvider { key: Key, peer: PeerId },
     ServeGetProviders { providers: Set<PeerId>, closer: Seq<PeerId> },
@@ -105,6 +105,19 @@ pub open spec fn wire_of(r: Record, ttl: Option<nat>) -> WireRecord {
     WireRecord { key: r.key, value: r.value, publisher: r.publisher, ttl, origin: r.origin, hops: r.hops }
 }
 
+/// [K3-6d, failure-log #22] The record a publication sends at `now`: the record itself while it is live; once its
+/// deadline has passed, a fresh origination (origin `now`, no transfer), its lifetime at most a granularity.
+pub open spec fn wire_out(r: Record, ttl: Option<nat>, now: nat) -> WireRecord {
+    if live(r.expires, now) { wire_of(r, ttl) } else { WireRecord { origin: Some(now), hops: 0, ..wire_of(r, ttl) } }
+}
+
+/// [K3-6d, failure-log #22] A publication's faithful encoding: a live record as `encodes` asks, a record past its
+/// deadline re-originated with a lifetime of at most a granularity.
+pub open spec fn publishes(c: Config, r: Record, ttl: Option<nat>, now: nat) -> bool {
+    if live(r.expires, now) { encodes(c, r, wire_of(r, ttl), now) }
+    else { ttl matches Some(d) && d <= c.granularity }
+}
+
 /// The outstanding requests that survive the end of `q`'s current step: none of `q`'s.
 pub open spec fn cancel(pending: Map<nat, Request>, q: QueryId) -> Map<nat, Request> {
     Map::new(pending.dom().filter(|k: nat| pending[k].query != q), |k: nat| pending[k])
@@ -134,7 +147,7 @@ pub open spec fn request_for(s: Node, q: QueryId, peer: PeerId, ttl: Option<nat>
                 (req(RequestKind::FindNode { key: record.key }), Body::FindNode { key: record.key })
             } else {
                 (req(RequestKind::Put { key: record.key, value: record.value }),
-                    Body::PutValue { record: wire_of(record, ttl) })
+                    Body::PutValue { record: wire_out(record, ttl, now) })
             },
     }
 }
@@ -151,7 +164,7 @@ pub open spec fn send_request_ok(c: Config, now: nat, s: Node, q: QueryId, peer:
         } else {
             match qr.kind {
                 QueryKind::Put { record, targets } => {
-                    &&& encodes(c, record, wire_of(record, ttl), now)
+                    &&& publishes(c, record, ttl, now)
                     &&& match targets {
                         Some(t) => t.contains(peer),
                         None => among_closest(qr.cands, c.replication, record.key, peer),
@@ -383,10 +396,12 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
             &&& s2 == Node { provided: s.provided.remove(key), providers: s.providers.remove((key, s.id)), ..s }
             &&& sent == Set::<Packet>::empty()
         },
-        Step::SendAddProvider { peer, key } => {
+        // [K3-6d, failure-log #25] the announced addresses are the node's choice (the addresses it advertises when it
+        // announces), not necessarily those `StartProviding` recorded
+        Step::SendAddProvider { peer, key, addrs } => {
             &&& s.provided.contains_key(key)
             &&& s2 == Node { next_seq: s.next_seq + 1, ..s }
-            &&& sent == set![request(s, peer, Body::AddProvider { key, provider: s.id, addrs: s.provided[key] }, now)]
+            &&& sent == set![request(s, peer, Body::AddProvider { key, provider: s.id, addrs }, now)]
         },
         Step::RecvAddProvider { accept, expires } => {
             let pkt = recv.unwrap();

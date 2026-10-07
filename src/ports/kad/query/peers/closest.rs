@@ -1003,6 +1003,7 @@ impl ClosestPeersIter {
                 && old(self).cands()[peer_rank(*p)] == spec::Cand::NotContacted
                 && self.cands()[peer_rank(*p)] == spec::Cand::Waiting),
             (r is Finished) == self.spec_finished(),
+            old(self).spec_finished() ==> r is Finished, // [port, K3] a finished iterator stays finished
             self.spec_target() == old(self).spec_target(),
             self.spec_num_results() == old(self).spec_num_results(),
             // [port, K3] the lookup finishes only when the spec lets it (`ready`)

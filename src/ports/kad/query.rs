@@ -114,6 +114,48 @@ impl QueryPool {
         }
     }
 
+    /// [port, K3] The query found by a number is the pool's query filed under that number.
+    pub(crate) proof fn lemma_at_idx(&self, m: nat)
+        requires self.wf(),
+        ensures self.at(m) matches Some(pq) ==> self.pool().contains_key(pq.spec_id()) && pq == self.pool()[pq.spec_id()]
+            && pq.spec_id().idx() == m,
+    {
+        if exists|q: QueryId| #[trigger] self.queries@.contains_key(q) && q.0 == m {
+            let q = choose|q: QueryId| #[trigger] self.queries@.contains_key(q) && q.0 == m;
+            assert(self.queries@[q].spec_id() == q);
+        }
+    }
+
+    /// [port, K3] A field other than the iterator, the info and the identifier changes none of the views (the requests
+    /// parked for a dial, `pending_rpcs`, and the statistics).
+    pub(crate) proof fn lemma_views_frame(a: Query, b: Query)
+        requires a.peers == b.peers, a.info == b.info, a.id == b.id,
+        ensures a.wf() == b.wf(), a.cands() == b.cands(), a.keeps(&b), a.spec_finished() == b.spec_finished(),
+            a.looks_up() == b.looks_up(), a.members() == b.members(),
+    {
+    }
+
+    /// [port, K3] What the pool's invariant says of each query: well formed, filed under its own identifier, older
+    /// than the next identifier.
+    pub(crate) proof fn lemma_wf_ids(&self)
+        requires self.wf(),
+        ensures forall|q: QueryId| #[trigger] self.pool().contains_key(q) ==> self.pool()[q].wf()
+            && self.pool()[q].spec_id() == q && q.idx() < self.spec_next_id(),
+    {
+    }
+
+    /// [port, K3] A pool is well formed when its queries are, each filed under its own identifier, older than the next.
+    pub(crate) proof fn lemma_wf_of(&self)
+        requires forall|q: QueryId| #[trigger] self.pool().contains_key(q) ==> self.pool()[q].wf()
+            && self.pool()[q].spec_id() == q && q.idx() < self.spec_next_id(),
+        ensures self.wf(),
+    {
+        assert forall|q: QueryId| #[trigger] self.queries@.contains_key(q) implies self.queries@[q].wf()
+            && self.queries@[q].spec_id() == q && q.0 < self.next_id by {
+            assert(self.pool().contains_key(q));
+        }
+    }
+
     /// [port, K3] Numbers that no query of the pool has are found empty.
     pub(crate) proof fn lemma_at_none(&self, m: nat)
         requires forall|q: QueryId| #[trigger] self.pool().contains_key(q) ==> q.idx() != m,
@@ -438,7 +480,7 @@ pub(crate) open spec fn stepped(o: Query, n: Query) -> bool {
 #[verifier::prophetic]
 pub(crate) open spec fn advanced(o: Query, n: Query) -> bool {
     &&& stepped(o, n)
-    &&& n.spec_finished() ==> o.spec_finished()
+    &&& n.spec_finished() == o.spec_finished()
 }
 
 /// [port, K3] A query as `Query::next` leaves it when it returns peer `p`: advanced, and `p` contacted (a lookup's
@@ -446,6 +488,7 @@ pub(crate) open spec fn advanced(o: Query, n: Query) -> bool {
 #[verifier::prophetic]
 pub(crate) open spec fn contacted(o: Query, n: Query, p: PeerId) -> bool {
     &&& n.wf() && n.keeps(&o)
+    &&& !o.spec_finished() && !n.spec_finished()
     &&& n.cands().dom() == o.cands().dom()
     &&& forall|x: spec::PeerId| #[trigger] n.cands().contains_key(x) && x != peer_rank(p) ==> n.cands()[x] == o.cands()[x]
             || (o.cands()[x] == spec::Cand::Waiting && n.cands()[x] == spec::Cand::Unresponsive)
@@ -867,6 +910,7 @@ impl Query {
         requires old(self).wf(), // [port, K3] contract: a lookup learns from the reply of a candidate it waited for
         ensures
             self.wf(), self.keeps(old(self)), self.spec_finished() == old(self).spec_finished(),
+            !old(self).looks_up() ==> self.cands() == old(self).cands(),
             self.cands() == old(self).cands()
                 || (old(self).cands().contains_key(peer_rank(*peer))
                     && (old(self).cands()[peer_rank(*peer)] == spec::Cand::Waiting
@@ -891,6 +935,7 @@ impl Query {
         ensures
             self.wf(), self.keeps(old(self)),
             (r is Finished) == self.spec_finished(),
+            old(self).spec_finished() ==> r is Finished, // a finished query stays finished
             // a lookup: the closest iterator's `next`
             self.cands().dom() == old(self).cands().dom(),
             forall|x: spec::PeerId| #[trigger] self.cands().contains_key(x) ==> self.cands()[x] == old(self).cands()[x]

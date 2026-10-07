@@ -85,7 +85,7 @@ pub(crate) use key::{axiom_dist_val_injective, axiom_distance_obeys_cmp, dist_va
 pub(crate) use key::{kb_of, kb_dist, borrow_bytes, asref_kb, axiom_borrow_record_key, axiom_borrow_vec, axiom_asref_key,
     axiom_asref_key_bytes, axiom_kb_dist_symmetric, axiom_kb_dist_injective, axiom_kb_of_injective,
     rank_of_kb, axiom_rank_of_kb_injective, log2, axiom_kb_dist_zero, kb_ref, dist_bit, distance_bit, axiom_top_bit, axiom_high_bits_clear, axiom_log2_bound, honest_key, axiom_honest_key, into_kb,
-    axiom_into_kb_key}; // [port, K3, T9-import] key specs
+    axiom_into_kb_key, app_key_bytes, into_kbucket_key_k3, into_vec_k3}; // [port, K3, T9-import] key specs
 pub(crate) use bucket::{key_rank, pending_applied, lemma_key_clone_keeps_rank}; // [port, K3, T9-import]
 use crate::ports::kad::shims::rand::RngExt;
 use crate::ports::kad::shims::smallvec::SmallVec;
@@ -302,6 +302,36 @@ where
 }
 
 verus! { // [port, K2]
+verus! { // [port, K3]
+impl<TKey, TVal> KBucketsTable<TKey, TVal>
+where
+    TKey: Clone + AsRef<KeyBytes>,
+    TVal: Clone,
+{
+    /// Consumes the next applied pending entry, if any.
+    ///
+    /// When an entry is attempted to be inserted and the respective bucket is full,
+    /// it may be recorded as pending insertion after a timeout, see [`InsertResult::Pending`].
+    ///
+    /// If the oldest currently disconnected entry in the respective bucket does not change
+    /// its status until the timeout of pending entry expires, it is evicted and
+    /// the pending entry inserted instead. These insertions of pending entries
+    /// happens lazily, whenever the `KBucketsTable` is accessed, and the corresponding
+    /// buckets are updated accordingly. The fact that a pending entry was applied is
+    /// recorded in the `KBucketsTable` in the form of `AppliedPending` results, which must be
+    /// consumed by calling this function.
+    pub(crate) fn take_applied_pending(&mut self) -> (r: Option<AppliedPending<TKey, TVal>>)
+        ensures // [port, K3] contract: only the record of applied candidates changes
+            self.table_wf() == old(self).table_wf(),
+            self.spec_local_key() == old(self).spec_local_key(), self.spec_bucket_size() == old(self).spec_bucket_size(),
+            self.num_buckets() == old(self).num_buckets(), self.local_rank() == old(self).local_rank(),
+            forall|j: int| #[trigger] self.bucket_at(j) == old(self).bucket_at(j),
+    {
+        self.applied_pending.pop_front()
+    }
+}
+} // verus! [port, K3]
+
 impl<TKey, TVal> KBucketsTable<TKey, TVal>
 where
     TKey: Clone + AsRef<KeyBytes>,
@@ -603,21 +633,6 @@ where
     TVal: Clone,
 {
 
-    /// Consumes the next applied pending entry, if any.
-    ///
-    /// When an entry is attempted to be inserted and the respective bucket is full,
-    /// it may be recorded as pending insertion after a timeout, see [`InsertResult::Pending`].
-    ///
-    /// If the oldest currently disconnected entry in the respective bucket does not change
-    /// its status until the timeout of pending entry expires, it is evicted and
-    /// the pending entry inserted instead. These insertions of pending entries
-    /// happens lazily, whenever the `KBucketsTable` is accessed, and the corresponding
-    /// buckets are updated accordingly. The fact that a pending entry was applied is
-    /// recorded in the `KBucketsTable` in the form of `AppliedPending` results, which must be
-    /// consumed by calling this function.
-    pub(crate) fn take_applied_pending(&mut self) -> Option<AppliedPending<TKey, TVal>> {
-        self.applied_pending.pop_front()
-    }
 
 
     /// Returns an iterator over the nodes closest to the `target` key, ordered by

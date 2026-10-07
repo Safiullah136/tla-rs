@@ -39,11 +39,17 @@ pub(crate) struct Status {
 }
 
 impl Status {
+    /// [port, K3, KG22] Automatic bootstrap is off: no periodic interval, no throttle (so no throttle timer).
+    pub(crate) closed spec fn disabled(&self) -> bool {
+        self.interval_and_delay is None && self.automatic_throttle is None && self.throttle_timer is None
+    }
+
     pub(crate) fn new(
         periodic_interval: Option<Duration>,
         automatic_throttle: Option<Duration>,
-    ) -> Self
+    ) -> (r: Self)
         requires crate::ports::kad::jobs::bounded_opt(periodic_interval), // [port, K2] contract
+        ensures periodic_interval is None && automatic_throttle is None ==> r.disabled(), // [port, K3]
     {
         Self {
             // [port, K2, T3] `periodic_interval.map(|interval| (interval, Delay::new(interval)))` -> a `match`
@@ -112,7 +118,16 @@ impl Status {
         }
     }
 
-    pub(crate) fn poll_next_bootstrap(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+}
+
+verus! { // [port, K3]
+impl Status {
+    #[verifier::external_body] // [port, K3] futures and wakers; trusted for what it states
+    #[verifier::deprecated_postcondition_mut_ref_style(false)]
+    pub(crate) fn poll_next_bootstrap(&mut self, cx: &mut Context<'_>) -> (r: Poll<()>)
+        ensures // [port, K3] with no periodic interval, no automatic throttle and no timer, it is never ready
+            old(self).disabled() ==> final(self).disabled() && r is Pending,
+    {
         if self.current_bootstrap_requests > 0 {
             // Some bootstrap request(s) is(are) currently running.
             self.waker = Some(cx.waker().clone());
@@ -155,6 +170,10 @@ impl Status {
         Poll::Pending
     }
 
+}
+} // verus! [port, K3]
+
+impl Status {
     #[cfg(test)]
     async fn next(&mut self) {
         std::future::poll_fn(|cx| self.poll_next_bootstrap(cx)).await

@@ -510,7 +510,7 @@ pub proof fn lemma_node_binding(c: Config, now: nat, s: Node, s2: Node, recv: Op
             lemma_push_output_frame(mid, s2, net2, net2, Output::Closest { query, peers });
             assert(node_struct_ok(s2));
         },
-        Step::SendAddProvider { peer, key } => {
+        Step::SendAddProvider { peer, key, addrs } => {
             assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq) implies seq < s2.next_seq
                 && s2.queries.contains_key(s2.issued[seq].query)
                 && issue_consistent(s2.queries[s2.issued[seq].query], s2.issued[seq]) by {
@@ -683,9 +683,9 @@ pub proof fn theorem_put_quorum(c: Config, b: Seq<DState>, steps: Seq<DStep>, i:
     }
 }
 
-/// A node sends an ADD_PROVIDER only for a key it intends to provide at that moment, naming itself
-/// and the addresses it intends to advertise. In particular, after `StopProviding(key)` and until a
-/// new `StartProviding(key)`, it sends none for that key.
+/// A node sends an ADD_PROVIDER only for a key it intends to provide at that moment, naming itself.
+/// In particular, after `StopProviding(key)` and until a new `StartProviding(key)`, it sends none for
+/// that key. [K3-6d, failure-log #25] The addresses it announces are its choice at the announcement.
 pub proof fn theorem_provider_intent(c: Config, s: DState, s2: DState, ds: DStep, pkt: Packet)
     requires next(c, s, s2, ds), s2.net.contains(pkt), !s.net.contains(pkt), pkt.body is AddProvider,
         binding_inv(c, s),
@@ -694,7 +694,6 @@ pub proof fn theorem_provider_intent(c: Config, s: DState, s2: DState, ds: DStep
             Body::AddProvider { key, provider, addrs } => {
                 &&& pkt.src < s.nodes.len() && provider == pkt.src
                 &&& s.nodes[pkt.src as int].provided.contains_key(key)
-                &&& s.nodes[pkt.src as int].provided[key] == addrs
             },
             _ => false,
         }
@@ -704,7 +703,7 @@ pub proof fn theorem_provider_intent(c: Config, s: DState, s2: DState, ds: DStep
         assert(sent.contains(pkt));
         assert(s.nodes[p as int].id == p);
         match step {
-            Step::SendAddProvider { peer, key } => {},
+            Step::SendAddProvider { peer, key, addrs } => {},
             Step::RecvPut { .. } => { if let Body::PutValue { record: w } = recv.unwrap().body {} }
             Step::ServeGet { .. } => { if let Body::GetValue { key } = recv.unwrap().body {} }
             _ => {},

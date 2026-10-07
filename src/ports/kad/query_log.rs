@@ -354,25 +354,26 @@ pub proof fn lemma_send_request_log(c: spec::Config, id: spec::PeerId, log: Seq<
     gl::lemma_full_seg(c, id, log, now, None, fs, ps, snode::Step::SendRequest { query: q, peer, ttl });
 }
 
-/// The log after `SendAddProvider { peer, key }` at `now`: the node announces itself as a provider for `key`.
-pub open spec fn send_add_provider_log(id: spec::PeerId, log: Seq<gl::Entry>, peer: spec::PeerId, key: spec::Key, now: nat)
-    -> Seq<gl::Entry>
+/// The log after `SendAddProvider { peer, key, addrs }` at `now`: the node announces itself as a provider for `key`
+/// at the addresses `addrs`.
+pub open spec fn send_add_provider_log(id: spec::PeerId, log: Seq<gl::Entry>, peer: spec::PeerId, key: spec::Key,
+    addrs: Set<spec::Addr>, now: nat) -> Seq<gl::Entry>
 {
     let s = gl::replay(id, log);
     gl::full_seg(log, now, None, seq![gl::Field::NextSeq(s.next_seq + 1)],
-        seq![snode::request(s, peer, spec::Body::AddProvider { key, provider: s.id, addrs: s.provided[key] }, now)],
-        snode::Step::SendAddProvider { peer, key })
+        seq![snode::request(s, peer, spec::Body::AddProvider { key, provider: s.id, addrs }, now)],
+        snode::Step::SendAddProvider { peer, key, addrs })
 }
 
 pub proof fn lemma_send_add_provider_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, peer: spec::PeerId,
-    key: spec::Key, now: nat)
+    key: spec::Key, addrs: Set<spec::Addr>, now: nat)
     requires
         gl::log_inv(c, id, log), gl::fully_closed(log),
         gl::replay(id, log).provided.contains_key(key),
     ensures
-        gl::log_inv(c, id, send_add_provider_log(id, log, peer, key, now)),
-        gl::fully_closed(send_add_provider_log(id, log, peer, key, now)),
-        gl::replay(id, send_add_provider_log(id, log, peer, key, now))
+        gl::log_inv(c, id, send_add_provider_log(id, log, peer, key, addrs, now)),
+        gl::fully_closed(send_add_provider_log(id, log, peer, key, addrs, now)),
+        gl::replay(id, send_add_provider_log(id, log, peer, key, addrs, now))
             == (snode::Node { next_seq: gl::replay(id, log).next_seq + 1, ..gl::replay(id, log) }),
 {
     let s = gl::replay(id, log);
@@ -380,10 +381,10 @@ pub proof fn lemma_send_add_provider_log(c: spec::Config, id: spec::PeerId, log:
     assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
     assert(gl::apply_sets(s, fs.drop_last()) == s);
     assert(gl::apply_sets(s, fs) == gl::apply_set(s, fs.last()));
-    let pkt = snode::request(s, peer, spec::Body::AddProvider { key, provider: s.id, addrs: s.provided[key] }, now);
+    let pkt = snode::request(s, peer, spec::Body::AddProvider { key, provider: s.id, addrs }, now);
     let ps = seq![pkt];
     assert(ps.to_set() =~= set![ps[0]]);
-    gl::lemma_full_seg(c, id, log, now, None, fs, seq![pkt], snode::Step::SendAddProvider { peer, key });
+    gl::lemma_full_seg(c, id, log, now, None, fs, seq![pkt], snode::Step::SendAddProvider { peer, key, addrs });
 }
 
 /// The log after query `q` ends its step (`EndStep { finish }`) at `now`: `finish` ends the query.
