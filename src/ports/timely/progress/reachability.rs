@@ -108,6 +108,7 @@ use crate::ports::timely::refine::{structural, distinct_entries, distinct_target
     lemma_pconfig_shape_ok, lemma_image_single_zmset};
 use crate::ports::timely::alpha::{lemma_key_laws_target, lemma_key_laws_source, lemma_key_laws_pair, lemma_key_laws_location};
 use crate::ports::timely::refine::{pushes_since, tag_loc, lemma_pushes_run, lemma_pushes_since_refl, lemma_pushes_since_trans, lemma_pushes_since_same};
+use crate::ports::timely::outview::{tables_ok_parts, rows_dist, lemma_tables_complete};
 use crate::ports::timely::outview::{outs_since, oc_cnt, oc_cnt_v, oc_exact_v, lemma_out_entry_step, ent_cnt, loc_entries, same_tables, lemma_ent_cnt_add, lemma_ent_cnt_empty, lemma_ent_cnt_take_step, lemma_ent_cnt_take_all, lemma_ent_cnt_take0, lemma_outs_since_trans, lemma_outs_since_same, lemma_outs_since_run, lemma_outs_since_same_pts, lemma_propagate_all_pts};
 use crate::ports::timely::alpha::{builder_shape, builder_dataflow, lemma_index_loc_inverse};
 use crate::ports::timely::outputs::{builder_pre, shape_bounds, edges_ok, table_sound, output_loc, sum_ok, loc_part, todo_locs, props_locs, todo_ok, props_ok, acc_ok, rows_ok, rev_ok, lemma_builder_dataflow_wf, lemma_internal_in_graph, lemma_edge_in_graph, lemma_is_path_sum_step, lemma_conn_summaries_mem, lemma_acc_ok_add, lemma_acc_ok_perm, lemma_table_sound_from_rows, lemma_order_po_summary, lemma_props_perm};
@@ -347,6 +348,10 @@ impl<T: Timestamp> Builder<T> {
             pconfig_of(r.0) == init_pconfig(dataflow_of(r.0)),
             r.0.spec_pushed().len() == 0,
             r.0.spec_acyclic(),
+            // [D7] the scope's table is complete (under the laws, single-source edges, blank node 0
+            // and the summaries' exactness)
+            tables_ok_parts::<T>(laws_hold::<T>() && single_source(self) && node0_blank(self) && r.0.spec_tables_exact(),
+                r.0.shape(), r.0.spec_nodes(), r.0.spec_edges(), r.0.spec_tsums(), r.0.spec_ssums(), r.1@),
     {
 
         if !self.is_acyclic() {
@@ -1016,6 +1021,9 @@ pub struct Tracker<T:Timestamp> {
     guarded: Ghost<bool>,
     // [G1] Ghost: whether the gated `build` checked the graph for zero cycles (`acyclic_ok`).
     acyclic: Ghost<bool>,
+    // [D7] Ghost: whether `summarize_outputs` composed every summary (G3), the condition of its
+    // completeness (read at construction only).
+    tables_exact: Ghost<bool>,
 }
 
 /// Target and source information for each operator.
@@ -1618,6 +1626,7 @@ impl<T: Timestamp> Tracker<T> {
 
     /// [G1] Whether the gated `build` checked this tracker's graph.
     pub closed spec fn spec_acyclic(&self) -> bool { self.acyclic@ }
+    pub closed spec fn spec_tables_exact(&self) -> bool { self.tables_exact@ }
 
     /// [G1] What the flag stands for.
     pub proof fn lemma_acyclic_flag(&self)
@@ -1765,13 +1774,52 @@ impl<T:Timestamp> Tracker<T> {
     /// output port.
     ///
     /// If the optional logger is provided, it will be used to log various tracker events.
-    // [port, D2] The constructor is trusted at D2: it builds the four nested lists and the
-    // scope summaries by iterator chains (`build_nested_vecs`, `summarize_outputs`), and its
-    // postcondition is the tracker's well-formedness. D3 states what it delivers.
-    #[verifier::external_body]
+    // [port, D7, T28] The call to `summarize_outputs` is made here, in the verified part; the rest
+    // of the constructor is `allocate_with`, which receives the table (the same value, the same
+    // call order: the summaries were computed first in the original too).
     pub fn allocate_from(builder: Builder<T>, logger: Option<logging::TrackerLogger<T>>) -> (r: (Self, Connectivity<T::Summary>))
-        requires builder.wf(), builder.shape@.len() > 0,
+        requires builder.wf(), builder.shape@.len() > 0, builder_pre(builder),
         ensures r.0.wf(),
+            r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(), r.0.spec_trace().len() == 1,
+            tables_of(r.0, builder),
+            pconfig_of(r.0) == init_pconfig(dataflow_of(r.0)),
+            r.0.spec_pushed().len() == 0,
+            // [D7] the scope's table (the tracker's rows and the scope summary) is complete, under
+            // the laws, the builder's single-source edges and blank node 0, and the summaries' exactness
+            tables_ok_parts::<T>(laws_hold::<T>() && single_source(builder) && node0_blank(builder) && r.0.spec_tables_exact(),
+                r.0.shape(), r.0.spec_nodes(), r.0.spec_edges(), r.0.spec_tsums(), r.0.spec_ssums(), r.1@),
+    {
+        let ghost b = builder;
+        // Compile summaries from each location to each scope output.
+        let (output_summaries, exact) = summarize_outputs::<T>(&builder);
+        let ghost tbl = output_summaries@;
+        let r = Self::allocate_with(builder, logger, output_summaries, exact);
+        proof {
+            reveal(tables_ok_parts);
+            if laws_hold::<T>() && single_source(b) && node0_blank(b) && r.0.spec_tables_exact() {
+                lemma_builder_dataflow(r.0, b);
+                assert(dataflow_of_parts::<T>(r.0.shape(), r.0.spec_nodes(), r.0.spec_edges()) == builder_dataflow(b));
+                lemma_tables_complete::<T>(b, tbl, r.0.shape(), r.0.spec_nodes(), r.0.spec_edges(), r.0.spec_tsums(), r.0.spec_ssums(), r.1@);
+            }
+        }
+        r
+    }
+
+    // [port, D2] The constructor is trusted at D2: it builds the four nested lists and the
+    // scope summaries by iterator chains (`build_nested_vecs`), and its postcondition is the
+    // tracker's well-formedness. D3 states what it delivers. [D7, T28] It receives the table of
+    // summaries to the outputs (computed by the caller) and distributes its rows.
+    #[verifier::external_body]
+    fn allocate_with(builder: Builder<T>, logger: Option<logging::TrackerLogger<T>>,
+        output_summaries: Vec<(Location, PortConnectivity<T::Summary>)>, exact: Ghost<bool>) -> (r: (Self, Connectivity<T::Summary>))
+        requires builder.wf(), builder.shape@.len() > 0,
+            forall|i: int, j: int| 0 <= i < j < output_summaries@.len() ==> (#[trigger] output_summaries@[i]).0 != (#[trigger] output_summaries@[j]).0,
+        ensures r.0.wf(),
+            // [D7, G11] trusted: a child's port gets its row flattened into the output tables (as
+            // `nodes` its connectivity), a scope input its row as the scope summary's; the
+            // summaries' exactness is recorded
+            rows_dist::<T>(r.0.shape(), r.0.spec_tsums(), r.0.spec_ssums(), r.1@, output_summaries@),
+            r.0.spec_tables_exact() == exact@,
             // [D3, G11] trusted: the tracker is structural (duplicate-free tables, an indexable
             // shape), exact and guarded, and its trace is the spec's initial configuration
             r.0.refines(), r.0.spec_exact(), r.0.spec_guarded(), r.0.spec_trace().len() == 1,
@@ -1796,7 +1844,7 @@ impl<T:Timestamp> Tracker<T> {
 
         // Compile summaries from each location to each scope output.
         // Collect into per-node, per-port buckets for flattening.
-        let output_summaries = summarize_outputs::<T>(&builder).0;
+        // [port, D7, T28] `let output_summaries = summarize_outputs::<T>(&builder).0;` made by the caller.
 
         // Temporary storage: target_sum[node][port] and source_sum[node][port].
         let mut target_sum: Vec<Vec<PortConnectivity<T::Summary>>> = builder.shape.iter()
@@ -1880,6 +1928,7 @@ impl<T:Timestamp> Tracker<T> {
             exact: Ghost::assume_new(),
             guarded: Ghost::assume_new(),
             acyclic: Ghost(false),
+            tables_exact: exact,
         };
 
         (tracker, builder_summary)
@@ -3462,11 +3511,108 @@ impl<K: Ord, V> BinaryRuns<K, V> {
     #[verifier::external_body]
     fn into_sorted(self) -> (r: Vec<(K, V)>)
         ensures r@.to_multiset() == self.entries@.to_multiset(),
+            // [D7] sorted by key (the `sort_unstable_by` on `cmp`)
+            forall|i: int, j: int| 0 <= i < j < r@.len() ==> (#[trigger] r@[i]).0.cmp_spec(&(#[trigger] r@[j]).0) != core::cmp::Ordering::Greater,
     {
         let mut entries = self.entries;
         entries.sort_unstable_by(|x, y| x.0.cmp(&y.0));
         entries
     }
+}
+
+/// [D7] In a list sorted by `(location, output)`, a location's entries are contiguous: an entry
+/// between two at the same location is at that location (lexicographic order and antisymmetry).
+proof fn lemma_sorted_contiguous<V>(s: Seq<((Location, usize), V)>, i: int, j: int, k: int)
+    requires
+        key_laws::<Location>(), key_laws::<usize>(),
+        forall|a: int, b: int| 0 <= a < b < s.len() ==> (#[trigger] s[a]).0.cmp_spec(&(#[trigger] s[b]).0) != core::cmp::Ordering::Greater,
+        0 <= i < j < k < s.len(), s[i].0.0 == s[k].0.0,
+    ensures s[j].0.0 == s[i].0.0,
+{
+    let l = s[i].0.0;
+    let m = s[j].0.0;
+    assert(s[i].0.cmp_spec(&s[j].0) != core::cmp::Ordering::Greater);
+    assert(s[j].0.cmp_spec(&s[k].0) != core::cmp::Ordering::Greater);
+    assert(l.cmp_spec(&m) != core::cmp::Ordering::Greater);
+    assert(m.cmp_spec(&l) != core::cmp::Ordering::Greater);
+    if l.cmp_spec(&m) == core::cmp::Ordering::Less {
+        assert(m.cmp_spec(&l) == core::cmp::Ordering::Greater);
+    }
+}
+
+/// [D7] The rows built from the first `si` sorted entries have distinct locations, each an
+/// entry's already read, the last row's the entry just before `si` (opaque: revealed in the two
+/// step lemmas below only).
+#[verifier::opaque]
+pub open spec fn rows_locs_ok<V, R>(sorted0: Seq<((Location, usize), V)>, si: int, rows: Seq<(Location, R)>) -> bool {
+    &&& forall|r1: int, r2: int| 0 <= r1 < r2 < rows.len() ==> (#[trigger] rows[r1]).0 != (#[trigger] rows[r2]).0
+    &&& (si == 0 <==> rows.len() == 0)
+    &&& si > 0 ==> rows.last().0 == sorted0[si - 1].0.0
+    &&& forall|r: int| 0 <= r < rows.len() ==> exists|i: int| 0 <= i < si && #[trigger] sorted0[i].0.0 == (#[trigger] rows[r]).0
+}
+
+pub open spec fn sorted_by_key<V>(s: Seq<((Location, usize), V)>) -> bool {
+    forall|a: int, c: int| 0 <= a < c < s.len() ==> (#[trigger] s[a]).0.cmp_spec(&(#[trigger] s[c]).0) != core::cmp::Ordering::Greater
+}
+
+/// The entry joins the last row (same location): the rows' locations are as before.
+proof fn lemma_rows_locs_append<V, R>(sorted0: Seq<((Location, usize), V)>, si: int, rows: Seq<(Location, R)>, rows2: Seq<(Location, R)>)
+    requires
+        rows_locs_ok(sorted0, si, rows), 0 <= si < sorted0.len(), rows.len() > 0, rows.last().0 == sorted0[si].0.0,
+        rows2.len() == rows.len(), forall|r: int| 0 <= r < rows.len() ==> #[trigger] rows2[r].0 == rows[r].0,
+    ensures rows_locs_ok(sorted0, si + 1, rows2),
+{
+    reveal(rows_locs_ok);
+    assert forall|r1: int, r2: int| 0 <= r1 < r2 < rows2.len() implies (#[trigger] rows2[r1]).0 != (#[trigger] rows2[r2]).0 by {
+        assert(rows2[r1].0 == rows[r1].0 && rows2[r2].0 == rows[r2].0);
+    }
+    assert(rows2.last().0 == rows.last().0);
+    assert forall|r: int| 0 <= r < rows2.len() implies exists|i: int| 0 <= i < si + 1 && #[trigger] sorted0[i].0.0 == (#[trigger] rows2[r]).0 by {
+        let i = choose|i: int| 0 <= i < si && #[trigger] sorted0[i].0.0 == rows[r].0;
+        assert(sorted0[i].0.0 == rows2[r].0);
+    }
+}
+
+/// The entry starts a new row (another location than the last row's): no earlier row has it,
+/// since a location's entries are contiguous.
+proof fn lemma_rows_locs_push<V, R>(sorted0: Seq<((Location, usize), V)>, si: int, rows: Seq<(Location, R)>, row: (Location, R))
+    requires
+        key_laws::<Location>(), key_laws::<usize>(), sorted_by_key(sorted0),
+        rows_locs_ok(sorted0, si, rows), 0 <= si < sorted0.len(), row.0 == sorted0[si].0.0,
+        rows.len() > 0 ==> rows.last().0 != row.0,
+    ensures rows_locs_ok(sorted0, si + 1, rows.push(row)),
+{
+    reveal(rows_locs_ok);
+    let rows2 = rows.push(row);
+    assert forall|r: int| 0 <= r < rows.len() implies (#[trigger] rows[r]).0 != row.0 by {
+        let i = choose|i: int| 0 <= i < si && #[trigger] sorted0[i].0.0 == rows[r].0;
+        if rows[r].0 == row.0 {
+            if i < si - 1 {
+                lemma_sorted_contiguous(sorted0, i, si - 1, si);
+            }
+            assert(rows.last().0 == row.0);
+        }
+    }
+    assert forall|r1: int, r2: int| 0 <= r1 < r2 < rows2.len() implies (#[trigger] rows2[r1]).0 != (#[trigger] rows2[r2]).0 by {
+        assert(rows2[r1] == rows[r1]);
+        if r2 < rows.len() { assert(rows2[r2] == rows[r2]); }
+    }
+    assert forall|r: int| 0 <= r < rows2.len() implies exists|i: int| 0 <= i < si + 1 && #[trigger] sorted0[i].0.0 == (#[trigger] rows2[r]).0 by {
+        if r < rows.len() {
+            let i = choose|i: int| 0 <= i < si && #[trigger] sorted0[i].0.0 == rows[r].0;
+            assert(rows2[r] == rows[r]);
+        } else {
+            assert(sorted0[si].0.0 == rows2[r].0);
+        }
+    }
+}
+
+/// The rows' locations are distinct (the opaque predicate, unfolded).
+proof fn lemma_rows_locs_distinct<V, R>(sorted0: Seq<((Location, usize), V)>, si: int, rows: Seq<(Location, R)>)
+    requires rows_locs_ok(sorted0, si, rows),
+    ensures forall|r1: int, r2: int| 0 <= r1 < r2 < rows.len() ==> (#[trigger] rows[r1]).0 != (#[trigger] rows[r2]).0,
+{
+    reveal(rows_locs_ok);
 }
 
 /// Determines summaries from locations to scope outputs.
@@ -3491,12 +3637,14 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
     ensures
         laws_hold::<T>() ==> table_sound(*builder, r.0@),
         laws_hold::<T>() && single_source(*builder) && node0_blank(*builder) && r.1@ ==> table_complete(*builder, r.0@),
+        // [D7] one row per location (what `allocate_from`'s distribution of the rows needs)
+        forall|i: int, j: int| 0 <= i < j < r.0@.len() ==> (#[trigger] r.0@[i]).0 != (#[trigger] r.0@[j]).0,
 {
     let ghost b = *builder;
     let ghost g = builder_dataflow(b);
     let ghost shape = builder_shape(b);
     let ghost lh = laws_hold::<T>();
-    proof { if lh { lemma_builder_dataflow_wf(b); } }
+    proof { if lh && num_locations(shape) > 0 { lemma_builder_dataflow_wf(b); } }
     let ghost mut exact: bool = true;
     let ghost ss = single_source(b);
 
@@ -3615,7 +3763,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                         assert(Tracker::<T>::target_ok(shape, b.edges@[node as int]@[output as int]@[k as int]));
                         assert(loc_part(b, l, target.port as int));
                         if lh {
-                            lemma_builder_dataflow_wf(b);
+                            crate::ports::timely::outputs::lemma_builder_dataflow_wf_at(b, l);
                             lemma_loc_index_inverse(shape, l);
                             lemma_path_empty(g, loc_index(shape, l));
                             assert(sum_ok(b, l, target.port as int, zero));
@@ -3769,7 +3917,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                                                 assert(loc_part(b, l1, output as int));
                                                 if lh {
                                                     reveal(laws_hold);
-                                                    lemma_builder_dataflow_wf(b);
+                                                    crate::ports::timely::outputs::lemma_builder_dataflow_wf_at(b, l1);
                                                     assert(combined == ops@[m as int].spec_followed_by(&summary));
                                                     lemma_conn_summaries_mem(entries@, j as int, m as int);
                                                     lemma_internal_in_graph(b, n as int, p as int, q as int, ops@[m as int]);
@@ -3877,7 +4025,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                                     assert(Tracker::<T>::loc_ok(shape, source));
                                     assert(loc_part(b, source, output as int));
                                     if lh {
-                                        lemma_builder_dataflow_wf(b);
+                                        crate::ports::timely::outputs::lemma_builder_dataflow_wf_at(b, source);
                                         let tg = Target { node: location.node, port: pp };
                                         let kk = choose|kk: int| 0 <= kk < b.edges@[source.node as int]@[qq as int]@.len() && b.edges@[source.node as int]@[qq as int]@[kk] == tg;
                                         lemma_edge_in_graph(b, source.node as int, qq as int, kk);
@@ -4290,6 +4438,12 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
         }
     }
     let ghost sorted0 = sorted@;
+    proof {
+        lemma_key_laws_location();
+        crate::ports::timely::alpha::lemma_key_laws_usize();
+        assert(sorted_by_key(sorted0));
+        assert(rows_locs_ok(sorted0, 0, Seq::<(Location, PortConnectivityBuilder<T::Summary>)>::empty())) by { reveal(rows_locs_ok); }
+    }
     let mut results: Vec<(Location, PortConnectivityBuilder<T::Summary>)> = Vec::new();
     let ns = sorted.len();
     let mut si: usize = 0;
@@ -4302,6 +4456,10 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
             ns == sorted0.len(),
             forall|i: int| si <= i < ns ==> #[trigger] sorted@[i] == sorted0[i],
             lh ==> forall|i: int| 0 <= i < si && (#[trigger] sorted0[i]).1@.len() > 0 ==> rows_has(results@, sorted0[i].0.0, sorted0[i].0.1, sorted0[i].1),
+            // [D7] the rows' locations are distinct: each comes from an entry already read, the last
+            // row's from the entry just before, and a location's entries are contiguous
+            key_laws::<Location>(), key_laws::<usize>(), sorted_by_key(sorted0),
+            rows_locs_ok(sorted0, si as int, results@),
         decreases ns - si,
     {
         let mut taken: ((Location, usize), Antichain<T::Summary>) = ((Location::new_target(0, 0), 0), Antichain::new());
@@ -4314,6 +4472,9 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
             let ghost rows_before = results@;
             results[m - 1].1.add_port(output, antichain);
             proof {
+                // [D7] the locations are as before; the last row's is this entry's
+                assert forall|r: int| 0 <= r < results@.len() implies #[trigger] results@[r].0 == rows_before[r].0 by {}
+                lemma_rows_locs_append(sorted0, si as int, rows_before, results@);
                 if lh {
                     assert forall|i: int, j: int, k: int| 0 <= i < results@.len() && 0 <= j < results@[i].1.spec_entries().len() && 0 <= k < results@[i].1.spec_entries()[j].1@.len()
                         implies sum_ok(b, results@[i].0, results@[i].1.spec_entries()[j].0 as int, #[trigger] results@[i].1.spec_entries()[j].1@[k]) by {
@@ -4345,6 +4506,8 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
             let ghost rows_before = results@;
             results.push((location, connectivity));
             proof {
+                // [D7] a new location: no earlier row has it
+                lemma_rows_locs_push(sorted0, si as int, rows_before, (location, connectivity));
                 if lh {
                     assert forall|i: int, j: int, k: int| 0 <= i < results@.len() && 0 <= j < results@[i].1.spec_entries().len() && 0 <= k < results@[i].1.spec_entries()[j].1@.len()
                         implies sum_ok(b, results@[i].0, results@[i].1.spec_entries()[j].0 as int, #[trigger] results@[i].1.spec_entries()[j].1@[k]) by {
@@ -4370,6 +4533,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
         si += 1;
     }
     let ghost rows = results@;
+    proof { lemma_rows_locs_distinct(sorted0, ns as int, rows); }
     let mut frozen: Vec<(Location, PortConnectivity<T::Summary>)> = Vec::new();
     let nr = results.len();
     let mut ri: usize = 0;
@@ -4380,6 +4544,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
             forall|i: int| ri <= i < nr ==> #[trigger] results@[i] == rows[i],
             frozen@.len() == ri,
             forall|i: int| 0 <= i < ri ==> (#[trigger] frozen@[i]).0 == rows[i].0,
+            forall|r1: int, r2: int| 0 <= r1 < r2 < rows.len() ==> (#[trigger] rows[r1]).0 != (#[trigger] rows[r2]).0,
             lh ==> forall|i: int| 0 <= i < ri ==> conn_refines(rows[i].1.spec_entries(), (#[trigger] frozen@[i]).1.spec_entries()),
         decreases nr - ri,
     {
@@ -4399,6 +4564,11 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
         ri += 1;
     }
     proof {
+        // [D7] one row per location
+        assert forall|i: int, j: int| 0 <= i < j < frozen@.len() implies (#[trigger] frozen@[i]).0 != (#[trigger] frozen@[j]).0 by {
+            assert(frozen@[i].0 == rows[i].0);
+            assert(frozen@[j].0 == rows[j].0);
+        }
         if lh { lemma_table_sound_from_rows(b, rows, frozen@); }
         if lh && single_source(b) && node0_blank(b) && exact {
             // [completeness] the closure, grouped into rows and frozen, dominates every path sum

@@ -12,6 +12,15 @@ use crate::ports::timely::progress::{Location, Port};
 use crate::ports::timely::progress::timestamp::{Timestamp, PathSummary};
 use crate::ports::timely::progress::reachability::Tracker;
 use crate::ports::timely::progress::timestamp::Refines;
+use crate::ports::timely::order::PartialOrder;
+use crate::ports::timely::shims::columnar::Vecs;
+use crate::ports::timely::progress::operate::PortConnectivity;
+use crate::ports::timely::refine::{n0_source, n0_target};
+use crate::protocol::Timely::scope_out::sum_complete;
+use crate::ports::timely::outputs::{OutTable, table_complete, table_dominates, builder_pre, output_loc, lemma_conn_summaries_mem};
+use crate::ports::timely::progress::frontier::Antichain;
+use crate::ports::timely::progress::reachability::Builder;
+use crate::protocol::Timely::graph::{is_path_sum, path, path_sum, lemma_path_locs, Edge};
 use crate::protocol::Timely::zmset::*;
 use crate::protocol::Timely::image::*;
 use crate::protocol::Timely::propagate::{frontier_mset, PConfig, next_propagate, propagate_result};
@@ -37,12 +46,17 @@ pub open spec fn ent_cnt<T: Timestamp>(es: Seq<(usize, T::Summary)>, o: int, f: 
     }
 }
 
+/// A location's scope-output table entries, from the two tables.
+pub open spec fn entries_parts<S>(tsums: Vecs<Vecs<Vec<(usize, S)>>>, ssums: Vecs<Vecs<Vec<(usize, S)>>>, l: Location) -> Seq<(usize, S)> {
+    match l.port {
+        Port::Target(p) => tsums.spec_entries(l.node as int, p as int),
+        Port::Source(q) => ssums.spec_entries(l.node as int, q as int),
+    }
+}
+
 /// A location's scope-output table entries.
 pub open spec fn loc_entries<T: Timestamp>(tr: Tracker<T>, l: Location) -> Seq<(usize, T::Summary)> {
-    match l.port {
-        Port::Target(p) => tr.spec_tsum_entries(l.node as int, p as int),
-        Port::Source(q) => tr.spec_ssum_entries(l.node as int, q as int),
-    }
+    entries_parts(tr.spec_tsums(), tr.spec_ssums(), l)
 }
 
 /// The contribution of location index `i` to output `o` at `u`.
@@ -79,8 +93,8 @@ pub open spec fn outs_since<T: Timestamp>(a: Tracker<T>, b: Tracker<T>) -> bool 
 
 /// The scope-output tables of two trackers agree.
 pub open spec fn same_tables<T: Timestamp>(a: Tracker<T>, b: Tracker<T>) -> bool {
-    &&& forall|n: int, p: int| #[trigger] b.spec_tsum_entries(n, p) == a.spec_tsum_entries(n, p)
-    &&& forall|n: int, p: int| #[trigger] b.spec_ssum_entries(n, p) == a.spec_ssum_entries(n, p)
+    &&& b.spec_tsums() == a.spec_tsums()
+    &&& b.spec_ssums() == a.spec_ssums()
 }
 
 // -------------------------------------------------------------------------------------------
@@ -430,6 +444,126 @@ pub proof fn lemma_zmset_of_map<TI, TO>(s: Seq<(TI, i64)>, f: spec_fn(TI) -> TO,
 // -------------------------------------------------------------------------------------------
 // Positivity: a listed summary applied to a frontier element shows in the output view
 // -------------------------------------------------------------------------------------------
+
+// -------------------------------------------------------------------------------------------
+// The scope's table: the tracker's rows for the children's ports, the scope summary's for the
+// scope's inputs (`allocate_from`'s distribution of `summarize_outputs`'s rows)
+// -------------------------------------------------------------------------------------------
+
+pub open spec fn sum_to_parts<T: Timestamp>(shape: Seq<(int, int)>, tsums: Nodes<T>, ssums: Nodes<T>, ss: Seq<PortConnectivity<T::Summary>>) -> spec_fn(int, int) -> Set<T::Summary> {
+    |l: int, o: int| if 0 <= l < num_locations(shape) && n0_source(shape, l) {
+        match loc_of_index(shape, l).port {
+            Port::Source(i) => conn_summaries(ss[i as int].spec_entries(), o),
+            Port::Target(_) => Set::empty(),
+        }
+    } else {
+        summaries_to(entries_parts(tsums, ssums, loc_of_index(shape, l)), o)
+    }
+}
+
+/// The scope's output `o`, by location index, and the locations that are not scope outputs.
+pub open spec fn oloc_of(shape: Seq<(int, int)>) -> spec_fn(int) -> int {
+    |o: int| loc_index(shape, crate::ports::timely::outputs::output_loc(o))
+}
+pub open spec fn not_out_of(shape: Seq<(int, int)>) -> spec_fn(int) -> bool {
+    |l: int| !(0 <= l < num_locations(shape) && n0_target(shape, l))
+}
+
+/// The scope's table is complete for its graph, if the flag says so (opaque: a function of the
+/// fixed parts only, so every method of the scope keeps it for free, as G1's flag).
+#[verifier::opaque]
+pub open spec fn tables_ok_parts<T: Timestamp>(flag: bool, shape: Seq<(int, int)>, nodes: Nodes<T>, edges: Edges,
+    tsums: Nodes<T>, ssums: Nodes<T>, ss: Seq<PortConnectivity<T::Summary>>) -> bool {
+    flag ==> sum_complete(dataflow_of_parts::<T>(shape, nodes, edges), sum_to_parts::<T>(shape, tsums, ssums, ss), oloc_of(shape), not_out_of(shape), shape[0].0)
+}
+
+/// A location's row of a table of summaries to the outputs (none: no summaries).
+pub open spec fn row_of<S>(tbl: OutTable<S>, l: Location) -> Seq<(usize, Antichain<S>)> {
+    if exists|i: int| 0 <= i < tbl.len() && #[trigger] tbl[i].0 == l {
+        tbl[choose|i: int| 0 <= i < tbl.len() && #[trigger] tbl[i].0 == l].1.spec_entries()
+    } else {
+        Seq::empty()
+    }
+}
+
+/// `allocate_from`'s distribution of the rows (T28): a child's port gets its row flattened into
+/// the tracker's tables, a scope input its row as the scope summary's.
+pub open spec fn rows_dist<T: Timestamp>(shape: Seq<(int, int)>, tsums: Nodes<T>, ssums: Nodes<T>, ss: Seq<PortConnectivity<T::Summary>>, tbl: OutTable<T::Summary>) -> bool {
+    &&& forall|n: int, p: int| 1 <= n < shape.len() && 0 <= p < shape[n].0 ==>
+        #[trigger] tsums.spec_entries(n, p) == conn_flat(row_of(tbl, Location { node: n as usize, port: Port::Target(p as usize) }))
+    &&& forall|n: int, q: int| 1 <= n < shape.len() && 0 <= q < shape[n].1 ==>
+        #[trigger] ssums.spec_entries(n, q) == conn_flat(row_of(tbl, Location { node: n as usize, port: Port::Source(q as usize) }))
+    &&& ss.len() == shape[0].1
+    &&& forall|q: int| 0 <= q < shape[0].1 ==> #[trigger] ss[q].spec_entries() == row_of(tbl, Location { node: 0, port: Port::Source(q as usize) })
+}
+
+/// A complete table with one row per location, distributed by `allocate_from`, makes the scope's
+/// table complete for its graph.
+pub proof fn lemma_tables_complete<T: Timestamp>(b: Builder<T>, tbl: OutTable<T::Summary>, shape: Seq<(int, int)>, nodes: Nodes<T>, edges: Edges,
+    tsums: Nodes<T>, ssums: Nodes<T>, ss: Seq<PortConnectivity<T::Summary>>)
+    requires
+        builder_pre(b), table_complete(b, tbl),
+        forall|i: int, j: int| 0 <= i < j < tbl.len() ==> (#[trigger] tbl[i]).0 != (#[trigger] tbl[j]).0,
+        rows_dist::<T>(shape, tsums, ssums, ss, tbl),
+        shape == builder_shape(b), dataflow_of_parts::<T>(shape, nodes, edges) == builder_dataflow(b),
+    ensures sum_complete(dataflow_of_parts::<T>(shape, nodes, edges), sum_to_parts::<T>(shape, tsums, ssums, ss), oloc_of(shape), not_out_of(shape), shape[0].0),
+{
+    let g = dataflow_of_parts::<T>(shape, nodes, edges);
+    let st = sum_to_parts::<T>(shape, tsums, ssums, ss);
+    let oloc = oloc_of(shape);
+    let not_out = not_out_of(shape);
+    assert forall|l: int, o: int, s: T::Summary| #[trigger] is_path_sum(g, l, oloc(o), s) && not_out(l) && 0 <= o < shape[0].0
+        implies exists|s2: T::Summary| #[trigger] st(l, o).contains(s2) && g.sm.le(s2, s) by {
+        let xs = choose|xs: Seq<Edge<T::Summary>>| #[trigger] path(g, l, oloc(o), xs) && s == path_sum(g, xs);
+        lemma_path_locs(g, l, oloc(o), xs);
+        lemma_index_loc_inverse(shape, l);
+        let loc = loc_of_index(shape, l);
+        assert(loc_index(shape, loc) == l);
+        assert(!n0_target(shape, l));
+        assert(loc.node >= 1 || (loc.port is Source));
+        assert(is_path_sum(builder_dataflow(b), loc_index(shape, loc), loc_index(shape, output_loc(o)), s));
+        assert(table_dominates(tbl, loc, o, s));
+        let (i, j, k) = choose|i: int, j: int, k: int| 0 <= i < tbl.len() && tbl[i].0 == loc
+            && 0 <= j < tbl[i].1.spec_entries().len() && tbl[i].1.spec_entries()[j].0 == o
+            && 0 <= k < tbl[i].1.spec_entries()[j].1@.len() && (#[trigger] tbl[i].1.spec_entries()[j].1@[k]).spec_less_equal(&s);
+        // the row of `loc` is row `i` (one row per location)
+        let i2 = choose|i2: int| 0 <= i2 < tbl.len() && #[trigger] tbl[i2].0 == loc;
+        if i2 != i {
+            if i2 < i { assert(tbl[i2].0 != tbl[i].0); } else { assert(tbl[i].0 != tbl[i2].0); }
+        }
+        let e = tbl[i].1.spec_entries();
+        assert(row_of(tbl, loc) == e);
+        lemma_conn_summaries_mem(e, j, k);
+        let s2 = e[j].1@[k];
+        assert(conn_summaries(e, o).contains(s2));
+        if n0_source(shape, l) {
+            match loc.port {
+                Port::Source(qq) => {
+                    assert(loc == (Location { node: 0, port: Port::Source(qq as int as usize) }));
+                    assert(ss[qq as int].spec_entries() == row_of(tbl, Location { node: 0, port: Port::Source(qq as int as usize) }));
+                    assert(st(l, o) == conn_summaries(ss[qq as int].spec_entries(), o));
+                }
+                Port::Target(_) => {}
+            }
+        } else {
+            assert(loc.node >= 1);
+            crate::ports::timely::alpha::lemma_summaries_to_flat(e, o);
+            match loc.port {
+                Port::Target(pp) => {
+                    assert(loc == (Location { node: loc.node as int as usize, port: Port::Target(pp as int as usize) }));
+                    assert(tsums.spec_entries(loc.node as int, pp as int) == conn_flat(row_of(tbl, Location { node: loc.node as int as usize, port: Port::Target(pp as int as usize) })));
+                }
+                Port::Source(qq) => {
+                    assert(loc == (Location { node: loc.node as int as usize, port: Port::Source(qq as int as usize) }));
+                    assert(ssums.spec_entries(loc.node as int, qq as int) == conn_flat(row_of(tbl, Location { node: loc.node as int as usize, port: Port::Source(qq as int as usize) })));
+                }
+            }
+            assert(st(l, o) == summaries_to(conn_flat(e), o));
+        }
+        assert(st(l, o).contains(s2));
+        assert(g.sm.le(s2, s));
+    }
+}
 
 /// `to_outer` is monotone (a `Refines` law; proved for the instances below).
 pub open spec fn to_outer_mono<TI: Timestamp + Refines<TO>, TO: Timestamp>() -> bool {

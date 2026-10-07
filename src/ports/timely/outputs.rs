@@ -88,13 +88,22 @@ pub open spec fn shape_bounds<T: Timestamp>(b: Builder<T>) -> bool {
     &&& shape_nonneg(shape)
     &&& num_locations(shape) <= usize::MAX
     &&& shape.len() <= usize::MAX
-    &&& num_locations(shape) > 0
 }
 
 /// The builder's graph is well-formed for a lawful timestamp type (`lemma_laws_dataflow` from
 /// the `laws_hold` hypothesis, plus no self-summaries: an input is never an output).
+/// [D7] At a location of the graph (so the graph has one: an empty dataflow has none, and
+/// `summarize_outputs` runs on it too).
+pub proof fn lemma_builder_dataflow_wf_at<T: Timestamp>(b: Builder<T>, l: Location)
+    requires laws_hold::<T>(), shape_bounds(b), Tracker::<T>::loc_ok(builder_shape(b), l),
+    ensures builder_dataflow(b).wf(),
+{
+    lemma_loc_index_inverse(builder_shape(b), l);
+    lemma_builder_dataflow_wf(b);
+}
+
 pub proof fn lemma_builder_dataflow_wf<T: Timestamp>(b: Builder<T>)
-    requires laws_hold::<T>(), shape_bounds(b),
+    requires laws_hold::<T>(), shape_bounds(b), num_locations(builder_shape(b)) > 0,
     ensures builder_dataflow(b).wf(),
 {
     let g = builder_dataflow(b);
@@ -272,7 +281,7 @@ pub proof fn lemma_complete_from_closure<T: Timestamp>(b: Builder<T>, dom: spec_
 {
     let g = builder_dataflow(b);
     let shape = builder_shape(b);
-    lemma_builder_dataflow_wf(b);
+    lemma_builder_dataflow_wf_at(b, l);
     reveal(laws_hold);
     let out = output_loc(o);
     lemma_loc_index_inverse(shape, l);

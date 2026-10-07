@@ -74,6 +74,7 @@ modules enter `verus!` and the subset restrictions bite (as T3–T6 did for raft
 | `implement_refines_empty!` written out | T25 | the macro's twelve `Refines<Root>` impls (integers) written out per type, each with the trait's new `spec fn spec_to_outer` (a `macro_rules!` body cannot carry a `spec fn`, as for the integer timestamps at D3); `Duration`'s instance stays out (T15) | 1 macro, 12 impls | D7 (2026-10-07) | the same impls; §4.10 |
 | `MutableAntichainFilter` supertrait | T26 | the trait gains `: Iterator<Item = (T, i64)> + Sized`, so `filter_through`'s contract can carry `update_iter`'s (the updates gain the filtered entries); the only impl is the blanket one over exactly such iterators | 1 trait header | D7 (2026-10-07) | no use changes; §4.10 |
 | `Refines` bound on the scope's spec block and `build` | T27 | the port's own `impl Subgraph` block (its specs, proofs and the trusted `assemble`) and `SubgraphBuilder::build` carry `TInner: Refines<TOuter>`, as the original's method block does: the scope's invariant speaks of `to_outer` | 1 impl header, 1 signature | D7 (2026-10-07) | every caller builds a child scope, whose timestamp refines its parent's; §4.10 |
+| `allocate_from` split | T28 | the call `summarize_outputs(&builder)` made in a verified `allocate_from`, the rest of the constructor (the iterator chains) the trusted `allocate_with`, which receives the table and states how it distributes the rows (a child's port gets its row flattened into the output tables, a scope input its row as the scope summary's); `build_tracker` returns the resulting ghost flag, `build` hands it to `assemble` | 1 function split, 1 call moved | D7 (2026-10-07) | the same call, the same order (the summaries were computed first in the original too); §4.11 |
 | `initialize`'s injection loop | T18 | `for child in self.children.iter_mut() { child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active); }` → the method `inject_initial` (an index loop inside `verus!`), which also starts the ghost log (G15) | 1 site (`initialize`) | D4 (2026-10-05) | the same loop; `initialize` stays plain Rust (T13) and calls it; §4.5 |
 | the builder-filling lines of `SubgraphBuilder::build` | T17 | the statements that create the reachability builder, add child 0 and the children's summaries, push the stashed edges into the children and the builder, and call `builder.build` → one function `build_tracker` inside `verus!` (the `(0..outputs).map(..).collect()` as a push loop, `iter_mut().enumerate().skip(1)` as an index loop, `mem::take` as a swap with a fresh list; the reachability logger is created before the call instead of after the loops, no dependence either way) | 1 site (`build`) | D3 (2026-10-04) | the same statements in the same order; the function carries the constructors' contract (§4.4); its preconditions are G14 |
 
@@ -1143,6 +1144,51 @@ entries gives once `into_sorted`'s contract states the sort. (2) The T-E1 / T-E2
 theorem. (3) Lifting `outputs == 0` from the gate. Done here: `to_outer_mono` for a timestamp refining
 itself, `u32` / `u64` / `usize` refining `Root`, and `Product`'s outer projection (`outview.rs`).
 Verbatim after this part: 77.8% (T25 writes a macro out, T26 and T27 are headers).
+
+### 4.11 D7 step 2, part 2: the table's completeness carried to the scope (2026-10-07)
+
+Part 1 took the scope's table as complete. It now follows from what §4.5 proved, through a chain
+whose only trusted link is the distribution of rows.
+
+- **One row per location.** `allocate_from` distributes the rows last-write-wins, so the table must
+  have one row per location. `summarize_outputs` now ensures it: `into_sorted`'s trusted contract states
+  the sort (by `(location, output)`), a location's entries are then contiguous
+  (`lemma_sorted_contiguous`: lexicographic order and antisymmetry suffice), and the grouping loop keeps
+  `rows_locs_ok` (opaque, two step lemmas).
+- **The split (T28).** `allocate_from` is verified: it calls `summarize_outputs` and passes the table
+  and its exactness flag to the trusted `allocate_with`, whose contract is `rows_dist` (a child's port
+  gets its row flattened, a scope input its row in the scope summary) plus the flag recorded in the
+  tracker (`tables_exact`). `lemma_tables_complete` turns `table_complete` + one row per location +
+  `rows_dist` into the scope table's completeness (`sum_complete` over `sum_to_parts`).
+- **To the scope.** `Builder::build` and `build_tracker` carry it as `tables_ok_parts(flag, ..)`, flag =
+  laws ∧ `single_source` (G14) ∧ `summarize_outputs` exact (G3); node 0 is blank by construction.
+  `assemble` stores the flag (`Subgraph::spec_tables_ok`), and `Subgraph::wf` ties it to the fixed
+  parts (opaque, so every method keeps it, as G1's flag). `lemma_scope_output`'s premise is now the
+  flag, not the table's completeness.
+- **An empty dataflow.** `summarize_outputs` required at least one location (`shape_bounds`), but an
+  empty dataflow has none and the original runs it there too. The bound moved to the one lemma that
+  needs it (`lemma_builder_dataflow_wf`, the graph's `wf`); its call sites hold a location
+  (`lemma_builder_dataflow_wf_at`).
+
+**T-E1 / T-E2, rerun (2026-10-07).** The same injections as in §4.5 fail the same obligations inside
+`summarize_outputs` (T-E1: `combined == ops[m].spec_followed_by(&summary)`; T-E2: the provenance
+precondition of `lemma_insert_provenance`); `allocate_from` still verifies, since it is checked against
+the contract, not the body. What changed is where the contract sits: it is now the first link of the
+verified chain that ends in `lemma_scope_output`, so a scope built by the buggy code can no longer
+obtain the table flag, and the safety of its output report (what the parent reads) is no longer
+established. That is a refinement finding at the scope's boundary: the bug breaks a fact the scope's
+report to its parent needs. The paper's stronger claim (the parent's frontier is wrong) waits for step
+3, which composes the two levels.
+
+**The gate lifted.** `gate()` no longer requires `outputs == 0`: a scope's output pointstamps are the
+external `tgt` class, reported (`[YYY]`) and never applied, which the drain invariant already handled
+for both classes. The subgraph proofs pass unchanged (56 items). The gate keeps "every child local"
+(a nested child of the scope is step 3).
+
+**What is trusted on this path.** `allocate_with`'s distribution (`rows_dist`, G11, the same kind of
+claim as `tables_of` for the connectivity), `into_sorted`'s sort (T20), `build` passing
+`build_tracker`'s flag to `assemble` and `assemble` storing it (G13). Hypotheses: `single_source` (G14),
+the summaries' exactness (G3).
 
 ## 5. Compile status (D1 acceptance)
 

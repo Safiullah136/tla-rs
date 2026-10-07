@@ -53,7 +53,8 @@ use crate::ports::timely::alpha::{builder_dataflow, builder_shape, tables_of, st
 use crate::ports::timely::acyclic::check_pre;
 use crate::ports::timely::progress::timestamp::Refines;
 use crate::ports::timely::outview::{out_view, outer_fn, outs_since, oc_cnt, out_cnt, same_tables, lemma_out_view_congr, lemma_zmset_of_map, lemma_zcount_out_view,
-    loc_entries, to_outer_mono, lemma_out_view_pos};
+    loc_entries, to_outer_mono, lemma_out_view_pos, sum_to_parts, oloc_of, not_out_of, entries_parts, tables_ok_parts};
+use crate::ports::timely::outputs::single_source;
 use crate::ports::timely::refine::{n0_source, n0_target};
 use crate::ports::timely::alpha::{summaries_to, conn_summaries};
 use crate::protocol::Timely::scope_out::{sum_complete, lemma_scope_out};
@@ -226,7 +227,8 @@ where
         // the call instead of after the loops (no dependence either way). Its preconditions are
         // G14: `PerOperatorState::new`'s runtime asserts on the summaries, the builder's debug
         // asserts on the edges, and child 0's shape as `empty(outputs, inputs)` gives it.
-        let (tracker, scope_summary, _built) = build_tracker(&mut children, self.edge_stash, inputs, outputs, reachability_logging);
+        // [port, D7, T28] the fourth result is the ghost flag of the scope's table (passed on to `assemble`)
+        let (tracker, scope_summary, _built, tables_ok) = build_tracker(&mut children, self.edge_stash, inputs, outputs, reachability_logging);
 
         let progcaster = Progcaster::new(worker, Rc::clone(&self.path), self.identifier, logging, progress_logging);
 
@@ -266,6 +268,7 @@ where
             scope_summary,
             worker.config().progress_mode,
             notify_me,
+            tables_ok,
         )
     }
 }
@@ -342,6 +345,9 @@ where
     // [D4] Ghost: per location (by index), the frontier the child has been told at that input: the
     // sum of the changes handed to its `shared_progress.frontiers` (the output coupling, §2.4).
     told: Ghost<Seq<ZMset<TInner>>>,
+    // [D7] Ghost: whether the scope's table of summaries to its outputs is complete (from
+    // `build_tracker`; tied to the fixed parts by `wf`, as G1's flag).
+    tables_ok: Ghost<bool>,
 }
 
 /// [D2] The number of `true` flags (the meaning of `incomplete_count`).
@@ -417,6 +423,9 @@ where
         // [D7] node 0 has no internal connectivity (`build_tracker`): the scope's external
         // classes are well formed (`lemma_scope_ext_wf`)
         &&& node0_rows_empty::<TInner>(shape, self.pointstamp_tracker.spec_nodes())
+        // [D7] the table flag: the scope's table is complete when it is set
+        &&& tables_ok_parts::<TInner>(self.tables_ok@, shape, self.pointstamp_tracker.spec_nodes(), self.pointstamp_tracker.spec_edges(),
+                self.pointstamp_tracker.spec_tsums(), self.pointstamp_tracker.spec_ssums(), self.scope_summary@)
     }
 
     /// [D3] The ghost log, its views and its segment ends, for contracts.
@@ -472,9 +481,8 @@ where
     /// pointstamp leaves for the parent) with local children only (every child's progress goes
     /// through the pre-exchange buffer).
     pub closed spec fn gate(&self) -> bool {
-        // [D7] scope inputs are allowed (their pointstamps are the external `src` class); scope
-        // outputs are not yet
-        &&& self.outputs == 0
+        // [D7] scope inputs and outputs are allowed (their pointstamps are the external `src` /
+        // `tgt` classes, reported to the parent, never applied); every child is local
         &&& forall|n: int| 0 <= n < self.children@.len() ==> (#[trigger] self.children@[n]).local
     }
 
@@ -536,6 +544,8 @@ where
     /// [D7] The number of scope outputs, and the output capability at `o` as a multiset (its
     /// updates), for contracts.
     pub closed spec fn spec_outputs(&self) -> int { self.outputs as int }
+    /// [D7] Whether the scope's table is known complete (`build_tracker`'s flag).
+    pub closed spec fn spec_tables_ok(&self) -> bool { self.tables_ok@ }
     pub closed spec fn spec_out_caps(&self, o: int) -> ZMset<TOuter> { antichain_view(self.output_capabilities@[o]) }
     /// [D7] The tracker's pointstamps (the view's `pts` once nothing is pending), for contracts.
     pub closed spec fn spec_pts(&self) -> Seq<ZMset<TInner>> { pconfig_of(self.pointstamp_tracker).pts }
@@ -546,31 +556,18 @@ where
     /// summary to its parent, not an entry of `output_changes`).
     pub closed spec fn sum_to_scope(&self) -> spec_fn(int, int) -> Set<TInner::Summary> {
         let tr = self.pointstamp_tracker;
-        let shape = tr.shape();
-        let ss = self.scope_summary@;
-        |l: int, o: int| if 0 <= l < num_locations(shape) && n0_source(shape, l) {
-            match loc_of_index(shape, l).port {
-                Port::Source(i) => conn_summaries(ss[i as int].spec_entries(), o),
-                Port::Target(_) => Set::empty(),
-            }
-        } else {
-            summaries_to(loc_entries(tr, loc_of_index(shape, l)), o)
-        }
+        sum_to_parts::<TInner>(tr.shape(), tr.spec_tsums(), tr.spec_ssums(), self.scope_summary@)
     }
 
     /// [D7 step 2] The scope's output `o`, by location index, and the locations that are not
     /// scope outputs.
-    pub open spec fn oloc_of(shape: Seq<(int, int)>) -> spec_fn(int) -> int {
-        |o: int| loc_index(shape, crate::ports::timely::outputs::output_loc(o))
-    }
-    pub open spec fn not_out_of(shape: Seq<(int, int)>) -> spec_fn(int) -> bool {
-        |l: int| !(0 <= l < num_locations(shape) && n0_target(shape, l))
-    }
+    pub open spec fn oloc_of(shape: Seq<(int, int)>) -> spec_fn(int) -> int { oloc_of(shape) }
+    pub open spec fn not_out_of(shape: Seq<(int, int)>) -> spec_fn(int) -> bool { not_out_of(shape) }
 
     /// [D7 step 2] The scope's table is complete for its graph (`summarize_outputs`'s
     /// `table_complete`, read through `allocate_from`'s distribution of the rows).
     pub open spec fn scope_tables_complete(&self) -> bool {
-        sum_complete(self.dataflow(), self.sum_to_scope(), Self::oloc_of(self.spec_shape()), Self::not_out_of(self.spec_shape()))
+        sum_complete(self.dataflow(), self.sum_to_scope(), Self::oloc_of(self.spec_shape()), Self::not_out_of(self.spec_shape()), self.spec_shape()[0].0)
     }
 
     /// [D7 step 2] THE SCOPE'S OUTPUT REPORT IS SAFE (roadmap §3.3.3). Take a worker whose view of
@@ -583,7 +580,7 @@ where
     /// the parent sees through its own frontier and the scope's summary.
     pub proof fn lemma_scope_output(&self, c: CConfig<TInner>, q: int, l: int, u: TInner, o: int, s: TInner::Summary)
         requires
-            self.wf(), self.logs(), self.out_flags(), to_outer_mono::<TInner, TOuter>(), self.scope_tables_complete(),
+            self.wf(), self.logs(), self.out_flags(), to_outer_mono::<TInner, TOuter>(), self.spec_tables_ok(),
             self.dataflow().wf(), self.dataflow().no_zero_cycle(),
             c_invs_ext(self.dataflow(), self.ext(), c), 0 <= q < c.exch.n,
             c.prop[q].pts == self.spec_pts(),
@@ -604,8 +601,12 @@ where
         let oloc = Self::oloc_of(shape);
         let not_out = Self::not_out_of(shape);
         self.lemma_scope_ext_wf();
+        // the table is complete (the flag, through `wf`)
+        reveal(tables_ok_parts);
+        assert(self.scope_tables_complete());
         assert forall|x: (int, TInner)| !(#[trigger] e.is_tgt(x)) implies not_out(x.0) by {}
-        lemma_scope_out(g, e, c, q, self.sum_to_scope(), oloc, not_out, l, u, o, s);
+        assert(shape[0].0 == self.outputs as int);
+        lemma_scope_out(g, e, c, q, self.sum_to_scope(), oloc, not_out, shape[0].0, l, u, o, s);
         let (l2, u2, s2) = choose|l2: int, u2: TInner, s2: TInner::Summary|
             #[trigger] crate::protocol::Timely::order::frontier(g.po, c.prop[q].pts[l2]).contains(u2) && #[trigger] self.sum_to_scope()(l2, o).contains(s2)
             && g.po.le(g.results_in(u2, s2), g.results_in(u, s)) && g.loc_ok(l2) && not_out(l2);
@@ -950,6 +951,7 @@ where
         scope_summary: Connectivity<TInner::Summary>,
         progress_mode: ProgressMode,
         notify_me: Vec<FrontierInterest>,
+        tables_ok: Ghost<bool>,
     ) -> (r: Self)
         ensures r.wf(),
             // [D3, G13] trusted: the log starts empty at the scope's initial view
@@ -961,6 +963,9 @@ where
             // [D4, G13] trusted: no records yet (`build` passes fresh buffers and a fresh tracker,
             // G11), so the log's first view is the initial view with no records
             r.spec_records() == ZMset::<(int, TInner)>::empty(), r.init_ready(),
+            // [D7] the table flag is stored as given (it is `build_tracker`'s, whose contract ties it to
+            // the tracker's tables and the scope summary passed here)
+            r.spec_tables_ok() == tables_ok@,
     {
         Subgraph {
             name,
@@ -989,6 +994,7 @@ where
             exact: Ghost::assume_new(),
             records: Ghost::assume_new(),
             told: Ghost::assume_new(),
+            tables_ok,
         }
     }
 }
@@ -2274,7 +2280,7 @@ fn build_tracker<T: Timestamp>(
     inputs: usize,
     outputs: usize,
     logger: Option<reachability::logging::TrackerLogger<T>>,
-) -> (r: (Tracker<T>, Connectivity<T::Summary>, Ghost<reachability::Builder<T>>))
+) -> (r: (Tracker<T>, Connectivity<T::Summary>, Ghost<reachability::Builder<T>>, Ghost<bool>))
     requires
         1 <= old(children)@.len() < usize::MAX,
         old(children)@[0].inputs == outputs,
@@ -2295,6 +2301,10 @@ fn build_tracker<T: Timestamp>(
         forall|p: int| 0 <= p < outputs ==> (#[trigger] r.2@.nodes@[0]@[p]).spec_entries().len() == 0,
         // [D7] the same in the tracker's tables: node 0 is blank
         node0_rows_empty::<T>(r.0.shape(), r.0.spec_nodes()),
+        // [D7] the scope's table is complete when the flag is set: the laws, the builder's
+        // single-source edges (G14) and the summaries' exactness (G3)
+        r.3@ == (laws_hold::<T>() && single_source(r.2@) && r.0.spec_tables_exact()),
+        tables_ok_parts::<T>(r.3@, r.0.shape(), r.0.spec_nodes(), r.0.spec_edges(), r.0.spec_tsums(), r.0.spec_ssums(), r.1@),
         forall|n: int| 1 <= n < old(children)@.len() ==> #[trigger] r.2@.nodes@[n] == old(children)@[n].internal_summary,
         forall|n: int, o: int| 0 <= n < old(children)@.len() && 0 <= o < old(children)@[n].outputs
             ==> (#[trigger] r.2@.edges@[n]@[o])@ == stash_edges(edge_stash@, n, o),
@@ -2438,7 +2448,12 @@ fn build_tracker<T: Timestamp>(
             assert(tracker.spec_nodes().spec_entries(0, p) == conn_flat(b.nodes@[0]@[p].spec_entries()));
         }
     }
-    (tracker, scope_summary, Ghost(b))
+    proof {
+        // node 0 is blank in the builder (its rows are empty), so the builder's flag is this one
+        assert(crate::ports::timely::outputs::node0_blank(b));
+    }
+    let ghost flag = laws_hold::<T>() && single_source(b) && tracker.spec_tables_exact();
+    (tracker, scope_summary, Ghost(b), Ghost(flag))
 }
 
 

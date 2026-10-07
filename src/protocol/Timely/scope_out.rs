@@ -22,9 +22,9 @@ verus! {
     /// location `oloc(o)`) is complete for the locations `not_out` when every path summary from
     /// such a location to the output is at or above a listed one.
     pub open spec fn sum_complete<T, S>(
-        g: Dataflow<T, S>, sum_to: spec_fn(int, int) -> Set<S>, oloc: spec_fn(int) -> int, not_out: spec_fn(int) -> bool,
+        g: Dataflow<T, S>, sum_to: spec_fn(int, int) -> Set<S>, oloc: spec_fn(int) -> int, not_out: spec_fn(int) -> bool, nout: int,
     ) -> bool {
-        forall|l: int, o: int, s: S| #[trigger] is_path_sum(g, l, oloc(o), s) && not_out(l)
+        forall|l: int, o: int, s: S| #[trigger] is_path_sum(g, l, oloc(o), s) && not_out(l) && 0 <= o < nout
             ==> exists|s2: S| #[trigger] sum_to(l, o).contains(s2) && g.sm.le(s2, s)
     }
 
@@ -35,7 +35,7 @@ verus! {
     /// `results_in(u2, s2) ≤ results_in(u, s)`.
     pub proof fn lemma_scope_out<T, S>(
         g: Dataflow<T, S>, e: Ext<(int, T)>, c: CConfig<T>, q: int,
-        sum_to: spec_fn(int, int) -> Set<S>, oloc: spec_fn(int) -> int, not_out: spec_fn(int) -> bool,
+        sum_to: spec_fn(int, int) -> Set<S>, oloc: spec_fn(int) -> int, not_out: spec_fn(int) -> bool, nout: int,
         l: int, u: T, o: int, s: S,
     )
         requires
@@ -43,7 +43,7 @@ verus! {
             records(c.exch).zcount((l, u)) > 0, !e.is_tgt((l, u)),
             is_path_sum(g, l, oloc(o), s),
             forall|x: (int, T)| !(#[trigger] e.is_tgt(x)) ==> not_out(x.0),
-            sum_complete(g, sum_to, oloc, not_out),
+            sum_complete(g, sum_to, oloc, not_out, nout), 0 <= o < nout,
         ensures
             exists|l2: int, u2: T, s2: S| #[trigger] frontier(g.po, c.prop[q].pts[l2]).contains(u2) && #[trigger] sum_to(l2, o).contains(s2)
                 && g.po.le(g.results_in(u2, s2), g.results_in(u, s)) && g.loc_ok(l2) && not_out(l2),
@@ -75,7 +75,7 @@ verus! {
         // the path y.0 -> l -> output has a listed summary below its sum
         lemma_is_path_sum_trans(g, y.0, l, oloc(o), s0, s);
         let s3 = g.sm.plus(s0, s);
-        assert(is_path_sum(g, y.0, oloc(o), s3) && not_out(y.0));
+        assert(is_path_sum(g, y.0, oloc(o), s3) && not_out(y.0) && 0 <= o < nout);
         let s2 = choose|s2: S| #[trigger] sum_to(y.0, o).contains(s2) && g.sm.le(s2, s3);
         // results_in(u2, s2) <= results_in(u2, s3) <= results_in(y.1, s3) = results_in(results_in(y.1, s0), s) <= results_in(u, s)
         lemma_results_in_mono_s(g, u2, s2, s3);
