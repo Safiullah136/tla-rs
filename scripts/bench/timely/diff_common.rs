@@ -13,6 +13,9 @@
 //   3  Subgraph<RootT, u64> with a chain of toy child operators driven by input
 //      counts and parent frontier changes, scheduled until quiescent
 //   4  as 3 in demand (non-eager) progress mode
+//   5  [D7] nested scope: Subgraph<RootT, u64> holding a Subgraph<u64, Product<u64,u64>>
+//      (a non-local child) with a chain of toy operators over Product timestamps
+//   6  as 5 in demand progress mode
 use super::prelude::*;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -175,14 +178,14 @@ fn cfg_tracker(rng: &mut Rng, steps: u64) {
 /// Each schedule it consumes whatever its inbox holds, produces the same
 /// counts downstream, and moves its capability to the input frontier (or
 /// drops it once the input frontier is empty). Deterministic given its inputs.
-pub struct Toy {
+pub struct Toy<T: Timestamp> {
     pub name: String,
     pub path: Vec<usize>,
-    pub shared: Rc<RefCell<SharedProgress<u64>>>,
-    pub inbox: Rc<RefCell<ChangeBatch<u64>>>,
-    pub outbox: Rc<RefCell<ChangeBatch<u64>>>,
-    pub input_frontier: MutableAntichain<u64>,
-    pub cap: Option<u64>,
+    pub shared: Rc<RefCell<SharedProgress<T>>>,
+    pub inbox: Rc<RefCell<ChangeBatch<T>>>,
+    pub outbox: Rc<RefCell<ChangeBatch<T>>>,
+    pub input_frontier: MutableAntichain<T>,
+    pub cap: Option<T>,
     pub notify: Vec<FrontierInterest>,
     pub rounds: usize,
     /// print the trace (the benchmark runs silent)
@@ -194,45 +197,45 @@ pub struct Toy {
     pub next_path: Option<Vec<usize>>,
 }
 
-impl Operate<u64> for Toy {
+impl<T: Timestamp> Operate<T> for Toy<T> {
     fn inputs(&self) -> usize { 1 }
     fn outputs(&self) -> usize { 1 }
-    fn initialize(self: Box<Self>) -> (Connectivity<u64>, Rc<RefCell<SharedProgress<u64>>>, Box<dyn Schedule>) {
+    fn initialize(self: Box<Self>) -> (Connectivity<T::Summary>, Rc<RefCell<SharedProgress<T>>>, Box<dyn Schedule>) {
         let mut pc = PortConnectivityBuilder::default();
-        pc.insert(0, 0u64);
-        let conn: Connectivity<u64> = vec![pc.freeze()];
-        if let Some(c) = self.cap { self.shared.borrow_mut().internals[0].update(c, 1); }
+        pc.insert(0, <T::Summary as Default>::default());
+        let conn: Connectivity<T::Summary> = vec![pc.freeze()];
+        if let Some(c) = self.cap.clone() { self.shared.borrow_mut().internals[0].update(c, 1); }
         let shared = Rc::clone(&self.shared);
         (conn, shared, self)
     }
     fn notify_me(&self) -> &[FrontierInterest] { &self.notify }
 }
 
-impl Schedule for Toy {
+impl<T: Timestamp> Schedule for Toy<T> {
     fn name(&self) -> &str { &self.name }
     fn path(&self) -> &[usize] { &self.path }
     fn schedule(&mut self) -> bool {
         self.rounds += 1;
         let mut sp = self.shared.borrow_mut();
-        let changes: Vec<(u64, i64)> = sp.frontiers[0].drain().collect();
+        let changes: Vec<(T, i64)> = sp.frontiers[0].drain().collect();
         if !changes.is_empty() {
             let _ = self.input_frontier.update_iter(changes.iter().cloned());
-            let f: Vec<u64> = self.input_frontier.frontier().iter().cloned().collect();
+            let f: Vec<T> = self.input_frontier.frontier().iter().cloned().collect();
             if self.verbose { println!("    {} frontier changes {:?} -> {:?}", self.name, changes, f); }
         }
-        let incoming: Vec<(u64, i64)> = self.inbox.borrow_mut().drain().collect();
+        let incoming: Vec<(T, i64)> = self.inbox.borrow_mut().drain().collect();
         for (t, n) in incoming.iter() {
-            sp.consumeds[0].update(*t, *n);
-            sp.produceds[0].update(*t, *n);
-            self.outbox.borrow_mut().update(*t, *n);
+            sp.consumeds[0].update(t.clone(), *n);
+            sp.produceds[0].update(t.clone(), *n);
+            self.outbox.borrow_mut().update(t.clone(), *n);
         }
         if !incoming.is_empty() { if let Some(p) = &self.next_path { self.activations.borrow_mut().activate(&p[..]); } }
         if self.verbose && !incoming.is_empty() { println!("    {} consumed {:?}", self.name, incoming); }
         // capability: follow the input frontier, drop when the input is closed
         let target = self.input_frontier.frontier().iter().cloned().next();
-        match (self.cap, target) {
-            (Some(c), None) => { sp.internals[0].update(c, -1); self.cap = None; if self.verbose { println!("    {} drops cap {}", self.name, c); } }
-            (Some(c), Some(t)) if t > c => { sp.internals[0].update(c, -1); sp.internals[0].update(t, 1); self.cap = Some(t); if self.verbose { println!("    {} cap {} -> {}", self.name, c, t); } }
+        match (self.cap.clone(), target) {
+            (Some(c), None) => { sp.internals[0].update(c.clone(), -1); self.cap = None; if self.verbose { println!("    {} drops cap {:?}", self.name, c); } }
+            (Some(c), Some(t)) if t > c => { sp.internals[0].update(c.clone(), -1); sp.internals[0].update(t.clone(), 1); self.cap = Some(t.clone()); if self.verbose { println!("    {} cap {:?} -> {:?}", self.name, c, t); } }
             _ => {}
         }
         self.cap.is_some()
@@ -337,6 +340,111 @@ fn cfg_subgraph(rng: &mut Rng, steps: u64, eager: bool) {
     }
 }
 
+/// [D7] A scope inside a scope: the root-driven `Subgraph<RootT, u64>` holds one child, a
+/// `Subgraph<u64, Product<u64, u64>>` (a non-local child) with a chain of `children` toys over
+/// `Product` timestamps between its input and output. Returns the outer input counter, the inner
+/// scope's input counter and the first inner toy's inbox (the driver keeps the three consistent),
+/// and the outer subgraph.
+pub fn build_nested(worker: &Worker, children: usize, verbose: bool)
+    -> (Rc<RefCell<ChangeBatch<u64>>>, Rc<RefCell<ChangeBatch<Product<u64, u64>>>>, Rc<RefCell<ChangeBatch<Product<u64, u64>>>>, Subgraph<RootT, u64>) {
+    let mut outer: SubgraphBuilder<u64> = SubgraphBuilder::new_from(Rc::from(vec![0usize]), worker.new_identifier(), "outer");
+    let outer_counts: Rc<RefCell<ChangeBatch<u64>>> = Rc::new(RefCell::new(ChangeBatch::new()));
+    let outer_input = outer.new_input(Rc::clone(&outer_counts));
+    let outer_output = outer.new_output();
+    let scope_index = outer.allocate_child_id();
+    let mut inner: SubgraphBuilder<Product<u64, u64>> = SubgraphBuilder::new_from(Rc::from(vec![0usize, scope_index]), worker.new_identifier(), "inner");
+    let inner_counts: Rc<RefCell<ChangeBatch<Product<u64, u64>>>> = Rc::new(RefCell::new(ChangeBatch::new()));
+    let inner_input = inner.new_input(Rc::clone(&inner_counts));
+    let inner_output = inner.new_output();
+    let mut inbox: Rc<RefCell<ChangeBatch<Product<u64, u64>>>> = Rc::new(RefCell::new(ChangeBatch::new()));
+    let first_inbox = Rc::clone(&inbox);
+    let mut prev: Source = Source::new(0, inner_input.port);
+    for _ in 0..children {
+        let index = inner.allocate_child_id();
+        let identifier = worker.new_identifier();
+        let outbox = Rc::new(RefCell::new(ChangeBatch::new()));
+        let toy: Toy<Product<u64, u64>> = Toy {
+            name: format!("itoy{}", index),
+            path: vec![0, scope_index, index],
+            shared: Rc::new(RefCell::new(SharedProgress::new(1, 1))),
+            inbox: Rc::clone(&inbox),
+            outbox: Rc::clone(&outbox),
+            input_frontier: MutableAntichain::new(),
+            cap: Some(Product::new(0, 0)),
+            notify: vec![FrontierInterest::Always],
+            rounds: 0,
+            verbose,
+            activations: worker.activations(),
+            next_path: if index < children { Some(vec![0, scope_index, index + 1]) } else { None },
+        };
+        inner.add_child(Box::new(toy), index, identifier);
+        inner.connect(prev, Target::new(index, 0));
+        prev = Source::new(index, 0);
+        inbox = outbox;
+    }
+    inner.connect(prev, Target::new(0, inner_output.port));
+    let scope: Subgraph<u64, Product<u64, u64>> = inner.build(worker);
+    outer.add_child(Box::new(scope), scope_index, worker.new_identifier());
+    outer.connect(Source::new(0, outer_input.port), Target::new(scope_index, 0));
+    outer.connect(Source::new(scope_index, 0), Target::new(0, outer_output.port));
+    let sub: Subgraph<RootT, u64> = outer.build(worker);
+    (outer_counts, inner_counts, first_inbox, sub)
+}
+
+fn cfg_nested(rng: &mut Rng, steps: u64, eager: bool) {
+    let worker = worker(eager);
+    let children = 1 + rng.below(3) as usize;
+    let (outer_counts, inner_counts, first_inbox, sub) = build_nested(&worker, children, true);
+    let (summary, shared, mut sched) = Box::new(sub).initialize();
+    println!("nested children={} summary {:?}", children, summary.iter().map(|pc| pc.iter_ports().map(|(o, a)| (o, a.len())).collect::<Vec<_>>()).collect::<Vec<_>>());
+    show_shared("init", &mut shared.borrow_mut());
+    shared.borrow_mut().frontiers[0].update(ROOT, 1);
+    let mut frontier_open = true;
+    let mut sent_upto: u64 = 0;
+    for step in 0..steps {
+        match rng.below(6) {
+            0..=3 if frontier_open => {
+                let t = sent_upto + rng.below(3);
+                let n = 1 + rng.below(3) as i64;
+                // a record enters the outer scope, crosses into the inner scope, reaches the first toy
+                outer_counts.borrow_mut().update(t, n);
+                inner_counts.borrow_mut().update(Product::new(t, 0), n);
+                first_inbox.borrow_mut().update(Product::new(t, 0), n);
+                worker.activations().borrow_mut().activate(&[0, 1, 1]);
+                println!("step {} send t={} n={}", step, t, n);
+            }
+            4 if frontier_open => {
+                sent_upto += 1 + rng.below(2);
+                println!("step {} advance parent frontier (position {})", step, sent_upto);
+            }
+            5 if frontier_open && step > steps / 2 => {
+                shared.borrow_mut().frontiers[0].update(ROOT, -1);
+                frontier_open = false;
+                println!("step {} close parent frontier", step);
+            }
+            _ => { println!("step {} idle", step); }
+        }
+        let mut rounds = 0;
+        loop {
+            // the worker activates a scope when its progress channel has data; the shim has no
+            // channel events, so the driver activates the inner scope every round (a superset)
+            worker.activations().borrow_mut().activate(&[0, 1]);
+            worker.activations().borrow_mut().advance();
+            let more = sched.schedule();
+            rounds += 1;
+            show_shared(&format!("round {} more={}", rounds, more), &mut shared.borrow_mut());
+            if !more || rounds >= 8 { break; }
+        }
+    }
+    for r in 0..16 {
+        worker.activations().borrow_mut().activate(&[0, 1]);
+        worker.activations().borrow_mut().advance();
+        let more = sched.schedule();
+        show_shared(&format!("final {} more={}", r, more), &mut shared.borrow_mut());
+        if !more { break; }
+    }
+}
+
 pub fn main() {
     let cfg = env("DIFF_CFG", 0);
     let seed = env("DIFF_SEED", 1);
@@ -349,6 +457,8 @@ pub fn main() {
         2 => cfg_tracker(&mut rng, steps),
         3 => cfg_subgraph(&mut rng, steps, true),
         4 => cfg_subgraph(&mut rng, steps, false),
+        5 => cfg_nested(&mut rng, steps, true),
+        6 => cfg_nested(&mut rng, steps, false),
         _ => println!("unknown cfg"),
     }
 }

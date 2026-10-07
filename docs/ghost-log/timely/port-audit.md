@@ -1191,6 +1191,65 @@ claim as `tables_of` for the connectivity), `into_sorted`'s sort (T20), `build` 
 `build_tracker`'s flag to `assemble` and `assemble` storing it (G13). Hypotheses: `single_source` (G14),
 the summaries' exactness (G3).
 
+### 4.12 D7 step 3 under route B: the interface, the nested harness, T-E3 (2026-10-07)
+
+Route B (user, 2026-10-07): step 3 is stated assume-guarantee, with the two premises that tie the
+levels together kept as explicit interface premises; the joint behavior that would discharge them
+(3b proper, roadmap §3.3.5) is deferred. What is proved, per level:
+
+| Level | Theorem | Premise left open (the interface) | What would discharge it (route A) |
+|---|---|---|---|
+| the scope (inner) | `compose::theorem_compose_safety`: the scope's workers' logs, under `certs_ok` / `sched_ok` / `fifo`, form a `c_behavior_ext` and every state is `safe_combined_ext` | **G16**, inside `sched_ok`: `accept_ok` (an accepted frontier change lies at the scope inputs, advances, keeps the view non-negative, dominates every input record the worker has not seen consumed) and `deliver_ok` (a record delivered at a scope input is dominated by every worker's view) | the parent's `safe_combined` at `Target(c, i)`, through `to_inner`, and the told frontier's monotonicity, under the coupling "worker `q`'s inner view at the inputs is `to_inner` of `q`'s told frontier as of its last accept" |
+| the scope's report | `Subgraph::lemma_scope_output`: every inner record not at a scope output is covered by the reported output capabilities or by a scope-input pointstamp through the scope summary | none beyond the scope's own invariants (`logs`, `out_flags`, the table flag) | — |
+| the parent | `combined_nl::theorem_combined_safe_nl`: the parent with a non-local operator (two channels) is safe at every state | **H** (`prem_h`) at every state: every positive entry of what the second channel has in flight to `q` (the sum, and the head of each queue) lies at or above a positive entry of `q`'s view | the coverage invariant on views (roadmap §3.3.5): every positive entry of `q`'s inner view is covered by `q`'s parent view, from `lemma_scope_output` and the atomicity of a scope step |
+
+So the result under B reads: a scope is safe whenever its parent behaves as G16 says, and a parent is
+safe whenever its non-local children behave as H says; each side's report to the other is proved safe
+on its own side (`lemma_scope_output` for the scope's internals). The circularity (G16 needs the
+parent's safety, H needs the scope's) is the induction route A closes.
+
+**The nested harness (3d).** `diff_common.rs` gains cfg 5 / 6: a root-driven `Subgraph<Root, u64>`
+whose one child is a `Subgraph<u64, Product<u64, u64>>` (a non-local child) holding a chain of 1–3
+toy operators over `Product` timestamps (the toy is now generic over its timestamp; the cfg 3 / 4
+traces are unchanged). The driver keeps three views of a sent record consistent: the outer scope's
+input count (`u64`), the inner scope's input count and the first inner toy's inbox (`Product(t, 0)`).
+The shim worker has no channel events, so the driver activates the inner scope's path `[0, 1]` every
+round, a superset of what timely's worker does when the scope's progress channel has data (without it
+the inner scope is never rescheduled and its later toys never see the frontier move). Eager (5) and
+demand (6) mode. `diff.sh 8 200`: **56/56** byte-identical (cfg 5 / 6: 1,183–1,466 lines per trace;
+the parent's close makes the three inner toys drop their capabilities in turn and the outer scope
+report `internal [((), -1)]`).
+
+**T-E3, run (#360).** The re-injection moves the scope's `accept_frontier` from the head of
+`schedule()` to after the children are scheduled (`scripts/bench/timely/te3/`: `subgraph.patch` on
+the original, `port.patch` on the port). This is a superset of the historical bug, which skipped the
+accept only at set-up; the first call, the one #360 is about, behaves the same.
+
+- *The executable witness* (`te3/te3.sh 8 200`, the original patched against the original unpatched,
+  cfg 3 and cfg 5): in 12 of 16 runs a toy fed directly from the scope input is scheduled before the
+  parent's frontier is accepted, sees an empty frontier and drops its capability while the parent's
+  frontier is still open; in cfg 3 seed 3 it does so in the very call that consumes records at time 2.
+  In all six cfg 5 witnesses timely's own check then fires (`Operator prematurely shut down: itoy1`,
+  the panic in `PerOperatorState::schedule`) when the accepted frontier reaches the toy. The 4 runs without a
+  witness are the seeds whose step 0 sends nothing. The unpatched original: 0 of 16.
+- *The verifier*: the port with `port.patch` verifies (`ports::timely::progress::subgraph`, 56 items,
+  0 errors, rolling Verus). Under route B this is expected, and it is not a proof gap in the scope's
+  code: `step` keeps `wf` and `logs` in either order, since an `Accept` is legal on its own. What the
+  reordering breaks is G16. In the witness run worker 0's inner view at `Source(0, 0)` is still zero
+  (the initial view, `certs_ok`) when the record at `(1, 0)` reaches the first toy; the toy's
+  `PerformOp` consumes it, so a `Deliver` of that record must precede it in any schedule of the run,
+  and that `Deliver` fails `deliver_ok` (the view has no entry below it). The run has no schedule
+  satisfying `sched_ok`, and `theorem_compose_safety` says nothing about it.
+
+T-E3 is therefore an **interface finding under B**: the bug lives exactly in the premise the
+assume-guarantee split leaves to the host, and the proof flags it as "the environment premise G16
+fails", not as a failed obligation in the code. A proof-level catch needs route A: there G16 is derived
+from the parent's safety and the coupling above, and the coupling's "the inner view at the inputs is
+the told frontier as of the last accept, and every child step comes after the step's accept" would be
+an obligation of `step` that the reordered code cannot meet (expected, not yet run). The planned expectation (historical-bugs §3: "`outputs_ok`
+or the initial clause of `certs_ok` fails") does not hold in this form: the scope's initial view is
+zero at the external class by construction, and both clauses are proved for it.
+
 ## 5. Compile status (D1 acceptance)
 
 - `verus --crate-type=dylib src/lib.rs --no-verify` (pinned 0.2026.08.02): compiles, 0 errors, 0
@@ -1234,14 +1293,18 @@ calls `advance()` before each `schedule()`, as the worker's `step` does.
 | 2 | `reachability::Tracker` on a random acyclic graph (3–6 nodes, 1–2 ports a side, random internal summaries 0/+1), random `update_source` / `update_target` on non-negative counts, `propagate_all` | `is_acyclic`, the scope summary, every `pushed` change (sorted), every node's `cap_counts` and the implication frontiers of all its ports, `tracking_anything`, `is_global` at a random location |
 | 3 | `Subgraph<(), u64>` with a chain of 2–4 toy operators (identity summary, one capability each that follows the input frontier), driven by sends at the parent's position, parent-frontier advances, a close after the midpoint, scheduled to quiescence | each toy's frontier changes, consumed counts and capability moves; the subgraph's reported `consumeds` / `internals` / `produceds` and its `schedule()` return value every round |
 | 4 | as 3 in `Demand` progress mode | the same |
+| 5 | [D7, 2026-10-07] a scope inside a scope: `Subgraph<(), u64>` holding one `Subgraph<u64, Product<u64,u64>>` with a chain of 1–3 toys over `Product`; the same driver, with every send counted at the outer input, the inner input and the first inner toy (§4.12) | as 3, the inner toys' frontiers and capabilities in `Product` |
+| 6 | as 5 in `Demand` progress mode | the same |
 
 The trace is substantive: in `cfg 3 seed 1` (1,823 lines) the toys consume on 79 rounds, capabilities move
 with the input frontier, and the close makes every toy drop its capability and the subgraph report
 `more=false`. The first cut of the shim `Activations` (consume-on-read) made the toys run only once; the
 subgraph trace showed it and the shim became timely's own logic (§3.2).
 
-Not covered yet (D5 proper): several workers and the real `Progcaster` channel, nested scopes (`Product`
-timestamps inside a subgraph), timely's own examples through a fork.
+Since 2026-10-07 (§4.12): cfg 5 / 6, a nested scope, **56/56**.
+
+Not covered yet (D5 proper): several workers and the real `Progcaster` channel (the nested scenario's
+driver stands in for the worker's channel events), timely's own examples through a fork.
 
 ### 6.2 Performance baseline (2026-10-04)
 
