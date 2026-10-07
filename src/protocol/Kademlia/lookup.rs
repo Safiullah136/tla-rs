@@ -354,38 +354,6 @@ proof fn lemma_lookup_failed(c: Config, now: nat, s: Node, s2: Node, sent: Set<P
 }
 
 /// A step that changes one active query's state in a way that keeps the lookup facts.
-/// [K3-4b] A late response changes no candidate; what it reports is no closest-peers output.
-proof fn lemma_lookup_late(c: Config, now: nat, s: Node, s2: Node, sent: Set<Packet>, pkt: Packet)
-    requires node_struct_ok(s), node_lookup_ok(c, s),
-        node_step(c, now, s, s2, Some(pkt), sent, Step::RecvLate),
-    ensures node_lookup_ok(c, s2),
-{
-    let seq = pkt.rpc.seq;
-    let q = s.issued[seq].query;
-    let qr = s.queries[q];
-    match pkt.body {
-        Body::GetValueResp { record: Some(w), .. } => {
-            let qr2 = Query { found: qr.found.push(decode(w, now)), ..qr };
-            assert(query_lookup_ok(s, qr));
-            assert(query_lookup_ok(s2, qr2));
-            lemma_lookup_query_change(c, s, s2, q, qr2);
-            lemma_push_closest(c, s2, s.outputs, Output::Found { query: q, from: pkt.src, seq, record: decode(w, now) });
-        },
-        Body::GetProvidersResp { providers, .. } => {
-            assert(s2.queries == s.queries);
-            assert forall|seq2: nat| #[trigger] s2.pending.contains_key(seq2) implies pending_ok(s2, seq2) by {
-                assert(pending_ok(s, seq2));
-            }
-            assert forall|seq2: nat| #[trigger] s2.issued.contains_key(seq2) implies issued_ok(s2, seq2) by {
-                assert(issued_ok(s, seq2));
-            }
-            lemma_outputs_keep(c, s, s2);
-            lemma_push_closest(c, s2, s.outputs, Output::Providers { query: q, from: pkt.src, seq, providers });
-        },
-        _ => { lemma_lookup_frame(c, s, s2); },
-    }
-}
-
 proof fn lemma_lookup_query_change(c: Config, s: Node, s2: Node, q: QueryId, qr2: Query)
     requires node_struct_ok(s), node_lookup_ok(c, s), s.queries.contains_key(q), s.queries[q].active,
         query_lookup_ok(s2, qr2),
@@ -427,7 +395,6 @@ pub proof fn lemma_node_lookup(c: Config, now: nat, s: Node, s2: Node, recv: Opt
     match step {
         Step::SendRequest { query, peer, ttl } => lemma_lookup_send(c, now, s, s2, sent, query, peer, ttl),
         Step::RecvResponse => lemma_lookup_answered(c, now, s, s2, sent, recv.unwrap()),
-        Step::RecvLate => lemma_lookup_late(c, now, s, s2, sent, recv.unwrap()),
         Step::RecvMismatch => lemma_lookup_mismatch(c, now, s, s2, sent, recv.unwrap()),
         Step::RequestFailed { seq } => lemma_lookup_failed(c, now, s, s2, sent, seq),
         Step::StartQuery { kind, required } => {

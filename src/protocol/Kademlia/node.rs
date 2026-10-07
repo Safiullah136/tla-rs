@@ -59,7 +59,6 @@ pub enum Step {
     RecvResponse,
     RecvMismatch,
     RequestFailed { seq: nat },
-    RecvLate,
     EndStep { query: QueryId, finish: bool },
     ReportPut { query: QueryId, success: bool },
     ReportLocal { query: QueryId },
@@ -89,7 +88,7 @@ pub enum Step {
 }
 
 pub open spec fn consumes(step: Step) -> bool {
-    matches!(step, Step::RecvPut { .. } | Step::ServeGet { .. } | Step::RecvResponse | Step::RecvMismatch | Step::RecvLate
+    matches!(step, Step::RecvPut { .. } | Step::ServeGet { .. } | Step::RecvResponse | Step::RecvMismatch
         | Step::RecvAddProvider { .. } | Step::ServeGetProviders { .. } | Step::ServeFindNode { .. })
 }
 
@@ -223,39 +222,6 @@ pub open spec fn accepted_response(s: Node, pkt: Packet) -> bool {
     &&& request_matches(s.pending[seq].kind, pkt.body)
 }
 
-/// [K3-4b, failure-log #31] A response to a request of its query's current step that is no longer pending: a
-/// connection's failure failed it (`RequestFailed`) while it was in flight on another connection or parked for a dial.
-pub open spec fn late_response(s: Node, pkt: Packet) -> bool {
-    let seq = pkt.rpc.seq;
-    &&& pkt.rpc.requester == s.id
-    &&& s.issued.contains_key(seq) && !s.pending.contains_key(seq)
-    &&& s.issued[seq].peer == pkt.src
-    &&& s.queries.contains_key(s.issued[seq].query)
-    &&& s.queries[s.issued[seq].query].active
-    &&& s.issued[seq].step == s.queries[s.issued[seq].query].step
-    &&& request_matches(s.issued[seq].kind, pkt.body)
-}
-
-/// [K3-4b] What a late response changes: the record or the providers it reports are output (a record is also found);
-/// the candidates and the pending requests stay.
-pub open spec fn late_answered(s: Node, pkt: Packet, now: nat) -> Node {
-    let seq = pkt.rpc.seq;
-    let q = s.issued[seq].query;
-    let query = s.queries[q];
-    match pkt.body {
-        Body::GetValueResp { record: Some(w), .. } => Node {
-            queries: s.queries.insert(q, Query { found: query.found.push(decode(w, now)), ..query }),
-            outputs: s.outputs.push(Output::Found { query: q, from: pkt.src, seq, record: decode(w, now) }),
-            ..s
-        },
-        Body::GetProvidersResp { providers, .. } => Node {
-            outputs: s.outputs.push(Output::Providers { query: q, from: pkt.src, seq, providers }),
-            ..s
-        },
-        _ => s,
-    }
-}
-
 pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<Packet>, sent: Set<Packet>,
     step: Step) -> bool
 {
@@ -359,14 +325,6 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
                             s.queries.insert(s.pending[seq].query, failed(s.queries[s.pending[seq].query], pkt.src))
                         } else { s.queries },
                     ..s }
-            &&& sent == Set::<Packet>::empty()
-        },
-        // [K3-4b, coupling.md §12 C4, failure-log #31] a response to a request that a connection's failure failed: what it
-        // reports is output, the lookup's candidates stay
-        Step::RecvLate => {
-            let pkt = recv.unwrap();
-            &&& late_response(s, pkt)
-            &&& s2 == late_answered(s, pkt, now)
             &&& sent == Set::<Packet>::empty()
         },
         // [K3-5, coupling.md §11 F4] a pending request fails without a response (the transport's failure: a stream

@@ -431,49 +431,6 @@ proof fn lemma_answered(c: Config, now: nat, s: Node, s2: Node, sent: Set<Packet
     }
 }
 
-/// [K3-4b] A late response: what it reports is backed as an answered one's.
-proof fn lemma_late(c: Config, now: nat, s: Node, s2: Node, sent: Set<Packet>, pkt: Packet, net: Set<Packet>)
-    requires node_struct_ok(s), node_net_ok(net, s), net.contains(pkt),
-        node_step(c, now, s, s2, Some(pkt), sent, Step::RecvLate),
-    ensures node_struct_ok(s2), node_net_ok(net + sent, s2), grows(s, s2),
-{
-    let net2 = net + sent;
-    let seq = pkt.rpc.seq;
-    let req = s.issued[seq];
-    let q = req.query;
-    let qr = s.queries[q];
-    assert(issue_consistent(qr, req));
-    assert(pkt.rpc == (RpcId { requester: s.id, seq }));
-    assert(sent =~= Set::<Packet>::empty());
-    assert(net2 =~= net);
-    match pkt.body {
-        Body::GetValueResp { record: Some(w), closer } => {
-            let r = decode(w, now);
-            assert(pkt == (Packet { src: pkt.src, dst: s.id, rpc: RpcId { requester: s.id, seq },
-                body: Body::GetValueResp { record: Some(w), closer }, sent_at: pkt.sent_at }));
-            assert(reply_in(net2, s2.id, seq, pkt.src, w));
-            let o = Output::Found { query: q, from: pkt.src, seq, record: r };
-            assert(grows(s, s2));
-            assert(s2.queries.dom() =~= s.queries.dom());
-            assert(output_net_ok(net2, s2, o));
-            lemma_acks_mono_kind(net, net2, s, s2, q);
-            lemma_query_set_outputs(s, s2, q, net, net2, o);
-        },
-        Body::GetProvidersResp { providers, closer } => {
-            let o = Output::Providers { query: q, from: pkt.src, seq, providers };
-            assert(grows(s, s2));
-            assert(s2.queries =~= s.queries);
-            lemma_acks_mono_kind(net, net2, s, s2, q);
-            lemma_query_set_outputs(s, s2, q, net, net2, o);
-        },
-        _ => {
-            assert(s2 == s);
-            assert(grows(s, s2));
-            lemma_net_ok_frame(net, net2, s, s2);
-        },
-    }
-}
-
 proof fn lemma_query_set_outputs(s: Node, s2: Node, q: QueryId, net: Set<Packet>, net2: Set<Packet>, o: Output)
     requires
         node_struct_ok(s), node_net_ok(net, s), grows(s, s2), net.subset_of(net2),
@@ -521,7 +478,6 @@ pub proof fn lemma_node_binding(c: Config, now: nat, s: Node, s2: Node, recv: Op
         Step::EndStep { query, finish } => lemma_end_step(c, now, s, s2, sent, query, finish, net),
         Step::ReportPut { query, success } => lemma_report_put(c, now, s, s2, sent, query, success, net),
         Step::RecvResponse => lemma_answered(c, now, s, s2, sent, recv.unwrap(), net),
-        Step::RecvLate => lemma_late(c, now, s, s2, sent, recv.unwrap(), net),
         Step::RequestFailed { seq } => {
             let q = s.pending[seq].query;
             assert forall|seq2: nat| #[trigger] s2.pending.contains_key(seq2)

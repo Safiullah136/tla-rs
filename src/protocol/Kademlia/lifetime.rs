@@ -260,27 +260,6 @@ pub proof fn lemma_node_life(c: Config, now: nat, s: Node, s2: Node, recv: Optio
         Step::RecvResponse => {
             lemma_answered_life(c, now, s, recv.unwrap());
         },
-        Step::RecvLate => {
-            let pkt = recv.unwrap();
-            let seq = pkt.rpc.seq;
-            let q = s.issued[seq].query;
-            let query = s.queries[q];
-            assert(query_life_ok(c, query));
-            match pkt.body {
-                Body::GetValueResp { record: Some(w), .. } => {
-                    lemma_receive_bound(c, w, pkt.sent_at, now, decode(w, now).expires);
-                    assert(Record { expires: decode(w, now).expires, ..decode(w, now) } == decode(w, now));
-                    lemma_found_push(c, query, decode(w, now));
-                    lemma_query_update(c, s, q, Query { found: query.found.push(decode(w, now)), ..query });
-                    lemma_output_push(c, s.outputs,
-                        Output::Found { query: q, from: pkt.src, seq, record: decode(w, now) });
-                },
-                Body::GetProvidersResp { providers, .. } => {
-                    lemma_output_push(c, s.outputs, Output::Providers { query: q, from: pkt.src, seq, providers });
-                },
-                _ => {},
-            }
-        },
         Step::EndStep { query, finish } => {
             let qr = s.queries[query];
             let qr2 = if finish { Query { active: false, ..qr } } else { Query { step: qr.step + 1, ..qr } };

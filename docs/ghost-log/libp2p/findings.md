@@ -570,6 +570,32 @@ obligation first and the witness second, in the order they happened.
 - **How it was found.** Through verification (user's criterion, 2026-10-06; classification by the user,
   2026-10-07); the witness was written after.
 
+### KAD-18 — A reply that arrives after its peer failed is still reported
+
+- **Source:** `behaviour.rs::on_dial_failure` and `on_connection_closed` (`for query in self.queries.iter_mut() {
+  query.on_failure(&peer_id); }`), with the `GetRecordRes` and `GetProvidersRes` arms of `on_connection_handler_event`.
+- **The obligation (K3-4b), verifier first.** Coupling the connection events made a lookup's request leave the spec's
+  pending set when a dial failure or a closed connection fails its peer (`RequestFailed`), so KG2 could no longer
+  promise that a response answers a pending request. With each response arm's application event tied to one spec
+  output, the verifier rejects exactly the branch where the lookup no longer waits for the source
+  ([failure-log](failure-log.md) #31, [evidence/k3-4b-f31-raw.txt](evidence/k3-4b-f31-raw.txt)). Under the gate KG30
+  (such a reply reports neither a record nor providers) it verifies.
+- **Failure.** A dial failure fails the peer in every query even while a connection to it is up and a request is in
+  flight on it; a request parked in `pending_rpcs` for a dial is not cleared either, and goes out on the next
+  connection to the peer. When the reply arrives, the arm reports `FoundRecord` (or `FoundProviders`) from a peer the
+  query counts as failed.
+- **Witness.** [late_reply/main.rs][kad-late-reply-witness]: three in-memory swarms on unmodified upstream, 5 of 5 runs
+  ([evidence/k3-4b-f31-witness.txt](evidence/k3-4b-f31-witness.txt)). X asks Y for a record while Y is not polled; a dial
+  to Y at an unreachable address fails; Y then answers, and X reports the record from Y with
+  `failures=1 successes=0` in the query's statistics. A third swarm Z, asked and never polled, keeps the query running.
+- **Weight.** Minor: the record is genuine and the peer was asked; the inconsistency is between the query's account
+  of the peer (failed, already replaced in the lookup) and what it reports. Same family as KAD-02 (a late reply
+  accepted), within one step.
+- **Prior record.** Not checked yet.
+- **How it was found.** Through verification (user's criterion, 2026-10-06; classification by the user, 2026-10-07);
+  the witness was written after.
+
 [kad-client-mode-witness]: ../../../scripts/bench/libp2p-kad/client_mode/main.rs
+[kad-late-reply-witness]: ../../../scripts/bench/libp2p-kad/late_reply/main.rs
 [kad-remote-ttl-witness]: ../../../scripts/bench/libp2p-kad/remote_ttl/main.rs
 [kad-pending-timeout-witness]: ../../../scripts/bench/libp2p-kad/pending_timeout/main.rs

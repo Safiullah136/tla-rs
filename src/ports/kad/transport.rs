@@ -135,6 +135,18 @@ pub proof fn axiom_response(v: crate::protocol::Kademlia::node::Node, source: Pe
         },
 { admit(); arbitrary() }
 
+/// [K3-4b] Gate of a code violation (KG30, KAD-18; failure-log #31): a response for lookup `m` from `source` that the
+/// lookup no longer waits for (a connection's failure failed `source` while the request was in flight on another
+/// connection, or parked in `pending_rpcs` and sent later) reports neither a record nor providers. The code reports
+/// what such a reply carries (`FoundRecord`, `FoundProviders`) although the query counts `source` as failed.
+pub proof fn axiom_late_reply_gate(v: crate::protocol::Kademlia::node::Node, source: PeerId, m: nat, body: spec::Body,
+    record: Option<Record>)
+    ensures
+        !(v.queries.contains_key(m) && v.queries[m].cands.contains_key(peer_rank(source))
+            && crate::protocol::Kademlia::lookup::awaiting(v.queries[m].cands[peer_rank(source)]))
+        ==> !(body is GetProvidersResp) && !(body is GetValueResp && record is Some),
+{ admit(); }
+
 /// [K3-5b] Trusted (KG28, KAD-01; failure-log #27, #28): a response the handler delivers matches the request it
 /// answers (pending or not): a reply of the request's kind, a GET_VALUE reply's record for the requested key, a PUT_VALUE echo of the
 /// requested key and value (`request_matches`). The code does not check this (`process_kad_response`: "TODO: must

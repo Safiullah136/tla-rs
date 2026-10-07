@@ -1,9 +1,9 @@
-// Failure-log #31 witness: a GET_VALUE reply that arrives after a dial failure has failed its candidate is still
+// KAD-18 witness (failure-log #31): a GET_VALUE reply that arrives after a dial failure has failed its candidate is still
 // reported as a found record. X asks Y for a record; while the request is in flight (Y not yet polled), a dial to Y at
 // an unreachable address fails, and the behaviour fails Y in every query (`on_dial_failure`); Y's reply then arrives
 // and X reports `FoundRecord` from Y, with Y counted as failed. A third swarm Z, asked too and never polled, keeps the
 // query running. Unmodified upstream crate, public API only, two
-// in-memory swarms; see docs/ghost-log/libp2p/failure-log.md #31.
+// in-memory swarms; see docs/ghost-log/libp2p/findings.md, KAD-18.
 use std::time::Duration;
 
 use libp2p_identity::PeerId;

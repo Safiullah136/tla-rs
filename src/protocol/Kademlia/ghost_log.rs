@@ -382,7 +382,6 @@ pub open spec fn full_seg(log: Seq<Entry>, now: nat, recv: Option<Packet>, fs: S
     push_sends(push_sets(log.push(Entry::Open { now, recv }), fs), ps).push(Entry::Close(step))
 }
 
-#[verifier::spinoff_prover] // [K3-4b] a separate solver (the step relation grew)
 proof fn lemma_push_sends(c: Config, id: PeerId, log: Seq<Entry>, i: int, ps: Seq<Packet>)
     requires log_inv(c, id, log), open_at(log, i),
     ensures

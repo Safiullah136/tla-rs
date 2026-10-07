@@ -6284,9 +6284,31 @@ where
             (gl::full_seg(b0.glog@, t, Some(pkt), fs, ps, snode::Step::RecvResponse), s2.pending, meta1, s2.outputs)
         } else if p0.pool().contains_key(qid) && p0.pool()[qid].looks_up() {
             // [port, K3-4b] a lookup that no longer waits for `src` (it failed `src` at a connection's failure, and the
-            // request was answered on another connection or sent later from `pending_rpcs`): `RecvLate`
-            // (failure-log #31, spec widened)
-            Self::lemma_late_response(b0, p1, qid, src, body, record, cs)
+            // request was answered on another connection or sent later from `pending_rpcs`): the candidates stay, and
+            // the spec has no step for the reply
+            let q0 = p0.pool()[qid];
+            let q1 = p1.pool()[qid];
+            let mq = meta[m];
+            reveal(query_inv);
+            p0.lemma_wf_ids();
+            p0.lemma_at(qid);
+            assert(pq_ok(q0, mq) && !q0.spec_finished());
+            assert(v0.queries[m] == query_view(q0, mq));
+            lemma_pq_ok_info(q0, q1, mq, mq, c);
+            lemma_pool_set(p0, p1, qid, meta, mq, c);
+            assert(meta.insert(m, mq) =~= meta);
+            assert(query_view(q1, mq) == query_view(q0, mq));
+            assert(queries_view(p1, meta) =~= queries_view(p0, meta));
+            assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies p0.pool().contains_key(q)
+                && shrinks(p0.pool()[q], p1.pool()[q]) by {}
+            lemma_waits(p0, p1, v0.pending, v0.pending);
+            // the arm's event (a record found, providers found) has no spec step: a code violation (failure-log #31,
+            // KAD-18), gated by KG30
+            assert(v0.queries[m].cands =~= q0.cands());
+            crate::ports::kad::transport::axiom_late_reply_gate(v0, src, m, body, record);
+            assert(!reports_output(p0, qid, body, record));
+            assert(v0.outputs.subrange(0, v0.outputs.len() as int) =~= v0.outputs);
+            (b0.glog@, v0.pending, meta, v0.outputs)
         } else if p0.pool().contains_key(qid) {
             // a query that does not look up: the code changes nothing the spec sees
             let q0 = p0.pool()[qid];
@@ -6309,90 +6331,6 @@ where
             lemma_waits(p0, p1, v0.pending, v0.pending);
             (b0.glog@, v0.pending, meta, v0.outputs)
         }
-    }
-
-    /// [port, K3-4b] What a response logs for a lookup in the pool that no longer waits for `src` (`lemma_response`'s
-    /// third case): `RecvLate` for the response packet (KG2), which is not pending (a pending lookup request waits for
-    /// its peer); the record or the providers it reports are output, the candidates stay.
-    #[verifier::spinoff_prover] // [port, K3-4b] a separate solver
-    proof fn lemma_late_response(b0: Self, p1: QueryPool, qid: QueryId, src: PeerId, body: spec::Body, record: Option<Record>,
-        cs: Set<spec::PeerId>) -> (r: (Seq<gl::Entry>, Map<nat, spec::Request>, Map<spec::QueryId, spec::Query>, Seq<spec::Output>))
-        requires
-            b0.inv(), Self::responded(b0.queries, p1, qid, src, cs),
-            b0.queries.pool().contains_key(qid), b0.queries.pool()[qid].looks_up(),
-            !(b0.queries.pool()[qid].cands().contains_key(peer_rank(src))
-                && crate::protocol::Kademlia::lookup::awaiting(b0.queries.pool()[qid].cands()[peer_rank(src)])),
-        ensures
-            query_inv(p1, r.2, b0.gcfg@),
-            gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0),
-            gl::replay(b0.gid(), r.0) == (snode::Node { pending: r.1, queries: queries_view(p1, r.2), outputs: r.3, ..b0.node_view() }),
-            forall|seq: nat| #[trigger] r.1.contains_key(seq) ==> b0.node_view().pending.contains_key(seq)
-                && r.1[seq] == b0.node_view().pending[seq],
-            waits_ok(p1, r.1),
-            r.3.len() == b0.node_view().outputs.len() + (if reports_output(b0.queries, qid, body, record) { 1int } else { 0int }),
-            r.3.subrange(0, b0.node_view().outputs.len() as int) == b0.node_view().outputs,
-    {
-        let c = b0.gcfg@;
-        let id = b0.gid();
-        let p0 = b0.queries;
-        let meta = b0.gqueries@;
-        let v0 = b0.node_view();
-        let m = qid.idx();
-        let rk = peer_rank(src);
-        let q0 = p0.pool()[qid];
-        let q1 = p1.pool()[qid];
-        let mq = meta[m];
-        crate::protocol::Kademlia::node_inv::lemma_log_node_ok(c, id, b0.glog@);
-        reveal(query_inv);
-        p0.lemma_wf_ids();
-        p0.lemma_at(qid);
-        assert(pq_ok(q0, mq) && !q0.spec_finished());
-        assert(v0.queries[m] == query_view(q0, mq));
-        // the response answers a lookup request the node issued to `src` for the lookup (KG2, KG28)
-        let pkt = crate::ports::kad::transport::axiom_response(v0, src, m, body, record);
-        let seq = pkt.rpc.seq;
-        crate::ports::kad::transport::axiom_response_gate(v0, pkt);
-        assert(mq.step == 0 && mq.active);
-        let req = v0.issued[seq];
-        assert(crate::protocol::Kademlia::lookup_defs::is_lookup(mq));
-        assert(crate::protocol::Kademlia::lookup_defs::lookup_kind(req.kind));
-        // not pending: a pending lookup request waits for its peer (`pending_ok`), and the lookup does not wait for `src`
-        if v0.pending.contains_key(seq) {
-            assert(v0.pending[seq] == req);
-            assert(crate::protocol::Kademlia::lookup::pending_ok(v0, seq));
-            assert(v0.queries[m].cands =~= q0.cands());
-            assert(false);
-        }
-        assert(req.step == mq.step);
-        assert(snode::late_response(v0, pkt));
-        let t = crate::ports::kad::transport::decoded_at(pkt);
-        let s2 = snode::late_answered(v0, pkt, t);
-        let a = s2.queries[m];
-        assert(q1.cands() == q0.cands());
-        lemma_pq_ok_info(q0, q1, mq, a, c);
-        assert(query_view(q1, a) == a);
-        let meta1 = meta.insert(m, a);
-        lemma_pool_set(p0, p1, qid, meta, a, c);
-        assert(queries_view(p1, meta1) =~= s2.queries);
-        let fs = seq![gl::Field::Queries(s2.queries), gl::Field::Outputs(s2.outputs)];
-        assert(gl::apply_sets(v0, fs) == s2) by {
-            assert(fs.drop_last().drop_last() =~= Seq::<gl::Field>::empty());
-            assert(gl::apply_sets(v0, fs.drop_last().drop_last()) == v0);
-            assert(gl::apply_sets(v0, fs.drop_last()) == (snode::Node { queries: s2.queries, ..v0 }));
-        }
-        let ps = Seq::<spec::Packet>::empty();
-        assert(ps.to_set() =~= Set::<spec::Packet>::empty());
-        gl::lemma_full_seg(c, id, b0.glog@, t, Some(pkt), fs, ps, snode::Step::RecvLate);
-        // the pending requests stay, and the lookup waits for no new candidate
-        assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies p0.pool().contains_key(q)
-            && shrinks(p0.pool()[q], p1.pool()[q]) by {
-            if q != qid { assert(p1.pool()[q] == p0.pool()[q]); }
-        }
-        lemma_waits(p0, p1, v0.pending, v0.pending);
-        // the output the arm's event stands for
-        assert(s2.outputs.len() == v0.outputs.len() + (if reports_output(p0, qid, body, record) { 1int } else { 0int }));
-        assert(s2.outputs.subrange(0, v0.outputs.len() as int) =~= v0.outputs);
-        (gl::full_seg(b0.glog@, t, Some(pkt), fs, ps, snode::Step::RecvLate), v0.pending, meta1, s2.outputs)
     }
 
     /// [port, K3-5] The pool `p1` after query `qid`'s info changed in a lookup's progress only (`info_ok`).
