@@ -14,6 +14,7 @@ use super::socket::{Effect, Socket, accepts_spec, mod_space, rcv_nxt, seq_signed
 use super::socket::ListenEndpoint;
 use super::types::{Control, Segment, TcpState, Tuple};
 use super::trans::{process_spec, rx_unread, gate_spec, challenge_reply_spec, quashed_control, ack_of_fin, ack_len, ack_raw_len, snd_ack_min, snd_ack_max, tx_buf_len, control_len, Gate};
+use super::finish::{acknowledge, acknowledge_ok, gate_ack_window_ok, snd_in_window};
 use super::types::{SEQ_HALF, SEQ_SPACE};
 
 verus! {
@@ -456,14 +457,15 @@ pub proof fn step_identity_arm_ok(s: Socket, seg: Segment, peer: Seq<u8>)
 {
 }
 
-/// (tcp.rs:2080-2083 / 2101-2116) The `(FinWait1, None)` and `(Closing,
-/// None)` arms: same branches conditionally depending on `ack_of_fin` with
-/// the send-side ack processing folded in from the `finish` tail, while
-/// rcv fields stand unchanged.
+/// (tcp.rs:2080-2083) The `(FinWait1, None)` arm's socket: the
+/// ack-processing tail (`finish`) applies whatever ack the segment
+/// carried (the FIN-of FINWAIT1's own FIN shifts the state to FINWAIT2).
 pub open spec fn process_spec_finwait1_socket(s: Socket, seg: Segment) -> Socket {
     match seg.ack {
-        | Some(a) if ack_of_fin(s, a) => Socket { state: TcpState::FinWait2, ..s },
-        | _ => s,
+        | Some(a) if ack_of_fin(s, a) =>
+            Socket { state: TcpState::FinWait2, ..acknowledge(s, a) },
+        | Some(a) => acknowledge(s, a),
+        | None => s,
     }
 }
 
@@ -476,15 +478,42 @@ pub proof fn step_finwait1_ack_ok(s: Socket, seg: Segment, peer: Seq<u8>)
         phase_locked(s),
         s.state == TcpState::FinWait1,
         quashed_control(s, seg) == Control::None,
+        seg.control != Control::Rst,
+        gate_spec(s, seg) == Gate::Proceed,
+        0 <= tx_buf_len(s) && tx_buf_len(s) + control_len(s) < SEQ_HALF as int,
     ensures
         sock_ok(process_spec_finwait1_socket(s, seg), peer),
 {
+    match seg.ack {
+        | Some(a) => {
+            gate_ack_window_ok(s, seg, a);
+            acknowledge_ok(s, a, peer);
+            if ack_of_fin(s, a) {
+                let s1 = Socket { state: TcpState::FinWait2, ..acknowledge(s, a) };
+                // The state field is outside every invariant.
+                assert(phase_locked(s1));
+                assert(0 <= rx_unread(s1) && rx_unread(s1) <= s1.rcv_capacity);
+                assert(allocated_contiguous(s1));
+                assert(owned_octets(s1, peer));
+                assert(fin_shape(s1, peer));
+            } else {
+                assert(sock_ok(acknowledge(s, a), peer));
+            }
+        }
+        | None => {
+            assert(0 <= rx_unread(s) && rx_unread(s) <= s.rcv_capacity);
+            assert(allocated_contiguous(s));
+            assert(owned_octets(s, peer));
+            assert(fin_shape(s, peer));
+            assert(phase_locked(s));
+        }
+    }
 }
 
-/// Post-state of `(FinWait1, None)` without the snd processing factors
-/// (the graph holds both branches; the *snd* move happens in `finish`,
-/// whose transfer relies on unchanged rcv fields and closed snd slice).
-pub proof fn step_finwait1_ack_ok_post(s: Socket, seg: Segment, peer: Seq<u8>)
+/// (tcp.rs:2092-2099) The `(Closing, None)` arm is a socket identity (the
+/// ack's snd work happens in `finish`; the closing state waits for both
+/// FINs to be levered).
+pub proof fn step_closing_ack_ok(s: Socket, seg: Segment, peer: Seq<u8>)
     requires
         sock_ok(s, peer),
         s.state == TcpState::Closing,
@@ -494,9 +523,21 @@ pub proof fn step_finwait1_ack_ok_post(s: Socket, seg: Segment, peer: Seq<u8>)
 {
 }
 
-/// (tcp.rs:2101-2116) `(LastAck, None)`: either closes (tuple drop) with
-/// `ack_of_fin`, or returns the throttled challenge on `ack_len == 0`, or
-/// falls through. rcv fields unchanged; snd fields move in `finish`.
+/// (tcp.rs:2101-2116) `(LastAck, None)` arm's socket: `ack_of_fin` closes
+/// (the tuple drops), a stale/zero-length ack serves the RFC 5961
+/// challenge with its throttle latch (via `challenge_reply_spec`), else
+/// the ack-processing tail applies.
+pub open spec fn process_spec_last_ack_socket(s: Socket, seg: Segment) -> Socket {
+    match seg.ack {
+        | Some(a) if ack_of_fin(s, a) =>
+            Socket { state: TcpState::Closed, tuple: None, ..acknowledge(s, a) },
+        | Some(a) if ack_len(s, a) == 0 =>
+            Socket { challenge_ready: false, ..s },
+        | Some(a) => acknowledge(s, a),
+        | None => s,
+    }
+}
+
 pub proof fn step_last_ack_ok(s: Socket, seg: Segment, peer: Seq<u8>)
     requires
         rx_unread(s) <= s.rcv_capacity,
@@ -506,17 +547,44 @@ pub proof fn step_last_ack_ok(s: Socket, seg: Segment, peer: Seq<u8>)
         phase_locked(s),
         s.state == TcpState::LastAck,
         quashed_control(s, seg) == Control::None,
+        seg.control != Control::Rst,
+        gate_spec(s, seg) == Gate::Proceed,
+        0 <= tx_buf_len(s) && tx_buf_len(s) + control_len(s) < SEQ_HALF as int,
     ensures
         sock_ok(process_spec_last_ack_socket(s, seg), peer),
 {
-}
-
-pub open spec fn process_spec_last_ack_socket(s: Socket, seg: Segment) -> Socket {
-    let s1 = Socket { state: TcpState::Closed, tuple: None, ..s };
     match seg.ack {
-        | Some(a) if ack_of_fin(s, a) => s1,
-        | Some(a) if ack_len(s, a) == 0 => s,
-        | _ => s,
+        | Some(a) if ack_of_fin(s, a) => {
+            gate_ack_window_ok(s, seg, a);
+            acknowledge_ok(s, a, peer);
+            let s1 = Socket { state: TcpState::Closed, tuple: None, ..acknowledge(s, a) };
+            // state/tuple are outside every invariant.
+            assert(phase_locked(s1));
+            assert(0 <= rx_unread(s1) && rx_unread(s1) <= s1.rcv_capacity);
+            assert(allocated_contiguous(s1));
+            assert(owned_octets(s1, peer));
+            assert(fin_shape(s1, peer));
+        }
+        | Some(a) if ack_len(s, a) == 0 => {
+            // The throttle latch is outside every invariant.
+            let s1 = Socket { challenge_ready: false, ..s };
+            assert(phase_locked(s1));
+            assert(0 <= rx_unread(s1) && rx_unread(s1) <= s1.rcv_capacity);
+            assert(allocated_contiguous(s1));
+            assert(owned_octets(s1, peer));
+            assert(fin_shape(s1, peer));
+        }
+        | Some(a) => {
+            gate_ack_window_ok(s, seg, a);
+            acknowledge_ok(s, a, peer);
+        }
+        | None => {
+            assert(0 <= rx_unread(s) && rx_unread(s) <= s.rcv_capacity);
+            assert(allocated_contiguous(s));
+            assert(owned_octets(s, peer));
+            assert(fin_shape(s, peer));
+            assert(phase_locked(s));
+        }
     }
 }
 
