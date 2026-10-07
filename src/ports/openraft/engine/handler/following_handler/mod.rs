@@ -224,14 +224,19 @@ impl FollowingHandler<'_>
             since >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&state.log_ids.purged),
             since >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*state.membership_state.committed).log_id),
         ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.vote == old(state).vote, state.io_state == old(state).io_state, *config == *old(config), state.wf(),
+            old(state).log_ids.last_index_view() < u64::MAX ==> (state.log_ids.purged == old(state).log_ids.purged
+                && (forall|j: int| #![trigger state.log_ids.at_view(j)] j < since ==> state.log_ids.at_view(j) == old(state).log_ids.at_view(j))
+                && (forall|j: int| #![trigger state.log_ids.at_view(j)] j >= since ==> state.log_ids.at_view(j) is None)),   // [O4-4]
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
+        proof { crate::ports::openraft::coupling::quorum::lemma_clone_clid(); reveal(RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf); }   // [O4-4]
         crate::ports::openraft::shims::tracing::debug!("truncate logs since index {}", since);
 
         crate::ports::openraft::shims::verus_glue::debug_assert!(since >= state.last_purged_log_id().next_index());
 
         if state.get_log_id(since).is_none() {
             crate::ports::openraft::shims::tracing::debug!("skip truncating absent log at index {}", since);
+            proof { crate::ports::openraft::coupling::view::lemma_at_view_beyond(state.log_ids); }   // [O4-4] nothing at `since`: it lies past the last
             return;
         }
 

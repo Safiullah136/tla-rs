@@ -629,6 +629,14 @@ pub proof fn lemma_vp_facts_bool()
 }
 
 
+/// [O4-4] Cloning a leader id is the identity (its `Clone` is the copy, T16).
+pub proof fn lemma_clone_clid()
+    ensures crate::ports::openraft::shims::verus_glue::clone_is_identity::<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf>(),
+{
+    assert forall|a: &crate::ports::openraft::type_config::alias::CommittedLeaderIdOf, b: crate::ports::openraft::type_config::alias::CommittedLeaderIdOf|
+        #[trigger] call_ensures(<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as Clone>::clone, (a,), b) implies b == *a by {}
+}
+
 /// [O4-3] Cloning the leader's quorum set (an `Arc`) is the identity.
 pub proof fn lemma_clone_qs()
     ensures crate::ports::openraft::shims::verus_glue::clone_is_identity::<crate::ports::openraft::proposer::LeaderQuorumSet>(),

@@ -159,17 +159,27 @@ where CLID: RaftCommittedLeaderId
             forall|i: int, j: int| #![trigger new_ids[i], new_ids[j]] 0 < i < new_ids.len() && j == i - 1 ==> crate::ports::openraft::log_id::log_id_of(new_ids[j]).index < crate::ports::openraft::log_id::log_id_of(new_ids[i]).index,
             new_ids.len() > 0 ==> match self.last_spec() { None => true, Some(l) => <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::log_id_of(new_ids[0]), &l) == Some(core::cmp::Ordering::Greater) },
             forall|i: int| 0 < i < new_ids.len() ==> <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::log_id::log_id_of(#[trigger] new_ids[i]), &crate::ports::openraft::log_id::log_id_of(new_ids[i - 1])) == Some(core::cmp::Ordering::Greater),
-        ensures self.wf(), self.purged == old(self).purged, new_ids.len() > 0 ==> self.last_spec() == Some(crate::ports::openraft::log_id::log_id_of(new_ids[new_ids.len() - 1])), new_ids.len() == 0 ==> *self == *old(self)
+        ensures self.wf(), self.purged == old(self).purged, new_ids.len() > 0 ==> self.last_spec() == Some(crate::ports::openraft::log_id::log_id_of(new_ids[new_ids.len() - 1])), new_ids.len() == 0 ==> *self == *old(self),
+            crate::ports::openraft::coupling::view::consecutive_after(*old(self), new_ids@.map_values(|x: LID| crate::ports::openraft::log_id::log_id_of(x))) ==> crate::ports::openraft::coupling::view::extended_view(*old(self), *self, new_ids@.map_values(|x: LID| crate::ports::openraft::log_id::log_id_of(x))),   // [O4-4]
     {
+        let ghost ids = new_ids@.map_values(|x: LID| crate::ports::openraft::log_id::log_id_of(x));   // [O4-4]
+        proof { crate::ports::openraft::coupling::view::lemma_extended_empty(*self, ids); }   // [O4-4]
         // [O3, T3] the by-value `for` written as an index loop, so that the position carries the invariant
         for i in 0..new_ids.len()
             invariant
                 i == 0 ==> self.last_spec() == old(self).last_spec(),
                 i > 0 ==> self.last_spec() == Some(crate::ports::openraft::log_id::log_id_of(new_ids[i - 1])),
                 self.wf(), self.purged == old(self).purged, i == 0 ==> *self == *old(self),
+                ids == new_ids@.map_values(|x: LID| crate::ports::openraft::log_id::log_id_of(x)), ids.len() == new_ids.len(),
+                crate::ports::openraft::coupling::view::consecutive_after(*old(self), ids) ==> crate::ports::openraft::coupling::view::extended_view(*old(self), *self, ids.take(i as int)),   // [O4-4]
         {
-            self.append(new_ids[i].to_log_id());
+            let ghost mid = *self;   // [O4-4]
+            let x = new_ids[i].to_log_id();   // [O4-4, T3] the appended id named for the proof
+            proof { assert(ids[i as int] == crate::ports::openraft::log_id::log_id_of(new_ids@[i as int])); assert(x == ids[i as int]); }   // [O4-4]
+            self.append(x);
+            proof { if crate::ports::openraft::coupling::view::consecutive_after(*old(self), ids) { crate::ports::openraft::coupling::view::lemma_extend_iter(*old(self), mid, *self, ids, i as int); } }   // [O4-4]
         }
+        proof { assert(ids.take(new_ids.len() as int) =~= ids); }   // [O4-4]
     }
 
     /// Append a new `log_id`.
@@ -181,6 +191,7 @@ where CLID: RaftCommittedLeaderId
     pub(crate) fn append(&mut self, new_log_id: LogId<CLID>)
         requires self.wf(), match self.last_spec() { None => true, Some(l) => l.index < new_log_id.index }, crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), match self.last_spec() { None => true, Some(l) => <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&new_log_id, &l) == Some(core::cmp::Ordering::Greater) },
         ensures self.last_spec() == Some(new_log_id), self.purged == old(self).purged, self.key_log_ids.len() > 0, self.wf(),
+            crate::ports::openraft::coupling::view::appended_view(*old(self), *self, new_log_id),   // [O4-4]
             if old(self).key_log_ids.len() > 0 && old(self).key_log_ids@.last().leader_id == new_log_id.leader_id { self.key_log_ids@ == old(self).key_log_ids@.update(old(self).key_log_ids.len() - 1, new_log_id) } else { self.key_log_ids@ == old(self).key_log_ids@.push(new_log_id) },
     {
         proof { assert(forall|i: int, j: int| #![trigger self.key_log_ids[i], self.key_log_ids[j]] 0 <= i < self.key_log_ids.len() - 1 && j == i + 1 ==> self.key_log_ids[i].index < self.key_log_ids[j].index) by { reveal(LogIdList::wf); } }
@@ -189,6 +200,7 @@ where CLID: RaftCommittedLeaderId
         }
         Self::push_key_log_id(&mut self.key_log_ids, new_log_id);
         proof { assert(self.wf()) by { reveal(LogIdList::wf); } }   // [O3] the purged id stays below the first key
+        proof { reveal(LogIdList::wf); crate::ports::openraft::coupling::view::lemma_append_view(*old(self), *self, new_log_id); }   // [O4-4]
     }
 
     /// Delete log ids from `at`, inclusive.

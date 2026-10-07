@@ -542,6 +542,15 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   sends the entry. RaftOR 530 verified (pinned and rolling; two more lemmas at the resource limit's edge isolated).
   Port region 847 verified.
 
+- **O4-4, third part: appends and truncation in `at_view` terms (2026-10-07).** The follower's accept extends the log
+  ids by the request's consecutive ids, after a truncation. `LogIdList::append` states what it does at each index
+  (`appended_view`: kept up to the old last, the new id's leader up to it, none beyond; `lemma_append_view`), and
+  `extend` by consecutive ids (`extended_view`, opaque, built one append at a time by `lemma_extend_iter`; the loop's
+  entry is proved explicitly, `lemma_extended_empty`, which took `extend` back under the resource limit).
+  `RaftState::extend_log_ids` and `FollowingHandler::truncate_logs` pass these through; `get_log_id` and
+  `Option<RefLogId>::to_log_id` state their results (the latter's `Option::map` written as a match, T3), and a
+  leader id's clone is the identity (`lemma_clone_clid`). 855 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that

@@ -50,7 +50,9 @@ where CLID: RaftCommittedLeaderId
         }
     }
 
-    fn get_log_id(&self, index: u64) -> Option<LogId<CLID>> {
+    fn get_log_id(&self, index: u64) -> (r: Option<LogId<CLID>>)
+        ensures (self.reader_ok() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>()) ==> r == self.ref_view(index),   // [O4-4]
+    {
         self.ref_log_id(index).to_log_id()
     }
 

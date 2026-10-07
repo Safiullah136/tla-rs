@@ -17,14 +17,20 @@ where CLID: RaftCommittedLeaderId
     /// Creates a new owned [`LogId`] from the reference log ID.
     ///
     /// [`LogId`]: crate::ports::openraft::log_id::LogId
-    fn to_log_id(&self) -> Option<LogId<CLID>>;
+    spec fn owned_spec(&self) -> Option<LogId<CLID>>;   // [O4-4]
+    fn to_log_id(&self) -> (r: Option<LogId<CLID>>)
+        ensures crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() ==> r == self.owned_spec();   // [O4-4]
 }
 
 impl<CLID> OptionRefLogIdExt<CLID> for Option<RefLogId<'_, CLID>>
 where CLID: RaftCommittedLeaderId
 {
-    fn to_log_id(&self) -> Option<LogId<CLID>> {
-        self.as_ref().map(|r| LogId::new(r.leader_id.clone(), r.index))
+    open spec fn owned_spec(&self) -> Option<LogId<CLID>> { match *self { Some(x) => Some(crate::ports::openraft::log_id::log_id_of(x)), None => None } }   // [O4-4]
+
+    fn to_log_id(&self) -> (r: Option<LogId<CLID>>)
+        ensures crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() ==> r == self.owned_spec(),
+    {
+        match self.as_ref() { Some(r) => Some(LogId::new(r.leader_id.clone(), r.index)), None => None }   // [O4-4, T3] `Option::map` with a closure written as a match
     }
 }
 

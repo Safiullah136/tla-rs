@@ -221,6 +221,179 @@ pub proof fn lemma_truncate_view<CLID: RaftCommittedLeaderId>(pre: LogIdList<CLI
     }
 }
 
+/// [O4-4] What an append of `x` (past the last) does to the log ids at each index: kept up to the old last, `x`'s
+/// leader from there up to `x`, none beyond.
+#[verifier::opaque]
+pub open spec fn appended_view<CLID: RaftCommittedLeaderId>(pre: LogIdList<CLID>, post: LogIdList<CLID>, x: LogId<CLID>) -> bool {
+    &&& forall|j: int| #![trigger post.at_view(j)] (pre.last_spec() matches Some(l) && j <= l.index as int) ==> post.at_view(j) == pre.at_view(j)
+    &&& forall|j: int| #![trigger post.at_view(j)] (j <= x.index as int && 0 <= j && (pre.last_spec() matches Some(l) ==> (l.index as int) < j))
+            ==> post.at_view(j) == Some(LogId { leader_id: x.leader_id, index: j as u64 })
+    &&& forall|j: int| #![trigger post.at_view(j)] (j > x.index as int || j < 0) ==> post.at_view(j) is None
+}
+
+pub proof fn lemma_append_view<CLID: RaftCommittedLeaderId>(pre: LogIdList<CLID>, post: LogIdList<CLID>, x: LogId<CLID>)
+    requires
+        keys_ascend(pre.key_log_ids@),
+        match pre.purged { Some(p) => pre.key_log_ids.len() > 0 ==> p.index < pre.key_log_ids[0].index, None => true },
+        match pre.last_spec() { None => true, Some(l) => l.index < x.index },
+        post.purged == pre.purged,
+        if pre.key_log_ids.len() > 0 && pre.key_log_ids@.last().leader_id == x.leader_id {
+            post.key_log_ids@ == pre.key_log_ids@.update(pre.key_log_ids.len() - 1, x)
+        } else {
+            post.key_log_ids@ == pre.key_log_ids@.push(x)
+        },
+    ensures
+        appended_view(pre, post, x),
+{
+    reveal(appended_view);
+    let ks = pre.key_log_ids@;
+    let nk = post.key_log_ids@;
+    let n = ks.len();
+    assert(post.last_spec() == Some(x)) by { assert(nk.last() == x); }
+    let replaced = n > 0 && ks.last().leader_id == x.leader_id;
+    assert(post.last_index_view() == x.index as int);
+    // the purged id lies at or below the old last
+    if pre.purged is Some && n > 0 {
+        if n > 1 { lemma_seq_ascend(ks, 0, n - 1); }
+        assert(pre.purged.unwrap().index < ks.last().index);
+    }
+    assert forall|j: int| #![trigger post.at_view(j)] (j > x.index as int || j < 0) implies post.at_view(j) is None by {
+        if let Some(p) = post.purged { assert(p.index < x.index); }
+    }
+    assert forall|j: int| #![trigger post.at_view(j)] (pre.last_spec() matches Some(l) && j <= l.index as int) implies post.at_view(j) == pre.at_view(j) by {
+        if n > 0 {
+            if replaced { lemma_leader_in_replace(ks, x, j); assert(nk == ks.update(n - 1, x)); }
+            else { lemma_leader_in_push(ks, x, j); }
+        }
+    }
+    assert forall|j: int| #![trigger post.at_view(j)] (j <= x.index as int && 0 <= j && (pre.last_spec() matches Some(l) ==> (l.index as int) < j))
+        implies post.at_view(j) == Some(LogId { leader_id: x.leader_id, index: j as u64 }) by {
+        if let Some(p) = post.purged { assert((p.index as int) < j); }
+        if n > 0 {
+            if replaced {
+                lemma_leader_in_replace(ks, x, j);
+                assert(leader_in(ks, j) == ks.last().leader_id);
+            } else {
+                lemma_leader_in_new(ks, x, j);
+            }
+        } else {
+            assert(nk.len() == 1);
+            assert(nk[0] == x);
+        }
+    }
+}
+
+/// [O4-4] Consecutive ids, starting right after the list's last.
+#[verifier::opaque]
+pub open spec fn consecutive_after<CLID: RaftCommittedLeaderId>(pre: LogIdList<CLID>, ids: Seq<LogId<CLID>>) -> bool {
+    &&& forall|t: int, u: int| #![trigger ids[t], ids[u]] 0 < t < ids.len() && u == t - 1 ==> ids[t].index == ids[u].index + 1
+    &&& ids.len() > 0 ==> ids[0].index as int == match pre.last_spec() { Some(l) => l.index as int + 1, None => 0 }
+}
+
+/// [O4-4] What extending by consecutive `ids` does: the old log ids kept, each new one at its index, none beyond.
+/// (Opaque: its quantifiers are revealed where they are used.)
+#[verifier::opaque]
+pub open spec fn extended_view<CLID: RaftCommittedLeaderId>(pre: LogIdList<CLID>, post: LogIdList<CLID>, ids: Seq<LogId<CLID>>) -> bool {
+    &&& forall|j: int| #![trigger post.at_view(j)] (pre.last_spec() matches Some(l) && j <= l.index as int) ==> post.at_view(j) == pre.at_view(j)
+    &&& forall|t: int| #![trigger ids[t]] 0 <= t < ids.len() ==> post.at_view(ids[t].index as int) == Some(ids[t])
+    &&& forall|j: int| #![trigger post.at_view(j)] (j < 0 || j > (if ids.len() > 0 { ids.last().index as int } else { pre.last_index_view() })) ==> post.at_view(j) is None
+    &&& ids.len() > 0 ==> post.last_spec() == Some(ids.last())
+}
+
+/// [O4-4] Nothing past the last (the purged id lies at or below it).
+pub proof fn lemma_at_view_beyond<CLID: RaftCommittedLeaderId>(l: LogIdList<CLID>)
+    requires keys_ascend(l.key_log_ids@), match l.purged { Some(p) => l.key_log_ids.len() > 0 ==> p.index < l.key_log_ids[0].index, None => true },
+    ensures forall|j: int| #![trigger l.at_view(j)] (j < 0 || j > l.last_index_view()) ==> l.at_view(j) is None,
+{
+    let n = l.key_log_ids.len();
+    if l.purged is Some && n > 1 { lemma_seq_ascend(l.key_log_ids@, 0, n - 1); }
+}
+
+/// [O4-4] Extending by nothing.
+pub proof fn lemma_extended_empty<CLID: RaftCommittedLeaderId>(pre: LogIdList<CLID>, ids: Seq<LogId<CLID>>)
+    requires pre.wf(),
+    ensures extended_view(pre, pre, ids.take(0)),
+{
+    reveal(extended_view); reveal(LogIdList::wf);
+    lemma_at_view_beyond(pre);
+}
+
+/// [O4-4] `extend`'s step, with the list's invariant spelled out (it is opaque where `extend` runs).
+pub proof fn lemma_extend_iter<CLID: RaftCommittedLeaderId>(pre: LogIdList<CLID>, mid: LogIdList<CLID>, post: LogIdList<CLID>, ids: Seq<LogId<CLID>>, i: int)
+    requires
+        pre.wf(),
+        0 <= i < ids.len(),
+        consecutive_after(pre, ids),
+        extended_view(pre, mid, ids.take(i)),
+        i == 0 ==> mid == pre,
+        appended_view(mid, post, ids[i]),
+        post.last_spec() == Some(ids[i]),
+    ensures
+        extended_view(pre, post, ids.take(i + 1)),
+{
+    reveal(LogIdList::wf);
+    lemma_at_view_beyond(pre);
+    lemma_extended_step(pre, mid, post, ids, i);
+}
+
+/// [O4-4] One more consecutive id appended.
+pub proof fn lemma_extended_step<CLID: RaftCommittedLeaderId>(pre: LogIdList<CLID>, mid: LogIdList<CLID>, post: LogIdList<CLID>, ids: Seq<LogId<CLID>>, i: int)
+    requires
+        0 <= i < ids.len(),
+        consecutive_after(pre, ids),
+        extended_view(pre, mid, ids.take(i)),
+        i == 0 ==> mid == pre,
+        (pre.last_spec() is None && i == 0) ==> pre.at_view(0) is None,
+        forall|j: int| #![trigger pre.at_view(j)] (j < 0 || j > pre.last_index_view()) ==> pre.at_view(j) is None,
+        appended_view(mid, post, ids[i]),
+        post.last_spec() == Some(ids[i]),
+    ensures
+        extended_view(pre, post, ids.take(i + 1)),
+{
+    reveal(extended_view); reveal(appended_view); reveal(consecutive_after);
+    let a = ids.take(i);
+    let b = ids.take(i + 1);
+    assert(b.last() == ids[i]);
+    assert(mid.last_spec() == if i > 0 { Some(ids[i - 1]) } else { pre.last_spec() });
+    assert forall|j: int| #![trigger post.at_view(j)] (pre.last_spec() matches Some(l) && j <= l.index as int) implies post.at_view(j) == pre.at_view(j) by {
+        if i > 0 {
+            assert(a[0] == ids[0]);
+            assert(ids[i - 1].index >= ids[0].index) by { lemma_consecutive_ge(ids, i - 1); }
+        }
+    }
+    assert forall|t: int| #![trigger b[t]] 0 <= t < b.len() implies post.at_view(b[t].index as int) == Some(b[t]) by {
+        if t < i {
+            assert(b[t] == a[t]);
+            assert(mid.at_view(a[t].index as int) == Some(a[t]));
+            assert(ids[i - 1].index >= ids[t].index) by { lemma_consecutive_le(ids, t, i - 1); }
+        } else {
+            assert(b[t] == ids[i]);
+        }
+    }
+    assert forall|j: int| #![trigger post.at_view(j)] (j < 0 || j > b.last().index as int) implies post.at_view(j) is None by {}
+}
+
+/// Consecutive ids ascend by one.
+pub proof fn lemma_consecutive_ge<CLID: RaftCommittedLeaderId>(ids: Seq<LogId<CLID>>, t: int)
+    requires
+        forall|x: int, y: int| #![trigger ids[x], ids[y]] 0 < x < ids.len() && y == x - 1 ==> ids[x].index == ids[y].index + 1,
+        0 <= t < ids.len(),
+    ensures ids[t].index as int == ids[0].index as int + t,
+    decreases t,
+{
+    if t > 0 { lemma_consecutive_ge(ids, t - 1); }
+}
+
+pub proof fn lemma_consecutive_le<CLID: RaftCommittedLeaderId>(ids: Seq<LogId<CLID>>, t: int, u: int)
+    requires
+        forall|x: int, y: int| #![trigger ids[x], ids[y]] 0 < x < ids.len() && y == x - 1 ==> ids[x].index == ids[y].index + 1,
+        0 <= t <= u < ids.len(),
+    ensures ids[t].index <= ids[u].index,
+{
+    lemma_consecutive_ge(ids, t);
+    lemma_consecutive_ge(ids, u);
+}
+
 /// The leader of the key covering index `i`, scanning from the end: the last key whose predecessor lies below `i`
 /// (with ascending keys, the first key at or above `i`). A push, or a replacement of the last key by one of the same
 /// leader, leaves every earlier index's leader as it was, by unfolding.
