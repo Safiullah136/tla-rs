@@ -359,7 +359,7 @@ pub open spec fn s_with_state(s: Socket, st: TcpState) -> Socket {
 /// (tcp.rs:2085-2089) The `(Established, Fin)` arm: the FIN octet is
 /// consumed (`rcv_read + 1`), `rcv_fin` set (with `rcv_end` accounting in
 /// the caller), and ESTABLISHED moves to CLOSE-WAIT. `rcv_irs` stays.
-pub proof fn step_established_fin_ok(s: Socket, seg: Segment, peer: Seq<u8>)
+pub proof fn step_fin_arm_ok(s: Socket, seg: Segment, peer: Seq<u8>, st: TcpState)
     requires
         rx_unread(s) <= s.rcv_capacity,
         allocated_contiguous(s),
@@ -367,10 +367,9 @@ pub proof fn step_established_fin_ok(s: Socket, seg: Segment, peer: Seq<u8>)
         fin_shape(s, peer),
         phase_locked(s),
         s.rcv_fin == false,
-        s.state == TcpState::Established,
         quashed_control(s, seg) == Control::Fin,
     ensures
-        sock_ok(step_fin_socket(s, seg, TcpState::CloseWait), peer),
+        sock_ok(step_fin_socket(s, seg, st), peer),
 {
     let s1 = step_fin_socket(s, seg, TcpState::CloseWait);
     // The rx-buffer fill is unchanged (0 <= fill <= capacity).
@@ -422,6 +421,39 @@ pub open spec fn step_fin_socket(s: Socket, seg: Segment, st: TcpState) -> Socke
         rcv_fin: true,
         ..s
     }
+}
+
+/// (tcp.rs:2085-2090) The fin-step arms for FIN-WAIT-1 and FIN-WAIT-2 land
+/// in CLOSING and TIME-WAIT respectively; same ledger, different state.
+pub proof fn step_finwait_fin_ok(s: Socket, seg: Segment, peer: Seq<u8>)
+    requires
+        rx_unread(s) <= s.rcv_capacity,
+        allocated_contiguous(s),
+        owned_octets(s, peer),
+        fin_shape(s, peer),
+        phase_locked(s),
+        s.rcv_fin == false,
+        s.state == TcpState::FinWait1 || s.state == TcpState::FinWait2,
+        quashed_control(s, seg) == Control::Fin,
+    ensures
+        sock_ok(step_fin_socket(s, seg,
+            if s.state == TcpState::FinWait1 { TcpState::Closing }
+            else { TcpState::TimeWait }), peer),
+{
+    step_fin_arm_ok(s, seg, peer,
+        if s.state == TcpState::FinWait1 { TcpState::Closing } else { TcpState::TimeWait });
+}
+
+/// (tcp.rs:2092/2107) The `(FinWait2, None)` and `(CloseWait, None)` arms
+/// are socket identities.
+pub proof fn step_identity_arm_ok(s: Socket, seg: Segment, peer: Seq<u8>)
+    requires
+        sock_ok(s, peer),
+        s.state == TcpState::FinWait2 || s.state == TcpState::CloseWait,
+        quashed_control(s, seg) == Control::None,
+    ensures
+        sock_ok(s, peer),
+{
 }
 
 } // verus!
