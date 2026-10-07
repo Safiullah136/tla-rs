@@ -357,6 +357,36 @@ step here.
 durable log.
 
 
+### S6' — the commit-knowledge rule binds configuration entries only (2026-10-07, O4-3/O4-4)
+
+**Change.** Two clauses that tie an entry to the leader's commit keep their force for a configuration entry
+and are dropped for any other: `LSendAppendEntries` requires `leader_commit == s.commit_index` only when the
+entry carries a configuration change (`has_entry && !(entry_change is NoChange)`); otherwise any committed
+position `0 <= leader_commit <= s.commit_index` is allowed, as for a heartbeat. `LFollowerAppendEntries`'s
+commit range keeps its upper end; its lower end is the payload's reach only for a configuration entry
+(`commit_reach`), and the commit index's own value otherwise (the commit does not move back).
+
+**Why openraft needs it.** An openraft replication stream reads the entries it sends and the commit it attaches
+at different moments, from two watch channels (`replication/stream_state.rs` `next_request`): the commit is the
+last one the core published, which at the start of a term is the one this node published in an earlier term and
+may lag the commit it holds now. And the follower commits in a separate step after the append
+(`core/raft_core.rs:1688`, `update_committed` after `handle_append_entries`), never in the append itself. Both
+are raft-rs's rule broken in the safe direction: less is committed, or later.
+
+**Why it is a widening.** Both clauses only lose instances: every raft-rs send and every raft-rs accept still
+satisfies them (raft-rs's sends carry the commit itself, its accepts commit at least the payload's reach).
+
+**Why it is safe, and the proof impact.** The rule is the knowledge step of membership safety (A9): whoever
+holds a configuration entry knows the previous one is committed. The membership invariant that carries it
+(`membership_invariants.rs`, the AppendEntries clause) already speaks only of configuration entries, and the
+follower's lower end is used only where the carried entry is one (`membership_induction.rs`, the accept case
+with `j2 == prev + 1`). The proof keeps both there: the lower-end fact moved into that branch, and the accept
+summary (`log_induction.rs`, `lemma_accept_any_accepted`) states the range with `commit_reach`. The composite
+layer (`raft_refinement.rs`) commits the old value, which lies in the narrower range.
+
+**Model checking.** No new choice for the follower; the sender's committed position for a plain entry is a
+bounded choice (at most the commit index), as for a heartbeat.
+
 ## 2. Verification status
 
 | Date | Change | Items | Errors | Time |
@@ -371,3 +401,4 @@ durable log.
 | 2026-10-05 | S8-1 | 475 | 0 | 1 min 43 s (rolling 0.2026.09.27: 1 min 47 s) |
 | 2026-10-05 | S8-2, the published prefix (commit `7611fabd`) | 514 | 0 | pinned and rolling clean; the rolling release needed two splits (the response dispatcher, the candidate-votes stepping case) |
 | 2026-10-05 | S8-2, `LRestart` | 530 | 0 | 1 min 52 s (rolling 0.2026.09.27: 1 min 57 s; the install and stale replies' durability, the stepping leader's term log and the stepping server's old responses each split into case lemmas for the rolling release's limit) |
+| 2026-10-07 | S6' | 530 | 0 | pinned and rolling clean; two untouched lemmas crossed the resource limit as the step context grew (`lemma_install_log_prefix` on pinned, `lemma_term_commit_config_rec_new` on the rolling release) and are isolated with `spinoff_prover`, not raised |

@@ -166,7 +166,8 @@ known when the command is pushed.
 blank entry at establishment, every client batch, every commit advance), the Engine's ghost log records every
 message a stream or worker could build from the current state: per follower `f != self` and per `i <= |log|` a
 heartbeat (prev `i`, no entry, the commit index), and per `i < |log|` an append (prev `i`, entry `i + 1`, the commit
-index). The invariant gains `sends_ok`: while leading, all of these are recorded for the current log and commit.
+index). (Revised by §2.8 and S6': the components carry commit 0, and the commit travels in heartbeats `(0, none,
+k)` for every committed `k`.) The invariant gains `sends_ok`: while leading, all of these are recorded for the current log and commit.
 Recording a message before the network carries it, or one it never carries, only adds behaviors, so it is sound for
 safety. It raises `sent_len` to `|log|`, which is what openraft does anyway (a stream sends submitted, unflushed
 entries; S8). The ghost cost is quadratic and has no executable counterpart.
@@ -201,6 +202,52 @@ justified for this window and is not stated for it: the eager sends never record
 commit, and the follower's step (O4-4) will need it. A witness on upstream (a pause injected at that point, then the
 election sequence) comes before anything is reported. The heartbeat worker is not affected: the core builds its event
 under a session check and the old workers' event channels are closed on step-down.
+
+### 2.8 The follower's side of a request (O4-4)
+
+Written 2026-10-07, before O4-4, after reading `Engine::handle_append_entries`/`append_entries`,
+`FollowingHandler::{ensure_log_consecutive, append_entries, do_append_entries, truncate_logs}` and the carrier's
+`handle_append_entries_request`.
+
+**What the code does.** A request `(vote V, prev P, entries e_1..e_k, leader_commit c)` is handled in two calls.
+`Engine::handle_append_entries` adopts `V` (`update_vote`; a lower vote is refused), checks `P` against the log
+(`ensure_log_consecutive`: a mismatch truncates the log at `P`'s index and refuses), accepts the io
+`(V, max(P, e_k))`, truncates at the first conflicting entry and appends the rest, and queues the reply until the
+io is flushed (`Respond` with `IOFlushed`). The carrier then calls `update_committed(LogIOId(V, c))`, whatever the
+outcome: the local commit becomes `min(accepted, cluster committed)` in log-id order, when the accepted io's vote
+is at least the cluster commit's.
+
+**The spec steps.** The request is `k` components (one per entry, raft-rs's rule), the `i`-th the message
+`(P + i - 1, e_i)`; an empty request is one component at `P` with no entry. `handle_append_entries` closes, in a
+`Recv` group per component: `LFollowerAppendEntries` for each (the step-down to `V`'s term folded into the first;
+an entry present at the same term kept, a conflicting suffix cut: H1/H2), or one `LRejectAppendEntries` for a
+refusal (S3: with the cut at `P`, and an `LStepDown` before it when `V`'s term is higher). The commit is one more
+step at the carrier, `LFollowerHeartbeat` on the message `(0, no entry, c)`: the commit moves within
+`[commit, min(c, accepted)]` (S6). The follower's replies are the spec's `AppendResponse`s these steps send.
+
+**What the components carry, and the sends they need (revises §2.7).** A component's commit cannot be the
+request's `c` in general: the leader's eager record would have to hold `(P + i - 1, e_i, c)` for the lagging `c`
+of a term's start, which the spec forbade for an entry (an entry carried the leader's commit itself). S6' lifts
+that for an entry without a configuration change, and lets the follower's append leave the commit alone. So the
+components carry the commit 0, and the leader's eager record changes to: per follower, the entries `(i, e_{i+1},
+0)` for `i < |log|`, the empty components `(i, none, 0)` for `i <= |log|`, and the commit heartbeats
+`(0, none, k)` for every `k <= commit`. The commit heartbeats cover any `c` the leader ever published in this
+term or an earlier one (a published commit was this node's commit, which never decreases). K5 then says: every
+request a stream or worker of this node sends at vote `V` has its components among the leader's records at `V`,
+and its commit `c` is a log id of the leader's log at some record (so `c.leader <= V` and `c.index <= commit`).
+F-O1 is the window where the second half fails (`findings.md`).
+
+**The follower's coupling.** The accepted prefix (S6) is coupled: `accepted_g` is the index of
+`io_state.log_progress.accepted`'s log id when it is a log io of the current vote, else 0 (§2's table). The commit
+bound needs the code's `min` in log-id order to be the `min` in index order, which holds when `accepted` and `c`
+are log ids of one leader's log: the accepted io's log id is (a log id the leader sent, K5), `c` is a log id of the
+leader's log at a commit (K5's second half). B rows 4 (a membership entry from the leader lies above the effective
+one: outside the static gate, a gate row), 25 (a conflict lies above the purged prefix and the committed
+membership: S4 and the commit's place in the log), 26 (the batch continues the truncated log) and 27 (truncation
+keeps `wf`) are discharged here, and B row 21 (the commit rule at the follower) by the bound above.
+
+**Order.** (a) Revise the eager sends (and `sends_ok`) to the shapes above; (b) the refusal paths (lower vote,
+conflicting prev); (c) the accept path, one component at a time; (d) the commit at the carrier.
 
 ## 3. The invariant
 
@@ -472,6 +519,15 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
     this leader names a log id of its log). The universe's size fits a u64 (K1, `universe_ok`).
   No place where the code fails to refine the spec turned up on this path. 842 verified, 0 errors, 0 auto-chosen
   triggers, pinned and rolling; unit tests unchanged; diff-2 lint 0.
+
+- **O4-4, first part: S6' and the revised eager sends (2026-10-07).** The follower's side (§2.8) needs the
+  components of a request to carry a commit the leader recorded with them, which a lagging stream commit breaks.
+  S6' (`../spec/openraft-spec.md`) narrows the commit-knowledge rule to configuration entries: an entry without a
+  configuration change may carry any committed position, and a follower's append need not commit (the follower
+  commits in a separate step). RaftOR re-verifies (530, 0 errors). The leader's eager sends become: per follower,
+  the components with commit 0 (empty at `0..=|log|`, entries at `0..|log|`) and the commit heartbeats
+  `(0, none, k)` for every committed `k` (`sends_ok`, `fjob`, `njobs`); a plain entry may carry commit 0 because the
+  static gate keeps the log free of configuration entries (`plain_log`, from `gate_log`). 843 verified.
 
 ## 9. Pending rows
 

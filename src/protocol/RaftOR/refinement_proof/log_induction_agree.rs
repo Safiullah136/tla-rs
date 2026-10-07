@@ -731,6 +731,7 @@ verus! {
     /// at or below the sender's committed that position.
     /// [A10] The install's log: the snapshot's index and term, and the follower's log
     /// agreeing with the committed log up to its new commit index.
+    #[verifier::spinoff_prover]   // [S6'] isolated: the step context grew and pushed it past the limit
     proof fn lemma_install_log_prefix(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_facts(ds, ds_, st),

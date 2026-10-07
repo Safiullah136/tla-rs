@@ -699,7 +699,6 @@ verus! {
                 let lc = m->AppendEntries_leader_commit;
                 let has_e = m->AppendEntries_has_entry;
                 assert(s_.log == ae_log_after(s, prev, et, m->AppendEntries_value, m->AppendEntries_entry_change, has_e));
-                assert(s_.commit_index >= ae_commit_after(s, lc, prev + ae_entry_count(has_e))); // [S6] the range's lower end
                 lemma_accept_core(ds, ds_, st); // [S8]
                 assert(accept_post_core(ds, s, s_, c, m, st.sent, false));
                 if !has_e || (prev < s.log.len() && s.log[prev].term == et) {
@@ -722,6 +721,8 @@ verus! {
                             // j2 == prev + 1: the carried entry is a configuration entry
                             assert(j2 == prev + 1);
                             assert(!(m->AppendEntries_entry_change is NoChange));
+                            // [S6, S6'] a configuration entry's payload binds the commit's lower end
+                            assert(s_.commit_index >= ae_commit_after(s, lc, prev + ae_entry_count(has_e)));
                             // j1 is a configuration entry of the sender's term log
                             assert(prefix_eq(s_.log, ds.term_log[tt], prev + 1));
                             assert(is_conf_entry(ds.term_log[tt], j1));
@@ -1202,6 +1203,7 @@ verus! {
     // ---- TermCommitConfigOk ---------------------------------------------
 
     /// The commit record written by the step (an election or a leader commit).
+    #[verifier::spinoff_prover]   // [S6'] isolated: the step context grew and pushed it past the rolling release's limit
     proof fn lemma_term_commit_config_rec_new(ds: RaftDistributedState, ds_: RaftDistributedState, st: Step)
         requires
             step_facts(ds, ds_, st), record_change_facts(ds, ds_, st),

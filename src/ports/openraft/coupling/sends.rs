@@ -13,9 +13,10 @@ use crate::ports::openraft::raft_state::RaftState;
 
 verus! {
 
-/// The message a stream builds at `prev = i`: a heartbeat (no entry), or the entry at `i + 1`; the term, the leader
-/// and the commit are the leader's.
-pub open spec fn ae_msg(s: LState, c: LConstants, i: int, has_entry: bool) -> LRaftMessage {
+/// The message a stream builds at `prev = i`: an empty component (no entry), or the entry at `i + 1`, carrying the
+/// committed position `lc` (coupling.md §2.8: the components carry 0, the commit heartbeats `(0, none, k)` any
+/// committed `k`); the term and the leader are the leader's.
+pub open spec fn ae_msg(s: LState, c: LConstants, i: int, has_entry: bool, lc: int) -> LRaftMessage {
     LRaftMessage::AppendEntries {
         term: s.current_term,
         leader: c.my_id,
@@ -25,13 +26,13 @@ pub open spec fn ae_msg(s: LState, c: LConstants, i: int, has_entry: bool) -> LR
         value: if has_entry { s.log[i].value } else { 0 },
         entry_change: if has_entry { s.log[i].change } else { LConfChange::NoChange },
         has_entry: has_entry,
-        leader_commit: s.commit_index,
+        leader_commit: lc,
         read_ctx: 0,
     }
 }
 
 /// The label of that send.
-pub open spec fn ae_label(s: LState, f: int, i: int, has_entry: bool) -> ActionLabel {
+pub open spec fn ae_label(s: LState, f: int, i: int, has_entry: bool, lc: int) -> ActionLabel {
     ActionLabel::SendAppendEntries {
         follower: f,
         entry_term: if has_entry { s.log[i].term } else { 0 },
@@ -40,7 +41,7 @@ pub open spec fn ae_label(s: LState, f: int, i: int, has_entry: bool) -> ActionL
         prev_log_index: i,
         prev_log_term: if i > 0 { s.log[i - 1].term } else { 0 },
         has_entry: has_entry,
-        leader_commit: s.commit_index,
+        leader_commit: lc,
         read_ctx: 0,
     }
 }
@@ -59,22 +60,35 @@ pub open spec fn same_msgs(s: LState, t: LState) -> bool {
     &&& s.commit_index == t.commit_index
 }
 
-/// E1 for the streams: while leading, every message a stream could build from the current state was sent.
+/// No entry of the log changes the configuration (the static gate; S6' lets such an entry carry any commit).
+pub open spec fn plain_log(s: LState) -> bool {
+    forall|i: int| #![trigger s.log[i]] 0 <= i < s.log.len() ==> s.log[i].change is NoChange
+}
+
+/// E1 for the streams: while leading, every component a stream could build from the current state (commit 0), and
+/// every commit heartbeat `(0, none, k)` for a committed `k`, was sent.
 pub open spec fn sends_ok(log: Seq<Entry>, c: LConstants) -> bool {
     let s = replay(log);
-    s.role is Leader ==> forall|f: int, i: int, h: bool| #![trigger sent_to(log, f, ae_msg(s, c, i, h))]
-        c.servers.contains(f) && f != c.my_id && 0 <= i && i + cnt(h) <= s.log.len() ==> sent_to(log, f, ae_msg(s, c, i, h))
+    s.role is Leader ==> {
+        &&& forall|f: int, i: int, h: bool| #![trigger sent_to(log, f, ae_msg(s, c, i, h, 0))]
+                c.servers.contains(f) && f != c.my_id && 0 <= i && i + cnt(h) <= s.log.len() ==> sent_to(log, f, ae_msg(s, c, i, h, 0))
+        &&& forall|f: int, k: int| #![trigger sent_to(log, f, ae_msg(s, c, 0, false, k))]
+                c.servers.contains(f) && f != c.my_id && 0 <= k <= s.commit_index ==> sent_to(log, f, ae_msg(s, c, 0, false, k))
+    }
 }
 
-/// The `k`-th of follower `f`'s `2n + 1` messages: the heartbeats at `0..=n`, then the entries at `0..n`.
-pub open spec fn fjob(n: int, k: int) -> (int, bool) {
-    if k <= n { (k, false) } else { (k - n - 1, true) }
+/// The `k`-th of follower `f`'s `2n + cm + 2` messages: the empty components at `0..=n`, the entries at `0..n`,
+/// then the commit heartbeats at `0..=cm`.
+pub open spec fn fjob(n: int, cm: int, k: int) -> (int, bool, int) {
+    if k <= n { (k, false, 0) } else if k <= 2 * n { (k - n - 1, true, 0) } else { (0, false, k - 2 * n - 1) }
 }
+
+pub open spec fn njobs(s: LState) -> int { 2 * s.log.len() + s.commit_index + 2 }
 
 /// One send.
-pub open spec fn send_seg(l: Seq<Entry>, c: LConstants, f: int, i: int, h: bool) -> Seq<Entry> {
+pub open spec fn send_seg(l: Seq<Entry>, c: LConstants, f: int, i: int, h: bool, lc: int) -> Seq<Entry> {
     let s = replay(l);
-    segment(l, Entry::Tick, seq![(LogField::SentLen, LogValue::VInt(sent_after(s, i + cnt(h))))], seq![(f, ae_msg(s, c, i, h))], ae_label(s, f, i, h))
+    segment(l, Entry::Tick, seq![(LogField::SentLen, LogValue::VInt(sent_after(s, i + cnt(h))))], seq![(f, ae_msg(s, c, i, h, lc))], ae_label(s, f, i, h, lc))
 }
 
 /// The first `k` of follower `f`'s messages.
@@ -83,8 +97,8 @@ pub open spec fn flog(l: Seq<Entry>, c: LConstants, f: int, k: int) -> Seq<Entry
 {
     if k <= 0 { l } else {
         let lp = flog(l, c, f, k - 1);
-        let j = fjob(replay(l).log.len() as int, k - 1);
-        send_seg(lp, c, f, j.0, j.1)
+        let j = fjob(replay(l).log.len() as int, replay(l).commit_index, k - 1);
+        send_seg(lp, c, f, j.0, j.1, j.2)
     }
 }
 
@@ -99,7 +113,7 @@ pub open spec fn alog(l: Seq<Entry>, c: LConstants, fs: Seq<int>, a: int) -> Seq
 {
     if a <= 0 { l } else {
         let lp = alog(l, c, fs, a - 1);
-        flog(lp, c, fs[a - 1], 2 * replay(l).log.len() as int + 1)
+        flog(lp, c, fs[a - 1], njobs(replay(l)))
     }
 }
 
@@ -120,38 +134,52 @@ pub proof fn lemma_sent_to_prefix(l1: Seq<Entry>, l2: Seq<Entry>, d: int, m: LRa
 }
 
 /// One send keeps the layer's invariants, changes the replay's sent prefix only, and records its message to `f`.
-pub proof fn lemma_send_seg(l: Seq<Entry>, c: LConstants, f: int, i: int, h: bool)
+pub proof fn lemma_send_seg(l: Seq<Entry>, c: LConstants, f: int, i: int, h: bool, lc: int)
     requires
         layer_ok(l, c),
         replay(l).role is Leader,
         c.servers.contains(f), f != c.my_id,
         0 <= i, i + cnt(h) <= replay(l).log.len(),
-        0 <= replay(l).commit_index,
+        0 <= lc <= replay(l).commit_index,
+        plain_log(replay(l)),
     ensures
-        layer_ok(send_seg(l, c, f, i, h), c),
-        replay(send_seg(l, c, f, i, h)) == (LState { sent_len: sent_after(replay(l), i + cnt(h)), ..replay(l) }),
-        l.is_prefix_of(send_seg(l, c, f, i, h)),
-        sent_to(send_seg(l, c, f, i, h), f, ae_msg(replay(l), c, i, h)),
+        layer_ok(send_seg(l, c, f, i, h, lc), c),
+        replay(send_seg(l, c, f, i, h, lc)) == (LState { sent_len: sent_after(replay(l), i + cnt(h)), ..replay(l) }),
+        l.is_prefix_of(send_seg(l, c, f, i, h, lc)),
+        sent_to(send_seg(l, c, f, i, h, lc), f, ae_msg(replay(l), c, i, h, lc)),
 {
     let s = replay(l);
     let sets = seq![(LogField::SentLen, LogValue::VInt(sent_after(s, i + cnt(h))))];
-    let sends = seq![(f, ae_msg(s, c, i, h))];
-    let label = ae_label(s, f, i, h);
+    let sends = seq![(f, ae_msg(s, c, i, h, lc))];
+    let label = ae_label(s, f, i, h, lc);
     assert(sets.drop_last() =~= Seq::<(LogField, LogValue)>::empty());
     assert(sends.drop_last() =~= Seq::<(int, LRaftMessage)>::empty());
     lemma_apply_sets_empty(s);
     assert(apply_sets(s, sets) == (LState { sent_len: sent_after(s, i + cnt(h)), ..s }));
-    assert(send_msgs(sends) =~= seq![ae_msg(s, c, i, h)]);
+    assert(send_msgs(sends) =~= seq![ae_msg(s, c, i, h, lc)]);
+    if h { assert(s.log[i].change is NoChange); }
     assert(LSendAppendEntries(s, apply_sets(s, sets), c, f,
         if h { s.log[i].term } else { 0 }, if h { s.log[i].value } else { 0 }, if h { s.log[i].change } else { LConfChange::NoChange },
-        i, if i > 0 { s.log[i - 1].term } else { 0 }, h, s.commit_index, 0, send_msgs(sends)));
+        i, if i > 0 { s.log[i - 1].term } else { 0 }, h, lc, 0, send_msgs(sends)));
     assert(segment_ok(s, c, Entry::Tick, sets, sends, label));
     lemma_segment(l, Entry::Tick, sets, sends, label, c);
-    let l2 = send_seg(l, c, f, i, h);
+    let l2 = send_seg(l, c, f, i, h, lc);
     let l1 = push_sets(l.push(Entry::Tick), sets);
     assert(push_sets(l.push(Entry::Tick), Seq::<(LogField, LogValue)>::empty()) == l.push(Entry::Tick));
     assert(push_sends(l1, Seq::<(int, LRaftMessage)>::empty()) == l1);
-    assert(l2[l.len() as int + 2] == Entry::Send(f, ae_msg(s, c, i, h)));
+    assert(l2[l.len() as int + 2] == Entry::Send(f, ae_msg(s, c, i, h, lc)));
+}
+
+/// The messages of job `j` (its shape is in range).
+pub open spec fn job_ok(s: LState, j: (int, bool, int)) -> bool {
+    &&& 0 <= j.0 && j.0 + cnt(j.1) <= s.log.len()
+    &&& 0 <= j.2 <= s.commit_index
+}
+
+pub proof fn lemma_fjob_ok(s: LState, k: int)
+    requires 0 <= k < njobs(s), 0 <= s.commit_index,
+    ensures job_ok(s, fjob(s.log.len() as int, s.commit_index, k)),
+{
 }
 
 /// Follower `f`'s first `k` messages.
@@ -160,8 +188,9 @@ pub proof fn lemma_flog(l: Seq<Entry>, c: LConstants, f: int, k: int)
         layer_ok(l, c),
         replay(l).role is Leader,
         c.servers.contains(f), f != c.my_id,
-        0 <= k <= 2 * replay(l).log.len() + 1,
+        0 <= k <= njobs(replay(l)),
         0 <= replay(l).commit_index,
+        plain_log(replay(l)),
     ensures
         layer_ok(flog(l, c, f, k), c),
         replay(flog(l, c, f, k)) == (LState { sent_len: replay(flog(l, c, f, k)).sent_len, ..replay(l) }),
@@ -169,28 +198,31 @@ pub proof fn lemma_flog(l: Seq<Entry>, c: LConstants, f: int, k: int)
         replay(flog(l, c, f, k)).sent_len <= replay(l).sent_len || replay(flog(l, c, f, k)).sent_len <= replay(l).log.len(),
         k > replay(l).log.len() ==> replay(flog(l, c, f, k)).sent_len >= replay(l).log.len(),
         l.is_prefix_of(flog(l, c, f, k)),
-        forall|j: int| #![trigger fjob(replay(l).log.len() as int, j)] 0 <= j < k ==>
-            sent_to(flog(l, c, f, k), f, ae_msg(replay(l), c, fjob(replay(l).log.len() as int, j).0, fjob(replay(l).log.len() as int, j).1)),
+        forall|j: int| #![trigger fjob(replay(l).log.len() as int, replay(l).commit_index, j)] 0 <= j < k ==>
+            sent_to(flog(l, c, f, k), f, ae_msg(replay(l), c, fjob(replay(l).log.len() as int, replay(l).commit_index, j).0,
+                fjob(replay(l).log.len() as int, replay(l).commit_index, j).1, fjob(replay(l).log.len() as int, replay(l).commit_index, j).2)),
     decreases k,
 {
     let s0 = replay(l);
     let n = s0.log.len() as int;
+    let cm = s0.commit_index;
     if k <= 0 {
         lemma_prefix_refl(l);
     } else {
         lemma_flog(l, c, f, k - 1);
         let lp = flog(l, c, f, k - 1);
         let sp = replay(lp);
-        let j = fjob(n, k - 1);
-        assert(ae_msg(sp, c, j.0, j.1) == ae_msg(s0, c, j.0, j.1));
-        lemma_send_seg(lp, c, f, j.0, j.1);
+        let j = fjob(n, cm, k - 1);
+        lemma_fjob_ok(s0, k - 1);
+        assert(ae_msg(sp, c, j.0, j.1, j.2) == ae_msg(s0, c, j.0, j.1, j.2));
+        lemma_send_seg(lp, c, f, j.0, j.1, j.2);
         let lk = flog(l, c, f, k);
-        assert(lk == send_seg(lp, c, f, j.0, j.1));
+        assert(lk == send_seg(lp, c, f, j.0, j.1, j.2));
         lemma_prefix_trans(l, lp, lk);
-        assert forall|jj: int| #![trigger fjob(n, jj)] 0 <= jj < k implies
-            sent_to(lk, f, ae_msg(s0, c, fjob(n, jj).0, fjob(n, jj).1)) by {
+        assert forall|jj: int| #![trigger fjob(n, cm, jj)] 0 <= jj < k implies
+            sent_to(lk, f, ae_msg(s0, c, fjob(n, cm, jj).0, fjob(n, cm, jj).1, fjob(n, cm, jj).2)) by {
             if jj < k - 1 {
-                lemma_sent_to_prefix(lp, lk, f, ae_msg(s0, c, fjob(n, jj).0, fjob(n, jj).1));
+                lemma_sent_to_prefix(lp, lk, f, ae_msg(s0, c, fjob(n, cm, jj).0, fjob(n, cm, jj).1, fjob(n, cm, jj).2));
             }
         }
     }
@@ -204,6 +236,7 @@ pub proof fn lemma_alog(l: Seq<Entry>, c: LConstants, fs: Seq<int>, a: int)
         forall|b: int| #![trigger fs[b]] 0 <= b < fs.len() ==> c.servers.contains(fs[b]) && fs[b] != c.my_id,
         0 <= a <= fs.len(),
         0 <= replay(l).commit_index,
+        plain_log(replay(l)),
     ensures
         layer_ok(alog(l, c, fs, a), c),
         replay(alog(l, c, fs, a)) == (LState { sent_len: replay(alog(l, c, fs, a)).sent_len, ..replay(l) }),
@@ -211,28 +244,31 @@ pub proof fn lemma_alog(l: Seq<Entry>, c: LConstants, fs: Seq<int>, a: int)
         replay(alog(l, c, fs, a)).sent_len <= replay(l).sent_len || replay(alog(l, c, fs, a)).sent_len <= replay(l).log.len(),
         a > 0 ==> replay(alog(l, c, fs, a)).sent_len >= replay(l).log.len(),
         l.is_prefix_of(alog(l, c, fs, a)),
-        forall|b: int, j: int| #![trigger fs[b], fjob(replay(l).log.len() as int, j)] 0 <= b < a && 0 <= j < 2 * replay(l).log.len() + 1 ==>
-            sent_to(alog(l, c, fs, a), fs[b], ae_msg(replay(l), c, fjob(replay(l).log.len() as int, j).0, fjob(replay(l).log.len() as int, j).1)),
+        forall|b: int, j: int| #![trigger fs[b], fjob(replay(l).log.len() as int, replay(l).commit_index, j)] 0 <= b < a && 0 <= j < njobs(replay(l)) ==>
+            sent_to(alog(l, c, fs, a), fs[b], ae_msg(replay(l), c, fjob(replay(l).log.len() as int, replay(l).commit_index, j).0,
+                fjob(replay(l).log.len() as int, replay(l).commit_index, j).1, fjob(replay(l).log.len() as int, replay(l).commit_index, j).2)),
     decreases a,
 {
     let s0 = replay(l);
     let n = s0.log.len() as int;
+    let cm = s0.commit_index;
     if a <= 0 {
         lemma_prefix_refl(l);
     } else {
         lemma_alog(l, c, fs, a - 1);
         let lp = alog(l, c, fs, a - 1);
         let sp = replay(lp);
-        assert(sp.log.len() == n);
-        lemma_flog(lp, c, fs[a - 1], 2 * n + 1);
+        assert(sp.log.len() == n && sp.commit_index == cm);
+        assert(njobs(sp) == njobs(s0));
+        lemma_flog(lp, c, fs[a - 1], njobs(s0));
         let la = alog(l, c, fs, a);
-        assert(la == flog(lp, c, fs[a - 1], 2 * n + 1));
+        assert(la == flog(lp, c, fs[a - 1], njobs(s0)));
         lemma_prefix_trans(l, lp, la);
-        assert forall|b: int, j: int| #![trigger fs[b], fjob(n, j)] 0 <= b < a && 0 <= j < 2 * n + 1 implies
-            sent_to(la, fs[b], ae_msg(s0, c, fjob(n, j).0, fjob(n, j).1)) by {
-            assert(ae_msg(sp, c, fjob(n, j).0, fjob(n, j).1) == ae_msg(s0, c, fjob(n, j).0, fjob(n, j).1));
+        assert forall|b: int, j: int| #![trigger fs[b], fjob(n, cm, j)] 0 <= b < a && 0 <= j < njobs(s0) implies
+            sent_to(la, fs[b], ae_msg(s0, c, fjob(n, cm, j).0, fjob(n, cm, j).1, fjob(n, cm, j).2)) by {
+            assert(ae_msg(sp, c, fjob(n, cm, j).0, fjob(n, cm, j).1, fjob(n, cm, j).2) == ae_msg(s0, c, fjob(n, cm, j).0, fjob(n, cm, j).1, fjob(n, cm, j).2));
             if b < a - 1 {
-                lemma_sent_to_prefix(lp, la, fs[b], ae_msg(s0, c, fjob(n, j).0, fjob(n, j).1));
+                lemma_sent_to_prefix(lp, la, fs[b], ae_msg(s0, c, fjob(n, cm, j).0, fjob(n, cm, j).1, fjob(n, cm, j).2));
             }
         }
     }
@@ -246,6 +282,7 @@ pub proof fn lemma_send_all(l: Seq<Entry>, c: LConstants, nsrv: int)
         c.servers == Set::<int>::range(0, nsrv),
         0 <= c.my_id < nsrv,
         0 <= replay(l).commit_index,
+        plain_log(replay(l)),
     ensures
         layer_ok(alog(l, c, followers(c, nsrv), nsrv - 1), c),
         replay(alog(l, c, followers(c, nsrv), nsrv - 1)) == (LState { sent_len: replay(alog(l, c, followers(c, nsrv), nsrv - 1)).sent_len, ..replay(l) }),
@@ -255,17 +292,26 @@ pub proof fn lemma_send_all(l: Seq<Entry>, c: LConstants, nsrv: int)
     let fs = followers(c, nsrv);
     let s0 = replay(l);
     let n = s0.log.len() as int;
+    let cm = s0.commit_index;
     assert forall|b: int| #![trigger fs[b]] 0 <= b < fs.len() implies c.servers.contains(fs[b]) && fs[b] != c.my_id by {}
     lemma_alog(l, c, fs, nsrv - 1);
     let la = alog(l, c, fs, nsrv - 1);
     let s2 = replay(la);
-    assert forall|f: int, i: int, h: bool| #![trigger sent_to(la, f, ae_msg(s2, c, i, h))]
-        c.servers.contains(f) && f != c.my_id && 0 <= i && i + cnt(h) <= s2.log.len() implies sent_to(la, f, ae_msg(s2, c, i, h)) by {
+    assert forall|f: int, i: int, h: bool| #![trigger sent_to(la, f, ae_msg(s2, c, i, h, 0))]
+        c.servers.contains(f) && f != c.my_id && 0 <= i && i + cnt(h) <= s2.log.len() implies sent_to(la, f, ae_msg(s2, c, i, h, 0)) by {
         let b = if f < c.my_id { f } else { f - 1 };
         assert(fs[b] == f);
         let j = if h { i + n + 1 } else { i };
-        assert(fjob(n, j) == (i, h));
-        assert(ae_msg(s2, c, i, h) == ae_msg(s0, c, i, h));
+        assert(fjob(n, cm, j) == (i, h, 0int));
+        assert(ae_msg(s2, c, i, h, 0) == ae_msg(s0, c, i, h, 0));
+    }
+    assert forall|f: int, k: int| #![trigger sent_to(la, f, ae_msg(s2, c, 0, false, k))]
+        c.servers.contains(f) && f != c.my_id && 0 <= k <= s2.commit_index implies sent_to(la, f, ae_msg(s2, c, 0, false, k)) by {
+        let b = if f < c.my_id { f } else { f - 1 };
+        assert(fs[b] == f);
+        let j = 2 * n + 1 + k;
+        assert(fjob(n, cm, j) == (0int, false, k));
+        assert(ae_msg(s2, c, 0, false, k) == ae_msg(s0, c, 0, false, k));
     }
 }
 
@@ -281,15 +327,20 @@ pub proof fn lemma_sends_frame(l1: Seq<Entry>, l2: Seq<Entry>, c: LConstants)
     let s1 = replay(l1);
     let s2 = replay(l2);
     if s2.role is Leader {
-        assert forall|f: int, i: int, h: bool| #![trigger sent_to(l2, f, ae_msg(s2, c, i, h))]
-            c.servers.contains(f) && f != c.my_id && 0 <= i && i + cnt(h) <= s2.log.len() implies sent_to(l2, f, ae_msg(s2, c, i, h)) by {
-            assert(ae_msg(s2, c, i, h) == ae_msg(s1, c, i, h));
-            assert(sent_to(l1, f, ae_msg(s1, c, i, h)));
-            lemma_sent_to_prefix(l1, l2, f, ae_msg(s1, c, i, h));
+        assert forall|f: int, i: int, h: bool| #![trigger sent_to(l2, f, ae_msg(s2, c, i, h, 0))]
+            c.servers.contains(f) && f != c.my_id && 0 <= i && i + cnt(h) <= s2.log.len() implies sent_to(l2, f, ae_msg(s2, c, i, h, 0)) by {
+            assert(ae_msg(s2, c, i, h, 0) == ae_msg(s1, c, i, h, 0));
+            assert(sent_to(l1, f, ae_msg(s1, c, i, h, 0)));
+            lemma_sent_to_prefix(l1, l2, f, ae_msg(s1, c, i, h, 0));
+        }
+        assert forall|f: int, k: int| #![trigger sent_to(l2, f, ae_msg(s2, c, 0, false, k))]
+            c.servers.contains(f) && f != c.my_id && 0 <= k <= s2.commit_index implies sent_to(l2, f, ae_msg(s2, c, 0, false, k)) by {
+            assert(ae_msg(s2, c, 0, false, k) == ae_msg(s1, c, 0, false, k));
+            assert(sent_to(l1, f, ae_msg(s1, c, 0, false, k)));
+            lemma_sent_to_prefix(l1, l2, f, ae_msg(s1, c, 0, false, k));
         }
     }
 }
-
 
 impl RaftState {
     /// [O4-3] The leader's eager sends (coupling.md §2.7): every message a stream could build from the current state,
@@ -302,6 +353,7 @@ impl RaftState {
             old(self).gc().servers == Set::<int>::range(0, old(self).gs.universe@.len() as int),
             0 <= old(self).gc().my_id < old(self).gs.universe@.len(),
             0 <= replay(old(self).glog()).commit_index,
+            plain_log(replay(old(self).glog())),   // the static gate (S6')
         ensures
             self.log_ok(),
             fully_closed(self.glog()),

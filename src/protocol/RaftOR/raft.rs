@@ -519,7 +519,11 @@ verus! {
         // (raft-rs `send_append`: `m.commit = self.raft_log.committed`). Membership
         // safety needs it: whoever holds a configuration entry then knows the
         // previous one is committed (spec/raft-spec.md section 7.3, ConfCommitted).
-        &&& (has_entry ==> leader_commit == s.commit_index)
+        // [S6', RaftOR] only a configuration entry must carry the leader's commit
+        // itself (membership safety reads it there); another entry may carry any
+        // committed position, like a heartbeat (openraft's streams pair entries
+        // with the commit they last saw, which may lag)
+        &&& (has_entry && !(entry_change is NoChange) ==> leader_commit == s.commit_index)
         // [S6, RaftOR] a heartbeat carries any committed position (openraft sends
         // its commit index; raft-rs's min(matched, committed) is a special case):
         // the follower bounds what it commits by its accepted prefix instead
@@ -683,8 +687,13 @@ verus! {
             ..s
         })
         // [S6, RaftOR] the commit index moves within [the payload's reach, the
-        // accepted prefix's reach] under the leader's commit
-        &&& follower_commit_ok(s, s_.commit_index, ae_leader_commit, last_new_index, ae_accepted_after(s, ae_term, last_new_index))
+        // accepted prefix's reach] under the leader's commit; [S6', RaftOR] the
+        // payload's reach binds only a configuration entry (membership safety
+        // needs it there: whoever holds a configuration entry knows the previous
+        // one is committed); otherwise the commit only does not move back
+        // (openraft commits after the append, in a separate step, and a request's
+        // commit may lag the leader's)
+        &&& follower_commit_ok(s, s_.commit_index, ae_leader_commit, commit_reach(ae_has_entry, ae_change, last_new_index), ae_accepted_after(s, ae_term, last_new_index))
         &&& sent_packets == seq![LRaftMessage::AppendResponse {
             term: ae_term,
             success: true,
@@ -979,6 +988,12 @@ verus! {
     /// follower's own log end.
     pub open spec fn heartbeat_commit_after(s: LState, ae_leader_commit: int) -> int {
         ae_commit_after(s, ae_leader_commit, s.log.len() as int)
+    }
+
+    /// [S6', RaftOR] The payload end the follower's commit must reach: a
+    /// configuration entry's, or nothing (0: the commit only does not move back).
+    pub open spec fn commit_reach(ae_has_entry: bool, ae_change: LConfChange, last_new_index: int) -> int {
+        if ae_has_entry && !(ae_change is NoChange) { last_new_index } else { 0int }
     }
 
     /// [S6, RaftOR] The follower's commit index after an accept whose payload

@@ -1270,7 +1270,7 @@ verus! {
                 &&& s_.accepted == ae_accepted_after(s, t, last_new)
                 &&& 0 <= s_.accepted <= s_.log.len()
                 &&& prefix_eq(s_.log, ds.term_log[t], s_.accepted)
-                &&& follower_commit_ok(s, s_.commit_index, m->AppendEntries_leader_commit, last_new, s_.accepted)
+                &&& follower_commit_ok(s, s_.commit_index, m->AppendEntries_leader_commit, commit_reach(m->AppendEntries_has_entry, m->AppendEntries_entry_change, last_new), s_.accepted)   // [S6']
             }),
     {
         lemma_ae_packet_facts(ds, pkt);
@@ -1298,7 +1298,7 @@ verus! {
             }
             assert(s_.log == s.log);
         }
-        assert(follower_commit_ok(s, s_.commit_index, m->AppendEntries_leader_commit, last_new, s_.accepted));
+        assert(follower_commit_ok(s, s_.commit_index, m->AppendEntries_leader_commit, commit_reach(has_e, m->AppendEntries_entry_change, last_new), s_.accepted));
     }
 
     // =========================================================================

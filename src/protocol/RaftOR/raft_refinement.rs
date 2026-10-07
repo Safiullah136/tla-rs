@@ -333,6 +333,8 @@ ensures
             // [S6] the strict formula is the range's lower end; the accepted prefix reaches the entry
             assert(ae_accepted_after(s, ae_term, ae_prev_index + 1) >= ae_prev_index + 1);
             assert(follower_commit_ok(s, s_.commit_index, ae_leader_commit, ae_prev_index + 1, ae_accepted_after(s, ae_term, ae_prev_index + 1)));
+            // [S6'] a smaller reach is a weaker lower end
+            assert(follower_commit_ok(s, s_.commit_index, ae_leader_commit, commit_reach(ae_has_entry, ae_change, ae_prev_index + 1), ae_accepted_after(s, ae_term, ae_prev_index + 1)));
             assert(LFollowerAppendEntries(s, s_, c, ae_term, ae_leader, ae_prev_index, ae_prev_term, ae_entry_term, ae_value, ae_change, ae_has_entry, ae_leader_commit, sent_packets));
         } else {
             assert(heartbeat_commit_after(s, ae_leader_commit) == s_.commit_index);
