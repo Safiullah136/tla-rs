@@ -99,6 +99,18 @@ timely's own tests exercise empty stamps only through `Pipeline`
 (`tests/stamps.rs::zero_capability_stamps`) and multi-element stamps through `Exchange`
 (`multi_stamps_exchange`), not the combination.
 
+**Under several workers and through a scope boundary** (2026-10-07, `scripts/bench/timely/fork/stamp_scenarios.rs`
+S4 / S5, run by `stamps.sh` with 1, 2 and 4 workers): ten records sent once under an empty set while the
+source holds its capability for 100 rounds. Through an `Exchange` (S4): 10 of 10 delivered with one
+worker (a one-worker exchange does not buffer), 0 of 10 with two and with four. Entering a `region`
+whose first operator exchanges (S5): the same, 10 / 0 / 0. `enter`'s `IngressNub` wraps its `Tee` in
+the same `Counter`, so this is a second path to the defect, not a second defect. In the same runs,
+multi-element stamps (`{(0,1), (1,0)}`) around a feedback loop with an exchange (S1), into and out of
+a nested region with exchanges on both sides (S2), and out of an iterative scope where projection
+makes the elements comparable (S3) deliver every record with no frontier violation (the sink checks,
+for every message, that its input frontier has not passed every stamp element), on the original and
+on the fork alike.
+
 **Kind.** A delivery defect (records lost), not a frontier-safety violation: an empty-stamp message
 makes no progress claim, so no frontier is wrong. It goes beyond what #813's description allows,
 which confines the loss to teardown: in the witness the records are sent at the first step of a

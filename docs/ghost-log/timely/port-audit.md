@@ -1539,6 +1539,23 @@ release: `subgraph_scaling` N = 10,000: 0.50 s → 0.17 s (original 0.15 s); N =
 (original 1.49 s); `operator_scaling` N = 100,000: 1.68 s (original 1.47 s). The remaining 15–20% is
 the representation changes measured in §6.2 (T10).
 
+**timely's examples on the fork** (`fork/examples.sh`, release, 1 / 2 / 4 workers; the output
+compared as a multiset of lines with durations and rates removed, exit statuses compared): `hello`,
+`simple`, `distinct`, `wordcount`, `rc`, `unordered_input`, `threadless`, `columnar`, `barrier`,
+`bfs`, `exchange`, `hashjoin`, `pagerank`, `pingpong`, `unionfind` produce the original's output
+(51 runs, including the feedback loops of `barrier`, `bfs`, `pagerank`, `pingpong`); the latency loops
+`loopdemo` / `openloop` exit as the original does (their output is measured latencies); `event_driven`
+runs until killed on both (`for round in 0..`). The networked examples (`capture_send` / `recv`,
+`logging-send` / `recv`) are not run.
+
+**PR #813's stamps under several workers** (`fork/stamp_scenarios.rs`, `fork/stamps.sh`): five
+scenarios × 1 / 2 / 4 workers, each sink checking the frontier property on every message. Multi-element
+stamps through a feedback loop with an exchange (S1), into and out of a nested region with exchanges
+(S2), and out of an iterative scope with collapsing projections (S3): every record delivered, no
+violation, no stall. Empty stamps through an exchange (S4) and into a region that exchanges (S5):
+delivered with one worker, 0 of 10 with two and four (D6-1, its second path through `enter`
+witnessed; `findings.md`). The fork's 15 lines equal the original's.
+
 ### 6.3 Still planned (D5)
 
 1. **The fork.** The port replaces `timely::progress` in a fork of timely at the pinned commit; timely's
