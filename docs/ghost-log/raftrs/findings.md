@@ -1,10 +1,11 @@
 # Findings in tikv/raft-rs from the verified port
 
-Status as of 2026-10-04. Upstream reference: tikv/raft-rs `0.7.0`, commit `ad13f3d9` (2026-05-13).
+Status as of 2026-10-07. Upstream reference: tikv/raft-rs `0.7.0`, commit `ad13f3d9` (2026-05-13).
 Ledger with the verification details: `port-audit.md` §5–§6. Witness tests:
 `scripts/bench/raftrs/origbench/tests/witness_*.rs` (run against the upstream checkout with
 `cargo test --release --test witness_0b1`, and likewise for `witness_a9`, `witness_a10`, `witness_a12`,
-`witness_readindex_ctx`).
+`witness_readindex_ctx`). Finding 9 also has a witness inside TiKV's own integration tests,
+`scripts/bench/raftrs/tikv_witness/` (`run.sh` clones TiKV, builds and runs it).
 
 ## How a finding is made, and what "found by verification" means here
 
@@ -327,7 +328,8 @@ stale-read report etcd-io/etcd#20418) and fixed it in the library (etcd-io/raft#
 heartbeat contexts become unique per-leader indices, so a late echo can only validate reads that were
 pending when it was sent) besides documenting the restriction (etcd-io/raft#398). raft-rs's
 `read_only.rs` is the unmodified port of the old design, so the bug is present at `ad13f3d9`.
-Witnessed on upstream 2026-10-04. Not reported upstream (by decision). **Finding 9 is the first finding
+Witnessed on upstream 2026-10-04, and inside TiKV on 2026-10-07 ("Exposure in TiKV" below). Not reported
+upstream (by decision). **Finding 9 is the first finding
 that is a safety violation of the spec** (`ReadsLinearizable`), not an abort: a read is answered with an
 index below the commit index the cluster had when the read was requested.
 
@@ -356,8 +358,131 @@ retry: the late echo matches nothing and node 1 answers no read.
 **Exposure.** The trigger needs a context reused at the same leader across rounds. raft-rs's API doc
 asks for a unique context; TiKV's `Peer::retry_pending_reads` re-issues a forwarded read index with the
 *same* `Uuid` after a retry interval (`components/raftstore/src/store/peer.rs`), which is the retry
-pattern etcd/raft#392 describes. Whether the full scenario (a deposed leader that still has a pending
-read and a delayed echo) occurs in TiKV is not established here.
+pattern etcd/raft#392 describes. The TiKV analysis follows.
+
+**Exposure in TiKV (analysis of 2026-10-06; witnessed 2026-10-07).** Read at TiKV master `c61d92c2`
+(2026-10-02, the commit of `roadmap.md` §4.1); paths are relative to the TiKV tree. Verdict: every
+ingredient the scenario needs is present in TiKV, and TiKV makes the consequence worse than in bare
+raft-rs (item 5 below). The stale read is witnessed inside TiKV's integration framework with scripted
+message faults, including the lease amplification (*Witness on TiKV* below). Whether a production
+deployment meets the faults is a separate question: the trigger needs an ordering of messages that
+TiKV's normal timing works against, so it requires multi-second message delays of the kind fault
+injection produces.
+
+*What TiKV supplies.* Defaults are from `components/raftstore/src/store/config.rs`: a 1 s tick, an
+election timeout of 10 ticks (followers randomize in [10, 20)), a 2-tick heartbeat, a 9 s
+`raft_store_max_leader_lease`, a 4-tick `raft_read_index_retry_interval_ticks`, and `check_quorum` on
+unless `unsafe_disable_check_quorum` is set.
+
+1. *Context reuse, on the follower-read path only.* A follower forwards a read index with a fresh
+   `Uuid` (`propose_read_index`, `store/peer.rs:542`). While the read is unresolved,
+   `retry_pending_reads` (`store/peer.rs:4292`, called from `fsm/peer.rs:2538`) re-sends it every 4
+   ticks with the *same* `read.id` and the same `addition_request`. raftstore v2 does the same
+   (`components/raftstore-v2/src/operation/query/replica.rs:29`). A leader's own reads always get a
+   fresh `Uuid`, so the reused context is always one forwarded by a follower.
+2. *The leader-side rewrite keeps the bytes equal.* On the leader, `ReplicaReadLockChecker::on_step`
+   (`src/server/raftkv/mod.rs:875`) parses the forwarded context, drops `request`, and re-encodes it as
+   the `Uuid` plus either `locked` or `read_index_safe_ts = start_ts`. Two rounds of the same read
+   therefore produce identical context bytes whenever the lock check gives the same result both times,
+   and raft-rs's `ReadOnly` (keyed by those bytes) sees a reused context.
+3. *The first round must go through raft-rs's queue, which needs an idle region.* An active leader
+   renews its lease ahead of expiry with a read index of its own every `check_leader_lease_interval`
+   (default lease / 4; `try_renew_leader_lease`, `fsm/peer.rs:2804`, from `on_check_leader_lease_tick`,
+   `fsm/peer.rs:6589`). While the lease is `Valid`, `Peer::step` answers a forwarded `MsgReadIndex`
+   directly (item 4), so no heartbeat carries the follower's context and no stale echo of it can exist.
+   The renewal tick returns while the region is hibernated (`GroupState::Idle`; `hibernate_regions` is
+   on by default), so the lease of an idle region's leader lapses, and the first follower read after
+   the region went idle takes the raft-rs path. The witness had to let the region go idle for this
+   reason; with hibernation off, the leader's renewal kept the lease valid and U never reached raft-rs.
+4. *A deposed leader reads through raft-rs's queue.* `Peer::step` (`store/peer.rs:2057`) answers a
+   forwarded `MsgReadIndex` directly, without a heartbeat round, only while the lease is `Valid`. The
+   lease (9 s) is shorter than the election timeout (10 s), so by the time a new leader exists the old
+   one's lease has lapsed and every read, forwarded or local, goes into raft-rs's `ReadOnly`.
+   `check_quorum` bounds how long the old leader keeps its role but does not close the window. A
+   `MsgReadIndex` does not mark its sender active; a heartbeat echo does (raft-rs
+   `handle_heartbeat_response`), so the stale echo itself also passes the next quorum check.
+5. *Amplification through the lease.* After a ready read, `apply_reads` (`store/peer.rs:3786`) renews
+   the leader lease from the last ready read's `propose_time` (`store/peer.rs:3815`, `:3835`). A local
+   read wrongly confirmed at a deposed leader was proposed after the new leader existed, so the deposed
+   leader gets a fresh 9 s lease from that time. During that lease, local lease reads and forwarded
+   read indexes (the `Valid` shortcut of item 4) are also answered from its stale state.
+
+*Who the victim is.* `ReadOnly::advance(ctx)` pops every request queued up to and including `ctx`. The
+reused request U itself is answered linearizably: its client invoked it while the old leader still led,
+and the index it receives is at least the commit index at that time. The stale answer goes to a
+*different* read Y that the deposed leader queued *before* the reused U.
+
+*A step-by-step example.* Three voters: L (leader at term 2, commit index `c`), F and B. Region idle,
+so L's lease has lapsed. Times are in seconds with the defaults above. Each message is delayed or dropped
+independently (the asynchronous network of the spec and of the raft-rs witness); the next paragraph
+discusses what TiKV's transport adds.
+
+| t | Event | Effect |
+|---|---|---|
+| 0 | A client sends a follower read to F; F forwards `MsgReadIndex` with context U to L | L's lease is not `Valid` (items 3, 4), so the request enters raft-rs: `add_request(U)`, acks {L}; heartbeats with context U go to F and B |
+| 0.01 | F's echo arrives | acks {L, F}, a quorum of 3: U is answered, `MsgReadIndexResp(U, c)` goes to F |
+| 0.01 | B sends its echo h = `MsgHeartbeatResponse(term 2, ctx U)` | h is **held** in the network |
+| 0.01 | `MsgReadIndexResp(U, c)` to F | **dropped** (or delayed past F's retry), so F's read stays unresolved |
+| 0.5 | L's outgoing links fail | F and B stop hearing L |
+| 4 | F's retry r = `MsgReadIndex(U)` (item 1) | r is **held** in the network. F retries again at 8, still to L (held behind r on the same link); once U is re-queued at L, a further copy is ignored while U is pending. F stops sending to L when it joins term 3 |
+| 8 | L's quorum check | passes: F echoed during the last interval |
+| ≈11 | B and F time out (> 10 ticks without L); B wins term 3 with F's vote, commits its no-op and a client write W (`k := v2`), and the client is acknowledged at ≈12 | B's vote request to L, if it arrives, is ignored: L is a leader within `election_elapsed < election_timeout` (raft-rs's `in_lease` rule) |
+| ≈13 | A client whose region cache still names L sends `Get(k)` to L | lease lapsed, so `read_index` with a fresh `Uuid` Y: raft-rs queues Y with read index `c`, which lacks W; its heartbeats reach no one |
+| ≈14 | r arrives at L | lease still lapsed; the rewrite gives the same bytes (no locks); `add_request(U)` succeeds because raft-rs does not remember that U was answered at t = 0.01; U is queued **after** Y with acks {L} |
+| ≈14.1 | h arrives at L (term 2 = L's term) | `recv_ack(B, U)`: acks {L, B} is a quorum; `advance(U)` pops Y and U. Y becomes `ReadState(Y, c)`, U a response to F |
+| ≈14.1 | TiKV `apply_reads` | `Get(k)` is served at index `c` and returns the old value, although W was acknowledged at ≈12, before the `Get` was sent at ≈13: **a stale read**. Then the lease is renewed from Y's propose time (item 5): L serves lease reads from its stale state until ≈22 |
+| 18 | L's next quorum check | passes, because h marked B active (item 4); L keeps its role until a term-3 message reaches it |
+
+*Why TiKV might hit it, and why it is unlikely.* The example needs four faults at once: (a)
+`MsgReadIndexResp` to the follower lost; (b) the follower's retry r delayed by about 10 s; (c) a
+first-round echo h delayed even longer; (d) a client that still routes to the old leader in the window
+of at most about two election timeouts before `check_quorum` or a term-3 message removes it. TiKV's
+timing works against (b): the follower retries 4 s after the answer was lost, while a new leader needs
+at least 10 s of silence. Without an extra delay, the reused U therefore enters the queue before any
+read Y that could observe the new leader's writes, and only U, which is safe, is answered. TiKV sends
+raft messages over one gRPC/TCP stream per store pair, so a held message also holds everything sent
+after it on the same link. In the 3-voter example this is consistent for r (F sends L only copies of
+r, then nothing once it follows B), but h shares B→L with B's later term-3 messages. Those come right after h when the stall
+ends, and if L processes them in the same batch as h, before the Ready, the outcome depends on how
+`apply_reads` treats a leader read after a role change; that path is not analysed here. With 5 voters
+the FIFO constraint can be met cleanly: the new leader is a node whose link to L is down (its messages
+dropped, not held), and the held echoes come from followers that send L nothing after them. We have not
+checked whether TiKV's gRPC keepalive tears down a stalled connection, which would drop the held
+messages instead of delivering them late. The pattern is the one Antithesis found in etcd: partial
+partitions, a stalled connection that later delivers its backlog, or a paused process.
+
+*Witness on TiKV (2026-10-07).* `scripts/bench/raftrs/tikv_witness/test_read_index_ctx_reuse.rs` is a
+module of TiKV's integration tests (`tests/integrations/raftstore/`, `test_raftstore::new_node_cluster`,
+raftstore v1); `run.sh` clones `c61d92c2`, registers the module and runs it. TiKV's code is unchanged.
+Configuration: three stores, 50 ms ticks, a 40-tick (2 s) election timeout, lease 1.95 s
+(`configure_for_lease_read`), hibernation and `check_quorum` on (the defaults). The script follows the
+table above, with the times compressed:
+
+1. Write `k1 = v1` with store 1 (L) leading, then wait 12 s so that the region hibernates and L's lease
+   lapses (item 3).
+2. A follower read at store 2 (F) is forwarded as U and enters raft-rs at L. A receive filter at L lets
+   F's first `MsgReadIndex` for each context through and holds later ones (r); it holds store 3's (B)
+   heartbeat echoes that carry a context (h). A filter at F drops `MsgReadIndexResp` (fault a). L
+   answers U after F's echo, and F retries U with the same context; the test waits for a held r and a
+   held h carrying U.
+3. L is cut off: its outgoing messages are dropped, and its receive filter drops everything except
+   messages the test releases. A `MsgTimeoutNow` is delivered to B in L's name. It stands in for the
+   election a partition would cause and makes it fast, so that the new leader is elected well inside
+   L's check-quorum window. L never sent it, so L's lease is not marked suspect, as after a real
+   partition. B wins term t + 1 with F's vote and the test writes `k1 = v2` at B, which is acknowledged.
+4. Y, a read-index `Get(k1)` at L (which still reports itself leader), is sent after W's
+   acknowledgement and stays pending. Then r is released (U is re-queued after Y), then h.
+
+Results, 12 runs of the witness: Y returns `v1` every time, from L at term t, about 150 ms after B at
+term t + 1 acknowledged `v2`; a lease read at L right after also returns `v1` (item 5's amplification:
+L renewed its lease from Y's propose time). Control (`test_without_stale_echo_deposed_leader_answers_no_read`,
+the same run without releasing h), 6 runs: Y stays unanswered, so the stale echo is what confirms it.
+A first attempt with a 1 s election timeout got `stale command` for Y instead: L's check-quorum
+stepped it down before the release, which is the window (d) of the previous paragraph.
+
+What the witness does not show: that production meets the faults. The message holds, the lost response
+and the fast election are scripted; the analysis above of how TiKV's timing and transport work against
+them stands.
 
 **In the port.** `read_ctx_fresh` is a `requires` of `RawNode::read_index` and of `step_checked` for a
 forwarded `MsgReadIndex`; `valid_incoming` cannot check it, so the caller carries it. The spec's
@@ -407,6 +532,8 @@ unprovable from the code); there the hand analysis was recorded, here the doc co
 | 2026-03-10 | etcd-io/raft#398 merged: documents that `ReadIndex` must not be retried with the same `rctx` (and the author notes duplicated `MsgReadIndex` over UDP would also be a bug). |
 | 2026-09-23 | Our A8: the verifier flags the same mechanism as the unprovable `!served` guard; triaged as caller contract B31. |
 | 2026-10-04 | Reading etcd/raft's tracker for sibling bugs surfaces #392; B31 reclassified as Finding 9; witness written and run on upstream raft-rs; TiKV's `retry_pending_reads` found to reuse the `Uuid`. |
+| 2026-10-06 | TiKV exposure analysed from the code at `c61d92c2` (above, "Exposure in TiKV"): all ingredients present, the lease renewal amplifies the stale read; the trigger needs multi-second message delays. |
+| 2026-10-07 | Witnessed inside TiKV's integration tests (`scripts/bench/raftrs/tikv_witness/`): 12/12 stale reads at the deposed leader, the lease amplification confirmed, control 6/6; found on the way that an active leader's lease renewal keeps the first round off raft-rs's queue, so the exposure needs a hibernated region. |
 
 Two points of comparison. etcd's maintainers did not treat the doc comment as a defence: they fixed the
 library first and documented the restriction second. And our discovery was independent of theirs, seven
