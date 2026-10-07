@@ -162,6 +162,26 @@ pub fn collect_vec<I: Iterator>(it: I) -> (r: Vec<I::Item>)
     it.collect()
 }
 
+/// [K3] The keys of a `HashMap`, collected in the map's iteration order (the order `iter_mut` visits them; a loop
+/// over these keys with `get_mut` visits the same entries in the same order). The call sites use this forward
+/// (T3: an `iter_mut` loop over the map becomes a loop over its keys).
+#[verifier::external_body]
+pub fn hash_keys<K: Copy + Eq + std::hash::Hash, V, S: std::hash::BuildHasher>(m: &std::collections::HashMap<K, V, S>) -> (out: Vec<K>)
+    ensures out@.to_set() == m@.dom(), out@.no_duplicates(),
+{
+    m.keys().copied().collect()
+}
+
+/// [K3] `c.into_owned()` for a `Cow<PeerId>`: the peer it stands for; the call sites use this forward (T9-call; the
+/// generic `Cow` specifications stay signature-level, see `cow_rec`).
+#[verifier::external_body]
+pub fn cow_peer_owned<'a>(c: std::borrow::Cow<'a, crate::ports::kad::shims::libp2p_identity::PeerId>)
+    -> (r: crate::ports::kad::shims::libp2p_identity::PeerId)
+    ensures r == (match c { std::borrow::Cow::Borrowed(x) => *x, std::borrow::Cow::Owned(x) => x }),
+{
+    c.into_owned()
+}
+
 /// `u64::checked_shr`: `None` exactly when the shift is 64 or more; a right shift never grows the value.
 pub assume_specification[ u64::checked_shr ](x: u64, rhs: u32) -> (r: Option<u64>)
     ensures r is Some <==> rhs < 64, r matches Some(v) ==> v <= x;

@@ -152,6 +152,7 @@ impl QueryPool {
 }
 } // verus! [port, K2]
 
+verus! { // [port, K3]
 /// The observable states emitted by [`QueryPool::poll`].
 pub(crate) enum QueryPoolState<'a> {
     /// The pool is idle, i.e. there are no queries to process.
@@ -164,6 +165,7 @@ pub(crate) enum QueryPoolState<'a> {
     /// A query has timed out.
     Timeout(Query),
 }
+} // verus! [port, K3]
 
 verus! { // [port, K2]
 impl QueryPool {
@@ -399,22 +401,128 @@ impl QueryPool {
 }
 } // verus! [port, K3]
 
+verus! { // [port, K3]
+/// [port, K3] A query as `Query::next` leaves it: the same query, its candidates the same or timed out.
+#[verifier::prophetic]
+pub(crate) open spec fn advanced(o: Query, n: Query) -> bool {
+    &&& n.wf() && n.keeps(&o)
+    &&& n.cands().dom() == o.cands().dom()
+    &&& forall|x: spec::PeerId| #[trigger] n.cands().contains_key(x) ==> n.cands()[x] == o.cands()[x]
+            || (o.cands()[x] == spec::Cand::Waiting && n.cands()[x] == spec::Cand::Unresponsive)
+}
+
+/// [port, K3] A query as `Query::next` leaves it when it returns peer `p`: advanced, and `p` contacted (a lookup's
+/// candidate not contacted before, now waited on; a publication's target).
+#[verifier::prophetic]
+pub(crate) open spec fn contacted(o: Query, n: Query, p: PeerId) -> bool {
+    &&& n.wf() && n.keeps(&o)
+    &&& n.cands().dom() == o.cands().dom()
+    &&& forall|x: spec::PeerId| #[trigger] n.cands().contains_key(x) && x != peer_rank(p) ==> n.cands()[x] == o.cands()[x]
+            || (o.cands()[x] == spec::Cand::Waiting && n.cands()[x] == spec::Cand::Unresponsive)
+    &&& n.looks_up() ==> o.cands().contains_key(peer_rank(p)) && o.cands()[peer_rank(p)] == spec::Cand::NotContacted
+            && n.cands()[peer_rank(p)] == spec::Cand::Waiting
+    &&& !n.looks_up() ==> n.members().contains(p)
+}
+
 impl QueryPool {
     /// Polls the pool to advance the queries.
-    pub(crate) fn poll(&mut self, now: Instant) -> QueryPoolState<'_> {
+    #[verifier::deprecated_postcondition_mut_ref_style(false)] // [port, K3]
+    pub(crate) fn poll(&mut self, now: Instant) -> (r: QueryPoolState<'_>)
+        requires old(self).wf(), crate::ports::kad::shims::web_time::clock_reading(now), // [port, K3] contract
+        ensures
+            final(self).spec_next_id() == old(self).spec_next_id(), final(self).spec_config() == old(self).spec_config(),
+            match r {
+                // a query returned a peer to contact; the pool holds what the caller leaves in the query
+                QueryPoolState::Waiting(Some((q, p))) => {
+                    &&& old(self).pool().contains_key(q.spec_id()) && contacted(old(self).pool()[q.spec_id()], *q, p)
+                    &&& final(self).pool().dom() == old(self).pool().dom()
+                    &&& final(self).pool()[q.spec_id()] == *final(q)
+                    &&& forall|id: QueryId| #[trigger] old(self).pool().contains_key(id) && id != q.spec_id()
+                            ==> advanced(old(self).pool()[id], final(self).pool()[id])
+                },
+                // a query finished, or timed out, and is removed
+                QueryPoolState::Finished(q) | QueryPoolState::Timeout(q) => {
+                    &&& final(self).wf()
+                    &&& old(self).pool().contains_key(q.spec_id()) && advanced(old(self).pool()[q.spec_id()], q)
+                    &&& final(self).pool().dom() == old(self).pool().dom().remove(q.spec_id())
+                    &&& forall|id: QueryId| #[trigger] final(self).pool().contains_key(id)
+                            ==> advanced(old(self).pool()[id], final(self).pool()[id])
+                    &&& (r is Finished ==> q.spec_finished() && (q.looks_up() && !old(self).pool()[q.spec_id()].spec_finished()
+                            ==> crate::protocol::Kademlia::lookup_defs::ready(q.cands(), q.spec_num_results(),
+                                crate::ports::kad::view::key_of_kb(q.spec_target()))))
+                },
+                // nothing to report: every query advanced
+                _ => {
+                    &&& final(self).wf()
+                    &&& final(self).pool().dom() == old(self).pool().dom()
+                    &&& forall|id: QueryId| #[trigger] old(self).pool().contains_key(id)
+                            ==> advanced(old(self).pool()[id], final(self).pool()[id])
+                    &&& (r is Idle ==> old(self).pool().dom().is_empty())
+                },
+            },
+    {
         let mut finished = None;
         let mut timeout = None;
         let mut waiting = None;
 
-        for (&query_id, query) in self.queries.iter_mut() {
+        // [port, K3, T3] `for (&query_id, query) in self.queries.iter_mut()` -> a loop over the map's keys in its
+        // iteration order (`hash_keys`) with `get_mut`, whose `None` arm is unreachable (`abort`)
+        let ids = crate::ports::kad::shims::std_specs::hash_keys(&self.queries);
+        let mut k: usize = 0;
+        while k < ids.len()
+            invariant_except_break
+                finished is None && timeout is None && waiting is None,
+                // the queries not visited yet are as they were
+                forall|j: int| k <= j < ids@.len() ==> #[trigger] self.pool()[ids@[j]] == old(self).pool()[ids@[j]],
+                forall|id: QueryId| #[trigger] old(self).pool().contains_key(id)
+                    ==> advanced(old(self).pool()[id], self.pool()[id]),
+            invariant
+                0 <= k <= ids@.len(), ids@.to_set() == old(self).pool().dom(), ids@.no_duplicates(),
+                self.next_id == old(self).next_id, self.config == old(self).config,
+                self.pool().dom() == old(self).pool().dom(),
+                forall|id: QueryId| #[trigger] old(self).pool().contains_key(id) ==> self.pool()[id].spec_id() == id,
+                forall|id: QueryId| #[trigger] old(self).pool().contains_key(id) ==> id.0 < self.next_id,
+                crate::ports::kad::shims::web_time::clock_reading(now),
+            ensures
+                self.pool().dom() == old(self).pool().dom(),
+                forall|id: QueryId| #[trigger] old(self).pool().contains_key(id) && !(waiting matches Some((qid, _)) && qid == id)
+                    ==> advanced(old(self).pool()[id], self.pool()[id]),
+                forall|id: QueryId| #[trigger] old(self).pool().contains_key(id) ==> self.pool()[id].spec_id() == id,
+                forall|id: QueryId| #[trigger] old(self).pool().contains_key(id) ==> id.0 < self.next_id,
+                self.next_id == old(self).next_id, self.config == old(self).config,
+                // at most one outcome, and the query it names
+                waiting matches Some((qid, p)) ==> finished is None && timeout is None && old(self).pool().contains_key(qid)
+                    && contacted(old(self).pool()[qid], self.pool()[qid], p),
+                finished matches Some(qid) ==> waiting is None && timeout is None && old(self).pool().contains_key(qid)
+                    && self.pool()[qid].spec_finished()
+                    && (self.pool()[qid].looks_up() && !old(self).pool()[qid].spec_finished()
+                        ==> crate::protocol::Kademlia::lookup_defs::ready(self.pool()[qid].cands(), self.pool()[qid].spec_num_results(),
+                            crate::ports::kad::view::key_of_kb(self.pool()[qid].spec_target()))),
+                timeout matches Some(qid) ==> waiting is None && finished is None && old(self).pool().contains_key(qid),
+            decreases ids@.len() - k,
+        {
+            let query_id = ids[k];
+            proof { assert(ids@.to_set().contains(query_id)); }
+            let query = match self.queries.get_mut(&query_id) { Some(q) => q, None => abort("s.a.") };
+            let ghost q0 = *query;
+            proof {
+                assert(q0 == old(self).pool()[query_id]);
+                assert forall|j: int| k < j < ids@.len() implies ids@[j] != query_id by {}
+            }
             query.stats.start = query.stats.start.or(Some(now));
+            proof { assert(query.spec_finished() == q0.spec_finished() && query.looks_up() == q0.looks_up()); }
             match query.next(now) {
                 PeersIterState::Finished => {
+                    proof {
+                        assert(query.spec_finished());
+                        assert(old(self).pool()[query_id].spec_finished() == q0.spec_finished());
+                    }
                     finished = Some(query_id);
                     break;
                 }
                 PeersIterState::Waiting(Some(peer_id)) => {
-                    let peer = peer_id.into_owned();
+                    // [port, K3, T9-call] `peer_id.into_owned()` -> the forward `cow_peer_owned`
+                    let peer = crate::ports::kad::shims::std_specs::cow_peer_owned(peer_id);
                     waiting = Some((query_id, peer));
                     break;
                 }
@@ -426,21 +534,22 @@ impl QueryPool {
                     }
                 }
             }
+            k += 1;
         }
 
         if let Some((query_id, peer_id)) = waiting {
-            let query = self.queries.get_mut(&query_id).expect("s.a.");
+            let query = match self.queries.get_mut(&query_id) { Some(q) => q, None => abort("s.a.") }; // [port, K3] `.expect("s.a.")` -> a `match` whose `None` arm aborts
             return QueryPoolState::Waiting(Some((query, peer_id)));
         }
 
         if let Some(query_id) = finished {
-            let mut query = self.queries.remove(&query_id).expect("s.a.");
+            let mut query = match self.queries.remove(&query_id) { Some(q) => q, None => abort("s.a.") }; // [port, K3] `.expect`
             query.stats.end = Some(now);
             return QueryPoolState::Finished(query);
         }
 
         if let Some(query_id) = timeout {
-            let mut query = self.queries.remove(&query_id).expect("s.a.");
+            let mut query = match self.queries.remove(&query_id) { Some(q) => q, None => abort("s.a.") }; // [port, K3] `.expect`
             query.stats.end = Some(now);
             return QueryPoolState::Timeout(query);
         }
@@ -452,6 +561,7 @@ impl QueryPool {
         }
     }
 }
+} // verus! [port, K3]
 
 /// Unique identifier for an active query.
 verus! { // [port, K2]
