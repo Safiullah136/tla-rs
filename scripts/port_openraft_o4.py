@@ -62,6 +62,20 @@ O4 = {
          f"        self.state.ghost_campaign(Ghost({CP}rank::enc(self.state.universe(), new_term, self.config.id)));\n"
          "        proof { Engine::lemma_wf_ghost_only(&mid, self); pre.lemma_campaign_coupled(*self, new_term, out_mid, req_g); }\n"
          "    }\n\n    /// Start a Pre-Vote round.\n", L_REC),
+        ("    pub(crate) fn handle_vote_req(&mut self, req: VoteRequest) -> VoteResponse\n        requires self.wf(), self.state.has_room(),\n    {\n        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }\n",
+         "    pub(crate) fn handle_vote_req(&mut self, req: VoteRequest) -> (r: VoteResponse)\n"
+         "        requires self.inv(), self.state.has_room(), self.vote_req_ok(req),   // [K row 29] a well-formed vote request from another node\n"
+         f"        ensures self.inv(), self.state.has_room(), {CP}gstate::recorded(self.state.glog(), {CP}view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),   // E1: the reply is recorded\n"
+         "    {\n        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }\n        let ghost pre = *self;   // [O4]\n", L_INV),
+        ("                return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);\n            }\n        }\n\n        // A Leader never renews",
+         "                self.ghost_vote_req(Ghost(pre), Ghost(req), false);   // [O4] LRejectVote\n                return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);\n            }\n        }\n\n        // A Leader never renews", L_REC),
+        ("            return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);\n        }\n        }\n        }\n\n        // The first step is to check log.",
+         "            self.ghost_vote_req(Ghost(pre), Ghost(req), false);   // [O4] LRejectVote\n            return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);\n        }\n        }\n        }\n\n        // The first step is to check log.", L_REC),
+        ("            return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);\n        }\n\n        // Then check vote just as it does for every incoming event.",
+         "            self.ghost_vote_req(Ghost(pre), Ghost(req), false);   // [O4] LRejectVote\n            return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);\n        }\n\n        // Then check vote just as it does for every incoming event.", L_REC),
+        ("        VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), res.is_ok())\n    }\n",
+         "        self.ghost_vote_req(Ghost(pre), Ghost(req), res.is_ok());   // [O4] LStepDown + LGrantVote, or LRejectVote\n"
+         "        VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), res.is_ok())\n    }\n", L_REC),
         ("                crate::ports::openraft::shims::tracing::info!(\"a quorum would grant the vote; starting a real election\");\n                self.elect();\n",
          "                crate::ports::openraft::shims::tracing::info!(\"a quorum would grant the vote; starting a real election\");\n"
          + pending(1, "self.inv()", "                ") + "                self.elect();\n", L_PEND),
@@ -70,6 +84,19 @@ O4 = {
         # E1: a state-machine command is not a message (the conversion's specification, deferred by O2)
         ("impl vstd::std_specs::convert::FromSpecImpl<sm::Command> for Command\n{\n    open spec fn obeys_from_spec() -> bool { false }\n    open spec fn from_spec(v: sm::Command) -> Self { arbitrary() }\n}\n",
          "impl vstd::std_specs::convert::FromSpecImpl<sm::Command> for Command\n{\n    open spec fn obeys_from_spec() -> bool { true }   // [O4] the conversion is the variant\n    open spec fn from_spec(v: sm::Command) -> Self { Command::StateMachine { command: v } }\n}\n", L_INV),
+    ],
+    ("openraft", "engine/handler/vote_handler/mod.rs"): [
+        # the following state has no candidate either (the vote request's grant reads the role off them)
+        ("(*leader) is None, *config == *old(config), state.wf(), state.io_state == old(state).io_state,",
+         "(*leader) is None, (*candidate) is None, (*pre_candidate) is None, *config == *old(config), state.wf(), state.io_state == old(state).io_state,", L_INV),
+        ("crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&state.vote.data.leader_id) != config.id ==> (*leader) is None, *config == *old(config), state.is_leader_spec(config.id) ==> (*leader) is Some,",
+         "crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&state.vote.data.leader_id) != config.id ==> (*leader) is None && (*candidate) is None && (*pre_candidate) is None, *config == *old(config), state.is_leader_spec(config.id) ==> (*leader) is Some,", L_INV),
+        ("r is Ok && crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != config.id ==> (*leader) is None, *config == *old(config),",
+         "r is Ok && crate::ports::openraft::vote::RaftLeaderId::node_id_spec(&vote.leader_id) != config.id ==> (*leader) is None && (*candidate) is None && (*pre_candidate) is None, *config == *old(config),", L_INV),
+    ],
+    ("openraft", "raft/message/vote.rs"): [
+        ("    pub fn new(vote: &VoteOf, last_log_id: Option<LogIdOf>, granted: bool) -> Self {\n",
+         "    pub fn new(vote: &VoteOf, last_log_id: Option<LogIdOf>, granted: bool) -> (r: Self)\n        ensures r.vote == *vote, r.vote_granted == granted, r.last_log_id == last_log_id,\n    {\n", L_INV),
     ],
     ("openraft", "engine/engine_output.rs"): [
         ("    pub(crate) fn push_command(&mut self, cmd: Command) {\n",
@@ -90,7 +117,7 @@ O4 = {
 
 # Functions that record (they change the ghost state): no frame. Keyed by file, the function names.
 GS_SKIP = {
-    ("openraft", "engine/engine_impl.rs"): {"elect", "elect_by_leadership_transfer", "do_elect", "pre_elect", "handle_pre_vote_resp"},
+    ("openraft", "engine/engine_impl.rs"): {"elect", "elect_by_leadership_transfer", "do_elect", "pre_elect", "handle_pre_vote_resp", "handle_vote_req"},
 }
 
 FN_HEAD = re.compile(r"^(\s*)(pub(\([^)]*\))?\s+)?(const\s+)?fn\s+(\w+)")

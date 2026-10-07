@@ -82,7 +82,9 @@ pub struct VoteResponse {
 impl VoteResponse
 {
     /// Create a new vote response.
-    pub fn new(vote: &VoteOf, last_log_id: Option<LogIdOf>, granted: bool) -> Self {
+    pub fn new(vote: &VoteOf, last_log_id: Option<LogIdOf>, granted: bool) -> (r: Self)
+        ensures r.vote == *vote, r.vote_granted == granted, r.last_log_id == last_log_id,
+    {
         Self {
             vote: vote.clone(),
             vote_granted: granted,

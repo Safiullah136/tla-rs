@@ -438,11 +438,12 @@ impl Engine
         self.pre_candidate.as_mut()
     }
 
-    pub(crate) fn handle_vote_req(&mut self, req: VoteRequest) -> VoteResponse
-        requires self.wf(), self.state.has_room(),
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
+    pub(crate) fn handle_vote_req(&mut self, req: VoteRequest) -> (r: VoteResponse)
+        requires self.inv(), self.state.has_room(), self.vote_req_ok(req),   // [K row 29] a well-formed vote request from another node
+        ensures self.inv(), self.state.has_room(), crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::vote_resp_view(self.state.universe(), r, self.state.gc().my_id)),   // E1: the reply is recorded
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
+        let ghost pre = *self;   // [O4]
         let now = crate::ports::openraft::shims::verus_glue::now();
         let local_leased_vote = &self.state.vote;
 
@@ -465,6 +466,7 @@ impl Engine
                     local_leased_vote.display_lease_info(now)
                 );
 
+                self.ghost_vote_req(Ghost(pre), Ghost(req), false);   // [O4] LRejectVote
                 return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
             }
         }
@@ -477,6 +479,7 @@ impl Engine
         if let Some(leader) = self.leader_ref() {
         if leader.is_lease_valid(self.config.timer_config.leader_lease) {
             crate::ports::openraft::shims::tracing::info!("reject vote-request: quorum-ack lease has not yet expired");
+            self.ghost_vote_req(Ghost(pre), Ghost(req), false);   // [O4] LRejectVote
             return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
         }
         }
@@ -497,6 +500,7 @@ impl Engine
 
             // Return the updated vote, this way the candidate knows which vote is granted, in case
             // the candidate's vote is changed after sending the vote request.
+            self.ghost_vote_req(Ghost(pre), Ghost(req), false);   // [O4] LRejectVote
             return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
         }
 
@@ -508,6 +512,7 @@ impl Engine
 
         // Return the updated vote, this way the candidate knows which vote is granted, in case
         // the candidate's vote is changed after sending the vote request.
+        self.ghost_vote_req(Ghost(pre), Ghost(req), res.is_ok());   // [O4] LStepDown + LGrantVote, or LRejectVote
         VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), res.is_ok())
     }
 

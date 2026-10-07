@@ -12,7 +12,7 @@ use crate::ports::openraft::coupling::rank::*;
 use crate::ports::openraft::coupling::gstate::{GhostState, recorded, lemma_recorded_prefix, last_term};
 use crate::ports::openraft::engine::EngineOutput;
 use crate::ports::openraft::engine::Command;
-use crate::ports::openraft::raft::message::VoteRequest;
+use crate::ports::openraft::raft::message::{VoteRequest, VoteResponse};
 use crate::ports::openraft::type_config::alias::LogIdOf;
 use crate::ports::openraft::raft_state::RaftState;
 use crate::ports::openraft::engine::Engine;
@@ -107,6 +107,17 @@ pub open spec fn log_id_term(u: Set<u64>, l: Option<LogIdOf>) -> int {
     match l { Some(x) => if x.index > 0 { enc(u, x.leader_id.term, x.leader_id.node_id) } else { 0 }, None => 0 }
 }
 
+/// A log id as the network carries it: index 0 (the initialization entry) exactly at term 0 (only `initialize` writes
+/// a term-0 entry), and its leader a node of the universe.
+pub open spec fn log_id_wf(u: Set<u64>, l: Option<LogIdOf>) -> bool {
+    match l { Some(x) => (x.index > 0 <==> x.leader_id.term > 0) && u.contains(x.leader_id.node_id), None => true }
+}
+
+/// A vote response as the spec's `VoteResponse` (the voter is the responder: openraft's reply names no sender).
+pub open spec fn vote_resp_view(u: Set<u64>, resp: VoteResponse, voter: int) -> LRaftMessage {
+    LRaftMessage::VoteResponse { term: enc(u, resp.vote.leader_id.term, resp.vote.leader_id.node_id), granted: resp.vote_granted, voter }
+}
+
 /// A vote request as the spec's `RequestVote`.
 pub open spec fn vote_req_view(u: Set<u64>, req: VoteRequest) -> LRaftMessage {
     LRaftMessage::RequestVote {
@@ -163,6 +174,13 @@ impl RaftState {
     pub open spec fn gate_log(&self) -> bool {
         &&& forall|p: int| #![trigger self.gs.log_g@[p]] 0 <= p < self.gs.log_g@.len() ==> self.gs.log_g@[p].change is NoChange
         &&& 0 <= self.gs.durable_g@ <= self.gs.log_g@.len()
+        &&& forall|p: int| #![trigger self.gs.log_g@[p]] 0 <= p < self.gs.log_g@.len() ==> self.gs.log_g@[p].term >= 1
+        &&& log_id_wf(self.universe(), self.log_ids.last_spec())
+    }
+
+    /// The grant record names the vote's node (§2.3): a grant, or a campaign, sets the vote to its candidate.
+    pub open spec fn grant_ok(&self) -> bool {
+        self.gs.voted_g@ ==> self.gs.voted_for_g@ == rank(self.universe(), self.vote.data.leader_id.node_id)
     }
 
     /// The shadow log agrees with the log ids: as long as the held prefix, and the term of every held
@@ -242,7 +260,41 @@ impl Engine {
         &&& self.coupled()
         &&& self.state.log_ids_agree()
         &&& self.state.gate_log()
+        &&& self.state.grant_ok()
         &&& self.wire_ok()
+    }
+
+    /// [K row 29] A vote request from the network is well formed: a candidate's (uncommitted) vote above term 0, from
+    /// another node of the universe, with a well-formed last log id.
+    pub(crate) open spec fn vote_req_ok(&self, req: VoteRequest) -> bool {
+        let u = self.state.universe();
+        &&& !req.vote.committed
+        &&& req.vote.leader_id.term > 0
+        &&& u.contains(req.vote.leader_id.node_id)
+        &&& req.vote.leader_id.node_id != self.config.id
+        &&& log_id_wf(u, req.last_log_id)
+    }
+
+    /// E1 survives a step that outputs no new message and only extends the ghost log.
+    pub(crate) proof fn lemma_wire_ok_frame(pre: Engine, post: Engine)
+        requires
+            pre.wire_ok(),
+            out_frame(pre.output, post.output),
+            pre.state.glog().is_prefix_of(post.state.glog()),
+            post.state.universe() == pre.state.universe(),
+        ensures
+            post.wire_ok(),
+    {
+        let u = pre.state.universe();
+        assert forall|i: int| 0 <= i < post.output.commands@.len() implies
+            cmd_ok(u, post.state.glog(), #[trigger] post.output.commands@[i]) by {
+            let cm = post.output.commands@[i];
+            if is_msg_cmd(cm) {
+                let j = choose|j: int| #![trigger pre.output.commands@[j]] 0 <= j < pre.output.commands@.len() && pre.output.commands@[j] == cm;
+                assert(cmd_ok(u, pre.state.glog(), pre.output.commands@[j]));
+                match cm { Command::SendVote { vote_req } => { lemma_recorded_prefix(pre.state.glog(), post.state.glog(), vote_req_view(u, vote_req)); }, _ => {} }
+            }
+        }
     }
 
     /// A change of the ghost state alone keeps the code's invariant.

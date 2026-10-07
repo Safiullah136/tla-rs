@@ -242,6 +242,26 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   - 749 verified, 0 errors, 0 auto-chosen triggers, pinned and rolling; the unit tests unchanged; the diff-2 lint 0
     (its ghost-call pattern now accepts `self.state.ghost_*`).
 
+- **O4-2, second part: the vote request (2026-10-07).** `handle_vote_req` requires and ensures `inv`, takes K row 29
+  (a well-formed request), and ensures E1 for its reply (`vote_resp_view`: the voter is the responder, since openraft's
+  reply names no sender). Every return records through `Engine::ghost_vote_req` (`coupling/vote.rs`): a refusal (the
+  leader lease, the quorum-ack lease, a shorter log, a lower vote) is `LRejectVote`; a grant is `LGrantVote`, after an
+  `LStepDown` to the request's term when that term is higher (raft-rs's two-step refinement; the request is received
+  again for the grant). The proof uses:
+  - `lemma_log_id_ge`: the code's log-id order (`req.last_log_id >= my last_log_id`) is the spec's up-to-date order
+    (`candidate_log_ok`) on well-formed log ids (`log_id_wf`: index 0 exactly at term 0, the leader in the universe);
+  - the grant record (`grant_ok` in `inv`: `voted_g ⇒ voted_for_g = rank(vote's node)`): at an equal spec term the
+    request's leader id is the vote's (`enc` is injective above term 0), so the spec's "voted for nobody else" holds;
+  - `inv` also gains: every shadow entry's term is at least 1, and the last log id is well formed.
+  The vote-handler chain (`update_vote` → `update_internal_server_state` → `become_following`) now states that a
+  following node has no candidate and no pre-candidate, and `VoteResponse::new` its fields.
+- **One closed segment at once (`coupling/segment.rs`).** Where a step's recording depends on a ghost condition (a
+  step down only when the term is higher), the code cannot branch on it: `RaftState::record_segment_if` appends a
+  whole segment (opener, writes, sends, close) or nothing, as one ghost assignment. `lemma_segment` proves it once,
+  by induction over the writes and the sends, from the spec's per-entry segment lemmas; a literal write list unfolds
+  by `lemma_apply_sets_seq`. Later steps reuse it.
+- 771 verified, 0 errors, 0 auto-chosen triggers, pinned and rolling; unit tests unchanged; diff-2 lint 0.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -258,5 +278,6 @@ requires it. O4 ends with none.
 | Row | Contract | Where |
 |---|---|---|
 | K row 28 | a vote request leaves after the vote's IO, which completes after every earlier log IO (`RaftLogStorage`'s serialized write IO, `save_vote` persists before returning, `SendVote` runs after `SaveVote`) | `do_elect`: LFlush before LTimeout |
+| K row 29 | a vote request from the network is well formed: an uncommitted vote above term 0, from another node of the universe, its last log id well formed (index 0 exactly at term 0, the leader in the universe) | `handle_vote_req` |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |
 
