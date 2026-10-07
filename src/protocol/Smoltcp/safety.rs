@@ -13,7 +13,7 @@ use vstd::prelude::*;
 use super::socket::{Effect, Socket, accepts_spec, mod_space, rcv_nxt, seq_signed};
 use super::socket::ListenEndpoint;
 use super::types::{Segment, TcpState};
-use super::trans::{process_spec, rx_unread, gate_spec, challenge_reply_spec, Gate};
+use super::trans::{process_spec, rx_unread, gate_spec, challenge_reply_spec, quashed_control, Gate};
 use super::types::{SEQ_HALF, SEQ_SPACE};
 
 verus! {
