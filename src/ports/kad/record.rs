@@ -208,13 +208,21 @@ impl PartialEq for ProviderRecord {
 impl Eq for ProviderRecord {}
 
 verus! { // [port, K3]
+/// [port, K3] The key a value converts into (`Into<Key>`).
+pub uninterp spec fn into_key<K>(k: K) -> Key;
+
+/// [port, K3] Trusted (std's `impl<T> From<T> for T`): a key converts into itself.
+pub broadcast proof fn axiom_into_key_refl(k: Key)
+    ensures #[trigger] into_key(k) == k,
+{ admit(); }
+
 impl ProviderRecord {
     /// Creates a new provider record for insertion into a `RecordStore`.
-    #[verifier::external_body] // [port, K3] generic over `Into<Key>`; signature-level for the key
+    #[verifier::external_body] // [port, K3] generic over `Into<Key>`; trusted for the key it converts
     pub fn new<K>(key: K, provider: PeerId, addresses: Vec<Multiaddr>) -> (r: Self)
     where
         K: Into<Key>,
-        ensures r.provider == provider, r.expires is None, r.addresses == addresses,
+        ensures r.provider == provider, r.expires is None, r.addresses == addresses, r.key == into_key(key),
     {
         ProviderRecord {
             key: key.into(),

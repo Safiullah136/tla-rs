@@ -154,6 +154,8 @@ pub struct Behaviour<TStore> {
 broadcast use { // [port, K3]
     crate::ports::kad::view::axiom_ticks_nonneg, crate::ports::kad::shims::web_time::axiom_instant_add,
     crate::ports::kad::view::axiom_views_injective, vstd::std_specs::iter::axiom_from_iterator_ensures,
+    crate::ports::kad::view::axiom_key_of_kb, crate::ports::kad::kbucket::axiom_into_kb_key,
+    crate::ports::kad::kbucket::axiom_borrow_record_key, crate::ports::kad::record::axiom_into_key_refl,
 };
 
 impl<TStore: RecordStore> Behaviour<TStore> {
@@ -318,7 +320,7 @@ pub(crate) open spec fn pq_ok(pq: Query, mq: spec::Query) -> bool {
     &&& !(pq.spec_info() is Bootstrap)
     &&& (pq.spec_info() matches QueryInfo::GetClosestPeers { num_results, .. } ==> mq.kind == (spec::QueryKind::FindNode {
             key: crate::ports::kad::view::key_of_kb(pq.spec_target()), count: num_results.get() as nat })
-            && pq.looks_up() && !pq.spec_finished() && pq.spec_num_results() == num_results.get() as nat)
+            && pq.looks_up() && pq.spec_num_results() == num_results.get() as nat)
     &&& match pq.spec_info() {
             QueryInfo::PutRecord { record, quorum, .. } => mq.required == quorum.get() as nat
                 && (mq.kind matches spec::QueryKind::Put { record: r, .. }
@@ -332,6 +334,17 @@ pub(crate) open spec fn pq_ok(pq: Query, mq: spec::Query) -> bool {
     // a publication that has met its quorum is finished (the response arm calls `try_finish`, K3-5)
     &&& (pq.spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { success, .. }, quorum, .. }
             ==> (success@.len() >= quorum.get() ==> pq.spec_finished()))
+    // the code looks up exactly when the spec does (a provider publication's second phase is no spec query, D3); a
+    // lookup's target is the spec query's key; a publication to chosen destinations publishes to those only
+    &&& (pq.spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. })
+            || pq.looks_up() == crate::protocol::Kademlia::lookup_defs::is_lookup(mq)
+    &&& pq.looks_up() ==> crate::ports::kad::view::key_of_kb(pq.spec_target()) == crate::protocol::Kademlia::lookup_defs::target_key(mq)
+    &&& (mq.kind matches spec::QueryKind::Put { targets: Some(t), .. }
+            ==> forall|p: PeerId| #[trigger] pq.members().contains(p) ==> t.contains(peer_rank(p)))
+    // a publication's first phase is the lookup of an ordinary publication; its second phase publishes
+    &&& (pq.spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::GetClosestPeers, .. }
+            ==> pq.looks_up() && (mq.kind matches spec::QueryKind::Put { targets: None, .. }))
+    &&& (pq.spec_info() matches QueryInfo::PutRecord { phase: PutRecordPhase::PutRecord { .. }, .. } ==> !pq.looks_up())
 }
 
 /// [port, K3] The spec's queries: the pool's, and the ghost record of those the pool has removed.
@@ -350,6 +363,22 @@ pub(crate) open spec fn query_inv(pool: QueryPool, meta: Map<spec::QueryId, spec
     &&& c.replication == pool.spec_config().replication_factor.get() as nat
     &&& forall|m: spec::QueryId| #[trigger] meta.contains_key(m) ==> m < pool.spec_next_id()
     &&& forall|m: spec::QueryId| #[trigger] pool.at(m) is Some ==> meta.contains_key(m) && pq_ok(pool.at(m).unwrap(), meta[m])
+            // a closest-peers query in the pool has not finished (the pool returns it when it does)
+            && (pool.at(m).unwrap().spec_info() is GetClosestPeers ==> !pool.at(m).unwrap().spec_finished())
+            // an ordinary publication publishes to peers among the closest its lookup found (D4)
+            && publishes_among_closest(pool.at(m).unwrap(), meta[m], c)
+            // a lookup other than a closest-peers query aims at the replication parameter
+            && (pool.at(m).unwrap().looks_up() && !(pool.at(m).unwrap().spec_info() is GetClosestPeers)
+                ==> pool.at(m).unwrap().spec_num_results() == c.replication)
+}
+
+/// [port, K3] An ordinary publication's second phase publishes to peers among the closest its lookup found (D4).
+pub(crate) open spec fn publishes_among_closest(pq: Query, mq: spec::Query, c: spec::Config) -> bool {
+    match mq.kind {
+        spec::QueryKind::Put { targets: None, record } => !pq.looks_up() ==> forall|p: PeerId| #[trigger] pq.members().contains(p)
+            ==> crate::protocol::Kademlia::lookup_defs::among_closest(mq.cands, c.replication, record.key, peer_rank(p)),
+        _ => true,
+    }
 }
 
 /// [port, K3] The peers a lookup starts from (`add_iter_closest`): the first `K_VALUE` keys the walk gave, as peers.
@@ -397,6 +426,48 @@ pub(crate) proof fn lemma_targets_len(ps: Seq<PeerId>)
     rs.unique_seq_to_set();
 }
 
+/// [port, K3] A lookup's result is among the closest it found.
+pub(crate) proof fn lemma_result_among(cands: Map<spec::PeerId, spec::Cand>, k: nat, key: spec::Key, ps: Set<spec::PeerId>,
+    p: spec::PeerId)
+    requires crate::protocol::Kademlia::lookup_defs::closest_set(cands, k, key, ps), ps.contains(p),
+    ensures crate::protocol::Kademlia::lookup_defs::among_closest(cands, k, key, p),
+{
+    let succ = crate::protocol::Kademlia::lookup_defs::succeeded(cands);
+    assert(crate::protocol::Kademlia::lookup_defs::succeeded_closer(cands, key, p)
+        =~= succ.filter(|q: spec::PeerId| spec::dist(key, q) < spec::dist(key, p)));
+}
+
+/// [port, K3] An ordinary publication's targets, the result of its lookup (`q`, frozen in `mq`, its step ended in
+/// `mq2`), are among the closest peers the lookup found (D4).
+pub(crate) proof fn lemma_put_targets(q: Query, mq: spec::Query, mq2: spec::Query, prem: Seq<PeerId>, c: spec::Config)
+    requires
+        q.wf(), q.looks_up(), q.peers.result_is(prem.map_values(|p: PeerId| peer_rank(p))),
+        query_view(q, mq) == mq, mq2 == (spec::Query { step: mq.step + 1, ..mq }),
+        crate::ports::kad::view::key_of_kb(q.spec_target()) == crate::protocol::Kademlia::lookup_defs::target_key(mq),
+        q.spec_num_results() == c.replication,
+    ensures
+        forall|p: PeerId| #[trigger] prem.to_set().contains(p) ==> match mq2.kind {
+            spec::QueryKind::Put { record, .. } =>
+                crate::protocol::Kademlia::lookup_defs::among_closest(mq2.cands, c.replication, record.key, peer_rank(p)),
+            _ => true,
+        },
+{
+    let rs = prem.map_values(|p: PeerId| peer_rank(p));
+    q.lemma_peers_result(rs);
+    assert forall|p: PeerId| #[trigger] prem.to_set().contains(p) implies match mq2.kind {
+        spec::QueryKind::Put { record, .. } =>
+            crate::protocol::Kademlia::lookup_defs::among_closest(mq2.cands, c.replication, record.key, peer_rank(p)),
+        _ => true,
+    } by {
+        let i = choose|i: int| 0 <= i < prem.len() && prem[i] == p;
+        assert(rs[i] == peer_rank(p));
+        assert(rs.to_set().contains(peer_rank(p)));
+        if let spec::QueryKind::Put { record, .. } = mq2.kind {
+            lemma_result_among(mq.cands, c.replication, record.key, rs.to_set(), peer_rank(p));
+        }
+    }
+}
+
 /// [port, K3] A query filed again under its identifier (`continue_fixed` after a step's end): the invariant holds and
 /// the spec's queries are unchanged, the query reading as its ghost record.
 pub(crate) proof fn lemma_refile(pool: QueryPool, p0: QueryPool, id: QueryId, meta: Map<spec::QueryId, spec::Query>,
@@ -408,6 +479,9 @@ pub(crate) proof fn lemma_refile(pool: QueryPool, p0: QueryPool, id: QueryId, me
         forall|q: QueryId| q != id && #[trigger] p0.pool().contains_key(q) ==> pool.pool()[q] == p0.pool()[q],
         meta.contains_key(id.idx()), pq_ok(pool.pool()[id], meta[id.idx()]),
         query_view(pool.pool()[id], meta[id.idx()]) == meta[id.idx()],
+        pool.pool()[id].spec_info() is GetClosestPeers ==> !pool.pool()[id].spec_finished(),
+        publishes_among_closest(pool.pool()[id], meta[id.idx()], c),
+        !pool.pool()[id].looks_up(),
     ensures
         query_inv(pool, meta, c), queries_view(pool, meta) == queries_view(p0, meta),
 {
@@ -539,6 +613,10 @@ pub(crate) proof fn lemma_new_query_view(pool: QueryPool, p0: QueryPool, r: Quer
             ==> pool.pool()[r].cands()[x] == spec::Cand::NotContacted),
         !pool.pool()[r].looks_up() ==> seeds.len() == 0,
         pq_ok(pool.pool()[r], crate::ports::kad::query_log::fresh_query(kind, required)),
+        !pool.pool()[r].spec_finished(),
+        pool.pool()[r].looks_up() || !(kind matches spec::QueryKind::Put { targets: None, .. }),
+        pool.pool()[r].looks_up() && !(pool.pool()[r].spec_info() is GetClosestPeers)
+            ==> pool.pool()[r].spec_num_results() == c.replication,
     ensures ({
         let mq = crate::ports::kad::query_log::seeded_all(crate::ports::kad::query_log::fresh_query(kind, required), seeds);
         &&& query_inv(pool, meta0.insert(r.idx(), mq), c)
@@ -1536,6 +1614,10 @@ where
             !old(self).queries.pool()[r].looks_up() ==> seeds.len() == 0,
             // the new query agrees with its ghost record
             pq_ok(old(self).queries.pool()[r], crate::ports::kad::query_log::fresh_query(kind, required)),
+            !old(self).queries.pool()[r].spec_finished(),
+            old(self).queries.pool()[r].looks_up() || !(kind matches spec::QueryKind::Put { targets: None, .. }),
+            old(self).queries.pool()[r].looks_up() && !(old(self).queries.pool()[r].spec_info() is GetClosestPeers)
+                ==> old(self).queries.pool()[r].spec_num_results() == old(self).gcfg@.replication,
             // the start's guard
             match kind {
                 spec::QueryKind::Put { record, targets } => spec::quorum_ok(old(self).gcfg@, targets, required)
@@ -2406,6 +2488,11 @@ where
         proof {
             assert(acks_of(self.queries.pool()[id].spec_info()) =~= Set::<spec::PeerId>::empty());
             lemma_targets_len(ps); // KG21
+            assert forall|p: PeerId| #[trigger] self.queries.pool()[id].members().contains(p) implies targets.contains(peer_rank(p)) by {
+                assert(ps.to_set().contains(p));
+                let i = choose|i: int| 0 <= i < ps.len() && ps[i] == p;
+                assert(ps.map_values(|p: PeerId| peer_rank(p))[i] == peer_rank(p));
+            }
         }
         self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
             Ghost(spec::QueryKind::Put { record: rv, targets: Some(targets) }), Ghost(quorum.get() as nat),
@@ -2524,6 +2611,7 @@ where
     /// The results of the (repeated) provider announcements sent by this node are
     /// reported via [`Event::OutboundQueryProgressed`] with `result`
     /// [`QueryResult::StartProviding`].
+    #[verifier::spinoff_prover] // [port, K3] a separate solver: the proof is near the limit in the module's shared one
     pub fn start_providing(&mut self, key: record::Key) -> (res: Result<QueryId, store::Error>)
         requires old(self).inv(), // [port, K3] contract
         ensures self.inv(),
@@ -3336,6 +3424,7 @@ where
             }
 
     /// Handles a finished (i.e. successful) query.
+    #[verifier::spinoff_prover] // [port, K3] a separate solver: the proof is near the limit in the module's shared one
     fn query_finished(&mut self, q: Query) -> (r: Option<Event>)
         requires // [port, K3] contract: the pool has just removed `q`, its view frozen in its ghost record (§10)
             old(self).inv(), q.wf(),
@@ -3344,6 +3433,7 @@ where
             query_view(q, old(self).gqueries@[q.spec_id().idx()]) == old(self).gqueries@[q.spec_id().idx()],
             q.spec_info() is GetClosestPeers ==> crate::protocol::Kademlia::lookup_defs::ready(q.cands(), q.spec_num_results(),
                 crate::ports::kad::view::key_of_kb(q.spec_target())),
+            q.looks_up() && !(q.spec_info() is GetClosestPeers) ==> q.spec_num_results() == old(self).gcfg@.replication,
         ensures self.inv(),
     {
         let query_id = q.id();
@@ -3498,8 +3588,12 @@ where
                 }
                 let ghost p0 = self.queries; // [port, K3, I]
                 proof { lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@); self.lemma_refile_pre(m, query_id); }
+                // [port, K3, I] the lookup's result is bound so that the publication's targets can be named
+                let result = q.peers.into_peerids_iter();
+                let ghost prem = result.remaining();
+                proof { lemma_put_targets(qv, mq, self.gqueries@[m], prem, self.gcfg@); }
                 self.queries
-                    .continue_fixed(query_id, q.peers.into_peerids_iter(), info);
+                    .continue_fixed(query_id, result, info);
                 proof { lemma_refile(self.queries, p0, query_id, self.gqueries@, self.gcfg@); }
                 None
             }
@@ -5374,8 +5468,27 @@ pub enum QueryInfo {
 impl QueryInfo {
     /// Creates an event for a handler to issue an outgoing request in the
     /// context of a query.
-    #[verifier::external] // [port, K2] not yet verified
-    fn to_request(&self, query_id: QueryId) -> HandlerIn {
+    fn to_request(&self, query_id: QueryId) -> (r: HandlerIn)
+        ensures // [port, K3] contract: the request a query's peer is sent (coupling.md §10 E2)
+            match *self {
+                QueryInfo::GetClosestPeers { key, .. } => r matches HandlerIn::FindNodeReq { key: k, query_id: id }
+                    && k@ == key@ && id == query_id,
+                QueryInfo::GetProviders { key, .. } => r matches HandlerIn::GetProvidersReq { key: k, query_id: id }
+                    && k@ == key@ && id == query_id,
+                QueryInfo::AddProvider { key, phase: AddProviderPhase::GetClosestPeers, .. } =>
+                    r matches HandlerIn::FindNodeReq { key: k, query_id: id } && k@ == key@ && id == query_id,
+                QueryInfo::AddProvider { key, phase: AddProviderPhase::AddProvider { provider_id, external_addresses, .. }, .. } =>
+                    r matches HandlerIn::AddProvider { key: k, provider: p, query_id: id } && k@ == key@ && id == query_id
+                    && p.node_id == provider_id && p.multiaddrs@ == external_addresses@,
+                QueryInfo::GetRecord { key, .. } => r matches HandlerIn::GetRecord { key: k, query_id: id }
+                    && k@ == key@ && id == query_id,
+                QueryInfo::PutRecord { record, phase: PutRecordPhase::GetClosestPeers, .. } =>
+                    r matches HandlerIn::FindNodeReq { key: k, query_id: id } && k@ == record.key@ && id == query_id,
+                QueryInfo::PutRecord { record, phase: PutRecordPhase::PutRecord { .. }, .. } =>
+                    r matches HandlerIn::PutRecord { record: rr, query_id: id } && rr == record && id == query_id,
+                QueryInfo::Bootstrap { .. } => true,
+            },
+    {
         match &self {
             QueryInfo::Bootstrap { peer, .. } => HandlerIn::FindNodeReq {
                 key: peer.to_bytes(),

@@ -161,6 +161,231 @@ pub proof fn lemma_seeds_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Ent
     }
 }
 
+/// Candidates `c2` are `c1` with some waited-on candidates timed out (`Query::next`).
+pub open spec fn timed_out(c1: Map<spec::PeerId, spec::Cand>, c2: Map<spec::PeerId, spec::Cand>) -> bool {
+    &&& c2.dom() == c1.dom()
+    &&& forall|x: spec::PeerId| #[trigger] c2.contains_key(x) ==> c2[x] == c1[x]
+            || (c1[x] == spec::Cand::Waiting && c2[x] == spec::Cand::Unresponsive)
+}
+
+/// The candidates that differ.
+pub open spec fn changed(c1: Map<spec::PeerId, spec::Cand>, c2: Map<spec::PeerId, spec::Cand>) -> Set<spec::PeerId> {
+    c1.dom().filter(|x: spec::PeerId| c2[x] != c1[x])
+}
+
+/// Timing out some of query `q`'s waited-on candidates, logged: one `Timeout` per candidate.
+pub proof fn lemma_query_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId,
+    c2: Map<spec::PeerId, spec::Cand>, now: nat)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        gl::replay(id, log).queries.contains_key(q),
+        timed_out(gl::replay(id, log).queries[q].cands, c2),
+        changed(gl::replay(id, log).queries[q].cands, c2).len() > 0 ==> gl::replay(id, log).queries[q].active,
+    ensures
+        exists|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
+            && #[trigger] gl::replay(id, l) == (snode::Node { queries: gl::replay(id, log).queries.insert(q,
+                spec::Query { cands: c2, ..gl::replay(id, log).queries[q] }), ..gl::replay(id, log) }),
+    decreases changed(gl::replay(id, log).queries[q].cands, c2).len(),
+{
+    let s = gl::replay(id, log);
+    let qr = s.queries[q];
+    let ch = changed(qr.cands, c2);
+    if ch.len() == 0 {
+        assert(c2 =~= qr.cands) by {
+            assert forall|x: spec::PeerId| #[trigger] c2.contains_key(x) implies c2[x] == qr.cands[x] by {
+                if c2[x] != qr.cands[x] { assert(ch.contains(x)); }
+            }
+        }
+        assert(s.queries.insert(q, spec::Query { cands: c2, ..qr }) =~= s.queries);
+        assert(gl::replay(id, log) == (snode::Node { queries: s.queries.insert(q, spec::Query { cands: c2, ..qr }), ..s }));
+    } else {
+        let x = ch.choose();
+        assert(ch.contains(x));
+        let q1 = spec::Query { cands: qr.cands.insert(x, spec::Cand::Unresponsive), ..qr };
+        let fs = seq![gl::Field::Queries(s.queries.insert(q, q1))];
+        assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
+        assert(gl::apply_sets(s, fs.drop_last()) == s);
+        assert(gl::apply_sets(s, fs) == gl::apply_set(s, fs.last()));
+        gl::lemma_local_seg(c, id, log, now, fs, snode::Step::Timeout { query: q, peer: x });
+        let l1 = gl::local_seg(log, now, fs, snode::Step::Timeout { query: q, peer: x });
+        let s1 = gl::replay(id, l1);
+        assert(s1.queries[q] == q1);
+        assert(changed(q1.cands, c2) =~= ch.remove(x)) by {
+            assert forall|y: spec::PeerId| #[trigger] changed(q1.cands, c2).contains(y) <==> ch.remove(x).contains(y) by {}
+        }
+        assert(timed_out(q1.cands, c2)) by {
+            assert(q1.cands.dom() =~= c2.dom());
+            assert forall|y: spec::PeerId| #[trigger] c2.contains_key(y) implies c2[y] == q1.cands[y]
+                || (q1.cands[y] == spec::Cand::Waiting && c2[y] == spec::Cand::Unresponsive) by {
+                if y == x { assert(c2[x] != qr.cands[x]); }
+            }
+        }
+        lemma_query_timeouts(c, id, l1, q, c2, now);
+        let l = choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
+            && #[trigger] gl::replay(id, l) == (snode::Node { queries: s1.queries.insert(q, spec::Query { cands: c2, ..s1.queries[q] }), ..s1 });
+        assert(s1.queries.insert(q, spec::Query { cands: c2, ..s1.queries[q] }) =~= s.queries.insert(q, spec::Query { cands: c2, ..qr }));
+        assert(gl::replay(id, l) == (snode::Node { queries: s.queries.insert(q, spec::Query { cands: c2, ..qr }), ..s }));
+    }
+}
+
+/// Queries `q2` are `q1` with some waited-on candidates of active queries timed out.
+pub open spec fn queries_timed_out(q1: Map<spec::QueryId, spec::Query>, q2: Map<spec::QueryId, spec::Query>) -> bool {
+    &&& q2.dom() == q1.dom()
+    &&& forall|m: spec::QueryId| #[trigger] q2.contains_key(m) ==> q2[m] == (spec::Query { cands: q2[m].cands, ..q1[m] })
+            && timed_out(q1[m].cands, q2[m].cands) && (q2[m] != q1[m] ==> q1[m].active)
+}
+
+/// Timing out candidates of several queries, logged: one `Timeout` per candidate.
+pub proof fn lemma_timeouts(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q2: Map<spec::QueryId, spec::Query>, now: nat)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        queries_timed_out(gl::replay(id, log).queries, q2),
+    ensures
+        exists|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
+            && #[trigger] gl::replay(id, l) == (snode::Node { queries: q2, ..gl::replay(id, log) }),
+    decreases gl::replay(id, log).queries.dom().filter(|m: spec::QueryId| q2[m] != gl::replay(id, log).queries[m]).len(),
+{
+    let s = gl::replay(id, log);
+    let chq = s.queries.dom().filter(|m: spec::QueryId| q2[m] != s.queries[m]);
+    if chq.len() == 0 {
+        assert(q2 =~= s.queries) by {
+            assert forall|m: spec::QueryId| #[trigger] q2.contains_key(m) implies q2[m] == s.queries[m] by {
+                if q2[m] != s.queries[m] { assert(chq.contains(m)); }
+            }
+        }
+        assert(gl::replay(id, log) == (snode::Node { queries: q2, ..s }));
+    } else {
+        let m = chq.choose();
+        assert(chq.contains(m));
+        if changed(s.queries[m].cands, q2[m].cands).len() > 0 {
+            assert(q2[m] != s.queries[m]);
+        }
+        lemma_query_timeouts(c, id, log, m, q2[m].cands, now);
+        let l1 = choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
+            && #[trigger] gl::replay(id, l) == (snode::Node { queries: s.queries.insert(m,
+                spec::Query { cands: q2[m].cands, ..s.queries[m] }), ..s });
+        let s1 = gl::replay(id, l1);
+        assert(s1.queries[m] == q2[m]);
+        assert(s1.queries.dom().filter(|m2: spec::QueryId| q2[m2] != s1.queries[m2]) =~= chq.remove(m));
+        assert(queries_timed_out(s1.queries, q2)) by {
+            assert(q2.dom() =~= s1.queries.dom());
+            assert forall|m2: spec::QueryId| #[trigger] q2.contains_key(m2) implies q2[m2] == (spec::Query { cands: q2[m2].cands, ..s1.queries[m2] })
+                && timed_out(s1.queries[m2].cands, q2[m2].cands) && (q2[m2] != s1.queries[m2] ==> s1.queries[m2].active) by {
+                if m2 == m {
+                    assert(s1.queries[m] == q2[m]);
+                    assert forall|x: spec::PeerId| #[trigger] q2[m].cands.contains_key(x) implies q2[m].cands[x] == s1.queries[m].cands[x] by {}
+                    assert(timed_out(s1.queries[m].cands, q2[m].cands));
+                } else {
+                    assert(s1.queries[m2] == s.queries[m2]);
+                }
+            }
+        }
+        lemma_timeouts(c, id, l1, q2, now);
+        let l = choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
+            && #[trigger] gl::replay(id, l) == (snode::Node { queries: q2, ..s1 });
+        assert(gl::replay(id, l) == (snode::Node { queries: q2, ..s }));
+    }
+}
+
+/// Applying four field updates in order.
+pub proof fn lemma_apply4(s: snode::Node, f0: gl::Field, f1: gl::Field, f2: gl::Field, f3: gl::Field)
+    ensures gl::apply_sets(s, seq![f0, f1, f2, f3]) == gl::apply_set(gl::apply_set(gl::apply_set(gl::apply_set(s, f0), f1), f2), f3),
+{
+    let fs = seq![f0, f1, f2, f3];
+    assert(fs.drop_last() =~= seq![f0, f1, f2]);
+    assert(fs.drop_last().drop_last() =~= seq![f0, f1]);
+    assert(fs.drop_last().drop_last().drop_last() =~= seq![f0]);
+    assert(fs.drop_last().drop_last().drop_last().drop_last() =~= Seq::<gl::Field>::empty());
+    assert(gl::apply_sets(s, fs.drop_last().drop_last().drop_last().drop_last()) == s);
+    assert(gl::apply_sets(s, fs.drop_last().drop_last().drop_last()) == gl::apply_set(s, f0));
+    assert(gl::apply_sets(s, fs.drop_last().drop_last()) == gl::apply_set(gl::apply_set(s, f0), f1));
+    assert(gl::apply_sets(s, fs.drop_last()) == gl::apply_set(gl::apply_set(gl::apply_set(s, f0), f1), f2));
+}
+
+/// The node after `SendRequest { query: q, peer, ttl }`.
+pub open spec fn after_send(c: spec::Config, s: snode::Node, q: spec::QueryId, peer: spec::PeerId, ttl: Option<nat>, now: nat)
+    -> snode::Node
+{
+    let req = snode::request_for(s, q, peer, ttl, c, now).0;
+    snode::Node {
+        pending: s.pending.insert(s.next_seq, req),
+        issued: s.issued.insert(s.next_seq, req),
+        next_seq: s.next_seq + 1,
+        queries: if crate::protocol::Kademlia::lookup_defs::is_lookup(s.queries[q]) {
+                s.queries.insert(q, crate::protocol::Kademlia::lookup_defs::contact(s.queries[q], peer))
+            } else { s.queries },
+        ..s
+    }
+}
+
+/// The log after `SendRequest { query: q, peer, ttl }` at `now`: the request is pending and issued, and its packet
+/// is sent.
+pub open spec fn send_request_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId,
+    peer: spec::PeerId, ttl: Option<nat>, now: nat) -> Seq<gl::Entry>
+{
+    let s = gl::replay(id, log);
+    let s2 = after_send(c, s, q, peer, ttl, now);
+    let body = snode::request_for(s, q, peer, ttl, c, now).1;
+    gl::full_seg(log, now, None, seq![gl::Field::Pending(s2.pending), gl::Field::Issued(s2.issued),
+        gl::Field::NextSeq(s2.next_seq), gl::Field::Queries(s2.queries)],
+        seq![snode::request(s, peer, body, now)], snode::Step::SendRequest { query: q, peer, ttl })
+}
+
+pub proof fn lemma_send_request_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId,
+    peer: spec::PeerId, ttl: Option<nat>, now: nat)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        snode::send_request_ok(c, now, gl::replay(id, log), q, peer, ttl),
+    ensures
+        gl::log_inv(c, id, send_request_log(c, id, log, q, peer, ttl, now)),
+        gl::fully_closed(send_request_log(c, id, log, q, peer, ttl, now)),
+        gl::replay(id, send_request_log(c, id, log, q, peer, ttl, now)) == after_send(c, gl::replay(id, log), q, peer, ttl, now),
+{
+    let s = gl::replay(id, log);
+    let s2 = after_send(c, s, q, peer, ttl, now);
+    let body = snode::request_for(s, q, peer, ttl, c, now).1;
+    let fs = seq![gl::Field::Pending(s2.pending), gl::Field::Issued(s2.issued), gl::Field::NextSeq(s2.next_seq),
+        gl::Field::Queries(s2.queries)];
+    lemma_apply4(s, fs[0], fs[1], fs[2], fs[3]);
+    assert(fs =~= seq![fs[0], fs[1], fs[2], fs[3]]);
+    assert(gl::apply_sets(s, fs) == s2);
+    let ps = seq![snode::request(s, peer, body, now)];
+    assert(ps.to_set() =~= set![ps[0]]);
+    gl::lemma_full_seg(c, id, log, now, None, fs, ps, snode::Step::SendRequest { query: q, peer, ttl });
+}
+
+/// The log after `SendAddProvider { peer, key }` at `now`: the node announces itself as a provider for `key`.
+pub open spec fn send_add_provider_log(id: spec::PeerId, log: Seq<gl::Entry>, peer: spec::PeerId, key: spec::Key, now: nat)
+    -> Seq<gl::Entry>
+{
+    let s = gl::replay(id, log);
+    gl::full_seg(log, now, None, seq![gl::Field::NextSeq(s.next_seq + 1)],
+        seq![snode::request(s, peer, spec::Body::AddProvider { key, provider: s.id, addrs: s.provided[key] }, now)],
+        snode::Step::SendAddProvider { peer, key })
+}
+
+pub proof fn lemma_send_add_provider_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, peer: spec::PeerId,
+    key: spec::Key, now: nat)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        gl::replay(id, log).provided.contains_key(key),
+    ensures
+        gl::log_inv(c, id, send_add_provider_log(id, log, peer, key, now)),
+        gl::fully_closed(send_add_provider_log(id, log, peer, key, now)),
+        gl::replay(id, send_add_provider_log(id, log, peer, key, now))
+            == (snode::Node { next_seq: gl::replay(id, log).next_seq + 1, ..gl::replay(id, log) }),
+{
+    let s = gl::replay(id, log);
+    let fs = seq![gl::Field::NextSeq(s.next_seq + 1)];
+    assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
+    assert(gl::apply_sets(s, fs.drop_last()) == s);
+    assert(gl::apply_sets(s, fs) == gl::apply_set(s, fs.last()));
+    let pkt = snode::request(s, peer, spec::Body::AddProvider { key, provider: s.id, addrs: s.provided[key] }, now);
+    let ps = seq![pkt];
+    assert(ps.to_set() =~= set![ps[0]]);
+    gl::lemma_full_seg(c, id, log, now, None, fs, seq![pkt], snode::Step::SendAddProvider { peer, key });
+}
+
 /// The log after query `q` ends its step (`EndStep { finish }`) at `now`: `finish` ends the query.
 pub open spec fn end_step_log(id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, finish: bool, now: nat) -> Seq<gl::Entry> {
     let s = gl::replay(id, log);

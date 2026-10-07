@@ -87,6 +87,11 @@ pub open spec fn key_view(k: record::Key) -> spec::Key { key_of(k@) }
 
 /// [port, K3] The spec's key a target's hashed bytes stand for (the walk's target).
 pub uninterp spec fn key_of_kb(kb: crate::ports::kad::kbucket::KeyBytes) -> spec::Key;
+
+/// [port, K3] Trusted (KG1): the hashed bytes of a key stand for that key.
+pub broadcast proof fn axiom_key_of_kb(b: Seq<u8>)
+    ensures #[trigger] key_of_kb(crate::ports::kad::kbucket::kb_of(b)) == key_of(b),
+{ admit(); }
 pub open spec fn peer_rank(p: PeerId) -> spec::PeerId { rank_of(peer_bytes(p)) }
 pub open spec fn time_of(i: Instant) -> nat { ticks(i) as nat }
 
