@@ -1473,6 +1473,54 @@ first cut of the shims cost 8–10% on the tracker until the shim methods (`Bina
 `peek`, `get2`, `wrapping_add_i64`, the `Run` and `Once` iterators) carried `#[inline]`, which the std
 methods they stand for have. The differential test stays at 40/40.
 
+### 6.4 D5: the fork, and timely's own tests on it (2026-10-07)
+
+**The fork** (`scripts/bench/timely/fork/make_fork.sh`, output `out/fork/timely`). A copy of the pinned
+timely in which the port and its spec are modules of the `timely` crate and timely's `progress` and
+`order` modules re-export them; everything else (worker, communication, scheduling, the operator
+library) is timely's own. It builds with a plain `cargo build` against `vstd` (git, the Verus release's
+revision), which erases the ghost code. The adapter steps, each a script:
+
+- `fork_layout.py`: the module wiring above; `lib.rs`'s `#![forbid(missing_docs)]` relaxed; timely's
+  `Capability` gets the `less_than` the port's `PartialOrder` no longer provides by default (T3).
+- `fork_shims.py`: the shims that stand for timely's runtime become re-exports of it (`worker`,
+  `logging*`, `communication`, `serde`, `timely_container`, `scheduling::{Schedule, activate}`,
+  `ExchangeData`); the port's `Bincode` keeps its type and gets timely's wire encoding verbatim;
+  `SmallVec` and the ghost `ExactFlag` get serde impls (a sequence; nothing).
+- `fork_derives.py`: the serde derives the seed dropped, restored by name (`Antichain`, `ChangeBatch`,
+  `Location`, `MutableAntichain`, `Port`, `PortConnectivity`, `Product`, `Root`, `Stamp`).
+- `fork_ghost_imports.py`: a plain build erases spec and proof items, so 607 `use` leaves naming only
+  ghost items move under `#[cfg(verus_only)]` and 30 impls of vstd's spec traits under
+  `#[cfg(verus_keep_ghost)]` (the guards Verus's documentation prescribes); two
+  `#[verifier::external]` written outside `verus!` become `cfg_attr`s.
+- `fork_impls.rs`: the original's `()` and `Duration` timestamp impls the port leaves out (T15),
+  verbatim, unverified.
+- The original's unit tests carried in the port's files call `update_iter` with an `IntoIterator`; the
+  port takes an `Iterator` (T3), so those calls get `.into_iter()`.
+
+The D6 `dataflow/` copy is not in the fork yet (its `Push` is the port's verified trait).
+
+**timely's test suite on the fork** (`cargo test -p timely --tests`, debug, as timely's CI runs it):
+every test passes, the same set as on the original: 11 unit tests (including the port files' own), 3
+`barrier`, 1 `gh_523`, 12 `shape_scaling` (six of them through a `region`, a nested scope, with up to
+100,000 inputs), 5 `stamps`. In release mode both the original and the fork hang in
+`builder_rc::tests::incorrect_capabilities`: a `#[should_panic]` test of the output-capability check
+that PR #689 made a `debug_assert!`, so without debug assertions the misused capabilities are never
+dropped and the dataflow never completes (the original's behaviour, not the port's).
+
+**Finding P-1: the port's `summarize_outputs` is quadratic in a scope's ports.** `shape_scaling`'s
+`subgraph_scaling` builds a region with N inputs and N outputs. Release timings, original → fork:
+N = 1,000: 0.02 s → 0.03 s; 10,000: 0.15 s → 0.50 s; 100,000: 1.49 s → 54.3 s. (`operator_scaling`,
+one operator with N ports outside any scope: 1.47 s → 1.79 s at 100,000.) Sampled stacks (gdb; perf is
+not permitted here) sit in `reachability::summarize_outputs`. At D2 the port replaced the original's
+two indexed lookups by scans to keep the proofs simple: a target's incoming edge by a linear scan of
+`reverse_edges` instead of `binary_search_by_key`, and a source's internal connections by a loop over
+all the node's inputs and their entries instead of `partition_point` on the sorted `reverse_internal`.
+Each is O(N) per worklist item, O(N²) in all, where the original is O(N log N). The module
+micro-benchmarks (§6.2) use small graphs and did not show it. A port-introduced cost, not timely's;
+the fix restores the original's sorted indices and binary searches with their contracts, and
+re-verifies `summarize_outputs` (whose completeness D7 step 2 relies on).
+
 ### 6.3 Still planned (D5)
 
 1. **The fork.** The port replaces `timely::progress` in a fork of timely at the pinned commit; timely's
