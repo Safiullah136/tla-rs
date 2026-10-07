@@ -58,13 +58,18 @@ pub open spec fn sock_ok(s: Socket, peer: Seq<u8>) -> bool {
     // stream, one per offset.
     &&& owned_octets(s, peer)
     // Extent account: no octet lives at or after a consumed FIN.
-    &&& fin_shape(s)
+    &&& fin_shape(s, peer)
     // ACK and stream bookkeeping stay in phase (no `rx_len < 0` etc.).
     &&& phase_locked(s)
 }
 
 pub open spec fn allocated_contiguous(s: Socket) -> bool {
-    forall |i: nat| i < rcv_nxt(s) as nat ==> s.rcv_data.dom().contains(i)
+    // The allocated data region is `[0, rcv_nxt)`; once a FIN has been
+    // consumed it is `[0, rcv_nxt - 1)`: the FIN's octet slot is never
+    // stored in `rcv_data`, but it does advance RCV.NXT by one.
+    forall |i: nat|
+        i < rcv_nxt(s) as int - (if s.rcv_fin { 1int } else { 0int })
+        ==> s.rcv_data.dom().contains(i)
 }
 
 pub open spec fn owned_octets(s: Socket, peer: Seq<u8>) -> bool {
@@ -72,8 +77,11 @@ pub open spec fn owned_octets(s: Socket, peer: Seq<u8>) -> bool {
         ==> s.rcv_data[i] == peer[i as int]
 }
 
-pub open spec fn fin_shape(s: Socket) -> bool {
-    forall |i: nat| s.rcv_data.dom().contains(i) ==> i < s.rcv_end
+pub open spec fn fin_shape(s: Socket, peer: Seq<u8>) -> bool {
+    // Once a FIN is consumed, its octet slot sits at `rcv_end - 1` and no
+    // *data* octet may occupy it (the FIN is not stored in `rcv_data`).
+    forall |i: nat| i < peer.len() && s.rcv_data.dom().contains(i)
+        ==> i < s.rcv_end - (if s.rcv_fin { 1nat } else { 0nat })
 }
 
 pub open spec fn phase_locked(s: Socket) -> bool {
@@ -186,7 +194,7 @@ pub proof fn recv_step_ok(s: Socket, n: nat, peer: Seq<u8>)
     // Unfold the requires clauses explicitly:
     assert(allocated_contiguous(s));
     assert(owned_octets(s, peer));
-    assert(fin_shape(s));
+    assert(fin_shape(s, peer));
     let s1 = recv_spec(s, n).socket;
     // Direct field unfolding of recv_spec:
     assert(s1.rcv_read == (s.rcv_read + n) as nat);
@@ -209,7 +217,7 @@ pub proof fn recv_step_ok(s: Socket, n: nat, peer: Seq<u8>)
     // via `s1.rcv_data == s.rcv_data`).
     assert(allocated_contiguous(s1));
     assert(owned_octets(s1, peer));
-    assert(fin_shape(s1));
+    assert(fin_shape(s1, peer));
     assert(phase_locked(s1));
 }
 
@@ -316,8 +324,104 @@ pub proof fn step_listen_syn_ok(s: Socket, seg: Segment, peer: Seq<u8>, new_iss:
     assert(s1.rcv_holes == 0);
     assert(allocated_contiguous(s1));
     assert(owned_octets(s1, peer));
-    assert(fin_shape(s1));
+    assert(fin_shape(s1, peer));
     assert(phase_locked(s1));
+}
+
+/// (tcp.rs:2075-2079) The `(Established, None)` arm is a plain identity on
+/// the socket; every invariant carries.
+pub proof fn step_established_ack_ok(s: Socket, seg: Segment, peer: Seq<u8>)
+    requires
+        sock_ok(s, peer),
+        s.state == TcpState::Established,
+        quashed_control(s, seg) == Control::None,
+    ensures
+        sock_ok(s, peer),
+{
+}
+
+/// (tcp.rs:2019-2041) The `(SynReceived, None)` arm promotes SYN-RECEIVED to
+/// ESTABLISHED — a pure state-field rewrite.
+pub proof fn step_synreceived_ack_ok(s: Socket, seg: Segment, peer: Seq<u8>)
+    requires
+        sock_ok(s, peer),
+        s.state == TcpState::SynReceived,
+        quashed_control(s, seg) == Control::None,
+    ensures
+        sock_ok(s_with_state(s, TcpState::Established), peer),
+{
+}
+
+pub open spec fn s_with_state(s: Socket, st: TcpState) -> Socket {
+    Socket { state: st, ..s }
+}
+
+/// (tcp.rs:2085-2089) The `(Established, Fin)` arm: the FIN octet is
+/// consumed (`rcv_read + 1`), `rcv_fin` set (with `rcv_end` accounting in
+/// the caller), and ESTABLISHED moves to CLOSE-WAIT. `rcv_irs` stays.
+pub proof fn step_established_fin_ok(s: Socket, seg: Segment, peer: Seq<u8>)
+    requires
+        rx_unread(s) <= s.rcv_capacity,
+        allocated_contiguous(s),
+        owned_octets(s, peer),
+        fin_shape(s, peer),
+        phase_locked(s),
+        s.rcv_fin == false,
+        s.state == TcpState::Established,
+        quashed_control(s, seg) == Control::Fin,
+    ensures
+        sock_ok(step_fin_socket(s, seg, TcpState::CloseWait), peer),
+{
+    let s1 = step_fin_socket(s, seg, TcpState::CloseWait);
+    // The rx-buffer fill is unchanged (0 <= fill <= capacity).
+    assert(rx_unread(s1) == s.rx_len);
+    // snd-side: unchanged fields => phase locked.
+    assert(phase_locked(s1));
+    // the map identity gives allocated and owned: unlock the *rcv_nxt*
+    // sum requirement first (the FIN arm doesn't touch rcv_read/rx_len).
+    assert(s1.rcv_data == s.rcv_data);
+    assert(s1.rcv_read == s.rcv_read + 1);
+    assert(s1.rx_len == s.rx_len);
+    assert(rcv_nxt(s1) == rcv_nxt(s) + 1);
+    // The post-state allocated bound is rcv_nxt(s1) - 1 = rcv_nxt(s); the
+    // pre-state allocated bound is exactly the same value, so the domain
+    // cover transfers from `allocated_contiguous(s)`.
+    assert forall |j: nat|
+        j < rcv_nxt(s1) as int - 1
+        implies s1.rcv_data.dom().contains(j) by {
+        assert(allocated_contiguous(s));
+        assert(s.rcv_fin == false);
+        assert(s1.rcv_fin == true);
+        assert(s1.rcv_read == s.rcv_read + 1);
+        assert(s1.rx_len == s.rx_len);
+        assert(rcv_nxt(s1) == rcv_nxt(s) + 1);
+        assert(j < rcv_nxt(s));
+    };
+    assert(allocated_contiguous(s1));
+    assert(owned_octets(s1, peer));
+    // fin: every octet sat below old `rcv_end`, which is below the new
+    // `rcv_end - 1` (the FIN slot).
+    assert forall |j: nat| j < peer.len() && s1.rcv_data.dom().contains(j)
+        implies j < s1.rcv_end - 1 by {
+        assert(fin_shape(s, peer));
+        assert(s.rcv_fin == false);
+        assert(j < s.rcv_end);
+    };
+    assert(fin_shape(s1, peer));
+    assert(sock_ok(s1, peer));
+}
+
+/// FIN arm shape. The FIN consumes one sequence slot: `rcv_end` grows by
+/// one in the model (its octet is *not* stored in `rcv_data`), matching
+/// `remote_seq_no += 1` + RCV.NXT advancement-to-FIN in the source.
+pub open spec fn step_fin_socket(s: Socket, seg: Segment, st: TcpState) -> Socket {
+    Socket {
+        state: st,
+        rcv_read: s.rcv_read + 1,
+        rcv_end: s.rcv_end + 1,
+        rcv_fin: true,
+        ..s
+    }
 }
 
 } // verus!
