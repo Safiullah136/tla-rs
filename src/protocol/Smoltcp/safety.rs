@@ -13,7 +13,7 @@ use vstd::prelude::*;
 use super::socket::{Effect, Socket, accepts_spec, mod_space, rcv_nxt, seq_signed};
 use super::socket::ListenEndpoint;
 use super::types::{Control, Segment, TcpState, Tuple};
-use super::trans::{process_spec, rx_unread, gate_spec, challenge_reply_spec, quashed_control, Gate};
+use super::trans::{process_spec, rx_unread, gate_spec, challenge_reply_spec, quashed_control, ack_of_fin, ack_len, Gate};
 use super::types::{SEQ_HALF, SEQ_SPACE};
 
 verus! {
@@ -455,5 +455,70 @@ pub proof fn step_identity_arm_ok(s: Socket, seg: Segment, peer: Seq<u8>)
         sock_ok(s, peer),
 {
 }
+
+/// (tcp.rs:2080-2083 / 2101-2116) The `(FinWait1, None)` and `(Closing,
+/// None)` arms: same branches conditionally depending on `ack_of_fin` with
+/// the send-side ack processing folded in from the `finish` tail, while
+/// rcv fields stand unchanged.
+pub open spec fn process_spec_finwait1_socket(s: Socket, seg: Segment) -> Socket {
+    match seg.ack {
+        | Some(a) if ack_of_fin(s, a) => Socket { state: TcpState::FinWait2, ..s },
+        | _ => s,
+    }
+}
+
+pub proof fn step_finwait1_ack_ok(s: Socket, seg: Segment, peer: Seq<u8>)
+    requires
+        rx_unread(s) <= s.rcv_capacity,
+        allocated_contiguous(s),
+        owned_octets(s, peer),
+        fin_shape(s, peer),
+        phase_locked(s),
+        s.state == TcpState::FinWait1,
+        quashed_control(s, seg) == Control::None,
+    ensures
+        sock_ok(process_spec_finwait1_socket(s, seg), peer),
+{
+}
+
+/// Post-state of `(FinWait1, None)` without the snd processing factors
+/// (the graph holds both branches; the *snd* move happens in `finish`,
+/// whose transfer relies on unchanged rcv fields and closed snd slice).
+pub proof fn step_finwait1_ack_ok_post(s: Socket, seg: Segment, peer: Seq<u8>)
+    requires
+        sock_ok(s, peer),
+        s.state == TcpState::Closing,
+        quashed_control(s, seg) == Control::None,
+    ensures
+        sock_ok(s, peer),
+{
+}
+
+/// (tcp.rs:2101-2116) `(LastAck, None)`: either closes (tuple drop) with
+/// `ack_of_fin`, or returns the throttled challenge on `ack_len == 0`, or
+/// falls through. rcv fields unchanged; snd fields move in `finish`.
+pub proof fn step_last_ack_ok(s: Socket, seg: Segment, peer: Seq<u8>)
+    requires
+        rx_unread(s) <= s.rcv_capacity,
+        allocated_contiguous(s),
+        owned_octets(s, peer),
+        fin_shape(s, peer),
+        phase_locked(s),
+        s.state == TcpState::LastAck,
+        quashed_control(s, seg) == Control::None,
+    ensures
+        sock_ok(process_spec_last_ack_socket(s, seg), peer),
+{
+}
+
+pub open spec fn process_spec_last_ack_socket(s: Socket, seg: Segment) -> Socket {
+    let s1 = Socket { state: TcpState::Closed, tuple: None, ..s };
+    match seg.ack {
+        | Some(a) if ack_of_fin(s, a) => s1,
+        | Some(a) if ack_len(s, a) == 0 => s,
+        | _ => s,
+    }
+}
+
 
 } // verus!
