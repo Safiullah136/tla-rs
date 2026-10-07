@@ -703,6 +703,7 @@ from port_openraft_fns import FN_REPLACE, LABEL as FN_LABEL  # noqa: E402  (whol
 import port_openraft_to3 as to3  # noqa: E402  (the handler borrow rewrite, TO3)
 from port_openraft_carrier import CARRIER  # noqa: E402  (the carrier inside verus!, O2 step 5)
 from port_openraft_o3 import O3  # noqa: E402  (panic-freedom: contracts and the orders)
+import port_openraft_o4 as o4  # noqa: E402  (the ghost log and the coupling, O4; runs last)
 
 IF_HEAD = re.compile(r"^(\s*)if (.*)$")
 
@@ -1031,6 +1032,7 @@ def seed(origin, rel, force):
         out = to3.transform_engine(out, counts)
     if in_tier(origin, rel):
         out = mark_loop_fns(out, counts)
+    out = o4.apply(out, (origin, rel), counts)
     out = unroute_test_code(out, counts)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     with open(dst, "w") as f:
@@ -1326,6 +1328,7 @@ def lift(origin, rel, spec, force):
     if in_tier(origin, rel):
         out = mark_loop_fns(out, counts)
     out = to3.transform_carrier(out, counts)
+    out = o4.apply(out, ("openraft-lift", spec["dest"]), counts)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     with open(dst, "w") as f:
         f.write(spec["header"])

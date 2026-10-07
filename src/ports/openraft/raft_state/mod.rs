@@ -99,6 +99,9 @@ pub struct RaftState
     pub purge_upto: Option<LogIdOf>,
 
     pub progress_id_gen: SharedIdGenerator,
+
+    /// [O4] The ghost state: the ghost log, the shadow log and the spec's records (coupling.md §1).
+    pub gs: crate::ports::openraft::coupling::gstate::GhostState,
 }
 
 /// This impl is only for testing, require in the test NodeId has default value.
@@ -225,6 +228,7 @@ impl RaftState
             io_state: (IOState::default()),
             purge_upto: None,
             progress_id_gen: Default::default(),
+            gs: crate::ports::openraft::coupling::gstate::GhostState::new(),   // [O4]
         }
     }
 

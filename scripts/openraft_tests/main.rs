@@ -7,5 +7,8 @@
 use vstd::prelude::*;
 
 mod ports;
+#[allow(non_snake_case)]
+mod protocol;
+mod common;
 
 fn main() {}

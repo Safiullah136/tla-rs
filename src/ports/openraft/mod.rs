@@ -78,6 +78,7 @@ pub mod utime;
 
 // Port's own.
 pub mod quorum_set;
+pub mod coupling; // [O4] the ghost log and the coupling (docs/ghost-log/openraft/coupling.md)
 pub mod shims;
 
 use std::fmt;

@@ -22,7 +22,15 @@ message the code outputs; certificates for the durable state; every entry point 
 
 ## 1. Where the ghost state lives
 
-On `Engine`, added through the seed (an `O4` table, pure additions):
+On `RaftState`, not on the Engine (decided at O4-1): since TO3 the handlers are associated functions that receive
+the Engine's fields one by one (`config`, `state`, `output`, `leader`, ...), and every handler that changes
+protocol state receives `state`, so the ghost operations are `RaftState` methods. The fields are wrapped in one
+port-own struct, `coupling::gstate::GhostState`, held in the one added field `RaftState::gs` (`ghost` is a Verus
+keyword): `RaftState` derives `Debug` and `PartialEq`, which `Ghost` does not implement, and the wrapper's are
+written by hand outside `verus!` (it prints as a marker and never makes two states differ). The field is added by
+the seed's `O4` table (`scripts/port_openraft_o4.py`, which runs last, after TO3); `RaftState::new` initializes
+it, and the tests' `..Default::default()` literals pick it up unchanged. `α` and `inv` stay Engine-level spec
+functions, since `α` reads the leader and the candidate.
 
 | Ghost field | Content |
 |---|---|
@@ -30,14 +38,18 @@ On `Engine`, added through the seed (an `O4` table, pure additions):
 | `c: Ghost<LConstants>` | `my_id = rank(config.id)`, `servers` = the rank space, `init_config` = the initial voters' ranks |
 | `universe: Ghost<Seq<u64>>` | the static node set in rank order (K1); `rank(n)` is the position |
 | `log_g: Ghost<Seq<LLogEntry>>` | the shadow log: the spec entries (term, value, change) of every index the node holds (§2.1) |
-| `grant_g: Ghost<Option<int>>` | the vote granted at the current term, if any (`has_voted`/`voted_for`, §2.3) |
-| `next_g: Ghost<Map<u64, u64>>` | the spec's `next_index` while leading (V3; openraft keeps `searching_end` and an inflight range instead) |
+| `voted_g: Ghost<bool>`, `voted_for_g: Ghost<int>` | the spec's grant record (`has_voted`, `voted_for`, §2.3); two fields, because the spec keeps `voted_for` when `has_voted` drops |
+| `votes_g: Ghost<Set<int>>`, `match_g`, `next_g: Ghost<Map<u64, u64>>` | the spec's per-role records. The spec keeps them across role changes (`LTimeout` keeps `match_index`, `LBecomeLeader` empties it), so a view of `Candidate.progress`/`Leader.progress` would agree only while in the role: they are ghost, as in raft-rs, and `role_ok` ties them to the code's progress while in the role (V1, V2, V3) |
 | `sent_g: Ghost<int>` | S8's `sent_len`: the longest prefix sent under the current leader id |
-| `reads_g`, `served_g` | S7's read queue and retired contexts (the carrier's `pending_reads`, §2.6) |
-| `durable`, `pending` | the persistence certificates (§4) |
+| `reads_g`, `served_g` | S7's read queue and retired contexts (the carrier's `pending_reads`, §2.6); on `RaftState` too, so §7's question is settled |
+| `durable`, `pending` | the persistence certificates (§4; added at O4-6) |
 
-`Engine::new` is a trusted boundary constructor (T12); the coupling is established by `initialize` (LInit +
-LLoadConfig) and by `startup` (LRestart from a certificate), the two ways a node enters the model.
+`Engine::new` is a trusted boundary constructor (T12). A fresh node enters the model through `Engine::ghost_init`
+(port-own, a pure addition the host calls once after `Engine::new` on a fresh store, with the static node set): it
+closes `Tick, Set(Config), Close(LoadConfig)` on the empty log, raft-rs's `load_config`. Its preconditions are the
+fresh state (no role, the initial vote at term 0, no log, nothing committed, accepted or flushed): a K row. Because
+the term-0 ballots read as term 0 (§2.2) and index 0 is outside the view (§2.1), `initialize` is then a stutter of
+the view. A restarted node enters through `startup` (LRestart from a certificate, O4-6).
 
 ## 2. The state view α
 
@@ -47,11 +59,11 @@ LLoadConfig) and by `startup` (LRestart from a certificate), the two ways a node
 |---|---|---|
 | `current_term` | `enc(state.vote.leader_id)`, `enc(T, N) = T·|U| + rank(N)` | adv mode (gate); an order embedding of the leader-id order (`roadmap.md` §2), so every vote and log-id comparison is an integer comparison |
 | `role` | `Leader` iff `leader is Some`; `Candidate` iff `candidate is Some`; else `Follower` | a pre-candidate is a follower (Pre-Vote is invisible, S1) |
-| `has_voted`, `voted_for` | `grant_g` | §2.3 |
+| `has_voted`, `voted_for` | `voted_g`, `voted_for_g` | §2.3 |
 | `log` | `log_g` | §2.1 |
 | `commit_index` | the index of `io_state.apply_progress.accepted` (the local committed id) | §2.4 |
-| `votes_granted` | the ids whose candidate progress is `true` | a view of `Candidate.progress`, no ghost (V1 holds by construction) |
-| `match_index` | per progress entry, the index of `matching` (`-1` → 0 when none) | V2: a view of `Leader.progress` |
+| `votes_granted` | `votes_g` | while a candidate, `role_ok`: the ranks of the ids whose candidate progress is `true` (V1) |
+| `match_index` | `match_g` | while leading, `role_ok` ties it to `Leader.progress`'s `matching` (V2) |
 | `next_index` | `next_g` | V3 |
 | `config`, `outgoing`, `conf_index` | the initial voters' ranks, `∅`, 0 | static voters (gate, S9 outside) |
 | `accepted` | the index of `io_state.log_progress.accepted`'s log id when it is a log IO of the current vote, else 0 | S6 |
@@ -76,7 +88,11 @@ copy of the entries the node holds:
 
 ### 2.2 Terms through `enc`
 
-`enc` needs the static universe (K1): `rank(N)` is `N`'s position in `universe`. The vote order and `enc` agree:
+`enc` needs the static universe (K1): `rank(N)` is `N`'s position in `universe` (the number of its ids below
+`N`, raft-rs's `rankidx`; `universe` is a `Set<u64>`). The term-0 ballots all read as 0: `enc(0, N) = 0`. Every
+node starts with the vote `(0, self)`, which must read as the initial term, and no election produces a term-0
+ballot (a campaign is at `T + 1`); `initialize`'s committed `(0, self)` is the only other one. So `enc` is an order
+embedding above term 0 and monotone everywhere (`lemma_enc_order`, `coupling/rank.rs`). The vote order and `enc` agree:
 `lemma_enc_order` (a leader-id comparison is the integer comparison of the encodings) is proved once, from the
 lexicographic specification O3 gave the leader id. A log id `(leader, index)` views as the spec term
 `enc(leader)` at `index`. The S2 widening (`LTimeout` to any higher term) is what lets `elect` jump from
@@ -157,7 +173,7 @@ written on upstream before anything is reported.
 
 | Step | Content | Estimate |
 |---|---|---|
-| O4-1 | Scaffolding: the ghost fields, `rank`/`enc` and `lemma_enc_order`, `LogIdList::at_spec`, `α`, `inv`'s skeleton, the ghost operations (from raft-rs `coupling.rs`), the diff-2 lint for openraft; `initialize` closes `LInit`/`LLoadConfig` | 4–5 days |
+| O4-1 ✅ | Scaffolding: the ghost fields, `rank`/`enc` and `lemma_enc_order`, `LogIdList::at_spec`, `α`, `inv`'s skeleton, the ghost operations (from raft-rs `coupling.rs`), the diff-2 lint for openraft; `initialize` closes `LInit`/`LLoadConfig` | 4–5 days |
 | O4-2 | The vote path: `handle_vote_req` (`LGrantVote`/`LRejectVote`), `elect`/`do_elect` (`LTimeout`, S2), `handle_vote_resp` (`LReceiveVoteGranted`/`LStepDown`), Pre-Vote (S1), `establish_leader` (`LBecomeLeader` + `LClientRequest`) | 4–5 days |
 | O4-3 | The leader path: `leader_append_entries` (`LClientRequest` ×k), `Replicate`/heartbeat (`LSendAppendEntries`, E1 with K5), `update_matching` (`LHandleAppendResponse`, `LAdvanceCommitIndex`), `update_conflicting` (`LHandleAppendReject`); rows 9–16 | 5 days |
 | O4-4 | The follower path: `handle_append_entries` (`LFollowerAppendEntries`/`Heartbeat`/`StaleAppend`, `LRejectAppendEntries`; S3, S4, S6); rows 4, 25–27 | 5 days |
@@ -180,5 +196,19 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
 
 - K10 (a transfer-induced election skips the voter check): a row or a run-time check.
 - Whether `next_g` can be a view of `searching_end`/`inflight` instead of a ghost (V3).
-- Whether the read queue's ghost fields stay in the carrier or move to the Engine (the carrier is in `verus!`
-  since O2, so either works).
+- ~~Whether the read queue's ghost fields stay in the carrier~~: on `RaftState` with the rest (O4-1).
+- Leader restore at term 0: `initialize` commits the vote `(0, self)`; a node that restarts before its first
+  election finds a committed vote naming itself and, with `enable_leader_restore`, resumes as leader of the
+  term-0 ballot, which reads as spec term 0. O4-6 decides it at `startup` with the other resume cases.
+
+## 8. Progress
+
+- **O4-1 (2026-10-07).** `src/ports/openraft/coupling/` (port-own): `rank.rs` (`rank`/`unrank`/`idx_view`, `enc`,
+  `lemma_enc_order`, `lemma_idx_view_range`), `gstate.rs` (`GhostState`, the ghost operations `open_recv`,
+  `open_tick`, `ghost_set`, `ghost_send`, `close_seg` as `RaftState` methods over `log_ok` = `log_inv ∧ wf ∧
+  routed`, each with the `log_frame` frame), `view.rs` (`LogIdList::{last_index_view, holds_index, key_pos,
+  leader_at}` = `at_spec`, `α` = `state_view`, `log_ids_agree`, `Engine::{universe_ok, alpha, coupled, inv}`,
+  `lemma_wf_ghost_only`, `ghost_init`). The seed's `O4` table adds `RaftState::gs`. The diff-2 lint takes
+  `--port openraft` (base `0de40df5`): 0 unregistered changes. The test crate mounts `protocol::RaftOR` (the
+  coupling names it); the unit tests are unchanged (409 run, 402 pass, the 7 expected failures). 742 verified
+  (724 + 18), 0 errors, 0 auto-chosen triggers, pinned and rolling.
