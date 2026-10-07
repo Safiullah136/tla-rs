@@ -79,6 +79,7 @@ modules enter `verus!` and the subset restrictions bite (as T3–T6 did for raft
 | the dataflow-construction surface and the D6 crates as shims | T30 | timely's `Scope` / `OperatorSlot` / `Stream` / pacts (`shims::dataflow`, the methods `builder_raw` calls, every body failing: not run in the crate), the `timely_container` crate copied whole (`shims::container`), the message encoding's crates (`shims::bytes` / `byteorder` / `bincode`, signatures only), `Bytesable`; the port's own module files for `dataflow/`, `dataflow/operators/`, `dataflow/operators/generic/` (the original's minus the operator library) and the not-ported `channels/pact.rs` (a re-export) | 4 module files, 6 shim modules | D6 (2026-10-07) | none on the ported code; §4.13 |
 | `Capability` declared inside `verus!` | T31 | the struct opaque (`external_body`) inside `verus!`, its `PartialOrder` impl inside `verus!` with the D3 trait's spec members (claiming nothing: `obeys_order_spec` false) and the default `less_than` copied in (T3) | 1 struct, 1 impl | D6 (2026-10-07) | the same order; §4.13 |
 | the push counter verified: its cell, its traits, its temporaries | T32 | `pushers::Counter`'s `Rc<RefCell<ChangeBatch<T>>>` as `shims::sharing::CountCell` (InvCell semantics: a ghost `pending` component and the invariant `count_inv`, a guard per borrow, `release` the guard's drop made explicit), constructed by `CountCell::from_batch(ChangeBatch::new())`; `produced()` outside `verus!` (`RefCell` in its signature); in `push`: the loop's iterator named, `update`'s two arguments named, the gate's temporary borrow named and `a \|\| { b }` written `if a { true } else { b }` (Verus rejects ghost code in that block); `Message` declared inside `verus!`; `Push` and `Accountable` inside `verus!` (`Accountable` gains `spec_record_count` and `record_count` ensures `r >= 0`); `Stamp::iter` states its iterator | 1 struct field, 1 constructor, 1 method moved, 5 temporaries / rewrites in `push`, 1 struct and 2 traits declared in `verus!` | D6 (2026-10-07) | the same calls in the same order; §4.15 |
+| `Stamp::map_into` / `map_pointwise` take `F: Fn` | T33 | `impl FnMut(&T) -> _` → a type parameter `F: Fn(&T) -> _`: Verus re-reads an `FnMut` closure's state after every call, so a contract about the images (`logic.ensures`) is stable only for `Fn`. Every caller in timely passes a pure closure (`feedback.rs:134`, `enterleave.rs:171`, `enterleave.rs:200`, `tests/stamps.rs`) | 2 signatures | D6 (2026-10-07) | none: no caller is rejected; §4.16 |
 | `initialize`'s injection loop | T18 | `for child in self.children.iter_mut() { child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active); }` → the method `inject_initial` (an index loop inside `verus!`), which also starts the ghost log (G15) | 1 site (`initialize`) | D4 (2026-10-05) | the same loop; `initialize` stays plain Rust (T13) and calls it; §4.5 |
 | the builder-filling lines of `SubgraphBuilder::build` | T17 | the statements that create the reachability builder, add child 0 and the children's summaries, push the stashed edges into the children and the builder, and call `builder.build` → one function `build_tracker` inside `verus!` (the `(0..outputs).map(..).collect()` as a push loop, `iter_mut().enumerate().skip(1)` as an index loop, `mem::take` as a swap with a fresh list; the reachability logger is created before the call instead of after the loops, no dependence either way) | 1 site (`build`) | D3 (2026-10-04) | the same statements in the same order; the function carries the constructors' contract (§4.4); its preconditions are G14 |
 
@@ -1344,6 +1345,22 @@ the empty stamp, which is D6-1 (§4.14): found while stating this contract, witn
 verifier's. In the crate the case is excluded by the gate G18 (roadmap §3.2: "a message carrying
 records carries a time"), one tagged `assume` in `push` that the script removes; with it the counter
 and `stamp.rs` verify (23 items).
+
+### 4.16 D6 step 2: the stamp's contracts (2026-10-07)
+
+What the capability layer and the scope boundaries need from `Stamp`, proved (`stamp.rs`, 19 items):
+`insert` leaves the inserted element (if inserted) and elements the stamp held before, nothing else
+(a `CapabilitySet`'s stamp is made of its capabilities' times); `map_into`'s result consists of images
+of the stamp's elements (`mapped_from`; feedback's new stamp is made of the times its input elements
+advance to); `map_pointwise`'s result is, as a multiset, the elements' images one by one (#813's
+obligation at enter and leave: both ends account a crossing message from its stamp, so the counts must
+agree element-wise); `iter` states its iterator (what a `for` loop over a stamp needs). T33 makes the
+two maps take `Fn` closures.
+
+Checked while here, in the light of D6-1: the only place in `dataflow/` and `progress/` that reads a
+count batch's emptiness as a signal is `Counter`'s gate. The same gate sits inside `enter`
+(`IngressNub` wraps its `Tee` in a `Counter`), so an empty-stamp message entering a scope whose first
+operator exchanges is lost the same way: a second path to D6-1, not a second defect.
 
 ## 5. Compile status (D1 acceptance)
 
