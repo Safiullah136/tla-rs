@@ -728,6 +728,7 @@ where
     ) -> (r: Self)
         requires forall|id: Entry::Id| default_entry.requires((id,)),
         ensures r.wf(),
+            (crate::ports::openraft::shims::verus_glue::total_order::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::cmp_agrees::<Entry::Progress>() && crate::ports::openraft::coupling::quorum::default_bottom::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>()) ==> r.inv(),   // [O4-3] as `new_from`'s
     {
         let mut old = BTreeMap::<Entry::Id, Entry>::new();
         for entry in self.entries.into_iter() {
@@ -735,8 +736,10 @@ where
         }
 
         let mut new_prog = Self::new_from(quorum_set, learner_ids, &mut old, default_entry);
+        let ghost r0 = new_prog;   // [O4-3]
 
         new_prog.stat = self.stat;
+        proof { if r0.inv() { crate::ports::openraft::coupling::quorum::lemma_inv_frame(r0, new_prog, -1, r0.quorum_accepted); } }   // [O4-3] the statistics are not in the invariant
         new_prog
     }
 

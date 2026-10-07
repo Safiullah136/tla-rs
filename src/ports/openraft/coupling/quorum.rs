@@ -169,6 +169,46 @@ pub proof fn lemma_inv_frame<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::
     }
 }
 
+/// [O4-3] The invariant reads only the entries' ids and progress values (the replication streams change the
+/// entries' other data).
+pub proof fn lemma_inv_values<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::Id>>(pre: VecProgress<Entry, QS>, post: VecProgress<Entry, QS>)
+    requires
+        pre.inv(),
+        post.entries.len() == pre.entries.len(),
+        forall|j: int| #![trigger post.entries@[j]] 0 <= j < post.entries.len() ==>
+            post.entries@[j].id_spec() == pre.entries@[j].id_spec() && post.entries@[j].progress_spec() == pre.entries@[j].progress_spec(),
+        post.voter_count == pre.voter_count,
+        post.quorum_accepted == pre.quorum_accepted, post.quorum_set == pre.quorum_set,
+    ensures
+        post.inv(),
+{
+    let qa = pre.quorum_accepted;
+    assert forall|j: int| 0 <= j < post.entries.len() implies #[trigger] post.pw(-1, qa, j) == pre.pw(-1, qa, j) by {
+        assert(post.entries@[j].progress_spec() == pre.entries@[j].progress_spec());
+    }
+    assert(Set::<int>::range(0, pre.voter_count as int).filter(|j: int| p_ge(post.pw(-1, qa, j), qa))
+        =~= Set::<int>::range(0, pre.voter_count as int).filter(|j: int| p_ge(pre.pw(-1, qa, j), qa)));
+    assert(post.voters_ge_with(-1, qa, qa) =~= pre.voters_ge_with(-1, qa, qa)) by {
+        broadcast use vstd::set::Set::lemma_map_contains, vstd::set::lemma_set_filter;
+        let fs = Set::<int>::range(0, pre.voter_count as int).filter(|j: int| p_ge(pre.pw(-1, qa, j), qa));
+        assert forall|id: Entry::Id| #[trigger] post.voters_ge_with(-1, qa, qa).contains(id) == pre.voters_ge_with(-1, qa, qa).contains(id) by {
+            if post.voters_ge_with(-1, qa, qa).contains(id) {
+                let t = choose|t: int| #[trigger] fs.contains(t) && post.entries[t].id_spec() == id;
+                assert(post.entries@[t].id_spec() == pre.entries@[t].id_spec());
+            }
+            if pre.voters_ge_with(-1, qa, qa).contains(id) {
+                let t = choose|t: int| #[trigger] fs.contains(t) && pre.entries[t].id_spec() == id;
+                assert(post.entries@[t].id_spec() == pre.entries@[t].id_spec());
+            }
+        }
+    }
+    assert forall|j: int, k: int| #![trigger post.pw(-1, qa, j), post.pw(-1, qa, k)]
+        0 <= j < k < post.voter_count && p_gt(post.pw(-1, qa, k), post.quorum_accepted) implies p_ge(post.pw(-1, qa, j), post.pw(-1, qa, k)) by {
+        assert(post.pw(-1, qa, j) == pre.pw(-1, qa, j));
+        assert(post.pw(-1, qa, k) == pre.pw(-1, qa, k));
+    }
+}
+
 /// An entry read at its own progress is no override.
 pub proof fn lemma_inv_same<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::Id>>(vp: VecProgress<Entry, QS>, index: int)
     requires
@@ -534,6 +574,30 @@ pub proof fn lemma_vp_facts_bool()
     assert forall|a: &u64, b: u64| #[trigger] call_ensures(<u64 as Clone>::clone, (a,), b) implies b == *a by {}
 }
 
+
+/// [O4-3] The order facts of the leader's replication progress (`Option<LogId>` values, `u64` ids).
+pub proof fn lemma_vp_facts_log_id()
+    ensures
+        total_order::<Option<crate::ports::openraft::type_config::alias::LogIdOf>>(),
+        crate::ports::openraft::shims::verus_glue::cmp_agrees::<Option<crate::ports::openraft::type_config::alias::LogIdOf>>(),
+        default_bottom::<Option<crate::ports::openraft::type_config::alias::LogIdOf>>(),
+        crate::ports::openraft::shims::verus_glue::clone_is_identity::<u64>(),
+        crate::ports::openraft::shims::verus_glue::clone_is_identity::<Option<crate::ports::openraft::type_config::alias::LogIdOf>>(),
+        crate::ports::openraft::shims::verus_glue::eq_is_structural::<Option<crate::ports::openraft::type_config::alias::LogIdOf>>(),
+        crate::ports::openraft::shims::verus_glue::eq_is_structural::<u64>(),
+{
+    crate::ports::openraft::shims::verus_glue::lemma_total_order_log_id();
+    crate::ports::openraft::shims::verus_glue::lemma_cmp_agrees_log_id();
+    crate::ports::openraft::shims::verus_glue::lemma_progress_facts_log_id();
+    crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64();
+    crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv();
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+    assert forall|d: Option<crate::ports::openraft::type_config::alias::LogIdOf>| #[trigger] call_ensures(<Option<crate::ports::openraft::type_config::alias::LogIdOf> as Default>::default, (), d)
+        implies forall|p: Option<crate::ports::openraft::type_config::alias::LogIdOf>| #[trigger] p_ge(p, d) by {
+        assert(d is None);
+    }
+    assert forall|a: &u64, b: u64| #[trigger] call_ensures(<u64 as Clone>::clone, (a,), b) implies b == *a by {}
+}
 
 /// Every element of `s2` is one of `s1`'s. (The inner existential is wrapped in `contains`: a quantified
 /// postcondition whose inner `exists` mentions the outer variable is not matched by the same assertion, the outer

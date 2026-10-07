@@ -258,6 +258,11 @@ O4 = {
     ],
     # [O4-Q] VecProgress: move_up states the rotation it performs and what it passed
     ("quorum-set", "progress/vec_progress.rs"): [
+        ("        let mut new_prog = Self::new_from(quorum_set, learner_ids, &mut old, default_entry);\n\n        new_prog.stat = self.stat;\n        new_prog\n",
+         "        let mut new_prog = Self::new_from(quorum_set, learner_ids, &mut old, default_entry);\n        let ghost r0 = new_prog;   // [O4-3]\n\n        new_prog.stat = self.stat;\n"
+         "        proof { if r0.inv() { crate::ports::openraft::coupling::quorum::lemma_inv_frame(r0, new_prog, -1, r0.quorum_accepted); } }   // [O4-3] the statistics are not in the invariant\n        new_prog\n", L_Q),
+        ("        requires forall|id: Entry::Id| default_entry.requires((id,)),\n        ensures r.wf(),\n    {\n        let mut old = BTreeMap::<Entry::Id, Entry>::new();\n",
+         "        requires forall|id: Entry::Id| default_entry.requires((id,)),\n        ensures r.wf(),\n            (crate::ports::openraft::shims::verus_glue::total_order::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::cmp_agrees::<Entry::Progress>() && crate::ports::openraft::coupling::quorum::default_bottom::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>()) ==> r.inv(),   // [O4-3] as `new_from`'s\n    {\n        let mut old = BTreeMap::<Entry::Id, Entry>::new();\n", L_Q),
         ('        requires forall|id: Entry::Id| default_entry.requires((id,)),\n        ensures r.wf(),\n    {\n        let mut no_old_entries = BTreeMap::<Entry::Id, Entry>::new();\n',
          '        requires forall|id: Entry::Id| default_entry.requires((id,)),\n        ensures r.wf(),\n            (crate::ports::openraft::shims::verus_glue::total_order::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::cmp_agrees::<Entry::Progress>() && crate::ports::openraft::coupling::quorum::default_bottom::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>()) ==> r.inv(),   // [O4-Q]\n    {\n        let mut no_old_entries = BTreeMap::<Entry::Id, Entry>::new();\n', L_Q),
         ('        ensures\n            r is None ==> forall|i: int| 0 <= i < old(self).entries.len() ==> #[trigger] old(self).entries[i].id_spec() != *id,\n            self.voter_count == old(self).voter_count, self.entries.len() == old(self).entries.len(),\n    {\n        // [O2, T3] `update_progress_with(id, |x| *x = value)` written out\n        self.count_update();\n        let index = self.index(id)?;\n        let prev_progress = self.entries[index].progress().clone();\n        self.entries[index].set_progress(value);\n        crate::ports::openraft::shims::verus_glue::debug_assert!(self.entries[index].id() == id);\n',
@@ -358,7 +363,24 @@ O4 = {
         ("        ensures\n            r ==> ((*leader) matches Some(l)",
          "        ensures\n            *old(leader) is None ==> r,   // [O4]\n            r ==> ((*leader) matches Some(l)", L_INV),
     ],
+    ("openraft", "progress/entry/mod.rs"): [
+        ("        ensures log_state.vote == old(log_state).vote, log_state.log_ids == old(log_state).log_ids, log_state.membership_state == old(log_state).membership_state, log_state.io_state == old(log_state).io_state,\n",
+         "        ensures log_state.vote == old(log_state).vote, log_state.log_ids == old(log_state).log_ids, log_state.membership_state == old(log_state).membership_state, log_state.io_state == old(log_state).io_state,\n            self.id == old(self).id, self.matching == old(self).matching,   // [O4-3] only the inflight state changes\n", L_Q),
+    ],
+    ("openraft", "engine/handler/replication_handler/mod.rs"): [
+        ("leader.progress.voter_count == old(leader).progress.voter_count, leader.clock_progress == old(leader).clock_progress,", "leader.progress.voter_count == old(leader).progress.voter_count, leader.clock_progress == old(leader).clock_progress, leader.progress.quorum_accepted == old(leader).progress.quorum_accepted, leader.progress.quorum_set == old(leader).progress.quorum_set, forall|j: int| 0 <= j < n ==> (#[trigger] leader.progress.entries@[j]).id == old(leader).progress.entries@[j].id && leader.progress.entries@[j].matching == old(leader).progress.entries@[j].matching,", L_Q, 2),
+        ("        output.push_command(Command::RebuildReplicationStreams {\n",
+         "        proof { crate::ports::openraft::coupling::quorum::lemma_inv_values(old(leader).progress, leader.progress); }   // [O4-3] only the entries' inflight state changed\n        output.push_command(Command::RebuildReplicationStreams {\n", L_Q),
+        ("                }\n            }\n        }\n    }\n\n    pub(crate) fn send_to_target(",
+         "                }\n            }\n        }\n        proof { crate::ports::openraft::coupling::quorum::lemma_inv_values(old(leader).progress, leader.progress); }   // [O4-3] only the entries' inflight state changed\n    }\n\n    pub(crate) fn send_to_target(", L_Q),
+        ("        proof { reveal(RaftState::wf); }\n        let em = state.membership_state.effective();\n",
+         "        proof { reveal(RaftState::wf); }\n        proof { crate::ports::openraft::coupling::quorum::lemma_vp_facts_log_id(); }   // [O4-3]\n        let em = state.membership_state.effective();\n", L_Q),
+    ],
     ("openraft", "proposer/leader.rs"): [
+        ("        self.progress.wf() && self.clock_progress.wf()\n    }\n",
+         "        self.progress.wf() && self.clock_progress.wf()\n            && self.progress.inv()   // [O4-3] the replication progress's quorum invariant (O4-Q)\n    }\n", L_Q),
+        ("        let progress = VecProgress::new(quorum_set.clone(), learner_ids.clone(), |id| {\n",
+         f"        proof {{ {CP}quorum::lemma_vp_facts_log_id(); }}   // [O4-3]\n        let progress = VecProgress::new(quorum_set.clone(), learner_ids.clone(), |id| {{\n", L_Q),
         ("            r is None ==> count == 0 && *self == *old(self),\n",
          "            r is None ==> count == 0 && *self == *old(self),\n            r is Some ==> count > 0,   // [O4]\n", L_INV),
     ],

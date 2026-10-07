@@ -419,6 +419,15 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   spec turned up in the code proved here; the host side has the candidate F-O1 and the benign commit lag (§2.7).
   824 verified, 0 errors, 0 auto-chosen triggers, pinned and rolling; unit tests unchanged; diff-2 lint 0.
 
+- **O4-3, second part (first piece): the leader's progress carries the quorum invariant (2026-10-07).**
+  `Leader::wf` now includes `progress.inv()` (O4-Q's `VecProgress` invariant over `Option<LogId>` values;
+  `lemma_vp_facts_log_id` gives the order facts). `Leader::new` establishes it through `VecProgress::new`;
+  `upgrade_quorum_set` (membership rebuilds) states it as `new_from` does; the replication streams' loops
+  (`rebuild_replication_streams`, `initiate_replication`) change only the entries' inflight state, which the
+  invariant does not read (`lemma_inv_values`; `next_send` now states that it keeps the entry's id and matching).
+  826 verified, 0 errors, 0 auto-chosen triggers, pinned and rolling; unit tests unchanged; diff-2 lint 0. Next:
+  V2 (the leader's matching ids against `match_index`), the static-voters clause, and the commit rule.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that

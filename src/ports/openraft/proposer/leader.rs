@@ -102,6 +102,7 @@ where
     /// [O2] The two progress vectors are well formed (their voters are a prefix).
     pub(crate) open spec fn wf(&self) -> bool {
         self.progress.wf() && self.clock_progress.wf()
+            && self.progress.inv()   // [O4-3] the replication progress's quorum invariant (O4-Q)
     }
 
     // leader_id: Copy is feature gated
@@ -152,6 +153,7 @@ where
 
         let last_log_id = match last_ref { Some(r) => Some(r.into_log_id()), None => None };
 
+        proof { crate::ports::openraft::coupling::quorum::lemma_vp_facts_log_id(); }   // [O4-3]
         let progress = VecProgress::new(quorum_set.clone(), learner_ids.clone(), |id| {
             let stream_id = StreamId::new(id_gen.next_id());
             ProgressEntry::empty(id, stream_id, last_log_id.next_index())
