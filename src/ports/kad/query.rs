@@ -133,6 +133,7 @@ impl QueryPool {
         requires a.peers == b.peers, a.info == b.info, a.id == b.id,
         ensures a.wf() == b.wf(), a.cands() == b.cands(), a.keeps(&b), a.spec_finished() == b.spec_finished(),
             a.looks_up() == b.looks_up(), a.members() == b.members(),
+            a.emitted() == b.emitted(), // [port, K3-5]
     {
     }
 
@@ -246,6 +247,7 @@ impl QueryPool {
             self.pool()[r].spec_id() == r && self.pool()[r].spec_info() == info && !self.pool()[r].looks_up()
                 && !self.pool()[r].spec_finished()
                 && self.pool()[r].members() == vstd::std_specs::iter::into_iter_remaining::<PeerId, I>(peers).to_set(),
+            self.pool()[r].emitted() == Set::<PeerId>::empty(), // [port, K3-5]
     {
         let id = self.next_query_id();
         self.continue_fixed(id, peers, info);
@@ -348,6 +350,7 @@ impl QueryPool {
             self.pool()[id].spec_id() == id && self.pool()[id].spec_info() == info && !self.pool()[id].looks_up()
                 && self.pool()[id].members() == vstd::std_specs::iter::into_iter_remaining::<PeerId, I>(peers).to_set()
                 && !self.pool()[id].spec_finished(),
+            self.pool()[id].emitted() == Set::<PeerId>::empty(), // [port, K3-5]
     {
         let peers = peers.into_iter().collect::<Vec<_>>();
         self.continue_fixed_collected(id, peers, info)
@@ -365,6 +368,7 @@ impl QueryPool {
             // the new query publishes to the given peers
             self.pool()[id].spec_id() == id && self.pool()[id].spec_info() == info && !self.pool()[id].looks_up()
                 && self.pool()[id].members() == peers@.to_set() && !self.pool()[id].spec_finished(),
+            self.pool()[id].emitted() == Set::<PeerId>::empty(), // [port, K3-5]
     {
         // [port, K2] `assert!` -> `abort` (requires false)
         if self.queries.contains_key(&id) { abort("assertion failed: !self.queries.contains_key(&id)"); }
@@ -483,6 +487,7 @@ pub(crate) open spec fn stepped(o: Query, n: Query) -> bool {
 pub(crate) open spec fn advanced(o: Query, n: Query) -> bool {
     &&& stepped(o, n)
     &&& n.spec_finished() == o.spec_finished()
+    &&& n.emitted() == o.emitted() // [port, K3-5]
 }
 
 /// [port, K3] A query as `Query::next` leaves it when it returns peer `p`: advanced, and `p` contacted (a lookup's
@@ -497,6 +502,8 @@ pub(crate) open spec fn contacted(o: Query, n: Query, p: PeerId) -> bool {
     &&& n.looks_up() ==> o.cands().contains_key(peer_rank(p)) && o.cands()[peer_rank(p)] == spec::Cand::NotContacted
             && n.cands()[peer_rank(p)] == spec::Cand::Waiting
     &&& !n.looks_up() ==> n.members().contains(p)
+    &&& !n.looks_up() ==> !o.emitted().contains(p) && n.emitted() == o.emitted().insert(p) // [port, K3-5]
+    &&& n.looks_up() ==> n.emitted() == o.emitted() // [port, K3-5]
 }
 
 impl QueryPool {
@@ -650,6 +657,12 @@ pub struct QueryId(usize);
 impl QueryId {
     /// [port, K3] The identifier as a number.
     pub closed spec fn idx(&self) -> nat { self.0 as nat }
+
+    /// [port, K3-5] Distinct identifiers have distinct numbers.
+    pub proof fn lemma_idx_injective(a: QueryId, b: QueryId)
+        ensures a.idx() == b.idx() ==> a == b,
+    {
+    }
 }
 } // verus! [port, K2]
 
@@ -827,7 +840,18 @@ impl Query {
         ensures self.wf() == o.wf(), self.cands() == o.cands(), self.spec_finished() == o.spec_finished(),
             self.looks_up() == o.looks_up(), self.members() == o.members(), self.spec_target() == o.spec_target(),
             self.spec_num_results() == o.spec_num_results(), self.spec_id() == o.spec_id(),
+            self.emitted() == o.emitted(),
             self.info == o.info ==> self.keeps(o),
+    {
+    }
+
+    /// [port, K3-5] `lemma_iter_frame` when the iterators are the same.
+    pub(crate) proof fn lemma_iter_frame_if(&self, o: &Self)
+        requires self.id == o.id,
+        ensures self.peers.peer_iter == o.peers.peer_iter ==> (self.wf() == o.wf() && self.cands() == o.cands()
+            && self.spec_finished() == o.spec_finished() && self.looks_up() == o.looks_up() && self.members() == o.members()
+            && self.spec_target() == o.spec_target() && self.spec_num_results() == o.spec_num_results()
+            && self.emitted() == o.emitted()),
     {
     }
 
@@ -840,6 +864,11 @@ impl Query {
     /// [port, K3] The publication's targets (none for a lookup).
     pub(crate) closed spec fn members(&self) -> Set<PeerId> {
         match self.peers.peer_iter { QueryPeerIter::Fixed(i) => i.members(), _ => Set::empty() }
+    }
+
+    /// [port, K3-5] The targets a publication has emitted (none for a lookup).
+    pub(crate) closed spec fn emitted(&self) -> Set<PeerId> {
+        match self.peers.peer_iter { QueryPeerIter::Fixed(i) => i.emitted(), _ => Set::empty() }
     }
 
     /// [port, K3] The iterator has finished.
@@ -908,6 +937,7 @@ impl Query {
                     && (old(self).cands()[peer_rank(*peer)] == spec::Cand::Waiting
                         || old(self).cands()[peer_rank(*peer)] == spec::Cand::Unresponsive)
                     && self.cands() == old(self).cands().insert(peer_rank(*peer), spec::Cand::Failed)),
+            self.emitted() == old(self).emitted(), // [port, K3-5]
     {
         let updated = match &mut self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => iter.on_failure(peer),
@@ -946,6 +976,7 @@ impl Query {
                     || old(self).cands()[peer_rank(*peer)] == spec::Cand::Unresponsive))
                 ==> self.cands() == old(self).cands(),
             self.info == old(self).info, self.id == old(self).id,
+            self.emitted() == old(self).emitted(),
     {
         let updated = match &mut self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => iter.on_success_collected(peer, new_peers), // [port, K3, T13-shell]
@@ -980,6 +1011,10 @@ impl Query {
             // a publication: a target it was built with
             !self.looks_up() ==> (r matches PeersIterState::Waiting(Some(c)) ==> (c matches std::borrow::Cow::Owned(p)
                 && self.members().contains(p))),
+            // [port, K3-5] a publication emits each target once
+            !self.looks_up() ==> (r matches PeersIterState::Waiting(Some(c)) ==> (c matches std::borrow::Cow::Owned(p)
+                && !old(self).emitted().contains(p) && self.emitted() == old(self).emitted().insert(p))),
+            (self.looks_up() || !(r matches PeersIterState::Waiting(Some(_)))) ==> self.emitted() == old(self).emitted(),
     {
         let state = match &mut self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => iter.next(now),
@@ -1002,6 +1037,7 @@ impl Query {
     pub(crate) fn finish(&mut self)
         requires old(self).wf(), // [port, K3] contract
         ensures self.wf(), self.keeps(old(self)), self.spec_finished(), self.cands() == old(self).cands(),
+            self.emitted() == old(self).emitted(), // [port, K3-5]
     {
         match &mut self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => iter.finish(),
@@ -1015,7 +1051,7 @@ impl Query {
     pub(crate) fn try_finish_k3(&mut self) -> (r: bool)
         requires old(self).wf(),
         ensures self.wf(), self.keeps(old(self)), self.spec_finished(), self.cands() == old(self).cands(), r,
-            self.info == old(self).info, self.id == old(self).id,
+            self.info == old(self).info, self.id == old(self).id, self.emitted() == old(self).emitted(),
     {
         match &mut self.peers.peer_iter {
             QueryPeerIter::Closest(iter) => {

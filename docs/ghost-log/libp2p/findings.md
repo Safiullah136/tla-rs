@@ -63,8 +63,9 @@ mean the defect is absent.
   We do not claim that expectation itself is new.
 - **Verifier confirmation (K3):** the refinement proof of the response arms (`lemma_response`) fails on
   `request_matches`: a reply of another kind is learnt from, and a GET_VALUE record for another key is
-  reported ([failure-log](failure-log.md) #27, #28, [evidence/k3-5-f27-f29-raw.txt](evidence/k3-5-f27-f29-raw.txt)); gate KG28. The PUT echo half is
-  checked with `PutRecordRes` (K3-5b part 2).
+  reported ([failure-log](failure-log.md) #27, #28, [evidence/k3-5-f27-f29-raw.txt](evidence/k3-5-f27-f29-raw.txt)); and the
+  publication's acknowledgement fails on the echo: it may echo another key or value, or answer the lookup's
+  FIND_NODE request of the earlier step (#30, [evidence/k3-5-f30-raw.txt](evidence/k3-5-f30-raw.txt)); gate KG28.
 
 ### KAD-02 — A reply from an earlier query phase is accepted by its successor
 

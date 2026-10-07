@@ -132,15 +132,15 @@ pub proof fn axiom_response(v: crate::protocol::Kademlia::node::Node, source: Pe
         },
 { admit(); arbitrary() }
 
-/// [K3-5b] Trusted (KG28, KAD-01; failure-log #27, #28): a response the handler delivers for a pending request matches
-/// it: a reply of the request's kind, a GET_VALUE reply's record for the requested key, a PUT_VALUE echo of the
+/// [K3-5b] Trusted (KG28, KAD-01; failure-log #27, #28): a response the handler delivers matches the request it
+/// answers (pending or not): a reply of the request's kind, a GET_VALUE reply's record for the requested key, a PUT_VALUE echo of the
 /// requested key and value (`request_matches`). The code does not check this (`process_kad_response`: "TODO: must
 /// check that the response corresponds to the request").
 /// Trusted (KG29, KAD-16; failure-log #29): a GET_PROVIDERS reply's providers are among its closer peers or are this
 /// node (the code learns the providers as lookup candidates, the spec learns the closer peers only).
 pub proof fn axiom_response_gate(v: crate::protocol::Kademlia::node::Node, pkt: spec::Packet)
     ensures
-        v.pending.contains_key(pkt.rpc.seq) ==> spec::request_matches(v.pending[pkt.rpc.seq].kind, pkt.body),
+        v.issued.contains_key(pkt.rpc.seq) ==> spec::request_matches(v.issued[pkt.rpc.seq].kind, pkt.body),
         pkt.body matches spec::Body::GetProvidersResp { providers, closer }
             ==> providers.subset_of(closer.to_set().insert(v.id)),
 { admit(); }

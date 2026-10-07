@@ -24,6 +24,9 @@ pub open spec fn step_ok(s: Node) -> bool {
     &&& forall|seq: nat| #[trigger] s.issued.contains_key(seq)
             ==> s.issued[seq].step <= s.queries[s.issued[seq].query].step
                 && (!lookup_kind(s.issued[seq].kind) ==> !is_lookup(s.queries[s.issued[seq].query]))
+                // [K3-5b] a publication request was issued at a step that does not look up
+                && (!lookup_kind(s.issued[seq].kind)
+                    ==> !is_lookup(Query { step: s.issued[seq].step, ..s.queries[s.issued[seq].query] }))
 }
 
 /// The node-local invariants: the structure of requests and queries (`binding.rs`), the evidence for outputs
@@ -55,7 +58,9 @@ proof fn lemma_step_frame(s: Node, s2: Node)
     }
     assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq)
         implies s2.issued[seq].step <= s2.queries[s2.issued[seq].query].step
-            && (!lookup_kind(s2.issued[seq].kind) ==> !is_lookup(s2.queries[s2.issued[seq].query])) by {
+            && (!lookup_kind(s2.issued[seq].kind) ==> !is_lookup(s2.queries[s2.issued[seq].query]))
+            && (!lookup_kind(s2.issued[seq].kind)
+                ==> !is_lookup(Query { step: s2.issued[seq].step, ..s2.queries[s2.issued[seq].query] })) by {
         assert(s.issued.contains_key(seq));
         assert(s.queries.contains_key(s.issued[seq].query));
     }
@@ -72,7 +77,9 @@ proof fn lemma_node_steps(c: Config, now: nat, s: Node, s2: Node, recv: Option<P
             assert(!s.queries.contains_key(q));
             assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq)
                 implies s2.issued[seq].step <= s2.queries[s2.issued[seq].query].step
-                    && (!lookup_kind(s2.issued[seq].kind) ==> !is_lookup(s2.queries[s2.issued[seq].query])) by {
+                    && (!lookup_kind(s2.issued[seq].kind) ==> !is_lookup(s2.queries[s2.issued[seq].query]))
+                    && (!lookup_kind(s2.issued[seq].kind)
+                        ==> !is_lookup(Query { step: s2.issued[seq].step, ..s2.queries[s2.issued[seq].query] })) by {
                 assert(s.queries.contains_key(s.issued[seq].query));
             }
             assert forall|seq: nat| #[trigger] s2.pending.contains_key(seq)
@@ -97,7 +104,9 @@ proof fn lemma_node_steps(c: Config, now: nat, s: Node, s2: Node, recv: Option<P
             }
             assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq)
                 implies s2.issued[seq].step <= s2.queries[s2.issued[seq].query].step
-                    && (!lookup_kind(s2.issued[seq].kind) ==> !is_lookup(s2.queries[s2.issued[seq].query])) by {
+                    && (!lookup_kind(s2.issued[seq].kind) ==> !is_lookup(s2.queries[s2.issued[seq].query]))
+                    && (!lookup_kind(s2.issued[seq].kind)
+                        ==> !is_lookup(Query { step: s2.issued[seq].step, ..s2.queries[s2.issued[seq].query] })) by {
                 if seq != ns { assert(s.issued.contains_key(seq)); assert(s.queries.contains_key(s.issued[seq].query)); }
             }
         },
