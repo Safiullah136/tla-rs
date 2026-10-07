@@ -12,7 +12,7 @@ use vstd::prelude::*;
 
 use super::socket::{Effect, Socket, accepts_spec, mod_space, rcv_nxt, seq_signed};
 use super::socket::ListenEndpoint;
-use super::types::{Segment, TcpState};
+use super::types::{Control, Segment, TcpState, Tuple};
 use super::trans::{process_spec, rx_unread, gate_spec, challenge_reply_spec, quashed_control, Gate};
 use super::types::{SEQ_HALF, SEQ_SPACE};
 
@@ -251,6 +251,73 @@ pub proof fn step_trivial_arm_ok(
         // Proceed arm — handled by later sweep work.
         assert(gate_spec(s, seg) == Gate::Proceed);
     }
+}
+
+/// (tcp.rs:1954-1980) The RST sub-arms of `main_table`: either the socket
+/// closes (tuple lost) or a listening-converted SYN-RECEIVED flips back to
+/// LISTEN. rcv bookkeeping may only shrink, and no snd-side field moves, so
+/// the invariants carry over.
+pub proof fn step_rst_arm_ok(s: Socket, seg: Segment, peer: Seq<u8>)
+    requires
+        sock_ok(s, peer),
+        quashed_control(s, seg) == Control::Rst,
+    ensures
+        sock_ok(process_spec_rst_socket(s, seg), peer),
+{
+}
+
+/// The final socket of `process_spec`'s RST arms.
+pub open spec fn process_spec_rst_socket(s: Socket, seg: Segment) -> Socket {
+    let s1 = Socket { tuple: None, ..s };
+    if s.state == TcpState::SynReceived && s.listen.is_some()
+        && s.listen.unwrap().port != 0
+    {
+        Socket { state: TcpState::Listen, ..s1 }
+    } else {
+        Socket { state: TcpState::Closed, ..s1 }
+    }
+}
+
+/// (tcp.rs:1983-2016) The `(Listen, Syn)` arm: LISTEN opens a connection,
+/// receive-side ledger of an earlier incarnation deliberately not reset
+/// (the source does not reset it; model-plan 소 aliasing note). The
+/// invariants survive *provided* the prior octet ledger was empty (the
+/// fresh-LISTEN state); that is the aliasing contract.
+pub open spec fn process_spec_listen_socket(s: Socket, seg: Segment, new_iss: u64) -> Socket {
+    Socket {
+        tuple: Some(Tuple { local: seg.dst, remote: seg.src }),
+        state: TcpState::SynReceived,
+        snd_iss: new_iss,
+        snd_una: new_iss,
+        snd_nxt: new_iss,
+        rcv_irs: Some(mod_space(seg.seq as int + 1)),
+        ..s
+    }
+}
+
+pub proof fn step_listen_syn_ok(s: Socket, seg: Segment, peer: Seq<u8>, new_iss: u64)
+    requires
+        sock_ok(s, peer),
+        s.state == TcpState::Listen,
+        s.rcv_data.dom().is_empty(),
+        s.rcv_read == 0,
+        s.rx_len == 0,
+        s.rcv_end == 0,
+        s.rcv_fin == false,
+        s.rcv_holes == 0,
+    ensures
+        sock_ok(process_spec_listen_socket(s, seg, new_iss), peer),
+{
+    let s1 = process_spec_listen_socket(s, seg, new_iss);
+    assert(s1.rcv_data == s.rcv_data);
+    assert(s1.rx_len == 0);
+    assert(s1.rcv_end == 0);
+    assert(s1.rcv_fin == false);
+    assert(s1.rcv_holes == 0);
+    assert(allocated_contiguous(s1));
+    assert(owned_octets(s1, peer));
+    assert(fin_shape(s1));
+    assert(phase_locked(s1));
 }
 
 } // verus!
