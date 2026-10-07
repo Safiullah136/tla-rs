@@ -71,6 +71,9 @@ modules enter `verus!` and the subset restrictions bite (as T3–T6 did for raft
 | `PortConnectivityBuilder::freeze` | T22 | the consuming `for` → an index loop with swaps; `last_mut()` → an index; `for element in summary.drain()` → an index loop over `elements()` with `clone_of`; `TS: Clone` added to the bound (every summary type is `Clone`) | 1 method | D4 (2026-10-05) | the same merge; contract `conn_refines` (nothing invented, nothing lost up to domination) |
 | `Builder::is_acyclic` into `verus!` | T23 | the zero-cycle check (a trusted diagnostic since D2) inside `verus!` with a contract: `true` means no cycle of zero summaries in the builder's graph (`no_zero_path`); iterator chains → index loops (T3); the `index_of` closure → the method `index_of`; `vec![0; n]` → pushes; `Location::from` → `new_target`; `summary == &Default::default()` → the shim `is_zero` (G10); `iter().filter(..).count()` → a loop; `while let Some(..) = pop()` → `while len > 0` with `pop().unwrap()`; the two `+= 1` → `checked_add`, and an in-degree that would overflow a `usize` answers `false` (the original panics in debug builds, wraps in release) | 1 function, ~90 lines | G1 (2026-10-05) | the same counts in the same order, the same answer; §4.7 |
 | `Builder::build` gated | T24 | verified (trusted at D2): a graph that fails the check is refused (`refuse_zero_cycle`, a trusted diverging function that prints the original's two lines and aborts) where the original printed and proceeded; the tracker's ghost `acyclic` flag is set after the check and tied to the graph by `Tracker::wf` (`acyclic_flag_ok`: opaque, a function of the tables, so every method keeps it for free) | 1 function | G1 (2026-10-05) | the port's one behavioural change: a refusal instead of a warning (roadmap G1); §4.7 |
+| `implement_refines_empty!` written out | T25 | the macro's twelve `Refines<Root>` impls (integers) written out per type, each with the trait's new `spec fn spec_to_outer` (a `macro_rules!` body cannot carry a `spec fn`, as for the integer timestamps at D3); `Duration`'s instance stays out (T15) | 1 macro, 12 impls | D7 (2026-10-07) | the same impls; §4.10 |
+| `MutableAntichainFilter` supertrait | T26 | the trait gains `: Iterator<Item = (T, i64)> + Sized`, so `filter_through`'s contract can carry `update_iter`'s (the updates gain the filtered entries); the only impl is the blanket one over exactly such iterators | 1 trait header | D7 (2026-10-07) | no use changes; §4.10 |
+| `Refines` bound on the scope's spec block and `build` | T27 | the port's own `impl Subgraph` block (its specs, proofs and the trusted `assemble`) and `SubgraphBuilder::build` carry `TInner: Refines<TOuter>`, as the original's method block does: the scope's invariant speaks of `to_outer` | 1 impl header, 1 signature | D7 (2026-10-07) | every caller builds a child scope, whose timestamp refines its parent's; §4.10 |
 | `initialize`'s injection loop | T18 | `for child in self.children.iter_mut() { child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active); }` → the method `inject_initial` (an index loop inside `verus!`), which also starts the ghost log (G15) | 1 site (`initialize`) | D4 (2026-10-05) | the same loop; `initialize` stays plain Rust (T13) and calls it; §4.5 |
 | the builder-filling lines of `SubgraphBuilder::build` | T17 | the statements that create the reachability builder, add child 0 and the children's summaries, push the stashed edges into the children and the builder, and call `builder.build` → one function `build_tracker` inside `verus!` (the `(0..outputs).map(..).collect()` as a push loop, `iter_mut().enumerate().skip(1)` as an index loop, `mem::take` as a swap with a fresh list; the reachability logger is created before the call instead of after the loops, no dependence either way) | 1 site (`build`) | D3 (2026-10-04) | the same statements in the same order; the function carries the constructors' contract (§4.4); its preconditions are G14 |
 
@@ -1079,6 +1082,67 @@ over, as with G1's flag. refine +5 items, subgraph 51.
   the edges' targets, child 0 is `PerOperatorState::empty`). They sit beside G5 and G15.
 
 No executable line changed.
+
+### 4.10 D7 step 2, part 1: the scope's output report (2026-10-07)
+
+Roadmap §3.3.3 restates step 2: a scope is a non-local child of its parent, so what it owes the
+parent is a safe output report (`internals`), not a `PerformOp` of the parent's exchange. This part
+proves the report safe at the scope, under one premise still open (the table's completeness, below).
+
+**The model half** (`protocol/Timely/scope_out.rs`, 1 item). `lemma_scope_out`: for a worker of a
+reachable nested configuration, a record `(l, u)` not at a scope output and a path of summary `s` from
+`l` to output `o`, a complete table `sum_to` gives a pointstamp frontier element `u2` of the worker at
+some location `l2` (not a scope output) and a listed summary `s2` from `l2` to `o` with
+`results_in(u2, s2) ≤ results_in(u, s)`. The proof is the vacancy chain (a positive view entry below
+the record), the frontier below it, and the table's completeness on the path through it.
+
+**The table** (`outputs.rs`). `table_complete` now covers every location that is not a scope output:
+the children's ports and, new, the scope's inputs (node 0's sources). The closure argument already
+walked an edge from any source, node 0's included; only node 0's targets (the outputs) are left out.
+
+**A fact the code fixes.** `allocate_from` puts a scope input's row of `summarize_outputs`'s table into
+the scope summary it hands to the parent (`builder_summary`), not into the tracker's `output_changes`
+tables. So the scope's `internals` deliberately do not cover the pointstamps at its own inputs (the
+parent's frontier there): the parent covers those through its own frontier and the scope's summary.
+The scope's table, as the theorem reads it (`Subgraph::sum_to_scope`), is the tracker's rows for the
+children's ports and the scope summary's rows for the inputs.
+
+**The tracker's output side** (`outview.rs`, 22 items; `reachability.rs`). `out_view(tr, o)`: the
+images, at output `o`, of every location's pointstamp frontier under its table entries.
+`outs_since(a, b)`: from `a` to `b` each output's pending batch grew by the change of the output
+view (pointwise counts). `drain_target_changes` / `drain_source_changes` establish it run by run (the
+inner loop over a location's table entries accounts each `output_changes[o].update`; a `None` from
+`results_in` clears `exact`, G3); `propagate_worklist` moves no pointstamp (the spec's propagation
+keeps `pts`); `propagate_all` composes them. `drain_output_at` hands a batch out whole and leaves it
+empty. `Tracker::same_view` now includes the output batches and the tables, so every frame that keeps
+the view keeps the output side.
+
+**The scope's side** (`subgraph.rs`). `Refines` gains `spec_to_outer` (T25 for the integer instances);
+`ToOuter` yields the drained entries mapped by it (a real iterator spec, prophetic, over the drain's);
+`filter_through` carries `update_iter`'s contract (T26). `out_pending`: each output capability plus
+the tracker's output batch is the output view's image under `to_outer`; `scope_out_ok` (in `logs`):
+between calls the batches are empty, so each capability is that image. `propagate_pointstamps` keeps
+it: the propagation moves the batches in step with the view (`lemma_out_propagate`), and the internals
+loop moves each batch into its capability (`lemma_out_drain_step`). The flags (`out_flags`): lawful
+types at both levels, the tracker exact with exact output batches, the capabilities' accumulations
+exact. `assemble` (G13) now also delivers `scope_out_ok` for the fresh scope (empty batches,
+fresh capabilities, no pointstamps).
+
+**The theorem** (`Subgraph::lemma_scope_output`). For a worker whose view's `pts` is the tracker's
+(after its `Propagate`), any reachable nested configuration, any record not at a scope output and any
+path of summary `s` from it to output `o`: either the scope's output capability at `o` has a frontier
+element at or below `to_outer(results_in(u, s))`, or a pointstamp at a scope input with a
+scope-summary row to `o` lands at or below `results_in(u, s)`. Premises: `out_flags`, `to_outer`
+monotone (`to_outer_mono`), and `scope_tables_complete` (the scope's table complete for its graph).
+
+**Open in step 2.** (1) `scope_tables_complete` is a premise: it follows from `summarize_outputs`'s
+completeness (§4.5) once `allocate_from`'s distribution of the rows is stated (today the whole
+constructor is trusted, G11), the next part; it needs the table's rows to have distinct locations
+(`allocate_from` distributes them last-write-wins), which the grouping of `summarize_outputs`'s sorted
+entries gives once `into_sorted`'s contract states the sort. (2) The T-E1 / T-E2 reruns against the
+theorem. (3) Lifting `outputs == 0` from the gate. Done here: `to_outer_mono` for a timestamp refining
+itself, `u32` / `u64` / `usize` refining `Root`, and `Product`'s outer projection (`outview.rs`).
+Verbatim after this part: 77.8% (T25 writes a macro out, T26 and T27 are headers).
 
 ## 5. Compile status (D1 acceptance)
 

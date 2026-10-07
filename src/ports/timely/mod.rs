@@ -70,6 +70,7 @@ pub mod refine;
 pub mod compose;
 pub mod outputs;
 pub mod acyclic;
+pub mod outview;
 
 pub use shims::{Bincode, ExchangeData};
 pub use order::PartialOrder;

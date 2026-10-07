@@ -1217,7 +1217,10 @@ impl<T> Default for MutableAntichain<T> {
 }
 
 /// Extension trait for filtering time changes through antichains.
-pub trait MutableAntichainFilter<T: PartialOrder+Ord+Clone> {
+// [port, D7, T26] the supertrait `Iterator<Item = (T, i64)> + Sized` added, so that the method's
+// contract can speak of the changes it filters (`update_iter`'s); the only impl is the blanket one
+// over exactly such iterators, so no use changes.
+pub trait MutableAntichainFilter<T: PartialOrder+Ord+Clone> : Iterator<Item = (T, i64)> + Sized {
     /// Filters time changes through an antichain.
     ///
     /// # Examples
@@ -1236,7 +1239,12 @@ pub trait MutableAntichainFilter<T: PartialOrder+Ord+Clone> {
     // [port, D2, T3] `'_` named; the blanket impl is over `Iterator` (callers add `.into_iter()`).
     fn filter_through<'a>(self, antichain: &'a mut MutableAntichain<T>) -> (d: crate::ports::timely::shims::smallvec::Drain<'a, [(T,i64); 2]>)
         requires old(antichain).wf(), old(antichain).wf_ord(), old(antichain).tracks(),
-        ensures antichain.wf(), antichain.wf_ord(), antichain.tracks(), vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some;
+        ensures antichain.wf(), antichain.wf_ord(), antichain.tracks(), vstd::std_specs::iter::IteratorSpec::decrease(&d) is Some,
+            // [D7] `update_iter`'s contract: the updates' multiset gains the entries, exactness is sticky
+            antichain.updates_exact() ==> old(antichain).updates_exact(),
+            antichain.changes_exact() ==> old(antichain).changes_exact(),
+            vstd::std_specs::iter::IteratorSpec::obeys_prophetic_iter_laws(&self) && antichain.updates_exact() && antichain_laws::<T>()
+                ==> zmset_of(antichain.spec_updates()) == zmset_of(old(antichain).spec_updates() + vstd::std_specs::iter::IteratorSpec::remaining(&self));
 }
 
 impl<T: PartialOrder+Ord+Clone, I: Iterator<Item=(T,i64)>> MutableAntichainFilter<T> for I {

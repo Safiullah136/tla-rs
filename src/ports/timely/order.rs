@@ -347,6 +347,7 @@ mod product {
     }
 
     impl<TOuter: Timestamp, TInner: Timestamp> Refines<TOuter> for Product<TOuter, TInner> {
+        open spec fn spec_to_outer(self) -> TOuter { self.outer }
         fn to_inner(other: TOuter) -> Self {
             Product::new(other, TInner::minimum())
         }

@@ -46,13 +46,14 @@ pub open spec fn table_dominates<S: PartialOrder>(tbl: OutTable<S>, l: Location,
         && 0 <= k < tbl[i].1.spec_entries()[j].1@.len() && (#[trigger] tbl[i].1.spec_entries()[j].1@[k]).spec_less_equal(&s)
 }
 
-/// Completeness: every path from an internal location (a child's port) to output `o` has its
-/// summary dominated by a summary listed for `(location, o)`.
+/// Completeness: every path from a location that is not a scope output (a child's port, or
+/// [D7] a scope input) to output `o` has its summary dominated by a summary listed for
+/// `(location, o)`.
 pub open spec fn table_complete<T: Timestamp>(b: Builder<T>, tbl: OutTable<T::Summary>) -> bool {
     let g = builder_dataflow(b);
     let shape = builder_shape(b);
     forall|l: Location, o: int, s: T::Summary| #![trigger is_path_sum(g, loc_index(shape, l), loc_index(shape, output_loc(o)), s)]
-        Tracker::<T>::loc_ok(shape, l) && l.node >= 1 && 0 <= o < shape[0].0
+        Tracker::<T>::loc_ok(shape, l) && (l.node >= 1 || (l.port is Source)) && 0 <= o < shape[0].0
         && is_path_sum(g, loc_index(shape, l), loc_index(shape, output_loc(o)), s)
         ==> table_dominates(tbl, l, o, s)
 }
@@ -259,11 +260,12 @@ pub open spec fn closure_ok<T: Timestamp>(b: Builder<T>, dom: spec_fn(Location, 
     &&& node0_blank(b)
 }
 
-/// Under `closure_ok`, every path from an internal location to an output has its summary dominated.
+/// Under `closure_ok`, every path from a location that is not a scope output to an output has its
+/// summary dominated.
 pub proof fn lemma_complete_from_closure<T: Timestamp>(b: Builder<T>, dom: spec_fn(Location, int, T::Summary) -> bool, l: Location, o: int, xs: Seq<Edge<T::Summary>>)
     requires
         laws_hold::<T>(), shape_bounds(b), edges_ok(b), b.wf(), closure_ok(b, dom),
-        Tracker::<T>::loc_ok(builder_shape(b), l), l.node >= 1, 0 <= o < builder_shape(b)[0].0,
+        Tracker::<T>::loc_ok(builder_shape(b), l), l.node >= 1 || (l.port is Source), 0 <= o < builder_shape(b)[0].0,
         path(builder_dataflow(b), loc_index(builder_shape(b), l), loc_index(builder_shape(b), output_loc(o)), xs),
     ensures dom(l, o, path_sum(builder_dataflow(b), xs)),
     decreases xs.len(),
@@ -330,6 +332,8 @@ pub proof fn lemma_complete_from_closure<T: Timestamp>(b: Builder<T>, dom: spec_
             (Port::Target(p), Port::Source(q)) => {
                 let n = l.node as int;
                 assert(l2.node == l.node);
+                // [D7] a target here is a child's (node 0's targets are the outputs, and node 0 is blank)
+                assert(n >= 1);
                 lemma_complete_from_closure(b, dom, l2, o, rest);
                 let src = Location { node: n as usize, port: Port::Source(q as usize) };
                 let tgt = Location { node: n as usize, port: Port::Target(p as usize) };
@@ -1153,7 +1157,7 @@ pub proof fn lemma_table_complete_from_rows<T: Timestamp>(b: Builder<T>, acc: Ac
     let g = builder_dataflow(b);
     let shape = builder_shape(b);
     assert forall|l: Location, o: int, s: T::Summary| #![trigger is_path_sum(g, loc_index(shape, l), loc_index(shape, output_loc(o)), s)]
-        Tracker::<T>::loc_ok(shape, l) && l.node >= 1 && 0 <= o < shape[0].0 && is_path_sum(g, loc_index(shape, l), loc_index(shape, output_loc(o)), s)
+        Tracker::<T>::loc_ok(shape, l) && (l.node >= 1 || (l.port is Source)) && 0 <= o < shape[0].0 && is_path_sum(g, loc_index(shape, l), loc_index(shape, output_loc(o)), s)
         implies table_dominates(tbl, l, o, s) by {
         let xs = choose|xs: Seq<Edge<T::Summary>>| #[trigger] path(g, loc_index(shape, l), loc_index(shape, output_loc(o)), xs) && s == path_sum(g, xs);
         lemma_complete_from_closure(b, dom_of_acc(acc), l, o, xs);

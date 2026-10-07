@@ -108,6 +108,7 @@ use crate::ports::timely::refine::{structural, distinct_entries, distinct_target
     lemma_pconfig_shape_ok, lemma_image_single_zmset};
 use crate::ports::timely::alpha::{lemma_key_laws_target, lemma_key_laws_source, lemma_key_laws_pair, lemma_key_laws_location};
 use crate::ports::timely::refine::{pushes_since, tag_loc, lemma_pushes_run, lemma_pushes_since_refl, lemma_pushes_since_trans, lemma_pushes_since_same};
+use crate::ports::timely::outview::{outs_since, oc_cnt, oc_cnt_v, oc_exact_v, lemma_out_entry_step, ent_cnt, loc_entries, same_tables, lemma_ent_cnt_add, lemma_ent_cnt_empty, lemma_ent_cnt_take_step, lemma_ent_cnt_take_all, lemma_ent_cnt_take0, lemma_outs_since_trans, lemma_outs_since_same, lemma_outs_since_run, lemma_outs_since_same_pts, lemma_propagate_all_pts};
 use crate::ports::timely::alpha::{builder_shape, builder_dataflow, lemma_index_loc_inverse};
 use crate::ports::timely::outputs::{builder_pre, shape_bounds, edges_ok, table_sound, output_loc, sum_ok, loc_part, todo_locs, props_locs, todo_ok, props_ok, acc_ok, rows_ok, rev_ok, lemma_builder_dataflow_wf, lemma_internal_in_graph, lemma_edge_in_graph, lemma_is_path_sum_step, lemma_conn_summaries_mem, lemma_acc_ok_add, lemma_acc_ok_perm, lemma_table_sound_from_rows, lemma_order_po_summary, lemma_props_perm};
 use crate::ports::timely::alpha::conn_summaries;
@@ -1306,6 +1307,40 @@ impl<T: Timestamp> Tracker<T> {
         self.worklist@
     }
 
+    /// [D7] The scope-output tables at a target / a source: `(output, summary)` pairs
+    /// (`summarize_outputs`'s rows, flattened by `allocate_from`).
+    pub closed spec fn spec_tsum_entries(&self, n: int, p: int) -> Seq<(usize, T::Summary)> {
+        self.target_summaries.spec_entries(n, p)
+    }
+    pub closed spec fn spec_ssum_entries(&self, n: int, p: int) -> Seq<(usize, T::Summary)> {
+        self.source_summaries.spec_entries(n, p)
+    }
+    /// [D7] An output's pending batch (`output_changes[o]`), and whether every output batch's
+    /// accumulation stayed exact.
+    pub closed spec fn spec_out_batch(&self, o: int) -> Seq<(T, i64)> {
+        self.output_changes@[o]@
+    }
+    pub closed spec fn spec_out_exact(&self) -> bool {
+        forall|o: int| 0 <= o < self.output_changes@.len() ==> (#[trigger] self.output_changes@[o]).exact()
+    }
+    pub closed spec fn spec_out_exact_at(&self, o: int) -> bool {
+        self.output_changes@[o].exact()
+    }
+    /// [D7] The output batches and the tables themselves (for frames).
+    pub closed spec fn spec_out_all(&self) -> Seq<crate::ports::timely::progress::ChangeBatch<T>> { self.output_changes@ }
+    pub closed spec fn spec_tsums(&self) -> Vecs<Vecs<Vec<(usize, T::Summary)>>> { self.target_summaries }
+    pub closed spec fn spec_ssums(&self) -> Vecs<Vecs<Vec<(usize, T::Summary)>>> { self.source_summaries }
+    /// [D7] `spec_out_exact` is the conjunction of the per-output flags.
+    pub proof fn lemma_out_exact_at(&self)
+        ensures self.spec_out_exact() <==> forall|o: int| 0 <= o < self.spec_outputs() ==> #[trigger] self.spec_out_exact_at(o),
+    {
+        if forall|o: int| 0 <= o < self.spec_outputs() ==> #[trigger] self.spec_out_exact_at(o) {
+            assert forall|o: int| 0 <= o < self.output_changes@.len() implies (#[trigger] self.output_changes@[o]).exact() by {
+                assert(self.spec_out_exact_at(o));
+            }
+        }
+    }
+
     /// [D3] An operator's internal connectivity from input `p`: `(output, summary)` pairs.
     pub open spec fn spec_node_entries(&self, n: int, p: int) -> Seq<(usize, T::Summary)> {
         self.spec_nodes().spec_entries(n, p)
@@ -1353,6 +1388,18 @@ impl<T: Timestamp> Tracker<T> {
         &&& pconfig_of(a) == pconfig_of(b)
         &&& a.shape() == b.shape() && a.spec_nodes() == b.spec_nodes() && a.spec_edges() == b.spec_edges()
         &&& a.spec_trace() == b.spec_trace() && a.spec_exact() == b.spec_exact() && a.spec_guarded() == b.spec_guarded()
+        // [D7] the output side: the pending output batches and the scope-output tables
+        &&& a.spec_out_all() == b.spec_out_all() && a.spec_tsums() == b.spec_tsums() && a.spec_ssums() == b.spec_ssums()
+    }
+
+    /// [D7] The same view has the same output side, entry by entry.
+    pub proof fn lemma_same_view_out(a: Self, b: Self)
+        requires Self::same_view(a, b),
+        ensures
+            same_tables(a, b), b.spec_outputs() == a.spec_outputs(), b.spec_out_exact() == a.spec_out_exact(),
+            forall|o: int| #[trigger] b.spec_out_batch(o) == a.spec_out_batch(o),
+            forall|o: int| #[trigger] b.spec_out_exact_at(o) == a.spec_out_exact_at(o),
+    {
     }
 
     pub proof fn lemma_same_view_refines(a: Self, b: Self)
@@ -1384,6 +1431,7 @@ impl<T: Timestamp> Tracker<T> {
             a.spec_per_operator() == b.spec_per_operator(), a.spec_worklist() == b.spec_worklist(),
             a.spec_nodes() == b.spec_nodes(), a.spec_edges() == b.spec_edges(),
             a.spec_trace() == b.spec_trace(), a.spec_exact() == b.spec_exact(), a.spec_guarded() == b.spec_guarded(),
+            a.spec_out_all() == b.spec_out_all(), a.spec_tsums() == b.spec_tsums(), a.spec_ssums() == b.spec_ssums(),
         ensures Self::same_view(a, b), a.refines() ==> b.refines(),
     {
         Self::lemma_batches_only(a, b);
@@ -1395,10 +1443,26 @@ impl<T: Timestamp> Tracker<T> {
             a.per_operator@ == b.per_operator@, a.worklist@ == b.worklist@,
             a.nodes == b.nodes, a.edges == b.edges,
             a.trace == b.trace, a.exact == b.exact, a.guarded == b.guarded,
+            a.output_changes@ == b.output_changes@, a.target_summaries == b.target_summaries, a.source_summaries == b.source_summaries,
         ensures Self::same_view(a, b), a.refines() ==> b.refines(),
     {
         Self::lemma_pconfig_frame(a, b);
         if a.refines() { Self::lemma_same_view_refines(a, b); }
+    }
+
+    /// [D7] A method that touched only an output batch (`drain_output_at`) keeps the view and the
+    /// refinement; the output side is the caller's to account.
+    pub proof fn lemma_out_only(a: Self, b: Self)
+        requires
+            a.spec_per_operator() == b.spec_per_operator(), a.spec_worklist() == b.spec_worklist(),
+            a.spec_nodes() == b.spec_nodes(), a.spec_edges() == b.spec_edges(),
+            a.spec_trace() == b.spec_trace(), a.spec_exact() == b.spec_exact(), a.spec_guarded() == b.spec_guarded(),
+        ensures pconfig_of(a) == pconfig_of(b), a.shape() == b.shape(), dataflow_of(a) == dataflow_of(b), a.refines() ==> b.refines(),
+    {
+        Self::lemma_pconfig_frame(a, b);
+        assert(a.shape() == b.shape());
+        assert(dataflow_of(a) == dataflow_of(b));
+        if structural(a) { Self::lemma_structural_frame(a, b); }
     }
 
     /// [D3] The view depends on the per-operator state and the worklist's counts only.
@@ -1845,6 +1909,9 @@ impl<T:Timestamp> Tracker<T> {
             // [D4] the output coupling: the pushed changes grew by the implications' frontier changes
             self.pushed_exact() ==> old(self).pushed_exact(),
             laws_hold::<T>() && self.spec_exact() && self.pushed_exact() ==> pushes_since(*old(self), *self),
+            // [D7] the output side: each output's batch grew by the change of the output view
+            same_tables(*old(self), *self), self.spec_out_exact() ==> old(self).spec_out_exact(),
+            laws_hold::<T>() && self.spec_exact() && self.spec_out_exact() ==> outs_since(*old(self), *self),
     {
         // [port, D2] The logging branch of the original, verbatim inside a trusted helper
         // (G7: logging is outside the proof).
@@ -1883,7 +1950,48 @@ impl<T:Timestamp> Tracker<T> {
                 lemma_pushes_since_same(*old(self), *old(self), s2);
                 lemma_pushes_since_trans(*old(self), s2, *self);
             }
+            // [D7] the drains moved the output side in step; the worklist moved no pointstamp
+            if laws_hold::<T>() && self.spec_exact() && self.spec_out_exact() {
+                assert(spec_propagate_all(dataflow_of(s2), pconfig_of(s2), pconfig_of(*self)));
+                lemma_propagate_all_pts(dataflow_of(s2), pconfig_of(s2), pconfig_of(*self));
+                lemma_outs_since_same_pts(s2, *self);
+                lemma_outs_since_trans(*old(self), s1, s2);
+                lemma_outs_since_trans(*old(self), s2, *self);
+            }
         }
+    }
+
+    /// [D7] A drain's run closed: its frontier changes `chs` at `location` moved the pointstamps
+    /// there, the output batches grew by their images, so the output side moved in step.
+    proof fn lemma_out_run_close(t0: Self, t_end: Self, s: Self, location: Location, chs: Seq<(T, i64)>, es: Seq<(usize, T::Summary)>)
+        requires
+            laws_hold::<T>(), structural(t0), Self::loc_ok(t0.shape(), location),
+            t_end.shape() == t0.shape(), t_end.output_changes@.len() == t0.output_changes@.len(),
+            s.per_operator == t_end.per_operator, s.output_changes == t_end.output_changes,
+            t_end.target_summaries == t0.target_summaries, t_end.source_summaries == t0.source_summaries,
+            s.target_summaries == t0.target_summaries, s.source_summaries == t0.source_summaries,
+            es == loc_entries(t0, location),
+            forall|l: Location| Self::loc_ok(t0.shape(), l) && l != location ==> #[trigger] glob_at(t_end, l) == glob_at(t0, l),
+            zmset_of(chs) == frontier_changes(po_of::<T>(), glob_at(t_end, location), glob_at(t0, location)),
+            forall|o: int, u: T| 0 <= o < t_end.output_changes@.len() ==>
+                #[trigger] oc_cnt_v(t_end.output_changes@, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs), u),
+        ensures outs_since(t0, s),
+    {
+        let po = po_of::<T>();
+        let fm1 = crate::protocol::Timely::propagate::frontier_mset(po, glob_at(t_end, location));
+        let fm0 = crate::protocol::Timely::propagate::frontier_mset(po, glob_at(t0, location));
+        crate::protocol::Timely::zmset::lemma_from_counts_wf(crate::protocol::Timely::order::frontier(po, glob_at(t_end, location)), |t: T| 1int);
+        crate::ports::timely::refine::lemma_add_sub_round(fm1, fm0);
+        assert(fm0.add(zmset_of(chs)) == fm1);
+        assert forall|o: int, u: T| 0 <= o < t0.spec_outputs() implies
+            #[trigger] oc_cnt(t_end, o, u) == oc_cnt(t0, o, u) + ent_cnt::<T>(loc_entries(t0, location), o, zmset_of(chs), u) by {
+            assert(oc_cnt_v(t_end.output_changes@, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs), u));
+        }
+        lemma_outs_since_run(t0, t_end, location, zmset_of(chs));
+        assert forall|l: Location| #[trigger] glob_at(s, l) == glob_at(t_end, l) by {}
+        assert forall|o: int| 0 <= o < t_end.spec_outputs() implies #[trigger] s.spec_out_batch(o) == t_end.spec_out_batch(o) by {}
+        lemma_outs_since_same(t_end, s);
+        lemma_outs_since_trans(t0, t_end, s);
     }
 
     /// Step 1 of `propagate_all`: drain the pending target changes into the per-port pointstamps,
@@ -1914,6 +2022,9 @@ impl<T:Timestamp> Tracker<T> {
                 == cm_all(dataflow_of(*old(self)), pconfig_of(*old(self)), image(reloc_target::<T>(old(self).shape()), zmset_of(old(self).spec_target_changes()))),
             // [D4] the pushed changes are untouched
             self.spec_pushed() == old(self).spec_pushed(), self.pushed_exact() == old(self).pushed_exact(),
+            // [D7] the output side: each output's batch grew by the change of the output view
+            same_tables(*old(self), *self), self.spec_out_exact() ==> old(self).spec_out_exact(),
+            laws_hold::<T>() && self.spec_exact() && self.spec_out_exact() ==> outs_since(*old(self), *self),
     {
         let ghost shape = Self::shape_of(self.per_operator@);
         let ghost lh = laws_hold::<T>();
@@ -1953,6 +2064,10 @@ impl<T:Timestamp> Tracker<T> {
                 lemma_cm_all_empty(g, c_old);
             }
         }
+        proof {
+            // [D7] nothing on the output side moved yet
+            lemma_outs_since_same(*old(self), *self);
+        }
         {
             let items = self.target_changes.unstable_internal_updates();
             let mut start: usize = 0;
@@ -1973,6 +2088,10 @@ impl<T:Timestamp> Tracker<T> {
                     g == dataflow_of(*old(self)), c_old == pconfig_of(*old(self)), f == reloc_target::<T>(shape),
                     start <= items@.len(),
                     self.exact@ ==> still0,
+                    // [D7] the output side so far
+                    self.target_summaries == old(self).target_summaries, self.source_summaries == old(self).source_summaries,
+                    self.spec_out_exact() ==> old(self).spec_out_exact(),
+                    lh && self.exact@ && self.spec_out_exact() ==> outs_since(*old(self), *self),
                     // [D3] the processed prefix is applied: the tracker's view is `cm_all` of it
                     lh && self.exact@ ==> pconfig_of(*self) == cm_all(g, c_old, image(f, zmset_of(items@.take(start as int)))),
                 decreases items@.len() - start,
@@ -2006,9 +2125,17 @@ impl<T:Timestamp> Tracker<T> {
                 let changes = operator.pointstamps.update_iter(target_updates);
                 let ghost chs = vstd::std_specs::iter::IteratorSpec::remaining(&changes);
                 let ghost w1 = self.worklist@;
+                let ghost es = self.target_summaries.spec_entries(target.node as int, target.port as int);
                 proof {
                     assert forall|l2: Location, u: T| #[trigger] cm_contrib(location, chs.take(0), l2, u) == 0 by {
                         assert(chs.take(0) =~= Seq::<(T, i64)>::empty());
+                    }
+                    // [D7] the output batches are as at the run's start
+                    assert(chs.take(0) =~= Seq::<(T, i64)>::empty());
+                    crate::ports::timely::refine::lemma_zmset_of_empty::<T>();
+                    assert forall|o: int, u: T| 0 <= o < self.output_changes@.len() implies
+                        #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs.take(0)), u) by {
+                        lemma_ent_cnt_empty::<T>(es, o, u);
                     }
                 }
                 for ch in it: changes
@@ -2018,11 +2145,17 @@ impl<T:Timestamp> Tracker<T> {
                         Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                         Self::target_ok(shape, target),
                         location == (Location { node: target.node, port: Port::Target(target.port) }),
-                        self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded, self.exact == t0.exact,
+                        self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded, self.exact@ ==> t0.exact@,
                         lh == laws_hold::<T>(),
                         it.seq() == chs, it.index() <= chs.len(),
                         forall|l2: Location, u: T| #[trigger] wl_count(self.worklist@, l2, u)
                             == wl_count(w1, l2, u) + cm_contrib(location, chs.take(it.index()), l2, u),
+                        // [D7] the output batches grew by the images of the changes so far
+                        self.target_summaries == t0.target_summaries, self.source_summaries == t0.source_summaries,
+                        es == self.target_summaries.spec_entries(target.node as int, target.port as int),
+                        oc_exact_v(self.output_changes@) ==> oc_exact_v(t0.output_changes@),
+                        lh && self.exact@ && oc_exact_v(self.output_changes@) ==> forall|o: int, u: T| 0 <= o < self.output_changes@.len() ==>
+                            #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs.take(it.index())), u),
                 {
                     let (time, diff) = ch;
                     let ghost j = it.index();
@@ -2032,6 +2165,14 @@ impl<T:Timestamp> Tracker<T> {
                     // [port, D2, T3] `for entry in <slice>.iter()` as an index loop (the same elements, in order):
                     // the verifier relates each element to the list's specification by its index.
                     let summaries = self.target_summaries.get2(target.node, target.port);
+                    let ghost ocj = self.output_changes@;
+                    let ghost exj = self.exact@;
+                    proof {
+                        assert forall|o: int, u: T| 0 <= o < self.output_changes@.len() implies
+                            #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(ocj, o, u) + ent_cnt::<T>(summaries@.take(0), o, ZMset::<T>::single(time, diff as int), u) by {
+                            lemma_ent_cnt_take0::<T>(summaries@, o, ZMset::<T>::single(time, diff as int), u);
+                        }
+                    }
                     for k in 0..summaries.len()
                         invariant
                             self.pushed_changes == old(self).pushed_changes,
@@ -2039,12 +2180,50 @@ impl<T:Timestamp> Tracker<T> {
                             Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                             Self::target_ok(shape, target),
                             summaries@ == self.target_summaries.spec_entries(target.node as int, target.port as int),
+                            // [D7] the batches grew by this change's images under the entries so far
+                            self.exact@ ==> exj, oc_exact_v(self.output_changes@) ==> oc_exact_v(ocj),
+                            self.output_changes@.len() == ocj.len(),
+                            lh == laws_hold::<T>(),
+                            lh && self.exact@ && oc_exact_v(self.output_changes@) ==> forall|o: int, u: T| 0 <= o < self.output_changes@.len() ==>
+                                #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(ocj, o, u) + ent_cnt::<T>(summaries@.take(k as int), o, ZMset::<T>::single(time, diff as int), u),
                     {
                         let entry = &summaries[k];
                         let output = entry.0;
                         let summary = &entry.1;
+                        let ghost ock = self.output_changes@;
                         if let Some(out_time) = summary.results_in(&time) {
                             self.output_changes[output].update(out_time, diff);
+                            proof {
+                                // the batches' exactness is sticky
+                                if oc_exact_v(self.output_changes@) {
+                                    assert forall|o: int| 0 <= o < ock.len() implies (#[trigger] ock[o]).exact() by {
+                                        assert(self.output_changes@[o].exact());
+                                        if o != output as int { assert(self.output_changes@[o] == ock[o]); }
+                                    }
+                                }
+                                if lh && self.exact@ {
+                                    reveal(laws_hold);
+                                    lemma_out_entry_step::<T>(ocj, ock, self.output_changes@, summaries@, k as int, time, diff, out_time);
+                                }
+                            }
+                        } else {
+                            // [D7] a summary without headroom (G3): the output image is dropped, exactness lost
+                            self.exact = Ghost(false);
+                        }
+                    }
+                    proof {
+                        // [D7] the run's prefix grew by this change
+                        if lh && self.exact@ && oc_exact_v(self.output_changes@) {
+                            assert(j < chs.len());
+                            assert(ch == chs[j]);
+                            assert(chs.take(j + 1) =~= chs.take(j).push(ch));
+                            crate::ports::timely::alpha::lemma_zmset_of_push(chs.take(j), ch);
+                            assert forall|o: int, u: T| 0 <= o < self.output_changes@.len() implies
+                                #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs.take(j + 1)), u) by {
+                                lemma_ent_cnt_take_all::<T>(summaries@, o, ZMset::<T>::single(time, diff as int), u);
+                                assert(oc_cnt_v(ocj, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs.take(j)), u));
+                                lemma_ent_cnt_add::<T>(es, o, zmset_of(chs.take(j)), ZMset::<T>::single(time, diff as int), u);
+                            }
                         }
                     }
                     let pushed = Reverse((time, Location::from(target), diff));
@@ -2060,6 +2239,7 @@ impl<T:Timestamp> Tracker<T> {
                         }
                     }
                 }
+                let ghost t_end = *self;
                 proof {
                     assert(chs.take(chs.len() as int) =~= chs);
                     Self::lemma_one_port_changed(t0, *self, location);
@@ -2116,6 +2296,26 @@ impl<T:Timestamp> Tracker<T> {
                         lemma_image_add_zmset(f, zmset_of(items@.take(start as int)), zmset_of(sub));
                         assert(pconfig_of(*self) == cm_all(g, c_old, image(f, zmset_of(items@.take(end as int)))));
                     }
+                    // [D7] the run moved the output side by the images of its frontier changes
+                    if self.spec_out_exact() {
+                        assert(oc_exact_v(self.output_changes@));
+                        assert(oc_exact_v(t0.output_changes@));
+                        assert(t0.spec_out_exact());
+                    }
+                    if lh && self.exact@ && self.spec_out_exact() {
+                        let pts = t_end.spec_port(location).pointstamps;
+                        let pts0 = t0.spec_port(location).pointstamps;
+                        assert(pts.updates_exact() && pts.changes_exact());
+                        assert(zmset_of(chs) == zmset_of(pts0.spec_changes()).add(frontier_changes(po_of::<T>(), zmset_of(pts.spec_updates()), zmset_of(pts0.spec_updates()))));
+                        assert(pts0.spec_changes() =~= Seq::<(T, i64)>::empty());
+                        crate::ports::timely::refine::lemma_zmset_of_empty::<T>();
+                        lemma_sub_wf(crate::protocol::Timely::propagate::frontier_mset(po_of::<T>(), zmset_of(pts.spec_updates())), crate::protocol::Timely::propagate::frontier_mset(po_of::<T>(), zmset_of(pts0.spec_updates())));
+                        lemma_add_empty(frontier_changes(po_of::<T>(), zmset_of(pts.spec_updates()), zmset_of(pts0.spec_updates())));
+                        lemma_add_comm(ZMset::<T>::empty(), frontier_changes(po_of::<T>(), zmset_of(pts.spec_updates()), zmset_of(pts0.spec_updates())));
+                        Self::lemma_port_frame_pts(t0, t_end, location);
+                        Self::lemma_out_run_close(t0, t_end, *self, location, chs, es);
+                        lemma_outs_since_trans(*old(self), t0, *self);
+                    }
                 }
                 start = end;
             }
@@ -2132,7 +2332,13 @@ impl<T:Timestamp> Tracker<T> {
         }
         let ghost t3 = *self;
         self.target_changes.clear();
-        proof { Self::lemma_batches_only(t3, *self); }
+        proof {
+            Self::lemma_batches_only(t3, *self);
+            lemma_outs_since_same(t3, *self);
+            if lh && self.exact@ && self.spec_out_exact() {
+                lemma_outs_since_trans(*old(self), t3, *self);
+            }
+        }
     }
 
     /// Step 2 of `propagate_all`: drain the pending source changes into the per-port pointstamps,
@@ -2163,6 +2369,9 @@ impl<T:Timestamp> Tracker<T> {
                 == cm_all(dataflow_of(*old(self)), pconfig_of(*old(self)), image(reloc_source::<T>(old(self).shape()), zmset_of(old(self).spec_source_changes()))),
             // [D4] the pushed changes are untouched
             self.spec_pushed() == old(self).spec_pushed(), self.pushed_exact() == old(self).pushed_exact(),
+            // [D7] the output side: each output's batch grew by the change of the output view
+            same_tables(*old(self), *self), self.spec_out_exact() ==> old(self).spec_out_exact(),
+            laws_hold::<T>() && self.spec_exact() && self.spec_out_exact() ==> outs_since(*old(self), *self),
     {
         let ghost shape = Self::shape_of(self.per_operator@);
         let ghost lh = laws_hold::<T>();
@@ -2202,6 +2411,10 @@ impl<T:Timestamp> Tracker<T> {
                 lemma_cm_all_empty(g, c_old);
             }
         }
+        proof {
+            // [D7] nothing on the output side moved yet
+            lemma_outs_since_same(*old(self), *self);
+        }
         {
             let items = self.source_changes.unstable_internal_updates();
             let mut start: usize = 0;
@@ -2222,6 +2435,10 @@ impl<T:Timestamp> Tracker<T> {
                     g == dataflow_of(*old(self)), c_old == pconfig_of(*old(self)), f == reloc_source::<T>(shape),
                     start <= items@.len(),
                     self.exact@ ==> still0,
+                    // [D7] the output side so far
+                    self.target_summaries == old(self).target_summaries, self.source_summaries == old(self).source_summaries,
+                    self.spec_out_exact() ==> old(self).spec_out_exact(),
+                    lh && self.exact@ && self.spec_out_exact() ==> outs_since(*old(self), *self),
                     // [D3] the processed prefix is applied: the tracker's view is `cm_all` of it
                     lh && self.exact@ ==> pconfig_of(*self) == cm_all(g, c_old, image(f, zmset_of(items@.take(start as int)))),
                 decreases items@.len() - start,
@@ -2252,9 +2469,17 @@ impl<T:Timestamp> Tracker<T> {
                 let changes = op_source.pointstamps.update_iter(source_updates);
                 let ghost chs = vstd::std_specs::iter::IteratorSpec::remaining(&changes);
                 let ghost w1 = self.worklist@;
+                let ghost es = self.source_summaries.spec_entries(source.node as int, source.port as int);
                 proof {
                     assert forall|l2: Location, u: T| #[trigger] cm_contrib(location, chs.take(0), l2, u) == 0 by {
                         assert(chs.take(0) =~= Seq::<(T, i64)>::empty());
+                    }
+                    // [D7] the output batches are as at the run's start
+                    assert(chs.take(0) =~= Seq::<(T, i64)>::empty());
+                    crate::ports::timely::refine::lemma_zmset_of_empty::<T>();
+                    assert forall|o: int, u: T| 0 <= o < self.output_changes@.len() implies
+                        #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs.take(0)), u) by {
+                        lemma_ent_cnt_empty::<T>(es, o, u);
                     }
                 }
                 for ch in it: changes
@@ -2264,11 +2489,17 @@ impl<T:Timestamp> Tracker<T> {
                         Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                         Self::source_ok(shape, source),
                         location == (Location { node: source.node, port: Port::Source(source.port) }),
-                        self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded, self.exact == t0.exact,
+                        self.nodes == t0.nodes, self.edges == t0.edges, self.trace == t0.trace, self.guarded == t0.guarded, self.exact@ ==> t0.exact@,
                         lh == laws_hold::<T>(),
                         it.seq() == chs, it.index() <= chs.len(),
                         forall|l2: Location, u: T| #[trigger] wl_count(self.worklist@, l2, u)
                             == wl_count(w1, l2, u) + cm_contrib(location, chs.take(it.index()), l2, u),
+                        // [D7] the output batches grew by the images of the changes so far
+                        self.target_summaries == t0.target_summaries, self.source_summaries == t0.source_summaries,
+                        es == self.source_summaries.spec_entries(source.node as int, source.port as int),
+                        oc_exact_v(self.output_changes@) ==> oc_exact_v(t0.output_changes@),
+                        lh && self.exact@ && oc_exact_v(self.output_changes@) ==> forall|o: int, u: T| 0 <= o < self.output_changes@.len() ==>
+                            #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs.take(it.index())), u),
                 {
                     let (time, diff) = ch;
                     let ghost j = it.index();
@@ -2278,6 +2509,14 @@ impl<T:Timestamp> Tracker<T> {
                     // [port, D2, T3] `for entry in <slice>.iter()` as an index loop (the same elements, in order):
                     // the verifier relates each element to the list's specification by its index.
                     let summaries = self.source_summaries.get2(source.node, source.port);
+                    let ghost ocj = self.output_changes@;
+                    let ghost exj = self.exact@;
+                    proof {
+                        assert forall|o: int, u: T| 0 <= o < self.output_changes@.len() implies
+                            #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(ocj, o, u) + ent_cnt::<T>(summaries@.take(0), o, ZMset::<T>::single(time, diff as int), u) by {
+                            lemma_ent_cnt_take0::<T>(summaries@, o, ZMset::<T>::single(time, diff as int), u);
+                        }
+                    }
                     for k in 0..summaries.len()
                         invariant
                             self.pushed_changes == old(self).pushed_changes,
@@ -2285,12 +2524,50 @@ impl<T:Timestamp> Tracker<T> {
                             Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                             Self::source_ok(shape, source),
                             summaries@ == self.source_summaries.spec_entries(source.node as int, source.port as int),
+                            // [D7] the batches grew by this change's images under the entries so far
+                            self.exact@ ==> exj, oc_exact_v(self.output_changes@) ==> oc_exact_v(ocj),
+                            self.output_changes@.len() == ocj.len(),
+                            lh == laws_hold::<T>(),
+                            lh && self.exact@ && oc_exact_v(self.output_changes@) ==> forall|o: int, u: T| 0 <= o < self.output_changes@.len() ==>
+                                #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(ocj, o, u) + ent_cnt::<T>(summaries@.take(k as int), o, ZMset::<T>::single(time, diff as int), u),
                     {
                         let entry = &summaries[k];
                         let output = entry.0;
                         let summary = &entry.1;
+                        let ghost ock = self.output_changes@;
                         if let Some(out_time) = summary.results_in(&time) {
                             self.output_changes[output].update(out_time, diff);
+                            proof {
+                                // the batches' exactness is sticky
+                                if oc_exact_v(self.output_changes@) {
+                                    assert forall|o: int| 0 <= o < ock.len() implies (#[trigger] ock[o]).exact() by {
+                                        assert(self.output_changes@[o].exact());
+                                        if o != output as int { assert(self.output_changes@[o] == ock[o]); }
+                                    }
+                                }
+                                if lh && self.exact@ {
+                                    reveal(laws_hold);
+                                    lemma_out_entry_step::<T>(ocj, ock, self.output_changes@, summaries@, k as int, time, diff, out_time);
+                                }
+                            }
+                        } else {
+                            // [D7] a summary without headroom (G3): the output image is dropped, exactness lost
+                            self.exact = Ghost(false);
+                        }
+                    }
+                    proof {
+                        // [D7] the run's prefix grew by this change
+                        if lh && self.exact@ && oc_exact_v(self.output_changes@) {
+                            assert(j < chs.len());
+                            assert(ch == chs[j]);
+                            assert(chs.take(j + 1) =~= chs.take(j).push(ch));
+                            crate::ports::timely::alpha::lemma_zmset_of_push(chs.take(j), ch);
+                            assert forall|o: int, u: T| 0 <= o < self.output_changes@.len() implies
+                                #[trigger] oc_cnt_v(self.output_changes@, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs.take(j + 1)), u) by {
+                                lemma_ent_cnt_take_all::<T>(summaries@, o, ZMset::<T>::single(time, diff as int), u);
+                                assert(oc_cnt_v(ocj, o, u) == oc_cnt_v(t0.output_changes@, o, u) + ent_cnt::<T>(es, o, zmset_of(chs.take(j)), u));
+                                lemma_ent_cnt_add::<T>(es, o, zmset_of(chs.take(j)), ZMset::<T>::single(time, diff as int), u);
+                            }
                         }
                     }
                     let pushed = Reverse((time, Location::from(source), diff));
@@ -2306,6 +2583,7 @@ impl<T:Timestamp> Tracker<T> {
                         }
                     }
                 }
+                let ghost t_end = *self;
                 proof {
                     assert(chs.take(chs.len() as int) =~= chs);
                     Self::lemma_one_port_changed(t0, *self, location);
@@ -2362,6 +2640,26 @@ impl<T:Timestamp> Tracker<T> {
                         lemma_image_add_zmset(f, zmset_of(items@.take(start as int)), zmset_of(sub));
                         assert(pconfig_of(*self) == cm_all(g, c_old, image(f, zmset_of(items@.take(end as int)))));
                     }
+                    // [D7] the run moved the output side by the images of its frontier changes
+                    if self.spec_out_exact() {
+                        assert(oc_exact_v(self.output_changes@));
+                        assert(oc_exact_v(t0.output_changes@));
+                        assert(t0.spec_out_exact());
+                    }
+                    if lh && self.exact@ && self.spec_out_exact() {
+                        let pts = t_end.spec_port(location).pointstamps;
+                        let pts0 = t0.spec_port(location).pointstamps;
+                        assert(pts.updates_exact() && pts.changes_exact());
+                        assert(zmset_of(chs) == zmset_of(pts0.spec_changes()).add(frontier_changes(po_of::<T>(), zmset_of(pts.spec_updates()), zmset_of(pts0.spec_updates()))));
+                        assert(pts0.spec_changes() =~= Seq::<(T, i64)>::empty());
+                        crate::ports::timely::refine::lemma_zmset_of_empty::<T>();
+                        lemma_sub_wf(crate::protocol::Timely::propagate::frontier_mset(po_of::<T>(), zmset_of(pts.spec_updates())), crate::protocol::Timely::propagate::frontier_mset(po_of::<T>(), zmset_of(pts0.spec_updates())));
+                        lemma_add_empty(frontier_changes(po_of::<T>(), zmset_of(pts.spec_updates()), zmset_of(pts0.spec_updates())));
+                        lemma_add_comm(ZMset::<T>::empty(), frontier_changes(po_of::<T>(), zmset_of(pts.spec_updates()), zmset_of(pts0.spec_updates())));
+                        Self::lemma_port_frame_pts(t0, t_end, location);
+                        Self::lemma_out_run_close(t0, t_end, *self, location, chs, es);
+                        lemma_outs_since_trans(*old(self), t0, *self);
+                    }
                 }
                 start = end;
             }
@@ -2378,7 +2676,13 @@ impl<T:Timestamp> Tracker<T> {
         }
         let ghost t3 = *self;
         self.source_changes.clear();
-        proof { Self::lemma_batches_only(t3, *self); }
+        proof {
+            Self::lemma_batches_only(t3, *self);
+            lemma_outs_since_same(t3, *self);
+            if lh && self.exact@ && self.spec_out_exact() {
+                lemma_outs_since_trans(*old(self), t3, *self);
+            }
+        }
     }
 
     /// Step 3 of `propagate_all`: drain the worklist, propagating implications along summaries
@@ -2405,6 +2709,9 @@ impl<T:Timestamp> Tracker<T> {
             // [D4] the output coupling: the pushed changes grew by the implications' frontier changes
             self.pushed_exact() ==> old(self).pushed_exact(),
             laws_hold::<T>() && self.spec_exact() && self.pushed_exact() ==> pushes_since(*old(self), *self),
+            // [D7] the output side is untouched (the pointstamps do not move: the spec's propagation)
+            same_tables(*old(self), *self), self.spec_out_exact() == old(self).spec_out_exact(),
+            forall|o: int| 0 <= o < self.spec_outputs() ==> #[trigger] self.spec_out_batch(o) == old(self).spec_out_batch(o),
     {
         let ghost shape = Self::shape_of(self.per_operator@);
         let ghost lh = laws_hold::<T>();
@@ -2415,6 +2722,7 @@ impl<T:Timestamp> Tracker<T> {
         loop
             invariant
                 self.output_changes@.len() == old(self).output_changes@.len(),
+                self.output_changes == old(self).output_changes, self.target_summaries == old(self).target_summaries, self.source_summaries == old(self).source_summaries,
                 self.wf(),
                 Self::shape_of(self.per_operator@) == shape,
                 self.nodes == old(self).nodes, self.edges == old(self).edges,
@@ -2468,6 +2776,7 @@ impl<T:Timestamp> Tracker<T> {
             loop
                 invariant
                     self.output_changes@.len() == old(self).output_changes@.len(),
+                self.output_changes == old(self).output_changes, self.target_summaries == old(self).target_summaries, self.source_summaries == old(self).source_summaries,
                     self.wf(),
                     Self::shape_of(self.per_operator@) == shape,
                     self.per_operator == t0.per_operator, self.nodes == t0.nodes, self.edges == t0.edges,
@@ -2556,6 +2865,7 @@ impl<T:Timestamp> Tracker<T> {
                         for ch in it: changes
                             invariant
                                 self.output_changes@.len() == old(self).output_changes@.len(),
+                self.output_changes == old(self).output_changes, self.target_summaries == old(self).target_summaries, self.source_summaries == old(self).source_summaries,
                                 Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                                 Self::loc_ok(shape, location),
                                 location.port == Port::Target(port_index),
@@ -2589,6 +2899,7 @@ impl<T:Timestamp> Tracker<T> {
                             for k in 0..entries.len()
                                 invariant
                                     self.output_changes@.len() == old(self).output_changes@.len(),
+                self.output_changes == old(self).output_changes, self.target_summaries == old(self).target_summaries, self.source_summaries == old(self).source_summaries,
                                     Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                                     Self::loc_ok(shape, location),
                                     location.port == Port::Target(port_index),
@@ -2724,6 +3035,7 @@ impl<T:Timestamp> Tracker<T> {
                         for ch in it: changes
                             invariant
                                 self.output_changes@.len() == old(self).output_changes@.len(),
+                self.output_changes == old(self).output_changes, self.target_summaries == old(self).target_summaries, self.source_summaries == old(self).source_summaries,
                                 Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                                 Self::loc_ok(shape, location),
                                 location.port == Port::Source(port_index),
@@ -2757,6 +3069,7 @@ impl<T:Timestamp> Tracker<T> {
                             for k in 0..targets.len()
                                 invariant
                                     self.output_changes@.len() == old(self).output_changes@.len(),
+                self.output_changes == old(self).output_changes, self.target_summaries == old(self).target_summaries, self.source_summaries == old(self).source_summaries,
                                     Self::frame_parts(shape, self.nodes, self.edges, self.target_summaries, self.source_summaries, self.output_changes, self.target_changes, self.source_changes, self.pushed_changes, self.worklist),
                                     Self::loc_ok(shape, location),
                                     location.port == Port::Source(port_index),
@@ -3041,6 +3354,14 @@ impl<T:Timestamp> Tracker<T> {
             self.spec_trace() == old(self).spec_trace(), self.spec_exact() == old(self).spec_exact(), self.spec_guarded() == old(self).spec_guarded(),
             self.spec_target_changes() == old(self).spec_target_changes(), self.spec_source_changes() == old(self).spec_source_changes(), self.pending_exact() == old(self).pending_exact(),
             self.spec_pushed() == old(self).spec_pushed(), self.pushed_exact() == old(self).pushed_exact(),
+            // [D7] the output's batch is handed out whole (its multiset, while exact) and left empty;
+            // the other batches and the tables are as they were
+            vstd::std_specs::iter::IteratorSpec::obeys_prophetic_iter_laws(&d),
+            self.spec_out_batch(output as int).len() == 0,
+            forall|o: int| 0 <= o < self.spec_outputs() && o != output as int ==> #[trigger] self.spec_out_batch(o) == old(self).spec_out_batch(o),
+            forall|o: int| 0 <= o < self.spec_outputs() ==> #[trigger] self.spec_out_exact_at(o) == old(self).spec_out_exact_at(o),
+            same_tables(*old(self), *self), self.spec_tsums() == old(self).spec_tsums(), self.spec_ssums() == old(self).spec_ssums(),
+            old(self).spec_out_exact_at(output as int) && key_laws::<T>() ==> zmset_of(vstd::std_specs::iter::IteratorSpec::remaining(&d)) == zmset_of(old(self).spec_out_batch(output as int)),
     {
         self.output_changes[output].drain()
     }

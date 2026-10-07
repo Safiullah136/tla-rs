@@ -339,10 +339,13 @@ mod refines {
     /// up due to coherence: we can't implement `Into` because it induces a from implementation
     /// we can't control.
     pub trait Refines<T: Timestamp> : Timestamp {
+        /// [D7] `to_outer` as a function, for contracts (the scope's output report).
+        spec fn spec_to_outer(self) -> T;
         /// Converts the outer timestamp to an inner timestamp.
         fn to_inner(other: T) -> Self;
         /// Converts the inner timestamp to an outer timestamp.
-        fn to_outer(self) -> T;
+        fn to_outer(self) -> (r: T)
+            ensures r == self.spec_to_outer();
         /// Summarizes an inner path summary as an outer path summary.
         ///
         /// It is crucial for correctness that the result of this summarization's `results_in`
@@ -353,6 +356,7 @@ mod refines {
 
     /// All types "refine" themselves,
     impl<T: Timestamp> Refines<T> for T {
+        open spec fn spec_to_outer(self) -> T { self }
         fn to_inner(other: T) -> T { other }
         fn to_outer(self) -> T { self }
         fn summarize(path: <T as Timestamp>::Summary) -> <T as Timestamp>::Summary { path }
@@ -363,19 +367,81 @@ mod refines {
     /// We have a macro here because a blanket implement would conflict with the "refines self"
     /// blanket implementation just above. Waiting on specialization to fix that, I guess.
     // [port, D2, T15] `()` → `Root` (above); [T3] `_` parameters named.
-    macro_rules! implement_refines_empty {
-        ($($index_type:ty,)*) => (
-            $(
-                impl Refines<super::Root> for $index_type {
-                    fn to_inner(_other: super::Root) -> $index_type { Default::default() }
-                    fn to_outer(self) -> super::Root { super::Root }
-                    fn summarize(_path: <$index_type as Timestamp>::Summary) -> super::Root { super::Root }
-                }
-            )*
-        )
+    // [port, D7, T25] `implement_refines_empty!` written out per type: a `macro_rules!` body cannot
+    // carry the trait's `spec fn` item (`spec_to_outer`), as for the integer timestamps (D3).
+    impl Refines<super::Root> for usize {
+        open spec fn spec_to_outer(self) -> super::Root { super::Root }
+        fn to_inner(_other: super::Root) -> usize { Default::default() }
+        fn to_outer(self) -> super::Root { super::Root }
+        fn summarize(_path: <usize as Timestamp>::Summary) -> super::Root { super::Root }
+    }
+    impl Refines<super::Root> for u128 {
+        open spec fn spec_to_outer(self) -> super::Root { super::Root }
+        fn to_inner(_other: super::Root) -> u128 { Default::default() }
+        fn to_outer(self) -> super::Root { super::Root }
+        fn summarize(_path: <u128 as Timestamp>::Summary) -> super::Root { super::Root }
+    }
+    impl Refines<super::Root> for u64 {
+        open spec fn spec_to_outer(self) -> super::Root { super::Root }
+        fn to_inner(_other: super::Root) -> u64 { Default::default() }
+        fn to_outer(self) -> super::Root { super::Root }
+        fn summarize(_path: <u64 as Timestamp>::Summary) -> super::Root { super::Root }
+    }
+    impl Refines<super::Root> for u32 {
+        open spec fn spec_to_outer(self) -> super::Root { super::Root }
+        fn to_inner(_other: super::Root) -> u32 { Default::default() }
+        fn to_outer(self) -> super::Root { super::Root }
+        fn summarize(_path: <u32 as Timestamp>::Summary) -> super::Root { super::Root }
+    }
+    impl Refines<super::Root> for u16 {
+        open spec fn spec_to_outer(self) -> super::Root { super::Root }
+        fn to_inner(_other: super::Root) -> u16 { Default::default() }
+        fn to_outer(self) -> super::Root { super::Root }
+        fn summarize(_path: <u16 as Timestamp>::Summary) -> super::Root { super::Root }
+    }
+    impl Refines<super::Root> for u8 {
+        open spec fn spec_to_outer(self) -> super::Root { super::Root }
+        fn to_inner(_other: super::Root) -> u8 { Default::default() }
+        fn to_outer(self) -> super::Root { super::Root }
+        fn summarize(_path: <u8 as Timestamp>::Summary) -> super::Root { super::Root }
+    }
+    impl Refines<super::Root> for isize {
+        open spec fn spec_to_outer(self) -> super::Root { super::Root }
+        fn to_inner(_other: super::Root) -> isize { Default::default() }
+        fn to_outer(self) -> super::Root { super::Root }
+        fn summarize(_path: <isize as Timestamp>::Summary) -> super::Root { super::Root }
+    }
+    impl Refines<super::Root> for i128 {
+        open spec fn spec_to_outer(self) -> super::Root { super::Root }
+        fn to_inner(_other: super::Root) -> i128 { Default::default() }
+        fn to_outer(self) -> super::Root { super::Root }
+        fn summarize(_path: <i128 as Timestamp>::Summary) -> super::Root { super::Root }
+    }
+    impl Refines<super::Root> for i64 {
+        open spec fn spec_to_outer(self) -> super::Root { super::Root }
+        fn to_inner(_other: super::Root) -> i64 { Default::default() }
+        fn to_outer(self) -> super::Root { super::Root }
+        fn summarize(_path: <i64 as Timestamp>::Summary) -> super::Root { super::Root }
+    }
+    impl Refines<super::Root> for i32 {
+        open spec fn spec_to_outer(self) -> super::Root { super::Root }
+        fn to_inner(_other: super::Root) -> i32 { Default::default() }
+        fn to_outer(self) -> super::Root { super::Root }
+        fn summarize(_path: <i32 as Timestamp>::Summary) -> super::Root { super::Root }
+    }
+    impl Refines<super::Root> for i16 {
+        open spec fn spec_to_outer(self) -> super::Root { super::Root }
+        fn to_inner(_other: super::Root) -> i16 { Default::default() }
+        fn to_outer(self) -> super::Root { super::Root }
+        fn summarize(_path: <i16 as Timestamp>::Summary) -> super::Root { super::Root }
+    }
+    impl Refines<super::Root> for i8 {
+        open spec fn spec_to_outer(self) -> super::Root { super::Root }
+        fn to_inner(_other: super::Root) -> i8 { Default::default() }
+        fn to_outer(self) -> super::Root { super::Root }
+        fn summarize(_path: <i8 as Timestamp>::Summary) -> super::Root { super::Root }
     }
 
-    implement_refines_empty!(usize, u128, u64, u32, u16, u8, isize, i128, i64, i32, i16, i8,);
 
     } // verus!
 }

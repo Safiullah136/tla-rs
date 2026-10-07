@@ -16,4 +16,5 @@ pub mod exchange_inv;
 pub mod exchange_mono;
 pub mod exchange_ext;
 pub mod combined_ext;
+pub mod scope_out;
 pub mod exchange_safety;
