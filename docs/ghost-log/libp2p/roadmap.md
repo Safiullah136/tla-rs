@@ -153,6 +153,7 @@ question).
 | Finding | Spec clause | Obligation where the unmodified code should fail | Expected |
 |---|---|---|---|
 | KAD-04 | `Expire`: the current record is expired; `SendAddProvider`: the key is provided now, with these addresses | the guard at the close of the maintenance segment, which the code checks against its snapshot rather than the store | caught: the deferred-effect window of `../method/failure-patterns.md` Pattern 1 |
+|  | *pending (2026-10-07):* with `SendAddProvider`'s addresses widened (failure-log #25) only failures A and B remain catchable; C, stale addresses, is re-evaluated at the end of K3 |  |  |
 | KAD-05 | `SendPut`: a finite deadline stays finite on the wire | the emission rule: the semantic message has a finite deadline, the wire message decodes as never expiring | caught |
 | KAD-06 | `RecvPut`: the stored deadline is no later than the received one | the update at the close of the receive segment | caught |
 | KAD-01 | `RecvResponse`: binding to the pending request's key, value and kind | the receive segment cannot close with a label of the request it answers | caught; the upstream TODO is cited |
