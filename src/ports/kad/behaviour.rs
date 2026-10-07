@@ -291,13 +291,23 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         &&& live_ok(self.gtab@, self.kbuckets)
         &&& own_ok(self.store.providers_view(), self.gid())
         // KG24: no periodic jobs (until K3-7); KG22: no automatic bootstrap (until K7)
-        &&& self.add_provider_job is None && self.put_record_job is None
+        &&& self.jobs_ok() // [K3-7] the periodic jobs (KG24 lifted)
         &&& self.bootstrap_status.disabled()
         &&& announce_ok(self.queries, self.local_peer_id)
         &&& providing_ok(self.queries, self.store.providers_view(), self.gid())
         &&& self.gcfg@.granularity == crate::ports::kad::view::ticks_per_sec() // the model's clock (`with_config`)
         &&& puts_ok(self.queries, self.gpending@, self.gissued@) // [K3-5] a publication puts to each target once
         &&& waits_ok(self.queries, self.gpending@) // [K3-4b] a lookup waits for a candidate only with a request pending
+    }
+}
+
+impl<TStore: RecordStore> Behaviour<TStore> {
+    /// [port, K3-7] The periodic jobs are well formed, and a provider job's snapshot holds copies of the node's own
+    /// provider records (which never expire, `own_ok`).
+    #[verifier::prophetic]
+    pub closed spec fn jobs_ok(&self) -> bool {
+        &&& self.add_provider_job matches Some(j) ==> j.wf() && j.own_snapshot()
+        &&& self.put_record_job matches Some(j) ==> j.wf()
     }
 }
 
@@ -1270,6 +1280,53 @@ fn replace_eq_k3(addrs: &mut crate::ports::kad::shims::smallvec::SmallVec<[Multi
     }
 }
 
+/// [port, K3-7] The spec's store for the code's store `st` and the ghost provenance `g` (as `node_view`).
+pub(crate) open spec fn store_view(st: Map<spec::Key, Record>, g: Map<spec::Key, (Option<nat>, nat)>) -> Map<spec::Key, spec::Record> {
+    Map::new(st.dom(), |k: spec::Key| record_view(st[k], g[k]))
+}
+
+/// [port, K3-7] The `Expire` segments of a record job's removals `rm` (snapshot copies it found expired at `tnow`, the
+/// reading `now`) after the log `log`, whose replay's store is `st` with the ghost provenance `g`: one per key still
+/// stored when its turn comes.
+proof fn lemma_job_expires(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, now: nat, st: Map<spec::Key, Record>,
+    g: Map<spec::Key, (Option<nat>, nat)>, rm: Seq<Record>, tnow: Instant) -> (l: Seq<gl::Entry>)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log), gl::replay(id, log).store == store_view(st, g),
+        crate::ports::kad::view::time_of(tnow) == now,
+        forall|i: int| 0 <= i < rm.len() ==> crate::ports::kad::record::expired_at((#[trigger] rm[i]).expires, tnow),
+    ensures
+        gl::log_inv(c, id, l), gl::fully_closed(l),
+        gl::replay(id, l) == (snode::Node { store: store_view(crate::ports::kad::jobs::remove_recs(st, rm), g), ..gl::replay(id, log) }),
+    decreases rm.len(),
+{
+    if rm.len() == 0 {
+        assert(store_view(crate::ports::kad::jobs::remove_recs(st, rm), g) == store_view(st, g));
+        log
+    } else {
+        let l1 = lemma_job_expires(c, id, log, now, st, g, rm.drop_last(), tnow);
+        let st1 = crate::ports::kad::jobs::remove_recs(st, rm.drop_last());
+        let k = crate::ports::kad::view::key_view(rm.last().key);
+        let v1 = gl::replay(id, l1);
+        if st1.contains_key(k) {
+            // `Expire`'s guard: the record stored under the key now has expired. The job found its snapshot copy
+            // expired; the record stored now may have replaced it (KAD-04 case A, failure-log #32): gate KG31
+            crate::ports::kad::jobs::axiom_job_removes_expired(rm.last(), v1.store, tnow);
+            assert(!spec::live(v1.store[k].expires, now));
+            let fs = seq![gl::Field::Store(v1.store.remove(k))];
+            assert(gl::apply_sets(v1, fs) == (snode::Node { store: v1.store.remove(k), ..v1 })) by {
+                assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
+                assert(gl::apply_sets(v1, fs.drop_last()) == v1);
+            }
+            gl::lemma_local_seg(c, id, l1, now, fs, snode::Step::Expire { key: k });
+            assert(store_view(st1.remove(k), g) =~= v1.store.remove(k));
+            gl::local_seg(l1, now, fs, snode::Step::Expire { key: k })
+        } else {
+            assert(store_view(st1.remove(k), g) =~= store_view(st1, g));
+            l1
+        }
+    }
+}
+
 /// [port, K3-4b] A response arm pushes an application event (`OutboundQueryProgressed`) for query `qid` of pool `p0`: a
 /// GET_VALUE reply with a record, for a record query; a GET_PROVIDERS reply, for a providers query.
 pub(crate) open spec fn reports_output(p0: QueryPool, qid: QueryId, body: spec::Body, record: Option<Record>) -> bool {
@@ -2054,11 +2111,9 @@ impl Config {
     /// [port, K3, KG18] The gate excludes disjoint query paths (roadmap K7).
     pub closed spec fn kg18(&self) -> bool { !self.query_config.disjoint_query_paths }
 
-    /// [port, K3, KG24, KG22] The gate runs no periodic jobs (record replication and publication, provider
-    /// publication: K3-7) and no automatic bootstrap (periodic or throttled: K7).
-    pub closed spec fn kg24(&self) -> bool {
-        &&& self.record_replication_interval is None && self.record_publication_interval is None
-        &&& self.provider_publication_interval is None
+    /// [port, K3, KG22] The gate runs no automatic bootstrap (periodic or throttled: K7). [K3-7] The periodic jobs'
+    /// half (KG24) is lifted.
+    pub closed spec fn kg22(&self) -> bool {
         &&& self.periodic_bootstrap_interval is None && self.automatic_bootstrap_throttle is None
     }
 
@@ -2373,7 +2428,7 @@ where
             config.kg13(), // [port, K3] gate: a local record TTL is configured (KG13, KAD-06)
             config.kg16(), // [port, K3] gate: the replication factor is `K_VALUE` (KG16, failure-log #13)
             config.kg18(), // [port, K3] gate: no disjoint query paths (KG18)
-            config.kg24(), // [port, K3] gate: no periodic jobs, no automatic bootstrap (KG24, KG22)
+            config.kg22(), // [port, K3] gate: no automatic bootstrap (KG22; [K3-7] the jobs' half, KG24, lifted)
         ensures r.wf(), r.inv(),
     {
         let local_key = kbucket::Key::from(id);
@@ -2563,7 +2618,7 @@ where
             old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
             own_ok(old(self).store.providers_view(), old(self).gid()),
             announce_ok(old(self).queries, old(self).local_peer_id),
-            old(self).add_provider_job is None && old(self).put_record_job is None && old(self).bootstrap_status.disabled(),
+            old(self).jobs_ok() && old(self).bootstrap_status.disabled(),
             old(self).gcfg@.granularity == crate::ports::kad::view::ticks_per_sec(),
             providing_ok(old(self).queries, old(self).store.providers_view(), old(self).gid()),
             puts_ok(old(self).queries, old(self).gpending@, old(self).gissued@), // [port, K3-5]
@@ -2624,7 +2679,7 @@ where
             old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
             own_ok(old(self).store.providers_view(), old(self).gid()),
             announce_ok(old(self).queries, old(self).local_peer_id),
-            old(self).add_provider_job is None && old(self).put_record_job is None && old(self).bootstrap_status.disabled(),
+            old(self).jobs_ok() && old(self).bootstrap_status.disabled(),
             old(self).gcfg@.granularity == crate::ports::kad::view::ticks_per_sec(),
             providing_ok(old(self).queries, old(self).store.providers_view(), old(self).gid()),
             puts_ok(old(self).queries, old(self).gpending@, old(self).gissued@), // [port, K3-5]
@@ -2671,7 +2726,7 @@ where
             old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
             own_ok(old(self).store.providers_view(), old(self).gid()),
             announce_ok(p0, old(self).local_peer_id),
-            old(self).add_provider_job is None && old(self).put_record_job is None && old(self).bootstrap_status.disabled(),
+            old(self).jobs_ok() && old(self).bootstrap_status.disabled(),
             old(self).gcfg@.granularity == crate::ports::kad::view::ticks_per_sec(),
             providing_ok(p0, old(self).store.providers_view(), old(self).gid()),
             match old(self).queries.pool()[r].spec_info() { QueryInfo::AddProvider { key, .. } =>
@@ -4626,34 +4681,6 @@ where
         r
     }
 
-    /// Starts an iterative `ADD_PROVIDER` query for the given key.
-    #[verifier::external] // [port, K2] not yet verified
-    fn start_add_provider(&mut self, key: record::Key, context: AddProviderContext) {
-        let info = QueryInfo::AddProvider {
-            context,
-            key: key.clone(),
-            phase: AddProviderPhase::GetClosestPeers,
-        };
-        let target = kbucket::Key::new(key);
-        let peers = self.kbuckets.closest_keys(&target);
-        self.queries.add_iter_closest(target.clone(), peers, info);
-    }
-
-    /// Starts an iterative `PUT_VALUE` query for the given record.
-    #[verifier::external] // [port, K2] not yet verified
-    fn start_put_record(&mut self, record: Record, quorum: Quorum, context: PutRecordContext) {
-        let quorum = quorum.eval(self.queries.config().replication_factor);
-        let target = kbucket::Key::new(record.key.clone());
-        let peers = self.kbuckets.closest_keys(&target);
-        let info = QueryInfo::PutRecord {
-            record,
-            quorum,
-            context,
-            phase: PutRecordPhase::GetClosestPeers,
-        };
-        self.queries.add_iter_closest(target.clone(), peers, info);
-    }
-
     /// Updates the routing table with a new connection status and address of a peer.
     fn connection_updated(
         &mut self,
@@ -5438,12 +5465,13 @@ where
         }
     }
 
-    /// [port, K3, T13-shell] The periodic jobs of `NetworkBehaviour::poll`, verbatim; gated off (KG24): with no job,
-    /// nothing changes.
-    #[verifier::external_body]
+    /// [port, K3, T13-shell] The periodic jobs of `NetworkBehaviour::poll`, verbatim. [K3-7] Verified (coupling.md §13):
+    /// a record job's removals are logged (`Expire`), a job's emissions start publications.
+    #[verifier::spinoff_prover] // [port, K3-7] a separate solver
     fn run_jobs_k3(&mut self, cx: &mut Context<'_>, now: Instant)
-        requires old(self).add_provider_job is None && old(self).put_record_job is None,
-        ensures *self == *old(self),
+        requires old(self).inv(), crate::ports::kad::shims::web_time::clock_reading(now), // [port, K3-7] contract
+            old(self).gnow@ == crate::ports::kad::view::time_of(now),
+        ensures self.inv(), self.gnow == old(self).gnow,
     {
         // Calculate the available capacity for queries triggered by background jobs.
         let mut jobs_query_capacity = JOBS_MAX_QUERIES.saturating_sub(self.queries.size());
@@ -5451,10 +5479,19 @@ where
         // Run the periodic provider announcement job.
         if let Some(mut job) = self.add_provider_job.take() {
             let num = usize::min(JOBS_MAX_NEW_QUERIES, jobs_query_capacity);
-            for i in 0..num {
+            for i in 0..num
+                invariant_except_break num <= jobs_query_capacity, // [port, K3-7]
+                invariant // [port, K3-7]
+                    self.inv(), self.add_provider_job is None, job.wf(), job.own_snapshot(),
+                    crate::ports::kad::shims::web_time::clock_reading(now), self.gnow@ == crate::ports::kad::view::time_of(now),
+            {
+                let ghost b1 = *self; // [port, K3-7, I]
+                proof { reveal(own_ok); }
                 if let Poll::Ready(r) = job.poll(cx, &mut self.store, now) {
+                    proof { Self::lemma_store_frame(b1, *self); } // [port, K3-7] the store's views stay
                     self.start_add_provider(r.key, AddProviderContext::Republish)
                 } else {
+                    proof { Self::lemma_store_frame(b1, *self); } // [port, K3-7]
                     jobs_query_capacity -= i;
                     break;
                 }
@@ -5465,8 +5502,15 @@ where
         // Run the periodic record replication / publication job.
         if let Some(mut job) = self.put_record_job.take() {
             let num = usize::min(JOBS_MAX_NEW_QUERIES, jobs_query_capacity);
-            for _ in 0..num {
+            for _ in 0..num
+                invariant // [port, K3-7]
+                    self.inv(), self.put_record_job is None, job.wf(),
+                    self.add_provider_job == old(self).add_provider_job || self.add_provider_job matches Some(_),
+                    crate::ports::kad::shims::web_time::clock_reading(now), self.gnow@ == crate::ports::kad::view::time_of(now),
+            {
+                let ghost b1 = *self; // [port, K3-7, I]
                 if let Poll::Ready(r) = job.poll(cx, &mut self.store, now) {
+                    self.log_job_removals(Ghost(b1), Ghost(now)); // [port, K3-7, I] the snapshot copies it removed: `Expire`
                     let context =
                         if r.publisher.as_ref() == Some(self.kbuckets.local_key().preimage()) {
                             PutRecordContext::Republish
@@ -5475,12 +5519,86 @@ where
                         };
                     self.start_put_record(r, Quorum::All, context)
                 } else {
+                    self.log_job_removals(Ghost(b1), Ghost(now)); // [port, K3-7, I]
                     break;
                 }
             }
             self.put_record_job = Some(job);
         }
 
+    }
+
+    /// [port, K3-7] A job's poll that kept the store's views keeps the invariant (the store is no other part of it).
+    proof fn lemma_store_frame(b0: Self, b1: Self)
+        requires b0.inv(), b1 == (Behaviour { store: b1.store, ..b0 }),
+            b1.store.records_view() == b0.store.records_view(), b1.store.providers_view() == b0.store.providers_view(),
+            b1.store.owner_rank() == b0.store.owner_rank(),
+        ensures b1.inv(), b1.node_view() == b0.node_view(),
+    {
+        assert(b1.node_view() == b0.node_view());
+    }
+
+    /// [port, K3-7, I] Logs the record job's removals since the state `b0` (`job_removed`: the store lost the keys of
+    /// the snapshot copies it found expired): one `Expire` per key still stored. Ghost state only; restores the
+    /// invariant.
+    fn log_job_removals(&mut self, Ghost(b0): Ghost<Self>, Ghost(now): Ghost<Instant>)
+        requires
+            b0.inv(), b0.gnow@ == crate::ports::kad::view::time_of(now),
+            *old(self) == (Behaviour { store: old(self).store, ..b0 }),
+            old(self).store.providers_view() == b0.store.providers_view(), old(self).store.owner_rank() == b0.store.owner_rank(),
+            exists|rm: Seq<Record>| #[trigger] crate::ports::kad::jobs::job_removed(b0.store.records_view(),
+                old(self).store.records_view(), rm, now),
+        ensures
+            self.inv(),
+            *self == (Behaviour { glog: self.glog, ..*old(self) }),
+    {
+        let ghost rm = choose|rm: Seq<Record>| #[trigger] crate::ports::kad::jobs::job_removed(b0.store.records_view(),
+            self.store.records_view(), rm, now);
+        let ghost l = lemma_job_expires(b0.gcfg@, b0.gid(), b0.glog@, b0.gnow@, b0.store.records_view(), b0.grec@, rm, now);
+        self.glog = Ghost(l);
+        proof {
+            assert(self.node_view().store =~= store_view(self.store.records_view(), self.grec@));
+            assert(b0.node_view().store =~= store_view(b0.store.records_view(), b0.grec@));
+            assert(self.node_view() == (snode::Node { store: store_view(crate::ports::kad::jobs::remove_recs(b0.store.records_view(), rm), b0.grec@), ..b0.node_view() }));
+        }
+    }
+
+    /// Starts an iterative `ADD_PROVIDER` query for the given key.
+    /// [port, K3-7, T13-shell] Until K3-7 part 2, trusted to keep the invariant.
+    #[verifier::external_body]
+    fn start_add_provider(&mut self, key: record::Key, context: AddProviderContext)
+        requires old(self).inv(),
+        ensures self.inv(), self.gnow == old(self).gnow, self.add_provider_job == old(self).add_provider_job,
+            self.put_record_job == old(self).put_record_job,
+    {
+        let info = QueryInfo::AddProvider {
+            context,
+            key: key.clone(),
+            phase: AddProviderPhase::GetClosestPeers,
+        };
+        let target = kbucket::Key::new(key);
+        let peers = self.kbuckets.closest_keys(&target);
+        self.queries.add_iter_closest(target.clone(), peers, info);
+    }
+
+    /// Starts an iterative `PUT_VALUE` query for the given record.
+    /// [port, K3-7, T13-shell] Until K3-7 part 2, trusted to keep the invariant.
+    #[verifier::external_body]
+    fn start_put_record(&mut self, record: Record, quorum: Quorum, context: PutRecordContext)
+        requires old(self).inv(),
+        ensures self.inv(), self.gnow == old(self).gnow, self.add_provider_job == old(self).add_provider_job,
+            self.put_record_job == old(self).put_record_job,
+    {
+        let quorum = quorum.eval(self.queries.config().replication_factor);
+        let target = kbucket::Key::new(record.key.clone());
+        let peers = self.kbuckets.closest_keys(&target);
+        let info = QueryInfo::PutRecord {
+            record,
+            quorum,
+            context,
+            phase: PutRecordPhase::GetClosestPeers,
+        };
+        self.queries.add_iter_closest(target.clone(), peers, info);
     }
 
     /// [port, K3, T13-shell] The applied-candidate arm of `NetworkBehaviour::poll`, verbatim: it reports a candidate the
@@ -5700,6 +5818,7 @@ where
         // stored "forever".
         record.expires = record.expires.or(expiration).min(expiration);
 
+        let ghost bj = *self; // [port, K3-7, I]
         if let Some(job) = self.put_record_job.as_mut() {
             // Ignore the record in the next run of the replication
             // job, since we can assume the sender replicated the
@@ -5707,6 +5826,10 @@ where
             // one of the k closest peers performs a replication
             // in the configured interval, assuming a shared interval.
             job.skip(record.key.clone())
+        }
+        proof { // [port, K3-7] only the record job's skip list changed
+            assert(self.jobs_ok() == bj.jobs_ok());
+            assert(self.node_view() == bj.node_view());
         }
 
         // While records received from a publisher, as well as records that do

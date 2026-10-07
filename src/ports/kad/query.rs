@@ -301,11 +301,6 @@ impl QueryPool {
         self.queries.values()
     }
 
-    /// Gets the current size of the pool, i.e. the number of running queries.
-    pub(crate) fn size(&self) -> usize {
-        self.queries.len()
-    }
-
     /// Returns an iterator that allows modifying each query in the pool.
     pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Query> {
         self.queries.values_mut()
@@ -445,6 +440,12 @@ impl QueryPool {
             r is None ==> !self.pool().contains_key(*id),
     {
         self.queries.get(id)
+    }
+
+    /// Gets the current size of the pool, i.e. the number of running queries.
+    /// [port, K3-7] enters `verus!` (the jobs' capacity reads it)
+    pub(crate) fn size(&self) -> usize {
+        self.queries.len()
     }
 
     /// [port, K3-4b, T3] The pool's identifiers: the behaviour's `for query in self.queries.iter_mut()` becomes a loop

@@ -120,6 +120,11 @@ mean the defect is absent.
 - **Prior public context:** [open #4817](https://github.com/libp2p/rust-libp2p/issues/4817) discusses
   snapshot allocation; [merged #5980](https://github.com/libp2p/rust-libp2p/pull/5980) discusses
   provider garbage collection. Neither reviewed discussion reports these replacement/stop sequences.
+- **Verifier confirmation (K3):** case A, records: the refinement proof of the record job's removals
+  (`lemma_job_expires`, from `run_jobs_k3`) fails on `Expire`'s guard, the record stored now under the key has
+  expired, since the job tested its snapshot copy ([failure-log](failure-log.md) #32,
+  [evidence/k3-7-f32-raw.txt](evidence/k3-7-f32-raw.txt)); gate KG31. The provider half of case A is unreachable in
+  the gate: the node's own provider records never expire (`own_ok`), so the provider job never removes one.
 
 ### KAD-05 — Wire TTL conversion loses finite lifetime information
 

@@ -81,6 +81,7 @@ use crate::ports::kad::shims::futures_timer::delay_fired; // [port, K2]
 use crate::ports::kad::shims::std_specs::abort; // [port, K2]
 use crate::ports::kad::shims::web_time::{dur_ticks, instant_add_ok, ticks}; // [port, K2]
 use vstd::prelude::*; // [port, K2]
+use vstd::std_specs::iter::IteratorSpec; // [port, K3-7] the snapshot iterator's contract
 
 verus! { // [port, K2] the jobs are verified for their exec obligations
 
@@ -215,7 +216,9 @@ impl PutRecordJob {
 
     /// Adds the key of a record that is ignored on the current or
     /// next run of the job.
-    pub(crate) fn skip(&mut self, key: record::Key) {
+    pub(crate) fn skip(&mut self, key: record::Key)
+        ensures self.wf() == old(self).wf(), // [port, K3-7] contract
+    {
         self.skipped.insert(key);
     }
 
@@ -253,6 +256,9 @@ impl PutRecordJob {
         T: RecordStore,
         requires old(self).wf(), clock_reading(now), // [port, K2] contract
         ensures self.wf(),
+            // [port, K3-7] contract: the records it removed from the store, each because its snapshot copy had expired
+            store.providers_view() == old(store).providers_view(), store.owner_rank() == old(store).owner_rank(),
+            exists|rm: Seq<Record>| #[trigger] job_removed(old(store).records_view(), store.records_view(), rm, now),
     {
         if self.inner.check_ready(cx, now) {
             // [port, K2, T3] `self.next_publish.is_some_and(|t_pub| now >= t_pub)` -> the same as a `match`
@@ -292,14 +298,20 @@ impl PutRecordJob {
         }
 
         let ghost pre = *self; // [port, K2] `self` is borrowed by the loop below
+        let ghost mut rm: Seq<Record> = Seq::empty(); // [port, K3-7, I] the snapshot copies removed
+        proof { assert(job_removed(old(store).records_view(), store.records_view(), rm, now)); }
         if let PeriodicJobState::Running(records) = &mut self.inner.state {
             // [port, K2, T3] `for r in records` (an iterator held by `&mut`) -> `while let`
             #[verifier::loop_isolation(false)]
             while let Some(r) = records.next()
                 invariant pre.wf(), clock_reading(now), // [port, K2] loop invariant
+                    // [port, K3-7]
+                    store.providers_view() == old(store).providers_view(), store.owner_rank() == old(store).owner_rank(),
+                    job_removed(old(store).records_view(), store.records_view(), rm, now),
             {
                 if r.is_expired(now) {
-                    store.remove(&r.key)
+                    store.remove(&r.key);
+                    proof { assert(rm.push(r).drop_last() =~= rm); rm = rm.push(r); }
                 } else {
                     return Poll::Ready(r);
                 }
@@ -329,11 +341,21 @@ impl AddProviderJob {
     /// [port, K2] The job's interval is bounded and positive.
     pub(crate) closed spec fn wf(&self) -> bool { self.inner.wf() }
 
+    /// [port, K3-7] The snapshot the job holds: copies of the node's own provider records, which never expire.
+    #[verifier::prophetic]
+    pub(crate) closed spec fn own_snapshot(&self) -> bool {
+        match self.inner.state {
+            PeriodicJobState::Running(it) => forall|i: int| 0 <= i < it.remaining().len()
+                ==> (#[trigger] it.remaining()[i]).expires is None,
+            PeriodicJobState::Waiting(..) => true,
+        }
+    }
+
     /// Creates a new periodic job for provider announcements.
     pub(crate) fn new(interval: Duration) -> (r: Self)
         requires // [port, K2] contract
             crate::ports::kad::shims::web_time::bounded_dur(interval), dur_ticks(interval) > 0,
-        ensures r.wf(),
+        ensures r.wf(), r.own_snapshot(), // [port, K3-7]
     {
         let now = Instant::now();
         Self {
@@ -377,19 +399,26 @@ impl AddProviderJob {
     where
         T: RecordStore,
         requires old(self).wf(), clock_reading(now), // [port, K2] contract
+            old(self).own_snapshot(), // [port, K3-7] the node's own provider records never expire (`own_ok`)
+            forall|k: crate::protocol::Kademlia::types::Key| #[trigger] old(store).providers_view().contains_key((k, old(store).owner_rank()))
+                ==> old(store).providers_view()[(k, old(store).owner_rank())].expires is None,
         ensures self.wf(),
+            // [port, K3-7] contract: no snapshot copy expires, so the store stays; a copy handed back never expires
+            self.own_snapshot(),
+            store.records_view() == old(store).records_view(), store.providers_view() == old(store).providers_view(),
+            store.owner_rank() == old(store).owner_rank(),
+            r matches Poll::Ready(p) ==> p.expires is None,
     {
         if self.inner.check_ready(cx, now) {
-            // [port, K2, T3] `store.provided().map(|r| r.into_owned()).collect::<Vec<_>>().into_iter()`
-            // -> the same copy as a loop over the same iterator, collected into the same vector
-            let mut collected: Vec<ProviderRecord> = Vec::new();
-            let mut provided_iter = store.provided();
-            while let Some(r) = provided_iter.next()
-                invariant self.wf(), clock_reading(now), // [port, K2] loop invariant
-            {
-                collected.push(r.into_owned());
-            }
+            // [port, K3-7, T9-call] `store.provided().map(|r| r.into_owned()).collect::<Vec<_>>()` -> `provided_owned_k3`
+            // (KG5: the node's own provider records), replacing K2's loop over the same iterator (T3)
+            let collected: Vec<ProviderRecord> = provided_owned_k3(store);
             let records = collected.into_iter();
+            proof {
+                assert forall|i: int| 0 <= i < records.remaining().len() implies (#[trigger] records.remaining()[i]).expires is None by {
+                    assert(records.remaining()[i] == collected@[i]);
+                }
+            }
             self.inner.state = PeriodicJobState::Running(records);
         }
 
@@ -399,6 +428,10 @@ impl AddProviderJob {
             #[verifier::loop_isolation(false)]
             while let Some(r) = keys.next()
                 invariant pre.wf(), clock_reading(now), // [port, K2] loop invariant
+                    // [port, K3-7]
+                    forall|i: int| 0 <= i < (*keys).remaining().len() ==> (#[trigger] (*keys).remaining()[i]).expires is None,
+                    store.records_view() == old(store).records_view(), store.providers_view() == old(store).providers_view(),
+                    store.owner_rank() == old(store).owner_rank(),
             {
                 if r.is_expired(now) {
                     store.remove_provider(&r.key, &r.provider)
@@ -418,6 +451,45 @@ impl AddProviderJob {
     }
 }
 
+/// [port, K3-7] Gate of a code violation (KG31, KAD-04 case A; failure-log #32): when a record job removes the key of a
+/// snapshot copy `copy` it found expired at `now`, the record the (spec's) store `st` holds under that key has expired too.
+/// The code tests the copy, not the store: a record stored under the key after the snapshot (a new `put_record`, an
+/// inbound PUT) is removed while it is live.
+pub proof fn axiom_job_removes_expired(copy: Record,
+    st: Map<crate::protocol::Kademlia::types::Key, crate::protocol::Kademlia::types::Record>, now: Instant)
+    requires crate::ports::kad::record::expired_at(copy.expires, now),
+        st.contains_key(crate::ports::kad::view::key_view(copy.key)),
+    ensures !crate::protocol::Kademlia::types::live(st[crate::ports::kad::view::key_view(copy.key)].expires,
+        crate::ports::kad::view::time_of(now)),
+{ admit(); }
+
+/// [port, K3-7] A job's removals: the store `n` is `o` without the keys of the snapshot copies `rm`, each of which had
+/// expired at `now`.
+pub(crate) open spec fn job_removed(o: Map<crate::protocol::Kademlia::types::Key, Record>,
+    n: Map<crate::protocol::Kademlia::types::Key, Record>, rm: Seq<Record>, now: Instant) -> bool {
+    &&& n == remove_recs(o, rm)
+    &&& forall|i: int| 0 <= i < rm.len() ==> crate::ports::kad::record::expired_at((#[trigger] rm[i]).expires, now)
+}
+
+/// [port, K3-7] `o` without the keys of `rm`, removed in order.
+pub(crate) open spec fn remove_recs(o: Map<crate::protocol::Kademlia::types::Key, Record>, rm: Seq<Record>)
+    -> Map<crate::protocol::Kademlia::types::Key, Record>
+    decreases rm.len(),
+{
+    if rm.len() == 0 { o } else { remove_recs(o, rm.drop_last()).remove(crate::ports::kad::view::key_view(rm.last().key)) }
+}
+
+/// [port, K3-7, T9-call] `store.provided().map(|r| r.into_owned()).collect::<Vec<_>>()`: the node's own provider records
+/// (KG5: `provided` yields the stored provider records whose provider is the store's owner).
+#[verifier::external_body]
+fn provided_owned_k3<T: RecordStore>(store: &T) -> (r: Vec<ProviderRecord>)
+    ensures
+        forall|i: int| 0 <= i < r@.len() ==> store.providers_view().contains_key(
+                (crate::ports::kad::view::key_view((#[trigger] r@[i]).key), store.owner_rank()))
+            && store.providers_view()[(crate::ports::kad::view::key_view(r@[i].key), store.owner_rank())] == r@[i],
+{
+    store.provided().map(|r| r.into_owned()).collect::<Vec<_>>()
+}
 } // verus! [port, K2]
 
 #[cfg(test)]
