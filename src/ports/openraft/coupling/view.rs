@@ -162,6 +162,7 @@ pub proof fn lemma_truncate_view<CLID: RaftCommittedLeaderId>(pre: LogIdList<CLI
         match post.purged { Some(p) => post.key_log_ids.len() > 0 ==> p.index < post.key_log_ids[0].index, None => true },
         forall|j: int| #![trigger post.at_view(j)] j < at ==> post.at_view(j) == pre.at_view(j),
         forall|j: int| #![trigger post.at_view(j)] j >= at ==> post.at_view(j) is None,
+        post.last_index_view() == at - 1 || (post.key_log_ids.len() == 0 && post.purged is None),
 {
     let ks = pre.key_log_ids@;
     let nk = post.key_log_ids@;
@@ -392,6 +393,32 @@ pub proof fn lemma_consecutive_le<CLID: RaftCommittedLeaderId>(ids: Seq<LogId<CL
 {
     lemma_consecutive_ge(ids, t);
     lemma_consecutive_ge(ids, u);
+}
+
+/// [O4-4] Above index 0, `at_view` is the held index and its leader.
+pub proof fn lemma_at_view_holds<CLID: RaftCommittedLeaderId>(l: LogIdList<CLID>, i: int)
+    requires keys_ascend(l.key_log_ids@), match l.purged { Some(p) => l.key_log_ids.len() > 0 ==> p.index < l.key_log_ids[0].index, None => true }, i >= 1,
+    ensures
+        l.holds_index(i) == l.at_view(i) is Some,
+        l.holds_index(i) ==> l.at_view(i) == Some(LogId { leader_id: l.leader_at(i), index: i as u64 }),
+{
+    lemma_at_view_beyond(l);
+    if l.purged is Some && l.key_log_ids.len() > 1 { lemma_seq_ascend(l.key_log_ids@, 0, l.key_log_ids.len() - 1); }
+}
+
+/// [O4-4] The last log id is the one at the last index.
+pub proof fn lemma_at_view_last<CLID: RaftCommittedLeaderId>(l: LogIdList<CLID>)
+    requires keys_ascend(l.key_log_ids@), match l.purged { Some(p) => l.key_log_ids.len() > 0 ==> p.index < l.key_log_ids[0].index, None => true },
+    ensures l.last_spec() matches Some(x) ==> l.at_view(x.index as int) == Some(x),
+{
+    let ks = l.key_log_ids@;
+    let n = ks.len();
+    if n > 0 {
+        let x = ks[n - 1];
+        if l.purged is Some && n > 1 { lemma_seq_ascend(ks, 0, n - 1); }
+        if n > 1 { assert(ks[n - 2].index < x.index); }
+        assert(leader_in(ks, x.index as int) == x.leader_id);
+    }
 }
 
 /// The leader of the key covering index `i`, scanning from the end: the last key whose predecessor lies below `i`
@@ -639,6 +666,7 @@ impl RaftState {
         &&& 0 <= self.gs.durable_g@ <= self.gs.log_g@.len()
         &&& forall|p: int| #![trigger self.gs.log_g@[p]] 0 <= p < self.gs.log_g@.len() ==> self.gs.log_g@[p].term >= 1
         &&& log_id_wf(self.universe(), self.log_ids.last_spec())
+        &&& log_id_wf(self.universe(), self.log_ids.at_view(0))   // [O4-4] the initialization entry is at term 0
     }
 
     /// The grant record names the vote's node (§2.3): a grant, or a campaign, sets the vote to its candidate.
@@ -793,6 +821,7 @@ impl Engine {
     pub(crate) open spec fn roles_ok(&self) -> bool {
         &&& (self.leader is Some || self.candidate is Some) ==> self.state.vote.data.leader_id.term > 0
         &&& self.leader is Some ==> self.state.log_ids.last_spec() is Some
+        &&& self.leader is Some ==> self.state.vote.data.leader_id.node_id == self.config.id   // [O4-4] a leader leads its own ballot
     }
 
     /// [K row 29] A vote request from the network is well formed: a candidate's (uncommitted) vote above term 0, from

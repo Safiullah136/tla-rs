@@ -121,6 +121,7 @@ where CLID: RaftCommittedLeaderId
         requires self.wf(), match self.last_spec() { None => true, Some(l) => l.index < new_ids.first }, crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(), new_ids.first <= new_ids.last, match self.last_spec() { None => true, Some(l) => <LogId<CLID> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&LogId { leader_id: new_ids.committed_leader_id, index: new_ids.first }, &l) == Some(core::cmp::Ordering::Greater) },
         ensures self.wf(), self.last_spec() == Some(LogId { leader_id: new_ids.committed_leader_id, index: new_ids.last }), self.purged == old(self).purged,
             self.keeps_leaders(*old(self)), self.new_range_at(old(self).last_index_view(), new_ids.last as int, new_ids.committed_leader_id),   // [O4] the leaders at the indices
+            old(self).last_spec() is Some ==> self.at_view(0) == old(self).at_view(0),   // [O4-4] the initialization entry stays
     {
         proof { reveal(LogIdList::wf); }
         // [O2, T4] the ids of one leader are a range `[first, last]`: its first and last elements
@@ -143,6 +144,7 @@ where CLID: RaftCommittedLeaderId
         }
         proof {   // [O4]
             s0.lemma_append_leaders(*self, lg);
+            crate::ports::openraft::coupling::view::lemma_append_view(s0, *self, lg); reveal(crate::ports::openraft::coupling::view::appended_view);   // [O4-4]
             assert(s0 == *old(self));
             assert(lg.index == new_ids.last && lg.leader_id == new_ids.committed_leader_id);
         }
@@ -213,7 +215,8 @@ where CLID: RaftCommittedLeaderId
     pub(crate) fn truncate(&mut self, at: u64)
         ensures (old(self).wf() && old(self).last_index_view() < u64::MAX && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() && match old(self).purged { Some(p) => p.index < at, None => true }) ==> (self.wf() && self.purged == old(self).purged
             && (forall|j: int| #![trigger self.at_view(j)] j < at ==> self.at_view(j) == old(self).at_view(j))
-            && (forall|j: int| #![trigger self.at_view(j)] j >= at ==> self.at_view(j) is None)),   // [O4-4]
+            && (forall|j: int| #![trigger self.at_view(j)] j >= at ==> self.at_view(j) is None)
+            && (at as int <= old(self).last_index_view() ==> (self.last_index_view() == at - 1 || (self.key_log_ids.len() == 0 && self.purged is None)))),   // [O4-4]
     {
         proof { reveal(LogIdList::wf); }   // [O4-4]
         let ghost pre = *self;   // [O4-4]

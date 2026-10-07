@@ -105,6 +105,7 @@ impl<'x> LeaderHandler<'x>
             (old(state).log_ids.last_spec() is Some && r is Some) ==> (state.log_ids.purged == old(state).log_ids.purged
                 && state.log_ids.last_index_view() == old(state).log_ids.last_index_view() + payloads.len()
                 && state.log_ids.keeps_leaders(old(state).log_ids)
+                && state.log_ids.at_view(0) == old(state).log_ids.at_view(0)   // [O4-4]
                 && state.log_ids.new_range_at(old(state).log_ids.last_index_view(), state.log_ids.last_index_view(), leader.committed_vote.leader_id)
                 && state.log_ids.last_spec() is Some && state.log_ids.last_spec().unwrap().leader_id == leader.committed_vote.leader_id),
     {

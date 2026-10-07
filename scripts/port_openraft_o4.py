@@ -41,7 +41,8 @@ O4 = {
         ("        ensures self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.log_ids.wf(), self.log_ids.last_spec() == Some(crate::ports::openraft::log_id::LogId { leader_id: new_log_ids.committed_leader_id, index: new_log_ids.last })\n",
          "        ensures self.vote == old(self).vote, self.membership_state == old(self).membership_state, self.io_state == old(self).io_state, self.log_ids.wf(), self.log_ids.last_spec() == Some(crate::ports::openraft::log_id::LogId { leader_id: new_log_ids.committed_leader_id, index: new_log_ids.last }),\n"
          "            self.log_ids.purged == old(self).log_ids.purged,   // [O4] the leaders at the indices\n"
-         "            self.log_ids.keeps_leaders(old(self).log_ids), self.log_ids.new_range_at(old(self).log_ids.last_index_view(), new_log_ids.last as int, new_log_ids.committed_leader_id),\n", L_INV),
+         "            self.log_ids.keeps_leaders(old(self).log_ids), self.log_ids.new_range_at(old(self).log_ids.last_index_view(), new_log_ids.last as int, new_log_ids.committed_leader_id),\n"
+         "            old(self).log_ids.last_spec() is Some ==> self.log_ids.at_view(0) == old(self).log_ids.at_view(0),   // [O4-4]\n", L_INV),
         ("    pub(crate) fn update_local_committed(&mut self, committed: &Option<LogIdOf>)\n        requires self.commit_ok(*committed),\n",
          "    pub(crate) fn update_local_committed(&mut self, committed: &Option<LogIdOf>)\n        requires self.commit_ok(*committed),\n"
          "        ensures   // [O4-3] the local committed id moves up to `committed`, if greater; the log and the vote stay\n"
@@ -198,7 +199,8 @@ O4 = {
          "        ensures state.vote == old(state).vote, state.io_state == old(state).io_state, *config == *old(config), state.wf(),\n"
          "            old(state).log_ids.last_index_view() < u64::MAX ==> (state.log_ids.purged == old(state).log_ids.purged\n"
          "                && (forall|j: int| #![trigger state.log_ids.at_view(j)] j < since ==> state.log_ids.at_view(j) == old(state).log_ids.at_view(j))\n"
-         "                && (forall|j: int| #![trigger state.log_ids.at_view(j)] j >= since ==> state.log_ids.at_view(j) is None)),   // [O4-4]\n"
+         "                && (forall|j: int| #![trigger state.log_ids.at_view(j)] j >= since ==> state.log_ids.at_view(j) is None)\n"
+         "                && (since as int <= old(state).log_ids.last_index_view() ==> (state.log_ids.last_index_view() == since - 1 || (state.log_ids.key_log_ids.len() == 0 && state.log_ids.purged is None)))),   // [O4-4]\n"
          "    {\n        proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }\n        proof { crate::ports::openraft::coupling::quorum::lemma_clone_clid(); reveal(RaftState::wf); reveal(crate::ports::openraft::engine::LogIdList::wf); }   // [O4-4]\n"
          "        crate::ports::openraft::shims::tracing::debug!(\"truncate logs since index {}\", since);\n", L_Q),
         ("            crate::ports::openraft::shims::tracing::debug!(\"skip truncating absent log at index {}\", since);\n            return;\n",
@@ -424,7 +426,8 @@ O4 = {
          "            if old(self).key_log_ids.len() > 0 && old(self).key_log_ids@.last().leader_id == new_log_id.leader_id { self.key_log_ids@ == old(self).key_log_ids@.update(old(self).key_log_ids.len() - 1, new_log_id) } else { self.key_log_ids@ == old(self).key_log_ids@.push(new_log_id) },\n", L_INV),
         ("        ensures self.wf(), self.last_spec() == Some(LogId { leader_id: new_ids.committed_leader_id, index: new_ids.last }), self.purged == old(self).purged\n",
          "        ensures self.wf(), self.last_spec() == Some(LogId { leader_id: new_ids.committed_leader_id, index: new_ids.last }), self.purged == old(self).purged,\n"
-         "            self.keeps_leaders(*old(self)), self.new_range_at(old(self).last_index_view(), new_ids.last as int, new_ids.committed_leader_id),   // [O4] the leaders at the indices\n", L_INV),
+         "            self.keeps_leaders(*old(self)), self.new_range_at(old(self).last_index_view(), new_ids.last as int, new_ids.committed_leader_id),   // [O4] the leaders at the indices\n"
+         "            old(self).last_spec() is Some ==> self.at_view(0) == old(self).at_view(0),   // [O4-4] the initialization entry stays\n", L_INV),
         ("        if first.index() <= last.index() {\n            self.append(first.clone());\n\n            if last != first {\n                self.append(last);\n            }\n        }\n",
          "        let ghost s0 = *self;   // [O4]\n        let ghost lg = last;   // [O4]\n"
          "        if first.index() <= last.index() {\n            self.append(first.clone());\n\n            if last != first {\n                self.append(last);\n            }\n"
@@ -436,6 +439,7 @@ O4 = {
          "        }\n"
          "        proof {   // [O4]\n"
          "            s0.lemma_append_leaders(*self, lg);\n"
+         "            crate::ports::openraft::coupling::view::lemma_append_view(s0, *self, lg); reveal(crate::ports::openraft::coupling::view::appended_view);   // [O4-4]\n"
          "            assert(s0 == *old(self));\n"
          "            assert(lg.index == new_ids.last && lg.leader_id == new_ids.committed_leader_id);\n"
          "        }\n", L_REC),
@@ -468,7 +472,8 @@ O4 = {
          "    pub(crate) fn truncate(&mut self, at: u64)\n"
          "        ensures (old(self).wf() && old(self).last_index_view() < u64::MAX && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() && match old(self).purged { Some(p) => p.index < at, None => true }) ==> (self.wf() && self.purged == old(self).purged\n"
          "            && (forall|j: int| #![trigger self.at_view(j)] j < at ==> self.at_view(j) == old(self).at_view(j))\n"
-         "            && (forall|j: int| #![trigger self.at_view(j)] j >= at ==> self.at_view(j) is None)),   // [O4-4]\n"
+         "            && (forall|j: int| #![trigger self.at_view(j)] j >= at ==> self.at_view(j) is None)\n"
+         "            && (at as int <= old(self).last_index_view() ==> (self.last_index_view() == at - 1 || (self.key_log_ids.len() == 0 && self.purged is None)))),   // [O4-4]\n"
          "    {\n        proof { reveal(LogIdList::wf); }   // [O4-4]\n        let ghost pre = *self;   // [O4-4]\n"
          "        // Special case: truncate everything from index 0\n        if at == 0 {\n            self.key_log_ids.clear();\n            return;\n        }\n", L_Q),
         ("                if i == self.key_log_ids.len() {\n                    return; // Beyond all entries, nothing to truncate\n",
@@ -660,6 +665,7 @@ O4 = {
          "            (old(state).log_ids.last_spec() is Some && r is Some) ==> (state.log_ids.purged == old(state).log_ids.purged\n"
          "                && state.log_ids.last_index_view() == old(state).log_ids.last_index_view() + payloads.len()\n"
          "                && state.log_ids.keeps_leaders(old(state).log_ids)\n"
+         "                && state.log_ids.at_view(0) == old(state).log_ids.at_view(0)   // [O4-4]\n"
          "                && state.log_ids.new_range_at(old(state).log_ids.last_index_view(), state.log_ids.last_index_view(), leader.committed_vote.leader_id)\n"
          "                && state.log_ids.last_spec() is Some && state.log_ids.last_spec().unwrap().leader_id == leader.committed_vote.leader_id),\n", L_INV),
         ("        if let Some((log_id, m)) = membership_entry {\n",

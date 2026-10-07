@@ -152,6 +152,7 @@ impl Engine {
             self.state.log_ids.last_spec() is Some,
             post.state.log_ids.last_index_view() == self.state.log_ids.last_index_view() + es.len(),
             post.state.log_ids.keeps_leaders(self.state.log_ids),
+            post.state.log_ids.at_view(0) == self.state.log_ids.at_view(0),   // [O4-4]
             post.state.log_ids.new_range_at(self.state.log_ids.last_index_view(), post.state.log_ids.last_index_view(), self.state.vote.data.leader_id),
             post.state.log_ids.last_spec() is Some && post.state.log_ids.last_spec().unwrap().leader_id == self.state.vote.data.leader_id,
             // the recording

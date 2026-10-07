@@ -432,6 +432,8 @@ impl Engine {
             lemma_sets_become_leader(s, n);
             lemma_apply_sets_empty(s);
             assert(segment_ok(s, c, Entry::Tick, sets, no_sends, label));
+            // [O4-4] the new leader leads its own ballot: the candidate's
+            assert(pre.state.vote.data.leader_id.node_id == pre.config.id) by { reveal(Engine::wf); reveal(Engine::candidate_wf); }
         }
         self.state.record_segment_if(Ghost(true), Ghost(Entry::Tick), Ghost(sets), Ghost(no_sends), Ghost(label));
         self.state.gs.match_g = Ghost(Map::<u64, u64>::empty());

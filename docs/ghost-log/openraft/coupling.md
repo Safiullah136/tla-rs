@@ -551,6 +551,16 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   `Option<RefLogId>::to_log_id` state their results (the latter's `Option::map` written as a match, T3), and a
   leader id's clone is the identity (`lemma_clone_clid`). 855 verified.
 
+- **O4-4, fourth part: the follower's recording helpers, first half (2026-10-07).** `coupling/follow.rs`: a request's
+  components (`comp_msg`, `first_comp`, entries read by `ent_view`), K row 36 (`ae_req_ok`: a committed vote above term
+  0 of another node of the universe, well-formed log ids at most the vote's leader, no membership entry), the vote
+  adopted (`ghost_ae_vote`: `LStepDown` when the term rises, else a stutter), a refusal (`RaftState::ghost_reject`, with
+  S3's cut as an option) and the refusal of a lower vote (`ghost_ae_low_vote`). `roles_ok` gains "a leader leads its
+  own ballot", `gate_log` "the log id at index 0 (the initialization entry) is at term 0" (carried through the leader's
+  appends: `extend_from_same_leader` keeps it). `at_view` meets `holds_index`/`leader_at` (`lemma_at_view_holds`) and
+  the last id (`lemma_at_view_last`); truncation states the new last index. Not wired into `append_entries` yet.
+  860 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that

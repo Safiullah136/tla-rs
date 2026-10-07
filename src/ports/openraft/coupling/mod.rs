@@ -10,6 +10,7 @@
 //!   quorum `VecProgress`'s quorum soundness (O4-Q)
 //!   sends  the replication streams' messages, recorded eagerly (O4-3, coupling.md §2.7)
 //!   commit V2 and the commit rule (O4-3)
+//!   follow the follower's side of a request (O4-4, coupling.md §2.8)
 
 pub mod rank;
 pub mod gstate;
@@ -20,3 +21,4 @@ pub mod leader;
 pub mod quorum;
 pub mod sends;
 pub mod commit;
+pub mod follow;
