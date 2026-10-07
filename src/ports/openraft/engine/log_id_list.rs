@@ -198,7 +198,13 @@ where CLID: RaftCommittedLeaderId
     /// - If truncation point is within an entry's range, update that entry to (at-1)
     // leader_id: Copy is feature gated
     #[allow(clippy::clone_on_copy)]
-    pub(crate) fn truncate(&mut self, at: u64) {
+    pub(crate) fn truncate(&mut self, at: u64)
+        ensures (old(self).wf() && old(self).last_index_view() < u64::MAX && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() && match old(self).purged { Some(p) => p.index < at, None => true }) ==> (self.wf() && self.purged == old(self).purged
+            && (forall|j: int| #![trigger self.at_view(j)] j < at ==> self.at_view(j) == old(self).at_view(j))
+            && (forall|j: int| #![trigger self.at_view(j)] j >= at ==> self.at_view(j) is None)),   // [O4-4]
+    {
+        proof { reveal(LogIdList::wf); }   // [O4-4]
+        let ghost pre = *self;   // [O4-4]
         // Special case: truncate everything from index 0
         if at == 0 {
             self.key_log_ids.clear();
@@ -211,6 +217,7 @@ where CLID: RaftCommittedLeaderId
             Ok(i) => i, // Exact match at entry i
             Err(i) => {
                 if i == self.key_log_ids.len() {
+                    proof { if pre.wf() && pre.last_index_view() < u64::MAX { if self.key_log_ids.len() > 0 { assert(self.key_log_ids@[self.key_log_ids.len() - 1].index < at); } } }   // [O4-4] every key is below `at`
                     return; // Beyond all entries, nothing to truncate
                 }
                 i // Entry i has index > at
@@ -232,9 +239,20 @@ where CLID: RaftCommittedLeaderId
             let truncated_leader = self.key_log_ids[i].committed_leader_id().clone();
             self.key_log_ids.truncate(i);
             self.key_log_ids.push(LogId::<CLID>::new(truncated_leader, at - 1));
+            proof { if crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() { assert(self.key_log_ids@ =~= pre.key_log_ids@.take(i as int).push(LogId { leader_id: pre.key_log_ids@[i as int].leader_id, index: (at - 1) as u64 })); } }   // [O4-4]
         } else {
             // Truncation is before or at entry i's start, remove it entirely
             self.key_log_ids.truncate(i);
+            proof { assert(self.key_log_ids@ =~= pre.key_log_ids@.take(i as int)); }   // [O4-4]
+        }
+        proof {   // [O4-4]
+            if pre.wf() && pre.last_index_view() < u64::MAX && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() && (match pre.purged { Some(p) => p.index < at, None => true }) {
+                assert(crate::ports::openraft::coupling::view::keys_ascend(pre.key_log_ids@));
+                assert forall|j: int| 0 <= j < i implies (#[trigger] pre.key_log_ids@[j]).index < at by {
+                    if res is Ok { crate::ports::openraft::coupling::view::lemma_seq_ascend(pre.key_log_ids@, j, i as int); }
+                }
+                crate::ports::openraft::coupling::view::lemma_truncate_view(pre, *self, at as int, i as int);
+            }
         }
     }
 
@@ -292,7 +310,10 @@ where CLID: RaftCommittedLeaderId
     ///
     /// Returns the `purged` log id if the index equals the purged index.
     #[allow(clippy::clone_on_copy)]
-    pub(crate) fn ref_at(&self, index: u64) -> Option<RefLogId<'_, CLID>> {
+    pub(crate) fn ref_at(&self, index: u64) -> (r: Option<RefLogId<'_, CLID>>)
+        ensures (self.wf() && self.last_index_view() < u64::MAX) ==> match r { Some(x) => self.at_view(index as int) == Some(crate::ports::openraft::log_id::log_id_of(x)), None => self.at_view(index as int) is None },   // [O4-4]
+    {
+        proof { reveal(LogIdList::wf); }   // [O4-4]
         // Handle purged range
         // index < next_index() implies purged is Some (otherwise next_index() returns 0)
         if index < self.first_index() {
@@ -304,6 +325,7 @@ where CLID: RaftCommittedLeaderId
             };
         }
 
+        proof { assert(self.wf() ==> crate::ports::openraft::shims::verus_glue::index_ascends(self.key_log_ids@)); }   // [O4-4]
         let res = crate::ports::openraft::shims::verus_glue::binary_search_by_index(&self.key_log_ids, index);
 
         // With last-per-leader, find the entry whose range contains the index
@@ -313,6 +335,7 @@ where CLID: RaftCommittedLeaderId
                 // i is the first entry where last_index > target
                 // This entry's leader contains the target index
                 if i >= self.key_log_ids.len() {
+                    proof { if self.wf() && self.last_index_view() < u64::MAX { if self.key_log_ids.len() > 0 { assert(self.key_log_ids@[self.key_log_ids.len() - 1].index < index); } if let Some(p) = self.purged { assert(p.index < index); } if self.key_log_ids.len() > 0 { assert(self.last_index_view() < index); } } }   // [O4-4] every key is below `index`: beyond the last
                     return None; // Index beyond last log
                 }
                 i
@@ -326,6 +349,16 @@ where CLID: RaftCommittedLeaderId
             crate::ports::openraft::shims::verus_glue::succ(self.key_log_ids[i - 1].index())
         };
 
+        proof {   // [O4-4] the key found is the first at or above `index`, so it covers it
+            if self.wf() {
+                assert forall|j: int| 0 <= j < i implies (#[trigger] self.key_log_ids@[j]).index < index by {
+                    if res is Ok { crate::ports::openraft::coupling::view::lemma_seq_ascend(self.key_log_ids@, j, i as int); }
+                }
+                if i > 0 { assert(self.key_log_ids@[i - 1].index < index); }
+                crate::ports::openraft::coupling::view::lemma_leader_in_search(self.key_log_ids@, index as int, i as int);
+                if i < self.key_log_ids.len() - 1 { crate::ports::openraft::coupling::view::lemma_seq_ascend(self.key_log_ids@, i as int, self.key_log_ids.len() - 1); }
+            }
+        }
         if index < range_start {
             return None;
         }

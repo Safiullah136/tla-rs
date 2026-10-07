@@ -387,6 +387,21 @@ layer (`raft_refinement.rs`) commits the old value, which lies in the narrower r
 **Model checking.** No new choice for the follower; the sender's committed position for a plain entry is a
 bounded choice (at most the commit index), as for a heartbeat.
 
+### S3' — a refusal at prev 0, with or without an entry (2026-10-07, O4-4)
+
+**Change.** `LRejectAppendEntries`'s reasons gain `ae_prev_index == 0` (it had `ae_prev_index == 0 && !ae_has_entry`,
+A7): any append at prev 0 may be refused.
+
+**Why openraft needs it.** Index 0 is the initialization entry, outside the view. A node that does not hold it yet
+(after `ghost_init`, before any append) answers an append whose prev is `(term 0, 0)` with a conflict: `has_log_id`
+finds no log id at index 0 (`raft_state/log_state_reader.rs`, `ensure_log_consecutive`), and the leader backs off
+to send from the beginning. The spec, which has no index 0, sees a refusal at a prev that matches.
+
+**Why it is a widening, and safe.** A disjunct of the reasons is added; the refusal changes nothing (its S3 cut
+needs `1 <= prev`) and answers with no match. No safety argument reads the reasons.
+
+**Model checking.** None new.
+
 ## 2. Verification status
 
 | Date | Change | Items | Errors | Time |
@@ -402,3 +417,4 @@ bounded choice (at most the commit index), as for a heartbeat.
 | 2026-10-05 | S8-2, the published prefix (commit `7611fabd`) | 514 | 0 | pinned and rolling clean; the rolling release needed two splits (the response dispatcher, the candidate-votes stepping case) |
 | 2026-10-05 | S8-2, `LRestart` | 530 | 0 | 1 min 52 s (rolling 0.2026.09.27: 1 min 57 s; the install and stale replies' durability, the stepping leader's term log and the stepping server's old responses each split into case lemmas for the rolling release's limit) |
 | 2026-10-07 | S6' | 530 | 0 | pinned and rolling clean; two untouched lemmas crossed the resource limit as the step context grew (`lemma_install_log_prefix` on pinned, `lemma_term_commit_config_rec_new` on the rolling release) and are isolated with `spinoff_prover`, not raised |
+| 2026-10-07 | S3' | 530 | 0 | pinned and rolling clean; `lemma_read_leader_ahead` (pinned) and `lemma_accept_any` (rolling) isolated with `spinoff_prover` at the resource limit's edge, not raised |

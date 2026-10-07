@@ -29,11 +29,13 @@ where CLID: RaftCommittedLeaderId
     /// Return if a log id exists.
     ///
     /// It assumes a committed log will always get positive return value, according to raft spec.
-    fn has_log_id(&self, log_id: impl RaftLogId<CommittedLeaderId = CLID>) -> bool
+    fn has_log_id(&self, log_id: impl RaftLogId<CommittedLeaderId = CLID>) -> (r: bool)
         requires
             crate::ports::openraft::shims::verus_glue::clid_ok::<CLID>(),
             // [B row, S4] an id below the local commit index is at most the committed id (the committed prefix is in every log)
             log_id.index_spec() < <Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.committed_spec()) ==> <Option<LogId<CLID>> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(crate::ports::openraft::log_id::log_id_of(log_id)), &self.committed_spec()) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),
+        ensures   // [O4-4] below the commit, or the log id at its index
+            (self.reader_ok() && crate::ports::openraft::shims::verus_glue::eq_is_structural::<CLID>()) ==> r == (log_id.index_spec() < <Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.committed_spec()) || self.ref_view(log_id.index_spec()) == Some(crate::ports::openraft::log_id::log_id_of(log_id))),
     {
         if log_id.index() < self.committed().next_index() {
             crate::ports::openraft::shims::verus_glue::debug_assert!(Some(log_id.to_ref()) <= self.committed().to_ref());
@@ -57,7 +59,12 @@ where CLID: RaftCommittedLeaderId
     /// It will return `last_purged_log_id` if index is at the last purged index.
     /// If the log at the specified index is smaller than `last_purged_log_id`, or greater than
     /// `last_log_id`, it returns None.
-    fn ref_log_id(&self, index: u64) -> Option<RefLogId<'_, CLID>>;
+    /// [O4-4] The log id at `index`, as the reader states it, and when the reader is well formed.
+    spec fn ref_view(&self, index: u64) -> Option<LogId<CLID>>;
+    spec fn reader_ok(&self) -> bool;
+
+    fn ref_log_id(&self, index: u64) -> (r: Option<RefLogId<'_, CLID>>)
+        ensures self.reader_ok() ==> match r { Some(x) => self.ref_view(index) == Some(crate::ports::openraft::log_id::log_id_of(x)), None => self.ref_view(index) is None };   // [O4-4]
 
     /// The last known log id in the store.
     ///

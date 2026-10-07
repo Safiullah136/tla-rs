@@ -116,7 +116,12 @@ where
 
 impl LogStateReader<CommittedLeaderIdOf> for RaftState
 {
-    fn ref_log_id(&self, index: u64) -> Option<RefLogIdOf<'_>> {
+    open spec fn ref_view(&self, index: u64) -> Option<LogIdOf> { self.log_ids.at_view(index as int) }   // [O4-4]
+    open spec fn reader_ok(&self) -> bool { self.log_ids.wf() && self.log_ids.last_index_view() < u64::MAX }
+
+    fn ref_log_id(&self, index: u64) -> (r: Option<RefLogIdOf<'_>>)
+        ensures self.reader_ok() ==> match r { Some(x) => self.ref_view(index) == Some(crate::ports::openraft::log_id::log_id_of(x)), None => self.ref_view(index) is None },
+    {
         self.log_ids.ref_at(index)
     }
 

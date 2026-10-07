@@ -50,6 +50,177 @@ impl<CLID: RaftCommittedLeaderId> LogIdList<CLID> {
     }
 }
 
+impl<CLID: RaftCommittedLeaderId> LogIdList<CLID> {
+    /// [O4-4] The log id at index `i`, as the list states it (`ref_at`): the purged id at its index, the leader of the key
+    /// covering `i` within `(purged, last]`, nothing elsewhere.
+    pub open spec fn at_view(&self, i: int) -> Option<LogId<CLID>> {
+        match self.purged {
+            Some(p) if p.index as int == i => Some(p),
+            _ => if self.key_log_ids.len() > 0
+                    && (match self.purged { Some(p) => (p.index as int) < i, None => 0 <= i })
+                    && i <= self.last_index_view() {
+                Some(LogId { leader_id: leader_in(self.key_log_ids@, i), index: i as u64 })
+            } else { None },
+        }
+    }
+}
+
+/// [O4-4] Adjacent ascent is ascent.
+pub proof fn lemma_seq_ascend<CLID: RaftCommittedLeaderId>(keys: Seq<LogId<CLID>>, a: int, b: int)
+    requires
+        forall|x: int, y: int| #![trigger keys[x], keys[y]] 0 <= x < keys.len() - 1 && y == x + 1 ==> keys[x].index < keys[y].index,
+        0 <= a < b < keys.len(),
+    ensures keys[a].index < keys[b].index,
+    decreases b - a,
+{
+    let c = b - 1;
+    assert(keys[c].index < keys[b].index);
+    if a < c { lemma_seq_ascend(keys, a, c); }
+}
+
+/// [O4-4] With the keys' indices ascending, the key covering `i` is the first one at or above it.
+pub proof fn lemma_leader_in_search<CLID: RaftCommittedLeaderId>(keys: Seq<LogId<CLID>>, idx: int, i: int)
+    requires
+        forall|a: int, b: int| #![trigger keys[a], keys[b]] 0 <= a < keys.len() - 1 && b == a + 1 ==> keys[a].index < keys[b].index,
+        0 <= i < keys.len(),
+        forall|j: int| 0 <= j < i ==> (#[trigger] keys[j]).index < idx,
+        keys[i].index >= idx,
+    ensures
+        leader_in(keys, idx) == keys[i].leader_id,
+    decreases keys.len(),
+{
+    let n = keys.len();
+    if n <= 1 || (keys[n - 2].index as int) < idx {
+        if i < n - 1 {
+            // keys[n - 2] is at or above keys[i], so at or above idx
+            if i < n - 2 { lemma_seq_ascend(keys, i, n - 2); }
+            assert(false);
+        }
+    } else {
+        let d = keys.drop_last();
+        assert(i < n - 1) by { if i == n - 1 { assert(keys[n - 2].index < idx); } }
+        assert forall|a: int, b: int| #![trigger d[a], d[b]] 0 <= a < d.len() - 1 && b == a + 1 implies d[a].index < d[b].index by {
+            assert(d[a] == keys[a] && d[b] == keys[b]);
+        }
+        assert forall|j: int| 0 <= j < i implies (#[trigger] d[j]).index < idx by { assert(d[j] == keys[j]); }
+        lemma_leader_in_search(d, idx, i);
+    }
+}
+
+/// [O4-4] Keys whose indices ascend (adjacent pairs).
+pub open spec fn keys_ascend<CLID: RaftCommittedLeaderId>(keys: Seq<LogId<CLID>>) -> bool {
+    forall|a: int, b: int| #![trigger keys[a], keys[b]] 0 <= a < keys.len() - 1 && b == a + 1 ==> keys[a].index < keys[b].index
+}
+
+/// [O4-4] Below the last key, some key is the first at or above `idx`.
+pub proof fn lemma_first_ge<CLID: RaftCommittedLeaderId>(keys: Seq<LogId<CLID>>, idx: int) -> (i: int)
+    requires keys_ascend(keys), keys.len() > 0, idx <= keys.last().index,
+    ensures 0 <= i < keys.len(), forall|j: int| 0 <= j < i ==> (#[trigger] keys[j]).index < idx, keys[i].index >= idx,
+    decreases keys.len(),
+{
+    let n = keys.len();
+    if n == 1 || (keys[n - 2].index as int) < idx {
+        assert forall|j: int| 0 <= j < n - 1 implies (#[trigger] keys[j]).index < idx by {
+            if j < n - 2 { lemma_seq_ascend(keys, j, n - 2); }
+        }
+        n - 1
+    } else {
+        let d = keys.drop_last();
+        assert(keys_ascend(d)) by {
+            assert forall|a: int, b: int| #![trigger d[a], d[b]] 0 <= a < d.len() - 1 && b == a + 1 implies d[a].index < d[b].index by {
+                assert(d[a] == keys[a] && d[b] == keys[b]);
+            }
+        }
+        let i = lemma_first_ge(d, idx);
+        assert forall|j: int| 0 <= j < i implies (#[trigger] keys[j]).index < idx by { assert(d[j] == keys[j]); }
+        assert(keys[i] == d[i]);
+        i
+    }
+}
+
+/// [O4-4] Truncating the list at `at` (above the purged id): the log ids below `at` are kept, none is left at or above
+/// it. `new_keys` is the keys up to position `i` (the first key at or above `at`), with `(keys[i]'s leader, at - 1)`
+/// pushed when `at - 1` lies in that key's range.
+pub proof fn lemma_truncate_view<CLID: RaftCommittedLeaderId>(pre: LogIdList<CLID>, post: LogIdList<CLID>, at: int, i: int)
+    requires
+        keys_ascend(pre.key_log_ids@),
+        match pre.purged { Some(p) => (p.index as int) < at && (pre.key_log_ids.len() > 0 ==> p.index < pre.key_log_ids[0].index), None => 0 <= at },
+        post.purged == pre.purged,
+        0 <= i < pre.key_log_ids.len(),
+        forall|j: int| 0 <= j < i ==> (#[trigger] pre.key_log_ids@[j]).index < at,
+        pre.key_log_ids@[i].index >= at,
+        ({
+            let start = if i == 0 { match pre.purged { Some(p) => p.index as int + 1, None => 0 } } else { pre.key_log_ids@[i - 1].index as int + 1 };
+            if at > start {
+                post.key_log_ids@ == pre.key_log_ids@.take(i).push(LogId { leader_id: pre.key_log_ids@[i].leader_id, index: (at - 1) as u64 })
+            } else {
+                post.key_log_ids@ == pre.key_log_ids@.take(i)
+            }
+        }),
+    ensures
+        keys_ascend(post.key_log_ids@),
+        match post.purged { Some(p) => post.key_log_ids.len() > 0 ==> p.index < post.key_log_ids[0].index, None => true },
+        forall|j: int| #![trigger post.at_view(j)] j < at ==> post.at_view(j) == pre.at_view(j),
+        forall|j: int| #![trigger post.at_view(j)] j >= at ==> post.at_view(j) is None,
+{
+    let ks = pre.key_log_ids@;
+    let nk = post.key_log_ids@;
+    let start = if i == 0 { match pre.purged { Some(p) => p.index as int + 1, None => 0 } } else { ks[i - 1].index as int + 1 };
+    let pushed = at > start;
+    assert(keys_ascend(nk)) by {
+        assert forall|a: int, b: int| #![trigger nk[a], nk[b]] 0 <= a < nk.len() - 1 && b == a + 1 implies nk[a].index < nk[b].index by {
+            assert(nk[a] == ks[a]);
+            if b < i { assert(nk[b] == ks[b]); }
+        }
+    }
+    if nk.len() > 0 && i > 0 { assert(nk[0] == ks[0]); }
+    // the new last index: `at - 1` when pushed, the key before `i` otherwise
+    assert(nk.len() > 0 ==> post.last_index_view() < at) by {
+        if nk.len() > 0 {
+            if pushed { assert(nk.last().index == at - 1); } else { assert(nk.last() == ks[i - 1]); }
+        }
+    }
+    assert forall|j: int| #![trigger post.at_view(j)] j >= at implies post.at_view(j) is None by {}
+    assert forall|j: int| #![trigger post.at_view(j)] j < at implies post.at_view(j) == pre.at_view(j) by {
+        let in_pre = ks.len() > 0 && (match pre.purged { Some(p) => (p.index as int) < j, None => 0 <= j }) && j <= pre.last_index_view();
+        if pre.purged is Some && pre.purged.unwrap().index as int == j {
+        } else if in_pre {
+            assert(j <= ks[i].index);
+            assert(ks.last().index >= ks[i].index) by { if i < ks.len() - 1 { lemma_seq_ascend(ks, i, ks.len() - 1); } }
+            let k = lemma_first_ge(ks, j);
+            lemma_leader_in_search(ks, j, k);
+            if k < i {
+                // the key covering `j` is kept
+                assert(nk.len() > k && nk[k] == ks[k]);
+                assert(forall|x: int| 0 <= x < k ==> (#[trigger] nk[x]) == ks[x]);
+                lemma_leader_in_search(nk, j, k);
+                assert(post.last_index_view() >= j) by {
+                    if pushed { assert(nk.last().index == at - 1); }
+                    else { assert(nk.last() == ks[i - 1]); if k < i - 1 { lemma_seq_ascend(ks, k, i - 1); } }
+                }
+            } else {
+                // `j` lies in key `i`'s range, below `at`: it was pushed
+                assert(k == i) by { if k > i { assert(ks[i].index < j); } }
+                assert(j >= start);
+                assert(pushed);
+                assert(nk[i].leader_id == ks[i].leader_id && nk[i].index == at - 1);
+                assert(forall|x: int| 0 <= x < i ==> (#[trigger] nk[x]) == ks[x]);
+                lemma_leader_in_search(nk, j, i);
+            }
+        } else {
+            // outside the old range: below the purged id, or past the old last (then past the new one too)
+            if nk.len() > 0 && (match post.purged { Some(p) => (p.index as int) < j, None => 0 <= j }) && j <= post.last_index_view() {
+                assert(ks.len() > 0);
+                assert(post.last_index_view() <= pre.last_index_view()) by {
+                    if pushed { assert(nk.last().index == at - 1); assert(ks.last().index >= ks[i].index) by { if i < ks.len() - 1 { lemma_seq_ascend(ks, i, ks.len() - 1); } } }
+                    else { assert(nk.last() == ks[i - 1]); if i - 1 < ks.len() - 1 { lemma_seq_ascend(ks, i - 1, ks.len() - 1); } }
+                }
+                assert(false);
+            }
+        }
+    }
+}
+
 /// The leader of the key covering index `i`, scanning from the end: the last key whose predecessor lies below `i`
 /// (with ascending keys, the first key at or above `i`). A push, or a replacement of the last key by one of the same
 /// leader, leaves every earlier index's leader as it was, by unfolding.

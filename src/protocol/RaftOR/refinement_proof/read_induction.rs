@@ -849,6 +849,7 @@ verus! {
         }
     }
 
+    #[verifier::spinoff_prover]   // [S3'] isolated: at the resource limit's edge as the spec's context changes
     proof fn lemma_read_leader_ahead(ds: RaftDistributedState, i: int, snap: int, b: int, acks: Set<int>)
         requires
             read_inv(ds),

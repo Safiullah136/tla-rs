@@ -48,6 +48,12 @@ O4 = {
          "            self.io_state.apply_progress.accepted == (if crate::ports::openraft::coupling::quorum::p_gt(*committed, old(self).io_state.apply_progress.accepted) { *committed } else { old(self).io_state.apply_progress.accepted }),\n"
          "            self.log_ids == old(self).log_ids, self.vote == old(self).vote, self.io_state.log_progress == old(self).io_state.log_progress,\n"
          "            self.io_state.cluster_committed == old(self).io_state.cluster_committed, self.progress_id_gen == old(self).progress_id_gen,\n", L_Q),
+        ("    fn ref_log_id(&self, index: u64) -> Option<RefLogIdOf<'_>> {\n        self.log_ids.ref_at(index)\n    }\n",
+         "    open spec fn ref_view(&self, index: u64) -> Option<LogIdOf> { self.log_ids.at_view(index as int) }   // [O4-4]\n"
+         "    open spec fn reader_ok(&self) -> bool { self.log_ids.wf() && self.log_ids.last_index_view() < u64::MAX }\n\n"
+         "    fn ref_log_id(&self, index: u64) -> (r: Option<RefLogIdOf<'_>>)\n"
+         "        ensures self.reader_ok() ==> match r { Some(x) => self.ref_view(index) == Some(crate::ports::openraft::log_id::log_id_of(x)), None => self.ref_view(index) is None },\n"
+         "    {\n        self.log_ids.ref_at(index)\n    }\n", L_Q),
     ],
     ("openraft", "engine/engine_impl.rs"): [
         ("self.candidate matches Some(c) && c.vote == vote && c.last_log_id == self.state.log_ids.last_spec() && c.wf(),\n    {\n        let now",
@@ -154,6 +160,22 @@ O4 = {
         ("            self.state.progress_id_gen.clone(),\n        ));\n\n    }\n\n    /// Create a new pre-candidate",
          "            self.state.progress_id_gen.clone(),\n        ));\n"
          "        proof { crate::ports::openraft::coupling::quorum::lemma_clone_qs(); crate::ports::openraft::shims::verus_glue::boundary_row(30, crate::ports::openraft::coupling::view::qs_static(self.candidate.unwrap().progress.quorum_set, self.state.universe())); }   // [O4, boundary row 30] static voters: the effective membership has a configuration that is the universe\n\n    }\n\n    /// Create a new pre-candidate", L_Q),
+    ],
+    ("openraft", "raft_state/log_state_reader.rs"): [
+        # [O4-4] the log id at an index (`ref_view`), and what `has_log_id` answers
+        ("    fn ref_log_id(&self, index: u64) -> Option<RefLogId<'_, CLID>>;\n",
+         "    /// [O4-4] The log id at `index`, as the reader states it, and when the reader is well formed.\n"
+         "    spec fn ref_view(&self, index: u64) -> Option<LogId<CLID>>;\n"
+         "    spec fn reader_ok(&self) -> bool;\n\n"
+         "    fn ref_log_id(&self, index: u64) -> (r: Option<RefLogId<'_, CLID>>)\n"
+         "        ensures self.reader_ok() ==> match r { Some(x) => self.ref_view(index) == Some(crate::ports::openraft::log_id::log_id_of(x)), None => self.ref_view(index) is None };   // [O4-4]\n", L_Q),
+        ("    fn has_log_id(&self, log_id: impl RaftLogId<CommittedLeaderId = CLID>) -> bool\n",
+         "    fn has_log_id(&self, log_id: impl RaftLogId<CommittedLeaderId = CLID>) -> (r: bool)\n", L_Q),
+        ("matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),\n    {\n        if log_id.index() < self.committed().next_index() {\n",
+         "matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),\n"
+         "        ensures   // [O4-4] below the commit, or the log id at its index\n"
+         "            (self.reader_ok() && crate::ports::openraft::shims::verus_glue::eq_is_structural::<CLID>()) ==> r == (log_id.index_spec() < <Option<LogId<CLID>> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&self.committed_spec()) || self.ref_view(log_id.index_spec()) == Some(crate::ports::openraft::log_id::log_id_of(log_id))),\n"
+         "    {\n        if log_id.index() < self.committed().next_index() {\n", L_Q),
     ],
     ("openraft", "engine/command.rs"): [
         # E1: a state-machine command is not a message (the conversion's specification, deferred by O2)
@@ -388,6 +410,59 @@ O4 = {
          "            assert(s0 == *old(self));\n"
          "            assert(lg.index == new_ids.last && lg.leader_id == new_ids.committed_leader_id);\n"
          "        }\n", L_REC),
+        # [O4-4] the log id at an index, as `at_view` states it (the list well formed)
+        ("    pub(crate) fn ref_at(&self, index: u64) -> Option<RefLogId<'_, CLID>> {\n",
+         "    pub(crate) fn ref_at(&self, index: u64) -> (r: Option<RefLogId<'_, CLID>>)\n"
+         "        ensures (self.wf() && self.last_index_view() < u64::MAX) ==> match r { Some(x) => self.at_view(index as int) == Some(crate::ports::openraft::log_id::log_id_of(x)), None => self.at_view(index as int) is None },   // [O4-4]\n"
+         "    {\n        proof { reveal(LogIdList::wf); }   // [O4-4]\n", L_Q),
+        ("        let res = crate::ports::openraft::shims::verus_glue::binary_search_by_index(&self.key_log_ids, index);\n\n        // With last-per-leader",
+         "        proof { assert(self.wf() ==> crate::ports::openraft::shims::verus_glue::index_ascends(self.key_log_ids@)); }   // [O4-4]\n"
+         "        let res = crate::ports::openraft::shims::verus_glue::binary_search_by_index(&self.key_log_ids, index);\n\n        // With last-per-leader", L_Q),
+        ("                if i >= self.key_log_ids.len() {\n                    return None; // Index beyond last log\n",
+         "                if i >= self.key_log_ids.len() {\n"
+         "                    proof { if self.wf() && self.last_index_view() < u64::MAX { if self.key_log_ids.len() > 0 { assert(self.key_log_ids@[self.key_log_ids.len() - 1].index < index); } if let Some(p) = self.purged { assert(p.index < index); } if self.key_log_ids.len() > 0 { assert(self.last_index_view() < index); } } }   // [O4-4] every key is below `index`: beyond the last\n"
+         "                    return None; // Index beyond last log\n", L_Q),
+        ("        if index < range_start {\n            return None;\n        }\n\n        Some(RefLogId::new(self.key_log_ids[i].committed_leader_id(), index))\n",
+         "        proof {   // [O4-4] the key found is the first at or above `index`, so it covers it\n"
+         "            if self.wf() {\n"
+         "                assert forall|j: int| 0 <= j < i implies (#[trigger] self.key_log_ids@[j]).index < index by {\n"
+         "                    if res is Ok { crate::ports::openraft::coupling::view::lemma_seq_ascend(self.key_log_ids@, j, i as int); }\n"
+         "                }\n"
+         "                if i > 0 { assert(self.key_log_ids@[i - 1].index < index); }\n"
+         "                crate::ports::openraft::coupling::view::lemma_leader_in_search(self.key_log_ids@, index as int, i as int);\n"
+         "                if i < self.key_log_ids.len() - 1 { crate::ports::openraft::coupling::view::lemma_seq_ascend(self.key_log_ids@, i as int, self.key_log_ids.len() - 1); }\n"
+         "            }\n"
+         "        }\n"
+         "        if index < range_start {\n            return None;\n        }\n\n        Some(RefLogId::new(self.key_log_ids[i].committed_leader_id(), index))\n", L_Q),
+        # [O4-4] truncation: the log ids below `at` kept, none at or above it
+        ("    pub(crate) fn truncate(&mut self, at: u64) {\n        // Special case: truncate everything from index 0\n        if at == 0 {\n            self.key_log_ids.clear();\n            return;\n        }\n",
+         "    pub(crate) fn truncate(&mut self, at: u64)\n"
+         "        ensures (old(self).wf() && old(self).last_index_view() < u64::MAX && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() && match old(self).purged { Some(p) => p.index < at, None => true }) ==> (self.wf() && self.purged == old(self).purged\n"
+         "            && (forall|j: int| #![trigger self.at_view(j)] j < at ==> self.at_view(j) == old(self).at_view(j))\n"
+         "            && (forall|j: int| #![trigger self.at_view(j)] j >= at ==> self.at_view(j) is None)),   // [O4-4]\n"
+         "    {\n        proof { reveal(LogIdList::wf); }   // [O4-4]\n        let ghost pre = *self;   // [O4-4]\n"
+         "        // Special case: truncate everything from index 0\n        if at == 0 {\n            self.key_log_ids.clear();\n            return;\n        }\n", L_Q),
+        ("                if i == self.key_log_ids.len() {\n                    return; // Beyond all entries, nothing to truncate\n",
+         "                if i == self.key_log_ids.len() {\n"
+         "                    proof { if pre.wf() && pre.last_index_view() < u64::MAX { if self.key_log_ids.len() > 0 { assert(self.key_log_ids@[self.key_log_ids.len() - 1].index < at); } } }   // [O4-4] every key is below `at`\n"
+         "                    return; // Beyond all entries, nothing to truncate\n", L_Q),
+        ("            self.key_log_ids.truncate(i);\n        }\n    }\n\n    /// Purge log ids",
+         "            self.key_log_ids.truncate(i);\n        }\n"
+         "        proof {   // [O4-4]\n"
+         "            if pre.wf() && pre.last_index_view() < u64::MAX && crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() && (match pre.purged { Some(p) => p.index < at, None => true }) {\n"
+         "                assert(crate::ports::openraft::coupling::view::keys_ascend(pre.key_log_ids@));\n"
+         "                assert forall|j: int| 0 <= j < i implies (#[trigger] pre.key_log_ids@[j]).index < at by {\n"
+         "                    if res is Ok { crate::ports::openraft::coupling::view::lemma_seq_ascend(pre.key_log_ids@, j, i as int); }\n"
+         "                }\n"
+         "                crate::ports::openraft::coupling::view::lemma_truncate_view(pre, *self, at as int, i as int);\n"
+         "            }\n"
+         "        }\n"
+         "    }\n\n    /// Purge log ids", L_Q),
+        ("            self.key_log_ids.push(LogId::<CLID>::new(truncated_leader, at - 1));\n        } else {\n            // Truncation is before or at entry i's start, remove it entirely\n            self.key_log_ids.truncate(i);\n",
+         "            self.key_log_ids.push(LogId::<CLID>::new(truncated_leader, at - 1));\n"
+         "            proof { if crate::ports::openraft::shims::verus_glue::clone_is_identity::<CLID>() { assert(self.key_log_ids@ =~= pre.key_log_ids@.take(i as int).push(LogId { leader_id: pre.key_log_ids@[i as int].leader_id, index: (at - 1) as u64 })); } }   // [O4-4]\n"
+         "        } else {\n            // Truncation is before or at entry i's start, remove it entirely\n            self.key_log_ids.truncate(i);\n"
+         "            proof { assert(self.key_log_ids@ =~= pre.key_log_ids@.take(i as int)); }   // [O4-4]\n", L_Q),
     ],
     ("openraft", "entry/raft_payload.rs"): [
         ("    fn blank() -> Self;\n",

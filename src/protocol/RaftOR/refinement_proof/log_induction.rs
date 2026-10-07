@@ -1157,6 +1157,7 @@ verus! {
     }
 
     /// The general accept (round 3).
+    #[verifier::spinoff_prover]   // [S6'] isolated: the rolling release's limit, as the commit range changed
     pub proof fn lemma_accept_any(
         ds: RaftDistributedState, s: LState, s_: LState, c: LConstants, pkt: LRaftPacket, sent: Seq<LRaftMessage>,
     )

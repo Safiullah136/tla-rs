@@ -109,11 +109,21 @@ pub fn sort_progress_desc<E: crate::ports::openraft::quorum_set::VecProgressEntr
     v.sort_by(|a, b| b.progress().cmp(a.progress()))
 }
 
-/// [T11] `binary_search_by` on the index of a sorted log-id list (the bounds of the result; the
-/// order facts come with the list's invariant in O3)
+/// [O4-4] The indices strictly ascend (adjacent pairs).
+pub open spec fn index_ascends<T: RaftLogId>(v: Seq<T>) -> bool {
+    forall|i: int, j: int| #![trigger v[i], v[j]] 0 <= i < v.len() - 1 && j == i + 1 ==> v[i].index_spec() < v[j].index_spec()
+}
+
+/// [T11] `binary_search_by` on the index of a sorted log-id list: the bounds of the result, and, on a strictly
+/// ascending list, std's contract (`Ok` at the index found; `Err` at the insertion point: below it the indices are
+/// smaller, at it larger) [O4-4]
 #[verifier::external_body]
 pub fn binary_search_by_index<T: RaftLogId>(v: &Vec<T>, at: u64) -> (r: Result<usize, usize>)
     ensures match r { Ok(i) => i < v@.len() && i < usize::MAX, Err(i) => i <= v@.len() },
+        index_ascends(v@) ==> match r {
+            Ok(i) => v@[i as int].index_spec() == at,
+            Err(i) => (forall|j: int| 0 <= j < i ==> (#[trigger] v@[j]).index_spec() < at) && (i < v@.len() ==> v@[i as int].index_spec() > at),
+        },
 {
     v.binary_search_by(|log_id| log_id.index().cmp(&at))
 }

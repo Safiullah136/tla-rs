@@ -529,6 +529,19 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   `(0, none, k)` for every committed `k` (`sends_ok`, `fjob`, `njobs`); a plain entry may carry commit 0 because the
   static gate keeps the log free of configuration entries (`plain_log`, from `gate_log`). 843 verified.
 
+- **O4-4, second part: the log ids at an index, and S3' (2026-10-07).** The follower's steps read the log ids at an
+  index, which O3 left unspecified. `LogIdList::at_view(i)` states it (the purged id at its index, the leader of the
+  key covering `i` within `(purged, last]`, nothing elsewhere); `ref_at` returns it (`lemma_leader_in_search`: with
+  the keys ascending, the covering key is the first at or above `i`), `LogStateReader::ref_log_id`/`ref_view` carry it
+  through the trait, and `has_log_id` answers "below the commit, or the log id at its index". `LogIdList::truncate`
+  keeps the log ids below the cut and leaves none at or above it (`lemma_first_ge`, `lemma_truncate_view`), with
+  `wf` kept: the index half of S row 27. The trusted `binary_search_by_index` now states std's contract on a strictly
+  ascending list (the index found, or the insertion point). While writing the refusal path a second mismatch with the
+  spec turned up, harmless: a node without the initialization entry refuses an append at prev 0, which the spec (no
+  index 0) saw as matching; S3' allows the refusal (`../spec/openraft-spec.md`). Not a bug: the leader backs off and
+  sends the entry. RaftOR 530 verified (pinned and rolling; two more lemmas at the resource limit's edge isolated).
+  Port region 847 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -557,6 +570,7 @@ requires it. O4 ends with none.
 | S row 34 | the progress updater (a returned `&mut` handle Verus cannot follow) keeps the entry's id and moves its matching up to the acknowledged id, or leaves it | `update_matching`; removed by a T3 rewrite of the updater into a method on the entry |
 | K row 34 | a replication progress comes from another node of the universe; a success names a log id this leader sent (the target answered the AppendEntries carrying it, at the leader's term) | carrier `ReplicationProgress` dispatch, `update_progress` |
 | K row 35 | a flushed log io of this leader names a log id of its log | carrier `handle_local_io`, `update_local_progress` |
+| trusted std spec | `binary_search_by_index` (std's `binary_search_by` on the keys' indices): on a strictly ascending list, `Ok` at the index found, `Err` at the insertion point | `shims/verus_glue.rs`; `LogIdList::{ref_at, truncate, purge}` |
 | boundary row 31 | the winner of an election holds a log (its membership came from one) | `establish_leader`; discharged by a `RaftState` invariant relating the membership's log id to the log ids |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |
 

@@ -806,7 +806,10 @@ verus! {
             // follower may answer it with a refusal at 0 (claiming no match). raft-rs's
             // success answer to it carries index 0, the same wire shape as its answer
             // to a stale leader under pre_vote / check_quorum; both read as this.
-            ||| (ae_prev_index == 0 && !ae_has_entry)
+            // [S3', RaftOR] so may an append carrying an entry at prev 0: openraft
+            // refuses it on a node that does not hold the initialization entry
+            // (index 0, outside the view) yet, and the leader backs off to send it
+            ||| ae_prev_index == 0
         })
         // [S3, RaftOR] the follower may drop the suffix that conflicts at prev
         &&& reject_truncates_ok(s, s_, ae_term, ae_prev_index, ae_prev_term)
