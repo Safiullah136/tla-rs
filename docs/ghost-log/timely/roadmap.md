@@ -571,6 +571,35 @@ to_outer(results_in(to_inner(t), s))`), the last for the scope summary's case of
 - **3d, the experiments**: T-E3 (#360, the frontier accepted too late), the differential harness with
   a nested scope (`loopdemo` / `iterative`), the WCC dataflow as the worked example.
 
+#### 3.3.5 D7 step 3b, refined before the work: granularity and the coverage invariant (2026-10-07)
+
+Worked through on paper against the code, the joint behavior of §3.3.4 needs two decisions first.
+
+1. **A scope's step is one joint action.** Within worker `q`'s parent step the order is: the parent
+   receives progress, propagates (the frontier told to the scope), schedules its children (the scope
+   accepts, harvests, receives, propagates, and reports), and sends. The scope's `consumeds` and its
+   new `internals` reach the parent's view in the same `extract_progress`. Split into separate model
+   actions they would leave a gap (the parent sees an input consumed before it sees the internals that
+   cover what the consumption produced) that the code does not have. The joint action is therefore the
+   scope's whole step at `q`: the inner receipts and propagation, the parent's `NLRecv`s of the external
+   parts and its `NLInternals`, at once. The parent's own actions and the other workers' stay separate.
+2. **Coverage is stated on views, not records.** A production in flight to `q` may rest on an inner
+   capability already dropped, its drop in flight too; `q`'s inner view still holds that capability
+   (the inner record count), and `q`'s internals cover it. The invariant is: **every positive entry of
+   `q`'s inner view is covered by `q`'s parent view.** An entry at an inner location is covered through
+   the scope's outputs (`q`'s internals are the output view of `q`'s inner view as of its last step,
+   and at the end of a scope step the inner view is that view); an entry at a scope input (the accepted
+   parent frontier) is covered by the parent records at `Target(c, i)` whose consumption `q` has not
+   seen, through the parent graph's summary at the scope node, which is `summarize` of the scope summary.
+
+From the coverage invariant: `prem_h` (a production in flight to `q` is justified by a capability below
+it, in `q`'s inner view by the record count, hence covered); and with the parent's safety, G16 (an
+accepted frontier dominates what `q` has not seen consumed; a delivered record is dominated by every
+inner view). Needed beyond §3.3.4: `summarize` monotone (a `Refines` law), and the parent graph's
+summary from `Target(c, i)` to `Source(c, o)` holding `summarize` of every listed scope-summary entry
+(what `Subgraph::initialize` reports; a hypothesis of the joint theorem at the model level, the port's
+fact at 3c).
+
 ### 3.4 Trusted base (expected)
 
 Verus; the transport (G2); the trait laws (G4); the operator contract (G5, shrinking in D6); the
