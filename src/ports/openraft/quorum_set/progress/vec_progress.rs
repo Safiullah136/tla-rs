@@ -131,7 +131,9 @@ where
     ) -> (r: Self)
         requires forall|id: Entry::Id| default_entry.requires((id,)),
         ensures r.wf(),
+            (crate::ports::openraft::shims::verus_glue::total_order::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::cmp_agrees::<Entry::Progress>() && crate::ports::openraft::coupling::quorum::default_bottom::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>()) ==> r.inv(),   // [O4-Q] sorted voters, and the value a quorum accepts (or the bottom)
     {
+        let ghost cond = crate::ports::openraft::shims::verus_glue::total_order::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::cmp_agrees::<Entry::Progress>() && crate::ports::openraft::coupling::quorum::default_bottom::<Entry::Progress>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Id>() && crate::ports::openraft::shims::verus_glue::clone_is_identity::<Entry::Progress>();   // [O4-Q]
         let voter_ids = quorum_set.ids();
         let mut learner_id_set = BTreeSet::<Entry::Id>::new();
         for id in learner_ids.into_iter() {
@@ -156,16 +158,30 @@ where
 
         // Initial progress is not necessarily `Progress::default()`: sort voters
         // in descending progress order and find the greatest accepted value.
-        crate::ports::openraft::shims::verus_glue::sort_by(&mut entries, |a, b| b.progress().cmp(a.progress()));
+        crate::ports::openraft::shims::verus_glue::sort_progress_desc(&mut entries);   // [O4-Q, T6] the sort with its closure, in the glue
+        let ghost sorted = entries@;   // [O4-Q]
+        proof { if cond { assert forall|i: int, j: int| #![trigger sorted[i], sorted[j]] 0 <= i < j < voter_count implies crate::ports::openraft::coupling::quorum::p_ge(sorted[i].progress_spec(), sorted[j].progress_spec()) by {
+            crate::ports::openraft::coupling::quorum::lemma_order(sorted[j].progress_spec(), sorted[i].progress_spec(), sorted[i].progress_spec());
+        } } }
 
         let mut quorum_accepted = Entry::Progress::default();
-        for i in 0..voter_count {
+        let ghost d0 = quorum_accepted;   // [O4-Q]
+        let ghost mut hit: int = -1;
+        for i in 0..voter_count
+            invariant   // [O4-Q]
+                entries@ == sorted, voter_count == sorted.len(),
+                hit == -1 ==> quorum_accepted == d0,
+                cond && hit != -1 ==> 0 <= hit < voter_count && quorum_accepted == sorted[hit].progress_spec() && quorum_set.is_quorum_spec(Set::<int>::range(0, hit + 1).map(|t: int| sorted[t].id_spec())),
+        {
             let mut ids: Vec<Entry::Id> = Vec::new();
-            for j in 0..i + 1 {
+            for j in 0..i + 1
+                invariant cond ==> ids@.len() == j && forall|t: int| 0 <= t < j ==> #[trigger] ids@[t] == sorted[t].id_spec(),   // [O4-Q]
+            {
                 ids.push(entries[j].id().clone());
             }
             if quorum_set.is_quorum(ids.iter()) {
                 quorum_accepted = entries[i].progress().clone();
+                proof { if cond { crate::ports::openraft::coupling::quorum::lemma_ids_prefix_seq(sorted, ids@, i as int); } hit = i as int; }   // [O4-Q]
                 break;
             }
         }
@@ -175,6 +191,7 @@ where
             invariant
                 entries.len() >= voter_count,
                 forall|id: Entry::Id| default_entry.requires((id,)),
+                entries@.subrange(0, voter_count as int) == sorted, voter_count == sorted.len(),   // [O4-Q]
         {
             entries.push(match old.remove(id) {
                 Some(entry) => entry,
@@ -182,13 +199,19 @@ where
             });
         }
 
-        Self {
+        let r = Self {   // [O4-Q, T3] the result named for its proof
             quorum_set,
             quorum_accepted,
             voter_count,
             entries,
             stat: Default::default(),
-        }
+        };
+        proof { if cond {   // [O4-Q]
+            assert forall|t: int| 0 <= t < voter_count implies #[trigger] r.entries[t] == sorted[t] by { assert(r.entries@.subrange(0, voter_count as int)[t] == r.entries@[t]); }
+            if hit != -1 { assert(r.prefix_ids(hit + 1) =~= Set::<int>::range(0, hit + 1).map(|t: int| sorted[t].id_spec())); }
+            crate::ports::openraft::coupling::quorum::lemma_sorted_inv(r, hit);
+        } }
+        r   // [O4-Q, T3]
     }
 
     /// Find the index of the specified id.

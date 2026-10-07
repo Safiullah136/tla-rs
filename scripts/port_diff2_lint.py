@@ -35,7 +35,7 @@ OPENRAFT = {
     "own_dirs": ("src/ports/openraft/coupling/", "src/ports/openraft/shims/"),
     "own_files": {"src/ports/openraft/mod.rs"} | {f"src/ports/openraft/{d}/mod.rs" for d in
                   ("base", "batch", "config", "core", "display_ext", "errors", "raft", "replication", "storage")},
-    "register": re.compile(r"\[(O\d+,\s*T\d+|T\d+\b)"),
+    "register": re.compile(r"\[(O\d+(-\w+)?,\s*T\d+|T\d+\b)"),
 }
 # The port's own files (no raft-rs original): the coupling layer, the alpha view, the bridge to
 # the composition theorem, the shims, the module wiring, and ([A13]) the read outputs' witnesses.

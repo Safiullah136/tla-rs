@@ -95,6 +95,20 @@ pub fn sort_by<T, F: Fn(&T, &T) -> core::cmp::Ordering>(v: &mut Vec<T>, cmp: F)
     v.sort_by(|a, b| cmp(a, b))
 }
 
+/// [O4-Q, T6] `VecProgress`'s sort of the voters, descending by progress (the original's
+/// `entries.sort_by(|a, b| b.progress().cmp(a.progress()))`, closure included): a permutation, in descending
+/// order of `cmp` (trusted: `slice::sort_by`'s contract with a total order).
+#[verifier::external_body]
+pub fn sort_progress_desc<E: crate::ports::openraft::quorum_set::VecProgressEntry>(v: &mut Vec<E>)
+    ensures
+        v@.len() == old(v)@.len(),
+        v@.to_multiset() == old(v)@.to_multiset(),
+        <E::Progress as vstd::std_specs::cmp::OrdSpec>::obeys_cmp_spec() ==> forall|i: int, j: int| #![trigger v@[i], v@[j]] 0 <= i < j < v@.len()
+            ==> <E::Progress as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&v@[j].progress_spec(), &v@[i].progress_spec()) != core::cmp::Ordering::Greater,
+{
+    v.sort_by(|a, b| b.progress().cmp(a.progress()))
+}
+
 /// [T11] `binary_search_by` on the index of a sorted log-id list (the bounds of the result; the
 /// order facts come with the list's invariant in O3)
 #[verifier::external_body]
@@ -684,6 +698,36 @@ pub open spec fn total_order<T: PartialOrd>() -> bool {
             <T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b) == Some(core::cmp::Ordering::Greater)
             && <T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&b, &c) == Some(core::cmp::Ordering::Greater)
             ==> <T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &c) == Some(core::cmp::Ordering::Greater)
+}
+
+/// `Ord::cmp` agrees with the partial order (the sort's comparator reads `cmp`).
+pub open spec fn cmp_agrees<T: Ord>() -> bool {
+    &&& <T as vstd::std_specs::cmp::OrdSpec>::obeys_cmp_spec()
+    &&& forall|a: T, b: T| #[trigger] <T as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&a, &b) == <T as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b).unwrap()
+}
+
+/// `bool`'s `cmp` agrees with its order (trusted, like `lemma_bool_order`: vstd has no specification impl for
+/// `bool`'s `Ord`, and the orphan rule forbids one here).
+#[verifier::external_body]
+pub proof fn lemma_cmp_agrees_bool()
+    ensures cmp_agrees::<bool>(),
+{
+}
+
+pub proof fn lemma_cmp_agrees_log_id()
+    ensures cmp_agrees::<Option<LogIdOf>>(),
+{
+    broadcast use vstd::laws_cmp::group_laws_cmp;
+    assert forall|a: Option<LogIdOf>, b: Option<LogIdOf>| #[trigger] <Option<LogIdOf> as vstd::std_specs::cmp::OrdSpec>::cmp_spec(&a, &b) == <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&a, &b).unwrap() by {
+        if let (Some(x), Some(y)) = (a, b) { lemma_log_id_order(x, y); }
+    }
+    let z = LogIdOf { leader_id: crate::ports::openraft::vote::leader_id::leader_id_adv::LeaderId { term: 0, node_id: 0 }, index: 0 };
+    lemma_log_id_order(z, z);
+}
+
+pub proof fn lemma_cmp_agrees_instant()
+    ensures cmp_agrees::<Option<HostInstant>>(),
+{
 }
 
 pub proof fn lemma_total_order_bool()

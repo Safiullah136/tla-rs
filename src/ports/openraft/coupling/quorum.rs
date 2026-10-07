@@ -332,4 +332,69 @@ pub proof fn lemma_prefix_ids_of<Entry: VecProgressEntry, QS: QuorumSet<Id = Ent
     assert(ids.to_set() =~= vp.prefix_ids(i + 1));
 }
 
+
+/// The default value is the bottom of the order (bool's `false`, `Option`'s `None`).
+pub open spec fn default_bottom<P: PartialOrd + Default>() -> bool {
+    forall|d: P| #[trigger] call_ensures(<P as Default>::default, (), d) ==> forall|p: P| #[trigger] p_ge(p, d)
+}
+
+/// A fully sorted (descending) voter prefix with a sound value satisfies the invariant: the construction.
+pub proof fn lemma_sorted_inv<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::Id>>(vp: VecProgress<Entry, QS>, hit: int)
+    requires
+        total_order::<Entry::Progress>(),
+        vp.voter_count <= vp.entries.len(),
+        forall|i: int, j: int| #![trigger vp.entries[i], vp.entries[j]] 0 <= i < j < vp.voter_count ==> p_ge(vp.entries[i].progress_spec(), vp.entries[j].progress_spec()),
+        hit == -1 ==> forall|p: Entry::Progress| #[trigger] p_ge(p, vp.quorum_accepted),
+        hit != -1 ==> 0 <= hit < vp.voter_count && vp.quorum_accepted == vp.entries[hit].progress_spec() && vp.quorum_set.is_quorum_spec(vp.prefix_ids(hit + 1)),
+    ensures
+        vp.inv(),
+{
+    let qa = vp.quorum_accepted;
+    assert forall|j: int, k: int| #![trigger vp.pw(-1, qa, j), vp.pw(-1, qa, k)]
+        0 <= j < k < vp.voter_count && p_gt(vp.pw(-1, qa, k), qa) implies p_ge(vp.pw(-1, qa, j), vp.pw(-1, qa, k)) by {
+        assert(vp.pw(-1, qa, j) == vp.entries[j].progress_spec());
+        assert(vp.pw(-1, qa, k) == vp.entries[k].progress_spec());
+    }
+    if hit != -1 {
+        assert(vp.prefix_ids(hit + 1).subset_of(vp.voters_ge_with(-1, qa, qa))) by {
+            broadcast use vstd::set::Set::lemma_map_contains, vstd::set::lemma_set_filter;
+            let f2 = |j: int| p_ge(vp.pw(-1, qa, j), qa);
+            let g = |j: int| vp.entries[j].id_spec();
+            assert forall|id: Entry::Id| #[trigger] vp.prefix_ids(hit + 1).contains(id) implies vp.voters_ge_with(-1, qa, qa).contains(id) by {
+                let t = choose|t: int| #[trigger] Set::<int>::range(0, hit + 1).contains(t) && g(t) == id;
+                lemma_order(vp.entries[t].progress_spec(), qa, qa);
+                assert(Set::<int>::range(0, vp.voter_count as int).filter(f2).contains(t));
+            }
+        }
+        vp.quorum_set.lemma_quorum_monotone(vp.prefix_ids(hit + 1), vp.voters_ge_with(-1, qa, qa));
+    }
+}
+
+
+/// The construction's id list is the sorted prefix's ids.
+pub proof fn lemma_ids_prefix_seq<Entry: VecProgressEntry>(es: Seq<Entry>, ids: Seq<Entry::Id>, i: int)
+    requires
+        ids.len() == i + 1,
+        forall|t: int| 0 <= t < i + 1 ==> #[trigger] ids[t] == es[t].id_spec(),
+    ensures
+        ids.as_ref().unref().to_set() == Set::<int>::range(0, i + 1).map(|t: int| es[t].id_spec()),
+{
+    broadcast use vstd::set::Set::lemma_map_contains;
+    let target = Set::<int>::range(0, i + 1).map(|t: int| es[t].id_spec());
+    assert(ids.as_ref().unref() =~= ids);
+    assert forall|id: Entry::Id| #[trigger] ids.to_set().contains(id) == target.contains(id) by {
+        broadcast use vstd::seq::Seq::to_set_ensures;
+        if ids.to_set().contains(id) {
+            let t = choose|t: int| 0 <= t < ids.len() && ids[t] == id;
+            assert(Set::<int>::range(0, i + 1).contains(t));
+        }
+        if target.contains(id) {
+            let t = choose|t: int| #[trigger] Set::<int>::range(0, i + 1).contains(t) && es[t].id_spec() == id;
+            assert(ids[t] == id);
+            assert(ids.contains(id));
+        }
+    }
+    assert(ids.to_set() =~= target);
+}
+
 } // verus!

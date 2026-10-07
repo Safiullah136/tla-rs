@@ -321,6 +321,15 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   rolling. Open: construction (`new_from`, which needs the sort's specification), the reset path, threading the
   invariant through the candidate's and the leader's `wf`, and the candidate's tally (boundary row 30).
 
+- **O4-Q, second part: construction (2026-10-07).** `new_from` (every `VecProgress` is built by it) establishes the
+  invariant: the voters are sorted descending, and the scan takes the first prefix the quorum set accepts, or keeps
+  the default value, which is the bottom of the order (`default_bottom`: bool's `false`, `Option`'s `None`). The sort
+  is routed to a specialized glue function, `sort_progress_desc` (T6: the original's `sort_by` with its closure,
+  inside the trusted glue, stated as a permutation in descending order of `cmp`; a general comparator contract does
+  not let Verus read the closure's result). `cmp_agrees` (`cmp` is `partial_cmp`) joins the order laws; bool's is
+  trusted like bool's order (vstd has no `Ord` specification for bool and the orphan rule forbids one). The result
+  is named for its proof (T3). 806 verified, pinned and rolling.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
