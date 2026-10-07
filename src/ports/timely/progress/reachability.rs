@@ -116,7 +116,7 @@ use crate::ports::timely::alpha::conn_summaries;
 use crate::ports::timely::alpha::{node_offset, lemma_node_offset_mono, dataflow_of_parts, lemma_builder_dataflow};
 use crate::ports::timely::acyclic::{no_zero_path, acyclic_flag_ok, check_pre, offsets_ok, wl_below, slots_from, entries_slots, target_processed, elem_slots, cnt, sum_sel, sel_is, shape_ok, degrees_ok, degrees_minus, wl_ok, zeros_covered, done_ok, slots_ordered_done, sel_complement, pos_count, lemma_sel_start, lemma_sel_insert, lemma_sel_next_node, lemma_sel_phase, lemma_sel_full, lemma_sum_sel_empty, lemma_cnt_empty, lemma_cnt_add, lemma_cnt_take_succ, lemma_cnt_take_le, lemma_load, lemma_charge, lemma_charge_wl, lemma_degrees_loaded, lemma_degrees_minus_start, lemma_degrees_minus_end, lemma_elem_slots_step, lemma_entries_slots_step, lemma_target_processed_le, lemma_pos_count_push, lemma_pos_count_update, lemma_pos_count_le_len, lemma_pos_count_nonneg, lemma_fill, lemma_pop, lemma_all_done, lemma_order_no_zero_path};
 use crate::ports::timely::order::PartialOrder;
-use crate::ports::timely::outputs::{table_complete, single_source, node0_blank, acc_dom, props_dom, todo_has, elem_in, dom_of_acc, dom_of_props, no_props, no_todo, prefix_of, expanded, acc_closed, seeds_closed, rev_entry, rev_prefix, rev_complete, seeds_prefix, acc_covered, elems_from, props_covered, inputs_walked, entries_walked, elems_walked, rows_has, rows_cover, lemma_push_keeps_contains, lemma_conn_summaries_rev, lemma_acc_dom_up, lemma_acc_dom_mono, lemma_acc_covered_trans, lemma_acc_step_covered, lemma_acc_push_covered, lemma_acc_perm_facts, lemma_acc_refl, lemma_dom_in_trans, lemma_todo_has_grow, lemma_props_dom_grow, lemma_props_dom_perm, lemma_expanded_source, lemma_expanded_target, lemma_expanded_props_to_acc, lemma_expanded_props_perm, lemma_expanded_props_grow, lemma_closed_transfer, lemma_table_complete_from_rows, lemma_batch_step, lemma_insert_covered, lemma_insert_provenance, lemma_insert_elems};
+use crate::ports::timely::outputs::{table_complete, single_source, node0_blank, acc_dom, props_dom, todo_has, elem_in, dom_of_acc, dom_of_props, no_props, no_todo, prefix_of, expanded, acc_closed, seeds_closed, seeds_prefix, acc_covered, elems_from, props_covered, elems_walked, src_shape, src_sound, src_prefix, src_complete, rc_ok, row_sound, row_complete, list_walked, pair_listed, rows_has, rows_cover, lemma_push_keeps_contains, lemma_conn_summaries_rev, lemma_acc_dom_up, lemma_acc_dom_mono, lemma_acc_covered_trans, lemma_acc_step_covered, lemma_acc_push_covered, lemma_acc_perm_facts, lemma_acc_refl, lemma_dom_in_trans, lemma_todo_has_grow, lemma_props_dom_grow, lemma_props_dom_perm, lemma_expanded_source, lemma_expanded_target, lemma_expanded_props_to_acc, lemma_expanded_props_perm, lemma_expanded_props_grow, lemma_closed_transfer, lemma_table_complete_from_rows, lemma_batch_step, lemma_insert_covered, lemma_insert_provenance, lemma_insert_elems};
 use crate::ports::timely::progress::operate::conn_refines;
 use crate::protocol::Timely::graph::{lemma_path_empty, lemma_plus_zero};
 use crate::protocol::Timely::combined::{cm_all, propagate_chain, propagate_step, propagate_all as spec_propagate_all};
@@ -3649,70 +3649,194 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
     let ghost ss = single_source(b);
 
     // A reverse edge map, to allow us to walk back up the dataflow graph.
-    // Sorted by target location; each target should have at most one source.
-    let mut reverse_edges: Vec<(Location, Location)> = Vec::new();
+    // [port, P-1, T19] Indexed by target location (`src_of[n][p]`: the source of the edge into
+    // `Target(n, p)`, the first in the builder's order), in place of the original's vector of
+    // `(target, source)` pairs sorted for `binary_search_by_key`: each target should have at most
+    // one source, and a lookup is an index instead of a search.
     let nn = builder.edges.len();
+    let mut src_of: Vec<Vec<Option<Location>>> = Vec::new();
     for node in 0..nn
         invariant
-            builder_pre(b),
-            nn == b.edges@.len(), b == *builder,
-            forall|i: int| 0 <= i < reverse_edges@.len() ==> rev_ok(b, #[trigger] reverse_edges@[i]),
-            rev_prefix(b, reverse_edges@, node as int, 0, 0),
+            builder_pre(b), nn == b.edges@.len(), b == *builder,
+            src_of@.len() == node,
+            forall|n: int| 0 <= n < node ==> (#[trigger] src_of@[n])@.len() == b.nodes@[n]@.len(),
+            forall|n: int, p: int| 0 <= n < node && 0 <= p < src_of@[n]@.len() ==> (#[trigger] src_of@[n]@[p]) is None,
+    {
+        let ins = builder.nodes[node].len();
+        let mut row: Vec<Option<Location>> = Vec::new();
+        for p in 0..ins
+            invariant row@.len() == p, forall|i: int| 0 <= i < p ==> (#[trigger] row@[i]) is None,
+        {
+            row.push(None);
+        }
+        src_of.push(row);
+    }
+    proof { assert(src_shape(b, src_of@)); assert(src_sound(b, src_of@)); }
+    for node in 0..nn
+        invariant
+            builder_pre(b), nn == b.edges@.len(), b == *builder,
+            src_shape(b, src_of@), src_sound(b, src_of@),
+            src_prefix(b, src_of@, node as int, 0, 0),
     {
         let outs = builder.edges[node].len();
         for output in 0..outs
             invariant
-                builder_pre(b),
-                nn == b.edges@.len(), b == *builder, node < nn, outs == b.edges@[node as int]@.len(),
-                forall|i: int| 0 <= i < reverse_edges@.len() ==> rev_ok(b, #[trigger] reverse_edges@[i]),
-                rev_prefix(b, reverse_edges@, node as int, output as int, 0),
+                builder_pre(b), nn == b.edges@.len(), b == *builder, node < nn, outs == b.edges@[node as int]@.len(),
+                src_shape(b, src_of@), src_sound(b, src_of@),
+                src_prefix(b, src_of@, node as int, output as int, 0),
         {
             let ts = builder.edges[node][output].len();
             for k in 0..ts
                 invariant
-                    builder_pre(b),
-                    nn == b.edges@.len(), b == *builder, node < nn, outs == b.edges@[node as int]@.len(), output < outs,
+                    builder_pre(b), nn == b.edges@.len(), b == *builder, node < nn, outs == b.edges@[node as int]@.len(), output < outs,
                     ts == b.edges@[node as int]@[output as int]@.len(),
-                    forall|i: int| 0 <= i < reverse_edges@.len() ==> rev_ok(b, #[trigger] reverse_edges@[i]),
-                    rev_prefix(b, reverse_edges@, node as int, output as int, k as int),
+                    src_shape(b, src_of@), src_sound(b, src_of@),
+                    src_prefix(b, src_of@, node as int, output as int, k as int),
             {
                 let target = builder.edges[node][output][k];
-                proof { assert(b.edges@[node as int]@[output as int]@.contains(target)); }
-                let ghost rev_prev = reverse_edges@;
-                reverse_edges.push((Location::new_target(target.node, target.port), Location { node, port: Port::Source(output) }));
                 proof {
-                    let pushed = reverse_edges@[reverse_edges@.len() - 1];
-                    assert(pushed == rev_entry(b, node as int, output as int, k as int));
-                    assert forall|n: int, q: int, k2: int| 0 <= n < b.edges@.len() && 0 <= q < b.edges@[n]@.len() && 0 <= k2 < b.edges@[n]@[q]@.len()
-                        && (n < node || (n == node && q < output) || (n == node && q == output && k2 < k + 1))
-                        implies reverse_edges@.contains(#[trigger] rev_entry(b, n, q, k2)) by {
-                        if n == node && q == output && k2 == k {
-                            assert(reverse_edges@.contains(pushed));
+                    assert(b.edges@[node as int]@[output as int]@.contains(target));
+                    assert(builder_shape(b).len() == b.edges@.len());
+                    assert(Tracker::<T>::target_ok(builder_shape(b), b.edges@[node as int]@[output as int]@[k as int]));
+                    assert(b.nodes@[target.node as int]@.len() == builder_shape(b)[target.node as int].0);
+                }
+                if src_of[target.node][target.port].is_none() {
+                    let ghost s_prev = src_of@;
+                    src_of[target.node][target.port] = Some(Location { node, port: Port::Source(output) });
+                    proof {
+                        assert(src_of@.len() == s_prev.len());
+                        assert forall|n: int| 0 <= n < src_of@.len() implies (#[trigger] src_of@[n])@.len() == b.nodes@[n]@.len() by {
+                            if n != target.node as int { assert(src_of@[n] == s_prev[n]); }
+                        }
+                        assert forall|n: int, p: int| 0 <= n < src_of@.len() && 0 <= p < src_of@[n]@.len() && (#[trigger] src_of@[n]@[p]) is Some
+                            implies rev_ok(b, (Location { node: n as usize, port: Port::Target(p as usize) }, src_of@[n]@[p].unwrap())) by {
+                            if n == target.node as int && p == target.port as int {
+                                assert(b.edges@[node as int]@[output as int]@.contains(Target { node: target.node, port: target.port }));
+                            } else if n == target.node as int {
+                                assert(src_of@[n]@[p] == s_prev[n]@[p]);
+                            } else {
+                                assert(src_of@[n] == s_prev[n]);
+                            }
+                        }
+                        assert forall|n: int, q: int, k2: int| 0 <= n < b.edges@.len() && 0 <= q < b.edges@[n]@.len() && 0 <= k2 < b.edges@[n]@[q]@.len()
+                            && (n < node || (n == node && q < output) || (n == node && q == output && k2 < k + 1))
+                            implies src_of@[(#[trigger] b.edges@[n]@[q]@[k2]).node as int]@[b.edges@[n]@[q]@[k2].port as int] is Some by {
+                            let t2 = b.edges@[n]@[q]@[k2];
+                            if !(n == node && q == output && k2 == k) {
+                                assert(s_prev[t2.node as int]@[t2.port as int] is Some);
+                                if t2.node == target.node && t2.port == target.port {
+                                } else if t2.node == target.node {
+                                    assert(src_of@[t2.node as int]@[t2.port as int] == s_prev[t2.node as int]@[t2.port as int]);
+                                } else {
+                                    assert(src_of@[t2.node as int] == s_prev[t2.node as int]);
+                                }
+                            }
+                        }
+                    }
+                }
+                proof { assert(src_prefix(b, src_of@, node as int, output as int, k + 1)); }
+            }
+        }
+    }
+    proof {
+        assert forall|n: int, q: int, k: int| 0 <= n < b.edges@.len() && 0 <= q < b.edges@[n]@.len() && 0 <= k < b.edges@[n]@[q]@.len()
+            implies src_of@[(#[trigger] b.edges@[n]@[q]@[k]).node as int]@[b.edges@[n]@[q]@[k].port as int] is Some by {
+            assert(n < nn);
+        }
+        assert(src_complete(b, src_of@));
+    }
+
+    // [port, P-1, T19] The reverse internal summaries, indexed by node and output (`rev_conn[n][q]`:
+    // the `(input, entry)` pairs of node `n`'s connectivity naming output `q`, in increasing input
+    // then entry order), in place of the original's vector sorted for `partition_point`.
+    let mut rev_conn: Vec<Vec<Vec<(usize, usize)>>> = Vec::new();
+    for node in 0..nn
+        invariant
+            builder_pre(b), nn == b.edges@.len(), b == *builder,
+            rc_ok(b, rev_conn@, node as int),
+    {
+        let outs = builder.edges[node].len();
+        let mut row: Vec<Vec<(usize, usize)>> = Vec::new();
+        for q in 0..outs
+            invariant row@.len() == q, forall|i: int| 0 <= i < q ==> (#[trigger] row@[i])@.len() == 0,
+        {
+            row.push(Vec::new());
+        }
+        proof { assert(row_sound(b, node as int, row@)); assert(row_complete(b, node as int, row@, 0, 0)); }
+        let ins = builder.nodes[node].len();
+        for p in 0..ins
+            invariant
+                builder_pre(b), nn == b.edges@.len(), b == *builder, node < nn,
+                ins == b.nodes@[node as int]@.len(), row@.len() == b.edges@[node as int]@.len(),
+                rc_ok(b, rev_conn@, node as int),
+                row_sound(b, node as int, row@),
+                row_complete(b, node as int, row@, p as int, 0),
+        {
+            let entries = builder.nodes[node][p].entries();
+            let ne = entries.len();
+            for j in 0..ne
+                invariant
+                    builder_pre(b), nn == b.edges@.len(), b == *builder, node < nn, p < ins,
+                    ins == b.nodes@[node as int]@.len(), row@.len() == b.edges@[node as int]@.len(),
+                    entries@ == b.nodes@[node as int]@[p as int].spec_entries(), ne == entries@.len(),
+                    rc_ok(b, rev_conn@, node as int),
+                    row_sound(b, node as int, row@),
+                    row_complete(b, node as int, row@, p as int, j as int),
+            {
+                let q2 = entries[j].0;
+                proof {
+                    assert(b.nodes@[node as int]@[p as int].spec_entries()[j as int].0 < b.shape@[node as int].1);
+                }
+                let ghost r_prev = row@;
+                row[q2].push((p, j));
+                proof {
+                    assert(row@.len() == r_prev.len());
+                    assert forall|qq: int, i: int| 0 <= qq < row@.len() && 0 <= i < row@[qq]@.len() implies {
+                        let pj = #[trigger] row@[qq]@[i];
+                        &&& (pj.0 as int) < b.nodes@[node as int]@.len()
+                        &&& (pj.1 as int) < b.nodes@[node as int]@[pj.0 as int].spec_entries().len()
+                        &&& b.nodes@[node as int]@[pj.0 as int].spec_entries()[pj.1 as int].0 == qq
+                    } by {
+                        if qq == q2 as int {
+                            if i < r_prev[qq]@.len() { assert(row@[qq]@[i] == r_prev[qq]@[i]); }
                         } else {
-                            lemma_push_keeps_contains(rev_prev, pushed, rev_entry(b, n, q, k2));
+                            assert(row@[qq] == r_prev[qq]);
+                        }
+                    }
+                    assert forall|p3: int, j3: int| 0 <= p3 < b.nodes@[node as int]@.len() && 0 <= j3 < b.nodes@[node as int]@[p3].spec_entries().len() && (p3 < p || (p3 == p && j3 < j + 1))
+                        implies pair_listed(row@[(#[trigger] b.nodes@[node as int]@[p3].spec_entries()[j3]).0 as int]@, p3, j3) by {
+                        let qq = b.nodes@[node as int]@[p3].spec_entries()[j3].0 as int;
+                        if p3 == p && j3 == j {
+                            let last = row@[qq]@.len() - 1;
+                            assert(row@[qq]@[last] == (p, j));
+                        } else {
+                            assert(pair_listed(r_prev[qq]@, p3, j3));
+                            let i = choose|i: int| 0 <= i < r_prev[qq]@.len() && (#[trigger] r_prev[qq]@[i]).0 as int == p3 && r_prev[qq]@[i].1 as int == j3;
+                            if qq == q2 as int { assert(row@[qq]@[i] == r_prev[qq]@[i]); } else { assert(row@[qq] == r_prev[qq]); }
                         }
                     }
                 }
             }
+            proof {
+                assert forall|p3: int, j3: int| 0 <= p3 < b.nodes@[node as int]@.len() && 0 <= j3 < b.nodes@[node as int]@[p3].spec_entries().len() && (p3 < p + 1 || (p3 == p + 1 && j3 < 0))
+                    implies pair_listed(row@[(#[trigger] b.nodes@[node as int]@[p3].spec_entries()[j3]).0 as int]@, p3, j3) by {
+                    if p3 == p { assert(j3 < ne); }
+                }
+            }
         }
-    }
-    let ghost rev0 = reverse_edges@;
-    crate::ports::timely::shims::collections::sort_dedup(&mut reverse_edges);
-    proof {
-        assert forall|i: int| 0 <= i < reverse_edges@.len() implies rev_ok(b, #[trigger] reverse_edges@[i]) by {
-            assert(reverse_edges@.to_set().contains(reverse_edges@[i]));
-            assert(rev0.contains(reverse_edges@[i]));
-            let j = choose|j: int| 0 <= j < rev0.len() && rev0[j] == reverse_edges@[i];
+        let ghost rc_prev = rev_conn@;
+        rev_conn.push(row);
+        proof {
+            assert forall|n: int| 0 <= n < node + 1 implies (#[trigger] rev_conn@[n])@.len() == b.edges@[n]@.len() by {
+                if n < node { assert(rev_conn@[n] == rc_prev[n]); }
+            }
+            assert forall|n: int| 0 <= n < node + 1 implies row_sound(b, n, (#[trigger] rev_conn@[n])@) by {
+                if n < node { assert(rev_conn@[n] == rc_prev[n]); }
+            }
+            assert forall|n: int| 0 <= n < node + 1 implies row_complete(b, n, (#[trigger] rev_conn@[n])@, b.nodes@[n]@.len() as int, 0) by {
+                if n < node { assert(rev_conn@[n] == rc_prev[n]); }
+            }
         }
-        // [completeness] every edge has its reverse entry (the dedup keeps the set)
-        assert forall|n: int, q: int, k: int| 0 <= n < shape.len() && 0 <= q < shape[n].1 && 0 <= k < b.edges@[n]@[q]@.len()
-            implies reverse_edges@.contains(#[trigger] rev_entry(b, n, q, k)) by {
-            assert(shape.len() == b.edges@.len() && shape[n].1 == b.edges@[n]@.len());
-            assert(rev0.contains(rev_entry(b, n, q, k)));
-            assert(rev0.to_set().contains(rev_entry(b, n, q, k)));
-            assert(reverse_edges@.to_set().contains(rev_entry(b, n, q, k)));
-        }
-        assert(rev_complete(b, reverse_edges@));
     }
 
     // Accumulated summaries to scope outputs, keyed by `(location, output)`.
@@ -3807,13 +3931,12 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
         invariant
             builder_pre(b),
             b == *builder, lh == laws_hold::<T>(), g == builder_dataflow(b), shape == builder_shape(b),
-            forall|i: int| 0 <= i < reverse_edges@.len() ==> rev_ok(b, #[trigger] reverse_edges@[i]),
+            src_shape(b, src_of@), src_sound(b, src_of@), src_complete(b, src_of@), rc_ok(b, rev_conn@, b.edges@.len() as int),
             proposals@.len() == 0,
             todo_locs(b, todo@),
             lh ==> todo_ok(b, todo@),
             lh ==> acc_ok(b, accumulated.entries@),
             ss == single_source(b),
-            rev_complete(b, reverse_edges@),
             lh && ss && exact ==> acc_closed(b, accumulated.entries@, no_props(), todo@),
             lh && ss && exact ==> seeds_closed(b, accumulated.entries@, no_props(), todo@),
     {
@@ -3826,12 +3949,11 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                 builder_pre(b),
                 t <= ntodo, ntodo == todo@.len(),
                 b == *builder, lh == laws_hold::<T>(), g == builder_dataflow(b), shape == builder_shape(b),
-                forall|i: int| 0 <= i < reverse_edges@.len() ==> rev_ok(b, #[trigger] reverse_edges@[i]),
+                src_shape(b, src_of@), src_sound(b, src_of@), src_complete(b, src_of@), rc_ok(b, rev_conn@, b.edges@.len() as int),
                 todo_locs(b, todo@), props_locs(b, proposals@),
                 lh ==> todo_ok(b, todo@),
                 lh ==> props_ok(b, proposals@),
                 ss == single_source(b),
-                rev_complete(b, reverse_edges@),
                 exact ==> exact_c,
                 lh && ss && exact ==> forall|i: int| 0 <= i < t ==> expanded(b, dom_of_props(proposals@), (#[trigger] todo@[i]).0, todo@[i].1 as int, todo@[i].2),
             decreases ntodo - t,
@@ -3855,136 +3977,123 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                         assert(Tracker::<T>::loc_ok(shape, location));
                         assert(n < shape.len());
                         assert(b.nodes@.len() == shape.len());
+                        assert(rev_conn@[n as int]@.len() == b.edges@[n as int]@.len());
+                        assert(b.edges@[n as int]@.len() == shape[n as int].1);
                     }
-                    let inputs = builder.nodes[n].len();
-                    for p in 0..inputs
+                    // [port, P-1, T19] the original's `partition_point` on the sorted reverse internal
+                    // summaries, then `take_while` over the source's entries, as the index's list
+                    let list = &rev_conn[n][q];
+                    let nl = list.len();
+                    proof { assert(row_sound(b, n as int, rev_conn@[n as int]@)); }
+                    for i in 0..nl
                         invariant
                             builder_pre(b),
                             b == *builder, lh == laws_hold::<T>(), g == builder_dataflow(b), shape == builder_shape(b),
-                            n < b.nodes@.len(), inputs == b.nodes@[n as int]@.len(),
+                            n < b.nodes@.len(), q < rev_conn@[n as int]@.len(), list@ == rev_conn@[n as int]@[q as int]@, nl == list@.len(),
+                            row_sound(b, n as int, rev_conn@[n as int]@),
                             location == (Location { node: n, port: Port::Source(q) }), loc_part(b, location, output as int), sum_ok(b, location, output as int, summary) || !lh,
                             props_locs(b, proposals@),
                             lh ==> props_ok(b, proposals@),
                             ss == single_source(b),
                             exact ==> exact_t,
                             prefix_of(ps_t, proposals@),
-                            lh && ss && exact ==> inputs_walked(b, proposals@, n as int, q as int, output as int, summary, p as int),
+                            lh && ss && exact ==> list_walked(b, proposals@, n as int, list@, output as int, summary, i as int),
                     {
+                        let (p, j) = list[i];
+                        proof {
+                            let pj = rev_conn@[n as int]@[q as int]@[i as int];
+                            assert(pj == (p, j));
+                            assert((p as int) < b.nodes@[n as int]@.len());
+                            assert((j as int) < b.nodes@[n as int]@[p as int].spec_entries().len());
+                            assert(b.nodes@[n as int]@[p as int].spec_entries()[j as int].0 == q);
+                        }
                         let entries = builder.nodes[n][p].entries();
-                        let ne = entries.len();
-                        for j in 0..ne
+                        let ops = entries[j].1.elements();
+                        let nops = ops.len();
+                        for m in 0..nops
                             invariant
                                 builder_pre(b),
                                 b == *builder, lh == laws_hold::<T>(), g == builder_dataflow(b), shape == builder_shape(b),
-                                n < b.nodes@.len(), inputs == b.nodes@[n as int]@.len(), p < inputs,
-                                entries@ == b.nodes@[n as int]@[p as int].spec_entries(), ne == entries@.len(),
+                                n < b.nodes@.len(), (p as int) < b.nodes@[n as int]@.len(),
+                                entries@ == b.nodes@[n as int]@[p as int].spec_entries(), (j as int) < entries@.len(), entries@[j as int].0 == q,
+                                ops@ == entries@[j as int].1@, nops == ops@.len(),
+                                i < nl, list@[i as int] == (p, j),
                                 location == (Location { node: n, port: Port::Source(q) }), loc_part(b, location, output as int), sum_ok(b, location, output as int, summary) || !lh,
                                 props_locs(b, proposals@),
                                 lh ==> props_ok(b, proposals@),
                                 ss == single_source(b),
                                 exact ==> exact_t,
                                 prefix_of(ps_t, proposals@),
-                                lh && ss && exact ==> inputs_walked(b, proposals@, n as int, q as int, output as int, summary, p as int),
-                                lh && ss && exact ==> entries_walked(b, proposals@, n as int, p as int, q as int, output as int, summary, j as int),
+                                lh && ss && exact ==> list_walked(b, proposals@, n as int, list@, output as int, summary, i as int),
+                                lh && ss && exact ==> elems_walked::<T>(proposals@, ops@, Location { node: n, port: Port::Target(p) }, output as int, summary, m as int),
                         {
-                            if entries[j].0 == q {
-                                let ops = entries[j].1.elements();
-                                let nops = ops.len();
-                                for m in 0..nops
-                                    invariant
-                                        builder_pre(b),
-                                        b == *builder, lh == laws_hold::<T>(), g == builder_dataflow(b), shape == builder_shape(b),
-                                        n < b.nodes@.len(), inputs == b.nodes@[n as int]@.len(), p < inputs,
-                                        entries@ == b.nodes@[n as int]@[p as int].spec_entries(), ne == entries@.len(), j < ne, entries@[j as int].0 == q,
-                                        ops@ == entries@[j as int].1@, nops == ops@.len(),
-                                        location == (Location { node: n, port: Port::Source(q) }), loc_part(b, location, output as int), sum_ok(b, location, output as int, summary) || !lh,
-                                        props_locs(b, proposals@),
-                                        lh ==> props_ok(b, proposals@),
-                                        ss == single_source(b),
-                                        exact ==> exact_t,
-                                        prefix_of(ps_t, proposals@),
-                                        lh && ss && exact ==> inputs_walked(b, proposals@, n as int, q as int, output as int, summary, p as int),
-                                        lh && ss && exact ==> entries_walked(b, proposals@, n as int, p as int, q as int, output as int, summary, j as int),
-                                        lh && ss && exact ==> elems_walked::<T>(proposals@, ops@, Location { node: n, port: Port::Target(p) }, output as int, summary, m as int),
-                                {
-                                    match ops[m].followed_by(&summary) {
-                                        Some(combined) => {
-                                            let ghost l1 = Location { node: n, port: Port::Target(p) };
-                                            proof {
-                                                // the input `(n, p)` is a location: `p` indexes the node's connectivity rows
-                                                assert(b.nodes@[n as int]@.len() == shape[n as int].0);
-                                                assert(Tracker::<T>::loc_ok(shape, l1));
-                                                assert(loc_part(b, l1, output as int));
-                                                if lh {
-                                                    reveal(laws_hold);
-                                                    crate::ports::timely::outputs::lemma_builder_dataflow_wf_at(b, l1);
-                                                    assert(combined == ops@[m as int].spec_followed_by(&summary));
-                                                    lemma_conn_summaries_mem(entries@, j as int, m as int);
-                                                    lemma_internal_in_graph(b, n as int, p as int, q as int, ops@[m as int]);
-                                                    lemma_loc_index_inverse(shape, location);
-                                                    lemma_is_path_sum_step(g, loc_index(shape, l1), loc_index(shape, location), loc_index(shape, output_loc(output as int)), ops@[m as int], summary);
-                                                    assert(sum_ok(b, l1, output as int, combined));
-                                                }
-                                            }
-                                            let ghost ps_prev = proposals@;
-                                            proposals.push(((Location::new_target(n, p), output), combined));
-                                            proof {
-                                                lemma_props_dom_grow(ps_prev, proposals@);
-                                                if lh && ss && exact {
-                                                    reveal(laws_hold);
-                                                    let tgt = Location { node: n, port: Port::Target(p) };
-                                                    assert(proposals@[proposals@.len() - 1] == ((tgt, output), combined));
-                                                    assert(combined == ops@[m as int].spec_followed_by(&summary));
-                                                    assert(combined.spec_less_equal(&combined));
-                                                    assert(props_dom(proposals@, tgt, output as int, ops@[m as int].spec_followed_by(&summary)));
-                                                    assert(inputs_walked(b, proposals@, n as int, q as int, output as int, summary, p as int));
-                                                    assert(entries_walked(b, proposals@, n as int, p as int, q as int, output as int, summary, j as int));
-                                                    assert(elems_walked::<T>(proposals@, ops@, tgt, output as int, summary, m + 1));
-                                                }
-                                            }
+                            match ops[m].followed_by(&summary) {
+                                Some(combined) => {
+                                    let ghost l1 = Location { node: n, port: Port::Target(p) };
+                                    proof {
+                                        // the input `(n, p)` is a location: `p` indexes the node's connectivity rows
+                                        assert(b.nodes@[n as int]@.len() == shape[n as int].0);
+                                        assert(Tracker::<T>::loc_ok(shape, l1));
+                                        assert(loc_part(b, l1, output as int));
+                                        if lh {
+                                            reveal(laws_hold);
+                                            crate::ports::timely::outputs::lemma_builder_dataflow_wf_at(b, l1);
+                                            assert(combined == ops@[m as int].spec_followed_by(&summary));
+                                            lemma_conn_summaries_mem(entries@, j as int, m as int);
+                                            lemma_internal_in_graph(b, n as int, p as int, q as int, ops@[m as int]);
+                                            lemma_loc_index_inverse(shape, location);
+                                            lemma_is_path_sum_step(g, loc_index(shape, l1), loc_index(shape, location), loc_index(shape, output_loc(output as int)), ops@[m as int], summary);
+                                            assert(sum_ok(b, l1, output as int, combined));
                                         }
-                                        None => {
-                                            // [D4, G3] a composition without headroom: the proposal is dropped, completeness lost
-                                            proof { exact = false; }
+                                    }
+                                    let ghost ps_prev = proposals@;
+                                    proposals.push(((Location::new_target(n, p), output), combined));
+                                    proof {
+                                        lemma_props_dom_grow(ps_prev, proposals@);
+                                        if lh && ss && exact {
+                                            reveal(laws_hold);
+                                            let tgt = Location { node: n, port: Port::Target(p) };
+                                            assert(proposals@[proposals@.len() - 1] == ((tgt, output), combined));
+                                            assert(combined == ops@[m as int].spec_followed_by(&summary));
+                                            assert(combined.spec_less_equal(&combined));
+                                            assert(props_dom(proposals@, tgt, output as int, ops@[m as int].spec_followed_by(&summary)));
+                                            assert(elems_walked::<T>(proposals@, ops@, tgt, output as int, summary, m + 1));
                                         }
                                     }
                                 }
-                                proof {
-                                    if lh && ss && exact {
-                                        // [completeness] entry `j` has been walked: its elements are the antichain's
-                                        assert forall|j2: int, mm: int| 0 <= j2 < j + 1 && b.nodes@[n as int]@[p as int].spec_entries()[j2].0 == q && 0 <= mm < b.nodes@[n as int]@[p as int].spec_entries()[j2].1@.len()
-                                            implies props_dom(proposals@, Location { node: n, port: Port::Target(p) }, output as int, (#[trigger] b.nodes@[n as int]@[p as int].spec_entries()[j2].1@[mm]).spec_followed_by(&summary)) by {
-                                            if j2 == j {
-                                                assert(ops@[mm] == b.nodes@[n as int]@[p as int].spec_entries()[j2].1@[mm]);
-                                            }
-                                        }
-                                        assert(entries_walked(b, proposals@, n as int, p as int, q as int, output as int, summary, j + 1));
-                                    }
+                                None => {
+                                    // [D4, G3] a composition without headroom: the proposal is dropped, completeness lost
+                                    proof { exact = false; }
                                 }
                             }
                         }
                         proof {
                             if lh && ss && exact {
-                                // [completeness] input `p` has been walked: every recorded summary is some entry's element
-                                assert forall|p2: int, op: T::Summary| 0 <= p2 < p + 1 && #[trigger] conn_summaries(b.nodes@[n as int]@[p2].spec_entries(), q as int).contains(op)
-                                    implies props_dom(proposals@, Location { node: n, port: Port::Target(p2 as usize) }, output as int, op.spec_followed_by(&summary)) by {
-                                    if p2 == p {
-                                        lemma_conn_summaries_rev(b.nodes@[n as int]@[p as int].spec_entries(), q as int, op);
-                                        let (j2, mm) = choose|j2: int, mm: int| 0 <= j2 < b.nodes@[n as int]@[p as int].spec_entries().len() && b.nodes@[n as int]@[p as int].spec_entries()[j2].0 == q && 0 <= mm < b.nodes@[n as int]@[p as int].spec_entries()[j2].1@.len() && #[trigger] b.nodes@[n as int]@[p as int].spec_entries()[j2].1@[mm] == op;
-                                        assert(j2 < ne);
+                                // [completeness] pair `i` has been walked: its elements are the antichain's
+                                assert forall|i2: int, mm: int| 0 <= i2 < i + 1 && 0 <= mm < b.nodes@[n as int]@[list@[i2].0 as int].spec_entries()[list@[i2].1 as int].1@.len()
+                                    implies props_dom(proposals@, Location { node: n, port: Port::Target(list@[i2].0) }, output as int,
+                                        (#[trigger] b.nodes@[n as int]@[list@[i2].0 as int].spec_entries()[list@[i2].1 as int].1@[mm]).spec_followed_by(&summary)) by {
+                                    if i2 == i {
+                                        assert(ops@[mm] == b.nodes@[n as int]@[p as int].spec_entries()[j as int].1@[mm]);
                                     }
                                 }
-                                assert(inputs_walked(b, proposals@, n as int, q as int, output as int, summary, p + 1));
+                                assert(list_walked(b, proposals@, n as int, list@, output as int, summary, i + 1));
                             }
                         }
                     }
                     proof {
                         if lh && ss && exact {
-                            // [completeness] every input walked: the triple is expanded into the proposals
+                            // [completeness] every listed pair walked, and every entry naming `q` is listed: the triple is expanded
                             assert(b.nodes@[n as int]@.len() == shape[n as int].0);
+                            assert(row_complete(b, n as int, rev_conn@[n as int]@, b.nodes@[n as int]@.len() as int, 0));
                             assert forall|p2: int, op: T::Summary| 0 <= p2 < shape[n as int].0
                                 && #[trigger] conn_summaries(b.nodes@[n as int]@[p2].spec_entries(), q as int).contains(op)
                                 implies dom_of_props(proposals@)(Location { node: n, port: Port::Target(p2 as usize) }, output as int, op.spec_followed_by(&summary)) by {
+                                lemma_conn_summaries_rev(b.nodes@[n as int]@[p2].spec_entries(), q as int, op);
+                                let (j2, mm) = choose|j2: int, mm: int| 0 <= j2 < b.nodes@[n as int]@[p2].spec_entries().len() && b.nodes@[n as int]@[p2].spec_entries()[j2].0 == q && 0 <= mm < b.nodes@[n as int]@[p2].spec_entries()[j2].1@.len() && #[trigger] b.nodes@[n as int]@[p2].spec_entries()[j2].1@[mm] == op;
+                                assert(pair_listed(rev_conn@[n as int]@[q as int]@, p2, j2));
+                                let i2 = choose|i2: int| 0 <= i2 < list@.len() && (#[trigger] list@[i2]).0 as int == p2 && list@[i2].1 as int == j2;
+                                assert(b.nodes@[n as int]@[list@[i2].0 as int].spec_entries()[list@[i2].1 as int].1@[mm] == op);
                                 assert(props_dom(proposals@, Location { node: n, port: Port::Target(p2 as usize) }, output as int, op.spec_followed_by(&summary)));
                             }
                             assert(expanded(b, dom_of_props(proposals@), location, output as int, summary));
@@ -3995,28 +4104,16 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                 // This is an input port of an operator, or a scope output.
                 // We want to walk back the (unique) edge leading to it.
                 Port::Target(_port) => {
-                    // [port, D4, T19] `reverse_edges.binary_search_by_key(&location, |(target, _)| *target)` as a scan
-                    // (it stops through its condition rather than a `break`, so that a miss is known to have seen every entry)
-                    let nr = reverse_edges.len();
-                    let mut idx: usize = 0;
-                    let mut found: Option<Location> = None;
-                    while idx < nr && found.is_none()
-                        invariant
-                            builder_pre(b),
-                            idx <= nr, nr == reverse_edges@.len(),
-                            forall|i: int| 0 <= i < reverse_edges@.len() ==> rev_ok(b, #[trigger] reverse_edges@[i]),
-                            found is Some ==> exists|i: int| 0 <= i < reverse_edges@.len() && #[trigger] reverse_edges@[i] == (location, found.unwrap()),
-                            found is None ==> forall|i: int| 0 <= i < idx ==> (#[trigger] reverse_edges@[i]).0 != location,
-                        decreases nr - idx,
-                    {
-                        if reverse_edges[idx].0 == location {
-                            found = Some(reverse_edges[idx].1);
-                        }
-                        idx += 1;
+                    // [port, P-1, T19] `reverse_edges.binary_search_by_key(&location, |(target, _)| *target)` as a
+                    // lookup in the index by target location
+                    proof {
+                        assert(Tracker::<T>::loc_ok(shape, location));
+                        assert(b.nodes@[location.node as int]@.len() == shape[location.node as int].0);
                     }
+                    let found: Option<Location> = src_of[location.node][_port];
                     if let Some(source) = found {
                         proof {
-                            let i = choose|i: int| 0 <= i < reverse_edges@.len() && #[trigger] reverse_edges@[i] == (location, source);
+                            assert(src_of@[location.node as int]@[_port as int] == Some(source));
                             assert(rev_ok(b, (location, source)));
                             assert(shape.len() == b.edges@.len());
                             match (location.port, source.port) {
@@ -4052,7 +4149,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                                 assert(shape.len() == b.edges@.len() && shape[n].1 == b.edges@[n]@.len());
                                 match found {
                                     Some(source) => {
-                                        let i = choose|i: int| 0 <= i < reverse_edges@.len() && #[trigger] reverse_edges@[i] == (location, source);
+                                        assert(src_of@[location.node as int]@[_port as int] == Some(source));
                                         assert(rev_ok(b, (location, source)));
                                         match source.port {
                                             Port::Source(sq) => {
@@ -4070,9 +4167,7 @@ fn summarize_outputs<T: Timestamp>(builder: &Builder<T>) -> (r: (Vec<(Location, 
                                         }
                                     }
                                     None => {
-                                        assert(reverse_edges@.contains(rev_entry(b, n, q, k)));
-                                        let i = choose|i: int| 0 <= i < reverse_edges@.len() && reverse_edges@[i] == rev_entry(b, n, q, k);
-                                        assert(reverse_edges@[i].0 == location);
+                                        assert(src_of@[b.edges@[n]@[q]@[k].node as int]@[b.edges@[n]@[q]@[k].port as int] is Some);
                                         assert(false);
                                     }
                                 }

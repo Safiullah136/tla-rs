@@ -65,7 +65,7 @@ modules enter `verus!` and the subset restrictions bite (as T3–T6 did for raft
 | peekable iteration | T14 | `itertools::peeking_take_while` in `propagate_all` step 1 → `shims::itertools::Itertools` (the same method on `Peekable`) at D1; index loops at D2 | 1 site, 2 uses | 0 (shim) | equivalent |
 | types Verus cannot see as `Clone` | T15 | `()` → `Root` as the root timestamp; `Duration` timestamp impls external; no tuple `Timestamp` impl | 3 impl groups | D2 (2026-10-04) | the same values and orders; §4.3 |
 | a generic `.clone()` the spec needs | T16 | `t.clone()` on a `T: Clone` whose result a proof must name → `shims::ghost::clone_of(&t)` (the same call inside; trusted: the clone is the value, G10). Verus's `Clone` has no contract for a generic `T` | 3 sites (`MutableAntichain::rebuild` ×2, `from_elem`) | D3 (2026-10-04) | the same call, `#[inline]`; §4.4 |
-| `summarize_outputs` and `BinaryRuns` into `verus!` | T19 | the construction-time summary computation (trusted since D2) moved inside `verus!` and specified: the builder is passed instead of its two tables (the spec reads its shape); iterator chains → index loops (T3); the two pre-sorted reverse indexes (`binary_search_by_key` on the reverse-edge list, `partition_point` + `take_while` on the reverse-internal list) → a linear scan of the reverse-edge list and a direct scan of the connectivity rows (the same proposals, O(n) per visit instead of O(log n), at construction); `drain(..).peekable()` → an index loop over the sorted proposals; `mem::take` → a swap; `.clone()` → `clone_of`, `Default::default()` → `zero_of` (G10); `results.last_mut()` → an index; `into_iter().map(freeze).collect()` → a loop; the reverse-edge scan stops through its condition (`idx < nr && found.is_none()`) instead of a `break` (completeness needs a miss to have seen every entry) | 1 function (`summarize_outputs`), ~250 lines | D4 (2026-10-05) | same rounds, same proposals, same merges; §4.5 |
+| `summarize_outputs` and `BinaryRuns` into `verus!` | T19 | the construction-time summary computation (trusted since D2) moved inside `verus!` and specified: the builder is passed instead of its two tables (the spec reads its shape); iterator chains → index loops (T3); the two pre-sorted reverse indexes (`binary_search_by_key` on the reverse-edge list, `partition_point` + `take_while` on the reverse-internal list) → at D4 a linear scan of the reverse-edge list and a direct scan of the connectivity rows (O(n) per visit: quadratic in a scope's ports, finding P-1, §6.4); **since 2026-10-07 (P-1 fix)** two arrays indexed by location built once (`src_of[n][p]`, the source of the edge into `Target(n, p)`; `rev_conn[n][q]`, the `(input, entry)` pairs naming output `q`, in input-then-entry order), each lookup O(1), the same proposals in the same order; `drain(..).peekable()` → an index loop over the sorted proposals; `mem::take` → a swap; `.clone()` → `clone_of`, `Default::default()` → `zero_of` (G10); `results.last_mut()` → an index; `into_iter().map(freeze).collect()` → a loop; (at D4) the reverse-edge scan stopped through its condition instead of a `break`, the index lookup has none | 1 function (`summarize_outputs`), ~250 lines | D4 (2026-10-05) | same rounds, same proposals, same merges; §4.5 |
 | `BinaryRuns` (the sorted-runs map) | T20 | kept as is, its three methods trusted under a map contract (`position` finds a present key or none, `insert_batch` adds the batch, `into_sorted` is a permutation); `get_mut` → `position` + an index into `entries`, since a `&mut` return cannot carry the contract | 3 methods | D4 (2026-10-05) | the run structure is the structure's own invariant; the proof never needs the keys distinct (`freeze` merges duplicates anyway) |
 | `Antichain::insert` / `insert_ref` | T21 | `self.elements.iter().any(|x| x.less_equal(&element))` → the helper loop `any_less_equal`; `retain(|x| !element.less_equal(x))` → the shim's `retain_not_above` (the same call, specified); `element.clone()` → `clone_of` | 2 methods | D4 (2026-10-05) | the same tests; the methods now carry their contract (what `summarize_outputs` and `freeze` need) |
 | `PortConnectivityBuilder::freeze` | T22 | the consuming `for` → an index loop with swaps; `last_mut()` → an index; `for element in summary.drain()` → an index loop over `elements()` with `clone_of`; `TS: Clone` added to the bound (every summary type is `Clone`) | 1 method | D4 (2026-10-05) | the same merge; contract `conn_refines` (nothing invented, nothing lost up to domination) |
@@ -1520,6 +1520,24 @@ Each is O(N) per worklist item, O(N²) in all, where the original is O(N log N).
 micro-benchmarks (§6.2) use small graphs and did not show it. A port-introduced cost, not timely's;
 the fix restores the original's sorted indices and binary searches with their contracts, and
 re-verifies `summarize_outputs` (whose completeness D7 step 2 relies on).
+
+**P-1 fixed (2026-10-07).** The two reverse indexes are arrays indexed by location, built once in a
+pass over the edges and a pass over the connectivity (`src_of[n][p]`: the source of the edge into
+`Target(n, p)`, the first in the builder's order, which is the first of the original's sorted list;
+`rev_conn[n][q]`: the `(input, entry)` pairs of node `n` naming output `q`, in input-then-entry order,
+which is the original's `take_while` order). Each lookup is an index, so the walk does exactly the
+original's proposals, in the same order, at O(1) per lookup instead of O(log n). The contracts
+(`outputs.rs`): `src_shape` / `src_sound` / `src_complete` (every recorded source is an edge's source;
+every edge's target has one) and `rc_ok` (`row_sound`: every listed pair names the output it is listed
+under; `row_complete`: every entry is listed, `pair_listed`), with `list_walked` for the walk; the
+completeness argument is the D4 one with "every input scanned" replaced by "every entry naming `q` is
+listed". `summarize_outputs` verifies again (soundness and completeness unchanged); T-E1 (#651
+re-injected) fails the same obligation as before (`combined == ops[m].spec_followed_by(&summary)`).
+Sorted vectors searched by `partition_point` would have been closer to the original's text, but need
+the location order's laws in every lookup; the indexes need none and are no slower. On the fork,
+release: `subgraph_scaling` N = 10,000: 0.50 s → 0.17 s (original 0.15 s); N = 100,000: 54.3 s → 1.76 s
+(original 1.49 s); `operator_scaling` N = 100,000: 1.68 s (original 1.47 s). The remaining 15–20% is
+the representation changes measured in §6.2 (T10).
 
 ### 6.3 Still planned (D5)
 
