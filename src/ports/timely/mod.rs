@@ -71,6 +71,16 @@ pub mod compose;
 pub mod outputs;
 pub mod acyclic;
 pub mod outview;
+pub mod dataflow;
 
 pub use shims::{Bincode, ExchangeData};
+// [D6] timely `lib.rs`: the container crate's re-exports and the two composite traits.
+pub use shims::{container, bytes};
+pub use shims::container::Accountable;
+/// A composite trait for types usable as containers in timely dataflow.
+pub trait Container: Accountable + Default + 'static { }
+impl<C: Accountable + Default + 'static> Container for C { }
+/// A composite trait for types usable as container builders in timely dataflow.
+pub trait ContainerBuilder: container::ContainerBuilder<Container: Container> + Default + 'static {}
+impl<CB: container::ContainerBuilder<Container: Container> + Default + 'static> ContainerBuilder for CB {}
 pub use order::PartialOrder;

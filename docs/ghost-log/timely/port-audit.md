@@ -76,6 +76,8 @@ modules enter `verus!` and the subset restrictions bite (as T3–T6 did for raft
 | `Refines` bound on the scope's spec block and `build` | T27 | the port's own `impl Subgraph` block (its specs, proofs and the trusted `assemble`) and `SubgraphBuilder::build` carry `TInner: Refines<TOuter>`, as the original's method block does: the scope's invariant speaks of `to_outer` | 1 impl header, 1 signature | D7 (2026-10-07) | every caller builds a child scope, whose timestamp refines its parent's; §4.10 |
 | `allocate_from` split | T28 | the call `summarize_outputs(&builder)` made in a verified `allocate_from`, the rest of the constructor (the iterator chains) the trusted `allocate_with`, which receives the table and states how it distributes the rows (a child's port gets its row flattened into the output tables, a scope input its row as the scope summary's); `build_tracker` returns the resulting ghost flag, `build` hands it to `assemble` | 1 function split, 1 call moved | D7 (2026-10-07) | the same call, the same order (the summaries were computed first in the original too); §4.11 |
 | `implement_timestamp!` written out | T29 | the macro's twelve `Timestamp` impls (integers) written out per type, each with the trait's new `spec fn spec_minimum` (a `macro_rules!` body cannot carry it); `minimum` gains `ensures r == spec_minimum()`; `Refines` gains `spec_to_inner` / `spec_summarize` / `obeys_refines_spec` (the identity and `Product` obey, the integers refining `Root` do not claim to) | 1 macro, 12 impls | D7 (2026-10-07) | the same impls; the `Refines` laws (`outview::refines_laws`) proved for the identity and `Product` |
+| the dataflow-construction surface and the D6 crates as shims | T30 | timely's `Scope` / `OperatorSlot` / `Stream` / pacts (`shims::dataflow`, the methods `builder_raw` calls, every body failing: not run in the crate), the `timely_container` crate copied whole (`shims::container`), the message encoding's crates (`shims::bytes` / `byteorder` / `bincode`, signatures only), `Bytesable`; the port's own module files for `dataflow/`, `dataflow/operators/`, `dataflow/operators/generic/` (the original's minus the operator library) and the not-ported `channels/pact.rs` (a re-export) | 4 module files, 6 shim modules | D6 (2026-10-07) | none on the ported code; §4.13 |
+| `Capability` declared inside `verus!` | T31 | the struct opaque (`external_body`) inside `verus!`, its `PartialOrder` impl inside `verus!` with the D3 trait's spec members (claiming nothing: `obeys_order_spec` false) and the default `less_than` copied in (T3) | 1 struct, 1 impl | D6 (2026-10-07) | the same order; §4.13 |
 | `initialize`'s injection loop | T18 | `for child in self.children.iter_mut() { child.extract_progress(&mut self.final_pointstamp, &mut self.temp_active); }` → the method `inject_initial` (an index loop inside `verus!`), which also starts the ghost log (G15) | 1 site (`initialize`) | D4 (2026-10-05) | the same loop; `initialize` stays plain Rust (T13) and calls it; §4.5 |
 | the builder-filling lines of `SubgraphBuilder::build` | T17 | the statements that create the reachability builder, add child 0 and the children's summaries, push the stashed edges into the children and the builder, and call `builder.build` → one function `build_tracker` inside `verus!` (the `(0..outputs).map(..).collect()` as a push loop, `iter_mut().enumerate().skip(1)` as an index loop, `mem::take` as a swap with a fresh list; the reachability logger is created before the call instead of after the loops, no dependence either way) | 1 site (`build`) | D3 (2026-10-04) | the same statements in the same order; the function carries the constructors' contract (§4.4); its preconditions are G14 |
 
@@ -103,7 +105,8 @@ are behind shims and Verus treats code outside `verus!` as external (rustc compi
 |---|---|---|
 | `progress/{mod,timestamp,stamp,operate,broadcast,change_batch,frontier,reachability,subgraph}.rs` | 3,981 | ported, file by file |
 | `order.rs` (`PartialOrder`, `TotalOrder`, `Product`, tuple orders) | 263 | ported (the progress module's bounds); its `columnation` region impls compile against a shim and are unused |
-| `dataflow/operators/capability.rs`, `generic/builder_{raw,rc}.rs`, `channels/{pushers,pullers}/counter.rs` | 1,353 | **not at D1**: the capability discipline (the operator side of G5) is D6's |
+| `dataflow/operators/capability.rs`, `generic/{builder_raw,builder_rc,handles,operator_info}.rs`, `channels/mod.rs`, `channels/{pushers,pullers}/{mod,counter}.rs`, `channels/pushers/{progress,tee,exchange}.rs` | 2,242 | **D6 (2026-10-07)**: ported, seeded verbatim (§4.13); the capability discipline (the operator side of G5) |
+| `dataflow/{scope,stream}.rs`, `channels/pact.rs`, `operators/generic/operator.rs`, `operators/{core,vec}/` | — | **shims** at D6 (T30): construction surface only; the operator library is not ported |
 | `logging.rs`, `logging_core`, `communication/`, `scheduling/`, `worker.rs` | — | **shims** (`shims.rs`, 941 lines): mechanisms under contract, §3.2 |
 | `columnar`, `columnation`, `smallvec`, `serde`, `itertools`, `timely_container`, `timely_logging` | — | **shims** (`shims.rs`) |
 | `*/tests`, doc tests | — | `cfg(test)` modules are carried verbatim inside the files but not compiled; doc tests are not carried |
@@ -1249,6 +1252,63 @@ the told frontier as of the last accept, and every child step comes after the st
 an obligation of `step` that the reordered code cannot meet (expected, not yet run). The planned expectation (historical-bugs §3: "`outputs_ok`
 or the initial clause of `certs_ok` fails") does not hold in this form: the scope's initial view is
 zero at the external class by construction, and both clauses are proved for it.
+
+### 4.13 D6 step 1: the capability discipline seeded (2026-10-07)
+
+Fourteen files of `timely/src/dataflow/` seeded verbatim by `scripts/port_seed_timely.py` (two new
+rules: `::bincode::` and `byteorder::` to their shims): the capability layer (`operators/capability.rs`),
+the counters and the output session (`channels/{pushers,pullers}/counter.rs`, `pushers/progress.rs`),
+the message (`channels/mod.rs`), the operator builders (`generic/builder_rc.rs`, `builder_raw.rs`,
+`handles.rs`, `operator_info.rs`) and the channel plumbing they name (`pushers/{mod,tee,exchange}.rs`,
+`pullers/mod.rs`). What they reach and the port does not carry is T30; the one change to ported code
+is T31 (the port's `PartialOrder` has spec members since D3, so `Capability`'s impl moves into
+`verus!`). The crate compiles with no warning from the new files. Verbatim (`port_diff_timely.sh`):
+87.0–100% per file (`capability.rs` 98.8%, its rewrites the import lines and T31), the port total
+83.5% of 6,223 original lines.
+
+### 4.14 D6-1: records sent under an empty stamp are lost through an exchange (2026-10-07)
+
+**The defect.** PR #813 (2026-08-18, unreleased; upstream master is the pin) lets an output session be
+opened with an empty `CapabilitySet`: the message's stamp is empty, so it is counted at no pointstamp.
+`pushers::Counter::push` forwards a flush (`None`) only when its `produced` batch is non-empty:
+
+```rust
+// only propagate `None` if dirty (indicates flush)
+if message.is_some() || !self.produced.borrow_mut().is_empty() {
+    self.pushee.push(message);
+}
+```
+
+The gate rests on "a message was pushed since the last flush ⟹ `produced` is non-empty". Before #813
+every message carried a time, so every push made the batch dirty. An empty-stamp push leaves it clean,
+and the session's closing flush is swallowed. A pipeline pusher delivers on push and does not notice;
+`Exchange` buffers records in its container builders until a flush (or a push with a different
+stamp), so the records stay there. If the operator sends nothing else, they are never delivered: not
+while the dataflow runs, and not when it completes (the buffers are dropped with it). #813's message
+promises "best-effort delivery near dataflow teardown" for zero-capability messages; here the records
+are sent at the first step of a dataflow that then runs for 1,000 steps.
+
+**Witness** (`scripts/bench/timely/d6witness/`, against the pinned original, two workers): an operator
+holds its initial capability (the dataflow stays open), sends `[1, 2, 3]` once under
+`CapabilitySet::new()`, and a sink reads through `Exchange::new(|x| *x)`. After 1,000 steps: **0 of 3
+records received**, and 0 when the dataflow completes. Controls: the same send under the held
+capability through the exchange delivers 3 of 3 while open; the empty-stamp send through `Pipeline`
+delivers 3 of 3. Causal check: with `Counter` forwarding every flush (`counter_flush.patch`) the
+empty-stamp send through the exchange delivers 3 of 3. timely's own tests cover empty stamps only
+through `Pipeline` (`tests/stamps.rs::zero_capability_stamps`) and multi-element stamps through
+`Exchange`, not the combination.
+
+**Kind.** A delivery (liveness) defect, not a frontier-safety one: empty-stamp messages make no
+progress claim, so no frontier is wrong; records are lost. It is a regression of #813: the gate's
+premise held for every message before it.
+
+**How it was found.** While stating the counters' contracts for the D6 ledger (§4.13; roadmap, D6
+against the code, step 3): `Counter` is a counting wrapper, and its contract has to say when it forwards
+a flush. The premise above is the invariant that contract needs, and #813's empty stamp breaks it. Found
+by the specification work, then witnessed; the verifier has not yet been run on it. Step 3 states
+the flush obligation on the port's `Counter` / `ProgressSession` (a ghost "pushed since the last
+flush" flag, with `pushed ⟹ produced dirty` at the gate), where the obligation should fail at the
+empty-stamp push. A fix would gate on that flag instead of on `produced`. Not reported upstream.
 
 ## 5. Compile status (D1 acceptance)
 

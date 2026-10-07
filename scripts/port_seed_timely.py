@@ -28,6 +28,14 @@ MODULES = [
     "progress/mod.rs", "progress/timestamp.rs", "progress/stamp.rs", "progress/operate.rs",
     "progress/broadcast.rs", "progress/change_batch.rs", "progress/frontier.rs",
     "progress/reachability.rs", "progress/subgraph.rs",
+    # [D6] the capability discipline (roadmap D6 against the code)
+    "dataflow/channels/mod.rs", "dataflow/channels/pushers/counter.rs",
+    "dataflow/channels/pullers/counter.rs", "dataflow/channels/pushers/progress.rs",
+    "dataflow/operators/capability.rs", "dataflow/operators/generic/builder_rc.rs",
+    "dataflow/operators/generic/handles.rs",
+    "dataflow/channels/pushers/mod.rs", "dataflow/channels/pullers/mod.rs",
+    "dataflow/channels/pushers/tee.rs", "dataflow/channels/pushers/exchange.rs",
+    "dataflow/operators/generic/operator_info.rs", "dataflow/operators/generic/builder_raw.rs",
 ]
 
 # (regex, replacement, ledger tag). Order matters: specific crate paths before the generic re-anchor.
@@ -48,6 +56,9 @@ RULES = [
     (re.compile(r"(?<!shims::)\bitertools::"), SHIMS + "::itertools::", "itertools -> shim"),
     (re.compile(r"(?<!shims::)\btimely_container::"), SHIMS + "::timely_container::", "timely_container -> shim"),
     (re.compile(r"(?<!shims::)\btimely_logging::"), SHIMS + "::timely_logging::", "timely_logging -> shim"),
+    # [D6] the message encoding's external crates
+    (re.compile(r"(?<![\w:])::bincode::"), SHIMS + "::bincode::", "bincode -> shim"),
+    (re.compile(r"(?<!shims::)\bbyteorder::"), SHIMS + "::byteorder::", "byteorder -> shim"),
 ]
 
 DERIVE = re.compile(r"#\[derive\(([^)]*)\)\]")

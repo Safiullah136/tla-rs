@@ -1,0 +1,13 @@
+--- a/timely/src/dataflow/channels/pushers/counter.rs
++++ b/timely/src/dataflow/channels/pushers/counter.rs
+@@ -25,8 +25,8 @@
+             }
+         }
+ 
+-        // only propagate `None` if dirty (indicates flush)
+-        if message.is_some() || !self.produced.borrow_mut().is_empty() {
++        // causal check (D6-1): always propagate the flush
++        if true {
+             self.pushee.push(message);
+         }
+     }
