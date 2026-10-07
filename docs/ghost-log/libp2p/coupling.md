@@ -158,7 +158,7 @@ most once. KG10 (the configuration's durations, K2) stays.
 | K3-1 | `ghost_log.rs`: entries, `replay`, `log_inv`, the four lemmas, the base case (`init_node`) | verified on pinned and rolling Verus, no automatically chosen triggers. **Done 2026-10-06**: 12 items (the empty log, open, set/send, close, and the bookkeeping of what the open segment has sent) |
 | K3-2 | the view of the store and the providers; the local API: `put_record` (store half), `remove_record`, `start_providing`, `stop_providing` | each closes its segment or has a failure-log entry (KAD-07 expected). **K3-2a done 2026-10-06**: the four close their segments; failure-log #1 (spec widened: `PublishLocal`) and #2 (KAD-07, KG12); the store's view is the `RecordStore` contract (KG5), `with_config` establishes `inv` from a fresh store (KG11). K3-2b, `MemoryStore`'s conformance to the contract, next |
 | K3-3 | the inbound request arms: `record_received`, `provider_received`, GET, GET_PROVIDERS, FIND_NODE; the contracts of `record_from_proto` / `record_to_proto` | KAD-06 and KAD-08 logged as they fail. **K3-3a done 2026-10-06**: `record_received` (five paths) and `provider_received` (four paths) close their segments; the consumed packet comes from KG2's contract (`transport.rs`), the clock order from KG3; failure-log #3–#6, KAD-06 caught (#4, KG13). The GET, GET_PROVIDERS and FIND_NODE arms need the routing table's view (`closest_reply`) and move to after K3-8. **K3-3b/c done 2026-10-06**: the closest-peers reply: the bucket schedule verified exactly (KAD-08 caught, failure-log #11, KG15), the reply proved a valid `closest_reply` from the schedule, the trusted sort and XOR geometry (failure-log #12, spec widened for the requester; #13, KAD-14, KG16). The GET, GET_PROVIDERS and FIND_NODE arms themselves (their segments) are logged with the dispatcher in K3-4/5 |
-| K3-4 | the request identity: `Ghost<RpcId>` on the messages, `next_seq`/`pending`/`issued`, `SendRequest` from `poll` and from `pending_rpcs` | KAD-05 logged at the PUT emission |
+| K3-4 | the request identity: `Ghost<RpcId>` on the messages, `next_seq`/`pending`/`issued`, `SendRequest` from `poll` and from `pending_rpcs` | KAD-05 logged at the PUT emission. **K3-4b** (the swarm's connection events: dial failure, closed connection, address events) designed 2026-10-07, §12. **Part 1 done 2026-10-07**: `inv` gains `waits_ok`, kept at every site (`lemma_waits`, with `shrinks`; the send site needs a lookup's contact to issue its request, now part of `sent_one`); 564 verified |
 | K3-5 | the response arms and `process_kad_response`: `RecvResponse` / `RecvMismatch` | KAD-01 and KAD-02 logged. **K3-5a done 2026-10-07** (§11): the dispatcher verified (`on_connection_handler_event_k3`) with the arms that serve requests (FIND_NODE, GET_VALUE), report a request's failure (`RequestFailed`), confirm or deny the protocol, and the K3-3 arms; the response arms and GET_PROVIDERS are shells, next (K3-5b). New boundary row KG27; failure-log #26 (decided later: a code violation, KAD-17). **K3-5b part 1 done 2026-10-07**: the three lookup response arms verified under KG28 (KAD-01, #27/#28) and KG29 (new KAD-16, #29); left: `PutRecordRes` (the PUT echo half of KAD-01) and GET_PROVIDERS requests. **K3-5b part 2 done 2026-10-07**: `PutRecordRes` verified under KG28 (#30, the PUT echo half of KAD-01); `inv` gains `puts_ok`; left: GET_PROVIDERS requests. **K3-5 COMPLETE 2026-10-07 (part 3)**: GET_PROVIDERS requests verified without a new failure; every arm of the dispatcher refines the spec. KAD-02 is not reachable inside the gate (it needs a query that continues after an external `finish`, i.e. bootstrap or `query_mut`, K7) |
 | K3-6 | the query lifecycle: `QueryPool` and `Query` opened; `StartQuery`, `EndStep`, `ReportPut`, `ReportClosest`, `Seed`, `Timeout` over the closest and fixed iterators; the K2 leftovers of `query.rs` and `ProgressStep` | KAD-03 logged. **K3-6c part 1 done 2026-10-06**: the query view (§9 D1/D2: a pool query's `kind`, `required`, `step`, `found`, `referrer` and `replies` come from its ghost record, set at the start from the values the code passes; that `QueryInfo` carries the same record is the obligation of `SendRequest`, 6d), `query_inv` in `inv`; `put_record`, `start_providing` and `put_record_to` log `StartQuery` and the seeds (`log_new_query`); failure-log #14/#15 (spec too strict: no liveness guard on a publication's start, a published copy may expire earlier than the stored record; §8 Q3), #16 (KAD-03, KG21), #17 (spec too strict: a node may originate a publication without storing the record). **K3-6c part 2 done 2026-10-06**: `get_record`, `get_closest_peers` (and `get_n_closest_peers`), `get_providers` start their queries; expired local copies are logged as `Expire` / `ExpireProvider`; the local hits are the new steps `ReportLocal` / `ReportLocalProviders` (failure-log #18/#19, spec too strict; §8 Q1). A `GetClosestPeers` query's key is the spec key of the walk's target bytes. `address_failed` moves to K3-4 with its callers (`on_connection_established`, the dial-failure arm), which are not coupled yet; its effect on the spec is the lookup's maintenance, and its walk over the pool touches only the queries' address books (transport, D9). **K3-6d design** §10 (2026-10-07); **6d-1 done**: `QueryPool::poll` verified with a per-outcome contract. **6d-2 done 2026-10-07**: `query_finished` / `query_timeout` log every query's end (failure-log #20: a closest-peers query's number of results is the application's, spec too strict, `FindNode { count }`; #21: two invariants on a publication's acknowledgements, proof incomplete, kept by K3-5's response arm); bootstrap gated off (KG22). **6d-3 done 2026-10-07**: `Behaviour::poll` verified; every request it hands out is a spec `SendRequest` / `SendAddProvider` whose wire content the code's request matches (failure-log #22 spec too strict: an overdue record re-originated; #23 KAD-05, KG25; #24 new KAD-15, KG26; #25 spec too strict, §8 Q2: announced addresses are the node's choice). K3-6 is complete |
 | K3-7 | the maintenance jobs with their snapshot segments | KAD-04 logged |
@@ -351,3 +351,48 @@ and outcome clauses (`axiom_inbound_*`, `axiom_request_outcome`, `axiom_response
 (KAD-16). KAD-02, the other finding this step was expected to meet, needs a query phase that a late reply can
 reach after an external `finish`; inside the gate (no bootstrap, `query_mut` outside the verified region) the
 request steps make every reply that changes a query an answer to one of its current requests.
+
+## 12. K3-4b design: the swarm's connection events (written against the code before the work, 2026-10-07)
+
+`on_swarm_event` hands the behaviour the swarm's view of its connections: a connection established, closed, a
+dial that failed, a connection whose remote address changed, and the node's own listen and external addresses.
+Of the state these events touch, the spec sees the routing table's entries and their status, and a lookup's
+candidates. It does not see addresses (the table's address books and a query's are the transport's, D9), the set
+of connected peers, or the connection map.
+
+**C1. The shell.** As for `poll` and the handler events, the trait method's body becomes a verified inherent
+method (T13-shell) that requires and keeps `inv`. The listen and external address sets and the automatic choice of
+the node's own mode change nothing the spec sees; the `NewListenAddr` arm triggers the bootstrap, which the gate
+keeps disabled (KG22): `trigger` must keep `disabled()`.
+
+**C2. Address events.** `address_failed` (from `on_connection_established`'s failed addresses and the dial
+failure's transport errors) and `on_address_change` edit the address book of a table entry (`entry.value()`) and
+those of the queries; the table's view, being entries and status, stays. They log nothing. KAD-09 (a replaced
+address that duplicates one already listed) stays outside the spec, whose addresses are a set.
+
+**C3. A dial failure and a closed connection.** Both tell every query in the pool that the peer failed
+(`Query::on_failure`), the second only when the peer's last connection closed, and the second also reports the
+peer disconnected to the table (`connection_updated`, K3-8f). A lookup that waited for the peer fails it; this is
+`RequestFailed { seq }` for the lookup's request to the peer, one segment per such query. Unlike a stream's error,
+no event names the request; the proof finds it with a new invariant, `waits_ok`: a lookup in the pool that has not
+finished has, for each candidate it waits for (waiting or timed out), a pending request to that candidate. A
+publication's second phase also fails its target in its iterator, which the spec does not see (the publication's
+candidates are its ghost record); its request stays pending in the spec. The pool walk
+(`for query in self.queries.iter_mut()`) becomes a loop over the pool's identifiers with `get_mut` (T3, as in
+`QueryPool::poll`). The dial error that the code marks `unreachable!` (`DialPeerConditionFalse(Always)`) needs a
+trusted clause: the swarm never reports it (KG2).
+
+**C4. The outcome clauses of KG2, restated.** K3-5 states that an outcome on a stream concerns a request that is
+still pending while its query's step lasts (`axiom_request_outcome`, `axiom_response`): a stream yields one outcome,
+and only an outcome removed a pending request. C3 removes pending requests without an outcome: the request may be
+in flight on another connection (a dial failure while connected) or parked in the query's `pending_rpcs`, which
+the dial failure does not clear and the next connection to the peer sends. So the two clauses lose "pending" and
+keep what the transport ensures: the outcome concerns a request the node issued to the source for the query. With
+`waits_ok` and no-recontact (`node_lookup_ok`), a lookup that still waits for the source has that request pending.
+A response for which the lookup no longer waits changes no candidate in the code; where the code still reports an
+output from it (a GET_VALUE reply's record, a GET_PROVIDERS reply's providers), the spec has no step, and the
+expected result is a failure for the user to classify (code violation: a reply accepted after its request failed,
+KAD-02's family; or spec too strict).
+
+**Order.** Part 1: `waits_ok` in `inv`, kept by every site that changes a lookup's candidates or the pending
+requests. Part 2: C1–C3. Part 3: C4, the response and error arms re-proved under the restated clauses.

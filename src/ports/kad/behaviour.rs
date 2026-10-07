@@ -297,6 +297,7 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         &&& providing_ok(self.queries, self.store.providers_view(), self.gid())
         &&& self.gcfg@.granularity == crate::ports::kad::view::ticks_per_sec() // the model's clock (`with_config`)
         &&& puts_ok(self.queries, self.gpending@, self.gissued@) // [K3-5] a publication puts to each target once
+        &&& waits_ok(self.queries, self.gpending@) // [K3-4b] a lookup waits for a candidate only with a request pending
     }
 }
 
@@ -420,6 +421,111 @@ pub(crate) open spec fn put_targets_ok(pq: Query, m: nat, pending: Map<nat, spec
             ==> issued[s1].peer != issued[s2].peer
     &&& forall|seq: nat| #[trigger] pending.contains_key(seq) && pending[seq].query == m && pending[seq].kind is Put
             ==> !acks_of(pq.spec_info()).contains(pending[seq].peer)
+}
+
+/// [port, K3-4b] A lookup in the pool that has not finished has, for each candidate it waits for (waiting or timed out),
+/// a pending lookup request to that candidate (coupling.md §12 C3). Opaque.
+#[verifier::opaque]
+#[verifier::prophetic]
+pub(crate) open spec fn waits_ok(pool: QueryPool, pending: Map<nat, spec::Request>) -> bool {
+    forall|q: QueryId| #[trigger] pool.pool().contains_key(q) ==> waits_q(pool.pool()[q], q.idx(), pending)
+}
+
+/// [port, K3-4b] `waits_ok` for one query `pq`, the spec's query `m`.
+#[verifier::prophetic]
+pub(crate) open spec fn waits_q(pq: Query, m: nat, pending: Map<nat, spec::Request>) -> bool {
+    pq.looks_up() && !pq.spec_finished() ==> forall|p: spec::PeerId| #[trigger] pq.cands().contains_key(p)
+        && crate::protocol::Kademlia::lookup::awaiting(pq.cands()[p]) ==> has_req(pending, m, p)
+}
+
+/// [port, K3-4b] A pending lookup request of query `m` to `p`.
+pub(crate) open spec fn has_req(pending: Map<nat, spec::Request>, m: nat, p: spec::PeerId) -> bool {
+    exists|seq: nat| #[trigger] pending.contains_key(seq) && pending[seq].query == m && pending[seq].peer == p
+        && crate::protocol::Kademlia::lookup_defs::lookup_kind(pending[seq].kind)
+}
+
+/// [port, K3-4b] Query `q1` was `q0`: if it is a lookup that has not finished, `q0` was one, and `q1` waits for no
+/// candidate `q0` did not wait for.
+#[verifier::prophetic]
+pub(crate) open spec fn shrinks(q0: Query, q1: Query) -> bool {
+    q1.looks_up() && !q1.spec_finished() ==> {
+        &&& q0.looks_up() && !q0.spec_finished()
+        &&& forall|p: spec::PeerId| #[trigger] q1.cands().contains_key(p) && crate::protocol::Kademlia::lookup::awaiting(q1.cands()[p])
+                ==> q0.cands().contains_key(p) && crate::protocol::Kademlia::lookup::awaiting(q0.cands()[p])
+    }
+}
+
+/// [port, K3-4b] `waits_ok` carried from `p0` to `p1`: a pending request leaves only when no lookup waits for its
+/// peer any more, and each query either satisfies `waits_q` outright or waits for no new candidate.
+pub(crate) proof fn lemma_waits(p0: QueryPool, p1: QueryPool, pend0: Map<nat, spec::Request>, pend1: Map<nat, spec::Request>)
+    requires
+        waits_ok(p0, pend0),
+        forall|seq: nat| #[trigger] pend0.contains_key(seq) ==> (pend1.contains_key(seq) && pend1[seq] == pend0[seq])
+            || !waited(p1, pend0[seq].query, pend0[seq].peer),
+        forall|q: QueryId| #[trigger] p1.pool().contains_key(q) ==> waits_q(p1.pool()[q], q.idx(), pend1)
+            || (p0.pool().contains_key(q) && shrinks(p0.pool()[q], p1.pool()[q])),
+    ensures waits_ok(p1, pend1),
+{
+    reveal(waits_ok);
+    assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies waits_q(p1.pool()[q], q.idx(), pend1) by {
+        if !waits_q(p1.pool()[q], q.idx(), pend1) {
+            let q0 = p0.pool()[q];
+            let q1 = p1.pool()[q];
+            assert(waits_q(q0, q.idx(), pend0));
+            assert forall|p: spec::PeerId| #[trigger] q1.cands().contains_key(p)
+                && crate::protocol::Kademlia::lookup::awaiting(q1.cands()[p]) implies has_req(pend1, q.idx(), p) by {
+                assert(q0.cands().contains_key(p));
+                let seq = choose|seq: nat| #[trigger] pend0.contains_key(seq) && pend0[seq].query == q.idx()
+                    && pend0[seq].peer == p && crate::protocol::Kademlia::lookup_defs::lookup_kind(pend0[seq].kind);
+                assert(waited(p1, q.idx(), p));
+                assert(pend1.contains_key(seq));
+            }
+        }
+    }
+}
+
+/// [port, K3-4b] `waits_ok` after a query is filed again as a publication (`continue_fixed`).
+pub(crate) proof fn lemma_waits_refile(p0: QueryPool, p1: QueryPool, id: QueryId, pend: Map<nat, spec::Request>)
+    requires
+        waits_ok(p0, pend),
+        p1.pool().dom() == p0.pool().dom().insert(id),
+        forall|q: QueryId| q != id && #[trigger] p0.pool().contains_key(q) ==> p1.pool()[q] == p0.pool()[q],
+        !p1.pool()[id].looks_up(),
+    ensures waits_ok(p1, pend),
+{
+    assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies waits_q(p1.pool()[q], q.idx(), pend)
+        || (p0.pool().contains_key(q) && shrinks(p0.pool()[q], p1.pool()[q])) by {}
+    lemma_waits(p0, p1, pend, pend);
+}
+
+/// [port, K3-4b] A step of `QueryPool::poll` waits for no new candidate.
+pub(crate) proof fn lemma_shrinks_advanced(q0: Query, q1: Query)
+    requires crate::ports::kad::query::advanced(q0, q1),
+    ensures shrinks(q0, q1),
+{
+}
+
+/// [port, K3-4b] `waits_ok` with the requests of query `m` cancelled, the pool not holding `m`.
+pub(crate) proof fn lemma_waits_cancel(pool: QueryPool, pend: Map<nat, spec::Request>, m: spec::QueryId)
+    requires waits_ok(pool, pend), pool.at(m) is None,
+    ensures waits_ok(pool, snode::cancel(pend, m)),
+{
+    let pend1 = snode::cancel(pend, m);
+    assert forall|seq: nat| #[trigger] pend.contains_key(seq) implies (pend1.contains_key(seq) && pend1[seq] == pend[seq])
+        || !waited(pool, pend[seq].query, pend[seq].peer) by {
+        if !pend1.contains_key(seq) {
+            assert forall|q: QueryId| #[trigger] pool.pool().contains_key(q) implies q.idx() != m by { pool.lemma_at(q); }
+        }
+    }
+    lemma_waits(pool, pool, pend, pend1);
+}
+
+/// [port, K3-4b] Some lookup of the pool, the spec's query `m`, that has not finished waits for `p`.
+#[verifier::prophetic]
+pub(crate) open spec fn waited(pool: QueryPool, m: nat, p: spec::PeerId) -> bool {
+    exists|q: QueryId| #[trigger] pool.pool().contains_key(q) && q.idx() == m && pool.pool()[q].looks_up()
+        && !pool.pool()[q].spec_finished() && pool.pool()[q].cands().contains_key(p)
+        && crate::protocol::Kademlia::lookup::awaiting(pool.pool()[q].cands()[p])
 }
 
 /// [port, K3-5] A publication in its second phase with nothing emitted, no acknowledgement and no PUT_VALUE request yet.
@@ -985,9 +1091,56 @@ pub(crate) proof fn lemma_send_step(c: spec::Config, id: spec::PeerId, l1: Seq<g
 pub(crate) open spec fn sent_one(pend0: Map<nat, spec::Request>, iss0: Map<nat, spec::Request>, ns: nat,
     pend1: Map<nat, spec::Request>, iss1: Map<nat, spec::Request>, peer: spec::PeerId, m: nat, looks_up: bool) -> bool
 {
-    (pend1 == pend0 && iss1 == iss0)
+    (!looks_up && pend1 == pend0 && iss1 == iss0) // [port, K3-4b] a lookup's contact always issues its request
     || (iss1 == iss0.insert(ns, iss1[ns]) && pend1 == pend0.insert(ns, iss1[ns]) && iss1[ns].peer == peer
         && iss1[ns].query == m && (iss1[ns].kind is Put ==> !looks_up))
+}
+
+/// [port, K3-4b] `waits_ok` after `QueryPool::poll` handed out query `qid` to contact `peer` and the behaviour logged the
+/// request (`sent_one`): a lookup now waits for `peer`, with the new request pending; the other queries advanced.
+pub(crate) proof fn lemma_waits_sent(p0: QueryPool, p1: QueryPool, qid: QueryId, qv: Query, peer: PeerId,
+    pend0: Map<nat, spec::Request>, iss0: Map<nat, spec::Request>, ns: nat, pend1: Map<nat, spec::Request>,
+    iss1: Map<nat, spec::Request>)
+    requires
+        waits_ok(p0, pend0),
+        forall|seq: nat| #[trigger] iss0.contains_key(seq) ==> seq < ns,
+        forall|seq: nat| #[trigger] pend0.contains_key(seq) ==> iss0.contains_key(seq),
+        p1.pool().dom() == p0.pool().dom(), p0.pool().contains_key(qid),
+        forall|id: QueryId| #[trigger] p0.pool().contains_key(id) && id != qid
+            ==> crate::ports::kad::query::advanced(p0.pool()[id], p1.pool()[id]),
+        crate::ports::kad::query::contacted(p0.pool()[qid], qv, peer),
+        p1.pool()[qid].keeps(&qv), p1.pool()[qid].cands() == qv.cands(),
+        sent_one(pend0, iss0, ns, pend1, iss1, peer_rank(peer), qid.idx(), qv.looks_up()),
+    ensures waits_ok(p1, pend1),
+{
+    reveal(waits_ok);
+    let m = qid.idx();
+    let rk = peer_rank(peer);
+    let q0 = p0.pool()[qid];
+    let q1 = p1.pool()[qid];
+    assert(waits_q(q0, m, pend0));
+    assert forall|seq: nat| #[trigger] pend0.contains_key(seq) implies pend1.contains_key(seq) && pend1[seq] == pend0[seq] by {
+        assert(iss0.contains_key(seq));
+    }
+    if q1.looks_up() && !q1.spec_finished() {
+        assert forall|p: spec::PeerId| #[trigger] q1.cands().contains_key(p)
+            && crate::protocol::Kademlia::lookup::awaiting(q1.cands()[p]) implies has_req(pend1, m, p) by {
+            if p == rk {
+                assert(pend1.contains_key(ns) && pend1[ns].query == m && pend1[ns].peer == p);
+            } else {
+                assert(q0.cands().contains_key(p));
+                let seq = choose|seq: nat| #[trigger] pend0.contains_key(seq) && pend0[seq].query == m
+                    && pend0[seq].peer == p && crate::protocol::Kademlia::lookup_defs::lookup_kind(pend0[seq].kind);
+                assert(pend1.contains_key(seq));
+            }
+        }
+    }
+    assert(waits_q(q1, m, pend1));
+    assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) && q != qid implies p0.pool().contains_key(q)
+        && shrinks(p0.pool()[q], p1.pool()[q]) by {
+        lemma_shrinks_advanced(p0.pool()[q], p1.pool()[q]);
+    }
+    lemma_waits(p0, p1, pend0, pend1);
 }
 
 /// [port, K3-5] `puts_ok` after `QueryPool::poll` handed out query `qid` to contact `peer` and the behaviour logged the
@@ -2275,6 +2428,7 @@ where
             reveal(announce_ok);
             reveal(providing_ok);
             reveal(puts_ok); // [port, K3-5]
+            reveal(waits_ok); // [port, K3-4b]
             assert forall|m: spec::QueryId| !(#[trigger] r.queries.at(m) is Some) by { r.queries.lemma_at_none(m); }
             assert(query_inv(r.queries, r.gqueries@, r.gcfg@));
         }
@@ -2385,6 +2539,7 @@ where
             old(self).gcfg@.granularity == crate::ports::kad::view::ticks_per_sec(),
             providing_ok(old(self).queries, old(self).store.providers_view(), old(self).gid()),
             puts_ok(old(self).queries, old(self).gpending@, old(self).gissued@), // [port, K3-5]
+            waits_ok(old(self).queries, old(self).gpending@), // [port, K3-4b]
             // the lookup and the entry's change
             i < 256,
             crate::ports::kad::table_log::maint(t0.bucket_view(i as int), mid, g, t0.spec_bucket_size()),
@@ -2445,6 +2600,7 @@ where
             old(self).gcfg@.granularity == crate::ports::kad::view::ticks_per_sec(),
             providing_ok(old(self).queries, old(self).store.providers_view(), old(self).gid()),
             puts_ok(old(self).queries, old(self).gpending@, old(self).gissued@), // [port, K3-5]
+            waits_ok(old(self).queries, old(self).gpending@), // [port, K3-4b]
             old(self).kbuckets.spec_local_key() == t0.spec_local_key(),
             old(self).kbuckets.spec_bucket_size() == t0.spec_bucket_size(),
             old(self).kbuckets.num_buckets() == t0.num_buckets(),
@@ -2516,6 +2672,7 @@ where
                 ==> old(self).queries.pool()[r].spec_num_results() == old(self).gcfg@.replication,
             !(old(self).queries.pool()[r].spec_info() matches QueryInfo::AddProvider { phase: AddProviderPhase::AddProvider { .. }, .. }),
             puts_ok(p0, old(self).gpending@, old(self).gissued@), // [port, K3-5]
+            waits_ok(p0, old(self).gpending@), // [port, K3-4b]
             old(self).queries.pool()[r].looks_up() || old(self).queries.pool()[r].emitted() == Set::<PeerId>::empty(),
             // the start's guard
             match kind {
@@ -2551,6 +2708,9 @@ where
                 assert(v1.queries.contains_key(v1.issued[seq].query));
             }
             lemma_puts_frame(p0, self.queries, self.gpending@, self.gpending@, self.gissued@);
+            // [port, K3-4b] the new query waits for no candidate yet
+            assert(waits_q(self.queries.pool()[r], r.idx(), self.gpending@));
+            lemma_waits(p0, self.queries, self.gpending@, self.gpending@);
         }
         let ghost l2 = closest_log(id, log1, self.kbuckets);
         let ghost nt = closest_touched(id, log1, self.kbuckets);
@@ -2613,6 +2773,11 @@ where
             lemma_announce_frame(b0.queries, self.queries, self.local_peer_id);
             lemma_providing_pool(b0.queries, self.queries, self.store.providers_view(), id);
             lemma_puts_frame(b0.queries, self.queries, self.gpending@, self.gpending@, self.gissued@); // [port, K3-5]
+            assert forall|q: QueryId| #[trigger] self.queries.pool().contains_key(q) implies b0.queries.pool().contains_key(q)
+                && shrinks(b0.queries.pool()[q], self.queries.pool()[q]) by {
+                lemma_shrinks_advanced(b0.queries.pool()[q], self.queries.pool()[q]);
+            }
+            lemma_waits(b0.queries, self.queries, self.gpending@, self.gpending@); // [port, K3-4b]
             crate::ports::kad::query_log::lemma_timeouts(c, id, log0, q2, self.gnow@);
         }
         let ghost l = choose|l: Seq<gl::Entry>| gl::log_inv(c, id, l) && gl::fully_closed(l)
@@ -2656,6 +2821,11 @@ where
         proof {
             lemma_pool_removed(b0.queries, self.queries, q, self.gqueries@, c);
             lemma_puts_frame(b0.queries, self.queries, self.gpending@, self.gpending@, self.gissued@); // [port, K3-5]
+            assert forall|q2: QueryId| #[trigger] self.queries.pool().contains_key(q2) implies b0.queries.pool().contains_key(q2)
+                && shrinks(b0.queries.pool()[q2], self.queries.pool()[q2]) by {
+                lemma_shrinks_advanced(b0.queries.pool()[q2], self.queries.pool()[q2]);
+            }
+            lemma_waits(b0.queries, self.queries, self.gpending@, self.gpending@); // [port, K3-4b]
             lemma_announce_frame(b0.queries, self.queries, self.local_peer_id);
             lemma_providing_pool(b0.queries, self.queries, self.store.providers_view(), id);
             reveal(providing_ok);
@@ -2704,6 +2874,7 @@ where
             crate::protocol::Kademlia::node_inv::lemma_log_node_ok(b0.gcfg@, b0.gid(), b0.glog@);
             lemma_puts_sent(b0.queries, self.queries, qid, qv, peer, v0.pending, v0.issued, v0.next_seq, r.1, r.2,
                 b0.gqueries@, b0.gcfg@);
+            lemma_waits_sent(b0.queries, self.queries, qid, qv, peer, v0.pending, v0.issued, v0.next_seq, r.1, r.2); // [port, K3-4b]
         }
     }
 
@@ -2828,7 +2999,10 @@ where
         self.gqueries = Ghost(self.gqueries@.insert(m, nq));
         let ghost pend0 = self.gpending@; // [port, K3-5]
         self.gpending = Ghost(snode::cancel(self.gpending@, m));
-        proof { lemma_puts_sub(self.queries, pend0, self.gpending@, self.gissued@); } // [port, K3-5]
+        proof {
+            lemma_puts_sub(self.queries, pend0, self.gpending@, self.gissued@); // [port, K3-5]
+            lemma_waits_cancel(self.queries, pend0, m); // [port, K3-4b]
+        }
     }
 
     /// [port, K3, I] Logs lookup `m`'s report of its closest peers `ps` (`ReportClosest`), the pool not holding the
@@ -2859,7 +3033,10 @@ where
         self.gqueries = Ghost(self.gqueries@.insert(m, nq));
         let ghost pend0 = self.gpending@; // [port, K3-5]
         self.gpending = Ghost(snode::cancel(self.gpending@, m));
-        proof { lemma_puts_sub(self.queries, pend0, self.gpending@, self.gissued@); } // [port, K3-5]
+        proof {
+            lemma_puts_sub(self.queries, pend0, self.gpending@, self.gissued@); // [port, K3-5]
+            lemma_waits_cancel(self.queries, pend0, m); // [port, K3-4b]
+        }
         self.goutputs = Ghost(self.goutputs@.push(spec::Output::Closest { query: m, peers: ps }));
     }
 
@@ -2887,7 +3064,10 @@ where
         self.gqueries = Ghost(self.gqueries@.insert(m, nq));
         let ghost pend0 = self.gpending@; // [port, K3-5]
         self.gpending = Ghost(snode::cancel(self.gpending@, m));
-        proof { lemma_puts_sub(self.queries, pend0, self.gpending@, self.gissued@); } // [port, K3-5]
+        proof {
+            lemma_puts_sub(self.queries, pend0, self.gpending@, self.gissued@); // [port, K3-5]
+            lemma_waits_cancel(self.queries, pend0, m); // [port, K3-4b]
+        }
         self.goutputs = Ghost(self.goutputs@.push(crate::ports::kad::query_log::put_output(m, mq, success)));
     }
 
@@ -4840,6 +5020,7 @@ where
                 proof {
                     lemma_refile(self.queries, p0, query_id, self.gqueries@, self.gcfg@);
                     lemma_puts_frame(p0, self.queries, self.gpending@, self.gpending@, self.gissued@); // [port, K3-5]
+                    lemma_waits_refile(p0, self.queries, query_id, self.gpending@); // [port, K3-4b]
                     lemma_announce_frame(p0, self.queries, self.local_peer_id);
                     lemma_providing_pool(p0, self.queries, self.store.providers_view(), self.gid());
                 }
@@ -4931,6 +5112,7 @@ where
                 proof {
                     lemma_refile(self.queries, p0, query_id, self.gqueries@, self.gcfg@);
                     lemma_puts_frame(p0, self.queries, self.gpending@, self.gpending@, self.gissued@); // [port, K3-5]
+                    lemma_waits_refile(p0, self.queries, query_id, self.gpending@); // [port, K3-4b]
                     lemma_announce_frame(p0, self.queries, self.local_peer_id);
                     lemma_providing_pool(p0, self.queries, self.store.providers_view(), self.gid());
                 }
@@ -5080,7 +5262,10 @@ where
         self.gqueries = Ghost(if put || mq.active { self.gqueries@.insert(m, nq) } else { self.gqueries@ });
         let ghost pend0 = self.gpending@; // [port, K3-5]
         self.gpending = Ghost(if put || mq.active { snode::cancel(self.gpending@, m) } else { self.gpending@ });
-        proof { lemma_puts_sub(self.queries, pend0, self.gpending@, self.gissued@); } // [port, K3-5]
+        proof {
+            lemma_puts_sub(self.queries, pend0, self.gpending@, self.gissued@); // [port, K3-5]
+            if put || mq.active { lemma_waits_cancel(self.queries, pend0, m); } // [port, K3-4b]
+        }
         self.goutputs = Ghost(if put { self.goutputs@.push(crate::ports::kad::query_log::put_output(m, mq, false)) } else { self.goutputs@ });
         proof {
             if !(put || mq.active) {
@@ -5815,6 +6000,7 @@ where
             gl::replay(b0.gid(), r.0) == (snode::Node { pending: r.1, queries: queries_view(p1, b0.gqueries@), ..b0.node_view() }),
             forall|seq: nat| #[trigger] r.1.contains_key(seq) ==> b0.node_view().pending.contains_key(seq)
                 && r.1[seq] == b0.node_view().pending[seq], // [port, K3-5]
+            waits_ok(p1, r.1), // [port, K3-4b]
     {
         let c = b0.gcfg@;
         let id = b0.gid();
@@ -5826,7 +6012,13 @@ where
             let q0 = p0.pool()[qid];
             let q1 = p1.pool()[qid];
             lemma_pool_updated(p0, p1, qid, meta, c);
+            assert(shrinks(q0, q1)); // [port, K3-4b] the query fails a candidate at most
+            assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) && q != qid implies p0.pool().contains_key(q)
+                && shrinks(p0.pool()[q], p1.pool()[q]) by {
+                assert(p1.pool()[q] == p0.pool()[q]);
+            }
             if q1.cands() == q0.cands() {
+                lemma_waits(p0, p1, v0.pending, v0.pending); // [port, K3-4b]
                 assert(query_view(q1, meta[m]) == query_view(q0, meta[m]));
                 reveal(query_inv);
                 assert(queries_view(p1, meta) =~= queries_view(p0, meta));
@@ -5863,10 +6055,24 @@ where
                 }
                 gl::lemma_local_seg(c, id, b0.glog@, b0.gnow@, fs, step);
                 assert(queries_view(p1, meta) =~= v1.queries);
+                // [port, K3-4b] the request removed is to `src`, which query `m` no longer waits for
+                assert forall|s2: nat| #[trigger] v0.pending.contains_key(s2) implies (v1.pending.contains_key(s2)
+                    && v1.pending[s2] == v0.pending[s2]) || !waited(p1, v0.pending[s2].query, v0.pending[s2].peer) by {
+                    if s2 == seq {
+                        assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) && q.idx() == m implies q == qid by {
+                            QueryId::lemma_idx_injective(q, qid);
+                        }
+                    }
+                }
+                lemma_waits(p0, p1, v0.pending, v1.pending);
                 (gl::local_seg(b0.glog@, b0.gnow@, fs, step), v1.pending)
             }
         } else {
             lemma_pool_same(p0, p1, meta, c);
+            assert(p1.pool() == p0.pool()); // [port, K3-4b]
+            assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies p0.pool().contains_key(q)
+                && shrinks(p0.pool()[q], p1.pool()[q]) by {}
+            lemma_waits(p0, p1, v0.pending, v0.pending);
             (b0.glog@, v0.pending)
         }
     }
@@ -5918,6 +6124,7 @@ where
             gl::replay(b0.gid(), r.0) == (snode::Node { pending: r.1, queries: queries_view(p1, r.2), outputs: r.3, ..b0.node_view() }),
             forall|seq: nat| #[trigger] r.1.contains_key(seq) ==> b0.node_view().pending.contains_key(seq)
                 && r.1[seq] == b0.node_view().pending[seq], // [port, K3-5]
+            waits_ok(p1, r.1), // [port, K3-4b]
     {
         let c = b0.gcfg@;
         let id = b0.gid();
@@ -6003,6 +6210,22 @@ where
             let ps = Seq::<spec::Packet>::empty();
             assert(ps.to_set() =~= Set::<spec::Packet>::empty());
             gl::lemma_full_seg(c, id, b0.glog@, t, Some(pkt), fs, ps, snode::Step::RecvResponse);
+            // [port, K3-4b] the answered request is to `src`, which the lookup no longer waits for
+            assert(shrinks(q0, q1));
+            assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) && q != qid implies p0.pool().contains_key(q)
+                && shrinks(p0.pool()[q], p1.pool()[q]) by {
+                assert(p1.pool()[q] == p0.pool()[q]);
+            }
+            assert(s2.pending == v0.pending.remove(seq));
+            assert forall|s3: nat| #[trigger] v0.pending.contains_key(s3) implies (s2.pending.contains_key(s3)
+                && s2.pending[s3] == v0.pending[s3]) || !waited(p1, v0.pending[s3].query, v0.pending[s3].peer) by {
+                if s3 == seq {
+                    assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) && q.idx() == m implies q == qid by {
+                        QueryId::lemma_idx_injective(q, qid);
+                    }
+                }
+            }
+            lemma_waits(p0, p1, v0.pending, s2.pending);
             (gl::full_seg(b0.glog@, t, Some(pkt), fs, ps, snode::Step::RecvResponse), s2.pending, meta1, s2.outputs)
         } else if p0.pool().contains_key(qid) {
             // a query that does not look up: the code changes nothing the spec sees
@@ -6015,9 +6238,15 @@ where
             assert(query_view(q1, meta[m]) == query_view(q0, meta[m]));
             reveal(query_inv);
             assert(queries_view(p1, meta) =~= queries_view(p0, meta));
+            assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies p0.pool().contains_key(q) // [port, K3-4b]
+                && shrinks(p0.pool()[q], p1.pool()[q]) by {}
+            lemma_waits(p0, p1, v0.pending, v0.pending);
             (b0.glog@, v0.pending, meta, v0.outputs)
         } else {
             lemma_pool_same(p0, p1, meta, c);
+            assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies p0.pool().contains_key(q) // [port, K3-4b]
+                && shrinks(p0.pool()[q], p1.pool()[q]) by {}
+            lemma_waits(p0, p1, v0.pending, v0.pending);
             (b0.glog@, v0.pending, meta, v0.outputs)
         }
     }
@@ -6137,6 +6366,7 @@ where
             query_inv(p1, r.2, b0.gcfg@), puts_ok(p1, r.1, b0.gissued@),
             gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0),
             gl::replay(b0.gid(), r.0) == (snode::Node { pending: r.1, queries: queries_view(p1, r.2), ..b0.node_view() }),
+            waits_ok(p1, r.1), // [port, K3-4b]
     {
         broadcast use crate::ports::kad::shims::libp2p_identity::axiom_peer_bytes_injective;
         let c = b0.gcfg@;
@@ -6238,6 +6468,21 @@ where
         let ps = Seq::<spec::Packet>::empty();
         assert(ps.to_set() =~= Set::<spec::Packet>::empty());
         gl::lemma_full_seg(c, id, b0.glog@, t, Some(pkt), fs, ps, snode::Step::RecvResponse);
+        // [port, K3-4b] the answered request is the publication's, and the publication waits for no candidate
+        assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) implies p0.pool().contains_key(q)
+            && shrinks(p0.pool()[q], p1.pool()[q]) by {
+            if q != qid { assert(p1.pool()[q] == p0.pool()[q]); }
+        }
+        assert(s2.pending == v0.pending.remove(seq));
+        assert forall|s3: nat| #[trigger] v0.pending.contains_key(s3) implies (s2.pending.contains_key(s3)
+            && s2.pending[s3] == v0.pending[s3]) || !waited(p1, v0.pending[s3].query, v0.pending[s3].peer) by {
+            if s3 == seq {
+                assert forall|q: QueryId| #[trigger] p1.pool().contains_key(q) && q.idx() == m implies q == qid by {
+                    QueryId::lemma_idx_injective(q, qid);
+                }
+            }
+        }
+        lemma_waits(p0, p1, v0.pending, s2.pending);
         (gl::full_seg(b0.glog@, t, Some(pkt), fs, ps, snode::Step::RecvResponse), s2.pending, meta1)
     }
 
@@ -6250,6 +6495,7 @@ where
             query_inv(p1, r.2, b0.gcfg@), puts_ok(p1, r.1, b0.gissued@),
             gl::log_inv(b0.gcfg@, b0.gid(), r.0), gl::fully_closed(r.0),
             gl::replay(b0.gid(), r.0) == (snode::Node { pending: r.1, queries: queries_view(p1, r.2), outputs: r.3, ..b0.node_view() }),
+            waits_ok(p1, r.1), // [port, K3-4b]
     {
         let p0 = b0.queries;
         if p0.pool().contains_key(qid)
