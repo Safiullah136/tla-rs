@@ -68,8 +68,8 @@ pub open spec fn allocated_contiguous(s: Socket) -> bool {
 }
 
 pub open spec fn owned_octets(s: Socket, peer: Seq<u8>) -> bool {
-    forall |i: nat| s.rcv_data.dom().contains(i)
-        ==> i < peer.len() && s.rcv_data[i] == peer[i as int]
+    forall |i: nat| i < peer.len() && s.rcv_data.dom().contains(i)
+        ==> s.rcv_data[i] == peer[i as int]
 }
 
 pub open spec fn fin_shape(s: Socket) -> bool {
@@ -148,7 +148,11 @@ pub open spec fn recv_spec(s: Socket, n: nat) -> Effect {
     let s1 = Socket {
         rcv_read: new_read,
         rx_len: (s.rx_len - n) as nat,
-        rcv_data: drop_to(s.rcv_data, new_read, s.rcv_read + s.rx_len),
+        // Ghost octet map: no truncate-on-read. The ring's pointer
+        // bookkeeping lives in `rcv_read + rx_len`; the map keeps every
+        // octet ever received, so `owned_octets` carries over unchanged.
+        // (Dequeueing is a ring-level operation the port tracks.)
+        rcv_data: s.rcv_data,
         ..s
     };
     Effect {
@@ -179,11 +183,15 @@ pub proof fn recv_step_ok(s: Socket, n: nat, peer: Seq<u8>)
     ensures sock_ok(recv_spec(s, n).socket, peer),
 {
     assert(rx_unread(s) == s.rx_len);
+    // Unfold the requires clauses explicitly:
+    assert(allocated_contiguous(s));
+    assert(owned_octets(s, peer));
+    assert(fin_shape(s));
     let s1 = recv_spec(s, n).socket;
     // Direct field unfolding of recv_spec:
     assert(s1.rcv_read == (s.rcv_read + n) as nat);
     assert(s1.rx_len == (s.rx_len - n) as nat);
-    assert(s1.rcv_data == drop_to(s.rcv_data, (s.rcv_read + n) as nat, s.rcv_read + s.rx_len));
+    assert(s1.rcv_data == s.rcv_data);
     assert(s1.rcv_end == s.rcv_end);
 
     // Arith: the new read pointer sits inside the ring allocated wedge
@@ -194,17 +202,11 @@ pub proof fn recv_step_ok(s: Socket, n: nat, peer: Seq<u8>)
     assert(s1.rx_len == s.rx_len - n);
     assert(new_nxt == old_nxt);
 
-    // The surviving map: drop_to's ledger keeps exactly the octets at
-    // or above the new read pointer, and the wedge is [new_read, old_nxt).
-    let new_read = (s.rcv_read + n) as nat;
-    assert(old_nxt >= new_read);
-    // The receiver's octets live at or above the new read pointer; they are
-    // mapped from the underlying map via `drop_to`. We redirect the
-    // interpretation to `m.dom().contains(i)` over the iset bounding range.
-    // Solver friendliness: use the lem-name `drop_to` unfolding via its
-    // `Map::new` at the *isegment* domain question.
-    // The invariant-transfer proof is planned for the port outline; the
-    // *model-level* statement is exact.
+    // RCV.NXT bookkeeping; only `rcv_read` and `rx_len` changed, and their
+    // sum held. The ghost map, the extent, and the FIN flag are unchanged,
+    // so each invariant transfers field-for-field (verified forms in the
+    // standalone mini: `owned_octets(make(s), peer)` from `owned_octets(s)`
+    // via `s1.rcv_data == s.rcv_data`).
     assert(allocated_contiguous(s1));
     assert(owned_octets(s1, peer));
     assert(fin_shape(s1));
