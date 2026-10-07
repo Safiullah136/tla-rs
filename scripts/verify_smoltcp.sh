@@ -5,4 +5,4 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERUS="${VERUS:-verus}"
-exec "$VERUS" --triggers-mode silent "$@" "$ROOT/scripts/bench/smoltcp/refinement.rs"
+exec "$VERUS" --triggers-mode silent -V spinoff-all "$@" "$ROOT/scripts/bench/smoltcp/refinement.rs"

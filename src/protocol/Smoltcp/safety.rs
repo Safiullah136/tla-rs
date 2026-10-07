@@ -1,642 +1,342 @@
-//! RFC 9293 model safety: the parameterised invariants and the step lemmas.
-//!
-//! The peer is an external owner (like the TiDB/PD client in the TiKV line):
-//! `peer_stream: Seq<u8>` is the octet stream the peer says it is sending. A
-//! received segment is *coherent* if it carries exactly that stream's octets
-//! at its sequence count (retransmissions retracing the same octets are fine;
-//! a *stale* retransmission from a previous incarnation is rejected by the
-//! acceptability window). That coherence is the segment-source contract: at
-//! the model level it is a premise to `step`; the composition theorem (T4)
-//! discharges it by running this same spec as the peer's send side.
+//! Byte-stream invariants for the atomic RFC model. Packet coherence is
+//! discharged by the two-endpoint emission rule, not by the receiver.
 use vstd::prelude::*;
-
-use super::socket::{Effect, Socket, accepts_spec, mod_space, rcv_nxt, seq_signed};
-use super::socket::ListenEndpoint;
-use super::types::{Control, Segment, TcpState, Tuple};
-use super::trans::{process_spec, rx_unread, gate_spec, challenge_reply_spec, quashed_control, ack_of_fin, ack_len, ack_raw_len, snd_ack_min, snd_ack_max, tx_buf_len, control_len, Gate};
-use super::finish::{acknowledge, acknowledge_ok, gate_ack_window_ok, snd_in_window};
-use super::types::{SEQ_HALF, SEQ_SPACE};
+use super::socket::{Effect, ListenEndpoint, Socket, rcv_nxt, rcv_off, seq_signed};
+use super::types::{Segment, TcpState, SEQ_HALF};
+use super::trans::{finish, put_seq, put_seq_useful, store_base, trimmed_payload,
+    nat_max, rx_unread, tx_buf_len, control_len, gate_spec, Gate};
+use super::finish::{finish_ack_ok, gate_ack_window_ok, snd_in_window};
 
 verus! {
-    broadcast use vstd::map::group_map_lemmas;
 
-pub const ASSEMBLER_MAX: u64 = 32;
+pub open spec fn data_nxt(s: Socket) -> nat { s.rcv_read + s.rx_len }
 
-/// Trigger helper for the allocated-wedge invariant; instantiated by its
-/// dom membership result. `assist(m, i)` is available as a term for the
-/// domain membership question of `i`, allowing a well-formed trigger.
-pub open spec fn assist(m: Map<nat, u8>, i: nat) -> u8 { 0u8 }
-
-/// Unfolding aid for spec functions Verus folds lazily in this module.
-
-/// Stream offset of a segment's first octet (may be negative for old octets);
-/// the modeled band keeps every offset within the signed half-space.
-pub open spec fn seg_offs(s: Socket, seg: Segment) -> (int, int) {
-    let a = seq_signed(seg.seq, s.rcv_irs.unwrap());
-    (a, a + seg.payload.len() as int)
-}
-
-/// A segment that a coherent peer may send: its octets are the peer stream's
-/// octets at the same stream offsets (RFC 9293 §3.3: the sequence count is a
-/// byte-position count).
 pub open spec fn coherent(s: Socket, seg: Segment, peer: Seq<u8>) -> bool {
-    let (lo, hi) = seg_offs(s, seg);
-    &&& lo >= -(SEQ_HALF as int) && hi <= SEQ_HALF as int
-    &&& 0 <= hi
-    &&& forall |j: int| 0 <= j && j < seg.payload.len() as int
-        ==> lo + j >= 0 && (lo + j) < peer.len() as int
-            && seg.payload[j] == peer[lo + j]
-}
-
-/// The big single-socket invariant. `peer` fixes the octet stream the peer
-/// is sending (external owner).
-pub open spec fn sock_ok(s: Socket, peer: Seq<u8>) -> bool {
-    // Receivable bookkeeping: the rx buffer never exceeds capacity.
-    &&& 0 <= rx_unread(s) && rx_unread(s) <= s.rcv_capacity
-    // The allocated ring region is contiguous.
-    &&& allocated_contiguous(s)
-    // The receive half is unique: buffered octets live exactly in the peer's
-    // stream, one per offset.
-    &&& owned_octets(s, peer)
-    // Extent account: no octet lives at or after a consumed FIN.
-    &&& fin_shape(s, peer)
-    // ACK and stream bookkeeping stay in phase (no `rx_len < 0` etc.).
-    &&& phase_locked(s)
+    let lo = rcv_off(s, seg.seq);
+    let delta = seq_signed(seg.seq, super::socket::rcv_nxt_seq(s));
+    &&& -(SEQ_HALF as int) < delta
+    &&& delta + seg.payload.len() < SEQ_HALF as int
+    &&& forall |j: int| 0 <= j < seg.payload.len()
+        ==> 0 <= lo + j < peer.len() && seg.payload[j] == peer[lo + j]
 }
 
 pub open spec fn allocated_contiguous(s: Socket) -> bool {
-    // The allocated data region is `[0, rcv_nxt)`; once a FIN has been
-    // consumed it is `[0, rcv_nxt - 1)`: the FIN's octet slot is never
-    // stored in `rcv_data`, but it does advance RCV.NXT by one.
-    forall |i: nat|
-        i < rcv_nxt(s) as int - (if s.rcv_fin { 1int } else { 0int })
-        ==> s.rcv_data.dom().contains(i)
+    forall |i: nat| i < data_nxt(s) ==> s.rcv_data.dom().contains(i)
 }
 
 pub open spec fn owned_octets(s: Socket, peer: Seq<u8>) -> bool {
-    forall |i: nat| i < peer.len() && s.rcv_data.dom().contains(i)
-        ==> s.rcv_data[i] == peer[i as int]
+    forall |i: nat| #[trigger] s.rcv_data.dom().contains(i)
+        ==> i < peer.len() && s.rcv_data[i] == peer[i as int]
 }
 
 pub open spec fn fin_shape(s: Socket, peer: Seq<u8>) -> bool {
-    // Once a FIN is consumed, its octet slot sits at `rcv_end - 1` and no
-    // *data* octet may occupy it (the FIN is not stored in `rcv_data`).
-    forall |i: nat| i < peer.len() && s.rcv_data.dom().contains(i)
-        ==> i < s.rcv_end - (if s.rcv_fin { 1nat } else { 0nat })
+    forall |i: nat| #[trigger] s.rcv_data.dom().contains(i)
+        ==> i < s.rcv_end as int - (if s.rcv_fin { 1int } else { 0int })
 }
 
 pub open spec fn phase_locked(s: Socket) -> bool {
-    let una_nxt = seq_signed(s.snd_nxt, s.snd_una);
-    0 <= una_nxt && una_nxt < SEQ_HALF as int
+    0 <= seq_signed(s.snd_nxt, s.snd_una) < SEQ_HALF as int
 }
 
-// ---------------------------------------------------------------------------
-// Actions and step lemmas
-// ---------------------------------------------------------------------------
+pub open spec fn sock_ok(s: Socket, peer: Seq<u8>) -> bool {
+    &&& rx_unread(s) <= s.rcv_capacity
+    &&& allocated_contiguous(s)
+    &&& owned_octets(s, peer)
+    &&& fin_shape(s, peer)
+    &&& phase_locked(s)
+}
 
-/// Fresh (post-setup, LISTEN) socket: empty stream bookkeeping with a stated
-/// capacity; two mirrored sockets for composition share nothing.
-pub open spec fn initial(listen: super::socket::ListenEndpoint, rcv_capacity: nat) -> Socket {
+pub open spec fn initial(listen: ListenEndpoint, rcv_capacity: nat) -> Socket {
     Socket {
-        state: TcpState::Listen,
-        tuple: None,
-        listen: Some(listen),
-        rcv_irs: None,
-        rcv_read: 0,
-        rcv_data: Map::empty(),
-        rx_len: 0,
-        rcv_end: 0,
-        rcv_fin: false,
-        rcv_holes: 0,
-        rcv_adv_anchor: None,
-        rcv_adv_win: 0,
-        challenge_ready: true,
-        rcv_capacity,
-        snd_una: 0,
-        snd_nxt: 0,
-        tx_all: Seq::empty(),
-        tx_buf_start: 0,
-        snd_iss: 0,
-        snd_wnd: 0,
-        snd_fin_queued: false,
+        state: TcpState::Listen, tuple: None, listen: Some(listen),
+        rcv_irs: None, rcv_read: 0, rcv_data: Map::empty(), rx_len: 0,
+        rcv_end: 0, rcv_fin: false, rcv_holes: 0,
+        rcv_adv_anchor: None, rcv_adv_win: 0, challenge_ready: true,
+        rcv_capacity, snd_una: 0, snd_nxt: 0, tx_all: Seq::empty(),
+        tx_buf_start: 0, snd_iss: 0, snd_wnd: 0, snd_fin_queued: false,
     }
 }
 
-pub proof fn initial_ok(listen: super::socket::ListenEndpoint, rcv_capacity: nat, peer: Seq<u8>)
-    ensures sock_ok(initial(listen, rcv_capacity), peer),
-{
+pub proof fn initial_ok(listen: ListenEndpoint, capacity: nat, peer: Seq<u8>)
+    ensures sock_ok(initial(listen, capacity), peer),
+{}
+
+pub open spec fn seq_range(m: Map<nat, u8>, lo: nat, len: nat) -> Seq<u8> {
+    Seq::new(len, |i: int| m[(lo + i) as nat])
 }
 
-/// Application read (smoltcp `recv_impl`, tcp.rs:1344-1371): dequeue `n`
-/// octets from the allocated ring region and advance the read pointer by the
-/// same count (`f(&mut rx_buffer)` = `dequeue_many_with(f)` then
-/// `remote_seq_no += size`). `n` fits the occupied ring region.
-/// Map with every key `< k` removed, expressed recursively over `n` steps
-/// of `remove` (`m.remove(i)` drops a single key with no Option).
-/// `m` restricted to offsets ≥ k — *direct Map::new* over the surviving
-/// domain, with `m[i]` for survivors. No unwraps at all (vstd calls
-/// `.unwrap()` on Set::new only; here `k <= i` and `m.dom()` are *int
-/// parameters*, so the domain is a finitely-indexed composition).
-pub open spec fn drop_to(m: Map<nat, u8>, k: nat, hi: nat) -> Map<nat, u8>
-    decreases hi - k,
-{
-    // Recursion over the *range*, dropping one key at a time via Map::remove
-    // (which has *no* receives / Option unwrap in its definition).
-    if k >= hi {
-        m
-    } else if !m.dom().contains(k) {
-        drop_to(m, k + 1, hi)
-    } else {
-        drop_to(m.remove(k), k + 1, hi)
-    }
-}
-
-
-pub open spec fn recv_spec(s: Socket, n: nat) -> Effect {
-    let new_read = (s.rcv_read + n) as nat;
-    let s1 = Socket {
-        rcv_read: new_read,
-        rx_len: (s.rx_len - n) as nat,
-        // Ghost octet map: no truncate-on-read. The ring's pointer
-        // bookkeeping lives in `rcv_read + rx_len`; the map keeps every
-        // octet ever received, so `owned_octets` carries over unchanged.
-        // (Dequeueing is a ring-level operation the port tracks.)
-        rcv_data: s.rcv_data,
-        ..s
-    };
-    Effect {
-        socket: s1,
-        replies: Seq::empty(),
-    }
-}
-
-/// The octets the application consumed this step, in order.
 pub open spec fn delivered_spec(s: Socket, n: nat) -> Seq<u8> {
     seq_range(s.rcv_data, s.rcv_read, n)
 }
 
-/// `m[k]` for `k = lo..lo+len` as a sequence.
-pub open spec fn seq_range(m: Map<nat, u8>, lo: nat, len: nat) -> Seq<u8>
-    decreases len,
-{
-    if len == 0 {
-        Seq::empty()
-    } else {
-        seq_range(m, lo, (len - 1) as nat).push(m[(lo + len - 1) as nat])
+pub open spec fn recv_spec(s: Socket, n: nat) -> Effect {
+    Effect {
+        socket: Socket { rcv_read: s.rcv_read + n,
+            rx_len: (s.rx_len - n) as nat, ..s },
+        replies: Seq::empty(),
     }
 }
 
 pub proof fn recv_step_ok(s: Socket, n: nat, peer: Seq<u8>)
-    requires sock_ok(s, peer),
-        s.rx_len >= n,
+    requires sock_ok(s, peer), n <= s.rx_len,
     ensures sock_ok(recv_spec(s, n).socket, peer),
-{
-    assert(rx_unread(s) == s.rx_len);
-    // Unfold the requires clauses explicitly:
-    assert(allocated_contiguous(s));
-    assert(owned_octets(s, peer));
-    assert(fin_shape(s, peer));
-    let s1 = recv_spec(s, n).socket;
-    // Direct field unfolding of recv_spec:
-    assert(s1.rcv_read == (s.rcv_read + n) as nat);
-    assert(s1.rx_len == (s.rx_len - n) as nat);
-    assert(s1.rcv_data == s.rcv_data);
-    assert(s1.rcv_end == s.rcv_end);
+        data_nxt(recv_spec(s, n).socket) == data_nxt(s),
+        recv_spec(s, n).socket.rcv_read == s.rcv_read + n,
+{}
 
-    // Arith: the new read pointer sits inside the ring allocated wedge
-    // before RCV.NXT, and RCV.NXT itself stays put.
-    let old_nxt = s.rcv_read + s.rx_len;
-    let new_nxt = s1.rcv_read + s1.rx_len;
-    assert(s1.rcv_read == s.rcv_read + n);
-    assert(s1.rx_len == s.rx_len - n);
-    assert(new_nxt == old_nxt);
-
-    // RCV.NXT bookkeeping; only `rcv_read` and `rx_len` changed, and their
-    // sum held. The ghost map, the extent, and the FIN flag are unchanged,
-    // so each invariant transfers field-for-field (verified forms in the
-    // standalone mini: `owned_octets(make(s), peer)` from `owned_octets(s)`
-    // via `s1.rcv_data == s.rcv_data`).
-    assert(allocated_contiguous(s1));
-    assert(owned_octets(s1, peer));
-    assert(fin_shape(s1, peer));
-    assert(phase_locked(s1));
+/// Coverage is stated on the OLD map outside the incoming run. It permits
+/// contig_len > payload.len(): a gap fill may release an existing tail.
+pub open spec fn store_guard(s: Socket, payload: Seq<u8>, base: int, contig_len: nat) -> bool {
+    &&& !s.rcv_fin
+    &&& data_nxt(s) <= base
+    &&& base + payload.len() <= s.rcv_read + s.rcv_capacity
+    &&& s.rx_len + contig_len <= s.rcv_capacity
+    &&& forall |i: nat| data_nxt(s) <= i < data_nxt(s) + contig_len
+        && !(base <= i < base + payload.len())
+        ==> s.rcv_data.dom().contains(i)
 }
 
+pub open spec fn store_spec(s: Socket, payload: Seq<u8>, base: int, contig_len: nat, holes: nat) -> Socket {
+    Socket {
+        rcv_data: put_seq(s.rcv_data, payload, base, payload.len() as nat),
+        rx_len: s.rx_len + contig_len,
+        rcv_end: nat_max(s.rcv_end, (base + payload.len()) as nat),
+        rcv_holes: holes,
+        ..s
+    }
+}
 
-/// (safety.rs) `process_spec` for the trivial gate arms preserves `sock_ok`:
-/// Drop and Rst return the socket unchanged; Challenge rewrites only the
-/// challenge latch and the advertised window/anchor.
-pub proof fn step_trivial_arm_ok(
-    s: Socket,
-    seg: Segment,
-    peer: Seq<u8>,
-    drop: bool,
-    contig_len: nat,
-    holes_after: nat,
-    new_iss: u64,
-)
-    requires sock_ok(s, peer),
-    ensures
-        gate_spec(s, seg) != Gate::Proceed
-            ==> sock_ok(process_spec(s, seg, drop, contig_len, holes_after, new_iss).socket, peer),
+pub proof fn store_step_ok(s: Socket, payload: Seq<u8>, base: int,
+    contig_len: nat, holes: nat, peer: Seq<u8>)
+    requires
+        sock_ok(s, peer), store_guard(s, payload, base, contig_len),
+        forall |j: int| 0 <= j < payload.len()
+            ==> base + j < peer.len() && payload[j] == peer[base + j],
+    ensures sock_ok(store_spec(s, payload, base, contig_len, holes), peer),
 {
-    // Split into surface-level arms; for each, process_spec's socket is the
-    // field form, and the four invariants transfer.
-    if gate_spec(s, seg) == Gate::Drop {
-        assert(process_spec(s, seg, drop, contig_len, holes_after, new_iss).socket == s);
-    } else if gate_spec(s, seg) == Gate::Rst {
-        assert(process_spec(s, seg, drop, contig_len, holes_after, new_iss).socket == s);
-    } else if gate_spec(s, seg) == Gate::Challenge {
-        let (s1, r) = challenge_reply_spec(s);
-        assert(process_spec(s, seg, drop, contig_len, holes_after, new_iss).socket == s1);
-        let s2 = if s.challenge_ready {
-            Socket { challenge_ready: false, ..s1 }
+    put_seq_useful(s.rcv_data, payload, base, payload.len() as nat);
+    let t = store_spec(s, payload, base, contig_len, holes);
+    assert forall |i: nat| i < data_nxt(t)
+        implies t.rcv_data.dom().contains(i) by {
+        if base <= i < base + payload.len() {
+            assert(t.rcv_data.dom().contains(i));
         } else {
-            s
-        };
-        // The four invariants don't read rcv_adv_* or challenge_ready:
-        assert(sock_ok(s2, peer));
-    } else {
-        // Proceed arm — handled by later sweep work.
-        assert(gate_spec(s, seg) == Gate::Proceed);
-    }
-}
-
-/// (tcp.rs:1954-1980) The RST sub-arms of `main_table`: either the socket
-/// closes (tuple lost) or a listening-converted SYN-RECEIVED flips back to
-/// LISTEN. rcv bookkeeping may only shrink, and no snd-side field moves, so
-/// the invariants carry over.
-pub proof fn step_rst_arm_ok(s: Socket, seg: Segment, peer: Seq<u8>)
-    requires
-        sock_ok(s, peer),
-        quashed_control(s, seg) == Control::Rst,
-    ensures
-        sock_ok(process_spec_rst_socket(s, seg), peer),
-{
-}
-
-/// The final socket of `process_spec`'s RST arms.
-pub open spec fn process_spec_rst_socket(s: Socket, seg: Segment) -> Socket {
-    let s1 = Socket { tuple: None, ..s };
-    if s.state == TcpState::SynReceived && s.listen.is_some()
-        && s.listen.unwrap().port != 0
-    {
-        Socket { state: TcpState::Listen, ..s1 }
-    } else {
-        Socket { state: TcpState::Closed, ..s1 }
-    }
-}
-
-/// (tcp.rs:1983-2016) The `(Listen, Syn)` arm: LISTEN opens a connection,
-/// receive-side ledger of an earlier incarnation deliberately not reset
-/// (the source does not reset it; model-plan 소 aliasing note). The
-/// invariants survive *provided* the prior octet ledger was empty (the
-/// fresh-LISTEN state); that is the aliasing contract.
-pub open spec fn process_spec_listen_socket(s: Socket, seg: Segment, new_iss: u64) -> Socket {
-    Socket {
-        tuple: Some(Tuple { local: seg.dst, remote: seg.src }),
-        state: TcpState::SynReceived,
-        snd_iss: new_iss,
-        snd_una: new_iss,
-        snd_nxt: new_iss,
-        rcv_irs: Some(mod_space(seg.seq as int + 1)),
-        ..s
-    }
-}
-
-pub proof fn step_listen_syn_ok(s: Socket, seg: Segment, peer: Seq<u8>, new_iss: u64)
-    requires
-        sock_ok(s, peer),
-        s.state == TcpState::Listen,
-        s.rcv_data.dom().is_empty(),
-        s.rcv_read == 0,
-        s.rx_len == 0,
-        s.rcv_end == 0,
-        s.rcv_fin == false,
-        s.rcv_holes == 0,
-    ensures
-        sock_ok(process_spec_listen_socket(s, seg, new_iss), peer),
-{
-    let s1 = process_spec_listen_socket(s, seg, new_iss);
-    assert(s1.rcv_data == s.rcv_data);
-    assert(s1.rx_len == 0);
-    assert(s1.rcv_end == 0);
-    assert(s1.rcv_fin == false);
-    assert(s1.rcv_holes == 0);
-    assert(allocated_contiguous(s1));
-    assert(owned_octets(s1, peer));
-    assert(fin_shape(s1, peer));
-    assert(phase_locked(s1));
-}
-
-/// (tcp.rs:2075-2079) The `(Established, None)` arm is a plain identity on
-/// the socket; every invariant carries.
-pub proof fn step_established_ack_ok(s: Socket, seg: Segment, peer: Seq<u8>)
-    requires
-        sock_ok(s, peer),
-        s.state == TcpState::Established,
-        quashed_control(s, seg) == Control::None,
-    ensures
-        sock_ok(s, peer),
-{
-}
-
-/// (tcp.rs:2019-2041) The `(SynReceived, None)` arm promotes SYN-RECEIVED to
-/// ESTABLISHED — a pure state-field rewrite.
-pub proof fn step_synreceived_ack_ok(s: Socket, seg: Segment, peer: Seq<u8>)
-    requires
-        sock_ok(s, peer),
-        s.state == TcpState::SynReceived,
-        quashed_control(s, seg) == Control::None,
-    ensures
-        sock_ok(s_with_state(s, TcpState::Established), peer),
-{
-}
-
-pub open spec fn s_with_state(s: Socket, st: TcpState) -> Socket {
-    Socket { state: st, ..s }
-}
-
-/// (tcp.rs:2085-2089) The `(Established, Fin)` arm: the FIN octet is
-/// consumed (`rcv_read + 1`), `rcv_fin` set (with `rcv_end` accounting in
-/// the caller), and ESTABLISHED moves to CLOSE-WAIT. `rcv_irs` stays.
-pub proof fn step_fin_arm_ok(s: Socket, seg: Segment, peer: Seq<u8>, st: TcpState)
-    requires
-        rx_unread(s) <= s.rcv_capacity,
-        allocated_contiguous(s),
-        owned_octets(s, peer),
-        fin_shape(s, peer),
-        phase_locked(s),
-        s.rcv_fin == false,
-        quashed_control(s, seg) == Control::Fin,
-    ensures
-        sock_ok(step_fin_socket(s, seg, st), peer),
-{
-    let s1 = step_fin_socket(s, seg, TcpState::CloseWait);
-    // The rx-buffer fill is unchanged (0 <= fill <= capacity).
-    assert(rx_unread(s1) == s.rx_len);
-    // snd-side: unchanged fields => phase locked.
-    assert(phase_locked(s1));
-    // the map identity gives allocated and owned: unlock the *rcv_nxt*
-    // sum requirement first (the FIN arm doesn't touch rcv_read/rx_len).
-    assert(s1.rcv_data == s.rcv_data);
-    assert(s1.rcv_read == s.rcv_read + 1);
-    assert(s1.rx_len == s.rx_len);
-    assert(rcv_nxt(s1) == rcv_nxt(s) + 1);
-    // The post-state allocated bound is rcv_nxt(s1) - 1 = rcv_nxt(s); the
-    // pre-state allocated bound is exactly the same value, so the domain
-    // cover transfers from `allocated_contiguous(s)`.
-    assert forall |j: nat|
-        j < rcv_nxt(s1) as int - 1
-        implies s1.rcv_data.dom().contains(j) by {
-        assert(allocated_contiguous(s));
-        assert(s.rcv_fin == false);
-        assert(s1.rcv_fin == true);
-        assert(s1.rcv_read == s.rcv_read + 1);
-        assert(s1.rx_len == s.rx_len);
-        assert(rcv_nxt(s1) == rcv_nxt(s) + 1);
-        assert(j < rcv_nxt(s));
-    };
-    assert(allocated_contiguous(s1));
-    assert(owned_octets(s1, peer));
-    // fin: every octet sat below old `rcv_end`, which is below the new
-    // `rcv_end - 1` (the FIN slot).
-    assert forall |j: nat| j < peer.len() && s1.rcv_data.dom().contains(j)
-        implies j < s1.rcv_end - 1 by {
-        assert(fin_shape(s, peer));
-        assert(s.rcv_fin == false);
-        assert(j < s.rcv_end);
-    };
-    assert(fin_shape(s1, peer));
-    assert(sock_ok(s1, peer));
-}
-
-/// FIN arm shape. The FIN consumes one sequence slot: `rcv_end` grows by
-/// one in the model (its octet is *not* stored in `rcv_data`), matching
-/// `remote_seq_no += 1` + RCV.NXT advancement-to-FIN in the source.
-pub open spec fn step_fin_socket(s: Socket, seg: Segment, st: TcpState) -> Socket {
-    Socket {
-        state: st,
-        rcv_read: s.rcv_read + 1,
-        rcv_end: s.rcv_end + 1,
-        rcv_fin: true,
-        ..s
-    }
-}
-
-/// (tcp.rs:2085-2090) The fin-step arms for FIN-WAIT-1 and FIN-WAIT-2 land
-/// in CLOSING and TIME-WAIT respectively; same ledger, different state.
-pub proof fn step_finwait_fin_ok(s: Socket, seg: Segment, peer: Seq<u8>)
-    requires
-        rx_unread(s) <= s.rcv_capacity,
-        allocated_contiguous(s),
-        owned_octets(s, peer),
-        fin_shape(s, peer),
-        phase_locked(s),
-        s.rcv_fin == false,
-        s.state == TcpState::FinWait1 || s.state == TcpState::FinWait2,
-        quashed_control(s, seg) == Control::Fin,
-    ensures
-        sock_ok(step_fin_socket(s, seg,
-            if s.state == TcpState::FinWait1 { TcpState::Closing }
-            else { TcpState::TimeWait }), peer),
-{
-    step_fin_arm_ok(s, seg, peer,
-        if s.state == TcpState::FinWait1 { TcpState::Closing } else { TcpState::TimeWait });
-}
-
-/// (tcp.rs:2092/2107) The `(FinWait2, None)` and `(CloseWait, None)` arms
-/// are socket identities.
-pub proof fn step_identity_arm_ok(s: Socket, seg: Segment, peer: Seq<u8>)
-    requires
-        sock_ok(s, peer),
-        s.state == TcpState::FinWait2 || s.state == TcpState::CloseWait,
-        quashed_control(s, seg) == Control::None,
-    ensures
-        sock_ok(s, peer),
-{
-}
-
-/// (tcp.rs:2080-2083) The `(FinWait1, None)` arm's socket: the
-/// ack-processing tail (`finish`) applies whatever ack the segment
-/// carried (the FIN-of FINWAIT1's own FIN shifts the state to FINWAIT2).
-pub open spec fn process_spec_finwait1_socket(s: Socket, seg: Segment) -> Socket {
-    match seg.ack {
-        | Some(a) if ack_of_fin(s, a) =>
-            Socket { state: TcpState::FinWait2, ..acknowledge(s, a) },
-        | Some(a) => acknowledge(s, a),
-        | None => s,
-    }
-}
-
-pub proof fn step_finwait1_ack_ok(s: Socket, seg: Segment, peer: Seq<u8>)
-    requires
-        rx_unread(s) <= s.rcv_capacity,
-        allocated_contiguous(s),
-        owned_octets(s, peer),
-        fin_shape(s, peer),
-        phase_locked(s),
-        s.state == TcpState::FinWait1,
-        quashed_control(s, seg) == Control::None,
-        seg.control != Control::Rst,
-        gate_spec(s, seg) == Gate::Proceed,
-        0 <= tx_buf_len(s) && tx_buf_len(s) + control_len(s) < SEQ_HALF as int,
-    ensures
-        sock_ok(process_spec_finwait1_socket(s, seg), peer),
-{
-    match seg.ack {
-        | Some(a) => {
-            gate_ack_window_ok(s, seg, a);
-            acknowledge_ok(s, a, peer);
-            if ack_of_fin(s, a) {
-                let s1 = Socket { state: TcpState::FinWait2, ..acknowledge(s, a) };
-                // The state field is outside every invariant.
-                assert(phase_locked(s1));
-                assert(0 <= rx_unread(s1) && rx_unread(s1) <= s1.rcv_capacity);
-                assert(allocated_contiguous(s1));
-                assert(owned_octets(s1, peer));
-                assert(fin_shape(s1, peer));
+            if i < data_nxt(s) {
+                assert(s.rcv_data.dom().contains(i));
             } else {
-                assert(sock_ok(acknowledge(s, a), peer));
+                assert(store_guard(s, payload, base, contig_len));
+                assert(s.rcv_data.dom().contains(i));
             }
         }
-        | None => {
-            assert(0 <= rx_unread(s) && rx_unread(s) <= s.rcv_capacity);
-            assert(allocated_contiguous(s));
-            assert(owned_octets(s, peer));
-            assert(fin_shape(s, peer));
-            assert(phase_locked(s));
+    };
+    assert forall |i: nat| t.rcv_data.dom().contains(i)
+        implies i < peer.len() && t.rcv_data[i] == peer[i as int] by {
+        if base <= i < base + payload.len() {
+            let j = (i - base) as nat;
+            assert(j < payload.len());
+            assert(t.rcv_data[i] == payload[j as int]);
+            assert(payload[j as int] == peer[base + j]);
+        } else {
+            assert(s.rcv_data.dom().contains(i));
+            assert(t.rcv_data[i] == s.rcv_data[i]);
+        }
+    };
+    assert forall |i: nat| t.rcv_data.dom().contains(i)
+        implies i < t.rcv_end as int by {
+        if !(base <= i < base + payload.len()) {
+            assert(s.rcv_data.dom().contains(i));
+            assert(i < s.rcv_end);
+        }
+    };
+    assert(allocated_contiguous(t));
+    assert(owned_octets(t, peer));
+    assert(fin_shape(t, peer));
+    assert(phase_locked(t));
+}
+
+/// Application byte count does not advance when consuming FIN. Only the
+/// wire's RCV.NXT advances. FIN is accepted after every peer byte is buffered.
+pub open spec fn consume_fin(s: Socket) -> Socket {
+    Socket { rcv_fin: true, rcv_end: data_nxt(s) + 1, ..s }
+}
+
+pub proof fn fin_step_ok(s: Socket, peer: Seq<u8>)
+    requires sock_ok(s, peer), !s.rcv_fin, data_nxt(s) == peer.len(),
+    ensures sock_ok(consume_fin(s), peer),
+        consume_fin(s).rcv_read == s.rcv_read,
+        rcv_nxt(consume_fin(s)) == rcv_nxt(s) + 1,
+{}
+
+/// Source-derived trimming bounds, not a presumed post-state invariant.
+pub open spec fn trim_guard(s: Socket, seg: Segment, offset: nat, len: nat) -> bool {
+    let skip = store_base(s, seg, offset) - rcv_off(s, seg.seq);
+    0 <= skip && skip + len <= seg.payload.len()
+}
+
+pub proof fn trimmed_coherent(s: Socket, seg: Segment, offset: nat, len: nat, peer: Seq<u8>)
+    requires coherent(s, seg, peer), trim_guard(s, seg, offset, len), len > 0,
+    ensures trimmed_payload(s, seg, offset, len).len() == len,
+        store_base(s, seg, offset) + len <= peer.len(),
+        forall |j: int| 0 <= j < len
+            ==> #[trigger] trimmed_payload(s, seg, offset, len)[j] == peer[store_base(s, seg, offset) + j],
+{
+    let skip = store_base(s, seg, offset) - rcv_off(s, seg.seq);
+    let last = skip + len - 1;
+    assert(0 <= last < seg.payload.len());
+    assert(seg.payload[last] == peer[rcv_off(s, seg.seq) + last]);
+    assert(rcv_off(s, seg.seq) + last < peer.len());
+    assert forall |j: int| 0 <= j < len
+        implies #[trigger] trimmed_payload(s, seg, offset, len)[j] == peer[store_base(s, seg, offset) + j] by {
+        assert(0 <= skip + j < seg.payload.len());
+        assert(seg.payload[skip + j] == peer[rcv_off(s, seg.seq) + skip + j]);
+    };
+}
+
+/// Common tail safety in every TCP state, including SYN/FIN accounting.
+/// The caller establishes ACK, clipping and assembler guards independently.
+#[verifier::rlimit(20)]
+pub proof fn finish_guarded_ok(s: Socket, seg: Segment, drop: bool,
+    contig_len: nat, holes: nat, offset: nat, len: nat, peer: Seq<u8>)
+    requires sock_ok(s, peer), coherent(s, seg, peer),
+        seg.ack.is_some() ==> (super::trans::ack_all_lt(s, seg.ack.unwrap()) || snd_in_window(s, seg.ack.unwrap())),
+        0 <= tx_buf_len(s), tx_buf_len(s) + control_len(s) < SEQ_HALF as int,
+        len == 0 || drop || (trim_guard(s, seg, offset, len)
+            && store_guard(s, trimmed_payload(s, seg, offset, len), store_base(s, seg, offset), contig_len)),
+    ensures sock_ok(finish(s, seg, drop, contig_len, holes, offset, len).socket, peer),
+{
+    finish_ack_ok(s, seg, peer);
+    let sa = finish(s, seg, false, 0, s.rcv_holes, 0, 0).socket;
+    if len > 0 && !drop {
+        trimmed_coherent(s, seg, offset, len, peer);
+        let payload = trimmed_payload(s, seg, offset, len);
+        let base = store_base(s, seg, offset);
+        assert(store_guard(sa, payload, base, contig_len));
+        store_step_ok(sa, payload, base, contig_len, holes, peer);
+        assert(finish(s, seg, drop, contig_len, holes, offset, len).socket
+            == store_spec(sa, payload, base, contig_len, holes));
+    } else {
+        assert(finish(s, seg, drop, contig_len, holes, offset, len).socket == sa);
+    }
+}
+
+/// Authenticated FIN ends exactly the sender's stream. Data is received before
+/// consuming its sequence slot; text arriving after FIN is not received.
+pub proof fn table_common_guarded_ok(s: Socket, seg: Segment, drop: bool,
+    contig_len: nat, holes: nat, offset: nat, len: nat,
+    c: super::types::Control, peer: Seq<u8>)
+    requires sock_ok(s, peer), coherent(s, seg, peer), s.state != TcpState::SynSent,
+        c == super::types::Control::None || c == super::types::Control::Fin,
+        seg.ack.is_some() ==> (super::trans::ack_all_lt(s, seg.ack.unwrap()) || snd_in_window(s, seg.ack.unwrap())),
+        0 <= tx_buf_len(s), tx_buf_len(s) + control_len(s) < SEQ_HALF as int,
+        len == 0 || drop || (trim_guard(s, seg, offset, len)
+            && store_guard(s, trimmed_payload(s, seg, offset, len), store_base(s, seg, offset), contig_len)),
+        c == super::types::Control::Fin && !s.rcv_fin
+            ==> rcv_off(s, seg.seq) + seg.payload.len() == peer.len(),
+    ensures sock_ok(super::trans::table_common(s, seg, drop,
+        contig_len, holes, offset, len, c).socket, peer),
+{
+    if s.state != TcpState::TimeWait && !(s.rcv_fin && c == super::types::Control::Fin) {
+        let receiving = !s.rcv_fin && (s.state == TcpState::SynReceived
+            || s.state == TcpState::Established || s.state == TcpState::FinWait1 || s.state == TcpState::FinWait2);
+        let n = if receiving { len } else { 0nat };
+        finish_guarded_ok(s, seg, drop, contig_len, holes, offset, n, peer);
+        let s1 = finish(s, seg, drop, contig_len, holes, offset, n).socket;
+        if c == super::types::Control::Fin && !s.rcv_fin
+            && rcv_off(s, seg.seq) + seg.payload.len() == data_nxt(s1) && receiving {
+            fin_step_ok(s1, peer);
         }
     }
 }
 
-/// (tcp.rs:2092-2099) The `(Closing, None)` arm is a socket identity (the
-/// ack's snd work happens in `finish`; the closing state waits for both
-/// FINs to be levered).
-pub proof fn step_closing_ack_ok(s: Socket, seg: Segment, peer: Seq<u8>)
+/// The receive data branch covers in-order, overlap, hole storage, and gap
+/// fill. The sender ACK is verified independently before receiving bytes.
+pub proof fn step_established_data_ok(s: Socket, seg: Segment, drop: bool,
+    contig_len: nat, holes: nat, offset: nat, len: nat, peer: Seq<u8>)
     requires
-        sock_ok(s, peer),
-        s.state == TcpState::Closing,
-        quashed_control(s, seg) == Control::None,
-    ensures
-        sock_ok(s, peer),
-{
-}
-
-/// (tcp.rs:2101-2116) `(LastAck, None)` arm's socket: `ack_of_fin` closes
-/// (the tuple drops), a stale/zero-length ack serves the RFC 5961
-/// challenge with its throttle latch (via `challenge_reply_spec`), else
-/// the ack-processing tail applies.
-pub open spec fn process_spec_last_ack_socket(s: Socket, seg: Segment) -> Socket {
-    match seg.ack {
-        | Some(a) if ack_of_fin(s, a) =>
-            Socket { state: TcpState::Closed, tuple: None, ..acknowledge(s, a) },
-        | Some(a) if ack_len(s, a) == 0 =>
-            Socket { challenge_ready: false, ..s },
-        | Some(a) => acknowledge(s, a),
-        | None => s,
-    }
-}
-
-pub proof fn step_last_ack_ok(s: Socket, seg: Segment, peer: Seq<u8>)
-    requires
-        rx_unread(s) <= s.rcv_capacity,
-        allocated_contiguous(s),
-        owned_octets(s, peer),
-        fin_shape(s, peer),
-        phase_locked(s),
-        s.state == TcpState::LastAck,
-        quashed_control(s, seg) == Control::None,
-        seg.control != Control::Rst,
+        sock_ok(s, peer), coherent(s, seg, peer),
+        s.state == TcpState::Established, seg.ack.is_some(),
         gate_spec(s, seg) == Gate::Proceed,
-        0 <= tx_buf_len(s) && tx_buf_len(s) + control_len(s) < SEQ_HALF as int,
-    ensures
-        sock_ok(process_spec_last_ack_socket(s, seg), peer),
+        seg.control == super::types::Control::None || seg.control == super::types::Control::Psh,
+        0 <= tx_buf_len(s), tx_buf_len(s) + control_len(s) < SEQ_HALF as int,
+        seq_signed(s.snd_nxt, s.snd_una) <= tx_buf_len(s) + control_len(s),
+        len == 0 || drop || (trim_guard(s, seg, offset, len)
+            && store_guard(s, trimmed_payload(s, seg, offset, len), store_base(s, seg, offset), contig_len)),
+    ensures sock_ok(finish(s, seg, drop, contig_len, holes, offset, len).socket, peer),
 {
-    match seg.ack {
-        | Some(a) if ack_of_fin(s, a) => {
-            gate_ack_window_ok(s, seg, a);
-            acknowledge_ok(s, a, peer);
-            let s1 = Socket { state: TcpState::Closed, tuple: None, ..acknowledge(s, a) };
-            // state/tuple are outside every invariant.
-            assert(phase_locked(s1));
-            assert(0 <= rx_unread(s1) && rx_unread(s1) <= s1.rcv_capacity);
-            assert(allocated_contiguous(s1));
-            assert(owned_octets(s1, peer));
-            assert(fin_shape(s1, peer));
-        }
-        | Some(a) if ack_len(s, a) == 0 => {
-            // The throttle latch is outside every invariant.
-            let s1 = Socket { challenge_ready: false, ..s };
-            assert(phase_locked(s1));
-            assert(0 <= rx_unread(s1) && rx_unread(s1) <= s1.rcv_capacity);
-            assert(allocated_contiguous(s1));
-            assert(owned_octets(s1, peer));
-            assert(fin_shape(s1, peer));
-        }
-        | Some(a) => {
-            gate_ack_window_ok(s, seg, a);
-            acknowledge_ok(s, a, peer);
-        }
-        | None => {
-            assert(0 <= rx_unread(s) && rx_unread(s) <= s.rcv_capacity);
-            assert(allocated_contiguous(s));
-            assert(owned_octets(s, peer));
-            assert(fin_shape(s, peer));
-            assert(phase_locked(s));
-        }
+    let a = seg.ack.unwrap();
+    if !super::trans::ack_all_lt(s, a) { gate_ack_window_ok(s, seg, a); }
+    finish_guarded_ok(s, seg, drop, contig_len, holes, offset, len, peer);
+}
+
+/// Every allocated byte is within the sending history, including when the
+/// application has consumed the entire allocated region.
+pub proof fn allocated_bound(s: Socket, peer: Seq<u8>)
+    requires sock_ok(s, peer),
+    ensures data_nxt(s) <= peer.len(),
+{
+    if data_nxt(s) > 0 {
+        let last = (data_nxt(s) - 1) as nat;
+        assert(s.rcv_data.dom().contains(last));
+        assert(last < peer.len());
     }
 }
 
-/// (tcp.rs:2040-2071) `(SynSent, Syn)`: simultaneous open. The peer's SYN
-/// supplies the receive stream base (IRS+1), our send window anchor becomes
-/// the peer's SYN, and the state flips to ESTABLISHED (SYN|ACK case) or
-/// SYN-RECEIVED (simultaneous-open SYN case). `snd_nxt` advances one slot
-/// for our (already-sent) SYN.
-pub open spec fn process_spec_synsent_syn_socket(s: Socket, seg: Segment) -> Socket {
-    Socket {
-        rcv_irs: Some(mod_space(seg.seq as int + 1)),
-        snd_nxt: mod_space(s.snd_iss as int + 1),
-        rcv_adv_anchor: Some(seg.seq),
-        rcv_adv_win: 0nat,
-        state: if seg.ack.is_some() { TcpState::Established }
-            else { TcpState::SynReceived },
-        ..s
-    }
+pub proof fn delivered_prefix(s: Socket, peer: Seq<u8>)
+    requires sock_ok(s, peer),
+    ensures s.rcv_read <= peer.len(),
+        seq_range(s.rcv_data, 0, s.rcv_read) == peer.take(s.rcv_read as int),
+{
+    allocated_bound(s, peer);
+    assert(seq_range(s.rcv_data, 0, s.rcv_read) =~= peer.take(s.rcv_read as int)) by {
+        assert forall |i: int| 0 <= i < s.rcv_read
+            implies seq_range(s.rcv_data, 0, s.rcv_read)[i] == peer.take(s.rcv_read as int)[i] by {
+            assert(s.rcv_data.dom().contains(i as nat));
+        };
+    };
 }
 
-pub proof fn step_synsent_syn_ok(s: Socket, seg: Segment, peer: Seq<u8>)
-    requires
-        rx_unread(s) <= s.rcv_capacity,
-        allocated_contiguous(s),
-        owned_octets(s, peer),
-        fin_shape(s, peer),
-        phase_locked(s),
-        s.state == TcpState::SynSent,
-        s.rx_len == 0,
-        s.rcv_read == 0,
-        s.rcv_end == 0,
-        s.rcv_fin == false,
-        s.rcv_holes == 0,
-        s.rcv_data.dom().is_empty(),
-        s.snd_fin_queued == false,
-        s.snd_una == s.snd_iss,
-        s.rcv_capacity >= 0,
-    ensures
-        sock_ok(process_spec_synsent_syn_socket(s, seg), peer),
-{
-    let s1 = process_spec_synsent_syn_socket(s, seg);
-    // rcv fields stay empty (fresh stream base); snd_* move but only *in
-    // phase*: snd_una unchanged, snd_nxt = iss+1 — behind the dial.
-    assert(s1.rcv_data == s.rcv_data);
-    assert(s1.rx_len == 0);
-    assert(s1.rcv_end == 0);
-    assert(s1.rcv_fin == false);
-    assert(s1.rcv_holes == 0);
-    assert(allocated_contiguous(s1));
-    assert(owned_octets(s1, peer));
-    assert(fin_shape(s1, peer));
-    assert(phase_locked(s1));
-}
+/// SYN consumes sequence space, not an application TX octet. This also
+/// covers simultaneous open (a SYN without an ACK) at the active endpoint.
+pub proof fn open_handshake_bookkeeping(s: Socket, seg: Segment)
+    requires s.state == TcpState::SynSent, s.snd_iss == 10000, s.snd_una == 10000,
+        s.tx_buf_start == 0, s.tx_all.len() == 0,
+        seg.control == super::types::Control::Syn,
+        seg.ack.is_none() || seg.ack == Some(10001),
+    ensures ({
+        let e = super::trans::table_common(s, seg, true, 0, 0, 0, 0, super::types::Control::Syn);
+        e.socket.tx_buf_start == 0 && e.socket.snd_una == if seg.ack.is_some() { 10001u64 } else { 10000u64 }
+            && e.socket.state == if seg.ack.is_some() { TcpState::Established } else { TcpState::SynReceived }
+            && phase_locked(e.socket)
+    }),
+{}
+
+/// RFC 5961's selected SYN protection precedes receive-window rejection.
+pub proof fn synchronized_syn_precedes_window(s: Socket, seg: Segment)
+    requires s.state == TcpState::Established, s.challenge_ready, s.snd_nxt == 10001,
+        s.rcv_irs == Some(20001), s.rcv_read == 0, s.rx_len == 0, !s.rcv_fin,
+        s.rcv_adv_anchor == Some(20001), s.rcv_adv_win == 64, s.rcv_capacity == 64,
+        super::socket::accepts_spec(s, seg), seg.seq == 20100,
+        seg.control == super::types::Control::Syn, seg.payload.len() == 0,
+    ensures ({
+        let e = super::trans::process_spec(s, seg, false, 0, 0, 10000);
+        !e.socket.challenge_ready && e.replies.len() == 1
+            && e.socket.rcv_read == s.rcv_read && e.socket.rx_len == s.rx_len
+    }),
+{}
+
+/// A stale ACK is ignored, not the packet's otherwise acceptable data.
+pub proof fn duplicate_ack_keeps_text(s: Socket, seg: Segment)
+    requires s.state == TcpState::Established, s.snd_una == 10002, s.snd_nxt == 10002,
+        s.tx_buf_start == 1, s.tx_all.len() == 1,
+        s.rcv_irs == Some(20001), s.rcv_read == 0, s.rx_len == 0, !s.rcv_fin,
+        s.rcv_adv_anchor == Some(20001), s.rcv_adv_win == 64, s.rcv_capacity == 64,
+        super::socket::accepts_spec(s, seg), seg.seq == 20001, seg.ack == Some(10001),
+        seg.control == super::types::Control::None, seg.payload.len() == 1,
+    ensures ({
+        let e = super::trans::process_spec(s, seg, false, 1, 0, 10000);
+        e.socket.snd_una == 10002 && e.socket.tx_buf_start == 1
+            && e.socket.rx_len == 1 && e.socket.rcv_data[0] == seg.payload[0]
+    }),
+{}
 
 } // verus!

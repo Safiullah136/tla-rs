@@ -1,88 +1,114 @@
-# The smoltcp line: RFC 9293 TCP, refined through a ghost log
+# smoltcp: RFC-based safety, source fidelity, and counterexamples
 
-> Started 2026-10-06 on branch `work/smoltcp`. Survey and selection: [smoltcp.md](../../case-studies/survey/smoltcp.md)
-> (largest user base in the survey: 4,592★, 7.9M downloads, Redox OS / embassy / esp-wifi;
-> bug-likelihood 3/5 with two open confirmed protocol-level divergences at HEAD: #815, #851).
-> The target claim, in the two-part shape the other lines use:
+Started 2026-10-06 on branch `work/smoltcp`. Selection provenance:
+[smoltcp survey](../case-studies/survey/smoltcp.md).
 
-```
-Ⓣs:     [the port of smoltcp's TCP socket] refines the Verus RFC 9293 spec; the processed
-        segments, under the single-owner/waker/timer contracts, satisfy the spec's safety
-        (RFC-legal transitions; the delivered byte stream is a prefix of the sent stream)
-bridge: port fidelity (diff-1 ledger + differential testing against the pinned original)
-```
+## Result
 
-**The spec is ours, in Verus (route A).** RFC 9293 is a **source**: the segment-acceptability
-tests, the `(state, control)` transition table, the RST/challenge-ACK rules and the sliding-window
-invariants come from the RFC text. The model is an independent Verus spec with a verified
-parameterised safety proof. A refinement proof must be *total over (state, control)*: every pair
-the implementation handles must have a spec action, and every spec action must be justified.
+**The prove-or-find study is complete. The universal RFC-refinement target is
+refuted, not proved.** The independent model proves conditional byte-prefix
+safety. The decoded port preserves four native counterexamples rather than
+changing source behavior or weakening the model to hide them.
 
-**The code link is a ghost log.** The ghost log records the application-visible ordered byte
-stream (per direction) plus each reply segment emitted. The verified unit is one `process` call
-or one `send`/`dispatch` call — a single-threaded state machine with the waker, timer, packet
-queue and interfaces as mechanisms under written contracts.
+The two obligations remain distinct:
 
-## 1. The gate: what must be switched off, and the caveat
+- **Protocol target:** every socket transition refines the selected RFC 9293 /
+  RFC 5961 safety profile. Four actual counterexamples refute this target.
+- **Source bridge:** the decoded port executes the pinned socket/storage
+  decisions. Source contracts verify, and differential replay matched all
+  compared snapshots in 51 scenarios / 1,337 commands. This is finite fidelity
+  evidence, not a proof that every original Rust execution equals the port.
 
-The whole execution must use the synchronous, non-async socket with `medium-ip`-style endpoints
-and no congestion-control effects on safety-relevant paths:
+The two-endpoint theorem applies to legal/refined histories with actual returned
+bytes and prior-emission provenance. **Native end-to-end byte-stream safety is
+not a corollary**, because universal native refinement has not been established.
 
-- no `async` wakers in the verified path (mechanism, under a no-protocol-effect contract);
-- no congestion control (cwnd affects *how much* is sent per step, not which bytes are
-  acceptable — must be argued, not assumed);
-- no timestamp/window-scale option negotiation beyond what the decoded port carries;
-- one socket per endpoint pair for the composition theorem (the #851 demux question is the
-  multi-socket boundary case, owned by `accepts`).
+## Acceptance gates
 
-**T0 result:** smoltcp's socket layer is already a synchronous, unsafe-free, `&mut self` state
-machine (survey §3: 0 async / 0 unsafe / 0 atomics / 0 alloc in the ported core), so the
-literal no-shared-state condition is met by construction at the socket boundary. The contracts
-that remain external: packet scheduling between the two peers (loss/reorder/duplication are
-*adversarial inputs*, not modeled transitions), and the interface layer below `process`.
-
-## 2. Progress
-
-| Phase | Content | Status |
+| Phase | Delivered result | Status |
 |---|---|---|
-| T0 | Reachable boundary and mechanism contracts | pinned source; timer/waker/interface/scheduling contracts named in boundary-study.md |
-| T1a | Independent Verus core: RFC 9293 states, segment acceptability, transition table, sliding-window invariant, byte-stream history theorem | **in progress (2026-10-06)**: types (`SEQ_SPACE` serial order, `recv_step_ok` variant) / socket state (`Socket`, `accepts_spec`, `acceptable_spec`, `window_start_seg` with the `remote_last_ack` + `remote_last_win` anchoring decode) / ACK gate (`gate_spec`) / control quash (`quashed_control`) / `(state, control)` table (`table_common` incl. the catch-all; every pair falls to `Drop` unless enumerated; #815's `(Established, Syn)` therefore lands in the catch-all as expected) / reply constructors (`ack_reply_spec`, `challenge_reply_spec`, `rst_reply_spec`) / snd-side ACK post-processing + data-path params (`process_spec` with `drop`/`contig_len`/`holes_after`/`new_iss` decision parameters, `finish`) — all compile; invariants stated in `safety.rs` (`allocated_contiguous`, `owned_octets`, `fin_shape`, `phase_locked`, `coherent`); `initial`/`initial_ok` proving; `recv_spec` model action set to the smoltcp ring *dequeue* semantics with a `dropTo`-style guard (`drop_to`). Remaining work: the process step-lemma sweep across `table_common`'s arms; sliding-window byte-stream prefix theorem. Verification state: **45 verified, 0 errors** (module pieces: `safety.rs` arm sweep + `finish.rs` snd-side ack model) (sweep progress: trivial gate arms, both RST arms, the connection-setup arms `(Listen, Syn)` (fresh-LISTEN aliasing contract) and `(SynSent, Syn)` (simultaneous open, `snd_una == snd_iss` at SYN-SENT entry), all the identity arms, and the FIN arms — `step_fin_arm_ok` covers Established/FinWait1/FinWait2 targets; `fin_shape` reserves the FIN octet slot at `rcv_end - 1` and `allocated_contiguous` bounds at `rcv_nxt - 1` post-FIN. Remaining sweep: the data-path half of `finish` (`trimmed_len > 0`: drop/board conversion under window arithmetic) and the sliding-window byte-stream prefix theorem — the arm sweep itself is closed: every `(state, control)` gate arm now has a step lemma, the ack branches riding the snd-side ack model in `finish.rs` (`snd_in_window`/`acknowledge`/`acknowledge_ok`, isolated per the TiKV-line rlimit lesson) and the gate discharge `gate_ack_window_ok` (gate-Proceed ⇒ window + bookkeeping, tie corners killed by real arithmetic: a tied dial reads +HALF in both directions, which the raw window facts forbid).) (the ghost octet map no longer truncates on read — the ring pointer bookkeeping lives in `rcv_read + rx_len`; `owned_octets`' quantifier carries its window bound in the hypothesis, which made the field-for-field transfer close) |
-| T1b | Model hardening: RST/challenge-ACK rules, simultaneous open/close, zero-window, keep-alive probes | pending |
-| T2 | Decoded smoltcp port with fidelity ledger | pending |
-| T3 | Ghost instrumentation, physical representation, source-derived guard proofs | pending |
-| T4 | 2-endpoint composition and original/port fidelity | pending |
-| T5 | Negative controls and the guaranteed findings | pending |
+| T0 | Read-only source pin; synchronous socket boundary; ownership, clock, serial-domain, dispatch, emission, and scheduling contracts | Complete |
+| T1a | Independent RFC-based state/segment model, ACK and receive guards, storage invariants, and parameterized byte-prefix proofs | Complete |
+| T1b | Separate SYN/FIN sequence slots; current-frontier receive epoch; SYN protection before window rejection; stale ACK retains acceptable text; selected reset protection | Complete |
+| T2 | Runnable decoded `accepts` / `process` / `dispatch` and application/control APIs; ring storage; four-descriptor assembler; serial arithmetic; source-to-port ledger | Complete |
+| T3 | Erased actual-I/O journal, physical representation, verified `send` / `recv` records, positive transmitted-ACK / in-order-data guards, and four failed-refinement guards | Complete: target refuted |
+| T4 | Two-endpoint legal-history prefix theorem and actual native/port differential replay, including wraparound and adversarial reorder/overlap | Complete, conditional theorem |
+| T5 | Native witnesses, #851 fixed control, four inverted-proof negative controls, and reproducible evidence/tooling | Complete |
 
-## 3. Sources and pins
+The model is not decoded from smoltcp's catch-all decisions. In particular, a
+synchronized SYN requires the selected challenge behavior; silent drop is not
+introduced as a model exception. Reset mitigation is an explicit profile
+choice, not an unconditional RFC 9293 requirement.
 
-| Source | Version | Where |
+## Findings at the pin
+
+| Trace | Native and port decision | Independent requirement |
 |---|---|---|
-| smoltcp-rs/smoltcp | `87b463f50c15f30e4cd2e2725a3bcd5cb883e4d9` (master, 2026-10-03) | `third_party/smoltcp.lock`, `scripts/fetch_smoltcp.sh` |
-| RFC 9293 | current | source of the spec; every spec action cites its section |
-| RFC 5961 | current | challenge-ACK/throttle rules |
-| RFC 2018 / 7323 / 5681 / 6298 | current | SACK, window scale, congestion, RTO (outside the safety core) |
+| Synchronized SYN ([#815](https://github.com/smoltcp-rs/smoltcp/issues/815)) | Silent drop in ESTABLISHED | Selected RFC 5961 SYN protection: challenge ACK |
+| Non-exact in-window RST | Close connection | Selected RFC 5961 reset protection: challenge ACK, retain connection; this mitigation is optional in RFC 9293 |
+| ACK of queued, unsent `abc` | Dequeue bytes and advance UNA / transmit cursor before dispatch | ACK above SND.NXT must not acknowledge merely queued bytes |
+| Text after received FIN | Buffer and return `abc` in CLOSE-WAIT | Ignore segment text after FIN in CLOSE-WAIT |
 
-Core files of the pin: `src/socket/tcp.rs` (2,991 core lines; 7,045 test lines in one
-`#[cfg(all(test, feature = "medium-ip"))] mod test` at :2991), `src/storage/assembler.rs` (706),
-`src/storage/ring_buffer.rs` (803), `src/storage/packet_buffer.rs` (436).
+**[#851](https://github.com/smoltcp-rs/smoltcp/issues/851) is fixed at this pin:**
+the listener rejects RST ownership and remains LISTEN. Historical findings are
+not treated as current defects. Zero, wraparound, and both directions of the
+half-space serial tie are exercised; the honest-order proof explicitly excludes
+the tie and source panic-prone arithmetic outside the written domain.
 
-## 4. Trusted base and claim boundary
+See [boundary-study.md](boundary-study.md) for complete traces, primary RFC
+citations, controls, and classification. A transition counterexample alone does
+not prove corruption of an honest two-peer stream.
 
-The port boundary: decoded `u64` identities for IPv4 addresses and ports; `TcpSeqNumber`
-as `u64` with an explicit mod-2³² order relation (never a bare `i32`); wire codec parse/emit
-trusted `external_body`. Congestion control, timers and wakers are mechanisms under contracts.
-No claim about the IP/ARP/Ethernet layers, about `SocketSet` scheduling fairness, or about
-crash/restart durability.
+## Recorded verification
 
-## 5. Prove-or-find targets (from the survey, to be discharged here)
+Tested toolchain: Verus `0.2026.08.30.b432e82`, Rust `1.97.1`.
 
-1. `tcp.rs:1952` `(state, control)` dispatch — the `_ =>` catch-all at :2123 swallows
-   unenumerated pairs; #815 is `(Established, Syn)` silently dropped where RFC 9293
-   §3.10.7.4 mandates a challenge ACK. Spec must be total; the catch-all arm closes only
-   if the spec permits "drop silently" for that pair. It does not ⇒ expected finding.
-2. `tcp.rs:1628 accepts` — segment-ownership predicate; #851 (listening socket accepts an
-   RST destined for another socket) is a bug in this predicate. Prove
-   `accepts` ⟺ spec ownership, or record a documented divergence.
-3. `assembler.rs` + `TcpSeqNumber` wraparound arithmetic — #1136 (SACK overflow panic via
-   i32→usize sign extension), #1163 (sequence underflow). The port's decoded sequences are
-   `u64` with verified mod-2³² order; every old bug must be unreachable here.
+| Executed check | Observed result |
+|---|---|
+| Integrated model / core / coupling with `--no-cheating` | **132 verified, 0 errors** |
+| Port-only source contracts with `--no-cheating` | **76 verified, 0 errors** |
+| Negative controls | Real baseline verifies; **all four** inverted refinement claims fail at their postconditions |
+| Verified executable versus actual native pin | **51 scenarios / 1,337 commands**, all compared snapshots equal |
+
+[native-evidence.json](native-evidence.json) records source hashes and full
+witness snapshots, including the unsent queue before/after and the post-FIN
+application read. Verification uses independent per-function solver contexts;
+no trusted proof bodies or assumed source specifications close these results.
+
+Reproduce from the repository root:
+
+```bash
+VERUS=/path/to/verus scripts/verify_smoltcp.sh --no-cheating
+/path/to/verus src/ports/smoltcp/driver.rs --num-threads 1 --no-cheating --multiple-errors 40
+python3 scripts/bench/smoltcp/controls.py --verus /path/to/verus
+python3 scripts/bench/smoltcp/conformance.py --verus /path/to/verus \
+  --output /tmp/smoltcp-conformance.json
+```
+
+## Pin and claim boundary
+
+Native source: [`smoltcp-rs/smoltcp@87b463f50c15f30e4cd2e2725a3bcd5cb883e4d9`](https://github.com/smoltcp-rs/smoltcp/tree/87b463f50c15f30e4cd2e2725a3bcd5cb883e4d9),
+recorded in `third_party/smoltcp.lock`. The source export is not modified. The
+runner prepares a disposable pinned checkout and adds only observation code.
+
+Exercised features:
+`std,medium-ip,proto-ipv4,socket-tcp,assembler-max-segment-count-4`.
+The proof boundary uses one synchronous owner, fixed RX/TX capacities, bounded
+unscaled windows/payloads, bounded timer arithmetic, and decoded IPv4 segments.
+No async, congestion-control, timestamps/window-scale negotiation, offload,
+wire-codec/checksum, interface-routing, or crash/restart claim is made.
+
+The port keeps the source's retransmission cursor, which may rewind; the model
+history separately records previously emitted stream extent. A returned TX
+reply descriptor must be consumed before later buffer mutation. Loss,
+duplication, and reordering select prior same-incarnation emissions; arbitrary
+payload forgery and fairness are outside the prefix theorem.
+
+Artifacts and precise contracts:
+
+- [model-plan.md](model-plan.md): independent model, physical I/O checkpoints,
+  erased journal, positive/negative guard cells, and conditional composition.
+- [port-audit.md](port-audit.md): source-to-port transformations, storage and
+  allocation decisions, supported options, and excluded fidelity claims.
+- [boundary-study.md](boundary-study.md): native findings, source hashes,
+  mechanism contracts, negative controls, and measured evidence.

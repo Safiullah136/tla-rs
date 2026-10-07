@@ -63,8 +63,8 @@ pub struct Socket {
     /// The sequence number of the peer's first data octet (peer IRS + 1;
     /// smoltcp `remote_seq_no` at connection setup, `tcp.rs:1993/2041`).
     pub rcv_irs: Option<u64>,
-    /// smoltcp `remote_seq_no` as an offset: the application read pointer.
-    /// Consumed offsets are exactly `[0, rcv_read)`.
+    /// Application byte count; the FIN sequence slot is tracked separately.
+    /// Consumed application offsets are exactly `[0, rcv_read)`.
     pub rcv_read: nat,
     /// Every octet received so far, keyed by stream offset. The ring
     /// buffer's allocated region is `[rcv_read, rcv_read + rx_len)`; the
@@ -139,12 +139,18 @@ pub open spec fn seq_signed(a: u64, b: u64) -> int {
     if d <= SEQ_HALF as int { d } else { d - SEQ_SPACE as int }
 }
 
-/// Stream offset of `seq` relative to the socket's receive stream base.
-/// Requires the segment to be within the modeled half-space (see the §5
-/// premise on SegmentArrives in safety.rs).
+/// Lift a serial number near RCV.NXT into the current absolute stream epoch.
+/// The half-space restriction is relative to this frontier, not the initial
+/// sequence number: connections may carry more than 2^32 application bytes.
 pub open spec fn rcv_off(s: Socket, seq: u64) -> int {
-    seq_signed(seq, s.rcv_irs.unwrap())
+    rcv_nxt(s) as int + seq_signed(seq, rcv_nxt_seq(s))
 }
+
+/// Serial numbers wrap; absolute receive-stream coordinates do not.
+pub proof fn current_receive_epoch(s: Socket)
+    requires s.rcv_irs.is_some(),
+    ensures rcv_off(s, rcv_nxt_seq(s)) == rcv_nxt(s),
+{}
 
 /// Stream offset of `seq` relative to the socket's send stream base (the
 /// octet after our SYN).
@@ -196,9 +202,9 @@ pub open spec fn listen_selected(s: Socket, seg: Segment) -> bool {
 // Receive window (RFC 9293 §3.9.4; smoltcp `tcp.rs:1779-1889`)
 // ---------------------------------------------------------------------------
 
-/// RCV.NXT as an offset (smoltcp `remote_seq_no + rx_buffer.len()`).
+/// RCV.NXT includes the FIN sequence slot, unlike the application byte count.
 pub open spec fn rcv_nxt(s: Socket) -> nat {
-    s.rcv_read + s.rx_len
+    s.rcv_read + s.rx_len + (if s.rcv_fin { 1nat } else { 0nat })
 }
 
 /// RCV.NXT as a sequence number.
@@ -215,7 +221,7 @@ pub open spec fn rcv_nxt_seq(s: Socket) -> u64 {
 /// and otherwise differs by the documented SDK behavior).
 pub open spec fn rcv_window_end(s: Socket) -> int {
     match s.rcv_adv_anchor {
-        Some(anchor) => (anchor as int) + s.rcv_adv_win as int,
+        Some(anchor) => rcv_off(s, anchor) + s.rcv_adv_win as int,
         None => rcv_off(s, rcv_nxt_seq(s)),
     }
 }
@@ -230,9 +236,9 @@ pub open spec fn rcv_window_end(s: Socket) -> int {
 /// `segment_in_window` of `tcp.rs:1788-1866`, expressed in stream offsets
 /// under the half-space premise.
 pub open spec fn acceptable_spec(s: Socket, seg: Segment) -> bool {
-    let lo = rcv_off(s, seg.seq) as nat;
-    let hi = lo + seg.payload.len() as nat;
-    let seg_len = seg.payload.len() as int;
+    let lo = rcv_off(s, seg.seq);
+    let seg_len = super::types::segment_len(seg) as int;
+    let hi = lo + seg_len;
     if s.state == TcpState::Listen || s.state == TcpState::SynSent {
         // `tcp.rs:1795`: LISTEN and SYN-SENT have not synchronized the
         // receive path; payload is discarded before the window test.
@@ -248,7 +254,7 @@ pub open spec fn acceptable_spec(s: Socket, seg: Segment) -> bool {
             if end == start {
                 start == lo
             } else {
-                start <= lo && lo < end || lo == start
+                start <= lo && lo < end
             }
         } else {
             (start <= lo && lo < end) || (start < hi && hi <= end)

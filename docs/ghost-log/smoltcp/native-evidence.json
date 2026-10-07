@@ -1,0 +1,212 @@
+{
+  "pin": "87b463f50c15f30e4cd2e2725a3bcd5cb883e4d9",
+  "source_sha256": {
+    "src/socket/tcp.rs": "0cc24afcfec0abd375d1523fd3424904b81e474d2e2333fd0871fd7b63a4ef8f",
+    "src/wire/tcp.rs": "7e2e1d7c7ce6263d6a09441338dc5ea515cc20a6367fd64a96f83b9b7438f9e3",
+    "src/storage/assembler.rs": "783d0f6dbbae08f738cbbca7363f31a563ff9dad3d5f2612286ddb6a2631e97f",
+    "src/storage/ring_buffer.rs": "c1995593174301b1f84e467215befc57c41660e22ead3d968bafcb1c44be8259"
+  },
+  "differential": true,
+  "scenarios": 51,
+  "commands": 1337,
+  "witnesses": {
+    "815_synchronized_SYN": {
+      "native": {
+        "state": "Established",
+        "tuple": [
+          3232235777,
+          80,
+          3232235778,
+          40000
+        ],
+        "local_seq_no": 10001,
+        "remote_seq_no": 20001,
+        "remote_last_seq": 10001,
+        "remote_last_ack": 20001,
+        "remote_last_win": 64,
+        "remote_win_len": 64,
+        "rx_fin_received": false,
+        "challenge_ack_timer": 0,
+        "rx": "",
+        "tx": "",
+        "assembler": [],
+        "pending": [],
+        "replies": [],
+        "accepted": true,
+        "result": null
+      },
+      "required": "Selected RFC 5961 \u00a74.2 SYN protection: challenge ACK; RFC 9293 \u00a73.10.7.4"
+    },
+    "851_listener_RST": {
+      "status": "fixed at pin",
+      "native": {
+        "state": "Listen",
+        "tuple": null,
+        "local_seq_no": 0,
+        "remote_seq_no": 0,
+        "remote_last_seq": 0,
+        "remote_last_ack": null,
+        "remote_last_win": 0,
+        "remote_win_len": 0,
+        "rx_fin_received": false,
+        "challenge_ack_timer": 0,
+        "rx": "",
+        "tx": "",
+        "assembler": [],
+        "pending": [],
+        "replies": [],
+        "accepted": false,
+        "result": null
+      }
+    },
+    "nonexact_in_window_RST": {
+      "native": {
+        "state": "Closed",
+        "tuple": null,
+        "local_seq_no": 10001,
+        "remote_seq_no": 20001,
+        "remote_last_seq": 10001,
+        "remote_last_ack": 20001,
+        "remote_last_win": 64,
+        "remote_win_len": 64,
+        "rx_fin_received": false,
+        "challenge_ack_timer": 0,
+        "rx": "",
+        "tx": "",
+        "assembler": [],
+        "pending": [],
+        "replies": [],
+        "accepted": true,
+        "result": null
+      },
+      "profile": "RFC 5961 \u00a73.2 reset mitigation; optional in RFC 9293",
+      "required": "With this selected mitigation: challenge ACK, do not close"
+    },
+    "ACK_of_unsent_queue": {
+      "before": {
+        "state": "Established",
+        "tuple": [
+          3232235777,
+          80,
+          3232235778,
+          40000
+        ],
+        "local_seq_no": 10001,
+        "remote_seq_no": 20001,
+        "remote_last_seq": 10001,
+        "remote_last_ack": 20001,
+        "remote_last_win": 64,
+        "remote_win_len": 64,
+        "rx_fin_received": false,
+        "challenge_ack_timer": 0,
+        "rx": "",
+        "tx": "616263",
+        "assembler": [],
+        "pending": [],
+        "replies": [],
+        "accepted": null,
+        "result": 3
+      },
+      "after": {
+        "state": "Established",
+        "tuple": [
+          3232235777,
+          80,
+          3232235778,
+          40000
+        ],
+        "local_seq_no": 10004,
+        "remote_seq_no": 20001,
+        "remote_last_seq": 10004,
+        "remote_last_ack": 20001,
+        "remote_last_win": 64,
+        "remote_win_len": 64,
+        "rx_fin_received": false,
+        "challenge_ack_timer": 0,
+        "rx": "",
+        "tx": "",
+        "assembler": [],
+        "pending": [],
+        "replies": [],
+        "accepted": true,
+        "result": null
+      },
+      "required": "ACK > SND.NXT: send ACK, discard segment, retain queue; RFC 9293 \u00a73.10.7.4"
+    },
+    "text_after_FIN": {
+      "before": {
+        "state": "CloseWait",
+        "tuple": [
+          3232235777,
+          80,
+          3232235778,
+          40000
+        ],
+        "local_seq_no": 10001,
+        "remote_seq_no": 20002,
+        "remote_last_seq": 10001,
+        "remote_last_ack": 20001,
+        "remote_last_win": 64,
+        "remote_win_len": 64,
+        "rx_fin_received": true,
+        "challenge_ack_timer": 0,
+        "rx": "",
+        "tx": "",
+        "assembler": [],
+        "pending": [],
+        "replies": [],
+        "accepted": true,
+        "result": null
+      },
+      "after": {
+        "state": "CloseWait",
+        "tuple": [
+          3232235777,
+          80,
+          3232235778,
+          40000
+        ],
+        "local_seq_no": 10001,
+        "remote_seq_no": 20002,
+        "remote_last_seq": 10001,
+        "remote_last_ack": 20001,
+        "remote_last_win": 64,
+        "remote_win_len": 64,
+        "rx_fin_received": true,
+        "challenge_ack_timer": 0,
+        "rx": "616263",
+        "tx": "",
+        "assembler": [],
+        "pending": [],
+        "replies": [],
+        "accepted": true,
+        "result": null
+      },
+      "read": {
+        "state": "CloseWait",
+        "tuple": [
+          3232235777,
+          80,
+          3232235778,
+          40000
+        ],
+        "local_seq_no": 10001,
+        "remote_seq_no": 20005,
+        "remote_last_seq": 10001,
+        "remote_last_ack": 20001,
+        "remote_last_win": 64,
+        "remote_win_len": 64,
+        "rx_fin_received": true,
+        "challenge_ack_timer": 0,
+        "rx": "",
+        "tx": "",
+        "assembler": [],
+        "pending": [],
+        "replies": [],
+        "accepted": null,
+        "result": "616263"
+      },
+      "required": "CLOSE-WAIT: ignore segment text; RFC 9293 \u00a73.10.7.4"
+    }
+  }
+}

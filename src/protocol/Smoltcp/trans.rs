@@ -120,55 +120,6 @@ pub open spec fn quashed_control(s: Socket, seg: Segment) -> Control {
     }
 }
 
-/// (tcp.rs:1682-1775) Numbered gate, evaluated in source order. Each arm
-/// drops, replies, or passes. The unreachable arm is dead under
-/// `accepts_spec` (a listening socket's ACK is excluded there).
-pub open spec fn gated(s: Socket, seg: Segment) -> Option<Reply> {
-    let iss_data = mod_space(s.snd_iss as int + 1);
-    let ack = seg.ack;
-    if s.state == TcpState::SynSent && seg.control == Control::Rst && ack.is_none() {
-        None  // (tcp.rs:1684-1687) unacceptable RST to a SYN
-    } else if s.state == TcpState::SynSent && seg.control == Control::Rst
-        && ack.is_some() && ack.unwrap() != iss_data
-    {
-        None  // (tcp.rs:1688-1694) RST|ACK not acknowledging our SYN
-    } else if seg.control == Control::Rst {
-        None  // (tcp.rs:1696-1697) any other RST passes (validity check is
-              // the acceptability window, tcp.rs:1868-1873)
-    } else if s.state == TcpState::Listen && ack.is_none() {
-        None  // (tcp.rs:1700-1701) initial SYN has no ack number
-    } else if s.state == TcpState::Listen && ack.is_some() {
-        None // unreachable in source (`unreachable!()`); dead under accepts_spec
-    } else if s.state == TcpState::SynSent && seg.control == Control::Syn
-        && ack.is_some() && ack.unwrap() != iss_data
-    {
-        Some(Reply { seq: ack.unwrap(), ack: None, control: Control::Rst, window: 0 }) // rst_reply, tcp.rs:1702-1712
-    } else if s.state == TcpState::SynSent && seg.control == Control::Syn && ack.is_none() {
-        None  // (tcp.rs:1713-1715) simultaneous open
-    } else if s.state == TcpState::SynSent && seg.control == Control::None
-        && ack.is_some() && ack.unwrap() == iss_data
-    {
-        None  // (tcp.rs:1716-1730) stray bare ACK with the right number,
-              // deliberately ignored (source comment: "if Linux does it, we do too")
-    } else if s.state == TcpState::SynSent && seg.control == Control::None && ack.is_some() {
-        Some(Reply { seq: ack.unwrap(), ack: None, control: Control::Rst, window: 0 }) // tcp.rs:1731-1741
-    } else if ack.is_none() {
-        None  // (tcp.rs:1742-1745) everything else must carry an ACK
-    } else if s.state == TcpState::SynReceived && ack.unwrap() != iss_data {
-        Some(Reply { seq: ack.unwrap(), ack: None, control: Control::Rst, window: 0 }) // tcp.rs:1746-1757
-    } else {
-        let a = ack.unwrap();
-        if ack_all_lt(s, a) {
-            // (tcp.rs:1765-1772) duplicate ACK
-            None
-        } else if ack_all_gt(s, a) {
-            // (tcp.rs:1773-1780) unacceptable ACK
-            Some(Reply { seq: s.snd_nxt, ack: Some(rcv_nxt_seq(s)), control: Control::None, window: 0 })
-        } else {
-            None
-        }
-    }
-}
 
 // Modular helper pair mirroring the PartialOrder comparison on ack numbers.
 pub open spec fn ack_all_lt(s: Socket, ack: u64) -> bool {
@@ -176,7 +127,7 @@ pub open spec fn ack_all_lt(s: Socket, ack: u64) -> bool {
 }
 
 pub open spec fn ack_all_gt(s: Socket, ack: u64) -> bool {
-    seq_signed(ack, snd_ack_max(s)) > 0
+    seq_signed(ack, s.snd_nxt) > 0
 }
 
 // ---------------------------------------------------------------------------
@@ -244,7 +195,7 @@ pub open spec fn rst_reply_spec(seg: Segment) -> Reply {
 pub enum Gate {
     Drop,
     Rst,
-    Challenge,
+    Ack,
     Proceed,
 }
 
@@ -281,9 +232,9 @@ pub open spec fn gate_spec(s: Socket, seg: Segment) -> Gate {
     } else if s.state == TcpState::SynReceived && ack.unwrap() != iss_data {
         Gate::Rst // tcp.rs:1746-1757
     } else if ack_all_lt(s, ack.unwrap()) {
-        Gate::Drop // tcp.rs:1765-1772 duplicate ACK
+        Gate::Proceed // RFC 9293: ignore the stale ACK, continue with segment text.
     } else if ack_all_gt(s, ack.unwrap()) {
-        Gate::Challenge // tcp.rs:1773-1780 unacceptable ACK
+        Gate::Ack // RFC 9293 §3.10.7.4: ACK > SND.NXT; reply, discard.
     } else {
         Gate::Proceed
     }
@@ -318,9 +269,9 @@ pub open spec fn s_with(s: Socket, st: TcpState) -> Socket {
     Socket { state: st, ..s }
 }
 
-/// (tcp.rs:2018/2066/2082/2096) The FIN arms: consume the FIN octet.
+/// FIN consumes a wire sequence slot, not an application byte.
 pub open spec fn s_fin_byte(st: Socket) -> Socket {
-    Socket { rcv_read: st.rcv_read + 1, rcv_fin: true, ..st }
+    Socket { rcv_fin: true, rcv_end: st.rcv_read + st.rx_len + 1, ..st }
 }
 
 /// (tcp.rs:1793-1797) LISTEN and SYN-SENT: payload discarded before any
@@ -360,12 +311,31 @@ pub open spec fn process_spec(
     holes_after: nat,
     new_iss: u64,
 ) -> Effect {
+    if !accepts_spec(s, seg) {
+        Effect { socket: s, replies: Seq::empty() }
+    } else if !payload_skipped(s) && seg.control == Control::Syn {
+        // RFC 9293 §3.10.7.4 / RFC 5961 §4.2: check SYN before ACK.
+        let (s1, replies) = challenge_reply_spec(s);
+        Effect { socket: s1, replies }
+    } else if !payload_skipped(s) && !acceptable_spec(s, seg) {
+        if seg.control == Control::Rst {
+            Effect { socket: s, replies: Seq::empty() }
+        } else {
+            let (s1, reply) = ack_reply_spec(s);
+            Effect { socket: s1, replies: seq![reply] }
+        }
+    } else if !payload_skipped(s) && seg.control == Control::Rst
+        && seg.seq != rcv_nxt_seq(s) {
+        // RFC 5961 §3.2: an in-window, non-exact RST is challenged.
+        let (s1, replies) = challenge_reply_spec(s);
+        Effect { socket: s1, replies }
+    } else {
     match gate_spec(s, seg) {
         Gate::Drop => Effect { socket: s, replies: Seq::empty() },
         Gate::Rst => Effect { socket: s, replies: seq![rst_reply_spec(seg)] },
-        Gate::Challenge => {
-            let (s1, mut_r) = challenge_reply_spec(s);
-            Effect { socket: s1, replies: mut_r }
+        Gate::Ack => {
+            let (s1, reply) = ack_reply_spec(s);
+            Effect { socket: s1, replies: seq![reply] }
         },
         Gate::Proceed => {
             let (overlap_start, overlap_end, in_window) = if payload_skipped(s) {
@@ -383,6 +353,7 @@ pub open spec fn process_spec(
             main_table(s, seg, drop, contig_len, holes_after, new_iss,
                 payload_offset, trimmed_len)
         },
+    }
     }
 }
 
@@ -428,94 +399,70 @@ pub open spec fn main_table(
     }
 }
 
-/// (tcp.rs:2040-2127) The remaining table arms, then the common tail.
+/// RFC 9293 §3.10.7.4: process data before consuming its FIN. The source
+/// port deliberately retains smoltcp's earlier FIN mutation for comparison.
 pub open spec fn table_common(
-    s: Socket,
-    seg: Segment,
-    drop: bool,
-    contig_len: nat,
-    holes_after: nat,
-    payload_offset: nat,
-    trimmed_len: nat,
-    c: Control,
+    s: Socket, seg: Segment, drop: bool, contig_len: nat, holes_after: nat,
+    payload_offset: nat, trimmed_len: nat, c: Control,
 ) -> Effect {
     let ack = seg.ack;
-    // Catch-all (tcp.rs:2122-2128): silent, complete drop of the step.
-    // #815 lives here: (Established, Syn) has no arm while RFC 9293
-    // §3.10.7.4 mandates a challenge ACK. Replaced ledger pairs include a
-    // retransmitted FIN in CLOSE-WAIT and (SynReceived, Syn).
-    let handled =
-        (s.state == TcpState::SynReceived && c == Control::None)
-        || (s.state == TcpState::SynReceived && c == Control::Fin)
-        || (s.state == TcpState::SynSent && c == Control::Syn)
-        || (s.state == TcpState::Established && c == Control::None)
-        || (s.state == TcpState::Established && c == Control::Fin)
-        || (s.state == TcpState::FinWait1 && c == Control::None)
-        || (s.state == TcpState::FinWait1 && c == Control::Fin)
-        || (s.state == TcpState::FinWait2 && c == Control::None)
-        || (s.state == TcpState::FinWait2 && c == Control::Fin)
-        || (s.state == TcpState::Closing && c == Control::None)
-        || (s.state == TcpState::CloseWait && c == Control::None)
-        || (s.state == TcpState::LastAck && c == Control::None);
-    if !handled {
+    if s.state == TcpState::SynSent && c == Control::Syn {
+        let s1 = Socket {
+            rcv_irs: Some(mod_space(seg.seq as int + 1)),
+            snd_nxt: mod_space(s.snd_iss as int + 1),
+            state: TcpState::SynSent,
+            rcv_read: 0, rx_len: 0, rcv_data: Map::empty(), rcv_end: 0,
+            rcv_fin: false, rcv_holes: 0, ..s
+        };
+        // Account for the SYN using the pre-transition state; switching to
+        // ESTABLISHED first would dequeue an application byte for the SYN ACK.
+        let opened = finish(s1, seg, true, 0, 0, 0, 0);
+        Effect { socket: Socket {
+            state: if ack.is_some() { TcpState::Established } else { TcpState::SynReceived },
+            ..opened.socket
+        }, replies: opened.replies }
+    } else if c != Control::None && c != Control::Fin {
         Effect { socket: s, replies: Seq::empty() }
-    } else if s.state == TcpState::LastAck && c == Control::None {
-        // (tcp.rs:2101-2118)
-        if ack.is_some() && ack_of_fin(s, ack.unwrap()) {
-            let s1 = Socket { state: TcpState::Closed, tuple: None, ..s };
-            finish(s1, seg, drop, contig_len, holes_after, payload_offset, trimmed_len)
-        } else if ack.is_some() && ack_len(s, ack.unwrap()) == 0 {
-            // Early return: only the (throttled) challenge reply; snd-side
-            // and data processing are skipped.
-            let (s1, mut_r) = challenge_reply_spec(s);
-            Effect { socket: s1, replies: mut_r }
-        } else {
-            finish(s, seg, drop, contig_len, holes_after, payload_offset, trimmed_len)
-        }
+    } else if s.state == TcpState::TimeWait || (s.rcv_fin && c == Control::Fin) {
+        let (s1, reply) = ack_reply_spec(s);
+        Effect { socket: s1, replies: seq![reply] }
     } else {
-        let s_t =
-            if s.state == TcpState::SynReceived && c == Control::None {
-                s_with(s, TcpState::Established)
-            } else if s.state == TcpState::SynReceived && c == Control::Fin {
-                s_with(s_fin_byte(s), TcpState::CloseWait)
-            } else if s.state == TcpState::SynSent && c == Control::Syn {
-                // (tcp.rs:2040-2071) established or simultaneous open.
-                Socket {
-                    rcv_irs: Some(mod_space(seg.seq as int + 1)),
-                    snd_nxt: mod_space(s.snd_iss as int + 1),
-                    rcv_adv_anchor: Some(seg.seq),
-                    rcv_adv_win: 0nat,
-                    state: if ack.is_some() { TcpState::Established }
-                           else { TcpState::SynReceived },
-                    ..s
-                }
-            } else if s.state == TcpState::Established && c == Control::None {
-                s
-            } else if s.state == TcpState::Established && c == Control::Fin {
-                s_with(s_fin_byte(s), TcpState::CloseWait)
-            } else if s.state == TcpState::FinWait1 && c == Control::None {
-                if ack.is_some() && ack_of_fin(s, ack.unwrap()) {
-                    s_with(s, TcpState::FinWait2)
-                } else {
-                    s
-                }
-            } else if s.state == TcpState::FinWait1 && c == Control::Fin {
-                s_with(s_fin_byte(s), TcpState::Closing)
-            } else if s.state == TcpState::FinWait2 && c == Control::None {
-                s
-            } else if s.state == TcpState::FinWait2 && c == Control::Fin {
-                s_with(s_fin_byte(s), TcpState::TimeWait)
-            } else if s.state == TcpState::Closing && c == Control::None {
-                if ack.is_some() && ack_of_fin(s, ack.unwrap()) {
-                    s_with(s, TcpState::TimeWait)
-                } else {
-                    s
-                }
+        let receiving = !s.rcv_fin && (
+            s.state == TcpState::SynReceived || s.state == TcpState::Established
+            || s.state == TcpState::FinWait1 || s.state == TcpState::FinWait2);
+        let effect = finish(s, seg, drop, contig_len, holes_after, payload_offset,
+            if receiving { trimmed_len } else { 0nat });
+        let s1 = effect.socket;
+        let own_fin_acked = ack.is_some() && ack_of_fin(s, ack.unwrap());
+        let fin_arrived = c == Control::Fin && !s.rcv_fin
+            && rcv_off(s, seg.seq) + seg.payload.len() == s1.rcv_read + s1.rx_len;
+        let state =
+            if fin_arrived && (s.state == TcpState::SynReceived || s.state == TcpState::Established) {
+                TcpState::CloseWait
+            } else if fin_arrived && s.state == TcpState::FinWait1 {
+                if own_fin_acked { TcpState::TimeWait } else { TcpState::Closing }
+            } else if fin_arrived && s.state == TcpState::FinWait2 {
+                TcpState::TimeWait
+            } else if s.state == TcpState::SynReceived {
+                TcpState::Established
+            } else if own_fin_acked && s.state == TcpState::FinWait1 {
+                TcpState::FinWait2
+            } else if own_fin_acked && s.state == TcpState::Closing {
+                TcpState::TimeWait
+            } else if own_fin_acked && s.state == TcpState::LastAck {
+                TcpState::Closed
             } else {
-                // (Established | CloseWait, None)
-                s
+                s.state
             };
-        finish(s_t, seg, drop, contig_len, holes_after, payload_offset, trimmed_len)
+        let s2 = Socket { state,
+            tuple: if state == TcpState::Closed { None } else { s1.tuple },
+            ..s1 };
+        if fin_arrived && receiving {
+            let (s3, reply) = ack_reply_spec(s_fin_byte(s2));
+            Effect { socket: s3, replies: seq![reply] }
+        } else {
+            Effect { socket: s2, replies: effect.replies }
+        }
     }
 }
 
@@ -528,6 +475,66 @@ pub open spec fn put_seq(m: Map<nat, u8>, payload: Seq<u8>, base: int, n: nat) -
     } else {
         put_seq(m, payload, base, (n - 1) as nat).insert((base + (n - 1) as int) as nat, payload[(n - 1)])
     }
+}
+
+/// A nonnegative stream base keeps the inserted keys distinct. The map
+/// gains exactly the payload run; keys outside it retain membership/value.
+pub proof fn put_seq_useful(m: Map<nat, u8>, payload: Seq<u8>, base: int, n: nat)
+    requires
+        0 <= base,
+        n <= payload.len(),
+    ensures
+        forall |k: nat| (k < n)
+            ==> put_seq(m, payload, base, n).dom().contains((base + k) as nat)
+                && put_seq(m, payload, base, n)[(base + k) as nat] == payload[k as int],
+        forall |k: nat| (base <= k && k < base + n)
+            ==> put_seq(m, payload, base, n).dom().contains(k),
+        forall |k: nat| (k < base || k >= base + n)
+            ==> (#[trigger] put_seq(m, payload, base, n).dom().contains(k) == m.dom().contains(k))
+                && (m.dom().contains(k) ==> put_seq(m, payload, base, n)[k] == m[k]),
+    decreases n,
+{
+    if n > 0 {
+        let i = (n - 1) as nat;
+        let key = (base + i) as nat;
+        let prev = put_seq(m, payload, base, i);
+        put_seq_useful(m, payload, base, i);
+        let result = put_seq(m, payload, base, n);
+        assert(result == prev.insert(key, payload[i as int]));
+        assert forall |k: nat| k < n
+            implies result.dom().contains((base + k) as nat)
+                && result[(base + k) as nat] == payload[k as int] by {
+            if k < i {
+                assert(prev.dom().contains((base + k) as nat));
+                assert(prev[(base + k) as nat] == payload[k as int]);
+                assert((base + k) as nat != key);
+            } else {
+                assert(k == i);
+            }
+        };
+        assert forall |k: nat| base <= k && k < base + n
+            implies result.dom().contains(k) by {
+            let j = (k - base) as nat;
+            assert(j < n);
+            assert(k == (base + j) as nat);
+        };
+        assert forall |k: nat| k < base || k >= base + n
+            implies (result.dom().contains(k) == m.dom().contains(k))
+                && (m.dom().contains(k) ==> result[k] == m[k]) by {
+            assert(k != key);
+            assert(k < base || k >= base + i);
+            assert(prev.dom().contains(k) == m.dom().contains(k));
+            if m.dom().contains(k) {
+                assert(prev[k] == m[k]);
+            }
+        };
+    }
+}
+
+// tcp.rs:1856: payload_offset is measured from window_start (RCV.NXT),
+// not from segment_start. The map is indexed by stream offsets.
+pub open spec fn store_base(s: Socket, seg: Segment, payload_offset: nat) -> int {
+    rcv_nxt(s) as int + payload_offset as int
 }
 
 /// (tcp.rs:2131-2336) The common tail: snd-window update, snd-side ACK
@@ -543,24 +550,14 @@ pub open spec fn finish(
 ) -> Effect {
     // (tcp.rs:2131-2140) Peer window in unscaled field octets (window
     // scaling is a rate mechanism; roadmap §4). The SYN scale-0 case folds in.
-    let s_w = Socket { snd_wnd: seg.window as nat, ..s };
+    let s_w = if seg.ack.is_some() && ack_all_lt(s, seg.ack.unwrap()) { s }
+        else { Socket { snd_wnd: seg.window as nat, ..s } };
 
     // (tcp.rs:2143-2262) ACK processing.
     let ack = seg.ack;
     let s_a = match ack {
         None => s_w,
-        Some(a) => {
-            let advance = ack_len(s_w, a);
-            let s1 = if advance > 0 {
-                Socket { tx_buf_start: s_w.tx_buf_start + advance as nat, ..s_w }
-            } else {
-                s_w
-            };
-            let s2 = Socket { snd_una: a, ..s1 };
-            // (tcp.rs:2257-2261) `remote_last_seq < local_seq_no` clamp.
-            let clamped = seq_signed(s2.snd_nxt, a) < 0;
-            if clamped { Socket { snd_nxt: a, ..s2 } } else { s2 }
-        },
+        Some(a) => super::finish::acknowledge(s_w, a),
     };
 
     // (tcp.rs:2337) No trimmed payload: no assembler step.
@@ -569,41 +566,43 @@ pub open spec fn finish(
     } else if drop {
         // (assembler.rs:198-210, :299-312) TooManyHolesError: the assembler
         // and the ring buffer keep their exact prior state
-        // (`test_rejected_add_keeps_state`). The FIN arms already ran, so
-        // `rcv_read` may already have advanced past the FIN.
+        // The independent model consumes FIN only after the data path.
         Effect { socket: s_a, replies: Seq::empty() }
     } else {
         // (tcp.rs:2342-2366) Store the trimmed octets
         // (`rx_buffer.write_unallocated` over the whole trimmed payload;
-        // the capacity fit is a safety obligation, ledger note).
-        let trimmed = trimmed_payload(s, seg, payload_offset, trimmed_len);
-        let nxt = rcv_nxt(s) as int;
-        let store_start = nxt + payload_offset as int;
-        let data0 = put_seq(s.rcv_data, trimmed, store_start, trimmed.len() as nat);
+        // the capacity fit is a safety obligation, ledger note). The
+        // store base is the trimmed payload's left edge in stream
+        // coordinates — uniform for both in-order and out-of-order
+        // placements — and the account extent grows to the store's end
+        // (the FIN-slot ledger keeps `fin_shape`'s marker beyond every
+        // stored octet on the store path).
+        let trimmed = trimmed_payload(s_a, seg, payload_offset, trimmed_len);
+        let store_start = store_base(s_a, seg, payload_offset);
+        let data0 = put_seq(s_a.rcv_data, trimmed, store_start, trimmed.len() as nat);
         // (tcp.rs:2373-2380) `enqueue_unallocated(contig_len)` — the
         // allocated region grows by the assembler's contiguous run.
         let s_d0 = Socket {
             rcv_data: data0,
-            rx_len: s.rx_len + contig_len,
-            ..s
+            rx_len: s_a.rx_len + contig_len,
+            rcv_end: nat_max(s_a.rcv_end, (store_start + trimmed.len() as int) as nat),
+            rcv_holes: holes_after,
+            ..s_a
         };
         // (tcp.rs:2385-2395) ACK on any assembler activity: `is_empty`
         // before or after. Decoded: before = `assembler_has_data(s)`,
         // after = the model keeps the same predicate on the new extent.
-        let had = assembler_has_data(s);
-        let end0 = nat_max(s.rcv_end, (store_start + trimmed.len() as int) as nat);
-        let _t = (s, end0);
         Effect { socket: s_d0, replies: Seq::empty() }
     }
 }
 
 pub open spec fn nat_max(a: nat, b: nat) -> nat { if a >= b { a } else { b } }
 
-/// The trimmed payload octets as the source computes them
-/// (tcp.rs:1829-1846; `overlap_start/overlap_end - segment_start`).
+/// tcp.rs:1855-1856 uses two coordinates: the returned offset is relative
+/// to RCV.NXT, whereas the payload slice is relative to SEG.SEQ.
 pub open spec fn trimmed_payload(s: Socket, seg: Segment, payload_offset: nat, trimmed_len: nat) -> Seq<u8> {
-    let soff = rcv_off(s, seg.seq);
-    seg.payload.subrange(soff + payload_offset as int, soff + payload_offset as int + trimmed_len as int)
+    let skip = store_base(s, seg, payload_offset) - rcv_off(s, seg.seq);
+    seg.payload.subrange(skip, skip + trimmed_len as int)
 }
 
 /// The assembler holds octets iff some buffered octet lies at or beyond
