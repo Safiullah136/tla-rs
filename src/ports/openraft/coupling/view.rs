@@ -189,6 +189,12 @@ pub open spec fn vote_resp_view(u: Set<u64>, resp: VoteResponse, voter: int) -> 
     LRaftMessage::VoteResponse { term: enc(u, resp.vote.leader_id.term, resp.vote.leader_id.node_id), granted: resp.vote_granted, voter }
 }
 
+/// A Pre-Vote reply as the spec's share message (S1: Pre-Vote is invisible; the reply carries the responder's term,
+/// which the requester adopts, so it is the commit share at 0/0).
+pub open spec fn prevote_resp_view(u: Set<u64>, resp: VoteResponse) -> LRaftMessage {
+    LRaftMessage::CommitInfo { term: enc(u, resp.vote.leader_id.term, resp.vote.leader_id.node_id), commit: 0, commit_term: 0 }
+}
+
 /// A vote request as the spec's `RequestVote`.
 pub open spec fn vote_req_view(u: Set<u64>, req: VoteRequest) -> LRaftMessage {
     LRaftMessage::RequestVote {
@@ -259,7 +265,7 @@ impl RaftState {
 
     /// The grant record names the vote's node (§2.3): a grant, or a campaign, sets the vote to its candidate.
     pub open spec fn grant_ok(&self) -> bool {
-        self.gs.voted_g@ ==> self.gs.voted_for_g@ == rank(self.universe(), self.vote.data.leader_id.node_id)
+        self.gs.voted_g@ ==> self.gs.voted_for_g@ == rank(self.universe(), self.vote.data.leader_id.node_id) && self.vote.data.leader_id.term > 0
     }
 
     /// The shadow log agrees with the log ids: as long as the held prefix, and the term of every held
@@ -373,15 +379,15 @@ impl Engine {
     }
 
     /// [K row 32] A vote response from the network is well formed: from another node of the universe, its vote's node
-    /// in the universe, and a vote naming this node at most this node's own (only this node makes such votes, and its
-    /// vote never decreases).
+    /// in the universe, and a vote naming this node at most this node's own vote, committed flag included (only this
+    /// node makes and commits such votes, and its vote never decreases).
     pub(crate) open spec fn vote_resp_ok(&self, target: u64, resp: VoteResponse) -> bool {
         let u = self.state.universe();
         &&& u.contains(target)
         &&& target != self.config.id
         &&& u.contains(resp.vote.leader_id.node_id)
         &&& resp.vote.leader_id.node_id == self.config.id ==> crate::ports::openraft::shims::verus_glue::is_le(
-                <crate::ports::openraft::type_config::alias::LeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&resp.vote.leader_id, &self.state.vote.data.leader_id))
+                crate::ports::openraft::vote::ref_vote::ref_vote_cmp_spec(resp.vote.leader_id, resp.vote.committed, self.state.vote.data.leader_id, self.state.vote.data.committed))
     }
 
     /// No new message across two steps.

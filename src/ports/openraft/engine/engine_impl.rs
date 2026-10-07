@@ -523,11 +523,12 @@ impl Engine
     /// state is left untouched and no command is emitted. Unlike
     /// [`handle_vote_req`](Self::handle_vote_req), a Pre-Vote is never a leadership transfer, so
     /// the leader lease is always honored.
-    pub(crate) fn handle_pre_vote_req(&mut self, req: VoteRequest) -> VoteResponse
-        requires self.wf(), self.state.has_room(),
-        ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output),
+    pub(crate) fn handle_pre_vote_req(&mut self, req: VoteRequest) -> (r: VoteResponse)
+        requires self.inv(), self.state.has_room(),
+        ensures self.inv(), self.state.has_room(), crate::ports::openraft::coupling::gstate::recorded(self.state.glog(), crate::ports::openraft::coupling::view::prevote_resp_view(self.state.universe(), r)),   // E1: the reply is recorded
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
+        let ghost pre = *self;   // [O4]
         let now = crate::ports::openraft::shims::verus_glue::now();
         let local_leased_vote = &self.state.vote;
 
@@ -543,6 +544,7 @@ impl Engine
         // would not grant a vote, so it would not grant a Pre-Vote either.
         if local_leased_vote.is_committed() && !local_leased_vote.is_expired(now, Duration::from_millis(0)) {
             crate::ports::openraft::shims::tracing::info!("reject pre-vote-request: leader lease has not yet expired");
+            self.ghost_share(Ghost(pre));   // [O4] the Pre-Vote reply: LShareCommit at 0/0
             return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
         }
 
@@ -551,6 +553,7 @@ impl Engine
         if let Some(leader) = self.leader_ref() {
         if leader.is_lease_valid(self.config.timer_config.leader_lease) {
             crate::ports::openraft::shims::tracing::info!("reject pre-vote-request: quorum-ack lease has not yet expired");
+            self.ghost_share(Ghost(pre));   // [O4] the Pre-Vote reply: LShareCommit at 0/0
             return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
         }
         }
@@ -562,12 +565,14 @@ impl Engine
                 req.last_log_id.display(),
                 self.state.last_log_id().display(),
             );
+            self.ghost_share(Ghost(pre));   // [O4] the Pre-Vote reply: LShareCommit at 0/0
             return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);
         }
 
         // Whether this node *would* grant the vote, compared the same way as a real vote — but
         // without persisting anything. The local vote and term are left untouched.
         let granted = req.vote.as_ref_vote() >= self.state.vote_ref().as_ref_vote();
+        self.ghost_share(Ghost(pre));   // [O4] the Pre-Vote reply: LShareCommit at 0/0
         VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), granted)
     }
 
@@ -653,10 +658,12 @@ impl Engine
     /// causing a permanent election deadlock during membership changes (issue #1796).
     #[verifier::spinoff_prover]
     pub(crate) fn handle_pre_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse)
-        requires self.wf(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
-           
+        requires self.inv(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate
+            self.vote_resp_ok(target, resp),   // [K row 32] a well-formed reply from another node
+        ensures self.inv(),
     {
         proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }
+        let ghost pre = *self;   // [O4]
         crate::ports::openraft::shims::tracing::info!(
             "{}: target: {}, resp: {}, my_vote: {}, my_last_log_id: {}",
             func_name!(),
@@ -679,7 +686,6 @@ impl Engine
             if quorum_granted {
                 proof { crate::ports::openraft::shims::verus_glue::boundary_row(24, (self.state.membership_state.contains_spec(self.config.id) || (*self.state.membership_state.committed).membership.is_voter_spec(self.config.id))); }   // [O3, B row 24]
                 crate::ports::openraft::shims::tracing::info!("a quorum would grant the vote; starting a real election");
-                proof { crate::ports::openraft::shims::verus_glue::o4_pending(1, self.inv()); }   // [O4, pending row 1]
                 self.elect();
             }
             return;
@@ -703,6 +709,8 @@ impl Engine
         if resp.vote.as_ref_vote() > self.state.vote_ref().as_ref_vote() {
             let vote = resp.vote.to_non_committed().into_vote();
             VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote).ok();
+            proof { crate::ports::openraft::shims::verus_glue::lemma_ref_vote_order(resp.vote.leader_id, resp.vote.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed); }   // [O4] a greater reply names another node (K row 32)
+            self.ghost_adopt_vote(Ghost(pre), Ghost(target), Ghost(resp), Ghost(crate::ports::openraft::coupling::view::prevote_resp_view(pre.state.universe(), resp)));   // [O4] LStepDown on a higher vote, else nothing
         }
     }
 

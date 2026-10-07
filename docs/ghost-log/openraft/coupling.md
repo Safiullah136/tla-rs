@@ -174,7 +174,7 @@ written on upstream before anything is reported.
 | Step | Content | Estimate |
 |---|---|---|
 | O4-1 ✅ | Scaffolding: the ghost fields, `rank`/`enc` and `lemma_enc_order`, `LogIdList::at_spec`, `α`, `inv`'s skeleton, the ghost operations (from raft-rs `coupling.rs`), the diff-2 lint for openraft; `initialize` closes `LInit`/`LLoadConfig` | 4–5 days |
-| O4-2 | The vote path: `handle_vote_req` (`LGrantVote`/`LRejectVote`), `elect`/`do_elect` (`LTimeout`, S2), `handle_vote_resp` (`LReceiveVoteGranted`/`LStepDown`), Pre-Vote (S1), `establish_leader` (`LBecomeLeader` + `LClientRequest`) | 4–5 days |
+| O4-2 ✅ | The vote path: `handle_vote_req` (`LGrantVote`/`LRejectVote`), `elect`/`do_elect` (`LTimeout`, S2), `handle_vote_resp` (`LReceiveVoteGranted`/`LStepDown`), Pre-Vote (S1), `establish_leader` (`LBecomeLeader` + `LClientRequest`) | 4–5 days |
 | O4-Q | `VecProgress`'s quorum soundness: `grant_by` and the commit computation answer "a quorum of the voters" in the spec's sense (boundary row 30, rows 12/21's commit rule) | 2–3 days |
 | O4-3 | The leader path: `leader_append_entries` (`LClientRequest` ×k), `Replicate`/heartbeat (`LSendAppendEntries`, E1 with K5), `update_matching` (`LHandleAppendResponse`, `LAdvanceCommitIndex`), `update_conflicting` (`LHandleAppendReject`); rows 9–16 | 5 days |
 | O4-4 | The follower path: `handle_append_entries` (`LFollowerAppendEntries`/`Heartbeat`/`StaleAppend`, `LRejectAppendEntries`; S3, S4, S6); rows 4, 25–27 | 5 days |
@@ -294,6 +294,17 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
 - 788 verified, 0 errors, 0 auto-chosen triggers, pinned and rolling; unit tests unchanged; diff-2 lint 0 (it now
   accepts `record_*` ghost calls and a trait declaration's named return).
 
+- **O4-2, last part: Pre-Vote (2026-10-07). O4-2 is complete.** Pre-Vote changes nothing in the view (S1), but its
+  reply carries the responder's vote, which the requester adopts when it is greater; the requester's `LStepDown` then
+  needs a received message that was sent. So `handle_pre_vote_req` records its reply as the spec's commit share at
+  0/0 (`LShareCommit`, `ghost_share`; E1: `prevote_resp_view`), and `handle_pre_vote_resp` records `LStepDown` when it
+  adopts a greater vote (`ghost_adopt_vote`, any role: a follower's term-0 vote may be replaced by another term-0
+  ballot, which the view does not see). A granted Pre-Vote leaves the view as it is, so `inv` holds at the election
+  it may start: pending row 1 is gone. The grant record now also says a vote was granted only above term 0, and K
+  row 32 bounds a vote naming this node by this node's own vote with the committed flag (the true property: only
+  this node makes and commits such votes), which is what shows that a strictly greater reply names another node.
+  790 verified, 0 errors, 0 auto-chosen triggers, pinned and rolling; unit tests unchanged; diff-2 lint 0.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -301,10 +312,11 @@ requires it. O4 ends with none.
 
 | Row | Site | Removed when |
 |---|---|---|
-| 1 | `Engine::handle_pre_vote_resp`, before `elect` | the Pre-Vote responses are coupled (O4-2) |
+| ~~1~~ | ~~`Engine::handle_pre_vote_resp`, before `elect`~~ | removed with Pre-Vote (O4-2) |
 | 2 | carrier `handle_tick_election`, before `engine.elect` | the carrier is instrumented (O4-7) |
 | 3 | carrier `handle_tick_election`, before `engine.pre_elect` | the carrier is instrumented (O4-7) |
 | 4 | carrier `handle_notification` (`VoteResponse`), before `engine.handle_vote_resp` | the carrier is instrumented (O4-7) |
+| 5 | carrier `handle_notification` (`PreVoteResponse`), before `engine.handle_pre_vote_resp` | the carrier is instrumented (O4-7) |
 
 ## 10. Host rows added in O4
 
@@ -312,7 +324,7 @@ requires it. O4 ends with none.
 |---|---|---|
 | K row 28 | a vote request leaves after the vote's IO, which completes after every earlier log IO (`RaftLogStorage`'s serialized write IO, `save_vote` persists before returning, `SendVote` runs after `SaveVote`) | `do_elect`: LFlush before LTimeout |
 | K row 29 | a vote request from the network is well formed: an uncommitted vote above term 0, from another node of the universe, its last log id well formed (index 0 exactly at term 0, the leader in the universe) | `handle_vote_req` |
-| K row 32 | a vote response is well formed: from another node of the universe, its vote's node in the universe, a vote naming this node at most this node's own | `handle_vote_resp` (trusted at the carrier's notification dispatch, boundary row 32) |
+| K row 32 | a vote or Pre-Vote reply is well formed: from another node of the universe, its vote's node in the universe, a vote naming this node at most this node's own vote (committed flag included) | `handle_vote_resp`, `handle_pre_vote_resp` (trusted at the carrier's notification dispatch, boundary row 32) |
 | boundary row 30 | the candidate's tally is a quorum of the voters (`grant_by`'s answer) | `establish_leader`; discharged by O4-Q (`VecProgress`'s quorum soundness, shared with the commit rule) |
 | boundary row 31 | the winner of an election holds a log (its membership came from one) | `establish_leader`; discharged by a `RaftState` invariant relating the membership's log id to the log ids |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |

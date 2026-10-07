@@ -43,6 +43,29 @@ O4 = {
          "            self.log_ids.keeps_leaders(old(self).log_ids), self.log_ids.new_range_at(old(self).log_ids.last_index_view(), new_log_ids.last as int, new_log_ids.committed_leader_id),\n", L_INV),
     ],
     ("openraft", "engine/engine_impl.rs"): [
+        # [O4-2] Pre-Vote: the reply is the commit share at 0/0; the requester adopts a higher vote (LStepDown)
+        ("    pub(crate) fn handle_pre_vote_req(&mut self, req: VoteRequest) -> VoteResponse\n        requires self.wf(), self.state.has_room(),\n    {\n        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }\n",
+         "    pub(crate) fn handle_pre_vote_req(&mut self, req: VoteRequest) -> (r: VoteResponse)\n        requires self.inv(), self.state.has_room(),\n"
+         f"        ensures self.inv(), self.state.has_room(), {CP}gstate::recorded(self.state.glog(), {CP}view::prevote_resp_view(self.state.universe(), r)),   // E1: the reply is recorded\n"
+         "    {\n        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }\n        let ghost pre = *self;   // [O4]\n", L_INV),
+        ("            crate::ports::openraft::shims::tracing::info!(\"reject pre-vote-request: leader lease has not yet expired\");\n            return VoteResponse::new(",
+         "            crate::ports::openraft::shims::tracing::info!(\"reject pre-vote-request: leader lease has not yet expired\");\n            self.ghost_share(Ghost(pre));   // [O4] the Pre-Vote reply: LShareCommit at 0/0\n            return VoteResponse::new(", L_REC),
+        ("            crate::ports::openraft::shims::tracing::info!(\"reject pre-vote-request: quorum-ack lease has not yet expired\");\n            return VoteResponse::new(",
+         "            crate::ports::openraft::shims::tracing::info!(\"reject pre-vote-request: quorum-ack lease has not yet expired\");\n            self.ghost_share(Ghost(pre));   // [O4] the Pre-Vote reply: LShareCommit at 0/0\n            return VoteResponse::new(", L_REC),
+        ("            return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);\n        }\n\n        // Whether this node *would* grant",
+         "            self.ghost_share(Ghost(pre));   // [O4] the Pre-Vote reply: LShareCommit at 0/0\n            return VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), false);\n        }\n\n        // Whether this node *would* grant", L_REC),
+        ("        let granted = req.vote.as_ref_vote() >= self.state.vote_ref().as_ref_vote();\n        VoteResponse::new(",
+         "        let granted = req.vote.as_ref_vote() >= self.state.vote_ref().as_ref_vote();\n        self.ghost_share(Ghost(pre));   // [O4] the Pre-Vote reply: LShareCommit at 0/0\n        VoteResponse::new(", L_REC),
+        ("    pub(crate) fn handle_pre_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse)\n        requires self.wf(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate\n           \n    {\n        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }\n",
+         "    pub(crate) fn handle_pre_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse)\n"
+         "        requires self.inv(), self.state.has_room(), self.state.vote.data.leader_id.term < u64::MAX,   // [K row] the term does not saturate\n"
+         "            self.vote_resp_ok(target, resp),   // [K row 32] a well-formed reply from another node\n"
+         "        ensures self.inv(),\n    {\n        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }\n        let ghost pre = *self;   // [O4]\n", L_INV),
+        ("            VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote).ok();\n        }\n    }\n",
+         "            VoteHandler::update_vote(&mut self.config, &mut self.state, &mut self.output, &mut self.leader, &mut self.candidate, &mut self.pre_candidate, &vote).ok();\n"
+         f"            proof {{ {G}lemma_ref_vote_order(resp.vote.leader_id, resp.vote.committed, pre.state.vote.data.leader_id, pre.state.vote.data.committed); }}   // [O4] a greater reply names another node (K row 32)\n"
+         f"            self.ghost_adopt_vote(Ghost(pre), Ghost(target), Ghost(resp), Ghost({CP}view::prevote_resp_view(pre.state.universe(), resp)));   // [O4] LStepDown on a higher vote, else nothing\n"
+         "        }\n    }\n", L_REC),
         # [O4-2] the vote response: LReceiveVoteGranted, or LStepDown on a higher vote
         ("    pub(crate) fn handle_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse)\n        requires self.wf(), self.state.has_room(),\n    {\n        proof { reveal(Engine::wf); reveal(Engine::leader_wf); reveal(Engine::candidate_wf); reveal(Engine::pre_candidate_wf); }\n",
          "    pub(crate) fn handle_vote_resp(&mut self, target: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, resp: VoteResponse)\n"
@@ -114,9 +137,6 @@ O4 = {
         ("        VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), res.is_ok())\n    }\n",
          "        self.ghost_vote_req(Ghost(pre), Ghost(req), res.is_ok());   // [O4] LStepDown + LGrantVote, or LRejectVote\n"
          "        VoteResponse::new(self.state.vote_ref(), self.state.last_log_id().cloned(), res.is_ok())\n    }\n", L_REC),
-        ("                crate::ports::openraft::shims::tracing::info!(\"a quorum would grant the vote; starting a real election\");\n                self.elect();\n",
-         "                crate::ports::openraft::shims::tracing::info!(\"a quorum would grant the vote; starting a real election\");\n"
-         + pending(1, "self.inv()", "                ") + "                self.elect();\n", L_PEND),
     ],
     ("openraft", "engine/command.rs"): [
         # E1: a state-machine command is not a message (the conversion's specification, deferred by O2)
@@ -207,6 +227,10 @@ O4 = {
     ("openraft-lift", "core/protocol.rs"): [
         ("            self.engine.pre_elect();\n", pending(3, "self.engine.inv()", "            ") + "            self.engine.pre_elect();\n", L_PEND),
         ("            self.engine.elect();\n", pending(2, "self.engine.inv()", "            ") + "            self.engine.elect();\n", L_PEND),
+        ("                        self.engine.handle_pre_vote_resp(target, resp);\n",
+         pending(5, "self.engine.inv()", "                        ")
+         + f"                        proof {{ {G}boundary_row(32, self.engine.vote_resp_ok(target, resp)); }}   // [O4, K row 32] the host hands in a well-formed reply\n"
+         + "                        self.engine.handle_pre_vote_resp(target, resp);\n", L_PEND),
         ("                        self.engine.handle_vote_resp(target, resp);\n",
          pending(4, "self.engine.inv()", "                        ")
          + f"                        proof {{ {G}boundary_row(32, self.engine.vote_resp_ok(target, resp)); }}   // [O4, K row 32] the host hands in a well-formed vote response\n"
@@ -216,7 +240,7 @@ O4 = {
 
 # Functions that record (they change the ghost state): no frame. Keyed by file, the function names.
 GS_SKIP = {
-    ("openraft", "engine/engine_impl.rs"): {"elect", "elect_by_leadership_transfer", "do_elect", "pre_elect", "handle_pre_vote_resp", "handle_vote_req", "handle_vote_resp", "establish_leader"},
+    ("openraft", "engine/engine_impl.rs"): {"elect", "elect_by_leadership_transfer", "do_elect", "pre_elect", "handle_pre_vote_resp", "handle_pre_vote_req", "handle_vote_req", "handle_vote_resp", "establish_leader"},
 }
 
 FN_HEAD = re.compile(r"^(\s*)(pub(\([^)]*\))?\s+)?(const\s+)?fn\s+(\w+)")

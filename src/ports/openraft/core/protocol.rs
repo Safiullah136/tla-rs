@@ -637,6 +637,8 @@ impl CoreProtocol
                 if self.engine.pre_candidate.is_some() {
                     let my_vote = match self.engine.pre_candidate_ref() { Some(x) => Some(x.vote_ref()), None => None };
                     if Self::does_vote_match("Pre-Candidate", &candidate_vote, my_vote, "PreVoteResponse") {
+                        proof { crate::ports::openraft::shims::verus_glue::o4_pending(5, self.engine.inv()); }   // [O4, pending row 5]
+                        proof { crate::ports::openraft::shims::verus_glue::boundary_row(32, self.engine.vote_resp_ok(target, resp)); }   // [O4, K row 32] the host hands in a well-formed reply
                         self.engine.handle_pre_vote_resp(target, resp);
                     }
                 }
