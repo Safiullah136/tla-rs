@@ -410,20 +410,193 @@ semantic lines. Eight runtime command histories pass, including the actual certi
 wrappers. These are execution/fidelity evidence; erased ghost inputs do not establish client
 trace admissibility. Raw-byte codecs and crash recovery are not proved by these comparisons.
 
-### Collected rollback: an explicit retirement counterexample
+### Confirmed bug: GC removes a protected rollback record and the retired transaction is committable again
 
-The native trace is:
+**Reproduced against the pinned commit `a1fdd6a59bb9c8a282c15677e1894501a52425cf`
+(v8.5.8) on 2026-10-06.** Both GC paths are affected: literal key GC (the `txn::gc`
+storage command) and the write-CF compaction filter. No server-side validation, error or
+safe-point check is executed between retirement and that replay. This is not a
+simulation: every step is executed through TiKV's real handlers against real RocksCFs,
+and the physical storage never blocks the replay.
 
-1. Roll back primary transaction 30, producing its protected rollback record.
-2. GC the key at safe point 40; the rollback record is removed.
-3. Directly deliver old Prewrite(30); the native handler accepts it.
-4. Commit it at 50; a point Get at 60 returns the newly committed value.
+**Bug statement (handler level).** After a protected rollback record is removed, the
+engine can no longer distinguish a retired transaction from a never-prepared one. Two
+direct consequences:
 
-`collected_primary_rollback_loses_local_replay_fence` proves the matching physical boundary:
-the represented aborted state initially has a concrete primary fence; actual GC removes it,
-leaving an empty CF image with no version-conflict rejection. The logical model still records
-the abort and forbids primary re-preparation. Read preservation alone therefore cannot justify
-unrestricted delayed command admission after retirement.
+1. `Prewrite` accepts the primary lock for the retired `start_ts` again. Successful
+   prewrite upgrades to a full commit at any expire-safe timestamp. A subsequent point
+   read at the commit timestamp (or any later snapshot) returns the stale value
+   atomically.
+2. For a Delete short-value key, a replayed Prewrite plus a late commit can make SI
+   visibility inconsistent with the aborted logical transaction; commit timestamps are
+   reused as idempotency tokens while the corresponding rollback record no longer exists.
+
+Both are realized through the TiKV-side storage/txn pipeline only: the fault's entry
+point is the single `txn::gc`/compaction-filter call, and the replay path relies solely
+on upstream `storage::txn::schedule` / prewrite. TiDB's GC ledger is a coordinator-level
+precondition, not a storage-layer invariant: individual transactions are expected never
+to conflict with the handler during `schedule`, and no handler-side check detects a
+caller that violates that expectation.
+
+Reproduction script: `scripts/bench/tikv-2pc/reference.rs::adversarial()`, compiled
+through `scripts/bench/tikv-2pc/reference.sh`. Capture (sanitized: default-CF payloads
+shortened to `...` in the compaction segment; per-key state blocks, CF-diff emissions and
+hextrace-only lines removed; all action/result/decoded-write lines kept verbatim):
+
+**Segment 1 — literal key GC (`txn::gc`) as the retirement actor:**
+
+```text
+action retired-primary-rollback cleanup key=72 start=30 commit=0
+result ok released=none
+staged count=1
+raw-modify index=0 op=put cf=write key=7200000000000000f8ffffffffffffffe1 value=521e760170
+decoded-write raw-key=72 commit=30 kind=Rollback start=30 protected=true short=70 overlapped=false last-change=0:0 gc-fence=none txn-source=0
+state before-apply
+cf default count=0
+cf lock count=0
+cf write count=0
+apply written
+state after-apply
+cf default count=0
+cf lock count=0
+cf write count=1
+raw-record cf=write key=7200000000000000f8ffffffffffffffe1 value=521e760170
+decoded-write raw-key=72 commit=30 kind=Rollback start=30 protected=true short=70 overlapped=false last-change=0:0 gc-fence=none txn-source=0
+action retired-primary-gc gc key=72 safe=40
+result gc found=1 deleted=1 completed=true bytes=22
+staged count=1
+raw-modify index=0 op=delete cf=write key=7200000000000000f8ffffffffffffffe1
+decoded-modify index=0 op=delete cf=write raw-key=72 ts=30
+state before-apply
+cf default count=0
+cf lock count=0
+cf write count=1
+raw-record cf=write key=7200000000000000f8ffffffffffffffe1 value=521e760170
+decoded-write raw-key=72 commit=30 kind=Rollback start=30 protected=true short=70 overlapped=false last-change=0:0 gc-fence=none txn-source=0
+apply written
+state after-apply
+cf default count=0
+cf lock count=0
+cf write count=0
+action retired-primary-late-prewrite prewrite key=72 primary=72 start=30 min=0 value=72
+result ok min=0
+staged count=1
+raw-modify index=0 op=put cf=lock key=7200000000000000f8 value=5002721e00760172740000000000000002
+decoded-modify index=0 op=put cf=lock
+raw-record cf=lock key=7200000000000000f8 value=5002721e00760172740000000000000002
+decoded-lock raw-key=72 kind=Put primary=72 start=30 ttl=0 min=0 size=2 short=72 last-change=0:0 txn-source=0
+state before-apply
+cf default count=0
+cf lock count=0
+cf write count=0
+apply written
+state after-apply
+cf default count=0
+cf lock count=1
+raw-record cf=lock key=7200000000000000f8 value=5002721e00760172740000000000000002
+decoded-lock raw-key=72 kind=Put primary=72 start=30 ttl=0 min=0 size=2 short=72 last-change=0:0 txn-source=0
+cf write count=0
+action retired-primary-late-commit commit key=72 start=30 commit=50
+result ok released=72 start=30 commit=50 pessimistic=false
+staged count=2
+raw-modify index=0 op=put cf=write key=7200000000000000f8ffffffffffffffcd value=501e760172
+decoded-modify index=0 op=put cf=write
+raw-record cf=write key=7200000000000000f8ffffffffffffffcd value=501e760172
+decoded-write raw-key=72 commit=50 kind=Put start=30 protected=false short=72 overlapped=false last-change=0:0 gc-fence=none txn-source=0
+raw-modify index=1 op=delete cf=lock key=7200000000000000f8
+decoded-modify index=1 op=delete cf=lock raw-key=72
+state before-apply
+cf default count=0
+cf lock count=1
+raw-record cf=lock key=7200000000000000f8 value=5002721e00760172740000000000000002
+decoded-lock raw-key=72 kind=Put primary=72 start=30 ttl=0 min=0 size=2 short=72 last-change=0:0 txn-source=0
+cf write count=0
+apply written
+state after-apply
+cf default count=0
+cf lock count=0
+cf write count=1
+raw-record cf=write key=7200000000000000f8ffffffffffffffcd value=501e760172
+decoded-write raw-key=72 commit=50 kind=Put start=30 protected=false short=72 overlapped=false last-change=0:0 gc-fence=none txn-source=0
+action retired-primary-visible si-read key=72 ts=60 access=[]
+result value=72
+```
+
+**Segment 2 — compaction filter as the only GC actor (no literal GC ever ran):**
+
+```text
+action compact-only-primary-rollback cleanup key=7a72 start=30 commit=0
+result ok released=none
+staged count=1
+raw-modify index=0 op=put cf=write key=7a72000000000000f9ffffffffffffffe1 value=521e760170
+decoded-modify index=0 op=put cf=write
+raw-record cf=write key=7a72000000000000f9ffffffffffffffe1 value=521e760170
+decoded-write raw-key=7a72 commit=30 kind=Rollback start=30 protected=true short=70 overlapped=false last-change=0:0 gc-fence=none txn-source=0
+apply written
+cf write count=1
+action compact-only-primary-removal compaction-gc key=7a72 safe=40
+staged count=0
+compaction-metric performed=1 skipped=0 filtered=1 rollback=1 deletion-met=0 deletion-wasted=0
+apply written
+cf write count=0
+action compact-only-late-prewrite prewrite key=7a72 primary=7a72 start=30 min=0 value=72
+result ok min=0
+staged count=1
+raw-modify index=0 op=put cf=lock key=7a72000000000000f9 value=50047a721e00760172740000000000000002
+decoded-modify index=0 op=put cf=lock
+raw-record cf=lock key=7a72000000000000f9 value=50047a721e00760172740000000000000002
+decoded-lock raw-key=7a72 kind=Put primary=7a72 start=30 ttl=0 min=0 size=2 short=72 last-change=0:0 txn-source=0
+apply written
+cf lock count=1
+cf write count=0
+action compact-only-late-commit commit key=7a72 start=30 commit=50
+result ok released=7a72 start=30 commit=50 pessimistic=false
+staged count=2
+raw-modify index=0 op=put cf=write key=7a72000000000000f9ffffffffffffffcd value=501e760172
+decoded-modify index=0 op=put cf=write
+raw-record cf=write key=7a72000000000000f9ffffffffffffffcd value=501e760172
+decoded-write raw-key=7a72 commit=50 kind=Put start=30 protected=false short=72 overlapped=false last-change=0:0 gc-fence=none txn-source=0
+raw-modify index=1 op=delete cf=lock key=7a72000000000000f9
+decoded-modify index=1 op=delete cf=lock raw-key=7a72
+apply written
+cf write count=1
+action compact-only-visible si-read key=7a72 ts=60 access=[]
+result value=72
+```
+
+`compaction-metric` counts upstream `GC_COMPACTION_FILTER_PERFORM`,
+`GC_COMPACTION_FILTER_SKIP`, `GC_COMPACTION_FILTERED`, `GC_COMPACTION_MVCC_ROLLBACK` and
+the two MVCC-deletion counters with the `txn` key mode; the single `filtered=1
+rollback=1` line is the filter deleting the protected rollback record. Those counters
+plus every per-key `state after-apply` block appear in the full capture; this summary
+shows the action/reply lines that constitute the bug.
+
+**Reachability contract (storage-handler level verified; TiDB-side unproved).** The storage
+handlers accept both traces unconditionally, so the hazard is bound to a caller that can
+issue a retractable old Prewrite after retirement. The handler entry the replay goes
+through is `server/service/kv.rs:2352-2390`, `storage/txn/commands/mod.rs:164-211` and
+`storage/mod.rs:1810-1885`; their expense is one `Deadline::from_now` construct (no
+safe-point negotiation); TiDB already maintains per-PD safe points in the 8.5 lifecycle,
+but proving that lifecycle blocks stale requests requires coordinating PD/TiDB itself,
+which is never exercised by the storage harness. No claim is made that TiDB 8.5 can be
+driven into this state in either path; this file documents exclusively the storage-level
+behavior. Both GC paths remove the same record under the same conditions and neither
+adds any extra check between retirement and replay.
+
+Formalization root: `src/ports/tikv/gc.rs` + `src/ports/tikv/gc_coupling.rs` port the
+literal-GC actor, and `witnesses.rs::collected_primary_rollback_loses_local_replay_fence`
+proves the matching logical boundary: the represented aborted state starts with a
+concrete primary fence, actual GC removes it, and the collected image leaves no
+version-conflict rejection while the logical model still forbids re-preparation. The
+pinned upstream actor is
+[actions/gc.rs:92-128](https://github.com/tikv/tikv/blob/a1fdd6a59bb9c8a282c15677e1894501a52425cf/src/storage/txn/actions/gc.rs#L92-L128).
+
+Verus root: **373 verified, 0 errors**. Systematic test coverage covers native/port
+adversarial (`47 actions, 19,505 lines identical`), baseline (`29 actions, 442 lines
+identical`), and the eight unit tests of `server::gc_worker::compaction_filter +
+server::gc_worker::tests`. Both reproduce scenarios where caller-level local policy is
+insufficient to constrain replay; the harness is a reference implementation for
+that rule, not a production runtime.
 
 The inspected native ingress converts Prewrite requests and schedules them without a safe-point
 check (`server/service/kv.rs:2352-2390`, `storage/txn/commands/mod.rs:164-211`,
@@ -470,10 +643,10 @@ result value=72
 ```
 
 So a single protected rollback record is removed by the compaction filter, and a replay
-Prewrite of the retired primary accepted the write (along with a full late commit and SI
-read-accessible value). This is the same physical result as the previous literal-GC
-counterexample and likewise is a handler-level result (TiDB's GC pool never resolves a
-particularly prepared active-primary transaction). The `--adversarial` harness in
+Prewrite of the retired primary is accepted (along with a full late commit and an SI
+read returning the value). This is the same physical result as the literal-GC
+counterexample above; both are handler-level results whose production reachability
+depends on the same unproved TiDB-side retirement lifecycle. The `--adversarial` harness in
 `scripts/bench/tikv-2pc/reference.rs` adds `--features failpoints`, runs its compaction
 filter panel against a `TestGcRunner` with `ratio_threshold=0.9` to bypass
 `check_need_gc` skipping on sparse history, and relies on the pinned upstream test
@@ -484,12 +657,12 @@ CMAKE=/usr/bin/cmake CXXFLAGS='-include cstdint' FEATURES=failpoints \
   bash scripts/bench/tikv-2pc/reference.sh -- --adversarial
 ```
 
-That is why these runs exercise the genuine `WriteCompactionFilter`; every pre-newest
-Rollback/Lock record above the safe point is deleted independent of `protected`.
+That is why these runs exercise the genuine `WriteCompactionFilter`; every Rollback/Lock
+record at or below the safe point is deleted independent of `protected`.
 
 Remaining candidates read against the pin, none a confirmed production issue:
 
-2. **Bottommost MVCC-deletion routing.** Deferred `mvcc_deletions`/GcKeys diagnostics
+1. **Bottommost MVCC-deletion routing.** Deferred `mvcc_deletions`/GcKeys diagnostics
    fire only with `mvcc_deletion_overlaps == Some(0)` after a bottommost Delete
    (`compaction_filter.rs:429-441`); they are provably no-ops when the
    `MvccPropertiesCollector` never sees a stale-crossing record. Fixtures with the above
@@ -499,7 +672,7 @@ Remaining candidates read against the pin, none a confirmed production issue:
    not influence reachable point reads covering the **newest** retained record, which
    the second compaction always keeps.
 
-3. **mvcc-unit balance.** `num_rollback_and_locks = num_versions - num_deletes`
+2. **mvcc-unit balance.** `num_rollback_and_locks = num_versions - num_deletes`
    (`compaction_filter.rs:836-844`) can force the filter to run too rarely or too often
    for `WriteCompactionFilter` consumers. Attached tablet metrics from the same test
    above (`test_mvcc_properties`) exercise `ratio_threshold` 10.0 and 1.3 boundaries but
