@@ -573,6 +573,29 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   one accepted component (`fae_seg`, `lemma_fae_seg`) and the components' specification (`comps_log`, `log_upto`,
   `comps_ok`); the induction over the components and the wiring into `append_entries` are next. 866 verified.
 
+- **O4-4, sixth part: the accept, and the wiring into `append_entries` (2026-10-07).** The accept is recorded as one
+  `LFollowerAppendEntries` per entry in the view, or one entry-less component when there is none
+  (`RaftState::ghost_accept_comps`, `lemma_comps_log`: the induction over the components). The spec's cut is the
+  code's first conflict (`acc_sc`), and `comps_ok` is read off the code's checks (`Engine::lemma_accept_comps`): the
+  prev matched, the entries before the conflict are present (`lemma_present`: below the commit they are this log's by
+  B row 37), the conflicting one is not (another leader at its index, so another spec term, above the commit). The
+  invariant after it is split in three lemmas (`lemma_acc_agree`, `lemma_acc_mono`, `lemma_acc_commit`; one body
+  hit the resource limit, not raised). `Engine::append_entries` now requires `inv` and K row 36 and ensures `inv`;
+  its two `?` are written out (T3) so the early returns record the refusals (`ghost_ae_low_vote`,
+  `ghost_ae_conflict`), and the accept follows `FollowingHandler::append_entries` (`ghost_ae_accept`).
+  `handle_append_entries` ensures `inv` (the reply is no message command); the carrier trusts `inv` at its call
+  (pending row 8) and states K row 36 as its contract. Two facts were missing and are added:
+  - `gate_log` gains "an unpurged log that holds anything, or has a commit, holds the initialization entry". The
+    request's initialization entry can conflict with this node's only when this node holds none (K2), and the spec
+    log above index 0 must then be empty, since the code truncates everything from index 0. The rest of the tier
+    kept verifying with the clause added (872 then).
+  - K row 36 gains "the entries do not go below the prev's leader" (the leader's log ascends; B row 26 orders the
+    entries among themselves only). `log_mono` needs it where the kept prefix meets the appended entries.
+
+  The follower handlers' contracts gain what the step needs: `ensure_log_consecutive` keeps `wf` on a refusal,
+  `do_append_entries` keeps the log ids' `wf`, `FollowingHandler::append_entries` keeps the log ids' `wf`, the io's
+  bound by the vote, and the config. The commit at the carrier (`update_committed`, part (d)) is next. 879 verified.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -587,6 +610,7 @@ requires it. O4 ends with none.
 | 5 | carrier `handle_notification` (`PreVoteResponse`), before `engine.handle_pre_vote_resp` | the carrier is instrumented (O4-7) |
 | 6 | carrier `handle_notification` (`ReplicationProgress`), before `update_progress` | the carrier is instrumented (O4-7) |
 | 7 | carrier `handle_local_io`, before `update_local_progress` | the carrier is instrumented (O4-7) |
+| 8 | carrier `handle_append_entries_request`, before `engine.handle_append_entries` | the carrier is instrumented (O4-7) |
 
 ## 10. Host rows added in O4
 
@@ -603,5 +627,7 @@ requires it. O4 ends with none.
 | K row 35 | a flushed log io of this leader names a log id of its log | carrier `handle_local_io`, `update_local_progress` |
 | trusted std spec | `binary_search_by_index` (std's `binary_search_by` on the keys' indices): on a strictly ascending list, `Ok` at the index found, `Err` at the insertion point | `shims/verus_glue.rs`; `LogIdList::{ref_at, truncate, purge}` |
 | boundary row 31 | the winner of an election holds a log (its membership came from one) | `establish_leader`; discharged by a `RaftState` invariant relating the membership's log id to the log ids |
+| K row 36 | an AppendEntries request from the network is well formed: a committed vote above term 0 of another node of the universe; its log ids well formed (index 0 exactly at term 0, the leader in the universe), at most the vote's leader; no membership entry (the static gate); the entries not below the prev's leader (the leader's log ascends). K2 (the roadmap's caller contract: exactly one node calls `initialize`): a request's index-0 id is this node's when this node holds one | `Engine::append_entries`, `handle_append_entries`, the carrier's `handle_append_entries_request` |
+| B row 37 | what a request says at or below this node's commit is this node's log (the committed prefix is in every later leader's log) | with K row 36 (`ids_agree_at`) |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |
 

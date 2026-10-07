@@ -80,6 +80,7 @@ impl FollowingHandler<'_>
             forall|i: int| 0 <= i < entries.len() && (#[trigger] entries[i]).log_id_spec().index < <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&state.io_state.apply_progress.accepted) ==> <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(entries[i].log_id_spec()), &state.io_state.apply_progress.accepted) matches Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal),
         ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.io_state.log_progress.accepted is Some,
             state.vote == old(state).vote, state.io_state.apply_progress == old(state).io_state.apply_progress,   // [O4-4]
+            state.log_ids.wf(), crate::ports::openraft::shims::verus_glue::io_vote_le(state.io_state.log_progress.accepted, IOId::of_vote_spec(state.vote.data)), *config == *old(config),   // [O4-4] the log ids' and the io's parts of the state's invariant
             (old(state).reader_ok() && old(state).log_ids.last_index_view() < u64::MAX) ==> (state.log_ids.purged == old(state).log_ids.purged
                 && (crate::ports::openraft::coupling::follow::first_conflict(*old(state), entries@, 0) == entries.len() ==> state.log_ids == old(state).log_ids)
                 && (crate::ports::openraft::coupling::follow::first_conflict(*old(state), entries@, 0) < entries.len() ==> crate::ports::openraft::coupling::follow::accepted_ids(old(state).log_ids, state.log_ids, entries@, crate::ports::openraft::coupling::follow::first_conflict(*old(state), entries@, 0)))),
@@ -104,6 +105,7 @@ impl FollowingHandler<'_>
         proof { assert(state.wf()) by { reveal(RaftState::wf); crate::ports::openraft::shims::verus_glue::lemma_ref_vote_refl(state.vote.data.leader_id, true); } }   // [O3] the accepted io is the leader's (the current committed vote)
 
         let l = entries.len();
+        proof { reveal(RaftState::wf); }   // [O4-4] the state's invariant, to the end
         let ghost es = entries@;   // [O4-4]
         let since = state.first_conflicting_index(&entries);
         proof { if old(state).reader_ok() { crate::ports::openraft::coupling::follow::lemma_first_conflict_eq(*old(state), es, since as int, 0); } }   // [O4-4] the state's log ids and commit are as they were
@@ -164,6 +166,7 @@ impl FollowingHandler<'_>
                 && p.index >= <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&(*state.membership_state.committed).log_id),
         },
         ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), r is Ok ==> (*state == *old(state) && *config == *old(config)),
+            r is Err ==> state.wf(),   // [O4-4]
             r is Ok ==> match prev_log_id { Some(p) => old(state).reader_ok() ==> (p.index < <Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::next_index_spec(&old(state).io_state.apply_progress.accepted) || old(state).log_ids.at_view(p.index as int) == Some(*p)), None => true },   // [O4-4] the prev matches
             r is Err ==> match prev_log_id {   // [O4-4] the prev conflicts; the log is cut at it
                 Some(p) => {
@@ -218,7 +221,7 @@ impl FollowingHandler<'_>
             forall|i: int| 0 <= i < entries.len() ==> <Option<LogIdOf> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some((#[trigger] entries[i]).log_id_spec()), &(*state.membership_state.effective).log_id) == Some(core::cmp::Ordering::Greater)
                 && <Option<u64> as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&Some(entries[i].log_id_spec().index), &<Option<LogIdOf> as crate::ports::openraft::log_id::LogIdOptionExt>::index_spec(&(*state.membership_state.effective).log_id)) == Some(core::cmp::Ordering::Greater),
         ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), state.io_state == old(state).io_state, state.vote == old(state).vote, *config == *old(config),
-            state.log_ids.purged == old(state).log_ids.purged,   // [O4-4]
+            state.log_ids.purged == old(state).log_ids.purged, state.log_ids.wf(),   // [O4-4]
             crate::ports::openraft::coupling::view::consecutive_after(old(state).log_ids, entries@.map_values(|e: <C as crate::ports::openraft::RaftTypeConfig>::Entry| e.log_id)) ==> crate::ports::openraft::coupling::view::extended_view(old(state).log_ids, state.log_ids, entries@.map_values(|e: <C as crate::ports::openraft::RaftTypeConfig>::Entry| e.log_id)),
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }

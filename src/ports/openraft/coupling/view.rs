@@ -668,6 +668,7 @@ impl RaftState {
         &&& forall|p: int| #![trigger self.gs.log_g@[p]] 0 <= p < self.gs.log_g@.len() ==> self.gs.log_g@[p].term >= 1
         &&& log_id_wf(self.universe(), self.log_ids.last_spec())
         &&& log_id_wf(self.universe(), self.log_ids.at_view(0))   // [O4-4] the initialization entry is at term 0
+        &&& (self.log_ids.purged is None && (self.log_ids.last_index_view() >= 1 || self.io_state.apply_progress.accepted is Some)) ==> self.log_ids.at_view(0) is Some   // [O4-4] an unpurged log that holds anything holds the initialization entry
     }
 
     /// The grant record names the vote's node (§2.3): a grant, or a campaign, sets the vote to its candidate.

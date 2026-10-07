@@ -59,6 +59,24 @@ is small: read the commit before the leader check, or drop a commit whose leader
   commit at least `min(leader_commit, payload end)` (raft-rs's rule, used by the membership argument, A9). Committing
   less is safe; the RaftOR copy is to be widened for payloads without a configuration change at O4-4
   (`coupling.md` §2.7).
+- **A conflicting initialization entry truncates the whole log (K2 is narrower than openraft's documentation).**
+  `FollowingHandler::append_entries` compares a request's index-0 id like any other; if this node holds another one
+  and has committed nothing, it truncates from index 0 and replaces the log with the request's entries. The view
+  leaves index 0 out, so the proof needs, at that point, a conflict the spec can see above index 0. The proof
+  excludes the case with K2 ("exactly one node calls `initialize`", `roadmap.md`), under which every index-0 id is
+  the same. openraft documents that calling `initialize` on several nodes with the same configuration is acceptable
+  (`raft/mod.rs`, `initialize`); with `leader_id_adv` those nodes' index-0 ids differ (`(0, node)`). Without K2:
+  - when the request carries entries above index 0, they conflict with this node's at index 1 (log matching holds
+    at index 0 as at any other index, since every prev check compares full log ids, so a node whose index-0 id
+    differs from the leader's holds none of the leader's log ids), and the step refines, though the proof cannot see
+    that locally;
+  - when the request carries the index-0 entry alone (a batch of one, the leader's search ending at no prev), this
+    node's entries above index 0 are dropped with nothing in the request that conflicts with them, and the step does
+    not refine.
+
+  Not a safety defect: by the same log-matching argument the dropped entries are in no log that shares the leader's
+  index-0 id, so none of them is committed (a committed entry is in every later leader's log). No witness has been
+  built. K2 stays the contract; lifting it needs the initialization entry in the view.
 - **The candidate's own vote arrives as a vote response from itself** (`raft_core.rs` `run_save_vote`). K row 32 first
   said "from another node"; the contract was wrong, not the code (O4-Q, `coupling.md` §10).
 
