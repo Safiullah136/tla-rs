@@ -1104,6 +1104,8 @@ verus! {
 use crate::protocol::Timely::combined::{cm_all, msg_at, propagate_chain, propagate_step, propagate_all as spec_propagate_all};
 use crate::protocol::Timely::exchange::lemma_zcount_slice;
 use crate::protocol::Timely::exchange_ext::{Ext, inner_part, lemma_zcount_inner_part};
+use crate::protocol::Timely::combined::{cri_po, cri_le};
+use crate::protocol::Timely::graph::{Edge, path, path_sum, is_path_sum, lemma_path_locs};
 use crate::ports::timely::progress::reachability::run_remaining;
 
 // -------------------------------------------------------------------------------------------
@@ -1650,6 +1652,119 @@ pub proof fn lemma_ext_of_root<T>(shape: Seq<(int, int)>)
             if l.node == 0 {
                 match l.port { Port::Target(p) => { assert(false); }, Port::Source(q) => { assert(false); } }
             }
+        }
+    }
+}
+
+/// [D7] Node 0 (the scope itself) has no internal connectivity in the tracker's tables
+/// (`build_tracker` gives each of its ports `PortConnectivity::default()`).
+pub open spec fn node0_rows_empty<T: Timestamp>(shape: Seq<(int, int)>, nodes: Nodes<T>) -> bool {
+    forall|p: int| 0 <= p < shape[0].0 ==> (#[trigger] nodes.spec_entries(0, p)).len() == 0
+}
+
+/// [D7] Whether index `i` is a target / a source of node 0.
+pub open spec fn n0_target(shape: Seq<(int, int)>, i: int) -> bool {
+    loc_of_index(shape, i).node == 0 && (loc_of_index(shape, i).port is Target)
+}
+
+pub open spec fn n0_source(shape: Seq<(int, int)>, i: int) -> bool {
+    loc_of_index(shape, i).node == 0 && (loc_of_index(shape, i).port is Source)
+}
+
+/// [D7] With node 0 blank, no summary leaves a node-0 target and none enters a node-0 source:
+/// the only summaries at node 0 are its internal ones, and edges run from sources to targets.
+proof fn lemma_node0_no_summary<T: Timestamp>(shape: Seq<(int, int)>, nodes: Nodes<T>, edges: Edges, i1: int, i2: int)
+    requires
+        shape_nonneg(shape), num_locations(shape) <= usize::MAX, shape.len() <= usize::MAX, node0_rows_empty::<T>(shape, nodes),
+        0 <= i1 < num_locations(shape), 0 <= i2 < num_locations(shape),
+        n0_target(shape, i1) || n0_source(shape, i2),
+    ensures (dataflow_of_parts::<T>(shape, nodes, edges).summary)(i1, i2) == Set::<T::Summary>::empty(),
+{
+    lemma_index_loc_inverse(shape, i1);
+    lemma_index_loc_inverse(shape, i2);
+    let l1 = loc_of_index(shape, i1);
+    let l2 = loc_of_index(shape, i2);
+    match l1.port {
+        Port::Target(p) => {
+            match l2.port {
+                Port::Source(o) => {
+                    if l1.node == l2.node {
+                        assert(l1.node == 0);
+                        assert((p as int) < shape[0].0);
+                        assert(nodes.spec_entries(0, p as int).len() == 0);
+                        assert(summaries_to(nodes.spec_entries(l1.node as int, p as int), o as int) == Set::<T::Summary>::empty());
+                    }
+                }
+                Port::Target(q) => {}
+            }
+        }
+        Port::Source(o) => {}
+    }
+}
+
+/// [D7] With node 0 blank, a path from a node-0 target is empty.
+proof fn lemma_no_path_from_n0_target<T: Timestamp>(shape: Seq<(int, int)>, nodes: Nodes<T>, edges: Edges, l1: int, l2: int, xs: Seq<Edge<T::Summary>>)
+    requires
+        shape_nonneg(shape), num_locations(shape) <= usize::MAX, shape.len() <= usize::MAX, node0_rows_empty::<T>(shape, nodes),
+        path(dataflow_of_parts::<T>(shape, nodes, edges), l1, l2, xs), n0_target(shape, l1),
+    ensures xs.len() == 0,
+    decreases xs.len(),
+{
+    let g = dataflow_of_parts::<T>(shape, nodes, edges);
+    if xs.len() > 0 {
+        let e = xs.last();
+        lemma_no_path_from_n0_target::<T>(shape, nodes, edges, l1, e.from, xs.drop_last());
+        assert(e.from == l1);
+        lemma_node0_no_summary::<T>(shape, nodes, edges, l1, e.to);
+        assert(g.summary(e.from, e.to).contains(e.lbl));
+        assert(false);
+    }
+}
+
+/// [D7] With node 0 blank, a path into a node-0 source is empty.
+proof fn lemma_no_path_into_n0_source<T: Timestamp>(shape: Seq<(int, int)>, nodes: Nodes<T>, edges: Edges, l1: int, l2: int, xs: Seq<Edge<T::Summary>>)
+    requires
+        shape_nonneg(shape), num_locations(shape) <= usize::MAX, shape.len() <= usize::MAX, node0_rows_empty::<T>(shape, nodes),
+        path(dataflow_of_parts::<T>(shape, nodes, edges), l1, l2, xs), n0_source(shape, l2),
+    ensures xs.len() == 0,
+{
+    let g = dataflow_of_parts::<T>(shape, nodes, edges);
+    if xs.len() > 0 {
+        let e = xs.last();
+        lemma_node0_no_summary::<T>(shape, nodes, edges, e.from, l2);
+        assert(g.summary(e.from, e.to).contains(e.lbl));
+        assert(false);
+    }
+}
+
+/// [D7] THE INSTANCE LEMMA: the scope's external classes are well formed for its graph when
+/// node 0 is blank (`exchange_ext::Ext::wf`, what `compose::certs_ok` asks): nothing leaves a
+/// scope output and nothing enters a scope input except along the empty path.
+pub proof fn lemma_ext_of_wf<T: Timestamp>(shape: Seq<(int, int)>, nodes: Nodes<T>, edges: Edges)
+    requires shape_nonneg(shape), num_locations(shape) <= usize::MAX, shape.len() <= usize::MAX, node0_rows_empty::<T>(shape, nodes),
+    ensures ext_of::<T>(shape).wf(cri_po(dataflow_of_parts::<T>(shape, nodes, edges))),
+{
+    let e = ext_of::<T>(shape);
+    let g = dataflow_of_parts::<T>(shape, nodes, edges);
+    let po = cri_po(g);
+    assert forall|t: (int, T)| #[trigger] (e.src)(t) implies !(e.tgt)(t) by {}
+    assert forall|s: (int, T), t: (int, T)| #[trigger] (e.tgt)(s) && #[trigger] po.le(s, t) implies (e.tgt)(t) by {
+        if s != t {
+            assert(cri_le(g, s, t));
+            let sm = choose|sm: T::Summary| #[trigger] is_path_sum(g, s.0, t.0, sm) && g.po.le(g.results_in(s.1, sm), t.1);
+            let xs = choose|xs: Seq<Edge<T::Summary>>| #[trigger] path(g, s.0, t.0, xs) && sm == path_sum(g, xs);
+            lemma_no_path_from_n0_target::<T>(shape, nodes, edges, s.0, t.0, xs);
+            assert(s.0 == t.0);
+        }
+    }
+    assert forall|s: (int, T), t: (int, T)| #[trigger] (e.src)(t) && #[trigger] po.le(s, t) implies (e.src)(s) by {
+        if s != t {
+            assert(cri_le(g, s, t));
+            let sm = choose|sm: T::Summary| #[trigger] is_path_sum(g, s.0, t.0, sm) && g.po.le(g.results_in(s.1, sm), t.1);
+            let xs = choose|xs: Seq<Edge<T::Summary>>| #[trigger] path(g, s.0, t.0, xs) && sm == path_sum(g, xs);
+            lemma_path_locs(g, s.0, t.0, xs);
+            lemma_no_path_into_n0_source::<T>(shape, nodes, edges, s.0, t.0, xs);
+            assert(s.0 == t.0);
         }
     }
 }

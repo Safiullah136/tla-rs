@@ -32,11 +32,11 @@ use crate::ports::timely::progress::ChangeBatch;
 use crate::ports::timely::alpha::{pconfig_of, dataflow_of, zmset_of, laws_hold, key_laws, lemma_key_laws_location, lemma_key_laws_pair,
     lemma_zmset_of_add, lemma_zmset_of_push, loc_index, lemma_loc_index_inverse};
 use crate::protocol::Timely::exchange_ext::inner_part;
-use crate::ports::timely::refine::{LAction, LView, local_step, local_run, lemma_local_run_extend, lemma_local_run_append, batch_msg, reloc_loc, ext_of, lemma_inner_part_id, lemma_ext_of_root, lemma_recs_msgs_sum_wf, lemma_inner_part_add, lemma_inner_part_single, lemma_inner_part_empty, lemma_ext_of_loc,
+use crate::ports::timely::refine::{LAction, LView, local_step, local_run, lemma_local_run_extend, lemma_local_run_append, batch_msg, reloc_loc, ext_of, lemma_inner_part_id, lemma_ext_of_root, lemma_recs_msgs_sum_wf, lemma_inner_part_add, lemma_inner_part_single, lemma_inner_part_empty, lemma_ext_of_loc, node0_rows_empty, lemma_ext_of_wf,
     pending_view, RecvRec, recs_sum, recs_msgs_sum, recv_actions, recv_views, lemma_recv_run, lemma_image_recs_sum, lemma_image_add_zmset,
     lemma_image_empty_zmset, lemma_image_single_zmset, lemma_cm_all_add, lemma_cm_all_empty, lemma_cm_all_wf, lemma_pconfig_entries_wf,
     lemma_pconfig_shape_ok, lemma_add_sub_round, lemma_zmset_of_empty, structural, lemma_add_empty_right, lemma_pending_view_wf, lemma_image_wf};
-use crate::protocol::Timely::combined::{cm_all, msg_at, propagate_all as spec_propagate_all};
+use crate::protocol::Timely::combined::{cm_all, msg_at, cri_po, propagate_all as spec_propagate_all};
 use crate::protocol::Timely::zmset::{ZMset, lemma_add_assoc, lemma_add_comm, lemma_add_empty, lemma_add_wf, lemma_from_counts_wf};
 use crate::protocol::Timely::image::{image, image_count};
 use crate::ports::timely::shims::ghost::clone_of;
@@ -49,7 +49,7 @@ use crate::ports::timely::refine::{pushed_view, pushes_since, lemma_msg_at_add, 
 use crate::protocol::Timely::propagate::{frontier_mset, frontier_changes};
 use crate::protocol::Timely::zmset::lemma_sub_wf;
 use crate::ports::timely::compose::init_view;
-use crate::ports::timely::alpha::{builder_dataflow, builder_shape, tables_of, stash_edges, lemma_builder_dataflow};
+use crate::ports::timely::alpha::{builder_dataflow, builder_shape, tables_of, stash_edges, lemma_builder_dataflow, conn_flat};
 use crate::ports::timely::acyclic::check_pre;
 use crate::ports::timely::progress::timestamp::Refines;
 
@@ -395,6 +395,10 @@ where
         &&& self.activations.bound() == self.children@.len()
         &&& forall|i: int| 0 <= i < self.temp_active@.len() ==> ((#[trigger] self.temp_active@[i]).0 as int) < self.children@.len()
         &&& forall|i: int| 0 <= i < self.maybe_shutdown@.len() ==> ((#[trigger] self.maybe_shutdown@[i]) as int) < self.children@.len()
+        // [D7] the locations are countable (G14) and node 0 has no internal connectivity
+        // (`build_tracker`): the scope's external classes are well formed (`lemma_scope_ext_wf`)
+        &&& num_locations(shape) <= usize::MAX && shape.len() <= usize::MAX
+        &&& node0_rows_empty::<TInner>(shape, self.pointstamp_tracker.spec_nodes())
     }
 
     /// [D3] The ghost log, its views and its segment ends, for contracts.
@@ -422,6 +426,17 @@ where
     /// [G1] The scope's graph passed the gated constructor's zero-cycle check.
     pub closed spec fn acyclic(&self) -> bool {
         self.pointstamp_tracker.spec_acyclic()
+    }
+
+    /// [D7] The scope's external classes are well formed for its graph (what
+    /// `compose::certs_ok` asks): node 0 is blank, so nothing leaves a scope output and nothing
+    /// enters a scope input except along the empty path.
+    pub proof fn lemma_scope_ext_wf(&self)
+        requires self.wf(),
+        ensures self.ext().wf(cri_po(self.dataflow())),
+    {
+        let tr = self.pointstamp_tracker;
+        lemma_ext_of_wf::<TInner>(tr.shape(), tr.spec_nodes(), tr.spec_edges());
     }
 
     /// [G1] The model's `no_zero_cycle` for the scope's graph: the gate's check (no proper cycle
@@ -1923,6 +1938,8 @@ fn build_tracker<T: Timestamp>(
         builder_shape(r.2@) == children_shape(old(children)@),
         r.2@.nodes@[0]@.len() == outputs,
         forall|p: int| 0 <= p < outputs ==> (#[trigger] r.2@.nodes@[0]@[p]).spec_entries().len() == 0,
+        // [D7] the same in the tracker's tables: node 0 is blank
+        node0_rows_empty::<T>(r.0.shape(), r.0.spec_nodes()),
         forall|n: int| 1 <= n < old(children)@.len() ==> #[trigger] r.2@.nodes@[n] == old(children)@[n].internal_summary,
         forall|n: int, o: int| 0 <= n < old(children)@.len() && 0 <= o < old(children)@[n].outputs
             ==> (#[trigger] r.2@.edges@[n]@[o])@ == stash_edges(edge_stash@, n, o),
@@ -2057,6 +2074,13 @@ fn build_tracker<T: Timestamp>(
             } else {
                 assert(c1[n].summary_taken(old(children)@[n]));
             }
+        }
+    }
+    proof {
+        // [D7] node 0's rows are the builder's, flattened: empty
+        assert forall|p: int| 0 <= p < tracker.shape()[0].0 implies (#[trigger] tracker.spec_nodes().spec_entries(0, p)).len() == 0 by {
+            assert(b.nodes@[0]@[p].spec_entries().len() == 0);
+            assert(tracker.spec_nodes().spec_entries(0, p) == conn_flat(b.nodes@[0]@[p].spec_entries()));
         }
     }
     (tracker, scope_summary, Ghost(b))

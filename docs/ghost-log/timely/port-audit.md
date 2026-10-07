@@ -1033,6 +1033,53 @@ generalised (next). `compose.rs` meanwhile instantiates the flat case: `local_ru
 No executable line changed (one local copy of `self.inputs` for the ghost branch). refine 88,
 compose 38, subgraph 50 items.
 
+### 4.9 D7 step 1, the composition over the nested model (2026-10-07)
+
+`compose.rs` now states the D4 composition over the nested model, so the worker logs of §4.8 meet the
+spec half's theorem. The inputs gain the scope's external classes (`Comp.e`, `Subgraph::ext`) and a
+third global event, `Deliver { p, x }` (the parent's record put on `p`'s scope input, the spec's
+`next_deliver`). The replayed view `glob_at` adds a received message's inner part and an accepted
+`d` whole; `pool_at` adds a delivered record. The hypotheses:
+
+- `certs_ok`: `local_run` over `e`; `e.wf(cri_po(g))`; no initial capability at an external
+  pointstamp.
+- `legal_performop` (G5) gains the scope guards of `next_performop_ext`: nothing minted at a scope
+  input, nothing dropped at a scope output.
+- `sched_ok`: an `Accept { d }` meets `accept_ok` (the guards and the environment premise of
+  `next_accept`, stated against the replayed configuration); a `RecvCap` takes nothing at a scope
+  output; a `Deliver` meets `deliver_ok` (at a scope input, dominated by every worker's view).
+
+`theorem_compose` derives `c_behavior_ext(g, e, ·)`, and `theorem_compose_safety` derives
+`safe_combined_ext` (every record not at a scope output) through `theorem_combined_safe_ext`.
+`theorem_frontier_output` takes the record off the scope outputs. The D4 statement is the corollary
+`theorem_compose_safety_flat` (`e == no_ext`, a root scope). Two new step lemmas cover `Accept` and
+`Deliver`. The `RecvUpd` step no longer needs the canonical-message argument of §4.8, since the
+nested model applies the inner part itself. compose: 42 items.
+
+**The instance lemma.** `refine::lemma_ext_of_wf` proves `Ext::wf` for `ext_of(shape)` over
+`dataflow_of_parts(shape, nodes, edges)` when node 0's rows in the tracker's tables are empty
+(`node0_rows_empty`). With node 0 blank, no summary leaves a node-0 target and none enters a node-0
+source (`lemma_node0_no_summary`), so every path from a scope output and every path into a scope
+input is empty (`lemma_no_path_from_n0_target`, `lemma_no_path_into_n0_source`). `build_tracker`
+now ensures `node0_rows_empty` for the tracker it builds, from the builder's empty node-0
+connectivity and `tables_of`. `Subgraph::wf` carries it, with the location-count bound of G14, and
+`Subgraph::lemma_scope_ext_wf` hands `certs_ok` the clause. `assemble` stays the trusted
+constructor (G13); the new wf clause is what `build_tracker` verifies for the tracker it hands
+over, as with G1's flag. refine +5 items, subgraph 51.
+
+**What is still a hypothesis** (roadmap §3.2, G16 and G17):
+
+- The environment premises (`accept_ok`'s domination clause, `deliver_ok`): step 3 discharges them
+  from the parent's safety at the scope's input.
+- `accept_ok`'s guards: `d` lies at child 0's sources (a port fact: `accept_frontier` updates only
+  `Source(0, i)`, not yet carried by the certificate), the view only advances and stays
+  non-negative (the parent's frontier is a frontier).
+- The scope guards on `PerformOp` / `RecvCap` and the empty initial capabilities at child 0: how the
+  scope is wired (inner operators' ports are not node 0's, a harvest drops at the input and mints at
+  the edges' targets, child 0 is `PerOperatorState::empty`). They sit beside G5 and G15.
+
+No executable line changed.
+
 ## 5. Compile status (D1 acceptance)
 
 - `verus --crate-type=dylib src/lib.rs --no-verify` (pinned 0.2026.08.02): compiles, 0 errors, 0

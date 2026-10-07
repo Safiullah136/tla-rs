@@ -11,11 +11,20 @@
 //! events is built from the workers' views at their positions in the schedule (`temp`, `prop`),
 //! from the logs' send/receive entries (the FIFO queues), and from a replay of the capability side
 //! (`caps`, the data pool, `glob`), which the code does not track (the dormant parts of the view).
+//!
+//! [D7] The composition is stated over the nested model (`combined_ext.rs`) with the scope's two
+//! classes of external pointstamps `e` (`Subgraph::ext`): a received message enters the replayed
+//! view in its inner part, an `Accept` (the parent's frontier) enters it whole, and the parent's
+//! records enter the pool by a host event `Deliver`. The environment premises of the two parent
+//! actions and the scope guards of `PerformOp` / `RecvCap` are clauses of `sched_ok`. The flat
+//! theorem of D4 is the instance with no external pointstamps (`theorem_compose_safety_flat`).
 
 use vstd::prelude::*;
 use crate::ports::timely::progress::timestamp::Timestamp;
-use crate::ports::timely::refine::{LAction, LView, local_run, local_step, lemma_inner_part_id};
-use crate::protocol::Timely::combined_ext::no_ext;
+use crate::ports::timely::refine::{LAction, LView, local_run, local_step};
+use crate::protocol::Timely::combined_ext::*;
+use crate::protocol::Timely::exchange_ext::{Ext, inner_part, pos_below, init_config_ext, next_performop_ext, next_recvcap_ext, next_recvupd_ext, next_deliver, next_accept};
+use crate::protocol::Timely::exchange::gii_at;
 use crate::ports::timely::alpha::init_pconfig;
 use crate::protocol::Timely::zmset::*;
 use crate::protocol::Timely::exchange::{EConfig, drop_seq, lemma_drop_seq_push, timestamps, records, next_performop, next_recvcap, next_sendupd, next_recvupd, restrict, lemma_zcount_restrict, lemma_zcount_timestamps, lemma_zcount_slice, lemma_zcount_records};
@@ -34,11 +43,14 @@ verus! {
 // -------------------------------------------------------------------------------------------
 
 /// A global event: the next local action of worker `p`, or the arrival at `p` of a data message
-/// carrying the capability `x` (the spec's `RecvCap`; the host's event, not the progress core's).
+/// carrying the capability `x` (the spec's `RecvCap`; the host's event, not the progress core's),
+/// or [D7] the parent's record `x` put on `p`'s scope input (the spec's `Deliver`; the parent's
+/// event).
 #[verifier::reject_recursive_types(T)]
 pub enum GEvent<T> {
     Local { p: int },
     RecvCap { p: int, x: (int, T) },
+    Deliver { p: int, x: (int, T) },
 }
 
 /// The decomposition of a `PerformOp` the operator contract supplies (G5): the capabilities
@@ -50,11 +62,13 @@ pub struct Decomp<T> {
     pub mint_self: ZMset<(int, T)>,
 }
 
-/// The composition's inputs: the dataflow, the worker count, each worker's views and log, the
-/// initial capabilities, the schedule, and the decompositions (indexed by schedule position).
+/// The composition's inputs: the dataflow, [D7] the scope's external pointstamps, the worker
+/// count, each worker's views and log, the initial capabilities, the schedule, and the
+/// decompositions (indexed by schedule position).
 #[verifier::reject_recursive_types(T)]
 pub struct Comp<T: Timestamp> {
     pub g: Dataflow<T, T::Summary>,
+    pub e: Ext<(int, T)>,
     pub n: int,
     pub views: Seq<Seq<LView<T>>>,
     pub logs: Seq<Seq<LAction<T>>>,
@@ -131,7 +145,8 @@ pub open spec fn records0<T: Timestamp>(c: Comp<T>) -> ZMset<(int, T)> {
 }
 
 /// Worker `p`'s view of the records after `k` events (the spec's `glob`): the initial records plus
-/// every message received. Replayed, since the progress core keeps it only as `pts`.
+/// every message received (its inner part) and [D7] every frontier change accepted. Replayed, since
+/// the progress core keeps it only as `pts`.
 pub open spec fn glob_at<T: Timestamp>(c: Comp<T>, k: int, p: int) -> ZMset<(int, T)>
     decreases k,
 {
@@ -140,7 +155,11 @@ pub open spec fn glob_at<T: Timestamp>(c: Comp<T>, k: int, p: int) -> ZMset<(int
     } else {
         let prev = glob_at(c, k - 1, p);
         if is_local(c.sched[k - 1], p) {
-            match action_at(c, p, k - 1) { LAction::RecvUpd { from, seq, msg } => prev.add(msg), _ => prev }
+            match action_at(c, p, k - 1) {
+                LAction::RecvUpd { from, seq, msg } => prev.add(inner_part(c.e, msg)),
+                LAction::Accept { d } => prev.add(d),
+                _ => prev,
+            }
         } else {
             prev
         }
@@ -163,6 +182,7 @@ pub open spec fn caps_at<T: Timestamp>(c: Comp<T>, k: int, p: int) -> ZMset<(int
                 }
             } else { prev },
             GEvent::RecvCap { p: p2, x } => if p2 == p { prev.add(ZMset::<(int, T)>::single(x, 1)) } else { prev },
+            GEvent::Deliver { p: p2, x } => prev,
         }
     }
 }
@@ -181,6 +201,7 @@ pub open spec fn pool_at<T: Timestamp>(c: Comp<T>, k: int) -> ZMset<(int, (int, 
                 _ => prev,
             },
             GEvent::RecvCap { p, x } => prev.sub(ZMset::<(int, (int, T))>::single((p, x), 1)),
+            GEvent::Deliver { p, x } => prev.add(ZMset::<(int, (int, T))>::single((p, x), 1)),
         }
     }
 }
@@ -219,15 +240,19 @@ pub open spec fn init_view<T: Timestamp>(g: Dataflow<T, T::Summary>, m: ZMset<(i
 
 /// The per-worker certificates: each worker's views run along its log (`Subgraph::logs`), from
 /// the initial view (G15: every worker injects the sum of all workers' initial capabilities, its
-/// own being `caps0[p]`), and its first action is `initialize`'s Propagate.
+/// own being `caps0[p]`), and its first action is `initialize`'s Propagate. [D7] The external
+/// classes are well formed (`Ext::wf`; on the instance from node 0's empty connectivity,
+/// `refine::lemma_ext_of_wf`) and no initial capability is at an external pointstamp.
 pub open spec fn certs_ok<T: Timestamp>(c: Comp<T>) -> bool {
     &&& c.n > 0
     &&& c.views.len() == c.n && c.logs.len() == c.n && c.caps0.len() == c.n
     &&& c.g.wf() && c.g.no_zero_cycle()
-    &&& forall|p: int| 0 <= p < c.n ==> local_run(c.g, no_ext::<T>(), c.views[p], #[trigger] c.logs[p])
+    &&& c.e.wf(cri_po(c.g))
+    &&& forall|p: int| 0 <= p < c.n ==> local_run(c.g, c.e, c.views[p], #[trigger] c.logs[p])
     &&& forall|p: int| 0 <= p < c.n ==> (#[trigger] c.logs[p]).len() >= 1 && c.logs[p][0] == LAction::<T>::Propagate
     &&& forall|p: int| 0 <= p < c.n ==> (#[trigger] c.views[p])[0] == init_view(c.g, records0(c))
     &&& forall|p: int| 0 <= p < c.n ==> (#[trigger] c.caps0[p]).nonneg()
+    &&& forall|p: int, t: (int, T)| 0 <= p < c.n && c.e.is_ext(t) ==> #[trigger] c.caps0[p].zcount(t) == 0
 }
 
 /// G2, the transport: what `q` received from `p` is a prefix of what `p` sent (in order, nothing
@@ -239,7 +264,8 @@ pub open spec fn fifo<T: Timestamp>(c: Comp<T>) -> bool {
 /// G5, the operator contract, at event `k` (a `PerformOp` of `p` with change `delta`): the
 /// decomposition is non-negative, names workers as receivers, drops only held capabilities, mints
 /// for itself at or above a held capability and into messages strictly above one, and sums to the
-/// change recorded.
+/// change recorded. [D7] The scope's guards: nothing minted at a scope input (records enter there
+/// only by `Deliver`), nothing dropped at a scope output (the parent consumes those).
 pub open spec fn legal_performop<T: Timestamp>(c: Comp<T>, k: int, p: int, delta: ZMset<(int, T)>) -> bool {
     let d = (c.decomp)(k);
     let po = cri_po(c.g);
@@ -250,11 +276,39 @@ pub open spec fn legal_performop<T: Timestamp>(c: Comp<T>, k: int, p: int, delta
     &&& minting_self(po, caps, d.mint_self)
     &&& forall|x: (int, (int, T))| #[trigger] d.mint_msg.zcount(x) > 0 ==> minting_at(po, caps, x.1)
     &&& delta == timestamps(d.mint_msg, c.n).add(d.mint_self).sub(d.neg)
+    &&& forall|t: (int, T)| #[trigger] d.mint_self.zcount(t) != 0 ==> !c.e.is_src(t)
+    &&& forall|x: (int, (int, T))| #[trigger] d.mint_msg.zcount(x) != 0 ==> !c.e.is_src(x.1)
+    &&& forall|t: (int, T)| #[trigger] d.neg.zcount(t) != 0 ==> !c.e.is_tgt(t)
+}
+
+/// [D7] The parent's frontier change `d` accepted by worker `q` at event `k` (the spec's
+/// `next_accept`): only at scope inputs, the view only advances and stays non-negative, and the
+/// environment premise, that the new view dominates every input record `q` has not yet seen
+/// consumed. Hypotheses at this step; the parent's own safety discharges them (roadmap §3.3.1
+/// step 3).
+pub open spec fn accept_ok<T: Timestamp>(c: Comp<T>, k: int, q: int, d: ZMset<(int, T)>) -> bool {
+    let po = cri_po(c.g);
+    let x0 = cconfig_at(c, k).exch;
+    let v = glob_at(c, k, q);
+    &&& forall|x: (int, T)| #[trigger] d.zcount(x) != 0 ==> c.e.is_src(x)
+    &&& forall|x: (int, T)| #[trigger] d.zcount(x) > 0 ==> pos_below(po, v, x)
+    &&& forall|x: (int, T)| #[trigger] d.zcount(x) != 0 ==> v.zcount(x) + d.zcount(x) >= 0
+    &&& forall|t: (int, T)| #[trigger] c.e.is_src(t) && records(x0).zcount(t) - gii_at(x0, q).zcount(t) > 0 ==> pos_below(po, v.add(d), t)
+}
+
+/// [D7] The parent's record `x` delivered to worker `p` at event `k` (the spec's `next_deliver`):
+/// at a scope input, and dominated by every worker's view (the parent's `safe_combined` at the
+/// scope's input, through `to_inner`).
+pub open spec fn deliver_ok<T: Timestamp>(c: Comp<T>, k: int, p: int, x: (int, T)) -> bool {
+    &&& 0 <= p < c.n
+    &&& c.e.is_src(x)
+    &&& forall|q: int| 0 <= q < c.n ==> pos_below(cri_po(c.g), #[trigger] glob_at(c, k, q), x)
 }
 
 /// The schedule: every event names a worker; a local event has an action left to perform; a
 /// receive happens after the message was sent (causality); a `PerformOp` is legal (G5); a data
-/// message consumed is in the pool (it was produced and not consumed before).
+/// message consumed is in the pool (it was produced and not consumed before) and [D7] not at a
+/// scope output; an accepted frontier and a delivered record meet the environment premises.
 pub open spec fn sched_ok<T: Timestamp>(c: Comp<T>) -> bool {
     forall|k: int| 0 <= k < c.sched.len() ==> match #[trigger] c.sched[k] {
         GEvent::Local { p } => {
@@ -263,12 +317,12 @@ pub open spec fn sched_ok<T: Timestamp>(c: Comp<T>) -> bool {
             &&& match action_at(c, p, k) {
                 LAction::RecvUpd { from, seq, msg } => 0 <= from < c.n && recvs(prefix(c, p, k), from).len() < sends(prefix(c, from, k)).len(),
                 LAction::PerformOp { child, delta } => legal_performop(c, k, p, delta),
-                // [D7] the flat composition: no scope inputs, so no frontier accepted
-                LAction::Accept { d } => false,
+                LAction::Accept { d } => accept_ok(c, k, p, d),
                 _ => true,
             }
         }
-        GEvent::RecvCap { p, x } => 0 <= p < c.n && pool_at(c, k).zcount((p, x)) > 0,
+        GEvent::RecvCap { p, x } => 0 <= p < c.n && pool_at(c, k).zcount((p, x)) > 0 && !c.e.is_tgt(x),
+        GEvent::Deliver { p, x } => deliver_ok(c, k, p, x),
     }
 }
 
@@ -385,7 +439,7 @@ pub proof fn lemma_counts<T: Timestamp>(c: Comp<T>, k: int)
 pub proof fn lemma_view_step<T: Timestamp>(c: Comp<T>, p: int, k: int)
     requires certs_ok(c), sched_ok(c), 0 <= p < c.n, 0 <= k < c.sched.len(),
     ensures
-        is_local(c.sched[k], p) ==> local_step(c.g, no_ext::<T>(), view(c, p, k), action_at(c, p, k), view(c, p, k + 1)),
+        is_local(c.sched[k], p) ==> local_step(c.g, c.e, view(c, p, k), action_at(c, p, k), view(c, p, k + 1)),
         !is_local(c.sched[k], p) ==> view(c, p, k + 1) == view(c, p, k),
 {
     lemma_pos_bounds(c, p, k);
@@ -429,7 +483,7 @@ pub proof fn lemma_sends_wf<T: Timestamp>(c: Comp<T>, p: int, j: int)
         let s1 = sends(c.logs[p].take(j));
         match a {
             LAction::SendUpd { msg } => {
-                assert(local_step(c.g, no_ext::<T>(), c.views[p][j - 1], c.logs[p][j - 1], c.views[p][j]));
+                assert(local_step(c.g, c.e, c.views[p][j - 1], c.logs[p][j - 1], c.views[p][j]));
                 assert(msg == c.views[p][j - 1].temp);
                 lemma_temp_wf(c, p, j - 1);
                 assert(s1 == s0.push(msg));
@@ -474,33 +528,54 @@ proof fn lemma_records0<T: Timestamp>(c: Comp<T>, t: (int, T))
     lemma_sum_int_congr(f1, f2, c.n);
 }
 
-/// The behavior starts in the spec's initial configuration.
+/// [D7] The initial records are zero at the external pointstamps (no initial capability is there).
+proof fn lemma_records0_ext<T: Timestamp>(c: Comp<T>, t: (int, T))
+    requires certs_ok(c), c.e.is_ext(t),
+    ensures records0(c).zcount(t) == 0,
+{
+    let f0 = |q: int| c.caps0[q];
+    lemma_zcount_sum_range(f0, c.n, t);
+    let f2 = |i: int| f0(i).zcount(t);
+    let z = |i: int| 0int;
+    assert forall|i: int| 0 <= i < c.n implies #[trigger] f2(i) == z(i) by {}
+    lemma_sum_int_congr(f2, z, c.n);
+    lemma_sum_int_zero(c.n);
+}
+
+/// The behavior starts in the spec's initial configuration ([D7] the nested one).
 pub proof fn lemma_init<T: Timestamp>(c: Comp<T>)
     requires certs_ok(c),
-    ensures c_init(c.g, cconfig_at(c, 0)),
+    ensures c_init_ext(c.g, c.e, cconfig_at(c, 0)),
 {
     let g = c.g;
     let cc = cconfig_at(c, 0);
-    let e = cc.exch;
+    let x0 = cc.exch;
     let m = records0(c);
     // shapes
-    assert(e.shape_ok());
+    assert(x0.shape_ok());
     assert forall|p: int| 0 <= p < c.n implies #[trigger] cc.prop[p].shape_ok(g) by {}
     assert(cc.shape_ok(g));
-    // nobody initialized
     // the exchange's initial configuration
-    assert forall|p: int, t: (int, T)| 0 <= p < c.n implies #[trigger] e.temp[p].zcount(t) == 0 by {
+    assert forall|p: int, t: (int, T)| 0 <= p < c.n implies #[trigger] x0.temp[p].zcount(t) == 0 by {
         lemma_zcount_empty::<(int, T)>(t);
     }
-    assert forall|p: int, q: int| 0 <= p < c.n && 0 <= q < c.n implies #[trigger] e.msg[p][q].len() == 0 by {
+    assert forall|p: int, q: int| 0 <= p < c.n && 0 <= q < c.n implies #[trigger] x0.msg[p][q].len() == 0 by {
         assert(prefix(c, p, 0) =~= Seq::<LAction<T>>::empty());
         assert(prefix(c, q, 0) =~= Seq::<LAction<T>>::empty());
     }
-    assert forall|p: int, t: (int, T)| 0 <= p < c.n implies #[trigger] e.glob[p].zcount(t) == records(e).zcount(t) by {
+    assert forall|p: int, t: (int, T)| 0 <= p < c.n implies #[trigger] x0.caps[p].zcount(t) >= 0 by {}
+    assert forall|p: int, t: (int, T)| 0 <= p < c.n && c.e.is_ext(t) implies #[trigger] x0.caps[p].zcount(t) == 0 by {}
+    assert forall|p: int, t: (int, T)| 0 <= p < c.n && c.e.is_inner(t) implies #[trigger] x0.glob[p].zcount(t) == records(x0).zcount(t) by {
         lemma_records0(c, t);
     }
-    assert forall|x: (int, (int, T))| #[trigger] e.data_msg.zcount(x) == 0 by { lemma_zcount_empty::<(int, (int, T))>(x); }
-    assert(e_init_config(e));
+    assert forall|p: int, t: (int, T)| 0 <= p < c.n && c.e.is_src(t) implies #[trigger] x0.glob[p].zcount(t) >= 0 by {
+        lemma_records0_ext(c, t);
+    }
+    assert forall|p: int, t: (int, T)| 0 <= p < c.n && c.e.is_tgt(t) implies #[trigger] x0.glob[p].zcount(t) == 0 by {
+        lemma_records0_ext(c, t);
+    }
+    assert forall|x: (int, (int, T))| #[trigger] x0.data_msg.zcount(x) == 0 by { lemma_zcount_empty::<(int, (int, T))>(x); }
+    assert(init_config_ext(c.e, x0));
     // each worker's propagation starts fresh with the records applied
     assert forall|p: int| 0 <= p < c.n implies p_init_config(g, #[trigger] cc.prop[p]) by {
         let pc = cc.prop[p];
@@ -521,7 +596,7 @@ pub proof fn lemma_init<T: Timestamp>(c: Comp<T>)
     }
     // the pointstamps are the view of the records
     assert forall|p: int, loc: int, t: T| 0 <= p < c.n && 0 <= loc < g.nl implies
-        #[trigger] cc.prop[p].pts[loc].zcount(t) == e.glob[p].zcount((loc, t)) by {
+        #[trigger] cc.prop[p].pts[loc].zcount(t) == x0.glob[p].zcount((loc, t)) by {
         let pc = cc.prop[p];
         assert(pc.pts[loc] == ZMset::<T>::empty().add(msg_at(m, loc)));
         lemma_zcount_add(ZMset::<T>::empty(), msg_at(m, loc), t);
@@ -605,6 +680,7 @@ pub proof fn lemma_queues_same<T: Timestamp>(c: Comp<T>, k: int)
         match c.sched[k] {
             GEvent::Local { p } => match action_at(c, p, k) { LAction::SendUpd { msg } => false, LAction::RecvUpd { from, seq, msg } => false, _ => true },
             GEvent::RecvCap { p, x } => true,
+            GEvent::Deliver { p, x } => true,
         },
     ensures cconfig_at(c, k + 1).exch.msg == cconfig_at(c, k).exch.msg,
 {
@@ -637,7 +713,7 @@ proof fn lemma_justified_empty<T>(po: PO<T>, caps: ZMset<T>)
 proof fn lemma_step_performop<T: Timestamp>(c: Comp<T>, k: int, p: int, child: int, delta: ZMset<(int, T)>)
     requires certs_ok(c), sched_ok(c), 0 <= k < c.sched.len(),
         c.sched[k] == (GEvent::<T>::Local { p }), action_at(c, p, k) == (LAction::<T>::PerformOp { child, delta }),
-    ensures ({ let d = (c.decomp)(k); c_next_performop(c.g, cconfig_at(c, k), cconfig_at(c, k + 1), p, d.neg, d.mint_msg, d.mint_self) }),
+    ensures ({ let d = (c.decomp)(k); c_next_performop_ext(c.g, c.e, cconfig_at(c, k), cconfig_at(c, k + 1), p, d.neg, d.mint_msg, d.mint_self) }),
 {
     let g = c.g;
     let d = (c.decomp)(k);
@@ -670,6 +746,7 @@ proof fn lemma_step_performop<T: Timestamp>(c: Comp<T>, k: int, p: int, child: i
         ..e0
     }));
     assert(next_performop(cri_po(g), e0, e1, p, d.neg, d.mint_msg, d.mint_self));
+    assert(next_performop_ext(cri_po(g), c.e, e0, e1, p, d.neg, d.mint_msg, d.mint_self));
     assert(c1.prop =~= c0.prop);
     assert(c1.init =~= c0.init);
 }
@@ -742,7 +819,7 @@ proof fn lemma_drop_seq_next<T>(s: Seq<ZMset<T>>, r: int)
 proof fn lemma_step_recvupd<T: Timestamp>(c: Comp<T>, k: int, q: int, from: int, seq: int, msg: ZMset<(int, T)>)
     requires certs_ok(c), sched_ok(c), fifo(c), 0 <= k < c.sched.len(),
         c.sched[k] == (GEvent::<T>::Local { p: q }), action_at(c, q, k) == (LAction::<T>::RecvUpd { from, seq, msg }),
-    ensures c_next_recvupd(c.g, cconfig_at(c, k), cconfig_at(c, k + 1), from, q),
+    ensures c_next_recvupd_ext(c.g, c.e, cconfig_at(c, k), cconfig_at(c, k + 1), from, q),
 {
     let g = c.g;
     let c0 = cconfig_at(c, k);
@@ -793,24 +870,18 @@ proof fn lemma_step_recvupd<T: Timestamp>(c: Comp<T>, k: int, q: int, from: int,
     assert(queue(c, from, q, k + 1) == drop_seq(s0, r + 1));
     assert(queue(c, from, q, k + 1) == e0.msg[from][q].drop_first());
     assert(e1.msg =~~= e0.msg.update(from, e0.msg[from].update(q, e0.msg[from][q].drop_first())));
-    // the view of the records
-    assert(e1.glob =~= e0.glob.update(q, e0.glob[q].add(e0.msg[from][q][0])));
+    // the view of the records: the message's inner part (its external part is the scope's report)
+    let im = inner_part(c.e, e0.msg[from][q][0]);
+    assert(e1.glob =~= e0.glob.update(q, e0.glob[q].add(im)));
     assert(e1.temp =~= e0.temp);
     assert(e1.caps =~= e0.caps);
     assert(e1 == (EConfig {
         msg: e0.msg.update(from, e0.msg[from].update(q, e0.msg[from][q].drop_first())),
-        glob: e0.glob.update(q, e0.glob[q].add(e0.msg[from][q][0])),
+        glob: e0.glob.update(q, e0.glob[q].add(im)),
         ..e0
     }));
-    assert(next_recvupd(e0, e1, from, q));
-    // [D7] the local step applies the message's inner part, which is the message with no external
-    // pointstamps (every message sent is a sender's buffer, canonical)
-    lemma_sends_wf(c, from, c.logs[from].len() as int);
-    assert(c.logs[from].take(c.logs[from].len() as int) =~= c.logs[from]);
-    assert(sq[r].wf());
-    assert forall|x: (int, T)| !(#[trigger] no_ext::<T>().is_ext(x)) by {}
-    lemma_inner_part_id(no_ext::<T>(), msg);
-    assert(c1.prop =~= c0.prop.update(q, cm_all(g, c0.prop[q], e0.msg[from][q][0])));
+    assert(next_recvupd_ext(c.e, e0, e1, from, q));
+    assert(c1.prop =~= c0.prop.update(q, cm_all(g, c0.prop[q], im)));
     assert(c1.init =~= c0.init);
 }
 
@@ -848,7 +919,7 @@ proof fn lemma_step_propagate<T: Timestamp>(c: Comp<T>, k: int, p: int)
 /// A `RecvCap` event is the spec's.
 proof fn lemma_step_recvcap<T: Timestamp>(c: Comp<T>, k: int, p: int, x: (int, T))
     requires certs_ok(c), sched_ok(c), 0 <= k < c.sched.len(), c.sched[k] == (GEvent::<T>::RecvCap { p, x }),
-    ensures c_next_recvcap(c.g, cconfig_at(c, k), cconfig_at(c, k + 1), p, x),
+    ensures c_next_recvcap_ext(c.g, c.e, cconfig_at(c, k), cconfig_at(c, k + 1), p, x),
 {
     let c0 = cconfig_at(c, k);
     let c1 = cconfig_at(c, k + 1);
@@ -865,14 +936,69 @@ proof fn lemma_step_recvcap<T: Timestamp>(c: Comp<T>, k: int, p: int, x: (int, T
         ..e0
     }));
     assert(next_recvcap(e0, e1, p, x));
+    assert(next_recvcap_ext(c.e, e0, e1, p, x));
     assert(c1.prop =~= c0.prop);
     assert(c1.init =~= c0.init);
 }
 
-/// Every event is a step of the Combined model.
+/// [D7] An `Accept` event is the spec's.
+proof fn lemma_step_accept<T: Timestamp>(c: Comp<T>, k: int, q: int, d: ZMset<(int, T)>)
+    requires certs_ok(c), sched_ok(c), 0 <= k < c.sched.len(),
+        c.sched[k] == (GEvent::<T>::Local { p: q }), action_at(c, q, k) == (LAction::<T>::Accept { d }),
+    ensures c_next_accept(c.g, c.e, cconfig_at(c, k), cconfig_at(c, k + 1), q, d),
+{
+    let g = c.g;
+    let po = cri_po(g);
+    let c0 = cconfig_at(c, k);
+    let c1 = cconfig_at(c, k + 1);
+    let e0 = c0.exch;
+    let e1 = c1.exch;
+    lemma_frame(c, k);
+    lemma_view_step(c, q, k);
+    lemma_not_first(c, q, k);
+    lemma_pos_step(c, q, k);
+    lemma_queues_same(c, k);
+    assert(accept_ok(c, k, q, d));
+    assert(e0.glob[q] == glob_at(c, k, q));
+    assert(e1.temp =~= e0.temp);
+    assert(e1.caps =~= e0.caps);
+    assert(e1.glob =~= e0.glob.update(q, e0.glob[q].add(d)));
+    assert(e1 == (EConfig { glob: e0.glob.update(q, e0.glob[q].add(d)), ..e0 }));
+    assert(next_accept(po, c.e, e0, e1, q, d));
+    assert(c1.prop =~= c0.prop.update(q, cm_all(g, c0.prop[q], d)));
+    assert(c1.init =~= c0.init);
+}
+
+/// [D7] A `Deliver` event is the spec's.
+proof fn lemma_step_deliver<T: Timestamp>(c: Comp<T>, k: int, p: int, x: (int, T))
+    requires certs_ok(c), sched_ok(c), 0 <= k < c.sched.len(), c.sched[k] == (GEvent::<T>::Deliver { p, x }),
+    ensures c_next_deliver(c.g, c.e, cconfig_at(c, k), cconfig_at(c, k + 1), p, x),
+{
+    let g = c.g;
+    let po = cri_po(g);
+    let c0 = cconfig_at(c, k);
+    let c1 = cconfig_at(c, k + 1);
+    let e0 = c0.exch;
+    let e1 = c1.exch;
+    lemma_frame(c, k);
+    lemma_queues_same(c, k);
+    assert(deliver_ok(c, k, p, x));
+    assert forall|q: int| 0 <= q < e0.n implies pos_below(po, #[trigger] e0.glob[q], x) by {
+        assert(e0.glob[q] == glob_at(c, k, q));
+    }
+    assert(e1.temp =~= e0.temp);
+    assert(e1.glob =~= e0.glob);
+    assert(e1.caps =~= e0.caps);
+    assert(e1 == (EConfig { data_msg: e0.data_msg.add(ZMset::<(int, (int, T))>::single((p, x), 1)), ..e0 }));
+    assert(next_deliver(po, c.e, e0, e1, p, x));
+    assert(c1.prop =~= c0.prop);
+    assert(c1.init =~= c0.init);
+}
+
+/// Every event is a step of the ([D7] nested) Combined model.
 pub proof fn lemma_step<T: Timestamp>(c: Comp<T>, k: int)
     requires certs_ok(c), sched_ok(c), fifo(c), 0 <= k < c.sched.len(),
-    ensures c_next(c.g, cconfig_at(c, k), cconfig_at(c, k + 1)),
+    ensures c_next_ext(c.g, c.e, cconfig_at(c, k), cconfig_at(c, k + 1)),
 {
     let g = c.g;
     let c0 = cconfig_at(c, k);
@@ -883,7 +1009,7 @@ pub proof fn lemma_step<T: Timestamp>(c: Comp<T>, k: int)
                 LAction::PerformOp { child, delta } => {
                     lemma_step_performop(c, k, p, child, delta);
                     let d = (c.decomp)(k);
-                    assert(c_next_performop(g, c0, c1, p, d.neg, d.mint_msg, d.mint_self));
+                    assert(c_next_performop_ext(g, c.e, c0, c1, p, d.neg, d.mint_msg, d.mint_self));
                 }
                 LAction::SendUpd { msg } => {
                     lemma_step_sendupd(c, k, p, msg);
@@ -891,20 +1017,25 @@ pub proof fn lemma_step<T: Timestamp>(c: Comp<T>, k: int)
                 }
                 LAction::RecvUpd { from, seq, msg } => {
                     lemma_step_recvupd(c, k, p, from, seq, msg);
-                    assert(c_next_recvupd(g, c0, c1, from, p));
+                    assert(c_next_recvupd_ext(g, c.e, c0, c1, from, p));
                 }
                 LAction::Propagate => {
                     lemma_step_propagate(c, k, p);
                     assert(c_next_propagate(g, c0, c1, p));
                 }
                 LAction::Accept { d } => {
-                    assert(false);
+                    lemma_step_accept(c, k, p, d);
+                    assert(c_next_accept(g, c.e, c0, c1, p, d));
                 }
             }
         }
         GEvent::RecvCap { p, x } => {
             lemma_step_recvcap(c, k, p, x);
-            assert(c_next_recvcap(g, c0, c1, p, x));
+            assert(c_next_recvcap_ext(g, c.e, c0, c1, p, x));
+        }
+        GEvent::Deliver { p, x } => {
+            lemma_step_deliver(c, k, p, x);
+            assert(c_next_deliver(g, c.e, c0, c1, p, x));
         }
     }
 }
@@ -914,42 +1045,60 @@ pub proof fn lemma_step<T: Timestamp>(c: Comp<T>, k: int)
 // -------------------------------------------------------------------------------------------
 
 /// THE COMPOSITION THEOREM: `N` certified ghost logs (G15), interleaved by a schedule under which
-/// every receive follows its send, every data message consumed was produced, and every
-/// `PerformOp` is legal (G5), over a FIFO transport (G2), form a behavior of the Combined model.
+/// every receive follows its send, every data message consumed was produced, every `PerformOp` is
+/// legal (G5), and [D7] every frontier accepted and record delivered by the parent meets the
+/// environment premises, over a FIFO transport (G2), form a behavior of the nested Combined model.
 pub proof fn theorem_compose<T: Timestamp>(c: Comp<T>)
     requires certs_ok(c), sched_ok(c), fifo(c),
-    ensures c_behavior(c.g, behavior_of(c)),
+    ensures c_behavior_ext(c.g, c.e, behavior_of(c)),
 {
     let b = behavior_of(c);
     lemma_init(c);
     assert(b[0] == cconfig_at(c, 0));
-    assert forall|k: int| 0 <= k < b.len() - 1 implies c_next(c.g, #[trigger] b[k], b[k + 1]) by {
+    assert forall|k: int| 0 <= k < b.len() - 1 implies c_next_ext(c.g, c.e, #[trigger] b[k], b[k + 1]) by {
         lemma_step(c, k);
     }
 }
 
 /// Frontier safety, end to end: after every event of every such schedule, every initialized
 /// worker's implied frontier at any location is at or below where any pointstamp in the system
-/// could result in (Isabelle's `safe_combined`).
+/// not at a scope output could result in (Isabelle's `safe_combined`, [D7] `safe_combined_ext`).
 pub proof fn theorem_compose_safety<T: Timestamp>(c: Comp<T>, k: int)
     requires certs_ok(c), sched_ok(c), fifo(c), 0 <= k <= c.sched.len(),
-    ensures safe_combined(c.g, cconfig_at(c, k)),
+    ensures safe_combined_ext(c.g, c.e, cconfig_at(c, k)),
 {
     theorem_compose(c);
-    theorem_combined_safe(c.g, behavior_of(c), k);
+    theorem_combined_safe_ext(c.g, c.e, behavior_of(c), k);
     assert(behavior_of(c)[k] == cconfig_at(c, k));
+}
+
+/// The D4 statement, the instance with no external pointstamps (a root scope): Isabelle's
+/// `safe_combined` for every record.
+pub proof fn theorem_compose_safety_flat<T: Timestamp>(c: Comp<T>, k: int)
+    requires certs_ok(c), sched_ok(c), fifo(c), 0 <= k <= c.sched.len(), c.e == no_ext::<T>(),
+    ensures safe_combined(c.g, cconfig_at(c, k)),
+{
+    theorem_compose_safety(c, k);
+    let cc = cconfig_at(c, k);
+    assert forall|loc1: int, loc2: int, t: T, s: T::Summary, p: int|
+        #[trigger] records(cc.exch).zcount((loc1, t)) > 0 && #[trigger] is_path_sum(c.g, loc1, loc2, s)
+        && 0 <= p < cc.exch.n && #[trigger] cc.init[p]
+        implies exists|t2: T| #[trigger] crate::protocol::Timely::order::frontier(c.g.po, cc.prop[p].imp[loc2]).contains(t2) && c.g.po.le(t2, c.g.results_in(t, s)) by {
+        assert(!c.e.is_tgt((loc1, t)));
+    }
 }
 
 /// THE OUTPUT THEOREM (roadmap §2.4): after any event, the frontier an initialized worker `p` has
 /// told its operators at an input `loc2` (`Subgraph::lemma_frontier_told`: the frontier of its
 /// view's implications there, as a 0/1 multiset) has an element at or below where any pointstamp
-/// in the system (a record `(loc1, t)`) could result in along any path summary `s` to `loc2`: no
-/// operator is told a frontier the system's pointstamps could still undercut.
+/// in the system (a record `(loc1, t)`, [D7] not at a scope output) could result in along any path
+/// summary `s` to `loc2`: no operator is told a frontier the system's pointstamps could still
+/// undercut.
 pub proof fn theorem_frontier_output<T: Timestamp>(c: Comp<T>, k: int, p: int, loc1: int, t: T, loc2: int, s: T::Summary)
     requires
         certs_ok(c), sched_ok(c), fifo(c), 0 <= k <= c.sched.len(),
         0 <= p < c.n, pos(c, p, k) > 0,
-        records(cconfig_at(c, k).exch).zcount((loc1, t)) > 0,
+        records(cconfig_at(c, k).exch).zcount((loc1, t)) > 0, !c.e.is_tgt((loc1, t)),
         is_path_sum(c.g, loc1, loc2, s),
     ensures
         exists|t2: T| #[trigger] frontier_mset(c.g.po, view(c, p, k).prop.imp[loc2]).zcount(t2) > 0 && c.g.po.le(t2, c.g.results_in(t, s)),
