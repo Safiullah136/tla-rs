@@ -425,7 +425,8 @@ impl<'x> ReplicationHandler<'x>
     #[verifier::loop_isolation(false)]
     pub(crate) fn rebuild_replication_streams(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput, close_old: bool)
         requires leader.wf(),
-        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), *state == *old(state), *config == *old(config), leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id,
+        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.progress.same_values(old(leader).progress),   // [O4-3]
+            *state == *old(state), *config == *old(config), leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id,
     {
         let mut targets = vec![];
 
@@ -466,7 +467,8 @@ impl<'x> ReplicationHandler<'x>
     #[verifier::loop_isolation(false)]
     pub(crate) fn initiate_replication(config: &mut EngineConfig, leader: &mut Leader<LeaderQuorumSet>, state: &mut RaftState, output: &mut EngineOutput)
         requires leader.wf(),
-        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, *config == *old(config),
+        ensures state.gs == old(state).gs, crate::ports::openraft::coupling::view::out_frame(*old(output), *output), leader.progress.same_values(old(leader).progress),   // [O4-3]
+            leader.wf(), leader.committed_vote == old(leader).committed_vote, leader.last_log_id == old(leader).last_log_id, leader.transfer_to == old(leader).transfer_to, leader.noop_log_id == old(leader).noop_log_id, state.vote == old(state).vote, state.log_ids == old(state).log_ids, state.membership_state == old(state).membership_state, state.io_state == old(state).io_state, *config == *old(config),
     {
         crate::ports::openraft::shims::tracing::debug!("{}: progress: {:?}", func_name!(), leader.progress);
 

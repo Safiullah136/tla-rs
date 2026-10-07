@@ -10,6 +10,7 @@ use crate::ports::openraft::raft_state::RaftState;
 use crate::ports::openraft::type_config::alias::PayloadOf;
 use crate::ports::openraft::coupling::rank::*;
 use crate::ports::openraft::coupling::view::*;
+use crate::ports::openraft::quorum_set::VecProgressEntry;
 use crate::ports::openraft::engine::Engine;
 
 verus! {
@@ -166,9 +167,22 @@ impl Engine {
             // the eager sends after the batch (§2.7)
             crate::ports::openraft::coupling::sends::sends_ok(post.state.glog(), post.state.gc()),
             out_frame(self.output, post.output),
+            post.leader.unwrap().progress.same_values(self.leader.unwrap().progress),   // [O4-3] the leader's progress is kept
         ensures
             post.inv(),
     {
+        assert(post.leader.unwrap().progress.voter_count <= post.leader.unwrap().progress.entries.len()) by { reveal(Engine::wf); reveal(Engine::leader_wf); }
+        assert forall|j: int| #![trigger post.leader.unwrap().progress.entries@[j]]
+            0 <= j < post.leader.unwrap().progress.voter_count && post.leader.unwrap().progress.entries@[j].matching is Some
+            implies post.state.lid_in(post.leader.unwrap().progress.entries@[j].matching.unwrap()) by {
+            let m = post.leader.unwrap().progress.entries@[j].matching.unwrap();
+            assert(post.leader.unwrap().progress.entries@[j].progress_spec() == self.leader.unwrap().progress.entries@[j].progress_spec());
+            assert(self.leader.unwrap().progress.entries@[j].matching == Some(m));
+            crate::ports::openraft::coupling::commit::lemma_lid_in_grow(self.state, post.state, m);
+        }
+        if post.leader.unwrap().progress.quorum_accepted is Some {
+            crate::ports::openraft::coupling::commit::lemma_lid_in_grow(self.state, post.state, post.leader.unwrap().progress.quorum_accepted.unwrap());
+        }
         let u = self.state.universe();
         let v = self.state.vote.data.leader_id;
         lemma_enc_order(u, v.term, v.node_id, v.term, v.node_id);

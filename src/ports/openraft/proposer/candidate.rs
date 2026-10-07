@@ -87,6 +87,7 @@ where
     ) -> (r: Self)
         ensures r.vote == vote, r.last_log_id == last_log_id, r.wf(),
             r.progress.at_least(true) == Set::<u64>::empty(),   // [O4-Q] a new tally is empty
+            r.quorum_set == quorum_set, crate::ports::openraft::shims::verus_glue::clone_is_identity::<QS>() ==> r.progress.quorum_set == quorum_set,   // [O4-3]
     {
         proof { crate::ports::openraft::coupling::quorum::lemma_vp_facts_bool(); }   // [O4-Q]
         let progress = VecProgress::new(quorum_set.clone(), Vec::new(), IdVal::new_default);   // [O4-Q, T3] the tally named for its proof
@@ -132,6 +133,7 @@ where
         ensures self.vote == old(self).vote, self.last_log_id == old(self).last_log_id, self.wf(),
             // [O4-Q] the granted voters gain at most `target`; a granted quorum is the tally's value
             self.progress.quorum_set == old(self).progress.quorum_set,
+            self.quorum_set == old(self).quorum_set,   // [O4-3]
             self.progress.at_least(true).subset_of(old(self).progress.at_least(true).insert(*target)),
             r ==> self.progress.quorum_accepted == true,
     {
@@ -161,6 +163,8 @@ where
     pub(crate) fn into_leader(self) -> (r: Leader<QS>)
         requires !self.vote.committed_spec(), match self.last_log_id { None => true, Some(l) => <crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&self.vote.leader_id), &l.leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },
         ensures r.wf(), r.transfer_to is None, r.committed_vote.leader_id == self.vote.leader_id, r.last_log_id == self.last_log_id,
+            crate::ports::openraft::shims::verus_glue::clone_is_identity::<QS>() ==> r.progress.quorum_set == self.quorum_set,   // [O4-3]
+            forall|j: int| 0 <= j < r.progress.voter_count ==> (#[trigger] r.progress.entries@[j]).matching is None,
     {
         // Mark the vote as committed, i.e., being granted and saved by a quorum.
         let vote = {

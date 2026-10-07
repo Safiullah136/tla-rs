@@ -135,6 +135,7 @@ impl Engine
     /// [`RaftState`]
     pub(crate) fn new_candidate(&mut self, vote: VoteOf)   // [O3, T3] no `&mut` return (it has no contract): callers read `self.candidate`
         ensures self.state.gs == old(self).state.gs, crate::ports::openraft::coupling::view::out_frame(old(self).output, self.output), self.state == old(self).state, self.config == old(self).config, self.output == old(self).output, self.leader == old(self).leader, self.pre_candidate == old(self).pre_candidate, self.candidate matches Some(c) && c.vote == vote && c.last_log_id == self.state.log_ids.last_spec() && c.wf() && c.progress.at_least(true) == Set::<u64>::empty(),   // [O4-Q] an empty tally
+            self.candidate matches Some(c) && crate::ports::openraft::coupling::view::qs_static(c.progress.quorum_set, self.state.universe()) && c.quorum_set == c.progress.quorum_set,   // [O4-3] the static voters
     {
         let now = crate::ports::openraft::shims::verus_glue::now();
         let last_log_id = self.state.last_log_id().cloned();
@@ -149,6 +150,7 @@ impl Engine
             membership.learner_ids(),
             self.state.progress_id_gen.clone(),
         ));
+        proof { crate::ports::openraft::coupling::quorum::lemma_clone_qs(); crate::ports::openraft::shims::verus_glue::boundary_row(30, crate::ports::openraft::coupling::view::qs_static(self.candidate.unwrap().progress.quorum_set, self.state.universe())); }   // [O4, boundary row 30] static voters: the effective membership has a configuration that is the universe
 
     }
 
@@ -1061,7 +1063,6 @@ impl Engine
         if !established { return }
 
         // [O4] (ghost) the election is won: LBecomeLeader
-        proof { crate::ports::openraft::shims::verus_glue::boundary_row(30, exists|i: int| 0 <= i < (*pre.candidate.unwrap().progress.quorum_set).configs.len() && (#[trigger] (*pre.candidate.unwrap().progress.quorum_set).configs[i])@ == pre.state.universe()); }   // [O4, boundary row 30] static voters: one config of the candidate's membership is the universe
         proof { pre.lemma_tally_quorum(); }   // [O4-Q] the tally's quorum is the spec's majority
         proof { crate::ports::openraft::shims::verus_glue::boundary_row(31, pre.state.log_ids.last_spec() is Some); }   // [O4, boundary row 31] the winner holds a log
         self.ghost_become_leader(Ghost(pre));

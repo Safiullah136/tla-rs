@@ -101,6 +101,7 @@ impl<'x> LeaderHandler<'x>
             // [O4] what was appended: the held indices keep their leaders, the batch's indices are the leader's
             r is None ==> payloads.len() == 0 && *state == *old(state),
             r is Some ==> payloads.len() > 0,
+            leader.progress.same_values(old(leader).progress),   // [O4-3] the static gate: no membership entry rebuilds the progress
             (old(state).log_ids.last_spec() is Some && r is Some) ==> (state.log_ids.purged == old(state).log_ids.purged
                 && state.log_ids.last_index_view() == old(state).log_ids.last_index_view() + payloads.len()
                 && state.log_ids.keeps_leaders(old(state).log_ids)
@@ -150,6 +151,7 @@ impl<'x> LeaderHandler<'x>
         // But we only need to commit in the new membership config.
         // Because any quorum in the new one intersects with one in the previous membership config.
         if let Some((log_id, m)) = membership_entry {
+            proof { crate::ports::openraft::shims::verus_glue::boundary_row(33, false); }   // [O4, boundary row 33] static voters: a client batch holds no membership entry (outside the gate)
             ReplicationHandler::append_membership(config, leader, state, output, &log_id, &m);
         }
 

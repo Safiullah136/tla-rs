@@ -37,7 +37,9 @@ impl<'x> EstablishHandler<'x>
             match candidate.last_log_id { None => true, Some(l) => crate::ports::openraft::shims::verus_glue::is_ge(<crate::ports::openraft::type_config::alias::CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&candidate.vote.leader_id), &l.leader_id)) },
         ensures
             *old(leader) is None ==> r,   // [O4]
-            r ==> ((*leader) matches Some(l) && (*l).wf() && (*l).transfer_to is None && (*l).committed_vote.leader_id == candidate.vote.leader_id && (*l).last_log_id == candidate.last_log_id),
+            r ==> ((*leader) matches Some(l) && (*l).wf() && (*l).transfer_to is None && (*l).committed_vote.leader_id == candidate.vote.leader_id && (*l).last_log_id == candidate.last_log_id
+                && (*l).progress.quorum_set == candidate.quorum_set
+                && forall|j: int| 0 <= j < (*l).progress.voter_count ==> (#[trigger] (*l).progress.entries@[j]).matching is None),   // [O4-3] its voters match nothing
             !r ==> *leader == *old(leader),
             *config == *old(config),
     {
@@ -59,6 +61,7 @@ impl<'x> EstablishHandler<'x>
             }
         }
 
+        proof { crate::ports::openraft::coupling::quorum::lemma_clone_qs(); }   // [O4-3]
         let new_leader = candidate.into_leader();
         *leader = Some(Box::new(new_leader));
 

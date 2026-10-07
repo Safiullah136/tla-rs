@@ -184,6 +184,11 @@ pub open spec fn log_id_wf(u: Set<u64>, l: Option<LogIdOf>) -> bool {
     match l { Some(x) => (x.index > 0 <==> x.leader_id.term > 0) && u.contains(x.leader_id.node_id), None => true }
 }
 
+/// [O4-3] The static-voters gate on a quorum set: one of its configurations is the universe.
+pub open spec fn qs_static(qs: crate::ports::openraft::proposer::LeaderQuorumSet, u: Set<u64>) -> bool {
+    exists|i: int| 0 <= i < (*qs).configs.len() && (#[trigger] (*qs).configs[i])@ == u
+}
+
 /// A vote response as the spec's `VoteResponse` (the voter is the responder: openraft's reply names no sender).
 pub open spec fn vote_resp_view(u: Set<u64>, resp: VoteResponse, voter: int) -> LRaftMessage {
     LRaftMessage::VoteResponse { term: enc(u, resp.vote.leader_id.term, resp.vote.leader_id.node_id), granted: resp.vote_granted, voter }
@@ -242,6 +247,15 @@ impl RaftState {
     }
 
     /// The local committed index (§2.4).
+    /// [O4-3] A log id of this node's log, as far as the log ids still say: at most the last index, the leader of its
+    /// index while held, and a leader at most the current vote's (an id the leader handed out, or an acknowledgement
+    /// of one).
+    pub open spec fn lid_in(&self, m: LogIdOf) -> bool {
+        &&& m.index as int <= self.log_ids.last_index_view()
+        &&& self.log_ids.holds_index(m.index as int) ==> self.log_ids.leader_at(m.index as int) == m.leader_id
+        &&& enc(self.universe(), m.leader_id.term, m.leader_id.node_id) <= self.term_view()
+    }
+
     pub open spec fn commit_view(&self) -> int {
         match self.io_state.apply_progress.accepted { Some(l) => l.index as int, None => 0 }
     }
@@ -365,6 +379,36 @@ impl Engine {
         &&& self.wire_ok()
         &&& self.roles_ok()
         &&& self.tally_ok()
+        &&& self.static_ok()
+        &&& self.leader_ok()
+    }
+
+    /// [O4-3] V2: what the leader's progress says a voter matches is a log id of the leader's log, and the spec
+    /// knows at least as much: this node's own entry is durable that far, another node's `match_index` is at least
+    /// that far. The value a quorum accepted is a log id of the log too.
+    pub(crate) open spec fn leader_ok(&self) -> bool {
+        self.leader is Some ==> {
+            let vp = self.leader.unwrap().progress;
+            let u = self.state.universe();
+            let me = self.config.id;
+            &&& forall|j: int| #![trigger vp.entries@[j]] 0 <= j < vp.voter_count && vp.entries@[j].matching is Some ==> {
+                    let e = vp.entries@[j];
+                    let m = e.matching.unwrap();
+                    &&& self.state.lid_in(m)
+                    &&& e.id == me ==> m.index as int <= self.state.gs.durable_g@
+                    &&& (e.id != me && u.contains(e.id)) ==> self.state.gs.match_g@.contains_key(rank(u, e.id) as u64)
+                            && m.index <= self.state.gs.match_g@[rank(u, e.id) as u64]
+                }
+            &&& vp.quorum_accepted is Some ==> self.state.lid_in(vp.quorum_accepted.unwrap())
+        }
+    }
+
+    /// [O4-3] The static voters (boundary row 30, at the campaign): the candidate's and the leader's quorum sets have
+    /// a configuration that is the universe; the candidate's two copies of its quorum set are the same.
+    pub(crate) open spec fn static_ok(&self) -> bool {
+        &&& self.candidate is Some ==> qs_static(self.candidate.unwrap().progress.quorum_set, self.state.universe())
+                && self.candidate.unwrap().quorum_set == self.candidate.unwrap().progress.quorum_set
+        &&& self.leader is Some ==> qs_static(self.leader.unwrap().progress.quorum_set, self.state.universe())
     }
 
     /// [O4-Q] V1: the candidate's tally is in the spec's: its own vote, and every voter its progress marks granted

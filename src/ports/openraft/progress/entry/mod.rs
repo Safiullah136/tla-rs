@@ -82,7 +82,9 @@ impl ProgressEntry
     /// Create a progress entry that does not have any matching log id.
     ///
     /// It's going to initiate a binary search to find the minimal matching log id.
-    pub(crate) fn empty(id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, stream_id: StreamId, end: u64) -> Self {
+    pub(crate) fn empty(id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId, stream_id: StreamId, end: u64) -> (r: Self)
+        ensures r.id == id, r.matching is None,   // [O4-3]
+    {
         Self {
             id,
             matching: None,

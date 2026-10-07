@@ -115,7 +115,9 @@ where
         id_gen: SharedIdGenerator,
     ) -> (r: Self)
         requires match last_leader_log_ids { None => true, Some(l) => <CommittedLeaderIdOf as vstd::std_specs::cmp::PartialOrdSpec>::partial_cmp_spec(&crate::ports::openraft::vote::RaftLeaderId::to_committed_spec(&vote.leader_id), &l.committed_leader_id) matches Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal) },
-        ensures r.transfer_to is None, r.committed_vote == vote, r.wf(), r.last_log_id == (match last_leader_log_ids { None => None, Some(l) => Some(crate::ports::openraft::log_id::LogId { leader_id: l.committed_leader_id, index: l.last }) }),
+        ensures crate::ports::openraft::shims::verus_glue::clone_is_identity::<QS>() ==> r.progress.quorum_set == quorum_set,   // [O4-3]
+            forall|j: int| 0 <= j < r.progress.voter_count ==> (#[trigger] r.progress.entries@[j]).matching is None,   // [O4-3] a new leader's voters match nothing
+            r.transfer_to is None, r.committed_vote == vote, r.wf(), r.last_log_id == (match last_leader_log_ids { None => None, Some(l) => Some(crate::ports::openraft::log_id::LogId { leader_id: l.committed_leader_id, index: l.last }) }),
     {
         proof { crate::ports::openraft::shims::verus_glue::lemma_clid_ok_adv(); }
         let cl_id = vote.committed_leader_id();
@@ -154,12 +156,17 @@ where
         let last_log_id = match last_ref { Some(r) => Some(r.into_log_id()), None => None };
 
         proof { crate::ports::openraft::coupling::quorum::lemma_vp_facts_log_id(); }   // [O4-3]
-        let progress = VecProgress::new(quorum_set.clone(), learner_ids.clone(), |id| {
+        let progress = VecProgress::new(quorum_set.clone(), learner_ids.clone(), |id: <C as crate::ports::openraft::RaftTypeConfig>::NodeId| -> (e: ProgressEntry) ensures e.id == id, e.matching is None {   // [O4-3, T3] the closure's contract: a fresh entry matches nothing
             let stream_id = StreamId::new(id_gen.next_id());
             ProgressEntry::empty(id, stream_id, last_log_id.next_index())
         });
 
         let now = crate::ports::openraft::shims::verus_glue::now();
+        proof {   // [O4-3] the fresh voters match nothing
+            broadcast use vstd::laws_cmp::group_laws_cmp;
+            assert(vstd::laws_cmp::obeys_cmp::<u64>());
+            assert forall|j: int| 0 <= j < progress.voter_count implies (#[trigger] progress.entries@[j]).matching is None by {}
+        }
         let mut clock_progress = VecProgress::new(quorum_set, learner_ids, IdVal::new_default);
         let leader_node_id = vote.to_leader_node_id();
         proof { crate::ports::openraft::shims::verus_glue::lemma_progress_facts_instant(); crate::ports::openraft::shims::verus_glue::lemma_eq_structural_u64(); }

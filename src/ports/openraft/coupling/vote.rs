@@ -87,6 +87,9 @@ impl Engine {
             recorded(post.state.glog(), request_vote_of(
                 LState { durable_len: replay(self.state.glog()).log.len() as int, ..replay(self.state.glog()) },
                 self.state.gc(), enc(self.state.universe(), t_new, self.config.id))),
+            // [O4-3] the static voters (boundary row 30, at `new_candidate`)
+            qs_static(post.candidate.unwrap().progress.quorum_set, post.state.universe()),
+            post.candidate.unwrap().quorum_set == post.candidate.unwrap().progress.quorum_set,
         ensures
             post.inv(),
     {
@@ -405,6 +408,10 @@ impl Engine {
             crate::protocol::RaftOR::raft::election_quorum_ok(replay(pre.state.glog())),
             // [O4, boundary row 31] the winner holds a log (its membership came from one)
             pre.state.log_ids.last_spec() is Some,
+            // [O4-3] the leader's quorum set is the candidate's, and its voters match nothing
+            old(self).leader.unwrap().progress.quorum_set == pre.candidate.unwrap().quorum_set,
+            old(self).leader.unwrap().wf(),
+            forall|j: int| 0 <= j < old(self).leader.unwrap().progress.voter_count ==> (#[trigger] old(self).leader.unwrap().progress.entries@[j]).matching is None,
         ensures
             self.inv_g(),
             *self == (Engine { state: RaftState { gs: self.state.gs, ..old(self).state }, ..*old(self) }),
@@ -433,6 +440,7 @@ impl Engine {
             lemma_rank_bounds(self.state.universe(), self.config.id);
         }
         let ghost mid = *self;
+        proof { self.lemma_fresh_leader_ok(); }   // [O4-3] V2 for the new leader
         // [O4-3] the new leader's eager sends (§2.7)
         self.state.ghost_send_all();
         proof {
@@ -459,6 +467,8 @@ impl Engine {
             *old(self) == (Engine { candidate: old(self).candidate, ..pre }),
             old(self).candidate is Some,
             old(self).candidate.unwrap().progress.at_least(true).subset_of(pre.candidate.unwrap().progress.at_least(true).insert(target)),
+            old(self).candidate.unwrap().progress.quorum_set == pre.candidate.unwrap().progress.quorum_set,   // [O4-3]
+            old(self).candidate.unwrap().quorum_set == pre.candidate.unwrap().quorum_set,
             old(self).wf(),
         ensures
             self.inv(),
@@ -820,8 +830,6 @@ impl Engine {
             self.inv(),
             self.candidate is Some,
             self.candidate.unwrap().progress.quorum_accepted == true,
-            exists|i: int| 0 <= i < (*self.candidate.unwrap().progress.quorum_set).configs.len()
-                && (#[trigger] (*self.candidate.unwrap().progress.quorum_set).configs[i])@ == self.state.universe(),
         ensures
             crate::protocol::RaftOR::raft::election_quorum_ok(replay(self.state.glog())),
     {

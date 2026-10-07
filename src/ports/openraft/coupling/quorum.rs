@@ -52,6 +52,17 @@ pub open spec fn rotated<E>(s: Seq<E>, m: int, index: int) -> Seq<E> {
 }
 
 impl<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::Id>> VecProgress<Entry, QS> {
+    /// [O4-3] The same ids and progress values as `pre` (other entry data may differ), the same voters, accepted value
+    /// and quorum set.
+    pub open spec fn same_values(&self, pre: Self) -> bool {
+        &&& self.entries.len() == pre.entries.len()
+        &&& forall|j: int| #![trigger self.entries@[j]] 0 <= j < self.entries.len() ==>
+                self.entries@[j].id_spec() == pre.entries@[j].id_spec() && self.entries@[j].progress_spec() == pre.entries@[j].progress_spec()
+        &&& self.voter_count == pre.voter_count
+        &&& self.quorum_accepted == pre.quorum_accepted
+        &&& self.quorum_set == pre.quorum_set
+    }
+
     /// The progress at `j`, with entry `index`'s read as `prev` (`index == -1`: none overridden).
     pub open spec fn pw(&self, index: int, prev: Entry::Progress, j: int) -> Entry::Progress {
         if j == index { prev } else { self.entries[j].progress_spec() }
@@ -174,11 +185,7 @@ pub proof fn lemma_inv_frame<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::
 pub proof fn lemma_inv_values<Entry: VecProgressEntry, QS: QuorumSet<Id = Entry::Id>>(pre: VecProgress<Entry, QS>, post: VecProgress<Entry, QS>)
     requires
         pre.inv(),
-        post.entries.len() == pre.entries.len(),
-        forall|j: int| #![trigger post.entries@[j]] 0 <= j < post.entries.len() ==>
-            post.entries@[j].id_spec() == pre.entries@[j].id_spec() && post.entries@[j].progress_spec() == pre.entries@[j].progress_spec(),
-        post.voter_count == pre.voter_count,
-        post.quorum_accepted == pre.quorum_accepted, post.quorum_set == pre.quorum_set,
+        post.same_values(pre),
     ensures
         post.inv(),
 {
@@ -574,6 +581,14 @@ pub proof fn lemma_vp_facts_bool()
     assert forall|a: &u64, b: u64| #[trigger] call_ensures(<u64 as Clone>::clone, (a,), b) implies b == *a by {}
 }
 
+
+/// [O4-3] Cloning the leader's quorum set (an `Arc`) is the identity.
+pub proof fn lemma_clone_qs()
+    ensures crate::ports::openraft::shims::verus_glue::clone_is_identity::<crate::ports::openraft::proposer::LeaderQuorumSet>(),
+{
+    assert forall|a: &crate::ports::openraft::proposer::LeaderQuorumSet, b: crate::ports::openraft::proposer::LeaderQuorumSet|
+        #[trigger] call_ensures(<crate::ports::openraft::proposer::LeaderQuorumSet as Clone>::clone, (a,), b) implies b == *a by {}
+}
 
 /// [O4-3] The order facts of the leader's replication progress (`Option<LogId>` values, `u64` ids).
 pub proof fn lemma_vp_facts_log_id()

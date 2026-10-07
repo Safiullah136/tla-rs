@@ -314,6 +314,9 @@ pub assume_specification<T, A: core::alloc::Allocator>[ VecDeque::<T, A>::front 
         d@.len() > 0 ==> r is Some && *r.unwrap() == d@[0];
 
 pub assume_specification<T: ?Sized, A: core::alloc::Allocator>[ <Arc<T, A> as AsRef<T>>::as_ref ](a: &Arc<T, A>) -> &T;
+/// [O4-3] `Arc::clone` is a new handle to the same value (Verus views an `Arc<T>` as its `T`).
+pub assume_specification<T: ?Sized, A: core::alloc::Allocator + Clone>[ <Arc<T, A> as Clone>::clone ](a: &Arc<T, A>) -> (r: Arc<T, A>)
+    ensures r == *a;
 
 // [O3] `bool`'s order (`false < true`; vstd has no specification for it): `RefVote::partial_cmp` orders two
 // votes with equal leader ids by their committed flags

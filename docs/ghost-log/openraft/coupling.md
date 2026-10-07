@@ -428,6 +428,22 @@ seed table (`scripts/port_openraft_o4.py`), so the lint runs on the regenerated 
   826 verified, 0 errors, 0 auto-chosen triggers, pinned and rolling; unit tests unchanged; diff-2 lint 0. Next:
   V2 (the leader's matching ids against `match_index`), the static-voters clause, and the commit rule.
 
+- **O4-3, second part (second piece): the static voters and V2 (2026-10-07).** `inv` gains two clauses.
+  `static_ok`: the candidate's and the leader's quorum sets have a configuration that is the universe (the
+  candidate's two copies of its quorum set are the same). Boundary row 30 moves from `establish_leader` to
+  `new_candidate`, where the quorum set is copied from the effective membership: the gate is trusted once, at its
+  source, and carried by the invariant (`Candidate::new`, `into_leader`, `Leader::new` and `establish` state that the
+  quorum set is passed through; `Arc::clone` is given its trusted std specification, a new handle to the same value).
+  Boundary row 33 (new, a gate row): a client batch holds no membership entry, so `leader_append_entries` never
+  rebuilds the progress (`change_membership`/`append_membership` are outside the static gate). `leader_ok` (V2):
+  for every voter of the leader's progress, its matching id is a log id of the leader's log (`lid_in`: within the
+  last index, the leader of its index while held, a leader at most the current vote's); this node's own entry is
+  durable that far; another node's `match_index` is at least that far; and the quorum-accepted value is a log id of
+  the log. A new leader's voters match nothing (`ProgressEntry::empty` and the closure in `Leader::new` state it: a
+  closure contract, T3), so its accepted value is the bottom (`lemma_fresh_leader_ok`: the universe is no quorum of
+  nobody). A batch keeps V2 (`lemma_lid_in_grow`; the streams keep the progress values, `same_values`). The vote
+  path's `update_vote` states that the same leader keeps its progress. 829 verified, 0 errors.
+
 ## 9. Pending rows
 
 `verus_glue::o4_pending(n, inv)`: `inv` trusted at a call from code not instrumented yet into an entry point that
@@ -448,7 +464,9 @@ requires it. O4 ends with none.
 | K row 28 | a vote request leaves after the vote's IO, which completes after every earlier log IO (`RaftLogStorage`'s serialized write IO, `save_vote` persists before returning, `SendVote` runs after `SaveVote`) | `do_elect`: LFlush before LTimeout |
 | K row 29 | a vote request from the network is well formed: an uncommitted vote above term 0, from another node of the universe, its last log id well formed (index 0 exactly at term 0, the leader in the universe) | `handle_vote_req` |
 | K row 32 | a vote or Pre-Vote reply is well formed: from a node of the universe (this node included: its own grant arrives as a `VoteResponse` from itself, `run_save_vote`), its vote's node in the universe, a vote naming this node at most this node's own vote (committed flag included) | `handle_vote_resp`, `handle_pre_vote_resp` (trusted at the carrier's notification dispatch, boundary row 32) |
-| boundary row 30 | static voters: one config of the candidate's membership is the universe (narrowed by O4-Q from "the tally is a quorum of the voters", which `lemma_tally_quorum` now proves from it) | `establish_leader`; discharged by the membership coupling (the effective membership under the static gate is the universe's single config) |
+| boundary row 30 | static voters: the effective membership has a configuration that is the universe (narrowed by O4-Q from "the tally is a quorum of the voters"; moved by O4-3 to the copy's source and carried by `static_ok`) | `new_candidate`; discharged by the membership coupling (the effective membership under the static gate is the universe's single config) |
+| boundary row 33 | static voters: a client batch holds no membership entry (the gate; `change_membership` and `append_membership` are outside it) | `leader_append_entries`; widened with the membership gate (O8) |
+| trusted std spec | `Arc::clone` returns a handle to the same value (Verus views an `Arc<T>` as its `T`) | `shims/verus_glue.rs` |
 | boundary row 31 | the winner of an election holds a log (its membership came from one) | `establish_leader`; discharged by a `RaftState` invariant relating the membership's log id to the log ids |
 | (fresh) | `ghost_init`'s preconditions: a fresh node (no role, the vote `(0, self)`, no log, nothing committed or accepted, an empty output queue) | `Engine::ghost_init` |
 
