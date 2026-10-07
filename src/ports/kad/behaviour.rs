@@ -263,6 +263,36 @@ impl<TStore: RecordStore> Behaviour<TStore> {
         // the live table may be ahead of the logged one by the maintenance the application's walks did (`kbuckets`,
         // `kbucket`): the next entry point that touches the table logs it first (`catch_up`)
         &&& live_ok(self.gtab@, self.kbuckets)
+        &&& own_ok(self.store.providers_view(), self.gid())
+    }
+}
+
+/// [port, K3] The node's own provider records never expire (`start_providing` stores them without a deadline and
+/// `provider_received` refuses a record naming the node), so expiring a provider record never touches `provided`.
+/// Opaque.
+#[verifier::opaque]
+pub(crate) open spec fn own_ok(pv: Map<(spec::Key, spec::PeerId), ProviderRecord>, id: spec::PeerId) -> bool {
+    forall|k: spec::Key| #[trigger] pv.contains_key((k, id)) ==> pv[(k, id)].expires is None
+}
+
+pub(crate) proof fn lemma_own_insert(pv: Map<(spec::Key, spec::PeerId), ProviderRecord>, id: spec::PeerId, k: spec::Key,
+    p: spec::PeerId, r: ProviderRecord)
+    requires own_ok(pv, id), p != id || r.expires is None,
+    ensures own_ok(pv.insert((k, p), r), id),
+{
+    reveal(own_ok);
+    assert forall|k2: spec::Key| #[trigger] pv.insert((k, p), r).contains_key((k2, id)) implies pv.insert((k, p), r)[(k2, id)].expires is None by {
+        if (k2, id) != (k, p) { assert(pv.contains_key((k2, id))); }
+    }
+}
+
+pub(crate) proof fn lemma_own_remove(pv: Map<(spec::Key, spec::PeerId), ProviderRecord>, id: spec::PeerId, kp: (spec::Key, spec::PeerId))
+    requires own_ok(pv, id),
+    ensures own_ok(pv.remove(kp), id),
+{
+    reveal(own_ok);
+    assert forall|k2: spec::Key| #[trigger] pv.remove(kp).contains_key((k2, id)) implies pv.remove(kp)[(k2, id)].expires is None by {
+        assert(pv.contains_key((k2, id)));
     }
 }
 
@@ -1207,6 +1237,7 @@ where
             reveal(table_inv);
             assert(table_inv(r.gtab@, r.gtouched@, r.gid(), r.gcfg@));
             reveal(query_inv);
+            reveal(own_ok);
             assert forall|m: spec::QueryId| !(#[trigger] r.queries.at(m) is Some) by { r.queries.lemma_at_none(m); }
             assert(query_inv(r.queries, r.gqueries@, r.gcfg@));
         }
@@ -1311,6 +1342,7 @@ where
             query_inv(old(self).queries, old(self).gqueries@, old(self).gcfg@),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
+            own_ok(old(self).store.providers_view(), old(self).gid()),
             // the lookup and the entry's change
             i < 256,
             crate::ports::kad::table_log::maint(t0.bucket_view(i as int), mid, g, t0.spec_bucket_size()),
@@ -1365,6 +1397,7 @@ where
             query_inv(old(self).queries, old(self).gqueries@, old(self).gcfg@),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
+            own_ok(old(self).store.providers_view(), old(self).gid()),
             old(self).kbuckets.spec_local_key() == t0.spec_local_key(),
             old(self).kbuckets.spec_bucket_size() == t0.spec_bucket_size(),
             old(self).kbuckets.num_buckets() == t0.num_buckets(),
@@ -1392,6 +1425,7 @@ where
     /// replayed to `v1` over the table `t0` and the pool `p0`: the maintenance the walk over the table did (none for
     /// `add_fixed`), `StartQuery { kind, required }`, and one `Seed` per peer the lookup starts from. Ghost state only;
     /// restores the invariant.
+    #[verifier::spinoff_prover] // [port, K3] a separate solver: the proof is near the limit in the module's shared one
     fn log_new_query(&mut self, Ghost(log1): Ghost<Seq<gl::Entry>>, Ghost(t0): Ghost<KBucketsTable<kbucket::Key<PeerId>, Addresses>>,
         Ghost(v1): Ghost<snode::Node>, Ghost(p0): Ghost<QueryPool>, Ghost(r): Ghost<QueryId>, Ghost(kind): Ghost<spec::QueryKind>,
         Ghost(required): Ghost<nat>, Ghost(seeds): Ghost<Seq<spec::PeerId>>)
@@ -1404,6 +1438,7 @@ where
             v1 == (snode::Node { queries: queries_view(p0, old(self).gqueries@), next_query: p0.spec_next_id(), ..old(self).node_view() }),
             old(self).wf(), old(self).kbuckets.spec_local_key().spec_preimage() == old(self).local_peer_id,
             old(self).store.owner_rank() == old(self).gid(), old(self).record_ttl is Some,
+            own_ok(old(self).store.providers_view(), old(self).gid()),
             // the walk over the table
             old(self).kbuckets.spec_local_key() == t0.spec_local_key(),
             old(self).kbuckets.spec_bucket_size() == t0.spec_bucket_size(),
@@ -1432,6 +1467,11 @@ where
         ensures
             self.inv(), self.gtab@ == self.kbuckets,
             *self == (Behaviour { glog: self.glog, gtouched: self.gtouched, gtab: self.gtab, gqueries: self.gqueries, ..*old(self) }),
+            // the new query, as the spec reads it; the rest of the node as when the query started
+            self.node_view().queries.contains_key(r.idx()), self.node_view().queries[r.idx()].kind == kind,
+            self.node_view().queries[r.idx()].active,
+            self.node_view().store == v1.store, self.node_view().outputs == v1.outputs,
+            self.node_view().providers == v1.providers,
     {
         let ghost id = self.gid();
         let ghost c = self.gcfg@;
@@ -1473,7 +1513,48 @@ where
             assert(self.node_view().queries == s4.queries);
             assert(self.node_view().table == s4.table);
             assert(self.node_view() == s4);
+            crate::ports::kad::query_log::lemma_seeded_all(crate::ports::kad::query_log::fresh_query(kind, required), seeds, 0);
         }
+    }
+
+    /// [port, K3, I] Logs the removal of provider `pr`'s expired entry for `kv` (`ExpireProvider`) at the reading `t`,
+    /// after the store dropped it from the state `b0`. Ghost state only; restores the invariant.
+    fn log_expire_provider(&mut self, Ghost(b0): Ghost<Self>, Ghost(kv): Ghost<spec::Key>, Ghost(pr): Ghost<spec::PeerId>,
+        Ghost(ti): Ghost<Instant>)
+        requires
+            b0.inv(),
+            *old(self) == (Behaviour { store: old(self).store, ..b0 }),
+            old(self).store.providers_view() == b0.store.providers_view().remove((kv, pr)),
+            old(self).store.records_view() == b0.store.records_view(), old(self).store.owner_rank() == b0.store.owner_rank(),
+            b0.store.providers_view().contains_key((kv, pr)),
+            crate::ports::kad::record::expired_at(b0.store.providers_view()[(kv, pr)].expires, ti),
+        ensures
+            self.inv(),
+            *self == (Behaviour { glog: self.glog, gnow: self.gnow, ..*old(self) }),
+    {
+        let ghost id = b0.gid();
+        let ghost v0 = b0.node_view();
+        let ghost pv0 = b0.store.providers_view();
+        let ghost t = crate::ports::kad::view::time_of(ti);
+        proof {
+            reveal(own_ok);
+            assert(pr != id);
+            assert(!spec::live(v0.providers[(kv, pr)].expires, t));
+            crate::ports::kad::query_log::lemma_expire_provider_log(b0.gcfg@, id, b0.glog@, kv, pr, t);
+            assert(self.node_view().providers =~= v0.providers.remove((kv, pr)));
+            assert(self.node_view().store =~= v0.store);
+            assert(self.node_view().provided =~= v0.provided) by {
+                let pv1 = self.store.providers_view();
+                assert forall|k: spec::Key| #[trigger] self.node_view().provided.contains_key(k) <==> v0.provided.contains_key(k) by {
+                    if pv1.contains_key((k, id)) { assert(pv1.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).contains((k, id))); }
+                    if pv0.contains_key((k, id)) { assert(pv0.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).contains((k, id)));
+                        assert(pv1.dom().filter(|kp: (spec::Key, spec::PeerId)| kp.1 == id).contains((k, id))); }
+                }
+            }
+            lemma_own_remove(pv0, id, (kv, pr));
+        }
+        self.glog = Ghost(crate::ports::kad::query_log::expire_provider_log(id, b0.glog@, kv, pr, t));
+        self.gnow = Ghost(t);
     }
 
     /// Adds a known listen address of a peer participating in the DHT to the
@@ -1770,12 +1851,14 @@ where
     ///
     /// The result of the query is delivered in a
     /// [`Event::OutboundQueryProgressed`] with `result` [`QueryResult::GetClosestPeers`].
-    #[verifier::external] // [port, K2] not yet verified
-    pub fn get_closest_peers<K>(&mut self, key: K) -> QueryId
+    pub fn get_closest_peers<K>(&mut self, key: K) -> (r: QueryId)
     where
         K: Into<kbucket::Key<K>> + Into<Vec<u8>> + Clone,
+        requires old(self).inv(), // [port, K3] contract
+        ensures self.inv(),
     {
-        self.get_closest_peers_inner(key, K_VALUE)
+        // [port, K3, T9-call] `K_VALUE` -> the forward `k_value()` (the constant is outside `verus!`)
+        self.get_closest_peers_inner(key, crate::ports::kad::query::k_value())
     }
 
     /// Initiates an iterative query for the closest peers to the given key.
@@ -1784,24 +1867,29 @@ where
     ///
     /// The result of the query is delivered in a
     /// [`Event::OutboundQueryProgressed`] with `result` [`QueryResult::GetClosestPeers`].
-    #[verifier::external] // [port, K2] not yet verified
-    pub fn get_n_closest_peers<K>(&mut self, key: K, num_results: NonZeroUsize) -> QueryId
+    pub fn get_n_closest_peers<K>(&mut self, key: K, num_results: NonZeroUsize) -> (r: QueryId)
     where
         K: Into<kbucket::Key<K>> + Into<Vec<u8>> + Clone,
+        requires old(self).inv(), // [port, K3] contract
+        ensures self.inv(),
     {
         // The inner code never expect higher than K_VALUE results to be returned.
         // And removing such cap will be tricky,
         // since it would involve forging a new key and additional requests.
         // Hence bound to K_VALUE here to set clear expectation and prevent unexpected behaviour.
-        let capped_num_results = std::cmp::min(num_results, K_VALUE);
+        // [port, K3, T9-call] `std::cmp::min(num_results, K_VALUE)` -> `nonzero_min(num_results, k_value())` (vstd
+        // specifies no `Ord` for `NonZero`; the constant is outside `verus!`)
+        let capped_num_results = crate::ports::kad::shims::std_specs::nonzero_min(num_results, crate::ports::kad::query::k_value());
         self.get_closest_peers_inner(key, capped_num_results)
     }
 
-    #[verifier::external] // [port, K2] not yet verified
-    fn get_closest_peers_inner<K>(&mut self, key: K, num_results: NonZeroUsize) -> QueryId
+    fn get_closest_peers_inner<K>(&mut self, key: K, num_results: NonZeroUsize) -> (r: QueryId)
     where
         K: Into<kbucket::Key<K>> + Into<Vec<u8>> + Clone,
+        requires old(self).inv(), // [port, K3] contract
+        ensures self.inv(),
     {
+        self.catch_up(); // [port, K3, I]
         let target: kbucket::Key<K> = key.clone().into();
         let key: Vec<u8> = key.into();
         let info = QueryInfo::GetClosestPeers {
@@ -1809,8 +1897,28 @@ where
             step: ProgressStep::first(),
             num_results,
         };
-        let peer_keys: Vec<kbucket::Key<PeerId>> = self.kbuckets.closest_keys(&target).collect();
-        self.queries.add_iter_closest(target, peer_keys, info)
+        let ghost log1 = self.glog@; // [port, K3, I]
+        let ghost t0 = self.kbuckets;
+        let ghost v1 = self.node_view();
+        let ghost p0 = self.queries;
+        // [port, K3, T9-call] `.collect()` into a `Vec` -> the forward `collect_vec` (vstd's `collect` specification
+        // does not reach an opaque `impl Iterator`)
+        let peer_keys: Vec<kbucket::Key<PeerId>> = crate::ports::kad::shims::std_specs::collect_vec(self.kbuckets.closest_keys(&target));
+        let ghost rem = peer_keys@;
+        let ghost tkb = kbucket::into_kb(target);
+        proof {
+            lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+            lemma_seeds_of(rem, self.kbuckets);
+            crate::ports::kad::shims::std_specs::axiom_vec_into_iter(peer_keys);
+        }
+        let id = self.queries.add_iter_closest(target, peer_keys, info);
+        // [port, K3, I] the lookup's start: `StartQuery(FindNode)` for the target's key (the walk's target) and its seeds
+        let ghost cs = self.queries.pool()[id].cands();
+        proof { assert(seeds_ok(seeds_of(rem), cs, self.kbuckets)); }
+        let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
+        self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
+            Ghost(spec::QueryKind::FindNode { key: crate::ports::kad::view::key_of_kb(tkb) }), Ghost(0), Ghost(seeds));
+        id
     }
 
     /// Returns all peers ordered by distance to the given key; takes peers from local routing table
@@ -1853,16 +1961,38 @@ where
     ///
     /// The result of this operation is delivered in a
     /// [`Event::OutboundQueryProgressed`] with `result` [`QueryResult::GetRecord`].
-    #[verifier::external] // [port, K2] not yet verified
-    pub fn get_record(&mut self, key: record::Key) -> QueryId {
+    pub fn get_record(&mut self, key: record::Key) -> (r: QueryId)
+        requires old(self).inv(), // [port, K3] contract
+        ensures self.inv(),
+    {
+        self.catch_up(); // [port, K3, I]
+        let ghost kv = crate::ports::kad::view::key_view(key);
+        let ghost mut tnow: nat = unread_now(self.glog@); // [port, K3, I] the clock reading, once it is taken
         let record = if let Some(record) = self.store.get(&key) {
-            if record.is_expired(Instant::now()) {
+            // [port, K3, I] the reading is bound so that ghost code can name it (same evaluation order)
+            let now = Instant::now();
+            proof { tnow = crate::ports::kad::view::time_of(now); }
+            // [port, K3, T9-call] `record.is_expired(now)` (auto-deref) -> through the forward `cow_record_ref`
+            if crate::ports::kad::shims::std_specs::cow_record_ref(&record).is_expired(now) {
+                let ghost log0 = self.glog@; // [port, K3, I]
+                let ghost v0 = self.node_view();
                 self.store.remove(&key);
+                // [port, K3, I] one segment: Expire
+                proof {
+                    assert(!spec::live(v0.store[kv].expires, tnow));
+                    crate::ports::kad::query_log::lemma_expire_log(self.gcfg@, self.gid(), log0, kv, tnow);
+                    assert(self.node_view().store =~= v0.store.remove(kv));
+                    assert(self.node_view().providers =~= v0.providers);
+                    assert(self.node_view().provided =~= v0.provided);
+                }
+                self.glog = Ghost(crate::ports::kad::query_log::expire_log(self.gid(), log0, kv, tnow));
+                self.gnow = Ghost(tnow);
                 None
             } else {
+                proof { assert(self.node_view().store.contains_key(kv) && spec::live(self.node_view().store[kv].expires, tnow)); }
                 Some(PeerRecord {
                     peer: None,
-                    record: record.into_owned(),
+                    record: crate::ports::kad::shims::std_specs::cow_record_owned(record), // [port, K3, T9-call] `record.into_owned()`
                 })
             }
         } else {
@@ -1887,13 +2017,44 @@ where
                 cache_candidates: BTreeMap::new(),
             }
         };
+        let ghost log1 = self.glog@; // [port, K3, I]
+        let ghost t0 = self.kbuckets;
+        let ghost v1 = self.node_view();
+        let ghost p0 = self.queries;
         let peers = self.kbuckets.closest_keys(&target);
+        let ghost rem = peers.remaining();
+        proof {
+            lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+            assert(vstd::std_specs::iter::into_iter_remaining::<kbucket::Key<PeerId>, _>(peers) == rem);
+            assert(forall|i: int| 0 <= i < rem.len() ==> kbucket::honest_key(#[trigger] rem[i]));
+        }
         let id = self.queries.add_iter_closest(target.clone(), peers, info);
+        // [port, K3, I] the lookup's start: `StartQuery(Get)` and its seeds
+        let ghost cs = self.queries.pool()[id].cands();
+        proof {
+            lemma_seeds_of(rem, self.kbuckets);
+            assert(seeds_ok(seeds_of(rem), cs, self.kbuckets));
+        }
+        let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
+        self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
+            Ghost(spec::QueryKind::Get { key: kv }), Ghost(0), Ghost(seeds));
 
         // No queries were actually done for the results yet.
         let stats = QueryStats::empty();
 
         if let Some(record) = record {
+            // [port, K3, I] one segment: the local hit (`ReportLocal`, failure-log #18), at the expiry check's reading
+            let ghost log2 = self.glog@;
+            let ghost v2 = self.node_view();
+            proof { crate::ports::kad::query_log::lemma_local_hit_log(self.gcfg@, self.gid(), log2, id.idx(), kv, tnow); }
+            self.goutputs = Ghost(self.goutputs@.push(spec::Output::FoundLocal { query: id.idx(), record: v2.store[kv] }));
+            self.glog = Ghost(crate::ports::kad::query_log::local_hit_log(self.gid(), log2, id.idx(), kv, tnow));
+            self.gnow = Ghost(tnow);
+            proof {
+                assert(self.node_view().store =~= v2.store);
+                assert(self.node_view().providers =~= v2.providers);
+                assert(self.node_view().provided =~= v2.provided);
+            }
             self.queued_events
                 .push_back(ToSwarm::GenerateEvent(Event::OutboundQueryProgressed {
                     id,
@@ -2247,6 +2408,7 @@ where
             assert(self.node_view().store =~= v0.store);
             // the store's contract under KG12: the own record is kept (failure-log #2, KAD-07)
             assert(self.store.providers_view() == pv0.insert((kv, self.gid()), rec));
+            lemma_own_insert(pv0, self.gid(), kv, self.gid(), rec);
             {
                 let id = self.gid();
                 let pv1 = self.store.providers_view();
@@ -2342,6 +2504,7 @@ where
             assert(self.node_view().store =~= v0.store);
             assert(self.node_view() == gl::apply_sets(v0, fs));
             gl::lemma_local_seg(self.gcfg@, self.gid(), log0, self.gnow@, fs, step);
+            lemma_own_remove(old(self).store.providers_view(), id, (kv, id));
         }
         self.glog = Ghost(gl::local_seg(log0, self.gnow@, fs, step));
     }
@@ -2350,22 +2513,64 @@ where
     ///
     /// The result of this operation is delivered in a
     /// reported via [`Event::OutboundQueryProgressed`] with `result` [`QueryResult::GetProviders`].
-    #[verifier::external] // [port, K2] not yet verified
-    pub fn get_providers(&mut self, key: record::Key) -> QueryId {
-        let providers: HashSet<_> = self
-            .store
-            .providers(&key)
-            .into_iter()
-            .filter(|p| {
-                if p.is_expired(Instant::now()) {
-                    self.store.remove_provider(&key, &p.provider);
-                    false
-                } else {
-                    true
+    pub fn get_providers(&mut self, key: record::Key) -> (r: QueryId)
+        requires old(self).inv(), // [port, K3] contract
+        ensures self.inv(),
+    {
+        self.catch_up(); // [port, K3, I]
+        let ghost kv = crate::ports::kad::view::key_view(key);
+        // [port, K3, T3] `self.store.providers(&key).into_iter().filter(|p| ..).map(|p| p.provider).collect()` -> a loop
+        // over the copies, in order: per record the same clock reading, the same removal when it has expired, the same
+        // insertion of its provider when it has not
+        let ps = self.store.providers(&key);
+        let mut providers: HashSet<PeerId> = HashSet::new();
+        let mut i: usize = 0;
+        proof {
+            broadcast use crate::ports::kad::shims::libp2p_identity::axiom_peer_id_key_model,
+                vstd::std_specs::hash::axiom_random_state_builds_valid_hashers;
+            assert(vstd::std_specs::hash::obeys_key_model::<PeerId>());
+            assert(vstd::std_specs::hash::builds_valid_hashers::<std::hash::RandomState>());
+        }
+        while i < ps.len()
+            invariant
+                self.inv(), 0 <= i <= ps.len(), kv == crate::ports::kad::view::key_view(key),
+                vstd::std_specs::hash::obeys_key_model::<PeerId>(),
+                vstd::std_specs::hash::builds_valid_hashers::<std::hash::RandomState>(),
+                self.gtab@ == self.kbuckets,
+                ps@.map_values(|p: ProviderRecord| peer_rank(p.provider)).no_duplicates(),
+                forall|j: int| i <= j < ps@.len() ==> self.store.providers_view().contains_key((kv, peer_rank((#[trigger] ps@[j]).provider)))
+                    && self.store.providers_view()[(kv, peer_rank(ps@[j].provider))] == ps@[j],
+                forall|p: PeerId| #[trigger] providers@.contains(p) ==> self.store.providers_view().contains_key((kv, peer_rank(p))),
+                forall|p: PeerId| #[trigger] providers@.contains(p) ==> exists|j: int| 0 <= j < i && (#[trigger] ps@[j]).provider == p,
+            decreases ps.len() - i,
+        {
+            let p = &ps[i];
+            // [port, K3, I] the reading is bound so that ghost code can name it (same evaluation order)
+            let now = Instant::now();
+            if p.is_expired(now) {
+                let ghost b0 = *self;
+                self.store.remove_provider(&key, &p.provider);
+                proof {
+                    assert forall|j: int| i < j < ps@.len() implies peer_rank((#[trigger] ps@[j]).provider) != peer_rank(ps@[i as int].provider) by {
+                        assert(ps@.map_values(|p: ProviderRecord| peer_rank(p.provider))[j] == peer_rank(ps@[j].provider));
+                        assert(ps@.map_values(|p: ProviderRecord| peer_rank(p.provider))[i as int] == peer_rank(ps@[i as int].provider));
+                    }
                 }
-            })
-            .map(|p| p.provider)
-            .collect();
+                self.log_expire_provider(Ghost(b0), Ghost(kv), Ghost(peer_rank(p.provider)), Ghost(now));
+                proof {
+                    assert forall|p2: PeerId| #[trigger] providers@.contains(p2) implies self.store.providers_view().contains_key((kv, peer_rank(p2))) by {
+                        assert(b0.store.providers_view().contains_key((kv, peer_rank(p2))));
+                        // a provider kept earlier is not this one: each provider is listed once
+                        let j = choose|j: int| 0 <= j < i && (#[trigger] ps@[j]).provider == p2;
+                        assert(ps@.map_values(|p: ProviderRecord| peer_rank(p.provider))[j] == peer_rank(ps@[j].provider));
+                        assert(ps@.map_values(|p: ProviderRecord| peer_rank(p.provider))[i as int] == peer_rank(ps@[i as int].provider));
+                    }
+                }
+            } else {
+                providers.insert(p.provider);
+            }
+            i += 1;
+        }
 
         let step = ProgressStep::first();
 
@@ -2380,13 +2585,50 @@ where
         };
 
         let target = kbucket::Key::new(key.clone());
+        let ghost log1 = self.glog@; // [port, K3, I]
+        let ghost t0 = self.kbuckets;
+        let ghost v1 = self.node_view();
+        let ghost p0 = self.queries;
         let peers = self.kbuckets.closest_keys(&target);
+        let ghost rem = peers.remaining();
+        proof {
+            lemma_query_cfg(self.queries, self.gqueries@, self.gcfg@);
+            assert(vstd::std_specs::iter::into_iter_remaining::<kbucket::Key<PeerId>, _>(peers) == rem);
+            assert(forall|i: int| 0 <= i < rem.len() ==> kbucket::honest_key(#[trigger] rem[i]));
+        }
         let id = self.queries.add_iter_closest(target.clone(), peers, info);
+        // [port, K3, I] the lookup's start: `StartQuery(GetProviders)` and its seeds
+        let ghost cs = self.queries.pool()[id].cands();
+        proof {
+            lemma_seeds_of(rem, self.kbuckets);
+            assert(seeds_ok(seeds_of(rem), cs, self.kbuckets));
+        }
+        let ghost seeds = choose|sq: Seq<spec::PeerId>| seeds_ok(sq, cs, self.kbuckets);
+        self.log_new_query(Ghost(log1), Ghost(t0), Ghost(v1), Ghost(p0), Ghost(id),
+            Ghost(spec::QueryKind::GetProviders { key: kv }), Ghost(0), Ghost(seeds));
 
         // No queries were actually done for the results yet.
         let stats = QueryStats::empty();
 
         if !providers.is_empty() {
+            // [port, K3, I] one segment: the local hit (`ReportLocalProviders`, failure-log #19)
+            let ghost log2 = self.glog@;
+            let ghost pset = providers@.map(|p: PeerId| peer_rank(p));
+            proof {
+                assert forall|x: spec::PeerId| #[trigger] pset.contains(x) implies gl::replay(self.gid(), log2).providers.contains_key((kv, x)) by {
+                    let p = choose|p: PeerId| #[trigger] providers@.contains(p) && peer_rank(p) == x;
+                    assert(self.store.providers_view().contains_key((kv, peer_rank(p))));
+                }
+                crate::ports::kad::query_log::lemma_local_providers_log(self.gcfg@, self.gid(), log2, id.idx(), kv, pset, self.gnow@);
+            }
+            self.goutputs = Ghost(self.goutputs@.push(spec::Output::ProvidersLocal { query: id.idx(), providers: pset }));
+            self.glog = Ghost(crate::ports::kad::query_log::local_providers_log(self.gid(), log2, id.idx(), pset, self.gnow@));
+            proof {
+                let v2 = gl::replay(self.gid(), log2);
+                assert(self.node_view().store =~= v2.store);
+                assert(self.node_view().providers =~= v2.providers);
+                assert(self.node_view().provided =~= v2.provided);
+            }
             self.queued_events
                 .push_back(ToSwarm::GenerateEvent(Event::OutboundQueryProgressed {
                     id,
@@ -3492,6 +3734,8 @@ where
                     assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
                     assert(gl::apply_sets(v0, fs.drop_last()) == v0);
                     assert(self.store.providers_view() == pv0.insert((kv, src), rec));
+                    assert(src != self.gid());
+                    lemma_own_insert(pv0, self.gid(), kv, src, rec);
                     assert(self.node_view().providers =~= v0.providers.insert((kv, src),
                         spec::ProviderEntry { expires: dl, addrs }));
                     assert(src != self.gid());
@@ -4401,24 +4645,29 @@ pub struct ProgressStep {
 }
 
 impl ProgressStep {
-    #[verifier::external] // [port, K2] not yet verified
-    fn first() -> Self {
+    fn first() -> (r: Self)
+        ensures r.count.get() == 1, !r.last, // [port, K3] contract
+    {
         Self {
             count: NonZeroUsize::new(1).expect("1 to be greater than 0."),
             last: false,
         }
     }
 
-    #[verifier::external] // [port, K2] not yet verified
-    fn first_and_last() -> Self {
+    fn first_and_last() -> (r: Self)
+        ensures r.count.get() == 1, r.last, // [port, K3] contract
+    {
         let mut first = ProgressStep::first();
         first.last = true;
         first
     }
 
-    #[verifier::external] // [port, K2] not yet verified
-    fn next(&self) -> Self {
-        assert!(!self.last);
+    fn next(&self) -> (r: Self)
+        requires !self.last, self.count.get() < usize::MAX, // [port, K3] contract
+        ensures r.count.get() == self.count.get() + 1, !r.last,
+    {
+        // [port, K3] `assert!(!self.last)` -> `abort` (requires false)
+        if self.last { crate::ports::kad::shims::std_specs::abort("assertion failed: !self.last"); }
         let count = NonZeroUsize::new(self.count.get() + 1).expect("Adding 1 not to result in 0.");
 
         Self { count, last: false }

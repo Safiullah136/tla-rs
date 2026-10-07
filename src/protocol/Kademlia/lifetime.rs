@@ -45,7 +45,7 @@ pub open spec fn query_life_ok(c: Config, q: Query) -> bool {
 }
 
 pub open spec fn output_life_ok(c: Config, o: Output) -> bool {
-    match o { Output::Found { record, .. } => rec_ok(c, record), _ => true }
+    match o { Output::Found { record, .. } => rec_ok(c, record), Output::FoundLocal { record, .. } => rec_ok(c, record), _ => true }
 }
 
 pub open spec fn node_life_ok(c: Config, s: Node) -> bool {
@@ -275,6 +275,15 @@ pub proof fn lemma_node_life(c: Config, now: nat, s: Node, s2: Node, recv: Optio
         },
         Step::RejectProviding { key } => {
             lemma_output_push(c, s.outputs, Output::ProvideErr { key });
+        },
+        Step::ReportLocalProviders { query, providers } => {
+            lemma_output_push(c, s.outputs, Output::ProvidersLocal { query, providers });
+        },
+        Step::ReportLocal { query } => {
+            if let QueryKind::Get { key } = s.queries[query].kind {
+                assert(rec_ok(c, s.store[key]));
+                lemma_output_push(c, s.outputs, Output::FoundLocal { query, record: s.store[key] });
+            }
         },
         Step::SendAddProvider { peer, key } => {
             assert forall|p: Packet| #[trigger] sent.contains(p) implies packet_ok(c, p) by {}

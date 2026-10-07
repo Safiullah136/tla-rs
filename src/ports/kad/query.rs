@@ -69,7 +69,7 @@ broadcast use { // [port, K3] the pool's hash map: its key model and its hasher
 
 /// [port, K3, T9-call] `K_VALUE`, a constant outside `verus!`.
 #[verifier::external_body]
-fn k_value() -> (r: NonZeroUsize)
+pub(crate) fn k_value() -> (r: NonZeroUsize)
     ensures r.get() == 20,
 {
     K_VALUE

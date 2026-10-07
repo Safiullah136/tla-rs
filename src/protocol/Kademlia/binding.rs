@@ -527,6 +527,16 @@ pub proof fn lemma_node_binding(c: Config, now: nat, s: Node, s2: Node, recv: Op
             assert(grows(s, s2));
             lemma_push_output_frame(s, s2, net, net2, Output::ProvideErr { key });
         },
+        Step::ReportLocalProviders { query, providers } => {
+            assert(grows(s, s2));
+            lemma_push_output_frame(s, s2, net, net2, Output::ProvidersLocal { query, providers });
+        },
+        Step::ReportLocal { query } => {
+            assert(grows(s, s2));
+            if let QueryKind::Get { key } = s.queries[query].kind {
+                lemma_push_output_frame(s, s2, net, net2, Output::FoundLocal { query, record: s.store[key] });
+            }
+        },
         _ => {
             assert(grows(s, s2));
             lemma_net_ok_frame(net, net2, s, s2);

@@ -160,4 +160,121 @@ pub proof fn lemma_seeds_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Ent
     }
 }
 
+/// The log after a lookup `q` for `key` reports the node's own record for it (`ReportLocal`) at `now`.
+pub open spec fn local_hit_log(id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, key: spec::Key, now: nat)
+    -> Seq<gl::Entry>
+{
+    let s = gl::replay(id, log);
+    gl::local_seg(log, now, seq![gl::Field::Outputs(s.outputs.push(spec::Output::FoundLocal { query: q, record: s.store[key] }))],
+        snode::Step::ReportLocal { query: q })
+}
+
+pub proof fn lemma_local_hit_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, key: spec::Key,
+    now: nat)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        gl::replay(id, log).queries.contains_key(q), gl::replay(id, log).queries[q].active,
+        gl::replay(id, log).queries[q].kind == (spec::QueryKind::Get { key }),
+        gl::replay(id, log).store.contains_key(key), spec::live(gl::replay(id, log).store[key].expires, now),
+    ensures ({
+        let s = gl::replay(id, log);
+        let l = local_hit_log(id, log, q, key, now);
+        &&& gl::log_inv(c, id, l) && gl::fully_closed(l)
+        &&& gl::replay(id, l) == (snode::Node {
+                outputs: s.outputs.push(spec::Output::FoundLocal { query: q, record: s.store[key] }), ..s })
+    }),
+{
+    let s = gl::replay(id, log);
+    let fs = seq![gl::Field::Outputs(s.outputs.push(spec::Output::FoundLocal { query: q, record: s.store[key] }))];
+    assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
+    assert(gl::apply_sets(s, fs.drop_last()) == s);
+    assert(gl::apply_sets(s, fs) == gl::apply_set(s, fs.last()));
+    gl::lemma_local_seg(c, id, log, now, fs, snode::Step::ReportLocal { query: q });
+}
+
+/// The log after a provider lookup `q` for `key` reports providers the node keeps (`ReportLocalProviders`).
+pub open spec fn local_providers_log(id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId, ps: Set<spec::PeerId>,
+    now: nat) -> Seq<gl::Entry>
+{
+    let s = gl::replay(id, log);
+    gl::local_seg(log, now, seq![gl::Field::Outputs(s.outputs.push(spec::Output::ProvidersLocal { query: q, providers: ps }))],
+        snode::Step::ReportLocalProviders { query: q, providers: ps })
+}
+
+pub proof fn lemma_local_providers_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, q: spec::QueryId,
+    key: spec::Key, ps: Set<spec::PeerId>, now: nat)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        gl::replay(id, log).queries.contains_key(q), gl::replay(id, log).queries[q].active,
+        gl::replay(id, log).queries[q].kind == (spec::QueryKind::GetProviders { key }),
+        forall|p: spec::PeerId| #[trigger] ps.contains(p) ==> gl::replay(id, log).providers.contains_key((key, p)),
+    ensures ({
+        let s = gl::replay(id, log);
+        let l = local_providers_log(id, log, q, ps, now);
+        &&& gl::log_inv(c, id, l) && gl::fully_closed(l)
+        &&& gl::replay(id, l) == (snode::Node {
+                outputs: s.outputs.push(spec::Output::ProvidersLocal { query: q, providers: ps }), ..s })
+    }),
+{
+    let s = gl::replay(id, log);
+    let fs = seq![gl::Field::Outputs(s.outputs.push(spec::Output::ProvidersLocal { query: q, providers: ps }))];
+    assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
+    assert(gl::apply_sets(s, fs.drop_last()) == s);
+    assert(gl::apply_sets(s, fs) == gl::apply_set(s, fs.last()));
+    gl::lemma_local_seg(c, id, log, now, fs, snode::Step::ReportLocalProviders { query: q, providers: ps });
+}
+
+/// The log after the node drops provider `peer`'s entry for `key`, expired at `now` (`ExpireProvider`).
+pub open spec fn expire_provider_log(id: spec::PeerId, log: Seq<gl::Entry>, key: spec::Key, peer: spec::PeerId, now: nat)
+    -> Seq<gl::Entry>
+{
+    let s = gl::replay(id, log);
+    gl::local_seg(log, now, seq![gl::Field::Providers(s.providers.remove((key, peer)))], snode::Step::ExpireProvider { key, peer })
+}
+
+pub proof fn lemma_expire_provider_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, key: spec::Key,
+    peer: spec::PeerId, now: nat)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        gl::replay(id, log).providers.contains_key((key, peer)), !spec::live(gl::replay(id, log).providers[(key, peer)].expires, now),
+    ensures ({
+        let s = gl::replay(id, log);
+        let l = expire_provider_log(id, log, key, peer, now);
+        &&& gl::log_inv(c, id, l) && gl::fully_closed(l)
+        &&& gl::replay(id, l) == (snode::Node { providers: s.providers.remove((key, peer)), ..s })
+    }),
+{
+    let s = gl::replay(id, log);
+    let fs = seq![gl::Field::Providers(s.providers.remove((key, peer)))];
+    assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
+    assert(gl::apply_sets(s, fs.drop_last()) == s);
+    assert(gl::apply_sets(s, fs) == gl::apply_set(s, fs.last()));
+    gl::lemma_local_seg(c, id, log, now, fs, snode::Step::ExpireProvider { key, peer });
+}
+
+/// The log after the node drops its record for `key`, expired at `now` (`Expire`).
+pub open spec fn expire_log(id: spec::PeerId, log: Seq<gl::Entry>, key: spec::Key, now: nat) -> Seq<gl::Entry> {
+    let s = gl::replay(id, log);
+    gl::local_seg(log, now, seq![gl::Field::Store(s.store.remove(key))], snode::Step::Expire { key })
+}
+
+pub proof fn lemma_expire_log(c: spec::Config, id: spec::PeerId, log: Seq<gl::Entry>, key: spec::Key, now: nat)
+    requires
+        gl::log_inv(c, id, log), gl::fully_closed(log),
+        gl::replay(id, log).store.contains_key(key), !spec::live(gl::replay(id, log).store[key].expires, now),
+    ensures ({
+        let s = gl::replay(id, log);
+        let l = expire_log(id, log, key, now);
+        &&& gl::log_inv(c, id, l) && gl::fully_closed(l)
+        &&& gl::replay(id, l) == (snode::Node { store: s.store.remove(key), ..s })
+    }),
+{
+    let s = gl::replay(id, log);
+    let fs = seq![gl::Field::Store(s.store.remove(key))];
+    assert(fs.drop_last() =~= Seq::<gl::Field>::empty());
+    assert(gl::apply_sets(s, fs.drop_last()) == s);
+    assert(gl::apply_sets(s, fs) == gl::apply_set(s, fs.last()));
+    gl::lemma_local_seg(c, id, log, now, fs, snode::Step::Expire { key });
+}
+
 } // verus!

@@ -435,6 +435,28 @@ pub proof fn lemma_node_lookup(c: Config, now: nat, s: Node, s2: Node, recv: Opt
             lemma_outputs_keep(c, s, s2);
             lemma_push_closest(c, s2, s.outputs, Output::ProvideErr { key });
         },
+        Step::ReportLocalProviders { query, providers } => {
+            assert forall|seq: nat| #[trigger] s2.pending.contains_key(seq) implies pending_ok(s2, seq) by {
+                assert(pending_ok(s, seq));
+            }
+            assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq) implies issued_ok(s2, seq) by {
+                assert(issued_ok(s, seq));
+            }
+            lemma_outputs_keep(c, s, s2);
+            lemma_push_closest(c, s2, s.outputs, Output::ProvidersLocal { query, providers });
+        },
+        Step::ReportLocal { query } => {
+            assert forall|seq: nat| #[trigger] s2.pending.contains_key(seq) implies pending_ok(s2, seq) by {
+                assert(pending_ok(s, seq));
+            }
+            assert forall|seq: nat| #[trigger] s2.issued.contains_key(seq) implies issued_ok(s2, seq) by {
+                assert(issued_ok(s, seq));
+            }
+            lemma_outputs_keep(c, s, s2);
+            if let QueryKind::Get { key } = s.queries[query].kind {
+                lemma_push_closest(c, s2, s.outputs, Output::FoundLocal { query, record: s.store[key] });
+            }
+        },
         _ => lemma_lookup_frame(c, s, s2),
     }
 }

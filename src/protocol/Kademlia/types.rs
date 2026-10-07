@@ -166,6 +166,10 @@ pub struct ProviderEntry {
 /// What a node reports to its application, recorded as ghost history.
 pub enum Output {
     Found { query: QueryId, from: PeerId, seq: nat, record: Record },
+    /// [K3-6, failure-log #18] A lookup's record found in the node's own store.
+    FoundLocal { query: QueryId, record: Record },
+    /// [K3-6, failure-log #19] A provider lookup's providers found in the node's own store.
+    ProvidersLocal { query: QueryId, providers: Set<PeerId> },
     PutOk { query: QueryId, key: Key, value: Value, required: nat, acks: Set<PeerId> },
     PutErr { query: QueryId, key: Key, value: Value, required: nat, acks: Set<PeerId> },
     Providers { query: QueryId, from: PeerId, seq: nat, providers: Set<PeerId> },

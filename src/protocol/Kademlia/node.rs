@@ -60,6 +60,8 @@ pub enum Step {
     RecvMismatch,
     EndStep { query: QueryId, finish: bool },
     ReportPut { query: QueryId, success: bool },
+    ReportLocal { query: QueryId },
+    ReportLocalProviders { query: QueryId, providers: Set<PeerId> },
     StartProviding { key: Key, addrs: Set<Addr> },
     RejectProviding { key: Key },
     StopProviding { key: Key },
@@ -350,6 +352,30 @@ pub open spec fn node_step(c: Config, now: nat, s: Node, s2: Node, recv: Option<
         },
         Step::RejectProviding { key } => {
             &&& s2 == Node { outputs: s.outputs.push(Output::ProvideErr { key }), ..s }
+            &&& sent == Set::<Packet>::empty()
+        },
+        // [K3-6, failure-log #18] a lookup may report the record the node itself stores, while it is live
+        Step::ReportLocal { query } => {
+            let qr = s.queries[query];
+            &&& s.queries.contains_key(query) && qr.active
+            &&& match qr.kind {
+                    QueryKind::Get { key } => s.store.contains_key(key) && live(s.store[key].expires, now)
+                        && s2 == Node { outputs: s.outputs.push(Output::FoundLocal { query, record: s.store[key] }), ..s },
+                    _ => false,
+                }
+            &&& sent == Set::<Packet>::empty()
+        },
+        // [K3-6, failure-log #19] a provider lookup may report providers the node itself keeps for the key (an
+        // expired entry is removed by `ExpireProvider`)
+        Step::ReportLocalProviders { query, providers } => {
+            let qr = s.queries[query];
+            &&& s.queries.contains_key(query) && qr.active
+            &&& match qr.kind {
+                    QueryKind::GetProviders { key } => forall|p: PeerId| #[trigger] providers.contains(p)
+                        ==> s.providers.contains_key((key, p)),
+                    _ => false,
+                }
+            &&& s2 == Node { outputs: s.outputs.push(Output::ProvidersLocal { query, providers }), ..s }
             &&& sent == Set::<Packet>::empty()
         },
         Step::StopProviding { key } => {

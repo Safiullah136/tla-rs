@@ -76,7 +76,13 @@ pub trait RecordStore {
         Self: 'a;
 
     /// Gets a record from the store, given its key.
-    fn get(&self, k: &Key) -> Option<Cow<'_, Record>>;
+    fn get(&self, k: &Key) -> (r: Option<Cow<'_, Record>>)
+        ensures // [port, K3] contract (KG5): the stored record, if any
+            match r {
+                Some(c) => self.records_view().contains_key(crate::ports::kad::view::key_view(*k))
+                    && crate::ports::kad::shims::std_specs::cow_rec(c) == self.records_view()[crate::ports::kad::view::key_view(*k)],
+                None => !self.records_view().contains_key(crate::ports::kad::view::key_view(*k)),
+            };
 
     /// [port, K3] The stored records, by the spec's key (KG5: the trait's contract).
     spec fn records_view(&self) -> Map<crate::protocol::Kademlia::types::Key, Record>;
@@ -126,7 +132,12 @@ pub trait RecordStore {
             self.owner_rank() == old(self).owner_rank();
 
     /// Gets a copy of the stored provider records for the given key.
-    fn providers(&self, key: &Key) -> Vec<ProviderRecord>;
+    fn providers(&self, key: &Key) -> (r: Vec<ProviderRecord>)
+        ensures // [port, K3] contract (KG5): copies of the key's provider records, each provider once
+            forall|i: int| 0 <= i < r@.len() ==> self.providers_view().contains_key((crate::ports::kad::view::key_view(*key),
+                crate::ports::kad::view::peer_rank((#[trigger] r@[i]).provider)))
+                && self.providers_view()[(crate::ports::kad::view::key_view(*key), crate::ports::kad::view::peer_rank(r@[i].provider))] == r@[i],
+            r@.map_values(|p: ProviderRecord| crate::ports::kad::view::peer_rank(p.provider)).no_duplicates();
 
     /// Gets an iterator over all stored provider records for which the
     /// node owning the store is itself the provider.

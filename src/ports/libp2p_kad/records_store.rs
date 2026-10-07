@@ -873,6 +873,7 @@ impl Store {
     }
     /// Corrected local capacity failure; remote saturation retains the upstream
     /// documented successful-but-ignored result. Existing entries still update.
+    #[verifier::spinoff_prover] // a separate solver: the proof is near the limit in the module's shared one
     pub fn add_provider(&mut self, provider: Provider) -> (result: Result<ProviderAdmission, Error>)
         requires old(self).inv(), old(self).providers.len() < usize::MAX, old(self).provided.len() < usize::MAX,
         ensures self.inv(), self.initial == old(self).initial,

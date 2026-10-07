@@ -21,6 +21,30 @@ pub assume_specification<'a, 'b, B: ?Sized + ToOwned>[ <std::borrow::Cow<'a, B> 
 pub assume_specification<'a, B: ?Sized + ToOwned>[ std::borrow::Cow::<'a, B>::into_owned ](
     c: std::borrow::Cow<'a, B>) -> <B as ToOwned>::Owned;
 
+/// [K3] The record a `Cow<Record>` stands for. (The generic `Cow` specifications above stay signature-level: an
+/// `assume_specification` is global, and stating more there perturbs proofs elsewhere in the crate.)
+pub open spec fn cow_rec<'a>(c: std::borrow::Cow<'a, crate::ports::kad::record::Record>) -> crate::ports::kad::record::Record {
+    match c { std::borrow::Cow::Borrowed(x) => *x, std::borrow::Cow::Owned(x) => x }
+}
+
+/// [K3] `&*c` for a `Cow<Record>` (auto-deref at a method call): the record it stands for; the call sites use this
+/// forward (T9-call).
+#[verifier::external_body]
+pub fn cow_record_ref<'a, 'b>(c: &'b std::borrow::Cow<'a, crate::ports::kad::record::Record>) -> (r: &'b crate::ports::kad::record::Record)
+    ensures *r == cow_rec(*c),
+{
+    &**c
+}
+
+/// [K3] `c.into_owned()` for a `Cow<Record>`: the record it stands for (the borrowed one cloned, `Record`'s clone
+/// copying); the call sites use this forward (T9-call).
+#[verifier::external_body]
+pub fn cow_record_owned<'a>(c: std::borrow::Cow<'a, crate::ports::kad::record::Record>) -> (r: crate::ports::kad::record::Record)
+    ensures r == cow_rec(c),
+{
+    c.into_owned()
+}
+
 /// `x.to_owned()` on a `Clone` type: std's blanket `impl<T: Clone> ToOwned for T` is `x.clone()`. [K3]
 pub assume_specification<T: Clone>[ <T as ToOwned>::to_owned ](t: &T) -> (r: T)
     ensures call_ensures(T::clone, (t,), r);
@@ -121,6 +145,22 @@ pub fn nonzero_min(a: core::num::NonZeroUsize, b: core::num::NonZeroUsize) -> (r
 pub proof fn axiom_exact_len<I: ExactSizeIterator>(i: I)
     ensures exact_len(&i) == vstd::std_specs::iter::into_iter_remaining::<<I as Iterator>::Item, I>(i).len(),
 { admit(); }
+
+/// [K3] Trusted (std's `IntoIterator for Vec`, as vstd's `into_iter` specification states): a vector yields its
+/// elements in order.
+pub proof fn axiom_vec_into_iter<T>(v: Vec<T>)
+    ensures vstd::std_specs::iter::into_iter_remaining::<T, Vec<T>>(v) == v@,
+{ admit(); }
+
+/// [K3] `it.collect::<Vec<_>>()`: the items the iterator yields, in order (vstd's `collect` specification is a
+/// default the opaque `impl Iterator` types do not reach); the call sites use this forward (T9-call).
+#[verifier::external_body]
+pub fn collect_vec<I: Iterator>(it: I) -> (r: Vec<I::Item>)
+    ensures vstd::std_specs::iter::IteratorSpec::obeys_prophetic_iter_laws(&it)
+        ==> r@ == vstd::std_specs::iter::IteratorSpec::remaining(&it),
+{
+    it.collect()
+}
 
 /// `u64::checked_shr`: `None` exactly when the shift is 64 or more; a right shift never grows the value.
 pub assume_specification[ u64::checked_shr ](x: u64, rhs: u32) -> (r: Option<u64>)
