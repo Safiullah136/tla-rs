@@ -13,7 +13,7 @@ use vstd::prelude::*;
 use super::socket::{Effect, Socket, accepts_spec, mod_space, rcv_nxt, seq_signed};
 use super::socket::ListenEndpoint;
 use super::types::{Segment, TcpState};
-use super::trans::{process_spec, rx_unread, gate_spec, Gate};
+use super::trans::{process_spec, rx_unread, gate_spec, challenge_reply_spec, Gate};
 use super::types::{SEQ_HALF, SEQ_SPACE};
 
 verus! {
@@ -231,6 +231,26 @@ pub proof fn step_trivial_arm_ok(
         gate_spec(s, seg) != Gate::Proceed
             ==> sock_ok(process_spec(s, seg, drop, contig_len, holes_after, new_iss).socket, peer),
 {
+    // Split into surface-level arms; for each, process_spec's socket is the
+    // field form, and the four invariants transfer.
+    if gate_spec(s, seg) == Gate::Drop {
+        assert(process_spec(s, seg, drop, contig_len, holes_after, new_iss).socket == s);
+    } else if gate_spec(s, seg) == Gate::Rst {
+        assert(process_spec(s, seg, drop, contig_len, holes_after, new_iss).socket == s);
+    } else if gate_spec(s, seg) == Gate::Challenge {
+        let (s1, r) = challenge_reply_spec(s);
+        assert(process_spec(s, seg, drop, contig_len, holes_after, new_iss).socket == s1);
+        let s2 = if s.challenge_ready {
+            Socket { challenge_ready: false, ..s1 }
+        } else {
+            s
+        };
+        // The four invariants don't read rcv_adv_* or challenge_ready:
+        assert(sock_ok(s2, peer));
+    } else {
+        // Proceed arm — handled by later sweep work.
+        assert(gate_spec(s, seg) == Gate::Proceed);
+    }
 }
 
 } // verus!
