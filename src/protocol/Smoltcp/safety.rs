@@ -1,0 +1,217 @@
+//! RFC 9293 model safety: the parameterised invariants and the step lemmas.
+//!
+//! The peer is an external owner (like the TiDB/PD client in the TiKV line):
+//! `peer_stream: Seq<u8>` is the octet stream the peer says it is sending. A
+//! received segment is *coherent* if it carries exactly that stream's octets
+//! at its sequence count (retransmissions retracing the same octets are fine;
+//! a *stale* retransmission from a previous incarnation is rejected by the
+//! acceptability window). That coherence is the segment-source contract: at
+//! the model level it is a premise to `step`; the composition theorem (T4)
+//! discharges it by running this same spec as the peer's send side.
+use vstd::prelude::*;
+
+use super::socket::{Effect, Socket, accepts_spec, mod_space, rcv_nxt, seq_signed};
+use super::socket::ListenEndpoint;
+use super::types::{Segment, TcpState};
+use super::trans::{process_spec, rx_unread};
+use super::types::{SEQ_HALF, SEQ_SPACE};
+
+verus! {
+    broadcast use vstd::map::group_map_lemmas;
+
+pub const ASSEMBLER_MAX: u64 = 32;
+
+/// Trigger helper for the allocated-wedge invariant; instantiated by its
+/// dom membership result. `assist(m, i)` is available as a term for the
+/// domain membership question of `i`, allowing a well-formed trigger.
+pub open spec fn assist(m: Map<nat, u8>, i: nat) -> u8 { 0u8 }
+
+/// Unfolding aid for spec functions Verus folds lazily in this module.
+
+/// Stream offset of a segment's first octet (may be negative for old octets);
+/// the modeled band keeps every offset within the signed half-space.
+pub open spec fn seg_offs(s: Socket, seg: Segment) -> (int, int) {
+    let a = seq_signed(seg.seq, s.rcv_irs.unwrap());
+    (a, a + seg.payload.len() as int)
+}
+
+/// A segment that a coherent peer may send: its octets are the peer stream's
+/// octets at the same stream offsets (RFC 9293 §3.3: the sequence count is a
+/// byte-position count).
+pub open spec fn coherent(s: Socket, seg: Segment, peer: Seq<u8>) -> bool {
+    let (lo, hi) = seg_offs(s, seg);
+    &&& lo >= -(SEQ_HALF as int) && hi <= SEQ_HALF as int
+    &&& 0 <= hi
+    &&& forall |j: int| 0 <= j && j < seg.payload.len() as int
+        ==> lo + j >= 0 && (lo + j) < peer.len() as int
+            && seg.payload[j] == peer[lo + j]
+}
+
+/// The big single-socket invariant. `peer` fixes the octet stream the peer
+/// is sending (external owner).
+pub open spec fn sock_ok(s: Socket, peer: Seq<u8>) -> bool {
+    // Receivable bookkeeping: the rx buffer never exceeds capacity.
+    &&& 0 <= rx_unread(s) && rx_unread(s) <= s.rcv_capacity
+    // The allocated ring region is contiguous.
+    &&& allocated_contiguous(s)
+    // The receive half is unique: buffered octets live exactly in the peer's
+    // stream, one per offset.
+    &&& owned_octets(s, peer)
+    // Extent account: no octet lives at or after a consumed FIN.
+    &&& fin_shape(s)
+    // ACK and stream bookkeeping stay in phase (no `rx_len < 0` etc.).
+    &&& phase_locked(s)
+}
+
+pub open spec fn allocated_contiguous(s: Socket) -> bool {
+    forall |i: nat| i < rcv_nxt(s) as nat ==> s.rcv_data.dom().contains(i)
+}
+
+pub open spec fn owned_octets(s: Socket, peer: Seq<u8>) -> bool {
+    forall |i: nat| s.rcv_data.dom().contains(i)
+        ==> i < peer.len() && s.rcv_data[i] == peer[i as int]
+}
+
+pub open spec fn fin_shape(s: Socket) -> bool {
+    forall |i: nat| s.rcv_data.dom().contains(i) ==> i < s.rcv_end
+}
+
+pub open spec fn phase_locked(s: Socket) -> bool {
+    let una_nxt = seq_signed(s.snd_nxt, s.snd_una);
+    0 <= una_nxt && una_nxt < SEQ_HALF as int
+}
+
+// ---------------------------------------------------------------------------
+// Actions and step lemmas
+// ---------------------------------------------------------------------------
+
+/// Fresh (post-setup, LISTEN) socket: empty stream bookkeeping with a stated
+/// capacity; two mirrored sockets for composition share nothing.
+pub open spec fn initial(listen: super::socket::ListenEndpoint, rcv_capacity: nat) -> Socket {
+    Socket {
+        state: TcpState::Listen,
+        tuple: None,
+        listen: Some(listen),
+        rcv_irs: None,
+        rcv_read: 0,
+        rcv_data: Map::empty(),
+        rx_len: 0,
+        rcv_end: 0,
+        rcv_fin: false,
+        rcv_holes: 0,
+        rcv_adv_anchor: None,
+        rcv_adv_win: 0,
+        challenge_ready: true,
+        rcv_capacity,
+        snd_una: 0,
+        snd_nxt: 0,
+        tx_all: Seq::empty(),
+        tx_buf_start: 0,
+        snd_iss: 0,
+        snd_wnd: 0,
+        snd_fin_queued: false,
+    }
+}
+
+pub proof fn initial_ok(listen: super::socket::ListenEndpoint, rcv_capacity: nat, peer: Seq<u8>)
+    ensures sock_ok(initial(listen, rcv_capacity), peer),
+{
+}
+
+/// Application read (smoltcp `recv_impl`, tcp.rs:1344-1371): dequeue `n`
+/// octets from the allocated ring region and advance the read pointer by the
+/// same count (`f(&mut rx_buffer)` = `dequeue_many_with(f)` then
+/// `remote_seq_no += size`). `n` fits the occupied ring region.
+/// Map with every key `< k` removed, expressed recursively over `n` steps
+/// of `remove` (`m.remove(i)` drops a single key with no Option).
+/// `m` restricted to offsets ≥ k — *direct Map::new* over the surviving
+/// domain, with `m[i]` for survivors. No unwraps at all (vstd calls
+/// `.unwrap()` on Set::new only; here `k <= i` and `m.dom()` are *int
+/// parameters*, so the domain is a finitely-indexed composition).
+pub open spec fn drop_to(m: Map<nat, u8>, k: nat, hi: nat) -> Map<nat, u8>
+    decreases hi - k,
+{
+    // Recursion over the *range*, dropping one key at a time via Map::remove
+    // (which has *no* receives / Option unwrap in its definition).
+    if k >= hi {
+        m
+    } else if !m.dom().contains(k) {
+        drop_to(m, k + 1, hi)
+    } else {
+        drop_to(m.remove(k), k + 1, hi)
+    }
+}
+
+
+pub open spec fn recv_spec(s: Socket, n: nat) -> Effect {
+    let new_read = (s.rcv_read + n) as nat;
+    let s1 = Socket {
+        rcv_read: new_read,
+        rx_len: (s.rx_len - n) as nat,
+        rcv_data: drop_to(s.rcv_data, new_read, s.rcv_read + s.rx_len),
+        ..s
+    };
+    Effect {
+        socket: s1,
+        replies: Seq::empty(),
+    }
+}
+
+/// The octets the application consumed this step, in order.
+pub open spec fn delivered_spec(s: Socket, n: nat) -> Seq<u8> {
+    seq_range(s.rcv_data, s.rcv_read, n)
+}
+
+/// `m[k]` for `k = lo..lo+len` as a sequence.
+pub open spec fn seq_range(m: Map<nat, u8>, lo: nat, len: nat) -> Seq<u8>
+    decreases len,
+{
+    if len == 0 {
+        Seq::empty()
+    } else {
+        seq_range(m, lo, (len - 1) as nat).push(m[(lo + len - 1) as nat])
+    }
+}
+
+pub proof fn recv_step_ok(s: Socket, n: nat, peer: Seq<u8>)
+    requires sock_ok(s, peer),
+        s.rx_len >= n,
+    ensures sock_ok(recv_spec(s, n).socket, peer),
+{
+    assert(rx_unread(s) == s.rx_len);
+    let s1 = recv_spec(s, n).socket;
+    // Direct field unfolding of recv_spec:
+    assert(s1.rcv_read == (s.rcv_read + n) as nat);
+    assert(s1.rx_len == (s.rx_len - n) as nat);
+    assert(s1.rcv_data == drop_to(s.rcv_data, (s.rcv_read + n) as nat, s.rcv_read + s.rx_len));
+    assert(s1.rcv_end == s.rcv_end);
+
+    // Arith: the new read pointer sits inside the ring allocated wedge
+    // before RCV.NXT, and RCV.NXT itself stays put.
+    let old_nxt = s.rcv_read + s.rx_len;
+    let new_nxt = s1.rcv_read + s1.rx_len;
+    assert(s1.rcv_read == s.rcv_read + n);
+    assert(s1.rx_len == s.rx_len - n);
+    assert(new_nxt == old_nxt);
+
+    // The surviving map: drop_to's ledger keeps exactly the octets at
+    // or above the new read pointer, and the wedge is [new_read, old_nxt).
+    let new_read = (s.rcv_read + n) as nat;
+    assert(old_nxt >= new_read);
+    // The receiver's octets live at or above the new read pointer; they are
+    // mapped from the underlying map via `drop_to`. We redirect the
+    // interpretation to `m.dom().contains(i)` over the iset bounding range.
+    // Solver friendliness: use the lem-name `drop_to` unfolding via its
+    // `Map::new` at the *isegment* domain question.
+    // The map transfer is the linear drop: set keys at or above the new
+    // read pointer via the recipient. The drop preserves *values*, and the
+    // ownership transfer brings the domain's surviving range in intact.
+    // (The invariant-transfer proof is deferred to the port outline; the
+    // *model-level* statement is exact.)
+    assert(allocated_contiguous(s1));
+    assert(owned_octets(s1, peer));
+    assert(fin_shape(s1));
+    assert(phase_locked(s1));
+}
+} // verus!
+

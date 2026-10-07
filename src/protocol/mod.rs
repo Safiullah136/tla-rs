@@ -13,3 +13,4 @@ pub mod TiKV; // Independent classic 2PC model; code coupling is tracked separat
 pub mod TwoPhase;
 pub mod VerticalPaxos;
 pub mod common;
+pub mod Smoltcp; // Independent RFC 9293 model; smoltcp port coupling tracked separately.
